@@ -1,12 +1,12 @@
 //! 方块自己的右键（`useItemOn` / `useWithoutItem`）成功时记的统计：唱片机放唱片、
-//! 花盆插花、蛋糕插蜡烛和吃蛋糕、敲钟、营火放食物。
+//! 花盆插花、蛋糕插蜡烛和吃蛋糕、敲钟、营火放食物和采蜜。
 //!
 //! 这些方块的行为都在 `mc-bamboo-blocks` 里按官方建模，结果只留下方块状态的变化和
 //! [`Outcome`]。这里比较点击前后的方块状态，认出官方记统计的那一支，不改行为。
 //!
 //! Stats awarded by a block's own right click (`useItemOn` / `useWithoutItem`):
 //! inserting a record, potting a flower, adding a candle to a cake, eating cake,
-//! ringing a bell and placing food on a campfire.
+//! ringing a bell, placing food on a campfire and harvesting honey.
 //!
 //! The behaviour of these blocks is modelled after official in `mc-bamboo-blocks` and only
 //! leaves the block-state change and the [`Outcome`]. This compares the clicked block before
@@ -74,6 +74,9 @@ fn without_item(before: BlockState) -> Option<Award> {
 /// awards the candle's `ITEM_USED`, and `CampfireBlock.useItemOn` placing food
 /// (`SUCCESS_SERVER`) awards `INTERACT_WITH_CAMPFIRE`.
 fn with_item(before: BlockState, after: BlockState, result: InteractionResult) -> Option<Award> {
+    if before.is_a(BlockAncestor::SignBlock) && result == InteractionResult::Success {
+        return Some(Award::HeldItemUsed);
+    }
     if before.is_a(BlockAncestor::JukeboxBlock) {
         let inserted = before.try_get(state::HAS_RECORD) == Some(false)
             && after.try_get(state::HAS_RECORD) == Some(true);
@@ -83,6 +86,14 @@ fn with_item(before: BlockState, after: BlockState, result: InteractionResult) -
         let potted =
             before.block_id() != after.block_id() && after.is_a(BlockAncestor::FlowerPotBlock);
         return potted.then_some(Award::Custom(custom_stat::POT_FLOWER));
+    }
+    if before.is_a(BlockAncestor::BeehiveBlock) {
+        let harvested =
+            before.get(state::LEVEL_HONEY) == 5 && after.try_get(state::LEVEL_HONEY) == Some(0);
+        return harvested.then_some(Award::HeldItemUsed);
+    }
+    if before.is_a(BlockAncestor::ComposterBlock) {
+        return (before.get(state::LEVEL_COMPOSTER) < 7).then_some(Award::HeldItemUsed);
     }
     if before.is_a(BlockAncestor::CakeBlock) {
         return after
@@ -138,6 +149,44 @@ mod tests {
 
     fn state(block: u32) -> BlockState {
         BlockState(block)
+    }
+
+    #[test]
+    fn composting_uses_a_seed_even_when_the_roll_adds_nothing() {
+        use mc_bamboo_blocks::{BlockHit, ItemExchange, use_item_on};
+        use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+        use mc_bamboo_data::items;
+
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        let player = crate::player::Player::new(
+            id,
+            uuid::Uuid::from_u128(1),
+            "Farmer".into(),
+            mc_bamboo_protocol::packet::play::GameMode::Survival,
+            Default::default(),
+            Vec3::new(12.0, 65.0, 1.0),
+        );
+        let mut actor = crate::interaction::actor_of(&player, id);
+        actor.main_hand = items::WHEAT_SEEDS;
+        let pos = BlockPos::new(12, 65, 2);
+        let hit = BlockHit {
+            pos,
+            face: Direction::Up,
+            location: Vec3::new(12.5, 66.0, 2.5),
+            inside: false,
+        };
+        for (level, expected) in [(3, Some(Award::HeldItemUsed)), (7, None)] {
+            let before = state(blocks::COMPOSTER).with(state::LEVEL_COMPOSTER, level);
+            region.chunks.set_block(pos, before.0);
+            let (mut world, ticks) = region.block_level();
+            world.random.source().set_seed(0);
+            let result = use_item_on(&mut world, ticks, &actor, Hand::Main, &hit);
+            assert_eq!(result.result, InteractionResult::Success);
+            assert_eq!(region.chunks.block(pos), Some(before.0));
+            assert_eq!(result.item_exchange, expected.map(|_| ItemExchange::Shrink));
+            assert_eq!(classify(before, before, &result), expected);
+        }
     }
 
     #[test]

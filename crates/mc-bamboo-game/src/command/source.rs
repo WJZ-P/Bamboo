@@ -276,6 +276,9 @@ pub(crate) fn display_name(
             if let Some(tag) = decor_custom_name(&public.kind) {
                 return Some(Component::trusted(tag.clone()));
             }
+            if let mc_bamboo_blocks::entity::KindPublic::Item { stack, .. } = &public.kind {
+                return Some(crate::item_names::item_name(stack));
+            }
             let key = mc_bamboo_data::registries::entity_type::NAMES
                 .get(public.kind.entity_type() as usize)
                 .map(|name| name.replace("minecraft:", "entity.minecraft."))

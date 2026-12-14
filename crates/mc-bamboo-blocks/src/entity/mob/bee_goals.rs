@@ -71,8 +71,6 @@ pub enum BeeGoal {
         found: Option<EntityUid>,
         unseen_ticks: i32,
     },
-    /// `ResetUniversalAngerTargetGoal`：占位（全局怒气规则默认关）。
-    ResetUniversalAnger,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -110,8 +108,7 @@ impl BeeGoal {
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
             | Self::LocateHive
-            | Self::GrowCrops
-            | Self::ResetUniversalAnger => &[],
+            | Self::GrowCrops => &[],
         }
     }
 
@@ -129,7 +126,6 @@ impl BeeGoal {
             Self::Wander => "BeeWanderGoal",
             Self::HurtByOther { .. } => "BeeHurtByOtherGoal",
             Self::BecomeAngryTarget { .. } => "BeeBecomeAngryTargetGoal",
-            Self::ResetUniversalAnger => "ResetUniversalAngerTargetGoal",
         }
     }
 
@@ -144,8 +140,7 @@ impl BeeGoal {
             Self::Attack
             | Self::Wander
             | Self::HurtByOther { .. }
-            | Self::BecomeAngryTarget { .. }
-            | Self::ResetUniversalAnger => true,
+            | Self::BecomeAngryTarget { .. } => true,
             _ => !mob.anger.is_angry(now),
         }
     }
@@ -162,6 +157,9 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
 /// `Bee.registerGoals`：0..9 的目标优先级和三个目标目标。
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     navigation.flags.fly = true;
+    // 第 9 优先级的 FloatGoal 构造时重新打开了浮水。
+    // The priority-9 FloatGoal re-enables floating when constructed.
+    navigation.flags.can_float = true;
     GoalSelector::from_goals(vec![
         wrap(
             0,
@@ -234,7 +232,15 @@ pub(super) fn target_goals() -> GoalSelector {
                 unseen_ticks: 0,
             }),
         ),
-        wrap(3, Goal::Bee(BeeGoal::ResetUniversalAnger)),
+        // `ResetUniversalAngerTargetGoal(this, true)`：走通用实现，会提醒同类。
+        // `ResetUniversalAngerTargetGoal(this, true)` uses the shared goal and alerts others.
+        wrap(
+            3,
+            Goal::ResetUniversalAnger {
+                last: 0,
+                alert_others: true,
+            },
+        ),
     ])
 }
 
@@ -394,7 +400,7 @@ impl BeeGoal {
                     let nav = living::nav_mob(me, mob, view);
                     let _ = mob.navigation.move_to(
                         view,
-                        &nav,
+                        nav.with_random(&mut me.random),
                         Vec3::new(
                             f64::from(flower.x) + 0.5,
                             f64::from(flower.y) + 0.5,
@@ -457,7 +463,6 @@ impl BeeGoal {
                 *found = nearest_angry_player(me, mob, ctx);
                 found.is_some()
             }
-            Self::ResetUniversalAnger => false,
         };
         ok && self.calm(mob, now)
     }
@@ -507,8 +512,7 @@ impl BeeGoal {
             Self::EnterHive
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
-            | Self::LocateHive
-            | Self::ResetUniversalAnger => false,
+            | Self::LocateHive => false,
         };
         ok && self.calm(mob, now)
     }
@@ -519,9 +523,13 @@ impl BeeGoal {
             Self::Attack => {
                 let nav = living::nav_mob(me, mob, view);
                 if let Some(target) = goals::combat_target(me, mob, ctx) {
-                    let _ = mob
-                        .navigation
-                        .move_to_entity(view, &nav, target.position, 1.4, 0);
+                    let _ = mob.navigation.move_to_entity(
+                        view,
+                        nav.with_random(&mut me.random),
+                        target.position,
+                        1.4,
+                        0,
+                    );
                 }
             }
             Self::EnterHive => {
@@ -598,9 +606,12 @@ impl BeeGoal {
                     let nav = living::nav_mob(me, mob, view);
                     mob.navigation
                         .set_next_action(super::pathfinding::Action::MoveTo { speed: 1.0 });
-                    let path = mob
-                        .navigation
-                        .create_path(view, &nav, BlockPos::containing(pos), 1);
+                    let path = mob.navigation.create_path(
+                        view,
+                        nav.with_random(&mut me.random),
+                        BlockPos::containing(pos),
+                        1,
+                    );
                     let _ = mob.navigation.move_to_path(view, &nav, path, 1.0);
                 }
             }
@@ -620,7 +631,7 @@ impl BeeGoal {
                 mob.set_attack_target(*found);
                 *unseen_ticks = 0;
             }
-            Self::GrowCrops | Self::ResetUniversalAnger => {}
+            Self::GrowCrops => {}
         }
     }
 
@@ -660,8 +671,7 @@ impl BeeGoal {
             | Self::ValidateFlower { .. }
             | Self::LocateHive
             | Self::GrowCrops
-            | Self::Wander
-            | Self::ResetUniversalAnger => {
+            | Self::Wander => {
                 let _ = me;
             }
         }
@@ -675,9 +685,13 @@ impl BeeGoal {
                     return;
                 };
                 let nav = living::nav_mob(me, mob, view);
-                let _ = mob
-                    .navigation
-                    .move_to_entity(view, &nav, target.position, 1.4, 0);
+                let _ = mob.navigation.move_to_entity(
+                    view,
+                    nav.with_random(&mut me.random),
+                    target.position,
+                    1.4,
+                    0,
+                );
                 mob.look.set_look_at_default(
                     target.position.x,
                     target.eye_position().y,
@@ -696,8 +710,7 @@ impl BeeGoal {
             Self::EnterHive
             | Self::ValidateHive { .. }
             | Self::ValidateFlower { .. }
-            | Self::LocateHive
-            | Self::ResetUniversalAnger => {}
+            | Self::LocateHive => {}
         }
     }
 }
@@ -864,7 +877,7 @@ fn find_nearby_flower(
     if let Some(at) = mob.navigation.replay_target() {
         return mob
             .navigation
-            .create_path(view, &nav, at, 1)
+            .create_path(view, nav.with_random(&mut me.random), at, 1)
             .filter(|path| path.reached)
             .map(|_| at);
     }
@@ -899,7 +912,7 @@ fn find_nearby_flower(
                         ));
                     if mob
                         .navigation
-                        .create_path(view, &nav, pos, 1)
+                        .create_path(view, nav.with_random(&mut me.random), pos, 1)
                         .is_some_and(|path| path.reached)
                     {
                         out = Some(pos);
@@ -1008,7 +1021,9 @@ fn hive_tick(t: &mut HiveTravel, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             .set_next_action(super::pathfinding::Action::Inspect(
                 super::pathfinding::Use::BeeHive,
             ));
-        let path = mob.navigation.create_path(view, &nav, hive, reach);
+        let path = mob
+            .navigation
+            .create_path(view, nav.with_random(&mut me.random), hive, reach);
         if mob.navigation.awaiting() {
             // 请求刚挂起，下一刻再判断能不能到；等待期间沿旧路走。
             return;
@@ -1124,7 +1139,9 @@ fn pathfind_randomly_towards(
     };
     mob.navigation.max_visited_nodes_multiplier = 0.5;
     let nav = living::nav_mob(me, mob, view);
-    let _ = mob.navigation.move_to(view, &nav, pos, 1.0);
+    let _ = mob
+        .navigation
+        .move_to(view, nav.with_random(&mut me.random), pos, 1.0);
 }
 
 fn wander_pos(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) -> Option<Vec3> {
@@ -1234,7 +1251,7 @@ pub fn apply_enter_hive(
     saved_flower: Option<BlockPos>,
 ) {
     let stored = world.with_block_entity::<BeehiveEntity, _>(hive, |entity, world| {
-        if entity.is_full() {
+        if !entity.can_accept_bee() {
             return false;
         }
         // 官方 `BeehiveBlockEntity.addOccupant`：蜂和巢都有记住的花时才抽 `nextBoolean()`。
@@ -1288,3 +1305,16 @@ pub fn nectar_particles(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
 
 /// 蜜蜂用到的 POISON 效果 ID（对拍状态列会读）。
 pub const POISON: i32 = mob_effect::POISON;
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::mob::{Mob, MobType};
+
+    #[test]
+    fn bee_float_goal_enables_surface_paths() {
+        let bee = Mob::new(MobType::Bee);
+        assert!(bee.navigation.flags.fly);
+        assert!(bee.navigation.can_float());
+        assert!(!bee.navigation.flags.can_open_doors);
+    }
+}

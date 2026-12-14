@@ -9,8 +9,15 @@
 //!
 //! 鱿鱼和发光鱿鱼有自己的场景（`--only squid_` / `--only glow`，见 `mob_oracle/squid.rs`）。
 //!
+//! 结尾打印实际重放了几行、几个场景；给了 `--only` 时再列出场景名，一个都没匹配到就报错。
+//! 头部 `Mth` 数表的不一致单独计数，不占 `--show` 的名额。
+//!
 //! Squid and glow squid have their own scenes (`--only squid_` / `--only glow`, see
 //! `mob_oracle/squid.rs`).
+//!
+//! The run ends by printing how many lines and scenes were replayed, listing the scene
+//! names under `--only` and failing when nothing matched. Header `Mth` table mismatches
+//! are counted apart and do not use up the `--show` slots.
 
 use std::{
     collections::HashMap,
@@ -41,6 +48,7 @@ mod arrow_deflect;
 mod arrow_left_owner;
 mod attached_followups;
 mod attack_target;
+mod axolotl_brain;
 mod bat;
 mod bee;
 mod bee_ai;
@@ -55,6 +63,8 @@ mod brain;
 mod breeze;
 mod catalyst_followups;
 mod combat;
+#[cfg(test)]
+mod combat_items;
 mod copper_golem;
 mod creaking;
 mod death_loot;
@@ -88,6 +98,7 @@ mod mob_visibility;
 mod movement_emission;
 mod natural_spawn;
 mod nautilus;
+pub(crate) mod navigation;
 mod nether_mob;
 mod ominous_item_spawner;
 mod patrol_spawn;
@@ -255,6 +266,7 @@ enum Line {
     StructureSpawn(structure_spawn::Case),
     GenSpawn(gen_spawn::Case),
     PandaGenes(PandaGenesCase),
+    Frogspawn(egg::FrogspawnCase),
     Egg(Box<egg::EggCase>),
     EggThrow(egg::EggThrowCase),
     EggDispense(egg::EggDispenseCase),
@@ -282,6 +294,7 @@ enum Line {
     UndeadHorseDeath(undead_horse::UndeadHorseDeathCase),
     Bee(Box<bee::BeeCase>),
     BeeAi(Box<bee_ai::BeeAiCase>),
+    BeeDecor(bee::DecorCase),
     BeeFull(Box<bee_full::BeeFullCase>),
     BeeLocate(Box<bee_locate::BeeLocateCase>),
     BeeRelease(Box<bee_release::BeeReleaseCase>),
@@ -297,6 +310,7 @@ enum Line {
     CatalystMobXp(Box<catalyst_followups::CatalystMobXpCase>),
     WoolOcclusion(Box<catalyst_followups::WoolOcclusionCase>),
     SculkSensorStepOn(Box<catalyst_followups::SculkSensorStepOnCase>),
+    SculkShriekerStepOn(Box<catalyst_followups::SculkShriekerStepOnCase>),
     VehicleCombat(Box<vehicle_combat::VehicleCombatCase>),
     ProjectileAttached(Box<projectile_attached::ProjectileAttachedCase>),
     WindChargeLastHurt(Box<wind_charge_last_hurt::WindChargeLastHurtCase>),
@@ -350,6 +364,7 @@ enum Line {
     Fish(Box<fish::FishCase>),
     PhantomSpawn(Box<phantom::PhantomSpawnCase>),
     Phantom(Box<phantom::PhantomCase>),
+    AxolotlBrain(Box<axolotl_brain::Case>),
     WaterMob(Box<water_mob::WaterMobCase>),
     DolphinGrace(Box<water_mob::DolphinGraceCase>),
     /// 传送山羊时头部朝向相对身体的夹角：身体、目标朝向、官方夹出来的头部朝向（原始位）。
@@ -380,6 +395,8 @@ enum Line {
     EnderEyeFlight(Box<ender_eye::EnderEyeFlightCase>),
     EnderEyeFramePush(Box<ender_eye::EnderEyeFramePushCase>),
     EnderEyeSave(ender_eye::EnderEyeSaveCase),
+    BoneMeal(ender_eye::BoneMealCase),
+    Harvest(ender_eye::HarvestCase),
     FireworkElytra(Box<firework::FireworkElytraCase>),
     ArrowDeflect(Box<arrow_deflect::ArrowDeflectCase>),
     ProjectileContact(Box<projectile_contact::Case>),
@@ -409,6 +426,10 @@ enum Line {
     AllaySave(allay::AllaySaveCase),
     ArmorStandSave(armor_stand::ArmorStandSaveCase),
     ArmorStandScene(Box<armor_stand::ArmorStandCase>),
+    DragonBehavior {
+        name: String,
+        frames: Vec<serde_json::Value>,
+    },
     SpellcasterSave(SpellcasterSaveCase),
     End(End),
 }
@@ -521,6 +542,9 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
+    /// 蛙卵放下的刻和坐标。 / Tick and position of the frogspawn placement.
+    #[serde(default)]
+    laid_spawn: Option<[i32; 4]>,
     /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z|来源|状态`，见 [`game_event_line`]），
     /// 只有打开比对的场景才有。
     ///
@@ -693,7 +717,7 @@ struct Case {
     helmet: i32,
     #[serde(default)]
     helmet_damage: i32,
-    /// 每刻生物发出的 `entity_event` 和 `set_equipment`（base64，按发生顺序）。
+    /// 每刻生物发出的 `entity_event`、`set_equipment` 和 `swing_animation`（base64，按发生顺序）。
     #[serde(default)]
     mob_event_packets: Option<Vec<Vec<String>>>,
     #[serde(default)]
@@ -961,6 +985,11 @@ struct Spawn {
     /// 幼崽的构造随机数、头部朝向和 UUID，作为场景起点原样交给 Bamboo。
     #[serde(default)]
     seed: Option<i64>,
+    /// 大脑幼崽在洗牌种子和传感器起始延迟取数之前的随机源状态。
+    ///
+    /// A brain calf's random state before the shuffle seeds and sensor start delays.
+    #[serde(default, rename = "brainSeed")]
+    brain_seed: Option<i64>,
     #[serde(default)]
     hr: Option<i32>,
     /// 身体朝向：幼崽是 0，哞菇剪成的牛抄哞菇的。
@@ -985,6 +1014,12 @@ struct Spawn {
     trusted: Option<Vec<String>>,
     #[serde(default)]
     sleep: Option<i32>,
+    /// 掉落物的耐久（只有 `drowned_reload_death_` 场景比，0 不写）。
+    ///
+    /// A dropped item's damage (compared only in `drowned_reload_death_` scenes; 0 is
+    /// omitted).
+    #[serde(default)]
+    damage: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1049,6 +1084,11 @@ struct CowSetup {
     /// The chicken's starting `eggTime` (vanilla rolls it before the scene reseed).
     #[serde(default)]
     egg: i32,
+    /// 鱿鱼构造时取的触手速度（`float` 原始位），0 表示不是鱿鱼。
+    ///
+    /// The squid's constructor-drawn tentacle speed (raw `float` bits); 0 for non-squids.
+    #[serde(default)]
+    tentacle: u32,
     /// 大脑传感器构造时取的起始延迟和犰狳的掉鳞甲计时（官方报过来）。
     ///
     /// The brain sensor start delays and armadillo scute timer drawn at construction.
@@ -1109,6 +1149,11 @@ struct PlayerSetup {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct CowStep {
+    #[serde(default)]
+    species: i32,
+    inheritance: Option<[i64; 6]>,
+    #[serde(default)]
+    chest_slots: usize,
     x: i64,
     y: i64,
     z: i64,
@@ -1271,6 +1316,7 @@ struct CowStep {
 /// endermen, slimes, witches and drowned.
 fn zombie_style(name: &str) -> bool {
     [
+        "activity_",
         "zombie_",
         "parched_",
         "rabbit_",
@@ -1324,7 +1370,13 @@ struct End {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ZombieFacts {
+    nether: bool,
+    locates_structures: bool,
     halloween: bool,
+    single_chunk: bool,
+    cat_hut_left: Option<i32>,
+    cat_hut_origin: bool,
+    empty_egg_gift: bool,
     non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
     clock: i64,
@@ -1343,6 +1395,7 @@ struct ZombieFacts {
     /// the `can_see_sky` sample position. When unset every position uses the
     /// global `can_see_sky` value.
     covered_sky_pos: Option<BlockPos>,
+    exposed_sky_y: Option<i32>,
     sky_darken: i32,
     difficulty: i32,
     bright_outside: bool,
@@ -1615,6 +1668,25 @@ impl EntityTables for MobLevel {
 }
 
 impl Level for MobLevel {
+    fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
+        self.facts.cat_hut_left.is_some_and(|left| {
+            (left..=left + 6).contains(&pos.x)
+                && (-63..=-57).contains(&pos.y)
+                && (16..=24).contains(&pos.z)
+        }) || (self.facts.cat_hut_origin
+            && (0..=6).contains(&pos.x)
+            && (0..=6).contains(&pos.y)
+            && (0..=8).contains(&pos.z))
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.facts.locates_structures
+    }
+
+    fn chunk_is_loaded(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
+        !self.facts.single_chunk || chunk == mc_bamboo_core::ChunkPos::new(0, 0)
+    }
+
     fn chunk_ticks_entities(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
         self.facts.non_ticking_chunk != Some(chunk)
     }
@@ -1774,6 +1846,14 @@ impl Level for MobLevel {
         self.facts.sea_level
     }
 
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        if self.facts.nether {
+            &mc_bamboo_data::dimension::NETHER
+        } else {
+            &mc_bamboo_data::dimension::OVERWORLD
+        }
+    }
+
     fn random(&self) -> &LevelRandom {
         &self.random
     }
@@ -1803,20 +1883,24 @@ impl Level for MobLevel {
         }
     }
 
-    fn biome_id(&self, _pos: BlockPos) -> i32 {
+    fn biome_id(&self, pos: BlockPos) -> i32 {
         if let Some(biome) = self.biome {
             return biome;
         }
         self.natural_spawn
             .as_ref()
             .map_or(mc_bamboo_data::registries::biome::PLAINS, |scene| {
-                scene.biome
+                if scene.river_bank && pos.x >= 16 {
+                    mc_bamboo_data::registries::biome::RIVER
+                } else {
+                    scene.biome
+                }
             })
     }
 
-    /// 夹具的群系处处相同，quart 查询和插值查询是同一个答案。
+    /// 混合群系在区块边界切换，夹具的两种查询取同一侧。
     ///
-    /// The fixture biome is uniform, so the quart and the interpolated query agree.
+    /// Both queries switch biomes on the same chunk boundary in mixed scenes.
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         self.biome_id(pos)
     }
@@ -1825,8 +1909,11 @@ impl Level for MobLevel {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         match &self.natural_spawn {
+            Some(scene) if scene.full_table && category == scene.category => {
+                mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+            }
             Some(scene) if category == scene.category => std::slice::from_ref(scene.entry),
             Some(_) => &[],
             None => {
@@ -2071,10 +2158,14 @@ impl Level for MobLevel {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         self.game.as_mut().is_some_and(|game| {
             game.damage_level(&self.random)
-                .lightning_fire_player_now(target)
+                .lightning_fire_player_now(target, bolt)
         })
     }
 
@@ -2082,6 +2173,7 @@ impl Level for MobLevel {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         instance: &mc_bamboo_blocks::entity::mob::effects::EffectInstance,
+        _source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
     ) -> bool {
         // 尖啸体的黑暗：没有真实玩家时在这里记下剩余刻数。
         if instance.effect == mc_bamboo_data::registries::mob_effect::DARKNESS {
@@ -2127,12 +2219,10 @@ impl Level for MobLevel {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         position: Vec3,
-    ) -> bool {
-        let Some(game) = self.game.as_mut() else {
-            return false;
-        };
-        game.teleport(target, position);
-        true
+        _portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        self.game.as_mut()?.teleport(target, position);
+        Some(Default::default())
     }
 
     fn sky_darken(&self) -> i32 {
@@ -2179,7 +2269,9 @@ impl Level for MobLevel {
         }
     }
     fn can_see_sky(&self, pos: BlockPos) -> bool {
-        self.facts.can_see_sky && self.facts.covered_sky_pos != Some(pos)
+        self.facts.can_see_sky
+            && self.facts.covered_sky_pos != Some(pos)
+            && self.facts.exposed_sky_y.is_none_or(|y| pos.y == y)
     }
 
     fn is_raining_at(&self, _pos: BlockPos) -> bool {
@@ -2239,6 +2331,45 @@ impl Level for MobLevel {
         self.facts.halloween
     }
 
+    /// `Block.dropFromBlockInteractLootTable`：收获表不读交互实体，这里不给。
+    /// The harvest tables never read the interacting entity, so none is given.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        _interacting: Option<i32>,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let Ok(table) = mc_bamboo_loot::LootData::built_in().table(table) else {
+            return Vec::new();
+        };
+        let view = LootBlocks(&self.blocks);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(
+                &params,
+                0,
+                Some(&self.loot_sequences),
+                self.random.source(),
+            )
+            .map(|stacks| {
+                stacks
+                    .iter()
+                    .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）；
     /// 凋灵破方块时凋灵是 `THIS_ENTITY`。
     fn block_loot_drops(
@@ -2295,8 +2426,9 @@ impl Level for MobLevel {
     fn mob_loot_drops(
         &mut self,
         loot: mc_bamboo_blocks::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &mc_bamboo_blocks::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let origin = victim_entity.position;
         use mc_bamboo_data::registries::entity_type;
         use mc_bamboo_loot::{
             DamageSourceView, EntityDeathParams, EntityView, LootStack, Position,
@@ -2305,6 +2437,7 @@ impl Level for MobLevel {
         let mut victim = EntityView::new(loot.victim.entity_type());
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
+        victim.position = Some(Position::new(origin.x, origin.y, origin.z));
         describe_farm_animal(&mut victim, loot.victim, loot.wool, None);
         let player = |uid| {
             let index = self.players.iter().position(|p| p.uid == uid)?;
@@ -2338,10 +2471,12 @@ impl Level for MobLevel {
             // 和游戏层一样，青蛙攻击者带上 `frog/variant` 组件（岩浆怪的蛙明灯按它选）。
             // Like the game layer, a frog attacker carries its `frog/variant` component
             // (the magma cube's froglight depends on it).
-            if let Some(variant) = source.attacker_frog_variant {
+            if let Some(variant) = source.attacker_frog_variant() {
                 view.components.insert(
                     "minecraft:frog/variant".to_owned(),
-                    serde_json::Value::String(variant.key().to_owned()),
+                    serde_json::Value::String(
+                        mc_bamboo_blocks::entity::mob::frog::variant_key(variant).into_owned(),
+                    ),
                 );
             }
             view
@@ -2351,7 +2486,7 @@ impl Level for MobLevel {
         // A projectile landing its hit is built from the type the source carries (the
         // ghast's disc needs the large fireball).
         let direct = source.direct.and_then(player).or_else(|| {
-            source.direct_type.map(EntityView::new).or_else(|| {
+            source.direct_type().map(EntityView::new).or_else(|| {
                 source
                     .projectile_motion
                     .map(|_| EntityView::new(entity_type::ARROW))
@@ -2370,7 +2505,7 @@ impl Level for MobLevel {
             entity: victim,
             origin: Position::new(origin.x, origin.y, origin.z),
             damage_source: DamageSourceView {
-                damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or_default(),
+                damage_type: source.kind.registry_id().unwrap_or_default(),
                 direct_entity: direct.clone().map(Box::new),
                 source_entity: attacker.clone().map(Box::new),
                 is_direct: source.direct == source.attacker,
@@ -2385,7 +2520,7 @@ impl Level for MobLevel {
             .loot_table
             .as_deref()
             .unwrap_or_else(|| loot.victim.loot_table());
-        match entity_death_drops(
+        let mut stacks: Vec<_> = match entity_death_drops(
             table,
             &params,
             loot.loot_table_seed,
@@ -2397,7 +2532,23 @@ impl Level for MobLevel {
                 .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
                 .collect(),
             Err(_) => Vec::new(),
+        };
+        if let Some(carried) = loot.carried {
+            let drops = params
+                .carried_block_drops(
+                    carried,
+                    None,
+                    Some(&self.loot_sequences),
+                    self.random.source(),
+                )
+                .expect("carried block table");
+            stacks.extend(
+                drops
+                    .into_iter()
+                    .map(|s| mc_bamboo_protocol::item::ItemStack::new(s.item, s.count)),
+            );
         }
+        stacks
     }
 
     fn entity_loot_drops(
@@ -2405,6 +2556,9 @@ impl Level for MobLevel {
         request: mc_bamboo_blocks::entity::mob::EntityLootRequest,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         use mc_bamboo_loot::{EntityLootParams, EntityView, LootStack, Position};
+        if self.facts.empty_egg_gift && request.table == "minecraft:gameplay/chicken_lay" {
+            return Vec::new();
+        }
         let mut entity = EntityView::new(request.kind.entity_type());
         entity.is_living = true;
         let origin = Position::new(request.origin.x, request.origin.y, request.origin.z);
@@ -2691,11 +2845,59 @@ impl Level for MobLevel {
     fn player_mob_attack(
         &self,
         uid: i32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        _victim: Option<&mc_bamboo_blocks::enchantment::attack::Struck>,
     ) -> Option<mc_bamboo_blocks::entity::mob::PlayerMobAttack> {
+        use mc_bamboo_blocks::enchantment::{
+            attack::{Hit, Struck},
+            killer::{ValueProgram, equipment_drop_program},
+        };
         let index = self.players.iter().position(|player| player.uid == uid)?;
+        // 场景给的抢夺等级挂在一把剑上，按定义求掉落几率的效果。
+        // The scene's Looting level sits on a sword; the drop chance effects follow the
+        // definition.
+        let looting = self.looting.get(index).copied().unwrap_or(0);
+        let drop_chance = match mc_bamboo_blocks::enchantment::id("minecraft:looting") {
+            Some(id) if looting > 0 => {
+                let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
+                patch.put(
+                    mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+                    mc_bamboo_protocol::components::PatchEntry::Set(
+                        mc_bamboo_protocol::components::ComponentValue::Enchantments(vec![(
+                            id, looting,
+                        )]),
+                    ),
+                );
+                let (added, removed) = patch.to_opaque();
+                let sword = mc_bamboo_protocol::item::ItemStack {
+                    item: mc_bamboo_data::items::DIAMOND_SWORD,
+                    count: 1,
+                    bundle_selected: None,
+                    added,
+                    removed,
+                };
+                let attacker = Struck::of_type(mc_bamboo_data::registries::entity_type::PLAYER);
+                let hit = Hit {
+                    struck: Some(attacker),
+                    kind: source.kind,
+                    direct: None,
+                    attacker: Some(attacker),
+                };
+                equipment_drop_program(
+                    [(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        &sword,
+                    )],
+                    &hit,
+                    &mut || 0.0,
+                )
+            }
+            _ => ValueProgram::EMPTY,
+        };
         Some(mc_bamboo_blocks::entity::mob::PlayerMobAttack {
             uuid: self.players[index].uuid?,
-            looting: self.looting.get(index).copied().unwrap_or(0),
+            drop_chance,
+            mob_experience: ValueProgram::EMPTY,
             may_build: true,
         })
     }
@@ -2748,10 +2950,40 @@ struct Report {
     structure_spawns: structure_spawn::Coverage,
     gen_spawns: gen_spawn::Coverage,
     mismatches: Vec<String>,
+    /// 头部数表（`Mth` 的正弦 / 反正切表）的不一致，单独记，不占 `--show` 的名额：
+    /// 有的平台上这几条末位差总会出现，挤占名额会把场景里的不一致藏起来。
+    ///
+    /// Header table (`Mth` sine / arctangent) mismatches, kept apart so they do not use up
+    /// the `--show` slots: some platforms always show these last-digit differences.
+    table_mismatches: Vec<String>,
     ended: bool,
     show: usize,
     /// 故意改坏一处，确认对拍真的抓得到。
     break_test: Option<String>,
+    /// `--only` 的前缀；给了而一个场景都没跑到时报错。
+    ///
+    /// The `--only` prefix; an error when it is given but no scene ran.
+    only: Option<String>,
+    /// 实际重放过的场景名（没有名字的行用行类型），按到达顺序、相邻去重。
+    ///
+    /// Names of the replayed scenes (the line type when a line has no name), in arrival
+    /// order with adjacent duplicates removed.
+    ran: Vec<String>,
+    /// 重放过的场景行数。
+    ///
+    /// The number of replayed scene lines.
+    ran_lines: usize,
+}
+
+/// 一行输出里只为记名读的两项：行类型和场景名。
+///
+/// The two fields read from each line just to label it: the line type and scene name.
+#[derive(Deserialize)]
+struct LineLabel {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    name: Option<serde_json::Value>,
 }
 
 /// 启动官方进程，逐个场景重放。
@@ -2781,11 +3013,13 @@ pub fn run(command: Command, options: &[&str]) -> Result<(), String> {
 fn run_with_options(mut command: Command, options: &[&str]) -> Result<(), String> {
     let mut show = 12;
     let mut break_test: Option<String> = None;
+    let mut only: Option<String> = None;
     let mut index = 0;
     while index < options.len() {
         match options[index] {
             "--only" if index + 1 < options.len() => {
                 command.arg("--only").arg(options[index + 1]);
+                only = Some(options[index + 1].to_owned());
                 index += 2;
             }
             "--show" if index + 1 < options.len() => {
@@ -2819,9 +3053,13 @@ fn run_with_options(mut command: Command, options: &[&str]) -> Result<(), String
         structure_spawns: structure_spawn::Coverage::default(),
         gen_spawns: gen_spawn::Coverage::default(),
         mismatches: Vec::new(),
+        table_mismatches: Vec::new(),
         ended: false,
         show,
         break_test,
+        only,
+        ran: Vec::new(),
+        ran_lines: 0,
     };
     let read = report.read(BufReader::new(stdout));
     if read.is_err() {
@@ -2924,6 +3162,15 @@ impl Report {
                     &line[..line.len().min(200)]
                 )
             })?;
+            if !matches!(
+                parsed,
+                Line::Header(_)
+                    | Line::TridentMetadata { .. }
+                    | Line::ZombieVillagerMetadata { .. }
+                    | Line::End(_)
+            ) {
+                self.record_scene(&line);
+            }
             match parsed {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::TridentMetadata { loyalty, foil } => {
@@ -2943,6 +3190,7 @@ impl Report {
                 Line::StriderMount(case) => self.replay_strider_mount(&case),
                 Line::StriderBoost(case) => self.replay_strider_boost(&case),
                 Line::StriderDismount(case) => self.replay_strider_dismount(&case),
+                Line::Frogspawn(case) => case.replay(self),
                 Line::Egg(case) => self.replay_egg(&case),
                 Line::EggThrow(case) => self.replay_egg_throw(&case),
                 Line::EggDispense(case) => self.replay_egg_dispense(&case),
@@ -2985,6 +3233,7 @@ impl Report {
                 Line::UndeadHorseDeath(case) => self.replay_undead_horse_death(&case),
                 Line::Bee(case) => self.replay_bee(&case),
                 Line::BeeAi(case) => self.replay_bee_ai(&case),
+                Line::BeeDecor(case) => self.replay_bee_decor(&case)?,
                 Line::BeeFull(case) => self.replay_bee_full(&case),
                 Line::BeeLocate(case) => self.replay_bee_locate(&case),
                 Line::BeeRelease(case) => self.replay_bee_release(&case),
@@ -3027,6 +3276,7 @@ impl Report {
                     self.replay_phantom(&case);
                     self.label_break(before, &[("phantom_cat", "phantom_cat")], case.name());
                 }
+                Line::AxolotlBrain(case) => self.replay_axolotl_brain(&case),
                 Line::WaterMob(case) => self.replay_water_mob(&case),
                 Line::DolphinGrace(case) => self.replay_dolphin_grace(&case),
                 Line::GoatHead { rows } => {
@@ -3064,6 +3314,8 @@ impl Report {
                 Line::EnderEyeFlight(case) => self.replay_ender_eye_flight(&case),
                 Line::EnderEyeFramePush(case) => self.replay_ender_eye_frame_push(&case),
                 Line::EnderEyeSave(case) => self.replay_ender_eye_save(&case),
+                Line::BoneMeal(case) => self.replay_bone_meal(&case),
+                Line::Harvest(case) => self.replay_harvest(&case),
                 Line::FireworkElytra(case) => self.replay_firework_elytra(&case),
                 Line::BulletContact(case) => self.bullet_contact(&case),
                 Line::MeleeDeflect(case) => self.melee_deflect(&case),
@@ -3093,6 +3345,13 @@ impl Report {
                 Line::AllaySave(case) => self.replay_allay_save(&case),
                 Line::ArmorStandSave(case) => self.replay_armor_stand_save(&case),
                 Line::ArmorStandScene(case) => self.replay_armor_stand_scene(&case),
+                Line::DragonBehavior { name, frames } => {
+                    self.cases += 1;
+                    match crate::dragon_oracle::compare_behavior(&frames, self.show) {
+                        Ok(ticks) => self.steps += ticks,
+                        Err(error) => self.mismatch(format!("{name} {error}")),
+                    }
+                }
                 Line::SpellcasterSave(case) => self.replay_spellcaster_save(&case),
                 Line::ArrowPickup(case) => self.replay_arrow_pickup(&case),
                 Line::SkeletonDeath(case) => self.replay_skeleton_death(&case),
@@ -3103,7 +3362,15 @@ impl Report {
                 Line::EquineInteract(case) => self.replay_equine_interact(case),
                 Line::EquineDeath(case) => self.replay_equine_death(case),
                 Line::EquineSave(case) => self.replay_equine_save(case),
-                Line::ParrotShoulder(case) => self.replay_parrot_shoulder(&case),
+                Line::ParrotShoulder(case) => {
+                    let before = self.mismatches.len();
+                    self.replay_parrot_shoulder(&case);
+                    self.label_break(
+                        before,
+                        &[("parrot_ignore_owner", "parrot_shoulder_block_")],
+                        &case.name,
+                    );
+                }
                 Line::LlamaSpit(case) => self.replay_llama_spit(&case),
                 Line::Leash(case) => self.replay_leash(&case),
                 Line::LeashEvent(case) => self.replay_leash_event(&case),
@@ -3116,6 +3383,7 @@ impl Report {
                 Line::CatalystMobXp(case) => self.replay_catalyst_mob_xp(&case),
                 Line::WoolOcclusion(case) => self.replay_wool_occlusion(&case),
                 Line::SculkSensorStepOn(case) => self.replay_sculk_sensor_step_on(&case),
+                Line::SculkShriekerStepOn(case) => self.replay_sculk_shrieker_step_on(&case),
                 Line::VehicleCombat(case) => self.replay_vehicle_combat(&case),
                 Line::ProjectileAttached(case) => self.replay_projectile_attached(&case),
                 Line::WindChargeLastHurt(case) => self.replay_wind_charge_last_hurt(&case),
@@ -3151,6 +3419,7 @@ impl Report {
                         before,
                         &[
                             ("cat_spawner_timer", "cat_spawner_village"),
+                            ("cat_hut", "cat_spawner_hut"),
                             ("village_siege_clock", "village_siege_night"),
                         ],
                         case.name(),
@@ -3205,6 +3474,7 @@ impl Report {
         self.cases += 1;
         let break_test = self.break_test.as_deref();
         shoulder::set_oracle_tamper(break_test.unwrap_or(""));
+        let ignore_owner = break_test == Some("parrot_ignore_owner");
 
         let player_pos = Vec3::new(
             f64::from_bits(case.player_x as u64),
@@ -3324,6 +3594,11 @@ impl Report {
         }
         for (index, expected) in case.steps.iter().enumerate() {
             let tick = index as i32 + 1;
+            let blocked = tick < 116 && !ignore_owner;
+            let owner = &mut level.players[0];
+            owner.combat.in_water = blocked && case.removal == "block_water";
+            owner.combat.in_powder_snow = blocked && case.removal == "block_snow";
+            owner.flying = blocked && case.removal == "block_flying";
             // 官方 `Player.hurtServer` 在 tick 130 直接清肩；Bamboo 走共享生产函数。
             let mut facts = shoulder::RemovalFacts::default();
             if tick == 130 {
@@ -3432,7 +3707,7 @@ impl Report {
         }
         let [sin, atan] = table_hashes();
         if sin != header.tables[0] {
-            self.mismatch(format!(
+            self.table_mismatches.push(format!(
                 "Mth.SIN table hash: official {}, bamboo {sin}",
                 header.tables[0]
             ));
@@ -3450,7 +3725,7 @@ impl Report {
         let (asin, cos) = mc_bamboo_core::mth::atan_tables();
         for (index, (&ours, &official)) in asin.iter().zip(&header.asin).enumerate() {
             if ours.to_bits() as i64 != official {
-                self.mismatch(format!(
+                self.table_mismatches.push(format!(
                     "Mth.ASIN_TAB[{index}]: official {}, bamboo {ours}",
                     f64::from_bits(official as u64)
                 ));
@@ -3458,14 +3733,14 @@ impl Report {
         }
         for (index, (&ours, &official)) in cos.iter().zip(&header.cos).enumerate() {
             if ours.to_bits() as i64 != official {
-                self.mismatch(format!(
+                self.table_mismatches.push(format!(
                     "Mth.COS_TAB[{index}]: official {}, bamboo {ours}",
                     f64::from_bits(official as u64)
                 ));
             }
         }
         if atan != header.tables[1] {
-            self.mismatch(format!(
+            self.table_mismatches.push(format!(
                 "Mth.ASIN_TAB/COS_TAB hash: official {}, bamboo {atan}",
                 header.tables[1]
             ));
@@ -3520,6 +3795,27 @@ impl Report {
             before,
             &[
                 ("creeper_avoid_cat", "creeper_avoid_"),
+                ("nautilus_breed_owner", "nautilus_breed"),
+                ("fox_freeze", "fox_prey_"),
+                ("frog_drop", "frog_tongue_"),
+                ("loaded_columns", "enderman_day_unloaded"),
+                ("loaded_columns", "zombie_turtle_ai_unloaded"),
+                ("drowned_shell", "drowned_reload_"),
+                ("drowned_night", "drowned_day_"),
+                ("chicken_empty", "chicken_lay_empty"),
+                ("panda_dry", "panda_watch_thunder"),
+                ("panda_ignore", "panda_watch_player"),
+                ("wolf_legacy", "wolf_owner_legacy_"),
+                ("parrot_view", "parrot_hover"),
+                ("tempt_hold", "tempt_last_"),
+                ("enderman_drop", "enderman_carried_death"),
+                ("slime_drop", "slime_loot"),
+                ("camel_voice", "camel_husk_sound_"),
+                ("camel_voice", "camel_sound_"),
+                ("slime_splash", "slime_resize_"),
+                ("brain_sensors", ""),
+                ("brain_shuffle", ""),
+                ("sniffer_drop", "sniffer_"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
                 // 命中后附魔（荆棘）的改坏确认：僵尸打穿荆棘甲的玩家、山羊撞穿荆棘甲的牛。
@@ -3571,7 +3867,17 @@ impl Report {
             return;
         }
         if case.effect_scene.is_some() {
+            let before = self.mismatches.len();
             self.replay_player_effects(case);
+            self.label_break(
+                before,
+                &[
+                    ("effect_duration", "effect_"),
+                    ("effect_flags", "effect_"),
+                    ("effect_clear", "effect_"),
+                ],
+                &case.name,
+            );
             return;
         }
         if case.env_scene.is_some() {
@@ -3619,7 +3925,16 @@ impl Report {
             looting: case.players.iter().map(|player| player.looting).collect(),
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             facts: ZombieFacts {
+                locates_structures: false,
                 halloween: false,
+                empty_egg_gift: case.name == "chicken_lay_empty"
+                    && self.break_test.as_deref() != Some("chicken_empty"),
+                cat_hut_left: None,
+                cat_hut_origin: false,
+                single_chunk: matches!(
+                    case.name.as_str(),
+                    "enderman_day_unloaded" | "zombie_turtle_ai_unloaded"
+                ) && self.break_test.as_deref() != Some("loaded_columns"),
                 non_ticking_chunk: None,
                 clock: 0,
                 world_seed: 0,
@@ -3627,12 +3942,16 @@ impl Report {
                 accumulates_inhabited: case.name.starts_with("zombie_inhabited_"),
                 can_see_sky: case.monsters_burn,
                 covered_sky_pos: None,
+                nether: false,
+                exposed_sky_y: None,
                 snow_golem_melts: false,
                 villager_activity: None,
                 baby_villager_activity: None,
                 sky_darken: case.sky_darken,
                 difficulty: case.difficulty,
-                bright_outside: case.bright_outside || !zombie_style(&case.name),
+                bright_outside: (case.bright_outside || !zombie_style(&case.name))
+                    && !(case.name.starts_with("drowned_day_")
+                        && self.break_test.as_deref() == Some("drowned_night")),
                 monsters_burn: if zombie_style(&case.name) {
                     case.monsters_burn
                 } else {
@@ -3643,7 +3962,11 @@ impl Report {
                 thundering: false,
                 bees_stay: None,
                 spawner_light: None,
-                compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
+                compare_equipment: case.pickup_loot
+                    || case.name.starts_with("drowned_reload_")
+                    || case.name.starts_with("fox_stew_")
+                    || case.name.starts_with("fox_prey_")
+                    || case.name.starts_with("activity_other_hoglin_breed"),
                 player_sleep: None,
                 trial_spawner_omen: (false, None),
             },
@@ -3703,7 +4026,10 @@ impl Report {
                     main_hand: player.item,
                     off_hand: 0,
                     team: u32::try_from(player.team).ok(),
-                    combat: Default::default(),
+                    combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
+                        vehicle: (case.name == "armadillo_rider").then_some(case.first_id + 1),
+                        ..Default::default()
+                    },
                     effects: Default::default(),
                 })
                 .collect(),
@@ -3727,7 +4053,20 @@ impl Report {
                         creative: index == 0 && case.player_creative,
                     })
                     .collect();
-                mc_bamboo_game::ReplayPlayers::new(case.difficulty, &setups)
+                let mut players = mc_bamboo_game::ReplayPlayers::new(case.difficulty, &setups);
+                if matches!(
+                    case.name.as_str(),
+                    "piglin_extra_loved" | "activity_other_hoglin_breed_survival"
+                ) {
+                    for player in &case.players {
+                        players.equip(
+                            player.id,
+                            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                            ItemStack::new(player.item, 1),
+                        );
+                    }
+                }
+                players
             }),
             inhabited: Default::default(),
             mob_teams: if matches!(break_test, Some("zombie_team")) {
@@ -3826,6 +4165,29 @@ impl Report {
                     19 => mc_bamboo_blocks::entity::mob::MobType::Tadpole,
                     20 => mc_bamboo_blocks::entity::mob::MobType::Camel,
                     24 => mc_bamboo_blocks::entity::mob::MobType::Sniffer,
+                    // 26 美西螈、27 鱿鱼：美西螈大脑场景。
+                    // 26 axolotl, 27 squid: the axolotl brain scenes.
+                    26 => mc_bamboo_blocks::entity::mob::MobType::Axolotl,
+                    27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
+                    // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
+                    28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    155 => mc_bamboo_blocks::entity::mob::MobType::ZombieHorse,
+                    154 => mc_bamboo_blocks::entity::mob::MobType::Zoglin,
+                    153 => mc_bamboo_blocks::entity::mob::MobType::Hoglin,
+                    152 => mc_bamboo_blocks::entity::mob::MobType::ZombieVillager,
+                    151 => mc_bamboo_blocks::entity::mob::MobType::Endermite,
+                    150 => mc_bamboo_blocks::entity::mob::MobType::Giant,
+                    149 => mc_bamboo_blocks::entity::mob::MobType::ElderGuardian,
+                    148 => mc_bamboo_blocks::entity::mob::MobType::Breeze,
+                    146 => mc_bamboo_blocks::entity::mob::MobType::Allay,
+                    147 => mc_bamboo_blocks::entity::mob::MobType::HappyGhast,
+                    140 => mc_bamboo_blocks::entity::mob::MobType::Cod,
+                    141 => mc_bamboo_blocks::entity::mob::MobType::Salmon,
+                    142 => mc_bamboo_blocks::entity::mob::MobType::TropicalFish,
+                    143 => mc_bamboo_blocks::entity::mob::MobType::Pufferfish,
+                    144 => mc_bamboo_blocks::entity::mob::MobType::Dolphin,
+                    145 => mc_bamboo_blocks::entity::mob::MobType::ZombieNautilus,
+                    29 => mc_bamboo_blocks::entity::mob::MobType::Bee,
                     25 => mc_bamboo_blocks::entity::mob::MobType::SkeletonHorse,
                     15 => mc_bamboo_blocks::entity::mob::MobType::Panda,
                     16 => mc_bamboo_blocks::entity::mob::MobType::PolarBear,
@@ -3834,6 +4196,8 @@ impl Report {
                     22 => mc_bamboo_blocks::entity::mob::MobType::Cat,
                     23 => mc_bamboo_blocks::entity::mob::MobType::Parrot,
                     44 => mc_bamboo_blocks::entity::mob::MobType::Skeleton,
+                    45 => mc_bamboo_blocks::entity::mob::MobType::Stray,
+                    46 => mc_bamboo_blocks::entity::mob::MobType::Bogged,
                     40 => mc_bamboo_blocks::entity::mob::MobType::Creeper,
                     41 => mc_bamboo_blocks::entity::mob::MobType::Spider,
                     42 => mc_bamboo_blocks::entity::mob::MobType::CaveSpider,
@@ -3877,10 +4241,42 @@ impl Report {
                         | mc_bamboo_blocks::entity::mob::MobType::ZombifiedPiglin
                 );
                 let mut mob = Entity::by_mob_type(kind, position);
+                if case.name.starts_with("wolf_owner_legacy_") && cow.owner >= 0 {
+                    use mc_bamboo_nbt::Tag;
+                    let owner = uuid::Uuid::from_u64_pair(1, 2);
+                    let raw = if case.name.ends_with("_uuid") {
+                        owner.to_string()
+                    } else if case.name.ends_with("_cache") {
+                        "keeper".to_owned()
+                    } else {
+                        "Notch".to_owned()
+                    };
+                    let tag = Tag::Compound(vec![("Owner".to_owned(), Tag::String(raw))]);
+                    mc_bamboo_blocks::entity::mob::nbt::load_into(&mut mob, &tag).unwrap();
+                    mob.position = position;
+                    if break_test != Some("wolf_legacy") {
+                        mc_bamboo_game::region::chunk_content::resolve_legacy_owner(
+                            mob.kind.mob_mut().unwrap(),
+                            false,
+                            |name| name.eq_ignore_ascii_case("Keeper").then_some(owner),
+                        );
+                    }
+                }
                 mob.set_uuid((index as u128 + 1).to_be_bytes());
                 let id = world.spawn_entity(mob);
                 world.with_entity_mut(id, &mut |entity| {
                     entity.random = JavaRandom::new(cow.seed);
+                    if cow.kind == 141 || cow.kind == 142 {
+                        entity.with_mob(|me, mob| {
+                            let i = index as i32;
+                            mob.fish.variant = if cow.kind == 141 {
+                                i
+                            } else {
+                                (i << 8) | (i << 16) | ((14 - i) << 24)
+                            };
+                            mc_bamboo_blocks::entity::mob::fish::refresh_dimensions(me, mob);
+                        });
+                    }
                     entity.y_rot = yaw;
                     entity.old_position = position;
                     if case.on_ground {
@@ -3910,8 +4306,18 @@ impl Report {
                         mob.x_rot = 0.0;
                         mob.y_rot_o = yaw;
                         mob.x_rot_o = 0.0;
-                        mob.y_head_rot = yaw;
+                        // 场景在 setYBodyRot 之前调 setYHeadRot，山羊按旧身体朝向夹角。
+                        // The scene calls setYHeadRot first, so goats clamp against the old body yaw.
+                        mob.y_head_rot = if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
+                            mc_bamboo_blocks::entity::mob::goat::clamped_head_rot(mob.y_body_rot, yaw)
+                        } else {
+                            yaw
+                        };
                         mob.y_body_rot = yaw;
+                        if case.name.starts_with("camel_seated_") {
+                            mc_bamboo_blocks::entity::mob::camel::read_pose(mob, -1);
+                            entity.dimensions = mob.dimensions();
+                        }
                         if kind == mc_bamboo_blocks::entity::mob::MobType::Mooshroom {
                             // 哞菇场景借 wool 字段选品种。
                             // Mooshroom scenes reuse the wool field for the type.
@@ -3930,6 +4336,9 @@ impl Report {
                         // The chicken's egg timer comes from Java (drawn in its constructor).
                         if cow.egg > 0 {
                             mob.egg_time = cow.egg;
+                        }
+                        if cow.tentacle != 0 {
+                            mob.squid.tentacle_speed = f32::from_bits(cow.tentacle);
                         }
                         if cow.temper >= 0
                             && let Some(state) = mob.equine.as_mut()
@@ -3970,10 +4379,6 @@ impl Report {
                                 ItemStack::new(mc_bamboo_data::items::IRON_CHESTPLATE, 1),
                             );
                         }
-                        // 送花场景：收花的一方不跑 AI。
-                        // Flower scenes: the receiver runs no AI.
-                        if case.name.starts_with("golem_offer_") && index == 1 {
-                            mob.no_ai = true;
                             // 和官方一侧一样，铜傀儡的搬运冷却定成 65。
                             // Pin the copper golem's transport cooldown to 65, as vanilla does.
                             if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::CopperGolem
@@ -3987,6 +4392,10 @@ impl Report {
                                     MemoryValue::Int(65),
                                 );
                             }
+                        // 送花场景：收花的一方不跑 AI。
+                        // Flower scenes: the receiver runs no AI.
+                        if case.name.starts_with("golem_offer_") && index == 1 {
+                            mob.no_ai = true;
                             // 隐身场景：和官方一样一开始就挂上隐身效果。
                             // Invisible scenes: invisibility from the start, as vanilla does.
                             if case.name.starts_with("golem_offer_flower_invisible_") {
@@ -4002,6 +4411,14 @@ impl Report {
                         if case.name.starts_with("fox_alert_") && index == 1 {
                             mob.no_ai = true;
                             mob.shift_key_down = case.name.ends_with("_discrete");
+                        }
+                        if matches!(case.name.as_str(), "activity_other_zombie_horse_armor" | "activity_other_zombie_nautilus_armor") {
+                            let armor = if kind == mc_bamboo_blocks::entity::mob::MobType::ZombieHorse {
+                                mc_bamboo_data::items::IRON_HORSE_ARMOR
+                            } else {
+                                mc_bamboo_data::items::IRON_NAUTILUS_ARMOR
+                            };
+                            mob.equipment.set(mc_bamboo_protocol::packet::play::EquipmentSlot::Body, ItemStack::new(armor, 1));
                         }
                         if case.name == "rabbit_killer_hunts" {
                             use mc_bamboo_blocks::entity::mob::rabbit::{self, Variant};
@@ -4029,7 +4446,15 @@ impl Report {
                         {
                             mob.goals.remove_avoid_goals_for_oracle();
                         }
-                        if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind) {
+                        if cow.owner >= 0 && let Some(state) = mob.equine.as_mut() {
+                            state.tame = true;
+                            if kind.is_llama() {
+                                state.strength = if index == 0 { 2 } else { 4 };
+                            }
+                            state.owner = Some(((1_u128 << 64) | (2 + cow.owner as u128)).to_be_bytes());
+                        }
+                        if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind)
+                            && !case.name.starts_with("wolf_owner_legacy_") {
                             // 和官方 `setTame(true, false)` + `setOwner(player)` 一样：只设驯服位
                             // （猫顺带重排目标）和主人 UUID (1, 2 + 下标)。
                             // Like vanilla `setTame(true, false)` + `setOwner(player)`: the flag
@@ -4185,6 +4610,9 @@ impl Report {
                             } else {
                                 mob.age = cow.age;
                             }
+                            if kind == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {
+                                mc_bamboo_blocks::entity::mob::happy_ghast::age_boundary_reached(mob);
+                            }
                             if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
                                 // `setAge` 跨过 0 时 `Goat.ageBoundaryReached` 换攻击力。
                                 // Crossing zero in `setAge` runs `Goat.ageBoundaryReached`.
@@ -4317,6 +4745,19 @@ impl Report {
                         mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
                         mc_bamboo_protocol::item::ItemStack::new(item, 1),
                     );
+                });
+            }
+            if case.name == "panda_watch_player"
+                && self.break_test.as_deref() == Some("panda_ignore")
+            {
+                world.with_entity_mut(ids[0], &mut |e| {
+                    let mob = e.kind.mob_mut().unwrap();
+                    mob.goals.goals.retain(|g| {
+                        !matches!(
+                            g.goal,
+                            mc_bamboo_blocks::entity::mob::goals::Goal::LookAtPlayer { .. }
+                        )
+                    });
                 });
             }
             if case.name.starts_with("panda_sneeze_target_") {
@@ -4522,6 +4963,11 @@ impl Report {
         let mut born_items = std::collections::HashSet::new();
         for (index, expected) in case.steps.iter().enumerate().skip(1) {
             ticks.set_time(case.start_time + index as i64);
+            if case.name == "panda_watch_thunder" {
+                level.facts.raining = (20..160).contains(&index);
+                level.facts.thundering =
+                    level.facts.raining && self.break_test.as_deref() != Some("panda_dry");
+            }
             set_zombie_clock(&mut level, case, index as i64, self.break_test.as_deref());
             accumulate_inhabited(&mut level, index as i64, self.break_test.as_deref());
             script_sleep(&mut level, case, index as i32, self.break_test.as_deref());
@@ -4561,6 +5007,15 @@ impl Report {
                             }
                         }
                     });
+                }
+            }
+            if case.name.starts_with("tempt_last_")
+                && self.break_test.as_deref() != Some("tempt_hold")
+            {
+                for &[tick, _, player, _, _] in &case.interact_actions {
+                    if tick == index as i32 {
+                        level.players[player as usize].main_hand = mc_bamboo_data::items::AIR;
+                    }
                 }
             }
             if index == 3 && case.name.starts_with("wolf_forgive_") {
@@ -4732,6 +5187,12 @@ impl Report {
                     } else {
                         held.clone()
                     };
+                    if case.name.starts_with("tempt_last_") && !after.is_empty() {
+                        self.mismatch(format!(
+                            "{} tick {index}: final food was not consumed",
+                            case.name
+                        ));
+                    }
                     ours_interactions.push(Interaction {
                         result: result.to_owned(),
                         item: if after.is_empty() { 0 } else { after.item },
@@ -4890,6 +5351,109 @@ impl Report {
                         );
                     });
                 }
+                if index == 15
+                    && matches!(
+                        case.name.as_str(),
+                        "camel_husk_sound_dash" | "camel_sound_dash"
+                    )
+                {
+                    world.with_entity_mut(ids[0], &mut |entity| {
+                        entity.with_mob(|me, mob| {
+                            mc_bamboo_blocks::entity::mob::start_riding_jump(
+                                me,
+                                mob,
+                                90,
+                                1000 + index as i64,
+                            );
+                        });
+                    });
+                }
+                if index == 2 && case.name.starts_with("drowned_reload_") {
+                    use mc_bamboo_blocks::archive::{read_entity, write_entity};
+                    use mc_bamboo_data::items;
+                    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+                    // 场景里每只溺尸都装上、存一遍再读回（死亡掉装场景有十二只）。
+                    // Equip, save and reload every drowned in the scene (twelve in the
+                    // death-drop scenes).
+                    for (number, &uid) in ids.iter().enumerate() {
+                        let mut live = world.entity(uid).unwrap();
+                        let mob = live.kind.mob_mut().unwrap();
+                        let main = if case.name.ends_with("_rod") {
+                            items::FISHING_ROD
+                        } else {
+                            items::TRIDENT
+                        };
+                        mob.equipment
+                            .set(EquipmentSlot::MainHand, ItemStack::new(main, 1));
+                        mob.equipment.set(
+                            EquipmentSlot::OffHand,
+                            ItemStack::new(items::NAUTILUS_SHELL, 1),
+                        );
+                        mob.equipment.set_drop_chance(EquipmentSlot::OffHand, 2.0);
+                        // 死亡场景单号溺尸的主手掉落率 0.5，和官方一侧一致。
+                        // Odd-numbered drowned in the death scenes drop the main hand at 0.5,
+                        // like the official side.
+                        if case.name.starts_with("drowned_reload_death_") && number % 2 == 1 {
+                            mob.equipment.set_drop_chance(EquipmentSlot::MainHand, 0.5);
+                        }
+                        mob.persistence_required = true;
+                        let saved = write_entity(&live.split()).unwrap();
+                        let mut rebuilt = read_entity(&saved, uid).unwrap().unwrap().into_entity();
+                        let loaded = rebuilt.kind.mob_mut().unwrap();
+                        if self.break_test.as_deref() == Some("drowned_shell") {
+                            loaded
+                                .equipment
+                                .set_drop_chance(EquipmentSlot::OffHand, 0.085);
+                        }
+                        // 同一只生物只替换存档里的装备和持久化标志，保留本刻的随机源和计数。
+                        // Load the inventory and persistence on the same live mob, keeping its tick and random state.
+                        world.with_entity_mut(uid, &mut |entity| {
+                            let mob = entity.kind.mob_mut().unwrap();
+                            mob.equipment = loaded.equipment.clone();
+                            mob.persistence_required = loaded.persistence_required;
+                        });
+                    }
+                }
+                if index == 2 && case.name.starts_with("slime_resize_") {
+                    use mc_bamboo_blocks::archive::{read_entity, write_entity};
+                    use mc_bamboo_nbt::Tag;
+                    let uid = ids[0];
+                    let mut live = world.entity(uid).unwrap();
+                    live.random = mc_bamboo_blocks::entity::JavaRandom::new(i64::from(
+                        case.name.ends_with("_miss"),
+                    ));
+                    let mut tag = write_entity(&live.clone().split()).unwrap();
+                    if let Tag::Compound(fields) = &mut tag {
+                        fields.retain(|(key, _)| key != "Size");
+                        fields.push((
+                            "Size".into(),
+                            Tag::Int(if case.name.ends_with("_same") { 1 } else { 3 }),
+                        ));
+                    }
+                    let mut rebuilt = read_entity(&tag, uid).unwrap().unwrap().into_entity();
+                    let splash = mc_bamboo_blocks::entity::mob::slime::restore_live_resize(
+                        &live,
+                        &mut rebuilt,
+                    );
+                    let at = rebuilt.position;
+                    world.with_entity_mut(uid, &mut |e| *e = rebuilt.clone());
+                    if splash && self.break_test.as_deref() != Some("slime_splash") {
+                        world.game_event_with_entity(
+                            mc_bamboo_blocks::game_event::GameEvent::Splash,
+                            at,
+                            Some(uid),
+                            None,
+                        );
+                    }
+                }
+                if self.break_test.as_deref() == Some("parrot_view")
+                    && case.name == "parrot_hover"
+                    && index == 297
+                {
+                    world.with_entity_mut(ids[0], &mut |entity| {
+                        entity.with_mob(|me, mob| mob.y_head_rot = me.y_rot);
+                    });
+                }
                 world.tick_entities();
                 // 改坏确认：把骑手这一刻借来、写回载具的路径丢掉，马不再跟着骑手的
                 // 导航走；逐刻的 path / 位置 / 速度都会和官方不一致。
@@ -4949,6 +5513,15 @@ impl Report {
                 if !seeded_early.contains(&uid) {
                     let mut world = World::new(&mut level, &mut ticks);
                     apply_born_setup(&mut world, uid, setup);
+                    if self.break_test.as_deref() == Some("nautilus_breed_owner")
+                        && case.name == "nautilus_breed"
+                    {
+                        world.with_entity_mut(uid, &mut |entity| {
+                            if let Some(baby) = entity.kind.mob_mut() {
+                                baby.tame.owner = None;
+                            }
+                        });
+                    }
                 }
                 // 配对快照在 `addFreshEntity` 时记下，这里同样换成场景起点的朝向。
                 // The pairing snapshot predates the override; give it the same start rotation.
@@ -4961,12 +5534,13 @@ impl Report {
                     }
                 }
             }
-            freeze_born_items(&mut level, &mut ticks, &spawn_public);
-            // 官方假世界不 tick 场景里新生成的掉落物和经验球（`trackOrbs` 只在下界编号场景里开，
-            // 那些场景不比游戏事件），它们自己发的游戏事件（落地等）两边都不比。
-            // Vanilla's fake level never ticks items and orbs born during the scene
-            // (`trackOrbs` is on only for nether-id scenes, which compare no game events), so
-            // the events they emit themselves (landing and so on) are compared on neither side.
+            if !case.name.starts_with("fox_prey_")
+                || self.break_test.as_deref() == Some("fox_freeze")
+            {
+                freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            }
+            // 新生成的掉落物和经验球在假世界里不 tick，忽略它们自己发的游戏事件。
+            // New drops and orbs do not tick in the fixture, so omit events they emit themselves.
             born_items.extend(
                 spawn_public
                     .iter()
@@ -5003,14 +5577,28 @@ impl Report {
             // 死亡场景：逐刻比新生成的掉落物和经验球（种类、数量、位置）。
             if let Some(expected_spawns) = &case.spawns {
                 let mut ours_spawns = spawn_snapshot(&level, &spawn_public);
-                // 改坏确认：把挖出来的种子数量改错，证明掉落比较没放松。
-                // Deliberate breakage: corrupt the dug-up seed count to prove the
-                // spawn comparison is not relaxed.
-                if self.break_test.as_deref() == Some("sniffer_drop")
-                    && case.name.starts_with("sniffer_")
+                // 耐久只在读档后死亡掉装的场景里比，和官方一侧的开关一致。
+                // Damage is compared only in the reload-then-death scenes, like the
+                // official side's switch.
+                if !case.name.starts_with("drowned_reload_death_") {
+                    for spawn in &mut ours_spawns {
+                        spawn.damage = None;
+                    }
+                }
+                // 改坏掉落物数量。 / Corrupt the item count.
+                if (self.break_test.as_deref() == Some("sniffer_drop")
+                    && case.name.starts_with("sniffer_"))
+                    || (self.break_test.as_deref() == Some("enderman_drop")
+                        && case.name.starts_with("enderman_carried_death"))
+                    || (self.break_test.as_deref() == Some("slime_drop")
+                        && case.name == "slime_loot")
+                    || (self.break_test.as_deref() == Some("frog_drop")
+                        && case.name.starts_with("frog_tongue_"))
                 {
                     for spawn in &mut ours_spawns {
-                        spawn.count = spawn.count.wrapping_add(1);
+                        if spawn.kind == "item" {
+                            spawn.count = spawn.count.wrapping_add(1);
+                        }
                     }
                 }
                 compare_spawns(
@@ -5121,7 +5709,7 @@ impl Report {
             if let Some(expected) = &case.mob_event_packets
                 && let Some(expected) = expected.get(index)
             {
-                // 只比 `entity_event`（34）和 `set_equipment`（104）；音效不取种子。
+                // 比 `entity_event`（34）、`set_equipment`（104）和 `swing_animation`（123）；音效不取种子。
                 let events = level.entities.take_mob_events();
                 if let Some(packets) = &case.pet_chat {
                     let game = level.game.as_mut().unwrap();
@@ -5143,7 +5731,12 @@ impl Report {
                     }
                 }
                 if let Some(expected) = case.hurt_sounds.as_ref().and_then(|all| all.get(index)) {
-                    let mut ours = hurt_sounds(&events, &tick_effects);
+                    let camel = case.name.starts_with("camel_husk_sound_")
+                        || case.name.starts_with("camel_sound_");
+                    let mut ours = hurt_sounds(&events, &tick_effects, camel);
+                    if camel && self.break_test.as_deref() == Some("camel_voice") {
+                        ours.clear();
+                    }
                     let mut expected = expected.clone();
                     // 官方按发生先后，Bamboo 的生物事件按生物分组：排序后按多重集比。
                     // Vanilla logs in call order while Bamboo groups mob events per mob, so
@@ -5159,7 +5752,7 @@ impl Report {
                 }
                 let ours: Vec<Vec<u8>> = event_packets(&events, || 0)
                     .into_iter()
-                    .filter(|body| matches!(body.first(), Some(34 | 104)))
+                    .filter(|body| matches!(body.first(), Some(34 | 104 | 123)))
                     .collect();
                 compare_packet_list(
                     &mut self.mismatches,
@@ -5258,6 +5851,21 @@ impl Report {
     ///
     /// Grazing scenes: every scene cell holds the official block state this tick.
     fn compare_blocks(&mut self, case: &Case, level: &MobLevel, index: usize) {
+        if let Some([tick, x, y, z]) = case.laid_spawn {
+            let pos = BlockPos::new(x, y, z);
+            let expected = index >= tick as usize;
+            let mut spawn = level
+                .blocks
+                .iter()
+                .filter(|(_, state)| state.0 == mc_bamboo_data::blocks::FROGSPAWN)
+                .map(|(pos, _)| *pos);
+            if spawn.next() != expected.then_some(pos) || spawn.next().is_some() {
+                self.mismatch(format!(
+                    "{} tick {index}: expected frogspawn at {pos:?} from tick {tick}",
+                    case.name
+                ));
+            }
+        }
         let Some(expected) = case.block_steps.as_ref().and_then(|all| all.get(index)) else {
             return;
         };
@@ -5483,7 +6091,7 @@ impl Report {
             plain!(g);
             plain!(rm);
             plain!(w);
-            if name.starts_with("drowned_") {
+            if name.starts_with("drowned_") || name.starts_with("activity_hostile_drowned_") {
                 plain!(swimming);
             }
             bits64!(fd);
@@ -5503,6 +6111,7 @@ impl Report {
             plain!(var);
             plain!(snd);
             plain!(goals);
+            plain!(equip);
             plain!(brain);
             if zombie_style(name) {
                 plain!(rabbit_carrot_ticks);
@@ -5521,7 +6130,13 @@ impl Report {
                 plain!(wolf_body_damage);
                 plain!(wolf_body_count);
             }
-            if name.starts_with("zombie_")
+            if name.starts_with("activity_") {
+                plain!(species);
+                plain!(inheritance);
+                plain!(chest_slots);
+            }
+            if name.starts_with("activity_")
+                || name.starts_with("zombie_")
                 || name.starts_with("drowned_")
                 || name.starts_with("skeleton_horse_")
             {
@@ -5628,6 +6243,24 @@ impl Report {
             for message in &mut self.mismatches[before..] {
                 *message = format!("{break_test}: {message}");
             }
+        }
+    }
+
+    /// 记下这一行重放的场景名。
+    ///
+    /// Record the scene name of one replayed line.
+    fn record_scene(&mut self, line: &str) {
+        self.ran_lines += 1;
+        let label = match serde_json::from_str::<LineLabel>(line) {
+            Ok(LineLabel {
+                name: Some(serde_json::Value::String(name)),
+                ..
+            }) => name,
+            Ok(LineLabel { kind, .. }) => kind,
+            Err(_) => "?".to_owned(),
+        };
+        if self.ran.last() != Some(&label) {
+            self.ran.push(label);
         }
     }
 
@@ -6568,6 +7201,7 @@ impl Report {
                         count,
                         value,
                         seed: None,
+                        brain_seed: None,
                         hr: None,
                         yr: None,
                         uuid: None,
@@ -6575,6 +7209,7 @@ impl Report {
                         genes: None,
                         trusted: None,
                         sleep: None,
+                        damage: None,
                     })
                     .collect();
                 // 只比数量 / 种类 / 物品 / 经验值，不比实体 ID 和速度随机源。
@@ -6638,11 +7273,35 @@ impl Report {
             );
             return Ok(());
         }
-        if !self.mismatches.is_empty() {
+        let mut names = self.ran.clone();
+        names.sort_unstable();
+        names.dedup();
+        println!(
+            "mob oracle ran {} scene lines, {} distinct scenes",
+            self.ran_lines,
+            names.len()
+        );
+        if self.only.is_some() {
+            println!("scenes: {}", names.join(", "));
+        }
+        if let Some(only) = &self.only
+            && self.ran_lines == 0
+        {
+            return Err(format!("mob oracle: --only {only} matched no scene"));
+        }
+        if !self.mismatches.is_empty() || !self.table_mismatches.is_empty() {
+            let capped = if self.mismatches.len() >= self.show {
+                format!(" (capped at --show {}; more may be hidden)", self.show)
+            } else {
+                String::new()
+            };
+            let mut lines = self.mismatches.clone();
+            lines.extend(self.table_mismatches.iter().cloned());
             return Err(format!(
-                "mob oracle: {} mismatches\n{}",
+                "mob oracle: {} scene mismatches{capped}, {} header table mismatches\n{}",
                 self.mismatches.len(),
-                self.mismatches.join("\n")
+                self.table_mismatches.len(),
+                lines.join("\n")
             ));
         }
         self.natural_spawns.check()?;
@@ -6684,7 +7343,7 @@ struct BundleUseStepJson {
     using: i32,
     selected: i32,
     contents: Vec<[i64; 2]>,
-    drops: Vec<[i64; 10]>,
+    drops: Vec<[i64; 11]>,
 }
 
 impl PartialEq<mc_bamboo_game::BundleUseStep> for BundleUseStepJson {
@@ -6828,6 +7487,8 @@ struct EffectScene {
 #[derive(Debug, Deserialize, PartialEq)]
 struct PlayerEffectStepJson {
     hp: i32,
+    max_hp: i32,
+    luck: i64,
     abs: i32,
     ht: i32,
     hd: i32,
@@ -6844,6 +7505,8 @@ struct PlayerEffectStepJson {
 impl PartialEq<mc_bamboo_game::PlayerEffectStep> for PlayerEffectStepJson {
     fn eq(&self, other: &mc_bamboo_game::PlayerEffectStep) -> bool {
         self.hp == other.hp
+            && self.max_hp == other.max_hp
+            && self.luck == other.luck
             && self.abs == other.abs
             && self.ht == other.ht
             && self.hd == other.hd
@@ -7279,6 +7942,7 @@ fn spawn_snapshot(
                 count,
                 value,
                 seed: None,
+                brain_seed: None,
                 hr: None,
                 yr: None,
                 uuid: None,
@@ -7293,9 +7957,29 @@ fn spawn_snapshot(
                     _ => None,
                 },
                 sleep: None,
+                damage: match &public.kind {
+                    KindPublic::Item { stack, .. } => item_damage(stack),
+                    _ => None,
+                },
             })
         })
         .collect()
+}
+
+/// 物品的 `minecraft:damage`，0 或不可损坏时是 `None`（和官方 `getDamageValue() != 0` 对齐）。
+///
+/// An item's `minecraft:damage`; `None` for 0 or an undamageable item (matching vanilla's
+/// `getDamageValue() != 0`).
+fn item_damage(stack: &ItemStack) -> Option<i32> {
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+    match defaults::resolve(
+        stack.item,
+        &stack.patch(),
+        mc_bamboo_data::registries::data_component_type::DAMAGE,
+    ) {
+        Some(ComponentValue::Damage(damage)) if *damage != 0 => Some(*damage),
+        _ => None,
+    }
 }
 
 /// 右键交互逐刻比对：结果类别和交回玩家手里的物品。
@@ -7372,6 +8056,14 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
             mob.panda.hidden_gene = panda::Gene::from_id(i32::from(hidden));
             panda::set_attributes(mob);
         }
+        // 大脑幼崽：照 `prepare_entity` 的顺序用官方的状态重新播洗牌种子、抽传感器延迟。
+        // Brain calf: reseed the shuffles and redraw the sensor delays from the official
+        // state, in `prepare_entity` order.
+        if let (Some(base), Some(brain)) = (setup.brain_seed, mob.brain.as_mut()) {
+            let mut random = JavaRandom::from_state(base);
+            brain.seed_shuffles(base);
+            brain.randomly_delay_start(&mut random);
+        }
         mob.y_head_rot = hr;
         mob.y_head_rot_o = hr;
         mob.y_rot_o = yr;
@@ -7426,6 +8118,7 @@ fn compare_spawns(
             ours.kind == expected.kind
                 && ours.item == expected.item
                 && ours.count == expected.count
+                && ours.damage == expected.damage
                 && ours.value == expected.value
                 && ours.x == expected.x
                 && ours.y == expected.y
@@ -7452,18 +8145,20 @@ fn compare_spawns(
 fn hurt_sounds(
     events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
     effects: &[mc_bamboo_blocks::Effect],
+    all: bool,
 ) -> Vec<[i64; 7]> {
     fn wanted(sound: i32, source: u8) -> bool {
         let name = mc_bamboo_data::sounds::SOUND_EVENTS
             .get(sound as usize)
             .map_or("", |def| def.name);
-        // 海龟产卵音也算进来（和 Java 一侧同一个筛选）。
-        // The turtle lay sound counts too (the same filter as the Java side).
+        // 海龟和青蛙的产卵声也比较声源和位置。
+        // Compare the source and position of both laying sounds.
         source != mc_bamboo_data::sounds::PLAYERS.id()
             && (name == "minecraft:enchant.thorns.hit"
                 || name.ends_with(".hurt")
                 || name.ends_with(".death")
-                || name == "minecraft:entity.turtle.lay_egg")
+                || name == "minecraft:entity.turtle.lay_egg"
+                || name == "minecraft:entity.frog.lay_spawn")
     }
     let row = |sound: i32, source: u8, at: Vec3, volume: f32, pitch: f32| {
         [
@@ -7479,24 +8174,11 @@ fn hurt_sounds(
     let mut out = Vec::new();
     for (_, mob_events) in events {
         for event in mob_events {
-            if let mc_bamboo_blocks::entity::mob::MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
+            if let Some((sound, source, position, volume, pitch)) = event.heard() {
                 let id = i32::from(mc_bamboo_data::sounds::sound_event(sound));
-                let source = if *hostile {
-                    mc_bamboo_data::sounds::HOSTILE
-                } else {
-                    mc_bamboo_data::sounds::NEUTRAL
-                }
-                .id();
-                if wanted(id, source) {
-                    out.push(row(id, source, *position, *volume, *pitch));
+                let source = source.id();
+                if all || wanted(id, source) {
+                    out.push(row(id, source, position, volume, pitch));
                 }
             }
         }
@@ -7512,7 +8194,7 @@ fn hurt_sounds(
             pitch,
             ..
         } = effect
-            && wanted(*sound, source.id())
+            && (all || wanted(*sound, source.id()))
         {
             out.push(row(
                 *sound,
@@ -7586,6 +8268,27 @@ fn compare_packet_list(
             return;
         }
     }
+}
+
+fn take_swings(level: &mut MobLevel) -> Vec<String> {
+    swings_in(&level.entities.take_mob_events())
+}
+
+/// 一批生物事件里的挥手包，和 [`take_swings`] 一样，但不取走事件，同一批还要比别的。
+///
+/// The swing packets among a batch of mob events, for callers that compare the same
+/// batch for something else too.
+fn swings_in(
+    events: &[(
+        mc_bamboo_blocks::entity::EntityUid,
+        Vec<mc_bamboo_blocks::entity::mob::MobEvent>,
+    )],
+) -> Vec<String> {
+    event_packets(events, || 0)
+        .into_iter()
+        .filter(|packet| packet.first() == Some(&123))
+        .map(|packet| hex(&packet))
+        .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -7667,6 +8370,7 @@ fn try_sleep(level: &mut MobLevel, ticks: &mut BlockTicks, case: &Case, head: Bl
         may_build: true,
         prevents_block_drops: creative,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let hit = BlockHit {
@@ -8008,6 +8712,13 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         values
     });
     CowStep {
+        species: mob.mob_type.entity_type(),
+        inheritance: mob.mob_type.is_equine().then(|| equine::state(entity)),
+        chest_slots: mob
+            .equine
+            .as_ref()
+            .filter(|state| state.chested)
+            .map_or(0, |state| state.chest_items.len()),
         x: entity.position.x.to_bits() as i64,
         y: entity.position.y.to_bits() as i64,
         z: entity.position.z.to_bits() as i64,
@@ -8054,11 +8765,29 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         lr,
         goals: mob.goals.running_names_of(mob).join(" "),
         path,
-        target: mob.target.unwrap_or(-1),
+        target: if matches!(
+            mob.mob_type,
+            mc_bamboo_blocks::entity::mob::MobType::Breeze
+                | mc_bamboo_blocks::entity::mob::MobType::Zoglin
+                | mc_bamboo_blocks::entity::mob::MobType::Hoglin
+        ) {
+            mob.brain.as_ref().and_then(|brain| {
+                brain
+                    .memories
+                    .entity(mc_bamboo_blocks::entity::mob::brain::memory::MemoryType::AttackTarget)
+            })
+        } else {
+            mob.target
+        }
+        .unwrap_or(-1),
         // 僵尸式场景额外比较僵尸和马科的幼年标志；其他动物比较 age。
         // Zombie-style scenes compare the baby flag for zombies and equines; other animals use age.
         baby: (mob.mob_type.uses_baby_metadata() || mob.mob_type.is_equine()) && mob.is_baby(),
-        aggr: mob.aggressive,
+        aggr: if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Panda {
+            mob.panda.is_aggressive()
+        } else {
+            mob.aggressive
+        },
         caravan_head: mob.equine.as_ref().and_then(|e| e.caravan.head),
         doors: mob.can_break_doors,
         ph: 0,
@@ -8253,12 +8982,21 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.spellcaster.current_spell.id(),
         ),
         MobType::Ravager => format!(
-            "ravager:{}:{}:{}:{}:{}",
+            "ravager:{}:{}:{}:{}:{}:{}",
             mob.raider.wave,
             mc_bamboo_blocks::entity::mob::raider::is_captain(mob),
             mob.ravager.attack_tick,
             mob.ravager.stunned_tick,
-            mob.ravager.roar_tick
+            mob.ravager.roar_tick,
+            // 移速实例：建了就是基础值的位，没建是 `-`。
+            // The speed instance: the base bits once created, `-` before.
+            mob.attributes
+                .get(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                .filter(|speed| speed.instantiated)
+                .map_or_else(
+                    || "-".to_owned(),
+                    |speed| format!("{:x}", speed.base.to_bits())
+                )
         ),
         MobType::Vindicator => format!(
             "raider:{}:{}",
@@ -8274,7 +9012,11 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 ""
             }
         ),
-        MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        MobType::Chicken => format!(
+            "{}|egg{}",
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant),
+            mob.egg_time
+        ),
         MobType::Piglin | MobType::PiglinBrute => piglin::state(mob),
         // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
         // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
@@ -8312,13 +9054,23 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Panda => format!(
-            "g{}/{}|u{}|n{}|e{}|f{}",
+            "g{}/{}|u{}|n{}|e{}|f{}|look{}",
             mob.panda.main_gene.id(),
             mob.panda.hidden_gene.id(),
             mob.panda.unhappy_counter,
             mob.panda.sneeze_counter,
             mob.panda.eat_counter,
             mob.panda.flags,
+            mob.goals
+                .goals
+                .iter()
+                .find_map(|g| match g.goal {
+                    mc_bamboo_blocks::entity::mob::goals::Goal::LookAtPlayer {
+                        look_time, ..
+                    } if g.running => Some(look_time),
+                    _ => None,
+                })
+                .unwrap_or(-1),
         ),
         MobType::Ocelot => format!(
             "t{}|c{}|s{}",
@@ -8340,6 +9092,38 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.tame
                 .owner
                 .map_or_else(|| "-".to_owned(), |uuid| uuid_text(&uuid)),
+        ),
+        // 美西螈：花色、装死、桶装。
+        // Axolotls: variant, playing dead and from-bucket.
+        MobType::Axolotl => format!(
+            "axolotl:{}|{}|{}",
+            mob.axolotl.variant,
+            u8::from(mob.axolotl.playing_dead),
+            u8::from(mob.axolotl.from_bucket),
+        ),
+        MobType::Armadillo => format!(
+            "armadillo:{}|{}|{}",
+            mob.armadillo.state.name(),
+            mob.armadillo.in_state_ticks,
+            mob.armadillo.scute_time,
+        ),
+        MobType::Camel | MobType::CamelHusk => format!(
+            "camel:{}|{}",
+            mob.camel.pose == mc_bamboo_blocks::entity::mob::camel::Pose::Sitting,
+            mob.camel.last_pose_change_tick,
+        ),
+        // 鹦鹉螺：驯服。 / Nautiluses: tamed.
+        MobType::Cod | MobType::Salmon | MobType::TropicalFish => format!(
+            "school:{}|{}|{}",
+            mob.fish.variant,
+            mob.fish.school_size,
+            mob.fish.leader.unwrap_or(-1)
+        ),
+        MobType::Pufferfish => format!("puff:{}", mob.fish.puff_state),
+        MobType::Nautilus | MobType::ZombieNautilus => format!(
+            "nautilus:{}|{}",
+            u8::from(mob.tame.is_tame()),
+            mob.tame.owner.as_ref().map(uuid_text).unwrap_or_default()
         ),
         MobType::Parrot => format!(
             "t{}|o{}|s{}|v{}|r{}",
@@ -8366,7 +9150,8 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
                 .to_bits() as i64,
         ),
-        _ => mob.variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+            .into_owned(),
     }
 }
 
@@ -8390,10 +9175,16 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
                 )
             })
             .unwrap_or(-1);
-        return Some([mob.frog.variant.key().to_owned(), cooldown.to_string()]);
+        return Some([
+            mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant).into_owned(),
+            cooldown.to_string(),
+        ]);
     }
     let variant = match mob.mob_type {
-        MobType::Chicken => mob.variant.name().to_owned(),
+        MobType::Chicken => {
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+                .into_owned()
+        }
         MobType::Cow | MobType::Pig | MobType::Sheep => farm_variant(mob),
         _ => return None,
     };
@@ -8406,16 +9197,24 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
 fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
     use mc_bamboo_blocks::entity::mob::MobType;
     match mob.mob_type {
-        MobType::Pig => mob.pig_sound_variant.name().to_owned(),
-        MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
-        MobType::Cat => mob.cat.sound_variant_name().to_owned(),
-        MobType::Parrot | MobType::Strider => String::new(),
+        MobType::Pig | MobType::Chicken => {
+            let id = mc_bamboo_blocks::entity::mob::farm_variant::sound_of(mob);
+            mc_bamboo_blocks::entity::mob::farm_variant::sound_name(mob.mob_type, id).into_owned()
+        }
+        MobType::Cat => mob.cat.sound_variant_name().into_owned(),
+        MobType::Parrot | MobType::Strider | MobType::Nautilus | MobType::ZombieNautilus => {
+            String::new()
+        }
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear
         | MobType::Panda
         | MobType::Ocelot => String::new(),
-        _ => mob.sound_variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::sound_name(
+            mc_bamboo_blocks::entity::mob::MobType::Cow,
+            mob.sound_variant,
+        )
+        .into_owned(),
     }
 }
 
@@ -8426,7 +9225,7 @@ fn describe_farm_animal(
     view: &mut mc_bamboo_loot::EntityView,
     kind: mc_bamboo_blocks::entity::mob::MobType,
     wool: u8,
-    variant: Option<mc_bamboo_blocks::entity::mob::CowVariant>,
+    variant: Option<i32>,
 ) {
     use mc_bamboo_blocks::entity::mob::MobType;
     match (kind, variant) {
@@ -8449,7 +9248,10 @@ fn describe_farm_animal(
         (MobType::Chicken, Some(variant)) => {
             view.components.insert(
                 "minecraft:chicken/variant".to_owned(),
-                serde_json::Value::String(variant.name().to_owned()),
+                serde_json::Value::String(
+                    mc_bamboo_blocks::entity::mob::farm_variant::coat_name(kind, variant)
+                        .into_owned(),
+                ),
             );
         }
         _ => {}
@@ -8524,4 +9326,132 @@ pub(super) fn game_event_line(
             .affected_state
             .map_or(-1, |state| i64::from(state.0))
     )
+}
+
+#[test]
+fn behavior_matrix_covers_every_mob_once() {
+    use mc_bamboo_blocks::entity::mob::MobType;
+    use std::collections::BTreeSet;
+
+    let mut missing: BTreeSet<_> = MobType::ALL
+        .iter()
+        .map(|kind| kind.name().trim_start_matches("minecraft:"))
+        .collect();
+    for row in include_str!("../../../docs/mob-behavior-coverage.md")
+        .lines()
+        .filter(|row| row.starts_with("| `"))
+    {
+        let cells: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
+        let name = cells[0].trim_matches('`');
+        assert!(missing.remove(name), "duplicate or unknown {name}");
+        assert_eq!(cells.len(), 11, "{name}");
+        for cell in &cells[1..] {
+            let sample = cell.strip_prefix("单 ").unwrap_or(cell);
+            assert!(
+                matches!(*cell, "缺" | "—")
+                    || (sample.starts_with('`') && sample.ends_with('`') && sample.len() > 2),
+                "{name}: {cell}"
+            );
+        }
+    }
+    assert!(missing.is_empty(), "missing {missing:?}");
+}
+
+#[test]
+fn behavior_matrix_statistics_match_cells() {
+    let doc = include_str!("../../../docs/mob-behavior-coverage.md");
+    let header = doc
+        .lines()
+        .find(|line| line.starts_with("| 类型 |"))
+        .unwrap();
+    let mut total = [0; 4];
+    let labels = header.trim_matches('|').split('|').skip(1).map(str::trim);
+    for (index, label) in labels.enumerate() {
+        let mut counts = [0; 4];
+        for row in doc.lines().filter(|line| line.starts_with("| `")) {
+            let cell = row.split('|').nth(index + 2).unwrap().trim();
+            let column = match cell {
+                "—" => 3,
+                "缺" => 2,
+                _ if cell.starts_with("单 ") => 1,
+                _ => 0,
+            };
+            counts[column] += 1;
+            total[column] += 1;
+        }
+        let [full, single, missing, absent] = counts;
+        let expected = format!("| {label} | {full} | {single} | {missing} | {absent} |");
+        assert!(doc.lines().any(|line| line == expected), "{expected}");
+    }
+    let [full, single, missing, absent] = total;
+    let expected = format!("| 合计 | {full} | {single} | {missing} | {absent} |");
+    assert!(doc.lines().any(|line| line == expected), "{expected}");
+}
+
+#[test]
+fn behavior_matrix_names_match_registered_scenes() {
+    use std::collections::BTreeSet;
+
+    let output = crate::official_program("java", crate::MOB_ORACLE_SOURCE)
+        .expect("prepare scene list")
+        .arg("--list-behaviors")
+        .output()
+        .expect("list behavior scenes");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let names = String::from_utf8(output.stdout).expect("UTF-8 scene names");
+    let registered: BTreeSet<_> = names.lines().collect();
+    let mut missing = BTreeSet::new();
+    // 矩阵跳过实体名，边界说明表只取第二列。
+    // Skip the type column and use only the scene column in the examples table.
+    for row in include_str!("../../../docs/mob-behavior-coverage.md")
+        .lines()
+        .filter(|row| row.starts_with("| "))
+    {
+        let columns = if row.starts_with("| `") { 10 } else { 1 };
+        for cell in row.split('|').skip(2).take(columns) {
+            for prefix in cell.split('`').skip(1).step_by(2) {
+                if !registered
+                    .range(prefix..)
+                    .next()
+                    .is_some_and(|name| name.starts_with(prefix))
+                {
+                    missing.insert(prefix);
+                }
+            }
+        }
+    }
+    let village = include_str!("../../../docs/village-world-coverage.md");
+    let (mut ticks, mut events) = (0, 0);
+    for row in village.lines().filter(|row| row.starts_with("| ")).skip(1) {
+        let cells: Vec<_> = row.split('|').map(str::trim).collect();
+        assert_eq!(cells.len(), 7, "{row}");
+        match cells[3] {
+            "逐刻" => ticks += 1,
+            "逐事件" => events += 1,
+            _ => panic!("missing village coverage: {row}"),
+        }
+        for entry in cells[4].split('、') {
+            let name = entry
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .expect("quoted scene");
+            if !matches!(name, crate::TRADE_COMMAND | crate::POI_COMMAND)
+                && !registered.contains(name)
+            {
+                missing.insert(name);
+            }
+        }
+    }
+    assert!(village.contains(&format!(
+        "共 {} 项，逐刻 {ticks} 项，逐事件 {events} 项。",
+        ticks + events
+    )));
+    assert!(
+        missing.is_empty(),
+        "unregistered scene prefixes: {missing:?}"
+    );
 }

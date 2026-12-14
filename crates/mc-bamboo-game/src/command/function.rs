@@ -43,12 +43,16 @@ pub(crate) const SUGGESTION: &str = "minecraft:ask_server";
 ///
 /// Official `ComponentUtils.formatList`: entries are separated by `", "`.
 pub(crate) fn format_list(entries: impl IntoIterator<Item = Component>) -> Component {
-    let mut list = Component::text("");
-    for (index, entry) in entries.into_iter().enumerate() {
-        if index > 0 {
-            list = list.extra(Component::text(", "));
-        }
-        list = list.extra(entry);
+    let mut entries = entries.into_iter().peekable();
+    let Some(first) = entries.next() else {
+        return Component::text("");
+    };
+    if entries.peek().is_none() {
+        return first;
+    }
+    let mut list = Component::text("").extra(first);
+    for entry in entries {
+        list = list.extra(Component::text(", ")).extra(entry);
     }
     list
 }
@@ -191,7 +195,11 @@ fn arguments(
         )),
         [] => Err(fail_with(
             "arguments.nbtpath.nothing_found",
-            [path_text.to_owned().into()],
+            [path
+                .not_found_prefix(&whole)
+                .unwrap_or(path_text)
+                .to_owned()
+                .into()],
         )),
         _ => Err(fail("commands.data.get.multiple")),
     }
@@ -226,7 +234,7 @@ fn queue(
                 [function.id.to_string().into(), failure.message.into()],
             )
         })?;
-        exec::queue_call(body, function_source, callback, return_parent);
+        exec::queue_call(&function.id, body, function_source, callback, return_parent);
         Ok::<(), CommandFail>(())
     };
     if returning {
@@ -324,10 +332,21 @@ pub(crate) fn function(
                 Callback::EMPTY,
             );
         }
-        // `execute store ... run function`：就地跑完，把返回值留给 `store`（设计稿第 4 节）。
-        // `execute store ... run function`: run in place and leave the return value for
-        // `store` (design section 4).
         let (callback, slot) = exec::slot();
+        if !mode.returning {
+            // `execute store ... run function`：这里只排好调用（官方 `runGuarded` 对每个
+            // 来源都先做这一段），`/execute` 等全部来源排完再依次就地跑完、把返回值交给
+            // `store`（设计稿第 4 节）。
+            // `execute store ... run function`: only queue the call here (vanilla
+            // `runGuarded` does this part for every source first); `/execute` runs the
+            // calls in place one by one after all sources and hands each return value to
+            // `store` (design section 4).
+            return exec::stage(slot, || {
+                queue(functions, arguments.as_ref(), sender, false, callback)
+            });
+        }
+        // `return run function` 下面挂着 `store`：就地跑完。
+        // `return run function` with a `store` waiting: run it in place.
         let mut outcome = Ok(());
         exec::run_in_place(port, region, None, |_, _| {
             outcome = queue(
@@ -413,7 +432,7 @@ pub(crate) fn return_run(
     let action = commands().actions.get(tail.action).copied().flatten();
     let mode = TailMode {
         returning: true,
-        wants_result: exec::tail_mode().wants_result,
+        ..exec::tail_mode()
     };
     if !custom {
         exec::increment_cost();

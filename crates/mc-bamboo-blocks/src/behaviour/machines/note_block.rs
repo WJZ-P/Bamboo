@@ -58,6 +58,12 @@ fn play_note(state: BlockState, world: &mut World, pos: BlockPos, source: Option
     if !works_above_note_block(instrument) && !world.block_state(pos.above()).is_air() {
         return;
     }
+    // 世界方块事件拒绝时不排方块事件，也不发 `NOTE_BLOCK_PLAY`。
+    // A veto queues no block event and emits no `NOTE_BLOCK_PLAY`.
+    let note = u8::try_from(state.get(NOTE)).unwrap_or(0);
+    if world.vetoes_note(source.map(|actor| actor.uid), pos, instrument as u8, note) {
+        return;
+    }
     world.block_event(pos, state.block(), 0, 0);
     let context = source.map_or_else(Default::default, |actor| {
         crate::game_event::dispatch::EventContext::for_actor(actor, None)

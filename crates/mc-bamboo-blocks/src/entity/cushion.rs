@@ -367,13 +367,22 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     if !bounding_box(me.position).collided_along_vector(Vec3::default(), &[fluid_box]) {
         return false;
     }
+    let lava = fluid.is_tagged(fluid_tags::LAVA);
+    let ignite = lava
+        && !super::hooks::rejects_combust(
+            me,
+            me.kind.entity_type(),
+            super::hooks::CombustCause::Lava,
+            300,
+        );
     let EntityKind::Cushion(cushion) = &mut me.kind else {
         return false;
     };
-    if fluid.is_tagged(fluid_tags::LAVA) {
-        cushion.base.ticks_frozen = 0;
-        // `igniteForSeconds(15)`。
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+    if lava {
+        if ignite {
+            cushion.base.ticks_frozen = 0;
+            me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+        }
         // `BlockAttachedEntity.hurtServer`：`Invulnerable` 挡住岩浆；没有来源实体，两道玩家门
         // 和 `mobGriefing` 都不管。
         // `BlockAttachedEntity.hurtServer`: `Invulnerable` blocks lava; there is no
@@ -427,7 +436,12 @@ pub(crate) fn break_from_tick(
 ///
 /// `Cushion.dropItem`: the break sound and wool particles; nothing drops when
 /// `entityDrops` is off or a creative player broke it.
-pub(crate) fn apply_drop(world: &mut crate::world::World, position: Vec3, drop: CushionDrop) {
+pub(crate) fn apply_drop(
+    world: &mut crate::world::World,
+    source: Option<super::hooks::Subject>,
+    position: Vec3,
+    drop: CushionDrop,
+) {
     if !drop.silent {
         world.play_sound(
             position,
@@ -459,7 +473,7 @@ pub(crate) fn apply_drop(world: &mut crate::world::World, position: Vec3, drop: 
     if world.block_game_rules().entity_drops && !drop.creative_breaker {
         let stack =
             super::hanging::item_with_custom_name(item_of(drop.color), drop.custom_name.as_ref());
-        let spawned = world.spawn_at_location(position, stack);
+        let spawned = world.drop_from_snapshot(source, position, stack);
         // 闪电来源：`setInvulnerableTime(20)`，同一道闪电后面几刻劈不碎它。
         // A lightning cause: `setInvulnerableTime(20)`, so the same bolt's later
         // ticks cannot destroy it.
@@ -513,7 +527,8 @@ pub(crate) fn hurt(
     let uid = entity.id;
     super::hanging::remove_killed(world, entity);
     super::hanging::emit_entity_die(world, position, uid, source.source_entity);
-    apply_drop(world, position, drop);
+    let origin = world.drop_source(|| super::hooks::drop_subject(entity));
+    apply_drop(world, origin, position, drop);
     true
 }
 
@@ -535,11 +550,12 @@ pub(crate) fn break_and_drop(world: &mut crate::world::World, uid: EntityUid, li
     if drop.is_some() {
         entity.discard();
     }
+    let source = world.drop_source(|| super::hooks::drop_subject(&entity));
     world.put_entity_for_hanging(entity);
     if let Some(drop) = drop {
         world.remove_entity(uid);
         super::hanging::emit_entity_die(world, position, uid, None);
-        apply_drop(world, position, drop);
+        apply_drop(world, source, position, drop);
     }
 }
 
@@ -649,6 +665,21 @@ mod tests {
     }
 
     #[test]
+    fn drop_veto_keeps_cushion_identity_after_lightning_breaks_it() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let seat = Entity::cushion(Vec3::new(0.5, 64., 0.5), 14);
+        let kind = seat.kind.entity_type();
+        let uid = world.spawn_entity(seat);
+        break_and_drop(&mut world, uid, true);
+        assert!(world.live_entities().is_empty());
+        assert_eq!(testing::kinds(&sink), [kind]);
+    }
+
+    #[test]
     fn lightning_drop_survives_until_the_twentieth_tick() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::default();
@@ -670,7 +701,7 @@ mod tests {
             world.tick_entities();
             assert!(world.with_listed_entity_mut(item.id, &mut |entity| {
                 assert_eq!(entity.ground().unwrap().invulnerable_time, left);
-                entity.thunder_hit_item();
+                entity.thunder_hit_item(17);
                 assert_eq!(entity.removed, left == 0);
             }));
         }

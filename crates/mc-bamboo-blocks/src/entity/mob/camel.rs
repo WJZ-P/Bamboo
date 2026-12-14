@@ -154,7 +154,7 @@ fn body_anchor_y(
     } else {
         STANDUP_DURATION_TICKS
     };
-    let pose_time = time - camel.last_pose_change_tick.abs();
+    let pose_time = time.wrapping_sub(camel.last_pose_change_tick.wrapping_abs());
     let transition = pose_time < length;
     if transition {
         let (split, weight) = match (sitting, first) {
@@ -232,7 +232,7 @@ pub fn is_camel_sitting(mob: &Mob) -> bool {
 
 /// `getPoseTime()`：`gameTime - abs(LAST_POSE_CHANGE_TICK)`。
 pub fn pose_time(mob: &Mob, time: i64) -> i64 {
-    time - mob.camel.last_pose_change_tick.abs()
+    time.wrapping_sub(mob.camel.last_pose_change_tick.wrapping_abs())
 }
 
 /// `isInPoseTransition()`：`poseTime < (坐着 ? 40 : 52)`。
@@ -252,14 +252,16 @@ pub fn refuse_to_move(mob: &Mob, time: i64) -> bool {
     is_camel_sitting(mob) || is_in_pose_transition(mob, time)
 }
 
-/// `canCamelChangePose()`：目标姿势不会窒息。对拍场景都在开阔平地，站着坐着都放得下，
-/// 恒为真；真正做 `wouldNotSuffocateAtTargetPose` 需要碰撞箱，留给已知限制。
+/// `wouldNotSuffocateAtTargetPose` 只检查目标姿势的方块碰撞。两种姿势宽度相同。
 ///
-/// `canCamelChangePose()`: the target pose would not suffocate. Oracle scenes are on open
-/// flat ground where both poses fit, so this is always true; a faithful
-/// `wouldNotSuffocateAtTargetPose` needs the bounding box and is left a known limitation.
-pub(super) fn can_camel_change_pose(_mob: &Mob) -> bool {
-    true
+/// `wouldNotSuffocateAtTargetPose` checks blocks at the target pose. Both poses have the same width.
+pub(super) fn can_camel_change_pose(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+    let mut bounds = me.bounding_box();
+    let (_, height, _) = dimensions(mob.is_baby(), !is_camel_sitting(mob));
+    bounds.max_y = bounds.min_y + f64::from(height);
+    ctx.blocks()
+        .block_collisions(bounds, me.mob_collision_context(mob))
+        .is_empty()
 }
 
 /// `resetLastPoseChangeTick(long)`：同步字段赋值。
@@ -373,10 +375,20 @@ pub(super) fn before_move_control(
         && !super::leash::is_leashed(mob)
         && is_camel_sitting(mob)
         && !is_in_pose_transition(mob, time)
-        && can_camel_change_pose(mob)
+        && can_camel_change_pose(me, mob, ctx)
     {
         stand_up_in(me, mob, ctx, time);
     }
+}
+
+/// `Camel.onSyncedDataUpdated` 在首刻之后才响应 DASH 变化，已有的倒计时不会重新开始。
+///
+/// A DASH change after the first tick starts the cooldown only if it is idle.
+pub(super) fn set_dashing(me: &Entity, mob: &mut Mob, dashing: bool) {
+    if mob.camel.dashing != dashing && !me.first_tick && mob.camel.dash_cooldown == 0 {
+        mob.camel.dash_cooldown = DASH_COOLDOWN_TICKS;
+    }
+    mob.camel.dashing = dashing;
 }
 
 /// `Camel.tick` 在 `super.tick()` 之后：冲刺标志复位、冷却倒数、`refuseToMove` 夹头、
@@ -387,14 +399,32 @@ pub(super) fn before_move_control(
 pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.camel.dashing
         && mob.camel.dash_cooldown < 50
-        && (me.on_ground || me.in_water || !me.passengers.is_empty())
+        && (me.on_ground || living::is_in_liquid(me, mob) || me.vehicle.is_some())
     {
-        mob.camel.dashing = false;
+        set_dashing(me, mob, false);
     }
     if mob.camel.dash_cooldown > 0 {
         mob.camel.dash_cooldown -= 1;
         if mob.camel.dash_cooldown == 0 {
-            living::play_sound(me, mob, "minecraft:entity.camel.dash_ready", 1.0, 1.0);
+            // 直接由世界在方块中心播放，不走实体的静音判断。
+            // The level plays this at the block center even for a silent camel.
+            let pos = me.block_position();
+            mob.events.push(super::MobEvent::Sound {
+                sound: if mob.mob_type == MobType::CamelHusk {
+                    "minecraft:entity.camel_husk.dash_ready"
+                } else {
+                    "minecraft:entity.camel.dash_ready"
+                },
+                volume: 1.0,
+                pitch: 1.0,
+                position: mc_bamboo_core::Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ),
+                hostile: false,
+                seed: None,
+            });
         }
     }
     let time = ctx.blocks().game_time();
@@ -462,10 +492,8 @@ impl Behavior {
             && pose_time(mob, cx.time) >= RANDOM_SITTING_MINIMAL_POSE_TICKS
             && !super::leash::is_leashed(mob)
             && cx.me.on_ground
-            && mob
-                .controlling_passenger(cx.me.passengers.first().copied())
-                .is_none()
-            && can_camel_change_pose(mob)
+            && !super::goals::has_controlling_passenger(cx.me, mob, cx.ctx)
+            && can_camel_change_pose(cx.me, mob, cx.ctx)
     }
 
     pub(super) fn start(&self, cx: &mut Cx) {
@@ -675,6 +703,14 @@ pub fn read_pose(mob: &mut Mob, pose_tick: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pose_time_wraps_for_the_minimum_saved_tick() {
+        let mut mob = Mob::new(MobType::Camel);
+        read_pose(&mut mob, i64::MIN);
+        assert_eq!(pose_time(&mob, 1000), i64::MIN + 1000);
+        assert!(is_in_pose_transition(&mob, 1000));
+    }
 
     /// 场景里的骆驼 `LAST_POSE_CHANGE_TICK = 0`：`gameTime` 小于是过渡、大于是站直。
     /// A scene camel has `LAST_POSE_CHANGE_TICK = 0`: transitioning early, standing later.

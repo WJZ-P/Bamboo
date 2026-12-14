@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use mc_bamboo_command::{ParsedCommand, Value, argument::matches_sub_str};
 use mc_bamboo_protocol::{
-    components::java_hash::hash_set_order,
+    components::java_hash::TagCapacity,
     text::{Component, TranslateArg},
 };
 
@@ -75,27 +75,32 @@ fn tags_of(region: &Region, target: Target) -> &[String] {
 ///
 /// Edit one target's tag set. `change` runs only when it will really change something,
 /// so an untouched entity row is not rewritten.
-fn edit(region: &mut Region, target: Target, change: impl FnOnce(&mut Vec<String>)) {
+fn edit(
+    region: &mut Region,
+    target: Target,
+    change: impl FnOnce(&mut Vec<String>, &mut TagCapacity),
+) {
     match target {
         Target::Player(id) => {
             if let Some(player) = region.players.get_mut(&id) {
-                change(&mut player.tags);
+                change(&mut player.tags, &mut player.tag_capacity);
             }
         }
         Target::World(uid) => {
-            region
-                .entities
-                .with_mut(uid, |entity| change(entity.tags_mut()));
+            region.entities.with_mut(uid, |entity| {
+                let mut capacity = std::mem::take(&mut entity.tag_capacity);
+                change(entity.tags_mut(), &mut capacity);
+                entity.tag_capacity = capacity;
+            });
         }
     }
 }
 
 /// 官方 `Entity.addTag`：已有 1024 个或已经有这个标签时返回假，否则加进集合。新标签按
-/// `HashSet` 的遍历顺序插到该在的位置（同一个桶里的按加入先后）。
+/// `HashSet` 的遍历顺序插到该在的位置。
 ///
 /// Official `Entity.addTag`: false when there are already 1024 tags or the tag is present;
-/// otherwise it joins the set, placed where `HashSet` iteration would put it (insertion
-/// order within a bucket).
+/// otherwise it joins the set, placed where `HashSet` iteration would put it.
 pub(crate) fn would_add(tags: &[String], name: &str) -> bool {
     tags.len() < MAX_TAGS && !tags.iter().any(|tag| tag == name)
 }
@@ -103,9 +108,8 @@ pub(crate) fn would_add(tags: &[String], name: &str) -> bool {
 /// 把 `name` 加进按 `HashSet` 顺序排的标签表；调用方先用 [`would_add`] 判过。
 ///
 /// Add `name` to a tag list kept in `HashSet` order; the caller checked [`would_add`].
-pub(crate) fn insert(tags: &mut Vec<String>, name: &str) {
-    tags.push(name.to_owned());
-    *tags = hash_set_order(std::mem::take(tags));
+pub(crate) fn insert(tags: &mut Vec<String>, capacity: &mut TagCapacity, name: &str) {
+    capacity.insert(tags, name);
 }
 
 fn add_or_remove(
@@ -128,11 +132,11 @@ fn add_or_remove(
             current.contains(&name)
         };
         if changed {
-            edit(region, target, |tags| {
+            edit(region, target, |tags, capacity| {
                 if adding {
-                    insert(tags, &name);
+                    insert(tags, capacity, &name);
                 } else {
-                    tags.retain(|tag| *tag != name);
+                    capacity.remove(tags, &name);
                 }
             });
         }

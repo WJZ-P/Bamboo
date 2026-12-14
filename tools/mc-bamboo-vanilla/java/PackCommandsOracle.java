@@ -91,6 +91,27 @@ class PackCommandsOracle {
                 ExecuteOracle.set(PlayerList.class, official.server.getPlayerList(), "ops", ops);
                 ExecuteOracle.set(PlayerList.class, official.server.getPlayerList(), "server", official.server);
                 ExecuteOracle.set(ServerPlayer.class, scene.player, "commandSource", CommandSource.NULL);
+                // 名单里只有这名玩家（Bamboo 的回放世界也只有它）：`@a`、`tellraw @a` 和
+                // `execute as @a` 都能找到它。
+                // The list holds just this player (as does Bamboo's replay world): `@a`,
+                // `tellraw @a` and `execute as @a` all find it.
+                ExecuteOracle.set(PlayerList.class, official.server.getPlayerList(), "players",
+                        new ArrayList<ServerPlayer>(List.of(scene.player)));
+
+                // 函数对拍的「过一刻」要 `tickRateManager` 和计划事件表；`/schedule` 也读后者。
+                // The function oracle's tick needs `tickRateManager` and the scheduled event
+                // queue; `/schedule` reads the latter too.
+                ExecuteOracle.set(MinecraftServer.class, official.server, "tickRateManager",
+                        new net.minecraft.server.ServerTickRateManager(official.server));
+                ExecuteOracle.set(MinecraftServer.class, official.server, "scheduledEvents",
+                        new net.minecraft.world.level.timers.TimerQueue<MinecraftServer>());
+                // 函数阶段的来源 `createCommandSourceStack` 读 `effectiveRespawnData`：官方开服时
+                // `updateEffectiveRespawnData` 从主世界数据抄过来。
+                // The function phase's source `createCommandSourceStack` reads
+                // `effectiveRespawnData`: vanilla's `updateEffectiveRespawnData` copies it from
+                // the overworld data at start-up.
+                ExecuteOracle.set(MinecraftServer.class, official.server, "effectiveRespawnData",
+                        official.server.getWorldData().overworldData().getRespawnData());
 
                 var owner = scene.source.withPermission(LevelBasedPermissionSet.OWNER);
                 for (String command : commands) {
@@ -98,7 +119,25 @@ class PackCommandsOracle {
                         ExecuteOracle.perform(official, owner, "scoreboard players set " + holder + " result 19");
                     }
                     var feedback = new ArrayList<String>();
-                    ExecuteOracle.perform(official, owner.withSource(new ExecuteOracle.Recording(feedback)), command);
+                    // 发给玩家的系统消息（函数里的 `tellraw` 等）也算反馈，和 Bamboo 的口径一样。
+                    // System messages to players (a `tellraw` in a function and so on) count as
+                    // feedback too, the same scope as Bamboo's.
+                    ExecuteOracle.SilentListener.chat = feedback;
+                    try {
+                        if (command.equals("@tick")) {
+                            // 官方 `tickChildren` 先 `functionManager.tick()`，再
+                            // `ServerLevel.tickTime`：游戏时间加一、跑到期的计划事件。
+                            // Vanilla `tickChildren` runs `functionManager.tick()` first, then
+                            // `ServerLevel.tickTime`: game time plus one and the due events.
+                            official.server.getFunctions().tick();
+                            long time = ExecuteOracle.advanceGameTime(scene.level);
+                            official.server.getScheduledEvents().tick(official.server, time);
+                        } else {
+                            ExecuteOracle.perform(official, owner.withSource(new ExecuteOracle.Recording(feedback)), command);
+                        }
+                    } finally {
+                        ExecuteOracle.SilentListener.chat = null;
+                    }
                     var observed = new ArrayList<Integer>();
                     for (String holder : List.of("#success", "#result")) {
                         ExecuteOracle.perform(official, owner,

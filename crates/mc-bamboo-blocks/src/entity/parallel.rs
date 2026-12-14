@@ -10,6 +10,7 @@
 //! [`commit`] 把算好的命令按序落地，需要完整的 `World`。游戏层在两段之间
 //! 可以重新构造 `World`（区块表被 `RegionLevel` 独占借着，没法同时借出只读视图）。
 
+mod ordered;
 mod riding;
 
 use std::cell::Cell;
@@ -122,6 +123,15 @@ impl<'a> SharedBatch<'a> {
         }
     }
 
+    // 只剩一份时派活线程自己就能领。这里只决定要不要多叫醒一条线程，
+    // 读到旧游标至多多叫醒一条，实际认领仍走同一个原子游标。
+    // The dispatcher can take the last job itself. A stale hint can only wake
+    // an extra worker. Claims still go through the same atomic cursor.
+    fn has_parallel_work(&self) -> bool {
+        let claimed = self.next.load(std::sync::atomic::Ordering::Relaxed);
+        self.jobs.len().saturating_sub(claimed) > 1
+    }
+
     /// 在当前线程上领任务跑，直到没有可领的。`background` 为真（后台线程）时这一批期间
     /// 绑上派活线程的那个世界，跑完就放；派活线程自己本来就绑着。醒得晚、已经没有可领的
     /// 后台线程连世界都不绑，直接返回。
@@ -159,6 +169,7 @@ impl<'a> SharedBatch<'a> {
                 .unfinished
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
                 == 1
+                && background
             {
                 let _finished = lock_ignoring_poison(&self.finished);
                 self.all_done.notify_all();
@@ -170,14 +181,18 @@ impl<'a> SharedBatch<'a> {
     /// Wait until every job finished (jobs, not background threads) and take the first
     /// panic's payload.
     fn wait_finished(&self) -> Option<PanicPayload> {
-        let mut finished = lock_ignoring_poison(&self.finished);
-        while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
-            finished = self
-                .all_done
-                .wait(finished)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 自己收尾时无需通知自己。后台线程已归零时也不必等它放下通知锁。
+        // The dispatcher need not notify itself or wait for a worker that has
+        // already published the last result to release the notification lock.
+        if self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            let mut finished = lock_ignoring_poison(&self.finished);
+            while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                finished = self
+                    .all_done
+                    .wait(finished)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
         }
-        drop(finished);
         lock_ignoring_poison(&self.first_panic).take()
     }
 }
@@ -364,10 +379,22 @@ impl Executor for WorkerPool {
         let active = self.workers.len().min(count - 1);
         let batch = std::sync::Arc::new(SharedBatch::new(erased));
         for worker in &self.workers[..active] {
-            let mut guard = worker.slot.lock();
-            *guard = Some(std::sync::Arc::clone(&batch));
-            worker.slot.ready.notify_all();
+            if !batch.has_parallel_work() {
+                break;
+            }
+            // 工作线程可能拿着信箱锁被抢占。派活线程可以自己领，不必等这把锁。
+            // A worker can be preempted with its mailbox locked. The dispatcher
+            // can claim jobs itself instead of waiting for this worker.
+            let mut guard = match worker.slot.state.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            let wake = guard.replace(std::sync::Arc::clone(&batch)).is_none();
             drop(guard);
+            if wake {
+                worker.slot.ready.notify_one();
+            }
         }
         // 当前线程和后台线程一起抢任务，然后只等任务跑完。
         // The current thread claims jobs alongside, then waits for the jobs only.
@@ -492,6 +519,7 @@ struct Shared<'a> {
     rows: &'a [usize],
     entities: &'a EntityStore,
     replayed: std::sync::atomic::AtomicBool,
+    melee_replays: &'a [EntityUid],
     lone_player: Option<&'a PlayerView>,
 }
 
@@ -572,16 +600,19 @@ impl Shared<'_> {
             // Filter on the table's recorded box, uid and type alone without touching the
             // large row; presence is checked when visiting (see
             // `EntityStore::visit_matching_in`).
-            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
+            let mut consider = |row: usize, key| {
                 let recorded = self.entities.row_box(row);
-                if recorded.uid != exclude && recorded.passes(area, types) {
-                    found.push((recorded.uid, row));
+                if recorded.uid != exclude
+                    && recorded.passes(area, types)
+                    && recorded.first_overlap(first, key)
+                {
+                    scratch.found.push((recorded.uid, row));
                 }
             };
             if first == last {
                 if let Some(rows) = self.entities.grid_section(first) {
                     for &row in rows {
-                        consider(row, &mut scratch.found);
+                        consider(row, first);
                     }
                 }
             } else {
@@ -589,15 +620,12 @@ impl Shared<'_> {
                     for y in first.1..=last.1 {
                         for z in first.2..=last.2 {
                             if let Some(rows) = self.entities.grid_section((x, y, z)) {
-                                scratch.rows.extend_from_slice(rows);
+                                for &row in rows {
+                                    consider(row, (x, y, z));
+                                }
                             }
                         }
                     }
-                }
-                scratch.rows.sort_unstable();
-                scratch.rows.dedup();
-                for &row in &scratch.rows {
-                    consider(row, &mut scratch.found);
                 }
             }
             visit_in_uid_order(&mut scratch.found, limit, |row| {
@@ -672,8 +700,20 @@ impl<'a, V: BlockView + ?Sized> ParallelBlockView<'a, V> {
 }
 
 impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
+    fn debug_intersections(&self) -> bool {
+        self.inner.debug_intersections()
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.inner.debug_paths()
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.inner.block_state(pos)
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        self.inner.with_block_reader(run);
     }
 
     /// 这个适配器本身就架在一批任务的视图上，不再往下要一份：`inner` 给的视图没有
@@ -728,6 +768,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.block_collisions(box_, context)
     }
 
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.inner.append_block_colliders(bounds, context, out);
+    }
+
     fn find_supporting_block(
         &self,
         position: Vec3,
@@ -760,6 +804,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
 
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool {
         self.inner.is_face_sturdy(pos, face, support)
+    }
+
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.inner.has_chunk(chunk)
     }
 
     fn is_loaded(&self, pos: BlockPos) -> bool {
@@ -816,6 +864,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
 
     fn has_block_entity(&self, pos: BlockPos) -> bool {
         self.inner.has_block_entity(pos)
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.inner.creaking_protector(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
@@ -911,6 +963,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.sea_level()
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.inner.timelines()
+    }
+
     fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
         self.inner.dimension()
     }
@@ -937,6 +993,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.inner.raid_at(pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.inner.locates_structures()
     }
 
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
@@ -1031,6 +1091,15 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.next_random().next_float()
     }
 
+    fn compost_layers(
+        &self,
+        attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        self.inner
+            .compost_layers(attempt, Some(&|| self.next_random()))
+    }
+
     fn level_random_int(&self, bound: i32) -> i32 {
         self.next_random().next_int(bound)
     }
@@ -1098,6 +1167,10 @@ impl EntityCtx for ParallelCtx<'_> {
 
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         self.shared.entities.registered_uid(uuid)
+    }
+
+    fn job_site_stamp(&self) -> Option<u64> {
+        Some(self.shared.entities.job_site_stamp())
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {
@@ -1170,7 +1243,25 @@ pub fn compute(
     entities: &mut EntityStore,
     executor: &dyn Executor,
 ) -> Computed {
-    compute_timed(blocks, entities, executor).0
+    compute_timed::<false>(blocks, entities, executor, executor).0
+}
+
+/// 按批次同步裁决，返回试算候选行数和实际重跑行数。
+/// Order entity callbacks and return counts of melee candidates and confirmed replays.
+pub fn compute_with_decisions(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    pool: &WorkerPool,
+) -> (Computed, usize, usize) {
+    let mut hooks = entities.hooks.clone();
+    hooks.mask &= super::hooks::ORDERED_COMPUTE;
+    let ordered = ordered::Decisions {
+        pool,
+        hooks: &hooks,
+    };
+    let (computed, _, candidates, replays) =
+        hooks.scope(|| compute_timed::<true>(blocks, entities, pool, &ordered));
+    (computed, candidates, replays)
 }
 
 /// 算阶段工作窃取的小块大小（32–64 个实体）。
@@ -1187,18 +1278,45 @@ fn compute_chunk_size(count: usize, parallelism: usize) -> usize {
     }
 }
 
-fn compute_timed(
+// 固定场景下，掉落物约 0.8 微秒，稳定运行的生物约 3 微秒。不到约
+// 40 微秒的活在本线程做。首刻可能有昂贵的 AI 初始化，未知类型也保留并行资格。
+// In fixed scenes an item costs about 0.8 us and a settled mob about 3 us.
+// Keep roughly 40 us of work local. First ticks can initialize expensive AI,
+// and unmeasured kinds also stay eligible for parallel execution.
+fn light_entity_batch(states: &[Option<EntityState>], plans: &[ThrottlePlan]) -> bool {
+    const BUDGET: usize = 48;
+    if states.len() > BUDGET {
+        return false;
+    }
+    let mut work = 0;
+    for (index, state) in states.iter().enumerate() {
+        let Some(state) = state else { return false };
+        work += match state.kind {
+            KindState::Item(_) => 1,
+            KindState::Mob(_) if plans.get(index).is_some_and(|plan| plan.tier.is_sleep()) => 1,
+            KindState::Mob(_) if !state.first_tick => 4,
+            _ => return false,
+        };
+        if work > BUDGET {
+            return false;
+        }
+    }
+    true
+}
+
+fn compute_timed<const ORDERED: bool>(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
     executor: &dyn Executor,
-) -> (Computed, Duration) {
+    batches: &dyn Executor,
+) -> (Computed, Duration, usize, usize) {
     let mut times = PhaseTimes::default();
     // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
     #[cfg(test)]
     crate::entity::mob::timing::new_tick!();
     let clone_start = Instant::now();
     // 降频开着时按 uid 升序算好这一刻的计划；和精确驱动共用 `plans_for_tick`。
-    // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
+    // 算阶段只能读快照，所以这一步在取出私有状态之前改实体表。
     let rules = blocks.block_game_rules();
     let config = throttle::Config::of(&rules);
     let mut players = Vec::new();
@@ -1210,12 +1328,31 @@ fn compute_timed(
     };
     // 独立寻路阶段：上一刻算好的结果先挂回实体表里的导航，算阶段 tick 时统一处理。
     entities.begin_path_tick();
-    let (uids, rows, starting_state) = entities.take_states_for_tick();
+    let lone_player = (players.len() == 1).then(|| &players[0]);
+    let mut replay = ordered::Replays::default();
+    let (uids, rows) = entities.tick_rows();
+    if ORDERED {
+        let snapshot = Shared {
+            replayed: Default::default(),
+            melee_replays: &[],
+            lone_player,
+            uids: &uids,
+            rows: &rows,
+            entities,
+        };
+        replay = ordered::predict(blocks, &snapshot, &plans);
+    }
+    let replays = replay.uids.as_slice();
+    // 按名单一次取出。骑乘树按行号拿走状态，普通任务直接借不相交的切片。
+    // Gather once in tick order. Riding trees take indexed slots and independent
+    // jobs borrow disjoint slices of the same buffer.
+    let mut state_slots: Vec<_> = rows.iter().map(|&row| entities.take_state(row)).collect();
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
-        lone_player: (players.len() == 1).then(|| &players[0]),
+        lone_player,
+        melee_replays: replays,
         uids: &uids,
         rows: &rows,
         entities,
@@ -1226,10 +1363,17 @@ fn compute_timed(
     let mut results: Vec<RowResult> = (0..count).map(|_| RowResult::default()).collect();
 
     if count > 0 {
+        // 只换执行线程，分块、批视图和后面的独立寻路阶段不变。
+        // Only change who runs the jobs. Keep partitions, batch views and the
+        // subsequent pathfinding phase unchanged.
+        let batches: &dyn Executor =
+            if count > chunk_target && light_entity_batch(&state_slots, &plans) {
+                &InlineExecutor
+            } else {
+                batches
+            };
         if let Some(groups) = riding::riding_groups(&uids, &rows, entities) {
             // 存在骑乘树：按树分组拼成约 32–48 个实体的小块，一棵树不拆开。
-            let mut state_slots: Vec<Option<EntityState>> =
-                starting_state.into_iter().map(Some).collect();
             let mut tree_batches: Vec<Vec<Vec<TreeRow>>> = Vec::new();
             let mut current_batch: Vec<Vec<TreeRow>> = Vec::new();
             let mut current_entities = 0usize;
@@ -1262,7 +1406,7 @@ fn compute_timed(
                     Box::new(move || {
                         with_batch_blocks(blocks, |blocks| {
                             for tree in &mut batch {
-                                run_tree(tree, shared_ref, blocks);
+                                run_tree::<ORDERED>(tree, shared_ref, blocks);
                             }
                         });
                         out.reserve(batch.iter().map(Vec::len).sum());
@@ -1276,35 +1420,31 @@ fn compute_timed(
                     }) as Box<dyn FnOnce() + Send + '_>
                 })
                 .collect();
-            executor.run(jobs);
+            batches.run(jobs);
             for mut done in batch_outputs {
                 for (index, result) in done.drain(..) {
                     results[index] = result;
                 }
             }
         } else {
-            // 无实体乘客快路径：按 32–48 个实体连续切片，直接移动私有状态并写入不相交的结果切片。
-            // Fast path without entity passengers: slice into 32–48 entity chunks,
-            // moving states and writing directly into disjoint result slices.
-            let mut state_iter = starting_state.into_iter();
             let shared_ref: &Shared<'_> = &shared;
             let plans_ref: &[ThrottlePlan] = &plans;
             let mut jobs: Vec<Box<dyn FnOnce() + Send + '_>> =
                 Vec::with_capacity(count.div_ceil(chunk_target));
-            let mut start = 0usize;
-            for result_chunk in results.chunks_mut(chunk_target) {
-                let len = result_chunk.len();
-                let states: Vec<EntityState> = state_iter.by_ref().take(len).collect();
-                let base = start;
-                start += len;
+            for (batch, (states, result_chunk)) in state_slots
+                .chunks_mut(chunk_target)
+                .zip(results.chunks_mut(chunk_target))
+                .enumerate()
+            {
+                let base = batch * chunk_target;
                 jobs.push(Box::new(move || {
                     with_batch_blocks(blocks, |blocks| {
                         for (offset, (state, result)) in
-                            states.into_iter().zip(result_chunk.iter_mut()).enumerate()
+                            states.iter_mut().zip(result_chunk).enumerate()
                         {
-                            run_single_entity(
+                            run_single_entity::<ORDERED>(
                                 base + offset,
-                                state,
+                                state.take().expect("indexed row is live"),
                                 plans_ref
                                     .get(base + offset)
                                     .copied()
@@ -1319,7 +1459,7 @@ fn compute_timed(
                     crate::entity::mob::timing::imp::flush_counters();
                 }));
             }
-            executor.run(jobs);
+            batches.run(jobs);
         }
     }
     #[cfg(test)]
@@ -1344,12 +1484,14 @@ fn compute_timed(
             times,
         },
         clone_start.elapsed(),
+        replay.candidates,
+        replays.len(),
     )
 }
 
 /// 无骑乘关系单实体的算阶段执行：直接按只读公开引用 + 移入的私有状态拼出 `Entity`，
 /// 省掉 `TreeRow` 包装与 `MobPublic` 克隆。
-fn run_single_entity(
+fn run_single_entity<const ORDERED: bool>(
     index: usize,
     state: EntityState,
     plan: ThrottlePlan,
@@ -1362,8 +1504,23 @@ fn run_single_entity(
         .row_at(shared.rows[index])
         .expect("indexed row is live")
         .public;
-    let mut me = Entity::from_public_ref_and_state(public, state);
-    let uid = shared.uids[index];
+    let me = Entity::from_public_ref_and_state(public, state);
+    tick_root::<ORDERED>(me, shared.uids[index], plan, shared, blocks, result);
+}
+
+/// 根实体的一刻（[`run_single_entity`] 的主体）：也给在载具那棵树里自己下车、`forEach`
+/// 还没走到的乘客补第二刻用。
+///
+/// One tick of a root entity (the body of [`run_single_entity`]); also the second tick of a
+/// passenger that got off within its vehicle's tree before `forEach` reached it.
+fn tick_root<const ORDERED: bool>(
+    mut me: Entity,
+    uid: EntityUid,
+    plan: ThrottlePlan,
+    shared: &Shared<'_>,
+    blocks: &dyn BlockView,
+    result: &mut RowResult,
+) {
     let chunk = ChunkPos::containing(me.position.x, me.position.z);
     // 名单在刻初拍下，已经离场却还没离表的行也在里面。官方 `ServerLevel.tick` 交给
     // `entityTickList.forEach` 的回调第一句就是 `if (entity.isRemoved()) return;`：
@@ -1391,7 +1548,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
-    let candidate = player_melee_candidate(&me, blocks, plan, shared.lone_player);
+    let candidate = !ORDERED && player_melee_candidate(&me, blocks, plan, shared.lone_player);
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1400,7 +1557,36 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if candidate {
+        use super::EntityKind;
+        // 穿透箭的首段和后续重查共用落地时的实体表，避免同一条射线上混用两刻的位置。
+        // Use the same committed positions for the first and subsequent piercing segments.
+        let piercing = matches!(&me.kind, EntityKind::Arrow(a) if a.pierce > 0 && !a.in_ground);
+        // 珍珠可能改变随后投射物的命中目标，提交时再读玩家表。
+        // A pearl can change a later shot's target. Read players at commit time in that case.
+        let after_pearl = matches!(
+            me.kind,
+            EntityKind::Arrow(_)
+                | EntityKind::Egg(_)
+                | EntityKind::SplashPotion(_)
+                | EntityKind::WindCharge(_)
+                | EntityKind::SmallFireball(_)
+                | EntityKind::LargeFireball(_)
+                | EntityKind::WitherSkull(_)
+                | EntityKind::DragonFireball(_)
+                | EntityKind::ShulkerBullet(_)
+                | EntityKind::LlamaSpit(_)
+                | EntityKind::FishingHook(_)
+                | EntityKind::FireworkRocket(_)
+        ) && shared
+            .entities
+            .uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_PEARL)
+            .next()
+            .is_some();
+        if piercing || after_pearl {
+            ctx.commands.push(Command::ProjectileTick(plan));
+        } else if ORDERED && shared.melee_replays.binary_search(&uid).is_ok() {
+            queue_player_melee(&mut ctx);
+        } else if candidate {
             tick_player_melee_candidate(&mut me, &mut ctx);
         } else {
             me.tick(&mut ctx);
@@ -1418,13 +1604,27 @@ fn tick_player_melee_candidate(me: &mut Entity, ctx: &mut ParallelCtx) {
     predicted.tick(ctx);
     if ctx.commands.commands.iter().any(player_melee) {
         ctx.commands.commands.clear();
-        ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
-        ctx.shared
-            .replayed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        queue_player_melee(ctx);
     } else {
         *me = predicted;
     }
+}
+
+fn queue_player_melee(ctx: &mut ParallelCtx) {
+    ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
+    ctx.shared
+        .replayed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn melee_target(mob: &super::mob::Mob) -> Option<EntityUid> {
+    use super::mob::brain::memory::MemoryType;
+    mob.target.or_else(|| {
+        mob.brain
+            .as_deref()?
+            .memories
+            .entity(MemoryType::AttackTarget)
+    })
 }
 
 fn player_melee_candidate(
@@ -1441,9 +1641,7 @@ fn player_melee_candidate(
         return false;
     }
     let brain = mob.brain.as_deref();
-    let target = mob
-        .target
-        .or_else(|| brain?.memories.entity(MemoryType::AttackTarget));
+    let target = melee_target(mob);
     let Some(target) = target else { return false };
     let fetched;
     let player = match lone_player {
@@ -1498,7 +1696,13 @@ fn player_melee(command: &Command) -> bool {
 }
 
 fn apply_parallel_command(command: Command, me: &mut Entity, world: &mut World) {
-    let players = (matches!(command, Command::PlayerMeleeTick(_)) || player_melee(&command))
+    let players = (matches!(
+        command,
+        Command::PlayerMeleeTick(_)
+            | Command::ProjectileTick(_)
+            | Command::ContactPush { .. }
+            | Command::ShulkerPush { .. }
+    ) || player_melee(&command))
         && world.level_mut().set_parallel_melee_players(true);
     ctx::apply(command, me, world);
     if players {
@@ -1518,6 +1722,7 @@ struct TreeRow {
     plan: ThrottlePlan,
     vehicle_slot: Option<usize>,
     passenger_index: usize,
+    skipped: bool,
     result: RowResult,
 }
 
@@ -1561,6 +1766,7 @@ fn build_tree_rows(
             plan: plans.get(index).copied().unwrap_or(ThrottlePlan::FULL),
             vehicle_slot,
             passenger_index,
+            skipped: false,
             result: RowResult::default(),
         });
     }
@@ -1683,19 +1889,17 @@ fn solve_paths(
 /// `commonTick + rideTick + positionRider` in boarding order. Passengers read
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
-fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
+fn run_tree<const ORDERED: bool>(
+    tree: &mut [TreeRow],
+    shared: &Shared<'_>,
+    blocks: &dyn BlockView,
+) {
     if let [row] = tree
         && let Some(state) = row.state.take()
     {
-        run_single_entity(row.index, state, row.plan, shared, blocks, &mut row.result);
+        run_single_entity::<ORDERED>(row.index, state, row.plan, shared, blocks, &mut row.result);
         return;
     }
-    // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
-    // 跟着载具一起不动；和精确驱动同一个判断。
-    // When the root is outside the entity-ticking range (and not discarded),
-    // vanilla never runs `tickNonPassenger`, so the passengers stay put with
-    // their vehicle; the same rule as the precise driver.
-    let mut root_frozen = false;
     for within in 0..tree.len() {
         let Some(state) = tree[within].state.take() else {
             continue;
@@ -1708,24 +1912,20 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             .public;
         let mut me = Entity::from_public_ref_and_state(public, state);
         let is_root = within == 0;
-        if is_root {
-            root_frozen = !me.removed
-                && !blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
-        }
-        // 已经离场却还在刻初名单里的行不再 tick：根是 `forEach` 回调的
-        // `isRemoved` 检查，乘客是 `tickPassenger` 开头的同一检查。落地时离表。
-        // 和冻结的树共用一条路。
-        // A row already removed but still on the tick-start list does not tick:
-        // the `isRemoved` check of the `forEach` callback for a root, the same
-        // check at the top of `tickPassenger` for a passenger. Commit drops it.
-        // It shares the path of a frozen tree.
-        if root_frozen || me.removed {
-            if !me.removed
-                && blocks.chunk_has_entity_ticking_status(ChunkPos::containing(
-                    me.position.x,
-                    me.position.z,
-                ))
-            {
+        // 根实体看模拟距离，中间任一乘客不在名单上就停掉它下面的整支。
+        // The root needs simulation range. An unlisted passenger stops its whole branch.
+        let vehicle_slot = tree[within].vehicle_slot;
+        let chunk = ChunkPos::containing(me.position.x, me.position.z);
+        let simulated = blocks.chunk_ticks_entities(chunk);
+        let listed = simulated || blocks.chunk_has_entity_ticking_status(chunk);
+        let skip = if is_root {
+            !simulated
+        } else {
+            !listed || vehicle_slot.is_some_and(|slot| tree[slot].skipped)
+        };
+        if skip || me.removed {
+            tree[within].skipped = true;
+            if listed && !me.removed {
                 let uid = shared.uids[index];
                 let plan = tree[within].plan;
                 let result = &mut tree[within].result;
@@ -1744,7 +1944,6 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             tree[within].result.entity = Some(me);
             continue;
         }
-        let vehicle_slot = tree[within].vehicle_slot;
         if !is_root {
             // `Entity.rideTick` 先把速度清零，再跑自己的 tick。
             me.delta = mc_bamboo_core::Vec3::default();
@@ -1772,9 +1971,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
                     commands: &mut result.commands,
                     plan,
                 };
-                if blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z)) {
-                    me.tick(&mut ctx);
-                }
+                me.tick(&mut ctx);
             }
             if borrowing
                 && let Some((navigation, mover)) = crate::entity::riding::end_nav_borrow(&mut me)
@@ -1791,6 +1988,14 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             }
             if !is_root {
                 me.fall_distance = 0.0;
+                // 乘客自己的 tick 里已经下来了（瞬移前的 `unRide`）：`rideTick` 末尾的
+                // `isPassenger()` 为假，不再定位；和精确驱动一样也不补消失检查。
+                // The passenger got off in its own tick (an `unRide` before a teleport):
+                // `rideTick`'s trailing `isPassenger()` is false, so it is not positioned;
+                // like the precise driver, no despawn check follows either.
+                if me.vehicle.is_none() {
+                    return true;
+                }
                 if let Some(vehicle_slot) = vehicle_slot {
                     let Some(vehicle_entity) = tree[vehicle_slot].result.entity.as_ref() else {
                         return false;
@@ -1825,6 +2030,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             continue;
         }
         if !is_root
+            && me.vehicle.is_some()
             && let Some(slot) = vehicle_slot
             && let Some(vehicle) = tree[slot].result.entity.as_ref()
         {
@@ -1832,6 +2038,34 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
         }
         tree[within].result.removed = me.removed;
         tree[within].result.entity = Some(me);
+    }
+    // 官方 `entityTickList.forEach` 按名单顺序走：uid 排在根后面的乘客这时还没轮到，如果
+    // 它在这棵树里已经下来了（瞬移前的 `unRide`），轮到它时不再是乘客，`tickNonPassenger`
+    // 让它再作为根跑一刻。很少见，常用路径只多一次比较。
+    // Vanilla's `entityTickList.forEach` goes in list order: a passenger listed after the
+    // root has not been visited yet, and if it got off within this tree (an `unRide` before
+    // a teleport), it is no passenger when visited, so `tickNonPassenger` ticks it again as a
+    // root. Rare; the common path only gains a comparison.
+    let Some(root_uid) = tree.first().map(|row| shared.uids[row.index]) else {
+        return;
+    };
+    for row in tree.iter_mut().skip(1) {
+        let uid = shared.uids[row.index];
+        let detached = row
+            .result
+            .entity
+            .as_ref()
+            .is_some_and(|me| !me.removed && me.vehicle.is_none());
+        // 这一遍没跑的行（冻结的树、不在名单上的支）不会在这一遍里下车。
+        // Rows skipped in this pass (a frozen tree, an unlisted branch) cannot
+        // have got off in it.
+        if row.skipped || !detached || uid < root_uid {
+            continue;
+        }
+        let Some(me) = row.result.entity.take() else {
+            continue;
+        };
+        tick_root::<ORDERED>(me, uid, row.plan, shared, blocks, &mut row.result);
     }
 }
 
@@ -2204,6 +2438,64 @@ fn is_conversion(command: &Command) -> bool {
     )
 }
 
+#[cold]
+fn commit_departed(mut me: Entity, buffer: &mut CommandBuffer, world: &mut World<'_>) {
+    let converting = buffer.commands.iter().any(is_conversion);
+    for command in buffer.commands.drain(..) {
+        apply_parallel_command(command, &mut me, world);
+    }
+    if converting {
+        if me.removed {
+            world.depart_taken_entity(&me);
+        } else {
+            // 替身被拒，原行的槽、身份和关系仍保留。
+            // A refused replacement leaves the original slot, identity and links reserved.
+            world.entities_mut().put_entity(me);
+        }
+    } else if me.removed {
+        world.entities_mut().keep_final_entity_events(&me);
+        world.end_tracking(me.id);
+    }
+}
+
+/// 没有末次命令的离场行，只在有人监听离场时才收。28 按 UID 顺序补报，排在 UID 更小的
+/// 实体的命令之后，和精确驱动一致。
+/// Command-free departures, kept only for removal listeners. Their reports follow the
+/// commands of lower UIDs, as the precise drive orders them.
+struct UnreportedDepartures {
+    /// 在 `removed_entities` 里的位置，升序。 / Ascending positions in `removed_entities`.
+    rows: Vec<usize>,
+    reported: usize,
+    /// 下一条待报行的下标，报完是 `usize::MAX`。
+    /// Dense index of the next row to report, or `usize::MAX` when none is left.
+    next: usize,
+}
+
+impl UnreportedDepartures {
+    /// 补报下标小于 `before` 的行。 / Report the rows below dense index `before`.
+    #[cold]
+    #[inline(never)]
+    fn report_before(
+        &mut self,
+        before: usize,
+        removed: &[(usize, Option<Entity>)],
+        world: &World<'_>,
+    ) {
+        self.next = usize::MAX;
+        while let Some(&at) = self.rows.get(self.reported) {
+            let (index, entity) = &removed[at];
+            if *index >= before {
+                self.next = *index;
+                break;
+            }
+            if let Some(entity) = entity {
+                world.level().entities_table().notify_removed(entity);
+            }
+            self.reported += 1;
+        }
+    }
+}
+
 fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Executor) -> PhaseTimes {
     let Computed {
         uids,
@@ -2247,7 +2539,12 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // / `eject_passengers_of`): one still riding posts `ENTITY_DISMOUNT` from itself (the
     // vehicle is published, so at its position this tick), and each of its own passengers
     // posts one at its position.
-    for (index, entity) in &removed_entities {
+    let mut unreported = UnreportedDepartures {
+        rows: Vec::new(),
+        reported: 0,
+        next: usize::MAX,
+    };
+    for (at, (index, entity)) in removed_entities.iter().enumerate() {
         if results[*index].commands.commands.iter().any(is_conversion) {
             let level = world.entities_mut();
             if let Some(chunk) = level
@@ -2258,8 +2555,23 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
             }
             continue;
         }
-        world.entities_mut().remove_entity(uids[*index]);
         if let Some(entity) = entity {
+            world.entities_mut().remove_computed_entity(entity);
+            // 离表和取号不等末次命令。只等命令产生的生成裁决和事件，再按最终行通知一次。
+            // 没有命令的行当场留包并解除跟踪；离场通知和精确驱动一样，排在 UID 更小的
+            // 实体的命令之后。
+            // Free the slot now. Report the final row once after the last commands and their
+            // spawns. A command-free row keeps its packets and ends tracking here, while its
+            // removal report waits for the commands of lower UIDs, as the precise drive orders it.
+            if results[*index].commands.commands.is_empty() {
+                let level = world.entities_mut().entities_table_mut();
+                level.keep_departed_packets(entity);
+                if level.hooks.mask & super::hooks::REMOVE != 0 {
+                    unreported.next = unreported.next.min(*index);
+                    unreported.rows.push(at);
+                }
+                world.end_tracking(entity.id);
+            }
             world.removed_rider_dismount(entity);
             if !entity.passengers.is_empty() {
                 let passengers = entity.passengers.to_vec();
@@ -2281,22 +2593,20 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 continue;
             }
             let uid = uids[source_dense];
+            if unreported.next < source_dense {
+                batch.flush(world, executor);
+                flush_game_events(&mut pending_game_events, world);
+                unreported.report_before(source_dense, &removed_entities, world);
+                batch.meta_valid = false;
+            }
             if result.removed {
                 batch.flush(world, executor);
                 flush_game_events(&mut pending_game_events, world);
                 if let Ok(at) =
                     removed_entities.binary_search_by_key(&source_dense, |&(index, _)| index)
-                    && let Some(mut me) = removed_entities[at].1.take()
+                    && let Some(me) = removed_entities[at].1.take()
                 {
-                    let converting = result.commands.commands.iter().any(is_conversion);
-                    for command in result.commands.commands.drain(..) {
-                        apply_parallel_command(command, &mut me, world);
-                    }
-                    if converting {
-                        world.depart_taken_entity(&me);
-                    } else if me.removed {
-                        world.entities_mut().keep_departed_mob_events(&me);
-                    }
+                    commit_departed(me, &mut result.commands, world);
                 }
                 batch.meta_valid = false;
                 continue;
@@ -2444,6 +2754,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         if me.removed {
                             world.removed_rider_dismount(&me);
                             world.entities_mut().keep_departed_mob_events(&me);
+                            world.end_tracking(uid);
                         } else {
                             world.entities_mut().put_entity(me);
                         }
@@ -2455,6 +2766,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         }
         batch.flush(world, executor);
         flush_game_events(&mut pending_game_events, world);
+    }
+    if unreported.next != usize::MAX {
+        unreported.report_before(usize::MAX, &removed_entities, world);
     }
     times.apply = apply_start.elapsed();
     world.entities_mut().end_entity_tick();
@@ -2497,7 +2811,12 @@ pub fn tick_entities_parallel_timed(
     let snapshot_start = Instant::now();
     world.begin_entity_tick();
     // 一体包装里同时有 `&mut World`，可以直接把实体表可变借给算阶段。
-    let (computed, _) = compute_timed(blocks, world.entities_mut().entities_table_mut(), executor);
+    let (computed, ..) = compute_timed::<false>(
+        blocks,
+        world.entities_mut().entities_table_mut(),
+        executor,
+        executor,
+    );
     let mut times = commit_timed(computed, world, executor);
     // `begin_entity_tick` 和构造只读名单的开销算进发布这一段。
     times.publish += snapshot_start
@@ -2516,6 +2835,7 @@ pub(crate) fn shared_rows_in(
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
         lone_player: None,
+        melee_replays: &[],
         uids,
         rows,
         entities,

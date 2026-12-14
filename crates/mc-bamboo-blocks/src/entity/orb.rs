@@ -332,6 +332,21 @@ pub(crate) fn tick_orb(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.delta = Vec3::new(x, LAVA_Y, z);
     }
     follow_nearby_player(me, &players);
+    // 没跟着玩家、这一刻开头就卡在方块里、照现在的速度走下去还会撞上时，
+    // `moveTowardsClosestSpace(getX(), 盒子中线, getZ())` 朝最近的空面推一把。
+    // Not following a player, stuck in blocks at the start of the tick and still colliding
+    // along the current velocity: `moveTowardsClosestSpace(getX(), box middle, getZ())`
+    // nudges it toward the nearest open face.
+    if collides && matches!(&me.kind, EntityKind::ExperienceOrb(orb) if orb.following.is_none()) {
+        let view = ctx.blocks();
+        let ahead = me.bounding_box().moved(me.delta.x, me.delta.y, me.delta.z);
+        if !view
+            .block_collisions(ahead, me.collision_context())
+            .is_empty()
+        {
+            me.move_towards_closest_space(view);
+        }
+    }
     let before_y = me.delta.y;
     let movement = me.delta;
     me.move_entity(ctx, movement);
@@ -487,4 +502,55 @@ pub fn pick_up(me: &mut Entity) -> Option<i32> {
         me.discard();
     }
     Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::blocks;
+
+    use crate::{BlockState, BlockTicks, World, entity::Entity, testing::TestLevel};
+
+    /// 一刻之后的经验球：`stone` 为真时它所在那一格和四周都是石头，只有上面空着。
+    ///
+    /// The orb after one tick; with `stone` its block and the four sides are stone, only the
+    /// block above is open.
+    fn ticked(stone: bool) -> (Entity, Entity) {
+        let mut level = TestLevel::new();
+        if stone {
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                level.set(BlockPos::new(dx, 64, dz), BlockState(blocks::STONE));
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let orb = Entity::experience_orb(Vec3::new(0.5, 64.2, 0.5), 3);
+        let uid = world.spawn_entity(orb);
+        world.with_entity_mut(uid, &mut |orb| orb.delta = Vec3::default());
+        let before = world.entity(uid).expect("经验球在");
+        world.tick_one_entity_kept(uid);
+        (before, world.entity(uid).expect("经验球还在"))
+    }
+
+    /// `ExperienceOrb.tick`：开头就卡在石头里、没跟着玩家、照速度走还会撞上时
+    /// `moveTowardsClosestSpace` 取一个 `nextFloat`，朝唯一的空面（上）推
+    /// `0.1 + 0.2 × nextFloat`，卡住时不加重力；空地里的球不取这个数。
+    ///
+    /// `ExperienceOrb.tick`: stuck in stone from the start, following nobody and still
+    /// colliding along its velocity, `moveTowardsClosestSpace` draws one `nextFloat` and pushes
+    /// `0.1 + 0.2 × nextFloat` toward the only open face (up), with no gravity while stuck; an
+    /// orb in open air draws nothing.
+    #[test]
+    fn a_stuck_orb_moves_towards_the_closest_space() {
+        let (before, after) = ticked(true);
+        let mut random = before.random;
+        let speed = random.next_float() * 0.2 + 0.1;
+        assert_eq!(after.random, random);
+        assert_eq!((after.delta.x, after.delta.z), (0.0, 0.0));
+        let expected = f64::from(speed) * f64::from(0.98_f32);
+        assert!((after.delta.y - expected).abs() < 1e-12, "{after:?}");
+
+        let (before, after) = ticked(false);
+        assert_eq!(after.random, before.random);
+    }
 }

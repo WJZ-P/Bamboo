@@ -7,9 +7,9 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::store::ChunkStore;
 use mc_bamboo_worldgen::structure::save::load_start;
 
-pub(super) fn matches(chunks: &ChunkStore, pos: BlockPos, structures: &[String]) -> bool {
+pub(crate) fn matches(chunks: &ChunkStore, pos: BlockPos, structures: &[String]) -> bool {
     let references = structures_field(chunks, pos.chunk(), "References");
-    structures.iter().any(|structure| {
+    let mut hit = |structure: &str| {
         let Some(Tag::LongArray(references)) = field(references, structure) else {
             return false;
         };
@@ -19,13 +19,17 @@ pub(super) fn matches(chunks: &ChunkStore, pos: BlockPos, structures: &[String])
             field(starts, structure)
                 .and_then(load_start)
                 .is_some_and(|start| {
-                    start.structure == *structure
+                    start.structure == structure
                         && start
                             .pieces
                             .iter()
                             .any(|piece| piece.bb.contains(pos.x, pos.y, pos.z))
                 })
         })
+    };
+    structures.iter().any(|name| match name.strip_prefix('#') {
+        Some(tag) => mc_bamboo_data::variant::any_structure_in_tag(tag, &mut hit),
+        None => hit(name),
     })
 }
 
@@ -101,6 +105,38 @@ mod tests {
             BTreeMap::new(),
             BTreeMap::from([(id.clone(), vec![0])]),
         );
+        let keys = |tag: &str| {
+            mc_bamboo_loot::LocationPredicate::parse(
+                &serde_json::json!({"structures":tag}),
+                "location",
+            )
+            .unwrap()
+            .structures
+            .unwrap()
+        };
+        let strongholds = keys("#eye_of_ender_located");
+        assert!(matches(&chunks, target, &strongholds));
+        assert!(!matches(&chunks, target.offset(1, 0, 0), &strongholds));
+        let ocean = keys("#minecraft:dolphin_located");
+        assert!(ocean.iter().any(|id| id == "minecraft:shipwreck"));
+        assert!(ocean.iter().any(|id| id == "minecraft:ocean_ruin_warm"));
+        assert!(!matches(&chunks, target, &ocean));
+        use mc_bamboo_loot::LevelView;
+        let (_, mut region, _) = crate::command::tests::world_with("Kitten", 2);
+        region.chunks = chunks;
+        let drops =
+            crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let command = crate::command::predicate_view::CommandLevel::new(&region);
+        for view in [&drops as &dyn LevelView, &command] {
+            let group = ["#minecraft:eye_of_ender_located".to_owned()];
+            assert_eq!(view.structure_with_piece_at(16, 5, 0, &group), Some(true));
+            assert_eq!(view.structure_with_piece_at(17, 5, 0, &group), Some(false));
+            assert_eq!(
+                view.structure_with_piece_at(16, 5, 0, &["#minecraft:village".to_owned()]),
+                Some(false)
+            );
+        }
+        let chunks = region.chunks;
         assert!(matches(&chunks, target, std::slice::from_ref(&id)));
         assert!(!matches(&chunks, target.offset(1, 0, 0), &[id]));
     }

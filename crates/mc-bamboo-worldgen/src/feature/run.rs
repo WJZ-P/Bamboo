@@ -57,6 +57,14 @@ pub struct FeatureContext<'a> {
 
 /// `ChunkGenerator.applyBiomeDecoration`，纯函数。
 pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<FeatureResult, String> {
+    features_with_blocks(input, input.blocks.clone(), ctx)
+}
+
+pub(crate) fn features_with_blocks(
+    input: &FeatureChunks,
+    blocks: [super::ChunkBlocks; 9],
+    ctx: &FeatureContext<'_>,
+) -> Result<FeatureResult, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("features.loop");
     let mut unsupported = false;
 
@@ -91,7 +99,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
     );
     let mut world = {
         let _scope = mc_bamboo_core::scope_profile::scope("features.world_new");
-        FeatureWorld::new(input, generation.sea_level, ctx.seed)?
+        FeatureWorld::with_blocks(input, blocks, generation.sea_level, ctx.seed)?
     };
     world.set_has_skylight(ctx.dimension.dimension_type().has_skylight);
     world.set_generation(generation);
@@ -261,10 +269,9 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
             // 由 place_placed 汇总，任一未移植分支都让本区块标 unsupported。
             // Composition features recurse into more placement chains inside Feature.place;
             // place_placed reports whether the whole tree is ported.
-            let outcome = composition::place_placed(
+            let outcome = composition::place_entry(
                 ctx.registry,
-                &placed.feature,
-                &placed.placement,
+                placed,
                 &mut world,
                 &mut env,
                 &random,

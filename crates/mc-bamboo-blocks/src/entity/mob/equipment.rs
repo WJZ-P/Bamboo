@@ -9,8 +9,8 @@
 //! `detectEquipmentUpdates` compares against.
 
 use mc_bamboo_data::{
-    component_enums,
-    registries::{SYNCED_REGISTRIES, attribute, data_component_type as kinds},
+    enchantment::AttributeOperation,
+    registries::{attribute, data_component_type as kinds},
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
@@ -68,185 +68,6 @@ pub const fn slot_group_applies(group: i32, slot: EquipmentSlot) -> bool {
     }
 }
 
-/// `net.minecraft.world.item.enchantment.LevelBasedValue` 里八条
-/// `minecraft:attributes` 附魔会用到的三种形态。`calculate(int)` 返回 `float`。
-///
-/// The three `LevelBasedValue` shapes used by the attribute enchantments;
-/// `calculate(int)` returns a `float`.
-#[derive(Debug, Clone, Copy)]
-enum LevelBasedValue {
-    Linear {
-        base: f32,
-        per_level_above_first: f32,
-    },
-    LevelsSquared {
-        added: f32,
-    },
-    Fraction {
-        numerator: &'static LevelBasedValue,
-        denominator: &'static LevelBasedValue,
-    },
-}
-
-impl LevelBasedValue {
-    /// `LevelBasedValue.calculate(int)`：linear / levels_squared / fraction。
-    /// int 的减法和乘法按官方 `isub` / `Mth.square` 回绕，越界等级不 panic。
-    ///
-    /// `LevelBasedValue.calculate(int)`. The int subtraction/multiplication wrap
-    /// like vanilla `isub` / `Mth.square`, so an out-of-range level cannot panic.
-    fn calculate(self, level: i32) -> f32 {
-        match self {
-            Self::Linear {
-                base,
-                per_level_above_first,
-            } => base + per_level_above_first * (level.wrapping_sub(1) as f32),
-            Self::LevelsSquared { added } => (level.wrapping_mul(level) as f32) + added,
-            Self::Fraction {
-                numerator,
-                denominator,
-            } => {
-                let den = denominator.calculate(level);
-                if den == 0.0 {
-                    0.0
-                } else {
-                    numerator.calculate(level) / den
-                }
-            }
-        }
-    }
-}
-
-/// 一条 `EnchantmentAttributeEffect`：`minecraft:attributes` 附魔效果。
-struct EnchantmentAttributeEffect {
-    /// 附魔注册名（`minecraft:enchantment` 注册表里的名字）。
-    enchantment: &'static str,
-    /// JSON 的 `id`；`getModifier` 用 `withSuffix("/" + slot)` 拼修饰符 ID。
-    id: &'static str,
-    attribute: i32,
-    amount: LevelBasedValue,
-    operation: Operation,
-    /// 附魔定义的 `slots`（`EquipmentSlotGroup` 名字），`matchingSlot` 用。
-    groups: &'static [&'static str],
-}
-
-// 横扫之刃的分子 / 分母是两条 linear，单独作为静态节点让 `Fraction` 引用。
-// Sweeping Edge's numerator / denominator are two linear nodes.
-static SWEEPING_NUMERATOR: LevelBasedValue = LevelBasedValue::Linear {
-    base: 1.0,
-    per_level_above_first: 1.0,
-};
-static SWEEPING_DENOMINATOR: LevelBasedValue = LevelBasedValue::Linear {
-    base: 2.0,
-    per_level_above_first: 1.0,
-};
-
-/// 官方 26.3 里带 `minecraft:attributes` 的八个附魔，逐条从
-/// `data/minecraft/enchantment/*.json` 抄出的 amount / attribute / operation / slots。
-/// `amount` 的 `calculate(level)` 是 `float`，`getModifier` 再 `f2d` 成 `double`。
-///
-/// The eight 26.3 enchantments carrying `minecraft:attributes`, transcribed from
-/// the official enchantment JSON. `amount.calculate(level)` is a `float` that
-/// `getModifier` widens to `double`.
-static ENCHANTMENT_ATTRIBUTE_EFFECTS: &[EnchantmentAttributeEffect] = &[
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:aqua_affinity",
-        id: "minecraft:enchantment.aqua_affinity",
-        attribute: attribute::SUBMERGED_MINING_SPEED,
-        amount: LevelBasedValue::Linear {
-            base: 4.0,
-            per_level_above_first: 4.0,
-        },
-        operation: Operation::AddMultipliedTotal,
-        groups: &["head"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:blast_protection",
-        id: "minecraft:enchantment.blast_protection",
-        attribute: attribute::EXPLOSION_KNOCKBACK_RESISTANCE,
-        amount: LevelBasedValue::Linear {
-            base: 0.15,
-            per_level_above_first: 0.15,
-        },
-        operation: Operation::AddValue,
-        groups: &["armor"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:depth_strider",
-        id: "minecraft:enchantment.depth_strider",
-        attribute: attribute::WATER_MOVEMENT_EFFICIENCY,
-        amount: LevelBasedValue::Linear {
-            base: 0.33333334,
-            per_level_above_first: 0.33333334,
-        },
-        operation: Operation::AddValue,
-        groups: &["feet"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:efficiency",
-        id: "minecraft:enchantment.efficiency",
-        attribute: attribute::MINING_EFFICIENCY,
-        amount: LevelBasedValue::LevelsSquared { added: 1.0 },
-        operation: Operation::AddValue,
-        groups: &["mainhand"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:fire_protection",
-        id: "minecraft:enchantment.fire_protection",
-        attribute: attribute::BURNING_TIME,
-        amount: LevelBasedValue::Linear {
-            base: -0.15,
-            per_level_above_first: -0.15,
-        },
-        operation: Operation::AddMultipliedBase,
-        groups: &["armor"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:respiration",
-        id: "minecraft:enchantment.respiration",
-        attribute: attribute::OXYGEN_BONUS,
-        amount: LevelBasedValue::Linear {
-            base: 1.0,
-            per_level_above_first: 1.0,
-        },
-        operation: Operation::AddValue,
-        groups: &["head"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:sweeping_edge",
-        id: "minecraft:enchantment.sweeping_edge",
-        attribute: attribute::SWEEPING_DAMAGE_RATIO,
-        amount: LevelBasedValue::Fraction {
-            numerator: &SWEEPING_NUMERATOR,
-            denominator: &SWEEPING_DENOMINATOR,
-        },
-        operation: Operation::AddValue,
-        groups: &["mainhand"],
-    },
-    EnchantmentAttributeEffect {
-        enchantment: "minecraft:swift_sneak",
-        id: "minecraft:enchantment.swift_sneak",
-        attribute: attribute::SNEAKING_SPEED,
-        amount: LevelBasedValue::Linear {
-            base: 0.15,
-            per_level_above_first: 0.15,
-        },
-        operation: Operation::AddValue,
-        groups: &["legs"],
-    },
-];
-
-/// `Enchantment.matchingSlot(slot)`：`definition.slots()` 里任一组 `test(slot)` 为真。
-///
-/// `Enchantment.matchingSlot(slot)`: any definition slot group tests this slot.
-fn matching_slot(groups: &[&str], slot: EquipmentSlot) -> bool {
-    groups.iter().any(|group| {
-        component_enums::names::EQUIPMENT_SLOT_GROUP
-            .iter()
-            .position(|name| *name == *group)
-            .is_some_and(|group_id| slot_group_applies(group_id as i32, slot))
-    })
-}
-
 /// `EnchantmentHelper.forEachModifier(stack, slot, ...)` 的属性部分：逐条附魔和等级，
 /// `matchingSlot` 过滤，再按 `getModifier(level, slot)` 拼带槽位后缀的临时修饰符。
 ///
@@ -263,40 +84,35 @@ fn enchantment_attribute_modifiers(
     else {
         return Vec::new();
     };
-    let Some(registry) = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-    else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for &(enchant_id, level) in levels.iter() {
-        let Some(name) = usize::try_from(enchant_id)
-            .ok()
-            .and_then(|index| registry.entries.get(index))
-            .copied()
-        else {
-            continue;
-        };
-        for effect in ENCHANTMENT_ATTRIBUTE_EFFECTS
-            .iter()
-            .filter(|effect| effect.enchantment == name)
-        {
-            if !matching_slot(effect.groups, slot) {
+    crate::enchantment::with_table(|table| {
+        for &(enchantment, level) in levels.iter() {
+            let Some(definition) = table.get(enchantment) else {
+                continue;
+            };
+            if definition.effects.attributes.is_empty()
+                || !super::damage::matching_slot(definition, slot)
+            {
                 continue;
             }
-            out.push((
-                effect.attribute,
-                Modifier {
-                    // getModifier: id = effect.id.withSuffix("/" + slot.getSerializedName())。
-                    id: format!("{}/{}", effect.id, slot_name(slot)),
-                    amount: f64::from(effect.amount.calculate(level)),
-                    operation: effect.operation,
-                    permanent: false,
-                },
-            ));
+            for effect in &definition.effects.attributes {
+                out.push((
+                    effect.attribute,
+                    Modifier {
+                        // getModifier: id = effect.id.withSuffix("/" + slot.getSerializedName())。
+                        id: format!("{}/{}", effect.id, slot_name(slot)),
+                        amount: f64::from(effect.amount.calculate(level)),
+                        operation: match effect.operation {
+                            AttributeOperation::AddValue => Operation::AddValue,
+                            AttributeOperation::AddMultipliedBase => Operation::AddMultipliedBase,
+                            AttributeOperation::AddMultipliedTotal => Operation::AddMultipliedTotal,
+                        },
+                        permanent: false,
+                    },
+                ));
+            }
         }
-    }
+    });
     out
 }
 
@@ -396,7 +212,7 @@ pub(super) fn visibility_with_equipment<'a>(
             };
             let name = usize::try_from(equippable.slot)
                 .ok()
-                .and_then(|id| component_enums::names::EQUIPMENT_SLOT.get(id));
+                .and_then(|id| mc_bamboo_data::component_enums::names::EQUIPMENT_SLOT.get(id));
             if name == Some(&slot_name(slot))
                 && crate::dispense::equippable_allows(Some(targeting_entity_types), observer)
             {
@@ -467,17 +283,29 @@ impl Default for MobEquipment {
 }
 
 impl MobEquipment {
-    /// 弓和弩的手持箭弹药，优先取副手。 Held arrow ammunition, off hand first.
+    /// 弓的手持箭弹药（`ARROW_ONLY`），优先取副手。
+    ///
+    /// Held bow ammunition (`ARROW_ONLY`), off hand first.
     pub(super) fn held_arrow_slot(&self) -> Option<EquipmentSlot> {
+        self.held_projectile_slot(false)
+    }
+
+    /// `ProjectileWeaponItem.getHeldProjectile`：副手、主手里第一个合用的弹药。弓只认
+    /// `#arrows`（`ARROW_ONLY`），弩还认烟花火箭（`ARROW_OR_FIREWORK`）。
+    ///
+    /// `ProjectileWeaponItem.getHeldProjectile`: the first usable ammunition in the off then
+    /// main hand. Bows take `#arrows` only (`ARROW_ONLY`); crossbows also take firework
+    /// rockets (`ARROW_OR_FIREWORK`).
+    pub(super) fn held_projectile_slot(&self, firework: bool) -> Option<EquipmentSlot> {
         [EquipmentSlot::OffHand, EquipmentSlot::MainHand]
             .into_iter()
             .find(|&slot| {
                 let stack = self.get(slot);
                 !stack.is_empty()
-                    && crate::state::item_is_tagged(
+                    && (crate::state::item_is_tagged(
                         stack.item,
                         mc_bamboo_data::tags::item_tags::ARROWS,
-                    )
+                    ) || (firework && stack.item == mc_bamboo_data::items::FIREWORK_ROCKET))
             })
     }
 
@@ -766,8 +594,11 @@ fn preferred_weapon(mob: &Mob) -> Option<mc_bamboo_data::ItemTag> {
 
 /// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`：26.3 里只有
 /// `minecraft:binding_curse`（绑定诅咒）带这个效果。
-pub(super) fn has_prevent_armor_change(stack: &ItemStack) -> bool {
-    crate::entity::arrow::enchantment_level(stack, "minecraft:binding_curse") > 0
+///
+/// `EnchantmentHelper.has(stack, PREVENT_ARMOR_CHANGE)`; in 26.3 only the binding curse
+/// carries that effect.
+pub fn has_prevent_armor_change(stack: &ItemStack) -> bool {
+    crate::enchantment::item::prevents_armor_change(stack)
 }
 
 /// `ItemStack.getOrDefault(ENCHANTMENTS, EMPTY).entrySet().size()`。
@@ -1119,11 +950,7 @@ mod tests {
     }
 
     fn enchantment_id(name: &str) -> i32 {
-        SYNCED_REGISTRIES
-            .iter()
-            .find(|registry| registry.name == "minecraft:enchantment")
-            .and_then(|registry| registry.entries.iter().position(|entry| *entry == name))
-            .expect("enchantment is registered") as i32
+        crate::enchantment::id(name).expect("enchantment is registered")
     }
 
     /// 一个挂了单条附魔的 `DIAMOND_PICKAXE`。
@@ -1146,54 +973,41 @@ mod tests {
         stack
     }
 
+    #[test]
+    fn ordered_enchantment_scan_tracks_slot_changes_and_skips_empty_stacks() {
+        use super::super::{Mob, MobType};
+        use crate::enchantment::location::equipped;
+        use EquipmentSlot::{Feet, Head};
+
+        let scan = |mob: &Mob| equipped(mob.equipment.iter(), |effects| &effects.location_changed);
+        let (soul, frost) = (
+            enchantment_id("minecraft:soul_speed"),
+            enchantment_id("minecraft:frost_walker"),
+        );
+        let mut mob = Mob::new(MobType::Zombie);
+        assert!(scan(&mob).is_empty());
+        let boots = enchanted_item(mc_bamboo_data::items::IRON_BOOTS, "minecraft:soul_speed", 2);
+        let other = enchanted_item(
+            mc_bamboo_data::items::IRON_BOOTS,
+            "minecraft:frost_walker",
+            1,
+        );
+        mob.equipment.set(Head, other.clone());
+        assert!(scan(&mob).is_empty());
+        mob.equipment.set(Feet, boots);
+        assert_eq!(scan(&mob), [(Feet, soul, 2)]);
+        mob.equipment.set(Feet, other);
+        assert_eq!(scan(&mob), [(Feet, frost, 1)]);
+        mob.equipment.set(Feet, ItemStack::empty());
+        assert!(scan(&mob).is_empty());
+    }
+
     /// `stack_modifiers` 里只看附魔那部分（物品自己的 `attribute_modifiers` 也会在结果里）。
     fn enchant_modifiers(stack: &ItemStack, slot: EquipmentSlot) -> Vec<(i32, Modifier)> {
         stack_modifiers(stack, slot)
             .into_iter()
             .filter(|(_, modifier)| modifier.id.starts_with("minecraft:enchantment."))
             .collect()
-    }
-
-    #[test]
-    fn level_based_value_matches_the_official_formulas() {
-        // levels_squared: Mth.square(level) + added。效率 V = 25 + 1 = 26。
-        assert_eq!(
-            LevelBasedValue::LevelsSquared { added: 1.0 }.calculate(5),
-            26.0
-        );
-        assert_eq!(
-            LevelBasedValue::LevelsSquared { added: 1.0 }.calculate(1),
-            2.0
-        );
-        // linear: base + per * (level - 1)。
-        assert_eq!(
-            LevelBasedValue::Linear {
-                base: 1.0,
-                per_level_above_first: 1.0
-            }
-            .calculate(3),
-            3.0
-        );
-        // fraction: 分母为 0 时是 0，否则 numerator / denominator。
-        assert_eq!(
-            LevelBasedValue::Fraction {
-                numerator: &SWEEPING_NUMERATOR,
-                denominator: &SWEEPING_DENOMINATOR,
-            }
-            .calculate(1),
-            0.5
-        );
-        assert_eq!(
-            LevelBasedValue::Fraction {
-                numerator: &SWEEPING_NUMERATOR,
-                denominator: &LevelBasedValue::Linear {
-                    base: 0.0,
-                    per_level_above_first: 0.0,
-                },
-            }
-            .calculate(3),
-            0.0
-        );
     }
 
     #[test]

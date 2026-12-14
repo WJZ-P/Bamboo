@@ -12,8 +12,8 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
     function, gamerule, item, items, kill, loot, particle, players, playsound, random, recipe,
-    ride, rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag,
-    team, teleport, text, time, title, trigger, weather, world_border, world_settings,
+    ride, rotate, save, scoreboard, spectate, stopsound, stopwatch, summon, swing, tag, team,
+    teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 pub(super) struct Builder {
@@ -166,6 +166,9 @@ pub(crate) fn build() -> Commands {
     let targets = builder.argument(clear, "targets", players_argument(), 0);
     builder.run_island(targets, super::dialog::run);
     register_waypoint(&mut builder, root);
+    register_profiling(&mut builder, root);
+    register_fetchprofile(&mut builder, root);
+    register_test(&mut builder, root);
     register_posteffect(&mut builder, root);
     register_stopsound(&mut builder, root);
     register_stopwatch(&mut builder, root);
@@ -2271,6 +2274,131 @@ fn register_tick(builder: &mut Builder, root: usize) {
     builder.bind_literal(tick, "freeze", tick::execute);
 }
 
+/// 官方 `DebugCommand.register`、`PerfCommand.register` 和 `JfrCommand.register`。
+///
+/// Vanilla `DebugCommand.register`, `PerfCommand.register` and `JfrCommand.register`.
+fn register_profiling(builder: &mut Builder, root: usize) {
+    use super::profiling;
+    let debug = builder.literal(root, "debug", permission::ADMINS);
+    builder.bind_literal(debug, "start", profiling::debug_start);
+    builder.bind_literal(debug, "stop", profiling::debug_stop);
+    let function = builder.literal(debug, "function", permission::ADMINS);
+    let name = builder.argument(function, "name", ArgumentType::Function, 0);
+    ask_server(builder, name, datapack_suggestions::suggest_functions);
+    builder.run(name, profiling::debug_function);
+    let perf = builder.literal(root, "perf", permission::OWNERS);
+    builder.bind_literal(perf, "start", profiling::perf_start);
+    builder.bind_literal(perf, "stop", profiling::perf_stop);
+    let jfr = builder.literal(root, "jfr", permission::OWNERS);
+    builder.bind_literal(jfr, "start", profiling::jfr_start);
+    builder.bind_literal(jfr, "stop", profiling::jfr_stop);
+}
+
+/// 官方 `FetchProfileCommand.register`。 / Vanilla `FetchProfileCommand.register`.
+/// 官方 `TestCommand.register`：专用服上的那部分（`export*` 只在开发环境注册）。
+///
+/// Vanilla `TestCommand.register`: the dedicated-server part (`export*` registers only in
+/// development).
+fn register_test(builder: &mut Builder, root: usize) {
+    use super::test;
+    let int = || ArgumentType::Integer {
+        min: i32::MIN,
+        max: i32::MAX,
+    };
+    let times = || ArgumentType::Integer {
+        min: 0,
+        max: i32::MAX,
+    };
+    let selector = || ArgumentType::ResourceSelector {
+        registry: "minecraft:test_instance",
+    };
+    // `runWithRetryOptions`：`[numberOfTimes [untilFailed]]`。
+    let with_retry = |builder: &mut Builder, node: usize, action: CommandFn| -> usize {
+        builder.run(node, action);
+        let times_node = builder.argument(node, "numberOfTimes", times(), 0);
+        builder.run(times_node, action);
+        let until = builder.argument(times_node, "untilFailed", ArgumentType::Bool, 0);
+        builder.run(until, action)
+    };
+    // `runWithRetryOptionsAndBuildInfo`：再加 `[rotationSteps [testsPerRow]]`。
+    let with_layout = |builder: &mut Builder, node: usize, action: CommandFn| {
+        let until = with_retry(builder, node, action);
+        let rotation = builder.argument(until, "rotationSteps", int(), 0);
+        builder.run(rotation, action);
+        let per_row = builder.argument(rotation, "testsPerRow", int(), 0);
+        builder.run(per_row, action);
+    };
+    let command = builder.literal(root, "test", permission::GAMEMASTERS);
+    let run_failed = builder.literal(command, "runfailed", 0);
+    with_layout(builder, run_failed, test::run_failed);
+    let only_required = builder.argument(run_failed, "onlyRequiredTests", ArgumentType::Bool, 0);
+    with_layout(builder, only_required, test::run_failed);
+    let run = builder.literal(command, "run", 0);
+    let tests = builder.argument(run, "tests", selector(), 0);
+    with_layout(builder, tests, test::run_selected);
+    let multiple = builder.literal(command, "runmultiple", 0);
+    let tests = builder.argument(multiple, "tests", selector(), 0);
+    builder.run(tests, test::run_multiple);
+    let amount = builder.argument(tests, "amount", int(), 0);
+    builder.run(amount, test::run_multiple);
+    let these = builder.literal(command, "runthese", 0);
+    with_retry(builder, these, test::run_these);
+    let closest = builder.literal(command, "runclosest", 0);
+    with_retry(builder, closest, test::run_closest);
+    let that = builder.literal(command, "runthat", 0);
+    with_retry(builder, that, test::run_that);
+    let verify = builder.literal(command, "verify", 0);
+    let tests = builder.argument(verify, "tests", selector(), 0);
+    builder.run(tests, test::verify);
+    let locate = builder.literal(command, "locate", 0);
+    let tests = builder.argument(locate, "tests", selector(), 0);
+    builder.run(tests, test::locate);
+    builder.bind_literal(command, "resetclosest", test::reset_closest);
+    builder.bind_literal(command, "resetthese", test::reset_these);
+    builder.bind_literal(command, "resetthat", test::reset_that);
+    builder.bind_literal(command, "clearthat", test::clear_that);
+    builder.bind_literal(command, "clearthese", test::clear_these);
+    let clear_all = builder.literal(command, "clearall", 0);
+    builder.run(clear_all, test::clear_all);
+    let radius = builder.argument(clear_all, "radius", int(), 0);
+    builder.run(radius, test::clear_all);
+    builder.bind_literal(command, "stop", test::stop);
+    let pos = builder.literal(command, "pos", 0);
+    builder.run(pos, test::pos);
+    let var = builder.argument(pos, "var", ArgumentType::String(StringKind::SingleWord), 0);
+    builder.run(var, test::pos);
+    let create = builder.literal(command, "create", 0);
+    let id = builder.argument(create, "id", ArgumentType::ResourceLocation, 0);
+    builder.run(id, test::create);
+    let width = builder.argument(id, "width", int(), 0);
+    builder.run(width, test::create);
+    let height = builder.argument(width, "height", int(), 0);
+    let depth = builder.argument(height, "depth", int(), 0);
+    builder.run(depth, test::create);
+}
+
+fn register_fetchprofile(builder: &mut Builder, root: usize) {
+    use super::fetchprofile;
+    let command = builder.literal(root, "fetchprofile", permission::GAMEMASTERS);
+    let name = builder.literal(command, "name", 0);
+    let name = builder.argument(name, "name", ArgumentType::String(StringKind::Greedy), 0);
+    builder.run(name, fetchprofile::name);
+    let id = builder.literal(command, "id", 0);
+    let id = builder.argument(id, "id", ArgumentType::Uuid, 0);
+    builder.run(id, fetchprofile::id);
+    let entity = builder.literal(command, "entity", 0);
+    let entity = builder.argument(
+        entity,
+        "entity",
+        ArgumentType::Entity {
+            single: true,
+            players_only: false,
+        },
+        0,
+    );
+    builder.run(entity, fetchprofile::entity);
+}
+
 fn register_weather(builder: &mut Builder, root: usize) {
     let command = builder.literal(root, "weather", permission::GAMEMASTERS);
     for name in ["clear", "rain", "thunder"] {
@@ -2635,7 +2763,7 @@ fn register_spreadplayers(builder: &mut Builder, root: usize) {
     );
     let teams = builder.argument(range, "respectTeams", ArgumentType::Bool, 0);
     let targets = builder.argument(teams, "targets", entities_argument(), 0);
-    builder.run_island(targets, spread::spreadplayers);
+    builder.set_action(targets, Action::Spread);
     let under = builder.literal(range, "under", 0);
     let height = builder.argument(
         under,
@@ -2648,7 +2776,7 @@ fn register_spreadplayers(builder: &mut Builder, root: usize) {
     );
     let teams = builder.argument(height, "respectTeams", ArgumentType::Bool, 0);
     let targets = builder.argument(teams, "targets", entities_argument(), 0);
-    builder.run_island(targets, spread::spreadplayers);
+    builder.set_action(targets, Action::Spread);
 }
 
 /// 官方 `ForceLoadCommand.register`：`add <from> [to]`、`remove <from> [to] | all`、

@@ -275,18 +275,38 @@ impl Report {
                 i64::from(world.has_scheduled_tick(cell, BlockState(blocks::TARGET).block())),
             ];
             let effects = world.drain_effects();
-            let sounds: Vec<_> = effects
+            let mut sounds: Vec<_> = effects
                 .iter()
-                .filter_map(|e| {
-                    if let Effect::Sound { sound, .. } = e {
-                        Some(i64::from(*sound))
-                    } else {
-                        None
-                    }
+                .filter_map(|e| match e {
+                    Effect::Sound { sound, .. } => Some([i64::from(*sound), 0]),
+                    Effect::EntitySound(s) => Some([
+                        i64::from(s.sound),
+                        if Some(s.entity) == target { 1 } else { -1 },
+                    ]),
+                    _ => None,
                 })
                 .collect();
+            if let Some(id) = target {
+                world.with_entity_mut(id, &mut |entity| {
+                    if let Some(mob) = entity.kind.mob_mut() {
+                        sounds.extend(mob.events.drain(..).filter_map(|event| {
+                            let (sound, ..) = event.heard()?;
+                            use mc_bamboo_blocks::entity::mob::MobEvent;
+                            let attached = match event {
+                                MobEvent::EntitySound(e) if e.entity == id => 1,
+                                MobEvent::EntitySound(_) => -1,
+                                _ => 0,
+                            };
+                            Some([
+                                i64::from(mc_bamboo_data::sounds::sound_event(sound)),
+                                attached,
+                            ])
+                        }));
+                    }
+                });
+            }
             row.push(sounds.len() as i64);
-            row.extend(sounds);
+            row.extend(sounds.into_iter().flatten());
             row.extend(effects.iter().filter_map(|e| {
                 if let Effect::Particles { count, .. } = e {
                     Some(i64::from(*count))

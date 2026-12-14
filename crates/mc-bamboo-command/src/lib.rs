@@ -23,10 +23,10 @@ pub use identifier::Identifier;
 pub use reader::StringReader;
 pub use value::{
     AdvancementTest, BlockPredicateInput, BlockStateInput, Coordinates, DisplaySlot, EntityAnchor,
-    EntitySelector, GameMode, GameProfileInput, ItemInput, ItemPredicateInput, Message,
+    EntitySelector, GameMode, GameProfileInput, ItemInput, ItemPredicateInput, ItemSupply, Message,
     MessagePart, NumberBounds, ObjectiveCriteria, ParticleInput, Rotation, ScoreHolderSpec,
-    ScoreOperation, SelectorFilter, SlotSourceInput, SortOrder, TeamColorId, Value,
-    WorldCoordinate, short_name, wrap_degrees,
+    ScoreOperation, SelectorFilter, SlotBackend, SlotHolder, SlotSourceInput, SortOrder,
+    TeamColorId, Value, WorldCoordinate, short_name, wrap_degrees,
 };
 
 /// 官方权限等级：所有玩家、管理员、游戏管理员、管理员、服主。

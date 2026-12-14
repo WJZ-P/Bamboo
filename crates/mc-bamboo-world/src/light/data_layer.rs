@@ -52,6 +52,15 @@ impl DataLayer {
         *byte = *byte & !(15 << shift) | (value & 15) << shift;
     }
 
+    /// 等同于 4096 次 `set`，保留已写入的数组状态。
+    /// Equivalent to 4096 calls to `set`, including materializing the data array.
+    pub(super) fn set_all(&mut self, value: u8) {
+        match self {
+            Self::Data(data) => data.fill(pack(value)),
+            Self::Filled(_) => *self = Self::Data(Box::new([pack(value); LAYER_BYTES])),
+        }
+    }
+
     /// `fill`：丢掉数组，每一格都变成 `value`。
     pub fn fill(&mut self, value: u8) {
         *self = Self::Filled(value);
@@ -91,6 +100,23 @@ const fn pack(value: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_layer_writes_match_individual_sets_even_for_the_default() {
+        let mut layer = DataLayer::Filled(15);
+        for level in [15, 0, 15] {
+            let mut expected = layer.clone();
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        expected.set(x, y, z, level);
+                    }
+                }
+            }
+            layer.set_all(level);
+            assert_eq!(layer, expected);
+        }
+    }
 
     #[test]
     fn reads_the_default_until_written() {

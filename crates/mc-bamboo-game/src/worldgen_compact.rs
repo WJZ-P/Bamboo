@@ -55,26 +55,67 @@ fn bits_for(palette_len: usize) -> u32 {
     }
 }
 
-/// 给一段的每一格找调色板下标，顺手建出调色板。
-/// Find every cell's palette index, building the palette on the way.
+/// 调色板不超过这么多项时逐项比对；地形的一段通常只有几种方块，超过了才建哈希表。
+/// Palettes up to this size are searched linearly; a terrain section usually has a
+/// handful of states, and only larger palettes get a hash table.
+const LINEAR_PALETTE: usize = 16;
+
+/// 一行里是不是每一格都是 `state`。按位或起来再比，编译器能成批比较。
+/// Whether every cell of a row is `state`. Folding the differences lets the
+/// compiler compare in batches.
+fn row_is(row: &[u32], state: u32) -> bool {
+    row.iter()
+        .fold(0, |difference, &cell| difference | (cell ^ state))
+        == 0
+}
+
+/// 给一段的每一格找调色板下标，顺手建出调色板（按第一次出现的先后）。
+/// Find every cell's palette index, building the palette in first-seen order.
 fn palette_indices(layers: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
     let mut palette: Vec<u32> = Vec::new();
-    let mut lookup: HashMap<u32, u32> = HashMap::new();
+    let mut lookup: Option<HashMap<u32, u32>> = None;
     let mut indices = Vec::with_capacity(CELLS_PER_SECTION);
     // 上一格的（状态, 下标）；用 `Option` 而不是哨兵值，任何 `u32` 状态都合法。
     // The previous cell's (state, index); an `Option` rather than a sentinel so
     // every `u32` state is valid.
     let mut last: Option<(u32, u32)> = None;
     for layer in layers {
+        // 整层都是上一格那种方块：一次写满这一层。
+        // A layer made of the previous cell's state is written in one go.
+        if let Some((previous, index)) = last
+            && row_is(layer, previous)
+        {
+            indices.resize(indices.len() + layer.len(), index);
+            continue;
+        }
         for &state in layer {
-            // 相邻格大多相同：先比上一格，省一次哈希查找。
+            // 相邻格大多相同：先比上一格，省一次查找。
             // Neighboring cells mostly repeat: compare with the previous one first.
             let index = match last {
                 Some((previous, index)) if previous == state => index,
                 _ => {
-                    let index = *lookup.entry(state).or_insert_with(|| {
+                    let known = match &lookup {
+                        Some(lookup) => lookup.get(&state).copied(),
+                        None => palette
+                            .iter()
+                            .position(|&entry| entry == state)
+                            .map(|index| index as u32),
+                    };
+                    let index = known.unwrap_or_else(|| {
+                        let index = palette.len() as u32;
                         palette.push(state);
-                        palette.len() as u32 - 1
+                        if let Some(lookup) = &mut lookup {
+                            lookup.insert(state, index);
+                        } else if palette.len() > LINEAR_PALETTE {
+                            lookup = Some(
+                                palette
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, &entry)| (entry, index as u32))
+                                    .collect(),
+                            );
+                        }
+                        index
                     });
                     last = Some((state, index));
                     index
@@ -87,19 +128,44 @@ fn palette_indices(layers: &[Vec<u32>]) -> (Vec<u32>, Vec<u32>) {
 }
 
 fn encode_section(layers: &[Vec<u32>]) -> CompactSection {
+    // 整段只有一种方块（地表以上的空气段、深处的实心段）：不建索引。
+    // A section of one state (air above the surface, solid rock below) needs no
+    // indices.
+    if let Some(&first) = layers.first().and_then(|layer| layer.first())
+        && layers.iter().all(|layer| row_is(layer, first))
+    {
+        return CompactSection {
+            palette: vec![first],
+            bits: 0,
+            data: Vec::new(),
+        };
+    }
     let (palette, indices) = palette_indices(layers);
     let bits = bits_for(palette.len());
     let width = bits as usize;
-    let mut data = vec![0_u64; (indices.len() * width).div_ceil(64)];
+    let mut data = Vec::with_capacity((indices.len() * width).div_ceil(64));
     if bits > 0 {
-        for (cell, &index) in indices.iter().enumerate() {
-            let offset = cell * width;
-            data[offset / 64] |= u64::from(index) << (offset % 64);
-            // 跨两个字的索引把高位写进下一个字。
-            // An index straddling two words puts its high bits in the next one.
-            if offset % 64 + width > 64 {
-                data[offset / 64 + 1] |= u64::from(index) >> (64 - offset % 64);
+        // 从低位往高位排，攒满 64 位写出一个字；跨字的那一项把高位留给下一个字。
+        // Fill from the low bits and emit each full word; an index straddling two
+        // words leaves its high bits to the next one.
+        let mut word = 0_u64;
+        let mut filled = 0_usize;
+        for &index in &indices {
+            let index = u64::from(index);
+            word |= index << filled;
+            filled += width;
+            if filled >= 64 {
+                data.push(word);
+                filled -= 64;
+                word = if filled == 0 {
+                    0
+                } else {
+                    index >> (width - filled)
+                };
             }
+        }
+        if filled > 0 {
+            data.push(word);
         }
     }
     CompactSection {
@@ -109,6 +175,8 @@ fn encode_section(layers: &[Vec<u32>]) -> CompactSection {
     }
 }
 
+/// 解出一段里的第 `layer` 层（256 格）。
+/// Decode layer `layer` (256 cells) of a section.
 fn decode_layer(section: &CompactSection, layer: usize) -> Vec<u32> {
     let width = section.bits as usize;
     if width == 0 {
@@ -116,12 +184,26 @@ fn decode_layer(section: &CompactSection, layer: usize) -> Vec<u32> {
     }
     let mask = (1_u64 << width) - 1;
     let mut cells = Vec::with_capacity(CELLS_PER_LAYER);
-    for column in 0..CELLS_PER_LAYER {
-        let offset = (layer * CELLS_PER_LAYER + column) * width;
-        let mut index = section.data[offset / 64] >> (offset % 64);
-        if offset % 64 + width > 64 {
-            index |= section.data[offset / 64 + 1] << (64 - offset % 64);
-        }
+    let start = layer * CELLS_PER_LAYER * width;
+    // `word` 的低 `available` 位是还没用掉的，其余是 0。
+    // The low `available` bits of `word` are unread; the rest are zero.
+    let mut next = start / 64;
+    let mut word = section.data[next] >> (start % 64);
+    let mut available = 64 - start % 64;
+    for _ in 0..CELLS_PER_LAYER {
+        let index = if available >= width {
+            let index = word;
+            word >>= width;
+            available -= width;
+            index
+        } else {
+            next += 1;
+            let following = section.data[next];
+            let index = word | (following << available);
+            word = following >> (width - available);
+            available += 64 - width;
+            index
+        };
         cells.push(section.palette[(index & mask) as usize]);
     }
     cells
@@ -233,6 +315,65 @@ mod tests {
         assert_eq!(section.palette, vec![u32::MAX, 7]);
         for (y, layer) in layers.iter().enumerate() {
             assert_eq!(&decode_layer(&section, y), layer);
+        }
+    }
+
+    /// 新旧两种排法逐字相同：各种位宽、整层相同的层、调色板长到要建哈希表的段。
+    /// The streamed packing equals the per-cell layout for every width, with
+    /// uniform layers and with palettes large enough to need the hash table.
+    #[test]
+    fn packed_words_match_the_per_cell_layout() {
+        for states in [1_u32, 2, 3, 5, 16, 17, 33, 300, 4096] {
+            let mut layers = vec![vec![0_u32; CELLS_PER_LAYER]; LAYERS_PER_SECTION];
+            let mut seed = 0x2545_f491_4f6c_dd1d_u64 ^ u64::from(states);
+            for (y, layer) in layers.iter_mut().enumerate() {
+                for (cell, state) in layer.iter_mut().enumerate() {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    // 第 3、4 层整层同一种，其余按伪随机取。
+                    // Layers 3 and 4 are uniform, the others pseudo-random.
+                    *state = if y == 3 || y == 4 {
+                        7 % states
+                    } else if states == 4096 {
+                        (y * CELLS_PER_LAYER + cell) as u32
+                    } else {
+                        (seed % u64::from(states)) as u32
+                    } * 31
+                        + 5;
+                }
+            }
+            let section = encode_section(&layers);
+            let mut palette: Vec<u32> = Vec::new();
+            let mut expected =
+                vec![0_u64; (CELLS_PER_SECTION * section.bits as usize).div_ceil(64)];
+            let width = section.bits as usize;
+            for (cell, &state) in layers.iter().flatten().enumerate() {
+                let index = palette
+                    .iter()
+                    .position(|&entry| entry == state)
+                    .unwrap_or_else(|| {
+                        palette.push(state);
+                        palette.len() - 1
+                    }) as u64;
+                if width > 0 {
+                    let offset = cell * width;
+                    expected[offset / 64] |= index << (offset % 64);
+                    if offset % 64 + width > 64 {
+                        expected[offset / 64 + 1] |= index >> (64 - offset % 64);
+                    }
+                }
+            }
+            assert_eq!(section.palette, palette, "{states} states");
+            assert_eq!(section.bits, bits_for(palette.len()), "{states} states");
+            assert_eq!(section.data, expected, "{states} states");
+            for (y, layer) in layers.iter().enumerate() {
+                assert_eq!(
+                    &decode_layer(&section, y),
+                    layer,
+                    "{states} states, layer {y}"
+                );
+            }
         }
     }
 

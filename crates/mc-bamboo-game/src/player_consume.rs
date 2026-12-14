@@ -29,20 +29,23 @@ pub(crate) struct UsingItem {
     pub total: i32,
     /// `BundleItem.onUseTick` 的倒出状态；其它物品是 `false`。
     pub bundle: bool,
+    pub consume_particles: bool,
 }
 
 /// 一次使用能不能开始：`Consumable.canConsume` 的满饥饿判定，
 /// 以及 `canAlwaysEat` / 创造模式。
 ///
 /// `Consumable.canConsume`: full hunger, `canAlwaysEat`, creative mode.
-pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32)> {
+pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32, bool)> {
     if stack.is_empty() {
         return None;
     }
     let patch = ComponentPatch::from_opaque(stack).ok()?;
     let kind = mc_bamboo_data::registries::data_component_type::CONSUMABLE;
     let ComponentValue::Consumable {
-        consume_seconds, ..
+        consume_seconds,
+        has_consume_particles,
+        ..
     } = defaults::resolve(stack.item, &patch, kind)?
     else {
         return None;
@@ -58,7 +61,7 @@ pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32)
     {
         return None;
     }
-    Some((stack.item, total))
+    Some((stack.item, total, *has_consume_particles))
 }
 
 /// `Consumable.startConsuming`：时长 > 0 时进「正在使用」状态；
@@ -70,7 +73,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         return false;
     };
     let stack = player.inventory.held(hand).clone();
-    let Some((item, total)) = can_start(player, &stack) else {
+    let Some((item, total, consume_particles)) = can_start(player, &stack) else {
         return false;
     };
     if total <= 0 {
@@ -88,17 +91,30 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         remaining: total,
         total,
         bundle: false,
+        consume_particles,
     });
     // `LivingEntity` 的使用标志在实体元数据里，观察者要看得见。
     player.sync.metadata_dirty = true;
     // `startUsingItem` 末尾的 `causeUseVibration(ITEM_INTERACT_START)`。
+    announce_start(region, id, hand, &stack);
+    true
+}
+
+/// `LivingEntity.startUsingItem` 在发出使用振动前先同步装备。
+/// Send the hand before the use vibration in `LivingEntity.startUsingItem`.
+pub(crate) fn announce_start(
+    region: &mut Region,
+    id: PlayerId,
+    hand: mc_bamboo_core::Hand,
+    stack: &ItemStack,
+) {
+    crate::entity_sync::send_using_hand(region, id, hand, stack);
     use_vibration(
         region,
         id,
-        &stack,
+        stack,
         mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
     );
-    true
 }
 
 /// `ItemStack.causeUseVibration`：开始用（`startUsingItem`）发 `ITEM_INTERACT_START`，停下
@@ -125,7 +141,12 @@ pub(crate) fn stop_using_item(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        if let Some(using) = player.use_item.take() {
+        if let Some(using) = take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        ) {
             player.sync.metadata_dirty = true;
             let held = player.inventory.held(using.hand);
             if held.item == using.item {
@@ -134,6 +155,19 @@ pub(crate) fn stop_using_item(region: &mut Region, id: PlayerId) {
                 Some(ItemStack::new(using.item, 1))
             }
         } else if let Some(using) = player.weapon_use.take() {
+            if region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+            {
+                crate::plugin::stopped_using(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    using.hand,
+                    using.item,
+                    using.time_held(),
+                );
+            }
             player.sync.metadata_dirty = true;
             let held = player.inventory.held(using.hand);
             if held.item == using.item {
@@ -167,6 +201,7 @@ pub(crate) fn start_bundle(player: &mut Player, hand: mc_bamboo_core::Hand, item
         remaining: total,
         total,
         bundle: true,
+        consume_particles: false,
     });
     player.sync.metadata_dirty = true;
     true
@@ -196,15 +231,11 @@ pub(crate) fn start_brush(
             remaining: total,
             total,
             bundle: false,
+            consume_particles: false,
         });
         player.sync.metadata_dirty = true;
         let stack = player.inventory.held(hand).clone();
-        use_vibration(
-            region,
-            id,
-            &stack,
-            mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-        );
+        announce_start(region, id, hand, &stack);
     }
 }
 
@@ -234,12 +265,17 @@ fn brush_tick(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Hand, rem
         return;
     };
     if mc_bamboo_blocks::brush::is_stroke(remaining) {
-        let effects = crate::durability::run(region, id, hand, |region| {
+        let (effects, unpacked) = crate::durability::run(region, id, hand, |region| {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            mc_bamboo_blocks::brush::stroke(&mut world, hit, &actor, hand, &tool);
-            world.into_effects()
+            let unpacked = mc_bamboo_blocks::brush::stroke(&mut world, hit, &actor, hand, &tool);
+            (world.into_effects(), unpacked)
         });
+        // `BrushableBlockEntity.unpackLootTable`：解包时给刷的玩家触发 `GENERATE_LOOT`。
+        // `BrushableBlockEntity.unpackLootTable` fires `GENERATE_LOOT` for the brushing player.
+        if let Some(table) = unpacked {
+            crate::container_loot::record_generated(region, id, table);
+        }
         crate::interaction::send_effects(region, Some(id), &effects);
     }
     if let Some(player) = region.players.get_mut(&id)
@@ -378,6 +414,15 @@ pub(crate) fn send_use_item_complete(region: &mut Region, id: PlayerId) {
     );
 }
 
+// 进食的音量、两种音高和粒子共用玩家随机源，随后紫颂果才取坐标。
+// Volume, both pitches and particles draw from the player's random before chorus fruit picks a spot.
+fn consume_draws(random: &mut mc_bamboo_blocks::entity::JavaRandom, particles: bool, count: usize) {
+    random.next_boolean();
+    for _ in 0..(3 + if particles { 4 * count } else { 0 }) {
+        random.next_float();
+    }
+}
+
 /// `LivingEntity.updateUsingItem`：每刻 --，到 0 时 `completeUsingItem()`。
 ///
 /// `LivingEntity.updateUsingItem`: tick down and complete at zero.
@@ -396,7 +441,12 @@ pub(crate) fn tick(region: &mut Region) {
             // `ITEM_INTERACT_FINISH`。
             // `LivingEntity.updatingUsingItem`: the held item changed or was dropped;
             // stop using and emit `ITEM_INTERACT_FINISH`.
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             use_vibration(
                 region,
@@ -406,6 +456,24 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        // `ServerPlayer.updateUsingItem`：每刻先 `USING_ITEM.trigger(player, 正在用的物品)`。
+        // 没有判据在听时不拼事件。
+        // `ServerPlayer.updateUsingItem` first fires `USING_ITEM.trigger(player, item in use)`
+        // every tick; nothing is built when no criterion listens.
+        if crate::advancement_triggers::listens(player, "minecraft:using_item") {
+            let payload = serde_json::json!({
+                "item": crate::advancement_triggers::item_stack_json(
+                    player.inventory.held(check_hand),
+                ),
+            });
+            crate::advancement_triggers::record(region, id, "minecraft:using_item", payload);
+        }
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
+        let Some(using) = player.use_item.as_mut() else {
+            continue;
+        };
         if using.item == mc_bamboo_data::items::BRUSH && !using.bundle {
             let (hand, remaining) = (using.hand, using.remaining);
             brush_tick(region, id, hand, remaining);
@@ -426,6 +494,7 @@ pub(crate) fn tick(region: &mut Region) {
                     remaining: remaining - 1,
                     total: crate::menu::bundle::USE_DURATION,
                     bundle: true,
+                    consume_particles: false,
                 });
                 player.sync.metadata_dirty = true;
             } else {
@@ -435,6 +504,21 @@ pub(crate) fn tick(region: &mut Region) {
                 // Ran out with the bundle still in hand: `completeUsingItem` sends event 9
                 // first and `finishUsingItem` returns the stack. A swapped item only stops.
                 // Either way `stopUsingItem` then emits `ITEM_INTERACT_FINISH`.
+                if region
+                    .extended_hooks
+                    .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+                    && let Some(player) = region.players.get(&id)
+                {
+                    crate::plugin::stopped_using(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        hand,
+                        item,
+                        crate::menu::bundle::USE_DURATION
+                            .saturating_sub(remaining.saturating_sub(1)),
+                    );
+                }
                 if remaining <= 1
                     && region
                         .players
@@ -465,7 +549,12 @@ pub(crate) fn tick(region: &mut Region) {
                 continue;
             }
             let hand = using.hand;
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             let used = player.inventory.held(hand).clone();
             send_use_item_complete(region, id);
@@ -489,7 +578,12 @@ pub(crate) fn tick(region: &mut Region) {
                 continue;
             }
             let hand = using.hand;
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             let used = player.inventory.held(hand).clone();
             send_use_item_complete(region, id);
@@ -502,6 +596,18 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        if using.total <= 0 {
+            // `getUseDuration` 是 0（末影之眼）：`--useItemRemaining` 到不了 0，不结算，
+            // 等松手或换手。
+            // A zero `getUseDuration` (eye of ender): `--useItemRemaining` never reaches 0,
+            // so nothing completes until release or a hand change.
+            continue;
+        }
+        if using.remaining % 4 == 0
+            && using.total - using.remaining > (using.total as f32 * 0.21875) as i32
+        {
+            consume_draws(&mut player.random, using.consume_particles, 5);
+        }
         if using.remaining > 0 {
             using.remaining -= 1;
         }
@@ -509,9 +615,16 @@ pub(crate) fn tick(region: &mut Region) {
             continue;
         }
         let (hand, item) = (using.hand, using.item);
-        player.use_item = None;
+        take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        );
         player.sync.metadata_dirty = true;
         let used = player.inventory.held(hand).clone();
+        let origin = player.position();
+        let previous_teleport = player.teleport.latest_id;
         send_use_item_complete(region, id);
         // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 对官方的 `useItem` 那一个
         // 栈对象 `causeUseVibration(ITEM_INTERACT_FINISH)`。吃掉的是最后一个时它已经被
@@ -528,6 +641,14 @@ pub(crate) fn tick(region: &mut Region) {
                 &used,
                 mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
             );
+        }
+        // tickPlayer 在 doTick 后还原本刻起点，传送确认再落到目标位置。
+        // tickPlayer restores the initial position after doTick. The acknowledgement commits the target.
+        if let Some(player) = region.players.get_mut(&id)
+            && player.teleport.latest_id != previous_teleport
+            && player.teleport.is_awaiting()
+        {
+            player.set_position(&mut region.player_grid, origin);
         }
     }
 }
@@ -546,7 +667,12 @@ fn held_or(region: &Region, id: PlayerId, hand: mc_bamboo_core::Hand, item: i32)
 /// `Player.releaseUsingItem` / `Player.stopUsingItem`：中断不结算。
 pub(crate) fn release(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id)
-        && let Some(using) = player.use_item.take()
+        && let Some(using) = take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        )
     {
         player.sync.metadata_dirty = true;
         // `releaseUsingItem`：手里还是用着的那件才 `releaseUsing`；望远镜的是放收起的声音。
@@ -611,6 +737,18 @@ pub(crate) fn complete(
         crate::inventory::sync_after_consume(region, id);
         return false;
     }
+    let during_tick = if let Some(ComponentValue::Consumable {
+        consume_seconds,
+        has_consume_particles,
+        ..
+    }) = defaults::resolve(item, &patch, kinds::CONSUMABLE)
+        && let Some(player) = region.players.get_mut(&id)
+    {
+        consume_draws(&mut player.random, *has_consume_particles, 16);
+        *consume_seconds * 20.0 >= 1.0
+    } else {
+        false
+    };
     // `FoodData.eat(nutrition, saturation)`。
     if let Some(ComponentValue::Food {
         nutrition,
@@ -618,6 +756,13 @@ pub(crate) fn complete(
         ..
     }) = defaults::resolve(item, &patch, kinds::FOOD)
     {
+        // FoodProperties.onConsume 的进食和打嗝音高。
+        // The eating and burping pitches in FoodProperties.onConsume.
+        if let Some(player) = region.players.get_mut(&id) {
+            for _ in 0..3 {
+                player.random.next_float();
+            }
+        }
         crate::player_effects::eat_food(region, id, *nutrition, *saturation);
     }
     // 物品的 `potion_contents` / `suspicious_stew_effects` 自定义效果。
@@ -706,6 +851,30 @@ pub(crate) fn complete(
             }
         }
     }
+    // 冷却读扣减前的物品；此处本刻的冷却时钟已经走过，开始包仍带完整时长。
+    // Read the pre-consumption stack. The cooldown clock already ran, but send the full duration.
+    if let Some(ComponentValue::UseCooldown {
+        seconds,
+        cooldown_group,
+    }) = defaults::resolve(item, &patch, kinds::USE_COOLDOWN)
+        && let Some(player) = region.players.get_mut(&id)
+    {
+        let duration = (*seconds * 20.0) as i32;
+        let remaining = duration.saturating_sub(i32::from(during_tick));
+        let group = cooldown_group
+            .clone()
+            .unwrap_or_else(|| crate::item_cooldowns::CooldownKey::Item(item).group_name());
+        let mut packet = mc_bamboo_protocol::packet::play::Cooldown { group, duration };
+        region.links.send(id, &packet);
+        if remaining > 0 {
+            player
+                .cooldowns
+                .add(item, cooldown_group.as_deref(), remaining);
+        } else {
+            packet.duration = 0;
+            region.links.send(id, &packet);
+        }
+    }
     if let Some(left) = overflow {
         crate::drops::spawn_throw(region, id, left);
     }
@@ -762,9 +931,27 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
         ConsumeEffect::ClearAllEffects => {
             crate::player_effects::clear(region, id, None);
         }
-        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {
-            // 音效由客户端在吃 / 喝动画里播；移除指定效果要查 HolderSet，
-            // 26.3 的可消耗物品里没有用到它的，留到下一轮。
+        // `RemoveStatusEffectsConsumeEffect`：集合里每个效果各 `removeEffect` 一次（蜂蜜瓶解毒）。
+        // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set (the
+        // honey bottle cures poison).
+        ConsumeEffect::RemoveEffects { effects } => {
+            for effect in crate::player_effects::holder_set_effects(effects) {
+                crate::player_effects::clear(region, id, Some(effect));
+            }
+        }
+        // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)`，方块中心、玩家类别、喝的人自己也听得到（不祥之瓶的破瓶声）。
+        // `PlaySoundConsumeEffect`: `level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)` at the block centre in the players category, the drinker
+        // included (the ominous bottle's dispose sound).
+        ConsumeEffect::PlaySound { sound } => {
+            play_consume_sound(
+                &region.players,
+                &mut region.links,
+                &region.sound_seed_generator,
+                id,
+                sound,
+            );
         }
         ConsumeEffect::TeleportRandomly {
             diameter,
@@ -773,6 +960,46 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
             teleport_randomly(region, id, *diameter, *directional_particles);
         }
     }
+}
+
+/// `PlaySoundConsumeEffect.apply` 落到玩家身上：`level.playSound(null, blockPosition(), sound,
+/// PLAYERS, 1, 1)`，玩家所在方块中心，种子取 `soundSeedGenerator`，本人也收；内联音效带着
+/// 自己的固定范围。吃喝和不死图腾共用。
+///
+/// `PlaySoundConsumeEffect.apply` on a player: `level.playSound(null, blockPosition(), sound,
+/// PLAYERS, 1, 1)` at the centre of the player's block, seeded from `soundSeedGenerator`,
+/// heard by the player too; inline sounds carry their fixed range. Shared by eating and the
+/// totem.
+pub(crate) fn play_consume_sound(
+    players: &std::collections::BTreeMap<PlayerId, Player>,
+    links: &mut crate::links::Links,
+    sound_seeds: &mc_bamboo_blocks::LevelRandom,
+    id: PlayerId,
+    sound: &mc_bamboo_protocol::components::cursor::Holder<
+        mc_bamboo_protocol::components::value::SoundEvent,
+    >,
+) {
+    use mc_bamboo_protocol::components::cursor::Holder;
+    let Some(player) = players.get(&id) else {
+        return;
+    };
+    let block = mc_bamboo_core::BlockPos::containing(player.position());
+    let (sound, inline, range) = match sound {
+        Holder::Id(sound) => (*sound, None, None),
+        Holder::Inline(event) => (0, Some(event.location.clone()), event.fixed_range),
+    };
+    let packet = mc_bamboo_protocol::packet::play::Sound {
+        sound,
+        inline,
+        source: mc_bamboo_data::sounds::PLAYERS,
+        x: f64::from(block.x) + 0.5,
+        y: f64::from(block.y) + 0.5,
+        z: f64::from(block.z) + 0.5,
+        volume: 1.0,
+        pitch: 1.0,
+        seed: sound_seeds.source().next_long(),
+    };
+    crate::interaction::send_ranged_sound(players, links, None, &packet, range);
 }
 
 /// `TeleportRandomlyConsumeEffect.apply` 落到玩家身上（吃紫颂果）：最多 16 次，每次从玩家随机源
@@ -790,7 +1017,12 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
 /// 46 (self and trackers), the `TELEPORT` game event at the old position,
 /// `item.chorus_fruit.teleport` at the new one (PLAYERS, the eater included), level event 2017
 /// when asked, then the fall distance reset.
-fn teleport_randomly(region: &mut Region, id: PlayerId, diameter: f32, directional: bool) {
+pub(crate) fn teleport_randomly(
+    region: &mut Region,
+    id: PlayerId,
+    diameter: f32,
+    directional: bool,
+) {
     use mc_bamboo_blocks::{
         Effect, World,
         entity::mob::random_teleport,
@@ -983,6 +1215,26 @@ fn apply_custom_effect(region: &mut Region, id: PlayerId, instance: &MobEffectIn
     }
 }
 
+fn take_used(
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &mut Player,
+) -> Option<UsingItem> {
+    let using = player.use_item.take()?;
+    if hooks.contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM) {
+        crate::plugin::stopped_using(
+            plugins,
+            now,
+            player,
+            using.hand,
+            using.item,
+            using.total.saturating_sub(using.remaining),
+        );
+    }
+    Some(using)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,7 +1243,7 @@ mod tests {
         items,
         registries::{data_component_type as kinds, mob_effect},
     };
-    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+    use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode, PlayerActionKind};
     use uuid::Uuid;
 
     fn region_with_item(item: i32, count: i32) -> (Region, PlayerId) {
@@ -1108,7 +1360,7 @@ mod tests {
                 );
             }
         }
-        let start_at = Vec3::new(0.5, 64.0, 0.5);
+        let start_at = Vec3::new(0.5, 72.0, 0.5);
         {
             let Region {
                 players,
@@ -1125,14 +1377,17 @@ mod tests {
             tick(&mut region);
         }
         let player = &region.players[&id];
-        let landed = player.position();
-        // 第一次就落下：x / z 是头两个、第三个 `nextDouble`，y 每往下找一格减 1（在地面上方
-        // 不到一格处，不吸附到地面），玩家随机源正好走了三步。
-        // The first try lands: x / z come from the first and third `nextDouble`, y drops by one
-        // per block scanned (less than a block above the floor, not snapped onto it), and the
-        // player random moved exactly three steps.
+        assert_eq!(player.position(), start_at);
+        assert!(player.teleport.is_awaiting());
+        let landed = player.teleport.awaiting_position.unwrap();
+        // 剩余 24、20、16、12、8、4 刻各 5 个粒子，完成时 16 个，另有食物的三次音高取数。
+        // Five particles at 24, 20, 16, 12, 8 and 4, then 16 at completion and three food pitch draws.
         let facts = mc_bamboo_data::dimension::DimensionFacts::of(region.dim);
         let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        for _ in 0..(6 * (4 + 5 * 4) + 4 + 16 * 4 + 3) {
+            expected.next_float();
+        }
+        let mut swapped = expected;
         let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
             start_at,
             16.0,
@@ -1149,10 +1404,12 @@ mod tests {
         assert!((64.0..65.0).contains(&landed.y), "{landed:?}");
         assert_eq!(player.random.state(), expected.state());
         assert_eq!(player.motion.fall_distance, 0.0);
-        assert!(player.teleport.is_awaiting());
+        assert!(player.cooldowns.is_on_cooldown(items::CHORUS_FRUIT, None));
+        let teleport_id = player.teleport.latest_id;
+        crate::movement::on_accept_teleportation(&mut region, id, teleport_id, landed, (0.0, 0.0));
+        assert_eq!(region.players[&id].position(), landed);
         // 改坏确认：把 y、z 两次取数对调，落点就和实际不同。
         // Break check: swapping the y and z draws gives a different spot.
-        let mut swapped = mc_bamboo_blocks::entity::JavaRandom::new(42);
         let x = swapped.next_double();
         let z = swapped.next_double();
         let y = swapped.next_double();
@@ -1220,6 +1477,87 @@ mod tests {
         assert!(instance.show_icon);
     }
 
+    /// 不祥之瓶的 `play_sound` 消耗效果：在玩家所在方块中心放一次 `item.ominous_bottle.dispose`
+    /// （玩家类别、音量音高 1），喝的人自己也收到。
+    ///
+    /// The ominous bottle's `play_sound` consume effect: one `item.ominous_bottle.dispose` at
+    /// the centre of the player's block (players category, volume and pitch 1), heard by the
+    /// drinker too.
+    #[test]
+    fn an_ominous_bottle_plays_its_dispose_sound_at_the_block_centre() {
+        use mc_bamboo_protocol::codec::Reader;
+        let (mut region, id) = region_with_item(items::OMINOUS_BOTTLE, 1);
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        crate::player_move::place_player(&mut region, id, Vec3::new(3.25, 64.0, -1.75));
+        let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+        region.players.get_mut(&id).unwrap().inventory.slots[slot] = ominous_bottle(1);
+        sink.take_frames();
+        complete(&mut region, id, Hand::Main, items::OMINOUS_BOTTLE);
+        region.links.flush();
+        let dispose = i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:item.ominous_bottle.dispose",
+        ));
+        let sounds: Vec<_> = sink
+            .take_frames()
+            .into_iter()
+            .filter(|(packet, _)| *packet == mc_bamboo_data::packets::play::clientbound::SOUND)
+            .map(|(_, body)| {
+                let mut reader = Reader::new(&body);
+                let sound = reader.varint().unwrap() - 1;
+                let source = reader.varint().unwrap();
+                let xyz = [
+                    reader.i32().unwrap(),
+                    reader.i32().unwrap(),
+                    reader.i32().unwrap(),
+                ];
+                let volume = reader.f32().unwrap();
+                let pitch = reader.f32().unwrap();
+                (sound, source, xyz, volume, pitch)
+            })
+            .collect();
+        // 先是 `OminousBottleAmplifier` 加上不祥之兆时 `MobEffect.onEffectAdded` 在玩家确切位置
+        // 放的音效，再是消耗效果的破瓶声。
+        // First the sound `MobEffect.onEffectAdded` plays at the exact position when
+        // `OminousBottleAmplifier` adds bad omen, then the consume effect's dispose sound.
+        let players = i32::from(mc_bamboo_data::sounds::PLAYERS.id());
+        let bad_omen = i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:event.mob_effect.bad_omen",
+        ));
+        assert_eq!(
+            sounds,
+            vec![
+                (bad_omen, players, [26, 512, -14], 1.0, 1.0),
+                (dispose, players, [28, 516, -12], 1.0, 1.0),
+            ]
+        );
+    }
+
+    /// 蜂蜜瓶的 `remove_effects`（`minecraft:poison`）只解中毒，别的效果留着。
+    ///
+    /// The honey bottle's `remove_effects` (`minecraft:poison`) cures poison only and keeps
+    /// other effects.
+    #[test]
+    fn a_honey_bottle_cures_poison_and_nothing_else() {
+        use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+        let (mut region, id) = region_with_item(items::HONEY_BOTTLE, 1);
+        for effect in [mob_effect::POISON, mob_effect::SPEED] {
+            crate::player_effects::give(&mut region, id, EffectInstance::new(effect, 200));
+        }
+        region.pending_triggers.clear();
+        complete(&mut region, id, Hand::Main, items::HONEY_BOTTLE);
+        let effects = &region.players[&id].effects;
+        assert!(!effects.has(mob_effect::POISON));
+        assert!(effects.has(mob_effect::SPEED));
+        // `removeEffect` → `ServerPlayer.onEffectsRemoved` → `EFFECTS_CHANGED`。
+        assert!(
+            region
+                .pending_triggers
+                .iter()
+                .any(|event| event.trigger == "minecraft:effects_changed")
+        );
+    }
+
     /// 这条线程上到现在为止的 `causeUseVibration` 调用（[`crate::player_fishing`] 的测试记录）。
     ///
     /// The `causeUseVibration` calls on this thread so far, as recorded by the test hook in
@@ -1229,6 +1567,119 @@ mod tests {
             .into_iter()
             .map(|(event, _)| event)
             .collect()
+    }
+
+    /// 走右键包和松手包的处理函数，每刻跑消耗和武器两段使用推进。
+    ///
+    /// Drives the use-item and release packet handlers and runs both per-tick use updates.
+    fn use_item_request(region: &mut Region, id: PlayerId) {
+        crate::interaction::on_use_item(region, id, Hand::Main, 1, (0.0, 0.0));
+    }
+
+    fn player_action(region: &mut Region, id: PlayerId, kind: PlayerActionKind) {
+        crate::interaction::on_player_action(
+            region,
+            id,
+            kind,
+            mc_bamboo_core::BlockPos::new(0, 0, 0),
+            mc_bamboo_core::Direction::Down,
+            0,
+        );
+    }
+
+    fn use_ticks(region: &mut Region, ticks: usize) {
+        for _ in 0..ticks {
+            tick(region);
+            crate::player_weapon::tick(region);
+        }
+    }
+
+    /// 真正发出去的 `causeUseVibration`（栈带 `use_effects`）：空栈读不到组件，官方不发。
+    ///
+    /// The `causeUseVibration` calls that really emit: an empty stack has no components and
+    /// vanilla emits nothing for it.
+    fn emitted_use_vibrations() -> Vec<mc_bamboo_blocks::game_event::GameEvent> {
+        crate::player_fishing::tests::take_use_vibrations()
+            .into_iter()
+            .filter(|(_, stack)| mc_bamboo_blocks::world::use_vibrations(stack))
+            .map(|(event, _)| event)
+            .collect()
+    }
+
+    /// 举盾（`Item.use` 的 `BLOCKS_ATTACKS` 一支 → `startUsingItem`）发 `ITEM_INTERACT_START`，
+    /// 松手（`releaseUsingItem` → `stopUsingItem`）发 `ITEM_INTERACT_FINISH`。末影之眼在扔之前
+    /// 也 `startUsingItem`，时长 0、不会自己结束，松手时才停：手里还剩眼就发
+    /// `ITEM_INTERACT_FINISH`；扔掉的是最后一个时官方的 `useItem` 已经扣空，不发。
+    ///
+    /// Raising a shield (the `BLOCKS_ATTACKS` branch of `Item.use` → `startUsingItem`) emits
+    /// `ITEM_INTERACT_START`, and letting go (`releaseUsingItem` → `stopUsingItem`) emits
+    /// `ITEM_INTERACT_FINISH`. An eye of ender also calls `startUsingItem` before the throw,
+    /// with a zero duration that never ends on its own, so use stops on release: with eyes
+    /// left in hand that emits `ITEM_INTERACT_FINISH`; after throwing the last one vanilla's
+    /// `useItem` is already empty and nothing is emitted.
+    #[test]
+    fn raising_and_lowering_items_emits_interact_start_and_finish() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        for (item, count, left) in [
+            (items::SHIELD, 1, 1),
+            (items::ENDER_EYE, 2, 1),
+            (items::ENDER_EYE, 1, 0),
+        ] {
+            let (mut region, id) = region_with_item(item, count);
+            let _ = emitted_use_vibrations();
+            use_item_request(&mut region, id);
+            assert_eq!(
+                emitted_use_vibrations(),
+                vec![GameEvent::ItemInteractStart],
+                "{item} starts"
+            );
+            use_ticks(&mut region, 40);
+            let player = &region.players[&id];
+            assert!(
+                player.use_item.is_some() || player.weapon_use.is_some(),
+                "{item} is still in use"
+            );
+            assert_eq!(player.inventory.held(Hand::Main).count, left, "{item}");
+            assert!(emitted_use_vibrations().is_empty(), "{item} in use");
+            player_action(&mut region, id, PlayerActionKind::ReleaseUseItem);
+            let finish = if left > 0 {
+                vec![GameEvent::ItemInteractFinish]
+            } else {
+                vec![]
+            };
+            assert_eq!(emitted_use_vibrations(), finish, "{item} x{count} finishes");
+            let player = &region.players[&id];
+            assert!(player.use_item.is_none() && player.weapon_use.is_none());
+        }
+    }
+
+    /// `ServerPlayer.drop(boolean)`：整堆丢掉正在吃的面包，官方的 `useItem` 被扣空，
+    /// `stopUsingItem` 当场停用但空栈不发 `ITEM_INTERACT_FINISH`；只丢一个时接着吃。
+    ///
+    /// `ServerPlayer.drop(boolean)`: dropping the whole stack of bread being eaten empties
+    /// vanilla's `useItem`, so `stopUsingItem` stops at once without `ITEM_INTERACT_FINISH`;
+    /// dropping one of them keeps eating.
+    #[test]
+    fn dropping_the_stack_in_use_stops_without_a_finish_event() {
+        use mc_bamboo_blocks::game_event::GameEvent;
+        for (kind, still_using) in [
+            (PlayerActionKind::DropAllItems, false),
+            (PlayerActionKind::DropItem, true),
+        ] {
+            let (mut region, id) = region_with_item(items::BREAD, 3);
+            region.players.get_mut(&id).unwrap().health.food.food_level = 10;
+            let _ = emitted_use_vibrations();
+            use_item_request(&mut region, id);
+            assert_eq!(emitted_use_vibrations(), vec![GameEvent::ItemInteractStart]);
+            player_action(&mut region, id, kind);
+            use_ticks(&mut region, 2);
+            assert_eq!(
+                region.players[&id].use_item.is_some(),
+                still_using,
+                "{kind:?}"
+            );
+            assert!(emitted_use_vibrations().is_empty(), "{kind:?}");
+        }
     }
 
     /// `LivingEntity.stopUsingItem` 对着吃之前的那个栈对象发 `ITEM_INTERACT_FINISH`：

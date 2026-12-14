@@ -307,11 +307,8 @@ impl Harness {
         )
     }
 
-    /// 同上，额外打开缺省关闭的 Director 线程开关（并强制 `assemble_in_pool`）。
-    /// 给「计算池 + Director 线程」逐字节对拍用。
-    ///
-    /// As above but with the default-off Director thread switch on (which also
-    /// forces `assemble_in_pool`). For "pool + Director thread" byte parity.
+    /// 在计算池的基础上开 Director 线程，做逐字节对拍。
+    /// Add a Director thread to the compute pool for byte parity tests.
     pub(crate) fn new_loaded_with_save_threads_drive_and_director(
         view_distance: i32,
         root: &std::path::Path,
@@ -932,9 +929,9 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     );
     server.set_spawn(world_spawn);
 
-    // 老玩家存档：位置、朝向都和世界出生点不同。
+    // 老玩家存档：位置、朝向都和世界出生点不同，坐标带小数（站在方块边上）。
     let saved = PlayerData {
-        position: [101.0, -60.0, 202.0],
+        position: [101.3, -59.75, 202.8],
         rotation: [45.0, 20.0],
         ..PlayerData::default()
     };
@@ -954,19 +951,19 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     // 和存档位置确实不同，证明这里发的不是玩家自己的坐标。
     assert_ne!(world_spawn.pos.pack(), BlockPos::new(101, -60, 202).pack());
 
-    // 2) player_position（teleport）= 存档位置（方块中心 +0.5）和存档朝向。
+    // 2) player_position（teleport）= 存档的精确位置（`PrepareSpawnTask` 把 `Pos` 原样交给
+    //    `snapTo`，不取整到方块中心）和存档朝向。
     let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
     assert_eq!(positions.len(), 1);
     let mut r = Reader::new(&positions[0].body);
     let _teleport_id = r.varint().unwrap();
     let x = r.f64().unwrap();
-    let _y = r.f64().unwrap();
+    let y = r.f64().unwrap();
     let z = r.f64().unwrap();
     let _velocity = r.bytes(24).unwrap();
     let yaw = r.f32().unwrap();
     let pitch = r.f32().unwrap();
-    assert_eq!(x, 101.5);
-    assert_eq!(z, 202.5);
+    assert_eq!((x, y, z), (101.3, -59.75, 202.8));
     assert_eq!(yaw, 45.0);
     assert_eq!(pitch, 20.0);
 
@@ -975,8 +972,141 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     assert_eq!(centers.len(), 1);
     let mut r = Reader::new(&centers[0].body);
     let center = ChunkPos::new(r.varint().unwrap(), r.varint().unwrap());
-    assert_eq!(center, ChunkPos::containing(101.5, 202.5));
+    assert_eq!(center, ChunkPos::containing(101.3, 202.8));
     assert_ne!(center, ChunkPos::containing(1000.0, -1000.0));
+}
+
+/// 玩家文件里用 codec 读的几项读坏：官方 `TagValueInput.read` 只让那一项缺省，整份文件照样
+/// 读进来。`PrepareSpawnTask.start` 读不出位置就从世界出生点找落点（和新玩家落在同一处），
+/// 读不出朝向就用世界出生点的，`readPlayerMode` 读不出来用服务端默认游戏模式；经验这些别的
+/// 字段照读，不当成新玩家。
+///
+/// Malformed codec fields in a player file: vanilla `TagValueInput.read` defaults only those
+/// fields and still loads the file. `PrepareSpawnTask.start` finds a landing from the world
+/// spawn when the position does not read (where a new player lands), takes the world spawn's
+/// angles when the rotation does not read, and `readPlayerMode` falls back on the server
+/// default game mode; experience and the other fields still read, not a new player.
+#[test]
+fn malformed_codec_fields_in_a_player_file_default_only_those_fields() {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::packet::play::GameMode;
+    use mc_bamboo_storage::player_data::PlayerData;
+
+    let world_spawn = crate::world_state::RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        BlockPos::new(8, -60, 8),
+        90.0,
+        30.0,
+    );
+    let join = |data: Option<Vec<u8>>| {
+        let mut server = Harness::new(8);
+        server.set_spawn(world_spawn);
+        server.world.master.global.state_mut().default_game_mode = GameMode::Adventure;
+        let client = server.join_uuid_with_data("Broken", Uuid::from_u128(0xbad), data);
+        for _ in 0..3 {
+            server.tick();
+        }
+        let player = &server.region().players[&client.id];
+        (
+            player.position(),
+            [player.yaw, player.pitch],
+            player.game_mode,
+            player.experience.level,
+        )
+    };
+    let saved = PlayerData {
+        position: [101.3, -59.75, 202.8],
+        rotation: [45.0, 20.0],
+        game_type: 1,
+        xp_level: 7,
+        ..PlayerData::default()
+    };
+    let Tag::Compound(mut root) = saved.encode() else {
+        panic!("player data encodes to a compound");
+    };
+    root.retain(|(key, _)| !matches!(key.as_str(), "Pos" | "Rotation" | "playerGameType"));
+    root.push(("Pos".to_owned(), Tag::String("101,-60,202".to_owned())));
+    root.push(("Rotation".to_owned(), Tag::Compound(Vec::new())));
+    root.push(("playerGameType".to_owned(), Tag::String("1".to_owned())));
+    let bytes =
+        mc_bamboo_nbt::write_compressed("", &Tag::Compound(root), mc_bamboo_nbt::Compression::Gzip)
+            .unwrap();
+    let (fresh_position, ..) = join(None);
+    let (position, rotation, game_mode, level) = join(Some(bytes));
+    assert_eq!(position, fresh_position, "lands where a new player lands");
+    assert_eq!(rotation, [90.0, 30.0], "the world spawn's angles");
+    assert_eq!(
+        game_mode,
+        GameMode::Adventure,
+        "the server default game mode"
+    );
+    assert_eq!(level, 7, "the rest of the file still reads");
+}
+
+/// 创造模式飞着下线：`Player.readAdditionalSaveData` 的 `abilities.loadSaveData` 读回
+/// `flying`，之后 `GameType.updatePlayerAbilities`（创造模式不碰 `flying`）照游戏模式重设
+/// 其余几项，所以重进时能力包是 0x0f（无敌、在飞、能飞、瞬间建造），服务端也在飞；生存模式
+/// 的存档就算写着在飞也被清掉。再存盘时 `flying` 照实写回。
+///
+/// Logging out while flying in creative: `abilities.loadSaveData` in
+/// `Player.readAdditionalSaveData` reads `flying` back and `GameType.updatePlayerAbilities`
+/// (which leaves `flying` alone in creative) resets the rest by game mode, so the join
+/// abilities packet is 0x0f (invulnerable, flying, may fly, instabuild) and the server
+/// agrees; a survival save that claims flying is grounded. Saving again writes `flying`.
+#[test]
+fn a_creative_player_who_left_flying_rejoins_flying() {
+    use mc_bamboo_storage::player_data::PlayerData;
+
+    for (game_type, flags, flying) in [(1, 0x0f_u8, true), (0, 0x00_u8, false)] {
+        let mut server = Harness::new(8);
+        let mut saved = PlayerData {
+            position: [8.5, -60.0, 8.5],
+            game_type,
+            ..PlayerData::default()
+        };
+        saved.abilities.flying = true;
+        let bytes = saved.to_gzip().unwrap();
+        let client = server.join_uuid_with_data("Flyer", Uuid::from_u128(0xf1e5), Some(bytes));
+        server.tick();
+        let frames = client.take_frames();
+        let abilities = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+        assert_eq!(abilities.len(), 1);
+        assert_eq!(abilities[0].body[0], flags, "game type {game_type}");
+        let player = &server.region().players[&client.id];
+        assert_eq!(player.sync.flying, flying, "game type {game_type}");
+        let resaved = crate::player_save::runtime_player_data(player);
+        assert_eq!(resaved.abilities.flying, flying, "game type {game_type}");
+    }
+}
+
+#[test]
+fn old_player_spawn_preserves_fractional_position_across_chunk_boundaries() {
+    let mut server = Harness::new(2);
+    let saved = mc_bamboo_storage::player_data::PlayerData {
+        position: [-16.125, -59.5, 31.9375],
+        ..Default::default()
+    };
+    let client = server.join_uuid_with_data(
+        "OldTimer",
+        Uuid::from_u128(0xface),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    assert_eq!(positions.len(), 1);
+    let mut r = Reader::new(&positions[0].body);
+    r.varint().unwrap();
+    let expect = Vec3::new(-16.125, -59.5, 31.9375);
+    assert_eq!(
+        Vec3::new(r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()),
+        expect
+    );
+    assert_eq!(server.player(&client).position(), expect);
+    let centers = frames_with_id(&frames, clientbound::SET_CHUNK_CACHE_CENTER);
+    assert_eq!(centers.len(), 1);
+    let mut r = Reader::new(&centers[0].body);
+    assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (-2, 1));
 }
 
 #[test]
@@ -1210,6 +1340,87 @@ fn login_reports_the_limited_crafting_rule() {
         reader.bool().unwrap(); // 显示死亡画面
         assert_eq!(reader.bool(), Ok(limited));
     }
+}
+
+/// 官方 `placeNewPlayer` 把 `reduced_debug_info` 写进登录包的 `reducedDebugInfo`。
+///
+/// Official `placeNewPlayer` writes `reduced_debug_info` into the login's
+/// `reducedDebugInfo`.
+#[test]
+fn login_reports_the_reduced_debug_info_rule() {
+    for reduced in [false, true] {
+        let mut server = Harness::new(8);
+        let _ = server.world.master.global.rules_mut().assign(
+            mc_bamboo_data::gamerules::REDUCED_DEBUG_INFO,
+            if reduced { "true" } else { "false" },
+        );
+        server.world.publish_global();
+        let client = server.join("Kitten");
+        server.tick();
+
+        let frames = client.take_frames();
+        let login = frames_with_id(&frames, clientbound::LOGIN);
+        let mut reader = Reader::new(&login[0].body);
+        reader.i32().unwrap();
+        reader.bool().unwrap();
+        for _ in 0..reader.varint().unwrap() {
+            reader.string(32767).unwrap();
+        }
+        for _ in 0..3 {
+            reader.varint().unwrap();
+        }
+        assert_eq!(reader.bool(), Ok(reduced), "reduced_debug_info={reduced}");
+    }
+}
+
+/// 官方 `MinecraftServer.onGameRuleChanged`：`reduced_debug_info` 改了以后，每名玩家收到
+/// 关于自己的实体事件，开是 22、关是 23；值没变（`not_set`）不发。
+///
+/// Vanilla `MinecraftServer.onGameRuleChanged`: once `reduced_debug_info` changes, every
+/// player gets an entity event about themselves, 22 for on and 23 for off; an unchanged
+/// value (`not_set`) sends nothing.
+#[test]
+fn changing_reduced_debug_info_sends_each_player_its_entity_event() {
+    let mut server = Harness::new(8);
+    let op = server.join("Op");
+    let other = server.join("Other");
+    server.tick();
+    server
+        .world
+        .islands
+        .region
+        .players
+        .get_mut(&op.id)
+        .unwrap()
+        .permission_level = 4;
+    op.take_frames();
+    other.take_frames();
+    let events = |client: &Client| -> Vec<Vec<u8>> {
+        frames_with_id(&client.take_frames(), clientbound::ENTITY_EVENT)
+            .iter()
+            .map(|frame| frame.body.clone())
+            .collect()
+    };
+    let own = |client: &Client, event: u8| {
+        let mut body = client.id.0.to_be_bytes().to_vec();
+        body.push(event);
+        body
+    };
+    for (value, event) in [("true", 22), ("false", 23)] {
+        server.request(
+            &op,
+            PlayRequest::unsigned_command(format!("gamerule reduced_debug_info {value}")),
+        );
+        server.tick();
+        assert!(events(&op).contains(&own(&op, event)), "{value}");
+        assert!(events(&other).contains(&own(&other, event)), "{value}");
+    }
+    server.request(
+        &op,
+        PlayRequest::unsigned_command("gamerule reduced_debug_info false"),
+    );
+    server.tick();
+    assert!(!events(&other).contains(&own(&other, 23)));
 }
 
 #[test]
@@ -2509,6 +2720,54 @@ fn entity_persistent_data_survives_world_shutdown_and_restart() {
     reopened.shut_down();
 }
 
+/// `region-file-compression=none` 经 `WorldConfig` 交给存档的 IO 线程：存下去的区块那一格的
+/// 压缩 ID 是 3（官方 `RegionFileVersion.VERSION_NONE`）。
+///
+/// `region-file-compression=none` reaches the save's IO thread through `WorldConfig`: the
+/// saved chunk's cell carries compression id 3 (vanilla `RegionFileVersion.VERSION_NONE`).
+#[test]
+fn the_configured_region_compression_reaches_the_chunk_io() {
+    use mc_bamboo_storage::{
+        anvil::{RegionCompression, RegionPos},
+        world_dir::WorldDir,
+    };
+
+    let tmp = D6TempDir::new("region-compression");
+    let mut server = Harness::from_config(
+        WorldConfig {
+            view_distance: 2,
+            world_dir: Some(tmp.0.clone()),
+            properties: crate::server_properties::ServerProperties {
+                region_compression: RegionCompression::None,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(server.world.master.startup_error.is_none());
+    let pos = ChunkPos::new(0, 0);
+    server.ensure_loaded(&[pos]);
+    server.world.islands.region.chunks.finish_light_updates();
+    server.set_block(BlockPos::new(3, -60, 3), blocks::STONE);
+    server.world.islands.region.touch(BlockPos::new(3, -60, 3));
+    server.world.islands.region.chunks.finish_light_updates();
+    server
+        .world
+        .master
+        .host
+        .snapshot_all_dirty(&mut server.world.islands.all_mut(), 1);
+    server.world.master.host.flush_io();
+    let file = WorldDir::new(&tmp.0)
+        .region_dir(mc_bamboo_core::DimId::Overworld)
+        .join(RegionPos::of(pos).file_name());
+    let bytes = std::fs::read(&file).unwrap();
+    let sector = (u32::from_be_bytes(bytes[0..4].try_into().unwrap()) >> 8) as usize;
+    assert!(sector >= 2, "区块在盘上");
+    assert_eq!(bytes[sector * 4096 + 4], RegionCompression::None.id());
+    server.shut_down();
+}
+
 /// 官方实体不在区块里：实体动了不让区块变脏（方块那一份不重写），实体那一份只在
 /// 6000 刻自动保存开的那一轮里单独写出；`/save-all` 连实体一起存。
 ///
@@ -2937,6 +3196,33 @@ fn d6_saves_a_chunk_with_only_a_container_edit() {
         written_chunks(&server.world.master.host).contains(&pos),
         "只改容器内容也要被 D6 写下去"
     );
+}
+
+#[test]
+fn low_disk_space_warning_is_empty_and_only_reaches_admins_below_64_mib() {
+    let mut server = Harness::new(2);
+    let admin = server.join_and_settle("Admin");
+    let builder = server.join_and_settle("Builder");
+    for (client, level) in [(&admin, 3), (&builder, 2)] {
+        server
+            .world
+            .islands
+            .region
+            .players
+            .get_mut(&client.id)
+            .unwrap()
+            .permission_level = level;
+        client.take_frames();
+    }
+    for (bytes, expected) in [(67_108_864, 0), (67_108_863, 1), (0, 1)] {
+        server.world.master.host.record_disk_space(bytes);
+        server.tick();
+        let frames = admin.take_frames();
+        let warnings = frames_with_id(&frames, 51);
+        assert_eq!(warnings.len(), expected);
+        assert!(warnings.iter().all(|frame| frame.body.is_empty()));
+        assert!(frames_with_id(&builder.take_frames(), 51).is_empty());
+    }
 }
 
 /// 没 `flush`：`save-all` 成功消息在快照都交给 IO 之后这一刻就发。
@@ -4048,11 +4334,30 @@ fn schedule_skips_ahead_when_it_is_too_far_behind() {
     assert!(!schedule.skipped_catch_up());
 }
 
+/// 进服照官方 `PlayerList.placeNewPlayer` → `CachedUserNameToIdResolver.add` 记下档案，
+/// 并在这一刻末尾把 `usercache.json` 的内容交给连接层写盘。
+///
+/// Joining records the profile like vanilla `PlayerList.placeNewPlayer` →
+/// `CachedUserNameToIdResolver.add` and hands the `usercache.json` contents to the
+/// connection layer at the end of the tick.
 #[test]
 fn join_remembers_the_profile_for_admin_name_lookups() {
     let mut server = Harness::new(2);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    server.world.master.global.admin_messages = Some(sender);
     let client = server.join("Kitten");
     server.tick();
+    let saved: Vec<_> = receiver
+        .try_iter()
+        .filter_map(|message| match message {
+            crate::admin::AdminMessage::SaveUserCache(entries) => Some(entries),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved.len(), 1, "一刻只写一次");
+    assert_eq!(saved[0].len(), 1);
+    assert_eq!(saved[0][0].player.uuid, client.uuid);
+    assert_eq!(saved[0][0].player.name, "Kitten");
     assert_eq!(
         server
             .world
@@ -4113,6 +4418,47 @@ fn entity_bytes(threads: usize) -> Vec<u8> {
         }
     }
     bytes
+}
+
+#[test]
+fn transient_block_follows_the_landing_update_before_entity_removal() {
+    use mc_bamboo_blocks::{BlockState, entity::Entity};
+    for threads in [0, 4] {
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Tester");
+        client.take_frames();
+        server.set_entity_threads(threads);
+        let pos = BlockPos::new(8, -60, 8);
+        server.set_block(pos.below(), blocks::STONE);
+        server.spawn_entity(Entity::falling_block(
+            pos.above().offset(0, 5, 0),
+            BlockState(blocks::SAND),
+        ));
+        let mut frames = Vec::new();
+        for _ in 0..30 {
+            server.tick();
+            frames.extend(client.take_frames());
+        }
+        let transient = frames
+            .iter()
+            .position(|f| f.id == clientbound::ADD_TRANSIENT_BLOCK)
+            .expect("落沙临时方块");
+        assert_eq!(
+            frames_with_id(&frames, clientbound::ADD_TRANSIENT_BLOCK).len(),
+            1
+        );
+        assert_eq!(frames[transient - 1].id, clientbound::BLOCK_UPDATE);
+        assert_eq!(frames[transient - 1].body, frames[transient].body);
+        let mut reader = Reader::new(&frames[transient].body);
+        assert_eq!(reader.block_pos().unwrap(), pos);
+        assert_eq!(reader.varint().unwrap(), blocks::SAND as i32);
+        reader.finish().unwrap();
+        assert!(
+            frames[transient + 1..]
+                .iter()
+                .any(|f| f.id == clientbound::REMOVE_ENTITIES)
+        );
+    }
 }
 
 #[test]
@@ -4558,6 +4904,61 @@ fn the_island_clock_drives_scheduled_ticks() {
     assert_eq!(region.block_ticks.now(), 1_006);
 }
 
+/// 首击走原版键，冷却期内第二击靠包里的标签生效，两个事件都用本世界的编号。
+/// A pack tag permits the second hit during cooldown. Both events carry world ids.
+#[test]
+fn damage_command_uses_the_bound_type_for_cooldown_and_packets() {
+    let dir = super::datapack_tests::WorldDir::new("damage-type");
+    dir.write(
+        "datapacks/counter/data/counter/damage_type/zzz.json",
+        r#"{"message_id":"newHit","scaling":"never","exhaustion":0.375,"effects":"burning"}"#,
+    );
+    dir.write(
+        "datapacks/counter/data/minecraft/tags/damage_type/bypasses_cooldown.json",
+        r#"{"values":["counter:zzz"]}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join("Kitten");
+    server.load_player(&client);
+    server.tick();
+    server
+        .world
+        .islands
+        .region
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .permission_level = 4;
+    server.request(
+        &client,
+        PlayRequest::unsigned_command("gamemode survival @s"),
+    );
+    server.tick();
+    client.take_frames();
+    let drown = mc_bamboo_data::damage_type_id("minecraft:drown").unwrap();
+    for (command, expected, health) in [
+        ("damage @s 2 minecraft:drown", drown, 18.0),
+        ("damage @s 1 counter:zzz", 51, 17.0),
+    ] {
+        server.request(&client, PlayRequest::unsigned_command(command));
+        server.tick();
+        assert_eq!(
+            server.world.islands.region.players[&client.id]
+                .health
+                .health,
+            health
+        );
+        let frames = client.take_frames();
+        let event = frames
+            .iter()
+            .find(|frame| frame.id == clientbound::DAMAGE_EVENT)
+            .unwrap();
+        let mut reader = Reader::new(&event.body);
+        assert_eq!(reader.varint().unwrap(), client.id.0);
+        assert_eq!(reader.varint().unwrap(), expected);
+    }
+}
+
 /// `/damage` 对玩家：难度缩放、护甲、吸收和出站包。这一期血量归零不触发死亡。
 #[test]
 fn damage_command_hurts_a_player_and_sends_health_packets() {
@@ -4609,6 +5010,35 @@ fn damage_command_hurts_a_player_and_sends_health_packets() {
             .health,
         15.0
     );
+}
+
+/// 激流在父类的移动中命中。主手为空时充能周期为 5 刻，碰撞读到 2.5 / 5。
+/// Riptide hits during parent travel. An empty main hand gives a charge of 2.5 / 5.
+#[test]
+fn riptide_contact_uses_the_charge_before_the_tick_increment() {
+    use mc_bamboo_blocks::entity::{Entity, KindPublic};
+    use mc_bamboo_core::Hand;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let mut server = Harness::new(8);
+    let client = server.join("Surfer");
+    server.tick();
+    let region = &mut server.world.islands.region;
+    let player = region.players.get_mut(&client.id).unwrap();
+    let trident = ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
+    let slot = player.inventory.hand_slot(Hand::Off);
+    player.inventory.slots[slot] = trident.clone();
+    player.attack_strength_ticker = 2;
+    let cow = region.entities.spawn(Entity::cow(player.position()));
+    crate::player_auto_spin::start(region, client.id, 20, 8.0, trident, Hand::Off);
+    server.tick();
+
+    let region = &server.world.islands.region;
+    let KindPublic::Mob(cow) = &region.entities.public_at(cow).unwrap().kind else {
+        panic!("expected cow");
+    };
+    assert_eq!(cow.health.to_bits(), (10.0_f32 - 8.0 * 0.4).to_bits());
+    assert_eq!(region.players[&client.id].attack_strength_ticker, 1);
 }
 
 /// 左键打牛：满充能空手一次 `player_attack` 伤害是 1（玩家的
@@ -4944,6 +5374,22 @@ fn melee_attack_hits_another_player() {
         target.motion.delta, victim_delta,
         "the server keeps the pre-hit velocity for a player target"
     );
+    let victim_motions = |frames: Vec<Frame>| {
+        frames
+            .into_iter()
+            .filter(|frame| frame.id == clientbound::SET_ENTITY_MOTION)
+            .filter_map(|frame| {
+                let mut reader = Reader::new(&frame.body);
+                (reader.varint().ok()? == victim.id.0).then(|| reader.rest().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    let knockback = victim_motions(victim.take_frames());
+    let tracked = victim_motions(attacker.take_frames());
+    assert_eq!(knockback.len(), 1);
+    assert!(!tracked.contains(&knockback[0]));
+    // 旁观者看到的是恢复后的落地速度。 / Viewers see the restored velocity after landing.
+    assert_eq!(tracked, [[0xf9, 0xff, 0x7f, 0xfe, 0xeb, 0xed]]);
     let swept = region.players.get(&bystander.id).expect("bystander");
     assert!(
         swept.health.health < 20.0,
@@ -6202,4 +6648,131 @@ fn elytra_ground_jump_start_in_survival_and_creative() {
             "high ledge drop starts fall_flying in {mode:?}"
         );
     }
+}
+
+#[test]
+fn management_requests_apply_in_order_and_save_replies_follow_the_barrier() {
+    use crate::management::{Event, NetworkSettings, Request, Service};
+    use serde_json::json;
+    let mut server = Harness::new_one_island(2);
+    let (tx, events) = std::sync::mpsc::channel();
+    let network = NetworkSettings {
+        motd: "hello".into(),
+        max_players: 20,
+        hide_players: false,
+        replies: true,
+        transfers: false,
+        heartbeat: 0,
+    };
+    server
+        .world
+        .enable_management(Service::new(network, move |e| {
+            tx.send(e).unwrap();
+        }));
+    let alex = server.join_and_settle("Alex");
+    let (send, results) = std::sync::mpsc::channel();
+    for (method, argument) in [
+        ("players", json!(null)),
+        ("serversettings/max_players/set", json!(17)),
+        ("serversettings/view_distance/set", json!(3)),
+        ("serversettings/simulation_distance/set", json!(5)),
+        ("serversettings/motd/set", json!("new")),
+        (
+            "gamerules/update",
+            json!({"key":"minecraft:keep_inventory","value":true}),
+        ),
+        ("server/save", json!(true)),
+    ] {
+        let send = send.clone();
+        server
+            .inbox
+            .send(Inbound::Management(Box::new(Request {
+                method,
+                argument,
+                reply: Box::new(move |result| send.send(result.unwrap()).unwrap()),
+            })))
+            .unwrap();
+    }
+    server
+        .inbox
+        .send(Inbound::ConsoleCommand("whitelist add Alex".into()))
+        .unwrap();
+    server.tick();
+    assert_eq!(results.try_recv().unwrap()[0]["name"], "Alex");
+    for expected in [json!(17), json!(3), json!(5), json!("new")] {
+        assert_eq!(results.try_recv().unwrap(), expected);
+    }
+    assert_eq!(results.try_recv().unwrap()["value"], true);
+    assert_eq!(results.try_recv().unwrap(), true);
+    assert_eq!(server.world.max_players(), 17);
+    assert_eq!(server.world.islands.region.view_distance, 3);
+    server.leave(&alex);
+    server.tick();
+    server.shut_down();
+    let notices: Vec<_> = events
+        .try_iter()
+        .filter_map(|e| match e {
+            Event::Notification(msg) => Some(msg["method"].as_str().unwrap().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for name in [
+        "server/started",
+        "players/joined",
+        "players/left",
+        "gamerules/updated",
+        "allowlist/added",
+        "server/saving",
+        "server/saved",
+        "server/stopping",
+    ] {
+        assert!(
+            notices.contains(&format!("minecraft:notification/{name}")),
+            "{notices:?}"
+        );
+    }
+}
+
+#[test]
+fn join_abilities_restore_speeds_and_override_the_movement_base() {
+    use mc_bamboo_data::registries::attribute;
+    use mc_bamboo_protocol::packet::play::GameMode;
+    use mc_bamboo_storage::player_data::PlayerData;
+    let mut server = Harness::new(2);
+    let mut saved = PlayerData {
+        position: [0.25, -60.0, 0.125],
+        game_type: GameMode::Creative as i32,
+        ..Default::default()
+    };
+    saved.abilities.flying = true;
+    saved.abilities.fly_speed = 0.25;
+    saved.abilities.walk_speed = 0.375;
+    let mut attrs = mc_bamboo_blocks::entity::mob::attributes::Attributes::player();
+    attrs.set_base(attribute::MOVEMENT_SPEED, 0.625);
+    saved.attributes = Some(mc_bamboo_blocks::entity::mob::nbt::attributes_tag(&attrs));
+    let client = server.join_uuid_with_data(
+        "Aviator",
+        Uuid::from_u128(0x100),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].body, [15, 62, 128, 0, 0, 62, 192, 0, 0]);
+    let player = server.player(&client);
+    assert_eq!(player.attributes.base(attribute::MOVEMENT_SPEED), 0.375);
+    let data = crate::player_save::runtime_player_data(player);
+    assert!(data.abilities.flying);
+    assert_eq!(data.abilities.fly_speed, 0.25);
+    assert_eq!(data.abilities.walk_speed, 0.375);
+    assert!(crate::command::set_mode(
+        server.region(),
+        client.id,
+        GameMode::Survival
+    ));
+    let updated = crate::player_save::runtime_player_data(server.player(&client));
+    assert!(!updated.abilities.flying);
+    assert_eq!(updated.abilities.fly_speed, 0.25);
+    assert_eq!(updated.abilities.walk_speed, 0.375);
 }

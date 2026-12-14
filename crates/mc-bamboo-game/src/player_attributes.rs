@@ -22,7 +22,6 @@ use mc_bamboo_blocks::{
     entity::mob::{
         attributes::{Attributes, Modifier, Operation},
         effects::attribute_modifiers,
-        enchantment_effects::EffectId,
         equipment::stack_modifiers,
     },
 };
@@ -34,7 +33,7 @@ use mc_bamboo_data::{
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
-        AttributeModifier, AttributeOperation, AttributeSnapshot, GameMode, UpdateAttributes,
+        AttributeModifier, AttributeOperation, AttributeSnapshot, GameMode, Pose, UpdateAttributes,
     },
 };
 
@@ -68,16 +67,13 @@ pub(crate) struct MiningInputs {
 /// Reads `getDestroySpeed` inputs from the attribute/effect maps; each attribute
 /// `double` is narrowed with `d2f`, matching `(float) getAttributeValue(...)`.
 pub(crate) fn mining_inputs(player: &Player) -> MiningInputs {
-    let haste = player.effects.amplifier(mob_effect::HASTE);
-    let conduit = player.effects.amplifier(mob_effect::CONDUIT_POWER);
+    let speed = player.effects.dig_speed_amplifier();
     MiningInputs {
         mining_efficiency: player.attributes.value(attribute::MINING_EFFICIENCY) as f32,
         block_break_speed: player.attributes.value(attribute::BLOCK_BREAK_SPEED) as f32,
         submerged_mining_speed: player.attributes.value(attribute::SUBMERGED_MINING_SPEED) as f32,
-        // MobEffectUtil：hasDigSpeed = 有 haste 或 conduit_power；
-        // getDigSpeedAmplification = max(haste_amp, conduit_amp)，缺的按 0。
-        has_dig_speed: haste.is_some() || conduit.is_some(),
-        dig_speed_amplification: haste.unwrap_or(0).max(conduit.unwrap_or(0)),
+        has_dig_speed: speed.is_some(),
+        dig_speed_amplification: speed.unwrap_or(0),
         mining_fatigue: player.effects.amplifier(mob_effect::MINING_FATIGUE),
     }
 }
@@ -91,6 +87,10 @@ pub(crate) fn rebuild(region: &mut Region) {
         players, chunks, ..
     } = region;
     for player in players.values_mut() {
+        // LivingEntity.baseTick 先耗氧，之后才由 detectEquipmentUpdates 换入新装备的修饰符。
+        // LivingEntity.baseTick uses air before detectEquipmentUpdates applies the new equipment.
+        player.environment.oxygen_before_equipment =
+            Some(player.attributes.value(attribute::OXYGEN_BONUS));
         let on_solid = frost_block_solid(player, chunks);
         rebuild_player(player, on_solid);
     }
@@ -186,39 +186,6 @@ fn powder_snow_modifier(ticks_frozen: i32) -> (i32, Modifier) {
     )
 }
 
-/// `location_changed` 的 `attribute` 效果：灵魂疾行激活时挂
-/// `minecraft:enchantment.soul_speed/feet`（移动速度按等级线性增长、移动效率 +1）。
-/// 玩家属性每刻整体重建，所以状态存在 `Player` 上，由接线层按官方停机/激活维护。
-///
-/// The `attribute` effects of `location_changed`: while soul speed is active,
-/// add `minecraft:enchantment.soul_speed/feet` to movement speed (linear in
-/// level) and movement efficiency (+1). The player's transient modifiers are
-/// rebuilt each tick, so the wiring keeps the active state on `Player`.
-fn soul_speed_modifiers(level: i32) -> [(i32, Modifier); 2] {
-    let amount = f64::from(0.0405_f32 + 0.0105_f32 * (level.wrapping_sub(1) as f32));
-    let id = "minecraft:enchantment.soul_speed/feet".to_owned();
-    [
-        (
-            attribute::MOVEMENT_SPEED,
-            Modifier {
-                id: id.clone(),
-                amount,
-                operation: Operation::AddValue,
-                permanent: false,
-            },
-        ),
-        (
-            attribute::MOVEMENT_EFFICIENCY,
-            Modifier {
-                id,
-                amount: 1.0,
-                operation: Operation::AddValue,
-                permanent: false,
-            },
-        ),
-    ]
-}
-
 /// 当前装备 / 效果 / 游戏模式 / 疾跑 / 细雪 / 潜行 / location 效果给出的全部临时修饰符。
 ///
 /// All transient modifiers from equipment, effects, game mode, sprinting,
@@ -239,8 +206,9 @@ fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, M
     if player.game_mode == GameMode::Creative {
         mods.extend(creative_modifiers());
     }
-    // 潜行隐藏路标发送距离。
-    if player.sync.is_crouching() {
+    // 官方看当前姿势。睡眠、滑翔等姿势优先于潜行键。
+    // The current pose wins over the sneak key when sleeping or gliding.
+    if player.sync.pose(player.motion.is_fall_flying_pose()) == Pose::Crouching {
         mods.push(crouch_waypoint_modifier());
     }
     // 疾跑加速。
@@ -251,15 +219,11 @@ fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, M
     if on_solid_for_frost && player.environment.ticks_frozen > 0 {
         mods.push(powder_snow_modifier(player.environment.ticks_frozen));
     }
-    // 灵魂疾行的 location_changed 属性效果（官方是 addTransientModifier，
-    // 这里和其余临时修饰符一起每刻重建）。
-    if player
-        .location_effects
-        .is_active(EffectId::SoulSpeedAttributes)
-        && player.soul_speed_level > 0
-    {
-        mods.extend(soul_speed_modifiers(player.soul_speed_level));
-    }
+    // `location_changed` 的属性效果（官方是 addTransientModifier，这里和其余临时修饰符
+    // 一起每刻重建）。
+    // Attribute effects of `location_changed` (vanilla `addTransientModifier`), rebuilt each
+    // tick with the other transient modifiers.
+    mods.extend(player.location_modifiers.iter().cloned());
     mods
 }
 
@@ -703,6 +667,47 @@ mod tests {
                 .modifier("minecraft:creative_mode_block_range")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn locator_range_tracks_pose_in_every_game_mode() {
+        let key = attribute::WAYPOINT_TRANSMIT_RANGE;
+        let modifier = "minecraft:waypoint_transmit_range_crouch";
+        for mode in [
+            GameMode::Survival,
+            GameMode::Creative,
+            GameMode::Adventure,
+            GameMode::Spectator,
+        ] {
+            let mut p = player(mode);
+            p.attributes.set_base(key, 37.0);
+            crate::entity_sync::set_shift_key_down(&mut p, true);
+            p.sync.flying = true;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+
+            p.sync.flying = false;
+            for _ in 0..2 {
+                rebuild_player(&mut p, false);
+                let range = p.attributes.get(key).unwrap();
+                let m = range.modifier(modifier).unwrap();
+                assert_eq!(m.amount, -1.0);
+                assert_eq!(m.operation, Operation::AddMultipliedTotal);
+                assert!(!m.permanent);
+                assert_eq!(range.value(), 0.0);
+            }
+            p.sync.sleeping = true;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+            assert!(p.attributes.get(key).unwrap().modifier(modifier).is_none());
+
+            p.sync.sleeping = false;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 0.0);
+            crate::entity_sync::set_shift_key_down(&mut p, false);
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+        }
     }
 
     #[test]

@@ -83,9 +83,10 @@ Context {
   `areEntitiesLoaded`）。
 - `if/unless predicate`：内联 SNBT 条件由 `command/predicate_view.rs` 转成 JSON 交给
   `mc-bamboo-loot::LootCondition`，上下文是官方的 `COMMAND` 参数集（`ORIGIN` = 来源位置，
-  `THIS_ENTITY` = 来源实体），随机源是岛的世界随机源。按名字引用在解析期报
-  `argument.resource_or_id.no_such_element`（没有数据包谓词）。
-- `if/unless function`：Bamboo 没有函数，照官方「不存在」的错误报。
+  `THIS_ENTITY` = 来源实体），随机源是岛的世界随机源。按名字引用查执行时世界那一代的
+  `predicate` 注册表（`predicate_view::test_named`），找不到报 `argument.resource_or_id.no_such_element`。
+- `if/unless function`：对每个来源把数据包函数就地跑完，按返回值留下或丢掉这个来源；函数不存在或标签为空时
+  这条链到此为止（见 README「数据包和函数」）。
 - `if/unless stopwatch`：按官方 `ExecuteCommand.checkStopwatch` 读岛上全局快照里的秒表
   （`command/stopwatch.rs`），不存在报 `commands.stopwatch.does_not_exist`，否则按真实时间算秒数，
   过 `MinMaxBounds.Doubles.matches`。
@@ -131,6 +132,9 @@ Context {
   （本岛方块 / 实体数据目标也交给主控）；主控跑 `Deferred` 时记下（token, 成败, 返回值），紧跟着的 `Store` 对上 token 就用
   这份真实结果写。同岛同刻的写按 `HeldKey`（刻, 岛, 序号）连续落地，中间不会插进别的岛的写；岛自己开头重放排着的写时
   没有主控结果，待定的 `Store` 跳过。
+  命令方块和命令矿车的非静默链尾如果是 `time`、`difficulty`、`gamerule`、`seed` 或 `weather`，
+  可以先把试算的结果写进本岛计分板或命令存储，重放排着的写时也保留。主控收到后仍按编号用实际结果写入。
+  方块、实体数据和 Boss 栏只在主控执行后写入，避免重复触发副作用。
 - `run` 的结果回传：链尾每个分支的动作照常发自己的成功/失败反馈，
   执行器把它折算成 `(result, success)` 交给最近一层 `store`；没有 `store` 时丢弃。
   链上没有 `run` 时整条命令不执行（`command.unknown.command`）。
@@ -240,21 +244,24 @@ Rust 侧在同一串命令上重放并逐项比较；`--break-self-test` 改坏�
 - 命令看得到三个维度（`command/command_world.rs` 的 `CommandWorld`）：主控上执行时每个维度
   各借一份，岛上只有这个岛的维度。岛线程上的函数碰到没借到的维度时，整条链尾交给主控，
   交回时落地（晚 ≤ 1 刻）；没有岛的维度在主控上是一份空的 `Region`（区块都没加载）。
-- 游戏没有玩家最近攻击者、掉落物抛出者、船拴绳等关系数据；`on` 不会加载命令上下文以外的实体。
+- `on` 的关系照官方各实体的 `getLastAttacker` / `getOwner` / `getLeashHolder` 等（`execute/relations.rs`，玩家的
+  `attacker` 是 100 刻内的 `lastHurtByMob`），只在当前岛上找，不会加载命令上下文以外的实体。
   非生物实体的眼高读生成器导出的 `EntityDimensions.eyeHeight`（官方 `EntityType.Builder.eyeHeight`）。未建模实体不能召唤，部分非生物仍从存档模型构造。
-- `/execute if items` 可按组件值或子谓词筛选物品。内联 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，保留重复槽和顺序。具名槽位来源、`contents`、`limit_slots` 和其他上下文来源仍未接。
-  容器访问仍缺熔炉/酿造台等独立菜单状态，及部分实体专有槽位；容器载具槽位读取暂不触发战利品解包。
+- `/execute if items` 可按组件值或子谓词筛选物品。槽位来源的 `filtered` 对范围或分组里的槽逐个应用存档 `item_filter`，`limit_slots` 按里层在前的顺序截前几格（`SlotCollection.Limited.itemCopies`），保留重复槽和顺序；具名槽位来源按命令所属那一代展开。`contents` 解成来源树（`SlotNode`，`mc-bamboo-command/src/value.rs`），物品里的容器组件经 `mc_bamboo_protocol::components::contents` 读写，`/item` 的 `modify` 在顶层槽位的快照上改完再写回；`slot_range` 的 `source:"this"` 读写执行者（`COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`，`SlotHolder::This`），别的上下文名字一格都没有（`SlotHolder::Absent`）。只有用到 `contents` 或非 `container` 范围的来源走树，其余照旧平铺。
+  熔炉一类和酿造台按方块认作 `Container`（`command/slots.rs::BlockContainer`）；实体槽位覆盖官方全部 `getSlot` 覆写
+  （鹦鹉螺的坐骑物品栏是 0 格）。运输船和容器矿车的格被读写前先解开战利品表（`ContainerEntity.getChestVehicleItem`，
+  `slots::unpack_vehicle`），`if slots` 只数格不解开。
 - 结构标签（`#minecraft:...`）没从官方导出，`location_check.structures` 遇到标签报不支持；
   `command/predicate_view.rs::CommandLevel` 的天空可见 / 亮度 / 世界时钟 / 积分板 /
   `structures`（名字）从已交付区块的结构引用和起点查逐件包围盒，未交付起点不会同步读取；
   营火烟雾、会话内已记录的全部统计（清单见 README 计分板一节）和配方解锁已接，未接统计见该节。
   群系取样跨到未交付邻列时暂不回退到生成器。
-- `/data` 的 `modify ... string|compute` 和 int/float provider 变体：命令树完整注册，
-  执行时明确报 `command.exception`（官方没有「暂不支持」的统一翻译键）。
+- `/data` 的 `modify ... string|compute` 和 int/float provider 变体都可执行：`string` 照官方截取，`compute`
+  在 `default` / `block` / `entity` 上下文里对提供器求一次值（`command/data.rs`）。
 - `if predicate` 接受内联条件和世界当前这一代注册的命名谓词。选择器的 `predicate=` 在候选实体所在世界的这一代查名字，查不到时取反也不命中；条件里引用的其他谓词同样按这一代解析。
 - 选择器的 `nbt=` 可检查玩家的 `SelectedItem` 及载具的乘客树。`advancements=` 支持整条进度和逐判据的布尔值。
 - `if block` 的方块或方块标签可带 SNBT 后缀，比对完整方块实体存档，复合标签只要求指定字段匹配。
-- `if blocks` 仍不比较方块实体（官方比类型、组件和 `saveCustomOnly`）。
+- `if blocks` 在源格有方块实体时比类型、组件和 `saveCustomOnly`（`execute.rs::same_block_entity`：完整存档去掉坐标后按 `Tag.equals` 比）。
 - 常见的方块实体类型（箱子、木桶、告示牌、讲台、熔炉类、漏斗、发射器、投掷器等）
   已接游戏层运行时表和 `archive::create_block_entity` 工厂；未建模的存档键仍报
   `command.failed`，不静默丢掉。完整清单见 `docs/data-block-entities.md`。

@@ -30,6 +30,7 @@ use mc_bamboo_data::{
     spawning::{self, MobCategory, MobSpawnerDef, SpawnOverrideBox},
 };
 use mc_bamboo_nbt::Tag;
+use mc_bamboo_world::store::ChunkMap;
 use mc_bamboo_worldgen::structure::{
     pipeline::{StartPieces, WorldStructureStart},
     start::{BoundingBox, StructurePiece},
@@ -38,7 +39,7 @@ use mc_bamboo_worldgen::structure::{
 use crate::world_options::WorldGenConfig;
 
 const FORTRESS: &str = "minecraft:fortress";
-const FORTRESS_ENEMIES: &[MobSpawnerDef] = &[
+static FORTRESS_ENEMIES: &[MobSpawnerDef] = &[
     MobSpawnerDef {
         entity_type: entity_type::BLAZE,
         weight: 10,
@@ -87,14 +88,13 @@ impl PartialEq for ChunkSpawnRows {
 
 impl Eq for ChunkSpawnRows {}
 
-/// 一条已拍平的覆盖行：结构名、类别、覆盖表和两种盒。
-///
-/// One flattened override row: structure name, category, override list and both kinds of box.
-#[derive(Debug, Clone)]
+/// 显式的空表仍算覆盖。只有保留要塞盒的占位行没有下标。
+/// An explicit empty list still overrides. Only a fortress box marker lacks an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SpawnRow {
+    rule: Option<usize>,
     structure: &'static str,
     category: MobCategory,
-    spawns: &'static [MobSpawnerDef],
     bounding: SpawnOverrideBox,
     whole: [i32; 6],
     pieces: Vec<[i32; 6]>,
@@ -109,18 +109,40 @@ impl SpawnRow {
     }
 }
 
-impl PartialEq for SpawnRow {
-    fn eq(&self, other: &Self) -> bool {
-        self.structure == other.structure
-            && self.category == other.category
-            && std::ptr::eq(self.spawns, other.spawns)
-            && self.bounding == other.bounding
-            && self.whole == other.whole
-            && self.pieces == other.pieces
-    }
+pub(crate) struct SpawnRule<T> {
+    pub(crate) structure: &'static str,
+    pub(crate) category: MobCategory,
+    pub(crate) bounding: SpawnOverrideBox,
+    pub(crate) spawns: T,
 }
 
-impl Eq for SpawnRow {}
+pub(crate) type OwnedRules = Vec<SpawnRule<Box<[MobSpawnerDef]>>>;
+
+fn owned_rules(config: &WorldGenConfig) -> Option<&OwnedRules> {
+    config.generation.as_ref()?.spawn_overrides.as_ref()
+}
+
+fn rules(config: &WorldGenConfig) -> impl Iterator<Item = (usize, SpawnRule<&[MobSpawnerDef]>)> {
+    let owned = owned_rules(config);
+    let core = owned
+        .is_none()
+        .then(|| spawning::STRUCTURE_SPAWN_OVERRIDES.iter());
+    core.into_iter()
+        .flatten()
+        .map(|row| SpawnRule {
+            structure: row.structure,
+            category: row.category,
+            bounding: row.bounding,
+            spawns: row.spawns,
+        })
+        .chain(owned.into_iter().flatten().map(|row| SpawnRule {
+            structure: row.structure,
+            category: row.category,
+            bounding: row.bounding,
+            spawns: row.spawns.as_ref(),
+        }))
+        .enumerate()
+}
 
 fn box_contains(box_: &[i32; 6], pos: BlockPos) -> bool {
     box_[0] <= pos.x
@@ -145,7 +167,7 @@ fn piece_box(piece: &StructurePiece) -> [i32; 6] {
 /// reused.
 #[derive(Debug, Clone, Default)]
 pub struct StructureSpawnIndex {
-    chunks: HashMap<ChunkPos, ChunkSpawnRows>,
+    chunks: ChunkMap<ChunkSpawnRows>,
     /// 被引用过的起点的盒子，按起点所在区块和结构名记；`None` 表示那里没有有效起点。
     /// 只有已加载路径（[`override_at_loaded`]）用。
     ///
@@ -193,7 +215,7 @@ impl StructureSpawnIndex {
         // Both sides keep the start boxes (`Arc`s, tiny): chunks on either side may
         // reference the same start.
         let mut moved = Self {
-            chunks: HashMap::new(),
+            chunks: ChunkMap::default(),
             starts: self.starts.clone(),
             config: self.config.clone(),
         };
@@ -243,7 +265,8 @@ impl StructureSpawnIndex {
 ///
 /// Flatten all structure starts for one chunk: in registry and reference order, store
 /// both kinds of boxes for every row whose category has an override.
-pub(crate) fn build_rows(
+fn build_rows(
+    config: &WorldGenConfig,
     references: &mc_bamboo_worldgen::structure::References,
     starts: impl Fn(
         i32,
@@ -254,10 +277,7 @@ pub(crate) fn build_rows(
 ) -> ChunkSpawnRows {
     let mut rows = Vec::new();
     for (structure, keys) in references {
-        for row in spawning::STRUCTURE_SPAWN_OVERRIDES
-            .iter()
-            .filter(|row| row.structure == structure)
-        {
+        for (id, row) in rules(config).filter(|(_, row)| row.structure == structure) {
             for &packed in keys {
                 let (x, z) = crate::worldgen_structures::unpack_chunk_pos(packed);
                 let Some(all) = starts(x, z) else {
@@ -269,17 +289,14 @@ pub(crate) fn build_rows(
                 if !start.is_valid() {
                     continue;
                 }
-                rows.push(flat_row(row, start));
+                rows.push(flat_row(id, &row, start));
             }
         }
     }
     ChunkSpawnRows { rows }
 }
 
-fn flat_row(
-    row: &'static spawning::StructureSpawnOverride,
-    start: &WorldStructureStart,
-) -> SpawnRow {
+fn flat_row(id: usize, row: &SpawnRule<&[MobSpawnerDef]>, start: &WorldStructureStart) -> SpawnRow {
     let whole = box_of(start.bounding_box());
     let pieces = match &start.pieces {
         mc_bamboo_worldgen::structure::pipeline::StartPieces::Layout(pieces) => pieces
@@ -304,9 +321,9 @@ fn flat_row(
         }
     };
     SpawnRow {
+        rule: Some(id),
         structure: row.structure,
         category: row.category,
-        spawns: row.spawns,
         bounding: row.bounding,
         whole,
         pieces,
@@ -316,15 +333,23 @@ fn flat_row(
 /// 纯查表：按注册顺序返回第一条覆盖这个位置的行的刷怪表。
 ///
 /// Pure table lookup: the first row covering the position, in registry order.
-pub(crate) fn resolve_rows(
+fn resolve_rows<'w>(
+    config: &'w WorldGenConfig,
     rows: &ChunkSpawnRows,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
-    rows.rows
+) -> Option<&'w [MobSpawnerDef]> {
+    let id = rows
+        .rows
         .iter()
-        .find(|row| row.category == category && row.contains(pos))
-        .map(|row| row.spawns)
+        .find(|row| row.category == category && row.rule.is_some() && row.contains(pos))?
+        .rule?;
+    match owned_rules(config) {
+        Some(rules) => rules.get(id).map(|row| row.spawns.as_ref()),
+        None => spawning::STRUCTURE_SPAWN_OVERRIDES
+            .get(id)
+            .map(|row| row.spawns),
+    }
 }
 
 /// 压测 / 差分用的同一条正式路径，从别的 crate 也能量到真实的结构查询。
@@ -332,12 +357,12 @@ pub(crate) fn resolve_rows(
 /// The same production path, exposed for benchmarks and differential tests in
 /// other crates.
 #[doc(hidden)]
-pub fn override_at_indexed_for_bench(
-    config: &WorldGenConfig,
+pub fn override_at_indexed_for_bench<'w>(
+    config: &'w WorldGenConfig,
     index: &RefCell<StructureSpawnIndex>,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'w [MobSpawnerDef]> {
     override_at_indexed(config, index, pos, category)
 }
 
@@ -347,12 +372,12 @@ pub fn override_at_indexed_for_bench(
 ///
 /// The structure override at a position and category (production path: look up or
 /// build the per-chunk index, then read the table).
-pub(crate) fn override_at_indexed(
-    config: &WorldGenConfig,
+pub(crate) fn override_at_indexed<'w>(
+    config: &'w WorldGenConfig,
     index: &RefCell<StructureSpawnIndex>,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'w [MobSpawnerDef]> {
     // 查询只写「还没算过的区块」，所有 `&Level` 的调用都是同一世界线程上的单线程借用；
     // 借用冲突时按没有结构覆盖处理（回退群系表），不会 panic。
     //
@@ -386,6 +411,8 @@ pub(crate) enum ChunkStructures<'a> {
 ///   起点（和生成时写进标签的是同一个纯函数）。重算要用全进程一份的结构状态；它还在
 ///   后台预热时这一次先回退群系表、不记进索引，预热好了再建（见
 ///   [`crate::worldgen_structures::warm_up_in_background`]）。
+///   读盘解码引用它的区块时计算线程会先把这个起点算进共享表
+///   （[`SpawnStartWarmup`]）；那一次还没算完时同样先回退群系表、不记进索引、不等。
 ///
 /// The production path: read the chunk's own stored data like vanilla
 /// `ChunkGenerator.getMobsAt`. `StructureManager.getAllStructuresAt` reads the
@@ -404,22 +431,26 @@ pub(crate) enum ChunkStructures<'a> {
 ///   structure state; while it is still warming up in the background this query
 ///   falls back to the biome table without recording, and the rows are built once
 ///   it is ready (see [`crate::worldgen_structures::warm_up_in_background`]).
-pub(crate) fn override_at_loaded<'a>(
-    config: &WorldGenConfig,
+///   Decoding a saved chunk that references the start generates it into the
+///   shared table on a compute thread first ([`SpawnStartWarmup`]); while that is
+///   still running the query likewise falls back without recording or waiting.
+pub(crate) fn override_at_loaded<'a, 'w>(
+    config: &'w WorldGenConfig,
     index: &RefCell<StructureSpawnIndex>,
     pos: BlockPos,
     category: MobCategory,
     nether_bricks_below: impl FnOnce() -> bool,
     structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
-) -> Option<&'static [MobSpawnerDef]> {
-    if !spawning::has_structure_spawn_override(category) {
-        return None;
-    }
+) -> Option<&'w [MobSpawnerDef]> {
+    // 核心试炼密室覆盖全部类别，逐次扫描全局表无法排除任何查询。
+    // Core trial chambers cover every category, so a global scan cannot skip a lookup.
     let Ok(mut index) = index.try_borrow_mut() else {
         return None;
     };
     let chunk = pos.chunk();
-    if !index.chunks.contains_key(&chunk) {
+    let rows = if let Some(rows) = index.chunks.get(&chunk) {
+        rows
+    } else {
         let rows = match structures_of(chunk) {
             ChunkStructures::NotLoaded => return None,
             ChunkStructures::Loaded(None) => ChunkSpawnRows::default(),
@@ -429,9 +460,8 @@ pub(crate) fn override_at_loaded<'a>(
             }
         };
         index.ensure_config(config);
-        index.chunks.insert(chunk, rows);
-    }
-    let rows = &index.chunks[&chunk];
+        index.chunks.entry(chunk).or_insert(rows)
+    };
     // 下界砖上的要塞总盒优先于结构件覆盖，且使用固定怪物表。
     // On nether bricks the fortress's whole box takes precedence over piece overrides.
     if category == MobCategory::Monster
@@ -443,7 +473,7 @@ pub(crate) fn override_at_loaded<'a>(
     {
         return Some(FORTRESS_ENEMIES);
     }
-    resolve_rows(rows, pos, category)
+    resolve_rows(config, rows, pos, category)
 }
 
 /// `#minecraft:cats_spawn_as_black`（官方标签只含 `minecraft:swamp_hut`）的结构件判定：
@@ -459,6 +489,9 @@ pub(crate) fn cats_spawn_as_black_at_loaded<'a>(
     pos: BlockPos,
     structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
 ) -> bool {
+    if owned_rules(config).is_some() {
+        return structure_piece_at_loaded(config, index, pos, "minecraft:swamp_hut", structures_of);
+    }
     let Ok(mut index) = index.try_borrow_mut() else {
         return false;
     };
@@ -482,6 +515,46 @@ pub(crate) fn cats_spawn_as_black_at_loaded<'a>(
         row.structure == "minecraft:swamp_hut"
             && row.category == MobCategory::Creature
             && row.contains(pos)
+    })
+}
+
+/// 官方 `StructureManager.getStructureWithPieceAt` 对单个结构的判定：位置所在区块的
+/// `structures.References` 里这个结构的每个起点，看有没有结构件的盒子含这一格。区块没加载时
+/// 是 `false`（运行时不为这次查询去读盘）。
+///
+/// Official `StructureManager.getStructureWithPieceAt` for one structure: for each start of the
+/// structure in the `structures.References` of the position's chunk, whether a piece box contains
+/// the position. An unloaded chunk answers `false` (no disk read for this query at run time).
+pub(crate) fn structure_piece_at_loaded<'a>(
+    config: &WorldGenConfig,
+    index: &RefCell<StructureSpawnIndex>,
+    pos: BlockPos,
+    structure: &str,
+    structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
+) -> bool {
+    let Ok(mut index) = index.try_borrow_mut() else {
+        return false;
+    };
+    let ChunkStructures::Loaded(Some(Tag::Compound(entries))) = structures_of(pos.chunk()) else {
+        return false;
+    };
+    let Some((_, Tag::Compound(references))) = entries.iter().find(|(key, _)| key == "References")
+    else {
+        return false;
+    };
+    let Some((_, Tag::LongArray(keys))) = references.iter().find(|(name, _)| name == structure)
+    else {
+        return false;
+    };
+    index.ensure_config(config);
+    keys.iter().any(|&packed| {
+        let (x, z) = crate::worldgen_structures::unpack_chunk_pos(packed);
+        match index.referenced_start(config, structure, ChunkPos::new(x, z), &structures_of) {
+            ReferencedStart::Valid(boxes) => {
+                boxes.pieces.iter().any(|piece| box_contains(piece, pos))
+            }
+            ReferencedStart::Absent | ReferencedStart::NotReady => false,
+        }
     })
 }
 
@@ -543,7 +616,7 @@ impl StructureSpawnIndex {
         structures_of: &impl Fn(ChunkPos) -> ChunkStructures<'a>,
     ) -> Option<ChunkSpawnRows> {
         let mut rows = Vec::new();
-        for (structure, keys) in override_references(tag) {
+        for (structure, keys) in override_references(config, tag) {
             for packed in keys {
                 let (x, z) = crate::worldgen_structures::unpack_chunk_pos(packed);
                 let from = ChunkPos::new(x, z);
@@ -552,12 +625,22 @@ impl StructureSpawnIndex {
                     ReferencedStart::Absent => continue,
                     ReferencedStart::NotReady => return None,
                 };
+                let before = rows.len();
                 rows.extend(
-                    spawning::STRUCTURE_SPAWN_OVERRIDES
-                        .iter()
-                        .filter(|row| row.structure == structure)
-                        .map(|row| chunk_row(row, &boxes, chunk)),
+                    rules(config)
+                        .filter(|(_, row)| row.structure == structure)
+                        .map(|(id, row)| chunk_row(id, &row, &boxes, chunk)),
                 );
+                if rows.len() == before && structure == FORTRESS {
+                    rows.push(SpawnRow {
+                        rule: None,
+                        structure: FORTRESS,
+                        category: MobCategory::Monster,
+                        bounding: SpawnOverrideBox::Structure,
+                        whole: boxes.union,
+                        pieces: Vec::new(),
+                    });
+                }
             }
         }
         Some(ChunkSpawnRows { rows })
@@ -624,7 +707,8 @@ impl StructureSpawnIndex {
 /// horizontally are kept: the answers are the same and the hot path scans far
 /// fewer boxes.
 fn chunk_row(
-    row: &'static spawning::StructureSpawnOverride,
+    id: usize,
+    row: &SpawnRule<&[MobSpawnerDef]>,
     boxes: &StartBoxes,
     chunk: ChunkPos,
 ) -> SpawnRow {
@@ -640,9 +724,9 @@ fn chunk_row(
         ),
     };
     SpawnRow {
+        rule: Some(id),
         structure: row.structure,
         category: row.category,
-        spawns: row.spawns,
         bounding: row.bounding,
         whole,
         pieces,
@@ -653,7 +737,7 @@ fn chunk_row(
 ///
 /// `Structure.adjustBoundingBox`: a structure whose `terrainAdaptation` is not
 /// `NONE` inflates the union by 12.
-fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
+pub(crate) fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
     if !crate::worldgen_structures::adapts_terrain(structure) {
         return union;
     }
@@ -668,21 +752,94 @@ fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
     ]
 }
 
+/// 一个区块最多预热几个外部起点。带刷怪覆盖的结构在一个区块里通常只有一两处引用；
+/// 封顶是为了让坏存档里成百上千个引用不变成成百上千次生成。
+///
+/// How many external starts one chunk may warm. A chunk normally references one
+/// or two structures with a spawn override; the cap keeps a damaged save's
+/// hundreds of references from turning into hundreds of generations.
+const WARMUP_STARTS_PER_CHUNK: usize = 4;
+
+/// 读盘时在计算池上预热跨区块的结构刷怪查询。自然刷怪问到一个引用了外部起点的区块、
+/// 而起点区块又不在岛上时，[`StructureSpawnIndex::referenced_start`] 要按种子重算那个
+/// 起点；拼图结构重算一次要几十毫秒，落在岛的 tick 线程上就是一次长刻。这里趁解码
+/// 引用它的区块时先在计算线程上算进全进程共享的起点表。
+///
+/// Warm cross-chunk structure spawn lookups on the compute pool while reading
+/// saved chunks. When natural spawning asks about a chunk referencing a start
+/// whose chunk is not on the island, [`StructureSpawnIndex::referenced_start`]
+/// recomputes that start from the seed; a jigsaw start takes tens of
+/// milliseconds, a long tick when paid on the island's tick thread. Decoding a
+/// chunk that references it generates it into the process-wide starts table
+/// first, on a compute thread.
+pub(crate) struct SpawnStartWarmup {
+    pub(crate) config: Arc<WorldGenConfig>,
+}
+
+impl SpawnStartWarmup {
+    /// 只填全进程的起点表，不碰岛的索引；岛照旧优先读已加载的起点区块。从不等别的
+    /// 线程（见 [`crate::worldgen_structures::warm_structure_starts`]）。
+    ///
+    /// Only fills the process-wide starts table and never touches an island's
+    /// index; the island still prefers a loaded start chunk. Never waits for
+    /// another thread (see [`crate::worldgen_structures::warm_structure_starts`]).
+    pub(crate) fn run(&self, chunk: ChunkPos, tag: &Tag) {
+        for start in warmup_targets(&self.config, chunk, tag) {
+            crate::worldgen_structures::warm_structure_starts(&self.config, start.x, start.z);
+        }
+    }
+}
+
+/// 区块 `chunk` 的标签里值得预热的外部起点：带刷怪覆盖的结构的引用，去掉指向自己的
+/// （它的起点就在这份标签里）和半径 8 以外的（官方引用不会超过这个距离，超过的只能是
+/// 坏数据），按结构名、再按引用顺序取前几个。
+///
+/// The external starts worth warming for chunk `chunk`: references of structures
+/// with a spawn override, minus the chunk itself (its start is in this very tag)
+/// and anything beyond radius 8 (vanilla references never reach further, so that
+/// is damaged data), the first few by structure name and then reference order.
+fn warmup_targets(config: &WorldGenConfig, chunk: ChunkPos, tag: &Tag) -> Vec<ChunkPos> {
+    let mut targets = Vec::new();
+    for keys in override_references(config, tag).into_values() {
+        for key in keys {
+            let (x, z) = crate::worldgen_structures::unpack_chunk_pos(key);
+            let start = ChunkPos::new(x, z);
+            if start == chunk
+                || mc_bamboo_world::director::chebyshev(start, chunk) > 8
+                || targets.contains(&start)
+            {
+                continue;
+            }
+            targets.push(start);
+            if targets.len() == WARMUP_STARTS_PER_CHUNK {
+                return targets;
+            }
+        }
+    }
+    targets
+}
+
+fn references_tag(tag: &Tag) -> &[(String, Tag)] {
+    let Tag::Compound(entries) = tag else {
+        return &[];
+    };
+    match entries.iter().find(|(key, _)| key == "References") {
+        Some((_, Tag::Compound(references))) => references,
+        _ => &[],
+    }
+}
+
 /// `structures.References` 里带刷怪覆盖的结构的引用，按结构名排序。
 ///
 /// The `structures.References` entries of structures with a spawn override, sorted
 /// by structure name.
-fn override_references(tag: &Tag) -> mc_bamboo_worldgen::structure::References {
-    let Tag::Compound(entries) = tag else {
-        return Default::default();
-    };
-    let Some((_, Tag::Compound(references))) = entries.iter().find(|(key, _)| key == "References")
-    else {
-        return Default::default();
-    };
-    references
+fn override_references(
+    config: &WorldGenConfig,
+    tag: &Tag,
+) -> mc_bamboo_worldgen::structure::References {
+    references_tag(tag)
         .iter()
-        .filter(|(name, _)| has_override_row(name))
+        .filter(|(name, _)| name == FORTRESS || rules(config).any(|(_, row)| row.structure == name))
         .filter_map(|(name, keys)| match keys {
             Tag::LongArray(keys) if !keys.is_empty() => Some((name.clone(), keys.clone())),
             _ => None,
@@ -690,19 +847,13 @@ fn override_references(tag: &Tag) -> mc_bamboo_worldgen::structure::References {
         .collect()
 }
 
-fn has_override_row(structure: &str) -> bool {
-    spawning::STRUCTURE_SPAWN_OVERRIDES
-        .iter()
-        .any(|row| row.structure == structure)
-}
-
-fn override_at_indexed_mut(
-    config: &WorldGenConfig,
+fn override_at_indexed_mut<'w>(
+    config: &'w WorldGenConfig,
     index: &mut StructureSpawnIndex,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
-    if !config.generate_structures || !spawning::has_structure_spawn_override(category) {
+) -> Option<&'w [MobSpawnerDef]> {
+    if !config.generate_structures {
         return None;
     }
     let chunk = pos.chunk();
@@ -716,7 +867,7 @@ fn override_at_indexed_mut(
         let rows = build_rows_from_worldgen(config, chunk);
         index.chunks.insert(chunk, rows);
     }
-    resolve_rows(&index.chunks[&chunk], pos, category)
+    resolve_rows(config, &index.chunks[&chunk], pos, category)
 }
 
 fn build_rows_from_worldgen(config: &WorldGenConfig, chunk: ChunkPos) -> ChunkSpawnRows {
@@ -725,7 +876,7 @@ fn build_rows_from_worldgen(config: &WorldGenConfig, chunk: ChunkPos) -> ChunkSp
     else {
         return ChunkSpawnRows::default();
     };
-    build_rows(&references, |x, z| {
+    build_rows(config, &references, |x, z| {
         crate::worldgen_structures::structure_starts(config, x, z).ok()
     })
 }
@@ -738,15 +889,17 @@ pub fn override_at_naive_for_bench(
     config: &WorldGenConfig,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
-    if !config.generate_structures || !spawning::has_structure_spawn_override(category) {
+) -> Option<&[MobSpawnerDef]> {
+    if !config.generate_structures {
         return None;
     }
     let chunk = pos.chunk();
     let references =
         crate::worldgen_structures::structure_references_stage(config, chunk.x, chunk.z).ok()?;
     for (structure, keys) in &references {
-        let Some(row) = spawning::structure_spawn_override_row(structure, category) else {
+        let Some((_, row)) =
+            rules(config).find(|(_, row)| row.structure == structure && row.category == category)
+        else {
             continue;
         };
         for &packed in keys {
@@ -778,12 +931,12 @@ pub fn override_at_naive_for_bench(
 /// used; the structure definition decides the inflation, so it only agrees when
 /// that matches the official data.
 #[doc(hidden)]
-pub fn override_from_chunk_tags_for_oracle(
-    config: &WorldGenConfig,
+pub fn override_from_chunk_tags_for_oracle<'w>(
+    config: &'w WorldGenConfig,
     starts: &[WorldStructureStart],
     pos: BlockPos,
     category: MobCategory,
-) -> Result<Option<&'static [MobSpawnerDef]>, String> {
+) -> Result<Option<&'w [MobSpawnerDef]>, String> {
     use mc_bamboo_worldgen::structure::{
         pipeline::WorldStructureStarts,
         start::{StructurePiece, chunk_pos_pack},
@@ -1038,14 +1191,60 @@ mod tests {
     /// 覆盖表是静态数据：两条路径要么都是 `None`，要么是同一张静态表的同一个指针。
     ///
     /// Override lists are static: both paths must return `None` or the same pointer.
-    fn same_table(
-        a: Option<&'static [MobSpawnerDef]>,
-        b: Option<&'static [MobSpawnerDef]>,
-    ) -> bool {
+    fn same_table(a: Option<&[MobSpawnerDef]>, b: Option<&[MobSpawnerDef]>) -> bool {
         match (a, b) {
             (None, None) => true,
             (Some(a), Some(b)) => std::ptr::eq(a, b),
             _ => false,
+        }
+    }
+
+    #[test]
+    fn loaded_override_hits_use_the_index_for_every_spawn_category() {
+        let config = WorldGenConfig::default();
+        let index = RefCell::new(StructureSpawnIndex::default());
+        for (i, name) in [
+            "minecraft:stronghold",
+            FORTRESS,
+            "minecraft:monument",
+            "minecraft:swamp_hut",
+            "minecraft:pillager_outpost",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = (i as i32 - 3) * 16;
+            let start = start(name, [x, 60, 0, x + 9, 73, 9], false);
+            let rows = rules(&config)
+                .filter(|(_, row)| row.structure == name)
+                .map(|(id, row)| flat_row(id, &row, &start))
+                .collect();
+            let pos = BlockPos::new(x + 5, 64, 5);
+            index
+                .borrow_mut()
+                .insert(&config, pos.chunk(), ChunkSpawnRows { rows });
+            for category in MobCategory::SPAWNING {
+                for bricks in [false, true] {
+                    let expected = if name == FORTRESS && bricks && category == MobCategory::Monster
+                    {
+                        Some(FORTRESS_ENEMIES)
+                    } else {
+                        resolve_override([(name, &start)], pos, category)
+                    };
+                    let found = override_at_loaded(
+                        &config,
+                        &index,
+                        pos,
+                        category,
+                        || bricks,
+                        |_| panic!("cached {name} should not read the archive"),
+                    );
+                    assert!(
+                        same_table(found, expected),
+                        "{name} {category:?} bricks={bricks}"
+                    );
+                }
+            }
         }
     }
 
@@ -1107,7 +1306,8 @@ mod tests {
             "minecraft:pillager_outpost".to_owned(),
             vec![chunk_pos_pack(0, 0)],
         )]);
-        let rows = build_rows(&references, |x, z| {
+        let config = WorldGenConfig::default();
+        let rows = build_rows(&config, &references, |x, z| {
             (x == 0 && z == 0).then(|| Arc::new(starts.clone()))
         });
         for x in -14..=24 {
@@ -1119,7 +1319,7 @@ mod tests {
                     MobCategory::Monster,
                 );
                 assert!(same_table(
-                    resolve_rows(&rows, pos, MobCategory::Monster),
+                    resolve_rows(&config, &rows, pos, MobCategory::Monster),
                     naive,
                 ));
             }
@@ -1168,6 +1368,236 @@ mod tests {
         references: &mc_bamboo_worldgen::structure::References,
     ) -> Tag {
         encode_structures(config, &WorldStructureStarts::default(), references).unwrap()
+    }
+
+    #[test]
+    fn trial_chamber_rows_suppress_every_spawn_category() {
+        let config = WorldGenConfig::default();
+        let structure = "minecraft:trial_chambers";
+        let tag = tag_with_start(
+            &config,
+            structure,
+            [1, 60, 1, 5, 70, 5],
+            &references_to(structure, &[(0, 0)]),
+        );
+        let index = RefCell::new(StructureSpawnIndex::default());
+        for category in MobCategory::ALL {
+            let lookup = |x| {
+                override_at_loaded(
+                    &config,
+                    &index,
+                    BlockPos::new(x, 62, 2),
+                    category,
+                    || false,
+                    |_| ChunkStructures::Loaded(Some(&tag)),
+                )
+            };
+            assert!(lookup(1).is_some_and(<[_]>::is_empty), "{category:?}");
+            assert!(lookup(0).is_none(), "{category:?}");
+        }
+    }
+
+    #[test]
+    fn fortress_and_hut_checks_survive_removed_overrides() {
+        let mut context =
+            crate::worldgen::GenerationContext::new(mc_bamboo_worldgen::Worldgen::load().unwrap());
+        context.spawn_overrides = Some(Vec::new());
+        let config = WorldGenConfig {
+            generation: Some(Arc::new(context)),
+            ..Default::default()
+        };
+        let pos = BlockPos::new(1, 62, 2);
+        for structure in [FORTRESS, "minecraft:swamp_hut"] {
+            let index = RefCell::new(StructureSpawnIndex::default());
+            let tag = tag_with_start(
+                &config,
+                structure,
+                [0, 60, 0, 5, 70, 5],
+                &references_to(structure, &[(0, 0)]),
+            );
+            let lookup = |_| ChunkStructures::Loaded(Some(&tag));
+            let mobs = |bricks| {
+                override_at_loaded(
+                    &config,
+                    &index,
+                    pos,
+                    MobCategory::Monster,
+                    || bricks,
+                    lookup,
+                )
+            };
+            assert!(mobs(false).is_none());
+            assert_eq!(
+                mobs(true).map(|list| list[0].entity_type),
+                (structure == FORTRESS).then_some(entity_type::BLAZE)
+            );
+            assert_eq!(
+                cats_spawn_as_black_at_loaded(&config, &index, pos, lookup),
+                structure == "minecraft:swamp_hut"
+            );
+        }
+    }
+
+    /// 预热目标：只有带刷怪覆盖的结构、只有外部起点、只在半径 8 内、去重并封顶。
+    ///
+    /// Warm-up targets: only structures with a spawn override, only external
+    /// starts, only within radius 8, deduplicated and capped.
+    #[test]
+    fn warmup_targets_are_nearby_external_starts_of_override_structures() {
+        let config = WorldGenConfig {
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let chunk = ChunkPos::new(-7, 1);
+        let chamber = "minecraft:trial_chambers";
+        let targets = |references: &mc_bamboo_worldgen::structure::References| {
+            warmup_targets(&config, chunk, &only_references(&config, references))
+        };
+        let of = |chunks: &[(i32, i32)]| -> Vec<ChunkPos> {
+            chunks.iter().map(|&(x, z)| ChunkPos::new(x, z)).collect()
+        };
+        assert_eq!(
+            targets(&references_to(chamber, &[(-15, 3)])),
+            of(&[(-15, 3)])
+        );
+        // 自己、半径 8 以外、坐标极端的坏数据都不预热。
+        // The chunk itself, anything beyond radius 8 and extreme coordinates are skipped.
+        assert_eq!(
+            targets(&references_to(
+                chamber,
+                &[
+                    (-7, 1),
+                    (-16, 1),
+                    (-7, 10),
+                    (i32::MAX, 0),
+                    (i32::MIN, i32::MIN)
+                ]
+            )),
+            of(&[])
+        );
+        // 没有刷怪覆盖的结构不预热。
+        // A structure without a spawn override is not warmed.
+        assert_eq!(
+            targets(&references_to("minecraft:mineshaft", &[(-10, 2)])),
+            of(&[])
+        );
+        // 几个结构的引用按结构名排，重复的只算一次，总数封顶。
+        // Several structures go in name order, repeats count once, the total is capped.
+        let mut references = references_to(chamber, &[(-10, 2), (-11, 2), (-10, 2)]);
+        references.extend(references_to("minecraft:monument", &[(-11, 2), (-3, 5)]));
+        references.extend(references_to("minecraft:mineshaft", &[(-8, 1)]));
+        assert_eq!(targets(&references), of(&[(-11, 2), (-3, 5), (-10, 2)]));
+        let many: Vec<(i32, i32)> = (0..8).map(|i| (-6 + i, 2)).collect();
+        assert_eq!(
+            targets(&references_to(chamber, &many)),
+            of(&many[..WARMUP_STARTS_PER_CHUNK])
+        );
+    }
+
+    /// 计算线程正在预热一个起点时，岛的查询不等它：这一次回退群系表、不记进索引；
+    /// 预热完了再问就直接拿到，岛自己不再生成。
+    ///
+    /// While a compute thread is warming a start the island's lookup does not wait
+    /// for it: this query falls back to the biome table and records nothing. Once
+    /// the warm-up is done the next query takes the result and the island itself
+    /// generates nothing.
+    #[test]
+    fn lookups_do_not_wait_for_a_start_being_warmed() {
+        use crate::worldgen_structures::{
+            starts_generated_on_this_thread, structure_starts, warm_gate, warm_up,
+        };
+
+        // 这个种子只有这条测试用：共享表里这几个起点只可能是这里放进去的。
+        // Only this test uses this seed, so only it can fill these shared slots.
+        let config = Arc::new(WorldGenConfig {
+            seed: 2026121407,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        });
+        let _built_in = mc_bamboo_data::world_data::bind_built_in();
+        warm_up(&config).unwrap();
+        // 这个种子在 (11, 17) 有一个试炼密室起点。
+        // This seed has a trial chamber start at (11, 17).
+        let (home, neighbour) = (ChunkPos::new(11, 17), ChunkPos::new(12, 17));
+        let tag = only_references(
+            &config,
+            &references_to("minecraft:trial_chambers", &[(home.x, home.z)]),
+        );
+        let lookup = |pos: ChunkPos| {
+            if pos == neighbour {
+                ChunkStructures::Loaded(Some(&tag))
+            } else {
+                ChunkStructures::NotLoaded
+            }
+        };
+        let index = RefCell::new(StructureSpawnIndex::default());
+        let ask = || {
+            let pos = BlockPos::new(neighbour.x * 16 + 8, -20, neighbour.z * 16 + 8);
+            let _ =
+                override_at_loaded(&config, &index, pos, MobCategory::Monster, || false, lookup);
+            index.borrow().len()
+        };
+
+        // 断言失败时也把闸门放开，别把别的用例卡在闸门前。
+        // Release the gate on a failed assertion too, so no other test stays held.
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) {
+                warm_gate::release();
+            }
+        }
+        warm_gate::hold();
+        let _release = Release;
+        let warming = {
+            let (config, tag) = (Arc::clone(&config), tag.clone());
+            std::thread::spawn(move || {
+                let warmup = SpawnStartWarmup { config };
+                warmup.run(neighbour, &tag);
+                starts_generated_on_this_thread()
+            })
+        };
+        warm_gate::wait_for(1);
+        // 第二个预热请求看到占位就跳过，不排队。
+        // A second warm-up request sees the claim and skips instead of queueing.
+        assert!(!crate::worldgen_structures::warm_structure_starts(
+            &config, home.x, home.z
+        ));
+        let before = starts_generated_on_this_thread();
+        assert_eq!(
+            ask(),
+            0,
+            "the lookup recorded rows while the start was warming"
+        );
+        assert_eq!(starts_generated_on_this_thread(), before);
+        warm_gate::release();
+        assert_eq!(
+            warming.join().unwrap(),
+            1,
+            "the warm-up generated the start"
+        );
+
+        assert_eq!(ask(), 1, "the lookup still fell back after the warm-up");
+        assert_eq!(
+            starts_generated_on_this_thread(),
+            before,
+            "the lookup generated a start the warm-up had already produced"
+        );
+        // 已有结果的格子不再预热；岛拿到的和直接生成的是同一份。
+        // A filled slot is not warmed again, and it holds what generation returns.
+        assert!(!crate::worldgen_structures::warm_structure_starts(
+            &config, home.x, home.z
+        ));
+        let direct = structure_starts(&config, home.x, home.z).unwrap();
+        assert_eq!(starts_generated_on_this_thread(), before);
+        let expected = direct
+            .get("minecraft:trial_chambers")
+            .filter(|start| start.is_valid())
+            .map(StartBoxes::of);
+        assert!(expected.is_some(), "the seed no longer has a chamber here");
+        assert_eq!(
+            index.borrow().starts[&home]["minecraft:trial_chambers"].as_deref(),
+            expected.as_ref()
+        );
     }
 
     /// 回归（岛被判死的卡顿），照用户存档的样子摆：一个试炼密室的起点区块，旁边的区块
@@ -1381,19 +1811,22 @@ mod tests {
             union: [2, 60, 2, 20, 70, 8],
             pieces: vec![[2, 60, 2, 8, 70, 8], [12, 60, 2, 20, 70, 8]],
         };
-        let hut =
-            spawning::structure_spawn_override_row("minecraft:swamp_hut", MobCategory::Monster)
-                .unwrap();
+        let config = WorldGenConfig::default();
+        let (id, hut) = rules(&config)
+            .find(|(_, row)| {
+                row.structure == "minecraft:swamp_hut" && row.category == MobCategory::Monster
+            })
+            .unwrap();
         assert_eq!(
-            chunk_row(hut, &boxes, ChunkPos::new(0, 0)).pieces,
+            chunk_row(id, &hut, &boxes, ChunkPos::new(0, 0)).pieces,
             boxes.pieces
         );
         assert_eq!(
-            chunk_row(hut, &boxes, ChunkPos::new(1, 0)).pieces,
+            chunk_row(id, &hut, &boxes, ChunkPos::new(1, 0)).pieces,
             [[12, 60, 2, 20, 70, 8]]
         );
         assert!(
-            chunk_row(hut, &boxes, ChunkPos::new(0, 1))
+            chunk_row(id, &hut, &boxes, ChunkPos::new(0, 1))
                 .pieces
                 .is_empty()
         );

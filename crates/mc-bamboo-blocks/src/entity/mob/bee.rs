@@ -106,7 +106,7 @@ impl Bee {
 ///
 /// `EntityTypes.BEE`: `sized(0.55F, 0.5F)` with the generated eye height. Bees keep
 /// `LivingEntity.getDefaultDimensions`, so a baby scales all three by `getAgeScale()` = 0.5.
-pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[MobType::Bee.entity_type() as usize];
     let scale = if baby { 0.5 } else { 1.0 };
     (
@@ -142,8 +142,6 @@ pub(super) fn attributes() -> Attributes {
 pub(super) fn configure(mob: &mut Mob) {
     use mc_bamboo_data::PathType;
     mob.anger.end_time = -1;
-    mob.navigation.flags.fly = true;
-    mob.navigation.flags.can_float = false;
     mob.navigation.flags.can_open_doors = false;
     mob.navigation.required_path_length = 48.0;
     mob.malus.set(PathType::Fire, -1.0);
@@ -303,8 +301,12 @@ pub fn custom_server_ai_step(
     mob.bee.anger_end_time = mob.anger.end_time;
 }
 
-/// 活体身上的蜂针和距离移除下一根的刻数。只同步根数。
-/// Bee stingers embedded in a living entity. Only the count is synchronized.
+/// 活体身上的蜂针（或箭）和距离移除下一根的刻数。只同步根数。`LivingEntity.tick` 里箭和
+/// 蜂针用同一套脱落规则（`removeArrowTime` / `removeStingerTime`）。
+///
+/// Bee stingers (or arrows) embedded in a living entity. Only the count is synchronized.
+/// `LivingEntity.tick` drops arrows and stingers by the same rule (`removeArrowTime` /
+/// `removeStingerTime`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stingers {
     /// 客户端显示的根数。 / Count shown by the client.

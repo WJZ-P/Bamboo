@@ -47,6 +47,8 @@ pub struct LlamaSpit {
     pub left_owner: bool,
     /// `Projectile.hasBeenShot`。
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     /// `Entity.needsSync`：`Projectile.shoot` 置真，到下一刻开头清掉。
     ///
     /// `Entity.needsSync`: set by `Projectile.shoot`, cleared at the start of the next tick.

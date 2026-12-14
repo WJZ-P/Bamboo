@@ -104,7 +104,22 @@ impl PlayerHealth {
         self.health <= 0.0 || self.death_time > 0
     }
 
-    /// `ServerPlayer.doTick` 里三个倒计时的推进。
+    /// 受伤冷却在玩家的实体刻递减。 / Damage cooldown advances in the player entity tick.
+    pub(crate) fn tick_damage_cooldown(&mut self) {
+        if self.damage_cooldown > 0 {
+            self.damage_cooldown -= 1;
+        }
+    }
+
+    /// 受伤动画和无敌时间在连接刻递减。 / Hurt animation and invulnerability advance in the connection tick.
+    pub(crate) fn tick_hurt_time(&mut self) {
+        let (_, hurt, invulnerable) =
+            rules::tick_cooldowns(0, self.hurt_time, self.invulnerable_time);
+        self.hurt_time = hurt;
+        self.invulnerable_time = invulnerable;
+    }
+
+    /// 独立推进两段倒计时。 / Advance both phases outside the world loop.
     pub fn tick_cooldowns(&mut self) {
         let (cooldown, hurt, invulnerable) =
             rules::tick_cooldowns(self.damage_cooldown, self.hurt_time, self.invulnerable_time);
@@ -297,12 +312,14 @@ impl PlayerHealth {
         // 官方 `LivingEntity.readAdditionalSaveData` 走 `internalSetAbsorptionAmount`，
         // 不夹到属性上限；`setAbsorptionAmount` 的夹取只发生在效果变化那一路上。
         self.absorption = data.absorption.max(0.0);
-        self.hurt_time = i32::from(data.hurt_time).max(0);
+        // `LivingEntity.readAdditionalSaveData`：`HurtTime` / `DeathTime` 照 `getShortOr` 原样读。
+        // `LivingEntity.readAdditionalSaveData` reads `HurtTime` / `DeathTime` as `getShortOr` gives them.
+        self.hurt_time = i32::from(data.hurt_time);
         self.hurt_duration = 0;
         self.damage_cooldown = 0;
         self.last_hurt = 0.0;
         self.invulnerable_time = 0;
-        self.death_time = i32::from(data.death_time).max(0);
+        self.death_time = i32::from(data.death_time);
         self.food = FoodData {
             food_level: data.food_level,
             saturation: data.food_saturation,
@@ -317,8 +334,10 @@ impl PlayerHealth {
     pub fn save(&self, data: &mut PlayerData) {
         data.health = self.health;
         data.absorption = self.absorption;
-        data.hurt_time = self.hurt_time.clamp(0, i16::MAX as i32) as i16;
-        data.death_time = self.death_time.clamp(0, i16::MAX as i32) as i16;
+        // `putShort("HurtTime", (short) hurtTime)`：按位截断。
+        // `putShort("HurtTime", (short) hurtTime)` keeps the low bits.
+        data.hurt_time = self.hurt_time as i16;
+        data.death_time = self.death_time as i16;
         data.food_level = self.food.food_level;
         data.food_saturation = self.food.saturation;
         data.food_exhaustion = self.food.exhaustion;

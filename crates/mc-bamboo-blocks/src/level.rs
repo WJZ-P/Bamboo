@@ -26,6 +26,31 @@ use crate::{
     world_border::BlockBox,
 };
 
+pub use crate::composter::CompostInput;
+
+/// 堆肥桶一次加层时的交互者。 The interacting entity for a compost attempt.
+#[derive(Clone, Copy)]
+pub enum CompostSource {
+    /// 玩家实体编号。 Player id.
+    Player(EntityUid),
+    /// 工作中的村民位置。 Working villager's position.
+    Villager(mc_bamboo_core::Vec3),
+}
+
+/// `ComposterBlock.addLayer` 当前看到的方块和物品。
+/// The current block and item for `ComposterBlock.addLayer`.
+#[derive(Clone, Copy)]
+pub struct CompostAttempt<'a> {
+    pub pos: BlockPos,
+    pub state: BlockState,
+    pub source: Option<CompostSource>,
+    pub input: &'a CompostInput,
+}
+
+/// 一次只读扫描内借用的逐格读函数。
+/// A block reader borrowed for one read-only scan.
+pub type BlockReader<'a> = &'a dyn Fn(BlockPos) -> BlockState;
+
 /// 发射器前方一格里、可能被穿上装备的生物。
 ///
 /// A living entity in front of a dispenser that might receive equipment.
@@ -263,6 +288,20 @@ pub trait LevelSideState {
     fn set_last_bookshelf_slot(&mut self, pos: BlockPos, slot: usize);
     fn is_jukebox_playing(&self, pos: BlockPos) -> bool;
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool);
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)>;
+    /// 写一台在放的唱片机的 `ticksSinceSongStarted`。
+    ///
+    /// Write a playing jukebox's `ticksSinceSongStarted`.
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64);
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool;
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool);
+    /// `TestBlockEntity.hasTriggered`：不存盘。 / `TestBlockEntity.hasTriggered`, not saved.
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool;
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool);
     fn crafter_disabled(&self, pos: BlockPos) -> u16;
     fn set_crafter_disabled(&mut self, pos: BlockPos, mask: u16);
     fn set_crafter_crafting(&mut self, pos: BlockPos, remaining: i32);
@@ -413,6 +452,34 @@ impl<T: LevelTables + ?Sized> LevelSideState for T {
     fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.mark_chunk_dirty(pos.chunk());
         self.redstone_table_mut().set_jukebox_playing(pos, playing);
+    }
+
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.redstone_table().playing_jukeboxes()
+    }
+
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.mark_chunk_dirty(pos.chunk());
+        self.redstone_table_mut().set_jukebox_ticks(pos, ticks);
+    }
+
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.redstone_table().is_test_block_powered(pos)
+    }
+
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.mark_chunk_dirty(pos.chunk());
+        self.redstone_table_mut()
+            .set_test_block_powered(pos, powered);
+    }
+
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.redstone_table().is_test_block_triggered(pos)
+    }
+
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.redstone_table_mut()
+            .set_test_block_triggered(pos, triggered);
     }
 
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
@@ -623,6 +690,16 @@ pub trait LevelEntities {
         &self.entities_table().hooks
     }
 
+    /// 记录导航通知，返回是否有候选路径。返回真时配对调用 `end_navigation_update`。
+    /// Record the notification. Pair a true result with `end_navigation_update`.
+    fn begin_navigation_update(&self, _pos: BlockPos, _old: BlockState, _new: BlockState) -> bool {
+        self.entities_table().has_navigators()
+    }
+
+    /// 导航通知结束，恢复方块逻辑记账。
+    /// Resume accounting for block logic after notifying navigators.
+    fn end_navigation_update(&self) {}
+
     /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
     fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
 
@@ -646,6 +723,16 @@ pub trait LevelEntities {
             }
             None => false,
         }
+    }
+    /// 按精确 tick 名单借读当前公开数据。行号可能因本刻前面的操作过期。
+    /// Borrow live public data for an exact tick. Earlier entities may have invalidated the hint.
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        _row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        self.with_entity_public(uid, visit)
     }
     /// 空间索引范围查询，按 uid 升序访问。
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic));
@@ -833,6 +920,10 @@ pub trait LevelEntities {
         _sections: std::collections::HashSet<(i32, i32, i32)>,
     ) {
     }
+    /// 发布时移除算阶段丢弃的行。 / Detach a computed discard at publication.
+    fn remove_computed_entity(&mut self, entity: &Entity);
+    /// 末次命令后通知一次并保存同步事件。 / Report removal once and save packets after the last command.
+    fn keep_final_entity_events(&mut self, entity: &Entity);
 }
 
 /// 用一整张 [`EntityStore`] 存实体的世界。实现它就自动得到 [`LevelEntities`]。
@@ -874,6 +965,24 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             }
             None => false,
         }
+    }
+
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        let table = self.entities_table();
+        let public = row
+            .and_then(|hint| table.row_at(hint))
+            .map(|entry| &entry.public)
+            .filter(|public| public.uid == uid)
+            .or_else(|| table.public_at(uid));
+        if let Some(public) = public {
+            visit(public);
+        }
+        public.is_some()
     }
 
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {
@@ -966,6 +1075,19 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         self.entities_table_mut().keep_departed_events(entity);
     }
 
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        if let Some(public) = self.entities_table().public_at(entity.id) {
+            self.mark_chunk_dirty(public.chunk_position());
+        }
+        self.entities_table_mut()
+            .remove_without_notification(entity.id);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.entities_table().notify_removed(entity);
+        self.entities_table_mut().keep_departed_packets(entity);
+    }
+
     fn discard_entity(&mut self, uid: EntityUid) -> bool {
         if let Some(public) = self.entities_table().public_at(uid) {
             self.mark_chunk_dirty(public.chunk_position());
@@ -1011,12 +1133,17 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     }
 
     fn take_entity(&mut self, uid: EntityUid) -> Option<Entity> {
-        let entity = self.entities_table_mut().take(uid)?;
+        // 原样交回取到的 `Option`，不拆开再包一层，省一次整份实体的搬运。
+        // Hand back the `Option` as taken instead of unwrapping and wrapping
+        // it again, which saves moving the whole entity once more.
+        let entity = self.entities_table_mut().take(uid);
         // 取出时也标一次：实体放回时可能已经换了区块，原来那个区块的实体也变了。
         // Mark on take too: by the time it is put back the entity may have
         // left this chunk, whose entity list then changed as well.
-        self.mark_chunk_dirty(entity.block_position().chunk());
-        Some(entity)
+        if let Some(entity) = &entity {
+            self.mark_chunk_dirty(entity.block_position().chunk());
+        }
+        entity
     }
 
     fn put_entity(&mut self, entity: Entity) {
@@ -1064,6 +1191,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         // Publishing is a batch of take-and-put: mark both the old and the new chunk.
         // Marking only adds to a set, so interleaving it with each row and adding a
         // shared old/new chunk once leaves the same set as marking everything first.
+        let mut orders =
+            crate::entity::store::SectionOrders::new(entities.size_hint().1.unwrap_or(1024));
         for (row, entity) in entities {
             let new_chunk = entity.block_position().chunk();
             if let Some(old) = self.entities_table().row_at(row) {
@@ -1075,7 +1204,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             } else {
                 self.mark_chunk_dirty(new_chunk);
             }
-            self.entities_table_mut().publish_entity(row, entity);
+            self.entities_table_mut()
+                .publish_entity(row, entity, &mut orders);
         }
         self.entities_table().end_publish();
     }
@@ -1094,6 +1224,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 这个世界能不能跑 `findNearestMapStructure`（游戏层开了结构生成）。为假时海豚找
+    /// 宝藏当场按「没找到」处理。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (the game layer generates
+    /// structures). When false, a dolphin's treasure lookup is answered "not found" at once.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 重锤着地点所需的玩家脚下状态。 / Player footing for a mace impact.
     fn player_footing(&self, _uid: i32) -> (bool, Option<BlockPos>) {
         (false, None)
@@ -1101,6 +1240,38 @@ pub trait Level: LevelSideState + LevelEntities {
 
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
+
+    /// 下落方块触门后的目标维度，规则或乘客阻止传送时返回空。
+    /// Destination of a falling block unless a rule or a passenger prevents transfer.
+    fn falling_portal_target(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+        _passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        use crate::portal_travel::PortalKind;
+        use mc_bamboo_core::DimId;
+        let from = self.dimension().dim;
+        Some(match kind {
+            PortalKind::EndGateway => from,
+            PortalKind::Nether if from != DimId::Nether => DimId::Nether,
+            PortalKind::End if from != DimId::End => DimId::End,
+            _ => DimId::Overworld,
+        })
+    }
+
+    /// 是否有玩家正跟踪这个实体。 / Is any player tracking this entity?
+    fn has_tracking_players(&self, _uid: EntityUid) -> bool {
+        false
+    }
+
+    /// 实体离表时解除配对，排在已经产生的事件之后。
+    /// End pairing on departure, after any effects already emitted.
+    fn on_tracking_end(&mut self, _uid: EntityUid, _effects: &mut Vec<Effect>) {}
+
+    /// 不穿透的箭射中玩家：身上插着的箭加一（`setArrowCount(getArrowCount() + 1)`）。
+    ///
+    /// A non-piercing arrow hit the player: one more arrow stuck in the body.
+    fn stick_arrow_in_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
     /// 在伤害包之前广播监守者的攻击动画和声音。
     /// Broadcast the warden's animation and impact sound before the damage packet.
@@ -1150,6 +1321,18 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
+    /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
+    /// Call `run` once with an equivalent block reader scoped to this read-only scan.
+    fn with_block_reader(&self, run: &mut dyn FnMut(BlockReader<'_>)) {
+        run(&|pos| self.block_state(pos));
+    }
+
+    /// 扫描范围（含两端）可能有超出本格的碰撞形状或移动活塞。不确定时保留外圈。
+    /// Whether the inclusive scan may contain an oversized shape or a moving piston.
+    fn needs_collision_margin(&self, _min: BlockPos, _max: BlockPos) -> bool {
+        true
+    }
+
     /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
     fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         crate::entity::mob::living::player_climbing(player, |pos| self.block_state(pos))
@@ -1190,6 +1373,17 @@ pub trait Level: LevelSideState + LevelEntities {
 
     /// `Level.random` 和 `randValue`，方块逻辑的随机数都从这里取。
     fn random(&self) -> &LevelRandom;
+
+    /// 只有包改过提供器时才查世界表。 / Only worlds with changed providers need a lookup.
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        None
+    }
+
+    /// 生物初始化用的随机源。主世界生成区域使用独立的区域随机源。
+    /// Mob initialization draws from the region source during overworld generation.
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.random().source()
+    }
 
     /// 通过游戏层的附魔表执行生成装备附魔。
     ///
@@ -1384,6 +1578,22 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 合成器出货之前，应用地图后处理组件。 / Apply map post-processing before ejection.
     fn process_crafted_map(&mut self, _stack: &mut ItemStack) {}
 
+    /// 无主投射物按服务器默认游戏模式判断破坏权限。
+    /// Ownerless projectiles check the server's default game mode.
+    fn default_adventure_mode(&self) -> bool {
+        false
+    }
+
+    /// 投射物的方块实体谓词，仅命中饰纹陶罐时可能匹配。
+    /// A projectile's block entity predicate can match only on a decorated pot.
+    fn projectile_matches_nbt(
+        &self,
+        _pos: BlockPos,
+        _expected: &[(String, mc_bamboo_nbt::Tag)],
+    ) -> bool {
+        false
+    }
+
     /// 方块逻辑读到的游戏规则快照。默认是官方默认值。
     ///
     /// The game-rule snapshot block logic reads. The default is the vanilla defaults.
@@ -1496,6 +1706,29 @@ pub trait Level: LevelSideState + LevelEntities {
         self.precipitation_facts(pos)
     }
 
+    /// `tickPrecipitation` 的两份天气事实：同一个群系（取在 `biome_pos`），温度分别看
+    /// `first` 和 `second`。和调两次 [`Self::precipitation_facts_from`] 相同，缺省就是这么做的；
+    /// 真实世界覆盖它，群系只查一次。
+    ///
+    /// The two precipitation facts of `tickPrecipitation`: one biome (taken at
+    /// `biome_pos`), temperatures at `first` and at `second`. Same as two calls of
+    /// [`Self::precipitation_facts_from`], which is the default; real worlds override it
+    /// to look the biome up once.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (
+        crate::weather::PrecipitationFacts,
+        crate::weather::PrecipitationFacts,
+    ) {
+        (
+            self.precipitation_facts_from(biome_pos, first),
+            self.precipitation_facts_from(biome_pos, second),
+        )
+    }
+
     /// 这一格的群系注册表 ID，官方 `Level.getBiome(pos)`（八角插值）。自然刷怪的群系表、
     /// 生物按群系挑花色、流浪商人等都读它。没有缺省实现：每个世界都必须说清楚自己的群系，
     /// 夹具显式返回自己的固定群系。
@@ -1548,8 +1781,28 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
-        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
+        mc_bamboo_data::spawning::mobs_for_biome_id(self.biome_id(pos), category)
+    }
+
+    /// 按当前位置的完整群系查询自然刷怪代价。
+    /// Query natural spawn cost at the full-resolution biome of this position.
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type)
+    }
+
+    /// 本世界有没有哪个群系（或刷怪时间线）给这种生物记了自然刷怪代价。为假时
+    /// [`Self::natural_spawn_cost`] 处处为空，调用方可以不查群系。只看世界的配置，不看位置。
+    ///
+    /// Whether any biome (or spawn timeline) of this world charges a natural spawn cost for
+    /// this entity type. When false, [`Self::natural_spawn_cost`] is empty everywhere and
+    /// callers may skip the biome lookup. Depends on the world's configuration only.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        mc_bamboo_data::spawning::any_spawn_cost(entity_type)
     }
 
     /// `ChunkGenerator.getMobsAt` 的结构刷怪覆盖：位置落在某结构的覆盖盒里时，用
@@ -1564,7 +1817,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         _pos: BlockPos,
         _category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         None
     }
 
@@ -1577,6 +1830,18 @@ pub trait Level: LevelSideState + LevelEntities {
     /// piece): `Cat.finalizeSpawn` selects `minecraft:all_black` (priority 1) inside
     /// a swamp hut piece. Levels without runtime structure data default to `false`.
     fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 官方 `StructureManager.getStructureWithPieceAt` 对单个结构的判定：位置所在区块引用的
+    /// `structure` 起点里，有没有结构件的盒子含这一格。变种的 `minecraft:structure` 生成条件
+    /// 用它；没有运行时结构数据的实现默认返回 `false`。
+    ///
+    /// Official `StructureManager.getStructureWithPieceAt` for one structure: whether a start of
+    /// `structure` referenced by the chunk of the position has a piece box containing it. The
+    /// `minecraft:structure` spawn condition of variants uses it; levels without runtime structure
+    /// data default to `false`.
+    fn structure_piece_at(&self, _pos: BlockPos, _structure: &str) -> bool {
         false
     }
 
@@ -1598,6 +1863,12 @@ pub trait Level: LevelSideState + LevelEntities {
     /// landing spot is loaded. Defaults to true for fully-present test levels.
     fn patrol_chunks_loaded(&self, _center: BlockPos, _margin: i32) -> bool {
         true
+    }
+
+    /// 不打开物品栏就能确认的普通容器。返回假时仍需按原规则查找。
+    /// A regular container known without opening it. False still needs normal lookup.
+    fn known_container(&self, _pos: BlockPos) -> bool {
+        false
     }
 
     /// 这一格的物品栏，对应官方的 `getBlockContainer`（摆在方块里的那个）。
@@ -1771,6 +2042,26 @@ pub trait Level: LevelSideState + LevelEntities {
         self.explosion_block_drops(state, pos, source_type)
     }
 
+    /// 数据包覆盖的堆肥层数，返回空时走内置分布。
+    /// Composting override, falling back to the built-in distribution when absent.
+    fn compost_layers(&self, _attempt: CompostAttempt<'_>) -> Option<i32> {
+        None
+    }
+
+    /// 消耗燃料之前在工作站当前位置求值。缺少世界视图时回落到配方源。
+    ///
+    /// Evaluate before consuming fuel at this workstation. Without a world view use the
+    /// recipe source's fallback.
+    fn workstation_fuel(
+        &self,
+        _machine: &dyn crate::BlockEntity,
+        _items: &[ItemStack],
+        _fuel: &ItemStack,
+        _station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        None
+    }
+
     /// `Block.getDrops`，`destroyBlock` 在移除方块之前按战利品表算出的每一组。
     /// `breaker_type` 是破坏方块的实体类型（`THIS_ENTITY`），没有实体时是 `None`。
     ///
@@ -1788,6 +2079,41 @@ pub trait Level: LevelSideState + LevelEntities {
         breaker_type: Option<i32>,
     ) -> Vec<ItemStack> {
         let _ = (state, pos, breaker_type);
+        Vec::new()
+    }
+
+    /// 转换方块前的交互掉落表。独立方块环境只提供核心的垂根掉落。
+    /// Block interaction loot before transformation. Standalone levels only know the core roots drop.
+    fn interact_loot(
+        &mut self,
+        _pos: BlockPos,
+        _state: BlockState,
+        table: &str,
+        _player: i32,
+        _tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        if table == "minecraft:till/rooted_dirt" {
+            vec![ItemStack::new(mc_bamboo_data::items::HANGING_ROOTS, 1)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `Block.dropFromBlockInteractLootTable` 的求值部分：按 `block_interact` 参数集（方块中心、
+    /// 状态、可选的方块实体和交互实体，没有工具）求一张表，走表自己的随机序列。缺省没有
+    /// 收获物，和对拍里清空的表一致。
+    ///
+    /// The evaluation part of `Block.dropFromBlockInteractLootTable` with the `block_interact`
+    /// parameters (centre, state, optional block entity and interacting entity, no tool), using
+    /// the table's random sequence. No items by default, matching the oracle's emptied tables.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        let _ = (table, state, pos, interacting);
         Vec::new()
     }
 
@@ -1814,9 +2140,9 @@ pub trait Level: LevelSideState + LevelEntities {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
-        let _ = (loot, origin);
+        let _ = (loot, victim_entity);
         Vec::new()
     }
 
@@ -1847,7 +2173,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// 世界里的玩家，按加入顺序。生物的 AI 读它。
+    /// 巡逻队先在全员中抽签，再检查旁观和村庄。首列为加入次序。
+    /// Patrols draw from the entire list before checking spectator and village status.
+    /// The first field is the join order.
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        let mut index = 0;
+        self.for_each_player(&mut |p| {
+            visit(index, p.position, p.spectator);
+            index += 1;
+        });
+    }
+
+    /// 世界里的玩家，供生物 AI 查询。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 
     /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比；游戏层的世界
@@ -1870,6 +2207,16 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Player equipment in slot ordinal order for visibility queries.
     fn player_visibility_equipment(&self, _uid: EntityUid) -> [Option<&ItemStack>; 8] {
         [None; 8]
+    }
+
+    /// 玩家快捷栏九格（官方 `Inventory` 的 0–8 格）。找不到这名玩家（测试、对拍的假世界）时
+    /// 是 `None`，通了红石的架子就按「手上那件在第 0 格、其余是空的」算。
+    ///
+    /// The player's nine hotbar slots (`Inventory` slots 0–8 in vanilla). `None` without such
+    /// a player (tests, oracle fake worlds); a powered shelf then assumes the held stack sits
+    /// in slot 0 and the rest are empty.
+    fn player_hotbar(&self, _uid: EntityUid) -> Option<[ItemStack; 9]> {
+        None
     }
 
     /// 和 [`Self::for_each_player`] 同一份名单，按值返回；给降频算档用。
@@ -1895,6 +2242,19 @@ pub trait Level: LevelSideState + LevelEntities {
             player.position.z,
         ));
         self.is_raining_at(feet) || self.is_raining_at(top)
+    }
+
+    /// 玩家最近一次进入所在段的顺序，和实体表共用序号。
+    /// The player's latest section entry, on the same counter as the entity store.
+    fn player_section_order(&self, _uid: EntityUid) -> u64 {
+        0
+    }
+
+    /// 刷怪蛋写入刷怪笼时检查的 `PlayerList.isOp`，与游戏模式无关。
+    ///
+    /// `PlayerList.isOp` for spawn eggs on spawners, independent of game mode.
+    fn player_is_op(&self, _uid: EntityUid) -> bool {
+        false
     }
 
     /// 这名玩家在不在床上（`LivingEntity.isSleeping()`）。末影珍珠决定要不要传送主人时读它。
@@ -1978,6 +2338,19 @@ pub trait Level: LevelSideState + LevelEntities {
         false
     }
 
+    /// [`Self::trial_spawner_eject_reward`] 的战利品部分：只算出要弹的物品，不生成实体。
+    /// 表不存在时是 `None`。世界方块事件有人听时由 [`World`] 自己生成实体。
+    ///
+    /// The loot half of [`Self::trial_spawner_eject_reward`]: the items only, no entities.
+    /// `None` when the table is missing. With a world block listener [`World`] spawns them.
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        _loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        None
+    }
+
     /// `TrialSpawnerStateData.getDispensingItems`：按战利品表和 lowResolutionPosition
     /// 求出一组（数量为 1 的物品堆，权重 = 原数量）。默认空。
     fn trial_spawner_dispensing(
@@ -2045,7 +2418,17 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Update the shooter's attack memory at impact, clearing it for nonliving hits.
     fn set_player_last_hurt_mob(&mut self, _uid: EntityUid, _target: Option<EntityUid>) {}
 
-    fn player_mob_attack(&self, _uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    /// 玩家 `uid` 造成 `source` 这次伤害时要带上的信息；`victim` 是被打的生物（求
+    /// `mob_experience` 的条件用）。
+    ///
+    /// What a damage `source` caused by player `uid` carries; `victim` is the mob struck (for the
+    /// `mob_experience` conditions).
+    fn player_mob_attack(
+        &self,
+        _uid: EntityUid,
+        _source: &crate::entity::mob::DamageSource,
+        _victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         None
     }
 
@@ -2118,22 +2501,29 @@ pub trait Level: LevelSideState + LevelEntities {
         self.dimension().has_fixed_time
     }
 
-    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：`day` 时间线（只有主世界有）和天气层。
+    /// 维度默认时间线及当前测试追加的层。 / Default dimension timelines plus any active test layers.
+    fn timelines(&self) -> crate::sky::Timelines {
+        crate::sky::Timelines::of(self.dimension())
+    }
+
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：`day` 时间线和天气层。
     /// 没有天气的维度主控发布的是晴天，天气层自然不起作用。
     /// 对拍夹具可以直接给官方那一侧算出的布尔值。
     ///
-    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline (overworld only) and
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline and
     /// the weather layers. Dimensions without weather are published as clear.
     fn bees_stay_in_hive(&self) -> bool {
-        crate::sky::bees_stay_in_hive_in(self.dimension(), self.clock_ticks())
+        self.timelines()
+            .bees_stay_in_hive_in(self.dimension(), self.clock_ticks())
             || self.block_weather().rain_level > 0.0
             || self.block_weather().thunder_level > 0.0
     }
 
-    /// `EnvironmentAttributes.CREAKING_ACTIVE`：主世界按 `day` 时间线求值；
-    /// 有固定时间的维度没有这条时间线，恒假。
+    /// `EnvironmentAttributes.CREAKING_ACTIVE`：有 `day` 时间线时按当前时钟求值。
+    /// Use the current clock when the day track is active.
     fn creaking_active(&self) -> bool {
-        !self.dimension_has_fixed_time() && crate::sky::creaking_active(self.clock_ticks())
+        self.timelines()
+            .creaking_active_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`：主世界按 `day` 时间线求值；
@@ -2142,13 +2532,15 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`: the `day` timeline in the overworld,
     /// `None` (`DEFAULT`) in dimensions without it.
     fn eyeblossom_open(&self) -> Option<bool> {
-        crate::sky::eyeblossom_open_in(self.dimension(), self.clock_ticks())
+        self.timelines()
+            .eyeblossom_open_in(self.dimension(), self.clock_ticks())
     }
 
-    /// `EnvironmentAttributes.MONSTERS_BURN`：主世界按 `day` 时间线在
-    /// [`Level::clock_ticks`] 处求值；有固定时间的维度没有这条时间线，恒假。
+    /// `EnvironmentAttributes.MONSTERS_BURN`：按 `day` 时间线在 [`Level::clock_ticks`] 处求值。
+    /// Read the day track at the current clock tick.
     fn monsters_burn(&self) -> bool {
-        !self.dimension_has_fixed_time() && crate::sky::monsters_burn(self.clock_ticks())
+        self.timelines()
+            .monsters_burn_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：主控按主世界时钟和
@@ -2158,14 +2550,14 @@ pub trait Level: LevelSideState + LevelEntities {
     /// overworld clock and `villager_schedule.json` keyframes, on the same path as
     /// `sky_darken`.
     fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::villager_activity(self.clock_ticks())
+        crate::sky::villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`：幼年村民的日程活动。
     ///
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`: the baby villager schedule activity.
     fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::baby_villager_activity(self.clock_ticks())
+        crate::sky::baby_villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：这个属性不是全分辨率群系，官方按
@@ -2186,10 +2578,23 @@ pub trait Level: LevelSideState + LevelEntities {
                 .unwrap_or(false)
     }
 
+    /// 时间线之前的火焰烧尽属性，按所在四分之一格的群系采样。
+    /// Fire burnout before timelines, sampled from the containing quart biome.
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        self.dimension().attributes.increased_fire_burnout
+            || core_fire_burnout(self.noise_biome_id(pos))
+    }
+
     /// `getOverworldClockTime()`：主世界时钟的整数刻，和算 `skyDarken` 的是同一个值。
     /// 默认 0（新世界的第一刻）。
     fn clock_ticks(&self) -> i64 {
         0
+    }
+
+    /// 数据包覆盖的实时地物表。默认使用内置放置器。
+    /// Live feature tables from packs. Use the built-in placer by default.
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        None
     }
 
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。默认 0。
@@ -2412,17 +2817,18 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 精确驱动当场把玩家放到 `position`（末影珍珠的 `ServerPlayer.teleport` 落点）。
-    /// `false` 表示这一层做不到，调用方改成延后的 [`Effect::EnderPearlTeleport`]。
+    /// `None` 表示这一层做不到，调用方改成延后的 [`Effect::EnderPearlTeleport`]。
     ///
     /// Apply an ender pearl teleport to a player at once in the precise driver.
-    /// `false` means this level cannot, and the caller defers an
+    /// `None` means this level cannot, and the caller defers an
     /// [`Effect::EnderPearlTeleport`].
     fn teleport_player_now(
         &mut self,
         _target: crate::entity::EntityUid,
         _position: mc_bamboo_core::Vec3,
-    ) -> bool {
-        false
+        _portal_cooldown: bool,
+    ) -> Option<crate::entity::thrown_egg::PearlTeleport> {
+        None
     }
 
     /// 精确驱动当场给玩家一次 `LivingEntity.knockback(strength, dx, dz)`（山羊冲撞）。
@@ -2480,7 +2886,7 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Entity.thunderHit` 写玩家火刻。返回 `false` 时改由游戏层落地。
     ///
     /// Update a player's fire timer for `Entity.thunderHit`. Returns `false` to defer to the game layer.
-    fn lightning_fire_player_now(&mut self, _target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, _target: EntityUid, _bolt: EntityUid) -> bool {
         false
     }
 
@@ -2494,6 +2900,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &mut self,
         _target: crate::entity::EntityUid,
         _instance: &crate::entity::mob::effects::EffectInstance,
+        _source: Option<crate::entity::mob::effects::EffectSource>,
     ) -> bool {
         false
     }
@@ -2655,25 +3062,49 @@ pub trait Level: LevelSideState + LevelEntities {
     fn observe_partition_enabled(&self) -> bool {
         false
     }
+
+    /// `server.properties` 的 `max-chained-neighbor-updates`：`CollectingNeighborUpdater`
+    /// 一串邻居更新最多排多少条，负数不限。`World` 在每串更新开头问一次。
+    ///
+    /// `max-chained-neighbor-updates` from `server.properties`: how many updates one
+    /// `CollectingNeighborUpdater` chain may queue, negative for no limit. `World` asks once
+    /// when a chain starts.
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        crate::world::MAX_CHAINED_NEIGHBOR_UPDATES
+    }
 }
 
 /// 红石用到的、方块状态装不下的世界数据，活得比一次操作长。
 ///
 /// 官方把这些放在方块实体（比较器的输出、雕纹书架最近动过的格子、唱片机在不在放）
 /// 和按世界分组的静态表（火把最近的开关）里。
+/// [`RedstoneMemory`] 测试方块表的 `powered` 位。 / The `powered` bit of the test block table.
+const TEST_BLOCK_POWERED: u8 = 1;
+/// [`RedstoneMemory`] 测试方块表的 `triggered` 位。 / The `triggered` bit of the test block table.
+const TEST_BLOCK_TRIGGERED: u8 = 2;
+
 #[derive(Debug, Default)]
 pub struct RedstoneMemory {
     /// `ComparatorBlockEntity.outputSignal`。没有记录的格子是 0，和空的方块实体一样。
     comparator_outputs: HashMap<BlockPos, i32>,
     /// `ChiseledBookShelfBlockEntity.lastInteractedSlot`。没有记录的格子是 -1，也就是没动过。
     bookshelf_slots: HashMap<BlockPos, usize>,
-    /// `JukeboxBlockEntity` 的 `songPlayer.isPlaying()`。唱片在容器槽位里。
-    /// 场景里直接摆下的 `has_record=true` 唱机没有经过 `setTheItem`，所以没在放。
+    /// `JukeboxBlockEntity` 的 `songPlayer.isPlaying()`，值是 `ticksSinceSongStarted`。唱片在
+    /// 容器槽位里。场景里直接摆下的 `has_record=true` 唱机没有经过 `setTheItem`，所以没在放。
+    /// 按位置有序，唱片机的 ticker 每刻整表走一遍。
     ///
-    /// `JukeboxSongPlayer.isPlaying`. The disc lives in the container slot.
-    /// A scene jukebox placed with `has_record=true` never went through `setTheItem`, so it is
-    /// not playing.
-    jukebox_playing: HashSet<BlockPos>,
+    /// `JukeboxSongPlayer.isPlaying`, valued with `ticksSinceSongStarted`. The disc lives in the
+    /// container slot. A scene jukebox placed with `has_record=true` never went through
+    /// `setTheItem`, so it is not playing. Ordered by position; the jukebox ticker walks the
+    /// whole map every tick.
+    jukebox_playing: BTreeMap<BlockPos, i64>,
+    /// `TestBlockEntity` 的两个标志：[`TEST_BLOCK_POWERED`] 存盘，[`TEST_BLOCK_TRIGGERED`]
+    /// 不存盘（区块卸载时丢掉）。两位都是 0 的格子不在表里。
+    ///
+    /// The two `TestBlockEntity` flags: [`TEST_BLOCK_POWERED`] is saved,
+    /// [`TEST_BLOCK_TRIGGERED`] is not (dropped when the chunk unloads). Cells with both bits
+    /// clear are not in the table.
+    test_blocks: HashMap<BlockPos, u8>,
     /// `CrafterBlockEntity` 的禁用槽。位 `n` 为 1 表示第 `n` 格禁用。没有记录时全是 0。
     ///
     /// Disabled slots of a `CrafterBlockEntity`. Bit `n` set means slot `n` is disabled.
@@ -2772,7 +3203,8 @@ impl RedstoneMemory {
         };
         self.comparator_outputs.keys().all(covered)
             && self.bookshelf_slots.keys().all(covered)
-            && self.jukebox_playing.iter().all(covered)
+            && self.jukebox_playing.keys().all(covered)
+            && self.test_blocks.keys().all(covered)
             && self.crafter_disabled.keys().all(covered)
             && self.crafter_crafting.keys().all(covered)
             && self.lecterns.keys().all(covered)
@@ -2864,17 +3296,79 @@ impl RedstoneMemory {
 
     /// `JukeboxSongPlayer.isPlaying`。
     pub fn is_jukebox_playing(&self, pos: BlockPos) -> bool {
-        self.jukebox_playing.contains(&pos)
+        self.jukebox_playing.contains_key(&pos)
     }
 
-    /// `JukeboxSongPlayer.play`、`stop` 之后记下这一格在不在放。
+    /// `JukeboxSongPlayer.play`、`stop` 之后记下这一格在不在放；`play` 把计时归零。
+    ///
+    /// Record whether this cell plays after `play` / `stop`; `play` resets the timer.
     pub fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         if playing {
-            if self.jukebox_playing.insert(pos) {
-                self.note_pos(pos);
-            }
+            self.set_jukebox_ticks(pos, 0);
         } else {
             self.jukebox_playing.remove(&pos);
+        }
+    }
+
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    pub fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.jukebox_playing
+            .iter()
+            .map(|(&pos, &ticks)| (pos, ticks))
+            .collect()
+    }
+
+    /// `setSongWithoutPlaying` / 唱片机 ticker 写计时；没在放的格子从此算在放。
+    ///
+    /// The timer write of `setSongWithoutPlaying` and the jukebox ticker; a cell that was not
+    /// playing counts as playing from now on.
+    pub fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        if self.jukebox_playing.insert(pos, ticks).is_none() {
+            self.note_pos(pos);
+        }
+    }
+
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.test_block_flag(pos, TEST_BLOCK_POWERED)
+    }
+
+    /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
+    pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.set_test_block_flag(pos, TEST_BLOCK_POWERED, powered);
+    }
+
+    /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
+    pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.test_block_flag(pos, TEST_BLOCK_TRIGGERED)
+    }
+
+    /// `trigger` 置位、`reset` 清掉。 / Set by `trigger`, cleared by `reset`.
+    pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.set_test_block_flag(pos, TEST_BLOCK_TRIGGERED, triggered);
+    }
+
+    fn test_block_flag(&self, pos: BlockPos, flag: u8) -> bool {
+        self.test_blocks
+            .get(&pos)
+            .is_some_and(|flags| flags & flag != 0)
+    }
+
+    fn set_test_block_flag(&mut self, pos: BlockPos, flag: u8, on: bool) {
+        if on {
+            let flags = self.test_blocks.entry(pos).or_insert(0);
+            let fresh = *flags == 0;
+            *flags |= flag;
+            if fresh {
+                self.note_pos(pos);
+            }
+        } else if let Some(flags) = self.test_blocks.get_mut(&pos) {
+            *flags &= !flag;
+            if *flags == 0 {
+                self.test_blocks.remove(&pos);
+            }
         }
     }
 
@@ -2931,6 +3425,7 @@ impl RedstoneMemory {
         self.comparator_outputs.remove(&pos);
         self.bookshelf_slots.remove(&pos);
         self.jukebox_playing.remove(&pos);
+        self.test_blocks.remove(&pos);
         self.crafter_disabled.remove(&pos);
         self.crafter_crafting.remove(&pos);
         self.lecterns.remove(&pos);
@@ -3056,8 +3551,11 @@ impl RedstoneMemory {
                 if let Some(slot) = self.bookshelf_slots.remove(&pos) {
                     out.bookshelf_slots.insert(pos, slot);
                 }
-                if self.jukebox_playing.remove(&pos) {
-                    out.jukebox_playing.insert(pos);
+                if let Some(ticks) = self.jukebox_playing.remove(&pos) {
+                    out.jukebox_playing.insert(pos, ticks);
+                }
+                if let Some(flags) = self.test_blocks.remove(&pos) {
+                    out.test_blocks.insert(pos, flags);
                 }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     out.crafter_disabled.insert(pos, mask);
@@ -3100,7 +3598,8 @@ impl RedstoneMemory {
             .comparator_outputs
             .keys()
             .chain(self.bookshelf_slots.keys())
-            .chain(self.jukebox_playing.iter())
+            .chain(self.jukebox_playing.keys())
+            .chain(self.test_blocks.keys())
             .chain(self.crafter_disabled.keys())
             .chain(self.crafter_crafting.keys())
             .chain(self.lecterns.keys())
@@ -3125,8 +3624,7 @@ impl RedstoneMemory {
             rows.sort_by(|a, b| a.0.cmp(&b.0));
             format!("{rows:?}")
         }
-        let mut jukebox: Vec<&BlockPos> = self.jukebox_playing.iter().collect();
-        jukebox.sort_unstable();
+        let jukebox = &self.jukebox_playing;
         format!(
             "comparators {} bookshelves {} jukebox {jukebox:?} crafter {} crafting {:?} lecterns {} torches {:?} pending {:?}",
             sorted(self.comparator_outputs.iter()),
@@ -3146,6 +3644,7 @@ impl RedstoneMemory {
         absorb_positions(&mut self.comparator_outputs, &mut other.comparator_outputs);
         absorb_positions(&mut self.bookshelf_slots, &mut other.bookshelf_slots);
         absorb_positions(&mut self.jukebox_playing, &mut other.jukebox_playing);
+        absorb_positions(&mut self.test_blocks, &mut other.test_blocks);
         absorb_positions(&mut self.crafter_disabled, &mut other.crafter_disabled);
         absorb_positions(&mut self.crafter_crafting, &mut other.crafter_crafting);
         absorb_positions(&mut self.lecterns, &mut other.lecterns);
@@ -3191,8 +3690,17 @@ impl RedstoneMemory {
                 if let Some(slot) = self.bookshelf_slots.remove(&pos) {
                     memory.bookshelf_slots.push((pos, slot));
                 }
-                if self.jukebox_playing.remove(&pos) {
-                    memory.jukebox_playing.push(pos);
+                if let Some(ticks) = self.jukebox_playing.remove(&pos) {
+                    memory.jukebox_playing.push((pos, ticks));
+                }
+                // `triggered` 不存盘，搬走时只留 `powered`。
+                // `triggered` is not saved; only `powered` moves.
+                if self
+                    .test_blocks
+                    .remove(&pos)
+                    .is_some_and(|flags| flags & TEST_BLOCK_POWERED != 0)
+                {
+                    memory.test_blocks_powered.push(pos);
                 }
                 if let Some(mask) = self.crafter_disabled.remove(&pos) {
                     memory.crafter_disabled.push((pos, mask));
@@ -3249,8 +3757,11 @@ impl RedstoneMemory {
                 if let Some(&slot) = self.bookshelf_slots.get(&pos) {
                     memory.bookshelf_slots.push((pos, slot));
                 }
-                if self.jukebox_playing.contains(&pos) {
-                    memory.jukebox_playing.push(pos);
+                if let Some(&ticks) = self.jukebox_playing.get(&pos) {
+                    memory.jukebox_playing.push((pos, ticks));
+                }
+                if self.test_block_flag(pos, TEST_BLOCK_POWERED) {
+                    memory.test_blocks_powered.push(pos);
                 }
                 if let Some(&mask) = self.crafter_disabled.get(&pos) {
                     memory.crafter_disabled.push((pos, mask));
@@ -3284,8 +3795,11 @@ impl RedstoneMemory {
         for (pos, slot) in memory.bookshelf_slots {
             self.set_last_bookshelf_slot(pos, slot);
         }
-        for pos in memory.jukebox_playing {
-            self.set_jukebox_playing(pos, true);
+        for (pos, ticks) in memory.jukebox_playing {
+            self.set_jukebox_ticks(pos, ticks);
+        }
+        for pos in memory.test_blocks_powered {
+            self.set_test_block_powered(pos, true);
         }
         for (pos, mask) in memory.crafter_disabled {
             self.set_crafter_disabled(pos, mask);
@@ -3312,7 +3826,8 @@ impl RedstoneMemory {
 pub struct ChunkRedstone {
     comparator_outputs: Vec<(BlockPos, i32)>,
     bookshelf_slots: Vec<(BlockPos, usize)>,
-    jukebox_playing: Vec<BlockPos>,
+    jukebox_playing: Vec<(BlockPos, i64)>,
+    test_blocks_powered: Vec<BlockPos>,
     crafter_disabled: Vec<(BlockPos, u16)>,
     crafter_crafting: Vec<(BlockPos, i32)>,
     lecterns: Vec<(BlockPos, LecternFacts)>,
@@ -3326,6 +3841,7 @@ impl ChunkRedstone {
             comparator_outputs: &self.comparator_outputs,
             bookshelf_slots: &self.bookshelf_slots,
             jukebox_playing: &self.jukebox_playing,
+            test_blocks_powered: &self.test_blocks_powered,
             crafter_disabled: &self.crafter_disabled,
             crafter_crafting: &self.crafter_crafting,
             lecterns: &self.lecterns,
@@ -3341,7 +3857,8 @@ impl ChunkRedstone {
             RedstoneEntry::Bookshelf { pos, slot } => {
                 self.bookshelf_slots.push((pos, slot));
             }
-            RedstoneEntry::Jukebox { pos } => self.jukebox_playing.push(pos),
+            RedstoneEntry::Jukebox { pos, ticks } => self.jukebox_playing.push((pos, ticks)),
+            RedstoneEntry::TestBlockPowered { pos } => self.test_blocks_powered.push(pos),
             RedstoneEntry::CrafterDisabled { pos, mask } => {
                 self.crafter_disabled.push((pos, mask));
             }
@@ -3357,6 +3874,7 @@ impl ChunkRedstone {
         self.comparator_outputs.is_empty()
             && self.bookshelf_slots.is_empty()
             && self.jukebox_playing.is_empty()
+            && self.test_blocks_powered.is_empty()
             && self.crafter_disabled.is_empty()
             && self.crafter_crafting.is_empty()
             && self.lecterns.is_empty()
@@ -3368,7 +3886,11 @@ impl ChunkRedstone {
 pub struct ArchiveRedstone<'a> {
     pub comparator_outputs: &'a [(BlockPos, i32)],
     pub bookshelf_slots: &'a [(BlockPos, usize)],
-    pub jukebox_playing: &'a [BlockPos],
+    /// 在放的唱片机和 `ticksSinceSongStarted`。
+    ///
+    /// Playing jukeboxes with `ticksSinceSongStarted`.
+    pub jukebox_playing: &'a [(BlockPos, i64)],
+    pub test_blocks_powered: &'a [BlockPos],
     pub crafter_disabled: &'a [(BlockPos, u16)],
     pub crafter_crafting: &'a [(BlockPos, i32)],
     pub lecterns: &'a [(BlockPos, LecternFacts)],
@@ -3377,12 +3899,37 @@ pub struct ArchiveRedstone<'a> {
 /// 一条能从方块实体 NBT 还原的红石记忆。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedstoneEntry {
-    Comparator { pos: BlockPos, signal: i32 },
-    Bookshelf { pos: BlockPos, slot: usize },
-    Jukebox { pos: BlockPos },
-    CrafterDisabled { pos: BlockPos, mask: u16 },
-    CrafterCrafting { pos: BlockPos, remaining: i32 },
-    Lectern { pos: BlockPos, facts: LecternFacts },
+    Comparator {
+        pos: BlockPos,
+        signal: i32,
+    },
+    Bookshelf {
+        pos: BlockPos,
+        slot: usize,
+    },
+    /// 读盘时在放的唱片机（`setSongWithoutPlaying`）和 `ticks_since_song_started`。
+    ///
+    /// A jukebox playing on load (`setSongWithoutPlaying`) with `ticks_since_song_started`.
+    Jukebox {
+        pos: BlockPos,
+        ticks: i64,
+    },
+    /// `TestBlockEntity.powered` 为真。 / `TestBlockEntity.powered` is true.
+    TestBlockPowered {
+        pos: BlockPos,
+    },
+    CrafterDisabled {
+        pos: BlockPos,
+        mask: u16,
+    },
+    CrafterCrafting {
+        pos: BlockPos,
+        remaining: i32,
+    },
+    Lectern {
+        pos: BlockPos,
+        facts: LecternFacts,
+    },
 }
 
 const _: fn() = || {
@@ -3565,10 +4112,9 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(
 /// `isDirect()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KillingBlow {
-    /// 伤害类型的名字，比如 `minecraft:fireball`。
-    ///
-    /// The damage type name, e.g. `minecraft:fireball`.
-    pub damage_type: &'static str,
+    /// 伤害类型，结算进度时在当前世界解析名字。
+    /// Damage type whose key is resolved in this world when evaluating advancements.
+    pub damage_type: crate::entity::mob::DamageKind,
     /// `getDirectEntity()` 的实体类型（注册表 ID）。
     ///
     /// The entity type (registry id) of `getDirectEntity()`.
@@ -3646,6 +4192,52 @@ impl ExplosionStyle {
     /// Whether `blockParticles` is the default list (true) or `WeightedList.of()` (false).
     pub const fn default_block_particles(self) -> bool {
         matches!(self, Self::Default)
+    }
+}
+
+/// 发送时按发声点筛听众，客户端收到后跟随实体。转换或移除实体前就要记下编号。
+/// Select listeners at the original position and follow the original entity on the client.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntitySound {
+    /// 发声实体的网络编号。 Network id of the source.
+    pub entity: EntityUid,
+    /// 播放当时的位置。 Position at playback.
+    pub origin: mc_bamboo_core::Vec3,
+    /// 音效注册表编号。 Registered sound id.
+    pub sound: i32,
+    /// 音源分类。 Sound category.
+    pub source: SoundSource,
+    /// 音量。 Volume.
+    pub volume: f32,
+    /// 音高。 Pitch.
+    pub pitch: f32,
+    /// 本地已经播放的玩家。 Player who already heard the local sound.
+    pub except: Option<EntityUid>,
+}
+
+impl EntitySound {
+    /// 默认音量和音高，广播给听距内所有玩家。
+    /// Unit volume and pitch, audible to every player in range.
+    pub fn new(
+        entity: EntityUid,
+        origin: mc_bamboo_core::Vec3,
+        sound: u16,
+        source: SoundSource,
+    ) -> Self {
+        Self {
+            entity,
+            origin,
+            sound: i32::from(sound),
+            source,
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        }
+    }
+
+    /// 记录实体此刻的位置和编号。 Capture the source before it can move or despawn.
+    pub fn on(entity: &Entity, sound: u16, source: SoundSource) -> Self {
+        Self::new(entity.id, entity.position, sound, source)
     }
 }
 
@@ -3753,6 +4345,13 @@ pub enum Effect {
     /// the game layer sends it to the end platform, or from the end back to
     /// the world spawn (`EndPortalBlock.getPortalDestination`).
     EndPortalTransit { entity: crate::entity::EntityUid },
+    /// 落地成功，先给原观察者发放置结果、临时方块和移除包，再处理落地回调。
+    /// Send placement, transient block and removal to the old viewers before onLand.
+    FallingBlockLanded {
+        entity: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+    },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。
@@ -3768,6 +4367,9 @@ pub enum Effect {
     SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
+    /// 离场前还有待发的事件，按发生顺序发完再解除配对。
+    /// Deliver outstanding events in order before ending the pairing.
+    EndTracking(EntityUid),
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
     /// `take_item_entity`（拾取动画）。
     ///
@@ -3813,10 +4415,12 @@ pub enum Effect {
         travel: i32,
     },
     /// `sendParticles(TrailParticleOption(target, color, duration), x, y, z, 1, 0, 0, 0, 0)`：
-    /// 眼眸花开合时飘出的那一缕。游戏层发给 32 格内的玩家。
+    /// 眼眸花只发 32 格，嘎枝之心同时打开两个显示标志，范围 512 格。
     ///
-    /// The eyeblossom's transform trail, sent to players within 32 blocks.
+    /// Eyeblossoms use 32 blocks. Creaking hearts set both visibility flags and use 512.
     TrailParticle {
+        /// 同时设置 overrideLimiter 与 alwaysShow。 / Set both visibility flags.
+        forced: bool,
         position: mc_bamboo_core::Vec3,
         target: mc_bamboo_core::Vec3,
         color: i32,
@@ -3912,7 +4516,22 @@ pub enum Effect {
     SignWaxed { pos: BlockPos },
     /// `SignBlock.openTextEdit`：给这名玩家打开编辑器，`player.openTextEdit(sign, slot)`。
     OpenSignEditor { pos: BlockPos, slot: SignTextSlot },
-    /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。
+    /// 实体重载的 `playSeededSound`。 Entity overload of `playSeededSound`.
+    EntitySound(EntitySound),
+    /// `SignBlockEntity.executeClickCommandsIfPresent`：这一面（按玩家的过滤设置）有点击事件。
+    /// 游戏层以告示牌为来源跑 `run_command`、打开对话框，或者提示点击动作被禁用。
+    ///
+    /// `SignBlockEntity.executeClickCommandsIfPresent`: this side (as the player's filtering
+    /// setting reads it) has click events. The game layer runs `run_command` with the sign as
+    /// the source, opens dialogs, or tells the player click actions are disabled.
+    SignClickCommands {
+        pos: BlockPos,
+        slot: SignTextSlot,
+        filtering: bool,
+    },
+    /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。挂在实体上的音效走
+    /// [`Effect::EntitySound`]。
+    /// Sent to the players in range; sounds attached to an entity use [`Effect::EntitySound`].
     Sound {
         /// `sound_event` 注册表 ID。
         sound: i32,
@@ -3983,6 +4602,34 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// 带选项的 `ServerLevel.sendParticles`（附魔 `spawn_particles`）：`options` 是类型 ID 加
+    /// 官方 `StreamCodec` 写好的选项字节。游戏层发给 32 格内的玩家。
+    ///
+    /// A `ServerLevel.sendParticles` with options (enchantment `spawn_particles`): `options` is
+    /// the type id followed by the option bytes the official `StreamCodec` writes. The game layer
+    /// sends it to players within 32 blocks.
+    OptionParticles {
+        options: Vec<u8>,
+        position: mc_bamboo_core::Vec3,
+        offset: mc_bamboo_core::Vec3,
+        speed: f32,
+        count: i32,
+    },
+    /// 不在注册表里的音效（数据包定义里内联的 `SoundEvent`）：`playSound(null, …)`。网络上
+    /// Holder 写 0，再写标识符和可选的固定听距；种子由网络层另取。
+    ///
+    /// A sound outside the registry (an inline `SoundEvent` in a pack definition):
+    /// `playSound(null, …)`. The network holder writes 0, the identifier and the optional fixed
+    /// range; the seed is drawn by the network layer.
+    InlineSound {
+        except_initiator: bool,
+        id: String,
+        range: Option<f32>,
+        source: SoundSource,
+        position: mc_bamboo_core::Vec3,
+        volume: f32,
+        pitch: f32,
+    },
     /// 细雪里的雪花粒子：`sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x速度, 0.05, z速度,
     /// ALTERNATIVE)`。游戏层发给所在方块中心离粒子不到 32 格的玩家。
     ///
@@ -4042,6 +4689,10 @@ pub enum Effect {
     ///
     /// Food on a campfire changed. `CampfireBlockEntity.getUpdateTag` has to be sent again.
     CampfireChanged { pos: BlockPos },
+    /// 刷怪笼被禁用，给点击的玩家发系统消息。
+    ///
+    /// Tell the interacting player that spawners are disabled.
+    SpawnerDisabled,
     /// 快捷栏上方的提示。`key` 是翻译键，参数是已经序列化好的文本。
     ///
     /// An action-bar message. `key` is the translation key and the arguments are already text.
@@ -4050,6 +4701,8 @@ pub enum Effect {
         first: Option<&'static str>,
         second: Option<&'static str>,
     },
+    /// 数据包里的完整快捷栏文本。 / Full action-bar component from a pack.
+    OverlayText(std::sync::Arc<[u8]>),
     /// 有权限的玩家右键了命令方块。客户端自己打开编辑界面，服务端补一份方块实体数据。
     ///
     /// A permitted player used a command block. The client opens the editor; the server sends
@@ -4067,12 +4720,24 @@ pub enum Effect {
     /// compares it with the block entity's `powered` and triggers the mode on a rising
     /// edge.
     StructureBlockSignal { pos: BlockPos, powered: bool },
+    /// `TestBlockEntity.log`：消息不空白时记一行日志（消息在游戏层的方块实体里）。
+    ///
+    /// `TestBlockEntity.log`: log a line when the message is not blank (the message lives
+    /// in the game layer's block entity).
+    TestBlockLog { pos: BlockPos },
     /// `ConduitBlockEntity.updateAndAttackTarget` 的 `sendBlockUpdated(pos, state, state, 2)`：
     /// 目标引用变了，要把 `getUpdateTag`（`Target`）重新发给追踪这个区块的客户端。
     ///
     /// `sendBlockUpdated(..., 2)` after the conduit's target reference changed:
     /// resend `getUpdateTag` (`Target`) to clients tracking this chunk.
     ConduitChanged { pos: mc_bamboo_core::BlockPos },
+    /// 架子 `ShelfBlockEntity.setChanged(event)` 里的 `sendBlockUpdated(pos, state, state, 3)`：
+    /// 三格变了，要把 `getUpdateTag`（`Items`）重新发给追踪这个区块的客户端，架子上才画得出来。
+    ///
+    /// `sendBlockUpdated(pos, state, state, 3)` in `ShelfBlockEntity.setChanged(event)`: the
+    /// three slots changed, so clients tracking the chunk get `getUpdateTag` (`Items`) again
+    /// and draw the new contents.
+    ShelfChanged { pos: mc_bamboo_core::BlockPos },
     /// 精确驱动已在受伤时叫醒玩家，重新统计睡眠人数。
     /// Recount sleepers after a player wakes during an immediate hit.
     UpdateSleepingPlayerList,
@@ -4105,7 +4770,7 @@ pub enum Effect {
     /// `Zombie.doHurtTarget` 的着火传染打到玩家：`igniteForTicks(ticks)`。
     IgnitePlayer { target: EntityUid, ticks: i32 },
     /// 闪电命中玩家的火刻更新。 / Fire timer update from a lightning hit on a player.
-    LightningFirePlayer { target: EntityUid },
+    LightningFirePlayer { target: EntityUid, bolt: EntityUid },
     /// 药水箭 / 光灵箭命中玩家：`LivingEntity.addEffect`。瞬间效果由游戏层当场结算。
     ///
     /// A tipped or spectral arrow hit a player: `LivingEntity.addEffect`.
@@ -4118,6 +4783,20 @@ pub enum Effect {
         ambient: bool,
         visible: bool,
         show_icon: bool,
+        /// `addEffect(effect, source)` 的来源实体。
+        ///
+        /// The source entity of `addEffect(effect, source)`.
+        source: Option<crate::entity::mob::effects::EffectSource>,
+    },
+    /// `Axolotl.applySupportingEffects(player)`：玩家的再生不到 2400 刻就续上（最多 2400 刻，
+    /// 来源是这只美西螈），再去掉挖掘疲劳。要读玩家此刻的效果，由游戏层落地。
+    ///
+    /// `Axolotl.applySupportingEffects(player)`: top the player's regeneration up when it ends
+    /// within 2399 ticks (at most 2400 ticks, sourced from this axolotl), then remove mining
+    /// fatigue. It reads the player's current effects, so the game layer lands it.
+    AxolotlSupport {
+        player: EntityUid,
+        axolotl: crate::entity::mob::effects::EffectSource,
     },
     /// 喷溅治疗药水按距离缩放给玩家回血：`LivingEntity.heal(amount)`。
     ///
@@ -4153,6 +4832,17 @@ pub enum Effect {
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game event
     /// packet only to the player who received mining fatigue.
     GuardianElderEffect { target: EntityUid, silent: bool },
+    /// 海豚 `DolphinSwimToTreasureGoal` 的定位请求：游戏层在后台线程跑
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`，结果填进这只海豚的
+    /// [`TreasureSlot`](crate::entity::mob::dolphin::TreasureSlot)。
+    ///
+    /// A dolphin's `DolphinSwimToTreasureGoal` lookup: the game layer runs
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` on a background thread
+    /// and fills the dolphin's `TreasureSlot`.
+    LocateDolphinTreasure {
+        dolphin: EntityUid,
+        origin: BlockPos,
+    },
     /// `transformBadOmenIntoTrialOmen`：把玩家的不祥之兆换成试炼之兆。游戏层按
     /// `player` 找玩家、移除 `BAD_OMEN`、加上 `TRIAL_OMEN`（时长 `duration`）。
     ///
@@ -4303,6 +4993,12 @@ pub enum AdvancementEvent {
         stack: ItemStack,
         entity: (EntityUid, i32),
     },
+    /// `BrushableBlockEntity.unpackLootTable` 的 `GENERATE_LOOT`：刷子第一次刷到还带着
+    /// 战利品表的可疑方块，表名在生成物品之前报。
+    ///
+    /// `GENERATE_LOOT` from `BrushableBlockEntity.unpackLootTable`: the first stroke on a
+    /// suspicious block that still has its loot table, reported before the item is rolled.
+    GenerateLoot { loot_table: String },
 }
 
 /// 一次受伤交给 `DamagePredicate` 的事实：`hurtServer` 入口的伤害（`dealt`）、盾牌和头盔
@@ -4349,6 +5045,22 @@ pub fn custom_sound_name(index: u32) -> String {
         .expect("custom sound index")
 }
 
+/// 核心群系中启用火焰烧尽加成的八项。 / The eight core biomes with increased fire burnout.
+pub fn core_fire_burnout(id: i32) -> bool {
+    use mc_bamboo_data::registries::biome;
+    matches!(
+        id,
+        biome::BAMBOO_JUNGLE
+            | biome::FROZEN_PEAKS
+            | biome::JAGGED_PEAKS
+            | biome::JUNGLE
+            | biome::MANGROVE_SWAMP
+            | biome::MUSHROOM_FIELDS
+            | biome::SNOWY_SLOPES
+            | biome::SWAMP
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4374,6 +5086,24 @@ mod tests {
             unimplemented!()
         }
         fn set_jukebox_playing(&mut self, _pos: BlockPos, _playing: bool) {
+            unimplemented!()
+        }
+        fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+            unimplemented!()
+        }
+        fn set_jukebox_ticks(&mut self, _pos: BlockPos, _ticks: i64) {
+            unimplemented!()
+        }
+        fn is_test_block_powered(&self, _pos: BlockPos) -> bool {
+            unimplemented!()
+        }
+        fn set_test_block_powered(&mut self, _pos: BlockPos, _powered: bool) {
+            unimplemented!()
+        }
+        fn is_test_block_triggered(&self, _pos: BlockPos) -> bool {
+            unimplemented!()
+        }
+        fn set_test_block_triggered(&mut self, _pos: BlockPos, _triggered: bool) {
             unimplemented!()
         }
         fn crafter_disabled(&self, _pos: BlockPos) -> u16 {
@@ -4608,6 +5338,40 @@ mod tests {
         assert_eq!(memory.lectern(A1), Some(FACTS));
         assert_eq!(memory.torch_toggle_count(A1), 2);
         assert_eq!(memory.crafter_crafting(), [(A1, 4)]);
+    }
+
+    /// 测试方块的 `powered` 随区块搬走放回、拆开并回，和唱片机互不相干；`triggered` 不存盘，
+    /// 搬走就没了。
+    ///
+    /// A test block's `powered` moves with its chunk and survives split and absorb, independent of
+    /// jukeboxes; `triggered` is not saved and is gone after a move.
+    #[test]
+    fn test_block_flags_move_with_the_chunk_apart_from_jukeboxes() {
+        let mut memory = RedstoneMemory::default();
+        memory.set_test_block_powered(A1, true);
+        memory.set_test_block_triggered(A1, true);
+        memory.set_test_block_triggered(B1, true);
+        assert!(!memory.is_jukebox_playing(A1));
+        memory.set_test_block_powered(A1, false);
+        assert!(memory.is_test_block_triggered(A1));
+        memory.set_test_block_powered(A1, true);
+        assert!(memory.index_covers_tables());
+
+        let unit = memory.split_off(&[CHUNK_A].into_iter().collect());
+        assert!(!memory.is_test_block_powered(A1));
+        memory.absorb(unit);
+        assert!(memory.is_test_block_powered(A1) && memory.is_test_block_triggered(A1));
+
+        let boxed = memory.take_chunk(CHUNK_A, 0);
+        assert_eq!(boxed.archive_entries().test_blocks_powered, [A1]);
+        assert!(boxed.archive_entries().jukebox_playing.is_empty());
+        assert!(!memory.is_test_block_powered(A1));
+        memory.insert_chunk(boxed, 0);
+        assert!(memory.is_test_block_powered(A1));
+        assert!(!memory.is_test_block_triggered(A1));
+        assert!(memory.is_test_block_triggered(B1));
+        memory.forget_block_entity(A1);
+        assert!(!memory.is_test_block_powered(A1));
     }
 
     #[test]

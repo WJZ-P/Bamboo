@@ -36,14 +36,16 @@ pub const fn spawns_in_water(kind: MobType) -> bool {
     is_nautilus(kind)
 }
 
-/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`：成年 0.875×0.95、眼高 0.2751，
-/// 幼年整体乘 0.5（幼年没有单独的眼高，沿用成年值）。
+/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`：成年 0.875×0.95、眼高 0.2751；幼年是
+/// `Nautilus.BABY_DIMENSIONS` = `getDimensions().scale(0.5F)`，`EntityDimensions.scale` 连眼高
+/// 一起乘。
 ///
-/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`: 0.875 by 0.95 with eye height 0.2751
-/// as adults; babies scale both by 0.5 and keep the adult eye height.
+/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`: 0.875 by 0.95 with eye height 0.2751 as
+/// adults; babies use `Nautilus.BABY_DIMENSIONS` = `getDimensions().scale(0.5F)`, and
+/// `EntityDimensions.scale` scales the eye height too.
 pub const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
-        (0.4375, 0.475, 0.2751)
+        (0.4375, 0.475, 0.2751 * 0.5)
     } else {
         (0.875, 0.95, 0.2751)
     }
@@ -142,59 +144,45 @@ pub struct NautilusState {
     pub variant: i32,
 }
 
-/// 僵尸鹦鹉螺的两种变种，`zombie_nautilus_variant` 注册表按名字排序。
+/// `zombie_nautilus_variant` 注册表。
 ///
-/// The two `zombie_nautilus_variant` entries, sorted by registry name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Variant {
-    #[default]
-    Temperate,
-    Warm,
+/// The `zombie_nautilus_variant` registry.
+pub const VARIANT_REGISTRY: &str = "minecraft:zombie_nautilus_variant";
+
+/// `ZombieNautilusVariants.DEFAULT`（温带）在当前世界的 ID（`getDefaultOrAny`）。
+///
+/// The bound world's id of `ZombieNautilusVariants.DEFAULT` (temperate, `getDefaultOrAny`).
+pub fn default_variant() -> i32 {
+    mc_bamboo_data::variant::default_or_any(VARIANT_REGISTRY, "minecraft:temperate")
 }
 
-impl Variant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Temperate => "minecraft:temperate",
-            Self::Warm => "minecraft:warm",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Temperate, Self::Warm]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Temperate => 0,
-            Self::Warm => 1,
-        }
-    }
-
-    pub fn from_id(id: i32) -> Self {
-        match id {
-            1 => Self::Warm,
-            _ => Self::Temperate,
-        }
-    }
+/// 变种名对应的当前世界 ID；名字可以不带命名空间。
+///
+/// The bound world's id of a variant name, which may omit the namespace.
+pub fn variant_id(name: &str) -> Option<i32> {
+    let key = if name.contains(':') {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{name}"))
+    };
+    mc_bamboo_data::variant::id_of(VARIANT_REGISTRY, &key)
 }
 
-/// `finalizeSpawn` 按群系标签选变种：只有 `#spawns_coral_variant_zombie_nautilus`
-/// （暖水海洋）是 warm，其余 temperate。
+/// 变种 ID 的注册名；越界时是温带。
 ///
-/// `finalizeSpawn` selects the variant from the biome: only
-/// `#spawns_coral_variant_zombie_nautilus` (warm ocean) yields warm.
-pub const CORAL_VARIANT_BIOME_TAG: &str = "minecraft:spawns_coral_variant_zombie_nautilus";
+/// The registered name of a variant id; temperate when out of range.
+pub fn variant_key(id: i32) -> std::borrow::Cow<'static, str> {
+    mc_bamboo_data::variant::key(VARIANT_REGISTRY, id)
+        .unwrap_or(std::borrow::Cow::Borrowed("minecraft:temperate"))
+}
 
-/// `AbstractNautilus.isFood`：没驯服或幼年用 `#nautilus_food`，驯服的成年用
-/// `#nautilus_taming_items`。
+/// `AbstractNautilus.isFood`：驯服的或幼年的用 `#nautilus_food`（繁殖、喂食），没驯服的
+/// 成年用 `#nautilus_taming_items`（驯服）。
 ///
-/// `AbstractNautilus.isFood`: untamed or baby nautiluses eat `#nautilus_food`;
-/// tame adults take `#nautilus_taming_items`.
+/// `AbstractNautilus.isFood`: tame or baby nautiluses eat `#nautilus_food` (breeding and
+/// feeding); untamed adults take `#nautilus_taming_items` (taming).
 pub fn is_food(mob: &Mob, item: i32) -> bool {
-    if !mob.tame.is_tame() || mob.is_baby() {
+    if mob.tame.is_tame() || mob.is_baby() {
         item_is_tagged(item, item_tags::NAUTILUS_FOOD)
     } else {
         item_is_tagged(item, item_tags::NAUTILUS_TAMING_ITEMS)
@@ -257,11 +245,53 @@ pub fn execute_riders_jump(me: &mut Entity, mob: &mut Mob, scale: f32, pitch: f3
     living::play_sound(me, mob, dash_sound(mob.mob_type, me.in_water), 1.0, 1.0);
 }
 
-/// `AbstractNautilus.tick` 里的冲刺冷却与气泡（气泡是客户端粒子，这里只取随机数
-/// 保持实体随机源一致）。
+/// `applyEffects` 给骑手的鹦鹉螺之息：3 秒、0 级、环境效果、显示粒子和图标。
 ///
-/// The dash cooldown and bubbles in `AbstractNautilus.tick`: bubbles are client
-/// particles, so only the entity random draws are reproduced here.
+/// The breath of the nautilus `applyEffects` gives the rider: 3 seconds, amplifier 0,
+/// ambient, with particles and an icon.
+const RIDER_BREATH_TICKS: i32 = 60;
+
+/// `applyEffects` 每隔多少游戏刻给已经有效果的骑手续一次。
+///
+/// How often, in game ticks, `applyEffects` refreshes a rider who already has it.
+const RIDER_BREATH_PERIOD: i64 = 40;
+
+/// `AbstractNautilus.applyEffects`：第一个乘客是玩家时，没有鹦鹉螺之息、或者游戏时间是
+/// 40 的倍数，就给它加 60 刻的鹦鹉螺之息（不看在不在水里）。
+///
+/// `AbstractNautilus.applyEffects`: when the first passenger is a player, give it 60 ticks
+/// of breath of the nautilus if it lacks the effect or the game time is a multiple of 40
+/// (whether or not anyone is in water).
+pub fn apply_effects(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+    let Some(&rider) = me.passengers.first() else {
+        return;
+    };
+    let Some(view) = ctx.player(rider) else {
+        return;
+    };
+    if view.effects.breath_of_the_nautilus
+        && ctx.blocks().game_time().rem_euclid(RIDER_BREATH_PERIOD) != 0
+    {
+        return;
+    }
+    ctx.emit(
+        super::super::ctx::Command::AddPlayerEffect {
+            target: rider,
+            effect: mc_bamboo_data::registries::mob_effect::BREATH_OF_THE_NAUTILUS,
+            duration: RIDER_BREATH_TICKS,
+            amplifier: 0,
+            from_self: false,
+            ambient: true,
+        },
+        me,
+    );
+}
+
+/// `AbstractNautilus.tick` 里 `applyEffects` 之后的冲刺冷却与气泡（气泡是客户端粒子，
+/// 这里只取随机数保持实体随机源一致）。
+///
+/// The dash cooldown and bubbles after `applyEffects` in `AbstractNautilus.tick`: bubbles
+/// are client particles, so only the entity random draws are reproduced here.
 pub fn tick(me: &mut Entity, mob: &mut Mob) {
     if mob.nautilus.dashing && mob.nautilus.dash_cooldown < 35 {
         mob.nautilus.dashing = false;
@@ -415,14 +445,8 @@ fn try_to_tame_for(me: &mut Entity, mob: &mut Mob, uid: Option<i32>, player_uuid
     } else {
         mob.events.push(MobEvent::EntityEvent { event: 6 });
     }
-    mob.events.push(MobEvent::Sound {
-        sound: voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat),
-        volume: 1.0,
-        pitch: 1.0,
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+    let sound = voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat);
+    living::make_sound(me, mob, sound);
 }
 
 /// `AbstractNautilus.mobInteract`：幼年交给 `Animal`，潜行开物品栏，拿食物
@@ -570,7 +594,7 @@ mod tests {
         assert_eq!(MobType::Nautilus.entity_type(), ids::NAUTILUS);
         assert_eq!(MobType::ZombieNautilus.entity_type(), ids::ZOMBIE_NAUTILUS);
         assert_eq!(dimensions(false), (0.875, 0.95, 0.2751));
-        assert_eq!(dimensions(true), (0.4375, 0.475, 0.2751));
+        assert_eq!(dimensions(true), (0.4375, 0.475, 0.13755));
         let adult = attributes(MobType::Nautilus);
         assert_eq!(adult.value(attribute::MAX_HEALTH), 15.0);
         assert_eq!(adult.value(attribute::MOVEMENT_SPEED), 1.0);
@@ -603,10 +627,11 @@ mod tests {
     /// Variants sort by name; food tags and dash sounds follow the bytecode.
     #[test]
     fn variants_food_and_sounds() {
-        assert_eq!(Variant::default(), Variant::Temperate);
-        assert_eq!(Variant::Warm.registry_id(), 1);
-        assert_eq!(Variant::from_id(1), Variant::Warm);
-        assert_eq!(Variant::from_name("minecraft:warm"), Some(Variant::Warm));
+        assert_eq!(default_variant(), 0);
+        assert_eq!(variant_id("minecraft:warm"), Some(1));
+        assert_eq!(variant_id("warm"), Some(1));
+        assert_eq!(variant_key(1), "minecraft:warm");
+        assert_eq!(variant_key(5), "minecraft:temperate");
         assert_eq!(
             dash_sound(MobType::Nautilus, true),
             "minecraft:entity.nautilus.dash"
@@ -619,11 +644,18 @@ mod tests {
             ambient_voice(MobType::Nautilus, true, false),
             Some("minecraft:entity.baby_nautilus.ambient_land")
         );
+        // `AbstractNautilus.isFood`：没驯服的成年只认 `#nautilus_taming_items`（河豚），
+        // 驯服以后换成 `#nautilus_food`（鱼）。
+        // `AbstractNautilus.isFood`: an untamed adult takes only `#nautilus_taming_items`
+        // (pufferfish); once tame it eats `#nautilus_food` (fish).
         let mut mob = Mob::new(MobType::Nautilus);
         assert!(is_food(&mob, items::PUFFERFISH));
+        assert!(!is_food(&mob, items::COD));
         assert!(!is_food(&mob, items::WHEAT));
         crate::entity::mob::tame::set_tame(&mut mob, true, false);
         assert!(is_food(&mob, items::PUFFERFISH));
+        assert!(is_food(&mob, items::COD));
+        assert!(!is_food(&mob, items::WHEAT));
         assert_eq!(
             bucket_replacement(items::COD_BUCKET),
             Some(items::WATER_BUCKET)
@@ -642,5 +674,108 @@ mod tests {
         crate::entity::mob::tame::set_tame(&mut mob, true, false);
         assert!(can_use_slot(&mob, EquipmentSlot::Saddle));
         assert!(can_use_slot(&mob, EquipmentSlot::Body));
+    }
+}
+
+#[cfg(test)]
+mod rider_tests {
+    use mc_bamboo_data::registries::mob_effect;
+
+    use super::*;
+    use crate::{
+        BlockTicks, Effect,
+        entity::{EntityUid, ctx::PlayerView},
+        testing::TestLevel,
+    };
+
+    const RIDER: EntityUid = 41;
+
+    fn rider(breath: bool) -> PlayerView {
+        PlayerView {
+            uid: RIDER,
+            uuid: None,
+            fall_flying: false,
+            main_arm_right: true,
+            position: Vec3::new(0.5, 65.0, 0.5),
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::default(),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            creative: false,
+            flying: false,
+            explosion_knockback_resistance: 0.0,
+            game_mode: 0,
+            mining_fatigue: None,
+            sneaking: false,
+            sprinting: false,
+            swimming: false,
+            invisible: false,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            yaw: 0.0,
+            pitch: 0.0,
+            combat: Default::default(),
+            effects: crate::entity::ctx::TargetEffects {
+                breath_of_the_nautilus: breath,
+                ..Default::default()
+            },
+            shoulder_left: None,
+            shoulder_right: None,
+        }
+    }
+
+    /// 在 `time` 这一刻跑一次 `applyEffects`，返回给骑手的效果包。
+    fn breaths(time: i64, breath: bool, passenger: Option<EntityUid>) -> Vec<Effect> {
+        let mut level = TestLevel::new();
+        level.players.push(rider(breath));
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(time);
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut nautilus = Entity::by_mob_type(MobType::Nautilus, Vec3::new(0.5, 64.0, 0.5));
+        nautilus.passengers.extend(passenger);
+        {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, nautilus.id);
+            apply_effects(&mut nautilus, &mut ctx);
+        }
+        world
+            .into_effects()
+            .into_iter()
+            .filter(|effect| matches!(effect, Effect::PlayerEffect { .. }))
+            .collect()
+    }
+
+    /// 骑手没有效果时当刻就给 60 刻、0 级、环境、带粒子和图标的鹦鹉螺之息。
+    #[test]
+    fn a_rider_without_the_effect_gets_breath_at_once() {
+        assert_eq!(
+            breaths(7, false, Some(RIDER)),
+            vec![Effect::PlayerEffect {
+                source: None,
+                target: RIDER,
+                effect: mob_effect::BREATH_OF_THE_NAUTILUS,
+                duration: 60,
+                amplifier: 0,
+                ambient: true,
+                visible: true,
+                show_icon: true,
+            }]
+        );
+    }
+
+    /// 已经有效果的骑手只在游戏时间是 40 的倍数时续；没有乘客或乘客不是玩家什么都不做。
+    #[test]
+    fn a_rider_with_the_effect_is_refreshed_every_forty_ticks() {
+        assert!(breaths(7, true, Some(RIDER)).is_empty());
+        assert_eq!(breaths(80, true, Some(RIDER)).len(), 1);
+        assert!(breaths(80, false, None).is_empty());
+        assert!(breaths(80, false, Some(RIDER + 1)).is_empty());
     }
 }

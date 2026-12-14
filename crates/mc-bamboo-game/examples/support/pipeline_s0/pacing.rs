@@ -29,11 +29,12 @@ impl PacedTicks {
         let ms = |t: Duration| t.as_secs_f64() * 1000.0;
         print!(
             ",paced_early={},paced_missed={},paced_start_late_p95_ms={:.3},\
-             paced_tick_wall_p95_ms={:.3},paced_max_overrun_ms={:.3}",
+             paced_tick_wall_p95_ms={:.3},paced_tick_wall_p99_ms={:.3},paced_max_overrun_ms={:.3}",
             self.early,
             self.missed,
-            ms(p95(&mut self.start_late)),
-            ms(p95(&mut self.tick_wall)),
+            ms(percentile(&mut self.start_late, 95)),
+            ms(percentile(&mut self.tick_wall, 95)),
+            ms(percentile(&mut self.tick_wall, 99)),
             ms(self.max_overrun),
         );
     }
@@ -41,14 +42,24 @@ impl PacedTicks {
 
 // 最近秩百分位，调用者保证有样本。
 // Nearest-rank percentile; the caller supplies at least one sample.
-fn p95(samples: &mut [Duration]) -> Duration {
-    let index = (samples.len() * 95).div_ceil(100) - 1;
+fn percentile(samples: &mut [Duration], rank: usize) -> Duration {
+    let index = (samples.len() * rank).div_ceil(100) - 1;
     *samples.select_nth_unstable(index).1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_long_ticks_at_the_requested_rank() {
+        let mut ticks = (1..=100)
+            .rev()
+            .map(Duration::from_millis)
+            .collect::<Vec<_>>();
+        assert_eq!(percentile(&mut ticks, 95), Duration::from_millis(95));
+        assert_eq!(percentile(&mut ticks, 99), Duration::from_millis(99));
+    }
 
     #[test]
     fn classifies_early_exact_and_late_ticks() {
@@ -62,7 +73,13 @@ mod tests {
         assert_eq!(stats.early, 1);
         assert_eq!(stats.missed, 1);
         assert_eq!(stats.max_overrun, Duration::from_millis(3));
-        assert_eq!(p95(&mut stats.start_late), Duration::from_millis(5));
-        assert_eq!(p95(&mut stats.tick_wall), Duration::from_millis(50));
+        assert_eq!(
+            percentile(&mut stats.start_late, 95),
+            Duration::from_millis(5)
+        );
+        assert_eq!(
+            percentile(&mut stats.tick_wall, 95),
+            Duration::from_millis(50)
+        );
     }
 }

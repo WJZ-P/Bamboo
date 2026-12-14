@@ -21,6 +21,48 @@ use mc_bamboo_core::DimId;
 use mc_bamboo_data::{block_by_name, blocks, registries};
 use serde_json::Value;
 
+/// 只有打开新世界时才用。自定义键需要等启动表冻结后才能解析。
+/// Used only when creating a world. Pack keys resolve after the startup registries freeze.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetSelection {
+    /// 选中的世界预设。
+    /// Requested world preset.
+    pub key: String,
+    /// 是否用配置文件中的地层替换 flat 预设里的生成器。
+    /// Whether configured layers replace the flat preset's generator.
+    pub override_flat: bool,
+    /// 依赖启动表的自定义群系地层，在选包后再解析。
+    /// Resolve settings with a pack biome after selecting the startup tables.
+    pub deferred_flat: Option<String>,
+}
+
+impl PresetSelection {
+    /// 保留自定义预设名和显式地层的存在性，避免在热路径的生成参数里携带字符串。
+    /// Keep custom names and explicit layer presence out of per-chunk generation parameters.
+    pub fn from_properties(level: &str, settings: &str) -> Self {
+        let key = LevelType::from_level_id(level).map_or_else(
+            || {
+                mc_bamboo_datapack::ident::parse(&level.to_ascii_lowercase())
+                    .unwrap_or_else(|| LevelType::Normal.id().to_owned())
+            },
+            |kind| kind.id().to_owned(),
+        );
+        let override_flat = key == LevelType::Flat.id()
+            && serde_json::from_str::<Value>(settings).is_ok_and(|v| v["layers"].is_array())
+            && FlatSettings::parse(settings).is_ok();
+        let deferred_flat = (key == LevelType::Flat.id()
+            && !override_flat
+            && serde_json::from_str::<Value>(settings)
+                .is_ok_and(|v| v["layers"].is_array() && v["biome"].is_string()))
+        .then(|| settings.to_owned());
+        Self {
+            key,
+            override_flat,
+            deferred_flat,
+        }
+    }
+}
+
 /// `level-type` 认得的四个主世界预设。
 ///
 /// 26.3 里 `normal` / `large_biomes` / `amplified` 都是 `NoiseBasedChunkGenerator`，
@@ -147,6 +189,15 @@ impl FlatSettings {
     /// `lakes` default to false; with custom layers, `structure_overrides` defaults to None, matching the
     /// official `optionalAlwaysPresentFieldOf` / `lenientOptionalFieldOf`.
     pub fn parse(json: &str) -> Result<Self, String> {
+        Self::parse_with_biomes(json, |name| {
+            registries::biome::by_name(name).map(|id| id as u32)
+        })
+    }
+
+    pub(crate) fn parse_with_biomes(
+        json: &str,
+        id: impl Fn(&str) -> Option<u32>,
+    ) -> Result<Self, String> {
         let text = if json.trim().is_empty() { "{}" } else { json };
         let root: Value = serde_json::from_str(text)
             .map_err(|error| format!("bad generator-settings: {error}"))?;
@@ -182,13 +233,11 @@ impl FlatSettings {
             }
             settings.layers = parsed;
         }
-        if let Some(biome) = root.get("biome").and_then(Value::as_str) {
-            settings.biome = registries::biome::NAMES
-                .iter()
-                .position(|&name| name == biome)
-                .ok_or_else(|| format!("unknown flat biome {biome}"))?
-                as u32;
-        }
+        let biome = root
+            .get("biome")
+            .and_then(Value::as_str)
+            .unwrap_or("minecraft:plains");
+        settings.biome = id(biome).ok_or_else(|| format!("unknown flat biome {biome}"))?;
         // `features` / `lakes`：官方 `optionalAlwaysPresentFieldOf` 默认 false。
         // `features` / `lakes`: official `optionalAlwaysPresentFieldOf`, default false.
         settings.features = root
@@ -231,6 +280,9 @@ pub struct WorldGenConfig {
     /// overworld: every vanilla world preset (`WorldPresets.bootstrap`) gives the
     /// nether and end stems the same noise generators.
     pub dimension: DimId,
+    /// 包改变生成定义时由该世界独占。维度、岛和计算任务共享这一个句柄。
+    /// Owned by a world with pack generation changes and shared by its dimensions, islands and jobs.
+    pub generation: Option<std::sync::Arc<crate::worldgen::GenerationContext>>,
 }
 
 impl Default for WorldGenConfig {
@@ -247,11 +299,54 @@ impl Default for WorldGenConfig {
             generate_structures: true,
             flat: FlatSettings::default(),
             dimension: DimId::Overworld,
+            generation: None,
         }
     }
 }
 
 impl WorldGenConfig {
+    pub(crate) fn bind_generation(
+        &mut self,
+        generation: Option<&std::sync::Arc<crate::worldgen::GenerationContext>>,
+        fresh: bool,
+    ) {
+        if let Some(tables) = generation {
+            self.generation = Some(std::sync::Arc::clone(tables));
+            // 新世界的配置用核心 ID，存档和包内预设已经按当前世界的键表解码。
+            // Fresh configurations carry core ids. Saves and pack presets decode in world order.
+            if fresh
+                && let Some(table) = tables.tables.biome_registry()
+                && let Some(id) =
+                    registries::biome::name_of(self.flat.biome as i32).and_then(|key| table.id(key))
+            {
+                self.flat.biome = id;
+            }
+        }
+    }
+
+    pub(crate) fn biomes(&self) -> Option<&mc_bamboo_worldgen::biome_registry::BiomeRegistry> {
+        self.generation.as_ref()?.tables.biome_registry()
+    }
+
+    pub(crate) fn biome_count(&self) -> u32 {
+        self.biomes()
+            .map_or(registries::biome::TOTAL, |table| table.count())
+    }
+
+    pub(crate) fn biome_name(&self, id: u32) -> Option<&str> {
+        match self.biomes() {
+            Some(table) => table.name(id),
+            None => registries::biome::name_of(id as i32),
+        }
+    }
+
+    pub(crate) fn worldgen(&self) -> Result<&mc_bamboo_worldgen::Worldgen, String> {
+        match &self.generation {
+            Some(context) => Ok(&context.tables),
+            None => mc_bamboo_worldgen::Worldgen::shared(),
+        }
+    }
+
     /// 同一个世界里维度 `dimension` 的生成配置：种子和 `generate-structures` 全服一份
     /// （`WorldOptions`），世界类型只影响主世界。
     ///
@@ -313,6 +408,12 @@ impl WorldGenConfig {
     pub fn sea_level(&self) -> i32 {
         if self.is_flat() {
             return mc_bamboo_world::flat::SEA_LEVEL;
+        }
+        if let Some(context) = &self.generation
+            && let Some(id) = self.noise_settings_id()
+            && let Some(settings) = context.tables.settings(id)
+        {
+            return settings.sea_level;
         }
         if self.dimension == DimId::Overworld {
             return crate::natural_spawn::noise_sea_level(self.level_type);
@@ -377,6 +478,7 @@ impl WorldGenConfig {
                 generate_structures,
                 flat,
                 dimension: DimId::Overworld,
+                generation: None,
             },
             warnings,
         )

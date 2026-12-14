@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, sign::SignContent};
-use mc_bamboo_data::{BlockAncestor, blocks, items};
+use mc_bamboo_data::{
+    BlockAncestor, blocks, items,
+    spawning::{self, MobCategory, MobSpawnerDef},
+};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::poi::{Occupancy, PoiStore};
 
@@ -24,6 +27,9 @@ const MAX_Y: i32 = 319;
 
 /// 方块存在表里，没写过的格子是空气，世界外是 `void_air`。随机数的种子固定是 0，玩家总在附近。
 pub(crate) struct TestLevel {
+    pub(crate) spawn_cost: Option<spawning::MobSpawnCostDef>,
+    pub(crate) spawn_table: Option<Vec<MobSpawnerDef>>,
+    pub(crate) override_table: Option<Vec<MobSpawnerDef>>,
     blocks: HashMap<BlockPos, BlockState>,
     /// 方块变更版本戳：每次写方块 / 形状变化加一（守卫者视线缓存的差分单测用）。
     ///
@@ -76,6 +82,8 @@ pub(crate) struct TestLevel {
     pub(crate) border: crate::WorldBorder,
     /// 生物能看见的玩家。默认没有。
     pub(crate) players: Vec<crate::entity::ctx::PlayerView>,
+    pub(crate) player_order: u64,
+    pub(crate) operator: Option<crate::entity::EntityUid>,
     /// 这些玩家在睡觉（`LivingEntity.isSleeping()`）。末影珍珠读它。
     ///
     /// These players are sleeping (`LivingEntity.isSleeping()`), read by ender pearls.
@@ -105,6 +113,20 @@ pub(crate) struct TestLevel {
     pub(crate) spawn_protected: HashSet<BlockPos>,
     /// [`Level::dimension`]，默认主世界。
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    /// [`Level::max_chained_neighbor_updates`]，默认官方的 1000000。
+    pub(crate) max_chained_neighbor_updates: i32,
+    /// [`Level::raid_at`] 对每一格都回答的袭击；默认没有。
+    ///
+    /// The raid [`Level::raid_at`] answers for every cell; none by default.
+    pub(crate) raid: Option<crate::entity::raid::RaidView>,
+    /// [`Level::entity_team`] 的表：实体 UUID → 队伍下标。
+    ///
+    /// The [`Level::entity_team`] table: entity UUID → team index.
+    pub(crate) entity_teams: Vec<([u8; 16], u32)>,
+    /// [`Level::locates_structures`] 的答案。
+    ///
+    /// The answer to [`Level::locates_structures`].
+    pub(crate) locates_structures: bool,
 }
 
 impl TestLevel {
@@ -112,6 +134,9 @@ impl TestLevel {
         Self {
             blocks: HashMap::new(),
             block_change_stamp: std::cell::Cell::new(0),
+            spawn_cost: None,
+            spawn_table: None,
+            override_table: None,
             frozen_chunks: HashSet::new(),
             listed_frozen_chunks: HashSet::new(),
             signs: HashMap::new(),
@@ -134,6 +159,8 @@ impl TestLevel {
             drop_order: Vec::new(),
             border: crate::WorldBorder::default(),
             players: Vec::new(),
+            player_order: 0,
+            operator: None,
             sleeping: Vec::new(),
             sky_darken: 0,
             clock_ticks: 0,
@@ -143,6 +170,10 @@ impl TestLevel {
             pvp: true,
             spawn_protected: HashSet::new(),
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            max_chained_neighbor_updates: crate::world::MAX_CHAINED_NEIGHBOR_UPDATES,
+            raid: None,
+            entity_teams: Vec::new(),
+            locates_structures: false,
         }
     }
 
@@ -307,6 +338,10 @@ impl EntityTables for TestLevel {
 }
 
 impl Level for TestLevel {
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.max_chained_neighbor_updates
+    }
+
     fn block_change_stamp(&self) -> u64 {
         self.block_change_stamp
             .get()
@@ -341,6 +376,14 @@ impl Level for TestLevel {
 
     fn warn_warden(&mut self, _pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
         self.warden_warnings.entry(target).or_default().try_warn()
+    }
+
+    fn player_section_order(&self, _uid: crate::entity::EntityUid) -> u64 {
+        self.player_order
+    }
+
+    fn player_is_op(&self, uid: crate::entity::EntityUid) -> bool {
+        self.operator == Some(uid)
     }
 
     fn player_sleeping(&self, uid: crate::entity::EntityUid) -> bool {
@@ -518,6 +561,36 @@ impl Level for TestLevel {
         &self.random
     }
 
+    fn natural_spawn_table(&self, pos: BlockPos, category: MobCategory) -> &[MobSpawnerDef] {
+        self.spawn_table
+            .as_deref()
+            .unwrap_or_else(|| spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category))
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<spawning::MobSpawnCostDef> {
+        self.spawn_cost
+            .filter(|cost| cost.entity_type == entity_type)
+            .or_else(|| spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type))
+    }
+
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        self.spawn_cost
+            .is_some_and(|cost| cost.entity_type == entity_type)
+            || spawning::any_spawn_cost(entity_type)
+    }
+
+    fn structure_spawn_override(
+        &self,
+        _pos: BlockPos,
+        _category: MobCategory,
+    ) -> Option<&[MobSpawnerDef]> {
+        self.override_table.as_deref()
+    }
+
     /// 测试世界处处是平原。
     ///
     /// The test level is plains everywhere.
@@ -593,6 +666,10 @@ impl Level for TestLevel {
                 self.statue_names.remove(&pos);
             }
         }
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        self.containers.contains_key(&pos)
     }
 
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
@@ -685,6 +762,21 @@ impl Level for TestLevel {
         self.rules
     }
 
+    fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        self.raid
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.locates_structures
+    }
+
+    fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
+        self.entity_teams
+            .iter()
+            .find(|(owner, _)| owner == uuid)
+            .map(|(_, team)| *team)
+    }
+
     fn block_loot_drops(
         &mut self,
         _state: BlockState,
@@ -761,6 +853,7 @@ pub(crate) fn actor_holding(item: i32) -> Actor {
         may_build: true,
         prevents_block_drops: true,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     }
 }

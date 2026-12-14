@@ -57,6 +57,7 @@ struct AllayFrame {
     ///
     /// This tick's game events, written as [`super::game_event_line`].
     game_events: Vec<String>,
+    swings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +108,7 @@ fn script(name: &str) -> Script {
         death: None,
     };
     match name {
+        "allay_take" => out.interact = Some((1, 0)),
         "allay_give_player" => {
             out.interact = Some((1, 0));
             out.drop = Some((30, Vec3::new(6.0, 64.2, 0.0), 2));
@@ -392,8 +394,9 @@ impl Report {
                         EventContext::default(),
                     );
                 }
+                let take = label == "allay_take" && tick == 5;
                 if let Some((at, which)) = script.interact
-                    && at == tick
+                    && (at == tick || take)
                 {
                     let held = if which == 0 {
                         items::WHEAT_SEEDS
@@ -404,7 +407,11 @@ impl Report {
                         player_uid: case.first_id + 1,
                         player_uuid: 2_u128.to_be_bytes(),
                         hand: Hand::Main,
-                        held: ItemStack::new(held, 4),
+                        held: if take {
+                            ItemStack::empty()
+                        } else {
+                            ItemStack::new(held, 4)
+                        },
                         other_item: mc_bamboo_data::items::AIR,
                         creative: false,
                         position: Vec3::new(2.5, 64.0, 0.5),
@@ -493,6 +500,13 @@ impl Report {
                         entity.discard();
                     });
                 }
+            }
+            let swings = super::take_swings(&mut level);
+            if swings != expected.swings {
+                self.mismatch(format!(
+                    "{label} tick {tick} swings: official {:?}, bamboo {swings:?}",
+                    expected.swings
+                ));
             }
             if thrown_delays != expected.thrown_delays {
                 // 改坏自检 `allay_throw_no_delay` 的不一致按改坏名打头。

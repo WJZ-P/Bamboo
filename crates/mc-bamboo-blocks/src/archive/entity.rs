@@ -41,6 +41,20 @@ pub fn public_uuid(public: &crate::entity::EntityPublic) -> [u8; 16] {
 
 /// 官方 `Entity.saveWithoutId` 写出的共通键。`EntityStore` 里的 uid 当作网络实体 ID。
 pub fn write_entity(row: &EntityRow) -> Result<Tag> {
+    write_fields(row, false)
+}
+
+/// 谓词读取不带类型键的实体数据，浮漂等不写入区块的实体也有通用字段。
+/// Predicates read entity data without a type key, including common fields on unsaved entities.
+pub fn predicate_tag(row: &EntityRow) -> Result<Tag> {
+    let mut tag = write_fields(row, true)?;
+    if let Tag::Compound(fields) = &mut tag {
+        fields.retain(|(name, _)| name != "id");
+    }
+    Ok(tag)
+}
+
+fn write_fields(row: &EntityRow, predicate: bool) -> Result<Tag> {
     let mut out = Vec::new();
     let public = &row.public;
     let state = &row.state;
@@ -62,7 +76,10 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         // 官方闪电与钓鱼浮漂不写进存档（`EntityType.canSerialize` / `noSave` 为假），这里不导出它们。
         // Vanilla lightning bolts and fishing hooks are not serialized (`noSave()`); skip them.
         crate::entity::KindPublic::LightningBolt(_) | crate::entity::KindPublic::FishingHook(_) => {
-            return Ok(Tag::Compound(Vec::new()));
+            if !predicate {
+                return Ok(Tag::Compound(Vec::new()));
+            }
+            public.kind.entity_type()
         }
         crate::entity::KindPublic::EvokerFangs => kinds::EVOKER_FANGS,
         crate::entity::KindPublic::OminousItemSpawner(_) => kinds::OMINOUS_ITEM_SPAWNER,
@@ -195,6 +212,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         (crate::entity::KindPublic::FireworkRocket(data), _) => data.silent,
         (_, crate::entity::KindState::ExperienceOrb(data)) => data.silent,
         (_, crate::entity::KindState::ShulkerBullet(data)) => data.silent,
+        (_, crate::entity::KindState::Arrow(data)) => data.silent,
         _ => false,
     };
     if silent {
@@ -216,6 +234,27 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         decor::write_custom_data(base, &mut out);
     }
 
+    use crate::entity::KindState;
+    let predicate = match &state.kind {
+        KindState::Arrow(shot) => shot.can_break.as_deref(),
+        KindState::LlamaSpit(shot) => shot.can_break.as_deref(),
+        KindState::Egg(shot) => shot.can_break.as_deref(),
+        KindState::SplashPotion(shot) => shot.can_break.as_deref(),
+        KindState::SmallFireball(shot) => shot.can_break.as_deref(),
+        KindState::LargeFireball(shot) => shot.core.can_break.as_deref(),
+        KindState::FireworkRocket(shot) => shot.can_break.as_deref(),
+        KindState::WindCharge(shot) => shot.can_break.as_deref(),
+        KindState::WitherSkull(shot) => shot.can_break.as_deref(),
+        KindState::DragonFireball(shot) => shot.can_break.as_deref(),
+        KindState::ShulkerBullet(shot) => shot.can_break.as_deref(),
+        _ => None,
+    };
+    if let Some(predicate) = predicate
+        && let Ok(encoded) =
+            mc_bamboo_protocol::components::archive::components::encode_value(predicate, 0)
+    {
+        put(&mut out, "can_break", encoded.to_tag());
+    }
     match &public.kind {
         crate::entity::KindPublic::FallingBlock { state: block, .. } => {
             let crate::entity::KindState::FallingBlock(saved) = &state.kind else {
@@ -760,6 +799,44 @@ fn read_tree(
     Ok(Some(out))
 }
 
+/// 官方生成期加进 `WorldGenRegion` 的实体不直接进世界：`ProtoChunk.addEntity` 当场
+/// `save` 成 NBT，区块升到 FULL 时 `ChunkStatusTasks.postLoadProtoChunk` 再按
+/// `EntitySpawnReason.LOAD` 读回。所以生成期刷出的生物进世界前都读过一次档：
+/// `Health` 夹到最大生命（马科构造时是 53，`finalizeSpawn` 才随机出上限），
+/// 没主人的可驯服生物走 `setTame(false, true)`（狼因此建出 `max_health` 实例），等等。
+///
+/// 对一批刚生成的行（含骑手）做同一趟存读。占位号仍落在这批原有的号段里。
+/// 这些生物没有文字、仇恨目标或旧式主人，不需要读档后的借世界步骤。
+/// 存或读失败时原样返回（Bamboo 自己建的生物不会失败）。
+///
+/// Vanilla never adds a generation-time entity to the level directly:
+/// `ProtoChunk.addEntity` saves it to NBT and `postLoadProtoChunk` loads it back with
+/// `EntitySpawnReason.LOAD` on promotion to FULL. Generation spawns have therefore
+/// been through one load: `Health` is clamped to the maximum (an equine is built with
+/// 53 and only draws its maximum in `finalizeSpawn`), an ownerless tamable runs
+/// `setTame(false, true)` (creating the wolf's `max_health` instance), and so on.
+///
+/// Runs that save and load over freshly generated rows, riders included. Placeholder
+/// ids stay inside the range the rows already used. These mobs carry no text, anger
+/// target or legacy owner, so no post-load world step is pending. Rows come back
+/// unchanged should saving or loading fail (it does not for mobs Bamboo built).
+pub fn reload_generated_rows(rows: Vec<EntityRow>) -> Vec<EntityRow> {
+    let Some(mut next) = rows.iter().map(|row| row.public.uid).min() else {
+        return rows;
+    };
+    let lookup = |uid: EntityUid| rows.iter().find(|row| row.public.uid == uid).cloned();
+    let mut out = Vec::with_capacity(rows.len());
+    for root in rows.iter().filter(|row| row.public.vehicle.is_none()) {
+        let tree =
+            write_entity_tree(root, &lookup).and_then(|tag| read_entity_tree(&tag, &mut next));
+        match tree {
+            Ok(Some(tree)) => out.extend(tree),
+            _ => return rows,
+        }
+    }
+    if out.len() == rows.len() { out } else { rows }
+}
+
 /// 命令在构造器之后回读数据，再用命令坐标定位。
 /// Load command data after constructor initialization and snap to the command position.
 pub(crate) fn prepare_nonmob(
@@ -862,6 +939,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     // 船按注册表实体类型 ID 认：`id` 名映射成注册表 ID 后判断是不是船。
     let boat_type =
         kinds::by_name(id).filter(|&kind| crate::entity::boat::is_boat_entity_type(kind));
+    let mut tag_capacity = mc_bamboo_protocol::components::java_hash::TagCapacity::default();
     let mut entity = Entity {
         id: uid,
         uuid: [0; 16],
@@ -1013,6 +1091,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 EntityKind::FallingBlock(falling)
             }
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {
+                used_portal: false,
                 fuse: i32::from(tag::short_or(tag, "fuse", 80)),
                 owner: None,
                 owner_uuid: arrow::uuid_from(tag, "owner"),
@@ -1110,9 +1189,11 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         lifetime: tag::int_or(tag, "LifeTime", 0),
                         left_owner: tag::bool_or(tag, "LeftOwner", false),
                         has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                        can_break: None,
                         pitch: rotation[1],
                         needs_sync: false,
                         sync_velocity: false,
+                        last_deflected_by: None,
                         exploded: false,
                         steps: Default::default(),
                         silent: tag::bool_or(tag, "Silent", false),
@@ -1248,7 +1329,8 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         remaining_fire_ticks: i32::from(tag::short_or(tag, "Fire", 0)),
         vehicle: None,
         boarding_cooldown: 0,
-        tags: read_tags(tag),
+        tags: tag_capacity.read(tag::field(tag, "Tags")),
+        tag_capacity,
         portal_cooldown: tag::int_or(tag, "PortalCooldown", 0),
         portal_process: None,
     };
@@ -1293,7 +1375,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         EntityKind::EvokerFangs(data) => data.invulnerable = invulnerable,
         EntityKind::EyeOfEnder(data) => data.invulnerable = invulnerable,
         EntityKind::AreaEffectCloud(data) => data.invulnerable = invulnerable,
-        EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
+        EntityKind::Arrow(arrow) => {
+            arrow.invulnerable = invulnerable;
+            arrow.silent = tag::bool_or(tag, "Silent", false);
+        }
         EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
         EntityKind::Egg(egg) => egg.invulnerable = invulnerable,
         EntityKind::SplashPotion(potion) => potion.invulnerable = invulnerable,
@@ -1302,6 +1387,31 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         EntityKind::WitherSkull(skull) => skull.invulnerable = invulnerable,
         EntityKind::DragonFireball(fireball) => fireball.invulnerable = invulnerable,
         _ => {}
+    }
+    if let Some(data) = tag::field(tag, "can_break") {
+        let target = match &mut entity.kind {
+            EntityKind::Arrow(shot) => Some(&mut shot.can_break),
+            EntityKind::LlamaSpit(shot) => Some(&mut shot.can_break),
+            EntityKind::Egg(shot) => Some(&mut shot.can_break),
+            EntityKind::SplashPotion(shot) => Some(&mut shot.can_break),
+            EntityKind::SmallFireball(shot) => Some(&mut shot.can_break),
+            EntityKind::LargeFireball(shot) => Some(&mut shot.core.can_break),
+            EntityKind::FireworkRocket(shot) => Some(&mut shot.can_break),
+            EntityKind::WindCharge(shot) => Some(&mut shot.can_break),
+            EntityKind::WitherSkull(shot) => Some(&mut shot.can_break),
+            EntityKind::DragonFireball(shot) => Some(&mut shot.can_break),
+            EntityKind::ShulkerBullet(shot) => Some(&mut shot.can_break),
+            _ => None,
+        };
+        if let Some(target) = target {
+            *target = mc_bamboo_protocol::components::archive::components::decode_value(
+                mc_bamboo_data::registries::data_component_type::CAN_BREAK,
+                data,
+                0,
+            )
+            .ok()
+            .map(Box::new);
+        }
     }
     if let Some(uuid) = arrow::uuid_from(tag, "UUID") {
         entity.set_uuid(uuid);
@@ -1312,25 +1422,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         entity.set_custom_name(Some(n.clone()));
     }
     Ok(Some(entity.split()))
-}
-
-/// `Entity.load` 的 `Tags`：清空后逐个加进 `HashSet`（按它的遍历顺序排、去重），不是字符串的
-/// 元素跳过。
-///
-/// `Tags` in `Entity.load`: cleared, then each string added to the `HashSet` (in its
-/// iteration order, deduplicated); non-string elements are skipped.
-pub(crate) fn read_tags(tag: &Tag) -> Vec<String> {
-    let Some(Tag::List(values)) = tag::field(tag, "Tags") else {
-        return Vec::new();
-    };
-    let strings = values
-        .iter()
-        .filter_map(|value| match value {
-            Tag::String(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 /// `BlockAttachedEntity.readAdditionalSaveData`：读 `block_pos`，且必须满足

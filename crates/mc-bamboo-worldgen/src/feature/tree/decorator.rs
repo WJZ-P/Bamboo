@@ -25,7 +25,7 @@ use crate::{
     feature::{
         composition::place_placed,
         placement::{PlaceOutcome, PlacementEnv},
-        provider::{IntProvider, WorldGenerationContext},
+        provider::WorldGenerationContext,
         registry::Registry,
         state::with_property,
         state_provider::StateProvider,
@@ -78,7 +78,7 @@ pub enum Decorator {
         nest: u32,
     },
     AlterGround {
-        provider: GroundProvider,
+        provider: StateProvider,
     },
     AttachedToLeaves {
         probability: f32,
@@ -116,19 +116,21 @@ pub enum Decorator {
     },
 }
 
-/// `alter_ground` 的 provider。数据里只有注册表引用 `minecraft:podzol_beneath_tree`：
-/// 一条规则的 `RuleBasedStateProvider`，方块在 `beneath_tree_podzol_replaceable` 标签里
-/// 就给灰化土，否则不给。
-///
-/// The `alter_ground` provider. The data only uses the registry reference
-/// `minecraft:podzol_beneath_tree`: a one-rule `RuleBasedStateProvider` giving podzol
-/// when the block is in the `beneath_tree_podzol_replaceable` tag and nothing otherwise.
-pub enum GroundProvider {
-    PodzolBeneathTree { podzol: u32 },
-}
-
 impl Decorator {
+    /// 用共享注册表解析树木配置。
+    ///
+    /// Parse the tree configuration with the shared registry.
     pub fn parse(value: &Value) -> Option<Self> {
+        Self::parse_with(value, &super::shared_provider)
+    }
+
+    /// 按当前世界的注册表解析方块状态提供器。
+    ///
+    /// Resolve block state providers against the current world's registry.
+    pub(super) fn parse_with<'a>(
+        value: &Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = value.as_object()?;
         let float = |name: &str| object.get(name).and_then(Value::as_f64).map(|n| n as f32);
         let int = |name: &str, default: i32| {
@@ -154,18 +156,13 @@ impl Decorator {
                 nest: with_property(default_state("minecraft:bee_nest")?, "facing", "south")?,
             },
             "minecraft:alter_ground" => Self::AlterGround {
-                provider: match object.get("provider")?.as_str()? {
-                    "minecraft:podzol_beneath_tree" => GroundProvider::PodzolBeneathTree {
-                        podzol: default_state("minecraft:podzol")?,
-                    },
-                    _ => return None,
-                },
+                provider: StateProvider::parse_with(object.get("provider")?, lookup)?,
             },
             "minecraft:attached_to_leaves" => Self::AttachedToLeaves {
                 probability: float("probability")?,
                 exclusion_radius_xz: int("exclusion_radius_xz", 0),
                 exclusion_radius_y: int("exclusion_radius_y", 0),
-                provider: block_provider(object.get("block_provider")?)?,
+                provider: StateProvider::parse_with(object.get("block_provider")?, lookup)?,
                 required_empty_blocks: int("required_empty_blocks", 1),
                 directions: object
                     .get("directions")?
@@ -176,7 +173,7 @@ impl Decorator {
             },
             "minecraft:attached_to_logs" => Self::AttachedToLogs {
                 probability: float("probability")?,
-                provider: block_provider(object.get("block_provider")?)?,
+                provider: StateProvider::parse_with(object.get("block_provider")?, lookup)?,
                 directions: object
                     .get("directions")?
                     .as_array()?
@@ -188,7 +185,7 @@ impl Decorator {
                 tries: int("tries", 128),
                 radius: int("radius", 2),
                 height: int("height", 1),
-                provider: StateProvider::parse(object.get("block_state_provider")?)?,
+                provider: StateProvider::parse_with(object.get("block_state_provider")?, lookup)?,
             },
             "minecraft:shelf_mushroom" => Self::ShelfMushroom {
                 probability: float("probability")?,
@@ -328,30 +325,6 @@ fn facing_age_states<const N: usize>(block: &str) -> Option<[[u32; N]; 4]> {
         }
     }
     Some(states)
-}
-
-/// `attached_to_leaves` 的 `block_provider`。数据里是注册表引用
-/// `minecraft:mangrove_propagule`：`RandomizedIntStateProvider`，source 是
-/// `hanging=true` 的红树胎生苗，`age` 取 `UniformInt(0, 4)`。
-///
-/// The `block_provider` of `attached_to_leaves`. The data uses the registry reference
-/// `minecraft:mangrove_propagule`: a `RandomizedIntStateProvider` over a
-/// `hanging=true` propagule with `age` drawn from `UniformInt(0, 4)`.
-fn block_provider(value: &Value) -> Option<StateProvider> {
-    match value {
-        Value::String(name) if name == "minecraft:mangrove_propagule" => {
-            let propagule = default_state("minecraft:mangrove_propagule")?;
-            Some(StateProvider::RandomizedInt {
-                source: Box::new(StateProvider::Simple(with_property(
-                    propagule, "hanging", "true",
-                )?)),
-                property: "age".to_owned(),
-                values: IntProvider::Uniform { min: 0, max: 4 },
-            })
-        }
-        Value::String(_) => None,
-        _ => StateProvider::parse(value),
-    }
 }
 
 fn direction_step(name: &str) -> Option<Pos> {
@@ -571,7 +544,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
     }
 
     /// `AlterGroundDecorator.place`。
-    fn alter_ground(&mut self, provider: &GroundProvider) {
+    fn alter_ground(&mut self, provider: &StateProvider) {
         let positions = self.lowest_trunk_or_root();
         let Some(&first) = positions.first() else {
             return;
@@ -591,7 +564,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
     }
 
     /// `AlterGroundDecorator.placeCircle`。
-    fn ground_circle(&mut self, provider: &GroundProvider, pos: Pos) {
+    fn ground_circle(&mut self, provider: &StateProvider, pos: Pos) {
         for xx in -2_i32..=2 {
             for zz in -2_i32..=2 {
                 if xx.abs() != 2 || zz.abs() != 2 {
@@ -602,16 +575,12 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
     }
 
     /// `AlterGroundDecorator.placeBlockAt`。
-    fn ground_block(&mut self, provider: &GroundProvider, pos: Pos) {
+    fn ground_block(&mut self, provider: &StateProvider, pos: Pos) {
         for dy in (-3..=2).rev() {
             let cursor = (pos.0, pos.1 + dy, pos.2);
-            let GroundProvider::PodzolBeneathTree { podzol } = provider;
-            let replaceable = super::block_tagged(
-                self.block(cursor),
-                mc_bamboo_data::tags::block_tags::BENEATH_TREE_PODZOL_REPLACEABLE,
-            );
-            if replaceable {
-                self.set(cursor, *podzol);
+            if let Some(state) = provider.get_optional_state(self.place.world, self.random, cursor)
+            {
+                self.set(cursor, state);
                 break;
             }
             if !self.is_air(cursor) && dy < 0 {
@@ -655,7 +624,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
                     }
                 }
             }
-            if let Some(state) = provider.get_state(self.random) {
+            if let Some(state) = provider.get_state_at(self.place.world, self.random, placement) {
                 self.set(placement, state);
             }
         }
@@ -670,7 +639,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
             let placement = offset(log, direction);
             if self.random.next_float() <= probability
                 && self.is_air(placement)
-                && let Some(state) = provider.get_state(self.random)
+                && let Some(state) = provider.get_state_at(self.place.world, self.random, placement)
             {
                 self.set(placement, state);
             }
@@ -725,7 +694,7 @@ impl<'r, 'a, 'w> Context<'r, 'a, 'w> {
         if surface > above.1 {
             return;
         }
-        if let Some(state) = provider.get_state(self.random) {
+        if let Some(state) = provider.get_state_at(self.place.world, self.random, above) {
             self.set(above, state);
         }
     }

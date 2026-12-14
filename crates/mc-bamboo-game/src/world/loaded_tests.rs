@@ -184,6 +184,43 @@ fn the_loaded_set_eventually_covers_every_players_view() {
     assert_footprints_loaded(&server);
 }
 
+/// 管理协议改视距（官方 `PlayerList.setViewDistance` → 各维度 `ChunkMap.setServerViewDistance`）：
+/// 主控收走票操作时每个岛的服务端视距都换成新值，玩家的视野按新距离重算，若干刻后收齐。
+///
+/// A management view distance change (vanilla `PlayerList.setViewDistance` → each level's
+/// `ChunkMap.setServerViewDistance`): when the master collects the ticket operation every
+/// island's server view distance becomes the new value and players' views are re-tracked with
+/// it, arriving over several ticks.
+#[test]
+fn a_runtime_view_distance_change_reaches_every_island_and_view() {
+    let mut server = Harness::new_loaded(2);
+    let client = server.join_with("Kitten", super::harness::client_requesting(10));
+    let mut held = BTreeSet::new();
+    run_ticks(&mut server, &client, 12, 64, &mut held);
+    let small = tracking_set(&server, &client);
+    assert_eq!(held, small, "进服后收齐视野");
+
+    server
+        .world
+        .master
+        .global
+        .ticket_requests
+        .push(mc_bamboo_world::director::TicketOp::ViewDistance(4));
+    run_ticks(&mut server, &client, 40, 64, &mut held);
+    assert!(
+        server
+            .world
+            .islands
+            .iter()
+            .all(|island| island.region.view_distance == 4)
+    );
+    assert_eq!(server.world.master.host_setup.view_distance, 4);
+    let large = tracking_set(&server, &client);
+    assert!(large.len() > small.len(), "视野变大了");
+    assert_eq!(held, large, "改视距后收齐新视野");
+    assert_footprints_loaded(&server);
+}
+
 /// 已加载模式的公共检查：每名玩家脚下 3×3 每一刻都必须已交付。
 /// 这是设计稿第 10 节的下限（玩家不能站在没加载的地方），也是限速之后
 /// 唯一还「当刻成立」的加载不变量；整个视野改成「若干刻后收齐」。

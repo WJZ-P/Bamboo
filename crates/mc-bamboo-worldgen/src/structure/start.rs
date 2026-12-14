@@ -260,31 +260,40 @@ pub fn structure_references(
     center_z: i32,
     neighbors: &[(i32, i32, &StructureStarts)],
 ) -> References {
+    references_from_boxes(
+        center_x,
+        center_z,
+        neighbors.iter().flat_map(|&(x, z, starts)| {
+            starts
+                .by_structure
+                .values()
+                .filter(|start| start.is_valid())
+                .map(move |start| (x, z, start.structure.as_str(), start.bounding_box()))
+        }),
+    )
+}
+
+/// 直接读有效起点的包围盒。源坐标取自扫描位置，保留邻域的插入顺序。
+/// Read valid starts' boxes directly, using the scanned coordinates in neighborhood order.
+pub fn references_from_boxes<'a>(
+    center_x: i32,
+    center_z: i32,
+    starts: impl IntoIterator<Item = (i32, i32, &'a str, BoundingBox)>,
+) -> References {
     let min_block_x = center_x * 16;
     let min_block_z = center_z * 16;
     // 官方 `ChunkAccess.structureReferences` 的每个值都是 `LongOpenHashSet`：
     // `createReferences` 按 dx/dz 扫描顺序 `add(packed)`，`StructureManager` 之后按
     // 这个集合的迭代序反查起点。插入历史（含扩容、线性探测）决定迭代序，所以先用
     // 同一顺序填进 `JavaLongSet`，再把官方迭代序写进 `References`。
-    let mut sets: BTreeMap<String, crate::feature::java_long_set::JavaLongSet> = BTreeMap::new();
-    for &(source_x, source_z, starts) in neighbors {
-        for start in starts.by_structure.values() {
-            if start.is_valid()
-                && start.bounding_box().intersects_xz(
-                    min_block_x,
-                    min_block_z,
-                    min_block_x + 15,
-                    min_block_z + 15,
-                )
-            {
-                sets.entry(start.structure.clone())
-                    .or_default()
-                    .insert(chunk_pos_pack(source_x, source_z));
-            }
+    let mut sets: BTreeMap<&str, crate::feature::java_long_set::JavaLongSet> = BTreeMap::new();
+    for (x, z, name, bounds) in starts {
+        if bounds.intersects_xz(min_block_x, min_block_z, min_block_x + 15, min_block_z + 15) {
+            sets.entry(name).or_default().insert(chunk_pos_pack(x, z));
         }
     }
     sets.into_iter()
-        .map(|(name, set)| (name, set.to_vec()))
+        .map(|(name, set)| (name.to_owned(), set.to_vec()))
         .collect()
 }
 

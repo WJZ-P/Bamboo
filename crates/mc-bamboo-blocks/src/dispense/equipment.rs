@@ -47,6 +47,36 @@ pub(super) fn execute(
     }
 }
 
+/// `DispenseItemBehavior` 给 `CHEST` 注册的行为：前方一格里按区段顺序找第一只活着、没箱子、
+/// 驯服了的驴 / 骡 / 羊驼装上箱子并少一个；一只都没有就照默认抛出一个。这个行为的
+/// `success` 只会被设成真，所以成败都放 1000。
+///
+/// The behaviour registered for `CHEST`: the first living, chestless, tamed donkey, mule or
+/// llama in the cell in front (section order) takes a chest and the stack loses one; with
+/// none, one chest is thrown as by default. The behaviour's `success` is only ever set to
+/// true, so both outcomes play 1000.
+pub(super) fn chest(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStack) -> Shot {
+    let cell = block_box(pos.relative(facing));
+    let mut ids = Vec::new();
+    world
+        .level()
+        .for_each_entity_in_section_order(cell, &mut |row| ids.push(row.uid));
+    for id in ids {
+        let mut fitted = false;
+        world.with_entity_mut(id, &mut |entity| {
+            fitted = !entity.removed
+                && entity
+                    .kind
+                    .mob_mut()
+                    .is_some_and(crate::entity::mob::equine::dispense_chest);
+        });
+        if fitted {
+            return Shot::plain(without_one(&stack));
+        }
+    }
+    Shot::plain(throw_one(world, pos, facing, stack))
+}
+
 /// `dispenseEquipment`。成功时 `stack` 已经少了一个。
 ///
 /// `dispenseEquipment`. On success `stack` has already lost one.
@@ -65,14 +95,21 @@ pub(super) fn equip(
         if !can_equip(&target, &equippable) {
             continue;
         }
+        // 世界方块事件（Paper 的 `BlockDispenseArmorEvent`）拒绝时照 Paper 当成穿不上：
+        // 不再试别的实体，调用方走官方穿不上的路（多数是把物品扔出去）。
+        //
+        // A vetoed equip counts as a miss, as in Paper: no other target is tried and the
+        // caller takes vanilla's miss path (usually throwing the item).
+        let slot = u8::try_from(equippable.slot).unwrap_or(u8::MAX);
+        if world.vetoes_equip(pos, target.entity_id, stack.item, slot) {
+            return false;
+        }
         let piece = copy_with_count(stack, 1);
         let Some(menu) = world.set_dispenser_equipment(target.entity_id, equippable.slot, piece)
         else {
             continue;
         };
-        if equippable.slot == 7 {
-            saddle_effects(world, target.entity_id);
-        }
+        equip_effects(world, target.entity_id, &equippable);
         world.push_effect(Effect::DispenserEquipped {
             entity_id: target.entity_id,
             menu_slot: menu,
@@ -83,7 +120,21 @@ pub(super) fn equip(
     false
 }
 
-fn saddle_effects(world: &mut World, uid: i32) {
+/// `setItemSlot` 里的 `LivingEntity.onEquipItem`（玩家另走物品栏）：槽原来是空的，
+/// 实体已经 tick 过才有效果。不静音时用实体随机源取 `nextLong` 当种子放装备声——鞍按
+/// `getEquipSound` 的覆写换成各坐骑自己的上鞍声，其余用 `equippable.equip_sound`，
+/// 声音类别是生物自己的 `getSoundSource`；然后在实体位置发 `EQUIP`。
+///
+/// `LivingEntity.onEquipItem` inside `setItemSlot` (players go through their inventory):
+/// the slot was empty, and nothing happens before the entity's first tick. Unless silent, a
+/// `nextLong` seed from the entity random plays the equip sound — a saddle uses the mount's
+/// own `getEquipSound` override, anything else `equippable.equip_sound`, in the mob's
+/// `getSoundSource` category — then `EQUIP` is emitted at the entity.
+fn equip_effects(
+    world: &mut World,
+    uid: i32,
+    equippable: &mc_bamboo_protocol::components::value::Equippable,
+) {
     use crate::{
         entity::mob::{MobType, nautilus},
         game_event::{GameEvent, dispatch::EventContext},
@@ -95,7 +146,7 @@ fn saddle_effects(world: &mut World, uid: i32) {
         if entity.first_tick {
             return;
         }
-        let name = match mob.mob_type {
+        let saddle = match mob.mob_type {
             MobType::Pig => "minecraft:entity.pig.saddle",
             MobType::Strider => "minecraft:entity.strider.saddle",
             MobType::Camel => "minecraft:entity.camel.saddle",
@@ -104,14 +155,27 @@ fn saddle_effects(world: &mut World, uid: i32) {
                 nautilus::saddle_equip_sound(entity.in_water && mob.was_eye_in_water)
             }
             kind if kind.is_equine() => "minecraft:entity.horse.saddle",
-            _ => return,
+            _ => "",
         };
-        let sound = (!mob.silent).then(|| (sounds::sound_event(name), entity.random.next_long()));
-        event = Some((entity.position, sound));
+        let sound = if equippable.slot == 7 && !saddle.is_empty() {
+            Some(sounds::sound_event(saddle))
+        } else {
+            match &equippable.equip_sound {
+                mc_bamboo_protocol::components::cursor::Holder::Id(id) => u16::try_from(*id).ok(),
+                mc_bamboo_protocol::components::cursor::Holder::Inline(_) => None,
+            }
+        };
+        let source = if mob.mob_type.sound_is_hostile() {
+            sounds::HOSTILE
+        } else {
+            sounds::NEUTRAL
+        };
+        let played = (!mob.silent).then(|| (sound, source, entity.random.next_long()));
+        event = Some((entity.position, played));
     });
-    if let Some((pos, sound)) = event {
-        if let Some((id, seed)) = sound {
-            world.play_seeded_sound(pos, id, sounds::NEUTRAL, 1.0, 1.0, seed);
+    if let Some((pos, played)) = event {
+        if let Some((Some(id), source, seed)) = played {
+            world.play_seeded_sound(pos, id, source, 1.0, 1.0, seed);
         }
         world.game_event(
             GameEvent::Equip,

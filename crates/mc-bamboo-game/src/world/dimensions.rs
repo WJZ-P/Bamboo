@@ -181,7 +181,6 @@ impl World {
             }
             None => {}
         }
-        host.set_assemble_in_pool(self.master.host.assembles_in_pool());
         #[cfg(test)]
         let io_dim = if self.master.dim_break == Some(DimBreak::OverworldIo) {
             DimId::Overworld

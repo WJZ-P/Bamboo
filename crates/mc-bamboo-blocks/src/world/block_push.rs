@@ -95,6 +95,28 @@ pub enum PushFollowUp {
     },
 }
 
+/// 一次推动的结果：`Entity.move` 里 `applyMovementEmissionAndPlaySound` 发出的游戏事件（脚步声
+/// 已经由实现方发给了别的玩家），和 `applyEffectsFromBlocks(old, new)` 要结算的访问。
+///
+/// One push: the game event `applyMovementEmissionAndPlaySound` emitted inside `Entity.move`
+/// (the implementor already sent the step sounds to the other players), and the visits
+/// `applyEffectsFromBlocks(old, new)` must dispatch.
+#[derive(Default)]
+pub struct PlayerPushed {
+    /// 移动里发出的脚步 / 游泳事件、事件位置和上下文。
+    ///
+    /// The step / swim event emitted by the move, its position and context.
+    pub step: Option<(
+        crate::game_event::GameEvent,
+        Vec3,
+        crate::game_event::dispatch::EventContext,
+    )>,
+    /// 活塞沿途要结算的访问（方块和流体，带步号）。
+    ///
+    /// The visits the piston must dispatch (blocks and fluids, with their steps).
+    pub visits: Vec<crate::entity::InsideVisit>,
+}
+
 /// 推动目标在轮到它时的姿势和位置。
 /// A player's current pose and position when their turn comes.
 pub struct PushBody {
@@ -113,19 +135,13 @@ pub struct PushBody {
 pub trait PushPlayers {
     /// 蜂蜜带动用自己的查询谓词，可以包含着地的旁观者。
     /// Honey uses its own query predicate, which can include grounded spectators.
-    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, u64));
     /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
     fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
-    /// 当场移动并更新索引，返回活塞沿途要结算的访问（方块和流体，带步号）。
-    /// Move and reindex immediately, returning the visits (blocks and fluids, with their
-    /// steps) the piston must dispatch.
-    fn move_player(
-        &mut self,
-        uid: i32,
-        source: PushSource,
-        now: i64,
-        delta: Vec3,
-    ) -> Vec<crate::entity::InsideVisit>;
+    /// 当场移动并更新索引，返回移动里发出的游戏事件和活塞沿途要结算的访问。
+    /// Move and reindex immediately, returning the game event the move emitted and the
+    /// visits the piston must dispatch.
+    fn move_player(&mut self, uid: i32, source: PushSource, now: i64, delta: Vec3) -> PlayerPushed;
     /// 在下一次移动之前处理这一次访问。 / Handle this visit before the next move.
     fn contact(&mut self, uid: i32, now: i64, visit: crate::entity::InsideVisit) -> PlayerContact;
     /// 这名玩家的访问都处理完了：跑收集器、雨和熄火的尾巴，交回要写世界的动作。
@@ -278,7 +294,7 @@ impl World<'_> {
             .collect()
     }
 
-    fn block_push_targets(
+    pub(crate) fn block_push_targets(
         &mut self,
         area: Aabb,
         include_spectators: bool,
@@ -315,7 +331,12 @@ impl World<'_> {
                 _ => false,
             };
             if !row.removed && !ignores_push {
-                collect(row.position, row.uid, row.uid, false);
+                collect(
+                    row.position,
+                    self.level.entities_table().section_order(row.uid),
+                    row.uid,
+                    false,
+                );
             }
         });
         if let Some(players) = self.level.push_players() {
@@ -323,8 +344,8 @@ impl World<'_> {
                 collect(feet, joined, uid, true)
             });
         }
-        // 官方按最近一次进入该段的顺序访问。这里保留索引内顺序，实体离段再返回也保留原排序键。
-        // Vanilla orders by the most recent entry into the section. The index keeps its original key on reentry.
+        // 推动前取一次名单，段内按最近一次进入的先后。
+        // Snapshot the targets before pushing in order of last entry into each section.
         targets.sort_unstable();
         targets.into_iter().map(|(_, _, uid, player)| (uid, player))
     }
@@ -441,8 +462,14 @@ impl World<'_> {
         let Some(players) = self.level.push_players() else {
             return;
         };
-        let visits = players.move_player(uid, source, now, delta);
-        for visit in visits {
+        let pushed = players.move_player(uid, source, now, delta);
+        // `Entity.move` 在挪完之后、`moveEntityByPiston` 的 `applyEffectsFromBlocks` 之前发声。
+        // `Entity.move` emits after the move and before `moveEntityByPiston`'s
+        // `applyEffectsFromBlocks`.
+        if let Some((event, position, context)) = pushed.step {
+            self.game_event(event, position, context);
+        }
+        for visit in pushed.visits {
             let (pos, state) = (visit.pos, visit.state);
             let Some(players) = self.level.push_players() else {
                 return;
@@ -511,11 +538,13 @@ impl World<'_> {
             match follow_up {
                 PushFollowUp::CauldronOnFire { pos, state } => {
                     if self.player_may_interact(uid, pos) {
-                        crate::behaviour::misc::handle_entity_on_fire_inside(self, pos, state);
+                        crate::behaviour::misc::handle_entity_on_fire_inside(self, uid, pos, state);
                     }
                 }
                 PushFollowUp::MeltPowderSnow { pos } => {
-                    if self.player_may_interact(uid, pos) {
+                    if self.player_may_interact(uid, pos)
+                        && !self.vetoes_entity_change(uid, pos, crate::BlockState::AIR)
+                    {
                         let _ = self.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
                     }
                 }
@@ -547,7 +576,11 @@ impl World<'_> {
     /// Block-attached entities take `BlockAttachedEntity.move` (killed and dropped when pushed,
     /// fixed frames ignore it), arrows check `shouldFall` after an outside move, and the rest
     /// move with collisions like `Entity.move`.
-    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, movement: Vec3) {
+    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, player: bool, movement: Vec3) {
+        if player {
+            self.move_player_from_block(uid, PushSource::ShulkerBox, movement);
+            return;
+        }
         let Some(mut entity) = self.level.take_entity(uid) else {
             return;
         };
@@ -625,6 +658,13 @@ fn move_by_block(
     let mut delta = Vec3::default().relative(dir, distance);
     if move_attached(entity, ctx) {
         return;
+    }
+    // 降频（Bamboo 自己的机制）：被活塞推的生物下一刻必须醒着，落地、卡位和接下来的推挤
+    // 照全速算。
+    // Throttling (Bamboo's own mechanism): a mob pushed by a piston must be awake next tick
+    // so landing, wedging and further pushes run at full rate.
+    if piston && let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.throttle.keep_awake_after_push(now);
     }
     let no_physics = match &entity.kind {
         EntityKind::Mob(mob) => mob.no_physics,

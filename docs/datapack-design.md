@@ -262,7 +262,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 
 | 类 | 目录 | 现有内部表示 | 接口 |
 |---|---|---|---|
-| 战利品表 | `loot_table/` | `mc-bamboo-loot` 的表（已能从 JSON 建） | `LevelView::loot_table` 先查覆盖层；`loot_table_tag` 接上 |
+| 战利品表 | `loot_table/` | `mc-bamboo-loot` 的表（已能从 JSON 建） | `LootData` 按这一代解析表名和表标签，标签成员参与引用环校验 |
 | 谓词 | `predicate/` | `LootCondition` | 按名引用（`execute if predicate <名字>`、`reference` 条件）查覆盖层 |
 | 物品修饰器 | `item_modifier/` | `LootFunction` | `/item modify <名字>`、`reference` 函数 |
 | 标签 | `tags/<注册表>/` | 生成的 `&'static [i32]` | 见下 |
@@ -276,8 +276,8 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 这是全仓库的改动，范围要拍板（第 10 节第 4 条）。
 
 世界生成的数据（`worldgen/`、`dimension_type/`、群系、结构）和其余启动表官方只在开服时读、
-不随 `/reload` 变。Bamboo 在打开世界时读一次并冻结，目前画和聊天类型两张表按包生效，其余表
-有改动时告警并沿用生成器导出的核心定义。加载、编号、配置帧和读者见
+不随 `/reload` 变。Bamboo 在打开世界时读一次并冻结，已接入的表按包生效。未支持的生成定义
+有改动且世界用到时，写盘前拒开。加载、编号、配置帧和读者见
 `docs/datapack-registry-sync.md`。
 
 ## 8. 对拍
@@ -322,7 +322,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
    `update_tags`。(A) 全支持（全仓库加一层指针间接，要量热路径的损失）；(B) 只有命令、
    战利品、谓词看得到数据包标签，方块行为仍读内置标签（快，但和客户端可能不一致）；
    (C) 这一轮只支持函数标签。建议先 (C)，量过间接层的代价再定 (A)。
-5. **世界生成数据不让数据包覆盖**（第 7 节末）。检测到包里有 `worldgen/` 时记一条警告。
+5. **世界生成数据的覆盖范围**见第 7 节末和[存档保护](datapack-save-validation.md)。
 6. **函数里有 Bamboo 还没实现的命令。** 官方的规则是一行解析不了整个函数作废。Bamboo 的
    命令树和官方逐节点一致，但有些节点执行时报「不支持」。照官方规则走（能解析就加载，
    执行到那一行报错、后面的行继续）。要不要在加载时另记一条警告列出这些行？
@@ -461,7 +461,10 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
   列这一代的名字。
 - **熔炉和酿造台的数值**：`ResolvableInt` / `ResolvableFloat` 按名字查提供器。没有包动战利品族的代，机器走
   `mc-bamboo-recipes` 里写死的内置数值（和注册表求值逐项相等，有单测守着）；否则 `RecipeSource` 带一份
-  `FuelNumbers`（`datapack/fuel_numbers.rs`），在这一代上求值，上下文是这种工作站的缺省方块状态和原点。
+  `FuelNumbers`（`datapack/fuel_numbers.rs`）。加载阶段解析提供器，消耗燃料前按当前工作站的格中心、方块状态、
+  方块实体组件和世界视图依次求时间或次数、速度，各求一次。随机数来自当前世界。
+- **堆肥桶**按物品堆的 `compostable` 组件求层数，玩家、漏斗、农民共用当前方块状态和格中心。
+  玩家和农民会提供交互实体，漏斗没有。无覆盖时普通物品仍用生成的抽样表。
 - **`furnace_smelt`** 经 `LevelView::recipes()` 读这一代的配方，产物带组件，数量照 `use_input_count`。
 - **服务端标签**（`tags/loot_table`、`tags/predicate` 等不发给客户端的标签）在 `ReloadableTags` 里按代保存，
   六张表自己的标签同时放进 `LootData` 供解析期展开。
@@ -487,11 +490,9 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 
 已知和官方不一样的地方：
 
-- 工作站数值的上下文没有世界视图和方块实体，随机数是这一代自己的流：包里的提供器用到位置、天气、容器内容或
-  随机数时结果和官方不同。只改常量、按方块分支的提供器一致。
-- 堆肥桶的 `compostable_*` 提供器在表里、能被引用，但堆肥桶本身还读写死的概率。
+- 脱离世界的配方查询仍用工作站缺省状态、原点和独立随机流。实际工作站支持方块组件，尚不支持原始 NBT 谓词。
+- 堆肥时农民只提供类型、位置和生物标记，并行模式下随机数用该实体的并行随机源。
 - 内联参数在解析期检查一次、执行时再解码一次。
-- `minecraft:loot_table` 条目的 `#标签` 在求值时经 `LevelView::loot_table_tag` 查，不在解析期展开。
 - 交易集、`villager_trade` 是世界注册表（第三期），这里只让它们解析时看这一代的标签。
 
 ## 10.5 数字标签的读者按世界绑定（已实现）
@@ -588,12 +589,10 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 看到新标签）。旧的一代在世界换走、主控换了绑定以后没人拿着，连同它自己编译的标签集一起释放
 （`repeated_swaps_free_old_generations_and_reuse_tag_sets`）。
 
-**世界生成读的标签另算。** 地形、地物、结构起点的缓存（`TERRAIN_CACHE`、`FEATURE_CACHE`、`SHARED_STARTS`、
-`Worldgen::shared()`）是进程里各个世界共用的，键里没有世界和标签代，所以生成任务、预热线程一律绑内置表，
-解析期展开 `#标签` 用 `mc_bamboo_data::built_in_block_tag`。放置期的活查询（树干能不能替换、蘑菇、树叶）
-读当前线程绑定的那一份：世界生成线程上是内置表，运行时在岛线程上长树时是这个世界的。原来「第一次用到时
-冻住」的几个 `OnceLock` 改成了按标签下标的位测试。把世界生成改成跟着包的标签走，要先给这些缓存的键加上
-世界（或标签代），和第三期「世界生成用到的定义被包改了就拒绝开世界」一起放开。
+**世界生成读的标签另算。** 无包改动的生成器共享核心缓存，有生成定义改动的世界各自持有地形、地物和结构起点缓存。
+两条路径的缓存都没有标签代，因此生成任务、预热线程仍绑定内置标签，解析期展开方块标签也查内置表。
+运行时在岛上长树使用当时绑定的世界标签。若要让生成任务读取重载后的标签，还需要区分缓存依赖的标签代，
+处理尚未交付的旧任务。
 
 **验收。** 调试构建跑全套测试和探针时没绑定的读会直接 panic。另外有四条测试守着「绑的是自己世界的那一代」：
 
@@ -642,8 +641,8 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
 - 第 4 步：**换了做法**（10.2）。多岛时 `#tick` 和计划事件在各岛线程上跑，主控不再为它们借世界；只有
   一个岛时仍在主控上跑。`BorrowClass` 的编译期计算不再需要。
 - 第 5 步：**部分**。标签（10.3）和战利品表 / 谓词 / 物品修饰器（`mc_bamboo_loot::overlay`，原文覆盖层，
-  `LootTable::from_name`、按名字引用的条件 / 函数先查它）已做；配方、进度没做，`execute if predicate <名字>` 和
-  `/item modify <名字>` 的名字解析没接。
+  `LootTable::from_name`、按名字引用的条件 / 函数先查它）已做；配方、进度没做。`execute if predicate <名字>` 和
+  `/item modify <名字>` 按执行时世界那一代解析名字。
 - 第 6 步：分配计数测试见 README；`/execute` 可挂起和名字的代数缓存没做。
 - 对拍：第 8 节的函数进程内对拍（官方 `ServerFunctionLibrary` 跑同一组函数）没做；`level.dat` 的 `DataPacks`
   和各份 saved data 有 `saved-data` 官方 codec 对拍（含 `scheduled_events.dat` 双向，见第 3 步），函数部分仍只有单元测试。

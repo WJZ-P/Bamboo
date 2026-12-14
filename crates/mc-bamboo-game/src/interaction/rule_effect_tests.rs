@@ -1,9 +1,10 @@
-//! 规则在世界里的效果：`global_sound_events`（`ServerLevel.globalLevelEvent` 的两条分支）和
-//! `tnt_explosion_drop_decay`（`ServerLevel.explode` 的 `TNT` 分支）。
+//! 规则在世界里的效果：`global_sound_events`（`ServerLevel.globalLevelEvent` 的两条分支）、
+//! `tnt_explosion_drop_decay`（`ServerLevel.explode` 的 `TNT` 分支）和配置项
+//! `max-chained-neighbor-updates`。
 //!
 //! Rules acting on the world: `global_sound_events` (both branches of
-//! `ServerLevel.globalLevelEvent`) and `tnt_explosion_drop_decay` (the `TNT` branch of
-//! `ServerLevel.explode`).
+//! `ServerLevel.globalLevelEvent`), `tnt_explosion_drop_decay` (the `TNT` branch of
+//! `ServerLevel.explode`) and the `max-chained-neighbor-updates` setting.
 
 use std::sync::{Arc, Mutex};
 
@@ -181,6 +182,26 @@ fn tnt_explosion_drop_decay_thins_the_drops() {
 }
 
 #[test]
+fn creaking_trail_reaches_distant_players_but_excludes_the_boundary() {
+    for (x, expected) in [(511.5, true), (512.5, false)] {
+        let (mut region, captures) = region_with(&[(1, Vec3::new(x, 64.5, 0.5))], true);
+        super::send_effects(
+            &mut region,
+            None,
+            &[mc_bamboo_blocks::Effect::TrailParticle {
+                forced: true,
+                position: Vec3::new(0.5, 64.5, 0.5),
+                target: Vec3::default(),
+                color: 6_250_335,
+                duration: 10,
+            }],
+        );
+        region.links.flush();
+        assert_eq!(!captures[0].0.lock().unwrap().is_empty(), expected);
+    }
+}
+
+#[test]
 fn particle_range_uses_the_center_of_the_players_block() {
     use mc_bamboo_blocks::Effect;
     use mc_bamboo_data::registries::particle_type;
@@ -210,6 +231,7 @@ fn particle_range_uses_the_center_of_the_players_block() {
                 count: 1,
             },
             Effect::TrailParticle {
+                forced: false,
                 position,
                 target: position,
                 color: 0,
@@ -226,4 +248,83 @@ fn particle_range_uses_the_center_of_the_players_block() {
             );
         }
     }
+}
+
+/// `max-chained-neighbor-updates` 经 `GlobalView` 的配置到岛上的方块世界：上限 0 时放红石块的
+/// 那一次邻居更新就被跳过，旁边的红石灯不亮；默认上限点亮它。
+///
+/// `max-chained-neighbor-updates` reaches the island's block world through the
+/// `GlobalView` properties: with a limit of 0 the one neighbor update of placing a redstone
+/// block is skipped and the lamp beside it stays off; the default limit lights it.
+#[test]
+fn the_configured_neighbor_update_limit_reaches_block_logic() {
+    use mc_bamboo_blocks::BlockState;
+    use mc_bamboo_data::blocks;
+    for (limit, lit) in [(None, true), (Some(0), false)] {
+        let mut region = Region::new(2, 20, false);
+        region.use_infinite_flat_chunks();
+        if let Some(limit) = limit {
+            region.global.properties.max_chained_neighbor_updates = limit;
+        }
+        let lamp = BlockPos::new(1, 64, 0);
+        region.chunks.set_block(lamp, blocks::REDSTONE_LAMP);
+        {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.set_block_and_update(BlockPos::new(0, 64, 0), BlockState(blocks::REDSTONE_BLOCK));
+        }
+        let state = BlockState(region.chunks.block(lamp).expect("灯在"));
+        assert_eq!(
+            state.get(mc_bamboo_blocks::state::LIT),
+            lit,
+            "limit {limit:?}"
+        );
+    }
+}
+
+/// 包里定义的内联音效：声音包的 Holder 写 0 再写标识符和固定听距（官方 `ByteBufCodecs.holder`、
+/// `SoundEvent.DIRECT_STREAM_CODEC`），听距按固定值算，超出的玩家收不到。
+///
+/// A pack's inline sound: the sound packet's holder writes 0, the identifier and the fixed range
+/// (official `ByteBufCodecs.holder` and `SoundEvent.DIRECT_STREAM_CODEC`); hearing uses the fixed
+/// range, so players beyond it receive nothing.
+#[test]
+fn an_inline_sound_writes_its_identifier_and_fixed_range() {
+    use mc_bamboo_blocks::Effect;
+    let (mut region, captures) = region_with(
+        &[
+            (1, Vec3::new(4.5, 64.0, 0.5)),
+            (2, Vec3::new(20.5, 64.0, 0.5)),
+        ],
+        true,
+    );
+    super::send_effects(
+        &mut region,
+        None,
+        &[Effect::InlineSound {
+            except_initiator: false,
+            id: "probe:chime".to_owned(),
+            range: Some(8.0),
+            source: mc_bamboo_data::sounds::PLAYERS,
+            position: Vec3::new(0.5, 64.0, 0.5),
+            volume: 1.0,
+            pitch: 1.0,
+        }],
+    );
+    region.links.flush();
+    let near = std::mem::take(&mut *captures[0].0.lock().unwrap());
+    let far = std::mem::take(&mut *captures[1].0.lock().unwrap());
+    assert!(
+        far.is_empty(),
+        "the fixed range of 8 keeps the far player out"
+    );
+    let mut holder = vec![0x00, 0x0b];
+    holder.extend_from_slice(b"probe:chime");
+    holder.push(0x01);
+    holder.extend_from_slice(&8.0_f32.to_be_bytes());
+    assert!(
+        near.windows(holder.len())
+            .any(|window| window == holder.as_slice()),
+        "the packet carries the inline holder"
+    );
 }

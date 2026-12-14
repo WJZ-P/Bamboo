@@ -36,6 +36,12 @@ pub(crate) fn additional(name: &str, state: BlockState, raw: Option<&Tag>) -> Op
         ("minecraft:jigsaw", None) => {
             Tag::Compound(vec![("joint".into(), Tag::String("rollable".into()))])
         }
+        // `TestBlockEntity` 的构造器从方块状态取模式。
+        // The `TestBlockEntity` constructor takes the mode from the block state.
+        ("minecraft:test_block", None) => Tag::Compound(vec![(
+            "mode".into(),
+            Tag::String(state.property_text("mode")?.to_owned()),
+        )]),
         _ => Tag::Compound(Vec::new()),
     };
     let mut saved = resave_additional(name, state, raw.unwrap_or(&initial))?;
@@ -76,6 +82,10 @@ pub(crate) fn update_bytes(chunk: &Chunk, pos: BlockPos, kind: i32) -> Option<Ve
     let name = match kind {
         kinds::STRUCTURE_BLOCK => "minecraft:structure_block",
         kinds::JIGSAW => "minecraft:jigsaw",
+        // 两种测试方块的 `getUpdateTag` 也是 `saveCustomOnly`。
+        // Both test blocks' `getUpdateTag` is `saveCustomOnly` too.
+        kinds::TEST_BLOCK => "minecraft:test_block",
+        kinds::TEST_INSTANCE_BLOCK => "minecraft:test_instance_block",
         _ => return None,
     };
     let x = (pos.x & 15) as usize;
@@ -153,8 +163,8 @@ fn jigsaw_layout(
 
 mod schedule;
 pub(crate) use schedule::{
-    Area, DeferredPlace, Entry, Queue, Request, defer_place, generate, set_jigsaw, set_structure,
-    signal,
+    Area, DeferredCommand, Entry, Queue, Request, Task, defer_place, defer_spread, generate,
+    set_jigsaw, set_structure, signal,
 };
 
 const OFFSET: [&str; 3] = ["posX", "posY", "posZ"];

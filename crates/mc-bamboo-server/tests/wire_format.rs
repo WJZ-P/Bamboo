@@ -10,10 +10,10 @@ use common::{
         AddEntity, AwardStats, BlockChangedAck, BlockUpdate, ContainerSetSlot, DeltaStep,
         DisguisedChat, EntityPositionSync, EntityValue, FLAG_SHIFT, FLAG_SPRINTING,
         LEVEL_EVENT_BREAK, LevelChunk, LevelEvent, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
-        Nbt, PlayerInfoRemove, PlayerInfoUpdate, Pos, PositionPath, RemoveEntities, RotateHead,
-        SLOT_HEAD, SLOT_MAINHAND, SLOT_OFFHAND, START_DESTROY_BLOCK, SetEntityData, SetEquipment,
-        SetHeldSlot, Stack, SwingAnimation, SystemChat, UP, chat, chat_command, client_command,
-        decode, fixed, pack_degrees, pick_item_from_block, plain_stack_bytes,
+        Nbt, PlayerInfoRemove, PlayerInfoUpdate, PlayerPosition, Pos, PositionPath, RemoveEntities,
+        RotateHead, SLOT_HEAD, SLOT_MAINHAND, SLOT_OFFHAND, START_DESTROY_BLOCK, SetEntityData,
+        SetEquipment, SetHeldSlot, Stack, SwingAnimation, SystemChat, UP, chat, chat_command,
+        client_command, decode, fixed, pack_degrees, pick_item_from_block, plain_stack_bytes,
         play_client_information, player_abilities, player_action, player_command, player_input,
         punch, set_carried_item, set_creative_mode_slot, tracked_chunks, use_item, use_item_on,
     },
@@ -182,6 +182,42 @@ fn move_packets_decode_the_official_bytes() {
 
     let head: RotateHead = decode(&[0x07, 0x40]);
     assert_eq!(head.head_yaw, 0x40);
+}
+
+fn player_position_body(flags: i32) -> Vec<u8> {
+    let mut body = vec![0xac, 0x02];
+    body.extend_from_slice(&SYNC_POSITION);
+    for v in [0.125_f64, -0.25, 0.5] {
+        body.extend_from_slice(&v.to_be_bytes());
+    }
+    body.extend_from_slice(&90_f32.to_be_bytes());
+    body.extend_from_slice(&(-30_f32).to_be_bytes());
+    body.extend_from_slice(&flags.to_be_bytes());
+    body
+}
+
+#[test]
+fn player_position_preserves_relative_motion_and_rotation_bits() {
+    for flags in [480, 504, 24, 0] {
+        let packet: PlayerPosition = decode(&player_position_body(flags));
+        assert_eq!(packet.id, 300);
+        assert_eq!((packet.x, packet.y, packet.z), (8.5, 65., -3.25));
+        assert_eq!(packet.delta, (0.125, -0.25, 0.5));
+        assert_eq!((packet.yaw, packet.pitch), (90., -30.));
+        assert_eq!(packet.relatives, flags);
+    }
+}
+
+#[test]
+#[should_panic(expected = "positions are always absolute")]
+fn player_position_still_rejects_relative_coordinates() {
+    let _: PlayerPosition = decode(&player_position_body(481));
+}
+
+#[test]
+#[should_panic(expected = "positions are always absolute")]
+fn player_position_still_rejects_unknown_flags() {
+    let _: PlayerPosition = decode(&player_position_body(512));
 }
 
 #[test]

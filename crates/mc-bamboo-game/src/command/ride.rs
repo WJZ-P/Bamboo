@@ -26,7 +26,7 @@ use crate::{
 };
 
 fn display(region: &Region, target: Target) -> Option<TranslateArg> {
-    source::entity_name(region, target).map(|text| Component::text(text).into())
+    source::display_name(region, target).map(Into::into)
 }
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
@@ -83,9 +83,6 @@ fn ride_in(
 ) -> Result<(), CommandFail> {
     if let Some(vehicle) = vehicle {
         // 官方 `RideCommand.mount` 先查「已经骑着别的」「目标不能是玩家」「不能成环」。
-        if let Target::Player(_) = vehicle {
-            return Err(fail("commands.ride.mount.failure.cant_ride_players"));
-        }
         let current = match target {
             Target::Player(player) => region
                 .players
@@ -162,11 +159,7 @@ fn ride_in(
                 cursor: None,
             });
         }
-        let vehicle_name = region
-            .entities
-            .public_at(vehicle)
-            .and_then(|public| source::entity_name(region, Target::World(public.uid)))
-            .map(|text| Component::text(text).into());
+        let vehicle_name = display(region, Target::World(vehicle));
         feedback::success(
             region,
             id,
@@ -284,12 +277,43 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
             {
                 return false;
             }
+            // startRiding 只建立关系，首次 rideTick 后才定位。命令拆岛时树已经跟着根走。
+            // startRiding only links the tree. It follows the root across the split
+            // before the first rideTick positions the passengers.
+            let root = crate::riding::root_vehicle(region, vehicle);
+            if region.tick_levels.enabled()
+                && let Some(mount) = region.entities.public_at(root)
+                && region
+                    .entities
+                    .public_at(uid)
+                    .is_some_and(|p| p.chunk_position() != mount.chunk_position())
+            {
+                for rider in crate::riding::riding_subtree(region, uid) {
+                    if let Some(public) = region.entities.public_at(rider) {
+                        let chunk = public.chunk_position();
+                        let listed = region.tick_levels.entity_listed(chunk);
+                        region
+                            .tick_levels
+                            .rider_origins
+                            .insert(rider, (chunk, listed));
+                    }
+                }
+            }
             region.entities.with_mut(uid, |entity| {
                 entity.vehicle = Some(vehicle);
+                mc_bamboo_blocks::entity::mob::shulker::on_start_riding(entity);
             });
-            region.entities.with_mut(vehicle, |entity| {
-                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false)
+            let view = region.entities.with_mut(vehicle, |entity| {
+                mc_bamboo_blocks::entity::riding::add_passenger(&mut entity.passengers, uid, false);
+                mc_bamboo_blocks::entity::riding::horse_mount_view(entity)
             });
+            // `AbstractHorse.addPassenger`：乘客转成马的视角。
+            // `AbstractHorse.addPassenger`: the passenger snaps to the horse's view.
+            if let Some(Some((y_rot, x_rot))) = view {
+                region.entities.with_mut(uid, |entity| {
+                    mc_bamboo_blocks::entity::riding::abs_snap_rotation_to(entity, y_rot, x_rot);
+                });
+            }
             crate::riding::started_riding(region, uid, vehicle);
         }
     }

@@ -25,6 +25,7 @@ mod death;
 mod goals;
 pub(super) mod horse;
 pub(super) mod interact;
+pub(crate) use interact::dispense_chest;
 pub(in crate::entity::mob) use interact::{equip_on_target, equippable, equipped_events};
 pub mod inventory;
 mod life;
@@ -149,7 +150,7 @@ impl EquineState {
 /// 成年和幼年的（宽，高，眼高）：马的幼崽缩到 0.7，驴、骡、羊驼缩到 0.5。
 ///
 /// Adult and baby (width, height, eye height): foals scale by 0.7, other kinds by 0.5.
-pub(super) fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[kind.entity_type() as usize];
     let eye = match kind {
         MobType::Horse => entity_types::HORSE_EYE_HEIGHT,
@@ -171,7 +172,7 @@ pub(super) fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
         0.5
     };
     if baby && matches!(kind, MobType::SkeletonHorse | MobType::ZombieHorse) {
-        let (width, height, eye_height) = if kind == MobType::SkeletonHorse {
+        let (width, height, eye_height) = if matches!(kind, MobType::SkeletonHorse) {
             (
                 entity_types::SKELETON_HORSE_BABY_WIDTH,
                 entity_types::SKELETON_HORSE_BABY_HEIGHT,
@@ -253,7 +254,7 @@ pub fn shear_drop_offset(kind: MobType, baby: bool) -> mc_bamboo_core::Vec3 {
 /// `createBaseHorseAttributes`, with the chested speed and jump for the other kinds.
 pub(in crate::entity::mob) fn attributes(kind: MobType) -> Attributes {
     let mut attrs = Attributes::cow();
-    let (speed, jump) = if kind == MobType::Horse {
+    let (speed, jump) = if matches!(kind, MobType::Horse | MobType::ZombieHorse) {
         (f64::from(0.225_f32), 0.7)
     } else if kind == MobType::SkeletonHorse {
         (entity_types::SKELETON_HORSE_MOVEMENT_SPEED, 0.7)
@@ -305,6 +306,7 @@ fn set_base(mob: &mut Mob, id: i32, base: f64) {
 pub(super) fn tempt_tag(kind: MobType) -> ItemTag {
     match kind {
         MobType::Llama | MobType::TraderLlama => item_tags::LLAMA_TEMPT_ITEMS,
+        MobType::ZombieHorse => item_tags::ZOMBIE_HORSE_FOOD,
         _ if kind.is_equine() => item_tags::HORSE_TEMPT_ITEMS,
         _ => item_tags::COW_FOOD,
     }
@@ -320,23 +322,44 @@ pub(super) fn offspring_kind(a: MobType, b: MobType) -> Option<MobType> {
         (MobType::Horse, MobType::Donkey) | (MobType::Donkey, MobType::Horse) => {
             Some(MobType::Mule)
         }
-        (MobType::Llama, MobType::Llama) => Some(MobType::Llama),
+        (first, second) if first.is_llama() && second.is_llama() => Some(first),
         _ => None,
     }
 }
 
-/// `AbstractHorse.canParent`：`!isVehicle() && !isPassenger() && isTamed() && !isBaby() &&
-/// 满血 && isInLove()`。Bamboo 的生物不会骑别的生物，`isPassenger()` 恒假。
-///
-/// `AbstractHorse.canParent`: `!isVehicle() && !isPassenger() && isTamed() && !isBaby()
-/// && full health && isInLove()`. Bamboo mobs never ride other mobs, so
-/// `isPassenger()` is always false.
+/// `AbstractHorse.canParent` 的生物条件。乘客身份由持有实体的调用方检查。
+/// Mob conditions for `AbstractHorse.canParent`. Callers check whether the entity is riding.
 pub(super) fn can_parent(mob: &Mob, empty: bool) -> bool {
     empty
-        && mob.equine.as_ref().is_some_and(|state| state.tame)
+        && mob.in_love > 0
+        && (mob.mob_type == MobType::Camel || mob.equine.as_ref().is_some_and(|state| state.tame))
         && !mob.is_baby()
         && mob.health >= mob.attributes.value(attribute::MAX_HEALTH) as f32
-        && mob.in_love > 0
+}
+
+/// 遗传只需要属性基值和品种，不复制马箱或装备。
+/// Breeding needs base attributes and coat data without copying inventory or equipment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Inheritance {
+    variant: i32,
+    strength: i32,
+    attributes: [f64; 3],
+}
+
+impl Inheritance {
+    pub(super) fn of(parent: &Mob) -> Option<Self> {
+        let state = parent.equine.as_ref()?;
+        Some(Self {
+            variant: state.variant,
+            strength: state.strength,
+            attributes: [
+                attribute::MAX_HEALTH,
+                attribute::JUMP_STRENGTH,
+                attribute::MOVEMENT_SPEED,
+            ]
+            .map(|id| parent.attributes.base(id)),
+        })
+    }
 }
 
 /// 繁殖出的幼崽：马先抽花色，再按血量、跳跃、速度的顺序遗传，羊驼最后抽力量和毛色。
@@ -361,15 +384,24 @@ pub(super) fn offspring_of_kind(
     position: mc_bamboo_core::Vec3,
     kind: MobType,
 ) -> Option<Entity> {
+    inherit(random, Inheritance::of(parent)?, partner, position, kind)
+}
+
+pub(super) fn inherit(
+    random: &mut JavaRandom,
+    first: Inheritance,
+    partner: &Mob,
+    position: mc_bamboo_core::Vec3,
+    kind: MobType,
+) -> Option<Entity> {
+    let second = Inheritance::of(partner)?;
     let mut baby = Entity::by_mob_type(kind, position);
-    let first = parent.equine.as_ref()?;
-    let second = partner.equine.as_ref()?;
     baby.with_mob(|_, mob| {
         if kind == MobType::Horse {
             mob.equine.as_mut().expect("horse offspring state").variant =
                 horse::offspring_variant(first.variant, second.variant, random);
         }
-        for (id, min, max) in [
+        for (index, (id, min, max)) in [
             (attribute::MAX_HEALTH, 15.0, 30.0),
             (
                 attribute::JUMP_STRENGTH,
@@ -381,10 +413,13 @@ pub(super) fn offspring_of_kind(
                 horse::speed(|| 0.0) as f32,
                 horse::speed(|| 1.0) as f32,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let inherited = offspring_attribute(
-                parent.attributes.base(id),
-                partner.attributes.base(id),
+                first.attributes[index],
+                second.attributes[index],
                 f64::from(min),
                 f64::from(max),
                 random,
@@ -508,5 +543,58 @@ pub fn chest_size(kind: MobType, strength: i32) -> usize {
         strength.clamp(1, 5) as usize
     } else {
         5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BlockTicks, World,
+        entity::{ctx::PreciseCtx, mob::living},
+        level::Effect,
+        testing::TestLevel,
+    };
+    use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn crossbreeding_while_the_parent_is_ticking_produces_a_mule() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut horse = Entity::by_mob_type(MobType::Horse, Vec3::default());
+        let mut donkey = Entity::by_mob_type(MobType::Donkey, Vec3::default());
+        for parent in [&mut horse, &mut donkey] {
+            parent.with_mob(|_, mob| {
+                mob.equine.as_mut().unwrap().tame = true;
+                mob.in_love = 600;
+            });
+        }
+        let mate = world.spawn_entity(donkey);
+        horse.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            living::breed_with(me, mob, &mut ctx, mate);
+            assert_eq!((mob.age, mob.in_love), (6000, 0));
+        });
+        let donkey = world.entity(mate).unwrap();
+        let mother = donkey.kind.mob().unwrap();
+        assert_eq!((mother.age, mother.in_love), (6000, 0));
+        assert!(world.entity_ids().into_iter().any(|uid| {
+            world.entity(uid).is_some_and(|entity| {
+                entity
+                    .kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Mule && mob.age == -24000)
+            })
+        }));
+        assert!(world.into_effects().iter().any(|effect| matches!(
+            effect,
+            Effect::BredAnimals {
+                father: "minecraft:horse",
+                mother: "minecraft:donkey",
+                child: "minecraft:mule",
+                ..
+            }
+        )));
     }
 }

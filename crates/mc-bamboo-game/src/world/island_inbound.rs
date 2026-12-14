@@ -66,6 +66,12 @@ use crate::{
 /// only the player's island.
 pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequest) -> bool {
     match request {
+        // 测试实例方块的重置、保存、运行要放结构、碰全服的测试状态；查询留在岛上。
+        // Resetting, saving and running a test instance block place structures and touch the
+        // server-wide test state; queries stay on the island.
+        PlayRequest::TestInstanceBlockAction(action) => {
+            !crate::test_block_editor::is_query(action.action)
+        }
         PlayRequest::SetStructureBlock(_)
         | PlayRequest::JigsawGenerate { .. }
         | PlayRequest::ChatCommand { .. }
@@ -75,6 +81,9 @@ pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequ
         | PlayRequest::SetGameRule { .. }
         | PlayRequest::ClientInformation(_)
         | PlayRequest::ChangeGameMode { .. }
+        | PlayRequest::DebugSubscriptionRequest(_)
+        | PlayRequest::ChangeDifficulty { .. }
+        | PlayRequest::LockDifficulty { .. }
         // 旁观者传送要在全部维度里按 UUID 找实体，可能跨岛、跨维度。
         // A spectator teleport looks the UUID up in every dimension and may cross
         // islands and dimensions.
@@ -266,6 +275,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         | PlayRequest::CommandSuggestion { .. }
         | PlayRequest::ClientInformation(_)
         | PlayRequest::ChangeGameMode { .. }
+        | PlayRequest::DebugSubscriptionRequest(_)
+        | PlayRequest::ChangeDifficulty { .. }
+        | PlayRequest::LockDifficulty { .. }
         | PlayRequest::TeleportToEntity { .. } => {}
         // 重生（`PERFORM_RESPAWN`）归主控，见 [`needs_master`]。
         // Respawning (`PERFORM_RESPAWN`) is the master's; see [`needs_master`].
@@ -287,6 +299,12 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             levels,
             keep_jigsaws,
         } => crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws),
+        PlayRequest::SetTestBlock { pos, mode, message } => {
+            crate::test_block_editor::on_set_test_block(region, player, pos, mode, message);
+        }
+        PlayRequest::TestInstanceBlockAction(action) => {
+            crate::test_block_editor::on_test_instance_action(region, player, *action);
+        }
         PlayRequest::SetCommandBlock {
             pos,
             command,
@@ -421,6 +439,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             menu::on_click(region, player, packet);
         }
         PlayRequest::SelectTrade { slot } => menu::on_select_trade(region, player, slot),
+        PlayRequest::SpectatorAction { entity_id } => {
+            crate::camera::on_spectator_action(region, player, entity_id);
+        }
         PlayRequest::SelectBundleItem {
             slot_id,
             selected_item_index,
@@ -476,12 +497,12 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::RecipeBookSeenRecipe { recipe } => {
             crate::recipe_book::on_seen_recipe(region, player, recipe);
         }
-        // 资源包回应由连接层处理（拒绝必需资源包时断开），不进世界线程。
-        // Resource pack answers are handled by the connection (declining a required
-        // pack disconnects) and never reach the world thread.
+        // 连接层只转交有监听的回应。 / The connection forwards subscribed replies only.
+        PlayRequest::ResourcePack { id, action } => {
+            crate::plugin::resource_pack_status(region, player, id, action)
+        }
         PlayRequest::KeepAlive(_)
         | PlayRequest::PingRequest(_)
-        | PlayRequest::ResourcePack { .. }
         | PlayRequest::CustomClickAction(_)
         | PlayRequest::Other(_) => {}
     }

@@ -31,7 +31,10 @@
 //! The cells use the same layout as [`crate::chunk::Generator::biomes`]: 64 per
 //! section, indexed `x*16 + y*4 + z`.
 
+use std::sync::Arc;
+
 use crate::{
+    biome_cache::Sections,
     biome_manager::{BiomeManager, ClimateCache, fiddled_corner},
     math::java_floor_div,
     settings::Samplers,
@@ -44,6 +47,14 @@ const SIDE: i32 = RADIUS * 2 + 1;
 /// 中心区块在 3×3 视图里的下标。
 pub const CENTER: usize = (SIDE * SIDE / 2) as usize;
 
+/// 直接借用缓存的群系格，末地没有多噪声缓存，保留原来的数组。
+/// Share cached biome cells. The End has no multi-noise cache and keeps its owned arrays.
+#[derive(Debug, Clone)]
+pub(crate) enum BiomeSections {
+    Shared(Arc<Sections>),
+    Owned(Sections),
+}
+
 /// 一个区块在 `ChunkStatus.BIOMES` 之后填好的 quart 群系格。
 ///
 /// The quart biome cells one chunk has after `ChunkStatus.BIOMES`.
@@ -52,7 +63,7 @@ pub struct ChunkBiomes {
     chunk_x: i32,
     chunk_z: i32,
     min_quart_y: i32,
-    sections: Vec<Vec<u32>>,
+    sections: BiomeSections,
 }
 
 impl ChunkBiomes {
@@ -61,6 +72,15 @@ impl ChunkBiomes {
     /// Build one from `Generator::biomes`' output; `min_y` is the dimension's
     /// lowest block height.
     pub fn new(chunk_x: i32, chunk_z: i32, min_y: i32, sections: Vec<Vec<u32>>) -> Self {
+        Self::from_sections(chunk_x, chunk_z, min_y, BiomeSections::Owned(sections))
+    }
+
+    pub(crate) fn from_sections(
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        sections: BiomeSections,
+    ) -> Self {
         Self {
             chunk_x,
             chunk_z,
@@ -75,20 +95,23 @@ impl ChunkBiomes {
 
     /// 每个 section 的 64 个 quart 格，下标 `x*16 + y*4 + z`。
     pub fn sections(&self) -> &[Vec<u32>] {
-        &self.sections
+        match &self.sections {
+            BiomeSections::Shared(sections) => sections,
+            BiomeSections::Owned(sections) => sections,
+        }
     }
 
     /// `ChunkAccess.getNoiseBiome`：quartY 夹到区块范围内再读格子。
     ///
     /// `ChunkAccess.getNoiseBiome`: clamp quartY into the chunk and read the cell.
     fn get(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        let last_quart_y = self.min_quart_y + self.sections.len() as i32 * 4 - 1;
+        let last_quart_y = self.min_quart_y + self.sections().len() as i32 * 4 - 1;
         let clamped = quart_y.clamp(self.min_quart_y, last_quart_y);
         let section = java_floor_div(clamped - self.min_quart_y, 4) as usize;
         let local_x = (quart_x & 3) as usize;
         let local_y = (clamped & 3) as usize;
         let local_z = (quart_z & 3) as usize;
-        self.sections[section][local_x * 16 + local_y * 4 + local_z]
+        self.sections()[section][local_x * 16 + local_y * 4 + local_z]
     }
 }
 
@@ -103,7 +126,44 @@ pub struct RegionBiomes {
     chunks: Vec<ChunkBiomes>,
 }
 
+thread_local! {
+    static END_SECTIONS: std::cell::RefCell<Vec<Sections>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// 多噪声的格子由群系缓存持有。末地的临时格子在视图释放后最多保留一组 3×3。
+// Multi-noise cells belong to the biome cache. Keep at most one 3×3 set of End buffers.
+impl Drop for RegionBiomes {
+    fn drop(&mut self) {
+        if matches!(self.center().sections, BiomeSections::Owned(_)) {
+            let _ = END_SECTIONS.try_with(|pool| {
+                let mut pool = pool.borrow_mut();
+                for chunk in self.chunks.drain(..) {
+                    if pool.len() == (SIDE * SIDE) as usize {
+                        break;
+                    }
+                    if let BiomeSections::Owned(sections) = chunk.sections
+                        && sections.capacity() <= 16
+                        && sections.iter().all(|section| section.capacity() <= 64)
+                    {
+                        pool.push(sections);
+                    }
+                }
+            });
+        }
+    }
+}
+
 impl RegionBiomes {
+    /// 取一块末地群系格的空间，写入前清除上一块的内容。
+    pub(crate) fn end_sections(count: usize) -> Sections {
+        let mut cells = END_SECTIONS.with_borrow_mut(Vec::pop).unwrap_or_default();
+        cells.resize_with(count, || Vec::with_capacity(64));
+        for section in &mut cells {
+            section.clear();
+        }
+        cells
+    }
+
     /// 按「中心在前、邻居按 `dx` 外层 `dz` 内层」的顺序接收 9 个区块的格子。
     ///
     /// 顺序和 `ChunkgenOracle` 造 region 的顺序一致：中心先跑 `createBiomes`，
@@ -146,12 +206,27 @@ impl RegionBiomes {
     /// Outside the 3×3 this returns `None`; vanilla then falls back to
     /// `getUncachedNoiseBiome()`, so the caller must recompute the climate.
     pub fn get(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u32> {
-        let chunk_x = java_floor_div(quart_x, 4);
-        let chunk_z = java_floor_div(quart_z, 4);
-        self.chunks
-            .iter()
-            .find(|chunk| chunk.chunk_x == chunk_x && chunk.chunk_z == chunk_z)
-            .map(|chunk| chunk.get(quart_x, quart_y, quart_z))
+        let (cx, cz) = self.center().pos();
+        let dx = (quart_x >> 2).wrapping_sub(cx);
+        let dz = (quart_z >> 2).wrapping_sub(cz);
+        if !(-RADIUS..=RADIUS).contains(&dx) || !(-RADIUS..=RADIUS).contains(&dz) {
+            return None;
+        }
+        let index = (dz + RADIUS) * SIDE + dx + RADIUS;
+        Some(self.chunks[index as usize].get(quart_x, quart_y, quart_z))
+    }
+
+    /// 仅八个候选角都在视图里且群系相同时，选角的扰动才不影响答案。
+    /// The corner choice is immaterial only when all eight cells exist and agree.
+    pub(crate) fn uniform_octant(&self, x: i32, y: i32, z: i32) -> Option<u32> {
+        let first = self.get(x, y, z)?;
+        for corner in 1..8 {
+            let (dx, dy, dz) = (corner >> 2, (corner >> 1) & 1, corner & 1);
+            if self.get(x + dx, y + dy, z + dz)? != first {
+                return None;
+            }
+        }
+        Some(first)
     }
 
     /// `BiomeManager.getBiome` 在 region 上的结果：先做八角插值定位 quart 角，再读格子。
@@ -175,7 +250,7 @@ impl RegionBiomes {
     pub fn possible_biomes(&self) -> Vec<u32> {
         let mut out: Vec<u32> = Vec::new();
         for chunk in &self.chunks {
-            for section in &chunk.sections {
+            for section in chunk.sections() {
                 for &id in section {
                     if !out.contains(&id) {
                         out.push(id);
@@ -231,6 +306,42 @@ impl BiomeGetter<'_> {
                     manager.noise_biome(samplers, context, corner.0, corner.1, corner.2)
                 }
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_octants_require_all_eight_corners() {
+        let center = ChunkBiomes::new(-1, -1, -16, vec![vec![5; 64]]);
+        let mut neighbors = Vec::new();
+        for x in -2..=0 {
+            for z in -2..=0 {
+                if (x, z) != center.pos() {
+                    let mut cells = vec![5; 64];
+                    if (x, z) == (0, 0) {
+                        cells[4] = 6;
+                    }
+                    neighbors.push(ChunkBiomes::new(x, z, -16, vec![cells]));
+                }
+            }
+        }
+        let region = RegionBiomes::new(37, center, neighbors);
+        assert_eq!(region.uniform_octant(-1, -4, -1), None);
+        assert_eq!(region.uniform_octant(3, -4, -1), None);
+        assert_eq!(region.uniform_octant(-1, -9, -1), Some(5));
+        for x in -25..15 {
+            for z in -25..15 {
+                for y in -20..4 {
+                    let q = |n: i32| (n - 2) >> 2;
+                    if let Some(id) = region.uniform_octant(q(x), q(y), q(z)) {
+                        assert_eq!(region.biome_at(x, y, z), Some(id));
+                    }
+                }
+            }
         }
     }
 }

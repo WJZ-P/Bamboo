@@ -292,7 +292,7 @@ pub fn on_hurt(
     use mc_bamboo_data::registries::entity_type as types;
     // `instanceof AbstractArrow`（箭、光灵箭、三叉戟）或 `instanceof WindCharge`（玩家的风弹，
     // 旋风人的不算）。
-    let arrow_or_charge = match source.direct_type {
+    let arrow_or_charge = match source.direct_type() {
         Some(kind) => matches!(
             kind,
             types::ARROW | types::SPECTRAL_ARROW | types::TRIDENT | types::WIND_CHARGE

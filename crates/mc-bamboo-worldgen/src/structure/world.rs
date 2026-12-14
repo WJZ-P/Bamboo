@@ -42,7 +42,7 @@ use crate::{
 /// The structure generation state of one dimension and seed (the read-only part plus
 /// per-chunk caches). Single-threaded: the `SeededRouter` and caches live in `RefCell`s.
 pub struct StructureWorld<'g> {
-    generator: &'g Generator<'g>,
+    generator: &'g Generator,
     state: WorldStructureState,
     router: RefCell<SeededRouter>,
     /// `(minY, height, seaLevel)`：区块（`DimensionType`）的高度范围和噪声设置的海平面。
@@ -63,7 +63,7 @@ impl<'g> StructureWorld<'g> {
     /// dimension and seed.
     pub fn new(
         worldgen: &Worldgen,
-        generator: &'g Generator<'g>,
+        generator: &'g Generator,
         dimension: Dimension,
     ) -> Result<Self, String> {
         let settings = generator.settings();
@@ -92,7 +92,7 @@ impl<'g> StructureWorld<'g> {
         &self.state
     }
 
-    pub fn generator(&self) -> &'g Generator<'g> {
+    pub fn generator(&self) -> &'g Generator {
         self.generator
     }
 
@@ -197,14 +197,9 @@ impl<'g> StructureWorld<'g> {
             for &packed in keys {
                 let (sx, sz) = unpack(packed);
                 let starts = self.starts(sx, sz)?;
-                let Some(start) = starts.get(structure) else {
+                if starts.get(structure).is_none() {
                     continue;
-                };
-                let pieces = match &start.pieces {
-                    StartPieces::Layout(pieces) => place_step::StartPieces::Layout(pieces.clone()),
-                    StartPieces::Jigsaw(pieces) => place_step::StartPieces::Jigsaw(pieces.clone()),
-                    StartPieces::Sparse(_) => place_step::StartPieces::Sparse,
-                };
+                }
                 by_name
                     .entry(structure.clone())
                     .or_default()
@@ -213,7 +208,7 @@ impl<'g> StructureWorld<'g> {
                         type_id: def.type_id.clone(),
                         source_x: sx,
                         source_z: sz,
-                        pieces,
+                        pieces: place_step::StartPieces::Shared(starts),
                     });
             }
         }

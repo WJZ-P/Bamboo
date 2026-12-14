@@ -1,13 +1,13 @@
 //! `mc-bamboo-vanilla saved-data <java 路径>`：把 Bamboo 编码器写出的
 //! `game_rules.dat` / `world_border.dat` / `world_clocks.dat` / `raids.dat` /
-//! `world_gen_settings.dat` / `wandering_trader.dat` 交给官方 `GameRuleMap.CODEC` /
+//! `world_gen_settings.dat` / `wandering_trader.dat` / `weather.dat` 交给官方 `GameRuleMap.CODEC` /
 //! `WorldBorder.Settings.CODEC` / `PackedClockStates.CODEC` / `Raids.CODEC` /
 //! `WorldGenSettings.CODEC` / `WanderingTraderData.CODEC` 解码，逐项核对；超平坦和三种噪声世界的
 //! `world_gen_settings.dat` 都复核，再故意写坏一个键、一个噪声生成器类型和
 //! `raids.dat` 的一条状态名，确认官方 codec 会报错。
 //!
 //! Compare Bamboo's `game_rules.dat` / `world_border.dat` / `world_clocks.dat` /
-//! `raids.dat` / `world_gen_settings.dat` / `wandering_trader.dat` against the official
+//! `raids.dat` / `world_gen_settings.dat` / `wandering_trader.dat` / `weather.dat` against the official
 //! codecs: decode them and check the values. Both the flat and the three noise
 //! `world_gen_settings.dat` shapes are validated; then deliberately break one
 //! key, one noise generator type and one raid status to confirm rejection.
@@ -34,6 +34,19 @@ struct Report {
     world_gen_settings: GenReport,
     noise_generators: Vec<NoiseGenReport>,
     wandering_trader: TraderReport,
+    weather: WeatherReport,
+}
+
+/// 官方 `WeatherData.CODEC` 解出的五个字段。
+///
+/// The five fields decoded by the official `WeatherData.CODEC`.
+#[derive(Debug, Deserialize, PartialEq)]
+struct WeatherReport {
+    clear_weather_time: i32,
+    rain_time: i32,
+    thunder_time: i32,
+    raining: bool,
+    thundering: bool,
 }
 
 /// 官方 `TimerQueue.CODEC` 重新编码后报告的事件列表。
@@ -173,6 +186,7 @@ fn decode(
     raids: &Path,
     world_gen_settings: &Path,
     wandering_trader: &Path,
+    weather: &Path,
     noise_files: &[&Path],
 ) -> Result<Report, String> {
     let mut command = crate::official_program(java, SOURCE)?;
@@ -182,7 +196,8 @@ fn decode(
         .arg(world_clocks)
         .arg(raids)
         .arg(world_gen_settings)
-        .arg(wandering_trader);
+        .arg(wandering_trader)
+        .arg(weather);
     for path in noise_files {
         command.arg(path);
     }
@@ -325,12 +340,12 @@ struct TicketReport {
 
 /// `chunk_tickets.dat` 双向对拍：官方解码 Bamboo 写出的强制票（每张票的区块、等级、类型和
 /// `getForceLoadedChunks` 都要对上），Bamboo 读回官方 `updateChunkForced` 写出的文件；空表两边都是
-/// `{}`。官方列表是哈希表顺序，都按集合比。
+/// `{}`。另比混合票表的列表顺序、关服停用和重新激活。
 ///
 /// Bidirectional chunk_tickets.dat check: the official codec decodes Bamboo's forced
 /// tickets (each ticket's chunk, level and type plus `getForceLoadedChunks` must match),
 /// and Bamboo reads back the file official `updateChunkForced` wrote; both sides write `{}`
-/// when empty. Vanilla lists are in hash-map order, so everything compares as sets.
+/// when empty. Mixed ticket lists also check order, shutdown and reactivation.
 fn check_chunk_tickets(java: &str, dir: &Path) -> Result<(), String> {
     let forced = [(0, 0), (1, 0), (-1, -1), (31, -7), (-100_000, 250_000)];
     let bamboo_path = dir.join("chunk_tickets.dat");
@@ -413,6 +428,40 @@ fn check_chunk_tickets(java: &str, dir: &Path) -> Result<(), String> {
         return Err(format!(
             "Bamboo's chunk_tickets.dat write-back differs from the official one: {again:?} vs {official:?}"
         ));
+    }
+    use mc_bamboo_core::ChunkPos;
+    use mc_bamboo_world::ticket::{TicketTable, TicketType};
+    let mut table = TicketTable::new();
+    for i in 0..44 {
+        table.set_forced(ChunkPos::new(i * 17, -i), true);
+    }
+    for i in 1..35 {
+        table.set_forced(ChunkPos::new(i * 17, -i), false);
+    }
+    table.add(TicketType::EnderPearl, ChunkPos::new(-5, 1), 31);
+    for i in 0..18 {
+        table.add(TicketType::Portal, ChunkPos::new(-i, i * 7), 30);
+    }
+    for _ in 0..17 {
+        table.tick_idle();
+    }
+    table.add(TicketType::Portal, ChunkPos::new(0, 0), 31);
+    let active = mc_bamboo_game::chunk_ticket_snapshot(&table, false);
+    for (suffix, actual) in [
+        ("active", active.clone()),
+        (
+            "closing",
+            mc_bamboo_game::chunk_ticket_snapshot(&table, true),
+        ),
+        ("reload", mc_bamboo_game::chunk_ticket_reload(&active)),
+    ] {
+        let expected = read_saved_data_at(&official_path.with_extension(suffix))
+            .ok_or_else(|| format!("missing {suffix} ticket file"))?;
+        if !nbt_semantic_eq(&expected, &actual) {
+            return Err(format!(
+                "{suffix} ticket list differs: {actual:?} vs {expected:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -497,6 +546,168 @@ fn check_scheduled_events(java: &str, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// scoreboard.dat 双向对拍：官方解码 Bamboo 写出的文件再编码，必须和原文件一样（字段名、
+/// 缺省值省略都对上）；Bamboo 读回官方拼的非缺省计分板再写回，也必须一样。
+///
+/// Bidirectional scoreboard.dat check: the official codec decodes Bamboo's file and
+/// re-encodes it, which must equal the original (field names and default omission agree);
+/// Bamboo reads back an official board full of non-default values and writes it again,
+/// which must also be equal.
+fn check_scoreboard(java: &str, dir: &Path) -> Result<(), String> {
+    check_two_way(
+        java,
+        dir,
+        "scoreboard",
+        &mc_bamboo_game::scoreboard_sample(),
+        mc_bamboo_game::scoreboard_round_trip,
+    )
+}
+
+/// custom_boss_events.dat 双向对拍，做法同 [`check_scoreboard`]。
+///
+/// Bidirectional custom_boss_events.dat check, the same way as [`check_scoreboard`].
+fn check_boss_events(java: &str, dir: &Path) -> Result<(), String> {
+    check_two_way(
+        java,
+        dir,
+        "custom_boss_events",
+        &mc_bamboo_game::boss_bars_sample(),
+        mc_bamboo_game::boss_bars_round_trip,
+    )
+}
+
+/// weather.dat 双向对拍，做法同 [`check_scoreboard`]。
+///
+/// Bidirectional weather.dat check, the same way as [`check_scoreboard`].
+fn check_weather(java: &str, dir: &Path) -> Result<(), String> {
+    check_two_way(
+        java,
+        dir,
+        "weather",
+        &mc_bamboo_game::weather_sample(),
+        mc_bamboo_game::weather_round_trip,
+    )
+}
+
+/// random_sequences.dat 双向对拍，做法同 [`check_scoreboard`]；另外两边都从读回的序列里按名字
+/// 各取一个 `nextLong`（存过的接着取，没存过的按读回的默认参数新建），必须一样。
+///
+/// Bidirectional random_sequences.dat check, the same way as [`check_scoreboard`]; both sides
+/// also draw one `nextLong` per name from the loaded sequences (saved ones continue, missing
+/// ones are created from the loaded defaults), which must match.
+fn check_random_sequences(java: &str, dir: &Path) -> Result<(), String> {
+    const SEED: i64 = -4_172_144_997_891_168_315;
+    const NAMES: [&str; 4] = [
+        "minecraft:dice",
+        "minecraft:coins",
+        "pack:cards",
+        "minecraft:fresh",
+    ];
+    let sample = mc_bamboo_game::random_sequences_sample(SEED);
+    let bamboo_path = dir.join("random_sequences.dat");
+    let again_path = dir.join("random_sequences_again.dat");
+    let official_path = dir.join("official_random_sequences.dat");
+    let draws_path = dir.join("random_sequences_draws.txt");
+    write_saved_data_at(&bamboo_path, &sample)
+        .map_err(|error| format!("cannot write random_sequences.dat: {error}"))?;
+    let output = crate::official_program(java, SOURCE)?
+        .arg("random_sequences")
+        .arg(&bamboo_path)
+        .arg(&again_path)
+        .arg(&official_path)
+        .arg(&draws_path)
+        .arg(SEED.to_string())
+        .args(NAMES)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official codec rejected random_sequences.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let again = read_saved_data_at(&again_path)
+        .ok_or("official re-encoded random_sequences.dat missing")?;
+    if !nbt_semantic_eq(&again, &sample) {
+        return Err(format!(
+            "official re-encoding of Bamboo's random_sequences.dat differs: {sample:?} vs {again:?}"
+        ));
+    }
+    let official_draws: Vec<i64> = fs::read_to_string(&draws_path)
+        .map_err(|error| format!("cannot read official draws: {error}"))?
+        .lines()
+        .map(|line| {
+            line.parse::<i64>()
+                .map_err(|error| format!("bad draw {line}: {error}"))
+        })
+        .collect::<Result<_, _>>()?;
+    let ours = mc_bamboo_game::random_sequences_draws(&sample, SEED, &NAMES);
+    if ours != official_draws {
+        return Err(format!(
+            "draws after loading random_sequences.dat differ: official {official_draws:?}, Bamboo {ours:?}"
+        ));
+    }
+    let official = read_saved_data_at(&official_path)
+        .ok_or("official random_sequences.dat missing or unreadable")?;
+    let back = mc_bamboo_game::random_sequences_round_trip(&official);
+    if !nbt_semantic_eq(&back, &official) {
+        return Err(format!(
+            "official -> Bamboo random_sequences.dat round-trip differs: {official:?} vs {back:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// 官方解码 Bamboo 写的 `<name>.dat` 再编码，必须和原文件一样；Bamboo 读回官方写的那份再写回，
+/// 也必须一样。
+///
+/// The official codec decodes Bamboo's `<name>.dat` and re-encodes it, which must equal the
+/// original; Bamboo reads back the official file and writes it again, which must also equal.
+fn check_two_way(
+    java: &str,
+    dir: &Path,
+    name: &str,
+    sample: &mc_bamboo_nbt::Tag,
+    round_trip: fn(&mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag,
+) -> Result<(), String> {
+    let bamboo_path = dir.join(format!("{name}.dat"));
+    let again_path = dir.join(format!("{name}_again.dat"));
+    let official_path = dir.join(format!("official_{name}.dat"));
+    write_saved_data_at(&bamboo_path, sample)
+        .map_err(|error| format!("cannot write {name}.dat: {error}"))?;
+    let output = crate::official_program(java, SOURCE)?
+        .arg(name)
+        .arg(&bamboo_path)
+        .arg(&again_path)
+        .arg(&official_path)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official codec rejected {name}.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let again = read_saved_data_at(&again_path)
+        .ok_or_else(|| format!("official re-encoded {name}.dat missing"))?;
+    if !nbt_semantic_eq(&again, sample) {
+        return Err(format!(
+            "official re-encoding of Bamboo's {name}.dat differs: {sample:?} vs {again:?}"
+        ));
+    }
+    let official = read_saved_data_at(&official_path)
+        .ok_or_else(|| format!("official {name}.dat missing or unreadable"))?;
+    let back = round_trip(&official);
+    if !nbt_semantic_eq(&back, &official) {
+        return Err(format!(
+            "official -> Bamboo {name}.dat round-trip differs: {official:?} vs {back:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(java: &str) -> Result<(), String> {
     let (game_rules_tag, world_border_tag, world_clocks_tag) = mc_bamboo_game::saved_data_samples();
     use mc_bamboo_blocks::entity::mob::wandering_trader_spawner as wt_spawner;
@@ -515,6 +726,9 @@ pub fn run(java: &str) -> Result<(), String> {
     let raids_path = world.raids_dat(mc_bamboo_core::DimId::Overworld);
     let world_gen_path = world.saved_data("minecraft:world_gen_settings");
     let wandering_trader_path = world.saved_data("minecraft:wandering_trader");
+    let weather_path = world.saved_data("minecraft:weather");
+    write_saved_data_at(&weather_path, &mc_bamboo_game::rain_sample())
+        .map_err(|error| format!("cannot write weather.dat: {error}"))?;
     write_saved_data_at(&game_rules_path, &game_rules_tag)
         .map_err(|error| format!("cannot write game_rules.dat: {error}"))?;
     write_saved_data_at(&world_border_path, &world_border_tag)
@@ -594,6 +808,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &noise_refs,
     )?;
     check_rule(&report, "minecraft:random_tick_speed", "int", &json!(7))?;
@@ -651,6 +866,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &noise_refs,
     )
     .is_ok()
@@ -659,6 +875,18 @@ pub fn run(java: &str) -> Result<(), String> {
     }
     write_saved_data_at(&raids_path, &raids_tag)
         .map_err(|error| format!("cannot restore raids.dat: {error}"))?;
+    // `WeatherData.CODEC` 解出的五个字段要和 Bamboo 编码器写出的值一致。
+    // The five fields `WeatherData.CODEC` decodes must match Bamboo's encoder.
+    let expected_weather = WeatherReport {
+        clear_weather_time: 17,
+        rain_time: 4_321,
+        thunder_time: 98_765,
+        raining: true,
+        thundering: false,
+    };
+    if report.weather != expected_weather {
+        return Err(format!("weather.dat differs: {:?}", report.weather));
+    }
     // `WanderingTraderData.CODEC` 解出的两个字段要和 Bamboo 编码器写出的值一致。
     if report.wandering_trader.spawn_delay != 12_000 || report.wandering_trader.spawn_chance != 50 {
         return Err(format!(
@@ -775,6 +1003,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[broken_noise_path.as_path()],
     )
     .is_ok()
@@ -806,6 +1035,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[missing_end_path.as_path()],
     )?;
     let missing = report_missing
@@ -842,6 +1072,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[],
     )
     .is_ok()
@@ -890,6 +1121,7 @@ pub fn run(java: &str) -> Result<(), String> {
         &raids_path,
         &world_gen_path,
         &wandering_trader_path,
+        &weather_path,
         &[],
     )
     .is_ok()
@@ -905,9 +1137,25 @@ pub fn run(java: &str) -> Result<(), String> {
     // 6. Bidirectional chunk_tickets.dat (`/forceload`) comparison.
     check_chunk_tickets(java, &dir)?;
 
+    // 7. scoreboard.dat 双向对拍。
+    // 7. Bidirectional scoreboard.dat comparison.
+    check_scoreboard(java, &dir)?;
+
+    // 8. weather.dat 双向对拍。
+    // 8. Bidirectional weather.dat comparison.
+    check_weather(java, &dir)?;
+
+    // 9. custom_boss_events.dat 双向对拍。
+    // 9. Bidirectional custom_boss_events.dat comparison.
+    check_boss_events(java, &dir)?;
+
+    // 10. random_sequences.dat 双向对拍，外加读档后的取数。
+    // 10. Bidirectional random_sequences.dat comparison, plus draws after loading.
+    check_random_sequences(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat, custom_boss_events.dat, random_sequences.dat (with draws after loading) and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

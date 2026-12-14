@@ -27,7 +27,7 @@ fn ensure_ticking(server: &mut Harness) {
 
 /// 直接跑实体阶段，不牵扯区块发送和进服包序。
 fn entity_tick(server: &mut Harness) {
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     let (mut level, ticks) = server.region().block_level();
     let _ = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
 }
@@ -263,6 +263,28 @@ fn a_spectator_does_not_attract_an_experience_orb() {
 }
 
 #[test]
+fn pickup_sees_an_orb_enter_reach_during_entity_movement() {
+    for threads in [0, 2] {
+        let mut server = Harness::new(2);
+        let client = server.join("Collector");
+        server.tick();
+        ensure_ticking(&mut server);
+        let at = Vec3::new(12.5, SPAWN_Y, 8.5);
+        place_player(&mut server, client.id, at, 0);
+        let orb = server.spawn_entity(Entity::experience_orb(
+            Vec3::new(10.8, SPAWN_Y + 1.0, 8.5),
+            7,
+        ));
+        server.region().entities.with_mut(orb, |orb| {
+            orb.delta = Vec3::new(0.4, 0.0, 0.0);
+        });
+        crate::interaction::run_entity_ticks(threads, server.region(), None);
+        assert_eq!(server.player(&client).experience.total, 7);
+        assert!(server.region().entities.get(orb).is_none());
+    }
+}
+
+#[test]
 fn an_orb_on_the_player_grants_experience_and_disappears() {
     let mut server = Harness::new(2);
     let client = server.join("Collector");
@@ -276,7 +298,7 @@ fn an_orb_on_the_player_grants_experience_and_disappears() {
     // 先走一次第 6 阶段，让客户端认识这颗球；捡起包只发给配对过的玩家。
     // Run phase 6 first so the client knows the orb; pickups reach paired players only.
     crate::entity_tracking::sync(server.region());
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     let player = server.player(&client);
     assert_eq!(player.experience.level, 1);
     assert_eq!(player.experience.total, 7);
@@ -326,7 +348,7 @@ fn an_orb_taken_before_pairing_sends_no_pickup_for_an_unknown_entity() {
     );
 
     let orb = server.spawn_entity(Entity::experience_orb(at, 7));
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     assert_eq!(server.player(&client).experience.total, 7, "经验照加");
     assert!(
         server.region().entities.get(orb).is_none(),
@@ -384,7 +406,7 @@ fn the_pickup_cooldown_blocks_a_second_orb_until_it_expires() {
     place_player(&mut server, client.id, at, 0);
 
     let first = server.spawn_entity(Entity::experience_orb(at, 7));
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     assert!(
         server.region().entities.get(first).is_none(),
         "捡走的球当场离表"
@@ -392,14 +414,14 @@ fn the_pickup_cooldown_blocks_a_second_orb_until_it_expires() {
     let _ = client.take_frames();
 
     let second = server.spawn_entity(Entity::experience_orb(at, 3));
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     assert_eq!(
         server.player(&client).experience.total,
         7,
         "冷却中不该加经验"
     );
     assert!(!server.region().entities.get(second).unwrap().removed);
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     assert_eq!(
         server.player(&client).experience.total,
         10,
@@ -448,7 +470,7 @@ fn a_damaged_mending_item_uses_the_orb_before_experience() {
     }
 
     let orb = server.spawn_entity(Entity::experience_orb(at, 7));
-    crate::drops::pickup_before_entities(server.region());
+    crate::drops::pickup_nearby(server.region());
     assert_eq!(server.player(&client).experience.total, 0, "经验全用来修补");
     assert!(
         server.region().entities.get(orb).is_none(),

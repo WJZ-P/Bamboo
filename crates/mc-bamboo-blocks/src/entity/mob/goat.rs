@@ -575,14 +575,15 @@ impl Behavior {
 ///
 /// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`, which ignores `isSilent`.
 pub(super) fn level_sound(cx: &mut Cx, sound: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
+    super::living::entity_sound(
+        cx.me,
+        cx.mob,
         sound,
+        mc_bamboo_data::sounds::NEUTRAL,
         volume,
         pitch,
-        position: cx.me.position,
-        hostile: false,
-        seed: None,
-    });
+        None,
+    );
 }
 
 // ---- LongJumpMidJump ----
@@ -1626,14 +1627,15 @@ pub(crate) fn play_eating_sound(me: &Entity, mob: &mut Mob, level_float: f32) {
     } else {
         "minecraft:entity.goat.eat"
     };
-    mob.events.push(MobEvent::Sound {
+    super::living::entity_sound(
+        me,
+        mob,
         sound,
-        volume: 1.0,
-        pitch: 0.8 + level_float * (1.2 - 0.8),
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+        mc_bamboo_data::sounds::NEUTRAL,
+        1.0,
+        0.8 + level_float * (1.2 - 0.8),
+        None,
+    );
 }
 
 /// 山羊的叫声：尖叫山羊各有一套。
@@ -1653,6 +1655,64 @@ pub(super) fn voice(mob: &Mob, voice: Voice) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_landing_and_ram_sounds_are_attached_to_the_goat() {
+        use mc_bamboo_data::sounds::NEUTRAL;
+        let mut level = crate::testing::TestLevel::new();
+        level.set(
+            BlockPos::new(1, 64, 0),
+            crate::BlockState(mc_bamboo_data::blocks::STONE),
+        );
+        let sounds = crate::entity::mob::brain::behavior_sounds(MobType::Goat, &mut level, |cx| {
+            let mut jump = LongJump {
+                chosen: Some(Vec3::new(1.0, 0.5, 0.0)),
+                ..LongJump::default()
+            };
+            long_jump_tick(&mut jump, cx, &goat_spec(cx.mob));
+            mid_jump_stop(cx);
+            let mut ram = PrepareRam {
+                reached_at: Some(0),
+                candidate: Some(RamCandidate {
+                    start: cx.me.block_position(),
+                    target_pos: BlockPos::new(5, 64, 0),
+                    target: 123,
+                }),
+            };
+            prepare_ram_tick(&mut ram, cx);
+            ram_tick(Vec3::new(-1.0, 0.0, 0.0), cx);
+        });
+        assert_eq!(
+            sounds,
+            [
+                ("minecraft:entity.goat.long_jump", NEUTRAL, 1.0),
+                ("minecraft:entity.goat.step", NEUTRAL, 2.0),
+                ("minecraft:entity.goat.prepare_ram", NEUTRAL, 1.0),
+                ("minecraft:entity.goat.ram_impact", NEUTRAL, 1.0),
+                ("minecraft:entity.goat.horn_break", NEUTRAL, 1.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn screaming_ram_impact_follows_the_attacker() {
+        let mut level = crate::testing::TestLevel::new();
+        level
+            .entities_mut_for_test()
+            .spawn(Entity::cow(Vec3::new(0.6, 64.0, 0.5)));
+        let sounds = crate::entity::mob::brain::behavior_sounds(MobType::Goat, &mut level, |cx| {
+            cx.mob.goat.screaming = true;
+            ram_tick(Vec3::new(-1.0, 0.0, 0.0), cx);
+        });
+        assert_eq!(
+            sounds,
+            [(
+                "minecraft:entity.goat.screaming.ram_impact",
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0
+            )]
+        );
+    }
 
     #[test]
     fn long_jump_checks_hard_entities_along_the_arc() {

@@ -60,6 +60,109 @@ fn two_players() -> (Harness, Client, Client) {
     (server, first, second)
 }
 
+#[test]
+fn recording_preserves_live_region_queries_and_writes() {
+    use mc_bamboo_blocks::{Level, recording::Recording};
+
+    let (mut server, first, second) = two_players();
+    let region = server.region();
+    let survivor = region.players.get_mut(&first.id).unwrap();
+    survivor.game_mode = GameMode::Survival;
+    survivor.is_op = false;
+    let uuid = *survivor.uuid.as_bytes();
+    region.players.get_mut(&second.id).unwrap().game_mode = GameMode::Creative;
+    region.global.has_ops = true;
+    region.global.properties.spawn_protection = 16;
+    region.global.difficulty = crate::world_state::Difficulty::Hard;
+
+    let meeting = mc_bamboo_data::poi::poi_type_id("meeting").unwrap();
+    region.poi.add(ABOVE, meeting);
+    let mut chest = crate::container::ContainerEntry::new(crate::container::ContainerKind::Chest);
+    chest.open_count = 2;
+    region.containers.insert(TWO_ABOVE, chest);
+    let (mut level, _) = region.block_level();
+    let mut recording = Recording::new(&mut level);
+    assert_eq!(recording.difficulty_id(), 3);
+    assert!(recording.spawn_protected(first.id.0, ABOVE));
+    let detected = recording.trial_spawner_players(ABOVE, 4.0);
+    assert_eq!(detected.len(), 1);
+    assert_eq!(detected[0].uuid, uuid);
+    assert!(recording.trial_spawner_players(ABOVE, 3.0).is_empty());
+    assert_eq!(recording.vault_players(ABOVE, 4.0).len(), 2);
+    assert_eq!(recording.container_open_count(TWO_ABOVE), 2);
+    recording.change_container_open_count(TWO_ABOVE, -1);
+    assert_eq!(recording.poi_type_at(ABOVE), Some(meeting));
+    assert!(recording.poi_take(ABOVE, 1 << meeting));
+    assert!(level.poi_release(ABOVE));
+    assert_eq!(level.container_open_count(TWO_ABOVE), 1);
+
+    let mut empty = Harness::new_loaded(3);
+    let (mut unloaded, _) = empty.region().block_level();
+    assert!(!Recording::new(&mut unloaded).chunk_is_loaded(ABOVE.chunk()));
+}
+
+#[test]
+fn parallel_view_reads_live_hives_and_power_before_movement() {
+    use mc_bamboo_blocks::{
+        behaviour::machines::beehive_entity::{BeehiveEntity, Occupant},
+        entity::{
+            Entity,
+            ctx::BlockView,
+            mob::{MobType, sulfur_cube},
+        },
+    };
+
+    let (mut server, _client) = settled();
+    let region = server.region();
+    let at = BlockPos::new(10, -60, 8);
+    for count in 2..=4 {
+        let pos = BlockPos::new(count, -60, 8);
+        let mut hive = BeehiveEntity::new(pos);
+        for _ in 0..count {
+            hive.store(Occupant::generated(0));
+        }
+        assert_eq!(hive.can_accept_bee(), count < 3);
+        region.block_entities.insert(Box::new(hive));
+    }
+    region.block_entities.remove(BlockPos::new(2, -60, 8));
+    region.chunks.set_block(ABOVE, blocks::REDSTONE_BLOCK);
+    let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(10.5, -60.0, 8.5));
+    cube.with_mob(|_, mob| {
+        mob.no_ai = true;
+        sulfur_cube::collect_equipment_changes(mob, ItemStack::new(items::TNT, 1));
+    });
+    let uid = region.entities.spawn(cube);
+    super::sample_cube_signals(region);
+    let check = |blocks: &dyn BlockView| {
+        for count in 2..=4 {
+            let pos = BlockPos::new(count, -60, 8);
+            assert_eq!(blocks.has_block_entity(pos), count != 2);
+            assert_eq!(blocks.beehive_full(pos), count == 3);
+        }
+        assert_eq!(blocks.best_own_or_neighbour_signal(at), 15);
+    };
+    super::with_entity_view(region, |view, _| {
+        check(view);
+        let mut calls = 0;
+        view.with_batch_view(&mut |batch| {
+            batch.with_parallel_entity_view(uid, &mut |inner| {
+                check(inner);
+                calls += 1;
+            });
+        });
+        assert_eq!(calls, 1);
+    });
+    let (mut level, ticks) = region.entity_level();
+    check(&mc_bamboo_blocks::World::new(&mut level, ticks));
+
+    super::parallel_entity_ticks(1, region, None);
+    let cube = region.entities.get(uid).unwrap();
+    let mob = cube.kind.mob().unwrap();
+    assert!(sulfur_cube::is_primed(&mob.sulfur_cube));
+    super::sample_cube_signals(region);
+    assert!(region.cube_signals.is_empty());
+}
+
 fn frame_of<P: ClientboundPacket>(packet: &P) -> Frame {
     Frame {
         id: P::ID,
@@ -269,6 +372,57 @@ fn stone_goes_on_top_of(state: u32) -> bool {
     let (mut server, client) = settled();
     set_block(&mut server, ABOVE, state);
     places_on_top(&mut server, &client, ABOVE, items::STONE)
+}
+
+#[test]
+fn vault_consumes_only_the_used_hand_after_the_action_finishes() {
+    use mc_bamboo_blocks::{
+        World,
+        behaviour::vault::{Vault, VaultBlockEntity},
+        state::{VAULT_STATE, VaultState},
+    };
+
+    for (mode, hand, remaining) in [
+        (GameMode::Survival, Hand::Main, 1),
+        (GameMode::Survival, Hand::Off, 1),
+        (GameMode::Creative, Hand::Off, 3),
+    ] {
+        let (mut server, client) = settled();
+        let player = player_mut(&mut server, &client);
+        player.game_mode = mode;
+        let used = player.inventory.hand_slot(hand);
+        let other = player.inventory.hand_slot(if hand == Hand::Main {
+            Hand::Off
+        } else {
+            Hand::Main
+        });
+        player.inventory.slots[used] = ItemStack::new(items::TRIAL_KEY, 3);
+        player.inventory.slots[other] = ItemStack::new(items::STONE, 4);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = World::new(&mut level, ticks);
+            let active = BlockState(blocks::VAULT).with(VAULT_STATE, VaultState::Active);
+            world.set_block_and_update(ABOVE, active);
+            let mut vault = Vault::read(
+                &mc_bamboo_nbt::Tag::Compound(Vec::new()),
+                VaultState::Active,
+            );
+            vault.config.key_item.count = 2;
+            world.set_block_entity(Box::new(VaultBlockEntity::new(ABOVE, vault)));
+        }
+        server.request(&client, use_item_on(hand, ABOVE, Direction::Up, 1));
+        server.tick();
+        assert_eq!(
+            BlockState(server.region().chunks.block(ABOVE).unwrap()).get(VAULT_STATE),
+            VaultState::Unlocking
+        );
+        let inventory = &player_mut(&mut server, &client).inventory;
+        assert_eq!(
+            inventory.slots[used],
+            ItemStack::new(items::TRIAL_KEY, remaining)
+        );
+        assert_eq!(inventory.slots[other], ItemStack::new(items::STONE, 4));
+    }
 }
 
 #[test]
@@ -2442,6 +2596,82 @@ fn with_component(item: i32, kind: i32, state: u32) -> ItemStack {
 }
 
 #[test]
+fn harvesting_honey_awards_the_original_item_once() {
+    use mc_bamboo_blocks::state::LEVEL_HONEY;
+
+    for (block, tool) in [
+        (blocks::BEE_NEST, items::GLASS_BOTTLE),
+        (blocks::BEEHIVE, items::SHEARS),
+    ] {
+        let (mut server, client) = settled();
+        set_block(
+            &mut server,
+            GROUND,
+            BlockState(block).with(LEVEL_HONEY, 5).0,
+        );
+        hold_stack(&mut server, &client, ItemStack::new(tool, 1));
+        click_top(&server, &client, GROUND, 1);
+        server.tick();
+        let stats = &server.player(&client).item_use_stats;
+        assert_eq!(stats.item_used(tool), 1);
+        assert_eq!(stats.item_used(items::HONEY_BOTTLE), 0);
+        assert_eq!(
+            block_at(&mut server, GROUND),
+            Some(BlockState(block).with(LEVEL_HONEY, 0).0)
+        );
+
+        hold_stack(&mut server, &client, ItemStack::new(tool, 1));
+        click_top(&server, &client, GROUND, 2);
+        server.tick();
+        assert_eq!(server.player(&client).item_use_stats.item_used(tool), 1);
+    }
+}
+
+#[test]
+fn adventure_nbt_checks_the_clicked_chest_and_its_live_items() {
+    use crate::container::{ContainerKind, entry_at};
+    use mc_bamboo_nbt::Tag;
+
+    let (mut server, client) = settled();
+    set_adventure(&mut server, &client);
+    set_block(&mut server, ABOVE, blocks::CHEST);
+    entry_at(server.region(), ABOVE, ContainerKind::Chest).slots[1] =
+        ItemStack::new(items::COAL, 2);
+    press_shift(&mut server, &client);
+    let mut expected = block_predicate(blocks::CHEST);
+    expected.nbt = Some(vec![
+        ("id".into(), Tag::String("minecraft:chest".into())),
+        ("x".into(), Tag::Int(ABOVE.x)),
+        (
+            "Items".into(),
+            Tag::List(vec![Tag::Compound(vec![(
+                "id".into(),
+                Tag::String("minecraft:diamond".into()),
+            )])]),
+        ),
+    ]);
+    let mut held = ItemStack::new(items::STONE, 1);
+    let mut bytes = Vec::new();
+    ComponentValue::CanPlaceOn(vec![expected.clone()]).write(&mut bytes);
+    held.added.push((kinds::CAN_PLACE_ON, bytes));
+    let mut bytes = Vec::new();
+    ComponentValue::CanBreak(vec![expected]).write(&mut bytes);
+    held.added.push((kinds::CAN_BREAK, bytes));
+    hold_stack(&mut server, &client, held.clone());
+    assert!(!super::adventure::can_break(server.region(), ABOVE, &held));
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    assert_eq!(block_at(&mut server, TWO_ABOVE), Some(blocks::AIR));
+
+    entry_at(server.region(), ABOVE, ContainerKind::Chest).slots[4] =
+        ItemStack::new(items::DIAMOND, 3);
+    assert!(super::adventure::can_break(server.region(), ABOVE, &held));
+    click_top(&server, &client, ABOVE, 2);
+    server.tick();
+    assert_eq!(block_at(&mut server, TWO_ABOVE), Some(blocks::STONE));
+}
+
+#[test]
 fn adventure_mode_places_stone_where_can_place_on_matches() {
     let (mut server, client) = settled();
     set_adventure(&mut server, &client);
@@ -2916,6 +3146,44 @@ fn a_spawn_egg_cannot_spawn_at_water_under_spawn_protection() {
     assert_eq!(entities, 0);
 }
 
+#[test]
+fn disabled_spawner_reports_only_to_the_clicking_player_without_spending_an_egg() {
+    use mc_bamboo_blocks::behaviour::machines::spawner::SpawnerBlockEntity;
+
+    let (mut server, client, observer) = two_players();
+    let _ = server
+        .world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::SPAWNER_BLOCKS_WORK, "false");
+    server.world.publish_global();
+    assert!(!server.region().global.block_rules.spawner_blocks_work);
+    set_block(&mut server, GROUND, blocks::SPAWNER);
+    server
+        .region()
+        .block_entities
+        .insert(Box::new(SpawnerBlockEntity::new(GROUND)));
+    let egg = ItemStack::new(items::COW_SPAWN_EGG, 2);
+    let player = player_mut(&mut server, &client);
+    player.game_mode = GameMode::Survival;
+    player.is_op = false;
+    let slot = player.inventory.hand_slot(Hand::Main);
+    player.inventory.slots[slot] = egg.clone();
+    click_top(&server, &client, GROUND, 1);
+    server.tick();
+    let expected = frame_of(&SystemChat {
+        content: &Component::translate("advMode.notEnabled.spawner", []),
+        overlay: false,
+    });
+    assert_eq!(
+        frames_with_id(&client.take_frames(), clientbound::SYSTEM_CHAT),
+        [&expected]
+    );
+    assert!(frames_with_id(&observer.take_frames(), clientbound::SYSTEM_CHAT).is_empty());
+    assert_eq!(player_mut(&mut server, &client).inventory.slots[slot], egg);
+}
+
 /// 牛的刷怪蛋：右键地面生成一头牛，生存模式消耗一个，之后的同步会把它发给客户端。
 #[test]
 fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {
@@ -2950,6 +3218,52 @@ fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {
     );
 }
 
+#[test]
+fn shearing_a_mooshroom_plays_its_sound_then_removes_it_before_any_tick() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_protocol::{codec::Reader, packet::play::RemoveEntities};
+    let (mut server, client) = settled();
+    hold(&server, &client, items::SHEARS);
+    server.tick();
+    let uid = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Mooshroom,
+        Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z),
+    ));
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    client.take_frames();
+
+    crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
+    server.region().links.flush();
+    let frames = client.take_frames();
+    assert!(server.region().entities.get(uid).is_none());
+    let sound = frames
+        .iter()
+        .position(|f| f.id == clientbound::SOUND_ENTITY)
+        .unwrap();
+    let mut r = Reader::new(&frames[sound].body);
+    assert_eq!(
+        r.varint().unwrap(),
+        1 + i32::from(sounds::sound_event("minecraft:entity.mooshroom.shear"))
+    );
+    assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+    assert_eq!(r.varint().unwrap(), uid);
+    let removed = frames
+        .iter()
+        .position(|f| f.id == clientbound::REMOVE_ENTITIES)
+        .unwrap();
+    assert_eq!(
+        frames[removed],
+        frame_of(&RemoveEntities { entity_ids: &[uid] })
+    );
+    assert!(sound < removed);
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    let later = client.take_frames();
+    assert!(frames_with_id(&later, clientbound::REMOVE_ENTITIES).is_empty());
+    assert!(frames_with_id(&later, clientbound::SOUND_ENTITY).is_empty());
+}
+
 /// 拿水桶右键一条鳕鱼：生存模式手里换成鳕鱼桶，鱼从世界消失。
 ///
 /// Water-bucketing a cod in survival: the hand becomes a cod bucket and the fish leaves.
@@ -2971,6 +3285,8 @@ fn a_water_bucket_picks_up_a_cod_and_discards_it() {
             mc_bamboo_blocks::entity::mob::MobType::Cod,
             Vec3::new(11.5, -59.0, 8.5),
         ));
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
     client.take_frames();
 
     crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
@@ -2981,6 +3297,14 @@ fn a_water_bucket_picks_up_a_cod_and_discards_it() {
     assert!(
         server.region().entities.get(uid).is_none(),
         "the cod should be gone"
+    );
+    server.region().links.flush();
+    let frames = client.take_frames();
+    let removed = frames_with_id(&frames, clientbound::REMOVE_ENTITIES);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(
+        *removed[0],
+        frame_of(&mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &[uid] })
     );
 }
 
@@ -4049,6 +4373,61 @@ fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
                 && entity.position == Vec3::new(10.5, -59.375, 8.5)
         }));
     }
+}
+
+/// 第一下刷动解包考古战利品表：`unpackLootTable` 先给刷的玩家触发 `GENERATE_LOOT`，「考古」
+/// 进度（`adventure/salvage_sherd`）的 `desert_pyramid` 判据达成；表清掉、东西进了方块实体。
+///
+/// The first stroke unpacks the archaeology table: `unpackLootTable` fires `GENERATE_LOOT`
+/// for the brushing player, so the `desert_pyramid` criterion of `adventure/salvage_sherd`
+/// is met; the table is cleared and the item sits in the block entity.
+#[test]
+fn the_first_brush_stroke_records_the_archaeology_loot_table() {
+    use mc_bamboo_advancements::AdvancementTree;
+    use mc_bamboo_blocks::{BlockEntity, World, brush::BrushableBlockEntity};
+    use mc_bamboo_nbt::Tag;
+
+    let (mut server, client) = settled();
+    look(&mut server, &client, -90.0, 29.0);
+    let saved = Tag::Compound(vec![
+        (
+            "LootTable".into(),
+            Tag::String("minecraft:archaeology/desert_pyramid".into()),
+        ),
+        ("LootTableSeed".into(), Tag::Long(42)),
+    ]);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_and_update(ABOVE, BlockState(blocks::SUSPICIOUS_SAND));
+        world.set_block_entity(Box::new(BrushableBlockEntity::read(ABOVE, &saved)));
+    }
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+    click_top(&server, &client, ABOVE, 1);
+    let index = AdvancementTree::global()
+        .index("minecraft:adventure/salvage_sherd")
+        .expect("内置进度");
+    let criterion_done = |server: &mut Harness| {
+        server
+            .player(&client)
+            .advancements
+            .progress
+            .get(&index)
+            .is_some_and(|progress| progress.is_criterion_done("desert_pyramid"))
+    };
+    for tick in 1..=5 {
+        server.tick();
+        assert_eq!(criterion_done(&mut server), tick == 5, "tick {tick}");
+    }
+    let entity = server
+        .region()
+        .block_entities
+        .get::<BrushableBlockEntity>(ABOVE)
+        .expect("还是可疑的沙子");
+    let saved = entity.write_additional().expect("能存");
+    assert!(saved.iter().all(|(key, _)| key != "LootTable"), "{saved:?}");
+    assert!(saved.iter().any(|(key, _)| key == "item"), "{saved:?}");
 }
 
 /// 刷普通方块刷满 200 刻：`ServerPlayer.completeUsingItem` 只在最后一刻给本人发一次事件 9，
@@ -5351,5 +5730,530 @@ fn real_explosion_block_experience_requires_player_indirect_source_and_chains_th
     assert_eq!(
         owner, None,
         "an ownerless blast leaves the chained TNT without an igniter"
+    );
+}
+
+/// 读盘后实体先于方块实体刻。只有读回相同 UUID 的心能保住这只嘎枝。
+/// Entities tick before block entities on load. The heart must name this creaking.
+#[test]
+fn creaking_protector_survives_reload_only_with_its_own_heart() {
+    use mc_bamboo_blocks::{
+        behaviour::{
+            machines::beehive_entity::BeehiveEntity,
+            misc::creaking_heart_entity::{CreakingHeartEntity, uuid_ints},
+        },
+        entity::{
+            Entity,
+            mob::{MobType, creaking, nbt},
+        },
+    };
+    use mc_bamboo_nbt::Tag;
+
+    for threads in [0, 1] {
+        let (mut server, _client) = settled();
+        let region = server.region();
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let home = BlockPos::new(4 + i * 2, -59, 8);
+            let mut mob = Entity::by_mob_type(
+                MobType::Creaking,
+                Vec3::new(f64::from(home.x) + 0.5, -60.0, 10.5),
+            );
+            let uuid = (i as u128 + 90).to_be_bytes();
+            mob.set_uuid(uuid);
+            mob.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if i != 4 {
+                    creaking::bind(mob, home);
+                }
+            });
+            let saved = nbt::write_mob(&mob.split()).unwrap();
+            let row = nbt::read_mob(&saved, "minecraft:creaking", 0)
+                .unwrap()
+                .unwrap();
+            ids.push(region.entities.spawn_row(row));
+            if i == 3 {
+                region
+                    .block_entities
+                    .insert(Box::new(BeehiveEntity::new(home)));
+            } else if i != 4 {
+                let mut heart = CreakingHeartEntity::new(home);
+                match i {
+                    0 => heart.set_creaking_info(uuid_ints(&uuid), false),
+                    1 => heart.set_creaking_info([4, 3, 2, 1], false),
+                    _ => {}
+                }
+                let tag = Tag::Compound(heart.additional());
+                region
+                    .block_entities
+                    .insert(Box::new(CreakingHeartEntity::read(home, &tag)));
+            }
+        }
+        for tick in 1..=20 {
+            super::run_entity_ticks(threads, region, None);
+            for (i, &uid) in ids.iter().enumerate() {
+                let valid = matches!(i, 0 | 4);
+                let entity = region.entities.get(uid);
+                if !valid && tick == 20 {
+                    assert!(entity.is_none());
+                    continue;
+                }
+                let mob = entity.as_ref().unwrap().kind.mob().unwrap();
+                assert_eq!(
+                    mob.health,
+                    if valid { 1.0 } else { 0.0 },
+                    "case {i} tick {tick}"
+                );
+                assert_eq!(mob.death_time, if valid { 0 } else { tick });
+            }
+        }
+    }
+}
+
+#[test]
+fn entity_sound_uses_the_original_id_range_and_excluded_player_without_tracking() {
+    use mc_bamboo_blocks::{Effect, level::EntitySound};
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, first, second) = two_players();
+    let origin = server.player(&second).position();
+    let sound = sounds::sound_event("minecraft:entity.allay.item_given");
+    for (dx, heard) in [(31.99, 1), (32.0, 0)] {
+        let event = EntitySound {
+            volume: 2.0,
+            except: Some(first.id.0),
+            ..EntitySound::new(
+                527,
+                origin.add(Vec3::new(dx, 0.0, 0.0)),
+                sound,
+                sounds::NEUTRAL,
+            )
+        };
+        super::send_effects(server.region(), None, &[Effect::EntitySound(event)]);
+        server.tick();
+        assert!(frames_with_id(&first.take_frames(), clientbound::SOUND_ENTITY).is_empty());
+        let frames = second.take_frames();
+        let packets = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+        assert_eq!(packets.len(), heard);
+        for packet in packets {
+            let mut r = Reader::new(&packet.body);
+            assert_eq!(r.varint().unwrap(), i32::from(sound) + 1);
+            assert_eq!(r.varint().unwrap(), i32::from(sounds::NEUTRAL.id()));
+            assert_eq!(r.varint().unwrap(), 527);
+        }
+    }
+}
+
+#[test]
+fn entity_sound_follows_a_silent_sheep_and_only_dyeing_excludes_the_actor() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, actor, observer) = two_players();
+    let pos = Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z);
+    let mut sheep = Entity::by_mob_type(MobType::Sheep, pos);
+    sheep.with_mob(|_, mob| mob.silent = true);
+    let uid = server.region().entities.spawn(sheep);
+    for (item, name, local) in [
+        (items::RED_DYE, "minecraft:item.dye.use", true),
+        (items::SHEARS, "minecraft:entity.sheep.shear", false),
+    ] {
+        hold(&server, &actor, item);
+        server.tick();
+        actor.take_frames();
+        observer.take_frames();
+        super::on_interact_entity(server.region(), actor.id, uid, Hand::Main, false);
+        server.tick();
+        for client in [&actor, &observer] {
+            let frames = client.take_frames();
+            let expected = i32::from(sounds::sound_event(name)) + 1;
+            assert!(
+                !frames_with_id(&frames, clientbound::SOUND)
+                    .iter()
+                    .any(|p| Reader::new(&p.body).varint().unwrap() == expected)
+            );
+            let heard = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+            assert_eq!(
+                heard.len(),
+                usize::from(!local || client.id != actor.id),
+                "{name} {:?}",
+                client.id
+            );
+            for packet in heard {
+                let mut r = Reader::new(&packet.body);
+                assert_eq!(r.varint().unwrap(), expected);
+                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+                assert_eq!(r.varint().unwrap(), uid);
+            }
+        }
+    }
+}
+
+#[test]
+fn entity_sound_for_frogspawn_uses_blocks_and_follows_the_frog() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{
+            MobType,
+            brain::{
+                Activity,
+                memory::{MemoryType, MemoryValue, PositionTracker, WalkTarget},
+            },
+        },
+    };
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, client) = settled();
+    let water = GROUND.relative(Direction::East);
+    set_block(&mut server, water, blocks::WATER);
+    let mut frog = Entity::by_mob_type(MobType::Frog, Vec3::new(11.5, -60.0, 8.5));
+    frog.on_ground = true;
+    frog.with_mob(|_, mob| {
+        let brain = mob.brain.as_mut().unwrap();
+        brain
+            .memories
+            .set(MemoryType::IsPregnant, MemoryValue::Unit);
+        brain.memories.set(
+            MemoryType::WalkTarget,
+            MemoryValue::Walk(WalkTarget {
+                target: PositionTracker::at_block(BlockPos::new(8, -60, 8)),
+                speed: 1.0,
+                close_enough: 0,
+            }),
+        );
+        brain.set_active_activity_if_possible(Activity::LaySpawn);
+    });
+    let uid = server.region().entities.spawn(frog);
+    server.tick();
+    assert_eq!(
+        block_at(&mut server, water.above()),
+        Some(blocks::FROGSPAWN)
+    );
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+    assert_eq!(packets.len(), 1);
+    let mut r = Reader::new(&packets[0].body);
+    assert_eq!(
+        r.varint().unwrap(),
+        i32::from(sounds::sound_event("minecraft:entity.frog.lay_spawn")) + 1
+    );
+    assert_eq!(r.varint().unwrap(), i32::from(sounds::BLOCKS.id()));
+    assert_eq!(r.varint().unwrap(), uid);
+}
+
+/// `ShelfBlock.useItemOn`：没通红石时手里那一堆和点中的一格对换（生存模式空手拿到架子上的
+/// 东西，创造模式往空格放东西手里留一份）；通了红石时单个架子的三格和快捷栏第 6–8 格对换。
+/// 每次都重发架子的方块实体数据。
+///
+/// `ShelfBlock.useItemOn`: unpowered, the held stack swaps with the clicked slot (survival
+/// gets the shelf's item, creative placing into an empty slot keeps a copy); powered, a lone
+/// shelf's three slots swap with hotbar slots 6–8. Each swap resends the block entity data.
+#[test]
+fn shelf_swaps_write_back_into_the_hand_and_hotbar() {
+    use mc_bamboo_blocks::state::{HORIZONTAL_FACING, POWERED};
+
+    let (mut server, client) = settled();
+    let shelf = BlockState(blocks::OAK_SHELF).with(HORIZONTAL_FACING, Direction::South);
+    set_block(&mut server, ABOVE, shelf.0);
+    let slots = |server: &mut Harness| {
+        crate::container::entry_at(
+            server.region(),
+            ABOVE,
+            crate::container::ContainerKind::Shelf,
+        )
+        .slots
+        .clone()
+    };
+    crate::container::entry_at(
+        server.region(),
+        ABOVE,
+        crate::container::ContainerKind::Shelf,
+    )
+    .slots[0] = ItemStack::new(items::DIRT, 1);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    hold_stack(&mut server, &client, ItemStack::new(items::DIAMOND, 2));
+    let left_third = (0.1, 0.5, 1.0);
+    client.take_frames();
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    let ids: Vec<i32> = client.take_frames().iter().map(|frame| frame.id).collect();
+    // `setChanged` 的 `sendBlockUpdated`：架子上的东西随方块实体数据发出去。
+    // `sendBlockUpdated` in `setChanged`: the shelf contents go out as block entity data.
+    assert!(
+        ids.contains(&clientbound::BLOCK_ENTITY_DATA),
+        "a shelf swap frames: {ids:?}"
+    );
+    assert_eq!(slots(&mut server)[0], ItemStack::new(items::DIAMOND, 2));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::DIRT, 1)
+    );
+
+    // 创造模式往空格放：架子拿到一份，手里还是原来那堆。
+    // Creative into an empty slot: the shelf gets a copy and the hand keeps its stack.
+    player_mut(&mut server, &client).game_mode = GameMode::Creative;
+    hold_stack(&mut server, &client, ItemStack::new(items::EMERALD, 3));
+    let right_third = (0.9, 0.5, 1.0);
+    server.request(&client, use_item_at(ABOVE, Direction::South, right_third));
+    server.tick();
+    assert_eq!(slots(&mut server)[2], ItemStack::new(items::EMERALD, 3));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::EMERALD, 3)
+    );
+
+    // 通了红石：架子三格换到快捷栏 6–8（菜单 42–44），快捷栏原来的东西上架。
+    // Powered: the three slots go to hotbar 6–8 (menu 42–44) and those slots go on the shelf.
+    set_block(&mut server, ABOVE, shelf.with(POWERED, true).0);
+    player_mut(&mut server, &client).inventory.slots[43] = ItemStack::new(items::GOLD_INGOT, 4);
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    assert_eq!(
+        slots(&mut server),
+        vec![
+            ItemStack::empty(),
+            ItemStack::new(items::GOLD_INGOT, 4),
+            ItemStack::empty(),
+        ]
+    );
+    let player = player_mut(&mut server, &client);
+    assert_eq!(
+        player.inventory.slots[42],
+        ItemStack::new(items::DIAMOND, 2)
+    );
+    assert_eq!(player.inventory.slots[43], ItemStack::empty());
+    assert_eq!(
+        player.inventory.slots[44],
+        ItemStack::new(items::EMERALD, 3)
+    );
+}
+
+/// `BoneMealItem.useOn` 经整条右键路径：生存模式对小麦用一次只少一个（`growCrop` 里的
+/// `shrink(1)`，游戏层不再另扣），创造模式不少；点在石头上不算用掉。
+///
+/// Bone meal through the whole click path: survival spends exactly one on wheat (the
+/// `shrink(1)` inside `growCrop`, with no second shrink in the game layer), creative spends
+/// none, and stone takes none.
+#[test]
+fn bone_meal_spends_one_on_a_crop_in_survival_only() {
+    let wheat = |server: &mut Harness| {
+        block_at(server, ABOVE)
+            .map(|id| mc_bamboo_blocks::BlockState(id).get(mc_bamboo_blocks::state::AGE_7))
+    };
+    for (mode, left) in [(GameMode::Survival, 2), (GameMode::Creative, 3)] {
+        let (mut server, client) = settled();
+        set_block(&mut server, GROUND, blocks::FARMLAND);
+        set_block(&mut server, ABOVE, blocks::WHEAT);
+        {
+            let player = player_mut(&mut server, &client);
+            player.game_mode = mode;
+            let main = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[main] = ItemStack::new(items::BONE_MEAL, 3);
+        }
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        assert!(
+            wheat(&mut server).is_some_and(|age| age > 0),
+            "{mode:?} grew the wheat"
+        );
+        let held = server.player(&client).inventory.held(Hand::Main).clone();
+        assert_eq!(
+            (held.item, held.count),
+            (items::BONE_MEAL, left),
+            "{mode:?}"
+        );
+
+        set_block(&mut server, ABOVE, blocks::STONE);
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 2));
+        server.tick();
+        assert_eq!(
+            server.player(&client).inventory.held(Hand::Main).count,
+            left
+        );
+    }
+}
+
+/// `ComposterBlock.useItemOn`：生存模式往堆肥桶里放一颗种子就少一颗（`itemStack.consume(1,
+/// player)`），创造模式不少。
+///
+/// Survival composting spends one seed (`itemStack.consume(1, player)`); creative spends none.
+#[test]
+fn composting_spends_one_item_in_survival_only() {
+    for (mode, left) in [(GameMode::Survival, 2), (GameMode::Creative, 3)] {
+        let (mut server, client) = settled();
+        set_block(&mut server, ABOVE, blocks::COMPOSTER);
+        {
+            let player = player_mut(&mut server, &client);
+            player.game_mode = mode;
+            let main = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[main] = ItemStack::new(items::WHEAT_SEEDS, 3);
+        }
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        let level = block_at(&mut server, ABOVE).map(|id| {
+            mc_bamboo_blocks::BlockState(id).get(mc_bamboo_blocks::state::LEVEL_COMPOSTER)
+        });
+        assert_eq!(level, Some(1), "{mode:?}");
+        let held = server.player(&client).inventory.held(Hand::Main).clone();
+        assert_eq!(
+            (held.item, held.count),
+            (items::WHEAT_SEEDS, left),
+            "{mode:?}"
+        );
+    }
+}
+
+/// `SweetBerryBushBlock.useWithoutItem` / `CaveVines.use`：玩家空手右键先按
+/// `harvest/sweet_berry_bush`（熟透的先掉一个，再掉 1 到 2 个，两堆）或 `harvest/cave_vine`（一个）掉
+/// 果子，再把方块改成摘过的样子。
+///
+/// A player's bare-handed harvest drops the berries from the `block_interact` tables first —
+/// one extra for a ripe bush plus 1–2, or one glow berry — then marks the block picked.
+#[test]
+fn harvesting_berries_drops_them_from_the_interact_tables() {
+    let harvest = |state: u32| {
+        let (mut server, client) = settled();
+        player_mut(&mut server, &client).game_mode = GameMode::Survival;
+        set_block(&mut server, ABOVE, state);
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        let dropped: Vec<(i32, i32)> = server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|entity| entity.ground().map(|g| (g.stack.item, g.stack.count)))
+            .collect();
+        (block_at(&mut server, ABOVE), dropped)
+    };
+    let ripe = mc_bamboo_blocks::BlockState(blocks::SWEET_BERRY_BUSH)
+        .with(mc_bamboo_blocks::state::AGE_3, 3);
+    let picked = ripe.with(mc_bamboo_blocks::state::AGE_3, 1);
+    // 两个池各掉一堆，不合并：熟透的那一个，再加 1 到 2 个。
+    // Each pool drops its own stack, unmerged: the ripe one, then 1–2.
+    let (bush, berries) = harvest(ripe.0);
+    assert_eq!(bush, Some(picked.0));
+    assert_eq!(berries.len(), 2, "{berries:?}");
+    assert_eq!(berries[0], (items::SWEET_BERRIES, 1));
+    assert_eq!(berries[1].0, items::SWEET_BERRIES);
+    assert!((1..=2).contains(&berries[1].1), "{berries:?}");
+
+    let half = ripe.with(mc_bamboo_blocks::state::AGE_3, 2);
+    let (_, berries) = harvest(half.0);
+    assert_eq!(berries.len(), 1, "{berries:?}");
+    assert!((1..=2).contains(&berries[0].1), "{berries:?}");
+
+    let vines = mc_bamboo_blocks::BlockState(blocks::CAVE_VINES)
+        .with(mc_bamboo_blocks::state::BERRIES, true);
+    let (vine, glow) = harvest(vines.0);
+    assert_eq!(
+        vine,
+        Some(vines.with(mc_bamboo_blocks::state::BERRIES, false).0)
+    );
+    assert_eq!(glow, vec![(items::GLOW_BERRIES, 1)]);
+}
+
+#[test]
+fn parallel_creaking_checks_the_bound_uuid_each_tick() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::creaking_heart_entity::{CreakingHeartEntity, uuid_ints},
+        entity::{
+            Entity,
+            mob::{MobType, creaking},
+        },
+    };
+    let mut region = crate::region::Region::new(2, 20, false);
+    region.tick_levels.disable();
+    let home = BlockPos::new(0, 64, 0);
+    let mut entity = Entity::by_mob_type(MobType::Creaking, Vec3::new(3.5, 61.0, 0.5));
+    entity.with_mob(|_, mob| creaking::bind(mob, home));
+    let id = region.entities.spawn(entity);
+    let uuid = uuid_ints(&region.entities.public_at(id).unwrap().uuid);
+    let mut heart = CreakingHeartEntity::new(home);
+    heart.set_creaking_info(uuid, true);
+    region.block_entities.insert(Box::new(heart));
+    let _ = super::parallel_entity_ticks(1, &mut region, None);
+    let health = |region: &crate::region::Region| {
+        region.entities.get(id).unwrap().kind.mob().unwrap().health
+    };
+    assert_eq!(health(&region), 1.0);
+    let mut other = uuid;
+    other[3] ^= 1;
+    region
+        .block_entities
+        .get_mut::<CreakingHeartEntity>(home)
+        .unwrap()
+        .set_creaking_info(other, true);
+    region.tick = region.tick.plus(1);
+    let _ = super::parallel_entity_ticks(1, &mut region, None);
+    assert_eq!(health(&region), 0.0);
+}
+
+/// 尖啸体在方块实体阶段警告玩家。官方 `ServerPlayer.tick`（推进 `WardenSpawnTracker`）在同一刻
+/// 更早的实体阶段，所以警告那一刻结束时，追踪器和写进存档的都是刚警告完的 0 / 200，下一刻
+/// 才是 1 / 199。
+///
+/// A shrieker warns the player in the block entity phase. Official `ServerPlayer.tick`
+/// (which advances the `WardenSpawnTracker`) runs earlier in the same tick, in the entity
+/// phase, so at the end of the warning tick the tracker, and the save, hold the fresh 0 / 200;
+/// 1 / 199 comes a tick later.
+#[test]
+fn a_shrieker_warning_is_saved_as_the_block_entity_phase_left_it() {
+    use mc_bamboo_blocks::{
+        World,
+        behaviour::misc::sculk_shrieker::SculkShriekerEntity,
+        game_event::{GameEvent, dispatch::EventContext},
+        state::CAN_SUMMON,
+    };
+
+    let (mut server, client) = settled();
+    let shrieker = BlockPos::new(12, -60, 8);
+    set_block(
+        &mut server,
+        shrieker,
+        BlockState(blocks::SCULK_SHRIEKER).with(CAN_SUMMON, true).0,
+    );
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_entity(Box::new(SculkShriekerEntity::new(shrieker)));
+        // 感测体激活后发出的 `sculk_sensor_tendrils_clicking`，源是这名玩家。
+        // The `sculk_sensor_tendrils_clicking` an activated sensor emits, sourced by the player.
+        world.game_event(
+            GameEvent::SculkSensorTendrilsClicking,
+            Vec3::new(12.5, -59.5, 11.5),
+            EventContext {
+                source_player: Some(client.id.0),
+                ..Default::default()
+            },
+        );
+    }
+    let mut warned = None;
+    for _ in 0..20 {
+        server.tick();
+        let tracker = player_mut(&mut server, &client).warden_spawn_tracker;
+        if tracker.warning_level() == 1 {
+            warned = Some(tracker);
+            break;
+        }
+    }
+    let warned = warned.expect("the shrieker warns the player");
+    assert_eq!(
+        (warned.ticks_since_last_warning, warned.cooldown_ticks),
+        (0, 200)
+    );
+    let saved = crate::player_save::runtime_player_data(player_mut(&mut server, &client));
+    assert_eq!(
+        (
+            saved.warden_spawn_tracker.ticks_since_last_warning,
+            saved.warden_spawn_tracker.warning_level,
+            saved.warden_spawn_tracker.cooldown_ticks,
+        ),
+        (0, 1, 200)
+    );
+    server.tick();
+    let next = player_mut(&mut server, &client).warden_spawn_tracker;
+    assert_eq!(
+        (next.ticks_since_last_warning, next.cooldown_ticks),
+        (1, 199)
     );
 }

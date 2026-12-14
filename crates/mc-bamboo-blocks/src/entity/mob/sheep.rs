@@ -16,7 +16,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    CowVariant, Mob, MobEvent, MobType,
+    Mob, MobType,
     attributes::Attributes,
     goals::{Goal, GoalSelector, WrappedGoal},
     interact::{MobInteractRequest, MobInteraction},
@@ -107,6 +107,19 @@ pub(crate) fn set_color_uid(
     target: crate::entity::EntityUid,
     color: i32,
 ) {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::DYE != 0
+        && let Some(row) = world.entity(target)
+        && let Some(mob) = row.kind.mob()
+        && mob.mob_type == super::MobType::Sheep
+        && hooks.notify(
+            Subject::of(&row, mob.mob_type.entity_type()),
+            EntityEvent::Dye(None, self::color(mob).id(), color),
+        )
+    {
+        return;
+    }
     world.with_entity_mut(target, &mut |entity| {
         entity.with_mob(|_, mob| {
             if mob.mob_type == super::MobType::Sheep {
@@ -125,20 +138,45 @@ pub fn set_sheared(mob: &mut Mob, sheared: bool) {
     }
 }
 
+/// `SheepColorSpawnRules.getSheepColorConfiguration` 的三种气候，按群系标签分。
+///
+/// The three climates of `SheepColorSpawnRules.getSheepColorConfiguration`, by biome tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Climate {
+    Temperate,
+    Warm,
+    Cold,
+}
+
+impl Climate {
+    /// 先看 `#spawns_warm_variant_farm_animals`，再看 `#spawns_cold_variant_farm_animals`。
+    ///
+    /// `#spawns_warm_variant_farm_animals` first, then `#spawns_cold_variant_farm_animals`.
+    pub fn of_biome(biome: i32) -> Self {
+        if super::spawn::biome_tag_contains("minecraft:spawns_warm_variant_farm_animals", biome) {
+            Self::Warm
+        } else if super::spawn::biome_tag_contains(
+            "minecraft:spawns_cold_variant_farm_animals",
+            biome,
+        ) {
+            Self::Cold
+        } else {
+            Self::Temperate
+        }
+    }
+}
+
 /// `SheepColorSpawnRules.getSheepColor`：按群系选一组权重，先抽外层（总权重 100），
 /// 抽到常见色时再按 499:1 抽一次粉色。
 ///
 /// `SheepColorSpawnRules.getSheepColor`: one draw over the outer weights (100 total) and,
 /// for the common colour, a second 499:1 draw against pink.
-pub(super) fn spawn_color(
-    climate: CowVariant,
-    random: &dyn crate::random::RandomSource,
-) -> DyeColor {
+pub(super) fn spawn_color(climate: Climate, random: &dyn crate::random::RandomSource) -> DyeColor {
     use DyeColor::{Black, Brown, Gray, LightGray, White};
     let (singles, common) = match climate {
-        CowVariant::Temperate => ([(Black, 5), (Gray, 5), (LightGray, 5), (Brown, 3)], White),
-        CowVariant::Warm => ([(Gray, 5), (LightGray, 5), (White, 5), (Black, 3)], Brown),
-        CowVariant::Cold => ([(LightGray, 5), (Gray, 5), (White, 5), (Brown, 3)], Black),
+        Climate::Temperate => ([(Black, 5), (Gray, 5), (LightGray, 5), (Brown, 3)], White),
+        Climate::Warm => ([(Gray, 5), (LightGray, 5), (White, 5), (Black, 3)], Brown),
+        Climate::Cold => ([(LightGray, 5), (Gray, 5), (White, 5), (Brown, 3)], Black),
     };
     let mut selection = random.next_int(100);
     for (color, weight) in singles {
@@ -158,7 +196,16 @@ pub(super) fn spawn_color(
 ///
 /// `Sheep.ate`: regrow wool, and a baby that can age up gains 60 seconds.
 pub(super) fn ate(me: &mut Entity, mob: &mut Mob) {
-    set_sheared(mob, false);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if !(hooks::active(hooks::REGROW)
+        && is_sheared(mob)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Regrow,
+        ))
+    {
+        set_sheared(mob, false);
+    }
     if mob.is_baby() && !mob.age_locked {
         super::interact::age_up(me, mob, 60, false);
     }
@@ -217,10 +264,24 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
     if mob.is_dead_or_dying() || is_sheared(mob) || color(mob) == dye {
         return MobInteraction::pass();
     }
-    mob.events.push(MobEvent::PlayerSound {
-        sound: "minecraft:item.dye.use",
-        position: me.position,
-    });
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::DYE)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Dye(Some(req.player_uid), color(mob).id(), dye.id()),
+        )
+    {
+        return MobInteraction::pass();
+    }
+    super::living::entity_sound(
+        me,
+        mob,
+        "minecraft:item.dye.use",
+        mc_bamboo_data::sounds::PLAYERS,
+        1.0,
+        1.0,
+        Some(req.player_uid),
+    );
     set_color(mob, dye);
     MobInteraction {
         result: InteractionResult::Success,
@@ -239,27 +300,24 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me.position,
-            "minecraft:entity.sheep.shear",
-            dispenser,
-        );
+        super::interact::shear_sound(world, mob, me, "minecraft:entity.sheep.shear", dispenser);
         super::EntityLootRequest::new("minecraft:shearing/sheep", me, mob, Some(tool.clone()))
     }) else {
         return;
     };
     let position = request.origin;
-    let drops = world.entity_loot_drops(request);
+    // 剪毛事件已经算过（也可能改过）掉落时用它，否则这里求表。
+    // Use the drops the shear event computed (and maybe edited); otherwise roll the table.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
     let at = position.add(mc_bamboo_core::Vec3::new(0.0, 1.0, 0.0));
     for drop in drops {
         for _ in 0..drop.count {
             let mut single = drop.clone();
             single.count = 1;
-            let Some(id) = world.spawn_at_location(at, single) else {
+            let Some(id) = world.drop_from_entity(entity, at, single) else {
                 continue;
             };
             let random = &mut entity.random;
@@ -386,6 +444,73 @@ mod tests {
         assert_eq!(mob.wool, 5);
     }
 
+    /// 染色和剪毛的音效挂在羊身上（官方 `Level.playSound(except, sheep, ..)` →
+    /// `sound_entity`）：染色音源 `PLAYERS`、不发给染色的玩家；玩家剪是 `PLAYERS`，
+    /// 发射器剪是 `BLOCKS`，都不排除谁。
+    ///
+    /// The dye and shear sounds are attached to the sheep (vanilla
+    /// `Level.playSound(except, sheep, ..)` → `sound_entity`): dyeing uses `PLAYERS` and
+    /// skips the dyeing player; a player's shear uses `PLAYERS`, a dispenser's `BLOCKS`, and
+    /// neither skips anyone.
+    #[test]
+    fn dye_and_shear_sounds_are_attached_to_the_sheep() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::sounds;
+
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let me = crate::entity::Entity::by_mob_type(MobType::Sheep, at);
+        let entity_sound = |sound, source, except| crate::level::EntitySound {
+            except,
+            ..crate::level::EntitySound::on(&me, sounds::sound_event(sound), source)
+        };
+        let mut mob = Mob::new(MobType::Sheep);
+        let request = MobInteractRequest {
+            player_uid: 7,
+            player_uuid: [7; 16],
+            hand: mc_bamboo_core::Hand::Main,
+            held: ItemStack::new(items::RED_DYE, 1),
+            other_item: items::AIR,
+            creative: false,
+            position: at,
+            player_height: 1.8,
+            sneaking: false,
+            difficulty: 2,
+            hit_pos: None,
+            spectator: false,
+        };
+        interact_dye(&me, &mut mob, &request);
+        assert_eq!(
+            mob.events,
+            [super::super::MobEvent::EntitySound(entity_sound(
+                "minecraft:item.dye.use",
+                sounds::PLAYERS,
+                Some(7)
+            ))]
+        );
+
+        for (dispenser, source) in [(false, sounds::PLAYERS), (true, sounds::BLOCKS)] {
+            let mut mob = Mob::new(MobType::Sheep);
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            super::super::interact::shear_sound(
+                &mut world,
+                &mut mob,
+                &me,
+                "minecraft:entity.sheep.shear",
+                dispenser,
+            );
+            let sound = entity_sound("minecraft:entity.sheep.shear", source, None);
+            if dispenser {
+                assert_eq!(world.drain_effects(), [crate::Effect::EntitySound(sound)]);
+                assert!(mob.events.is_empty());
+            } else {
+                assert_eq!(mob.events, [super::super::MobEvent::EntitySound(sound)]);
+                assert!(world.drain_effects().is_empty());
+            }
+        }
+    }
+
     #[test]
     fn eat_block_rechecks_the_live_block_before_mutating() {
         let mut level = crate::testing::TestLevel::new();
@@ -393,8 +518,8 @@ mod tests {
         level.set(pos, crate::BlockState(mc_bamboo_data::blocks::GRASS_BLOCK));
         let mut ticks = crate::BlockTicks::default();
         let mut world = crate::world::World::new(&mut level, &mut ticks);
-        super::super::living::apply_eat_block(&mut world, pos, true);
-        super::super::living::apply_eat_block(&mut world, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
         assert_eq!(
             world.block_state(pos),
             crate::BlockState(mc_bamboo_data::blocks::DIRT)

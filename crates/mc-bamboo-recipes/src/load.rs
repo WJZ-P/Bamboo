@@ -474,10 +474,10 @@ impl<'a> Decoder<'a, '_> {
             },
             "smithing_trim" => {
                 let pattern = ident(text(field(v, "pattern")?)?)?;
-                if !mc_bamboo_data::registries::SYNCED_REGISTRIES
-                    .iter()
-                    .find(|r| r.name == "minecraft:trim_pattern")
-                    .is_some_and(|r| r.entries.contains(&pattern.as_str()))
+                // 按当前世界的盔甲纹饰表校验：包加的图案也能用。
+                // Checked against the bound world's trim patterns, so pack patterns work too.
+                if mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::TRIM_PATTERN, &pattern)
+                    .is_none()
                 {
                     return Err(format!("unknown trim pattern {pattern}"));
                 }

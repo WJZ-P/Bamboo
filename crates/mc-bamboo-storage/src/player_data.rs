@@ -39,15 +39,13 @@ const DEFAULT_WALK_SPEED: f32 = 0.1;
 /// 官方玩家血量（`LivingEntity` 的 `Health`）。
 const DEFAULT_HEALTH: f32 = 20.0;
 /// 官方 `Player.airSupply` 的默认值。
-const DEFAULT_AIR: i16 = 300;
+const DEFAULT_AIR: i32 = 300;
 
 /// 编解码失败的原因。输入当成不可信数据，所有分支返回 `Result`，不 panic。
 #[derive(Debug, thiserror::Error)]
 pub enum PlayerDataError {
     #[error("player NBT file error: {0}")]
     File(#[from] FileError),
-    #[error("player NBT root name is {0:?}, expected an empty string")]
-    RootName(String),
     #[error("player data field {name}: {message}")]
     Malformed { name: &'static str, message: String },
     #[error("cannot encode an item: {0}")]
@@ -65,6 +63,12 @@ pub enum PlayerDataError {
 /// * `preserved` 是本层不认识的顶层键，重新编码时原样写回。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerData {
+    /// 读档时读不出来（缺键或坏值）、官方按缺省处理的几项。只在 `decode` 里置位，
+    /// 编码不看它。
+    ///
+    /// Fields that did not read (missing or malformed) and that vanilla replaces with a
+    /// default. Only `decode` sets them; encoding ignores them.
+    pub unread: Unread,
     pub data_version: i32,
     pub uuid: [i32; 4],
     pub position: [f64; 3],
@@ -72,7 +76,7 @@ pub struct PlayerData {
     pub rotation: [f32; 2],
     pub fall_distance: f64,
     pub fire: i16,
-    pub air: i16,
+    pub air: i32,
     /// `Entity.TicksFrozen`，只在大于 0 时写。
     pub ticks_frozen: i32,
     pub on_ground: bool,
@@ -83,6 +87,9 @@ pub struct PlayerData {
     /// `Entity.tags`: the `/tag` tags in official `HashSet` iteration order. Vanilla
     /// omits the key when the set is empty.
     pub tags: Vec<String>,
+    /// 读档时重建的桶和树，不单独写入存档。
+    /// Buckets and trees rebuilt on load, never saved separately.
+    pub tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     pub health: f32,
     pub hurt_time: i16,
     pub death_time: i16,
@@ -377,10 +384,10 @@ impl RespawnConfig {
         let Tag::Compound(entries) = tag else {
             return None;
         };
-        let (dimension, pos) = global_pos(tag).ok()?;
+        let (dimension, pos) = global_pos(tag)?;
         field_of(entries, "dimension")?;
         let angle = |key: &'static str, limit: f32| -> Option<f32> {
-            let value = number(field_of(entries, key)?)? as f32;
+            let value = codec_f32(field_of(entries, key)?)?;
             (-limit..=limit).contains(&value).then_some(value)
         };
         let yaw = angle("yaw", 180.0)?;
@@ -424,9 +431,31 @@ impl Abilities {
     }
 }
 
+/// 玩家文件里读不出来的几项，进服时官方各自取缺省：
+/// `PrepareSpawnTask` 的 `ServerPlayer.SavedPosition`（维度、位置、朝向）、
+/// `ServerPlayer.readPlayerMode`（游戏模式）和 `Entity.load` 的 `UUID`。
+///
+/// Player file fields that did not read; on join vanilla defaults each one on its own:
+/// the `ServerPlayer.SavedPosition` of `PrepareSpawnTask` (dimension, position, rotation),
+/// `ServerPlayer.readPlayerMode` (game mode) and the `UUID` of `Entity.load`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// `Dimension`：进世界出生点的维度。 / `Dimension`: join the world spawn's dimension.
+    pub dimension: bool,
+    /// `Pos`：在世界出生点找落点。 / `Pos`: find a landing at the world spawn.
+    pub position: bool,
+    /// `Rotation`：用世界出生点的朝向。 / `Rotation`: use the world spawn's angles.
+    pub rotation: bool,
+    /// `playerGameType`：用服务端默认游戏模式。 / `playerGameType`: the server default mode.
+    pub game_type: bool,
+    /// `UUID`：官方不改实体的 UUID。 / `UUID`: vanilla keeps the entity's UUID.
+    pub uuid: bool,
+}
+
 impl Default for PlayerData {
     fn default() -> Self {
         Self {
+            unread: Unread::default(),
             data_version: version::DATA_VERSION,
             uuid: [0; 4],
             position: [0.0, 0.0, 0.0],
@@ -440,6 +469,7 @@ impl Default for PlayerData {
             invulnerable: false,
             portal_cooldown: 0,
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             health: DEFAULT_HEALTH,
             hurt_time: 0,
             death_time: 0,
@@ -551,22 +581,23 @@ impl PlayerData {
         write_compressed("", &self.encode(), Compression::Gzip).map_err(PlayerDataError::File)
     }
 
-    /// 从官方 gzip 文件字节解码。不认识的键原样保留，坏字段返回 `Err`。
+    /// 从官方 gzip 文件字节解码。不认识的键原样保留。根名字照官方
+    /// `NbtIo.readUnnamedTag`（`StringTag.skipString`）跳过，不检查。
+    ///
+    /// Decode official gzip file bytes. Unknown keys are kept. The root name is skipped
+    /// unchecked, as vanilla `NbtIo.readUnnamedTag` (`StringTag.skipString`) does.
     pub fn from_gzip(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (name, entries) =
+        let (_name, entries) =
             read_compressed(bytes, Compression::Gzip, Accounter::uncompressed_quota())?;
-        if !name.is_empty() {
-            return Err(PlayerDataError::RootName(name));
-        }
         Self::decode(&Tag::Compound(entries))
     }
 
-    /// 从未压缩的带名字 NBT 字节解码（对拍和单元测试用）。
+    /// 从未压缩的带名字 NBT 字节解码（对拍和单元测试用），根名字同样跳过。
+    ///
+    /// Decode uncompressed named NBT bytes (oracle and unit tests); the root name is skipped
+    /// as well.
     pub fn from_named(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::uncompressed_quota())?;
-        if !name.is_empty() {
-            return Err(PlayerDataError::RootName(name));
-        }
+        let (_name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::uncompressed_quota())?;
         Self::decode(&Tag::Compound(entries))
     }
 
@@ -606,7 +637,9 @@ impl PlayerData {
         );
         push(&mut root, "fall_distance", zero_double(self.fall_distance));
         push(&mut root, "Fire", Tag::Short(self.fire));
-        push(&mut root, "Air", Tag::Short(self.air));
+        // `Entity.saveWithoutId`：`putShort("Air", (short) getAirSupply())`，按位截断。
+        // `Entity.saveWithoutId`: `putShort("Air", (short) getAirSupply())`, keeping the low bits.
+        push(&mut root, "Air", Tag::Short(self.air as i16));
         if self.ticks_frozen > 0 {
             push(&mut root, "TicksFrozen", Tag::Int(self.ticks_frozen));
         }
@@ -764,41 +797,65 @@ impl PlayerData {
     /// 从根复合标签解码。缺字段用官方 `ValueInput.get*Or` 的默认值。
     pub fn decode(root: &Tag) -> Result<Self, PlayerDataError> {
         let entries = compound(root, "root")?;
-        let mut data = Self::default();
-        data.data_version = opt_int(entries, "DataVersion", version::DATA_VERSION)?;
-        data.uuid = uuid(entries)?;
-        data.position = doubles3(entries, "Pos")?;
-        data.motion = doubles3(entries, "Motion")?;
-        data.rotation = floats2(entries, "Rotation")?;
-        data.fall_distance = opt_f64(entries, "fall_distance", 0.0)?;
-        data.fire = opt_short(entries, "Fire", 0)?;
-        data.air = opt_short(entries, "Air", DEFAULT_AIR)?;
-        data.ticks_frozen = opt_int(entries, "TicksFrozen", 0)?;
-        data.on_ground = opt_bool(entries, "OnGround", false)?;
-        data.invulnerable = opt_bool(entries, "Invulnerable", false)?;
-        data.portal_cooldown = opt_int(entries, "PortalCooldown", 0)?;
-        data.tags = decode_tags(field_of(entries, "Tags"));
-        data.health = opt_f32(entries, "Health", DEFAULT_HEALTH)?;
-        data.hurt_time = opt_short(entries, "HurtTime", 0)?;
-        data.death_time = opt_short(entries, "DeathTime", 0)?;
-        data.absorption = opt_f32(entries, "AbsorptionAmount", 0.0)?;
-        data.fall_flying = opt_bool(entries, "FallFlying", false)?;
-        data.selected_item_slot = opt_int(entries, "SelectedItemSlot", 0)?;
-        data.sleep_timer = opt_short(entries, "SleepTimer", 0)?;
-        data.sleeping_pos = block_pos(field_of(entries, "sleeping_pos"), "sleeping_pos").ok();
-        data.xp_p = opt_f32(entries, "XpP", 0.0)?;
-        data.xp_level = opt_int(entries, "XpLevel", 0)?;
-        data.xp_total = opt_int(entries, "XpTotal", 0)?;
-        data.xp_seed = opt_int(entries, "XpSeed", data.xp_seed)?;
-        data.score = opt_int(entries, "Score", DEFAULT_SCORE)?;
-        data.last_death_location = match field_of(entries, "LastDeathLocation") {
-            Some(tag) => Some(global_pos(tag)?),
-            None => None,
+        // `get*Or` 字段照 `TagValueInput`：数值标签走 `NumericTag` 的取值（浮点先
+        // `Mth.floor`，短整数 / 字节取低位），不是数值标签按缺省。
+        // `get*Or` fields follow `TagValueInput`: a numeric tag goes through the `NumericTag`
+        // accessors (floats through `Mth.floor`, shorts and bytes keep the low bits), anything
+        // else reads as the default.
+        let mut data = Self {
+            data_version: get_int_or(entries, "DataVersion", version::DATA_VERSION),
+            ..Self::default()
         };
-        data.food_level = opt_int(entries, "foodLevel", DEFAULT_FOOD_LEVEL)?;
-        data.food_tick_timer = opt_int(entries, "foodTickTimer", 0)?;
-        data.food_saturation = opt_f32(entries, "foodSaturationLevel", 5.0)?;
-        data.food_exhaustion = opt_f32(entries, "foodExhaustionLevel", 0.0)?;
+        // 用 codec 读的字段照 `TagValueInput.read`：取 `DataResult` 的部分结果（列表长了截前
+        // 几个），连部分结果都没有就当这一项没有，整份文件照样读进来。`Entity.load` 对
+        // `Pos` / `Motion` / `Rotation` 用 `orElse(ZERO)`，`UUID` 读不出来不改；进服时
+        // `SavedPosition` 的三项另记在 `unread` 里。
+        // Codec fields follow `TagValueInput.read`: the `DataResult` partial result is kept (a
+        // longer list keeps its leading elements) and without one only that field is absent; the
+        // rest of the file still loads. `Entity.load` takes `orElse(ZERO)` for `Pos` / `Motion`
+        // / `Rotation` and leaves the UUID alone when `UUID` does not read; the three
+        // `SavedPosition` parts used on join are recorded in `unread`.
+        match fixed_ints::<4>(field_of(entries, "UUID")) {
+            Some(uuid) => data.uuid = uuid,
+            None => data.unread.uuid = true,
+        }
+        match fixed_doubles::<3>(field_of(entries, "Pos")) {
+            Some(position) => data.position = position,
+            None => data.unread.position = true,
+        }
+        data.motion = fixed_doubles::<3>(field_of(entries, "Motion")).unwrap_or([0.0; 3]);
+        match fixed_floats::<2>(field_of(entries, "Rotation")) {
+            Some(rotation) => data.rotation = rotation,
+            None => data.unread.rotation = true,
+        }
+        data.fall_distance = get_double_or(entries, "fall_distance", 0.0);
+        data.fire = get_short_or(entries, "Fire", 0);
+        // `Entity.load` 用 `getIntOr("Air", getMaxAirSupply())` 读，写的时候才截成 short。
+        // `Entity.load` reads `getIntOr("Air", getMaxAirSupply())`; only the save narrows it.
+        data.air = get_int_or(entries, "Air", DEFAULT_AIR);
+        data.ticks_frozen = get_int_or(entries, "TicksFrozen", 0);
+        data.on_ground = get_boolean_or(entries, "OnGround", false);
+        data.invulnerable = get_boolean_or(entries, "Invulnerable", false);
+        data.portal_cooldown = get_int_or(entries, "PortalCooldown", 0);
+        data.tags = data.tag_capacity.read(field_of(entries, "Tags"));
+        data.health = get_float_or(entries, "Health", DEFAULT_HEALTH);
+        data.hurt_time = get_short_or(entries, "HurtTime", 0);
+        data.death_time = get_short_or(entries, "DeathTime", 0);
+        data.absorption = get_float_or(entries, "AbsorptionAmount", 0.0);
+        data.fall_flying = get_boolean_or(entries, "FallFlying", false);
+        data.selected_item_slot = get_int_or(entries, "SelectedItemSlot", 0);
+        data.sleep_timer = get_short_or(entries, "SleepTimer", 0);
+        data.sleeping_pos = fixed_ints::<3>(field_of(entries, "sleeping_pos"));
+        data.xp_p = get_float_or(entries, "XpP", 0.0);
+        data.xp_level = get_int_or(entries, "XpLevel", 0);
+        data.xp_total = get_int_or(entries, "XpTotal", 0);
+        data.xp_seed = get_int_or(entries, "XpSeed", data.xp_seed);
+        data.score = get_int_or(entries, "Score", DEFAULT_SCORE);
+        data.last_death_location = field_of(entries, "LastDeathLocation").and_then(global_pos);
+        data.food_level = get_int_or(entries, "foodLevel", DEFAULT_FOOD_LEVEL);
+        data.food_tick_timer = get_int_or(entries, "foodTickTimer", 0);
+        data.food_saturation = get_float_or(entries, "foodSaturationLevel", 5.0);
+        data.food_exhaustion = get_float_or(entries, "foodExhaustionLevel", 0.0);
         data.attributes = field_of(entries, "attributes").cloned();
         if let Some(Tag::List(items)) = field_of(entries, "post_effects") {
             data.post_effects = items
@@ -826,17 +883,26 @@ impl PlayerData {
         // 都按空肩处理，坏数据也不 panic。
         data.shoulder_left = shoulder_tag(entries, "ShoulderEntityLeft");
         data.shoulder_right = shoulder_tag(entries, "ShoulderEntityRight");
-        data.dimension = opt_string(entries, "Dimension", OVERWORLD)?;
-        data.game_type = opt_int(entries, "playerGameType", DEFAULT_GAME_TYPE)?;
-        data.previous_game_type = match field_of(entries, "previousPlayerGameType") {
-            // Codec.INT 调 Number.intValue；Long 只取低 32 位。
-            // Codec.INT reads Number.intValue, using the low 32 bits of a Long.
-            Some(Tag::Long(value)) => Some(*value as i32),
-            tag => tag.and_then(number).map(|value| value as i32),
-        };
-        data.seen_credits = opt_bool(entries, "seenCredits", false)?;
+        // `Level.RESOURCE_KEY_CODEC`：标识符读得出来才算（`the_nether` 补成
+        // `minecraft:the_nether`）。
+        // `Level.RESOURCE_KEY_CODEC`: only a valid identifier reads (`the_nether` becomes
+        // `minecraft:the_nether`).
+        match field_of(entries, "Dimension").and_then(codec_identifier) {
+            Some(dimension) => data.dimension = dimension,
+            None => data.unread.dimension = true,
+        }
+        // `ServerPlayer.readPlayerMode`：`GameType.LEGACY_ID_CODEC` 读不出来是 null。
+        // `ServerPlayer.readPlayerMode`: null when `GameType.LEGACY_ID_CODEC` does not read.
+        match field_of(entries, "playerGameType").and_then(codec_int) {
+            Some(id) => data.game_type = legacy_game_type(id),
+            None => data.unread.game_type = true,
+        }
+        data.previous_game_type = field_of(entries, "previousPlayerGameType")
+            .and_then(codec_int)
+            .map(legacy_game_type);
+        data.seen_credits = get_boolean_or(entries, "seenCredits", false);
         data.entered_nether_pos = match field_of(entries, "entered_nether_pos") {
-            Some(_) => doubles3(entries, "entered_nether_pos").ok(),
+            tag @ Some(_) => fixed_doubles::<3>(tag),
             None => None,
         };
         data.respawn = field_of(entries, "respawn").and_then(RespawnConfig::from_tag);
@@ -847,14 +913,17 @@ impl PlayerData {
             _ => None,
         };
         data.spawn_extra_particles_on_fall =
-            opt_bool(entries, "spawn_extra_particles_on_fall", false)?;
+            get_boolean_or(entries, "spawn_extra_particles_on_fall", false);
         data.warden_spawn_tracker =
             decode_warden_spawn_tracker(field_of(entries, "warden_spawn_tracker"));
-        if let Some(tag) = field_of(entries, "abilities") {
-            data.abilities = decode_abilities(tag)?;
-        } else {
-            data.abilities = Abilities::for_game_type(data.game_type);
-        }
+        // `read("abilities", Abilities.Packed.CODEC).ifPresent(apply)`：不是复合标签和缺键
+        // 一样，玩家留着按游戏模式的能力。
+        // `read("abilities", Abilities.Packed.CODEC).ifPresent(apply)`: a non-compound is the
+        // same as a missing key; the player keeps the game mode's abilities.
+        data.abilities = match field_of(entries, "abilities") {
+            Some(Tag::Compound(entries)) => decode_abilities(entries),
+            _ => Abilities::for_game_type(data.game_type),
+        };
 
         let inventory = field_of(entries, "Inventory").cloned();
         let ender = field_of(entries, "EnderItems").cloned();
@@ -943,38 +1012,32 @@ fn shoulder_tag(entries: &[(String, Tag)], key: &str) -> Option<Tag> {
     }
 }
 
-/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进 `HashSet`（按它的遍历顺序
-/// 排、去重）；不是列表时按空，列表里不是字符串的元素丢掉（`resultOrPartial`）。
+/// `Abilities.Packed.CODEC`：七项都是 `ExtraCodecs.optionalAlwaysPresentFieldOf`，哪一项读坏
+/// 那一项取缺省，其余照读。
 ///
-/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the `HashSet` one by one (in
-/// its iteration order, deduplicated); a non-list reads as empty and non-string elements
-/// are dropped (`resultOrPartial`).
-fn decode_tags(tag: Option<&Tag>) -> Vec<String> {
-    let Some(Tag::List(values)) = tag else {
-        return Vec::new();
-    };
-    let strings = values
-        .iter()
-        .filter_map(|value| match value {
-            Tag::String(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
-}
-
-fn decode_abilities(tag: &Tag) -> Result<Abilities, PlayerDataError> {
-    let entries = compound(tag, "abilities")?;
+/// `Abilities.Packed.CODEC`: all seven fields are `ExtraCodecs.optionalAlwaysPresentFieldOf`;
+/// a malformed field takes its default and the others still read.
+fn decode_abilities(entries: &[(String, Tag)]) -> Abilities {
     let default = Abilities::default();
-    Ok(Abilities {
-        invulnerable: opt_bool(entries, "invulnerable", default.invulnerable)?,
-        flying: opt_bool(entries, "flying", default.flying)?,
-        may_fly: opt_bool(entries, "mayfly", default.may_fly)?,
-        instabuild: opt_bool(entries, "instabuild", default.instabuild)?,
-        may_build: opt_bool(entries, "mayBuild", default.may_build)?,
-        fly_speed: opt_f32(entries, "flySpeed", default.fly_speed)?,
-        walk_speed: opt_f32(entries, "walkSpeed", default.walk_speed)?,
-    })
+    let flag = |key: &str, default: bool| {
+        field_of(entries, key)
+            .and_then(codec_bool)
+            .unwrap_or(default)
+    };
+    let speed = |key: &str, default: f32| {
+        field_of(entries, key)
+            .and_then(codec_f32)
+            .unwrap_or(default)
+    };
+    Abilities {
+        invulnerable: flag("invulnerable", default.invulnerable),
+        flying: flag("flying", default.flying),
+        may_fly: flag("mayfly", default.may_fly),
+        instabuild: flag("instabuild", default.instabuild),
+        may_build: flag("mayBuild", default.may_build),
+        fly_speed: speed("flySpeed", default.fly_speed),
+        walk_speed: speed("walkSpeed", default.walk_speed),
+    }
 }
 
 /// 解 `warden_spawn_tracker`：缺字段回默认 0，坏值回默认值。
@@ -1062,24 +1125,50 @@ fn bad(name: &'static str, message: impl Into<String>) -> PlayerDataError {
     }
 }
 
-/// `GlobalPos.CODEC`：复合标签里的 `dimension` 字符串和 `pos` 三个 int。
-/// 客户端 / 存档里来的坏值一律报错，不悄悄丢掉。
-fn global_pos(tag: &Tag) -> Result<(String, [i32; 3]), PlayerDataError> {
-    let entries = compound(tag, "LastDeathLocation")?;
-    let dimension = opt_string(entries, "dimension", OVERWORLD)?;
-    let pos = block_pos(field_of(entries, "pos"), "LastDeathLocation")?;
-    Ok((dimension, pos))
+/// `GlobalPos.MAP_CODEC`：`dimension`（`Level.RESOURCE_KEY_CODEC`）和 `pos`（`BlockPos.CODEC`）
+/// 两项都要读得出来；`pos` 长了取前三个。读不出来是 `None`。
+///
+/// `GlobalPos.MAP_CODEC`: both `dimension` (`Level.RESOURCE_KEY_CODEC`) and `pos`
+/// (`BlockPos.CODEC`) must read; a longer `pos` keeps its first three. `None` otherwise.
+fn global_pos(tag: &Tag) -> Option<(String, [i32; 3])> {
+    let Tag::Compound(entries) = tag else {
+        return None;
+    };
+    let dimension = codec_identifier(field_of(entries, "dimension")?)?;
+    let pos = fixed_ints::<3>(field_of(entries, "pos"))?;
+    Some((dimension, pos))
 }
 
-fn block_pos(tag: Option<&Tag>, key: &'static str) -> Result<[i32; 3], PlayerDataError> {
+/// `Identifier.CODEC`：字符串而且是合法标识符，没写命名空间补 `minecraft:`。
+///
+/// `Identifier.CODEC`: a string holding a valid identifier, `minecraft:` added when the
+/// namespace is omitted.
+fn codec_identifier(tag: &Tag) -> Option<String> {
     match tag {
-        Some(Tag::IntArray(values)) if values.len() == 3 => Ok([values[0], values[1], values[2]]),
-        Some(Tag::List(values)) if values.len() == 3 => Ok([
-            as_int(&values[0], key)?,
-            as_int(&values[1], key)?,
-            as_int(&values[2], key)?,
-        ]),
-        _ => Err(bad(key, "expected a three-int pos")),
+        Tag::String(raw) => mc_bamboo_protocol::components::cursor::parse_identifier(raw).ok(),
+        _ => None,
+    }
+}
+
+/// `Codec.INT`：数值标签的 `Number.intValue()`（浮点截断、饱和，长整数取低 32 位）。
+///
+/// `Codec.INT`: `Number.intValue()` of a numeric tag (floats truncate and saturate, a long
+/// keeps its low 32 bits).
+fn codec_int(tag: &Tag) -> Option<i32> {
+    match tag {
+        Tag::Long(value) => Some(*value as i32),
+        _ => number(tag).map(|value| value as i32),
+    }
+}
+
+/// `GameType.byId`：越界按 `OutOfBoundsStrategy.ZERO` 回到生存（0）。
+///
+/// `GameType.byId`: out of range falls back to survival (0) by `OutOfBoundsStrategy.ZERO`.
+fn legacy_game_type(id: i32) -> i32 {
+    if (0..=3).contains(&id) {
+        id
+    } else {
+        DEFAULT_GAME_TYPE
     }
 }
 
@@ -1103,12 +1192,24 @@ fn number(tag: &Tag) -> Option<f64> {
     }
 }
 
+/// 官方 `Number.intValue()`：长整数截低 32 位（`(int) long`），浮点数饱和截断。
+///
+/// Official `Number.intValue()`: a long keeps its low 32 bits (`(int) long`), floating
+/// point values truncate and saturate.
 fn as_int(tag: &Tag, name: &'static str) -> Result<i32, PlayerDataError> {
-    number(tag)
-        .map(|value| value as i32)
-        .ok_or_else(|| bad(name, "expected a number"))
+    match tag {
+        Tag::Long(value) => Ok(*value as i32),
+        _ => number(tag)
+            .map(|value| value as i32)
+            .ok_or_else(|| bad(name, "expected a number")),
+    }
 }
 
+/// codec 读的 int（`Codec.INT` 经 `NbtOps`，装箱后 `Number.intValue()`）：浮点截断，
+/// 不是数字报错。
+///
+/// An int read through a codec (`Codec.INT` via `NbtOps`, the boxed `Number.intValue()`):
+/// floating point truncates, anything but a number is an error.
 fn opt_int(
     entries: &[(String, Tag)],
     key: &'static str,
@@ -1120,115 +1221,145 @@ fn opt_int(
     }
 }
 
-fn opt_short(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: i16,
-) -> Result<i16, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag)
-            .map(|value| value as i16)
-            .ok_or_else(|| bad(key, "expected a number")),
-        None => Ok(default),
-    }
+/// 官方 `NumericTag.intValue()`：字节、短整数、整数照原值，长整数取低 32 位，
+/// 浮点数 `Mth.floor` 后饱和成 int（NaN 得 0）。
+///
+/// Official `NumericTag.intValue()`: bytes, shorts and ints as they are, a long keeps its low
+/// 32 bits, floating point goes through `Mth.floor` and saturates to an int (NaN gives 0).
+fn numeric_int(tag: &Tag) -> Option<i32> {
+    Some(match tag {
+        Tag::Byte(v) => i32::from(*v),
+        Tag::Short(v) => i32::from(*v),
+        Tag::Int(v) => *v,
+        Tag::Long(v) => *v as i32,
+        Tag::Float(v) => f64::from(*v).floor() as i32,
+        Tag::Double(v) => v.floor() as i32,
+        _ => return None,
+    })
 }
 
-fn opt_f32(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: f32,
-) -> Result<f32, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag)
-            .map(|value| value as f32)
-            .ok_or_else(|| bad(key, "expected a number")),
-        None => Ok(default),
-    }
+/// 官方 `NumericTag.floatValue()`：长整数直接转 float（不经 double），双精度舍入成 float。
+///
+/// Official `NumericTag.floatValue()`: a long converts to float directly (not through
+/// double), a double rounds to float.
+fn numeric_float(tag: &Tag) -> Option<f32> {
+    Some(match tag {
+        Tag::Byte(v) => f32::from(*v),
+        Tag::Short(v) => f32::from(*v),
+        Tag::Int(v) => *v as f32,
+        Tag::Long(v) => *v as f32,
+        Tag::Float(v) => *v,
+        Tag::Double(v) => *v as f32,
+        _ => return None,
+    })
 }
 
-fn opt_f64(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: f64,
-) -> Result<f64, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag).ok_or_else(|| bad(key, "expected a number")),
-        None => Ok(default),
-    }
+/// `TagValueInput.getIntOr`：不是数值标签就用缺省值。
+/// `TagValueInput.getIntOr`: anything but a numeric tag reads as the default.
+fn get_int_or(entries: &[(String, Tag)], key: &str, default: i32) -> i32 {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .unwrap_or(default)
 }
 
-fn opt_bool(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: bool,
-) -> Result<bool, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag)
-            .map(|value| value != 0.0)
-            .ok_or_else(|| bad(key, "expected a number for a boolean")),
-        None => Ok(default),
-    }
+/// `TagValueInput.getShortOr`：`NumericTag.shortValue()`，即 `intValue()` 的低 16 位。
+/// `TagValueInput.getShortOr`: `NumericTag.shortValue()`, the low 16 bits of `intValue()`.
+fn get_short_or(entries: &[(String, Tag)], key: &str, default: i16) -> i16 {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .map_or(default, |value| value as i16)
 }
 
-fn opt_string(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: &str,
-) -> Result<String, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(Tag::String(value)) => Ok(value.clone()),
-        Some(_) => Err(bad(key, "expected a string")),
-        None => Ok(default.to_owned()),
-    }
+/// `TagValueInput.getBooleanOr`：`NumericTag.byteValue() != 0`，只看 `intValue()` 的低 8 位。
+/// `TagValueInput.getBooleanOr`: `NumericTag.byteValue() != 0`, only the low 8 bits of
+/// `intValue()` count.
+fn get_boolean_or(entries: &[(String, Tag)], key: &str, default: bool) -> bool {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .map_or(default, |value| value as i8 != 0)
 }
 
-fn uuid(entries: &[(String, Tag)]) -> Result<[i32; 4], PlayerDataError> {
-    let Some(tag) = field_of(entries, "UUID") else {
-        return Ok([0; 4]);
-    };
-    let Tag::IntArray(values) = tag else {
-        return Err(bad("UUID", "expected an int array"));
-    };
-    if values.len() != 4 {
-        return Err(bad("UUID", "expected 4 ints"));
-    }
-    Ok([values[0], values[1], values[2], values[3]])
+/// `TagValueInput.getFloatOr`。 / `TagValueInput.getFloatOr`.
+fn get_float_or(entries: &[(String, Tag)], key: &str, default: f32) -> f32 {
+    field_of(entries, key)
+        .and_then(numeric_float)
+        .unwrap_or(default)
 }
 
-/// `Vec3.CODEC` / `Vec2.CODEC`：`Codec.DOUBLE.listOf()` 加 `Util.fixedSize(3)`，
-/// 但 `NbtOps` 也接受三种数字数组。长度不对返回 `Err`。
-fn doubles3(entries: &[(String, Tag)], key: &'static str) -> Result<[f64; 3], PlayerDataError> {
-    let values = numeric_list(entries, key)?;
-    if values.len() != 3 {
-        return Err(bad(key, "expected 3 doubles"));
-    }
-    Ok([values[0], values[1], values[2]])
+/// `TagValueInput.getDoubleOr`。 / `TagValueInput.getDoubleOr`.
+fn get_double_or(entries: &[(String, Tag)], key: &str, default: f64) -> f64 {
+    field_of(entries, key).and_then(number).unwrap_or(default)
 }
 
-fn floats2(entries: &[(String, Tag)], key: &'static str) -> Result<[f32; 2], PlayerDataError> {
-    let values = numeric_list(entries, key)?;
-    if values.len() != 2 {
-        return Err(bad(key, "expected 2 floats"));
-    }
-    Ok([values[0] as f32, values[1] as f32])
+/// `Codec.FLOAT` 经 `NbtOps.getNumberValue`：装箱后 `Number.floatValue()`，长整数直接转 float。
+///
+/// `Codec.FLOAT` through `NbtOps.getNumberValue`: the boxed `Number.floatValue()`, a long
+/// converting to float directly.
+fn codec_f32(tag: &Tag) -> Option<f32> {
+    numeric_float(tag)
 }
 
-fn numeric_list(entries: &[(String, Tag)], key: &'static str) -> Result<Vec<f64>, PlayerDataError> {
-    let default_len = if key == "Rotation" { 2 } else { 3 };
-    let Some(tag) = field_of(entries, key) else {
-        return Ok(vec![0.0; default_len]);
-    };
-    let values: Vec<Tag> = match tag {
+/// codec 读的布尔（`Codec.BOOL` 经 `NbtOps.getBooleanValue`）：数值不等于 0 就是真。
+///
+/// A boolean read through a codec (`Codec.BOOL` via `NbtOps.getBooleanValue`): any nonzero
+/// number is true.
+fn codec_bool(tag: &Tag) -> Option<bool> {
+    number(tag).map(|value| value != 0.0)
+}
+
+/// `NbtOps` 的列表视图（`getList`）：列表原样，三种数字数组逐个展开；别的标签不是列表。
+///
+/// The `NbtOps` list view (`getList`): a list as is, the three numeric arrays element by
+/// element; any other tag is not a list.
+fn list_view(tag: &Tag) -> Option<Vec<Tag>> {
+    Some(match tag {
         Tag::List(values) => values.clone(),
         Tag::ByteArray(values) => values.iter().map(|v| Tag::Byte(*v)).collect(),
         Tag::IntArray(values) => values.iter().map(|v| Tag::Int(*v)).collect(),
         Tag::LongArray(values) => values.iter().map(|v| Tag::Long(*v)).collect(),
-        _ => return Err(bad(key, "expected a list of numbers")),
-    };
-    values
+        _ => return None,
+    })
+}
+
+/// `Util.fixedSize`：长了取前 `N` 个当部分结果，短了读不出来。
+///
+/// `Util.fixedSize`: a longer list keeps its first `N` as the partial result; a shorter one
+/// does not read.
+fn fixed_size<T: Copy + Default, const N: usize>(values: &[T]) -> Option<[T; N]> {
+    let mut out = [T::default(); N];
+    out.copy_from_slice(values.get(..N)?);
+    Some(out)
+}
+
+/// `Vec3.CODEC`（`Codec.DOUBLE.listOf()` 加 `fixedSize`）：`ListCodec` 跳过读不出来的元素，
+/// 剩下的按 `fixedSize` 取。
+///
+/// `Vec3.CODEC` (`Codec.DOUBLE.listOf()` plus `fixedSize`): `ListCodec` skips elements that
+/// do not read and `fixedSize` applies to the rest.
+fn fixed_doubles<const N: usize>(tag: Option<&Tag>) -> Option<[f64; N]> {
+    let values: Vec<f64> = list_view(tag?)?.iter().filter_map(number).collect();
+    fixed_size(&values)
+}
+
+/// `Vec2.CODEC`（`Codec.FLOAT.listOf()` 加 `fixedSize`），同 [`fixed_doubles`]。
+///
+/// `Vec2.CODEC` (`Codec.FLOAT.listOf()` plus `fixedSize`), as [`fixed_doubles`].
+fn fixed_floats<const N: usize>(tag: Option<&Tag>) -> Option<[f32; N]> {
+    let values: Vec<f32> = list_view(tag?)?.iter().filter_map(codec_f32).collect();
+    fixed_size(&values)
+}
+
+/// `Codec.INT_STREAM` 加 `fixedSize`（`UUIDUtil.CODEC`、`BlockPos.CODEC`）：`DynamicOps.getIntStream`
+/// 要每个元素都是数字，否则整个读不出来。
+///
+/// `Codec.INT_STREAM` plus `fixedSize` (`UUIDUtil.CODEC`, `BlockPos.CODEC`):
+/// `DynamicOps.getIntStream` needs every element to be a number, else nothing reads.
+fn fixed_ints<const N: usize>(tag: Option<&Tag>) -> Option<[i32; N]> {
+    let values = list_view(tag?)?
         .iter()
-        .map(|tag| number(tag).ok_or_else(|| bad(key, "expected a number")))
-        .collect()
+        .map(codec_int)
+        .collect::<Option<Vec<i32>>>()?;
+    fixed_size(&values)
 }
 
 /// 从游戏层的公开值造一份玩家存档（只是转换函数，不接进进服 / 离服流程）。
@@ -1507,16 +1638,98 @@ mod tests {
         );
     }
 
+    /// 根名字不是空串也照读（官方 `NbtIo.readUnnamedTag` 跳过根名）。
+    ///
+    /// A root name other than the empty string still reads (vanilla
+    /// `NbtIo.readUnnamedTag` skips the root name).
     #[test]
-    fn bad_field_types_return_errors_without_panicking() {
-        let tag = Tag::Compound(vec![
-            ("UUID".to_owned(), Tag::Int(5)),
-            ("Pos".to_owned(), Tag::String("oops".to_owned())),
-            ("Health".to_owned(), Tag::String("oops".to_owned())),
+    fn a_named_root_still_reads() {
+        let data = sample();
+        let bytes = write_compressed("Player", &data.encode(), Compression::Gzip).unwrap();
+        assert_eq!(PlayerData::from_gzip(&bytes).unwrap(), data);
+        let mut plain = Vec::new();
+        mc_bamboo_nbt::write_named("Player", &data.encode(), &mut plain);
+        assert_eq!(PlayerData::from_named(&plain).unwrap(), data);
+    }
+
+    /// 用 codec 读的字段读坏只让那一项缺省（`TagValueInput.read` 取部分结果），整份照读。
+    ///
+    /// A malformed codec field defaults only that field (`TagValueInput.read` keeps the
+    /// partial result); the rest of the file still reads.
+    #[test]
+    fn malformed_codec_fields_default_only_that_field() {
+        let compound = |entries: Vec<(&str, Tag)>| {
+            Tag::Compound(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            )
+        };
+        let tag = compound(vec![
+            ("UUID", Tag::Int(5)),
+            ("Pos", Tag::String("oops".to_owned())),
+            (
+                "Rotation",
+                Tag::List(vec![Tag::Float(45.0), Tag::Float(-10.0), Tag::Float(3.0)]),
+            ),
+            ("Motion", Tag::List(vec![Tag::Double(0.5)])),
+            ("Dimension", Tag::String("the_nether".to_owned())),
+            ("playerGameType", Tag::Int(7)),
+            ("previousPlayerGameType", Tag::String("1".to_owned())),
+            (
+                "abilities",
+                compound(vec![
+                    ("flying", Tag::String("yes".to_owned())),
+                    ("mayfly", Tag::Byte(1)),
+                    ("flySpeed", Tag::Float(0.2)),
+                ]),
+            ),
+            (
+                "LastDeathLocation",
+                compound(vec![
+                    ("dimension", Tag::String("minecraft:the_end".to_owned())),
+                    ("pos", Tag::IntArray(vec![7, 8, 9, 10])),
+                ]),
+            ),
+            ("Health", Tag::String("oops".to_owned())),
+            ("XpLevel", Tag::Int(7)),
         ]);
-        assert!(PlayerData::decode(&tag).is_err());
-        let tag = Tag::Compound(vec![("UUID".to_owned(), Tag::IntArray(vec![1, 2]))]);
-        assert!(PlayerData::decode(&tag).is_err());
+        let data = PlayerData::decode(&tag).unwrap();
+        assert_eq!(
+            data.unread,
+            Unread {
+                uuid: true,
+                position: true,
+                ..Unread::default()
+            }
+        );
+        assert_eq!(data.position, [0.0; 3]);
+        assert_eq!(data.rotation, [45.0, -10.0]);
+        assert_eq!(data.motion, [0.0; 3]);
+        assert_eq!(data.dimension, "minecraft:the_nether");
+        assert_eq!(data.game_type, 0);
+        assert_eq!(data.previous_game_type, None);
+        assert!(!data.abilities.flying);
+        assert!(data.abilities.may_fly);
+        assert_eq!(data.abilities.fly_speed, 0.2);
+        assert_eq!(
+            data.last_death_location,
+            Some(("minecraft:the_end".to_owned(), [7, 8, 9]))
+        );
+        assert_eq!(data.health, DEFAULT_HEALTH);
+        assert_eq!(data.xp_level, 7);
+        let empty = PlayerData::decode(&Tag::Compound(Vec::new())).unwrap();
+        assert_eq!(
+            empty.unread,
+            Unread {
+                dimension: true,
+                position: true,
+                rotation: true,
+                game_type: true,
+                uuid: true,
+            }
+        );
     }
 
     /// `ShoulderEntityLeft` / `Right`：整只鹦鹉的 NBT 存读往返，空肩不写键。
@@ -1563,6 +1776,45 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// `get*Or` 字段照 `NumericTag`：浮点先 `Mth.floor`，short / byte 取低位，`Air` 读成 int、
+    /// 写的时候才截成 short；不是数值标签按缺省，不让整份存档读失败。
+    ///
+    /// `get*Or` fields follow `NumericTag`: floats through `Mth.floor`, shorts and bytes keep
+    /// the low bits, `Air` reads as an int and is narrowed only when written; a non-numeric tag
+    /// reads as the default instead of failing the whole file.
+    #[test]
+    fn get_or_fields_follow_numeric_tag_narrowing() {
+        let root = Tag::Compound(vec![
+            ("Fire".into(), Tag::Int(40_000)),
+            ("Air".into(), Tag::Int(70_000)),
+            ("HurtTime".into(), Tag::Float(-0.5)),
+            ("SleepTimer".into(), Tag::Long(65_537)),
+            ("OnGround".into(), Tag::Int(256)),
+            ("FallFlying".into(), Tag::Double(-0.25)),
+            ("TicksFrozen".into(), Tag::Double(-2.5)),
+            ("XpP".into(), Tag::Long((1_i64 << 60) + (1_i64 << 36) + 1)),
+            ("Health".into(), Tag::String("5".into())),
+        ]);
+        let data = PlayerData::decode(&root).unwrap();
+        assert_eq!(data.fire, -25_536);
+        assert_eq!(data.air, 70_000);
+        assert_eq!(data.hurt_time, -1);
+        assert_eq!(data.sleep_timer, 1);
+        assert!(!data.on_ground);
+        assert!(data.fall_flying);
+        assert_eq!(data.ticks_frozen, -3);
+        assert_eq!(data.xp_p, ((1_i64 << 60) + (1_i64 << 37)) as f32);
+        assert_eq!(data.health, DEFAULT_HEALTH);
+        let Tag::Compound(written) = data.encode() else {
+            panic!("player data encodes to a compound");
+        };
+        assert!(
+            written
+                .iter()
+                .any(|(key, value)| key == "Air" && *value == Tag::Short(4_464))
+        );
     }
 
     #[test]

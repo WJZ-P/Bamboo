@@ -14,6 +14,45 @@ use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, per
 use serde_json::Value as Json;
 
 const ARGUMENT_CASES: &[&str] = &[
+    "item replace entity @s hotbar.0 from entity @s {type:contents,slot_source:{type:empty},component:damage}",
+    "item replace entity @s hotbar.0 from entity @s {type:nope}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range,slots:nope}",
+    "item replace entity @s hotbar.0 from entity @s {}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered}",
+    "item replace entity @s hotbar.0 from entity @s {type:group}",
+    "item replace entity @s hotbar.0 from entity @s {type:contents,slot_source:{type:empty},component:foo}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots,limit:0,slot_source:{type:empty}}",
+    "item replace entity @s hotbar.0 from entity @s {type:group,terms:[{type:nope}]}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range,source:xx,slots:invalid}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:empty}}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots,limit:1,slot_source:nope}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:empty},item_filter:{items:unknown}}",
+    "tellraw @s {}",
+    "tellraw @s 42",
+    "tellraw @s []",
+    "tellraw @s {text:42}",
+    "tellraw @s {text:\"x\",color:\"zzz\"}",
+    "tellraw @s {text:\"x\",extra:[]}",
+    "tellraw @s {type:\"foo\"}",
+    "tellraw @s {text:\"\",extra:[{}]}",
+    "tellraw @s {type:text}",
+    "tellraw @s {type:text,text:1}",
+    "tellraw @s {text:ok,color:1}",
+    "tellraw @s {text:ok,extra:1}",
+    "tellraw @s {text:ok,bold:bad}",
+    "tellraw @s [1]",
+    "tellraw @s {text:ok,color:'#fffffff'}",
+    "tellraw @s {text:ok,color:'#zzzzzz'}",
+    "give @s stick[custom_data={a:1 ",
+    "give @s stick[custom_data={a:1",
+    "give @s stick[custom_data={a:-11",
+    "give @s stick[custom_data={a:{b:1",
+    "give @s stick[damage=2147483648]",
+    "give @s stick[damage=-2147483649]",
+    "give @s stick[damage=2_147_483_648]",
+    "give @s stick[food={nutrition:\"bad\",saturation:\"bad\"}]",
     "give @s diamond_sword[enchantments={sharpness:5}]",
     "give @s diamond_sword[damage=5,!max_damage]",
     "give @s stick[nope=1]",
@@ -69,6 +108,92 @@ const ARGUMENT_CASES: &[&str] = &[
     "loot give @s mine 1 2 3 shears 2",
     "loot give @s fish minecraft:gameplay/fishing 1 2 3 fishing_rod[enchantments={luck_of_the_sea:3}]",
     "loot give @s fish minecraft:gameplay/fishing 1 2 3 offhand",
+    "#owner datapack list available",
+    "#owner datapack enable \"file/foo.zip\" before vanilla",
+    "#owner datapack disable \"file/foo\"",
+    "#owner datapack create \"abc\" {text:\"Hello\"}",
+    "#owner reload",
+    "#owner kick @a Maintenance in 2 minutes",
+    "#owner kick @e[type=cow]",
+    "#owner save-all flush",
+    "#owner save-on",
+    "#owner save-off",
+    "#owner setidletimeout 0",
+    "#owner setidletimeout -1",
+    "#owner stop",
+    "#owner version",
+    "#owner transfer example.invalid 65535 @a",
+    "#owner transfer example.invalid 65536",
+    "#owner transfer example.invalid 0",
+    "dialog clear @s",
+    "dialog show @s test:example",
+    "function #test:entry",
+    "function test:main with storage test:vars args[0]",
+    "function test:main {message:'ok'}",
+    "return fail",
+    "return -2147483648",
+    "return 2147483648",
+    "schedule function test:foo 0.5d append",
+    "schedule function test:foo -1t",
+    "schedule clear test:foo",
+    "locate biome #minecraft:is_ocean",
+    "locate poi minecraft:home",
+    "locate structure minecraft:village_plains",
+    "place feature minecraft:oak ~ ~ ~",
+    "place jigsaw minecraft:village/plains/town_centers minecraft:test 8",
+    "place jigsaw minecraft:village/plains/town_centers minecraft:test 0",
+    "place structure minecraft:igloo ~ ~ ~",
+    "place template minecraft:test ~ ~ ~ clockwise_90 front_back 1 10 strict",
+    "place template minecraft:test ~ ~ ~ none none -0.5",
+    "posteffect add @a minecraft:blur",
+    "posteffect remove @s minecraft:blur",
+    "posteffect clear @s",
+    "posteffect list @s",
+    "damage @s 0.5 minecraft:fall at ~ ~ ~",
+    "damage @s -1",
+    "damage @s 4 minecraft:magic by @s from @p",
+    "ride @s mount @e[type=pig,limit=1]",
+    "ride @e[type=cow] dismount",
+    "rotate @s ~1 ~-10",
+    "rotate @s facing entity @p eyes",
+    "rotate @s facing entity @p hands",
+    "spreadplayers ~ ~ 0 1 under 64 true @a",
+    "spreadplayers 0 0 -1 32 false @a",
+    "spreadplayers 0 0 2 0 false @a",
+    "summon minecraft:pig ~ ~ ~ {Tags:['t'],Passengers:[{id:'minecraft:chicken'}]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[  }",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one two]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one",
+    "summon minecraft:pig ~ ~ ~ {Tags:['one' two]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1b}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[1.2f}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[true}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[{}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[[]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:['one'",
+    "summon minecraft:pig ~ ~ ~ {Tags:[,]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B;1b,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B;1b}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[I;]}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[I;}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one,",
+    "summon minecraft:pig ~ ~ ~ {Tags:[12,}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[B}",
+    "summon minecraft:pig ~ ~ ~ {Tags:[one]}",
+    "summon Minecraft:pig",
+    "damage @s -0.1",
+    "random value -20..30 test:key",
+    "random roll 10..2",
+    "random reset * 123 true false",
+    "stopwatch create test:timer",
+    "stopwatch query test:timer 0.25",
+    "stopwatch restart test:timer",
+    "stopwatch remove test:timer",
 ];
 
 const USAGE: &str = "usage: command-oracle <java> [--show N] [--break-self-test]";
@@ -345,6 +470,79 @@ const ITEM_AND_DATA: &[&str] = &[
     "setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.0 with diamond 4 ;; item replace entity @s hotbar.1 from block 2 -60 2 container.0 ;; execute store result score #total result run clear @s diamond 0",
     "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4}",
     "item replace entity @s hotbar.1 with stone 2 ;; item modify entity @s hotbar.1 {type:\"set_count\",count:4} ;; execute store result score #total result run clear @s stone 0",
+    "give @s stick 3 ;; item replace entity @s hotbar.4 with dirt 2 ;; item replace entity @s hotbar.5 with dirt ;; item replace entity @s inventory.0 from entity @s {type:limit_slots,limit:1,slot_source:{type:filtered,slot_source:{type:slot_range,slots:'hotbar.*'},item_filter:{items:dirt}}}",
+    "give @s stick 3 ;; item replace entity @s hotbar.4 with dirt 2 ;; item replace entity @s inventory.0 from entity @s {type:filtered,slot_source:{type:limit_slots,limit:2,slot_source:{type:slot_range,slots:'hotbar.*'}},item_filter:{items:dirt}}",
+    "give @s stick ;; item replace entity @s {type:limit_slots,limit:2,slot_source:{type:slot_range,slots:'hotbar.*'}} with diamond",
+    "give @s stick ;; item replace entity @s hotbar.3 with dirt ;; item replace entity @s hotbar.0 with air ;; item modify entity @s {type:limit_slots,limit:1,slot_source:{type:slot_range,slots:'hotbar.*'}} {type:\"set_count\",count:5}",
+    "give @s stick ;; item replace entity @s {type:limit_slots,limit:3,slot_source:{type:limit_slots,limit:1,slot_source:{type:slot_range,slots:'hotbar.*'}}} with diamond",
+    "give @s stick ;; item replace entity @e[type=cow] {type:limit_slots,limit:1,slot_source:{type:slot_range,slots:'weapon.mainhand'}} with diamond ;; execute store result score #total result run execute if entity @e[type=cow,nbt={equipment:{mainhand:{id:'minecraft:diamond'}}}]",
+    "give @s stick ;; item replace entity @s inventory.* from entity @s {type:limit_slots,limit:2,slot_source:[{type:slot_range,slots:'hotbar.0'},{type:slot_range,slots:'hotbar.0'},{type:slot_range,slots:'hotbar.0'}]}",
+    "give @s stick ;; item replace entity @s {type:filtered,item_filter:{items:air},slot_source:{type:limit_slots,limit:3,slot_source:{type:slot_range,slots:'hotbar.*'}}} with diamond",
+    "give @s diamond 2 ;; item replace entity @s player.cursor with diamond 5 ;; clear @s diamond 0",
+    "give @s diamond 2 ;; item replace entity @s player.cursor with diamond 5 ;; clear @s diamond 4",
+    "give @s diamond 2 ;; item replace entity @s player.cursor with diamond 5 ;; clear @s diamond 4 ;; execute store result score #total result run clear @s diamond 0",
+    "item replace entity @s player.cursor with diamond 5 ;; clear @s",
+    "setblock 2 -60 2 furnace strict ;; item replace block 2 -60 2 container.1 with coal 5 ;; execute store result score #total result run data get block 2 -60 2 Items[0].count",
+    "setblock 2 -60 2 furnace strict ;; item replace block 2 -60 2 container.0 with iron_ore 3 ;; execute store result score #total result run execute if items block 2 -60 2 container.* iron_ore",
+    "setblock 2 -60 2 blast_furnace strict ;; item replace block 2 -60 2 container.2 with iron_ingot 2 ;; item replace entity @s hotbar.0 from block 2 -60 2 container.2",
+    "setblock 2 -60 2 smoker strict ;; item replace block 2 -60 2 container.0 with beef 4 ;; item modify block 2 -60 2 container.0 {type:\"set_count\",count:9}",
+    "setblock 2 -60 2 brewing_stand strict ;; item replace block 2 -60 2 container.3 with nether_wart 7 ;; execute store result score #total result run data get block 2 -60 2 Items[0].Slot",
+    "setblock 2 -60 2 brewing_stand strict ;; execute store result score #total result run execute if slots block 2 -60 2 container.*",
+    "setblock 2 -60 2 furnace strict ;; loot replace block 2 -60 2 container.1 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 furnace strict ;; loot replace block 2 -60 2 container.1 loot minecraft:blocks/coal_ore ;; execute store result score #total result run data get block 2 -60 2 Items[0].count",
+    "setblock 2 -60 2 chest{Items:[{Slot:0b,id:'minecraft:diamond',count:63}]} strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 chest{Items:[{Slot:0b,id:'minecraft:stone',count:1}]} strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 furnace strict ;; loot insert 2 -60 2 loot minecraft:blocks/coal_ore ;; execute store result score #total result run data get block 2 -60 2 Items[0].Slot",
+    "setblock 2 -60 2 stone strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 hopper{Items:[{Slot:0b,id:'minecraft:stone',count:64},{Slot:1b,id:'minecraft:dirt',count:1},{Slot:2b,id:'minecraft:dirt',count:1},{Slot:3b,id:'minecraft:dirt',count:1},{Slot:4b,id:'minecraft:dirt',count:1}]} strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 hopper{Items:[{Slot:0b,id:'minecraft:diamond',count:64},{Slot:1b,id:'minecraft:dirt',count:1},{Slot:2b,id:'minecraft:dirt',count:1},{Slot:3b,id:'minecraft:dirt',count:1},{Slot:4b,id:'minecraft:dirt',count:1}]} strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore",
+    "setblock 2 -60 2 brewing_stand strict ;; loot insert 2 -60 2 loot minecraft:blocks/diamond_ore ;; execute store result score #total result run data get block 2 -60 2 Items[0].Slot",
+    "data merge storage minecraft:t {a:[{b:[]},{b:[]}],c:{d:1}} ;; data get storage minecraft:t a[].b[].e",
+    "data merge storage minecraft:t {a:[{b:[]},{b:[]}],c:{d:1}} ;; data get storage minecraft:t c.x.y",
+    "data merge storage minecraft:t {a:[{b:[]},{b:[]}],c:{d:1}} ;; data modify storage minecraft:t c.e set from storage minecraft:t a[1].b[0]",
+    "summon item 3 -60 3 {Item:{id:'minecraft:diamond',count:1},NoGravity:1b} ;; execute store result score #total result if entity @e[type=item,name=Diamond]",
+    "summon item 3 -60 3 {Item:{id:'minecraft:diamond',count:1,components:{'minecraft:custom_name':'Shiny'}},NoGravity:1b} ;; execute store result score #total result if entity @e[type=item,name=Diamond]",
+    "summon falling_block 3 -60 3 {BlockState:{Name:'minecraft:sand'},NoGravity:1b,Time:-1000} ;; execute store result score #total result if entity @e[type=falling_block,name='Falling Sand']",
+    "summon villager 3 -60 3 {VillagerData:{profession:'minecraft:farmer',level:1,type:'minecraft:plains'},NoAI:1b} ;; execute store result score #total result if entity @e[type=villager,name=Farmer]",
+    "summon villager 3 -60 3 {NoAI:1b} ;; execute store result score #total result if entity @e[type=villager,name=Villager]",
+    "summon zombie_villager 3 -60 3 {NoAI:1b} ;; execute store result score #total result if entity @e[type=zombie_villager,name='Zombie Villager']",
+    "summon tnt 3 -60 3 {fuse:1000,NoGravity:1b} ;; execute store result score #total result if entity @e[type=tnt,name='Primed TNT']",
+    "summon armor_stand 3 -60 3 {CustomName:'Stand'} ;; execute store result score #total result if entity @e[type=armor_stand,name=Stand]",
+    "summon chest_minecart 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; execute store result score #total result if items entity @e[type=chest_minecart,limit=1] container.* *",
+    "summon chest_minecart 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; execute if slots entity @e[type=chest_minecart,limit=1] container.* ;; execute store result score #total result run data get entity @e[type=chest_minecart,limit=1] LootTableSeed",
+    "summon chest_minecart 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; item replace entity @e[type=chest_minecart,limit=1] container.0 with stone ;; execute store result score #total result if items entity @e[type=chest_minecart,limit=1] container.* *",
+    "summon chest_minecart 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; item replace entity @e[type=chest_minecart,limit=1] weapon.mainhand with stone ;; execute store result score #total result run data get entity @e[type=chest_minecart,limit=1] LootTableSeed",
+    "summon chest_minecart 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; item replace entity @s hotbar.0 from entity @e[type=chest_minecart,limit=1] container.3 ;; execute store result score #total result if items entity @e[type=chest_minecart,limit=1] container.* *",
+    "summon oak_chest_boat 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; execute store result score #total result if items entity @e[type=oak_chest_boat,limit=1] container.* *",
+    "summon oak_chest_boat 3 -60 3 {LootTable:'minecraft:chests/simple_dungeon',LootTableSeed:7L} ;; item modify entity @e[type=oak_chest_boat,limit=1] container.0 {type:'set_count',count:1} ;; execute store result score #total result if items entity @e[type=oak_chest_boat,limit=1] container.* *",
+    "setblock 2 -60 2 chest{Items:[{Slot:0b,id:'minecraft:diamond',count:1}]} strict ;; setblock 4 -60 4 chest strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "setblock 2 -60 2 chest{Items:[{Slot:0b,id:'minecraft:diamond',count:1}]} strict ;; setblock 4 -60 4 chest{Items:[{Slot:0b,id:'minecraft:diamond',count:1}]} strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "setblock 2 -60 2 chest strict ;; setblock 4 -60 4 chest{CustomName:'\"x\"'} strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "setblock 2 -60 2 chest strict ;; setblock 4 -60 4 chest{components:{'minecraft:lore':['\"a\"']}} strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "setblock 2 -60 2 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; setblock 4 -60 4 chest{LootTable:'minecraft:chests/simple_dungeon'} strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 masked",
+    "setblock 2 -60 2 stone strict ;; setblock 4 -60 4 stone strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "setblock 2 -60 2 barrel strict ;; setblock 4 -60 4 barrel{Items:[{Slot:3b,id:'minecraft:stone',count:2}]} strict ;; execute store result score #total result if blocks 2 -60 2 2 -60 2 4 -60 4 all",
+    "give @s diamond 3 ;; setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 container.0 from block 2 -60 2 {type:slot_range,source:this,slots:'hotbar.0'} ;; execute store result score #total result run data get block 2 -60 2 Items[0].count",
+    "give @s stick ;; setblock 2 -60 2 chest strict ;; item replace block 2 -60 2 {type:slot_range,source:this,slots:'hotbar.1'} with stone 2",
+    "give @s stone 2 ;; setblock 2 -60 2 chest strict ;; item modify block 2 -60 2 {type:slot_range,source:this,slots:'hotbar.0'} {type:\"set_count\",count:5}",
+    "give @s stick ;; item replace entity @e[type=cow] {type:slot_range,source:this,slots:'hotbar.*'} with diamond",
+    "give @s stone 5 ;; execute store result score #total result run execute if items entity @e[type=cow] {type:slot_range,source:this,slots:'hotbar.*'} stone",
+    "give @s stone 5 ;; execute store result score #total result run execute if slots entity @e[type=cow] [{type:slot_range,source:this,slots:'hotbar.*'},{type:slot_range,slots:'weapon.*'}]",
+    "give @s stick ;; item replace entity @s hotbar.1 from entity @e[type=cow,limit=1] {type:slot_range,source:attacker,slots:'weapon.mainhand'}",
+    "give @s stick ;; item replace entity @s hotbar.2 from entity @e[type=cow,limit=1] {type:slot_range,source:container,slots:'weapon.mainhand'}",
+    "give @s stick ;; execute as @e[type=cow,limit=1] run item replace entity @p {type:slot_range,source:this,slots:'weapon.mainhand'} with diamond",
+    "give @s shulker_box ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with diamond 3",
+    "give @s shulker_box ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with diamond 3 ;; item replace entity @s hotbar.1 from entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}}",
+    "give @s shulker_box ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with diamond 3 ;; execute store result score #total result run execute if items entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} diamond",
+    "give @s shulker_box ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with diamond 3 ;; item modify entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} {type:\"set_count\",count:5} ;; item replace entity @s hotbar.1 from entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}}",
+    "give @s shulker_box ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with diamond 3 ;; item replace entity @s inventory.0 from entity @s {type:limit_slots,limit:1,slot_source:{type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}}} ;; execute store result score #total result run execute if slots entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}}",
+    "give @s stick ;; item replace entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}} with dirt 2 ;; item replace entity @s hotbar.1 from entity @s {type:contents,component:container,slot_source:{type:slot_range,slots:'hotbar.0'}}",
+    "give @s bundle ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with dirt 64 ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with stone",
+    "give @s bundle ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with dirt 64 ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with shulker_box",
+    "give @s bundle ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with dirt 63 ;; item replace entity @s hotbar.1 with egg 4 ;; item replace entity @s {type:limit_slots,limit:4,slot_source:{type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}}} from entity @s hotbar.1",
+    "give @s bundle ;; item replace entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}} with dirt 32 ;; item replace entity @s hotbar.1 from entity @s {type:contents,component:'minecraft:bundle_contents',slot_source:{type:slot_range,slots:'hotbar.0'}}",
+    "give @s crossbow ;; item replace entity @s {type:contents,component:charged_projectiles,slot_source:{type:slot_range,slots:'hotbar.0'}} with arrow 2 ;; item replace entity @s hotbar.1 from entity @s {type:contents,component:charged_projectiles,slot_source:{type:slot_range,slots:'hotbar.0'}}",
     "execute store result score #total result run item replace entity @e[type=cow] weapon.mainhand with stone",
     "item replace entity @e[type=cow] weapon.mainhand with stone ;; execute if items entity @e[type=cow] weapon.mainhand stone",
     "item replace entity @s hotbar.1 from entity @s container.40",
@@ -386,6 +584,8 @@ const ITEM_AND_DATA: &[&str] = &[
     "loot give @s fish minecraft:gameplay/fishing 5 -60 5 fishing_rod[enchantments={luck_of_the_sea:3}]",
     "loot give @s fish minecraft:gameplay/fishing 5 400 5",
     "loot give @s mine 5 -60 5 ;; loot give @s fish {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\"}]}]} 5 -60 5",
+    r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:0}]}}}}]}]}"#,
+    r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:1}]}}}}]}]}"#,
     "loot give @s loot {pools:[{rolls:1,entries:[{type:\"minecraft:item\",name:\"minecraft:stick\",condition:{type:\"minecraft:all_of\",terms:[{type:\"minecraft:entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}},{type:\"minecraft:location_check\",predicate:{position:{x:8.5,z:8.5}}}]}}]}]}",
     // 物品名字跟着组件变（官方 `Item.getName(stack)` 的覆写）：药水 / 喷溅 / 滞留 / 药水箭、
     // 磁石指针、带名字的玩家头颅、有底色的盾牌；成书标题是 `getCustomName`。
@@ -498,6 +698,10 @@ pub fn run(
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut stats = Stats::default();
+    let mut seen_compounds = 0;
+    let mut seen_tags = 0;
+    let mut tags = Vec::new();
+    let mut capacity = mc_bamboo_protocol::components::java_hash::TagCapacity::default();
     let mut seen_arguments = Vec::new();
     let mut seen_selectors = Vec::new();
     let mut seen_advancements = Vec::new();
@@ -514,6 +718,47 @@ pub fn run(
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("tags") => {
+                let operation = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                if operation == "reload" {
+                    capacity = Default::default();
+                    tags = capacity.reload(tags);
+                } else if let Some(key) = operation.strip_prefix('+') {
+                    if tags.is_empty() {
+                        capacity = Default::default();
+                    }
+                    capacity.insert(&mut tags, key);
+                } else if let Some(key) = operation.strip_prefix('-') {
+                    capacity.remove(&mut tags, key);
+                } else {
+                    return Err(format!("unexpected tag operation: {operation}"));
+                }
+                let ours = tags.join(",");
+                if ours != expected {
+                    stats.mismatches.push(format!(
+                        "tags {seen_tags} {operation}: java {expected}, rust {ours}"
+                    ));
+                }
+                seen_tags += 1;
+            }
+            Some("compound") => {
+                let input = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                let keys: Vec<_> = input.split(',').map(str::to_owned).collect();
+                let order = mc_bamboo_protocol::components::java_hash::iteration_order(&keys);
+                let ours = order
+                    .into_iter()
+                    .map(|i| keys[i].as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if ours != expected {
+                    stats.mismatches.push(format!(
+                        "compound {seen_compounds}: java {expected}, rust {ours}"
+                    ));
+                }
+                seen_compounds += 1;
             }
             Some("selector") => {
                 let input = line_string(&value, "input")?;
@@ -548,7 +793,12 @@ pub fn run(
             Some("argument") => {
                 let input = line_string(&value, "input")?;
                 let expected = line_string(&value, "result")?;
-                let ours = match graph.parse(&input, permission::GAMEMASTERS) {
+                let (command, level) = input
+                    .strip_prefix("#owner ")
+                    .map_or((input.as_str(), permission::GAMEMASTERS), |command| {
+                        (command, permission::OWNERS)
+                    });
+                let ours = match graph.parse(command, level) {
                     Ok(_) => "ok".to_owned(),
                     Err(failure) => {
                         let cursor = failure
@@ -562,7 +812,14 @@ pub fn run(
                             message.push_str(&match arg {
                                 ErrorArg::Text(text) => text,
                                 ErrorArg::Int(value) => value.to_string(),
-                                ErrorArg::Float(value) => value.to_string(),
+                                ErrorArg::Float(value)
+                                    if failure.error.key.starts_with("argument.float.") =>
+                                {
+                                    mc_bamboo_nbt::java_float_to_string(value as f32)
+                                }
+                                ErrorArg::Float(value) => {
+                                    mc_bamboo_nbt::java_double_to_string(value)
+                                }
                                 ErrorArg::Bool(value) => value.to_string(),
                             });
                         }
@@ -580,6 +837,14 @@ pub fn run(
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
+    }
+    if seen_tags != 3 * 193 {
+        return Err(format!("expected 579 entity tag orders, got {seen_tags}"));
+    }
+    if seen_compounds != 3 * 96 {
+        return Err(format!(
+            "expected 288 compound orders, got {seen_compounds}"
+        ));
     }
     if seen_arguments != ARGUMENT_CASES {
         return Err("missing or unexpected argument cases".into());

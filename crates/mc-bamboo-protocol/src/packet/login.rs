@@ -22,6 +22,8 @@ const MAX_ENCRYPTED_LEN: usize = 256;
 /// 客户端在 Login 状态发送的数据包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginRequest<'a> {
+    /// 未请求的 Cookie 回应。 / Unsolicited cookie response.
+    CookieResponse,
     /// 登录请求，带着玩家名。
     Hello { name: &'a str, uuid: Uuid },
     /// 客户端用服务端公钥加密的 AES 密钥和 challenge。
@@ -43,6 +45,11 @@ impl<'a> LoginRequest<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         match reader.varint()? {
+            serverbound::COOKIE_RESPONSE => {
+                super::read_cookie_response(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::CookieResponse)
+            }
             serverbound::HELLO => {
                 let hello = Self::Hello {
                     name: reader.string(MAX_PLAYER_NAME_CHARS)?,
@@ -173,6 +180,27 @@ impl ClientboundPacket for LoginFinished<'_> {
 mod tests {
     use super::*;
     use crate::frame::append_frame;
+
+    #[test]
+    fn cookie_response_is_bounded_and_requires_a_complete_identifier_and_payload() {
+        let mut payload = vec![serverbound::COOKIE_RESPONSE as u8, 1, b'k', 1, 0x80, 0x28];
+        payload.resize(6 + 5120, 0);
+        assert_eq!(
+            LoginRequest::decode(&payload),
+            Ok(LoginRequest::CookieResponse)
+        );
+        payload[4] += 1;
+        payload.push(0);
+        assert!(LoginRequest::decode(&payload).is_err());
+        payload[4] -= 1;
+        assert!(LoginRequest::decode(&payload).is_err());
+        payload.pop();
+        payload[2] = b'K';
+        assert!(LoginRequest::decode(&payload).is_err());
+        payload[2] = b'k';
+        payload.pop();
+        assert!(LoginRequest::decode(&payload).is_err());
+    }
 
     #[test]
     fn decodes_hello() {

@@ -119,7 +119,7 @@ pub(crate) struct UseItemOn {
 /// command block due the block layer runs everything in one pass, as before.
 pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let now = region.tick.game_time();
-    let cached = region.redstone_cache.config().enabled;
+    let cached = cache_usable(region);
     let mut first = true;
     loop {
         let prior = region.crafted_maps.len();
@@ -144,11 +144,21 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     }
 }
 
+/// 红石缓存开着，而且岛上没人监听方块逻辑里的世界方块事件：命中的触发直接重放结果，
+/// 不会经过事件点。只由玩家动作分发的位不影响缓存。
+///
+/// The redstone cache is on and nobody on the island listens for world block events raised
+/// inside block logic; a cache hit replays its writes without reaching the event points.
+/// Bits raised only by player actions leave the cache alone.
+fn cache_usable(region: &Region) -> bool {
+    region.redstone_cache.config().enabled && region.entities.hooks.allows_redstone_cache()
+}
+
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。
 ///
 /// `ServerLevel.runBlockEvents`: after random ticks, before entities.
 pub(crate) fn run_block_events(region: &mut Region) {
-    if region.redstone_cache.config().enabled {
+    if cache_usable(region) {
         let now = region.tick.game_time();
         let (mut level, ticks, cache) = region.block_level_with_cache();
         let outcome =
@@ -176,10 +186,127 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
         }
     }
     let now = region.tick.game_time();
+    let cached = cache_usable(region);
     let (mut level, ticks, cache) = region.split_level(true);
-    let cache = cache.config().enabled.then_some(cache);
+    let cache = cached.then_some(cache);
     let outcome = mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, cache);
     send_effects(region, None, &outcome.effects);
+}
+
+fn prepare_entity_ticks(region: &mut Region) {
+    if !region.tick_levels.rider_origins.is_empty() {
+        region.tick_levels.rider_origins.retain(|&uid, (chunk, _)| {
+            !region.chunks.is_loaded(*chunk)
+                && region.entities.public_at(uid).is_some_and(|rider| {
+                    rider.vehicle.is_some() && rider.chunk_position() == *chunk
+                })
+        });
+    }
+    // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
+    // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
+    sync_minecart_rider_intents(region);
+}
+
+/// 只有带命令矿车的岛需要在激活点交还世界。返回实际使用的计时分类。
+/// Only islands with command carts need to yield at activation. Return the actual timing mode.
+pub(crate) fn run_island_entities(
+    port: &mut crate::global_port::GlobalPort<'_>,
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> bool {
+    use crate::global_port::GlobalPort;
+    use mc_bamboo_data::registries::entity_type;
+    if region
+        .entities
+        .uids_of_type(entity_type::COMMAND_BLOCK_MINECART)
+        .next()
+        .is_some()
+    {
+        if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
+            region
+                .entities
+                .hooks
+                .clone()
+                .scope(|| tick_with_command_carts(port, region));
+        } else {
+            tick_with_command_carts(port, region);
+        }
+        return true;
+    }
+    let tick = |region: &mut Region| run_entity_ticks_with_mode(entity_threads, region, pool);
+    let (activations, precise) = match port {
+        GlobalPort::Direct(global) => {
+            crate::advancement_rewards::with_authority(global, region, tick)
+        }
+        GlobalPort::Queued(_) => tick(region),
+    };
+    for activation in activations {
+        crate::minecart_command::perform(port, region, activation);
+    }
+    precise
+}
+
+fn player_vehicle_roots(region: &Region) -> Vec<i32> {
+    let mut roots: Vec<_> = region
+        .players
+        .values()
+        .filter_map(|p| p.riding.vehicle)
+        .map(|v| crate::riding::root_vehicle(region, v))
+        .collect();
+
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
+fn tick_with_command_carts(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
+    use crate::global_port::GlobalPort;
+    let mut cursor = None;
+    loop {
+        let mut step = |region: &mut Region| {
+            let mut roots = None;
+            if cursor.is_none() {
+                prepare_entity_ticks(region);
+                if !region.global.ticking.runs_normally {
+                    let vehicles = player_vehicle_roots(region);
+                    if vehicles.is_empty() {
+                        crate::drops::pickup_nearby(region);
+                        return (Vec::new(), None);
+                    }
+                    roots = Some(vehicles);
+                }
+            }
+            let (mut level, ticks) = region.entity_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let rows = cursor.get_or_insert_with(|| match roots {
+                Some(vehicles) => world.begin_player_vehicle_ticks(vehicles),
+                None => world.begin_entity_ticks(),
+            });
+            let activation = world.tick_until_cart_command(rows);
+            let effects = world.into_effects();
+            let nested = send_entity_effects(region, &effects);
+            // 矿车指令只暂停实体遍历，拾取要等最后一段结束才执行一次。
+            // A cart command only suspends the traversal. Pick up once after its final segment.
+            if activation.is_none() {
+                crate::drops::pickup_nearby(region);
+            }
+            (nested, activation)
+        };
+        // 执行命令前结束本段的进度奖励借用，命令本身需要同一份权威状态。
+        // Release the reward loan before the command needs the same authority.
+        let (nested, activation) = match port {
+            GlobalPort::Direct(global) => {
+                crate::advancement_rewards::with_authority(global, region, step)
+            }
+            GlobalPort::Queued(_) => step(region),
+        };
+        for activation in nested {
+            crate::minecart_command::perform(port, region, activation);
+        }
+        let Some(activation) = activation else { return };
+        crate::minecart_command::perform(port, region, activation);
+    }
 }
 
 /// `EntityTickList.forEach`。计划刻里生成的实体这一步才第一次 tick。
@@ -207,55 +334,88 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        let activations = region
-            .entities
-            .hooks
-            .clone()
-            .scope(|| run_owned_entity_ticks(0, region, pool));
-        return (activations, true);
+    use mc_bamboo_plugin::abi::{
+        ENTITY_TABLE_EVENTS, ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS,
+    };
+    if region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS | ENTITY_TABLE_EVENTS) != 0
+        || region.extended_hooks.requires_entity_scope()
+    {
+        return run_listened_entity_ticks(entity_threads, region, pool);
     }
     (
-        run_owned_entity_ticks(entity_threads, region, pool),
+        run_owned_entity_ticks::<false>(entity_threads, region, pool),
         entity_threads == 0,
     )
 }
 
-fn run_owned_entity_ticks(
+#[cold]
+#[inline(never)]
+fn run_listened_entity_ticks(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (
+    Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
+    bool,
+) {
+    use mc_bamboo_blocks::entity::hooks::{ORDERED_COMMIT, ORDERED_COMPUTE};
+    if entity_threads == 0
+        || region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0
+        || region.extended_hooks.requires_precise()
+    {
+        let hooks = region.entities.hooks.clone();
+        return (
+            hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
+            true,
+        );
+    }
+    // 27、28 从实体表分发。算阶段的转化须照常排队，不能在私有行上接纳替身。
+    // Admission and removal use the live table. Compute must still queue conversions.
+    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | ORDERED_COMMIT);
+    if mask == 0 {
+        return (
+            run_owned_entity_ticks::<false>(entity_threads, region, pool),
+            false,
+        );
+    }
+    let mut hooks = region.entities.hooks.clone();
+    hooks.mask = mask;
+    let effects = hooks.scope(|| {
+        if mask & ORDERED_COMPUTE == 0 {
+            run_owned_entity_ticks::<false>(entity_threads, region, pool)
+        } else {
+            run_owned_entity_ticks::<true>(entity_threads, region, pool)
+        }
+    });
+    (effects, false)
+}
+
+fn run_owned_entity_ticks<const ORDERED: bool>(
     entity_threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
-    // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
-    // Players are not in the entity list. Vanilla players usually tick before later items,
-    // so pickup sees the item where it was before this tick's movement.
-    crate::drops::pickup_before_entities(region);
-    // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
-    // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
-    sync_minecart_rider_intents(region);
-    if !region.global.ticking.runs_normally {
-        let mut roots: Vec<_> = region
-            .players
-            .values()
-            .filter_map(|p| p.riding.vehicle)
-            .map(|v| crate::riding::root_vehicle(region, v))
-            .collect();
+    prepare_entity_ticks(region);
+    let activations = if !region.global.ticking.runs_normally {
+        let roots = player_vehicle_roots(region);
         if roots.is_empty() {
-            return Vec::new();
+            Vec::new()
+        } else {
+            let (mut level, ticks) = region.entity_level();
+            let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
+            send_entity_effects(region, &outcome.effects)
         }
-        roots.sort_unstable();
-        roots.dedup();
-        let (mut level, ticks) = region.entity_level();
-        let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
-        return send_entity_effects(region, &outcome.effects);
-    }
-    if entity_threads == 0 {
+    } else if entity_threads == 0 {
         let (mut level, ticks) = region.entity_level();
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
         send_entity_effects(region, &outcome.effects)
     } else {
-        parallel_entity_ticks(entity_threads, region, pool)
-    }
+        parallel_entity_ticks_inner::<ORDERED>(entity_threads, region, pool)
+    };
+    // 拾取在连接刻的 ServerPlayer.doTick，晚于 ServerLevel.tick 中全部实体的移动。
+    // The connection calls ServerPlayer.doTick after every entity has moved in ServerLevel.tick.
+    crate::drops::pickup_nearby(region);
+    activations
 }
 
 /// 把在线骑着矿车且是第一位乘客的玩家的 `getLastClientMoveIntent()` 写到矿车的
@@ -399,7 +559,16 @@ pub(crate) fn release_local_entity_pool() {
 /// the detached drive, and tests calling this directly, have none and use the
 /// calling thread's own ([`local_entity_pool`]; with `threads = 1` it has no
 /// background thread at all).
+#[cfg(test)]
 pub(crate) fn parallel_entity_ticks(
+    threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    parallel_entity_ticks_inner::<false>(threads, region, pool)
+}
+
+fn parallel_entity_ticks_inner<const ORDERED: bool>(
     threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -412,12 +581,27 @@ pub(crate) fn parallel_entity_ticks(
         Some(_) => None,
         None => Some(local_entity_pool(threads)),
     };
-    let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
+    let executor = pool
         .or(owned_pool.as_deref())
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
-    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    sample_cube_signals(region);
+    let (computed, _melee) = with_entity_view(region, |view, entities| {
+        if ORDERED {
+            let (result, _candidates, _replays) =
+                mc_bamboo_blocks::entity::parallel::compute_with_decisions(
+                    view, entities, executor,
+                );
+            (result, (_candidates, _replays))
+        } else {
+            (compute(view, entities, executor), (0, 0))
+        }
+    });
+    #[cfg(test)]
+    if ORDERED {
+        region.profiler.melee_preflight = _melee;
+    }
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
         let (mut level, ticks) = region.entity_level();
@@ -436,6 +620,37 @@ pub(crate) fn parallel_entity_ticks(
     activations
 }
 
+// `SulfurCube.tick` 在移动前读一次信号。只给能点燃的个体采样，复用完整的红石查询。
+// `SulfurCube.tick` reads power before movement. Sample only eligible cubes with the full signal query.
+fn sample_cube_signals(region: &mut Region) {
+    use mc_bamboo_blocks::entity::{KindState, mob::sulfur_cube};
+    use mc_bamboo_data::registries::entity_type;
+
+    let signals = &mut region.cube_signals;
+    signals.clear();
+    let entities = &region.entities;
+    for uid in entities.uids_of_type(entity_type::SULFUR_CUBE) {
+        if let Some(row) = entities.row_of(uid).and_then(|i| entities.row_at(i))
+            && let KindState::Mob(mob) = &row.state.kind
+            && sulfur_cube::can_explode(mob)
+        {
+            signals.push((BlockPos::containing(row.public.position), 0));
+        }
+    }
+    if signals.is_empty() {
+        return;
+    }
+    let mut signals = mem::take(signals);
+    signals.sort_unstable_by_key(|&(pos, _)| pos);
+    signals.dedup_by_key(|(pos, _)| *pos);
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    for (pos, signal) in &mut signals {
+        *signal = world.best_own_or_neighbour_signal(*pos);
+    }
+    region.cube_signals = signals;
+}
+
 fn with_entity_view<R>(
     region: &mut Region,
     run: impl FnOnce(
@@ -451,6 +666,7 @@ fn with_entity_view<R>(
         poi,
         entities,
         block_entities,
+        cube_signals,
         containers,
         global,
         tick_levels,
@@ -458,6 +674,7 @@ fn with_entity_view<R>(
         block_change_stamp,
         raids,
         facts: dimension,
+        game_event_listeners,
         dragon_fight,
         ..
     } = &mut *region;
@@ -497,6 +714,11 @@ fn with_entity_view<R>(
             .is_some_and(|public| !public.removed)
     });
     let facts = ViewFacts {
+        debug_paths: game_event_listeners.debug.as_ref().is_some_and(|d| d.paths),
+        debug_intersections: game_event_listeners
+            .debug
+            .as_ref()
+            .is_some_and(|d| d.intersections),
         min_y: chunks.height().min_y(),
         max_y: chunks.height().max_y(),
         rules: entity_rules,
@@ -507,17 +729,23 @@ fn with_entity_view<R>(
         game_time,
         weather: global.block_weather,
         clock_ticks: global.clock.total_ticks,
-        monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(dimension, global.clock.total_ticks),
+        timelines: global.timelines,
+        monsters_burn: global
+            .timelines
+            .monsters_burn_in(dimension, global.clock.total_ticks),
         sea_level: crate::natural_spawn::sea_level_of(global),
         ..ViewFacts::default()
     };
     let read_only = crate::entity_view::ReadOnlyWorld {
         chunks,
+        global,
         biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
         poi,
         tick_levels,
         facts,
         dimension,
+        block_entities: block_entities.lookup(),
+        cube_signals,
         open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
         moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
         shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
@@ -726,6 +954,7 @@ pub(crate) fn actor_of(player: &Player, id: PlayerId) -> Actor {
         // or command blocks either.
         can_use_game_master_blocks: matches!(player.game_mode, GameMode::Creative)
             && player.permission_level >= permission::GAMEMASTERS,
+        text_filtering: player.client.text_filtering_enabled,
         respawn: player.respawn.map(|spawn| (spawn.dim, spawn.pos)),
     }
 }
@@ -792,8 +1021,32 @@ pub(crate) fn on_player_action(
     }
 }
 
+fn send_pending_events(
+    region: &mut Region,
+    events: &(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>),
+) {
+    let mut pending = std::mem::take(&mut region.riding_global_effects);
+    crate::entity_tracking::send_mob_events(
+        &mut crate::global_port::GlobalPort::Queued(&mut pending),
+        region,
+        std::slice::from_ref(events),
+    );
+    region.riding_global_effects = pending;
+}
+
+fn end_tracking(region: &mut Region, uid: i32) {
+    if let Some(events) = region.entities.take_departed_events(uid) {
+        send_pending_events(region, &(uid, events));
+    }
+    crate::entity_tracking::remove_tracked(region, uid);
+}
+
 /// 把方块逻辑留下的结果发出去。`initiator` 是发起动作的玩家，计划刻和容器开合没有发起者。
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
+    // 实体刻、方块刻里生物或方块打死玩家时图腾排下的随机传送，借用交回后在这里落地。
+    // Totem random teleports queued when a mob or block killed a player inside an entity or
+    // block tick land here, once the borrow is back.
+    crate::player_totem::land_teleports(region, None);
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_)
@@ -839,14 +1092,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     event,
                 };
                 if let Some(player) = region.players.get(&PlayerId(entity)) {
-                    for &id in player.sync.seen_by() {
-                        region.links.send(id, &packet);
-                    }
-                    region.links.send(player.id, &packet);
+                    region
+                        .links
+                        .send_entity_event(player.sync.seen_by(), Some(player.id), &packet);
                 } else {
-                    for id in region.entity_tracking.viewers(entity) {
-                        region.links.send(id, &packet);
-                    }
+                    region.links.send_entity_event(
+                        region.entity_tracking.viewers(entity),
+                        None,
+                        &packet,
+                    );
                 }
             }
             Effect::SpearDismountPlayer { target } => {
@@ -870,10 +1124,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     entity_id: entity,
                     event,
                 };
-                let viewers = region.entity_tracking.viewers(entity);
-                for id in viewers {
-                    region.links.send(id, &packet);
-                }
+                region.links.send_entity_event(
+                    region.entity_tracking.viewers(entity),
+                    None,
+                    &packet,
+                );
                 // `ejectPassengers()` 从后往前对每个乘客调 `stopRiding()`；载具名单
                 // 由方块层清空，这里补乘客一侧的完整落位（摘关系、冷却、下船位置）。
                 let vehicle_public = region.entities.public_at(entity).cloned();
@@ -996,6 +1251,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockLanded { entity, pos, state } => {
+                region.entity_tracking.remove_with_landing(
+                    entity,
+                    &mut region.links,
+                    Some(block_update(pos, state.0)),
+                );
+            }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
             }
@@ -1029,6 +1291,21 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     region.links.send(id, &OpenSignEditor { pos, slot });
                 }
             }
+            Effect::EntitySound(event) => {
+                #[cfg(any(test, feature = "oracle-samples"))]
+                region.sound_effects.push(effect.clone());
+                let seed = region.sound_seed_generator.source().next_long();
+                send_entity_sound(region, event, seed);
+            }
+            Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            } => {
+                if let Some(id) = initiator {
+                    crate::sign::run_click_commands(region, id, pos, slot, filtering);
+                }
+            }
             Effect::Sound {
                 sound,
                 source,
@@ -1060,6 +1337,34 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 };
                 send_sound(region, except, &packet);
             }
+            Effect::InlineSound {
+                except_initiator,
+                ref id,
+                range,
+                source,
+                position,
+                volume,
+                pitch,
+            } => {
+                let packet = Sound {
+                    sound: 0,
+                    inline: Some(id.clone()),
+                    source,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    volume,
+                    pitch,
+                    seed: region.sound_seed_generator.source().next_long(),
+                };
+                send_ranged_sound(
+                    &region.players,
+                    &mut region.links,
+                    initiator.filter(|_| except_initiator),
+                    &packet,
+                    range,
+                );
+            }
             Effect::Explode {
                 center,
                 radius,
@@ -1070,11 +1375,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 source_type,
                 style,
             } => {
-                // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
-                // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
-                for &(uid, _) in hit_players {
-                    crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
-                }
+                apply_explosion_hits(region, hit_players, source_type);
                 send_explode(
                     region,
                     center,
@@ -1156,6 +1457,33 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     position,
                 );
             }
+            Effect::OptionParticles {
+                ref options,
+                position,
+                offset,
+                speed,
+                count,
+            } => {
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: [speed; 3],
+                    count,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                crate::entity_tracking::send_particle_frames(
+                    region,
+                    &encode_frames(&packet),
+                    position,
+                );
+            }
             Effect::Particles {
                 particle,
                 position,
@@ -1187,6 +1515,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::TrailParticle {
                 position,
+                forced,
                 target,
                 color,
                 duration,
@@ -1205,8 +1534,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 mc_bamboo_protocol::codec::write_varint(&mut options, duration);
                 let packet = mc_bamboo_protocol::packet::play::LevelParticles {
                     options: &options,
-                    override_limiter: false,
-                    always_show: false,
+                    override_limiter: forced,
+                    always_show: forced,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1217,10 +1546,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                crate::entity_tracking::send_particle_frames(
+                crate::entity_tracking::send_particle_frames_in_range(
                     region,
                     &encode_frames(&packet),
                     position,
+                    if forced { 512.0 } else { 32.0 },
                 );
             }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
@@ -1288,16 +1618,29 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 }
             }
             Effect::CampfireChanged { pos } => crate::campfire::write_update_tag(region, pos),
-            Effect::ConduitChanged { pos } => {
+            Effect::ConduitChanged { pos } | Effect::ShelfChanged { pos } => {
                 crate::block_items::refresh_update_tag(region, pos);
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);
+            }
+            Effect::SpawnerDisabled => {
+                if let Some(id) = initiator {
+                    let content = Component::translate("advMode.notEnabled.spawner", []);
+                    crate::chat::send_system_message(region, id, &content, false);
+                }
             }
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`，
             // overlay 恒发（隐藏聊天也收）。只发给发起动作的那名玩家。
             //
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`;
             // overlay messages always arrive, even for hidden chat. Only the acting player.
+            Effect::OverlayText(ref bytes) => {
+                if let Some(id) = initiator
+                    && let Some(content) = crate::sleep::bed_message(bytes)
+                {
+                    crate::chat::send_system_message(region, id, &content, true);
+                }
+            }
             Effect::Overlay { key, first, second } => {
                 let Some(id) = initiator else {
                     continue;
@@ -1318,6 +1661,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StructureBlockSignal { pos, powered } => {
                 crate::structure_editor::signal(region, pos, powered)
             }
+            Effect::TestBlockLog { pos } => crate::test_block_editor::log(region, pos),
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
                     crate::command_block::open(region, id, pos);
@@ -1347,15 +1691,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StartedRiding { vehicle } => {
                 crate::riding::started_riding_triggers(region, vehicle);
             }
-            Effect::RidingEvents(ref events) => {
-                let mut pending = std::mem::take(&mut region.riding_global_effects);
-                crate::entity_tracking::send_mob_events(
-                    &mut crate::global_port::GlobalPort::Queued(&mut pending),
-                    region,
-                    std::slice::from_ref(events),
-                );
-                region.riding_global_effects = pending;
-            }
+            Effect::RidingEvents(ref events) => send_pending_events(region, events),
+            Effect::EndTracking(uid) => end_tracking(region, uid),
             Effect::PassengerFall {
                 target,
                 distance,
@@ -1402,9 +1739,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 pos,
                 progress,
             } => mining::send_destroy_progress(region, breaker, pos, progress),
-            Effect::LightningFirePlayer { target } => {
+            Effect::LightningFirePlayer { target, bolt } => {
                 if let Some(player) = region.players.get_mut(&PlayerId(target)) {
-                    crate::player_environment::lightning_fire(player);
+                    crate::player_environment::lightning_fire(player, &region.entities.hooks, bolt);
                 }
             }
             Effect::IgnitePlayer { target, ticks } => {
@@ -1422,6 +1759,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 ambient,
                 visible,
                 show_icon,
+                source,
             } => {
                 let id = crate::inbound::PlayerId(target);
                 if mc_bamboo_blocks::entity::mob::effects::is_instantaneous(effect) {
@@ -1432,8 +1770,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                             effect, duration, amplifier, ambient, visible,
                         );
                     instance.show_icon = show_icon;
-                    crate::player_effects::give(region, id, instance);
+                    crate::player_effects::give_from(region, id, instance, source);
                 }
+            }
+            Effect::AxolotlSupport { player, axolotl } => {
+                crate::player_effects::axolotl_support(
+                    region,
+                    crate::inbound::PlayerId(player),
+                    axolotl,
+                );
             }
             Effect::TrialSpawnerTransformBadOmen { player, duration } => {
                 use mc_bamboo_data::registries::mob_effect;
@@ -1508,6 +1853,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     amount,
                 );
             }
+            Effect::LocateDolphinTreasure { dolphin, origin } => {
+                crate::dolphin_treasure::request(region, dolphin, origin);
+            }
             Effect::GuardianElderEffect { target, silent } => {
                 use mc_bamboo_protocol::packet::play::GameEvent;
                 let packet = GameEvent {
@@ -1530,12 +1878,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     crate::sleep::on_respawn_anchor_set_spawn(region, id, pos);
                 }
             }
-            Effect::RaiderDied {
-                uid,
-                position,
-                killer,
-            } => {
-                crate::raid::raider_died(region, uid, position, killer);
+            Effect::RaiderDied { uid, killer, .. } => {
+                crate::raid::raider_died(region, uid, killer);
             }
             Effect::RaidSetLeader { id, wave, leader } => {
                 crate::raid::set_leader(region, id, wave, leader);
@@ -1849,21 +2193,70 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
-    let range = sound_range(sound, None);
+    let origin = Vec3::new(sound.x, sound.y, sound.z);
+    send_nearby(
+        region,
+        except,
+        origin,
+        sound_range(sound, None),
+        &sound.at_range(None),
+    );
+}
+
+pub(crate) fn entity_sound_packet(
+    event: mc_bamboo_blocks::level::EntitySound,
+    seed: i64,
+) -> mc_bamboo_protocol::packet::play::SoundEntity {
+    mc_bamboo_protocol::packet::play::SoundEntity {
+        sound: event.sound,
+        inline: None,
+        source: event.source,
+        entity_id: event.entity,
+        volume: event.volume,
+        pitch: event.pitch,
+        seed,
+    }
+}
+
+/// 发给听距内的玩家。新投出的三叉戟、刚孵化的幼年快乐恶魂要在声音之前进入客户端。
+/// Clients need a newly thrown trident or hatched ghastling before its sound arrives.
+pub(crate) fn send_entity_sound(
+    region: &mut Region,
+    event: mc_bamboo_blocks::level::EntitySound,
+    seed: i64,
+) {
+    crate::entity_tracking::pair_sound_source(region, event.entity);
+    let range = registered_sound_range(event.sound, event.volume);
+    send_nearby(
+        region,
+        event.except.map(PlayerId),
+        event.origin,
+        range,
+        &entity_sound_packet(event, seed),
+    );
+}
+
+fn send_nearby(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
+) {
     if range <= LEVEL_EVENT_RADIUS {
         let nearby = region
             .player_grid
-            .near(sound.x, sound.z, range)
+            .near(origin.x, origin.z, range)
             .filter_map(|id| region.players.get(&id));
-        send_audible(nearby, &mut region.links, except, sound, None, range);
+        send_audible(nearby, &mut region.links, except, origin, range, packet);
     } else {
         send_audible(
             region.players.values(),
             &mut region.links,
             except,
-            sound,
-            None,
+            origin,
             range,
+            packet,
         );
     }
 }
@@ -1889,38 +2282,43 @@ pub(crate) fn send_ranged_sound(
         players.values(),
         links,
         except,
-        sound,
-        inline_range,
+        Vec3::new(sound.x, sound.y, sound.z),
         sound_range(sound, inline_range),
+        &sound.at_range(inline_range),
     );
 }
 
 fn sound_range(sound: &Sound, inline_range: Option<f32>) -> f64 {
-    let fixed_range = if sound.inline.is_some() {
-        inline_range
+    if sound.inline.is_some() {
+        f64::from(inline_range.unwrap_or(16.0 * sound.volume.max(1.0)))
     } else {
+        registered_sound_range(sound.sound, sound.volume)
+    }
+}
+
+fn registered_sound_range(sound: i32, volume: f32) -> f64 {
+    f64::from(
         SOUND_EVENTS
-            .get(sound.sound as usize)
+            .get(sound as usize)
             .and_then(|event| event.fixed_range)
-    };
-    f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)))
+            .unwrap_or(16.0 * volume.max(1.0)),
+    )
 }
 
 fn send_audible<'a>(
     players: impl Iterator<Item = &'a Player>,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
-    sound: &Sound,
-    inline_range: Option<f32>,
+    origin: Vec3,
     range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
-    let origin = Vec3::new(sound.x, sound.y, sound.z);
     let mut frames = None;
     for player in players {
         if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
             links.send_frames(
                 player.id,
-                frames.get_or_insert_with(|| encode_frames(&sound.at_range(inline_range))),
+                frames.get_or_insert_with(|| encode_frames(packet)),
             );
         }
     }
@@ -1932,6 +2330,33 @@ pub(crate) fn hears_level_event(player: &Player, pos: BlockPos) -> bool {
     let dy = f64::from(pos.y) - y;
     let dz = f64::from(pos.z) - z;
     dx * dx + dy * dy + dz * dz < LEVEL_EVENT_RADIUS * LEVEL_EVENT_RADIUS
+}
+
+/// 爆炸对命中玩家的服务端冲量及后续效果。 / Apply the server impulse and effects to players hit by an explosion.
+pub(crate) fn apply_explosion_hits(
+    region: &mut Region,
+    hit_players: &[(i32, Vec3)],
+    source_type: Option<i32>,
+) {
+    // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
+    // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
+    for &(uid, impulse) in hit_players {
+        // 爆炸包携带本次增量，追踪器读的是叠加之后的速度。
+        // The explosion packet carries the impulse. Tracking reads the resulting velocity.
+        if let Some(player) = region.players.get_mut(&PlayerId(uid)) {
+            let (velocity, grounded) = crate::player_move::melee_motion(&region.chunks, player);
+            player.motion.delta = velocity.add(impulse);
+            player.on_ground = grounded;
+            player.motion.travel_active = true;
+            player.sync.needs_sync = true;
+            if source_type == Some(mc_bamboo_data::registries::entity_type::WIND_CHARGE) {
+                player.carried_save.start_impulse(player.position(), false);
+            } else {
+                player.carried_save.impulse_grace = 0;
+            }
+        }
+        crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
+    }
 }
 
 /// `ServerLevel.explode` 把 `ClientboundExplodePacket` 发给 64 格内的每名玩家，
@@ -1982,9 +2407,64 @@ pub(crate) fn send_explode(
             block_count,
             player_knockback: knockback,
             explosion_particle: particle,
+            explosion_particle_options: &[],
             explosion_sound: sound,
+            inline_sound: None,
             block_particles,
             play_sound,
+        };
+        region.links.send(player.id, &packet);
+    }
+}
+
+/// 粒子和音效由数据给出的一次爆炸（附魔 `explode`）：粒子可带选项，音效可以是内联的。
+///
+/// An explosion whose particles and sound come from data (enchantment `explode`): particles may
+/// carry options and the sound may be inline.
+pub(crate) struct CustomExplode<'a> {
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
+    pub(crate) block_count: i32,
+    pub(crate) hit_players: &'a [(i32, Vec3)],
+    /// 已按 `isSmall()` 挑好的爆炸粒子。 / The explosion particle already picked by `isSmall()`.
+    pub(crate) particle: i32,
+    pub(crate) particle_options: &'a [u8],
+    pub(crate) sound: &'a mc_bamboo_data::variant::SoundRef,
+    pub(crate) block_particles: &'a [mc_bamboo_protocol::packet::play::BlockParticle<'a>],
+    pub(crate) play_sound: bool,
+}
+
+/// 和 [`send_explode`] 一样发给 64 格内每名玩家，粒子和音效照 [`CustomExplode`]。
+///
+/// Like [`send_explode`], to every player within 64 blocks, with [`CustomExplode`]'s particles and
+/// sound.
+pub(crate) fn send_custom_explode(region: &mut Region, blast: &CustomExplode<'_>) {
+    use mc_bamboo_data::variant::SoundRef;
+    let (sound, inline_sound) = match blast.sound {
+        SoundRef::Registered(name) => (i32::from(sounds::sound_event(name)), None),
+        SoundRef::Inline { id, range } => (0, Some((id.as_str(), *range))),
+    };
+    let center = blast.center;
+    for player in region.players.values() {
+        if player.position().distance_to_sqr(center) >= 64.0 * 64.0 {
+            continue;
+        }
+        let knockback = blast
+            .hit_players
+            .iter()
+            .find(|(uid, _)| *uid == player.id.0)
+            .map(|(_, knock)| *knock);
+        let packet = Explode {
+            center,
+            radius: blast.radius,
+            block_count: blast.block_count,
+            player_knockback: knockback,
+            explosion_particle: blast.particle,
+            explosion_particle_options: blast.particle_options,
+            explosion_sound: sound,
+            inline_sound,
+            block_particles: blast.block_particles,
+            play_sound: blast.play_sound,
         };
         region.links.send(player.id, &packet);
     }
@@ -2003,26 +2483,6 @@ pub(crate) fn item_name_of(item: i32) -> String {
     mc_bamboo_data::items::ITEMS
         .get(item as usize)
         .map(|item| item.name.to_owned())
-        .unwrap_or_default()
-}
-
-fn item_name(region: &Region, id: PlayerId, hand: mc_bamboo_core::Hand) -> String {
-    region
-        .players
-        .get(&id)
-        .and_then(|player| {
-            mc_bamboo_data::items::ITEMS.get(player.inventory.held(hand).item as usize)
-        })
-        .map(|item| item.name.to_owned())
-        .unwrap_or_default()
-}
-
-fn block_name(region: &Region, pos: mc_bamboo_core::BlockPos) -> String {
-    region
-        .chunks
-        .block(pos)
-        .and_then(|state| mc_bamboo_data::blocks::BLOCKS.get(state as usize))
-        .map(|block| block.name.to_owned())
         .unwrap_or_default()
 }
 
@@ -2147,6 +2607,84 @@ fn send_build_limit(links: &mut Links, id: PlayerId, key: &str, limit: i32) {
     links.send(id, &packet);
 }
 
+/// 一次成功的右键方块要触发的进度事件（字节码 `ServerPlayerGameMode.useItemOn` 和
+/// `ServerGamePacketListenerImpl.handleUseItemOn`），位置都是点中的那一格：
+/// - `useWithoutItem`（主手）：`DEFAULT_BLOCK_USE`，状态是用过之后的；
+/// - 方块的 `useItemOn` 或物品的 `useOn`：`ITEM_USED_ON_BLOCK`，物品是用之前的副本，状态是
+///   用过之后的。涂蜡（`HoneycombItem`）、方块变换组件（斧、锹、锄）和剪刀在改方块之前已经
+///   先触发过一次，那一次的状态是改之前的；
+/// - 最后 `ANY_BLOCK_USE`。
+///
+/// The advancement events of a successful block use (bytecode
+/// `ServerPlayerGameMode.useItemOn` and `ServerGamePacketListenerImpl.handleUseItemOn`), all
+/// at the clicked block:
+/// - `useWithoutItem` (main hand): `DEFAULT_BLOCK_USE` with the state after the use;
+/// - the block's `useItemOn` or the item's `useOn`: `ITEM_USED_ON_BLOCK` with a copy of the
+///   item from before the use and the state after it. Waxing (`HoneycombItem`), the block
+///   transformer component (axes, shovels, hoes) and shears have already fired once before
+///   changing the block, with the state from before;
+/// - finally `ANY_BLOCK_USE`.
+fn record_block_use_triggers(
+    region: &mut Region,
+    id: PlayerId,
+    packet: &UseItemOn,
+    outcome: &mc_bamboo_blocks::interact::Outcome,
+    held: &ItemStack,
+    state_before: Option<u32>,
+) {
+    use crate::advancement_triggers::record_block_use;
+    let Some(after) = region.chunks.block(packet.pos) else {
+        return;
+    };
+    if outcome.used_without_item {
+        if packet.hand == Hand::Main {
+            record_block_use(
+                region,
+                id,
+                "minecraft:default_block_use",
+                packet.pos,
+                after,
+                None,
+            );
+        }
+    } else {
+        let fires_before_change = held.item == items::HONEYCOMB
+            || held.item == items::SHEARS
+            || mc_bamboo_data::items::ITEMS
+                .get(held.item as usize)
+                .is_some_and(|item| item.block_transformer.is_some());
+        if outcome.awards_item_used
+            && fires_before_change
+            && let Some(before) = state_before.filter(|&before| before != after)
+        {
+            record_block_use(
+                region,
+                id,
+                "minecraft:item_used_on_block",
+                packet.pos,
+                before,
+                Some(held),
+            );
+        }
+        record_block_use(
+            region,
+            id,
+            "minecraft:item_used_on_block",
+            packet.pos,
+            after,
+            Some(held),
+        );
+    }
+    record_block_use(
+        region,
+        id,
+        "minecraft:any_block_use",
+        packet.pos,
+        after,
+        Some(held),
+    );
+}
+
 /// 把右键交给方块逻辑，再按结果提示和挥手。
 fn use_held_item(
     region: &mut Region,
@@ -2184,6 +2722,7 @@ fn use_held_item(
         if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
             return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
         }
+        let may_use = actor.may_build || adventure::can_place_on(region, packet.pos, &held);
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::use_item_on_checked_with_stack(
             &mut level,
@@ -2192,7 +2731,7 @@ fn use_held_item(
             packet.hand,
             &hit,
             Some(&held),
-            |state| actor.may_build || adventure::can_place_on(&held, state),
+            |_| may_use,
         )
     });
     // `BlockItem.useOn` 放不下时的 `Item.use`：能吃的方块物品在这次右键里开始吃
@@ -2228,17 +2767,9 @@ fn use_held_item(
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
-        if let Some(player) = region.players.get_mut(&id)
-            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
-        {
+        if let Some(cooldown) = crate::ender_pearl::apply_cooldown(region, id, &held) {
             region.links.send(id, &cooldown);
         }
-        let payload = serde_json::json!({
-            "block": "minecraft:lodestone",
-            "item": "minecraft:compass",
-            "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
-        });
-        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
     }
     award_item_used(region, id, &outcome, held.item);
 
@@ -2250,8 +2781,8 @@ fn use_held_item(
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
         && crate::map::is_map_item(held.item)
-        && let Some(clicked_state) = region.chunks.block(packet.pos)
-        && (actor.may_build || adventure::can_place_on(&held, BlockState(clicked_state)))
+        && region.chunks.block(packet.pos).is_some()
+        && (actor.may_build || adventure::can_place_on(region, packet.pos, &held))
         && !region
             .players
             .get(&id)
@@ -2261,21 +2792,7 @@ fn use_held_item(
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
             crate::item_use_stats::award(region, id, held.item);
-            if let Some(player) = region.players.get_mut(&id) {
-                crate::ender_pearl::apply_cooldown(player, &held);
-            }
-            let block = block_name(region, packet.pos);
-            let payload = serde_json::json!({
-                "block": block,
-                "item": item_name(region, id, packet.hand),
-                "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
-            });
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:item_used_on_block",
-                payload,
-            );
+            crate::ender_pearl::apply_cooldown(region, id, &held);
         }
     }
 
@@ -2295,41 +2812,22 @@ fn use_held_item(
         //
         // `CommandBlock.setPlacedBy`. `/setblock` does not come through here.
         crate::command_block::on_placed(region, placed, has_block_entity_data);
-        // 官方 `PlacedBlockTrigger` / `ItemUsedOnLocationTrigger`：放置成功时按
-        // 放下的方块、位置与手持物品触发。
-        let block = region
-            .chunks
-            .block(placed)
-            .and_then(|state| mc_bamboo_data::blocks::BLOCKS.get(state as usize))
-            .map(|block| block.name.to_owned())
-            .unwrap_or_default();
-        let payload = serde_json::json!({
-            "block": block,
-            "item": item_name(region, id, packet.hand),
-            "x": placed.x, "y": placed.y, "z": placed.z,
-        });
-        crate::advancement_triggers::record(region, id, "minecraft:placed_block", payload.clone());
-        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
+        // 官方 `BlockItem.place` 放下以后 `PLACED_BLOCK.trigger(player, 放下的位置, 物品)`。
+        // Vanilla `BlockItem.place` fires `PLACED_BLOCK.trigger(player, placed pos, item)`
+        // once the block is down.
+        if let Some(state) = region.chunks.block(placed) {
+            crate::advancement_triggers::record_block_use(
+                region,
+                id,
+                "minecraft:placed_block",
+                placed,
+                state,
+                Some(&held),
+            );
+        }
     }
-    // `ServerGamePacketListenerImpl.handleUseItemOn` 在结果 consumesAction 之后
-    // 给这次右键触发 ANY_BLOCK_USE；BLOCK_USE loot context 带方块与手持物品。
-    let clicked_block = block_name(region, packet.pos);
     if outcome.result.consumes_action() {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:any_block_use",
-            serde_json::json!({"block": clicked_block.clone()}),
-        );
-    }
-    // `DefaultBlockInteractionTrigger`：`useWithoutItem` 成功且用的是主手。
-    if outcome.used_without_item && packet.hand == Hand::Main && outcome.result.consumes_action() {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:default_block_use",
-            serde_json::json!({"block": clicked_block}),
-        );
+        record_block_use_triggers(region, id, packet, &outcome, &held, state_before);
     }
     send_effects(region, Some(id), &outcome.effects);
     // 炼药锅的 `createFilledResult` 和洗染料。方块逻辑只记账，物品栏在这里改。
@@ -2541,12 +3039,7 @@ pub(crate) fn on_use_item_with_maps(
         let was_using = player.use_item.is_some() || player.weapon_use.is_some();
         if crate::player_consume::start_bundle(player, hand, held.item) {
             if !was_using {
-                crate::player_consume::use_vibration(
-                    region,
-                    id,
-                    &held,
-                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-                );
+                crate::player_consume::announce_start(region, id, hand, &held);
             }
             return;
         }
@@ -2595,6 +3088,12 @@ pub(crate) fn on_use_item_with_maps(
     // `SpyglassItem.use`：举起望远镜，结果是 `CONSUME`（不挥手）。
     // `SpyglassItem.use`: raise the spyglass, `CONSUME` without a swing.
     if crate::player_spyglass::start(region, id, hand) {
+        return;
+    }
+    // `KnowledgeBookItem.use` 也整个覆盖了 `Item.use`。
+    // `KnowledgeBookItem.use` overrides `Item.use` entirely as well.
+    if let Some(result) = crate::player_knowledge_book::use_book(region, id, hand) {
+        swing(region, id, hand, result);
         return;
     }
     if crate::player_consume::start(region, id, hand) {
@@ -2675,6 +3174,13 @@ pub(crate) fn on_use_item_with_maps(
         if !fall_flying {
             return;
         }
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ELYTRA_BOOST)
+            && crate::plugin::refuses_boost(region, id, hand, held.count)
+        {
+            return;
+        }
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -2687,18 +3193,22 @@ pub(crate) fn on_use_item_with_maps(
             //
             // 字节码里 `dropAllLeashConnections(null)` 仍发 SHEAR（`Context(null, null)`），
             // 和任务书「传 null 就不发」不同；按字节码，这里发一条空源的 SHEAR。
+            // `LEAD_BREAK` 挂在玩家身上（`playSound(null, player, ..)` → `sound_entity`），
+            // 世界借出结束后再发。
+            // `LEAD_BREAK` is attached to the player (`playSound(null, player, ..)` →
+            // `sound_entity`) and goes out once the world borrow ends.
             if mc_bamboo_blocks::entity::leash_knot::drop_all_leashed_to(&mut world, id.0) {
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
                 );
-                world.play_sound(
-                    position,
-                    mc_bamboo_data::sound_event("minecraft:item.lead.break"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    1.0,
-                    1.0,
-                    false,
-                );
+                world.push_effect(Effect::EntitySound(
+                    mc_bamboo_blocks::level::EntitySound::new(
+                        id.0,
+                        position,
+                        mc_bamboo_data::sound_event("minecraft:item.lead.break"),
+                        sounds::NEUTRAL,
+                    ),
+                ));
             }
             world.spawn_firework(&mc_bamboo_blocks::entity::firework_rocket::FireworkShot {
                 position,
@@ -2731,7 +3241,10 @@ pub(crate) fn on_use_item_with_maps(
         _ => None,
     };
     if let Some((steered, damage)) = steering {
-        let vehicle = crate::riding::player_vehicles(region).get(&id).copied();
+        let vehicle = region
+            .players
+            .get(&id)
+            .and_then(|player| player.riding.vehicle);
         let boosted = vehicle.is_some_and(|vehicle| {
             region
                 .entities
@@ -2913,9 +3426,7 @@ pub(crate) fn on_interact_entity_at(
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.game_mode == GameMode::Spectator {
-        return;
-    }
+    let spectator = player.game_mode == GameMode::Spectator;
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
@@ -2936,6 +3447,14 @@ pub(crate) fn on_interact_entity_at(
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
     let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
     if !within_reach {
+        return;
+    }
+    // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）
+    // 有反应，打开它的菜单；其余 `PASS`。
+    // The spectator branch of vanilla `Player.interactOn`: only `MenuProvider` entities (chest
+    // boats, chest and hopper minecarts) react, by opening their menu; anything else is `PASS`.
+    if spectator {
+        crate::menu::open_entity_container_as_spectator(region, id, entity_id);
         return;
     }
     let (player, target) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0 {
@@ -3213,9 +3732,17 @@ pub(crate) fn on_interact_entity_at(
     // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
     // Shears lose durability inside the interaction, so lend the hands to block logic.
     let outcome = crate::durability::run(region, id, hand, |region| {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.interact_mob(entity_id, &request)
+        let result = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.interact_mob(entity_id, &request)
+        };
+        // 交互直接交回结果，不经过实体阶段的效果队列。
+        // Interactions return their result directly, outside the entity phase's effect queue.
+        if (result.discard || result.shear) && region.entities.public_at(entity_id).is_none() {
+            end_tracking(region, entity_id);
+        }
+        result
     });
     if is_boat && !outcome.result.consumes_action() {
         let is_chest = boat_is_chest;

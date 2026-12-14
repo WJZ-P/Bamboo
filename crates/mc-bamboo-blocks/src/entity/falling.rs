@@ -38,7 +38,6 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.discard();
         return;
     }
-    let entity_drops = ctx.blocks().block_game_rules().entity_drops;
     data.time += 1;
     me.apply_gravity();
     let movement = me.delta;
@@ -49,8 +48,63 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         data.state = updated.state;
         data.cancel_drop = updated.cancel_drop;
     }
-    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-    // `handlePortal` 不在范围里。
+    let contacts = me.apply_effects_from_blocks(ctx.blocks());
+    // 并行驱动到落地阶段才确认折跃门是否接纳本次触碰。
+    // Parallel ticks resolve gateway admission when applying the contact commands.
+    let gateway = contacts.touches_gateway();
+    contacts.emit(me, ctx);
+    if gateway || !crate::portal_travel::PortalState::idle(me.portal_cooldown, me.portal_process) {
+        me.kind = EntityKind::FallingBlock(data);
+        ctx.emit(Command::FinishFallingPortal, me);
+    } else {
+        finish_tick(me, data, ctx);
+    }
+}
+
+pub(super) fn finish_portal(me: &mut Entity, world: &mut World) {
+    use crate::portal_travel::PortalState;
+
+    let EntityKind::FallingBlock(data) = me.kind.clone() else {
+        return;
+    };
+    let can_use = me.vehicle.is_none() && !me.removed;
+    let delay = super::mob::living::portal_delay(me);
+    let entry = PortalState::run(&mut me.portal_cooldown, &mut me.portal_process, |state| {
+        state.tick(can_use, 0, delay)
+    });
+    if let Some(entry) = entry {
+        use mc_bamboo_core::DimId;
+        let kind = me
+            .portal_process
+            .map(|process| process.kind)
+            .unwrap_or_default();
+        if let Some(to) = world.level().falling_portal_target(kind, &me.passengers) {
+            super::ctx::apply(Command::portal_transit(Some(kind), entry), me, world);
+            let from = world.level().dimension().dim;
+            if from != to {
+                world.end_tracking(me.id);
+            }
+            // forceTickAfterTeleportToDuplicate 只看两端维度，末地里的下界门也符合。
+            // Either end of the trip can trigger duplication, including a nether portal in the End.
+            if from != to && (from == DimId::End || to == DimId::End) {
+                // 传送交接保留反弹和阻尼前的行。已离表的原身只执行这一刻剩下的落地或掉落。
+                // Hand off the pre-bounce, pre-drag row. Only the detached original finishes this tick.
+                let mut original = me.clone();
+                original.removed = true;
+                finish_tick(
+                    &mut original,
+                    data,
+                    &mut super::ctx::PreciseCtx::new(world, me.id),
+                );
+            }
+            return;
+        }
+    }
+    finish_tick(me, data, &mut super::ctx::PreciseCtx::new(world, me.id));
+}
+
+fn finish_tick(me: &mut Entity, data: FallingBlock, ctx: &mut dyn EntityCtx) {
+    let entity_drops = ctx.blocks().block_game_rules().entity_drops;
     let mut pos = me.block_position();
     let is_concrete = data.state.is_a(BlockAncestor::ConcretePowderBlock);
     let mut stuck_in_water = is_concrete && ctx.blocks().fluid_state(pos).is_water();
@@ -127,7 +181,7 @@ pub(crate) fn land_falling_block(
         let center = bounding_box_center(me);
         let state = data.state;
         me.discard();
-        crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+        broken_after_discard(world, me.id, pos, state, center);
     } else if me.can_land(
         &data,
         current_state,
@@ -146,7 +200,27 @@ pub(crate) fn land_falling_block(
                 placed = placed.with(WATERLOGGED, true);
             }
         }
+        // 世界方块事件（Paper 的 `EntityChangeBlockEvent`）拒绝落地时照 Paper：实体消失，
+        // 走 `callOnBrokenAfterFall`（铁砧落地声这类），不放方块也不掉物品。
+        //
+        // A vetoed landing follows Paper: the entity vanishes and `callOnBrokenAfterFall`
+        // runs, with neither the block nor a drop.
+        if world.vetoes_entity_change(me.id, pos, placed) {
+            let center = bounding_box_center(me);
+            me.discard();
+            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, data.state, center);
+            return;
+        }
         if world.set_block_and_update(pos, placed) {
+            // 两个包都读放置后的世界，onLand 还可能把混凝土粉末变成混凝土。
+            // Both packets read back the placement before onLand can harden concrete powder.
+            if !me.removed && world.level().has_tracking_players(me.id) {
+                world.push_effect(crate::Effect::FallingBlockLanded {
+                    entity: me.id,
+                    pos,
+                    state: world.block_state(pos),
+                });
+            }
             data.state = placed;
             let block_data = data.block_data.clone();
             me.kind = EntityKind::FallingBlock(data);
@@ -169,7 +243,7 @@ pub(crate) fn land_falling_block(
             let center = bounding_box_center(me);
             let state = data.state;
             me.discard();
-            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+            broken_after_discard(world, me.id, pos, state, center);
             spawn_falling_drop(me, world, state);
         }
     } else {
@@ -178,15 +252,30 @@ pub(crate) fn land_falling_block(
         let drop_item = data.drop_item && entity_drops;
         me.discard();
         if drop_item {
-            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+            broken_after_discard(world, me.id, pos, state, center);
             spawn_falling_drop(me, world, state);
         }
     }
 }
 
+/// `callOnBrokenAfterFall` 的事件（如铁砧摔碎）发生在移除包之后。
+/// Events from callOnBrokenAfterFall, such as a broken anvil, follow removal.
+fn broken_after_discard(
+    world: &mut World,
+    id: i32,
+    pos: BlockPos,
+    state: BlockState,
+    center: Vec3,
+) {
+    if world.level().has_tracking_players(id) {
+        world.end_tracking(id);
+    }
+    crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+}
+
 /// `Entity.spawnAtLocation(level, block)`：用方块对应的物品，空气不生成也不取实体随机数。
 fn spawn_falling_drop(me: &Entity, world: &mut World, state: BlockState) {
-    world.spawn_at_location(me.position, ItemStack::new(state.block().item, 1));
+    world.drop_from_entity(me, me.position, ItemStack::new(state.block().item, 1));
 }
 
 impl Entity {
@@ -418,6 +507,21 @@ mod tests {
             }
         }
         world.live_entities()
+    }
+
+    #[test]
+    fn drop_veto_keeps_failed_sand_landing_empty() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        level.set(GROUND, BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 65, 0), BlockState(blocks::TORCH));
+        let live = fall_until_spawn(&mut level, BlockPos::new(0, 66, 0), blocks::SAND, 8);
+        assert!(live.is_empty());
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::FALLING_BLOCK]
+        );
     }
 
     /// 落地放不回去时，只有 `entity_drops` 开着才 `spawnAtLocation`。

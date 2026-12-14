@@ -79,7 +79,9 @@ const IGNORED_BEE_TAGS: &[&str] = &[
     "UUID",
 ];
 
-/// 官方 `Occupant`：`entity_data` 是抹掉了 `id` 和 25 个无关键的实体 NBT。
+/// 官方 `Occupant`：`entity_data` 是抹掉了 `id` 和 25 个无关键的实体 NBT，编码时再补类型。
+///
+/// The stored entity data drops `id` and the ignored fields; encoding adds the type back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Occupant {
     pub entity_data: Tag,
@@ -88,7 +90,9 @@ pub struct Occupant {
 }
 
 impl Occupant {
-    /// `Occupant.create(ticks)`：生成期的蜂巢每只蜂一条空实体数据。
+    /// `Occupant.create(ticks)` 用空数据和蜜蜂类型，编码时由 [`Occupant::into_tag`] 写出类型。
+    ///
+    /// Generated bees have no custom fields; [`Occupant::into_tag`] writes their type.
     pub fn generated(ticks_in_hive: i32) -> Self {
         Self {
             entity_data: Tag::Compound(Vec::new()),
@@ -129,6 +133,11 @@ impl Occupant {
 
     /// `Occupant.createEntity`：把存着的生物读回来。坐标由调用方按巢的朝向覆盖。
     fn into_entity(self, hive: BlockPos) -> Option<Entity> {
+        if let Some(id) = tag::string_or(&self.entity_data, "id")
+            && !matches!(id, "bee" | "minecraft:bee" | ":bee")
+        {
+            return None;
+        }
         let mut entity = Entity::by_mob_type(MobType::Bee, Vec3::default());
         let mut data = self.entity_data;
         strip_ignored(&mut data);
@@ -143,9 +152,20 @@ impl Occupant {
         Some(entity)
     }
 
-    fn to_tag(&self) -> Tag {
+    /// 活蜂巢和区块生成共用的住户存档。`Occupant` 内部留的是 copyTagWithoutId，
+    /// 存档和物品组件用 TypedEntityData，所以这里补上类型。
+    ///
+    /// Encode an occupant for both live nests and chunk generation. Occupants hold
+    /// copyTagWithoutId internally; saves and item components carry the type.
+    pub fn into_tag(self) -> Tag {
+        let mut data = self.entity_data;
+        if let Tag::Compound(entries) = &mut data
+            && !entries.iter().any(|(key, _)| key == "id")
+        {
+            entries.push(("id".to_owned(), Tag::String("minecraft:bee".to_owned())));
+        }
         Tag::Compound(vec![
-            ("entity_data".to_owned(), self.entity_data.clone()),
+            ("entity_data".to_owned(), data),
             ("ticks_in_hive".to_owned(), Tag::Int(self.ticks_in_hive)),
             (
                 "min_ticks_in_hive".to_owned(),
@@ -240,7 +260,7 @@ impl BeehiveEntity {
 
     /// `addOccupant(Bee)`：把一只真的蜜蜂收进巢，返回成功后调用方可以丢弃它。
     pub fn add_bee(&mut self, row: &EntityRow, keep_flower: bool) -> bool {
-        if self.is_full() {
+        if !self.can_accept_bee() {
             return false;
         }
         let Some(occupant) = Occupant::of(row) else {
@@ -258,8 +278,15 @@ impl BeehiveEntity {
         self.bees.is_empty()
     }
 
+    /// `isFull` 只认恰好三只，读盘可以超出这个数。
+    /// `isFull` checks for exactly three bees, even if the save contains more.
     pub fn is_full(&self) -> bool {
-        self.bees.len() >= MAX_OCCUPANTS
+        self.bees.len() == MAX_OCCUPANTS
+    }
+
+    /// `addOccupant` 只允许少于三只时入巢。 / `addOccupant` requires fewer than three bees.
+    pub fn can_accept_bee(&self) -> bool {
+        self.bees.len() < MAX_OCCUPANTS
     }
 
     pub fn occupant_count(&self) -> usize {
@@ -467,7 +494,7 @@ impl BeehiveEntity {
     pub fn additional(&self) -> Vec<(String, Tag)> {
         let mut out = vec![(
             "bees".to_owned(),
-            Tag::List(self.bees.iter().map(Occupant::to_tag).collect()),
+            Tag::List(self.bees.iter().cloned().map(Occupant::into_tag).collect()),
         )];
         if let Some(flower) = self.flower_pos {
             out.push((

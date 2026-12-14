@@ -1,6 +1,6 @@
 //! 区块区域文件的 IO 线程：读写 `region/`、`entities/` 和 `poi/`。读、写分两条队列，
 //! 读优先（读之前先落盘同一区块排在前面的写）；写按组交给几条帮手线程并行压缩，
-//! 这条线程只按到达顺序落盘；解压仍在这条线程上。
+//! 这条线程只按到达顺序落盘；读回的字节交给同一批帮手解压，按读请求顺序回报。
 //!
 //! 世界线程绝不等待 IO：读请求只是塞进 `requests` 通道，结果在下一刻开头由
 //! `try_recv` 从 `results` 信箱收回。写请求是即发即忘；`flush` 的**阻塞**栅栏
@@ -14,12 +14,16 @@
 //! and `poi/`. Reads and writes queue separately with reads first (writes to
 //! the same chunk queued earlier land before the read); writes are compressed in
 //! parallel groups on helper threads and this thread only writes them in arrival
-//! order; decompression stays on this thread. The world thread never waits for
+//! order. The helpers decompress reads, which are reported in request order.
+//! The world thread never waits for
 //! IO: a read request is only pushed into `requests`, and the result is collected
 //! from the `results` mailbox at the start of the next tick. Writes are fire-and-
 //! forget; the blocking `flush` barrier is shutdown-only, while `save-all` uses
 //! the non-blocking `Barrier` ack to confirm its writes landed (F3).
 
+mod codec;
+
+use codec::{Codecs, Job, Pending};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs, io,
@@ -180,6 +184,7 @@ enum Request {
         seq: u64,
         text: Arc<str>,
     },
+    CheckDiskSpace,
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
     /// 回执带上刷盘结果，写失败不当成功。
     /// Barrier: wait for all earlier requests and `sync_all` open region files;
@@ -288,6 +293,9 @@ pub enum Reply {
         path: String,
         error: String,
     },
+    /// 存档目录所在文件系统对本进程可用的字节数。
+    /// Bytes available to this process on the filesystem containing the world.
+    DiskSpace { available: u64 },
     /// 一道异步栅栏之前的所有写都已处理完并 `sync_all`。`seq` 对应提交时的序号；
     /// `ok` 是这段窗口里有没有写/刷盘失败（`save-all` 据此报成功或失败）。
     /// All writes before an async barrier have been processed and synced; `seq`
@@ -409,6 +417,16 @@ impl StructureReader {
 }
 
 impl ChunkIo {
+    /// 报告里使用存档目录名作为关卡标识。
+    /// Identify the level by its save directory name in IO reports.
+    pub fn level_id(&self) -> &str {
+        self.dir
+            .root()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("world")
+    }
+
     /// 这条 IO 线程管的维度。
     ///
     /// The dimension this IO thread serves.
@@ -465,6 +483,7 @@ impl ChunkIo {
             latest: HashMap::new(),
             failed_since_barrier: false,
             reads: VecDeque::new(),
+            decoding: VecDeque::new(),
             ops: VecDeque::new(),
         };
         // IO 线程只读写已经编好的字节（区域文件、压缩），不解区块内容，不读标签也不读
@@ -889,6 +908,12 @@ impl ChunkIo {
         (ready, release)
     }
 
+    /// 在本线程先前排队的写入之后检查世界目录可用空间。查询失败时没有回执。
+    /// Check the world directory after previously queued writes. No reply on query failure.
+    pub fn check_disk_space(&self) {
+        self.send_request(Request::CheckDiskSpace);
+    }
+
     /// 排一道不阻塞的栅栏并返回它的序号。IO 线程按 FIFO 处理到它时，此前提交的所有
     /// 写都已落盘且区域文件已 `sync_all`，随后往 `results` 信箱回一条 `Flushed { seq }`。
     /// 世界线程不等待，在 tick 开头收信箱时据此发 `save-all flush` 的成功消息。
@@ -917,6 +942,42 @@ impl Drop for ChunkIo {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+// FileStore.getUsableSpace 只算当前用户能用的字节，查不到时不发告警。
+// Count only bytes available to the current user. A failed query does not trigger a warning.
+#[cfg(unix)]
+fn available_space(root: &Path) -> Option<u64> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let path = CString::new(root.as_os_str().as_bytes()).ok()?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // 路径以零结尾，结果缓冲区可写，只有成功时才读取。
+    // The path is terminated and the output is writable. Read it only on success.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    let bytes = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
+    Some(u64::try_from(bytes).unwrap_or(u64::MAX))
+}
+
+#[cfg(windows)]
+fn available_space(root: &Path) -> Option<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // 目录字符串在调用期间有效，只请求调用者可用的字节数。
+    // The terminated path lives through the call. Only the caller's available bytes are requested.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn available_space(_root: &Path) -> Option<u64> {
+    None
 }
 
 fn unix_seconds() -> i32 {
@@ -963,6 +1024,7 @@ fn scan_existing_chunks(region_dir: &Path) -> HashSet<ChunkPos> {
 /// 区域文件缓存。`kind` 0 = `region/`，1 = `entities/`，2 = `poi/`，都在 `dim` 的维度目录下。
 #[derive(Default)]
 struct Cache {
+    codecs: Codecs,
     files: HashMap<(u8, RegionPos), RegionFile>,
     /// 这条 IO 线程管的维度。
     dim: DimId,
@@ -994,7 +1056,7 @@ impl Cache {
                 let _ = sync_batch(&mut dirty);
             }
             let directory = kind_dir(dir, self.dim, kind);
-            let region = open_region(&directory, key.1, WRITE_COMPRESSION)
+            let region = open_region(&directory, key.1, dir.region_compression())
                 .map_err(|e| io::Error::other(e.to_string()))?;
             self.files.insert(key, region);
         }
@@ -1148,10 +1210,6 @@ const ZIP_THREADS: usize = 4;
 /// Writes per group: new reads are looked at between groups, so a read waits
 /// for at most one group.
 const WRITE_GROUP: usize = 16;
-/// 写盘的压缩方式：缓存里的区域文件都按它打开。
-/// The write compression; every cached region file is opened with it.
-const WRITE_COMPRESSION: RegionCompression = RegionCompression::Zlib;
-
 /// 一份文件压好之后要做的事。
 /// What to do with one file once compressed.
 enum Prepared {
@@ -1186,6 +1244,9 @@ struct Worker {
     /// 等着的读，先到先读，优先于写。
     /// Queued reads, first come first served, ahead of the writes.
     reads: VecDeque<Request>,
+    /// 在飞的解压按读入顺序回报，写和栅栏都不能越过。
+    /// Publish pending decodes in read order, before writes and barriers.
+    decoding: VecDeque<PendingRead>,
     /// 其余请求（写、栅栏、独立文件、测试接缝），严格按到达顺序。
     /// Everything else (writes, barriers, files, test seams) in arrival order.
     ops: VecDeque<Request>,
@@ -1289,6 +1350,9 @@ impl Worker {
                 index += 1;
             }
         }
+        if !earlier.is_empty() {
+            self.drain_reads();
+        }
         if earlier
             .iter()
             .any(|op| matches!(op, Request::ClaimStructure { .. }))
@@ -1306,31 +1370,37 @@ impl Worker {
         } else if !earlier.is_empty() {
             self.write_group(earlier);
         }
-        let request = Request::Read {
+        let width = self.decoding.len() + 1;
+        let cells = catch_unwind(AssertUnwindSafe(|| {
+            std::array::from_fn(|kind| {
+                queue_cell(&mut self.cache, &self.dir, kind as u8, pos, width)
+            })
+        }))
+        .unwrap_or_else(|_| [Err("IO task panicked".to_owned()), Ok(None), Ok(None)]);
+        self.decoding.push_back(PendingRead {
             pos,
             task_id,
             generation,
-        };
-        let replies = panic_replies(&request);
-        let mut outbox = Vec::new();
-        // 单个任务 panic 用 catch_unwind 兜住：IO 线程继续跑，并补发回执，
-        // 免得读请求永远等不到结果（官方 IOWorker.submitThrowingTask 同款）。
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let (chunk, entities, poi, error) = read_one(&mut self.cache, &self.dir, pos);
-            outbox.push(Reply::Read {
-                pos,
-                task_id,
-                generation,
-                chunk,
-                entities,
-                poi,
-                error,
-            });
-        }));
-        if outcome.is_err() {
-            outbox = replies;
+            cells,
+        });
+        if self.decoding.len() >= ZIP_THREADS {
+            self.finish_read();
         }
-        self.finish(outbox);
+        if self.reads.is_empty() {
+            self.drain_reads();
+        }
+    }
+
+    fn finish_read(&mut self) {
+        if let Some(read) = self.decoding.pop_front() {
+            self.finish(vec![read.finish()]);
+        }
+    }
+
+    fn drain_reads(&mut self) {
+        while !self.decoding.is_empty() {
+            self.finish_read();
+        }
     }
 
     /// 一组写：每份文件只在自己是最新 seq 时写，一份都轮不到的整条跳过；要写的几份
@@ -1367,8 +1437,22 @@ impl Worker {
             prepared.push(cells_out);
             heads.push((pos, seq, timestamp));
         }
-        for (slot, kind, result) in compress_all(jobs) {
-            prepared[slot][kind] = match result {
+        let width = jobs.len();
+        let compression = self.dir.region_compression();
+        let pending: Vec<_> = jobs
+            .into_iter()
+            .map(|(slot, kind, bytes)| {
+                (
+                    slot,
+                    kind,
+                    self.cache
+                        .codecs
+                        .submit(Job::Compress(bytes, compression), width),
+                )
+            })
+            .collect();
+        for (slot, kind, result) in pending {
+            prepared[slot][kind] = match result.and_then(Pending::finish) {
                 Ok(bytes) => Prepared::Data(bytes),
                 Err(error) => Prepared::Failed(error),
             };
@@ -1548,6 +1632,11 @@ impl Worker {
                     failure,
                 });
             }
+            Request::CheckDiskSpace => {
+                if let Some(available) = available_space(self.dir.root()) {
+                    outbox.push(Reply::DiskSpace { available });
+                }
+            }
             Request::Flush { done } => {
                 let failures = self.cache.sync_all(&self.dir);
                 let sync_failed = report_failures(&mut outbox, failures.clone(), None, None);
@@ -1591,56 +1680,6 @@ impl Worker {
         }
         if stop { Flow::Stop } else { Flow::Continue }
     }
-}
-
-/// 把一组文件并行压缩：活少时就地做，多时分给最多 [`ZIP_THREADS`] 条临时线程。
-/// 返回 `(写在组里的第几条, 第几份文件, 结果)`。
-///
-/// Compress a group's files in parallel: inline when there is little work,
-/// otherwise across up to [`ZIP_THREADS`] scoped threads. Returns
-/// `(slot in the group, file kind, result)`.
-fn compress_all(
-    jobs: Vec<(usize, usize, Vec<u8>)>,
-) -> Vec<(usize, usize, Result<Vec<u8>, String>)> {
-    let compress = |(slot, kind, bytes): (usize, usize, Vec<u8>)| {
-        let result = WRITE_COMPRESSION
-            .compress(&bytes)
-            .map_err(|error| error.to_string());
-        (slot, kind, result)
-    };
-    if jobs.len() < 2 {
-        return jobs.into_iter().map(compress).collect();
-    }
-    let threads = ZIP_THREADS.min(jobs.len());
-    let mut shares: Vec<Vec<(usize, usize, Vec<u8>)>> = (0..threads).map(|_| Vec::new()).collect();
-    for (index, job) in jobs.into_iter().enumerate() {
-        shares[index % threads].push(job);
-    }
-    // 这些临时线程只压缩字节，不读标签也不读启动表，所以不绑定。
-    // These scoped threads only compress bytes; they read neither tags nor startup
-    // registries and bind nothing.
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = shares
-            .into_iter()
-            .map(|share| {
-                let keys: Vec<(usize, usize)> =
-                    share.iter().map(|(slot, kind, _)| (*slot, *kind)).collect();
-                let handle =
-                    scope.spawn(move || share.into_iter().map(compress).collect::<Vec<_>>());
-                (keys, handle)
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|(keys, handle)| {
-                handle.join().unwrap_or_else(|_| {
-                    keys.into_iter()
-                        .map(|(slot, kind)| (slot, kind, Err("compression panicked".to_owned())))
-                        .collect()
-                })
-            })
-            .collect()
-    })
 }
 
 /// IO 线程：读写分两条队列，读优先（读之前先落盘同一区块排在前面的写）；写按组
@@ -1700,44 +1739,57 @@ fn worker_loop(mut worker: Worker, rx: Receiver<Request>, dead: Arc<AtomicBool>)
     }
 }
 
-/// 一次区块读的三份未压缩 NBT 字节和错误信息。
-type ReadResult = (
-    Option<Vec<u8>>,
-    Option<Vec<u8>>,
-    Option<Vec<u8>>,
-    Option<String>,
-);
+type PendingCell = Result<Option<Pending>, String>;
 
-fn read_one(cache: &mut Cache, dir: &WorldDir, pos: ChunkPos) -> ReadResult {
-    let mut error = None;
-    let chunk = match read_cell(cache, dir, 0, pos) {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            error = Some(format!("region chunk {pos:?}: {message}"));
-            None
-        }
-    };
-    // 官方 `EntityStorage.loadEntities` 和 `SectionStorage` 读坏了只报告、当成空，
-    // 区块本体照常加载。回执的 `error` 只表示区块本体读坏：世界线程收到它会把
-    // 整个区块当成缺失、从头生成，实体或 POI 那一格坏了不能连累方块数据。
-    // Official `EntityStorage.loadEntities` and `SectionStorage` report a bad
-    // read and go on with nothing. The reply's `error` only means the chunk
-    // itself is unreadable: the world thread then regenerates the whole chunk,
-    // so a broken entity or POI cell must not take the block data with it.
-    let entities = read_side_cell(cache, dir, 1, "entities", pos);
-    let poi = read_side_cell(cache, dir, 2, "poi", pos);
-    (chunk, entities, poi, error)
+struct PendingRead {
+    pos: ChunkPos,
+    task_id: u64,
+    generation: u64,
+    cells: [PendingCell; 3],
 }
 
-/// 读某一类区域文件里的一格。只读已经存在的区域文件：官方读盘不会凭空创建空的 .mca。
-/// Read one cell from one kind of region file. Only existing files are read:
-/// official reads never create empty .mca files.
+impl PendingRead {
+    fn finish(self) -> Reply {
+        let pos = self.pos;
+        let [chunk, entities, poi] = self.cells;
+        let (chunk, error) = match finish_cell(chunk) {
+            Ok(bytes) => (bytes, None),
+            Err(message) => (None, Some(format!("region chunk {pos:?}: {message}"))),
+        };
+        // 只有主体读坏才重生成这一柱。实体或 POI 读坏各自当作空数据。
+        // Only a failed main read triggers regeneration. A failed side cell is empty.
+        Reply::Read {
+            pos,
+            task_id: self.task_id,
+            generation: self.generation,
+            chunk,
+            entities: finish_side_cell(entities, "entities", pos),
+            poi: finish_side_cell(poi, "poi", pos),
+            error,
+        }
+    }
+}
+
+fn finish_cell(cell: PendingCell) -> Result<Option<Vec<u8>>, String> {
+    cell?.map(Pending::finish).transpose()
+}
+
 fn read_cell(
     cache: &mut Cache,
     dir: &WorldDir,
     kind: u8,
     pos: ChunkPos,
 ) -> Result<Option<Vec<u8>>, String> {
+    finish_cell(queue_cell(cache, dir, kind, pos, 1))
+}
+
+fn queue_cell(
+    cache: &mut Cache,
+    dir: &WorldDir,
+    kind: u8,
+    pos: ChunkPos,
+    width: usize,
+) -> PendingCell {
     let directory = kind_dir(dir, cache.dim, kind);
     if !directory.join(RegionPos::of(pos).file_name()).exists() {
         return Ok(None);
@@ -1745,9 +1797,17 @@ fn read_cell(
     let region = cache
         .file(dir, kind, pos)
         .map_err(|error| format!("open: {error}"))?;
-    region
-        .read(pos, READ_LIMIT)
-        .map_err(|error| error.to_string())
+    let cell = match region.read_compressed(pos) {
+        // 保留底层可区分的错误，向世界交付时才按缺失处理，不生成异常报告。
+        // Keep the distinct low-level error. Deliver a missing cell without an IO report.
+        Err(crate::anvil::AnvilError::MissingExternal) => {
+            tracing::error!(?pos, path = %region.path().display(), "external chunk path is not a file");
+            return Ok(None);
+        }
+        result => result.map_err(|error| error.to_string())?,
+    };
+    cell.map(|cell| cache.codecs.submit(Job::Decompress(cell), width))
+        .transpose()
 }
 
 type NamedChunk = (String, Vec<(String, mc_bamboo_nbt::Tag)>);
@@ -1829,10 +1889,14 @@ fn claim_saved_structure(
             &mc_bamboo_nbt::Tag::Compound(fields),
             &mut bytes,
         );
+        let compressed = cache
+            .codecs
+            .submit(Job::Compress(bytes, dir.region_compression()), 1)?
+            .finish()?;
         cache
             .file(dir, 0, pos)
             .map_err(|error| error.to_string())?
-            .write(pos, Some(&bytes), unix_seconds())
+            .write_compressed(pos, Some(&compressed), unix_seconds())
             .map_err(|error| error.to_string())?;
     }
     Ok(claimed)
@@ -1840,14 +1904,8 @@ fn claim_saved_structure(
 
 /// 读实体或 POI 那一格；读坏了记一条 warn，当成这一格不存在。
 /// Read the entity or POI cell; a bad read is logged and treated as absent.
-fn read_side_cell(
-    cache: &mut Cache,
-    dir: &WorldDir,
-    kind: u8,
-    what: &str,
-    pos: ChunkPos,
-) -> Option<Vec<u8>> {
-    match read_cell(cache, dir, kind, pos) {
+fn finish_side_cell(cell: PendingCell, what: &str, pos: ChunkPos) -> Option<Vec<u8>> {
+    match finish_cell(cell) {
         Ok(bytes) => bytes,
         Err(error) => {
             tracing::warn!(
@@ -1971,6 +2029,31 @@ mod tests {
         assert_eq!(paths.map(|path| fs::read(path).unwrap()), before);
     }
 
+    #[test]
+    fn missing_external_chunk_returns_an_empty_reply_without_a_read_failure() {
+        let tmp = TempDir::new("external-absent");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let pos = ChunkPos::new(5, 6);
+        let region = dir.region_dir(DimId::Overworld);
+        {
+            let mut file =
+                open_region(&region, RegionPos::of(pos), RegionCompression::None).unwrap();
+            file.write(pos, Some(&vec![7; 1 << 20]), 1).unwrap();
+        }
+        fs::remove_file(region.join("c.5.6.mcc")).unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        assert!(io.has_chunk(pos));
+        io.submit_read(pos, 1, 0);
+        io.flush().unwrap();
+        let replies = collect(&io);
+        assert!(
+            matches!(replies.as_slice(), [Reply::Read {pos: at, chunk: None, error: None, ..}] if *at == pos),
+            "{replies:?}"
+        );
+        io.close();
+    }
+
     /// 外置大区块（`.mcc`）在启动扫描里必须被认出来：官方 `RegionFile.hasChunk`
     /// 只看 `.mca` 的 offset 表，外置区块的表项非零、数据在 `.mcc` 里。
     #[test]
@@ -2065,6 +2148,65 @@ mod tests {
             [Reply::Read { chunk: None, .. }]
         ));
         io.close();
+    }
+
+    /// 这一格在区域文件里的压缩 ID（数据头第 5 个字节）。
+    /// The compression id of one cell in a region file (the fifth byte of its header).
+    fn cell_compression(file: &Path, pos: ChunkPos) -> u8 {
+        let bytes = fs::read(file).unwrap();
+        let index = (pos.x.rem_euclid(32) + pos.z.rem_euclid(32) * 32) as usize;
+        let offset = u32::from_be_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap());
+        let sector = (offset >> 8) as usize;
+        assert!(sector >= 2, "the cell exists");
+        bytes[sector * 4096 + 4]
+    }
+
+    /// `region-file-compression`：区块、实体两份都按目录上设的压缩写（`none` 是 3，默认
+    /// `deflate` 是 2），读回来不受影响。
+    ///
+    /// `region-file-compression`: both the chunk and the entity file are written with the
+    /// compression set on the directory (`none` is 3, the default `deflate` is 2) and read
+    /// back unchanged.
+    #[test]
+    fn writes_use_the_configured_region_compression() {
+        for (compression, id) in [(RegionCompression::None, 3), (RegionCompression::Zlib, 2)] {
+            let tmp = TempDir::new("compression");
+            let mut dir = WorldDir::new(&tmp.0);
+            dir.set_region_compression(compression);
+            dir.create_layout().unwrap();
+            let mut io = ChunkIo::open(&dir).unwrap();
+            // 两条以上的写走并行压缩那一支。
+            // More than one write takes the parallel compression branch.
+            let positions = [ChunkPos::new(1, 2), ChunkPos::new(-3, 4)];
+            for pos in positions {
+                io.submit_write(
+                    pos,
+                    1,
+                    Some(b"chunk-nbt".to_vec()),
+                    Some(b"entity".to_vec()),
+                );
+            }
+            io.flush().unwrap();
+            collect(&io);
+            for pos in positions {
+                let name = RegionPos::of(pos).file_name();
+                let chunk = dir.region_dir(DimId::Overworld).join(&name);
+                let entities = dir.entities_dir(DimId::Overworld).join(&name);
+                assert_eq!(cell_compression(&chunk, pos), id);
+                assert_eq!(cell_compression(&entities, pos), id);
+                io.submit_read(pos, 1, 1);
+            }
+            io.flush().unwrap();
+            let chunks: Vec<_> = collect(&io)
+                .into_iter()
+                .filter_map(|reply| match reply {
+                    Reply::Read { chunk, .. } => chunk,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(chunks, [b"chunk-nbt".to_vec(), b"chunk-nbt".to_vec()]);
+            io.close();
+        }
     }
 
     /// 每个维度一条 IO 线程，各读写自己的 `dimensions/minecraft/<维度>/` 目录：下界的写
@@ -2289,6 +2431,69 @@ mod tests {
         io.close();
     }
 
+    #[test]
+    fn helper_streams_match_file_bytes_and_read_replies_stay_ordered() {
+        let tmp = TempDir::new("codec-order");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        let pos = ChunkPos::new(1, 1);
+        let data = vec![37; 1 << 19];
+        let reference = tmp.0.join("reference");
+        fs::create_dir_all(&reference).unwrap();
+        let region = RegionPos::of(pos);
+        let mut file = open_region(&reference, region, dir.region_compression()).unwrap();
+        file.write(pos, Some(&data), 12345).unwrap();
+        file.sync().unwrap();
+        assert!(io.send_request(Request::Write {
+            pos,
+            seq: 1,
+            cells: [
+                CellWrite::Write(data.clone()),
+                CellWrite::Keep,
+                CellWrite::Keep
+            ],
+            timestamp: 12345,
+        }));
+        io.flush().unwrap();
+        assert_eq!(
+            fs::read(reference.join(region.file_name())).unwrap(),
+            fs::read(dir.region_dir(DimId::Overworld).join(region.file_name())).unwrap()
+        );
+        let _ = collect(&io);
+        let (ready, release) = io.pause_for_test();
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        for task in 0..12 {
+            let at = if task % 3 == 0 {
+                pos
+            } else {
+                ChunkPos::new(2, 1)
+            };
+            io.submit_read(at, task, task + 10);
+        }
+        let barrier = io.submit_barrier();
+        release.send(()).unwrap();
+        io.flush().unwrap();
+        let mut replies = collect(&io).into_iter();
+        for task in 0..12 {
+            let Some(Reply::Read {
+                task_id,
+                generation,
+                chunk,
+                error: None,
+                ..
+            }) = replies.next()
+            else {
+                panic!("missing read {task}");
+            };
+            assert_eq!((task_id, generation), (task, task + 10));
+            assert_eq!(chunk.as_ref(), (task % 3 == 0).then_some(&data));
+        }
+        assert!(matches!(replies.next(), Some(Reply::Flushed { seq, ok: true }) if seq == barrier));
+        assert_eq!(io.in_flight_requests(), 0);
+        io.close();
+    }
+
     /// 读盘延迟：先在一个区域里写满 1024 个区块，量逐个读的回执延迟；再在后面压一批
     /// 写（另一个区域）的同时量读，看读会不会被排在写后面。报 p50 / p95 / p99 和写吞吐。
     ///
@@ -2303,13 +2508,29 @@ mod tests {
     #[test]
     #[ignore = "基准，用 release 手动跑"]
     fn chunk_read_latency_under_writes() {
+        measure_read_latency(false);
+    }
+
+    /// 相同读写，先生成写入载荷，避免测到构造测试数据的时间。
+    /// Prebuild the same payloads to exclude fixture generation from read latency.
+    #[test]
+    #[ignore = "基准，用 release 手动跑"]
+    fn chunk_read_latency_prebuilt_writes() {
+        measure_read_latency(true);
+    }
+
+    fn measure_read_latency(prebuild: bool) {
         use std::time::Instant;
 
         let writes = std::env::var("BENCH_WRITES")
             .ok()
             .and_then(|raw| raw.parse().ok())
             .unwrap_or(600_u64);
-        let tmp = TempDir::new("read-latency");
+        let tmp = TempDir::new(if prebuild {
+            "read-prebuilt"
+        } else {
+            "read-latency"
+        });
         let dir = WorldDir::new(&tmp.0);
         dir.create_layout().unwrap();
         // 约 60 KB、压缩到两成左右的「区块」。
@@ -2363,11 +2584,20 @@ mod tests {
         // Writes and reads are queued in one go (one read after every three
         // writes), then the replies are collected: a read's latency is its
         // reply time minus its submit time, i.e. how long it waits behind writes.
+        let mut ready: VecDeque<_> = (0..if prebuild { writes } else { 0 })
+            .map(|index| payload(index + 5000))
+            .collect();
         let started = Instant::now();
         let mut submitted = HashMap::new();
         for index in 0..writes {
             let pos = ChunkPos::new(64 + (index % 32) as i32, (index / 32 % 32) as i32);
-            io.submit_write_with_poi(pos, 10_000 + index, Some(payload(index + 5000)), None, None);
+            io.submit_write_with_poi(
+                pos,
+                10_000 + index,
+                Some(ready.pop_front().unwrap_or_else(|| payload(index + 5000))),
+                None,
+                None,
+            );
             if index % 3 == 2 {
                 let task = 1000 + index;
                 let pos = ChunkPos::new((task * 7 % 32) as i32, (task * 13 % 32) as i32);
@@ -2662,6 +2892,20 @@ mod tests {
         // 两份存档都真的落盘了。
         assert_eq!(fs::read(dir.player_dat("aaaa-bbbb")).unwrap(), b"save one");
         assert_eq!(fs::read(dir.player_dat("cccc-dddd")).unwrap(), b"save two");
+        io.close();
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn disk_space_is_checked_on_the_world_volume_and_query_errors_are_silent() {
+        let tmp = TempDir::new("disk-space");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.check_disk_space();
+        io.flush().unwrap();
+        assert!(matches!(collect(&io).as_slice(), [Reply::DiskSpace { .. }]));
+        assert_eq!(available_space(&tmp.0.join("no-such-world")), None);
         io.close();
     }
 

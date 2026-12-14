@@ -65,7 +65,12 @@ pub(super) struct SpreadingSnowy;
 
 /// `canStayAlive`：上面是一层雪、或者透光，而且没有泡在满格的流体里。
 fn can_stay_alive(world: &World, pos: BlockPos) -> bool {
-    let above = world.block_state(pos.above());
+    stays_alive_under(world.block_state(pos.above()))
+}
+
+/// [`can_stay_alive`] 看上面那一格的部分。
+/// The part of [`can_stay_alive`] that looks at the cell above.
+fn stays_alive_under(above: BlockState) -> bool {
     if above.is(blocks::SNOW) && above.get(LAYERS) == 1 {
         return true;
     }
@@ -75,9 +80,15 @@ fn can_stay_alive(world: &World, pos: BlockPos) -> bool {
     above.light_dampening_from_plain_block_below() < MAX_LIGHT
 }
 
-/// `canPropagate`：活得下去，上面也没有水。
-fn can_propagate(world: &World, pos: BlockPos) -> bool {
-    can_stay_alive(world, pos) && !world.fluid_state(pos.above()).is_water()
+/// `canPropagate`：活得下去，上面也没有水。能蔓延时交回上面那一格的状态，随后的
+/// `isSnowySetting` 直接用它：官方读了三次同一格，中间没有写，读一次结果相同。
+///
+/// `canPropagate`: alive, with no water above. When it can spread, hand back the
+/// state above for the `isSnowySetting` that follows: vanilla reads that cell three
+/// times with no write in between, so one read gives the same answer.
+fn propagation_above(world: &World, pos: BlockPos) -> Option<BlockState> {
+    let above = world.block_state(pos.above());
+    (stays_alive_under(above) && !above.fluid().is_water()).then_some(above)
 }
 
 impl SpreadingSnowy {
@@ -90,9 +101,13 @@ impl SpreadingSnowy {
             let dy = random.next_int(5) - 3;
             let dz = random.next_int(3) - 1;
             let target = pos.offset(dx, dy, dz);
-            if world.block_state(target).is_same_block(base) && can_propagate(world, target) {
-                let snowy = is_snowy_setting(world.block_state(target.above()));
-                world.set_block_and_update(target, spread.with(SNOWY, snowy));
+            if world.block_state(target).is_same_block(base)
+                && let Some(above) = propagation_above(world, target)
+            {
+                let grown = spread.with(SNOWY, is_snowy_setting(above));
+                if !world.vetoes_spread(pos, target, grown) {
+                    world.set_block_and_update(target, grown);
+                }
             }
         }
     }
@@ -123,7 +138,9 @@ impl Behaviour for SpreadingSnowy {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         let base = default_state(field_block(state.block(), "baseBlock"));
         if !can_stay_alive(world, pos) {
-            world.set_block_and_update(pos, base);
+            if !world.vetoes_fade(pos, base) {
+                world.set_block_and_update(pos, base);
+            }
         } else if world.max_local_raw_brightness(pos.above()) >= SPREAD_MIN_BRIGHTNESS {
             Self::spread(state, world, pos, base);
         }
@@ -244,5 +261,52 @@ impl Behaviour for Grass {
             }
             Self::place_effect(world, target);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    /// 草往四周的泥土上蔓延：上面是一层雪的泥土长成带雪的草，上面是空气的长成普通草，
+    /// 泡在水下、压在石头下的不长。上面那一格只读一次，判断和 `isSnowySetting` 都用它。
+    ///
+    /// Grass spreads onto the dirt around it: dirt under one snow layer becomes snowy
+    /// grass, dirt under air plain grass, and dirt under water or stone stays. The cell
+    /// above is read once, for both the checks and `isSnowySetting`.
+    #[test]
+    fn spread_reads_the_cell_above_its_target() {
+        let grass = BlockPos::new(0, 64, 0);
+        let snowy = BlockPos::new(1, 64, 0);
+        let open = BlockPos::new(-1, 64, 0);
+        let wet = BlockPos::new(0, 64, 1);
+        let covered = BlockPos::new(0, 64, -1);
+        let mut level = TestLevel::new();
+        level.set(grass, BlockState(blocks::GRASS_BLOCK));
+        for pos in [snowy, open, wet, covered] {
+            level.set(pos, BlockState(blocks::DIRT));
+        }
+        level.set(snowy.above(), BlockState(blocks::SNOW).with(LAYERS, 1));
+        level.set(wet.above(), BlockState(blocks::WATER));
+        level.set(covered.above(), BlockState(blocks::STONE));
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            for _ in 0..400 {
+                let state = world.block_state(grass);
+                state.random_tick(&mut world, grass);
+            }
+        }
+        assert_eq!(
+            level.get(snowy),
+            BlockState(blocks::GRASS_BLOCK).with(SNOWY, true)
+        );
+        assert_eq!(
+            level.get(open),
+            BlockState(blocks::GRASS_BLOCK).with(SNOWY, false)
+        );
+        assert_eq!(level.get(wet), BlockState(blocks::DIRT));
+        assert_eq!(level.get(covered), BlockState(blocks::DIRT));
     }
 }

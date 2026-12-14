@@ -80,6 +80,46 @@ fn awards_before_the_objective_exists_are_not_counted() {
 }
 
 #[test]
+fn same_tick_objective_creation_keeps_only_later_awards() {
+    use crate::{
+        command::{CommandWorld, run_block_command, test_support::Scene},
+        global_port::{GlobalPort, apply_all},
+    };
+    for queued in [false, true] {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        let id = scene.id(0);
+        crate::item_use_stats::award(&mut scene.region, id, items::BOW);
+        scene.run("scoreboard objectives add first minecraft.used:minecraft.bow");
+        crate::item_use_stats::award(&mut scene.region, id, items::BOW);
+        let mut effects = Vec::new();
+        let mut port = if queued {
+            GlobalPort::Queued(&mut effects)
+        } else {
+            GlobalPort::Direct(&mut scene.global)
+        };
+        run_block_command(
+            &mut port,
+            &mut CommandWorld::single(&mut scene.region),
+            id,
+            "scoreboard objectives add second minecraft.used:minecraft.bow",
+        );
+        let board = &scene.region.global.scoreboard;
+        assert_eq!(board.score_value("Kitten", "first"), Some(1), "{queued}");
+        assert_eq!(board.score_value("Kitten", "second"), None);
+        crate::item_use_stats::award(&mut scene.region, id, items::BOW);
+        super::tick_criteria(&mut port, &mut scene.region);
+        apply_all(
+            &mut scene.global,
+            &mut CommandWorld::single(&mut scene.region),
+            effects,
+        );
+        let board = scene.global.scoreboard();
+        assert_eq!(board.score_value("Kitten", "first"), Some(2), "{queued}");
+        assert_eq!(board.score_value("Kitten", "second"), Some(1), "{queued}");
+    }
+}
+
+#[test]
 fn play_time_counts_every_tick() {
     let (mut server, client) = operator("Kitten");
     run(

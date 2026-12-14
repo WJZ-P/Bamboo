@@ -39,8 +39,9 @@ use watch::Watchers;
 
 /// 一种方块实体，对应官方 `BlockEntity` 和它的 `BlockEntityTicker`。
 ///
-/// `Send` 是因为世界线程以后要把整块 `Region` 交给线程池。
-pub trait BlockEntity: Any + Send {
+/// 岛可以交给不同线程，实体并行计算期间只读其中的方块实体。
+/// Islands move between threads. Entity workers share read-only block entities.
+pub trait BlockEntity: Any + Send + Sync {
     /// 工作站采用本世界的配方；返回是否需要重新检查休眠条件。
     /// Bind workstation recipes and report whether the sleep schedule needs rechecking.
     fn bind_recipes(&mut self, _recipes: &mc_bamboo_recipes::RecipeSource) -> bool {
@@ -312,6 +313,25 @@ impl Default for BlockEntities {
     }
 }
 
+/// 实体计算期间借用的两张只读表。休眠时钟和调度状态留给岛线程。
+/// The two maps borrowed during entity computation. The sleep clock and scheduler stay on the island thread.
+pub struct BlockEntityLookup<'a> {
+    entities: &'a HashMap<BlockPos, Stored>,
+    taken: &'a HashMap<BlockPos, u64>,
+}
+
+impl<'a> BlockEntityLookup<'a> {
+    /// 和 [`BlockEntities::contains`] 一致。 / Matches [`BlockEntities::contains`].
+    pub fn contains(&self, pos: BlockPos) -> bool {
+        self.entities.contains_key(&pos) || self.taken.contains_key(&pos)
+    }
+
+    /// 只读未借出的方块实体，不改休眠时钟。 / Read an available entry without changing the sleep clock.
+    pub fn get<T: BlockEntity>(&self, pos: BlockPos) -> Option<&'a T> {
+        self.entities.get(&pos)?.entity.as_any().downcast_ref()
+    }
+}
+
 struct Stored {
     id: u64,
     entity: Box<dyn BlockEntity>,
@@ -339,6 +359,14 @@ impl Ticker {
 }
 
 impl BlockEntities {
+    /// 并行算阶段的只读查询。 / Read-only queries during parallel computation.
+    pub fn lookup(&self) -> BlockEntityLookup<'_> {
+        BlockEntityLookup {
+            entities: &self.entities,
+            taken: &self.taken,
+        }
+    }
+
     /// 此岛为工作站使用的配方。
     /// The recipes used by this island's workstations.
     pub fn recipes(&self) -> &mc_bamboo_recipes::RecipeSource {
@@ -444,7 +472,7 @@ impl BlockEntities {
     /// is not in the map, so this returns `None`. Comparator reads are queued and run after it is put back.
     pub fn get<T: BlockEntity>(&self, pos: BlockPos) -> Option<&T> {
         set_block_entity_clock(self.now);
-        self.entities.get(&pos)?.entity.as_any().downcast_ref()
+        self.lookup().get(pos)
     }
 
     /// 只读地按位置取方块实体，供实体碰撞查询动态形状。不碰休眠时钟：
@@ -492,7 +520,7 @@ impl BlockEntities {
     ///
     /// Whether this cell has a block entity. One that was taken out and has not been removed counts.
     pub fn contains(&self, pos: BlockPos) -> bool {
-        self.entities.contains_key(&pos) || self.taken.contains_key(&pos)
+        self.lookup().contains(pos)
     }
 
     /// 这一格的方块实体是不是正被 tick 或 [`World::with_block_entity`](crate::World::with_block_entity) 拿在外面。

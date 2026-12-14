@@ -122,7 +122,7 @@ pub struct Rewards {
     pub loot: Vec<String>,
     /// 解锁的配方标识符。
     pub recipes: Vec<String>,
-    /// 要执行的函数。Bamboo 没有函数系统，见文档已知差异。
+    /// 要执行的函数（数据包函数的完整名字），最后执行。
     pub function: Option<String>,
 }
 

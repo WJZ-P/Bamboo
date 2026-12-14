@@ -49,6 +49,19 @@ impl ClientboundPacket for BlockUpdate {
     }
 }
 
+/// 下落方块落地时紧跟方块更新，包体和该更新相同。
+/// Sent immediately after a falling block lands, with the same body as its block update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddTransientBlock(pub BlockUpdate);
+
+impl ClientboundPacket for AddTransientBlock {
+    const ID: i32 = clientbound::ADD_TRANSIENT_BLOCK;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.0.write_body(out);
+    }
+}
+
 /// 让客户端播放方块动画，官方的 `ClientboundBlockEventPacket`。活塞伸出、收回靠它。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockEvent {
@@ -144,6 +157,26 @@ impl ClientboundPacket for BlockChangedAck {
 
     fn write_body(&self, out: &mut Vec<u8>) {
         write_varint(out, self.sequence);
+    }
+}
+
+/// `/test pos` 高亮一格：官方 `ClientboundGameTestHighlightPosPacket`，绝对位置和相对测试
+/// 结构的位置。
+///
+/// `/test pos` highlights a cell: vanilla `ClientboundGameTestHighlightPosPacket`, the absolute
+/// position and the one relative to the test structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameTestHighlightPos {
+    pub absolute: BlockPos,
+    pub relative: BlockPos,
+}
+
+impl ClientboundPacket for GameTestHighlightPos {
+    const ID: i32 = clientbound::GAME_TEST_HIGHLIGHT_POS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_block_pos(out, self.absolute);
+        write_block_pos(out, self.relative);
     }
 }
 
@@ -297,6 +330,7 @@ mod tests {
             ..stone
         };
         assert_eq!(body(&oak_log), hex("00 00 02 00 00 00 8f c4 8c 01"));
+        assert_eq!(body(&AddTransientBlock(oak_log)), body(&oak_log));
     }
 
     #[test]

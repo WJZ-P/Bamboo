@@ -60,6 +60,7 @@ struct Metadata {
     effect_particles: Vec<i32>,
     /// `LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     effect_ambience: bool,
+    arrows: i32,
     stingers: i32,
     /// `Player.DATA_SHOULDER_PARROT_LEFT` / `RIGHT`：肩膀上鹦鹉的品种 ID。
     shoulder_left: Option<i32>,
@@ -78,6 +79,7 @@ impl Metadata {
         model_customisation: 0,
         effect_particles: Vec::new(),
         effect_ambience: false,
+        arrows: 0,
         stingers: 0,
         shoulder_left: None,
         shoulder_right: None,
@@ -105,6 +107,7 @@ impl Metadata {
             model_customisation: player.client.model_customisation,
             effect_particles: player.effects.particle_colors(),
             effect_ambience: player.effects.all_ambient(),
+            arrows: player.arrows.count,
             stingers: player.stingers.count,
             shoulder_left: player.shoulder.left_variant(),
             shoulder_right: player.shoulder.right_variant(),
@@ -134,6 +137,7 @@ impl Metadata {
             model.then_some(EntityData::ModelCustomisation(self.model_customisation)),
             particles.then_some(EntityData::EffectParticles(self.effect_particles.clone())),
             ambience.then_some(EntityData::EffectAmbience(self.effect_ambience)),
+            (self.arrows != previous.arrows).then_some(EntityData::ArrowCount(self.arrows)),
             (self.stingers != previous.stingers).then_some(EntityData::StingerCount(self.stingers)),
             shoulder_left.then_some(EntityData::ShoulderParrotLeft(self.shoulder_left)),
             shoulder_right.then_some(EntityData::ShoulderParrotRight(self.shoulder_right)),
@@ -153,8 +157,14 @@ pub(crate) struct EntitySync {
     pub(crate) sleeping: bool,
     /// 元数据 index 0 的标志字节。`entities.md` 第 10 节。
     pub(crate) shared_flags: u8,
-    /// 观察者上次收到的滑翔速度。
-    /// The last glide velocity sent to observers.
+    /// 跳跃、击退等要求在本刻检查速度变化。 / A jump or impulse requests a velocity check this tick.
+    pub(crate) needs_sync: bool,
+    /// markHurt 要求同步给自己和旁观者，近战主目标可提前消费。
+    /// markHurt requests motion for self and viewers unless melee already consumed it.
+    pub(crate) sync_velocity: bool,
+    /// 实体刻前的追踪结果。 / Motion sampled before entities tick.
+    pending_motion: Option<TrackedMotion>,
+    /// 观察者上次收到的速度。 / The last velocity sent to observers.
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
     pub(crate) metadata_dirty: bool,
@@ -205,6 +215,12 @@ pub(crate) struct EntitySync {
 }
 
 impl EntitySync {
+    /// 反弹的 syncPosition 只让追踪器进入下个更新周期，不单独请求速度包。
+    /// Bounce sets syncPosition, advancing to the next tracking interval without forcing velocity.
+    pub(crate) fn sync_position(&mut self) {
+        self.tick_count += UPDATE_INTERVAL - self.tick_count % UPDATE_INTERVAL;
+    }
+
     /// 看得见这名玩家的人。
     ///
     /// The players who can see this player.
@@ -227,6 +243,9 @@ impl EntitySync {
         Self {
             sleeping: false,
             shared_flags: 0,
+            needs_sync: false,
+            sync_velocity: false,
+            pending_motion: None,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
             frozen_ticks_dirty: false,
@@ -289,7 +308,7 @@ impl EntitySync {
     }
 
     /// 其他玩家的姿势完全由 index 6 决定，客户端不会根据潜行位自己推算。
-    fn pose(&self, fall_flying: bool) -> Pose {
+    pub(crate) fn pose(&self, fall_flying: bool) -> Pose {
         if self.sleeping {
             Pose::Sleeping
         } else if fall_flying {
@@ -445,11 +464,7 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         uuid: player.uuid,
         entity_type: entity_type::PLAYER,
         position: sync.base,
-        movement: if sync.sent_metadata.shared_flags & ENTITY_FLAG_FALL_FLYING != 0 {
-            sync.last_sent_movement
-        } else {
-            Vec3::default()
-        },
+        movement: sync.last_sent_movement,
         pitch: sync.last_pitch,
         yaw: sync.last_yaw,
         head_yaw: sync.last_head,
@@ -485,20 +500,56 @@ fn worn_equipment(player: &Player) -> Vec<(EquipmentSlot, &ItemStack)> {
         .collect()
 }
 
-/// 每名玩家每 tick 调用一次。`entities.md` 7.2。
+#[derive(Debug, Clone, Copy)]
+struct TrackedMotion {
+    movement: Vec3,
+    needs_sync: bool,
+    sync_velocity: bool,
+}
+
+/// 追踪在实体刻之前。保留当时的速度，投射物等在实体刻中的击退留到下一刻同步。
+/// Tracking precedes entity ticks. Preserve that velocity and leave projectile hits for the next tick.
+pub(crate) fn before_entity_ticks(region: &mut Region) {
+    for player in region.players.values_mut() {
+        if player.sync.needs_sync || player.sync.sync_velocity {
+            let (movement, _) = crate::player_move::melee_motion(&region.chunks, player);
+            player.sync.pending_motion = Some(TrackedMotion {
+                movement,
+                needs_sync: mem::take(&mut player.sync.needs_sync),
+                sync_velocity: mem::take(&mut player.sync.sync_velocity),
+            });
+        }
+        // ServerPlayer.tick 递减伤害冷却，受伤动画要到连接的 doTick 才递减。
+        // ServerPlayer.tick advances damage cooldown. Hurt animation advances later in doTick.
+        player.health.tick_damage_cooldown();
+    }
+}
+
+/// 每名玩家每 tick 调用一次。 / Once per player per tick.
 fn send_changes(player: &mut Player, links: &mut Links) {
+    let pending = player.sync.pending_motion.take();
+    let forced = pending.filter(|motion| motion.needs_sync);
     player.sync.ticks_since_cycle += 1;
     if player.sync.tick_count.is_multiple_of(UPDATE_INTERVAL)
+        || forced.is_some()
         || player.sync.metadata_dirty
         || player.sync.force_shared_flags
     {
-        run_cycle(player, links);
+        run_cycle(player, links, forced);
     }
     player.sync.tick_count += 1;
+    if let Some(motion) = pending.filter(|motion| motion.sync_velocity) {
+        let frames = encode_frames(&SetEntityMotion {
+            entity_id: player.id.0,
+            movement: motion.movement,
+        });
+        player.sync.send_to_viewers(links, &frames);
+        links.send_frames(player.id, &frames);
+    }
 }
 
 /// 一个周期里包的顺序是固定的：移动包、`set_entity_data`、`rotate_head`。
-fn run_cycle(player: &mut Player, links: &mut Links) {
+fn run_cycle(player: &mut Player, links: &mut Links, forced: Option<TrackedMotion>) {
     let yaw = pack_degrees(player.yaw);
     let pitch = pack_degrees(player.pitch);
     let ticks = mem::take(&mut player.sync.ticks_since_cycle);
@@ -506,8 +557,8 @@ fn run_cycle(player: &mut Player, links: &mut Links) {
 
     let movement = choose_movement(player, yaw, pitch);
     let mut frames = Vec::new();
-    if player.sync.is_fall_flying() {
-        let velocity = player.motion.delta;
+    if !player.riding.is_passenger() && (forced.is_some() || player.sync.is_fall_flying()) {
+        let velocity = forced.map_or(player.motion.delta, |motion| motion.movement);
         let difference = velocity.distance_to_sqr(player.sync.last_sent_movement);
         if difference > 1.0e-7 || difference > 0.0 && velocity.length_sqr() == 0.0 {
             player.sync.last_sent_movement = velocity;
@@ -677,7 +728,53 @@ fn take_metadata_frames(player: &mut Player) -> Vec<u8> {
 /// tick 第 7 阶段：比较装备，发 `set_equipment`。`entities.md` 第 11 节。
 pub(crate) fn send_equipment_changes(region: &mut Region) {
     for player in region.players.values_mut() {
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ARMOR_CHANGE)
+        {
+            notify_armor(&mut region.plugins, region.global.time.0, player);
+        }
         send_equipment_change(player, &mut region.links);
+    }
+}
+
+/// 开始使用物品时立即把这只手发给观察者，不改常规装备差量的基准。
+/// Send the active hand immediately without changing the regular equipment baseline.
+pub(crate) fn send_using_hand(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.sync.seen_by.is_empty() {
+        return;
+    }
+    let slot = match hand {
+        Hand::Main => EquipmentSlot::MainHand,
+        Hand::Off => EquipmentSlot::OffHand,
+    };
+    let equipment = [(slot, stack)];
+    if let Some(packet) = SetEquipment::new(id.0, &equipment) {
+        player
+            .sync
+            .send_to_viewers(&mut region.links, &encode_frames(&packet));
+    }
+}
+
+#[cold]
+fn notify_armor(
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &Player,
+) {
+    let item = |stack: &ItemStack| if stack.is_empty() { -1 } else { stack.item };
+    for (slot, old) in EQUIPMENT_SLOTS.into_iter().zip(&player.sync.sent_equipment) {
+        if matches!(
+            slot,
+            EquipmentSlot::Feet | EquipmentSlot::Legs | EquipmentSlot::Chest | EquipmentSlot::Head
+        ) && let Some(current) = player.inventory.equipment(slot)
+            && !old.matches(current)
+        {
+            crate::plugin::armor_changed(plugins, now, player, slot, item(old), item(current));
+        }
     }
 }
 
@@ -750,23 +847,41 @@ pub(crate) fn broadcast_swing_with(
     animation: SwingAnimationType,
     duration: i32,
 ) {
-    let Some(player) = region.players.get(&id) else {
-        return;
-    };
-    let frames = encode_frames(&SwingAnimation {
-        entity_id: id.0,
-        hand,
-        animation,
-        duration,
-    });
-    player.sync.send_to_viewers(&mut region.links, &frames);
+    send_swing(
+        region,
+        SwingAnimation {
+            entity_id: id.0,
+            hand,
+            animation,
+            duration,
+        },
+        false,
+    );
 }
 
 /// 客户端没有预测的挥手，也就是 `SwingSource.SERVER_ONLY`：玩家自己也要收到。
 pub(crate) fn broadcast_swing_with_self(region: &mut Region, id: PlayerId, hand: Hand) {
-    broadcast_swing(region, id, hand);
-    let frames = encode_frames(&SwingAnimation::default_swing(id.0, hand));
-    region.links.send_frames(id, &frames);
+    send_swing(region, SwingAnimation::default_swing(id.0, hand), true);
+}
+
+/// 状态效果只改重启间隔，出站包始终带原始动画时长。
+/// Effects only affect restart timing. The packet carries the original animation duration.
+pub(crate) fn send_swing(region: &mut Region, packet: SwingAnimation, include_self: bool) {
+    let id = PlayerId(packet.entity_id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if !player
+        .swing
+        .start_if_able(player.entity_ticks, packet.duration, &player.effects)
+    {
+        return;
+    }
+    let frames = encode_frames(&packet);
+    player.sync.send_to_viewers(&mut region.links, &frames);
+    if include_self {
+        region.links.send_frames(id, &frames);
+    }
 }
 
 /// `punch`：给观察者发 `swing_animation`，并按官方 `handlePunch` 重置攻击冷却。
@@ -775,7 +890,17 @@ pub(crate) fn broadcast_swing_with_self(region: &mut Region, id: PlayerId, hand:
 /// `punch`: broadcast `swing_animation` and reset the attack cooldown as
 /// `ServerGamePacketListenerImpl.handlePunch` does.
 pub(crate) fn on_punch(region: &mut Region, id: PlayerId) {
-    broadcast_swing(region, id, Hand::Main);
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ANIMATION) != 0
+        && crate::plugin::player_animation(region, id)
+    {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let (animation, duration) =
+        mc_bamboo_blocks::entity::mob::swing::attack_swing(player.inventory.held(Hand::Main));
+    broadcast_swing_with(region, id, Hand::Main, animation, duration);
     crate::player_attack::on_punch(region, id);
 }
 
@@ -826,11 +951,49 @@ pub(crate) fn last_client_move_intent(flags: u8, y_rot: f32) -> Vec3 {
 /// `player_input`：潜行与方向按键。姿势由派生状态算出来，和标志位落在同一个 `set_entity_data` 里。
 /// `entities.md` 第 10 节。
 pub(crate) fn on_player_input(region: &mut Region, id: PlayerId, flags: u8) {
+    let shift = flags & INPUT_FLAG_SHIFT != 0;
+    let refused = refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_SNEAK, shift);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_INPUT)
+    {
+        crate::plugin::player_input(&mut region.plugins, region.global.time.0, player, flags);
+    }
     player.sync.last_input_flags = flags;
-    set_shift_key_down(player, flags & INPUT_FLAG_SHIFT != 0);
+    if !refused {
+        set_shift_key_down(player, shift);
+    }
+}
+
+/// 插件事件 `PlayerToggle`（Paper 的 `PlayerToggleSneakEvent` / `PlayerToggleSprintEvent` /
+/// `PlayerToggleFlightEvent`）：有人听、状态又真的要变时才问，返回真表示拒绝。
+/// 没人听时只测一位。
+///
+/// The `PlayerToggle` plugin event: asked only when someone listens and the state really
+/// changes; true refuses. Unheard it costs one bit test.
+fn refuses_toggle(region: &mut Region, id: PlayerId, toggle: u8, state: bool) -> bool {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TOGGLE) == 0 {
+        return false;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return false;
+    };
+    let current = match toggle {
+        mc_bamboo_plugin::abi::TOGGLE_SNEAK => player.sync.shift_key_down,
+        mc_bamboo_plugin::abi::TOGGLE_SPRINT => player.sync.is_sprinting(),
+        _ => player.sync.flying,
+    };
+    current != state
+        && crate::plugin::toggle(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            toggle,
+            state,
+        )
 }
 
 /// `Entity.setShiftKeyDown`：潜行键和共享标志位一起改。`handlePlayerInput` 和
@@ -847,10 +1010,23 @@ pub(crate) fn set_shift_key_down(player: &mut Player, shift: bool) {
 
 /// `player_abilities`：飞行状态。`entities.md` 第 10 节。
 pub(crate) fn on_player_abilities(region: &mut Region, id: PlayerId, flags: u8) {
-    let Some(player) = region.players.get_mut(&id) else {
+    let Some(player) = region.players.get(&id) else {
         return;
     };
-    player.sync.flying = flags & ABILITY_FLAG_FLYING != 0 && may_fly(player.game_mode);
+    let flying = flags & ABILITY_FLAG_FLYING != 0 && may_fly(player.game_mode);
+    if refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_FLIGHT, flying) {
+        // 拒绝时把服务端的能力发回去，客户端回到原来的飞行状态（Paper 的 `onUpdateAbilities`）。
+        // A refusal resends the server's abilities so the client returns to its flight state.
+        if let Some(player) = region.players.get(&id) {
+            let abilities =
+                crate::region::abilities_for_player(player.game_mode, player.sync.flying);
+            region.links.send(id, &abilities);
+        }
+        return;
+    }
+    if let Some(player) = region.players.get_mut(&id) {
+        player.sync.flying = flying;
+    }
 }
 
 /// 官方 `Abilities.mayfly` 的取值。
@@ -869,8 +1045,12 @@ pub(crate) fn on_player_command(
     data: i32,
 ) {
     match action {
-        PlayerCommandKind::StartSprinting => set_sprinting(region, id, true),
-        PlayerCommandKind::StopSprinting => set_sprinting(region, id, false),
+        PlayerCommandKind::StartSprinting | PlayerCommandKind::StopSprinting => {
+            let sprinting = action == PlayerCommandKind::StartSprinting;
+            if !refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_SPRINT, sprinting) {
+                set_sprinting(region, id, sprinting);
+            }
+        }
         PlayerCommandKind::StartFallFlying => {
             if region
                 .players
@@ -902,8 +1082,23 @@ fn start_riding_jump(region: &mut Region, id: PlayerId, scale: i32) {
     };
     let time = region.tick.game_time();
     let mut emit_action = None;
+    use mc_bamboo_blocks::entity::hooks::{self, EntityEvent, Subject};
+    let jump =
+        (region.entities.hooks.mask & hooks::JUMP != 0).then(|| region.entities.hooks.clone());
     region.entities.with_mut(vehicle, |entity| {
         entity.with_mob(|me, mob| {
+            if let Some(hooks) = &jump
+                && scale > 0
+                && mob.mob_type.is_equine()
+                && !mob.mob_type.is_camel()
+                && !mob.equipment.get(EquipmentSlot::Saddle).is_empty()
+                && hooks.notify(
+                    Subject::of(me, mob.mob_type.entity_type()),
+                    EntityEvent::Jump(id.0, scale),
+                )
+            {
+                return;
+            }
             if mc_bamboo_blocks::entity::mob::start_riding_jump(me, mob, scale, time)
                 == mc_bamboo_blocks::entity::mob::RidingJump::Dashed
             {

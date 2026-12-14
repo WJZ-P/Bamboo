@@ -14,8 +14,7 @@
 //! 和默认组件相同的条目会被去掉。
 
 use mc_bamboo_data::{
-    FireworkShape, Recipe, RecipeKind, Stack, items,
-    registries::{SYNCED_REGISTRIES, data_component_type as kinds},
+    FireworkShape, Recipe, RecipeKind, Stack, items, registries::data_component_type as kinds,
 };
 use mc_bamboo_protocol::{
     components::{
@@ -456,16 +455,9 @@ fn assemble_trim(base: &ItemStack, addition: &ItemStack, pattern: &str) -> Optio
     Some(stack)
 }
 
-/// `minecraft:trim_pattern` 同步注册表里的下标，网络上的 holder ID 就是它。
+/// `minecraft:trim_pattern` 在当前世界的下标，网络上的 holder ID 就是它。
 fn trim_pattern_id(name: &str) -> Option<i32> {
-    let registry = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:trim_pattern")?;
-    registry
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::TRIM_PATTERN, name)
 }
 
 fn assemble_firework_rocket(
@@ -859,21 +851,11 @@ fn enchantments(stack: &ItemStack, kind: i32) -> Vec<(i32, i32)> {
     }
 }
 
-/// 附魔注册表里的 `binding_curse`、`vanishing_curse`。
+/// 官方 `RepairItemRecipe.assemble` 的 `is(EnchantmentTags.CURSE)`：按本世界的 `#minecraft:curse`。
+/// Official `RepairItemRecipe.assemble`'s `is(EnchantmentTags.CURSE)`: the world's
+/// `#minecraft:curse`.
 fn is_curse(enchantment: i32) -> bool {
-    let Some(registry) = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-    else {
-        return false;
-    };
-    let name = usize::try_from(enchantment)
-        .ok()
-        .and_then(|index| registry.entries.get(index));
-    matches!(
-        name,
-        Some(&"minecraft:binding_curse") | Some(&"minecraft:vanishing_curse")
-    )
+    mc_bamboo_data::in_tag("minecraft:enchantment", "minecraft:curse", enchantment)
 }
 
 fn assemble_decorated_pot(input: &[ItemStack], result: Stack) -> Option<ItemStack> {

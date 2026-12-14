@@ -2,7 +2,7 @@
 //! 每刻的转化进度和完成后的数据搬运。
 //!
 //! `VillagerData` / `Offers` / `Gossips` / `Xp` 复用 [`super::villager::Villager`]
-//! 的字段；八卦和交易都还没求值，存档原文照搬。
+//! 的字段；僵尸村民自己不用八卦和交易，只原样保存，治好以后交回给村民。
 //!
 //! Zombie villagers (vanilla `ZombieVillager`): construction, `finalizeSpawn`, the
 //! golden-apple cure, per-tick conversion progress and the state carried over at
@@ -51,10 +51,11 @@ pub const ZOMBIE_INFECTED_EVENT: i32 = 1026;
 pub const ZOMBIE_VILLAGER_CURED_EVENT: i32 = 1027;
 
 /// 僵尸村民的治疗状态。`converting` 是 `DATA_CONVERTING_ID`，存档写 `ConversionTime`；
-/// `ConversionPlayer` 留给八卦系统，现在只原样往返。
+/// `ConversionPlayer` 是治疗者，治好时给他记 `ZOMBIE_VILLAGER_CURED` 声望并发进度。
 ///
 /// The zombie villager cure state. `converting` is `DATA_CONVERTING_ID`, saved as
-/// `ConversionTime`; `ConversionPlayer` is kept for the future gossip system.
+/// `ConversionTime`; `ConversionPlayer` is the curer, credited with the
+/// `ZOMBIE_VILLAGER_CURED` reputation and the advancement on completion.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ZombieVillagerState {
     pub converting: bool,
@@ -257,11 +258,11 @@ pub fn start_converting(mob: &mut Mob, player: Option<[u8; 16]>, time: i32, diff
     mob.needs_sync = true;
 }
 
-/// 每刻的转化进度：`nextFloat() < 0.01` 时扫 `x/y/z ∈ [floor-4, floor+4)`，
+/// 每刻的转化进度：`nextFloat() < 0.01` 时扫 `x/y/z ∈ [trunc-4, trunc+4)`，
 /// 最多 14 个 `#speeds_up_zombie_villager_curing` 方块；每个命中方块抽一次
 /// `nextFloat() < 0.3`，命中就多减一刻。
 ///
-/// Per-tick conversion progress: with `nextFloat() < 0.01`, scan the 9×9×9 box
+/// Per-tick conversion progress: with `nextFloat() < 0.01`, scan the 8×8×8 box
 /// around the mob for up to 14 tagged blocks. Each tagged block draws one
 /// `nextFloat() < 0.3` and adds one extra tick of progress.
 pub fn conversion_progress(me: &mut Entity, view: &dyn BlockView) -> i32 {
@@ -328,12 +329,12 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     );
 }
 
-/// 完成转化后给新村民挂 200 刻反胃并重建大脑（`Villager.refreshBrain`）。
-/// 八卦系统还没做：声望只通过 `ConversionPlayer` 留接口。
+/// 完成转化后给新村民挂 200 刻反胃并重建大脑（`Villager.refreshBrain`）。治疗者的
+/// `ZOMBIE_VILLAGER_CURED` 声望在 [`super::conversion`] 里记进新村民的八卦。
 ///
 /// After the conversion the new villager gets 200 ticks of nausea and a fresh
-/// brain (`Villager.refreshBrain`). Gossip is not modelled, so reputation only
-/// keeps the `ConversionPlayer` hook.
+/// brain (`Villager.refreshBrain`). The curer's `ZOMBIE_VILLAGER_CURED` reputation is
+/// recorded into the new villager's gossip in [`super::conversion`].
 pub fn after_cure(me: &mut Entity, mob: &mut Mob) {
     let _ = living::add_effect(mob, EffectInstance::new(mob_effect::NAUSEA, 200));
     super::villager_ai::refresh_brain_offline(me, mob);
@@ -345,6 +346,7 @@ pub(super) fn restore_cured_equipment(
     old: &Mob,
     new: &mut Mob,
     world: &mut crate::World,
+    source: &Entity,
     position: mc_bamboo_core::Vec3,
 ) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -365,7 +367,10 @@ pub(super) fn restore_cured_equipment(
             };
             new.villager.inventory.set(index, stack.clone());
         } else if old.equipment.is_preserved(slot) {
-            world.spawn_at_location(position, stack.clone());
+            let origin = world.drop_source(|| {
+                crate::entity::hooks::Subject::of(source, old.mob_type.entity_type())
+            });
+            world.drop_from_snapshot(origin, position, stack.clone());
         }
     }
 }

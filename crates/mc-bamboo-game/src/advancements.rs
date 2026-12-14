@@ -23,6 +23,31 @@ use mc_bamboo_protocol::text::{Color, Component};
 
 use crate::{chat, inbound::PlayerId, links::Links, player::Player, region::Region};
 
+/// 命令和自然触发共用一次判据判定，拒绝时保留监听器。
+/// Commands and triggers share the grant decision. A veto keeps listeners registered.
+#[inline]
+pub(crate) fn award_criterion(
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+    local: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &mut Player,
+    tree: &AdvancementTree,
+    index: usize,
+    name: &str,
+) -> bool {
+    if hooks.contains(mc_bamboo_plugin::abi::ADVANCEMENT_CRITERION)
+        && !player
+            .advancements
+            .progress
+            .get(&index)
+            .is_some_and(|p| p.is_criterion_done(name))
+        && crate::plugin::refuses_criterion(local, now, player, &tree.nodes[index].id, name)
+    {
+        return false;
+    }
+    player.advancements.award(tree, index, name)
+}
+
 /// 触发器类型 → `(进度下标, 判据名, 条件)` 的监听表。
 /// 和官方 `activeTriggers` 一样只留还没完成的判据。
 #[derive(Debug, Clone, Default)]
@@ -594,15 +619,7 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         display.frame.announcement_key(),
         [name.into(), name_component(tree, index).into()],
     );
-    let mut frames = Vec::new();
-    mc_bamboo_protocol::frame::append_frame(
-        &mut frames,
-        &mc_bamboo_protocol::packet::play::SystemChat {
-            content: &content,
-            overlay: false,
-        },
-    )
-    .ok();
+    let frames = chat::system_frames(&content);
     chat::broadcast_system_message(region, &frames, None);
     let _ = Frame::Task;
 }

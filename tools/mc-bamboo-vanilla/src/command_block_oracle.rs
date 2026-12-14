@@ -30,6 +30,8 @@ pub(crate) const CASES: &[&str] = &[
     "chain_fresh_is_automatic",
     "chain_needs_power",
     "failed_command_comparator",
+    "read_own_success",
+    "read_own_output",
     "same_tick_removal",
     "same_tick_later_tick_sees_command",
     "searge",
@@ -37,6 +39,9 @@ pub(crate) const CASES: &[&str] = &[
     "command_blocks_disabled",
     "say",
     "data_merge_chest_comparator",
+    "clone_automatic",
+    "clone_move_neighbor",
+    "clone_move_comparator",
 ];
 
 /// 比一道 `command_block_case`：一致时 `None`，不一致时给出第一处差异。

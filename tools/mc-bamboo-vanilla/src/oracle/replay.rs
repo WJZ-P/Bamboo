@@ -11,7 +11,7 @@ use mc_bamboo_blocks::{
     Combined, Container, Effect, EntityStore, EntityTables, HopperEntity, InteractionResult, Level,
     LevelRandom, LevelTables, Outcome, RedstoneMemory, ShulkerSlots, Slots, TickPriority,
     apply_text, destroy_block,
-    entity::{Entities, ctx::PlayerView},
+    entity::{Entities, KindPublic, KindState, ctx::PlayerView, mob::MobType},
     level::EquipTarget,
     random_tick, redstone_signal, run_action_block_ticks, run_scheduled_ticks,
     run_scheduled_ticks_with_cache,
@@ -34,8 +34,8 @@ use mc_bamboo_protocol::{
 use super::{
     Names,
     lines::{
-        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Header, Kind,
-        LevelPlay, SoundPlay,
+        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Hatchling,
+        Header, Kind, LevelPlay, SoundPlay,
     },
 };
 
@@ -87,6 +87,8 @@ pub struct Replayed {
     pub random_seed: i64,
     /// 这题生成的实体类型，按生成顺序。
     pub spawned: Vec<String>,
+    /// 孵化题的幼体快照。 / Hatchling snapshots for egg cases.
+    pub hatchlings: Option<Vec<Hatchling>>,
 }
 
 /// 排着队的计划刻。
@@ -152,7 +154,11 @@ struct OracleLevel {
     block_brightness: i32,
     /// 题面的维度（`--dimension`），方块逻辑的维度规则读它。
     dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 假世界的降水条件：平原、海平面 63、按位置算真实官方温度。
+    /// 假世界处处是的群系（`--biome`，默认平原）。
+    ///
+    /// The biome everywhere in the fake level (`--biome`, plains by default).
+    biome: i32,
+    /// 假世界的降水条件：题面的群系、海平面 63、按位置算真实官方温度。
     precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     /// 发出的游戏事件，按发生顺序；官方假世界只记不分发，这里也一样。
     ///
@@ -369,6 +375,13 @@ impl OracleLevel {
             }
         }
 
+        // 题面自己的群系优先，否则是整批的 `--biome`。
+        // A case's own biome wins over the batch's `--biome`.
+        let biome = match &case.biome {
+            Some(name) => mc_bamboo_data::registries::biome::by_name(name)
+                .ok_or_else(|| format!("unknown biome {name}"))?,
+            None => header.biome()?,
+        };
         Ok(Self {
             maps: case.source_map.map(|(source, scale)| {
                 let mut maps = MapStore {
@@ -407,9 +420,8 @@ impl OracleLevel {
             clock_ticks: header.clock_ticks,
             block_brightness: header.block_brightness,
             dimension: header.dimension()?,
-            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
-                mc_bamboo_data::registries::biome::PLAINS,
-            ),
+            biome,
+            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(biome),
             game_events: Vec::new(),
         })
     }
@@ -736,11 +748,11 @@ impl Level for OracleLevel {
     ///
     /// The vanilla fake world is plains everywhere.
     fn biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     /// 官方 `FakePlayer` 先加进世界，再加旁观者。格子都是空的，主副手用题目里的物品。
@@ -1137,6 +1149,7 @@ fn actor_of(action: &Action, names: &Names) -> Result<Actor, String> {
         //
         // The fake player is creative and has no permissions, so `canUseGameMasterBlocks` is false.
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     })
 }
@@ -1306,6 +1319,48 @@ pub fn replay(
 
     let (level_events, sounds) = events_of(&outcome);
     let game_events = game_events_of(&level, action.kind);
+    let snapshots = level.world_entities.take_spawn_snapshots();
+    let hatching = matches!(
+        (action.kind, case.block.as_str()),
+        (
+            Kind::Tick,
+            "minecraft:frogspawn" | "minecraft:sniffer_egg" | "minecraft:dried_ghast"
+        ) | (Kind::Random, "minecraft:turtle_egg")
+    );
+    let hatchlings = hatching.then(|| {
+        snapshots
+            .iter()
+            .filter_map(|entity| {
+                let KindPublic::Mob(mob) = &entity.kind else {
+                    return None;
+                };
+                // 方块题不跑生物 tick，家方块仍是孵化时的位置。
+                // Block cases never tick mobs, so the home is still the one set on hatching.
+                let home = level
+                    .world_entities
+                    .row_of(entity.uid)
+                    .and_then(|row| level.world_entities.row_at(row))
+                    .and_then(|row| match &row.state.kind {
+                        KindState::Mob(state) if state.mob_type == MobType::Turtle => {
+                            Some(state.turtle.home_pos.pack())
+                        }
+                        _ => None,
+                    });
+                Some(Hatchling {
+                    kind: entity_type::name_of(entity.kind.entity_type())
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                    x: Double(entity.position.x),
+                    y: Double(entity.position.y),
+                    z: Double(entity.position.z),
+                    yaw: Float(entity.yaw),
+                    persistent: mob.persistence_required,
+                    age: (mob.mob_type != MobType::Tadpole).then_some(mob.age),
+                    home,
+                })
+            })
+            .collect()
+    });
     Ok(Replayed {
         result: result_name(action.kind, outcome.result),
         changes: level.changes(&case.scene),
@@ -1318,9 +1373,8 @@ pub fn replay(
         gained: gained_of(&outcome, &actor),
         touched: level.touched.into_inner(),
         random_seed: level.random.source().seed(),
-        spawned: level
-            .world_entities
-            .take_spawn_snapshots()
+        hatchlings,
+        spawned: snapshots
             .iter()
             .map(|entity| {
                 mc_bamboo_data::registries::entity_type::name_of(entity.kind.entity_type())
@@ -1466,27 +1520,16 @@ fn contents_of(level: &OracleLevel) -> Vec<ContainerStack> {
 ///
 /// Translate this step's mob-row sounds into `Effect::Sound`, in uid and event order.
 fn append_mob_sounds(level: &mut OracleLevel, outcome: &mut Outcome) {
-    use mc_bamboo_blocks::entity::mob::MobEvent;
     use mc_bamboo_data::sounds;
 
     for (_, events) in level.world_entities.take_mob_events() {
         for event in events {
-            if let MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
+            if let mc_bamboo_blocks::entity::mob::MobEvent::EntitySound(sound) = event {
+                outcome.effects.push(Effect::EntitySound(sound));
+            } else if let Some((sound, source, position, volume, pitch)) = event.heard() {
                 outcome.effects.push(Effect::Sound {
                     sound: i32::from(sounds::sound_event(sound)),
-                    source: if hostile {
-                        sounds::HOSTILE
-                    } else {
-                        sounds::NEUTRAL
-                    },
+                    source,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1510,6 +1553,14 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
                 state,
                 except_initiator,
             } => Some(Destroyed(pos.x, pos.y, pos.z, state.0, except_initiator)),
+            // 孵出的每只海龟各发一次 2001，官方把每次都记进 destroyed。
+            // Each hatching turtle emits 2001, and every such event enters destroyed.
+            Effect::LevelEvent {
+                event: 2001,
+                pos,
+                data,
+                except_initiator,
+            } => Some(Destroyed(pos.x, pos.y, pos.z, data as u32, except_initiator)),
             // 火把烧坏只放烟，题里不比较。
             Effect::TorchBurnout { .. } => None,
             Effect::BoneMealUsed { .. }
@@ -1518,7 +1569,9 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::SignChanged { .. }
             | Effect::SignWaxed { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::Sound { .. }
+            | Effect::EntitySound(_)
             | Effect::LevelEvent { .. }
             | Effect::GlobalLevelEvent { .. }
             | Effect::NoteBlockPlayed { .. }
@@ -1534,7 +1587,9 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             // 快捷栏提示和命令方块编辑器不进方块题的比较。
             //
             // Action-bar text and the command-block editor are not part of a block case.
+            | Effect::SpawnerDisabled
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
@@ -1552,6 +1607,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             //
             // Potion-arrow effects on players are not part of a block case.
             | Effect::PlayerEffect { .. }
+            | Effect::AxolotlSupport { .. }
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }
@@ -1569,6 +1625,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EnderPearlTeleport { .. }
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::RaiderDied { .. }
             | Effect::KillScore { .. }
@@ -1579,12 +1636,15 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
+            | Effect::InlineSound { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
             Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
+            | Effect::TestBlockLog { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1594,9 +1654,13 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EndPortalTransit { .. }
             | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
+            | Effect::EndTracking(_)
             | Effect::TakeItemEntity { .. }
+            | Effect::FallingBlockLanded { .. }
             | Effect::FallingBlockData { .. } => None,
-            Effect::ConduitChanged { .. } | Effect::Advancement { .. } => None,
+            Effect::ConduitChanged { .. }
+            | Effect::ShelfChanged { .. }
+            | Effect::Advancement { .. } => None,
         })
         .collect()
 }
@@ -1689,6 +1753,10 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
                 i32::from(success),
                 false,
             )),
+            Effect::EntitySound(e) => sounds.push(SoundPlay(
+                e.sound, Double(e.origin.x), Double(e.origin.y), Double(e.origin.z),
+                e.source.id(), Float(e.volume), Float(e.pitch), e.except.is_some(),
+            )),
             Effect::Sound {
                 sound,
                 source,
@@ -1737,6 +1805,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EmptiedBucket { .. }
             | Effect::SignChanged { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::BlockEvent { .. }
             // 讲台翻页是菜单里的 `levelEvent(1043)`，方块题不比较。游戏层会把它发出去。
             // A lectern page turn is menu `levelEvent(1043)`. Block cases do not compare it.
@@ -1746,7 +1815,9 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             // 营火食物的方块实体包，方块题不比较。游戏层会把它发出去。
             // The campfire food block-entity packet is not compared. The game layer still sends it.
             | Effect::CampfireChanged { .. }
+            | Effect::SpawnerDisabled
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
@@ -1760,6 +1831,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::LightningFirePlayer { .. }
             | Effect::DestroyProgress { .. }
             | Effect::PlayerEffect { .. }
+            | Effect::AxolotlSupport { .. }
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }
@@ -1774,12 +1846,15 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EnderPearlTeleport { .. }
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::Explode { .. }
             | Effect::PlayerShoulder { .. }
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
+            | Effect::InlineSound { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. }
             | Effect::RaiderDied { .. }
@@ -1789,6 +1864,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
+            | Effect::TestBlockLog { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1797,10 +1873,13 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
             | Effect::EndGatewayTransit { .. }
+            | Effect::FallingBlockLanded { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
+            | Effect::EndTracking(_)
             | Effect::TakeItemEntity { .. }
             | Effect::ConduitChanged { .. }
+            | Effect::ShelfChanged { .. }
             | Effect::Advancement { .. } => {}
         }
     }
@@ -1871,6 +1950,7 @@ mod tests {
             clock_ticks: 6000,
             block_brightness: 15,
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            biome: mc_bamboo_data::registries::biome::PLAINS,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),

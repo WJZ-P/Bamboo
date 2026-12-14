@@ -2,13 +2,11 @@
 //! Offspring from a spawn egg used on a matching parent.
 
 use mc_bamboo_core::sign::DyeColor;
-use mc_bamboo_data::{
-    component_registries::registry_names, registries::data_component_type as kinds,
-};
+use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_protocol::components::{ComponentValue, defaults};
 
 use super::super::{
-    self as mob, CowSoundVariant, CowVariant, Mob, MobType,
+    self as mob, Mob, MobType,
     interact::{MobInteractRequest, MobInteraction},
     living,
 };
@@ -218,7 +216,16 @@ fn inherit(
     }
 }
 
-fn apply_components<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a ComponentValue>) {
+/// `Entity.applyComponentsFromItemStack` → 各类的 `applyImplicitComponents`：名字、
+/// `custom_data`，再按种类套品种 / 颜色 / 大小这些组件。刷怪蛋生成幼崽和放下刷怪蛋共用。
+///
+/// `Entity.applyComponentsFromItemStack` → each class's `applyImplicitComponents`: the name,
+/// `custom_data`, then the variant / colour / size components of this kind. Shared by spawn
+/// egg offspring and placing a spawn egg.
+pub(crate) fn apply_components<'a>(
+    mob: &mut Mob,
+    resolve: &impl Fn(i32) -> Option<&'a ComponentValue>,
+) {
     if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
         mob.custom_name = Some(name.tag().clone());
     }
@@ -289,11 +296,67 @@ fn apply_components<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a Comp
                 mob::sulfur_cube::set_content(mob, content);
             }
         }
-        MobType::Villager => {
+        // `Villager` / `ZombieVillager.applyImplicitComponent`：换类型后
+        // `setVillagerDataFinalized(true)`。
+        // `Villager` / `ZombieVillager.applyImplicitComponent`: set the type, then
+        // `setVillagerDataFinalized(true)`.
+        MobType::Villager | MobType::ZombieVillager => {
             if let Some(ComponentValue::VillagerVariant(variant)) = resolve(kinds::VILLAGER_VARIANT)
             {
                 mob.villager.kind = *variant;
+                mob.villager.finalized = true;
             }
+        }
+        MobType::Frog => {
+            // 组件里的 ID 已经按当前世界的表解出来了。
+            // The id in the component was decoded against the bound world's table.
+            if let Some(ComponentValue::FrogVariant(id)) = resolve(kinds::FROG_VARIANT)
+                && mc_bamboo_data::variant::key(mob::frog::VARIANT_REGISTRY, *id).is_some()
+            {
+                mob.frog.variant = *id;
+            }
+        }
+        MobType::Parrot => {
+            if let Some(ComponentValue::ParrotVariant(variant)) = resolve(kinds::PARROT_VARIANT) {
+                mob.parrot.variant = *variant;
+            }
+        }
+        MobType::Shulker => {
+            if let Some(ComponentValue::ShulkerColor(color)) = resolve(kinds::SHULKER_COLOR) {
+                mob.shulker.color = *color as i8;
+            }
+        }
+        MobType::ZombieNautilus => {
+            if let Some(ComponentValue::ZombieNautilusVariant(variant)) =
+                resolve(kinds::ZOMBIE_NAUTILUS_VARIANT)
+            {
+                mob.nautilus.variant = *variant;
+            }
+        }
+        MobType::Salmon => {
+            if let Some(ComponentValue::SalmonSize(size)) = resolve(kinds::SALMON_SIZE) {
+                // `ByIdMap.continuous(..., CLAMP)`。
+                mob.fish.variant = (*size).clamp(0, 2);
+            }
+        }
+        MobType::TropicalFish => {
+            let mut variant = mob.fish.variant;
+            if let Some(ComponentValue::TropicalFishPattern(pattern)) =
+                resolve(kinds::TROPICAL_FISH_PATTERN)
+            {
+                variant = (variant & !65535) | (pattern & 65535);
+            }
+            if let Some(ComponentValue::TropicalFishBaseColor(color)) =
+                resolve(kinds::TROPICAL_FISH_BASE_COLOR)
+            {
+                variant = (variant & !(0xFF << 16)) | (color & 0xFF) << 16;
+            }
+            if let Some(ComponentValue::TropicalFishPatternColor(color)) =
+                resolve(kinds::TROPICAL_FISH_PATTERN_COLOR)
+            {
+                variant = (variant & !(0xFF << 24)) | (color & 0xFF) << 24;
+            }
+            mob.fish.variant = variant;
         }
         MobType::Wolf => {
             if let Some(ComponentValue::WolfVariant(variant)) = resolve(kinds::WOLF_VARIANT) {
@@ -319,30 +382,32 @@ fn apply_farm_variants<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a C
         MobType::Pig => (kinds::PIG_VARIANT, kinds::PIG_SOUND_VARIANT),
         _ => return,
     };
+    // 组件里的 ID 已经按当前世界的表解出来了。
+    // The ids in the components were decoded against the bound world's tables.
     let coat = match resolve(coat) {
-        Some(ComponentValue::CowVariant(id)) => registry_names::COW_VARIANT.get(*id as usize),
-        Some(ComponentValue::ChickenVariant(id)) => {
-            registry_names::CHICKEN_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::PigVariant(id)) => registry_names::PIG_VARIANT.get(*id as usize),
+        Some(
+            ComponentValue::CowVariant(id)
+            | ComponentValue::ChickenVariant(id)
+            | ComponentValue::PigVariant(id),
+        ) => Some(*id),
         _ => None,
     };
-    if let Some(variant) = coat.and_then(|name| CowVariant::from_name(name)) {
-        mob.variant = variant;
+    if let Some(id) = coat
+        && mob::farm_variant::coat_name_exists(mob.mob_type, id)
+    {
+        mob.variant = id;
     }
     let voice = match resolve(voices) {
-        Some(ComponentValue::CowSoundVariant(id)) => {
-            registry_names::COW_SOUND_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::ChickenSoundVariant(id)) => {
-            registry_names::CHICKEN_SOUND_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::PigSoundVariant(id)) => {
-            registry_names::PIG_SOUND_VARIANT.get(*id as usize)
-        }
+        Some(
+            ComponentValue::CowSoundVariant(id)
+            | ComponentValue::ChickenSoundVariant(id)
+            | ComponentValue::PigSoundVariant(id),
+        ) => Some(*id),
         _ => None,
     };
-    if let Some(variant) = voice.and_then(|name| CowSoundVariant::from_name(name)) {
-        mob.sound_variant = variant;
+    if let Some(id) = voice
+        && mob::farm_variant::sound_name_exists(mob.mob_type, id)
+    {
+        mob::farm_variant::set_sound(mob, id);
     }
 }

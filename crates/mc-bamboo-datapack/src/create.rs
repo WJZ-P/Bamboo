@@ -166,16 +166,16 @@ mod tests {
         repo.reload();
         repo.create_pack("before", &json!("Before")).unwrap();
         let mut scanned = repo.clone();
-        let boundary = scanned.creation_count();
+        let boundary = scanned.discovery();
         scanned.reload();
         repo.create_pack("listed", &json!("Listed")).unwrap();
-        repo.list_created();
+        repo.reload();
         repo.create_pack("hidden", &json!("Hidden")).unwrap();
         repo.accept_scan(scanned, boundary);
         assert!(repo.pack("file/before").is_some());
         assert!(repo.pack("file/listed").is_some());
         assert!(repo.pack("file/hidden").is_none());
-        repo.list_created();
+        repo.reload();
         assert!(repo.pack("file/hidden").is_some());
     }
 

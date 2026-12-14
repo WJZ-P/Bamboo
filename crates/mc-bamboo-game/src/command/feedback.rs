@@ -30,32 +30,28 @@ pub(crate) fn set_result(value: i32) {
     COMMAND_RESULT.with(|cell| cell.set(Some(value)));
 }
 
-thread_local! {
-    /// 排队端口上，链尾这条全局类命令只交给了主控、岛上拿不到它的返回值时，记下交给主控的那条
-    /// `Deferred` 的编号；`/execute store` 据此把写回也交给主控，等主控跑完用真实结果写。
-    ///
-    /// On the queued port, when the tail global command was only handed to the master and
-    /// its result is unknown on the island, the token of the `Deferred` handed over;
-    /// `/execute store` then hands its write-back to the master too, which writes the real
-    /// result after running the command.
-    static PENDING: Cell<Option<u64>> = const { Cell::new(None) };
+/// 主控执行编号。岛上能试算时，计分板和命令存储可以先写快照。
+/// Master execution token. A preview can write scores and storage on the snapshot.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pending {
+    pub(crate) token: u64,
+    pub(crate) preview: bool,
 }
 
-/// 给一条只交给主控的链尾命令分配编号，并记下「返回值待定」。
-///
-/// Allocate a token for a tail command handed only to the master and mark its result as
-/// pending.
-pub(crate) fn mark_pending() -> u64 {
+thread_local! {
+    static PENDING: Cell<Option<Pending>> = const { Cell::new(None) };
+}
+
+/// 返回值以主控为准，`store` 按执行编号接收。
+/// A `store` receives the master's final result by token.
+pub(crate) fn mark_pending(preview: bool) -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    PENDING.with(|cell| cell.set(Some(token)));
+    PENDING.with(|cell| cell.set(Some(Pending { token, preview })));
     token
 }
 
-/// 取走并清空「返回值待定」的编号。
-///
-/// Take and clear the pending-result token.
-pub(crate) fn take_pending() -> Option<u64> {
+pub(crate) fn take_pending() -> Option<Pending> {
     PENDING.with(Cell::take)
 }
 
@@ -104,15 +100,22 @@ pub(crate) fn fail_with(
 pub(crate) fn fail_parse(input: &str, error: &ParseError, cursor: usize) -> CommandFail {
     let _ = input;
     CommandFail {
-        message: Component::translate(error.key, error.args.iter().map(arg_to_translate)),
+        message: Component::translate(
+            error.key,
+            error
+                .args
+                .iter()
+                .map(|arg| arg_to_translate(error.key, arg)),
+        ),
         cursor: error.context_cursor(cursor),
     }
 }
 
-fn arg_to_translate(arg: &ErrorArg) -> TranslateArg {
+fn arg_to_translate(key: &str, arg: &ErrorArg) -> TranslateArg {
     match arg {
         ErrorArg::Text(text) => text.clone().into(),
         ErrorArg::Int(value) => (*value).into(),
+        ErrorArg::Float(value) if key.starts_with("argument.float.") => (*value as f32).into(),
         ErrorArg::Float(value) => (*value).into(),
         ErrorArg::Bool(value) => (*value).into(),
     }
@@ -139,44 +142,110 @@ pub(crate) fn reload_failed(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 保存栅栏完成后才发送最终反馈。 / Report completion only after the save barrier.
+pub(crate) fn save_completed(region: &mut Region, source: PlayerId, ok: bool) {
+    if ok {
+        success(
+            region,
+            source,
+            Component::translate("commands.save.success", []),
+            true,
+        );
+    } else {
+        report(region, source, "save-all", &fail("commands.save.failed"));
+    }
+}
+/// [`OUTPUT`] 的位：静默。 / The [`OUTPUT`] bit: silent.
+const SILENT: u8 = 1;
+/// [`OUTPUT`] 的位：来源是 `/debug function` 的追踪器。
+///
+/// The [`OUTPUT`] bit: the source is the `/debug function` tracer.
+const TRACED: u8 = 2;
+
 thread_local! {
     /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
-    /// 和失败反馈。
+    /// 和失败反馈。另一位是 `withSource(tracer)`：发给来源的消息记进追踪。一个格子放两位，
+    /// 换来源时还是一次读写。
     ///
     /// Official `CommandSourceStack.silent` (`withSuppressedOutput`): commands inside a
-    /// function send neither success nor failure feedback.
-    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// function send neither success nor failure feedback. The other bit is
+    /// `withSource(tracer)`: messages to the source go into the trace. Both bits share one
+    /// cell, so switching sources is still one access.
+    static OUTPUT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// 当前来源是不是静默的。
 ///
 /// Whether the current source is silent.
 pub(crate) fn is_silent() -> bool {
-    SILENT.with(std::cell::Cell::get)
+    OUTPUT.with(std::cell::Cell::get) & SILENT != 0
 }
 
-/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。
+/// 当前来源是不是追踪器（`/debug function`）。
 ///
-/// Make the source silent or not for one callback and restore it afterwards.
+/// Whether the current source is the tracer (`/debug function`).
+pub(crate) fn is_traced() -> bool {
+    OUTPUT.with(std::cell::Cell::get) & TRACED != 0
+}
+
+/// 在一次回调期间把来源设成静默或者不静默，结束时恢复。追踪位不变。
+///
+/// Make the source silent or not for one callback and restore it afterwards. The trace
+/// bit is kept.
 pub(crate) fn with_silence<T>(silent: bool, f: impl FnOnce() -> T) -> T {
-    let before = SILENT.with(|cell| cell.replace(silent));
+    let before = OUTPUT.with(std::cell::Cell::get);
+    with_bits(
+        if silent {
+            before | SILENT
+        } else {
+            before & !SILENT
+        },
+        f,
+    )
+}
+
+/// 在一次回调期间同时设好静默位和追踪位（换成一个绑定好的来源）。
+///
+/// Set both the silent and the trace bit for one callback (switching to a bound source).
+pub(crate) fn with_output<T>(silent: bool, traced: bool, f: impl FnOnce() -> T) -> T {
+    with_bits(
+        if silent { SILENT } else { 0 } | if traced { TRACED } else { 0 },
+        f,
+    )
+}
+
+fn with_bits<T>(bits: u8, f: impl FnOnce() -> T) -> T {
+    let before = OUTPUT.with(|cell| cell.replace(bits));
     let result = f();
-    SILENT.with(|cell| cell.set(before));
+    OUTPUT.with(|cell| cell.set(before));
     result
 }
 
 pub(crate) fn report(region: &mut Region, id: PlayerId, input: &str, failure: &CommandFail) {
+    // 官方 `CommandSourceStack.handleError` 先调追踪器的 `onError`，来源静默时也调。
+    // Vanilla `CommandSourceStack.handleError` calls the tracer's `onError` first, even for
+    // a silent source.
+    crate::datapack::exec::trace_error(&failure.message);
     if is_silent() {
         return;
     }
-    let message = redden(&failure.message);
-    send_system(region, id, &message);
+    send_failure(region, id, &failure.message);
     // 官方只要 `getInput() != null` 就发第二行，空命令也画 `here`。
     //
     // The official code sends the second line whenever `getInput() != null`, including an empty command.
     if let Some(cursor) = failure.cursor {
         let context = redden(&context_line(input, cursor));
         send_system(region, id, &context);
+    }
+}
+
+/// 官方 `CommandSourceStack.sendFailure`：来源不静默时发红色的消息，不经过追踪器的 `onError`。
+///
+/// Vanilla `CommandSourceStack.sendFailure`: send the message in red unless the source is
+/// silent, without the tracer's `onError`.
+pub(crate) fn send_failure(region: &mut Region, id: PlayerId, message: &Component) {
+    if !is_silent() {
+        send_system(region, id, &redden(message));
     }
 }
 
@@ -218,55 +287,48 @@ fn context_line(input: &str, cursor: usize) -> Component {
     line.with_children(children)
 }
 
-/// 组件的纯文本。官方 `MinecraftServer.sendSystemMessage` 打日志用
-/// `message.getString()`；Bamboo 没有语言文件，翻译键按原文留下，再把 `with` 参数和
-/// `extra` 子组件依次拼上（相当于 `Component.getString()` 不查语言表的版本）。
+/// 官方 `CommandSyntaxException.getMessage()`：消息的英文纯文本，有游标时接上
+/// ` at position <游标>: <前十个字符>…<--[HERE]`（超过十个字符时前面加 `...`）。
 ///
-/// Plain text of a component. Official `MinecraftServer.sendSystemMessage` logs
-/// `message.getString()`; Bamboo has no language file, so translation keys stay as-is
-/// and `with` args / `extra` children are appended in order.
-fn plain_text(content: &Component) -> String {
-    fn walk(tag: &Tag, out: &mut String) {
-        match tag {
-            Tag::String(text) => out.push_str(text),
-            Tag::Byte(value) => out.push_str(&value.to_string()),
-            Tag::Short(value) => out.push_str(&value.to_string()),
-            Tag::Int(value) => out.push_str(&value.to_string()),
-            Tag::Long(value) => out.push_str(&value.to_string()),
-            Tag::Float(value) => out.push_str(&value.to_string()),
-            Tag::Double(value) => out.push_str(&value.to_string()),
-            Tag::Compound(entries) => {
-                for (key, value) in entries {
-                    if key == "with"
-                        && let Tag::List(args) = value
-                    {
-                        out.push('(');
-                        for (i, arg) in args.iter().enumerate() {
-                            if i > 0 {
-                                out.push_str(", ");
-                            }
-                            walk(arg, out);
-                        }
-                        out.push(')');
-                    } else if matches!(key.as_str(), "text" | "translate" | "extra") {
-                        walk(value, out);
-                    }
-                }
-            }
-            Tag::List(items) => {
-                for item in items {
-                    walk(item, out);
-                }
-            }
-            _ => {}
+/// Vanilla `CommandSyntaxException.getMessage()`: the message as English plain text, followed
+/// when there is a cursor by ` at position <cursor>: <ten characters before it><--[HERE]`
+/// (with a leading `...` past ten characters).
+pub(crate) fn syntax_message(input: &str, fail: &CommandFail) -> String {
+    let mut out = plain_text(&fail.message);
+    if let Some(cursor) = fail.cursor {
+        let chars: Vec<char> = input.chars().collect();
+        let end = cursor.min(chars.len());
+        out.push_str(" at position ");
+        out.push_str(&cursor.to_string());
+        out.push_str(": ");
+        if end > 10 {
+            out.push_str("...");
         }
+        out.extend(&chars[end.saturating_sub(10)..end]);
+        out.push_str("<--[HERE]");
     }
+    out
+}
+
+/// 组件的纯文本：官方 `MinecraftServer.sendSystemMessage` 打日志用的 `message.getString()`，
+/// 翻译键按专用服务端自带的英语语言表展开。
+///
+/// Plain text of a component: the `message.getString()` that vanilla
+/// `MinecraftServer.sendSystemMessage` logs, with translation keys resolved through the
+/// dedicated server's bundled English language table.
+fn plain_text(content: &Component) -> String {
     let mut out = String::new();
-    walk(content.tag(), &mut out);
+    super::rcon_text::append(content.tag(), &mut out);
     out
 }
 
 pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component) {
+    // 官方 `Tracer.sendSystemMessage`：来源换成了追踪器时消息记进追踪。
+    // Vanilla `Tracer.sendSystemMessage`: with the tracer as the source the message goes
+    // into the trace.
+    if is_traced() && crate::datapack::exec::trace_message(content) {
+        return;
+    }
     if crate::base_command_block::capture_output(id, content) {
         return;
     }
@@ -279,7 +341,7 @@ pub(crate) fn send_system(region: &mut Region, id: PlayerId, content: &Component
         // Official console source `MinecraftServer.sendSystemMessage`: log the feedback.
         #[cfg(feature = "oracle-samples")]
         super::tick_replay::record_server_message(content);
-        info!("{}", plain_text(content));
+        info!("System chat: {}", plain_text(content));
     } else {
         // 官方 `CommandSourceStack.sendSuccess` / `sendFailure` 最后都走
         // `ServerPlayer.sendSystemMessage`，隐藏聊天时不发非 overlay 系统消息。
@@ -316,6 +378,12 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if is_silent() {
         return;
     }
+    // 追踪器的 `acceptsSuccess` 恒真、`shouldInformAdmins` 恒假：只记进追踪，不通知 OP。
+    // The tracer's `acceptsSuccess` is always true and `shouldInformAdmins` always false:
+    // the message only goes into the trace and operators are not told.
+    if is_traced() && crate::datapack::exec::trace_message(&message) {
+        return;
+    }
     let console = console::is_console(source);
     // 官方 `CommandSourceStack.sendSuccess` 的两道门：
     //   shouldSendSystemMessage = source.acceptsSuccess() && !silent
@@ -336,7 +404,12 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if send_own {
         send_system(region, source, &message);
     }
+    // 岛的快照只预演，管理员广播和日志等主控执行时再发。
+    // A shadow run previews the result. Only the master broadcasts and logs it.
     let command_cart = crate::base_command_block::tracks_output(source);
+    if command_cart.is_some() && region.links.muted() {
+        return;
+    }
     let should_broadcast = broadcast
         && if source == console::RCON {
             region.global.properties.broadcast_rcon_to_ops
@@ -369,17 +442,17 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     //
     // Official `broadcastToAdmins`: the extra `log_admin_commands` line is skipped when
     // the source is the server itself (the console case); a player's command is logged.
+    let admin = Component::translate("chat.type.admin", [name.into(), message.into()])
+        .color(Color::Gray)
+        .italic();
     if source != console::SOURCE && region.global.log_admin_commands {
-        info!(player = %plain_text(&name), "broadcasting command feedback");
+        info!("System chat: {}", plain_text(&admin));
     }
     // `broadcastToAdmins`：其他 OP 的 `chat.type.admin` 也看 `send_command_feedback`。
     // `broadcastToAdmins`: other ops' `chat.type.admin` also checks `send_command_feedback`.
     if !region.global.send_command_feedback {
         return;
     }
-    let admin = Component::translate("chat.type.admin", [name.into(), message.into()])
-        .color(Color::Gray)
-        .italic();
     // `broadcastToAdmins` 逐个 OP 调 `ServerPlayer.sendSystemMessage`，隐藏聊天的 OP 不发。
     //
     // `broadcastToAdmins` calls `ServerPlayer.sendSystemMessage` for each op; a hidden-chat op is skipped.
@@ -417,13 +490,43 @@ mod tests {
     use super::{context_line, plain_text};
 
     #[test]
+    fn range_feedback_keeps_the_original_float_precision() {
+        use mc_bamboo_nbt::Tag;
+        let value = super::ErrorArg::from(-0.1_f32);
+        assert_eq!(
+            super::arg_to_translate("argument.float.low", &value).into_tag(),
+            Tag::Float(-0.1)
+        );
+        let value = super::ErrorArg::from(-0.1_f64);
+        assert_eq!(
+            super::arg_to_translate("argument.double.low", &value).into_tag(),
+            Tag::Double(-0.1)
+        );
+    }
+
+    #[test]
     fn console_sprint_report_distinguishes_rate_from_milliseconds() {
         let report =
             Component::translate_typed("commands.tick.sprint.report", [44.into(), "22.50".into()]);
         assert_eq!(
             plain_text(&report),
-            "commands.tick.sprint.report(44, 22.50)"
+            "Sprint completed with 44 ticks per second, or 22.50 ms per tick"
         );
+    }
+
+    /// `log_admin_commands` 那一行是 `chat.type.admin` 的纯文本（`[名字: 反馈]`）。
+    ///
+    /// The `log_admin_commands` line is the plain text of `chat.type.admin` (`[name: feedback]`).
+    #[test]
+    fn admin_log_line_reads_like_vanilla() {
+        let feedback = Component::translate("commands.time.set", [1000.into()]);
+        let admin = Component::translate(
+            "chat.type.admin",
+            [Component::text("Kitten").into(), feedback.into()],
+        )
+        .color(Color::Gray)
+        .italic();
+        assert_eq!(plain_text(&admin), "[Kitten: Set the time to 1000]");
     }
 
     fn here() -> Component {

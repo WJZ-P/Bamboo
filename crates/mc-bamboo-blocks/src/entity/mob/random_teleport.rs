@@ -84,7 +84,7 @@ pub fn random_teleport_target(
 ) -> Option<Vec3> {
     let clamped = view.world_border().clamp_vec3(wanted);
     let mut pos = BlockPos::containing(clamped);
-    if !view.is_loaded(pos) {
+    if !view.has_chunk(pos.chunk()) {
         return None;
     }
     let mut y = wanted.y;
@@ -186,17 +186,20 @@ pub(crate) fn consume_teleport(
         let wanted = consume_attempt(me.position, diameter, min_y, logical_height, &mut || {
             random.next_double()
         });
-        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
-            && let Some(v) = me.vehicle
-        {
-            crate::entity::hooks::ride_detached(
-                me,
-                mob.mob_type.entity_type(),
-                me.id,
-                v,
-                false,
-                crate::entity::hooks::RideReason::Other,
-            );
+        if let Some(v) = me.vehicle {
+            if crate::entity::hooks::active(crate::entity::hooks::RIDE) {
+                crate::entity::hooks::ride_detached(
+                    me,
+                    mob.mob_type.entity_type(),
+                    me.id,
+                    v,
+                    false,
+                    crate::entity::hooks::RideReason::Other,
+                );
+            }
+            // 载具那一侧的名单和 `ENTITY_DISMOUNT` 落地时补上。
+            // The vehicle side and `ENTITY_DISMOUNT` follow when the command lands.
+            ctx.emit(Command::LeaveVehicle { vehicle: v }, me);
         }
         crate::entity::riding::dismount(me, None);
         let old = me.position;
@@ -223,6 +226,12 @@ pub(crate) fn consume_teleport(
         let Some(landing) = landing else {
             continue;
         };
+        // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时 `randomTeleport` 当成失败，接着试
+        // 下一次。
+        // The plugin event: a refusal fails this `randomTeleport` and the next try follows.
+        if crate::entity::hooks::rejects_teleport(me, mob.mob_type.entity_type(), landing) {
+            continue;
+        }
         let (y_rot, x_rot) = (me.y_rot, mob.x_rot);
         super::spawn::snap_to(me, landing, y_rot, x_rot);
         mob.events.push(MobEvent::EntityEvent { event: 46 });

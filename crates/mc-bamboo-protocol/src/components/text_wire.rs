@@ -121,6 +121,93 @@ fn decode_frame(tag: &Tag, depth: u32, dynamic: &mut bool) -> Result<Piece, Deco
     }
 }
 
+/// 命令需要显示各候选解码器的失败原因。只在普通解码失败后构造诊断。
+/// Commands display errors from each alternative. Build them only after decoding fails.
+#[cold]
+pub(super) fn diagnostic(tag: &Tag, error: DecodeError, depth: u32) -> String {
+    let DecodeError::InvalidTextComponent(reason) = error else {
+        return error.to_string();
+    };
+    if depth >= MAX_DEPTH {
+        return reason.to_owned();
+    }
+    let map = match tag {
+        Tag::Compound(entries) => {
+            let kind = field(entries, "type");
+            if let Some(extra) = field(entries, "extra")
+                && decode_content(entries, depth, &mut false).is_ok()
+            {
+                let detail = list_error(extra, depth);
+                if !detail.is_empty() {
+                    return detail;
+                }
+            }
+            match reason {
+                "type must be a string" => "Not a string".to_owned(),
+                "unknown content type" => match kind {
+                    Some(Tag::String(name)) => format!("Unknown element id: {name}"),
+                    _ => "Not a string".to_owned(),
+                },
+                "no matching content type" => "No matching codec found".to_owned(),
+                "missing string field" => {
+                    let Some(Tag::String(name)) = kind else {
+                        return field_error(entries, reason);
+                    };
+                    let key = match name.as_str() {
+                        "translatable" => "translate",
+                        "text" | "keybind" | "selector" | "nbt" => name.as_str(),
+                        _ => return field_error(entries, reason),
+                    };
+                    if field(entries, key).is_none() {
+                        format!("No key {key} in MapLike[{}]", tag.to_snbt())
+                    } else {
+                        "Not a string".to_owned()
+                    }
+                }
+                _ => return field_error(entries, reason),
+            }
+        }
+        _ => format!("Not a map: {}", tag.to_snbt()),
+    };
+    let list = list_error(tag, depth);
+    format!(
+        "Failed to parse either. First: Failed to parse either. First: Not a string; Second: {list}; Second: {map}"
+    )
+}
+
+fn field_error(entries: &[(String, Tag)], reason: &str) -> String {
+    match (reason, field(entries, "color")) {
+        ("color must be a string", _) => "Not a string".to_owned(),
+        ("style flag must be a number", _) => "Not a number".to_owned(),
+        ("invalid color name", Some(Tag::String(color))) => format!("Invalid color name: {color}"),
+        ("invalid color value", Some(Tag::String(color))) => {
+            format!("Invalid color value: {color}")
+        }
+        ("color value out of range", Some(Tag::String(color))) => {
+            format!("Color value out of range: {color}")
+        }
+        _ => reason.to_owned(),
+    }
+}
+
+fn list_error(tag: &Tag, depth: u32) -> String {
+    let Tag::List(items) = tag else {
+        return format!("Not a list: {}", tag.to_snbt());
+    };
+    let mut messages = Vec::new();
+    for item in items {
+        if let Err(error) = decode(item, depth + 1, &mut false) {
+            messages.push(crate::stack_hop::guard(|| {
+                diagnostic(item, error, depth + 1)
+            }));
+        }
+    }
+    if messages.len() == items.len() {
+        messages.push("List must have contents".to_owned());
+    }
+    messages.join("; ")
+}
+
 fn encode(piece: Piece) -> Tag {
     let plain = matches!(piece.content.as_slice(), [(key, Tag::String(_))] if key == "text")
         && piece.extra.is_empty()
@@ -136,16 +223,24 @@ fn encode(piece: Piece) -> Tag {
     finish(fields)
 }
 
+fn decode_content(
+    entries: &[(String, Tag)],
+    depth: u32,
+    dynamic: &mut bool,
+) -> Result<Vec<(String, Tag)>, DecodeError> {
+    match field(entries, "type") {
+        Some(Tag::String(kind)) => decode_typed(kind, entries, depth, dynamic),
+        Some(_) => Err(bad("type must be a string")),
+        None => decode_fuzzy(entries, depth, dynamic),
+    }
+}
+
 fn decode_compound(
     entries: &[(String, Tag)],
     depth: u32,
     dynamic: &mut bool,
 ) -> Result<Piece, DecodeError> {
-    let content = match field(entries, "type") {
-        Some(Tag::String(kind)) => decode_typed(kind, entries, depth, dynamic)?,
-        Some(_) => return Err(bad("type must be a string")),
-        None => decode_fuzzy(entries, depth, dynamic)?,
-    };
+    let content = decode_content(entries, depth, dynamic)?;
     let extra = match field(entries, "extra") {
         Some(Tag::List(items)) if !items.is_empty() => items
             .iter()

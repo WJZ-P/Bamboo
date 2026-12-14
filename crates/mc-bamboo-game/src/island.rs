@@ -1089,6 +1089,20 @@ impl Islands {
         self.slots.values_mut().filter_map(IslandSlot::parked_mut)
     }
 
+    /// 顺着岛编号处理待交接的实体位置，不为等待中的乘客每刻收集临时列表。
+    /// Walk pending entity positions in island order without collecting a list on every tick.
+    pub(crate) fn next_position_handoff(&self, after: Option<RegionId>) -> Option<RegionId> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.slots
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .filter_map(|(_, slot)| slot.parked())
+            .find(|island| {
+                !island.region.entity_data_moves.is_empty()
+                    || !island.region.tick_levels.rider_origins.is_empty()
+            })
+            .map(|island| island.id)
+    }
+
     /// 停放着的岛的编号，升序。
     pub(crate) fn parked_ids(&self) -> Vec<RegionId> {
         self.slots

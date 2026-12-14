@@ -42,7 +42,7 @@ use std::{
     sync::{Arc, PoisonError, RwLock},
 };
 
-use crate::{tag_set::TagSet, world_registries::WorldRegistries};
+use crate::{tag_set::TagSet, timeline::ClockSnapshot, world_registries::WorldRegistries};
 
 /// 一个世界一代数据里随线程绑定的那部分。克隆是两次引用计数。
 ///
@@ -64,6 +64,15 @@ impl Default for WorldData {
 }
 
 impl WorldData {
+    /// 包改了时间线或时间线标签：环境属性要走通用采样器。
+    ///
+    /// Packs changed timelines or their tags, so environment attributes take the generic sampler.
+    pub fn registries_have_timelines(&self) -> bool {
+        self.registries
+            .as_ref()
+            .is_some_and(|registries| registries.timelines.is_some())
+    }
+
     /// 内置的标签和核心启动表：没有数据包的世界用的那一份。
     ///
     /// The built-in tags and core startup tables: what a world without data packs uses.
@@ -97,9 +106,28 @@ impl WorldData {
     ///
     /// Like [`bind`](Self::bind) without another clone.
     pub fn into_bound(self) -> Bound {
+        let clocks = self.registries_have_timelines().then(|| {
+            CLOCKS.with(|slot| {
+                if self.is_current() {
+                    slot.borrow().clone()
+                } else {
+                    slot.take()
+                }
+            })
+        });
         Bound {
             restore: Some(install(Some(self))),
+            clocks,
+            built_in_scope: false,
             _not_send: PhantomData,
+        }
+    }
+
+    /// 替换当前主控线程的读数，不改已经派发的岛和实体任务。
+    /// Replace readings on the master thread without affecting dispatched work.
+    pub fn refresh_clocks(&self, snapshot: ClockSnapshot) {
+        if self.registries_have_timelines() && self.is_current() {
+            CLOCKS.with(|clocks| clocks.replace(snapshot));
         }
     }
 
@@ -185,6 +213,11 @@ thread_local! {
             retired: Cell::new(false),
         }
     };
+    /// [`bind_built_in`] 的守卫在这条线程上还活着几层。
+    ///
+    /// How many [`bind_built_in`] guards are alive on this thread.
+    static BUILT_IN_SCOPES: Cell<u32> = const { Cell::new(0) };
+    static CLOCKS: RefCell<ClockSnapshot> = const { RefCell::new(ClockSnapshot { end: 0, extra: None }) };
     static OWNER: Owner = const { Owner(Cell::new(None)) };
     /// 换下来的时候还有读句柄指着的那几份：留到句柄归零再放，所以句柄永远不会悬空。
     /// 正常代码里一直是空的（调试构建在换绑定时就断言没有活着的句柄）。
@@ -193,6 +226,17 @@ thread_local! {
     /// reach zero, so a handle never dangles. Always empty in correct code (debug builds
     /// assert that no handle is alive when a binding changes).
     static RETIRED: RefCell<Vec<WorldData>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn clock_ticks(key: &str, slot: Option<usize>) -> i64 {
+    CLOCKS.with_borrow(|snapshot| {
+        if key == "minecraft:the_end" {
+            snapshot.end
+        } else {
+            slot.and_then(|i| snapshot.extra.as_deref()?.get(i))
+                .map_or(0, |clock| clock.total_ticks)
+        }
+    })
 }
 
 /// 多了一个读句柄。
@@ -521,13 +565,32 @@ pub struct Bound {
     ///
     /// `None`: this guard bound nothing (an empty [`Carried`]).
     restore: Option<Option<WorldData>>,
+    clocks: Option<ClockSnapshot>,
+    /// 这个守卫来自 [`bind_built_in`]。 / This guard comes from [`bind_built_in`].
+    built_in_scope: bool,
     _not_send: PhantomData<*const ()>,
+}
+
+impl Bound {
+    /// 将本刻时钟页和标签绑定在同一个作用域，退出时恢复上一份。
+    /// Scope this tick's clock page with the tags, restoring the prior page on exit.
+    pub fn with_clocks(mut self, snapshot: ClockSnapshot) -> Self {
+        let old = CLOCKS.with(|clocks| clocks.replace(snapshot));
+        self.clocks.get_or_insert(old);
+        self
+    }
 }
 
 impl Drop for Bound {
     fn drop(&mut self) {
+        if let Some(previous) = self.clocks.take() {
+            let _ = CLOCKS.try_with(|clocks| clocks.replace(previous));
+        }
         if let Some(previous) = self.restore.take() {
             retire(install(previous));
+        }
+        if self.built_in_scope {
+            let _ = BUILT_IN_SCOPES.try_with(|scopes| scopes.set(scopes.get().saturating_sub(1)));
         }
     }
 }
@@ -539,7 +602,20 @@ impl Drop for Bound {
 /// work for no world (world generation, warming process-wide caches, threads a test
 /// starts).
 pub fn bind_built_in() -> Bound {
-    WorldData::built_in().into_bound()
+    let mut bound = WorldData::built_in().into_bound();
+    bound.built_in_scope = true;
+    BUILT_IN_SCOPES.with(|scopes| scopes.set(scopes.get() + 1));
+    bound
+}
+
+/// 当前线程是不是在 [`bind_built_in`] 的作用域里：世界生成这类不替哪个世界干活的线程。自动
+/// 绑上内置表的线程（主线程、测试线程）不算。
+///
+/// Whether the current thread is inside a [`bind_built_in`] scope: a thread such as world
+/// generation that works for no world. Threads that got the built-in tables bound automatically
+/// (the main thread, test threads) do not count.
+pub fn in_built_in_scope() -> bool {
+    BUILT_IN_SCOPES.with(Cell::get) != 0
 }
 
 /// 当前线程的绑定，准备带到它起的线程上（实体并行池、换栈执行）。
@@ -550,7 +626,11 @@ pub fn carry() -> Carried {
     let data = current();
     #[cfg(debug_assertions)]
     let data = data.or_else(|| unchecked_thread().then(WorldData::built_in));
-    Carried(data)
+    let clocks = data
+        .as_ref()
+        .filter(|world| world.registries_have_timelines())
+        .map(|_| CLOCKS.with_borrow(Clone::clone));
+    Carried(data, clocks)
 }
 
 /// [`carry`] 带过来的绑定。起它的线程没绑定时是空的，绑它等于什么都不做。
@@ -558,7 +638,7 @@ pub fn carry() -> Carried {
 /// A binding brought over by [`carry`]. Empty when the starting thread was unbound, in
 /// which case binding it does nothing.
 #[derive(Debug, Clone)]
-pub struct Carried(Option<WorldData>);
+pub struct Carried(Option<WorldData>, Option<ClockSnapshot>);
 
 impl Carried {
     /// 绑到当前线程，直到守卫析构。
@@ -566,9 +646,14 @@ impl Carried {
     /// Bind to the current thread until the guard is dropped.
     pub fn bind(&self) -> Bound {
         match &self.0 {
-            Some(data) => data.bind(),
+            Some(data) => match &self.1 {
+                Some(clocks) => data.bind().with_clocks(clocks.clone()),
+                None => data.bind(),
+            },
             None => Bound {
                 restore: None,
+                clocks: None,
+                built_in_scope: false,
                 _not_send: PhantomData,
             },
         }

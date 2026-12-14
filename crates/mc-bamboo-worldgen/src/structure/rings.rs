@@ -13,12 +13,11 @@
 
 use std::collections::HashSet;
 
+use crate::biome_registry::{self, BiomeRegistry};
 use mc_bamboo_blocks::LegacyRandom;
-use mc_bamboo_data::BIOME_CLIMATES;
 
 use crate::{
-    biome::MultiNoiseBiomeSource, settings::SeededRouter,
-    structure::registry::resolve_biome_holders,
+    biome::MultiNoiseBiomeSource, settings::SeededRouter, structure::registry::resolve_holders,
 };
 
 /// `BiomeSource.getNoiseBiome(quartX, quartY, quartZ, sampler)` 的单点查询：多噪声预设
@@ -81,14 +80,17 @@ impl BiomeResolver<'_> {
 ///
 /// Expand a biome tag such as `#minecraft:stronghold_biased_to` into biome names.
 pub fn resolve_allowed_biomes(tag: &str) -> Result<HashSet<String>, String> {
-    let ids = resolve_biome_holders(&serde_json::Value::String(tag.to_owned()))?;
+    resolve_allowed(tag, None)
+}
+
+pub(super) fn resolve_allowed(
+    tag: &str,
+    registry: Option<&BiomeRegistry>,
+) -> Result<HashSet<String>, String> {
+    let ids = resolve_holders(&serde_json::Value::String(tag.to_owned()), registry)?;
     Ok(ids
         .iter()
-        .filter_map(|&id| {
-            BIOME_CLIMATES
-                .get(id as usize)
-                .map(|biome| biome.name.to_owned())
-        })
+        .filter_map(|&id| biome_registry::name(registry, id).map(str::to_owned))
         .collect())
 }
 

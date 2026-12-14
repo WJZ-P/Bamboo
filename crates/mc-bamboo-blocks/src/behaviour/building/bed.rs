@@ -66,18 +66,14 @@ fn bed_blocked(world: &World, pos: BlockPos, facing: Direction) -> bool {
     !free_at(world, above) || !free_at(world, above.relative(facing.opposite()))
 }
 
-/// `AbstractBedBlock.getBedRule`：草垫读 `STRAW_BED_RULE`，普通床读 `BED_RULE`，都是维度层的值
-/// （群系不改它们）。
-///
-/// `AbstractBedBlock.getBedRule`: straw beds read `STRAW_BED_RULE`, other beds
-/// `BED_RULE`, both at the dimension layer (no biome changes them).
+/// 草垫和普通床各自取维度与时间线叠加后的规则。
+/// Straw beds and regular beds use separate rules after dimension and timeline layers.
 pub(crate) fn bed_rule(world: &World, state: BlockState) -> BedRule {
-    let attributes = &world.dimension().attributes;
-    if state.class() == BlockClass::StrawBedBlock {
-        attributes.straw_bed_rule
-    } else {
-        attributes.bed_rule
-    }
+    crate::timeline::bed_rule(
+        world.dimension(),
+        state.class() == BlockClass::StrawBedBlock,
+        || world.level().clock_ticks(),
+    )
 }
 
 /// `BedRule.Rule.test(level)`：`when_dark` 读 `Level.isDarkOutside()`。
@@ -313,7 +309,14 @@ impl Behaviour for Bed {
         let rule = bed_rule(world, head_state);
         if rule.destroy_on_use {
             // `errorMessage.ifPresent(player::sendOverlayMessage)`：原版的下界、末地没有提示。
-            if let Some(key) = rule.error_message {
+            if let Some(Some(message)) = crate::timeline::bed_frame(
+                world.dimension(),
+                head_state.class() == BlockClass::StrawBedBlock,
+                || world.level().clock_ticks(),
+                |frame| frame.message.clone(),
+            ) {
+                world.push_effect(Effect::OverlayText(message));
+            } else if let Some(key) = rule.error_message {
                 world.push_effect(Effect::Overlay {
                     key,
                     first: None,
@@ -337,6 +340,14 @@ impl Behaviour for Bed {
         let set_spawn = rule_holds(world, rule.can_set_spawn);
         let can_sleep = rule_holds(world, rule.can_sleep);
         let problem = sleep_problem(world, ctx, head, facing, set_spawn, can_sleep);
+        // 世界方块事件（Paper 的 `PlayerBedEnterEvent`）：拒绝时什么都不发生；监听方可以让
+        // 「不是时候」「不安全」照样睡下。没人听时只测一位。
+        //
+        // The world block event: a refusal does nothing; listeners may let "not now" and
+        // "not safe" sleep anyway. Unheard it costs one bit test.
+        let Some(problem) = world.bed_enter(ctx.actor.uid, head, problem) else {
+            return InteractionResult::SuccessServer;
+        };
         if problem.is_none() {
             // `LivingEntity.startSleeping`：`Level.setBlockAndUpdate(pos, state.setValue(OCCUPIED, true))`。
             // 形状更新会把 `occupied` 传给另一半，也会让旁边多余的床脚变空气。
@@ -486,6 +497,56 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// 上床事件：拒绝时床不占用、不发睡觉结果；白天被放行时照样睡下；夜里被改成不睡时
+    /// 什么都不发生。
+    ///
+    /// The bed enter event: a refusal occupies nothing and reports nothing; a daytime
+    /// override sleeps anyway; a night turned down does nothing.
+    #[test]
+    fn listeners_refuse_or_force_sleep() {
+        use crate::block_hooks::{BED_ENTER, tests::Veto};
+        use crate::entity::hooks::EntityHooks;
+        use crate::level::LevelEntities;
+        use std::sync::Arc;
+        let enter = |darken, value: Option<i32>| {
+            let mut level = placed_bed();
+            level.sky_darken = darken;
+            let sink = Arc::new(Veto::with_amount(value));
+            level.entities_table_mut().hooks =
+                EntityHooks::new(0, sink.clone()).with_blocks(BED_ENTER);
+            let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+            let report = outcome.effects.iter().find_map(|effect| match effect {
+                Effect::SleepInBed { problem, .. } => Some(*problem),
+                _ => None,
+            });
+            (outcome.result, level.get(FOOT).get(OCCUPIED), report)
+        };
+        // 拒绝：什么都不发生。 / Refused: nothing happens.
+        assert_eq!(
+            enter(11, None),
+            (InteractionResult::SuccessServer, false, None)
+        );
+        // 白天放行：睡下。 / Daytime forced: sleeps.
+        assert_eq!(
+            enter(0, Some(1)),
+            (InteractionResult::SuccessServer, true, Some(None))
+        );
+        // 白天不改：官方的「不是时候」。 / Daytime untouched: vanilla's "not now".
+        assert_eq!(
+            enter(0, Some(0)),
+            (
+                InteractionResult::SuccessServer,
+                false,
+                Some(Some(BedProblem::NotPossibleNow))
+            )
+        );
+        // 夜里改成不睡：没有提示。 / Night turned down: no message.
+        assert_eq!(
+            enter(11, Some(0)),
+            (InteractionResult::SuccessServer, false, None)
+        );
     }
 
     /// 夜里能睡：床尾和床头的 `occupied` 都置位。

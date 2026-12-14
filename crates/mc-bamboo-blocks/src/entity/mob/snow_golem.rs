@@ -65,7 +65,7 @@ impl SnowGolem {
 }
 
 /// `EntityTypes.SNOW_GOLEM`：尺寸取生成器导出的表，眼高单独导出。
-pub fn dimensions() -> (f32, f32, f32) {
+pub const fn dimensions() -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[entity_type::SNOW_GOLEM as usize];
     (
         facts.width,
@@ -260,12 +260,13 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::interact::shear_sound(
             world,
             mob,
-            me.position,
+            me,
             "minecraft:entity.snow_golem.shear",
             dispenser,
         );
@@ -275,8 +276,10 @@ pub(crate) fn apply_shear(
     };
     let height = f64::from(entity.dimensions.1);
     let at = request.origin.add(Vec3::new(0.0, height, 0.0));
-    for drop in world.entity_loot_drops(request) {
-        world.spawn_at_location(at, drop);
+    // 剪毛事件已经算过（也可能改过）掉落时用它。 / Use the shear event's drops when given.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
+    for drop in drops {
+        world.drop_from_entity(entity, at, drop);
     }
     entity.with_mob(|_, mob| mob.snow_golem.set_pumpkin(false));
 }
@@ -344,6 +347,28 @@ mod tests {
         assert_eq!(outcome.result, InteractionResult::Success);
         mob.snow_golem.set_pumpkin(false);
         assert_eq!(interact(&mob, &req), MobInteraction::pass());
+    }
+
+    #[test]
+    fn snow_support_follows_the_moving_collision_face() {
+        use crate::{
+            BlockState, BlockTicks, PistonMoving, World, entity::ctx::BlockView, testing::TestLevel,
+        };
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::blocks;
+
+        let pos = BlockPos::new(0, 63, 0);
+        let mut level = TestLevel::new();
+        level.set(pos, BlockState(blocks::MOVING_PISTON));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        for (progress, supported) in [(0.5, false), (1.0, true)] {
+            let mut moving =
+                PistonMoving::new(pos, BlockState(blocks::STONE), Direction::Up, true, false);
+            moving.set_archive_progress(progress);
+            world.set_block_entity(Box::new(moving));
+            assert_eq!(world.snow_layer_can_survive(pos.above()), supported);
+        }
     }
 
     #[test]

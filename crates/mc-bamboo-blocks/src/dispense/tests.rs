@@ -753,9 +753,9 @@ fn flint_lights_fire_and_a_campfire_and_still_spends_durability_on_stone() {
 
 #[test]
 fn unbreaking_flint_draws_one_float_after_the_slot_roll() {
-    let &[entry] = mc_bamboo_data::item_damage::ITEM_DAMAGE else {
-        panic!("vanilla 26.3 has one item_damage enchantment");
-    };
+    let unbreaking = crate::enchantment::core()
+        .id("minecraft:unbreaking")
+        .expect("unbreaking is a vanilla enchantment");
     assert!(!item_is_tagged(
         items::FLINT_AND_STEEL,
         item_tags::ENCHANTABLE_ARMOR
@@ -764,7 +764,7 @@ fn unbreaking_flint_draws_one_float_after_the_slot_roll() {
     set_component(
         &mut stack,
         kinds::ENCHANTMENTS,
-        ComponentValue::Enchantments(vec![(entry.enchantment, 1)]),
+        ComponentValue::Enchantments(vec![(unbreaking, 1)]),
     );
     let mut level = TestLevel::new();
     level.set(POS.relative(Direction::East), BlockState(blocks::STONE));
@@ -1866,4 +1866,72 @@ fn a_dispenser_spawns_a_mob_from_the_spawn_egg_and_posts_entity_place() {
             .iter()
             .all(|entity| entity.kind.mob().is_none())
     );
+}
+
+/// `CHEST` 的发射行为（`DispenseItemBehavior$2`）：前方一格里按顺序找活着、没箱子、驯服了的
+/// `AbstractChestedHorse`；野驴和马跳过，驯服的驴装上箱子（不出声、少一个、放 1000）。
+/// 再发一次时谁都装不了，箱子照默认抛出，`success` 没被改过，仍放 1000。
+///
+/// The `CHEST` behaviour (`DispenseItemBehavior$2`): the first living, chestless, tamed
+/// `AbstractChestedHorse` in the front cell. The wild donkey and the horse are skipped,
+/// the tamed donkey takes the chest (no sound, one fewer, 1000). The next shot finds no one,
+/// so the chest is thrown by default and `success`, never cleared, still plays 1000.
+#[test]
+fn a_chest_fits_the_first_tamed_donkey_and_is_thrown_otherwise() {
+    use crate::entity::{Entity, mob::MobType};
+
+    let mut level = TestLevel::new();
+    let mut slots = empty(9);
+    slots[0] = ItemStack::new(items::CHEST, 2);
+    level.set_container(POS, slots);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    place_dispenser(&mut world, Direction::East);
+    let at = Vec3::new(1.5, 64.0, 0.5);
+    let tamed = |kind: MobType, tame: bool| {
+        let mut entity = Entity::by_mob_type(kind, at);
+        entity.with_mob(|_, mob| {
+            mob.equine.as_mut().expect("马科").tame = tame;
+        });
+        entity
+    };
+    let wild = world.spawn_entity(tamed(MobType::Donkey, false));
+    let horse = world.spawn_entity(tamed(MobType::Horse, true));
+    let donkey = world.spawn_entity(tamed(MobType::Donkey, true));
+    let _ = world.drain_effects();
+    let chested = |world: &World, id: i32| {
+        world
+            .entity(id)
+            .and_then(|entity| Some(entity.kind.mob()?.equine.as_ref()?.chested))
+    };
+    let thrown = |world: &World| {
+        world
+            .entity_ids()
+            .into_iter()
+            .filter_map(|id| world.entity(id))
+            .filter(|entity| entity.ground().is_some())
+            .count()
+    };
+
+    let state = world.block_state(POS);
+    dispense_from(&mut world, POS, state);
+    let effects = world.drain_effects();
+    assert_eq!(chested(&world, wild), Some(false));
+    assert_eq!(chested(&world, horse), Some(false));
+    assert_eq!(chested(&world, donkey), Some(true));
+    let inventory = world
+        .entity(donkey)
+        .and_then(|entity| Some(entity.kind.mob()?.equine.as_ref()?.chest_items.len()));
+    assert_eq!(inventory, Some(15), "驴的箱子是 3 × 5 格");
+    assert_eq!(thrown(&world), 0);
+    assert!(sound_ids(&effects).is_empty(), "发射器装箱子不出声");
+    assert_pair(&level_events(&effects), 1000, Direction::East);
+    assert_eq!(slot(&mut world, POS, 0), ItemStack::new(items::CHEST, 1));
+
+    dispense_from(&mut world, POS, state);
+    let effects = world.drain_effects();
+    assert_eq!(chested(&world, wild), Some(false));
+    assert_eq!(thrown(&world), 1);
+    assert_pair(&level_events(&effects), 1000, Direction::East);
+    assert!(slot(&mut world, POS, 0).is_empty());
 }

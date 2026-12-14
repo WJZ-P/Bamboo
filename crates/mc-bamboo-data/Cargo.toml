@@ -10,4 +10,5 @@ keywords = ["minecraft"]
 categories = ["games"]
 
 [dependencies]
+foldhash = "0.2"
 mc-bamboo-core.workspace = true

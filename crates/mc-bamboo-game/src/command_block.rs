@@ -68,6 +68,9 @@ pub struct CommandBlockData {
     update_last_execution: bool,
     last_output: Option<Component>,
     last_execution: i64,
+    // 同一格重跑、换方块或改命令后，旧的异步结果不能覆盖新记录。
+    // Invalidate late results on another run, replacement or edit.
+    pending_run: u64,
 }
 
 impl CommandBlockData {
@@ -86,6 +89,7 @@ impl CommandBlockData {
             condition_met: data.condition_met,
             update_last_execution: data.update_last_execution,
             last_output: data.last_output.filter(|_| data.track_output),
+            pending_run: 0,
             last_execution: if data.update_last_execution {
                 data.last_execution
             } else {
@@ -126,6 +130,7 @@ impl CommandBlockData {
             condition_met: false,
             update_last_execution: true,
             last_output: None,
+            pending_run: 0,
             last_execution: NO_LAST_EXECUTION,
         }
     }
@@ -401,6 +406,7 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
     if let Some(record) = region.command_blocks.get_mut(&pos) {
         // `setCommand` 把 `successCount` 清零。
         // `setCommand` resets `successCount`.
+        record.pending_run = 0;
         record.command.clone_from(&command);
         record.success_count = 0;
     }
@@ -494,6 +500,46 @@ pub(crate) fn after_load(region: &mut Region, pos: BlockPos, was_automatic: bool
     {
         with_packet_world(region, |world| schedule_command_tick(world, pos));
     }
+}
+
+/// `/clone` 放完方块后给新建的命令方块实体 `loadCustomOnly`（`CloneCommands.clone` 第三段）：
+/// 里面的 `setAutomatic(auto)` 从新实体的假变成真、没通电、不是连锁型时 `scheduleTick()`，
+/// 即先 `markConditionMet` 再排 1 刻。复制期间命令方块表从 `Region` 里拿出来了，条件和记录都
+/// 读写 `records`。
+///
+/// After `/clone` places the blocks, each new command block entity runs `loadCustomOnly`
+/// (stage three of `CloneCommands.clone`): its `setAutomatic(auto)` goes from the fresh
+/// entity's false to true and, unpowered and not a chain block, calls `scheduleTick()`, that is
+/// `markConditionMet` and then a one-tick schedule. The command block table is out of the
+/// `Region` during the copy, so the condition and the record go through `records`.
+pub(crate) fn after_clone_load(
+    world: &mut World,
+    records: &mut crate::pos_map::PosMap<CommandBlockData>,
+    pos: BlockPos,
+) {
+    let state = world.block_state(pos);
+    if !is_command_block(state) || command_mode(state) == CommandMode::Sequence {
+        return;
+    }
+    if !records
+        .get(&pos)
+        .is_some_and(|record| record.automatic && !record.powered)
+    {
+        return;
+    }
+    let met = if is_conditional(state) {
+        let behind = pos.relative(facing(state).opposite());
+        is_command_block(world.block_state(behind))
+            && records
+                .get(&behind)
+                .is_some_and(|record| record.success_count > 0)
+    } else {
+        true
+    };
+    if let Some(record) = records.get_mut(&pos) {
+        record.set_condition_met(met);
+    }
+    world.schedule_tick(pos, state.block(), 1);
 }
 
 /// 读之前的 `auto`，给 [`after_load`]。没有记录时按刚建好的实体（连锁型是真）。
@@ -666,6 +712,7 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
     if record.last_execution == now {
         return false;
     }
+    record.pending_run = 0;
     if base_command_block::is_searge(&record.command) {
         record.last_output = Some(Component::text("#itzlipofutzli"));
         record.success_count = 1;
@@ -725,6 +772,138 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
     true
 }
 
+/// 岛交回后恢复这次命令的输出接收者。只在确实排队时分配执行编号。
+/// Restore the output receiver at hand-back. Assign a run number only when queueing.
+#[derive(Clone, Copy)]
+pub(crate) struct QueuedOutput {
+    target: OutputTarget,
+    run: u64,
+    pub(crate) forked: bool,
+    counted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum OutputTarget {
+    Block(BlockPos),
+    Minecart(PlayerId),
+}
+
+impl QueuedOutput {
+    pub(crate) fn bind(region: &mut Region, id: PlayerId, counted: bool) -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if command::feedback::is_silent() {
+            return None;
+        }
+        let assign = |pending: &mut u64| {
+            if *pending == 0 {
+                *pending = NEXT.fetch_add(1, Ordering::Relaxed);
+            }
+            *pending
+        };
+        let (target, run) = if id == BLOCK_SOURCE {
+            let pos = base_command_block::block_origin()?;
+            let record = region.command_blocks.get_mut(&pos)?;
+            (OutputTarget::Block(pos), assign(&mut record.pending_run))
+        } else {
+            if !matches!(
+                base_command_block::output_receiver(id),
+                Some((Owner::Minecart, _))
+            ) {
+                return None;
+            }
+            let run = region.entities.with_mut(id.0, |entity| {
+                let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind else {
+                    return None;
+                };
+                Some(assign(&mut cart.command_block.as_mut()?.pending_run))
+            })??;
+            (OutputTarget::Minecart(id), run)
+        };
+        Some(Self {
+            target,
+            run,
+            forked: crate::datapack::exec::tail_mode().forked,
+            counted,
+        })
+    }
+
+    pub(crate) fn run(
+        self,
+        world: &mut command::CommandWorld<'_>,
+        source: source::Source,
+        run: impl FnOnce(&mut command::CommandWorld<'_>) -> bool,
+    ) -> bool {
+        let (id, owner, track) = match self.target {
+            OutputTarget::Block(pos) => {
+                let Some(record) = world
+                    .command_blocks
+                    .get(&pos)
+                    .filter(|r| r.pending_run == self.run)
+                else {
+                    return run(world);
+                };
+                let name = crate::block_items::custom_name(world, pos)
+                    .cloned()
+                    .unwrap_or_else(|| Component::text("@"));
+                (BLOCK_SOURCE, Owner::Block(name), record.track_output)
+            }
+            OutputTarget::Minecart(id) => {
+                let track = world
+                    .entities
+                    .with_mut(id.0, |entity| {
+                        let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &entity.kind
+                        else {
+                            return None;
+                        };
+                        cart.command_block
+                            .as_ref()
+                            .filter(|base| base.pending_run == self.run)
+                            .map(|base| base.track_output)
+                    })
+                    .flatten();
+                let Some(track) = track else {
+                    return run(world);
+                };
+                (id, Owner::Minecart, track)
+            }
+        };
+        let mut success = false;
+        let mut output = base_command_block::capture(id, owner, track, source, || {
+            success = run(world);
+        });
+        // 只补本次执行与岛上计数的差额，保留同一命令的其他分支。
+        // Apply only this branch's delta so the other branches keep their counts.
+        output.successes = i32::from(success) - i32::from(self.counted);
+        match self.target {
+            OutputTarget::Block(pos) => {
+                if world
+                    .command_blocks
+                    .get(&pos)
+                    .is_some_and(|r| r.pending_run == self.run)
+                {
+                    let changed = output.successes != 0;
+                    finish_output(world, pos, output);
+                    if changed {
+                        crate::region::block_entity_cell::set_changed(world, pos);
+                    }
+                }
+            }
+            OutputTarget::Minecart(id) => {
+                world.entities.with_mut(id.0, |entity| {
+                    if let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind
+                        && let Some(base) = &mut cart.command_block
+                        && base.pending_run == self.run
+                    {
+                        crate::minecart_command::finish_output(base, output);
+                    }
+                });
+            }
+        }
+        success
+    }
+}
+
 pub(crate) fn finish_output(
     region: &mut Region,
     pos: BlockPos,
@@ -742,6 +921,7 @@ pub(crate) fn finish_output(
 
 fn set_success_count(region: &mut Region, pos: BlockPos, count: i32) {
     if let Some(record) = region.command_blocks.get_mut(&pos) {
+        record.pending_run = 0;
         record.success_count = count;
         region.dirty.mark(pos.chunk());
     }

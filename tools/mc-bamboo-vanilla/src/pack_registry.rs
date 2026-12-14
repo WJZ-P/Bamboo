@@ -58,6 +58,31 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             json!({"values":[]}),
         ));
     }
+    // an 和 c0 同哈希。互相可选引用，展开结果能看出哪条边先加入。
+    // an and c0 have the same hash. Optional cycles expose edge insertion order.
+    let colliding: Vec<String> = (0..12)
+        .map(|n| {
+            (0..4)
+                .map(|i| if n & (1 << i) == 0 { "an" } else { "c0" })
+                .collect()
+        })
+        .collect();
+    for name in &colliding {
+        files.push((
+            format!("data/test/predicate/{name}.json"),
+            json!({"type":"minecraft:all_of","terms":[]}),
+        ));
+        let mut values = vec![json!(format!("test:{name}"))];
+        for other in &colliding {
+            if name != other {
+                values.push(json!({"id":format!("#test:{other}"), "required":false}));
+            }
+        }
+        files.push((
+            format!("data/test/tags/predicate/{name}.json"),
+            json!({"values":values}),
+        ));
+    }
     for (kind, extra) in [
         ("valid", None),
         ("missing_tag", Some("#test:absent")),

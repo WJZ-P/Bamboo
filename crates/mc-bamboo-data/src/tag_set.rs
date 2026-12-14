@@ -106,6 +106,10 @@ pub enum DerivedSlot {
 
 const DERIVED_SLOTS: usize = 1;
 
+// 只按名字查找，发包和遍历始终按 groups 的顺序。
+// Lookup only. Iteration and packet order always come from groups.
+type NameIndex<T> = HashMap<String, T, foldhash::fast::RandomState>;
+
 /// 一份标签：和 [`tags::TAG_GROUPS`] 同样形状的表（内置的组和标签下标不变，数据包新加的
 /// 标签接在各组后面），外加每个标签一份按条目 ID 编号的位集。内容归它自己所有。
 ///
@@ -117,6 +121,7 @@ pub struct TagSet {
     ///
     /// The tags of every registry, built-in groups at their built-in indexes.
     pub groups: Vec<SetGroup>,
+    pub(crate) structures: Option<Arc<crate::tag_snapshot::StructureTags>>,
     /// 和 `groups` 对齐：`bits[组][标签]`。
     ///
     /// Parallel to `groups`: `bits[group][tag]`.
@@ -124,7 +129,7 @@ pub struct TagSet {
     /// 注册表名 → （组下标，标签名 → 标签下标）。
     ///
     /// Registry name → (group index, tag name → tag index).
-    names: HashMap<String, (usize, HashMap<String, usize>)>,
+    names: NameIndex<(usize, NameIndex<usize>)>,
     /// 进程里每编译一份加一；内置的是 0。按标签算过东西、又不归这份标签所有的缓存拿它
     /// 当键。
     ///
@@ -199,6 +204,7 @@ impl TagSet {
             .collect();
         Self {
             groups,
+            structures: None,
             bits,
             names,
             id,
@@ -261,6 +267,13 @@ impl TagSet {
         Ok(set)
     }
 
+    /// 与数字标签共用同一代结构标签。
+    /// Bind structure tags for the same generation as the numeric tags.
+    pub fn with_structures(mut self, snapshot: &crate::tag_snapshot::TagSnapshot) -> Self {
+        self.structures = snapshot.structures.clone();
+        self
+    }
+
     /// 条目 `id` 在不在第 `group` 组的第 `tag` 个标签里。热路径：两次下标加一次位测试。
     ///
     /// Whether entry `id` is in tag `tag` of group `group`. The hot path: two indexes and
@@ -280,6 +293,17 @@ impl TagSet {
     pub fn find(&self, registry: &str, tag: &str) -> Option<&SetTag> {
         let (group, tags) = self.names.get(registry)?;
         self.groups[*group].tags.get(*tags.get(tag)?)
+    }
+
+    /// 按注册表名和标签名查一个标签的（组下标，标签下标），给 [`Self::contains`] 用。
+    /// 热路径可以按这份标签的 [`Self::id`] 记住它，省掉每次按名字的两次查表。
+    ///
+    /// The (group index, tag index) of a tag by registry and tag name, for
+    /// [`Self::contains`]. Hot paths may keep it keyed by this set's [`Self::id`] and
+    /// skip the two lookups by name.
+    pub fn index_of(&self, registry: &str, tag: &str) -> Option<(usize, usize)> {
+        let (group, tags) = self.names.get(registry)?;
+        Some((*group, *tags.get(tag)?))
     }
 
     /// 一个注册表的那一组；没有标签的注册表是 `None`。

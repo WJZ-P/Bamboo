@@ -60,6 +60,7 @@ pub mod piston;
 pub mod post_attack;
 pub mod powder_snow;
 pub(crate) mod resize;
+pub use resize::removed_vehicle_landing;
 #[cfg(test)]
 mod scan_bench;
 mod tnt;
@@ -77,8 +78,8 @@ pub use orb::{award, award_values, experience_value, pick_up, spawn as spawn_exp
 pub(crate) use physics::collide_along;
 pub use physics::{
     INSIDE_VISIT_STEPS_PER_MOVE, InsideVisit, TravelSegment, collide_border_only, enclosed_in_air,
-    find_supporting_block, inside_visits, no_block_collision, on_pos, overlaps_new_blocks,
-    stuck_multiplier, sweep_movement,
+    find_supporting_block, inside_visits, inside_visits_observed, no_block_collision, on_pos,
+    overlaps_new_blocks, stuck_multiplier, sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{
@@ -187,6 +188,9 @@ pub struct LeashKnot {
 /// 点燃的 TNT，对应 `PrimedTnt`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrimedTnt {
+    /// 传送后爆炸不影响下界传送门，不随存档保留。
+    /// After teleportation the blast ignores nether portals. This flag is transient.
+    pub used_portal: bool,
     /// `fuse`，默认 80 tick。
     pub fuse: i32,
     /// 点燃者在当前维度的编号缓存。 / Cached runtime ID of the igniter.
@@ -207,6 +211,7 @@ impl PrimedTnt {
     pub const fn new() -> Self {
         Self {
             fuse: Self::DEFAULT_FUSE,
+            used_portal: false,
             owner: None,
             owner_uuid: None,
             invulnerable: false,
@@ -438,19 +443,13 @@ impl EntityKind {
     /// The `getDimensionChangingDelay` class of a non-mob entity wired to this
     /// portal; `None` for the ones not wired and for those whose
     /// `canUsePortal` is always false (fishing hooks).
-    pub(crate) fn portal_delay(
-        &self,
-        kind: crate::portal_travel::PortalKind,
-    ) -> Option<crate::portal_travel::DelayKind> {
-        use crate::portal_travel::{DelayKind, PortalKind};
+    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
+        use crate::portal_travel::DelayKind;
         let generic = DelayKind::Other {
             first_passenger_is_player: false,
         };
         match self {
-            Self::Item(_) => Some(generic),
-            Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_)
-                if kind == PortalKind::EndGateway =>
-            {
+            Self::Item(_) | Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_) => {
                 Some(generic)
             }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
@@ -554,10 +553,11 @@ impl EntityKind {
     ///
     /// Kinds whose box is not the dimensions box: the shulker's (opening
     /// direction, physical peek).
-    pub fn box_override(&self) -> Option<(mc_bamboo_core::Direction, f32)> {
+    pub fn box_override(&self) -> Option<BoxOverride> {
         match self {
             Self::Mob(mob) if mob.mob_type == mob::MobType::Shulker => {
-                Some(mob.shulker.box_override())
+                let (direction, peek) = mob.shulker.box_override();
+                Some(BoxOverride::Shulker(direction, peek))
             }
             _ => None,
         }
@@ -614,6 +614,16 @@ pub struct OutsideSync {
     pub hurt: u16,
 }
 
+/// 与按当前坐标和尺寸构造的盒子不同的碰撞箱。
+/// Collision boxes that differ from the current position and dimensions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BoxOverride {
+    /// 张开方向和物理开合量。 / Opening direction and physical peek.
+    Shulker(mc_bamboo_core::Direction, f32),
+    /// 倒挂前的盒底。 / Bottom of the box before hanging.
+    Bat(f64),
+}
+
 /// 一个实体。
 ///
 /// 官方 `Entity` 里和这两种实体有关的字段都在这里。方向、乘客、载具、火这些没有。
@@ -631,13 +641,9 @@ pub struct Entity {
     ///
     /// The (width, height) of `Entity.dimensions`; stored because mobs change size.
     pub dimensions: (f32, f32),
-    /// 碰撞箱不按尺寸算的实体：潜影贝的（张开方向，物理开合量），见
-    /// [`mob::shulker::progress_aabb`]。和 `dimensions` 一样存在实体上，拼回来时按 `kind` 重算。
-    ///
-    /// A bounding box not derived from the dimensions: the shulker's (opening
-    /// direction, physical peek), see [`mob::shulker::progress_aabb`]. Stored like
-    /// `dimensions` and recomputed from `kind` when the halves are joined.
-    pub box_override: Option<(mc_bamboo_core::Direction, f32)>,
+    /// 实体刻中种类数据暂时拆出时仍要读到的碰撞箱。
+    /// Collision shape while the kind is detached during a tick.
+    pub box_override: Option<BoxOverride>,
     pub position: Vec3,
     pub delta: Vec3,
     /// 上一 tick 的位置，官方的 `xo`、`yo`、`zo`。
@@ -726,6 +732,8 @@ pub struct Entity {
     /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
     /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
     pub tags: Vec<String>,
+    /// 标签集合扩容后保留的桶数。Bucket count retained after tag set growth.
+    pub tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     /// 其余实体的基类自定义名。 / Base custom name for other entity kinds.
     pub base_name: Option<Box<mc_bamboo_nbt::Tag>>,
     /// `Entity.portalCooldown`，生物的在 [`mob::Mob::portal_cooldown`] 里，这一份只给别的实体用。
@@ -788,6 +796,7 @@ impl Entity {
             vehicle: None,
             boarding_cooldown: 0,
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             base_name: None,
             portal_cooldown: 0,
             portal_process: None,
@@ -926,7 +935,15 @@ impl Entity {
         match &self.kind {
             EntityKind::Painting(p) => p.bounding_box(),
             EntityKind::ItemFrame(f) => f.bounding_box(),
-            _ => self.make_bounding_box_at(self.position),
+            _ => {
+                let mut feet = self.position;
+                if let Some(BoxOverride::Bat(y)) = self.box_override
+                    && feet.y == mob::bat::hanging_y(y, self.dimensions.1)
+                {
+                    feet.y = y;
+                }
+                self.make_bounding_box_at(feet)
+            }
         }
     }
 
@@ -997,6 +1014,13 @@ impl Entity {
 
     /// 这个 tick 的 `tick()`。逻辑只看得到上下文接口，见 [`ctx`]。
     pub(crate) fn tick(&mut self, ctx: &mut dyn ctx::EntityCtx) {
+        self.tick_until_command::<false>(ctx);
+    }
+
+    pub(crate) fn tick_until_command<const STOP: bool>(
+        &mut self,
+        ctx: &mut dyn ctx::EntityCtx,
+    ) -> Option<minecart::PausedCart> {
         self.sync_position = false;
         let plan = ctx.throttle_plan();
         // 休眠档每刻只推进计时器，不跑物理、不取随机数。全速 / 降频档和官方
@@ -1011,7 +1035,7 @@ impl Entity {
             } else {
                 mob::throttle::sleep_other_timers(self);
             }
-            return;
+            return None;
         }
         self.known_speed = if self.tick_count == 0 {
             Vec3::default()
@@ -1023,7 +1047,7 @@ impl Entity {
         // Mobs run `checkDespawn` before `commonTick`, so they handle the whole tick.
         if matches!(self.kind, EntityKind::Mob(_)) {
             mob::living::tick(self, ctx, plan);
-            return;
+            return None;
         }
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
@@ -1031,12 +1055,11 @@ impl Entity {
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
         // On transit vanilla copies the entity inside `baseTick`, so stop here
         // instead of advancing source-dimension physics first.
-        if let Some(delay) = self
-            .kind
-            .portal_delay(crate::portal_travel::PortalKind::EndGateway)
+        if !self.kind.is_falling_block()
+            && let Some(delay) = self.kind.portal_delay()
             && self.handle_portal(ctx, delay)
         {
-            return;
+            return None;
         }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),
@@ -1071,8 +1094,9 @@ impl Entity {
             EntityKind::Painting(_) => hanging::tick_painting(self, ctx),
             EntityKind::ItemFrame(_) => hanging::tick_item_frame(self, ctx),
             EntityKind::Mob(_) => {}
-            EntityKind::Minecart(_) => minecart::tick(self, ctx),
+            EntityKind::Minecart(_) => return minecart::tick::<STOP>(self, ctx),
         }
+        None
     }
 
     /// `new ExperienceOrb(level, pos, Vec3.ZERO, value)`：构造时的朝向和初速度
@@ -1201,6 +1225,9 @@ impl Entity {
             let countdown = mob::fox::sleep_countdown(&mut self.random);
             mob::fox::set_sleep_countdown(mob, countdown);
         }
+        if mob::fish::is_schooling(mob.mob_type) {
+            mob::fish::init_flock(mob, &mut self.random);
+        }
         if mob.mob_type == mob::MobType::Chicken {
             // `Chicken` 构造函数最后的 `eggTime = nextInt(6000) + 6000`。
             // The `Chicken` constructor's trailing `eggTime = nextInt(6000) + 6000`.
@@ -1285,8 +1312,10 @@ impl Entity {
         let result = match &mut kind {
             EntityKind::Boat(boat) => Some(f(self, boat.as_mut())),
             EntityKind::Mob(mob) => {
-                let _actor = hooks::active(hooks::TARGET)
-                    .then(|| hooks::bind_actor(self, mob.mob_type.entity_type()));
+                let _actor = hooks::active(
+                    hooks::TARGET | hooks::POTION | hooks::DROP_ITEM | hooks::REPLENISH,
+                )
+                .then(|| hooks::bind_actor(self, mob.mob_type.entity_type()));
                 Some(f(self, mob.as_mut()))
             }
             _ => None,

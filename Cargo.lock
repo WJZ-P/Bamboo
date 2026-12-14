@@ -110,7 +110,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bamboo-plugin"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mc-bamboo-nbt",
  "mc-bamboo-plugin-abi",
@@ -899,6 +899,17 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fancy-regex"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1e1dacd0d2082dfcf1351c4bdd566bbe89a2b263235a2b50058f1e130a47277"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -2082,6 +2093,7 @@ dependencies = [
  "mc-bamboo-world",
  "mc-bamboo-worldgen",
  "parking_lot",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2105,6 +2117,7 @@ name = "mc-bamboo-core"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "mc-bamboo-nbt",
  "windows-sys 0.61.2",
 ]
 
@@ -2112,6 +2125,7 @@ dependencies = [
 name = "mc-bamboo-data"
 version = "0.0.0"
 dependencies = [
+ "foldhash",
  "mc-bamboo-core",
 ]
 
@@ -2121,6 +2135,7 @@ version = "0.0.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "fancy-regex",
  "flate2",
  "regex",
  "regex-syntax",
@@ -2133,6 +2148,7 @@ dependencies = [
 name = "mc-bamboo-desktop"
 version = "0.0.0"
 dependencies = [
+ "dirs",
  "mc-bamboo-game",
  "mc-bamboo-server",
  "serde",
@@ -2152,6 +2168,7 @@ dependencies = [
  "bamboo-plugin",
  "chrono",
  "flate2",
+ "jiff",
  "libc",
  "mc-bamboo-advancements",
  "mc-bamboo-blocks",
@@ -2169,12 +2186,14 @@ dependencies = [
  "mc-bamboo-world",
  "mc-bamboo-worldgen",
  "md-5",
+ "parking_lot",
  "rand_core",
  "rsa",
  "serde_json",
  "sha1",
  "sha2",
  "thiserror 2.0.21",
+ "thread_local",
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
@@ -2273,13 +2292,14 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-plugin-abi"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "mc-bamboo-plugin-example"
 version = "1.0.0"
 dependencies = [
  "bamboo-plugin",
+ "bamboo-plugin-test",
  "mc-bamboo-data",
  "toml 1.2.1+spec-1.1.0",
 ]
@@ -2329,13 +2349,18 @@ dependencies = [
  "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "md-5",
+ "native-tls",
  "rand",
+ "rustix",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
+ "subtle",
  "sysinfo",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-native-tls",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
  "tracing",
@@ -2347,6 +2372,7 @@ dependencies = [
 name = "mc-bamboo-storage"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "flate2",
  "libc",
  "mc-bamboo-core",
@@ -2356,6 +2382,7 @@ dependencies = [
  "mc-bamboo-world",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

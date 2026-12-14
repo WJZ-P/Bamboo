@@ -8,7 +8,9 @@
 //! [`super::wolf_goals`]; the shared taming part in [`super::tame`].
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
-use mc_bamboo_data::{entity_types, items, registries::attribute, tags::item_tags};
+use std::borrow::Cow;
+
+use mc_bamboo_data::{entity_types, items, registries::attribute, tags::item_tags, variant};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_protocol::packet::play::EquipmentSlot;
 
@@ -50,53 +52,42 @@ const SOUND_ARMOR_CRACK: &str = "minecraft:item.wolf_armor.crack";
 /// `EquipmentSlot.BODY` 在 `equipment_slot` 组件枚举里的 ID。
 const BODY_SLOT: i32 = 6;
 
-/// `wolf_variant` 注册表里的条目名，下标就是同步用的注册表 ID。
+/// `wolf_variant` 注册表。
 ///
-/// The `wolf_variant` entries; the index is the synced registry id.
-pub fn variant_names() -> &'static [&'static str] {
-    synced_entries("minecraft:wolf_variant")
-}
+/// The `wolf_variant` registry.
+pub const VARIANT_REGISTRY: &str = "minecraft:wolf_variant";
 
-/// `wolf_sound_variant` 注册表里的条目名。
-pub fn sound_variant_names() -> &'static [&'static str] {
-    synced_entries("minecraft:wolf_sound_variant")
-}
+/// `wolf_sound_variant` 注册表。
+///
+/// The `wolf_sound_variant` registry.
+pub const SOUND_REGISTRY: &str = "minecraft:wolf_sound_variant";
 
-fn synced_entries(name: &str) -> &'static [&'static str] {
-    mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == name)
-        .map_or(&[], |registry| registry.entries)
-}
-
-fn id_of(names: &[&str], name: &str) -> i32 {
-    names
-        .iter()
-        .position(|entry| *entry == name)
-        .and_then(|id| i32::try_from(id).ok())
-        .unwrap_or(0)
-}
-
-/// 品种名对应的注册表 ID；未知名字返回 `None`。
+/// 品种名对应的当前世界注册表 ID；未知名字返回 `None`。
+///
+/// The bound world's registry id of a wolf variant name, or `None` when unknown.
 pub fn variant_id(name: &str) -> Option<i32> {
-    let names = variant_names();
-    names.contains(&name).then(|| id_of(names, name))
+    variant::id_of(VARIANT_REGISTRY, name)
 }
 
-/// 叫声名对应的注册表 ID；未知名字返回 `None`。
+/// 叫声名对应的当前世界注册表 ID；未知名字返回 `None`。
+///
+/// The bound world's registry id of a wolf sound variant name, or `None` when unknown.
 pub fn sound_variant_id(name: &str) -> Option<i32> {
-    let names = sound_variant_names();
-    names.contains(&name).then(|| id_of(names, name))
+    variant::id_of(SOUND_REGISTRY, name)
 }
 
-/// `WolfVariants.DEFAULT`（苍白狼）的注册表 ID。
+/// `WolfVariants.DEFAULT`（苍白狼）在当前世界的注册表 ID（`getDefaultOrAny`）。
+///
+/// The bound world's registry id of `WolfVariants.DEFAULT` (pale, `getDefaultOrAny`).
 pub fn default_variant() -> i32 {
-    id_of(variant_names(), "minecraft:pale")
+    variant::default_or_any(VARIANT_REGISTRY, "minecraft:pale")
 }
 
-/// `WolfSoundVariants.CLASSIC` 的注册表 ID。
+/// `WolfSoundVariants.CLASSIC` 在当前世界的注册表 ID。
+///
+/// The bound world's registry id of `WolfSoundVariants.CLASSIC`.
 pub fn default_sound_variant() -> i32 {
-    id_of(sound_variant_names(), "minecraft:classic")
+    variant::default_or_any(SOUND_REGISTRY, "minecraft:classic")
 }
 
 /// 狼自己的状态。
@@ -153,17 +144,14 @@ impl Wolf {
     }
 
     /// 品种的注册名。
-    pub fn variant_name(&self) -> &'static str {
-        name_at(variant_names(), self.variant, "minecraft:pale")
+    pub fn variant_name(&self) -> Cow<'static, str> {
+        variant::key(VARIANT_REGISTRY, self.variant).unwrap_or(Cow::Borrowed("minecraft:pale"))
     }
 
     /// 叫声的注册名。
-    pub fn sound_variant_name(&self) -> &'static str {
-        name_at(
-            sound_variant_names(),
-            self.sound_variant,
-            "minecraft:classic",
-        )
+    pub fn sound_variant_name(&self) -> Cow<'static, str> {
+        variant::key(SOUND_REGISTRY, self.sound_variant)
+            .unwrap_or(Cow::Borrowed("minecraft:classic"))
     }
 
     /// 岛合并时平移持续仇恨的结束时刻。
@@ -174,14 +162,6 @@ impl Wolf {
             self.anger_end_time = self.anger_end_time.saturating_add(delta);
         }
     }
-}
-
-fn name_at(names: &'static [&'static str], id: i32, fallback: &'static str) -> &'static str {
-    usize::try_from(id)
-        .ok()
-        .and_then(|id| names.get(id))
-        .copied()
-        .unwrap_or(fallback)
 }
 
 pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
@@ -341,64 +321,41 @@ pub(super) fn apply_taming_side_effects(mob: &mut Mob) {
 
 // ---- 生成和繁殖 ----
 
-/// `Wolf.finalizeSpawn` 在 `super` 之前：按群系选品种（`Util.getRandomSafe` 取一次
-/// `nextInt(候选数)`），再在七种叫声里 `nextInt(7)`。
+/// `Wolf.finalizeSpawn` 在 `super` 之前：按当前世界 `wolf_variant` 表的生成条件选品种
+/// （`VariantUtils.selectVariantToSpawn`，原版是八种群系条件加苍白狼兜底），再从叫声表里
+/// `getRandom` 一个。
 ///
-/// The part of `Wolf.finalizeSpawn` before `super`: the biome variant and a
-/// random sound variant, both from the level random.
+/// `pack` 是狼群共用的品种（`WolfPackData`）；有它就不再选、也不取那一次数。返回这只狼
+/// 选出的品种，给调用方记进狼群数据；没有候选时品种保持缺省，返回 `None`（官方这时不建
+/// `WolfPackData`）。
 ///
-/// `pack` 是狼群共用的品种（`WolfPackData`）；有它就不再选、也不取那一次数。
-/// 返回这只狼的品种，给调用方记进狼群数据。
+/// The part of `Wolf.finalizeSpawn` before `super`: the variant from the spawn conditions of the
+/// bound world's `wolf_variant` table (`VariantUtils.selectVariantToSpawn`; vanilla has eight biome
+/// conditions over the pale fallback), then a random sound variant.
 ///
-/// `pack` is the variant shared by the pack (`WolfPackData`); with it nothing is
-/// selected or drawn. Returns the variant for the caller to keep as pack data.
+/// `pack` is the variant shared by the pack (`WolfPackData`); with it nothing is selected or
+/// drawn. Returns the selected variant for the caller to keep as pack data, or `None` when there is
+/// no candidate and the variant stays the default (vanilla then creates no `WolfPackData`).
 pub(super) fn finalize_spawn(
     mob: &mut Mob,
     pack: Option<i32>,
-    biome: i32,
+    spawn: &dyn variant::SpawnContext,
     random: &dyn crate::random::RandomSource,
-) -> i32 {
-    let variant = pack.unwrap_or_else(|| {
-        let _ = random.next_int(1);
-        id_of(variant_names(), spawn_variant(biome))
+) -> Option<i32> {
+    let variant = pack.or_else(|| {
+        variant::select_to_spawn(VARIANT_REGISTRY, spawn, |bound| random.next_int(bound))
     });
-    mob.wolf.variant = variant;
+    if let Some(variant) = variant {
+        mob.wolf.variant = variant;
+    }
     mob.wolf.sound_variant = random_sound_variant(|bound| random.next_int(bound));
     variant
 }
 
-/// `wolf_variant` 的生成条件：八种各认一个群系或群系标签（优先级 1），其余是苍白狼。
-///
-/// The `wolf_variant` spawn conditions: eight biome checks at priority 1,
-/// with the pale wolf as the fallback.
-fn spawn_variant(biome: i32) -> &'static str {
-    use mc_bamboo_data::registries::biome;
-    let tagged = |tag: &str| super::spawn::biome_tag_contains(tag, biome);
-    if tagged("minecraft:is_savanna") {
-        "minecraft:spotted"
-    } else if biome == biome::GROVE {
-        "minecraft:snowy"
-    } else if biome == biome::OLD_GROWTH_PINE_TAIGA {
-        "minecraft:black"
-    } else if biome == biome::SNOWY_TAIGA {
-        "minecraft:ashen"
-    } else if tagged("minecraft:is_jungle") {
-        "minecraft:rusty"
-    } else if biome == biome::FOREST {
-        "minecraft:woods"
-    } else if biome == biome::OLD_GROWTH_SPRUCE_TAIGA {
-        "minecraft:chestnut"
-    } else if tagged("minecraft:is_badlands") {
-        "minecraft:striped"
-    } else {
-        "minecraft:pale"
-    }
-}
-
 /// `WolfSoundVariants.pickRandomSoundVariant`：注册表 `getRandom`。
 fn random_sound_variant(mut next_int: impl FnMut(i32) -> i32) -> i32 {
-    let count = i32::try_from(sound_variant_names().len()).unwrap_or(1);
-    next_int(count)
+    let count = i32::try_from(variant::count(SOUND_REGISTRY)).unwrap_or(1);
+    next_int(count.max(1))
 }
 
 /// `Wolf.getBreedOffspring`：父亲随机源 `nextBoolean` 选品种；驯服的父亲把主人和
@@ -1108,53 +1065,20 @@ pub enum Sound {
     Step,
 }
 
-macro_rules! sound_set {
-    ($id:literal) => {
-        [
-            concat!("minecraft:entity.", $id, ".ambient"),
-            concat!("minecraft:entity.", $id, ".death"),
-            concat!("minecraft:entity.", $id, ".growl"),
-            concat!("minecraft:entity.", $id, ".hurt"),
-            concat!("minecraft:entity.", $id, ".pant"),
-            concat!("minecraft:entity.", $id, ".whine"),
-            "minecraft:entity.wolf.step",
-        ]
-    };
-}
-
-/// `SoundEvents.registerWolfSoundVariants` 的成年声音，按叫声名排。
-const ADULT_SOUNDS: [(&str, [&str; 7]); 7] = [
-    ("minecraft:classic", sound_set!("wolf")),
-    ("minecraft:puglin", sound_set!("wolf_puglin")),
-    ("minecraft:sad", sound_set!("wolf_sad")),
-    ("minecraft:angry", sound_set!("wolf_angry")),
-    ("minecraft:grumpy", sound_set!("wolf_grumpy")),
-    ("minecraft:big", sound_set!("wolf_big")),
-    ("minecraft:cute", sound_set!("wolf_cute")),
-];
-
-/// 所有叫声共用的幼崽声音。
-const BABY_SOUNDS: [&str; 7] = [
-    "minecraft:entity.baby_wolf.ambient",
-    "minecraft:entity.baby_wolf.death",
-    "minecraft:entity.baby_wolf.growl",
-    "minecraft:entity.baby_wolf.hurt",
-    "minecraft:entity.baby_wolf.pant",
-    "minecraft:entity.baby_wolf.whine",
-    "minecraft:entity.baby_wolf.step",
-];
-
-/// `Wolf.getSoundSet()` 里的一种声音。
+/// `Wolf.getSoundSet()` 里的一种声音：当前世界叫声表里这只狼那条的成年或幼年组（槽按
+/// [`Sound`] 的顺序）。内联音效退回 `classic` 的同一槽。
+///
+/// One sound of `Wolf.getSoundSet()`: the adult or baby set of this wolf's entry in the bound
+/// world's sound table (slots in [`Sound`] order). An inline sound falls back to the same slot of
+/// `classic`.
 pub fn sound(mob: &Mob, which: Sound) -> &'static str {
-    let index = which as usize;
-    if mob.is_baby() {
-        return BABY_SOUNDS[index];
-    }
-    let name = mob.wolf.sound_variant_name();
-    ADULT_SOUNDS
-        .iter()
-        .find(|(variant, _)| *variant == name)
-        .map_or(ADULT_SOUNDS[0].1[index], |(_, set)| set[index])
+    variant::sound_or(
+        SOUND_REGISTRY,
+        mob.wolf.sound_variant,
+        which as usize,
+        mob.is_baby(),
+        "minecraft:classic",
+    )
 }
 
 /// `Wolf.getAmbientSound`：生气时低吼；否则 `nextInt(3) == 0` 时喘气（驯服且血少于 20
@@ -1198,16 +1122,66 @@ mod tests {
         assert_eq!(variant_id("minecraft:pale"), Some(default_variant()));
         assert_eq!(variant_id("minecraft:husky"), None);
         assert_eq!(Wolf::default().sound_variant_name(), "minecraft:classic");
-        assert_eq!(sound_variant_names().len(), 7);
+        assert_eq!(variant::count(SOUND_REGISTRY), 7);
     }
 
+    /// 只给群系的生成上下文。
+    /// A spawn context with only a biome.
+    struct InBiome(i32);
+
+    impl variant::SpawnContext for InBiome {
+        fn biome(&self) -> i32 {
+            self.0
+        }
+        fn moon_brightness(&self) -> f32 {
+            0.0
+        }
+        fn structure_piece_at(&self, _: &variant::HolderSet) -> bool {
+            false
+        }
+    }
+
+    /// 原版 `wolf_variant` 的条件：命中的群系条件是优先级 1 的唯一候选（仍取 `nextInt(1)`），
+    /// 别的群系只剩苍白狼。
+    ///
+    /// The vanilla `wolf_variant` conditions: a matching biome condition is the only priority-1
+    /// candidate (still drawing `nextInt(1)`); other biomes leave only the pale wolf.
     #[test]
     fn biomes_pick_the_matching_variant() {
         use mc_bamboo_data::registries::biome;
-        assert_eq!(spawn_variant(biome::FOREST), "minecraft:woods");
-        assert_eq!(spawn_variant(biome::SAVANNA), "minecraft:spotted");
-        assert_eq!(spawn_variant(biome::PLAINS), "minecraft:pale");
-        assert_eq!(spawn_variant(biome::BADLANDS), "minecraft:striped");
+        let pick = |id: i32| {
+            let mut bound = 0;
+            let chosen = variant::select_to_spawn(VARIANT_REGISTRY, &InBiome(id), |n| {
+                bound = n;
+                0
+            });
+            assert_eq!(bound, 1);
+            chosen.and_then(|chosen| variant::key(VARIANT_REGISTRY, chosen))
+        };
+        assert_eq!(pick(biome::FOREST).as_deref(), Some("minecraft:woods"));
+        assert_eq!(pick(biome::SAVANNA).as_deref(), Some("minecraft:spotted"));
+        assert_eq!(pick(biome::PLAINS).as_deref(), Some("minecraft:pale"));
+        assert_eq!(pick(biome::BADLANDS).as_deref(), Some("minecraft:striped"));
+        assert_eq!(pick(biome::GROVE).as_deref(), Some("minecraft:snowy"));
+    }
+
+    /// `WolfSoundVariant` 的音效按槽取：成年各叫声自己的一组（脚步共用），幼崽共用一组。
+    ///
+    /// `WolfSoundVariant` sounds by slot: each adult variant has its own set (sharing the step),
+    /// babies share one set.
+    #[test]
+    fn sound_sets_follow_the_sound_variant_table() {
+        let mut mob = Mob::new(MobType::Wolf);
+        mob.wolf.sound_variant = sound_variant_id("minecraft:puglin").unwrap();
+        assert_eq!(
+            sound(&mob, Sound::Growl),
+            "minecraft:entity.wolf_puglin.growl"
+        );
+        assert_eq!(sound(&mob, Sound::Step), "minecraft:entity.wolf.step");
+        mob.wolf.sound_variant = default_sound_variant();
+        assert_eq!(sound(&mob, Sound::Whine), "minecraft:entity.wolf.whine");
+        mob.wolf.sound_variant = 99;
+        assert_eq!(sound(&mob, Sound::Hurt), "minecraft:entity.wolf.hurt");
     }
 
     #[test]

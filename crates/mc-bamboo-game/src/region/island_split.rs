@@ -450,7 +450,7 @@ impl Region {
             mc_bamboo_world::poi::PoiStore::with_height(self.poi.height())
         };
         lap("Poi");
-        let tick_levels = if moves(IslandPart::TickLevels) {
+        let mut tick_levels = if moves(IslandPart::TickLevels) {
             self.tick_levels.split_off(chunks)
         } else {
             crate::tick_levels::TickLevels::new(self.tick_levels.enabled())
@@ -491,7 +491,7 @@ impl Region {
         let containers = if moves(IslandPart::Containers) {
             self.containers.split_off_chunks(chunks)
         } else {
-            crate::pos_map::PosMap::default()
+            crate::container::Containers::default()
         };
         lap("Containers");
         let block_items = if moves(IslandPart::BlockItems) {
@@ -545,6 +545,11 @@ impl Region {
         lap("Entities");
         let moved_entities: BTreeSet<i32> =
             entities.iter_public().map(|public| public.uid).collect();
+        tick_levels.rider_origins.extend(
+            self.tick_levels
+                .rider_origins
+                .extract_if(.., |uid, _| moved_entities.contains(uid)),
+        );
         let entity_data_moves = self
             .entity_data_moves
             .extract_if(.., |uid| moved_entities.contains(uid))
@@ -676,6 +681,7 @@ impl Region {
             chunk_observers,
             links,
             pending_triggers: Vec::new(),
+            pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
@@ -692,6 +698,8 @@ impl Region {
             chunks: new_chunks,
             poi,
             tick_levels,
+            // 新岛下一次刷怪按自己的玩家重建。 / The new island rebuilds from its own players.
+            spawn_order: Default::default(),
             template_body: self.template_body.clone(),
             chunk_cache: ChunkCache::default(),
             block_changes,
@@ -708,6 +716,7 @@ impl Region {
             redstone_cache: mc_bamboo_blocks::cache::RedstoneCache::new(
                 *self.redstone_cache.config(),
             ),
+            cube_signals: Vec::new(),
             block_change_stamp,
             structure_spawn_index,
             due_functions: self.due_functions.clone(),
@@ -742,6 +751,7 @@ impl Region {
             service_keys: self.service_keys.clone(),
             clock_millis: self.clock_millis,
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins.as_ref().map(|p| p.blank()),
             global: self.global.clone(),
             broadcast_console_to_ops: self.broadcast_console_to_ops,
@@ -753,13 +763,20 @@ impl Region {
             partitioning: self.partitioning.fresh_like(),
             dirty,
             sleep: crate::sleep::SleepStatus::default(),
-            // 官方只有一个刷怪器；拆岛时两边从同一个倒数继续，合并时吸收方保留自己的。
-            // Vanilla has one spawner; a split continues both from the same countdown,
-            // and a merge keeps the absorber's.
+            // 多岛从主控快照取刷新时机，本地倒数只供单岛驱动使用。
+            // Multiple islands read the master's plan. Only a single island runs local timers.
             phantom_spawner: self.phantom_spawner,
             wandering_trader_spawner: self.wandering_trader_spawner,
             cat_spawner: self.cat_spawner,
-            village_siege: self.village_siege,
+            // 围城的进度跟着已选落点搬，不能在两边继续各刷一波。
+            // A siege follows the chosen spawn chunk so the two halves never duplicate a wave.
+            village_siege: if self.village_siege.has_setup_siege
+                && chunks.contains(&self.village_siege.spawn.chunk())
+            {
+                std::mem::take(&mut self.village_siege)
+            } else {
+                Default::default()
+            },
         };
         crate::plugin::bind_entities(&mut region);
         Ok(region)
@@ -936,6 +953,7 @@ impl Region {
             chunks,
             poi,
             tick_levels,
+            spawn_order: _,
             template_body: _,
             chunk_cache: _,
             block_changes,
@@ -950,6 +968,7 @@ impl Region {
             game_event_listeners,
             random,
             redstone_cache: _,
+            cube_signals: _,
             block_change_stamp: _,
             structure_spawn_index,
             due_functions,
@@ -984,6 +1003,7 @@ impl Region {
             service_keys: _,
             clock_millis: _,
             hook_mask: _,
+            extended_hooks: _,
             plugins,
             global: _,
             broadcast_console_to_ops: _,
@@ -998,8 +1018,9 @@ impl Region {
             phantom_spawner: _,
             wandering_trader_spawner: _,
             cat_spawner: _,
-            village_siege: _,
+            village_siege,
             pending_triggers,
+            pending_totem_teleports,
             team_kill_victims,
             neutral_deaths,
             pending_global_sounds,
@@ -1014,6 +1035,9 @@ impl Region {
             sound_effects: _,
             snowflakes: _,
         } = other;
+        if village_siege.has_setup_siege {
+            self.village_siege = village_siege;
+        }
         let identity = IslandIdentity {
             plugins,
             random,
@@ -1045,6 +1069,7 @@ impl Region {
         self.block_change_stamp
             .set(self.block_change_stamp.get().wrapping_add(1));
         self.pending_triggers.extend(pending_triggers);
+        self.pending_totem_teleports.extend(pending_totem_teleports);
         self.team_kill_victims.extend(team_kill_victims);
         self.neutral_deaths.extend(neutral_deaths);
         self.pending_global_sounds.extend(pending_global_sounds);

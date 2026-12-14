@@ -96,9 +96,13 @@ pub(crate) fn departure_target(
 /// resolved; Bamboo resolves the destination on the destination island, so with the rule off
 /// nothing is sent and no portal is built ahead on the nether side (players cannot see it).
 pub(crate) fn allowed_to_enter(region: &Region, to: DimId) -> bool {
+    allows_target(&region.global, to)
+}
+
+/// 源岛在交接前检查目标维度。 / Check destination access before handing off the row.
+pub(crate) fn allows_target(global: &crate::global::GlobalView, to: DimId) -> bool {
     to != DimId::Nether
-        || region
-            .global
+        || global
             .rules
             .bool(mc_bamboo_data::gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS)
 }
@@ -126,14 +130,17 @@ pub(crate) fn send_entity_through(region: &mut Region, uid: EntityUid, entry: Bl
         public.kind.dimensions(),
         reset_forward,
     );
+    if dimension_change::vetoes_portal(region, uid, to, mc_bamboo_plugin::abi::PORTAL_NETHER) {
+        return;
+    }
     dimension_change::send_entity(region, uid, to, target);
 }
 
-/// 每名玩家的 `handlePortal`（实体阶段之后、骑乘之后）：冷却减一、计时，到了就登记换维度。
+/// 每名玩家的 `handlePortal`（玩家段开头，方块实体之后）：冷却减一、计时，到了就登记换维度。
 ///
-/// Every player's `handlePortal` (after the entity phase and riding): count
-/// the cooldown down, advance the timer and request the dimension change when
-/// it fires.
+/// Every player's `handlePortal` (at the start of the player segment, after the
+/// block entities): count the cooldown down, advance the timer and request the
+/// dimension change when it fires.
 pub(crate) fn tick_players(region: &mut Region) {
     let rules = &region.global.rules;
     let default_delay = rules.int(mc_bamboo_data::gamerules::PLAYERS_NETHER_PORTAL_DEFAULT_DELAY);

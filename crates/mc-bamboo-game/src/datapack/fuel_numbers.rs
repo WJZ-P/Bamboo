@@ -18,62 +18,114 @@
 //! tags carry no such evaluation, and machines use the built-in numbers hard-coded in
 //! `mc-bamboo-recipes`.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use mc_bamboo_blocks::{BlockState, random::LegacyRandom};
 use mc_bamboo_data::blocks;
 use mc_bamboo_loot::{LootContext, LootData, LootParams, Position, data::Kind};
+use mc_bamboo_protocol::components::{
+    ComponentValue,
+    value::{ResolvableFloat, ResolvableInt},
+};
 use mc_bamboo_recipes::{FuelNumbers, FuelStation};
 use serde_json::Value;
 
-/// 一代战利品族上的燃料数值求值。
+/// 加载时解析一次。实际工作站用世界的上下文，脱离世界的配方查询才用单独的随机流。
 ///
-/// 上下文里只有方块状态（这种工作站的缺省状态）和原点，没有世界视图：用到位置、天气
-/// 这类世界数据的提供器求不出来，按官方「查不到」的缺省值处理。随机数是这一代自己的
-/// 一条流，不是官方的世界随机源。
-///
-/// Fuel number evaluation over one generation of the loot family.
-///
-/// The context has the block state (the default state of the workstation) and an origin
-/// but no level view: a provider that needs world data such as a location or the weather
-/// cannot be evaluated and falls back to the caller's default, as a missing name does in
-/// vanilla. Random numbers come from a stream of this generation, not the official world
-/// random.
-pub(super) struct LootFuelNumbers {
+/// Compile once on load. Live machines use their world context. Only recipe queries
+/// outside a world use the separate random stream.
+pub(crate) struct LootFuelNumbers {
     loot: Arc<LootData>,
+    ints: BTreeMap<String, mc_bamboo_loot::IntProvider>,
+    floats: BTreeMap<String, mc_bamboo_loot::FloatProvider>,
     random: Mutex<LegacyRandom>,
 }
 
 impl LootFuelNumbers {
-    /// 这一代要不要自己求值：内置的那一份不用，直接走写死的数值。
-    ///
-    /// The evaluation a generation needs: none for the built-in data, which keeps the
-    /// hard-coded numbers.
-    pub(super) fn of(loot: &Arc<LootData>) -> Option<Arc<dyn FuelNumbers>> {
+    pub(super) fn of(loot: &Arc<LootData>) -> Option<Arc<Self>> {
         if Arc::ptr_eq(loot, LootData::built_in()) {
             return None;
         }
+        let (ints, floats) = loot.scope(|| {
+            let ints = loot
+                .names(Kind::IntProvider)
+                .into_iter()
+                .filter_map(|name| {
+                    let provider =
+                        mc_bamboo_loot::parse_int_provider(&Value::String(name.clone()), "fuel")
+                            .ok()?;
+                    Some((name, provider))
+                })
+                .collect();
+            let floats = loot
+                .names(Kind::FloatProvider)
+                .into_iter()
+                .filter_map(|name| {
+                    let provider =
+                        mc_bamboo_loot::parse_float_provider(&Value::String(name.clone()), "fuel")
+                            .ok()?;
+                    Some((name, provider))
+                })
+                .collect();
+            (ints, floats)
+        });
         Some(Arc::new(Self {
             loot: Arc::clone(loot),
+            ints,
+            floats,
             random: Mutex::new(LegacyRandom::new(0)),
         }))
     }
 
-    fn evaluate<T>(
-        &self,
-        kind: Kind,
-        key: &str,
-        station: FuelStation,
-        get: impl FnOnce(&Value, &LootContext<'_, '_, '_>) -> Option<T>,
-    ) -> Option<T> {
-        let name = if key.contains(':') {
-            key.to_owned()
+    fn lookup<'a, T>(entries: &'a BTreeMap<String, T>, key: &str) -> Option<&'a T> {
+        if key.contains(':') {
+            entries.get(key)
         } else {
-            format!("minecraft:{key}")
-        };
-        if !self.loot.contains(kind, &name) {
-            return None;
+            entries.get(&format!("minecraft:{key}"))
         }
+    }
+
+    pub(crate) fn integer(&self, value: &ResolvableInt, context: &LootContext<'_, '_, '_>) -> i32 {
+        match value {
+            ResolvableInt::Constant(value) => *value,
+            ResolvableInt::Reference(key) => Self::lookup(&self.ints, key)
+                .and_then(|number| number.get(context).ok())
+                .unwrap_or(0),
+        }
+    }
+
+    pub(crate) fn fuel(
+        &self,
+        component: &ComponentValue,
+        context: &LootContext<'_, '_, '_>,
+    ) -> Option<(i32, f32)> {
+        let (duration, speed) = match component {
+            ComponentValue::CookingFuel {
+                burn_time,
+                speed_multiplier,
+            } => (burn_time, speed_multiplier),
+            ComponentValue::BrewingFuel {
+                uses,
+                speed_multiplier,
+            } => (uses, speed_multiplier),
+            _ => return None,
+        };
+        let duration = self.integer(duration, context);
+        let speed = match speed {
+            ResolvableFloat::Constant(value) => *value,
+            ResolvableFloat::Reference(key) => Self::lookup(&self.floats, key)
+                .and_then(|number| number.get(context).ok())
+                .unwrap_or(1.0),
+        };
+        Some((duration, speed))
+    }
+
+    fn preview<T>(
+        &self,
+        station: FuelStation,
+        get: impl FnOnce(&LootContext<'_, '_, '_>) -> Option<T>,
+    ) -> Option<T> {
         let state = match station {
             FuelStation::Furnace => blocks::FURNACE,
             FuelStation::BlastFurnace => blocks::BLAST_FURNACE,
@@ -88,29 +140,19 @@ impl LootFuelNumbers {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let context = LootContext::new(&params, &*random);
-        get(&Value::String(name), &context)
+        get(&context)
     }
 }
 
 impl FuelNumbers for LootFuelNumbers {
     fn int(&self, key: &str, station: FuelStation) -> Option<i32> {
-        self.evaluate(Kind::IntProvider, key, station, |name, context| {
-            self.loot
-                .scope(|| mc_bamboo_loot::parse_int_provider(name, "fuel"))
-                .ok()?
-                .get(context)
-                .ok()
-        })
+        let provider = Self::lookup(&self.ints, key)?;
+        self.preview(station, |context| provider.get(context).ok())
     }
 
     fn float(&self, key: &str, station: FuelStation) -> Option<f32> {
-        self.evaluate(Kind::FloatProvider, key, station, |name, context| {
-            self.loot
-                .scope(|| mc_bamboo_loot::parse_float_provider(name, "fuel"))
-                .ok()?
-                .get(context)
-                .ok()
-        })
+        let provider = Self::lookup(&self.floats, key)?;
+        self.preview(station, |context| provider.get(context).ok())
     }
 }
 

@@ -148,6 +148,13 @@ impl SleepCounts {
     }
 }
 
+pub(crate) fn bed_message(bytes: &[u8]) -> Option<Component> {
+    let tag = mc_bamboo_protocol::components::cursor::Cursor::new(bytes)
+        .nbt_tag()
+        .ok()?;
+    mc_bamboo_protocol::components::text::checked_component(&tag)
+}
+
 /// `Effect::SleepInBed`：方块逻辑把结果交给游戏层。
 ///
 /// `Effect::SleepInBed`: block logic hands its result to the game layer.
@@ -171,15 +178,27 @@ pub(crate) fn on_sleep_in_bed(
     // (消息, 是不是快捷栏提示)。`BedSleepingProblem` / `sleep.not_possible`
     // 走 `sendOverlayMessage`，`set_spawn` 是普通系统消息。
     let mut messages: Vec<(Component, bool)> = Vec::new();
-    if let Some(problem) = problem {
-        // `BedRule.asProblem` 的快捷栏提示，和 `Either.ifLeft` 的顺序一致。
-        messages.push((Component::translate(problem.message(), []), true));
-    } else {
-        // `canSetSpawn` 为真时 `setRespawnPosition(RespawnConfig, true)`：
-        // 位置变了发一条 `block.minecraft.set_spawn`。
-        if set_spawn {
-            let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
-            let changed = player.respawn != Some(spawn);
+    // 先检查距离和遮挡，再设重生点，最后判能否睡觉和附近的怪物。
+    // Range and obstructions precede setting spawn. Time and monster checks follow it.
+    if set_spawn
+        && matches!(
+            problem,
+            None | Some(BedProblem::NotPossibleNow | BedProblem::NotSafe)
+        )
+    {
+        let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
+        let changed = player.respawn != Some(spawn);
+        let refused = region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+            && crate::plugin::refuses_spawn(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                spawn,
+                mc_bamboo_plugin::abi::SET_SPAWN_BED,
+            );
+        if !refused {
             if changed {
                 messages.push((Component::translate("block.minecraft.set_spawn", []), false));
             }
@@ -187,6 +206,28 @@ pub(crate) fn on_sleep_in_bed(
             player.respawn = Some(spawn);
             player.respawn_forced = false;
         }
+    }
+    if let Some(problem) = problem {
+        let custom = if problem == BedProblem::NotPossibleNow {
+            let straw = region.chunks.block(pos).is_some_and(|state| {
+                mc_bamboo_blocks::BlockState(state).class()
+                    == mc_bamboo_data::BlockClass::StrawBedBlock
+            });
+            mc_bamboo_blocks::timeline::bed_frame(
+                region.facts,
+                straw,
+                || region.global.clock.total_ticks,
+                |frame| frame.message.as_deref().and_then(bed_message),
+            )
+        } else {
+            None
+        };
+        if let Some(text) =
+            custom.unwrap_or_else(|| Some(Component::translate(problem.message(), [])))
+        {
+            messages.push((text, true));
+        }
+    } else {
         // `LivingEntity.startSleeping`：把玩家挪到床上、换成睡姿。
         let height = {
             let (mut level, ticks) = region.block_level();
@@ -236,16 +277,21 @@ pub(crate) fn on_sleep_in_bed(
         player.sync.send_to_viewers(&mut region.links, &frames);
         region.links.send_frames(id, &frames);
     }
-    if percentage > 100 {
-        // `ServerLevel.canSleepThroughNights()` 为假时官方无条件发这条提示。
+    if problem.is_none() && percentage > 100 {
         messages.push((Component::translate("sleep.not_possible", []), true));
     }
     for (message, overlay) in &messages {
         crate::chat::send_system_message(region, id, message, *overlay);
     }
-    // `ServerLevel.updateSleepingPlayerList()` 在 `startSleepInBed` 末尾。
+    if problem.is_some() {
+        return;
+    }
     update_sleeping_player_list(region);
-    // 睡眠成功后触发；放在玩家借用结束之后，避免和传送的可变借用冲突。
+    // 成功睡下总会计入统计，只有允许设重生点的床才触发进度。
+    // Successful sleep always awards the stat. The criterion also requires canSetSpawn.
+    if !set_spawn {
+        return;
+    }
     crate::advancement_triggers::record(
         region,
         id,
@@ -266,7 +312,21 @@ pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    player.respawn = Some(RespawnData::of(dim, pos, 0.0, 0.0));
+    let spawn = RespawnData::of(dim, pos, 0.0, 0.0);
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+        && crate::plugin::refuses_spawn(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            spawn,
+            mc_bamboo_plugin::abi::SET_SPAWN_ANCHOR,
+        )
+    {
+        return;
+    }
+    player.respawn = Some(spawn);
     player.respawn_forced = false;
     let message = Component::translate("block.minecraft.set_spawn", []);
     crate::chat::send_system_message(region, id, &message, false);
@@ -417,7 +477,7 @@ pub(crate) fn wake(region: &mut Region, id: PlayerId, forced: bool) -> bool {
     else {
         return false;
     };
-    finish_wake(region, id, bed);
+    finish_wake_as(region, id, bed, forced);
     true
 }
 
@@ -453,9 +513,26 @@ pub(crate) fn begin_wake(
 /// 解除床的占用，并同步下床后的站位。
 /// Vacate the bed and synchronize the standing position.
 pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
+    finish_wake_as(region, id, bed, true);
+}
+
+/// 同 [`finish_wake`]，`forced` 只给下床事件用。
+/// Like [`finish_wake`]; `forced` only feeds the bed leave event.
+pub(crate) fn finish_wake_as(region: &mut Region, id: PlayerId, bed: BlockPos, forced: bool) {
     let Some(yaw) = region.players.get(&id).map(|p| p.yaw) else {
         return;
     };
+    // 世界方块事件（Paper 的 `PlayerBedLeaveEvent`），只通知；没人听时只测一位。
+    // The world block event, a notice only; unheard it costs one bit test.
+    if region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::BED_LEAVE)
+    {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.bed_leave(id.0, bed, forced);
+    }
     let spot = leave_bed(region, bed, yaw);
     let player = region.players.get_mut(&id).expect("玩家还在");
     dismount(
@@ -535,7 +612,7 @@ pub(crate) fn wake_up_ticks(total: i64) -> i64 {
     } else {
         DAY_PERIOD + duration
     };
-    total + step
+    total.wrapping_add(step)
 }
 
 /// 主控在 `World::advance_world_clock` 里调用：跳到早上、清天气，并打上
@@ -568,8 +645,31 @@ pub(crate) fn skip_night(
     if !advance_time {
         return false;
     }
-    let previous = global.clocks()[0].1.total_ticks;
-    let next = wake_up_ticks(previous);
+    let previous = global.clock().total_ticks;
+    // 标记缺失或已经到达时只同步时钟，不清掉小数刻。
+    // Missing or current markers still sync the clock but keep its fraction.
+    let next = if let Some(set) = global
+        .packs
+        .data
+        .bound
+        .registries
+        .as_ref()
+        .and_then(|world| world.timelines.as_deref())
+    {
+        let Some((ticks, period)) =
+            set.marker("minecraft:overworld", "minecraft:wake_up_from_sleep")
+        else {
+            return true;
+        };
+        if mc_bamboo_data::timeline::occurs_at(previous, ticks, period) {
+            return true;
+        }
+        mc_bamboo_data::timeline::resolve_marker(previous, ticks, period)
+    } else if previous % DAY_PERIOD == 0 {
+        return true;
+    } else {
+        wake_up_ticks(previous)
+    };
     global
         .clock_named_mut("minecraft:overworld")
         .expect("overworld clock")

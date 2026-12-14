@@ -19,6 +19,24 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.CommonComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.numbers.BlankFormat;
+import net.minecraft.network.chat.numbers.FixedFormat;
+import net.minecraft.network.chat.numbers.StyledFormat;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Score;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.ScoreboardSaveData;
+import net.minecraft.world.scores.Team;
+import net.minecraft.world.scores.TeamColor;
+import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -35,6 +53,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.bossevents.CustomBossEvent;
+import net.minecraft.server.bossevents.CustomBossEvents;
+import net.minecraft.world.BossEvent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.RegistryLayer;
 import net.minecraft.world.level.timers.FunctionCallback;
@@ -54,6 +75,7 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRuleMap;
 import net.minecraft.world.level.saveddata.WanderingTraderData;
+import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.WorldGenSettings;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
@@ -86,6 +108,14 @@ public final class SavedDataOracle {
         try {
             if (args.length > 0 && args[0].equals("scheduled")) {
                 runScheduled(args, log);
+            } else if (args.length > 0 && args[0].equals("custom_boss_events")) {
+                runBossEvents(args, log);
+            } else if (args.length > 0 && args[0].equals("weather")) {
+                runWeather(args, log);
+            } else if (args.length > 0 && args[0].equals("random_sequences")) {
+                runRandomSequences(args, log);
+            } else if (args.length > 0 && args[0].equals("scoreboard")) {
+                runScoreboard(args, log);
             } else if (args.length > 0 && args[0].equals("tickets")) {
                 runTickets(args, log);
             } else {
@@ -96,6 +126,183 @@ public final class SavedDataOracle {
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    /**
+     * 用官方 `CustomBossEvents.TYPE.codec()` 双向对拍 `custom_boss_events.dat`：解码 Bamboo 写出的
+     * 文件再编码写到第二个路径，再用官方 `CustomBossEvent.Packed` 拼两根栏（一根全缺省）经同一个
+     * codec 编码写到第三个路径。
+     *
+     * Round-trip `custom_boss_events.dat` through the official `CustomBossEvents.TYPE.codec()`:
+     * decode Bamboo's file and write the re-encoded data to the second path, then build two bars
+     * from official `CustomBossEvent.Packed` records (one all defaults) and write them through
+     * the same codec to the third path.
+     */
+    private static void runBossEvents(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle custom_boss_events <bamboo file> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        com.mojang.serialization.Codec<CustomBossEvents> codec = CustomBossEvents.TYPE.codec();
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("custom_boss_events.dat has no data tag");
+        }
+        CustomBossEvents parsed = codec.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", codec.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        Map<Identifier, CustomBossEvent.Packed> packed = new java.util.LinkedHashMap<>();
+        packed.put(Identifier.parse("minecraft:plain"), new CustomBossEvent.Packed(
+                Component.literal("Plain"), false, 0, 100, BossEvent.BossBarColor.WHITE,
+                BossEvent.BossBarOverlay.PROGRESS, false, false, false, java.util.Set.of()));
+        packed.put(Identifier.parse("pack:siege"), new CustomBossEvent.Packed(
+                Component.literal("Siege").withStyle(ChatFormatting.RED), true, 7, 20,
+                BossEvent.BossBarColor.GREEN, BossEvent.BossBarOverlay.NOTCHED_20, true, true, true,
+                java.util.Set.of(java.util.UUID.fromString("01234567-89ab-cdef-fedc-ba9876543210"))));
+        Tag map = com.mojang.serialization.Codec.unboundedMap(Identifier.CODEC, CustomBossEvent.Packed.CODEC)
+                .encodeStart(NbtOps.INSTANCE, packed).getOrThrow();
+        CustomBossEvents official = codec.parse(NbtOps.INSTANCE, map).getOrThrow();
+        CompoundTag out = new CompoundTag();
+        out.put("data", codec.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
+    }
+
+    /**
+     * 用官方 `RandomSequences.TYPE.codec()` 双向对拍 `random_sequences.dat`：解码 Bamboo 写出的
+     * 文件再编码写到第二个路径；按给出的世界种子从读回的序列里每个名字取一个 `nextLong`，写到
+     * 第四个路径；再拼一份官方的序列（取过数、改过默认、单独重设过）写到第三个路径。
+     *
+     * Round-trip `random_sequences.dat` through the official `RandomSequences.TYPE.codec()`:
+     * decode Bamboo's file and write the re-encoded data to the second path; draw one
+     * `nextLong` per given name from the loaded sequences with the given world seed and write
+     * them to the fourth path; then build an official set (drawn from, new defaults, one reset)
+     * and write it to the third path.
+     */
+    private static void runRandomSequences(String[] args, PrintStream log) throws Exception {
+        if (args.length < 6) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle random_sequences <bamboo file> <re-encoded out> <official out> <draws out> <world seed> [names...]");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var codec = net.minecraft.world.RandomSequences.TYPE.codec();
+        long seed = Long.parseLong(args[5]);
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("random_sequences.dat has no data tag");
+        }
+        net.minecraft.world.RandomSequences parsed = codec.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", codec.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        StringBuilder draws = new StringBuilder();
+        for (int i = 6; i < args.length; i++) {
+            draws.append(parsed.get(Identifier.parse(args[i]), seed).nextLong()).append('\n');
+        }
+        java.nio.file.Files.writeString(Path.of(args[4]), draws.toString());
+        var official = new net.minecraft.world.RandomSequences();
+        var roll = official.get(Identifier.parse("minecraft:roll"), seed);
+        roll.nextLong();
+        roll.nextInt(20);
+        official.setSeedDefaults(-17, false, true);
+        official.get(Identifier.parse("pack:deck"), seed).nextLong();
+        official.reset(Identifier.parse("minecraft:plain"), seed, 0, false, false);
+        CompoundTag out = new CompoundTag();
+        out.put("data", codec.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
+    }
+
+    /**
+     * 用官方 `WeatherData.CODEC` 双向对拍 `weather.dat`：解码 Bamboo 写出的文件再编码写到第二个路径，
+     * 再编码一份官方构造的天气写到第三个路径。
+     *
+     * Round-trip `weather.dat` through the official `WeatherData.CODEC`: decode Bamboo's file
+     * and write the re-encoded data to the second path, then write an officially built one to
+     * the third path.
+     */
+    private static void runWeather(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle weather <bamboo weather.dat> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("weather.dat has no data tag");
+        }
+        WeatherData parsed = WeatherData.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", WeatherData.CODEC.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        WeatherData official = new WeatherData(0, 4321, 99, true, true);
+        CompoundTag out = new CompoundTag();
+        out.put("data", WeatherData.CODEC.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
+    }
+
+    /**
+     * 用官方 `ScoreboardSaveData.Packed.CODEC` 双向对拍 `scoreboard.dat`：解码 Bamboo 写出的文件再
+     * 重新编码写到第二个路径（Bamboo 比较它和原文件），再用官方记录类型拼一份非缺省值的计分板
+     * 编码写到第三个路径，交给 Bamboo 读回。
+     *
+     * Round-trip `scoreboard.dat` through the official `ScoreboardSaveData.Packed.CODEC`:
+     * decode Bamboo's file and write the re-encoded data to the second path (Bamboo compares
+     * it with its own), then build a board full of non-default values from the official
+     * records and write it to the third path for Bamboo to read back.
+     */
+    private static void runScoreboard(String[] args, PrintStream log) throws Exception {
+        if (args.length < 4) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle scoreboard <bamboo scoreboard.dat> <re-encoded out> <official out>");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("scoreboard.dat has no data tag");
+        }
+        ScoreboardSaveData.Packed parsed =
+                ScoreboardSaveData.Packed.CODEC.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", ScoreboardSaveData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+
+        ScoreboardSaveData.Packed official = new ScoreboardSaveData.Packed(
+                List.of(
+                        new Objective.Packed("kills", ObjectiveCriteria.DUMMY, Component.literal("Kills"),
+                                ObjectiveCriteria.RenderType.INTEGER, false, Optional.empty()),
+                        new Objective.Packed("hp", ObjectiveCriteria.HEALTH,
+                                Component.literal("HP").withStyle(ChatFormatting.RED),
+                                ObjectiveCriteria.RenderType.HEARTS, true,
+                                Optional.of(new StyledFormat(Style.EMPTY.withColor(ChatFormatting.YELLOW).withBold(true))))),
+                List.of(
+                        new Scoreboard.PackedScore("Kitten", "kills",
+                                new Score.Packed(5, true, Optional.of(Component.literal("K")),
+                                        Optional.of(BlankFormat.INSTANCE))),
+                        new Scoreboard.PackedScore("Mochi", "hp",
+                                new Score.Packed(0, false, Optional.empty(),
+                                        Optional.of(new FixedFormat(Component.literal("x")))))),
+                Map.of(DisplaySlot.SIDEBAR, "kills", DisplaySlot.TEAM_RED, "hp"),
+                List.of(new PlayerTeam.Packed("red", Optional.of(Component.literal("Red Team")),
+                        Optional.of(TeamColor.RED), false, true, Component.literal("[R] "), CommonComponents.EMPTY,
+                        Team.Visibility.NEVER, Team.Visibility.HIDE_FOR_OWN_TEAM, Team.CollisionRule.PUSH_OTHER_TEAMS,
+                        List.of("Kitten", "Mochi"))));
+        CompoundTag out = new CompoundTag();
+        out.put("data", ScoreboardSaveData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
     }
 
     /**
@@ -160,17 +367,24 @@ public final class SavedDataOracle {
         }
     }
 
+    private static void writeTickets(Path path, net.minecraft.world.level.TicketStorage storage)
+            throws Exception {
+        CompoundTag root = new CompoundTag();
+        root.put("data", net.minecraft.world.level.TicketStorage.CODEC.encodeStart(NbtOps.INSTANCE, storage).getOrThrow());
+        NbtIo.writeCompressed(root, path);
+    }
+
     /**
      * 用官方 `TicketStorage.CODEC` 双向对拍 `chunk_tickets.dat`：解码 Bamboo 写出的文件、重新编码，
      * 报告每张票（排好序）；再让官方 `TicketStorage.updateChunkForced` 强制几个区块、编码写出一份
      * 给 Bamboo 读，空的 `TicketStorage` 也编码一份。票在官方列表里按 fastutil 哈希表的顺序排，
-     * 所以都按集合比。
+     * 另比混合票表的列表顺序、关服停用和重新激活。
      *
      * Round-trip `chunk_tickets.dat` through the official `TicketStorage.CODEC`: decode and
      * re-encode Bamboo's file and report every ticket (sorted); then have the official
      * `TicketStorage.updateChunkForced` force a few chunks and encode a file for Bamboo to
      * read, plus an empty `TicketStorage`. Vanilla lists tickets in fastutil hash-map order,
-     * so everything is compared as sets.
+     * also check order, shutdown and reactivation for a mixed table.
      */
     private static void runTickets(String[] args, PrintStream log) throws Exception {
         if (args.length < 3) {
@@ -217,6 +431,28 @@ public final class SavedDataOracle {
         outRoot.put("data", net.minecraft.world.level.TicketStorage.CODEC
                 .encodeStart(NbtOps.INSTANCE, official).getOrThrow());
         NbtIo.writeCompressed(outRoot, Path.of(args[2]));
+        var mixed = new net.minecraft.world.level.TicketStorage();
+        for (int i = 0; i < 44; i++)
+            mixed.updateChunkForced(new net.minecraft.world.level.ChunkPos(i * 17, -i), true);
+        for (int i = 1; i < 35; i++)
+            mixed.updateChunkForced(new net.minecraft.world.level.ChunkPos(i * 17, -i), false);
+        mixed.addTicket(new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.ENDER_PEARL, 31),
+                new net.minecraft.world.level.ChunkPos(-5, 1));
+        for (int i = 0; i < 18; i++) {
+            var portal = new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.PORTAL, 30);
+            for (int tick = 0; tick < 17; tick++) portal.decreaseTicksLeft();
+            mixed.addTicket(portal, new net.minecraft.world.level.ChunkPos(-i, i * 7));
+        }
+        mixed.addTicket(new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.PORTAL, 31),
+                new net.minecraft.world.level.ChunkPos(0, 0));
+        String base = args[2].substring(0, args[2].lastIndexOf('.'));
+        writeTickets(Path.of(base + ".active"), mixed);
+        var codec = net.minecraft.world.level.TicketStorage.CODEC;
+        var reloaded = codec.parse(NbtOps.INSTANCE, codec.encodeStart(NbtOps.INSTANCE, mixed).getOrThrow()).getOrThrow();
+        reloaded.activateAllDeactivatedTickets();
+        writeTickets(Path.of(base + ".reload"), reloaded);
+        mixed.deactivateTicketsOnClosing();
+        writeTickets(Path.of(base + ".closing"), mixed);
         Tag empty = net.minecraft.world.level.TicketStorage.CODEC
                 .encodeStart(NbtOps.INSTANCE, new net.minecraft.world.level.TicketStorage()).getOrThrow();
 
@@ -281,7 +517,7 @@ public final class SavedDataOracle {
         // Every extra world_gen_settings.dat must be a minecraft:noise generator that
         // the official WorldGenSettings.CODEC accepts; report its decoded shape.
         JsonArray noiseGens = new JsonArray();
-        for (int i = 6; i < args.length; i++) {
+        for (int i = 7; i < args.length; i++) {
             CompoundTag noiseRoot = NbtIo.readCompressed(Path.of(args[i]), NbtAccounter.unlimitedHeap());
             Tag noiseData = noiseRoot.get("data");
             if (noiseData == null) {
@@ -365,6 +601,21 @@ public final class SavedDataOracle {
         JsonObject traderJson = new JsonObject();
         traderJson.addProperty("spawn_delay", trader.spawnDelay());
         traderJson.addProperty("spawn_chance", trader.spawnChance());
+
+        // weather.dat：官方 `WeatherData.CODEC` 的五个必填字段。
+        // weather.dat: the five required fields of the official `WeatherData.CODEC`.
+        CompoundTag weatherRoot = NbtIo.readCompressed(Path.of(args[6]), NbtAccounter.unlimitedHeap());
+        Tag weatherData = weatherRoot.get("data");
+        if (weatherData == null) {
+            throw new IllegalStateException("weather.dat has no data tag");
+        }
+        WeatherData weather = WeatherData.CODEC.parse(ops, weatherData).getOrThrow();
+        JsonObject weatherJson = new JsonObject();
+        weatherJson.addProperty("clear_weather_time", weather.getClearWeatherTime());
+        weatherJson.addProperty("rain_time", weather.getRainTime());
+        weatherJson.addProperty("thunder_time", weather.getThunderTime());
+        weatherJson.addProperty("raining", weather.isRaining());
+        weatherJson.addProperty("thundering", weather.isThundering());
 
         CompoundTag gameRulesRoot = NbtIo.readCompressed(Path.of(args[0]), NbtAccounter.unlimitedHeap());
         Tag gameRulesData = gameRulesRoot.get("data");
@@ -486,6 +737,7 @@ public final class SavedDataOracle {
         result.add("world_gen_settings", result0);
         result.add("noise_generators", noiseGens);
         result.add("wandering_trader", traderJson);
+        result.add("weather", weatherJson);
 
         try (Writer out = new OutputStreamWriter(stdout, StandardCharsets.UTF_8)) {
             out.write(result.toString());

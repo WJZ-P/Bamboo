@@ -97,7 +97,7 @@ impl ChunkView {
     }
 
     /// `T(vd)` 里的全部区块，x 在外层，都是升序。
-    fn chunks(self) -> impl Iterator<Item = ChunkPos> {
+    pub(crate) fn chunks(self) -> impl Iterator<Item = ChunkPos> {
         self.x_range()
             .flat_map(move |x| self.z_range().map(move |z| ChunkPos::new(x, z)))
             .filter(move |&pos| self.contains(pos))
@@ -143,6 +143,11 @@ fn view_difference(previous: Option<ChunkView>, next: ChunkView) -> (Vec<ChunkPo
 pub(crate) struct PlayerChunkSender {
     /// 值为进入待发送集合的墙上时刻，用来算区块延迟。
     pending: BTreeMap<ChunkPos, Instant>,
+    /// 中心和待发集合没变时复用距离顺序。交付状态每批重查。
+    /// Reuse distance order until the center or pending membership changes.
+    /// Readiness is checked again for each batch.
+    ordered_for: Option<ChunkPos>,
+    ordered: Vec<ChunkPos>,
     /// `pending` 每变一次加一。实体配对拿它判断「已发区块」变没变（见
     /// [`ChunkTracker::pairing_state`]）。
     ///
@@ -170,6 +175,8 @@ impl Default for PlayerChunkSender {
     fn default() -> Self {
         Self {
             pending: BTreeMap::new(),
+            ordered_for: None,
+            ordered: Vec::new(),
             changes: 0,
             tracked_log: Vec::new(),
             tracked_log_full: false,
@@ -191,6 +198,7 @@ impl PlayerChunkSender {
     fn mark_pending(&mut self, pos: ChunkPos) {
         self.changes += 1;
         self.log_tracked(pos);
+        self.ordered_for = None;
         self.pending.entry(pos).or_insert(self.now);
     }
 
@@ -198,6 +206,7 @@ impl PlayerChunkSender {
     fn drop_chunk(&mut self, pos: ChunkPos) -> bool {
         self.changes += 1;
         self.log_tracked(pos);
+        self.ordered_for = None;
         self.pending.remove(&pos).is_none()
     }
 
@@ -209,6 +218,8 @@ impl PlayerChunkSender {
         self.tracked_log_full = true;
         self.tracked_log.clear();
         self.pending.clear();
+        self.ordered_for = None;
+        self.ordered = Vec::new();
     }
 
     /// 记下一个已发状态可能变了的区块。
@@ -287,7 +298,7 @@ impl PlayerChunkSender {
 
     /// 取出这一 tick 要发的区块，近的在前。`center` 是玩家此刻所在的区块。
     ///
-    /// 只在 `is_ready` 的候选中排序：已加载模式下视野里有些区块还没交付，
+    /// 只取 `is_ready` 的候选：已加载模式下视野里有些区块还没交付，
     /// 近处没加载不能把远处已加载的卡住；近处一旦交付又会排在远处前面。
     fn next_batch(
         &mut self,
@@ -327,15 +338,34 @@ impl PlayerChunkSender {
         is_ready: impl Fn(ChunkPos) -> bool,
         profiler: &mut Profiler,
     ) -> Vec<ChunkPos> {
-        let mut nearest: Vec<ChunkPos> = self
-            .pending
-            .keys()
-            .copied()
-            .filter(|&pos| is_ready(pos))
-            .collect();
-        // 排序是稳定的，距离相同的区块保持 `pending` 里的顺序，结果是确定的。
-        nearest.sort_by_key(|&pos| distance_squared(center, pos));
-        nearest.truncate(count);
+        if count == 0
+            || (self.ordered_for != Some(center) && !self.pending.keys().copied().any(&is_ready))
+        {
+            self.changes += 1;
+            return Vec::new();
+        }
+        if self.ordered_for != Some(center) {
+            self.ordered.clear();
+            self.ordered.extend(self.pending.keys().copied());
+            // 同距沿用待发表的坐标顺序。 / Preserve map order for equal distances.
+            self.ordered
+                .sort_by_key(|&pos| distance_squared(center, pos));
+            self.ordered_for = Some(center);
+        }
+        let mut nearest = Vec::new();
+        for pos in self
+            .ordered
+            .extract_if(.., |pos| is_ready(*pos))
+            .take(count)
+        {
+            if nearest.is_empty() {
+                nearest.reserve(count.min(self.pending.len()));
+            }
+            nearest.push(pos);
+        }
+        if self.ordered.is_empty() {
+            self.ordered = Vec::new();
+        }
         self.record_batch(&nearest, profiler);
         for &pos in &nearest {
             self.pending.remove(&pos);
@@ -493,6 +523,7 @@ impl ChunkObservers {
     /// 是否有至少一名玩家的视野覆盖 `pos`。
     ///
     /// Whether at least one player's view covers `pos`.
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn has_any(&self, pos: ChunkPos) -> bool {
         self.chunks.contains_key(&pos)
     }
@@ -761,7 +792,7 @@ pub(crate) fn send_chunks_with_pool(
         }
     }
 
-    let overflow = preencode_missing_bodies(region, &batches, entity_pool, entity_threads);
+    let encoded = encode_missing_bodies(region, &batches, entity_pool, entity_threads);
 
     for (id, batch) in batches {
         if !region.links.is_open(id) {
@@ -779,7 +810,7 @@ pub(crate) fn send_chunks_with_pool(
                 skipped += 1;
                 continue;
             }
-            let frame_result = if let Some(body) = overflow.get(&pos) {
+            let frame_result = if let Some(body) = encoded.get(&pos) {
                 chunk_frame_with_body(
                     &mut region.chunk_cache,
                     &region.chunks,
@@ -824,26 +855,27 @@ pub(crate) fn send_chunks_with_pool(
     region.profiler.finish_chunk_sending();
     #[cfg(debug_assertions)]
     assert!(
-        region
-            .chunk_cache
-            .all_match(|pos| region.chunk_observers.has_any(pos)),
-        "chunk_cache 不应留有没有任何观察者的条目"
+        region.chunk_cache.all_match(
+            |pos| region.chunk_observers.has_any(pos),
+            |pos| region.chunks.is_loaded(pos),
+        ),
+        "chunk_cache 不应留有没人观察的帧，也不应留有没加载的区块的包体"
     );
 }
 
-/// 把本刻所有待发批次里缓存未命中的区块去重；达到阈值时并行编码并按确定顺序写进
-/// `chunk_cache`（超过包体缓存字节上限的条目暂留在返回的溢出表里供本刻组帧复用）。
+/// 把本刻所有待发批次里既没有帧、也没有预编码包体的区块去重；达到阈值时并行编码，
+/// 结果放在返回的表里供本刻组帧用。帧做好以后包体不再需要，所以不进 `chunk_cache`。
 ///
-/// Deduplicate all cache-miss chunks across this tick's batches; when at or
-/// above the threshold, encode them in parallel and insert into `chunk_cache`
-/// in deterministic order (entries past the byte cap stay in the returned
-/// overflow map for framing this tick).
-fn preencode_missing_bodies(
+/// Deduplicate the chunks in this tick's batches that have neither a frame nor
+/// a pre-encoded body; when at or above the threshold, encode them in parallel
+/// into the returned map for framing this tick. A body is not needed once its
+/// frame exists, so these never enter `chunk_cache`.
+fn encode_missing_bodies(
     region: &mut Region,
     batches: &[(PlayerId, Vec<ChunkPos>)],
     entity_pool: Option<&WorkerPool>,
     entity_threads: usize,
-) -> HashMap<ChunkPos, Box<[u8]>> {
+) -> HashMap<ChunkPos, Vec<u8>> {
     let mut missing = Vec::new();
     let mut seen = HashSet::new();
     for (_, batch) in batches {
@@ -875,16 +907,9 @@ fn preencode_missing_bodies(
     } else {
         parallel_encode_scoped(&region.chunks, &missing)
     };
-    let mut overflow = HashMap::new();
-    for (pos, body) in encoded {
-        let body = body.into_boxed_slice();
-        let revision = region.chunks.revision(pos);
-        if let Err(body) = region.chunk_cache.insert_body(pos, revision, body) {
-            overflow.insert(pos, body);
-        }
-    }
+    let encoded = encoded.into_iter().collect();
     region.profiler.end_sub();
-    overflow
+    encoded
 }
 
 fn refresh_gateway_tags(region: &mut Region, pos: ChunkPos) {
@@ -1215,6 +1240,53 @@ mod tests {
             }
         }
         sender
+    }
+
+    #[test]
+    fn pending_order_matches_a_fresh_sort_after_moves_and_late_delivery() {
+        let mut sender = PlayerChunkSender::default();
+        let mut pending = BTreeSet::new();
+        let mut profiler = Profiler::default();
+        for step in 0..80 {
+            let center = chunk(step / 10, 0);
+            if step % 10 == 0 {
+                let next = view(center.x, 0, 8);
+                pending.retain(|&pos| {
+                    if next.contains(pos) {
+                        true
+                    } else {
+                        assert!(!sender.drop_chunk(pos));
+                        false
+                    }
+                });
+                for pos in next.chunks() {
+                    if pending.insert(pos) {
+                        sender.mark_pending(pos);
+                    }
+                }
+            }
+            if step % 10 == 6 {
+                sender.mark_pending(center);
+                pending.insert(center);
+            }
+            let ready = |p: ChunkPos| (p.x + p.z * 5 + step).rem_euclid(4) == 1;
+            let count = (step % 9) as usize;
+            let mut expected: Vec<_> = pending.iter().copied().filter(|&p| ready(p)).collect();
+            expected.sort_by_key(|&p| distance_squared(center, p));
+            expected.truncate(count);
+            assert_eq!(
+                sender.take_nearest(center, count, ready, &mut profiler),
+                expected
+            );
+            for pos in expected {
+                pending.remove(&pos);
+            }
+            assert!(sender.pending.keys().copied().eq(pending.iter().copied()));
+            if step == 38 {
+                sender.clear_pending();
+                pending.clear();
+            }
+        }
     }
 
     /// `chunks-movement.md` 7.4 的推演表。
@@ -1837,7 +1909,8 @@ mod tests {
         let neighbor = chunk(1, 0);
         server.ensure_loaded(&[pos, neighbor]);
 
-        // 无人观察时，预编码包体不进缓存，避免遗留孤立条目。
+        // 无人观察时，预编码包体也留在缓存里，等第一次发送。
+        // With nobody watching the pre-encoded body is kept for the first send.
         let mut boxes = server
             .region()
             .take_columns(&[pos].into_iter().collect())
@@ -1850,9 +1923,24 @@ mod tests {
             .unwrap_or_else(|_| panic!("可插回"));
         let region = server.region();
         assert!(
-            !region.chunk_cache.has_fresh_body(&region.chunks, pos),
-            "无观察者时预编码包体不进缓存"
+            region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "无观察者时预编码包体留到第一次发送"
         );
+        // 区块收回（卸载）时跟着丢掉。
+        // Reclaiming (unloading) the chunk drops it.
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        assert!(
+            server.region().chunk_cache.positions().is_empty(),
+            "取出区块后缓存里不留它的包体"
+        );
+        let col = boxes.remove(&pos).expect("取出中心柱");
+        server
+            .region()
+            .insert_column(pos, col)
+            .unwrap_or_else(|_| panic!("可插回"));
 
         // 登记观察者后：取出 (0, 0)、预编码后再插回（rebind 不补建光照段），缓存应直接命中。
         server.region().chunk_observers.add(pos, PLAYER);
@@ -1894,6 +1982,78 @@ mod tests {
             !region.chunk_cache.has_fresh_body(&region.chunks, pos),
             "rebind 补建了光照段时旧的预编码包体不得入缓存"
         );
+    }
+
+    /// 没人看的时候交付的区块，玩家进来后第一次发送用的就是那份预编码包体，
+    /// 字节和现场编码一样；区块在这之间改过就现场重编。
+    ///
+    /// A chunk delivered while nobody watched is first sent from its
+    /// pre-encoded body, byte-identical to encoding on the spot; a chunk
+    /// changed in between is encoded afresh.
+    #[test]
+    fn a_body_pre_encoded_before_anyone_watched_is_the_one_first_sent() {
+        let mut server = Harness::new(2);
+        let kept = chunk(0, 0);
+        let marked = chunk(1, 0);
+        let edited = chunk(0, 1);
+        server.ensure_loaded(&[kept, marked, edited]);
+        for pos in [kept, marked, edited] {
+            let mut boxes = server
+                .region()
+                .take_columns(&[pos].into_iter().collect())
+                .expect("可取出");
+            let mut col = boxes.remove(&pos).expect("取出这一柱");
+            col.preencode_body();
+            server
+                .region()
+                .insert_column(pos, col)
+                .unwrap_or_else(|_| panic!("可插回"));
+        }
+        let region = server.region();
+        for pos in [kept, marked, edited] {
+            assert!(region.chunk_cache.has_fresh_body(&region.chunks, pos));
+        }
+        // 给 `marked` 的包体做个记号：发出去的帧带着记号，说明没有重新编码。
+        // Mark the body of `marked`: the mark in the sent frame proves nothing
+        // was encoded again.
+        let revision = region.chunks.revision(marked);
+        let mut body = encode_chunk(&region.chunks, marked).into_boxed_slice();
+        body[0] ^= 0xff;
+        assert!(
+            region
+                .chunk_cache
+                .insert_body(marked, revision, body.clone())
+                .is_ok()
+        );
+        // `edited` 在交付之后、发送之前改了一格。
+        // `edited` changes between its delivery and its first send.
+        region
+            .chunks
+            .set_block(BlockPos::new(1, -60, 17), blocks::STONE);
+        assert!(!region.chunk_cache.has_fresh_body(&region.chunks, edited));
+
+        let client = server.join("Kitten");
+        server.tick();
+        server.deliver_posted();
+        let frames = client.take_frames();
+        let sent = |pos: ChunkPos| {
+            frames
+                .iter()
+                .filter(|frame| frame.id == clientbound::LEVEL_CHUNK_WITH_LIGHT)
+                .find(|frame| crate::world::tests::chunk_position(frame) == pos)
+                .map(|frame| crate::world::tests::chunk_body(frame).to_vec())
+                .unwrap_or_else(|| panic!("{pos:?} 发出去了"))
+        };
+        let region = server.region();
+        assert_eq!(sent(kept), encode_chunk(&region.chunks, kept));
+        assert_eq!(sent(marked), body.to_vec());
+        assert_eq!(sent(edited), encode_chunk(&region.chunks, edited));
+        for pos in [kept, marked, edited] {
+            assert!(
+                !region.chunk_cache.has_fresh_body(&region.chunks, pos),
+                "帧做好以后包体不再留着"
+            );
+        }
     }
 
     #[test]

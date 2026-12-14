@@ -11,7 +11,10 @@ use crate::{
     Aabb, BlockGameRules, BlockHit, BlockWeather, Precipitation, PrecipitationFacts, WorldBorder,
     shape::{self, CollisionContext},
     state::{BlockState, FluidState, SupportType},
-    world::{CollisionBlocks, collect_block_collisions_with_sections, traverse_blocks},
+    world::{
+        CollisionBlocks, collect_block_collisions_with_sections, traverse_blocks,
+        visit_block_collisions_with_sections,
+    },
 };
 
 use super::ctx::{BlockView, PlayerView};
@@ -19,6 +22,10 @@ use super::ctx::{BlockView, PlayerView};
 /// 算阶段要用的只读事实。所有字段按值传入，视图不借用世界。
 #[derive(Debug, Clone, Copy)]
 pub struct ViewFacts {
+    /// 记录实体相交。 / Record inside checks.
+    pub debug_intersections: bool,
+    /// 记录寻路现场。 / Capture path search data.
+    pub debug_paths: bool,
     pub min_y: i32,
     pub max_y: i32,
     pub rules: BlockGameRules,
@@ -46,6 +53,8 @@ pub struct ViewFacts {
     pub baby_villager_activity: crate::entity::mob::brain::Activity,
     /// 主世界时钟的整数刻（`getOverworldClockTime()`），区域难度和月相读它。
     pub clock_ticks: i64,
+    /// 当前维度的时间线快照。 / Timeline snapshot for the current dimension.
+    pub timelines: crate::sky::Timelines,
     /// `getSeaLevel()`：噪声主世界 63，超平坦 -63。
     ///
     /// `getSeaLevel()`: 63 for the noise overworld, -63 for superflat.
@@ -55,6 +64,8 @@ pub struct ViewFacts {
 impl Default for ViewFacts {
     fn default() -> Self {
         Self {
+            debug_paths: false,
+            debug_intersections: false,
             min_y: -64,
             max_y: 319,
             rules: BlockGameRules::vanilla(),
@@ -68,6 +79,7 @@ impl Default for ViewFacts {
             villager_activity: crate::sky::villager_activity(0),
             baby_villager_activity: crate::sky::baby_villager_activity(0),
             clock_ticks: 0,
+            timelines: crate::sky::Timelines::of(&mc_bamboo_data::dimension::OVERWORLD),
             sea_level: 63,
         }
     }
@@ -89,6 +101,16 @@ pub trait BlockSource {
         super::mob::living::player_climbing(player, |pos| self.block_state(pos))
     }
 
+    /// 只读视图按需取并行随机源，没覆盖时不推进取数序号。
+    /// Draw the parallel seed lazily so the built-in path keeps its random serial.
+    fn compost_layers(
+        &self,
+        _attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        None
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState;
     /// [`BlockView::with_batch_view`] 的实现：要给每批任务一份自己的读视图的来源，在自己的
     /// 栈上建好、套上 [`SourceView`]，拿它调 `run` 恰好一次。缺省不调，驱动用共享的这一份。
@@ -99,6 +121,11 @@ pub trait BlockSource {
     /// not call `run`, and the driver uses the shared view.
     fn with_batch_source(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     fn facts(&self) -> ViewFacts;
+    /// 查询视图是否提供该区块，默认视图覆盖全域。
+    /// Whether this source supplies the chunk. Views cover all chunks by default.
+    fn chunk_loaded(&self, _chunk: ChunkPos) -> bool {
+        true
+    }
     /// 岛级的方块变更版本戳，默认 0（缓存不命中）。
     ///
     /// Island-level block-change stamp; 0 by default (the cache never hits).
@@ -129,6 +156,21 @@ pub trait BlockSource {
             LightLayer::Sky => self.facts().sky_brightness,
             LightLayer::Block => self.facts().block_brightness,
         }
+    }
+
+    /// 这一格是否还有方块实体。 / Whether the cell still has a block entity.
+    fn has_block_entity(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 蜂巢是否已满。 / Whether the hive is full.
+    fn beehive_full(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 硫磺方块怪移动前脚下的信号。 / Signal at a sulfur cube's position before movement.
+    fn best_own_or_neighbour_signal(&self, _pos: BlockPos) -> i32 {
+        0
     }
 
     /// `Level.getBlockEntity(...) instanceof ShulkerBoxEntity` 的盖子状态。
@@ -230,9 +272,15 @@ pub trait BlockSource {
         false
     }
 
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
     /// `BeeLocateHiveGoal` 用；有 POI 表的视图覆盖它，没有 POI 数据的默认返回空。
-    /// 并行视图没有方块实体表，`beehive_full` 按未满处理。
     fn beehives_near(&self, _center: BlockPos, _radius: i32) -> Vec<BlockPos> {
         Vec::new()
     }
@@ -397,6 +445,14 @@ pub trait BlockSource {
         None
     }
 
+    /// 这个世界能不能跑 `findNearestMapStructure`（生成结构）。默认不能。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (it generates structures). No by
+    /// default.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 末地龙战的快照。缺省没有；游戏层的只读视图用算阶段开头拷出的那份覆盖它。
     ///
     /// The dragon fight snapshot; none by default.
@@ -489,12 +545,32 @@ impl<T: BlockSource> SourceView<T> {
 }
 
 impl<T: BlockSource> BlockView for SourceView<T> {
+    fn debug_intersections(&self) -> bool {
+        self.0.facts().debug_intersections
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.0.facts().debug_paths
+    }
+
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
         self.0.player_on_climbable(player)
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.0.block_state(pos)
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        run(&|pos| self.0.block_state(pos));
+    }
+
+    fn compost_layers(
+        &self,
+        attempt: crate::level::CompostAttempt<'_>,
+        random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        self.0.compost_layers(attempt, random)
     }
 
     fn with_batch_view(&self, run: &mut dyn FnMut(&dyn BlockView)) {
@@ -545,6 +621,32 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<Aabb>)> {
         self.block_collisions_inner(box_, context)
+    }
+
+    /// 和 [`Self::block_collisions`] 同一套扫描（跳过没有碰撞的整段、只在移动活塞格取活塞形状），
+    /// 只是不建列表。
+    ///
+    /// The same scan as [`Self::block_collisions`] (whole sections without
+    /// collision skipped, piston shapes only on moving piston cells), without
+    /// building a list.
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        visit_block_collisions_with_sections(
+            bounds,
+            context,
+            CollisionBlocks {
+                block_at: |pos| self.0.block_state(pos),
+                piston_at: |pos| {
+                    self.0
+                        .block_state(pos)
+                        .is(blocks::MOVING_PISTON)
+                        .then(|| self.moving_piston_shape(pos))
+                        .flatten()
+                },
+                shulker_at: |pos| self.0.shulker_box_shape(pos),
+            },
+            |x, y, z| self.0.section_has_collision(x, y, z),
+            |_, shapes| out.extend_from_slice(shapes),
+        );
     }
 
     fn find_supporting_block(
@@ -643,11 +745,16 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         state.is_face_sturdy(face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_loaded(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         let facts = self.0.facts();
         (facts.min_y..=facts.max_y).contains(&pos.y)
             && (pos.x >> 4).abs() <= 2_097_061
             && (pos.z >> 4).abs() <= 2_097_061
+            && self.0.chunk_loaded(ChunkPos::new(pos.x >> 4, pos.z >> 4))
     }
 
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool {
@@ -776,6 +883,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.poi_is_close_to_village(pos, sections)
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.0.facts().timelines
+    }
+
     fn sky_darken(&self) -> i32 {
         self.0.facts().sky_darken
     }
@@ -798,6 +909,22 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn game_time(&self) -> i64 {
         self.0.facts().game_time
+    }
+
+    fn has_block_entity(&self, pos: BlockPos) -> bool {
+        self.0.has_block_entity(pos)
+    }
+
+    fn beehive_full(&self, pos: BlockPos) -> bool {
+        self.0.beehive_full(pos)
+    }
+
+    fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
+        self.0.best_own_or_neighbour_signal(pos)
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.0.creaking_protector(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
@@ -823,7 +950,9 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn bees_stay_in_hive(&self, _pos: BlockPos) -> bool {
         let facts = self.0.facts();
-        crate::sky::bees_stay_in_hive_in(self.0.dimension(), facts.clock_ticks)
+        facts
+            .timelines
+            .bees_stay_in_hive_in(self.0.dimension(), facts.clock_ticks)
             || facts.weather.rain_level > 0.0
             || facts.weather.thunder_level > 0.0
     }
@@ -854,6 +983,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.0.raid_at(pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.0.locates_structures()
     }
 
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
@@ -909,7 +1042,8 @@ impl<T: BlockSource> BlockView for SourceView<T> {
             self.difficulty(),
             clock,
             self.0.inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness_in(self.0.dimension(), clock),
+            self.timelines()
+                .moon_brightness_in(self.0.dimension(), clock),
         )
     }
 }
@@ -976,6 +1110,24 @@ impl BlockSource for FlatSource {
 mod precipitation_tests {
     use super::*;
     use crate::{World, entity::ctx::BlockView, testing::TestLevel, ticks::BlockTicks};
+
+    #[test]
+    fn timeline_cloud_intersection_uses_the_dimension_height_and_alpha() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let bottom = f64::from(192.33_f32);
+        let top = f64::from(192.33_f32 + 4.0);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        for dimension in [&OVERWORLD, &NETHER, &END] {
+            level.dimension = dimension;
+            let world = World::new(&mut level, &mut ticks);
+            let visible = dimension.dim == OVERWORLD.dim;
+            assert!(!world.is_in_clouds(bottom - 4.001, 4.0));
+            assert_eq!(world.is_in_clouds(bottom - 4.0, 4.0), visible);
+            assert_eq!(world.is_in_clouds(top, 4.0), visible);
+            assert!(!world.is_in_clouds(top + 0.001, 4.0));
+        }
+    }
 
     /// `Level.precipitationAt(pos) != NONE`：要下雨、看得见天、不低于 `MOTION_BLOCKING`
     /// 高度图，群系还得降水。精确世界和算阶段的只读视图答案一样；晴天和压在方块下面都不算。

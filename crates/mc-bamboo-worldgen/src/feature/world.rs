@@ -45,6 +45,7 @@ type BlockFallback<'a> = &'a dyn Fn(i32, i32, i32) -> Option<u32>;
 ///
 /// Read and write view of a 3×3 world generation area.
 pub struct FeatureWorld<'a> {
+    pub(super) candidates: super::placement::CandidateBuffers,
     pub center_x: i32,
     pub center_z: i32,
     pub min_y: i32,
@@ -129,7 +130,16 @@ static NO_BIOMES: [Vec<Vec<u32>>; 9] = [const { Vec::new() }; 9];
 
 impl<'a> FeatureWorld<'a> {
     pub fn new(input: &'a FeatureChunks, sea_level: i32, seed: i64) -> Result<Self, String> {
-        if input.blocks.len() != 9 || input.biomes.len() != 9 || input.heights.len() != 9 {
+        Self::with_blocks(input, input.blocks.clone(), sea_level, seed)
+    }
+
+    pub(super) fn with_blocks(
+        input: &'a FeatureChunks,
+        blocks: [ChunkBlocks; 9],
+        sea_level: i32,
+        seed: i64,
+    ) -> Result<Self, String> {
+        if blocks.len() != 9 || input.biomes.len() != 9 || input.heights.len() != 9 {
             return Err("FeatureChunks must contain 9 chunks".to_owned());
         }
         let empty = || -> [Vec<(i32, i32, i32, u32)>; 9] { std::array::from_fn(|_| Vec::new()) };
@@ -140,7 +150,7 @@ impl<'a> FeatureWorld<'a> {
             height: input.height,
             sea_level,
             seed,
-            blocks: input.blocks.clone(),
+            blocks,
             biomes: &input.biomes,
             heights: input.heights,
             height_fallback: None,
@@ -157,6 +167,7 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
+            candidates: Default::default(),
             live: None,
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
@@ -231,6 +242,7 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
+            candidates: Default::default(),
             live: Some(level),
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
@@ -577,18 +589,10 @@ impl<'a> FeatureWorld<'a> {
             live.store_bees(x, y, z, ticks);
             return;
         }
+        use mc_bamboo_blocks::behaviour::machines::beehive_entity::Occupant;
         let occupants = ticks
             .iter()
-            .map(|&ticks| {
-                mc_bamboo_nbt::Tag::Compound(vec![
-                    (
-                        "entity_data".to_owned(),
-                        mc_bamboo_nbt::Tag::Compound(Vec::new()),
-                    ),
-                    ("ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(ticks)),
-                    ("min_ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(600)),
-                ])
-            })
+            .map(|&ticks| Occupant::generated(ticks).into_tag())
             .collect();
         let nbt = mc_bamboo_nbt::Tag::Compound(vec![(
             "bees".to_owned(),
@@ -1108,6 +1112,53 @@ mod block_writer_tests {
             heights: [Heightmaps::new(min_y); 9],
             post_processing: std::array::from_fn(|_| Vec::new()),
         }
+    }
+
+    #[test]
+    fn state_provider_copies_properties_from_the_sampled_block() {
+        use crate::feature::{state::with_property, state_provider::StateProvider};
+        use crate::random::{Algorithm, WorldgenRandom};
+        use mc_bamboo_data::blocks::{BIRCH_LOG, OAK_LOG};
+        use serde_json::json;
+
+        let chunks = water_chunks();
+        let mut world = FeatureWorld::new(&chunks, 63, 0).unwrap();
+        let random = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(42));
+        let pos = (0, 65, 0);
+        let log = with_property(OAK_LOG, "axis", "x").unwrap();
+        world.set_block(0, 65, 0, log);
+        let target = json!({"id":"minecraft:birch_log"});
+        let config = json!({"type":"minecraft:copy_properties","source":"test:log"});
+        let provider =
+            StateProvider::parse_with(&config, &|id| (id == "test:log").then_some(&target))
+                .unwrap();
+        assert!(StateProvider::parse(&config).is_none());
+        assert_eq!(
+            provider.get_state_at(&world, &random, pos),
+            with_property(BIRCH_LOG, "axis", "x")
+        );
+        assert_eq!(
+            provider.get_state_at(&world, &random, (0, 64, 0)),
+            Some(BIRCH_LOG)
+        );
+        let empty =
+            StateProvider::parse(&json!({"type":"minecraft:rule_based","rules":[]})).unwrap();
+        assert_eq!(empty.get_optional_state(&world, &random, pos), None);
+        assert_eq!(empty.get_state_at(&world, &random, pos), Some(log));
+    }
+
+    #[test]
+    fn decoration_uses_the_transferred_layers_in_place() {
+        let mut input = water_chunks();
+        let blocks = std::mem::take(&mut input.blocks);
+        let layer = blocks[crate::feature::CENTER][128].as_ptr();
+        let mut world = FeatureWorld::with_blocks(&input, blocks, 63, 0).unwrap();
+        assert_eq!(world.fluid_state(0, 64, 0), (true, true));
+        world.set_block(0, 64, 0, mc_bamboo_data::blocks::STONE);
+        let result = world.finish(false);
+        let edited = &result.blocks[crate::feature::CENTER][128];
+        assert_eq!(edited.as_ptr(), layer);
+        assert_eq!(edited[0], mc_bamboo_data::blocks::STONE);
     }
 
     /// `fluid_at` 从状态表读出「是水 / 是否源」，`block_state` 读真实状态。

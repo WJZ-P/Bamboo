@@ -8,8 +8,18 @@
 //! archetype table, the swallowed block, the fuse and the controls that stop
 //! jumping/turning once a block is equipped.
 
-use mc_bamboo_core::Vec3;
-use mc_bamboo_data::{entity_types, registries::attribute, tags::item_tags};
+use mc_bamboo_core::{Vec3, mth};
+use mc_bamboo_data::{
+    enchantment::{AttributeOperation, FloatProvider},
+    keyed::with_sulfur_cubes,
+    sulfur,
+    variant::SoundRef,
+};
+use mc_bamboo_data::{
+    entity_types,
+    registries::attribute,
+    tags::{fluid_tags, item_tags},
+};
 use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use super::{
@@ -28,13 +38,8 @@ pub const MAX_SIZE: i32 = 2;
 pub const SPLIT_COUNT: i32 = 2;
 pub const PICKUP_TIMER_DURATION: i32 = 100;
 
-/// `SulfurCubeArchetypes` 在 `bootstrap` 里注册的 12 个 key，按注册表名字排序。
-/// 官方是 `Registries.SULFUR_CUBE_ARCHETYPE` 的一张同步注册表；数据包的覆盖不在
-/// 服务端建模，所以这里按字节码写死它的缺省内容。
-///
-/// The twelve keys registered by `SulfurCubeArchetypes.bootstrap`, sorted by registry
-/// name. Vanilla keeps them in the synced `sulfur_cube_archetype` registry; datapack
-/// overrides are not modelled, so the built-in contents are hardcoded here.
+/// 核心表的十二种原型。包改表时用本世界注册号查定义。
+/// The twelve core archetypes. Modified tables use world registry ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Archetype {
     Bouncy,
@@ -112,7 +117,7 @@ pub const ARCHETYPES: [Archetype; 12] = [
 ///
 /// The four numbers of `archetype(kr, bounciness, friction, airDrag)`. `kr` is
 /// stored as the subtracted knockback resistance: vanilla adds `-kr`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ArchetypeFacts {
     pub knockback_resistance: f64,
     pub bounciness: f64,
@@ -137,9 +142,10 @@ pub struct ExplosionData {
 
 /// `SulfurCubeArchetype.ContactDamage`。HOT 是 1 点 `sulfur_cube_hot`，
 /// `attributeToSource = false`。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ContactDamage {
-    pub amount: f32,
+    pub damage_type: super::DamageKind,
+    pub amount: FloatProvider,
     pub attribute_to_source: bool,
 }
 
@@ -150,14 +156,7 @@ pub struct KnockbackModifiers {
     pub vertical_power: f32,
 }
 
-/// `SulfurCubeArchetype.SoundSettings`。声音事件名按原型拼。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SoundSettings {
-    pub hit_sound: &'static str,
-    pub push_sound: &'static str,
-    pub push_sound_impulse_threshold: f32,
-    pub push_sound_cooldown: f32,
-}
+pub use mc_bamboo_data::sulfur::SoundSettings;
 
 pub const DEFAULT_KNOCKBACK_MODIFIERS: KnockbackModifiers = KnockbackModifiers {
     horizontal_power: 0.33,
@@ -165,8 +164,8 @@ pub const DEFAULT_KNOCKBACK_MODIFIERS: KnockbackModifiers = KnockbackModifiers {
 };
 
 pub const DEFAULT_SOUND_SETTINGS: SoundSettings = SoundSettings {
-    hit_sound: "minecraft:entity.sulfur_cube.regular.hit",
-    push_sound: "minecraft:entity.sulfur_cube.regular.push",
+    hit_sound: SoundRef::Registered("minecraft:entity.sulfur_cube.regular.hit"),
+    push_sound: SoundRef::Registered("minecraft:entity.sulfur_cube.regular.push"),
     push_sound_impulse_threshold: 0.2,
     push_sound_cooldown: 0.5,
 };
@@ -224,7 +223,8 @@ pub const fn facts(kind: Archetype) -> ArchetypeFacts {
         },
         contact_damage: match kind {
             Hot => Some(ContactDamage {
-                amount: 1.0,
+                damage_type: super::DamageKind::SulfurCubeHot,
+                amount: FloatProvider::Constant(1.0),
                 attribute_to_source: false,
             }),
             _ => None,
@@ -234,8 +234,8 @@ pub const fn facts(kind: Archetype) -> ArchetypeFacts {
             vertical_power: vertical,
         },
         sound_settings: SoundSettings {
-            hit_sound: hit,
-            push_sound: push,
+            hit_sound: SoundRef::Registered(hit),
+            push_sound: SoundRef::Registered(push),
             push_sound_impulse_threshold: impulse,
             push_sound_cooldown: cooldown,
         },
@@ -296,30 +296,39 @@ const fn sound_names(kind: Archetype) -> (&'static str, &'static str) {
     }
 }
 
-/// `matchingArchetypes`：按注册表顺序挑 `items` 标签包含这个物品的原型。
-/// 官方的 tag 是 HolderSet，这里直接查生成器导出的物品标签表。
-///
-/// `matchingArchetypes`: archetypes whose `items` holder set contains this item,
-/// in registry order. The holder set comes from the generated item tag table.
-pub fn matching_archetypes(stack: &ItemStack) -> Vec<Archetype> {
+/// 按注册表顺序列出与物品匹配的全部原型编号。
+/// All matching archetype ids in registry order.
+pub fn matching_archetypes(stack: &ItemStack) -> Vec<usize> {
     if stack.is_empty() {
         return Vec::new();
     }
+    if let Some(matches) = with_sulfur_cubes(|table| {
+        table
+            .iter()
+            .enumerate()
+            .filter_map(|(id, entry)| {
+                entry
+                    .items
+                    .contains("minecraft:item", stack.item)
+                    .then_some(id)
+            })
+            .collect()
+    }) {
+        return matches;
+    }
     ARCHETYPES
         .iter()
-        .copied()
-        .filter(|kind| {
+        .enumerate()
+        .filter_map(|(id, kind)| {
             mc_bamboo_data::item_tag(kind.item_tag().name)
                 .is_some_and(|ids| ids.contains(&stack.item))
+                .then_some(id)
         })
         .collect()
 }
 
-/// `SulfurCube` 的自有状态。吞下的方块在 BODY 装备槽里，这里只存原型派生值、
-/// 导火索和几个计时器；都是相对量或原始物品，随实体行搬岛。
-///
-/// `SulfurCube`'s own state. The swallowed block lives in the BODY equipment slot;
-/// this holds the derived archetype values, fuse and timers.
+/// 吞下的方块、原型派生值和计时器。
+/// The swallowed block, derived archetype values and timers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SulfurCubeState {
     /// BODY 槽里的物品（一股脑存进装备表，这里留一份方便读）。
@@ -339,9 +348,31 @@ pub struct SulfurCubeState {
     pub explosion: Option<ExplosionData>,
     pub contact_damages: Vec<ContactDamage>,
     pub knockback_modifiers: KnockbackModifiers,
-    pub sound_settings: SoundSettings,
     /// 当前生效的原型（供存档/对拍读）。
-    pub archetypes: Vec<Archetype>,
+    pub archetypes: Vec<usize>,
+}
+
+impl SulfurCubeState {
+    /// 声音取最后一个匹配原型。按需借用定义，避免每个生物都携带两份内联音效。
+    /// Borrow the last matching archetype's sounds on demand, keeping inline sounds out of every mob.
+    pub fn with_sound_settings<R>(&self, read: impl Fn(&SoundSettings) -> R) -> R {
+        let Some(&id) = self.archetypes.last() else {
+            return read(&DEFAULT_SOUND_SETTINGS);
+        };
+        if let Some(result) = with_sulfur_cubes(|table| {
+            read(
+                table
+                    .get(id)
+                    .map_or(&DEFAULT_SOUND_SETTINGS, |entry| &entry.sounds),
+            )
+        }) {
+            return result;
+        }
+        match ARCHETYPES.get(id) {
+            Some(&kind) => read(&facts(kind).sound_settings),
+            None => read(&DEFAULT_SOUND_SETTINGS),
+        }
+    }
 }
 
 impl Default for SulfurCubeState {
@@ -357,7 +388,6 @@ impl Default for SulfurCubeState {
             explosion: None,
             contact_damages: Vec::new(),
             knockback_modifiers: DEFAULT_KNOCKBACK_MODIFIERS,
-            sound_settings: DEFAULT_SOUND_SETTINGS,
             archetypes: Vec::new(),
         }
     }
@@ -399,12 +429,20 @@ pub fn set_cube_mob_health(mob: &mut Mob, size: i32) {
 /// The sulfur-cube override of `AbstractCubeMob.setSize`: health is `4 * size`
 /// while speed and attack damage keep the parent formulas.
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
-    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
-    // 放溅水的只有长大那条路（[`resize`]）。
-    // Spawning, splitting and loading come here before the entity has touched water; a splash
-    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
-    // ([`resize`]) plays one.
-    let _ = resize(me, mob, size, update_health);
+    // 生成、分裂、读档时实体还没进过水，不取数；`/data` 改一只在水里的实体的大小时，掷中的
+    // 溅水照 `doWaterSplashEffect` 放声音（粒子是 `addParticle`，服务端不发）。这条路没有
+    // 实体上下文，`SPLASH` 游戏事件不发，和没有上下文的长大一样。
+    // Spawning, splitting and loading happen before the entity has touched water, so nothing
+    // is drawn; when `/data` resizes a mob in water, a rolled splash plays its sound as
+    // `doWaterSplashEffect` does (the particles are `addParticle`, never sent by a server).
+    // With no entity context here the `SPLASH` game event is not posted, as for growing up
+    // without one.
+    if let Some(splash) = resize(me, mob, size, update_health) {
+        super::motion::play_mob_splash_sound(me, mob, splash);
+    }
+    if update_health && size == 1 && mob.age >= 0 {
+        mob.age = -24000;
+    }
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
@@ -495,9 +533,9 @@ fn modifier_id(kind: Archetype, attr: i32) -> String {
 /// `collectEquipmentChanges` 的属性部分：先移除旧原型的修饰，再逐个加上新的。
 /// `multiply` 在官方里是 `ADD_MULTIPLIED_TOTAL`（`AttributeModifier.Operation` 的
 /// `add / addMultipliedBase / multiply` 分别对应前三种）。
-pub fn apply_modifiers(mob: &mut Mob, old: &[Archetype], new: &[Archetype]) {
+fn apply_modifiers(mob: &mut Mob, old: &[usize], new: &[usize]) {
     ensure_archetype_attributes(&mut mob.attributes);
-    for kind in old {
+    for kind in old.iter().filter_map(|&id| ARCHETYPES.get(id)) {
         let facts = facts(*kind);
         let mods = [
             (attribute::KNOCKBACK_RESISTANCE, -facts.knockback_resistance),
@@ -515,7 +553,7 @@ pub fn apply_modifiers(mob: &mut Mob, old: &[Archetype], new: &[Archetype]) {
             }
         }
     }
-    for kind in new {
+    for kind in new.iter().filter_map(|&id| ARCHETYPES.get(id)) {
         let facts = facts(*kind);
         let mods = [
             (
@@ -580,7 +618,10 @@ pub fn goals(navigation: &mut Navigation) -> GoalSelector {
         WrappedGoal {
             priority: 2,
             running: false,
-            goal: Goal::SulfurCubeTempt { player: None },
+            goal: Goal::SulfurCubeTempt {
+                player: None,
+                calm_down: 0,
+            },
         },
         WrappedGoal {
             priority: 3,
@@ -646,6 +687,33 @@ pub fn move_control_tick(me: &mut Entity, mob: &mut Mob) {
 }
 
 /// `SulfurCube.hasBodyItem()`：BODY 槽非空。
+/// `SulfurCube.travelInFluid` 在 `super.travelInFluid` 之后：吞了会浮的方块时按
+/// `0.2 * sin(tickCount * 0.4)` 上下摆，液面高度减 `getFluidJumpThreshold` 再加摆幅为正时
+/// 往上加 `min(1, 差) * 0.04` 的速度（水里看水面，否则看岩浆面）。
+///
+/// After `super.travelInFluid`, `SulfurCube.travelInFluid` bobs a cube holding a floating
+/// block by `0.2 * sin(tickCount * 0.4)`: when the fluid height minus
+/// `getFluidJumpThreshold` plus the bob is positive it adds `min(1, that) * 0.04` upwards
+/// (water when in water, lava otherwise).
+pub(crate) fn float_in_fluid(me: &mut Entity, mob: &Mob) {
+    if !has_body_item(mob) || !mob.sulfur_cube.floats_in_liquids {
+        return;
+    }
+    let bob = 0.2_f32 * mth::sin(f64::from(me.tick_count as f32 * 0.4_f32));
+    let tag = if me.in_water {
+        fluid_tags::WATER
+    } else {
+        fluid_tags::LAVA
+    };
+    let rise = super::living::fluid_height(mob, tag) - super::living::fluid_jump_threshold(mob)
+        + f64::from(bob);
+    if rise > 0.0 {
+        me.delta = me
+            .delta
+            .add(Vec3::new(0.0, rise.min(1.0) * f64::from(0.04_f32), 0.0));
+    }
+}
+
 pub fn has_body_item(mob: &Mob) -> bool {
     !mob.equipment.get(EquipmentSlot::Body).is_empty()
 }
@@ -660,6 +728,57 @@ pub fn is_swallowable(stack: &ItemStack) -> bool {
     !stack.is_empty()
         && mc_bamboo_data::item_tag(item_tags::SULFUR_CUBE_SWALLOWABLE.name)
             .is_some_and(|ids| ids.contains(&stack.item))
+}
+
+fn apply_pack_archetypes(mob: &mut Mob, table: &[sulfur::Archetype], old: &[usize], new: &[usize]) {
+    use super::attributes::{Modifier, Operation};
+    ensure_archetype_attributes(&mut mob.attributes);
+    for entry in old.iter().filter_map(|&id| table.get(id)) {
+        for m in &entry.modifiers {
+            mob.attributes.remove_modifier(m.attribute, &m.id);
+        }
+    }
+    let state = &mut mob.sulfur_cube;
+    for entry in new.iter().filter_map(|&id| table.get(id)) {
+        state.floats_in_liquids |= entry.buoyant;
+        if let Some(data) = entry.explosion {
+            state.explosion = Some(ExplosionData {
+                power: data.power as f32,
+                causes_fire: data.causes_fire,
+                fuse: data.fuse,
+            });
+        }
+        if let Some(contact) = &entry.contact {
+            state.contact_damages.push(ContactDamage {
+                damage_type: super::DamageKind::from_key(&contact.damage_type)
+                    .unwrap_or(super::DamageKind::Generic),
+                amount: contact.amount.clone(),
+                attribute_to_source: contact.attribute_to_source,
+            });
+        }
+        state.knockback_modifiers = KnockbackModifiers {
+            horizontal_power: entry.horizontal_power,
+            vertical_power: entry.vertical_power,
+        };
+        for m in &entry.modifiers {
+            let Some(instance) = mob.attributes.instance(m.attribute) else {
+                continue;
+            };
+            let operation = match m.operation {
+                AttributeOperation::AddValue => Operation::AddValue,
+                AttributeOperation::AddMultipliedBase => Operation::AddMultipliedBase,
+                AttributeOperation::AddMultipliedTotal => Operation::AddMultipliedTotal,
+            };
+            instance.remove_modifier(&m.id);
+            instance.modifiers.push(Modifier {
+                id: m.id.clone(),
+                amount: m.amount,
+                operation,
+                permanent: false,
+            });
+            instance.touch_sync();
+        }
+    }
 }
 
 /// `collectEquipmentChanges`：BODY 物品变化时重算原型派生值。
@@ -693,8 +812,14 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
     state.explosion = None;
     state.contact_damages.clear();
     state.knockback_modifiers = DEFAULT_KNOCKBACK_MODIFIERS;
-    state.sound_settings = DEFAULT_SOUND_SETTINGS;
-    for kind in &matching {
+    if with_sulfur_cubes(|table| apply_pack_archetypes(mob, table, &old_archetypes, &matching))
+        .is_some()
+    {
+        mob.sulfur_cube.archetypes = matching;
+        return;
+    }
+    let state = &mut mob.sulfur_cube;
+    for kind in matching.iter().filter_map(|&id| ARCHETYPES.get(id)) {
         let facts = facts(*kind);
         if facts.buoyant {
             state.floats_in_liquids = true;
@@ -706,7 +831,6 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
             state.contact_damages.push(damage);
         }
         state.knockback_modifiers = facts.knockback_modifiers;
-        state.sound_settings = facts.sound_settings;
     }
     apply_modifiers(mob, &old_archetypes, &matching);
     mob.sulfur_cube.archetypes = matching;
@@ -1078,6 +1202,20 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::En
     };
     if state.fuse == 0 {
         state.fuse = -1;
+        // 插件事件（Paper 的 `ExplosionPrimeEvent`，官方别的会炸的生物拒绝时都留下）：拒绝时
+        // 不炸、不死、不松拴绳，引信已经熄了，等下次再点燃。
+        // The plugin event: refused, it neither explodes nor dies nor drops its leash; the
+        // fuse is already out until it is primed again.
+        if ctx.blocks().block_game_rules().tnt_explodes
+            && crate::entity::hooks::rejects_explosion(
+                me,
+                mob.mob_type.entity_type(),
+                data.power,
+                data.causes_fire,
+            )
+        {
+            return;
+        }
         super::leash::drop_leash(me, mob, ctx);
         mob.dead = true;
         if ctx.blocks().block_game_rules().tnt_explodes {
@@ -1176,6 +1314,212 @@ pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) -> bool {
     true
 }
 
+/// `SulfurCube.knockback` 里读的攻击者（`DamageSource.getEntity()`）：`getEyePosition()`、
+/// `getLookAngle()` 和 `position()`。
+///
+/// The attacker (`DamageSource.getEntity()`) that `SulfurCube.knockback` reads: its
+/// `getEyePosition()`, `getLookAngle()` and `position()`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hitter {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub position: Vec3,
+}
+
+impl Hitter {
+    /// 按 uid 找攻击者：玩家读玩家视图，实体读公共行（生物带俯仰和自己的眼高，别的实体
+    /// 俯仰按 0、眼高按类型）。找不到时 `None`（官方这时 `getEntity()` 为空，走默认击退）。
+    ///
+    /// Look the attacker up by uid: players from the player view, entities from their public
+    /// row (mobs with their pitch and eye height, others with pitch 0 and the type's eye
+    /// height). `None` when absent, which takes the default knockback like a null entity.
+    pub fn of(
+        ctx: &dyn crate::entity::ctx::EntityCtx,
+        uid: crate::entity::EntityUid,
+    ) -> Option<Self> {
+        if let Some(player) = ctx.player(uid) {
+            return Some(Self::of_player(&player));
+        }
+        let mut found = None;
+        ctx.with_other(uid, &mut |public| {
+            let (pitch, eye_height) = match &public.kind {
+                crate::entity::KindPublic::Mob(mob) => (mob.x_rot, mob.eye_height),
+                kind => {
+                    let facts = usize::try_from(kind.entity_type())
+                        .ok()
+                        .and_then(|index| entity_types::FACTS.get(index));
+                    (0.0, facts.map_or(0.0, |facts| facts.eye_height))
+                }
+            };
+            found = Some(Self {
+                eye: public
+                    .position
+                    .add(Vec3::new(0.0, f64::from(eye_height), 0.0)),
+                look: Vec3::view_vector(public.yaw, pitch),
+                position: public.position,
+            });
+        });
+        found
+    }
+
+    /// 近战落地期间攻击者不在实体表里，直接读借出的那一行。
+    /// A melee attacker is out of the store while its hit lands. Read the held row.
+    pub(crate) fn held(me: &Entity, mob: &Mob) -> Self {
+        Self {
+            eye: me
+                .position
+                .add(Vec3::new(0.0, f64::from(mob.eye_height), 0.0)),
+            look: Vec3::view_vector(me.y_rot, mob.x_rot),
+            position: me.position,
+        }
+    }
+
+    /// 玩家攻击者：眼睛在脚下加眼高，视线是 `calculateViewVector(pitch, yaw)`。
+    ///
+    /// A player attacker: eyes at the feet plus the eye height, looking along
+    /// `calculateViewVector(pitch, yaw)`.
+    pub fn of_player(player: &crate::entity::ctx::PlayerView) -> Self {
+        Self {
+            eye: player
+                .position
+                .add(Vec3::new(0.0, f64::from(player.eye_height), 0.0)),
+            look: player.look_direction,
+            position: player.position,
+        }
+    }
+}
+
+/// `Vec2.rotate(angle)`：先算 `Mth.cos` / `Mth.sin`，在 `float` 上转。
+///
+/// `Vec2.rotate(angle)`: `Mth.cos` / `Mth.sin` first, rotated in `float`.
+fn rotate(x: f32, y: f32, angle: f64) -> (f32, f32) {
+    let (cos, sin) = (mth::cos(angle), mth::sin(angle));
+    (x * cos - y * sin, y * cos + x * sin)
+}
+
+/// `Mth.clampedMap(value, fromMin, fromMax, toMin, toMax)`。
+fn clamped_map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let t = (value - from_min) / (from_max - from_min);
+    if t < 0.0 {
+        to_min
+    } else if t > 1.0 {
+        to_max
+    } else {
+        mth::lerp(t, to_min, to_max)
+    }
+}
+
+/// `SulfurCube.knockback(strength, x, z, source, amount, extra)` 吞了方块、攻击者不为空时的
+/// 覆写：按攻击者视线和挨打位置把水平方向转 `1.6 ×` 夹角，再把水平 / 竖直力度按打在上半还是
+/// 下半挪 0.5、按两者高度差转 `0.8 ×` 仰角（不超过原型的力度），乘 `sqrt(amount)`（附加击退
+/// 再乘 `strength × 0.25`）和 `1 − 击退抗性`，水平乘 0.4、两个都夹到 ±128，最后
+/// `setDeltaMovement(dx − 推.x, dy + 竖直 × 1.2, dz − 推.z)` 并放原型的受击声。
+/// 没吞方块时返回假，调用方照默认击退。
+///
+/// The `SulfurCube.knockback(strength, x, z, source, amount, extra)` override for a cube
+/// holding a block with a non-null attacker: rotate the horizontal direction by `1.6 ×` the
+/// angle between the attacker's look and the hit, shift the horizontal / vertical power by up
+/// to 0.5 for a top or bottom hit, rotate by `0.8 ×` the elevation between the two (capped at
+/// the archetype's power), scale by `sqrt(amount)` (times `strength × 0.25` for extra
+/// knockback) and `1 − knockback resistance`, horizontal times 0.4, both clamped to ±128, then
+/// `setDeltaMovement(dx − push.x, dy + vertical × 1.2, dz − push.z)` and the archetype's hit
+/// sound. Returns false without a body item, leaving the default knockback to the caller.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    hitter: &Hitter,
+    strength: f64,
+    x: f64,
+    z: f64,
+    amount: f32,
+    extra: bool,
+) -> bool {
+    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
+        return false;
+    }
+    let modifiers = mob.sulfur_cube.knockback_modifiers;
+    let (h0, v0) = (modifiers.horizontal_power, modifiers.vertical_power);
+    let look = hitter.look.normalize();
+    let bounds = me.bounding_box();
+    let center = bounds.center();
+    // `applyHorizontalHitAngleScale(1.6, Vec2(x, z), eye, look, center)`。
+    let to_center = center.subtract(hitter.eye).normalize();
+    let angle = f64::atan2(
+        look.x * to_center.z - look.z * to_center.x,
+        look.x * to_center.x + look.z * to_center.z,
+    ) as f32;
+    let (dir_x, dir_z) = rotate(x as f32, z as f32, f64::from(angle * 1.6));
+    // `applyVerticalHitAnglePowerTransfer(0.5, h, v, eye, look, center, bbHeight)`。
+    let half = 0.5 * me.dimensions.1;
+    let top = center
+        .add(Vec3::new(0.0, f64::from(half), 0.0))
+        .subtract(hitter.eye)
+        .normalize();
+    let bottom = center
+        .add(Vec3::new(0.0, f64::from(-half), 0.0))
+        .subtract(hitter.eye)
+        .normalize();
+    let t = clamped_map(look.y, top.y, bottom.y, -1.0, 1.0) as f32;
+    let mut shift = (t * 0.5).abs();
+    if t < 0.0 {
+        shift = -shift;
+    }
+    let (h, v) = (h0 * (1.0 - shift), v0 * (1.0 + shift));
+    // `applyVerticalPositionAnglePowerRotation(0.8, h, v, h0, v0, hitter.position(), position())`。
+    let offset = me.position.subtract(hitter.position);
+    // `horizontalDistance()` 是 `Math.sqrt(x * x + z * z)`，不是 `hypot`。
+    let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt();
+    let elevation = f64::atan2(-offset.y, horizontal) as f32;
+    let (mut h, mut v) = rotate(h, v, f64::from(-elevation * 0.8));
+    let sx = if h0 > 0.0 { h.abs() / h0 } else { 0.0 };
+    let sy = if v0 > 0.0 { v.abs() / v0 } else { 0.0 };
+    let over = sx.max(sy);
+    if over > 1.0 {
+        h *= 1.0 / over;
+        v *= 1.0 / over;
+    }
+    let power = mth::sqrt_f32(amount) * if extra { strength as f32 * 0.25 } else { 1.0 };
+    h *= power;
+    v *= power;
+    let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE);
+    h *= (1.0 - resistance) as f32;
+    v *= (1.0 - resistance) as f32;
+    mob.knockback_sync = true;
+    let delta = me.delta;
+    let h = (h * 0.4).clamp(-128.0, 128.0);
+    let v = v.clamp(-128.0, 128.0);
+    let push = Vec3::new(f64::from(dir_x), 0.0, f64::from(dir_z))
+        .normalize()
+        .scale(f64::from(h));
+    me.delta = Vec3::new(
+        delta.x - push.x,
+        delta.y + f64::from(v) * 1.2,
+        delta.z - push.z,
+    );
+    let sound = mob
+        .sulfur_cube
+        .with_sound_settings(|settings| settings.hit_sound.clone());
+    archetype_sound(me, mob, sound);
+    true
+}
+
+/// `SulfurCube.hurtServer` 吞了方块时对 `#sulfur_cube_with_block_immune_to` 的免疫：
+/// 不掉血、不进受伤流程，只照 `dealDefaultKnockback(source, amount, true)` 挨一下击退
+/// （`#no_knockback` 的伤害连击退也没有），`hurtServer` 返回真。
+///
+/// `SulfurCube.hurtServer`'s immunity to `#sulfur_cube_with_block_immune_to` while holding a
+/// block: no health loss and none of the hurt flow, just the
+/// `dealDefaultKnockback(source, amount, true)` push (none for `#no_knockback`), and
+/// `hurtServer` returns true.
+pub fn immune_with_block(mob: &Mob, source: &super::DamageSource) -> bool {
+    mob.mob_type == MobType::SulfurCube
+        && has_body_item(mob)
+        && source
+            .kind
+            .in_tag("minecraft:sulfur_cube_with_block_immune_to")
+}
+
 /// `SulfurCube.hurtServer` 的点燃分支：装了方块且能爆炸、未点燃时，
 /// 火焰 / 着火箭 -> 普通引信，爆炸伤害 -> 短引信。
 pub fn prime_on_hurt(
@@ -1200,44 +1544,181 @@ pub fn prime_on_hurt(
     false
 }
 
-/// `SulfurCube.applyContactDamage` 的玩家那一半：HOT 原型在真被推到时
-/// 造成 1 点 `sulfur_cube_hot` 伤害。`attributeToSource=false` 时给玩家
-/// 归因到这只立方体，其它实体不归因。
-///
-/// The player half of `SulfurCube.applyContactDamage`: the HOT archetype deals
-/// one point of `sulfur_cube_hot` damage on contact.
+/// 已有攻击者视角时的 `SulfurCube.knockback`：`extra` 带附加击退的 `strength`。
+/// `SulfurCube.knockback` with a resolved attacker. `extra` carries the extra knockback strength.
+pub(crate) fn knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    hitter: Hitter,
+    direction: (f64, f64),
+    damage: f32,
+    extra: Option<f64>,
+) {
+    hit_knockback(
+        me,
+        mob,
+        &hitter,
+        extra.unwrap_or(0.0),
+        direction.0,
+        direction.1,
+        damage,
+        extra.is_some(),
+    );
+}
+
+fn archetype_sound(me: &Entity, mob: &mut Mob, sound: SoundRef) {
+    if mob.silent {
+        return;
+    }
+    match sound {
+        SoundRef::Registered(name) => super::living::play_sound(me, mob, name, 1.0, 1.0),
+        SoundRef::Inline { id, range } => mob.events.push(super::MobEvent::InlineSound {
+            location: id,
+            fixed_range: range,
+            volume: 1.0,
+            pitch: 1.0,
+            hostile: false,
+            position: me.position,
+        }),
+    }
+}
+
+fn player_push(
+    me: &mut Entity,
+    mob: &mut Mob,
+    position: Vec3,
+    height: f32,
+    speed: Vec3,
+    riding: bool,
+) -> bool {
+    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
+        return false;
+    }
+    let horizontal = me.position.subtract(position).multiply(1.0, 0.0, 1.0);
+    if horizontal.length() >= f64::from(1.3_f32)
+        || position.y > me.position.y + f64::from(me.dimensions.1)
+        || position.y + f64::from(height) <= me.position.y
+    {
+        return false;
+    }
+    let response = (1.0 - mob.attributes.value(attribute::KNOCKBACK_RESISTANCE)).max(0.0);
+    let direction = horizontal.normalize().scale(response);
+    let up = if me.on_ground {
+        response * f64::from(0.3_f32)
+    } else {
+        0.0
+    };
+    let scale = if riding { 0.16_f32 } else { 0.3_f32 };
+    let impulse = Vec3::new(direction.x, up, direction.z)
+        .scale((speed.length() * 2.0 * f64::from(scale)).clamp(0.0, 0.5));
+    if !impulse.length_sqr().is_finite() {
+        return false;
+    }
+    mob.knockback_sync = true;
+    if mob.sulfur_cube.push_sound_cooldown <= 0
+        && let Some((sound, cooldown)) = mob.sulfur_cube.with_sound_settings(|settings| {
+            let threshold = settings.push_sound_impulse_threshold;
+            (impulse.length_sqr() > f64::from(threshold * threshold)).then(|| {
+                (
+                    settings.push_sound.clone(),
+                    (settings.push_sound_cooldown * 20.0) as i32,
+                )
+            })
+        })
+    {
+        mob.sulfur_cube.push_sound_cooldown = cooldown;
+        archetype_sound(me, mob, sound);
+    }
+    me.delta = me.delta.add(impulse);
+    true
+}
+
+/// 玩家推动立方体，距离按根载具计算，速度按玩家或直接载具计算。
+/// Push from the root vehicle's position at the player's or direct vehicle's known speed.
 pub fn contact_player_touch(
     world: &mut crate::world::World<'_>,
     uid: crate::entity::EntityUid,
     player: crate::entity::EntityUid,
 ) -> bool {
-    use crate::entity::mob::{DamageKind, DamageSource};
+    use crate::entity::mob::DamageSource;
+    let Some(view) = world.level().player_view(player) else {
+        return false;
+    };
+    let mut position = view.position;
+    let mut height = view.height;
+    let mut speed = view.combat.known_movement;
+    let mut vehicle = view.combat.vehicle;
+    for depth in 0..64 {
+        let Some(id) = vehicle.take() else { break };
+        world.level().with_entity_public(id, &mut |other| {
+            position = other.position;
+            height = other.kind.dimensions().1;
+            if depth == 0 {
+                speed = super::living::rider_input_for(other, |id| world.level().player_view(id))
+                    .unwrap_or(other.known_speed);
+            }
+            vehicle = other.vehicle;
+        });
+    }
+    let mut damages = false;
+    world.with_entity_mut(uid, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            damages = player_push(
+                me,
+                mob,
+                position,
+                height,
+                speed,
+                view.combat.vehicle.is_some(),
+            ) && !mob.sulfur_cube.contact_damages.is_empty();
+        });
+    });
+    if !damages {
+        return false;
+    }
     let Some(entity) = world.entity(uid) else {
         return false;
     };
     let Some(mob) = entity.kind.mob() else {
         return false;
     };
-    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
-        return false;
-    }
-    let damages: Vec<f32> = mob
-        .sulfur_cube
-        .contact_damages
-        .iter()
-        .map(|entry| entry.amount)
-        .collect();
-    if damages.is_empty() {
-        return false;
-    }
     let attacker = entity.clone().split().public;
-    let mut source = DamageSource::environment(DamageKind::SulfurCubeHot);
-    source.attacker = Some(uid);
-    source.direct = Some(uid);
-    source.attacker_uuid = Some(entity.uuid);
-    source.position = Some(entity.position);
     let mut hurt = false;
-    for amount in damages {
+    for entry in &mob.sulfur_cube.contact_damages {
+        let mut source = DamageSource::environment(entry.damage_type);
+        source.attacker = Some(uid);
+        source.direct = Some(uid);
+        source.attacker_uuid = Some(entity.uuid);
+        source.position = Some(entity.position);
+        let mut amount = 0.0;
+        if let FloatProvider::Constant(value) = entry.amount {
+            amount = value;
+        } else {
+            world.with_entity_mut(uid, &mut |cube| {
+                let random = &mut cube.random;
+                amount = match entry.amount {
+                    FloatProvider::Constant(value) => value,
+                    FloatProvider::Uniform {
+                        min_inclusive,
+                        max_exclusive,
+                    } => random.next_float() * (max_exclusive - min_inclusive) + min_inclusive,
+                    FloatProvider::ClampedNormal {
+                        mean,
+                        deviation,
+                        min,
+                        max,
+                    } => mc_bamboo_core::mth::clamp_f32(
+                        mean + random.next_gaussian() as f32 * deviation,
+                        min,
+                        max,
+                    ),
+                    FloatProvider::Trapezoid { min, max, plateau } => {
+                        let half = (max - min - plateau) * 0.5;
+                        min + random.next_float() * (max - min - half) + random.next_float() * half
+                    }
+                };
+            });
+        }
         hurt |= world.hurt_player_from_mob(player, source, amount, Some(&attacker));
     }
     hurt
@@ -1247,6 +1728,101 @@ pub fn contact_player_touch(
 mod tests {
     use super::*;
     use mc_bamboo_data::items;
+
+    #[test]
+    fn a_detached_melee_attacker_still_supplies_the_hit_angle() {
+        use crate::entity::mob::{DamageKind, DamageSource};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut target = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        target
+            .with_mob(|me, mob| equip_item(me, mob, &ItemStack::new(items::DIRT, 1)))
+            .unwrap()
+            .unwrap();
+        let id = world.spawn_entity(target);
+        let mut actor = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.0, 0.0, -3.0));
+        actor.id = 9001;
+        let mut source = DamageSource::environment(DamageKind::MobAttack);
+        source.position = Some(actor.position);
+        source.attacker = Some(actor.id);
+        actor
+            .with_mob(|me, mob| {
+                assert!(world.hurt_mob_with_actor(id, source, 9.0, Some((me, mob))));
+            })
+            .unwrap();
+        let target = world.entity(id).unwrap();
+        assert_eq!(target.delta.z, f64::from(0.4125_f32 * 3.0 * 2.0 * 0.4));
+        assert!(target.kind.mob().unwrap().knockback_sync);
+    }
+
+    #[test]
+    fn aimed_knockback_preserves_motion_and_scales_extra_hits() {
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        equip_item(&mut me, &mut mob, &ItemStack::new(items::DIRT, 1)).unwrap();
+        mob.events.clear();
+        let view = Hitter {
+            position: Vec3::new(0.0, 0.0, -2.0),
+            eye: Vec3::new(0.0, me.bounding_box().center().y, -2.0),
+            look: Vec3::new(0.0, 0.0, 1.0),
+        };
+        me.delta = Vec3::new(1.0, 0.5, -0.25);
+        knockback(&mut me, &mut mob, view, (0.0, -2.0), 4.0, None);
+        let up = f64::from(0.09_f32 * 2.0 * 2.0) * 1.2;
+        let forward = f64::from(0.4125_f32 * 2.0 * 2.0 * 0.4);
+        assert_eq!(me.delta, Vec3::new(1.0, 0.5 + up, -0.25 + forward));
+        assert!(mob.knockback_sync);
+        assert!(matches!(
+            mob.events.as_slice(),
+            [super::super::MobEvent::Sound {
+                sound: "minecraft:entity.sulfur_cube.regular.hit",
+                ..
+            }]
+        ));
+        let previous = me.delta;
+        mob.silent = true;
+        knockback(&mut me, &mut mob, view, (0.0, -2.0), 4.0, Some(0.5));
+        assert_eq!(
+            me.delta,
+            previous.add(Vec3::new(0.0, up / 8.0, forward / 8.0))
+        );
+        assert_eq!(mob.events.len(), 1);
+    }
+
+    #[test]
+    fn player_push_applies_the_distance_gate_speed_cap_and_sound_cooldown() {
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        let at = Vec3::new(-1.0, 0.0, 0.0);
+        let speed = Vec3::new(0.0, 0.0, 2.0);
+        assert!(!player_push(&mut me, &mut mob, at, 1.8, speed, false));
+        equip_item(&mut me, &mut mob, &ItemStack::new(items::DIRT, 1)).unwrap();
+        mob.events.clear();
+        me.on_ground = true;
+        for excluded in [
+            Vec3::new(f64::from(1.3_f32), 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        ] {
+            assert!(!player_push(&mut me, &mut mob, excluded, 1.0, speed, false));
+        }
+        assert!(player_push(&mut me, &mut mob, at, 1.8, speed, false));
+        assert_eq!(me.delta, Vec3::new(1.0, f64::from(0.3_f32), 0.0));
+        assert_eq!(mob.sulfur_cube.push_sound_cooldown, 10);
+        assert!(mob.knockback_sync);
+        me.on_ground = false;
+        let moving = Vec3::new(0.0, 0.0, 1.0);
+        assert!(player_push(&mut me, &mut mob, at, 1.8, moving, true));
+        assert_eq!(me.delta.x, 1.0 + 4.0 * f64::from(0.16_f32));
+        assert_eq!(me.delta.y, f64::from(0.3_f32));
+        assert!(matches!(
+            mob.events.as_slice(),
+            [super::super::MobEvent::Sound {
+                sound: "minecraft:entity.sulfur_cube.regular.push",
+                ..
+            }]
+        ));
+    }
 
     #[test]
     fn archetype_table_matches_the_bootstrap_constants() {
@@ -1259,7 +1835,10 @@ mod tests {
         assert_eq!(facts(Archetype::Light).air_drag, 1.8);
         assert!(!facts(Archetype::SlowBouncy).buoyant);
         assert_eq!(facts(Archetype::Explosive).explosion.unwrap().fuse, 120);
-        assert_eq!(facts(Archetype::Hot).contact_damage.unwrap().amount, 1.0);
+        assert_eq!(
+            facts(Archetype::Hot).contact_damage.unwrap().amount,
+            FloatProvider::Constant(1.0)
+        );
         assert!(facts(Archetype::Bouncy).explosion.is_none());
         assert_eq!(DEFAULT_KNOCKBACK_MODIFIERS.horizontal_power, 0.33);
         assert_eq!(DEFAULT_SOUND_SETTINGS.push_sound_impulse_threshold, 0.2);
@@ -1269,15 +1848,15 @@ mod tests {
     fn item_tags_pick_the_expected_archetypes() {
         assert_eq!(
             matching_archetypes(&ItemStack::new(items::DIRT, 1)),
-            vec![Archetype::Regular]
+            vec![Archetype::Regular as usize]
         );
         assert_eq!(
             matching_archetypes(&ItemStack::new(items::TNT, 1)),
-            vec![Archetype::Explosive]
+            vec![Archetype::Explosive as usize]
         );
         assert_eq!(
             matching_archetypes(&ItemStack::new(items::MAGMA_BLOCK, 1)),
-            vec![Archetype::Hot]
+            vec![Archetype::Hot as usize]
         );
         assert!(matching_archetypes(&ItemStack::empty()).is_empty());
         assert!(is_swallowable(&ItemStack::new(items::DIRT, 1)));
@@ -1287,11 +1866,32 @@ mod tests {
     /// 一只点燃、下一刻引信归零的 TNT 立方体（不动脑子），带盘旋效果；跑两刻后返回
     /// （石头还在不在、立方体还在不在、这期间的爆炸包样式）。
     fn fuse_out(tnt_explodes: bool) -> (bool, bool, Vec<crate::ExplosionStyle>) {
+        fuse_out_heard(tnt_explodes, false).0
+    }
+
+    /// 同上，`refuse` 时装一个拒绝爆炸开始事件的监听方，并在精确驱动的绑定下跑；
+    /// 另外交回立方体的 `fuse` 和收到的事件。
+    ///
+    /// As above; with `refuse` a listener refusing the explosion prime event is installed and
+    /// the ticks run under the precise drive's binding. Also returns the cube's fuse and the
+    /// events seen.
+    #[allow(clippy::type_complexity)]
+    fn fuse_out_heard(
+        tnt_explodes: bool,
+        refuse: bool,
+    ) -> (
+        (bool, bool, Vec<crate::ExplosionStyle>),
+        Option<i32>,
+        Vec<&'static str>,
+    ) {
         use crate::{BlockTicks, World, entity::mob::effects::EffectInstance, state::BlockState};
         use mc_bamboo_core::BlockPos;
         use mc_bamboo_data::{blocks, registries::mob_effect};
         let mut level = crate::testing::TestLevel::new();
         level.rules.tnt_explodes = tnt_explodes;
+        let sink = refuse.then(|| {
+            crate::entity::hooks::testing::listen(&mut level, crate::entity::hooks::PRIME, true)
+        });
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         for x in -4..=4 {
@@ -1316,19 +1916,372 @@ mod tests {
         let cube = world.spawn_entity(cube);
         world.drain_effects();
         let mut styles = Vec::new();
+        let hooks = world.level().entity_hooks().clone();
         for _ in 0..2 {
-            world.tick_entities();
+            hooks.scope(|| world.tick_entities());
             for effect in world.drain_effects() {
                 if let crate::Effect::Explode { style, .. } = effect {
                     styles.push(style);
                 }
             }
         }
+        let fuse = world
+            .entity(cube)
+            .and_then(|e| e.kind.mob().map(|mob| mob.sulfur_cube.fuse));
         (
-            world.block_state(stone).is(blocks::STONE),
-            world.entity(cube).is_some(),
-            styles,
+            (
+                world.block_state(stone).is(blocks::STONE),
+                world.entity(cube).is_some(),
+                styles,
+            ),
+            fuse,
+            sink.map_or_else(Vec::new, |sink| crate::entity::hooks::testing::seen(&sink)),
         )
+    }
+
+    /// 爆炸开始事件被拒绝：立方体不炸、不死（不放盘旋的风爆），引信熄成 -1；`tntExplodes`
+    /// 关着时本来就不炸，不问。
+    ///
+    /// A refused explosion prime: the cube neither explodes nor dies (no wind burst) and its
+    /// fuse goes out to -1; with `tntExplodes` off it never explodes and is not asked.
+    #[test]
+    fn a_refused_fuse_explosion_keeps_the_cube() {
+        let ((stone, cube, styles), fuse, seen) = fuse_out_heard(true, true);
+        assert!(stone && cube);
+        assert!(styles.is_empty());
+        assert_eq!(fuse, Some(-1));
+        assert_eq!(seen, vec!["explosion_prime"]);
+        let ((_, cube, _), _, seen) = fuse_out_heard(false, true);
+        assert!(!cube);
+        assert!(seen.is_empty());
+    }
+
+    /// 一只吞了石头的硫磺方块怪和一个与它中心同高、正对着它、从 -x 一侧打来的攻击者。
+    fn cube_and_hitter(look_at_top: bool) -> (Entity, Hitter) {
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+        });
+        let center = cube.bounding_box().center();
+        let eye = center.subtract(Vec3::new(3.0, 0.0, 0.0));
+        let half = f64::from(0.5 * cube.dimensions.1);
+        let look = if look_at_top {
+            center
+                .add(Vec3::new(0.0, half, 0.0))
+                .subtract(eye)
+                .normalize()
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        // 脚和方块怪同高：竖直仰角为 0。
+        let position = Vec3::new(eye.x, cube.position.y, eye.z);
+        (
+            cube,
+            Hitter {
+                eye,
+                look,
+                position,
+            },
+        )
+    }
+
+    /// `SulfurCube.knockback` 正对中心打：方向不转、力度照原型，`sqrt(amount)`、水平再乘 0.4、
+    /// 竖直乘 1.2，往远离攻击者的方向推，放原型受击声。空着的方块怪不走覆写。
+    ///
+    /// `SulfurCube.knockback` aimed at the centre: no turn, the archetype's powers, times
+    /// `sqrt(amount)`, horizontal times 0.4 and vertical times 1.2, pushed away from the
+    /// attacker with the archetype's hit sound. An empty cube keeps the default knockback.
+    #[test]
+    fn a_cube_holding_a_block_takes_the_archetype_knockback() {
+        let (mut cube, hitter) = cube_and_hitter(false);
+        cube.with_mob(|me, mob| {
+            let modifiers = mob.sulfur_cube.knockback_modifiers;
+            let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE) as f32;
+            mob.events.clear();
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 4.0, false));
+            let h = modifiers.horizontal_power * 2.0 * (1.0 - resistance) * 0.4;
+            let v = modifiers.vertical_power * 2.0 * (1.0 - resistance);
+            assert_eq!(me.delta, Vec3::new(f64::from(h), f64::from(v) * 1.2, 0.0));
+            assert!(mob.knockback_sync);
+            let hit = mob
+                .sulfur_cube
+                .with_sound_settings(|settings| settings.hit_sound.clone());
+            assert!(mob.events.iter().any(|event| matches!(
+                (event, &hit),
+                (crate::entity::mob::MobEvent::Sound { sound, .. }, SoundRef::Registered(expected))
+                    if sound == expected
+            )));
+            // 附加击退（`extra`）再乘 `strength × 0.25`。
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 2.0, -3.0, 0.0, 4.0, true));
+            assert_eq!(
+                me.delta,
+                Vec3::new(f64::from(h * 0.5), f64::from(v * 0.5) * 1.2, 0.0)
+            );
+            mob.equipment.set(EquipmentSlot::Body, ItemStack::empty());
+            assert!(!hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 4.0, false));
+        });
+    }
+
+    /// 打在顶上：`applyVerticalHitAnglePowerTransfer` 把竖直力度挪一半给水平（1.5 / 0.5），
+    /// 超过原型力度后按比例缩回，水平回到原型值、竖直剩三分之一。
+    ///
+    /// A hit on the top: `applyVerticalHitAnglePowerTransfer` moves half the vertical power to
+    /// the horizontal (1.5 / 0.5), then the cap scales back so the horizontal returns to the
+    /// archetype's value and the vertical keeps a third.
+    #[test]
+    fn a_hit_on_the_top_trades_lift_for_push_within_the_cap() {
+        let (mut cube, hitter) = cube_and_hitter(true);
+        cube.with_mob(|me, mob| {
+            let modifiers = mob.sulfur_cube.knockback_modifiers;
+            let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE);
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 1.0, false));
+            let h = f64::from(modifiers.horizontal_power) * (1.0 - resistance) * 0.4;
+            let v = f64::from(modifiers.vertical_power) / 3.0 * (1.0 - resistance) * 1.2;
+            assert!((me.delta.x - h).abs() < 1e-6, "{} vs {h}", me.delta.x);
+            assert!((me.delta.y - v).abs() < 1e-6, "{} vs {v}", me.delta.y);
+            assert_eq!(me.delta.z, 0.0);
+        });
+    }
+
+    fn pushing_player(uid: i32, position: Vec3, known: Vec3) -> crate::entity::ctx::PlayerView {
+        crate::entity::ctx::PlayerView {
+            main_arm_right: true,
+            fall_flying: false,
+            shoulder_left: None,
+            shoulder_right: None,
+            uid,
+            uuid: Some([1; 16]),
+            position,
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::default(),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            game_mode: 0,
+            mining_fatigue: None,
+            creative: false,
+            flying: false,
+            explosion_knockback_resistance: 0.0,
+            sneaking: false,
+            sprinting: false,
+            swimming: false,
+            invisible: false,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            combat: crate::entity::ctx::PlayerCombat {
+                known_movement: known,
+                ..Default::default()
+            },
+            effects: Default::default(),
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    /// 从世界里取玩家的位置、身高和已知速度，推一下方块怪（没骑东西）。
+    ///
+    /// Push the cube with the player's position, height and known speed from the world, not
+    /// riding.
+    fn push_from(
+        world: &mut crate::World<'_>,
+        uid: crate::entity::EntityUid,
+        player: crate::entity::EntityUid,
+    ) -> bool {
+        let view = world.level().player_view(player).unwrap();
+        let mut pushed = false;
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|me, mob| {
+                pushed = player_push(
+                    me,
+                    mob,
+                    view.position,
+                    view.height,
+                    view.combat.known_movement,
+                    false,
+                );
+            });
+        });
+        pushed
+    }
+
+    /// `SulfurCube.playerPush`：走着的玩家从 -x 一侧挤过来（已知速度 0.5），吞了方块的方块怪
+    /// 被推开 `(1, 0.3, 0) × (1 − 击退抗性) × clamp(0.5 × 2 × 0.3)`（在地上才有竖直），冲量
+    /// 超过推声阈值放推声、冷却置 `20 × 秒数`；冷却期间再推不放声。离得太远或空着都不推。
+    ///
+    /// `SulfurCube.playerPush`: a walking player squeezing in from -x (known speed 0.5) pushes
+    /// a cube holding a block by `(1, 0.3, 0) × (1 − resistance) × clamp(0.5 × 2 × 0.3)` (the
+    /// lift only on the ground); an impulse over the push threshold plays the push sound and
+    /// sets the cooldown to `20 ×` the seconds, and a push during the cooldown is silent. Too
+    /// far away or an empty cube means no push.
+    #[test]
+    fn a_walking_player_squeezes_a_cube_holding_a_block_away() {
+        use crate::{BlockTicks, World};
+        let mut level = crate::testing::TestLevel::new();
+        level.players.push(pushing_player(
+            7,
+            Vec3::new(-0.5, 64.0, 0.5),
+            Vec3::new(0.5, 0.0, 0.0),
+        ));
+        level.players.push(pushing_player(
+            8,
+            Vec3::new(-3.0, 64.0, 0.5),
+            Vec3::new(0.5, 0.0, 0.0),
+        ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+            me.on_ground = true;
+        });
+        let uid = world.spawn_entity(cube);
+        let read = |world: &World| {
+            world
+                .entity(uid)
+                .and_then(|mut entity| {
+                    entity.with_mob(|me, mob| {
+                        (
+                            me.delta,
+                            mob.sulfur_cube.push_sound_cooldown,
+                            mob.events
+                                .iter()
+                                .filter(|event| {
+                                    let push = mob.sulfur_cube.with_sound_settings(|settings| {
+                                        settings.push_sound.clone()
+                                    });
+                                    matches!(
+                                        (event, &push),
+                                        (
+                                            crate::entity::mob::MobEvent::Sound { sound, .. },
+                                            SoundRef::Registered(expected),
+                                        ) if sound == expected
+                                    )
+                                })
+                                .count(),
+                            mob.attributes.value(attribute::KNOCKBACK_RESISTANCE),
+                            mob.sulfur_cube.with_sound_settings(|settings| {
+                                (
+                                    settings.push_sound_impulse_threshold,
+                                    settings.push_sound_cooldown,
+                                )
+                            }),
+                        )
+                    })
+                })
+                .unwrap()
+        };
+        assert!(!push_from(&mut world, uid, 8), "1.3 格外不推");
+        assert!(push_from(&mut world, uid, 7));
+        let (delta, cooldown, sounds, resistance, settings) = read(&world);
+        let factor = (1.0 - resistance).max(0.0);
+        let speed = (0.5 * 2.0 * f64::from(0.3_f32)).clamp(0.0, 0.5);
+        let expected = Vec3::new(factor, factor * f64::from(0.3_f32), 0.0).scale(speed);
+        assert_eq!(delta, expected);
+        let (threshold, cooldown_seconds) = settings;
+        let loud = expected.length_sqr() > f64::from(threshold * threshold);
+        assert_eq!(sounds, usize::from(loud));
+        if loud {
+            assert_eq!(cooldown, (cooldown_seconds * 20.0) as i32);
+            assert!(push_from(&mut world, uid, 7));
+            let (_, _, sounds, _, _) = read(&world);
+            assert_eq!(sounds, 1, "冷却期间不再放推声");
+        }
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|_, mob| {
+                mob.equipment.set(EquipmentSlot::Body, ItemStack::empty());
+            });
+        });
+        assert!(!push_from(&mut world, uid, 7), "空着的方块怪不被挤");
+    }
+
+    /// `SulfurCube.hurtServer`：吞了方块时对 `#sulfur_cube_with_block_immune_to`（摔落）
+    /// 不掉血但返回真；空着时照常掉血。
+    ///
+    /// `SulfurCube.hurtServer`: holding a block, `#sulfur_cube_with_block_immune_to` (a fall)
+    /// costs no health yet returns true; an empty cube takes the damage.
+    #[test]
+    fn a_block_makes_the_cube_immune_to_its_damage_tag() {
+        use crate::entity::mob::{DamageKind, DamageSource};
+        use crate::{BlockTicks, World};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for holding in [true, false] {
+            let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+            cube.with_mob(|me, mob| {
+                if holding {
+                    assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+                }
+            });
+            let uid = world.spawn_entity(cube);
+            let before = world
+                .entity(uid)
+                .and_then(|mut e| e.with_mob(|_, mob| mob.health))
+                .unwrap();
+            assert!(world.hurt_mob(uid, DamageSource::environment(DamageKind::Fall), 2.0));
+            let after = world
+                .entity(uid)
+                .and_then(|mut e| e.with_mob(|_, mob| mob.health))
+                .unwrap();
+            if holding {
+                assert_eq!(after, before, "吞了方块时摔落不掉血");
+            } else {
+                assert!(after < before, "空着时照常掉血");
+            }
+        }
+    }
+
+    /// 吞了方块的硫磺方块怪：`maxUpStep` 为 0；`getFluidJumpThreshold` 是 `getBbHeight() * 0.2`；
+    /// `travelInFluid` 按 `0.2 * sin(tickCount * 0.4)` 往上加 `min(1, 差) * 0.04`。
+    /// 不会浮的方块（`floatsInLiquids` 假）不加速度。旋风人的跳液阈值是眼高。
+    ///
+    /// A sulfur cube holding a block: `maxUpStep` is 0, `getFluidJumpThreshold` is
+    /// `getBbHeight() * 0.2`, and `travelInFluid` adds `min(1, rise) * 0.04` upwards with a
+    /// `0.2 * sin(tickCount * 0.4)` bob; a non-floating block adds nothing. A breeze's fluid
+    /// jump threshold is its eye height.
+    #[test]
+    fn a_cube_holding_a_block_steps_nowhere_and_bobs_in_water() {
+        use super::super::{FluidTracker, living};
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            let step = living::max_up_step(mob);
+            assert!(step > 0.0, "空着时按属性");
+            mob.equipment
+                .set(EquipmentSlot::Body, ItemStack::new(items::STONE, 1));
+            assert_eq!(living::max_up_step(mob), 0.0);
+            let height = f64::from(mob.dimensions().1);
+            assert_eq!(living::fluid_jump_threshold(mob), height * 0.2);
+            me.in_water = true;
+            me.tick_count = 0;
+            mob.fluid_trackers.push(FluidTracker {
+                fluid: mc_bamboo_data::registries::fluid::WATER,
+                height: 0.5,
+                eyes_inside: false,
+            });
+            mob.sulfur_cube.floats_in_liquids = false;
+            me.delta = Vec3::default();
+            float_in_fluid(me, mob);
+            assert_eq!(me.delta, Vec3::default(), "不会浮的方块不加速度");
+            mob.sulfur_cube.floats_in_liquids = true;
+            float_in_fluid(me, mob);
+            let rise = (0.5 - height * 0.2).min(1.0) * f64::from(0.04_f32);
+            assert_eq!(me.delta, Vec3::new(0.0, rise, 0.0));
+        });
+        let breeze = Mob::new(MobType::Breeze);
+        assert_eq!(
+            super::super::living::fluid_jump_threshold(&breeze),
+            f64::from(breeze.eye_height)
+        );
     }
 
     /// `tickFuse`：`tntExplodes` 开着才炸（石头没了），关着只消失；两种情况都跑
@@ -1368,12 +2321,15 @@ mod tests {
         assert!(!has_body_item(&mob));
         assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::TNT, 1)).is_some());
         assert!(has_body_item(&mob));
-        assert_eq!(mob.sulfur_cube.archetypes, vec![Archetype::Explosive]);
+        assert_eq!(
+            mob.sulfur_cube.archetypes,
+            vec![Archetype::Explosive as usize]
+        );
         assert_eq!(mob.sulfur_cube.explosion.unwrap().power, 3.0);
         // 同种物品拒绝，换成别的物品会重生原型。
         assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::TNT, 1)).is_none());
         assert!(equip_item(&mut me, &mut mob, &ItemStack::new(items::MAGMA_BLOCK, 1)).is_some());
-        assert_eq!(mob.sulfur_cube.archetypes, vec![Archetype::Hot]);
+        assert_eq!(mob.sulfur_cube.archetypes, vec![Archetype::Hot as usize]);
         assert_eq!(mob.sulfur_cube.contact_damages.len(), 1);
         assert!(mob.sulfur_cube.explosion.is_none());
     }
@@ -1417,5 +2373,65 @@ mod tests {
             passenger_offset(&mob),
             Vec3::new(0.0, f64::from(0.49_f32) * 2.0, 0.0)
         );
+    }
+}
+
+#[cfg(test)]
+mod immunity_tests {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    use super::*;
+    use crate::{
+        BlockTicks, World,
+        entity::mob::{DamageKind, DamageSource},
+    };
+
+    /// 打一只（吞着泥土或空着的）硫磺方块怪，返回（受理没有、血量、水平速度）。
+    fn hit(swallowed: bool, source: DamageSource) -> (bool, f32, (f64, f64)) {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            mob.no_ai = true;
+            if swallowed {
+                assert!(equip_item(me, mob, &ItemStack::new(items::DIRT, 1)).is_some());
+            }
+        });
+        let cube = world.spawn_entity(cube);
+        let health = world
+            .entity(cube)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("立方体在");
+        let accepted = world.hurt_mob(cube, source, 4.0);
+        let entity = world.entity(cube).expect("立方体在");
+        let after = entity.kind.mob().map(|mob| mob.health).expect("是生物");
+        assert!(after <= health);
+        (accepted, health - after, (entity.delta.x, entity.delta.z))
+    }
+
+    /// `SulfurCube.hurtServer`：吞着方块时 `#sulfur_cube_with_block_immune_to` 里的玩家攻击
+    /// 不掉血、照样击退（朝远离攻击者的方向）、返回真；标签外的魔法照常掉血；空肚子的立方体
+    /// 被玩家打照常掉血。
+    ///
+    /// `SulfurCube.hurtServer`: holding a block, a player attack (in
+    /// `#sulfur_cube_with_block_immune_to`) deals nothing, still knocks it back away from the
+    /// attacker and returns true; magic outside the tag hurts as usual, and so does a player
+    /// attack on an empty cube.
+    #[test]
+    fn a_cube_holding_a_block_shrugs_off_tagged_damage() {
+        let attack = || DamageSource::player(9_999, Vec3::new(-1.5, 64.0, 0.5), false);
+        let (accepted, lost, (dx, dz)) = hit(true, attack());
+        assert!(accepted);
+        assert_eq!(lost, 0.0);
+        assert!(dx > 0.0 && dz == 0.0, "{dx} {dz}");
+
+        let (_, lost, _) = hit(true, DamageSource::environment(DamageKind::Magic));
+        assert!(lost > 0.0);
+
+        let (accepted, lost, _) = hit(false, attack());
+        assert!(accepted && lost > 0.0);
     }
 }

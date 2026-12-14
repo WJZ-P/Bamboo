@@ -292,6 +292,7 @@ pub struct Recording<'a> {
     dispatch_depth: Cell<u32>,
     /// 最外层游戏事件开始分发前的记账模式。
     dispatch_mode: Cell<crate::level::RecordMode>,
+    navigation_mode: Cell<crate::level::RecordMode>,
     /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
     /// 不再多一次虚调用。
     ///
@@ -370,6 +371,7 @@ impl<'a> Recording<'a> {
             counted: Cell::new(0),
             dispatch_depth: Cell::new(0),
             dispatch_mode: Cell::new(crate::level::RecordMode::Off),
+            navigation_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
         }
     }
@@ -869,7 +871,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::SignChanged { .. } => 6,
         Effect::SignWaxed { .. } => 7,
         Effect::OpenSignEditor { .. } => 8,
+        Effect::SignClickCommands { .. } => 74,
         Effect::Sound { .. } => 9,
+        Effect::EntitySound(_) => 73,
         Effect::LevelEvent { .. } => 10,
         Effect::GlobalLevelEvent { .. } => 39,
         Effect::NoteBlockPlayed { .. } => 11,
@@ -878,7 +882,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PageTurned { .. } => 14,
         Effect::DispenserEquipped { .. } => 15,
         Effect::CampfireChanged { .. } => 16,
+        Effect::SpawnerDisabled => 87,
         Effect::Overlay { .. } => 17,
+        Effect::OverlayText(_) => 86,
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
         Effect::StartedRiding { .. } => 70,
@@ -887,12 +893,14 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
+        Effect::TestBlockLog { .. } => 75,
         Effect::HurtPlayer { .. } => 20,
         Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
-        Effect::LightningFirePlayer { .. } => 71,
+        Effect::LightningFirePlayer { .. } => 77,
         Effect::PlayerEffect { .. } => 22,
+        Effect::AxolotlSupport { .. } => 72,
         Effect::HealPlayer { .. } => 23,
         Effect::DestroyProgress { .. } => 24,
         Effect::BredAnimals { .. } => 25,
@@ -901,6 +909,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::KilledByArrow { .. } => 28,
         Effect::EnderPearlTeleport { .. } => 29,
         Effect::GuardianElderEffect { .. } => 30,
+        Effect::LocateDolphinTreasure { .. } => 89,
         Effect::VibrationParticle { .. } => 31,
         Effect::TrailParticle { .. } => 69,
         Effect::Explode { .. } => 32,
@@ -909,18 +918,23 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaiderDied { .. } => 35,
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
+        Effect::OptionParticles { .. } => 84,
+        Effect::InlineSound { .. } => 85,
         Effect::BlockParticles { .. } => 60,
-        Effect::Snowflake(_) => 70,
+        Effect::Snowflake(_) => 78,
         Effect::Firework { .. } => 38,
         Effect::SpearDismountPlayer { .. } => 61,
-        Effect::BoatBubbleEvent { .. } => 39,
+        Effect::BoatBubbleEvent { .. } => 80,
         Effect::ConstructBeacon { .. } => 40,
         Effect::ConduitChanged { .. } => 41,
+        Effect::ShelfChanged { .. } => 79,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
-        Effect::TakeItemEntity { .. } => 60,
+        Effect::EndTracking(_) => 90,
+        Effect::TakeItemEntity { .. } => 81,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
+        Effect::FallingBlockLanded { .. } => 76,
         Effect::FallingBlockData { .. } => 46,
         Effect::AwardCustomStat { .. } => 47,
         Effect::ExtinguishPlayer { .. } => 48,
@@ -932,12 +946,18 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EnderDragonUpdated { .. } => 54,
         Effect::DragonRespawnTry => 59,
         Effect::EndPortalTransit { .. } => 58,
-        Effect::EndGatewayTransit { .. } => 59,
-        Effect::Advancement { .. } => 60,
+        Effect::EndGatewayTransit { .. } => 82,
+        Effect::Advancement { .. } => 83,
         Effect::ResolveThrownPickup { .. } => 62,
     };
     tag.hash(&mut hasher);
     match *effect {
+        Effect::EndTracking(uid) => uid.hash(&mut hasher),
+        Effect::FallingBlockLanded { entity, pos, state } => {
+            entity.hash(&mut hasher);
+            pos.hash(&mut hasher);
+            state.0.hash(&mut hasher);
+        }
         Effect::RidingEvents(ref batch) => {
             format!("{batch:?}").hash(&mut hasher);
         }
@@ -976,8 +996,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::PageTurned { pos }
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
+        | Effect::ShelfChanged { pos }
         | Effect::OpenCommandBlock { pos }
-        | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
+        | Effect::StructureBlockPlaced { pos }
+        | Effect::TestBlockLog { pos } => pos.hash(&mut hasher),
         Effect::StructureBlockSignal { pos, powered } => {
             pos.hash(&mut hasher);
             powered.hash(&mut hasher);
@@ -990,6 +1012,26 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::OpenSignEditor { pos, slot } => {
             pos.hash(&mut hasher);
             (slot as u8).hash(&mut hasher);
+        }
+        Effect::EntitySound(e) => {
+            e.entity.hash(&mut hasher);
+            e.origin.x.to_bits().hash(&mut hasher);
+            e.origin.y.to_bits().hash(&mut hasher);
+            e.origin.z.to_bits().hash(&mut hasher);
+            e.sound.hash(&mut hasher);
+            e.source.id().hash(&mut hasher);
+            e.volume.to_bits().hash(&mut hasher);
+            e.pitch.to_bits().hash(&mut hasher);
+            e.except.hash(&mut hasher);
+        }
+        Effect::SignClickCommands {
+            pos,
+            slot,
+            filtering,
+        } => {
+            pos.hash(&mut hasher);
+            (slot as u8).hash(&mut hasher);
+            filtering.hash(&mut hasher);
         }
         Effect::Sound {
             sound,
@@ -1086,7 +1128,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             min.to_bits().hash(&mut hasher);
             max.to_bits().hash(&mut hasher);
         }
-        Effect::LightningFirePlayer { target } => target.hash(&mut hasher),
+        Effect::LightningFirePlayer { target, bolt } => (target, bolt).hash(&mut hasher),
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);
             ticks.hash(&mut hasher);
@@ -1099,6 +1141,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             ambient,
             visible,
             show_icon,
+            source,
         } => {
             target.hash(&mut hasher);
             effect.hash(&mut hasher);
@@ -1107,6 +1150,11 @@ fn hash_effect(effect: &Effect) -> u64 {
             ambient.hash(&mut hasher);
             visible.hash(&mut hasher);
             show_icon.hash(&mut hasher);
+            source.hash(&mut hasher);
+        }
+        Effect::AxolotlSupport { player, axolotl } => {
+            player.hash(&mut hasher);
+            axolotl.hash(&mut hasher);
         }
         Effect::HealPlayer { target, amount } => {
             target.hash(&mut hasher);
@@ -1138,6 +1186,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::GuardianElderEffect { target, silent } => {
             target.hash(&mut hasher);
             silent.hash(&mut hasher);
+        }
+        Effect::LocateDolphinTreasure { dolphin, origin } => {
+            dolphin.hash(&mut hasher);
+            origin.hash(&mut hasher);
         }
         Effect::TrialSpawnerTransformBadOmen { player, duration } => {
             player.hash(&mut hasher);
@@ -1245,6 +1297,8 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);
         }
+        Effect::OverlayText(ref text) => text.hash(&mut hasher),
+        Effect::SpawnerDisabled => {}
         Effect::Overlay { key, first, second } => {
             key.hash(&mut hasher);
             first.hash(&mut hasher);
@@ -1275,6 +1329,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::TrailParticle {
             position,
+            forced,
             target,
             color,
             duration,
@@ -1286,6 +1341,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             color.hash(&mut hasher);
             duration.hash(&mut hasher);
+            if forced {
+                forced.hash(&mut hasher);
+            }
         }
         Effect::Explode {
             center,
@@ -1312,6 +1370,44 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             is_small.hash(&mut hasher);
             play_sound.hash(&mut hasher);
+        }
+        Effect::OptionParticles {
+            ref options,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            options.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            offset.x.to_bits().hash(&mut hasher);
+            offset.y.to_bits().hash(&mut hasher);
+            offset.z.to_bits().hash(&mut hasher);
+            speed.to_bits().hash(&mut hasher);
+            count.hash(&mut hasher);
+        }
+        Effect::InlineSound {
+            except_initiator,
+            ref id,
+            range,
+            source,
+            position,
+            volume,
+            pitch,
+        } => {
+            if except_initiator {
+                except_initiator.hash(&mut hasher);
+            }
+            id.hash(&mut hasher);
+            range.map(f32::to_bits).hash(&mut hasher);
+            source.id().hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            volume.to_bits().hash(&mut hasher);
+            pitch.to_bits().hash(&mut hasher);
         }
         Effect::Particles {
             particle,
@@ -1500,6 +1596,10 @@ fn hash_advancement_event(event: &crate::level::AdvancementEvent, hasher: &mut S
             hash_slots(std::slice::from_ref(stack)).hash(hasher);
             entity.hash(hasher);
         }
+        AdvancementEvent::GenerateLoot { loot_table } => {
+            7_u8.hash(hasher);
+            loot_table.hash(hasher);
+        }
     }
 }
 
@@ -1538,8 +1638,17 @@ pub fn entity_time_facts(entity: &dyn BlockEntity, _now: i64) -> u64 {
 
 fn hash_sign(content: &SignContent) -> u64 {
     let mut hasher = StableHasher::new();
-    content.front.messages.hash(&mut hasher);
-    content.back.messages.hash(&mut hasher);
+    // 行是 NBT，按网络字节算。 / Lines are NBT; hash their network bytes.
+    let mut bytes = Vec::new();
+    for text in [&content.front, &content.back] {
+        for filtered in [false, true] {
+            for line in text.messages(filtered) {
+                line.write_network(&mut bytes);
+            }
+        }
+    }
+    bytes.hash(&mut hasher);
+    content.allow_op_features.hash(&mut hasher);
     (content.front.color as u8).hash(&mut hasher);
     (content.back.color as u8).hash(&mut hasher);
     content.front.glowing.hash(&mut hasher);
@@ -1630,6 +1739,49 @@ impl LevelSideState for Recording<'_> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        let value = self.level.playing_jukeboxes();
+        self.read(None, K_REDSTONE, (12_u8, &value));
+        value
+    }
+
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.redstone_write(Some(pos), 13, (13_u8, ticks));
+        self.level.set_jukebox_ticks(pos, ticks);
+    }
+
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_powered(pos);
+        self.read(Some(pos), K_REDSTONE, (14_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 14),
+            Some(pos),
+            (14_u8, value),
+        );
+        value
+    }
+
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.redstone_write(Some(pos), 14, (14_u8, powered));
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_triggered(pos);
+        self.read(Some(pos), K_REDSTONE, (15_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 15),
+            Some(pos),
+            (15_u8, value),
+        );
+        value
+    }
+
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.redstone_write(Some(pos), 15, (15_u8, triggered));
+        self.level.set_test_block_triggered(pos, triggered);
+    }
+
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
         let value = self.level.crafter_disabled(pos);
         self.read(Some(pos), K_REDSTONE, (3_u8, value));
@@ -1702,7 +1854,7 @@ impl LevelSideState for Recording<'_> {
     }
 
     fn forget_torch_toggles_before(&mut self, when: i64) {
-        self.redstone_write(None, 10, (10_u8, self.relative_time(when)));
+        self.redstone_write(None, 16, (16_u8, self.relative_time(when)));
         self.level.forget_torch_toggles_before(when);
     }
 
@@ -1904,6 +2056,22 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    // 重放时按当时的路径重新通知，生物和寻路读到的地形不属于红石触发的输入。
+    // Notify current paths on replay. Mobs and terrain read by the search are not trigger inputs.
+    fn begin_navigation_update(&self, pos: BlockPos, old: BlockState, new: BlockState) -> bool {
+        self.runtime_effect(ReplayEffect::Navigation { pos, old, new });
+        if !self.level.entities_table().has_navigators() {
+            return false;
+        }
+        self.navigation_mode
+            .set(self.mode.replace(crate::level::RecordMode::Off));
+        true
+    }
+
+    fn end_navigation_update(&self) {
+        self.mode.set(self.navigation_mode.get());
+    }
+
     fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
         self.level.entity_hooks()
     }
@@ -2143,6 +2311,18 @@ impl LevelEntities for Recording<'_> {
         value
     }
 
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        self.note_entities(3);
+        let value = self.level.with_tick_entity_public(uid, row, visit);
+        self.read(None, K_ENTITIES, (3_u8, uid, value));
+        value
+    }
+
     fn for_each_entity_of_types_in(
         &self,
         area: Aabb,
@@ -2156,6 +2336,17 @@ impl LevelEntities for Recording<'_> {
             (4_u8, area.min_x.to_bits(), area.max_z.to_bits(), types),
         );
         self.level.for_each_entity_of_types_in(area, types, visit);
+    }
+
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        self.note_entities(8);
+        self.write(Write::Effect(stable_hash(&(8_u8, entity.id))));
+        self.level.remove_computed_entity(entity);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.note_entities(15);
+        self.level.keep_final_entity_events(entity);
     }
 
     fn keep_departed_mob_events(&mut self, entity: &Entity) {
@@ -2195,6 +2386,27 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
+    fn falling_portal_target(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        self.level.falling_portal_target(kind, passengers)
+    }
+
+    fn has_tracking_players(&self, uid: EntityUid) -> bool {
+        self.level.has_tracking_players(uid)
+    }
+
+    fn on_tracking_end(&mut self, uid: EntityUid, effects: &mut Vec<Effect>) {
+        self.level.on_tracking_end(uid, effects);
+    }
+
+    fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
+        self.note_entities(54);
+        self.level.stick_arrow_in_player_now(target);
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,
@@ -2212,6 +2424,9 @@ impl Level for Recording<'_> {
 
     fn routes_pearl_impacts(&self) -> bool {
         self.level.routes_pearl_impacts()
+    }
+    fn locates_structures(&self) -> bool {
+        self.level.locates_structures()
     }
     #[cfg(any(test, feature = "oracle-samples"))]
     fn records_game_events(&self) -> bool {
@@ -2237,10 +2452,31 @@ impl Level for Recording<'_> {
         self.partition_enabled
     }
 
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.level.max_chained_neighbor_updates()
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         let value = self.level.block_state(pos);
         self.read(Some(pos), K_BLOCK, value.0);
         value
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        self.level.with_block_reader(&mut |read| {
+            run(&|pos| {
+                let state = read(pos);
+                self.read(Some(pos), K_BLOCK, state.0);
+                state
+            });
+        });
+    }
+
+    /// 录制时保留外圈：调色板判断不产生读记录，跳过的格子就进不了守卫。
+    /// Keep the margin while recording: the palette check records no read, so
+    /// a skipped cell would be missing from the guards.
+    fn needs_collision_margin(&self, _min: BlockPos, _max: BlockPos) -> bool {
+        true
     }
 
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
@@ -2302,6 +2538,12 @@ impl Level for Recording<'_> {
         self.level.random()
     }
 
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.uncacheable(Uncacheable::Random);
+        self.read(None, K_RANDOM, self.level.random().source().seed());
+        self.level.mob_spawn_random()
+    }
+
     fn next_random_float(&self) -> f32 {
         // 活塞音高取数由 `Observation::PistonPitch` 记成可重放的效果。
         self.level.next_random_float()
@@ -2343,6 +2585,11 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        self.note_entities(5);
+        self.level.patrol_players(visit);
+    }
+
     /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
     ///
     /// The player list counts as touching entities: plate and tripwire ticks count the
@@ -2360,6 +2607,11 @@ impl Level for Recording<'_> {
     fn player_visibility_equipment(&self, uid: EntityUid) -> [Option<&ItemStack>; 8] {
         self.note_entities(5);
         self.level.player_visibility_equipment(uid)
+    }
+
+    fn player_hotbar(&self, uid: EntityUid) -> Option<[ItemStack; 9]> {
+        self.note_entities(5);
+        self.level.player_hotbar(uid)
     }
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
@@ -2418,6 +2670,18 @@ impl Level for Recording<'_> {
     fn process_crafted_map(&mut self, stack: &mut ItemStack) {
         self.uncacheable(Uncacheable::MapData);
         self.level.process_crafted_map(stack);
+    }
+
+    fn default_adventure_mode(&self) -> bool {
+        let value = self.level.default_adventure_mode();
+        self.fact(None, 47, value);
+        value
+    }
+
+    fn projectile_matches_nbt(&self, pos: BlockPos, expected: &[(String, Tag)]) -> bool {
+        let value = self.level.projectile_matches_nbt(pos, expected);
+        self.fact(Some(pos), 48, value);
+        value
     }
 
     fn block_game_rules(&self) -> BlockGameRules {
@@ -2510,6 +2774,20 @@ impl Level for Recording<'_> {
         value
     }
 
+    /// 逐份走自己的 [`Self::precipitation_facts_from`]，两次读都照常记下。
+    /// Goes through this wrapper's own `precipitation_facts_from` twice, logging both.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (PrecipitationFacts, PrecipitationFacts) {
+        (
+            self.precipitation_facts_from(biome_pos, first),
+            self.precipitation_facts_from(biome_pos, second),
+        )
+    }
+
     fn biome_id(&self, pos: BlockPos) -> i32 {
         let value = self.level.biome_id(pos);
         self.read(Some(pos), K_BIOME, (0_u8, value));
@@ -2519,6 +2797,12 @@ impl Level for Recording<'_> {
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         let value = self.level.noise_biome_id(pos);
         self.read(Some(pos), K_BIOME, (1_u8, value));
+        value
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        let value = self.level.known_container(pos);
+        self.fact(Some(pos), 47, value);
         value
     }
 
@@ -2691,6 +2975,22 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn compost_layers(&self, attempt: crate::level::CompostAttempt<'_>) -> Option<i32> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.compost_layers(attempt)
+    }
+
+    fn workstation_fuel(
+        &self,
+        machine: &dyn crate::BlockEntity,
+        items: &[ItemStack],
+        fuel: &ItemStack,
+        station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.workstation_fuel(machine, items, fuel, station)
+    }
+
     fn block_loot_drops(
         &mut self,
         state: BlockState,
@@ -2701,6 +3001,30 @@ impl Level for Recording<'_> {
         self.read(Some(pos), K_DROPS, (1_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
+    }
+
+    fn interact_loot(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        table: &str,
+        player: i32,
+        tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.interact_loot(pos, state, table, player, tool)
+    }
+
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .block_interact_loot(table, state, pos, interacting)
     }
 
     fn brush_loot(
@@ -3106,6 +3430,10 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        self.level.enchantment_providers()
+    }
+
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
         self.uncacheable(Uncacheable::Random);
         self.level.enchant_mob_spawn_equipment(stack, special);
@@ -3183,17 +3511,40 @@ impl Level for Recording<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         let value = self.level.natural_spawn_table(pos, category);
         self.fact(Some(pos), 8, (value.as_ptr() as usize, value.len()));
         value
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        let cost = self.level.natural_spawn_cost(pos, entity_type);
+        self.fact(
+            Some(pos),
+            48,
+            (
+                entity_type,
+                cost.map(|entry| (entry.charge.to_bits(), entry.energy_budget.to_bits())),
+            ),
+        );
+        cost
+    }
+
+    // 只取决于世界的配置，一刻之内不变，不记事实。
+    // Depends only on the world's configuration, fixed within a tick, so no fact is kept.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        self.level.charges_natural_spawn_cost(entity_type)
     }
 
     fn structure_spawn_override(
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         let value = self.level.structure_spawn_override(pos, category);
         self.fact(
             Some(pos),
@@ -3206,6 +3557,12 @@ impl Level for Recording<'_> {
     fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
         let value = self.level.cats_spawn_as_black(pos);
         self.fact(Some(pos), 46, value);
+        value
+    }
+
+    fn structure_piece_at(&self, pos: BlockPos, structure: &str) -> bool {
+        let value = self.level.structure_piece_at(pos, structure);
+        self.fact(Some(pos), 47, (structure, value));
         value
     }
 
@@ -3248,11 +3605,11 @@ impl Level for Recording<'_> {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
         self.note_entities(16);
         self.uncacheable(Uncacheable::Random);
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
     }
 
     fn entity_loot_drops(
@@ -3287,6 +3644,16 @@ impl Level for Recording<'_> {
     fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.note_entities(19);
         self.level.player_in_water_or_rain(player)
+    }
+
+    fn player_section_order(&self, uid: EntityUid) -> u64 {
+        self.note_entities(20);
+        self.level.player_section_order(uid)
+    }
+
+    fn player_is_op(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_is_op(uid)
     }
 
     fn player_sleeping(&self, uid: EntityUid) -> bool {
@@ -3343,6 +3710,15 @@ impl Level for Recording<'_> {
         let value = self.level.trial_spawner_eject_reward(pos, loot_table);
         self.fact_write(pos, 14, (loot_table, value));
         value
+    }
+
+    fn trial_spawner_reward_items(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.trial_spawner_reward_items(pos, loot_table)
     }
 
     fn trial_spawner_dispensing(
@@ -3417,9 +3793,14 @@ impl Level for Recording<'_> {
         self.level.set_player_last_hurt_mob(uid, target);
     }
 
-    fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    fn player_mob_attack(
+        &self,
+        uid: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         self.note_entities(28);
-        self.level.player_mob_attack(uid)
+        self.level.player_mob_attack(uid, source, victim)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
@@ -3518,10 +3899,26 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        let value = self.level.timelines();
+        self.time(50, value);
+        value
+    }
+
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        let value = self.level.fire_burnout_base(pos);
+        self.fact(Some(pos), 49, value);
+        value
+    }
+
     fn clock_ticks(&self) -> i64 {
         let value = self.level.clock_ticks();
         self.time(32, value);
         value
+    }
+
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        self.level.live_features()
     }
 
     fn world_seed(&self) -> i64 {
@@ -3689,9 +4086,15 @@ impl Level for Recording<'_> {
         self.level.player_random_float_now(target)
     }
 
-    fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {
+    fn teleport_player_now(
+        &mut self,
+        target: EntityUid,
+        position: mc_bamboo_core::Vec3,
+        portal_cooldown: bool,
+    ) -> Option<crate::entity::thrown_egg::PearlTeleport> {
         self.note_entities(34);
-        self.level.teleport_player_now(target, position)
+        self.level
+            .teleport_player_now(target, position, portal_cooldown)
     }
 
     fn knock_back_player_now(
@@ -3725,18 +4128,19 @@ impl Level for Recording<'_> {
         self.level.ignite_player_now(target, ticks)
     }
 
-    fn lightning_fire_player_now(&mut self, target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, target: EntityUid, bolt: EntityUid) -> bool {
         self.note_entities(45);
-        self.level.lightning_fire_player_now(target)
+        self.level.lightning_fire_player_now(target, bolt)
     }
 
     fn give_player_effect_now(
         &mut self,
         target: EntityUid,
         instance: &crate::entity::mob::effects::EffectInstance,
+        source: Option<crate::entity::mob::effects::EffectSource>,
     ) -> bool {
         self.note_entities(39);
-        self.level.give_player_effect_now(target, instance)
+        self.level.give_player_effect_now(target, instance, source)
     }
 
     fn heal_player_now(&mut self, target: EntityUid, amount: f32) -> bool {
@@ -4048,6 +4452,33 @@ mod tests {
         assert_eq!(recorded.redstone_table().comparator_output(pos), 7);
     }
 
+    #[test]
+    fn collision_reader_records_the_same_cells_in_order() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(-1, 64, 0);
+        level.set(pos, BlockState(mc_bamboo_data::blocks::STONE));
+        let mut recorder = Recording::new(&mut level);
+        let mut ticks = crate::BlockTicks::new();
+        let world = crate::World::new(&mut recorder, &mut ticks);
+        for batch in [false, true] {
+            world.begin_trigger(Trigger::ScheduledTick { pos, kind: 0 });
+            let mut scan = |read: &dyn Fn(BlockPos) -> BlockState| {
+                for at in [pos, pos.east(), pos.above(), pos] {
+                    read(at);
+                }
+            };
+            if batch {
+                world.with_block_reader(&mut scan);
+            } else {
+                scan(&|at| world.block_state(at));
+            }
+            world.end_trigger();
+        }
+        let records = recorder.take_records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].reads, records[1].reads);
+    }
+
     /// 录制层把维度事实表转发给里面的世界。
     #[test]
     fn recording_forwards_the_dimension() {
@@ -4178,6 +4609,48 @@ pub(crate) mod forwarding_tests {
         names
     }
 
+    // 读、写各有独立的编号空间。检查录制时真正混进散列的标签，写入还要核对重放编号。
+    // Reads and writes have separate tag spaces. Check the actual hashed tags and replay ids.
+    #[test]
+    fn recording_tags_are_unique() {
+        let source = code_only(include_str!("recording.rs"));
+        let hash = block_after(&source, "fn hash_effect(");
+        let mut effects = BTreeSet::new();
+        for arm in block_after(hash, "let tag = match effect").split_terminator(',') {
+            if arm.trim().is_empty() {
+                continue;
+            }
+            let (name, tag) = arm.split_once("=>").unwrap();
+            let tag = tag.trim().trim_end_matches("_u8").parse::<u8>().unwrap();
+            assert!(effects.insert(tag), "duplicate effect tag {tag} at {name}");
+        }
+        assert!(!effects.is_empty());
+
+        let side = block_after(&source, "impl LevelSideState for Recording");
+        let mut reads = BTreeSet::new();
+        let mut writes = BTreeSet::new();
+        for name in top_level_fns(side) {
+            let body = block_after(side, &format!("fn {name}("));
+            let body = body.split_whitespace().collect::<String>();
+            if let Some((_, args)) = body.split_once("K_REDSTONE,(") {
+                let tag = args.split_once("_u8").unwrap().0.parse::<u8>().unwrap();
+                assert!(reads.insert(tag), "duplicate read tag {tag} at {name}");
+            }
+            if let Some((_, args)) = body.split_once("self.redstone_write(") {
+                let mut args = args.splitn(3, ',').skip(1);
+                let tag = args.next().unwrap().parse::<u8>().unwrap();
+                let value = args.next().unwrap().trim_start_matches('(');
+                assert_eq!(
+                    value.split_once("_u8").unwrap().0.parse::<u8>().unwrap(),
+                    tag,
+                    "{name}"
+                );
+                assert!(writes.insert(tag), "duplicate write tag {tag} at {name}");
+            }
+        }
+        assert!(!reads.is_empty() && !writes.is_empty());
+    }
+
     /// 录制包装覆盖 `Level`、`LevelSideState`、`LevelEntities` 的每一个方法。trait 里新加
     /// 一个带缺省实现的方法而这里忘了转发，开着红石缓存时就会静默落到缺省值上，这个测试
     /// 让它当场失败。
@@ -4212,6 +4685,16 @@ pub(crate) mod forwarding_tests {
                 "{impl_header} falls back to the trait default for {missing:?}"
             );
         }
+    }
+
+    #[test]
+    fn recording_reports_known_containers_without_opening_them() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(3, 64, 2);
+        level.set_container(pos, vec![ItemStack::empty(); 27]);
+        let recording = Recording::new(&mut level);
+        assert!(recording.known_container(pos));
+        assert!(!recording.known_container(pos.above()));
     }
 
     /// 游戏层覆盖过的值穿过录制包装原样到达方块逻辑：天色、时钟、监守者警告。以前这三个

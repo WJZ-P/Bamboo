@@ -338,6 +338,22 @@ impl SpawnEggDataCase {
                     ("ShowArms".to_owned(), Tag::Byte(1)),
                 ],
             }),
+            "spawn_egg_use_boat" | "spawn_egg_water_boat" => Some(TypedEntityData {
+                kind: entity_type::OAK_BOAT,
+                tag: vec![("Invulnerable".to_owned(), Tag::Byte(1))],
+            }),
+            "spawn_egg_dispense_cart" => Some(TypedEntityData {
+                kind: entity_type::MINECART,
+                tag: Vec::new(),
+            }),
+            "spawn_egg_use_frame" => Some(TypedEntityData {
+                kind: entity_type::ITEM_FRAME,
+                tag: vec![("Invisible".to_owned(), Tag::Byte(1))],
+            }),
+            "spawn_egg_use_tnt" => Some(TypedEntityData {
+                kind: entity_type::TNT,
+                tag: vec![("fuse".to_owned(), Tag::Short(35))],
+            }),
             "spawn_egg_use_pig" => Some(TypedEntityData {
                 kind: entity_type::PIG,
                 tag: vec![
@@ -356,6 +372,7 @@ impl SpawnEggDataCase {
             patch.put(kinds::ENTITY_DATA, PatchEntry::Removed);
         }
         let custom = match self.name.as_str() {
+            "spawn_egg_use_boat" => Some("River"),
             "spawn_egg_use_stand" => Some("Statue"),
             "spawn_egg_use_named" => Some("Bessie"),
             _ => None,
@@ -421,6 +438,7 @@ impl SpawnEggDataCase {
                 may_build: true,
                 prevents_block_drops: false,
                 can_use_game_master_blocks: false,
+                text_filtering: false,
                 respawn: None,
             };
             let outcome = mc_bamboo_blocks::use_item_with_stack(
@@ -471,6 +489,7 @@ impl SpawnEggDataCase {
                 may_build: true,
                 prevents_block_drops: false,
                 can_use_game_master_blocks: false,
+                text_filtering: false,
                 respawn: None,
             };
             let hit = BlockHit {
@@ -538,7 +557,7 @@ impl SpawnEggDataCase {
             let ours_type = if break_test == Some("spawn_egg_data_type") {
                 MobType::Pig.entity_type()
             } else {
-                mob.map_or(-1, |mob| mob.mob_type.entity_type())
+                entity.kind.entity_type()
             };
             let bits = |value: Option<u64>| value.map_or(String::new(), |v| v.to_string());
             let ints = |value: Option<i64>| value.map_or(String::new(), |v| v.to_string());
@@ -1155,7 +1174,8 @@ fn chick_state(entity: &Entity, id: i32) -> ChickState {
         age: mob.age,
         egg: mob.egg_time,
         head: mob.y_head_rot.to_bits() as i32,
-        variant: mob.variant.name().to_owned(),
+        variant: mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+            .into_owned(),
     }
 }
 
@@ -1171,4 +1191,74 @@ pub(super) fn projectile_motion(entity: &Entity, pitch: f32) -> [i64; 8] {
         i64::from(entity.y_rot.to_bits() as i32),
         i64::from(pitch.to_bits() as i32),
     ]
+}
+
+/// 蛙卵计划刻，含失去支撑的对照。 / Frogspawn ticks, including loss of support.
+#[derive(Debug, Deserialize)]
+pub(super) struct FrogspawnCase {
+    name: String,
+    seed: i64,
+    supported: bool,
+    after: i64,
+    sounds: Vec<i32>,
+    rows: Vec<[i64; 4]>,
+}
+
+impl FrogspawnCase {
+    pub(super) fn replay(&self, report: &mut Report) {
+        use mc_bamboo_data::blocks;
+        report.cases += 1;
+        report.steps += 1;
+        let mut level = EggCase::empty_level(FIRST_ID);
+        let pos = BlockPos::new(-3, 64, 5);
+        let spawn = BlockState(blocks::FROGSPAWN);
+        level.blocks.insert(pos, spawn);
+        let supported = self.supported && report.break_test.as_deref() != Some("frogspawn");
+        level.blocks.insert(
+            pos.below(),
+            BlockState(if supported {
+                blocks::WATER
+            } else {
+                blocks::STONE
+            }),
+        );
+        level.random = LevelRandom::new(self.seed);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        spawn.tick(&mut world, pos);
+        let sounds: Vec<_> = world
+            .into_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                mc_bamboo_blocks::Effect::Sound { sound, .. } => Some(sound),
+                _ => None,
+            })
+            .collect();
+        let mut rows = Vec::new();
+        for entity in level.entities.iter() {
+            if !entity
+                .kind
+                .mob()
+                .is_some_and(|mob| mob.mob_type == MobType::Tadpole && mob.persistence_required)
+            {
+                report.mismatch(format!(
+                    "frogspawn: {} expected a persistent tadpole",
+                    self.name
+                ));
+            }
+            rows.push([
+                entity.position.x.to_bits() as i64,
+                entity.position.y.to_bits() as i64,
+                entity.position.z.to_bits() as i64,
+                i64::from(entity.y_rot.to_bits() as i32),
+            ]);
+        }
+        let after = level.random.source().seed();
+        let state = level.block_state(pos);
+        if !state.is_air() || after != self.after || sounds != self.sounds || rows != self.rows {
+            report.mismatch(format!(
+                "frogspawn: official {self:?}, bamboo {state:?} {after} {sounds:?} {rows:?}"
+            ));
+        }
+    }
 }

@@ -23,10 +23,19 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> Option<InteractionR
         1.0,
         1.0,
     );
-    world.set_block_and_update(pos, state.with(AGE_25, MAX_AGE));
-    // `player != null` 时 `hurtAndBreak(1)`，在写方块之后。
+    let stopped = state.with(AGE_25, MAX_AGE);
+    world.set_block_and_update(pos, stopped);
+    // `gameEvent(BLOCK_CHANGE, pos, Context.of(player, getMaxAgeState(state)))`，在写方块之后。
     //
-    // `hurtAndBreak(1)` when `player != null`, after the block write.
+    // `gameEvent(BLOCK_CHANGE, ...)` with the player and the stopped state, after the write.
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(stopped)),
+    );
+    // `player != null` 时 `hurtAndBreak(1)`，在写方块和游戏事件之后。
+    //
+    // `hurtAndBreak(1)` when `player != null`, after the block write and the game event.
     crate::durability::hurt_hand(world, ctx.hand, 1);
     Some(InteractionResult::Success)
 }
@@ -51,9 +60,20 @@ mod tests {
         let vine = BlockState(blocks::TWISTING_VINES).with(AGE_25, 3);
         level.set(POS, vine);
         let shears = actor_holding(items::SHEARS);
+        level.enable_game_event_log();
         let outcome = use_item(&mut level, &shears, top_hit(POS));
         assert_eq!(outcome.result, InteractionResult::Success);
         assert_eq!(level.get(POS), vine.with(AGE_25, MAX_AGE));
+        // 写方块之后发一次 `BLOCK_CHANGE`。 / One `BLOCK_CHANGE` after the write.
+        let events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, ..)| event)
+            .collect();
+        assert!(
+            events.contains(&crate::game_event::GameEvent::BlockChange),
+            "{events:?}"
+        );
 
         let again = use_item(&mut level, &shears, top_hit(POS));
         assert_eq!(again.result, InteractionResult::Pass);

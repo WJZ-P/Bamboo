@@ -14,27 +14,24 @@
 //! Player casting and retrieving, matching vanilla 26.3 `FishingRodItem.use` and
 //! `FishingHook.retrieve`.
 
+use mc_bamboo_blocks::enchantment::attack::Struck;
 use mc_bamboo_blocks::{
-    BlockState, World,
+    World,
+    block_hooks::FishState,
     entity::{
         Entity, EntityKind, KindPublic,
         fishing_hook::{FishingHookCast, caught_item_velocity, should_stop_fishing},
     },
     game_event::{GameEvent, dispatch::EventContext},
 };
-use mc_bamboo_core::{BlockPos, Hand, Vec3};
+use mc_bamboo_core::{Hand, Vec3};
 use mc_bamboo_data::{
     items,
-    registries::{SYNCED_REGISTRIES, attribute, custom_stat, data_component_type, entity_type},
+    registries::{attribute, custom_stat, entity_type},
     sounds,
 };
-use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, Position};
-use mc_bamboo_protocol::{
-    components::{ComponentValue, defaults},
-    item::ItemStack,
-    packet::play::GameMode,
-};
-use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_loot::{EntityView, LootParams, LootStack, Position};
+use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
 use tracing::debug;
 
 use crate::{
@@ -64,7 +61,7 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
 
     let existing = region.players.get(&id).and_then(|player| player.fishing);
     if let Some(hook_uid) = existing {
-        let dmg = retrieve_hook(region, id, hook_uid, &stack);
+        let dmg = retrieve_hook(region, id, hook_uid, &stack, hand);
         if dmg > 0 {
             crate::durability::run(region, id, hand, |region| {
                 let (mut level, ticks) = region.block_level();
@@ -84,6 +81,19 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
         }
         cause_use_vibration(region, id, &stack, GameEvent::ItemInteractFinish);
     } else {
+        // 世界方块事件（Paper 的 `PlayerFishEvent` 的 `FISHING`）：拒绝时什么都不发生。
+        // The world block event's cast state: a refusal does nothing at all.
+        if fish_refused(
+            region,
+            id,
+            None,
+            None,
+            FishState::Cast,
+            hand,
+            &mut Vec::new(),
+        ) {
+            return true;
+        }
         let pitch = 0.4 / (level_random_float(region) * 0.4 + 0.8);
         if let Some(pos) = player_position(region, id) {
             play_neutral_sound(
@@ -108,8 +118,9 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
             return false;
         };
         let (owner_yaw, owner_pitch) = player_rotation(region, id);
-        let lure_speed = fishing_lure_ticks(&stack);
-        let luck = fishing_luck_bonus(&stack);
+        let holder = Struck::at(entity_type::PLAYER, owner_pos);
+        let lure_speed = fishing_lure_ticks(&stack, &holder, region.random.source());
+        let luck = fishing_luck_bonus(&stack, &holder, region.random.source());
         let cast = FishingHookCast {
             owner: owner_uid,
             owner_uuid,
@@ -246,7 +257,13 @@ fn prune_player_hook(region: &mut Region, id: PlayerId) {
 }
 
 /// `FishingHook.retrieve(ItemStack)`：结算拉拽实体或战利品、经验球、统计与进度，返回耐久消耗。
-fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemStack) -> i32 {
+fn retrieve_hook(
+    region: &mut Region,
+    id: PlayerId,
+    hook_uid: i32,
+    rod: &ItemStack,
+    hand: Hand,
+) -> i32 {
     let Some(mut hook_entity) = region.entities.take(hook_uid) else {
         if let Some(player) = region.players.get_mut(&id) {
             player.fishing = None;
@@ -257,17 +274,56 @@ fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemSta
         player.fishing = None;
     }
 
-    let damage = retrieve_taken(region, id, &mut hook_entity, rod);
+    let Some(damage) = retrieve_taken(region, id, &mut hook_entity, rod, hand) else {
+        // 钓鱼事件拒绝了这次收竿：浮漂放回去，还挂在玩家身上，钓竿不掉耐久，和 Paper 一样。
+        // The fishing event refused the reel-in: the bobber goes back and stays the
+        // player's, and the rod takes no damage, as in Paper.
+        region.entities.put(hook_entity);
+        if let Some(player) = region.players.get_mut(&id) {
+            player.fishing = Some(hook_uid);
+        }
+        return 0;
+    };
     region.entities.notify_removed(&hook_entity);
     damage
 }
 
+/// 世界方块事件（Paper 的 `PlayerFishEvent`）：返回真表示拒绝。没人听时只测一位。
+///
+/// The world block event; true refuses. Unheard it costs one bit test.
+fn fish_refused(
+    region: &mut Region,
+    id: PlayerId,
+    hook: Option<i32>,
+    caught: Option<i32>,
+    state: FishState,
+    hand: Hand,
+    items: &mut Vec<ItemStack>,
+) -> bool {
+    if !region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::FISH)
+    {
+        return false;
+    }
+    let Some(at) = region.players.get(&id).map(|player| player.position()) else {
+        return false;
+    };
+    let (mut level, ticks) = region.block_level();
+    let world = World::new(&mut level, ticks);
+    world.vetoes_fish(id.0, hook, caught, at, state, hand, items)
+}
+
+/// 收竿结算；钓鱼事件拒绝时返回 `None`，什么都没做。
+/// Settle a reel-in; `None` when the fishing event refused it and nothing happened.
 fn retrieve_taken(
     region: &mut Region,
     id: PlayerId,
     hook_entity: &mut Entity,
     rod: &ItemStack,
-) -> i32 {
+    hand: Hand,
+) -> Option<i32> {
     let Some((owner_view, owner_pos, player_luck)) = region.players.get(&id).map(|player| {
         (
             player.view(id),
@@ -275,24 +331,56 @@ fn retrieve_taken(
             player.attributes.value(attribute::LUCK) as f32,
         )
     }) else {
-        return 0;
+        return Some(0);
     };
 
     if hook_entity.removed || should_stop_fishing(hook_entity.position, &owner_view) {
-        return 0;
+        return Some(0);
     }
 
     let hook_pos = hook_entity.position;
     let on_ground = hook_entity.on_ground;
     let (hooked_in, nibble, open_water, hook_luck) = match &hook_entity.kind {
         EntityKind::FishingHook(hook) => (hook.hooked_in, hook.nibble, hook.open_water, hook.luck),
-        _ => return 0,
+        _ => return Some(0),
     };
 
     let rod_name = item_name(rod.item);
     let mut dmg = 0;
+    // 钓鱼事件按 Paper 的先后只问一次：钩住实体、钓到东西、浮漂在地上、空收。
+    // The fishing event is asked once, in Paper's precedence.
+    let empty_state = if on_ground {
+        FishState::InGround
+    } else {
+        FishState::ReelIn
+    };
+    if hooked_in.is_none()
+        && nibble <= 0
+        && fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            None,
+            empty_state,
+            hand,
+            &mut Vec::new(),
+        )
+    {
+        return None;
+    }
 
     if let Some(target_uid) = hooked_in {
+        if fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            Some(target_uid),
+            FishState::CaughtEntity,
+            hand,
+            &mut Vec::new(),
+        ) {
+            return None;
+        }
         let (hooked_is_item, target_type, hooked_item_name) =
             describe_hooked_target(region, target_uid);
         {
@@ -319,15 +407,28 @@ fn retrieve_taken(
     } else if nibble > 0 {
         let loot_stacks = evaluate_fishing_loot(
             region,
-            hook_pos,
+            hook_entity,
             rod,
             open_water,
             hook_luck as f32 + player_luck,
         );
-        let caught: Vec<ItemStack> = loot_stacks
+        let mut caught: Vec<ItemStack> = loot_stacks
             .iter()
             .map(crate::loot_stacks::loot_stack)
             .collect();
+        // 钓到的东西算好之后问钓鱼事件，监听方可以改或清空。
+        // Ask the fishing event once the catch is rolled; listeners may edit or clear it.
+        if fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            None,
+            FishState::CaughtFish,
+            hand,
+            &mut caught,
+        ) {
+            return None;
+        }
         let caught_names: Vec<&str> = caught.iter().map(|s| item_name(s.item)).collect();
         crate::advancement_triggers::record(
             region,
@@ -375,7 +476,7 @@ fn retrieve_taken(
         dmg = 2;
     }
     // 浮漂已从表里取出且不再放回，即完成 `discard()`。
-    dmg
+    Some(dmg)
 }
 
 /// 评估官方 `minecraft:gameplay/fishing` 战利品表。
@@ -383,7 +484,7 @@ fn retrieve_taken(
 /// 照 26.3 字节码只传 `ORIGIN`、`TOOL`、`THIS_ENTITY`（浮漂，带 `in_open_water`）和 `luck`。
 fn evaluate_fishing_loot(
     region: &Region,
-    hook_pos: Vec3,
+    hook: &Entity,
     rod: &ItemStack,
     open_water: bool,
     luck: f32,
@@ -393,16 +494,20 @@ fn evaluate_fishing_loot(
     };
     #[cfg(test)]
     tests::observe_fishing_luck(luck);
+    let hook_pos = hook.position;
     let origin = Position::new(hook_pos.x, hook_pos.y, hook_pos.z);
-    let view = FishingLevelView {
-        chunks: &region.chunks,
-        global: &region.global,
-        dimension: region.facts.key,
-    };
+    let view = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     let mut hook_view = EntityView::new(entity_type::FISHING_BOBBER);
     hook_view.is_fishing_hook = true;
     hook_view.in_open_water = open_water;
     hook_view.position = Some(origin);
+    crate::interaction::level::describe_nonplayer(
+        &mut hook_view,
+        hook,
+        &region.chunks,
+        &region.global,
+    );
 
     let mut params = LootParams::new(luck).with_origin(origin);
     params.level = Some(&view);
@@ -454,47 +559,38 @@ fn item_name(item_id: i32) -> &'static str {
 /// `EnchantmentHelper.getFishingTimeReduction(level, rod, player) * 20.0F` 取整。
 ///
 /// `lure.json`：`fishing_time_reduction` 为线性 `5.0 * level` 秒，换算成刻即 `100 * level`。
-pub(crate) fn fishing_lure_ticks(stack: &ItemStack) -> i32 {
-    let level = enchantment_level(stack, "minecraft:lure");
-    if level <= 0 {
-        return 0;
-    }
-    let seconds = 5.0_f32 * level as f32;
+pub(crate) fn fishing_lure_ticks(
+    stack: &ItemStack,
+    holder: &Struck,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
+    let seconds = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.fishing_time_reduction,
+        holder,
+        0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
+    )
+    .max(0.0);
     (seconds * 20.0_f32) as i32
 }
 
 /// `EnchantmentHelper.getFishingLuckBonus(level, rod, player)`。
 ///
 /// `luck_of_the_sea`：`fishing_luck_bonus` 为线性 `1.0 * level`。
-pub(crate) fn fishing_luck_bonus(stack: &ItemStack) -> i32 {
-    enchantment_level(stack, "minecraft:luck_of_the_sea").max(0)
-}
-
-fn enchantment_level(stack: &ItemStack, name: &str) -> i32 {
-    let Some(id) = enchantment_id(name) else {
-        return 0;
-    };
-    let patch = stack.patch();
-    let default = defaults::resolve(stack.item, &patch, data_component_type::ENCHANTMENTS);
-    let Some(ComponentValue::Enchantments(levels)) =
-        patch.get(data_component_type::ENCHANTMENTS).or(default)
-    else {
-        return 0;
-    };
-    levels
-        .iter()
-        .find_map(|&(entry_id, level)| (entry_id == id).then_some(level))
-        .unwrap_or(0)
-}
-
-fn enchantment_id(name: &str) -> Option<i32> {
-    SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")?
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+pub(crate) fn fishing_luck_bonus(
+    stack: &ItemStack,
+    holder: &Struck,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
+    (mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.fishing_luck_bonus,
+        holder,
+        0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
+    ) as i32)
+        .max(0)
 }
 
 fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: f32, pitch: f32) {
@@ -512,79 +608,6 @@ fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: 
         world.drain_effects()
     };
     crate::interaction::send_effects(region, None, &effects);
-}
-
-struct FishingLevelView<'a> {
-    chunks: &'a ChunkStore,
-    global: &'a crate::global::GlobalView,
-    /// 所在维度的资源键。
-    dimension: &'static str,
-}
-
-impl LevelView for FishingLevelView<'_> {
-    fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
-        Some(self.global.command_storage.get(name))
-    }
-
-    fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
-        Some(self.global.scoreboard.score_value(holder, objective))
-    }
-
-    fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        Some(self.chunks.block(BlockPos::new(x, y, z)).is_some())
-    }
-
-    fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
-        self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
-    }
-
-    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
-        &self.global.data.loot
-    }
-
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.global
-            .data
-            .server_tags
-            .get("loot_table", name)
-            .map(<[String]>::to_vec)
-    }
-
-    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
-        self.global.data.recipe_source.manager()
-    }
-
-    /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。
-    ///
-    /// `LocationPredicate` reads `level.getBiome(pos)` (octant interpolated).
-    fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, &self.global.world_gen);
-        i32::try_from(biomes.biome(BlockPos::new(x, y, z))).ok()
-    }
-
-    fn can_see_sky(&self, _x: i32, _y: i32, _z: i32) -> Option<bool> {
-        None
-    }
-
-    fn is_raining(&self) -> Option<bool> {
-        Some(self.global.block_weather.is_raining())
-    }
-
-    fn is_thundering(&self) -> Option<bool> {
-        Some(self.global.block_weather.is_thundering())
-    }
-
-    fn day_time(&self) -> Option<i64> {
-        None
-    }
-
-    fn game_time(&self) -> Option<i64> {
-        None
-    }
-
-    fn dimension(&self) -> Option<&'static str> {
-        Some(self.dimension)
-    }
 }
 
 #[cfg(test)]
@@ -606,7 +629,7 @@ pub(crate) mod tests {
         registries::{attribute, data_component_type, entity_type, mob_effect},
     };
     use mc_bamboo_protocol::{
-        components::{ComponentPatch, ComponentValue, PatchEntry},
+        components::{ComponentPatch, ComponentValue, PatchEntry, defaults},
         item::ItemStack,
         packet::play::{GameMode, PlayRequest},
     };
@@ -654,7 +677,7 @@ pub(crate) mod tests {
         let mut stack = ItemStack::new(items::FISHING_ROD, 1);
         let entries: Vec<(i32, i32)> = enchants
             .iter()
-            .map(|&(name, level)| (enchantment_id(name).expect(name), level))
+            .map(|&(name, level)| (mc_bamboo_blocks::enchantment::id(name).expect(name), level))
             .collect();
         let mut patch = ComponentPatch::new();
         patch.put(
@@ -670,12 +693,25 @@ pub(crate) mod tests {
     #[test]
     fn lure_and_luck_enchantments_match_vanilla_values() {
         let plain = ItemStack::new(items::FISHING_ROD, 1);
-        assert_eq!(fishing_lure_ticks(&plain), 0);
-        assert_eq!(fishing_luck_bonus(&plain), 0);
+        let holder = Struck::of_type(entity_type::PLAYER);
+        assert_eq!(
+            fishing_lure_ticks(&plain, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            0
+        );
+        assert_eq!(
+            fishing_luck_bonus(&plain, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            0
+        );
 
         let rod = enchanted_rod(&[("minecraft:lure", 3), ("minecraft:luck_of_the_sea", 2)]);
-        assert_eq!(fishing_lure_ticks(&rod), 300);
-        assert_eq!(fishing_luck_bonus(&rod), 2);
+        assert_eq!(
+            fishing_lure_ticks(&rod, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            300
+        );
+        assert_eq!(
+            fishing_luck_bonus(&rod, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            2
+        );
     }
 
     #[test]

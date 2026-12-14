@@ -754,7 +754,7 @@ pub enum MemoryValue {
     Visible(NearestVisible),
     Walk(WalkTarget),
     Look(PositionTracker),
-    Damage(DamageSource),
+    Damage(DamageSource<()>),
     /// `liked_player`：`UUIDUtil.CODEC` 的 16 字节 UUID。
     Uuid([u8; 16]),
     /// `GlobalPos`（`home` / `job_site` / `potential_job_site` / `meeting_point` / `hiding_place`）。
@@ -1069,7 +1069,11 @@ impl Memories {
                 slot.value = None;
                 slot.ttl = NEVER_EXPIRE;
             } else {
-                slot.value = Some(Box::new(value));
+                if let Some(current) = slot.value.as_deref_mut() {
+                    *current = value;
+                } else {
+                    slot.value = Some(Box::new(value));
+                }
                 slot.ttl = ttl;
             }
         }
@@ -1246,7 +1250,8 @@ impl Memories {
         }
     }
 
-    pub fn damage(&self, kind: MemoryType) -> Option<DamageSource> {
+    /// 上次受伤的来源。 / Source of the last hit.
+    pub fn damage(&self, kind: MemoryType) -> Option<DamageSource<()>> {
         match self.get(kind) {
             Some(MemoryValue::Damage(source)) => Some(*source),
             _ => None,
@@ -1264,6 +1269,39 @@ impl Memories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hurt_by_remembers_the_damage_kind_and_both_entities() {
+        use crate::entity::mob::DamageKind;
+        let mut source = DamageSource::environment(DamageKind::Arrow);
+        source.attacker = Some(4);
+        source.direct = Some(19);
+        let mut memories = Memories::default();
+        memories.register(MemoryType::HurtBy);
+        memories.set(MemoryType::HurtBy, MemoryValue::Damage(source.remembered()));
+        let source = memories.damage(MemoryType::HurtBy).unwrap();
+        assert_eq!(source.kind, DamageKind::Arrow);
+        assert_eq!(source.attacker, Some(4));
+        assert_eq!(source.direct, Some(19));
+    }
+
+    #[test]
+    fn refreshing_memory_reuses_storage_and_updates_expiration() {
+        let mut memories = Memories::default();
+        let kind = MemoryType::DangerDetectedRecently;
+        memories.register(kind);
+        memories.set_with_ttl(kind, MemoryValue::Bool(true), 1);
+        let address = std::ptr::from_ref(memories.get(kind).unwrap());
+        memories.set(kind, MemoryValue::Bool(false));
+        assert_eq!(std::ptr::from_ref(memories.get(kind).unwrap()), address);
+        memories.tick();
+        assert_eq!(memories.bool(kind), Some(false));
+        assert_eq!(memories.time_until_expiry(kind), NEVER_EXPIRE);
+        memories.set_with_ttl(kind, MemoryValue::Bool(true), 0);
+        assert_eq!(std::ptr::from_ref(memories.get(kind).unwrap()), address);
+        memories.tick();
+        assert!(!memories.has(kind));
+    }
 
     /// 有过期时间的记忆照 `MemorySlot.tick`：先减到 0，再过一刻才清掉，清掉后回到永不过期。
     ///

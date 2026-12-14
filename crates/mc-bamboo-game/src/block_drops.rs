@@ -7,11 +7,15 @@
 //! Loot uses the table's `random_sequence` and does not touch `level.random`.
 //! Each dropped stack then draws three position doubles from `level.random`.
 
+mod environment;
+mod text;
+
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::{BlockState, World};
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, LightLayer};
 use mc_bamboo_loot::{BlockDropParams, BlockEntityView, LevelView, LootStack, block_drops};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::store::ChunkStore;
 use tracing::debug;
@@ -34,10 +38,13 @@ pub(crate) fn drop_broken_block(
     tool: &ItemStack,
     block_entity: Option<BlockEntityView>,
 ) {
-    let breaker = region.players.get(&player).map(|player| {
-        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
-    });
-    let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let breaker = region
+        .players
+        .get(&player)
+        .map(|player| crate::interaction::level::player_loot_view(region, player));
+    let mut view = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
+    view.cells = Some(region);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -61,8 +68,28 @@ pub(crate) fn drop_broken_block(
     };
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
-    for stack in stacks {
-        pop_loot_stack(&mut world, pos, stack);
+    // 世界方块事件（Paper 的 `BlockDropItemEvent`）可以改或清空掉落；没人听时只测一位。
+    // 改过时按改后的列表逐个 `popResource`，每个照样取三个位置 double。
+    //
+    // The world block event may edit or clear the drops; unheard it costs one bit test.
+    // Edited drops are popped one by one, each drawing its three position doubles.
+    if world.watches(mc_bamboo_blocks::block_hooks::DROP) {
+        let mut items: Vec<ItemStack> = stacks.iter().map(loot_stacks::loot_stack).collect();
+        world.adjust_drops(
+            Some(player.0),
+            None,
+            pos,
+            state,
+            mc_bamboo_blocks::block_hooks::DropCause::Player,
+            &mut items,
+        );
+        for stack in items {
+            world.pop_resource(pos, stack);
+        }
+    } else {
+        for stack in stacks {
+            pop_loot_stack(&mut world, pos, stack);
+        }
     }
     // `Block.playerDestroy` → `dropResources` 的 `spawnAfterBreak(level, pos, tool, true)`：
     // 矿石、幽匿方块和刷怪笼掉经验，虫蚀方块刷蠹虫。顺序在掉落物之后，工具是同一件：
@@ -151,6 +178,7 @@ pub(crate) fn collect_view(
         return None;
     }
     Some(BlockEntityView {
+        nbt: None,
         components: crate::loot_stacks::component_json(&patch),
     })
 }
@@ -158,13 +186,40 @@ pub(crate) fn collect_view(
 /// 从 [`Region`] 收集方块实体组件，供挖掘和 `/loot mine` 用。
 pub(crate) fn collect_from_region(region: &Region, pos: BlockPos) -> Option<BlockEntityView> {
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
-    collect_view(
+    let mut view = collect_view(
         &region.block_items,
         &region.containers,
         &region.block_entities,
         state,
         pos,
-    )
+    )?;
+    if region.global.data.loot.entity_inputs.block_nbt {
+        view.nbt = crate::region::block_entity_cell::read(region, pos)
+            .ok()
+            .map(std::sync::Arc::new);
+    }
+    Some(view)
+}
+
+/// 从正在运行方块逻辑的岛上捕获方块实体。
+/// Capture the cell while block logic is running on the island.
+pub(crate) fn collect_from_level(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    state: BlockState,
+    pos: BlockPos,
+) -> Option<BlockEntityView> {
+    let mut view = collect_view(
+        level.block_items,
+        level.containers,
+        level.block_entities,
+        state,
+        pos,
+    )?;
+    if level.loot_global.data.loot.entity_inputs.block_nbt {
+        view.nbt = crate::region::block_entity_cell::read_for_drops(level, state, pos)
+            .map(std::sync::Arc::new);
+    }
+    Some(view)
 }
 
 /// 一格要算掉落的方块：状态、位置、方块实体的组件、`THIS_ENTITY` 来源类型，以及
@@ -225,9 +280,30 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
     world.pop_resource(pos, loot_stacks::loot_stack(&stack));
 }
 
-/// 战利品条件读取的世界视图。
-/// World view for loot conditions.
+pub(crate) trait BlockAccess {
+    fn nbt(&self, pos: BlockPos) -> Option<Tag>;
+    fn components(&self, pos: BlockPos) -> Option<BlockEntityView>;
+}
+
+impl BlockAccess for Region {
+    fn nbt(&self, pos: BlockPos) -> Option<Tag> {
+        crate::region::block_entity_cell::read(self, pos).ok()
+    }
+    fn components(&self, pos: BlockPos) -> Option<BlockEntityView> {
+        collect_from_region(self, pos)
+    }
+}
+
+/// 战利品条件可查询的玩家表。
+/// Player table available to loot conditions.
+pub(crate) type LootPlayers =
+    std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>;
+
+/// 掉落时可读的区块和世界数据。 / Chunk and world data available to drops.
 pub(crate) struct ChunkLevel<'a> {
+    pub(crate) players: Option<&'a LootPlayers>,
+    pub(crate) cells: Option<&'a dyn BlockAccess>,
+    pub(crate) entities: Option<&'a mc_bamboo_blocks::entity::Entities>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -239,12 +315,85 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
+    pub(crate) fn compost_layers<'r>(
+        &self,
+        attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
+        random: impl FnOnce() -> std::borrow::Cow<'r, mc_bamboo_blocks::LegacyRandom>,
+        player: impl FnOnce(i32) -> Option<mc_bamboo_loot::EntityView>,
+    ) -> Option<i32> {
+        use mc_bamboo_blocks::level::{CompostInput, CompostSource};
+        use mc_bamboo_loot::{EntityView, LootContext, LootParams, Position};
+        use mc_bamboo_protocol::components::value::ResolvableInt;
+
+        let numbers = self.global?.data.numbers.as_deref();
+        if numbers.is_none() && matches!(attempt.input, CompostInput::Default(..)) {
+            return None;
+        }
+        let value = attempt.input.layers()?;
+        if let ResolvableInt::Constant(value) = value {
+            return Some(*value);
+        }
+        let pos = attempt.pos;
+        let mut params = LootParams::new(0.0).with_origin(Position::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ));
+        params.level = Some(self);
+        params.block_state = Some(attempt.state);
+        params.interacting_entity = match attempt.source {
+            None => None,
+            Some(CompostSource::Player(uid)) => player(uid),
+            Some(CompostSource::Villager(pos)) => {
+                let mut view = EntityView::new(mc_bamboo_data::registries::entity_type::VILLAGER);
+                view.position = Some(Position::new(pos.x, pos.y, pos.z));
+                view.is_living = true;
+                Some(view)
+            }
+        };
+        let random = random();
+        let context = LootContext::new(&params, &*random);
+        if let Some(numbers) = numbers {
+            return Some(numbers.integer(value, &context));
+        }
+        let ResolvableInt::Reference(name) = value else {
+            return None;
+        };
+        Some(
+            self.loot_data()
+                .scope(|| {
+                    mc_bamboo_loot::parse_int_provider(
+                        &serde_json::Value::String(name.clone()),
+                        "compostable",
+                    )
+                })
+                .ok()?
+                .get(&context)
+                .unwrap_or(0),
+        )
+    }
+
+    /// 借岛上的玩家表和实体表：统计、动态文本和选择器从这里查。
+    /// Borrow the island's player and entity tables for statistics, dynamic text and selectors.
+    pub(crate) fn with_entities(
+        mut self,
+        players: &'a LootPlayers,
+        entities: &'a mc_bamboo_blocks::entity::Entities,
+    ) -> Self {
+        self.players = Some(players);
+        self.entities = Some(entities);
+        self
+    }
+
     pub(crate) fn new(
         chunks: &'a ChunkStore,
         global: &'a crate::global::GlobalView,
         dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     ) -> Self {
         Self {
+            players: None,
+            cells: None,
+            entities: None,
             chunks,
             weather: global.block_weather,
             global: Some(global),
@@ -255,11 +404,44 @@ impl<'a> ChunkLevel<'a> {
 }
 
 impl LevelView for ChunkLevel<'_> {
+    fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
+        crate::stats::player_value(self.players?, player, stat_type, stat)
+    }
+
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<Tag> {
+        self.cells?.nbt(BlockPos::new(x, y, z))
+    }
+
+    fn block_entity_components(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> mc_bamboo_loot::Result<Option<BTreeMap<String, serde_json::Value>>> {
+        let cells = self.cells.ok_or_else(|| {
+            mc_bamboo_loot::LootError::Unsupported("missing block entity view".into())
+        })?;
+        Ok(cells
+            .components(BlockPos::new(x, y, z))
+            .map(|v| v.components))
+    }
+
     fn exploration_map(
         &self,
         request: &mc_bamboo_loot::ExplorationMapRequest<'_>,
     ) -> mc_bamboo_loot::Result<Option<mc_bamboo_loot::ExplorationMapResult>> {
         Ok(self.explorer.and_then(|resolve| resolve(request)))
+    }
+
+    fn resolve_text(
+        &self,
+        source: Option<&mc_bamboo_loot::EntityView>,
+        lines: &[serde_json::Value],
+    ) -> Option<Vec<serde_json::Value>> {
+        let Some(source) = source else {
+            return Some(lines.to_vec());
+        };
+        Some(text::resolve(self, self.global?, source, lines))
     }
 
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
@@ -268,6 +450,9 @@ impl LevelView for ChunkLevel<'_> {
 
     fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
         let board = &self.global?.scoreboard;
+        if !board.objective_exists(objective) {
+            return Some(None);
+        }
         Some(board.score_value(holder, objective))
     }
 
@@ -286,14 +471,6 @@ impl LevelView for ChunkLevel<'_> {
         }
     }
 
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.global?
-            .data
-            .server_tags
-            .get("loot_table", name)
-            .map(<[String]>::to_vec)
-    }
-
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
         match self.global {
             Some(global) => global.data.recipe_source.manager(),
@@ -307,8 +484,36 @@ impl LevelView for ChunkLevel<'_> {
         Some(biomes.biome(BlockPos::new(x, y, z)) as i32)
     }
 
-    fn can_see_sky(&self, _: i32, _: i32, _: i32) -> Option<bool> {
-        None
+    fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
+        Some(
+            self.chunks
+                .light_value(LightLayer::Sky, BlockPos::new(x, y, z))
+                >= 15,
+        )
+    }
+
+    fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+            return Some(15);
+        }
+        let pos = BlockPos::new(x, y, z);
+        let sky = i32::from(self.chunks.light_value(LightLayer::Sky, pos));
+        let block = i32::from(self.chunks.light_value(LightLayer::Block, pos));
+        Some(block.max(sky - self.global?.sky_darken))
+    }
+
+    fn structure_with_piece_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        structures: &[String],
+    ) -> Option<bool> {
+        Some(crate::command::structure_predicate::matches(
+            self.chunks,
+            BlockPos::new(x, y, z),
+            structures,
+        ))
     }
 
     fn is_raining(&self) -> Option<bool> {
@@ -320,14 +525,77 @@ impl LevelView for ChunkLevel<'_> {
     }
 
     fn day_time(&self) -> Option<i64> {
-        None
+        Some(self.global?.clock.total_ticks)
     }
 
     fn game_time(&self) -> Option<i64> {
-        None
+        Some(self.global?.time.0)
+    }
+
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
+    fn environment_attribute(
+        &self,
+        name: &str,
+        origin: Option<(i32, i32, i32)>,
+    ) -> Option<serde_json::Value> {
+        self.attribute(name, origin)
+    }
+
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        self.global?
+            .clocks()
+            .find(|(name, _)| *name == clock)
+            .map(|(_, instance)| instance.total_ticks)
     }
 
     fn dimension(&self) -> Option<&'static str> {
         Some(self.dimension)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_conditions_use_the_sky_channel_and_the_requested_clock() {
+        let (_, mut region, _) = crate::command::tests::world_with("Kitten", 2);
+        region.global.time.0 = 42;
+        region.global.clock.total_ticks = 18000;
+        region.global.end_clock.total_ticks = 17;
+        region.global.sky_darken = 11;
+        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+            .with_entities(&region.players, &region.entities);
+        let origin = Some((0, 80, 0));
+        assert_eq!(
+            drops.environment_attribute("gameplay/sky_light_level", None),
+            Some(serde_json::json!(4.0))
+        );
+        assert_eq!(
+            drops.environment_attribute("minecraft:gameplay/creaking_active", origin),
+            Some(serde_json::json!(true))
+        );
+        assert_eq!(
+            drops.environment_attribute("minecraft:gameplay/creaking_active", None),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(
+            drops.environment_attribute("visual/moon_phase", origin),
+            Some(serde_json::json!("full_moon"))
+        );
+        assert_eq!(drops.day_time(), Some(18000));
+        assert_eq!(drops.game_time(), Some(42));
+        assert_eq!(drops.clock_time("minecraft:the_end"), Some(17));
+        assert_eq!(drops.clock_time("probe:unknown"), None);
+        assert_eq!(drops.can_see_sky(0, 80, 0), Some(true));
+        assert_eq!(drops.light(0, 80, 0), Some(4));
+        assert_eq!(drops.light(30_000_000, 0, 0), Some(15));
     }
 }

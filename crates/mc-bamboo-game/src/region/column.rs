@@ -49,6 +49,7 @@ impl std::error::Error for NotReady {}
 
 #[derive(Debug)]
 struct PendingEntityReads {
+    owners: Vec<usize>,
     text: Vec<usize>,
     anger: Vec<usize>,
     needs_world: bool,
@@ -141,12 +142,15 @@ pub struct RegionColumn {
     entities_changed: bool,
     pending_reads: Option<Box<PendingEntityReads>>,
     /// 计算池预编码好的网络区块包体（仅缓存提示，不进存档也不影响原样判定）。
-    /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`。
+    /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`，
+    /// 有没有观察者都放：区块多半先在视距外圈交付，玩家进视距后第一次发送就用它。
     ///
     /// Pre-encoded network chunk body computed on the compute pool (cache hint
     /// only; excluded from disk saves and pristine checks). Inserted into
     /// `chunk_cache` under the current revision on delivery if `rebind_area`
-    /// left the column's light layers untouched.
+    /// left the column's light layers untouched, observed or not: most chunks
+    /// are delivered in the ring outside every view and first sent from it once
+    /// a player comes close.
     preencoded_body: Option<Box<[u8]>>,
 }
 
@@ -450,8 +454,13 @@ impl RegionColumn {
     /// 从生成器模板造一个空的区块束：上层的所有盒子都是空的。
     /// 已加载模式用它加载一个从没来过的位置。
     pub(crate) fn from_template() -> Self {
+        Self::from_terrain(Box::new(ChunkColumn::from_template()))
+    }
+
+    /// 没有上层内容的生成期区块。 / A generation column with no upper-layer content.
+    pub(crate) fn from_terrain(column: Box<ChunkColumn>) -> Self {
         Self {
-            column: Box::new(ChunkColumn::from_template()),
+            column,
             ticks: None,
             block_entities: ChunkBlockEntities::default(),
             redstone: ChunkRedstone::default(),
@@ -562,10 +571,17 @@ impl RegionColumn {
 
     /// 保存解码期记录的实体行号。
     /// Keep the affected row indices collected during decoding.
-    pub(super) fn mark_entity_reads(&mut self, text: Vec<usize>, anger: Vec<usize>, lookup: bool) {
-        if !text.is_empty() || !anger.is_empty() {
+    pub(super) fn mark_entity_reads(
+        &mut self,
+        text: Vec<usize>,
+        anger: Vec<usize>,
+        lookup: bool,
+        owners: Vec<usize>,
+    ) {
+        if !text.is_empty() || !anger.is_empty() || !owners.is_empty() {
             self.pending_reads = Some(Box::new(PendingEntityReads {
-                needs_world: !text.is_empty() || lookup,
+                needs_world: !text.is_empty() || lookup || !owners.is_empty(),
+                owners,
                 text,
                 anger,
                 waiting: false,
@@ -608,6 +624,24 @@ impl RegionColumn {
             return;
         };
         let mut entities = std::mem::take(&mut self.entities);
+        for index in pending.owners {
+            use mc_bamboo_blocks::entity::{KindPublic, KindState};
+            let row = &mut entities.rows_mut()[index];
+            if let (KindState::Mob(mob), KindPublic::Mob(public)) =
+                (&mut row.state.kind, &mut row.public.kind)
+            {
+                super::chunk_content::resolve_legacy_owner(mob, world.here().online_mode, |name| {
+                    world.shares().find_map(|region| {
+                        region
+                            .players
+                            .values()
+                            .find(|p| p.name.eq_ignore_ascii_case(name))
+                            .map(|p| p.uuid)
+                    })
+                });
+                public.refresh_from(mob, row.state.in_water, &row.public.passengers);
+            }
+        }
         for index in pending.anger {
             prepare_loaded_anger(world, &mut entities.rows_mut()[index]);
         }
@@ -849,6 +883,14 @@ impl Region {
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
+        self.pack_columns(chunks, false)
+    }
+
+    fn pack_columns(
+        &mut self,
+        chunks: &BTreeSet<ChunkPos>,
+        unload: bool,
+    ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         if !self.ready_to_move_columns() {
             return Err(NotReady);
         }
@@ -857,6 +899,9 @@ impl Region {
         }
 
         // 前提全部检查完，从这里开始每一步都不会失败。
+        if unload {
+            crate::entity_tracking::hide_chunks(self, chunks);
+        }
         let now = self.block_ticks.now();
         self.profiler.start_sub(SubPhase::ReclaimStorage);
         let storage_scope = scope("reclaim.storage");
@@ -882,7 +927,7 @@ impl Region {
         // 四张按位置的表：按 x 带扫，抽出的条目按区块分给各自的盒子。
         self.profiler.start_sub(SubPhase::ReclaimTables);
         let tables_scope = scope("reclaim.position_tables");
-        take_positions(&mut self.containers, chunks, |pos, mut entry| {
+        for (pos, mut entry) in self.containers.take_chunks(chunks) {
             let recheck_in = entry.recheck_at.take().map(|at| self.tick.remaining(at));
             let packed = PackedContainer { recheck_in, entry };
             parts
@@ -890,7 +935,7 @@ impl Region {
                 .unwrap()
                 .containers
                 .insert(pos, packed);
-        });
+        }
         take_positions(&mut self.block_items, chunks, |pos, patch| {
             parts
                 .get_mut(&pos.chunk())
@@ -983,7 +1028,7 @@ impl Region {
         self.block_changes
             .changed
             .retain(|pos| !chunks.contains(&pos.chunk()));
-        self.chunk_cache.retain(|pos| !chunks.contains(&pos));
+        self.chunk_cache.forget(chunks);
         drop(caches_scope);
         self.profiler.end_sub();
 
@@ -1110,7 +1155,7 @@ impl Region {
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
         for raider in self.entities.insert_chunk(entities) {
-            crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
+            crate::raid::rejoin_loaded_raider(self, raider);
         }
         drop(entities_scope);
 
@@ -1120,10 +1165,7 @@ impl Region {
             .changed
             .retain(|changed| changed.chunk() != pos);
         self.chunk_cache.remove_pos(pos);
-        if rebind_untouched
-            && self.chunk_observers.has_any(pos)
-            && let Some(body) = preencoded_body
-        {
+        if rebind_untouched && let Some(body) = preencoded_body {
             debug_assert_eq!(
                 &*body,
                 &*crate::chunk_encoding::encode_chunk(&self.chunks, pos),
@@ -1177,7 +1219,12 @@ impl Region {
         &mut self,
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
-        let boxes = self.take_columns(chunks)?;
+        let boxes = self.pack_columns(chunks, true)?;
+        if !self.raids.raids.is_empty() {
+            for row in boxes.values().flat_map(|column| column.entities().rows()) {
+                crate::raid::remember_unloaded_raider(&mut self.raids, row);
+            }
+        }
         let editors_scope = scope("reclaim.editors");
         self.global.templates.editors.unload(self.dim, chunks);
         drop(editors_scope);

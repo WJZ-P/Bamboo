@@ -23,7 +23,7 @@
 use serde_json::Value;
 
 use crate::{
-    biome_temperature::BiomeClimate,
+    biome_registry,
     chunk::Generator,
     math::java_floor_div,
     structure::{
@@ -555,7 +555,7 @@ pub fn generate(
             java_floor_div(origin.1, 4),
             java_floor_div(origin.2, 4),
         );
-        cold_biome(&biome, origin, generator.settings().sea_level)?
+        cold_biome(&biome, origin, generator)?
     };
     let properties = Properties {
         cold,
@@ -583,10 +583,13 @@ pub fn generate(
 /// `isCold(pos, biome, seaLevel)`：群系在这个位置够不够冷得下雪。
 ///
 /// `isCold(pos, biome, seaLevel)`: whether the biome is cold enough to snow at that position.
-fn cold_biome(biome: &str, pos: (i32, i32, i32), sea_level: i32) -> Result<bool, String> {
-    let id = mc_bamboo_data::BIOME_CLIMATES
-        .iter()
-        .position(|entry| entry.name == biome)
-        .ok_or_else(|| format!("unknown biome {biome}"))?;
-    Ok(BiomeClimate::of(id as i32).cold_enough_to_snow(pos.0, pos.1, pos.2, sea_level))
+fn cold_biome(biome: &str, pos: (i32, i32, i32), generator: &Generator) -> Result<bool, String> {
+    let registry = generator.biome_registry();
+    let id = biome_registry::resolve(registry, biome)?;
+    Ok(biome_registry::climate(registry, id).cold_enough_to_snow(
+        pos.0,
+        pos.1,
+        pos.2,
+        generator.settings().sea_level,
+    ))
 }

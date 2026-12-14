@@ -192,6 +192,7 @@ impl Planner<'_> {
             "effect" => self.effect(parsed, source),
             "enchant" => self.enchant(parsed, source),
             "gamemode" => self.gamemode(parsed, source),
+            "give" => self.give(parsed, source),
             "defaultgamemode" => {}
             "waypoint" => {
                 self.selectors_in(parsed.arguments.iter().map(|(_, v)| v), source);
@@ -628,6 +629,27 @@ impl Planner<'_> {
         }
     }
 
+    /// `GiveCommand.giveItem` 给每名目标玩家在他身上扔一个假物品（全放进去时）或放不下的
+    /// 掉落物，再在他的位置放捡起音效：借每名候选玩家所在那一格的岛。
+    ///
+    /// `GiveCommand.giveItem` throws a dummy item (when everything fit) or the leftover at
+    /// each target player and plays the pickup sound there: borrow the island of each
+    /// candidate player's cell.
+    fn give(&mut self, parsed: &ParsedCommand, source: source::Source) {
+        let Some(selector) = parsed.get("targets").and_then(Value::as_entity) else {
+            return;
+        };
+        let cells: Vec<BlockPos> = self
+            .candidates(source, selector)
+            .into_iter()
+            .filter(|candidate| matches!(candidate.target, select::Target::Player(_)))
+            .map(|candidate| BlockPos::containing(candidate.position))
+            .collect();
+        for pos in cells {
+            self.point(pos);
+        }
+    }
+
     fn data(&mut self, parsed: &ParsedCommand, source: source::Source) {
         for name in ["target", "source", "computePos"] {
             if let Some(value) = parsed.get(name)
@@ -661,7 +683,7 @@ impl Planner<'_> {
                                 player
                                     .ender_pearls
                                     .iter()
-                                    .any(|&uid| i.region.entities.public_at(uid).is_some())
+                                    .any(|uid| i.region.entities.public_at(uid).is_some())
                             })
                             .map(|i| i.id),
                     );

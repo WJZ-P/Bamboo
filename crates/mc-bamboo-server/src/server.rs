@@ -16,9 +16,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mc_bamboo_auth::{
-    ProfileKeySchedule, ServerKeyPair, Timeouts, fetch_profile_keys, public_keys_url,
-};
+use mc_bamboo_auth::{ProfileKeySchedule, ProfileLookup, ServerKeyPair, Timeouts};
 use mc_bamboo_data::{registries, world_registries};
 use mc_bamboo_game::{
     Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig,
@@ -30,8 +28,8 @@ use mc_bamboo_protocol::{
     frame::{FrameError, append_frame},
     packet::{
         configuration::{
-            Brand, FinishConfiguration, ResourcePackPush, SelectKnownPacks, ServerLink,
-            ServerLinks, UpdateEnabledFeatures,
+            Brand, CodeOfConduct, FinishConfiguration, ResourcePackPush, SelectKnownPacks,
+            ServerLink, ServerLinks, UpdateEnabledFeatures,
         },
         status::StatusResponse,
     },
@@ -56,6 +54,9 @@ use crate::{
     players::{AddPlayerError, OnlinePlayer},
 };
 
+#[cfg(target_os = "macos")]
+mod process_policy;
+
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const EVENT_BUFFER_LEN: usize = 256;
 const SERVER_BRAND: &str = "Bamboo";
@@ -78,8 +79,14 @@ pub(crate) struct PreEncodedResponses {
     pub(crate) configuration_start: Vec<u8>,
     compressed_confirmed: OnceLock<Vec<u8>>,
     compressed_full: OnceLock<Vec<u8>>,
-    /// 世界标签之后发送的资源包推送或结束配置通知。
-    /// Resource pack push or finish notice following the world's tags.
+    /// 每种语言的行为准则帧（语言小写），按读到的顺序；空表示没有这一步。
+    ///
+    /// The code of conduct frame per language (lowercase), in reading order; empty means
+    /// there is no such step.
+    code_of_conduct: Vec<(String, Vec<u8>)>,
+    /// 世界标签（和行为准则）之后发送的资源包推送或结束配置通知。
+    /// Resource pack push or finish notice following the world's tags (and the code of
+    /// conduct).
     pub(crate) after_tags: Vec<u8>,
     /// 单独的结束配置通知，资源包回应之后发。
     ///
@@ -143,13 +150,41 @@ impl PreEncodedResponses {
             None => after_tags.extend_from_slice(&finish_configuration),
         }
 
+        let code_of_conduct = config
+            .code_of_conduct
+            .iter()
+            .map(|(language, text)| {
+                let mut frame = Vec::new();
+                append_frame(&mut frame, &CodeOfConduct { text })?;
+                Ok((language.clone(), frame))
+            })
+            .collect::<Result<_, FrameError>>()?;
+
         Ok(Self {
             configuration_start,
             compressed_confirmed: OnceLock::new(),
             compressed_full: OnceLock::new(),
+            code_of_conduct,
             after_tags,
             finish_configuration,
         })
+    }
+
+    /// 官方 `ServerCodeOfConductConfigurationTask` 的文本：先按客户端语言（转小写）找，
+    /// 没有就 `en_us`，再没有就第一份。没开行为准则时是 `None`。
+    ///
+    /// The text of vanilla `ServerCodeOfConductConfigurationTask`: the client's language
+    /// (lowercased) first, then `en_us`, then the first one. `None` without a code of conduct.
+    pub(crate) fn code_of_conduct(&self, language: &str) -> Option<&[u8]> {
+        let find = |wanted: &str| {
+            self.code_of_conduct
+                .iter()
+                .find(|(language, _)| language == wanted)
+        };
+        find(&language.to_lowercase())
+            .or_else(|| find("en_us"))
+            .or_else(|| self.code_of_conduct.first())
+            .map(|(_, frame)| frame.as_slice())
     }
 
     /// 全服连接协商同一个压缩阈值。首次请求才压缩对应的注册表帧。
@@ -304,13 +339,14 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 ///
 /// Encode the server list response (vanilla `buildServerStatus`).
 fn encode_status(
-    config: &ServerConfig,
+    max_players: u32,
+    motd: &str,
     online: usize,
     sample: &[(String, Uuid)],
     enforces_secure_chat: bool,
     favicon: Option<&str>,
 ) -> Result<Arc<[u8]>, FrameError> {
-    let mut players = json!({ "max": config.max_players, "online": online });
+    let mut players = json!({ "max": max_players, "online": online });
     // `lenientOptionalFieldOf("sample", List.of())`：空样本不写。
     // `lenientOptionalFieldOf("sample", List.of())`: an empty sample is omitted.
     if !sample.is_empty() {
@@ -322,7 +358,7 @@ fn encode_status(
     let mut status = json!({
         "version": { "name": format!("Bamboo {GAME_VERSION}"), "protocol": PROTOCOL_VERSION },
         "players": players,
-        "description": { "text": config.motd },
+        "description": { "text": motd },
         "enforcesSecureChat": enforces_secure_chat,
     });
     if let Some(favicon) = favicon {
@@ -337,6 +373,7 @@ fn encode_status(
 
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
+    pub(crate) management: Option<Arc<crate::management::Hub>>,
     pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
@@ -356,6 +393,9 @@ pub(crate) struct Shared {
     /// The keys Mojang uses to sign player public keys. Connection tasks write them.
     /// The world thread only reads.
     pub(crate) profile_keys: Arc<ServiceProfileKeys>,
+    /// 正版模式的登录、证书和名字查询共用一份服务地址。
+    /// Shared online service endpoints.
+    pub(crate) services: Option<Arc<ProfileLookup>>,
     /// 第一次取钥（成功或失败）结束时变成 `true`。登录在这之前等着。
     ///
     /// Becomes `true` when the first key fetch finishes, successfully or not.
@@ -389,7 +429,7 @@ pub(crate) struct NetworkPlugins {
 
 impl NetworkPlugins {
     pub(crate) fn listens(&self, kind: u16) -> bool {
-        self.hooks.hook_mask() & (1u64 << kind) != 0
+        self.hooks.listens(kind)
     }
     pub(crate) async fn response<T: Send + 'static>(
         &self,
@@ -430,6 +470,10 @@ impl NetworkPlugins {
     }
 }
 impl Shared {
+    pub(crate) fn invalidate_status(&self) {
+        self.status.write().expect("状态缓存的锁不应该中毒").built = None;
+    }
+
     /// 当前的服务器列表响应。用了 5 秒的重建一次，玩家样本跟着换（官方每 5 秒重建）。
     ///
     /// The current server list response, rebuilt once it is 5 seconds old so the player
@@ -480,14 +524,17 @@ impl Shared {
     /// 服务器列表就会一直显示错的人数，直到下一次有人进出。
     fn refresh_status(&self, players: &HashMap<Uuid, OnlinePlayer>) {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
-        let (online, sample) = status_sample(players, self.config.hide_online_players);
-        match encode_status(
-            &self.config,
-            online,
-            &sample,
-            enforced,
-            self.favicon.as_deref(),
-        ) {
+        let (online, sample) = status_sample(players, self.current(|c| c.hide_online_players));
+        match self.current(|config| {
+            encode_status(
+                config.max_players,
+                &config.motd,
+                online,
+                &sample,
+                enforced,
+                self.favicon.as_deref(),
+            )
+        }) {
             Ok(frame) => {
                 *self.status.write().expect("状态缓存的锁不应该中毒") = StatusCache {
                     frame,
@@ -525,7 +572,9 @@ impl Shared {
         if let Some(existing) = players.get(&uuid) {
             return Err(AddPlayerError::Duplicate(existing.signals()));
         }
-        if players.len() >= self.config.max_players as usize && !player.bypasses_player_limit {
+        if players.len() >= self.current(|c| c.max_players) as usize
+            && !player.bypasses_player_limit
+        {
             return Err(AddPlayerError::Full);
         }
         players.insert(uuid, player.clone());
@@ -580,15 +629,18 @@ impl ServerHandle {
     }
 
     /// 等世界打开。有存档目录的世界要先读数据包、冻结注册表，配置阶段在这之前发不出注册表帧，
-    /// 连进来的客户端只能等；嵌入方（和集成测试）可以先等这一步再放人进来。没有存档目录的世界
+    /// 连进来的客户端只能等；嵌入方（和集成测试）可以先等这一步再放人进来。没有存档目录也没开启管理端口的世界
     /// 不用等，立刻返回。世界线程没能打开世界时不会返回，调用方自己加时限。
     ///
     /// Wait until the world has opened. A world with a save directory reads its data packs and
     /// freezes the registries first; until then the configuration phase cannot send registry
     /// frames and a connected client just waits. Embedders (and integration tests) can wait
-    /// here before letting anyone in. A world without a save directory is ready at once. This
+    /// here before letting anyone in. With neither a save directory nor a management port, this returns at once. This
     /// never returns when the world thread fails to open the world, so callers add a time limit.
     pub async fn world_opened(&self) {
+        if let Some(hub) = &self.shared.management {
+            hub.ready.cancelled().await;
+        }
         if self.shared.config.world_dir.is_none() {
             return;
         }
@@ -679,9 +731,33 @@ pub struct Server {
     world_stop_timeout: Duration,
 }
 
+/// 服务端起不来的原因。 / Why the server cannot start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    /// 管理服务器配不起来，官方此时也起不来。
+    ///
+    /// The management server cannot be set up; vanilla fails to start then too.
+    #[error(transparent)]
+    Management(#[from] crate::management::ManagementStartError),
+    /// 打开了行为准则却读不了它的目录，官方此时也起不来。
+    ///
+    /// The code of conduct is enabled but its folder cannot be read; vanilla fails to start
+    /// then too.
+    #[error(transparent)]
+    CodeOfConduct(#[from] crate::code_of_conduct::CodeOfConductError),
+}
+
 impl Server {
-    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。
-    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, FrameError> {
+    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。开了管理服务器时
+    /// 照官方在这里校验密钥、配 TLS 并绑定它的地址，失败就起不来。
+    ///
+    /// Out-of-range settings are corrected here. With the management server enabled, its
+    /// secret, TLS and address are checked and bound here as vanilla does; failure stops
+    /// the start.
+    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, StartError> {
         Self::build(listener, config, false)
     }
 
@@ -689,8 +765,24 @@ impl Server {
         listener: TcpListener,
         config: ServerConfig,
         fresh_libraries: bool,
-    ) -> Result<Self, FrameError> {
-        let config = config.normalized();
+    ) -> Result<Self, StartError> {
+        let mut config = config.normalized();
+        let management = config
+            .management
+            .as_deref()
+            .map(|settings| {
+                let base = config
+                    .properties_directory
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new("."));
+                crate::management::Bound::new(settings, base)
+            })
+            .transpose()?;
+        if let Some(directory) = &config.code_of_conduct_directory
+            && config.code_of_conduct.is_empty()
+        {
+            config.code_of_conduct = crate::code_of_conduct::CodeOfConducts::read(directory)?.texts;
+        }
         let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
         let (keys_ready, _) = watch::channel(false);
@@ -698,13 +790,21 @@ impl Server {
         let favicon = server_icon
             .as_deref()
             .map(|icon| format!("data:image/png;base64,{}", STANDARD.encode(icon)));
-        let status = encode_status(&config, 0, &[], false, favicon.as_deref())?;
+        let status = encode_status(
+            config.max_players,
+            &config.motd,
+            0,
+            &[],
+            false,
+            favicon.as_deref(),
+        )?;
         let (events, _) = broadcast::channel(EVENT_BUFFER_LEN);
         let (inbox_sender, inbox) = mc_bamboo_game::inbound_channel();
         let keypair = config.online_mode.then(ServerKeyPair::generate);
         // 官方也是在世界线程启动之前读一次这些名单。
         let lists = ListDirectory::at(config.list_directory.clone());
         let snapshot = lists.load();
+        let user_cache = lists.load_user_cache();
         let (messages, message_receiver) = mpsc::channel();
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
             .then(|| crate::rate::Samples::new(config.rate_limit))
@@ -719,6 +819,17 @@ impl Server {
             mc_bamboo_plugin::discover_all(&plugins_dir)
         };
         let shared = Arc::new(Shared {
+            services: config.online_mode.then(|| {
+                Arc::new(ProfileLookup::new(
+                    &config.session_server_url,
+                    Timeouts {
+                        connect: config.auth_connect_timeout,
+                        read: config.auth_read_timeout,
+                    },
+                ))
+            }),
+            management: management
+                .map(|bound| Arc::new(crate::management::Hub::new(&config, bound))),
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
@@ -751,6 +862,7 @@ impl Server {
             rate_samples,
             admin: AdminInit {
                 snapshot,
+                user_cache,
                 messages: Some(messages),
             },
             message_receiver,
@@ -815,6 +927,9 @@ impl Server {
         shutdown: impl Future<Output = ()>,
         restartable: bool,
     ) -> crate::dev_restart::Stopped {
+        #[cfg(target_os = "macos")]
+        process_policy::prepare();
+
         // 进度树和世界线程一起开始准备，第一个进服的玩家不在世界线程上等它解析。
         // The advancement tree is prepared alongside the world thread so the
         // first player to join does not wait for it to parse on the world thread.
@@ -844,6 +959,33 @@ impl Server {
             .flatten();
         let link = config.dev_restart.clone();
         let keys = Arc::clone(&self.shared.profile_keys);
+        let lookup = self.shared.services.clone().map(|profiles| {
+            let timeouts = Timeouts {
+                connect: self.shared.config.auth_connect_timeout,
+                read: self.shared.config.auth_read_timeout,
+            };
+            let runtime = tokio::runtime::Handle::current();
+            // 名字决定本条命令的目标。只在缓存未命中时等连接层，给发现和查询各留一轮时限。
+            // The name selects this command's target. Wait only on a cache miss, allowing
+            // one timeout window each for discovery and lookup.
+            let limit = timeouts
+                .connect
+                .saturating_add(timeouts.read)
+                .saturating_mul(2);
+            move |name: &str| {
+                let profiles = profiles.clone();
+                let name = name.to_owned();
+                let (send, receive) = mpsc::sync_channel(1);
+                let task = runtime.spawn(async move {
+                    let _ = send.send(profiles.find(&name).await);
+                });
+                let Ok(profile) = receive.recv_timeout(limit) else {
+                    task.abort();
+                    return None;
+                };
+                profile.map(|(uuid, name)| mc_bamboo_game::admin::NameAndId { uuid, name })
+            }
+        });
         let admin = self.admin.split();
         // 命令行版（从 server.properties 建的配置）才起读 stdin 的控制台线程；
         // 嵌入式用法不读进程 stdin。连接线程读到的命令经 Inbound 交给世界线程。
@@ -862,6 +1004,7 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
+        let management = self.shared.management.clone();
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
         // 按真插件定好，不随它打开。
         // The parity table (`BAMBOO_TEST_PLUGIN`) only stands in without real plugins; the
@@ -883,7 +1026,14 @@ impl Server {
                     if let Some(ready) = ready {
                         inbox.on_initial_tags(move || ready.cancel());
                     }
-                    let world = World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    let mut world =
+                        World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some(lookup) = lookup {
+                        world.set_profile_lookup(lookup);
+                    }
+                    if let Some(hub) = management {
+                        world.enable_management(hub.service());
+                    }
                     if let Some((hooks, ready)) = network
                         && hooks.ready()
                     {
@@ -941,10 +1091,17 @@ impl Server {
             #[cfg(test)]
             world_stop_timeout,
         } = self;
-        spawn_admin_writer(Arc::clone(&shared), message_receiver, inbox_sender);
+
         let slots = Arc::new(Semaphore::new(shared.config.max_pre_play_connections));
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        if shared.config.management.is_some()
+            && let Err(error) = crate::management::start(&shared, &tasks, cancel.clone()).await
+        {
+            error!(%error,"failed to start management server");
+            return None;
+        }
+        spawn_admin_writer(Arc::clone(&shared), message_receiver, inbox_sender);
         if shared.config.enable_rcon
             && let Ok(address) = listener.local_addr()
         {
@@ -962,11 +1119,14 @@ impl Server {
             error!(%error, "failed to start the world thread");
             world_stopped.cancel();
         }
-        if shared.config.online_mode {
+        if let Some(services) = shared.services.clone() {
             let refreshing = Arc::clone(&shared);
             let stop = cancel.clone();
             tokio::spawn(async move {
-                refresh_profile_keys(refreshing, stop).await;
+                tokio::select! {
+                    () = services.refresh_discovery() => {},
+                    () = refresh_profile_keys(refreshing, stop, &services) => {},
+                }
             });
         }
 
@@ -1129,35 +1289,40 @@ pub(crate) async fn ensure_profile_keys(shared: &Arc<Shared>) {
 ///
 /// Fetches Mojang's public keys in the background. Failures back off like `RetryableFetch`,
 /// and a success refreshes after 24 hours. The world thread never touches the network.
-async fn refresh_profile_keys(shared: Arc<Shared>, cancel: CancellationToken) {
+async fn refresh_profile_keys(
+    shared: Arc<Shared>,
+    cancel: CancellationToken,
+    services: &ProfileLookup,
+) {
+    let mut has_keys = false;
     let mut schedule = ProfileKeySchedule::default();
     loop {
         if cancel.is_cancelled() {
             mark_keys_ready(&shared);
             return;
         }
-        let url = public_keys_url(&shared.config.session_server_url);
-        let timeouts = Timeouts {
-            connect: shared.config.auth_connect_timeout,
-            read: shared.config.auth_read_timeout,
-        };
-        let delay = match fetch_profile_keys(&url, timeouts).await {
+        match services.profile_keys().await {
             Ok(keys) => {
                 if shared.profile_keys.replace(&keys) {
                     let players = shared.players.lock().expect("玩家表的锁不应该中毒");
                     shared.refresh_status(&players);
-                    schedule.after_success()
+                    has_keys = true;
                 } else {
                     warn!(
                         "discarding Mojang profile keys because one of them is not an RSA public key"
                     );
-                    schedule.after_failure()
                 }
             }
             Err(error) => {
                 warn!(%error, "could not fetch Mojang profile keys; will retry");
-                schedule.after_failure()
             }
+        };
+        // 上次的结果还在时，刷新失败也沿用一天的间隔。
+        // Cached results keep the daily refresh interval even after a failed request.
+        let delay = if has_keys {
+            schedule.after_success()
+        } else {
+            schedule.after_failure()
         };
         mark_keys_ready(&shared);
         let stop = tokio::select! {
@@ -1205,6 +1370,8 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
         island_dead_timeout: config.island_dead_timeout,
         world_dir: config.world_dir.clone(),
         world_gen: config.world_gen.clone(),
+        initial_data_packs: config.initial_data_packs.clone(),
+        world_preset: config.world_preset.clone(),
         warm_up_worldgen: true,
         spawn_radius: config.spawn_radius,
         broadcast_console_to_ops: config.broadcast_console_to_ops,
@@ -1234,6 +1401,9 @@ fn spawn_admin_writer(shared: Arc<Shared>, receiver: Receiver<AdminMessage>, inb
                         *shared.admin.write().expect("管理名单的锁不应该中毒") =
                             Arc::new(update.snapshot.clone());
                         shared.lists.save(&update.snapshot, update.changes);
+                    }
+                    AdminMessage::SaveUserCache(entries) => {
+                        shared.lists.save_user_cache(&entries);
                     }
                     AdminMessage::ReloadWhitelist => {
                         let entries = shared.lists.load_whitelist();
@@ -1323,6 +1493,38 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(5);
 
+    /// 行为准则按客户端语言（不分大小写）找，找不到用 `en_us`，再没有用第一份；没开时没有。
+    ///
+    /// The code of conduct is looked up by the client's language (case-insensitively), then
+    /// `en_us`, then the first one; there is none when it is off.
+    #[test]
+    fn the_code_of_conduct_falls_back_to_en_us_then_the_first_text() {
+        let frame = |text: &str| {
+            let mut frame = Vec::new();
+            append_frame(&mut frame, &CodeOfConduct { text }).unwrap();
+            frame
+        };
+        let with = |texts: &[(&str, &str)]| {
+            PreEncodedResponses::new(&ServerConfig {
+                code_of_conduct: texts
+                    .iter()
+                    .map(|(language, text)| ((*language).to_owned(), (*text).to_owned()))
+                    .collect(),
+                ..ServerConfig::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(with(&[]).code_of_conduct("en_us"), None);
+        let both = with(&[("de_de", "D"), ("en_us", "E")]);
+        assert_eq!(both.code_of_conduct("De_DE"), Some(frame("D").as_slice()));
+        assert_eq!(both.code_of_conduct("ja_jp"), Some(frame("E").as_slice()));
+        let no_english = with(&[("fr_fr", "F"), ("de_de", "D")]);
+        assert_eq!(
+            no_english.code_of_conduct("ja_jp"),
+            Some(frame("F").as_slice())
+        );
+    }
+
     /// 这里的连接只检查进出游戏之外的部分，所以关掉压缩；
     /// 压缩由 `tests/` 里的客户端覆盖。
     async fn test_server() -> (Server, SocketAddr) {
@@ -1334,6 +1536,145 @@ mod tests {
         };
         let server = Server::new(listener, config).unwrap();
         (server, address)
+    }
+
+    #[tokio::test]
+    async fn management_socket_authenticates_before_dispatch_and_streams_notifications() {
+        check_management_socket(crate::ManagementConfig {
+            tls_enabled: false,
+            port: 39251,
+            ..Default::default()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn management_tls_authenticates_and_serves_requests() {
+        check_management_socket(crate::ManagementConfig {
+            tls_enabled: true,
+            port: 39253,
+            keystore: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost.p12").into(),
+            keystore_password: "test-only".into(),
+            ..Default::default()
+        })
+        .await;
+    }
+
+    async fn check_management_socket(mut cfg: crate::ManagementConfig) {
+        cfg.host = "127.0.0.1".into();
+        let listener = TcpListener::bind((cfg.host.as_str(), cfg.port as u16 - 1))
+            .await
+            .unwrap();
+        let config = ServerConfig {
+            management: Some(Box::new(cfg.clone())),
+            ..Default::default()
+        };
+        let server = Server::new(listener, config).unwrap();
+        let tasks = TaskTracker::new();
+        let stop = CancellationToken::new();
+        crate::management::start(&server.shared, &tasks, stop.clone())
+            .await
+            .unwrap();
+        let hub = server.shared.management.as_ref().unwrap();
+        let _service = hub.service();
+        timeout(DEADLINE, async {
+            let socket = TcpStream::connect((cfg.host.as_str(), cfg.port as u16))
+                .await
+                .unwrap();
+            if cfg.tls_enabled {
+                let cert = native_tls::Certificate::from_der(include_bytes!(
+                    "../tests/fixtures/localhost.der"
+                ))
+                .unwrap();
+                let connector = native_tls::TlsConnector::builder()
+                    .disable_built_in_roots(true)
+                    .add_root_certificate(cert)
+                    .build()
+                    .unwrap();
+                let socket = tokio_native_tls::TlsConnector::from(connector)
+                    .connect("localhost", socket)
+                    .await
+                    .unwrap();
+                management_exchange(socket, &server, &cfg.secret).await;
+            } else {
+                management_exchange(socket, &server, &cfg.secret).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.cancel();
+        tasks.close();
+        tasks.wait().await;
+    }
+
+    async fn management_exchange(
+        mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        server: &Server,
+        secret: &str,
+    ) {
+        async fn read_text(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Value {
+            assert_eq!(socket.read_u8().await.unwrap(), 129);
+            let len = match socket.read_u8().await.unwrap() {
+                126 => socket.read_u16().await.unwrap() as usize,
+                n @ 0..=125 => n as usize,
+                n => panic!("unexpected frame length {n}"),
+            };
+            let mut frame = vec![0; len];
+            socket.read_exact(&mut frame).await.unwrap();
+            serde_json::from_slice(&frame).unwrap()
+        }
+        async fn send(socket: &mut (impl tokio::io::AsyncWrite + Unpin), request: &[u8]) {
+            socket
+                .write_all(&[129, 128 | request.len() as u8, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            socket.write_all(request).await.unwrap();
+        }
+        let upgrade = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+            Authorization: Bearer {secret}\r\n\r\n"
+        );
+        socket.write_all(upgrade.as_bytes()).await.unwrap();
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") {
+            data.push(socket.read_u8().await.unwrap());
+        }
+        assert!(data.starts_with(b"HTTP/1.1 101"));
+        send(
+            &mut socket,
+            br#"{"jsonrpc":"2.0","id":4,"method":"rpc.discover"}"#,
+        )
+        .await;
+        let discovery = read_text(&mut socket).await;
+        assert_eq!(discovery["id"], 4);
+        assert_eq!(discovery["jsonrpc"], "2.0");
+        assert_eq!(discovery["result"]["methods"].as_array().unwrap().len(), 89);
+        send(
+            &mut socket,
+            br#"{"jsonrpc":"2.0","id":5,"method":"players"}"#,
+        )
+        .await;
+        let request = loop {
+            if let Some(message) = server.inbox.try_recv() {
+                break message.message;
+            }
+            tokio::task::yield_now().await;
+        };
+        let Inbound::Management(request) = request else {
+            panic!("管理请求")
+        };
+        assert_eq!(request.method, "players");
+        (request.reply)(Ok(json!([])));
+        assert_eq!(
+            read_text(&mut socket).await,
+            json!({"id":5,"jsonrpc":"2.0","result":[]})
+        );
+        server.shared.management.as_ref().unwrap().activity();
+        assert_eq!(
+            read_text(&mut socket).await,
+            json!({"jsonrpc":"2.0","method":"minecraft:notification/server/activity"})
+        );
     }
 
     fn frame(payload: &[u8]) -> Vec<u8> {

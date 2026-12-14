@@ -161,7 +161,7 @@ pub fn on_pos(
 impl Entity {
     /// `makeBoundingBox(position)`：实体在某个位置的碰撞盒。
     pub fn make_bounding_box_at(&self, position: Vec3) -> Aabb {
-        if let Some((direction, peek)) = self.box_override {
+        if let Some(super::BoxOverride::Shulker(direction, peek)) = self.box_override {
             return super::mob::shulker::progress_aabb(1.0, direction, peek, position);
         }
         let (width, height) = self.dimensions;
@@ -524,17 +524,13 @@ impl Entity {
     /// `Entity.collide`. These entities have `maxUpStep` 0, so they do not step up.
     /// Players use [`sweep_movement`].
     fn collide(&self, world: &dyn BlockView, movement: Vec3, colliders: &[Aabb]) -> Vec3 {
+        let context = self.collision_context();
         sweep_movement_with_colliders(
             movement,
             self.bounding_box(),
             0.0,
             self.on_ground,
-            self.collision_context(),
-            world::CollisionBlocks {
-                block_at: |pos| world.block_state(pos),
-                piston_at: |pos| world.moving_piston_shape(pos),
-                shulker_at: |pos| world.shulker_box_shape(pos),
-            },
+            |bounds, out| world.append_block_colliders(bounds, context, out),
             (&world.world_border(), colliders),
         )
     }
@@ -739,26 +735,29 @@ impl Entity {
             }
         }
         // `Entity.applyEffectsFromBlocks`：`onGround` 时以 `getOnPosLegacy`（offset 0.2）
-        // 调 `Block.stepOn`。非生物实体里只需要处理未激活的幽匿 / 校频幽匿感测体。
-        let sculk_sensor_step = self.sculk_sensor_underfoot(world);
+        // 调 `Block.stepOn`。非生物实体里只需要处理未激活的幽匿 / 校频幽匿感测体和幽匿尖啸体。
+        let step_on = self.step_on_underfoot(world);
         let movements = std::mem::take(&mut self.final_movements);
         let mut triggers = self.check_inside_blocks(world, &movements);
-        triggers.sculk_sensor_step = sculk_sensor_step;
+        triggers.step_on = step_on;
         self.final_movements = movements;
         triggers
     }
 
-    fn sculk_sensor_underfoot(&self, world: &dyn BlockView) -> Option<BlockPos> {
-        if self.on_ground {
-            let pos = self.on_pos(world, 0.2);
-            let state = world.block_state(pos);
-            ((state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
-                && state.get(crate::state::SCULK_SENSOR_PHASE)
-                    == crate::state::SculkSensorPhase::Inactive)
-                .then_some(pos)
-        } else {
-            None
+    /// 脚下（`getOnPosLegacy`）那一格是未激活的幽匿 / 校频幽匿感测体，或者幽匿尖啸体。
+    ///
+    /// The `getOnPosLegacy` cell when it holds an inactive sculk or calibrated sculk sensor,
+    /// or a sculk shrieker.
+    fn step_on_underfoot(&self, world: &dyn BlockView) -> Option<(BlockPos, BlockState)> {
+        if !self.on_ground {
+            return None;
         }
+        let pos = self.on_pos(world, 0.2);
+        let state = world.block_state(pos);
+        let sensor = (state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
+            && state.get(crate::state::SCULK_SENSOR_PHASE)
+                == crate::state::SculkSensorPhase::Inactive;
+        (sensor || state.is(blocks::SCULK_SHRIEKER)).then_some((pos, state))
     }
 
     /// 旧矿车每次走格只访问当前位置，并耗掉本次移动记录。
@@ -766,7 +765,7 @@ impl Entity {
     pub(super) fn stationary_cart_effects(&mut self, ctx: &mut dyn EntityCtx) -> bool {
         self.movement_this_tick.clear();
         let mut triggers = self.apply_effects_along(ctx.blocks(), self.position);
-        triggers.sculk_sensor_step = self.sculk_sensor_underfoot(ctx.blocks());
+        triggers.step_on = self.step_on_underfoot(ctx.blocks());
         triggers.emit_contact(self, ctx)
     }
 
@@ -795,6 +794,9 @@ impl Entity {
         movements: &[Movement],
     ) -> InsideTriggers {
         let mut triggers = InsideTriggers::default();
+        if world.debug_intersections() {
+            triggers.debug = Some(Vec::new());
+        }
         if self.removed {
             return triggers;
         }
@@ -869,6 +871,11 @@ impl Entity {
             iterations = iteration;
             let state = world.block_state(pos);
             if state.is_air() {
+                if let Some(events) = &mut triggers.debug {
+                    events.push(crate::game_event::registry::DebugEvent::intersection(
+                        pos, false, false,
+                    ));
+                }
                 return true;
             }
             let inside_boxes = shape::entity_inside_boxes(state, pos, self.entity_context());
@@ -878,6 +885,17 @@ impl Entity {
             // 岩浆格的进入形状是整格，所以去重和方块那一半共用。
             // `collidedWithFluid`, for lava only (`LavaFluid.entityInside`'s `lavaHurt`); a lava
             // cell's inside shape is the full block, so dedup is shared with the block half.
+            if let Some(events) = &mut triggers.debug {
+                let fluid = !state.fluid().is_empty()
+                    && super::item::fluid_box(world, pos, state.fluid()).is_some_and(|bounds| {
+                        self.collided_with_shape_moving_from(from, to, &[bounds])
+                    });
+                events.push(crate::game_event::registry::DebugEvent::intersection(
+                    pos,
+                    inside_block,
+                    fluid,
+                ));
+            }
             let first_visit = inside_block && !visited.contains(&pos);
             if first_visit
                 && fire_contact
@@ -972,6 +990,7 @@ impl Entity {
                 }
                 if entity_inside::writes_world(state)
                     || (state.is(blocks::FROGSPAWN) && self.kind.is_falling_block())
+                    || (state.is(blocks::LILY_PAD) && boat)
                 {
                     triggers.cells.push((pos, state));
                 }
@@ -1049,7 +1068,7 @@ impl Entity {
     /// and the slide down the side of a honey block (`doSlideMovement`). Pressure plates and
     /// tripwires go back separately. Returns whether this cell made the entity slide;
     /// [`InsideTriggers::emit`] does `maybeDoSlideEffects` afterwards.
-    fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
+    pub(super) fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
         if let Some(multiplier) = stuck_multiplier(state) {
             self.make_stuck_in_block(multiplier);
         } else if state.is(blocks::HONEY_BLOCK)
@@ -1080,8 +1099,13 @@ impl Entity {
         if !self.kind.portal_ignores_riding() && (self.vehicle.is_some() || self.removed) {
             return;
         }
-        let Some(delay) = self.kind.portal_delay(kind) else {
+        let Some(delay) = self.kind.portal_delay() else {
             return;
+        };
+        let delay = if self.kind.is_falling_block() {
+            super::mob::living::portal_delay(self)
+        } else {
+            delay
         };
         if kind != PortalKind::EndGateway || enter_gateway(delay) {
             PortalState::run(
@@ -1166,11 +1190,14 @@ impl From<InsideEffect> for Contact {
 #[must_use = "压力板和绊线要由调用方发出去"]
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
+    debug: Option<Vec<crate::game_event::registry::DebugEvent>>,
     contact: StepCollector<Contact>,
     contact_kind: ContactKind,
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
-    sculk_sensor_step: Option<BlockPos>,
+    /// `stepOn` 要处理的那一格：未激活的感测体或尖啸体。
+    /// The cell `stepOn` acts on: an inactive sensor or a shrieker.
+    step_on: Option<(BlockPos, BlockState)>,
     /// 船穿过的气泡柱格子和它们的 `DRAG_DOWN`，按访问顺序。
     /// Bubble-column cells a boat went through, with their `DRAG_DOWN`, in visit order.
     bubble_columns: Vec<(BlockPos, bool)>,
@@ -1200,6 +1227,12 @@ enum ContactKind {
 }
 
 impl InsideTriggers {
+    pub(super) fn touches_gateway(&self) -> bool {
+        self.portals
+            .iter()
+            .any(|(_, kind)| *kind == PortalKind::EndGateway)
+    }
+
     /// 船需要先装回局部状态才能处理火焰伤害。
     /// A boat must restore its local state before applying fire damage.
     pub(super) fn has_fire_damage(&self) -> bool {
@@ -1231,11 +1264,26 @@ impl InsideTriggers {
                     if me.remaining_fire_ticks < 0 {
                         me.remaining_fire_ticks += 1;
                     }
-                    if me.remaining_fire_ticks >= 0 {
+                    if me.remaining_fire_ticks >= 0
+                        && !super::hooks::rejects_combust(
+                            me,
+                            me.kind.entity_type(),
+                            super::hooks::CombustCause::Fire,
+                            160,
+                        )
+                    {
                         me.remaining_fire_ticks = me.remaining_fire_ticks.max(160);
                     }
                 }
-                Contact::Effect(InsideEffect::LavaIgnite) if !immune => {
+                Contact::Effect(InsideEffect::LavaIgnite)
+                    if !immune
+                        && !super::hooks::rejects_combust(
+                            me,
+                            me.kind.entity_type(),
+                            super::hooks::CombustCause::Lava,
+                            300,
+                        ) =>
+                {
                     me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
                 }
                 Contact::Hurt(kind, amount) if !immune => {
@@ -1348,8 +1396,17 @@ impl InsideTriggers {
     }
 
     pub(super) fn emit_contact(mut self, me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
-        if let Some(pos) = self.sculk_sensor_step {
-            ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        if let Some(events) = self.debug.take() {
+            for event in events {
+                ctx.emit(Command::DebugIntersection(event), me);
+            }
+        }
+        if let Some((pos, state)) = self.step_on {
+            if !state.is(blocks::SCULK_SHRIEKER) {
+                ctx.emit(Command::StepOnSculkSensor { pos }, me);
+            } else if let Some(player) = shrieker_player(me, ctx) {
+                ctx.emit(Command::StepOnSculkShrieker { pos, player }, me);
+            }
         }
         if self.honey_slides > 0
             && let Some(source) = honey_slide_sound(me)
@@ -1438,6 +1495,30 @@ fn honey_slide_sound(me: &Entity) -> Option<Option<mc_bamboo_data::sounds::Sound
 ///
 /// `Projectile.getOwner()`: the owner a projectile remembers; other entities have none and
 /// `Entity.mayInteract` is always true for them (no owner passes in [`cauldron_on_fire`]).
+/// `SculkShriekerBlockEntity.tryGetPlayer` 在非生物实体上的几支：船的控制者（第一位乘客是
+/// 玩家）、射弹的主人、掉落物的扔出者（`ItemEntity.getOwner`），都要是这一维度里的玩家。
+///
+/// The non-living branches of `SculkShriekerBlockEntity.tryGetPlayer`: a boat's controller
+/// (a player as first passenger), a projectile's owner and an item's thrower
+/// (`ItemEntity.getOwner`), each a player in this dimension.
+fn shrieker_player(me: &Entity, ctx: &dyn EntityCtx) -> Option<super::EntityUid> {
+    let here = |uid: super::EntityUid| uid < super::FIRST_ENTITY_ID && ctx.player(uid).is_some();
+    match &me.kind {
+        EntityKind::Boat(_) => me.passengers.first().copied().filter(|&uid| here(uid)),
+        EntityKind::Item(item) => {
+            let thrower = item.thrower?;
+            let mut found = None;
+            ctx.blocks().for_each_player(&mut |player| {
+                if found.is_none() && player.uuid == Some(thrower) {
+                    found = Some(player.uid);
+                }
+            });
+            found
+        }
+        _ => projectile_owner(me).filter(|&uid| here(uid)),
+    }
+}
+
 pub(super) fn projectile_owner(me: &Entity) -> Option<super::EntityUid> {
     match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,
@@ -1479,12 +1560,13 @@ fn fire_immune(me: &Entity) -> bool {
 /// entities have no owner and always pass.
 pub(crate) fn cauldron_on_fire(
     world: &mut world::World,
+    entity: super::EntityUid,
     pos: BlockPos,
     state: BlockState,
     owner: Option<super::EntityUid>,
 ) {
     if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
-        crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+        crate::behaviour::misc::handle_entity_on_fire_inside(world, entity, pos, state);
     }
 }
 
@@ -1517,7 +1599,7 @@ pub fn sweep_movement(
     max_up_step: f32,
     on_ground: bool,
     context: CollisionContext,
-    blocks: world::CollisionBlocks<
+    mut blocks: world::CollisionBlocks<
         impl FnMut(BlockPos) -> BlockState,
         impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
         impl FnMut(BlockPos) -> Option<Aabb>,
@@ -1529,8 +1611,11 @@ pub fn sweep_movement(
         bounds,
         max_up_step,
         on_ground,
-        context,
-        blocks,
+        |area, out| {
+            world::visit_block_collisions(area, context, &mut blocks, |_, shapes| {
+                out.extend_from_slice(shapes);
+            });
+        },
         (border, &[]),
     )
 }
@@ -1540,12 +1625,7 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
     bounds: Aabb,
     max_up_step: f32,
     on_ground: bool,
-    context: CollisionContext,
-    mut blocks: world::CollisionBlocks<
-        impl FnMut(BlockPos) -> BlockState,
-        impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
-        impl FnMut(BlockPos) -> Option<Aabb>,
-    >,
+    mut append_blocks: impl FnMut(Aabb, &mut Vec<Aabb>),
     obstacles: (&WorldBorder, &[Aabb]),
 ) -> Vec3 {
     let (border, entities) = obstacles;
@@ -1553,8 +1633,7 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
     let movement_step = collide_bounding_box(
         movement,
         bounds,
-        context,
-        &mut blocks,
+        &mut append_blocks,
         obstacles,
         source_x,
         source_z,
@@ -1574,11 +1653,8 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
         if !landed {
             step_box = step_box.expanded_towards(0.0, -f64::from(1.0e-5_f32), 0.0);
         }
-        let mut colliders = flatten(&world::collect_block_collisions(
-            step_box,
-            context,
-            &mut blocks,
-        ));
+        let mut colliders = Vec::new();
+        append_blocks(step_box, &mut colliders);
         colliders.extend_from_slice(entities);
         colliders.extend(border.collision_colliders(source_x, source_z, step_box));
         let skip = movement_step.y as f32;
@@ -1642,10 +1718,9 @@ pub fn find_supporting_block(
         impl FnMut(BlockPos) -> Option<Aabb>,
     >,
 ) -> Option<BlockPos> {
-    world::nearest_supporting(
-        position,
-        world::collect_block_collisions(bounds, context, blocks),
-    )
+    world::select_support(position, |visit| {
+        world::visit_block_collisions(bounds, context, blocks, |pos, _| visit(pos));
+    })
 }
 
 /// `ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew` 的方块部分。
@@ -1746,9 +1821,21 @@ pub const INSIDE_VISIT_STEPS_PER_MOVE: usize = 16;
 /// advances its collector by [`InsideVisit::step`].
 pub fn inside_visits(
     segments: &[TravelSegment],
+    box_at: impl FnMut(Vec3) -> Aabb,
+    context: EntityContext,
+    block_at: impl FnMut(BlockPos) -> BlockState,
+) -> Vec<InsideVisit> {
+    inside_visits_observed(segments, box_at, context, block_at, |_, _, _| {})
+}
+
+/// 观察每次检查，包括没有触发方块效果的空气格。
+/// Observe every check, including air cells that have no block effects.
+pub fn inside_visits_observed(
+    segments: &[TravelSegment],
     mut box_at: impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     mut block_at: impl FnMut(BlockPos) -> BlockState,
+    mut observe: impl FnMut(BlockPos, bool, bool),
 ) -> Vec<InsideVisit> {
     let mut visits = Vec::new();
     for segment in segments {
@@ -1767,7 +1854,7 @@ pub fn inside_visits(
                             &mut box_at,
                             context,
                             &mut block_at,
-                            &mut visits,
+                            (&mut visits, &mut observe),
                             max_iterations,
                         );
                         pos = to;
@@ -1781,7 +1868,7 @@ pub fn inside_visits(
                     &mut box_at,
                     context,
                     &mut block_at,
-                    &mut visits,
+                    (&mut visits, &mut observe),
                     max_iterations,
                 );
             }
@@ -1793,7 +1880,7 @@ pub fn inside_visits(
                 &mut box_at,
                 context,
                 &mut block_at,
-                &mut visits,
+                (&mut visits, &mut observe),
                 1,
             );
         }
@@ -1838,7 +1925,7 @@ fn inside_between(
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    visits: &mut Vec<InsideVisit>,
+    (visits, observe): (&mut Vec<InsideVisit>, &mut impl FnMut(BlockPos, bool, bool)),
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
@@ -1851,6 +1938,7 @@ fn inside_between(
         iterations = iteration;
         let state = block_at(pos);
         if state.is_air() {
+            observe(pos, false, false);
             return true;
         }
         let inside_boxes = shape::entity_inside_boxes(state, pos, context);
@@ -1861,6 +1949,7 @@ fn inside_between(
         let inside_fluid = !state.fluid().is_empty()
             && fluid_aabb(state, pos, block_at)
                 .is_some_and(|fluid| bounds.collided_along_vector(movement, &[fluid]));
+        observe(pos, inside_block, inside_fluid);
         if !(inside_block || inside_fluid) || visits.iter().any(|seen| seen.pos == pos) {
             return true;
         }
@@ -1896,12 +1985,7 @@ pub fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
 fn collide_bounding_box(
     movement: Vec3,
     bounds: Aabb,
-    context: CollisionContext,
-    blocks: &mut world::CollisionBlocks<
-        impl FnMut(BlockPos) -> BlockState,
-        impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
-        impl FnMut(BlockPos) -> Option<Aabb>,
-    >,
+    append_blocks: &mut impl FnMut(Aabb, &mut Vec<Aabb>),
     (border, entities): (&WorldBorder, &[Aabb]),
     source_x: f64,
     source_z: f64,
@@ -1911,9 +1995,7 @@ fn collide_bounding_box(
     }
     let target = bounds.expanded_towards(movement.x, movement.y, movement.z);
     let mut boxes = entities.to_vec();
-    boxes.extend(flatten(&world::collect_block_collisions(
-        target, context, blocks,
-    )));
+    append_blocks(target, &mut boxes);
     boxes.extend(border.collision_colliders(source_x, source_z, target));
     collide_with_shapes(movement, bounds, &boxes)
 }
@@ -1943,14 +2025,6 @@ fn collide_with_shapes(movement: Vec3, bounds: Aabb, boxes: &[Aabb]) -> Vec3 {
         resolved = with_axis(resolved, axis, distance);
     }
     resolved
-}
-
-fn flatten(collisions: &[(BlockPos, Vec<Aabb>)]) -> Vec<Aabb> {
-    let mut boxes = Vec::new();
-    for (_, shapes) in collisions {
-        boxes.extend(shapes.iter().copied());
-    }
-    boxes
 }
 
 fn horizontal_distance_sqr(movement: Vec3) -> f64 {
@@ -2279,26 +2353,23 @@ fn clip_face(
 }
 
 /// `BlockPos.betweenClosed(AABB)`。访问顺序只影响同一个方块被访问几次，没有副作用。
-fn between_closed(bounds: Aabb) -> Vec<BlockPos> {
+fn between_closed(bounds: Aabb) -> impl Iterator<Item = BlockPos> {
     let min_x = mth::floor(bounds.min_x);
     let min_y = mth::floor(bounds.min_y);
     let min_z = mth::floor(bounds.min_z);
     let max_x = mth::floor(bounds.max_x);
     let max_y = mth::floor(bounds.max_y);
     let max_z = mth::floor(bounds.max_z);
-    let mut positions = Vec::new();
-    for z in min_z..=max_z {
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                positions.push(BlockPos::new(x, y, z));
-            }
-        }
-    }
-    positions
+    (min_z..=max_z).flat_map(move |z| {
+        (min_y..=max_y).flat_map(move |y| (min_x..=max_x).map(move |x| BlockPos::new(x, y, z)))
+    })
 }
 
 /// `BlockPos.betweenCornersInDirection(AABB, direction)`。
-fn between_corners_in_direction_box(bounds: Aabb, direction: Vec3) -> Vec<BlockPos> {
+fn between_corners_in_direction_box(
+    bounds: Aabb,
+    direction: Vec3,
+) -> impl Iterator<Item = BlockPos> {
     let first = BlockPos::new(
         mth::floor(bounds.min_x),
         mth::floor(bounds.min_y),
@@ -2317,7 +2388,7 @@ fn between_corners_in_direction(
     first: BlockPos,
     second: BlockPos,
     direction: Vec3,
-) -> Vec<BlockPos> {
+) -> impl Iterator<Item = BlockPos> {
     let min = BlockPos::new(
         first.x.min(second.x),
         first.y.min(second.y),
@@ -2344,10 +2415,13 @@ fn between_corners_in_direction(
         step.normal()
     });
     let limits = axes.map(|axis| pick(axis, diff));
-    let mut positions = Vec::new();
+    let mut done = false;
     let (mut first_index, mut second_index, mut third_index) = (0_i32, 0_i32, 0_i32);
-    loop {
-        positions.push(BlockPos::new(
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let pos = BlockPos::new(
             start.x
                 + steps[0].0 * first_index
                 + steps[1].0 * second_index
@@ -2360,7 +2434,7 @@ fn between_corners_in_direction(
                 + steps[0].2 * first_index
                 + steps[1].2 * second_index
                 + steps[2].2 * third_index,
-        ));
+        );
         if third_index < limits[2] {
             third_index += 1;
         } else if second_index < limits[1] {
@@ -2371,10 +2445,10 @@ fn between_corners_in_direction(
             third_index = 0;
             second_index = 0;
         } else {
-            break;
+            done = true;
         }
-    }
-    positions
+        Some(pos)
+    })
 }
 
 #[cfg(test)]
@@ -2407,6 +2481,40 @@ mod step_tests {
 
     fn no_shulkers(_pos: BlockPos) -> Option<Aabb> {
         None
+    }
+
+    #[test]
+    fn streamed_floor_contacts_stop_motion_and_break_support_ties() {
+        let blocks = || world::CollisionBlocks {
+            block_at: |pos: BlockPos| {
+                BlockState(if pos.y < 0 {
+                    mc_bamboo_data::blocks::STONE
+                } else {
+                    mc_bamboo_data::blocks::AIR
+                })
+            },
+            piston_at: no_pistons,
+            shulker_at: no_shulkers,
+        };
+        let movement = sweep_movement(
+            Vec3::new(0.125, -0.08, 0.0),
+            Aabb::new(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3),
+            0.6,
+            true,
+            CollisionContext::Empty,
+            blocks(),
+            &WorldBorder::default(),
+        );
+        assert_eq!(movement, Vec3::new(0.125, 0.0, 0.0));
+        assert_eq!(
+            find_supporting_block(
+                Vec3::default(),
+                Aabb::new(-0.3, -1.0e-6, -0.3, 0.3, 0.0, 0.3),
+                CollisionContext::Empty,
+                blocks()
+            ),
+            Some(BlockPos::new(0, -1, 0))
+        );
     }
 
     /// 半砖能迈上去，整块和零台阶高度都不能。

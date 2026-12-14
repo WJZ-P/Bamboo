@@ -49,15 +49,31 @@ pub(crate) struct Progress {
     pub(crate) since: Duration,
 }
 
-thread_local! {
-    static CURRENT: RefCell<Option<Arc<Beacon>>> = const { RefCell::new(None) };
+// 弱引用也会保留分配块，线程退出或替换信标时一并注销。
+// A weak reference still retains the allocation. Unregister on thread exit or replacement.
+struct Registration(Arc<Beacon>);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Ok(mut list) = registry().lock()
+            && let Some(index) = list
+                .iter()
+                .position(|item| item.as_ptr() == Arc::as_ptr(&self.0))
+        {
+            list.remove(index);
+        }
+    }
 }
 
-/// 全部 tick 线程的信标，供崩溃报告在 panic 钩子里无锁读取。只在装信标时写一次，
+thread_local! {
+    static CURRENT: RefCell<Option<Registration>> = const { RefCell::new(None) };
+}
+
+/// 全部 tick 线程的信标，供崩溃报告在 panic 钩子里无锁读取。只在装卸信标时写，
 /// 读的时刻用 `try_lock`：拿不到就跳过，绝不为写报告去等锁。
 ///
 /// Every tick thread's beacon, for the crash report's panic hook to read without
-/// blocking. Written once per installation; reads use `try_lock` and skip on
+/// blocking. Written at registration and removal; reads use `try_lock` and skip on
 /// contention rather than ever waiting on a lock for a report.
 static REGISTRY: OnceLock<Mutex<Vec<Weak<Beacon>>>> = OnceLock::new();
 
@@ -147,7 +163,7 @@ pub(crate) fn install(beacon: Arc<Beacon>) {
     if let Ok(mut list) = registry().lock() {
         list.push(Arc::downgrade(&beacon));
     }
-    CURRENT.with(|current| *current.borrow_mut() = Some(beacon));
+    CURRENT.with(|current| *current.borrow_mut() = Some(Registration(beacon)));
 }
 
 /// 全部信标的进度，一行一个，给崩溃报告用。读不到表时返回一行说明，不阻塞。
@@ -180,7 +196,7 @@ pub(crate) fn snapshot_lines() -> Vec<String> {
 /// beacon.
 pub(crate) fn mark(phase: Phase) {
     CURRENT.with(|current| {
-        if let Some(beacon) = current.borrow().as_ref() {
+        if let Some(Registration(beacon)) = current.borrow().as_ref() {
             beacon.store(phase as u8);
         }
     });
@@ -189,6 +205,19 @@ pub(crate) fn mark(phase: Phase) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exiting_thread_unregisters_its_beacon() {
+        let beacon = Arc::new(Beacon::default());
+        let local = beacon.clone();
+        std::thread::spawn(move || {
+            install(local.clone());
+            assert_eq!(Arc::weak_count(&local), 1);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(Arc::weak_count(&beacon), 0);
+    }
 
     #[test]
     fn a_beacon_reports_the_last_finished_phase() {

@@ -150,9 +150,7 @@ fn resolve_reduction(
 fn holder_set_contains(set: &HolderSet, kind: DamageKind) -> bool {
     match set {
         HolderSet::Tag(name) => kind.in_tag(name),
-        HolderSet::Ids(ids) => {
-            mc_bamboo_data::damage_type_id(kind.name()).is_some_and(|id| ids.contains(&id))
-        }
+        HolderSet::Ids(ids) => kind.registry_id().is_some_and(|id| ids.contains(&id)),
     }
 }
 
@@ -209,6 +207,12 @@ pub fn death_protection(stack: &ItemStack) -> Option<Vec<ConsumeEffect>> {
         ComponentValue::DeathProtection(effects) => Some(effects.clone()),
         _ => None,
     }
+}
+
+/// 插件放行无物品的复生时，用默认图腾的效果。 / Default totem effects for a granted itemless resurrection.
+#[cold]
+pub fn default_death_protection() -> Option<Vec<ConsumeEffect>> {
+    death_protection(&ItemStack::new(mc_bamboo_data::items::TOTEM_OF_UNDYING, 1))
 }
 
 /// `Holder<SoundEvent>` 拆成音效包的两项：注册表 ID，或者内联的名字。

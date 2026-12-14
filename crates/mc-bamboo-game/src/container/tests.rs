@@ -93,6 +93,51 @@ fn the_lid_box_of_an_upright_shulker_is_the_half_block_above_it() {
     );
 }
 
+/// `ChestBlock.isChestBlockedAt`：双箱任何一半上面那一格里坐着猫（`isInSittingPose`）就开不了，
+/// 站着的猫不挡；上面压着石头同样开不了。
+///
+/// `ChestBlock.isChestBlockedAt`: a cat in the sitting pose in the block above either half
+/// keeps the double chest shut, a standing cat does not; stone on top also keeps it shut.
+#[test]
+fn a_sitting_cat_on_either_half_keeps_the_chest_shut() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::Vec3;
+
+    let mut region = Region::new(2, 20, false);
+    let right = BlockPos::new(0, 100, 0);
+    let left = BlockPos::new(1, 100, 0);
+    let chest = BlockState(blocks::CHEST).with(HORIZONTAL_FACING, Direction::South);
+    region
+        .chunks
+        .set_block(right, chest.with(CHEST_TYPE, ChestType::Right).0);
+    region
+        .chunks
+        .set_block(left, chest.with(CHEST_TYPE, ChestType::Left).0);
+    let shape = chest_shape(&region.chunks, &region.entities, right);
+    assert!(matches!(shape, Ok(Some(_))), "{shape:?}");
+
+    let cat = region.entities.spawn(Entity::by_mob_type(
+        MobType::Cat,
+        Vec3::new(1.5, 101.0, 0.5),
+    ));
+    assert!(chest_shape(&region.chunks, &region.entities, right).is_ok());
+    region.entities.with_mut(cat, |entity| {
+        entity.with_mob(|_, mob| {
+            mob.tame.set_in_sitting_pose(true);
+        })
+    });
+    assert_eq!(
+        chest_shape(&region.chunks, &region.entities, right),
+        Err(())
+    );
+    assert_eq!(chest_shape(&region.chunks, &region.entities, left), Err(()));
+
+    let lone = BlockPos::new(10, 100, 0);
+    region.chunks.set_block(lone, blocks::CHEST);
+    region.chunks.set_block(lone.above(), blocks::STONE);
+    assert_eq!(chest_shape(&region.chunks, &region.entities, lone), Err(()));
+}
+
 #[test]
 fn a_shulker_cannot_open_into_a_solid_block() {
     let mut region = Region::new(2, 20, false);
@@ -245,5 +290,94 @@ fn rebasing_container_rechecks_equals_a_clock_that_was_always_apart() {
     assert!(
         caught,
         "leaving container rechecks out of the rebase went unnoticed"
+    );
+}
+
+#[test]
+fn rechecks_and_cleanup_follow_changes_and_column_moves() {
+    let mut region = Region::new(2, 20, false);
+    let chest = BlockPos::new(0, -60, 0);
+    let other = BlockPos::new(32, -60, 0);
+    for pos in [chest, other] {
+        region.chunks.set_block(pos, blocks::CHEST);
+        entry_at(&mut region, pos, ContainerKind::Chest).slots[0] = ItemStack::new(1, 1);
+    }
+    tick(&mut region);
+    assert_eq!(region.containers.candidates().count(), 0);
+
+    let now = region.tick;
+    let entry = region.containers.get_mut(&chest).unwrap();
+    entry.open_count = 1;
+    entry.recheck_at = Some(now.plus(2));
+    let chunks = [chest.chunk()].into_iter().collect();
+    let moved = region.containers.split_off_chunks(&chunks);
+    assert_eq!(region.containers.candidates().count(), 0);
+    region.containers.absorb(moved);
+    region.advance_tick();
+    tick(&mut region);
+    assert_eq!(region.containers[&chest].open_count, 1);
+    region.advance_tick();
+    tick(&mut region);
+    assert_eq!(region.containers[&chest].open_count, 0);
+    assert_eq!(region.containers.candidates().count(), 0);
+
+    region.containers.get_mut(&chest).unwrap().slots[0] = ItemStack::empty();
+    region
+        .containers
+        .forget_unused(&[chest].into_iter().collect());
+    assert!(region.containers.contains_key(&chest));
+    tick(&mut region);
+    assert!(!region.containers.contains_key(&chest));
+    assert!(region.containers.contains_key(&other));
+}
+
+#[test]
+fn replacing_a_pending_container_does_not_wake_its_replacement() {
+    let mut region = Region::new(2, 20, false);
+    let pos = BlockPos::new(0, -60, 0);
+    let mut old = ContainerEntry::new(ContainerKind::Chest);
+    old.recheck_at = Some(region.tick.plus(1));
+    region.containers.insert(pos, old);
+    assert_eq!(region.containers.candidates().count(), 1);
+    let mut replacement = ContainerEntry::new(ContainerKind::Chest);
+    replacement.loot_table = Some("minecraft:chests/simple_dungeon".into());
+    region.containers.insert(pos, replacement);
+    assert_eq!(region.containers.candidates().count(), 0);
+    region.advance_tick();
+    tick(&mut region);
+    assert!(region.containers[&pos].loot_table.is_some());
+}
+
+#[test]
+fn bulk_edits_preserve_late_deadlines_and_empty_slots_across_moves() {
+    let mut region = Region::new(2, 20, false);
+    let pos = |i| BlockPos::new(i, -60, 0);
+    for i in 0..128 {
+        let mut entry = ContainerEntry::new(ContainerKind::Chest);
+        entry.slots[0] = ItemStack::new(1, 64);
+        region.containers.insert(pos(i), entry);
+    }
+    region.containers.get_mut(&pos(1)).unwrap().slots[0] = ItemStack::empty();
+    for i in 2..128 {
+        region.containers.get_mut(&pos(i)).unwrap().slots[0].count = 63;
+    }
+    region.containers.get_mut(&pos(120)).unwrap().slots[0] = ItemStack::empty();
+    let deadline = region.tick.plus(5);
+    region.containers.get_mut(&pos(123)).unwrap().recheck_at = Some(deadline);
+    let moved = region
+        .containers
+        .split_off_chunks(&[pos(123).chunk()].into_iter().collect());
+    region.containers.absorb(moved);
+    tick(&mut region);
+    assert_eq!(region.containers.len(), 126);
+    assert!(!region.containers.contains_key(&pos(1)));
+    assert!(!region.containers.contains_key(&pos(120)));
+    assert_eq!(
+        region
+            .containers
+            .candidates()
+            .map(|(p, e)| (p, e.recheck_at))
+            .collect::<Vec<_>>(),
+        [(pos(123), Some(deadline))]
     );
 }

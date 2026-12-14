@@ -3,23 +3,17 @@
 //! 岛里读全局状态都读 [`GlobalView`](crate::global::GlobalView) 快照；要改全局状态时
 //! 不直接拿 `&mut Global`，而是把改动做成一条 [`GlobalEffect`] 交给 [`GlobalPort`]：
 //!
-//! - **直接**：当场在权威的 `Global` 上应用并重发快照。只有一个岛、精确模式用它，
-//!   行为和以前直接改 `Global` 逐位相同。
-//! - **排队**：先攒在岛上，岛这一刻的活做完、交回时由主控按提交顺序应用。多岛时用它；
-//!   现在只在测试里打开（`BAMBOO_TEST_GLOBAL_PORT=queued`），验证只有反馈晚到、内容不变。
+//! - **直接**模式在单岛齐步且可借用全局状态时当场应用改动并重发快照。
+//! - **排队**模式用于多岛、分离执行或暂时不能借用全局状态的情况，主控在岛交回时
+//!   按提交顺序应用队列中的改动。
 //!
-//! Island writes to `Global` (island plan, section 6, step 5b). The island reads
-//! global state from the [`GlobalView`](crate::global::GlobalView) snapshot; to
-//! change it, it hands a [`GlobalEffect`] to a [`GlobalPort`] instead of taking
-//! `&mut Global`:
+//! Islands read a [`GlobalView`](crate::global::GlobalView) snapshot and send
+//! each [`GlobalEffect`] through a [`GlobalPort`].
 //!
-//! - **Direct** applies it at once to the authoritative `Global` and republishes
-//!   the snapshot. Used with one island and in exact mode; bit for bit what the
-//!   direct writes did before.
-//! - **Queued** keeps it on the island; the master applies the queue in order
-//!   when the island hands back after its tick. Multi-island mode will use it;
-//!   for now only tests turn it on (`BAMBOO_TEST_GLOBAL_PORT=queued`) to check
-//!   that only feedback arrives later and nothing else changes.
+//! - **Direct** applies changes and republishes the snapshot immediately when
+//!   one island runs in lockstep and can borrow global state.
+//! - **Queued** collects changes for the master to apply in order at handback.
+//!   Multiple islands, detached execution and unavailable global state use it.
 
 use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
@@ -65,8 +59,6 @@ pub(crate) enum GlobalEffect {
         at: i64,
         task: mc_bamboo_plugin::Scheduled,
     },
-    /// 激活的命令矿车在主控借区执行命令。 / Run the cart command with world access.
-    RunMinecartCommand(mc_bamboo_blocks::entity::minecart::CommandActivation),
     /// 全局类命令（计划 4.4）：主控用权威的 `Global` 执行，失败反馈也在那时发出。
     /// 解析、签名校验和刷屏计数都已经在岛上做完。
     ///
@@ -90,13 +82,14 @@ pub(crate) enum GlobalEffect {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
-        /// 链尾挂着 `store`、岛上没跑过这条命令时的编号：主控跑完记下真实结果，给后面
+        /// 链尾挂着 `store` 且结果以主控为准时的编号。主控跑完记下真实结果，给后面
         /// `pending` 相同的 [`GlobalEffect::Store`] 用。
         ///
-        /// The token when the tail carries a `store` and the island did not run the
-        /// command: the master records the real result after running it, for the
+        /// The token when a `store` needs the master's result. The master records
+        /// the real result after running the command for the
         /// following [`GlobalEffect::Store`] with the same `pending`.
         token: Option<u64>,
+        receiver: Option<crate::command_block::QueuedOutput>,
     },
     /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
     ///
@@ -261,6 +254,7 @@ pub(crate) enum FunctionWrite {
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
         token: Option<u64>,
+        receiver: Option<crate::command_block::QueuedOutput>,
     },
     Store {
         bound: crate::datapack::exec::Bound,
@@ -289,11 +283,13 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             }),
             GlobalEffect::Store {
@@ -320,11 +316,13 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             } => GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             },
             Self::Store {
@@ -343,23 +341,35 @@ impl FunctionWrite {
 
     /// 在岛自己的快照上重做一遍（岛的一刻开头，对它自己还排着的写）：只动计分板 / 命令
     /// 存储的写进影子（`global::with_shadow`，包丢掉），让岛读得到自己前几刻的写，和这些写
-    /// 已经落地时一样。别的全局类命令不重做（落地前本来就看不见）。
+    /// 已经落地时一样。方块和矿车对设置的试算也照做。
     ///
     /// Replay on the island's own snapshot (at the start of the island's tick, for its own
     /// writes still held): writes that touch only the scoreboard / command storage go into
     /// the shadow (`global::with_shadow`, packets dropped) so the island reads its own
-    /// earlier writes as if they had landed. Other global commands are not replayed (they
-    /// were never visible before landing).
+    /// earlier writes as if they had landed. Replay block and cart settings previews too.
     pub(crate) fn replay(&self, region: &mut Region) {
         match self {
             Self::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 ..
             } => {
                 let parsed = command.parsed();
-                if crate::command::replays_on_snapshot(parsed) {
+                if receiver.is_some()
+                    && bound.source.dim.is_none_or(|dim| dim == region.dim)
+                    && crate::command::previews_settings(parsed)
+                {
+                    crate::global::with_settings_shadow(region, |global, region| {
+                        let world = &mut CommandWorld::single(region);
+                        bound.enter(|| {
+                            feedback::with_silence(true, || {
+                                let _ = action(global, world, bound.id, parsed);
+                            })
+                        });
+                    });
+                } else if crate::command::replays_on_snapshot(parsed) {
                     crate::global::with_shadow(region, true, |global, region| {
                         let world = &mut CommandWorld::single(region);
                         let _ = bound.enter(|| action(global, world, bound.id, parsed));
@@ -542,9 +552,6 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             global.publish_team_waypoints(region);
             global.refresh_shared(region);
         }
-        GlobalEffect::RunMinecartCommand(activation) => {
-            crate::minecart_command::perform(global, region, activation);
-        }
         GlobalEffect::Command {
             source,
             command,
@@ -564,6 +571,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             bound,
             command,
             action,
+            receiver,
             token,
         } => {
             let parsed = command.parsed();
@@ -575,17 +583,26 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // Run in the dimension the source was queued in (`/execute in … run <global
             // command>`).
             let dim = bound.source.dim.unwrap_or(region.current());
-            let ran = bound.enter(|| {
-                region.with_dim(dim, |region| {
-                    apply_global_action(action, global, region, bound.id, parsed)
+            let mut run = |region: &mut CommandWorld<'_>| {
+                bound.enter(|| {
+                    let result = region.with_dim(dim, |region| {
+                        if receiver.is_some() {
+                            global.refresh_settings(region);
+                        }
+                        apply_global_action(action, global, region, bound.id, parsed)
+                    });
+                    if let Err(failure) = result {
+                        if !receiver.is_some_and(|r| r.forked) {
+                            feedback::report(region, bound.id, &parsed.input, &failure);
+                        }
+                        return false;
+                    }
+                    true
                 })
-            });
-            let success = match ran {
-                Ok(()) => true,
-                Err(failure) => {
-                    bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));
-                    false
-                }
+            };
+            let success = match receiver {
+                Some(receiver) => receiver.run(region, bound.source, run),
+                None => run(region),
             };
             // 岛上的 `store` 在等这条命令的真实结果（`execute::Outcome::pending`）。
             // An island `store` is waiting for this command's real result
@@ -659,12 +676,21 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::ConvertTeamMembers(groups) => {
             let mut changed = false;
             for group in groups {
-                let source = uuid::Uuid::from_bytes(group.source).to_string();
+                // 计分板上玩家按名字记，其余实体按 UUID。
+                // Players are held on the scoreboard by name, other entities by UUID.
+                let source = region
+                    .players
+                    .values()
+                    .find(|player| *player.uuid.as_bytes() == group.source)
+                    .map_or_else(
+                        || uuid::Uuid::from_bytes(group.source).to_string(),
+                        |player| player.name.clone(),
+                    );
                 if let Some(team) = global.scoreboard().team_of(&source).map(str::to_owned) {
                     let board = global.scoreboard_mut();
                     for (index, uuid) in group.targets.into_iter().enumerate() {
                         board.join(&uuid::Uuid::from_bytes(uuid).to_string(), &team, region);
-                        if index == 0 {
+                        if index == 0 && !group.keep_source {
                             board.leave(&source, region);
                         }
                     }

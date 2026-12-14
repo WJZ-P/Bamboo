@@ -17,7 +17,7 @@ use std::{
 
 use flate2::{
     Compression as ZlibLevel,
-    read::{GzDecoder, ZlibDecoder},
+    bufread::{GzDecoder, ZlibDecoder},
     write::{GzEncoder, ZlibEncoder},
 };
 use mc_bamboo_core::ChunkPos;
@@ -43,6 +43,22 @@ pub enum RegionCompression {
     None = 3,
 }
 
+/// 从区域文件脱离的压缩流，保留原缓冲区以免移动载荷。
+/// Owned compressed bytes detached from the file, keeping the original payload in place.
+pub(crate) struct CompressedCell {
+    compression: RegionCompression,
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl CompressedCell {
+    /// 对内联和外置流应用相同的解压上限。 / Apply the same limit to inline and external streams.
+    pub(crate) fn decompress(self, limit: usize) -> Result<Vec<u8>, AnvilError> {
+        self.compression
+            .decompress(&self.bytes[self.start..], limit)
+    }
+}
+
 impl RegionCompression {
     pub const ALL: [Self; 3] = [Self::Gzip, Self::Zlib, Self::None];
 
@@ -64,22 +80,25 @@ impl RegionCompression {
     /// 按这种方式解压一段字节，解出来超过 `limit` 字节就报错（`RegionFile.read` 的那一步）。
     /// Decompress bytes this way, failing past `limit` bytes (the step inside `RegionFile.read`).
     pub fn decompress(self, input: &[u8], limit: usize) -> Result<Vec<u8>, AnvilError> {
-        let bounded = input.take((limit as u64).saturating_add(1));
-        let decoder: Box<dyn Read> = match self {
-            Self::Gzip => Box::new(GzDecoder::new(bounded)),
-            Self::Zlib => Box::new(ZlibDecoder::new(bounded)),
-            Self::None => {
-                if input.len() > limit {
-                    return Err(AnvilError::TooLarge(input.len()));
-                }
-                return Ok(input.to_vec());
-            }
-        };
-        let mut out = Vec::new();
-        decoder
-            .take(limit as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|error| AnvilError::Io(error.to_string()))?;
+        if self == Self::None {
+            return if input.len() > limit {
+                Err(AnvilError::TooLarge(input.len()))
+            } else {
+                Ok(input.to_vec())
+            };
+        }
+        let bound = (limit as u64).saturating_add(1);
+        let bounded = input.take(bound);
+        // 输入切片已经有缓冲。按常见区块的压缩比预留，避免小实体文件和坏数据占满配额。
+        // The input slice is already buffered. Cap the typical chunk expansion estimate
+        // so small entity files and corrupt streams never reserve the entire quota.
+        let mut out = Vec::with_capacity(input.len().saturating_mul(16).min(96 * 1024).min(limit));
+        if self == Self::Gzip {
+            GzDecoder::new(bounded).take(bound).read_to_end(&mut out)
+        } else {
+            ZlibDecoder::new(bounded).take(bound).read_to_end(&mut out)
+        }
+        .map_err(|error| AnvilError::Io(error.to_string()))?;
         if out.len() > limit {
             return Err(AnvilError::TooLarge(out.len()));
         }
@@ -256,6 +275,32 @@ impl RegionPos {
     }
 }
 
+/// 存档查询只读已有的区域文件，不创建文件、不回写修复后的头。
+/// Read existing regions for lookups without creating files or writing repaired headers.
+#[derive(Debug)]
+pub struct RegionReader(RegionFile);
+
+impl RegionReader {
+    /// 区域文件和外部区块文件在同一目录。 / External chunks live next to the region file.
+    pub fn open(directory: &Path, pos: RegionPos) -> Result<Self, AnvilError> {
+        let path = directory.join(pos.file_name());
+        let file = File::open(&path)?;
+        RegionFile::from_file(
+            file,
+            path,
+            directory.to_owned(),
+            RegionCompression::Zlib,
+            false,
+        )
+        .map(Self)
+    }
+
+    /// 读取一列，按解压后的字节数限长。 / Read a column with an uncompressed byte limit.
+    pub fn read(&mut self, pos: ChunkPos, limit: usize) -> Result<Option<Vec<u8>>, AnvilError> {
+        self.0.read(pos, limit)
+    }
+}
+
 impl RegionFile {
     /// 打开（没有就创建）一个区域文件。`external_dir` 是 `.mcc` 的存放目录，通常是 region/。
     pub fn open(
@@ -269,12 +314,22 @@ impl RegionFile {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir_all(&external_dir)?;
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(&path)?;
+        Self::from_file(file, path, external_dir, compression, true)
+    }
+
+    fn from_file(
+        mut file: File,
+        path: PathBuf,
+        external_dir: PathBuf,
+        compression: RegionCompression,
+        writable: bool,
+    ) -> Result<Self, AnvilError> {
         let size = file.metadata()?.len() as usize;
         let mut header = [0u8; HEADER_BYTES];
         let read = read_at(&mut file, 0, &mut header)?;
@@ -325,11 +380,11 @@ impl RegionFile {
             short_header,
             dirty: false,
         };
-        if repaired > 0 {
+        if writable && repaired > 0 {
             region.dirty = true;
             region.write_header()?;
         }
-        if size < HEADER_BYTES {
+        if writable && size < HEADER_BYTES {
             region.dirty = true;
             region.file.set_len(HEADER_BYTES as u64)?;
         }
@@ -343,6 +398,17 @@ impl RegionFile {
 
     /// 读一个区块的**未压缩** NBT 字节，区块不存在时返回 `None`。
     pub fn read(&mut self, pos: ChunkPos, limit: usize) -> Result<Option<Vec<u8>>, AnvilError> {
+        self.read_compressed(pos)?
+            .map(|cell| cell.decompress(limit))
+            .transpose()
+    }
+
+    /// 只读记录和检查边界，解压不需要再访问文件。
+    /// Read and validate the record. No file access is needed for decompression.
+    pub(crate) fn read_compressed(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Result<Option<CompressedCell>, AnvilError> {
         let index = offset_index(pos)?;
         let offset = self.offsets[index];
         if offset == 0 {
@@ -368,9 +434,11 @@ impl RegionFile {
         if id & EXTERNAL_FLAG != 0 {
             let compression = RegionCompression::from_id(id & !EXTERNAL_FLAG)?;
             let mut external = Vec::new();
-            File::open(self.external_path(pos))
-                .map_err(|_| AnvilError::MissingExternal)?
-                .read_to_end(&mut external)?;
+            let path = self.external_path(pos);
+            if !path.is_file() {
+                return Err(AnvilError::MissingExternal);
+            }
+            File::open(path)?.read_to_end(&mut external)?;
             // 官方把桩留在 .mca；早期 Bamboo 会在 .mcc 里也写一遍，仍允许读回。
             // Vanilla keeps the stub in the .mca; older Bamboo duplicated it in the .mcc.
             let body = external
@@ -379,15 +447,23 @@ impl RegionFile {
             if body.is_empty() {
                 return Err(AnvilError::Truncated);
             }
-            return compression.decompress(body, limit).map(Some);
+            return Ok(Some(CompressedCell {
+                compression,
+                start: external.len() - body.len(),
+                bytes: external,
+            }));
         }
         let compression = RegionCompression::from_id(id)?;
         let length = usize::try_from(raw_length - 1).map_err(|_| AnvilError::Truncated)?;
         if length > payload.len() - CHUNK_HEADER {
             return Err(AnvilError::Truncated);
         }
-        let body = &payload[CHUNK_HEADER..CHUNK_HEADER + length];
-        compression.decompress(body, limit).map(Some)
+        payload.truncate(CHUNK_HEADER + length);
+        Ok(Some(CompressedCell {
+            compression,
+            bytes: payload,
+            start: CHUNK_HEADER,
+        }))
     }
 
     /// 写一个区块的未压缩 NBT 字节。`None` 等于删除这个区块。
@@ -725,6 +801,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn region_reader_never_repairs_or_creates_files() {
+        let dir = TempDir::new("reader");
+        let pos = ChunkPos::new(-1, 2);
+        let region = RegionPos::of(pos);
+        let path = dir.0.join(region.file_name());
+        assert!(RegionReader::open(&dir.0, region).is_err());
+        assert!(!path.exists());
+        fs::write(&path, [0, 0, 1, 1]).unwrap();
+        let mut reader = RegionReader::open(&dir.0, region).unwrap();
+        assert!(reader.read(pos, 1024).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), [0, 0, 1, 1]);
+        drop(reader);
+        let mut writer = RegionFile::open(&path, &dir.0, RegionCompression::Zlib).unwrap();
+        writer.write(pos, Some(b"test"), 42).unwrap();
+        writer.sync().unwrap();
+        let mut reader = RegionReader::open(&dir.0, region).unwrap();
+        assert_eq!(
+            reader.read(pos, 1024).unwrap().as_deref(),
+            Some(b"test".as_slice())
+        );
+    }
+
     fn sample(seed: u64) -> Vec<u8> {
         let mut state = seed | 1;
         let mut out = Vec::new();
@@ -833,6 +932,37 @@ mod tests {
     }
 
     #[test]
+    fn slice_inflation_preserves_limits_and_buffered_reader_results() {
+        let bytes: Vec<_> = (0..160_000).map(|i| (i * 17 + i / 211) as u8).collect();
+        for compression in [RegionCompression::Zlib, RegionCompression::Gzip] {
+            let mut data = compression.compress(&bytes).unwrap();
+            assert_eq!(compression.decompress(&data, bytes.len()).unwrap(), bytes);
+            for limit in [4096, bytes.len() - 1] {
+                assert!(matches!(compression.decompress(&data, limit),
+                    Err(AnvilError::TooLarge(size)) if size == limit + 1));
+            }
+            data.extend_from_slice(&[1, 2, 3]);
+            for cut in [0, 1, 2, data.len() / 2, data.len() - 5, data.len()] {
+                let input = &data[..cut];
+                let mut previous = Vec::new();
+                let result = match compression {
+                    RegionCompression::Gzip => {
+                        flate2::read::GzDecoder::new(input).read_to_end(&mut previous)
+                    }
+                    _ => flate2::read::ZlibDecoder::new(input).read_to_end(&mut previous),
+                };
+                let actual = compression.decompress(input, bytes.len());
+                match result {
+                    Ok(_) => assert_eq!(actual.unwrap(), previous),
+                    Err(e) => assert!(
+                        matches!(actual, Err(AnvilError::Io(message)) if message == e.to_string())
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_compression_round_trips_and_lz4_is_rejected_clearly() {
         for compression in RegionCompression::ALL {
             let dir = TempDir::new(match compression {
@@ -913,6 +1043,20 @@ mod tests {
         });
         assert!(reused >= 2, "分配到的扇区在头之后");
         assert_eq!(region.read(b, 1 << 20), Ok(Some(vec![1, 2])));
+    }
+
+    #[test]
+    fn missing_external_chunk_is_absent_without_a_backup_or_header_change() {
+        let dir = TempDir::new("missing-external");
+        let mut region =
+            open_region(&dir.0, RegionPos { x: 0, z: 0 }, RegionCompression::None).unwrap();
+        let pos = ChunkPos::new(5, 6);
+        region.write(pos, Some(&vec![1; 1 << 20]), 7).unwrap();
+        let raw = fs::read(region.path()).unwrap();
+        fs::remove_file(region.external_path(pos)).unwrap();
+        assert_eq!(region.read(pos, 1 << 24), Err(AnvilError::MissingExternal));
+        assert_eq!(fs::read(region.path()).unwrap(), raw);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]

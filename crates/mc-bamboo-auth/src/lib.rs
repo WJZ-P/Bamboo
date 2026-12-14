@@ -11,6 +11,7 @@ mod cipher;
 mod digest;
 mod http;
 mod keypair;
+mod lookup;
 mod services_keys;
 mod session;
 
@@ -27,6 +28,7 @@ pub use http::Timeouts;
 pub use keypair::{
     CHALLENGE_LEN, Challenge, CryptError, ServerKeyPair, encrypt_to_server, random_challenge,
 };
+pub use lookup::ProfileLookup;
 pub use services_keys::{
     ProfileKeySchedule, ServicesKeyError, fetch_profile_keys, public_keys_url,
 };

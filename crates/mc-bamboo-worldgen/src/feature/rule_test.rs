@@ -5,7 +5,7 @@
 //! 没有相对 `minY` 的变换。数据包里故意写了 `0..2031` 和 `-2032..8`
 //! 这样的大范围来区分 tuff 的上/下矿石变体。
 
-use mc_bamboo_data::{block_id_of_state, block_tag, facts, state_facts};
+use mc_bamboo_data::{block_id_of_state, block_of_state, block_tag, facts, state_facts};
 use serde_json::Value;
 
 use crate::random::WorldgenRandom;
@@ -94,13 +94,11 @@ impl RuleTest {
                 };
                 block_tag(tag).is_some_and(|ids| ids.contains(&(id as i32)))
             }
-            Self::Block(name) => mc_bamboo_data::block_by_name(name)
-                .is_some_and(|block| block_id_of_state(state) == Some(block_index(block.name))),
+            Self::Block(name) => block_of_state(state).is_some_and(|block| block.name == name),
             Self::BlockState(expected) => state == *expected,
             Self::Height { min, max } => (*min..=*max).contains(&y),
             Self::RandomBlock { block, probability } => {
-                mc_bamboo_data::block_by_name(block)
-                    .is_some_and(|b| block_id_of_state(state) == Some(block_index(b.name)))
+                block_of_state(state).is_some_and(|found| found.name == block)
                     && random.next_float() < *probability
             }
             Self::AllOf(rules) => rules.iter().all(|r| r.test(state, x, y, z, random)),
@@ -120,13 +118,6 @@ impl RuleTest {
     }
 }
 
-fn block_index(name: &str) -> usize {
-    mc_bamboo_data::blocks::BLOCKS
-        .iter()
-        .position(|b| b.name == name)
-        .unwrap_or(usize::MAX)
-}
-
 /// `Heightmap.NOT_AIR` 之类的判定，给后续 feature 用。
 pub fn is_air(state: u32) -> bool {
     state_facts(state) & facts::AIR != 0
@@ -137,6 +128,28 @@ mod tests {
     use super::*;
     use crate::random::Algorithm;
     use mc_bamboo_data::blocks;
+
+    #[test]
+    fn block_matches_all_states_and_only_draws_on_a_match() {
+        let rule = RuleTest::Block("minecraft:oak_stairs".into());
+        let chance = RuleTest::RandomBlock {
+            block: "minecraft:oak_stairs".into(),
+            probability: 0.45,
+        };
+        let id = block_id_of_state(blocks::OAK_STAIRS).unwrap();
+        let rng = || WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(71));
+        let (actual, reference) = (rng(), rng());
+        for state in (0..blocks::TOTAL_STATES).chain([u32::MAX]) {
+            let matches = block_id_of_state(state) == Some(id);
+            assert_eq!(rule.test(state, 0, 0, 0, &actual), matches);
+            assert_eq!(
+                chance.test(state, 0, 0, 0, &actual),
+                matches && reference.next_float() < 0.45
+            );
+        }
+        assert_eq!(actual.next_long(), reference.next_long());
+        assert!(!RuleTest::Block("missing".into()).test(blocks::AIR, 0, 0, 0, &actual));
+    }
 
     #[test]
     fn parses_the_ore_targets() {

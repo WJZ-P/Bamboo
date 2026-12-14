@@ -15,7 +15,7 @@ use crate::random::WorldgenRandom;
 
 use super::{
     element::PoolElement,
-    rotation::{Rotation, shuffled_copy},
+    rotation::{Rotation, shuffle, shuffled_copy},
 };
 
 #[derive(Debug, Clone)]
@@ -55,7 +55,8 @@ impl TemplatePool {
             let weight = entry
                 .get("weight")
                 .and_then(Value::as_u64)
-                .ok_or("template_pool entry has no weight")?;
+                .filter(|n| (1..=150).contains(n))
+                .ok_or("template_pool weight must be in [1,150]")?;
             for _ in 0..weight {
                 expanded.push(index);
             }
@@ -95,6 +96,18 @@ impl TemplatePool {
             .into_iter()
             .map(|index| self.elements[index].clone())
             .collect()
+    }
+
+    /// 主池和回退池在同一个列表里分别洗牌。候选保留借用，放入结构时才复制。
+    /// Shuffle each pool separately in a shared list. Only accepted pieces need owned elements.
+    pub(super) fn append_shuffled<'a>(
+        &'a self,
+        result: &mut Vec<&'a PoolElement>,
+        random: &WorldgenRandom,
+    ) {
+        let start = result.len();
+        result.extend(self.expanded.iter().map(|&index| &self.elements[index]));
+        shuffle(&mut result[start..], random);
     }
 
     pub fn element(&self, index: usize) -> Option<&PoolElement> {
@@ -184,6 +197,29 @@ mod tests {
         fn assert_sync_send<T: Sync + Send>() {}
         assert_sync_send::<TemplatePools>();
         assert_sync_send::<TemplatePool>();
+    }
+
+    #[test]
+    fn borrowed_candidates_match_separately_shuffled_pools() {
+        use crate::random::Random;
+        use mc_bamboo_blocks::LegacyRandom;
+
+        let raw: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+        let pools = TemplatePools::parse(&raw["template_pool"]).unwrap();
+        let random = || WorldgenRandom::new(Random::Legacy(LegacyRandom::new(42)));
+        let (actual, reference) = (random(), random());
+        let mut candidates = Vec::new();
+        for name in pools.names() {
+            let pool = pools.get(name).unwrap();
+            let fallback = pools.get(pool.fallback()).unwrap();
+            candidates.clear();
+            pool.append_shuffled(&mut candidates, &actual);
+            fallback.append_shuffled(&mut candidates, &actual);
+            let mut expected = pool.shuffled_elements(&reference);
+            expected.extend(fallback.shuffled_elements(&reference));
+            assert!(candidates.iter().copied().eq(expected.iter()), "{name}");
+            assert_eq!(actual.next_long(), reference.next_long(), "{name}");
+        }
     }
 
     /// `max_size` 提前算的结果要和「按定义现算」一致，覆盖全部 245 个 pool。

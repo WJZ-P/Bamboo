@@ -739,7 +739,8 @@ impl ProjectileCase {
                     Pickup::Disallowed
                 },
             };
-            let mut arrow = world.prepare_entity(Entity::configured_trident(&shot));
+            let configured = Entity::configured_trident(&shot, world.random());
+            let mut arrow = world.prepare_entity(configured);
             if self.dealt_damage()
                 && let EntityKind::Arrow(data) = &mut arrow.kind
             {
@@ -936,30 +937,7 @@ impl Report {
                 // Damage lands in the region entity table; sounds are sent
                 // straight to the player's capture sink.
                 let effects = game.take_sound_effects();
-                sounds.extend(effects.iter().filter_map(|effect| {
-                    let mc_bamboo_blocks::Effect::Sound {
-                        sound,
-                        source,
-                        x,
-                        y,
-                        z,
-                        volume,
-                        pitch,
-                        ..
-                    } = effect
-                    else {
-                        return None;
-                    };
-                    Some([
-                        i64::from(*sound),
-                        i64::from(source.id()),
-                        x.to_bits() as i64,
-                        y.to_bits() as i64,
-                        z.to_bits() as i64,
-                        i64::from(volume.to_bits()),
-                        i64::from(pitch.to_bits()),
-                    ])
-                }));
+                sounds.extend(effects.iter().filter_map(sound_fields));
             }
             let game = level.game.as_ref().unwrap();
             let label = format!("{} tick {tick}", case.name);
@@ -1269,32 +1247,9 @@ impl Report {
                     })
                 }));
                 if case.thorns() {
-                    sounds.extend(super::hurt_sounds(&[], &effects));
+                    sounds.extend(super::hurt_sounds(&[], &effects, false));
                 } else {
-                    sounds.extend(effects.iter().filter_map(|effect| {
-                        let mc_bamboo_blocks::Effect::Sound {
-                            sound,
-                            source,
-                            x,
-                            y,
-                            z,
-                            volume,
-                            pitch,
-                            ..
-                        } = effect
-                        else {
-                            return None;
-                        };
-                        Some([
-                            i64::from(*sound),
-                            i64::from(source.id()),
-                            x.to_bits() as i64,
-                            y.to_bits() as i64,
-                            z.to_bits() as i64,
-                            i64::from(volume.to_bits()),
-                            i64::from(pitch.to_bits()),
-                        ])
-                    }));
+                    sounds.extend(effects.iter().filter_map(sound_fields));
                 }
             }
             if let Some(thermal) = expected.player_thermal {
@@ -1369,7 +1324,7 @@ impl Report {
                 // Thorns scene: only hurt, death and thorns sounds (like the official
                 // `hurtSoundFilter`); the skeleton's own sounds are mob events. Compared as
                 // multisets.
-                sounds.extend(super::hurt_sounds(&mob_events, &[]));
+                sounds.extend(super::hurt_sounds(&mob_events, &[], false));
                 sounds.sort_unstable();
             }
             let arrow_events: Vec<_> = mob_events
@@ -1957,4 +1912,33 @@ pub(super) fn motion(entity: &Entity, pitch: f32) -> [i64; 8] {
         i64::from(entity.y_rot.to_bits() as i32),
         i64::from(pitch.to_bits() as i32),
     ]
+}
+
+pub(super) fn sound_fields(effect: &mc_bamboo_blocks::Effect) -> Option<[i64; 7]> {
+    use mc_bamboo_blocks::Effect;
+    let (id, source, x, y, z, volume, pitch) = match *effect {
+        Effect::Sound {
+            sound,
+            source,
+            x,
+            y,
+            z,
+            volume,
+            pitch,
+            ..
+        } => (sound, source, x, y, z, volume, pitch),
+        Effect::EntitySound(e) => (
+            e.sound, e.source, e.origin.x, e.origin.y, e.origin.z, e.volume, e.pitch,
+        ),
+        _ => return None,
+    };
+    Some([
+        i64::from(id),
+        i64::from(source.id()),
+        x.to_bits() as i64,
+        y.to_bits() as i64,
+        z.to_bits() as i64,
+        i64::from(volume.to_bits()),
+        i64::from(pitch.to_bits()),
+    ])
 }

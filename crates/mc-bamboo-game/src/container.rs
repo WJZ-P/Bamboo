@@ -7,6 +7,10 @@
 //! （`ContainerOpenersCounter`）和方块事件的排队；事件本身、潜影盒的盖子和动画都在
 //! `mc-bamboo-blocks` 的方块事件队列和方块实体里。菜单和点击在 [`crate::menu`]。
 
+mod table;
+
+pub(crate) use table::Containers;
+
 use std::collections::BTreeSet;
 
 use mc_bamboo_blocks::{
@@ -226,7 +230,7 @@ pub(crate) fn kind_at(region: &Region, pos: BlockPos) -> Option<ContainerKind> {
 
 /// 取条目，没有就建一个空的。方块换成另一种容器时重建。
 pub(crate) fn entry_in(
-    containers: &mut crate::pos_map::PosMap<ContainerEntry>,
+    containers: &mut Containers,
     pos: BlockPos,
     kind: ContainerKind,
 ) -> &mut ContainerEntry {
@@ -246,12 +250,43 @@ pub(crate) fn entry_at(
     entry_in(&mut region.containers, pos, kind)
 }
 
-/// 潜影盒上面有红石导体或者坐着猫时开不了盖子。这里只看红石导体。
+/// 上面一格是红石导体时开不了：末影箱的 `useWithoutItem`、箱子的 `isBlockedChestByBlock`
+/// （箱子另看坐着的猫，见 [`cat_sitting_on`]）。
+///
+/// Blocked by a redstone conductor above: the ender chest's `useWithoutItem` and the
+/// chest's `isBlockedChestByBlock` (a chest also checks for a sitting cat, see
+/// [`cat_sitting_on`]).
 pub(crate) fn blocked(chunks: &ChunkStore, pos: BlockPos) -> bool {
     let above = pos.above();
     chunks
         .block(above)
         .is_some_and(|state| BlockState(state).is_redstone_conductor())
+}
+
+/// `ChestBlock.isCatSittingOnChest`：箱子上方 `(x, y+1, z)–(x+1, y+2, z+1)` 盒里有摆着坐姿的猫。
+///
+/// `ChestBlock.isCatSittingOnChest`: a cat in the sitting pose inside the box
+/// `(x, y+1, z)–(x+1, y+2, z+1)` above the chest.
+pub(crate) fn cat_sitting_on(entities: &mc_bamboo_blocks::entity::Entities, pos: BlockPos) -> bool {
+    let area = Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y + 1),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y + 2),
+        f64::from(pos.z + 1),
+    );
+    // 找到一只就够了。 One is enough.
+    let mut found = false;
+    entities.for_each_in_limited(area, 1, &mut |public| {
+        let sitting = !public.removed
+            && matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cat
+                    && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_SITTING != 0);
+        found |= sitting;
+        sitting
+    });
+    found
 }
 
 /// 双箱里另一半的方向，官方 `ChestBlock.getConnectedDirection`。
@@ -274,20 +309,34 @@ pub(crate) struct DoubleChest {
 /// 这个箱子能不能开，能开的话告诉调用方是单箱还是双箱。官方 `ChestBlock.combine`。
 ///
 /// 返回 `Ok(None)` 表示是单箱，`Ok(Some(..))` 是双箱，`Err(())` 表示开不了。
-/// 方块在这一刻已经确认是箱子。
-pub(crate) fn chest_shape(chunks: &ChunkStore, pos: BlockPos) -> Result<Option<DoubleChest>, ()> {
-    chest_shape_with(chunks, pos, false)
+/// 方块在这一刻已经确认是箱子。两半各自按 `isChestBlockedAt` 查上方的红石导体和坐着的猫。
+pub(crate) fn chest_shape(
+    chunks: &ChunkStore,
+    entities: &mc_bamboo_blocks::entity::Entities,
+    pos: BlockPos,
+) -> Result<Option<DoubleChest>, ()> {
+    chest_shape_by(chunks, pos, &|at| {
+        blocked(chunks, at) || cat_sitting_on(entities, at)
+    })
 }
 
 /// 见 [`chest_shape`]。`ignore_blocked` 是官方的 `ignoreBeingBlocked`：漏斗取物品时是 `true`，
-/// 比较器读信号时是 `false`。
+/// 比较器读信号时是 `false`；要查是否被挡的调用方走 [`chest_shape`]，这里只看方块。
 pub(crate) fn chest_shape_with(
     chunks: &ChunkStore,
     pos: BlockPos,
     ignore_blocked: bool,
 ) -> Result<Option<DoubleChest>, ()> {
+    chest_shape_by(chunks, pos, &|at| !ignore_blocked && blocked(chunks, at))
+}
+
+fn chest_shape_by(
+    chunks: &ChunkStore,
+    pos: BlockPos,
+    blocked: &dyn Fn(BlockPos) -> bool,
+) -> Result<Option<DoubleChest>, ()> {
     // 方块实体不存在或者上方被压住时官方返回 NONE。
-    if !ignore_blocked && blocked(chunks, pos) {
+    if blocked(pos) {
         return Err(());
     }
     let Some(state) = chunks.block(pos).map(BlockState) else {
@@ -303,7 +352,7 @@ pub(crate) fn chest_shape_with(
     if !neighbour_combines(chunks, neighbour, state) {
         return Ok(None);
     }
-    if !ignore_blocked && blocked(chunks, neighbour) {
+    if blocked(neighbour) {
         return Err(());
     }
     let (first, second) = if first_is_here {
@@ -713,6 +762,9 @@ fn queue_block_event(region: &mut Region, pos: BlockPos, param_a: i32, param_b: 
 ///
 /// 方块事件和潜影盒动画已经交给 `mc-bamboo-blocks` 的方块事件队列和方块实体 ticker。
 pub(crate) fn tick(region: &mut Region) {
+    if !region.containers.has_candidates() {
+        return;
+    }
     if region.global.ticking.runs_normally {
         run_rechecks(region);
     }
@@ -724,9 +776,9 @@ fn run_rechecks(region: &mut Region) {
     let now = region.tick;
     let due: Vec<BlockPos> = region
         .containers
-        .iter()
+        .candidates()
         .filter(|(_, entry)| entry.recheck_at.is_some_and(|at| now.reached(at)))
-        .map(|(pos, _)| *pos)
+        .map(|(pos, _)| pos)
         .collect();
     for pos in due {
         recheck_openers(region, pos);
@@ -841,19 +893,15 @@ fn has_container_open(
 
 /// 丢掉没人用的空条目。被菜单引用着的、还有东西的都留着。盖子动画在方块实体里，不归这里。
 fn forget_unused(region: &mut Region) {
+    if !region.containers.has_candidates() {
+        return;
+    }
     let targeted: BTreeSet<BlockPos> = region
         .menus
         .values()
         .flat_map(|menu| menu.target.positions())
         .collect();
-    region.containers.retain(|pos, entry| {
-        // 还没解包的战利品表是方块实体数据，空槽也要留着。
-        // A pending loot table is block-entity data, so keep it even with empty slots.
-        let idle = entry.open_count <= 0
-            && entry.loot_table.is_none()
-            && entry.slots.iter().all(ItemStack::is_empty);
-        targeted.contains(pos) || !(entry.dead || idle)
-    });
+    region.containers.forget_unused(&targeted);
 }
 
 /// 方块被破坏。方块实体已经按 `dropContents` 掉过物品，这里清掉打开着的菜单留下的记录。
@@ -875,19 +923,6 @@ pub(crate) fn on_block_destroyed(region: &mut Region, pos: BlockPos) {
     region.touch(pos);
     if let Some(entry) = region.containers.get_mut(&pos) {
         entry.dead = true;
-    }
-}
-
-/// 命令和其它直接写容器表的地方：把尚未解包的表清掉，避免把方块实体数据
-/// 带到一个已经换成别的内容的容器上。
-///
-/// For commands and other direct writes to the container table: clear a pending
-/// table so block-entity data does not follow replaced contents.
-pub(crate) fn forget_loot_table(region: &mut Region, pos: BlockPos) {
-    region.touch(pos);
-    if let Some(entry) = region.containers.get_mut(&pos) {
-        entry.loot_table = None;
-        entry.loot_table_seed = 0;
     }
 }
 

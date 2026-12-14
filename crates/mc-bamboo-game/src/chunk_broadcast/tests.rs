@@ -154,10 +154,52 @@ fn a_whole_section_goes_out_as_one_packet() {
 /// 一面写着 `text` 的告示牌。
 fn place_sign(server: &mut Harness, pos: BlockPos, text: &str) -> SignContent {
     let mut content = SignContent::BLANK;
-    content.front.messages[0] = text.to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String(text.to_owned());
     change(server, pos, blocks::OAK_SIGN);
     assert!(server.region().chunks.set_sign(pos, content.clone()));
     content
+}
+
+#[test]
+fn campfire_persists_timers_but_broadcasts_only_the_final_items_once() {
+    use mc_bamboo_blocks::{
+        archive::write_block_entity_additional, behaviour::machines::CampfireEntity,
+    };
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let (mut server, client) = settled(2);
+    let pos = BlockPos::new(2, -60, 2);
+    change(&mut server, pos, blocks::CAMPFIRE);
+    let mut fire = CampfireEntity::new(pos);
+    for slot in [0, 3] {
+        fire.set_item(slot, ItemStack::new(mc_bamboo_data::items::POTATO, 1));
+        fire.set_data(slot, 599);
+        fire.set_data(slot + 4, 600);
+    }
+    let saved = write_block_entity_additional(&fire).unwrap();
+    assert!(saved.contains(&("CookingTimes".into(), Tag::IntArray(vec![599, 0, 0, 599]))));
+    assert!(saved.contains(&(
+        "CookingTotalTimes".into(),
+        Tag::IntArray(vec![600, 0, 0, 600])
+    )));
+    server.region().block_entities.insert(Box::new(fire));
+    server.tick();
+
+    let frames = client.take_frames();
+    let updates = frames_with_id(&frames, clientbound::BLOCK_ENTITY_DATA);
+    let mut data = Vec::new();
+    Tag::Compound(vec![("Items".into(), Tag::List(vec![]))]).write_network(&mut data);
+    let expected = frame_of(&BlockEntityData {
+        pos,
+        kind: block_of_state(blocks::CAMPFIRE)
+            .unwrap()
+            .block_entity_type
+            .unwrap(),
+        data: &data,
+    });
+    assert_eq!(updates.len(), 1);
+    assert_eq!(*updates[0], expected);
 }
 
 #[test]

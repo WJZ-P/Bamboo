@@ -1,9 +1,8 @@
 //! 鹦鹉：可驯服（复用 [`super::tame`]）、五种颜色、飞行移动与飞行寻路、模仿附近敌对
-//! 生物的叫声、停在主人肩膀上（未做，见 README）、吃曲奇中毒死亡。
+//! 生物的叫声、停在主人肩膀上、吃曲奇中毒死亡。
 //!
 //! Parrots: tamable (reusing [`super::tame`]), five variants, flying movement and
-//! pathfinding, imitating nearby hostile mobs, landing on the owner's shoulder (not
-//! modelled yet, see the README) and dying from cookies.
+//! pathfinding, imitating nearby hostile mobs, landing on the owner's shoulder and dying from cookies.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
@@ -290,10 +289,8 @@ pub enum ParrotGoal {
         recalc: i32,
         old_water_cost: f32,
     },
-    /// `LandOnOwnersShoulderGoal`：目标本身会跑，但上肩的落地还没做（见 README）。
-    ///
-    /// `LandOnOwnersShoulderGoal`: the goal itself runs, but landing on the shoulder is
-    /// not implemented yet (see the README).
+    /// `LandOnOwnersShoulderGoal`：与主人接触后落到空肩上。
+    /// Land on an empty shoulder when touching the owner.
     LandOnShoulder { sitting_on_shoulder: bool },
 }
 
@@ -368,10 +365,10 @@ impl ParrotGoal {
                 let Some(owner) = tame::owner(mob, view) else {
                     return false;
                 };
-                // 玩家的飞行、水里和细雪状态还没进 `PlayerView`，这里只按已知的三项过滤。
-                // Player flying / water / powder-snow state is not in `PlayerView` yet, so
-                // only the three known conditions are checked.
-                !owner.spectator && !me.in_water && !mob.in_powder_snow
+                !owner.spectator
+                    && !owner.flying
+                    && !owner.combat.in_water
+                    && !owner.combat.in_powder_snow
             }
         }
     }
@@ -407,7 +404,12 @@ impl ParrotGoal {
             }
             Self::Wander { speed, wanted, .. } => {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
-                mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
+                mob.navigation.move_to(
+                    ctx.blocks(),
+                    nav.with_random(&mut me.random),
+                    *wanted,
+                    *speed,
+                );
             }
             Self::LandOnShoulder {
                 sitting_on_shoulder,
@@ -460,8 +462,13 @@ impl ParrotGoal {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 let distance_sq = me.position.distance_to_sqr(pos);
                 if distance_sq > 9.0 {
-                    mob.navigation
-                        .move_to_entity(ctx.blocks(), &nav, pos, 1.0, 1);
+                    mob.navigation.move_to_entity(
+                        ctx.blocks(),
+                        nav.with_random(&mut me.random),
+                        pos,
+                        1.0,
+                        1,
+                    );
                 } else {
                     mob.navigation.stop();
                     // 官方的第二次判断直接比较距离平方与 3。 / The second check compares squared distance directly to 3.
@@ -471,7 +478,12 @@ impl ParrotGoal {
                             me.position.y,
                             2.0 * me.position.z - pos.z,
                         );
-                        mob.navigation.move_to(ctx.blocks(), &nav, away, 1.0);
+                        mob.navigation.move_to(
+                            ctx.blocks(),
+                            nav.with_random(&mut me.random),
+                            away,
+                            1.0,
+                        );
                     }
                 }
             }
@@ -494,7 +506,15 @@ impl ParrotGoal {
                 }
                 // 官方 `setEntityOnShoulder`：先在目标里按 `Entity.save` 写整份 NBT，
                 // 命令落地再写玩家肩膀、`discard()`。tick 期间 `me.kind` 是占位，
-                // 所以把 `mob` 克隆回实体再 split。
+                // 所以把 `mob` 克隆回实体再 split。`isSittingOnShoulder` 是
+                // `setEntityOnShoulder` 的结果，要到落地才知道：成了鹦鹉被移除，这个标志
+                // 用不上；没成（同一刻空肩被先落地的鹦鹉占了）保持假，下一刻接着试。
+                // Vanilla `setEntityOnShoulder`: the goal writes the full NBT as
+                // `Entity.save` does, and the landing fills the shoulder and `discard()`s.
+                // `isSittingOnShoulder` is the result of `setEntityOnShoulder`, known only at
+                // landing: on success the parrot is removed and the flag is moot; on failure
+                // (a parrot landing earlier this tick took the free shoulder) it stays false
+                // and the parrot tries again next tick.
                 let mut snapshot = me.clone();
                 snapshot.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
                 let tag = super::nbt::write_mob(&snapshot.split())
@@ -506,7 +526,6 @@ impl ParrotGoal {
                     },
                     me,
                 );
-                *sitting_on_shoulder = true;
             }
         }
     }
@@ -609,16 +628,9 @@ pub(super) fn flying_wander_position(
     mob: &Mob,
     view: &dyn BlockView,
 ) -> Option<Vec3> {
-    // `Vec3.directionFromRotation(xRot, yRot)`，全程 f32。
-    // `Vec3.directionFromRotation(xRot, yRot)`, all in f32.
-    let scale = std::f32::consts::PI / 180.0;
-    let yaw = -mob.y_rot_o * scale - std::f32::consts::PI;
-    let pitch = -mob.x_rot_o * scale;
-    let f = mth::cos(f64::from(yaw));
-    let f1 = mth::sin(f64::from(yaw));
-    let f2 = -mth::cos(f64::from(pitch));
-    let f3 = mth::sin(f64::from(pitch));
-    let dir = Vec3::new(f64::from(f1 * f2), f64::from(f3), f64::from(f * f2));
+    // `getViewVector(0)` 取上刻头部朝向。停下来看玩家时，头和身体能相差很大。
+    // `getViewVector(0)` uses the previous head yaw, which can differ while watching a player.
+    let dir = Vec3::view_vector(mob.y_head_rot_o, mob.x_rot_o);
     let hover_only = hover_random_pos(
         me,
         mob,

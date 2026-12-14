@@ -98,7 +98,9 @@ pub(super) fn move_tick(me: &mut Entity, mob: &mut Mob, params: &MoveParams) {
                 -params.max_turn_x,
                 params.max_turn_x,
             );
-            mob.x_rot = control::rotate_towards(mob.x_rot, x_rot_d, 5.0);
+            // `setXRot` 夹到 ±90。 / `setXRot` clamps to ±90.
+            mob.x_rot =
+                control::clamp_x_rot(control::rotate_towards(mob.x_rot, x_rot_d, 5.0), mob.x_rot);
         }
         let radians = mob.x_rot * (std::f64::consts::PI / 180.0) as f32;
         let cos = mth::cos(f64::from(radians));
@@ -129,11 +131,17 @@ pub(super) fn look_tick(me: &Entity, mob: &mut Mob, max_y_rot_from_center: f32) 
         }
         let eye_y = me.position.y + f64::from(mob.eye_height);
         if let Some(target) = control::look_x_rot(&mob.look, me.position.x, eye_y, me.position.z) {
-            mob.x_rot = control::rotate_towards(mob.x_rot, target + 10.0, mob.look.x_max_rot_angle);
+            // 目标再偏 10 度可能超过 90，`setXRot` 夹回 ±90。
+            // The extra 10 degrees can pass 90; `setXRot` clamps back to ±90.
+            mob.x_rot = control::clamp_x_rot(
+                control::rotate_towards(mob.x_rot, target + 10.0, mob.look.x_max_rot_angle),
+                mob.x_rot,
+            );
         }
     } else {
         if mob.navigation.is_done() {
-            mob.x_rot = control::rotate_towards(mob.x_rot, 0.0, 5.0);
+            mob.x_rot =
+                control::clamp_x_rot(control::rotate_towards(mob.x_rot, 0.0, 5.0), mob.x_rot);
         }
         mob.y_head_rot =
             control::rotate_towards(mob.y_head_rot, mob.y_body_rot, mob.look.y_max_rot_speed);

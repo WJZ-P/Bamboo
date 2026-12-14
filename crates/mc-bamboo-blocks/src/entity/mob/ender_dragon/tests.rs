@@ -247,6 +247,103 @@ fn the_fight_spawns_a_holding_dragon() {
     assert_eq!(mob.dragon_phase, HOLDING_PATTERN);
 }
 
+#[test]
+fn dragon_combust_only_applies_to_player_wind_charges_and_arrows() {
+    use crate::entity::{
+        ctx::PreciseCtx,
+        hooks::{COMBUST, CombustCause, testing},
+        wind_charge::{WindChargeShot, WindChargeVariant},
+    };
+    use mc_bamboo_data::registries::entity_type as types;
+    let mut level = end_level();
+    let sink = testing::listen(&mut level, COMBUST, true);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 70.0, 0.5);
+    let mut dragon = world.prepare_entity(dragon_at(at));
+    let mut source = DamageSource::environment(DamageKind::WindCharge);
+    for kind in [
+        types::TRIDENT,
+        types::WIND_CHARGE,
+        types::BREEZE_WIND_CHARGE,
+    ] {
+        let mut projectile = world.prepare_entity(if kind == types::TRIDENT {
+            Entity::trident(at)
+        } else {
+            Entity::wind_charge(&WindChargeShot {
+                position: at,
+                direction: Vec3::new(0.0, 1.0, 0.0),
+                power: 1.0,
+                uncertainty: 0.0,
+                variant: if kind == types::WIND_CHARGE {
+                    WindChargeVariant::Player
+                } else {
+                    WindChargeVariant::Breeze
+                },
+                owner: None,
+                owner_uuid: None,
+            })
+        });
+        source.direct = Some(projectile.id);
+        source.set_direct_type(kind);
+        let mut ctx = PreciseCtx::new(&mut world, dragon.id);
+        dragon.with_mob(|me, mob| {
+            phases::set_phase_quiet(&mut mob.dragon, phases::SITTING_SCANNING);
+            let damage = phases::on_hurt(me, mob, &mut ctx, &source, 3.0);
+            assert_eq!(
+                damage,
+                if kind == types::BREEZE_WIND_CHARGE {
+                    3.0
+                } else {
+                    0.0
+                }
+            );
+        });
+        world.finish_dragon_ignition(&mut projectile);
+        let mut log = sink.ignitions.lock().unwrap();
+        if kind == types::BREEZE_WIND_CHARGE {
+            assert!(log.is_empty());
+        } else {
+            assert_eq!(
+                *log,
+                [(projectile.id, CombustCause::Dragon, Some(dragon.id), 20)]
+            );
+        }
+        assert!(projectile.remaining_fire_ticks <= 0);
+        log.clear();
+    }
+}
+
+#[test]
+fn dragon_combust_can_be_refused_for_a_detached_arrow() {
+    use crate::entity::hooks::{COMBUST, CombustCause, testing};
+    let mut level = end_level();
+    let sink = testing::listen(&mut level, COMBUST, true);
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut dragon = dragon_at(Vec3::new(0.5, 70.0, 0.5));
+    dragon.with_mob(|_, mob| phases::set_phase_quiet(&mut mob.dragon, phases::SITTING_SCANNING));
+    let uid = world.spawn_entity(dragon);
+    world.tick_entities();
+    let mut arrow = Entity::arrow(Vec3::new(8.5, 71.5, 0.5));
+    arrow.delta = Vec3::new(-3.0, 0.0, 0.0);
+    let arrow = world.spawn_entity(arrow);
+    for _ in 0..4 {
+        world.tick_entities();
+        if !sink.ignitions.lock().unwrap().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        *sink.ignitions.lock().unwrap(),
+        [(arrow, CombustCause::Dragon, Some(uid), 20)]
+    );
+    let arrow = world.entity(arrow).unwrap();
+    assert!(arrow.delta.x > 0.0);
+    assert!(arrow.remaining_fire_ticks <= 0);
+    assert_eq!(mob_of(&world.entity(uid).unwrap()).health, 200.0);
+}
+
 /// 坐着的龙被箭打中：`AbstractDragonSittingPhase.onHurt` 把箭点着一秒、伤害归零，箭弹开时
 /// 带着火（箭正在 tick、不在实体表里，点火由箭自己在 `hurt` 之后落地）。
 #[test]

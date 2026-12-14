@@ -249,6 +249,9 @@ public final class ExecuteOracle {
         "execute if predicate {type:\"location_check\",predicate:{fluid:{fluids:\"#minecraft:water\"}}}",
         "execute if predicate {type:\"location_check\",predicate:{biomes:\"#minecraft:is_nether\"}}",
         "execute unless predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"type_specific/player\":{gamemode:[\"survival\"]}}}",
+        "execute if predicate {type:entity_properties,entity:this,predicate:{'type_specific/player':{level:{min:0b,max:1b}},flags:{is_sneaking:0b}}} run setblock 4 -60 6 stone",
+        "execute if predicate {type:int_value_check,value:1b,test:{min:1b}} run setblock 4 -60 6 stone",
+        "execute unless predicate {type:float_value_check,value:0b,test:1b} run setblock 4 -60 6 stone",
         "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}} run setblock 4 -60 6 stone",
         "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock 4 -60 6 stone",
         "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock ~ ~ ~ stone",
@@ -354,6 +357,10 @@ public final class ExecuteOracle {
         "execute unless slots entity @e[type=cow,limit=1,sort=nearest] {type:\"empty\"} run setblock 4 -60 6 stone",
         // location_check 的 structures：超平坦世界没有结构，两边都判 false
         "execute if predicate {type:\"location_check\",predicate:{structures:\"minecraft:stronghold\"}} run setblock 4 -60 6 stone",
+        "execute unless predicate {type:\"location_check\",predicate:{structures:\"#minecraft:eye_of_ender_located\"}} run setblock 4 -60 6 stone",
+        "execute unless predicate {type:\"location_check\",predicate:{structures:\"#dolphin_located\"}} run setblock 4 -60 6 stone",
+        "execute if predicate {type:\"location_check\",predicate:{structures:\"#minecraft:village\"}}",
+        "execute if predicate {type:\"location_check\",predicate:{structures:\"#minecraft:unknown\"}}",
         "execute unless predicate {type:\"location_check\",predicate:{structures:\"minecraft:stronghold\"}} run setblock 4 -60 6 stone",
         // 实体子谓词 minecraft:slots（牛的空主手）
         "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{}}}} run setblock 4 -60 6 stone",
@@ -525,6 +532,237 @@ public final class ExecuteOracle {
         "execute store success score #total result run bossbar get nope value",
         // time
         "execute store result score #total result run time query gametime",
+        // other root commands
+        "execute store result score #total result run setworldspawn 1 -60 1 90",
+        "execute store result score #total result run kill @e[type=cow]",
+        "execute store success score #total result run kill @e[type=minecraft:pig]",
+        "execute store result score #total result run teleport @e[type=cow] 2 -60 2",
+        "execute store result score #total result run xp query @s points",
+        "execute store result score #total result run xp add @s 2 levels",
+        "execute store result score #total result run msg @s hi",
+        "execute store result score #total result run tell @s hi",
+        "execute store result score #total result run w @s hi",
+        "execute store result score #total result run help tp",
+        "execute store success score #total result run help nope",
+        "execute store result score #total result run weather rain 100",
+        "execute store result score #total result run weather clear 30s",
+        "execute store result score #total result run weather thunder 2d",
+        "execute store result score #total result run worldborder get",
+        "execute store result score #total result run worldborder set 100",
+        "worldborder set 100 ;; execute store success score #total result run worldborder set 100",
+        "execute store result score #total result run worldborder center 3 4",
+        "execute store result score #total result run worldborder damage amount 0.5",
+        "execute store result score #total result run worldborder damage buffer 2",
+        "execute store result score #total result run worldborder warning distance 7",
+        "execute store result score #total result run worldborder warning time 9",
+        "worldborder set 100 ;; execute store result score #total result run worldborder add -10",
+        "execute store success score #total result run worldborder set 0",
+        "execute store result score #total result run difficulty",
+        "execute store result score #total result run difficulty hard",
+        "execute store result score #total result run difficulty easy",
+        "difficulty hard ;; execute store result score #total result run difficulty",
+        "difficulty peaceful ;; execute store success score #total result run difficulty peaceful",
+        "execute store result score #total result run defaultgamemode adventure",
+        "execute store result score #total result run defaultgamemode creative",
+        "execute store result score #total result run seed",
+        "execute store result score #total result run setworldspawn 1 -60 1",
+        "execute store result score #total result run setworldspawn 1 -60 1 90 10",
+        "execute store result score #total result run setworldspawn",
+        "execute store result score #total result run tp @s 3 -60 3",
+        "execute store result score #total result run tp 3 -60 3",
+        "execute store result score #total result run teleport @s ~1 ~ ~",
+        "execute store result score #total result run say hi",
+        "execute store result score #total result run me waves",
+        "execute store result score #total result run list",
+        "execute store result score #total result run list uuids",
+        "execute store result score #total result run tellraw @s \"x\"",
+        "execute store result score #total result run tellraw @a {\"text\":\"y\",\"color\":\"red\"}",
+        "execute store result score #total result run tellraw @a[gamemode=survival] \"z\"",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:plains",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace minecraft:plains",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace #minecraft:is_ocean",
+        "execute store result score #total result run setworldspawn 0 400 0",
+        "execute store result score #total result run setworldspawn 30000000 -60 0",
+        "execute store result score #total result run setworldspawn ~ ~ ~ ~ ~",
+        "execute store result score #total result run tp @s 0 400 0",
+        "execute store result score #total result run tp @s 30000001 -60 0",
+        "execute store result score #total result run tp @s 3 -60 3 90 45",
+        "execute store result score #total result run tp @s 3 -60 3 facing 0 -60 0",
+        "execute store result score #total result run tp @s @e[type=cow,limit=1,sort=nearest]",
+        "execute store result score #total result run fillbiome 0 -60 0 300 -57 300 minecraft:desert",
+        "execute store result score #total result run fillbiome 0 -64 0 15 319 15 minecraft:desert",
+        "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:nope",
+        "fillbiome 0 -60 0 3 -57 3 minecraft:desert ;; execute store result score #total result run fillbiome 0 -60 0 7 -57 7 minecraft:desert",
+        "fillbiome 0 -60 0 3 -57 3 minecraft:desert ;; execute store result score #total result run fillbiome 0 -60 0 7 -57 7 minecraft:badlands replace minecraft:desert",
+        "difficulty normal ;; execute store result score #total result run difficulty",
+        "execute store success score #total result run difficulty normal",
+        "defaultgamemode survival ;; execute store result score #total result run defaultgamemode survival",
+        "execute store result score #total result run tellraw @a[gamemode=creative] \"c\"",
+        "execute store result score #total result run tellraw @a[name=Observer] {\"translate\":\"chat.type.text\",\"with\":[\"a\",\"b\"]}",
+        "execute store result score #total result run tellraw @p \"p\"",
+        "#owner execute store result score #total result run ban Steve",
+        "#owner execute store result score #total result run ban Steve griefing the base",
+        "#owner ban Steve ;; execute store result score #total result run ban Steve",
+        "#owner ban Steve ;; execute store result score #total result run pardon Steve",
+        "#owner execute store result score #total result run pardon Steve",
+        "#owner ban Steve spam ;; ban Alex ;; ban-ip 10.0.0.1 why ;; execute store result score #total result run banlist",
+        "#owner ban Steve spam ;; ban Alex ;; execute store result score #total result run banlist players",
+        "#owner ban-ip 10.0.0.1 why ;; ban-ip 192.168.1.20 ;; execute store result score #total result run banlist ips",
+        "#owner execute store result score #total result run banlist",
+        "#owner execute store result score #total result run ban-ip 10.0.0.1",
+        "#owner execute store result score #total result run ban-ip 10.0.0.1 no reason given",
+        "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run ban-ip 10.0.0.1",
+        "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run pardon-ip 10.0.0.1",
+        "#owner execute store result score #total result run pardon-ip 10.0.0.1",
+        "#owner execute store result score #total result run pardon-ip notanip",
+        "#owner execute store result score #total result run ban-ip Nobody",
+        "#owner execute store result score #total result run op Steve",
+        "#owner op Steve ;; execute store result score #total result run op Steve",
+        "#owner op Steve ;; execute store result score #total result run deop Steve",
+        "#owner execute store result score #total result run deop Steve",
+        "#owner execute store result score #total result run whitelist add Steve",
+        "#owner whitelist add Steve ;; execute store result score #total result run whitelist add Steve",
+        "#owner whitelist add Steve ;; whitelist add Alex ;; execute store result score #total result run whitelist list",
+        "#owner execute store result score #total result run whitelist list",
+        "#owner whitelist add Steve ;; execute store result score #total result run whitelist remove Steve",
+        "#owner execute store result score #total result run whitelist remove Steve",
+        "#owner execute store result score #total result run whitelist on",
+        "#owner whitelist on ;; execute store result score #total result run whitelist on",
+        "#owner execute store result score #total result run whitelist off",
+        "execute store result score #total result run ban Steve",
+        "#owner execute store result score #total result run op @a",
+        "#owner execute store result score #total result run whitelist add @a",
+        "#owner whitelist add @a ;; execute store result score #total result run whitelist list",
+        "#owner execute store result score #total result run ban Observer",
+        "#owner execute store result score #total result run deop Observer",
+        "#owner op Steve ;; op Alex ;; op Kitten ;; execute store result score #total result run deop @a",
+        "#owner ban Steve ;; ban Alex ;; ban Bob ;; ban Carol ;; pardon Alex ;; execute store result score #total result run banlist players",
+        "#owner execute store result score #total result run whitelist add NoSuchPlayerName_",
+        "#owner execute store result score #total result run ban @e[type=cow]",
+        "#owner execute store result score #total result run op @s",
+        "#owner execute store result score #total result run whitelist add @p",
+        "damage @s 1",
+        "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:magic at 4 -60 6 ;; data get entity @e[type=cow,limit=1,sort=nearest] Health",
+        "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:mob_attack by @e[type=cow,limit=1,sort=furthest] from @s",
+        "damage @e[type=cow,limit=1,sort=nearest] 4 ;; damage @e[type=cow,limit=1,sort=nearest] 2",
+        "ride @s mount @e[type=cow,limit=1,sort=nearest]",
+        "ride @e[type=cow,limit=1,sort=nearest] mount @s",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] mount @s",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=pig,limit=1] mount @e[type=sheep,limit=1]",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] dismount ;; execute as @e[type=pig] on passengers run scoreboard players add #total result 1",
+        "rotate @s -540 91 ;; execute if entity @s[y_rotation=180,x_rotation=90] run setblock 4 -60 6 stone",
+        "rotate @s facing entity @s eyes",
+        "spreadplayers ~ ~ 0 1 false @e[type=pig]",
+        "spreadplayers 0 0 0 1 under -64 false @e[type=cow,limit=1,sort=nearest]",
+        "summon pig 4 -60 6 {Pos:[99d,12d,9d],Rotation:[45f,30f],Tags:['p'],NoAI:1b} ;; data get entity @e[tag=p,limit=1] Rotation",
+        "summon item 4 -60 6 {Item:{id:'minecraft:stick',count:3},PickupDelay:37s,Age:19s} ;; data get entity @e[type=item,limit=1] PickupDelay",
+        "summon pig 4 -60 6 {id:'minecraft:cow',Tags:['forced']} ;; execute if entity @e[type=pig,tag=forced]",
+        "summon pig 4 -60 6 {Passengers:[{id:'example:absent'},{id:'minecraft:sheep',Tags:['child']}]} ;; execute as @e[tag=child] on vehicle if entity @s[type=pig]",
+        "execute store result score #total result run random value -100..100 example:oracle",
+        "random value 1..30 example:oracle ;; execute store result score #total result run random value 1..30 example:oracle",
+        "random reset example:oracle 37 false false ;; execute store result score #total result run random value -7..42 example:oracle",
+        "random value 1..10 example:a ;; random value 1..10 example:b ;; execute store result score #total result run random reset *",
+        "random value ..2147483647",
+        "stopwatch create example:clock ;; execute store result score #total result run stopwatch remove example:clock",
+        "stopwatch create example:clock ;; stopwatch restart example:clock ;; execute unless stopwatch example:clock ..-1",
+        "#owner transfer example.invalid",
+        "#owner execute store result score #total result run transfer example.invalid 25566 @a",
+        "#owner transfer example.invalid 0 @s",
+        "#owner transfer example.invalid 25565 @a[name=Offline]",
+        "ride @s mount @e[type=cow,limit=1,sort=nearest] ;; ride @s dismount",
+        "ride @e[type=cow,limit=1,sort=nearest] dismount",
+        "ride @e[type=cow,limit=1,sort=nearest] mount @e[type=cow,limit=1,sort=furthest]",
+        "rotate @s 179 -10 ;; execute if entity @s[y_rotation=170..-170,x_rotation=350]",
+        "rotate @s -15 5 ;; execute if entity @s[y_rotation=..20]",
+        "rotate @s -90 -5 ;; execute if entity @s[y_rotation=250..,x_rotation=340..]",
+        "#owner transfer example.invalid 65536",
+        "#owner transfer example.invalid 65535 @s",
+        "summon pig 4 -60 6 {Tags:['a','b','c','d','e','f','g','h','i','j','k','l','m']} ;; data merge entity @e[type=pig,limit=1] {Tags:['a']} ;; tag @e[type=pig] add p ;; data get entity @e[type=pig,limit=1] Tags",
+        "#owner execute store result score #total result run kick Observer",
+        "#owner execute store result score #total result run kick @a[name=Observer] Maintenance",
+        "#owner kick @a[name=Absent]",
+        "#owner execute store result score #total result run datapack list",
+        "#owner execute store result score #total result run datapack list enabled",
+        "#owner execute store result score #total result run datapack list available",
+        "#owner execute store result score #total result run datapack disable \"file/active\"",
+        "#owner execute store result score #total result run datapack disable \"file/extra\"",
+        "#owner execute store result score #total result run datapack disable missing",
+        "#owner execute store result score #total result run datapack enable minecart_improvements",
+        "#owner execute store result score #total result run datapack enable trade_rebalance",
+        "#owner execute store result score #total result run datapack enable redstone_experiments",
+        "#owner execute store result score #total result run datapack disable trade_rebalance",
+        "#owner execute store result score #total result run datapack enable vanilla",
+        "#owner execute store result score #total result run datapack enable missing",
+        "#owner execute store result score #total result run datapack enable \"file/extra\"",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" first",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" last",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" before vanilla",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" after vanilla",
+        "#owner execute store result score #total result run datapack enable \"file/extra\" before missing",
+        "#owner execute store result score #total result run datapack create new \"Hello\"",
+        "#owner execute store result score #total result run datapack create active \"Already here\"",
+        "#owner execute store result score #total result run datapack create \"a/b\" \"Invalid\"",
+        "#owner execute store result score #total result run datapack create con.txt \"Reserved\"",
+        "#owner execute store result score #total result run reload",
+        "#owner execute store success score #total result run reload",
+        "#owner datapack create new \"Hello\" ;; datapack list available",
+        "#owner datapack create new \"Hello\" ;; reload",
+        "#owner save-all",
+        "#owner save-all flush",
+        "#owner execute store result score #total result run save-all",
+        "#owner save-off ;; execute store success score #total result run save-all flush",
+        "#owner #save_failure save-all",
+        "#owner #save_failure save-all flush",
+        "#owner execute store result score #total result run save-off",
+        "#owner save-off ;; execute store result score #total result run save-on",
+        "#owner save-off ;; save-off",
+        "#owner save-on",
+        "#owner execute store result score #total result run setidletimeout 0",
+        "#owner execute store result score #total result run setidletimeout 23",
+        "#owner setidletimeout -1",
+        "#owner execute store result score #total result run stop",
+        "#owner execute store result score #total result run version",
+        "damage @s -0.1",
+        "damage @s -1",
+        "spreadplayers ~ ~ 4 0 false @a",
+        "summon pig ~ ~ ~ {Passengers:[}",
+        "summon pig ~ ~ ~ {Passengers:[{id:'minecraft:sheep',Tags:['child'],Passengers:[{id:'minecraft:chicken',Tags:['baby']}]}]} ;; execute as @e[tag=baby] on vehicle if entity @s[tag=child]",
+        "summon pig ~ ~ ~ {Health:5f,Age:-24000,Silent:1b,Invulnerable:1b,Tags:['test']} ;; data get entity @e[tag=test,limit=1] Health",
+        "summon minecraft:item ~ ~ ~ {Item:{id:'minecraft:diamond',count:4,components:{'minecraft:custom_name':'Gem'}},Age:-32768s} ;; data get entity @e[type=item,limit=1] Age",
+        "summon armor_stand 4 -60 6 {Small:1b,ShowArms:1b,NoBasePlate:1b,Tags:['stand']} ;; data get entity @e[tag=stand,limit=1] Small",
+        "random roll 1..10 example:roll",
+        "random value 1..1 example:roll",
+        "stopwatch query example:missing",
+        "stopwatch create example:clock ;; stopwatch create example:clock",
+        "rotate @s 360 100 ;; execute if entity @s[y_rotation=0,x_rotation=90] run setblock 4 -60 6 stone",
+        "locate structure example:missing",
+        "locate biome example:missing",
+        "locate poi example:missing",
+        "place feature example:missing",
+        "place structure example:missing",
+        "place jigsaw example:missing example:target 1",
+        "execute as @e[type=cow,limit=1,sort=nearest] run random roll 1..10 example:roll",
+        "execute as @a[name=Observer] run random roll 1..10 example:roll",
+        // `/test`：选择器在解析期按 `test_instance` 表核对，找不到时的反馈和上下文行；没有测试在跑
+        // 时的 `stop` 和 `runfailed`。要放结构、查测试方块的子命令假世界里跑不了。
+        // `/test`: selectors are checked against the `test_instance` table while parsing, with
+        // the feedback and context line of a miss; `stop` and `runfailed` with nothing running.
+        // The subcommands placing structures or looking up test blocks cannot run in the fake
+        // level.
+        "test run nothing:*",
+        "test run minecraft:missing",
+        "test locate nothing:*",
+        "test verify nothing:*",
+        "test stop",
+        "test runfailed",
+        "test runmultiple minecraft:missing 2",
+        "execute store result score #total result run test stop",
+        "execute store result score #total result run test run nothing:*",
+        "test run missing",
+        "test run *:nothing 2",
+        "execute if entity @s run test verify nothing:*",
+        "test run",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -656,8 +894,10 @@ public final class ExecuteOracle {
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
         boolean dialogMode = args.length == 1 && args[0].equals("dialogs");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
+        boolean giveClearMode = args.length == 1 && args[0].equals("giveclear");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode && !structureSave && !ticks && !itemMode && !dialogMode) {
+                && !commandBlockMode && !structureSave && !ticks && !itemMode && !dialogMode
+                && !giveClearMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -693,6 +933,8 @@ public final class ExecuteOracle {
                 DialogCases.run(out, official);
             } else if (commandBlockMode) {
                 CommandBlockCases.run(out, official);
+            } else if (giveClearMode) {
+                GiveClearCases.run(out, official);
             } else if (scoreboardMode) {
                 for (String line : SCOREBOARD_CASES) {
                     emitScoreboard(out, official, line);
@@ -712,6 +954,11 @@ public final class ExecuteOracle {
                 WaypointCommandCases.run(out, official);
                 PostEffectCases.run(out, official);
                 DialogCases.run(out, official);
+                // `/give` 和 `/clear` 的背包、光标、掉落物和声音（`GiveClearCases`），行类型是
+                // `give_clear`。
+                // Inventory, cursor, drops and sounds of `/give` and `/clear`
+                // (`GiveClearCases`), as `give_clear` lines.
+                GiveClearCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();
@@ -974,7 +1221,9 @@ public final class ExecuteOracle {
      */
     static void perform(Official official, CommandSourceStack source, String command)
             throws Exception {
-        if (command.startsWith("spreadplayers ")) {
+        if (command.startsWith("spreadplayers ")
+                && net.minecraft.commands.Commands.getParseException(
+                        official.commands.getDispatcher().parse(command, source)) == null) {
             try {
                 spreadPlayersPinned(official, source, command);
             } catch (com.mojang.brigadier.exceptions.CommandSyntaxException error) {
@@ -1056,7 +1305,56 @@ public final class ExecuteOracle {
                 length, center.x, center.y, String.format(java.util.Locale.ROOT, "%.2f", distance)), true);
     }
 
-    private static void emit(Writer out, Official official, String line) throws Exception {
+    /**
+     * 传送执行者自己的题：`ServerPlayer.teleportTo` 读实体数据（姿势、骑乘），要一名用构造函数
+     * 建的完整玩家。
+     *
+     * Cases that teleport the executor: `ServerPlayer.teleportTo` reads entity data (pose,
+     * riding), so they need a fully constructed player.
+     */
+    private static boolean teleportsSelf(String line) {
+        return line.contains("run tp ") || line.contains("run teleport ");
+    }
+
+    /** 只在玩家名单里的旁观者：名字、UUID、位置、生存模式和一条静默连接。 */
+    private static ServerPlayer observer(Official official, Scene scene) {
+        ServerPlayer observer = allocate(ServerPlayer.class);
+        var profile = new com.mojang.authlib.GameProfile(
+                java.util.UUID.fromString("00000000-0000-0000-0000-000000000002"), "Observer");
+        set(ServerPlayer.class, observer, "server", official.server);
+        set(net.minecraft.world.entity.player.Player.class, observer, "gameProfile", profile);
+        set(Entity.class, observer, "type", EntityTypes.PLAYER);
+        set(Entity.class, observer, "id", (1 << 24) + 100);
+        set(Entity.class, observer, "level", scene.level);
+        set(Entity.class, observer, "position", new Vec3(0.5, 64.0, 0.5));
+        set(Entity.class, observer, "blockPosition", new BlockPos(0, 64, 0));
+        set(Entity.class, observer, "tags", new java.util.HashSet<String>());
+        set(Entity.class, observer, "passengers", com.google.common.collect.ImmutableList.of());
+        set(LivingEntity.class, observer, "activeEffects", new java.util.HashMap<>());
+        observer.setUUID(profile.id());
+        var gameMode = allocate(net.minecraft.server.level.ServerPlayerGameMode.class);
+        set(net.minecraft.server.level.ServerPlayerGameMode.class, gameMode,
+                "gameModeForPlayer", net.minecraft.world.level.GameType.SURVIVAL);
+        set(ServerPlayer.class, observer, "gameMode", gameMode);
+        var connection = allocate(SilentListener.class);
+        set(ServerGamePacketListenerImpl.class, connection, "player", observer);
+        set(ServerCommonPacketListenerImpl.class, connection, "server", official.server);
+        set(ServerCommonPacketListenerImpl.class, connection, "connection",
+                new Connection(PacketFlow.CLIENTBOUND));
+        set(ServerPlayer.class, observer, "connection", connection);
+        return observer;
+    }
+
+    private static void emit(Writer out, Official official, String scenario) throws Exception {
+        // `#owner ` 开头的题用 4 级权限跑（管理命令要 3 级），Bamboo 那边同样处理；输出仍用原题。
+        // Cases starting with `#owner ` run at permission level 4 (admin commands need 3), as on
+        // Bamboo's side; the output still uses the original case.
+        boolean owner = scenario.startsWith("#owner ");
+        String line = owner ? scenario.substring("#owner ".length()) : scenario;
+        official.server.requests = new StringBuilder();
+        boolean packs = line.contains("datapack ") || line.endsWith("run reload");
+        official.server.failedSave = line.startsWith("#save_failure ");
+        if (official.server.failedSave) line = line.substring("#save_failure ".length());
         // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
         // Fresh game rules per case: the `/gamerule` result cases change rules, which must
         // not leak into the next case.
@@ -1069,7 +1367,13 @@ public final class ExecuteOracle {
                 || line.contains(" mine ") || line.contains(" fish ")
                 || line.contains("loot ") && line.contains(" kill @");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
-                inventory || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+                inventory || teleportsSelf(line) || line.startsWith("ride @s ") || line.startsWith("damage @s ")
+                        || line.contains("is_sneaking") || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+        if (packs) official.server.installPacks();
+        if (line.contains("stats:[")) {
+            set(ServerPlayer.class, scene.player, "stats", new net.minecraft.stats.ServerStatsCounter(
+                    official.server, java.nio.file.Path.of("scoreboard-oracle-no-such-stats.json")));
+        }
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
@@ -1080,15 +1384,28 @@ public final class ExecuteOracle {
         // `/teammsg` 从玩家名单里找收件人，队伍命令会 `broadcastAll`：名单里只有这名玩家。
         // `/teammsg` finds recipients in the player list and team commands `broadcastAll`:
         // the list holds just this player.
+        // Bamboo 的场景里还有一名生存模式的旁观者（`replay_execute` 的 `Observer`，在
+        // (0.5, 64, 0.5)）：`@a`、`/list` 和全服广播都算上它。
+        // Bamboo's scene also holds a survival observer (`replay_execute`'s `Observer` at
+        // (0.5, 64, 0.5)): `@a`, `/list` and server-wide broadcasts count it.
         var list = allocate(net.minecraft.server.dedicated.DedicatedPlayerList.class);
         set(net.minecraft.server.players.PlayerList.class, list, "players",
-                new ArrayList<ServerPlayer>(List.of(scene.player)));
+                new ArrayList<ServerPlayer>(List.of(scene.player, observer(official, scene))));
+        set(net.minecraft.server.players.PlayerList.class, list, "server", official.server);
+        // 管理命令读写的四份名单：每题一份新的，放在一个只给这次运行用的临时目录里；
+        // `getPlayer(uuid)` 认场景里的两名玩家。
+        // The four lists the admin commands touch: fresh per case, in a scratch directory used
+        // only by this run; `getPlayer(uuid)` knows the scene's two players.
+        installAdminLists(official, list);
         official.server.setPlayerList(list);
+        official.server.usingWhitelist = false;
         // ` ;; ` 隔开的最后一段是被比较的命令，前面每一段都是准备命令。
         // The last ` ;; `-separated part is the measured command; every earlier part is setup.
         String[] parts = line.split(" ;; ");
         String command = parts[parts.length - 1];
-        CommandSourceStack source = scene.source;
+        CommandSourceStack source = owner
+                ? scene.source.withPermission(LevelBasedPermissionSet.OWNER)
+                : scene.source;
         for (int i = 0; i + 1 < parts.length; i++) {
             try {
                 perform(official, source, parts[i]);
@@ -1108,6 +1425,17 @@ public final class ExecuteOracle {
         }
         var recording = new Recording(feedback);
         recording.fullComponent = command.equals("fetchprofile entity @s");
+        if (owner) {
+            // 管理命令题照玩家来源通知管理员（`ServerPlayer.shouldInformAdmins` 看
+            // `send_command_feedback`，默认开）；`broadcastToAdmins` 跳过来源自己，这里让执行者的
+            // `commandSource()` 就是这个记录器，执行者也就被跳过，和 Bamboo 一样。
+            // Admin-command cases inform admins like a player source does
+            // (`ServerPlayer.shouldInformAdmins` reads `send_command_feedback`, on by default);
+            // `broadcastToAdmins` skips the source itself, so the executor's `commandSource()` is
+            // this recorder and the executor is skipped, as in Bamboo.
+            recording.informAdmins = true;
+            set(ServerPlayer.class, scene.player, "commandSource", recording);
+        }
         CommandSourceStack measured = source.withSource(recording);
         if (DEBUG) {
             // 官方 `Commands.performCommand` 只在这个开关下把异常原因发给来源；只用来查假世界缺什么，
@@ -1117,6 +1445,7 @@ public final class ExecuteOracle {
             // feedback line makes the comparison meaningless while it is on.
             setStatic(SharedConstants.class, "IS_RUNNING_IN_IDE", true);
         }
+        SilentListener.chat = feedback;
         try {
             perform(official, measured, command);
         } catch (Throwable error) {
@@ -1124,15 +1453,18 @@ public final class ExecuteOracle {
             if (DEBUG) {
                 error.printStackTrace(RAW_ERR);
             }
+        } finally {
+            SilentListener.chat = null;
         }
         if (DEBUG) {
-            RAW_ERR.println("java feedback: " + line + " => " + feedback);
+            RAW_ERR.println("java feedback: " + scenario + " => " + feedback);
         }
+        if (packs) official.server.recordCreatedPack();
         int ran = feedback.stream().anyMatch(text -> text.contains("commands.setblock.success")) ? 1 : 0;
         var info = scene.board.getPlayerScoreInfo(ScoreHolder.forNameOnly("#total"),
                 scene.board.getObjective("result"));
         int score = info == null ? 0 : info.value();
-        out.write("{\"type\":\"case\",\"input\":" + quote(line)
+        out.write("{\"type\":\"case\",\"input\":" + quote(scenario)
                 + ",\"stone_4_6\":" + stone(scene, TEST_POS)
                 + ",\"stone_cow_a\":" + stone(scene, new BlockPos(2, -60, 2))
                 + ",\"stone_cow_b\":" + stone(scene, new BlockPos(6, -60, 6))
@@ -1210,6 +1542,7 @@ public final class ExecuteOracle {
                 all.append("comparator:").append(level.getBlockState(pos).getAnalogOutputSignal(level,pos,Direction.NORTH)).append(';');
             }
         }
+        all.append(((FakeServer)scene.source.getServer()).requests);
         int hash = 0x811c9dc5;
         for (byte b : all.toString().getBytes(StandardCharsets.UTF_8)) {
             hash ^= b & 0xff;
@@ -1382,6 +1715,40 @@ public final class ExecuteOracle {
                     new java.util.HashMap<>());
             official.server.stopwatches = FakeServer.emptyStopwatches();
             official.server.bossEvents = new net.minecraft.server.bossevents.CustomBossEvents();
+            // `/weather` 写服务器的 `WeatherData`，`/worldborder` 从世界的 saved data 取边界：
+            // 每题一份新的。
+            // `/weather` writes the server's `WeatherData` and `/worldborder` takes the border
+            // from the level's saved data: a fresh one per case.
+            official.server.weather = new net.minecraft.world.level.saveddata.WeatherData();
+            // `/difficulty`、`/defaultgamemode`、`/setworldspawn` 读写服务器的 `WorldData`，
+            // `/seed` 读世界生成设置：每题一份新的，难度、默认模式和种子取 Bamboo 对拍场景的
+            // 值（专用服务器默认 EASY、创造模式、种子 0）。世界生成题之后会换成自己的设置。
+            // `/difficulty`, `/defaultgamemode` and `/setworldspawn` read and write the server's
+            // `WorldData`, and `/seed` reads the world generation settings: a fresh one per
+            // case, with the difficulty, default mode and seed of Bamboo's scene (dedicated
+            // default EASY, creative, seed 0). Worldgen cases replace the settings afterwards.
+            var worldData = new net.minecraft.world.level.storage.PrimaryLevelData(
+                    new net.minecraft.world.level.LevelSettings("world",
+                            net.minecraft.world.level.GameType.CREATIVE,
+                            new net.minecraft.world.level.LevelSettings.DifficultySettings(
+                                    Difficulty.EASY, false, false),
+                            true, net.minecraft.world.level.WorldDataConfiguration.DEFAULT),
+                    net.minecraft.world.level.storage.PrimaryLevelData.SpecialWorldProperty.NONE,
+                    com.mojang.serialization.Lifecycle.stable());
+            official.server.worldData = worldData;
+            set(MinecraftServer.class, official.server, "worldData", worldData);
+            official.server.commandWorldgen = sceneWorldgen(official);
+            if (level.getLevelData() instanceof FixedLevelData fixed) {
+                fixed.world = worldData;
+            }
+            ((FakeLevel) level).dataStorage =
+                    (net.minecraft.world.level.storage.SavedDataStorage) saved;
+            // `getWorldBorder` 直接读 `Level.levelData` 的游戏时间：填上假世界那份固定的。
+            // `getWorldBorder` reads the game time straight from `Level.levelData`: fill in
+            // the fake level's fixed one.
+            if (level.getLevelData() instanceof net.minecraft.world.level.storage.WritableLevelData writable) {
+                set(net.minecraft.world.level.Level.class, level, "levelData", writable);
+            }
             // 队伍、显示位和 Boss 栏命令会 `getPlayerList().broadcastAll`：给一个没有玩家的名单。
             // Team, display-slot and boss-bar commands call `getPlayerList().broadcastAll`:
             // give them an empty list.
@@ -1402,6 +1769,11 @@ public final class ExecuteOracle {
                     new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
             set(net.minecraft.server.level.ChunkMap.class, chunkMap, "visibleChunkMap",
                     new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>());
+            // `/fillbiome` 改完群系 `resendBiomesForChunks` 遍历追踪区块的玩家：给一张空表。
+            // After changing biomes `/fillbiome` walks the players tracking the chunks in
+            // `resendBiomesForChunks`: give it an empty map.
+            set(net.minecraft.server.level.ChunkMap.class, chunkMap, "playerMap",
+                    new net.minecraft.server.level.PlayerMap());
             chunkCache.owner = fake;
             fake.chunkSource = chunkCache;
             set(net.minecraft.server.level.ServerChunkCache.class, fake.chunkSource, "chunkMap", chunkMap);
@@ -1488,6 +1860,9 @@ public final class ExecuteOracle {
             set(net.minecraft.server.level.ServerPlayerGameMode.class, gameMode,
                     "gameModeForPlayer", net.minecraft.world.level.GameType.CREATIVE);
             set(ServerPlayer.class, player, "gameMode", gameMode);
+            if (itemCommands) {
+                net.minecraft.world.level.GameType.CREATIVE.updatePlayerAbilities(player.getAbilities());
+            }
             set(Entity.class, player, "id", 1);
             set(Entity.class, player, "level", level);
             set(Entity.class, player, "position", new Vec3(8.5, -60.0, 8.5));
@@ -1533,6 +1908,54 @@ public final class ExecuteOracle {
         }
     }
 
+    private static java.nio.file.Path adminListDir;
+
+    /**
+     * 给名单装上新的官方 `UserBanList` / `IpBanList` / `ServerOpList` / `UserWhiteList`，按名字
+     * 查玩家用 `GameTestServer` 的离线解析器（和 Bamboo 离线模式一样用 `OfflinePlayer:` UUID）。
+     *
+     * Give the list fresh official ban, IP ban, op and whitelist lists; name lookups use
+     * `GameTestServer`'s offline resolver (`OfflinePlayer:` UUIDs, like Bamboo's offline mode).
+     */
+    private static void installAdminLists(Official official,
+            net.minecraft.server.players.PlayerList list) throws Exception {
+        if (adminListDir == null) {
+            adminListDir = java.nio.file.Files.createTempDirectory("execute-oracle-lists");
+            adminListDir.toFile().deleteOnExit();
+        }
+        var notifications = new net.minecraft.server.notifications.EmptyNotificationService();
+        var dir = adminListDir;
+        for (String name : new String[] {"banned-players.json", "banned-ips.json", "ops.json", "whitelist.json"}) {
+            java.nio.file.Files.deleteIfExists(dir.resolve(name));
+            dir.resolve(name).toFile().deleteOnExit();
+        }
+        set(net.minecraft.server.players.PlayerList.class, list, "bans",
+                new net.minecraft.server.players.UserBanList(dir.resolve("banned-players.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "ipBans",
+                new net.minecraft.server.players.IpBanList(dir.resolve("banned-ips.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "ops",
+                new net.minecraft.server.players.ServerOpList(dir.resolve("ops.json").toFile(), notifications));
+        set(net.minecraft.server.players.PlayerList.class, list, "whitelist",
+                new net.minecraft.server.players.UserWhiteList(dir.resolve("whitelist.json").toFile(), notifications));
+        var byUuid = new java.util.HashMap<java.util.UUID, ServerPlayer>();
+        for (ServerPlayer player : list.getPlayers()) {
+            byUuid.put(player.getUUID(), player);
+        }
+        set(net.minecraft.server.players.PlayerList.class, list, "playersByUUID", byUuid);
+        var resolverClass = Class.forName("net.minecraft.gametest.framework.GameTestServer$MockUserNameToIdResolver");
+        var constructor = resolverClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        var resolver = (net.minecraft.server.players.UserNameToIdResolver) constructor.newInstance();
+        // 在线玩家进服时官方 `placeNewPlayer` 把档案记进名字缓存：按名字找得到他们的 UUID。
+        // Vanilla `placeNewPlayer` records online players in the name cache, so their names
+        // resolve to their own UUIDs.
+        for (ServerPlayer player : list.getPlayers()) {
+            resolver.add(player.nameAndId());
+        }
+        set(MinecraftServer.class, official.server, "services",
+                new net.minecraft.server.Services(null, null, null, resolver, null));
+    }
+
     private static final class ScenePlayerList extends net.minecraft.server.dedicated.DedicatedPlayerList {
         private ScenePlayerList() { super(null, null, null); }
 
@@ -1556,17 +1979,42 @@ public final class ExecuteOracle {
         @Override
         public void send(Packet<?> packet) {
             if (capture != null) capture.add(packet);
+            recordChat(packet);
         }
 
         List<Packet<?>> capture;
 
+        /** 封禁踢人：假连接不排队关闭，什么都不做。 / Ban kicks: the fake connection does nothing. */
         @Override
-        public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {}
+        public void disconnect(net.minecraft.network.DisconnectionDetails details) {
+        }
+
+        /**
+         * 被比较的那条命令执行期间，发给任何玩家的系统消息按顺序记进反馈，和 Bamboo 的
+         * `oracle_feedback`（`send_system_message` 记下发给每名玩家的系统消息）同一口径。
+         *
+         * While the measured command runs, system messages sent to any player go into the
+         * feedback in order, the same scope as Bamboo's `oracle_feedback`.
+         */
+        static List<String> chat;
+
+        private static void recordChat(Packet<?> packet) {
+            if (chat != null
+                    && packet instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket message) {
+                chat.add(decompose(message.content()));
+            }
+        }
+
+        @Override
+        public void send(Packet<?> packet, io.netty.channel.ChannelFutureListener listener) {
+            recordChat(packet);
+        }
     }
 
     static final class Recording implements CommandSource {
         private final List<String> lines;
         boolean fullComponent;
+        boolean informAdmins;
 
         Recording(List<String> lines) {
             this.lines = lines;
@@ -1589,7 +2037,7 @@ public final class ExecuteOracle {
 
         @Override
         public boolean shouldInformAdmins() {
-            return false;
+            return informAdmins;
         }
     }
 
@@ -1644,7 +2092,89 @@ public final class ExecuteOracle {
     }
 
     static final class FakeServer extends DedicatedServer {
+        // 假服务器只跑命令逻辑，不关闭进程、不写服务器配置。
+        // Only run command logic in the fixture. Do not shut down or write properties.
+        StringBuilder requests;
+        java.nio.file.Path packFolder;
+        PackRepository packs;
+
+        void installPacks() throws java.io.IOException {
+            packFolder = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("."), "execute-packs-");
+            packs = ServerPacksSource.createPackRepository(packFolder,
+                    new net.minecraft.world.level.validation.DirectoryValidator(p -> false));
+            // 先按世界启动流程选包，之后再放入新包。
+            // Configure the world first, then introduce one new pack.
+            writePack("active");
+            worldData.setDataConfiguration(MinecraftServer.configurePackRepository(
+                    packs, worldData.getDataConfiguration(), false, false));
+            writePack("extra");
+            packs.reload();
+        }
+
+        void writePack(String name) throws java.io.IOException {
+            var folder = java.nio.file.Files.createDirectory(packFolder.resolve(name));
+            java.nio.file.Files.writeString(folder.resolve("pack.mcmeta"),
+                    "{\"pack\":{\"description\":\"x\",\"min_format\":121,\"max_format\":121}}");
+        }
+
+        @Override
+        public PackRepository getPackRepository() {
+            return packs != null ? packs : super.getPackRepository();
+        }
+
+        @Override
+        public java.nio.file.Path getWorldPath(net.minecraft.world.level.storage.LevelResource resource) {
+            // 没装夹具包的场景（建包对拍）用存档自己的目录。
+            // Scenes without the fixture packs (the pack creation comparison) use the storage's
+            // own folder.
+            if (resource == net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR && packFolder != null) {
+                return packFolder;
+            }
+            return super.getWorldPath(resource);
+        }
+
+        @Override
+        public java.util.concurrent.CompletableFuture<Void> reloadResources(java.util.Collection<String> ids) {
+            requests.append("reload:").append(String.join(",", ids)).append(';');
+            packs.setSelected(ids);
+            return java.util.concurrent.CompletableFuture.completedFuture(null);
+        }
+
+        void recordCreatedPack() throws java.io.IOException {
+            var file = packFolder.resolve("new/pack.mcmeta");
+            if (java.nio.file.Files.isRegularFile(file)) {
+                var meta = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).getAsJsonObject();
+                var pack = meta.getAsJsonObject("pack");
+                requests.append("created:").append(new java.util.TreeMap<>(pack.asMap())).append(';');
+            }
+            if (DEBUG) RAW_ERR.println("java pack requests: " + requests);
+            try (var paths = java.nio.file.Files.walk(packFolder)) {
+                for (var entry : paths.sorted(java.util.Comparator.reverseOrder()).toList())
+                    java.nio.file.Files.delete(entry);
+            }
+        }
+
+        boolean failedSave;
+
+        @Override
+        public boolean saveEverything(boolean silent, boolean flush, boolean force) {
+            if (!silent || !force) throw new IllegalStateException("unexpected save flags");
+            requests.append(flush ? "save:flush;" : "save:normal;");
+            return !failedSave;
+        }
+
+        @Override
+        public void halt(boolean wait) {}
+
+        @Override
+        public void setPlayerIdleTimeout(int minutes) {}
+
         net.minecraft.world.RandomSequences sequences;
+
+        @Override
+        public net.minecraft.world.RandomSequences getRandomSequences() {
+            return sequences;
+        }
 
         @Override
         public RandomSource getRandomSequence(net.minecraft.resources.Identifier key) {
@@ -1666,6 +2196,12 @@ public final class ExecuteOracle {
         net.minecraft.world.level.storage.CommandStorage commandStorage;
         net.minecraft.world.Stopwatches stopwatches;
         net.minecraft.world.level.storage.WorldData worldData;
+        net.minecraft.world.level.saveddata.WeatherData weather;
+
+        @Override
+        public net.minecraft.world.level.saveddata.WeatherData getWeatherData() {
+            return weather != null ? weather : super.getWeatherData();
+        }
         /** 每题一张新的 Boss 栏表（`/bossbar` 的返回值题用）。One fresh table per case. */
         net.minecraft.server.bossevents.CustomBossEvents bossEvents;
         net.minecraft.world.level.levelgen.WorldGenSettings commandWorldgen;
@@ -1737,7 +2273,38 @@ public final class ExecuteOracle {
 
         @Override
         public net.minecraft.world.level.storage.WorldData getWorldData() {
-            return null;
+            return worldData;
+        }
+
+        boolean usingWhitelist;
+
+        /** 白名单开关只记在内存里（官方写回 `server.properties`）。 / The switch stays in memory. */
+        @Override
+        public boolean isUsingWhitelist() {
+            return usingWhitelist;
+        }
+
+        @Override
+        public void setUsingWhitelist(boolean using) {
+            usingWhitelist = using;
+        }
+
+        /** Bamboo 的默认 `enforce-whitelist=false`。 / Bamboo's default `enforce-whitelist=false`. */
+        @Override
+        public boolean isEnforceWhitelist() {
+            return false;
+        }
+
+        /** Bamboo 的默认 `op-permission-level=4`。 / Bamboo's default `op-permission-level=4`. */
+        @Override
+        public LevelBasedPermissionSet operatorUserPermissions() {
+            return LevelBasedPermissionSet.OWNER;
+        }
+
+        /** `/list` 问名单上限：和 Bamboo 对拍场景的 20 一样。The `/list` cap, 20 like Bamboo's scene. */
+        @Override
+        public int getMaxPlayers() {
+            return 20;
         }
 
         /**
@@ -1831,6 +2398,12 @@ public final class ExecuteOracle {
         // Unsafe 分配的实例不跑字段初始化器，第一次用到时再建。
         // Unsafe-allocated instances skip field initializers; build on first use.
         LevelData fixedLevelData;
+        net.minecraft.world.level.storage.SavedDataStorage dataStorage;
+
+        @Override
+        public net.minecraft.world.level.storage.SavedDataStorage getDataStorage() {
+            return dataStorage != null ? dataStorage : super.getDataStorage();
+        }
 
         void initEntities(List<Entity> entities) {
             tracked = entities;
@@ -2147,30 +2720,72 @@ public final class ExecuteOracle {
         }
     }
 
-    private static final class FixedLevelData implements LevelData {
+    private static net.minecraft.world.level.levelgen.WorldGenSettings sceneWorldgen;
+
+    /** 种子 0 的世界生成设置，只建一次。World generation settings with seed 0, built once. */
+    static net.minecraft.world.level.levelgen.WorldGenSettings sceneWorldgen(Official official) {
+        if (sceneWorldgen == null) {
+            sceneWorldgen = new net.minecraft.world.level.levelgen.WorldGenSettings(
+                    new net.minecraft.world.level.levelgen.WorldOptions(0L, true, false),
+                    net.minecraft.world.level.levelgen.presets.WorldPresets
+                            .createNormalWorldDimensions(official.registries));
+        }
+        return sceneWorldgen;
+    }
+
+    /**
+     * 函数对拍的「过一刻」里 `ServerLevel.tickTime` 那一半：游戏时间加一，返回新的时间。
+     *
+     * The `ServerLevel.tickTime` half of the function oracle's tick: add one to the game
+     * time and return the new time.
+     */
+    static long advanceGameTime(Level level) {
+        var data = (FixedLevelData) level.getLevelData();
+        data.gameTime++;
+        return data.gameTime;
+    }
+
+    private static final class FixedLevelData
+            implements net.minecraft.world.level.storage.WritableLevelData {
+        /**
+         * 题目场景里服务器的世界数据：难度跟着它（官方 `ServerLevel` 的 `levelData` 就是
+         * `worldData.overworldData()`，`/difficulty` 改的是同一份）。没有时按普通难度。
+         *
+         * The scene server's world data: the difficulty follows it (vanilla `ServerLevel`'s
+         * `levelData` is `worldData.overworldData()`, the same object `/difficulty` changes).
+         * Normal difficulty without one.
+         */
+        net.minecraft.world.level.storage.WorldData world;
+
+        @Override
+        public void setSpawn(LevelData.RespawnData respawn) {}
+
         @Override
         public LevelData.RespawnData getRespawnData() {
             return LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(8, 0, 8), 0.0F, 0.0F);
         }
 
+        /** 游戏时间：函数对拍的「过一刻」才往前走。 / Game time; only the function oracle's ticks advance it. */
+        long gameTime;
+
         @Override
         public long getGameTime() {
-            return 0L;
+            return gameTime;
         }
 
         @Override
         public boolean isHardcore() {
-            return false;
+            return world != null && world.isHardcore();
         }
 
         @Override
         public Difficulty getDifficulty() {
-            return Difficulty.NORMAL;
+            return world != null ? world.getDifficulty() : Difficulty.NORMAL;
         }
 
         @Override
         public boolean isDifficultyLocked() {
-            return false;
+            return world != null && world.isDifficultyLocked();
         }
     }
 

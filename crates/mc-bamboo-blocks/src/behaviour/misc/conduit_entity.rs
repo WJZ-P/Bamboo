@@ -301,6 +301,7 @@ fn apply_effects(world: &mut World, pos: BlockPos, blocks: &[BlockPos]) {
             ambient: true,
             visible: true,
             show_icon: true,
+            source: None,
         });
     }
 }
@@ -629,6 +630,33 @@ mod tests {
         entity.server_tick(&mut world);
         assert_eq!(entity.target, None, "目标不在了");
         assert_eq!(attacks(&world.drain_effects()), 0);
+    }
+
+    #[test]
+    fn conduit_waits_one_pulse_before_replacing_a_distant_or_detached_target() {
+        for (x, detach) in [(8, false), (48, false), (48, true)] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            for (offset, uuid) in [(x, 1), (2, 2)] {
+                let mut zombie = Entity::zombie(Vec3::new(f64::from(offset) + 0.5, 64.0, 0.5));
+                zombie.in_water = uuid == 2;
+                zombie.set_uuid([uuid; 16]);
+                world.spawn_entity(zombie);
+            }
+            let _other = detach.then(|| {
+                world
+                    .level_mut()
+                    .entities_table_mut()
+                    .split_off(&[POS.offset(x, 0, 0).chunk()].into(), 3)
+                    .unwrap()
+            });
+            let mut target = Some([1; 16]);
+            update_and_attack_target(&mut world, POS, true, &mut target);
+            assert_eq!(target, None);
+            update_and_attack_target(&mut world, POS, true, &mut target);
+            assert_eq!(target, Some([2; 16]));
+        }
     }
 
     /// 新目标从官方段顺序的候选表里抽：先登记的僵尸在段 x = 0，后登记的在段 x = -1，

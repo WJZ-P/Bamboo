@@ -90,14 +90,11 @@ impl World {
         for from in std::mem::take(&mut self.master.stray_sources) {
             self.move_stray_entities(from);
         }
-        let data_sources: Vec<_> = self
-            .islands
-            .parked()
-            .filter(|island| !island.region.entity_data_moves.is_empty())
-            .map(|island| island.id)
-            .collect();
-        for from in data_sources {
+        let mut previous = None;
+        while let Some(from) = self.islands.next_position_handoff(previous) {
             self.handoff_data_position_changes(from);
+            self.refresh_rider_origins(from);
+            previous = Some(from);
         }
         let mut crossings = 0;
         for _ in 0..SETTLE_ROUNDS {
@@ -588,6 +585,39 @@ impl World {
                 self.master.stray_sources.insert(from);
             }
         }
+    }
+
+    /// 两座岛都停放时重读乘客原区块的档位。源岛尚未交回时保留上次交接的事实。
+    /// Refresh the passenger's old chunk status when both islands are parked.
+    /// Keep the last handoff value while the source island is away.
+    fn refresh_rider_origins(&mut self, id: RegionId) {
+        let Some(island) = self.islands.get_mut(id) else {
+            return;
+        };
+        if island.region.tick_levels.rider_origins.is_empty() {
+            return;
+        }
+        let dim = island.region.dim;
+        let mut origins = std::mem::take(&mut island.region.tick_levels.rider_origins);
+        for (chunk, listed) in origins.values_mut() {
+            if let Some(owner) = self.islands.island_of_chunk_in(dim, *chunk) {
+                *listed = self
+                    .islands
+                    .get(owner)
+                    .expect("停放着")
+                    .region
+                    .tick_levels
+                    .has_entity_ticking_status(*chunk);
+            } else if self.islands.all_parked_in(dim) {
+                *listed = false;
+            }
+        }
+        self.islands
+            .get_mut(id)
+            .expect("停放着")
+            .region
+            .tick_levels
+            .rider_origins = origins;
     }
 
     /// 只检查数据写入实际移出本岛的实体。没加载的落点保留，等区块在任一岛交付。

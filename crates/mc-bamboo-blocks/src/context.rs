@@ -44,6 +44,11 @@ pub struct Actor {
     ///
     /// `ServerPlayer.canUseGameMasterBlocks`: `instabuild` and at least gamemaster permission.
     pub can_use_game_master_blocks: bool,
+    /// `player.isTextFilteringEnabled()`：客户端设置里开了文字过滤。告示牌这时看过滤后的行。
+    ///
+    /// `player.isTextFilteringEnabled()`: the client asked for text filtering. Signs then read
+    /// their filtered lines.
+    pub text_filtering: bool,
     /// `ServerPlayer.getRespawnConfig()` 的维度和位置，`RespawnConfig.isSamePosition` 只比这两项。
     /// 重生锚能用的维度里据此决定要不要换重生点、放不放声音。没有个人重生点时是 `None`。
     ///
@@ -218,6 +223,7 @@ static NOBODY: LazyLock<Actor> = LazyLock::new(|| Actor {
     may_build: false,
     prevents_block_drops: false,
     can_use_game_master_blocks: false,
+    text_filtering: false,
     respawn: None,
 });
 

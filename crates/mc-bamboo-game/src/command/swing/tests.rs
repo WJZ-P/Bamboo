@@ -105,3 +105,91 @@ fn swing_needs_level_two() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn swing_counts_suppressed_targets_and_uses_the_last_started_duration() {
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let id = scene.players[0].0;
+    scene.run("swing @s offhand stab 10");
+    assert_eq!(swings(&scene), [[1, 1, 2, 10]]);
+    scene.run("swing");
+    assert_eq!(swings(&scene), [[1, 0, 1, 6]]);
+    for tick in 1..=3 {
+        scene.region.players.get_mut(&id).unwrap().entity_ticks = tick;
+        assert_eq!(
+            scene.run("swing @s offhand stab 1"),
+            (
+                vec!["commands.swing.success.single(Kitten)".to_owned()],
+                Some(1)
+            )
+        );
+        assert!(swings(&scene).is_empty());
+    }
+    scene.region.players.get_mut(&id).unwrap().entity_ticks = 4;
+    scene.run("swing @s offhand stab 1");
+    assert_eq!(swings(&scene), [[1, 1, 2, 1]]);
+}
+
+#[test]
+fn command_and_player_actions_share_swing_timing_across_tick_wrap() {
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let id = scene.players[0].0;
+    let player = scene.region.players.get_mut(&id).unwrap();
+    player.entity_ticks = i32::MAX;
+    player.effects.add(
+        mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_amplifier(
+            mc_bamboo_data::registries::mob_effect::HASTE,
+            100,
+            1,
+        ),
+    );
+    crate::entity_sync::on_punch(&mut scene.region, id);
+    for tick in [i32::MIN, i32::MIN + 1] {
+        scene.region.players.get_mut(&id).unwrap().entity_ticks = tick;
+        scene.run("swing");
+        assert!(swings(&scene).is_empty());
+    }
+    scene.region.players.get_mut(&id).unwrap().entity_ticks = i32::MIN + 2;
+    scene.run("swing");
+    assert_eq!(swings(&scene), [[1, 0, 1, 6]]);
+    scene.region.players.get_mut(&id).unwrap().entity_ticks += 1;
+    crate::entity_sync::broadcast_swing_with_self(&mut scene.region, id, mc_bamboo_core::Hand::Off);
+    scene.run("swing");
+    assert!(swings(&scene).is_empty());
+}
+
+#[test]
+fn a_cow_uses_its_own_ticks_and_keeps_the_previous_swing_when_suppressed() {
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let cow = scene
+        .region
+        .entities
+        .spawn(Entity::cow(Vec3::new(9.5, -60.0, 9.5)));
+    let command = "swing @e[type=cow] offhand stab 10";
+    assert_eq!(scene.run(command).1, Some(1));
+    let state = |scene: &Scene| {
+        scene
+            .region
+            .entities
+            .get(cow)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .swing
+    };
+    let first = state(&scene);
+    assert_ne!(first, Default::default());
+    scene
+        .region
+        .entities
+        .with_mut(cow, |entity| entity.tick_count = 5);
+    assert_eq!(scene.run("swing @e[type=cow]").1, Some(1));
+    assert_eq!(state(&scene), first);
+    scene
+        .region
+        .entities
+        .with_mut(cow, |entity| entity.tick_count = 6);
+    assert_eq!(scene.run(command).1, Some(1));
+    assert_ne!(state(&scene), first);
+}

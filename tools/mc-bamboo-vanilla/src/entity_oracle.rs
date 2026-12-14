@@ -40,6 +40,7 @@ use crate::oracle::collect_log;
 mod block_push;
 mod contact;
 mod decor;
+mod removal;
 
 const MIN_Y: i32 = -64;
 const MAX_Y: i32 = 319;
@@ -59,14 +60,89 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    PearlLogout {
+        name: String,
+        operations: Vec<i32>,
+        saved: Vec<i32>,
+        steps: Vec<Vec<String>>,
+    },
+    RemovalKinds {
+        kinds: Vec<(String, bool, bool)>,
+    },
+    Removal {
+        name: String,
+        reason: String,
+        steps: Vec<Vec<String>>,
+    },
+    TrackingStream {
+        name: String,
+        steps: Vec<Vec<String>>,
+    },
+    PistonTracking {
+        reentered: bool,
+        packets: Vec<String>,
+    },
+    NetherSand {
+        name: String,
+        state: u32,
+        copies: usize,
+        drops: usize,
+        body: Vec<i64>,
+        packets: Vec<String>,
+    },
+    FallingPortal {
+        state: u32,
+        copies: usize,
+        packets: Vec<String>,
+    },
+    FallingBlockTracking {
+        packets: Vec<String>,
+    },
+    TickBoundary {
+        name: String,
+        steps: Vec<BoundaryStep>,
+    },
+    MergeTracking {
+        orb: bool,
+        steps: Vec<MergeStep>,
+    },
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
+    SwingTiming {
+        input: [i32; 4],
+        started: [bool; 11],
+    },
+    ItemTickOrder {
+        reentered: bool,
+        before: [i32; 2],
+        order: Vec<i32>,
+        stacks: [i32; 2],
+    },
+    PassengerTicks {
+        missing: i32,
+        ticks: [i32; 3],
+        chunks: [i32; 3],
+    },
     PushOrder {
         #[serde(default)]
         reentered: bool,
         feet: Vec<[f64; 3]>,
         order: Vec<usize>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundaryStep {
+    y: i64,
+    reach: bool,
+    packets: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MergeStep {
+    counts: [i32; 2],
+    immediate: Vec<String>,
+    sync: Vec<String>,
 }
 
 /// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
@@ -117,12 +193,14 @@ struct DispenserBoat {
 
 #[derive(Debug, Deserialize)]
 struct CommandMinecart {
+    track: bool,
     command: String,
     steps: Vec<CommandMinecartStep>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CommandMinecartStep {
+    follower: i64,
     nbt: String,
     signal: i32,
     chat: Vec<[String; 2]>,
@@ -523,6 +601,10 @@ struct Report {
     cases: u32,
     steps: usize,
     mismatches: Vec<String>,
+    /// 全部差异条数；`mismatches` 只留前 12 条原文。
+    ///
+    /// Every mismatch counted; `mismatches` keeps only the first 12 messages.
+    mismatch_total: usize,
     ended: bool,
     /// 改坏自检要改坏的那一处；`None` 是正常对拍。
     ///
@@ -534,7 +616,32 @@ struct Report {
     boat_facts: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct TickChunks {
+    outside: Option<i32>,
+    missing: Option<i32>,
+}
+
+impl mc_bamboo_blocks::entity::view::BlockSource for TickChunks {
+    fn block_state(&self, _pos: BlockPos) -> BlockState {
+        BlockState::AIR
+    }
+
+    fn facts(&self) -> mc_bamboo_blocks::entity::view::ViewFacts {
+        Default::default()
+    }
+
+    fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
+        Some(chunk.x) != self.outside && Some(chunk.x) != self.missing
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        Some(chunk.x) != self.missing
+    }
+}
+
 struct PhysicsLevel {
+    tick_chunks: TickChunks,
     blocks: HashMap<BlockPos, BlockState>,
     random: LevelRandom,
     rules: mc_bamboo_blocks::BlockGameRules,
@@ -550,6 +657,7 @@ impl PhysicsLevel {
     fn new(seed: i64) -> Self {
         Self {
             blocks: HashMap::new(),
+            tick_chunks: TickChunks::default(),
             random: LevelRandom::new(seed),
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             redstone: mc_bamboo_blocks::RedstoneMemory::default(),
@@ -606,6 +714,16 @@ impl EntityTables for PhysicsLevel {
 }
 
 impl Level for PhysicsLevel {
+    fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
+        use mc_bamboo_blocks::entity::view::BlockSource;
+        self.tick_chunks.chunk_ticks_entities(chunk)
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        use mc_bamboo_blocks::entity::view::BlockSource;
+        self.tick_chunks.chunk_has_entity_ticking_status(chunk)
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         if !(MIN_Y..=MAX_Y).contains(&pos.y) {
             return BlockState(mc_bamboo_data::blocks::VOID_AIR);
@@ -728,6 +846,7 @@ pub fn run(mut command: Command, break_name: Option<&str>) -> Result<(), String>
         cases: 0,
         steps: 0,
         mismatches: Vec::new(),
+        mismatch_total: 0,
         ended: false,
         break_name: break_name.map(str::to_owned),
         boat_only: false,
@@ -750,6 +869,7 @@ pub fn run(mut command: Command, break_name: Option<&str>) -> Result<(), String>
 
 impl Report {
     fn read(&mut self, source: BufReader<impl Read>) -> Result<(), String> {
+        let mut coverage = removal::Coverage::default();
         for line in source.lines() {
             let line = line.map_err(|error| format!("cannot read from java: {error}"))?;
             if line.is_empty() {
@@ -761,6 +881,18 @@ impl Report {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Contact(case) => self.replay_contact(&case)?,
                 Line::Case(case) => self.replay(&case),
+                Line::SwingTiming { input, started } => self.replay_swing_timing(input, started),
+                Line::ItemTickOrder {
+                    reentered,
+                    before,
+                    order,
+                    stacks,
+                } => self.replay_item_tick_order(reentered, before, order, stacks),
+                Line::PassengerTicks {
+                    missing,
+                    ticks,
+                    chunks,
+                } => self.replay_passenger_ticks(missing, ticks, chunks),
                 Line::PushOrder {
                     feet,
                     order,
@@ -770,6 +902,147 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::PearlLogout {
+                    name,
+                    operations,
+                    saved,
+                    steps,
+                } => {
+                    coverage.record("UNLOADED_WITH_PLAYER", &name);
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let (tags, packets) =
+                            mc_bamboo_game::entity_tracking::merge::replay_pearl_logout(
+                                &operations,
+                                threads,
+                            );
+                        let label = format!("removal {name} threads={threads}");
+                        self.field(&label, "saved", &saved, &tags);
+                        self.field(&label, "steps", steps.len(), packets.len());
+                        for (i, (expected, actual)) in steps.iter().zip(packets).enumerate() {
+                            self.compare_packets(
+                                &format!("{label} step {}", i + 1),
+                                expected,
+                                &actual,
+                            );
+                        }
+                    }
+                    println!(
+                        "removal {name} UNLOADED_WITH_PLAYER: {} packets, saved {saved:?}",
+                        steps.iter().map(Vec::len).sum::<usize>()
+                    );
+                }
+                Line::RemovalKinds { kinds } => {
+                    self.cases += 1;
+                    coverage.kinds = kinds;
+                }
+                Line::Removal {
+                    name,
+                    reason,
+                    steps,
+                } => {
+                    coverage.record(&reason, &name);
+                    self.removal(&name, &reason, &steps);
+                }
+                Line::TrackingStream { name, steps } => {
+                    self.cases += 1;
+                    let ours =
+                        mc_bamboo_game::entity_tracking::merge::replay_tracking_stream(&name);
+                    self.field(&name, "stream length", steps.len(), ours.len());
+                    for (i, (expected, actual)) in steps.iter().zip(ours).enumerate() {
+                        self.compare_packets(
+                            &format!("tracking {name} step {}", i + 1),
+                            expected,
+                            &actual,
+                        );
+                    }
+                    println!(
+                        "tracking {name}: {} steps, {} packets",
+                        steps.len(),
+                        steps.iter().map(Vec::len).sum::<usize>()
+                    );
+                }
+                Line::PistonTracking { reentered, packets } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let stream = mc_bamboo_game::entity_tracking::merge::replay_piston_removals(
+                            threads, reentered,
+                        );
+                        self.compare_packets(
+                            &format!("piston_tracking reentered={reentered} threads={threads}"),
+                            &packets,
+                            &stream,
+                        );
+                    }
+                }
+                Line::NetherSand {
+                    name,
+                    state,
+                    copies,
+                    drops,
+                    body,
+                    packets,
+                } => {
+                    if name == "enter" {
+                        coverage.record("CHANGED_DIMENSION", "nether_sand_enter");
+                    }
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let got = mc_bamboo_game::entity_tracking::merge::replay_nether_sand(
+                            &name, threads,
+                        );
+                        let label = format!("nether_sand_{name} threads={threads}");
+                        self.field(&label, "source block", state, got.state);
+                        self.field(&label, "copies", copies, got.copies);
+                        self.field(&label, "source drops", drops, got.drops);
+                        self.field(&label, "survivor", &body, &got.body);
+                        self.compare_packets(&label, &packets, &got.packets);
+                    }
+                }
+                Line::FallingPortal {
+                    state,
+                    copies,
+                    packets,
+                } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let (landed, sent, stream) =
+                            mc_bamboo_game::entity_tracking::merge::replay_falling_portal(threads);
+                        let label = format!("falling_portal threads={threads}");
+                        self.field(&label, "landing", state, landed);
+                        self.field(&label, "end copies", copies, sent);
+                        self.compare_packets(&label, &packets, &stream);
+                    }
+                }
+                Line::FallingBlockTracking { packets } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let ours = mc_bamboo_game::entity_tracking::merge::replay_landing(threads);
+                        self.compare_packets(
+                            &format!("falling_block_tracking threads={threads}"),
+                            &packets,
+                            &ours,
+                        );
+                    }
+                    println!(
+                        "falling_block_tracking: {} packets, both drivers compared",
+                        packets.len()
+                    );
+                }
+                Line::TickBoundary { name, steps } => {
+                    self.cases += 1;
+                    self.replay_boundaries(&name, &steps);
+                }
+                Line::MergeTracking { orb, steps } => {
+                    self.cases += 1;
+                    let label = if orb {
+                        "orb_merge_tracking"
+                    } else {
+                        "item_merge_tracking"
+                    };
+                    coverage.record("DISCARDED", label);
+                    self.replay_merge_tracking(label, orb, &steps);
                 }
                 Line::Decor(case) => {
                     self.cases += 1;
@@ -805,6 +1078,7 @@ impl Report {
                     self.replay_falling_block_data(&scene)?;
                 }
                 Line::End(end) => {
+                    coverage.check(removal::DOC)?;
                     self.ended = true;
                     if end.cases != self.cases {
                         return Err(format!(
@@ -829,6 +1103,240 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    fn replay_swing_timing(&mut self, input: [i32; 4], started: [bool; 11]) {
+        use mc_bamboo_blocks::entity::mob::effects::{EffectInstance, EffectMap};
+        use mc_bamboo_data::registries::mob_effect::{CONDUIT_POWER, HASTE, MINING_FATIGUE};
+
+        self.cases += 1;
+        let mut cow = Entity::cow(Vec3::default());
+        let mob = cow.kind.mob_mut().expect("牛是活体");
+        for (kind, &amplifier) in [HASTE, CONDUIT_POWER, MINING_FATIGUE]
+            .into_iter()
+            .zip(&input[1..])
+        {
+            if amplifier >= 0 {
+                mob.effects
+                    .add(EffectInstance::with_amplifier(kind, 100, amplifier));
+            }
+        }
+        let mut actual = [false; 11];
+        actual[0] = mob.swing.start_if_able(0, 6, &mob.effects);
+        actual[1] = mob.swing.start_if_able(0, input[0], &mob.effects);
+        mob.effects = EffectMap::new();
+        for (tick, result) in (1..).zip(&mut actual[2..]) {
+            *result = mob.swing.start_if_able(tick, 6, &mob.effects);
+            self.steps += 1;
+        }
+        if self.break_name.as_deref() == Some("swing-timing") {
+            actual[1] = false;
+        }
+        self.field(&format!("swing {input:?}"), "started", started, actual);
+    }
+
+    fn replay_item_tick_order(
+        &mut self,
+        reentered: bool,
+        before: [i32; 2],
+        order: Vec<i32>,
+        stacks: [i32; 2],
+    ) {
+        use mc_bamboo_blocks::entity::{
+            parallel::{InlineExecutor, tick_entities_parallel},
+            view::SourceView,
+        };
+
+        self.cases += 1;
+        self.steps += 2;
+        for parallel in [false, true] {
+            let mut level = PhysicsLevel::new(1);
+            let mut ticks = BlockTicks::new();
+            let ids = [0, 1].map(|i| {
+                let mut item = Entity::ground_item_with_delta(
+                    Vec3::new(15.75 + f64::from(i) * 0.5, 64.9, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                    Vec3::default(),
+                );
+                item.tick_count = 39 - i;
+                level.entities.spawn(item)
+            });
+            let mut step = |level: &mut PhysicsLevel| {
+                let chunks = level.tick_chunks;
+                let mut world = World::new(level, &mut ticks);
+                if parallel {
+                    tick_entities_parallel(&SourceView::new(chunks), &mut world, &InlineExecutor);
+                } else {
+                    world.tick_entities();
+                }
+            };
+            let place = format!("item order reentered={reentered} parallel={parallel}");
+            level.tick_chunks = TickChunks {
+                outside: Some(0),
+                missing: reentered.then_some(0),
+            };
+            step(&mut level);
+            self.field(
+                &place,
+                "before",
+                before,
+                ids.map(|id| level.entities.get(id).map_or(-1, |e| e.tick_count)),
+            );
+            level.tick_chunks = TickChunks::default();
+            let mut actual: Vec<_> = level
+                .entities
+                .tick_rows()
+                .0
+                .into_iter()
+                .map(|uid| uid - ids[0])
+                .collect();
+            if self.break_name.as_deref() == Some("item-tick-order") {
+                actual.reverse();
+            }
+            self.field(&place, "order", &order, &actual);
+            step(&mut level);
+            let counts = ids.map(|id| {
+                level
+                    .entities
+                    .get(id)
+                    .filter(|e| !e.removed)
+                    .map_or(0, |e| e.ground().unwrap().stack.count)
+            });
+            self.field(&place, "stacks", stacks, counts);
+        }
+    }
+
+    fn replay_passenger_ticks(&mut self, missing: i32, ticks: [i32; 3], chunks: [i32; 3]) {
+        use mc_bamboo_blocks::entity::{
+            parallel::{InlineExecutor, tick_entities_parallel},
+            view::SourceView,
+        };
+
+        self.cases += 1;
+        for parallel in [false, true] {
+            let mut level = PhysicsLevel::new(1);
+            let gate = TickChunks {
+                outside: Some(1),
+                missing: (missing >= 0).then_some(missing),
+            };
+            level.tick_chunks = gate;
+            let mut queue = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut queue);
+            let mut ids = [0; 3];
+            for (i, id) in ids.iter_mut().enumerate() {
+                let mut item = world.prepare_entity(Entity::ground_item(
+                    Vec3::new(i as f64 * 16.0 + 0.5, 64.0, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                ));
+                *id = item.id;
+                item.delta = Vec3::default();
+                if i != 0 {
+                    item.vehicle = Some(item.id - 1);
+                }
+                if i != 2 {
+                    item.passengers.push(item.id + 1);
+                }
+                world.add_prepared_entity(item);
+            }
+            if parallel {
+                tick_entities_parallel(&SourceView::new(gate), &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let place = format!("riding missing={missing} parallel={parallel}");
+            let tree = ids.map(|id| world.entity(id).expect("riding item"));
+            self.field(
+                &place,
+                "ticks",
+                ticks,
+                tree.each_ref().map(|e| e.tick_count),
+            );
+            self.field(
+                &place,
+                "chunks",
+                chunks,
+                tree.map(|e| e.block_position().chunk().x),
+            );
+        }
+        self.steps += 1;
+    }
+
+    fn replay_boundaries(&mut self, name: &str, steps: &[BoundaryStep]) {
+        for threads in [0, 2] {
+            let ours = mc_bamboo_game::entity_tracking::merge::replay_boundaries(
+                name,
+                threads,
+                steps.len(),
+            );
+            let mut different = 0;
+            let mut in_range = None;
+            let mut positions = 0;
+            let mut reach = 0;
+            for (index, (want, got)) in steps.iter().zip(&ours).enumerate() {
+                if want.reach && in_range.is_none() {
+                    in_range = Some(index + 1);
+                }
+                let label = format!("boundary {name} threads={threads} tick {}", index + 1);
+                let packets: Vec<_> = want.packets.iter().map(|s| decor::decode(s)).collect();
+                if !packets.is_empty()
+                    || !got.packets.is_empty()
+                    || want.reach != got.reach
+                    || want.y != got.y
+                {
+                    let show = |frames: &[Vec<u8>]| {
+                        frames.iter().map(|p| decor::hex(p)).collect::<Vec<_>>()
+                    };
+                    println!(
+                        "{label} y={}/{} reach={}/{} packets={:?}/{:?}",
+                        f64::from_bits(want.y as u64),
+                        f64::from_bits(got.y as u64),
+                        want.reach,
+                        got.reach,
+                        show(&packets),
+                        show(&got.packets)
+                    );
+                }
+                different += usize::from(packets != got.packets);
+                positions += usize::from(want.y != got.y);
+                reach += usize::from(want.reach != got.reach);
+                self.compare_packets(&label, &want.packets, &got.packets);
+                self.field(&label, "y", want.y, got.y);
+                self.field(&label, "reach", want.reach, got.reach);
+            }
+            println!(
+                "boundary {name} threads={threads} ticks={} differing ticks: packets={different} y={positions} reach={reach} first official reach={in_range:?}",
+                steps.len()
+            );
+        }
+    }
+
+    fn replay_merge_tracking(&mut self, name: &str, orb: bool, steps: &[MergeStep]) {
+        for threads in [0, 2] {
+            let ours = mc_bamboo_game::entity_tracking::merge::replay(orb, threads);
+            if ours.len() != steps.len() {
+                self.mismatch(format!(
+                    "{name} threads={threads}: official {} steps, bamboo {}",
+                    steps.len(),
+                    ours.len()
+                ));
+            }
+            for (index, (want, got)) in steps.iter().zip(ours).enumerate() {
+                let label = format!("{name} threads={threads} tick {}", index + 1);
+                if want.counts != got.counts {
+                    self.mismatch(format!(
+                        "{label}: official {:?}, bamboo {:?}",
+                        want.counts, got.counts
+                    ));
+                }
+                self.compare_packets(
+                    &format!("{label} immediate"),
+                    &want.immediate,
+                    &got.immediate,
+                );
+                self.compare_packets(&format!("{label} sync"), &want.sync, &got.sync);
+            }
+        }
+        println!("{name}: {} ticks, both drivers compared", steps.len());
     }
 
     fn replay(&mut self, case: &Case) {
@@ -1764,7 +2272,7 @@ impl Report {
     }
 
     fn replay_command_minecart(&mut self, scene: &CommandMinecart) -> Result<(), String> {
-        let steps = mc_bamboo_game::replay_command_minecart(&scene.command)?;
+        let steps = mc_bamboo_game::replay_command_minecart(&scene.command, scene.track)?;
         self.field("command minecart", "steps", scene.steps.len(), steps.len());
         for (tick, (want, got)) in scene.steps.iter().zip(steps).enumerate() {
             self.steps += 1;
@@ -1782,6 +2290,7 @@ impl Report {
                 self.field(&at, key, save_field(&nbt, key), save_field(&got.nbt, key));
             }
             self.field(&at, "detector signal", want.signal, got.signal);
+            self.field(&at, "following cart Y", want.follower, got.follower);
             let chat = want
                 .chat
                 .iter()
@@ -2082,6 +2591,7 @@ impl Report {
     }
 
     fn mismatch(&mut self, message: String) {
+        self.mismatch_total += 1;
         if self.mismatches.len() < 12 {
             self.mismatches.push(message);
         }
@@ -2102,14 +2612,14 @@ impl Report {
             }
             println!(
                 "entity oracle self-test ({name}): detector works ({} mismatches)",
-                self.mismatches.len()
+                self.mismatch_total
             );
             return Ok(());
         }
         if !self.mismatches.is_empty() {
             return Err(format!(
                 "entity oracle: {} mismatches\n{}",
-                self.mismatches.len(),
+                self.mismatch_total,
                 self.mismatches.join("\n")
             ));
         }

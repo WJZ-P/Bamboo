@@ -1,11 +1,13 @@
-//! 战利品槽位来源：读取已捕获的实体装备，不访问或修改世界。
+//! 战利品槽位来源：读取已捕获的实体和方块实体槽位，不访问或修改世界。
 //!
-//! Loot slot sources read captured entity equipment without accessing or mutating the world.
+//! Loot slot sources read captured entity and block entity slots without accessing or mutating the world.
 
+use mc_bamboo_data::registries::data_component_type as kinds;
+use mc_bamboo_protocol::components::ComponentValue;
 use serde_json::Value;
 
 use crate::context::{EntityTarget, EquipmentSlot, LootContext};
-use crate::json::{array, object, opt_string, required, string, type_name};
+use crate::json::{object, opt_string, required, string, type_name};
 use crate::{LootError, LootStack, Result};
 
 pub(crate) fn items(source: &str, context: &LootContext<'_, '_, '_>) -> Result<Vec<LootStack>> {
@@ -41,35 +43,126 @@ fn read(value: &Value, context: &LootContext<'_, '_, '_>, depth: u32) -> Result<
         return read(&source, context, depth + 1);
     }
     let map = object(value, "slot source")?;
-    match type_name(map, "slot source")? {
-        "minecraft:empty" => Ok(Vec::new()),
-        "minecraft:group" => group(
-            array(required(map, "terms", "slot source")?, "slot source terms")?,
+    let inner = || {
+        read(
+            required(map, "slot_source", "slot source")?,
             context,
-            depth,
-        ),
+            depth + 1,
+        )
+    };
+    match crate::entity_parts::namespaced(type_name(map, "slot source")?).as_str() {
+        "minecraft:empty" => Ok(Vec::new()),
+        "minecraft:group" => {
+            let terms = required(map, "terms", "slot source")?;
+            if let Some(tag) = terms.as_str().and_then(|name| name.strip_prefix('#')) {
+                let name = crate::entity_parts::namespaced(tag);
+                let names = context
+                    .data()
+                    .slot_source_tag(&name)
+                    .ok_or_else(|| LootError::Invalid(format!("unknown slot source tag {name}")))?;
+                let mut items = Vec::new();
+                for name in names {
+                    items.extend(read(&Value::String(name.clone()), context, depth + 1)?);
+                }
+                Ok(items)
+            } else {
+                read(terms, context, depth + 1)
+            }
+        }
+        "minecraft:filtered" => {
+            let filter = crate::predicate::ItemPredicate::parse(
+                required(map, "item_filter", "filtered slot source")?,
+                "item_filter",
+            )?;
+            let mut result = Vec::new();
+            for item in inner()? {
+                if filter.matches(&item)? {
+                    result.push(item);
+                }
+            }
+            Ok(result)
+        }
+        "minecraft:limit_slots" => {
+            let limit = required(map, "limit", "limit_slots")?
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| LootError::Invalid("invalid slot limit".into()))?;
+            let mut items = inner()?;
+            items.truncate(limit);
+            Ok(items)
+        }
+        "minecraft:contents" => {
+            let name = string(required(map, "component", "contents")?, "component")?;
+            let kind = crate::item_parts::component_kind(name)
+                .ok_or_else(|| LootError::Invalid(format!("unknown component {name}")))?;
+            let mut result = Vec::new();
+            for stack in inner()? {
+                if let Some(component) = stack.resolve_component(kind) {
+                    result.extend(items_in(&component)?);
+                }
+            }
+            Ok(result)
+        }
         "minecraft:slot_range" => {
-            let Some(target) =
-                opt_string(map, "source", "slot range source")?.and_then(EntityTarget::from_name)
-            else {
-                return Err(LootError::Unsupported(
-                    "slot range source needs an inventory view".to_owned(),
+            let source = opt_string(map, "source", "slot range source")?.unwrap_or("container");
+            let name = string(required(map, "slots", "slot range")?, "slots")?;
+            let slots = mc_bamboo_data::slot_ranges::slots_of(name)
+                .ok_or_else(|| LootError::Invalid(format!("unknown slot range {name}")))?;
+            if source == "block_entity" {
+                let Some(value) = context
+                    .params
+                    .block_entity
+                    .as_ref()
+                    .and_then(|view| view.components.get("minecraft:container"))
+                else {
+                    return Ok(Vec::new());
+                };
+                let Some(contents) = crate::item_parts::decode(kinds::CONTAINER, value) else {
+                    return Ok(Vec::new());
+                };
+                let items = items_in(&contents)?;
+                return Ok(slots
+                    .iter()
+                    .filter_map(|&id| items.get(id as usize).cloned())
+                    .collect());
+            }
+            if source == "container" {
+                return Ok(context.params.container_slots.as_ref().map_or_else(
+                    Vec::new,
+                    |items| {
+                        slots
+                            .iter()
+                            .filter_map(|&id| items.get(id as usize).cloned())
+                            .collect()
+                    },
                 ));
-            };
-            let slots = string(required(map, "slots", "slot range")?, "slots")?;
-            let slots = equipment_range(slots).ok_or_else(|| {
-                LootError::Unsupported(format!("slot range {slots} needs an inventory view"))
-            })?;
-            let Some(entity) = target.get(context.params).filter(|entity| entity.is_living) else {
+            }
+            let Some(entity) =
+                EntityTarget::from_name(source).and_then(|source| source.get(context.params))
+            else {
+                if context.params.level.is_none() {
+                    return Err(LootError::Unsupported(format!(
+                        "no inventory view for {source}"
+                    )));
+                }
                 return Ok(Vec::new());
             };
             Ok(slots
                 .iter()
-                .map(|slot| {
-                    entity
-                        .equipment(*slot)
-                        .cloned()
-                        .unwrap_or_else(LootStack::empty)
+                .filter_map(|&slot| {
+                    if let Some(stack) = entity.slots.get(&slot) {
+                        return Some(stack.clone());
+                    }
+                    if !entity.is_living {
+                        return None;
+                    }
+                    let slot = equipment_slot(slot)?;
+                    Some(
+                        entity
+                            .equipment(slot)
+                            .cloned()
+                            .unwrap_or_else(LootStack::empty),
+                    )
                 })
                 .collect())
         }
@@ -188,19 +281,33 @@ fn group(terms: &[Value], context: &LootContext<'_, '_, '_>, depth: u32) -> Resu
     Ok(items)
 }
 
-fn equipment_range(name: &str) -> Option<&'static [EquipmentSlot]> {
+fn items_in(component: &ComponentValue) -> Result<Vec<LootStack>> {
+    match component {
+        ComponentValue::Container(items) => items
+            .iter()
+            .map(|slot| match slot {
+                Some(template) => LootStack::from_template(template),
+                None => Ok(LootStack::empty()),
+            })
+            .collect(),
+        ComponentValue::BundleContents(items) | ComponentValue::ChargedProjectiles(items) => {
+            items.iter().map(LootStack::from_template).collect()
+        }
+        _ => Err(LootError::Invalid("expected a container component".into())),
+    }
+}
+
+fn equipment_slot(id: i32) -> Option<EquipmentSlot> {
     use EquipmentSlot::{Body, Chest, Feet, Head, Legs, Mainhand, Offhand, Saddle};
-    Some(match name {
-        "weapon" | "weapon.mainhand" => &[Mainhand],
-        "weapon.offhand" => &[Offhand],
-        "weapon.*" => &[Mainhand, Offhand],
-        "armor.head" => &[Head],
-        "armor.chest" => &[Chest],
-        "armor.legs" => &[Legs],
-        "armor.feet" => &[Feet],
-        "armor.body" => &[Body],
-        "armor.*" => &[Head, Chest, Legs, Feet, Body],
-        "saddle" => &[Saddle],
+    Some(match id {
+        98 => Mainhand,
+        99 => Offhand,
+        100 => Feet,
+        101 => Legs,
+        102 => Chest,
+        103 => Head,
+        105 => Body,
+        106 => Saddle,
         _ => return None,
     })
 }

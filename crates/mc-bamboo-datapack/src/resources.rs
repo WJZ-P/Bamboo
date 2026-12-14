@@ -364,6 +364,22 @@ mod tests {
     }
 
     #[test]
+    fn filters_apply_lookaround_and_backreferences_to_pack_files() {
+        let scratch = Scratch::new("extended-filter");
+        scratch.pack("low");
+        scratch.write("high/pack.mcmeta", r#"{"pack":{"description":"filter","min_format":121,"max_format":121},
+            "filter":{"block":[{"namespace":"^(?!keep)","path":"(?<=function/)([a-z]+)/\\1(?=\\.mcfunction$)"}]}}"#);
+        scratch.write("low/data/test/function/same/same.mcfunction", "");
+        scratch.write("low/data/test/function/same/other.mcfunction", "");
+        scratch.write("low/data/keep/function/same/same.mcfunction", "");
+        let found = manager(&scratch, &["low", "high"]).list("function", ".mcfunction");
+        assert_eq!(
+            summary(&found),
+            ["test:same/other@file/low", "keep:same/same@file/low"]
+        );
+    }
+
+    #[test]
     fn later_overlays_win_over_earlier_ones_and_over_the_pack() {
         let scratch = Scratch::new("overlays");
         scratch.write(
@@ -574,8 +590,7 @@ mod pack_tests {
             CompressionMethod::Stored,
         );
         scratch.write("broken.zip", "bad archive");
-        let meta =
-            r#"{"pack":{"description":"filter"},"filter":{"block":[{"path":"(?=recipe)"}]}}"#;
+        let meta = r#"{"pack":{"description":"filter"},"filter":{"block":[{"path":"(?=recipe"}]}}"#;
         scratch.write("unsupported/pack.mcmeta", meta);
         let mut repo = Repository::new(Some(scratch.0.clone()));
         let (config, sources) = repo.configure(&PackConfig::default());
@@ -593,6 +608,11 @@ mod pack_tests {
                 .to_string()
                 .contains("file/unsupported: pack.mcmeta filter")
         );
+        scratch.write(
+            "unsupported/pack.mcmeta",
+            r#"{"pack":{"description":"filter"},"filter":{"block":[{"path":"(?=recipe)"}]}}"#,
+        );
+        assert!(opened(&scratch, &["file/unsupported"]).is_ok());
         assert!(opened(&scratch, &["vanilla"]).is_ok());
     }
 

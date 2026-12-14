@@ -61,6 +61,7 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
+mod debug_subscriptions;
 pub(crate) mod decor;
 #[cfg(feature = "oracle-samples")]
 #[doc(hidden)]
@@ -70,6 +71,7 @@ pub mod diagnostics;
 mod dimension_change;
 mod director_host;
 mod director_thread;
+mod dolphin_treasure;
 #[doc(hidden)]
 pub mod dragon_fight;
 mod drops;
@@ -84,6 +86,7 @@ mod entity_view;
 mod experience;
 mod experience_pickup;
 mod gamerules;
+mod gametest;
 pub mod generation_post_process;
 mod global;
 mod global_port;
@@ -109,6 +112,7 @@ mod lodestone;
 mod loot_stacks;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub mod loot_world_samples;
+pub mod management;
 pub mod map;
 mod menu;
 pub mod merchant;
@@ -166,6 +170,7 @@ mod player_grid;
 pub mod player_health;
 mod player_horn;
 pub mod player_hurt;
+mod player_knowledge_book;
 mod player_move;
 pub mod player_potion;
 pub mod player_respawn;
@@ -216,6 +221,7 @@ pub mod structure_spawn;
 mod structure_template;
 #[cfg(feature = "oracle-samples")]
 pub use structure_template::save_structure_sample;
+mod test_block_editor;
 mod tick_levels;
 mod village_spawn;
 mod wandering_trader_spawn;
@@ -241,6 +247,7 @@ mod worldgen_spawn;
 pub mod worldgen_structures;
 
 pub use bench::{BenchContainer, BenchHooks, BenchWorld};
+pub use chat::system_message_failure;
 pub use command::test_commands;
 pub use datapack::network::NetworkTags;
 pub use datapack::world_registries::NetworkRegistries;
@@ -264,8 +271,8 @@ pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
 pub use menu::station::{PlacePacket, replay_pack_menu};
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
-    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
-    replay_portal_spawn,
+    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnOrderReplay, SpawnedMob,
+    replay_dimension_spawns, replay_panda_spawn_checks, replay_portal_spawn,
 };
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};
@@ -501,8 +508,36 @@ pub fn replay_health_save(
     ]
 }
 
-/// 载入玩家档，在一次尖啸前后各推进一刻，再从在线玩家取回存档。
-/// Load a saved player and tick once on each side of a shrieker warning before saving.
+/// 读回玩家档，取入场能力与行走速度基础值。
+/// Load a player save and return the login abilities and movement speed base.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_saved_abilities(
+    data: &mc_bamboo_storage::player_data::PlayerData,
+) -> (mc_bamboo_protocol::packet::play::PlayerAbilities, f64) {
+    let mut player = player::Player::new(
+        inbound::PlayerId(1),
+        uuid::Uuid::nil(),
+        String::new(),
+        player_save::game_mode_from_id(data.game_type),
+        Default::default(),
+        Default::default(),
+    );
+    player.sync.flying = data.abilities.flying;
+    player_save::restore_inventory(&mut player, data);
+    (
+        player.abilities(),
+        player
+            .attributes
+            .base(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED),
+    )
+}
+
+/// 载入玩家档，按官方一刻里的先后走两刻：实体阶段推进追踪器、方块实体阶段尖啸警告，下一刻
+/// 再推进一次，然后从在线玩家取回存档。
+///
+/// Load a saved player and run two ticks in official order: the entity phase advances the
+/// tracker and the block entity phase brings a shrieker warning, the next tick advances it
+/// again, then save from the live player.
 pub fn replay_warden_warning_save(
     data: &mc_bamboo_storage::player_data::PlayerData,
 ) -> mc_bamboo_storage::player_data::PlayerData {
@@ -522,12 +557,12 @@ pub fn replay_warden_warning_save(
     );
     player_save::restore_inventory(&mut player, data);
     region.insert_player(player);
-    player_hurt::tick(&mut region);
+    player_hurt::tick_warden_trackers(&mut region);
     region
         .block_level()
         .0
         .warn_warden(BlockPos::new(0, 0, 0), id.0);
-    player_hurt::tick(&mut region);
+    player_hurt::tick_warden_trackers(&mut region);
     player_save::runtime_player_data(&region.players[&id])
 }
 
@@ -743,7 +778,7 @@ pub fn replay_orb_pickup(
                 take_count += 1;
                 let mut changed = Vec::new();
                 let points =
-                    experience_pickup::repair_player_items(&mut player, value, &mut changed);
+                    experience_pickup::repair_player_items(&mut player, value, &mut changed, None);
                 if points > 0 {
                     player.give_experience_points(points);
                 }
@@ -866,6 +901,23 @@ pub fn replay_criteria_values(total: i32, level: i32) -> [i32; 6] {
 /// saved-data` official-codec comparison. Exposes only public [`Tag`]s with
 /// fixed values so the tool can assert the expected decoded values. Gated
 /// behind the `oracle-samples` feature so production builds omit it.
+/// `mc-bamboo-vanilla saved-data` 用的一份固定 `weather.dat` 示例：在下雨、没打雷，
+/// 三个计时各不相同。值固定，官方 `WeatherData.CODEC` 解出后逐项断言。
+///
+/// A fixed `weather.dat` sample for the official-codec comparison: raining without
+/// thunder, with three distinct timers.
+#[cfg(feature = "oracle-samples")]
+pub fn rain_sample() -> mc_bamboo_nbt::Tag {
+    crate::save_data::weather_tag(&crate::world_state::Weather {
+        raining: true,
+        rain_time: 4_321,
+        thundering: false,
+        thunder_time: 98_765,
+        clear_time: 17,
+        ..crate::world_state::Weather::default()
+    })
+}
+
 /// `mc-bamboo-vanilla saved-data` 用的一份固定 `raids.dat` 示例：两场不同状态
 /// 和等级的袭击、各带一名英雄 UUID。值固定，官方 codec 解出后逐项断言。
 ///
@@ -994,11 +1046,30 @@ pub fn scheduled_events_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::T
 /// `oracle-samples`.
 #[cfg(feature = "oracle-samples")]
 pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
-    let set = forced
-        .iter()
-        .map(|&(x, z)| mc_bamboo_core::ChunkPos::new(x, z))
-        .collect();
-    save_data::chunk_tickets_tag(&set)
+    let mut table = mc_bamboo_world::ticket::TicketTable::new();
+    for &(x, z) in forced {
+        table.set_forced(mc_bamboo_core::ChunkPos::new(x, z), true);
+    }
+    save_data::chunk_tickets_tag(&table.tickets_for_save(false))
+}
+
+/// 给存档对拍保留票的列表顺序和剩余刻数。
+/// Preserve ticket list order and remaining lifetimes for save comparisons.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_ticket_snapshot(
+    table: &mc_bamboo_world::ticket::TicketTable,
+    closing: bool,
+) -> mc_bamboo_nbt::Tag {
+    save_data::chunk_tickets_tag(&table.tickets_for_save(closing))
+}
+
+/// 对拍读档后激活的票。
+/// Compare the activated tickets after a reload.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_ticket_reload(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut table = mc_bamboo_world::ticket::TicketTable::new();
+    table.restore_tickets(save_data::parse_chunk_tickets(tag));
+    chunk_ticket_snapshot(&table, false)
 }
 
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：Bamboo 启动时从 `chunk_tickets.dat` 恢复的强制区块。
@@ -1007,7 +1078,7 @@ pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
 /// from `chunk_tickets.dat` at startup.
 #[cfg(feature = "oracle-samples")]
 pub fn chunk_tickets_forced(tag: &mc_bamboo_nbt::Tag) -> Vec<(i32, i32)> {
-    save_data::parse_chunk_tickets(tag)
+    save_data::parse_forced_chunks(tag)
         .into_iter()
         .map(|pos| (pos.x, pos.z))
         .collect()
@@ -1144,6 +1215,7 @@ pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {
         chunks: &chunks,
         rules: &rules,
         level_type,
+        sea_level: spawn_landing::noise_sea_level(level_type),
         border: &border,
         spawn,
         default_game_mode: game_mode,
@@ -1230,6 +1302,16 @@ pub fn replay_execute_with_snapshot(
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
+    // `#owner ` 开头的题用 4 级权限跑（管理命令要 3 级），官方那边同样处理。
+    // Cases starting with `#owner ` run at permission level 4 (admin commands need 3); the
+    // official side does the same.
+    let scenario = line;
+    let (line, owner) = match line.strip_prefix("#owner ") {
+        Some(rest) => (rest, true),
+        None => (line, false),
+    };
+    let failed_save = line.starts_with("#save_failure ");
+    let line = line.strip_prefix("#save_failure ").unwrap_or(line);
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
 
@@ -1246,6 +1328,8 @@ pub fn replay_execute_with_snapshot(
     }
 
     let mut global = global::Global::default();
+    let packs = (line.contains("datapack ") || line.ends_with("run reload"))
+        .then(|| datapack::command_fixture::install(&mut global.packs));
     let mut region = region::Region::new(2, 20, false);
     let id = inbound::PlayerId(1);
     let mut player = player::Player::new(
@@ -1256,7 +1340,7 @@ pub fn replay_execute_with_snapshot(
         ClientInformation::default(),
         Vec3::new(8.5, -60.0, 8.5),
     );
-    player.permission_level = 2;
+    player.permission_level = if owner { 4 } else { 2 };
     player.is_op = true;
     let capture = Capture::default();
     region.links.add(id, Box::new(capture.clone()));
@@ -1371,6 +1455,22 @@ pub fn replay_execute_with_snapshot(
     } else {
         command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
     }
+    let mut requests = String::new();
+    if let Some(folder) = packs {
+        datapack::command_fixture::record(&mut global.packs, folder, &mut requests);
+    }
+    for request in global.save_requests.drain(..) {
+        if let save_session::SaveCommand::SaveAll { flush, source } = request {
+            let before = chat::oracle_feedback::len();
+            command::feedback::save_completed(&mut region, source, !failed_save);
+            feedback.extend(
+                chat::oracle_feedback::from(before)
+                    .iter()
+                    .map(command::decompose_component),
+            );
+            requests.push_str(if flush { "save:flush;" } else { "save:normal;" });
+        }
+    }
     if measure_slots {
         chunk_broadcast::broadcast_changes(&mut region);
     }
@@ -1378,7 +1478,7 @@ pub fn replay_execute_with_snapshot(
     // 设了 `EXECUTE_ORACLE_TRACE` 时打出反馈原文，和 Java 侧的同名开关对着看。
     // With `EXECUTE_ORACLE_TRACE` set, print the raw feedback to compare with the Java side.
     if std::env::var_os("EXECUTE_ORACLE_TRACE").is_some() {
-        eprintln!("rust feedback: {line} => {feedback:?}");
+        eprintln!("rust feedback: {scenario} => {feedback:?}");
     }
     let comparator = if measure_slots && !equipment {
         let (mut level, ticks) = region.block_level();
@@ -1464,9 +1564,10 @@ pub fn replay_execute_with_snapshot(
                 if let Some(signal) = comparator {
                     write!(packets, "comparator:{signal};").unwrap();
                 }
+                packets.push_str(&requests);
                 packets
             } else {
-                String::new()
+                requests
             },
         ),
     ]
@@ -2744,8 +2845,10 @@ fn feedback_hash(bytes: &[u8]) -> i32 {
     hash as i32
 }
 
-/// 发射器剪毛与上鞍后的实体、掉落、声音和物品耐久。
-/// Mob state, drops, sounds and durability after one dispenser activation.
+/// 发射器剪毛、上鞍、给狼穿铠、给僵尸戴头盔、给驴装箱子和剪铜傀儡后的实体、掉落、声音
+/// 和物品耐久。
+/// Mob state, drops, sounds and durability after one dispenser activation: shearing,
+/// saddling, wolf armour, a zombie helmet, a donkey chest or a copper golem antenna.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     use mc_bamboo_blocks::{
@@ -2761,6 +2864,14 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let mut region = region::Region::new(2, 20, false);
     let kind = if name.contains("horse") {
         MobType::Horse
+    } else if name.contains("wolf") {
+        MobType::Wolf
+    } else if name.contains("zombie") {
+        MobType::Zombie
+    } else if name.contains("donkey") {
+        MobType::Donkey
+    } else if name.contains("copper_golem") {
+        MobType::CopperGolem
     } else if name.contains("mooshroom") {
         MobType::Mooshroom
     } else {
@@ -2769,26 +2880,43 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let (id, left, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
+        // 官方场景只跑构造函数、不读存档，铜傀儡的构造函数 `setPersistenceRequired()`；
+        // 这里读存档会覆盖它，所以照抄进来。
+        // The vanilla scene only runs the constructor, and the copper golem constructor calls
+        // `setPersistenceRequired()`; loading the tag here would clear it, so it is mirrored.
         let nbt = mc_bamboo_nbt::parse_snbt(&format!(
-            "{{Tame:{}b,Age:{},Sheared:{}b}}",
+            "{{Tame:{}b,Age:{},Sheared:{}b,CanPickUpLoot:{}b,PersistenceRequired:{}b}}",
             i32::from(!name.ends_with("wild")),
             if name.ends_with("baby") || name.ends_with("foal") {
                 -200
             } else {
                 0
             },
-            i32::from(name.ends_with("shorn"))
+            i32::from(name.ends_with("shorn")),
+            i32::from(name.ends_with("loot")),
+            i32::from(kind == MobType::CopperGolem)
         ))
         .unwrap();
         let id = summon_mob(&mut world, kind, Vec3::new(1.5, 64., 0.5), Some(&nbt)).unwrap();
-        if name == "dispenser_mob_horse" {
+        if name == "dispenser_mob_horse" || name.contains("ticked") {
             world.with_entity_mut(id, &mut |e| e.first_tick = false);
         }
+        world.with_entity_mut(id, &mut |entity| {
+            entity.with_mob(|_, mob| match kind {
+                MobType::Wolf => mc_bamboo_blocks::entity::mob::tame::set_tame(mob, true, false),
+                MobType::CopperGolem => mob
+                    .equipment
+                    .set(EquipmentSlot::Saddle, ItemStack::new(items::POPPY, 1)),
+                _ => {}
+            });
+        });
         let stack = ItemStack::new(
-            if kind == MobType::Horse {
-                items::SADDLE
-            } else {
-                items::SHEARS
+            match kind {
+                MobType::Horse => items::SADDLE,
+                MobType::Wolf => items::WOLF_ARMOR,
+                MobType::Zombie => items::IRON_HELMET,
+                MobType::Donkey => items::CHEST,
+                _ => items::SHEARS,
             },
             1,
         );
@@ -2802,15 +2930,24 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     };
     let entity = region.entities.get(id);
     let mob = entity.as_ref().and_then(|e| e.kind.mob());
+    let slot = match kind {
+        MobType::Wolf => EquipmentSlot::Body,
+        MobType::Zombie => EquipmentSlot::Head,
+        _ => EquipmentSlot::Saddle,
+    };
     let mut out = vec![
         left.count,
         mc_bamboo_blocks::durability::damage_of(&left).unwrap_or(0),
         i32::from(entity.as_ref().is_none_or(|e| e.removed)),
         i32::from(mob.is_some_and(|m| m.mob_type == MobType::Sheep && sheep::is_sheared(m))),
-        mob.map_or(0, |m| m.equipment.get(EquipmentSlot::Saddle).count),
+        mob.map_or(0, |m| m.equipment.get(slot).count),
         i32::from(mob.is_some_and(|m| m.persistence_required)),
-        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(EquipmentSlot::Saddle) > 1.0)),
+        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(slot) > 1.0)),
     ];
+    let chested = i32::from(
+        mob.and_then(|m| m.equine.as_ref())
+            .is_some_and(|state| state.chested),
+    );
     out.push(
         region
             .entities
@@ -2834,10 +2971,39 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
         out.extend([item.item, item.count]);
     }
     for effect in effects {
-        if let mc_bamboo_blocks::level::Effect::Sound { sound, source, .. } = effect {
-            out.extend([sound, i32::from(source.id())]);
+        use mc_bamboo_blocks::Effect;
+        match effect {
+            Effect::Sound { sound, source, .. } => out.extend([sound, i32::from(source.id()), 0]),
+            Effect::EntitySound(e) => out.extend([
+                e.sound,
+                i32::from(e.source.id()),
+                if e.entity == id { 1 } else { -1 },
+            ]),
+            _ => {}
         }
     }
+    // 哞菇剪毛后声音事件由新牛携带，不能只查原实体。
+    // The replacement cow carries the sheared mooshroom's sound event.
+    for (_, events) in region.entities.take_mob_events() {
+        for event in events {
+            if let Some((sound, source, ..)) = event.heard() {
+                out.extend([
+                    i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                    i32::from(source.id()),
+                    match event {
+                        mc_bamboo_blocks::entity::mob::MobEvent::EntitySound(e)
+                            if e.entity == id =>
+                        {
+                            1
+                        }
+                        mc_bamboo_blocks::entity::mob::MobEvent::EntitySound(_) => -1,
+                        _ => 0,
+                    },
+                ]);
+            }
+        }
+    }
+    out.push(chested);
     out
 }
 
@@ -2964,6 +3130,10 @@ pub struct ReplayPlayerEffects {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerEffectStep {
     pub hp: i32,
+    /// 生命上限的原始位。 / Raw maximum health bits.
+    pub max_hp: i32,
+    /// 幸运值的原始位。 / Raw luck attribute bits.
+    pub luck: i64,
     pub abs: i32,
     pub ht: i32,
     pub hd: i32,
@@ -3074,6 +3244,11 @@ pub fn replay_player_effects(
     let step_of = |player: &player::Player| -> PlayerEffectStep {
         PlayerEffectStep {
             hp: player.health.health.to_bits() as i32,
+            max_hp: player_effects::max_health(player).to_bits() as i32,
+            luck: player
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::LUCK)
+                .to_bits() as i64,
             abs: player.health.absorption.to_bits() as i32,
             ht: player.health.hurt_time,
             hd: player.health.hurt_duration,
@@ -4016,7 +4191,13 @@ pub fn replay_player_attributes(scene: &ReplayAttrScene) -> ReplayAttrResult {
     if scene.sprinting {
         player.sync.shared_flags |= ENTITY_FLAG_SPRINTING;
     }
-    player.sync.shift_key_down = scene.crouching;
+    // 场景给的是最终蹲姿。旁观者创建时默认飞行，单独按潜行键只会下降。
+    // The scene specifies the resulting pose. Spectators start flying and the
+    // sneak key alone would only descend.
+    if scene.crouching {
+        player.sync.flying = false;
+        entity_sync::set_shift_key_down(&mut player, true);
+    }
     player.environment.ticks_frozen = scene.ticks_frozen;
 
     // 0=MainHand(36), 1=OffHand(45), 2=Feet(8), 3=Legs(7), 4=Chest(6), 5=Head(5)。
@@ -4249,7 +4430,6 @@ pub fn replay_speed_sync_packets(omit_dirty: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>
 /// enchantment; `omit_soul_speed` is a deliberate break check.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
-    use mc_bamboo_blocks::entity::mob::enchantment_effects::EffectId;
     use mc_bamboo_core::Vec3;
     use mc_bamboo_data::{
         items, packets::play::clientbound, registries::data_component_type as kinds,
@@ -4289,11 +4469,8 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
     );
     region.links.add(id, Box::new(capture.clone()));
     region.insert_player(player);
-    let soul_speed_id = mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|r| r.name == "minecraft:enchantment")
-        .and_then(|r| r.entries.iter().position(|e| *e == "minecraft:soul_speed"))
-        .expect("soul_speed exists") as i32;
+    let soul_speed_id =
+        mc_bamboo_blocks::enchantment::id("minecraft:soul_speed").expect("soul_speed exists");
     let mut patch = ComponentPatch::new();
     patch.put(
         kinds::ENCHANTMENTS,
@@ -4312,12 +4489,16 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
     // 丢掉进服全量包，只留这一刻的脏包。
     let _ = std::mem::take(&mut *capture.0.lock().unwrap());
     if !omit_soul_speed {
-        // 官方 location_changed 的 attribute 效果在玩家属性表里加两个临时修饰符。
-        let player = region.players.get_mut(&id).expect("player");
-        let mut active = player.location_effects;
-        active.set(EffectId::SoulSpeedAttributes, true);
-        player.location_effects = active;
-        player.soul_speed_level = 3;
+        // 站上灵魂沙跑一刻附魔效果：官方 location_changed 的 attribute 效果在玩家属性表里
+        // 加两个临时修饰符。
+        // Stand on soul sand and run one tick of enchantment effects: vanilla's
+        // location_changed attribute effects add two transient modifiers.
+        region.chunks.set_block(
+            mc_bamboo_core::BlockPos::new(0, 63, 0),
+            mc_bamboo_data::blocks::SOUL_SAND,
+        );
+        region.players.get_mut(&id).expect("player").on_ground = true;
+        player_enchantments::tick(&mut region);
     }
     player_attributes::rebuild(&mut region);
     player_attributes::sync_dirty(&mut region);
@@ -4781,3 +4962,125 @@ pub fn replay_entity_portal_travel(kind: PortalEntityKind, ticks: usize) -> Vec<
 #[cfg(feature = "plugin-test")]
 #[doc(hidden)]
 pub use world::plugin_test;
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：一份各种字段都不是缺省值的计分板编成的
+/// `scoreboard.dat` `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `scoreboard.dat` `data` compound
+/// of a board with non-default values in every kind of field. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scoreboard_sample() -> mc_bamboo_nbt::Tag {
+    scoreboard::save_sample().to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `scoreboard.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official `scoreboard.dat`
+/// `data` compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn scoreboard_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    scoreboard::Scoreboard::from_saved_tag(tag).to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：下着雷雨、各计时都不是 0 的 `weather.dat`
+/// `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `weather.dat` `data` compound of a
+/// thunderstorm with non-zero timers. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn weather_sample() -> mc_bamboo_nbt::Tag {
+    save_data::weather_tag(&world_state::Weather {
+        raining: true,
+        rain_time: 1234,
+        thundering: true,
+        thunder_time: 567,
+        clear_time: 0,
+        ..Default::default()
+    })
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `weather.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official `weather.dat` `data`
+/// compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn weather_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    save_data::weather_tag(&save_data::restore_weather(tag))
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：几根 Boss 栏编成的 `custom_boss_events.dat` `data`
+/// 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `custom_boss_events.dat` `data`
+/// compound of a few boss bars. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn boss_bars_sample() -> mc_bamboo_nbt::Tag {
+    scoreboard::boss::sample().to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份官方写的 `custom_boss_events.dat`
+/// `data` 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read an official
+/// `custom_boss_events.dat` `data` compound with Bamboo and write it back. Gated behind
+/// `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn boss_bars_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut bars = scoreboard::BossBars::default();
+    bars.load_saved(tag);
+    bars.to_saved_tag()
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：取过数、改过默认、单独重设过的一组按名随机序列编成的
+/// `random_sequences.dat` `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `random_sequences.dat` `data`
+/// compound of named random sequences that were drawn from, given new defaults and reset one
+/// by one. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_sample(world_seed: i64) -> mc_bamboo_nbt::Tag {
+    use mc_bamboo_blocks::random::RandomSource;
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(world_seed);
+    let dice = sequences.get("minecraft:dice");
+    for _ in 0..3 {
+        dice.next_long();
+    }
+    sequences.set_seed_defaults(9, true, false);
+    sequences.get("minecraft:coins").next_int(6);
+    sequences.reset_with("pack:cards", 4, false, true);
+    save_data::random_sequences_tag(&sequences)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份 `random_sequences.dat` `data`
+/// 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read a `random_sequences.dat` `data`
+/// compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(0);
+    save_data::load_random_sequences(tag, &mut sequences);
+    save_data::random_sequences_tag(&sequences)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：读档后每个序列名取一个 `nextLong`（没存过的按读回的
+/// 默认参数和世界种子新建）。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: after loading, draw one `nextLong` per
+/// sequence name (names not in the file are created from the loaded defaults and the world
+/// seed). Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_draws(
+    tag: &mc_bamboo_nbt::Tag,
+    world_seed: i64,
+    keys: &[&str],
+) -> Vec<i64> {
+    use mc_bamboo_blocks::random::RandomSource;
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(world_seed);
+    save_data::load_random_sequences(tag, &mut sequences);
+    keys.iter()
+        .map(|key| sequences.get(key).next_long())
+        .collect()
+}

@@ -30,7 +30,7 @@ pub struct ReplayPlayerSetup {
 }
 
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl crate::inbound::PlayerSink for Capture {
     fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
@@ -148,7 +148,15 @@ impl ReplayPlayers {
     ) {
         self.region.global.ticking.runs_normally = runs_normally;
         std::mem::swap(&mut self.region.entities, entities);
-        crate::world::push_nearby_mobs(&mut self.region);
+        let positions = self
+            .region
+            .players
+            .iter()
+            .map(|(id, p)| (*id, p.position()))
+            .collect::<Vec<_>>();
+        for (id, end) in positions {
+            crate::player_move::push_nearby_mobs(&mut self.region, id, end);
+        }
         std::mem::swap(&mut self.region.entities, entities);
     }
 
@@ -253,12 +261,12 @@ impl ReplayPlayers {
     }
 
     /// 盾牌 / 图腾场景逐刻比的玩家状态：血量位、吸收位、随机源、在用物品、哪只手、
-    /// 剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却剩余、竖直速度位，
+    /// 剩余刻数、主手（物品、数量、耐久损耗）、副手、盾牌冷却剩余、Y、X、Z 速度位，
     /// 后面接效果（ID、时长、等级）。
     ///
     /// The per-tick player state of the shield / totem scenes: health and absorption
     /// bits, random, item in use, hand, remaining ticks, main and off hand (item, count,
-    /// damage), shield cooldown left, vertical velocity bits, then effects (id, duration,
+    /// damage), shield cooldown left, Y, X, Z velocity bits, then effects (id, duration,
     /// level).
     pub fn shield_state(&self, target: EntityUid) -> Vec<i64> {
         let Some(player) = self.region.players.get(&PlayerId(target)) else {
@@ -293,6 +301,8 @@ impl ReplayPlayers {
                 .remaining(mc_bamboo_data::items::SHIELD, None),
         ));
         out.push(player.motion.delta.y.to_bits() as i64);
+        out.push(player.motion.delta.x.to_bits() as i64);
+        out.push(player.motion.delta.z.to_bits() as i64);
         for effect in player.effects.entries() {
             out.extend([
                 i64::from(effect.effect),
@@ -849,8 +859,14 @@ impl ReplayPlayers {
         let Some((_, capture)) = self.captures.iter().find(|(id, _)| id.0 == target) else {
             return Vec::new();
         };
+        capture.take_packets()
+    }
+}
+
+impl Capture {
+    pub(crate) fn take_packets(&self) -> Vec<Vec<u8>> {
         let bytes = std::mem::take(
-            &mut *capture
+            &mut *self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),

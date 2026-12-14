@@ -88,6 +88,42 @@ pub struct DecodedChunk {
     pub persisted_status: ChunkStatus,
 }
 
+/// 旧档 `Owner`。长字符串直接解析 UUID，短名先查档案，只有离线服能按名字算 UUID。
+/// Legacy owners use a UUID string or a cached profile. Only offline worlds derive an ID from a name.
+pub fn resolve_legacy_owner(
+    mob: &mut mc_bamboo_blocks::entity::mob::Mob,
+    online: bool,
+    lookup: impl FnOnce(&str) -> Option<uuid::Uuid>,
+) {
+    use mc_bamboo_blocks::entity::mob::tame;
+    use md5::{Digest, Md5};
+
+    let Some(index) = mob
+        .passthrough
+        .iter()
+        .position(|(key, tag)| key == "Owner" && matches!(tag, Tag::String(_)))
+    else {
+        return;
+    };
+    let (_, Tag::String(name)) = mob.passthrough.remove(index) else {
+        return;
+    };
+    let owner = if name.is_empty() || name.encode_utf16().take(17).count() > 16 {
+        (name.len() == 36)
+            .then(|| uuid::Uuid::parse_str(&name).ok())
+            .flatten()
+    } else {
+        lookup(&name).or_else(|| {
+            (!online).then(|| {
+                let digest = Md5::digest(format!("OfflinePlayer:{name}"));
+                uuid::Builder::from_md5_bytes(digest.into()).into_uuid()
+            })
+        })
+    };
+    mob.tame.owner = owner.map(uuid::Uuid::into_bytes);
+    tame::set_tame(mob, owner.is_some(), owner.is_none());
+}
+
 /// 存档编码需要的只读部件。`RegionColumn`（卸载存盘）和 `BorrowedParts`
 /// （已加载区块的只读快照，不移动盒子，见 `region::content_snapshot`）都实现它，
 /// 共用 [`encode_parts`] 这一条编码路径（补 11）。
@@ -319,7 +355,16 @@ pub(crate) fn encode_block_entity(
     // 键优先，不用读盘旧值盖掉运行时改过的内容。
     let raw = parts.chunk().preserved_block_entity(x, y, z);
     let state = BlockState(parts.chunk().block(x, y, z));
-    let saved = crate::structure_editor::additional(name, state, raw);
+    let live = parts.live_additional(world_pos);
+    // 活试炼刷怪笼已解析两份配置，存档时只需清理已省略的旧键。
+    // Live trial spawners already resolved both holders. Only remove stale keys on save.
+    let saved = if name == "minecraft:trial_spawner" && live.is_some() {
+        let keys = mc_bamboo_blocks::behaviour::trial_spawner::TRIAL_SPAWNER_KEYS;
+        entry.omit.extend(keys.iter().copied().map(str::to_owned));
+        None
+    } else {
+        crate::structure_editor::additional(name, state, raw)
+    };
     if name == "minecraft:brushable_block" {
         entry
             .omit
@@ -332,7 +377,7 @@ pub(crate) fn encode_block_entity(
     }
     // 会动的方块实体自己的键。有活实例时由活实例全权负责，避免读盘旧值盖掉已清空的可选键；
     // 没有活实例时才回落到 `resave_additional` 或官方默认值。
-    match parts.live_additional(world_pos) {
+    match live {
         Some(Ok(additional)) => {
             for (key, value) in additional {
                 entry.put(&key, value);
@@ -370,11 +415,24 @@ pub(crate) fn encode_block_entity(
         world_pos,
         name,
         &parts.redstone().archive_entries(),
-        redstone_facts(name, world_pos, parts, chunk, raw),
+        redstone_facts(name, world_pos, parts, chunk),
     )
     .map_err(|e| Error::Blocks(e.0))?
     {
         entry.put(&key, value);
+    }
+    // 唱片机不在放（放完了、或者唱片放不出歌）时 `saveAdditional` 不写计时，读盘带来的旧值也去掉。
+    // A jukebox that is not playing (song over, or a disc without a song) writes no timer in
+    // `saveAdditional`; drop the stale disk value too.
+    if name == "minecraft:jukebox"
+        && !parts
+            .redstone()
+            .archive_entries()
+            .jukebox_playing
+            .iter()
+            .any(|(at, _)| *at == world_pos)
+    {
+        drop_key(&mut entry, "ticks_since_song_started");
     }
     Ok(entry)
 }
@@ -497,6 +555,7 @@ pub fn decode_in(
     });
     let mut pending_text = Vec::new();
     let mut pending_anger = Vec::new();
+    let mut pending_owners = Vec::new();
     let mut lookup_anger = false;
     if let Some(file) = file {
         problems.extend(file.problems.into_iter().map(|message| Problem {
@@ -523,11 +582,14 @@ pub fn decode_in(
                         if crate::command::text::display::needs_resolution(&row) {
                             pending_text.push(rows.len());
                         }
-                        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
-                            && mob.needs_anger_read()
-                        {
-                            pending_anger.push(rows.len());
-                            lookup_anger |= mob.angry_at_to_resolve().is_some();
+                        if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind {
+                            if mob.needs_anger_read() {
+                                pending_anger.push(rows.len());
+                                lookup_anger |= mob.angry_at_to_resolve().is_some();
+                            }
+                            if mob.passthrough.iter().any(|(key, _)| key == "Owner") {
+                                pending_owners.push(rows.len());
+                            }
                         }
                         rows.push(row);
                     }
@@ -553,7 +615,7 @@ pub fn decode_in(
         ChunkEntities::from_parts(rows, preserved_entities).with_persistent_data(persistent_data);
 
     let mut column = RegionColumn::from_parts(parts);
-    column.mark_entity_reads(pending_text, pending_anger, lookup_anger);
+    column.mark_entity_reads(pending_text, pending_anger, lookup_anger, pending_owners);
     column.set_legacy_block_states(decoded.legacy_block_states);
     Ok(DecodedChunk {
         column,
@@ -949,26 +1011,21 @@ fn write_component_fields(
     pos: BlockPos,
     patch: &ComponentPatch,
 ) {
+    let Some(entity_kind) = kinds::by_name(id) else {
+        return;
+    };
+    entry.put(
+        "components",
+        crate::block_items::extra_components(entity_kind, patch),
+    );
     for (kind, value) in patch.entries() {
         let PatchEntry::Set(value) = value else {
             continue;
         };
+        if !crate::block_items::consumes(entity_kind, *kind) {
+            continue;
+        }
         let result: Option<(&str, Tag)> = match (id, *kind, value) {
-            // `CopperGolemStatueBlockEntity` 不覆写 `saveAdditional`：自定义名只写在
-            // `components` 组件表里（官方 `{"minecraft:custom_name":...}`），没有
-            // `CustomName` 旧键。雕像的组件表里只有这一项。
-            // A statue overrides no `saveAdditional`: the custom name goes only into
-            // the `components` map, with no legacy `CustomName` key.
-            (
-                "minecraft:copper_golem_statue",
-                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
-                ComponentValue::CustomName(component),
-            ) => text::encode(component, 0).ok().map(|v| {
-                (
-                    "components",
-                    Tag::Compound(vec![("minecraft:custom_name".to_owned(), v.to_tag())]),
-                )
-            }),
             (
                 "minecraft:chest"
                 | "minecraft:trapped_chest"
@@ -1069,26 +1126,18 @@ fn write_component_fields(
     }
 }
 
-/// 官方 `SignText.CODEC` 的三个字段；离线模式没有过滤后的文字。
-fn sign_text_tag(text: &mc_bamboo_core::sign::SignText) -> Tag {
-    Tag::Compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(text.messages.iter().cloned().map(Tag::String).collect()),
-        ),
-        (
-            "color".to_owned(),
-            Tag::String(text.color.name().to_owned()),
-        ),
-        (
-            "has_glowing_text".to_owned(),
-            Tag::Byte(i8::from(text.glowing)),
-        ),
-    ])
-}
-
-/// 用运行时告示牌内容覆盖读盘条目里的 `front_text` / `back_text` / `is_waxed`。
+/// 用运行时告示牌内容覆盖读盘条目里的 `allow_op_features` / `front_text` / `back_text` /
+/// `is_waxed`。
+///
+/// Overwrite the loaded entry's `allow_op_features`, `front_text`, `back_text` and `is_waxed`
+/// with the runtime sign content.
 fn write_sign_text(entry: &mut ModeledBlockEntity, content: &mc_bamboo_core::sign::SignContent) {
+    use mc_bamboo_storage::chunk_nbt::sign_text_tag;
+    if content.allow_op_features {
+        entry.put("allow_op_features", Tag::Byte(1));
+    } else {
+        entry.omit.push("allow_op_features".to_owned());
+    }
     entry.put("front_text", sign_text_tag(&content.front));
     entry.put("back_text", sign_text_tag(&content.back));
     entry.put("is_waxed", Tag::Byte(i8::from(content.waxed)));
@@ -1139,7 +1188,6 @@ fn redstone_facts(
     pos: BlockPos,
     parts: &impl BlockEntityParts,
     chunk: ChunkPos,
-    raw: Option<&Tag>,
 ) -> RedstoneFacts {
     let (x, y, z) = local_of(chunk, pos);
     let state = BlockState(parts.chunk().block(x, y, z));
@@ -1147,21 +1195,9 @@ fn redstone_facts(
         .container(pos)
         .and_then(|game| game.slots.first())
         .is_some_and(|stack| !stack.is_empty());
-    // 唱片机没有运行时进度表：读盘的 `ticks_since_song_started` 交给红石键写回，
-    // 免得被新方块实体的 0 盖掉；没有读盘条目时才按新建写 0。
-    // The jukebox has no runtime progress table: keep the disk ticks when present,
-    // defaulting to 0 only for a freshly generated block entity.
-    let song_ticks = raw
-        .and_then(|tag| field(tag, "ticks_since_song_started"))
-        .and_then(|tag| match tag {
-            Tag::Long(value) => Some(*value),
-            Tag::Int(value) => Some(i64::from(*value)),
-            _ => None,
-        });
     RedstoneFacts {
         jukebox_has_record: id == "minecraft:jukebox" && has_record,
         crafter_triggered: id == "minecraft:crafter" && state.try_get(TRIGGERED) == Some(true),
-        song_ticks,
     }
 }
 
@@ -1246,6 +1282,18 @@ fn read_game_fields(
     // 旗帜 / 头颅 / 陶罐 / 容器的名字和锁：还原成 block_items 的组件补丁，
     // 之后 update tag 用放置方块时的同一条路径重新生成。
     let mut patch = ComponentPatch::new();
+    if let Some(raw) = field(tag, "components")
+        && let Ok(remaining) = mc_bamboo_protocol::components::archive::stack::decode_patch(raw, 0)
+        && let Some(kind) = kinds::by_name(id)
+    {
+        for (component, entry) in remaining.entries() {
+            if !crate::block_items::consumes(kind, *component)
+                && matches!(entry, PatchEntry::Set(_))
+            {
+                patch.put(*component, entry.clone());
+            }
+        }
+    }
     // 头颅的名字键是小写的 `custom_name`（`SkullBlockEntity.loadAdditional`），其余是 `CustomName`。
     // A head's name key is the lower-case `custom_name` (`SkullBlockEntity.loadAdditional`);
     // every other block entity uses `CustomName`.

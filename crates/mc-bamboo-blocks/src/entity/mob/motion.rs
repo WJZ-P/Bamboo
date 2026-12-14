@@ -26,8 +26,7 @@ use crate::{
         with_axis,
     },
     shape,
-    state::{AGE_3, BlockState, FluidState, SupportType},
-    world,
+    state::{AGE_3, BlockState, FluidState, LIT, SupportType},
 };
 
 /// `Mth.equal`。
@@ -94,17 +93,13 @@ pub(crate) fn move_living_with(
     };
     let collided = {
         let view = ctx.blocks();
+        let context = me.mob_collision_context(mob);
         sweep_movement_with_colliders(
             delta,
             me.bounding_box(),
             living::max_up_step(mob),
             me.on_ground,
-            me.mob_collision_context(mob),
-            world::CollisionBlocks {
-                block_at: |pos| view.block_state(pos),
-                piston_at: |pos| view.moving_piston_shape(pos),
-                shulker_at: |pos| view.shulker_box_shape(pos),
-            },
+            |bounds, out| view.append_block_colliders(bounds, context, out),
             (&view.world_border(), colliders),
         )
     };
@@ -137,6 +132,9 @@ pub(crate) fn move_living_with(
             original: Some(delta),
         });
         me.position = to;
+        if matches!(me.box_override, Some(crate::entity::BoxOverride::Bat(_))) {
+            me.box_override = None;
+        }
     }
     let x_collision = !nearly_equal(delta.x, collided.x);
     let z_collision = !nearly_equal(delta.z, collided.z);
@@ -528,9 +526,7 @@ fn movement_emission(
             // `waterSwimSound` → `playSwimSound`: the volume follows the speed and the
             // pitch draws two `nextFloat`s.
             if sounds {
-                let rider = mob
-                    .controlling_passenger(me.passengers.first().copied())
-                    .and_then(|id| ctx.player(id));
+                let rider = living::controlling_player(me, mob, ctx);
                 let (delta, gain) = rider.map_or((me.delta, 0.35), |p| (p.delta, 0.4));
                 let weight = f64::from(0.2_f32);
                 let speed =
@@ -546,7 +542,20 @@ fn movement_emission(
                 let first = me.random.next_float();
                 let second = me.random.next_float();
                 let pitch = 1.0 + (first - second) * 0.4;
-                super::living::play_sound(me, mob, mob.mob_type.swim_sound(), volume, pitch);
+                // `Nautilus.getSwimSound` 分幼年，`ZombieNautilus.getSwimSound` 只有一种。
+                // `Nautilus.getSwimSound` depends on age; `ZombieNautilus.getSwimSound` has one.
+                let sound = match mob.mob_type {
+                    kind @ (super::MobType::Nautilus | super::MobType::ZombieNautilus) => {
+                        super::nautilus::voice(
+                            kind,
+                            mob.is_baby(),
+                            true,
+                            super::nautilus::Voice::Swim,
+                        )
+                    }
+                    kind => kind.swim_sound(),
+                };
+                super::living::play_sound(me, mob, sound, volume, pitch);
             }
         }
     } else if on_state.is_air() {
@@ -675,7 +684,15 @@ fn step_effects(
         let sounds = state.sound_type();
         let name = mc_bamboo_data::sounds::SOUND_EVENTS[usize::from(sounds.step_sound)].name;
         super::living::play_sound(me, mob, name, sounds.volume * 0.15, sounds.pitch);
-    } else if play_sound && !mob.mob_type.is_water_animal() && mob.mob_type != super::MobType::Bee {
+    } else if play_sound
+        && !mob.mob_type.is_water_animal()
+        && !matches!(
+            mob.mob_type,
+            // `AbstractNautilus.playStepSound` 是空实现，但这一步仍算「踩过」。
+            // `AbstractNautilus.playStepSound` is empty yet the step still counts.
+            super::MobType::Bee | super::MobType::Nautilus | super::MobType::ZombieNautilus
+        )
+    {
         // `AbstractCow.playStepSound`：`playSound(stepSound, 0.15F, 1.0F)`。
         // 马科按自己的 `playStepSound`（方块声音类型、奔跑步声）走。
         // 苦力怕和末影人走 `Entity.playStepSound`（方块 `SoundType` 的脚步声）。
@@ -693,9 +710,12 @@ fn step_effects(
             let sound = match mob.mob_type {
                 super::MobType::Turtle => super::turtle::step_sound(mob.is_baby()),
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Step),
-                super::MobType::Pig => super::pig::step_sound(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[3],
-                kind => kind.step_sound().unwrap_or(mob.sound_variant.step()),
+                super::MobType::Pig | super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
+                }
+                kind => kind.step_sound().unwrap_or_else(|| {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Step)
+                }),
             };
             if mob.mob_type.uses_block_step_sound() {
                 // `Entity.playStepSound`：方块 `SoundType` 的脚步声，音量乘 0.15。
@@ -761,6 +781,17 @@ pub(crate) fn is_free(me: &Entity, mob: &Mob, view: &dyn BlockView, bounds: Aabb
 }
 
 // ---- 方块效果 ----
+
+/// `CampfireBlock.fireDamage`：`Blocks` 里营火给 1，灵魂营火给 2。
+///
+/// `CampfireBlock.fireDamage`: `Blocks` gives the campfire 1 and the soul campfire 2.
+pub fn campfire_damage(state: BlockState) -> f32 {
+    if state.is(blocks::SOUL_CAMPFIRE) {
+        2.0
+    } else {
+        1.0
+    }
+}
 
 /// 收集器里排着的一个动作。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -918,7 +949,31 @@ fn step_on(
         && state.get(crate::state::SCULK_SENSOR_PHASE) == crate::state::SculkSensorPhase::Inactive
     {
         ctx.emit(Command::StepOnSculkSensor { pos }, me);
+    } else if state.is(blocks::SCULK_SHRIEKER)
+        && let Some(player) = controlling_player(me, mob, ctx)
+    {
+        // `SculkShriekerBlock.stepOn`：生物的 `tryGetPlayer` 是控制它的玩家。
+        // `SculkShriekerBlock.stepOn`: a mob's `tryGetPlayer` is the player controlling it.
+        ctx.emit(Command::StepOnSculkShrieker { pos, player }, me);
     }
+}
+
+/// `getControllingPassenger()` 是这一维度里的玩家时返回他：上了鞍（或挽具）的坐骑由第一位乘客
+/// 控制，猪和炽足兽还要手里拿着对应的钓竿。
+///
+/// The player returned by `getControllingPassenger()`, when it is one in this dimension: a
+/// saddled (or harnessed) mount is controlled by its first passenger, and pigs and striders
+/// also need the matching stick in hand.
+fn controlling_player(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<crate::entity::EntityUid> {
+    let uid = mob.controlling_passenger(me.passengers.first().copied())?;
+    let rider = (uid < crate::entity::FIRST_ENTITY_ID)
+        .then(|| ctx.player(uid))
+        .flatten()?;
+    super::living::rider_can_steer(mob.mob_type, [rider.main_hand, rider.off_hand]).then_some(uid)
 }
 
 /// `TurtleEggBlock.destroyEgg`：生物（非海龟、蝙蝠、玩家）要 `mobGriefing`；
@@ -963,12 +1018,28 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             if me.remaining_fire_ticks < 0 {
                 me.remaining_fire_ticks += 1;
             }
-            if me.remaining_fire_ticks >= 0 {
+            // 插件事件（Paper 的 `EntityCombustByBlockEvent`）：拒绝时这一下不着火。
+            // The plugin event: a refusal leaves it unlit this time.
+            if me.remaining_fire_ticks >= 0
+                && !crate::entity::hooks::rejects_combust(
+                    me,
+                    mob.mob_type.entity_type(),
+                    crate::entity::hooks::CombustCause::Fire,
+                    160,
+                )
+            {
                 ignite_for_ticks(me, mob, mth::floor_f32(8.0 * 20.0));
             }
         }
         Action::Effect(EffectType::LavaIgnite) => {
-            ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            if !crate::entity::hooks::rejects_combust(
+                me,
+                mob.mob_type.entity_type(),
+                crate::entity::hooks::CombustCause::Lava,
+                300,
+            ) {
+                ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            }
         }
         Action::Effect(EffectType::Extinguish) => {
             me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);
@@ -1098,9 +1169,7 @@ fn bubble_column_inside(
     down: bool,
 ) {
     let above = crate::entity::bubble_column::open_above(ctx.blocks(), pos);
-    let simulates = !mob
-        .controlling_passenger(me.passengers.first().copied())
-        .is_some_and(|rider| rider < crate::entity::FIRST_ENTITY_ID);
+    let simulates = living::controlling_player(me, mob, ctx).is_none();
     if simulates {
         me.delta = crate::entity::bubble_column::entity_speed(me.delta, down, above);
     }
@@ -1129,24 +1198,24 @@ fn inside_between(
     let target = me.make_bounding_box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
     let long_move =
         from.distance_to_sqr(to) > 0.999_990_000_000_252_6_f64 * 0.999_990_000_000_252_6;
-    // 先收集要访问的格子和迭代号，再逐个处理：处理会改实体，扫描本身只读。
-    let mut cells: Vec<(BlockPos, i32)> = Vec::new();
-    for_each_block_intersected_between(from, to, target, &mut |pos, iteration| {
-        if iteration >= max {
-            return false;
-        }
-        cells.push((pos, iteration));
-        true
-    });
     let mut last = 0;
-    for (pos, iteration) in cells {
-        if !living::is_alive(me, mob) {
-            break;
+    let debug = ctx.blocks().debug_intersections();
+    for_each_block_intersected_between(from, to, target, &mut |pos, iteration| {
+        if iteration >= max || !living::is_alive(me, mob) {
+            return false;
         }
         last = iteration;
         let state = ctx.blocks().block_state(pos);
         if state.is_air() {
-            continue;
+            if debug {
+                ctx.emit(
+                    crate::entity::ctx::Command::DebugIntersection(
+                        crate::game_event::registry::DebugEvent::intersection(pos, false, false),
+                    ),
+                    me,
+                );
+            }
+            return true;
         }
         let inside = shape::entity_inside_boxes(state, pos, entity_context(me, mob));
         let from_box = me.make_bounding_box_at(from);
@@ -1156,8 +1225,16 @@ fn inside_between(
         let in_fluid = !fluid.is_empty()
             && fluid_box(ctx.blocks(), pos, fluid)
                 .is_some_and(|bounds| from_box.collided_along_vector(to.subtract(from), &[bounds]));
+        if debug {
+            ctx.emit(
+                crate::entity::ctx::Command::DebugIntersection(
+                    crate::game_event::registry::DebugEvent::intersection(pos, in_block, in_fluid),
+                ),
+                me,
+            );
+        }
         if !(in_block || in_fluid) || visited.contains(&pos) {
-            continue;
+            return true;
         }
         visited.push(pos);
         if in_block {
@@ -1189,7 +1266,8 @@ fn inside_between(
                 collector.apply(EffectType::Extinguish);
             }
         }
-    }
+        true
+    });
     last + 1
 }
 
@@ -1235,6 +1313,20 @@ fn entity_inside(
             DamageSource::environment(DamageKind::Cactus),
             1.0,
         );
+    } else if state.is_a(BlockAncestor::CampfireBlock) {
+        // `CampfireBlock.entityInside`：点着时当场 `hurt(campfire, fireDamage)`，营火 1、
+        // 灵魂营火 2。
+        // `CampfireBlock.entityInside`: when lit, `hurt(campfire, fireDamage)` right away, 1 for a
+        // campfire and 2 for a soul campfire.
+        if state.try_get(LIT).unwrap_or(false) {
+            living::hurt_server(
+                me,
+                mob,
+                ctx,
+                DamageSource::environment(DamageKind::Campfire),
+                campfire_damage(state),
+            );
+        }
     } else if state.is(blocks::HONEY_BLOCK) {
         honey_slide(me, mob, ctx, pos);
     } else if state.is(blocks::SWEET_BERRY_BUSH)
@@ -1662,9 +1754,7 @@ pub(crate) fn play_mob_splash_sound(me: &mut Entity, mob: &mut Mob, splash: Spla
 pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let &first = me.passengers.first()?;
     if first < crate::entity::FIRST_ENTITY_ID {
-        return mob
-            .controlling_passenger(Some(first))
-            .map(|_| rider_delta(ctx, first));
+        return living::controlling_player(me, mob, ctx).map(|rider| rider.delta);
     }
     if mob.no_ai {
         return None;
@@ -1778,6 +1868,39 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// `CampfireBlock.entityInside`：点着的营火让活体受 1 点 `campfire` 伤害，灵魂营火 2 点；
+    /// 熄灭的什么都不做。火焰免疫的生物不受伤（`campfire` 在 `#is_fire` 里）。
+    ///
+    /// `CampfireBlock.entityInside`: a lit campfire deals 1 `campfire` damage to the living, a soul
+    /// campfire 2; an unlit one does nothing. Fire-immune mobs take none (`campfire` is in
+    /// `#is_fire`).
+    #[test]
+    fn lit_campfires_hurt_living_mobs_by_their_fire_damage() {
+        use crate::entity::mob::MobType;
+
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cases = [
+            (blocks::CAMPFIRE, true, MobType::Cow, 1.0),
+            (blocks::SOUL_CAMPFIRE, true, MobType::Cow, 2.0),
+            (blocks::CAMPFIRE, false, MobType::Cow, 0.0),
+            (blocks::SOUL_CAMPFIRE, true, MobType::Blaze, 0.0),
+        ];
+        for (block, lit, kind, expected) in cases {
+            let state = BlockState(block).with(LIT, lit);
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let mut ctx = PreciseCtx::new(&mut world, entity.id);
+            entity.with_mob(|me, mob| {
+                let health = mob.health;
+                entity_inside(me, mob, &mut ctx, state, pos, &mut Collector::default());
+                assert_eq!(health - mob.health, expected, "{block} {lit} {kind:?}");
+            });
+        }
+        assert!(DamageKind::Campfire.is_fire());
     }
 
     const EGG_POS: BlockPos = BlockPos::new(0, 63, 0);
@@ -2077,6 +2200,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn inside_visits_observe_the_step_budget_and_keep_contact_order() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        for x in 0..=2 {
+            level.set(BlockPos::new(x, 64, 0), BlockState(blocks::WATER));
+        }
+        let from = Vec3::new(0.5, 64.0, 0.5);
+        let to = Vec3::new(2.5, 64.0, 0.5);
+        let mut me = Entity::by_mob_type(super::super::MobType::Cow, from);
+        let mut mob = me.kind.mob_mut().cloned().unwrap();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        let mut visited = Vec::new();
+        let mut collector = Collector::default();
+        for budget in [1, 16, 16] {
+            inside_between(
+                &mut me,
+                &mut mob,
+                &mut ctx,
+                from,
+                to,
+                &mut visited,
+                budget,
+                &mut collector,
+            );
+            if budget == 1 {
+                assert_eq!(visited, [BlockPos::new(0, 64, 0)]);
+            }
+        }
+        assert_eq!(
+            visited,
+            [
+                BlockPos::new(0, 64, 0),
+                BlockPos::new(1, 64, 0),
+                BlockPos::new(2, 64, 0)
+            ]
+        );
+    }
+
     /// `PowderSnowBlock.entityInside`：活体脚下那一格也是细雪、`getKnownMovement()` 水平在动时，
     /// 世界随机数 `nextBoolean()` 为真就发一个雪花粒子，位置是 `(getX(), 细雪格 y + 1, getZ())`，
     /// 两个水平速度在 ±0.083333336 以内；不动时不发也不取数。
@@ -2127,6 +2290,81 @@ mod tests {
         for (flake, position) in flakes {
             assert_eq!(flake.position, Vec3::new(position.x, 65.0, position.z));
             assert!(flake.x_speed.abs() <= 0.083_333_336 && flake.z_speed.abs() <= 0.083_333_336);
+        }
+    }
+
+    #[test]
+    fn steering_item_switches_between_mount_ai_and_ridden_travel() {
+        use super::super::{MobType, goals, throttle::test_player};
+        use crate::entity::ctx::ThrottlePlan;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        let position = Vec3::new(0.5, 64., 0.5);
+        for (kind, stick, wrong) in [
+            (
+                MobType::Pig,
+                items::CARROT_ON_A_STICK,
+                items::WARPED_FUNGUS_ON_A_STICK,
+            ),
+            (
+                MobType::Strider,
+                items::WARPED_FUNGUS_ON_A_STICK,
+                items::CARROT_ON_A_STICK,
+            ),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut rider = test_player(7, position);
+            rider.yaw = 90.;
+            rider.pitch = 30.;
+            rider.delta = Vec3::new(0.25, 0., 0.);
+            level.players.push(rider);
+            let mut mount = Entity::by_mob_type(kind, position);
+            mount.passengers = vec![7].into();
+            let mob = mount.kind.mob_mut().unwrap();
+            mob.equipment
+                .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+            mob.pig_steering.boosting = true;
+            mob.pig_steering.boost_time_total = 140;
+            let mut boosts = 0;
+            for (main, off, controlled) in [
+                (0, 0, false),
+                (stick, 0, true),
+                (wrong, 0, false),
+                (wrong, stick, true),
+                (0, 0, false),
+            ] {
+                level.players[0].main_hand = main;
+                level.players[0].off_hand = off;
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, mount.id);
+                let mob = mount.kind.mob().unwrap();
+                assert_eq!(
+                    goals::has_controlling_passenger(&mount, mob, &ctx),
+                    controlled,
+                    "{kind:?} {main}/{off}"
+                );
+                assert_eq!(
+                    splash_controller(&mount, mob, &ctx),
+                    controlled.then_some(rider.delta)
+                );
+                mount.delta = Vec3::new(0.25, 0., 0.);
+                let x = mount.position.x;
+                living::tick(&mut mount, &mut ctx, ThrottlePlan::FULL);
+                boosts += i32::from(controlled);
+                let mob = mount.kind.mob().unwrap();
+                assert_eq!(mob.pig_steering.boost_time, boosts);
+                if controlled {
+                    assert_eq!(mount.y_rot, 90.);
+                    assert_eq!(mob.x_rot, 15.);
+                    assert_eq!(mount.delta, Vec3::default());
+                    assert_eq!(x, mount.position.x);
+                } else {
+                    assert_ne!(x, mount.position.x);
+                    assert!(mob.no_action_time > 0);
+                }
+            }
         }
     }
 

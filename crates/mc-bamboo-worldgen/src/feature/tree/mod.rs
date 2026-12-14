@@ -79,13 +79,30 @@ pub struct TreeFeature {
     config: TreeConfig,
 }
 
+fn shared_provider(key: &str) -> Option<&'static Value> {
+    crate::Worldgen::shared()
+        .ok()?
+        .features()
+        .state_provider(key)
+}
+
 impl TreeFeature {
     /// 解析配置；含未移植的部分时返回 `None`。
     ///
     /// Parse the config; `None` when it uses an unported part.
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &shared_provider)
+    }
+
+    /// 按当前世界的注册表解析方块状态提供器。
+    ///
+    /// Resolve block state providers against the current world's registry.
+    pub(in crate::feature) fn parse_with<'a>(
+        config: &Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         Some(Self {
-            config: TreeConfig::parse(config)?,
+            config: TreeConfig::parse_with(config, lookup)?,
         })
     }
 
@@ -312,16 +329,6 @@ fn is_vine(world: &FeatureWorld<'_>, pos: Pos) -> bool {
     });
     let state = world.get_block(pos.0, pos.1, pos.2);
     vine.is_some() && block_id_of_state(state) == vine
-}
-
-/// `soil_beneath_tree` 规则里的 `cannot_replace_below_tree_trunk` 标签。
-///
-/// The `cannot_replace_below_tree_trunk` tag of the `soil_beneath_tree` rule.
-pub(crate) fn cannot_replace_below_trunk(state: u32) -> bool {
-    block_tagged(
-        state,
-        mc_bamboo_data::tags::block_tags::CANNOT_REPLACE_BELOW_TREE_TRUNK,
-    )
 }
 
 /// `BlockState.getValue` 的属性读取；方块没有这个属性时返回 `None`。

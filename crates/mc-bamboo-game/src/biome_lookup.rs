@@ -22,11 +22,21 @@
 
 use std::cell::{Cell, RefCell};
 
-use mc_bamboo_core::BlockPos;
-use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_core::{BlockPos, ChunkPos};
+use mc_bamboo_world::{chunk::Chunk, palette::PaletteView, store::ChunkStore};
 use mc_bamboo_worldgen::{biome::MultiNoiseBiomeSource, biome_manager};
 
 use crate::world_options::{LevelType, WorldGenConfig};
+
+pub(crate) type Sources =
+    RefCell<Vec<(i64, LevelType, mc_bamboo_core::DimId, MultiNoiseBiomeSource)>>;
+
+fn with_sources<T>(config: &WorldGenConfig, f: impl FnOnce(&Sources) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.biome_sources.get_or_default()),
+        None => UNCACHED_SOURCES.with(f),
+    }
+}
 
 thread_local! {
     /// 上一次算过的 `(世界种子, obfuscateSeed)`。SHA-256 一次几百纳秒，查群系的热路径不能
@@ -49,15 +59,15 @@ thread_local! {
     /// `getUncachedNoiseBiome` 查的那份群系参数表：R 树和生成用的共用，`lastResult` 自己
     /// 一份、跨查询保留。官方 R 树的 `lastResult` 是按线程的 `ThreadLocal`，区块生成在工作
     /// 线程上推进它，主线程上只有这类单点查询推进它；平局时选哪一条取决于这串历史，所以
-    /// 这里既不和生成共用槽，也不每次清零。按 `(种子, 世界类型)` 存。
+    /// 这里既不和生成共用槽，也不每次清零。按世界、种子、世界类型和维度存。
     ///
     /// The parameter list `getUncachedNoiseBiome` searches: the R-tree is shared with
     /// generation, the `lastResult` is its own and persists across queries. Vanilla's
     /// `lastResult` is a per-thread `ThreadLocal`; generation advances it on worker threads
     /// while only such single-point queries advance it on the main thread, and ties depend
     /// on that history, so the slot is neither shared with generation nor reset per query.
-    /// Keyed by `(seed, level type)`.
-    static UNCACHED_SOURCES: RefCell<Vec<(i64, LevelType, MultiNoiseBiomeSource)>> =
+    /// Keyed by world, seed, level type and dimension.
+    static UNCACHED_SOURCES: Sources =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -95,7 +105,46 @@ pub struct LevelBiomes<'a> {
     zoom_seed: i64,
 }
 
+// 两个候选高度按 Chunk::noise_biome 夹进世界，涉及的段都要只有同一个群系。
+// Clamp both heights as in Chunk::noise_biome. Every section touched must be uniform.
+fn uniform_biome(chunk: &Chunk, y: i32) -> Option<u32> {
+    let min = chunk.height().min_y() >> 2;
+    let max = min + (chunk.height().height() >> 2) - 1;
+    let section = |qy: i32| ((qy.clamp(min, max) - min) >> 2) as usize;
+    let lower = section(y);
+    let upper = section(y + 1);
+    let palette = |index: usize| chunk.sections()[index].biomes().palette();
+    let PaletteView::Single(id) = palette(lower) else {
+        return None;
+    };
+    (lower == upper || palette(upper) == PaletteView::Single(id)).then_some(id)
+}
+
 impl<'a> LevelBiomes<'a> {
+    pub(crate) fn climate(
+        &self,
+        pos: BlockPos,
+    ) -> mc_bamboo_worldgen::biome_temperature::BiomeClimate {
+        let id = self.biome(pos);
+        match self.world_gen.biomes() {
+            Some(table) => table.climate(id).unwrap_or_default(),
+            None => mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(id as i32),
+        }
+    }
+
+    pub(crate) fn snow_golem_melts(&self, pos: BlockPos, base: bool) -> bool {
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(self.noise_biome_at(pos))
+                .and_then(|s| s.snow_golem_melts)
+                .unwrap_or(base);
+        }
+        base || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
+            .get(self.noise_biome_at(pos) as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub fn new(chunks: &'a ChunkStore, world_gen: &'a WorldGenConfig) -> Self {
         Self::with_zoom_seed(chunks, world_gen, zoom_seed(world_gen.seed))
     }
@@ -125,11 +174,44 @@ impl<'a> LevelBiomes<'a> {
                 trace.push(pos);
             }
         });
-        let (quart_x, quart_y, quart_z) = CORNERS.with(|corners| match corners.try_borrow_mut() {
-            Ok(mut corners) => corners.fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
-            Err(_) => biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
-        });
-        self.noise_biome(quart_x, quart_y, quart_z)
+        let corner = || {
+            CORNERS.with(|corners| match corners.try_borrow_mut() {
+                Ok(mut corners) => corners.fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+                Err(_) => biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+            })
+        };
+        // 跨柱时也要核对对角柱。少一柱就要先选角，未加载处的群系源
+        // 仍须按原顺序更新 lastResult。
+        // Check the diagonal too. A missing column requires the selected corner
+        // so the uncached biome source updates lastResult in the original order.
+        let x = pos.x.wrapping_sub(2) >> 2;
+        let y = pos.y.wrapping_sub(2) >> 2;
+        let z = pos.z.wrapping_sub(2) >> 2;
+        let base = ChunkPos::new(x >> 2, z >> 2);
+        if let Some(chunk) = self.chunks.edited(base) {
+            let cross_x = x & 3 == 3;
+            let cross_z = z & 3 == 3;
+            if let Some(id) = uniform_biome(chunk, y) {
+                let agrees = |dx, dz| {
+                    self.chunks
+                        .edited(ChunkPos::new(base.x + dx, base.z + dz))
+                        .and_then(|other| uniform_biome(other, y))
+                        == Some(id)
+                };
+                if (!cross_x || agrees(1, 0))
+                    && (!cross_z || agrees(0, 1))
+                    && (!cross_x || !cross_z || agrees(1, 1))
+                {
+                    return id;
+                }
+            }
+            if !cross_x && !cross_z {
+                let (qx, qy, qz) = corner();
+                return chunk.noise_biome(qx, qy, qz);
+            }
+        }
+        let (qx, qy, qz) = corner();
+        self.noise_biome(qx, qy, qz)
     }
 
     /// `LevelReader.getNoiseBiome(quartX, quartY, quartZ)`。
@@ -161,7 +243,7 @@ pub fn uncached_noise_biome(
     quart_y: i32,
     quart_z: i32,
 ) -> u32 {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         return config.flat.biome;
     }
     crate::worldgen::with_generator(config, |generator| {
@@ -170,23 +252,28 @@ pub fn uncached_noise_biome(
         let Some(multi_noise) = generator.biome_source().multi_noise() else {
             return Ok(generator.uncached_noise_biome(quart_x, quart_y, quart_z));
         };
-        UNCACHED_SOURCES.with(|sources| {
+        with_sources(config, |sources| {
             let mut sources = sources.borrow_mut();
-            let key = (config.seed, config.level_type);
+            let key = (config.seed, config.level_type, config.dimension);
             let index = match sources
                 .iter()
-                .position(|(seed, level, _)| (*seed, *level) == key)
+                .position(|(seed, level, dim, _)| (*seed, *level, *dim) == key)
             {
                 Some(index) => index,
                 None => {
-                    sources.push((key.0, key.1, multi_noise.fork()));
+                    sources.push((key.0, key.1, key.2, multi_noise.fork()));
                     sources.len() - 1
                 }
             };
-            Ok(generator.uncached_noise_biome_in(&sources[index].2, quart_x, quart_y, quart_z))
+            Ok(generator.uncached_noise_biome_in(&sources[index].3, quart_x, quart_y, quart_z))
         })
     })
-    .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+    .unwrap_or_else(|_| {
+        config
+            .biomes()
+            .and_then(|table| table.id("minecraft:plains"))
+            .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+    })
 }
 
 /// 对拍用：清掉这个线程上 `getUncachedNoiseBiome` 那份 R 树的 `lastResult`，让两边从同一个
@@ -196,9 +283,9 @@ pub fn uncached_noise_biome(
 /// both sides query in the same order from the same start.
 #[doc(hidden)]
 pub fn reset_uncached_biome_state(config: &WorldGenConfig) {
-    UNCACHED_SOURCES.with(|sources| {
-        for (seed, level, source) in sources.borrow().iter() {
-            if (*seed, *level) == (config.seed, config.level_type) {
+    with_sources(config, |sources| {
+        for (seed, level, dim, source) in sources.borrow().iter() {
+            if (*seed, *level, *dim) == (config.seed, config.level_type, config.dimension) {
                 source.reset();
             }
         }
@@ -220,7 +307,7 @@ pub fn generated_biome_store(
     let mut store = ChunkStore::loaded();
     for &pos in chunks {
         let generated = crate::worldgen::generate_biomes(config, pos.x, pos.z)?;
-        let column = crate::worldgen::build_region_column(&generated)?;
+        let column = crate::worldgen::build_region_column_in(&generated, config.biome_count())?;
         store.mark_loaded(pos);
         store
             .insert_column(pos, Box::new(column.chunk_column().clone()))
@@ -231,7 +318,6 @@ pub fn generated_biome_store(
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_core::ChunkPos;
     use mc_bamboo_data::registries::biome;
 
     use super::*;
@@ -250,6 +336,88 @@ mod tests {
             assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
             // 第二次读缓存，答案不变。 / The cached second read agrees.
             assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
+        }
+    }
+
+    #[test]
+    fn uniform_sections_and_boundaries_match_the_selected_corner() {
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let config = WorldGenConfig::default();
+        let mut store = ChunkStore::loaded();
+        let pos = ChunkPos::new(-1, -1);
+        store.load(pos, Box::new(ChunkColumn::from_template()));
+        store.resolve_biomes(pos, |cell, _| {
+            if cell.y < 0 || (cell.x == -8 && cell.y == 4) {
+                biome::PLAINS as u32
+            } else {
+                biome::DESERT as u32
+            }
+        });
+        let biomes = LevelBiomes::new(&store, &config);
+        for y in [
+            i32::MIN,
+            -65,
+            -63,
+            -32,
+            -2,
+            -1,
+            0,
+            1,
+            4,
+            6,
+            15,
+            16,
+            18,
+            319,
+            322,
+            i32::MAX,
+        ] {
+            for x in -18..=2 {
+                for z in -18..=2 {
+                    let (qx, qy, qz) = biome_manager::fiddled_corner(biomes.zoom_seed, x, y, z);
+                    let pos = BlockPos::new(x, y, z);
+                    assert_eq!(biomes.biome(pos), biomes.noise_biome(qx, qy, qz), "{pos:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uniform_neighbors_include_the_diagonal_and_upper_section() {
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let config = WorldGenConfig::default();
+        let mut store = ChunkStore::loaded();
+        for x in -1..=0 {
+            for z in -1..=0 {
+                store.load(ChunkPos::new(x, z), Box::new(ChunkColumn::from_template()));
+            }
+        }
+        let diagonal = ChunkPos::new(0, 0);
+        for changed in [false, true] {
+            if changed {
+                store.resolve_biomes(
+                    diagonal,
+                    |pos, id| {
+                        if pos.y >= 0 { biome::DESERT as u32 } else { id }
+                    },
+                );
+            }
+            let biomes = LevelBiomes::new(&store, &config);
+            let mut found_desert = false;
+            for x in -2..=1 {
+                for z in -2..=1 {
+                    for y in -2..=5 {
+                        let pos = BlockPos::new(x, y, z);
+                        let (qx, qy, qz) = biome_manager::fiddled_corner(biomes.zoom_seed, x, y, z);
+                        let expected = biomes.noise_biome(qx, qy, qz);
+                        assert_eq!(biomes.biome(pos), expected, "{pos:?}");
+                        found_desert |= expected == biome::DESERT as u32;
+                    }
+                }
+            }
+            assert_eq!(found_desert, changed);
         }
     }
 

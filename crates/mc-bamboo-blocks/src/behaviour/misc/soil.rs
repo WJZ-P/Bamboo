@@ -102,17 +102,35 @@ impl Behaviour for Farmland {
         let moisture = state.get(MOISTURE);
         if is_near_water(world, pos) || world.is_raining_at(pos.above()) {
             if moisture < MAX_MOISTURE {
-                world.set_block(pos, state.with(MOISTURE, MAX_MOISTURE), UPDATE_CLIENTS);
+                set_moisture(world, pos, state, MAX_MOISTURE);
             }
         } else if moisture > 0 {
-            world.set_block(pos, state.with(MOISTURE, moisture - 1), UPDATE_CLIENTS);
+            set_moisture(world, pos, state, moisture - 1);
         } else if !world
             .block_state(pos.above())
             .is_tagged(block_tags::MAINTAINS_FARMLAND)
+            && !world.vetoes_fade(pos, default_state(field_block(state.block(), "baseBlock")))
         {
             turn_to_base_block(state, world, pos);
         }
     }
+}
+
+/// 改耕地湿度，先问世界方块事件（Paper 的 `MoistureChangeEvent`），拒绝时不改。
+///
+/// Change farmland moisture after asking listeners (`MoistureChangeEvent`).
+fn set_moisture(world: &mut World, pos: BlockPos, state: BlockState, moisture: i32) {
+    let proposed = state.with(MOISTURE, moisture);
+    if world.watches(crate::block_hooks::MOISTURE)
+        && world.vetoes(crate::block_hooks::BlockChange::Moisture {
+            pos,
+            previous: state,
+            proposed,
+        })
+    {
+        return;
+    }
+    world.set_block(pos, proposed, UPDATE_CLIENTS);
 }
 
 /// `FarmlandBlock.isNearWater`：水平 4 格、同层和上面一层里有水。

@@ -1,0 +1,8 @@
+[
+{"name": "storm_sky_light_level", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:gameplay/sky_light_level", "value": 10.329926}}},
+{"name": "storm_sky_light_factor", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:visual/sky_light_factor", "value": 0.5278472}}},
+{"name": "storm_star_brightness", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:visual/star_brightness", "value": 0.013657186}}},
+{"name": "storm_bees_stay_in_hive", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:gameplay/bees_stay_in_hive", "value": true}}},
+{"name": "storm_clear_sky_light_factor", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:visual/sky_light_factor", "value": 1.0}}},
+{"name": "storm_sky_color", "item": "minecraft:stone", "modifier": {"type": "minecraft:set_count", "count": 5, "condition": {"type": "minecraft:environment_attribute_check", "attribute": "minecraft:visual/sky_color", "value": "#45536e"}}}
+]

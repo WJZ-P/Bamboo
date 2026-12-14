@@ -17,23 +17,21 @@
 //! biome table, check distance/light/block/collision rules, then `finalizeSpawn` and
 //! spawn the group. Random draws follow vanilla order.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap, ops::Range};
+
+use foldhash::fast::RandomState;
 
 use mc_bamboo_core::{Axis, BlockPos, ChunkPos, LightLayer, Vec3, mth};
 use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_data::blocks::{CACTUS, LAVA, LAVA_CAULDRON, MAGMA_BLOCK, POWDER_SNOW};
-use mc_bamboo_data::spawning::{self, MobCategory, MobSpawnSettings, MobSpawnerDef};
+use mc_bamboo_data::spawning::{MobCategory, MobSpawnerDef};
 use mc_bamboo_data::tags::{block_tags, fluid_tags};
 
 #[cfg(test)]
 use super::timing::record_structure_query;
 use super::{MobType, spawn};
 use crate::{
-    entity::{
-        Entity,
-        ctx::{BlockView, PlayerView},
-        store::KindPublic,
-    },
+    entity::{Entity, ctx::BlockView, store::KindPublic},
     shape::{Aabb, CollisionContext},
     state::{BlockState, LIT},
     world::World,
@@ -100,22 +98,64 @@ impl PointCharge {
 /// One tick's spawn bookkeeping, vanilla `NaturalSpawner.SpawnState`.
 pub struct SpawnState {
     spawnable_chunk_count: i32,
+    /// 边界只在刻间推进，整轮候选共用同一份整数方块范围。
+    /// The border advances between ticks. All candidates use the same block bounds.
+    border: crate::BlockBox,
     counts: [i32; 8],
     potential: Vec<PointCharge>,
     /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`；下标和 `players` 对齐。
     /// Per-player per-category counts, indexed like `players`.
     player_counts: Vec<[i32; 8]>,
-    /// 这一刻的玩家快照，`ChunkMap.getPlayersCloseForSpawning` 用它。
-    players: Vec<PlayerView>,
-    /// `LocalMobCapCalculator.playersNearChunk`：区块附近的玩家（`players` 的下标），
-    /// 一刻之内第一次问到时算、之后照抄（官方同样 `computeIfAbsent`）。
-    /// The players near each chunk (indices into `players`), computed on first
-    /// use within the tick and reused, like vanilla's `computeIfAbsent`.
-    players_near: HashMap<ChunkPos, Vec<u32>>,
+    /// 和 `player_counts` 对齐：第 i 位是这名玩家第 i 类已经到了上限。计数一刻之内只增不减，
+    /// 所以位只置不清，和 `player_counts` 一起在 [`Self::add_mob`] 里维护。
+    /// Parallel to `player_counts`: bit i is set once the player's count of category i
+    /// reached its cap. Counts only grow within a tick, so bits are only ever set.
+    full: Vec<u8>,
+    /// 这一刻已经记进来的生物数，[`spawn_for_chunk`] 拿它判断计数变没变。
+    /// Mobs added so far this tick; [`spawn_for_chunk`] uses it to see whether counts moved.
+    added: u32,
+    /// 附近玩家和最近距离只读坐标，按原顺序紧排非旁观者的位置。
+    /// Both searches need only positions, in the original non-spectator order.
+    players: Vec<Vec3>,
+    nearby: NearbyPlayers,
     /// 上一个查询点，`SpawnState.lastCheckedPos` / `lastCheckedType` / `lastCharge`。
     last_checked_pos: Option<BlockPos>,
     last_checked_type: Option<MobType>,
     last_charge: f64,
+}
+
+#[derive(Default)]
+struct NearbyPlayers {
+    /// `LocalMobCapCalculator.playersNearChunk`：区块附近的玩家（`players` 的下标），
+    /// 一刻之内第一次问到时算、之后照抄（官方同样 `computeIfAbsent`）。
+    /// The players near each chunk (indices into `players`), computed on first
+    /// use within the tick and reused, like vanilla's `computeIfAbsent`.
+    by_chunk: HashMap<ChunkPos, Range<usize>, RandomState>,
+    /// 同一刻只追加。别处生成生物时可能扩容，因此按范围取，不留切片。
+    /// Append-only for this tick. Store ranges since spawning elsewhere may grow the buffer.
+    indices: Vec<u32>,
+}
+
+thread_local! {
+    static NEARBY: Cell<Option<NearbyPlayers>> = const { Cell::new(None) };
+}
+
+impl Drop for SpawnState {
+    fn drop(&mut self) {
+        // 每线程最多留一组空缓冲。大岛的临时峰值不常驻，小岛也不用反复清空巨表。
+        // Keep one empty pair per thread. Discard unusually large peaks so small
+        // islands do not repeatedly clear oversized tables.
+        if self.nearby.by_chunk.is_empty()
+            || self.nearby.by_chunk.capacity() > 16_384
+            || self.nearby.indices.capacity() > 131_072
+        {
+            return;
+        }
+        let mut nearby = std::mem::take(&mut self.nearby);
+        nearby.by_chunk.clear();
+        nearby.indices.clear();
+        let _ = NEARBY.try_with(|slot| slot.set(Some(nearby)));
+    }
 }
 
 impl SpawnState {
@@ -130,21 +170,25 @@ impl SpawnState {
     pub fn create(world: &World, spawnable_chunk_count: i32) -> Self {
         let mut state = Self {
             spawnable_chunk_count,
+            border: world.world_border().block_box(),
             counts: [0; 8],
             potential: Vec::new(),
             player_counts: Vec::new(),
+            full: Vec::new(),
+            added: 0,
             players: Vec::new(),
-            players_near: HashMap::new(),
+            nearby: NEARBY.take().unwrap_or_default(),
             last_checked_pos: None,
             last_checked_type: None,
             last_charge: 0.0,
         };
         world.for_each_player(&mut |player| {
             if !player.spectator {
-                state.players.push(*player);
+                state.players.push(player.position);
             }
         });
         state.player_counts = vec![[0; 8]; state.players.len()];
+        state.full = vec![full_at_zero(); state.players.len()];
         let entities = world.level().entities_table();
         for public in entities.iter_public() {
             if public.removed {
@@ -164,7 +208,7 @@ impl SpawnState {
                 continue;
             }
             let pos = BlockPos::containing(public.position);
-            if let Some(cost) = settings_at(world, pos).spawn_cost(kind.entity_type()) {
+            if let Some(cost) = spawn_cost_at(world, pos, kind) {
                 state.add_charge(pos, cost.charge);
             }
             state.add_mob(chunk_at(pos), category);
@@ -196,20 +240,56 @@ impl SpawnState {
             .collect()
     }
 
-    /// `canSpawnForCategoryLocal`：附近没有玩家时为假，和官方一样。
-    fn can_spawn_for_category_local(&mut self, category: MobCategory, chunk: ChunkPos) -> bool {
-        let max = category.facts().max_instances;
-        let Self {
-            players_near,
-            players,
-            player_counts,
-            ..
-        } = self;
-        players_near
+    fn chunk_in_bounds(&self, chunk: ChunkPos) -> bool {
+        let x = chunk.x << 4;
+        let z = chunk.z << 4;
+        self.border.contains(BlockPos::new(x, 0, z))
+            && self.border.contains(BlockPos::new(x + 15, 0, z + 15))
+    }
+
+    fn nearby_players(&mut self, chunk: ChunkPos) -> Range<usize> {
+        self.nearby
+            .by_chunk
             .entry(chunk)
-            .or_insert_with(|| players_close_to(players, chunk))
+            .or_insert_with(|| {
+                // 每名玩家的下标都先写进去，离得近才把长度往后挪一格：没有分支，
+                // 近不近的结果跳来跳去也不会猜错。顺序和逐个 `push` 相同。
+                // Write every index and advance the length only for close players:
+                // no branch to mispredict on the scattered answers. Same order as
+                // pushing one by one.
+                let indices = &mut self.nearby.indices;
+                let start = indices.len();
+                indices.resize(start + self.players.len(), 0);
+                let mut end = start;
+                for (i, &pos) in self.players.iter().enumerate() {
+                    indices[end] = i as u32;
+                    end += usize::from(is_close_to_spawn_chunk(pos, chunk));
+                }
+                indices.truncate(end);
+                start..end
+            })
+            .clone()
+    }
+
+    /// `canSpawnForCategoryLocal`：附近没有玩家时为假，和官方一样。
+    #[cfg(test)]
+    fn can_spawn_for_category_local(&self, category: MobCategory, near: Range<usize>) -> bool {
+        let max = category.facts().max_instances;
+        self.nearby.indices[near]
             .iter()
-            .any(|&index| player_counts[index as usize][category.index()] < max)
+            .any(|&index| self.player_counts[index as usize][category.index()] < max)
+    }
+
+    /// 所有类别一起算的 `canSpawnForCategoryLocal`：第 i 位是「附近有人第 i 类还没满」。
+    /// 附近没有玩家时是 0，和官方一样。读的是此刻的计数。
+    ///
+    /// `canSpawnForCategoryLocal` for every category at once: bit i means a nearby
+    /// player still has room in category i. Zero with nobody near, as in vanilla. Reads
+    /// the counts as they are now.
+    fn local_room(&self, near: Range<usize>) -> u8 {
+        self.nearby.indices[near]
+            .iter()
+            .fold(0, |room, &index| room | !self.full[index as usize])
     }
 
     fn add_charge(&mut self, pos: BlockPos, charge: f64) {
@@ -233,18 +313,16 @@ impl SpawnState {
 
     /// `LocalMobCapCalculator.addMob`：这个区块附近的每名玩家，这一类的计数 +1。
     fn add_mob(&mut self, chunk: ChunkPos, category: MobCategory) {
-        let Self {
-            players_near,
-            players,
-            player_counts,
-            ..
-        } = self;
-        for &index in players_near
-            .entry(chunk)
-            .or_insert_with(|| players_close_to(players, chunk))
-            .iter()
-        {
-            player_counts[index as usize][category.index()] += 1;
+        let near = self.nearby_players(chunk);
+        let max = category.facts().max_instances;
+        let bit = 1 << category.index();
+        self.added += 1;
+        for &index in &self.nearby.indices[near] {
+            let count = &mut self.player_counts[index as usize][category.index()];
+            *count += 1;
+            if *count >= max {
+                self.full[index as usize] |= bit;
+            }
         }
     }
 
@@ -252,7 +330,7 @@ impl SpawnState {
     fn can_spawn(&mut self, world: &World, kind: MobType, pos: BlockPos) -> bool {
         self.last_checked_pos = Some(pos);
         self.last_checked_type = Some(kind);
-        let Some(cost) = settings_at(world, pos).spawn_cost(kind.entity_type()) else {
+        let Some(cost) = spawn_cost_at(world, pos, kind) else {
             self.last_charge = 0.0;
             return true;
         };
@@ -265,9 +343,7 @@ impl SpawnState {
         let charge = if self.last_checked_pos == Some(pos) && self.last_checked_type == Some(kind) {
             self.last_charge
         } else {
-            settings_at(world, pos)
-                .spawn_cost(kind.entity_type())
-                .map_or(0.0, |cost| cost.charge)
+            spawn_cost_at(world, pos, kind).map_or(0.0, |cost| cost.charge)
         };
         self.add_charge(pos, charge);
         let category = kind.mob_category();
@@ -281,19 +357,17 @@ impl SpawnState {
     }
 }
 
-fn chunk_at(pos: BlockPos) -> ChunkPos {
-    ChunkPos::new(pos.x >> 4, pos.z >> 4)
+/// 计数为 0 时就已经「满了」的类别：上限不大于 0 的（`MISC` 是 -1）。
+/// The categories already full at a count of zero: caps of zero or less (`MISC` is -1).
+fn full_at_zero() -> u8 {
+    MobCategory::ALL
+        .into_iter()
+        .filter(|category| category.facts().max_instances <= 0)
+        .fold(0, |full, category| full | 1 << category.index())
 }
 
-/// 区块附近的玩家（`ChunkMap.getPlayersCloseForSpawning`），返回 `players` 的下标。
-/// The players near a chunk (`ChunkMap.getPlayersCloseForSpawning`), as indices into `players`.
-fn players_close_to(players: &[PlayerView], chunk: ChunkPos) -> Vec<u32> {
-    players
-        .iter()
-        .enumerate()
-        .filter(|(_, player)| is_close_to_spawn_chunk(player.position, chunk))
-        .map(|(index, _)| index as u32)
-        .collect()
+fn chunk_at(pos: BlockPos) -> ChunkPos {
+    ChunkPos::new(pos.x >> 4, pos.z >> 4)
 }
 
 /// 一刻的刷怪参数，`ServerChunkCache.tickChunks` 从游戏规则和玩家表算出来的部分。
@@ -333,14 +407,49 @@ pub fn spawn_for_chunk(
 ) {
     // `ServerLevel.canSpawnEntitiesInChunk` 的另一半：区块在世界上边界内。
     // The other half of `ServerLevel.canSpawnEntitiesInChunk`: the chunk is in bounds.
-    if !world.world_border().is_within_bounds_chunk(chunk) {
+    if categories.is_empty() || !state.chunk_in_bounds(chunk) {
         return;
     }
+    // 名单不变，计数仍在每个类别开始时读。
+    // Only membership is fixed. Read live counts for each category.
+    let near = params.per_player_cap.then(|| state.nearby_players(chunk));
+    // 间接寻址比连续扫描贵，名单足够短时才试。
+    // Indexed reads cost more than a linear scan. Try only a short list.
+    let shortlist = near
+        .as_ref()
+        .filter(|range| range.len() <= state.players.len() / 4);
+    for_each_open_category(state, near.clone(), categories, |state, category| {
+        spawn_category_for_chunk(world, category, chunk, state, params, shortlist);
+    });
+}
+
+/// `spawnForChunk` 的类别循环：`near` 有名单时，附近玩家这一类都满了就跳过
+/// （`canSpawnForCategoryLocal`）。每个类别开头的上限判定合成一张位掩码，整个区块算一次；
+/// 计数只在 `spawn` 刷出生物时变，刷出了就重算，所以每个类别读到的仍是当时的计数——
+/// 哪怕数据包让一个类别的刷怪表里出现别的类别的生物。
+///
+/// The category loop of `spawnForChunk`: with a `near` list, skip a category in which
+/// every nearby player is full (`canSpawnForCategoryLocal`). The per-category checks
+/// become one mask per chunk. Counts only change when `spawn` spawns something, and
+/// then the mask is recomputed, so every category still sees the counts of its own
+/// moment, even when a data pack puts mobs of another category in a category's table.
+#[inline]
+fn for_each_open_category(
+    state: &mut SpawnState,
+    near: Option<Range<usize>>,
+    categories: &[MobCategory],
+    mut spawn: impl FnMut(&mut SpawnState, MobCategory),
+) {
+    let mut room = near.clone().map(|near| state.local_room(near));
     for &category in categories {
-        if params.per_player_cap && !state.can_spawn_for_category_local(category, chunk) {
+        if room.is_some_and(|room| room & (1 << category.index()) == 0) {
             continue;
         }
-        spawn_category_for_chunk(world, category, chunk, state, params);
+        let added = state.added;
+        spawn(state, category);
+        if state.added != added {
+            room = near.clone().map(|near| state.local_room(near));
+        }
     }
 }
 
@@ -351,13 +460,14 @@ fn spawn_category_for_chunk(
     chunk: ChunkPos,
     state: &mut SpawnState,
     params: &SpawnParams,
+    shortlist: Option<&Range<usize>>,
 ) {
     let min_y = world.min_y();
     let start = random_pos_within(world.random(), chunk, min_y, |x, z| {
         world.world_surface_y(BlockPos::new(x, min_y, z))
     });
     if start.y > world.min_y() {
-        spawn_category_for_position(world, category, chunk, start, state, params);
+        spawn_category_for_position(world, category, chunk, start, state, params, shortlist);
     }
 }
 
@@ -386,6 +496,7 @@ fn spawn_category_for_position(
     start: BlockPos,
     state: &mut SpawnState,
     params: &SpawnParams,
+    shortlist: Option<&Range<usize>>,
 ) {
     let y_start = start.y;
     if world.block_state(start).is_redstone_conductor() {
@@ -407,29 +518,49 @@ fn spawn_category_for_position(
             let pos = BlockPos::new(x, y_start, z);
             let xx = f64::from(x) + 0.5;
             let zz = f64::from(z) + 0.5;
-            let Some(nearest) =
-                nearest_player_distance_sqr(&state.players, xx, f64::from(y_start), zz)
-            else {
+            let Some(nearest) = nearest_player_distance_sqr(
+                &state.players,
+                Vec3::new(xx, f64::from(y_start), zz),
+                shortlist.map(|r| (chunk, &state.nearby.indices[r.clone()])),
+            ) else {
                 continue;
             };
-            if !is_right_distance_to_player_and_spawn_point(world, chunk, pos, nearest, params) {
+            if !is_right_distance_to_player_and_spawn_point(
+                world, chunk, pos, nearest, params, state,
+            ) {
                 continue;
             }
-            if current.is_none() {
+            // 首次抽到的候选一定在当前位置的刷怪表里。到位置检查前只抽组大小，
+            // 没有写世界。沿用上一轮候选时则必须在这一步的位置重新查表。
+            // A fresh draw belongs to this position's table. Only the group size
+            // is sampled before validation, with no world changes. Recheck a
+            // carried candidate at the position reached by each subsequent step.
+            let previous = current;
+            let entry = if let Some(entry) = previous {
+                entry
+            } else {
                 let Some(entry) = random_spawn_mob_at(world, category, pos) else {
                     break;
                 };
                 current = Some(entry);
-                max = sample(entry, world.random());
-            }
-            let entry = current.expect("上面刚填过");
+                max = sample(&entry, world.random());
+                entry
+            };
             // 保留未实现生物的权重和组大小抽取，但不能为它创建实体。
             // Preserve the weight and group-size draw of unimplemented mobs, but do not create them.
             let Some(kind) = MobType::by_entity_type(entry.entity_type) else {
                 break;
             };
             let facts = (nearest, params.sea_level);
-            if !is_valid_spawn_position_for_type(world, category, entry, kind, pos, facts, state) {
+            if !is_valid_spawn_position_for_type(
+                world,
+                category,
+                previous.as_ref(),
+                kind,
+                pos,
+                facts,
+                state,
+            ) {
                 continue;
             }
             let Some(mut entity) = create_mob(world, kind) else {
@@ -469,6 +600,7 @@ fn is_right_distance_to_player_and_spawn_point(
     pos: BlockPos,
     nearest_player_distance_sqr: f64,
     params: &SpawnParams,
+    state: &SpawnState,
 ) -> bool {
     if nearest_player_distance_sqr <= MIN_SPAWN_DISTANCE_SQR {
         return false;
@@ -485,15 +617,14 @@ fn is_right_distance_to_player_and_spawn_point(
     }
     let chunk_pos = chunk_at(pos);
     chunk_pos == chunk
-        || (world.level().chunk_ticks_entities(chunk_pos)
-            && world.world_border().is_within_bounds_chunk(chunk_pos))
+        || (world.level().chunk_ticks_entities(chunk_pos) && state.chunk_in_bounds(chunk_pos))
 }
 
 /// `NaturalSpawner.isValidSpawnPostitionForType`。
 fn is_valid_spawn_position_for_type(
     world: &mut World,
     category: MobCategory,
-    entry: &MobSpawnerDef,
+    previous: Option<&MobSpawnerDef>,
     kind: MobType,
     pos: BlockPos,
     (nearest_player_distance_sqr, sea_level): (f64, i32),
@@ -506,10 +637,12 @@ fn is_valid_spawn_position_for_type(
     if !kind.can_spawn_far_from_player() && nearest_player_distance_sqr > despawn * despawn {
         return false;
     }
-    if !can_spawn_mob_at(world, category, entry, pos) {
+    if let Some(entry) = previous
+        && !can_spawn_mob_at(world, category, entry, pos)
+    {
         return false;
     }
-    if !spawn_placement_ok(world, kind, pos) {
+    if !spawn_placement_at(world, kind, pos, state.border.contains(pos)) {
         return false;
     }
     if !check_spawn_rules(world, kind, pos, sea_level) {
@@ -537,7 +670,7 @@ fn can_spawn_mob_at(
 ///
 /// `NaturalSpawner.mobsAt`: check the whole-box fortress rule and structure overrides
 /// before falling back to the biome table.
-fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [MobSpawnerDef] {
+fn mobs_at<'a>(world: &'a World, category: MobCategory, pos: BlockPos) -> &'a [MobSpawnerDef] {
     structure_spawn_override_timed(world, pos, category)
         .unwrap_or_else(|| world.level().natural_spawn_table(pos, category))
 }
@@ -547,32 +680,45 @@ fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [Mob
 /// One virtual call in production; the test build also records the query and its cost.
 #[cfg(not(test))]
 #[inline(always)]
-fn structure_spawn_override_timed(
-    world: &World,
+fn structure_spawn_override_timed<'a>(
+    world: &'a World,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'a [MobSpawnerDef]> {
     world.level().structure_spawn_override(pos, category)
 }
 
 #[cfg(test)]
 #[inline(always)]
-fn structure_spawn_override_timed(
-    world: &World,
+fn structure_spawn_override_timed<'a>(
+    world: &'a World,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'a [MobSpawnerDef]> {
     let started = std::time::Instant::now();
     let table = world.level().structure_spawn_override(pos, category);
     record_structure_query!(started.elapsed().as_nanos() as u64);
     table
 }
 
-/// `NATURAL_MOB_SPAWNS` 使用全分辨率群系。
+/// `getRoughBiome(pos).getMobSettings().getMobSpawnCost(type)`，按本世界的群系表和刷怪时间线
+/// 查（`Level::natural_spawn_cost`）。本世界哪个群系、哪条时间线都没给这种生物记代价时不查
+/// 群系：`createState` 每刻每只生物都要问一次，查群系没有副作用。
 ///
-/// `NATURAL_MOB_SPAWNS` uses the full-resolution biome.
-fn settings_at(world: &World, pos: BlockPos) -> MobSpawnSettings {
-    spawning::for_biome_id(world.biome_id(pos))
+/// Vanilla's per-biome spawn cost, from this world's biome table and spawn timelines
+/// (`Level::natural_spawn_cost`). Skip the biome lookup for types nothing in this world
+/// charges: `createState` asks for every mob every tick, and the lookup has no side effects.
+fn spawn_cost_at(
+    world: &World,
+    pos: BlockPos,
+    kind: MobType,
+) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+    let entity_type = kind.entity_type();
+    let level = world.level();
+    if !level.charges_natural_spawn_cost(entity_type) {
+        return None;
+    }
+    level.natural_spawn_cost(pos, entity_type)
 }
 
 /// `NaturalSpawner.getRandomSpawnMobAt`：先抽完整刷怪表，再由调用方决定能否生成。
@@ -582,10 +728,14 @@ fn random_spawn_mob_at(
     world: &mut World,
     category: MobCategory,
     pos: BlockPos,
-) -> Option<&'static MobSpawnerDef> {
+) -> Option<MobSpawnerDef> {
+    thread_local! {
+        static REDUCED: spawn::BiomeTagMemo = const { Cell::new(None) };
+    }
     if category == MobCategory::WaterAmbient
-        && biome_tag_contains(
-            "minecraft:reduced_water_ambient_spawns",
+        && spawn::memo_biome_tag_contains(
+            &REDUCED,
+            "minecraft:reduce_water_ambient_spawns",
             world.biome_id(pos),
         )
         && world.random().next_float() < 0.98
@@ -593,7 +743,7 @@ fn random_spawn_mob_at(
         return None;
     }
     let table = mobs_at(world, category, pos);
-    pick(table, world.random())
+    pick(table, world.random()).copied()
 }
 
 /// 官方 `WeightedList.getRandom`：`nextInt(总权重)` 之后按累减权重挑一项。
@@ -631,32 +781,53 @@ pub fn sample(entry: &MobSpawnerDef, random: &dyn crate::random::RandomSource) -
     }
 }
 
-/// 已支持的自然生成生物使用 `SpawnPlacements` 的 `ON_GROUND`。
-///
-/// The modelled natural spawns use the `ON_GROUND` placement.
+/// 分开重放登记的放置类型和生成规则，避免后者掩盖前者的差异。
+/// Replay placement and spawn rules separately so a rule rejection cannot mask placement.
+#[cfg(feature = "oracle-samples")]
+pub fn sample_spawn_checks(
+    world: &World,
+    kind: MobType,
+    pos: BlockPos,
+    sea_level: i32,
+) -> [bool; 2] {
+    [
+        spawn_placement_ok(world, kind, pos),
+        check_spawn_rules(world, kind, pos, sea_level),
+    ]
+}
+
+/// 非自然刷怪的调用方没有本刻刷怪快照。
+/// Callers outside natural spawning have no spawn snapshot for this tick.
 pub(super) fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
+    spawn_placement_at(
+        world,
+        kind,
+        pos,
+        world.world_border().is_within_bounds_pos(pos),
+    )
+}
+
+fn spawn_placement_at(world: &World, kind: MobType, pos: BlockPos, within_border: bool) -> bool {
     // 溺尸、守卫者、远古守卫者和水生生物登记的都是 `SpawnPlacementTypes.IN_WATER`。
     // Drowned, guardians, elder guardians and aquatic mobs all register `IN_WATER`.
     if kind == MobType::Drowned || kind.spawns_in_water() {
-        return super::water::in_water_position_ok(world, pos);
+        return super::water::in_water_position_ok(world, pos, within_border);
     }
     // 炽足兽登记的是 `SpawnPlacementTypes.IN_LAVA`。
     // The strider is registered with `SpawnPlacementTypes.IN_LAVA`.
     if kind == MobType::Strider {
-        return super::strider::in_lava_position_ok(
-            world.world_border().is_within_bounds_pos(pos),
-            world.fluid_state(pos),
-        );
+        return super::strider::in_lava_position_ok(within_border, world.fluid_state(pos));
     }
-    // 狐狸和幻翼注册的是 `NO_RESTRICTIONS`，位置恒可用。
-    // Foxes and phantoms are registered with `NO_RESTRICTIONS`, which accepts every position.
-    matches!(kind, MobType::Fox | MobType::Phantom)
+    // 狐狸、熊猫和幻翼登记为 `NO_RESTRICTIONS`，生成规则和碰撞仍在后面检查。
+    // Foxes, pandas and phantoms use `NO_RESTRICTIONS`. Spawn rules and collision still follow.
+    matches!(kind, MobType::Fox | MobType::Panda | MobType::Phantom)
         || on_ground_position_ok_for(
             world,
             kind.entity_type(),
             kind.fire_immune(),
             kind.immune_to(),
             pos,
+            within_border,
         )
 }
 
@@ -670,7 +841,14 @@ pub(super) fn on_ground_position_ok(
     fire_immune: bool,
     pos: BlockPos,
 ) -> bool {
-    on_ground_position_ok_for(world, entity_type, fire_immune, None, pos)
+    on_ground_position_ok_for(
+        world,
+        entity_type,
+        fire_immune,
+        None,
+        pos,
+        world.world_border().is_within_bounds_pos(pos),
+    )
 }
 
 /// 同上，另带 `EntityType.immuneTo` 的方块标签。
@@ -682,8 +860,9 @@ fn on_ground_position_ok_for(
     fire_immune: bool,
     immune_to: Option<mc_bamboo_data::BlockTag>,
     pos: BlockPos,
+    within_border: bool,
 ) -> bool {
-    if !world.world_border().is_within_bounds_pos(pos) {
+    if !within_border {
         return false;
     }
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
@@ -720,8 +899,41 @@ fn is_valid_empty_spawn_block(
     immune_to: Option<mc_bamboo_data::BlockTag>,
     pos: BlockPos,
 ) -> bool {
-    let state = world.block_state(pos);
-    if state.is_air() {
+    empty_spawn_state_ok(world.block_state(pos), fire_immune, immune_to)
+}
+
+/// `Raid.findRandomSpawnPos` 的落点判定：劫掠兽的 `ON_GROUND.isSpawnPositionOk`
+/// （边界内、脚下能刷、这一格和上一格是空位），或者脚下是雪层、这一格是空气。
+/// 三格的方块状态由调用方读，这里不碰世界。
+///
+/// The landing check of `Raid.findRandomSpawnPos`: the ravager's
+/// `ON_GROUND.isSpawnPositionOk` (inside the border, a spawnable floor, empty cell and
+/// head room), or snow layers below with air in the cell. The caller reads the three
+/// states; nothing here touches the world.
+pub fn raid_spawn_position_ok(
+    within_border: bool,
+    below: BlockState,
+    at: BlockState,
+    above: BlockState,
+) -> bool {
+    let kind = MobType::Ravager;
+    let on_ground = within_border
+        && below.is_valid_spawn_surface(kind.entity_type())
+        && empty_spawn_state_ok(at, kind.fire_immune(), kind.immune_to())
+        && empty_spawn_state_ok(above, kind.fire_immune(), kind.immune_to());
+    on_ground || (below.is(mc_bamboo_data::blocks::SNOW) && at.is_air())
+}
+
+/// `NaturalSpawner.isValidEmptySpawnBlock` 只看这一格的方块状态（流体也由状态决定）。
+///
+/// `NaturalSpawner.isValidEmptySpawnBlock` on the cell's state alone (its fluid comes from
+/// the state too).
+fn empty_spawn_state_ok(
+    state: BlockState,
+    fire_immune: bool,
+    immune_to: Option<mc_bamboo_data::BlockTag>,
+) -> bool {
+    if state.0 == mc_bamboo_data::blocks::AIR || state.is_air() {
         return true;
     }
     if state.is_collision_shape_full_block() {
@@ -730,7 +942,7 @@ fn is_valid_empty_spawn_block(
     if state.is_signal_source() {
         return false;
     }
-    if !world.fluid_state(pos).is_empty() {
+    if !state.fluid().is_empty() {
         return false;
     }
     if state.is_tagged(block_tags::PREVENT_MOB_SPAWNING_INSIDE) {
@@ -1165,17 +1377,22 @@ pub(super) fn bright_spawn_rules(
 /// has block-light limit 0 and test `uniform(0, 7)`, the Nether limit 15 (block light is
 /// not read) and constant 7, the End limit 0 and constant 15. Constants draw nothing.
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
+    // 一次规则检查里光照不会变。方块光仍然按需读，天空光就能拦下的候选不读它。
+    // Light is stable during this check. Keep block light lazy for sky rejections.
+    let sky = world.brightness(LightLayer::Sky, pos);
+    let block = std::cell::LazyCell::new(|| world.brightness(LightLayer::Block, pos));
     dark_enough_to_spawn(
         world.dimension(),
         world.random(),
-        || world.brightness(LightLayer::Sky, pos),
-        || world.brightness(LightLayer::Block, pos),
+        || sky,
+        || *block,
         || {
-            if world.is_thundering() {
-                world.max_local_raw_brightness_with(pos, 10)
+            let darken = if world.is_thundering() {
+                10
             } else {
-                world.max_local_raw_brightness(pos)
-            }
+                world.sky_darken()
+            };
+            (*block).max(sky - darken)
         },
     )
 }
@@ -1440,32 +1657,37 @@ pub fn is_close_to_spawn_chunk(position: Vec3, chunk: ChunkPos) -> bool {
 }
 
 /// `Level.getNearestPlayer(x, y, z, -1.0, false)` 的距离平方：只排除旁观者，
-/// 创造模式玩家照官方一样算数。[`SpawnState`] 在这一刻开头已经滤掉旁观者存好了视图，
+/// 创造模式玩家照官方一样算数。[`SpawnState`] 在这一刻开头已经滤掉旁观者存好了位置，
 /// 直接遍历切片，不在每个候选步上重新经虚调用构造玩家视图。
 ///
 /// The squared distance of `Level.getNearestPlayer(x, y, z, -1.0, false)`: only
 /// spectators are skipped, creative players count as in vanilla. [`SpawnState`]
-/// already holds the non-spectator player views for this tick.
-fn nearest_player_distance_sqr(players: &[PlayerView], x: f64, y: f64, z: f64) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    for player in players {
-        let dx = player.position.x - x;
-        let dy = player.position.y - y;
-        let dz = player.position.z - z;
-        let distance = dx * dx + dy * dy + dz * dz;
-        best = Some(best.map_or(distance, |current| current.min(distance)));
+/// already holds the non-spectator positions for this tick.
+fn nearest_player_distance_sqr(
+    players: &[Vec3],
+    candidate: Vec3,
+    shortlist: Option<(ChunkPos, &[u32])>,
+) -> Option<f64> {
+    let distance = |pos: &Vec3| pos.subtract(candidate).length_sqr();
+    // 名单外的玩家到区块中心水平距离至少 128 格。候选离中心不超过 16 格时，
+    // 名单外至少还隔 112 格。用 111 留出舍入余量，超出就回到完整三维比较。
+    // Players outside the list are at least 128 horizontal blocks from the centre.
+    // Within 16 of it, they are at least 112 away. Leave a block of rounding
+    // margin and fall back to the full 3D comparison outside that bound.
+    if let Some((chunk, indices)) = shortlist {
+        let dx = candidate.x - f64::from(chunk.x * 16 + 8);
+        let dz = candidate.z - f64::from(chunk.z * 16 + 8);
+        if dx * dx + dz * dz <= 16.0 * 16.0
+            && let Some(best) = indices
+                .iter()
+                .map(|&i| distance(&players[i as usize]))
+                .reduce(f64::min)
+            && best <= 111.0 * 111.0
+        {
+            return Some(best);
+        }
     }
-    best
-}
-
-/// 群系标签查询，只有刷怪相关的两个标签用得到。
-pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:worldgen/biome")
-        .flat_map(|group| group.tags.iter())
-        .any(|tag| tag.name == name && tag.ids.contains(&biome))
+    players.iter().map(distance).reduce(f64::min)
 }
 
 #[cfg(test)]
@@ -1474,7 +1696,89 @@ mod tests {
     use mc_bamboo_data::blocks;
     use mc_bamboo_data::registries::entity_type as types;
 
-    use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
+    use crate::{
+        BlockState, BlockTicks,
+        entity::{Entity, ctx::PlayerView},
+        testing::TestLevel,
+    };
+
+    #[test]
+    fn natural_spawn_cost_uses_the_level_and_includes_the_budget_boundary() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.spawn_cost = Some(mc_bamboo_data::spawning::MobSpawnCostDef {
+            entity_type: types::COW,
+            charge: 2.0,
+            energy_budget: 2.0,
+        });
+        let world = World::new(&mut level, &mut ticks);
+        let mut state = SpawnState::create(&world, 289);
+        let cow = MobType::by_entity_type(types::COW).unwrap();
+        state.add_charge(BlockPos::new(0, 64, 0), 2.0);
+        assert!(!state.can_spawn(&world, cow, BlockPos::new(1, 64, 0)));
+        assert!(state.can_spawn(&world, cow, BlockPos::new(2, 64, 0)));
+        state.after_spawn(&world, cow, BlockPos::new(2, 64, 0));
+        assert!(!state.can_spawn(&world, cow, BlockPos::new(3, 64, 0)));
+    }
+
+    #[test]
+    fn selected_group_outlives_a_world_owned_spawn_table() {
+        let pos = BlockPos::new(0, 64, 0);
+        let category = MobCategory::Creature;
+        let entry = |entity_type| MobSpawnerDef {
+            entity_type,
+            min: 2,
+            max: 2,
+            weight: 3,
+        };
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.spawn_table = Some(vec![entry(types::SHEEP)]);
+        level.override_table = Some(vec![entry(types::COW)]);
+        let picked =
+            random_spawn_mob_at(&mut World::new(&mut level, &mut ticks), category, pos).unwrap();
+        assert_eq!(picked.entity_type, types::COW);
+        level.override_table = Some(Vec::new());
+        assert!(
+            random_spawn_mob_at(&mut World::new(&mut level, &mut ticks), category, pos).is_none()
+        );
+        level.override_table = None;
+        let mut world = World::new(&mut level, &mut ticks);
+        assert_eq!(
+            random_spawn_mob_at(&mut world, category, pos)
+                .unwrap()
+                .entity_type,
+            types::SHEEP
+        );
+        assert!(!can_spawn_mob_at(&world, category, &picked, pos));
+        assert_eq!(sample(&picked, world.random()), 2);
+    }
+
+    /// `Raid.findRandomSpawnPos` 的落点：劫掠兽的 `ON_GROUND`（边界内、草方块上、空气两格）
+    /// 可以；脚下是树叶（劫掠兽不是豹猫 / 鹦鹉）、这一格是水、头顶是石头、出了边界都不行；
+    /// 雪层上方的空气不看边界和头顶，直接可以。
+    ///
+    /// `Raid.findRandomSpawnPos` landing: the ravager's `ON_GROUND` (inside the border, on
+    /// grass, two air cells) passes; leaves below (not an ocelot or parrot), water in the
+    /// cell, stone overhead or outside the border fail; air on snow layers passes regardless of
+    /// the border and the head room.
+    #[test]
+    fn raid_spawn_positions_follow_the_ravager_ground_rule_or_snow() {
+        let air = BlockState(blocks::AIR);
+        let grass = BlockState(blocks::GRASS_BLOCK);
+        let stone = BlockState(blocks::STONE);
+        let leaves = BlockState(blocks::OAK_LEAVES);
+        let water = BlockState(blocks::WATER);
+        let snow = BlockState(blocks::SNOW);
+        assert!(raid_spawn_position_ok(true, grass, air, air));
+        assert!(!raid_spawn_position_ok(false, grass, air, air));
+        assert!(!raid_spawn_position_ok(true, leaves, air, air));
+        assert!(!raid_spawn_position_ok(true, grass, water, air));
+        assert!(!raid_spawn_position_ok(true, grass, air, stone));
+        assert!(!raid_spawn_position_ok(true, air, air, air));
+        assert!(raid_spawn_position_ok(false, snow, air, stone));
+        assert!(!raid_spawn_position_ok(false, snow, water, air));
+    }
 
     /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
     /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。
@@ -1499,6 +1803,46 @@ mod tests {
         assert!(!check(&NETHER, 8));
         assert!(check(&END, 0));
         assert!(!check(&END, 1));
+    }
+
+    #[test]
+    fn monster_light_reuse_matches_raw_brightness_and_random_draws() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let pos = BlockPos::new(0, 64, 0);
+        for dimension in [&OVERWORLD, &NETHER, &END] {
+            for (darken, thunder) in [(0, 0.0), (4, 0.0), (11, 0.0), (2, 1.0)] {
+                let mut level = TestLevel::new();
+                level.dimension = dimension;
+                level.sky_darken = darken;
+                level.weather.rain_level = 1.0;
+                level.weather.thunder_level = thunder;
+                for sky in 0..=15 {
+                    for block in [0, 1, 7, 8, 15] {
+                        level.light = Some((sky, block));
+                        let mut ticks = BlockTicks::new();
+                        let world = World::new(&mut level, &mut ticks);
+                        let expected_rng = world.random().clone();
+                        for _ in 0..8 {
+                            let expected = dark_enough_to_spawn(
+                                dimension,
+                                &expected_rng,
+                                || world.brightness(LightLayer::Sky, pos),
+                                || world.brightness(LightLayer::Block, pos),
+                                || {
+                                    if world.is_thundering() {
+                                        world.max_local_raw_brightness_with(pos, 10)
+                                    } else {
+                                        world.max_local_raw_brightness(pos)
+                                    }
+                                },
+                            );
+                            assert_eq!(is_dark_enough_to_spawn(&world, pos), expected);
+                            assert_eq!(world.random().seed(), expected_rng.seed());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn player(uid: i32, position: Vec3) -> PlayerView {
@@ -1540,6 +1884,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nearest_player_matches_scalar_distances_bit_for_bit() {
+        let mut positions: Vec<Vec3> = Vec::new();
+        for i in 0..=129 {
+            for (x, y, z) in [(0.5, -64.0, -1.5), (-92.5, 190.0, 580.5), (23.5, 0.0, 0.5)] {
+                let mut expected = None;
+                for pos in &positions {
+                    let dx = pos.x - x;
+                    let dy = pos.y - y;
+                    let dz = pos.z - z;
+                    let d = dx * dx + dy * dy + dz * dz;
+                    expected = Some(expected.map_or(d, |old: f64| old.min(d)));
+                }
+                assert_eq!(
+                    nearest_player_distance_sqr(&positions, Vec3::new(x, y, z), None)
+                        .map(f64::to_bits),
+                    expected.map(f64::to_bits),
+                    "count={i}"
+                );
+            }
+            positions.push(Vec3::new(
+                f64::from(i) * 0.3 - 10.0,
+                f64::from(i % 14) * 4.7,
+                60.0 - f64::from(i),
+            ));
+        }
+    }
+
+    #[test]
+    fn nearest_player_shortlist_falls_back_for_height_and_group_drift() {
+        let chunk = ChunkPos::new(-1, 0);
+        let players = [
+            Vec3::new(-8.0, 125.0, 8.0),
+            Vec3::new(120.0, 0.0, 8.0),
+            Vec3::new(120.0, 125.0, 8.0),
+            Vec3::new(-136.0, 80.0, 8.0),
+        ];
+        let near: Vec<_> = players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_close_to_spawn_chunk(**p, chunk))
+            .map(|(i, _)| i as u32)
+            .collect();
+        assert_eq!(near, [0]);
+        for x in -140..=124 {
+            for y in [0.0, 14.0, 15.0, 121.0, 125.0] {
+                for z in [-7.5, 8.5, 29.5] {
+                    let pos = Vec3::new(f64::from(x) + 0.5, y, z);
+                    let all = nearest_player_distance_sqr(&players, pos, None);
+                    let fast = nearest_player_distance_sqr(&players, pos, Some((chunk, &near)));
+                    assert_eq!(fast.map(f64::to_bits), all.map(f64::to_bits), "{pos:?}");
+                }
+            }
+        }
+    }
+
     /// 按区块缓存的附近玩家名单和每次现算的相同，按它加的计数也相同。
     /// The cached near-chunk player lists equal a fresh filter, and so do the
     /// counts added through them.
@@ -1567,39 +1967,215 @@ mod tests {
                 .collect();
             let mut state = SpawnState {
                 spawnable_chunk_count: 1,
+                border: crate::WorldBorder::default().block_box(),
                 counts: [0; 8],
                 potential: Vec::new(),
                 player_counts: vec![[0; 8]; players.len()],
-                players: players.clone(),
-                players_near: HashMap::new(),
+                full: vec![full_at_zero(); players.len()],
+                added: 0,
+                players: players.iter().map(|player| player.position).collect(),
+                nearby: NearbyPlayers::default(),
                 last_checked_pos: None,
                 last_checked_type: None,
                 last_charge: 0.0,
+            };
+            let fresh = |chunk| {
+                players
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, player)| is_close_to_spawn_chunk(player.position, chunk))
+                    .map(|(index, _)| index as u32)
+                    .collect::<Vec<_>>()
             };
             let mut expected_total = 0;
             for _ in 0..2000 {
                 let x = next(spread * 1.5) - spread * 0.75;
                 let z = next(spread * 1.5) - spread * 0.75;
                 let chunk = ChunkPos::new((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
-                let near = players_close_to(&players, chunk);
+                let near = fresh(chunk);
                 let max = MobCategory::Monster.facts().max_instances;
                 let expected = near
                     .iter()
                     .any(|&index| state.player_counts[index as usize][0] < max);
+                let cached = state.nearby_players(chunk);
                 assert_eq!(
-                    state.can_spawn_for_category_local(MobCategory::Monster, chunk),
+                    state.can_spawn_for_category_local(MobCategory::Monster, cached.clone()),
                     expected
                 );
+                // 一次算齐的掩码和逐类别现查的答案相同。
+                // The all-category mask agrees with the per-category check.
+                let room = state.local_room(cached.clone());
+                for category in MobCategory::ALL {
+                    assert_eq!(
+                        room & (1 << category.index()) != 0,
+                        state.can_spawn_for_category_local(category, cached.clone()),
+                        "{category:?}"
+                    );
+                }
                 state.add_mob(chunk, MobCategory::Monster);
+                // 怪物以外的类别也加一些，让上限小的类别先满。
+                // Add other categories too so the small caps fill first.
+                let other = MobCategory::SPAWNING[1 + (next(6.0) as usize).min(5)];
+                state.add_mob(chunk, other);
                 expected_total += near.len();
             }
             // 缓存过的附近玩家名单和现算的一样，计数也照它加。
-            for (chunk, near) in &state.players_near {
-                assert_eq!(near, &players_close_to(&players, *chunk));
+            for (chunk, near) in &state.nearby.by_chunk {
+                assert_eq!(&state.nearby.indices[near.clone()], &fresh(*chunk));
             }
             let total: i32 = state.player_counts.iter().map(|counts| counts[0]).sum();
             assert_eq!(total as usize, expected_total);
         }
+    }
+
+    /// 类别循环跳过附近玩家都满了的类别，读的是每个类别开始时的计数：怪物那一轮刷出
+    /// （数据包放进怪物表的）动物把动物上限填满，动物那一轮就必须跳过，和官方逐类别现查
+    /// `canSpawnForCategoryLocal` 一样；什么都没刷出的轮次不改变后面的判断。
+    ///
+    /// The category loop skips categories in which every nearby player is full, by the
+    /// counts at the start of each category: when the monster round spawns creatures (a
+    /// data pack put them in the monster table) up to the creature cap, the creature
+    /// round must be skipped, as vanilla's per-category `canSpawnForCategoryLocal`
+    /// does; a round that spawns nothing changes nothing after it.
+    #[test]
+    fn a_category_filled_by_an_earlier_round_is_skipped() {
+        let chunk = ChunkPos::new(0, 0);
+        let players = [player(0, Vec3::new(8.0, 64.0, 8.0))];
+        let mut state = SpawnState {
+            spawnable_chunk_count: 1,
+            border: crate::WorldBorder::default().block_box(),
+            counts: [0; 8],
+            potential: Vec::new(),
+            player_counts: vec![[0; 8]; players.len()],
+            full: vec![full_at_zero(); players.len()],
+            added: 0,
+            players: players.iter().map(|player| player.position).collect(),
+            nearby: NearbyPlayers::default(),
+            last_checked_pos: None,
+            last_checked_type: None,
+            last_charge: 0.0,
+        };
+        let near = state.nearby_players(chunk);
+        assert_eq!(near.len(), 1);
+        let categories = [
+            MobCategory::Monster,
+            MobCategory::Creature,
+            MobCategory::Ambient,
+            MobCategory::Creature,
+        ];
+        let mut ran = Vec::new();
+        let mut checked = Vec::new();
+        for_each_open_category(
+            &mut state,
+            Some(near.clone()),
+            &categories,
+            |state, category| {
+                checked.push(state.can_spawn_for_category_local(category, near.clone()));
+                ran.push(category);
+                if category == MobCategory::Monster {
+                    for _ in 0..MobCategory::Creature.facts().max_instances {
+                        state.add_mob(chunk, MobCategory::Creature);
+                    }
+                }
+            },
+        );
+        assert_eq!(ran, [MobCategory::Monster, MobCategory::Ambient]);
+        assert!(checked.iter().all(|&open| open));
+        assert!(!state.can_spawn_for_category_local(MobCategory::Creature, near.clone()));
+        // 没有名单（不按玩家算上限）时每个类别都跑。
+        // Without a list (no per-player cap) every category runs.
+        let mut all = Vec::new();
+        for_each_open_category(&mut state, None, &categories, |_, category| {
+            all.push(category);
+        });
+        assert_eq!(all, categories);
+    }
+
+    #[test]
+    fn spawn_border_matches_both_corners_and_individual_positions() {
+        let mut level = TestLevel::new();
+        level.border.set_center(-16.25, 12.5);
+        level.border.set_size(63.5);
+        for step in 0..=5 {
+            if step == 1 {
+                level.border.lerp_size_between(63.5, 16.0, 4, 0);
+            }
+            if step > 0 {
+                level.border.tick();
+            }
+            let border = level.border.clone();
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            let state = SpawnState::create(&world, 289);
+            for x in -4..=2 {
+                for z in -3..=3 {
+                    let chunk = ChunkPos::new(x, z);
+                    assert_eq!(
+                        state.chunk_in_bounds(chunk),
+                        border.is_within_bounds_chunk(chunk)
+                    );
+                    for dx in 0..16 {
+                        for dz in 0..16 {
+                            let pos = BlockPos::new(16 * x + dx, 64, 16 * z + dz);
+                            assert_eq!(
+                                state.border.contains(pos),
+                                border.is_within_bounds_pos(pos)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reused_cap_storage_drops_membership_between_ticks() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let chunk = ChunkPos::new(0, 0);
+        let category = MobCategory::Monster;
+        level.players.push(player(1, Vec3::new(8.0, 80.0, 8.0)));
+        let capacity = {
+            let world = World::new(&mut level, &mut ticks);
+            let mut state = SpawnState::create(&world, 1);
+            state.add_mob(chunk, category);
+            assert_eq!(state.player_counts[0][category.index()], 1);
+            (
+                state.nearby.by_chunk.capacity(),
+                state.nearby.indices.capacity(),
+            )
+        };
+        level.players[0].position.x = 808.0;
+        let world = World::new(&mut level, &mut ticks);
+        let mut state = SpawnState::create(&world, 1);
+        assert_eq!(state.nearby.by_chunk.capacity(), capacity.0);
+        assert_eq!(state.nearby.indices.capacity(), capacity.1);
+        assert!(state.nearby.by_chunk.is_empty());
+        assert!(state.nearby.indices.is_empty());
+        let near = state.nearby_players(chunk);
+        assert!(!state.can_spawn_for_category_local(category, near));
+        assert_eq!(state.player_counts[0][category.index()], 0);
+    }
+
+    #[test]
+    fn local_cap_keeps_membership_but_reads_live_counts() {
+        let mut level = TestLevel::new();
+        level.players.push(player(1, Vec3::new(8.0, 80.0, 8.0)));
+        level.players.push(player(2, Vec3::new(808.0, 80.0, 8.0)));
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+        let mut state = SpawnState::create(&world, 1);
+        let category = MobCategory::Monster;
+        let first = ChunkPos::new(0, 0);
+        let near = state.nearby_players(first);
+        let far = state.nearby_players(ChunkPos::new(50, 0));
+        for _ in 1..category.facts().max_instances {
+            state.add_mob(first, category);
+        }
+        assert!(state.can_spawn_for_category_local(category, near.clone()));
+        state.add_mob(ChunkPos::new(1, 0), category);
+        assert!(!state.can_spawn_for_category_local(category, near));
+        assert!(state.can_spawn_for_category_local(category, far));
     }
 
     /// 一块 3×3 区块的草地，顶面在 y=63。
@@ -1642,6 +2218,31 @@ mod tests {
 
     fn world_time(_ticks: &mut BlockTicks) -> i64 {
         0
+    }
+
+    #[test]
+    fn a_fresh_draw_needs_one_table_lookup_and_each_later_step_rechecks() {
+        use crate::entity::mob::timing::imp::local_structure_queries;
+        let mut level = TestLevel::new();
+        level.players.push(player(1, Vec3::new(-56.0, 64.0, 8.0)));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut state = SpawnState::create(&world, 289);
+        let before = local_structure_queries();
+        spawn_category_for_position(
+            &mut world,
+            MobCategory::Creature,
+            ChunkPos::new(0, 0),
+            BlockPos::new(8, 64, 8),
+            &mut state,
+            &params(289, false),
+            None,
+        );
+        // 种子 0 的平原依次抽到 3 头驴、4 头猪、4 头猪，脚下为空，全部尝试都会走完。
+        // Seed 0 on plains draws groups of 3 donkeys, 4 pigs and 4 pigs.
+        // With no supporting ground every group runs to completion.
+        assert_eq!(local_structure_queries() - before, 3 + 4 + 4);
+        assert_eq!(world.random().seed(), 236_126_643_149_694);
     }
 
     #[test]
@@ -1884,6 +2485,52 @@ mod tests {
             &cow,
             BlockPos::new(0, 63, 0)
         ));
+    }
+
+    #[test]
+    fn panda_placement_keeps_the_separate_animal_rules() {
+        let pos = BlockPos::new(8, 64, 8);
+        for (floor, light, accepted) in [
+            (blocks::AIR, 15, false),
+            (blocks::GRASS_BLOCK, 8, false),
+            (blocks::GRASS_BLOCK, 9, true),
+        ] {
+            let mut level = TestLevel::new();
+            level.set(pos.below(), BlockState(floor));
+            level.set(pos, BlockState(blocks::WATER));
+            level.light = Some((light, 0));
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            assert!(spawn_placement_at(&world, MobType::Panda, pos, true));
+            assert!(!spawn_placement_at(&world, MobType::Cow, pos, true));
+            assert_eq!(check_spawn_rules(&world, MobType::Panda, pos, 63), accepted);
+        }
+    }
+
+    #[test]
+    fn ground_placement_checks_feet_and_head_across_a_section_edge() {
+        let pos = BlockPos::new(-1, 63, 0);
+        for at in [pos, pos.above()] {
+            for (block, expected) in [
+                (blocks::AIR, true),
+                (blocks::CAVE_AIR, true),
+                (blocks::SHORT_GRASS, true),
+                (blocks::STONE, false),
+                (blocks::WATER, false),
+                (blocks::WITHER_ROSE, false),
+            ] {
+                let mut level = TestLevel::new();
+                level.set(pos.below(), BlockState(blocks::GRASS_BLOCK));
+                level.set(at, BlockState(block));
+                let mut ticks = BlockTicks::new();
+                let world = World::new(&mut level, &mut ticks);
+                assert_eq!(
+                    spawn_placement_at(&world, MobType::Cow, pos, true),
+                    expected,
+                    "{at:?} {block}",
+                );
+            }
+        }
     }
 
     #[test]

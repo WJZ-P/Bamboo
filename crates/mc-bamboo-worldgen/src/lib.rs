@@ -37,6 +37,7 @@ pub mod biome;
 mod biome_cache;
 pub mod biome_manager;
 pub mod biome_region;
+pub mod biome_registry;
 pub mod biome_temperature;
 pub mod carver;
 pub mod chunk;
@@ -99,22 +100,12 @@ const RUNTIME_TABLES: [&str; 9] = [
 /// 官方数据包里世界生成那几个注册表，解析好的样子。
 #[derive(Debug)]
 pub struct Worldgen {
-    noises: NoiseRegistry,
+    noises: Arc<NoiseRegistry>,
     functions: FunctionRegistry,
-    settings: HashMap<String, Settings>,
-    presets: HashMap<String, MultiNoiseBiomeSource>,
-    end_biomes: TheEndBiomeSource,
-    /// 只读地物注册表，解析期定好，随 `Worldgen::shared()` 全进程共用一份。
-    ///
-    /// The read-only feature registry, fixed at parse time and shared process-wide
-    /// via `Worldgen::shared()`.
-    features: Registry,
-    /// 解析好的拼图模板池：只和数据版本有关，和种子、世界类型、区块坐标都无关。
-    /// 官方每世界一份 `StructureTemplatePool` 注册表，这里和地物注册表一样全进程共用。
-    ///
-    /// The parsed jigsaw template pools: they depend only on the data version, not on
-    /// the seed, world type or chunk position. Vanilla keeps one registry per world;
-    /// here it is shared process-wide like the feature registry.
+    settings: HashMap<String, Arc<Settings>>,
+    presets: HashMap<String, Arc<MultiNoiseBiomeSource>>,
+    end_biomes: Arc<TheEndBiomeSource>,
+    features: Arc<Registry>,
     pools: Arc<TemplatePools>,
     /// 启服、加载世界时还会读的顶层注册表，官方 codec 的 JSON 原样保留。
     ///
@@ -128,16 +119,12 @@ pub struct Worldgen {
     /// `features_per_step`, `block_state_provider`, `end_biomes`, `noise`) are dropped,
     /// and `template_pool` lives in [`Worldgen::template_pools`].
     raw: serde_json::Map<String, Value>,
-    /// 按 (设置, 种子) 共享的生成器。编译结果是只读的，官方的 `RandomState` 也由
-    /// `ChunkMap` 建一份给所有工作线程用，所以全进程只留一份；平坦世界要在建好之后
-    /// 覆盖常数列，仍按线程各建一份，不进这张表。
-    ///
-    /// Generators shared per (settings, seed). The compiled result is read-only and
-    /// vanilla's `RandomState` is also a single `ChunkMap`-owned instance used by every
-    /// worker, so one per process is enough. Flat worlds override the constant columns
-    /// after construction and stay per-thread, outside this table.
-    generators: Mutex<HashMap<(String, i64), Arc<chunk::Generator<'static>>>>,
+    /// 缓存只属于这份定义。核心世界共用静态实例，有包的世界关闭时释放。
+    /// This cache belongs to these tables. Only core worlds use the static instance.
+    generators: Mutex<HashMap<(String, i64), Arc<chunk::Generator>>>,
 }
+
+static SHARED: OnceLock<Result<Worldgen, String>> = OnceLock::new();
 
 impl Worldgen {
     /// 读 `mc-bamboo-data` 里嵌着的那份官方数据。
@@ -154,7 +141,6 @@ impl Worldgen {
     /// generation data is read-only; per-thread mutable state such as the R-tree
     /// `lastResult` is not stored here (see [`crate::climate::ParameterList`]).
     pub fn shared() -> Result<&'static Worldgen, String> {
-        static SHARED: OnceLock<Result<Worldgen, String>> = OnceLock::new();
         SHARED
             .get_or_init(Worldgen::load)
             .as_ref()
@@ -167,6 +153,22 @@ impl Worldgen {
             serde_json::from_str(text).map_err(|error| format!("bad worldgen data: {error}"))?;
         let root = root.as_object().ok_or("worldgen data must be an object")?;
 
+        Self::from_root(root)
+    }
+
+    /// 从已合并的完整生成表和派生数据编译本世界的只读定义。
+    /// Compile one world's read-only definitions from merged tables and derived data.
+    pub fn from_root(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::from_root_with_biomes(root, None)
+    }
+
+    /// 使用与存档和网络相同的群系编号编译包里的生成表。
+    /// Compile generation tables with the biome ids used on disk and on the wire.
+    pub fn from_root_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        biomes: Option<Arc<biome_registry::BiomeRegistry>>,
+    ) -> Result<Self, String> {
+        material::validate_references(root)?;
         let raw_noises = object_field(root, "noise")?;
         let noises = NoiseRegistry::load(raw_noises)?;
         let raw_functions = object_field(root, "density_function")?;
@@ -176,13 +178,13 @@ impl Worldgen {
         for (id, value) in object_field(root, "noise_settings")? {
             let parsed = Settings::parse(value, raw_functions, &noises, &functions)
                 .map_err(|error| format!("noise settings {id}: {error}"))?;
-            settings.insert(id.clone(), parsed);
+            settings.insert(id.clone(), Arc::new(parsed));
         }
 
         let mut presets = HashMap::new();
         for (id, value) in object_field(root, "multi_noise_presets")? {
             let parsed = parse_preset(value).map_err(|error| format!("preset {id}: {error}"))?;
-            presets.insert(id.clone(), MultiNoiseBiomeSource::new(parsed));
+            presets.insert(id.clone(), Arc::new(MultiNoiseBiomeSource::new(parsed)));
         }
 
         // 地表规则、条件和雕刻器是新加的字段；缺了明确报错，别静默生成错的世界。
@@ -238,10 +240,18 @@ impl Worldgen {
             barrens: end_biome("barrens")?,
         };
 
-        // 地物注册表只读，随 Worldgen 全进程共用一份，这里只解析一次（四条键上面已校验）。
-        // The feature registry is read-only and shared process-wide with Worldgen;
-        // parse it once here (the four feature keys were shape-checked above).
-        let features = Registry::parse(root)?;
+        if let Some(table) = &biomes {
+            for name in presets
+                .values()
+                .flat_map(|source| source.parameters().entries().map(|(_, name)| name.as_str()))
+                .chain(end_biomes.possible_biomes())
+            {
+                if table.id(name).is_none() {
+                    return Err(format!("unknown biome {name} in biome source"));
+                }
+            }
+        }
+        let features = Registry::parse_with_biomes(root, biomes)?;
 
         // 模板池同理：和种子无关，解析一次放进 `Worldgen`，`raw` 里就不再留这份 JSON。
         // Template pools likewise depend only on the data version; parse them once into
@@ -264,12 +274,12 @@ impl Worldgen {
         }
 
         Ok(Self {
-            noises,
+            noises: Arc::new(noises),
             functions,
             settings,
             presets,
-            end_biomes,
-            features,
+            end_biomes: Arc::new(end_biomes),
+            features: Arc::new(features),
             pools,
             raw,
             generators: Mutex::new(HashMap::new()),
@@ -286,7 +296,7 @@ impl Worldgen {
 
     /// `worldgen/noise_settings` 里的一条，比如 `minecraft:overworld`。
     pub fn settings(&self, id: &str) -> Option<&Settings> {
-        self.settings.get(id)
+        self.settings.get(id).map(Arc::as_ref)
     }
 
     pub fn settings_ids(&self) -> impl Iterator<Item = &str> {
@@ -295,7 +305,7 @@ impl Worldgen {
 
     /// `worldgen/multi_noise_biome_source_parameter_list` 里的一条。
     pub fn preset(&self, id: &str) -> Option<&MultiNoiseBiomeSource> {
-        self.presets.get(id)
+        self.presets.get(id).map(Arc::as_ref)
     }
 
     pub fn end_biomes(&self) -> &TheEndBiomeSource {
@@ -309,37 +319,53 @@ impl Worldgen {
         &self.raw
     }
 
-    /// 全进程共用的只读地物注册表。
-    ///
-    /// The process-wide shared, read-only feature registry.
+    /// 本世界冻结的群系编号，未改群系时直接查核心表。
+    /// The frozen biome registry, absent when the core registry is unchanged.
+    pub fn biome_registry(&self) -> Option<&biome_registry::BiomeRegistry> {
+        self.features.biomes.as_deref()
+    }
+
+    /// 本世界的只读地物注册表。
+    /// This world's read-only feature registry.
     pub fn features(&self) -> &Registry {
         &self.features
     }
 
-    /// 全进程共用的拼图模板池；结构状态克隆 `Arc` 即可，不再各自解析。
-    ///
-    /// The process-wide jigsaw template pools; a structure state clones the `Arc`
-    /// instead of parsing its own copy.
+    /// 本世界各生成线程共用的拼图模板池。
+    /// The jigsaw pools shared by this world's workers.
     pub fn template_pools(&self) -> &Arc<TemplatePools> {
         &self.pools
     }
 
+    /// 最后一个使用者关闭后移除共享条目。未使用生成时不触发注册表加载。
+    /// Remove a shared entry on last close without loading an unused registry.
+    pub fn release_shared_generator(dimension: dimension::Dimension, settings_id: &str, seed: i64) {
+        let Some(Ok(worldgen)) = SHARED.get() else {
+            return;
+        };
+        let name = if dimension == dimension::Dimension::Overworld {
+            settings_id.to_owned()
+        } else {
+            format!("stem:{}", dimension.key())
+        };
+        worldgen
+            .generators
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(name, seed));
+    }
+
     /// 取一份 (设置, 种子) 共用的生成器，第一次调用时编译。
     ///
-    /// 只有 `Worldgen::shared()` 那份能给出 `'static` 生命周期。编译结果是只读的：
-    /// 每条线程的可变状态（`Context`、群系 R 树 `lastResult`）都在调用点按线程持有，
-    /// 所以多个工作线程可以同时用同一份生成器。
+    /// 生成器只持有各表的只读句柄，不反向持有拥有缓存的世界。每线程保留自己的采样状态。
     ///
-    /// One generator per (settings, seed), compiled on first use. Only the
-    /// `Worldgen::shared()` instance can hand out a `'static` lifetime. The compiled
-    /// result is read-only: per-thread mutable state (`Context`, the biome R-tree
-    /// `lastResult`) lives at the call sites, so several workers can use one generator
-    /// at the same time.
+    /// Generators share the read-only tables without retaining the world that owns this cache.
+    /// Each worker retains its own sampling state.
     pub fn shared_generator(
-        &'static self,
+        &self,
         settings_id: &str,
         seed: i64,
-    ) -> Result<Arc<chunk::Generator<'static>>, String> {
+    ) -> Result<Arc<chunk::Generator>, String> {
         let key = (settings_id.to_owned(), seed);
         let mut cache = self
             .generators
@@ -365,10 +391,10 @@ impl Worldgen {
     /// ([`chunk::Generator::for_dimension`]), compiled on first use. The
     /// overworld's is [`Self::shared_generator`]'s (the two are bit-identical).
     pub fn shared_dimension_generator(
-        &'static self,
+        &self,
         dimension: dimension::Dimension,
         seed: i64,
-    ) -> Result<Arc<chunk::Generator<'static>>, String> {
+    ) -> Result<Arc<chunk::Generator>, String> {
         if dimension == dimension::Dimension::Overworld {
             return self.shared_generator(chunk::OVERWORLD_SETTINGS, seed);
         }
@@ -797,6 +823,46 @@ mod tests {
             let official = reference.sample(&mut context, Path::Point, x, y, z);
             assert_eq!(ours.to_bits(), official.to_bits(), "at {x} {y} {z}");
         }
+    }
+
+    /// 同一种子和设置键的两个世界各用自己的流体高度，关闭时缓存不持有注册表。
+    /// Two worlds with one seed and settings key keep separate fluid levels and release their caches.
+    #[test]
+    fn shared_generators_follow_their_world_and_release_their_tables() {
+        let open = |level| {
+            let mut root: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+            root["noise_settings"][chunk::OVERWORLD_SETTINGS]["sea_level"] = Value::from(level);
+            Worldgen::from_root(root.as_object().unwrap()).unwrap()
+        };
+        let build = |world: &Worldgen| {
+            world
+                .shared_generator(chunk::OVERWORLD_SETTINGS, 1234)
+                .unwrap()
+        };
+        let a = open(63);
+        let b = open(91);
+        let first = build(&a);
+        let second = build(&b);
+        let generator = Arc::downgrade(&first);
+        let tables = Arc::downgrade(&a.features);
+        let terrain = |g: &chunk::Generator| {
+            g.reset_biome_state();
+            g.terrain(0, 0, chunk::Stage::Carvers).unwrap()
+        };
+        assert_eq!(first.settings().sea_level, 63);
+        assert_eq!(second.settings().sea_level, 91);
+        let low = terrain(&first);
+        let high = terrain(&second);
+        assert_ne!(low, high);
+        assert_eq!(terrain(&build(&a)), low);
+        drop(a);
+        assert_eq!(terrain(&first), low);
+        drop(first);
+        assert!(generator.upgrade().is_none());
+        assert!(tables.upgrade().is_none());
+        let reopened = open(91);
+        assert_eq!(terrain(&build(&reopened)), high);
+        assert_eq!(terrain(&second), high);
     }
 
     /// 同一个 (设置, 种子) 只编译一份生成器，换一个种子才编译新的。

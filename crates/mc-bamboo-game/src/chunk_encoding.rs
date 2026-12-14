@@ -82,8 +82,8 @@ impl From<FrameError> for ChunkFrameError {
 /// 这个区块此刻要发出的完整帧。同一个（坐标，版本号）只做一次，多个玩家共用同一份。
 ///
 /// 包体按老的缓存规则取：没改过的区块共用模板的包体，改过的按版本号缓存。
-/// 帧本身按坐标缓存，包头里的坐标不同就另做一份；没人看的区块由
-/// tick 末尾的清理连同包体一起丢掉没人跟踪的区块。
+/// 帧本身按坐标缓存，包头里的坐标不同就另做一份；最后一个观察者离开时
+/// 帧连同包体一起丢掉。
 ///
 /// 已加载模式下没加载的位置直接报错，调用方不会把一个空世界发给客户端。
 pub(crate) fn chunk_frame(
@@ -116,10 +116,10 @@ pub(crate) fn chunk_frame(
     Ok(result?)
 }
 
-/// 用调用方已经编好的包体直接组帧并放进帧缓存（并行编码超出包体缓存上限时的溢出路径）。
+/// 用调用方已经编好的包体直接组帧并放进帧缓存（本刻并行编码出来的包体走这里）。
 ///
-/// Build and cache a frame directly from an already-encoded body (overflow path
-/// when parallel encoding exceeds the body cache byte limit).
+/// Build and cache a frame directly from an already-encoded body (the path of
+/// the bodies encoded in parallel this tick).
 pub(crate) fn chunk_frame_with_body(
     cache: &mut ChunkCache,
     store: &ChunkStore,
@@ -523,7 +523,7 @@ mod tests {
         let mut cache = ChunkCache::default();
         let pos = BlockPos::new(19, -60, -11);
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
 
         store.set_block(pos, blocks::OAK_SIGN);
         store.set_sign(pos, content);
@@ -595,7 +595,7 @@ mod tests {
         let written_sign = BlockPos::new(base_x + 9, -60, base_z + 8);
         store.set_block(written_sign, blocks::OAK_SIGN);
         let mut content = SignContent::default();
-        content.front.messages[0] = "preencode".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("preencode".to_owned());
         store.set_sign(written_sign, content);
         store.finish_light_updates();
 

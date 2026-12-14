@@ -892,3 +892,22 @@ fn rebind_allocating_light_sections_clears_pristine() {
     assert!(far_column.untouched());
     assert!(far_column.is_pristine(&ChunkColumn::from_template()));
 }
+
+#[test]
+fn loaded_block_writes_advance_only_the_edited_column_on_real_changes() {
+    let mut store = ChunkStore::loaded();
+    store.load_template(ORIGIN);
+    store.load_template(NEIGHBOR);
+    let pos = BlockPos::new(7, -62, 8);
+    let neighbor = store.revision(NEIGHBOR);
+    let before = store.revision(ORIGIN);
+    assert!(!store.set_block(pos, store.block(pos).unwrap()));
+    assert!(!store.set_block(BlockPos::new(7, i32::MAX, 8), blocks::STONE));
+    assert_eq!(store.revision(ORIGIN), before);
+    assert!(store.set_block(pos, blocks::STONE));
+    let written = store.revision(ORIGIN);
+    assert_ne!(written, before);
+    assert!(!store.set_block(pos, blocks::STONE));
+    assert_eq!(store.revision(ORIGIN), written);
+    assert_eq!(store.revision(NEIGHBOR), neighbor);
+}

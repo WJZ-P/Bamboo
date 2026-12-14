@@ -1,9 +1,12 @@
-//! 自定义 Boss 栏。全服一份，不写存档。
+//! 自定义 Boss 栏。全服一份，命令建的那些存进 `data/minecraft/custom_boss_events.dat`
+//! （官方 `CustomBossEvents.CODEC`），插件建的不存。
 //!
 //! 官方 `CustomBossEvents` + `CustomBossEvent` + `ServerBossEvent`：每根栏记住一组玩家的
 //! UUID，玩家进服时补发 add 包，离开时只清掉在线集合（UUID 集合保留，下次进服还会补发）。
 //!
-//! Custom boss bars. One set for the whole server, never saved.
+//! Custom boss bars. One set for the whole server; command-made bars are saved to
+//! `data/minecraft/custom_boss_events.dat` (vanilla `CustomBossEvents.CODEC`), plugin bars
+//! are not.
 //!
 //! Official `CustomBossEvents` + `CustomBossEvent` + `ServerBossEvent`: each bar remembers
 //! a set of player UUIDs. Joining sends the add packet again, while leaving only clears the
@@ -14,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     packet::play::{BossAction, BossEvent},
     text::Component,
@@ -42,6 +46,20 @@ pub(crate) enum BossColor {
 }
 
 impl BossColor {
+    const ALL: [Self; 7] = [
+        Self::Pink,
+        Self::Blue,
+        Self::Red,
+        Self::Green,
+        Self::Yellow,
+        Self::Purple,
+        Self::White,
+    ];
+    /// 官方 `BossBarColor.getSerializedName`，按枚举顺序。
+    ///
+    /// Vanilla `BossBarColor.getSerializedName`, in enum order.
+    const NAMES: [&'static str; 7] = ["pink", "blue", "red", "green", "yellow", "purple", "white"];
+
     const fn id(self) -> i32 {
         self as i32
     }
@@ -60,6 +78,24 @@ pub(crate) enum BossStyle {
 }
 
 impl BossStyle {
+    const ALL: [Self; 5] = [
+        Self::Progress,
+        Self::Notched6,
+        Self::Notched10,
+        Self::Notched12,
+        Self::Notched20,
+    ];
+    /// 官方 `BossBarOverlay.getSerializedName`，按枚举顺序。
+    ///
+    /// Vanilla `BossBarOverlay.getSerializedName`, in enum order.
+    const NAMES: [&'static str; 5] = [
+        "progress",
+        "notched_6",
+        "notched_10",
+        "notched_12",
+        "notched_20",
+    ];
+
     const fn id(self) -> i32 {
         self as i32
     }
@@ -77,6 +113,12 @@ pub(crate) struct BossBar {
     pub max: i32,
     progress: f32,
     pub visible: bool,
+    /// 官方 `darkenScreen` / `playBossMusic` / `createWorldFog`，按 add 包的位（1 / 2 / 4）。
+    /// 命令改不了，只有读回的存档会带上。
+    ///
+    /// Vanilla `darkenScreen` / `playBossMusic` / `createWorldFog` as the add packet bits
+    /// (1 / 2 / 4). No command changes them; only a loaded save can carry them.
+    flags: u8,
     /// 官方 `CustomBossEvent.players`：UUID 集合，离线也留着。
     ///
     /// Official `CustomBossEvent.players`: UUIDs, kept while a player is offline.
@@ -99,6 +141,7 @@ impl BossBar {
             max: DEFAULT_MAX,
             progress: 0.0,
             visible: true,
+            flags: 0,
             selected: BTreeSet::new(),
             online: BTreeSet::new(),
         }
@@ -129,7 +172,7 @@ impl BossBar {
                 progress: self.progress,
                 color: self.color.id(),
                 overlay: self.style.id(),
-                flags: 0,
+                flags: self.flags,
             },
         })
     }
@@ -651,5 +694,259 @@ impl Change {
             abi::BOSS_REMOVE_VIEWER => Self::Viewer(false),
             _ => return Err(Status::INVALID),
         })
+    }
+}
+
+impl BossBars {
+    /// `custom_boss_events.dat` 的 `data`：官方 `CustomBossEvents.CODEC`，id 到
+    /// `CustomBossEvent.Packed` 的映射。`optionalFieldOf` 的字段等于缺省值时不写。
+    ///
+    /// The `data` of `custom_boss_events.dat`: vanilla `CustomBossEvents.CODEC`, a map from id
+    /// to `CustomBossEvent.Packed`. `optionalFieldOf` fields equal to their default are left out.
+    pub(crate) fn to_saved_tag(&self) -> Tag {
+        Tag::Compound(
+            self.bars
+                .iter()
+                .map(|(id, bar)| (id.clone(), bar_tag(bar)))
+                .collect(),
+        )
+    }
+
+    /// 读回 `custom_boss_events.dat`：换掉命令建的栏（插件的不动），每根栏拿新的 UUID（官方
+    /// `UUID.randomUUID()`），进度照 `setValue` / `setMax` 重算。id 不合法或字段解不开的那根跳过
+    /// （官方 `resultOrPartial` 留下解得开的）。
+    ///
+    /// Read `custom_boss_events.dat` back: replace the command-made bars (plugin bars stay),
+    /// give each a fresh UUID (vanilla `UUID.randomUUID()`) and recompute progress like
+    /// `setValue` / `setMax`. A bar with a bad id or an undecodable field is skipped (vanilla
+    /// `resultOrPartial` keeps what decodes).
+    pub(crate) fn load_saved(&mut self, tag: &Tag) {
+        self.bars.clear();
+        let Tag::Compound(entries) = tag else {
+            return;
+        };
+        for (key, value) in entries {
+            let Some(id) = mc_bamboo_command::Identifier::parse(key) else {
+                continue;
+            };
+            let id = id.to_registry_name();
+            let uuid = self.fresh_uuid();
+            if let Some(bar) = read_bar(uuid, id.clone(), value) {
+                self.bars.insert(id, bar);
+            }
+        }
+    }
+}
+
+fn bar_tag(bar: &BossBar) -> Tag {
+    let mut out = vec![("Name".to_owned(), bar.name.tag().clone())];
+    let mut flag = |key: &str, on: bool| {
+        if on {
+            out.push((key.to_owned(), Tag::Byte(1)));
+        }
+    };
+    flag("Visible", bar.visible);
+    if bar.value != 0 {
+        out.push(("Value".to_owned(), Tag::Int(bar.value)));
+    }
+    if bar.max != DEFAULT_MAX {
+        out.push(("Max".to_owned(), Tag::Int(bar.max)));
+    }
+    if bar.color != BossColor::White {
+        out.push((
+            "Color".to_owned(),
+            Tag::String(BossColor::NAMES[bar.color as usize].to_owned()),
+        ));
+    }
+    if bar.style != BossStyle::Progress {
+        out.push((
+            "Overlay".to_owned(),
+            Tag::String(BossStyle::NAMES[bar.style as usize].to_owned()),
+        ));
+    }
+    for (bit, key) in [
+        (1, "DarkenScreen"),
+        (2, "PlayBossMusic"),
+        (4, "CreateWorldFog"),
+    ] {
+        if bar.flags & bit != 0 {
+            out.push((key.to_owned(), Tag::Byte(1)));
+        }
+    }
+    if !bar.selected.is_empty() {
+        out.push((
+            "Players".to_owned(),
+            Tag::List(
+                bar.selected
+                    .iter()
+                    .map(|uuid| Tag::IntArray(uuid_ints(*uuid).to_vec()))
+                    .collect(),
+            ),
+        ));
+    }
+    Tag::Compound(out)
+}
+
+fn read_bar(uuid: Uuid, id: String, tag: &Tag) -> Option<BossBar> {
+    use super::save::{boolean, component, get, int};
+    let name = component(get(tag, "Name")?)?;
+    // `optionalFieldOf`：没有就是缺省值，有但解不开就是错。
+    // `optionalFieldOf`: absent means the default, present but undecodable is an error.
+    let flag = |key: &str| match get(tag, key) {
+        None => Some(false),
+        Some(value) => int(value).map(|_| boolean(value)),
+    };
+    let number = |key: &str, default: i32| get(tag, key).map_or(Some(default), int);
+    let named = |key: &str, names: &[&str]| match get(tag, key) {
+        None => Some(0),
+        Some(Tag::String(value)) => names.iter().position(|name| name == value),
+        Some(_) => None,
+    };
+    let mut bar = BossBar::new(uuid, id, name);
+    bar.visible = flag("Visible")?;
+    bar.value = number("Value", 0)?;
+    bar.max = number("Max", DEFAULT_MAX)?;
+    bar.color = match get(tag, "Color") {
+        None => BossColor::White,
+        Some(_) => BossColor::ALL[named("Color", &BossColor::NAMES)?],
+    };
+    bar.style = BossStyle::ALL[named("Overlay", &BossStyle::NAMES)?];
+    for (bit, key) in [
+        (1, "DarkenScreen"),
+        (2, "PlayBossMusic"),
+        (4, "CreateWorldFog"),
+    ] {
+        if flag(key)? {
+            bar.flags |= bit;
+        }
+    }
+    match get(tag, "Players") {
+        None => {}
+        Some(Tag::List(players)) => {
+            for player in players {
+                bar.selected.insert(read_uuid(player)?);
+            }
+        }
+        Some(_) => return None,
+    }
+    bar.progress = bar.value_progress();
+    Some(bar)
+}
+
+/// `UUIDUtil.CODEC`：四个 int，高位在前。
+///
+/// `UUIDUtil.CODEC`: four ints, most significant first.
+fn uuid_ints(uuid: Uuid) -> [i32; 4] {
+    let bits = uuid.as_u128();
+    [
+        (bits >> 96) as u32 as i32,
+        (bits >> 64) as u32 as i32,
+        (bits >> 32) as u32 as i32,
+        bits as u32 as i32,
+    ]
+}
+
+fn read_uuid(tag: &Tag) -> Option<Uuid> {
+    let Tag::IntArray(ints) = tag else {
+        return None;
+    };
+    let [a, b, c, d] = ints.as_slice() else {
+        return None;
+    };
+    Some(Uuid::from_u128(
+        (u128::from(*a as u32) << 96)
+            | (u128::from(*b as u32) << 64)
+            | (u128::from(*c as u32) << 32)
+            | u128::from(*d as u32),
+    ))
+}
+
+/// 两根各字段都不是缺省值的栏和一根全缺省的栏：单元测试和 `mc-bamboo-vanilla saved-data`
+/// 对拍共用。
+///
+/// Two bars with non-default fields and one all-default bar, shared by the unit tests and
+/// the `mc-bamboo-vanilla saved-data` comparison.
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn sample() -> BossBars {
+    let mut bars = BossBars::default();
+    bars.create("minecraft:plain".to_owned(), Component::text("Plain"));
+    bars.create("pack:raid".to_owned(), Component::text("Raid"));
+    if let Some(bar) = bars.bar_mut("pack:raid") {
+        bar.visible = false;
+        bar.value = 30;
+        bar.max = 60;
+        bar.color = BossColor::Purple;
+        bar.style = BossStyle::Notched10;
+        bar.flags = 1 | 4;
+        bar.selected
+            .insert(Uuid::from_u128(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210));
+        bar.progress = bar.value_progress();
+    }
+    bars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 写出来的字段照官方 codec 省掉缺省值；读回来和原来一样，进度重算，UUID 换新的。
+    ///
+    /// Written fields leave out defaults like the vanilla codec; reading back gives the same
+    /// bars with progress recomputed and fresh UUIDs.
+    #[test]
+    fn boss_bars_round_trip_through_the_saved_data_codec() {
+        let bars = sample();
+        let tag = bars.to_saved_tag();
+        let plain = match &tag {
+            Tag::Compound(entries) => entries
+                .iter()
+                .find(|(key, _)| key == "minecraft:plain")
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            plain,
+            Some(Tag::Compound(vec![
+                ("Name".to_owned(), Tag::String("Plain".to_owned())),
+                ("Visible".to_owned(), Tag::Byte(1)),
+            ]))
+        );
+        let mut restored = BossBars::default();
+        restored.load_saved(&tag);
+        assert_eq!(restored.to_saved_tag(), tag);
+        let raid = restored.bar("pack:raid").unwrap();
+        assert_eq!(raid.progress, 0.5);
+        assert_eq!(raid.flags, 5);
+        assert!(!raid.visible);
+    }
+
+    /// 坏的那根跳过，其余照读；id 没有命名空间时补 `minecraft:`。
+    ///
+    /// A broken bar is skipped and the rest still load; an id without a namespace gets
+    /// `minecraft:`.
+    #[test]
+    fn broken_bars_are_skipped() {
+        let tag = Tag::Compound(vec![
+            (
+                "ok".to_owned(),
+                Tag::Compound(vec![("Name".to_owned(), Tag::String("A".to_owned()))]),
+            ),
+            (
+                "bad_color".to_owned(),
+                Tag::Compound(vec![
+                    ("Name".to_owned(), Tag::String("B".to_owned())),
+                    ("Color".to_owned(), Tag::String("orange".to_owned())),
+                ]),
+            ),
+            (
+                "Bad Id".to_owned(),
+                Tag::Compound(vec![("Name".to_owned(), Tag::String("C".to_owned()))]),
+            ),
+            ("no_name".to_owned(), Tag::Compound(Vec::new())),
+        ]);
+        let mut bars = BossBars::default();
+        bars.load_saved(&tag);
+        assert_eq!(bars.ids(), ["minecraft:ok"]);
+        assert_eq!(bars.visible("minecraft:ok"), Some(false));
     }
 }

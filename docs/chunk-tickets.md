@@ -76,6 +76,7 @@ KEEP_DIMENSION_ACTIVE=8 / CAN_EXPIRE_IF_UNLOADED=16`。
   这一刻不倒计时。`ServerChunkCache.tick` 每刻先 `purgeStaleTickets` 再 `runDistanceManagerUpdates()`。
 - `addTicketWithRadius(type, pos, radius)` 的等级是 `33 - radius`；`removeTicketWithRadius` 同理。
 - `updateChunkForced(pos, bool)` 加/删 `FORCED, 31` 票；`getForceLoadedChunks()` 是有 FORCED 票的区块。
+- 每批 GameTest 完成时，`GameTestRunner$1.testCompleted` 撤掉测试所在维度的全部强制加载票，包括管理员先前用 `/forceload` 加的票，其他维度不受影响。
 - `packTickets` 只收 `type.persist()` 的票（`forced`、`portal`）；`Ticket.CODEC` 存
   `type / level / ticks_left`，saved data 名 `chunk_tickets`。
 - `replaceTicketLevelOfType(level, type)` 把**该类型的全部票**（不论来源）删掉再按新等级加回。
@@ -122,6 +123,7 @@ run_updates() -> &[LevelChange]             传播完积压的源变化，返回
 loading_level(pos) / simulation_level(pos)
 tickets_at(pos) / ticket_positions()
 persistent_tickets() -> Vec<SavedTicket> / restore_tickets(...)
+tickets_for_save(closing) -> Vec<SavedTicket>
 keep_dimension_active() / view_distance() / simulation_distance() / level_count()
 ```
 
@@ -136,9 +138,12 @@ keep_dimension_active() / view_distance() / simulation_distance() / level_count(
    `player_simulation` 引用计数 = 站在该区块的玩家数。多玩家重叠不会误撤票。
 4. `run_updates()` 的输出按 `(x, z)` 排序，**恰好**包含等级变了的区块，不多不少。
    同一操作序列跑两遍输出逐字节相同（有单元测试）。
-5. **不遍历哈希图产生任何输出**：两平面的变化列表各自按 `(x, z)` 排序，再线性归并；
-   清空区按 BFS 发现顺序遍历，其余列表都显式排序。哈希表只用于查找，键是 `ChunkPos`，
+5. **平面更新和命令查询的顺序独立于哈希表**：两平面的变化列表各自按 `(x, z)` 排序，再线性归并；
+   清空区按 BFS 发现顺序遍历，查询列表都显式排序。两张平面的查找键是 `ChunkPos`，
    用模块内自定义的便宜哈希（`ChunkHasher`）。
+   存档按 `TicketStorage` 的槽序写，活动表从 8 槽开始，停用表从 32 槽开始。坐标零优先，
+   其余从高槽往低槽，同位置按加入顺序。关服先停用除 `unknown` 以外的票，再筛出
+   `forced` 与 `portal`。读盘先入停用表再激活，`ticks_left` 是长整数，零省略。
 6. 所有公开类型 `Send`（静态断言测试）。视距等越界输入夹到合法范围，不 panic。
 7. 玩家跨一个区块边界只处理两个方形视野的差集（一排进、一排出，视距 10 时 21+21 个区块），
    不重算整个 21×21 视野；视距变化只加/撤两个半径之间的方环，四个角只算一次。

@@ -41,7 +41,12 @@ pub struct PackedChunk {
 impl PackedChunk {
     /// 装进一个自描述的字节容器，交给 `Director` 搬运。
     pub fn pack(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let payload: usize = [&self.chunk, &self.entities, &self.poi]
+            .into_iter()
+            .flatten()
+            .map(Vec::len)
+            .sum();
+        let mut out = Vec::with_capacity(1 + 3 * 4 + payload);
         out.push(MAGIC);
         push_blob(&mut out, self.chunk.as_deref());
         push_blob(&mut out, self.entities.as_deref());
@@ -51,6 +56,35 @@ impl PackedChunk {
 
     /// 从字节容器拆出来。坏数据一律返回 `Err`，不 panic。
     pub fn unpack(bytes: &[u8]) -> Result<Self, String> {
+        let view = PackedView::parse(bytes)?;
+        Ok(Self {
+            chunk: view.chunk.map(<[u8]>::to_vec),
+            entities: view.entities.map(<[u8]>::to_vec),
+            poi: view.poi.map(<[u8]>::to_vec),
+        })
+    }
+}
+
+// 读盘交付还要带回原字节，解析时直接借用容器里的三段。
+// Delivery needs the original bytes as well. Borrow all three payloads while decoding.
+struct PackedView<'a> {
+    chunk: Option<&'a [u8]>,
+    entities: Option<&'a [u8]>,
+    poi: Option<&'a [u8]>,
+}
+
+impl<'a> From<&'a PackedChunk> for PackedView<'a> {
+    fn from(packed: &'a PackedChunk) -> Self {
+        Self {
+            chunk: packed.chunk.as_deref(),
+            entities: packed.entities.as_deref(),
+            poi: packed.poi.as_deref(),
+        }
+    }
+}
+
+impl<'a> PackedView<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         if bytes.first() != Some(&MAGIC) {
             return Err("bad chunk container magic".to_owned());
         }
@@ -79,7 +113,7 @@ fn push_blob(out: &mut Vec<u8>, blob: Option<&[u8]>) {
     }
 }
 
-fn take_blob(rest: &mut &[u8]) -> Result<Option<Vec<u8>>, String> {
+fn take_blob<'a>(rest: &mut &'a [u8]) -> Result<Option<&'a [u8]>, String> {
     let header = rest
         .get(..4)
         .ok_or_else(|| "truncated chunk container".to_owned())?;
@@ -90,8 +124,7 @@ fn take_blob(rest: &mut &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
     let bytes = rest
         .get(..len)
-        .ok_or_else(|| "truncated chunk payload".to_owned())?
-        .to_vec();
+        .ok_or_else(|| "truncated chunk payload".to_owned())?;
     *rest = &rest[len..];
     Ok(Some(bytes))
 }
@@ -182,7 +215,8 @@ impl ChunkCodec for InlineCodec {
     }
 
     fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
-        decode_packed(pos, packed, LevelHeight::OVERWORLD, true).map_err(|error| error.to_string())
+        decode_packed(pos, packed.into(), LevelHeight::OVERWORLD, true)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -192,7 +226,7 @@ impl ChunkCodec for DimensionCodec {
     }
 
     fn decode(&self, pos: ChunkPos, packed: &PackedChunk) -> Result<DecodedColumn, String> {
-        self.decode_for_load(pos, packed)
+        self.decode_view(pos, packed.into())
             .map_err(|error| error.to_string())
     }
 }
@@ -201,7 +235,16 @@ impl DimensionCodec {
     pub(crate) fn decode_for_load(
         &self,
         pos: ChunkPos,
-        packed: &PackedChunk,
+        bytes: &[u8],
+    ) -> Result<DecodedColumn, chunk_content::Error> {
+        let packed = PackedView::parse(bytes).map_err(chunk_content::Error::Decode)?;
+        self.decode_view(pos, packed)
+    }
+
+    fn decode_view(
+        &self,
+        pos: ChunkPos,
+        packed: PackedView<'_>,
     ) -> Result<DecodedColumn, chunk_content::Error> {
         decode_packed(pos, packed, LevelHeight::of(self.0), self.0.has_skylight)
     }
@@ -210,13 +253,12 @@ impl DimensionCodec {
 /// 两种执行器共用的解码：区块、实体、POI 三份 NBT 字节按世界高度和天空光读成盒子。
 fn decode_packed(
     pos: ChunkPos,
-    packed: &PackedChunk,
+    packed: PackedView<'_>,
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<DecodedColumn, chunk_content::Error> {
     let chunk_bytes = packed
         .chunk
-        .as_deref()
         .ok_or_else(|| chunk_content::Error::Decode("missing chunk NBT".to_owned()))?;
     // `chunk_content::decode` → `chunk_nbt::decode` 会检查 DataVersion；
     // 非 full 的 ProtoChunk 也按盘上的方块 / 群系 / 高度图 / 光照读回来，
@@ -228,7 +270,7 @@ fn decode_packed(
     // Official `EntityStorage.loadEntities` reports a bad read and loads
     // nothing; the chunk itself still loads. Broken entity NBT must not fail
     // the whole decode, which would regenerate over the blocks on disk.
-    let entities_tag = packed.entities.as_deref().and_then(|bytes| {
+    let entities_tag = packed.entities.and_then(|bytes| {
         parse_named(bytes)
             .inspect_err(|error| {
                 warn!(x = pos.x, z = pos.z, %error, "bad entity NBT; loading the chunk without entities");
@@ -240,7 +282,7 @@ fn decode_packed(
     for problem in &decoded.problems {
         warn!(chunk = ?pos, at = %problem.at, message = %problem.message, "chunk decode problem");
     }
-    if let Some(bytes) = &packed.poi {
+    if let Some(bytes) = packed.poi {
         // 官方 `SectionStorage` 读坏了记错误、当成没有数据；`decode_poi` 对
         // 解不出来的标签同样返回空列并标记重写。
         // Official `SectionStorage` logs a bad read and continues with no
@@ -310,6 +352,24 @@ fn parse_named(bytes: &[u8]) -> Result<Tag, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_view_borrows_each_cell_and_rejects_partial_headers_and_payloads() {
+        let input = PackedChunk {
+            chunk: Some(vec![1, 2, 3]),
+            entities: Some(vec![4]),
+            poi: Some(vec![5, 6]),
+        };
+        let bytes = input.pack();
+        assert_eq!(PackedChunk::unpack(&bytes).unwrap(), input);
+        let view = PackedView::parse(&bytes).unwrap();
+        assert!(std::ptr::eq(view.chunk.unwrap(), &bytes[5..8]));
+        assert!(std::ptr::eq(view.entities.unwrap(), &bytes[12..13]));
+        assert!(std::ptr::eq(view.poi.unwrap(), &bytes[17..19]));
+        for end in 0..bytes.len() {
+            assert!(PackedView::parse(&bytes[..end]).is_err());
+        }
+    }
 
     #[test]
     fn a_template_column_round_trips() {

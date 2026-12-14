@@ -121,7 +121,7 @@ pub(super) fn equipment_string(stack: &ItemStack) -> String {
             .map(|&(id, level)| {
                 format!(
                     "{}@{level}",
-                    mc_bamboo_loot::enchantment_name(id).unwrap_or("?")
+                    mc_bamboo_loot::enchantment_name(id).unwrap_or("?".into())
                 )
             })
             .collect(),

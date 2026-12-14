@@ -143,7 +143,12 @@ impl IllusionerGoal {
     pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, _ctx: &mut dyn EntityCtx) {
         match self {
             Self::Casting => {
-                mob.navigation.stop();
+                // 施法直接停自己的导航，不能停掉骑乘时借用的坐骑路径。
+                // Casting stops the rider's own navigation field, leaving the borrowed path intact.
+                mob.borrowed_own_navigation
+                    .as_mut()
+                    .unwrap_or(&mut mob.navigation)
+                    .stop();
             }
             Self::MirrorSpell { spell } => {
                 use_spell_start(
@@ -198,7 +203,7 @@ impl IllusionerGoal {
             }
             Self::MirrorSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     living::add_effect(
                         mob,
                         super::effects::EffectInstance::new(
@@ -211,7 +216,7 @@ impl IllusionerGoal {
             }
             Self::BlindnessSpell { spell, .. } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     if let Some(target) = mob.target {
                         ctx.emit(
                             Command::BlindTarget {

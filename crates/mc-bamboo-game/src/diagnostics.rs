@@ -2,7 +2,7 @@
 //!
 //! panic 钩子在出事的线程上同步写报告（进程可能马上就没了，必须当场落盘）；判死报告
 //! 在世界线程上只拼好文本，交给启动时登记的后台写入口（日志写线程）落盘，世界线程不等
-//! 磁盘。在线玩家位置由世界线程每秒发布一份快照，钩子只用 `try_lock` 读，拿不到就跳过。
+//! 磁盘。在线玩家位置随移动发布，钩子只用 `try_lock` 读，拿不到就跳过。
 //! 文件日志本身的非阻塞写入在 `mc-bamboo-server::logging`。
 //!
 //! File mechanics for log archiving and crash reports. This lives at this layer
@@ -11,8 +11,7 @@
 //! may be gone a moment later, so it must hit the disk at once); the island-death
 //! report is only formatted on the world thread and handed to the background
 //! sink registered at startup (the log writer thread), so the world thread never
-//! waits for the disk. Online player positions are published by the world thread
-//! once a second; the hook reads them with `try_lock` only and skips them when
+//! waits for the disk. Online player positions are published on movement; the hook reads them with `try_lock` only and skips them when
 //! it cannot. The non-blocking file *log* writer lives in
 //! `mc-bamboo-server::logging`.
 
@@ -24,11 +23,15 @@ use std::{
     io::{self, Write},
     panic::PanicHookInfo,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
-    time::{Instant, SystemTime},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{self, AtomicU64, Ordering},
+    },
+    time::SystemTime,
 };
 
 use chrono::NaiveDate;
+use mc_bamboo_core::Vec3;
 
 /// 崩溃报告目录和版本信息，启动时由 `mc-bamboo-server::logging` 配置一次。
 ///
@@ -222,6 +225,58 @@ pub fn write_island_dead_report(log_body: &str) {
     let _ = fs::write(path, body);
 }
 
+/// 区块错误保留诊断信息，世界线程只投递到已有的报告写线程。
+/// Preserve chunk IO diagnostics through the existing report writer off the world thread.
+pub(crate) fn chunk_io_failure(
+    io: &mc_bamboo_storage::chunk_io::ChunkIo,
+    pos: mc_bamboo_core::ChunkPos,
+    operation: &str,
+    storage: &str,
+    error: &str,
+) {
+    let (Some(state), Some(background)) = (STATE.get(), BACKGROUND.get()) else {
+        return;
+    };
+    let Some(root) = state.dir.parent() else {
+        return;
+    };
+    let (file, body) = chunk_report(
+        io.level_id(),
+        io.dim(),
+        pos,
+        operation,
+        storage,
+        error,
+        &timestamp(),
+    );
+    let _ = (background.write_report)(root.join("debug").join(file), body);
+}
+
+fn chunk_report(
+    level: &str,
+    dim: mc_bamboo_core::DimId,
+    pos: mc_bamboo_core::ChunkPos,
+    operation: &str,
+    storage: &str,
+    error: &str,
+    stamp: &str,
+) -> (String, String) {
+    let clean = level.replace(
+        [
+            '/', '\n', '\r', '\t', '\0', '\x0c', '`', '?', '*', '\\', '<', '>', '|', '"', ':', '.',
+        ],
+        "_",
+    );
+    let file = format!("chunk-{clean}-{stamp}-server.txt");
+    let body = format!(
+        "---- Minecraft Chunk IO Error Report ----\n\nTime: {stamp}\nDescription: Chunk {operation} failure\n\n{error}\n\n-- Chunk Info --\nLevel: {level}\nDimension: {}\nStorage: {storage}\nPosition: [{}, {}]\n",
+        dim.key(),
+        pos.x,
+        pos.z
+    );
+    (file, body)
+}
+
 /// panic 钩子的主体：写报告、记一条 ERROR、把日志刷盘。
 ///
 /// The panic hook body: write the report, log one ERROR line, flush the log.
@@ -332,22 +387,58 @@ fn push_beacons(body: &mut String) {
     }
 }
 
-/// 一个岛上一名在线玩家的位置。
-///
-/// One online player's position on an island.
-#[derive(Debug, Clone)]
+/// 只有玩家所属的线程写坐标。交替写两份，写完才发布，线程中途停住也能读上一份。
+/// One player owner writes alternating slots. A stalled writer leaves the last complete slot readable.
+#[derive(Debug)]
 pub(crate) struct PlayerSpot {
-    pub(crate) name: String,
-    pub(crate) position: [f64; 3],
+    name: String,
+    positions: [[AtomicU64; 3]; 2],
+    published: AtomicU64,
 }
 
-/// 世界线程发布的玩家位置快照：每个岛一份，带发布时刻。
-///
-/// The player-position snapshot the world thread publishes: one entry per
-/// island, with the time it was published.
+impl PlayerSpot {
+    fn new(name: &str, pos: Vec3) -> Self {
+        Self {
+            name: name.to_owned(),
+            positions: std::array::from_fn(|_| {
+                [pos.x, pos.y, pos.z].map(|x| AtomicU64::new(x.to_bits()))
+            }),
+            published: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn update(&self, pos: Vec3) {
+        let next = self.published.load(Ordering::Relaxed).wrapping_add(1);
+        // 若读者看到下一轮覆盖的分量，末尾复查也必须看到中间的版本变化。
+        // A reader seeing an overwritten component must also see the intervening publication.
+        atomic::fence(Ordering::Release);
+        for (slot, value) in self.positions[next as usize & 1]
+            .iter()
+            .zip([pos.x, pos.y, pos.z])
+        {
+            slot.store(value.to_bits(), Ordering::Relaxed);
+        }
+        self.published.store(next, Ordering::Release);
+    }
+
+    fn read(&self) -> Option<[f64; 3]> {
+        for _ in 0..3 {
+            let before = self.published.load(Ordering::Acquire);
+            let values = self.positions[before as usize & 1]
+                .each_ref()
+                .map(|x| f64::from_bits(x.load(Ordering::Relaxed)));
+            atomic::fence(Ordering::Acquire);
+            if self.published.load(Ordering::Relaxed) == before {
+                return Some(values);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct PlayerBoard {
-    islands: Mutex<BTreeMap<u32, (Instant, Vec<PlayerSpot>)>>,
+    islands: Mutex<BTreeMap<u32, Vec<Weak<PlayerSpot>>>>,
 }
 
 static PLAYERS: PlayerBoard = PlayerBoard {
@@ -355,22 +446,12 @@ static PLAYERS: PlayerBoard = PlayerBoard {
 };
 
 impl PlayerBoard {
-    /// `living` 是现存的岛，`parked` 是这一刻停放在主控手里的岛和它们的玩家。不在手里的
-    /// 岛保留上一份快照，已经没了的岛删掉。只用 `try_lock`：报告正在读就跳过这一次。
-    ///
-    /// `living` lists the islands that exist and `parked` the ones in the
-    /// master's hands with their players. An island that is away keeps its
-    /// previous snapshot; one that is gone is removed. `try_lock` only: when a
-    /// report is reading, this round is skipped.
-    fn publish(&self, living: &[u32], parked: Vec<(u32, Vec<PlayerSpot>)>) {
+    fn publish(&self, living: &[u32], parked: Vec<(u32, Vec<Weak<PlayerSpot>>)>) {
         let Ok(mut islands) = self.islands.try_lock() else {
             return;
         };
         islands.retain(|island, _| living.contains(island));
-        let now = Instant::now();
-        for (island, spots) in parked {
-            islands.insert(island, (now, spots));
-        }
+        islands.extend(parked);
     }
 
     fn describe(&self, body: &mut String) {
@@ -378,31 +459,54 @@ impl PlayerBoard {
             body.push_str("(player snapshot busy; positions unavailable)\n");
             return;
         };
-        let mut any = false;
-        for (island, (at, spots)) in islands.iter() {
-            for spot in spots {
-                any = true;
-                let [x, y, z] = spot.position;
+        let mut seen = std::collections::BTreeSet::new();
+        for (island, spots) in islands.iter() {
+            for spot in spots.iter().filter_map(Weak::upgrade) {
+                if !seen.insert(Arc::as_ptr(&spot)) {
+                    continue;
+                }
+                let Some([x, y, z]) = spot.read() else {
+                    body.push_str(&format!(
+                        "{} on island {island}, position changing\n",
+                        spot.name
+                    ));
+                    continue;
+                };
                 body.push_str(&format!(
-                    "{} at ({x:.2}, {y:.2}, {z:.2}) on island {island}, seen {:.1}s ago\n",
-                    spot.name,
-                    at.elapsed().as_secs_f64()
+                    "{} at ({x:.2}, {y:.2}, {z:.2}) on island {island}\n",
+                    spot.name
                 ));
             }
         }
-        if !any {
-            body.push_str(
-                "(no players in the last snapshot; the world thread publishes one a second)\n",
-            );
+        if seen.is_empty() {
+            body.push_str("(no players in the last snapshot)\n");
         }
     }
 }
 
-/// 世界线程每秒调用一次，见 [`PlayerBoard::publish`]。世界线程不等锁。
-///
-/// Called by the world thread once a second; see [`PlayerBoard::publish`]. The
-/// world thread never waits for the lock.
-pub(crate) fn publish_players(living: &[u32], parked: Vec<(u32, Vec<PlayerSpot>)>) {
+pub(crate) fn enabled() -> bool {
+    STATE.get().is_some()
+}
+
+/// 进服时立即登记，玩家离开后弱引用自然失效。
+/// Register on join. A departing player leaves only expired weak references.
+pub(crate) fn track_player(player: &mut crate::player::Player, island: u32) {
+    if !enabled() {
+        return;
+    }
+    let spot = Arc::new(PlayerSpot::new(&player.name, player.position()));
+    if let Ok(mut islands) = PLAYERS.islands.try_lock() {
+        islands
+            .entry(island)
+            .or_default()
+            .push(Arc::downgrade(&spot));
+    }
+    player.report_position = Some(spot);
+}
+
+/// 每秒只更新岛归属。正在运行的岛仍可通过弱引用读到玩家刚写入的位置。
+/// Refresh only membership each second. Positions remain live on away islands.
+pub(crate) fn publish_players(living: &[u32], parked: Vec<(u32, Vec<Weak<PlayerSpot>>)>) {
     PLAYERS.publish(living, parked);
 }
 
@@ -450,11 +554,56 @@ fn report_path(prefix: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    fn spot(name: &str, x: f64) -> PlayerSpot {
-        PlayerSpot {
-            name: name.to_owned(),
-            position: [x, 64.0, -3.5],
+    #[test]
+    fn chunk_io_report_keeps_the_level_and_sanitizes_only_the_file_name() {
+        let (file, text) = chunk_report(
+            "foo.bar/baz:?*",
+            mc_bamboo_core::DimId::Nether,
+            mc_bamboo_core::ChunkPos::new(3, -7),
+            "load",
+            "chunk",
+            "truncated data",
+            "2026-12-13_08.02.01",
+        );
+        assert_eq!(file, "chunk-foo_bar_baz___-2026-12-13_08.02.01-server.txt");
+        for expected in [
+            "Chunk load failure",
+            "truncated data",
+            "Level: foo.bar/baz:?*",
+            "Dimension: minecraft:the_nether",
+            "Storage: chunk",
+            "Position: [3, -7]",
+        ] {
+            assert!(text.contains(expected), "{text}");
         }
+    }
+
+    fn spot(name: &str, x: f64) -> Arc<PlayerSpot> {
+        Arc::new(PlayerSpot::new(name, Vec3::new(x, 64.0, -3.5)))
+    }
+
+    #[test]
+    fn live_report_position_follows_an_away_player_and_expires_on_leave() {
+        use crate::world::tests::Harness;
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Alex");
+        let board = PlayerBoard::default();
+        let region = server.region();
+        let tracked = spot("Alex", 1.0);
+        board.publish(&[1], vec![(1, vec![Arc::downgrade(&tracked)])]);
+        region.players.get_mut(&client.id).unwrap().report_position = Some(tracked);
+        board.publish(&[1], vec![]);
+        region.move_player(client.id, Vec3::new(18.25, 70.5, -21.75));
+        let mut text = String::new();
+        board.describe(&mut text);
+        assert!(
+            text.contains("Alex at (18.25, 70.50, -21.75) on island 1"),
+            "{text}"
+        );
+        drop(region.remove_player(client.id));
+        text.clear();
+        board.describe(&mut text);
+        assert!(!text.contains("Alex"), "{text}");
     }
 
     /// 停放着的岛换成新快照，不在手里的岛沿用旧的，没了的岛删掉。
@@ -468,17 +617,21 @@ mod tests {
         board.describe(&mut text);
         assert!(text.contains("no players in the last snapshot"), "{text}");
 
+        let alex = spot("Alex", 1.0);
+        let steve = spot("Steve", 2.0);
+        let gone = spot("Gone", 3.0);
+        let moved = spot("Alex", 9.25);
         board.publish(
             &[0, 1, 2],
             vec![
-                (0, vec![spot("Alex", 1.0)]),
-                (1, vec![spot("Steve", 2.0)]),
-                (2, vec![spot("Gone", 3.0)]),
+                (0, vec![Arc::downgrade(&alex)]),
+                (1, vec![Arc::downgrade(&steve)]),
+                (2, vec![Arc::downgrade(&gone)]),
             ],
         );
         // 岛 1 不在手里，岛 2 没了。
         // Island 1 is away and island 2 is gone.
-        board.publish(&[0, 1], vec![(0, vec![spot("Alex", 9.25)])]);
+        board.publish(&[0, 1], vec![(0, vec![Arc::downgrade(&moved)])]);
         let mut text = String::new();
         board.describe(&mut text);
         assert!(
@@ -498,8 +651,9 @@ mod tests {
     #[test]
     fn publishing_never_waits_for_a_reader() {
         let board = PlayerBoard::default();
+        let alex = spot("Alex", 1.0);
         let reader = board.islands.lock().unwrap();
-        board.publish(&[0], vec![(0, vec![spot("Alex", 1.0)])]);
+        board.publish(&[0], vec![(0, vec![Arc::downgrade(&alex)])]);
         assert!(reader.is_empty());
         let mut text = String::new();
         board.describe(&mut text);

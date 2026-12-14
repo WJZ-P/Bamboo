@@ -265,6 +265,81 @@ async fn configuration_waits_for_the_pack_and_only_disconnects_on_required_decli
     }
 }
 
+/// 官方 `ServerCodeOfConductConfigurationTask`：标签之后、资源包之前发行为准则（按客户端语言
+/// 不分大小写找，找不到用 `en_us`），玩家同意以后才推资源包；在别的步骤同意是非法包。
+///
+/// Vanilla `ServerCodeOfConductConfigurationTask`: the code of conduct follows the tags and
+/// precedes the pack (looked up by the client's language case-insensitively, `en_us`
+/// otherwise), and the pack is pushed only after the player accepts; accepting at another
+/// step is an illegal packet.
+#[tokio::test]
+async fn the_code_of_conduct_waits_for_consent_before_the_pack() {
+    use configuration::{clientbound as cb, serverbound as sb};
+    use mc_bamboo_protocol::codec::write_string;
+    let pack = mc_bamboo_server::ResourcePackInfo {
+        id: Uuid::from_u128(9),
+        url: "https://example.org/pack".to_owned(),
+        hash: "a".repeat(40),
+        required: false,
+        prompt: None,
+    };
+    let server = TestServer::start(ServerConfig {
+        resource_pack: Some(pack.clone()),
+        code_of_conduct: vec![
+            ("de_de".to_owned(), "Sei nett".to_owned()),
+            ("en_us".to_owned(), "Be nice".to_owned()),
+        ],
+        ..small_world()
+    })
+    .await;
+    for (name, language, expected) in [("Klaus", "DE_DE", "Sei nett"), ("Jean", "fr_fr", "Be nice")]
+    {
+        let mut information = vec![sb::CLIENT_INFORMATION as u8];
+        write_string(&mut information, language);
+        information.push(2);
+        write_varint(&mut information, 0);
+        information.extend_from_slice(&[1, 0x7f]);
+        write_varint(&mut information, 1);
+        information.extend_from_slice(&[0, 1]);
+        write_varint(&mut information, 0);
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&hello(name)).await;
+        client.read_until(login::clientbound::LOGIN_FINISHED).await;
+        client
+            .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+            .await;
+        client.send(&frame(&information)).await;
+        client.read_until(cb::SELECT_KNOWN_PACKS).await;
+        client.send(&common::official_known_packs()).await;
+        client.read_until(cb::UPDATE_TAGS).await;
+        let conduct = client.read_frame().await;
+        assert_eq!(packet_id(&conduct), cb::CODE_OF_CONDUCT);
+        let mut body = Reader::new(disconnect_body(&conduct));
+        assert_eq!(body.string(32767), Ok(expected));
+        body.finish().unwrap();
+        client
+            .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+            .await;
+        let push = client.read_frame().await;
+        assert_eq!(packet_id(&push), cb::RESOURCE_PACK_PUSH);
+        let mut answer = vec![sb::RESOURCE_PACK as u8];
+        answer.extend_from_slice(pack.id.as_bytes());
+        answer.push(0);
+        client.send(&frame(&answer)).await;
+        assert_eq!(
+            packet_id(&client.read_frame().await),
+            cb::FINISH_CONFIGURATION
+        );
+        // 已经同意过了，再同意一次就是非法包，连接断开。
+        // Accepting again after consent is an illegal packet and the connection closes.
+        client
+            .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+            .await;
+        client.assert_closed().await;
+    }
+}
+
 #[tokio::test]
 async fn status_samples_respect_listing_preferences_and_hide_online_players() {
     for hide in [false, true] {
@@ -774,4 +849,214 @@ async fn shutdown_tells_players_why_they_are_leaving() {
         drop(client);
     };
     tokio::join!(shutdown, read);
+}
+
+/// `addOptionalTasks`：标签之后先发行为准则（按玩家语言小写后挑），同意之后才推资源包；
+/// 没打开行为准则时同意包是非法的。
+///
+/// `addOptionalTasks`: after the tags the code of conduct comes first (picked by the player's
+/// language lowercased), and the resource pack is pushed only after accepting; without a code
+/// of conduct the accept packet is illegal.
+#[tokio::test]
+async fn configuration_shows_the_code_of_conduct_before_the_pack() {
+    use configuration::{clientbound as cb, serverbound as sb};
+    let base = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("bamboo-join-conduct-{}", std::process::id()));
+    let dir = base.join("codeofconduct");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("en_us.txt"), "Be kind\n").unwrap();
+    std::fs::write(dir.join("de_de.txt"), "Sei nett\n").unwrap();
+    let pack = mc_bamboo_server::ResourcePackInfo {
+        id: Uuid::from_u128(7),
+        url: "https://example.org/pack".to_owned(),
+        hash: String::new(),
+        required: false,
+        prompt: None,
+    };
+    let server = TestServer::start(ServerConfig {
+        code_of_conduct_directory: Some(dir),
+        resource_pack: Some(pack.clone()),
+        ..small_world()
+    })
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Leser")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    // 语言写成大写的 `DE_DE`，官方先小写再查。
+    // The language is upper-case `DE_DE`; vanilla lowercases it before the lookup.
+    let mut information = common::client_information(2);
+    let at = information
+        .windows(5)
+        .position(|window| window == b"en_us")
+        .unwrap();
+    information[at..at + 5].copy_from_slice(b"DE_DE");
+    client.send(&information).await;
+    client.read_until(cb::SELECT_KNOWN_PACKS).await;
+    client.send(&common::official_known_packs()).await;
+    client.read_until(cb::UPDATE_TAGS).await;
+    let conduct = client.read_frame().await;
+    assert_eq!(packet_id(&conduct), cb::CODE_OF_CONDUCT);
+    let mut body = Reader::new(disconnect_body(&conduct));
+    assert_eq!(body.string(32767), Ok("Sei nett"));
+    body.finish().unwrap();
+    client
+        .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+        .await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        cb::RESOURCE_PACK_PUSH
+    );
+    let mut answer = vec![sb::RESOURCE_PACK as u8];
+    answer.extend_from_slice(pack.id.as_bytes());
+    answer.push(0);
+    client.send(&frame(&answer)).await;
+    assert_eq!(
+        packet_id(&client.read_frame().await),
+        cb::FINISH_CONFIGURATION
+    );
+    client.finish_configuration().await;
+    client.read_until(play::clientbound::LOGIN).await;
+    drop(client);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&base);
+
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Eager")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client
+        .send(&frame(&[sb::ACCEPT_CODE_OF_CONDUCT as u8]))
+        .await;
+    client.assert_closed_after_reading().await;
+}
+
+#[tokio::test]
+async fn unexpected_query_at_login_is_rejected_with_a_translation() {
+    let server = TestServer::start(small_world()).await;
+    for payload in [
+        &[login::serverbound::COOKIE_RESPONSE as u8, 1, b'k', 0][..],
+        &[login::serverbound::CUSTOM_QUERY_ANSWER as u8, 0, 0],
+    ] {
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&frame(payload)).await;
+        let (id, reason) = json_packet(&client.read_frame().await);
+        assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+        assert_eq!(
+            reason["translate"],
+            "multiplayer.disconnect.unexpected_query_response"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unexpected_query_in_configuration_uses_the_configuration_disconnect() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Kitten")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client
+        .read_until(configuration::clientbound::SELECT_KNOWN_PACKS)
+        .await;
+    client
+        .send(&frame(&[
+            configuration::serverbound::COOKIE_RESPONSE as u8,
+            1,
+            b'k',
+            1,
+            1,
+            42,
+        ]))
+        .await;
+    let packet = client.read_frame().await;
+    assert_eq!(packet_id(&packet), configuration::clientbound::DISCONNECT);
+    assert_eq!(
+        disconnect_body(&packet),
+        translated("multiplayer.disconnect.unexpected_query_response")
+    );
+}
+
+#[tokio::test]
+async fn unexpected_query_in_play_is_rejected_without_waiting_for_a_tick() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.join("Kitten").await;
+    client.read_chunks(CHUNKS).await;
+    client
+        .send(&frame(&[
+            play::serverbound::COOKIE_RESPONSE as u8,
+            1,
+            b'k',
+            0,
+        ]))
+        .await;
+    let packet = client.read_until(play::clientbound::DISCONNECT).await;
+    assert_eq!(
+        disconnect_body(&packet),
+        translated("multiplayer.disconnect.unexpected_query_response")
+    );
+}
+
+#[tokio::test]
+async fn unexpected_configuration_ack_reports_the_protocol_error() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.join("Kitten").await;
+    client.read_chunks(CHUNKS).await;
+    client
+        .send(&frame(&[
+            play::serverbound::CONFIGURATION_ACKNOWLEDGED as u8
+        ]))
+        .await;
+    let packet = client.read_until(play::clientbound::DISCONNECT).await;
+    let mut expected = Vec::new();
+    mc_bamboo_protocol::text::Component::translate("disconnect.genericReason", [
+        "Internal Exception: java.lang.IllegalStateException: Client acknowledged config, but none was requested".into(),
+    ]).write(&mut expected);
+    assert_eq!(disconnect_body(&packet), expected);
+}
+
+#[tokio::test]
+async fn configuration_keep_alive_covers_the_known_packs_wait() {
+    use configuration::{clientbound as cb, serverbound as sb};
+
+    let server = TestServer::start(ServerConfig {
+        keep_alive_interval: Duration::from_millis(250),
+        ..small_world()
+    })
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Kitten")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client.read_until(cb::SELECT_KNOWN_PACKS).await;
+    for correct in [true, false] {
+        let heartbeat = client.read_frame().await;
+        assert_eq!(packet_id(&heartbeat), cb::KEEP_ALIVE);
+        let mut answer = vec![sb::KEEP_ALIVE as u8];
+        answer.extend_from_slice(disconnect_body(&heartbeat));
+        assert_eq!(answer.len(), 9);
+        if !correct {
+            answer[8] ^= 1;
+        }
+        client.send(&frame(&answer)).await;
+    }
+    let packet = client.read_frame().await;
+    assert_eq!(packet_id(&packet), cb::DISCONNECT);
+    assert_eq!(disconnect_body(&packet), translated("disconnect.timeout"));
 }

@@ -153,7 +153,13 @@ pub(crate) fn riding_entities(region: &Region, id: PlayerId) -> Vec<EntityUid> {
     let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) else {
         return Vec::new();
     };
-    let mut stack = vec![root_vehicle(region, vehicle)];
+    riding_subtree(region, root_vehicle(region, vehicle))
+}
+
+/// 取根和下面的全部非玩家乘客，挂载时整组跟着根走。
+/// Collect the root and non-player passengers that travel with it on mounting.
+pub(crate) fn riding_subtree(region: &Region, root: EntityUid) -> Vec<EntityUid> {
+    let mut stack = vec![root];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(uid) = stack.pop() {
         if !seen.insert(uid) || seen.len() > 64 {
@@ -273,6 +279,37 @@ pub(crate) fn root_vehicle_save(region: &Region, id: PlayerId) -> Option<mc_bamb
         ("Attach".to_owned(), attach_of(region, vehicle)?),
         ("Entity".to_owned(), entity),
     ]))
+}
+
+pub(crate) fn unload_player_vehicle(region: &mut Region, id: PlayerId) {
+    // 玩家档已有 RootVehicle。倒序遍历栈的结果，与 getPassengersAndSelf 一样
+    // 先按上车顺序移除各乘客的子树，最后移除载具。
+    // Reverse the stack traversal for passenger subtrees in boarding order, then the root.
+    if let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
+        let root = root_vehicle(region, vehicle);
+        if player_passenger_count(region, root) == 1 {
+            dismount_with_reason(region, id, RideReason::PassengerRemoved);
+            let mut tree = vec![root];
+            let mut all = Vec::new();
+            while let Some(uid) = tree.pop() {
+                all.push(uid);
+                if let Some(row) = region.entities.public_at(uid) {
+                    tree.extend(
+                        row.passengers
+                            .iter()
+                            .copied()
+                            .filter(|&p| p >= FIRST_ENTITY_ID),
+                    );
+                }
+            }
+            for uid in all.into_iter().rev() {
+                region.entities.unload(uid);
+                crate::entity_tracking::remove_tracked(region, uid);
+            }
+        } else {
+            remove_vehicle_with_reason(region, id, RideReason::PassengerRemoved);
+        }
+    }
 }
 
 /// 存档里的 UUID（官方 `UUIDUtil.CODEC` 的四项 int array）。
@@ -705,9 +742,10 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    player.yaw = yaw;
-    player.head_yaw = yaw;
-    player.pitch = 0.0;
+    // 船只限制乘客相对船头的转角，下船方向取决于乘客朝向。
+    // Boats only clamp relative yaw. Dismount direction depends on the passenger's yaw.
+    let delta = wrap_degrees(player.yaw - yaw);
+    player.yaw = player.yaw + delta.clamp(-105.0, 105.0) - delta;
     player.riding.vehicle = Some(vehicle);
     player.riding.last_vehicle = Some(vehicle);
     player.riding.first_good = position;
@@ -867,13 +905,37 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
     if rejects_ride(region, id.0, vehicle, false, reason) {
         return false;
     }
-    // 官方 `stopRiding → dismountVehicle → getDismountLocationForPassenger`：先按载具
-    // 现在的姿态找落点，再摘关系。载具已经不在表里时官方也保持原位。
+    let target = dismount_target(region, id, vehicle);
+    // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
+    // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
     //
-    // Vanilla `stopRiding → dismountVehicle → getDismountLocationForPassenger`: find
-    // the spot from the vehicle's current pose, then clear the links. A vehicle that
-    // already left the table leaves the player where it is, as vanilla does.
-    let target = region.entities.public_at(vehicle).and_then(|public| {
+    // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
+    // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
+    // again right away.
+    if unlink(region, id, target, 0) {
+        teleport_after_dismount(region, id);
+        return true;
+    }
+    false
+}
+
+fn dismount_target(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> Option<Vec3> {
+    let player = region.players.get(&id)?;
+    if let Some(departed) = region.entities.departed_vehicle(vehicle) {
+        let mut feet = player.position();
+        feet.y = feet.y.max(departed.y);
+        let context = crate::player_move::move_context(player);
+        let bb = player.bounding_box_at(Vec3::new(0.0, 0.0, 0.0));
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        return Some(mc_bamboo_blocks::entity::removed_vehicle_landing(
+            &world,
+            context,
+            feet,
+            (bb.max_x - bb.min_x, bb.max_y),
+        ));
+    }
+    region.entities.public_at(vehicle).and_then(|public| {
         if matches!(public.kind, KindPublic::Boat(_)) {
             // `AbstractBoat.getDismountLocationForPassenger`：
             // `getCollisionHorizontalEscapeVector(bbWidth*SQRT_OF_TWO, ...)` +
@@ -960,18 +1022,7 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
             f64::from(height),
             public.yaw,
         )
-    });
-    // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
-    // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
-    //
-    // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
-    // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
-    // again right away.
-    if unlink(region, id, target, 0) {
-        teleport_after_dismount(region, id);
-        return true;
-    }
-    false
+    })
 }
 
 /// `Entity.setRemoved` 里的 `stopRiding`：已经被移除的玩家（死后第 20 刻、提前重生）
@@ -1028,25 +1079,19 @@ pub(crate) fn remove_vehicle_with_reason(region: &mut Region, id: PlayerId, reas
     let _ = unlink(region, id, None, 0);
 }
 
-/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。没在骑时什么都不做，
-/// 返回假。
-///
-/// Clear both sides of a player's ride: stand at `target` when given and
-/// set the boarding cooldown to `cooldown`. Returns false, doing nothing, when not riding.
-fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) -> bool {
+/// 普通下车和珍珠传送共用的双向摘除。返回载具和可能的坐垫起身声位置。
+/// Unlink both sides for a normal dismount or pearl teleport. Return the vehicle and any cushion sound position.
+pub(crate) fn detach_rider(
+    entities: &mut mc_bamboo_blocks::entity::Entities,
+    player: &mut crate::player::Player,
+    cooldown: i32,
+) -> Option<(EntityUid, Option<Vec3>)> {
     let mut got_up = None;
-    let Some(player) = region.players.get_mut(&id) else {
-        return false;
-    };
-    let Some(vehicle) = player.riding.vehicle.take() else {
-        return false;
-    };
+    let id = player.id;
+    let vehicle = player.riding.vehicle.take()?;
     player.riding.last_vehicle = None;
     player.riding.boarding_cooldown = cooldown;
-    if let Some(target) = target {
-        player.set_position(&mut region.player_grid, target);
-    }
-    region.entities.with_mut(vehicle, |entity| {
+    entities.with_mut(vehicle, |entity| {
         entity.passengers.remove_uid(id.0);
         if let EntityKind::Minecart(cart) = &mut entity.kind {
             cart.rider_intent = Vec3::default();
@@ -1078,6 +1123,24 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
             }
         });
     });
+    Some((vehicle, got_up))
+}
+
+/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。没在骑时什么都不做，
+/// 返回假。
+///
+/// Clear both sides of a player's ride: stand at `target` when given and
+/// set the boarding cooldown to `cooldown`. Returns false, doing nothing, when not riding.
+fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) -> bool {
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    let Some((vehicle, got_up)) = detach_rider(&mut region.entities, player, cooldown) else {
+        return false;
+    };
+    if let Some(target) = target {
+        player.set_position(&mut region.player_grid, target);
+    }
     if let Some(at) = got_up {
         crate::decor::play_entity_sound(region, at, "minecraft:entity.cushion.get_up");
     }
@@ -1090,7 +1153,7 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
         mc_bamboo_blocks::game_event::GameEvent::EntityDismount,
         vehicle,
     );
-    after_remove_vehicle(region, id, vehicle);
+    after_remove_vehicle(&region.entities, &mut region.links, id, vehicle);
     true
 }
 
@@ -1309,6 +1372,46 @@ fn passenger_offset(
     offset
 }
 
+/// Player.aiStep 在 positionRider 之后执行。这里只投影本刻座位，不提前更新骑乘统计。
+/// Player.aiStep runs after positionRider. Project the current seat without advancing riding statistics.
+pub(crate) fn pickup_reach(
+    region: &mut Region,
+    id: PlayerId,
+    vehicle: EntityUid,
+) -> Option<mc_bamboo_core::Aabb> {
+    let player = region.players.get(&id)?;
+    let public = region.entities.public_at(vehicle);
+    // 本刻下车时只用落地后的玩家碰撞盒，摘链和同步仍交给骑乘阶段。
+    // Use the dismounted player's box on this tick. Leave unlinking and sync to the riding phase.
+    if player.sync.shift_key_down
+        || public.is_none_or(|p| p.removed || !p.passengers.contains(&id.0))
+    {
+        let feet = dismount_target(region, id, vehicle)?;
+        return Some(
+            region
+                .players
+                .get(&id)?
+                .bounding_box_at(feet)
+                .inflate(1.0, 0.5, 1.0),
+        );
+    }
+    let public = public?;
+    let scale = player.attributes.value(attribute::SCALE) as f32;
+    let rider = player.bounding_box_at(seat(public, player.id, scale, region.tick.game_time()));
+    let mount = public.bounding_box();
+    Some(
+        mc_bamboo_core::Aabb::new(
+            rider.min_x.min(mount.min_x),
+            rider.min_y.min(mount.min_y),
+            rider.min_z.min(mount.min_z),
+            rider.max_x.max(mount.max_x),
+            rider.max_y.max(mount.max_y),
+            rider.max_z.max(mount.max_z),
+        )
+        .inflate(1.0, 0.0, 1.0),
+    )
+}
+
 /// 官方 `Entity.positionRider`：载具的乘客挂点减去玩家缩放后的
 /// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。`time` 是 `getGameTime()`：骆驼背的高度随
 /// 坐下 / 站起的过渡变。
@@ -1430,13 +1533,18 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
 /// `setRemoved` stops them one by one in list order.
 ///
 /// [`DepartedVehicle`]: mc_bamboo_blocks::entity::DepartedVehicle
-fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
-    let Some(public) = region.entities.public_at(vehicle) else {
-        let Some(departed) = region.entities.departed_vehicle(vehicle) else {
+pub(crate) fn after_remove_vehicle(
+    entities: &mc_bamboo_blocks::entity::Entities,
+    links: &mut crate::links::Links,
+    id: PlayerId,
+    vehicle: EntityUid,
+) {
+    let Some(public) = entities.public_at(vehicle) else {
+        let Some(departed) = entities.departed_vehicle(vehicle) else {
             return;
         };
         for &effect in &departed.effects {
-            region.links.send(
+            links.send(
                 id,
                 &mc_bamboo_protocol::packet::play::RemoveMobEffect {
                     entity_id: vehicle,
@@ -1451,7 +1559,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             .map_or(&departed.passengers[..], |at| {
                 &departed.passengers[at + 1..]
             });
-        region.links.send(
+        links.send(
             id,
             &mc_bamboo_protocol::packet::play::SetPassengers {
                 vehicle,
@@ -1462,7 +1570,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     };
     if let KindPublic::Mob(mob) = &public.kind {
         for instance in mob.status_effects.iter() {
-            region.links.send(
+            links.send(
                 id,
                 &mc_bamboo_protocol::packet::play::RemoveMobEffect {
                     entity_id: vehicle,
@@ -1471,7 +1579,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             );
         }
     }
-    region.links.send(
+    links.send(
         id,
         &mc_bamboo_protocol::packet::play::SetPassengers {
             vehicle,

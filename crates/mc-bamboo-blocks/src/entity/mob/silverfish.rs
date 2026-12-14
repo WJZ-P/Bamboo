@@ -122,7 +122,7 @@ pub(super) fn notify_hurt(mob: &mut Mob, source: &DamageSource) {
 /// Damage with a source entity skips the tag check entirely; the tag's only member
 /// in 26.3 is `generic_kill`.
 fn damage_always_triggers(kind: super::DamageKind) -> bool {
-    infested::damage_always_triggers_silverfish(kind.name())
+    kind.in_tag("minecraft:always_triggers_silverfish")
 }
 
 /// `SilverfishWakeUpFriendsGoal` 的一刻：扫到虫蚀方块时按 `mobGriefing` 分派，

@@ -3,6 +3,8 @@
 //! `/execute`: change the execution context like official `ExecuteCommand`,
 //! then run the chained command.
 
+use std::borrow::Cow;
+
 use mc_bamboo_command::{ChainStep, EntityAnchor, ParsedCommand, Value, wrap_degrees};
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_nbt::{NbtPath, Tag};
@@ -149,14 +151,9 @@ pub(crate) struct Outcome {
     /// ([`source::Source::island_bound`]): if so this island keeps a `store` into global
     /// state.
     bound: bool,
-    /// 链尾命令只交给了主控、岛上不知道结果时那条 `Deferred` 的编号（排队端口）：岛上不写，
-    /// 写回交给主控，用主控跑出来的真实结果（[`record_deferred`]）。
-    ///
-    /// The token of the `Deferred` when the tail command was only handed to the master
-    /// and its result is unknown on the island (queued port): the island writes nothing
-    /// and the write-back goes to the master, which uses the real result
-    /// ([`record_deferred`]).
-    pending: Option<u64>,
+    /// 主控执行的编号和本岛是否已试算。
+    /// The master execution token and whether the island previewed this result.
+    pending: Option<feedback::Pending>,
 }
 
 thread_local! {
@@ -185,11 +182,11 @@ impl Outcome {
     /// recorded; `None` while there is none yet (an island replaying its held writes), and
     /// nothing is written then.
     fn resolved(self) -> Option<Self> {
-        let Some(token) = self.pending else {
+        let Some(pending) = self.pending else {
             return Some(self);
         };
         let (recorded, success, result) = DEFERRED.with(std::cell::Cell::get)?;
-        (recorded == token).then_some(Self {
+        (recorded == pending.token).then_some(Self {
             success,
             result,
             pending: None,
@@ -339,7 +336,14 @@ pub(crate) fn apply_queued_store(
     let Some(store) = parsed.chain.get(step as usize) else {
         return;
     };
-    let Some(outcome) = outcome.resolved() else {
+    let outcome = if global.is_shadow() {
+        if outcome.pending.is_some_and(|pending| !pending.preview) {
+            return;
+        }
+        outcome
+    } else if let Some(actual) = outcome.resolved() {
+        actual
+    } else {
         return;
     };
     let base = context_source(region, source_id);
@@ -414,14 +418,15 @@ fn run_chain(
     start: Branch,
     forked: bool,
 ) -> Result<(), CommandFail> {
-    let mut branches = vec![start];
+    let mut branches = Cow::Borrowed(std::slice::from_ref(&start));
     let run_line = parsed.run_command.as_deref();
     let command_text = parsed.input.as_str();
-    let steps = parsed
+    let end = parsed
         .chain
         .iter()
-        .take_while(|step| step.kind != "run")
-        .collect::<Vec<_>>();
+        .position(|step| step.kind == "run")
+        .unwrap_or(parsed.chain.len());
+    let steps = &parsed.chain[..end];
     // 条件写在链尾、后面没有 `run`：官方走条件节点自己的 `executes`，对每个来源报一次。
     // A condition at the tail with no `run`: vanilla runs the node's own `executes`,
     // once per source.
@@ -431,7 +436,6 @@ fn run_chain(
             .rev()
             .find(|step| is_layer_head(parsed, step))
             .filter(|step| matches!(step.kind.as_str(), "if" | "unless"))
-            .copied()
     } else {
         None
     };
@@ -501,7 +505,7 @@ fn run_chain(
             // `store` is a plain redirect: each source gets its own callback, with targets
             // resolved against that source.
             let mut next = Vec::new();
-            for mut branch in branches {
+            for mut branch in branches.into_owned() {
                 match region.with_dim(branch.context.dim, |region| {
                     bind_store(port, region, parsed, step, branch.context)
                 }) {
@@ -509,11 +513,11 @@ fn run_chain(
                         branch.stores.push(binding);
                         next.push(branch);
                     }
-                    Err(_) if forked => {}
+                    Err(failure) if forked => exec::trace_error(&failure.message),
                     Err(failure) => return Err(failure),
                 }
             }
-            branches = next;
+            branches = Cow::Owned(next);
             continue;
         }
         forked |= is_fork(parsed, step);
@@ -525,10 +529,11 @@ fn run_chain(
             // 没有函数可跑（函数不存在、标签为空）：官方什么都不排，这条链到此为止。
             // No function to run (missing function, empty tag): the official code queues
             // nothing and the chain ends here.
-            let Some(kept) = function_condition(port, region, parsed, step, branches) else {
+            let Some(kept) = function_condition(port, region, parsed, step, branches.into_owned())
+            else {
                 return Ok(());
             };
-            branches = kept;
+            branches = Cow::Owned(kept);
             if branches.is_empty() {
                 // 官方的 `Continuation` 拿着空的来源表：`return run` 后面排 `FallthroughTask`。
                 // The official `Continuation` holds no sources: after `return run` it
@@ -542,8 +547,26 @@ fn run_chain(
             continue;
         }
         exec::increment_cost();
+        // 单来源的普通条件只能保留或丢弃这一条来源。分叉上限为 1 时仍走通用检查。
+        // A condition only keeps or discards a single source. Leave a limit of
+        // one to the general fork check.
+        if fork_limit > 1
+            && matches!(step.kind.as_str(), "if" | "unless")
+            && let [branch] = branches.as_ref()
+        {
+            let context = branch.context;
+            if region
+                .with_dim(context.dim, |region| {
+                    condition_holds(region, parsed, step, context)
+                })
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            branches = Cow::Borrowed(&[]);
+        }
         let mut next = Vec::new();
-        for branch in branches {
+        for branch in branches.iter() {
             match region.with_dim(branch.context.dim, |region| {
                 apply_step(region, parsed, step, branch.context, command_text)
             }) {
@@ -567,11 +590,11 @@ fn run_chain(
                 // 官方 `BuildContexts.execute`：分叉模式下出错的来源被丢掉，其余来源继续。
                 // Official `BuildContexts.execute`: in forked mode a failing source is
                 // dropped and the others carry on.
-                Err(_) if forked => {}
+                Err(failure) if forked => exec::trace_error(&failure.message),
                 Err(failure) => return Err(failure),
             }
         }
-        branches = next;
+        branches = Cow::Owned(next);
         if branches.is_empty() {
             // 官方 `command.execute.conditions.not_met`：条件失败不执行链尾命令。
             // Bamboo 的 `send_command_feedback` 关着时不发系统消息。
@@ -595,17 +618,21 @@ fn run_chain(
     let reparsed;
     let tail: &ParsedCommand = match &parsed.run_parsed {
         Some(tail) => tail,
-        None => match super::region_commands(region)
-            .graph
-            .parse(line, branches[0].context.permission)
-        {
+        None => match super::region_commands(region).graph.parse(
+            line,
+            branches
+                .first()
+                .ok_or_else(|| fail("command.failed"))?
+                .context
+                .permission,
+        ) {
             Ok(tail) => {
                 reparsed = tail;
                 &reparsed
             }
             Err(failure) => {
                 let failure = feedback::fail_parse(line, &failure.error, failure.cursor);
-                for _ in &branches {
+                for _ in branches.iter() {
                     feedback::report(region, source_id, line, &failure);
                 }
                 return Ok(());
@@ -614,6 +641,7 @@ fn run_chain(
     };
     let custom = library::kind_of(tail) == EntryKind::Custom;
     let mode = TailMode {
+        forked,
         returning,
         wants_result: branches.iter().any(|branch| !branch.stores.is_empty()),
     };
@@ -627,6 +655,11 @@ fn run_chain(
     } else {
         branches.len()
     };
+    // `store … run function` 每个来源先排好调用，全部来源排完再依次跑（官方
+    // `FunctionCustomExecutor.runGuarded` 只排队）。
+    // `store … run function` stages the call for every source first and runs them in order
+    // afterwards (vanilla `FunctionCustomExecutor.runGuarded` only queues).
+    let mut staged = Vec::new();
     for branch in branches.iter().take(count) {
         let context = branch.context;
         if is_execute(tail) {
@@ -656,13 +689,18 @@ fn run_chain(
                 // A dimension the island thread did not get: hand the whole tail to the
                 // master (it lands at hand-back, at most one tick late).
                 if matches!(port, GlobalPort::Queued(_)) && !region.has(context.dim) {
-                    return defer_across(port, region, context.source, tail);
+                    return Some(defer_across(port, region, context.source, tail));
                 }
                 region.with_dim(context.dim, |region| {
-                    run_action(port, region, context, line, tail, forked)
+                    run_action(port, region, branch, line, tail, forked)
                 })
             })
         });
+        let Some(ran) = ran else { continue };
+        if let Some(call) = exec::take_staged() {
+            staged.push((branch, call));
+            continue;
+        }
         // 官方 `ContextChain.runExecutable`：成功时 `onCommandComplete(true, result)`，
         // 抛错时 `onCommandComplete(false, 0)`，每个分支各回调一次。命令没给出真实返回值时
         // 按 1 算。
@@ -678,6 +716,12 @@ fn run_chain(
             TailResult::Void => continue,
             TailResult::Returned(success, value) => (success, value),
         };
+        // 官方 `ExecuteCommand.execute` 成功后的 `onReturn`；自定义执行器没有这一步。
+        // The `onReturn` after a successful official `ExecuteCommand.execute`; custom
+        // executors have no such step.
+        if success && !custom {
+            exec::trace_return(result);
+        }
         let outcome = Outcome {
             success,
             result,
@@ -689,6 +733,26 @@ fn run_chain(
         }
         if returning && !custom {
             exec::frame_return(region, success, result);
+        }
+    }
+    for (branch, call) in staged {
+        exec::take_result();
+        feedback::take_pending();
+        exec::run_staged(port, region, call);
+        // 函数没有执行 `/return`：官方不调用回调，`store` 什么都不写。
+        // The function ran no `/return`: the official callback is never called and
+        // `store` writes nothing.
+        let TailResult::Returned(success, result) = exec::take_result() else {
+            continue;
+        };
+        let outcome = Outcome {
+            success,
+            result,
+            bound: branch.context.bound,
+            pending: feedback::take_pending(),
+        };
+        for store in &branch.stores {
+            deliver_store(port, region, source_id, parsed, store, outcome);
         }
     }
     Ok(())
@@ -713,11 +777,14 @@ fn defer_across(
         return false;
     };
     if exec::keeps_global(region, source_id) {
-        let token = exec::tail_mode().wants_result.then(feedback::mark_pending);
+        let token = exec::tail_mode()
+            .wants_result
+            .then(|| feedback::mark_pending(false));
         queue.push(crate::global_port::GlobalEffect::Deferred {
             bound: Bound::current(region, source_id),
             command: exec::share(parsed),
             action: crate::command::run_resolved,
+            receiver: crate::command_block::QueuedOutput::bind(region, source_id, false),
             token,
         });
     }
@@ -760,7 +827,7 @@ fn function_condition(
     let bodies: Vec<_> = named
         .functions
         .iter()
-        .map_while(|function| function.instantiate(None).ok())
+        .map_while(|function| Some((&function.id, function.instantiate(None).ok()?)))
         .collect();
     if named.functions.is_empty() {
         return None;
@@ -772,12 +839,14 @@ fn function_condition(
             id: context.source,
             source: base_source(region, context),
             silent: true,
+            traced: feedback::is_traced(),
             permission: source::bound_permission(context.source),
         };
         let (callback, slot) = exec::slot();
         exec::run_in_place(port, region, Some(callback), |_, _| {
-            for body in &bodies {
+            for (id, body) in &bodies {
                 exec::queue_call(
+                    id,
                     std::sync::Arc::clone(body),
                     bound,
                     exec::frame_callback(),
@@ -842,10 +911,13 @@ fn report_tail(
     source::with_override(context.source, overridden, || match outcome {
         Ok((message, value)) => {
             feedback::success(region, context.source, message, false);
+            exec::trace_return(value);
             Some(value)
         }
         Err(failure) => {
-            if !forked {
+            if forked {
+                exec::trace_error(&failure.message);
+            } else {
                 feedback::report(region, context.source, &parsed.input, &failure);
             }
             None
@@ -869,16 +941,45 @@ fn is_fork(parsed: &ParsedCommand, step: &ChainStep) -> bool {
     }
 }
 
+/// 等待落点时保留已解析的写回目标，不重复执行链上的选择器和副作用。
+/// Retain resolved stores without replaying selectors or side effects on the chain.
+pub(crate) struct SpreadCallbacks {
+    stores: Vec<StoreBinding>,
+    pub(crate) forked: bool,
+}
+impl SpreadCallbacks {
+    pub(crate) fn finish(
+        &self,
+        global: &mut crate::global::Global,
+        world: &mut CommandWorld<'_>,
+        result: Option<i32>,
+    ) {
+        let outcome = Outcome {
+            success: result.is_some(),
+            result: result.unwrap_or(0),
+            bound: true,
+            pending: None,
+        };
+        for store in &self.stores {
+            world.with_dim(store.context.dim, |world| {
+                apply_binding(global, world, store, outcome)
+            });
+        }
+    }
+}
+
 /// 链尾命令通过共用的动作表执行；来源由 `source::with_override` 换成当前上下文。
-/// 返回这个分支是不是执行成功。
+/// 返回分支是否成功；等待区块时，回调随分支一起延后。
+/// Return branch success, deferring callbacks with branches waiting for chunks.
 fn run_action(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
-    context: Context,
+    branch: &Branch,
     line: &str,
     parsed: &ParsedCommand,
     forked: bool,
-) -> bool {
+) -> Option<bool> {
+    let context = branch.context;
     let leaf = parsed.chain.is_empty();
     let action = super::region_commands(region)
         .actions
@@ -889,19 +990,33 @@ fn run_action(
     // A global tail runs at once under the direct port (scoreboard / storage writes swap
     // references, anything else publishes in full); the queued port hands it to the master
     // together with this context.
-    let outcome = crate::command::run_compiled(port, region, context.source, parsed, action);
+    let outcome = if matches!(action, Some(super::Action::Spread)) {
+        match super::spread::start(region, context.source, parsed, || {
+            Some(SpreadCallbacks {
+                stores: branch.stores.clone(),
+                forked,
+            })
+        }) {
+            Ok(false) => return None,
+            other => other.map(|_| ()),
+        }
+    } else {
+        crate::command::run_compiled(port, region, context.source, parsed, action)
+    };
     if let Err(failure) = outcome {
         // 官方 `ExecuteCommand.execute`：`sender.handleError(e, modifiers.isForked(), ...)`。
         // Official `ExecuteCommand.execute`: `sender.handleError(e, modifiers.isForked(), ...)`.
-        if !forked {
+        if forked {
+            exec::trace_error(&failure.message);
+        } else {
             feedback::report(region, context.source, line, &failure);
         }
-        false
+        Some(false)
     } else {
         if leaf {
-            crate::base_command_block::record_success(context.source);
+            crate::base_command_block::branch_succeeded(region, context.source);
         }
-        true
+        Some(true)
     }
 }
 
@@ -1110,7 +1225,11 @@ fn apply_step(
                 ..context
             }]))
         }
-        "if" | "unless" => conditional(region, parsed, step, context),
+        "if" | "unless" => Ok(Some(if condition_holds(region, parsed, step, context)? {
+            vec![context]
+        } else {
+            Vec::new()
+        })),
         "on" => relation(region, context, layer_branch(parsed, step)),
         // 官方 `spawnEntityAndRedirect`：按实体类型造一个实体，设为来源实体。
         // Official `spawnEntityAndRedirect`: spawn one entity of the type and make
@@ -1168,19 +1287,14 @@ fn relation(
     ))
 }
 
-fn conditional(
+fn condition_holds(
     region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
-) -> Result<Option<Vec<Context>>, CommandFail> {
+) -> Result<bool, CommandFail> {
     let verdict = evaluate(region, parsed, step, context)?;
-    if verdict.holds() != (step.kind == "if") {
-        return Ok(Some(Vec::new()));
-    }
-    // 官方 `expect(..., ...)`：`if/unless entity` 用 `getOptionalEntities` 判真假，
-    // 命中与否只保留原上下文一次，不为每个实体分叉。
-    Ok(Some(vec![context]))
+    Ok(verdict.holds() == (step.kind == "if"))
 }
 
 /// `if biome <pos> <biome>`：`ResourceOrTagArgument.Result.test(level.getBiome(pos))`。
@@ -1341,17 +1455,39 @@ fn slots_condition(
         None
     };
     let source = value("source").ok_or_else(|| fail("command.failed"))?;
+    // `countItems` 数 `itemCopies` 里满足条件的件数之和，`countSlots` 数 `size()`；用到
+    // `contents` 时两者都是物品里那些容器的格。
+    // `countItems` sums the counts of `itemCopies` passing the test, `countSlots` takes
+    // `size()`; with `contents` both are the slots of the containers inside the items.
+    let tally = |stack: &mc_bamboo_protocol::item::ItemStack| match predicate {
+        None => 1,
+        Some(predicate) if predicate.test(stack) => stack.count,
+        _ => 0,
+    };
+    // `COMMAND_SLOT_SOURCE` 的 `THIS_ENTITY`：`source:"this"` 的范围读执行者。
+    // `THIS_ENTITY` of `COMMAND_SLOT_SOURCE`: `source:"this"` ranges read the executor.
+    let executor = if slots.reads_executor() {
+        base_source(region, context)
+            .entity
+            .map(|executor| crate::command::slots::entity_items(region.holder(executor), executor))
+    } else {
+        None
+    };
     let count = |view: &std::collections::BTreeMap<i32, mc_bamboo_protocol::item::ItemStack>| {
-        slots
-            .matching_ids(view)
-            .iter()
-            .filter_map(|id| view.get(id))
-            .map(|stack| match predicate {
-                None => 1,
-                Some(predicate) if predicate.test(stack) => stack.count,
-                _ => 0,
-            })
-            .fold(0i32, i32::wrapping_add)
+        if slots.uses_tree() {
+            slots
+                .item_copies(view, executor.as_ref())
+                .iter()
+                .map(tally)
+                .fold(0i32, i32::wrapping_add)
+        } else {
+            slots
+                .matching_ids(view)
+                .iter()
+                .filter_map(|id| view.get(id))
+                .map(tally)
+                .fold(0i32, i32::wrapping_add)
+        }
     };
     let mut total: i32 = 0;
     if let Some(selector) = Value::as_entity(source) {
@@ -1362,6 +1498,9 @@ fn slots_condition(
             return Err(fail("argument.entity.notfound.entity"));
         }
         for target in targets {
+            if is_items {
+                crate::command::slots::unpack_vehicle(region.region_of(target), target, ids);
+            }
             let view = crate::command::slots::entity_items(region.holder(target), target);
             total = total.wrapping_add(count(&view));
         }
@@ -1371,13 +1510,71 @@ fn slots_condition(
             region,
             pos,
             ids,
-            predicate.is_some() || slots.is_filtered(),
+            predicate.is_some() || slots.is_filtered() || slots.uses_tree(),
             super::slots::BlockRole::Source,
         )?);
     } else {
         return Err(fail("command.failed"));
     }
     Ok(Verdict::Count(total))
+}
+
+/// 官方 `checkRegions` 比完方块状态再比方块实体：源格有方块实体时，目标格也得有，类型、
+/// 组件和 `saveCustomOnly` 都相同。完整存档去掉坐标以后正好是这三样。源格没有就不比。
+///
+/// Vanilla `checkRegions` compares block entities after the states: when the source cell has
+/// one, the target needs one too, with the same type, components and `saveCustomOnly`. The
+/// full save without its coordinates is exactly those three. Nothing is compared when the
+/// source has none.
+fn same_block_entity(region: &Region, source: BlockPos, target: BlockPos) -> bool {
+    use crate::region::block_entity_cell;
+    let Some(kind) = block_entity_cell::type_name(region, source) else {
+        return true;
+    };
+    if block_entity_cell::type_name(region, target) != Some(kind) {
+        return false;
+    }
+    let (Ok(left), Ok(right)) = (
+        block_entity_cell::read(region, source),
+        block_entity_cell::read(region, target),
+    ) else {
+        return false;
+    };
+    let unplaced = |tag: Tag| match tag {
+        Tag::Compound(entries) => Tag::Compound(
+            entries
+                .into_iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "x" | "y" | "z"))
+                .collect(),
+        ),
+        other => other,
+    };
+    same_tag(&unplaced(left), &unplaced(right))
+}
+
+/// `Tag.equals`：复合标签不看键的先后，其余照值和类型比。
+///
+/// `Tag.equals`: compounds ignore key order, everything else compares value and type.
+fn same_tag(left: &Tag, right: &Tag) -> bool {
+    match (left, right) {
+        (Tag::Compound(left), Tag::Compound(right)) => {
+            left.len() == right.len()
+                && left.iter().all(|(key, value)| {
+                    right
+                        .iter()
+                        .find(|(other, _)| other == key)
+                        .is_some_and(|(_, other)| same_tag(value, other))
+                })
+        }
+        (Tag::List(left), Tag::List(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_tag(left, right))
+        }
+        _ => left == right,
+    }
 }
 
 /// 算出一个条件的结果，不管它写在链中间还是链尾。
@@ -1430,7 +1627,9 @@ fn evaluate(
                     if masked && left.is_some_and(|state| state == 0) {
                         continue;
                     }
-                    if left != region.chunks.block(target_pos) {
+                    if left != region.chunks.block(target_pos)
+                        || !same_block_entity(region, source_pos, target_pos)
+                    {
                         count = None;
                         break 'outer;
                     }
@@ -1648,12 +1847,14 @@ fn deliver_store(
         &store.target,
         StoreTarget::Data { source, .. } if matches!(source.kind, Kind::Block | Kind::Entity)
     );
-    // 结果待定（链尾命令只交给了主控）时岛上什么都不写，连本岛的方块 / 实体数据目标也交给
-    // 主控，等它用真实结果写。
-    // With a pending result (the tail was only handed to the master) the island writes
-    // nothing, and even block / entity data targets of this island go to the master to be
-    // written with the real result.
-    if outcome.pending.is_none() {
+    // 试算只改写时复制的目标。方块和实体可能引起连锁副作用，只写一次。
+    // Preview only copy-on-write targets. Block and entity writes can cascade and
+    // must run exactly once.
+    let mut outcome = outcome;
+    if let Some(pending) = &mut outcome.pending {
+        pending.preview &= !local && !matches!(store.target, StoreTarget::Bossbar { .. });
+    }
+    if outcome.pending.is_none_or(|pending| pending.preview) {
         crate::global::with_shadow(region, !local, |global, region| {
             region.with_dim(store.context.dim, |region| {
                 apply_binding(global, region, store, outcome);

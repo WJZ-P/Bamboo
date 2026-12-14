@@ -4,6 +4,7 @@
 //! 维持心跳。心跳留在这里，世界线程卡顿或者 socket 写不动时，超时判断都不会跟着停。
 
 use std::{
+    borrow::Cow,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -16,13 +17,14 @@ use mc_bamboo_game::{
 };
 use mc_bamboo_protocol::{
     compression,
-    frame::{append_frame, check_wire_frames},
+    frame::{append_frame, check_wire_frames, find_packet_frame},
     packet::{
         ClientboundPacket,
         configuration::ResourcePackAction,
-        play::{ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse},
+        play::{
+            ChatVisibility, ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse,
+        },
     },
-    text::Component,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -81,6 +83,10 @@ pub(super) async fn serve(
     };
 
     let reader = RequestReader {
+        report_packs: shared
+            .network_plugins
+            .get()
+            .is_some_and(|n| n.listens(mc_bamboo_plugin::abi::RESOURCE_PACK_STATUS)),
         configuration_tags,
         rate,
         player,
@@ -186,7 +192,6 @@ async fn exchange(
         .and_then(ConnectionError::disconnect_reason);
     let flushed = match reason {
         Some(reason) => {
-            let reason = Component::translate(reason, []);
             let farewell = enqueue(&outbound, &Disconnect { reason: &reason });
             outbound.finish();
             // 世界线程已经关闭过队列时，这个断开包排在关闭后面，不会写出去。
@@ -197,6 +202,95 @@ async fn exchange(
         None => outcome.is_ok(),
     };
     (outcome, flushed)
+}
+
+fn raw_frames(segment: &Segment) -> &[u8] {
+    match segment {
+        Segment::Shared(frames) => frames.raw(),
+        Segment::Raw(frames) => frames,
+    }
+}
+
+fn wire_frames(frames: &[u8], compression: Option<i32>) -> Result<Cow<'_, [u8]>, ConnectionError> {
+    match compression {
+        Some(threshold) => Ok(Cow::Owned(compression::encode_frames(frames, threshold)?)),
+        None => {
+            check_wire_frames(frames)?;
+            Ok(Cow::Borrowed(frames))
+        }
+    }
+}
+
+// 只在失败后拆包。编码失败只替换出错的帧，整批一个字节都没写出去才处理全部系统消息。
+// Split on failure only. Replace only unencodable frames unless the entire write failed at byte zero.
+#[cold]
+fn recover_messages(
+    queue: &OutboundQueue,
+    segments: &[Segment],
+    compression: Option<i32>,
+    write_failed: bool,
+) -> Option<Vec<u8>> {
+    let mut recovered = false;
+    let mut out = Vec::new();
+    for segment in segments {
+        let mut frames = raw_frames(segment);
+        while !frames.is_empty() {
+            let header = find_packet_frame(frames).ok()??;
+            let (frame, tail) = frames.split_at(header.header_len + header.payload_len);
+            frames = tail;
+            let payload = &frame[header.header_len..];
+            let wire = wire_frames(frame, compression);
+            if (write_failed || wire.is_err())
+                && let Some(notice) = mc_bamboo_game::system_message_failure(payload)
+            {
+                recovered = true;
+                if !queue.hidden_chat() {
+                    out.extend_from_slice(&wire_frames(&notice, compression).ok()?);
+                }
+            } else {
+                out.extend_from_slice(&wire.ok()?);
+            }
+        }
+    }
+    recovered.then_some(out)
+}
+
+fn encode_segment<'a>(
+    segment: &'a Segment,
+    queue: &OutboundQueue,
+    compression: Option<i32>,
+) -> Result<Cow<'a, [u8]>, ConnectionError> {
+    let result = match (segment, compression) {
+        (Segment::Shared(shared), Some(threshold)) => {
+            shared.compressed(threshold).map_err(ConnectionError::from)
+        }
+        _ => wire_frames(raw_frames(segment), compression),
+    };
+    result.or_else(|error| {
+        recover_messages(queue, std::slice::from_ref(segment), compression, false)
+            .map(Cow::Owned)
+            .ok_or(error)
+    })
+}
+
+async fn write_frames<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    bytes: &[u8],
+    queue: &OutboundQueue,
+    segments: &[Segment],
+    compression: Option<i32>,
+) -> Result<(), ConnectionError> {
+    let mut rest = bytes;
+    if let Err(error) = stream.write_all_buf(&mut rest).await {
+        if rest.len() != bytes.len() {
+            return Err(error.into());
+        }
+        let Some(retry) = recover_messages(queue, segments, compression, true) else {
+            return Err(error.into());
+        };
+        stream.write_all(&retry).await?;
+    }
+    Ok(())
 }
 
 /// 按顺序写出队列里的帧，直到队列结束。压缩启用时每个包在写之前压缩，加密启用时再加密。
@@ -217,17 +311,9 @@ async fn write_queue<W: AsyncWrite + Unpin>(
             // 各段本来就是完整的帧：逐段写，省掉一次整批拼接。一批仍共用一个写时限。
             let writing = async {
                 for segment in batch.segments() {
-                    let bytes = match segment {
-                        Segment::Shared(frames) => frames.raw(),
-                        Segment::Raw(frames) => frames.as_slice(),
-                    };
-                    // 没有压缩时包本身就是线上的帧，超过 21 位发不出去。官方
-                    // `Varint21LengthFieldPrepender` 这时抛异常断开连接。
-                    // Without compression the packet is the wire frame, and one
-                    // past 21 bits cannot be sent. Official
-                    // `Varint21LengthFieldPrepender` throws and drops the connection.
-                    check_wire_frames(bytes)?;
-                    stream.write_all(bytes).await?;
+                    let bytes = encode_segment(segment, &queue, None)?;
+                    write_frames(stream, &bytes, &queue, std::slice::from_ref(segment), None)
+                        .await?;
                 }
                 Ok::<(), ConnectionError>(())
             };
@@ -237,28 +323,20 @@ async fn write_queue<W: AsyncWrite + Unpin>(
         } else {
             let mut payload = Vec::with_capacity(uncompressed_len);
             for segment in batch.segments() {
-                match (segment, compression) {
-                    (Segment::Shared(frames), Some(threshold)) => {
-                        payload.extend_from_slice(&frames.compressed(threshold)?);
-                    }
-                    (Segment::Raw(frames), Some(threshold)) => {
-                        let compressed = compression::encode_frames(frames, threshold)?;
-                        payload.extend_from_slice(&compressed);
-                    }
-                    (Segment::Shared(frames), None) => {
-                        check_wire_frames(frames.raw())?;
-                        payload.extend_from_slice(frames.raw());
-                    }
-                    (Segment::Raw(frames), None) => {
-                        check_wire_frames(frames)?;
-                        payload.extend_from_slice(frames);
-                    }
+                payload.extend_from_slice(&encode_segment(segment, &queue, compression)?);
+            }
+            let writing = async {
+                if let Some(encrypt) = &mut encrypt {
+                    // 密文流已经前进，不能再插入明文重试。
+                    // The cipher state has advanced, so a retry cannot be spliced in.
+                    encrypt.encrypt(&mut payload);
+                    stream.write_all(&payload).await?;
+                    Ok(())
+                } else {
+                    write_frames(stream, &payload, &queue, batch.segments(), compression).await
                 }
-            }
-            if let Some(encrypt) = &mut encrypt {
-                encrypt.encrypt(&mut payload);
-            }
-            timeout(time_limit, stream.write_all(&payload))
+            };
+            timeout(time_limit, writing)
                 .await
                 .map_err(|_| ConnectionError::WriteTimeout)??;
         }
@@ -269,6 +347,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
+    report_packs: bool,
     configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     rate: Option<Arc<crate::rate::Counter>>,
     player: PlayerId,
@@ -292,6 +371,7 @@ impl RequestReader<'_> {
         client: ClientInformation,
         outbound: &Outbound,
     ) -> Result<(), ConnectionError> {
+        outbound.set_hidden_chat(client.chat_visibility == ChatVisibility::Hidden);
         let inbox = self.join_inbox.take().expect("每条连接只进服一次");
         self.shared
             .set_player_listing(self.uuid, client.allows_listing);
@@ -453,7 +533,16 @@ impl RequestReader<'_> {
             // Vanilla `ServerCommonPacketListenerImpl.handleResourcePackResponse`: declining a
             // required server pack disconnects; every other answer (download failures
             // included) does nothing.
-            PlayRequest::ResourcePack { action, .. } => {
+            PlayRequest::ResourcePack { id, action } => {
+                if self.report_packs {
+                    let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                        .ok_or(ConnectionError::TooManyRequests)?;
+                    self.send_request(Inbound::Request {
+                        player: self.player,
+                        request: PlayRequest::ResourcePack { id, action },
+                        in_flight,
+                    })?;
+                }
                 if action == ResourcePackAction::Declined
                     && self
                         .shared
@@ -467,6 +556,7 @@ impl RequestReader<'_> {
                 Ok(())
             }
             PlayRequest::ClientInformation(information) => {
+                outbound.set_hidden_chat(information.chat_visibility == ChatVisibility::Hidden);
                 self.shared
                     .set_player_listing(self.uuid, information.allows_listing);
                 let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
@@ -496,6 +586,12 @@ impl RequestReader<'_> {
             PlayRequest::CustomClickAction(action) => {
                 super::custom_click_action(action);
                 Ok(())
+            }
+            PlayRequest::Other(serverbound::COOKIE_RESPONSE) => {
+                Err(ConnectionError::UnexpectedQuery)
+            }
+            PlayRequest::Other(serverbound::CONFIGURATION_ACKNOWLEDGED) => {
+                Err(ConnectionError::UnexpectedConfigurationAck)
             }
             PlayRequest::Other(_) => Ok(()),
             request => {
@@ -554,6 +650,7 @@ mod tests {
     use mc_bamboo_auth::SHARED_SECRET_LEN;
     use mc_bamboo_game::{Outgoing, SharedFrames};
     use mc_bamboo_protocol::frame::{MAX_FRAME_LEN, find_frame};
+    use mc_bamboo_protocol::text::Component;
     use tokio::io::{AsyncReadExt, duplex};
 
     use super::*;
@@ -595,6 +692,154 @@ mod tests {
         assert_eq!(answer_after(100), Some(25));
         assert_eq!(answer_after(100), Some(43));
         assert_eq!(answer_after(0), Some(32));
+    }
+
+    #[tokio::test]
+    async fn failed_system_writes_check_visibility_and_never_splice_a_partial_frame() {
+        use mc_bamboo_protocol::{packet::play::SystemChat, text::Color};
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+        struct FailOnce {
+            initial: usize,
+            failed: bool,
+            bytes: Vec<u8>,
+        }
+        impl AsyncWrite for FailOnce {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if self.failed {
+                    self.bytes.extend_from_slice(bytes);
+                    return Poll::Ready(Ok(bytes.len()));
+                }
+                if self.initial != 0 {
+                    let len = self.initial.min(bytes.len());
+                    self.bytes.extend_from_slice(&bytes[..len]);
+                    self.initial = 0;
+                    return Poll::Ready(Ok(len));
+                }
+                self.failed = true;
+                Poll::Ready(Err(io::Error::other("test")))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let mut frames = Vec::new();
+        append_frame(
+            &mut frames,
+            &SystemChat {
+                content: &Component::text("hello"),
+                overlay: true,
+            },
+        )
+        .unwrap();
+        let mut expected = Vec::new();
+        append_frame(
+            &mut expected,
+            &SystemChat {
+                content: &Component::translate(
+                    "multiplayer.message_not_delivered",
+                    [Component::text("hello").color(Color::Yellow).into()],
+                )
+                .color(Color::Red),
+                overlay: false,
+            },
+        )
+        .unwrap();
+        for (initial, hidden, compression) in [
+            (0, false, None),
+            (0, true, None),
+            (1, false, None),
+            (0, false, Some(0)),
+        ] {
+            let (outbound, queue) = outbound::channel(1024);
+            outbound.push(frames.clone());
+            outbound.set_hidden_chat(hidden);
+            outbound.finish();
+            let mut stream = FailOnce {
+                initial,
+                failed: false,
+                bytes: Vec::new(),
+            };
+            let result = write_queue(
+                &mut stream,
+                queue,
+                Duration::from_secs(1),
+                compression,
+                None,
+            )
+            .await;
+            if initial != 0 {
+                assert!(result.is_err());
+                assert_eq!(stream.bytes, frames[..1]);
+            } else {
+                result.unwrap();
+                if hidden {
+                    assert!(stream.bytes.is_empty());
+                } else {
+                    assert_eq!(
+                        stream.bytes,
+                        wire_frames(&expected, compression).unwrap().as_ref()
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_system_frame_keeps_its_neighbours_before_encryption() {
+        use mc_bamboo_protocol::packet::play::SystemChat;
+        let content = Component::trusted(mc_bamboo_nbt::Tag::List(vec![
+            mc_bamboo_nbt::Tag::String(
+                "a".repeat(65535)
+            );
+            33
+        ]));
+        let mut batch = Vec::new();
+        append_frame(&mut batch, &KeepAlive { id: 1 }).unwrap();
+        let mut expected = batch.clone();
+        append_frame(
+            &mut batch,
+            &SystemChat {
+                content: &content,
+                overlay: false,
+            },
+        )
+        .unwrap();
+        let header = find_packet_frame(&batch[expected.len()..])
+            .unwrap()
+            .unwrap();
+        expected.extend(
+            mc_bamboo_game::system_message_failure(&batch[expected.len() + header.header_len..])
+                .unwrap(),
+        );
+        append_frame(&mut batch, &KeepAlive { id: 2 }).unwrap();
+        append_frame(&mut expected, &KeepAlive { id: 2 }).unwrap();
+        let (outbound, queue) = outbound::channel(MAX_QUEUED_BYTES);
+        outbound.push(batch);
+        outbound.finish();
+        let (encrypt, mut decrypt) = Encryption::new(&[7; SHARED_SECRET_LEN]).split();
+        let mut result = Vec::new();
+        write_queue(
+            &mut result,
+            queue,
+            Duration::from_secs(1),
+            None,
+            Some(encrypt),
+        )
+        .await
+        .unwrap();
+        decrypt.decrypt(&mut result);
+        assert_eq!(result, expected);
     }
 
     #[tokio::test]

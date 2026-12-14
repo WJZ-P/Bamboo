@@ -19,6 +19,8 @@ final class DialogCases {
                 "dialog show @s custom_options",
                 "dialog show @s quick_actions",
                 "dialog show @s {type:'notice',title:'Hi'}",
+                "dialog show @s {type:'server_links',title:'Links',button_width:310,columns:1}",
+                "dialog show @s {type:'server_links',title:'Links',button_width:150}",
                 "dialog show @s {type:'confirmation',title:{translate:'test.title'},yes:{label:'yes'},no:{label:'no'}}",
                 "dialog clear @s",
                 "dialog clear @a[name=Nobody]",

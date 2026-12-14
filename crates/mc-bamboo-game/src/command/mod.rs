@@ -46,10 +46,15 @@ mod datapack;
 #[cfg(feature = "oracle-samples")]
 mod pack_create_replay;
 #[cfg(feature = "oracle-samples")]
-pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_pack_create};
+pub use pack_create_replay::{
+    CreationObservation, TICK_STEP, replay_pack_commands, replay_pack_create,
+};
 pub(crate) mod datapack_suggestions;
 mod dialog;
+mod fetchprofile;
 mod posteffect;
+pub(crate) mod profiling;
+pub(crate) mod test;
 mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;
@@ -68,6 +73,10 @@ mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
+#[cfg(feature = "oracle-samples")]
+mod give_clear_replay;
+#[cfg(feature = "oracle-samples")]
+pub use give_clear_replay::replay_give_clear;
 mod item;
 pub(crate) use item::stack_display_name;
 mod items;
@@ -77,7 +86,7 @@ pub(crate) mod looking_at;
 mod loot;
 mod particle;
 pub(crate) mod place;
-mod players;
+pub(crate) mod players;
 mod playsound;
 mod plugin_tree;
 pub(crate) mod predicate_view;
@@ -96,7 +105,7 @@ mod spectate;
 pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
-mod structure_predicate;
+pub(crate) mod structure_predicate;
 mod summon;
 mod swing;
 pub(crate) mod tag;
@@ -105,8 +114,8 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    place_player, place_player_at_respawn, snap_player, spectator_teleport,
-    teleport_keeping_rotation_into,
+    PlacedTransition, place_player, place_player_at_respawn, send_teleport_entity, snap_player,
+    spectator_teleport, teleport_keeping_rotation, teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]
@@ -118,7 +127,7 @@ pub(crate) mod tick;
 mod tick_replay;
 #[cfg(feature = "oracle-samples")]
 pub use tick_replay::{replay_tick_commands, replay_tick_world};
-mod time;
+pub(crate) mod time;
 mod title;
 mod trigger;
 mod weather;
@@ -127,7 +136,7 @@ mod world_border;
 mod worldgen_replay;
 #[cfg(feature = "oracle-samples")]
 pub use worldgen_replay::replay_worldgen_command;
-mod world_settings;
+pub(crate) mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
@@ -181,6 +190,7 @@ pub(crate) type IslandFn = fn(
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Island(IslandFn),
+    Spread,
     Global(CommandFn),
     Plugin(Option<usize>),
     PluginTree(usize, usize),
@@ -467,6 +477,14 @@ pub(crate) fn run_ready(
     }
 }
 
+fn run_spread(region: &mut CommandWorld<'_>, source: PlayerId, parsed: &ParsedCommand) {
+    match spread::start(region, source, parsed, || None) {
+        Ok(true) => crate::base_command_block::record_success(source),
+        Ok(false) => {}
+        Err(failure) => feedback::report(region, source, &parsed.input, &failure),
+    }
+}
+
 fn dispatch_ready(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
@@ -479,20 +497,24 @@ fn dispatch_ready(
         .get(parsed.action)
         .and_then(|action| *action)
     {
+        Some(Action::Spread) => run_spread(region, source, &parsed),
         Some(Action::Island(action)) => match action(port, region, source, &parsed) {
             Ok(()) if parsed.chain.is_empty() => crate::base_command_block::record_success(source),
             Ok(()) => {}
             Err(failure) => feedback::report(region, source, command, &failure),
         },
-        Some(Action::Global(action)) => port.submit_in(
-            region,
-            GlobalEffect::Command {
-                source,
-                command: command.to_owned(),
-                parsed,
-                action,
-            },
-        ),
+        Some(Action::Global(action)) => {
+            flush_before_objective(port, region, &parsed);
+            port.submit_in(
+                region,
+                GlobalEffect::Command {
+                    source,
+                    command: command.to_owned(),
+                    parsed,
+                    action,
+                },
+            );
+        }
         Some(Action::Plugin(index)) => crate::plugin::command(
             region,
             index,
@@ -505,6 +527,16 @@ fn dispatch_ready(
             }
         }
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
+    }
+}
+
+// `ServerPlayer.awardStat` 只给发生时已有的目标加分。先于建目标的命令提交，
+// 排队时也要把两者的顺序带回主控。
+// `ServerPlayer.awardStat` only credits existing objectives. Submit pending awards
+// before creation so the queue carries that order back to the master as well.
+fn flush_before_objective(port: &mut GlobalPort<'_>, region: &mut Region, parsed: &ParsedCommand) {
+    if parsed.input.starts_with("scoreboard ") && parsed.get("criteria").is_some() {
+        crate::scoreboard::flush_awards(port, region);
     }
 }
 
@@ -558,8 +590,10 @@ fn run_compiled_here(
         Some(Action::PluginTree(tree, node)) => {
             plugin_tree::execute(region, source, parsed, tree, node)
         }
+        Some(Action::Spread) => spread::start(region, source, parsed, || None).map(|_| ()),
         Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
+            flush_before_objective(port, region, parsed);
             let global = match port {
                 GlobalPort::Direct(global) => global,
                 GlobalPort::Queued(queue) => {
@@ -634,7 +668,8 @@ pub(crate) fn run_resolved(
 ///   岛自己的快照上试做一遍（[`with_shadow`](crate::global::with_shadow)，不出包），同一个
 ///   岛同一刻里后面的命令就读得到；试做成功再进队列，主控交回时在权威副本上重做。
 /// - 目标是方块 / 实体的 `data` 只动这个岛，当场做，不进队列。
-/// - 其余的（`time`、`gamerule`、`weather`、`bossbar`、`schedule`……）只进队列，刻末落地。
+/// - 命令方块和矿车先用本岛设置判定能算出的反馈，失败也排队，交回时以主控为准。
+/// - 其余的（`bossbar`、`schedule`……）只进队列，刻末落地。
 ///
 /// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
 /// 执行实体的来源只留主岛那一份。
@@ -648,7 +683,9 @@ pub(crate) fn run_resolved(
 ///   the same island and tick read it; if that succeeds it is queued and the master
 ///   replays it on the authoritative copy at hand-back;
 /// - `data` on a block or entity only touches this island: it runs at once, unqueued;
-/// - anything else (`time`, `gamerule`, `weather`, `bossbar`, `schedule`, ...) is only
+/// - blocks and carts preview settings from the island. Even a failure goes to the
+///   master for the final result;
+/// - anything else (`bossbar`, `schedule`, ...) is only
 ///   queued and lands at the end of the tick.
 ///
 /// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
@@ -667,22 +704,39 @@ fn run_queued(
             action(global, region, source, parsed)
         })?;
     }
+    let mut result = Ok(());
     if !island_only && crate::datapack::exec::keeps_global(region, source) {
-        // 只排队、岛上没跑过的命令，返回值要等主控跑完才知道：链尾挂着 `store` 时记下编号，
-        // `store` 的写回跟着交给主控（`execute::Outcome::pending`）。
-        // A command that is only queued has no result until the master runs it: with a
-        // `store` on the tail, record a token so the write-back follows it to the master
-        // (`execute::Outcome::pending`).
+        let preview = previews_settings(parsed)
+            && !feedback::is_silent()
+            && crate::base_command_block::tracks_output(source).is_some();
+        if preview {
+            result = crate::global::with_settings_shadow(region, |shadow, region| {
+                action(shadow, region, source, parsed)
+            });
+        }
+        // 另一岛可能先交回，`store` 仍需跟随主控的最终结果。
+        // Another island can land first. A `store` must follow the master's final result.
         let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
-            .then(feedback::mark_pending);
+            .then(|| feedback::mark_pending(preview));
         queue.push(GlobalEffect::Deferred {
             bound: crate::datapack::exec::Bound::current(region, source),
             command: crate::datapack::exec::share(parsed),
+            receiver: crate::command_block::QueuedOutput::bind(region, source, result.is_ok()),
             action,
             token,
         });
     }
-    Ok(())
+    result
+}
+
+/// 仅靠岛的设置就能判断成功、返回值及输出的命令。天气的实际时长留给主控抽。
+/// Commands whose success, result and output follow from local settings alone.
+/// The master samples actual weather durations.
+pub(crate) fn previews_settings(parsed: &ParsedCommand) -> bool {
+    matches!(
+        parsed.input.split_whitespace().next(),
+        Some("time" | "difficulty" | "gamerule" | "seed" | "weather")
+    )
 }
 
 /// 这条全局类命令在快照里只碰计分板（含队伍）和命令存储时，返回它的第一个词。名单是手写
@@ -748,14 +802,14 @@ pub(crate) fn run_prefixed(
 
 /// 命令方块的 `Commands.performPrefixedCommand`。直接端口下和 [`run_prefixed`] 一样。
 /// 排队端口（多岛，岛在自己的线程上跑计划刻）下全局类命令走 [`run_compiled`]：和岛上跑函数
-/// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上算成功；`run` 的
+/// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上按可见状态判定；`run` 的
 /// `GlobalEffect::Command` 不带来源，主控那时已经找不到这个命令方块了。
 ///
 /// A command block's `Commands.performPrefixedCommand`. Under the direct port this is
 /// [`run_prefixed`]. Under the queued port (several islands, each running its scheduled ticks on
 /// its own thread) a global command goes through [`run_compiled`]: like a function run on an
 /// island it is handed to the master together with the bound source (block centre and facing)
-/// and counts as a success on the island; `run`'s `GlobalEffect::Command` carries no source, and
+/// and uses the visible state for feedback; `run`'s `GlobalEffect::Command` carries no source, and
 /// by then the master could no longer find the command block.
 pub(crate) fn run_block_command(
     port: &mut GlobalPort<'_>,
@@ -781,6 +835,9 @@ pub(crate) fn run_block_command(
                 .actions
                 .get(parsed.action)
                 .and_then(|action| *action);
+            if matches!(action, Some(Action::Spread)) {
+                return run_spread(region, id, &parsed);
+            }
             match run_compiled(port, region, id, &parsed, action) {
                 Ok(()) if parsed.chain.is_empty() => {
                     crate::base_command_block::record_success(id);
@@ -861,8 +918,14 @@ pub fn decompose_component(content: &mc_bamboo_protocol::text::Component) -> Str
             mc_bamboo_nbt::Tag::Short(value) => out.push_str(&format!("S[{value}]")),
             mc_bamboo_nbt::Tag::Int(value) => out.push_str(&format!("S[{value}]")),
             mc_bamboo_nbt::Tag::Long(value) => out.push_str(&format!("S[{value}]")),
-            mc_bamboo_nbt::Tag::Float(value) => out.push_str(&format!("S[{value}]")),
-            mc_bamboo_nbt::Tag::Double(value) => out.push_str(&format!("S[{value}]")),
+            mc_bamboo_nbt::Tag::Float(value) => out.push_str(&format!(
+                "S[{}]",
+                mc_bamboo_nbt::java_float_to_string(*value)
+            )),
+            mc_bamboo_nbt::Tag::Double(value) => out.push_str(&format!(
+                "S[{}]",
+                mc_bamboo_nbt::java_double_to_string(*value)
+            )),
             other => {
                 out.push_str("S[");
                 out.push_str(&format!("{other:?}"));
@@ -1244,12 +1307,14 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ItemSlots
         | ArgumentType::SwingAnimation
         | ArgumentType::ColumnPos
+        | ArgumentType::Uuid
         | ArgumentType::TemplateRotation
         | ArgumentType::TemplateMirror
         | ArgumentType::Feature => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry }
         | ArgumentType::ResourceOrTagKey { registry }
-        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
+        | ArgumentType::ResourceKey { registry }
+        | ArgumentType::ResourceSelector { registry } => ArgumentProperties::Registry(registry),
     }
 }
 
@@ -2256,6 +2321,8 @@ mod official_tree {
         "setidletimeout",
         "transfer",
         "version",
+        "fetchprofile",
+        "test",
     ];
 
     /// `/data` 整棵树（751 个节点）逐节点和官方报告一致。

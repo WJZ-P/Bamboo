@@ -16,7 +16,7 @@ use mc_bamboo_blocks::{
     shape::block_collision_boxes,
     state::LIT,
 };
-use mc_bamboo_core::{Aabb, BlockPos, Hand, LightLayer, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3};
 use mc_bamboo_data::registries::entity_type;
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_loot::{
@@ -147,7 +147,7 @@ fn test_condition(
             .collect();
         fill_looking_at(region, &rays, view);
     }
-    let level = CommandLevel { region };
+    let level = CommandLevel::new(region);
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
     params.this_entity = this_entity;
@@ -285,6 +285,9 @@ fn effect_views<'a>(
 
 fn player_view(region: &Region, player: &Player) -> EntityView {
     let mut view = player_entity_view(player);
+    if region.global.data.loot.entity_inputs.profile {
+        add_profile(&mut view, player);
+    }
     player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
     view.team = region
         .global
@@ -294,12 +297,25 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
     view
 }
 
+/// 玩家头携带已解析的档案，包括连接带来的皮肤属性。
+/// A player head takes the resolved profile including the signed skin properties.
+pub(crate) fn add_profile(view: &mut EntityView, player: &Player) {
+    let fields = crate::block_items::resolved_profile_fields(
+        player.uuid,
+        &player.name,
+        &player.profile_properties,
+    );
+    view.components.insert(
+        "minecraft:profile".to_owned(),
+        mc_bamboo_loot::tag_to_json(&Tag::Compound(fields)),
+    );
+}
+
 /// 玩家自己身上的那部分实体视角（标志、移动、装备、效果、按键、NBT），不读计分板。
-/// 命令谓词再补上队伍；生物死亡、开箱、宝库这些掉落路径直接用它。
+/// 调用方按所属世界补上队伍等上下文。
 ///
 /// The part of a player's entity view that lives on the player (flags, movement,
-/// equipment, effects, input, NBT), without the scoreboard. Command predicates add
-/// the team; the loot paths for mob deaths, container unpacking and vaults use it as is.
+/// equipment, effects, input, NBT), without the scoreboard. Callers add context from the world.
 pub(crate) fn player_entity_view(player: &Player) -> EntityView {
     let mut view = player_entity_view_without_nbt(player);
     view.nbt = Some(crate::player_save::entity_tag(player));
@@ -477,22 +493,22 @@ fn supporting_block(
 ///
 /// The same three facts for a world entity, from its own `mainSupportingBlockPos` and
 /// `wasTouchingWater`.
-fn entity_world_fields(region: &Region, uid: i32, view: &mut EntityView) {
-    let Some(entity) = region.entities.get(uid) else {
-        return;
-    };
+pub(crate) fn entity_world_fields(
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    position: Vec3,
+    support: Option<BlockPos>,
+    in_water: bool,
+    view: &mut EntityView,
+) {
     let at = |offset| {
-        let pos = mc_bamboo_blocks::entity::on_pos(
-            entity.position,
-            entity.main_supporting_block,
-            offset,
-            |pos| region.chunks.block(pos).map_or(BlockState::AIR, BlockState),
-        );
+        let pos = mc_bamboo_blocks::entity::on_pos(position, support, offset, |pos| {
+            chunks.block(pos).map_or(BlockState::AIR, BlockState)
+        });
         (pos.x, pos.y, pos.z)
     };
     view.on_pos = Some(at(ON_POS_OFFSET));
     view.movement_affected_by_pos = Some(at(MOVEMENT_POS_OFFSET));
-    view.is_in_water = entity.in_water;
+    view.is_in_water = in_water;
 }
 
 /// 官方 `Input.STREAM_CODEC` 的七位按键；`sneak` 对应 `Input.shift()`。
@@ -528,13 +544,8 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
     Some(row_view(region, row, depth))
 }
 
-pub(super) fn row_view(
-    region: &Region,
-    row: &mc_bamboo_blocks::entity::EntityRow,
-    depth: usize,
-) -> EntityView {
+pub(crate) fn row_base(row: &mc_bamboo_blocks::entity::EntityRow) -> EntityView {
     let public = &row.public;
-    let uid = public.uid;
     let mut view = EntityView::new(public.kind.entity_type());
     view.position = Some(Position::new(
         public.position.x,
@@ -547,7 +558,6 @@ pub(super) fn row_view(
         public.delta.z,
     ));
     view.is_on_ground = public.on_ground;
-    entity_world_fields(region, uid, &mut view);
     if let KindPublic::Mob(mob) = &public.kind {
         view.is_living = true;
         view.is_baby = mob.baby;
@@ -557,6 +567,24 @@ pub(super) fn row_view(
             view.equipment[loot_slot(*slot).index()] = Some(game_stack_to_loot(stack));
         }
     }
+    view
+}
+
+pub(super) fn row_view(
+    region: &Region,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    depth: usize,
+) -> EntityView {
+    let public = &row.public;
+    let uid = public.uid;
+    let mut view = row_base(row);
+    entity_world_fields(
+        &region.chunks,
+        public.position,
+        row.state.main_supporting_block,
+        row.state.in_water,
+        &mut view,
+    );
     // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
     // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
     // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。
@@ -599,45 +627,105 @@ pub(super) fn row_view(
 }
 
 /// 命令谓词要问的世界：方块、群系、流体、天空可见、亮度和结构走区块表与世界生成数据，
-/// 天气、时间、积分板走岛上的全局快照，进度和配方书走玩家表。烟雾（营火）和统计没接，
-/// 结构标签没能从官方导出，问到就报不支持。
+/// 天气、时间、积分板走岛上的全局快照，进度、统计和配方书走玩家表。
 ///
 /// The world a command predicate can ask. Blocks, biomes, fluids, sky visibility, light
 /// and structures come from the chunk store and world-gen data; weather, time and the
-/// scoreboard from the island's global snapshot; advancements and the recipe book from
-/// the player table. Campfire smoke and statistics are not wired in, and structure tags
-/// are not exported from vanilla, so those report unsupported.
+/// scoreboard from the island's global snapshot; advancements, statistics and recipes from the player table.
 pub(crate) struct CommandLevel<'a> {
-    pub(crate) region: &'a Region,
+    region: &'a Region,
+    source: &'a Region,
+}
+
+impl<'a> CommandLevel<'a> {
+    pub(crate) fn new(region: &'a Region) -> Self {
+        Self {
+            region,
+            source: region,
+        }
+    }
+
+    /// 执行位置和来源玩家可以分别在两个岛。 / Execution and source may be on different islands.
+    pub(super) fn with_source(self, source: &'a Region) -> Self {
+        Self { source, ..self }
+    }
+
+    fn chunks(&self) -> crate::block_drops::ChunkLevel<'_> {
+        let mut view = crate::block_drops::ChunkLevel::new(
+            &self.region.chunks,
+            &self.region.global,
+            self.region.facts,
+        )
+        .with_entities(&self.region.players, &self.region.entities);
+        view.cells = Some(self.region);
+        view
+    }
 }
 
 impl LevelView for CommandLevel<'_> {
+    fn resolve_text(&self, source: Option<&EntityView>, lines: &[Json]) -> Option<Vec<Json>> {
+        let Some(player) = source
+            .and_then(|entity| {
+                entity
+                    .player
+                    .as_ref()
+                    .and(entity.scoreboard_name.as_deref())
+            })
+            .and_then(|name| {
+                self.source
+                    .players
+                    .values()
+                    .find(|player| player.name == name)
+            })
+        else {
+            return self.chunks().resolve_text(source, lines);
+        };
+        Some(
+            lines
+                .iter()
+                .map(|line| {
+                    let component = super::text::resolve(
+                        &self.region.global.scoreboard,
+                        self.region,
+                        player.id,
+                        player.id,
+                        player.uuid,
+                        &mc_bamboo_loot::json_to_tag(line),
+                        0,
+                    );
+                    tag_to_json(component.tag(), None)
+                })
+                .collect(),
+        )
+    }
+
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
-        Some(self.region.global.command_storage.get(name))
+        self.chunks().command_storage(name)
     }
 
     fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        Some(self.region.chunks.block(BlockPos::new(x, y, z)).is_some())
+        self.chunks().is_loaded(x, y, z)
     }
 
     fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
-        self.region
-            .chunks
-            .block(BlockPos::new(x, y, z))
-            .map(BlockState)
+        self.chunks().block_state(x, y, z)
+    }
+
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        self.chunks().block_entity_nbt(x, y, z)
+    }
+
+    fn block_entity_components(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> mc_bamboo_loot::Result<Option<std::collections::BTreeMap<String, serde_json::Value>>> {
+        self.chunks().block_entity_components(x, y, z)
     }
 
     fn loot_data(&self) -> &mc_bamboo_loot::LootData {
         &self.region.global.data.loot
-    }
-
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.region
-            .global
-            .data
-            .server_tags
-            .get("loot_table", name)
-            .map(<[String]>::to_vec)
     }
 
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
@@ -645,19 +733,14 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        biome_at(self.region, BlockPos::new(x, y, z))
+        self.chunks().biome(x, y, z)
     }
 
     /// `BlockAndLightGetter.canSeeSky`：天空光亮度是否达到 15。
     ///
     /// `BlockAndLightGetter.canSeeSky`: whether the sky light level reaches 15.
     fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        Some(
-            self.region
-                .chunks
-                .light_value(LightLayer::Sky, BlockPos::new(x, y, z))
-                >= 15,
-        )
+        self.chunks().can_see_sky(x, y, z)
     }
 
     fn is_smokey(&self, x: i32, y: i32, z: i32) -> Option<bool> {
@@ -706,39 +789,50 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn is_raining(&self) -> Option<bool> {
-        Some(self.region.global.block_weather.is_raining())
+        self.chunks().is_raining()
     }
 
     fn is_thundering(&self) -> Option<bool> {
-        Some(self.region.global.block_weather.is_thundering())
+        self.chunks().is_thundering()
     }
 
     /// `Level.getDayTime()`：默认（主世界）时钟的总刻数。
     ///
     /// `Level.getDayTime()`: total ticks of the default (overworld) clock.
     fn day_time(&self) -> Option<i64> {
-        Some(self.region.global.clock.total_ticks)
+        self.chunks().day_time()
     }
 
     /// `Level.getGameTime()`。
     fn game_time(&self) -> Option<i64> {
-        Some(self.region.global.time.0)
+        self.chunks().game_time()
     }
 
     /// `clockManager().getInstance(clock).totalTicks()`，`time_check` 用。
     ///
     /// `clockManager().getInstance(clock).totalTicks()` for `time_check`.
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
+    fn environment_attribute(
+        &self,
+        name: &str,
+        origin: Option<(i32, i32, i32)>,
+    ) -> Option<serde_json::Value> {
+        self.chunks().environment_attribute(name, origin)
+    }
+
     fn clock_time(&self, clock: &str) -> Option<i64> {
-        self.region
-            .global
-            .clocks()
-            .into_iter()
-            .find(|(name, _)| *name == clock)
-            .map(|(_, instance)| instance.total_ticks)
+        self.chunks().clock_time(clock)
     }
 
     fn dimension(&self) -> Option<&'static str> {
-        Some(self.region.facts.key)
+        self.chunks().dimension()
     }
 
     /// `LevelReader.getMaxLocalRawBrightness(pos)`：水平越界按官方返回 15，
@@ -747,13 +841,7 @@ impl LevelView for CommandLevel<'_> {
     /// `LevelReader.getMaxLocalRawBrightness(pos)`: 15 outside the horizontal
     /// world bounds as in vanilla, otherwise `max(block light, sky light - skyDarken)`.
     fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
-            return Some(15);
-        }
-        let pos = BlockPos::new(x, y, z);
-        let sky = i32::from(self.region.chunks.light_value(LightLayer::Sky, pos));
-        let block = i32::from(self.region.chunks.light_value(LightLayer::Block, pos));
-        Some(block.max(sky - self.region.global.sky_darken))
+        self.chunks().light(x, y, z)
     }
 
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`：
@@ -769,50 +857,21 @@ impl LevelView for CommandLevel<'_> {
         z: i32,
         structures: &[String],
     ) -> Option<bool> {
-        if structures.iter().any(|name| name.starts_with('#')) {
-            return None;
-        }
-        Some(super::structure_predicate::matches(
-            &self.region.chunks,
-            BlockPos::new(x, y, z),
-            structures,
-        ))
+        self.chunks().structure_with_piece_at(x, y, z, structures)
     }
 
     fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
-        let board = &self.region.global.scoreboard;
-        if !board.objective_exists(objective) {
-            return Some(None);
-        }
-        Some(board.score_value(holder, objective))
+        self.chunks().score(holder, objective)
     }
 
     fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
-        let player = self
-            .region
-            .players
-            .values()
-            .find(|candidate| candidate.name == player)?;
-        match stat_type {
-            "minecraft:used" => {
-                let id = mc_bamboo_data::items::ITEMS
-                    .iter()
-                    .position(|item| item.name == stat)?;
-                Some(player.item_use_stats.item_used(id as i32))
-            }
-            "minecraft:custom" => {
-                let id = mc_bamboo_data::registries::custom_stat::NAMES
-                    .iter()
-                    .position(|&name| name == stat)? as i32;
-                Some(player.item_use_stats.custom(id))
-            }
-            _ => None,
-        }
+        // 统计跟来源玩家走，来源可以在别的岛。 / Statistics follow the source, possibly on another island.
+        crate::stats::player_value(&self.source.players, player, stat_type, stat)
     }
 
     fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {
         let player = self
-            .region
+            .source
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
@@ -821,7 +880,7 @@ impl LevelView for CommandLevel<'_> {
 
     fn player_advancement(&self, player: &str, id: &str) -> Option<Option<AdvancementView>> {
         let player = self
-            .region
+            .source
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
@@ -877,17 +936,17 @@ mod tests {
         let lit = BlockState(CAMPFIRE).with(LIT, true).0;
         assert!(region.chunks.set_block(probe.offset(0, -5, 0), lit));
         assert_eq!(
-            CommandLevel { region: &region }.is_smokey(probe.x, probe.y, probe.z),
+            CommandLevel::new(&region).is_smokey(probe.x, probe.y, probe.z),
             Some(true)
         );
         assert!(region.chunks.set_block(probe.offset(0, -2, 0), STONE));
         assert_eq!(
-            CommandLevel { region: &region }.is_smokey(probe.x, probe.y, probe.z),
+            CommandLevel::new(&region).is_smokey(probe.x, probe.y, probe.z),
             Some(false)
         );
         assert!(region.chunks.set_block(probe.offset(0, -3, 0), lit));
         assert_eq!(
-            CommandLevel { region: &region }.is_smokey(probe.x, probe.y, probe.z),
+            CommandLevel::new(&region).is_smokey(probe.x, probe.y, probe.z),
             Some(true)
         );
     }
@@ -937,6 +996,45 @@ mod tests {
         let origin = region.players[&id].position();
         test(region, origin, Some(Target::Player(id)), &tag)
             .unwrap_or_else(|_| panic!("unsupported predicate {predicate}"))
+    }
+
+    #[test]
+    fn player_stat_predicates_resolve_all_nine_registries() {
+        use crate::stats::{Stat, StatKind};
+        use mc_bamboo_data::{
+            items,
+            registries::{custom_stat, entity_type},
+        };
+        let (_, mut region, id) = crate::command::tests::world_with("Kitten", 2);
+        let stone =
+            mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::STONE).unwrap() as i32;
+        for (kind, entry, name) in [
+            (StatKind::Mined, stone, "stone"),
+            (StatKind::Crafted, items::STICK, "stick"),
+            (StatKind::Used, items::STICK, "stick"),
+            (StatKind::Broken, items::SHEARS, "shears"),
+            (StatKind::PickedUp, items::STICK, "stick"),
+            (StatKind::Dropped, items::STICK, "stick"),
+            (StatKind::Killed, entity_type::COW, "cow"),
+            (StatKind::KilledBy, entity_type::COW, "cow"),
+            (StatKind::Custom, custom_stat::JUMP, "jump"),
+        ] {
+            let predicate = |value| {
+                format!(
+                    r#"{{type:"entity_properties",entity:"this",predicate:{{"type_specific/player":{{stats:[{{type:"{}",stat:"{name}",value:{value}}}]}}}}}}"#,
+                    kind.name()
+                )
+            };
+            assert!(passes(&mut region, id, &predicate(0)), "{kind:?}");
+            region
+                .players
+                .get_mut(&id)
+                .unwrap()
+                .item_use_stats
+                .award(Stat::new(kind, entry), 3);
+            assert!(passes(&mut region, id, &predicate(3)), "{kind:?}");
+            assert!(!passes(&mut region, id, &predicate(0)), "{kind:?}");
+        }
     }
 
     #[test]

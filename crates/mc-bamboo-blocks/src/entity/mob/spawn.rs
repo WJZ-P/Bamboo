@@ -14,7 +14,7 @@ use mc_bamboo_data::registries::attribute;
 use mc_bamboo_nbt::Tag;
 
 use super::{
-    CowSoundVariant, CowVariant, MobType,
+    MobType,
     attributes::{Modifier, Operation},
     living, nbt,
 };
@@ -75,6 +75,10 @@ pub enum SpawnReason {
     ///
     /// `EntitySpawnReason.TRIAL_SPAWNER`: a trial spawner.
     TrialSpawner,
+    /// `EntitySpawnReason.TRIGGERED`：附魔 `summon_entity` 这类效果。
+    ///
+    /// `EntitySpawnReason.TRIGGERED`: effects such as enchantment `summon_entity`.
+    Triggered,
 }
 
 impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
@@ -90,7 +94,7 @@ impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
             | SpawnReason::Structure => Self::Natural,
             SpawnReason::Spawner | SpawnReason::TrialSpawner => Self::Spawner,
             SpawnReason::Conversion => Self::Conversion,
-            SpawnReason::Bucket => Self::Other,
+            SpawnReason::Bucket | SpawnReason::Triggered => Self::Other,
         }
     }
 }
@@ -364,7 +368,12 @@ impl SummonTree {
             .members
             .iter()
             .filter(|(_, fresh)| *fresh)
-            .map(|(e, _)| (e.uuid, (!e.removed).then_some(e.id)))
+            .map(|(e, _)| {
+                (
+                    e.uuid,
+                    (!e.removed).then(|| crate::entity::identity::Claim::entity(e)),
+                )
+            })
             .collect();
         if !world.level().entities_table().claim_tree(members) {
             return Err(SummonError::DuplicateUuid);
@@ -388,7 +397,6 @@ pub fn prepare_summon(
     pos: Vec3,
     nbt: Option<&Tag>,
 ) -> Result<SummonTree, SummonError> {
-    use crate::archive::{entity::prepare_nonmob, tag};
     if !is_in_spawnable_bounds(BlockPos::containing(pos)) {
         return Err(SummonError::InvalidPosition);
     }
@@ -397,38 +405,89 @@ pub fn prepare_summon(
     {
         return Err(SummonError::Peaceful);
     }
+    prepare_tree(world, name, pos, nbt, None, SpawnReason::Command)
+}
+
+/// 根实体已通过刷怪检查。只有带乘客的标签才构造整棵树、一起检查 UUID。
+///
+/// The root has passed the spawner checks. Only build and validate a tree for passengers.
+pub(crate) fn add_spawner_entity(
+    world: &mut World,
+    entity: Entity,
+    tag: &Tag,
+    reason: SpawnReason,
+) -> EntityUid {
+    use crate::archive::tag::{field, string_or};
+    if matches!(tag, Tag::Compound(entries) if entries.len() == 1)
+        || !matches!(field(tag, "Passengers"), Some(Tag::List(children)) if !children.is_empty())
+    {
+        return world.add_prepared_entity_with_reason(entity, reason.into());
+    }
+    let Some(name) = string_or(tag, "id") else {
+        return -1;
+    };
+    prepare_tree(
+        world,
+        name,
+        entity.position,
+        Some(tag),
+        Some(entity),
+        reason,
+    )
+    .and_then(|tree| tree.add_with_reason(world, reason.into()))
+    .unwrap_or(-1)
+}
+
+fn prepare_tree(
+    world: &mut World,
+    name: &str,
+    pos: Vec3,
+    nbt: Option<&Tag>,
+    mut prepared_root: Option<Entity>,
+    reason: SpawnReason,
+) -> Result<SummonTree, SummonError> {
+    use crate::archive::{entity::prepare_nonmob, tag};
     let empty = Tag::Compound(Vec::new());
     let mut pending = vec![(None::<usize>, name, nbt.unwrap_or(&empty), true)];
     let mut built: Vec<(Entity, bool)> = Vec::new();
     let mut displays = Vec::new();
     let mut identities = std::collections::HashSet::new();
     while let Some((parent, name, input, attached)) = pending.pop() {
-        let name = if name.contains(':') {
-            std::borrow::Cow::Borrowed(name)
+        let mut entity = if let Some(root) = prepared_root.take() {
+            root
         } else {
-            std::borrow::Cow::Owned(format!("minecraft:{name}"))
+            let name = if name.contains(':') {
+                std::borrow::Cow::Borrowed(name)
+            } else {
+                std::borrow::Cow::Owned(format!("minecraft:{name}"))
+            };
+            let Tag::Compound(fields) = input else {
+                continue;
+            };
+            let mut single: Vec<_> = fields
+                .iter()
+                .filter(|(k, _)| k != "Passengers" && k != "id")
+                .cloned()
+                .collect();
+            single.push(("id".into(), Tag::String(name.to_string())));
+            let tag = Tag::Compound(single);
+            let result = if let Some(kind) = MobType::by_name(&name) {
+                prepare_summoned_mob(world, kind, pos, &tag).map(Some)
+            } else {
+                prepare_nonmob(world, &tag, pos).map_err(|e| SummonError::Failed(e.0))
+            };
+            match result {
+                Ok(Some(e)) => e,
+                _ if parent.is_some() => continue,
+                Err(error) => return Err(error),
+                _ => return Err(SummonError::Failed(name.into_owned())),
+            }
         };
-        let Tag::Compound(fields) = input else {
-            continue;
-        };
-        let mut single: Vec<_> = fields
-            .iter()
-            .filter(|(k, _)| k != "Passengers" && k != "id")
-            .cloned()
-            .collect();
-        single.push(("id".into(), Tag::String(name.to_string())));
-        let tag = Tag::Compound(single);
-        let result = if let Some(kind) = MobType::by_name(&name) {
-            prepare_summoned_mob(world, kind, pos, &tag).map(Some)
-        } else {
-            prepare_nonmob(world, &tag, pos).map_err(|e| SummonError::Failed(e.0))
-        };
-        let mut entity = match result {
-            Ok(Some(e)) => e,
-            _ if parent.is_some() => continue,
-            Err(error) => return Err(error),
-            _ => return Err(SummonError::Failed(name.into_owned())),
-        };
+        // 试炼刷怪笼对每个乘客重新抽朝向，普通刷怪笼保留其 Rotation。
+        // Trial spawners roll a yaw for every passenger. Ordinary spawners keep Rotation.
+        if parent.is_some() && reason == SpawnReason::TrialSpawner {
+            snap_to(&mut entity, pos, world.random().next_float() * 360.0, 0.0);
+        }
         if parent.is_none()
             && nbt.is_none()
             && let Some(kind) = entity.kind.mob().map(|m| m.mob_type)
@@ -499,7 +558,7 @@ pub fn prepare_summon(
 
 /// `SpawnEggItem.useOn` 走到 `EntityType.spawn(level, stack, player, pos, SPAWN_ITEM_USE,
 /// true, offset_more)`：在 `pos` 方块的中心放一头牛，朝向随机，然后叫一声。
-/// `custom_name` 是刷怪蛋上的 `custom_name` 组件（NBT 形式）。返回生成的 ID。
+/// `stack` 是刷怪蛋物品的组件（名字、`custom_data`、品种组件）。返回生成的 ID。
 ///
 /// A spawn egg used on a block: a cow centred on `pos`, random facing, then the
 /// ambient sound. Returns the new id.
@@ -507,9 +566,9 @@ pub fn spawn_cow_from_egg(
     world: &mut World,
     pos: BlockPos,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
 ) -> EntityUid {
-    spawn_egg(world, MobType::Cow, pos, true, offset_more, custom_name)
+    spawn_egg(world, MobType::Cow, pos, true, offset_more, stack)
 }
 
 /// `SpawnEggItem.useOn`：按刷怪蛋对应的实体类型生成。`should_offset_y` 和 `offset_more`
@@ -525,7 +584,7 @@ pub fn spawn_egg(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
 ) -> EntityUid {
     spawn_egg_with(
         world,
@@ -533,7 +592,7 @@ pub fn spawn_egg(
         pos,
         should_offset_y,
         offset_more,
-        custom_name,
+        stack,
         SpawnReason::SpawnItemUse,
         None,
     )
@@ -550,7 +609,7 @@ pub fn spawn_item_use_egg(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
     entity_data: Option<&[(String, Tag)]>,
 ) -> EntityUid {
     spawn_egg_with(
@@ -559,10 +618,22 @@ pub fn spawn_item_use_egg(
         pos,
         should_offset_y,
         offset_more,
-        custom_name,
+        stack,
         SpawnReason::SpawnItemUse,
         entity_data,
     )
+}
+
+/// 刷怪蛋物品的组件：物品 ID 和它的补丁，按 `defaults::resolve` 读（补丁优先，再看物品
+/// 默认组件）。`appendComponentsConfig` 用它套名字、`custom_data` 和品种组件。
+///
+/// The spawn egg's components: the item id and its patch, read through `defaults::resolve`
+/// (patch first, then the item defaults). `appendComponentsConfig` takes the name,
+/// `custom_data` and variant components from it.
+#[derive(Clone, Copy)]
+pub struct StackComponents<'a> {
+    pub item: i32,
+    pub patch: &'a mc_bamboo_protocol::components::ComponentPatch,
 }
 
 /// `SpawnEggItemBehavior` 的发射器入口：和 [`spawn_egg`] 共用 `EntityType.spawn` 的
@@ -579,7 +650,7 @@ pub fn spawn_dispenser_egg(
     kind: MobType,
     pos: BlockPos,
     should_offset_y: bool,
-    custom_name: Option<Tag>,
+    stack: StackComponents<'_>,
     entity_data: &[(String, Tag)],
 ) -> EntityUid {
     spawn_egg_with(
@@ -588,7 +659,7 @@ pub fn spawn_dispenser_egg(
         pos,
         should_offset_y,
         false,
-        custom_name,
+        Some(stack),
         SpawnReason::Dispenser,
         Some(entity_data),
     )
@@ -619,7 +690,7 @@ fn spawn_egg_with(
     pos: BlockPos,
     should_offset_y: bool,
     offset_more: bool,
-    custom_name: Option<Tag>,
+    stack: Option<StackComponents<'_>>,
     reason: SpawnReason,
     entity_data: Option<&[(String, Tag)]>,
 ) -> EntityUid {
@@ -639,28 +710,24 @@ fn spawn_egg_with(
     } else {
         0.0
     };
-    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
-    snap_to(
+    place_and_finalize(
+        world,
+        kind,
         &mut entity,
         Vec3::new(centre.x, f64::from(pos.y) + offset, centre.z),
-        yaw,
-        0.0,
+        reason,
     );
-    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
-    // 假人是 `LivingEntity`，都跳过。
-    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
-    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
     let is_mob = kind.is_mob_class();
-    if is_mob {
-        entity.with_mob(|me, mob| {
-            mob.y_head_rot = me.y_rot;
-            mob.y_body_rot = me.y_rot;
-        });
-        finalize_spawn(world, kind, &mut entity, reason);
-    }
-    // `appendComponentsConfig`：刷怪蛋的 `custom_name` 套到实体上。
-    if let Some(name) = custom_name {
-        entity.with_mob(|_, mob| mob.custom_name = Some(name));
+    // `appendComponentsConfig` → `applyComponentsFromItemStack`：刷怪蛋的名字、
+    // `custom_data` 和这一类认的品种 / 颜色 / 大小组件，在 `finalizeSpawn` 之后套上。
+    // `appendComponentsConfig` → `applyComponentsFromItemStack`: the egg's name,
+    // `custom_data` and this kind's variant / colour / size components, after
+    // `finalizeSpawn`.
+    if let Some(stack) = stack {
+        let resolve = |component| {
+            mc_bamboo_protocol::components::defaults::resolve(stack.item, stack.patch, component)
+        };
+        entity.with_mob(|_, mob| offspring::apply_components(mob, &resolve));
     }
     // `TypedEntityData.loadInto`：`saveWithoutId` → `merge(ENTITY_DATA)` → `load`，
     // `setHealth` 把血量夹到 `finalizeSpawn` 之后的最大血量（马科的最大血量是随机的）。
@@ -763,6 +830,30 @@ pub(crate) fn spawn_y_offset(
     1.0 + physics::collide_along(Axis::Y, moving, &boxes, distance)
 }
 
+/// `EntityType.create` 在落点确定后用世界随机源给朝向，再初始化生物。
+/// After placement, `EntityType.create` draws the yaw from the level and initializes the mob.
+pub(crate) fn place_and_finalize(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    position: Vec3,
+    reason: SpawnReason,
+) {
+    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
+    snap_to(entity, position, yaw, 0.0);
+    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
+    // 假人是 `LivingEntity`，都跳过。
+    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
+    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
+    if kind.is_mob_class() {
+        entity.with_mob(|me, mob| {
+            mob.y_head_rot = me.y_rot;
+            mob.y_body_rot = me.y_rot;
+        });
+        finalize_spawn(world, kind, entity, reason);
+    }
+}
+
 /// `Entity.snapTo(x, y, z, yRot, xRot)`：位置、朝向、上一刻的位置和朝向一起设。
 pub(crate) fn snap_to(entity: &mut Entity, pos: Vec3, y_rot: f32, x_rot: f32) {
     // `Shulker.setPos`：不是乘客时钉到方块中心。
@@ -828,6 +919,43 @@ pub fn finalize_spawn_with_group(
 /// `AgeableMob.getBabyStartAge()`。
 pub(crate) const BABY_START_AGE: i32 = -24000;
 
+/// `ZombieHorse.finalizeSpawn` 在 `NATURAL` 时的骑手，排在马自己的 `AbstractHorse.finalizeSpawn`
+/// 之前：造一只僵尸（`JOCKEY`）、`snapTo(马的位置, yRot, 0)`、按马的原因 `NATURAL` 跑它的
+/// `finalizeSpawn`（组数据为空），主手换成铁矛，再 `startRiding(马)`（落在
+/// [`World::finish_jockeys`]）。僵尸自己掷中的鸡骑士在它换骑马时就下来了，见
+/// [`World::spawn_detached_jockeys`]。
+///
+/// The rider of `ZombieHorse.finalizeSpawn` under `NATURAL`, ahead of the horse's own
+/// `AbstractHorse.finalizeSpawn`: build a zombie (`JOCKEY`), `snapTo(horse position, yRot, 0)`,
+/// run its `finalizeSpawn` with the horse's `NATURAL` reason and no group data, hand it an
+/// iron spear, then `startRiding(horse)` (landed in [`World::finish_jockeys`]). A chicken
+/// jockey the zombie rolls for itself is left behind when it moves to the horse, see
+/// [`World::spawn_detached_jockeys`].
+fn zombie_horse_rider(world: &mut World, horse: &Entity) {
+    let mut rider = world.prepare_entity(Entity::by_mob_type(MobType::Zombie, horse.position));
+    snap_to(&mut rider, horse.position, horse.y_rot, 0.0);
+    rider.with_mob(|me, mob| {
+        mob.y_head_rot = me.y_rot;
+        mob.y_body_rot = me.y_rot;
+    });
+    let mark = world.jockey_mark();
+    finalize_spawn_in_group(
+        world,
+        MobType::Zombie,
+        &mut rider,
+        SpawnReason::Natural,
+        &mut None,
+    );
+    world.spawn_detached_jockeys(mark);
+    rider.with_mob(|_, mob| {
+        mob.equipment.set(
+            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::IRON_SPEAR, 1),
+        );
+    });
+    world.queue_ready_rider(rider);
+}
+
 fn finalize_spawn_in_group(
     world: &mut World,
     kind: MobType,
@@ -846,21 +974,20 @@ fn finalize_spawn_in_group(
         return;
     }
     if kind == MobType::Panda {
-        super::panda::finalize_spawn(entity, world.random(), group);
+        super::panda::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Ocelot {
-        super::ocelot::finalize_spawn(entity, world.random(), group);
+        super::ocelot::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Cat {
-        let moon = crate::sky::moon_brightness_in(world.dimension(), world.level().clock_ticks());
-        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
-        super::cat::finalize_spawn(entity, world.random(), moon, in_swamp_hut, group);
+        let context = VariantSpawnContext::at(world, entity.block_position());
+        super::cat::finalize_spawn(entity, world.level().mob_spawn_random(), &context, group);
         return;
     }
     if kind == MobType::Parrot {
-        super::parrot::finalize_spawn(entity, world.random(), group);
+        super::parrot::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind.is_zombie() {
@@ -883,11 +1010,11 @@ fn finalize_spawn_in_group(
         return;
     }
     if kind == MobType::Phantom {
-        super::phantom::finalize_spawn(entity, world.random());
+        super::phantom::finalize_spawn(entity, world.level().mob_spawn_random());
         return;
     }
     if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(world.level().mob_spawn_random(), mob));
         return;
     }
     // `CopperGolem.finalizeSpawn`：先 `playSpawnSound`（`Entity.playSound`，不静音才响，
@@ -905,7 +1032,7 @@ fn finalize_spawn_in_group(
                 false,
             );
         }
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(world.level().mob_spawn_random(), mob));
         return;
     }
     // 悦灵、旋风人、末影龙、凋灵没有自己的 `finalizeSpawn`，只有 `Mob` 那层。
@@ -915,7 +1042,7 @@ fn finalize_spawn_in_group(
         kind,
         MobType::Allay | MobType::Breeze | MobType::EnderDragon | MobType::Wither
     ) {
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(world.level().mob_spawn_random(), mob));
         return;
     }
     // 蜜蜂、嗅探兽、快乐恶魂没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层
@@ -923,7 +1050,7 @@ fn finalize_spawn_in_group(
     // Bees, sniffers and happy ghasts have no `finalizeSpawn` of their own and go straight
     // to `AgeableMob` (none of the variant or sound draws).
     if matches!(kind, MobType::Bee | MobType::Sniffer | MobType::HappyGhast) {
-        finalize_ageable(entity, world.random(), group, 0.05);
+        finalize_ageable(entity, world.level().mob_spawn_random(), group, 0.05);
         return;
     }
     // `Warden.finalizeSpawn`：DIG_COOLDOWN 1200 刻；TRIGGERED 的出土姿态和叫声由
@@ -940,7 +1067,7 @@ fn finalize_spawn_in_group(
                     i64::from(super::warden_ai::DIGGING_COOLDOWN),
                 );
             }
-            finalize_mob(world.random(), mob);
+            finalize_mob(world.level().mob_spawn_random(), mob);
         });
         return;
     }
@@ -948,7 +1075,7 @@ fn finalize_spawn_in_group(
     // `Shulker.finalizeSpawn`: zero the facing and head, then `Mob.finalizeSpawn`.
     if kind == MobType::Shulker {
         super::shulker::finalize_spawn(entity);
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(world.level().mob_spawn_random(), mob));
         return;
     }
     // 蝙蝠没有自己的 `finalizeSpawn`，和苦力怕一样只有 `Mob.finalizeSpawn`。
@@ -963,7 +1090,7 @@ fn finalize_spawn_in_group(
             | MobType::Blaze
             | MobType::Ghast
     ) {
-        super::creeper::finalize_spawn(entity, world.random());
+        super::creeper::finalize_spawn(entity, world.level().mob_spawn_random());
         return;
     }
     if kind == MobType::Spider {
@@ -979,7 +1106,7 @@ fn finalize_spawn_in_group(
         return;
     }
     if super::squid::is_squid(kind) {
-        super::squid::finalize_spawn(entity, world.random(), group);
+        super::squid::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if super::fish::is_fish(kind) {
@@ -987,11 +1114,11 @@ fn finalize_spawn_in_group(
         return;
     }
     if super::turtle::is_turtle(kind) {
-        super::turtle::finalize_spawn(entity, world.random(), group);
+        super::turtle::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Dolphin {
-        super::dolphin::finalize_spawn(entity, world.random(), group);
+        super::dolphin::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Axolotl {
@@ -1005,15 +1132,19 @@ fn finalize_spawn_in_group(
         // `AbstractNautilus.finalizeSpawn`: record the attack cooldown from the
         // level random, then the `AgeableMob` / `Mob` layers; the zombie version
         // also picks the variant from the biome tag.
+        // `ZombieNautilus.finalizeSpawn` 先选变种（取世界随机源），再调 `super`。
+        // `ZombieNautilus.finalizeSpawn` selects the variant (on the level random) before
+        // calling `super`.
+        if kind == MobType::ZombieNautilus {
+            let context = VariantSpawnContext::at(world, entity.block_position());
+            let random = world.random();
+            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, &context, random));
+        }
         super::nautilus_ai::init_memories(
             entity.kind.mob_mut().expect("nautilus row"),
-            world.random(),
+            world.level().mob_spawn_random(),
         );
-        let biome = world.biome_id(entity.block_position());
-        if kind == MobType::ZombieNautilus {
-            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, biome));
-        }
-        finalize_ageable(entity, world.random(), group, 0.05);
+        finalize_ageable(entity, world.level().mob_spawn_random(), group, 0.05);
         return;
     }
     if kind.is_equine() {
@@ -1025,11 +1156,14 @@ fn finalize_spawn_in_group(
             let time = world.game_time();
             super::camel::finalize_pose(entity, time);
         }
-        super::equine::finalize_spawn(entity, world.random(), group);
+        if kind == MobType::ZombieHorse && reason == SpawnReason::Natural {
+            zombie_horse_rider(world, entity);
+        }
+        super::equine::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Witch {
-        super::witch::finalize_spawn(entity, world.random());
+        super::witch::finalize_spawn(entity, world.level().mob_spawn_random(), reason);
         return;
     }
     if kind == MobType::Pillager {
@@ -1044,9 +1178,17 @@ fn finalize_spawn_in_group(
         kind,
         MobType::Vindicator | MobType::Ravager | MobType::Evoker | MobType::Illusioner
     ) {
-        let random = world.random();
+        let random = world.level().mob_spawn_random();
         match kind {
-            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random, reason),
+            MobType::Vindicator => {
+                super::vindicator::finalize_spawn(entity, random, reason);
+                let special = super::zombie_spawn::special_multiplier(
+                    BlockView::effective_difficulty(world, entity.block_position()),
+                );
+                entity.with_mob(|_, mob| {
+                    super::skeleton::enchant_spawn_equipment(world, mob, random, special);
+                });
+            }
             MobType::Ravager => super::ravager::finalize_spawn(entity, random, reason),
             MobType::Evoker => super::evoker::finalize_spawn(entity, random, reason),
             MobType::Illusioner => super::illusioner::finalize_spawn(entity, random, reason),
@@ -1065,7 +1207,7 @@ fn finalize_spawn_in_group(
     // Guardians have no `finalizeSpawn` override: only the inherited
     // `Mob.finalizeSpawn` (follow-range bonus + left-handedness, two level draws).
     if super::guardian::is_guardian(kind) {
-        super::creeper::finalize_spawn(entity, world.random());
+        super::creeper::finalize_spawn(entity, world.level().mob_spawn_random());
         return;
     }
     if kind == MobType::Villager {
@@ -1077,20 +1219,20 @@ fn finalize_spawn_in_group(
         return;
     }
     if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
-        super::hoglin::finalize_spawn(entity, world.random(), group);
+        super::hoglin::finalize_spawn(entity, world.level().mob_spawn_random(), group);
         return;
     }
     if kind == MobType::Strider {
         super::strider::finalize_spawn(world, entity, group);
         return;
     }
-    let biome = world.biome_id(entity.block_position());
-    let random = world.random();
+    let context = VariantSpawnContext::at(world, entity.block_position());
+    let random = world.level().mob_spawn_random();
     if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
-        super::wild_spawn::finalize(kind, entity, biome, random, group);
+        super::wild_spawn::finalize(kind, entity, &context, random, group);
         return;
     }
-    finalize_cow(kind, entity, biome, world.random(), group);
+    finalize_cow(kind, entity, &context, random, group);
 }
 
 /// 生成期的 `finalizeSpawn(..., CHUNK_GENERATION, groupData)`：随机源是
@@ -1123,20 +1265,24 @@ pub(super) fn finalize_generated(
             | MobType::Goat
             | MobType::Frog
     ) {
-        finalize_cow(kind, entity, biome, region_random, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        finalize_cow(kind, entity, &context, region_random, group);
     } else if kind == MobType::Panda {
         super::panda::finalize_spawn(entity, region_random, group);
     } else if kind == MobType::Ocelot {
         super::ocelot::finalize_spawn(entity, region_random, group);
     } else if kind == MobType::Cat {
-        let moon = crate::sky::moon_brightness_in(world.dimension(), world.level().clock_ticks());
-        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
-        super::cat::finalize_spawn(entity, region_random, moon, in_swamp_hut, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        super::cat::finalize_spawn(entity, region_random, &context, group);
     } else if kind == MobType::Parrot {
         super::parrot::finalize_spawn(entity, region_random, group);
     } else if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
-        super::wild_spawn::finalize(kind, entity, biome, region_random, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        super::wild_spawn::finalize(kind, entity, &context, region_random, group);
     } else if kind.is_equine() {
+        if kind.is_camel() {
+            super::camel::finalize_pose(entity, world.game_time());
+        }
         super::equine::finalize_spawn(entity, region_random, group);
     } else if super::turtle::is_turtle(kind) {
         // `Turtle.finalizeSpawn`：记下家的位置，再走 `AgeableMob` / `Mob` 两层，取区域随机源。
@@ -1156,11 +1302,10 @@ pub(super) fn finalize_generated(
 pub(super) fn finalize_cow(
     kind: MobType,
     entity: &mut Entity,
-    biome: i32,
+    spawn: &dyn mc_bamboo_data::variant::SpawnContext,
     random: &dyn RandomSource,
     group: &mut Option<SpawnGroup>,
 ) {
-    let variant = cow_variant_for_biome(biome);
     // 犰狳没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层；山羊单独调
     // `goat::finalize_spawn`（尖叫山羊概率）。两者都不吃 `selectVariantToSpawn` 那次取数。
     // Armadillos have no `finalizeSpawn` of their own and go straight to `AgeableMob`;
@@ -1181,25 +1326,45 @@ pub(super) fn finalize_cow(
         kind,
         MobType::Sheep | MobType::Mooshroom | MobType::PolarBear
     ) && !plain;
-    if has_variant {
-        // `VariantUtils.selectVariantToSpawn`：唯一的最高优先级候选也取一次 `nextInt(1)`。
-        // `selectVariantToSpawn` draws `nextInt(1)` even for a single best candidate.
-        let _ = random.next_int(1);
-    }
+    // `VariantUtils.selectVariantToSpawn`：按当前世界这种动物的花色表求生成条件；唯一的最高
+    // 优先级候选也取一次 `nextInt(1)`，没有候选时不取数、花色保持缺省。
+    // `VariantUtils.selectVariantToSpawn` over this animal's coat table in the bound world: a
+    // single best candidate still draws `nextInt(1)`; without candidates nothing is drawn and the
+    // coat stays the default.
+    let coat_registry = if kind == MobType::Frog {
+        Some(super::frog::VARIANT_REGISTRY)
+    } else {
+        super::farm_variant::coat_registry(kind)
+    };
+    let coat = match (has_variant, coat_registry) {
+        (true, Some(registry)) => {
+            mc_bamboo_data::variant::select_to_spawn(registry, spawn, |bound| {
+                random.next_int(bound)
+            })
+        }
+        (true, None) => {
+            let _ = random.next_int(1);
+            None
+        }
+        (false, _) => None,
+    };
     if kind == MobType::Frog {
         // `Frog.finalizeSpawn`：选完品种再 `FrogAi.initMemories`，然后才是 `super`。
         // `Frog.finalizeSpawn`: the variant, then `FrogAi.initMemories`, then `super`.
-        let variant = frog_variant_for_biome(biome);
-        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, variant, random));
+        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, coat, random));
     }
     // 各物种自己那层 `finalizeSpawn` 的取数：羊的毛色、鸡 / 猪 / 牛的叫声，都在
     // `AgeableMob` 那层之前。
     // Each species' own `finalizeSpawn` draws (sheep colour, chicken / pig / cow sound)
     // come before the `AgeableMob` layer.
-    let sheep_color = (kind == MobType::Sheep).then(|| super::sheep::spawn_color(variant, random));
-    let chicken_sound =
-        (kind == MobType::Chicken).then(|| super::chicken::SoundVariant::pick(random));
-    let pig_sound = (kind == MobType::Pig).then(|| super::pig::SoundVariant::pick(random));
+    let sheep_color = (kind == MobType::Sheep)
+        .then(|| super::sheep::spawn_color(super::sheep::Climate::of_biome(spawn.biome()), random));
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`：叫声表 `getRandom`。
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`: `getRandom` over the
+    // sound table.
+    let pick_sound = |kind: MobType| random.next_int(super::farm_variant::sound_count(kind));
+    let chicken_sound = (kind == MobType::Chicken).then(|| pick_sound(MobType::Chicken));
+    let pig_sound = (kind == MobType::Pig).then(|| pick_sound(MobType::Pig));
     // 牛叫声只有牛抽；`plain`（犰狳、山羊）和哞菇、北极熊、羊、鸡、猪都不抽。
     // Only cows draw the cow sound; `plain` (armadillo, goat), mooshrooms, polar bears,
     // sheep, chickens and pigs do not.
@@ -1213,13 +1378,7 @@ pub(super) fn finalize_cow(
                 | MobType::PolarBear
                 | MobType::Frog
         ))
-    .then(|| {
-        if random.next_int(2) == 0 {
-            CowSoundVariant::Classic
-        } else {
-            CowSoundVariant::Moody
-        }
-    });
+    .then(|| pick_sound(MobType::Cow));
     // `AgeableMob.finalizeSpawn`：组里第二只起按概率变小，然后把组计数加一。
     // `AgeableMob.finalizeSpawn`: from the second mob on, roll for a baby, then count
     // the mob into the group.
@@ -1240,8 +1399,10 @@ pub(super) fn finalize_cow(
     };
     let baby = data.roll_baby(random);
     entity.with_mob(|me, mob| {
-        if has_variant && kind != MobType::Frog {
-            mob.variant = variant;
+        if let Some(coat) = coat
+            && kind != MobType::Frog
+        {
+            mob.variant = coat;
         }
         if let Some(color) = sheep_color {
             super::sheep::set_color(mob, color);
@@ -1271,19 +1432,29 @@ pub(super) fn finalize_ageable(
     group: &mut Option<SpawnGroup>,
     baby_chance: f32,
 ) {
+    ageable_layer(entity, random, group, baby_chance);
+    entity.with_mob(|_, mob| finalize_mob(random, mob));
+}
+
+/// 只有 `AgeableMob.finalizeSpawn` 那层：没有动物组数据时新建一份，按组计数抽幼年。
+///
+/// Only the `AgeableMob.finalizeSpawn` layer: start an animal group when there is none and roll
+/// for a baby by the group count.
+pub(super) fn ageable_layer(
+    entity: &mut Entity,
+    random: &dyn RandomSource,
+    group: &mut Option<SpawnGroup>,
+    baby_chance: f32,
+) {
     if !matches!(group, Some(SpawnGroup::Ageable(_))) {
         *group = Some(SpawnGroup::Ageable(AgeableGroupData::new(baby_chance)));
     }
     let Some(SpawnGroup::Ageable(data)) = group else {
         unreachable!("刚放进去的动物组数据");
     };
-    let baby = data.roll_baby(random);
-    entity.with_mob(|me, mob| {
-        if baby {
-            living::set_age(me, mob, mob.baby_start_age());
-        }
-        finalize_mob(random, mob);
-    });
+    if data.roll_baby(random) {
+        entity.with_mob(|me, mob| living::set_age(me, mob, mob.baby_start_age()));
+    }
 }
 
 /// `AbstractVillager.finalizeSpawn` 的 `AgeableMob` / `Mob` 两层：没有组数据时用
@@ -1346,38 +1517,322 @@ pub(crate) fn apply_follow_range_bonus(mob: &mut super::Mob, amount: f64) {
     }
 }
 
-/// `cow_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-fn cow_variant_for_biome(biome: i32) -> CowVariant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_farm_animals", biome) {
-        CowVariant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_farm_animals", biome) {
-        CowVariant::Cold
-    } else {
-        CowVariant::Temperate
+/// 变种生成条件读的世界状态（官方 `SpawnContext.create(level, pos)`）：群系事先求好，
+/// 月相和结构件到条件真要用时才读。
+///
+/// The world state variant spawn conditions read (official `SpawnContext.create(level, pos)`):
+/// the biome is resolved up front, the moon and structure pieces only when a condition needs them.
+pub(crate) struct VariantSpawnContext<'a> {
+    pub(crate) level: &'a dyn crate::level::Level,
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    pub(crate) pos: BlockPos,
+    pub(crate) biome: i32,
+}
+
+impl<'a> VariantSpawnContext<'a> {
+    /// 世界里实体所在格的上下文。
+    /// The context at an entity's block in a world.
+    pub(crate) fn at(world: &'a World<'_>, pos: BlockPos) -> Self {
+        Self::with_biome(world, pos, world.biome_id(pos))
+    }
+
+    /// 群系已经求好时（生成期由区域给）。
+    /// With the biome already known (given by the region during generation).
+    pub(crate) fn with_biome(world: &'a World<'_>, pos: BlockPos, biome: i32) -> Self {
+        Self {
+            level: world.level(),
+            dimension: world.dimension(),
+            pos,
+            biome,
+        }
     }
 }
 
-/// `frog_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-///
-/// The `frog_variant` spawn conditions: warm and cold each go by a biome tag at
-/// priority 1; everything else is temperate.
-pub(super) fn frog_variant_for_biome(biome: i32) -> super::frog::Variant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_frogs", biome) {
-        super::frog::Variant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_frogs", biome) {
-        super::frog::Variant::Cold
-    } else {
-        super::frog::Variant::Temperate
+impl mc_bamboo_data::variant::SpawnContext for VariantSpawnContext<'_> {
+    fn biome(&self) -> i32 {
+        self.biome
+    }
+
+    fn moon_brightness(&self) -> f32 {
+        self.level
+            .timelines()
+            .moon_brightness_in(self.dimension, self.level.clock_ticks())
+    }
+
+    fn structure_piece_at(&self, structures: &mc_bamboo_data::variant::HolderSet) -> bool {
+        mc_bamboo_data::variant::any_structure(structures, &mut |structure| {
+            // 女巫小屋走带刷怪覆盖的索引（录制里是同一条事实），别的结构逐个查起点。
+            // Swamp huts go through the spawn override index (the same recorded fact); other
+            // structures look up their starts one by one.
+            if structure == "minecraft:swamp_hut" {
+                self.level.cats_spawn_as_black(self.pos)
+            } else {
+                self.level.structure_piece_at(self.pos, structure)
+            }
+        })
+    }
+}
+
+/// 测试用的生成上下文：固定的群系、月相亮度，和是否在（任意）结构件里。
+/// A spawn context for tests: a fixed biome and moon brightness, and whether the position is inside
+/// a piece of any structure.
+#[cfg(test)]
+pub(crate) struct FixedSpawnContext {
+    pub(crate) biome: i32,
+    pub(crate) moon: f32,
+    pub(crate) in_structure: bool,
+}
+
+#[cfg(test)]
+impl FixedSpawnContext {
+    /// 只给群系：新月，不在结构里。
+    /// Only a biome: new moon, outside structures.
+    pub(crate) fn biome(biome: i32) -> Self {
+        Self {
+            biome,
+            moon: 0.0,
+            in_structure: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl mc_bamboo_data::variant::SpawnContext for FixedSpawnContext {
+    fn biome(&self) -> i32 {
+        self.biome
+    }
+
+    fn moon_brightness(&self) -> f32 {
+        self.moon
+    }
+
+    fn structure_piece_at(&self, _: &mc_bamboo_data::variant::HolderSet) -> bool {
+        self.in_structure
     }
 }
 
 pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:worldgen/biome")
-        .flat_map(|group| group.tags.iter())
-        .any(|tag| tag.name == name && tag.ids.contains(&biome))
+    mc_bamboo_data::in_tag("minecraft:worldgen/biome", name, biome)
+}
+
+/// 一条线程记住的群系标签位置：（标签集的 id，组下标和标签下标）。
+///
+/// One thread's memo of a biome tag: (tag set id, group and tag index).
+pub(super) type BiomeTagMemo = std::cell::Cell<Option<(u64, Option<(usize, usize)>)>>;
+
+/// 同 [`biome_tag_contains`]，但标签的下标按当前标签集的 id 记在 `memo` 里：同一份标签集
+/// 只按名字查一次，之后是一次位测试。换了标签集（数据包重载、换世界）id 就变，重查。
+/// 标签内容只看标签集，结果和每次按名字查相同。
+///
+/// [`biome_tag_contains`] with the tag's indexes kept in `memo` under the current tag
+/// set's id: one lookup by name per set, then a bit test. Another set (a data pack
+/// reload, another world) has another id and is looked up again. The answer depends on
+/// the set only, so it equals a lookup by name every time.
+pub(super) fn memo_biome_tag_contains(
+    memo: &'static std::thread::LocalKey<BiomeTagMemo>,
+    name: &str,
+    biome: i32,
+) -> bool {
+    let tags = mc_bamboo_data::active_tags();
+    let index = memo.with(|memo| match memo.get() {
+        Some((id, index)) if id == tags.id => index,
+        _ => {
+            let index = tags.index_of("minecraft:worldgen/biome", name);
+            memo.set(Some((tags.id, index)));
+            index
+        }
+    });
+    match (index, usize::try_from(biome)) {
+        (Some((group, tag)), Ok(biome)) => tags.contains(group, tag, biome),
+        _ => false,
+    }
+}
+
+#[test]
+fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
+    use mc_bamboo_data::{TagSet, WorldData, registries::biome, tag_set::built_in_table};
+
+    const GROUP: &str = "minecraft:worldgen/biome";
+    const NAME: &str = "minecraft:reduce_water_ambient_spawns";
+    const CUSTOM: &str = "test:missing";
+    thread_local! {
+        static MEMO: BiomeTagMemo = const { std::cell::Cell::new(None) };
+        static MISSING: BiomeTagMemo = const { std::cell::Cell::new(None) };
+    }
+    let check = || {
+        let tags = mc_bamboo_data::active_tags();
+        for tag in &tags.group(GROUP).unwrap().tags {
+            for id in (-1..=biome::NAMES.len() as i32).chain([i32::MAX]) {
+                assert_eq!(
+                    biome_tag_contains(&tag.name, id),
+                    tag.ids.contains(&id),
+                    "{} {id}",
+                    tag.name
+                );
+            }
+        }
+        // 记住下标的查法在每份标签集上都和按名字查相同，换回原来那份也跟着换回。
+        // The memoised lookup agrees with the lookup by name on every set, including
+        // after switching back to the earlier one.
+        for id in (-1..=biome::NAMES.len() as i32).chain([i32::MAX]) {
+            assert_eq!(
+                memo_biome_tag_contains(&MEMO, NAME, id),
+                biome_tag_contains(NAME, id),
+                "{NAME} {id}"
+            );
+        }
+        // 内置标签在每份标签集里下标都不变，数据包自己加的标签不是：这个名字在内置里
+        // 没有、在下面那份里有，记住的「没有」必须跟着标签集的 id 换掉。
+        // Built-in tags keep their indexes in every set, tags a data pack adds do not:
+        // this name is missing from the built-in set and present in the custom one, so
+        // the remembered "missing" must follow the set's id.
+        for id in (-1..=biome::NAMES.len() as i32).chain([i32::MAX]) {
+            assert_eq!(
+                memo_biome_tag_contains(&MISSING, CUSTOM, id),
+                biome_tag_contains(CUSTOM, id),
+                "{CUSTOM} {id}"
+            );
+        }
+    };
+    let _built_in = WorldData::built_in().bind();
+    check();
+    assert!(biome_tag_contains(NAME, biome::RIVER));
+    assert!(biome_tag_contains(NAME, biome::FROZEN_RIVER));
+    assert!(!biome_tag_contains(NAME, biome::OCEAN));
+    let original = biome_tag_contains(NAME, biome::PLAINS);
+    let mut table = built_in_table();
+    let group = table
+        .iter_mut()
+        .find(|(registry, _)| registry == GROUP)
+        .unwrap();
+    let changed = if original {
+        Vec::new()
+    } else {
+        vec![biome::PLAINS]
+    };
+    if let Some((_, ids)) = group.1.iter_mut().find(|(name, _)| name == NAME) {
+        *ids = changed;
+    } else {
+        group.1.push((NAME.to_owned(), changed));
+    }
+    group.1.push((CUSTOM.to_owned(), vec![biome::PLAINS]));
+    assert!(!biome_tag_contains(CUSTOM, biome::PLAINS));
+    {
+        let _custom = WorldData {
+            tags: std::sync::Arc::new(TagSet::from_table(table).unwrap()),
+            registries: None,
+        }
+        .into_bound();
+        assert_ne!(biome_tag_contains(NAME, biome::PLAINS), original);
+        assert!(biome_tag_contains(CUSTOM, biome::PLAINS));
+        check();
+    }
+    assert_eq!(biome_tag_contains(NAME, biome::PLAINS), original);
+    check();
+}
+
+#[cfg(test)]
+mod summon_coverage_tests {
+    use mc_bamboo_core::Vec3;
+
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    #[test]
+    fn shulker_egg_applies_color_to_one_admitted_entity() {
+        use mc_bamboo_data::{items, registries::data_component_type::SHULKER_COLOR};
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            SHULKER_COLOR,
+            PatchEntry::Set(ComponentValue::ShulkerColor(6)),
+        );
+        let uid = spawn_egg(
+            &mut world,
+            MobType::Shulker,
+            BlockPos::new(0, 64, 0),
+            true,
+            false,
+            Some(StackComponents {
+                item: items::SHULKER_SPAWN_EGG,
+                patch: &patch,
+            }),
+        );
+        assert_eq!(world.live_entities().len(), 1);
+        assert_eq!(
+            world.entity(uid).unwrap().kind.mob().unwrap().shulker.color,
+            6
+        );
+    }
+
+    #[test]
+    fn spawner_passengers_reject_a_duplicate_rider_without_adding_the_mount() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let tag = mc_bamboo_nbt::parse_snbt(
+            "{id:'minecraft:oak_boat',Passengers:[{id:'minecraft:cow',UUID:[I;1,2,3,4]}]}",
+        )
+        .unwrap();
+        let mut attempt = |at| {
+            world.spawn_from_spawn_data(
+                &tag,
+                at,
+                90.0,
+                0.0,
+                SpawnReason::TrialSpawner,
+                None,
+                BlockPos::new(0, 64, 0),
+            )
+        };
+        let boat = attempt(Vec3::new(1.5, 64.0, 1.5)).unwrap();
+        assert_eq!(attempt(Vec3::new(4.5, 64.0, 1.5)), None);
+        let entities = world.live_entities();
+        assert_eq!(entities.len(), 2);
+        let root = entities.iter().find(|entity| entity.uuid == boat).unwrap();
+        let rider = entities
+            .iter()
+            .find(|entity| entity.vehicle == Some(root.id))
+            .unwrap();
+        assert_eq!(root.passengers.as_slice(), &[rider.id]);
+        assert_eq!(rider.position, root.position);
+    }
+
+    /// 官方 `EntityTypes` 里只有玩家和浮漂带 `noSummon()`；别的类型 `/summon` 不带 NBT
+    /// 都要能构造出来，且根实体的类型就是命令写的那一个。
+    ///
+    /// Only the player and the fishing bobber call `noSummon()` in vanilla `EntityTypes`;
+    /// every other type must build through `/summon` without NBT, with the requested type
+    /// at the root.
+    #[test]
+    fn every_summonable_entity_type_builds() {
+        const NO_SUMMON: [&str; 2] = ["minecraft:player", "minecraft:fishing_bobber"];
+        let mut missing = Vec::new();
+        for &name in mc_bamboo_data::registries::entity_type::NAMES {
+            if NO_SUMMON.contains(&name) {
+                continue;
+            }
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            match prepare_summon(&mut world, name, Vec3::new(0.5, 64.0, 0.5), None) {
+                Ok(tree) => {
+                    let root = tree.members[0].0.kind.entity_type();
+                    assert_eq!(
+                        mc_bamboo_data::registries::entity_type::NAMES.get(root as usize),
+                        Some(&name),
+                        "the root of a summoned {name}"
+                    );
+                }
+                Err(error) => missing.push(format!("{name}: {error:?}")),
+            }
+        }
+        assert!(missing.is_empty(), "not summonable: {missing:#?}");
+    }
 }
 
 #[cfg(test)]

@@ -548,6 +548,7 @@ fn fall_death_message_follows_the_fall_variants_branch() {
     let uuid = [0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
     let fall = |distance| crate::player_death::CombatEntry {
         kind: mc_bamboo_blocks::entity::mob::DamageKind::Fall,
+        attacker_id: None,
         attacker: None,
         weapon: None,
         damage: 100.0,
@@ -555,9 +556,9 @@ fn fall_death_message_follows_the_fall_variants_branch() {
         fall_location: None,
     };
     let name = crate::player_death::victim_component("Kitten", uuid);
-    let long = crate::player_death::death_message(&[fall(8.0)], &name, None);
+    let long = crate::player_death::death_message(&[fall(8.0)], &name, None, None);
     assert!(format!("{long:?}").contains("death.fell.accident.generic"));
-    let short = crate::player_death::death_message(&[fall(2.0)], &name, None);
+    let short = crate::player_death::death_message(&[fall(2.0)], &name, None, None);
     assert!(format!("{short:?}").contains("death.attack.fall"));
     let _ = victim;
 }

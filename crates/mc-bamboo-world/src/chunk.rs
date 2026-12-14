@@ -345,70 +345,6 @@ impl Section {
         }
     }
 
-    /// 按调色板重数危险寻路邻居，生成期光照的批量路径用它。
-    /// Recount dangerous pathfinding neighbours from the palette (light-only bulk path).
-    fn recount_dangerous_path_neighbors(&mut self) {
-        match self.blocks.palette() {
-            PaletteView::Single(state) => {
-                self.dangerous_path_neighbors = if is_dangerous_path_neighbor(state) {
-                    4096
-                } else {
-                    0
-                };
-            }
-            PaletteView::Indirect(states) => {
-                let counts = self.blocks.index_counts();
-                for (index, &count) in counts.iter().enumerate() {
-                    if let Some(&state) = states.get(index) {
-                        self.dangerous_path_neighbors +=
-                            u16::from(is_dangerous_path_neighbor(state)) * count;
-                    }
-                }
-            }
-            PaletteView::Global => {
-                for index in 0..4096 {
-                    self.dangerous_path_neighbors +=
-                        u16::from(is_dangerous_path_neighbor(self.blocks.get(index)));
-                }
-            }
-        }
-    }
-
-    /// 生成期光照专用的段构造：扫描时已经数好了每种状态的三种计数，不用再扫打包数据。
-    ///
-    /// 和 [`from_disk`](Self::from_disk) 的方块、计数完全一致；段哈希同样等到有人问才算。
-    ///
-    /// A light-only section whose per-state counts came from the same scan. Blocks
-    /// and counts match [`from_disk`](Self::from_disk) exactly; the block hash is
-    /// likewise computed only when asked for.
-    pub(crate) fn for_light(blocks: PalettedContainer, counts: &[(u16, u16, u16)]) -> Self {
-        let mut section = Self {
-            blocks,
-            biomes: PalettedContainer::biomes(0),
-            non_air_blocks: 0,
-            random_tickers: 0,
-            fluids: 0,
-            dangerous_path_neighbors: 0,
-            block_hash: OnceLock::new(),
-        };
-        // 三种计数在扫描时按状态属性算好了；这里只求和。全局 ID 形式时 counts 为空，
-        // 退回逐格统计（生成期的段几乎不会走到这里）。
-        // The scan already classified every state; just total the three counts.
-        // The global-id form has no palette and falls back to a per-cell scan.
-        if matches!(section.blocks.palette(), PaletteView::Global) {
-            let counts = section.blocks.index_counts();
-            section.recount_with_counts(&counts);
-        } else {
-            for &(non_air, tickers, fluids) in counts {
-                section.non_air_blocks += non_air;
-                section.random_tickers += tickers;
-                section.fluids += fluids;
-            }
-            section.recount_dangerous_path_neighbors();
-        }
-        section
-    }
-
     /// 方块在容器里的下标，顺序是 y、z、x。
     const fn block_index(x: usize, y: usize, z: usize) -> usize {
         (y << 8) | (z << 4) | x
@@ -461,9 +397,9 @@ impl Section {
     /// so a section written this way must stay inside a light-only chunk. The
     /// section hash is not updated incrementally; a remembered one is dropped, so a
     /// later query rescans instead of reading a stale value.
-    fn set_block_for_light(&mut self, x: usize, y: usize, z: usize, state: u32) {
+    fn set_block_for_light(&mut self, x: usize, y: usize, z: usize, state: u32, hint: &mut u32) {
         let index = Self::block_index(x, y, z);
-        let previous = self.blocks.get(index);
+        let previous = self.blocks.replace_for_light(index, state, hint);
         if previous == state {
             return;
         }
@@ -473,7 +409,6 @@ impl Section {
             _ => {}
         }
         self.block_hash.take();
-        self.blocks.set(index, state);
     }
 
     /// 整段方块状态的 128 位哈希，红石缓存的段哈希键读它。第一次问时整段算一遍并记下。
@@ -814,7 +749,11 @@ impl Chunk {
                 }
             }
             let (blocks, counts) = PalettedContainer::blocks_from_values(&values);
-            sections.push(Section::for_light(blocks, &counts));
+            sections.push(Section::from_disk(
+                blocks,
+                PalettedContainer::biomes(0),
+                &counts,
+            ));
         }
         let random_ticking_sections = random_ticking_mask(&sections);
         let mut chunk = Self {
@@ -848,9 +787,16 @@ impl Chunk {
     /// caller recomputes them with
     /// [`initialize_light_sources`](Self::initialize_light_sources). `y` must be
     /// inside the world.
-    pub(crate) fn set_block_for_light(&mut self, x: usize, y: i32, z: usize, state: u32) {
+    pub(crate) fn set_block_for_light(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+        state: u32,
+        hint: &mut u32,
+    ) {
         let (section, local_y) = self.locate(y);
-        self.sections[section].set_block_for_light(x, local_y, z, state);
+        self.sections[section].set_block_for_light(x, local_y, z, state, hint);
     }
 
     /// 写入一个告示牌，坐标由调用方校验过。
@@ -1223,7 +1169,7 @@ impl Chunk {
                 PaletteView::Indirect(ids) => ids[0],
                 PaletteView::Global => 0,
             };
-            let mut new = PalettedContainer::biomes(first);
+            let mut new = old.filled_like(first);
             let base_y = self.height.min_y() + section_index as i32 * 16;
             for x in 0..4 {
                 for y in 0..4 {

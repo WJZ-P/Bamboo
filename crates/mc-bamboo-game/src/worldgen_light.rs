@@ -34,14 +34,13 @@ use crate::{
     worldgen::GeneratedChunk,
     worldgen_features::{
         LightFeatureRuns, SnapshotView, cached_generate_chunk_with_structures as terrain_cell,
-        light_write_order,
     },
     worldgen_profile::{LIGHT_CALLS, LIGHT_NS},
 };
 
 mod light_base;
 
-pub(crate) use light_base::clear as clear_light_base_cache;
+pub(crate) use light_base::{LightBase, clear as clear_light_base_cache};
 
 /// 整块光照对拍用的输入：默认（和游戏里一样）只折 3×3 内来源的 FEATURES 写；
 /// `Carvers` 故意退回旧行为，证明比较器会抓住树冠 / 光源附近的差异。
@@ -78,11 +77,29 @@ fn resolve_shared_view(
     center: Option<Arc<GeneratedChunk>>,
     neighbors: SnapshotView<'_>,
 ) -> Result<[Arc<GeneratedChunk>; 9], String> {
+    let mut slots = shared_snapshots(cx, cz, center, neighbors);
+    for (pos, slot) in view_positions(cx, cz).zip(&mut slots) {
+        if slot.is_none() {
+            *slot = Some(terrain_cell(config, pos.x, pos.z)?);
+        }
+    }
+    Ok(slots.map(Option::unwrap))
+}
+
+/// 只摆快照：传进来的中心和半径 1 内的邻居放进各自的格子，没有快照的格子留 `None`
+/// （[`resolve_shared_view`] 现取，光照视图用到时才取）。
+///
+/// Place the snapshots only: the center and the neighbors within radius 1 go to
+/// their cells and cells without one stay `None` (fetched right away by
+/// [`resolve_shared_view`], or only when the light view needs them).
+fn shared_snapshots(
+    cx: i32,
+    cz: i32,
+    center: Option<Arc<GeneratedChunk>>,
+    neighbors: SnapshotView<'_>,
+) -> [Option<Arc<GeneratedChunk>>; 9] {
     let mut slots: [Option<Arc<GeneratedChunk>>; 9] = std::array::from_fn(|_| None);
-    slots[4] = Some(match center {
-        Some(arc) => arc,
-        None => terrain_cell(config, cx, cz)?,
-    });
+    slots[4] = center;
     for (pos, snapshot) in neighbors {
         let dx = pos.x - cx;
         let dz = pos.z - cz;
@@ -90,43 +107,53 @@ fn resolve_shared_view(
             continue;
         }
         let index = ((dz + 1) * 3 + (dx + 1)) as usize;
-        slots[index] = Some(match snapshot {
-            Some(arc) => Arc::clone(arc),
-            None => terrain_cell(config, pos.x, pos.z)?,
-        });
-    }
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let index = ((dz + 1) * 3 + (dx + 1)) as usize;
-            if slots[index].is_none() {
-                slots[index] = Some(terrain_cell(config, cx + dx, cz + dz)?);
-            }
+        if let Some(arc) = snapshot {
+            slots[index] = Some(Arc::clone(arc));
         }
     }
-    Ok(slots.map(Option::unwrap))
+    slots
 }
 
 /// 只折来源中心和写入格都在光照目标 3×3 内的地物写：每个视图格取它那块地形的
-/// 光照段（按地形快照共享），克隆后按 [`light_write_order`] 的先后叠上交集内的写。
+/// 光照段（按地形快照共享，已叠上这一柱自己的写），克隆后按
+/// [`light_write_order`](crate::worldgen_features::light_write_order) 的先后叠上交集内
+/// 邻居溢出过来的写，跳过自己的写碰过的格子。
 ///
 /// Fold feature writes only when the source center and destination both lie
 /// inside the light target's 3×3: each view cell takes its terrain's light
-/// sections (shared per terrain snapshot), clones them and stacks the writes
-/// from the intersection in [`light_write_order`].
+/// sections (shared per terrain snapshot, with the column's own writes already
+/// stacked), clones them and stacks the writes neighbours in the intersection
+/// spilled in, in
+/// [`light_write_order`](crate::worldgen_features::light_write_order), skipping
+/// the cells the column's own writes reached.
 fn post_features_view(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
-    terrain: &[Arc<GeneratedChunk>; 9],
+    terrain: &[Option<Arc<GeneratedChunk>>; 9],
 ) -> Result<Vec<(ChunkPos, LightChunk)>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     view_positions(cx, cz)
         .zip(terrain)
         .enumerate()
         .map(|(slot, (pos, cell))| {
-            let base = light_base::get(config, pos.x, pos.z, cell)?;
+            // 这一柱自己的写已经叠在共享的那份里，这里只叠邻居溢出过来的。没有快照的
+            // 格子从地形缓存取，那份地形的光照段已经算好时不用解码它。
+            // The column's own writes are already in the shared entry; only the
+            // writes neighbours spilled in are stacked here. A cell without a
+            // snapshot comes from the terrain cache, without decoding its terrain
+            // when its light sections are already computed.
+            let base = match cell {
+                Some(cell) => light_base::get(config, pos.x, pos.z, cell, slot, || {
+                    runs.own(slot, &mut scratch)
+                })?,
+                None => light_base::get_cached(config, pos.x, pos.z, slot, || {
+                    runs.own(slot, &mut scratch)
+                })?,
+            };
             let _scope = mc_bamboo_core::scope_profile::scope("light.stack_writes");
-            Ok((pos, base.with_writes(light_write_order(runs.sources(slot)))))
+            Ok((pos, base.with_neighbor_writes(runs.neighbor_sources(slot))))
         })
         .collect()
 }
@@ -144,6 +171,7 @@ fn post_features_layers(
     terrain: &[Arc<GeneratedChunk>; 9],
 ) -> Result<Vec<Vec<Vec<u32>>>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     Ok(terrain
         .iter()
         .enumerate()
@@ -151,7 +179,7 @@ fn post_features_layers(
             crate::worldgen_features::fold_light_blocks(
                 &cell.blocks,
                 cell.level_height().min_y(),
-                runs.sources(slot),
+                runs.sources(slot, &mut scratch),
             )
         })
         .collect())
@@ -206,14 +234,13 @@ pub fn generate_light_stage_with_input(
     let _scope = mc_bamboo_core::scope_profile::scope("light.stage");
     let _profile_timer = crate::worldgen_profile::timer(&LIGHT_NS);
     crate::worldgen_profile::count(&LIGHT_CALLS);
-    let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
     // 下界没有天空光引擎（`DimensionType.hasSkyLight`），天空光整层不建。
     // The nether has no sky light engine (`DimensionType.hasSkyLight`): no sky layer.
     let (height, has_skylight) = (config.level_height(), config.facts().has_skylight);
     if input == LightInput::PostFeatures {
         let columns = {
             let _scope = mc_bamboo_core::scope_profile::scope("light.fold_view");
-            post_features_view(config, cx, cz, &view)?
+            post_features_view(config, cx, cz, &shared_snapshots(cx, cz, center, neighbors))?
         };
         let _scope = mc_bamboo_core::scope_profile::scope("light.engine");
         return generate_light_from_light_chunks(
@@ -223,6 +250,7 @@ pub fn generate_light_stage_with_input(
             has_skylight,
         );
     }
+    let view = resolve_shared_view(config, cx, cz, center, neighbors)?;
     let columns: Vec<(ChunkPos, &[Vec<u32>])> = view_positions(cx, cz)
         .zip(&view)
         .map(|(pos, cell)| (pos, cell.blocks.as_slice()))
@@ -249,7 +277,7 @@ pub fn post_features_blocks(
     // 从喂给光引擎的那份光照段里读回来，对拍看到的就是引擎看到的。
     // Read back from the very light sections handed to the engine, so the oracle
     // sees what the engine sees.
-    Ok(post_features_view(config, cx, cz, &view)?
+    Ok(post_features_view(config, cx, cz, &view.map(Some))?
         .iter()
         .map(|(_, light)| layers_of(light, config.level_height()))
         .collect())
@@ -323,7 +351,8 @@ mod tests {
                     let (x, z) = (x + dx, z + dz);
                     let terrain = resolve_shared_view(&config, x, z, None, &[]).unwrap();
                     let baseline = full_post_features_blocks(&config, x, z).unwrap();
-                    let shared = post_features_view(&config, x, z, &terrain).unwrap();
+                    let shared =
+                        post_features_view(&config, x, z, &terrain.clone().map(Some)).unwrap();
                     let folded = post_features_layers(&config, x, z, &terrain).unwrap();
                     for ((_, light), layers) in shared.iter().zip(&folded) {
                         assert!(
@@ -411,11 +440,17 @@ mod tests {
         let mut changed = (*original).clone();
         let top_layer = changed.blocks.last_mut().unwrap();
         top_layer[0] = mc_bamboo_data::blocks::STONE;
-        let original_base = light_base::get(&config, 0, 0, &original).unwrap();
-        let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed)).unwrap();
+        let original_base = light_base::get(&config, 0, 0, &original, 4, || &[]).unwrap();
+        let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed), 4, || &[]).unwrap();
         let top = config.level_height().top_y() - 1;
-        assert_eq!(original_base.block(0, top, 0), mc_bamboo_data::blocks::AIR);
-        assert_eq!(changed_base.block(0, top, 0), mc_bamboo_data::blocks::STONE);
+        assert_eq!(
+            original_base.chunk.block(0, top, 0),
+            mc_bamboo_data::blocks::AIR
+        );
+        assert_eq!(
+            changed_base.chunk.block(0, top, 0),
+            mc_bamboo_data::blocks::STONE
+        );
     }
 
     /// 一个视图叠上去的写不会漏进共享的那份光照段：别的视图再取，还是没叠写的地形。
@@ -426,16 +461,113 @@ mod tests {
     fn stacked_writes_do_not_leak_into_the_shared_light_sections() {
         let config = WorldGenConfig::flat_template();
         let terrain = terrain_cell(&config, 41, 12).unwrap();
-        let base = light_base::get(&config, 41, 12, &terrain).unwrap();
         let y = mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1;
-        let delta = [(41 * 16, y, 12 * 16, mc_bamboo_data::blocks::STONE)];
+        let own = [(41 * 16 + 1, y, 12 * 16, mc_bamboo_data::blocks::GLASS)];
+        let base = light_base::get(&config, 41, 12, &terrain, 4, || &own).unwrap();
+        // 邻居的写：一格没人碰过，一格自己的写也写了（自己的最后叠，赢）。
+        // Neighbour writes: one to an untouched cell, one to a cell the own
+        // writes reached too (those are stacked last and win).
+        let delta = [
+            (41 * 16, y, 12 * 16, mc_bamboo_data::blocks::STONE),
+            (41 * 16 + 1, y, 12 * 16, mc_bamboo_data::blocks::STONE),
+        ];
         let mut sources: [&[_]; 9] = [&[]; 9];
-        sources[4] = &delta;
-        let included = base.with_writes(light_write_order(sources));
+        sources[0] = &delta;
+        let included = base.with_neighbor_writes(sources);
         assert_eq!(included.block(0, y, 0), mc_bamboo_data::blocks::STONE);
-        let again = light_base::get(&config, 41, 12, &terrain).unwrap();
+        assert_eq!(included.block(1, y, 0), mc_bamboo_data::blocks::GLASS);
+        // 和按原顺序把自己的写一起叠一遍相同。
+        // Equal to stacking the own writes with them in the original order.
+        let mut all = sources;
+        all[4] = &own;
+        let reference = LightChunk::from_layers(terrain.level_height(), &terrain.blocks)
+            .unwrap()
+            .with_writes(crate::worldgen_features::light_write_order(all));
+        for x in 0..2 {
+            assert_eq!(included.block(x, y, 0), reference.block(x, y, 0));
+        }
+        // 表里有了就不再要自己的写。
+        // Once stored, the own writes are not asked for again.
+        let again = light_base::get(&config, 41, 12, &terrain, 4, || unreachable!()).unwrap();
         assert!(Arc::ptr_eq(&base, &again));
-        assert_eq!(again.block(0, y, 0), mc_bamboo_data::blocks::AIR);
+        assert_eq!(again.chunk.block(0, y, 0), mc_bamboo_data::blocks::AIR);
+        assert_eq!(again.chunk.block(1, y, 0), mc_bamboo_data::blocks::GLASS);
+    }
+
+    /// 冷层里那个版本的光照段已经算好时，从地形缓存取的格子直接用它，不把地形解码回来；
+    /// 还没算过的格子照常解码、现算。
+    ///
+    /// A cell taken from the terrain cache uses the light sections already
+    /// computed for the cold tier's version without decoding the terrain; a cell
+    /// not computed yet is decoded and computed as usual.
+    #[test]
+    fn shared_light_sections_of_cold_terrain_need_no_decoding() {
+        let config = WorldGenConfig {
+            seed: 0x5eed_4444,
+            level_type: LevelType::Normal,
+            generate_structures: false,
+            ..WorldGenConfig::default()
+        };
+        let (x, z) = (-37, 52);
+        let terrain = terrain_cell(&config, x, z).unwrap();
+        let base = light_base::get(&config, x, z, &terrain, 0, || &[]).unwrap();
+        drop(terrain);
+        assert!(crate::worldgen::demote_terrain_for_test(&config, x, z));
+        let again = light_base::get_cached(&config, x, z, 1, || unreachable!()).unwrap();
+        assert!(Arc::ptr_eq(&base, &again));
+        assert!(
+            crate::worldgen::terrain_is_cold_for_test(&config, x, z),
+            "the terrain stayed compacted"
+        );
+
+        let next = terrain_cell(&config, x + 1, z).unwrap();
+        drop(next);
+        assert!(crate::worldgen::demote_terrain_for_test(&config, x + 1, z));
+        let computed = light_base::get_cached(&config, x + 1, z, 0, || &[]).unwrap();
+        assert!(!crate::worldgen::terrain_is_cold_for_test(
+            &config,
+            x + 1,
+            z
+        ));
+        let expected = terrain_cell(&config, x + 1, z).unwrap();
+        assert!(layers_of(&computed.chunk, config.level_height()) == expected.blocks);
+    }
+
+    /// 按世界绑定了生成数据的世界，光照段表和地形缓存都用世界自己那份：冷层里那个版本的
+    /// 光照段已经算好时，`get_cached` 在世界的地形分片里看到冷层版本，在世界的光照段表
+    /// 里拿到同一份，不把地形解码回来；进程表里没有这一格。
+    ///
+    /// A world with bound generation data uses its own light section table and terrain
+    /// cache: with the light sections of the cold version computed, `get_cached` sees the
+    /// cold version in the world's terrain shards and takes the same entry from the
+    /// world's light table without decoding the terrain; the process table has no entry.
+    #[test]
+    fn bound_worlds_share_cold_light_sections_in_their_own_tables() {
+        let process = WorldGenConfig {
+            seed: 0x5eed_4445,
+            level_type: LevelType::Normal,
+            generate_structures: false,
+            ..WorldGenConfig::default()
+        };
+        let config = WorldGenConfig {
+            generation: Some(Arc::new(crate::worldgen::GenerationContext::new(
+                mc_bamboo_worldgen::Worldgen::load().unwrap(),
+            ))),
+            ..process.clone()
+        };
+        let (x, z) = (-41, 57);
+        let terrain = terrain_cell(&config, x, z).unwrap();
+        let base = light_base::get(&config, x, z, &terrain, 0, || &[]).unwrap();
+        drop(terrain);
+        assert!(crate::worldgen::demote_terrain_for_test(&config, x, z));
+        assert!(!crate::worldgen::terrain_is_cold_for_test(&process, x, z));
+        let again = light_base::get_cached(&config, x, z, 1, || unreachable!()).unwrap();
+        assert!(Arc::ptr_eq(&base, &again));
+        assert!(
+            crate::worldgen::terrain_is_cold_for_test(&config, x, z),
+            "the terrain stayed compacted"
+        );
+        assert!(crate::worldgen::peek_cached_terrain(&process, x, z, false).is_none());
     }
 
     /// 同一输入连跑两遍光照逐段相同（光引擎纯函数，随机源不参与）。

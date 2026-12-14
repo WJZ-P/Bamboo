@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::Value as Json;
 
-const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only]";
+const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only | --give-clear-only]";
 
 /// 一类改坏确认：名字、命中这类场景的判定、要改坏的字段下标。
 type BreakGroup = (&'static str, fn(&str) -> bool, usize);
@@ -67,8 +67,22 @@ const BREAK_GROUPS: &[BreakGroup] = &[
     ("tag", |line| line.contains("tag @"), 5),
     ("attribute", |line| line.contains("attribute @"), 5),
     ("rotate", |line| line.starts_with("rotate "), 5),
+    ("roll", |line| line.contains("random roll "), 5),
+    (
+        "packs",
+        |line| {
+            line.contains("datapack ")
+                || line.ends_with("run reload")
+                || line.ends_with(";; reload")
+        },
+        6,
+    ),
+    ("structure_tag", |line| line.contains("structures:\"#"), 5),
+    ("save", |line| line.contains("save-all"), 6),
+    ("version", |line| line.ends_with("run version"), 5),
     ("recipe", |line| line.contains("recipe "), 5),
     ("spreadplayers", |line| line.contains("spreadplayers "), 5),
+    ("test", |line| line.contains("test r"), 5),
     (
         "spread_landing",
         |line| line.contains("spreadplayers ") && line.contains("#total"),
@@ -238,6 +252,9 @@ const SCENARIOS: &[&str] = &[
     "execute if predicate {type:\"location_check\",predicate:{fluid:{fluids:\"#minecraft:water\"}}}",
     "execute if predicate {type:\"location_check\",predicate:{biomes:\"#minecraft:is_nether\"}}",
     "execute unless predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"type_specific/player\":{gamemode:[\"survival\"]}}}",
+    "execute if predicate {type:entity_properties,entity:this,predicate:{'type_specific/player':{level:{min:0b,max:1b}},flags:{is_sneaking:0b}}} run setblock 4 -60 6 stone",
+    "execute if predicate {type:int_value_check,value:1b,test:{min:1b}} run setblock 4 -60 6 stone",
+    "execute unless predicate {type:float_value_check,value:0b,test:1b} run setblock 4 -60 6 stone",
     "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}} run setblock 4 -60 6 stone",
     "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock 4 -60 6 stone",
     "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock ~ ~ ~ stone",
@@ -343,6 +360,10 @@ const SCENARIOS: &[&str] = &[
     "execute unless slots entity @e[type=cow,limit=1,sort=nearest] {type:\"empty\"} run setblock 4 -60 6 stone",
     // location_check 的 structures：超平坦世界没有结构，两边都判 false
     "execute if predicate {type:\"location_check\",predicate:{structures:\"minecraft:stronghold\"}} run setblock 4 -60 6 stone",
+    "execute unless predicate {type:\"location_check\",predicate:{structures:\"#minecraft:eye_of_ender_located\"}} run setblock 4 -60 6 stone",
+    "execute unless predicate {type:\"location_check\",predicate:{structures:\"#dolphin_located\"}} run setblock 4 -60 6 stone",
+    "execute if predicate {type:\"location_check\",predicate:{structures:\"#minecraft:village\"}}",
+    "execute if predicate {type:\"location_check\",predicate:{structures:\"#minecraft:unknown\"}}",
     "execute unless predicate {type:\"location_check\",predicate:{structures:\"minecraft:stronghold\"}} run setblock 4 -60 6 stone",
     // 实体子谓词 minecraft:slots（牛的空主手）
     "execute as @e[type=cow,limit=1,sort=nearest] if predicate {type:\"entity_properties\",entity:\"this\",predicate:{slots:{\"weapon.mainhand\":{}}}} run setblock 4 -60 6 stone",
@@ -515,6 +536,237 @@ const SCENARIOS: &[&str] = &[
     "execute store success score #total result run bossbar get nope value",
     // time
     "execute store result score #total result run time query gametime",
+    // 别的根命令
+    // Other root commands
+    "execute store result score #total result run setworldspawn 1 -60 1 90",
+    "execute store result score #total result run kill @e[type=cow]",
+    "execute store success score #total result run kill @e[type=minecraft:pig]",
+    "execute store result score #total result run teleport @e[type=cow] 2 -60 2",
+    "execute store result score #total result run xp query @s points",
+    "execute store result score #total result run xp add @s 2 levels",
+    "execute store result score #total result run msg @s hi",
+    "execute store result score #total result run tell @s hi",
+    "execute store result score #total result run w @s hi",
+    "execute store result score #total result run help tp",
+    "execute store success score #total result run help nope",
+    "execute store result score #total result run weather rain 100",
+    "execute store result score #total result run weather clear 30s",
+    "execute store result score #total result run weather thunder 2d",
+    "execute store result score #total result run worldborder get",
+    "execute store result score #total result run worldborder set 100",
+    "worldborder set 100 ;; execute store success score #total result run worldborder set 100",
+    "execute store result score #total result run worldborder center 3 4",
+    "execute store result score #total result run worldborder damage amount 0.5",
+    "execute store result score #total result run worldborder damage buffer 2",
+    "execute store result score #total result run worldborder warning distance 7",
+    "execute store result score #total result run worldborder warning time 9",
+    "worldborder set 100 ;; execute store result score #total result run worldborder add -10",
+    "execute store success score #total result run worldborder set 0",
+    "execute store result score #total result run difficulty",
+    "execute store result score #total result run difficulty hard",
+    "execute store result score #total result run difficulty easy",
+    "difficulty hard ;; execute store result score #total result run difficulty",
+    "difficulty peaceful ;; execute store success score #total result run difficulty peaceful",
+    "execute store result score #total result run defaultgamemode adventure",
+    "execute store result score #total result run defaultgamemode creative",
+    "execute store result score #total result run seed",
+    "execute store result score #total result run setworldspawn 1 -60 1",
+    "execute store result score #total result run setworldspawn 1 -60 1 90 10",
+    "execute store result score #total result run setworldspawn",
+    "execute store result score #total result run tp @s 3 -60 3",
+    "execute store result score #total result run tp 3 -60 3",
+    "execute store result score #total result run teleport @s ~1 ~ ~",
+    "execute store result score #total result run say hi",
+    "execute store result score #total result run me waves",
+    "execute store result score #total result run list",
+    "execute store result score #total result run list uuids",
+    "execute store result score #total result run tellraw @s \"x\"",
+    "execute store result score #total result run tellraw @a {\"text\":\"y\",\"color\":\"red\"}",
+    "execute store result score #total result run tellraw @a[gamemode=survival] \"z\"",
+    "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert",
+    "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:plains",
+    "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace minecraft:plains",
+    "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:desert replace #minecraft:is_ocean",
+    "execute store result score #total result run setworldspawn 0 400 0",
+    "execute store result score #total result run setworldspawn 30000000 -60 0",
+    "execute store result score #total result run setworldspawn ~ ~ ~ ~ ~",
+    "execute store result score #total result run tp @s 0 400 0",
+    "execute store result score #total result run tp @s 30000001 -60 0",
+    "execute store result score #total result run tp @s 3 -60 3 90 45",
+    "execute store result score #total result run tp @s 3 -60 3 facing 0 -60 0",
+    "execute store result score #total result run tp @s @e[type=cow,limit=1,sort=nearest]",
+    "execute store result score #total result run fillbiome 0 -60 0 300 -57 300 minecraft:desert",
+    "execute store result score #total result run fillbiome 0 -64 0 15 319 15 minecraft:desert",
+    "execute store result score #total result run fillbiome 0 -60 0 3 -57 3 minecraft:nope",
+    "fillbiome 0 -60 0 3 -57 3 minecraft:desert ;; execute store result score #total result run fillbiome 0 -60 0 7 -57 7 minecraft:desert",
+    "fillbiome 0 -60 0 3 -57 3 minecraft:desert ;; execute store result score #total result run fillbiome 0 -60 0 7 -57 7 minecraft:badlands replace minecraft:desert",
+    "difficulty normal ;; execute store result score #total result run difficulty",
+    "execute store success score #total result run difficulty normal",
+    "defaultgamemode survival ;; execute store result score #total result run defaultgamemode survival",
+    "execute store result score #total result run tellraw @a[gamemode=creative] \"c\"",
+    "execute store result score #total result run tellraw @a[name=Observer] {\"translate\":\"chat.type.text\",\"with\":[\"a\",\"b\"]}",
+    "execute store result score #total result run tellraw @p \"p\"",
+    "#owner execute store result score #total result run ban Steve",
+    "#owner execute store result score #total result run ban Steve griefing the base",
+    "#owner ban Steve ;; execute store result score #total result run ban Steve",
+    "#owner ban Steve ;; execute store result score #total result run pardon Steve",
+    "#owner execute store result score #total result run pardon Steve",
+    "#owner ban Steve spam ;; ban Alex ;; ban-ip 10.0.0.1 why ;; execute store result score #total result run banlist",
+    "#owner ban Steve spam ;; ban Alex ;; execute store result score #total result run banlist players",
+    "#owner ban-ip 10.0.0.1 why ;; ban-ip 192.168.1.20 ;; execute store result score #total result run banlist ips",
+    "#owner execute store result score #total result run banlist",
+    "#owner execute store result score #total result run ban-ip 10.0.0.1",
+    "#owner execute store result score #total result run ban-ip 10.0.0.1 no reason given",
+    "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run ban-ip 10.0.0.1",
+    "#owner ban-ip 10.0.0.1 ;; execute store result score #total result run pardon-ip 10.0.0.1",
+    "#owner execute store result score #total result run pardon-ip 10.0.0.1",
+    "#owner execute store result score #total result run pardon-ip notanip",
+    "#owner execute store result score #total result run ban-ip Nobody",
+    "#owner execute store result score #total result run op Steve",
+    "#owner op Steve ;; execute store result score #total result run op Steve",
+    "#owner op Steve ;; execute store result score #total result run deop Steve",
+    "#owner execute store result score #total result run deop Steve",
+    "#owner execute store result score #total result run whitelist add Steve",
+    "#owner whitelist add Steve ;; execute store result score #total result run whitelist add Steve",
+    "#owner whitelist add Steve ;; whitelist add Alex ;; execute store result score #total result run whitelist list",
+    "#owner execute store result score #total result run whitelist list",
+    "#owner whitelist add Steve ;; execute store result score #total result run whitelist remove Steve",
+    "#owner execute store result score #total result run whitelist remove Steve",
+    "#owner execute store result score #total result run whitelist on",
+    "#owner whitelist on ;; execute store result score #total result run whitelist on",
+    "#owner execute store result score #total result run whitelist off",
+    "execute store result score #total result run ban Steve",
+    "#owner execute store result score #total result run op @a",
+    "#owner execute store result score #total result run whitelist add @a",
+    "#owner whitelist add @a ;; execute store result score #total result run whitelist list",
+    "#owner execute store result score #total result run ban Observer",
+    "#owner execute store result score #total result run deop Observer",
+    "#owner op Steve ;; op Alex ;; op Kitten ;; execute store result score #total result run deop @a",
+    "#owner ban Steve ;; ban Alex ;; ban Bob ;; ban Carol ;; pardon Alex ;; execute store result score #total result run banlist players",
+    "#owner execute store result score #total result run whitelist add NoSuchPlayerName_",
+    "#owner execute store result score #total result run ban @e[type=cow]",
+    "#owner execute store result score #total result run op @s",
+    "#owner execute store result score #total result run whitelist add @p",
+    "damage @s 1",
+    "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:magic at 4 -60 6 ;; data get entity @e[type=cow,limit=1,sort=nearest] Health",
+    "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:mob_attack by @e[type=cow,limit=1,sort=furthest] from @s",
+    "damage @e[type=cow,limit=1,sort=nearest] 4 ;; damage @e[type=cow,limit=1,sort=nearest] 2",
+    "ride @s mount @e[type=cow,limit=1,sort=nearest]",
+    "ride @e[type=cow,limit=1,sort=nearest] mount @s",
+    "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] mount @s",
+    "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=pig,limit=1] mount @e[type=sheep,limit=1]",
+    "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] dismount ;; execute as @e[type=pig] on passengers run scoreboard players add #total result 1",
+    "rotate @s -540 91 ;; execute if entity @s[y_rotation=180,x_rotation=90] run setblock 4 -60 6 stone",
+    "rotate @s facing entity @s eyes",
+    "spreadplayers ~ ~ 0 1 false @e[type=pig]",
+    "spreadplayers 0 0 0 1 under -64 false @e[type=cow,limit=1,sort=nearest]",
+    "summon pig 4 -60 6 {Pos:[99d,12d,9d],Rotation:[45f,30f],Tags:['p'],NoAI:1b} ;; data get entity @e[tag=p,limit=1] Rotation",
+    "summon item 4 -60 6 {Item:{id:'minecraft:stick',count:3},PickupDelay:37s,Age:19s} ;; data get entity @e[type=item,limit=1] PickupDelay",
+    "summon pig 4 -60 6 {id:'minecraft:cow',Tags:['forced']} ;; execute if entity @e[type=pig,tag=forced]",
+    "summon pig 4 -60 6 {Passengers:[{id:'example:absent'},{id:'minecraft:sheep',Tags:['child']}]} ;; execute as @e[tag=child] on vehicle if entity @s[type=pig]",
+    "execute store result score #total result run random value -100..100 example:oracle",
+    "random value 1..30 example:oracle ;; execute store result score #total result run random value 1..30 example:oracle",
+    "random reset example:oracle 37 false false ;; execute store result score #total result run random value -7..42 example:oracle",
+    "random value 1..10 example:a ;; random value 1..10 example:b ;; execute store result score #total result run random reset *",
+    "random value ..2147483647",
+    "stopwatch create example:clock ;; execute store result score #total result run stopwatch remove example:clock",
+    "stopwatch create example:clock ;; stopwatch restart example:clock ;; execute unless stopwatch example:clock ..-1",
+    "#owner transfer example.invalid",
+    "#owner execute store result score #total result run transfer example.invalid 25566 @a",
+    "#owner transfer example.invalid 0 @s",
+    "#owner transfer example.invalid 25565 @a[name=Offline]",
+    "ride @s mount @e[type=cow,limit=1,sort=nearest] ;; ride @s dismount",
+    "ride @e[type=cow,limit=1,sort=nearest] dismount",
+    "ride @e[type=cow,limit=1,sort=nearest] mount @e[type=cow,limit=1,sort=furthest]",
+    "rotate @s 179 -10 ;; execute if entity @s[y_rotation=170..-170,x_rotation=350]",
+    "rotate @s -15 5 ;; execute if entity @s[y_rotation=..20]",
+    "rotate @s -90 -5 ;; execute if entity @s[y_rotation=250..,x_rotation=340..]",
+    "#owner transfer example.invalid 65536",
+    "#owner transfer example.invalid 65535 @s",
+    "summon pig 4 -60 6 {Tags:['a','b','c','d','e','f','g','h','i','j','k','l','m']} ;; data merge entity @e[type=pig,limit=1] {Tags:['a']} ;; tag @e[type=pig] add p ;; data get entity @e[type=pig,limit=1] Tags",
+    "#owner execute store result score #total result run kick Observer",
+    "#owner execute store result score #total result run kick @a[name=Observer] Maintenance",
+    "#owner kick @a[name=Absent]",
+    "#owner execute store result score #total result run datapack list",
+    "#owner execute store result score #total result run datapack list enabled",
+    "#owner execute store result score #total result run datapack list available",
+    "#owner execute store result score #total result run datapack disable \"file/active\"",
+    "#owner execute store result score #total result run datapack disable \"file/extra\"",
+    "#owner execute store result score #total result run datapack disable missing",
+    "#owner execute store result score #total result run datapack enable minecart_improvements",
+    "#owner execute store result score #total result run datapack enable trade_rebalance",
+    "#owner execute store result score #total result run datapack enable redstone_experiments",
+    "#owner execute store result score #total result run datapack disable trade_rebalance",
+    "#owner execute store result score #total result run datapack enable vanilla",
+    "#owner execute store result score #total result run datapack enable missing",
+    "#owner execute store result score #total result run datapack enable \"file/extra\"",
+    "#owner execute store result score #total result run datapack enable \"file/extra\" first",
+    "#owner execute store result score #total result run datapack enable \"file/extra\" last",
+    "#owner execute store result score #total result run datapack enable \"file/extra\" before vanilla",
+    "#owner execute store result score #total result run datapack enable \"file/extra\" after vanilla",
+    "#owner execute store result score #total result run datapack enable \"file/extra\" before missing",
+    "#owner execute store result score #total result run datapack create new \"Hello\"",
+    "#owner execute store result score #total result run datapack create active \"Already here\"",
+    "#owner execute store result score #total result run datapack create \"a/b\" \"Invalid\"",
+    "#owner execute store result score #total result run datapack create con.txt \"Reserved\"",
+    "#owner execute store result score #total result run reload",
+    "#owner execute store success score #total result run reload",
+    "#owner datapack create new \"Hello\" ;; datapack list available",
+    "#owner datapack create new \"Hello\" ;; reload",
+    "#owner save-all",
+    "#owner save-all flush",
+    "#owner execute store result score #total result run save-all",
+    "#owner save-off ;; execute store success score #total result run save-all flush",
+    "#owner #save_failure save-all",
+    "#owner #save_failure save-all flush",
+    "#owner execute store result score #total result run save-off",
+    "#owner save-off ;; execute store result score #total result run save-on",
+    "#owner save-off ;; save-off",
+    "#owner save-on",
+    "#owner execute store result score #total result run setidletimeout 0",
+    "#owner execute store result score #total result run setidletimeout 23",
+    "#owner setidletimeout -1",
+    "#owner execute store result score #total result run stop",
+    "#owner execute store result score #total result run version",
+    "damage @s -0.1",
+    "damage @s -1",
+    "spreadplayers ~ ~ 4 0 false @a",
+    "summon pig ~ ~ ~ {Passengers:[}",
+    "summon pig ~ ~ ~ {Passengers:[{id:'minecraft:sheep',Tags:['child'],Passengers:[{id:'minecraft:chicken',Tags:['baby']}]}]} ;; execute as @e[tag=baby] on vehicle if entity @s[tag=child]",
+    "summon pig ~ ~ ~ {Health:5f,Age:-24000,Silent:1b,Invulnerable:1b,Tags:['test']} ;; data get entity @e[tag=test,limit=1] Health",
+    "summon minecraft:item ~ ~ ~ {Item:{id:'minecraft:diamond',count:4,components:{'minecraft:custom_name':'Gem'}},Age:-32768s} ;; data get entity @e[type=item,limit=1] Age",
+    "summon armor_stand 4 -60 6 {Small:1b,ShowArms:1b,NoBasePlate:1b,Tags:['stand']} ;; data get entity @e[tag=stand,limit=1] Small",
+    "random roll 1..10 example:roll",
+    "random value 1..1 example:roll",
+    "stopwatch query example:missing",
+    "stopwatch create example:clock ;; stopwatch create example:clock",
+    "rotate @s 360 100 ;; execute if entity @s[y_rotation=0,x_rotation=90] run setblock 4 -60 6 stone",
+    "locate structure example:missing",
+    "locate biome example:missing",
+    "locate poi example:missing",
+    "place feature example:missing",
+    "place structure example:missing",
+    "place jigsaw example:missing example:target 1",
+    "execute as @e[type=cow,limit=1,sort=nearest] run random roll 1..10 example:roll",
+    "execute as @a[name=Observer] run random roll 1..10 example:roll",
+    // `/test`：选择器在解析期按 `test_instance` 表核对，找不到时的反馈和上下文行；没有测试在跑
+    // 时的 `stop` 和 `runfailed`。要放结构、查测试方块的子命令假世界里跑不了。
+    // `/test`: selectors are checked against the `test_instance` table while parsing, with the
+    // feedback and context line of a miss; `stop` and `runfailed` with nothing running. The
+    // subcommands placing structures or looking up test blocks cannot run in the fake level.
+    "test run nothing:*",
+    "test run minecraft:missing",
+    "test locate nothing:*",
+    "test verify nothing:*",
+    "test stop",
+    "test runfailed",
+    "test runmultiple minecraft:missing 2",
+    "execute store result score #total result run test stop",
+    "execute store result score #total result run test run nothing:*",
+    "test run missing",
+    "test run *:nothing 2",
+    "execute if entity @s run test verify nothing:*",
+    "test run",
 ];
 
 /// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和
@@ -567,6 +819,11 @@ const DIMENSION_FIELDS: [&str; 9] = [
     "feedback",
 ];
 
+/// Java 侧 `GiveClearCases.CASES` 的题数。
+///
+/// The number of cases in the Java side's `GiveClearCases.CASES`.
+const GIVE_CLEAR_CASES: usize = 25;
+
 #[derive(Debug)]
 struct Options {
     show: usize,
@@ -576,6 +833,9 @@ struct Options {
     /// Only the command block part (the Java side's `commandblocks` mode).
     command_blocks_only: bool,
     dialogs_only: bool,
+    /// 只跑 `/give`、`/clear` 那一段（Java 侧 `giveclear` 模式）。
+    /// Only the `/give` and `/clear` part (the Java side's `giveclear` mode).
+    give_clear_only: bool,
 }
 
 impl Options {
@@ -586,6 +846,7 @@ impl Options {
             break_group: None,
             command_blocks_only: false,
             dialogs_only: false,
+            give_clear_only: false,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -596,6 +857,7 @@ impl Options {
                 "--break-self-test" => options.break_self_test = true,
                 "--dialogs-only" => options.dialogs_only = true,
                 "--command-blocks-only" => options.command_blocks_only = true,
+                "--give-clear-only" => options.give_clear_only = true,
                 "--break-group" => {
                     options.break_group = Some((*args.next().ok_or(USAGE)?).to_owned());
                 }
@@ -608,13 +870,20 @@ impl Options {
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
-    if options.dialogs_only && options.command_blocks_only {
+    let only = [
+        options.dialogs_only,
+        options.command_blocks_only,
+        options.give_clear_only,
+    ];
+    if only.iter().filter(|&&set| set).count() > 1 {
         return Err(USAGE.to_owned());
     }
     if options.dialogs_only {
         command.arg("dialogs");
     } else if options.command_blocks_only {
         command.arg("commandblocks");
+    } else if options.give_clear_only {
+        command.arg("giveclear");
     }
     let output = command
         .output()
@@ -637,6 +906,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut cases = 0usize;
     let mut foreign_seen = false;
     let mut dialog_cases = 0;
+    let mut give_clear_cases = 0;
     let mut command_block_cases = Vec::new();
     let mut dimension_cases: Vec<String> = Vec::new();
     let mut mismatches = Vec::new();
@@ -707,6 +977,25 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     "post effect commands and packet bytes: {} cases",
                     steps.len()
                 );
+            }
+            Some("give_clear") => {
+                let input = value["line"]
+                    .as_str()
+                    .ok_or("give and clear line missing its case")?;
+                let ours = replay_give_clear_on_large_stack(input)?;
+                if ours != value {
+                    let fields: Vec<String> = value
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(key, expected)| ours.get(key.as_str()) != Some(*expected))
+                        .map(|(key, expected)| {
+                            format!("{key}: java {expected}, rust {}", ours[key])
+                        })
+                        .collect();
+                    mismatches.push(format!("give/clear {input}: {}", fields.join("; ")));
+                }
+                give_clear_cases += 1;
             }
             Some("dialog") => {
                 let input = value["line"]
@@ -781,13 +1070,21 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
     }
-    if !options.command_blocks_only {
-        if dialog_cases != 8 {
-            return Err(format!("expected 8 dialog cases, got {dialog_cases}"));
+    if !options.command_blocks_only && !options.give_clear_only {
+        if dialog_cases != 10 {
+            return Err(format!("expected 10 dialog cases, got {dialog_cases}"));
         }
         println!("dialog commands and packet bytes: {dialog_cases} cases");
     }
     if !options.dialogs_only && !options.command_blocks_only {
+        if give_clear_cases != GIVE_CLEAR_CASES {
+            return Err(format!(
+                "expected {GIVE_CLEAR_CASES} give and clear cases, got {give_clear_cases}"
+            ));
+        }
+        println!("give and clear inventories, cursors, drops and sounds: {give_clear_cases} cases");
+    }
+    if !options.dialogs_only && !options.command_blocks_only && !options.give_clear_only {
         for scenario in SCENARIOS {
             if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
                 return Err(format!("oracle did not emit scenario {scenario}"));
@@ -799,12 +1096,16 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
     }
-    if !options.command_blocks_only && !options.dialogs_only && !foreign_seen {
+    if !options.command_blocks_only
+        && !options.dialogs_only
+        && !options.give_clear_only
+        && !foreign_seen
+    {
         return Err("missing foreign waypoint packet batches".to_owned());
     }
     for name in crate::command_block_oracle::CASES
         .iter()
-        .filter(|_| !options.dialogs_only)
+        .filter(|_| !options.dialogs_only && !options.give_clear_only)
     {
         if !command_block_cases.iter().any(|emitted| emitted == name) {
             return Err(format!("oracle did not emit command block case {name}"));
@@ -887,6 +1188,23 @@ fn replay_dimension_on_large_stack(input: &str) -> Result<[i32; 9], String> {
         .spawn(move || {
             let _bound = mc_bamboo_data::world_data::bind_built_in();
             mc_bamboo_game::replay_dimension_command(&input)
+        })
+        .map_err(|error| format!("cannot start the replay thread: {error}"))?
+        .join()
+        .map_err(|_| "the replay thread panicked".to_owned())
+}
+
+/// 同 [`replay_dimension_on_large_stack`]，跑一道 `/give`、`/clear` 题。
+///
+/// Like [`replay_dimension_on_large_stack`], for one `/give` or `/clear` case.
+fn replay_give_clear_on_large_stack(input: &str) -> Result<Json, String> {
+    const STACK: usize = 64 << 20;
+    let input = input.to_owned();
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            mc_bamboo_game::command::replay_give_clear(&input)
         })
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()

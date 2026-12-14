@@ -29,6 +29,15 @@ impl LevelView for TestLevel {
         Some(BlockState::AIR)
     }
 
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        ((x, y, z) == (0, 1, 0)).then(|| {
+            mc_bamboo_nbt::parse_snbt(
+                "{id:'minecraft:furnace',x:0,y:1,z:0,Items:[{Slot:1b,id:'minecraft:coal'}]}",
+            )
+            .unwrap()
+        })
+    }
+
     fn biome(&self, _: i32, _: i32, _: i32) -> Option<i32> {
         Some(0)
     }
@@ -79,17 +88,6 @@ impl LevelView for TestLevel {
         match name {
             "minecraft:test/int" => Some(json!(7)),
             "minecraft:test/float" => Some(json!(2.5)),
-            _ => None,
-        }
-    }
-
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        match name {
-            "minecraft:custom_pack_tag" => Some(Vec::new()),
-            "minecraft:desert_archaeology" => Some(vec![
-                "minecraft:archaeology/desert_pyramid".to_owned(),
-                "minecraft:archaeology/desert_well".to_owned(),
-            ]),
             _ => None,
         }
     }
@@ -495,6 +493,35 @@ fn level_based_values_cover_every_formula() {
 }
 
 #[test]
+fn block_predicate_nbt_is_typed_and_requires_a_block_entity() {
+    let mut params = level_params();
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::FURNACE));
+    let random = LegacyRandom::new(17);
+    let matches = |value: Value| {
+        LootCondition::parse(&json!({"type":"minecraft:match_block","nbt":value})).unwrap()
+    };
+    assert!(
+        !matches(json!("{}"))
+            .test(&context(&params, &random))
+            .unwrap()
+    );
+    params.block_entity = Some(crate::BlockEntityView::default());
+    for (pattern, expected) in [
+        (json!({"id":"minecraft:furnace"}), true),
+        (json!("{y:1,Items:[{Slot:1b}]}"), true),
+        (json!("{y:1b}"), false),
+        (json!("{Items:[]}"), false),
+        (json!("{keepPacked:0b}"), false),
+    ] {
+        assert_eq!(
+            matches(pattern).test(&context(&params, &random)).unwrap(),
+            expected
+        );
+    }
+    assert!(LootCondition::parse(&json!({"type":"minecraft:match_block","nbt":"[1,2]"})).is_err());
+}
+
+#[test]
 fn composite_conditions_short_circuit() {
     let stored = params();
     let first =
@@ -802,6 +829,7 @@ fn every_function_kind_evaluates() {
     assert_eq!(uniform.count, 2);
 
     stored.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [("minecraft:custom_name".to_owned(), json!("Pot"))]
             .into_iter()
             .collect(),
@@ -983,7 +1011,7 @@ fn every_function_kind_evaluates() {
 
     let horn = instrument_name(0).unwrap();
     let instrument = apply(
-        json!({"type":"minecraft:set_instrument","options": horn}),
+        json!({"type":"minecraft:set_instrument","options": &*horn}),
         stone.clone(),
         &stored,
     )
@@ -992,7 +1020,7 @@ fn every_function_kind_evaluates() {
         instrument
             .component("minecraft:instrument")
             .and_then(Value::as_str),
-        Some(horn)
+        Some(&*horn)
     );
 
     let custom = apply(
@@ -1188,26 +1216,6 @@ fn entry_kinds_follow_the_official_composition() {
     assert_eq!(from_slots[0].item, items::DIAMOND);
     assert_eq!(from_slots[0].count, 3);
 
-    // `#` 战利品表标签：官方 26.3 数据包没有这类标签，空标签展开成空列表，
-    // 不再报不支持，选中后不产出物品。
-    // `#` loot table tag: vanilla 26.3 has none; an empty tag expands to nothing
-    // instead of reporting unsupported, and produces no items.
-    let tagged = LootTable::parse(&json!({
-        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": "#minecraft:custom_pack_tag"}]}]
-    }))
-    .unwrap();
-    assert!(tagged.get_random_items(&level, &random).unwrap().is_empty());
-    for expand in [false, true] {
-        let table = LootTable::parse(&json!({
-            "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table",
-                "value": "#minecraft:desert_archaeology", "expand": expand}]}]
-        }))
-        .unwrap();
-        let products = table
-            .get_random_items(&level, &LegacyRandom::new(42))
-            .unwrap();
-        assert_eq!(products.len(), if expand { 1 } else { 2 });
-    }
     let stack = apply(
         json!("minecraft:recursive_modifier"),
         LootStack::new(items::STONE, 1),
@@ -1369,6 +1377,30 @@ fn entity_sub_predicates_follow_the_official_order() {
         "minecraft:flags": {"is_on_fire": true}
     }));
     assert!(movement_first.test(&context(&params, &random)).is_err());
+}
+
+#[test]
+fn inline_entity_predicates_use_compound_bucket_order() {
+    let random = LegacyRandom::new(1);
+    let mut params = level_params();
+    params.this_entity = Some(EntityView::new(entity_type_id("minecraft:cow").unwrap()));
+    let run = |snbt| {
+        let tag = mc_bamboo_nbt::parse_snbt(snbt).unwrap();
+        LootCondition::parse(&json!({
+            "type": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": crate::inline_to_json(&tag, None)
+        }))
+        .unwrap()
+        .test(&context(&params, &random))
+    };
+    // 写全名时 movement 和 flags 分别在桶 2、4，省略命名空间后在桶 13、8。
+    // The buckets for movement and flags change from 2 and 4 to 13 and 8.
+    assert!(
+        run(r#"{"minecraft:flags":{is_on_fire:true},"minecraft:movement":{speed:{min:1.0}}}"#)
+            .is_err()
+    );
+    assert!(!run("{movement:{speed:{min:1.0}},flags:{is_on_fire:true}}").unwrap());
 }
 
 /// 世界侧返回结构落点时，`exploration_map` 写出的组件和官方一致；返回 `None`
@@ -1564,7 +1596,7 @@ fn extended_functions_evaluate() {
     );
     assert_eq!(container_loot.get("seed").and_then(Value::as_i64), Some(7));
 
-    // `set_lore`：带实体解析时按官方报不支持。
+    // `set_lore`：视图没有文本解析器时仍需报错。
     assert!(matches!(
         apply(
             json!({"type":"minecraft:set_lore","lore":[],"mode":"append","entity":"this"}),
@@ -1740,6 +1772,7 @@ fn extended_functions_evaluate() {
 
     // `copy_name`：方块实体的 custom_name 写到物品。
     params.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [("minecraft:custom_name".to_owned(), json!("Pot"))]
             .into_iter()
             .collect(),
@@ -1810,6 +1843,7 @@ fn block_overrides_add_dynamic_drops() {
     let mut pot = LootParams::new(0.0);
     pot.block_state = Some(BlockState(mc_bamboo_data::blocks::DECORATED_POT));
     pot.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [(
             "minecraft:pot_decorations".to_owned(),
             json!({
@@ -1838,6 +1872,7 @@ fn block_overrides_add_dynamic_drops() {
     let mut shulker = LootParams::new(0.0);
     shulker.block_state = Some(BlockState(mc_bamboo_data::blocks::SHULKER_BOX));
     shulker.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [(
             "minecraft:container".to_owned(),
             json!([{"slot": 2, "item": {"id": "minecraft:diamond", "count": 7}}]),
@@ -1977,5 +2012,231 @@ fn opaque_components_resolve_on_demand() {
     assert_eq!(
         all["minecraft:enchantments"],
         json!({"minecraft:fortune": 3})
+    );
+}
+
+#[test]
+fn nested_table_tags_bind_in_the_loading_generation() {
+    use crate::data::{Kind, Layers};
+    let mut layers = Layers::default();
+    layers.set_tags(
+        Kind::Table,
+        [
+            ("minecraft:custom_pack_tag".to_owned(), Vec::new()),
+            (
+                "minecraft:desert_archaeology".to_owned(),
+                vec![
+                    "minecraft:archaeology/desert_pyramid".to_owned(),
+                    "minecraft:archaeology/desert_well".to_owned(),
+                ],
+            ),
+        ]
+        .into(),
+    );
+    let data = crate::LootData::new(Default::default(), layers);
+    let parse = |name: &str, expand| {
+        data.scope(|| LootTable::parse(&json!({
+        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": name, "expand": expand}]}]
+    })))
+    };
+    assert!(parse("#missing", false).is_err());
+    let mut params = LootParams::new(0.0);
+    params.data = Some(&data);
+    for (name, expand, count) in [
+        ("#minecraft:custom_pack_tag", false, 0),
+        ("#desert_archaeology", false, 2),
+        ("#minecraft:desert_archaeology", true, 1),
+    ] {
+        assert_eq!(
+            parse(name, expand)
+                .unwrap()
+                .get_random_items(&params, &LegacyRandom::new(42))
+                .unwrap()
+                .len(),
+            count
+        );
+    }
+}
+
+#[test]
+fn bundle_loot_inserts_in_order_and_rebuilds_with_capacity() {
+    let bag = apply(
+        json!({"type":"minecraft:set_contents", "component":"minecraft:bundle_contents", "entries":[
+            {"type":"minecraft:item","name":"minecraft:stone"},
+            {"type":"minecraft:item","name":"minecraft:dirt"},
+            {"type":"minecraft:item","name":"minecraft:stone"},
+            {"type":"minecraft:item","name":"minecraft:shulker_box"}
+        ]}),
+        LootStack::new(items::BUNDLE, 1),
+        &level_params(),
+    )
+    .unwrap();
+    assert_eq!(
+        bag.component("minecraft:bundle_contents"),
+        Some(&json!([
+            {"id":"minecraft:stone","count":2},{"id":"minecraft:dirt"}
+        ]))
+    );
+    let modified = apply(
+        json!({"type":"minecraft:modify_contents","component":"bundle_contents",
+            "modifier":{"type":"minecraft:set_count","count":40}}),
+        bag,
+        &level_params(),
+    )
+    .unwrap();
+    assert_eq!(
+        modified.component("minecraft:bundle_contents"),
+        Some(&json!([
+            {"id":"minecraft:dirt","count":24},{"id":"minecraft:stone","count":40}
+        ]))
+    );
+}
+
+#[test]
+fn loot_updates_and_tool_copies_include_the_item_prototype() {
+    let sword = LootStack::new(items::DIAMOND_SWORD, 1);
+    let result = apply(
+        json!({"type":"minecraft:set_attributes","replace":false,"modifiers":[
+            {"id":"example:extra","attribute":"minecraft:max_health","operation":"add_value","amount":2,"slot":"mainhand"}
+        ]}),
+        sword.clone(),
+        &level_params(),
+    ).unwrap();
+    let attrs = result
+        .component("minecraft:attribute_modifiers")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(attrs.len(), 3);
+    assert_eq!(attrs[0]["id"], "minecraft:base_attack_damage");
+    assert_eq!(attrs[1]["id"], "minecraft:base_attack_speed");
+    assert_eq!(attrs[2]["id"], "example:extra");
+
+    let mut params = level_params();
+    params.tool = Some(sword);
+    let mut copy =
+        json!({"type":"minecraft:copy_components","source":"tool","exclude":["minecraft:damage"]});
+    for include in [false, true] {
+        if include {
+            copy["include"] = json!(["minecraft:max_damage", "minecraft:damage"]);
+        }
+        let item = apply(copy.clone(), LootStack::new(items::STONE, 1), &params).unwrap();
+        assert_eq!(item.component("minecraft:max_damage"), Some(&json!(1561)));
+        assert_eq!(item.component("minecraft:damage"), None);
+    }
+
+    params.tool = Some(
+        apply(
+            json!({"type":"minecraft:set_components","components":{"!minecraft:max_damage":{}}}),
+            LootStack::new(items::DIAMOND_SWORD, 1),
+            &level_params(),
+        )
+        .unwrap(),
+    );
+    let item = apply(copy, LootStack::new(items::STONE, 1), &params).unwrap();
+    assert_eq!(item.component("minecraft:max_damage"), None);
+}
+
+#[test]
+fn copy_custom_data_visits_list_matches_and_creates_filtered_parents() {
+    let mut params = level_params();
+    let mut holder = EntityView::new(0);
+    holder.nbt = Some(
+        mc_bamboo_nbt::parse_snbt("{values:[2,3],records:[{a:1},{b:2}],nested:[4,5]}").unwrap(),
+    );
+    params.this_entity = Some(holder);
+    let mut item = LootStack::new(items::STONE, 1);
+    item.set_component(
+        "minecraft:custom_data",
+        json!({"rows":[{"id":1},{"id":2}],"scalar":7}),
+    );
+    let copied = apply(
+        json!({"type":"minecraft:copy_custom_data","source":"this","ops":[
+            {"source":"values[]","target":"rows[].list","op":"append"},
+            {"source":"values[]","target":"rows[-1].last","op":"replace"},
+            {"source":"nested","target":"rows[{id:1}].list","op":"append"},
+            {"source":"records[]","target":"rows[{id:3}].data","op":"merge"},
+            {"source":"values[0]","target":"\"quoted.key\"[].v","op":"replace"},
+            {"source":"values[0]","target":"scalar.illegal","op":"replace"},
+            {"source":"values[0]","target":"rows[{id:9}]","op":"replace"}
+        ]}),
+        item,
+        &params,
+    )
+    .unwrap();
+    assert_eq!(
+        copied.component("minecraft:custom_data"),
+        Some(&json!({
+            "rows":[{"id":1,"list":[2,3,[4,5]]},{"id":2,"list":[2,3],"last":3},{"id":3,"data":{"a":1,"b":2}}],
+            "scalar":7,"quoted.key":[{"v":2}]
+        }))
+    );
+}
+
+#[test]
+fn loot_slot_sources_filter_and_limit_before_copying_items() {
+    let mut params = params();
+    let mut player = EntityView::new(0);
+    player.slots.insert(0, LootStack::empty());
+    player.slots.insert(1, LootStack::new(items::STONE, 4));
+    player.slots.insert(2, LootStack::new(items::DIRT, 2));
+    let mut box_stack = LootStack::new(items::SHULKER_BOX, 1);
+    box_stack.set_component(
+        "minecraft:container",
+        json!([{"slot":1,"item":{"id":"minecraft:apple"}}]),
+    );
+    player.slots.insert(3, box_stack);
+    params.this_entity = Some(player);
+    let origin = json!({"type":"minecraft:slot_range","source":"this","slots":"hotbar.*"});
+    let limit =
+        |source: Value| json!({"type":"minecraft:limit_slots","limit":1,"slot_source":source});
+    let contents =
+        json!({"type":"minecraft:contents","component":"minecraft:container","slot_source":origin});
+    let filter = json!({"type":"minecraft:filtered","item_filter":{"items":"minecraft:dirt"},"slot_source":origin});
+    let table = LootTable::parse(&json!({
+        "pools":[{"rolls":1,"entries":[{"type":"minecraft:slots","slot_source":[
+            limit(origin), limit(filter), limit(contents.clone()), contents,
+            {"type":"minecraft:slot_range","slots":"container.1"}
+        ]}]}]
+    }))
+    .unwrap();
+    let container = [LootStack::empty(), LootStack::new(items::CARROT, 3)];
+    params.container_slots = Some(&container);
+    let stacks = table
+        .get_random_items(&params, &LegacyRandom::new(1))
+        .unwrap();
+    assert_eq!(
+        stacks.iter().map(|s| (s.item, s.count)).collect::<Vec<_>>(),
+        [(items::DIRT, 2), (items::APPLE, 1), (items::CARROT, 3)]
+    );
+}
+
+#[test]
+fn copy_name_clears_unnamed_sources_and_ignores_missing_ones() {
+    let mut params = params();
+    let mut item = LootStack::new(items::STICK, 1);
+    item.set_component("minecraft:custom_name", json!("old"));
+    let name = |source| json!({"type":"minecraft:copy_name","source":source});
+    assert_eq!(apply(name("this"), item.clone(), &params).unwrap(), item);
+    let mut holder = EntityView::new(0);
+    holder.nbt = Some(mc_bamboo_nbt::parse_snbt("{CustomName:'Alice'}").unwrap());
+    params.this_entity = Some(holder);
+    let copied = apply(name("this"), item.clone(), &params).unwrap();
+    assert_eq!(
+        copied.component("minecraft:custom_name"),
+        Some(&json!("Alice"))
+    );
+    params.block_entity = Some(crate::BlockEntityView::default());
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::COMMAND_BLOCK));
+    assert_eq!(
+        apply(name("block_entity"), item.clone(), &params).unwrap(),
+        item
+    );
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::CHEST));
+    assert_eq!(
+        apply(name("block_entity"), item, &params)
+            .unwrap()
+            .component("minecraft:custom_name"),
+        None
     );
 }

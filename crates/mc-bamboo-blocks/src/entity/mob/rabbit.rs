@@ -190,7 +190,9 @@ pub fn set_variant(mob: &mut Mob, variant: Variant) {
     if variant != Variant::Evil {
         return;
     }
-    mob.attributes.set_base(attribute::ARMOR, 8.0);
+    // `getAttribute(ARMOR).setBaseValue(8.0)`：护甲实例写进存档、随配对发出。
+    // `getAttribute(ARMOR).setBaseValue(8.0)`: the armour instance is saved and paired.
+    mob.attributes.set_instance_base(attribute::ARMOR, 8.0);
     let wrap = |priority, goal| WrappedGoal {
         priority,
         goal,
@@ -566,6 +568,16 @@ pub(crate) fn eat_carrots(world: &mut World, pos: BlockPos, rabbit: crate::entit
         return;
     }
     let age = state.get(AGE_7);
+    let eaten = if age == 0 {
+        BlockState::AIR
+    } else {
+        state.with(AGE_7, age - 1)
+    };
+    // 世界方块事件拒绝时胡萝卜不动，也不出声、不发事件。
+    // A vetoed change leaves the carrots, with no sound or game event.
+    if world.vetoes_entity_change(rabbit, pos, eaten) {
+        return;
+    }
     if age == 0 {
         world.set_block(pos, BlockState::AIR, UPDATE_CLIENTS);
     } else {
@@ -601,8 +613,14 @@ mod killer_tests {
     fn setting_the_variant_restores_transient_damage_and_preserves_custom_names() {
         let mut mob = Mob::new(MobType::Rabbit);
         let base_damage = mob.attributes.value(attribute::ATTACK_DAMAGE);
+        set_variant(&mut mob, Variant::Brown);
+        assert!(!mob.attributes.get(attribute::ARMOR).unwrap().instantiated);
         set_variant(&mut mob, Variant::Evil);
         assert_eq!(mob.attributes.value(attribute::ARMOR), 8.0);
+        // `getAttribute(ARMOR).setBaseValue(8.0)`：护甲实例存在，存档和配对都带它。
+        // `getAttribute(ARMOR).setBaseValue(8.0)`: the armour instance exists for the save
+        // and the pairing.
+        assert!(mob.attributes.get(attribute::ARMOR).unwrap().instantiated);
         assert_eq!(
             mob.attributes.value(attribute::ATTACK_DAMAGE),
             base_damage + 5.0

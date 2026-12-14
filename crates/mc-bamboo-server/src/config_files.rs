@@ -23,12 +23,12 @@ use mc_bamboo_game::{
     MIN_ISLAND_DEAD_SECONDS, MailBudget, island_dead_seconds_from_env, island_threads_from_env,
     islands_from_env, recommended_entity_threads, recommended_island_threads,
     server_properties::{self, ServerProperties},
-    world_options::WorldGenConfig,
+    world_options::{LevelType, PresetSelection, WorldGenConfig},
     worldgen_cache::WorldgenCacheSettings,
 };
 use mc_bamboo_protocol::packet::play::GameMode;
 use toml::{Table, Value};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{DirectorMode, ForwardingMode, ServerConfig};
 
@@ -44,7 +44,7 @@ const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 /// 官方 26.3 `DedicatedServerProperties` 构造函数里的全部键和默认值，按官方第一次
 /// 启动时 `Properties.store` 的顺序排列。管理服务器的密钥是启动时随机生成的，
-/// 这里留空（Bamboo 不实现管理服务器，空值写回时等价于官方的空密钥）。
+/// 由配置构造函数生成，表中留空。
 const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
     ("accepts-transfers", r#"false"#),
     ("allow-flight", r#"false"#),
@@ -123,6 +123,12 @@ const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
 /// `DedicatedServerProperties`.
 const MAX_WORLD_SIZE: i32 = 29_999_984;
 
+/// `max-chained-neighbor-updates` 的默认值，官方 `DedicatedServerProperties` 里的 1000000。
+///
+/// The default of `max-chained-neighbor-updates`, 1000000 in vanilla
+/// `DedicatedServerProperties`.
+const MAX_CHAINED_NEIGHBOR_UPDATES: i32 = 1_000_000;
+
 /// `server.properties` 里 Bamboo 已经实现的键。
 const IMPLEMENTED: &[&str] = &[
     "online-mode",
@@ -159,6 +165,15 @@ const IMPLEMENTED: &[&str] = &[
     "enable-rcon",
     "query.port",
     "enable-query",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-allowed-origins",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "status-heartbeat-interval",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -167,6 +182,11 @@ const IMPLEMENTED: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "max-chained-neighbor-updates",
+    "initial-enabled-packs",
+    "initial-disabled-packs",
+    "region-file-compression",
+    "enable-code-of-conduct",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -200,6 +220,15 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "enable-rcon",
     "query.port",
     "enable-query",
+    "management-server-enabled",
+    "management-server-host",
+    "management-server-port",
+    "management-server-secret",
+    "management-server-allowed-origins",
+    "management-server-tls-enabled",
+    "management-server-tls-keystore",
+    "management-server-tls-keystore-password",
+    "status-heartbeat-interval",
     "function-permission-level",
     "entity-broadcast-range-percentage",
     "simulation-distance",
@@ -208,6 +237,11 @@ const LATE_OFFICIAL_KEYS: &[&str] = &[
     "chat-spam-threshold-seconds",
     "command-spam-threshold-seconds",
     "max-world-size",
+    "max-chained-neighbor-updates",
+    "initial-enabled-packs",
+    "initial-disabled-packs",
+    "region-file-compression",
+    "enable-code-of-conduct",
     "require-resource-pack",
     "resource-pack",
     "resource-pack-id",
@@ -1287,6 +1321,10 @@ pub struct OfficialConfig {
     ///
     /// Enable the query listener.
     pub enable_query: bool,
+    /// 是否开放管理接口。 / Enable management.
+    pub management_enabled: bool,
+    /// 管理接口设置。 / Management settings.
+    pub management: crate::ManagementConfig,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -1309,6 +1347,26 @@ pub struct OfficialConfig {
     /// `max-world-size`: the world border's absolute maximum, clamped to 1..=29999984 on
     /// read (`Mth.clamp` in vanilla `DedicatedServerProperties`) and written back clamped.
     pub max_world_size: i32,
+    /// `max-chained-neighbor-updates`：一串邻居更新最多排多少条，负数不限。
+    ///
+    /// `max-chained-neighbor-updates`: how many updates one neighbor-update chain may
+    /// queue; negative means no limit.
+    pub max_chained_neighbor_updates: i32,
+    /// `initial-enabled-packs`：新世界先选的数据包，逗号分隔，原文保留。
+    ///
+    /// `initial-enabled-packs`: the packs a new world selects first, comma separated, kept
+    /// as written.
+    pub initial_enabled_packs: String,
+    /// `initial-disabled-packs`：新世界不自动加的数据包，逗号分隔，原文保留。
+    ///
+    /// `initial-disabled-packs`: the packs a new world does not add automatically, comma
+    /// separated, kept as written.
+    pub initial_disabled_packs: String,
+    /// `region-file-compression`：`deflate` / `none`（`lz4` 写不了，退回 `deflate`），原文保留。
+    ///
+    /// `region-file-compression`: `deflate` / `none` (`lz4` cannot be written and falls back
+    /// to `deflate`), kept as written.
+    pub region_file_compression: String,
     /// `require-resource-pack`：拒绝服务器资源包的玩家被断开。
     ///
     /// `require-resource-pack`: players that decline the server resource pack are
@@ -1334,6 +1392,17 @@ pub struct OfficialConfig {
     ///
     /// `hide-online-players`: the server list gets no online player sample.
     pub hide_online_players: bool,
+    /// `enable-code-of-conduct`：进服前给玩家看 `codeofconduct/` 里的行为准则。
+    ///
+    /// `enable-code-of-conduct`: show the code of conduct from `codeofconduct/` before
+    /// joining.
+    pub enable_code_of_conduct: bool,
+    /// 开着 `enable-code-of-conduct` 时 [`read`] / [`load_or_create`] 读到的行为准则，按语言
+    /// （小写）排，不写回文件。
+    ///
+    /// The codes of conduct [`read`] / [`load_or_create`] load while `enable-code-of-conduct`
+    /// is on, keyed by lowercase language; never written back.
+    pub code_of_conduct: Vec<(String, String)>,
     /// `bug-report-link`：暂停菜单「报告错误」链接，只认 http / https。
     ///
     /// `bug-report-link`: the pause menu "report bug" link; only http / https.
@@ -1392,6 +1461,8 @@ impl Default for OfficialConfig {
             enable_rcon: false,
             query_port: 25565,
             enable_query: false,
+            management_enabled: false,
+            management: crate::ManagementConfig::default(),
             log_ips: parse_bool(get("log-ips")),
             accepts_transfers: parse_bool(get("accepts-transfers")),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
@@ -1399,12 +1470,20 @@ impl Default for OfficialConfig {
                 .parse()
                 .unwrap_or(10),
             max_world_size: get("max-world-size").parse().unwrap_or(MAX_WORLD_SIZE),
+            max_chained_neighbor_updates: get("max-chained-neighbor-updates")
+                .parse()
+                .unwrap_or(MAX_CHAINED_NEIGHBOR_UPDATES),
+            initial_enabled_packs: get("initial-enabled-packs").to_owned(),
+            initial_disabled_packs: get("initial-disabled-packs").to_owned(),
+            region_file_compression: get("region-file-compression").to_owned(),
             require_resource_pack: parse_bool(get("require-resource-pack")),
             resource_pack: get("resource-pack").to_owned(),
             resource_pack_id: get("resource-pack-id").to_owned(),
             resource_pack_prompt: get("resource-pack-prompt").to_owned(),
             resource_pack_sha1: get("resource-pack-sha1").to_owned(),
             hide_online_players: parse_bool(get("hide-online-players")),
+            enable_code_of_conduct: parse_bool(get("enable-code-of-conduct")),
+            code_of_conduct: Vec::new(),
             bug_report_link: get("bug-report-link").to_owned(),
             passthrough,
         }
@@ -1460,6 +1539,17 @@ impl OfficialConfig {
                 "rcon.password" => self.rcon_password.clone(),
                 "rcon.port" => self.rcon_port.to_string(),
                 "enable-rcon" => self.enable_rcon.to_string(),
+                "management-server-enabled" => self.management_enabled.to_string(),
+                "management-server-host" => self.management.host.clone(),
+                "management-server-port" => self.management.port.to_string(),
+                "management-server-secret" => self.management.secret.clone(),
+                "management-server-allowed-origins" => self.management.allowed_origins.clone(),
+                "management-server-tls-enabled" => self.management.tls_enabled.to_string(),
+                "management-server-tls-keystore" => self.management.keystore.clone(),
+                "management-server-tls-keystore-password" => {
+                    self.management.keystore_password.clone()
+                }
+                "status-heartbeat-interval" => self.management.heartbeat.to_string(),
                 "query.port" => self.query_port.to_string(),
                 "enable-query" => self.enable_query.to_string(),
                 "function-permission-level" => self.function_permission_level.to_string(),
@@ -1472,12 +1562,17 @@ impl OfficialConfig {
                 "chat-spam-threshold-seconds" => self.chat_spam_threshold_seconds.to_string(),
                 "command-spam-threshold-seconds" => self.command_spam_threshold_seconds.to_string(),
                 "max-world-size" => self.max_world_size.to_string(),
+                "max-chained-neighbor-updates" => self.max_chained_neighbor_updates.to_string(),
+                "initial-enabled-packs" => self.initial_enabled_packs.clone(),
+                "initial-disabled-packs" => self.initial_disabled_packs.clone(),
+                "region-file-compression" => self.region_file_compression.clone(),
                 "require-resource-pack" => self.require_resource_pack.to_string(),
                 "resource-pack" => self.resource_pack.clone(),
                 "resource-pack-id" => self.resource_pack_id.clone(),
                 "resource-pack-prompt" => self.resource_pack_prompt.clone(),
                 "resource-pack-sha1" => self.resource_pack_sha1.clone(),
                 "hide-online-players" => self.hide_online_players.to_string(),
+                "enable-code-of-conduct" => self.enable_code_of_conduct.to_string(),
                 "bug-report-link" => self.bug_report_link.clone(),
                 _ => continue,
             };
@@ -1564,6 +1659,24 @@ impl OfficialConfig {
                 "rcon.password" => config.rcon_password = value,
                 "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
                 "enable-rcon" => config.enable_rcon = parse_bool(&value),
+                "management-server-enabled" => config.management_enabled = parse_bool(&value),
+                "management-server-host" => config.management.host = value,
+                "management-server-port" => {
+                    config.management.port = parse_i32(&value, "management-server-port", file, 0)
+                }
+                "management-server-secret" => config.management.secret = value,
+                "management-server-allowed-origins" => config.management.allowed_origins = value,
+                "management-server-tls-enabled" => {
+                    config.management.tls_enabled = parse_bool(&value)
+                }
+                "management-server-tls-keystore" => config.management.keystore = value,
+                "management-server-tls-keystore-password" => {
+                    config.management.keystore_password = value
+                }
+                "status-heartbeat-interval" => {
+                    config.management.heartbeat =
+                        parse_i32(&value, "status-heartbeat-interval", file, 0)
+                }
                 "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
                 "enable-query" => config.enable_query = parse_bool(&value),
                 "function-permission-level" => {
@@ -1596,12 +1709,24 @@ impl OfficialConfig {
                         parse_i32(&value, "max-world-size", file, MAX_WORLD_SIZE)
                             .clamp(1, MAX_WORLD_SIZE);
                 }
+                "max-chained-neighbor-updates" => {
+                    config.max_chained_neighbor_updates = parse_i32(
+                        &value,
+                        "max-chained-neighbor-updates",
+                        file,
+                        MAX_CHAINED_NEIGHBOR_UPDATES,
+                    );
+                }
+                "initial-enabled-packs" => config.initial_enabled_packs = value,
+                "initial-disabled-packs" => config.initial_disabled_packs = value,
+                "region-file-compression" => config.region_file_compression = value,
                 "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
                 "resource-pack" => config.resource_pack = value,
                 "resource-pack-id" => config.resource_pack_id = value,
                 "resource-pack-prompt" => config.resource_pack_prompt = value,
                 "resource-pack-sha1" => config.resource_pack_sha1 = value,
                 "hide-online-players" => config.hide_online_players = parse_bool(&value),
+                "enable-code-of-conduct" => config.enable_code_of_conduct = parse_bool(&value),
                 "bug-report-link" => config.bug_report_link = value,
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
@@ -1641,6 +1766,11 @@ impl OfficialConfig {
             chat_spam_threshold_seconds: self.chat_spam_threshold_seconds,
             command_spam_threshold_seconds: self.command_spam_threshold_seconds,
             max_world_size: self.max_world_size,
+            max_chained_neighbor_updates: self.max_chained_neighbor_updates,
+            region_compression: server_properties::region_compression(
+                &self.region_file_compression,
+            )
+            .0,
         }
     }
 
@@ -1654,6 +1784,20 @@ impl OfficialConfig {
     /// change a persisted entry write it back there.
     pub fn apply_to(&self, config: &mut ServerConfig, directory: &Path) {
         config.properties = self.game_properties();
+        match server_properties::region_compression(&self.region_file_compression).1 {
+            Some(server_properties::RegionCompressionIssue::Lz4Unsupported) => warn!(
+                "region-file-compression=lz4 is not supported, writing region files with deflate"
+            ),
+            Some(server_properties::RegionCompressionIssue::Unknown) => error!(
+                "Invalid `region-file-compression` value `{}` in server.properties. Please use one of: deflate, none, lz4",
+                self.region_file_compression
+            ),
+            None => {}
+        }
+        config.initial_data_packs = mc_bamboo_game::server_properties::InitialDataPacks::parse(
+            &self.initial_enabled_packs,
+            &self.initial_disabled_packs,
+        );
         config.enable_status = self.enable_status;
         config.rate_limit = self.rate_limit;
         config.rcon_password = self.rcon_password.clone();
@@ -1663,11 +1807,18 @@ impl OfficialConfig {
         config.query_host.clone_from(&self.server_ip);
         config.level_name.clone_from(&self.level_name);
         config.enable_query = self.enable_query;
+        config.management = self
+            .management_enabled
+            .then(|| Box::new(self.management.clone()));
         config.log_ips = self.log_ips;
         config.accepts_transfers = self.accepts_transfers;
         config.properties_directory = Some(directory.to_path_buf());
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
+        config.code_of_conduct.clone_from(&self.code_of_conduct);
+        config.code_of_conduct_directory = self
+            .enable_code_of_conduct
+            .then(|| directory.join(CODE_OF_CONDUCT_DIR));
         config.bug_report_link = bug_report_link(&self.bug_report_link);
     }
 
@@ -1846,28 +1997,76 @@ fn parse_permission_level(value: &str, file: &Path, key: &str, default: u8) -> u
     })
 }
 
-/// 命令改了会持久化的官方项时把它写回 `server.properties`（官方 `Settings.update`
-/// 也是整份重写）。现在只有 `/setidletimeout` 的 `player-idle-timeout`。
-///
-/// Write a persisted official entry back to `server.properties` after a command
-/// changed it (official `Settings.update` rewrites the whole file too). Only
-/// `player-idle-timeout` from `/setidletimeout` for now.
-pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
-    let path = directory.join(PROPERTIES_FILE);
-    let mut official = read_official(&path)?;
-    match key {
-        "player-idle-timeout" => {
-            official.player_idle_timeout = parse_i32(value, key, &path, 0);
-        }
-        _ => {
-            warn!(key, "this server.properties entry is not written back");
-            return Ok(());
-        }
-    }
-    fs::write(path, official.to_properties())
+const MUTABLE_PROPERTIES: &[&str] = &[
+    "player-idle-timeout",
+    "difficulty",
+    "enforce-whitelist",
+    "white-list",
+    "max-players",
+    "pause-when-empty-seconds",
+    "allow-flight",
+    "motd",
+    "spawn-protection",
+    "force-gamemode",
+    "gamemode",
+    "view-distance",
+    "simulation-distance",
+    "accepts-transfers",
+    "status-heartbeat-interval",
+    "op-permission-level",
+    "hide-online-players",
+    "enable-status",
+    "entity-broadcast-range-percentage",
+];
+
+#[cfg(feature = "oracle-samples")]
+/// 只读取管理接口能改动的键，排除密钥。 / Read mutable properties only, excluding secrets.
+pub fn stored_settings(directory: &Path) -> io::Result<std::collections::BTreeMap<String, String>> {
+    let text = fs::read_to_string(directory.join(PROPERTIES_FILE))?;
+    Ok(text
+        .lines()
+        .map(split_property)
+        .filter(|(k, _)| MUTABLE_PROPERTIES.contains(&k.as_str()))
+        .collect())
 }
 
-/// 官方 `Boolean.valueOf`：只有忽略大小写等于 "true" 才是真，其它值都是假。
+/// 在名单写盘线程串行更新可变设置。 / Serialize mutable settings on the list writer.
+pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
+    if !MUTABLE_PROPERTIES.contains(&key) {
+        warn!(key, "this server.properties entry is not written back");
+        return Ok(());
+    }
+    let path = directory.join(PROPERTIES_FILE);
+    // 已在管理接口校验过。用启动配置的无符号类型再解析会丢掉负数和超范围的视距。
+    // Management already validated this value. Startup's unsigned fields would lose
+    // negative numbers and large view distances when writing an unrelated setting.
+    let old = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            OfficialConfig::default().to_properties()
+        }
+        Err(error) => return Err(error),
+    };
+    let entry = format!("{key}={}\n", escape_value(value));
+    let mut text = String::with_capacity(old.len() + entry.len());
+    let mut found = false;
+    for line in old.lines() {
+        if split_property(line).0 == key {
+            if !found {
+                text.push_str(&entry);
+                found = true;
+            }
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if !found {
+        text.push_str(&entry);
+    }
+    fs::write(path, text)
+}
+
 fn parse_bool(value: &str) -> bool {
     value.eq_ignore_ascii_case("true")
 }
@@ -1912,15 +2111,15 @@ fn split_property(line: &str) -> (String, String) {
         if ch == '\\' {
             escaped = true;
         } else if ch == '=' || ch == ':' || ch.is_whitespace() {
-            separator = Some(index);
+            separator = Some((index, ch.len_utf8()));
             break;
         }
     }
-    let Some(at) = separator else {
+    let Some((at, width)) = separator else {
         return (unescape(line), String::new());
     };
     let key = unescape(&line[..at]);
-    let rest = &line[at + 1..];
+    let rest = &line[at + width..];
     let rest = rest.trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
     (key, unescape(rest))
 }
@@ -1938,6 +2137,7 @@ fn unescape(value: &str) -> String {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
             Some('t') => out.push('\t'),
+            Some('f') => out.push('\u{c}'),
             Some(other) => out.push(other),
             None => out.push('\\'),
         }
@@ -1989,9 +2189,14 @@ impl ConfigFiles {
         let defaults = ServerConfig::default();
         // 按官方 `DedicatedServerProperties` 解析四个世界生成键；坏值回退并记日志。
         // Resolve the four world-gen keys like `DedicatedServerProperties`; bad values fall back and log.
+        let preset = PresetSelection::from_properties(
+            &self.official.level_type,
+            &self.official.generator_settings,
+        );
+        let fallback = LevelType::from_level_id(&preset.key).unwrap_or_default();
         let (world_gen, warnings) = WorldGenConfig::from_properties(
             &self.official.level_seed,
-            &self.official.level_type,
+            fallback.id(),
             &self.official.generator_settings,
             self.official.generate_structures,
         );
@@ -2009,6 +2214,7 @@ impl ConfigFiles {
             list_directory: directory.to_path_buf(),
             world_dir: Some(world_dir(directory, self)),
             world_gen,
+            world_preset: Some(preset),
             spawn_radius: None,
             broadcast_console_to_ops: self.official.broadcast_console_to_ops,
             // 从真实 server.properties 建起来的命令行版才读进程 stdin；嵌入用法不读。
@@ -2117,7 +2323,12 @@ impl ConfigFiles {
         for (key, value) in self.official.entries() {
             let late = LATE_OFFICIAL_KEYS.contains(&key.as_str());
             if late && !default_entries.contains(&(key.clone(), value.clone())) {
-                let shown = if key == "rcon.password" {
+                let shown = if matches!(
+                    key.as_str(),
+                    "rcon.password"
+                        | "management-server-secret"
+                        | "management-server-tls-keystore-password"
+                ) {
                     "已设置"
                 } else {
                     &value
@@ -2174,6 +2385,7 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
     let mut files = ConfigFiles::default();
     let official_path = directory.join(PROPERTIES_FILE);
     files.official = read_official(&official_path)?;
+    load_code_of_conduct(directory, &mut files.official)?;
     let bamboo_path = directory.join(BAMBOO_FILE);
     files.bamboo = read_bamboo(&bamboo_path)?;
     if write_back {
@@ -2184,10 +2396,88 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
 
 /// 只读两份文件，不创建也不写回；文件不存在时用默认值。
 pub fn read(directory: &Path) -> io::Result<ConfigFiles> {
+    let mut official = read_official(&directory.join(PROPERTIES_FILE))?;
+    load_code_of_conduct(directory, &mut official)?;
     Ok(ConfigFiles {
-        official: read_official(&directory.join(PROPERTIES_FILE))?,
+        official,
         bamboo: read_bamboo(&directory.join(BAMBOO_FILE))?,
     })
+}
+
+/// 行为准则放在服务器目录下的这个文件夹里，一种语言一个 `<语言>.txt`。
+///
+/// The codes of conduct live in this folder under the server directory, one
+/// `<language>.txt` per language.
+pub const CODE_OF_CONDUCT_DIR: &str = "codeofconduct";
+
+/// 开着 `enable-code-of-conduct` 时读行为准则（官方 `DedicatedServer.readCodeOfConducts`），
+/// 读不了就让开服失败，和官方构造服务器时抛异常一样。
+///
+/// Load the codes of conduct while `enable-code-of-conduct` is on (vanilla
+/// `DedicatedServer.readCodeOfConducts`); a failure fails the start, as the exception in
+/// vanilla's server constructor does.
+fn load_code_of_conduct(directory: &Path, official: &mut OfficialConfig) -> io::Result<()> {
+    official.code_of_conduct = if official.enable_code_of_conduct {
+        crate::code_of_conduct::CodeOfConducts::read(&directory.join(CODE_OF_CONDUCT_DIR))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .texts
+    } else {
+        Vec::new()
+    };
+    Ok(())
+}
+
+/// `BufferedReader.readLine` 的分行：`\n`、`\r`、`\r\n` 都结束一行，最后一行没有换行符
+/// 也算，末尾的换行符不多出一个空行。
+///
+/// The lines of `BufferedReader.readLine`: `\n`, `\r` and `\r\n` each end a line, a last
+/// line without a terminator still counts, and a final terminator adds no empty line.
+pub(crate) fn java_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                lines.push(&text[start..index]);
+                start = index + 1;
+            }
+            b'\r' => {
+                lines.push(&text[start..index]);
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// 官方 `StringUtil.stripColor`：去掉 `(?i)§[0-9A-FK-OR]`。
+///
+/// Vanilla `StringUtil.stripColor`: removes `(?i)§[0-9A-FK-OR]`.
+pub(crate) fn strip_color(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§'
+            && chars.peek().is_some_and(
+                |next| matches!(next.to_ascii_lowercase(), '0'..='9' | 'a'..='f' | 'k'..='o' | 'r'),
+            )
+        {
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn read_official(path: &Path) -> io::Result<OfficialConfig> {
@@ -2367,7 +2657,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 20);
+        assert_eq!(defaults.official.passthrough.len(), 6);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2418,10 +2708,21 @@ mod tests {
     fn first_start_writes_both_files_with_all_defaults() {
         let dir = Temp::new();
         let files = load_or_create(dir.path(), true).unwrap();
-        assert_eq!(files, ConfigFiles::default());
+        let mut defaults = ConfigFiles::default();
+        let secret = &files.official.management.secret;
+        assert_eq!(secret.len(), 40);
+        assert!(secret.bytes().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(secret, &defaults.official.management.secret);
+        defaults.official.management.secret.clone_from(secret);
+        assert_eq!(files, defaults);
         let properties = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
         assert!(properties.starts_with("#Minecraft server properties\n"));
         for (key, value) in OFFICIAL_DEFAULTS {
+            let value = if *key == "management-server-secret" {
+                secret.as_str()
+            } else {
+                *value
+            };
             assert!(
                 properties.contains(&format!("{}={}\n", escape_key(key), escape_value(value))),
                 "missing {key} in {properties}"
@@ -2616,7 +2917,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 20);
+        assert_eq!(loaded.unsupported_keys().len(), 6);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2781,6 +3082,23 @@ mod tests {
         fs::write(dir.path().join(BAMBOO_FILE), "entity_threads = [1,\n").unwrap();
         let loaded = read(dir.path()).unwrap();
         assert_eq!(loaded.bamboo, BambooConfig::default());
+    }
+
+    #[test]
+    fn custom_world_preset_survives_until_pack_loading() {
+        let dir = Temp::new();
+        let mut files = ConfigFiles::default();
+        for (level, settings, key, present) in [
+            ("DEMO:RIDGES", "{}", "demo:ridges", false),
+            ("flat", "{}", "minecraft:flat", false),
+            ("flat", r#"{"layers":[]}"#, "minecraft:flat", true),
+        ] {
+            files.official.level_type = level.into();
+            files.official.generator_settings = settings.into();
+            let selection = files.to_server_config(dir.path()).world_preset.unwrap();
+            assert_eq!(selection.key, key);
+            assert_eq!(selection.override_flat, present);
+        }
     }
 
     #[test]
@@ -2955,6 +3273,55 @@ mod tests {
     }
 
     #[test]
+    fn management_writes_preserve_other_settings_and_signed_values() {
+        let dir = Temp::new();
+        let file = dir.path().join(PROPERTIES_FILE);
+        fs::write(
+            &file,
+            "# comment\nextra\u{3000}value\nmotd=old\nmotd=older\n",
+        )
+        .unwrap();
+        store_property(dir.path(), "max-players", "-1").unwrap();
+        store_property(dir.path(), "view-distance", "512").unwrap();
+        let motd = " 宣言\nline\u{c}key=value:ok\\";
+        store_property(dir.path(), "motd", motd).unwrap();
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(saved.starts_with("# comment\nextra\u{3000}value\n"));
+        assert!(saved.contains("max-players=-1\n"));
+        assert!(saved.contains("view-distance=512\n"));
+        assert_eq!(saved.matches("motd=").count(), 1);
+        let line = saved
+            .lines()
+            .find(|line| line.starts_with("motd="))
+            .unwrap();
+        assert_eq!(split_property(line).1, motd);
+    }
+
+    #[test]
+    fn management_properties_round_trip_without_logging_credentials() {
+        let dir = Temp::new();
+        let file = dir.path().join(PROPERTIES_FILE);
+        let initial = load_or_create(dir.path(), true).unwrap();
+        assert!(initial.to_server_config(dir.path()).management.is_none());
+        assert_eq!(read(dir.path()).unwrap(), initial);
+        let key = "a7".repeat(20);
+        fs::write(&file,format!("management-server-enabled=true\nmanagement-server-host=127.0.0.1\nmanagement-server-port=39251\nmanagement-server-secret={key}\nmanagement-server-allowed-origins=https://example.org\nmanagement-server-tls-enabled=false\nmanagement-server-tls-keystore=local.p12\nmanagement-server-tls-keystore-password=privatepass\nstatus-heartbeat-interval=7\n")).unwrap();
+        let files = load_or_create(dir.path(), true).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), files);
+        let management = files.to_server_config(dir.path()).management.unwrap();
+        assert_eq!(management.host, "127.0.0.1");
+        assert_eq!(management.port, 39251);
+        assert_eq!(management.secret, key);
+        assert_eq!(management.allowed_origins, "https://example.org");
+        assert!(!management.tls_enabled);
+        assert_eq!(management.keystore, "local.p12");
+        assert_eq!(management.keystore_password, "privatepass");
+        assert_eq!(management.heartbeat, 7);
+        let report = format!("{management:?} {:?}", files.non_defaults());
+        assert!(!report.contains(&key) && !report.contains("privatepass"));
+    }
+
+    #[test]
     fn query_switch_and_port_reach_the_listener() {
         let dir = Temp::new();
         fs::write(
@@ -3046,6 +3413,293 @@ mod tests {
         assert!(!config.properties.broadcast_rcon_to_ops);
         write(dir.path(), &files).unwrap();
         assert_eq!(read(dir.path()).unwrap(), files);
+    }
+
+    /// `initial-enabled-packs` / `initial-disabled-packs`：原文写回，按逗号切开交给新世界；
+    /// 默认只选 `vanilla`。
+    ///
+    /// `initial-enabled-packs` / `initial-disabled-packs`: written back as is and split by
+    /// commas for a new world; the default selects just `vanilla`.
+    #[test]
+    fn initial_data_packs_reach_the_world_and_round_trip() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        // 默认文件里 `initial-disabled-packs=` 是空串，`Splitter` 切出一个空名字，和官方一样。
+        // The default file has an empty `initial-disabled-packs=`; the splitter yields one
+        // empty name, as in vanilla.
+        let packs = defaults.to_server_config(dir.path()).initial_data_packs;
+        assert_eq!(packs.enabled, ["vanilla"]);
+        assert_eq!(packs.disabled, [""]);
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "initial-enabled-packs=vanilla, file/b\ninitial-disabled-packs=file/a\n",
+        )
+        .unwrap();
+        let files = read(dir.path()).unwrap();
+        let packs = files.to_server_config(dir.path()).initial_data_packs;
+        assert_eq!(packs.enabled, ["vanilla", "file/b"]);
+        assert_eq!(packs.disabled, ["file/a"]);
+        write(dir.path(), &files).unwrap();
+        let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+        assert!(written.contains("initial-enabled-packs=vanilla, file/b\n"));
+        assert!(written.contains("initial-disabled-packs=file/a\n"));
+        assert!(
+            files
+                .unsupported_keys()
+                .iter()
+                .all(|key| !key.starts_with("initial-"))
+        );
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"initial-disabled-packs=file/a".to_owned())
+        );
+    }
+
+    /// `enable-code-of-conduct`：关着时不看文件夹；开着时文件夹不在就开服失败（官方
+    /// `Code of Conduct folder does not exist`）。只读 `.txt`，名字转小写当语言，按
+    /// `readAllLines` 分行再用 `\n` 连起来，去掉 `§` 颜色代码。
+    ///
+    /// `enable-code-of-conduct`: off, the folder is not looked at; on, a missing folder fails
+    /// the start (vanilla `Code of Conduct folder does not exist`). Only `.txt` files count,
+    /// the lowercased name is the language, lines split like `readAllLines` are joined with
+    /// `\n` and `§` colour codes are stripped.
+    #[test]
+    fn management_keys_reach_the_server_config_like_vanilla() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "management-server-enabled=true\nmanagement-server-host=0.0.0.0\nmanagement-server-port=25585\nmanagement-server-tls-enabled=false\nmanagement-server-allowed-origins=http\\://a,http\\://b\nstatus-heartbeat-interval=30\n",
+        )
+        .unwrap();
+        let files = read(dir.path()).unwrap();
+        // 文件里没有密钥：照官方现生成一个。
+        // No secret in the file: generate one as vanilla does.
+        assert_eq!(files.official.management.secret.len(), 40);
+        let mut config = ServerConfig::default();
+        files.official.apply_to(&mut config, dir.path());
+        assert_eq!(
+            config.management,
+            Some(Box::new(crate::ManagementConfig {
+                host: "0.0.0.0".into(),
+                port: 25585,
+                secret: files.official.management.secret.clone(),
+                tls_enabled: false,
+                keystore: String::new(),
+                keystore_password: String::new(),
+                allowed_origins: "http://a,http://b".into(),
+                heartbeat: 30,
+            }))
+        );
+        let mut off = files.official.clone();
+        off.management_enabled = false;
+        let mut config = ServerConfig::default();
+        off.apply_to(&mut config, dir.path());
+        assert_eq!(config.management, None);
+    }
+
+    /// `enable-code-of-conduct`：缺省关；打开后交给运行时的是 `server.properties` 旁边的
+    /// `codeofconduct/` 目录，写回后原样读回。
+    ///
+    /// `enable-code-of-conduct`: off by default; when on, the runtime gets the
+    /// `codeofconduct/` folder next to `server.properties`, and it survives a write back.
+    #[test]
+    fn code_of_conduct_key_points_at_the_folder_next_to_the_properties() {
+        let dir = Temp::new();
+        let off = ConfigFiles::default().to_server_config(dir.path());
+        assert_eq!(off.code_of_conduct_directory, None);
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-code-of-conduct=true\n",
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join(CODE_OF_CONDUCT_DIR)).unwrap();
+        let loaded = read(dir.path()).unwrap();
+        assert!(loaded.official.enable_code_of_conduct);
+        let config = loaded.to_server_config(dir.path());
+        assert_eq!(
+            config.code_of_conduct_directory,
+            Some(dir.path().join("codeofconduct"))
+        );
+        write(dir.path(), &loaded).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), loaded);
+        assert!(
+            loaded
+                .non_defaults()
+                .contains(&"enable-code-of-conduct=true".to_owned())
+        );
+    }
+
+    #[test]
+    fn code_of_conduct_files_reach_the_server() {
+        let dir = Temp::new();
+        assert!(
+            read(dir.path())
+                .unwrap()
+                .official
+                .code_of_conduct
+                .is_empty()
+        );
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-code-of-conduct=true\n",
+        )
+        .unwrap();
+        let error = read(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Code of Conduct folder does not exist: "),
+            "{error}"
+        );
+        assert!(load_or_create(dir.path(), false).is_err());
+
+        let folder = dir.path().join(CODE_OF_CONDUCT_DIR);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("DE_DE.txt"),
+            "§aSei §Lnett\r\nZeile 2\rZeile 3\n\n",
+        )
+        .unwrap();
+        fs::write(folder.join("notes.md"), "ignored").unwrap();
+        let files = read(dir.path()).unwrap();
+        assert_eq!(
+            files.official.code_of_conduct,
+            [(
+                "de_de".to_owned(),
+                "Sei nett\nZeile 2\nZeile 3\n".to_owned()
+            )]
+        );
+        let config = files.to_server_config(dir.path());
+        assert_eq!(config.code_of_conduct, files.official.code_of_conduct);
+        assert!(
+            files
+                .non_defaults()
+                .contains(&"enable-code-of-conduct=true".to_owned())
+        );
+        assert!(
+            files
+                .unsupported_keys()
+                .iter()
+                .all(|key| key != "enable-code-of-conduct")
+        );
+
+        fs::write(folder.join("long.txt"), "x".repeat(32768)).unwrap();
+        let error = read(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("long.txt is too long"), "{error}");
+        fs::remove_file(folder.join("long.txt")).unwrap();
+
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("outside.txt"), "x").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("outside.txt"), folder.join("en_us.txt"))
+                .unwrap();
+            let error = read(dir.path()).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "Failed to read Code of Conduct file \"en_us.txt\" because it links to a file outside the allowed directory"
+            );
+        }
+    }
+
+    /// `BufferedReader.readLine` 的分行和 `StringUtil.stripColor`。
+    ///
+    /// The line split of `BufferedReader.readLine` and `StringUtil.stripColor`.
+    #[test]
+    fn code_of_conduct_text_follows_read_all_lines_and_strip_color() {
+        assert_eq!(java_lines(""), Vec::<&str>::new());
+        assert_eq!(java_lines("a"), ["a"]);
+        assert_eq!(java_lines("a\n"), ["a"]);
+        assert_eq!(java_lines("a\r\n\rb"), ["a", "", "b"]);
+        assert_eq!(java_lines("\n\n"), ["", ""]);
+        assert_eq!(strip_color("§x§0a§Fb§kc§Rd§"), "§xabcd§");
+    }
+
+    /// `region-file-compression`：默认 `deflate` 写 zlib，`none` 不压缩；认不了的和写不了的
+    /// `lz4` 都退回 zlib，原文照写回。
+    ///
+    /// `region-file-compression`: the default `deflate` writes zlib and `none` writes
+    /// uncompressed; unknown names and the unwritable `lz4` fall back to zlib and are written
+    /// back as they were.
+    #[test]
+    fn region_file_compression_reaches_the_world() {
+        use mc_bamboo_game::server_properties::RegionCompression;
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        assert_eq!(
+            defaults
+                .to_server_config(dir.path())
+                .properties
+                .region_compression,
+            RegionCompression::Zlib
+        );
+        for (text, expected) in [
+            ("none", RegionCompression::None),
+            ("lz4", RegionCompression::Zlib),
+            ("NONE", RegionCompression::Zlib),
+        ] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("region-file-compression={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            let config = files.to_server_config(dir.path());
+            assert_eq!(config.properties.region_compression, expected, "{text}");
+            write(dir.path(), &files).unwrap();
+            let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+            assert!(written.contains(&format!("region-file-compression={text}\n")));
+            assert!(
+                files
+                    .non_defaults()
+                    .contains(&format!("region-file-compression={text}"))
+            );
+        }
+    }
+
+    /// `max-chained-neighbor-updates`：默认 1000000；负数原样保留（官方表示不限），坏值用
+    /// 默认值并写回；改过的值进启动日志的非默认项。
+    ///
+    /// `max-chained-neighbor-updates`: 1000000 by default; a negative value is kept as is
+    /// (vanilla's "no limit"), a bad one takes the default and is written back; a changed
+    /// value shows among the non-defaults.
+    #[test]
+    fn max_chained_neighbor_updates_reaches_the_world() {
+        let dir = Temp::new();
+        let defaults = read(dir.path()).unwrap();
+        assert_eq!(
+            defaults
+                .to_server_config(dir.path())
+                .properties
+                .max_chained_neighbor_updates,
+            1_000_000
+        );
+        for (text, expected) in [("-1", -1), ("50", 50), ("lots", 1_000_000)] {
+            fs::write(
+                dir.path().join(PROPERTIES_FILE),
+                format!("max-chained-neighbor-updates={text}\n"),
+            )
+            .unwrap();
+            let files = read(dir.path()).unwrap();
+            assert!(
+                files
+                    .unsupported_keys()
+                    .iter()
+                    .all(|key| key != "max-chained-neighbor-updates")
+            );
+            let config = files.to_server_config(dir.path());
+            assert_eq!(
+                config.properties.max_chained_neighbor_updates, expected,
+                "{text}"
+            );
+            write(dir.path(), &files).unwrap();
+            let written = fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap();
+            assert!(written.contains(&format!("max-chained-neighbor-updates={expected}\n")));
+            assert_eq!(
+                files
+                    .non_defaults()
+                    .contains(&format!("max-chained-neighbor-updates={expected}")),
+                expected != 1_000_000
+            );
+        }
     }
 
     #[test]

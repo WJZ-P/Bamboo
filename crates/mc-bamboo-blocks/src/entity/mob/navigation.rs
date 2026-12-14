@@ -12,15 +12,40 @@ use mc_bamboo_data::{PathType, tags::block_tags, tags::fluid_tags};
 
 use super::{
     path::{
-        EvaluatorFlags, MultiTargetPathRequest, Path, PathMob, PathRequest, find_path,
-        find_path_to_targets, max_y,
+        EvaluatorFlags, MultiTargetPathRequest, Path, PathMob, PathRequest, find_path_to_targets,
+        find_path_with_random, max_y,
     },
     pathfinding::{self, Action, NavRequest, Replay},
 };
 use crate::{
-    entity::{EntityUid, ctx::BlockView},
+    entity::{EntityUid, JavaRandom, ctx::BlockView},
     shape::CollisionContext,
 };
+
+/// 独立导航夹具只下达一次移动目标。固定位置时仅推进导航，不运行物理。
+/// Set one move target or tick navigation alone while the mob is held in place.
+#[cfg(feature = "oracle-samples")]
+pub fn follow_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+    start: Option<(Vec3, f64)>,
+) -> Option<bool> {
+    entity.with_mob(|me, mob| {
+        if let Some((target, speed)) = start {
+            let _ = super::motion::update_fluid_interaction(me, mob, view, None);
+            let nav = super::living::nav_mob_own(me, mob, view);
+            return mob
+                .navigation
+                .move_to(view, nav.with_random(&mut me.random), target, speed);
+        }
+        let nav = super::living::nav_mob_own(me, mob, view);
+        if let Some((wanted, speed)) = mob.navigation.tick(view, nav.with_random(&mut me.random)) {
+            mob.mover
+                .set_wanted_position(wanted.x, wanted.y, wanted.z, speed);
+        }
+        true
+    })
+}
 
 /// 导航要看的生物状态，每次调用前从生物身上拍一份。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,6 +55,9 @@ pub struct NavMob {
     pub speed: f32,
     /// `isInLiquid()`。
     pub in_liquid: bool,
+    /// 这份导航的所有者是否是乘客。
+    /// Whether the owner of this navigation is a passenger.
+    pub passenger: bool,
     /// `getAttributeValue(FOLLOW_RANGE)`。
     pub follow_range: f64,
     pub game_time: i64,
@@ -40,6 +68,30 @@ pub struct NavMob {
     /// in the dedicated pathfinding phase. A controlling rider borrows the
     /// vehicle's navigation, so this is the vehicle's uid.
     pub owner_uid: EntityUid,
+}
+
+/// 飞行寻路需要借用实体随机源。只读快照仍能存入独立寻路队列。
+/// Flying searches borrow the entity random. Only the snapshot goes into the queue.
+pub struct NavInput<'a> {
+    mob: &'a NavMob,
+    random: Option<&'a mut JavaRandom>,
+}
+
+impl<'a> From<&'a NavMob> for NavInput<'a> {
+    fn from(mob: &'a NavMob) -> Self {
+        Self { mob, random: None }
+    }
+}
+
+impl NavMob {
+    /// 提供小型飞行生物在起点被堵时需要的随机源。
+    /// Supply the random used when a small flier starts in an impassable cell.
+    pub fn with_random<'a>(&'a self, random: &'a mut JavaRandom) -> NavInput<'a> {
+        NavInput {
+            mob: self,
+            random: Some(random),
+        }
+    }
 }
 
 /// `PathNavigation` 的状态。
@@ -202,24 +254,30 @@ impl Navigation {
         }
         if self.flags.fly {
             // `FlyingPathNavigation.canUpdatePath`：会浮水且在水里，或者不是乘客。
-            // Bamboo 的生物不会骑生物，所以后一半恒真。
             // `FlyingPathNavigation.canUpdatePath`: floating in liquid, or not a passenger.
-            // Bamboo mobs never ride mobs, so the second half is always true.
-            return (self.can_float() && mob.in_liquid) || true;
+            return (self.can_float() && mob.in_liquid) || !mob.passenger;
         }
         match self.water() {
             Some(allow_breaching) => allow_breaching || mob.in_liquid,
-            None => mob.path.on_ground || mob.in_liquid,
+            None => mob.path.on_ground || mob.in_liquid || mob.passenger,
         }
     }
 
     /// `moveTo(x, y, z, speed)`。
-    pub fn move_to(&mut self, view: &dyn BlockView, mob: &NavMob, at: Vec3, speed: f64) -> bool {
+    pub fn move_to<'a>(
+        &mut self,
+        view: &dyn BlockView,
+        input: impl Into<NavInput<'a>>,
+        at: Vec3,
+        speed: f64,
+    ) -> bool {
+        let input = input.into();
+        let mob = input.mob;
         // 开关打开时，这条动作随请求一起挂起；下一刻结果到了才真正开始走。
         if pathfinding::Config::of(&view.block_game_rules()).enabled {
             self.next_action = Some(Action::MoveTo { speed });
         }
-        let path = self.create_path(view, mob, BlockPos::containing(at), 1);
+        let path = self.create_path(view, input, BlockPos::containing(at), 1);
         if path.is_some() {
             self.next_action = None;
         }
@@ -228,14 +286,16 @@ impl Navigation {
 
     /// `moveTo(entity, speed)`：`GroundPathNavigation` 也走地面搜索，终点是实体的方块坐标。
     /// `reach` 由调用方按官方 `createPath(entity, reach)` 给；近战目标是 0。
-    pub fn move_to_entity(
+    pub fn move_to_entity<'a>(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: impl Into<NavInput<'a>>,
         entity_pos: Vec3,
         speed: f64,
         reach: i32,
     ) -> bool {
+        let input = input.into();
+        let mob = input.mob;
         // 这是三参数的 `moveTo(entity, reach, speed)`：`WallClimberNavigation` 只改写了
         // 两参数版本（找不到路径也返回真），三参数版本走基类，空路径就返回假、不改速度。
         // 蜘蛛的目标（`MeleeAttackGoal.tick`）只调三参数版本；`createPath` 照样记下目标方块。
@@ -247,7 +307,7 @@ impl Navigation {
         if pathfinding::Config::of(&view.block_game_rules()).enabled {
             self.next_action = Some(Action::MoveToEntity { speed });
         }
-        let path = self.create_path(view, mob, BlockPos::containing(entity_pos), reach);
+        let path = self.create_path(view, input, BlockPos::containing(entity_pos), reach);
         if path.is_some() {
             self.next_action = None;
         }
@@ -288,13 +348,15 @@ impl Navigation {
     }
 
     /// `GroundPathNavigation.createPath(BlockPos, int)`。
-    pub fn create_path(
+    pub fn create_path<'a>(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: impl Into<NavInput<'a>>,
         pos: BlockPos,
         reach: i32,
     ) -> Option<Path> {
+        let input = input.into();
+        let mob = input.mob;
         if self.wall_climber {
             // `WallClimberNavigation.createPath`：先记下目标方块。
             // `WallClimberNavigation.createPath` records the destination first.
@@ -306,14 +368,14 @@ impl Navigation {
         // surface search. `AmphibiousPathNavigation` and `FlyingPathNavigation` do the same.
         if self.water().is_some() || self.flags.amphibious || self.flags.fly {
             let max_path_length = self.max_path_length(mob.follow_range);
-            return self.create_path_to(view, mob, pos, reach, max_path_length);
+            return self.create_path_to(view, input, pos, reach, max_path_length);
         }
         if !view.is_loaded(pos) {
             return None;
         }
         let pos = find_surface_position(view, pos);
         let max_path_length = self.max_path_length(mob.follow_range);
-        self.create_path_to(view, mob, pos, reach, max_path_length)
+        self.create_path_to(view, input, pos, reach, max_path_length)
     }
 
     /// [`Self::create_path`]，但独立寻路阶段打开时也当场搜：调用方要立刻知道能不能到
@@ -331,14 +393,14 @@ impl Navigation {
     ) -> Option<Path> {
         if self.water().is_some() || self.flags.amphibious || self.flags.fly {
             let max_path_length = self.max_path_length(mob.follow_range);
-            return self.create_path_inner(view, mob, pos, reach, max_path_length, false);
+            return self.create_path_inner(view, mob.into(), pos, reach, max_path_length, false);
         }
         if !view.is_loaded(pos) {
             return None;
         }
         let pos = find_surface_position(view, pos);
         let max_path_length = self.max_path_length(mob.follow_range);
-        self.create_path_inner(view, mob, pos, reach, max_path_length, false)
+        self.create_path_inner(view, mob.into(), pos, reach, max_path_length, false)
     }
 
     /// `PathNavigation.createPath(Set<BlockPos>, int)`：`GroundPathNavigation` 不覆写它，
@@ -407,30 +469,31 @@ impl Navigation {
         reach: i32,
         max_path_length: f32,
     ) -> Option<Path> {
-        self.create_path_to(view, mob, pos, reach, max_path_length)
+        self.create_path_to(view, mob.into(), pos, reach, max_path_length)
     }
 
     /// `PathNavigation.createPath(Set, regionOffset, offsetUpward, reach, maxPathLength)`。
     fn create_path_to(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: NavInput<'_>,
         pos: BlockPos,
         reach: i32,
         max_path_length: f32,
     ) -> Option<Path> {
-        self.create_path_inner(view, mob, pos, reach, max_path_length, true)
+        self.create_path_inner(view, input, pos, reach, max_path_length, true)
     }
 
     fn create_path_inner(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: NavInput<'_>,
         pos: BlockPos,
         reach: i32,
         max_path_length: f32,
         allow_defer: bool,
     ) -> Option<Path> {
+        let mob = input.mob;
         if mob.path.position.y < f64::from(view.min_y()) {
             return None;
         }
@@ -444,6 +507,7 @@ impl Navigation {
             return Some(path.clone());
         }
         let request = PathRequest {
+            fly_start: None,
             mob: mob.path,
             flags: self.flags,
             target: pos,
@@ -464,9 +528,9 @@ impl Navigation {
         // [`pathfinding::install`] 或下一次 `create_path` 取走。
         if allow_defer && pathfinding::Config::of(&view.block_game_rules()).enabled {
             let hint = self.next_action;
-            return self.deferred_path(request, mob, hint);
+            return self.deferred_path(view, request, input, hint);
         }
-        let path = find_path(view, &request);
+        let path = find_path_with_random(view, &request, input.random).0;
         if let Some(path) = &path {
             self.target_pos = Some(path.target);
             self.reach_range = reach;
@@ -481,8 +545,9 @@ impl Navigation {
     /// 返回 `None` 表示「这一刻还没有路径」，调用点按官方「没有路径」处理。
     fn deferred_path(
         &mut self,
-        request: PathRequest,
-        mob: &NavMob,
+        view: &dyn BlockView,
+        mut request: PathRequest,
+        input: NavInput<'_>,
         hint: Option<Action>,
     ) -> Option<Path> {
         let at = request.target;
@@ -512,9 +577,12 @@ impl Navigation {
             .next_action
             .take()
             .unwrap_or(Action::Inspect(pathfinding::Use::Ignore));
+        if let Some(random) = input.random {
+            request.prepare_fly_start(view, random);
+        }
         self.pending_request = Some(NavRequest {
             request,
-            nav: *mob,
+            nav: *input.mob,
             action,
             at,
             local_serial: self.request_serial,
@@ -563,7 +631,13 @@ impl Navigation {
     }
 
     /// `PathNavigation.tick`。返回要交给 `MoveControl.setWantedPosition` 的位置和速度。
-    pub fn tick(&mut self, view: &dyn BlockView, mob: &NavMob) -> Option<(Vec3, f64)> {
+    pub fn tick<'a>(
+        &mut self,
+        view: &dyn BlockView,
+        input: impl Into<NavInput<'a>>,
+    ) -> Option<(Vec3, f64)> {
+        let input = input.into();
+        let mob = input.mob;
         if self.wall_climber && self.is_done() {
             // `WallClimberNavigation.tick` 走完路径的那一支。
             // The finished-path branch of `WallClimberNavigation.tick`.
@@ -571,7 +645,7 @@ impl Navigation {
         }
         self.tick += 1;
         if self.has_delayed_recomputation {
-            self.recompute_path(view, mob);
+            self.recompute_path(view, input);
         }
         if self.is_done() {
             return None;
@@ -663,18 +737,12 @@ impl Navigation {
         // `getMaxVerticalDistanceToWaypoint`: 1 on the ground, 0.5 in water.
         let vertical = if self.flags.swim.is_some() { 0.5 } else { 1.0 };
         let close = dx < limit && dz < limit && dy < vertical;
-        // `FlyingPathNavigation.canMoveDirectly` 也走这条，但把流体也算作阻挡；
-        // [`clear_for_movement`] 只挡源方块水，见已知差异。
-        // `FlyingPathNavigation.canMoveDirectly` also takes this path but counts fluids
-        // as blockers; [`clear_for_movement`] only sees source water (a known difference).
-        let direct =
-            self.flags.swim.is_some() || self.flags.fly || (self.flags.amphibious && mob.in_liquid);
         if close
             || (can_cut_corner(path.next_node().path_type)
                 // `Frog.FrogPathNavigation.canCutCorner`：水边不抄近路。
                 // `Frog.FrogPathNavigation.canCutCorner`: no shortcuts at the water border.
                 && !(self.flags.frog && path.next_node().path_type == PathType::WaterBorder)
-                && should_target_next_node_in_direction(view, mob, path, temp, direct))
+                && should_target_next_node_in_direction(view, mob, path, temp, self.flags))
         {
             path.advance();
         }
@@ -727,15 +795,43 @@ impl Navigation {
         }
     }
 
+    /// 路径尚未结束时，用剩余节点数作半径，从生物与末节点的中点量到方块中心。
+    /// Measure from the mob/end-node midpoint to the block centre using remaining nodes as radius.
+    pub fn should_recompute_path(&self, position: Vec3, changed: BlockPos) -> bool {
+        if self.has_delayed_recomputation {
+            return false;
+        }
+        let Some(path) = self.path.as_ref().filter(|path| !path.is_done()) else {
+            return false;
+        };
+        let Some(end) = path.end_node() else {
+            return false;
+        };
+        let mid = Vec3::new(
+            (position.x + f64::from(end.x)) * 0.5,
+            (position.y + f64::from(end.y)) * 0.5,
+            (position.z + f64::from(end.z)) * 0.5,
+        );
+        let radius = (path.node_count() - path.next_index()) as f64;
+        let center = Vec3::new(
+            f64::from(changed.x) + 0.5,
+            f64::from(changed.y) + 0.5,
+            f64::from(changed.z) + 0.5,
+        );
+        center.distance_to_sqr(mid) < radius * radius
+    }
+
     /// `recomputePath`：方块变了以后的延迟重算。
-    pub fn recompute_path(&mut self, view: &dyn BlockView, mob: &NavMob) {
+    pub fn recompute_path<'a>(&mut self, view: &dyn BlockView, input: impl Into<NavInput<'a>>) {
+        let input = input.into();
+        let mob = input.mob;
         if mob.game_time - self.time_last_recompute > 20 && self.can_update_path(mob) {
             if let Some(target) = self.target_pos {
                 self.set_path(None);
                 if pathfinding::Config::of(&view.block_game_rules()).enabled {
                     self.next_action = Some(Action::Recompute);
                 }
-                let new_path = self.create_path(view, mob, target, self.reach_range);
+                let new_path = self.create_path(view, input, target, self.reach_range);
                 self.set_path(new_path);
                 self.time_last_recompute = mob.game_time;
                 self.has_delayed_recomputation = false;
@@ -869,18 +965,27 @@ fn ground_y(view: &dyn BlockView, at: Vec3) -> f64 {
 pub(crate) fn static_floor_level(view: &dyn BlockView, pos: BlockPos) -> f64 {
     let below = pos.below();
     let state = view.block_state(below);
+    let shape = collision_boxes(view, state, below, CollisionContext::Empty);
+    f64::from(below.y) + max_y(&shape)
+}
+
+fn collision_boxes(
+    view: &dyn BlockView,
+    state: crate::BlockState,
+    pos: BlockPos,
+    context: CollisionContext,
+) -> crate::shape::Boxes {
     let piston = state
         .is(mc_bamboo_data::blocks::MOVING_PISTON)
-        .then(|| view.moving_piston_shape(below))
+        .then(|| view.moving_piston_shape(pos))
         .flatten();
-    let shape = crate::shape::block_collision_boxes(
+    crate::shape::block_collision_boxes(
         state,
-        below,
-        CollisionContext::Empty,
+        pos,
+        context,
         piston.as_deref(),
-        view.shulker_box_shape(below),
-    );
-    f64::from(below.y) + max_y(&shape)
+        view.shulker_box_shape(pos),
+    )
 }
 
 fn can_cut_corner(path_type: PathType) -> bool {
@@ -889,28 +994,73 @@ fn can_cut_corner(path_type: PathType) -> bool {
         && path_type != PathType::WalkableDoor
 }
 
-/// `PathNavigation.isClearForMovementBetween(mob, start, stop, false)`：碰撞体射线不被挡。
-///
-/// `PathNavigation.isClearForMovementBetween(mob, start, stop, false)`: a collider ray
-/// that hits nothing.
-fn clear_for_movement(view: &dyn BlockView, mob: &NavMob, start: Vec3, stop: Vec3) -> bool {
-    let to = Vec3::new(stop.x, stop.y + f64::from(mob.path.height) * 0.5, stop.z);
-    view.clip_collider(start, to, mob.path.context).is_none()
+/// 只有碰撞体改变才通知导航。按槽位前进，重算时无需复制整份路径名单。
+/// Only collider changes notify navigators. Advance by slot without copying the list.
+pub(crate) fn block_changed(
+    world: &mut crate::World<'_>,
+    pos: BlockPos,
+    old: crate::BlockState,
+    new: crate::BlockState,
+) {
+    if !world.chunk_ticks_blocks(pos.chunk()) {
+        return;
+    }
+    let before = collision_boxes(world, old, pos, CollisionContext::Empty);
+    let after = collision_boxes(world, new, pos, CollisionContext::Empty);
+    if before == after
+        || !crate::shape::join_is_not_empty(&before, &after, crate::shape::BooleanOp::NotSame)
+    {
+        return;
+    }
+    let mut next = 0;
+    while let Some((index, row)) = world
+        .level_mut()
+        .entities_table_mut()
+        .take_next_navigator(next, pos)
+    {
+        let (mut entity, reusable) = row.into_entity_reusing();
+        entity.with_mob(|me, mob| {
+            let nav = super::living::nav_mob_own(me, mob, world);
+            mob.navigation.recompute_path(world, &nav);
+        });
+        world
+            .level_mut()
+            .entities_table_mut()
+            .restore_navigator(index, entity.split_reusing(reusable));
+        next = index + 1;
+    }
 }
 
-/// `shouldTargetNextNodeInDirection`。`direct` 是这种导航有没有 `canMoveDirectly`
-/// （地面导航恒假，水中导航用 [`clear_for_movement`]）。
-///
-/// `shouldTargetNextNodeInDirection`. `direct` says whether this navigation has a
-/// `canMoveDirectly` (always false on the ground, [`clear_for_movement`] in water).
+/// 飞行的捷径射线还会被流体挡住，水中只看碰撞形状。
+/// Flight shortcuts also hit fluids. Swimming only checks colliders.
+fn clear_for_movement(
+    view: &dyn BlockView,
+    mob: &NavMob,
+    start: Vec3,
+    stop: Vec3,
+    fly: bool,
+) -> bool {
+    let to = Vec3::new(stop.x, stop.y + f64::from(mob.path.height) * 0.5, stop.z);
+    if !fly {
+        return view.clip_collider(start, to, mob.path.context).is_none();
+    }
+    crate::world::traverse_blocks(start, to, |pos| {
+        let state = view.block_state(pos);
+        let boxes = collision_boxes(view, state, pos, mob.path.context);
+        crate::shape::clip(&boxes, start, to, pos)
+            .or_else(|| crate::world::clip_any(state.fluid(), pos, start, to))
+    })
+    .is_none()
+}
+
 fn should_target_next_node_in_direction(
     view: &dyn BlockView,
     mob: &NavMob,
     path: &Path,
     temp: Vec3,
-    direct: bool,
+    flags: EvaluatorFlags,
 ) -> bool {
-    if path.next_node_index + 1 >= path.node_count() {
+    if path.next_index() + 1 >= path.node_count() {
         return false;
     }
     let bottom_centre = |pos: BlockPos| {
@@ -924,10 +1074,19 @@ fn should_target_next_node_in_direction(
     if temp.distance_to_sqr(next).partial_cmp(&(2.0 * 2.0)) != Some(std::cmp::Ordering::Less) {
         return false;
     }
-    if direct && clear_for_movement(view, mob, temp, path.next_entity_pos(mob.path.width)) {
+    let direct = flags.swim.is_some() || flags.fly || (flags.amphibious && mob.in_liquid);
+    if direct
+        && clear_for_movement(
+            view,
+            mob,
+            temp,
+            path.next_entity_pos(mob.path.width),
+            flags.fly,
+        )
+    {
         return true;
     }
-    let after = bottom_centre(path.nodes[path.next_node_index + 1].pos());
+    let after = bottom_centre(path.nodes[path.next_index() + 1].pos());
     let to_next = next.subtract(temp);
     let to_after = after.subtract(temp);
     let next_length = to_next.length_sqr();

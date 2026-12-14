@@ -3,8 +3,7 @@
 //! 在以 `center` 为中心、半边长 `maxRange` 的正方形里随机放 N 个点（N 是目标数，按队伍分时是
 //! 队伍数），反复把彼此近于 `spreadDistance` 的点推开、夹回正方形、给站不住的点重新随机，最多
 //! 10000 轮；然后把目标逐个传到点所在方块的中心、`getSpawnY` 找到的落脚高度上。随机源照官方
-//! `RandomSource.createThreadLocalInstance()`（每次不同的种子）。区块没加载的列当作空气，
-//! 也就站不住（官方会同步加载区块）。
+//! `RandomSource.createThreadLocalInstance()`（每次不同的种子）。候选落点所在的区块没加载时，持票等区块交付后继续。
 //!
 //! `/spreadplayers`: official `SpreadPlayersCommand`. N random points (N is the number of
 //! targets, or of teams when respecting teams) go into the square around `center` with
@@ -12,26 +11,24 @@
 //! are pushed apart, clamped back into the square, and unsafe ones re-randomised; then
 //! the targets are teleported one by one to the centre of each point's block at the
 //! height `getSpawnY` finds. The random source follows official
-//! `RandomSource.createThreadLocalInstance()` (a different seed each time). Columns in
-//! unloaded chunks count as air and are therefore unsafe (vanilla loads them
-//! synchronously).
+//! `RandomSource.createThreadLocalInstance()` (a different seed each time). Wait for the candidate chunks before checking the ground.
 
 use std::cell::Cell;
 
 use mc_bamboo_blocks::{BlockState, entity::JavaRandom};
 use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
+    command::execute::SpreadCallbacks,
     command::{
         feedback::{self, CommandFail, fail, fail_with},
         select::{self, Target},
         source,
     },
-    global_port::GlobalPort,
     inbound::PlayerId,
     region::Region,
 };
@@ -98,10 +95,9 @@ fn next_double(random: &mut JavaRandom, min: f64, max: f64) -> f64 {
     }
 }
 
-/// 读一格方块；世界高度以外是空气（`VOID_AIR`），区块没加载按空气。
+/// 读一格方块；世界高度以外是空气（`VOID_AIR`）。
 ///
-/// Read one block; outside the build height it is air (`VOID_AIR`), and an unloaded chunk
-/// reads as air.
+/// Read one block; outside the build height it is air (`VOID_AIR`).
 fn block(region: &Region, pos: BlockPos) -> BlockState {
     BlockState(
         region
@@ -242,70 +238,99 @@ struct Area {
     max_z: f64,
 }
 
-/// 官方 `spreadPositions`：返回（是否在 10000 轮内收敛, 最近的两点距离）。
-///
-/// Official `spreadPositions`: returns (whether it settled within 10000 rounds, the
-/// closest distance between two points).
-fn spread(
-    region: &Region,
-    random: &mut JavaRandom,
+/// 只在距离收敛时等待区块，重试本轮不重抽点，也不额外消耗一次迭代。
+/// Wait only after separation converges. Retrying this pass costs no draws or iterations.
+pub(crate) struct Plan {
+    center_x: f32,
+    center_z: f32,
     distance: f64,
-    area: &Area,
+    area: Area,
     max_height: i32,
-    positions: &mut [Position],
-) -> (bool, f64) {
-    let mut moved = true;
-    let mut closest = FAR;
-    let mut iteration = 0;
-    while iteration < MAX_ITERATION_COUNT && moved {
-        moved = false;
-        closest = FAR;
-        for index in 0..positions.len() {
-            let position = positions[index];
-            let mut neighbours = 0;
-            let mut push = Position::default();
-            for (other_index, other) in positions.iter().enumerate() {
-                if index == other_index {
-                    continue;
+    teams: bool,
+    targets: Vec<Target>,
+    positions: Vec<Position>,
+    random: JavaRandom,
+    iteration: i32,
+}
+
+fn column(position: &Position) -> Option<ChunkPos> {
+    let x = position.x.floor() as i32;
+    let z = position.z.floor() as i32;
+    // Level.getBlockState 检查 ChunkPos.isValid，范围比世界边界大。
+    // Level.getBlockState checks ChunkPos.isValid, which extends beyond the world border.
+    let chunk = BlockPos::new(x, 0, z).chunk();
+    (chunk.x.abs().max(chunk.z.abs()) <= 2_097_061).then_some(chunk)
+}
+
+impl Plan {
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.positions.iter().filter_map(column)
+    }
+
+    fn spread(&mut self, region: &Region) -> Option<(bool, f64)> {
+        let random = &mut self.random;
+        let distance = self.distance;
+        let area = &self.area;
+        let positions = &mut self.positions;
+        let mut moved = true;
+        let mut closest = FAR;
+        while self.iteration < MAX_ITERATION_COUNT && moved {
+            moved = false;
+            closest = FAR;
+            for index in 0..positions.len() {
+                let position = positions[index];
+                let mut neighbours = 0;
+                let mut push = Position::default();
+                for (other_index, other) in positions.iter().enumerate() {
+                    if index == other_index {
+                        continue;
+                    }
+                    let dist = position.dist(*other);
+                    closest = closest.min(dist);
+                    if dist < distance {
+                        neighbours += 1;
+                        push.x += other.x - position.x;
+                        push.z += other.z - position.z;
+                    }
                 }
-                let dist = position.dist(*other);
-                closest = closest.min(dist);
-                if dist < distance {
-                    neighbours += 1;
-                    push.x += other.x - position.x;
-                    push.z += other.z - position.z;
+                if neighbours > 0 {
+                    push.x /= f64::from(neighbours);
+                    push.z /= f64::from(neighbours);
+                    if push.length() > 0.0 {
+                        push.normalize();
+                        positions[index].move_away(push);
+                    } else {
+                        positions[index]
+                            .randomize(random, area.min_x, area.min_z, area.max_x, area.max_z);
+                    }
+                    moved = true;
                 }
-            }
-            if neighbours > 0 {
-                push.x /= f64::from(neighbours);
-                push.z /= f64::from(neighbours);
-                if push.length() > 0.0 {
-                    push.normalize();
-                    positions[index].move_away(push);
-                } else {
-                    positions[index]
-                        .randomize(random, area.min_x, area.min_z, area.max_x, area.max_z);
-                }
-                moved = true;
-            }
-            if positions[index].clamp(area.min_x, area.min_z, area.max_x, area.max_z) {
-                moved = true;
-            }
-        }
-        if !moved {
-            for position in positions.iter_mut() {
-                if !position.is_safe(region, max_height) {
-                    position.randomize(random, area.min_x, area.min_z, area.max_x, area.max_z);
+                if positions[index].clamp(area.min_x, area.min_z, area.max_x, area.max_z) {
                     moved = true;
                 }
             }
+            if !moved {
+                if positions
+                    .iter()
+                    .filter_map(column)
+                    .any(|p| !region.chunks.is_loaded(p))
+                {
+                    return None;
+                }
+                for position in positions.iter_mut() {
+                    if column(position).is_none() || !position.is_safe(region, self.max_height) {
+                        position.randomize(random, area.min_x, area.min_z, area.max_x, area.max_z);
+                        moved = true;
+                    }
+                }
+            }
+            self.iteration += 1;
         }
-        iteration += 1;
+        if closest == FAR {
+            closest = 0.0;
+        }
+        Some((self.iteration < MAX_ITERATION_COUNT, closest))
     }
-    if closest == FAR {
-        closest = 0.0;
-    }
-    (iteration < MAX_ITERATION_COUNT, closest)
 }
 
 /// 官方 `setPlayerPositions`：按目标顺序取点（按队伍分时同队共用第一次给这支队伍的点），
@@ -367,12 +392,12 @@ fn place(
 }
 
 /// `/spreadplayers <center> <spreadDistance> <maxRange> [under <maxHeight>] <respectTeams> <targets>`。
-pub(crate) fn spreadplayers(
-    _port: &mut GlobalPort<'_>,
+pub(crate) fn start(
     region: &mut CommandWorld<'_>,
     id: PlayerId,
     parsed: &ParsedCommand,
-) -> Result<(), CommandFail> {
+    callbacks: impl FnOnce() -> Option<SpreadCallbacks>,
+) -> Result<bool, CommandFail> {
     let from = source::of(region, id);
     let center = parsed
         .get("center")
@@ -436,53 +461,82 @@ pub(crate) fn spreadplayers(
     for position in &mut positions {
         position.randomize(&mut random, area.min_x, area.min_z, area.max_x, area.max_z);
     }
-    let (settled, closest) = spread(
-        region,
-        &mut random,
-        f64::from(distance),
-        &area,
+    let mut plan = Plan {
+        center_x,
+        center_z,
+        distance: f64::from(distance),
+        area,
         max_height,
-        &mut positions,
-    );
-    let count_arg = i32::try_from(count).unwrap_or(i32::MAX);
-    if !settled {
-        let key = if teams {
-            "commands.spreadplayers.failed.teams"
-        } else {
-            "commands.spreadplayers.failed.entities"
-        };
-        return Err(fail_with(
-            key,
-            [
-                count_arg.into(),
-                center_x.into(),
-                center_z.into(),
-                TranslateArg::from(crate::command::java_fixed(closest, 2)),
-            ],
-        ));
-    }
-    let average = place(region, &targets, &positions, max_height, teams);
-    let key = if teams {
-        "commands.spreadplayers.success.teams"
-    } else {
-        "commands.spreadplayers.success.entities"
+        teams,
+        targets,
+        positions,
+        random,
+        iteration: 0,
     };
-    feedback::success(
-        region,
-        id,
-        Component::translate(
-            key,
-            [
-                count_arg.into(),
-                center_x.into(),
-                center_z.into(),
-                TranslateArg::from(crate::command::java_fixed(average, 2)),
-            ],
-        ),
-        true,
-    );
-    feedback::set_result(count_arg);
-    Ok(())
+    if let Some(result) = plan.advance(region, id) {
+        feedback::set_result(result?);
+        return Ok(true);
+    }
+    crate::structure_editor::defer_spread(region, id, parsed, plan, callbacks());
+    Ok(false)
+}
+
+impl Plan {
+    /// 返回完成时的命令结果，尚缺区块则留到下一次交付。
+    /// Return the command result when complete, or wait for another chunk delivery.
+    pub(crate) fn advance(
+        &mut self,
+        region: &mut CommandWorld<'_>,
+        id: PlayerId,
+    ) -> Option<Result<i32, CommandFail>> {
+        let (settled, closest) = self.spread(region)?;
+        let count = self.positions.len();
+        let Self {
+            center_x,
+            center_z,
+            teams,
+            max_height,
+            ..
+        } = *self;
+        let count_arg = i32::try_from(count).unwrap_or(i32::MAX);
+        if !settled {
+            let key = if teams {
+                "commands.spreadplayers.failed.teams"
+            } else {
+                "commands.spreadplayers.failed.entities"
+            };
+            return Some(Err(fail_with(
+                key,
+                [
+                    count_arg.into(),
+                    center_x.into(),
+                    center_z.into(),
+                    TranslateArg::from(crate::command::java_fixed(closest, 2)),
+                ],
+            )));
+        }
+        let average = place(region, &self.targets, &self.positions, max_height, teams);
+        let key = if teams {
+            "commands.spreadplayers.success.teams"
+        } else {
+            "commands.spreadplayers.success.entities"
+        };
+        feedback::success(
+            region,
+            id,
+            Component::translate(
+                key,
+                [
+                    count_arg.into(),
+                    center_x.into(),
+                    center_z.into(),
+                    TranslateArg::from(crate::command::java_fixed(average, 2)),
+                ],
+            ),
+            true,
+        );
+        Some(Ok(count_arg))
+    }
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
 import java.lang.reflect.Method;
@@ -62,6 +63,8 @@ import java.lang.reflect.Field;
 import java.util.Set;
 import java.util.HashSet;
 import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.pools.JigsawJunction;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.StructureSet;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
@@ -87,6 +90,7 @@ public final class StructurePipelineOracle {
 
     /** `--dimension` 给的维度（`nether` / `end`）；null 是主世界，行为不变。 */
     private static String DIMENSION;
+    private static boolean beardOnly;
 
     public static void main(String[] args) throws Exception {
         if (args.length < 1 || args.length > 4) {
@@ -98,6 +102,7 @@ public final class StructurePipelineOracle {
         // `--dimension nether|end`: build the nether / end generator and chunk height after
         // its `LevelStem`; every piece also dumps its full `createTag`, no terrain pass.
         List<String> rest = new ArrayList<>(List.of(args).subList(1, args.length));
+        beardOnly = rest.remove("--beard-only");
         int flag = rest.indexOf("--dimension");
         if (flag >= 0) {
             DIMENSION = rest.get(flag + 1);
@@ -251,6 +256,9 @@ public final class StructurePipelineOracle {
             for (Structure key : centerChunk.getAllReferences().keySet()) {
                 refNames.add(structureReg.getKey(key).toString());
             }
+            JsonArray referenceOrder = new JsonArray();
+            refNames.forEach(referenceOrder::add);
+            out.add("referenceOrder", referenceOrder);
             refNames.sort(Comparator.naturalOrder());
             for (String name : refNames) {
                 Structure key = structureReg.getValue(Identifier.parse(name));
@@ -306,6 +314,11 @@ public final class StructurePipelineOracle {
             // Vanilla `createNoiseChunk`: resolve referenced starts, build the real
             // Beardifier, run to CARVERS and emit the center chunk's blocks.
             Beardifier beardifier = Beardifier.forStructuresInChunk(centerManager, center);
+            out.add("beard", beardInputs(beardifier));
+            if (beardOnly) {
+                emit(out);
+                continue;
+            }
             // 3×3 的 quart 群系格要先填好（buildSurface / carvers 的 biomeManager 要读）。
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -322,6 +335,52 @@ public final class StructurePipelineOracle {
         JsonObject end = new JsonObject();
         end.addProperty("type", "end");
         emit(end);
+    }
+
+    // 读取官方实际收集的列表，保留顺序和重复项。
+    // Inspect the collected lists directly, keeping their order and duplicates.
+    private static JsonObject beardInputs(Beardifier beard) throws ReflectiveOperationException {
+        JsonObject out = new JsonObject();
+        JsonArray rigids = new JsonArray();
+        for (Object piece : (List<?>) beardField(beard, "pieces")) {
+            Beardifier.Rigid rigid = (Beardifier.Rigid) piece;
+            JsonArray row = new JsonArray();
+            row.add(boxArray(rigid.box()));
+            row.add(rigid.terrainAdjustment().getSerializedName());
+            row.add(rigid.groundLevelDelta());
+            rigids.add(row);
+        }
+        JsonArray junctions = new JsonArray();
+        for (Object entry : (List<?>) beardField(beard, "junctions")) {
+            JigsawJunction junction = (JigsawJunction) entry;
+            JsonArray row = new JsonArray();
+            row.add(junction.getSourceX());
+            row.add(junction.getSourceGroundY());
+            row.add(junction.getSourceZ());
+            junctions.add(row);
+        }
+        BoundingBox affected = (BoundingBox) beardField(beard, "affectedBox");
+        out.add("rigids", rigids);
+        out.add("junctions", junctions);
+        out.add("affected", affected == null ? null : boxArray(affected));
+        return out;
+    }
+
+    private static Object beardField(Beardifier beard, String name) throws ReflectiveOperationException {
+        Field field = Beardifier.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(beard);
+    }
+
+    private static JsonArray boxArray(BoundingBox box) {
+        JsonArray row = new JsonArray();
+        row.add(box.minX());
+        row.add(box.minY());
+        row.add(box.minZ());
+        row.add(box.maxX());
+        row.add(box.maxY());
+        row.add(box.maxZ());
+        return row;
     }
 
     private static void emit(JsonObject line) throws Exception {
@@ -437,6 +496,18 @@ public final class StructurePipelineOracle {
         line.addProperty("seed", seed);
         line.addProperty("x", cx);
         line.addProperty("z", cz);
+        line.addProperty("min_y", center.getMinY());
+        JsonArray density = new JsonArray();
+        for (int y = 0; y < center.getHeight(); y++) {
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    float sample = beardifier.sampleValue(SamplerContext.EMPTY_UNCACHED,
+                            pos.getMinBlockX() + x, center.getMinY() + y, pos.getMinBlockZ() + z);
+                    density.add(Integer.toUnsignedLong(Float.floatToRawIntBits(sample)));
+                }
+            }
+        }
+        line.add("density", density);
         addBlocks(line, center);
         emit(line);
     }

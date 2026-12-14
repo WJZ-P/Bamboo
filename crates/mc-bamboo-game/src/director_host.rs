@@ -302,7 +302,7 @@ pub(crate) struct DirectorHost {
     /// 生成阶段函数。内联执行器和计算池共用这一个。
     generator: Arc<dyn ChunkGenerator>,
     /// 生成器的世界配置，读盘恢复结构起点时要用同一个种子。
-    world_gen_config: crate::world_options::WorldGenConfig,
+    world_gen_config: Arc<crate::world_options::WorldGenConfig>,
     /// 生成期每个区块的半成品 ProtoChunk（CARVERS 地形 + 已按 `TaskId` 顺序合并的
     /// 地物写增量），存成不可变 `Arc`：任务发出后世界线程不再改这份快照，要改就
     /// `Arc::make_mut` 写时复制出新的 `Arc`（设计稿 5.3.1）。只在世界线程读写，
@@ -342,16 +342,9 @@ pub(crate) struct DirectorHost {
     resumed_after_spawn: BTreeSet<ChunkPos>,
     /// 计算池。`None` 是内联执行器：解析、生成、序列化当场做完（精确模式、测试）。
     pool: Option<ComputePool<ChunkJob>>,
-    /// 完工组装进计算池（缺省关）。开关关着时 `Task::Assemble` 仍内联在世界线程上，
-    /// 行为和 main 逐字节相同；开关开着且有计算池时才把输入移出、派进池、下一刻收回执。
-    /// 刻节奏下这会多一次要等刻边界的往返，单独打开可能不升反降，所以缺省关。
-    ///
-    /// Move final assembly into the compute pool (off by default). With the
-    /// switch off `Task::Assemble` still runs inline on the world thread,
-    /// byte-identical to main; only when on and a pool exists are inputs moved
-    /// out, dispatched and collected on a later tick. Under tick pacing that
-    /// adds one more round trip that waits for a tick boundary, so turning it
-    /// on alone can lower throughput; hence the default is off.
+    /// 仅供测试保留旧的内联组装对照。
+    /// Retain the old inline assembly control for parity tests only.
+    #[cfg(test)]
     assemble_in_pool: bool,
     /// 还没交给池子的计算任务（待办）。池子里最多放 `threads × POOL_JOBS_PER_THREAD`
     /// 个，其余留在这里，每次 `pump` 收尾按离玩家的距离挑最近的补进去；撤票时
@@ -442,6 +435,7 @@ pub(crate) struct DirectorHost {
     /// Async barrier acks (seq + ok); `World` drains them each tick to release
     /// the waiting `save-all` success/failure messages.
     flushed_barriers: Vec<(u64, bool)>,
+    low_disk_warnings: usize,
     /// 累计的写盘失败次数（每次都在 `poll_io` 记 `error!`）。关服时汇报。
     /// Count of write failures (each logged with `error!` in `poll_io`).
     io_failures: u64,
@@ -509,6 +503,7 @@ pub(crate) struct DirectorHost {
     /// Snapshot of the `SPAWN_MONSTERS` rule, refreshed each tick; read by the
     /// `isSpawningMonsters` of world-generation spawning (strider jockeys).
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
     /// 外发簿：Director 线程窗口里产生的 `ToRegion` 效果，等世界线程按序重放。
     /// 开关关着时始终为空，不分配、不参与任何判断。
     ///
@@ -600,7 +595,7 @@ impl DirectorHost {
             io: None,
             portal_index: crate::portal_index::PortalIndex::default(),
             generator: Arc::new(FlatGenerator::from_env()),
-            world_gen_config: crate::world_options::WorldGenConfig::default(),
+            world_gen_config: Arc::default(),
             partials: BTreeMap::new(),
             feature_deltas: BTreeMap::new(),
             generated_light: BTreeMap::new(),
@@ -609,7 +604,8 @@ impl DirectorHost {
             disk_saved_after_features: BTreeMap::new(),
             resumed_after_spawn: BTreeSet::new(),
             pool: None,
-            assemble_in_pool: false,
+            #[cfg(test)]
+            assemble_in_pool: true,
             compute_backlog: HashMap::new(),
             backlog_order: BinaryHeap::new(),
             backlog_centers: Vec::new(),
@@ -635,6 +631,7 @@ impl DirectorHost {
             acked_revisions: HashMap::new(),
             loaded_save_tick: HashMap::new(),
             flushed_barriers: Vec::new(),
+            low_disk_warnings: 0,
             io_failures: 0,
             consecutive_io_failures: 0,
             save_retry_after: 0,
@@ -655,6 +652,7 @@ impl DirectorHost {
             saves_enabled: true,
             spawn_mobs: true,
             spawn_monsters: true,
+            generation_time: Default::default(),
             outbound: Vec::new(),
             is_placeholder: false,
             world_data: Arc::default(),
@@ -786,11 +784,10 @@ impl DirectorHost {
     }
 
     /// 外发簿里还没重放的 `Deliver` 条数达到背压上限：Director 线程停止
-    /// `async_pump`、留着宿主 `park`，等世界线程收回并重放。
+    /// `async_pump`，归还宿主等世界线程重放。
     ///
     /// Unreplayed `Deliver` entries reached the backpressure cap: the Director
-    /// thread stops `async_pump`, keeps the host and parks, waiting for the
-    /// world thread to recall and replay.
+    /// thread stops pumping and returns the host for the world thread to replay.
     pub(crate) fn director_backpressure(&self) -> bool {
         self.assert_real_host();
         if self.outbound.is_empty() {
@@ -911,13 +908,12 @@ impl DirectorHost {
         }
     }
 
-    /// 完工组装进不进计算池（新建别的维度的宿主时照抄）。
-    ///
-    /// Whether final assembly runs in the compute pool (copied to new hosts
-    /// of other dimensions).
-    pub(crate) fn assembles_in_pool(&self) -> bool {
-        self.assert_real_host();
-        self.assemble_in_pool
+    fn assembles_in_pool(&self) -> bool {
+        #[cfg(test)]
+        if !self.assemble_in_pool {
+            return false;
+        }
+        self.pool.is_some()
     }
 
     /// 给别的维度的宿主领一个同一组计算线程的提交方句柄（多维度设计稿 2.2：计算池三个维度
@@ -943,12 +939,9 @@ impl DirectorHost {
         }
     }
 
-    /// 完工组装进计算池的开关，开局设一次；缺省关。`World::build` 在
-    /// `director_mode = thread` 时打开，测试也能直接改。
-    ///
-    /// Switch for assembling in the compute pool, set once at startup; off by
-    /// default. `World::build` turns it on under `director_mode = thread`; tests
-    /// can set it directly too.
+    /// 在测试中切回内联组装以比较区块内容。
+    /// Switch to inline assembly to compare column contents in tests.
+    #[cfg(test)]
     pub(crate) fn set_assemble_in_pool(&mut self, on: bool) {
         self.assert_real_host();
         self.assemble_in_pool = on;
@@ -1013,7 +1006,7 @@ impl DirectorHost {
     /// 接上世界生成配置（`World::build` 在读档、选好种子后调用一次）。
     pub(crate) fn set_world_gen_config(&mut self, config: crate::world_options::WorldGenConfig) {
         self.assert_real_host();
-        self.world_gen_config = config;
+        self.world_gen_config = Arc::new(config);
     }
 
     /// 读盘解码用的维度事实表（这个宿主的维度）。
@@ -1139,6 +1132,7 @@ impl DirectorHost {
         error: crate::region::chunk_content::Error,
         cancelled: bool,
     ) -> TaskResult<Box<RegionColumn>> {
+        self.check_disk_space();
         if let crate::region::chunk_content::Error::Column(
             mc_bamboo_storage::chunk_nbt::ChunkNbtError::MissingKey { registry, key },
         ) = error
@@ -1153,9 +1147,11 @@ impl DirectorHost {
         } else if cancelled {
             TaskResult::Cancelled
         } else {
-            TaskResult::DecodeFailed {
-                error: error.to_string(),
+            let error = error.to_string();
+            if let Some(io) = &self.io {
+                crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
             }
+            TaskResult::DecodeFailed { error }
         }
     }
 
@@ -1173,18 +1169,18 @@ impl DirectorHost {
         self.saves_enabled = enabled;
     }
 
-    /// 每刻由 `World` 按游戏规则 `SPAWN_MOBS` 刷新。
-    /// Refreshed each tick by `World` from the `SPAWN_MOBS` rule.
-    pub(crate) fn set_spawn_mobs(&mut self, enabled: bool) {
+    /// 同步生成任务派发时读取的刷怪规则、难度和主世界时钟。
+    /// Update spawning rules, difficulty and the overworld clock for task dispatch.
+    pub(crate) fn set_generation_spawning(
+        &mut self,
+        spawn_mobs: bool,
+        spawn_monsters: bool,
+        time: crate::worldgen_finalize::GenerationTime,
+    ) {
         self.assert_real_host();
-        self.spawn_mobs = enabled;
-    }
-
-    /// 每刻由 `World` 按游戏规则 `SPAWN_MONSTERS` 刷新。
-    /// Refreshed each tick by `World` from the `SPAWN_MONSTERS` rule.
-    pub(crate) fn set_spawn_monsters(&mut self, enabled: bool) {
-        self.assert_real_host();
-        self.spawn_monsters = enabled;
+        self.spawn_mobs = spawn_mobs;
+        self.spawn_monsters = spawn_monsters;
+        self.generation_time = time;
     }
 
     /// 登记一次 `/save-all`：它排进去的快照全部交给 IO 之后才排自己的栅栏。
@@ -1237,6 +1233,29 @@ impl DirectorHost {
     pub(crate) fn take_write_counters(&mut self) -> WriteCounters {
         self.assert_real_host();
         std::mem::take(&mut self.write_counters)
+    }
+
+    /// 与存档写同一队列，不能在世界线程上查询磁盘。
+    /// Queue alongside saves so filesystem queries stay off the world thread.
+    pub(crate) fn check_disk_space(&self) {
+        self.assert_real_host();
+        if let Some(io) = &self.io {
+            io.check_disk_space();
+        }
+    }
+
+    /// `LevelStorageAccess.checkForLowDiskSpace` 的严格下界。 / Strict threshold for usable space.
+    pub(crate) fn record_disk_space(&mut self, available: u64) {
+        self.assert_real_host();
+        if available < 64 * 1024 * 1024 {
+            self.low_disk_warnings = self.low_disk_warnings.saturating_add(1);
+        }
+    }
+
+    /// 每次触发都应告警。 / Each low-space check warns separately.
+    pub(crate) fn take_low_disk_warnings(&mut self) -> usize {
+        self.assert_real_host();
+        std::mem::take(&mut self.low_disk_warnings)
     }
 
     /// 取走这一刻收到的栅栏回执（序号 + 成功标志），由 `World` 发等在上面的消息。
@@ -2021,6 +2040,7 @@ impl DirectorHost {
             TicketOp::PlayerMoved { id, to } => table.set_player(id, to),
             TicketOp::ViewDistance(v) => table.set_view_distance(v),
             TicketOp::SimulationDistance(d) => table.set_simulation_distance(d),
+            TicketOp::Restore(ticket) => table.restore_ticket(ticket),
             TicketOp::Add { ty, pos, level } => table.add(ty, pos, level),
             TicketOp::Remove { ty, pos, level } => table.remove(ty, pos, level),
             TicketOp::Forced { pos, forced } => table.set_forced(pos, forced),
@@ -3239,7 +3259,7 @@ impl DirectorHost {
     /// final unconditional removal guarantees no entry remains in any of the
     /// seven tables once the task returns. `spawn_mobs` is read at **dispatch**
     /// and travels with the job (design section 5).
-    fn take_assemble_inputs(&mut self, pos: ChunkPos, column: Box<RegionColumn>) -> AssembleInputs {
+    fn take_assemble_inputs(&mut self, pos: ChunkPos) -> AssembleInputs {
         let carvers = self.partials.get(&pos).cloned();
         let disk_saved_after_features = self.disk_saved_after_features.get(&pos) == Some(&true);
         let runs_spawn = self.partials.contains_key(&pos) && !self.resumed_after_spawn.remove(&pos);
@@ -3265,7 +3285,6 @@ impl DirectorHost {
         self.resumed_after_spawn.remove(&pos);
         AssembleInputs {
             pos,
-            column,
             carvers,
             feature_deltas,
             disk_saved_after_features,
@@ -3273,9 +3292,10 @@ impl DirectorHost {
             disk_upper_bytes,
             generated_light,
             generated_structures,
-            world_gen_config: self.world_gen_config.clone(),
+            world_gen_config: self.generator_config().clone(),
             spawn_mobs: self.spawn_mobs,
             spawn_monsters: self.spawn_monsters,
+            generation_time: self.generation_time,
         }
     }
 
@@ -3357,7 +3377,25 @@ impl DirectorHost {
                 if self.io.is_some() {
                     if self.pool.is_some() {
                         let facts = self.decode_facts();
-                        self.queue_compute(id, pos, generation, ChunkWork::Decode { bytes, facts });
+                        // 平坦世界的结构生成器每条线程各建一份，不为预热去建。
+                        // A flat world builds one structure generator per thread;
+                        // a warm-up must not be what builds them.
+                        let warmup = (self.spawn_mobs
+                            && self.world_gen_config.generate_structures
+                            && !self.world_gen_config.is_flat())
+                        .then(|| crate::structure_spawn::SpawnStartWarmup {
+                            config: Arc::clone(&self.world_gen_config),
+                        });
+                        self.queue_compute(
+                            id,
+                            pos,
+                            generation,
+                            ChunkWork::Decode {
+                                bytes,
+                                facts,
+                                warmup,
+                            },
+                        );
                         return None;
                     }
                     match decode_packed(pos, &bytes, self.decode_facts()) {
@@ -3384,6 +3422,26 @@ impl DirectorHost {
                 neighbors,
                 ..
             } => {
+                // Spawn 和 Full 之后没有新的邻居依赖。直接交回组装结果，避免每步等一刻。
+                // No new neighbor dependencies follow Spawn or Full. Return the
+                // assembled column directly to avoid a tick boundary per step.
+                if matches!(stage, ChunkStatus::Spawn | ChunkStatus::Full)
+                    && self.assembles_in_pool()
+                {
+                    debug_assert!(neighbors.is_empty());
+                    let inputs = self.take_assemble_inputs(pos);
+                    self.queue_compute(
+                        id,
+                        pos,
+                        generation,
+                        ChunkWork::Assemble {
+                            column,
+                            generate: Some((stage, Arc::clone(&self.generator))),
+                            inputs: Some(Box::new(inputs)),
+                        },
+                    );
+                    return None;
+                }
                 // 只读快照：中心取自己的半成品，邻居按 Director 列的位置从缓存取；
                 // 没有快照的位置留 `None`，计算线程用纯函数现算。全是 `Arc` 克隆，
                 // 不复制方块数据，也不改缓存。
@@ -3403,6 +3461,7 @@ impl DirectorHost {
                         pos,
                         generation,
                         ChunkWork::Generate {
+                            generation_time: self.generation_time,
                             stage,
                             center: column,
                             center_snapshot,
@@ -3414,9 +3473,14 @@ impl DirectorHost {
                 }
                 // 内联执行器：当场跑，增量由 `merge_generated` 合并（同一世界线程）。
                 // Inline: run now; `merge_generated` merges deltas on this thread.
-                let output =
-                    self.generator
-                        .generate(stage, pos, column, center_snapshot, &snapshots);
+                let output = self.generator.generate(
+                    stage,
+                    pos,
+                    column,
+                    center_snapshot,
+                    &snapshots,
+                    self.generation_time,
+                );
                 self.merge_generated(pos, &output);
                 TaskResult::Generated {
                     stage,
@@ -3424,37 +3488,21 @@ impl DirectorHost {
                 }
             }
             Task::Assemble { column, .. } => {
-                // 在派发这一刻把这个位置在 7 张表里的输入一次全部取出，并把
-                // `SPAWN_MOBS` 规则快照随任务带走（设计稿第 5 节）。表项先读后删、
-                // `resumed_after_spawn` / `feature_deltas` 的 `remove` 都逐条照搬
-                // 原来的内联分支，行为不变。
-                // Take every table entry for this position out in one shot at
-                // dispatch, carrying the `SPAWN_MOBS` rule snapshot with the job
-                // (design section 5). The read-then-delete and the `remove`
-                // calls on `resumed_after_spawn` / `feature_deltas` mirror the
-                // original inline branch exactly; behaviour is unchanged.
-                let inputs = self.take_assemble_inputs(pos, column);
-                if self.assemble_in_pool && self.pool.is_some() {
-                    // 缺省关闭的开关：和 `Generate` 进池一样，回执下一次
-                    // `collect_compute` 才收；`chunk_finished` 在 `compute_event`
-                    // 收到回执后调。
-                    // Default-off switch: like pooled `Generate`, the reply is
-                    // collected on a later `collect_compute`; `chunk_finished`
-                    // is called in `compute_event` after the reply arrives.
+                let inputs = self.take_assemble_inputs(pos);
+                if self.assembles_in_pool() {
                     self.queue_compute(
                         id,
                         pos,
                         generation,
                         ChunkWork::Assemble {
-                            inputs: Some(inputs),
+                            column: Some(column),
+                            generate: None,
+                            inputs: Some(Box::new(inputs)),
                         },
                     );
                     return None;
                 }
-                // 内联路径（没有计算池，或开关关着）：当场调同一个纯函数。
-                // Inline path (no pool, or switch off): call the same pure
-                // function on the spot.
-                let column = crate::chunk_assemble::assemble(inputs);
+                let column = crate::chunk_assemble::assemble(column, inputs);
                 // 这个区块的 features / light 不会再读世界生成缓存：给周围的缓存
                 // 条目记上「这个使用者完工」，使用者全完工的条目立刻释放。
                 // This chunk's features / light will not read the worldgen caches
@@ -3536,7 +3584,10 @@ impl DirectorHost {
             // triple, so existing assertions stay valid.
             let kind = match &work {
                 ChunkWork::Decode { .. } => Some(0),
-                ChunkWork::Generate { .. } => Some(1),
+                ChunkWork::Generate { .. }
+                | ChunkWork::Assemble {
+                    generate: Some(_), ..
+                } => Some(1),
                 ChunkWork::Save { .. } => Some(2),
                 ChunkWork::Assemble { .. } => None,
             };
@@ -4053,7 +4104,13 @@ impl DirectorHost {
                     );
                     let bytes = match error {
                         Some(message) => {
-                            tracing::warn!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            self.check_disk_space();
+                            tracing::error!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            if let Some(io) = &self.io {
+                                crate::diagnostics::chunk_io_failure(
+                                    io, pos, "load", "chunk", &message,
+                                );
+                            }
                             None
                         }
                         None if chunk.is_none() => None,
@@ -4171,6 +4228,7 @@ impl DirectorHost {
                         }
                     }
                 }
+                Reply::DiskSpace { available } => self.record_disk_space(available),
                 Reply::Flushed { seq, ok } => {
                     // 异步栅栏的回执：World 会在本刻取走它，按 ok 发等在上面的
                     // `save-all` 成功或失败消息。
@@ -4186,6 +4244,21 @@ impl DirectorHost {
                     error,
                 } => {
                     tracing::error!(%path, %error, ?pos, ?seq, "chunk IO write failed");
+                    if pos.is_some() {
+                        self.check_disk_space();
+                    }
+                    if let (Some(io), Some(pos)) = (&self.io, pos) {
+                        let storage = match std::path::Path::new(&path)
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                        {
+                            Some("entities") => "entities",
+                            Some("poi") => "poi",
+                            _ => "chunk",
+                        };
+                        crate::diagnostics::chunk_io_failure(io, pos, "save", storage, &error);
+                    }
                     self.io_failures += 1;
                     self.consecutive_io_failures += 1;
                     let entities_only = seq.is_some_and(|seq| self.entity_only_seqs.remove(&seq));
@@ -5647,6 +5720,7 @@ mod tests {
                 1,
                 ChunkWork::Decode {
                     bytes: vec![1, 2, 3],
+                    warmup: None,
                     facts: &mc_bamboo_data::dimension::OVERWORLD,
                 },
             );
@@ -5700,6 +5774,7 @@ mod tests {
             1,
             ChunkWork::Decode {
                 bytes: vec![1, 2, 3],
+                warmup: None,
                 facts: &mc_bamboo_data::dimension::OVERWORLD,
             },
         );
@@ -5810,6 +5885,70 @@ mod tests {
         host.set_compute_threads(1);
         host.set_assemble_in_pool(on);
         host
+    }
+
+    #[test]
+    fn pooled_tail_returns_one_finished_column_without_another_tick() {
+        use mc_bamboo_data::blocks;
+        for stage in [ChunkStatus::Spawn, ChunkStatus::Full] {
+            let mut host = DirectorHost::new(DirectorConfig::default());
+            host.set_compute_threads(1);
+            let event = host.run_task(
+                15,
+                0,
+                Task::Generate {
+                    pos: ORIGIN,
+                    stage,
+                    column: Some(assemble_original_box()),
+                    neighbors: Vec::new(),
+                },
+            );
+            assert!(event.is_none());
+            host.submit_compute();
+            let column = take_assembled(host.collect_compute(Some(Duration::from_secs(10))));
+            assert_eq!(
+                column.chunk_column().chunk().block(9, -59, 7),
+                blocks::DIAMOND_BLOCK
+            );
+            assert_eq!(host.compute_in_flight(), 0);
+        }
+    }
+
+    #[test]
+    fn cancelled_pooled_tail_returns_only_its_original_column() {
+        use mc_bamboo_data::blocks;
+        let mut host = assemble_host(true);
+        for has_column in [false, true] {
+            let event = host.run_task(
+                16,
+                0,
+                Task::Generate {
+                    pos: ORIGIN,
+                    stage: ChunkStatus::Full,
+                    column: has_column.then(assemble_original_box),
+                    neighbors: Vec::new(),
+                },
+            );
+            assert!(event.is_none());
+            host.cancel_compute(16);
+            let events = host.collect_compute(None);
+            if has_column {
+                let column = take_assembled(events);
+                assert_eq!(
+                    column.chunk_column().chunk().block(9, -59, 7),
+                    blocks::DIAMOND_BLOCK
+                );
+            } else {
+                assert!(matches!(
+                    events.as_slice(),
+                    [Event::TaskDone {
+                        result: TaskResult::Cancelled,
+                        ..
+                    }]
+                ));
+            }
+            assert_eq!(host.compute_in_flight(), 0);
+        }
     }
 
     /// 组装任务还在待办里就被取消：`cancel_compute` 直接删任务回「已取消」，

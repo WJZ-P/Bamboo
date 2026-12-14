@@ -72,15 +72,49 @@ pub(crate) fn drop_held(region: &mut Region, id: PlayerId, all: bool) {
         stack.count -= amount;
         if stack.count <= 0 {
             *stack = ItemStack::empty();
+            stop_emptied_use(player);
         }
     }
     throw_from_hand(region, id, removed);
 }
 
+/// `ServerPlayer.drop(boolean)` 的 `if (useItem.isEmpty()) stopUsingItem()`：正在用的是主手
+/// 这一堆、又被整堆丢光时，官方的 `useItem` 就是这个被扣空的栈，停用不发
+/// `ITEM_INTERACT_FINISH`（空栈没有 `use_effects`）。用副手的东西不受影响。
+///
+/// `if (useItem.isEmpty()) stopUsingItem()` in `ServerPlayer.drop(boolean)`: when the stack
+/// in use is the main-hand one and the drop emptied it, vanilla's `useItem` is that emptied
+/// stack, so use stops without `ITEM_INTERACT_FINISH` (an empty stack has no `use_effects`).
+/// An off-hand use is untouched.
+fn stop_emptied_use(player: &mut crate::player::Player) {
+    let main = mc_bamboo_core::Hand::Main;
+    if player
+        .use_item
+        .as_ref()
+        .is_some_and(|using| using.hand == main)
+    {
+        player.use_item = None;
+        player.sync.metadata_dirty = true;
+    }
+    if player
+        .weapon_use
+        .as_ref()
+        .is_some_and(|using| using.hand == main)
+    {
+        player.weapon_use = None;
+        player.sync.metadata_dirty = true;
+    }
+}
+
 /// 创造模式把物品拖出界面。限流没过才生成实体。
 ///
 /// Creative mode dragging a stack outside the screen. An entity is spawned only under the throttle.
-pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: ItemStack) {
+pub(crate) fn creative_drop_outside(
+    region: &mut Region,
+    id: PlayerId,
+    slot: i16,
+    stack: ItemStack,
+) {
     if stack.is_empty() {
         return;
     }
@@ -89,6 +123,17 @@ pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: It
             return;
         };
         if player.game_mode != GameMode::Creative || player.drop_spam >= CREATIVE_DROP_THRESHOLD {
+            return;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CREATIVE) != 0
+            && crate::plugin::inventory_creative(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &stack,
+            )
+        {
             return;
         }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
@@ -167,12 +212,134 @@ fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: 
     });
 }
 
-/// 实体 tick 之前，玩家碰得到的物品先捡起来。
+/// `LivingEntity.createItemStackToDrop(stack, false, false)` 的出手位置和速度：速度从玩家随机源
+/// 取 4 个数。实体由 [`spawn_tossed`] 生成；分成两步是因为玩家和生成实体的那一份 `Region`
+/// 可以不是同一份（命令合池时别的维度的玩家借在当前那一份里）。
 ///
-/// Items a player is touching are picked up before entity ticks.
-pub(crate) fn pickup_before_entities(region: &mut Region) {
-    // 官方 `Player.tick` 先减拾取冷却，实体再碰玩家。
-    // Vanilla `Player.tick` decrements the pickup cooldown before entities touch players.
+/// The release position and velocity of `LivingEntity.createItemStackToDrop(stack, false,
+/// false)`; the velocity draws 4 numbers from the player's random source. [`spawn_tossed`]
+/// spawns the entity; the two steps are separate because the player and the `Region` share
+/// the entity goes into may differ (a pooled command lends other dimensions' players into
+/// the current share).
+pub(crate) fn toss(player: &mut Player) -> (Vec3, Vec3) {
+    (throw_position(player), throw_delta(player))
+}
+
+/// 把 [`toss`] 算好的一件掉落生成到 `region`，生成之后用 `edit` 改它（`GiveCommand` 的捡起延迟、
+/// 指定捡起者和假物品）。空堆不生成，和 `createItemStackToDrop` 返回 `null` 一样。
+///
+/// Spawn one drop worked out by [`toss`] into `region`, then let `edit` change it
+/// (`GiveCommand`'s pickup delay, pickup target and fake item). An empty stack spawns
+/// nothing, as `createItemStackToDrop` returns `null`.
+pub(crate) fn spawn_tossed(
+    region: &mut Region,
+    (position, delta): (Vec3, Vec3),
+    stack: ItemStack,
+    edit: impl FnOnce(&mut mc_bamboo_blocks::entity::GroundItem),
+) {
+    if stack.is_empty() {
+        return;
+    }
+    let (mut level, ticks) = region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let entity_id = world.spawn_entity(Entity::ground_item(position, stack));
+    let mut edit = Some(edit);
+    world.with_entity_mut(entity_id, &mut |entity| {
+        mc_bamboo_blocks::entity::set_throw_velocity(entity, delta);
+        if let mc_bamboo_blocks::entity::EntityKind::Item(item) = &mut entity.kind
+            && let Some(edit) = edit.take()
+        {
+            edit(item);
+        }
+    });
+}
+
+/// `ItemEntity.setNeverPickUp` 的捡起延迟。
+///
+/// The pickup delay of `ItemEntity.setNeverPickUp`.
+const NEVER_PICK_UP: i32 = 32767;
+
+/// `ItemEntity.makeFakeItem` 给的年龄：下一次 `tick` 加到 6000 就消失。
+///
+/// The age `ItemEntity.makeFakeItem` sets: the next `tick` raises it to 6000 and it vanishes.
+const FAKE_ITEM_AGE: i32 = 5999;
+
+/// `GiveCommand.giveItem` 的一件掉落，出手位置和速度已经由 [`toss`] 算好。
+///
+/// One drop of `GiveCommand.giveItem`, its release position and velocity already worked out
+/// by [`toss`].
+#[derive(Debug, Clone)]
+pub(crate) struct GivenDrop {
+    pub(crate) toss: (Vec3, Vec3),
+    pub(crate) stack: ItemStack,
+    /// 整份放进背包后丢的假物品（`makeFakeItem`：永远捡不起来，下一刻到寿）；否则是放不下的
+    /// 那份（`setNoPickUpDelay`、`setTarget(玩家)`：只有这名玩家能马上捡起）。
+    ///
+    /// The fake item dropped after the whole stack fitted (`makeFakeItem`: never picked up,
+    /// gone next tick); otherwise the part that did not fit (`setNoPickUpDelay`,
+    /// `setTarget(player)`: only this player can pick it up, at once).
+    pub(crate) fake: bool,
+}
+
+impl GivenDrop {
+    /// 生成到 `region`；`owner` 是被给的玩家的 UUID。
+    ///
+    /// Spawn into `region`; `owner` is the UUID of the player given the item.
+    pub(crate) fn spawn(self, region: &mut Region, owner: [u8; 16]) {
+        let fake = self.fake;
+        spawn_tossed(region, self.toss, self.stack, |item| {
+            if fake {
+                item.pickup_delay = NEVER_PICK_UP;
+                item.age = FAKE_ITEM_AGE;
+            } else {
+                item.pickup_delay = 0;
+                item.target = Some(owner);
+            }
+        });
+    }
+}
+
+/// 主控执行只碰玩家的命令时，别的维度的玩家借在发起人那一份里，他自己的维度不一定借进来：
+/// 这时 `/give` 的掉落记在玩家身上（[`Player::pending_given_drops`]），等他回到自己的岛，
+/// 在这里按当时算好的位置和速度补生成。
+///
+/// While the master runs a player-only command, players of other dimensions are lent into
+/// the sender's share and their own dimension may not be lent in: `/give` then keeps the
+/// drops on the player ([`Player::pending_given_drops`]) and they spawn here, back on the
+/// player's own island, with the position and velocity worked out at the time.
+fn spawn_pending_given_drops(region: &mut Region) {
+    if region
+        .players
+        .values()
+        .all(|player| player.pending_given_drops.is_empty())
+    {
+        return;
+    }
+    let pending: Vec<([u8; 16], Vec<GivenDrop>)> = region
+        .players
+        .values_mut()
+        .filter(|player| !player.pending_given_drops.is_empty())
+        .map(|player| {
+            (
+                *player.uuid.as_bytes(),
+                std::mem::take(&mut player.pending_given_drops),
+            )
+        })
+        .collect();
+    for (owner, drops) in pending {
+        for drop in drops {
+            drop.spawn(region, owner);
+        }
+    }
+}
+
+/// `Player.aiStep` 按这一刻移动后的位置处理拾取和触碰。
+///
+/// Player.aiStep handles pickups and touches at the positions after entity movement.
+pub(crate) fn pickup_nearby(region: &mut Region) {
+    spawn_pending_given_drops(region);
+    // `Player.tick` 先减经验拾取冷却，再由玩家触碰实体。
+    // Player.tick decrements the experience cooldown before the player touches entities.
     for player in region.players.values_mut() {
         if player.take_xp_delay > 0 {
             player.take_xp_delay -= 1;
@@ -215,14 +382,11 @@ fn slime_touch(region: &mut Region, id: PlayerId, slime: mc_bamboo_blocks::entit
     }
 }
 
-/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
-/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
-/// `touch(entity)` 里调，没有近战范围判定。
+/// `SulfurCube.playerTouch`：吞了方块的方块怪被玩家挤开（`playerPush`），挤到了再烫玩家
+/// （HOT 原型的 `applyContactDamage`）。
 ///
-/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
-/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
-/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
-/// `SulfurCube.playerTouch` 里 HOT 原型的接触伤害。
+/// `SulfurCube.playerTouch`: a cube holding a block is squeezed away by the player
+/// (`playerPush`), then burns the player when squeezed (the HOT `applyContactDamage`).
 fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::entity::EntityUid) {
     let alive = region
         .players
@@ -236,6 +400,13 @@ fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::
     mc_bamboo_blocks::entity::mob::sulfur_cube::contact_player_touch(&mut world, cube, id.0);
 }
 
+/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
+/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
+/// `touch(entity)` 里调，没有近战范围判定。
+///
+/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
+/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
+/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
 fn puffer_touch(
     region: &mut Region,
     id: PlayerId,
@@ -268,7 +439,7 @@ fn puffer_touch(
     }
     let (mut level, ticks) = region.entity_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    mc_bamboo_blocks::entity::mob::fish::puffer_player_poison(&mut world, id.0, seconds);
+    mc_bamboo_blocks::entity::mob::fish::puffer_player_poison(&mut world, id.0, fish, seconds);
 }
 
 fn pickup_for(region: &mut Region, id: PlayerId) {
@@ -278,9 +449,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
-    let reach = player.bounding_box().inflate(1.0, 0.5, 1.0);
     let owner = *player.uuid.as_bytes();
     let creative = player.game_mode == GameMode::Creative;
+    let default_reach = player.bounding_box().inflate(1.0, 0.5, 1.0);
+    let reach = player
+        .riding
+        .vehicle
+        .and_then(|vehicle| crate::riding::pickup_reach(region, id, vehicle))
+        .unwrap_or(default_reach);
     // 官方 `Player.aiStep` 用一次 `Level.getEntities(this, aabb)` 按实体分区
     // 顺序（`SectionPos.asLong` 升序）取候选：经验球和非经验球都在这个顺序里，
     // 最后 `Util.getRandom(orbs, random)` 只挑一颗。`for_each_in_section_order`
@@ -402,15 +578,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
                 inventory::send_slot(player, &mut region.links, slot);
             }
         }
-        let shown = region
-            .edit_entity(entity_id, |entity| {
-                mc_bamboo_blocks::entity::take_stack(entity, left)
-            })
-            .unwrap_or(0);
-        entity_tracking::broadcast_take(region, entity_id, id, shown);
-        // 拿空了就 `discard`：和官方一样当场离表（`EntityStore::with_mut`），这一拍不再 tick。
-        // An emptied stack is discarded and, as in vanilla, leaves the table at once
-        // (`EntityStore::with_mut`) without ticking again this tick.
+        let empty = left.is_empty();
+        entity_tracking::broadcast_take(region, entity_id, id, original);
+        region.edit_entity(entity_id, |entity| {
+            mc_bamboo_blocks::entity::take_stack(entity, left);
+        });
+        if empty {
+            entity_tracking::remove_tracked(region, entity_id);
+        }
     }
     // 官方 `Player.aiStep` 把经验球单独收集起来，最后只碰一颗：
     // `Util.getRandom(list, this.random)` 在名单非空时取一次 `nextInt(size)`。
@@ -483,6 +658,7 @@ fn pickup_arrow(
     }
     entity_tracking::broadcast_take(region, uid, id, 1);
     region.edit_entity(uid, |entity| entity.removed = true);
+    entity_tracking::remove_tracked(region, uid);
 }
 
 fn changed_slots(before: &[ItemStack], inventory: &Inventory) -> Vec<usize> {
@@ -584,7 +760,7 @@ pub fn replay_arrow_pickup(
     // A picked-up arrow leaves the table at once; read it back from the departure
     // log as it was when it left (vanilla reads the removed arrow).
     region.entities.log_departures(true);
-    pickup_before_entities(&mut region);
+    pickup_nearby(&mut region);
     let mut departed = region.entities.log_departures(false);
     let entity = region
         .entities
@@ -653,6 +829,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_player_pushes_a_loaded_sulfur_cube_on_touch() {
+        use mc_bamboo_blocks::entity::mob::{MobType, sulfur_cube};
+        let id = PlayerId(104);
+        let mut region = Region::new(2, 20, false);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut player = Player::new(
+            id,
+            Uuid::nil(),
+            "Pusher".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            at,
+        );
+        player.motion.mark_loaded();
+        player.motion.known_movement = Vec3::new(0.5, 0.0, 0.0);
+        region.insert_player(player);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(1.0, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            sulfur_cube::equip_item(
+                me,
+                mob,
+                &mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIRT, 1),
+            )
+        })
+        .unwrap()
+        .unwrap();
+        let uid = region.entities.spawn(cube);
+        pickup_nearby(&mut region);
+        let entity = region.entities.get(uid).unwrap();
+        assert_eq!(entity.delta.x, 2.0 * f64::from(0.3_f32));
+        let mob = entity.kind.mob().unwrap();
+        assert_eq!(mob.sulfur_cube.push_sound_cooldown, 10);
+    }
+
     /// 膨胀到最高一档的河豚：玩家碰到它时掉血并中毒 120 刻。测试区域的难度是简单，
     /// `MobAttack` 按难度缩放：3 点变成 `3 / 2 + 1 = 2.5`。
     ///
@@ -685,7 +896,7 @@ mod tests {
         })
         .expect("a pufferfish is a mob");
         region.entities.spawn(fish);
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let player = &region.players[&id];
         assert_eq!(player.health.health, 17.5);
         assert!(
@@ -716,7 +927,7 @@ mod tests {
             Vec3::new(0.9, 64.0, 0.5),
         );
         region.entities.spawn(fish);
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let player = &region.players[&id];
         assert_eq!(player.health.health, 20.0);
         assert!(
@@ -776,7 +987,7 @@ mod tests {
             });
         }
         region.pending_triggers.clear();
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let fired: Vec<(i32, &str, serde_json::Value)> = region
             .pending_triggers
             .iter()
@@ -834,7 +1045,7 @@ mod tests {
         let creative = embed(Pickup::CreativeOnly, 0, &mut region);
         let ready = embed(Pickup::Allowed, 0, &mut region);
 
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         for stays in [refused, shaky, creative] {
             assert!(!region.entities.get(stays).unwrap().removed);
         }
@@ -851,7 +1062,7 @@ mod tests {
         );
 
         region.players.get_mut(&id).unwrap().game_mode = GameMode::Creative;
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         assert!(region.entities.get(creative).is_none(), "捡起的箭当场离表");
         assert_eq!(
             region.players[&id]

@@ -223,6 +223,17 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
+/// 捡物和存档都要查当时的主手与冷却记忆。
+/// Both pickup and saving consult the current hand and cooldown memory.
+pub(super) fn can_pick_up_loot(mob: &Mob) -> bool {
+    mob.allay.has_item_in_hand(mob)
+        && !mob.brain.as_ref().is_some_and(|brain| {
+            brain
+                .memories
+                .has(super::brain::memory::MemoryType::ItemPickupCooldownTicks)
+        })
+}
+
 /// 构造函数：`FlyingPathNavigation`（打不开门、能浮水、路径长 48）、
 /// `setCanPickUpLoot(true)` 和两个动态游戏事件监听者。
 pub(super) fn configure(mob: &mut Mob) {
@@ -354,7 +365,15 @@ pub(super) fn interact(
         && mob.allay.can_duplicate
     {
         set_duplication_cooldown(mob, DUPLICATION_COOLDOWN);
-        super::living::play_sound(me, mob, "minecraft:block.amethyst_block.chime", 2.0, 1.0);
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:block.amethyst_block.chime",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
         entity_event_18(mob);
         return Some(MobInteraction {
             result: InteractionResult::Success,
@@ -372,7 +391,15 @@ pub(super) fn interact(
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
         mob.equipment.set(EquipmentSlot::MainHand, one);
-        super::living::play_sound(me, mob, "minecraft:entity.allay.item_given", 2.0, 1.0);
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:entity.allay.item_given",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
         if let Some(brain) = mob.brain.as_mut() {
             brain.memories.set(
                 super::brain::memory::MemoryType::LikedPlayer,
@@ -396,7 +423,16 @@ pub(super) fn interact(
         let game_events = super::living::equip_event_kind(me, &held, &ItemStack::empty())
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
-        super::living::play_sound(me, mob, "minecraft:entity.allay.item_taken", 2.0, 1.0);
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:entity.allay.item_taken",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
+        super::swing::interact(me.tick_count, mob, &held);
         let thrown = mob.allay.remove_all();
         if let Some(brain) = mob.brain.as_mut() {
             brain
@@ -453,10 +489,7 @@ pub(super) fn custom_server_ai_step(
     // 大脑 + 活动重选），之后才 `VibrationSystem.Ticker.tick`，最后恐慌停舞。
     // `Allay.tick` on the server runs `PathfinderMob.tick` (brain + activity) first,
     // then `VibrationSystem.Ticker.tick`, then the panic stop.
-    if let Some(mut brain) = mob.brain.take() {
-        let replaced = brain.tick_by(me, mob, ctx, decision_gap.max(1));
-        mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-    }
+    super::brain::Brain::tick_attached(me, mob, ctx, decision_gap.max(1));
     if let Some(brain) = mob.brain.as_mut() {
         super::allay_ai::update_activity(brain);
     }
@@ -609,9 +642,7 @@ pub fn read_nbt(mob: &mut Mob, tag: &Tag) {
 pub(super) fn drop_equipment(mob: &mut Mob) -> (Vec<ItemStack>, Option<ItemStack>) {
     let inventory = mob.allay.remove_all();
     let held = mob.equipment.get(EquipmentSlot::MainHand);
-    if held.is_empty()
-        || crate::entity::arrow::enchantment_level(held, "minecraft:vanishing_curse") > 0
-    {
+    if held.is_empty() || crate::enchantment::item::prevents_equipment_drop(held) {
         return (inventory, None);
     }
     let held = held.clone();

@@ -39,7 +39,9 @@ impl CombatMemory {
     /// After `LivingEntity.hurtServer` accepts the damage.
     pub(crate) fn record_hurt(&mut self, source: &DamageSource, now: i32) {
         let tagged = |tag: &str| {
-            mc_bamboo_data::damage_type_id(source.kind.name())
+            source
+                .kind
+                .registry_id()
                 .is_some_and(|id| damage_type_tagged(tag, id))
         };
         // `resolveMobResponsibleForDamage` 只认 `LivingEntity`：砸人的下落方块不算。
@@ -95,6 +97,8 @@ impl CombatMemory {
         let hurt_by_fresh = now.wrapping_sub(self.last_hurt_by_mob_timestamp) <= HURT_BY_MEMORY;
         PlayerCombat {
             known_movement: Default::default(),
+            in_water: false,
+            in_powder_snow: false,
             vehicle: None,
             tick_count: now,
             last_hurt_by_mob: self.last_hurt_by_mob.filter(|_| hurt_by_fresh),

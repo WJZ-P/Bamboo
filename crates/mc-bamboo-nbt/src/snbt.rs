@@ -138,6 +138,7 @@ struct Parser<'a> {
     input: &'a [char],
     pos: usize,
     depth: u32,
+    missed_dot: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -146,6 +147,7 @@ impl<'a> Parser<'a> {
             input,
             pos: 0,
             depth: 0,
+            missed_dot: 0,
         }
     }
 
@@ -224,6 +226,12 @@ impl<'a> Parser<'a> {
             if let Some(tag) = self.try_integer() {
                 return Ok(tag);
             }
+            // 浮点分支先试，整数溢出时保留读到的最远位置。
+            // The float branch runs first. Keep its furthest failure on integer overflow.
+            if self.missed_dot > start {
+                self.pos = self.missed_dot;
+                return Err(self.error("expected '.'"));
+            }
             self.pos = start;
             return Err(self.error("could not parse number"));
         }
@@ -253,13 +261,14 @@ impl<'a> Parser<'a> {
         let after_sign = self.pos;
 
         // 整数部分 '.' [小数部分] [指数] [类型字母]
-        if let Some(whole) = self.try_decimal_run()
-            && self.try_char('.')
-        {
-            let fraction = self.try_decimal_run();
-            let exponent = self.try_exponent();
-            let suffix = self.try_float_suffix();
-            return build_float(sign, Some(&whole), fraction.as_deref(), exponent, suffix);
+        if let Some(whole) = self.try_decimal_run() {
+            if self.try_char('.') {
+                let fraction = self.try_decimal_run();
+                let exponent = self.try_exponent();
+                let suffix = self.try_float_suffix();
+                return build_float(sign, Some(&whole), fraction.as_deref(), exponent, suffix);
+            }
+            self.missed_dot = self.pos;
         }
 
         // '.' 小数部分 [指数] [类型字母]
@@ -625,6 +634,11 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        // 同一位置的失败保留最先尝试的终结符。
+        // Tied failures keep the first terminal attempted at this cursor.
+        if self.pos == self.input.len() && self.missed_dot == self.pos {
+            return Err(self.error("expected '.'"));
+        }
         self.expect_char('}')?;
         self.depth -= 1;
         Ok(Tag::Compound(entries))
@@ -707,13 +721,57 @@ impl<'a> Parser<'a> {
             return Ok(entries);
         }
         loop {
-            entries.push(self.parse_literal()?);
+            let start = self.pos;
+            let value = self.parse_literal().map_err(|error| {
+                // 同一位置多个分支失败时，官方保留最先尝试的终结符。数组前缀排在普通列表之前。
+                // At equal cursors the first failed terminal wins. The array prefix precedes a plain list.
+                if error.position == start
+                    && matches!(
+                        error.message.as_str(),
+                        "expected an unquoted string" | "unexpected end of input"
+                    )
+                {
+                    if entries.is_empty() {
+                        self.error("expected 'B'")
+                    } else {
+                        self.error("expected an unquoted string")
+                    }
+                } else {
+                    error
+                }
+            })?;
+            let end = self.pos;
+            entries.push(value);
             if self.try_char(',') {
                 self.skip_whitespace();
                 if self.peek_raw() == Some(']') {
                     break;
                 }
                 continue;
+            }
+            if self.peek_raw() != Some(']') {
+                // `array_prefix` 后先试分号，内置调用先试左括号，十进制数先试小数点。
+                // Prefixes try a semicolon, built-ins an opening parenthesis and decimals a point first.
+                let token = &self.input[start..end];
+                let expected = match token {
+                    ['B' | 'I' | 'L'] if entries.len() == 1 => ';',
+                    [first, ..]
+                        if !can_start_number(*first)
+                            && token.iter().copied().all(is_unquoted_string_char) =>
+                    {
+                        '('
+                    }
+                    [.., last]
+                        if last.is_ascii_digit()
+                            && token
+                                .iter()
+                                .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '_')) =>
+                    {
+                        '.'
+                    }
+                    _ => ',',
+                };
+                return Err(self.error(format!("expected '{expected}'")));
             }
             break;
         }
@@ -920,14 +978,18 @@ fn build_float(
         push_cleaned(&mut text, &digits);
     }
 
+    // 官方 `FloatTag.valueOf` / `DoubleTag.valueOf`：等于 0 的（含 `-0`）都换成共享的
+    // `ZERO`，负零留不下来。
+    // Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf` swap anything equal to 0 (`-0`
+    // included) for the shared `ZERO`, so a negative zero does not survive.
     match suffix {
         Some(TypeSuffix::Float) => {
             let value: f32 = text.parse().ok()?;
-            value.is_finite().then_some(Tag::Float(value))
+            value.is_finite().then_some(Tag::Float(value + 0.0))
         }
         Some(TypeSuffix::Double) | None => {
             let value: f64 = text.parse().ok()?;
-            value.is_finite().then_some(Tag::Double(value))
+            value.is_finite().then_some(Tag::Double(value + 0.0))
         }
         Some(TypeSuffix::Byte | TypeSuffix::Short | TypeSuffix::Int | TypeSuffix::Long) => None,
     }
@@ -1559,6 +1621,24 @@ mod tests {
         }
     }
 
+    /// 官方 `FloatTag.valueOf` / `DoubleTag.valueOf`：`-0.0d`、`-0f` 解析成正零。
+    ///
+    /// Vanilla `FloatTag.valueOf` / `DoubleTag.valueOf`: `-0.0d` and `-0f` parse as a
+    /// positive zero.
+    #[test]
+    fn negative_zero_parses_as_positive_zero() {
+        for input in ["-0.0d", "-0.0", "-0e5d"] {
+            let Tag::Double(value) = parse(input) else {
+                panic!("{input}");
+            };
+            assert!(value == 0.0 && value.is_sign_positive(), "{input}");
+        }
+        let Tag::Float(value) = parse("-0f") else {
+            panic!("-0f");
+        };
+        assert!(value == 0.0 && value.is_sign_positive());
+    }
+
     #[test]
     fn arguments_stop_after_one_literal() {
         let (tag, used) = parse_snbt_argument("{text:\"hi\"} rest").unwrap();
@@ -1574,6 +1654,36 @@ mod tests {
         assert_eq!(tag, Tag::String("hello world".into()));
         assert_eq!(used, "\"hello world\"".chars().count());
         assert!(parse_snbt_argument("{text:\"hi\"").is_err());
+    }
+
+    #[test]
+    fn decimal_overflow_reports_the_float_branch_cursor() {
+        for (input, position) in [
+            ("2147483648]", 10),
+            ("-2147483649", 11),
+            ("2_147_483_648", 13),
+        ] {
+            let error = parse_snbt_argument(input).unwrap_err();
+            assert_eq!(
+                (error.position, error.message.as_str()),
+                (position, "expected '.'")
+            );
+        }
+    }
+
+    #[test]
+    fn unfinished_map_after_decimal_preserves_the_first_failure() {
+        for input in ["{a:1", "{a:1 ", "{a:-11", "{a:{b:1"] {
+            let error = parse_snbt_argument(input).unwrap_err();
+            assert_eq!(error.position, input.len());
+            assert_eq!(error.message, "expected '.'");
+        }
+        for input in ["{a:1b", "{a:1,b:tail", "{a:1.0"] {
+            assert_ne!(
+                parse_snbt_argument(input).unwrap_err().message,
+                "expected '.'"
+            );
+        }
     }
 
     #[test]

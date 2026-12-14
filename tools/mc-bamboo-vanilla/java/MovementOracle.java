@@ -515,7 +515,22 @@ public final class MovementOracle {
         land(official, out, landing, "egg", Blocks.TURTLE_EGG.defaultBlockState()
                 .setValue(net.minecraft.world.level.block.TurtleEggBlock.EGGS, 2), 7.0, false);
         land(official, out, landing, "powder_snow", Blocks.POWDER_SNOW.defaultBlockState(), 8.0, false);
-        return 38;
+        List<Placed> barrier = List.of(new Placed(wall, Blocks.STONE.defaultBlockState()),
+                new Placed(wall.above(), Blocks.STONE.defaultBlockState()));
+        for (String state : List.of("sleep", "dimension", "impulse")) {
+            for (double distance : new double[]{1, 3, 20}) {
+                play(official, out, "validation_" + state + "_" + (int) distance, GameType.SURVIVAL,
+                        false, false, false, true, air, true, state.equals("sleep") ? List.of() : barrier,
+                        List.of(new Step(state, null, null, false), move(air.add(distance,0,0), false)));
+            }
+        }
+        List<Step> spin = new ArrayList<>();
+        spin.add(new Step("spin", null, null, false));
+        spin.add(move(air, false));
+        idle(spin, 82);
+        play(official, out, "validation_spin", GameType.SURVIVAL, false, false, false,
+                true, air, false, List.of(), spin);
+        return 48;
     }
 
     /**
@@ -928,6 +943,10 @@ public final class MovementOracle {
             switch (step.kind) {
                 case "vehicle" -> listener.handleMoveVehicle(new net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket(
                         net.minecraft.core.PositionAndRotation.of(step.target,0,0),step.onGround));
+                case "sleep" -> player.setSleepingPos(player.blockPosition());
+                case "dimension" -> setBoolean(player, "isChangingDimension", true);
+                case "impulse" -> player.applyPostImpulseGraceTime(10);
+                case "spin" -> player.startAutoSpinAttack(20, 0, ItemStack.EMPTY);
                 case "move" -> listener.handleMovePlayer(step.packet);
                 case "velocity" -> player.setDeltaMovement(step.target);
                 case "startGlide" -> {

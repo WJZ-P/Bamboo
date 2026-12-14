@@ -335,16 +335,19 @@ fn forceload_and_time_follow_the_source_dimension() {
 }
 
 /// 别的维度的玩家：主世界的 OP 给下界的玩家改模式（按目标所在的维度取那一份），
-/// `execute as @a run give @s` 给两名玩家各一颗钻石（只碰玩家的命令合池）。改坏确认：
-/// 不按目标的维度取时下界的玩家模式没变；不合池时下界的玩家没拿到钻石。
+/// `execute as @a run give @s` 给两名玩家各一颗钻石（`/give` 要玩家所在的世界，按目标的
+/// 维度取那一份），`execute as @a run xp add @s 1 levels` 给两名玩家各一级（只碰玩家的命令
+/// 合池）。改坏确认：不按目标的维度取时下界的玩家模式没变；不合池时下界的玩家没长等级。
 ///
 /// A player in another dimension: an op in the overworld changes the nether player's
-/// game mode (the target's own share), and `execute as @a run give @s` gives both
-/// players a diamond (player-only commands run pooled). Break-it: without routing the
-/// nether player's mode stays; without pooling the nether player gets no diamond.
+/// game mode (the target's own share), `execute as @a run give @s` gives both players a
+/// diamond (`/give` needs the player's own level, so it takes the target's share), and
+/// `execute as @a run xp add @s 1 levels` gives both a level (player-only commands run
+/// pooled). Break-it: without routing the nether player's mode stays; without pooling the
+/// nether player gains no level.
 #[test]
 fn players_in_other_dimensions_are_reached() {
-    fn reach(which: Option<DimBreak>) -> (bool, usize) {
+    fn reach(which: Option<DimBreak>) -> (bool, usize, usize) {
         let (mut server, client) = world_with_nether();
         let other = server.join_and_settle("Other");
         run(
@@ -360,6 +363,7 @@ fn players_in_other_dimensions_are_reached() {
                 &client,
                 "execute as @a run give @s minecraft:diamond",
             );
+            run(&mut server, &client, "execute as @a run xp add @s 1 levels");
         });
         let adventure = player_mut(&mut server, other.id).game_mode == GameMode::Adventure;
         let diamonds = [client.id, other.id]
@@ -372,16 +376,122 @@ fn players_in_other_dimensions_are_reached() {
                     .any(|stack| stack.item == mc_bamboo_data::items::DIAMOND)
             })
             .count();
-        (adventure, diamonds)
+        let levelled = [client.id, other.id]
+            .into_iter()
+            .filter(|&id| player_mut(&mut server, id).experience.level > 0)
+            .count();
+        (adventure, diamonds, levelled)
     }
-    assert_eq!(reach(None), (true, 2));
+    assert_eq!(reach(None), (true, 2, 2));
     assert!(
         !reach(Some(DimBreak::NoRoute)).0,
         "不按目标的维度取那一份没有被抓到"
     );
     assert_eq!(
-        reach(Some(DimBreak::NoPool)).1,
+        reach(Some(DimBreak::NoPool)).2,
         1,
         "只碰玩家的命令不合池没有被抓到"
     );
+}
+
+/// `/give` 给下界的玩家（只碰玩家的命令，合池执行，下界那一份没借进来）：放得下时的捡起声只有
+/// 同一维度的人听得到，站在主世界同一坐标上的发起人听不到；背包满时多出的那份记在玩家身上，
+/// 回到下界的岛后掉在他脚下，不落进主世界同一个坐标，也不丢。改坏确认（手动改坏，记在交接
+/// 记录）：不记在玩家身上时 70 个石头没了；不按维度筛听众时发起人也收到捡起声。
+///
+/// `/give` to a nether player (a player-only command, run pooled without the nether share):
+/// when the stack fits, only players of the same dimension hear the pickup sound, so the
+/// sender standing at the same coordinates in the overworld does not; with a full inventory
+/// the overflow is kept on the player and drops at their feet back on the nether island,
+/// neither in the overworld at the same coordinates nor lost. Break-it (by hand, noted in the
+/// handoff notes): without keeping it on the player the 70 stone are gone; without the
+/// dimension filter the sender hears the sound too.
+#[test]
+fn give_drops_and_sounds_stay_in_the_target_dimension() {
+    fn varint(mut value: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let pickup = varint(
+        u32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:entity.item.pickup",
+        )) + 1,
+    );
+    let hears = |frames: &[Frame]| {
+        frames_with_id(frames, clientbound::SOUND)
+            .iter()
+            .any(|frame| frame.body.starts_with(&pickup))
+    };
+    let (mut server, client) = world_with_nether();
+    let other = server.join_and_settle("Other");
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp Other 8.5 100 8.5",
+    );
+    wait_for_dim(&mut server, other.id, DimId::Nether);
+    // 发起人站到主世界里同一个坐标，同一刻再给。
+    // The sender steps onto the same coordinates in the overworld; the give follows in the
+    // same tick.
+    let give = |server: &mut Harness, count: i32| {
+        let at = player_mut(server, other.id).position();
+        client.take_frames();
+        other.take_frames();
+        server.request(
+            &client,
+            PlayRequest::unsigned_command(format!("tp Kitten {} {} {}", at.x, at.y, at.z)),
+        );
+        server.request(
+            &client,
+            PlayRequest::unsigned_command(format!("give Other minecraft:stone {count}")),
+        );
+        server.tick();
+        assert_eq!(dim_of_player(server, client.id), DimId::Overworld);
+        (client.take_frames(), other.take_frames())
+    };
+    let (sender, receiver) = give(&mut server, 1);
+    assert!(hears(&receiver), "被给的人要听到捡起声");
+    assert!(!hears(&sender), "别的维度的人不该听到捡起声");
+
+    {
+        // 生存模式：创造模式放不下的那份 `Inventory.add` 直接清掉。
+        // Survival: in creative `Inventory.add` simply clears what does not fit.
+        let player = player_mut(&mut server, other.id);
+        player.game_mode = GameMode::Survival;
+        for slot in 0..36 {
+            player.inventory.slots[crate::inventory::menu_slot(slot)] =
+                mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIRT, 64);
+        }
+    }
+    let uuid = *player_mut(&mut server, other.id).uuid.as_bytes();
+    give(&mut server, 70);
+    server.tick();
+    server.tick();
+    let dropped = |server: &mut Harness, dim: DimId| -> i32 {
+        let region = region_holding(server, dim, ChunkPos::new(0, 0));
+        region
+            .entities
+            .ids()
+            .into_iter()
+            .filter_map(|uid| region.entities.get(uid))
+            .filter_map(|entity| match &entity.kind {
+                mc_bamboo_blocks::entity::EntityKind::Item(item)
+                    if item.target == Some(uuid) && item.pickup_delay == 0 =>
+                {
+                    Some(item.stack.count)
+                }
+                _ => None,
+            })
+            .sum()
+    };
+    assert_eq!(dropped(&mut server, DimId::Nether), 70);
+    assert_eq!(dropped(&mut server, DimId::Overworld), 0);
 }

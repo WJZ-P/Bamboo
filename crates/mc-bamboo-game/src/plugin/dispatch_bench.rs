@@ -88,3 +88,101 @@ fn dispatch_bench() {
     measure!(PlayerAttackEntity, subject: black_box(subject));
     measure!(ItemPickup, entity: black_box(1), item: black_box(1), count: black_box(1));
 }
+
+#[test]
+#[ignore = "release 微基准 / release microbenchmark"]
+fn hot_dispatch_bench() {
+    let table = mc_bamboo_plugin::noop();
+    let lease = Lease::default();
+    // 只测冻结的监听表。空插件的启用钩子依赖世界调度器，这里没有世界。
+    // Measure the frozen listeners only. The enable hook needs a world scheduler.
+    const ROUNDS: u32 = 1_000_000;
+    macro_rules! measure {
+        ($kind:ident $(, $field:ident: $value:expr)*) => {{
+            let mut event = abi::$kind {
+                header: header::<abi::$kind>(),
+                $($field: $value,)*
+                ..Default::default()
+            };
+            assert!(table.listens(event.header.kind));
+            let mut run = || {
+                black_box(unsafe {
+                    table.dispatch(black_box(&mut event), &mut (), Some(black_box(&lease)))
+                });
+            };
+            for _ in 0..1024 {
+                run();
+            }
+            let before = table.plugins()[0].timing().1;
+            let start = Instant::now();
+            let (_, count) = crate::alloc_count::allocations(|| {
+                for _ in 0..ROUNDS {
+                    run();
+                }
+            });
+            let ns = start.elapsed().as_nanos() as f64 / f64::from(ROUNDS);
+            println!(
+                "{} dispatch={ns:.2} ns allocations={count} rounds={ROUNDS}",
+                stringify!($kind)
+            );
+            assert_eq!(table.plugins()[0].timing().1 - before, u64::from(ROUNDS));
+            assert_eq!(count, 0);
+        }};
+    }
+    measure!(AdvancementCriterion,advancement:abi::Str::borrowed("minecraft:story/root"),criterion:abi::Str::borrowed("crafting_table"));
+    measure!(AdvancementDone,advancement:abi::Str::borrowed("minecraft:story/root"));
+    measure!(PlayerOpenSign);
+    measure!(PlayerItemCooldown,group:abi::Str::borrowed("minecraft:goat_horn"));
+    measure!(PlayerLeashEntity);
+    measure!(PlayerUnleashEntity);
+    measure!(EntityUnleash);
+    measure!(EntityPotionEffect);
+    measure!(EntityKnockback);
+    measure!(EntityDropItem);
+    measure!(EntityToggleGlide);
+    measure!(EntityToggleSwim);
+    measure!(EntityInteract);
+    measure!(PlayerItemFrameChange);
+    measure!(PlayerNameEntity);
+    measure!(PlayerRiptide);
+    measure!(PlayerElytraBoost);
+    measure!(PlayerArmorChange);
+    measure!(PlayerSetSpawn);
+    measure!(PlayerStopUsingItem);
+    measure!(PotionSplash);
+    measure!(LingeringPotionSplash);
+    measure!(AreaEffectCloudApply);
+    measure!(ExpBottle);
+    measure!(FireworkExplode);
+    measure!(EntityPlace);
+    measure!(SheepDyeWool);
+    measure!(SheepRegrowWool);
+    measure!(SlimeSplit);
+    measure!(CreeperPower);
+    measure!(PigZap);
+    measure!(StriderTemperatureChange);
+    measure!(BatToggleSleep);
+    measure!(PiglinBarter);
+    measure!(VillagerCareerChange);
+    measure!(VillagerAcquireTrade);
+    measure!(VillagerReplenishTrade);
+    measure!(HorseJump);
+    measure!(EntityEnterLoveMode);
+    measure!(EntitySpellCast);
+    measure!(PlayerChangedMainHand);
+    measure!(PlayerReadyArrow);
+    measure!(PlayerVelocity);
+    measure!(PlayerFlowerPotManipulate);
+    measure!(PlayerMove);
+    measure!(PlayerTeleport);
+    measure!(ChangeDimension);
+    measure!(InventorySearch);
+    measure!(InventoryMoveItem);
+    measure!(InventoryPickupItem);
+    measure!(ClientOptions,language:abi::Str::borrowed("zh_cn"));
+    measure!(LocaleChange,previous:abi::Str::borrowed("en_us"),language:abi::Str::borrowed("zh_cn"));
+    measure!(ResourcePackStatus);
+    measure!(PlayerInput);
+    measure!(PlayerJump);
+    measure!(PlayerKick,reason:abi::Bytes::borrowed(&[8,0,1,65]));
+}

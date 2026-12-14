@@ -19,7 +19,7 @@ use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3, mth};
 use mc_bamboo_data::{BlockAncestor, PathType, blocks, tags::fluid_tags};
 
 use crate::{
-    entity::ctx::BlockView,
+    entity::{JavaRandom, ctx::BlockView},
     shape::{self, CollisionContext},
     state::BlockState,
 };
@@ -90,6 +90,11 @@ pub struct PathMob {
 }
 
 impl PathMob {
+    fn small_flier(&self) -> bool {
+        let b = self.bounding_box();
+        ((b.max_x - b.min_x) + (b.max_y - b.min_y) + (b.max_z - b.min_z)) / 3.0 < 1.0
+    }
+
     fn block_position(&self) -> BlockPos {
         BlockPos::containing(self.position)
     }
@@ -251,20 +256,48 @@ impl Node {
 /// 一条路径，官方 `Path`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path {
+    /// 寻路完成时的开放节点和目标。 / Open nodes and targets when the search finished.
+    pub debug: Option<std::sync::Arc<PathDebug>>,
     pub nodes: Vec<Node>,
-    pub next_node_index: usize,
+    /// 搜索预算和线上索引均为 32 位，留出调试数据指针的位置。
+    /// Both the search budget and wire index are 32-bit, leaving room for the debug pointer.
+    pub next_node_index: u32,
     pub target: BlockPos,
     pub dist_to_target: f32,
     pub reached: bool,
 }
 
+/// 只在订阅期间构造。 / Built only for subscribed searches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathDebug {
+    /// 尚未展开的节点，按堆顺序。 / Open nodes in heap order.
+    pub open: Vec<Node>,
+    /// 目标节点。 / Target nodes.
+    pub targets: Vec<Node>,
+}
+
 impl Path {
+    fn with_debug(mut self, search: &Search<'_>, targets: &[Target]) -> Self {
+        if search.view.debug_paths() {
+            self.debug = Some(std::sync::Arc::new(PathDebug {
+                open: search
+                    .heap
+                    .iter()
+                    .map(|&index| search.nodes[index])
+                    .collect(),
+                targets: targets.iter().map(|t| Node::new(t.x, t.y, t.z)).collect(),
+            }));
+        }
+        self
+    }
+
     fn new(nodes: Vec<Node>, target: BlockPos, reached: bool) -> Self {
         let dist_to_target = nodes.last().map_or(f32::MAX, |node| {
             node.distance_manhattan(target.x, target.y, target.z)
         });
         Self {
             nodes,
+            debug: None,
             next_node_index: 0,
             target,
             dist_to_target,
@@ -273,11 +306,16 @@ impl Path {
     }
 
     pub fn advance(&mut self) {
-        self.next_node_index += 1;
+        self.next_node_index = self.next_node_index.saturating_add(1);
+    }
+
+    /// 节点表下标。 / Index into the node list.
+    pub const fn next_index(&self) -> usize {
+        self.next_node_index as usize
     }
 
     pub fn is_done(&self) -> bool {
-        self.next_node_index >= self.nodes.len()
+        self.next_index() >= self.nodes.len()
     }
 
     pub fn node_count(&self) -> usize {
@@ -285,11 +323,11 @@ impl Path {
     }
 
     pub fn next_node(&self) -> &Node {
-        &self.nodes[self.next_node_index]
+        &self.nodes[self.next_index()]
     }
 
     pub fn next_node_pos(&self) -> BlockPos {
-        self.nodes[self.next_node_index].pos()
+        self.nodes[self.next_index()].pos()
     }
 
     pub fn end_node(&self) -> Option<&Node> {
@@ -308,7 +346,7 @@ impl Path {
     }
 
     pub fn next_entity_pos(&self, width: f32) -> Vec3 {
-        self.entity_pos_at_node(width, self.next_node_index)
+        self.entity_pos_at_node(width, self.next_index())
     }
 
     /// `Path.sameAs`：节点表按 `Node.equals`（坐标）相等。
@@ -324,11 +362,111 @@ impl Path {
     }
 }
 
+/// 对拍从真实生物的流体状态和导航取值，避免在夹具里重写求值器选择逻辑。
+/// Sample fluid state and navigation from the mob instead of duplicating evaluator selection.
+#[cfg(feature = "oracle-samples")]
+pub fn inputs_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+) -> Option<(PathMob, EvaluatorFlags)> {
+    entity.with_mob(|me, mob| {
+        let _ = super::motion::update_fluid_interaction(me, mob, view, None);
+        (
+            super::living::nav_mob_own(me, mob, view).path,
+            mob.navigation.flags,
+        )
+    })
+}
+
+/// 走乘客刻实际的借用和归还流程，读取骑手发起寻路时用的快照。
+/// Use the passenger tick's borrow and restore sequence to sample a rider request.
+#[cfg(feature = "oracle-samples")]
+pub fn mounted_inputs_for_oracle(
+    view: &dyn BlockView,
+    rider: &mut crate::entity::Entity,
+    vehicle: &mut crate::entity::Entity,
+) -> Option<(PathMob, EvaluatorFlags, bool)> {
+    use crate::entity::riding;
+    inputs_for_oracle(view, vehicle)?;
+    inputs_for_oracle(view, rider)?;
+    let borrowed = riding::begin_nav_borrow(rider, vehicle, view);
+    let inputs = rider.kind.mob().map(|mob| {
+        (
+            super::living::nav_mob(rider, mob, view).path,
+            mob.navigation.flags,
+            borrowed,
+        )
+    });
+    if borrowed {
+        let _ = riding::end_nav_borrow(rider);
+    }
+    inputs
+}
+
+/// 对拍时按实际生物的包围盒取路径类型和惩罚，包括未入堆的格子。
+/// Sample mob-sized path types and penalties even for cells never put on the heap.
+#[cfg(feature = "oracle-samples")]
+pub fn walk_samples_for_oracle(
+    view: &dyn BlockView,
+    request: &PathRequest,
+    positions: impl Iterator<Item = BlockPos>,
+) -> Vec<[i32; 5]> {
+    let search = Search::new(view, request.mob, request.flags);
+    positions
+        .map(|pos| {
+            let kind = search.path_type_of_mob(pos.x, pos.y, pos.z);
+            [
+                pos.x,
+                pos.y,
+                pos.z,
+                kind as i32,
+                search.malus(kind).to_bits() as i32,
+            ]
+        })
+        .collect()
+}
+
+/// 让对拍中的僵尸按实际流程获得破门能力。
+/// Enable the door-breaking goal and its navigation flag together.
+#[cfg(feature = "oracle-samples")]
+pub fn enable_break_doors_for_oracle(mob: &mut super::Mob) {
+    super::zombie_spawn::set_can_break_doors(mob, true);
+}
+
+/// 分别取传感器找到的驱赶物和候选目标的评分。
+/// Sample the sensed repellent and the walk-target scores independently of path costs.
+#[cfg(feature = "oracle-samples")]
+pub fn walk_targets_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+    targets: impl Iterator<Item = BlockPos>,
+) -> Option<Vec<i64>> {
+    let origin = entity.block_position();
+    let mob = entity.kind.mob_mut()?;
+    let repellent = match mob.mob_type {
+        super::MobType::Hoglin => {
+            mob.hoglin.nearest_repellent = super::hoglin_ai::find_nearest_repellent(view, origin);
+            mob.hoglin.nearest_repellent
+        }
+        super::MobType::Piglin => super::piglin_ai::find_nearest_repellent(view, origin),
+        _ => None,
+    };
+    let mut values = vec![repellent.map_or(i64::MIN, BlockPos::pack)];
+    values
+        .extend(targets.map(|pos| {
+            i64::from(super::goals::walk_target_value(mob, view, pos).to_bits() as i32)
+        }));
+    Some(values)
+}
+
 /// 寻路请求：起点由生物快照决定，终点一个格子。以后独立的寻路阶段按它去重。
 ///
 /// A path request; a later dedicated pathfinding phase can deduplicate on it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathRequest {
+    /// 小型飞行生物在提交请求时用实体随机源选定的起点。
+    /// A small flier's start, chosen with its own random before queueing.
+    pub fly_start: Option<BlockPos>,
     pub mob: PathMob,
     pub flags: EvaluatorFlags,
     pub target: BlockPos,
@@ -336,6 +474,17 @@ pub struct PathRequest {
     pub reach_range: i32,
     pub max_visited_nodes: i32,
     pub max_visited_nodes_multiplier: f32,
+}
+
+impl PathRequest {
+    /// 在实体刻选择飞行起点，挂起和重放都不能重复取随机数。
+    /// Choose the flying start on the entity tick. Queuing and replay must not draw again.
+    pub(super) fn prepare_fly_start(&mut self, view: &dyn BlockView, random: &mut JavaRandom) {
+        if self.flags.fly && self.mob.small_flier() {
+            let search = Search::new(view, self.mob, self.flags);
+            self.fly_start = Some(search.fly_origin(Some(random)));
+        }
+    }
 }
 
 /// 多目标寻路请求：对应官方 `PathFinder.findPath(PathNavigationRegion, Mob, Set<BlockPos>, ...)`。
@@ -565,12 +714,25 @@ pub fn find_path(view: &dyn BlockView, request: &PathRequest) -> Option<Path> {
 
 /// 同 [`find_path`]，另外返回 `PathFinder.run` 弹出的节点数（A* 展开数）。
 pub fn find_path_with_nodes(view: &dyn BlockView, request: &PathRequest) -> (Option<Path>, u64) {
+    find_path_with_random(view, request, None)
+}
+
+/// 同步寻路可以直接取实体随机数，独立寻路阶段直接用预选的起点。
+/// Synchronous navigation draws from the mob. Queued work uses the selected start.
+pub fn find_path_with_random(
+    view: &dyn BlockView,
+    request: &PathRequest,
+    random: Option<&mut JavaRandom>,
+) -> (Option<Path>, u64) {
     super::timing::span!(Path);
     let mut search = Search::new(view, request.mob, request.flags);
     let start = if request.flags.swim.is_some() {
         search.swim_start()
     } else if request.flags.fly {
-        search.fly_start()
+        let at = request
+            .fly_start
+            .unwrap_or_else(|| search.fly_origin(random));
+        search.get_start_node(at)
     } else {
         search.get_start()
     };
@@ -607,7 +769,7 @@ pub fn find_path_with_nodes(view: &dyn BlockView, request: &PathRequest) -> (Opt
     };
     let chain = search.reconstruct(best);
     (
-        Some(Path::new(chain, request.target, target.reached)),
+        Some(Path::new(chain, request.target, target.reached).with_debug(&search, &[target])),
         visited,
     )
 }
@@ -631,7 +793,8 @@ pub fn find_path_to_targets(
     let start = if request.flags.swim.is_some() {
         search.swim_start()
     } else if request.flags.fly {
-        search.fly_start()
+        let at = search.fly_origin(None);
+        search.get_start_node(at)
     } else {
         search.get_start()
     };
@@ -697,7 +860,7 @@ pub fn find_path_to_targets(
                 best = Some(path);
             }
         }
-        return best;
+        return best.map(|path| path.with_debug(&search, &targets));
     }
     // 未达任一目标：按 `(dist_to_target as f64, node_count)` 取最小，并列保留遍历序第一个。
     let mut best: Option<Path> = None;
@@ -714,7 +877,7 @@ pub fn find_path_to_targets(
             best = Some(path);
         }
     }
-    best
+    best.map(|path| path.with_debug(&search, &targets))
 }
 
 /// Guava `Sets.newHashSetWithExpectedSize(expected)` -> `Maps.capacity(expected)` ->
@@ -2063,17 +2226,9 @@ impl Search<'_> {
 }
 
 impl Search<'_> {
-    /// `FlyNodeEvaluator.getStart`：不在水里时 `floor(y + 0.5)`；起点不可用就看包围盒四角。
-    /// 官方在小体型（`getSize() < 1.0`）时还会用实体随机源抽十个候选，鹦鹉的
-    /// `getSize()` 是 0.633，本该走那一条；寻路请求里没有实体随机源，这里只试四角，
-    /// 官方那三次一组取数没有复现（见 README 已知限制）。
-    ///
-    /// `FlyNodeEvaluator.getStart`: `floor(y + 0.5)` out of water, falling back to the
-    /// box corners. Vanilla also samples ten candidates from the entity random for small
-    /// mobs (`getSize() < 1.0`); a parrot's `getSize()` is 0.633, so it should take that
-    /// branch, but the path request has no entity random and only the four corners are
-    /// tried here (see the README known limits).
-    fn fly_start(&mut self) -> usize {
+    /// `FlyNodeEvaluator.getStart`。小型生物按需抽取最多十个点，其余看包围盒四角。
+    /// Small mobs sample up to ten points lazily. Larger mobs try the box corners.
+    fn fly_origin(&self, random: Option<&mut JavaRandom>) -> BlockPos {
         let mob = self.mob;
         let start_y = if self.flags.can_float && mob.in_water {
             let mut y = mth::floor(mob.position.y);
@@ -2093,6 +2248,30 @@ impl Search<'_> {
         );
         if !self.fly_can_start_at(start) {
             let bounds = mob.bounding_box();
+            if mob.small_flier() {
+                let Some(random) = random else { return start };
+                let expand = |size: f64| (f64::from(1.1_f32) - size).max(0.0);
+                let area = bounds.inflate(
+                    expand(bounds.max_x - bounds.min_x),
+                    expand(bounds.max_y - bounds.min_y),
+                    expand(bounds.max_z - bounds.min_z),
+                );
+                let mut sample = |min, max| {
+                    let lo = mth::floor(min);
+                    lo + random.next_int_bounded(mth::floor(max) - lo + 1)
+                };
+                for _ in 0..10 {
+                    let pos = BlockPos::new(
+                        sample(area.min_x, area.max_x),
+                        sample(area.min_y, area.max_y),
+                        sample(area.min_z, area.max_z),
+                    );
+                    if self.fly_can_start_at(pos) {
+                        return pos;
+                    }
+                }
+                return start;
+            }
             let block_y = mth::floor(mob.position.y);
             let corners = [
                 (bounds.min_x, bounds.min_z),
@@ -2103,17 +2282,17 @@ impl Search<'_> {
             for (x, z) in corners {
                 let pos = BlockPos::new(mth::floor(x), block_y, mth::floor(z));
                 if self.fly_can_start_at(pos) {
-                    return self.get_start_node(pos);
+                    return pos;
                 }
             }
         }
-        self.get_start_node(start)
+        start
     }
 
     /// `FlyNodeEvaluator.canStartAt`：只要求代价非负，不排除 `OPEN`。
     ///
     /// `FlyNodeEvaluator.canStartAt`: only a non-negative malus, `OPEN` included.
-    fn fly_can_start_at(&mut self, pos: BlockPos) -> bool {
+    fn fly_can_start_at(&self, pos: BlockPos) -> bool {
         let path_type = self.cached_path_type(pos.x, pos.y, pos.z);
         self.malus(path_type) >= 0.0
     }

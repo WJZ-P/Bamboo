@@ -791,10 +791,12 @@ fn is_banner_item(item: i32) -> bool {
 /// 一个物品栈上某个组件的生效值，官方的 `ItemStack.get`。
 pub(crate) fn resolved(stack: &ItemStack, kind: i32) -> Option<ComponentValue> {
     match mc_bamboo_protocol::components::ComponentPatch::from_opaque(stack) {
-        Ok(patch) => defaults::resolve(stack.item, &patch, kind).cloned(),
+        Ok(patch) => {
+            defaults::resolve_in_world(stack.item, &patch, kind).map(std::borrow::Cow::into_owned)
+        }
         // 客户端的组件在进背包前会经过 `validate_stack`；真解不开时按默认组件算，
         // 不让配方查找把世界线程带崩。
-        Err(_) => defaults::of_item(stack.item).get(kind).cloned(),
+        Err(_) => defaults::default_in_world(stack.item, kind).map(std::borrow::Cow::into_owned),
     }
 }
 

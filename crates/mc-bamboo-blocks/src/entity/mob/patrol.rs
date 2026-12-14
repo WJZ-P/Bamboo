@@ -2,13 +2,11 @@
 //!
 //! 每隔 `12000 + nextInt(1200)` 刻、白天、五分之一概率、离随机玩家 24–47 格处，
 //! 按区域难度刷一支掠夺者巡逻队：队长带灾厄旗帜、随机巡逻目标，其余是跟随者。
-//! 假世界没有村庄数据，[`tick`] 按任务要求跳过 `isCloseToVillage`，见文档。
 //!
 //! `PatrolSpawner` (vanilla `net.minecraft.world.level.levelgen.PatrolSpawner`):
 //! every `12000 + nextInt(1200)` ticks, in daylight, one chance in five, 24–47
 //! blocks from a random player, spawn a patrol sized by the regional difficulty —
 //! a leader with the ominous banner and a random patrol target, plus followers.
-//! Test worlds have no villages, so [`tick`] skips `isCloseToVillage` as required.
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::registries::biome;
@@ -58,8 +56,7 @@ pub const EARLY_GAME_END: i64 = 120000;
 /// 取数顺序照官方：`nextInt(1200)` 重排计时、`nextInt(5)` 定这一次是否尝试、
 /// `nextInt(playerCount)` 选玩家、`x/z` 各两次（`nextInt(24)` 再 `nextBoolean()`），
 /// 每个成员落地之后 `nextInt(5) - nextInt(5)` 平移，队长另外用实体随机源取两次
-/// `nextInt(1000)` 找巡逻目标，`finalizeSpawn` 用世界随机源。`isCloseToVillage`
-/// 被跳过（Bamboo 没有村庄），位置由 [`crate::Level::can_pillager_patrol_spawn`]
+/// `nextInt(1000)` 找巡逻目标，`finalizeSpawn` 用世界随机源。位置由 [`crate::Level::can_pillager_patrol_spawn`]
 /// 和 [`crate::Level::patrol_chunks_loaded`] 负责。
 ///
 /// Vanilla `PatrolSpawner.tick(level, spawnEnemies)`. Draws follow the official
@@ -67,8 +64,7 @@ pub const EARLY_GAME_END: i64 = 120000;
 /// `nextInt(playerCount)` picks a player, two draws per axis (`nextInt(24)` then
 /// `nextBoolean()`), a `nextInt(5) - nextInt(5)` shift after each member, two
 /// `nextInt(1000)` from the entity random for the leader's patrol target, and
-/// `finalizeSpawn` from the world random. `isCloseToVillage` is skipped (Bamboo
-/// has no villages); the position gates live in
+/// `finalizeSpawn` from the world random. The position gates live in
 /// [`crate::Level::can_pillager_patrol_spawn`] and
 /// [`crate::Level::patrol_chunks_loaded`].
 pub fn tick(world: &mut World, spawner: &mut PatrolSpawner, facts: PatrolFacts) {
@@ -93,22 +89,22 @@ pub fn tick(world: &mut World, spawner: &mut PatrolSpawner, facts: PatrolFacts) 
     // `level.players()`：全部玩家都算进 playerCount，旁观者被选中后跳过。
     // `level.players()`: every player counts toward playerCount; a picked
     // spectator is skipped afterwards.
-    let mut players: Vec<(Vec3, bool)> = Vec::new();
-    BlockView::for_each_player(world, &mut |player| {
-        players.push((player.position, player.spectator));
+    let mut players = Vec::new();
+    world.level().patrol_players(&mut |order, pos, spectator| {
+        players.push((order, pos, spectator));
     });
     if players.is_empty() {
         return;
     }
     let index = world.random().next_int(players.len() as i32) as usize;
-    let (position, spectator) = players[index];
+    let (_, position, spectator) = *players.select_nth_unstable_by_key(index, |p| p.0).1;
     if spectator {
         return;
     }
-    // `isCloseToVillage(player.blockPosition(), 2)`：Bamboo 没有村庄检测，按任务跳过。
-    // `isCloseToVillage(player.blockPosition(), 2)`: no village detection in Bamboo,
-    // skipped as the task requires.
     let base = BlockPos::containing(position);
+    if world.level().poi_is_close_to_village(base, 2) {
+        return;
+    }
     let x = (24 + world.random().next_int(24)) * sign(world.random().next_boolean());
     let z = (24 + world.random().next_int(24)) * sign(world.random().next_boolean());
     let mut pos = BlockPos::new(base.x + x, base.y, base.z + z);

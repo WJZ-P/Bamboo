@@ -18,38 +18,39 @@ pub fn parse_bool(reader: &mut StringReader) -> Result<Value, ParseError> {
 }
 
 pub fn parse_integer(reader: &mut StringReader, min: i32, max: i32) -> Result<Value, ParseError> {
+    let start = reader.cursor();
     let value = reader.read_int()?;
-    check_integer_range(value, min, max)?;
-    Ok(Value::Integer(value))
-}
-
-fn check_integer_range(value: i32, min: i32, max: i32) -> Result<(), ParseError> {
     if value < min {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
             "argument.integer.low",
             [ErrorArg::Int(min.into()), ErrorArg::Int(value.into())],
         ));
     }
     if value > max {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
-            "argument.integer.high",
+            "argument.integer.big",
             [ErrorArg::Int(max.into()), ErrorArg::Int(value.into())],
         ));
     }
-    Ok(())
+    Ok(Value::Integer(value))
 }
 
 pub fn parse_long(reader: &mut StringReader, min: i64, max: i64) -> Result<Value, ParseError> {
+    let start = reader.cursor();
     let value = reader.read_long()?;
     if value < min {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
             "argument.long.low",
             [ErrorArg::Int(min), ErrorArg::Int(value)],
         ));
     }
     if value > max {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
-            "argument.long.high",
+            "argument.long.big",
             [ErrorArg::Int(max), ErrorArg::Int(value)],
         ));
     }
@@ -83,16 +84,19 @@ pub fn parse_float(reader: &mut StringReader, min: f32, max: f32) -> Result<Valu
 }
 
 pub fn parse_double(reader: &mut StringReader, min: f64, max: f64) -> Result<Value, ParseError> {
+    let start = reader.cursor();
     let value = reader.read_double()?;
     if value < min {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
             "argument.double.low",
             [ErrorArg::Float(min), ErrorArg::Float(value)],
         ));
     }
     if value > max {
+        reader.set_cursor(start);
         return Err(ParseError::with_args(
-            "argument.double.high",
+            "argument.double.big",
             [ErrorArg::Float(max), ErrorArg::Float(value)],
         ));
     }
@@ -204,8 +208,22 @@ mod tests {
 
         let mut reader = StringReader::new("11");
         let error = parse_integer(&mut reader, 1, 10).unwrap_err();
-        assert_eq!(error.key, "argument.integer.high");
+        assert_eq!(error.key, "argument.integer.big");
         assert_eq!(error.args, [ErrorArg::Int(10), ErrorArg::Int(11)]);
+    }
+
+    #[test]
+    fn numeric_range_errors_point_at_the_argument_start() {
+        for number in ["0", "11"] {
+            let mut reader = StringReader::new(&format!("n {number}"));
+            reader.set_cursor(2);
+            assert!(parse_integer(&mut reader, 1, 10).is_err());
+            assert_eq!(reader.cursor(), 2);
+            assert!(parse_long(&mut reader, 1, 10).is_err());
+            assert_eq!(reader.cursor(), 2);
+            assert!(parse_double(&mut reader, 1.0, 10.0).is_err());
+            assert_eq!(reader.cursor(), 2);
+        }
     }
 
     #[test]

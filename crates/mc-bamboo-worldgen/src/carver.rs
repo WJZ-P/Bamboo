@@ -7,7 +7,7 @@
 //! `WorldgenRandom` 是旧随机源；隧道内部用 `SingleThreadedRandomSource`，和
 //! `LegacyRandomSource` 的取数序列完全一致，只是 `setSeed` 的常量不同。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
 use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, blocks};
@@ -15,11 +15,12 @@ use serde_json::Value;
 
 use crate::{
     aquifer::Aquifer,
-    biome_manager::{BiomeManager, ClimateCache},
+    biome::{BiomeSource, TheEndBiomeSource},
+    biome_manager::BiomeManager,
     biome_region::BiomeGetter,
     density::NoiseRegistry,
     material::MaterialRules,
-    math::{floor, java_floor_div},
+    math::floor,
     random::{PositionalFactory, Random, WorldgenRandom},
     sampler::Context,
     settings::{Samplers as RouterSamplers, Settings},
@@ -44,9 +45,9 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
 /// `generateCarvers` 用到的全部配置，按种子无关，可以放进 `Generator`。
 #[derive(Debug)]
 pub struct Carvers {
-    configs: HashMap<String, Carver>,
-    /// 群系注册表 ID → carver ID 列表。
-    per_biome: Vec<Vec<String>>,
+    // 各群系按声明顺序共享定义，下标决定随机种子。
+    // Biomes share definitions in declaration order. The index determines the seed.
+    per_biome: Vec<Vec<Arc<Carver>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +58,17 @@ enum FloatProvider {
 }
 
 impl FloatProvider {
+    fn bounded(self, lower: f32, upper: f32) -> Result<Self, String> {
+        let (min, max) = match self {
+            Self::Constant(n) => (n, n),
+            Self::Uniform { min, max } | Self::Trapezoid { min, max, .. } => (min, max),
+        };
+        if !(lower <= min && min <= max && max <= upper) {
+            return Err(format!("float provider outside [{lower},{upper}]"));
+        }
+        Ok(self)
+    }
+
     fn parse(value: Option<&Value>) -> Result<Self, String> {
         let value = value.ok_or("missing float provider")?;
         if let Some(number) = value.as_f64() {
@@ -160,6 +172,9 @@ impl Anchor {
         for (name, kind) in [("absolute", 0), ("above_bottom", 1), ("below_top", 2)] {
             if let Some(offset) = object.get(name).and_then(Value::as_i64) {
                 let offset = i32::try_from(offset).map_err(|_| "anchor out of range")?;
+                if !(-2032..=2031).contains(&offset) {
+                    return Err(format!("vertical anchor out of range: {offset}"));
+                }
                 return Ok(match kind {
                     0 => Self::Absolute(offset),
                     1 => Self::AboveBottom(offset),
@@ -184,7 +199,7 @@ impl Anchor {
 
 #[derive(Debug, Clone)]
 enum HeightProvider {
-    Constant(i32),
+    Constant(Anchor),
     Uniform { min: Anchor, max: Anchor },
 }
 
@@ -193,10 +208,13 @@ impl HeightProvider {
         let object = value
             .as_object()
             .ok_or("height provider must be an object")?;
+        if !object.contains_key("type") {
+            return Anchor::parse(value).map(Self::Constant);
+        }
         match string(object, "type")? {
-            "minecraft:constant" => Ok(Self::Constant(
-                Anchor::parse(object.get("value").ok_or("missing value")?)?.resolve(0, 0),
-            )),
+            "minecraft:constant" => Ok(Self::Constant(Anchor::parse(
+                object.get("value").ok_or("missing value")?,
+            )?)),
             "minecraft:uniform" => Ok(Self::Uniform {
                 min: Anchor::parse(object.get("min_inclusive").ok_or("missing min_inclusive")?)?,
                 max: Anchor::parse(object.get("max_inclusive").ok_or("missing max_inclusive")?)?,
@@ -207,7 +225,7 @@ impl HeightProvider {
 
     fn sample(&self, random: &Random, min_y: i32, height: i32) -> i32 {
         match *self {
-            Self::Constant(value) => value,
+            Self::Constant(value) => value.resolve(min_y, height),
             Self::Uniform { min, max } => {
                 let low = min.resolve(min_y, height);
                 let high = max.resolve(min_y, height);
@@ -258,13 +276,27 @@ impl Carver {
     fn parse(value: &Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("carver must be an object")?;
         let probability = float(object, "probability")?;
+        if !(0.0..=1.0).contains(&probability) {
+            return Err("carver probability outside [0,1]".into());
+        }
         let y = HeightProvider::parse(object.get("y").ok_or("missing y")?)?;
         match string(object, "type")? {
             "minecraft:cave" => Ok(Self::Cave {
                 probability,
                 y,
-                count: IntProvider::parse(object.get("count").ok_or("missing count")?)?,
-                thickness: FloatProvider::parse(object.get("thickness"))?,
+                count: {
+                    let count = IntProvider::parse(object.get("count").ok_or("missing count")?)?;
+                    let (min, max) = match count {
+                        IntProvider::Constant(n) => (n, n),
+                        IntProvider::Uniform { min, max }
+                        | IntProvider::VeryBiasedToBottom { min, max } => (min, max),
+                    };
+                    if min < 0 || max < min || max - min == i32::MAX {
+                        return Err("invalid carver count range".into());
+                    }
+                    count
+                },
+                thickness: FloatProvider::parse(object.get("thickness"))?.bounded(0.0, f32::MAX)?,
                 weird_thickness_bias: object
                     .get("weird_thickness_bias")
                     .and_then(Value::as_bool)
@@ -284,7 +316,7 @@ impl Carver {
                     Some(value) => FloatProvider::parse(Some(value))?,
                     None => FloatProvider::Constant(1.0),
                 },
-                floor_level: FloatProvider::parse(object.get("floor_level"))?,
+                floor_level: FloatProvider::parse(object.get("floor_level"))?.bounded(-1.0, 1.0)?,
             }),
             "minecraft:canyon" => {
                 let shape = object
@@ -298,7 +330,13 @@ impl Carver {
                     shape: CanyonShape {
                         distance_factor: FloatProvider::parse(shape.get("distance_factor"))?,
                         thickness: FloatProvider::parse(shape.get("thickness"))?,
-                        width_smoothness: integer(shape, "width_smoothness")?,
+                        width_smoothness: {
+                            let n = integer(shape, "width_smoothness")?;
+                            if n < 1 {
+                                return Err("width_smoothness must be positive".into());
+                            }
+                            n
+                        },
                         horizontal_radius_factor: FloatProvider::parse(
                             shape.get("horizontal_radius_factor"),
                         )?,
@@ -419,8 +457,23 @@ impl TunnelRandom {
 }
 
 impl Carvers {
+    fn end_has_carvers(&self, source: &TheEndBiomeSource, id: impl Fn(&str) -> u32) -> bool {
+        source.possible_biomes().into_iter().any(|name| {
+            self.per_biome
+                .get(id(name) as usize)
+                .is_some_and(|list| !list.is_empty())
+        })
+    }
+
     /// 从 `worldgen.json` 的 `carver` 和 `biome_carvers` 解析。
     pub fn compile(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::compile_with_biomes(root, None)
+    }
+
+    pub(crate) fn compile_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        registry: Option<&crate::biome_registry::BiomeRegistry>,
+    ) -> Result<Self, String> {
         let configs = root
             .get("carver")
             .and_then(Value::as_object)
@@ -431,31 +484,32 @@ impl Carvers {
             .ok_or("missing worldgen field biome_carvers")?;
         let mut parsed = HashMap::with_capacity(configs.len());
         for (id, value) in configs {
-            parsed.insert(id.clone(), Carver::parse(value)?);
+            parsed.insert(
+                id.as_str(),
+                Arc::new(Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?),
+            );
         }
-        let names = mc_bamboo_data::registries::biome::NAMES;
-        let mut per_biome = vec![Vec::new(); names.len()];
+        let count = registry.map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+            table.count()
+        });
+        let mut per_biome = vec![Vec::new(); count as usize];
         for (name, value) in biomes {
-            let id = names
-                .iter()
-                .position(|entry| *entry == name)
-                .ok_or_else(|| format!("unknown biome {name}"))?;
+            let id = crate::biome_registry::resolve(registry, name)? as usize;
             let list = value
                 .as_array()
                 .ok_or("biome carvers must be a list")?
                 .iter()
                 .map(|item| {
-                    item.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "carver id must be a string".to_owned())
+                    let key = item.as_str().ok_or("carver id must be a string")?;
+                    parsed
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown carver {key}"))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             per_biome[id] = list;
         }
-        Ok(Self {
-            configs: parsed,
-            per_biome,
-        })
+        Ok(Self { per_biome })
     }
 
     /// `generateCarvers` 加 `applyCarvingMask`。
@@ -476,20 +530,17 @@ impl Carvers {
         seed: i64,
         post_processing: &mut Vec<(i32, i32, i32)>,
     ) -> Result<(), String> {
+        // 末地查询没有状态。多噪声源即使没有雕刻器也要更新上次命中的叶节点。
+        // End queries are stateless. Multi-noise queries must still update the last matched leaf.
+        if let BiomeSource::TheEnd(source) = biome_manager.source()
+            && !self.end_has_carvers(source, |name| biome_manager.id(name))
+        {
+            return Ok(());
+        }
         let min_y = settings.min_y;
         let height = settings.height;
         let max_y = min_y + height - 1 - 7;
         let mut mask = CarvingMask::new(min_y + 1, max_y);
-        // 邻域只在 y=0 这一层问 quart 群系：offset -8..=8 对应 quart 坐标
-        // chunk*4-32 .. chunk*4+32，共 65×65 格，按 quart 坐标缓存气候参数。
-        let mut climate = ClimateCache::new(
-            chunk_x.wrapping_mul(4).wrapping_sub(32),
-            0,
-            chunk_z.wrapping_mul(4).wrapping_sub(32),
-            65,
-            1,
-            65,
-        );
         // 初值不影响结果：每个 (邻域, carver) 都会重新 setLargeFeatureSeed。
         let worldgen_random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
         // `generateCarvers` 的邻域是硬编码的 -8..=8，不是 `getRange()` 的 4。
@@ -498,27 +549,14 @@ impl Carvers {
                 let neighbor_x = chunk_x + offset_x;
                 let neighbor_z = chunk_z + offset_z;
                 // `WorldGenRegion` 为 null 走 `getBiomeGenerationSettingsForCarver`。
-                let quart_x = java_floor_div(neighbor_x * 16, 4);
-                let quart_z = java_floor_div(neighbor_z * 16, 4);
-                let biome = biome_manager.noise_biome_cached(
-                    router,
-                    &mut Context::uncached(),
-                    quart_x,
-                    0,
-                    quart_z,
-                    &mut climate,
-                );
+                let biome = biome_manager.carver_biome(router, neighbor_x, neighbor_z);
 
                 let list = self
                     .per_biome
                     .get(biome as usize)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                for (index, id) in list.iter().enumerate() {
-                    let carver = self
-                        .configs
-                        .get(id)
-                        .ok_or_else(|| format!("unknown carver {id}"))?;
+                for (index, carver) in list.iter().enumerate() {
                     worldgen_random.set_large_feature_seed(
                         seed.wrapping_add(index as i64),
                         neighbor_x,
@@ -1143,4 +1181,63 @@ fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, S
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok())
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::biome_manager::biome_id;
+    use mc_bamboo_data::registries::biome;
+
+    #[test]
+    fn biome_carvers_bind_shared_holders_in_seed_order() {
+        let data = crate::Worldgen::shared().unwrap();
+        let mut root = serde_json::Map::new();
+        root.insert("carver".into(), data.raw()["carver"].clone());
+        root.insert(
+            "biome_carvers".into(),
+            serde_json::json!({
+                "minecraft:plains": ["minecraft:canyon", "minecraft:cave"],
+                "minecraft:desert": ["minecraft:cave", "minecraft:canyon"]
+            }),
+        );
+        let bound = Carvers::compile(&root).unwrap();
+        let plains = &bound.per_biome[biome::PLAINS as usize];
+        let desert = &bound.per_biome[biome::DESERT as usize];
+        assert!(matches!(*plains[0], Carver::Canyon { .. }));
+        assert!(matches!(*plains[1], Carver::Cave { .. }));
+        assert!(Arc::ptr_eq(&plains[0], &desert[1]));
+        assert!(Arc::ptr_eq(&plains[1], &desert[0]));
+        root["biome_carvers"]["minecraft:desert"][0] = "probe:missing".into();
+        assert!(
+            Carvers::compile(&root)
+                .unwrap_err()
+                .contains("probe:missing")
+        );
+    }
+
+    #[test]
+    fn end_checks_all_possible_carver_lists() {
+        let source = TheEndBiomeSource {
+            end: "minecraft:the_end".into(),
+            highlands: "minecraft:end_highlands".into(),
+            midlands: "minecraft:end_midlands".into(),
+            islands: "minecraft:small_end_islands".into(),
+            barrens: "minecraft:end_barrens".into(),
+        };
+        let mut carvers = Carvers {
+            per_biome: vec![vec![]; biome::NAMES.len()],
+        };
+        let cave = Arc::new(
+            Carver::parse(&crate::Worldgen::shared().unwrap().raw()["carver"]["minecraft:cave"])
+                .unwrap(),
+        );
+        assert!(!carvers.end_has_carvers(&source, biome_id));
+        for name in source.possible_biomes() {
+            let id = biome_id(name) as usize;
+            carvers.per_biome[id].push(Arc::clone(&cave));
+            assert!(carvers.end_has_carvers(&source, biome_id), "{name}");
+            carvers.per_biome[id].clear();
+        }
+    }
 }

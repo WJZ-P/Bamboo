@@ -17,7 +17,7 @@ use mc_bamboo_data::registries::{attribute, mob_effect};
 use mc_bamboo_nbt::Tag;
 
 use super::{
-    CowSoundVariant, CowVariant, MobType,
+    MobType,
     attributes::{Attribute, Attributes, Modifier, Operation},
     effects::{EffectInstance, EffectMap},
     living,
@@ -285,6 +285,8 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `SulfurCube.canPickUpLoot()` = `!hasBodyItem()`，存档写的是覆写后的值。
         let can_pick_up_loot = if mob.mob_type == MobType::SulfurCube {
             !super::sulfur_cube::has_body_item(mob)
+        } else if mob.mob_type == MobType::Allay {
+            super::allay::can_pick_up_loot(mob)
         } else {
             mob.can_pick_up_loot
         };
@@ -484,8 +486,8 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
     if mob.mob_type == MobType::ZombieNautilus {
         // `VariantUtils.writeVariant`：僵尸鹦鹉螺的 `variant` 键。
         // `VariantUtils.writeVariant`: the zombie nautilus's `variant` key.
-        let name = super::nautilus::Variant::from_id(mob.nautilus.variant).name();
-        put(&mut out, "variant", Tag::String(name.to_owned()));
+        let name = super::nautilus::variant_key(mob.nautilus.variant);
+        put(&mut out, "variant", Tag::String(name.into_owned()));
     }
     if mob.mob_type == MobType::Wolf {
         write_wolf(&mut out, mob);
@@ -599,7 +601,7 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         put(
             &mut out,
             "variant",
-            Tag::String(mob.frog.variant.key().to_owned()),
+            Tag::String(super::frog::variant_key(mob.frog.variant).into_owned()),
         );
     }
     if mob.mob_type == MobType::SkeletonHorse {
@@ -687,17 +689,11 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         put(&mut out, "EggLayTime", Tag::Int(mob.egg_time));
     }
     if matches!(mob.mob_type, MobType::Cow | MobType::Pig | MobType::Chicken) {
-        put(
-            &mut out,
-            "variant",
-            Tag::String(mob.variant.name().to_owned()),
-        );
-        let sound = match mob.mob_type {
-            MobType::Pig => mob.pig_sound_variant.name(),
-            MobType::Chicken => mob.chicken_sound_variant.name(),
-            _ => mob.sound_variant.name(),
-        };
-        put(&mut out, "sound_variant", Tag::String(sound.to_owned()));
+        let farm = super::farm_variant::coat_name(mob.mob_type, mob.variant);
+        put(&mut out, "variant", Tag::String(farm.into_owned()));
+        let sound =
+            super::farm_variant::sound_name(mob.mob_type, super::farm_variant::sound_of(mob));
+        put(&mut out, "sound_variant", Tag::String(sound.into_owned()));
     }
     super::equine::save(mob, &mut out)?;
     // ---- Zombie ----
@@ -788,6 +784,9 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         mannequin.write(&mut out)?;
     }
     for (key, value) in &mob.passthrough {
+        if key == "Owner" && mob.tame.owner.is_some() {
+            continue;
+        }
         out.retain(|(existing, _)| existing != key);
         out.push((key.clone(), value.clone()));
     }
@@ -891,13 +890,16 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         // `Entity.load`：`Tags` 逐个加进 `HashSet`，按它的遍历顺序、去重。
         // `Entity.load`: `Tags` go into a `HashSet` one by one, in its iteration order and
         // deduplicated.
-        mob.tags = crate::archive::entity::read_tags(tag);
+        mob.tags = me.tag_capacity.read(tag::field(tag, "Tags"));
         // `AbstractCubeMob.readAdditionalSaveData`：`setSize(Size + 1, false)` 在
         // `super.readAdditionalSaveData` 之前，后面读到的 `attributes` 和 `Health` 盖在它上面。
         // `AbstractCubeMob.readAdditionalSaveData`: `setSize(Size + 1, false)` runs ahead of
         // `super.readAdditionalSaveData`, so the saved `attributes` and `Health` land on top.
         if mob.mob_type.is_cube_mob() {
-            let size = tag::int_or(tag, "Size", 0).saturating_add(1);
+            // Java 的 `int` 加法：`Size` 是 `Integer.MAX_VALUE` 时绕回最小值，夹成 1。
+            // Java `int` addition: an `Integer.MAX_VALUE` size wraps to the minimum and
+            // clamps to 1.
+            let size = tag::int_or(tag, "Size", 0).wrapping_add(1);
             if mob.mob_type == MobType::SulfurCube {
                 super::sulfur_cube::set_size(me, mob, size, false);
             } else {
@@ -1050,9 +1052,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let timeout = tag::int_or(tag, super::happy_ghast::STILL_TIMEOUT_KEY, 0);
             mob.happy_ghast.set_still_timeout(timeout);
         }
-        if mob.mob_type == MobType::Creaking {
-            mob.creaking.home_pos =
-                tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag);
+        if mob.mob_type == MobType::Creaking
+            && let Some(home) = tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag)
+        {
+            super::creaking::bind(mob, home);
         }
         if mob.mob_type == MobType::SulfurCube {
             let state = &mut mob.sulfur_cube;
@@ -1099,9 +1102,9 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         }
         if mob.mob_type == MobType::ZombieNautilus
             && let Some(variant) =
-                tag::string_or(tag, "variant").and_then(super::nautilus::Variant::from_name)
+                tag::string_or(tag, "variant").and_then(super::nautilus::variant_id)
         {
-            mob.nautilus.variant = variant.registry_id();
+            mob.nautilus.variant = variant;
         }
         if mob.mob_type == MobType::Wolf {
             read_wolf(mob, tag);
@@ -1121,8 +1124,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         if mob.mob_type == MobType::Frog {
             // `Frog.readAdditionalSaveData`：读不出品种就保留原来的。
             // `Frog.readAdditionalSaveData`: an unreadable variant keeps the current one.
-            if let Some(variant) =
-                tag::string_or(tag, "variant").and_then(super::frog::Variant::from_name)
+            if let Some(variant) = tag::string_or(tag, "variant").and_then(super::frog::variant_id)
             {
                 mob.frog.variant = variant;
             }
@@ -1251,26 +1253,19 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             mob.egg_time = tag::int_or(tag, "EggLayTime", mob.egg_time);
         }
         if matches!(mob.mob_type, MobType::Cow | MobType::Pig | MobType::Chicken) {
-            if let Some(variant) = tag::string_or(tag, "variant").and_then(|name| {
-                if mob.mob_type != MobType::Cow && !name.contains(':') {
-                    CowVariant::from_name(&format!("minecraft:{name}"))
-                } else {
-                    CowVariant::from_name(name)
-                }
-            }) {
+            // `VariantUtils.readVariant`：按当前世界的表找键，找不到时保留原值。
+            // `VariantUtils.readVariant`: look the key up in the bound world's table and keep
+            // the current value when it is missing.
+            let kind = mob.mob_type;
+            if let Some(variant) = tag::string_or(tag, "variant")
+                .and_then(|name| super::farm_variant::coat_id(kind, name))
+            {
                 mob.variant = variant;
             }
-            let sound = tag::string_or(tag, "sound_variant");
-            if mob.mob_type == MobType::Chicken {
-                if let Some(variant) = sound.and_then(super::chicken::SoundVariant::from_name) {
-                    mob.chicken_sound_variant = variant;
-                }
-            } else if mob.mob_type == MobType::Pig {
-                if let Some(variant) = sound.and_then(super::pig::SoundVariant::from_name) {
-                    mob.pig_sound_variant = variant;
-                }
-            } else if let Some(variant) = sound.and_then(CowSoundVariant::from_name) {
-                mob.sound_variant = variant;
+            if let Some(sound) = tag::string_or(tag, "sound_variant")
+                .and_then(|name| super::farm_variant::sound_id(kind, name))
+            {
+                super::farm_variant::set_sound(mob, sound);
             }
         }
         // ---- AbstractFish / Salmon / TropicalFish / Pufferfish ----
@@ -1367,7 +1362,12 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         mob.passthrough = match tag {
             Tag::Compound(entries) => entries
                 .iter()
-                .filter(|(key, _)| PASSTHROUGH.contains(&key.as_str()))
+                .filter(|(key, value)| {
+                    PASSTHROUGH.contains(&key.as_str())
+                        || (key == "Owner"
+                            && matches!(value, Tag::String(_))
+                            && super::tame::is_tamable(mob.mob_type))
+                })
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -1629,7 +1629,11 @@ fn write_tame(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
 fn write_wolf(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
     let wolf = &mob.wolf;
     put(out, "CollarColor", Tag::Byte(wolf.collar as i8));
-    put(out, "variant", Tag::String(wolf.variant_name().to_owned()));
+    put(
+        out,
+        "variant",
+        Tag::String(wolf.variant_name().into_owned()),
+    );
     put(out, "anger_end_time", Tag::Long(wolf.anger_end_time));
     if let Some(target) = &wolf.angry_at {
         put(out, "angry_at", uuid_tag(target));
@@ -1637,15 +1641,15 @@ fn write_wolf(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
     put(
         out,
         "sound_variant",
-        Tag::String(wolf.sound_variant_name().to_owned()),
+        Tag::String(wolf.sound_variant_name().into_owned()),
     );
 }
 
 /// `TamableAnimal.readAdditionalSaveData`：有主人就 `setTame(true, false)`，
 /// 没有就 `setTame(false, true)`（带副作用，狼的最大生命回到 8）；坐姿跟着 `Sitting`。
-/// 旧版按名字存的主人（`OldUsersConverter`）不转换。
+/// 旧存档中的字符串主人交给区块接收方解析。在此之前保留狼存档里的最大生命。
 ///
-/// `TamableAnimal.readAdditionalSaveData`; legacy name-based owners are not converted.
+/// Defer legacy owner strings until column delivery. Preserve a wolf's saved maximum health meanwhile.
 fn read_tame(mob: &mut super::Mob, tag: &Tag) {
     match uuid_field(tag, "Owner") {
         Some(owner) => {
@@ -1654,7 +1658,7 @@ fn read_tame(mob: &mut super::Mob, tag: &Tag) {
         }
         None => {
             mob.tame.owner = None;
-            super::tame::set_tame(mob, false, true);
+            super::tame::set_tame(mob, false, tag::string_or(tag, "Owner").is_none());
         }
     }
     mob.tame.ordered_to_sit = tag::bool_or(tag, "Sitting", false);

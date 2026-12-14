@@ -194,3 +194,34 @@ pub(crate) fn sound_only(
 ) -> Result<(), CommandFail> {
     run(port, region, id, parsed, sounds::MASTER)
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_protocol::packet::{ClientboundPacket, play::Sound};
+
+    use crate::command::test_support::Scene;
+
+    /// 不写坐标时音源是命令来源的位置（`CommandSourceStack.getPosition()`），`execute positioned`
+    /// 换过的也算：和直接写同一个坐标发出的包只差末尾 8 字节的随机种子。
+    ///
+    /// Without a position the sound plays at the command source's position
+    /// (`CommandSourceStack.getPosition()`), including one moved by `execute positioned`: the
+    /// packet matches the one with that position written out, except for the trailing 8-byte
+    /// seed.
+    #[test]
+    fn the_default_position_follows_execute_positioned() {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        let sound = |scene: &Scene| {
+            let packets: Vec<Vec<u8>> = scene.packets(0, Sound::ID).map(<[u8]>::to_vec).collect();
+            assert_eq!(packets.len(), 1);
+            let body = &packets[0];
+            body[..body.len() - 8].to_vec()
+        };
+        scene.run("execute positioned 3 -50 4 run playsound minecraft:block.stone.break master @s");
+        let moved = sound(&scene);
+        scene.run("playsound minecraft:block.stone.break master @s 3 -50 4");
+        assert_eq!(moved, sound(&scene));
+        scene.run("playsound minecraft:block.stone.break master @s");
+        assert_ne!(moved, sound(&scene));
+    }
+}

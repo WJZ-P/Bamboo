@@ -65,6 +65,18 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
 
 fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<String> {
     let tree = region.global.data.advancements.tree();
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::ADVANCEMENT_DONE)
+        && let Some(p) = region.players.get(&player)
+    {
+        crate::plugin::advancement_done(
+            &mut region.plugins,
+            region.global.time.0,
+            p,
+            &tree.nodes[index].id,
+        );
+    }
     let rewards = tree.nodes[index].advancement.rewards.clone();
     // 官方 `AdvancementRewards.grant` 的顺序：经验 → 战利品表 → 配方 → 函数。
     if rewards.experience != 0 {
@@ -84,7 +96,7 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
             .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
         params.this_entity =
             crate::command::predicate_view::advancement_player_view(region, player, true);
-        let level = crate::command::predicate_view::CommandLevel { region };
+        let level = crate::command::predicate_view::CommandLevel::new(region);
         params.level = Some(&level);
         let stacks = table.get_random_items_with_seed(
             &params,
@@ -149,13 +161,17 @@ pub(crate) struct Reward {
     generation: Arc<DataGeneration>,
     owner: uuid::Uuid,
     sender: Bound,
+    /// 规范的函数名，追踪时用。 / The canonical function id, for tracing.
+    function: Box<str>,
     body: Arc<[Entry]>,
 }
 
 impl Reward {
     fn capture(world: &impl Dims, id: PlayerId, key: &str) -> Option<Self> {
         let generation = &world.here().global.data;
-        let body = generation.functions.function(key)?.instantiate(None).ok()?;
+        let function = generation.functions.function(key)?;
+        let body = function.instantiate(None).ok()?;
+        let function = function.id.clone();
         let owner = world.holder(Entity::Player(id)).players.get(&id)?.uuid;
         let source = source::Source {
             dim: Some(world.player_dim(id)),
@@ -164,11 +180,13 @@ impl Reward {
         Some(Self {
             generation: Arc::clone(generation),
             owner,
+            function,
             body,
             sender: Bound {
                 id,
                 source,
                 silent: true,
+                traced: false,
                 permission: Some(datapack::DEFAULT_FUNCTION_PERMISSION),
             },
         })
@@ -210,7 +228,13 @@ impl Reward {
     }
 
     fn queue(self) {
-        exec::queue_call(self.body, self.sender, Callback::EMPTY, false);
+        exec::queue_call(
+            &self.function,
+            self.body,
+            self.sender,
+            Callback::EMPTY,
+            false,
+        );
     }
 
     fn run(self, port: &mut GlobalPort<'_>, world: &mut CommandWorld<'_>) {

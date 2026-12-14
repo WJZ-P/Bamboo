@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_data::{
     dimension::DimensionFacts,
+    items,
     registries::{biome, entity_type},
     spawning::MobCategory,
 };
@@ -27,7 +28,9 @@ struct DimensionCase {
     floor: u32,
     floors: Vec<i32>,
     roof: Option<i32>,
-    fortress_pieces: Vec<[i32; 6]>,
+    structure: Option<String>,
+    pieces: Vec<[i32; 6]>,
+    underwater: bool,
     charged: bool,
     category: String,
     seed: i64,
@@ -69,7 +72,11 @@ pub(super) struct Coverage {
 }
 
 impl Coverage {
-    pub(super) fn replay_dimension(&mut self, value: Value) -> Result<Option<String>, String> {
+    pub(super) fn replay_dimension(
+        &mut self,
+        value: Value,
+        broken: bool,
+    ) -> Result<Option<String>, String> {
         let case: DimensionCase =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         let biome = biome::NAMES
@@ -81,6 +88,13 @@ impl Coverage {
             .find(|category| category.facts().name == case.category)
             .ok_or_else(|| format!("unknown category {}", case.category))?;
         let [cx, cz] = case.chunk;
+        // 水域场景跑 1024 刻，别的 256 刻。
+        // Water scenes run 1024 ticks, the others 256.
+        let expected = if case.floor == mc_bamboo_data::blocks::WATER {
+            1024
+        } else {
+            256
+        };
         let steps = replay_dimension_spawns(&DimensionSpawnScene {
             dim: dimension(&case.dimension)?,
             biome,
@@ -88,12 +102,24 @@ impl Coverage {
             floor: case.floor,
             floors: case.floors,
             roof: case.roof,
-            fortress_pieces: case.fortress_pieces,
+            structure: case
+                .structure
+                .filter(|_| !(broken && case.name == "outpost_gap")),
+            pieces: case.pieces,
+            underwater: case.underwater,
             charged: case.charged,
             category,
             seed: case.seed,
             steps: case.steps.len(),
         })?;
+        if steps.len() != expected || steps.len() != case.steps.len() {
+            return Err(format!(
+                "{}: expected {expected} ticks, got {}/{}",
+                case.name,
+                case.steps.len(),
+                steps.len()
+            ));
+        }
         self.ticks += steps.len();
         self.dimensions.insert(
             case.name.clone(),
@@ -158,8 +184,17 @@ impl Coverage {
             "fortress_brick_gap",
             "fortress_plain_gap",
             "fortress_outside",
+            "bastion",
+            "outpost_piece",
+            "outpost_gap",
+            "monument_piece",
+            "monument_gap",
+            "hut_piece",
             "end_main",
             "end_outer",
+            "river",
+            "frozen_river",
+            "ocean",
         ] {
             if self.dimensions.get(name).is_none_or(Vec::is_empty) {
                 return Err(format!("dimension spawn fixture {name} had no spawns"));
@@ -191,15 +226,57 @@ impl Coverage {
                 }
             }
         }
+        for (name, kind) in [
+            ("outpost_piece", entity_type::PILLAGER),
+            ("outpost_gap", entity_type::PILLAGER),
+            ("hut_piece", entity_type::WITCH),
+            ("monument_piece", entity_type::GUARDIAN),
+            ("monument_gap", entity_type::GUARDIAN),
+        ] {
+            let rows = &self.dimensions[name];
+            if rows.iter().any(|row| row.0 != kind) {
+                return Err(format!("{name} spawned an unexpected type: {rows:?}"));
+            }
+            println!("natural-spawn: {name} {} entities", rows.len());
+        }
+        let pillagers = &self.dimensions["outpost_piece"];
+        let captains = pillagers
+            .iter()
+            .filter(|row| matches!(row.3, Some((true, true, _))))
+            .count();
+        let patrol_ok = pillagers.iter().all(
+            |row| matches!(row.3, Some((leader, captain, items::CROSSBOW)) if leader == captain),
+        );
+        if captains == 0 || captains == pillagers.len() || !patrol_ok {
+            return Err(format!(
+                "outpost did not exercise both leader outcomes: {pillagers:?}"
+            ));
+        }
+        println!(
+            "natural-spawn: {captains} captains in {} outpost pillagers",
+            pillagers.len()
+        );
+        if self
+            .dimensions
+            .get("hut_gap")
+            .is_none_or(|rows| !rows.is_empty())
+            || self.dimensions["outpost_gap"] != *pillagers
+            || self.dimensions["monument_gap"] != self.dimensions["monument_piece"]
+        {
+            return Err("structure fixtures did not distinguish full and piece bounds".to_owned());
+        }
+        if self.dimensions["bastion"] != self.dimensions["crimson_forest"] {
+            return Err("bastion did not fall back to the biome table".to_owned());
+        }
         if self.portals.get("portal_hit").is_none_or(|rows| {
-            !rows.contains(&(entity_type::ZOMBIFIED_PIGLIN, [1.5, 64.0, 1.5], 300))
+            !rows.contains(&(entity_type::ZOMBIFIED_PIGLIN, [1.5, 64.0, 1.5], 300, None))
         }) {
             return Err(
                 "portal fixture did not spawn a zombified piglin on the portal floor".to_owned(),
             );
         }
         if self.portals.get("portal_chicken").is_none_or(|rows| {
-            !rows.contains(&(entity_type::CHICKEN, [1.5, 64.0, 4.5], 300))
+            !rows.contains(&(entity_type::CHICKEN, [1.5, 64.0, 4.5], 300, None))
                 || !rows
                     .iter()
                     .any(|row| row.0 == entity_type::ZOMBIFIED_PIGLIN && row.2 == 300)

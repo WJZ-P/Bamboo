@@ -51,7 +51,7 @@ const LOG_TAIL: usize = 60;
 /// `--show` 的默认值。
 const DEFAULT_SHOW: usize = 3;
 
-const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--redstone-cache]";
+const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--biome <biome>] [--redstone-cache]";
 
 /// 不比较的内容。每一条都有原因，第 4 章要求排除的内容进最后的报告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,13 +154,9 @@ impl Rule {
                 "tick delay: the player's random source picked it, position and type are compared"
             }
             Self::CommandTick => "tick: command blocks run commands, out of scope",
-            Self::TimerTick => {
-                "tick: growth, hatching and time of day timers are out of scope (eggs, creaking hearts)"
-            }
+            Self::TimerTick => "tick: creaking heart timers are out of scope",
             Self::EntityTick => "tick: only entities trigger or read this tick, none are simulated",
-            Self::EntityRandomTick => {
-                "random tick: it spawns entities (turtles hatching, piglins from portals)"
-            }
+            Self::EntityRandomTick => "random tick: nether portals spawning piglins",
             Self::EntityTrigger => {
                 "scope: plates, detector rails, tripwires, targets, sculk sensors, lightning rods \
                  and primed TNT need entities, projectiles, vibrations or lightning"
@@ -206,18 +202,13 @@ fn rule_of_class(table: &[(BlockAncestor, Rule)], name: &str) -> Option<Rule> {
 }
 
 /// 不在范围里的随机刻：这些类的 random 题不比较，chunk 题要随机刻到它们时整题排除。
-const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] = &[
-    (BlockAncestor::TurtleEggBlock, Rule::EntityRandomTick),
-    (BlockAncestor::NetherPortalBlock, Rule::EntityRandomTick),
-];
+const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] =
+    &[(BlockAncestor::NetherPortalBlock, Rule::EntityRandomTick)];
 
 /// 第 1 章第 5 条以外的计划刻：这些方块排的刻不比较，它们的 `tick` 题也不比较，
 /// `settle` 或 flow 题往后跑时执行它们的话整题排除。以后做了其中某一种时，把它从表里删掉，比较就打开了。
 const OUT_OF_SCOPE_TICKS: &[(BlockAncestor, Rule)] = &[
     (BlockAncestor::CommandBlock, Rule::CommandTick),
-    (BlockAncestor::FrogspawnBlock, Rule::TimerTick),
-    (BlockAncestor::SnifferEggBlock, Rule::TimerTick),
-    (BlockAncestor::DriedGhastBlock, Rule::TimerTick),
     (BlockAncestor::CreakingHeartBlock, Rule::TimerTick),
     (BlockAncestor::DetectorRailBlock, Rule::EntityTick),
 ];
@@ -304,7 +295,7 @@ impl Options {
         while let Some(&arg) = args.next() {
             match arg {
                 "--cases" | "--seed" | "--only" | "--case" | "--weather" | "--clock-ticks"
-                | "--dimension" => {
+                | "--dimension" | "--biome" => {
                     let value = args.next().ok_or(USAGE)?;
                     options
                         .forwarded
@@ -355,6 +346,7 @@ impl Options {
                 || pair[0] == "--weather"
                 || pair[0] == "--clock-ticks"
                 || pair[0] == "--dimension"
+                || pair[0] == "--biome"
             {
                 args.extend_from_slice(pair);
             }
@@ -487,12 +479,108 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
     for batch in weather_batches {
         run_batch(&command, &options, batch)?;
     }
+    if let Some(batch) = turtle_egg_batch(&options, other_dimension) {
+        run_batch(&command, &options, batch)?;
+    }
+    for batch in biome_batches(&options, other_dimension) {
+        run_batch(&command, &options, batch)?;
+    }
     Ok(())
 }
 
+fn extra_batch_for(options: &Options, other_dimension: bool, names: &[&str]) -> bool {
+    !other_dimension
+        && options
+            .forwarded
+            .chunks(2)
+            .all(|pair| match pair[0].as_str() {
+                "--weather" | "--clock-ticks" | "--biome" | "--case" => false,
+                "--only" => names.contains(&pair[1].as_str()),
+                _ => true,
+            })
+}
+
+/// 18000 刻的夜间批还没到海龟蛋必定开裂的时间。
+/// The regular night batch at 18000 precedes the guaranteed turtle egg hatch window.
+fn turtle_egg_batch(options: &Options, other_dimension: bool) -> Option<Vec<String>> {
+    extra_batch_for(
+        options,
+        other_dimension,
+        &["turtle_egg", "minecraft:turtle_egg", "TurtleEggBlock"],
+    )
+    .then(|| {
+        let mut batch = vec![
+            "--clock-ticks".to_owned(),
+            "21500".to_owned(),
+            "--only".to_owned(),
+            "turtle_egg".to_owned(),
+        ];
+        if !options.forwarded.chunks(2).any(|pair| pair[0] == "--cases") {
+            batch.extend(["--cases".to_owned(), "1000".to_owned()]);
+        }
+        batch
+    })
+}
+
+/// 骨粉在草方块上长的花按 `Level.getBiome` 挑，平原批只覆盖平原的花表。花表不同的另外九种
+/// 群系（`#can_spawn_from_bone_meal` 展开后各不相同：普通森林、温暖、桦木林、樱花林、繁花森林、
+/// 草甸、苍白之园、沼泽，加上一朵花也没有的恶地）各跑一批只出草方块的题。
+///
+/// Bone meal on grass picks its flowers by `Level.getBiome`, and the plains batches cover only
+/// the plains list. Nine more biomes whose expanded `#can_spawn_from_bone_meal` lists all differ
+/// (default forest, warm, birch forest, cherry grove, flower forest, meadow, pale garden, swamp,
+/// and flowerless badlands) each get a batch of grass-only cases.
+const BONE_MEAL_FLOWER_BIOMES: [&str; 9] = [
+    "dark_forest",
+    "jungle",
+    "birch_forest",
+    "cherry_grove",
+    "flower_forest",
+    "meadow",
+    "pale_garden",
+    "swamp",
+    "badlands",
+];
+
+/// 群系批：只在没指定维度、天气、时钟、群系和单题，`--only` 也没有或者就是草方块时加。题数没
+/// 指定时每批 1000 道随机题，长花的固定题每批都跑。
+///
+/// The biome batches, added only without an explicit dimension, weather, clock, biome or single
+/// case, and when `--only` is absent or names grass. Without `--cases` each batch draws 1000
+/// random cases; the fixed flower cases always run.
+fn biome_batches(options: &Options, other_dimension: bool) -> Vec<Vec<String>> {
+    if !extra_batch_for(
+        options,
+        other_dimension,
+        &["grass_block", "minecraft:grass_block", "GrassBlock"],
+    ) {
+        return Vec::new();
+    }
+    let cases = !options.forwarded.chunks(2).any(|pair| pair[0] == "--cases");
+    BONE_MEAL_FLOWER_BIOMES
+        .iter()
+        .map(|biome| {
+            let mut batch = vec![
+                "--biome".to_owned(),
+                (*biome).to_owned(),
+                "--only".to_owned(),
+                "grass_block".to_owned(),
+            ];
+            if cases {
+                batch.extend(["--cases".to_owned(), "1000".to_owned()]);
+            }
+            batch
+        })
+        .collect()
+}
+
 fn run_batch(command: &Command, options: &Options, extra: Vec<String>) -> Result<(), String> {
-    let mut java_args = options.java_args();
-    java_args.extend(extra);
+    // 这一批的参数也记进重现命令（官方取同名参数的最后一个）。
+    // The batch's own arguments join the rerun command too (vanilla keeps the last of a name).
+    let mut options = options.clone();
+    options.forwarded.extend(extra);
+    let options = &options;
+    let java_args = options.java_args();
     let mut child = command
         .program_and_args(&java_args)
         .stdout(Stdio::piped())
@@ -1399,13 +1487,15 @@ fn compare(
         ticks: !same_queues(&official, &ours),
         compared_ticks: (official, ours),
         gained: answer.gained != replayed.gained,
-        random: (compares_dispenser_seed(case)
+        random: (answer.hatchlings.is_some()
+            || compares_dispenser_seed(case)
             || crafter_tick_ran(case)
             || grows_a_feature(case, names)?)
             && answer
                 .random_seed
                 .is_some_and(|seed| seed != replayed.random_seed),
-        spawned: infested_spawns(&answer.spawned) != infested_spawns(&replayed.spawned),
+        spawned: infested_spawns(&answer.spawned) != infested_spawns(&replayed.spawned)
+            || answer.hatchlings != replayed.hatchlings,
         panic: None,
     })
 }
@@ -1885,8 +1975,9 @@ mod tests {
         assert!(java_args[5].split(',').any(|class| class == "CommandBlock"));
         assert!(!java_args[5].split(',').any(|class| class == "FallingBlock"));
         assert_eq!(java_args[6], "--unrandom");
+        assert_eq!(java_args[7], "NetherPortalBlock");
         assert!(
-            java_args[7]
+            !java_args[7]
                 .split(',')
                 .any(|class| class == "TurtleEggBlock")
         );
@@ -1894,6 +1985,62 @@ mod tests {
         assert!(Options::parse(&["--seed"]).is_err());
         assert!(Options::parse(&["--show", "many"]).is_err());
         assert!(Options::parse(&["--nonsense"]).is_err());
+    }
+
+    #[test]
+    fn turtle_egg_batch_respects_explicit_clocks_and_filters() {
+        let batch = |args: &[&str]| turtle_egg_batch(&Options::parse(args).unwrap(), false);
+        assert_eq!(
+            batch(&[]).unwrap(),
+            [
+                "--clock-ticks",
+                "21500",
+                "--only",
+                "turtle_egg",
+                "--cases",
+                "1000"
+            ]
+        );
+        assert!(batch(&["--only", "TurtleEggBlock"]).is_some());
+        assert!(batch(&["--only", "grass_block"]).is_none());
+        assert!(batch(&["--clock-ticks", "6000"]).is_none());
+        assert!(batch(&["--case", "1"]).is_none());
+        assert!(turtle_egg_batch(&Options::parse(&[]).unwrap(), true).is_none());
+    }
+
+    /// 群系批只在默认全量和只出草方块时加，带上群系、草方块和缺省 1000 题。
+    ///
+    /// Biome batches join only the default full run and grass-only runs.
+    #[test]
+    fn biome_batches_follow_the_grass_filter() {
+        let plain = Options::parse(&[]).expect("合法");
+        let batches = biome_batches(&plain, false);
+        assert_eq!(batches.len(), BONE_MEAL_FLOWER_BIOMES.len());
+        assert_eq!(
+            batches[0],
+            [
+                "--biome",
+                "dark_forest",
+                "--only",
+                "grass_block",
+                "--cases",
+                "1000"
+            ]
+        );
+        let grass = Options::parse(&["--only", "grass_block", "--cases", "50"]).expect("合法");
+        assert_eq!(biome_batches(&grass, false)[0].len(), 4);
+        for args in [
+            &["--only", "SlabBlock"][..],
+            &["--weather", "rain"],
+            &["--biome", "swamp"],
+            &["--case", "3"],
+        ] {
+            let options = Options::parse(args).expect("合法");
+            assert!(biome_batches(&options, false).is_empty(), "{args:?}");
+        }
+        assert!(biome_batches(&plain, true).is_empty());
+        let biome = Options::parse(&["--biome", "swamp"]).expect("合法");
+        assert_eq!(biome.rerun_args(), "--biome swamp");
     }
 
     #[test]
@@ -1932,8 +2079,9 @@ mod tests {
             Some(Rule::CommandTick)
         );
         assert_eq!(Rule::of_skip("untick:StairBlock"), None);
+        assert_eq!(Rule::of_skip("unrandom:TurtleEggBlock"), None);
         assert_eq!(
-            Rule::of_skip("unrandom:TurtleEggBlock"),
+            Rule::of_skip("unrandom:NetherPortalBlock"),
             Some(Rule::EntityRandomTick)
         );
         assert_eq!(Rule::of_skip("exception:NullPointerException"), None);

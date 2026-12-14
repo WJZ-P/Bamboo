@@ -340,6 +340,9 @@ pub struct LivingView {
     ///
     /// `isAlive()`: not removed and health above 0.
     pub alive: bool,
+    /// 目标上次流体更新时的水接触，包含只浸到碰撞箱边缘的情形。
+    /// Water contact at the last fluid update, including partial immersion.
+    pub in_water: bool,
     /// `LivingEntity.isInvulnerable()`：NBT 的 `Invulnerable` 标志。
     ///
     /// `LivingEntity.isInvulnerable()`: the NBT `Invulnerable` flag.
@@ -350,8 +353,13 @@ pub struct LivingView {
     /// A creative player, for whom `canBeSeenAsEnemy` is false.
     pub creative: bool,
     pub sprinting: bool,
+    /// 玩家是否正在骑乘。 / Whether the player is a passenger.
+    pub riding_player: bool,
     pub baby: bool,
     pub in_love: bool,
+    /// 骆驼配对还要求满血且双方均未乘骑或载人。
+    /// Mating camels also need full health and cannot be riding or carrying riders.
+    pub can_parent_equine: bool,
     pub panicking: bool,
     /// 生物对当前观察者的可见度，玩家这里先记潜行和隐身。
     ///
@@ -409,6 +417,7 @@ pub fn living_in(
                 public.position,
                 public.yaw,
                 public.removed,
+                public.vehicle.is_some(),
                 m,
                 observer,
             ));
@@ -449,12 +458,15 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
             player.position.z + half,
         ),
         alive: player.alive,
+        in_water: player.combat.in_water,
         spectator: player.spectator,
         invulnerable: false,
         creative: player.creative,
         sprinting: player.sprinting,
+        riding_player: player.combat.vehicle.is_some(),
         baby: false,
         in_love: false,
+        can_parent_equine: false,
         panicking: false,
         visibility: player.base_visibility_percent(),
         villager_breedable: false,
@@ -466,6 +478,7 @@ fn mob_view(
     position: Vec3,
     yaw: f32,
     removed: bool,
+    passenger: bool,
     mob: &KindPublicMob,
     observer: Option<i32>,
 ) -> LivingView {
@@ -495,12 +508,15 @@ fn mob_view(
             position.z + half,
         ),
         alive: !removed && mob.is_alive(),
+        in_water: mob.in_water,
         spectator: false,
         invulnerable: mob.invulnerable,
         creative: false,
         sprinting: false,
+        riding_player: false,
         baby: mob.baby,
         in_love: mob.in_love > 0,
+        can_parent_equine: mob.can_parent_equine && !passenger,
         panicking: mob.panicking,
         visibility: mob.visibility_percent(observer),
         villager_breedable: mob.villager.as_deref().is_some_and(|v| v.breedable),
@@ -613,6 +629,40 @@ pub fn find_closest_visible(
         }
     }
     None
+}
+
+/// 只用传感器保存的种类排除不匹配的目标。转化会分配新 UID，位置、年龄、乘客等仍查当前值。
+/// Only reject kinds from the sensor snapshot. Conversions get new uids. Check live position, age and riders.
+pub(in crate::entity::mob) fn closest_visible_of_kind(
+    cx: &mut Cx,
+    accepts: impl Fn(Option<MobType>) -> bool,
+    filter: impl Fn(&LivingView, &crate::entity::Entity) -> bool,
+) -> Option<EntityUid> {
+    let mut next = 0;
+    loop {
+        let MemoryValue::Visible(visible) =
+            cx.memories.get(MemoryType::NearestVisibleLivingEntities)?
+        else {
+            return None;
+        };
+        let (index, view) =
+            visible
+                .entities
+                .iter()
+                .enumerate()
+                .skip(next)
+                .find_map(|(i, &uid)| {
+                    if visible.mob_types.get(i).is_some_and(|&kind| !accepts(kind)) {
+                        return None;
+                    }
+                    let view = living(cx, uid)?;
+                    (accepts(view.mob_type) && filter(&view, cx.me)).then_some((i, view))
+                })?;
+        if visible_at(cx, index, &view) {
+            return Some(view.uid);
+        }
+        next = index + 1;
+    }
 }
 
 /// `NearestVisibleLivingEntities.findAll(filter)`：按距离顺序，先过滤再测视线，返回全部
@@ -777,7 +827,7 @@ fn sense_hurt_by(cx: &mut Cx) {
     match living::last_damage_source(cx.mob, cx.time) {
         Some(source) => {
             cx.memories
-                .set(MemoryType::HurtBy, MemoryValue::Damage(source));
+                .set(MemoryType::HurtBy, MemoryValue::Damage(source.remembered()));
             if let Some(attacker) = source.attacker
                 && living(cx, attacker).is_some()
             {
@@ -850,8 +900,19 @@ fn sense_nearest_adult_any_type(cx: &mut Cx) {
 fn sense_players(cx: &mut Cx) {
     let range = cx.mob.attributes.value(attribute::FOLLOW_RANGE);
     let position = cx.me.position;
+    let ally = if cx.mob.mob_type == MobType::Allay {
+        cx.memories.uuid(MemoryType::LikedPlayer)
+    } else if cx.mob.tame.is_tame() {
+        cx.mob.tame.owner
+    } else {
+        None
+    };
+    let mut ally_uid = None;
     let mut players: Vec<LivingView> = Vec::new();
     cx.ctx.blocks().for_each_player(&mut |player| {
+        if ally.is_some() && ally == player.uuid {
+            ally_uid = Some(player.uid);
+        }
         let view = player_view(player);
         if !view.spectator && position.distance_to_sqr(view.position) < range * range {
             players.push(view);
@@ -881,7 +942,7 @@ fn sense_players(cx: &mut Cx) {
     // liked player as an ally (`Allay.considersEntityAsAlly` → `isLikedPlayer`), so
     // that player is excluded too.
     let peaceful = cx.ctx.blocks().difficulty() == 0;
-    players.retain(|view| !peaceful && !view.creative && !is_liked_player(cx, view));
+    players.retain(|view| !peaceful && !view.creative && Some(view.uid) != ally_uid);
     cx.memories.set(
         MemoryType::NearestVisibleAttackablePlayers,
         MemoryValue::Entities(ids(&players)),
@@ -890,26 +951,6 @@ fn sense_players(cx: &mut Cx) {
         MemoryType::NearestVisibleAttackablePlayer,
         players.first().map(|view| MemoryValue::Entity(view.uid)),
     );
-}
-
-/// `Allay.considersEntityAsAlly` → `isLikedPlayer`：这个玩家是不是悦灵喜欢的那位。
-///
-/// `Allay.considersEntityAsAlly` → `isLikedPlayer`: whether this player is the
-/// allay's liked player.
-fn is_liked_player(cx: &Cx, view: &LivingView) -> bool {
-    if cx.mob.mob_type != MobType::Allay {
-        return false;
-    }
-    let Some(uuid) = cx.memories.uuid(MemoryType::LikedPlayer) else {
-        return false;
-    };
-    let mut liked = false;
-    cx.ctx.blocks().for_each_player(&mut |player| {
-        if player.uid == view.uid && player.uuid == Some(uuid) {
-            liked = true;
-        }
-    });
-    liked
 }
 
 /// `EntityTypes.ITEM` 的眼高。
@@ -1218,6 +1259,71 @@ fn sense_golem_detected(cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_filter_keeps_live_checks_and_original_visibility_indices() {
+        use super::super::{ActivityState, Brain};
+        use crate::{
+            BlockTicks, World,
+            entity::{Entity, ctx::PreciseCtx, mob::Mob},
+            testing::TestLevel,
+        };
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut me = Entity::by_mob_type(MobType::Villager, at);
+        let mut mob = Mob::new(MobType::Villager);
+        let cow = world.spawn_entity(Entity::cow(at));
+        let hidden = world.spawn_entity(Entity::zombie(at));
+        let far = world.spawn_entity(Entity::zombie(Vec3::new(24.0, 64.0, 0.5)));
+        let near = world.spawn_entity(Entity::zombie(at));
+        let mut visible = NearestVisible::new(
+            [cow, hidden, far, near].into(),
+            vec![
+                Some(MobType::Cow),
+                Some(MobType::Zombie),
+                Some(MobType::Zombie),
+                Some(MobType::Zombie),
+            ],
+        );
+        visible.visible = vec![None, Some(false), Some(true), Some(true)];
+        let mut brain = Brain::new(&[SensorKind::NearestLivingEntities], vec![]);
+        let kind = MemoryType::NearestVisibleLivingEntities;
+        brain
+            .memories
+            .set(kind, MemoryValue::Visible(visible.clone()));
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        let mut cx = Cx {
+            me: &mut me,
+            mob: &mut mob,
+            ctx: &mut ctx,
+            time: 0,
+            refresh_requested: false,
+            memories: &mut brain.memories,
+            activity: ActivityState {
+                template: &brain.template,
+                active: &mut brain.active,
+                start_bucket: &mut brain.start_bucket,
+                default_activity: &mut brain.default_activity,
+                schedule: &mut brain.schedule,
+                last_schedule_update: &mut brain.last_schedule_update,
+                switched: false,
+            },
+        };
+        let expected = find_closest_visible(&mut cx, &mut |v| {
+            v.mob_type == Some(MobType::Zombie) && v.position.x < 4.0
+        });
+        assert_eq!(expected, Some(near));
+        let actual = closest_visible_of_kind(
+            &mut cx,
+            |ty| ty == Some(MobType::Zombie),
+            |v, _| v.position.x < 4.0,
+        );
+        assert_eq!(actual, expected);
+        assert_eq!(cx.memories.get(kind), Some(&MemoryValue::Visible(visible)));
+    }
 
     /// 5 个村民传感器的扫描间隔、类名、必需记忆和敌对距离表与官方字节码逐条一致。
     #[test]

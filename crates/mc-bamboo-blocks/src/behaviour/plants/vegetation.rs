@@ -169,7 +169,10 @@ impl Behaviour for NetherWart {
 
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         let age = state.get(AGE_3);
-        if age < RIPE_WART_AGE && world.random().next_int(WART_GROWTH_CHANCE) == 0 {
+        if age < RIPE_WART_AGE
+            && world.random().next_int(WART_GROWTH_CHANCE) == 0
+            && !world.vetoes_grow(pos, state.with(AGE_3, age + 1))
+        {
             world.set_block(pos, state.with(AGE_3, age + 1), UPDATE_CLIENTS);
         }
     }
@@ -231,7 +234,9 @@ impl Behaviour for NetherFungus {
     /// (flags 260), unlike mushrooms, which are removed first.
     fn perform_bonemeal(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) {
-            features::place_feature(world, feature, pos);
+            world.grow_structure(pos, state, |world| {
+                features::place_feature(world, feature, pos)
+            });
         }
     }
 }
@@ -240,6 +245,21 @@ impl Behaviour for NetherFungus {
 ///
 /// `SaplingBlock.advanceTree`: the first step only bumps `stage`; the second grows the tree
 /// on the spot (`TreeGrower.growTree`).
+/// 随机刻里的 [`advance_tree`]，先问监听方。长成树时事件的拟写状态就是树苗自己。
+///
+/// [`advance_tree`] from a random tick, asking listeners first. Growing into a tree
+/// proposes the sapling's own state.
+fn grow_tree_randomly(state: BlockState, world: &mut World, pos: BlockPos) {
+    let proposed = if state.get(STAGE) == 0 {
+        state.cycle(STAGE)
+    } else {
+        state
+    };
+    if !world.vetoes_grow(pos, proposed) {
+        advance_tree(state, world, pos);
+    }
+}
+
 fn advance_tree(state: BlockState, world: &mut World, pos: BlockPos) {
     if state.get(STAGE) == 0 {
         world.set_block(pos, state.cycle(STAGE), SAPLING_STAGE_FLAGS);
@@ -275,7 +295,7 @@ impl Behaviour for Sapling {
         if world.max_local_raw_brightness(pos.above()) >= SAPLING_MIN_BRIGHTNESS
             && world.random().next_int(SAPLING_GROWTH_CHANCE) == 0
         {
-            advance_tree(state, world, pos);
+            grow_tree_randomly(state, world, pos);
         }
     }
 
@@ -369,12 +389,14 @@ impl Mushroom {
         let Some(feature) = Self::feature(state).filter(|&name| features::has_feature(name)) else {
             return false;
         };
-        world.remove_block(pos);
-        if features::place_feature(world, feature, pos) {
-            return true;
-        }
-        world.set_block_and_update(pos, state);
-        false
+        world.grow_structure(pos, state, |world| {
+            world.remove_block(pos);
+            if features::place_feature(world, feature, pos) {
+                return true;
+            }
+            world.set_block_and_update(pos, state);
+            false
+        })
     }
 
     /// `pos.offset(nextInt(3) - 1, nextInt(2) - nextInt(2), nextInt(3) - 1)`。
@@ -425,7 +447,7 @@ impl Behaviour for Mushroom {
             }
             target = Self::random_offset(world, from);
         }
-        if Self::can_spread_to(state, world, target) {
+        if Self::can_spread_to(state, world, target) && !world.vetoes_spread(pos, target, state) {
             world.set_block(target, state, UPDATE_CLIENTS);
         }
     }
@@ -498,9 +520,11 @@ impl Behaviour for MangrovePropagule {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if !state.get(HANGING) {
             if world.random().next_int(SAPLING_GROWTH_CHANCE) == 0 {
-                advance_tree(state, world, pos);
+                grow_tree_randomly(state, world, pos);
             }
-        } else if state.get(AGE_4) != FULLY_GROWN_PROPAGULE {
+        } else if state.get(AGE_4) != FULLY_GROWN_PROPAGULE
+            && !world.vetoes_grow(pos, state.cycle(AGE_4))
+        {
             world.set_block(pos, state.cycle(AGE_4), UPDATE_CLIENTS);
         }
     }
@@ -639,6 +663,21 @@ impl Behaviour for SweetBerryBush {
         if state.get(AGE_3) <= PICKED_BUSH_AGE {
             return Plain.use_without_item(state, world, ctx);
         }
+        // `dropFromBlockInteractLootTable(harvest/sweet_berry_bush)`：先掉果子，每堆
+        // `popResource` 取三个位置 double。世界方块事件（Paper 的 `PlayerHarvestBlockEvent`）
+        // 拒绝时照 Paper 什么都不做，仍算这次右键成功。
+        //
+        // Drop the berries first; each stack's `popResource` draws three position doubles. A
+        // refusing listener leaves everything as is, still a successful click as in Paper.
+        if !world.harvest(
+            "minecraft:harvest/sweet_berry_bush",
+            state,
+            ctx.clicked_pos(),
+            ctx.actor.uid,
+            ctx.hand,
+        ) {
+            return InteractionResult::Success;
+        }
         // `useWithoutItem` 放摘果子的声音，音高随机；不出声也要取这个数，后面的计划刻才不错开。
         let pitch = 0.8 + world.random().next_float() * 0.4;
         world.play_block_sound(
@@ -667,6 +706,9 @@ impl Behaviour for SweetBerryBush {
             && world.raw_brightness(pos.above()) >= BUSH_MIN_BRIGHTNESS
         {
             let grown = state.with(AGE_3, age + 1);
+            if world.vetoes_grow(pos, grown) {
+                return;
+            }
             world.set_block(pos, grown, UPDATE_CLIENTS);
             // `gameEvent(BLOCK_CHANGE, pos, Context.of(newState))`：随机刻长大没有来源。
             world.game_event_at_block(

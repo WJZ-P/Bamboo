@@ -2244,11 +2244,28 @@ fn decode_tooltip(tag: &Tag) -> Result<ComponentValue> {
 
 fn decode_food(tag: &Tag) -> Result<ComponentValue> {
     let entries = read::compound(tag)?;
-    Ok(ComponentValue::Food {
-        nutrition: non_negative_i32(read::int(read::required(entries, "nutrition")?)?)?,
-        saturation: read::float(read::required(entries, "saturation")?)?,
-        can_always_eat: opt_bool(entries, "can_always_eat", false)?,
-    })
+    let nutrition = read::required(entries, "nutrition")
+        .and_then(read::int)
+        .and_then(non_negative_i32);
+    let saturation = read::required(entries, "saturation").and_then(read::float);
+    let can_always_eat = opt_bool(entries, "can_always_eat", false);
+    match (nutrition, saturation, can_always_eat) {
+        (Ok(nutrition), Ok(saturation), Ok(can_always_eat)) => Ok(ComponentValue::Food {
+            nutrition,
+            saturation,
+            can_always_eat,
+        }),
+        // 命令会显示所有失败字段，顺序同记录中声明的顺序。
+        // Commands display every failed field in declaration order.
+        (n, s, eat) => Err(Error::new(
+            [n.err(), s.err(), eat.err()]
+                .into_iter()
+                .flatten()
+                .map(|error| error.message)
+                .collect::<Vec<_>>()
+                .join("; "),
+        )),
+    }
 }
 
 fn decode_consumable(tag: &Tag, depth: u32) -> Result<ComponentValue> {

@@ -8,6 +8,7 @@ mod border;
 mod chat;
 mod command;
 mod custom_payload;
+mod debug;
 mod entity;
 mod explosion;
 mod gamerule;
@@ -31,6 +32,7 @@ pub use border::*;
 pub use chat::*;
 pub use command::*;
 pub use custom_payload::*;
+pub use debug::*;
 pub use entity::*;
 pub use explosion::*;
 pub use gamerule::*;
@@ -90,6 +92,10 @@ pub struct Login<'a> {
     ///
     /// Official `ClientboundLoginPacket.enforcesSecureChat`.
     pub enforces_secure_chat: bool,
+    /// 官方 `reducedDebugInfo`：`PlayerList.placeNewPlayer` 读 `REDUCED_DEBUG_INFO`。
+    ///
+    /// Official `reducedDebugInfo`: `PlayerList.placeNewPlayer` reads `REDUCED_DEBUG_INFO`.
+    pub reduced_debug_info: bool,
     /// 官方 `showDeathScreen`：`PlayerList.placeNewPlayer` 读
     /// `IMMEDIATE_RESPAWN`，规则开着就不显示死亡界面（客户端收到
     /// `player_combat_kill` 后直接发 `PERFORM_RESPAWN`）。
@@ -121,7 +127,7 @@ impl ClientboundPacket for Login<'_> {
         write_varint(out, self.simulation_distance);
         // 依次是：隐藏调试信息、显示死亡画面、限制合成。
         // Reduced debug info, show death screen, do limited crafting.
-        write_bool(out, false);
+        write_bool(out, self.reduced_debug_info);
         write_bool(out, self.show_death_screen);
         write_bool(out, self.do_limited_crafting);
 
@@ -195,6 +201,17 @@ impl ClientboundPacket for HurtAnimation {
         write_varint(out, self.entity_id);
         write_f32(out, self.yaw);
     }
+}
+
+/// 存档卷剩余空间不足时给管理员的空包。
+/// Empty notification to administrators when the world volume is low on space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowDiskSpaceWarning;
+
+impl ClientboundPacket for LowDiskSpaceWarning {
+    const ID: i32 = clientbound::LOW_DISK_SPACE_WARNING;
+
+    fn write_body(&self, _out: &mut Vec<u8>) {}
 }
 
 /// 进入战斗，官方 `ClientboundPlayerCombatEnterPacket`。没有包体，只发给玩家自己。
@@ -683,6 +700,26 @@ impl ClientboundPacket for GameEvent {
     }
 }
 
+/// 服务端视距。 / Server view distance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetChunkCacheRadius(pub i32);
+impl ClientboundPacket for SetChunkCacheRadius {
+    const ID: i32 = clientbound::SET_CHUNK_CACHE_RADIUS;
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.0);
+    }
+}
+
+/// 服务端模拟距离。 / Server simulation distance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetSimulationDistance(pub i32);
+impl ClientboundPacket for SetSimulationDistance {
+    const ID: i32 = clientbound::SET_SIMULATION_DISTANCE;
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.0);
+    }
+}
+
 /// 告诉客户端以哪个区块为中心加载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetChunkCacheCenter {
@@ -977,6 +1014,7 @@ mod tests {
             (BlockEntityData::ID, 6),
             (BlockEvent::ID, 7),
             (BlockUpdate::ID, 8),
+            (AddTransientBlock::ID, 37),
             (CommandSuggestions::ID, 15),
             (CommandTree::ID, 16),
             (ContainerClose::ID, 17),
@@ -986,6 +1024,7 @@ mod tests {
             (DisguisedChat::ID, 33),
             (EntityEvent::ID, 34),
             (EntityPositionSync::ID, 35),
+            (AddTransientBlock::ID, 37),
             (ForgetLevelChunk::ID, 38),
             (LevelEvent::ID, 47),
             (MoveEntityPos::ID, 54),
@@ -994,6 +1033,8 @@ mod tests {
             (OpenBook::ID, 59),
             (OpenScreen::ID, 60),
             (OpenSignEditor::ID, 61),
+            (SetSimulationDistance::ID, 113),
+            (GameTestHighlightPos::ID, 41),
             (PongResponse::ID, 63),
             (PlayerInfoRemove::ID, 70),
             (PlayerInfoUpdate::ID, 71),
@@ -1177,6 +1218,12 @@ mod tests {
     fn disconnect_reason_is_an_nbt_string() {
         let reason = Component::text("hi");
         assert_eq!(body(&Disconnect { reason: &reason }), [8, 0, 2, b'h', b'i']);
+    }
+
+    #[test]
+    fn management_distance_updates_use_varints() {
+        assert_eq!(frame(&SetChunkCacheRadius(10)), hex("02 61 0a"));
+        assert_eq!(frame(&SetSimulationDistance(128)), hex("03 71 80 01"));
     }
 
     #[test]

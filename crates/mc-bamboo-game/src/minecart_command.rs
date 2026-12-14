@@ -7,7 +7,6 @@ use mc_bamboo_protocol::text::Component;
 use crate::{
     base_command_block::{self, Owner},
     command::{self, source},
-    global::Global,
     global_port::GlobalPort,
     inbound::PlayerId,
     region::Region,
@@ -75,7 +74,11 @@ pub(crate) fn on_set(
     }
 }
 
-pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: CommandActivation) {
+pub(crate) fn perform(
+    port: &mut GlobalPort<'_>,
+    region: &mut Region,
+    activation: CommandActivation,
+) {
     let enabled = region.global.command_blocks_work;
     if let Some(entity) = region.entities.public_at(activation.entity) {
         region.dirty.mark_entities(entity.chunk_position());
@@ -90,6 +93,7 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
             if entity.removed || base.last_execution == activation.game_time {
                 return None;
             }
+            base.pending_run = 0;
             if base_command_block::is_searge(&base.command) {
                 base.last_output = Some(Component::text("#itzlipofutzli"));
                 base.success_count = 1;
@@ -123,12 +127,7 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
         dim: None,
     };
     let output = base_command_block::capture(id, Owner::Minecart, track_output, source, || {
-        command::run_prefixed(
-            &mut GlobalPort::Direct(global),
-            &mut command::CommandWorld::single(region),
-            id,
-            &line,
-        );
+        command::run_block_command(port, &mut command::CommandWorld::single(region), id, &line);
     });
     region.entities.with_mut(activation.entity, |entity| {
         if let EntityKind::Minecart(cart) = &mut entity.kind
@@ -142,7 +141,9 @@ pub(crate) fn perform(global: &mut Global, region: &mut Region, activation: Comm
             };
         }
     });
-    global.publish(region);
+    if let GlobalPort::Direct(global) = port {
+        global.publish(region);
+    }
 }
 
 pub(crate) fn finish_output(
@@ -160,3 +161,197 @@ pub(crate) fn finish_output(
 pub use oracle::{CommandMinecartSample, replay_command_minecart};
 #[cfg(feature = "oracle-samples")]
 mod oracle;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{command::test_support::Scene, global_port::GlobalEffect};
+    use mc_bamboo_blocks::{
+        BlockState,
+        entity::{
+            Entity,
+            minecart::{CommandBlock, MinecartKind},
+        },
+        state::POWERED,
+    };
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::{blocks, registries::entity_type};
+
+    fn ready_cart(region: &mut Region, line: &str) -> i32 {
+        let rail = BlockPos::new(4, -60, 4);
+        region.chunks.set_block(rail.below(), blocks::STONE);
+        region.chunks.set_block(
+            rail,
+            BlockState(blocks::ACTIVATOR_RAIL).with(POWERED, true).0,
+        );
+        let mut cart = Entity::minecart(MinecartKind::CommandBlock, Vec3::new(4.5, -59.9375, 4.5));
+        cart.tick_count = 3;
+        let EntityKind::Minecart(state) = &mut cart.kind else {
+            unreachable!()
+        };
+        state
+            .command_block
+            .as_mut()
+            .unwrap()
+            .set_command(line.to_owned());
+        region.entities.spawn(cart)
+    }
+
+    fn activated(line: &str) -> (Scene, i32, Vec<GlobalEffect>) {
+        let mut scene = Scene::new(&[("Op", 2)]);
+        let region = &mut scene.region;
+        let uid = ready_cart(region, line);
+        region.advance_tick();
+        let mut effects = Vec::new();
+        assert!(crate::interaction::run_island_entities(
+            &mut GlobalPort::Queued(&mut effects),
+            2,
+            region,
+            None
+        ));
+        assert_eq!(region.entities.get(uid).unwrap().tick_count, 4);
+        (scene, uid, effects)
+    }
+
+    fn command_block(scene: &Scene, uid: i32) -> CommandBlock {
+        let EntityKind::Minecart(cart) = scene.region.entities.get(uid).unwrap().kind else {
+            unreachable!()
+        };
+        cart.command_block.unwrap()
+    }
+
+    #[test]
+    fn command_cart_pauses_pick_up_once_after_item_ticks() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let mut scene = Scene::new(&[("Op", 2)]);
+        let id = scene.id(0);
+        let region = &mut scene.region;
+        let cart = ready_cart(region, "setblock 6 -60 6 stone");
+        let player = region.players.get_mut(&id).unwrap();
+        player.take_xp_delay = 3;
+        let stack = ItemStack::new(items::EMERALD, 1);
+        let mut drop =
+            Entity::ground_item_with_delta(player.position(), stack.clone(), Vec3::default());
+        let EntityKind::Item(item) = &mut drop.kind else {
+            unreachable!()
+        };
+        item.set_pickup_delay(1);
+        region.entities.spawn(drop);
+        region.advance_tick();
+        crate::interaction::run_island_entities(
+            &mut GlobalPort::Direct(&mut scene.global),
+            0,
+            region,
+            None,
+        );
+        assert_eq!(command_block(&scene, cart).success_count, 1);
+        let player = &scene.region.players[&id];
+        assert_eq!(player.take_xp_delay, 2);
+        assert!(player.inventory.slots.contains(&stack));
+    }
+
+    #[test]
+    fn command_cart_on_a_vehicle_resumes_the_remaining_passengers_once() {
+        let mut scene = Scene::new(&[("Op", 2)]);
+        let region = &mut scene.region;
+        let vehicle = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(4.5, -60.0, 4.5)));
+        let first = ready_cart(region, "setblock 6 -60 6 stone");
+        let second = ready_cart(
+            region,
+            "execute if block 6 -60 6 stone run setblock 7 -60 6 gold_block",
+        );
+        let third = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(4.5, -60.0, 4.5)));
+        region.entities.with_mut(vehicle, |e| {
+            e.passengers = vec![first, second, third].into()
+        });
+        for id in [first, second, third] {
+            region.entities.with_mut(id, |e| e.vehicle = Some(vehicle));
+        }
+        region.advance_tick();
+        crate::interaction::run_island_entities(
+            &mut GlobalPort::Direct(&mut scene.global),
+            0,
+            region,
+            None,
+        );
+        assert_eq!(
+            region.chunks.block(BlockPos::new(7, -60, 6)),
+            Some(blocks::GOLD_BLOCK)
+        );
+        for (id, n) in [(vehicle, 1), (first, 4), (second, 4), (third, 1)] {
+            assert_eq!(region.entities.get(id).unwrap().tick_count, n);
+        }
+    }
+
+    #[test]
+    fn command_cart_runs_locally_and_keeps_summons_off_the_current_roster() {
+        let (mut scene, uid, _) = activated("summon cow 8 -60 8");
+        assert_eq!(command_block(&scene, uid).success_count, 1);
+        let region = &mut scene.region;
+        let cow = region
+            .entities
+            .uids_of_type(entity_type::COW)
+            .next()
+            .unwrap();
+        assert_eq!(region.entities.get(cow).unwrap().tick_count, 0);
+        region.advance_tick();
+        crate::interaction::run_island_entities(
+            &mut GlobalPort::Direct(&mut scene.global),
+            0,
+            region,
+            None,
+        );
+        assert_eq!(region.entities.get(cow).unwrap().tick_count, 1);
+        assert_eq!(region.entities.get(uid).unwrap().tick_count, 5);
+    }
+
+    #[test]
+    fn command_cart_gets_queued_feedback_unless_edited() {
+        for edit in [false, true] {
+            let (mut scene, uid, effects) = activated("difficulty easy");
+            let preview = command_block(&scene, uid);
+            assert_eq!(preview.success_count, 0);
+            let last = preview.last_output.unwrap();
+            assert!(
+                crate::command::test_support::describe(last.tag())
+                    .contains("commands.difficulty.failure")
+            );
+            scene
+                .global
+                .set_difficulty(crate::world_state::Difficulty::Hard);
+            if edit {
+                let player = scene.id(0);
+                on_set(
+                    &mut scene.region,
+                    player,
+                    uid,
+                    "say edited".to_owned(),
+                    true,
+                );
+            }
+            crate::global_port::apply_all(
+                &mut scene.global,
+                &mut command::CommandWorld::single(&mut scene.region),
+                effects,
+            );
+            let base = command_block(&scene, uid);
+            assert_eq!(base.success_count, i32::from(!edit));
+            if edit {
+                assert_eq!(base.command, "say edited");
+                assert_eq!(base.last_output.unwrap().tag(), last.tag());
+            } else {
+                let last = base.last_output.unwrap();
+                assert!(
+                    crate::command::test_support::describe(last.tag())
+                        .contains("commands.difficulty.success")
+                );
+            }
+        }
+    }
+}

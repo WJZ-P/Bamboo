@@ -87,13 +87,35 @@ public final class AdvancementTriggerOracle {
         "minecraft:consume_item|{\"item\":\"minecraft:bread\"}",
         "minecraft:consume_item|{\"item\":\"minecraft:stone\"}",
         "minecraft:placed_block|{\"block\":\"minecraft:stone\",\"item\":\"minecraft:stone\"}",
-        "minecraft:item_used_on_block|{\"block\":\"minecraft:crafting_table\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:crafting_table\",\"item\":\"minecraft:stick\"}",
+        // 方块交互类的 `location`：事件给那一格的方块（可带 `properties`）和手里的物品。
+        // A block use's `location`: the event gives the block (optionally with `properties`)
+        // and the held item.
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:copper_block\",\"item\":\"minecraft:honeycomb\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:waxed_copper_block\",\"item\":\"minecraft:honeycomb\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:waxed_copper_block\",\"item\":\"minecraft:wooden_axe\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:lodestone\",\"item\":\"minecraft:compass\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:oak_sign\",\"item\":\"minecraft:glow_ink_sac\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:beehive\",\"item\":\"minecraft:glass_bottle\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:respawn_anchor\",\"properties\":{\"charges\":\"4\"},\"item\":\"minecraft:glowstone\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:respawn_anchor\",\"properties\":{\"charges\":\"1\"},\"item\":\"minecraft:glowstone\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:vault\",\"item\":\"minecraft:trial_key\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:vault\",\"properties\":{\"ominous\":\"true\"},\"item\":\"minecraft:ominous_trial_key\"}",
+        "minecraft:item_used_on_block|{\"block\":\"minecraft:copper_bulb\",\"item\":\"minecraft:wooden_axe\"}",
+        "minecraft:placed_block|{\"block\":\"minecraft:wheat\",\"item\":\"minecraft:wheat_seeds\"}",
+        "minecraft:placed_block|{\"block\":\"minecraft:torchflower_crop\",\"item\":\"minecraft:torchflower_seeds\"}",
+        "minecraft:placed_block|{\"block\":\"minecraft:dried_ghast\",\"properties\":{\"waterlogged\":\"true\"},\"item\":\"minecraft:dried_ghast\"}",
+        "minecraft:placed_block|{\"block\":\"minecraft:dried_ghast\",\"item\":\"minecraft:dried_ghast\"}",
+        "minecraft:placed_block|{\"block\":\"minecraft:creaking_heart\",\"item\":\"minecraft:creaking_heart\"}",
+        "minecraft:default_block_use|{\"block\":\"minecraft:lever\",\"properties\":{\"powered\":\"true\"}}",
+        "minecraft:any_block_use|{\"block\":\"minecraft:lever\",\"properties\":{\"powered\":\"true\"},\"item\":\"minecraft:stick\"}",
+        "minecraft:any_block_use|{\"block\":\"minecraft:lever\",\"item\":\"minecraft:bread\"}",
         "minecraft:inventory_changed|{\"items\":[\"minecraft:oak_log\"]}",
         "minecraft:inventory_changed|{\"items\":[\"minecraft:stone\"]}",
         // 新接入的触发器：每种 2~3 组事件，覆盖命中 / 不命中以及有条件的判据。
         "minecraft:default_block_use|{\"block\":\"minecraft:crafting_table\"}",
         "minecraft:default_block_use|{\"block\":\"minecraft:water\"}",
-        "minecraft:any_block_use|{\"block\":\"minecraft:stone\"}",
+        "minecraft:any_block_use|{\"block\":\"minecraft:stone\",\"item\":\"minecraft:stick\"}",
         "minecraft:enchanted_item|{\"item\":\"minecraft:diamond_sword\",\"level\":3}",
         "minecraft:enchanted_item|{\"item\":\"minecraft:stone\",\"level\":1}",
         "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:wolf\"}}",
@@ -261,6 +283,81 @@ public final class AdvancementTriggerOracle {
         "minecraft:tame_animal|{\"entity\":{\"type\":\"minecraft:wolf\",\"components\":{\"minecraft:wolf/variant\":\"minecraft:ashen\"}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:lead\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:cold\"}}}",
         "minecraft:player_interacted_with_entity|{\"item\":\"minecraft:stick\",\"entity\":{\"type\":\"minecraft:frog\",\"components\":{\"minecraft:frog/variant\":\"minecraft:warm\"}}}",
+        // 内置进度没用到、或者之前没有事件的触发器：物品谓词、效果谓词（含 `source`）、交易、
+        // 配方解锁、钓鱼、信标、换维度和下界旅行、末影之眼，以及只有 player 谓词的几种。
+        // Triggers that built-in advancements do not use or that had no events: item
+        // predicates, effect predicates (with `source`), trades, recipe unlocks, fishing,
+        // beacons, dimension changes and nether travel, ender eyes, and the player-only ones.
+        "minecraft:shot_crossbow|{\"item\":\"minecraft:crossbow\"}",
+        "minecraft:shot_crossbow|{\"item\":\"minecraft:bow\"}",
+        "minecraft:using_item|{\"item\":\"minecraft:spyglass\"}",
+        "minecraft:using_item|{\"item\":\"minecraft:bread\"}",
+        "minecraft:effects_changed|{\"effects\":[{\"id\":\"minecraft:speed\",\"amplifier\":1,\"duration\":200,\"ambient\":false,\"visible\":true}]}",
+        "minecraft:effects_changed|{\"effects\":[{\"id\":\"minecraft:speed\",\"amplifier\":0,\"duration\":40,\"ambient\":true,\"visible\":false},{\"id\":\"minecraft:regeneration\",\"amplifier\":0,\"duration\":100,\"ambient\":false,\"visible\":true}],\"source\":{\"type\":\"minecraft:axolotl\"}}",
+        "minecraft:effects_changed|{\"effects\":[],\"source\":{\"type\":\"minecraft:cow\"}}",
+        "minecraft:effects_changed|{\"effects\":[]}",
+        "minecraft:villager_trade|{\"item\":\"minecraft:bread\",\"villager\":{\"type\":\"minecraft:villager\"}}",
+        "minecraft:villager_trade|{\"item\":\"minecraft:stone\",\"villager\":{\"type\":\"minecraft:cow\"}}",
+        "minecraft:recipe_unlocked|{\"recipe\":\"minecraft:blaze_powder\"}",
+        "minecraft:recipe_unlocked|{\"recipe\":\"minecraft:stone_bricks\"}",
+        "minecraft:fishing_rod_hooked|{\"rod\":\"minecraft:fishing_rod\",\"entity\":{\"type\":\"minecraft:fishing_bobber\"},\"items\":[\"minecraft:cod\"]}",
+        "minecraft:fishing_rod_hooked|{\"rod\":\"minecraft:fishing_rod\",\"entity\":{\"type\":\"minecraft:fishing_bobber\"},\"items\":[\"minecraft:stick\",\"minecraft:pufferfish\"]}",
+        "minecraft:fishing_rod_hooked|{\"rod\":\"minecraft:fishing_rod\",\"entity\":{\"type\":\"minecraft:fishing_bobber\"},\"items\":[\"minecraft:stick\"]}",
+        "minecraft:construct_beacon|{\"level\":1}",
+        "minecraft:construct_beacon|{\"level\":4}",
+        "minecraft:construct_beacon|{\"level\":0}",
+        "minecraft:changed_dimension|{\"from\":\"minecraft:overworld\",\"to\":\"minecraft:the_nether\"}",
+        "minecraft:changed_dimension|{\"from\":\"minecraft:the_nether\",\"to\":\"minecraft:the_end\"}",
+        "minecraft:changed_dimension|{\"from\":\"minecraft:the_end\",\"to\":\"minecraft:overworld\"}",
+        "minecraft:nether_travel|{\"start\":{\"x\":0.0,\"y\":64.0,\"z\":0.0,\"dimension\":\"minecraft:overworld\"},\"now\":[8000.0,70.0,0.0],\"distance\":{\"x\":8000.0,\"y\":6.0,\"z\":0.0,\"horizontal_sqr\":64000000.0,\"absolute_sqr\":64000036.0}}",
+        "minecraft:nether_travel|{\"start\":{\"x\":0.0,\"y\":64.0,\"z\":0.0,\"dimension\":\"minecraft:overworld\"},\"now\":[3000.0,64.0,4000.0],\"distance\":{\"x\":3000.0,\"y\":0.0,\"z\":4000.0,\"horizontal_sqr\":25000000.0,\"absolute_sqr\":25000000.0}}",
+        "minecraft:used_ender_eye|{\"distance_sqr\":400.0}",
+        "minecraft:used_ender_eye|{\"distance_sqr\":4.0}",
+        "minecraft:slept_in_bed|{}",
+        "minecraft:started_riding|{}",
+        "minecraft:voluntary_exile|{}",
+        "minecraft:impossible|{}",
+    };
+
+    /**
+     * 内置进度没用到的触发器和条件：照官方 `Criterion.CODEC` 解析成真实实例，和内置判据一起判。
+     * 每项是「触发器|条件 JSON」。
+     *
+     * Triggers and conditions the built-in advancements do not use, parsed into real instances
+     * through the official `Criterion.CODEC` and judged with the built-in criteria. Each entry
+     * is "trigger|conditions JSON".
+     */
+    private static final String[] EXTRA_CRITERIA = {
+        "minecraft:any_block_use|{}",
+        "minecraft:default_block_use|{}",
+        "minecraft:any_block_use|{\"location\":{\"type\":\"minecraft:match_tool\",\"predicate\":{\"items\":\"minecraft:stick\"}}}",
+        "minecraft:any_block_use|{\"location\":{\"type\":\"minecraft:all_of\",\"terms\":[{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lever\",\"state\":{\"powered\":\"true\"}},{\"type\":\"minecraft:match_tool\",\"predicate\":{\"items\":\"minecraft:stick\"}}]}}",
+        "minecraft:default_block_use|{\"location\":{\"type\":\"minecraft:location_check\",\"predicate\":{\"block\":{\"blocks\":\"minecraft:lever\"}}}}",
+        "minecraft:default_block_use|{\"location\":{\"type\":\"minecraft:match_block\",\"blocks\":\"minecraft:lever\",\"state\":{\"powered\":\"false\"}}}",
+        "minecraft:item_used_on_block|{\"location\":{\"type\":\"minecraft:inverted\",\"term\":{\"type\":\"minecraft:match_tool\",\"predicate\":{\"items\":\"#minecraft:axes\"}}}}",
+        "minecraft:used_ender_eye|{}",
+        "minecraft:used_ender_eye|{\"distance\":{\"min\":10.0}}",
+        "minecraft:used_ender_eye|{\"distance\":{\"max\":5.0}}",
+        "minecraft:voluntary_exile|{}",
+        "minecraft:started_riding|{}",
+        "minecraft:shot_crossbow|{}",
+        "minecraft:using_item|{\"item\":{\"items\":\"minecraft:spyglass\"}}",
+        "minecraft:effects_changed|{}",
+        "minecraft:effects_changed|{\"effects\":{\"minecraft:speed\":{\"amplifier\":{\"min\":1}}}}",
+        "minecraft:effects_changed|{\"effects\":{\"minecraft:speed\":{\"ambient\":true,\"visible\":false}}}",
+        "minecraft:effects_changed|{\"effects\":{\"minecraft:speed\":{\"duration\":{\"max\":100}},\"minecraft:regeneration\":{}}}",
+        "minecraft:effects_changed|{\"effects\":{}}",
+        "minecraft:villager_trade|{\"item\":{\"items\":\"minecraft:bread\"}}",
+        "minecraft:villager_trade|{\"villager\":{\"type\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"minecraft:entity_type\":\"minecraft:villager\"}}}",
+        "minecraft:fishing_rod_hooked|{\"rod\":{\"items\":\"minecraft:fishing_rod\"}}",
+        "minecraft:fishing_rod_hooked|{\"entity\":{\"type\":\"minecraft:entity_properties\",\"entity\":\"this\",\"predicate\":{\"minecraft:entity_type\":\"minecraft:fishing_bobber\"}}}",
+        "minecraft:construct_beacon|{}",
+        "minecraft:construct_beacon|{\"level\":{\"max\":2}}",
+        "minecraft:changed_dimension|{\"from\":\"minecraft:the_end\"}",
+        "minecraft:changed_dimension|{}",
+        "minecraft:nether_travel|{\"distance\":{\"absolute\":{\"max\":6000.0}}}",
+        "minecraft:nether_travel|{\"distance\":{\"x\":{\"min\":5000.0}}}",
+        "minecraft:recipe_unlocked|{\"recipes\":[\"minecraft:stone_bricks\",\"minecraft:torch\"]}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -357,6 +454,29 @@ public final class AdvancementTriggerOracle {
                     }
                 }
             }
+            var ops = registries.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+            for (int index = 0; index < EXTRA_CRITERIA.length; index++) {
+                String[] parts = EXTRA_CRITERIA[index].split("\\|", 2);
+                JsonObject criterionJson = new JsonObject();
+                criterionJson.addProperty("trigger", parts[0]);
+                JsonElement conditionsJson = GSON.fromJson(parts[1], JsonElement.class);
+                criterionJson.add("conditions", conditionsJson);
+                Criterion<?> criterion = Criterion.CODEC.parse(ops, criterionJson).getOrThrow();
+                Object instance = criterion.triggerInstance();
+                for (String event : EVENTS) {
+                    String[] eventParts = event.split("\\|", 2);
+                    if (!eventParts[0].equals(parts[0])) continue;
+                    JsonObject line = new JsonObject();
+                    line.addProperty("type", "trigger");
+                    line.addProperty("id", "extra:" + index);
+                    line.addProperty("criterion", "extra");
+                    line.addProperty("trigger", parts[0]);
+                    line.addProperty("event", event);
+                    line.addProperty("official", matches(instance, parts[0], eventParts[1]));
+                    line.addProperty("conditions", GSON.toJson(conditionsJson));
+                    write(out, line);
+                }
+            }
             JsonObject end = new JsonObject();
             end.addProperty("type", "end");
             write(out, end);
@@ -414,7 +534,7 @@ public final class AdvancementTriggerOracle {
                 "minecraft:strider", "minecraft:pig", "minecraft:armadillo", "minecraft:sniffer",
                 "minecraft:villager", "minecraft:wind_charge", "minecraft:tnt", "minecraft:horse",
                 "minecraft:skeleton", "minecraft:spectral_arrow", "minecraft:trident",
-                "minecraft:vindicator"}) {
+                "minecraft:vindicator", "minecraft:axolotl", "minecraft:fishing_bobber"}) {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(name));
             for (boolean baby : new boolean[]{false, true}) {
                 Entity entity = new Cow(net.minecraft.world.entity.EntityTypes.COW, LEVEL);
@@ -437,7 +557,8 @@ public final class AdvancementTriggerOracle {
                 "minecraft:golden_boots", "minecraft:brush", "minecraft:torchflower_seeds",
                 "minecraft:wolf_armor", "minecraft:armadillo_scute", "minecraft:saddle", "minecraft:cake",
                 "minecraft:diamond_pickaxe", "minecraft:lead", "minecraft:stick",
-                "minecraft:mace", "minecraft:iron_sword", "minecraft:white_banner"}) {
+                "minecraft:mace", "minecraft:iron_sword", "minecraft:white_banner",
+                "minecraft:spyglass", "minecraft:fishing_rod", "minecraft:cod", "minecraft:pufferfish"}) {
             ITEMS.put(name, BuiltInRegistries.ITEM.getValue(Identifier.parse(name)));
         }
         STATES.put("minecraft:water", Blocks.WATER.defaultBlockState());
@@ -463,13 +584,14 @@ public final class AdvancementTriggerOracle {
                 case "minecraft:location":
                     return location(instance, event);
                 case "minecraft:default_block_use":
+                    return blockUse(instance, event, false) && playerConditionMatches(instance);
                 case "minecraft:any_block_use":
-                    return simplePlayer(instance);
+                    return blockUse(instance, event, true) && playerConditionMatches(instance);
                 case "minecraft:consume_item":
                     return consumeItem(instance, event);
                 case "minecraft:placed_block":
                 case "minecraft:item_used_on_block":
-                    return idConditions(instance, event);
+                    return blockUse(instance, event, true) && playerConditionMatches(instance);
                 case "minecraft:enchanted_item":
                     return callBool(instance, "matches",
                             new Class<?>[]{ItemStack.class, int.class},
@@ -625,6 +747,68 @@ public final class AdvancementTriggerOracle {
                             new Class<?>[]{ItemStack.class, LootContext.class},
                             stack(event, "item"), contextOf(event, "entity"))
                             && playerConditionMatches(instance, event);
+                case "minecraft:shot_crossbow":
+                case "minecraft:using_item":
+                    return callBool(instance, "matches", new Class<?>[]{ItemStack.class},
+                            stack(event, "item"))
+                            && playerConditionMatches(instance);
+                case "minecraft:effects_changed":
+                    return effectsChanged(instance, event) && playerConditionMatches(instance);
+                case "minecraft:villager_trade":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{LootContext.class, ItemStack.class},
+                            contextOf(event, "villager"), stack(event, "item"))
+                            && playerConditionMatches(instance);
+                case "minecraft:recipe_unlocked":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{net.minecraft.world.item.crafting.RecipeHolder.class},
+                            new net.minecraft.world.item.crafting.RecipeHolder<>(
+                                    ResourceKey.create(Registries.RECIPE,
+                                            Identifier.parse(event.get("recipe").getAsString())),
+                                    null))
+                            && playerConditionMatches(instance);
+                case "minecraft:fishing_rod_hooked": {
+                    var caught = new ArrayList<ItemStack>();
+                    for (JsonElement element : event.getAsJsonArray("items")) {
+                        caught.add(stack(element.getAsString()));
+                    }
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ItemStack.class, LootContext.class, Collection.class},
+                            stack(event, "rod"), contextOf(event, "entity"), caught)
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:construct_beacon":
+                    return callBool(instance, "matches", new Class<?>[]{int.class},
+                            number(event, "level").intValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:changed_dimension":
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ResourceKey.class, ResourceKey.class},
+                            ResourceKey.create(Registries.DIMENSION,
+                                    Identifier.parse(event.get("from").getAsString())),
+                            ResourceKey.create(Registries.DIMENSION,
+                                    Identifier.parse(event.get("to").getAsString())))
+                            && playerConditionMatches(instance);
+                case "minecraft:nether_travel": {
+                    JsonObject start = event.getAsJsonObject("start");
+                    return callBool(instance, "matches",
+                            new Class<?>[]{ServerLevel.class, Vec3.class, Vec3.class},
+                            LEVEL, new Vec3(start.get("x").getAsDouble(), start.get("y").getAsDouble(),
+                                    start.get("z").getAsDouble()),
+                            vec(event.getAsJsonArray("now")))
+                            && playerConditionMatches(instance);
+                }
+                case "minecraft:used_ender_eye":
+                    return callBool(instance, "matches", new Class<?>[]{double.class},
+                            number(event, "distance_sqr").doubleValue())
+                            && playerConditionMatches(instance);
+                case "minecraft:slept_in_bed":
+                case "minecraft:started_riding":
+                case "minecraft:voluntary_exile":
+                    return simplePlayer(instance);
+                case "minecraft:impossible":
+                    // `ImpossibleTrigger` 从不触发。 / `ImpossibleTrigger` never fires.
+                    return false;
                 case "minecraft:cured_zombie_villager":
                     return callBool(instance, "matches",
                             new Class<?>[]{LootContext.class, LootContext.class},
@@ -788,47 +972,6 @@ public final class AdvancementTriggerOracle {
         Field field = field(instance, "player");
         Optional<?> player = (Optional<?>) field.get(instance);
         return player.isEmpty();
-    }
-
-    /** 前六种题目的旧规则：条件里 `item` / `block` 名字和事件相等。
-     *  `location` 是官方 `LootItemCondition`，用方块使用的 loot context 真调它的 `test`。 */
-    private static boolean idConditions(Object instance, JsonObject event) {
-        String wanted = event.has("item") ? event.get("item").getAsString()
-                : event.has("block") ? event.get("block").getAsString() : "";
-        for (Field field : instance.getClass().getDeclaredFields()) {
-            String name = field.getName();
-            field.setAccessible(true);
-            try {
-                Object value = field.get(instance);
-                if (value instanceof Optional<?> optional) {
-                    if (optional.isEmpty()) continue;
-                    value = optional.get();
-                }
-                if (value == null) continue;
-                if (name.equals("location")) {
-                    // 事件只给了一个方块名，按 `BLOCK_USE` 的 loot context 判定。
-                    Object condition = value instanceof Holder<?> holder ? holder.value() : value;
-                    LootParams params = new LootParams.Builder(LEVEL)
-                            .withParameter(LootContextParams.THIS_ENTITY, PLAYER)
-                            .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
-                            .withParameter(LootContextParams.BLOCK_STATE, state(wanted))
-                            .create(LootContextParamSets.BLOCK_USE);
-                    Method test = condition.getClass().getMethod("test", LootContext.class);
-                    test.setAccessible(true);
-                    if (!Boolean.TRUE.equals(test.invoke(condition, context(params)))) {
-                        return false;
-                    }
-                } else if (name.equals("item") || name.equals("items")
-                        || name.equals("block") || name.equals("blocks")) {
-                    if (!String.valueOf(value).contains(wanted)) {
-                        return false;
-                    }
-                }
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-        return !wanted.isEmpty();
     }
 
     /**
@@ -1115,7 +1258,8 @@ public final class AdvancementTriggerOracle {
     }
 
     private static Item item(String name) {
-        return ITEMS.getOrDefault(name, Items.STONE);
+        Item known = ITEMS.get(name);
+        return known != null ? known : BuiltInRegistries.ITEM.getValue(Identifier.parse(name));
     }
 
     private static ItemStack stack(JsonObject event, String key) {
@@ -1127,11 +1271,94 @@ public final class AdvancementTriggerOracle {
     }
 
     private static BlockState state(String name) {
-        return STATES.getOrDefault(name, Blocks.STONE.defaultBlockState());
+        BlockState known = STATES.get(name);
+        return known != null ? known
+                : BuiltInRegistries.BLOCK.getValue(Identifier.parse(name)).defaultBlockState();
+    }
+
+    /** 事件里那一格：方块名加可选的 `properties`。 / The event block: a name and optional `properties`. */
+    private static BlockState eventState(JsonObject event) {
+        BlockState state = state(event.get("block").getAsString());
+        if (event.has("properties")) {
+            for (var entry : event.getAsJsonObject("properties").entrySet()) {
+                var property = state.getBlock().getStateDefinition().getProperty(entry.getKey());
+                if (property != null) {
+                    state = withValue(state, property, entry.getValue().getAsString());
+                }
+            }
+        }
+        return state;
+    }
+
+    private static <T extends Comparable<T>> BlockState withValue(BlockState state,
+            net.minecraft.world.level.block.state.properties.Property<T> property, String value) {
+        return property.getValue(value).map(parsed -> state.setValue(property, parsed)).orElse(state);
+    }
+
+    /**
+     * 方块交互类触发器的 `matches(LootContext)`：`ItemUsedOnLocationTrigger` /
+     * `AnyBlockInteractionTrigger` 用 `ADVANCEMENT_LOCATION`（带 `TOOL`），
+     * `DefaultBlockInteractionTrigger` 用 `BLOCK_USE`（不带）。那一格的方块由假世界给出。
+     *
+     * `matches(LootContext)` of the block-use triggers: `ItemUsedOnLocationTrigger` /
+     * `AnyBlockInteractionTrigger` use `ADVANCEMENT_LOCATION` (with `TOOL`),
+     * `DefaultBlockInteractionTrigger` uses `BLOCK_USE` (without). The fake level supplies the
+     * block.
+     */
+    private static boolean blockUse(Object instance, JsonObject event, boolean withTool)
+            throws Exception {
+        BlockState block = eventState(event);
+        OracleLevel.BLOCK = block;
+        try {
+            var builder = new LootParams.Builder(LEVEL)
+                    .withParameter(LootContextParams.ORIGIN, Vec3.atCenterOf(BlockPos.ZERO))
+                    .withParameter(LootContextParams.THIS_ENTITY, PLAYER)
+                    .withParameter(LootContextParams.BLOCK_STATE, block);
+            LootParams params = withTool
+                    ? builder.withParameter(LootContextParams.TOOL, stack(event, "item"))
+                            .create(LootContextParamSets.ADVANCEMENT_LOCATION)
+                    : builder.create(LootContextParamSets.BLOCK_USE);
+            return callBool(instance, "matches", new Class<?>[]{LootContext.class},
+                    context(params));
+        } finally {
+            OracleLevel.BLOCK = null;
+        }
     }
 
     private static Number number(JsonObject event, String key) {
         return event.get(key).getAsNumber();
+    }
+
+    /**
+     * `EffectsChangedTrigger$TriggerInstance.matches(player, context)`：按事件给假玩家挂上效果；
+     * 事件有 `source` 时上下文是 `createContext(player, source)`，没有时是 null。
+     *
+     * `EffectsChangedTrigger$TriggerInstance.matches(player, context)`: give the fake player
+     * the event's effects; with a `source` the context is `createContext(player, source)`,
+     * otherwise null.
+     */
+    private static boolean effectsChanged(Object instance, JsonObject event) throws Exception {
+        var active = new HashMap<Holder<net.minecraft.world.effect.MobEffect>,
+                net.minecraft.world.effect.MobEffectInstance>();
+        for (JsonElement element : event.getAsJsonArray("effects")) {
+            JsonObject effect = element.getAsJsonObject();
+            Holder<net.minecraft.world.effect.MobEffect> holder = BuiltInRegistries.MOB_EFFECT
+                    .get(Identifier.parse(effect.get("id").getAsString())).orElseThrow();
+            active.put(holder, new net.minecraft.world.effect.MobEffectInstance(holder,
+                    effect.get("duration").getAsInt(), effect.get("amplifier").getAsInt(),
+                    effect.get("ambient").getAsBoolean(), effect.get("visible").getAsBoolean()));
+        }
+        Field field = net.minecraft.world.entity.LivingEntity.class.getDeclaredField("activeEffects");
+        field.setAccessible(true);
+        Object previous = field.get(PLAYER);
+        set(net.minecraft.world.entity.LivingEntity.class, PLAYER, "activeEffects", active);
+        try {
+            LootContext context = event.has("source") ? contextOf(event, "source") : null;
+            return callBool(instance, "matches",
+                    new Class<?>[]{ServerPlayer.class, LootContext.class}, PLAYER, context);
+        } finally {
+            set(net.minecraft.world.entity.LivingEntity.class, PLAYER, "activeEffects", previous);
+        }
     }
 
     /** `MinMaxBounds` 的 min / max 和事件里的一个数比。 */

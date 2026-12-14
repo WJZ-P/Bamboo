@@ -82,7 +82,7 @@ pub struct GenerationPoint {
 pub fn center_piece(
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     allowed: &HashSet<String>,
     dims: (i32, i32, i32),
     seed: i64,
@@ -103,7 +103,7 @@ pub fn center_piece(
 pub fn center_piece_with_random(
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     allowed: &HashSet<String>,
     dims: (i32, i32, i32),
     chunk: (i32, i32),
@@ -130,7 +130,7 @@ pub fn center_piece_with_random(
 fn center_piece_at(
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     allowed: &HashSet<String>,
     dims: (i32, i32, i32),
     position: (i32, i32, i32),
@@ -240,7 +240,7 @@ fn center_piece_at(
 /// `GenerationContext.couldStructureExistInColumn`: whether any quart-Y biome in
 /// the column is allowed for the structure.
 fn could_structure_exist_in_column(
-    generator: &Generator<'_>,
+    generator: &Generator,
     allowed: &HashSet<String>,
     center_x: i32,
     center_z: i32,

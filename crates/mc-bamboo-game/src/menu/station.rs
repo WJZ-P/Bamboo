@@ -499,6 +499,8 @@ pub(crate) struct Station {
     quickcraft_type: i32,
     quickcraft_slots: Vec<usize>,
     suppress: bool,
+    // 预览按一次操作合并，中间结果不会单独分发。 / Coalesce intermediate previews within one action.
+    preview: Preview,
     creative: bool,
     /// 官方 `Player.experienceLevel`：附魔台 / 铁砧的等级判定和扣等级都读它。
     /// 重放题由 `ReplayWorld` 给；真实世界每次点击前从 `Player` 刷新。
@@ -611,10 +613,12 @@ pub(crate) struct Station {
     /// Temporarily swapped-in `Region.maps` during a live cartography click.
     world_maps: Option<crate::map::MapStore>,
     crafter_maps: Option<std::sync::Arc<crate::map::MapStore>>,
-    /// 官方 `CartographyTableMenu.lastSoundTime`：同一刻内多次取结果只播一次音效。
+    /// 官方制图台、切石机、织布机各自的 `lastSoundTime`：同一刻内多次取结果只播一次音效。
+    /// 一个菜单只有一种，共用这一格。
     ///
-    /// Official `CartographyTableMenu.lastSoundTime`: play the take sound at most once per tick.
-    last_cartography_sound_time: Option<i64>,
+    /// The `lastSoundTime` of the cartography table, stonecutter and loom menus: the take
+    /// sound plays at most once per tick. A menu is only one of them, so they share it.
+    last_take_sound_time: Option<i64>,
     /// 真实世界里取出铁砧/制图台/附魔台结果时要结算的世界效果。
     ///
     /// World effects to settle when an anvil, cartography, or enchantment result is taken in a real world.
@@ -640,7 +644,7 @@ pub(crate) struct Station {
 }
 
 /// 一次取出结果后世界线程要做的动作，顺序和官方 `onTake` 一致。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorldEffect {
     /// 铁砧：12% 损坏判定，以及 1029/1030 事件。
     Anvil,
@@ -648,6 +652,35 @@ enum WorldEffect {
     Cartography,
     /// 附魔台：附魔音效（音调从 `level.random` 取）。
     Enchant,
+    /// 锻造台：`levelEvent(1044)`。
+    Smithing,
+    /// 切石机：`ui.stonecutter.take_result`，同刻只放一次。
+    Stonecutter,
+    /// 织布机：`ui.loom.take_result`，同刻只放一次。
+    Loom,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Preview {
+    Off,
+    Watching,
+    Pending(u8),
+}
+
+impl Preview {
+    fn for_region(mask: mc_bamboo_plugin::HookMask) -> Self {
+        if mask & (1 << mc_bamboo_plugin::abi::PREPARE_RESULT) != 0 {
+            Self::Watching
+        } else {
+            Self::Off
+        }
+    }
+
+    fn refresh(&mut self, slot: u8) {
+        if !matches!(self, Self::Off) {
+            *self = Self::Pending(slot);
+        }
+    }
 }
 
 impl Station {
@@ -673,6 +706,7 @@ impl Station {
             quickcraft_type: 0,
             quickcraft_slots: Vec::new(),
             suppress: false,
+            preview: Preview::Off,
             creative: false,
             experience_level: 0,
             selected: 0,
@@ -707,7 +741,7 @@ impl Station {
             map_locked: false,
             world_maps: None,
             crafter_maps: None,
-            last_cartography_sound_time: None,
+            last_take_sound_time: None,
             effects: Vec::new(),
             packets: Vec::new(),
             mount: None,
@@ -729,8 +763,9 @@ impl Station {
         self.in_world && matches!(self.kind, Kind::Cartography | Kind::Crafting)
     }
 
-    fn from_player(player: &Player) -> Self {
+    fn from_player(player: &Player, mask: mc_bamboo_plugin::HookMask) -> Self {
         let mut station = Self::create(Kind::Inventory, 0, BlockPos::new(0, 0, 0));
+        station.preview = Preview::for_region(mask);
         station.recipes = player.recipe_book.source.clone();
         station.creative = player.game_mode == GameMode::Creative;
         station.load_player(&player.inventory.slots, player.inventory.selected);
@@ -926,10 +961,23 @@ impl Station {
     }
 
     fn may_pickup(&self, index: usize) -> bool {
-        // 绑定诅咒（`PREVENT_ARMOR_CHANGE`）还没做，盔甲一律能拿下来。
-        // 合成器的结果格是 `NonInteractiveResultSlot`，根本取不出来。
-        //
-        // Binding curse (`PREVENT_ARMOR_CHANGE`) is not implemented, so armor can always be taken.
+        // `ArmorSlot.mayPickup`：玩家的四个盔甲格和坐骑的鞍位、身体位（`HorseInventoryMenu`
+        // 的两个匿名 `ArmorSlot`）里的东西带 `PREVENT_ARMOR_CHANGE`（绑定诅咒）时，
+        // 非创造模式拿不下来。
+        // `ArmorSlot.mayPickup`: outside creative, the player's armour slots and a mount's
+        // saddle and body slots (`HorseInventoryMenu`'s anonymous `ArmorSlot`s) refuse to give
+        // up a `PREVENT_ARMOR_CHANGE` (binding curse) item.
+        if matches!(
+            self.role(index),
+            Role::Armor(_) | Role::MountSaddle | Role::MountBody
+        ) && !self.creative
+            && self.slots.get(index).is_some_and(|stack| {
+                !stack.is_empty()
+                    && mc_bamboo_blocks::entity::mob::equipment::has_prevent_armor_change(stack)
+            })
+        {
+            return false;
+        }
         if matches!(self.role(index), Role::CrafterResult) {
             // 合成器的结果格是 `NonInteractiveResultSlot`，根本取不出来。
             return false;
@@ -1987,6 +2035,60 @@ impl Station {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn finish_preview(
+        &mut self,
+        local: &mut Option<Box<crate::plugin::IslandPlugins>>,
+        now: i64,
+        player: &Player,
+    ) {
+        let Preview::Pending(slot) = self.preview else {
+            return;
+        };
+        self.preview = Preview::Watching;
+        let index = usize::from(slot);
+        let result = &self.slots[index];
+        if result.is_empty() {
+            return;
+        }
+        let carto = self.kind == Kind::Cartography;
+        let event = mc_bamboo_plugin::abi::PrepareResult {
+            container: self.container_id,
+            menu_type: self.kind.menu_type(),
+            slot: i32::from(slot),
+            item: result.item,
+            count: result.count,
+            cost: if self.kind == Kind::Anvil {
+                self.data[0]
+            } else {
+                0
+            },
+            addition: if carto { self.slots[1].item } else { 0 },
+            map_id: if carto {
+                crate::map::stack_map_id(&self.slots[0]).unwrap_or(-1)
+            } else {
+                -1
+            },
+            recipe: mc_bamboo_plugin::abi::Str::borrowed(
+                self.recipe_used
+                    .as_ref()
+                    .map_or("", |recipe| recipe.get().id),
+            ),
+            ..Default::default()
+        };
+        if crate::plugin::prepare_result(local, now, player, event) {
+            self.slots[index] = ItemStack::empty();
+            self.recipe_used = None;
+            if self.kind == Kind::Anvil {
+                self.data[0] = 0;
+            }
+            // 合成和改名可能已排入结果包。 / Crafting and renaming may have queued a result packet.
+            self.packets.clear();
+            self.send_all();
+        }
+    }
+
     fn refuse_results(
         &mut self,
         local: &mut Option<Box<crate::plugin::IslandPlugins>>,
@@ -2098,6 +2200,7 @@ impl Station {
     ///
     /// Official `CraftingMenu.slotChangedCraftingGrid`; `hint` is the recipe just placed.
     fn refresh_craft_hinted(&mut self, hint: Option<&RecipeHandle>) {
+        self.preview.refresh(0);
         let width = self.grid_width();
         let len = width * width;
         let grid = self.slots[1..1 + len].to_vec();
@@ -2207,6 +2310,9 @@ impl Station {
             let index = self.data.first().copied().unwrap_or(-1);
             self.setup_stone_result(index);
         }
+        if self.in_world {
+            self.effects.push(WorldEffect::Stonecutter);
+        }
     }
 
     /// 按钮选结果。切石机和当前编号相同就拒绝，编号越界也返回真。
@@ -2215,6 +2321,46 @@ impl Station {
     /// Selects a result. The stonecutter rejects the current index and still returns true when the
     /// index is out of range. The loom returns false out of range, and clicking the same index
     /// again still succeeds.
+    #[cold]
+    #[inline(never)]
+    fn rejects_selection(&self, region: &mut Region, id: PlayerId, button: i32) -> bool {
+        use mc_bamboo_plugin::abi;
+        let Ok(index) = usize::try_from(button) else {
+            return false;
+        };
+        match self.kind {
+            Kind::Stonecutter
+                if region.hook_mask & (1 << abi::STONECUTTER_SELECT) != 0
+                    && self.data.first() != Some(&button) =>
+            {
+                self.stone_recipes.get(index).is_some_and(|recipe| {
+                    crate::plugin::stonecutter_select(
+                        region,
+                        id,
+                        self.pos,
+                        button,
+                        self.slots[0].item,
+                        recipe.get().id,
+                    )
+                })
+            }
+            Kind::Loom if region.hook_mask & (1 << abi::LOOM_SELECT) != 0 => {
+                self.patterns.get(index).is_some_and(|&pattern| {
+                    crate::plugin::loom_select(
+                        region,
+                        id,
+                        self.pos,
+                        button,
+                        pattern,
+                        self.slots[0].item,
+                        self.slots[1].item,
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+
     fn click_button(&mut self, button: i32) -> bool {
         if self.kind == Kind::Loom {
             return self.click_loom(button);
@@ -2253,6 +2399,7 @@ impl Station {
     }
 
     fn refresh_smithing(&mut self) {
+        self.preview.refresh(3);
         self.broadcast();
         let template = self.slots[0].clone();
         let base = self.slots[1].clone();
@@ -2281,6 +2428,9 @@ impl Station {
     fn take_smith_result(&mut self) {
         for index in 0..3 {
             self.shrink_input(index);
+        }
+        if self.in_world {
+            self.effects.push(WorldEffect::Smithing);
         }
     }
 
@@ -2422,12 +2572,16 @@ impl Station {
         if self.slots[0].is_empty() || self.slots[1].is_empty() {
             self.set_loom_index(-1);
         }
+        if self.in_world {
+            self.effects.push(WorldEffect::Loom);
+        }
     }
 
     /// 官方 `GrindstoneMenu.createResult`。
     ///
     /// Vanilla `GrindstoneMenu.createResult`.
     fn refresh_grindstone(&mut self) {
+        self.preview.refresh(2);
         self.slots[2] = grindstone::compute(&self.slots[0], &self.slots[1]);
         self.broadcast();
     }
@@ -2443,6 +2597,7 @@ impl Station {
 
     /// `AnvilMenu.createResult` 加末尾的 `broadcastChanges`。
     fn refresh_anvil(&mut self) {
+        self.preview.refresh(2);
         let mut result = ItemStack::empty();
         let outcome = anvil::create_result(
             &self.slots[0],
@@ -2531,6 +2686,9 @@ impl Station {
                 self.slots[2] =
                     cartography::result(&map, &additional, &old, self.map_scale, self.map_locked);
             }
+        }
+        if !matches!(self.preview, Preview::Off) && !self.slots[2].matches(&old) {
+            self.preview.refresh(2);
         }
         self.broadcast();
     }
@@ -3109,24 +3267,26 @@ enum Cell {
     Hidden(usize),
 }
 
-/// 坐骑物品栏的菜单重放：`NautilusInventoryMenu` 两格，生物已驯服成年，
-/// `saddle_usable = true`。装备写回生物这一步在真实游戏层做，重放里不比。
+/// 坐骑物品栏的重放：鞍位能不能用、能穿什么都由 `mount` 按 Bamboo 自己的规则算，
+/// 按给定列数建驮箱。
 ///
-/// Replay of the nautilus mount inventory: two slots on a tame adult, with
-/// `saddle_usable = true`. Equipping the real mob is done by the game layer.
+/// Build the equipment slots and chest of a mount; `mount` decides the saddle slot and
+/// the allowed gear by Bamboo's own rules.
 pub(crate) fn prepare_mount_replay(
     inventory: &[ItemStack],
     seeds: &[(usize, ItemStack)],
     creative: bool,
+    mount: &mc_bamboo_blocks::entity::mob::Mob,
+    columns: u8,
 ) -> Station {
-    let mut station = Station::create(Kind::Mount(0), 1, BlockPos::new(0, 0, 0));
+    let mut station = Station::create(Kind::Mount(columns), 1, BlockPos::new(0, 0, 0));
     station.creative = creative;
     station.load_player(inventory, 0);
     station.mount = Some(mount::Mount {
         entity: 1,
-        mob_type: mc_bamboo_blocks::entity::mob::MobType::Nautilus,
-        saddle_usable: true,
-        chested: false,
+        mob_type: mount.mob_type,
+        saddle_usable: mc_bamboo_blocks::entity::mob::equine::inventory::saddle_usable(mount),
+        chested: columns > 0,
         equips: Vec::new(),
     });
     station.suppress = true;
@@ -3424,7 +3584,7 @@ fn flush_machine(region: &mut Region, id: PlayerId, station: &mut Station) {
                     }
                     (0..awards)
                         .map(|_| {
-                            let recipes = entity.award_experience(world, position);
+                            let recipes = entity.award_experience(world, position, Some(id.0));
                             (recipes, entity.items().clone())
                         })
                         .collect::<Vec<_>>()
@@ -3523,7 +3683,8 @@ fn award_enchant_item(region: &mut Region, id: PlayerId, station: &Station) {
     }
 }
 
-/// 取出铁砧、制图台、附魔台结果时的世界效果，顺序和官方 `onTake` 一致。
+/// 取出铁砧、制图台、附魔台、锻造台、切石机、织布机结果时的世界效果，顺序和官方 `onTake`
+/// 一致。
 fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) {
     if station.effects.is_empty() {
         return;
@@ -3531,11 +3692,20 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
     award_enchant_item(region, id, station);
     let pos = station.pos;
     let game_time = region.tick.game_time();
-    let draw = region
-        .players
-        .get_mut(&id)
-        .map(|player| player.random.next_float() < 0.12)
-        .unwrap_or(false);
+    // `AnvilMenu.onTake`：创造模式（`hasInfiniteMaterials`）或方块已经不是铁砧时不取数也不损坏；
+    // 否则从玩家随机源取一次 `nextFloat`，小于 0.12 才损坏。
+    // `AnvilMenu.onTake`: creative (`hasInfiniteMaterials`) or a block that is no longer an
+    // anvil draws nothing and does no damage; otherwise one `nextFloat` from the player's
+    // random, below 0.12 damaging it.
+    let draw = station.effects.contains(&WorldEffect::Anvil)
+        && region.chunks.block(pos).is_some_and(|state| {
+            BlockState(state).is_tagged(mc_bamboo_data::tags::block_tags::ANVIL)
+        })
+        && region
+            .players
+            .get_mut(&id)
+            .filter(|player| player.game_mode != GameMode::Creative)
+            .is_some_and(|player| player.random.next_float() < 0.12);
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -3564,16 +3734,23 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
                         world.level_event(1030, pos, 0);
                     }
                 }
-                WorldEffect::Cartography => {
-                    if station.last_cartography_sound_time != Some(game_time) {
-                        station.last_cartography_sound_time = Some(game_time);
+                WorldEffect::Cartography | WorldEffect::Stonecutter | WorldEffect::Loom => {
+                    if station.last_take_sound_time != Some(game_time) {
+                        station.last_take_sound_time = Some(game_time);
+                        let sound = match effect {
+                            WorldEffect::Cartography => {
+                                "minecraft:ui.cartography_table.take_result"
+                            }
+                            WorldEffect::Stonecutter => "minecraft:ui.stonecutter.take_result",
+                            _ => "minecraft:ui.loom.take_result",
+                        };
                         world.play_sound(
                             Vec3::new(
                                 f64::from(pos.x) + 0.5,
                                 f64::from(pos.y) + 0.5,
                                 f64::from(pos.z) + 0.5,
                             ),
-                            sounds::sound_event("minecraft:ui.cartography_table.take_result"),
+                            sounds::sound_event(sound),
                             sounds::BLOCKS,
                             1.0,
                             1.0,
@@ -3581,6 +3758,7 @@ fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) 
                         );
                     }
                 }
+                WorldEffect::Smithing => world.level_event(1044, pos, 0),
                 WorldEffect::Enchant => {
                     let pitch = 0.9 + world.random().next_float() * 0.1;
                     world.play_sound(
@@ -3768,12 +3946,31 @@ fn apply_click(
         for stack in std::mem::take(&mut station.enchantment_changes) {
             station.refresh_enchantment(&stack, Some(&region.chunks));
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PREPARE_ENCHANT) != 0
+            && station.data[..enchantment::OPTIONS]
+                .iter()
+                .any(|&cost| cost > 0)
+            && crate::plugin::prepare_enchant(
+                region,
+                id,
+                station.pos,
+                station.slots[0].item,
+                &station.data,
+            )
+        {
+            enchantment::clear_offers(&mut station.data);
+        }
         station.suppress = false;
     }
     for (slot, hash) in &packet.changed_slots {
         station.receive(*slot, hash.clone());
     }
     station.remote_carried.receive(packet.carried.clone());
+    if matches!(station.preview, Preview::Pending(_))
+        && let Some(player) = region.players.get(&id)
+    {
+        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+    }
     // 官方在点击当中就 `player.drop`，排在取结果的世界效果之前。
     // Vanilla calls `player.drop` during the click, before the take-result world effects.
     for stack in std::mem::take(&mut station.thrown) {
@@ -3845,6 +4042,7 @@ pub(crate) fn try_open(region: &mut Region, id: PlayerId, pos: BlockPos) -> bool
         return false;
     };
     let mut station = Station::create(kind, container_id, pos);
+    station.preview = Preview::for_region(region.hook_mask);
     station.open_recipes(region.global.data.recipe_source());
     station.creative = creative;
     station.experience_level = experience_level;
@@ -3943,22 +4141,41 @@ pub(crate) fn set_crafting_input(
     slot: usize,
     stack: ItemStack,
 ) -> bool {
-    let limited = limited_for(region, id);
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
     player.inventory.slots[slot] = stack;
-    let mut station = Station::from_player(player);
-    station.set_limited(limited.as_ref());
-    station.refresh_craft();
-    player.inventory_cursor.recipe_used = station.recipe_used.take();
-    player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
-    crate::inventory::send_slot(player, &mut region.links, 0);
+    refresh_inventory_craft(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
     mark_inventory_slot(player, slot);
     if !region.menus.contains_key(&id) {
         crate::inventory::send_slot(player, &mut region.links, slot);
     }
     true
+}
+
+/// 官方 `InventoryMenu.slotsChanged`：按 2×2 合成格当前的内容重算结果格，马上发给玩家
+/// （`slotChangedCraftingGrid` 直接发包，不等 `broadcastChanges`）。
+///
+/// Official `InventoryMenu.slotsChanged`: recompute the result slot from the current 2×2
+/// grid and send it to the player at once (`slotChangedCraftingGrid` sends the packet itself
+/// instead of waiting for `broadcastChanges`).
+pub(crate) fn refresh_inventory_craft(region: &mut Region, id: PlayerId) {
+    let limited = limited_for(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let mut station = Station::from_player(player, region.hook_mask);
+    station.set_limited(limited.as_ref());
+    station.refresh_craft();
+    if matches!(station.preview, Preview::Pending(_)) {
+        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+    }
+    player.inventory_cursor.recipe_used = station.recipe_used.take();
+    player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
+    crate::inventory::send_slot(player, &mut region.links, 0);
 }
 
 pub(super) fn refuse_drag(region: &mut Region, id: PlayerId, container: i32) -> bool {
@@ -4034,7 +4251,7 @@ pub(super) fn resend_inventory(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let mut station = Station::from_player(player);
+        let mut station = Station::from_player(player, region.hook_mask);
         station.send_all();
         player.inventory.set_state_id(station.state_id);
         station.store_cursor(&mut player.inventory_cursor);
@@ -4053,7 +4270,7 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let mut station = Station::from_player(player);
+        let mut station = Station::from_player(player, region.hook_mask);
         station.set_limited(limited.as_ref());
         if !station.valid_slot(packet.slot) {
             debug!(
@@ -4093,6 +4310,9 @@ pub(crate) fn click_inventory(region: &mut Region, id: PlayerId, packet: ClickPa
             station.receive(*slot, hash.clone());
         }
         station.remote_carried.receive(packet.carried.clone());
+        if matches!(station.preview, Preview::Pending(_)) {
+            station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        }
         if packet.state_id != before {
             station.send_all();
         } else {
@@ -4218,6 +4438,21 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
             if station.can_click_enchantment(button) {
                 let list = station.enchantment_selection(button);
                 if !list.is_empty() {
+                    if region.hook_mask & (1 << mc_bamboo_plugin::abi::ENCHANT_ITEM) != 0
+                        && crate::plugin::enchant_item(
+                            region,
+                            id,
+                            station.pos,
+                            station.slots[0].item,
+                            button,
+                            station.data[button as usize],
+                            list.len(),
+                        )
+                    {
+                        resend(region, id, station);
+                        region.menus.insert(id, menu);
+                        return;
+                    }
                     if region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
                         && let Some(p) = region.players.get(&id)
                     {
@@ -4250,6 +4485,13 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
                 station.broadcast();
             }
             roll_world_effects(region, id, station);
+        } else if region.hook_mask
+            & ((1 << mc_bamboo_plugin::abi::STONECUTTER_SELECT)
+                | (1 << mc_bamboo_plugin::abi::LOOM_SELECT))
+            != 0
+            && station.rejects_selection(region, id, button)
+        {
+            station.send_all();
         } else if station.click_button(button) {
             station.broadcast();
         }
@@ -4271,6 +4513,11 @@ pub(crate) fn on_rename(region: &mut Region, id: PlayerId, name: &str) {
     if let Some(station) = menu.station.as_mut() {
         if station.kind == Kind::Anvil && station.still_valid(region, id) {
             station.set_item_name(name);
+            if matches!(station.preview, Preview::Pending(_))
+                && let Some(player) = region.players.get(&id)
+            {
+                station.finish_preview(&mut region.plugins, region.global.time.0, player);
+            }
             let packets = std::mem::take(&mut station.packets);
             let container_id = station.container_id;
             send_outgoing(region, id, container_id, packets);
@@ -4444,6 +4691,47 @@ mod tests {
         ItemStack::new(item, count)
     }
 
+    /// `ArmorSlot.mayPickup`：玩家物品栏的胸甲格放着绑定诅咒的胸甲，生存拿不下来，创造能拿；
+    /// 没有诅咒的胸甲照常拿。
+    ///
+    /// `ArmorSlot.mayPickup`: a binding-cursed chestplate in the inventory's chest slot stays
+    /// put in survival and comes off in creative; an uncursed one comes off as usual.
+    #[test]
+    fn binding_curse_keeps_armour_in_its_inventory_slot() {
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        let binding = mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:enchantment")
+            .and_then(|registry| {
+                registry
+                    .entries
+                    .iter()
+                    .position(|entry| *entry == "minecraft:binding_curse")
+            })
+            .expect("binding_curse id") as i32;
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(binding, 1)])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let cursed = ItemStack {
+            item: items::IRON_CHESTPLATE,
+            count: 1,
+            added,
+            removed,
+            bundle_selected: None,
+        };
+        let mut station = Station::create(Kind::Inventory, 0, BlockPos::new(0, 0, 0));
+        station.slots[6] = cursed;
+        assert!(!station.may_pickup(6), "生存拿不下绑定诅咒的胸甲");
+        station.creative = true;
+        assert!(station.may_pickup(6), "创造模式能拿");
+        station.creative = false;
+        station.slots[6] = stack(items::IRON_CHESTPLATE, 1);
+        assert!(station.may_pickup(6), "没诅咒的胸甲照常拿");
+    }
+
     #[test]
     fn crafting_table_makes_planks_from_one_log() {
         let mut station = Station::create(Kind::Crafting, 1, BlockPos::new(0, 0, 0));
@@ -4553,6 +4841,129 @@ mod tests {
         station.click(0, 0, ContainerInput::QuickMove);
         assert!(station.slots[0].is_empty());
         assert_eq!(station.slots[36].item, items::EMERALD);
+    }
+
+    /// 玩家脚下那一格，世界效果都在这里落地，声音和事件一定听得到。
+    fn station_at_player(
+        server: &mut crate::world::tests::Harness,
+        client: &crate::world::tests::Client,
+        kind: Kind,
+        effects: &[WorldEffect],
+    ) -> Station {
+        let pos = BlockPos::containing(server.region().players[&client.id].position());
+        let mut station = Station::create(kind, 1, pos);
+        station.effects.extend_from_slice(effects);
+        station
+    }
+
+    /// 收到的 `level_event` 编号和 `sound` 的音效 ID（线上是 ID 加一）。
+    fn world_feedback(
+        server: &mut crate::world::tests::Harness,
+        client: &crate::world::tests::Client,
+    ) -> (Vec<i32>, Vec<i32>) {
+        use mc_bamboo_data::packets::play::clientbound;
+        use mc_bamboo_protocol::codec::Reader;
+        server.tick();
+        let frames = client.take_frames();
+        let events = crate::world::tests::frames_with_id(&frames, clientbound::LEVEL_EVENT)
+            .into_iter()
+            .filter_map(|frame| Reader::new(&frame.body).i32().ok())
+            .collect();
+        let sounds = crate::world::tests::frames_with_id(&frames, clientbound::SOUND)
+            .into_iter()
+            .filter_map(|frame| Reader::new(&frame.body).varint().ok())
+            .map(|holder| holder - 1)
+            .collect();
+        (events, sounds)
+    }
+
+    /// `SmithingMenu.onTake` 发 `levelEvent(1044)`；切石机、织布机的 `onTake` 放各自的取结果音，
+    /// 同一刻按 `lastSoundTime` 只放一次。
+    ///
+    /// `SmithingMenu.onTake` sends `levelEvent(1044)`; the stonecutter and loom `onTake` play
+    /// their take sounds, once per tick by `lastSoundTime`.
+    #[test]
+    fn smithing_stonecutter_and_loom_takes_reach_the_world() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        client.discard_frames();
+
+        let mut smithing = station_at_player(
+            &mut server,
+            &client,
+            Kind::Smithing,
+            &[WorldEffect::Smithing],
+        );
+        roll_world_effects(server.region(), client.id, &mut smithing);
+        assert_eq!(world_feedback(&mut server, &client), (vec![1044], vec![]));
+
+        let stonecutter_sound =
+            i32::from(sounds::sound_event("minecraft:ui.stonecutter.take_result"));
+        let mut stonecutter = station_at_player(
+            &mut server,
+            &client,
+            Kind::Stonecutter,
+            &[WorldEffect::Stonecutter, WorldEffect::Stonecutter],
+        );
+        roll_world_effects(server.region(), client.id, &mut stonecutter);
+        assert_eq!(
+            world_feedback(&mut server, &client),
+            (vec![], vec![stonecutter_sound])
+        );
+
+        let loom_sound = i32::from(sounds::sound_event("minecraft:ui.loom.take_result"));
+        let mut loom = station_at_player(&mut server, &client, Kind::Loom, &[WorldEffect::Loom]);
+        roll_world_effects(server.region(), client.id, &mut loom);
+        assert_eq!(
+            world_feedback(&mut server, &client),
+            (vec![], vec![loom_sound])
+        );
+    }
+
+    /// `AnvilMenu.onTake`：创造模式不从玩家随机源取数，铁砧也就不会坏，只发 1030；生存模式取
+    /// 一次 `nextFloat`。
+    ///
+    /// `AnvilMenu.onTake`: creative draws nothing from the player's random, so the anvil never
+    /// breaks and only 1030 goes out; survival draws one `nextFloat`.
+    #[test]
+    fn creative_anvil_takes_never_draw_or_damage() {
+        let mut server = crate::world::tests::Harness::new(2);
+        let client = server.join_and_settle("Kitten");
+        let pos = BlockPos::containing(server.region().players[&client.id].position());
+        server.region().chunks.set_block(pos, blocks::ANVIL);
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("玩家在")
+            .game_mode = GameMode::Creative;
+        client.discard_frames();
+        let before = server.region().players[&client.id].random;
+        for _ in 0..50 {
+            let mut anvil = Station::create(Kind::Anvil, 1, pos);
+            anvil.effects.push(WorldEffect::Anvil);
+            roll_world_effects(server.region(), client.id, &mut anvil);
+        }
+        assert_eq!(server.region().players[&client.id].random, before);
+        assert_eq!(server.region().chunks.block(pos), Some(blocks::ANVIL));
+        assert_eq!(world_feedback(&mut server, &client).0, vec![1030; 50]);
+
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .expect("玩家在")
+            .game_mode = GameMode::Survival;
+        let mut expected = server.region().players[&client.id].random;
+        let breaks = expected.next_float() < 0.12;
+        let mut anvil = Station::create(Kind::Anvil, 1, pos);
+        anvil.effects.push(WorldEffect::Anvil);
+        roll_world_effects(server.region(), client.id, &mut anvil);
+        assert_eq!(server.region().players[&client.id].random, expected);
+        assert_eq!(
+            server.region().chunks.block(pos) == Some(blocks::ANVIL),
+            !breaks
+        );
     }
 
     /// 每个附魔效果对应一次 `Stats.ENCHANT_ITEM`。

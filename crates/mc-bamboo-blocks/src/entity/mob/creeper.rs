@@ -194,13 +194,24 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 }
 
 /// `Creeper.explodeCreeper`：带电时威力翻倍，置 `dead`，爆炸，身上有效果就留一朵
-/// 区域效果云（`spawnLingeringCloud`），然后自己消失。死亡时触发的效果没有建模。
+/// 区域效果云（`spawnLingeringCloud`），再跑死亡时的效果回调
+/// （`triggerOnDeathMobEffects(KILLED)`：编织、盘旋、渗浆），然后自己消失。
 ///
 /// `Creeper.explodeCreeper`: doubled power when powered, set `dead`, explode, leave an area
-/// effect cloud when it has effects (`spawnLingeringCloud`), discard. On-death effect
-/// triggers are not modelled.
+/// effect cloud when it has effects (`spawnLingeringCloud`), run the on-death effect
+/// callbacks (`triggerOnDeathMobEffects(KILLED)`: weaving, wind charged, oozing), discard.
 fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let multiplier = if mob.creeper.powered { 2.0_f32 } else { 1.0 };
+    let radius = mob.creeper.explosion_radius as f32 * multiplier;
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 留下来，膨胀清零、
+    // 熄掉点燃，重新计时。
+    // The plugin event: refused, it stays as in Paper with the swell reset and the ignition
+    // cleared, so the fuse starts over.
+    if crate::entity::hooks::rejects_explosion(me, mob.mob_type.entity_type(), radius, false) {
+        mob.creeper.swell = 0;
+        mob.creeper.ignited = false;
+        return;
+    }
     mob.dead = true;
     let source = {
         let mut whole = me.clone();
@@ -210,7 +221,7 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     ctx.emit(
         Command::ExplodeMob {
             center: me.position,
-            radius: mob.creeper.explosion_radius as f32 * multiplier,
+            radius,
             source,
         },
         me,
@@ -226,6 +237,7 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             me,
         );
     }
+    super::trial_effects::on_mob_removed(me, mob, ctx);
     me.discard();
 }
 
@@ -381,6 +393,43 @@ mod tests {
         assert_eq!(mob.creeper, CreeperState::default());
     }
 
+    /// `explodeCreeper` 在留下效果云之后调 `triggerOnDeathMobEffects(KILLED)`：带渗浆的
+    /// 苦力怕炸完原地出两只史莱姆，再自己消失。
+    ///
+    /// `explodeCreeper` calls `triggerOnDeathMobEffects(KILLED)` after the lingering cloud:
+    /// an oozing creeper leaves two slimes behind before it is discarded.
+    #[test]
+    fn an_oozing_creeper_leaves_slimes_when_it_explodes() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::Creeper, Vec3::new(0.5, 64.0, 0.5));
+        me.id = crate::entity::FIRST_ENTITY_ID;
+        me.with_mob(|me, mob| {
+            mob.effects.add(super::super::effects::EffectInstance::new(
+                mc_bamboo_data::registries::mob_effect::OOZING,
+                200,
+            ));
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            explode(me, mob, &mut ctx);
+            assert!(mob.dead);
+        })
+        .expect("a creeper is a mob");
+        assert!(me.removed, "the creeper is discarded");
+        let slimes = world
+            .live_entities()
+            .iter()
+            .filter(|entity| {
+                entity
+                    .kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Slime)
+            })
+            .count();
+        assert_eq!(slimes, 2);
+    }
+
     /// 摔落让膨胀提前，但到不了自己炸的那一步。
     ///
     /// A fall swells the creeper early without reaching the explosion.
@@ -487,6 +536,59 @@ mod tests {
         let (stone, health, creeper) = ignited_blast(false);
         assert!(stone && !creeper);
         assert!((f64::from(health) - expected).abs() < 1.0e-4, "{health}");
+    }
+
+    /// 爆炸开始事件在苦力怕自己的刻里问：拒绝时照 Paper 留下来，膨胀清零、熄掉点燃，石头和
+    /// 牛都没事；它的 `swell_dir` 还是 1，接着重新膨胀。
+    ///
+    /// The explosion prime event is asked in the creeper's own tick: refused, it stays as in
+    /// Paper with the swell reset and the ignition cleared, the stone and cow untouched; its
+    /// `swell_dir` is still 1, so it starts swelling again.
+    #[test]
+    fn a_refused_creeper_blast_starts_the_fuse_over() {
+        use crate::entity::hooks::{PRIME, testing};
+        use crate::{BlockTicks, World, state::BlockState, world::UPDATE_ALL};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, PRIME, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(
+                    BlockPos::new(x, 63, z),
+                    BlockState(blocks::OBSIDIAN),
+                    UPDATE_ALL,
+                );
+            }
+        }
+        let stone = BlockPos::new(1, 64, 0);
+        world.set_block(stone, BlockState(blocks::STONE), UPDATE_ALL);
+        let mut creeper = Entity::by_mob_type(MobType::Creeper, Vec3::new(0.5, 64.0, 0.5));
+        creeper.with_mob(|_, mob| {
+            mob.no_ai = true;
+            mob.creeper.ignited = true;
+        });
+        let creeper = world.spawn_entity(creeper);
+        let hooks = world.level().entity_hooks().clone();
+        for _ in 0..31 {
+            hooks.scope(|| world.tick_entities());
+        }
+        let state = world
+            .entity(creeper)
+            .and_then(|e| e.kind.mob().map(|mob| mob.creeper))
+            .expect("the creeper stays");
+        assert!(!state.ignited);
+        assert_eq!((state.swell, state.swell_dir), (1, 1));
+        assert!(world.block_state(stone).is(blocks::STONE));
+        drop(world);
+        assert_eq!(testing::seen(&sink), vec!["explosion_prime"]);
+        assert_eq!(
+            testing::kinds(&sink),
+            vec![mc_bamboo_data::registries::entity_type::CREEPER]
+        );
     }
 
     /// 打火石点燃并扣耐久，火焰弹被消耗，别的物品不理。

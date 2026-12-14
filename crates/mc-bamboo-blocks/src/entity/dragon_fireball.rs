@@ -47,6 +47,8 @@ pub struct DragonFireball {
     pub pitch: f32,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     pub needs_sync: bool,
     pub sync_velocity: bool,
     /// `Entity.invulnerable`（存档 `Invulnerable`）：`AbstractHurtingProjectile.hurtServer`
@@ -60,6 +62,7 @@ pub struct DragonFireball {
 impl DragonFireball {
     pub(crate) fn public(&self) -> DragonFireballPublic {
         DragonFireballPublic {
+            acceleration_power: self.acceleration_power,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -73,6 +76,8 @@ impl DragonFireball {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DragonFireballPublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,

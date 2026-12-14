@@ -476,13 +476,13 @@ Bamboo 世界线程的等价顺序：
 | A5 | `hasClientLoaded()` 为 false → 静默忽略。`clientLoadedTimeoutTimer` 初值 60，每 tick 减 1，收到 `player_loaded` 清零，所以最迟 60 tick 后放行 | **已做**。`player_loaded` 会进世界线程 |
 | A6 | `updateAwaitingTeleport()` 为 true → **只更新朝向，丢弃位置**，结束 | **已做**。超过 20 tick 用新 id 重发 |
 | B1 | x、z clamp 到 ±3.0E7，y clamp 到 ±2.0E7，yRot、xRot 做 `wrapDegrees` | **必须** |
-| B2 | 乘客、睡眠的分支 | 不需要 |
+| B2 | 乘客、睡眠的分支 | 乘客只更新朝向，睡眠时距本刻起点超过一格才回拉 |
 | B3 | 速度检查：`d² - v² > 100 × deltaPackets`（滑翔 300）→ WARN `moved too quickly`，`teleport` 回当前位置，结束。`d²` 是到本 tick 开始时位置（`firstGood`）的距离平方，`v²` 是 `deltaMovement` 长度平方，`deltaPackets` 是本 tick 收到的移动包数，超过 5 按 1 算。由 gamerule `player_movement_check` 控制，默认开，**对创造模式也生效** | **已做**。滑翔的速度检查还受 `elytra_movement_check` 控制 |
 | B4 | 根据 `onGround` 变化推断跳跃（`jumpFromGround`） | **已做**。只改下一次速度检查用的 `deltaMovement`，不结算饥饿 |
 | B5 | 客户端说着地但服务端脚下没东西 → 最多每 200 tick 补发一次脚下的方块（`forceSendPlayerSupportBlocks`） | **以后**，依赖服务端物理 |
-| B6 | `player.move(MoverType.PLAYER, delta)`：服务端用自己的碰撞模拟这段位移 | **已做**。方块碰撞和踏步走 `sweep_movement`，没有实体碰撞和世界边界 |
+| B6 | `player.move(MoverType.PLAYER, delta)`：服务端用自己的碰撞模拟这段位移 | **已做**。方块碰撞和踏步走 `sweep_movement`，目标的新碰撞另查实体和边界 |
 | B7 | `moved wrongly`：模拟结果和目标的距离平方 > 0.0625 → `fail = true`。**创造和旁观模式跳过这个判断**。Y 分量恒被置 0（条件 `yDist > -0.5 \|\| yDist < 0.5` 永远成立） | **已做** |
-| B8 | 接受条件：`noPhysics`，或睡眠，或（`!fail` 或原位置已卡在方块里）且 `isEntityCollidingWithAnythingNew` 为 false。否则 `teleport` 回移动前的位置。**后一项对创造模式也生效** | **已做**，只比较方块。睡眠分支没有 |
+| B8 | 接受条件：`noPhysics`，或睡眠，或（`!fail` 或原位置已卡在方块里）且 `isEntityCollidingWithAnythingNew` 为 false。否则 `teleport` 回移动前的位置。**后一项对创造模式也生效** | **已做**，冲量宽限及维度切换跳过位移误差，仍查新碰撞 |
 | B9 | 接受：`absSnapTo` 写入位置和朝向。`absSnapRotationTo` 还会把 `xRot` clamp 到 ±90，A6 的只更新朝向走的也是它 | **必须** |
 | B10 | 更新 `clientIsFloating`，`tickPlayer` 里连续悬空超过 80 tick（按重力缩放）就踢。`mayfly` 为 true 时恒为 false | **已做**。漂浮和鞘翅滑翔免悬空检查，`allow-flight` 固定为 false |
 | B11 | `ServerChunkCache.move` → `ChunkMap.move` | **必须**，见第 6 节 |
@@ -509,6 +509,10 @@ Bamboo 世界线程的等价顺序：
 3. 服务端立刻把玩家位置改成目标位置。
 4. `awaitingPositionFromClient = 当前位置`。
 5. 发 `player_position`。
+
+同维度的 `/tp` 还会做一步。官方 `ServerPlayer.teleport` 在连接发包后立即调 `resetPosition`，把 `firstGood`、`lastGood` 都移到绝对落点。确认时只重设 `lastGood`，确认包自己的位置也要过相对 `firstGood` 的速度检查。若等到下一次连接刻才更新，625.5 → 225.5 的正确确认就可能被当成移动了 −400 格，再收到一个纠正包。
+
+Bamboo 的连接任务只排队。命令由主控借用停放的岛执行，岛在跑时按来源排队。主控写同一个玩家的等待 ID、时间和落点、更新网格、排出位置包并重设两个基准，归还后岛再接手。同一玩家同批有命令时整批由主控按序处理；纯本岛移动和确认可以在岛线程刻首处理。两处共用等待和确认逻辑。混合驱动在收岛后、刷包前也会处理排队命令，客户端可在下一次岛上连接刻前回确认。此时等待状态已可见，关键是校验基准也必须在执行命令时更新。回归用例 `command_teleport_confirmed_before_the_next_island_tick` 分别让正确确认紧跟旧移动到达和晚一刻到达。
 
 **等待期间的移动包**（`updateAwaitingTeleport`）：
 
@@ -538,8 +542,7 @@ Bamboo 世界线程的等价顺序：
 滑翔由服务端推进 `travelFallFlying`，服务端按撞墙前后的水平速度差扣血。
 滑翔落地仍由移动包的 `doCheckFallDamage` 分支按摔落距离计算伤害。
 
-还缺激流、击退宽限、切维度、单人房主、非滑翔的 `LivingEntity.travel`、实体碰撞、
-`Block.fallOn`、`forceSendPlayerSupportBlocks`、终末之诗等分支。玩家的 `applyEffectsFromBlocks`
+专用服务端没有单人房主。激流自旋不判悬空，突进给予 10 刻位移误差宽限，切换维度时跳过超速检查。未加载的区块不提供碰撞形状。玩家的 `applyEffectsFromBlocks`
 （蜘蛛网、细雪、甜浆果丛、压力板、绊线的 `entityInside`）在服务端 tick 收尾时按访问顺序逐格分发。
 `allow-flight` 固定使用官方默认值 false。
 

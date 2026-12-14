@@ -62,7 +62,9 @@ pub(crate) fn set_difficulty(
         ));
     }
     global.set_difficulty(difficulty);
-    region.links.broadcast(&global.difficulty_frames());
+    if !global.is_shadow() {
+        region.links.broadcast(&global.difficulty_frames());
+    }
     feedback::success(
         region,
         id,
@@ -76,6 +78,61 @@ pub(crate) fn set_difficulty(
     // Official `setDifficulty` returns 0 even on success.
     feedback::set_result(0);
     Ok(())
+}
+
+/// 官方 `handleChangeDifficulty`：选项界面的难度按钮。要 `COMMANDS_GAMEMASTER`（专用服没有
+/// 单人房主），否则只记一行警告。有权限时照 `setDifficulty(difficulty, false)`：难度已锁定时
+/// 什么也不做；否则写入（极限模式一律 HARD），再无条件给所有人发难度包。
+///
+/// Vanilla `handleChangeDifficulty`: the options screen's difficulty button. It needs
+/// `COMMANDS_GAMEMASTER` (a dedicated server has no singleplayer owner), otherwise it only logs
+/// a warning. With permission it follows `setDifficulty(difficulty, false)`: nothing happens
+/// while the difficulty is locked; otherwise it is stored (always HARD in hardcore) and the
+/// difficulty packet goes to everyone unconditionally.
+pub(crate) fn on_change_difficulty_packet(
+    global: &mut Global,
+    region: &mut Region,
+    id: PlayerId,
+    difficulty: Difficulty,
+) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.permission_level < mc_bamboo_command::permission::GAMEMASTERS {
+        tracing::warn!(
+            player = %player.name,
+            difficulty = difficulty.name(),
+            "tried to change difficulty without required permissions"
+        );
+        return;
+    }
+    if global.state().difficulty_locked {
+        return;
+    }
+    global.set_difficulty(difficulty);
+    region.links.broadcast(&global.difficulty_frames());
+}
+
+/// 官方 `handleLockDifficulty`：锁定难度的按钮。没有 `COMMANDS_GAMEMASTER` 时不做事也不记日志；
+/// 有权限时照 `setDifficultyLocked` 写下标志（包里是假也照写），再给所有人发难度包。
+///
+/// Vanilla `handleLockDifficulty`: the lock difficulty button. Without `COMMANDS_GAMEMASTER` it
+/// does nothing and logs nothing; with it, `setDifficultyLocked` stores the flag (false is
+/// stored too) and the difficulty packet goes to everyone.
+pub(crate) fn on_lock_difficulty_packet(
+    global: &mut Global,
+    region: &mut Region,
+    id: PlayerId,
+    locked: bool,
+) {
+    let allowed = region.players.get(&id).is_some_and(|player| {
+        player.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
+    });
+    if !allowed {
+        return;
+    }
+    global.state_mut().difficulty_locked = locked;
+    region.links.broadcast(&global.difficulty_frames());
 }
 
 /// 反馈世界种子。官方 `SeedCommand` 把 `String.valueOf(seed)` 做成可点击复制的
@@ -153,18 +210,18 @@ pub(crate) fn default_gamemode(
     Ok(())
 }
 
-/// 官方 `BlockPosArgument.getSpawnablePos`：超出世界边界时报 `argument.pos.outofbounds`。
-fn spawnable_pos(
-    pos: BlockPos,
-    height: mc_bamboo_world::LevelHeight,
-) -> Result<BlockPos, CommandFail> {
-    // `Level.isInSpawnableBounds`：水平坐标在 [-30000000, 30000000)，y 在世界高度内。
+/// 官方 `BlockPosArgument.getSpawnablePos`：超出可生成范围时报 `argument.pos.outofbounds`。
+fn spawnable_pos(pos: BlockPos) -> Result<BlockPos, CommandFail> {
+    // `Level.isInSpawnableBounds`：水平坐标在 [-30000000, 30000000)，y 在
+    // [-20000000, 20000000)（`isOutsideSpawnableHeight`），不看世界高度。
     const HORIZONTAL: i32 = 30_000_000;
+    const VERTICAL: i32 = 20_000_000;
     if pos.x < -HORIZONTAL
         || pos.x >= HORIZONTAL
         || pos.z < -HORIZONTAL
         || pos.z >= HORIZONTAL
-        || !height.contains(pos.y)
+        || pos.y < -VERTICAL
+        || pos.y >= VERTICAL
     {
         return Err(fail("argument.pos.outofbounds"));
     }
@@ -184,7 +241,7 @@ fn target_spawn(
     } else {
         BlockPos::containing(command_source.position)
     };
-    let pos = spawnable_pos(pos, region.chunks.height())?;
+    let pos = spawnable_pos(pos)?;
     let (yaw, pitch) = source::rotation(parsed, "rotation", command_source).unwrap_or((0.0, 0.0));
     Ok(RespawnData::of(region.dim, pos, yaw, pitch))
 }
@@ -226,11 +283,32 @@ pub(crate) fn spawnpoint(
 ) -> Result<(), CommandFail> {
     let _ = port;
     let spawn = target_spawn(region, id, parsed)?;
-    let targets = if let Some(selector) = parsed.get("targets").and_then(Value::as_entity) {
+    let mut targets = if let Some(selector) = parsed.get("targets").and_then(Value::as_entity) {
         select::players(region, id, players::level_of(region, id), selector)?
     } else {
         vec![id]
     };
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+    {
+        let r: &mut crate::region::Region = region;
+        targets.retain(|target| {
+            r.players.get(target).is_some_and(|p| {
+                !crate::plugin::refuses_spawn(
+                    &mut r.plugins,
+                    r.global.time.0,
+                    p,
+                    spawn,
+                    mc_bamboo_plugin::abi::SET_SPAWN_COMMAND,
+                )
+            })
+        });
+        if targets.is_empty() {
+            feedback::set_count(0);
+            return Ok(());
+        }
+    }
     for target in &targets {
         if let Some(player) = region.players.get_mut(target) {
             // `SetSpawnCommand`：`new RespawnConfig(…, true)`，强制点。

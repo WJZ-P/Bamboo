@@ -11,6 +11,7 @@
 //! Durations are relative countdowns, never absolute island-clock instants.
 //! Everything here is pure; the caller applies the returned events.
 
+use crate::entity::hooks::{self, PotionChange};
 use std::collections::BTreeMap;
 
 use mc_bamboo_data::registries::{attribute, mob_effect};
@@ -50,6 +51,51 @@ pub struct EffectState {
     pub health: f32,
     pub max_health: f32,
     pub absorption: f32,
+}
+
+/// `LivingEntity.addEffect(effect, source)` 的来源实体：玩家的 `EffectsChangedTrigger` 拿它
+/// 判 `source`。`uid` / `kind` 是施加效果的实体本身；`owner` 是投射物和药水云的主人：
+/// 官方 `getEffectSource()` 是「主人还在就是主人，否则是自己」，由游戏层按世界里还找不找得到
+/// 主人来定。
+///
+/// The source entity of `LivingEntity.addEffect(effect, source)`, which a player's
+/// `EffectsChangedTrigger` tests `source` against. `uid` / `kind` are the applying entity
+/// itself; `owner` is the owner of a projectile or effect cloud: vanilla `getEffectSource()` is
+/// the owner while it can still be found and the entity itself otherwise, which the game layer
+/// decides from the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EffectSource {
+    pub uid: crate::entity::EntityUid,
+    /// 施加效果的实体的类型（注册表 ID）：它正在 tick、不在实体表里时游戏层只能看类型。
+    ///
+    /// The applying entity's type (registry id): while it ticks it is out of the entity
+    /// table, and the game layer can only see its type.
+    pub kind: i32,
+    pub owner: Option<crate::entity::EntityUid>,
+}
+
+impl EffectSource {
+    /// 实体自己施加的效果（`addEffect(effect, this)`）。
+    ///
+    /// An effect the entity applies itself (`addEffect(effect, this)`).
+    pub fn of(me: &crate::entity::Entity) -> Self {
+        Self {
+            uid: me.id,
+            kind: me.kind.entity_type(),
+            owner: None,
+        }
+    }
+
+    /// 投射物 / 药水云的 `getEffectSource()`：有主人时先看主人。
+    ///
+    /// The `getEffectSource()` of a projectile or effect cloud: the owner first when there is
+    /// one.
+    pub fn owned(me: &crate::entity::Entity, owner: Option<crate::entity::EntityUid>) -> Self {
+        Self {
+            owner,
+            ..Self::of(me)
+        }
+    }
 }
 
 /// 官方 `MobEffectInstance` 的六个字段加隐藏效果。`effect` 是注册表 ID。
@@ -198,6 +244,13 @@ impl EffectInstance {
     /// `downgradeToHiddenEffect`：当前层归零时把隐藏层的详情提上来。
     fn downgrade_to_hidden(&mut self) -> bool {
         if self.duration != 0 {
+            return false;
+        }
+        if hooks::active(hooks::POTION)
+            && let Some(next) = self.hidden.as_deref()
+            && hooks::rejects_potion(PotionChange::Restore(self, next))
+        {
+            self.duration = 1;
             return false;
         }
         let Some(hidden) = self.hidden.take() else {
@@ -468,6 +521,27 @@ pub fn attribute_modifiers(effect: i32, amplifier: i32) -> Vec<(i32, Modifier)> 
     )]
 }
 
+/// `MobEffectUtil.hasWaterBreathing`：水下呼吸、潮涌能量、鹦鹉螺之息任一项。
+///
+/// `MobEffectUtil.hasWaterBreathing`: water breathing, conduit power or breath of the
+/// nautilus.
+pub fn has_water_breathing(effects: &EffectMap) -> bool {
+    effects.has(mob_effect::WATER_BREATHING)
+        || effects.has(mob_effect::CONDUIT_POWER)
+        || effects.has(mob_effect::BREATH_OF_THE_NAUTILUS)
+}
+
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`：只有鹦鹉螺之息（没有水下呼吸和潮涌能量）
+/// 时在水里只停住氧气、不补。
+///
+/// `MobEffectUtil.shouldEffectsRefillAirsupply`: breath of the nautilus alone (without
+/// water breathing or conduit power) only holds the air under water instead of refilling it.
+pub fn effects_refill_air(effects: &EffectMap) -> bool {
+    !effects.has(mob_effect::BREATH_OF_THE_NAUTILUS)
+        || effects.has(mob_effect::WATER_BREATHING)
+        || effects.has(mob_effect::CONDUIT_POWER)
+}
+
 /// 官方 `MobEffect.isInstantaneous()`：`instant_health` / `instant_damage` /
 /// `saturation`。
 ///
@@ -659,6 +733,14 @@ impl EffectMap {
         self.entries.get(&effect).map(|entry| entry.amplifier)
     }
 
+    /// 急迫和潮涌能量共用较大的放大器。都没有时保留缺省与零级的区别。
+    /// Haste and conduit power use the higher amplifier. Absence differs from level zero.
+    pub fn dig_speed_amplifier(&self) -> Option<i32> {
+        let haste = self.amplifier(mob_effect::HASTE);
+        let conduit = self.amplifier(mob_effect::CONDUIT_POWER);
+        haste.max(conduit)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &EffectInstance> {
         self.entries.values()
     }
@@ -677,6 +759,11 @@ impl EffectMap {
     pub fn add(&mut self, instance: EffectInstance) -> EffectEvents {
         let effect = instance.effect;
         let mut events = EffectEvents::default();
+        if hooks::active(hooks::POTION)
+            && hooks::rejects_potion(PotionChange::Apply(self.entries.get(&effect), &instance))
+        {
+            return events;
+        }
         if let Some(current) = self.entries.get_mut(&effect) {
             if current.update(&instance) {
                 self.generation.bump();
@@ -720,6 +807,12 @@ impl EffectMap {
     /// `removeEffect` / `removeEffectNoUpdate`; reports whether it was present.
     pub fn remove(&mut self, effect: i32) -> EffectEvents {
         let mut events = EffectEvents::default();
+        if hooks::active(hooks::POTION)
+            && let Some(old) = self.entries.get(&effect)
+            && hooks::rejects_potion(PotionChange::Remove(old))
+        {
+            return events;
+        }
         if self.entries.remove(&effect).is_some() {
             self.generation.bump();
             events.changes.push(EffectChange::Removed(effect));
@@ -737,6 +830,12 @@ impl EffectMap {
         let ids: Vec<i32> = self.entries.keys().copied().collect();
         let mut events = EffectEvents::default();
         for id in ids {
+            if hooks::active(hooks::POTION)
+                && let Some(old) = self.entries.get(&id)
+                && hooks::rejects_potion(PotionChange::Clear(old))
+            {
+                continue;
+            }
             if self.entries.remove(&id).is_some() {
                 events.changes.push(EffectChange::Removed(id));
             }
@@ -761,6 +860,12 @@ impl EffectMap {
             .collect();
         let mut events = EffectEvents::default();
         for id in ids {
+            if hooks::active(hooks::POTION)
+                && let Some(old) = self.entries.get(&id)
+                && hooks::rejects_potion(PotionChange::Clear(old))
+            {
+                continue;
+            }
             if self.entries.remove(&id).is_some() {
                 events.changes.push(EffectChange::Removed(id));
             }
@@ -794,6 +899,14 @@ impl EffectMap {
             let EffectTickOutcome::Continues(actions) = outcome else {
                 // `applyEffectTick` 返回 false：官方不减时长，直接移除并走
                 // `onEffectsRemoved`（属性 / 元数据脏、发移除包）。
+                if hooks::active(hooks::POTION)
+                    && hooks::rejects_potion(PotionChange::Expire(instance))
+                {
+                    if instance.duration == 0 {
+                        instance.duration = 1;
+                    }
+                    continue;
+                }
                 self.entries.remove(&id);
                 events.changes.push(EffectChange::Removed(id));
                 events.attributes_changed = true;
@@ -806,6 +919,14 @@ impl EffectMap {
                 events.actions.push(EffectTick { effect: id, action });
             }
             if !instance.has_remaining() {
+                if hooks::active(hooks::POTION)
+                    && hooks::rejects_potion(PotionChange::Expire(instance))
+                {
+                    if instance.duration == 0 {
+                        instance.duration = 1;
+                    }
+                    continue;
+                }
                 self.entries.remove(&id);
                 events.changes.push(EffectChange::Removed(id));
                 events.attributes_changed = true;
@@ -833,6 +954,16 @@ impl EffectMap {
     /// Rebuilds the effect modifiers in an attribute map. The caller invokes
     /// this when [`EffectEvents::attributes_changed`] is set.
     pub fn rebuild_attributes(&self, attributes: &mut super::attributes::Attributes) {
+        self.rebuild_with_refresh(attributes, None);
+    }
+
+    /// 新增或续时会重挂该效果的修饰符。只标脏这一项，其余效果只是重建时一起抄回。
+    /// Adding or refreshing reapplies that effect's modifiers. The others are only copied back.
+    pub(super) fn rebuild_with_refresh(
+        &self,
+        attributes: &mut super::attributes::Attributes,
+        refreshed: Option<i32>,
+    ) {
         let mut removed_any = false;
         for entry in attributes.entries.iter_mut() {
             let before = entry.modifiers.len();
@@ -851,6 +982,9 @@ impl EffectMap {
                 if let Some(attribute) = attributes.instance(id) {
                     attribute.remove_modifier(&modifier.id);
                     attribute.modifiers.push(modifier);
+                    if refreshed == Some(instance.effect) {
+                        attribute.touch_sync();
+                    }
                 }
             }
         }

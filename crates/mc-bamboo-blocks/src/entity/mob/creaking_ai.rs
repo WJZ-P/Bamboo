@@ -292,6 +292,7 @@ fn melee_attack(cx: &mut Cx) -> bool {
         }),
     );
     // `doHurtTarget`：挥击动画 15 刻 + 事件 4，再走 `Monster.doHurtTarget`。
+    crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
     creaking::swing_and_hurt(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), 40);

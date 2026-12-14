@@ -43,6 +43,7 @@ pub(crate) enum Owner {
 struct Output {
     id: PlayerId,
     owner: Owner,
+    origin: mc_bamboo_core::BlockPos,
     track_output: bool,
     last: Option<Component>,
     successes: i32,
@@ -81,6 +82,7 @@ pub(crate) fn capture(
     let previous = OUTPUT.replace(Some(Output {
         id,
         owner,
+        origin: mc_bamboo_core::BlockPos::containing(source.position),
         track_output,
         last: None,
         successes: 0,
@@ -109,6 +111,17 @@ pub(crate) fn tracks_output(id: PlayerId) -> Option<bool> {
             .as_ref()
             .filter(|output| output.id == id)
             .map(|output| output.track_output)
+    })
+}
+
+/// 来源经 execute 改过位置，结果仍写回最初的方块。
+/// Execution can move the source while its output still belongs to the original block.
+pub(crate) fn block_origin() -> Option<mc_bamboo_core::BlockPos> {
+    OUTPUT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|out| out.id == BLOCK_SOURCE)
+            .map(|out| out.origin)
     })
 }
 
@@ -154,6 +167,33 @@ pub(crate) fn record_success(id: PlayerId) {
             .filter(|output| output.id == id)
         {
             output.successes = output.successes.wrapping_add(1);
+        }
+    });
+}
+
+/// 分叉的后一条命令可以读到前一条的回调。只交出这一次，收尾时不重复计数。
+/// A later fork can read the previous callback. Drain it once to avoid counting it again.
+pub(crate) fn branch_succeeded(region: &mut Region, id: PlayerId) {
+    OUTPUT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(output) = slot.as_mut().filter(|output| output.id == id) else {
+            return;
+        };
+        let captured = Captured {
+            successes: 1,
+            last: output.last.take(),
+        };
+        match output.owner {
+            Owner::Block(_) => crate::command_block::finish_output(region, output.origin, captured),
+            Owner::Minecart => {
+                region.entities.with_mut(id.0, |entity| {
+                    if let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind
+                        && let Some(base) = &mut cart.command_block
+                    {
+                        crate::minecart_command::finish_output(base, captured);
+                    }
+                });
+            }
         }
     });
 }

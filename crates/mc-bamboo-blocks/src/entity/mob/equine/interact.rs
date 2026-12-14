@@ -120,9 +120,7 @@ pub(in crate::entity::mob) fn attempt_to_shear_equipment(
         if !eq.can_be_sheared {
             continue;
         }
-        if !req.creative
-            && crate::entity::arrow::enchantment_level(stack, "minecraft:binding_curse") > 0
-        {
+        if !req.creative && crate::enchantment::item::prevents_armor_change(stack) {
             continue;
         }
         let dropped = stack.clone();
@@ -430,6 +428,9 @@ fn handle_eating(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> bo
     };
     let tame = tame(mob);
     let mut used = food.love && tame && mob.age == 0 && mob.in_love <= 0;
+    if used && super::super::interact::refuses_love(me, mob, req) {
+        used = false;
+    }
     if used {
         // `Animal.setInLove`：600 刻、记住玩家、广播爱心事件 18。
         // `Animal.setInLove`: 600 ticks, remember the player, broadcast event 18.
@@ -507,9 +508,7 @@ fn eat_sound(me: &mut Entity, mob: &mut Mob) {
 /// `equipChest`: fit the chest, play the sound (pitch drawn first), build the inventory.
 fn equip_chest(me: &mut Entity, mob: &mut Mob) {
     let kind = mob.mob_type;
-    let state = mob.equine.as_mut().expect("chested equine state");
-    state.chested = true;
-    state.chest_items = vec![ItemStack::empty(); chest_size(kind, state.strength)];
+    fit_chest(mob);
     let sound = match kind {
         MobType::Donkey => "minecraft:entity.donkey.chest",
         MobType::Mule => "minecraft:entity.mule.chest",
@@ -517,6 +516,35 @@ fn equip_chest(me: &mut Entity, mob: &mut Mob) {
     };
     let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
     living::play_sound(me, mob, sound, 1.0, pitch);
+}
+
+/// `setChest(true)` + `createInventory()`：之前没有箱子，物品栏是一排空格。
+///
+/// `setChest(true)` plus `createInventory()`: there was no chest, so the slots start empty.
+fn fit_chest(mob: &mut Mob) {
+    let kind = mob.mob_type;
+    let state = mob.equine.as_mut().expect("chested equine state");
+    state.chested = true;
+    state.chest_items = vec![ItemStack::empty(); chest_size(kind, state.strength)];
+}
+
+/// 发射器的箱子行为对一只生物：活着、是驴 / 骡 / 羊驼 / 行商羊驼（`AbstractChestedHorse`）、
+/// 没有箱子、已经驯服，就照 `getSlot(499).set(CHEST)` 装上箱子。不出声（只有玩家装的
+/// `equipChest` 放装箱声）。
+///
+/// The dispenser chest behaviour on one mob: a living, tamed `AbstractChestedHorse`
+/// (donkey, mule, llama, trader llama) without a chest takes one through
+/// `getSlot(499).set(CHEST)`. No sound plays; only the player's `equipChest` does.
+pub(crate) fn dispense_chest(mob: &mut Mob) -> bool {
+    let chested_kind = matches!(
+        mob.mob_type,
+        MobType::Donkey | MobType::Mule | MobType::Llama | MobType::TraderLlama
+    );
+    if !chested_kind || mob.health <= 0.0 || chested(mob) || !tame(mob) {
+        return false;
+    }
+    fit_chest(mob);
+    true
 }
 
 pub(in crate::entity::mob) fn equippable(stack: &ItemStack) -> Option<Equippable> {
@@ -663,7 +691,11 @@ fn play_equip_sound(me: &mut Entity, mob: &mut Mob, slot: EquipmentSlot, equippa
             me.in_water,
         ))
     } else if slot == EquipmentSlot::Saddle {
-        Some("minecraft:entity.horse.saddle")
+        Some(match mob.mob_type {
+            MobType::Camel => "minecraft:entity.camel.saddle",
+            MobType::CamelHusk => "minecraft:entity.camel_husk.saddle",
+            _ => "minecraft:entity.horse.saddle",
+        })
     } else {
         equip_sound(equippable)
     };

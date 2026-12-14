@@ -89,6 +89,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut dark_dimensions = std::collections::BTreeSet::new();
     let mut dimension_spawns = dimension_spawn::Coverage::default();
     let mut ocean_nautilus = 0;
+    let mut coverage = BiomeCoverage::default();
+    let mut panda_scenes = std::collections::BTreeSet::new();
+    let mut order = SpawnOrder::default();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value =
             serde_json::from_str(line).map_err(|error| format!("bad oracle line: {error}"))?;
@@ -123,12 +126,32 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
         let mismatch = match kind {
-            "pick" => replay_pick(&value, options.break_self_test && first)?,
+            "bamboo_jungle_panda" => {
+                let grass = value["grass"].as_bool().ok_or("missing panda floor")?;
+                let water = value["water"].as_bool().ok_or("missing panda fluid")?;
+                panda_scenes.insert((grass, water));
+                let [mut placement, rules] =
+                    mc_bamboo_game::replay_panda_spawn_checks(grass, water);
+                if options.break_self_test && !grass && !water {
+                    placement = false;
+                }
+                (value["placement"] != placement || value["rules"] != rules).then(|| format!(
+                    "bamboo_jungle panda grass={grass} water={water} placement/rules: official {}/{}, game {placement}/{rules}",
+                    value["placement"], value["rules"]))
+            }
+            "spawn_order" => order.check(&value, options.break_self_test)?,
+            "biome_table" => coverage.check(&value, options.break_self_test)?,
+            "pick" => replay_pick(
+                &value,
+                options.break_self_test && std::mem::take(&mut first),
+            )?,
             "structureOverride" => replay_structure_override(&value)?,
             "shuffle" => replay_shuffle(&value, options.break_self_test && first)?,
             "origin" => replay_origin(&value)?,
             "chunk_distance" => replay_chunk_distance(&value)?,
-            "dimension_spawn" => dimension_spawns.replay_dimension(value)?,
+            "dimension_spawn" => {
+                dimension_spawns.replay_dimension(value, options.break_self_test)?
+            }
             "portal_spawn" => dimension_spawns.replay_portal(value)?,
             "dark" => {
                 let broken = options.break_self_test && first_dark;
@@ -140,7 +163,6 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
             other => return Err(format!("unexpected oracle line type {other}")),
         };
-        first = false;
         stats.cases += 1;
         if let Some(message) = mismatch {
             stats.mismatches.push(message);
@@ -155,8 +177,137 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         ));
     }
     println!("natural-spawn: {ocean_nautilus} ocean nautilus tables covered");
+    if panda_scenes.len() != 4 {
+        return Err(format!(
+            "expected 4 panda scenes, got {}",
+            panda_scenes.len()
+        ));
+    }
+    if order.step != 18 {
+        return Err(format!(
+            "expected 18 spawn order frames, got {}",
+            order.step
+        ));
+    }
+    if coverage.entries == 0 {
+        return Err("natural-spawn saw no biome spawn entries".to_owned());
+    }
+    println!(
+        "natural-spawn: {} biome entries, {} mob types",
+        coverage.entries,
+        coverage.mobs.len()
+    );
     dimension_spawns.verify()?;
     finish(stats, &options)
+}
+
+#[derive(Default)]
+struct SpawnOrder {
+    tracker: mc_bamboo_game::SpawnOrderReplay,
+    step: i64,
+}
+
+impl SpawnOrder {
+    fn check(&mut self, value: &Value, broken: bool) -> Result<Option<String>, String> {
+        let step = self.step;
+        if value["step"] != step {
+            return Err(format!("missing spawn order step {step}"));
+        }
+        self.step += 1;
+        let centers: Vec<[i32; 2]> = serde_json::from_value(value["centers"].clone())
+            .map_err(|e| format!("bad spawn centers: {e}"))?;
+        let positions = centers.iter().map(|&[x, z]| {
+            (
+                Vec3::new(f64::from(x) * 16.0 + 8.0, 0.0, f64::from(z) * 16.0 + 8.0),
+                false,
+            )
+        });
+        let mut chunks = mc_bamboo_game::spawning_chunk_candidates(positions, |p| {
+            (p.x * 31 + p.z).rem_euclid(5) != 1
+        });
+        let count = self.tracker.order(&centers, &mut chunks);
+        if value["count"] != count {
+            return Ok(Some(format!(
+                "spawn order {step} expected {} candidates, got {count}",
+                value["count"]
+            )));
+        }
+        if broken && step == 0 {
+            chunks.sort_unstable();
+        }
+        let pack = |p: &ChunkPos| (i64::from(p.z) << 32) | i64::from(p.x as u32);
+        let before: Vec<_> = chunks.iter().map(pack).collect();
+        let random = mc_bamboo_blocks::LegacyRandom::new(42 + step);
+        mc_bamboo_blocks::shuffle(&random, &mut chunks);
+        let shuffled: Vec<_> = chunks.iter().map(pack).collect();
+        let after = random.next_int(1000);
+        for (key, actual) in [("before", before), ("shuffled", shuffled)] {
+            let expected: Vec<i64> =
+                serde_json::from_value(value[key].clone()).map_err(|e| e.to_string())?;
+            if expected != actual {
+                let at = expected
+                    .iter()
+                    .zip(&actual)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                return Ok(Some(format!(
+                    "spawn order {step} {key}[{at}] official {:?}, game {:?}, lengths {}/{}",
+                    expected.get(at),
+                    actual.get(at),
+                    expected.len(),
+                    actual.len()
+                )));
+            }
+        }
+        Ok((value["after"] != after).then(|| format!("spawn order {step}: next draw differs")))
+    }
+}
+
+#[derive(Default)]
+struct BiomeCoverage {
+    entries: usize,
+    mobs: std::collections::BTreeSet<i32>,
+}
+
+impl BiomeCoverage {
+    fn check(&mut self, value: &Value, break_self_test: bool) -> Result<Option<String>, String> {
+        use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+        use mc_bamboo_data::registries::entity_type;
+
+        let biome = value["biome"].as_str().ok_or("missing biome")?;
+        let category = value["category"].as_str().ok_or("missing category")?;
+        let table = biome_table(biome, category)?;
+        let random = mc_bamboo_blocks::LegacyRandom::new(42);
+        let mut entries = Vec::new();
+        for entry in table {
+            let id = entry.entity_type;
+            let kind =
+                MobType::by_entity_type(id).filter(|_| !(break_self_test && self.entries == 0));
+            self.entries += 1;
+            let Some(kind) = kind else {
+                return Ok(Some(format!(
+                    "{biome}: unmodelled spawn {:?}",
+                    entity_type::name_of(id)
+                )));
+            };
+            let mob = Entity::by_mob_type(kind, Vec3::default());
+            self.mobs.insert(id);
+            entries.push(serde_json::json!([
+                entity_type::name_of(mob.kind.entity_type()),
+                entry.weight,
+                entry.min,
+                entry.max,
+                natural::sample(entry, &random)
+            ]));
+        }
+        let after = random.next_int(1000);
+        if value["entries"] != Value::Array(entries) || value["after"] != after {
+            return Ok(Some(format!(
+                "{biome} {category:?}: spawn table or random state differs"
+            )));
+        }
+        Ok(None)
+    }
 }
 
 /// `Monster.isDarkEnoughToSpawn` 在某个维度、某组亮度下的结果和之后的取数指纹。
@@ -357,6 +508,21 @@ fn replay_chunk_distance(value: &Value) -> Result<Option<String>, String> {
         .then(|| format!("chunk distance at ({x}, {z}): official {want}, game {ours}")))
 }
 
+fn biome_table(biome: &str, category_name: &str) -> Result<&'static [MobSpawnerDef], String> {
+    let category = MobCategory::ALL
+        .into_iter()
+        .find(|category| category.facts().name == category_name)
+        .ok_or_else(|| format!("unknown mob category {category_name}"))?;
+    let settings =
+        spawning::by_biome_name(biome).ok_or_else(|| format!("unknown biome {biome}"))?;
+    let table: &[MobSpawnerDef] = settings
+        .categories
+        .iter()
+        .find(|row| row.category == category.index() as u8)
+        .map_or(&[], |row| row.entries);
+    Ok(table)
+}
+
 fn replay_pick(value: &Value, break_self_test: bool) -> Result<Option<String>, String> {
     let biome = value
         .get("biome")
@@ -370,17 +536,7 @@ fn replay_pick(value: &Value, break_self_test: bool) -> Result<Option<String>, S
         .get("seed")
         .and_then(Value::as_i64)
         .ok_or("pick line missing seed")?;
-    let category = MobCategory::ALL
-        .into_iter()
-        .find(|category| category.facts().name == category_name)
-        .ok_or_else(|| format!("unknown mob category {category_name}"))?;
-    let settings =
-        spawning::by_biome_name(biome).ok_or_else(|| format!("unknown biome {biome}"))?;
-    let table: &[MobSpawnerDef] = settings
-        .categories
-        .iter()
-        .find(|row| row.category == category.index() as u8)
-        .map_or(&[], |row| row.entries);
+    let table = biome_table(biome, category_name)?;
     value
         .get("picks")
         .and_then(Value::as_array)

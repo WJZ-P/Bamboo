@@ -18,10 +18,10 @@ use serde_json::Value;
 use crate::random::WorldgenRandom;
 
 use super::{
-    dispatch::{parse_leaf, parse_live_leaf, place_leaf},
+    dispatch::{Leaf, parse_leaf, parse_live_leaf, place_leaf},
     freeze_top_layer,
     placement::{Modifier, PlaceOutcome, PlacementEnv, place_candidates},
-    registry::Registry,
+    registry::{PlacedFeatureDef, Registry},
     run::resolve_feature,
     tree::decorator::Recursion,
     world::FeatureWorld,
@@ -52,15 +52,43 @@ impl<'a> Child<'a> {
         }
     }
 
-    fn resolve(&self, registry: &'a Registry) -> Option<(&'a Value, &'a [Value])> {
+    /// 注册表引用给出条目本身（带它已解析的部分），内联的给出原始 JSON。
+    /// A registry reference yields the entry (with what it has parsed), an inline
+    /// child its raw JSON.
+    fn resolve(&self, registry: &'a Registry) -> Option<Resolved<'a>> {
         match self {
             Self::Registry(name) => {
                 let id = registry.placed_id(name)?;
-                let def = registry.placed(id)?;
-                Some((&def.feature, def.placement.as_slice()))
+                Some(Resolved::Entry(registry.placed(id)?))
             }
-            Self::Inline { feature, placement } => Some((*feature, *placement)),
+            Self::Inline { feature, placement } => Some(Resolved::Inline(feature, placement)),
         }
+    }
+}
+
+enum Resolved<'a> {
+    Entry(&'a PlacedFeatureDef),
+    Inline(&'a Value, &'a [Value]),
+}
+
+/// 一次放置用的叶子配置放在哪：注册表条目上（各次放置共用），或者这一次放置
+/// 自己的格子里（内联地物，各候选位置共用；格子放在调用方的栈上）。
+///
+/// Where a placement keeps its leaf config: on the registry entry (shared by all
+/// placements of it) or in a cell of this placement (inline features, shared by
+/// its candidates; the cell lives on the caller's stack).
+enum LeafSlot<'a> {
+    Entry(&'a [std::sync::OnceLock<Option<Leaf>>; 2]),
+    Local(&'a std::cell::OnceCell<Option<Leaf>>),
+}
+
+impl LeafSlot<'_> {
+    fn get_or_init(&self, live: bool, parse: impl FnOnce() -> Option<Leaf>) -> Option<&Leaf> {
+        match self {
+            Self::Entry(leaves) => leaves[usize::from(live)].get_or_init(parse),
+            Self::Local(leaf) => leaf.get_or_init(parse),
+        }
+        .as_ref()
     }
 }
 
@@ -171,9 +199,6 @@ pub fn place_placed<'a>(
 ) -> PlaceOutcome {
     let _scope = mc_bamboo_core::scope_profile::scope("placement.modifiers");
     let parse_scope = mc_bamboo_core::scope_profile::scope("placement.parse");
-    let Some((kind, config)) = resolve_feature(registry, feature_value) else {
-        return PlaceOutcome::unsupported();
-    };
     let modifiers: Vec<Modifier> = match placement
         .iter()
         .map(Modifier::parse)
@@ -186,26 +211,85 @@ pub fn place_placed<'a>(
         return PlaceOutcome::unsupported();
     }
     drop(parse_scope);
-    let kind = kind.as_str();
     // 叶子地物的配置只由 `(kind, config, 注册表, 是不是实时模式)` 决定，这一次放置里
     // 每个候选位置用的都是同一份：第一次用到时解析，后面的候选位置直接复用。
     // A leaf's parsed config depends only on `(kind, config, registry, live mode)`
     // and every candidate of this placement uses the same one: parse it on first
     // use and reuse it for the remaining candidates.
-    let leaf = std::cell::OnceCell::new();
+    let cell = std::cell::OnceCell::new();
+    let leaf = LeafSlot::Local(&cell);
+    place_parsed(
+        registry,
+        feature_value,
+        &modifiers,
+        &leaf,
+        world,
+        env,
+        random,
+        origin,
+    )
+}
+
+/// 放置一个注册表里的 `PlacedFeature`，和对它的 `feature` / `placement` 调
+/// [`place_placed`] 结果相同；修饰器链和叶子配置用条目上解析好的那份，不逐次重新解析。
+///
+/// Place a registry `PlacedFeature`, with the same result as [`place_placed`] on its
+/// `feature` / `placement`; the modifier chain and the leaf config come from what
+/// the entry has parsed instead of being parsed again for every placement.
+pub fn place_entry<'a>(
+    registry: &'a Registry,
+    entry: &'a PlacedFeatureDef,
+    world: &mut FeatureWorld<'_>,
+    env: &mut PlacementEnv<'_>,
+    random: &WorldgenRandom,
+    origin: Pos,
+) -> PlaceOutcome {
+    let _scope = mc_bamboo_core::scope_profile::scope("placement.modifiers");
+    let Some(modifiers) = entry.prepared.modifiers(&entry.placement) else {
+        return PlaceOutcome::unsupported();
+    };
+    let leaf = LeafSlot::Entry(&entry.prepared.leaves);
+    place_parsed(
+        registry,
+        &entry.feature,
+        modifiers,
+        &leaf,
+        world,
+        env,
+        random,
+        origin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_parsed<'a>(
+    registry: &'a Registry,
+    feature_value: &'a Value,
+    modifiers: &[Modifier],
+    leaf: &LeafSlot<'_>,
+    world: &mut FeatureWorld<'_>,
+    env: &mut PlacementEnv<'_>,
+    random: &WorldgenRandom,
+    origin: Pos,
+) -> PlaceOutcome {
+    let Some((kind, config)) = resolve_feature(registry, feature_value) else {
+        return PlaceOutcome::unsupported();
+    };
+    let kind = kind.as_str();
     let mut place = |world: &mut FeatureWorld<'_>, env: &mut PlacementEnv<'_>, pos: Pos| {
         let _scope = mc_bamboo_core::scope_profile::scope_with_prefix("feature:", kind);
-        place_feature(kind, config, registry, world, env, random, pos, &leaf)
+        place_feature(kind, config, registry, world, env, random, pos, leaf)
     };
-    place_candidates(&modifiers, world, env, random, origin, &mut place)
+    place_candidates(modifiers, world, env, random, origin, &mut place)
 }
 
 /// 一个候选位置上的 `Feature.place`：先试叶子，再试组合类，都没有则不支持。
-/// `leaf` 是调用方为这个 `(kind, config)` 留的解析结果，同一次放置的各个候选位置共用。
+/// `leaf` 是调用方为这个 `(kind, config)` 留的解析结果，同一次放置的各个候选位置共用
+/// （注册表条目的那份各次放置也共用）。
 ///
 /// `Feature.place` at one candidate: try a leaf, then a composition, else unsupported.
 /// `leaf` is the caller's parsed result for this `(kind, config)`, shared by the
-/// candidates of one placement.
+/// candidates of one placement (and, for a registry entry, by all its placements).
 #[allow(clippy::too_many_arguments)]
 fn place_feature<'a>(
     kind: &str,
@@ -215,23 +299,30 @@ fn place_feature<'a>(
     env: &mut PlacementEnv<'_>,
     random: &WorldgenRandom,
     pos: Pos,
-    leaf: &std::cell::OnceCell<Option<super::dispatch::Leaf>>,
+    leaf: &LeafSlot<'_>,
 ) -> PlaceOutcome {
     // `freeze_top_layer` 要逐点群系解析，只有主循环能提供 `BiomeManager` 回调，
     // 所以它不走 [`place_leaf`]，在这里直接接。
     // `freeze_top_layer` needs per-point biome resolution, which only the main loop can
     // supply via a `BiomeManager` callback, so it bypasses [`place_leaf`] here.
     if kind == "minecraft:freeze_top_layer" {
-        let placed = freeze_top_layer::place(world, random, pos, &mut *env.biome_at);
+        let placed = freeze_top_layer::place_with_biomes(
+            world,
+            random,
+            pos,
+            &mut *env.biome_at,
+            registry.biomes.as_deref(),
+        );
         return PlaceOutcome {
             supported: true,
             placed,
         };
     }
-    let leaf = leaf.get_or_init(|| {
+    let live = world.is_live();
+    let leaf = leaf.get_or_init(live, || {
         let _scope = mc_bamboo_core::scope_profile::scope("feature.parse_leaf");
         let lookup = |name: &str| registry.state_provider(name);
-        if world.is_live() {
+        if live {
             parse_live_leaf(kind, config, &lookup)
         } else {
             parse_leaf(kind, config, &lookup)
@@ -267,7 +358,11 @@ fn place_feature<'a>(
     // `VegetationPatch::parse` turns on the waterlogged branch by kind, so both kinds
     // are dispatched here.
     if kind == "minecraft:vegetation_patch" || kind == "minecraft:waterlogged_vegetation_patch" {
-        let Some(patch) = super::vegetation_patch::VegetationPatch::parse(kind, config) else {
+        let Some(patch) =
+            super::vegetation_patch::VegetationPatch::parse_with(kind, config, &|id| {
+                registry.state_provider(id)
+            })
+        else {
             return PlaceOutcome::unsupported();
         };
         return patch.place(registry, world, env, random, pos);
@@ -311,7 +406,10 @@ fn place_feature<'a>(
     // `SingleBlockPillarFeature`: after the pillar, place `cap_feature` one step back
     // (`PlacedFeature.place`, no biome check).
     if kind == "minecraft:single_block_pillar" {
-        let Some(pillar) = super::single_block_pillar::SingleBlockPillarFeature::parse(config)
+        let Some(pillar) =
+            super::single_block_pillar::SingleBlockPillarFeature::parse_with(config, &|id| {
+                registry.state_provider(id)
+            })
         else {
             return PlaceOutcome::unsupported();
         };
@@ -453,7 +551,7 @@ pub(crate) fn place_child<'a>(
     random: &WorldgenRandom,
     pos: Pos,
 ) -> PlaceOutcome {
-    let Some((feature_value, placement)) = child.resolve(registry) else {
+    let Some(resolved) = child.resolve(registry) else {
         return PlaceOutcome::unsupported();
     };
     // 官方 `PlacedFeature.place` 是 `placeWithBiomeCheck=false`，topFeature 为空。
@@ -466,20 +564,64 @@ pub(crate) fn place_child<'a>(
         top_feature: None,
         region_random: env.region_random,
     };
-    place_placed(
-        registry,
-        feature_value,
-        placement,
-        world,
-        &mut child_env,
-        random,
-        pos,
-    )
+    match resolved {
+        Resolved::Entry(entry) => place_entry(registry, entry, world, &mut child_env, random, pos),
+        Resolved::Inline(feature_value, placement) => place_placed(
+            registry,
+            feature_value,
+            placement,
+            world,
+            &mut child_env,
+            random,
+            pos,
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 条目上的叶子配置每种模式只解析一次，世界生成和实时模式各放各的。
+    /// An entry's leaf config is parsed once per mode, and world generation and
+    /// live placement each keep their own.
+    #[test]
+    fn entry_leaves_are_parsed_once_per_mode() {
+        let root: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+        let registry = Registry::parse(root.as_object().unwrap()).unwrap();
+        let entry = registry
+            .placed(registry.placed_id("minecraft:ore_coal_upper").unwrap())
+            .unwrap();
+        let (kind, config) = resolve_feature(&registry, &entry.feature).unwrap();
+        let lookup = |name: &str| registry.state_provider(name);
+        let slot = LeafSlot::Entry(&entry.prepared.leaves);
+        let parses = std::cell::Cell::new(0);
+        let ore = |live: bool| {
+            let leaf = slot.get_or_init(live, || {
+                parses.set(parses.get() + 1);
+                parse_leaf(&kind, config, &lookup)
+            });
+            assert!(matches!(leaf, Some(Leaf::Ore(_))));
+        };
+        ore(false);
+        ore(false);
+        assert_eq!(parses.get(), 1);
+        // 实时模式那一格还是空的：它自己解析一次，不拿世界生成的那份。
+        // The live slot is still empty: it parses once itself instead of taking
+        // the world generation one.
+        ore(true);
+        ore(true);
+        ore(false);
+        assert_eq!(parses.get(), 2);
+        let cell = std::cell::OnceCell::new();
+        let local = LeafSlot::Local(&cell);
+        assert!(local.get_or_init(false, || None).is_none());
+        assert!(
+            local
+                .get_or_init(true, || parse_leaf(&kind, config, &lookup))
+                .is_none()
+        );
+    }
 
     #[test]
     fn parses_every_step_nine_composition_feature() {

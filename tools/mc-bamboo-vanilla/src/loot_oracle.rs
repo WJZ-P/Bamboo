@@ -90,6 +90,10 @@ struct Line {
     #[serde(default)]
     patch: BTreeMap<String, Value>,
     #[serde(default)]
+    custom_snbt: Option<String>,
+    #[serde(default)]
+    slot_counts: Option<Vec<i32>>,
+    #[serde(default)]
     block: Option<String>,
     #[serde(default)]
     state: u32,
@@ -243,6 +247,8 @@ struct FunctionScenario {
     #[serde(default)]
     player: bool,
     #[serde(default)]
+    lectern: bool,
+    #[serde(default)]
     modifier: Value,
     /// 燃料数值题：按名字求一个 `context_int_provider`，上下文是 `block` 的缺省状态。
     ///
@@ -261,6 +267,7 @@ struct FunctionScenario {
 
 #[derive(Debug, Default)]
 struct Report {
+    views: mc_bamboo_game::loot_world_samples::PackViews,
     functions: Vec<FunctionScenario>,
     /// 燃料数值题按哪一代求；无包时是内置的。
     ///
@@ -290,6 +297,7 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
         include_str!("../java/loot-functions.json"),
         &FlatLevel(None),
         &mc_bamboo_recipes::RecipeSource::CORE,
+        Default::default(),
     )
 }
 
@@ -300,6 +308,7 @@ pub(super) fn pack_functions(
     fixture: &std::path::Path,
     world: &dyn LevelView,
     recipes: &mc_bamboo_recipes::RecipeSource,
+    views: mc_bamboo_game::loot_world_samples::PackViews,
 ) -> Result<(), String> {
     command
         .arg("--packs")
@@ -315,6 +324,7 @@ pub(super) fn pack_functions(
         &cases,
         world,
         recipes,
+        views,
     )
 }
 
@@ -324,6 +334,7 @@ fn run_cases(
     functions: &str,
     world: &dyn LevelView,
     recipes: &mc_bamboo_recipes::RecipeSource,
+    views: mc_bamboo_game::loot_world_samples::PackViews,
 ) -> Result<(), String> {
     let mut child = command
         .args(&options.forwarded)
@@ -335,6 +346,7 @@ fn run_cases(
     let stdout = child.stdout.take().ok_or("java has no stdout")?;
 
     let mut report = Report {
+        views,
         show: options.show.unwrap_or(DEFAULT_SHOW),
         functions: serde_json::from_str(functions).map_err(|error| error.to_string())?,
         recipes: recipes.clone(),
@@ -443,6 +455,11 @@ impl Report {
         );
         if scenario.player {
             entity = EntityView::new(registries::entity_type::PLAYER);
+            entity.player = Some(Box::default());
+            entity.scoreboard_name = Some("LootOracle".into());
+            if let Some(player) = &self.views.player {
+                entity = player.clone();
+            }
             entity.components.insert(
                 "minecraft:profile".to_owned(),
                 serde_json::json!({"id":[0,0,0,42],"name":"LootOracle"}),
@@ -450,11 +467,68 @@ impl Report {
         }
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
+        if scenario.lectern {
+            params.block_entity = self.views.lectern.clone();
+        }
         params.level = Some(world);
+        let slots;
+        if let Some(expected) = &case.slot_counts {
+            use mc_bamboo_command::{ArgumentType, StringReader};
+            use mc_bamboo_protocol::item::ItemStack;
+            let source = &scenario.modifier["entries"][0]["slot_source"];
+            let input = source
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| source.to_string());
+            let mut reader = StringReader::new(&input);
+            let parsed = world
+                .loot_data()
+                .scope(|| ArgumentType::SlotSource.parse(&mut reader))
+                .map_err(|e| format!("container source {e:?}"))?;
+            let mc_bamboo_command::Value::SlotSource(source) = parsed else {
+                return Err("missing container source".into());
+            };
+            let contents = BTreeMap::from([
+                (0, ItemStack::new(items::STONE, 2)),
+                (1, ItemStack::empty()),
+                (2, ItemStack::new(items::DIAMOND, 3)),
+            ]);
+            let counts: Vec<_> = source
+                .matching_ids(&contents)
+                .iter()
+                .filter_map(|id| contents.get(id).map(|stack| stack.count))
+                .collect();
+            if counts != *expected {
+                return Err(format!("slot counts {counts:?} vs {expected:?}"));
+            }
+            slots = contents
+                .values()
+                .map(LootStack::from_game_stack)
+                .collect::<Vec<_>>();
+            params.container_slots = Some(&slots);
+        }
         let context = LootContext::new(&params, &random);
         let output = modifier
             .apply(LootStack::new(item, 1), &context)
             .map_err(|error| error.to_string())?;
+        if let Some(text) = &case.custom_snbt {
+            let mut expected = mc_bamboo_nbt::parse_snbt(text).map_err(|e| e.to_string())?;
+            let patch = mc_bamboo_game::loot_stack(&output).patch();
+            let Some(ComponentValue::CustomData(data)) =
+                patch.get(registries::data_component_type::CUSTOM_DATA)
+            else {
+                return Err("missing assembled custom_data".into());
+            };
+            let mut actual = Tag::Compound(data.clone());
+            sort_custom_keys(&mut expected);
+            sort_custom_keys(&mut actual);
+            if expected != actual {
+                return Err(format!(
+                    "assembled custom_data {:?} vs {:?}",
+                    actual, expected
+                ));
+            }
+        }
         if self.break_function_rng && case.scenario == "set_random_dyes" {
             let _ = random.next_long();
         }
@@ -575,6 +649,7 @@ impl Report {
             level: &level,
             block_entity: (!case.block_entity.is_empty()).then(|| {
                 mc_bamboo_loot::BlockEntityView {
+                    nbt: None,
                     components: case.block_entity.clone(),
                 }
             }),
@@ -1305,5 +1380,20 @@ impl LootContainer for SlotContainer {
 
     fn set_slot(&mut self, slot: usize, stack: LootStack) {
         self.slots[slot] = stack;
+    }
+}
+
+// 复合标签的键序不参与相等比较，列表顺序和每个标签的类型都参与。
+// Compound key order is immaterial. List order and all tag types are significant.
+fn sort_custom_keys(tag: &mut Tag) {
+    match tag {
+        Tag::Compound(entries) => {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, child) in entries {
+                sort_custom_keys(child);
+            }
+        }
+        Tag::List(values) => values.iter_mut().for_each(sort_custom_keys),
+        _ => {}
     }
 }

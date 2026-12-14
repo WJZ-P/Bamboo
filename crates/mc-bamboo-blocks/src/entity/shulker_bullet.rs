@@ -25,7 +25,7 @@ use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     arrow::{clip_entity, clip_including_border, player_box, resolve_owner},
     ctx::{BlockView, Command, EntityCtx},
-    mob::{DamageKind, DamageSource, effects::EffectInstance, living, shulker::TargetFacts},
+    mob::{DamageKind, DamageSource, effects::EffectInstance, shulker::TargetFacts},
 };
 use crate::{
     World,
@@ -90,6 +90,8 @@ pub struct ShulkerBullet {
     pub known_speed: Vec3,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     /// `Entity.needsSync`：选了新方向就置真，到下一刻开头清掉。
     ///
     /// `Entity.needsSync`: set when a new heading is picked, cleared next tick.
@@ -429,7 +431,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 bullet.needs_sync = true;
                 me.delta = me.delta.scale(-0.5);
                 me.y_rot += 170.0 + me.random.next_float() * 20.0;
-                ctx.emit(Command::BreezeDeflectSound(other.position), me);
+                ctx.emit(Command::BreezeDeflectSound(other.uid, other.position), me);
             }
         } else {
             ctx.emit(Command::ShulkerBulletHit(hit), me);
@@ -754,23 +756,24 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             };
             super::post_attack::after_world_hit(world, None, victim, &source);
             if player {
-                world.give_player_effect(
+                // `addEffect(..., MoreObjects.firstNonNull(owner, this))`。
+                let effect_source = crate::entity::mob::effects::EffectSource::owned(
+                    me,
+                    match &me.kind {
+                        EntityKind::ShulkerBullet(bullet) => bullet.owner,
+                        _ => None,
+                    },
+                );
+                world.give_player_effect_from(
+                    target,
+                    EffectInstance::with_amplifier(mob_effect::LEVITATION, LEVITATION_TICKS, 0),
+                    Some(effect_source),
+                );
+            } else {
+                world.give_mob_effect(
                     target,
                     EffectInstance::with_amplifier(mob_effect::LEVITATION, LEVITATION_TICKS, 0),
                 );
-            } else {
-                world.with_entity_mut(target, &mut |entity| {
-                    entity.with_mob(|_, mob| {
-                        living::add_effect(
-                            mob,
-                            EffectInstance::with_amplifier(
-                                mob_effect::LEVITATION,
-                                LEVITATION_TICKS,
-                                0,
-                            ),
-                        );
-                    });
-                });
             }
         }
         super::throwable_hit::land_on_entity(me, world, hit.location, bullet.owner);

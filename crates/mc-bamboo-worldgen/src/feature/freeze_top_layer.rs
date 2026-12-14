@@ -33,6 +33,16 @@ pub fn place(
     origin: Pos,
     biome_at: &mut dyn FnMut(i32, i32, i32) -> u32,
 ) -> bool {
+    place_with_biomes(world, random, origin, biome_at, None)
+}
+
+pub(super) fn place_with_biomes(
+    world: &mut FeatureWorld<'_>,
+    random: &WorldgenRandom,
+    origin: Pos,
+    biome_at: &mut dyn FnMut(i32, i32, i32) -> u32,
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
+) -> bool {
     let _ = random;
     for dx in 0..16 {
         for dz in 0..16 {
@@ -41,7 +51,7 @@ pub fn place(
             let y = world.get_height(HeightmapKind::MotionBlocking, x, z);
             // 官方 `level.getBiome(topPos)` 走逐点 `BiomeManager.getBiome`。
             // The official `level.getBiome(topPos)` goes through `BiomeManager.getBiome`.
-            let climate = BiomeClimate::of(biome_at(x, y, z) as i32);
+            let climate = crate::biome_registry::climate(biomes, biome_at(x, y, z));
             let below = (x, y - 1, z);
             if should_freeze(climate, world, below) {
                 world.set_block_with_heightmaps(x, y - 1, z, blocks::ICE);

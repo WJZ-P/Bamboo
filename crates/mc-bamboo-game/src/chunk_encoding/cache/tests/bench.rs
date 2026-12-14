@@ -70,7 +70,8 @@ fn build_house(store: &mut ChunkStore, chunk: ChunkPos) {
     let sign = corner.offset(4, 1, -1);
     store.set_block(sign, blocks::OAK_SIGN);
     let mut content = SignContent::default();
-    content.front.messages[0] = format!("house {} {}", chunk.x, chunk.z);
+    content.front.messages[0] =
+        mc_bamboo_nbt::Tag::String(format!("house {} {}", chunk.x, chunk.z));
     store.set_sign(sign, content);
 }
 

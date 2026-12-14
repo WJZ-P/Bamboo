@@ -191,6 +191,18 @@ final class CommandBlockCases {
                         + " ;; @6 setblock 2 -60 11 air"
                         + " ;; @7 setblock 2 -60 11 redstone_block",
                 new int[][] {{2, -60, 12}}, new int[][] {{3, -60, 12}}, new int[][] {{3, -60, 12}}),
+        // 每个成功分支立即更新命令方块，第二次读取会看见第一次的回调。
+        // The second branch observes the first branch's callback on the block.
+        new Case("read_own_success", 3,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {SuccessCount:7,Command:\"execute as @e[type=cow] store result score #total result run data get block 2 -60 12 SuccessCount\"}"
+                        + " ;; @1 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}}, NONE, NONE),
+        new Case("read_own_output", 3,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"execute as @e[type=cow] run data merge block 2 -60 12 {LastOutput:'seed'}\"}"
+                        + " ;; @1 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}}, NONE, NONE),
         // 同一刻到期的两个命令方块：前一个把后一个拆了，后一个就不跑（命令当场执行）。
         new Case("same_tick_removal", 2,
                 "setblock 2 -60 12 command_block[facing=east]"
@@ -246,6 +258,44 @@ final class CommandBlockCases {
                         + " ;; @2 data merge block 2 -60 12 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}"
                         + " ;; @5 data merge block 2 -60 12 {Items:[]}",
                 NONE, new int[][] {{3, -60, 12}}, new int[][] {{3, -60, 12}}),
+        // `/clone` 放好方块后给新实体 `loadCustomOnly`：自动、没通电的脉冲方块排第一刻，条件型看
+        // 身后（已经复制过去、`SuccessCount` 是 1 的那一格），带着 `powered` 的不排。
+        // `/clone` runs `loadCustomOnly` on each new entity after placing the blocks: an
+        // automatic, unpowered impulse block schedules its first tick, a conditional one looks
+        // behind (the already copied cell with `SuccessCount` 1), and a powered one does not.
+        new Case("clone_automatic", 7,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; setblock 3 -60 12 command_block[facing=east,conditional=true]"
+                        + " ;; setblock 4 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"scoreboard players add #total result 1\",auto:1b}"
+                        + " ;; data merge block 3 -60 12 {Command:\"scoreboard players add #total result 10\",auto:1b}"
+                        + " ;; data merge block 4 -60 12 {Command:\"scoreboard players add #total result 100\",powered:1b,auto:1b}"
+                        + " ;; @3 clone 2 -60 12 4 -60 12 2 -60 14",
+                new int[][] {{2, -60, 12}, {3, -60, 12}, {4, -60, 12}, {2, -60, 14}, {3, -60, 14}, {4, -60, 14}},
+                NONE, NONE),
+        // `clone … move` 清空源区时写空气带邻居更新：旁边的命令方块断电（`powered` 变假），
+        // 之后再通电又跑一次。
+        // `clone … move` writes air with neighbour updates while clearing the source: the
+        // command block next to it loses power (`powered` turns false) and runs again when
+        // powered anew.
+        new Case("clone_move_neighbor", 8,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"scoreboard players add #total result 1\"}"
+                        + " ;; @1 setblock 3 -60 12 redstone_block"
+                        + " ;; @3 clone 3 -60 12 3 -60 12 3 -60 15 replace move"
+                        + " ;; @5 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}},
+                new int[][] {{1, -60, 12}, {3, -60, 12}, {3, -60, 15}}, NONE),
+        // 同样的邻居更新让比较器重读身后的箱子：读数不变，不会掉成 0。
+        // The same neighbour update makes a comparator read the chest behind it again: the
+        // reading stays and does not drop to 0.
+        new Case("clone_move_comparator", 7,
+                "setblock 5 -60 12 chest"
+                        + " ;; data merge block 5 -60 12 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}"
+                        + " ;; setblock 4 -60 12 comparator[facing=west]"
+                        + " ;; setblock 3 -60 12 stone"
+                        + " ;; @3 clone 3 -60 12 3 -60 12 3 -60 15 replace move",
+                NONE, new int[][] {{3, -60, 12}, {3, -60, 15}}, new int[][] {{4, -60, 12}}),
     };
 
     static void run(Writer out, ExecuteOracle.Official official) throws Exception {

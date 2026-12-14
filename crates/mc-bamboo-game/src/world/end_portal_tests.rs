@@ -217,6 +217,14 @@ fn a_player_walks_into_the_end_onto_the_platform() {
                 tick_until_in(&mut server, client.id, DimId::End, 20),
                 "玩家到了末地"
             );
+            let frames = client.take_frames();
+            let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+            let body = &positions.last().expect("末地平台落点").body;
+            // Relative.DELTA 和 X_ROT，偏航绝对朝西。 / Relative.DELTA and X_ROT, absolute west yaw.
+            assert_eq!(
+                i32::from_be_bytes(body[body.len() - 4..].try_into().unwrap()),
+                0x1f0
+            );
             // 进度事件在下一刻玩家段末尾结算。 / Triggers settle at the next player phase.
             server.tick();
             let player = player_mut(&mut server, client.id);
@@ -247,6 +255,36 @@ fn a_player_walks_into_the_end_onto_the_platform() {
         !enter(Some(TransitBreak::EndSkipsPlatform)).0,
         "不补平台没有被抓到"
     );
+}
+
+#[test]
+fn falling_sand_lands_at_source_and_arrives_on_the_end_platform() {
+    let (mut server, client) = precise_world();
+    let pos = BlockPos::new(4, -60, 4);
+    let region = region_of(&mut server, client.id);
+    put(region, pos.above(), blocks::END_PORTAL);
+    let mut sand = Entity::falling_block(pos.offset(0, 3, 0), BlockState(blocks::SAND));
+    sand.delta.y = -3.0;
+    let id = region.entities.spawn_row(sand.split());
+    server.tick();
+    let source = region_of(&mut server, client.id);
+    assert_eq!(source.chunks.block(pos), Some(blocks::SAND));
+    assert!(source.entities.public_at(id).is_none());
+    for _ in 0..40 {
+        for island in server.world.islands.iter() {
+            if dim_of(island.id) == DimId::End
+                && let Some(row) = island.region.entities.public_at(id)
+            {
+                assert_eq!(row.position, Vec3::new(100.5, 50.0, 0.5));
+                assert!(
+                    matches!(&row.kind, mc_bamboo_blocks::entity::KindPublic::FallingBlock { state, .. } if state.is(blocks::SAND))
+                );
+                return;
+            }
+        }
+        server.tick();
+    }
+    panic!("下落方块没有到达末地");
 }
 
 /// 物品和猪走进主世界的末地传送门：下一刻离开主世界，落在 `END_SPAWN_POINT` 的底部中心

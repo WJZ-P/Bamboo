@@ -4,14 +4,31 @@
 //! 包体缓存记下编码时的版本号，版本号没变就直接用上次的字节，和重新编码一个字节都不差；变了就当场重新编码。
 //! 帧缓存按同样的版本号判断新鲜：区块变了就重做帧，多名玩家拿到的还是同一份帧。
 //!
+//! 包体只在做出帧之前有用：帧里已经有同一份字节，帧做好就把包体丢掉。留在包体缓存里的
+//! 主要是计算池预编码好、还没发给任何人的区块（交付时在视距外圈，没有观察者），玩家进
+//! 视距后第一次发送直接拿它做帧。
+//!
 //! 内存有两道限制：
 //!
-//! - 每 tick 发完区块后，丢掉谁的跟踪范围（包括还没发的 `pending`）里都没有的区块，
-//!   所以条目数不超过所有玩家跟踪范围的并集里改过的区块数；
-//! - 包体条目加起来不超过 [`MAX_BYTES`]，满了就不再收新的，多出来的区块照旧每次现编。
-//!   帧缓存的条目由同一个清理动作按坐标丢掉，所以条目数也跟着跟踪范围走。
+//! - 帧只留有人跟踪（包括还没发的 `pending`）的区块，最后一个观察者离开时连同包体一起丢掉；
+//!   区块卸载、重新交付、拆岛搬走时两样也都丢掉；
+//! - 包体条目加起来不超过 [`MAX_BYTES`]。交付时放进来的预编码包体放不下就按放入的先后
+//!   淘汰最早的（飞行时最早交付的不是已经发过，就是落在航线两侧、不会再发）；现场编码的
+//!   包体放不下就不存，照旧现编。
+//!
+//! A body is only useful until its frame exists (the frame holds the same
+//! bytes), so it is dropped once the frame is built. What stays in the body
+//! cache is mostly pre-encoded bodies of chunks nobody has been sent yet
+//! (delivered in the ring outside every view); their first send builds the
+//! frame from them. Frames exist only for tracked chunks; bodies are capped at
+//! [`MAX_BYTES`], pre-encoded ones evicting the oldest insertions and bodies
+//! encoded on demand simply not being stored when there is no room.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_world::{
@@ -35,6 +52,14 @@ pub(crate) struct ChunkCache {
     /// 所有包体条目的字节数。
     bytes: usize,
     max_bytes: usize,
+    /// 包体放入的先后，淘汰用。条目被别的途径删掉后这里的记录留着，靠 `stamp` 认出来
+    /// 跳过，攒多了再整理。
+    ///
+    /// Insertion order of the bodies, for eviction. Records of entries removed
+    /// some other way stay behind, are recognised by `stamp` and skipped, and
+    /// are compacted once they pile up.
+    order: VecDeque<(ChunkPos, u64)>,
+    next_stamp: u64,
 }
 
 #[derive(Debug)]
@@ -42,6 +67,8 @@ struct CachedBody {
     /// 编码时区块的版本号。
     revision: ChunkRevision,
     body: Box<[u8]>,
+    /// 放入时的序号，和 `order` 里的记录对得上才是同一次放入。
+    stamp: u64,
 }
 
 #[derive(Debug)]
@@ -63,6 +90,8 @@ impl ChunkCache {
             frames: HashMap::with_hasher(ChunkHasherBuilder::default()),
             bytes: 0,
             max_bytes,
+            order: VecDeque::new(),
+            next_stamp: 0,
         }
     }
 
@@ -102,13 +131,18 @@ impl ChunkCache {
             .and_then(|entry| (entry.revision == revision).then(|| Arc::clone(&entry.frames)))
     }
 
-    /// 放进刚做好的帧，替换这个坐标的旧帧。
+    /// 放进刚做好的帧，替换这个坐标的旧帧。帧里已经有包体的全部字节，这个坐标的包体
+    /// 不再需要，一并丢掉。
+    ///
+    /// Store a freshly built frame, replacing the old one. The frame carries
+    /// every byte of the body, so the cached body of this position is dropped.
     pub(crate) fn insert_frame(
         &mut self,
         store: &ChunkStore,
         pos: ChunkPos,
         raw: Vec<u8>,
     ) -> Arc<SharedFrames> {
+        self.remove(pos);
         let frames = Arc::new(SharedFrames::new(raw));
         self.frames.insert(
             pos,
@@ -139,10 +173,13 @@ impl ChunkCache {
             .and_then(|entry| (entry.revision == revision).then_some(entry.body.as_ref()))
     }
 
-    /// 放进已经编好的包体（预编码或并行编码的结果），替换旧条目；超过容量上限时把原包体退回。
+    /// 放进计算池预编码好的包体，替换旧条目，留到这个区块第一次发送。放不下时按放入的
+    /// 先后淘汰最早的条目；单个包体就超过容量上限时把它退回。
     ///
-    /// Store an already-encoded body (pre-encoded or parallel-encoded), replacing
-    /// any previous entry; returns `Err(body)` without storing if it exceeds `max_bytes`.
+    /// Store a body pre-encoded on the compute pool, replacing any previous
+    /// entry, and keep it until the chunk is first sent. When it does not fit,
+    /// the oldest insertions are evicted; a body larger than the whole cap is
+    /// handed back.
     pub(crate) fn insert_body(
         &mut self,
         pos: ChunkPos,
@@ -150,11 +187,22 @@ impl ChunkCache {
         body: Box<[u8]>,
     ) -> Result<(), Box<[u8]>> {
         self.remove(pos);
-        if self.bytes + body.len() > self.max_bytes {
+        if body.len() > self.max_bytes {
             return Err(body);
         }
-        self.bytes += body.len();
-        self.bodies.insert(pos, CachedBody { revision, body });
+        while self.bytes + body.len() > self.max_bytes {
+            let Some((oldest, stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .bodies
+                .get(&oldest)
+                .is_some_and(|entry| entry.stamp == stamp)
+            {
+                self.remove(oldest);
+            }
+        }
+        self.store(pos, revision, body);
         Ok(())
     }
 
@@ -185,12 +233,17 @@ impl ChunkCache {
         self.frames.remove(&pos);
     }
 
-    /// 调试构建核对用：缓存里的全部包体与帧是否都满足 `pred`。
+    /// 调试构建核对用：缓存里的全部帧是否都满足 `frame`、全部包体是否都满足 `body`。
     ///
-    /// Debug-only check: whether every cached body and frame satisfies `pred`.
+    /// Debug-only check: whether every cached frame satisfies `frame` and every
+    /// cached body satisfies `body`.
     #[cfg(debug_assertions)]
-    pub(crate) fn all_match(&self, mut pred: impl FnMut(ChunkPos) -> bool) -> bool {
-        self.bodies.keys().all(|&pos| pred(pos)) && self.frames.keys().all(|&pos| pred(pos))
+    pub(crate) fn all_match(
+        &self,
+        mut frame: impl FnMut(ChunkPos) -> bool,
+        mut body: impl FnMut(ChunkPos) -> bool,
+    ) -> bool {
+        self.frames.keys().all(|&pos| frame(pos)) && self.bodies.keys().all(|&pos| body(pos))
     }
 
     fn is_fresh(&self, pos: ChunkPos, revision: ChunkRevision) -> bool {
@@ -200,9 +253,33 @@ impl ChunkCache {
     }
 
     fn insert(&mut self, pos: ChunkPos, revision: ChunkRevision, body: Vec<u8>) {
-        let body = body.into_boxed_slice();
+        self.store(pos, revision, body.into_boxed_slice());
+    }
+
+    /// 存一个条目并记下放入的先后。调用方已经删掉这个坐标的旧条目、留好了容量。
+    fn store(&mut self, pos: ChunkPos, revision: ChunkRevision, body: Box<[u8]>) {
+        // 被别的途径删掉的条目在 `order` 里留下的记录比活着的多出一倍时整理一次，
+        // 所以 `order` 的长度始终和条目数同阶。
+        // Compact once the records left behind by entries removed some other way
+        // outnumber the live ones two to one, keeping `order` proportional to
+        // the entry count.
+        if self.order.len() > 2 * self.bodies.len() + 64 {
+            let bodies = &self.bodies;
+            self.order
+                .retain(|(pos, stamp)| bodies.get(pos).is_some_and(|entry| entry.stamp == *stamp));
+        }
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
         self.bytes += body.len();
-        self.bodies.insert(pos, CachedBody { revision, body });
+        self.order.push_back((pos, stamp));
+        self.bodies.insert(
+            pos,
+            CachedBody {
+                revision,
+                body,
+                stamp,
+            },
+        );
     }
 
     fn remove(&mut self, pos: ChunkPos) {
@@ -211,7 +288,6 @@ impl ChunkCache {
         }
     }
 
-    /// 只留下 `keep` 选中的区块，包体和帧一起清理。
     /// 有缓存条目的位置，测试核对拆合用。
     #[cfg(test)]
     pub(crate) fn positions(&self) -> std::collections::BTreeSet<ChunkPos> {
@@ -239,6 +315,9 @@ impl ChunkCache {
         }
     }
 
+    /// 只留下 `keep` 选中的区块，包体和帧一起清理。
+    ///
+    /// Keep only the chunks `keep` selects, dropping bodies and frames alike.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(ChunkPos) -> bool) {
         let bytes = &mut self.bytes;
         self.bodies.retain(|&pos, entry| {

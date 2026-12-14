@@ -119,6 +119,7 @@ pub(crate) struct DimensionTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TransitionKind {
     Absolute,
+    EndPlatform,
     NetherPortal,
     EnderPearl,
 }
@@ -141,6 +142,14 @@ impl DimensionTransition {
             kind: TransitionKind::Absolute,
             checked_teleport: false,
             portal_cooldown: None,
+        }
+    }
+    /// 末地平台的偏航绝对，俯仰和速度相对入口。
+    /// The end platform fixes yaw but keeps relative pitch and velocity.
+    pub(crate) fn end_platform(pos: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            kind: TransitionKind::EndPlatform,
+            ..Self::absolute(pos, yaw, pitch)
         }
     }
     /// 下界传送门的朝向和速度相对入口。 / Portal rotation and velocity are relative to entry.
@@ -303,6 +312,7 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         if !keep_view {
             old_view = player.chunks.forget_level();
+            player.debug_values = None;
         }
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
@@ -353,7 +363,11 @@ pub(crate) fn common_spawn_info(
         region.facts.sea_level
     };
     CommonPlayerSpawnInfo {
-        dimension_type: region.facts.type_id,
+        dimension_type: mc_bamboo_data::keyed::from_core(
+            "minecraft:dimension_type",
+            region.facts.type_id,
+        )
+        .unwrap_or(region.facts.type_id),
         dimension: region.facts.key,
         hashed_seed: region.global.hashed_seed(),
         game_mode,
@@ -415,7 +429,6 @@ pub(crate) fn arrive(
     // the teleport in the new dimension.
     player.teleport.changing_dimension = true;
     let permission_level = player.permission_level;
-    let game_mode = player.game_mode;
     let Some(info) = spawn_info(region, id) else {
         return;
     };
@@ -456,6 +469,14 @@ pub(crate) fn arrive(
                 player.motion.delta,
                 yaw,
             )
+        } else if kind == TransitionKind::EndPlatform {
+            // PositionMoveRotation.of 对玩家取最近上报的位移。
+            // PositionMoveRotation.of uses the player's most recent reported movement.
+            mc_bamboo_blocks::end_platform::end_platform_arrival(
+                player.yaw,
+                player.pitch,
+                player.motion.known_movement,
+            )
         } else if kind == TransitionKind::EnderPearl {
             (player.yaw, player.pitch, Vec3::default())
         } else {
@@ -477,6 +498,9 @@ pub(crate) fn arrive(
                 position,
                 yaw,
             );
+        } else if kind == TransitionKind::EndPlatform {
+            crate::movement::teleport_to_end_platform(player, links, player_grid, tick, position);
+            player.motion.travel_active = delta != Vec3::default();
         } else if kind == TransitionKind::EnderPearl {
             crate::movement::teleport_with_relative_rotation(
                 player,
@@ -524,14 +548,18 @@ pub(crate) fn arrive(
     crate::player_consume::stop_using_item(region, id);
     // 官方 `ServerPlayer.teleport` 发 `this.getAbilities()`，跨维度保留创造模式飞行状态。
     // Vanilla `ServerPlayer.teleport` sends `this.getAbilities()`, keeping creative flight across dimensions.
-    let flying = region.players.get(&id).is_some_and(|p| p.sync.flying);
-    region
-        .links
-        .send(id, &crate::region::abilities_for_player(game_mode, flying));
+    if let Some(player) = region.players.get(&id) {
+        region.links.send(id, &player.abilities());
+    }
     region.send_level_info(id);
     crate::player_respawn::send_all_player_info(region, id);
     crate::player_effects::send_active(region, id);
     crate::player_effects::send_post_effects(region, id);
+    if kind == TransitionKind::EndPlatform {
+        // 跨岛交付在源岛连接刻之后。平台上这一刻的速度要在客户端确认前结算。
+        // Island delivery follows the source connection tick. Integrate platform motion before the ack.
+        let _ = crate::player_move::travel_step(region, id);
+    }
     // `resetSentInfo` 和 `lastSentExp / lastSentHealth / lastSentFood = -1`：下一刻重发。
     // `resetSentInfo` and the `-1` sentinels: resent next tick.
     if let Some(player) = region.players.get_mut(&id) {
@@ -540,11 +568,32 @@ pub(crate) fn arrive(
     }
 }
 
+/// 世界方块事件（Paper 的 `EntityPortalEvent`）：非玩家实体穿传送门离开之前问监听方，
+/// 返回真表示拒绝，实体留在原地。没人听时只测一位。
+///
+/// The world block event: ask before a non-player entity leaves through a portal; true
+/// refuses and the entity stays. Unheard it costs one bit test.
+pub(crate) fn vetoes_portal(region: &mut Region, uid: EntityUid, to: DimId, portal: u8) -> bool {
+    if !region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::ENTITY_PORTAL)
+    {
+        return false;
+    }
+    let Some(public) = region.entities.public_at(uid).cloned() else {
+        return false;
+    };
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    world.vetoes_entity_portal(&public, to.index() as u32, portal)
+}
+
 /// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
 /// `ejectPassengers` + `removeAfterChangingDimensions`）：先下自己的载具，把整棵树里的
 /// 非玩家实体取出来、并记下树里的玩家乘客及其直接载具（玩家留在源岛上，先摘掉挂钩保证
 /// 源岛骑乘一致性，等目标维度落地时再一起走玩家换维度路径并重新挂回载具）。它当场从这个
-/// 维度消失，看得见它的人在下一次实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
+/// 维度消失，跨维时原观察者随即收到 `remove_entities`。实体不在这个岛上时返回假。
 ///
 /// The leaving half of a non-player entity changing dimension (vanilla
 /// `Entity.teleportCrossDimension`): dismount any vehicle of its own, take all
@@ -590,6 +639,9 @@ pub(crate) fn send_entity(
     if rows.is_empty() {
         return false;
     }
+    if to != region.dim {
+        untrack_departure(region, &rows);
+    }
     let persistent_data = region
         .entities
         .take_persistent_data(rows.iter().map(|row| row.public.uid));
@@ -601,6 +653,22 @@ pub(crate) fn send_entity(
         target,
     });
     true
+}
+
+// 交接行的父节点总在子节点前。原观察者按 teleportCrossDimension 的递归顺序
+// 先移除各乘客的子树，再移除载具，不能等同步阶段按编号扫掉。
+// Transfer rows put parents first. Follow teleportCrossDimension on the source:
+// remove passenger subtrees in boarding order before their vehicle, regardless of id.
+fn untrack_departure(region: &mut Region, rows: &[EntityRow]) {
+    let Some((root, rest)) = rows.split_first() else {
+        return;
+    };
+    for &rider in root.public.passengers.iter() {
+        if let Some(index) = rest.iter().position(|row| row.public.uid == rider) {
+            untrack_departure(region, &rest[index..]);
+        }
+    }
+    crate::entity_tracking::remove_tracked(region, root.public.uid);
 }
 
 /// 到达时保留实体身份；跨维珍珠拥有新的计时器，并在落点报告登记与传送门票。
@@ -619,8 +687,15 @@ pub(crate) fn admit_travelers(
     let chunk = mc_bamboo_core::ChunkPos::containing(position.x, position.z);
     let mut admitted = Vec::with_capacity(rows.len());
     for (index, mut row) in rows.into_iter().enumerate() {
+        if cross_dimension {
+            mc_bamboo_blocks::entity::mob::leash::defer_after_transfer(&mut row);
+        }
         let uid = row.public.uid;
         let pearl = match &mut row.state.kind {
+            KindState::Tnt { used_portal, .. } => {
+                *used_portal = true;
+                None
+            }
             KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {
                 if cross_dimension {
                     egg.reset_pearl_timer();

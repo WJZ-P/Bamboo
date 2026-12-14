@@ -1,12 +1,13 @@
 //! 服务器计分板和队伍。全世界共用一份，放在 [`Global`](crate::global::Global) 上。
 //!
-//! 不写存档。目标只有被显示出来才跟踪，包的顺序按 `ServerScoreboard`。
+//! 存进 `data/minecraft/scoreboard.dat`（[`save`]）。目标只有被显示出来才跟踪，包的顺序按
+//! `ServerScoreboard`。
 //!
 //! The server scoreboard and teams. One copy is shared by the whole server and lives on
 //! [`Global`](crate::global::Global).
 //!
-//! Nothing is saved. An objective is tracked only while it is displayed, and packet order
-//! follows `ServerScoreboard`.
+//! Saved to `data/minecraft/scoreboard.dat` ([`save`]). An objective is tracked only while it
+//! is displayed, and packet order follows `ServerScoreboard`.
 
 #[cfg(test)]
 mod award_tests;
@@ -17,10 +18,18 @@ mod holders;
 pub(crate) mod plugin_api;
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
+mod save;
+mod scores;
 #[cfg(test)]
 mod team_rule_tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "oracle-samples")]
+pub(crate) use save::sample as save_sample;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use mc_bamboo_protocol::{
     packet::play::{
@@ -257,20 +266,20 @@ pub(crate) const UNRECORDED_CRITERIA: [i32; 6] = [
     i32::MIN,
 ];
 
-/// 官方 `ServerScoreboard`。重启后是空的。
+/// 官方 `ServerScoreboard`。存档见 [`save`]。
 ///
-/// Official `ServerScoreboard`. A restart leaves it empty.
+/// Official `ServerScoreboard`. See [`save`] for persistence.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Scoreboard {
-    objectives: Vec<Objective>,
+    objectives: Arc<Vec<Objective>>,
     /// 玩家名到各目标的分数。没有分数的玩家不留在这里。
     ///
     /// Player name to scores. A player with no scores is not kept here.
-    scores: BTreeMap<String, BTreeMap<String, Score>>,
-    tracked: BTreeSet<String>,
-    display: [Option<String>; 19],
-    teams: Vec<Team>,
-    membership: BTreeMap<String, String>,
+    scores: scores::Scores,
+    tracked: Arc<BTreeSet<String>>,
+    display: Arc<[Option<String>; 19]>,
+    teams: Arc<Vec<Team>>,
+    membership: Arc<BTreeMap<String, String>>,
 }
 
 impl Scoreboard {
@@ -299,7 +308,7 @@ impl Scoreboard {
     }
 
     pub(crate) fn has_holder(&self, name: &str) -> bool {
-        self.scores.contains_key(name) || self.membership.contains_key(name)
+        self.scores.get(name).is_some() || self.membership.contains_key(name)
     }
 
     pub(crate) fn objective_exists(&self, name: &str) -> bool {
@@ -380,7 +389,10 @@ impl Scoreboard {
     }
 
     pub(crate) fn tracked_players(&self) -> Vec<String> {
-        self.scores.keys().cloned().collect()
+        self.scores
+            .iter()
+            .map(|(name, _)| name.to_owned())
+            .collect()
     }
 
     pub(crate) fn player_score_lines(&self, player: &str) -> Vec<(Component, i32)> {
@@ -518,15 +530,14 @@ impl Scoreboard {
             || self.teams_allow_damage(self.team_index_of(attacker), self.team_index_of(target))
     }
 
-    /// 对拍用：官方 `EntitySelector.pushableBy(pusher).test(pushed)` 里和队伍有关的部分，
+    /// 官方 `EntitySelector.pushableBy(pusher).test(pushed)` 里和队伍有关的部分，
     /// 两边用计分板名字。队伍和规则的查法与生物推挤（`living.rs` 的 `PushTeams`）一样，
     /// 规则表是同一个 `collision_allows`。
     ///
-    /// For the oracle: the team half of official
+    /// The team half of official
     /// `EntitySelector.pushableBy(pusher).test(pushed)` with both sides by scoreboard
     /// name. Teams and rules are looked up like mob pushing does (`PushTeams` in
     /// `living.rs`) and the rule table is the same `collision_allows`.
-    #[cfg(feature = "oracle-samples")]
     pub(crate) fn holders_can_push(&self, pusher: &str, pushed: &str) -> bool {
         let own = self.team_index_of(pusher);
         let their = self.team_index_of(pushed);
@@ -587,7 +598,7 @@ impl Scoreboard {
         if self.objective_exists(name) {
             return false;
         }
-        self.objectives.push(Objective {
+        Arc::make_mut(&mut self.objectives).push(Objective {
             name: name.to_owned(),
             criteria: criteria.to_owned(),
             read_only,
@@ -610,11 +621,8 @@ impl Scoreboard {
                 self.set_display(slot as u8, None, region);
             }
         }
-        for scores in self.scores.values_mut() {
-            scores.remove(name);
-        }
-        self.scores.retain(|_, scores| !scores.is_empty());
-        self.objectives.retain(|objective| objective.name != name);
+        self.scores.remove_objective(name);
+        Arc::make_mut(&mut self.objectives).retain(|objective| objective.name != name);
         if self.tracked.contains(name) {
             self.stop_tracking(name, region);
         }
@@ -627,8 +635,7 @@ impl Scoreboard {
         display: Component,
         region: &mut Region,
     ) -> bool {
-        let Some(objective) = self
-            .objectives
+        let Some(objective) = Arc::make_mut(&mut self.objectives)
             .iter_mut()
             .find(|objective| objective.name == name)
         else {
@@ -647,8 +654,7 @@ impl Scoreboard {
 
     pub(crate) fn set_render(&mut self, name: &str, hearts: bool, region: &mut Region) -> bool {
         let render = i32::from(hearts);
-        let Some(objective) = self
-            .objectives
+        let Some(objective) = Arc::make_mut(&mut self.objectives)
             .iter_mut()
             .find(|objective| objective.name == name)
         else {
@@ -671,8 +677,7 @@ impl Scoreboard {
         enabled: bool,
         region: &mut Region,
     ) -> bool {
-        let Some(objective) = self
-            .objectives
+        let Some(objective) = Arc::make_mut(&mut self.objectives)
             .iter_mut()
             .find(|objective| objective.name == name)
         else {
@@ -695,8 +700,7 @@ impl Scoreboard {
         format: Option<NumberFormat>,
         region: &mut Region,
     ) {
-        let Some(objective) = self
-            .objectives
+        let Some(objective) = Arc::make_mut(&mut self.objectives)
             .iter_mut()
             .find(|objective| objective.name == name)
         else {
@@ -710,7 +714,7 @@ impl Scoreboard {
     }
 
     pub(crate) fn set_display(&mut self, slot: u8, next: Option<&str>, region: &mut Region) {
-        let Some(current) = self.display.get_mut(slot as usize) else {
+        let Some(current) = Arc::make_mut(&mut self.display).get_mut(slot as usize) else {
             return;
         };
         let old = current.clone();
@@ -731,6 +735,38 @@ impl Scoreboard {
                 self.start_tracking(next, region);
             }
         }
+    }
+
+    /// 字面名字没有显示名。调用方已核实目标可写，静默命令仍要同步计分板。
+    ///
+    /// Literal names have no display name. The caller checked writability.
+    /// Silent commands still notify scoreboard viewers.
+    pub(crate) fn write_named_score(
+        &mut self,
+        name: &str,
+        objective: &str,
+        delta: i32,
+        add: bool,
+        region: &mut Region,
+    ) -> i32 {
+        let row = self.scores.get_or_insert(name);
+        let (score, fresh) = match row.get_mut(objective) {
+            Some(score) => (score, false),
+            None => (
+                row.entry(objective.to_owned()).or_insert_with(Score::new),
+                true,
+            ),
+        };
+        let value = if add {
+            score.value.wrapping_add(delta)
+        } else {
+            delta
+        };
+        if fresh || score.value != value {
+            score.value = value;
+            self.send_score_now(name, objective, region);
+        }
+        value
     }
 
     pub(crate) fn set_score(
@@ -866,7 +902,7 @@ impl Scoreboard {
     }
 
     pub(crate) fn reset_player(&mut self, player: &str, region: &mut Region) {
-        if self.scores.remove(player).is_some() && !self.tracked.is_empty() {
+        if self.scores.remove(player) && !self.tracked.is_empty() {
             send_reset(region, player, None);
         }
     }
@@ -932,7 +968,7 @@ impl Scoreboard {
         }
         let team = Team::new(name);
         send_team_add(region, &team);
-        self.teams.push(team);
+        Arc::make_mut(&mut self.teams).push(team);
         self.set_team_display(name, display, region);
         true
     }
@@ -946,13 +982,16 @@ impl Scoreboard {
     pub(crate) fn insert_team(&mut self, member: &str, team: i32) {
         let name = format!("t{team}");
         if !self.team_exists(&name) {
-            self.teams.push(Team::new(&name));
+            Arc::make_mut(&mut self.teams).push(Team::new(&name));
         }
         if !self.membership.contains_key(member) {
-            if let Some(team) = self.teams.iter_mut().find(|team| team.name == name) {
+            if let Some(team) = Arc::make_mut(&mut self.teams)
+                .iter_mut()
+                .find(|team| team.name == name)
+            {
                 team.members.push(member.to_owned());
             }
-            self.membership.insert(member.to_owned(), name);
+            Arc::make_mut(&mut self.membership).insert(member.to_owned(), name);
         }
     }
 
@@ -963,9 +1002,9 @@ impl Scoreboard {
             .map(|team| team.members.clone())
             .unwrap_or_default();
         for member in &members {
-            self.membership.remove(member);
+            Arc::make_mut(&mut self.membership).remove(member);
         }
-        self.teams.retain(|team| team.name != name);
+        Arc::make_mut(&mut self.teams).retain(|team| team.name != name);
         region.links.broadcast(&encode_frames(&SetPlayerTeam {
             name,
             action: TeamAction::Remove,
@@ -989,15 +1028,17 @@ impl Scoreboard {
         if self.membership.contains_key(player) {
             self.leave(player, region);
         }
-        let Some(team) = self.teams.iter_mut().find(|team| team.name == team_name) else {
+        let Some(team) = Arc::make_mut(&mut self.teams)
+            .iter_mut()
+            .find(|team| team.name == team_name)
+        else {
             return false;
         };
         if team.members.iter().any(|member| member == player) {
             return false;
         }
         team.members.push(player.to_owned());
-        self.membership
-            .insert(player.to_owned(), team_name.to_owned());
+        Arc::make_mut(&mut self.membership).insert(player.to_owned(), team_name.to_owned());
         let players = [player.to_owned()];
         region.links.broadcast(&encode_frames(&SetPlayerTeam {
             name: team_name,
@@ -1008,10 +1049,13 @@ impl Scoreboard {
     }
 
     pub(crate) fn leave(&mut self, player: &str, region: &mut Region) -> bool {
-        let Some(team_name) = self.membership.remove(player) else {
+        let Some(team_name) = Arc::make_mut(&mut self.membership).remove(player) else {
             return false;
         };
-        if let Some(team) = self.teams.iter_mut().find(|team| team.name == team_name) {
+        if let Some(team) = Arc::make_mut(&mut self.teams)
+            .iter_mut()
+            .find(|team| team.name == team_name)
+        {
             team.members.retain(|member| member != player);
         }
         let players = [player.to_owned()];
@@ -1075,7 +1119,7 @@ impl Scoreboard {
     /// adds no packets.
     pub(crate) fn join_frames(&self) -> Vec<u8> {
         let mut frames = Vec::new();
-        for team in &self.teams {
+        for team in self.teams.iter() {
             frames.extend(encode_frames(&SetPlayerTeam {
                 name: &team.name,
                 action: TeamAction::Add {
@@ -1085,7 +1129,7 @@ impl Scoreboard {
             }));
         }
         let mut sent = BTreeSet::new();
-        for objective in &self.display {
+        for objective in self.display.iter() {
             let Some(name) = objective else {
                 continue;
             };
@@ -1238,9 +1282,9 @@ impl Scoreboard {
     #[cfg(feature = "oracle-samples")]
     pub(crate) fn dump(&self) -> String {
         let mut entries = Vec::new();
-        for (holder, scores) in &self.scores {
+        for (holder, scores) in self.scores.iter() {
             let entity = holder.len() == 36 && holder.as_bytes()[8] == b'-';
-            let owner = if entity { "<entity>" } else { holder.as_str() };
+            let owner = if entity { "<entity>" } else { holder };
             for (objective, score) in scores {
                 entries.push(format!(
                     "{objective}/{owner}={}/{}/{}",
@@ -1255,7 +1299,10 @@ impl Scoreboard {
     }
 
     fn update_team(&mut self, name: &str, region: &mut Region, change: impl FnOnce(&mut Team)) {
-        let Some(team) = self.teams.iter_mut().find(|team| team.name == name) else {
+        let Some(team) = Arc::make_mut(&mut self.teams)
+            .iter_mut()
+            .find(|team| team.name == name)
+        else {
             return;
         };
         change(team);
@@ -1289,7 +1336,7 @@ impl Scoreboard {
     }
 
     fn ensure_score(&mut self, player: &str, objective: &str) -> bool {
-        let scores = self.scores.entry(player.to_owned()).or_default();
+        let scores = self.scores.get_or_insert(player);
         if scores.contains_key(objective) {
             false
         } else {
@@ -1387,12 +1434,12 @@ impl Scoreboard {
         };
         let mut frames = Vec::new();
         append_start(&mut frames, self, &objective);
-        self.tracked.insert(name.to_owned());
+        Arc::make_mut(&mut self.tracked).insert(name.to_owned());
         region.links.broadcast(&frames);
     }
 
     fn stop_tracking(&mut self, name: &str, region: &mut Region) {
-        if !self.tracked.remove(name) {
+        if !Arc::make_mut(&mut self.tracked).remove(name) {
             return;
         }
         let mut frames = encode_frames(&SetObjective {
@@ -1495,28 +1542,32 @@ pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
     }
 }
 
-/// 对拍用：不等到这一刻末尾，马上把玩家身上记下的计分板变化交给主控。和
-/// [`tick_criteria`] 一样，没有目标用统计类准则时直接丢掉。
-///
-/// For the oracle: hand the recorded scoreboard changes to the master right away
-/// instead of at the end of the tick. Like [`tick_criteria`], they are dropped while no
-/// objective uses a stat criterion.
-#[cfg(feature = "oracle-samples")]
+/// 结算创建新目标之前的分数。没有统计目标时保留玩家缓冲区。
+/// Flush past awards before creating an objective, keeping the buffer if none track them.
 pub(crate) fn flush_awards(port: &mut GlobalPort<'_>, region: &mut Region) {
     flush_entity_scores(port, region);
     let awards = region.global.scoreboard.tracks_awards();
     let mut effects = Vec::new();
     for player in region.players.values_mut() {
+        if !awards {
+            player.item_use_stats.clear_scores();
+            continue;
+        }
         let scores = player.item_use_stats.take_scores();
-        if awards && !scores.is_empty() {
-            effects.push(GlobalEffect::ScoreAwards {
-                name: player.name.clone(),
-                changes: scores,
-            });
+        if !scores.is_empty() {
+            effects.push((player.name.clone(), scores));
         }
     }
-    for effect in effects {
-        port.submit(region, effect);
+    for (name, changes) in effects {
+        if matches!(port, GlobalPort::Queued(_)) {
+            crate::global::with_shadow(region, true, |shadow, region| {
+                let awards = shadow.scoreboard().used_awards(&changes);
+                if !awards.is_empty() {
+                    shadow.scoreboard_mut().award(&name, &awards, region);
+                }
+            });
+        }
+        port.submit(region, GlobalEffect::ScoreAwards { name, changes });
     }
 }
 
@@ -1536,7 +1587,7 @@ fn append_start(frames: &mut Vec<u8>, board: &Scoreboard, objective: &Objective)
             }));
         }
     }
-    for (player, scores) in &board.scores {
+    for (player, scores) in board.scores.iter() {
         if let Some(score) = scores.get(&objective.name) {
             frames.extend(encode_frames(&SetScore {
                 owner: player,

@@ -378,7 +378,18 @@ pub(super) fn tick_before(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
             _ => false,
         })
     });
-    set_suffocating(mob, !warm && !riding_warm);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let cold = !warm && !riding_warm;
+    if hooks::active(hooks::TEMPERATURE)
+        && cold != mob.strider_suffocating
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Temperature(cold),
+        )
+    {
+        return;
+    }
+    set_suffocating(mob, cold);
 }
 
 /// `Strider.floatStrider`，在 `super.tick()` 之后：在岩浆里时，站在岩浆面上（`isAbove`

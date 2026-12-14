@@ -299,6 +299,10 @@ pub enum EntityData {
     EffectParticles(Vec<i32>),
     /// index 11，BOOLEAN。`LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     EffectAmbience(bool),
+    /// 活体身上插着的箭数，index 12，INT（`LivingEntity.DATA_ARROW_COUNT_ID`）。
+    ///
+    /// Arrows stuck in a living entity, index 12, INT (`LivingEntity.DATA_ARROW_COUNT_ID`).
+    ArrowCount(i32),
     /// 活体的蜂针数量，index 13，INT。 / Embedded stinger count, index 13, INT.
     StingerCount(i32),
     /// index 14，OPTIONAL_BLOCK_POS。`LivingEntity.SLEEPING_POS_ID`。
@@ -918,6 +922,7 @@ impl EntityData {
             | Self::FireworksShotAtAngle(_)
             | Self::ItemFrameRotation(_) => 10,
             Self::EffectAmbience(_) => 11,
+            Self::ArrowCount(_) => 12,
             Self::StingerCount(_) => 13,
             Self::SleepingPos(_) => 14,
             Self::MobFlags(_) | Self::MainHand(_) => 15,
@@ -1080,7 +1085,7 @@ impl EntityData {
                 write_data_header(out, self.index(), SERIALIZER_BOOLEAN);
                 write_bool(out, *value);
             }
-            Self::WolfCollar(value) | Self::StingerCount(value) => {
+            Self::WolfCollar(value) | Self::ArrowCount(value) | Self::StingerCount(value) => {
                 write_data_header(out, self.index(), SERIALIZER_INT);
                 write_varint(out, *value);
             }
@@ -2518,5 +2523,75 @@ mod tests {
             set_entity_data(7, &[item, rot]),
             hex("07 09 07 00 0a 01 03 ff")
         );
+    }
+}
+
+/// 官方 `ClientboundTeleportEntityPacket`：实体 ID、`PositionMoveRotation`（位置、速度、偏航、
+/// 俯仰）、`Relative` 位掩码（int）和 `onGround`。标了相对的分量是增量。
+///
+/// Vanilla `ClientboundTeleportEntityPacket`: the entity id, a `PositionMoveRotation`
+/// (position, velocity, yaw, pitch), the `Relative` bit mask (an int) and `onGround`.
+/// Components marked relative are deltas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleportEntity {
+    pub entity_id: i32,
+    pub position: Vec3,
+    pub delta: Vec3,
+    pub y_rot: f32,
+    pub x_rot: f32,
+    pub relatives: i32,
+    pub on_ground: bool,
+}
+
+impl ClientboundPacket for TeleportEntity {
+    const ID: i32 = clientbound::TELEPORT_ENTITY;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.entity_id);
+        for value in [
+            self.position.x,
+            self.position.y,
+            self.position.z,
+            self.delta.x,
+            self.delta.y,
+            self.delta.z,
+        ] {
+            write_f64(out, value);
+        }
+        write_f32(out, self.y_rot);
+        write_f32(out, self.x_rot);
+        write_i32(out, self.relatives);
+        write_bool(out, self.on_ground);
+    }
+}
+
+#[cfg(test)]
+mod teleport_entity_tests {
+    use super::*;
+    use crate::packet::test_util::body;
+
+    /// `docs/entities.md` 第 7 节：包体 62 字节（ID 1 字节时），字段顺序照 `STREAM_CODEC`。
+    ///
+    /// `docs/entities.md` section 7: a 62-byte body (with a one-byte id), fields in
+    /// `STREAM_CODEC` order.
+    #[test]
+    fn teleport_entity_matches_the_stream_codec() {
+        let bytes = body(&TeleportEntity {
+            entity_id: 5,
+            position: Vec3::new(1.0, 2.0, 3.0),
+            delta: Vec3::new(0.0, -0.5, 0.0),
+            y_rot: 90.0,
+            x_rot: -10.0,
+            relatives: 0x1c,
+            on_ground: true,
+        });
+        assert_eq!(bytes.len(), 62);
+        assert_eq!(bytes[0], 5);
+        assert_eq!(&bytes[1..9], &1.0_f64.to_be_bytes());
+        assert_eq!(&bytes[33..41], &(-0.5_f64).to_be_bytes());
+        assert_eq!(&bytes[49..53], &90.0_f32.to_be_bytes());
+        assert_eq!(&bytes[57..61], &0x1c_i32.to_be_bytes());
+        assert_eq!(bytes[61], 1);
+        assert_eq!(TeleportEntity::ID, 128);
     }
 }

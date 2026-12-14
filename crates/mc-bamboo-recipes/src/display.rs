@@ -305,15 +305,11 @@ fn furnace_icon(kind: CookingKind) -> i32 {
     }
 }
 
-/// `minecraft:trim_pattern` 同步注册表里的 ID。
+/// `minecraft:trim_pattern` 在当前世界的 ID。
 ///
-/// The id in the synced `minecraft:trim_pattern` registry.
+/// The id in the bound world's `minecraft:trim_pattern` registry.
 fn trim_pattern_id(pattern: &str) -> i32 {
-    mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:trim_pattern")
-        .and_then(|registry| registry.entries.iter().position(|entry| *entry == pattern))
-        .map_or(0, |id| id as i32)
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::TRIM_PATTERN, pattern).unwrap_or(0)
 }
 
 /// 一个配方的 `Recipe.display()`，每条是编好的 `RecipeDisplay.STREAM_CODEC` 字节。

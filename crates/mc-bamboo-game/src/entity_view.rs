@@ -4,9 +4,8 @@
 //! 同时借出一个可变世界和一个只读世界，所以这里单独做一份 `BlockView + Sync`。
 //! 它和精确模式的 `World` 共用 `mc_bamboo_blocks::entity::view` 的查询实现。
 //!
-//! 方块实体表不是 `Sync`（里面是 `Box<dyn BlockEntity>`），所以算阶段只带
-//! 「哪些格子的潜影盒是开着的」和「移动中活塞的碰撞形状」这两份按位置拷出来的
-//! 只读事实，不借整张表。
+//! 方块实体只借按位置查询的部分。碰撞形状在算阶段前算一次，线程间共享。
+//! Only the position lookup is shared. Workers reuse shapes computed before the batch.
 //!
 //! 读方块分两种视图，查询实现是同一份（[`WorldReads`]）：
 //!
@@ -45,6 +44,7 @@ use crate::tick_levels::TickLevels;
 /// 算阶段只读的世界事实。字段都在 tick 开始时按值拷进来，不借用 `Region` 的可变部分。
 pub(crate) struct ReadOnlyWorld<'a> {
     pub(crate) chunks: &'a ChunkStore,
+    pub(crate) global: &'a crate::global::GlobalView,
     /// 同一份区块表上的群系查询（`Level.getBiome` / `getNoiseBiome`），和精确驱动的
     /// `RegionLevel` 给同一份答案。
     ///
@@ -61,7 +61,9 @@ pub(crate) struct ReadOnlyWorld<'a> {
     ///
     /// The island's dimension facts.
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读，别的方块实体数据算阶段用不到。
+    pub(crate) block_entities: mc_bamboo_blocks::block_entity::BlockEntityLookup<'a>,
+    pub(crate) cube_signals: &'a [(BlockPos, i32)],
+    /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读。
     pub(crate) open_shulker_boxes: BTreeSet<BlockPos>,
     /// 移动中活塞的碰撞形状。`isFaceSturdy` 读它，和精确驱动从方块实体表里
     /// 读到的形状必须一致。
@@ -189,6 +191,23 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         BlockState(self.blocks.block(pos).unwrap_or(blocks::VOID_AIR))
     }
 
+    fn compost_layers(
+        &self,
+        attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
+        random: Option<&dyn Fn() -> mc_bamboo_blocks::LegacyRandom>,
+    ) -> Option<i32> {
+        let view = crate::block_drops::ChunkLevel::new(self.chunks, self.global, self.dimension);
+        view.compost_layers(
+            attempt,
+            || {
+                std::borrow::Cow::Owned(
+                    random.map_or_else(|| mc_bamboo_blocks::LegacyRandom::new(0), |draw| draw()),
+                )
+            },
+            |_| None,
+        )
+    }
+
     /// 给这一批任务建一份记住上一个区块的视图。它在这个栈帧里，`run` 返回就没了。
     /// 从批视图再要批视图也一样，各建各的。
     ///
@@ -219,6 +238,23 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
         i32::from(self.chunks.light_value(layer, pos))
+    }
+
+    fn has_block_entity(&self, pos: BlockPos) -> bool {
+        self.block_entities.contains(pos)
+    }
+
+    fn beehive_full(&self, pos: BlockPos) -> bool {
+        use mc_bamboo_blocks::behaviour::machines::beehive_entity::BeehiveEntity;
+        self.block_entities
+            .get::<BeehiveEntity>(pos)
+            .is_some_and(BeehiveEntity::is_full)
+    }
+
+    fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
+        self.cube_signals
+            .binary_search_by_key(&pos, |&(at, _)| at)
+            .map_or(0, |i| self.cube_signals[i].1)
     }
 
     fn shulker_box_open(&self, pos: BlockPos) -> bool {
@@ -348,6 +384,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
             .collect()
     }
 
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entities
+            .get::<CreakingHeartEntity>(pos)
+            .and_then(CreakingHeartEntity::creaking_uuid)
+    }
+
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.container_open_counts
             .binary_search_by_key(&pos, |(at, _)| *at)
@@ -399,12 +442,16 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         })
     }
 
+    fn chunk_loaded(&self, chunk: ChunkPos) -> bool {
+        self.chunks.is_loaded(chunk)
+    }
+
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         self.tick_levels.chunk_ticks_entities(chunk)
     }
 
     fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
-        self.tick_levels.has_entity_ticking_status(chunk)
+        self.tick_levels.entity_listed(chunk)
     }
 
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
@@ -464,17 +511,16 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     ///
     /// `SNOW_GOLEM_MELTS` is not full-resolution: the quart biome of the cell.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
-        // 维度层（下界为真）或群系把它设成真，见 `Level::snow_golem_melts`。
-        // The dimension layer (true in the Nether) or-ed with the biome table.
-        self.dimension.attributes.snow_golem_melts
-            || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-                .get(self.biomes.noise_biome_at(pos) as usize)
-                .copied()
-                .unwrap_or(false)
+        self.biomes
+            .snow_golem_melts(pos, self.dimension.attributes.snow_golem_melts)
     }
 
     fn raid_at(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::entity::raid::RaidView> {
         mc_bamboo_blocks::entity::raid::view_near(&self.raids, pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.global.world_gen.generate_structures
     }
 
     fn dragon_fight(&self) -> Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView> {
@@ -492,7 +538,7 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     }
 
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
-        precipitation_facts(self.biomes.biome(pos) as i32, pos, self.facts.sea_level)
+        precipitation_facts(self.biomes.climate(pos), pos, self.facts.sea_level)
     }
 }
 
@@ -504,12 +550,11 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
 /// for the `biome` the caller took with `getBiome`, with the temperature at `pos` and this
 /// dimension's sea level. Shared by the precise `RegionLevel` and the read-only view.
 pub(crate) fn precipitation_facts(
-    biome: i32,
+    biome: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     pos: BlockPos,
     sea_level: i32,
 ) -> mc_bamboo_blocks::PrecipitationFacts {
     use mc_bamboo_worldgen::biome_temperature as climate;
-    let biome = climate::BiomeClimate::of(biome);
     mc_bamboo_blocks::PrecipitationFacts {
         precipitation: match climate::precipitation_at(biome, pos.x, pos.y, pos.z, sea_level) {
             climate::Precipitation::None => mc_bamboo_blocks::Precipitation::None,
@@ -591,11 +636,14 @@ mod tests {
     ) -> ReadOnlyWorld<'_> {
         ReadOnlyWorld {
             chunks: &region.chunks,
+            global: &region.global,
             biomes: crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen),
             poi: &region.poi,
             tick_levels: &region.tick_levels,
             facts,
             dimension: region.facts,
+            block_entities: region.block_entities.lookup(),
+            cube_signals: &region.cube_signals,
             open_shulker_boxes: BTreeSet::new(),
             moving_piston_shapes: BTreeMap::new(),
             shulker_box_shapes: BTreeMap::new(),

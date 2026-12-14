@@ -23,6 +23,10 @@ use mc_bamboo_blocks::{entity::raid::Raids, world_border::BorderSettings};
 use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::level_dat::LevelData;
+use mc_bamboo_world::{
+    director::TicketOp,
+    ticket::{SavedTicket, TicketTable, TicketType},
+};
 
 use crate::{
     gamerules::{GameRuleSet, Stored},
@@ -169,18 +173,17 @@ pub(crate) fn unmodelled_game_rules(tag: &Tag) -> Vec<(String, Tag)> {
     parse_game_rules(tag).map_or_else(Vec::new, |parsed| parsed.unmodelled)
 }
 
-/// 把两份世界时钟编成 `world_clocks.dat` 的 `data` 复合标签。
+/// 把所有世界时钟编成 `world_clocks.dat` 的 `data` 复合标签。
 /// 官方 `PackedClockStates.CODEC` 是 `Codec.unboundedMap(WorldClock.CODEC, ClockState.CODEC)`，
 /// 键是注册名字符串；`ClockState.CODEC` 必填 `total_ticks`，其余三项是可选字段。
 ///
-/// Encode both world clocks into the `data` compound of `world_clocks.dat`.
+/// Encode all registered clocks into the `data` compound of `world_clocks.dat`.
 /// Vanilla uses `Codec.unboundedMap(WorldClock.CODEC, ClockState.CODEC)` with
 /// registry-name keys; `ClockState.CODEC` requires `total_ticks` and makes the
 /// other three fields optional.
 pub(crate) fn world_clocks_tag(global: &crate::global::Global) -> Tag {
     let entries = global
-        .clocks()
-        .into_iter()
+        .registered_clocks()
         .map(|(name, clock)| {
             (
                 name.to_owned(),
@@ -203,17 +206,17 @@ pub(crate) fn world_clocks_tag(global: &crate::global::Global) -> Tag {
 /// Decode `world_clocks.dat`; any bad entry invalidates the whole file (vanilla's
 /// `resultOrPartial` plus the default constructor). Unknown registry names are
 /// rejected by the official key codec, so they invalidate it too.
-pub(crate) fn parse_world_clocks(tag: &Tag) -> Option<Vec<(&'static str, Clock)>> {
+fn parse_world_clocks<'a>(
+    tag: &'a Tag,
+    global: &crate::global::Global,
+) -> Option<Vec<(&'a str, Clock)>> {
     let Tag::Compound(entries) = tag else {
         return None;
     };
     let mut parsed = Vec::with_capacity(entries.len());
     for (name, value) in entries {
-        let clock_name = match name.as_str() {
-            "minecraft:overworld" => "minecraft:overworld",
-            "minecraft:the_end" => "minecraft:the_end",
-            _ => return None,
-        };
+        let clock_name = name.as_str();
+        global.clock_named(clock_name)?;
         let total_ticks = get_long(value, "total_ticks")?;
         let partial_tick = match get(value, "partial_tick") {
             Some(Tag::Float(v)) if v.is_finite() => *v,
@@ -278,6 +281,184 @@ pub fn parse_wandering_trader(
         _ => spawner::MIN_SPAWN_CHANCE,
     };
     spawner::WanderingTraderData::from_tag(delay, chance)
+}
+
+/// `WeatherData.CODEC`：五个必填字段，按 codec 的顺序写
+/// `clear_weather_time` / `rain_time` / `thunder_time` / `raining` / `thundering`。
+///
+/// `WeatherData.CODEC`: five required fields in codec order.
+pub(crate) fn weather_tag(weather: &crate::world_state::Weather) -> Tag {
+    Tag::Compound(vec![
+        (
+            "clear_weather_time".to_owned(),
+            Tag::Int(weather.clear_time),
+        ),
+        ("rain_time".to_owned(), Tag::Int(weather.rain_time)),
+        ("thunder_time".to_owned(), Tag::Int(weather.thunder_time)),
+        ("raining".to_owned(), Tag::Byte(i8::from(weather.raining))),
+        (
+            "thundering".to_owned(),
+            Tag::Byte(i8::from(weather.thundering)),
+        ),
+    ])
+}
+
+/// `RandomSequences.CODEC`：`salt` 必填，两个开关缺省为真、等于缺省时不写，`sequences` 是
+/// 序列名到 `{source: [seedLo, seedHi]}` 的映射（`XoroshiroRandomSource.CODEC` 只存两个种子，
+/// 不存高斯缓存）。
+///
+/// `RandomSequences.CODEC`: `salt` is required, the two switches default to true and are left
+/// out at the default, and `sequences` maps each name to `{source: [seedLo, seedHi]}`
+/// (`XoroshiroRandomSource.CODEC` keeps only the two seeds, not the Gaussian cache).
+pub(crate) fn random_sequences_tag(sequences: &mc_bamboo_loot::RandomSequences) -> Tag {
+    let (salt, include_world_seed, include_sequence_id) = sequences.seed_defaults();
+    let mut entries = vec![("salt".to_owned(), Tag::Int(salt))];
+    if !include_world_seed {
+        entries.push(("include_world_seed".to_owned(), Tag::Byte(0)));
+    }
+    if !include_sequence_id {
+        entries.push(("include_sequence_id".to_owned(), Tag::Byte(0)));
+    }
+    let map = sequences
+        .states()
+        .into_iter()
+        .map(|(key, (seed_lo, seed_hi))| {
+            (
+                key,
+                Tag::Compound(vec![(
+                    "source".to_owned(),
+                    Tag::LongArray(vec![seed_lo, seed_hi]),
+                )]),
+            )
+        })
+        .collect();
+    entries.push(("sequences".to_owned(), Tag::Compound(map)));
+    Tag::Compound(entries)
+}
+
+/// 把 `random_sequences.dat` 装进 `sequences`。缺 `salt` / `sequences` 或开关不是数值时整份
+/// 作废（官方读不出就 `computeIfAbsent` 新建一份，新建的是脏的）；单条序列名或种子坏了只丢
+/// 那一条（`resultOrPartial` 留下解得开的）。读成功后不脏。
+///
+/// Load `random_sequences.dat` into `sequences`. A missing `salt` / `sequences` or a
+/// non-numeric switch voids the whole file (vanilla's `computeIfAbsent` then creates a fresh,
+/// dirty set); a bad sequence name or seed drops only that entry (`resultOrPartial` keeps the
+/// decodable ones). A successful load is clean.
+pub(crate) fn load_random_sequences(tag: &Tag, sequences: &mut mc_bamboo_loot::RandomSequences) {
+    let flag = |key: &str| -> Option<bool> {
+        match get(tag, key) {
+            None => Some(true),
+            Some(value) => Some(number(value)? as i8 != 0),
+        }
+    };
+    let Some(salt) = get(tag, "salt").and_then(number) else {
+        return;
+    };
+    let (Some(include_world_seed), Some(include_sequence_id)) =
+        (flag("include_world_seed"), flag("include_sequence_id"))
+    else {
+        return;
+    };
+    let Some(Tag::Compound(map)) = get(tag, "sequences") else {
+        return;
+    };
+    sequences.set_seed_defaults(salt as i32, include_world_seed, include_sequence_id);
+    sequences.clear();
+    for (key, entry) in map {
+        let Some(id) = mc_bamboo_command::Identifier::parse(key) else {
+            continue;
+        };
+        let Some([seed_lo, seed_hi]) = get(entry, "source").and_then(long_pair) else {
+            continue;
+        };
+        sequences.restore(&id.to_registry_name(), seed_lo, seed_hi);
+    }
+    sequences.mark_clean();
+}
+
+/// `Codec.LONG_STREAM` 加 `Util.fixedSize(…, 2)`：NBT 里的长整数组，或全是数值的列表 / 数组，
+/// 必须正好两个。
+///
+/// `Codec.LONG_STREAM` with `Util.fixedSize(…, 2)`: an NBT long array, or any list / array of
+/// numbers, with exactly two elements.
+fn long_pair(tag: &Tag) -> Option<[i64; 2]> {
+    let values: Vec<i64> = match tag {
+        Tag::LongArray(values) => values.clone(),
+        Tag::IntArray(values) => values.iter().map(|v| i64::from(*v)).collect(),
+        Tag::ByteArray(values) => values.iter().map(|v| i64::from(*v)).collect(),
+        Tag::List(values) => values.iter().map(number).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    values.try_into().ok()
+}
+
+/// `NbtOps.getNumberValue`：任何数值标签，取整数部分。
+///
+/// `NbtOps.getNumberValue`: any numeric tag, integral part.
+fn number(tag: &Tag) -> Option<i64> {
+    Some(match tag {
+        Tag::Byte(v) => i64::from(*v),
+        Tag::Short(v) => i64::from(*v),
+        Tag::Int(v) => i64::from(*v),
+        Tag::Long(v) => *v,
+        Tag::Float(v) => *v as i64,
+        Tag::Double(v) => *v as i64,
+        _ => return None,
+    })
+}
+
+/// `NbtOps.getNumberValue(...).intValue()`：任何数值标签都认，长整数按 Java 的 `(int)` 截断，
+/// 浮点按 `(int)` 饱和取整。
+///
+/// `NbtOps.getNumberValue(...).intValue()`: any numeric tag; longs wrap like Java's `(int)`
+/// and floats saturate.
+fn numeric_int(tag: &Tag, key: &str) -> Option<i32> {
+    Some(match get(tag, key)? {
+        Tag::Byte(v) => i32::from(*v),
+        Tag::Short(v) => i32::from(*v),
+        Tag::Int(v) => *v,
+        Tag::Long(v) => *v as i32,
+        Tag::Float(v) => *v as i32,
+        Tag::Double(v) => *v as i32,
+        _ => return None,
+    })
+}
+
+/// `Codec.BOOL` 从 NBT 读：数值标签的 `byteValue() != 0`。
+///
+/// `Codec.BOOL` from NBT: a numeric tag's `byteValue() != 0`.
+fn numeric_bool(tag: &Tag, key: &str) -> Option<bool> {
+    numeric_int(tag, key).map(|value| value as i8 != 0)
+}
+
+/// 解 `weather.dat`；字段全是必填，缺一个或类型不对时官方 codec 读失败，
+/// `SavedDataStorage` 按默认构造（全 0、不下雨），这里返回 `None` 让调用方用默认值。
+///
+/// Decode `weather.dat`. Every field is required; a missing or mistyped one fails the
+/// official codec and `SavedDataStorage` falls back to the default (all zero, clear), so
+/// this returns `None` and the caller keeps the default.
+fn parse_weather(tag: &Tag) -> Option<crate::world_state::Weather> {
+    Some(crate::world_state::Weather {
+        clear_time: numeric_int(tag, "clear_weather_time")?,
+        rain_time: numeric_int(tag, "rain_time")?,
+        thunder_time: numeric_int(tag, "thunder_time")?,
+        raining: numeric_bool(tag, "raining")?,
+        thundering: numeric_bool(tag, "thundering")?,
+        ..crate::world_state::Weather::default()
+    })
+}
+
+/// 启动时按 `ServerLevel.prepareWeather` 初始化当前强度，上一刻的值保持为零。
+/// Initialize current levels at startup as in `ServerLevel.prepareWeather`, leaving previous levels at zero.
+pub(crate) fn restore_weather(tag: &Tag) -> crate::world_state::Weather {
+    let mut weather = parse_weather(tag).unwrap_or_default();
+    if weather.raining {
+        weather.rain_level = 1.0;
+        if weather.thundering {
+            weather.thunder_level = 1.0;
+        }
+    }
+    weather
 }
 
 /// 把世界边界设置编成 `world_border.dat` 的 `data` 复合标签（九个必填字段）。
@@ -432,60 +613,107 @@ pub(crate) fn raids_tag(islands: &[(u32, Raids)]) -> Tag {
     out.to_tag()
 }
 
-/// 官方 `TicketStorage.CODEC` 的内容：`tickets` 列表，每项是 `chunk_pos`（`[I; x, z]`）加
-/// `Ticket.CODEC`（`type`、`level`，`ticks_left` 是 0 时不写）。Bamboo 只有 `/forceload`
-/// 的 `forced` 票会存盘（没有传送门），等级恒为 `ChunkMap.FORCED_TICKET_LEVEL` 31。没有票时
-/// 整个键不写（`optionalFieldOf("tickets", List.of())`）。官方列表顺序跟着 fastutil 哈希表走，
-/// 这里按 `ChunkPos.pack()` 升序。
-///
-/// The content of official `TicketStorage.CODEC`: a `tickets` list, each entry a
-/// `chunk_pos` (`[I; x, z]`) plus `Ticket.CODEC` (`type`, `level`, `ticks_left` omitted when
-/// 0). Only `/forceload`'s `forced` tickets are saved in Bamboo (there are no portals), at
-/// `ChunkMap.FORCED_TICKET_LEVEL` 31. With no tickets the key is omitted
-/// (`optionalFieldOf("tickets", List.of())`). The official list follows a fastutil hash
-/// table; this one is in ascending `ChunkPos.pack()` order.
-pub(crate) fn chunk_tickets_tag(
-    forced: &std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-) -> Tag {
-    let mut chunks: Vec<mc_bamboo_core::ChunkPos> = forced.iter().copied().collect();
-    chunks.sort_by_key(|&pos| crate::command::forceload::pack(pos));
-    if chunks.is_empty() {
+/// `TicketStorage.CODEC` 省略空列表，`Ticket.CODEC` 省略零剩余刻数。
+/// Empty lists and zero remaining lifetimes are omitted by the respective codecs.
+pub(crate) fn chunk_tickets_tag(saved: &[SavedTicket]) -> Tag {
+    if saved.is_empty() {
         return Tag::Compound(Vec::new());
     }
-    let tickets = chunks
-        .into_iter()
-        .map(|pos| {
-            Tag::Compound(vec![
-                ("chunk_pos".to_owned(), Tag::IntArray(vec![pos.x, pos.z])),
-                ("level".to_owned(), Tag::Int(FORCED_TICKET_LEVEL)),
+    let tickets = saved
+        .iter()
+        .filter_map(|ticket| {
+            let kind = match ticket.ty {
+                TicketType::Forced => "minecraft:forced",
+                TicketType::Portal => "minecraft:portal",
+                _ => return None,
+            };
+            let mut fields = vec![
                 (
-                    "type".to_owned(),
-                    Tag::String("minecraft:forced".to_owned()),
+                    "chunk_pos".to_owned(),
+                    Tag::IntArray(vec![ticket.pos.x, ticket.pos.z]),
                 ),
-            ])
+                ("level".to_owned(), Tag::Int(ticket.level)),
+                ("type".to_owned(), Tag::String(kind.to_owned())),
+            ];
+            if ticket.ticks_left != 0 {
+                fields.push(("ticks_left".to_owned(), Tag::Long(ticket.ticks_left)));
+            }
+            Some(Tag::Compound(fields))
         })
         .collect();
     Tag::Compound(vec![("tickets".to_owned(), Tag::List(tickets))])
 }
 
-/// `ChunkMap.FORCED_TICKET_LEVEL`。
-///
-/// `ChunkMap.FORCED_TICKET_LEVEL`.
-const FORCED_TICKET_LEVEL: i32 = 31;
+/// 计时和槽序取自维度宿主。开服后第一刻之前或同刻有待处理命令时，合并还没送达的票。
+/// The dimension host owns timers and slot order. Include pending startup and command changes.
+pub(crate) fn saved_tickets(
+    global: &crate::global::Global,
+    dim: DimId,
+    source: Option<(&crate::hosts::Hosts, bool)>,
+) -> Tag {
+    let table = source
+        .and_then(|(hosts, _)| hosts.get(dim))
+        .map(|host| host.director().tickets());
+    let closing = source.is_some_and(|(_, closing)| closing);
+    let pending = global
+        .ticket_requests
+        .iter()
+        .filter(|_| dim == DimId::Overworld)
+        .chain(
+            global
+                .dim_ticket_requests
+                .iter()
+                .filter(|(d, _)| *d == dim)
+                .map(|(_, op)| op),
+        );
+    let forced = global.forced_in(dim);
+    let mut saved = table
+        .map(|t| t.tickets_for_save(closing))
+        .unwrap_or_default();
+    if table.is_none() || pending.clone().next().is_some() {
+        let mut snapshot = TicketTable::new();
+        for ticket in saved.drain(..) {
+            snapshot.restore_ticket(ticket);
+        }
+        for op in pending {
+            match *op {
+                TicketOp::Restore(ticket) => snapshot.restore_ticket(ticket),
+                TicketOp::Forced { pos, forced } => snapshot.set_forced(pos, forced),
+                _ => {}
+            }
+        }
+        for &pos in forced {
+            if !snapshot
+                .tickets_at(pos)
+                .iter()
+                .any(|t| t.ty == TicketType::Forced)
+            {
+                snapshot.set_forced(pos, true);
+            }
+        }
+        saved = snapshot.tickets_for_save(closing);
+    }
+    // 测试世界的预加载和插件拥有自己的票，不能变成 /forceload。
+    // Test-world preloads and plugin tickets must not become /forceload entries.
+    saved.retain(|t| t.ty != TicketType::Forced || forced.contains(&t.pos));
+    chunk_tickets_tag(&saved)
+}
 
-/// 读回 `chunk_tickets.dat` 里 `minecraft:forced` 票所在的区块。坏条目跳过；别的类型（传送门票
-/// 300 刻就过期）丢掉。
-///
-/// The chunks of the `minecraft:forced` tickets in `chunk_tickets.dat`. Bad entries are
-/// skipped; other types (portal tickets expire after 300 ticks) are dropped.
-pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
+pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<SavedTicket> {
     let Some(Tag::List(tickets)) = get(tag, "tickets") else {
         return Vec::new();
     };
     tickets
         .iter()
-        .filter(|ticket| matches!(get(ticket, "type"), Some(Tag::String(kind)) if kind == "minecraft:forced"))
         .filter_map(|ticket| {
+            let Tag::String(kind) = get(ticket, "type")? else {
+                return None;
+            };
+            let ty = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+                "forced" => TicketType::Forced,
+                "portal" => TicketType::Portal,
+                _ => return None,
+            };
             let (x, z) = match get(ticket, "chunk_pos")? {
                 Tag::IntArray(values) if values.len() == 2 => (values[0], values[1]),
                 Tag::List(values) if values.len() == 2 => match (&values[0], &values[1]) {
@@ -494,9 +722,37 @@ pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
                 },
                 _ => return None,
             };
-            Some(mc_bamboo_core::ChunkPos::new(x, z))
+            Some(SavedTicket {
+                pos: mc_bamboo_core::ChunkPos::new(x, z),
+                ty,
+                level: get_int(ticket, "level")?,
+                ticks_left: get_long(ticket, "ticks_left").unwrap_or(0),
+            })
         })
         .collect()
+}
+
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn parse_forced_chunks(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
+    parse_chunk_tickets(tag)
+        .into_iter()
+        .filter(|t| t.ty == TicketType::Forced)
+        .map(|t| t.pos)
+        .collect()
+}
+
+fn restore_tickets(global: &mut crate::global::Global, dim: DimId, tag: &Tag) {
+    for ticket in TicketTable::activation_order(parse_chunk_tickets(tag)) {
+        if ticket.ty == TicketType::Forced {
+            global.forced_in_mut(dim).insert(ticket.pos);
+        }
+        let op = TicketOp::Restore(ticket);
+        if dim == DimId::Overworld {
+            global.ticket_requests.push(op);
+        } else {
+            global.dim_ticket_requests.push((dim, op));
+        }
+    }
 }
 
 /// 启动时从 `data/` 读到的 saved data，供 `World::build` 采用。
@@ -512,12 +768,32 @@ pub(crate) struct StartupData {
     pub(crate) maps: crate::map::MapStore,
     /// 全局 `data/minecraft/wandering_trader.dat` 的 `data` 复合标签。
     pub(crate) wandering_trader: Option<Tag>,
+    /// 全局 `data/minecraft/weather.dat` 的 `data` 复合标签（`WeatherData.TYPE`）。
+    ///
+    /// The `data` compound of the global `data/minecraft/weather.dat` (`WeatherData.TYPE`).
+    pub(crate) weather: Option<Tag>,
     /// 每个命名空间一份 `command_storage.dat` 的 `data` 复合标签。
     pub(crate) command_storage: Vec<(String, Tag)>,
     /// 全局 `data/minecraft/stopwatches.dat` 的 `data` 复合标签。
     ///
     /// The `data` compound of the global `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: Option<Tag>,
+    /// 全局 `data/minecraft/scoreboard.dat` 的 `data` 复合标签（计分板和队伍）。
+    ///
+    /// The `data` compound of the global `data/minecraft/scoreboard.dat` (scoreboard and
+    /// teams).
+    pub(crate) scoreboard: Option<Tag>,
+    /// 全局 `data/minecraft/custom_boss_events.dat` 的 `data` 复合标签（命令建的 Boss 栏）。
+    ///
+    /// The `data` compound of the global `data/minecraft/custom_boss_events.dat` (command-made
+    /// boss bars).
+    pub(crate) boss_bars: Option<Tag>,
+    /// 全局 `data/minecraft/random_sequences.dat` 的 `data` 复合标签（`/random` 和 `/loot` 用的
+    /// 按名随机序列）。
+    ///
+    /// The `data` compound of the global `data/minecraft/random_sequences.dat` (the named
+    /// random sequences of `/random` and `/loot`).
+    pub(crate) random_sequences: Option<Tag>,
     /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
     ///
     /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
@@ -566,10 +842,18 @@ impl StartupData {
             *global.world_border_mut() =
                 mc_bamboo_blocks::world_border::WorldBorder::restore(settings, game_time);
         }
-        if let Some(clocks) = self.world_clocks.as_ref().and_then(parse_world_clocks) {
+        if let Some(clocks) = self
+            .world_clocks
+            .as_ref()
+            .and_then(|tag| parse_world_clocks(tag, global))
+        {
             for (name, state) in clocks {
                 global.restore_clock(name, state);
             }
+            global.publish_clock_ticks();
+        }
+        if let Some(tag) = &self.weather {
+            global.state_mut().weather = restore_weather(tag);
         }
         if let Some(tag) = &self.wandering_trader {
             // `GlobalView` 是全服一份的权威副本，启动时读档只改它。
@@ -587,20 +871,20 @@ impl StartupData {
                 crate::command::stopwatch::current_time(),
             );
         }
+        if let Some(tag) = &self.scoreboard {
+            *global.scoreboard_mut() = crate::scoreboard::Scoreboard::from_saved_tag(tag);
+        }
+        if let Some(tag) = &self.boss_bars {
+            global.boss_bars_mut().load_saved(tag);
+        }
+        if let Some(tag) = &self.random_sequences {
+            load_random_sequences(tag, &mut global.random_sequences);
+        }
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);
         }
-        // `TicketStorage` 读回的强制票：记进权威集合，票交给第一刻的 Director。
-        // Forced tickets loaded by `TicketStorage`: recorded in the authoritative set and
-        // handed to the Director on the first tick.
         if let Some(tag) = &self.chunk_tickets {
-            for pos in parse_chunk_tickets(tag) {
-                if global.forced_chunks.insert(pos) {
-                    global
-                        .ticket_requests
-                        .push(mc_bamboo_world::director::TicketOp::Forced { pos, forced: true });
-                }
-            }
+            restore_tickets(global, DimId::Overworld, tag);
         }
         // 下界、末地的边界和强制加载（每个维度一份，多维度设计稿 2.3）。强制票交给那个
         // 维度的宿主，第一刻就把它建出来。
@@ -616,14 +900,7 @@ impl StartupData {
                     mc_bamboo_blocks::world_border::WorldBorder::restore(settings, game_time);
             }
             if let Some(tag) = &loaded.chunk_tickets {
-                for pos in parse_chunk_tickets(tag) {
-                    if global.forced_in_mut(dim).insert(pos) {
-                        global.dim_ticket_requests.push((
-                            dim,
-                            mc_bamboo_world::director::TicketOp::Forced { pos, forced: true },
-                        ));
-                    }
-                }
+                restore_tickets(global, dim, tag);
             }
         }
         // `raids.dat` 是维度级的：只有家岛在启动时加载，别的岛从它拆出去。
@@ -744,7 +1021,7 @@ mod tests {
         end.total_ticks = 123;
         end.paused = true;
         let tag = world_clocks_tag(&global);
-        let parsed = parse_world_clocks(&tag).expect("合法的世界时钟存档");
+        let parsed = parse_world_clocks(&tag, &global).expect("合法的世界时钟存档");
         assert_eq!(parsed.len(), 2);
 
         let mut restored = crate::global::Global::default();
@@ -758,7 +1035,7 @@ mod tests {
             "minecraft:overworld".to_owned(),
             Tag::Compound(vec![("total_ticks".to_owned(), Tag::Long(7))]),
         )]);
-        let parsed = parse_world_clocks(&minimal).expect("只带必填字段也合法");
+        let parsed = parse_world_clocks(&minimal, &global).expect("只带必填字段也合法");
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].1.total_ticks, 7);
         assert_eq!(parsed[0].1.partial_tick, 0.0);
@@ -822,8 +1099,73 @@ mod tests {
             Tag::List(Vec::new()),
         ];
         for tag in bad {
-            assert!(parse_world_clocks(&tag).is_none(), "坏档 {tag:?}");
+            assert!(
+                parse_world_clocks(&tag, &crate::global::Global::default()).is_none(),
+                "坏档 {tag:?}"
+            );
         }
+    }
+
+    /// `weather.dat` 的五个字段照 `WeatherData.CODEC` 写读；缺一个字段或类型不对时整份按
+    /// 默认（不读）。整数和布尔照 `NbtOps` 认任何数值标签。
+    ///
+    /// `weather.dat`'s five fields round-trip per `WeatherData.CODEC`; a missing or
+    /// mistyped field drops the whole file. Ints and booleans take any numeric tag as
+    /// `NbtOps` does.
+    #[test]
+    fn weather_round_trips_and_rejects_partial_files() {
+        let weather = crate::world_state::Weather {
+            raining: true,
+            rain_time: 321,
+            thundering: false,
+            thunder_time: 45,
+            clear_time: 6000,
+            rain_level: 0.5,
+            ..crate::world_state::Weather::default()
+        };
+        let tag = weather_tag(&weather);
+        let Tag::Compound(entries) = &tag else {
+            panic!("weather is a compound");
+        };
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "clear_weather_time",
+                "rain_time",
+                "thunder_time",
+                "raining",
+                "thundering"
+            ]
+        );
+        let parsed = parse_weather(&tag).expect("五个字段齐全");
+        assert_eq!(
+            (parsed.clear_time, parsed.rain_time, parsed.thunder_time),
+            (6000, 321, 45)
+        );
+        assert!(parsed.raining && !parsed.thundering);
+        assert_eq!(parsed.rain_level, 0.0, "强度不存档");
+
+        let mut partial = entries.clone();
+        partial.retain(|(key, _)| key != "thundering");
+        assert_eq!(parse_weather(&Tag::Compound(partial)), None);
+        let mut mistyped = entries.clone();
+        mistyped[0].1 = Tag::String("6000".to_owned());
+        assert_eq!(parse_weather(&Tag::Compound(mistyped)), None);
+        let numeric = Tag::Compound(vec![
+            ("clear_weather_time".to_owned(), Tag::Long(7)),
+            ("rain_time".to_owned(), Tag::Short(8)),
+            ("thunder_time".to_owned(), Tag::Double(9.9)),
+            ("raining".to_owned(), Tag::Int(256)),
+            ("thundering".to_owned(), Tag::Int(2)),
+        ]);
+        let parsed = parse_weather(&numeric).expect("数值标签都认");
+        assert_eq!(
+            (parsed.clear_time, parsed.rain_time, parsed.thunder_time),
+            (7, 8, 9)
+        );
+        // `byteValue()`：256 截成 0。
+        assert!(!parsed.raining && parsed.thundering);
     }
 
     #[test]

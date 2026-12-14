@@ -2,17 +2,10 @@
 //!
 //! 官方在 `chunkSource.tick` 里先重算计数、再打乱刷怪区块列表、逐区块刷怪，最后才跑随机刻；
 //! 这里插在随机刻之前，位置和官方一致。打乱用的是岛自己的世界随机源（`Region.random`），
-//! 和官方用 `level.getRandom()` 打乱 `spawningChunks` 一样。官方按
-//! `Long2ByteOpenHashMap` 的哈希顺序遍历区块，Bamboo 按坐标顺序收集，所以只有列表内容和
-//! 计数可比较，打乱后的具体顺序不同（`docs/multi-region-tick-design.md:58`）。
+//! 和官方用 `level.getRandom()` 打乱 `spawningChunks` 一样。按玩家距离表的桶序收集，保留玩家移动留下的碰撞顺序。
 //!
-//! The natural-spawn stage of an island's tick (the spawn part of vanilla
-//! `ServerChunkCache.tickChunks`). Vanilla rebuilds the counts, shuffles the spawning
-//! chunk list, spawns per chunk and only then runs random ticks; this stage sits right
-//! before the random ticks. The list is shuffled with the island's own world random, as
-//! vanilla shuffles `spawningChunks` with `level.getRandom()`. Vanilla collects chunks in
-//! `Long2ByteOpenHashMap` hash order and Bamboo in coordinate order, so only the list's
-//! contents and the counts compare; the shuffled order differs.
+//! Collect spawning chunks in player-distance table order, retaining collision history
+//! across moves. Shuffle with the island random before random ticks.
 
 use mc_bamboo_blocks::World;
 use mc_bamboo_blocks::entity::mob::natural::{self, SpawnParams, SpawnState};
@@ -21,6 +14,9 @@ use mc_bamboo_data::gamerules::SPECTATORS_GENERATE_CHUNKS;
 use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::region::Region;
+
+mod order;
+pub(crate) use order::SpawnOrder;
 
 #[cfg(feature = "oracle-samples")]
 pub(crate) mod replay;
@@ -106,7 +102,15 @@ pub(crate) fn tick(region: &mut Region) -> Option<Vec<ChunkPos>> {
     if !region.global.block_rules.spawn_mobs {
         return None;
     }
-    let spawnable_chunk_count = spawn_candidate_count(region) as i32;
+    let spectators = region.global.rules.bool(SPECTATORS_GENERATE_CHUNKS);
+    let players = region
+        .players
+        .iter()
+        .filter(|(_, player)| spectators || player.game_mode != GameMode::Spectator)
+        .map(|(&id, player)| (id, player.chunk_pos()));
+    let count = region.spawn_order.sync(players);
+    debug_assert_eq!(count, spawn_candidate_count(region));
+    let spawnable_chunk_count = count as i32;
     if spawnable_chunk_count == 0 {
         return None;
     }
@@ -119,6 +123,7 @@ pub(crate) fn tick(region: &mut Region) -> Option<Vec<ChunkPos>> {
     let spawn_persistent = region.tick.game_time() % 400 == 0;
     let categories = state.filtered_categories(params.spawn_enemies, spawn_persistent);
     let mut chunks = spawning_chunks(region);
+    region.spawn_order.reorder(&mut chunks);
     // 官方即使没有可刷的类别也照样收集并打乱刷怪区块列表（`tickChunks` 里打乱在
     // 类别判断之外），所以这里也每刻取这一串随机数。
     //
@@ -363,7 +368,7 @@ mod reference;
 #[cfg(test)]
 mod runs_bench;
 #[cfg(test)]
-mod stage_bench;
+pub(crate) mod stage_bench;
 
 #[cfg(test)]
 mod tests {
@@ -715,12 +720,12 @@ mod tests {
         );
     }
 
-    /// `tick` 交回的列表就是官方那一份：内容和随机刻阶段重新收集的相同，顺序是老写法的
+    /// `tick` 交回的列表就是官方那一份：内容和随机刻阶段重新收集的相同，顺序是按距离表桶序的
     /// 列表用同一个世界随机源打乱的结果（打乱取数的个数也就相同）；`spawn_mobs` 关掉、
     /// 没有算数的玩家时不交回，随机刻阶段自己收集；无限模式不交回。
     ///
     /// The list `tick` hands back is vanilla's one list: the same set the random-tick
-    /// stage would collect, in the order the old list gets from the same world random
+    /// stage would collect, in the order the distance table gets from the same world random
     /// (so the shuffle draws as many numbers). Nothing comes back with `spawn_mobs` off,
     /// with no counted player, or in the infinite mode.
     #[test]
@@ -728,6 +733,7 @@ mod tests {
         let mut next = lcg(7);
         let center = ChunkPos::new(2, -1);
         let mut region = loaded_island(center, true, &mut next);
+        let mut order = super::SpawnOrder::default();
         for (case, count) in [1_usize, 2, 30, 80].into_iter().enumerate() {
             scatter_players(
                 &mut region,
@@ -740,10 +746,12 @@ mod tests {
                 player.game_mode = GameMode::Survival;
             }
             let expected_set = reference::inhabited_time_chunks(&region);
-            // 打乱之前没有别的取数，所以拿这一刻开头的随机源副本打乱老写法的列表。
+            // 打乱之前没有别的取数，所以拿这一刻开头的随机源副本打乱按桶序收集的列表。
             // Nothing draws before the shuffle, so a copy of the random at the start
-            // of the tick shuffles the old list.
+            // of the tick shuffles the list in bucket order.
             let mut expected = reference::spawning_chunks(&region);
+            order.sync(region.players.iter().map(|(&id, p)| (id, p.chunk_pos())));
+            order.reorder(&mut expected);
             let replay = region.random.clone();
             mc_bamboo_blocks::shuffle(replay.source(), &mut expected);
             let handed = tick(&mut region).expect("已加载模式交回列表");

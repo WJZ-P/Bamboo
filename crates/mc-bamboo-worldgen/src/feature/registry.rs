@@ -3,9 +3,11 @@
 //! 这四个键都是官方 codec 或注册表名导出的 JSON，这里只做「按名字索引」，
 //! 具体的类型解析（feature 配置、placement modifier）放在各自的模块里。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use serde_json::Value;
+
+use super::{dispatch::Leaf, placement::Modifier};
 
 /// `GenerationStep.Decoration` 的 11 个步骤名，顺序即 ordinal。
 pub const STEP_NAMES: [&str; crate::feature::DECORATION_STEPS] = [
@@ -21,6 +23,29 @@ pub const STEP_NAMES: [&str; crate::feature::DECORATION_STEPS] = [
     "vegetal_decoration",
     "top_layer_modification",
 ];
+
+/// `StructureProcessorType.LIST_CODEC` 接受注册表键、带 processors 的对象或裸数组。
+///
+/// Resolve a processor list holder or either form of the direct codec.
+pub(super) fn processor_entries(value: &Value) -> Option<&[Value]> {
+    let list = if let Some(key) = value.as_str() {
+        let entries = crate::Worldgen::shared()
+            .ok()?
+            .raw()
+            .get("processor_list")?;
+        match key.split_once(':') {
+            None => entries.get(format!("minecraft:{key}"))?,
+            Some(("", path)) => entries.get(format!("minecraft:{path}"))?,
+            _ => entries.get(key)?,
+        }
+    } else {
+        value
+    };
+    list.get("processors")
+        .unwrap_or(list)
+        .as_array()
+        .map(Vec::as_slice)
+}
 
 /// 一个 `feature` 注册表条目：类型 ID 加官方 codec 编出的原始配置。
 #[derive(Debug, Clone)]
@@ -38,6 +63,60 @@ pub struct PlacedFeatureDef {
     pub feature: Value,
     /// `placement` 数组，逐条保留原始 JSON。
     pub placement: Vec<Value>,
+    /// 第一次放这个地物时解析出的结果，见 [`Prepared`]。
+    /// What the first placement of this feature parsed, see [`Prepared`].
+    pub(crate) prepared: Prepared,
+}
+
+/// 一个注册表条目解析好的修饰器链和叶子地物配置。两样都只由条目的 JSON 和所在
+/// 注册表决定，每次放置重新解析得到的是同一份，所以各解析一次留着。
+///
+/// The parsed modifier chain and leaf feature config of one registry entry. Both
+/// depend only on the entry's JSON and its registry, so parsing them again for
+/// every placement yields the same values; each is parsed once and kept.
+#[derive(Default)]
+pub(crate) struct Prepared {
+    /// `placement` 解析好的修饰器链；有一条解析不了或不支持就是 `None`。
+    /// The parsed `placement` chain; `None` when any modifier fails to parse or
+    /// is unsupported.
+    modifiers: OnceLock<Option<Box<[Modifier]>>>,
+    /// 叶子地物的配置，下标 0 是世界生成、1 是实时模式（两种模式解析结果可以
+    /// 不同）；不是叶子就是 `None`。
+    /// The leaf feature config, index 0 for world generation and 1 for live
+    /// placement (the two modes may parse differently); `None` for a non-leaf.
+    pub(crate) leaves: [OnceLock<Option<Leaf>>; 2],
+}
+
+impl Prepared {
+    pub(crate) fn modifiers(&self, placement: &[Value]) -> Option<&[Modifier]> {
+        self.modifiers
+            .get_or_init(|| {
+                let modifiers = placement
+                    .iter()
+                    .map(Modifier::parse)
+                    .collect::<Result<Box<[_]>, _>>()
+                    .ok()?;
+                modifiers
+                    .iter()
+                    .all(Modifier::is_supported)
+                    .then_some(modifiers)
+            })
+            .as_deref()
+    }
+}
+
+/// 复制出来的条目重新解析，结果和原来那份相同。
+/// A cloned entry parses again, to the same values.
+impl Clone for Prepared {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Prepared")
+    }
 }
 
 /// 地物注册表，按名字索引；`features_per_step` 用 [`PlacedFeatureId`] 引用。
@@ -50,6 +129,7 @@ pub struct Registry {
     /// 每群系 11 个 step 的 placed feature 名字，群系按注册表 ID 索引。
     biome_features: Vec<Vec<Vec<String>>>,
     biome_ids: HashMap<String, usize>,
+    pub(crate) biomes: Option<std::sync::Arc<crate::biome_registry::BiomeRegistry>>,
     /// `FeatureSorter` 排好的每步全局顺序；每个元素是 `placed` 的下标，
     /// 下标本身即 `setFeatureSeed(decorationSeed, index, step)` 用的 index。
     steps: Vec<Vec<u32>>,
@@ -83,6 +163,13 @@ type StepTables = (Vec<Vec<u32>>, Vec<HashMap<u32, u32>>);
 impl Registry {
     /// 从 `worldgen.json` 的顶层对象解析。
     pub fn parse(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::parse_with_biomes(root, None)
+    }
+
+    pub(crate) fn parse_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        biomes: Option<std::sync::Arc<crate::biome_registry::BiomeRegistry>>,
+    ) -> Result<Self, String> {
         let feature_object = object_field(root, "feature")?;
         let placed_object = object_field(root, "placed_feature")?;
         let biome_object = object_field(root, "biome_features")?;
@@ -137,11 +224,18 @@ impl Registry {
                 name: name.clone(),
                 feature,
                 placement,
+                prepared: Prepared::default(),
             });
         }
 
         let mut biome_ids = HashMap::with_capacity(biome_object.len());
         let mut biome_features = Vec::with_capacity(biome_object.len());
+        if let Some(table) = &biomes {
+            if table.count() as usize != biome_object.len() {
+                return Err("biome features do not cover the registry".into());
+            }
+            biome_features.resize_with(biome_object.len(), Vec::new);
+        }
         for (name, value) in biome_object.iter() {
             let steps = value
                 .as_array()
@@ -176,8 +270,15 @@ impl Registry {
                 parsed_steps.push(names);
             }
             parsed_steps.resize_with(crate::feature::DECORATION_STEPS, Vec::new);
-            biome_ids.insert(name.clone(), biome_features.len());
-            biome_features.push(parsed_steps);
+            if let Some(table) = &biomes {
+                let id = table
+                    .id(name)
+                    .ok_or_else(|| format!("unknown biome {name}"))?;
+                biome_features[id as usize] = parsed_steps;
+            } else {
+                biome_ids.insert(name.clone(), biome_features.len());
+                biome_features.push(parsed_steps);
+            }
         }
 
         let steps = parse_steps(steps_value, &placed_ids, "features_per_step")?;
@@ -209,6 +310,7 @@ impl Registry {
             placed_ids,
             biome_features,
             biome_ids,
+            biomes,
             steps,
             step_indices,
             dimension_steps,
@@ -233,7 +335,11 @@ impl Registry {
     ///
     /// The config of one `block_state_provider` registry entry.
     pub fn state_provider(&self, name: &str) -> Option<&Value> {
-        self.state_providers.get(name)
+        match name.split_once(':') {
+            Some(("", path)) => self.state_providers.get(&format!("minecraft:{path}")),
+            None => self.state_providers.get(&format!("minecraft:{name}")),
+            _ => self.state_providers.get(name),
+        }
     }
 
     pub fn feature(&self, id: usize) -> Option<&FeatureDef> {
@@ -314,7 +420,10 @@ impl Registry {
     }
 
     pub fn biome_id(&self, name: &str) -> Option<u32> {
-        self.biome_ids.get(name).copied().map(|id| id as u32)
+        match &self.biomes {
+            Some(table) => table.id(name),
+            None => self.biome_ids.get(name).copied().map(|id| id as u32),
+        }
     }
 
     /// 一个群系是否包含某个 placed feature（任意 step），对应
@@ -412,6 +521,65 @@ mod tests {
             // 不在这步里的 id 不能凭空命中。
             assert_eq!(registry.step_index(step, u32::MAX), None);
             assert_eq!(registry.step_index(step + 100, 0), None);
+        }
+    }
+
+    /// 条目上留着的修饰器链和每次重新解析得到的相同，而且只解析一次；有一条
+    /// 解析不了或不支持就没有。
+    /// The chain kept on an entry equals a fresh parse and is parsed only once;
+    /// one unparsable or unsupported modifier leaves none.
+    #[test]
+    fn prepared_modifiers_match_a_fresh_parse() {
+        let root: serde_json::Value =
+            serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+        let registry = Registry::parse(root.as_object().unwrap()).unwrap();
+        let fresh = |placement: &[Value]| {
+            let modifiers = placement
+                .iter()
+                .map(Modifier::parse)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            modifiers
+                .iter()
+                .all(Modifier::is_supported)
+                .then_some(modifiers)
+        };
+        let (mut supported, mut modifiers) = (0, 0);
+        for entry in &registry.placed {
+            let kept = entry.prepared.modifiers(&entry.placement);
+            let expected = fresh(&entry.placement);
+            assert_eq!(
+                format!("{kept:?}"),
+                format!("{:?}", expected.as_deref()),
+                "{}",
+                entry.name
+            );
+            let again = entry.prepared.modifiers(&entry.placement);
+            assert_eq!(
+                kept.map(<[Modifier]>::as_ptr),
+                again.map(<[Modifier]>::as_ptr),
+                "{}",
+                entry.name
+            );
+            supported += usize::from(kept.is_some());
+            modifiers += kept.map_or(0, <[Modifier]>::len);
+        }
+        assert!(
+            supported > 200 && modifiers > 600,
+            "{supported} {modifiers}"
+        );
+        let copy = registry.placed[0].clone();
+        assert_eq!(
+            format!("{:?}", copy.prepared.modifiers(&copy.placement)),
+            format!("{:?}", fresh(&copy.placement).as_deref())
+        );
+        for bad in [
+            serde_json::json!([{"type": "minecraft:in_square"}, 7]),
+            serde_json::json!([{"type": "minecraft:in_square"}, {"type": "minecraft:no_such_modifier"}]),
+        ] {
+            let placement = bad.as_array().unwrap();
+            assert!(fresh(placement).is_none());
+            assert!(Prepared::default().modifiers(placement).is_none());
         }
     }
 

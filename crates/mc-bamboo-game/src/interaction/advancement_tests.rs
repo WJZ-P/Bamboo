@@ -673,7 +673,7 @@ fn sniper_duel_measures_horizontal_distance_at_death() {
         let uid = world.add_prepared_entity(victim);
         let mut source = DamageSource::player(client.id.0, origin, false);
         source.kind = DamageKind::Arrow;
-        source.direct_type = Some(entity_type::ARROW);
+        source.set_direct_type(entity_type::ARROW);
         source.direct = Some(2000);
         assert!(world.hurt_mob(uid, source, 100.0));
         let effects = world.drain_effects();
@@ -844,4 +844,137 @@ fn a_trident_hitting_a_zombie_awards_a_throwaway_joke() {
         20
     ));
     assert!(!done(&server, &client, "minecraft:adventure/shoot_arrow"));
+}
+
+/// 这名玩家某个进度的某条判据完成了没有。
+///
+/// Whether one criterion of one advancement is done for this player.
+fn criterion_done(server: &Harness, client: &Client, id: &str, criterion: &str) -> bool {
+    let index = AdvancementTree::global()
+        .index(id)
+        .unwrap_or_else(|| panic!("没有 {id} 这个进度"));
+    server
+        .player(client)
+        .advancements
+        .progress
+        .get(&index)
+        .is_some_and(|progress| progress.is_criterion_done(criterion))
+}
+
+/// 刷子刷还带着沙漠水井战利品表的可疑沙子：第一下刷动走
+/// `BrushableBlockEntity.unpackLootTable`，报 `GENERATE_LOOT` → 「考古学家」的
+/// `desert_well` 判据；刷第二下不再报（表已经解开）。
+///
+/// Brushing suspicious sand that still holds the desert well table: the first stroke runs
+/// `BrushableBlockEntity.unpackLootTable`, reporting `GENERATE_LOOT` → the `desert_well`
+/// criterion of "Respecting the Remnants"; later strokes report nothing (the table is
+/// gone).
+#[test]
+fn brushing_suspicious_sand_with_a_loot_table_counts_for_salvage_sherd() {
+    use mc_bamboo_blocks::{World, brush::BrushableBlockEntity};
+    use mc_bamboo_nbt::Tag;
+
+    let id = "minecraft:adventure/salvage_sherd";
+    let (mut server, client) = settled();
+    super::look(&mut server, &client, -90.0, 29.0);
+    let saved = Tag::Compound(vec![(
+        "LootTable".into(),
+        Tag::String("minecraft:archaeology/desert_well".into()),
+    )]);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_and_update(
+            super::ABOVE,
+            mc_bamboo_blocks::BlockState(blocks::SUSPICIOUS_SAND),
+        );
+        world.set_block_entity(Box::new(BrushableBlockEntity::read(super::ABOVE, &saved)));
+    }
+    {
+        let player = super::player_mut(&mut server, &client);
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        player.inventory.slots[36] = mc_bamboo_protocol::item::ItemStack::new(items::BRUSH, 1);
+    }
+    super::click_top(&server, &client, super::ABOVE, 1);
+    for _ in 0..4 {
+        server.tick();
+    }
+    assert!(
+        !criterion_done(&server, &client, id, "desert_well"),
+        "第一下刷动在第 5 刻"
+    );
+    server.tick();
+    server.tick();
+    assert!(criterion_done(&server, &client, id, "desert_well"));
+    assert!(!criterion_done(&server, &client, id, "desert_pyramid"));
+}
+
+#[test]
+fn variant_advancements_record_exactly_the_cat_wolf_or_frog_interacted_with() {
+    use mc_bamboo_blocks::entity::{
+        JavaRandom,
+        mob::{cat, frog, wolf},
+    };
+
+    let (mut server, client) = settled();
+    let pos = Vec3::new(11.5, -59.0, 8.5);
+    let tree = AdvancementTree::global();
+    for (kind, item, id, count) in [
+        (
+            MobType::Cat,
+            items::COD,
+            "minecraft:husbandry/complete_catalogue",
+            11,
+        ),
+        (
+            MobType::Wolf,
+            items::BONE,
+            "minecraft:husbandry/whole_pack",
+            9,
+        ),
+        (
+            MobType::Frog,
+            items::LEAD,
+            "minecraft:husbandry/leash_all_frog_variants",
+            3,
+        ),
+    ] {
+        let index = tree.index(id).unwrap();
+        let names = tree.nodes[index].advancement.criterion_names();
+        assert_eq!(names.len(), count);
+        for (i, name) in names.iter().enumerate() {
+            hold(&server, &client, item);
+            server.tick();
+            let mut entity = Entity::by_mob_type(kind, pos);
+            entity.with_mob(|_, mob| match kind {
+                MobType::Cat => mob.cat.variant = cat::variant_id(name).unwrap(),
+                MobType::Wolf => mob.wolf.variant = wolf::variant_id(name).unwrap(),
+                MobType::Frog => mob.frog.variant = frog::variant_id(name).unwrap(),
+                _ => unreachable!(),
+            });
+            let uid = server.region().entities.spawn(entity);
+            // 固定首次驯服抽签，避免测试偶尔失败。
+            // Fix the first taming roll to keep the interaction deterministic.
+            server
+                .region()
+                .entities
+                .with_mut(uid, |e| e.random = JavaRandom::new(0));
+            interact(&mut server, &client, uid, pos);
+            let player = server.player(&client);
+            let progress = player
+                .advancements
+                .progress
+                .get(&index)
+                .unwrap_or_else(|| panic!("{id} {name}"));
+            for (j, criterion) in names.iter().enumerate() {
+                assert_eq!(
+                    progress.is_criterion_done(criterion),
+                    j <= i,
+                    "{id} {name} {criterion}"
+                );
+            }
+            assert_eq!(progress.is_done(), i + 1 == count, "{id} {name}");
+            server.region().entities.remove(uid);
+        }
+    }
 }

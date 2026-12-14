@@ -205,6 +205,29 @@ fn ban_kicks_the_online_player_and_pardon_removes_the_entry() {
     );
 }
 
+/// `Date.toString()` 的格式；1970-01-01 是星期四。
+///
+/// The `Date.toString()` format; 1970-01-01 was a Thursday.
+#[test]
+fn build_time_reads_like_java_date_to_string() {
+    let java_date_text = |iso: &str| {
+        super::java_date_text(iso, jiff::tz::TimeZone::UTC).unwrap_or_else(|| iso.to_owned())
+    };
+    assert_eq!(
+        java_date_text("2026-09-15T11:20:48+00:00"),
+        "Tue Sep 15 11:20:48 UTC 2026"
+    );
+    assert_eq!(
+        java_date_text("1970-01-01T00:00:00+00:00"),
+        "Thu Jan 01 00:00:00 UTC 1970"
+    );
+    assert_eq!(
+        java_date_text("2000-02-29T23:59:59+00:00"),
+        "Tue Feb 29 23:59:59 UTC 2000"
+    );
+    assert_eq!(java_date_text("garbage"), "garbage");
+}
+
 #[test]
 fn ban_ip_and_pardon_ip_use_the_peer_address() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4), ("Mochi", 0)]);
@@ -217,6 +240,66 @@ fn ban_ip_and_pardon_ip_use_the_peer_address() {
 
     run(&mut global, &mut region, admin, "pardon-ip 127.0.0.1");
     assert!(!global.admin.ip_bans.contains_key("127.0.0.1"));
+}
+
+/// `commands.banip.info` 的名单是 `EntitySelector.joinNames`：各人的显示名（带点击、悬停、
+/// insertion）用灰色 `", "` 连起来，不是一段纯文本。
+///
+/// The `commands.banip.info` list is `EntitySelector.joinNames`: display names (with click,
+/// hover and insertion) joined by a gray `", "`, not one plain string.
+#[test]
+fn ban_ip_info_joins_display_names() {
+    let (mut global, mut region, sinks) = world_with(&[("Kitten", 4), ("Mochi", 0)]);
+    let (admin, sink) = sinks[0].clone();
+    run(&mut global, &mut region, admin, "ban-ip Mochi reason");
+    let bytes = sink.0.lock().expect("测试输出锁不该中毒").clone();
+    let mut rest = bytes.as_slice();
+    let mut info = None;
+    while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).expect("测试帧合法") {
+        let end = bounds.header_len + bounds.payload_len;
+        let payload = &rest[bounds.header_len..end];
+        rest = &rest[end..];
+        if translate_key(payload).as_deref() == Some("commands.banip.info") {
+            let mut reader = Reader::new(payload);
+            reader.varint().expect("包号");
+            let mut nbt = mc_bamboo_nbt::Reader::new(
+                reader.remaining(),
+                mc_bamboo_nbt::Accounter::unlimited(),
+            );
+            info = Some(mc_bamboo_nbt::Tag::Compound(nbt.compound().expect("聊天 NBT")).to_snbt());
+        }
+    }
+    let info = info.expect("发了 commands.banip.info");
+    assert!(info.contains(r#"color:"gray""#), "{info}");
+    assert!(info.contains(r#"insertion:"Kitten""#), "{info}");
+    assert!(info.contains(r#"insertion:"Mochi""#), "{info}");
+}
+
+/// `commands.version.build_time` 的参数照 `Date.toString()`（UTC）。
+///
+/// The `commands.version.build_time` argument follows `Date.toString()` (UTC).
+#[test]
+fn build_time_reads_like_java_date() {
+    use jiff::tz::TimeZone;
+    let utc = |iso| super::java_date_text(iso, TimeZone::UTC);
+    assert_eq!(
+        utc(crate::admin::BUILD_TIME).as_deref(),
+        Some("Tue Sep 15 11:20:48 UTC 2026")
+    );
+    assert_eq!(
+        utc("2000-02-29T00:00:01+00:00").as_deref(),
+        Some("Tue Feb 29 00:00:01 UTC 2000")
+    );
+    assert_eq!(
+        utc("1970-01-01T00:00:00+00:00").as_deref(),
+        Some("Thu Jan 01 00:00:00 UTC 1970")
+    );
+    assert_eq!(utc("2026-13-01T00:00:00+00:00"), None);
+    let eastern = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    assert_eq!(
+        super::java_date_text(crate::admin::BUILD_TIME, eastern).as_deref(),
+        Some("Tue Sep 15 07:20:48 EDT 2026")
+    );
 }
 
 #[test]
@@ -342,6 +425,48 @@ fn idle_players_are_kicked_after_the_timeout() {
     assert!(!region.links.is_open(admin));
 }
 
+/// `handleAttack` 只在客户端加载完、不是旁观者时重置闲置计时；`handleInteract` 只要加载完。
+///
+/// `handleAttack` resets the idle timer only with a loaded client and a non-spectator;
+/// `handleInteract` only needs a loaded client.
+#[test]
+fn attacking_and_interacting_reset_the_idle_timer_like_vanilla() {
+    use mc_bamboo_core::{Hand, Vec3};
+    use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest};
+
+    use crate::command::admin::note_action;
+
+    let (_global, mut region, sinks) = world_with(&[("Kitten", 0)]);
+    let (id, _) = sinks[0].clone();
+    let attack = PlayRequest::Attack { entity_id: 999 };
+    let interact = PlayRequest::Interact {
+        entity_id: 999,
+        hand: Hand::Main,
+        location: Vec3::default(),
+        using_secondary_action: false,
+    };
+    region.clock_millis = Some(5_000);
+    let reset_by = |region: &mut crate::region::Region, request: &PlayRequest| {
+        region.last_action_millis.insert(id, 0);
+        note_action(region, id, request);
+        region.last_action_millis[&id] == 5_000
+    };
+
+    // 客户端还没加载完：两个都不重置。 / Client not loaded: neither resets.
+    assert!(!reset_by(&mut region, &attack));
+    assert!(!reset_by(&mut region, &interact));
+
+    region.players.get_mut(&id).unwrap().motion.mark_loaded();
+    // 目标不存在也重置（官方在判空之前重置）。
+    // Resets even without a target (vanilla resets before the null check).
+    assert!(reset_by(&mut region, &attack));
+    assert!(reset_by(&mut region, &interact));
+
+    region.players.get_mut(&id).unwrap().game_mode = GameMode::Spectator;
+    assert!(!reset_by(&mut region, &attack), "旁观者攻击直接返回");
+    assert!(reset_by(&mut region, &interact), "旁观者右键照样重置");
+}
+
 #[test]
 fn transfer_sends_the_official_packet_and_feedback() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4)]);
@@ -369,6 +494,36 @@ fn version_requires_gamemasters() {
 
 use crate::admin::NameAndId;
 use crate::command::admin::tick_idle;
+
+#[test]
+fn profile_lookup_caches_only_successful_misses_for_online_commands() {
+    let (mut global, mut region, sinks) = world_with(&[("Admin", 4)]);
+    let admin = sinks[0].0;
+    region.online_mode = true;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    global.profile_lookup = Some(Box::new(move |name| {
+        seen.lock().unwrap().push(name.to_owned());
+        name.eq_ignore_ascii_case("Kitten").then(|| NameAndId {
+            uuid: Uuid::from_u128(42),
+            name: "Kitten".into(),
+        })
+    }));
+    run(&mut global, &mut region, admin, "op KITTEN");
+    assert_eq!(
+        global.admin.op(Uuid::from_u128(42)).map(|op| op.level),
+        Some(4)
+    );
+    run(&mut global, &mut region, admin, "whitelist add kitten");
+    assert_eq!(global.admin.whitelist[&Uuid::from_u128(42)].name, "Kitten");
+    for _ in 0..2 {
+        run(&mut global, &mut region, admin, "op Missing");
+    }
+    assert!(global.resolve_profile("bad name").is_none());
+    region.online_mode = false;
+    run(&mut global, &mut region, admin, "op Offline");
+    assert_eq!(*calls.lock().unwrap(), ["KITTEN", "Missing", "Missing"]);
+}
 
 #[test]
 fn online_mode_resolves_names_from_the_session_profile_cache() {

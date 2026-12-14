@@ -298,7 +298,7 @@ pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity) {
             - 2.0)
             / 2.0)
             .clamp(0.0, 1.0);
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         mob.equipment.set(
             EquipmentSlot::MainHand,

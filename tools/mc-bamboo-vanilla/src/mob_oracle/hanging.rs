@@ -123,7 +123,10 @@ impl HangingCase {
     }
 }
 
-fn actor_for(item: i32) -> Actor {
+/// 站在放置点旁的生存玩家。
+///
+/// A survival player standing next to the placement.
+pub(super) fn actor_for(item: i32) -> Actor {
     Actor {
         uid: 100,
         uuid: ((1_u128 << 64) | 9).to_be_bytes(),
@@ -139,6 +142,7 @@ fn actor_for(item: i32) -> Actor {
         may_build: true,
         prevents_block_drops: false,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     }
 }

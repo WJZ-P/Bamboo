@@ -105,6 +105,18 @@ static BIOME_RULES: Rules = Rules {
     global_bits: bits_for_count(biome::TOTAL),
 };
 
+// 只按位宽共享规则，容器本身不持有世界或注册表。
+// Share rules by width alone. Containers retain neither worlds nor registries.
+static BIOME_WIDTHS: [Rules; 33] = {
+    let mut widths = [const { Rules { ..BIOME_RULES } }; 33];
+    let mut index = 0;
+    while index < widths.len() {
+        widths[index].global_bits = index as u8;
+        index += 1;
+    }
+    widths
+};
+
 impl Rules {
     /// 存放 `palette_len` 种值需要的位数。
     fn bits_for_palette(&self, palette_len: usize) -> u8 {
@@ -226,7 +238,7 @@ pub(crate) fn read_packed_range(data: &[u64], bits: u8, start: usize, out: &mut 
 /// Visit the first `entries` packed values in order, a word at a time (no
 /// per-cell division). Requires `bits > 0`; stops early if the data runs out.
 #[inline]
-fn for_each_packed(data: &[u64], bits: u8, entries: usize, mut each: impl FnMut(u32)) {
+pub(crate) fn for_each_packed(data: &[u64], bits: u8, entries: usize, mut each: impl FnMut(u32)) {
     let per_word = values_per_word(bits);
     let mask = (1u64 << bits) - 1;
     let mut left = entries;
@@ -333,12 +345,15 @@ fn read_packed(data: &[u64], bits: u8, index: usize) -> u32 {
     ((data[index / per_word] >> shift) & mask) as u32
 }
 
-fn write_packed(data: &mut [u64], bits: u8, index: usize, value: u32) {
+#[inline]
+fn write_packed(data: &mut [u64], bits: u8, index: usize, value: u32) -> u32 {
     let per_word = values_per_word(bits);
     let shift = (index % per_word) * bits as usize;
     let mask = (1u64 << bits) - 1;
     let word = &mut data[index / per_word];
-    *word = (*word & !(mask << shift)) | (u64::from(value) << shift);
+    let previous = *word;
+    *word = (previous & !(mask << shift)) | (u64::from(value) << shift);
+    ((previous >> shift) & mask) as u32
 }
 
 /// 容器当前使用的调色板。
@@ -371,6 +386,10 @@ impl PalettedContainer {
     /// 创建一个填满 `value` 的生物群系容器。
     pub fn biomes(value: u32) -> Self {
         Self::filled(&BIOME_RULES, value)
+    }
+
+    pub(crate) fn filled_like(&self, value: u32) -> Self {
+        Self::filled(self.rules, value)
     }
 
     fn filled(rules: &'static Rules, value: u32) -> Self {
@@ -474,7 +493,9 @@ impl PalettedContainer {
             return Err(PackedError::IndexOutOfRange { index, size });
         }
 
-        if memory_bits == disk_bits {
+        // 即使两侧位宽恰好相同，磁盘中存的仍是局部下标。
+        // Even at equal widths, disk values are still local indices.
+        if memory_bits == disk_bits && !rules.is_global(memory_bits) {
             return Ok((
                 Self {
                     rules,
@@ -518,8 +539,13 @@ impl PalettedContainer {
     }
 
     /// 生物群系容器的磁盘形式。
-    pub(crate) fn from_biomes_disk(palette: Vec<u32>, data: Vec<u64>) -> Result<Self, PackedError> {
-        Self::from_disk(&BIOME_RULES, palette, data)
+    pub(crate) fn from_biomes_disk(
+        palette: Vec<u32>,
+        data: Vec<u64>,
+        count: u32,
+    ) -> Result<Self, PackedError> {
+        let bits = bits_for_count(count).max(4);
+        Self::from_disk(&BIOME_WIDTHS[bits as usize], palette, data)
     }
 
     /// 从按容器下标（y、z、x）排好的 4096 个方块状态直接建容器。
@@ -528,86 +554,75 @@ impl PalettedContainer {
     /// [`from_blocks_disk_counted`](Self::from_blocks_disk_counted) 读回来的容器读出的值、调色板内容完全相同，
     /// 但省掉逐格 `set` 的扩容重打包和磁盘形式的往返。
     ///
-    /// `counts` 给 [`Section::from_disk`](crate::chunk::Section::from_disk) 用：扫描时
-    /// 顺手数出每种状态出现的次数，不必再扫一遍打包数据。三项分别是非空气、会随机刻、
-    /// 含流体的方块数，顺序和调色板一致；全局 ID 形式时为空。
+    /// 生成期光照只需统计每个下标出现的次数，段构造时按状态一次算齐各项计数。
+    /// 每行 16 格，同值时只查一次表。全局形式没有局部下标，交给段逐格计数。
     ///
-    /// Build a block container straight from 4096 states in container index
-    /// order (y, z, x). The palette is in first-appearance order, so reads and
-    /// palette contents equal a `packed_for_disk` + `from_blocks_disk_counted` round
-    /// trip, without per-cell `set` repacking or the disk round trip. `counts`
-    /// lets the section skip its second scan: non-air / random-ticking / fluid
-    /// cell counts per palette entry (empty for the global-id form).
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn blocks_from_values(
-        values: &[u32; BLOCKS_PER_SECTION],
-    ) -> (Self, Vec<(u16, u16, u16)>) {
+    /// Build a light section in first-appearance order. Count occurrences of
+    /// each palette index, looking up a uniform row only once. The section
+    /// classifies each state once, or scans the cells for global IDs.
+    pub(crate) fn blocks_from_values(values: &[u32; BLOCKS_PER_SECTION]) -> (Self, Vec<u16>) {
         let rules = &BLOCK_RULES;
-        let mut palette: Vec<u32> = Vec::new();
-        let mut counts: Vec<(u16, u16, u16)> = Vec::new();
-        // 每个调色板项一格贡献的三种计数：状态事实只按「不同状态」查一次。
-        // Per-palette-entry contribution; state facts are queried once per distinct state.
-        let mut unit: Vec<(u16, u16, u16)> = Vec::new();
-        let mut stored = [0u32; BLOCKS_PER_SECTION];
+        let mut palette = Vec::new();
+        let mut counts = Vec::new();
         let mut last = None;
-        for (slot, &value) in stored.iter_mut().zip(values) {
+        let mut record = |value, count| {
             let position = match last {
-                Some((state, position)) if state == value => position,
+                Some((state, position)) if value == state => position,
                 _ => {
-                    let position = palette
-                        .iter()
-                        .position(|&entry| entry == value)
-                        .unwrap_or_else(|| {
-                            let found = mc_bamboo_data::state_facts(value);
-                            unit.push((
-                                u16::from(found & mc_bamboo_data::facts::AIR == 0),
-                                u16::from(
-                                    found
-                                        & (mc_bamboo_data::facts::RANDOMLY_TICKING
-                                            | mc_bamboo_data::facts::FLUID_RANDOMLY_TICKING)
-                                        != 0,
-                                ),
-                                u16::from(
-                                    mc_bamboo_data::state_fluid(value).fluid
-                                        != mc_bamboo_data::registries::fluid::EMPTY,
-                                ),
-                            ));
-                            palette.push(value);
-                            counts.push((0, 0, 0));
-                            palette.len() - 1
-                        }) as u32;
-                    last = Some((value, position));
-                    position
+                    let index = pack_value(&mut palette, value) as u16;
+                    if index as usize == counts.len() {
+                        counts.push(0);
+                    }
+                    last = Some((value, index));
+                    index
                 }
             };
-            let (non_air, tickers, fluids) = unit[position as usize];
-            let entry = &mut counts[position as usize];
-            entry.0 += non_air;
-            entry.1 += tickers;
-            entry.2 += fluids;
-            *slot = position;
+            counts[position as usize] += count;
+            position
+        };
+        let mut stored = [0u16; BLOCKS_PER_SECTION];
+        for (slots, row) in stored
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(values.as_chunks::<16>().0)
+        {
+            if *row == [row[0]; 16] {
+                slots.fill(record(row[0], 16));
+            } else {
+                for (slot, &value) in slots.iter_mut().zip(row) {
+                    *slot = record(value, 1);
+                }
+            }
         }
         let bits = rules.bits_for_palette(palette.len());
         if bits == 0 {
             return (Self::filled(rules, palette[0]), counts);
         }
-        if rules.is_global(bits) {
-            return (
-                Self {
-                    rules,
-                    bits,
-                    palette: Vec::new(),
-                    data: pack_values(values.iter().copied(), bits),
-                },
-                Vec::new(),
-            );
-        }
+        let data = if rules.is_global(bits) {
+            palette = Vec::new();
+            counts = Vec::new();
+            pack_values(values.iter().copied(), bits)
+        } else if bits == 4 {
+            stored
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .rev()
+                        .fold(0u64, |word, &index| (word << 4) | u64::from(index))
+                })
+                .collect()
+        } else {
+            pack_values(stored.into_iter().map(u32::from), bits)
+        };
         (
             Self {
                 rules,
                 bits,
                 palette,
-                data: pack_values(stored.into_iter(), bits),
+                data,
             },
             counts,
         )
@@ -637,14 +652,37 @@ impl PalettedContainer {
         let mut remap = vec![u32::MAX; 1usize << self.bits];
         let mut palette = Vec::new();
         let mut identity = states.is_some();
-        for_each_packed(&self.data, self.bits, entries, |stored| {
-            let slot = &mut remap[stored as usize];
-            if *slot == u32::MAX {
-                identity &= stored as usize == palette.len();
-                *slot = palette.len() as u32;
-                palette.push(states.map_or(stored, |states| states[stored as usize]));
+        // 只找首次出现的下标。相邻相同的字不会贡献新下标，末字即使只有
+        // 前几格有效也一样。局部表全部出现过就能结束，重排时仍读完整数据。
+        // Only first occurrences matter. A repeated word contributes no new
+        // indices, even for a partial last word. Stop once all local indices
+        // are known. Repacking below still visits every cell.
+        let per_word = values_per_word(self.bits);
+        let mask = (1u64 << self.bits) - 1;
+        let mut previous = None;
+        let mut left = entries;
+        for &word in &self.data {
+            let take = per_word.min(left);
+            left -= take;
+            if previous == Some(word) {
+                continue;
             }
-        });
+            previous = Some(word);
+            let mut word = word;
+            for _ in 0..take {
+                let stored = (word & mask) as u32;
+                word >>= self.bits;
+                let slot = &mut remap[stored as usize];
+                if *slot == u32::MAX {
+                    identity &= stored as usize == palette.len();
+                    *slot = palette.len() as u32;
+                    palette.push(states.map_or(stored, |states| states[stored as usize]));
+                }
+            }
+            if states.is_some_and(|states| states.len() == palette.len()) {
+                break;
+            }
+        }
         let bits = disk_bits(palette.len(), entries == BIOMES_PER_SECTION);
         if bits == 0 {
             return (palette, Vec::new());
@@ -679,18 +717,6 @@ impl PalettedContainer {
         }
         data
     }
-
-    /// 把「按首次出现顺序排好的下标」和调色板编成磁盘形式。
-    /// Encode first-appearance-ordered indices and their palette into the disk form.
-    fn pack_stored(palette: Vec<u32>, stored: Vec<u32>, rules: &Rules) -> (Vec<u32>, Vec<u64>) {
-        let bits = disk_bits(palette.len(), rules.entries == BIOMES_PER_SECTION);
-        let data = if bits == 0 {
-            Vec::new()
-        } else {
-            pack_values(stored.into_iter(), bits)
-        };
-        (palette, data)
-    }
 }
 
 /// 把 `value` 记进按首次出现顺序排好的调色板，返回它的下标。
@@ -721,25 +747,38 @@ pub fn packed_worldgen_section(
     blocks: &[u32; BLOCKS_PER_SECTION],
     biomes: &[u32; BIOMES_PER_SECTION],
 ) -> (Vec<u32>, Vec<u64>, Vec<u32>, Vec<u64>) {
-    fn pack(values: &[u32], rules: &Rules) -> (Vec<u32>, Vec<u64>) {
+    fn pack<const N: usize>(values: &[u32; N]) -> (Vec<u32>, Vec<u64>) {
+        // 生成时只有 4096 或 64 格。下标至多 4095，与全局状态 ID 的位宽无关。
+        // A generated section has 4096 or 64 cells. Its indices fit in 12 bits even for global IDs.
+        const { assert!(N == BLOCKS_PER_SECTION || N == BIOMES_PER_SECTION) };
+        let first = values[0];
+        if values
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .all(|row| *row == [first; 16])
+        {
+            return (vec![first], Vec::new());
+        }
         let mut palette = Vec::new();
-        let mut stored = Vec::with_capacity(values.len());
+        let mut stored = [0u16; N];
         let mut last = None;
-        for &value in values {
-            let position = match last {
+        for (slot, &value) in stored.iter_mut().zip(values) {
+            *slot = match last {
                 Some((previous, position)) if previous == value => position,
                 _ => {
-                    let position = pack_value(&mut palette, value);
+                    let position = pack_value(&mut palette, value) as u16;
                     last = Some((value, position));
                     position
                 }
             };
-            stored.push(position);
         }
-        PalettedContainer::pack_stored(palette, stored, rules)
+        let bits = disk_bits(palette.len(), N == BIOMES_PER_SECTION);
+        let data = pack_values(stored.iter().copied().map(u32::from), bits);
+        (palette, data)
     }
-    let (block_palette, block_data) = pack(blocks, &BLOCK_RULES);
-    let (biome_palette, biome_data) = pack(biomes, &BIOME_RULES);
+    let (block_palette, block_data) = pack(blocks);
+    let (biome_palette, biome_data) = pack(biomes);
     (block_palette, block_data, biome_palette, biome_data)
 }
 
@@ -811,6 +850,22 @@ impl PalettedContainer {
         write_packed(&mut self.data, self.bits, index, stored);
     }
 
+    /// 地物常连续写同一种方块。提示下标可能来自另一段，每次都在当前表里核对。
+    /// 扩位后再取旧下标，让读写共用一次定位，并按新表解释旧值。
+    /// Feature writes often repeat a state. Verify the hint in this section,
+    /// then read and replace one packed field using the post-growth palette.
+    #[inline]
+    pub(crate) fn replace_for_light(&mut self, index: usize, value: u32, hint: &mut u32) -> u32 {
+        if self.bits == 0 && self.palette[0] == value {
+            return value;
+        }
+        if self.palette.get(*hint as usize) != Some(&value) {
+            *hint = self.stored_form(value);
+        }
+        let old = write_packed(&mut self.data, self.bits, index, *hint);
+        self.palette.get(old as usize).copied().unwrap_or(old)
+    }
+
     /// 返回 `value` 在打包数据里的表示，必要时扩展调色板。
     fn stored_form(&mut self, value: u32) -> u32 {
         if self.rules.is_global(self.bits) {
@@ -835,23 +890,34 @@ impl PalettedContainer {
 
     /// 换成新的位数，并重写所有位置。
     fn repack(&mut self, new_bits: u8) {
-        let values: Vec<u32> = (0..self.rules.entries)
-            .map(|index| self.get(index))
-            .collect();
+        let entries = self.rules.entries;
         let becoming_global = self.rules.is_global(new_bits);
-
-        let mut data = vec![0; packed_len(self.rules.entries, new_bits)];
-        for (index, &value) in values.iter().enumerate() {
-            let stored = if becoming_global {
-                value
-            } else {
-                self.palette
+        let data = if self.bits == 0 {
+            // 单值段扩位后旧值全在第 0 项。
+            // The previous state occupies slot zero when a uniform section grows.
+            vec![0; packed_len(entries, new_bits)]
+        } else if becoming_global {
+            let mut data = vec![0; packed_len(entries, new_bits)];
+            for index in 0..entries {
+                write_packed(&mut data, new_bits, index, self.get(index));
+            }
+            data
+        } else {
+            // 局部调色板至多 256 项。遇到重复值时仍写首次出现的下标。
+            // Local palettes have at most 256 slots. Duplicate entries still map to the first.
+            let mut first = [0u8; 256];
+            for (index, &value) in self.palette.iter().enumerate() {
+                first[index] = self.palette[..index]
                     .iter()
-                    .position(|&entry| entry == value)
-                    .expect("调色板里应该已有这个值") as u32
-            };
-            write_packed(&mut data, new_bits, index, stored);
-        }
+                    .position(|&v| v == value)
+                    .unwrap_or(index) as u8;
+            }
+            let mut packer = Packer::new(entries, new_bits);
+            for_each_packed(&self.data, self.bits, entries, |stored| {
+                packer.push(u32::from(first[stored as usize]));
+            });
+            packer.finish()
+        };
 
         self.bits = new_bits;
         self.data = data;
@@ -864,6 +930,54 @@ impl PalettedContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_replacements_check_hints_across_sections_and_growth() {
+        let mut sections = [PalettedContainer::blocks(5), PalettedContainer::blocks(7)];
+        let mut expected = sections.clone();
+        let mut hint = 0;
+        for step in 0..600 {
+            for slot in 0..2 {
+                let index = step % 59;
+                let state = ((step + 13 * slot) % 300) as u32;
+                let old = sections[slot].replace_for_light(index, state, &mut hint);
+                assert_eq!(old, expected[slot].get(index));
+                expected[slot].set(index, state);
+                assert_eq!(sections[slot].get(index), state);
+                assert_eq!(
+                    sections[slot].replace_for_light(index, state, &mut hint),
+                    state
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn light_rows_match_cell_writes_and_index_counts() {
+        for width in [1, 2, 16, 17, 256, 257] {
+            let values = std::array::from_fn(|i| {
+                if i % 32 < 16 {
+                    (i / 32) % width
+                } else {
+                    i % width
+                }
+            })
+            .map(|i| i as u32);
+            let mut expected = PalettedContainer::blocks(values[0]);
+            for (index, &state) in values.iter().enumerate() {
+                expected.set(index, state);
+            }
+            let (actual, counts) = PalettedContainer::blocks_from_values(&values);
+            assert_eq!(actual.bits, expected.bits);
+            assert_eq!(actual.palette, expected.palette);
+            assert_eq!(actual.data, expected.data);
+            if actual.bits == 0 {
+                assert_eq!(counts, [4096]);
+            } else {
+                assert_eq!(counts, expected.index_counts());
+            }
+        }
+    }
 
     #[test]
     fn counts_bits_like_the_game() {
@@ -912,6 +1026,33 @@ mod tests {
     }
 
     #[test]
+    fn biome_global_palette_uses_the_world_registry_size() {
+        for (count, bits, words) in [(16, 4, 4), (128, 7, 8), (129, 8, 8), (257, 9, 10)] {
+            let original =
+                PalettedContainer::from_biomes_disk(vec![count - 1], vec![], count).unwrap();
+            let mut container = original.filled_like(count - 1);
+            for i in 1..8 {
+                container.set(i, count - 1 - i as u32);
+            }
+            assert_eq!(container.bits(), 3);
+            container.set(8, count - 9);
+            assert_eq!(container.palette(), PaletteView::Global);
+            assert_eq!((container.bits(), container.data().len()), (bits, words));
+            let (palette, data) = container.packed_for_disk();
+            assert_eq!((palette.len(), data.len()), (9, 4));
+            let reopened = PalettedContainer::from_biomes_disk(palette, data, count).unwrap();
+            assert_eq!(reopened.palette(), PaletteView::Global);
+            assert_eq!(reopened.bits(), bits);
+            for i in 0..64 {
+                assert_eq!(
+                    reopened.get(i),
+                    count - 1 - if i < 9 { i as u32 } else { 0 }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn grows_and_keeps_every_value() {
         let mut container = PalettedContainer::blocks(0);
         for value in 1..=40u32 {
@@ -923,6 +1064,31 @@ mod tests {
             assert_eq!(container.get(value as usize * 3), value);
         }
         assert_eq!(container.get(1), 0);
+    }
+
+    #[test]
+    fn repacking_matches_cell_writes_with_duplicate_palette_entries() {
+        for rules in [&BLOCK_RULES, &BIOME_RULES] {
+            for bits in rules.min_indirect_bits..=rules.max_indirect_bits {
+                let palette: Vec<u32> = (0..1 << bits).map(|i| 1 + i / 2).collect();
+                let words =
+                    pack_values((0..rules.entries).map(|i| (i % palette.len()) as u32), bits);
+                let mut container = PalettedContainer::from_disk(rules, palette, words).unwrap();
+                let new_bits = rules.bits_for_palette(container.palette.len() + 1);
+                let mut expected = vec![0; packed_len(rules.entries, new_bits)];
+                for i in 0..rules.entries {
+                    let value = container.get(i);
+                    let stored = if rules.is_global(new_bits) {
+                        value
+                    } else {
+                        container.palette.iter().position(|&v| v == value).unwrap() as u32
+                    };
+                    write_packed(&mut expected, new_bits, i, stored);
+                }
+                container.repack(new_bits);
+                assert_eq!(container.data, expected);
+            }
+        }
     }
 
     #[test]
@@ -977,6 +1143,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn bulk_worldgen_handles_uniform_sections_and_wide_indices() {
+        let mut blocks = [u32::MAX; BLOCKS_PER_SECTION];
+        let biomes = [17; BIOMES_PER_SECTION];
+        assert_eq!(
+            packed_worldgen_section(&blocks, &biomes),
+            (vec![u32::MAX], vec![], vec![17], vec![])
+        );
+        for (i, value) in blocks.iter_mut().enumerate().rev().take(300) {
+            *value = i as u32;
+        }
+        let (palette, words, _, _) = packed_worldgen_section(&blocks, &biomes);
+        assert_eq!(palette.len(), 301);
+        for (i, &state) in blocks.iter().enumerate() {
+            assert_eq!(palette[read_packed(&words, 9, i) as usize], state);
+        }
+    }
+
     /// 逐格 `get` 加首次出现顺序的老写法，给按整字扫描的快速路径对照。
     /// The per-cell reference the word-wise fast paths are checked against.
     fn reference_packed_for_disk(container: &PalettedContainer) -> (Vec<u32>, Vec<u64>) {
@@ -1009,6 +1193,24 @@ mod tests {
             counts[read_packed(&container.data, container.bits, index) as usize] += 1;
         }
         counts
+    }
+
+    #[test]
+    fn repeated_disk_words_keep_the_first_and_last_distinct_indices() {
+        let mut blocks = PalettedContainer::blocks(blocks::AIR);
+        blocks.set(BLOCKS_PER_SECTION - 1, blocks::STONE);
+        for i in 128..256 {
+            blocks.set(i, blocks::GRASS_BLOCK);
+        }
+        for first in [blocks::AIR, blocks::STONE, blocks::GRASS_BLOCK] {
+            blocks.set(0, first);
+            assert_eq!(blocks.packed_for_disk(), reference_packed_for_disk(&blocks));
+        }
+        for i in 128..256 {
+            blocks.set(i, blocks::AIR);
+        }
+        blocks.set(0, blocks::AIR);
+        assert_eq!(blocks.packed_for_disk(), reference_packed_for_disk(&blocks));
     }
 
     /// 按整字的磁盘打包、计数和读档检查，和逐格老写法逐字节一致：覆盖新下标恒等

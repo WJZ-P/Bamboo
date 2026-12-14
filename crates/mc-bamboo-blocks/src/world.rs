@@ -5,7 +5,10 @@
 pub mod block_push;
 
 use crate::entity::hooks::{RideReason, Subject};
-use std::{borrow::BorrowMut, collections::VecDeque};
+use std::{
+    borrow::{BorrowMut, Cow},
+    collections::VecDeque,
+};
 
 use mc_bamboo_core::{
     BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, mth, sign::SignContent,
@@ -20,7 +23,7 @@ use crate::{
     behaviour::machines::{PistonMoving, ShulkerBoxEntity, open_support_shape},
     block_entity::{self, BlockEntity, BlockEvent},
     context::BlockHit,
-    entity::{Entity, EntityPublic, EntityUid, PrimedTnt},
+    entity::{Entity, EntityPublic, EntityUid, PrimedTnt, ctx::ThrottlePlan, minecart},
     fluid::Fluid,
     level::{Effect, LecternFacts, Level, Observation, Trigger},
     random::LegacyRandom,
@@ -110,27 +113,31 @@ const NEIGHBOR_UPDATE_ORDER: [Direction; 6] = [
 ];
 
 /// `server.properties` 的 `max-chained-neighbor-updates` 默认值。
-pub const MAX_CHAINED_NEIGHBOR_UPDATES: u32 = 1_000_000;
+pub const MAX_CHAINED_NEIGHBOR_UPDATES: i32 = 1_000_000;
 /// `Level.isInWorldBoundsHorizontal` 的边界。
 const WORLD_BOUND: i32 = 30_000_000;
 /// `ChunkPos.isValid` 的边界，单位是区块。
 const VALID_CHUNK_BOUND: i32 = 2_097_061;
 
 /// `ItemStack.causeUseVibration` 的组件判定：`use_effects` 存在且 `interact_vibrations` 为真。
+/// 空栈的 `getComponents` 是空表（空气的原型里也有 `use_effects`，但读不到），所以不发。
 ///
-/// The component check in `ItemStack.causeUseVibration`.
+/// The component check in `ItemStack.causeUseVibration`. An empty stack's `getComponents`
+/// is the empty map (air's prototype has `use_effects`, but it is never read), so nothing
+/// is emitted.
 pub fn use_vibrations(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
-    matches!(
-        mc_bamboo_protocol::components::defaults::resolve(
-            stack.item,
-            &stack.patch(),
-            mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
-        ),
-        Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
-            interact_vibrations: true,
-            ..
-        })
-    )
+    !stack.is_empty()
+        && matches!(
+            mc_bamboo_protocol::components::defaults::resolve(
+                stack.item,
+                &stack.patch(),
+                mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
+            ),
+            Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
+                interact_vibrations: true,
+                ..
+            })
+        )
 }
 
 /// 官方 `Level.playSound(null, pos, ...)` 用的坐标：方块的中心。
@@ -422,6 +429,12 @@ struct NeighborQueue {
     stack: Vec<NeighborUpdate>,
     added_this_layer: Vec<NeighborUpdate>,
     count: u32,
+    /// 这一串更新的链长上限（[`Level::max_chained_neighbor_updates`]），一串开头读一次；
+    /// 负数不限。
+    ///
+    /// This run's chain limit ([`Level::max_chained_neighbor_updates`]), read once when a
+    /// run starts; negative means unlimited.
+    limit: i32,
 }
 
 /// 方块实体不在表里时不能读它。这些检查先排着，放回去之后按请求顺序再跑。
@@ -523,12 +536,43 @@ impl DeferredRead {
     }
 }
 
+/// 可跨游戏层命令继续的精确实体刻，名单和降频计划只取一次。
+/// A precise entity tick with a fixed roster and plans across game-layer commands.
+pub struct EntityTicks {
+    rows: RootList,
+    plans: Vec<crate::entity::ctx::ThrottlePlan>,
+    carts: CartPause,
+}
+
+type TickList = std::iter::Enumerate<std::vec::IntoIter<EntityUid>>;
+
+/// 根实体名单：uid 和本刻开头的行号提示，8 字节一项。
+/// The root roster: uid and the row hint from the start of the tick, eight bytes each.
+type RootList = std::iter::Enumerate<std::vec::IntoIter<(EntityUid, u32)>>;
+
+/// 没有行号提示（玩家载具树的根）。 / No row hint (the roots of player vehicle trees).
+const NO_ROW_HINT: u32 = u32::MAX;
+
+#[derive(Default)]
+struct CartPause {
+    active: Option<(ThrottlePlan, minecart::PausedCart, Option<Seat>)>,
+    // 只有作为乘客的命令矿车中断了遍历才保存沿途尚未跑到的同车乘客。
+    // Keep unfinished siblings only when a command cart interrupts a passenger tree.
+    siblings: Vec<(EntityUid, TickList)>,
+}
+
+struct Seat {
+    vehicle: EntityUid,
+    index: usize,
+}
+
 /// 一次操作期间的世界。
 pub struct World<'a> {
     push_source: Option<block_push::PushSource>,
     level: &'a mut dyn Level,
     ticks: &'a mut BlockTicks,
     updates: NeighborQueue,
+    debug_neighbors: bool,
     effects: Vec<Effect>,
     /// `BlockItem.place` 刚放下的那一格，官方在这里读物品上的组件，见 [`World::placed_at`]。
     placed_at: Option<BlockPos>,
@@ -573,11 +617,11 @@ pub struct World<'a> {
     /// 鸡骑士第一支找到的已有载具。
     existing_jockey_vehicle: Option<EntityUid>,
     /// 点不着的着火：目标不在表里（正在 tick 的那个实体，比如打中坐着的末影龙的箭），由它自己
-    /// 在 `hurt` 返回以后取走（[`Self::take_unlanded_ignite`]）。
+    /// 在 `hurt` 返回以后取走（[`Self::finish_dragon_ignition`]）。
     ///
     /// Ignitions whose target is not in the table (the entity ticking now,
     /// such as an arrow hitting a sitting dragon); it collects them itself.
-    unlanded_ignites: Vec<(EntityUid, i32)>,
+    unlanded_ignites: Vec<(EntityUid, i32, EntityUid)>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
     husk_jockey: bool,
     /// `Creeper.droppedSkulls`：这一次操作里已经掉过头颅的闪电苦力怕。苦力怕炸完就被移除，
@@ -587,6 +631,25 @@ pub struct World<'a> {
     /// operation. A creeper is removed right after exploding, so this only has to outlive
     /// the explosion.
     dropped_skull_creepers: Vec<EntityUid>,
+    /// 本次实体阶段落地复核用的名单（[`TickClaims`]），第一次记录时才分配，
+    /// [`World::begin_entity_tick`] 清空。`World::new` 只写一个空指针。
+    ///
+    /// The lists landing rechecks use in this entity phase ([`TickClaims`]), allocated on the
+    /// first record and cleared by [`World::begin_entity_tick`]. `World::new` writes one null
+    /// pointer.
+    tick_claims: Option<Box<TickClaims>>,
+    /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
+    ///
+    /// World block change bits, copied from the island's listeners once in `World::new`.
+    block_hooks: crate::block_hooks::Mask,
+    /// 骨粉事件期间记下每格第一次写之前的状态（[`crate::block_hooks`]），平时为空。
+    ///
+    /// First pre-write state of each cell while a bone meal event is captured; `None` otherwise.
+    pub(crate) capture: Option<Vec<(BlockPos, BlockState)>>,
+    /// 正在施骨粉时是 `Some`，里面是用骨粉的玩家（[`crate::block_hooks`] 的树事件读它）。
+    ///
+    /// `Some` while bone meal is applied, holding its player; read by the tree event.
+    pub(crate) bone_meal: Option<Option<EntityUid>>,
 }
 
 /// `CollisionGetter.getBlockCollisions`，方块从 `block_at` 读，移动中活塞的形状从
@@ -657,12 +720,40 @@ where
     )
 }
 
+/// [`collect_block_collisions_with_sections`] 的回调版：同样跳过没有碰撞形状的整段、
+/// 同样的扫描顺序，盒只借用到回调返回，不建列表。
+///
+/// The visiting form of [`collect_block_collisions_with_sections`]: the same
+/// whole-section skipping and scan order, with boxes borrowed for the callback
+/// instead of collected.
+pub(crate) fn visit_block_collisions_with_sections<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    has_collision: impl FnMut(i32, i32, i32) -> bool,
+    mut visit: impl FnMut(BlockPos, &[shape::Aabb]),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        has_collision,
+        mc_bamboo_data::collision_shape_kind,
+        |_, _| true,
+        &mut |pos, boxes| visit(pos, &boxes),
+    );
+}
+
 /// 快路径的分类表可注入，测试用故意改坏的表确认比较器会报不一致。
 fn collect_block_collisions_impl<B, P, S>(
     box_: shape::Aabb,
     context: CollisionContext,
-    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
-    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    has_collision: impl FnMut(i32, i32, i32) -> bool,
     kind_of: impl Fn(u32) -> CollisionShapeKind,
 ) -> Vec<(BlockPos, Vec<shape::Aabb>)>
 where
@@ -670,13 +761,65 @@ where
     P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
     S: FnMut(BlockPos) -> Option<shape::Aabb>,
 {
-    let x_min = mth::floor(box_.min_x - shape::EPSILON) - 1;
-    let x_max = mth::floor(box_.max_x + shape::EPSILON) + 1;
-    let y_min = mth::floor(box_.min_y - shape::EPSILON) - 1;
-    let y_max = mth::floor(box_.max_y + shape::EPSILON) + 1;
-    let z_min = mth::floor(box_.min_z - shape::EPSILON) - 1;
-    let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
     let mut collisions = Vec::new();
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        has_collision,
+        kind_of,
+        |_, _| true,
+        &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        },
+    );
+    collisions
+}
+
+/// 依次交给调用者，整格盒只借用到回调返回。移动只需要盒，支撑判定只需要位置。
+///
+/// Visit in scan order, borrowing full cubes for the callback. Movement needs
+/// just the boxes and support selection needs just the positions.
+pub(crate) fn visit_block_collisions<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut visit: impl FnMut(BlockPos, &[shape::Aabb]),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        |_, _, _| true,
+        mc_bamboo_data::collision_shape_kind,
+        |_, _| true,
+        &mut |pos, boxes| visit(pos, &boxes),
+    );
+}
+
+fn visit_block_collisions_impl<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    kind_of: impl Fn(u32) -> CollisionShapeKind,
+    needs_margin: impl FnOnce(BlockPos, BlockPos) -> bool,
+    visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    let x_min = mth::floor(box_.min_x - shape::EPSILON).saturating_sub(1);
+    let x_max = mth::floor(box_.max_x + shape::EPSILON).saturating_add(1);
+    let y_min = mth::floor(box_.min_y - shape::EPSILON).saturating_sub(1);
+    let y_max = mth::floor(box_.max_y + shape::EPSILON).saturating_add(1);
+    let z_min = mth::floor(box_.min_z - shape::EPSILON).saturating_sub(1);
+    let z_max = mth::floor(box_.max_z + shape::EPSILON).saturating_add(1);
     let blocks = blocks.borrow_mut();
     // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
     // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
@@ -687,14 +830,21 @@ where
         CollisionContext::Entity(entity) if entity.stands_on_lava => Some(entity),
         _ => None,
     };
-    for z in z_min..=z_max {
-        for y in y_min..=y_max {
+    // 只有超大形状和移动活塞能从外圈伸进来。保留原边界计算角数和 1e-7 的内圈。
+    // Only oversized shapes and moving pistons can reach in from the margin.
+    // Keep the original bounds for corner counts and the epsilon-expanded interior.
+    let inset = i32::from(!needs_margin(
+        BlockPos::new(x_min, y_min, z_min),
+        BlockPos::new(x_max, y_max, z_max),
+    ));
+    for z in z_min + inset..=z_max - inset {
+        for y in y_min + inset..=y_max - inset {
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
             // 只在这个段完全被覆盖时跳过，逐格访问的顺序不变。
             // When the scan box covers a whole 16³ section, ask once whether
             // any state there can produce a collision shape.
-            let section_x_start = x_min.div_euclid(16);
-            let section_x_end = x_max.div_euclid(16);
+            let section_x_start = (x_min + inset).div_euclid(16);
+            let section_x_end = (x_max - inset).div_euclid(16);
             for section_x in section_x_start..=section_x_end {
                 // 只在扫描盒把这一整段 16³ 都盖住时问一次段表；省掉逐格读。
                 // Only ask once when the scan box covers the whole 16³ section.
@@ -714,7 +864,7 @@ where
                 {
                     continue;
                 }
-                for x in from_x.max(x_min)..=(from_x + 15).min(x_max) {
+                for x in from_x.max(x_min + inset)..=(from_x + 15).min(x_max - inset) {
                     let corner = u8::from(x == x_min || x == x_max)
                         + u8::from(y == y_min || y == y_max)
                         + u8::from(z == z_min || z == z_max);
@@ -745,7 +895,7 @@ where
                                 f64::from(z),
                             );
                             if shape::join_is_not_empty(&floor, &[box_], shape::BooleanOp::And) {
-                                collisions.push((pos, floor));
+                                visit(pos, Cow::Owned(floor));
                             }
                         }
                         continue;
@@ -772,17 +922,17 @@ where
                             y_origin + 1.0,
                             z_origin + 1.0,
                         ) {
-                            collisions.push((
+                            visit(
                                 pos,
-                                vec![shape::Aabb::new(
+                                Cow::Borrowed(&[shape::Aabb::new(
                                     x_origin,
                                     y_origin,
                                     z_origin,
                                     x_origin + 1.0,
                                     y_origin + 1.0,
                                     z_origin + 1.0,
-                                )],
-                            ));
+                                )]),
+                            );
                         }
                         continue;
                     }
@@ -818,36 +968,23 @@ where
                     // Full cubes use the same Aabb check as `is_unit_cube`;
                     // single boxes keep `joinIsNotEmpty`, whose 1e-7 coordinate
                     // merging cannot be replaced by a bare Aabb intersection.
-                    let matched = match kind {
-                        CollisionShapeKind::FullBlock => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ if shape::is_unit_cube(&boxes) => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ => {
-                            let at_position = shape::moved(&boxes, x_origin, y_origin, z_origin);
-                            shape::join_is_not_empty(&at_position, &[box_], shape::BooleanOp::And)
-                        }
+                    let unit = shape::is_unit_cube(&boxes);
+                    let mut moved = boxes.into_owned();
+                    for bounds in &mut moved {
+                        *bounds = bounds.moved(x_origin, y_origin, z_origin);
+                    }
+                    let matched = if unit {
+                        box_.intersects(moved[0])
+                    } else {
+                        shape::join_is_not_empty(&moved, &[box_], shape::BooleanOp::And)
                     };
                     if matched {
-                        collisions.push((pos, shape::moved(&boxes, x_origin, y_origin, z_origin)));
+                        visit(pos, Cow::Owned(moved));
                     }
                 }
             }
         }
     }
-    collisions
 }
 
 /// 容器访问要不要叫醒这一格自己的方块实体。
@@ -856,6 +993,33 @@ enum WakeMode {
     Always,
     /// 只有真解包了战利品表才叫醒：那是一次写。
     OnlyUnpack,
+}
+
+/// 本次实体阶段落地复核用的名单。并行驱动按刻初快照算、按 uid 升序落地，后落地的命令靠这些
+/// 名单知道同一刻先落地的命令已经做了什么，和精确驱动里后 tick 的实体看到的一致。
+///
+/// The lists landing rechecks use in one entity phase. The parallel driver computes from the
+/// tick-start snapshot and lands by ascending uid; later commands learn from these lists what
+/// earlier landings in the same tick did, as later-ticking entities see on the precise driver.
+#[derive(Default)]
+struct TickClaims {
+    /// 已经繁殖过的双亲：一对互为伴侣的动物或村民可能按刻初快照各生一次，先落地的那次算数。
+    ///
+    /// Parents that already bred: two animals or villagers courting each other may both breed
+    /// from the tick-start snapshot, and the first landing counts.
+    bred: Vec<EntityUid>,
+    /// 被召唤铁傀儡的落地记上 `GOLEM_DETECTED_RECENTLY` 的村民（含召唤者），复核后落地的召唤。
+    ///
+    /// Villagers a golem summon landing marked `GOLEM_DETECTED_RECENTLY`, summoners included;
+    /// later summons are rechecked against it.
+    golem_told: Vec<EntityUid>,
+    /// 已经有鹦鹉落地上肩的玩家，一只一条。玩家视图到实体阶段之后才刷新肩膀，同一刻的后几只
+    /// 靠它复核还剩不剩空肩。
+    ///
+    /// Players a parrot perched on, one entry per parrot. Player views refresh their shoulders
+    /// only after the entity phase, so later parrots in the same tick recheck free shoulders
+    /// against it.
+    perched: Vec<EntityUid>,
 }
 
 impl<'a> World<'a> {
@@ -875,10 +1039,19 @@ impl<'a> World<'a> {
         // 睡着的实体按公式现算数值时要知道现在是哪一刻。
         crate::block_entity::set_block_entity_clock(ticks.now());
         let partition_enabled = level.observe_partition_enabled();
+        let debug_neighbors = level
+            .game_event_listeners()
+            .and_then(|table| table.debug.as_ref())
+            .is_some_and(|d| d.neighbors);
+        let block_hooks = level.entity_hooks().blocks;
         Self {
+            block_hooks,
+            capture: None,
+            bone_meal: None,
             level,
             ticks,
             updates: NeighborQueue::default(),
+            debug_neighbors,
             effects: Vec::new(),
             placed_at: None,
             item_exchange: None,
@@ -897,6 +1070,7 @@ impl<'a> World<'a> {
             husk_jockey: false,
             push_source: None,
             dropped_skull_creepers: Vec::new(),
+            tick_claims: None,
         }
     }
 
@@ -906,6 +1080,23 @@ impl<'a> World<'a> {
             handling_tick: true,
             ..Self::new(level, ticks)
         }
+    }
+
+    /// 岛上有人监听这类世界方块变化（[`crate::block_hooks`] 的位）。
+    ///
+    /// Whether the island listens for this kind of world block change.
+    #[inline]
+    pub const fn watches(&self, bit: crate::block_hooks::Mask) -> bool {
+        self.block_hooks & bit != 0
+    }
+
+    /// 交给岛的监听方裁定，返回真表示拒绝。只在 [`Self::watches`] 之后调用。
+    ///
+    /// Ask the island's listeners; true vetoes. Call only after [`Self::watches`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn vetoes(&self, change: crate::block_hooks::BlockChange<'_>) -> bool {
+        self.level.entity_hooks().block_change(self, change)
     }
 
     /// `ServerLevel.isHandlingTick`。活塞收回时用它判断前方的移动方块要不要直接落下。
@@ -1204,16 +1395,56 @@ impl<'a> World<'a> {
         }
     }
 
+    pub(crate) fn try_teleport_player(
+        &mut self,
+        target: EntityUid,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> bool {
+        let Some(result) = self
+            .level
+            .teleport_player_now(target, position, portal_cooldown)
+        else {
+            return false;
+        };
+        if let Some(at) = result.dismounted_at {
+            if result.cushion_sound {
+                self.play_sound(
+                    at,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.cushion.get_up"),
+                    mc_bamboo_data::sounds::NEUTRAL,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
+            self.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDismount,
+                at,
+                Some(target),
+                None,
+            );
+        }
+        true
+    }
+
     /// 末影珍珠把主人放到 `position`：能当场做就当场做，否则记成延后的效果。
     ///
     /// An ender pearl putting its owner at `position`: at once when the level can,
     /// otherwise a deferred effect.
     pub fn teleport_player(&mut self, target: crate::entity::EntityUid, position: Vec3) -> bool {
-        if self.level.teleport_player_now(target, position) {
+        if self.try_teleport_player(target, position, false) {
             return true;
         }
         self.push_effect(Effect::EnderPearlTeleport { target, position });
         false
+    }
+
+    /// 当场从玩家自己的随机源取一次 `nextFloat()`；这一层做不到时 `None`。
+    ///
+    /// Draw one `nextFloat()` from the player's own random at once; `None` when this level cannot.
+    pub fn player_random_float_now(&mut self, target: crate::entity::EntityUid) -> Option<f32> {
+        self.level.player_random_float_now(target)
     }
 
     /// 生物给玩家点火（`Entity.igniteForTicks`）：能当场就当场，否则记成延后的效果。
@@ -1232,7 +1463,21 @@ impl<'a> World<'a> {
         target: crate::entity::EntityUid,
         instance: crate::entity::mob::effects::EffectInstance,
     ) {
-        if !self.level.give_player_effect_now(target, &instance) {
+        self.give_player_effect_from(target, instance, None);
+    }
+
+    /// `LivingEntity.addEffect(effect, source)`：同 [`World::give_player_effect`]，带上来源
+    /// 实体（玩家的 `EffectsChangedTrigger` 判 `source`）。
+    ///
+    /// `LivingEntity.addEffect(effect, source)`: as [`World::give_player_effect`], with the
+    /// source entity (the player's `EffectsChangedTrigger` tests `source`).
+    pub fn give_player_effect_from(
+        &mut self,
+        target: crate::entity::EntityUid,
+        instance: crate::entity::mob::effects::EffectInstance,
+        source: Option<crate::entity::mob::effects::EffectSource>,
+    ) {
+        if !self.level.give_player_effect_now(target, &instance, source) {
             self.push_effect(Effect::PlayerEffect {
                 target,
                 effect: instance.effect,
@@ -1241,6 +1486,7 @@ impl<'a> World<'a> {
                 ambient: instance.ambient,
                 visible: instance.visible,
                 show_icon: instance.show_icon,
+                source,
             });
         }
     }
@@ -1250,25 +1496,62 @@ impl<'a> World<'a> {
         self.level.warn_warden(pos, target)
     }
 
-    /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。
-    pub fn darkness_around(&mut self, center: Vec3, radius: i32, ticks: i32) {
+    /// `Warden.applyDarknessAround`：`MobEffectUtil.addEffectToPlayersAround` 给玩家上
+    /// 不显示粒子和图标的黑暗（`MobEffectInstance(DARKNESS, ticks, 0, false, false)`）。
+    /// 只挑生存 / 冒险模式、和源实体不同队（`source_team`，尖啸体没有源）、离中心严格小于
+    /// `radius` 的玩家；已经有黑暗的，要剩余刻数不超过 199（显示门槛 200 减一）才续。
+    /// `source` 是施加效果的监守者，尖啸体没有。
+    ///
+    /// `Warden.applyDarknessAround`: `MobEffectUtil.addEffectToPlayersAround` gives players
+    /// darkness without particles or icon (`MobEffectInstance(DARKNESS, ticks, 0, false,
+    /// false)`). Only survival or adventure players not allied with the source
+    /// (`source_team`; a shrieker has no source) and strictly closer than `radius` qualify; one
+    /// who already has darkness is refreshed only with at most 199 ticks left (the display
+    /// threshold 200 minus one). `source` is the warden that applies the effect; a shrieker
+    /// has none.
+    pub fn darkness_around(
+        &mut self,
+        center: Vec3,
+        radius: i32,
+        ticks: i32,
+        source: Option<crate::entity::mob::effects::EffectSource>,
+        source_team: Option<u32>,
+    ) {
+        /// `Warden.applyDarknessAround` 给 `addEffectToPlayersAround` 的显示门槛。
+        const DISPLAY_THRESHOLD: i32 = 200;
         let targets: Vec<crate::entity::EntityUid> = {
             let mut ids = Vec::new();
             let radius = f64::from(radius);
             self.level.for_each_player(&mut |player| {
-                if player.position.distance_to_sqr(center) <= radius * radius {
+                let survival = player.game_mode == 0 || player.game_mode == 2;
+                let allied = source_team.is_some() && player.team == source_team;
+                // `endsWithin(displayThreshold - 1)`：不是无限、剩余刻数不超过 199。
+                // `endsWithin(displayThreshold - 1)`: not infinite and at most 199 ticks left.
+                let refresh = player.effects.darkness.is_none_or(|left| {
+                    left != crate::entity::mob::effects::INFINITE && left < DISPLAY_THRESHOLD
+                });
+                if survival
+                    && !allied
+                    && center.distance_to_sqr(player.position) < radius * radius
+                    && refresh
+                {
                     ids.push(player.uid);
                 }
             });
             ids
         };
         for target in targets {
-            self.give_player_effect(
+            self.give_player_effect_from(
                 target,
-                crate::entity::mob::effects::EffectInstance::new(
-                    mc_bamboo_data::registries::mob_effect::DARKNESS,
-                    ticks,
-                ),
+                crate::entity::mob::effects::EffectInstance {
+                    visible: false,
+                    show_icon: false,
+                    ..crate::entity::mob::effects::EffectInstance::new(
+                        mc_bamboo_data::registries::mob_effect::DARKNESS,
+                        ticks,
+                    )
+                },
+                source,
             );
         }
     }
@@ -1277,6 +1560,21 @@ impl<'a> World<'a> {
     ///
     /// Adds an effect to a mob (`LivingEntity.addEffect`).
     pub fn give_mob_effect(
+        &mut self,
+        target: crate::entity::EntityUid,
+        instance: crate::entity::mob::effects::EffectInstance,
+    ) {
+        let hooks = self.level.entity_hooks();
+        if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks
+                .clone()
+                .scope(|| self.give_mob_effect_inner(target, instance));
+        } else {
+            self.give_mob_effect_inner(target, instance);
+        }
+    }
+
+    fn give_mob_effect_inner(
         &mut self,
         target: crate::entity::EntityUid,
         instance: crate::entity::mob::effects::EffectInstance,
@@ -1475,6 +1773,28 @@ impl<'a> World<'a> {
         self.play_sound(block_center(pos), sound, source, volume, pitch, true);
     }
 
+    /// 附魔 `spawn_particles` 的 `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`。
+    ///
+    /// Enchantment `spawn_particles`' `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`.
+    pub fn enchantment_particles(
+        &mut self,
+        particle: &mc_bamboo_data::enchantment::Particle,
+        position: Vec3,
+        velocity: Vec3,
+        speed: f32,
+    ) {
+        let mut options = Vec::with_capacity(particle.options.len() + 2);
+        mc_bamboo_protocol::codec::write_varint(&mut options, particle.kind);
+        options.extend_from_slice(&particle.options);
+        self.push_effect(Effect::OptionParticles {
+            options,
+            position,
+            offset: velocity,
+            speed,
+            count: 0,
+        });
+    }
+
     /// `playSound(except, x, y, z, sound, source, volume, pitch)`，允许任意坐标和声音来源。
     pub fn play_sound(
         &mut self,
@@ -1496,6 +1816,56 @@ impl<'a> World<'a> {
             except_initiator,
             seed: None,
         });
+    }
+
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`：注册过的音效走 [`Self::play_sound`]，
+    /// 内联的发 [`Effect::InlineSound`]。
+    ///
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`: a registered sound goes through
+    /// [`Self::play_sound`], an inline one becomes [`Effect::InlineSound`].
+    pub fn play_sound_ref(
+        &mut self,
+        position: Vec3,
+        sound: &mc_bamboo_data::variant::SoundRef,
+        source: sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+    ) {
+        match sound {
+            mc_bamboo_data::variant::SoundRef::Registered(name) => self.play_sound(
+                position,
+                sounds::sound_event(name),
+                source,
+                volume,
+                pitch,
+                false,
+            ),
+            mc_bamboo_data::variant::SoundRef::Inline { id, range } => {
+                self.push_effect(Effect::InlineSound {
+                    except_initiator: false,
+                    id: id.clone(),
+                    range: *range,
+                    source,
+                    position,
+                    volume,
+                    pitch,
+                });
+            }
+        }
+    }
+
+    /// `Level.playSound(null, entity, sound, source, 1, 1)`，位置用于计算听距。
+    /// Attach the sound to the entity, retaining its position for the range check.
+    pub fn play_entity_sound(
+        &mut self,
+        entity: EntityUid,
+        position: Vec3,
+        sound: u16,
+        source: sounds::SoundSource,
+    ) {
+        self.push_effect(Effect::EntitySound(crate::level::EntitySound::new(
+            entity, position, sound, source,
+        )));
     }
 
     /// `playSeededSound(null, x, y, z, sound, source, volume, pitch, seed)`，音符盒用。
@@ -1566,6 +1936,16 @@ impl<'a> World<'a> {
     pub fn block_state(&self, pos: BlockPos) -> BlockState {
         self.note_access(pos, false);
         self.level.block_state(pos)
+    }
+
+    pub(crate) fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        if self.partition_enabled {
+            // 记录分区访问时仍要逐格经过 note_access。
+            // Keep reporting each cell through note_access while tracing partitions.
+            run(&|pos| self.block_state(pos));
+        } else {
+            self.level.with_block_reader(run);
+        }
     }
 
     /// 这一格在合法高度内时的状态；越界 / 未加载时返回 `None`。
@@ -1769,6 +2149,17 @@ impl<'a> World<'a> {
         });
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         let delivered = !deliveries.is_empty();
+        if delivered
+            && let Some(debug) = self
+                .level
+                .game_event_listeners_mut()
+                .and_then(|table| table.debug.as_mut())
+            && debug.game
+        {
+            debug
+                .pending
+                .push(crate::game_event::registry::DebugEvent::Game(event, source));
+        }
         let mut consumed_dying = false;
         for mut delivery in deliveries {
             if consumed_dying {
@@ -1853,7 +2244,67 @@ impl<'a> World<'a> {
 
     /// 两段式并行驱动的算阶段之前调用：把实体表切进「这一刻正在 tick」的状态。
     pub fn begin_entity_tick(&mut self) {
+        self.tick_claims = None;
         self.level.begin_entity_tick();
+    }
+
+    /// `parent` 或 `partner` 这一刻已经繁殖过。
+    ///
+    /// Whether `parent` or `partner` already bred this tick.
+    pub(crate) fn bred_this_tick(&self, parent: EntityUid, partner: EntityUid) -> bool {
+        self.tick_claims
+            .as_ref()
+            .is_some_and(|claims| claims.bred.contains(&parent) || claims.bred.contains(&partner))
+    }
+
+    /// 记下 `parent` 和 `partner` 这一刻繁殖了。
+    ///
+    /// Record that `parent` and `partner` bred this tick.
+    pub(crate) fn note_breeding(&mut self, parent: EntityUid, partner: EntityUid) {
+        self.claims().bred.extend([parent, partner]);
+    }
+
+    /// 这一刻已有召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。
+    ///
+    /// A golem summon landing already marked `GOLEM_DETECTED_RECENTLY` on `villager` this tick.
+    pub(crate) fn golem_told(&self, villager: EntityUid) -> bool {
+        self.tick_claims
+            .as_ref()
+            .is_some_and(|claims| claims.golem_told.contains(&villager))
+    }
+
+    /// `ServerPlayer.setEntityOnShoulder` 的空肩判断：刻初视图里的空肩数减去这一刻已经落地
+    /// 的上肩，还有剩就记下一只、返回真；玩家不在或两肩都满返回假。
+    ///
+    /// The free-shoulder check of `ServerPlayer.setEntityOnShoulder`: free shoulders in the
+    /// tick-start view minus the perches already landed this tick. When one is left, record
+    /// the perch and return true; false when the player is gone or both shoulders are full.
+    pub(crate) fn claim_shoulder(&mut self, player: EntityUid) -> bool {
+        let Some(view) = self.level.player_view(player) else {
+            return false;
+        };
+        let free =
+            usize::from(view.shoulder_left.is_none()) + usize::from(view.shoulder_right.is_none());
+        let taken = self.tick_claims.as_ref().map_or(0, |claims| {
+            claims.perched.iter().filter(|&&uid| uid == player).count()
+        });
+        if taken >= free {
+            return false;
+        }
+        self.claims().perched.push(player);
+        true
+    }
+
+    /// 记下召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。
+    ///
+    /// Record that a golem summon landing marked `GOLEM_DETECTED_RECENTLY` on `villager`.
+    pub(crate) fn tell_golem(&mut self, villager: EntityUid) {
+        self.claims().golem_told.push(villager);
+    }
+
+    #[cold]
+    fn claims(&mut self) -> &mut TickClaims {
+        self.tick_claims.get_or_insert_with(Box::default)
     }
 
     /// `getMinY`。
@@ -1886,18 +2337,34 @@ impl<'a> World<'a> {
     /// `WATER_EVAPORATES` at `pos`: no biome changes it, so it is the dimension layer
     /// (true in the Nether). Read by buckets, ice, wet sponges and dripstone.
     pub fn water_evaporates(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.water_evaporates
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::WaterEvaporates,
+            dim,
+            dim.attributes.water_evaporates,
+            || self.level().clock_ticks(),
+        )
     }
 
-    /// `environmentAttributes().getValue(INCREASED_FIRE_BURNOUT, pos)` 的维度层：三个原版维度都是假。
-    /// 群系层（丛林、沼泽、红树林沼泽、蘑菇岛、几种山峰把它设成真）没有建模，那些群系里火
-    /// 烧掉旁边方块的机会按平原算。
-    ///
-    /// The dimension layer of `INCREASED_FIRE_BURNOUT`, false in all three vanilla
-    /// dimensions. The biome layer (jungles, swamps, mushroom fields and some peaks set it)
-    /// is not modelled; fire there burns neighbours at the plains odds.
-    pub fn increased_fire_burnout(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.increased_fire_burnout
+    /// 重生锚使用与重生时共用同一项属性。 / The anchor uses the same rule on click and respawn.
+    pub(crate) fn respawn_anchor_works(&self) -> bool {
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::RespawnAnchorWorks,
+            dim,
+            dim.attributes.respawn_anchor_works,
+            || self.level().clock_ticks(),
+        )
+    }
+
+    /// 在维度和群系值之上叠加时间线。 / Apply timelines over dimension and biome values.
+    pub fn increased_fire_burnout(&self, pos: BlockPos) -> bool {
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::IncreasedFireBurnout,
+            self.dimension(),
+            self.level().fire_burnout_base(pos),
+            || self.level().clock_ticks(),
+        )
     }
 
     /// `isInsideBuildHeight`。
@@ -2188,13 +2655,16 @@ impl<'a> World<'a> {
         let present = self.with_container_inner(
             pos,
             &mut |container| {
+                #[cfg(debug_assertions)]
                 let before = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(&*container));
+                #[cfg(debug_assertions)]
                 let after = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
+                #[cfg(debug_assertions)]
                 debug_assert_eq!(before, after, "peek_container 的回调只准读，不准写");
             },
             WakeMode::OnlyUnpack,
@@ -2223,10 +2693,9 @@ impl<'a> World<'a> {
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(container));
-                let after = (0..container.size())
+                changed = (0..container.size())
                     .map(|slot| container.get(slot))
-                    .collect::<Vec<_>>();
-                changed = after != before;
+                    .ne(before);
             },
             WakeMode::OnlyUnpack,
         );
@@ -2981,6 +3450,11 @@ impl<'a> World<'a> {
         self.level.player_views()
     }
 
+    /// 玩家快捷栏九格，见 [`crate::level::Level::player_hotbar`]。
+    pub(crate) fn player_hotbar(&self, uid: crate::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        self.level.player_hotbar(uid)
+    }
+
     /// `Entity.isInWaterOrRain()`，见 [`crate::level::Level::player_in_water_or_rain`]。
     pub fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.level.player_in_water_or_rain(player)
@@ -3031,6 +3505,59 @@ impl<'a> World<'a> {
         self.ready_riders.push(rider);
     }
 
+    /// 骑手跑自己的 `finalizeSpawn` 之前的骑士队列位置，交给 [`Self::spawn_detached_jockeys`]。
+    ///
+    /// The jockey queue position before a rider runs its own `finalizeSpawn`, for
+    /// [`Self::spawn_detached_jockeys`].
+    pub(crate) fn jockey_mark(&self) -> (usize, Option<EntityUid>) {
+        (self.jockeys.len(), self.existing_jockey_vehicle)
+    }
+
+    /// 骑手自己的 `finalizeSpawn` 掷中了鸡骑士、随后又 `startRiding` 别的坐骑：官方
+    /// `Entity.startRiding` 先 `stopRiding()`，新造的鸡（`finalizeSpawn(JOCKEY)`、
+    /// `setChickenJockey(true)`、`addFreshEntity`）空着留在世界里，附近找到的鸡也只是被下了车。
+    /// 这里把 `mark` 之后排进来的鸡照样生成、不骑，找到的旧鸡不再算坐骑。
+    ///
+    /// A rider whose own `finalizeSpawn` rolled a chicken jockey and then `startRiding`s
+    /// another mount: vanilla's `Entity.startRiding` calls `stopRiding()` first, so a fresh
+    /// chicken (`finalizeSpawn(JOCKEY)`, `setChickenJockey(true)`, `addFreshEntity`) stays in
+    /// the world empty and a found one is merely left. Chickens queued after `mark` spawn
+    /// unridden, and a found one no longer counts as the mount.
+    pub(crate) fn spawn_detached_jockeys(&mut self, mark: (usize, Option<EntityUid>)) {
+        let found = std::mem::replace(&mut self.existing_jockey_vehicle, mark.1);
+        // 开着生成钩子时，找到的鸡本来要等 `finish_jockeys` 才标成鸡骑士；这里补上。
+        // With spawn hooks on, a found chicken is normally marked in `finish_jockeys`.
+        if let Some(chicken) = found
+            && found != mark.1
+            && self.level.entity_hooks().mask & crate::entity::hooks::SPAWN != 0
+        {
+            self.mark_chicken_jockey(chicken);
+        }
+        if self.jockeys.len() <= mark.0 {
+            return;
+        }
+        let requests: Vec<_> = self.jockeys.drain(mark.0..).collect();
+        for request in requests {
+            let mut entity = self.prepare_entity(super::entity::Entity::by_mob_type(
+                request.kind,
+                request.position,
+            ));
+            super::entity::mob::spawn::snap_to(&mut entity, request.position, request.yaw, 0.0);
+            entity.with_mob(|me, mob| {
+                mob.y_head_rot = me.y_rot;
+                mob.y_body_rot = me.y_rot;
+            });
+            let reason = request
+                .reason
+                .unwrap_or(super::entity::mob::spawn::SpawnReason::Jockey);
+            super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
+            if request.kind == super::entity::mob::MobType::Chicken {
+                entity.with_mob(|_, mob| mob.chicken_jockey = true);
+            }
+            self.add_prepared_entity_with_reason(entity, reason.into());
+        }
+    }
+
     /// `Leashable.leashableLeashedTo(entity)`：以 `entity` 碰撞盒中心为中心、拴在它身上的
     /// 可拴实体。`entity` 可能正从表里借出，所以按它自己的碰撞盒定中心；每个实体按家段
     /// 只访问一次，跨段的不会重复。
@@ -3046,8 +3573,13 @@ impl<'a> World<'a> {
         )
     }
 
-    pub(crate) fn shear_for_dispenser(&mut self, pos: BlockPos, tool: &ItemStack) -> bool {
-        use crate::entity::mob::{self, MobType};
+    pub(crate) fn shear_for_dispenser(
+        &mut self,
+        dispenser: BlockPos,
+        pos: BlockPos,
+        tool: &ItemStack,
+    ) -> bool {
+        use crate::entity::mob;
         let area = crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
         let mut ids = Vec::new();
         self.level
@@ -3062,23 +3594,31 @@ impl<'a> World<'a> {
             };
             let snipped = entity
                 .with_leashable(|me, leash| mob::interact::shear_off_all(self, me, leash, None))
+                .flatten()
                 .unwrap_or(false);
-            let shear = !snipped
-                && entity.kind.mob().is_some_and(|mob| {
-                    !mob.is_dead_or_dying()
-                        && match mob.mob_type {
-                            MobType::Sheep => !mob.is_baby() && !mob::sheep::is_sheared(mob),
-                            MobType::Mooshroom => !mob.is_baby(),
-                            MobType::Bogged => !mob.bogged_sheared,
-                            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
-                            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
-                            // `SulfurCube.readyForShearing` only checks BODY.
-                            MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
-                            _ => false,
-                        }
-                });
+            let mut shear = !snipped
+                && entity
+                    .kind
+                    .mob()
+                    .is_some_and(mob::interact::ready_for_shearing);
+            // 世界方块事件（Paper 的 `BlockShearEntityEvent`）：先算出要掉的东西给监听方改；
+            // 拒绝时当成剪不了，接着看下一只。没人听时只测一位。
+            //
+            // The world block event gets the drops to edit first; a vetoed shear counts as
+            // unshearable and the next entity is tried. Unheard it costs one bit test.
+            let mut drops = None;
+            if shear && self.watches(crate::block_hooks::SHEAR) {
+                let mut offered = entity
+                    .with_mob(|me, mob| mob::interact::shear_drops(self, me, mob, tool))
+                    .unwrap_or_default();
+                if self.vetoes_shear(dispenser, id, tool.item, &mut offered) {
+                    shear = false;
+                } else {
+                    drops = Some(offered);
+                }
+            }
             if shear {
-                mob::interact::apply_shear(self, &mut entity, true, tool);
+                mob::interact::apply_shear(self, &mut entity, true, tool, drops);
                 crate::entity::leash_knot::shear_game_event(
                     self,
                     block_center_public(pos),
@@ -3086,7 +3626,7 @@ impl<'a> World<'a> {
                     false,
                 );
             }
-            self.level.put_entity(entity);
+            self.put_or_depart(entity);
             if shear || snipped {
                 return true;
             }
@@ -3107,6 +3647,21 @@ impl<'a> World<'a> {
                 && public.passengers.is_empty()
                 && public.vehicle.is_none()
             {
+                found.push(public.uid);
+            }
+        });
+        found
+    }
+
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`：表里碰到范围、
+    /// 还没移除的实体（按 uid）。玩家不在实体表里。
+    ///
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`: table entities
+    /// touching the box and not yet removed, by uid. Players are not in the table.
+    pub fn entity_ids_in(&self, area: crate::shape::Aabb) -> Vec<EntityUid> {
+        let mut found = Vec::new();
+        self.level.for_each_entity_in(area, &mut |public| {
+            if !public.removed {
                 found.push(public.uid);
             }
         });
@@ -3164,34 +3719,44 @@ impl<'a> World<'a> {
         });
     }
 
-    /// `entity.igniteForSeconds(seconds)`：剩余着火刻数取大的那个。生物和非生物实体都走
-    /// `remainingFireTicks`。
-    ///
-    /// `entity.igniteForSeconds(seconds)`.
-    pub fn ignite_entity(&mut self, target: EntityUid, ticks: i32) {
+    /// 箭和风弹在自己的命中处理中暂时离表，回到弹射物一侧才有完整身份。
+    /// During impact the projectile is detached. Defer the decision until its identity is available.
+    pub(crate) fn ignite_by_dragon(&mut self, target: EntityUid, ticks: i32, dragon: EntityUid) {
+        use crate::entity::hooks::{self, CombustCause};
         let landed = self.with_entity_mut(target, &mut |entity| {
-            entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            if !hooks::rejects_ignition(
+                || Subject::of(entity, entity.kind.entity_type()),
+                CombustCause::Dragon,
+                Some(dragon),
+                ticks,
+            ) {
+                entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            }
         });
         if !landed {
-            self.unlanded_ignites.push((target, ticks));
+            self.unlanded_ignites.push((target, ticks, dragon));
         }
     }
 
-    /// 取走给 `uid` 的、没点着的着火（取大的那个）：正在 tick 的实体（打中坐着的末影龙的箭、
-    /// 三叉戟）在 `hurt` 返回以后自己落地。
-    ///
-    /// Take the ignitions aimed at `uid` that found no target (the largest).
-    pub fn take_unlanded_ignite(&mut self, uid: EntityUid) -> Option<i32> {
-        let mut ticks = None;
-        self.unlanded_ignites.retain(|&(target, value)| {
-            if target == uid {
-                ticks = Some(ticks.map_or(value, |old: i32| old.max(value)));
-                false
-            } else {
-                true
+    pub(crate) fn finish_dragon_ignition(&mut self, entity: &mut Entity) {
+        if self.unlanded_ignites.is_empty() {
+            return;
+        }
+        let hooks = self.level.entity_hooks();
+        self.unlanded_ignites.retain(|&(target, ticks, dragon)| {
+            if target != entity.id {
+                return true;
             }
+            if !hooks.rejects_combust(
+                || Some(Subject::of(entity, entity.kind.entity_type())),
+                crate::entity::hooks::CombustCause::Dragon,
+                Some(dragon),
+                ticks,
+            ) {
+                entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            }
+            false
         });
-        ticks
     }
 
     /// 给一只已经进表的鸡设上 `Chicken.isChickenJockey`（Bamboo 里用它避免自然消失），
@@ -3498,10 +4063,20 @@ impl<'a> World<'a> {
     fn link_riding(&mut self, passenger: EntityUid, vehicle: EntityUid) {
         self.level.with_entity_mut(passenger, &mut |entity| {
             entity.vehicle = Some(vehicle);
+            super::entity::mob::shulker::on_start_riding(entity);
         });
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        // `AbstractHorse.addPassenger`：乘客转成载具的视角。
+        // `AbstractHorse.addPassenger`: the passenger snaps to the vehicle's view.
+        if let Some((y_rot, x_rot)) = view {
+            self.level.with_entity_mut(passenger, &mut |entity| {
+                super::entity::riding::abs_snap_rotation_to(entity, y_rot, x_rot);
+            });
+        }
     }
 
     /// 船或矿车已挂好乘客关系：发上车事件，再按 `Mob.startRiding` 解开生物的拴绳。
@@ -3584,9 +4159,14 @@ impl<'a> World<'a> {
         }
         me.vehicle = Some(vehicle);
         let passenger = me.id;
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        if let Some((y_rot, x_rot)) = view {
+            super::entity::riding::abs_snap_rotation_to(me, y_rot, x_rot);
+        }
         self.game_event(
             crate::game_event::GameEvent::EntityMount,
             public.position,
@@ -3653,6 +4233,23 @@ impl<'a> World<'a> {
     /// the default box top otherwise).
     pub(crate) fn mob_stop_riding(&mut self, me: &mut crate::entity::Entity) {
         self.stop_riding_with_reason(me, RideReason::Voluntary);
+    }
+
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]：乘客自己这一侧已经断开，载具名单里还有它
+    /// 时摘掉，并照 `Entity.removeVehicle` 在载具位置发 `ENTITY_DISMOUNT`。
+    ///
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]: the rider already let go; drop it from
+    /// the vehicle's list if still there and post `ENTITY_DISMOUNT` at the vehicle as
+    /// `Entity.removeVehicle` does.
+    pub(crate) fn leave_vehicle(&mut self, me: &crate::entity::Entity, vehicle: EntityUid) {
+        let mut listed = false;
+        self.level.with_entity_mut(vehicle, &mut |entity| {
+            listed = entity.passengers.contains(&me.id);
+            entity.passengers.remove_uid(me.id);
+        });
+        if listed {
+            self.rider_dismount_event(me.id, vehicle, dampens_vibrations(me));
+        }
     }
 
     /// 按实际解绑原因执行下车。 / Dismount with the cause of the relationship change.
@@ -3745,9 +4342,36 @@ impl<'a> World<'a> {
     pub(crate) fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
+    }
+
+    /// 玩家右键收获：`Block.dropFromBlockInteractLootTable` 求表，世界方块事件（Paper 的
+    /// `PlayerHarvestBlockEvent`）可以改或清空收获物，再逐个 `popResource`。监听方拒绝时
+    /// 返回假，什么都不掉。
+    ///
+    /// A player's harvest: evaluate the block-interact table, let the world block event edit
+    /// or clear the items, then pop each. Returns false when a listener refuses.
+    pub(crate) fn harvest(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        player: crate::entity::EntityUid,
+        hand: mc_bamboo_core::Hand,
+    ) -> bool {
+        self.note_access(pos, true);
+        let mut items = self
+            .level
+            .block_interact_loot(table, state, pos, Some(player));
+        if self.vetoes_harvest(player, pos, state, hand, &mut items) {
+            return false;
+        }
+        for stack in items {
+            self.pop_resource(pos, stack);
+        }
+        true
     }
 
     /// `Block.getDrops`，见 [`Level::block_loot_drops`]。
@@ -3801,11 +4425,16 @@ impl<'a> World<'a> {
         {
             self.note_access(pos, true);
             let sampled = spec.sample(self.random());
-            let amount = if spec.uses_tool_enchantments() {
+            let mut amount = if spec.uses_tool_enchantments() {
                 self.level.process_block_experience(tool, sampled)
             } else {
                 sampled
             };
+            // 世界方块事件（Paper 的 `BlockExpEvent`）可以改经验值，不能拒绝；改成零就不掉。
+            // Listeners may edit the amount (zero drops none); the event cannot be vetoed.
+            if amount > 0 {
+                self.adjust_experience(pos, state, &mut amount);
+            }
             // `tryDropExperience` 只在值大于 0 时调 `popExperience`；刷怪笼的值至少 15。
             // `popExperience` 再看 `BLOCK_DROPS`。
             //
@@ -4026,6 +4655,45 @@ impl<'a> World<'a> {
     pub fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.note_access(pos, true);
         self.level.set_jukebox_playing(pos, playing);
+    }
+
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    pub fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.level.playing_jukeboxes()
+    }
+
+    /// 写一台在放的唱片机的 `ticksSinceSongStarted`。
+    ///
+    /// Write a playing jukebox's `ticksSinceSongStarted`.
+    pub fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.note_access(pos, true);
+        self.level.set_jukebox_ticks(pos, ticks);
+    }
+
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_powered(pos)
+    }
+
+    /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
+    pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
+    pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_triggered(pos)
+    }
+
+    /// 设 `TestBlockEntity.triggered`。 / Set `TestBlockEntity.triggered`.
+    pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_triggered(pos, triggered);
     }
 
     pub fn crafter_disabled(&self, pos: BlockPos) -> u16 {
@@ -4412,6 +5080,15 @@ impl<'a> World<'a> {
         true
     }
 
+    /// 导航在放置回调完成、邻居更新之前收到碰撞变化。重放也在这个时点通知。
+    /// Notify after placement and before neighbour updates, including during replay.
+    pub(crate) fn notify_navigation(&mut self, pos: BlockPos, old: BlockState, new: BlockState) {
+        if self.level.begin_navigation_update(pos, old, new) {
+            crate::entity::mob::navigation::block_changed(self, pos, old, new);
+            self.level.end_navigation_update();
+        }
+    }
+
     /// `Level.setBlock` 在 `LevelChunk.setBlockState` 之后的部分。
     fn after_block_changed(
         &mut self,
@@ -4421,6 +5098,9 @@ impl<'a> World<'a> {
         flags: u32,
         limit: u32,
     ) {
+        if flags & UPDATE_CLIENTS != 0 {
+            self.notify_navigation(pos, old, state);
+        }
         if flags & UPDATE_NEIGHBORS != 0 {
             self.update_neighbors_at(pos, old.block());
             if state.has_analog_output_signal() {
@@ -4451,6 +5131,11 @@ impl<'a> World<'a> {
         let old = self.block_state(pos);
         if old == state {
             return None;
+        }
+        if let Some(capture) = &mut self.capture
+            && !capture.iter().any(|&(at, _)| at == pos)
+        {
+            capture.push((pos, old));
         }
         let block_changed = !old.is_same_block(state);
         let drops_own_contents = block_changed
@@ -4621,7 +5306,11 @@ impl<'a> World<'a> {
         }
         state.spawn_destroy_particles(self, pos);
         if drop {
-            self.drop_resources_by(state, pos, breaker.map(|entity| entity.kind.entity_type()));
+            self.drop_resources_from(
+                state,
+                pos,
+                breaker.map(|entity| (entity.id, entity.kind.entity_type())),
+            );
         }
         let fluid = self.fluid_state(pos);
         let removed = self.set_block_limited(pos, fluid.legacy_block(), UPDATE_ALL, limit);
@@ -4686,8 +5375,34 @@ impl<'a> World<'a> {
         pos: BlockPos,
         breaker_type: Option<i32>,
     ) {
+        self.drop_resources_from(state, pos, breaker_type.map(|kind| (0, kind)));
+    }
+
+    /// [`Self::drop_resources_by`] 带上破坏者的编号：掉落物先交给世界方块事件
+    /// （[`crate::block_hooks::BlockChange::Drop`]），有破坏者时原因是实体，否则是方块逻辑。
+    /// 编号为零表示只知道类型。
+    ///
+    /// [`Self::drop_resources_by`] with the breaker's id: drops go to the world block event
+    /// first, as an entity cause with a breaker and a block cause otherwise. Id zero means
+    /// only the type is known.
+    fn drop_resources_from(
+        &mut self,
+        state: BlockState,
+        pos: BlockPos,
+        breaker: Option<(crate::entity::EntityUid, i32)>,
+    ) {
         if let Some(drop_state) = self.effective_drop_state(state, pos) {
-            for stack in self.block_loot_drops(drop_state, pos, breaker_type) {
+            let mut stacks = self.block_loot_drops(drop_state, pos, breaker.map(|(_, kind)| kind));
+            if self.watches(crate::block_hooks::DROP) {
+                let entity = breaker.map(|(uid, _)| uid).filter(|&uid| uid != 0);
+                let cause = if breaker.is_some() {
+                    crate::block_hooks::DropCause::Entity
+                } else {
+                    crate::block_hooks::DropCause::Block
+                };
+                self.adjust_drops(None, entity, pos, state, cause, &mut stacks);
+            }
+            for stack in stacks {
                 self.pop_resource(pos, stack);
             }
         }
@@ -4874,15 +5589,21 @@ impl<'a> World<'a> {
     /// `CollectingNeighborUpdater.addAndRun`。
     fn add_and_run(&mut self, pos: BlockPos, update: NeighborUpdate) {
         let running_already = self.updates.count > 0;
-        let too_many = self.updates.count >= MAX_CHAINED_NEIGHBOR_UPDATES;
-        self.updates.count += 1;
+        if !running_already {
+            self.updates.limit = self.level.max_chained_neighbor_updates();
+        }
+        // 官方 `maxChainedNeighborUpdates >= 0 && count >= maxChainedNeighborUpdates`。
+        // Vanilla `maxChainedNeighborUpdates >= 0 && count >= maxChainedNeighborUpdates`.
+        let limit = u32::try_from(self.updates.limit).ok();
+        let too_many = limit.is_some_and(|limit| self.updates.count >= limit);
+        self.updates.count = self.updates.count.saturating_add(1);
         if !too_many {
             if running_already {
                 self.updates.added_this_layer.push(update);
             } else {
                 self.updates.stack.push(update);
             }
-        } else if self.updates.count - 1 == MAX_CHAINED_NEIGHBOR_UPDATES {
+        } else if limit == Some(self.updates.count - 1) {
             error!(
                 "Too many chained neighbor updates. Skipping the rest. First skipped position: {} {} {}",
                 pos.x, pos.y, pos.z
@@ -4902,6 +5623,31 @@ impl<'a> World<'a> {
                 ..
             } = &mut self.updates;
             stack.extend(added_this_layer.drain(..).rev());
+            if self.debug_neighbors
+                && let Some(top) = stack.last()
+                && let Some(debug) = self
+                    .level
+                    .game_event_listeners_mut()
+                    .and_then(|table| table.debug.as_mut())
+            {
+                use crate::game_event::registry::DebugEvent::Neighbor;
+                // 每次回到栈顶都报告整个多邻居更新，包括已走过的方向。
+                // Report all directions on every return to the top of the stack.
+                match *top {
+                    NeighborUpdate::Shape { pos, .. }
+                    | NeighborUpdate::Simple { pos, .. }
+                    | NeighborUpdate::Full { pos, .. } => debug.pending.push(Neighbor(pos)),
+                    NeighborUpdate::Multi {
+                        source_pos, skip, ..
+                    } => {
+                        for dir in NEIGHBOR_UPDATE_ORDER {
+                            if Some(dir) != skip {
+                                debug.pending.push(Neighbor(source_pos.relative(dir)));
+                            }
+                        }
+                    }
+                }
+            }
             self.run_top_update();
         }
         // 两张表这时都是空的，只清计数；容量留给这个 `World` 里的下一批更新。
@@ -5017,7 +5763,18 @@ impl<'a> World<'a> {
     /// Spawns one fired arrow: the id and random seed first (the UUID draw of the
     /// official constructor), then the spread of `Projectile.shoot`.
     pub fn spawn_arrow_shot(&mut self, shot: crate::entity::arrow::ArrowShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_arrow(&shot));
+        let configured = Entity::configured_arrow(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
+        if entity.remaining_fire_ticks > 0
+            && self.level.entity_hooks().rejects_combust(
+                || Some(Subject::of(&entity, entity.kind.entity_type())),
+                crate::entity::hooks::CombustCause::Enchantment,
+                shot.owner,
+                entity.remaining_fire_ticks,
+            )
+        {
+            entity.remaining_fire_ticks = 0;
+        }
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -5033,7 +5790,8 @@ impl<'a> World<'a> {
     /// `Projectile.spawnProjectileFromRotation(ThrownTrident::new, ...)`: like an
     /// arrow it goes through `prepare` (seed / UUID), then shoots by rotation.
     pub fn spawn_trident_shot(&mut self, shot: crate::entity::arrow::TridentShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_trident(&shot));
+        let configured = Entity::configured_trident(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -5048,12 +5806,8 @@ impl<'a> World<'a> {
         self.level.prepare_entity(entity)
     }
 
-    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。只查这个世界能看到的岛，
-    /// 不像读盘交付那样跨岛、跨维度（见 README 已知限制）。
-    ///
-    /// Restore anger while loading entity data, before its first insertion. Only the
-    /// islands this world can see are searched, unlike disk delivery, which crosses
-    /// islands and dimensions (see the README limits).
+    /// 入表前恢复仇恨目标。本岛优先，再按维度登记解析远端活物。
+    /// Resolve anger before admission, checking local views before remote living identities.
     pub fn restore_loaded_anger(&self, entity: &mut Entity) {
         if !entity
             .kind
@@ -5069,6 +5823,7 @@ impl<'a> World<'a> {
                     .find(|player| player.uuid == Some(uuid))
                     .map(crate::entity::mob::neutral::LoadedTarget::player)
                     .or_else(|| self.level.loaded_anger_target(&uuid))
+                    .or_else(|| self.level.entities_table().spawn_anger_target(&uuid))
             });
             mob.prepare_loaded_anger(self.game_time(), self.difficulty_id(), found);
             crate::entity::mob::neutral::finish_read(me, mob);
@@ -5115,7 +5870,20 @@ impl<'a> World<'a> {
         pos: BlockPos,
         range: f64,
     ) -> Vec<crate::level::TrialSpawnerPlayer> {
-        self.level.trial_spawner_players(pos, range)
+        let mut players = self.level.trial_spawner_players(pos, range);
+        // 游戏层在这批方块实体跑完后才落地效果。后一个笼子要看到前一个笼子已转换的试炼之兆。
+        // Effects are applied after this batch. A later spawner must see an earlier conversion.
+        for player in &mut players {
+            if player.bad_omen_amplifier.is_some()
+                && self.effects.iter().rev().any(|effect| {
+                    matches!(effect, Effect::TrialSpawnerTransformBadOmen { player: uuid, .. } if *uuid == player.uuid)
+                })
+            {
+                player.bad_omen_amplifier = None;
+                player.trial_omen = true;
+            }
+        }
+        players
     }
 
     /// `SpawnData.entityToSpawn` 一步到位的路径（试炼刷怪笼用）：按 `entity_tag`
@@ -5125,6 +5893,13 @@ impl<'a> World<'a> {
     /// The one-shot `SpawnData.entityToSpawn` path (used by the trial spawner):
     /// build the entity from `entity_tag`, `snapTo`, then commit via
     /// [`Self::commit_spawn_data_entity`] and return its UUID.
+    ///
+    /// `spawner` 是刷出它的试炼刷怪笼格，世界方块事件（Paper 的
+    /// `TrialSpawnerSpawnEvent`）拒绝时不刷、返回 `None`。
+    ///
+    /// `spawner` is the trial spawner's cell; a vetoed world block event (Paper's
+    /// `TrialSpawnerSpawnEvent`) spawns nothing and returns `None`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_from_spawn_data(
         &mut self,
         entity_tag: &Tag,
@@ -5133,21 +5908,35 @@ impl<'a> World<'a> {
         pitch: f32,
         reason: crate::entity::mob::spawn::SpawnReason,
         equipment: Option<&Tag>,
+        spawner: BlockPos,
     ) -> Option<[u8; 16]> {
         use crate::entity::mob::{MobType, nbt::load_into, spawn::snap_to};
         let id = crate::archive::tag::field(entity_tag, "id").and_then(|value| match value {
             Tag::String(text) if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })?;
-        let kind = MobType::by_name(id)?;
-        let is_id_only = matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1);
+        let Some(kind) = MobType::by_name(id) else {
+            let mut entity =
+                crate::archive::entity::prepare_nonmob(self, entity_tag, position).ok()??;
+            snap_to(&mut entity, position, yaw, pitch);
+            if self.vetoes_spawner_spawn(spawner, &entity, true) {
+                return None;
+            }
+            let uuid = entity.uuid;
+            let uid =
+                crate::entity::mob::spawn::add_spawner_entity(self, entity, entity_tag, reason);
+            return (uid >= 0).then_some(uuid);
+        };
         let mut entity = self.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
         if load_into(&mut entity, entity_tag).is_err() {
             return None;
         }
         snap_to(&mut entity, position, yaw, pitch);
+        if self.vetoes_spawner_spawn(spawner, &entity, true) {
+            return None;
+        }
         let (uuid, uid) =
-            self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment);
+            self.commit_spawn_data_entity(entity, kind, entity_tag, reason, true, equipment);
         (uid >= 0).then_some(uuid)
     }
 
@@ -5166,27 +5955,30 @@ impl<'a> World<'a> {
         &mut self,
         mut entity: Entity,
         kind: crate::entity::mob::MobType,
-        is_id_only: bool,
+        entity_tag: &Tag,
         reason: crate::entity::mob::spawn::SpawnReason,
         persistent: bool,
         equipment: Option<&Tag>,
     ) -> ([u8; 16], crate::entity::EntityUid) {
-        use crate::entity::mob::spawn::finalize_spawn;
-        if is_id_only {
-            finalize_spawn(self, kind, &mut entity, reason);
+        use crate::entity::mob::spawn;
+        let mob = kind.is_mob_class();
+        if mob
+            && matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1 && entries[0].0 == "id")
+        {
+            spawn::finalize_spawn(self, kind, &mut entity, reason);
         }
-        if persistent {
+        if mob && persistent {
             entity.with_mob(|_, mob| mob.persistence_required = true);
         }
-        if let Some(equipment) = equipment {
+        if mob && let Some(equipment) = equipment {
             let dropped = self.level.equip_mob(&mut entity, equipment);
             // `equipItemIfPossible` 里被换掉的旧装备按掉落几率掉出来。
             for stack in dropped {
-                self.spawn_at_location(entity.position, stack);
+                self.drop_from_entity(&entity, entity.position, stack);
             }
         }
         let uuid = entity.uuid;
-        let uid = self.add_prepared_entity_with_reason(entity, reason.into());
+        let uid = spawn::add_spawner_entity(self, entity, entity_tag, reason);
         if uid >= 0 {
             self.finish_jockeys(uid);
         }
@@ -5194,8 +5986,34 @@ impl<'a> World<'a> {
     }
 
     /// 见 [`Level::trial_spawner_eject_reward`]。
+    ///
+    /// 世界方块事件（Paper 的 `BlockDispenseLootEvent`）有人听时先只算物品，交给监听方改、
+    /// 清空或拒绝，再由这里照官方的取数生成实体；拒绝或清空时返回假，和官方奖励为空一样。
+    ///
+    /// With a world block listener (Paper's `BlockDispenseLootEvent`) the items are resolved
+    /// first and offered for editing, clearing or vetoing, then spawned here with vanilla's
+    /// draws; a veto or empty list returns false, like vanilla's empty reward.
     pub fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        self.level.trial_spawner_eject_reward(pos, loot_table)
+        if !self.watches(crate::block_hooks::LOOT) {
+            return self.level.trial_spawner_eject_reward(pos, loot_table);
+        }
+        let Some(mut items) = self.level.trial_spawner_reward_items(pos, loot_table) else {
+            return false;
+        };
+        if items.is_empty() || self.vetoes_loot(None, pos, true, &mut items) || items.is_empty() {
+            return false;
+        }
+        let position = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 1.2 - 0.125,
+            f64::from(pos.z) + 0.5,
+        );
+        for stack in items {
+            let velocity = crate::behaviour::trial_spawner::reward_velocity(self.random());
+            let uid = self.spawn_entity(Entity::ground_item(position, stack));
+            self.with_entity_mut(uid, &mut |entity| entity.delta = velocity);
+        }
+        true
     }
 
     /// 见 [`Level::trial_spawner_dispensing`]。
@@ -5270,6 +6088,20 @@ impl<'a> World<'a> {
             state
         };
         let entity = Entity::falling_block(pos, falling);
+        // 世界方块事件（Paper 在 `FallingBlockEntity.fall` 里问 `EntityChangeBlockEvent`）：
+        // 有人听时先构造好实体（分到编号）再问，拒绝时方块不动、实体不进世界，返回 -1。
+        //
+        // With a listener the entity is constructed first (taking its id) and Paper's
+        // `EntityChangeBlockEvent` asked; a veto leaves the block and returns -1.
+        if self.watches(crate::block_hooks::ENTITY_CHANGE) {
+            let entity = self.prepare_entity(entity);
+            let fluid = state.fluid().legacy_block();
+            if self.vetoes_entity_change(entity.id, pos, fluid) {
+                return -1;
+            }
+            self.set_block_and_update(pos, fluid);
+            return self.add_prepared_entity(entity);
+        }
         self.set_block_and_update(pos, state.fluid().legacy_block());
         self.spawn_entity(entity)
     }
@@ -5379,10 +6211,11 @@ impl<'a> World<'a> {
     pub(crate) fn resolve_player_attacker(
         &self,
         source: crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
     ) -> crate::entity::mob::DamageSource {
         if source.attacker_is_player
             && let Some(uid) = source.attacker
-            && let Some(player) = self.level.player_mob_attack(uid)
+            && let Some(player) = self.level.player_mob_attack(uid, &source, victim)
         {
             return source.with_player_mob_attack(player);
         }
@@ -5399,15 +6232,26 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
-        use crate::entity::hooks::{DEATH, HURT};
-        if self.level.entity_hooks().mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
+        self.hurt_mob_with_actor(id, source, amount, None)
+    }
+
+    // 近战落地期间攻击者还没放回实体表，临时借用它的视线，不扩大每个伤害源。
+    // During melee commit the attacker is out of the store. Borrow its aim for this call only.
+    pub(crate) fn hurt_mob_with_actor(
+        &mut self,
+        id: i32,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
+    ) -> bool {
+        if self.level.entity_hooks().mask & crate::entity::hooks::DAMAGE_EVENTS != 0 {
             return self
                 .level
                 .entity_hooks()
                 .clone()
-                .scope(|| self.hurt_mob_inner(id, source, amount));
+                .scope(|| self.hurt_mob_inner(id, source, amount, actor));
         }
-        self.hurt_mob_inner(id, source, amount)
+        self.hurt_mob_inner(id, source, amount, actor)
     }
 
     fn hurt_mob_inner(
@@ -5415,6 +6259,7 @@ impl<'a> World<'a> {
         id: i32,
         mut source: crate::entity::mob::DamageSource,
         amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
     ) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return self.hurt_dragon_part(id, source, amount);
@@ -5445,7 +6290,13 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::shulker_bullet::hurt(self, id);
         }
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if matches!(entity.kind, crate::entity::EntityKind::Item(_)) {
             self.level.put_entity(entity);
             let griefing_blocked = !self.block_game_rules().mob_griefing
@@ -5468,7 +6319,7 @@ impl<'a> World<'a> {
                 source.creative_player || source.kind.bypasses_invulnerability(),
                 &source,
             );
-            self.level.put_entity(entity);
+            self.put_or_depart(entity);
             return hurt;
         }
         // `FallingBlockEntity.hurtServer`：`isInvulnerableToBase` 不成立就 `markHurt`，总是返回假。
@@ -5491,11 +6342,13 @@ impl<'a> World<'a> {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
             entity
                 .with_mob(|me, mob| {
-                    crate::entity::mob::living::hurt_server(me, mob, &mut ctx, source, amount)
+                    crate::entity::mob::living::hurt_server_with_actor(
+                        me, mob, &mut ctx, source, amount, actor,
+                    )
                 })
                 .unwrap_or(false)
         };
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         hurt
     }
 
@@ -5560,12 +6413,31 @@ impl<'a> World<'a> {
             }) = projectile
             && let EntityKind::Minecart(cart) = &entity.kind
         {
-            if tnt_explodes {
-                let radius = (f64::from(cart.explosion_power)
+            let radius = tnt_explodes.then(|| {
+                (f64::from(cart.explosion_power)
                     + f64::from(cart.explosion_speed_factor)
                         * entity.random.next_double()
                         * 1.5
-                        * speed_sqr.sqrt().min(5.0)) as f32;
+                        * speed_sqr.sqrt().min(5.0)) as f32
+            });
+            // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 熄掉引信（-1），接着按
+            // 普通伤害走 `super.hurtServer`。
+            // The plugin event: refused, the fuse goes out (-1) as in Paper and the ordinary
+            // `super.hurtServer` damage follows.
+            let refused = radius.is_some_and(|radius| {
+                self.watches(crate::block_hooks::EXPLOSION_PRIME)
+                    && self.vetoes_explosion_prime(
+                        &entity.clone().split().public,
+                        pos,
+                        radius,
+                        false,
+                    )
+            });
+            if refused {
+                if let EntityKind::Minecart(cart) = &mut entity.kind {
+                    cart.fuse = -1;
+                }
+            } else if let Some(radius) = radius {
                 entity.discard();
                 self.depart_taken_entity(&entity);
                 // 爆炸引用移除前的来源状态；此时整行已离表，可直接消耗。
@@ -5574,8 +6446,7 @@ impl<'a> World<'a> {
                 exploding.removed = false;
                 self.explode_minecart(pos, radius, Box::new(exploding), source.attacker);
                 return true;
-            }
-            if cart.fuse >= 0 {
+            } else if cart.fuse >= 0 {
                 entity.discard();
                 self.depart_taken_entity(&entity);
                 return true;
@@ -5652,12 +6523,15 @@ impl<'a> World<'a> {
             0
         };
         let mut leash = None;
+        let watched = self.level.entity_hooks().mask & crate::entity::hooks::DROP_ITEM != 0;
+        let mut drop_source = None;
         let mut drop_stack = None;
         let mut passengers = None;
         self.with_entity_mut(id, &mut |entity| {
             leash = entity
                 .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
                 .flatten();
+            drop_source = watched.then(|| crate::entity::hooks::drop_subject(entity));
             drop_stack = match &entity.kind {
                 EntityKind::Boat(boat) => Some(boat.drop_stack()),
                 EntityKind::Minecart(cart) => Some(cart.drop_stack()),
@@ -5696,7 +6570,7 @@ impl<'a> World<'a> {
         );
         if self.block_game_rules().entity_drops {
             if let Some(stack) = drop_stack {
-                self.spawn_at_location(pos, stack);
+                self.drop_from_snapshot(drop_source, pos, stack);
             }
             // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数），
             // 直接伤害者是玩家时再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
@@ -5812,7 +6686,7 @@ impl<'a> World<'a> {
             &mut entity,
             &mut crate::entity::ctx::PreciseCtx::new(self, id),
         );
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         Some(result)
     }
 
@@ -5852,7 +6726,13 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(owner) else {
             return false;
         };
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if crate::entity::hooks::rejects_damage(&entity, &source, amount) {
             self.level.put_entity(entity);
             return false;
@@ -5865,7 +6745,7 @@ impl<'a> World<'a> {
                 })
                 .unwrap_or(false)
         };
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         hurt
     }
 
@@ -5880,7 +6760,11 @@ impl<'a> World<'a> {
         request: &crate::entity::mob::interact::MobInteractRequest,
     ) -> crate::entity::mob::interact::MobInteraction {
         if self.level.entity_hooks().mask
-            & (crate::entity::hooks::TAME | crate::entity::hooks::TARGET)
+            & (crate::entity::hooks::TAME
+                | crate::entity::hooks::TARGET
+                | crate::entity::hooks::POTION
+                | crate::entity::hooks::DYE
+                | crate::entity::hooks::LOVE)
             != 0
         {
             return self
@@ -5902,6 +6786,8 @@ impl<'a> World<'a> {
         };
         let thundering = self.is_thundering();
         let now = self.game_time();
+        // 玩家剪毛事件给的掉落，剪的时候用。 / The player shear event's drops, used by the cut.
+        let mut player_drops: Option<Vec<ItemStack>> = None;
         let outcome = entity
             .with_leashable(|me, mob| {
                 // 尸壳骆驼、僵尸马和鹦鹉螺类的 `interact` 先标持久，再交给父类。
@@ -5917,18 +6803,26 @@ impl<'a> World<'a> {
                 {
                     mob.persistence_required = true;
                 }
-                // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
-                // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
-                // 拴绳分支，最后 `mobInteract`。
-                // `Mob.interact`: while alive, the spawn-egg branch of
-                // `checkAndHandleImportantInteractions` (`spawnOffspringFromSpawnEgg`)
-                // runs first, then the leash branch of `Entity.interact`, then
-                // `mobInteract`.
-                if crate::dispense::is_spawn_egg(request.held.item)
+                // 命名牌和刷怪蛋先于拴绳处理。
+                // Mob.checkAndHandleImportantInteractions runs before leash interactions.
+                let naming = request.held.item == mc_bamboo_data::items::NAME_TAG;
+                if (naming || crate::dispense::is_spawn_egg(request.held.item))
                     && let Some(mob) = mob.mob_mut()
                     && crate::entity::mob::living::is_alive(me, mob)
-                    && let Some(outcome) =
+                    && let Some(outcome) = if naming {
+                        use crate::block_hooks::{BlockChange, NAME};
+                        crate::entity::mob::interact::name_tag(mob, request, |name| {
+                            self.watches(NAME)
+                                && self.vetoes(BlockChange::Name {
+                                    player: request.player_uid,
+                                    entity: me.id,
+                                    at: me.position,
+                                    name,
+                                })
+                        })
+                    } else {
                         crate::entity::mob::spawn::spawn_from_egg(self, me, mob, request)
+                    }
                 {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,
@@ -5960,6 +6854,30 @@ impl<'a> World<'a> {
                     crate::entity::mob::MobType::ArmorStand
                         | crate::entity::mob::MobType::Mannequin
                 );
+                // 世界方块事件（Paper 的 `PlayerShearEntityEvent`）：拿剪刀对着能剪的生物时，
+                // 先算出要掉的东西给监听方改；拒绝时什么都不发生，返回 `PASS`。没人听时只测一位。
+                //
+                // The world block event: shears on a shearable mob first offer the drops for
+                // editing; a refusal does nothing and passes. Unheard it costs one bit test.
+                if request.held.item == mc_bamboo_data::items::SHEARS
+                    && self.watches(crate::block_hooks::PLAYER_SHEAR)
+                    && mob.mob_type != crate::entity::mob::MobType::Armadillo
+                    && crate::entity::mob::interact::ready_for_shearing(mob)
+                {
+                    let mut drops =
+                        crate::entity::mob::interact::shear_drops(self, me, mob, &request.held);
+                    if self.vetoes_player_shear(
+                        request.player_uid,
+                        me.id,
+                        me.position,
+                        request.held.item,
+                        request.hand,
+                        &mut drops,
+                    ) {
+                        return crate::entity::mob::interact::MobInteraction::pass();
+                    }
+                    player_drops = Some(drops);
+                }
                 let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -6022,19 +6940,31 @@ impl<'a> World<'a> {
                 &request.held,
             );
         } else if outcome.shear {
-            crate::entity::mob::interact::apply_shear(self, &mut entity, false, &request.held);
+            crate::entity::mob::interact::apply_shear(
+                self,
+                &mut entity,
+                false,
+                &request.held,
+                player_drops.take(),
+            );
             if !outcome.damage_held {
                 crate::durability::hurt_hand(self, request.hand, 1);
             }
         }
-        if let Some(stack) = outcome.drop_stack.clone() {
+        if let Some(drops) = player_drops.take() {
+            // 硫磺方块怪：玩家剪毛事件给的掉落代替原来吐出的身体装备。
+            // A sulfur cube: the player shear event's drops replace the spat-out body item.
+            for stack in drops {
+                self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
+            }
+        } else if let Some(stack) = outcome.drop_stack.clone() {
             // `Entity.spawnAtLocation(stack, offset)`：按偏移生成一件掉落物。
             // `Entity.spawnAtLocation(stack, offset)`: drop at the mob plus offset.
-            self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+            self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
         }
         // `Allay.mobInteract` 空手取回物品：背包里的东西按 `BehaviorUtils.throwItem` 扔出。
         for stack in &outcome.thrown_stacks {
-            self.spawn_at_location(entity.position, stack.clone());
+            self.drop_from_entity(&entity, entity.position, stack.clone());
         }
         if outcome.duplicate_allay {
             // `Allay.duplicateAllay()`：同一位置、持久、两只都是 6000 刻冷却。
@@ -6067,15 +6997,11 @@ impl<'a> World<'a> {
             crate::durability::hurt_hand(self, request.hand, 1);
         }
         if outcome.discard {
-            // `Bucketable.bucketMobPickup` 的 `pickupEntity.discard()`：不 `put` 回来
-            // 就等于从表里拿掉，攒下的事件留给同步层。
-            // `pickupEntity.discard()`: leaving it out of the table removes it; keep
-            // the events it queued for the sync layer.
             entity.discard_with_reason(crate::entity::hooks::RemoveReason::Bucket);
-            self.level.keep_departed_mob_events(&entity);
-        } else {
-            self.level.put_entity(entity);
         }
+        // 剪哞菇时转换过程已经丢弃了原实体。
+        // Shearing a mooshroom already discarded the original during conversion.
+        self.put_or_depart(entity);
         if let Some(amount) = outcome.self_hurt {
             // 鹦鹉吃曲奇：`hurtServer(playerAttack, Float.MAX_VALUE)`。
             // A parrot eating a cookie: `hurtServer(playerAttack, Float.MAX_VALUE)`.
@@ -6144,7 +7070,7 @@ impl<'a> World<'a> {
             })
             .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);
         if let Some(stack) = outcome.drop_stack.clone() {
-            self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+            self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
         }
         self.level.put_entity(entity);
         outcome
@@ -6175,25 +7101,33 @@ impl<'a> World<'a> {
         self.level.put_entity(entity);
 
         // 剪刀分支：`shearOffAllLeashConnections` → `dropAllLeashConnections(player)`。
-        if held.item == mc_bamboo_data::items::SHEARS
-            && crate::entity::leash_knot::drop_all_leashed_to(self, id)
-        {
-            crate::entity::leash_knot::shear_game_event(
+        if held.item == mc_bamboo_data::items::SHEARS {
+            match crate::entity::leash_knot::cut_leads(
                 self,
-                crate::entity::leash_knot::knot_position(pos),
-                Some(player_uid),
-                sneaking,
-            );
-            crate::durability::hurt_hand(self, hand, 1);
-            self.play_sound(
-                crate::entity::leash_knot::knot_position(pos),
-                mc_bamboo_data::sound_event("minecraft:item.shears.snip"),
-                sounds::PLAYERS,
-                1.0,
-                1.0,
-                false,
-            );
-            return InteractionResult::Success;
+                id,
+                Some((player_uid, crate::entity::leash_knot::knot_position(pos))),
+            ) {
+                None => return InteractionResult::Pass,
+                Some(false) => {}
+                Some(true) => {
+                    crate::entity::leash_knot::shear_game_event(
+                        self,
+                        crate::entity::leash_knot::knot_position(pos),
+                        Some(player_uid),
+                        sneaking,
+                    );
+                    crate::durability::hurt_hand(self, hand, 1);
+                    self.play_sound(
+                        crate::entity::leash_knot::knot_position(pos),
+                        mc_bamboo_data::sound_event("minecraft:item.shears.snip"),
+                        sounds::PLAYERS,
+                        1.0,
+                        1.0,
+                        false,
+                    );
+                    return InteractionResult::Success;
+                }
+            }
         }
         crate::entity::leash_knot::interact(self, id, pos, player_uid, player_uuid, sneaking)
     }
@@ -6268,14 +7202,14 @@ impl<'a> World<'a> {
     }
 
     /// `Creeper.killedEntity`：`shouldDropLoot`（`doMobLoot`）、还没掉过头颅时，受害者
-    /// `dropFromLootTable(CHARGED_CREEPER)`；真掉出东西（`spawnAtLocation`）才记下
-    /// `droppedSkulls`。
+    /// `dropFromLootTable(CHARGED_CREEPER)`；尝试生成后就标记，取消掉物也会用掉机会。
     ///
     /// `Creeper.killedEntity`: with `shouldDropLoot` (`doMobLoot`) and no head dropped yet,
     /// the victim rolls `dropFromLootTable(CHARGED_CREEPER)`; `droppedSkulls` is set only
-    /// once something actually spawns.
+    /// after the spawn attempt, even if the drop is vetoed.
     pub(crate) fn drop_charged_creeper_skull(
         &mut self,
+        victim: &Entity,
         creeper: EntityUid,
         request: crate::entity::mob::EntityLootRequest,
     ) {
@@ -6285,7 +7219,7 @@ impl<'a> World<'a> {
         let origin = request.origin;
         let stacks = self.level.entity_loot_drops(request);
         for stack in stacks {
-            self.spawn_at_location(origin, stack);
+            self.drop_from_entity(victim, origin, stack);
             if !self.dropped_skull_creepers.contains(&creeper) {
                 self.dropped_skull_creepers.push(creeper);
             }
@@ -6304,9 +7238,17 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
-        let found = entity
-            .with_mob(|_, mob| crate::entity::mob::living::add_effect(mob, instance))
-            .unwrap_or(false);
+        let apply = || {
+            entity
+                .with_mob(|_, mob| crate::entity::mob::living::add_effect(mob, instance))
+                .unwrap_or(false)
+        };
+        let hooks = self.level.entity_hooks();
+        let found = if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks.scope(apply)
+        } else {
+            apply()
+        };
         self.level.put_entity(entity);
         found
     }
@@ -6371,22 +7313,124 @@ impl<'a> World<'a> {
     /// mob target, with the attacker's direction and strength. This is the second
     /// knockback, on top of the default one inside `hurtServer`.
     pub fn knockback_mob(&mut self, id: i32, strength: f64, dx: f64, dz: f64) -> bool {
+        self.knockback_mob_from(id, strength, (dx, dz), None, 0.0, false)
+    }
+
+    /// 保留攻击者视线和伤害，供带方块的硫磺立方体计算受击方向和力度。
+    /// Retain the attacker's aim and damage for the impulse on a loaded sulfur cube.
+    pub fn knockback_mob_from(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        attacker: Option<i32>,
+        damage: f32,
+        extra: bool,
+    ) -> bool {
+        self.knockback_mob_with(id, strength, direction, damage, extra, |world| {
+            crate::entity::mob::sulfur_cube::Hitter::of(
+                &crate::entity::ctx::PreciseCtx::new(world, id),
+                attacker?,
+            )
+        })
+    }
+
+    pub(crate) fn knockback_mob_with(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        damage: f32,
+        extra: bool,
+        aim: impl FnOnce(&mut Self) -> Option<crate::entity::mob::sulfur_cube::Hitter>,
+    ) -> bool {
+        use crate::entity::mob::{MobType, sulfur_cube};
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
         let found = entity
             .with_mob(|me, mob| {
-                crate::entity::mob::living::knockback(me, mob, strength, dx, dz);
+                let view = (mob.mob_type == MobType::SulfurCube && sulfur_cube::has_body_item(mob))
+                    .then(|| aim(self))
+                    .flatten();
+                let hooks = self.level.entity_hooks();
+                let mut apply = || match view {
+                    Some(view) => sulfur_cube::knockback(
+                        me,
+                        mob,
+                        view,
+                        direction,
+                        damage,
+                        extra.then_some(strength),
+                    ),
+                    None => crate::entity::mob::living::knockback(
+                        me,
+                        mob,
+                        strength,
+                        direction.0,
+                        direction.1,
+                    ),
+                };
+                if hooks.mask & crate::entity::hooks::KNOCKBACK != 0 {
+                    hooks.scope(apply);
+                } else {
+                    apply();
+                }
             })
             .is_some();
         self.level.put_entity(entity);
         found
     }
 
-    /// `Entity.igniteForTicks`：火焰附加把目标点着的刻数，只在比现有着火更久时覆盖。
-    ///
-    /// `Entity.igniteForTicks`: Fire Aspect's ignite ticks, applied only when longer
-    /// than the mob's current remaining fire.
+    pub(crate) fn rejects_combust_from(
+        &self,
+        target: EntityUid,
+        cause: crate::entity::hooks::CombustCause,
+        source: Option<EntityUid>,
+        ticks: i32,
+    ) -> bool {
+        self.level.entity_hooks().rejects_combust(
+            || {
+                if target < crate::entity::FIRST_ENTITY_ID {
+                    self.level.player_view(target).map(|player| Subject {
+                        uid: target,
+                        uuid: player.uuid.unwrap_or_default(),
+                        kind: mc_bamboo_data::registries::entity_type::PLAYER,
+                        position: player.position,
+                    })
+                } else {
+                    self.level
+                        .entities_table()
+                        .public_at(target)
+                        .map(Subject::published)
+                }
+            },
+            cause,
+            source,
+            ticks,
+        )
+    }
+
+    /// 攻击附带的点火，可单独拒绝。 / Ignition accompanying a hit can be refused separately.
+    pub(crate) fn ignite_after_hit(
+        &mut self,
+        id: EntityUid,
+        player: bool,
+        ticks: i32,
+        cause: crate::entity::hooks::CombustCause,
+        attacker: Option<EntityUid>,
+    ) {
+        if self.rejects_combust_from(id, cause, attacker, ticks) {
+            return;
+        }
+        if player {
+            self.ignite_player_from_mob(id, ticks);
+        } else {
+            self.ignite_mob(id, ticks);
+        }
+    }
+
+    /// 非玩家目标被攻击者点燃。 / Ignite a non-player target after an attack.
     pub fn ignite_mob(&mut self, id: i32, ticks: i32) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
@@ -6405,12 +7449,20 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
-        let found = entity
-            .with_mob(|_, mob| match effect {
-                Some(effect) => crate::entity::mob::living::remove_effect(mob, effect),
-                None => crate::entity::mob::living::clear_effects(mob),
-            })
-            .unwrap_or(false);
+        let mut apply = || {
+            entity
+                .with_mob(|_, mob| match effect {
+                    Some(effect) => crate::entity::mob::living::remove_effect(mob, effect),
+                    None => crate::entity::mob::living::clear_effects(mob),
+                })
+                .unwrap_or(false)
+        };
+        let hooks = self.level.entity_hooks();
+        let found = if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks.scope(apply)
+        } else {
+            apply()
+        };
         self.level.put_entity(entity);
         found
     }
@@ -6424,19 +7476,23 @@ impl<'a> World<'a> {
     /// `ENTITY_DISMOUNT` from itself like `Entity.setRemoved` → `stopRiding`
     /// ([`Self::removed_rider_dismount`]).
     pub fn with_entity_mut(&mut self, id: i32, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        let mut rider = None;
+        let mut departed = None;
         let found = self.level.with_entity_mut(id, &mut |entity| {
             let was_removed = entity.removed;
             f(entity);
-            if entity.removed
-                && !was_removed
-                && let Some(vehicle) = entity.vehicle
-            {
-                rider = Some((entity.id, vehicle, dampens_vibrations(entity)));
+            if entity.removed && !was_removed {
+                departed = Some(
+                    entity
+                        .vehicle
+                        .map(|vehicle| (vehicle, dampens_vibrations(entity))),
+                );
             }
         });
-        if let Some((uid, vehicle, dampens)) = rider {
-            self.rider_dismount_event(uid, vehicle, dampens);
+        if let Some(rider) = departed {
+            if let Some((vehicle, dampens)) = rider {
+                self.rider_dismount_event(id, vehicle, dampens);
+            }
+            self.end_tracking(id);
         }
         found
     }
@@ -6527,11 +7583,7 @@ impl<'a> World<'a> {
             return false;
         };
         f(&mut entity);
-        if entity.removed {
-            self.depart_taken_entity(&entity);
-        } else {
-            self.level.put_entity(entity);
-        }
+        self.put_or_depart(entity);
         true
     }
 
@@ -6551,6 +7603,22 @@ impl<'a> World<'a> {
         self.level.keep_departed_mob_events(entity);
         self.eject_passengers_of(entity);
         self.level.entities_table_mut().depart_taken(entity);
+        self.end_tracking(entity.id);
+    }
+
+    /// 命中等回调可能直接丢弃借出的实体。死亡倒计时中的生物仍然放回表里。
+    /// A hit can discard the borrowed target outright. Dying mobs still return to the table.
+    #[inline]
+    pub(crate) fn put_or_depart(&mut self, entity: Entity) {
+        if entity.removed {
+            self.depart_taken_entity(&entity);
+        } else {
+            self.level.put_entity(entity);
+        }
+    }
+
+    pub(crate) fn end_tracking(&mut self, uid: EntityUid) {
+        self.level.on_tracking_end(uid, &mut self.effects);
     }
 
     /// 已经在 tick 列表里的实体。正在 tick 的那一个不在里面。
@@ -6650,18 +7718,17 @@ impl<'a> World<'a> {
         id: i32,
         reason: crate::entity::hooks::RemoveReason,
     ) {
-        let links = self
-            .level
-            .entities_table()
-            .public_at(id)
-            .and_then(|public| {
-                (public.vehicle.is_some() || !public.passengers.is_empty())
-                    .then(|| (public.vehicle, public.passengers.to_vec(), public.position))
-            });
-        if let Some((vehicle, passengers, position)) = links {
-            self.removal_dismount_events(id, vehicle, &passengers, position);
+        let Some(public) = self.level.entities_table().public_at(id) else {
+            // 借出的实体由持有者在离表时解除配对。
+            // The owner of a borrowed row ends tracking on departure.
+            return;
+        };
+        if public.vehicle.is_some() || !public.passengers.is_empty() {
+            let passengers = public.passengers.to_vec();
+            self.removal_dismount_events(id, public.vehicle, &passengers, public.position);
         }
         self.level.remove_entity_with_reason(id, reason);
+        self.end_tracking(id);
     }
 
     /// [`Self::remove_entity`] 的冷路径：离表前的两次 `stopRiding` 发的 `ENTITY_DISMOUNT`。
@@ -6741,13 +7808,6 @@ impl<'a> World<'a> {
         self.level.put_pathfinding(phase);
     }
 
-    ///
-    /// 实体 tick 期间新生成的实体进 `pending`，下一 tick 才动。
-    ///
-    /// `EntityTickList.forEach` + `ServerLevel.tickNonPassenger`: every root
-    /// entity ticks once in id order, then its passenger tree runs
-    /// `commonTick + rideTick + positionRider` recursively in boarding order.
-    /// Player passengers stay outside the entity table.
     /// 没进 tick 名单的静止装饰实体：所在区块照样记成「实体变了」，和 tick 过的实体一样。
     ///
     /// Idle decor entities left off the tick list still mark their chunks as
@@ -6758,11 +7818,20 @@ impl<'a> World<'a> {
         }
     }
 
+    /// 按本刻开始时的名单推进所有根实体和它们的乘客。
+    /// Tick roots and their passengers from the roster at the start of this phase.
     pub fn tick_entities(&mut self) {
+        let mut ticks = self.begin_entity_ticks();
+        self.tick_entity_rows::<false>(&mut ticks);
+    }
+
+    /// 开始实体阶段，调用 `tick_until_cart_command` 直到它返回空。
+    /// Start the phase and call `tick_until_cart_command` until it returns None.
+    pub fn begin_entity_ticks(&mut self) -> EntityTicks {
         // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::new_tick!();
-        self.level.begin_entity_tick();
+        self.begin_entity_tick();
         // 独立寻路阶段：上一刻算好的结果先挂回各生物的导航，`tick_mob` 开头统一处理。
         self.level.begin_path_tick();
         // 降频开着时按 uid 升序算好这一刻的计划。两种驱动共用 `plans_for_tick`，
@@ -6772,37 +7841,93 @@ impl<'a> World<'a> {
         // 和并行驱动、降频计划用同一份名单（静止的装饰实体不在里面）。
         // The same list the parallel driver and the throttle plans use (idle decor
         // entities are not on it).
-        let uids = self.level.entities_table().tick_rows().0;
-        self.mark_idle_decor_chunks();
-        self.tick_entity_rows(uids, &plans);
+        let (entries, chunks) = self.level.entities_table().exact_tick_list();
+        for chunk in chunks {
+            self.level.mark_entity_chunk_dirty(chunk);
+        }
+        EntityTicks {
+            rows: entries.into_iter().enumerate(),
+            plans,
+            carts: CartPause::default(),
+        }
     }
 
     /// 冻结时玩家骑着的根载具，以及随其递归 tick 的乘客。
     /// Root vehicles carrying players during a freeze, including their passenger trees.
     pub(crate) fn tick_player_vehicles(&mut self, roots: Vec<EntityUid>) {
-        self.level.begin_entity_tick();
-        self.level.begin_path_tick();
-        self.tick_entity_rows(roots, &[]);
+        let mut ticks = self.begin_player_vehicle_ticks(roots);
+        self.tick_entity_rows::<false>(&mut ticks);
     }
 
-    fn tick_entity_rows(
+    /// 冻结时只遍历玩家所乘的载具树。
+    /// During a freeze only visit vehicle trees carrying players.
+    pub fn begin_player_vehicle_ticks(&mut self, roots: Vec<EntityUid>) -> EntityTicks {
+        self.begin_entity_tick();
+        self.level.begin_path_tick();
+        let rows: Vec<(EntityUid, u32)> = roots.into_iter().map(|uid| (uid, NO_ROW_HINT)).collect();
+        EntityTicks {
+            rows: rows.into_iter().enumerate(),
+            plans: Vec::new(),
+            carts: CartPause::default(),
+        }
+    }
+
+    /// 返回前把矿车放回实体表，让命令可以读取、修改或移除它。下次从转向之前继续。
+    /// Publish the cart for command reads, edits or removal. Resume before rotation.
+    pub fn tick_until_cart_command(
         &mut self,
-        uids: Vec<EntityUid>,
-        plans: &[crate::entity::ctx::ThrottlePlan],
-    ) {
-        for (index, id) in uids.into_iter().enumerate() {
+        ticks: &mut EntityTicks,
+    ) -> Option<minecart::CommandActivation> {
+        let carts = &mut ticks.carts;
+        if let Some((plan, cart, seat)) = carts.active.take() {
+            let id = cart.activation.entity;
+            if let Some(mut entity) = self.level.take_entity(id) {
+                if !entity.removed {
+                    let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
+                    cart.resume(&mut entity, &mut ctx);
+                }
+                if let Some(seat) = seat {
+                    entity.fall_distance = 0.0;
+                    self.finish_passenger::<true>(entity, seat, None, plan, carts);
+                } else {
+                    self.finish_entity_row::<true>(entity, plan, carts);
+                }
+            }
+            while carts.active.is_none() {
+                let Some((vehicle, siblings)) = carts.siblings.pop() else {
+                    break;
+                };
+                self.ride_tick_passengers::<true>(vehicle, siblings, plan, carts);
+            }
+            if let Some((_, cart, _)) = &carts.active {
+                return Some(cart.activation);
+            }
+        }
+        self.tick_entity_rows::<true>(ticks)
+    }
+
+    fn tick_entity_rows<const STOP: bool>(
+        &mut self,
+        ticks: &mut EntityTicks,
+    ) -> Option<minecart::CommandActivation> {
+        let plans = &ticks.plans;
+        for (index, (id, hint)) in ticks.rows.by_ref() {
+            // 行号只是提示，读之前按 uid 核对；玩家载具树没有提示。
+            // The row is only a hint checked against the uid; player vehicle trees carry none.
+            let row = (hint != NO_ROW_HINT).then_some(hint as usize);
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
             let mut peek = None;
-            self.level.with_entity_public(id, &mut |public| {
+            self.level.with_tick_entity_public(id, row, &mut |public| {
                 peek = Some((
                     public.vehicle.is_some(),
                     public.removed,
                     public.position,
                     matches!(public.kind, crate::entity::KindPublic::Mob(_)),
+                    matches!(public.kind, crate::entity::KindPublic::ItemFrame(_)),
                 ));
             });
-            let Some((riding, removed, position, mob)) = peek else {
+            let Some((riding, removed, position, mob, frame)) = peek else {
                 continue;
             };
             let chunk = ChunkPos::containing(position.x, position.z);
@@ -6815,15 +7940,13 @@ impl<'a> World<'a> {
             // before the range check. A mob that will not tick this time (outside the
             // range, or a passenger whose root is) gets that one check here; ticking
             // ones are checked at the start of `tick_mob` or in `ride_tick_passengers`.
-            let despawn_only = |world: &Self, riding_root_ticks: bool| {
-                mob && !removed
-                    && !riding_root_ticks
-                    && world.level.chunk_has_entity_ticking_status(chunk)
+            let listed_mob = |world: &Self| {
+                mob && !removed && world.level.chunk_has_entity_ticking_status(chunk)
             };
             // 乘客由根实体递归 tick，不再出现在 uid 升序的独立循环里。
             // Passengers tick from their root, not in the uid loop.
             if riding {
-                if despawn_only(self, self.riding_root_ticks(id)) {
+                if mob && !self.riding_path_ticks(id) && listed_mob(self) {
                     self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
@@ -6839,9 +7962,9 @@ impl<'a> World<'a> {
             // (`ServerLevel.tick` never reaches `tickNonPassenger` when
             // `inEntityTickingRange` is false), so its passengers stay put too.
             // It stays in the table, visible to others, and is not even taken out.
-            let ticks = !removed && self.level.chunk_ticks_entities(chunk);
-            if !ticks && !removed {
-                if despawn_only(self, false) {
+            let active = !removed && self.level.chunk_ticks_entities(chunk);
+            if !active && !removed {
+                if listed_mob(self) {
                     self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
@@ -6849,18 +7972,33 @@ impl<'a> World<'a> {
                 }
                 continue;
             }
+            let plan = plans
+                .get(index)
+                .copied()
+                .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
+            if active
+                && frame
+                && !plan.tier.is_sleep()
+                && let Some(row) = row
+                && crate::entity::hanging::tick_frame_between_checks(self, row, id)
+            {
+                self.level
+                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                continue;
+            }
             let Some(mut entity) = self.level.take_entity(id) else {
                 continue;
             };
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
-            if ticks {
-                let plan = plans
-                    .get(index)
-                    .copied()
-                    .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
+            if active {
                 let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
-                entity.tick(&mut ctx);
+                if let Some(cart) = entity.tick_until_command::<STOP>(&mut ctx) {
+                    let activation = cart.activation;
+                    self.level.put_entity(entity);
+                    ticks.carts.active = Some((plan, cart, None));
+                    return Some(activation);
+                }
                 // `LivingEntity.updateDataBeforeSync`：`updateDirtyEffects` 把流浪商人
                 // 的 `isInvisible()` 共享标志位跟着效果表刷新。官方在 `tick()` 之后、
                 // 同步实体之前跑，所以这一刻目标表看到的还是旧值。
@@ -6875,19 +8013,9 @@ impl<'a> World<'a> {
                     });
                 }
             }
-            if entity.removed {
-                // 行离表之后事件就没了：先把这一刻攒下的生物事件交给实体表，
-                // 同步层 `take_mob_events` 才会把它们发出去。
-                // The row leaves the table; hand its pending events to the store
-                // first so the sync layer can send them.
-                self.level.keep_departed_mob_events(&entity);
-                self.eject_passengers_of(&entity);
-            } else {
-                let has_passengers = has_entity_passengers(&entity);
-                self.level.put_entity(entity);
-                if has_passengers && let Some(vehicle_public) = self.level.entity_public(id) {
-                    self.ride_tick_passengers(&vehicle_public, plan_at(plans, index, id));
-                }
+            self.finish_entity_row::<STOP>(entity, plan_at(plans, index, id), &mut ticks.carts);
+            if STOP && let Some((_, cart, _)) = &ticks.carts.active {
+                return Some(cart.activation);
             }
         }
         self.level.end_entity_tick();
@@ -6896,13 +8024,39 @@ impl<'a> World<'a> {
         // 精确驱动只有一个线程；把分段计数并进全局汇总（正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::imp::flush_counters();
+        None
     }
 
-    /// 乘客 `id` 的根载具这一刻会不会 tick（根不在表里时按会处理，和以前一样什么都不补）。
-    ///
-    /// Whether the root vehicle of passenger `id` ticks this time (a missing root
-    /// counts as ticking, so nothing extra happens, as before).
-    fn riding_root_ticks(&self, id: EntityUid) -> bool {
+    fn finish_entity_row<const STOP: bool>(
+        &mut self,
+        entity: Entity,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
+    ) {
+        let id = entity.id;
+        if entity.removed {
+            // 行离表之后事件就没了：先把这一刻攒下的生物事件交给实体表，
+            // 同步层 `take_mob_events` 才会把它们发出去。
+            // The row leaves the table; hand its pending events to the store
+            // first so the sync layer can send them.
+            self.level.keep_departed_mob_events(&entity);
+            self.eject_passengers_of(&entity);
+            self.end_tracking(id);
+        } else {
+            let has_passengers = has_entity_passengers(&entity);
+            self.level.put_entity(entity);
+            if has_passengers
+                && let Some(vehicle_public) = self.level.entity_public(id)
+                && let Some(list) = vehicle_passengers(&vehicle_public)
+            {
+                self.ride_tick_passengers::<STOP>(id, list.into_iter().enumerate(), plan, carts);
+            }
+        }
+    }
+
+    /// 根载具要在模拟距离内，沿路的每个实体乘客还要在 tick 名单中。
+    /// The root must be simulated and every rider along the path must be listed.
+    fn riding_path_ticks(&self, id: EntityUid) -> bool {
         let mut uid = id;
         for _ in 0..64 {
             let mut step = None;
@@ -6912,15 +8066,14 @@ impl<'a> World<'a> {
             let Some((vehicle, removed, position)) = step else {
                 return true;
             };
-            match vehicle {
-                Some(vehicle) => uid = vehicle,
-                None => {
-                    return !removed
-                        && self
-                            .level
-                            .chunk_ticks_entities(ChunkPos::containing(position.x, position.z));
-                }
+            let chunk = ChunkPos::containing(position.x, position.z);
+            let Some(parent) = vehicle else {
+                return !removed && self.level.chunk_ticks_entities(chunk);
+            };
+            if uid != id && (removed || !self.passenger_listed(chunk)) {
+                return false;
             }
+            uid = parent;
         }
         true
     }
@@ -6956,6 +8109,13 @@ impl<'a> World<'a> {
         }
         self.level.keep_departed_mob_events(&entity);
         self.eject_passengers_of(&entity);
+        self.end_tracking(id);
+    }
+
+    // 能模拟的区块一定已入表，只有模拟距离外才需要再查加载档。
+    // Simulated chunks are always listed. Only check loading status outside that set.
+    fn passenger_listed(&self, chunk: ChunkPos) -> bool {
+        self.level.chunk_ticks_entities(chunk) || self.level.chunk_has_entity_ticking_status(chunk)
     }
 
     /// `ServerLevel.tickPassenger`：载具这一刻的位置定了以后，按乘客表顺序递归。
@@ -6967,22 +8127,21 @@ impl<'a> World<'a> {
     /// vehicle's position is settled. Player ids are not in the table and are
     /// skipped; entity passengers run `commonTick + rideTick` and then get
     /// positioned at the attachment point.
-    fn ride_tick_passengers(
+    fn ride_tick_passengers<const STOP: bool>(
         &mut self,
-        vehicle: &crate::entity::EntityPublic,
-        plan: crate::entity::ctx::ThrottlePlan,
+        vehicle: EntityUid,
+        mut list: TickList,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
     ) {
-        let Some(list) = vehicle_passengers(vehicle) else {
-            return;
-        };
-        for (index, passenger_id) in list.iter().copied().enumerate() {
+        while let Some((index, passenger_id)) = list.next() {
             if passenger_id < crate::entity::FIRST_ENTITY_ID {
                 continue;
             }
             let Some(mut passenger) = self.level.take_entity(passenger_id) else {
                 continue;
             };
-            if passenger.vehicle != Some(vehicle.uid) || passenger.removed {
+            if passenger.vehicle != Some(vehicle) || passenger.removed {
                 // 关系已经断了：官方 `tickPassenger` 在这里调 `stopRiding`，两边的关系
                 // 一起摘掉。生物乘客不挪位置。已经离场的乘客不放回表。
                 // The link is gone: vanilla `tickPassenger` calls `stopRiding` here and
@@ -6992,7 +8151,7 @@ impl<'a> World<'a> {
                 } else {
                     RideReason::Other
                 };
-                self.remove_passenger_from(vehicle.uid, passenger_id);
+                self.remove_passenger_from(vehicle, passenger_id);
                 self.force_dismount(&mut passenger, reason);
                 if passenger.removed {
                     self.depart_taken_entity(&passenger);
@@ -7001,11 +8160,17 @@ impl<'a> World<'a> {
                 }
                 continue;
             }
+            // `tickPassenger` 在复位速度和递归之前检查名单。
+            // `tickPassenger` checks membership before clearing motion or recursing.
+            if !self.passenger_listed(passenger.block_position().chunk()) {
+                self.level.put_entity(passenger);
+                continue;
+            }
             // `Mob.getNavigation` / `getMoveControl` 在骑手控制载具时转给载具：
             // tick 之前把载具的导航/移动控制与按载具尺寸算的快照换进骑手字段。
             // Vanilla `Mob.getNavigation` / `getMoveControl` delegate to the vehicle
             // for a controlling rider: swap the vehicle's state in before the tick.
-            let vehicle_snapshot = self.entity(vehicle.uid);
+            let vehicle_snapshot = self.entity(vehicle);
             let borrowing = vehicle_snapshot.as_ref().is_some_and(|snapshot| {
                 crate::entity::riding::begin_nav_borrow(&mut passenger, snapshot, self)
             });
@@ -7013,90 +8178,111 @@ impl<'a> World<'a> {
             // 「清零速度 + 乘客自己的 tick + 复位落距 + positionRider」。
             passenger.delta = mc_bamboo_core::Vec3::default();
             let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, passenger_id, plan);
-            passenger.tick(&mut ctx);
-            passenger.fall_distance = 0.0;
-            let world = ctx.into_world();
-            // tick 之后把改过的共享导航/移动控制写回载具，恢复骑手自己的两份。
-            // After the tick, write the mutated shared state back to the vehicle and
-            // restore the rider's own navigation / move control.
-            if borrowing
-                && let Some((navigation, mover)) =
-                    crate::entity::riding::end_nav_borrow(&mut passenger)
-            {
-                let mut shared = Some((navigation, mover));
-                let mut vehicle_look = crate::entity::riding::take_vehicle_look(&mut passenger);
-                world.with_entity_mut(vehicle.uid, &mut |entity| {
-                    if let Some((navigation, mover)) = shared.take() {
-                        crate::entity::riding::put_borrowed_nav(entity, navigation, mover);
-                    }
-                    // `RangedBowAttackGoal.tick()` 的 `vehicle.lookAt`：把这一刻转向
-                    // 目标的请求落到载具的 `yRot` / `xRot`。
-                    if let Some(target_eye) = vehicle_look.take() {
-                        crate::entity::riding::apply_vehicle_look(entity, target_eye);
-                    }
-                });
+            let depth = carts.siblings.len();
+            if let Some(cart) = passenger.tick_until_command::<STOP>(&mut ctx) {
+                self.level.put_entity(passenger);
+                carts.active = Some((plan, cart, Some(Seat { vehicle, index })));
+            } else {
+                passenger.fall_distance = 0.0;
+                let world = ctx.into_world();
+                // tick 之后把改过的共享导航/移动控制写回载具，恢复骑手自己的两份。
+                // After the tick, write the mutated shared state back to the vehicle and
+                // restore the rider's own navigation / move control.
+                if borrowing
+                    && let Some((navigation, mover)) =
+                        crate::entity::riding::end_nav_borrow(&mut passenger)
+                {
+                    let mut shared = Some((navigation, mover));
+                    let mut vehicle_look = crate::entity::riding::take_vehicle_look(&mut passenger);
+                    world.with_entity_mut(vehicle, &mut |entity| {
+                        if let Some((navigation, mover)) = shared.take() {
+                            crate::entity::riding::put_borrowed_nav(entity, navigation, mover);
+                        }
+                        // `RangedBowAttackGoal.tick()` 的 `vehicle.lookAt`：把这一刻转向
+                        // 目标的请求落到载具的 `yRot` / `xRot`。
+                        if let Some(target_eye) = vehicle_look.take() {
+                            crate::entity::riding::apply_vehicle_look(entity, target_eye);
+                        }
+                    });
+                }
+                // 乘客自己的 tick 里可能已经 `stopRiding`（受伤死亡等）：官方这时不再
+                // 定位，直接结束这一支。在自己的 tick 里离场的乘客（`setRemoved` 当场
+                // `stopRiding`）离表，不放回去。
+                // The passenger may have stopped riding in its own tick: vanilla does not
+                // position it then. One that removed itself (`setRemoved` stops riding at
+                // once) leaves the table instead of going back.
+                world.finish_passenger::<STOP>(
+                    passenger,
+                    Seat { vehicle, index },
+                    vehicle_snapshot.as_ref(),
+                    plan,
+                    carts,
+                );
             }
-            // 乘客自己的 tick 里可能已经 `stopRiding`（受伤死亡等）：官方这时不再
-            // 定位，直接结束这一支。在自己的 tick 里离场的乘客（`setRemoved` 当场
-            // `stopRiding`）离表，不放回去。
-            // The passenger may have stopped riding in its own tick: vanilla does not
-            // position it then. One that removed itself (`setRemoved` stops riding at
-            // once) leaves the table instead of going back.
-            if passenger.removed {
-                world.depart_taken_entity(&passenger);
-                continue;
-            }
-            if passenger.vehicle != Some(vehicle.uid) {
-                world.level.put_entity(passenger);
-                continue;
-            }
-            // 载具此刻的公开快照：它自己的 tick 已经落地，位置是这一刻末的值。
-            let Some(current) = world.level.entity_public(vehicle.uid) else {
-                // 载具这一刻被移除了：乘客停在原地，只摘关系。
-                world.force_dismount(&mut passenger, RideReason::VehicleRemoved);
-                world.level.put_entity(passenger);
-                continue;
-            };
-            let passenger_public = passenger.clone().split().public;
-            let at = crate::entity::riding::rider_position(
-                &current,
-                &passenger_public,
-                index,
-                world.game_time(),
-            );
-            passenger.position = at;
-            // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
-            if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
-                crate::entity::boat::clamp_passenger_rotation(&mut passenger, &current);
-            }
-            // `AbstractSkeleton.rideTick` / `Drowned.rideTick` 结尾：控制载具的骷髅/溺尸
-            // 把载具的 `yBodyRot` 抄成自己的，让蜘蛛骑士朝向一致。
-            if let Some(vehicle) = vehicle_snapshot.as_ref() {
-                crate::entity::riding::sync_rider_body_rotation(&mut passenger, vehicle);
-            }
-            // 官方的 `checkDespawn` 在 uid 顺序里对每个实体各来一次：乘客的那次排在
-            // 它的 `rideTick` 之后，由这里补上（`tick_mob` 对乘客已经跳过）。
-            // Vanilla checks despawn once per entity in uid order; a passenger's
-            // check comes after its `rideTick`, so it happens here.
-            if !passenger.removed {
-                let mut check =
-                    crate::entity::ctx::PreciseCtx::with_plan(world, passenger_id, plan);
-                crate::entity::mob::living::check_despawn_entity(&mut passenger, &mut check);
-            }
-            // 消失检查当场丢掉的乘客离表，不放回去。
-            // A passenger the despawn check discarded leaves the table.
-            if passenger.removed {
-                world.depart_taken_entity(&passenger);
-                continue;
-            }
-            // 乘客可能自己也是载具：递归跑它的乘客树。锚点要用 `positionRider`
-            // 之后的乘客位置，没有乘客时省掉克隆与拆行。
-            let has_passengers = has_entity_passengers(&passenger);
-            world.level.put_entity(passenger);
-            if has_passengers && let Some(nested) = world.level.entity_public(passenger_id) {
-                world.ride_tick_passengers(&nested, plan);
+            if STOP && carts.active.is_some() {
+                if list.len() != 0 {
+                    carts.siblings.insert(depth, (vehicle, list));
+                }
+                return;
             }
         }
+    }
+
+    fn finish_passenger<const STOP: bool>(
+        &mut self,
+        mut passenger: Entity,
+        seat: Seat,
+        vehicle_snapshot: Option<&Entity>,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
+    ) {
+        if passenger.removed {
+            self.depart_taken_entity(&passenger);
+            return;
+        }
+        if passenger.vehicle != Some(seat.vehicle) {
+            self.level.put_entity(passenger);
+            return;
+        }
+        // 载具此刻的公开快照：它自己的 tick 已经落地，位置是这一刻末的值。
+        let Some(current) = self.level.entity_public(seat.vehicle) else {
+            // 载具这一刻被移除了：乘客停在原地，只摘关系。
+            self.force_dismount(&mut passenger, RideReason::VehicleRemoved);
+            self.level.put_entity(passenger);
+            return;
+        };
+        let passenger_public = passenger.clone().split().public;
+        let at = crate::entity::riding::rider_position(
+            &current,
+            &passenger_public,
+            seat.index,
+            self.game_time(),
+        );
+        passenger.position = at;
+        // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
+        if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
+            crate::entity::boat::clamp_passenger_rotation(&mut passenger, &current);
+        }
+        // `AbstractSkeleton.rideTick` / `Drowned.rideTick` 结尾：控制载具的骷髅/溺尸
+        // 把载具的 `yBodyRot` 抄成自己的，让蜘蛛骑士朝向一致。
+        if let Some(vehicle) = vehicle_snapshot {
+            crate::entity::riding::sync_rider_body_rotation(&mut passenger, vehicle);
+        }
+        // 官方的 `checkDespawn` 在 uid 顺序里对每个实体各来一次：乘客的那次排在
+        // 它的 `rideTick` 之后，由这里补上（`tick_mob` 对乘客已经跳过）。
+        // Vanilla checks despawn once per entity in uid order; a passenger's
+        // check comes after its `rideTick`, so it happens here.
+        if !passenger.removed {
+            let mut check = crate::entity::ctx::PreciseCtx::with_plan(self, passenger.id, plan);
+            crate::entity::mob::living::check_despawn_entity(&mut passenger, &mut check);
+        }
+        // 消失检查当场丢掉的乘客离表，不放回去。
+        // A passenger the despawn check discarded leaves the table.
+        if passenger.removed {
+            self.depart_taken_entity(&passenger);
+            return;
+        }
+        self.finish_entity_row::<STOP>(passenger, plan, carts);
     }
 
     /// 把乘客从载具的名单里摘掉（官方 `removePassenger` 的一半；另一半是乘客自己的
@@ -7127,6 +8313,7 @@ impl<'a> World<'a> {
             self.level.entities_table_mut().note_departed_vehicle(
                 vehicle.id,
                 crate::entity::DepartedVehicle {
+                    y: vehicle.position.y,
                     effects: Vec::new(),
                     passengers: list.clone(),
                 },
@@ -7357,15 +8544,34 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<shape::Aabb>)> {
-        collect_block_collisions(
-            box_,
-            context,
-            CollisionBlocks {
-                block_at: |pos| self.block_state(pos),
-                piston_at: |pos| self.moving_piston_shape(pos),
-                shulker_at: |pos| self.shulker_box_shape(pos),
-            },
-        )
+        let mut collisions = Vec::new();
+        self.visit_collisions(box_, context, &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        });
+        collisions
+    }
+
+    pub(crate) fn visit_collisions(
+        &self,
+        bounds: shape::Aabb,
+        context: CollisionContext,
+        visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+    ) {
+        self.with_block_reader(&mut |block_at| {
+            visit_block_collisions_impl(
+                bounds,
+                context,
+                CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+                |_, _, _| true,
+                mc_bamboo_data::collision_shape_kind,
+                |min, max| self.partition_enabled || self.level.needs_collision_margin(min, max),
+                visit,
+            );
+        });
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
@@ -7394,7 +8600,9 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Option<BlockPos> {
-        nearest_supporting(position, self.block_collisions(box_, context))
+        select_support(position, |visit| {
+            self.visit_collisions(box_, context, &mut |pos, _| visit(pos));
+        })
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` 加 `ClipContext.Fluid.WATER` 的射线。
@@ -7538,9 +8746,23 @@ pub(crate) fn nearest_supporting(
     position: Vec3,
     collisions: Vec<(BlockPos, Vec<shape::Aabb>)>,
 ) -> Option<BlockPos> {
+    select_support(position, |visit| {
+        for (pos, _) in collisions {
+            visit(pos);
+        }
+    })
+}
+
+/// 支撑方块按距离和坐标选取，和碰撞盒是否已收集无关。
+///
+/// Pick by distance and position for both collected and streamed contacts.
+pub(crate) fn select_support(
+    position: Vec3,
+    scan: impl FnOnce(&mut dyn FnMut(BlockPos)),
+) -> Option<BlockPos> {
     let mut main = None;
     let mut main_distance = f64::MAX;
-    for (pos, _) in collisions {
+    scan(&mut |pos| {
         let center = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -7552,7 +8774,7 @@ pub(crate) fn nearest_supporting(
             main = Some(pos);
             main_distance = distance;
         }
-    }
+    });
     main
 }
 
@@ -7626,7 +8848,7 @@ fn clip_source(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option
 /// `ClipContext.Fluid.ANY`：任何非空流体都算命中，高度用流体自己的 `own_height`。
 ///
 /// `ClipContext.Fluid.ANY`: any non-empty fluid hits, at the fluid's own height.
-fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
+pub(crate) fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
     if fluid.is_empty() {
         return None;
     }
@@ -7842,6 +9064,36 @@ mod tests {
         );
     }
 
+    /// `CollectingNeighborUpdater.addAndRun` 的链长上限：放红石块点亮旁边的红石灯要一次邻居
+    /// 更新。上限 0 时第一条就被跳过，灯不亮；负数不限，和默认一样亮。
+    ///
+    /// The chain limit of `CollectingNeighborUpdater.addAndRun`: placing a redstone block
+    /// lights the lamp beside it through one neighbor update. A limit of 0 skips the very
+    /// first one and the lamp stays off; a negative limit is unlimited and lights it like the
+    /// default.
+    #[test]
+    fn the_neighbor_update_limit_comes_from_the_level() {
+        for (limit, lit) in [(MAX_CHAINED_NEIGHBOR_UPDATES, true), (0, false), (-1, true)] {
+            let mut level = TestLevel::new();
+            level.max_chained_neighbor_updates = limit;
+            let lamp = BlockPos::new(1, 64, 0);
+            level.set(lamp, BlockState(blocks::REDSTONE_LAMP));
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                world.set_block_and_update(
+                    BlockPos::new(0, 64, 0),
+                    BlockState(blocks::REDSTONE_BLOCK),
+                );
+            }
+            assert_eq!(
+                level.block_state(lamp).get(crate::state::LIT),
+                lit,
+                "limit {limit}"
+            );
+        }
+    }
+
     /// 数自己被 tick 了几次的测试方块实体，用来验证冻结时留在表里、顺序不变。
     struct Counter {
         pos: BlockPos,
@@ -7966,6 +9218,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn tick_row_hint_reads_live_state_and_rejects_a_reused_slot() {
+        use crate::LevelEntities;
+
+        let mut level = TestLevel::new();
+        let at = Vec3::new(-0.5, 64.0, 0.5);
+        let uid = level.entities_table_mut().spawn(Entity::cow(at));
+        let entry = level.entities_table().exact_tick_list().0[0];
+        let hint = Some(entry.1 as usize);
+        assert_eq!(entry.0, uid);
+        let current = |level: &TestLevel| {
+            let mut value = None;
+            let found = level.with_tick_entity_public(uid, hint, &mut |public| {
+                value = Some((public.uid, public.position));
+            });
+            assert_eq!(found, value.is_some());
+            value
+        };
+        let moved = Vec3::new(17.5, 64.0, 0.5);
+        level
+            .entities_table_mut()
+            .with_mut(uid, |entity| entity.position = moved);
+        assert_eq!(current(&level), Some((uid, moved)));
+        let taken = level.entities_table_mut().take_row(uid).unwrap();
+        let other = level.entities_table_mut().spawn(Entity::cow(at));
+        assert_eq!(level.entities_table().row_of(other), hint);
+        assert_eq!(current(&level), None);
+        level.entities_table_mut().insert_row_preserving(taken);
+        assert_ne!(level.entities_table().row_of(uid), hint);
+        assert_eq!(current(&level), Some((uid, moved)));
+    }
+
     /// 骑乘边界照官方 `ServerLevel.tickPassenger`：tick 名单拍好以后才生成、挂到这一刻还没
     /// tick 的载具上的乘客，载具 tick 时它跟着 `rideTick`（官方 `entityTickList.contains`
     /// 为真）；它不在开头那份名单里，不会再单独 tick 一次。
@@ -7982,17 +9266,16 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let at = Vec3::new(0.5, 64.0, 0.5);
         let cart = world.spawn_entity(Entity::minecart(MinecartKind::Rideable, at));
-        world.level.begin_entity_tick();
-        world.level.begin_path_tick();
-        let uids = world.level.entities_table().tick_rows().0;
-        assert_eq!(uids, [cart]);
+        let mut phase = world.begin_entity_ticks();
+        let hint = world.level().entities_table().row_of(cart).unwrap() as u32;
+        assert!(phase.rows.clone().eq([(0, (cart, hint))]));
         // 名单拍好之后生成，相当于前面某个实体 tick 时生成的，当场挂上去。
         // Spawned after the list was taken, as if by an earlier entity's tick.
         let rider = world.spawn_entity(Entity::cow(at));
         assert!(world.entity(rider).is_some(), "生成当场入表");
         world.with_entity_mut(rider, &mut |entity| entity.vehicle = Some(cart));
         world.with_entity_mut(cart, &mut |entity| entity.passengers.push(rider));
-        world.tick_entity_rows(uids, &[]);
+        assert!(world.tick_until_cart_command(&mut phase).is_none());
         assert_eq!(world.entity(cart).unwrap().tick_count, 1);
         assert_eq!(
             world.entity(rider).unwrap().tick_count,
@@ -8124,13 +9407,17 @@ mod tests {
             .filter_map(|effect| match *effect {
                 Effect::Destroyed { pos, .. } => Some(pos),
                 Effect::BoneMealUsed { .. }
+                | Effect::OptionParticles { .. }
+                | Effect::InlineSound { .. }
                 | Effect::TorchBurnout { .. }
                 | Effect::FilledBucket { .. }
                 | Effect::EmptiedBucket { .. }
                 | Effect::SignChanged { .. }
                 | Effect::SignWaxed { .. }
                 | Effect::OpenSignEditor { .. }
+                | Effect::SignClickCommands { .. }
                 | Effect::Sound { .. }
+                | Effect::EntitySound(_)
                 | Effect::LevelEvent { .. }
                 | Effect::GlobalLevelEvent { .. }
                 | Effect::NoteBlockPlayed { .. }
@@ -8140,7 +9427,10 @@ mod tests {
                 | Effect::DispenserEquipped { .. }
                 | Effect::CampfireChanged { .. }
                 | Effect::ConduitChanged { .. }
+                | Effect::ShelfChanged { .. }
+                | Effect::SpawnerDisabled
                 | Effect::Overlay { .. }
+                | Effect::OverlayText(_)
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
                 | Effect::TransferPlayerRide { .. }
@@ -8148,6 +9438,7 @@ mod tests {
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
+                | Effect::TestBlockLog { .. }
                 | Effect::HurtPlayer { .. }
                 | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList
@@ -8155,6 +9446,7 @@ mod tests {
                 | Effect::LightningFirePlayer { .. }
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
+                | Effect::AxolotlSupport { .. }
                 | Effect::HealPlayer { .. }
                 | Effect::AwardCustomStat { .. }
                 | Effect::ExtinguishPlayer { .. }
@@ -8169,6 +9461,7 @@ mod tests {
                 | Effect::EnderPearlTeleport { .. }
                 | Effect::PushPlayerUp { .. }
                 | Effect::GuardianElderEffect { .. }
+                | Effect::LocateDolphinTreasure { .. }
                 | Effect::TrialSpawnerTransformBadOmen { .. }
                 | Effect::RaiderDied { .. }
                 | Effect::KillScore { .. }
@@ -8189,9 +9482,11 @@ mod tests {
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
                 | Effect::EndGatewayTransit { .. }
+                | Effect::FallingBlockLanded { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::SpearDismountPlayer { .. }
+                | Effect::EndTracking(_)
                 | Effect::TakeItemEntity { .. }
                 | Effect::BoatBubbleEvent { .. }
                 | Effect::ResolveThrownPickup { .. }
@@ -8717,6 +10012,27 @@ mod tests {
             level.random.source().next_double().to_bits()
         );
     }
+    #[test]
+    fn collision_scan_returns_every_box_in_world_coordinates() {
+        use mc_bamboo_data::blocks;
+        let pos = BlockPos::new(-5, 71, 8);
+        for state in [blocks::OAK_SLAB, blocks::HOPPER, blocks::OAK_FENCE] {
+            let context = CollisionContext::Empty;
+            let boxes = shape::collision_boxes(BlockState(state), pos, context);
+            let expected = shape::moved(&boxes, -5.0, 71.0, 8.0);
+            let actual = collect_block_collisions(
+                shape::Aabb::new(-5.0, 71.0, 8.0, -4.0, 72.0, 9.0),
+                context,
+                CollisionBlocks {
+                    block_at: |at| BlockState(if at == pos { state } else { blocks::AIR }),
+                    piston_at: |_| None,
+                    shulker_at: |_| None,
+                },
+            );
+            assert_eq!(actual, [(pos, expected)]);
+        }
+    }
+
     /// 快路径和逐格通用路径逐位相同；故意改坏分类表会产生差异。
     #[test]
     fn collision_shape_fast_paths_match_the_generic_scan() {

@@ -16,7 +16,7 @@ use mc_bamboo_plugin::{
     Context, Event, HookTable, Lease, Scheduled,
     abi::{self, Handle, Status},
 };
-use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
+use mc_bamboo_protocol::text::Component;
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -52,6 +52,7 @@ impl Ownership {
             .is_none_or(|set| set.contains(&pos.chunk()))
     }
 }
+mod block_events;
 mod entity_events;
 mod persistent;
 pub(crate) use entity_events::{
@@ -65,6 +66,8 @@ pub(crate) struct IslandPlugins {
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
     pub chunk_events: Vec<world_events::ChunkNotice>,
+    /// 当前慢回调统计窗已经过的刻数。 / Ticks into the current slow callback window.
+    window: u32,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
@@ -75,6 +78,7 @@ impl IslandPlugins {
             owner: None,
             due: Vec::new(),
             chunk_events: Vec::new(),
+            window: 0,
         })
     }
     pub fn blank(&self) -> Box<Self> {
@@ -116,10 +120,11 @@ fn checked_pos(pos: abi::BlockPos) -> Result<BlockPos, Status> {
 
 enum Access<'a, 'w> {
     Global(GlobalSnapshot),
+    Blocks(block_events::BlockAccess<'a, 'w>),
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
     World(&'a mut CommandWorld<'w>),
-    Subject(&'a Player),
+    Subject(&'a Player, Option<block_events::Amount<'a>>),
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
@@ -139,7 +144,7 @@ pub(crate) struct GlobalSnapshot {
 impl GlobalSnapshot {
     pub(crate) fn from_global(global: &crate::global::Global) -> Self {
         Self {
-            scoreboard: global.scoreboard_arc().clone(),
+            scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
         }
@@ -203,7 +208,10 @@ impl Call<'_, '_> {
                     .ok_or(Status::NOT_OWNED)
             }
             Access::Entity(_) => Err(Status::UNAVAILABLE),
-            Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
+            Access::Blocks(b) if b.world.level().player_view(id.0).is_some() => {
+                Err(Status::UNAVAILABLE)
+            }
+            Access::Subject(p, _) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
             }
@@ -250,10 +258,7 @@ pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Compon
             Arc::new(move |r| chat::send_system_message(r, id, &content, false))
         });
     } else {
-        let frames = crate::links::encode_frames(&SystemChat {
-            content,
-            overlay: false,
-        });
+        let frames = crate::chat::system_frames(content);
         chat::broadcast_system_message(r, &frames, None);
     }
 }
@@ -349,13 +354,27 @@ pub(crate) fn join(r: &mut Region, id: PlayerId) {
 #[cold]
 #[inline(never)]
 pub(crate) fn quit(r: &mut Region, id: PlayerId) {
-    dispatch(
-        r,
-        abi::PlayerQuit {
-            header: header::<abi::PlayerQuit>(),
-            player: handle(id),
-        },
-    );
+    if r.extended_hooks.contains(abi::PLAYER_KICK)
+        && let Some(body) = r.links.take_kick_reason(id)
+    {
+        dispatch(
+            r,
+            abi::PlayerKick {
+                header: header::<abi::PlayerKick>(),
+                player: handle(id),
+                reason: abi::Bytes::borrowed(&body),
+            },
+        );
+    }
+    if r.hook_mask & (1 << abi::PLAYER_QUIT) != 0 {
+        dispatch(
+            r,
+            abi::PlayerQuit {
+                header: header::<abi::PlayerQuit>(),
+                player: handle(id),
+            },
+        );
+    }
 }
 #[cold]
 #[inline(never)]
@@ -384,7 +403,7 @@ pub(crate) fn breaking(r: &mut Region, id: PlayerId, p: BlockPos, state: BlockSt
     )
 }
 
-pub(crate) const USE_CHECKS: u64 =
+pub(crate) const USE_CHECKS: mc_bamboo_plugin::HookMask =
     (1 << abi::BLOCK_PLACE) | (1 << abi::BUCKET_EMPTY) | (1 << abi::BUCKET_FILL);
 
 struct BlockUseDispatch<'a> {
@@ -403,7 +422,7 @@ impl BlockUseDispatch<'_> {
         id: PlayerId,
         hand: mc_bamboo_core::Hand,
         item: i32,
-        mask: u64,
+        mask: mc_bamboo_plugin::HookMask,
     ) -> bool {
         let fill = item == mc_bamboo_data::items::BUCKET;
         let pos = position(change.pos);
@@ -475,6 +494,8 @@ pub(crate) fn placing(
 ) -> mc_bamboo_blocks::Outcome {
     let mask = r.hook_mask;
     let dim = r.dim;
+    let may_use = actor.may_build
+        || hit.is_some_and(|hit| crate::interaction::adventure::can_place_on(r, hit.pos, stack));
     with_block_dispatch(r, |world, listener| {
         let item = stack.item;
         let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
@@ -536,7 +557,7 @@ pub(crate) fn placing(
                     hand,
                     hit,
                     stack,
-                    |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
+                    |_| may_use,
                     |w, write| match write {
                         mc_bamboo_blocks::interact::ItemOnWrite::Place(pos, state) => {
                             may_place(listener, w, pos, state)

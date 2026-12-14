@@ -66,6 +66,7 @@ pub(crate) struct Search<'a> {
     /// `WorldData.isFlatWorld()`；login / respawn 包也用它。
     /// `WorldData.isFlatWorld()`; also used by the login / respawn packets.
     pub(crate) level_type: LevelType,
+    pub(crate) sea_level: i32,
     pub(crate) border: &'a mc_bamboo_blocks::WorldBorder,
     pub(crate) spawn: RespawnData,
     /// `WorldData.getGameType()`：冒险模式走 fixup 分支。
@@ -80,11 +81,7 @@ impl Search<'_> {
         if self.level_type.is_flat() {
             (true, mc_bamboo_world::flat::SEA_LEVEL)
         } else {
-            // flat 的 `FlatLevelSource.getSeaLevel()` 是 -63；三个噪声预设的
-            // `NoiseGeneratorSettings.seaLevel()` 都是 63。
-            // `FlatLevelSource.getSeaLevel()` is -63; all three noise presets
-            // have `NoiseGeneratorSettings.seaLevel() == 63`.
-            (false, noise_sea_level(self.level_type))
+            (false, self.sea_level)
         }
     }
 }
@@ -587,6 +584,7 @@ pub(crate) fn search_from(region: &crate::region::Region) -> Search<'_> {
         chunks: &region.chunks,
         rules: &region.global.rules,
         level_type: region.global.world_gen.level_type,
+        sea_level: region.global.world_gen.sea_level(),
         border: &region.global.world_border,
         spawn: region.global.spawn,
         default_game_mode: region.global.default_game_mode,
@@ -808,6 +806,7 @@ mod tests {
             chunks,
             rules,
             level_type: LevelType::Flat,
+            sea_level: mc_bamboo_world::flat::SEA_LEVEL,
             border: &BORDER,
             spawn: RespawnData::of(mc_bamboo_core::DimId::Overworld, spawn, 0.0, 0.0),
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Creative,
@@ -900,6 +899,7 @@ mod tests {
             chunks: &chunks,
             rules: &rules,
             level_type: LevelType::Normal,
+            sea_level: 63,
             border: &BORDER,
             spawn,
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Creative,
@@ -913,6 +913,7 @@ mod tests {
             chunks: &chunks,
             rules: &rules,
             level_type: LevelType::Normal,
+            sea_level: 63,
             border: &BORDER,
             spawn,
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Creative,
@@ -1091,6 +1092,7 @@ mod tests {
             chunks: &chunks,
             rules: &rules,
             level_type: LevelType::Normal,
+            sea_level: 63,
             border: &BORDER,
             spawn,
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
@@ -1125,6 +1127,7 @@ mod tests {
             chunks: &chunks,
             rules: &rules,
             level_type: LevelType::Normal,
+            sea_level: 63,
             border: &BORDER,
             spawn,
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Survival,
@@ -1152,6 +1155,7 @@ mod tests {
             chunks: &chunks,
             rules: &rules,
             level_type: LevelType::Normal,
+            sea_level: 63,
             border: &BORDER,
             spawn,
             default_game_mode: mc_bamboo_protocol::packet::play::GameMode::Adventure,

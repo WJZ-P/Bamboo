@@ -5,7 +5,10 @@
 use mc_bamboo_blocks::entity::{
     JavaRandom,
     ctx::PlayerView,
-    mob::{attributes::Attributes, effects::EffectMap, enchantment_effects::ActiveLocationEffects},
+    mob::{
+        attributes::{Attributes, Modifier},
+        effects::EffectMap,
+    },
 };
 use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Hand, Vec3};
 use mc_bamboo_protocol::{
@@ -46,13 +49,18 @@ pub(crate) struct Player {
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     pub(crate) plugin_channels: std::collections::BTreeSet<String>,
-    /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
-    /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
-    pub(crate) push_order: i32,
+    /// 玩家和普通实体共用最近一次入段的顺序。
+    /// Order of the last section entry, shared with non-player entities.
+    pub(crate) push_order: u64,
+    /// 玩家列表的加入次序，跨岛迁移时保留。编号可能在登录完成前分配。
+    /// Player list insertion order, retained across island transfers. IDs may predate login.
+    pub(crate) join_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
+    pub(crate) fly_speed: f32,
+    pub(crate) walk_speed: f32,
     /// 最近一次切换游戏模式前的模式。
     /// The game mode before the most recent change.
     pub(crate) previous_game_mode: Option<GameMode>,
@@ -64,10 +72,13 @@ pub(crate) struct Player {
     ///
     /// Whether the player is listed in `ops.json`. Separate from the level: a level-0 op still counts.
     pub(crate) is_op: bool,
+    pub(crate) debug_subscriptions: mc_bamboo_protocol::packet::play::DebugSubscriptions,
+    pub(crate) debug_values: Option<Box<crate::debug_subscriptions::Values>>,
     /// 实体位置，也就是脚底。只能经 [`Player::set_position`] 改，见 [`PlayerGrid`]。
     ///
     /// Entity position, the feet. Changed only through [`Player::set_position`]; see [`PlayerGrid`].
     position: Vec3,
+    pub(crate) report_position: Option<std::sync::Arc<crate::diagnostics::PlayerSpot>>,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     /// 每 tick 由派生状态的阶段写成 `yaw`。
@@ -180,12 +191,17 @@ pub(crate) struct Player {
     /// Health, hurt cooldowns and hunger. All relative countdowns, moved with
     /// the whole player row and needing no clock rebasing.
     pub(crate) health: PlayerHealth,
+    /// 身上插着的箭（`getArrowCount` / `removeArrowTime`）。
+    ///
+    /// Arrows stuck in the player (`getArrowCount` / `removeArrowTime`).
+    pub(crate) arrows: mc_bamboo_blocks::entity::mob::bee::Stingers,
     pub(crate) stingers: mc_bamboo_blocks::entity::mob::bee::Stingers,
     /// `LivingEntity.activeEffects`：和生物层共用同一份表，只存相对剩余刻数。
     ///
     /// `LivingEntity.activeEffects`: the same shared map as mobs, with
     /// relative countdowns only.
     pub(crate) effects: EffectMap,
+    pub(crate) swing: mc_bamboo_blocks::entity::mob::swing::SwingState,
     pub(crate) post_effects: Vec<String>,
     pub(crate) post_effects_dirty: bool,
     /// `ServerPlayer.raidOmenPosition`：不祥之兆转成袭击之兆时记下的村庄坐标，
@@ -208,24 +224,25 @@ pub(crate) struct Player {
     /// [`crate::player_attributes::rebuild`] recomputes its modifiers from
     /// equipment, effects and game mode.
     pub(crate) attributes: Attributes,
-    /// `LivingEntity.activeLocationDependentEnchantments`：`location_changed` 效果的
-    /// 激活状态，以及灵魂疾行临时修饰符的当前等级（0 表示没挂）。
+    /// `LivingEntity.activeLocationDependentEnchantments`：正在生效的 `location_changed`
+    /// 效果，以及它们挂上的临时属性修饰符（玩家属性表每刻重建，修饰符记在这里）。
     ///
-    /// `LivingEntity.activeLocationDependentEnchantments`: active state of each
-    /// `location_changed` effect, plus the level of the soul-speed transient
-    /// modifiers (0 means none).
-    pub(crate) location_effects: ActiveLocationEffects,
-    pub(crate) soul_speed_level: i32,
+    /// `LivingEntity.activeLocationDependentEnchantments`: the active `location_changed`
+    /// effects and the transient attribute modifiers they added (the player's attribute table
+    /// is rebuilt every tick, so the modifiers are kept here).
+    pub(crate) location_effects: mc_bamboo_blocks::enchantment::location::ActiveLocationEffects,
+    pub(crate) location_modifiers: Vec<(i32, Modifier)>,
     /// `LivingEntity.lastPos`：整数方块坐标跨格才重跑 `runLocationChangedEffects`。
     ///
     /// `LivingEntity.lastPos`: `runLocationChangedEffects` re-runs only when
     /// the integer block position changes.
     pub(crate) last_location_pos: Option<BlockPos>,
-    /// 上一刻靴子槽的物品；变化时先停掉旧的 location 效果再立即重跑。
+    /// 上一刻各装备槽的物品（`LivingEntity.lastEquipmentItems` 的附魔一面）；变化的槽先停掉
+    /// 旧物品的 location 效果，再对新物品立即重跑。
     ///
-    /// Last tick's boots stack; on change the old location effects stop and
-    /// the current ones run immediately.
-    pub(crate) last_location_boots: ItemStack,
+    /// Last tick's equipment (the enchantment side of `LivingEntity.lastEquipmentItems`); a
+    /// changed slot stops the old item's location effects, then runs the new item's at once.
+    pub(crate) last_location_equipment: [ItemStack; 8],
     /// `Entity` 的环境状态：着火、氧气、细雪冻结。全是相对倒计时。
     ///
     /// `Entity` environment state: fire, air, powder-snow freeze. All relative counters.
@@ -255,13 +272,14 @@ pub(crate) struct Player {
     /// `Player.cooldowns`：右键使用后的物品冷却。
     pub(crate) cooldowns: crate::item_cooldowns::ItemCooldowns,
     /// `ServerPlayer.enderPearls`：这名玩家扔出、还在飞的珍珠实体号。
-    pub(crate) ender_pearls: std::collections::BTreeSet<i32>,
+    pub(crate) ender_pearls: mc_bamboo_core::java_set::JavaSet<i32>,
     /// `Player.fishing`：这名玩家当前抛出的浮漂实体号（不存档）。
     ///
     /// `Player.fishing`: entity id of the player's currently cast fishing bobber (not saved).
     pub(crate) fishing: Option<i32>,
     /// `saveEnderPearls` 的 NBT 快照；`runtime_player_data` 是 `&Player` 的纯函数，
-    /// 每刻由 `ender_pearl::tick` 从实体表刷新。
+    /// 保存玩家前按登记集合的迭代顺序刷新。
+    /// Refreshed in registration set order before saving the player.
     pub(crate) saved_ender_pearls: Vec<mc_bamboo_nbt::Tag>,
     /// 读盘带来、运行时没有建模的存档内容（重生点、配方书等），下一次存盘原样写回。
     ///
@@ -270,11 +288,20 @@ pub(crate) struct Player {
     pub(crate) carried_save: crate::player_save::CarriedSave,
     /// 监守者警告随玩家计时并存档。 / Live warning state saved with the player.
     pub(crate) warden_spawn_tracker: mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker,
+    /// 借在别的维度那一份里执行的 `/give` 留下、还没生成的掉落，回到自己的岛后在拾取阶段补上
+    /// （`drops::spawn_pending_given_drops`）。不存档。
+    ///
+    /// `/give` drops made while the player was lent into another dimension's share, not
+    /// spawned yet; the pickup phase on the player's own island spawns them
+    /// (`drops::spawn_pending_given_drops`). Not saved.
+    pub(crate) pending_given_drops: Vec<crate::drops::GivenDrop>,
     /// `Entity.tags`：`/tag` 和选择器 `tag=` 用，按官方 `HashSet` 的遍历顺序存，随存档走。
     ///
     /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
     /// iteration order and saved with the player.
     pub(crate) tags: Vec<String>,
+    /// 标签集合扩容后保留的桶数。Bucket count retained after tag set growth.
+    pub(crate) tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     /// `ServerPlayer.camera`：旁观者附身的实体（玩家 ID 或实体 uid）；`None` 是自己。不存档。
     ///
     /// `ServerPlayer.camera`: the entity a spectator possesses (a player id or an entity
@@ -411,6 +438,27 @@ pub(crate) struct Player {
 }
 
 impl Player {
+    /// 切换模式只改能力标志，速度沿用存档值。
+    /// Mode switches update the flags but retain both saved speeds.
+    pub(crate) fn abilities(&self) -> mc_bamboo_protocol::packet::play::PlayerAbilities {
+        mc_bamboo_protocol::packet::play::PlayerAbilities {
+            flying_speed: self.fly_speed,
+            walking_speed: self.walk_speed,
+            ..crate::region::abilities_for_player(self.game_mode, self.sync.flying)
+        }
+    }
+
+    /// 只发布生成时解析仇恨需要的状态，不共享玩家表。
+    /// Publish only the eligibility needed for spawn-time anger references.
+    pub(crate) fn publish_anger_target(&self, entities: &mc_bamboo_blocks::entity::Entities) {
+        entities.update_player_target(
+            self.uuid.as_bytes(),
+            self.id.0,
+            !self.health.is_dead_or_dying()
+                && !matches!(self.game_mode, GameMode::Spectator | GameMode::Creative),
+        );
+    }
+
     pub(crate) fn new(
         id: PlayerId,
         uuid: Uuid,
@@ -432,14 +480,20 @@ impl Player {
             in_block_state: Default::default(),
             id,
             push_order: 0,
+            join_order: 0,
             uuid,
             name,
             profile_properties: Vec::new(),
             game_mode,
             previous_game_mode: None,
+            fly_speed: crate::region::ABILITIES.flying_speed,
+            walk_speed: crate::region::ABILITIES.walking_speed,
             permission_level: 0,
             is_op: false,
+            debug_subscriptions: Default::default(),
+            debug_values: None,
             position,
+            report_position: None,
             yaw: 0.0,
             pitch: 0.0,
             head_yaw: 0.0,
@@ -473,15 +527,16 @@ impl Player {
             inbox: crate::inbound::PlayerInbox::default(),
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
+            arrows: Default::default(),
             stingers: Default::default(),
             effects: EffectMap::new(),
             post_effects: Vec::new(),
             post_effects_dirty: true,
             attributes: Attributes::player(),
-            location_effects: ActiveLocationEffects::default(),
-            soul_speed_level: 0,
+            location_effects: Default::default(),
+            location_modifiers: Vec::new(),
             last_location_pos: None,
-            last_location_boots: ItemStack::empty(),
+            last_location_equipment: Default::default(),
             environment: crate::player_environment::Environment::default(),
             use_item: None,
             weapon_use: None,
@@ -490,12 +545,14 @@ impl Player {
             last_main_hand_item: ItemStack::empty(),
             item_use_stats: Default::default(),
             cooldowns: crate::item_cooldowns::ItemCooldowns::default(),
-            ender_pearls: std::collections::BTreeSet::new(),
+            ender_pearls: Default::default(),
             fishing: None,
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
             warden_spawn_tracker: Default::default(),
+            pending_given_drops: Vec::new(),
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             camera: None,
             recipe_book: crate::recipe_book::RecipeBook::default(),
             pending_exhaustion: 0.0,
@@ -513,6 +570,7 @@ impl Player {
             dim: mc_bamboo_core::DimId::Overworld,
             respawn_forced: false,
             entity_ticks: 0,
+            swing: Default::default(),
 
             combat_memory: Default::default(),
             recent_kinetic_enemies: std::collections::BTreeMap::new(),
@@ -616,9 +674,16 @@ impl Player {
         crossed: bool,
     ) {
         if crossed {
+            use mc_bamboo_blocks::entity::store::{home_section_key, next_section_order};
+            if home_section_key(self.position) != home_section_key(position) {
+                self.push_order = next_section_order();
+            }
             self.in_block_state.take();
         }
         self.position = position;
+        if let Some(spot) = &self.report_position {
+            spot.update(position);
+        }
         grid.place(self.id, position);
     }
 
@@ -763,6 +828,8 @@ impl Player {
             pitch: self.pitch,
             combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
                 known_movement: self.motion.known_movement,
+                in_water: self.motion.was_touching_water,
+                in_powder_snow: self.environment.in_powder_snow,
                 vehicle: self.riding.vehicle,
                 ..self.combat_memory.view(self.entity_ticks)
             },
@@ -803,6 +870,11 @@ impl Player {
 
     /// 碰撞盒，世界坐标。
     pub(crate) fn bounding_box(&self) -> Aabb {
+        self.bounding_box_at(self.position)
+    }
+
+    /// 使用当前姿势在指定位置计算碰撞盒。 / Use the current pose at a given position.
+    pub(crate) fn bounding_box_at(&self, position: Vec3) -> Aabb {
         let (half_width, height) = if self.motion.is_fall_flying_pose() {
             (f64::from(0.3_f32), FALL_FLYING_BODY)
         } else if self.sync.is_crouching() {
@@ -810,7 +882,7 @@ impl Player {
         } else {
             (HALF_WIDTH, STANDING_HEIGHT)
         };
-        let Vec3 { x, y, z } = self.position;
+        let Vec3 { x, y, z } = position;
         Aabb::new(
             x - half_width,
             y,

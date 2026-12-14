@@ -267,7 +267,7 @@ impl RootSystemFeature {
             if replaceable
                 && let Some(new_state) =
                     self.root_state_provider
-                        .get_optional_state(world, random, (x, y, z))
+                        .get_state_at(world, random, (x, y, z))
             {
                 world.set_block_with_heightmaps(x, y, z, new_state);
             }
@@ -294,7 +294,7 @@ impl RootSystemFeature {
             }
             let Some(state) =
                 self.hanging_root_state_provider
-                    .get_optional_state(world, random, (x, y, z))
+                    .get_state_at(world, random, (x, y, z))
             else {
                 continue;
             };

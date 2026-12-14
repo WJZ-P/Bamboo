@@ -4,7 +4,7 @@ use mc_bamboo_core::Vec3;
 use mc_bamboo_data::packets::play::clientbound;
 
 use crate::{
-    codec::{write_bool, write_f32, write_i16, write_i32, write_varint, write_vec3},
+    codec::{write_bool, write_f32, write_f64, write_i16, write_i32, write_varint, write_vec3},
     packet::ClientboundPacket,
 };
 
@@ -165,6 +165,23 @@ impl ClientboundPacket for MoveEntityRot {
         // 和带位置的两个包不同，这里 onGround 是单独一个字节，排在角度前面。
         write_bool(out, self.on_ground);
         out.extend_from_slice(&[self.yaw, self.pitch]);
+    }
+}
+
+/// 火球类射弹的加速度，随速度更新发给跟踪者。
+/// Acceleration sent to viewers alongside a hurting projectile's velocity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectilePower {
+    pub entity_id: i32,
+    pub acceleration_power: f64,
+}
+
+impl ClientboundPacket for ProjectilePower {
+    const ID: i32 = clientbound::PROJECTILE_POWER;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.entity_id);
+        write_f64(out, self.acceleration_power);
     }
 }
 

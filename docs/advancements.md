@@ -1,8 +1,7 @@
 # 进度系统（advancements）第一期
 
 对应官方 26.3（`protocol 777`，`DataVersion 5023`）。本文写设计和已知差异；
-配方书是第二期，本期只留接口；服务器端配方书的状态和 `recipeBook` 存档后来随 `/recipe`
-（分支 `commands-small`）先做了，网络包仍是第二期。
+配方书原定第二期，后来随 `/recipe`（分支 `commands-small`）和 `recipe_book.rs` 做完了，见文末。
 
 ## 模块边界
 
@@ -67,7 +66,8 @@
   `unlock_right_away` 判据因此会完成，首包跟着带上它。
 - **奖励**：经验照官方 `giveExperiencePoints`；`recipes` 照 `ServerPlayer.awardRecipesByKey`
   记进玩家的配方书（`crate::recipe_book`，存进玩家文件的 `recipeBook`，新配方触发
-  `recipe_unlocked`；配方书网络包是第二期）；`loot` / `function` 见已知差异。
+  `recipe_unlocked` 并发 `recipe_book_add`）；`loot` 按世界当前那一代的表求值后
+  `give_or_drop`，`function` 见已知差异。
 - **公告**：`chat.type.advancement.task/goal/challenge`，受规则
   `minecraft:show_advancement_messages` 控制，走逐玩家的跨岛广播。
 - **命令**：`/advancement grant|revoke <目标> only|from|through|until|everything
@@ -104,19 +104,19 @@
 | `inventory_changed` | 已接 | `inventory::give_or_drop` 等物品栏变化 |
 | `recipe_unlocked` | 已接 | `recipe_book::add_recipes`：`/recipe`、进度奖励、取出熔炉产物 |
 | `recipe_crafted` | 已接 | `menu/station/crafted.rs::trigger_recipe_crafted`：工作台、锻造台取结果，熔炉的 `awardUsedRecipesAndPopExperience` |
-| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功 |
-| `item_used_on_block` | 已接 | `interaction::on_use_item_on` |
-| `any_block_use` | 已接 | `interaction::on_use_item_on` |
-| `default_block_use` | 已接 | `interaction::use_held_item`：`used_without_item` 且主手、结果 consumesAction |
+| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功（`BlockItem.place`，放下的那一格）；打火石点火、桶倒液体的 `PLACED_BLOCK` 没接 |
+| `item_used_on_block` | 已接 | `interaction::record_block_use_triggers`：方块 `useItemOn` 或物品 `useOn` 成功，点中的那一格、用前的物品副本、用后的状态；蜜脾、方块变换组件（斧、锹、锄）和剪刀另在改方块前按改前的状态触发一次 |
+| `any_block_use` | 已接 | `interaction::record_block_use_triggers`：右键方块结果 consumesAction |
+| `default_block_use` | 已接 | `interaction::record_block_use_triggers`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
-| `effects_changed` | 已接 | `player_effects::give` |
+| `effects_changed` | 已接 | `player_effects::give` / `clear`（实际移除时） / `tick`（到期、换下层效果、600 刻补发，每次一条）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；`addEffect(effect, source)` 的来源照官方接上（生物近战命中、药水箭和光灵箭、喷溅药水、药水云、潜影贝导弹、凋灵之首、河豚、幻术师、海豚、远古守卫者、监守者，投射物和药水云按 `getEffectSource()` 先看主人），美西螈的 `applySupportingEffects` 以美西螈为来源，「美西螈的援助」能完成 |
 | `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
 | `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
 | `started_riding` | 已接 | `riding::mount` |
-| `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow` |
-| `using_item` | 已接 | `player_weapon::spawn_arrow` |
+| `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow`，判 `item` 物品谓词 |
+| `using_item` | 已接 | 使用中的每一刻（`ServerPlayer.updateUsingItem`）：`player_consume::tick`（望远镜、食物、山羊角等）和 `player_weapon::tick`（弓、弩、三叉戟、盾），没有判据在听时不拼事件 |
 | `enchanted_item` | 已接 | `command::enchant` 成功改完主手物品，传物品与等级 |
 | `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
 | `bred_animals` | 已接 | `Effect::BredAnimals`：幼崽落地时按求爱者 UUID 触发 |
@@ -126,7 +126,7 @@
 | `killed_by_arrow` | 已接 | `Effect::KilledByArrow`：箭击杀实体时回传射手、受击者类型与武器 |
 | `item_durability_changed` | 已接 | `durability::run` 比较两只手前后的 `damage` 值 |
 | `fall_from_height` | 已接 | `player_environment::on_land`：落地时按下落距离与起点 y 触发 |
-| `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_before_entities`：玩家收下掉落物时触发 |
+| `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_nearby`：玩家收下掉落物时触发 |
 | `thrown_item_picked_up_by_entity` | 已接 | `LivingEntity.onItemPickup`：生物或玩家捡起玩家亲手扔出的物品，给扔出者检查掉落物和拾取实体 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
 | `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物 |
@@ -143,7 +143,7 @@
 | `ride_entity_in_lava` | 已接 | `advancement_triggers::track_lava_vehicle`：载具在岩浆里时每刻 |
 | `spear_mobs` | 已接 | `player_attack`：长矛冲刺命中后带还活着的被刺实体数（官方不判数量，0 也报），判 `count` |
 | `brewed_potion` | 已接 | `menu/station.rs`：从酿造台药水格取走带 `POTION_CONTENTS` 的物品（`PotionSlot.onTake`，含 Shift 快速移动） |
-| `player_generates_container_loot` | 部分 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）。考古刷子（`BrushableBlockEntity`）不在这个分支 |
+| `player_generates_container_loot` | 已接 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）；`player_consume::brush_tick`：考古刷子第一下解包可疑方块的考古表（`BrushableBlockEntity.unpackLootTable`） |
 | `hero_of_the_village` | 已接 | `raid::give_hero_of_the_village`：袭击胜利时给非旁观的英雄 |
 | `levitation` | 已接 | 新加上漂浮时 `player_effects` 记下刻数和位置，去掉时清掉；`advancements::tick` 每刻带起点和持续刻数触发 |
 | `slide_down_block` | 已接 | `player_move::apply_inside_cells` 的蜂蜜块：贴着侧面往下滑、游戏时间是 20 的倍数（见已知差异） |
@@ -155,8 +155,22 @@
 | `avoid_vibration` | 已接 | `game_event/dispatch.rs`：潜行的玩家发出可忽略的振动、传到手上空闲的幽匿感测体或监守者（在挡振动判定之前） |
 | `allay_drop_item_on_block` | 已接 | `allay_ai::throw_item`：悦灵扔出物品后给喜欢的玩家，带落点下面那格和物品（`Effect::Advancement`） |
 | `player_sheared_equipment` | 已接 | `MobInteraction::sheared_equipment`：剪刀剪下狼铠 / 马铠 / 鞍 / 挽具、硫磺方块吐出方块 |
-| `voluntary_exile` | 不做 | 官方没有判据用它（「自愿流放」改用 `player_killed_entity`） |
+| `voluntary_exile` | 不做 | 官方 26.3 没有代码触发它（「自愿流放」改用 `player_killed_entity`）；判据只有 `player` 谓词 |
 | `impossible` | 不做 | 永不触发 |
+
+**对拍覆盖**：`advancement-trigger-oracle` 用官方 `Criterion.CODEC` 解析出的真实实例判定，
+内置进度的判据之外另有一组附加判据（内置进度没用到的触发器和条件：`any_block_use`、
+`default_block_use`、`used_ender_eye`、`voluntary_exile`，以及效果、交易、钓鱼、信标、
+换维度、下界旅行、配方解锁的其他条件写法），58 种触发器都有题（`impossible` 官方永不触发，
+题目恒为假）。方块交互类四种（`placed_block`、`item_used_on_block`、`any_block_use`、
+`default_block_use`）的 `location` 在官方假世界里由 `OracleLevel.BLOCK` 给出事件那一格（方块名
+加可选的 `properties`），上下文照字节码（`ADVANCEMENT_LOCATION` 带 `TOOL`，`BLOCK_USE` 不带），
+内置的涂蜡、脱蜡、磁石、荧光告示牌、采蜜、重生锚、宝库、播种等判据都有判真的题。
+
+游戏里这四种事件带位置、触发那一刻的方块状态 ID 和手里物品的副本
+（`advancement_triggers::record_block_use`），`location` 在派发时用 `mc-bamboo-loot` 在真实
+世界上求值（`ORIGIN` 是那一格中心、`THIS_ENTITY` 是玩家、`BLOCK_STATE` 是记下的状态、`TOOL`
+是物品），那一格钉成记下的状态（`PinnedBlock`），所以先触发、后改方块的涂蜡也按改前的铜块判。
 
 方块层和实体层要给某名玩家报进度时发 `Effect::Advancement { player, event }`
 （`mc_bamboo_blocks::AdvancementEvent`），实体带 uid 和当时的类型，游戏层
@@ -177,8 +191,8 @@
 
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
-`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 42 种触发器共
-5590 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
+`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 58 种触发器共
+9402 条判定（内置判据加 31 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
 `advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
@@ -198,12 +212,17 @@
 ## 已知差异
 
 - **触发器覆盖**：58 种全部能解析并建监听；56 种在 `CONNECTED_TRIGGERS` 里，其中
-  `thrown_item_picked_up_by_entity`、`player_generates_container_loot` 的入口不全（见表）。条件字段没建模时一律判为不匹配，不白送判据。
+  生物捡东西都经 `pickup::take_ground` 落地，`thrown_item_picked_up_by_entity` 覆盖官方调 `onItemPickup` 的各条捡法（通用、狐狸、熊猫、袭击者、海豚、硫磺方块怪、村民 / 悦灵 / 猪灵）。条件字段没建模时一律判为不匹配，不白送判据。
 - **事件描述里的实体谓词**（`matches` 判 `player` 以外的实体条件）：建模了
   `minecraft:entity_type`（名字、`#标签`、列表）、`distance`、`vehicle`、`location` 的维度、
   `flags`、`equipment`（生物描述带各槽物品堆，能判狼铠的耐久；玩家描述带物品名；击杀事件带死者头盔与击杀时的距离）、`components` 里猫 / 狼 / 青蛙的品种、
   `type_specific/lightning` 的 `blocks_set_on_fire`。没建模的：`lightning_strike` 的
-  `entity_struck`（官方判据不用）。
+  `entity_struck`（官方判据不用）。官方 26.3 全部判据里 `player` 以外用到的实体子谓词
+  （含伤害来源的 `direct_entity` / `source_entity`）就是上面这些，没有卡在「没建模」上的官方进度；
+  `advancement_triggers::tests::official_entity_predicates_are_all_modelled` 逐条检查，官方以后
+  用到新的子谓词（比如别的品种组件）会报出来。`player` 谓词走 `mc-bamboo-loot`，官方用到的是
+  `location`（群系、结构、坐标、维度）、`stepping_on`、`equipment`、`vehicle` / `passenger` 和
+  `type_specific/player` 的 `looking_at`，都能求值。
 - **伤害谓词**：`DamagePredicate` / `DamageSourcePredicate` 按 26.3 字节码建模（`dealt` /
   `taken` 先转 `double` 再比；`source_entity` 和 `type` 里的实体为空不匹配）。生物不举盾，
   `blocked` 恒假。已经死掉 / 被移走的受伤生物只剩类型和维度。
@@ -213,12 +232,16 @@
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5590 条判定覆盖 42 种有固定
-  事件输入的触发器；其余 16 种没有官方实例判定题，判据 JSON 仍全部能解析。
-- **`function` 奖励**：Bamboo 没有函数系统，留到第二期。内置 26.3 定义里没有
-  function 奖励。
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9402 条判定覆盖全部 58 种触发器；
+  方块交互类的 `location` 只在事件那一格上出题（假世界别的格子也答这个方块，带偏移的
+  `location_check` 没有题）；`effects_changed` 的
+  `source` 在游戏里的来源由单元测试覆盖（`advancement_trigger_tests`）。
+- **`function` 奖励**：照官方 `AdvancementRewards.grant` 的顺序最后执行，用拿到进度那一刻的
+  数据代和玩家的位置、维度、朝向（`advancement_rewards.rs`）；内置 26.3 定义里没有 function 奖励，
+  这条路径由数据包触发。
 - **配方书**：奖励的配方和 `/recipe` 共用玩家的服务器端配方书，存进玩家 NBT 的
-  `recipeBook`（官方 `ServerRecipeBook.Packed.CODEC`）；配方书的网络包还没发。
+  `recipeBook`（官方 `ServerRecipeBook.Packed.CODEC`）；新解锁的配方照官方
+  `ServerRecipeBook.addRecipes` 发 `recipe_book_add`（带通知和高亮标志）。
 - **统计、遥测事件**：`sends_telemetry_event` 照官方编码进包，但服务端不上报遥测。
 - **命令执行对拍的范围**：假玩家的物品栏 / 实体数据只初始化到能跑
   `/advancement` 的程度，`grant @s everything` 会走到配方奖励里更深的字段，
@@ -230,9 +253,25 @@
 
 ## 第二期（配方书）
 
-- `ClientboundRecipeBookAddPacket` / `RemovePacket` / `SettingsPacket`、
-  `ServerboundRecipeBook*` 包；
-- ~~把奖励配方写进玩家 NBT 的 `recipeBook`~~（分支 `commands-small` 已做：`recipes`、
-  `toBeDisplayed` 和读进来的开关原样带着）；
-- ~~`/recipe` 命令~~（同上已做）、`place_recipe`、合成界面里已知 / 可合成 / 新配方的显示与红点；
-- 工作台 / 合成格的 `recipe_crafted` 和合成时解锁配方（熔炉一类已在分支 `survival-basics` 接上）。
+已做：配方书的网络包（`recipe_book_settings` / `add` / `remove`，客户端的
+`recipe_book_change_settings` / `recipe_book_seen_recipe`，见 `recipe_book.rs`）、奖励配方写进玩家 NBT 的
+`recipeBook`、`/recipe`、`place_recipe`，以及工作台、锻造台和熔炉一类的 `recipe_crafted`。
+
+### 26.3 实体谓词核对
+
+逐份检查 1866 个官方进度文件的判据条件。以下 8 个进度用到实体组件或装备，包括玩家和伤害直接来源。它们的这些条件都能判定。
+
+| 进度 | 判定依据 |
+|---|---|
+| `husbandry/complete_catalogue` | 驯服猫的 `cat/variant`，11 个品种各一条 |
+| `husbandry/whole_pack` | 驯服狼的 `wolf/variant`，9 个品种各一条 |
+| `husbandry/leash_all_frog_variants` | 交互前手持拴绳，目标为青蛙，按 `frog/variant` 分 3 种 |
+| `husbandry/repair_wolf_armor` | 交互后身体槽为狼铠，`damage` 等于 0 |
+| `adventure/voluntary_exile` | 死者头槽是白旗，八层 `banner_patterns` 和 `item_name` 都相等 |
+| `adventure/overoverkill` | 伤害直接来源的主手持重锤 |
+| `adventure/walk_on_powder_snow_with_leather_boots` | 玩家脚槽穿皮革靴，另查脚下方块 |
+| `nether/distract_piglin` | 两种触发方式都排除四个护甲槽任一个穿着 `#piglin_safe_armor` 的玩家 |
+
+前三项的交互回归逐个核对 23 条判据和最终完成时机。实体组件按组件值相等判定，装备先取槽位，再对物品堆求值。猫、狼和青蛙的叫声、项圈颜色及其他生物的花色都不在官方进度的组件条件里。
+
+其余实体子条件包括实体类型（含标签、列表）、位置、距离，以及下列组合。`feed_snifflet`、`uh_oh` 和 `distract_piglin` 查幼年状态，`ride_a_boat_with_a_goat` 查载具和乘客，两条骑炽足兽进度查载具。三条望远镜进度查玩家视线，`lightning_rod_with_villager_no_fire` 查闪电引火数。以上核对范围限于官方判据。

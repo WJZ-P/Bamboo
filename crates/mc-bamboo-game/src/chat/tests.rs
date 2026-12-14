@@ -1178,3 +1178,52 @@ fn kicked_players_are_left_out_of_the_signed_chat_list() {
     assert!(take_bodies(&bob, clientbound::PLAYER_CHAT).is_empty());
     assert_eq!(take_bodies(&alice, clientbound::PLAYER_CHAT).len(), 1);
 }
+
+#[test]
+fn failed_system_messages_are_replaced_once_only_for_visible_chat() {
+    let mut server = Harness::new(2);
+    let alice = server.join_and_settle("Alice");
+    let hidden = server.join_with(
+        "Hidden",
+        ClientInformation {
+            chat_visibility: ChatVisibility::Hidden,
+            ..client_requesting(2)
+        },
+    );
+    server.tick();
+    alice.take_frames();
+    hidden.take_frames();
+    let prefix = "🌳".repeat(128);
+    let oversized = Component::trusted(compound([
+        ("text", text(&format!("{prefix}discard"))),
+        ("extra", Tag::List(vec![text(&"a".repeat(65535)); 129])),
+    ]));
+    let expected = system_chat_body(&compound([
+        ("translate", text("multiplayer.message_not_delivered")),
+        (
+            "with",
+            Tag::List(vec![compound([
+                ("text", text(&prefix)),
+                ("color", text("yellow")),
+            ])]),
+        ),
+        ("color", text("red")),
+    ]));
+    send_system_message(server.region(), alice.id, &Component::text("before"), false);
+    send_system_message(server.region(), alice.id, &oversized, true);
+    send_system_message(server.region(), hidden.id, &oversized, true);
+    broadcast_system_message(server.region(), &system_frames(&oversized), None);
+    send_system_message(server.region(), alice.id, &Component::text("after"), false);
+    server.tick();
+    assert_eq!(
+        take_bodies(&alice, clientbound::SYSTEM_CHAT),
+        [
+            system_chat_body(&text("before")),
+            expected.clone(),
+            expected,
+            system_chat_body(&text("after"))
+        ]
+    );
+    assert!(take_bodies(&hidden, clientbound::SYSTEM_CHAT).is_empty());
+    assert!(!alice.is_closed() && !hidden.is_closed());
+}

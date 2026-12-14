@@ -54,16 +54,14 @@ pub type ChunkMap<V> = HashMap<ChunkPos, V, ChunkHasherBuilder>;
 
 /// 改过的区块和它们的版本号。
 ///
-/// 读的时候就是一张普通的表。写只能经过 [`chunk_mut`](Self::chunk_mut)，它顺便换一个新的版本号：
-/// 这里故意不实现 `DerefMut`，以后加新的写法时绕不过去，区块包的缓存也就不会漏掉修改。
+/// 读的时候就是一张普通的表。写入时必须更新版本号，区块包缓存才会失效。
+/// Reads use the ordinary map. Every edit must advance the revision for the packet cache.
 #[derive(Debug, Clone, Default)]
 struct EditedChunks {
     chunks: ChunkMap<Chunk>,
     revisions: ChunkMap<u64>,
     /// 发出去的最后一个版本号。
     last_revision: u64,
-    /// 版本变过、还没被存档取走的区块。
-    changed: HashSet<ChunkPos, ChunkHasherBuilder>,
 }
 
 impl EditedChunks {
@@ -77,7 +75,6 @@ impl EditedChunks {
     fn bump_revision(&mut self, pos: ChunkPos) {
         self.last_revision += 1;
         self.revisions.insert(pos, self.last_revision);
-        self.changed.insert(pos);
     }
 
     /// 没改过的区块是 0。
@@ -366,7 +363,9 @@ impl ChunkStore {
     /// 读方块的热路径用的一次查表：已加载模式下每个装进来的区块都在
     /// `edited` 表里（`insert_column` 会放进，模板柱子也在），没加载的位置没有键。
     /// 无限模式下没有键的位置读共享模板。
-    #[inline]
+    /// 批量读方块时，即使缓存命中，未内联的查表也会让热路径保存跨调用寄存器。
+    /// In batch reads an out-of-line lookup can spill registers even on cache hits.
+    #[inline(always)]
     fn loaded_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         if self.loaded.is_none() {
             Some(self.edited.get(&pos).unwrap_or(&self.template))
@@ -631,18 +630,39 @@ impl ChunkStore {
     /// 和官方的 `LevelChunk.setBlockState` 一样：区块段变空或者变满时登记一下，
     /// 光照性质变了时更新这一列的天空光源，再记下这一格要检查。光照要等 [`run_light_updates`](Self::run_light_updates) 才算。
     pub fn set_block(&mut self, pos: BlockPos, state: u32) -> bool {
-        let Some(previous) = self.block(pos) else {
+        let Some(offset) = self.world_offset(pos.y) else {
             return false;
         };
-        let was_empty = self.chunk(pos.chunk()).is_section_empty(pos.y);
-        if previous == state || (was_empty && is_air(state)) {
+        let key = pos.chunk();
+        // 已加载模式下查到的就是要改的柱。无限模式在确认真有变化之后才复制模板。
+        // A loaded column is already writable. Only materialize an implicit template
+        // after checking that the write changes a block.
+        let existing = self.edited.chunks.get_mut(&key);
+        let current = match existing.as_deref() {
+            Some(chunk) => chunk,
+            None if self.loaded.is_none() => &self.template,
+            None => return false,
+        };
+        let previous = current.block_at_offset(local(pos.x), offset, local(pos.z));
+        if previous == state {
             return false;
         }
-        let current = self.edited.get(&pos.chunk()).unwrap_or(&self.template);
+        let was_empty = current.is_section_empty(pos.y);
+        if was_empty && is_air(state) {
+            return false;
+        }
         self.light.block_changing(current, pos, state);
-        let chunk = self.edited.chunk_mut(pos.chunk(), &self.template);
+        let chunk = match existing {
+            Some(chunk) => chunk,
+            None => self
+                .edited
+                .chunks
+                .entry(key)
+                .or_insert_with(|| self.template.clone()),
+        };
         let light_changed = write_block(chunk, pos, state);
         let is_empty = chunk.is_section_empty(pos.y);
+        self.edited.bump_revision(key);
 
         if was_empty != is_empty {
             self.light
@@ -1087,7 +1107,6 @@ impl ChunkStore {
                 chunks: ChunkMap::with_capacity_and_hasher(capacity, Default::default()),
                 revisions: ChunkMap::with_capacity_and_hasher(capacity, Default::default()),
                 last_revision: self.edited.last_revision,
-                ..EditedChunks::default()
             },
             light: self.light.split_off(chunks),
             loaded: Some(HashSet::with_capacity_and_hasher(
@@ -1106,9 +1125,6 @@ impl ChunkStore {
             }
             if let Some(revision) = self.edited.revisions.remove(&pos) {
                 out.edited.revisions.insert(pos, revision);
-            }
-            if self.edited.changed.remove(&pos) {
-                out.edited.changed.insert(pos);
             }
             if let Some(mark) = self.pristine.remove(&pos) {
                 out.pristine.insert(pos, mark);
@@ -1168,7 +1184,6 @@ impl ChunkStore {
         } = other;
         self.edited.chunks.extend(edited.chunks);
         self.edited.revisions.extend(edited.revisions);
-        self.edited.changed.extend(edited.changed);
         self.edited.last_revision = self.edited.last_revision.max(edited.last_revision);
         self.light.absorb(light);
         self.loaded
@@ -1218,6 +1233,7 @@ mod height_tests;
 mod loaded_tests;
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_core::sign::SignText;
     use mc_bamboo_data::blocks;
 
     use super::*;
@@ -1363,7 +1379,7 @@ mod tests {
         assert_eq!(store.sign(pos), Some(SignContent::default()));
 
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         assert!(store.set_sign(pos, content.clone()));
         assert_eq!(store.sign(pos), Some(content));
     }
@@ -1374,12 +1390,16 @@ mod tests {
         let pos = BlockPos::new(3, -60, 3);
         store.set_block(pos, blocks::OAK_SIGN);
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         store.set_sign(pos, content);
 
         // 含水或者转向都还是同一个方块，内容要留着。
         store.set_block(pos, blocks::OAK_SIGN + 1);
-        assert!(store.sign(pos).is_some_and(|sign| sign.front.has_message()));
+        assert!(
+            store
+                .sign(pos)
+                .is_some_and(|sign| sign.front != SignText::EMPTY)
+        );
 
         store.set_block(pos, blocks::STONE);
         assert_eq!(store.sign(pos), None);

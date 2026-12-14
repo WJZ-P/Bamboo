@@ -22,6 +22,7 @@ mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trace;
 pub(crate) mod world_registries;
 
 use std::{
@@ -54,6 +55,9 @@ use self::{
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
 pub(crate) struct DataGeneration {
+    /// 命令读未加载区块的存档位置。 / Save directory for commands reading unloaded columns.
+    pub(crate) world_root: Option<PathBuf>,
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) server_tags: reloadable_tags::ReloadableTags,
     /// 每换一代加一。
     ///
@@ -75,6 +79,11 @@ pub(crate) struct DataGeneration {
     /// world opens. Those tables keep core definitions; [`PackState::open_world`] stops the ones
     /// that would alter world generation.
     pub(crate) startup_changes: Arc<[world_registries::Change]>,
+    pub(crate) generation: Option<Arc<crate::worldgen::GenerationContext>>,
+    /// 打开世界时冻结的村民交易和交易集；全部沿用核心时没有。各代共享同一份。
+    /// The villager trades and trade sets frozen when the world opened, absent when all are core.
+    /// Every generation shares the same copy.
+    pub(crate) trades: Option<Arc<world_registries::FrozenTrades>>,
     pub(crate) advancements: advancements::AdvancementSource,
     pub(crate) recipe_source: mc_bamboo_recipes::RecipeSource,
     pub(super) recipes: Option<Arc<recipes::LoadedRecipes>>,
@@ -95,6 +104,7 @@ pub(crate) struct DataGeneration {
     /// tags. The value the process shares when no pack touches them and the tags are the
     /// built-in ones.
     pub(crate) loot: Arc<mc_bamboo_loot::LootData>,
+    pub(crate) numbers: Option<Arc<fuel_numbers::LootFuelNumbers>>,
 }
 
 impl DataGeneration {
@@ -123,9 +133,24 @@ impl DataGeneration {
     }
 }
 
+impl DataGeneration {
+    /// 本世界的 `test_instance` / `test_environment` 两张表（开世界时冻结，换代沿用）。
+    ///
+    /// This world's `test_instance` / `test_environment` tables (frozen when the world opened,
+    /// kept across reloads).
+    pub(crate) fn game_tests(&self) -> &Arc<crate::gametest::registry::Registry> {
+        self.world
+            .as_ref()
+            .and_then(|world| world.game_tests.as_ref())
+            .unwrap_or_else(|| crate::gametest::registry::Registry::core())
+    }
+}
+
 impl Default for DataGeneration {
     fn default() -> Self {
         Self {
+            world_root: None,
+            #[cfg(any(test, feature = "oracle-samples"))]
             server_tags: Default::default(),
             id: 0,
             functions: FunctionLibrary::default(),
@@ -133,11 +158,14 @@ impl Default for DataGeneration {
             tag_frames: network::NetworkTags::core(),
             world: None,
             startup_changes: Arc::from([]),
+            generation: None,
+            trades: None,
             advancements: Default::default(),
             recipe_source: Default::default(),
             recipes: None,
             bound: mc_bamboo_data::WorldData::built_in(),
             loot: Arc::clone(mc_bamboo_loot::LootData::built_in()),
+            numbers: None,
         }
     }
 }
@@ -164,7 +192,7 @@ pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission
 ///
 /// What a background load hands back.
 struct Loaded {
-    creation_count: usize,
+    discovery: u64,
     templates: crate::structure_template::Index,
     scan_sequence: u64,
     repository: Repository,
@@ -279,13 +307,39 @@ fn load(
     // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
     // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
     // `/reload` keeps the copy from when the world opened.
-    let (world, startup_changes) = match previous {
-        Some(last) => (last.world.clone(), Arc::clone(&last.startup_changes)),
+    let (world, startup_changes, trades, generation) = match previous {
+        Some(last) => (
+            last.world.clone(),
+            Arc::clone(&last.startup_changes),
+            last.trades.clone(),
+            last.generation.clone(),
+        ),
         None => {
             let loaded = world_registries::load(&resources)?;
-            (loaded.world.map(Arc::new), Arc::from(loaded.unsupported))
+            (
+                loaded.world.map(Arc::new),
+                Arc::from(loaded.unsupported),
+                loaded.trades,
+                loaded.generation,
+            )
         }
     };
+    // 包改过附魔的世界：附魔台和铁砧的定义表挂在这一代的标签上，所以这样的世界总有自己的
+    // 一份标签，不和别的世界共用内置的那份。
+    // A world whose packs changed enchantments: the enchanting table and anvil definitions hang
+    // off this generation's tags, so such a world always has its own tag set and never shares the
+    // built-in one with other worlds.
+    let enchantments = world.as_deref().and_then(|world| {
+        let table = world
+            .tables
+            .keyed
+            .iter()
+            .find(|table| table.registry == mc_bamboo_data::keyed::ENCHANTMENT)?;
+        match &table.data {
+            mc_bamboo_data::keyed::KeyedData::Enchantments(table) => Some(Arc::clone(table)),
+            _ => None,
+        }
+    });
     let tag_snapshot = Arc::new(tag_overrides::build(
         &resources,
         previous.map(|p| p.tag_snapshot.as_ref()),
@@ -299,21 +353,54 @@ fn load(
     let tags = match previous.filter(|last| last.tag_snapshot == tag_snapshot) {
         Some(last) => Arc::clone(&last.bound.tags),
         None => match tag_snapshot.numeric_slots() {
-            Some(table) => {
-                Arc::new(mc_bamboo_data::TagSet::from_table(table).map_err(std::io::Error::other)?)
-            }
+            Some(table) => Arc::new(
+                mc_bamboo_data::TagSet::from_table(table)
+                    .map_err(std::io::Error::other)?
+                    .with_structures(&tag_snapshot),
+            ),
+            None if enchantments.is_some() => Arc::new(
+                mc_bamboo_data::TagSet::from_table(mc_bamboo_data::tag_set::built_in_table())
+                    .map_err(std::io::Error::other)?,
+            ),
             None => Arc::clone(mc_bamboo_data::TagSet::built_in()),
         },
     };
     let registries = match previous {
         Some(last) => last.bound.registries.clone(),
-        None => world
-            .as_deref()
-            .map(|world| mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables))
-            .transpose()
-            .map_err(std::io::Error::other)?
-            .flatten()
-            .map(Arc::new),
+        None => {
+            let registries = world
+                .as_deref()
+                .map(|world| mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables))
+                .transpose()
+                .map_err(std::io::Error::other)?
+                .flatten();
+            // 时间线按开世界时的标签展开到各维度；包没碰时间线时不建，读者走核心快路径。
+            // Timelines are expanded per dimension from the tags at world open; nothing is built
+            // when packs leave timelines alone, and readers take the core fast path.
+            let timelines = world_registries::timeline::timeline_set(
+                world
+                    .as_deref()
+                    .and_then(|world| world.tables.timelines.as_deref()),
+                &tag_snapshot,
+            );
+            match timelines {
+                Some(set) => {
+                    let keys = registries
+                        .as_ref()
+                        .and_then(|world| world.keys(mc_bamboo_data::keyed::WORLD_CLOCK))
+                        .unwrap_or_default();
+                    let set = set.with_clocks(keys);
+                    Some(
+                        mc_bamboo_data::world_registries::WorldRegistries::with_timelines(
+                            registries,
+                            Arc::new(set),
+                        ),
+                    )
+                }
+                None => registries,
+            }
+            .map(Arc::new)
+        }
     };
     let bound = mc_bamboo_data::WorldData { tags, registries };
     // 官方先装好标签和世界表再建其余的可重载资源：这条线程从这里起读新的这一代，建完
@@ -340,16 +427,22 @@ fn load(
         &resources,
         &tag_snapshot,
         &server_tags,
+        trades.as_deref(),
+        enchantments.as_ref(),
         previous.map(|p| &p.loot),
     )?;
     // 燃料数值跟着战利品族那一代走；战利品族没换时沿用上一代的求值，机器不用重新绑定。
     // Fuel numbers follow the generation of the loot family; when that did not change the
     // previous evaluation is kept, so machines need not rebind.
-    let fuel_numbers = match previous.filter(|last| Arc::ptr_eq(&last.loot, &loot)) {
-        Some(last) => last.recipe_source.fuel_numbers().cloned(),
+    let numbers = match previous.filter(|last| Arc::ptr_eq(&last.loot, &loot)) {
+        Some(last) => last.numbers.clone(),
         None => fuel_numbers::LootFuelNumbers::of(&loot),
     };
-    let recipe_source = recipe_source.with_fuel_numbers(fuel_numbers);
+    let recipe_source = recipe_source.with_fuel_numbers(
+        numbers
+            .clone()
+            .map(|n| n as Arc<dyn mc_bamboo_recipes::FuelNumbers>),
+    );
     // 进度判据里的 `player` 谓词在这里编译，按名字引用的谓词和 `#标签` 看这一代。
     // The `player` predicates of advancement criteria compile here; predicates referenced
     // by name and `#tags` resolve in this generation.
@@ -364,6 +457,10 @@ fn load(
         loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission)))?;
     Ok((
         DataGeneration {
+            world_root: generated
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_owned),
+            #[cfg(any(test, feature = "oracle-samples"))]
             server_tags,
             id,
             functions,
@@ -371,11 +468,14 @@ fn load(
             tag_frames,
             world,
             startup_changes,
+            generation,
+            trades,
             recipe_source,
             advancements,
             recipes,
             bound,
             loot,
+            numbers,
         },
         crate::structure_template::Index::scan(generated, &resources)?,
     ))
@@ -416,35 +516,54 @@ fn refresh_plugin_folders(
 impl PackState {
     /// 在创建维度目录前验证旧档选中的包，同时保留实际读取的关卡文件名。
     /// Validate the saved selection before creating dimension directories and report the level file used.
+    ///
+    /// 没有 `level.dat` 的新世界照官方 `Main.loadOrCreateConfig` 用 `initial` 选包；这时找不到的
+    /// 包只记 `Missing data pack`（`configurePackRepository`），不拒开：新世界还没有引用包内容
+    /// 的存档。
+    ///
+    /// A new world without `level.dat` picks its packs from `initial`, as vanilla
+    /// `Main.loadOrCreateConfig` does; a pack that is not found is then only logged as
+    /// `Missing data pack` (`configurePackRepository`) instead of refusing to open, since no
+    /// saved data refers to pack content yet.
     pub(crate) fn open_world(
         dir: &mc_bamboo_storage::world_dir::WorldDir,
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         permission: u8,
         new_world: &crate::world_options::WorldGenConfig,
+        initial: &crate::server_properties::InitialDataPacks,
+        selection: Option<&crate::world_options::PresetSelection>,
         plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
         use mc_bamboo_storage::world_dir::LevelSource;
-        let config = loaded
-            .data
-            .data_packs
-            .as_ref()
-            .filter(|_| matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback))
-            .map(|packs| PackConfig {
-                enabled: packs.enabled.clone(),
-                disabled: packs.disabled.clone(),
-            })
-            .unwrap_or_default();
+        let saved = matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback);
+        let config = if saved {
+            loaded
+                .data
+                .data_packs
+                .as_ref()
+                .map(|packs| PackConfig {
+                    enabled: packs.enabled.clone(),
+                    disabled: packs.disabled.clone(),
+                })
+                .unwrap_or_default()
+        } else {
+            PackConfig {
+                enabled: initial.enabled.clone(),
+                disabled: initial.disabled.clone(),
+            }
+        };
         let folder = dir.root().join("datapacks");
         let result = (|| {
-            if config
-                .enabled
-                .iter()
-                .any(|id| id != mc_bamboo_datapack::VANILLA)
+            if saved
+                && config
+                    .enabled
+                    .iter()
+                    .any(|id| id != mc_bamboo_datapack::VANILLA)
                 && !folder.try_exists()?
             {
                 check_enabled_packs(&Repository::new(None), &config)?;
             }
-            Self::open_with_plugins(Some(folder), &config, permission, plugins)
+            Self::open_checked(Some(folder), &config, permission, plugins, saved)
         })();
         let state = result.map_err(|error| {
             let file = if loaded.source == LevelSource::Fallback {
@@ -454,27 +573,30 @@ impl PackState {
             };
             std::io::Error::new(error.kind(), format!("{}: {error}", file.display()))
         })?;
-        state.check_generation(dir, loaded, new_world)?;
+        state.check_generation(dir, loaded, new_world, selection)?;
         Ok(state)
     }
 
-    /// 世界生成还读不了包里的定义。三个维度实际用到的生成定义被包新增、覆盖或过滤时，官方
+    /// 在用的生成定义还不支持，或者被过滤时，官方
     /// 会照包生成并存盘，这里生成出来的地形不同，所以在建目录、写任何文件之前拒开，报出包、
     /// 注册表和键。没有包改动未接入的启动表时什么都不做。
     ///
-    /// World generation cannot read pack definitions yet. When a pack adds, replaces or filters a
-    /// generation definition the three dimensions actually use, the official server generates and
+    /// When a pack changes an unsupported generation definition in use, the official server generates and
     /// saves with it and the terrain here would differ, so the world is refused before any
-    /// directory or file is written, naming the pack, registry and key. Nothing happens when no
-    /// pack changes a startup registry without a consumer.
+    /// directory or file is written, naming the pack, registry and key.
     fn check_generation(
         &self,
         dir: &mc_bamboo_storage::world_dir::WorldDir,
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         new_world: &crate::world_options::WorldGenConfig,
+        selection: Option<&crate::world_options::PresetSelection>,
     ) -> std::io::Result<()> {
         use mc_bamboo_storage::world_dir::LevelSource;
-        if self.data.startup_changes.is_empty() {
+        let definitions = self.data.world.as_ref().map(|world| &world.dimensions);
+        if self.data.startup_changes.is_empty()
+            && self.data.generation.is_none()
+            && definitions.is_none_or(|d| d.is_empty())
+        {
             return Ok(());
         }
         // 和开世界后选生成参数的规则一致：读得懂的存档设置优先，否则用配置建新的。
@@ -488,15 +610,53 @@ impl PackState {
             })
             .flatten()
             .filter(|data| crate::world_gen_settings::decode(data).is_some());
-        let (settings, preset) = match saved {
-            Some(data) => (crate::world_gen_settings::with_all_stems(data), None),
-            None => (
-                crate::world_gen_settings::encode(new_world),
-                Some(new_world.level_type.id()),
-            ),
+        let mut config = saved
+            .as_ref()
+            .and_then(|data| {
+                crate::world_gen_settings::decode_in(data, self.data.generation.as_deref())
+            })
+            .unwrap_or_else(|| new_world.clone());
+        config.bind_generation(self.data.generation.as_ref(), saved.is_none());
+        let preset = saved
+            .is_none()
+            .then(|| selection.map_or_else(|| new_world.level_type.id(), |s| s.key.as_str()));
+        if saved.is_none()
+            && let Some(d) = definitions
+        {
+            d.preset(&mut config, selection);
+        }
+        let baked = definitions.is_some_and(|d| d.bake(&mut config));
+        if let Some(context) = &self.data.generation {
+            world_registries::generation::prepare(context, &config).map_err(|message| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "{}: {message}; the world was not opened and the save is unchanged",
+                        dir.root().join("datapacks").display()
+                    ),
+                )
+            })?;
+        }
+        let settings = match saved {
+            Some(data) => {
+                let saved = crate::world_gen_settings::with_all_stems(data);
+                if baked {
+                    crate::world_gen_settings::with_overworld(saved, &config)
+                } else {
+                    saved
+                }
+            }
+            None => crate::world_gen_settings::encode(&config),
         };
-        let conflicts =
-            world_registries::generation::conflicts(&self.data.startup_changes, &settings, preset);
+        let conflicts = world_registries::generation::conflicts(
+            &self.data.startup_changes,
+            &settings,
+            preset,
+            self.data
+                .generation
+                .as_ref()
+                .map(|context| &context.pack_links),
+        );
         if conflicts.is_empty() {
             return Ok(());
         }
@@ -535,6 +695,20 @@ impl PackState {
         permission: u8,
         plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
+        Self::open_checked(folder, config, permission, plugins, true)
+    }
+
+    /// `require_enabled` 为真时选中表里找不到的包让开服失败（已有存档），否则只记日志。
+    ///
+    /// With `require_enabled`, an enabled pack that is not found fails the start (a saved
+    /// world); otherwise it is only logged.
+    fn open_checked(
+        folder: Option<PathBuf>,
+        config: &PackConfig,
+        permission: u8,
+        plugins: Option<&mc_bamboo_plugin::HookTable>,
+        require_enabled: bool,
+    ) -> std::io::Result<Self> {
         let generated = folder
             .as_deref()
             .and_then(std::path::Path::parent)
@@ -545,7 +719,9 @@ impl PackState {
         sources.validate(|id| {
             config.enabled.iter().any(|s| s == id) || !config.disabled.iter().any(|s| s == id)
         })?;
-        check_enabled_packs(&repository, config)?;
+        if require_enabled {
+            check_enabled_packs(&repository, config)?;
+        }
         let (data, templates) = load(
             &repository,
             &configured.enabled,
@@ -607,6 +783,14 @@ impl PackState {
         }
     }
 
+    /// 只更新可见目录，列包不修改存档中的启停配置。
+    /// Refresh discovery without changing the saved pack configuration.
+    pub(crate) fn refresh_listing(&mut self) {
+        // 插件来源跟随已安装的数据代，列包只重新扫描这些来源。
+        // The installed generation owns the plugin sources. Listing rescans those sources.
+        self.repository.reload();
+    }
+
     /// 要写进 `level.dat` 的 `DataPacks`。
     ///
     /// The `DataPacks` to write to `level.dat`.
@@ -631,7 +815,7 @@ impl PackState {
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
         let plugins = self.plugins.clone();
-        let creation_count = repository.creation_count();
+        let discovery = repository.discovery();
         let disabled = self.committed_config.disabled.clone();
         let permission = self.function_permission;
         let id = self.data.id + 1;
@@ -663,7 +847,7 @@ impl PackState {
                     generated.as_deref(),
                 )?;
                 Ok(Loaded {
-                    creation_count,
+                    discovery,
                     templates,
                     scan_sequence,
                     repository,
@@ -696,7 +880,7 @@ impl PackState {
     /// 测试用：等后台加载交回结果。
     ///
     /// For tests: wait for the background load to hand its result back.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) fn wait_for_reload(&mut self) {
         while self.pending.is_some() && !self.poll().is_break() {
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -745,7 +929,7 @@ impl PackState {
         loaded.repository.set_selected(&loaded.selected);
         self.committed_config = loaded.repository.config();
         self.repository
-            .accept_scan(loaded.repository, loaded.creation_count);
+            .accept_scan(loaded.repository, loaded.discovery);
         let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
         // 主控线程从这一刻起读新的一代；后台线程和连接任务下一件活起读新的；岛在下一次
         // 派出时带上新的一代，一刻之内从头到尾读同一代。
@@ -767,12 +951,17 @@ impl PackState {
     }
 }
 
-/// 函数的来源（官方 `ServerFunctionManager.getGameLoopSender`）：服务器来源、静默。
+/// 函数的来源（官方 `ServerFunctionManager.getGameLoopSender`）：服务器来源，权限固定是
+/// `GAMEMASTER`（和 `function-permission-level` 无关，那个只管编译），静默。
 ///
 /// The source of tick functions (official `ServerFunctionManager.getGameLoopSender`): the
-/// server source, silent.
+/// server source with the permission fixed at `GAMEMASTER` (independent of
+/// `function-permission-level`, which only governs compilation), silent.
 pub(crate) fn game_loop_sender(region: &Region) -> Bound {
-    Bound::current(region, console::SOURCE).silenced()
+    Bound {
+        permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+        ..Bound::current(region, console::SOURCE).silenced()
+    }
 }
 
 /// 官方补全请求要用的数据包状态快照：从主控的权威副本拷出，交给岛上的补全函数。
@@ -984,7 +1173,7 @@ pub(crate) fn execute(
         port,
         &mut crate::command::CommandWorld::single(region),
         |_, _| {
-            exec::queue_call(body, sender, Callback::EMPTY, false);
+            exec::queue_call(&function.id, body, sender, Callback::EMPTY, false);
         },
     );
 }
@@ -1058,4 +1247,70 @@ pub(crate) fn escape_if_required(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// 命令对拍的每道题有独立的包目录。 / Each command case has a private pack directory.
+#[cfg(feature = "oracle-samples")]
+pub(crate) mod command_fixture {
+    use super::PackState;
+    use std::fmt::Write;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    pub(crate) fn install(packs: &mut PackState) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-tmp");
+        fs::create_dir_all(&base).unwrap();
+        let folder = loop {
+            let dir = base.join(format!(
+                "execute-packs-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let write_pack = |name: &str| {
+            fs::create_dir(folder.join(name)).unwrap();
+            fs::write(
+                folder.join(name).join("pack.mcmeta"),
+                r#"{"pack":{"description":"x","min_format":121,"max_format":121}}"#,
+            )
+            .unwrap();
+        };
+        packs.repository = mc_bamboo_datapack::Repository::new(Some(folder.clone()));
+        write_pack("active");
+        packs.committed_config = packs.repository.configure(&super::PackConfig::default()).0;
+        write_pack("extra");
+        packs.repository.reload();
+        folder
+    }
+
+    pub(crate) fn record(packs: &mut PackState, folder: PathBuf, out: &mut String) {
+        if packs.pending.is_some() {
+            let previous = packs.data.id;
+            packs.wait_for_reload();
+            assert_eq!(packs.data.id, previous + 1, "重载未安装");
+            write!(out, "reload:{};", packs.repository.selected().join(",")).unwrap();
+        }
+        let file = folder.join("new/pack.mcmeta");
+        if file.is_file() {
+            let meta: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+            let mut fields: Vec<_> = meta["pack"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            fields.sort();
+            write!(out, "created:{{{}}};", fields.join(", ")).unwrap();
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

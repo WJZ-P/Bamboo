@@ -223,10 +223,11 @@ fn read_with(
                     .get(&id)
                     .map(|p| {
                         let mut data = crate::player_save::runtime_player_data(p);
-                        data.ender_pearls = world
-                            .shares()
-                            .flat_map(|region| crate::ender_pearl::local_tags(region, p))
-                            .collect();
+                        data.ender_pearls = crate::ender_pearl::ordered_tags(p, |uid| {
+                            world
+                                .shares()
+                                .find_map(|region| crate::ender_pearl::local_tag(region, uid))
+                        });
                         crate::player_save::comparison_tag(p, data)
                     })
                     .ok_or("argument.entity.notfound.entity"),
@@ -291,28 +292,23 @@ pub(crate) fn write(
                 }
                 let region = world.holder_mut(target);
                 crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
-                let mut rebuilt = rebuilt.into_entity();
-                rebuilt.id = uid;
-                let position = rebuilt.position;
-                region.entities.with_mut(uid, |live| {
-                    // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
-                    // 冷却都原样留着，存档里的 `Passengers` 也不读。
-                    // Vanilla `Entity.load` leaves riding alone: the vehicle, the
-                    // passengers (seated players included) and the boarding cooldown
-                    // stay, and the saved `Passengers` is not read.
-                    let vehicle = live.vehicle;
-                    let cooldown = live.boarding_cooldown;
-                    let passengers = std::mem::take(&mut live.passengers);
-                    if let mc_bamboo_blocks::entity::EntityKind::Decor(before) = &live.kind
-                        && let Some(after) = rebuilt.decor_mut()
-                    {
-                        after.push_generation = before.push_generation;
-                    }
-                    *live = rebuilt;
-                    live.vehicle = vehicle;
-                    live.boarding_cooldown = cooldown;
-                    live.passengers = passengers;
-                });
+                let position = rebuilt.public.position;
+                if region.entities.reload(
+                    uid,
+                    rebuilt,
+                    mc_bamboo_blocks::archive::field(&tag, "Tags"),
+                ) {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    world.game_event_with_entity(
+                        mc_bamboo_blocks::game_event::GameEvent::Splash,
+                        position,
+                        Some(uid),
+                        None,
+                    );
+                    let effects = world.into_effects();
+                    crate::interaction::send_effects(region, None, &effects);
+                }
                 if position != row.public.position {
                     let old_chunk = row.public.chunk_position();
                     let chunk = BlockPos::containing(position).chunk();

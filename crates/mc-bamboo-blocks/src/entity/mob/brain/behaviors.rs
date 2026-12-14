@@ -11,7 +11,7 @@
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 
 use super::{
-    super::{MobType, goals, living},
+    super::{MobType, equine, goals, living},
     behavior::{Class, Cx, Gate},
     memory::{
         MemoryStatus::{self, Registered, ValueAbsent, ValuePresent},
@@ -195,6 +195,9 @@ pub enum Kind {
     },
     /// `BabyFollowAdult.create(UniformInt(min, max), speed)`。
     BabyFollowAdult { min: i32, max: i32, speed: Speed },
+    /// 小快乐恶魂优先跟随最近可见的玩家。
+    /// Ghastlings first follow the nearest visible player.
+    BabyFollowPlayer { min: i32, max: i32, speed: Speed },
     /// `RandomLookAround(UniformInt(min, max), maxYaw, minPitch, maxPitch)`。
     RandomLookAround {
         min_interval: i32,
@@ -256,9 +259,9 @@ pub enum Kind {
     ///
     /// Nautilus-specific behaviours.
     Nautilus(super::super::nautilus_ai::Behavior),
-    /// 村民专属行为与未接通占位。
+    /// 村民专属行为。
     ///
-    /// Villager-specific behaviours and Phase 4+ placeholders.
+    /// Villager-specific behaviours.
     Villager(super::super::villager_ai::Behavior),
     /// 铜傀儡专属行为（`TransportItemsBetweenContainers`）。
     ///
@@ -433,6 +436,7 @@ impl Kind {
             | Self::LookAtEntitySometimes { .. }
             | Self::LookAtPlayer { .. }
             | Self::BabyFollowAdult { .. }
+            | Self::BabyFollowPlayer { .. }
             | Self::RandomStroll { .. }
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
@@ -481,6 +485,8 @@ impl Kind {
                 ItemPickupCooldownTicks => ITEM_PICKUP_COOLDOWN,
                 LikedNoteblockCooldownTicks => NOTEBLOCK_COOLDOWN,
                 TransportItemsCooldownTicks => TRANSPORT_COOLDOWN,
+                AttackTargetCooldown => &[(AttackTargetCooldown, ValuePresent)],
+                ChargeCooldownTicks => &[(ChargeCooldownTicks, ValuePresent)],
                 _ => RAM_COOLDOWN,
             },
             Self::LookAtPlayerSometimes { .. }
@@ -489,6 +495,11 @@ impl Kind {
             Self::MakeLove { .. } => MAKE_LOVE_REQUIRED,
             Self::FollowTemptation { .. } => TEMPT_REQUIRED,
             Self::BabyFollowAdult { .. } => FOLLOW_ADULT_REQUIRED,
+            Self::BabyFollowPlayer { .. } => &[
+                (NearestVisiblePlayer, ValuePresent),
+                (LookTarget, Registered),
+                (WalkTarget, ValueAbsent),
+            ],
             Self::RandomLookAround { .. } => LOOK_AROUND_REQUIRED,
             Self::RandomStroll { .. } | Self::RandomStrollFly { .. } => STROLL_REQUIRED,
             Self::WalkTargetFromLook { .. } => WALK_FROM_LOOK_REQUIRED,
@@ -542,6 +553,7 @@ impl Kind {
             | Self::LookAtEntitySometimes { .. }
             | Self::LookAtPlayer { .. }
             | Self::BabyFollowAdult { .. }
+            | Self::BabyFollowPlayer { .. }
             | Self::RandomStroll { .. }
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
@@ -585,6 +597,10 @@ impl Kind {
                 | Self::Villager(
                     super::super::villager_ai::Behavior::LookAndFollowTradingPlayerSink { .. }
                 )
+                | Self::Piglin(super::super::piglin_ai::Behavior::Spear(
+                    super::super::piglin_ai::SpearStage::Approach
+                        | super::super::piglin_ai::SpearStage::Attack
+                ))
         )
     }
 
@@ -595,15 +611,18 @@ impl Kind {
         match self {
             Self::Swim { .. } => goals::float_can_use(cx.me, cx.mob),
             Self::AnimalPanic { environmental, .. } => {
-                // `CamelPanic.checkExtraStartConditions`：还要求 `!isMobControlled()`。
-                // `CamelPanic.checkExtraStartConditions`: also requires `!isMobControlled()`.
-                if cx.mob.mob_type.is_camel()
-                    && cx
-                        .mob
-                        .controlling_passenger(cx.me.passengers.first().copied())
-                        .is_some()
+                // 只有尸壳骆驼覆写 isMobControlled，首位乘客是生物就不惊逃。
+                // Only a camel husk overrides isMobControlled. Any mob in the first seat prevents panic.
+                if cx.mob.mob_type == MobType::CamelHusk
+                    && let Some(&uid) = cx.me.passengers.first()
                 {
-                    return false;
+                    let mut mob_rider = false;
+                    cx.ctx.with_other(uid, &mut |rider| {
+                        mob_rider = matches!(&rider.kind, crate::entity::KindPublic::Mob(_));
+                    });
+                    if mob_rider {
+                        return false;
+                    }
                 }
                 let tag = if *environmental {
                     "minecraft:panic_environmental_causes"
@@ -621,9 +640,7 @@ impl Kind {
                 }
                 move_sink_extra_start(sink, cx)
             }
-            Self::MakeLove { partner, .. } => {
-                cx.mob.in_love > 0 && find_breed_partner(cx, *partner).is_some()
-            }
+            Self::MakeLove { partner, .. } => find_breed_partner(cx, *partner).is_some(),
             Self::Camel(behavior) => behavior.extra_start(cx),
             Self::Armadillo(behavior) => behavior.extra_start(cx),
             Self::Goat(behavior) => behavior.extra_start(cx),
@@ -647,6 +664,16 @@ impl Kind {
     ///
     /// `Behavior.start`.
     pub(super) fn start(&mut self, cx: &mut Cx) {
+        // SnifferAi 的三个匿名子类都在父类 start 之前停止嗅探。
+        // All three anonymous SnifferAi subclasses reset sniffing before the parent start.
+        if cx.mob.mob_type == MobType::Sniffer
+            && matches!(
+                self,
+                Self::AnimalPanic { .. } | Self::MakeLove { .. } | Self::FollowTemptation { .. }
+            )
+        {
+            super::super::sniffer::reset_sniffing(cx);
+        }
         match self {
             Self::AnimalPanic { armadillo, .. } => {
                 if *armadillo {
@@ -805,13 +832,8 @@ impl Kind {
                     // `setLookAt(pos)` 用 `getHeadRotSpeed()` 和 `getMaxHeadXRot()`。
                     // `setLookAt(pos)` uses `getHeadRotSpeed()` and `getMaxHeadXRot()`.
                     let speed = living::head_rot_speed(cx.mob);
-                    cx.mob.look.set_look_at(
-                        at.x,
-                        at.y,
-                        at.z,
-                        speed,
-                        super::super::control::MAX_HEAD_X_ROT as f32,
-                    );
+                    let x_max = super::super::goals::max_head_x_rot(cx.mob);
+                    cx.mob.look.set_look_at(at.x, at.y, at.z, speed, x_max);
                 }
             }
             Self::MoveToTargetSink(sink) => move_sink_tick(sink, cx),
@@ -1047,41 +1069,10 @@ impl Kind {
                 true
             }
             Self::BabyFollowAdult { min, max, speed } => {
-                if !cx.mob.is_baby() {
-                    return false;
-                }
-                let Some(adult) = cx.memories.entity(NearestVisibleAdult) else {
-                    return false;
-                };
-                let Some(view) = sensor::living(cx, adult) else {
-                    return false;
-                };
-                let distance = cx.me.position.distance_to_sqr(view.position);
-                let far = f64::from(*max + 1);
-                let near = f64::from(*min);
-                if distance < far * far && distance >= near * near {
-                    let walk = WalkTarget {
-                        target: PositionTracker::Entity {
-                            uid: adult,
-                            track_eye: false,
-                            target_eye: false,
-                        },
-                        speed: speed.value(cx.me.in_water),
-                        close_enough: *min - 1,
-                    };
-                    cx.memories.set(
-                        LookTarget,
-                        MemoryValue::Look(PositionTracker::Entity {
-                            uid: adult,
-                            track_eye: true,
-                            target_eye: false,
-                        }),
-                    );
-                    cx.memories.set(WalkTarget, MemoryValue::Walk(walk));
-                    true
-                } else {
-                    false
-                }
+                baby_follow(cx, NearestVisibleAdult, *min, *max, *speed)
+            }
+            Self::BabyFollowPlayer { min, max, speed } => {
+                baby_follow(cx, NearestVisiblePlayer, *min, *max, *speed)
             }
             Self::RandomStroll {
                 speed,
@@ -1241,6 +1232,45 @@ pub(in crate::entity::mob) fn current_block_position(
     }
 }
 
+fn baby_follow(cx: &mut Cx, target: MemoryType, min: i32, max: i32, speed: Speed) -> bool {
+    if !cx.mob.is_baby() {
+        return false;
+    }
+    let eye = cx.mob.mob_type == MobType::HappyGhast;
+    let Some(adult) = cx.memories.entity(target) else {
+        return false;
+    };
+    let Some(view) = sensor::living(cx, adult) else {
+        return false;
+    };
+    let distance = cx.me.position.distance_to_sqr(view.position);
+    let far = f64::from(max + 1);
+    let near = f64::from(min);
+    if distance < far * far && distance >= near * near {
+        let walk = WalkTarget {
+            target: PositionTracker::Entity {
+                uid: adult,
+                track_eye: eye,
+                target_eye: eye,
+            },
+            speed: speed.value(cx.me.in_water),
+            close_enough: min - 1,
+        };
+        cx.memories.set(
+            LookTarget,
+            MemoryValue::Look(PositionTracker::Entity {
+                uid: adult,
+                track_eye: true,
+                target_eye: eye,
+            }),
+        );
+        cx.memories.set(WalkTarget, MemoryValue::Walk(walk));
+        true
+    } else {
+        false
+    }
+}
+
 /// `PositionTracker.isVisibleBy`：方块总看得见；活体要活着且在 `visible_mobs` 里看得见；
 /// 非活体（掉落物）总看得见。
 ///
@@ -1268,6 +1298,20 @@ fn panic_pos(cx: &mut Cx) -> Option<Vec3> {
             f64::from(water.y),
             f64::from(water.z) + 0.5,
         ));
+    }
+    if cx.mob.mob_type == MobType::HappyGhast {
+        let facing = Vec3::view_vector(cx.mob.y_head_rot_o, cx.mob.x_rot_o);
+        return goals::air_and_water_random_pos(
+            cx.me,
+            cx.mob,
+            cx.ctx.blocks(),
+            5,
+            4,
+            0,
+            facing.x,
+            facing.z,
+            1.570_796_370_506_286_6,
+        );
     }
     goals::land_random_pos(cx.me, cx.mob, cx.ctx.blocks(), 5, 4)
 }
@@ -1405,10 +1449,12 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
         .set_next_action(super::super::pathfinding::Action::Inspect(
             super::super::pathfinding::Use::WalkTarget,
         ));
-    sink.path = cx
-        .mob
-        .navigation
-        .create_path(cx.ctx.blocks(), &nav, target, 0);
+    sink.path = cx.mob.navigation.create_path(
+        cx.ctx.blocks(),
+        nav.with_random(&mut cx.me.random),
+        target,
+        0,
+    );
     sink.speed = walk.speed;
     if cx.mob.navigation.awaiting() {
         return false;
@@ -1448,14 +1494,26 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
         return false;
     };
     let nav = living::nav_mob(cx.me, cx.mob, cx.ctx.blocks());
-    sink.path = cx
-        .mob
-        .navigation
-        .create_path(cx.ctx.blocks(), &nav, BlockPos::containing(step), 0);
+    sink.path = cx.mob.navigation.create_path(
+        cx.ctx.blocks(),
+        nav.with_random(&mut cx.me.random),
+        BlockPos::containing(step),
+        0,
+    );
     sink.path.is_some()
 }
 
 // ---- AnimalMakeLove ----
+
+fn can_parent(cx: &Cx) -> bool {
+    if cx.mob.mob_type.is_camel() {
+        cx.mob.mob_type == MobType::Camel
+            && cx.me.vehicle.is_none()
+            && equine::can_parent(cx.mob, cx.me.passengers.is_empty())
+    } else {
+        cx.mob.in_love > 0
+    }
+}
 
 /// `AnimalMakeLove.findValidBreedPartner`：看得见的最近同种、能配对、不在恐慌的。
 ///
@@ -1463,12 +1521,14 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
 /// that can mate and is not panicking.
 fn find_breed_partner(cx: &mut Cx, partner: MobType) -> Option<EntityUid> {
     let me = cx.me.id;
-    let in_love = cx.mob.in_love > 0;
+    if !can_parent(cx) {
+        return None;
+    }
     sensor::find_closest_visible(cx, &mut |view| {
         view.mob_type == Some(partner)
             && view.uid != me
-            && in_love
             && view.in_love
+            && (partner != MobType::Camel || view.can_parent_equine)
             && !view.panicking
     })
 }
@@ -1484,8 +1544,9 @@ fn make_love_can_still_use(cx: &mut Cx, partner_type: MobType, spawn_child_at: i
         return false;
     }
     view.alive
-        && cx.mob.in_love > 0
+        && can_parent(cx)
         && view.in_love
+        && (partner_type != MobType::Camel || view.can_parent_equine)
         && view.uid != cx.me.id
         && sensor::visible_contains(cx, partner)
         && cx.time <= spawn_child_at

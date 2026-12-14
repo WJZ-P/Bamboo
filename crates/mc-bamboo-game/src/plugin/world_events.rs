@@ -4,7 +4,8 @@ use mc_bamboo_world::director::{Event as DirectorEvent, RegionId};
 use super::*;
 use crate::{global::Global, island::MailReport, world_state::Weather};
 
-pub(crate) const CHUNK_EVENTS: u64 = (1 << abi::CHUNK_DELIVERED) | (1 << abi::CHUNK_RECLAIMED);
+pub(crate) const CHUNK_EVENTS: mc_bamboo_plugin::HookMask =
+    (1 << abi::CHUNK_DELIVERED) | (1 << abi::CHUNK_RECLAIMED);
 
 pub(crate) struct ChunkNotice {
     pub pos: ChunkPos,
@@ -118,7 +119,7 @@ fn global_event<E: Event>(global: &mut Global, make: impl FnOnce() -> E) -> bool
     let Some(session) = &global.plugin_session else {
         return false;
     };
-    if session.hooks.hook_mask() & (1 << E::KIND) == 0 {
+    if !session.hooks.listens(E::KIND) {
         return false;
     }
     let mut context = Call::global(global.time().0, super::GlobalSnapshot::from_global(global));

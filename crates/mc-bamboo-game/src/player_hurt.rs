@@ -8,6 +8,7 @@
 //! Applies one player hurt: state, packets, knockback and the per-tick
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
 use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
@@ -67,11 +68,25 @@ impl HealthSync {
     }
 }
 
+/// 官方 `ServerPlayer.tick` 的 `wardenSpawnTracker.tick()`：玩家在世界的实体阶段里 tick，
+/// 早于同一刻方块实体阶段里尖啸体的警告，所以警告那一刻结束时追踪器还是刚警告完的样子。
+/// 死了的玩家照样推进（重生前仍在实体表里）。
+///
+/// The `wardenSpawnTracker.tick()` of official `ServerPlayer.tick`: players tick in the
+/// world's entity phase, before a shrieker warns in the same tick's block entity phase, so
+/// the tracker ends the warning tick as the warning left it. Dead players advance too (they
+/// stay in the entity list until they respawn).
+pub(crate) fn tick_warden_trackers(region: &mut Region) {
+    for player in region.players.values_mut() {
+        player.warden_spawn_tracker.tick();
+    }
+}
+
 /// 独立推进健康的夹具没有后续的方块效果阶段。
 ///
 /// The isolated health fixtures run without a later block effects phase.
 pub(crate) fn tick(region: &mut Region) {
-    tick_inner(region, |_| false);
+    tick_inner::<false>(region, |_| false);
 }
 
 /// 推进健康和伤害冷却，返回要在冻伤判定之后完成 `FoodData.tick` 的玩家。
@@ -79,10 +94,13 @@ pub(crate) fn tick(region: &mut Region) {
 /// Advances health and hurt cooldowns, returning players whose `FoodData.tick` must follow
 /// the freeze damage check.
 pub(crate) fn tick_before_freeze(region: &mut Region) -> Vec<PlayerId> {
-    tick_inner(region, crate::player_environment::may_take_freeze_damage)
+    tick_inner::<true>(region, crate::player_environment::defer_food_for_damage)
 }
 
-fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<PlayerId> {
+fn tick_inner<const AFTER_ENTITIES: bool>(
+    region: &mut Region,
+    defer_food: fn(&Player) -> bool,
+) -> Vec<PlayerId> {
     let difficulty = region.global.difficulty as i32;
     let natural_regen = region
         .global
@@ -91,13 +109,18 @@ fn tick_inner(region: &mut Region, defer_food: fn(&Player) -> bool) -> Vec<Playe
     let mut starve = Vec::new();
     let mut deferred = Vec::new();
     for (id, player) in &mut region.players {
+        player.arrows.tick();
         player.stingers.tick();
         player.entity_ticks = player.entity_ticks.wrapping_add(1);
+        if player.carried_save.impulse_grace > 0 {
+            player.carried_save.impulse_grace -= 1;
+        }
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
         // `LivingEntity.baseTick` 也递减 hurtTime；只有 `isAlive()` 为真才
         // 跑 `tickRegeneration` / `FoodData.tick`。
-        player.warden_spawn_tracker.tick();
-        player.health.tick_cooldowns();
+        if !AFTER_ENTITIES {
+            player.health.tick_cooldowns();
+        }
         // 等出生点区块就绪时不跑玩家 tick、回血和饥饿。
         // No player tick, regeneration or food while spawn chunks are pending.
         if player.spawn_pending.is_some() {
@@ -203,7 +226,7 @@ fn tick_food(
     difficulty: i32,
     natural_regen: bool,
     max_health: f32,
-    mask: &u64,
+    mask: &mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: &i64,
 ) -> bool {
@@ -274,7 +297,8 @@ fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
 /// The slice of region state the hurt path needs, so a mob's hit can run it from
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
-    pub hook_mask: &'a u64,
+    pub hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub now: &'a i64,
     /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。
@@ -322,6 +346,13 @@ pub(crate) struct HurtParts<'a> {
     /// taken and landed by the caller after the death drops
     /// ([`crate::player_trial_effects::spawn_silverfish`]).
     pub infested: Vec<mc_bamboo_blocks::entity::mob::trial_effects::SilverfishSpawn>,
+    /// 自定义 `death_protection` 的随机传送排到这里（区域的 `pending_totem_teleports`）；
+    /// 没有区域队列的借用（推挤、击退）是 `None`，那里不会救命。
+    ///
+    /// Random teleports of a custom `death_protection` queue here (the region's
+    /// `pending_totem_teleports`); borrows without the region queue (pushes, knockback) are
+    /// `None`, and nothing is saved from death there.
+    pub totem_teleports: Option<&'a mut Vec<crate::player_totem::PendingTeleport>>,
     /// 本岛是否有监听者或观测器；为假时不分配也不填 [`Self::game_events`]。
     ///
     /// Whether any game-event listener or observer is active; avoids allocations and
@@ -384,6 +415,7 @@ impl Region {
         let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             now: &self.global.time.0,
             dim: self.dim,
@@ -401,6 +433,7 @@ impl Region {
             pending_triggers: Some(&mut self.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut self.pending_totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         }
@@ -431,10 +464,17 @@ pub(crate) fn hurt_player_with_health_sync(
     random: &mut Option<JavaRandom>,
     defer_health: bool,
 ) -> bool {
-    hurt_in_region(region, id, source, amount, |parts, accepted| {
-        parts.defer_health |= defer_health;
-        settle_hit(parts, id, source, amount, accepted, random)
-    })
+    hurt_in_region(
+        region,
+        id,
+        source,
+        amount,
+        random,
+        |parts, accepted, random| {
+            parts.defer_health |= defer_health;
+            settle_hit(parts, id, source, amount, accepted, random)
+        },
+    )
 }
 
 /// 并行驱动在效果落地时结算生物的攻击。
@@ -445,9 +485,14 @@ pub(crate) fn land_mob_hit(
     source: DamageSource,
     amount: f32,
 ) -> bool {
-    hurt_in_region(region, id, source, amount, |parts, accepted| {
-        settle_mob_hit(parts, id, source, amount, accepted)
-    })
+    hurt_in_region(
+        region,
+        id,
+        source,
+        amount,
+        &mut None,
+        |parts, accepted, _| settle_mob_hit(parts, id, source, amount, accepted),
+    )
 }
 
 fn hurt_in_region(
@@ -455,10 +500,14 @@ fn hurt_in_region(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
-    mut settle: impl FnMut(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
+    random: &mut Option<JavaRandom>,
+    mut settle: impl FnMut(&mut HurtParts<'_>, AcceptedHit, &mut Option<JavaRandom>) -> PlayerHurtNow,
 ) -> bool {
     let mut parts = region.hurt_parts();
-    let outcome = match start_hit(&mut parts, id, source, amount, &mut settle) {
+    let hit = start_hit(&mut parts, id, source, amount, |parts, accepted| {
+        settle(parts, accepted, random)
+    });
+    let outcome = match hit {
         PlayerHit::Resolved(outcome) => outcome,
         PlayerHit::Wake {
             bed,
@@ -477,10 +526,14 @@ fn hurt_in_region(
             parts = region.hurt_parts();
             parts.game_events = game_events;
             parts.infested = infested;
-            settle(&mut parts, accepted).after_bed_exit()
+            settle(&mut parts, accepted, random).after_bed_exit()
         }
     };
     let infested = std::mem::take(&mut parts.infested);
+    // 图腾的随机传送用受伤链路这份玩家随机源（调用方事后写回玩家）。
+    // The totem's random teleport uses the hurt path's copy of the player random (the
+    // caller writes it back to the player afterwards).
+    crate::player_totem::land_teleports(region, Some((id, random)));
     finish_damage(region, id, outcome.game_events, outcome.death_drops);
     crate::player_trial_effects::spawn_silverfish(region, &infested);
     outcome.hurt
@@ -532,8 +585,14 @@ pub(crate) fn hurt_player_by_mob(
     id: PlayerId,
     source: DamageSource,
     amount: f32,
+    incoming_motion: Option<(Vec3, bool)>,
 ) -> PlayerHit {
     start_hit(parts, id, source, amount, |parts, accepted| {
+        if let Some(motion) = incoming_motion
+            && let Some(player) = parts.players.get_mut(&id)
+        {
+            (player.motion.delta, player.on_ground) = motion;
+        }
         settle_mob_hit(parts, id, source, amount, accepted)
     })
 }
@@ -557,7 +616,7 @@ pub(crate) fn settle_mob_hit(
     if let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
         player.random = state;
     }
-    if outcome.hurt && source.arrow_punch > 0 {
+    if outcome.hurt && source.arrow_punch > 0.0 {
         apply_arrow_push(parts, id, &source);
     }
     outcome
@@ -572,68 +631,71 @@ pub(crate) fn knockback_resistance(player: &Player) -> f64 {
         .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE)
 }
 
-/// 山羊冲撞的 `LivingEntity.knockback(strength, dx, dz)`：不管这一下打没打中都推，
-/// 方向和力道由山羊给；推完把速度发给看得见的人和自己。返回这一下发出去的速度，
-/// 没推（力道归零）时是 `None`。
-///
-/// A goat ram's `LivingEntity.knockback(strength, dx, dz)`, applied whether or not the
-/// hit landed, with the goat's direction and strength; the new velocity goes to the
-/// trackers and the player. Returns the velocity sent, or `None` when nothing was pushed.
+/// 横扫、冲撞等额外击退累加后才由追踪器同步。 / Track the combined velocity after extra impulses such as sweeping or ramming.
 pub(crate) fn knock_back_player(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     strength: f64,
-    (mut dx, mut dz): (f64, f64),
+    direction: (f64, f64),
 ) -> Option<Vec3> {
-    let movement = {
-        let player = parts.players.get_mut(&id)?;
-        let strength = strength * (1.0 - knockback_resistance(player));
-        if strength <= 0.0 {
-            return None;
-        }
-        while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
-            dx = (player.random.next_double() - player.random.next_double()) * 0.01;
-            dz = (player.random.next_double() - player.random.next_double()) * 0.01;
-        }
-        let length = (dx * dx + dz * dz).sqrt();
-        let delta = player.motion.delta;
-        let dy = if player.on_ground {
-            0.4_f64.min(delta.y / 2.0 + strength)
-        } else {
-            delta.y
-        };
-        player.motion.delta = Vec3::new(
-            delta.x / 2.0 - dx / length * strength,
-            dy,
-            delta.z / 2.0 - dz / length * strength,
-        );
-        player.motion.delta
-    };
-    let packet = crate::links::encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    send_to_tracking_and_self(parts, id, &packet);
+    let player = parts.players.get_mut(&id)?;
+    let movement = apply_player_knockback(&parts.entities.hooks, player, strength, direction)?;
+    player.motion.travel_active = true;
     Some(movement)
 }
 
-/// `Entity.push(dx, dy, dz)` 给玩家：音波命中这类「直接加冲量」的击退。
-/// 不按 `knockback` 公式，直接把向量加到速度上，再广播运动包。返回加完的速度。
+/// 只计算击退，近战主目标在所有击退叠加之后只给自己发一次速度。插件的击退或速度事件
+/// 拒绝时速度不变，返回 `None`。
 ///
-/// `Entity.push(dx, dy, dz)` for a player: an impulse knockback such as a landed
-/// sonic boom. It adds the vector to the velocity directly and broadcasts motion.
-pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
-    let movement = {
-        let player = parts.players.get_mut(&id)?;
-        player.motion.delta = player.motion.delta.add(push);
-        player.motion.delta
+/// Apply the impulse without sending. The primary melee target receives one combined velocity.
+/// A plugin vetoing the knockback or velocity event leaves the velocity alone and returns `None`.
+pub(crate) fn apply_player_knockback(
+    hooks: &hooks::EntityHooks,
+    player: &mut Player,
+    strength: f64,
+    (mut dx, mut dz): (f64, f64),
+) -> Option<Vec3> {
+    let strength = strength * (1.0 - knockback_resistance(player));
+    if strength <= 0.0 {
+        return None;
+    }
+    while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
+        dx = (player.random.next_double() - player.random.next_double()) * 0.01;
+        dz = (player.random.next_double() - player.random.next_double()) * 0.01;
+    }
+    let length = (dx * dx + dz * dz).sqrt();
+    let delta = player.motion.delta;
+    let dy = if player.on_ground {
+        0.4_f64.min(delta.y / 2.0 + strength)
+    } else {
+        delta.y
     };
-    let packet = crate::links::encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    send_to_tracking_and_self(parts, id, &packet);
-    Some(movement)
+    let velocity = Vec3::new(
+        delta.x / 2.0 - dx / length * strength,
+        dy,
+        delta.z / 2.0 - dz / length * strength,
+    );
+    if rejects_knockback(hooks, player, strength, velocity) {
+        return None;
+    }
+    player.sync.needs_sync = true;
+    player.motion.delta = velocity;
+    Some(velocity)
+}
+
+/// `Entity.push` 叠加冲量，追踪器在下次同步时发送合成速度。插件的速度事件可以拒绝。
+/// Entity.push accumulates impulses for the next tracker update; the plugin's velocity
+/// event may veto it.
+pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
+    let player = parts.players.get_mut(&id)?;
+    let next = player.motion.delta.add(push);
+    if rejects_velocity(&parts.entities.hooks, player, next) {
+        return None;
+    }
+    player.motion.delta = next;
+    player.motion.travel_active = true;
+    player.sync.needs_sync = true;
+    Some(next)
 }
 
 fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
@@ -642,7 +704,11 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     };
     let resistance = knockback_resistance(player);
     if let Some(push) = source.arrow_push(resistance) {
-        player.motion.delta = player.motion.delta.add(push);
+        let next = player.motion.delta.add(push);
+        if rejects_velocity(&parts.entities.hooks, player, next) {
+            return;
+        }
+        player.motion.delta = next;
         let packet = crate::links::encode_frames(&SetEntityMotion {
             entity_id: id.0,
             movement: player.motion.delta,
@@ -686,11 +752,11 @@ pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &Dama
         }
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        if damage::immune_to_damage(
+        if damage::immune_to_damage_from(
             crate::entity_sync::EQUIPMENT_SLOTS
                 .into_iter()
                 .zip(equipment),
-            kind,
+            source,
         ) {
             return true;
         }
@@ -718,13 +784,28 @@ pub(crate) fn start_hit(
     amount: f32,
     settle: impl FnOnce(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
 ) -> PlayerHit {
-    // 火矢先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
-    // Flaming arrows ignite before damage; rejection restores only the fire timer, not freezing.
+    // 火矢和小火球先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
+    // Flaming arrows and small fireballs ignite before damage; rejection restores only the fire timer, not freezing.
     let previous_fire = if source.arrow_ignite_ticks > 0 {
-        parts.players.get_mut(&id).map(|player| {
+        parts.players.get_mut(&id).and_then(|player| {
+            if crate::player_environment::rejects_combust(
+                &parts.entities.hooks,
+                player,
+                if source.direct_type()
+                    == Some(mc_bamboo_data::registries::entity_type::SMALL_FIREBALL)
+                {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Fireball
+                } else {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Arrow
+                },
+                source.direct,
+                source.arrow_ignite_ticks,
+            ) {
+                return None;
+            }
             let previous = player.environment.remaining_fire_ticks;
             crate::player_environment::ignite_player(player, source.arrow_ignite_ticks);
-            previous
+            Some(previous)
         })
     } else {
         None
@@ -877,11 +958,11 @@ fn hurt_player_damage(
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
         let mut armor = mc_bamboo_blocks::entity::mob::damage::ArmorValues {
-            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection(
+            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection_from(
                 crate::entity_sync::EQUIPMENT_SLOTS
                     .into_iter()
                     .zip(equipment),
-                source.kind,
+                &source,
             ),
             ..Default::default()
         };
@@ -956,6 +1037,12 @@ fn hurt_player_damage(
         .is_some_and(|player| player.health.health <= 0.0 && !player.dead);
     let mut saved = false;
     if outcome.full_hit {
+        if !source.kind.no_impact()
+            && (!shield_blocked || outcome.last_hurt > 0.0)
+            && let Some(player) = parts.players.get_mut(&id)
+        {
+            player.sync.sync_velocity = true;
+        }
         // 官方 `Player.actuallyHurt` 在吸收之后 `amount == 0` 就提前 return：
         // 没有 `CombatTracker.recordDamage`，也没有饥饿消耗。
         // 进入战斗包只在那条路径里发；伤害事件、音效和击退由外层骨架发。
@@ -972,7 +1059,7 @@ fn hurt_player_damage(
         // 之后才播死亡 / 受伤音效；挡下的那一下击退照推，但不 `indicateDamage`。
         if outcome.knockback {
             let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-            knockback(player, &source, position, random);
+            knockback(&parts.entities.hooks, player, &source, position, random);
             if !shield_blocked {
                 parts.links.send(
                     id,
@@ -1150,7 +1237,7 @@ fn dealt_amount(
 
 /// `ServerLevel.broadcastDamageEvent`：`damage_event` 发给跟踪者（含自己）。
 fn broadcast_damage_event(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
-    let damage_type = mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0);
+    let damage_type = source.kind.registry_id().unwrap_or(0);
     let packet = frame_from_body(&packet_body(&DamageEvent {
         entity_id: id.0,
         damage_type,
@@ -1230,23 +1317,13 @@ fn play_hurt_sound(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSourc
     }
 }
 
+/// `Player.getHurtSound`：伤害类型 `effects` 的声音（`DamageEffects.sound()`），包改过伤害类型表时
+/// 按本世界的定义。
+///
+/// `Player.getHurtSound`: the sound of the damage type's `effects` (`DamageEffects.sound()`),
+/// from this world's definition when packs changed the damage type table.
 fn hurt_sound_name(source: &DamageSource) -> &'static str {
-    match source.kind {
-        mc_bamboo_blocks::entity::mob::DamageKind::Drown => "minecraft:entity.player.hurt_drown",
-        mc_bamboo_blocks::entity::mob::DamageKind::Freeze => "minecraft:entity.player.hurt_freeze",
-        mc_bamboo_blocks::entity::mob::DamageKind::OnFire
-        | mc_bamboo_blocks::entity::mob::DamageKind::InFire
-        | mc_bamboo_blocks::entity::mob::DamageKind::Lava
-        | mc_bamboo_blocks::entity::mob::DamageKind::HotFloor
-        | mc_bamboo_blocks::entity::mob::DamageKind::Fireball
-        | mc_bamboo_blocks::entity::mob::DamageKind::UnattributedFireball => {
-            "minecraft:entity.player.hurt_on_fire"
-        }
-        mc_bamboo_blocks::entity::mob::DamageKind::SweetBerryBush => {
-            "minecraft:entity.player.hurt_sweet_berry_bush"
-        }
-        _ => "minecraft:entity.player.hurt",
-    }
+    source.kind.effects().sound()
 }
 
 /// `Level.playSeededSound` 的玩家音效：种子取一次世界随机源，广播给范围内除自己以外的玩家。
@@ -1303,6 +1380,7 @@ pub(crate) fn hurt_yaw(player: &Player) -> f32 {
 /// `LivingEntity.knockback`：0.4 强度，方向是来源位置减玩家位置。
 /// 方向退化成 0 时从玩家随机源取两对数，和官方一致。
 fn knockback(
+    hooks: &hooks::EntityHooks,
     player: &mut Player,
     source: &DamageSource,
     position: Vec3,
@@ -1337,7 +1415,37 @@ fn knockback(
     } else {
         delta.y
     };
-    player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    let velocity = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    if !rejects_knockback(hooks, player, strength, velocity) {
+        player.sync.needs_sync = true;
+        player.motion.travel_active = true;
+        player.motion.delta = velocity;
+    }
+}
+
+#[inline]
+pub(crate) fn rejects_velocity(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::VELOCITY != 0
+        && hooks.notify(player.entity_subject(), EntityEvent::Velocity(velocity))
+}
+
+#[inline]
+fn rejects_knockback(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    strength: f64,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::KNOCKBACK != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::Knockback(strength, velocity),
+        )
+        || rejects_velocity(hooks, player, velocity)
 }
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。
@@ -1418,7 +1526,13 @@ mod tests {
         player.motion.delta = Vec3::new(0.0, 0.0, 0.0);
         let source = DamageSource::environment(DamageKind::MobAttack)
             .with_position(Vec3::new(2.0, 0.0, 0.0));
-        knockback(&mut player, &source, Vec3::default(), &mut None);
+        knockback(
+            &Default::default(),
+            &mut player,
+            &source,
+            Vec3::default(),
+            &mut None,
+        );
         assert_eq!(player.motion.delta.x, -f64::from(0.4_f32));
         assert_eq!(player.motion.delta.z, 0.0);
     }

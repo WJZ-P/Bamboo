@@ -1,20 +1,22 @@
 //! 原生插件的登记与生命周期。/ Native plugin registration and lifecycle.
-//! 监听实体生成、移除、受伤或死亡时，持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行。即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。只关心玩家打实体时，登记 PlayerAttackEntity 可保留配置的实体并行度。
-//! Spawn, remove, hurt and death subscriptions select precise island-thread entity ticks, including their world random stream. Islands can still run concurrently. PlayerAttackEntity preserves entity parallelism.
+//! 只有骑乘 46、生物状态 163、164、166–169 和施法 176 的监听让持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行；此时即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。其余实体事件保留配置的实体并行度，在原检查点或命令落地处同步询问持岛线程，空监听与无插件结果一致。
+//! Only rides 46, mob state events 163, 164 and 166–169 and spell casts 176 select precise island-thread entity ticks, including their world random stream; islands can still run concurrently. Other entity events keep the configured entity parallelism and ask the island thread at the original check or where commands land, so an empty listener matches no plugin.
 mod boss_bar;
 mod context;
 mod dev_state;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;
+mod world_events;
 pub use abi::DataTarget;
 pub use abi::Status;
+pub use world_events::Positions;
 mod command;
 pub use boss_bar::{BossBar, BossBarEdit};
 pub use command::{
     ArgumentKind, Arguments, CommandNode, CommandScope, SuggestionRequest, Suggestions,
 };
-pub use context::{Api, Entries, Event, EventData, ServerList, StatusPlayer};
+pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
 pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, Tag};

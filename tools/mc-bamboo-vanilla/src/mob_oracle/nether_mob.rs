@@ -54,6 +54,7 @@ pub(super) struct NetherMobCase {
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct NetherFrame {
+    swings: Vec<String>,
     /// `[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot, 血量位, 着火刻数,
     /// 随机源, 甲, 乙, 丙]`。
     entities: Vec<[i64; 18]>,
@@ -433,6 +434,24 @@ impl Report {
     pub(super) fn replay_nether_mob(&mut self, case: &NetherMobCase) {
         self.cases += 1;
         let mut level = case.level();
+        let environment = case.name.starts_with("nether_environment_");
+        if environment {
+            let broken = self.break_test.as_deref() == Some("nether_environment");
+            level.facts.nether = !broken;
+            level.facts.sea_level = 32;
+            level.biome = Some(if case.name.ends_with("_lava") {
+                mc_bamboo_data::registries::biome::NETHER_WASTES
+            } else {
+                mc_bamboo_data::registries::biome::SOUL_SAND_VALLEY
+            });
+            if broken {
+                for state in level.blocks.values_mut() {
+                    if state.is(mc_bamboo_data::blocks::SOUL_SOIL) {
+                        *state = BlockState(mc_bamboo_data::blocks::STONE);
+                    }
+                }
+            }
+        }
         let initial = level.blocks.clone();
         let mut ticks = BlockTicks::default();
         ticks.set_time(case.start_time);
@@ -455,6 +474,8 @@ impl Report {
                 // once) are reported too, as on the official side.
                 level.entities.log_departures(true);
                 ticks.set_time(case.start_time + tick as i64);
+                let hit = (case.name.starts_with("nether_hoglin_hit_") && tick == 1)
+                    .then(|| case.player_attack(&level));
                 let kill = (matches!(
                     case.name.as_str(),
                     "nether_blaze_kill"
@@ -467,6 +488,12 @@ impl Report {
                     .then(|| case.punch(&level, &ids))
                     .flatten();
                 let mut world = World::new(&mut level, &mut ticks);
+                if let Some(mut source) = hit {
+                    if self.break_test.as_deref() == Some("hoglin_ignore_hit") {
+                        source.causing_living = false;
+                    }
+                    world.hurt_mob(ids[0], source, 1.0);
+                }
                 if let Some(source) = kill {
                     for (spawn, &id) in case.spawns.iter().zip(&ids) {
                         if matches!(spawn[0] as i32, 1 | 2 | 4 | 5) {
@@ -498,7 +525,7 @@ impl Report {
             for gone in level.entities.log_departures(false) {
                 known.entry(gone.id).or_insert(gone.kind.entity_type());
             }
-            let _ = level.entities.take_mob_events();
+            let swings = super::take_swings(&mut level);
             let world = World::new(&mut level, &mut ticks);
             for id in world.entity_ids() {
                 if let Some(entity) = world.entity(id) {
@@ -547,6 +574,7 @@ impl Report {
                 player
             });
             let ours = NetherFrame {
+                swings,
                 entities: rows,
                 brains,
                 player,
@@ -562,7 +590,16 @@ impl Report {
             }
             if ours != *expected {
                 self.mismatch(format!(
-                    "{} tick {tick}: official {expected:?}, bamboo {ours:?}",
+                    "{}{} tick {tick}: official {expected:?}, bamboo {ours:?}",
+                    if self.break_test.as_deref() == Some("hoglin_ignore_hit") {
+                        "hoglin_ignore_hit: "
+                    } else if environment
+                        && self.break_test.as_deref() == Some("nether_environment")
+                    {
+                        "nether_environment: "
+                    } else {
+                        ""
+                    },
                     case.name
                 ));
             }
@@ -615,6 +652,20 @@ impl Report {
                 .is_some_and(|frame| frame.entities.iter().any(|row| row[0] == id && row[2] == 1))
         };
         let ok = match case.name.as_str() {
+            "nether_environment_blaze_lava" | "nether_environment_blaze_soul" => {
+                !health_changed(first) && charged && saw_type(types::SMALL_FIREBALL)
+            }
+            "nether_environment_ghast_lava" | "nether_environment_ghast_soul" => {
+                !health_changed(first)
+                    && saw_type(types::FIREBALL)
+                    && (case.name.ends_with("_lava")
+                        || case.frames.iter().any(|frame| {
+                            frame
+                                .blocks
+                                .iter()
+                                .any(|row| row[3] == i64::from(mc_bamboo_data::blocks::SOUL_FIRE))
+                        }))
+            }
             "nether_blaze_player" | "nether_blaze_high" => {
                 charged && saw_type(types::SMALL_FIREBALL) && player_hurt
             }
@@ -665,6 +716,15 @@ impl Report {
                     })
             }
             "nether_hoglin_zombify" => saw_type(types::ZOGLIN) && removed(first),
+            "nether_hoglin_hit_clear" | "nether_hoglin_hit_wall" | "nether_hoglin_hit_far" => {
+                let target = format!("attack_target={}", case.player_uid());
+                health_changed(first)
+                    && case.frames[1]
+                        .brains
+                        .iter()
+                        .any(|(id, dump)| *id == first && dump.contains(&target))
+                        == case.name.ends_with("_clear")
+            }
             "nether_hoglin_retaliate" => {
                 let target = format!("attack_target={first}");
                 health_changed(first)

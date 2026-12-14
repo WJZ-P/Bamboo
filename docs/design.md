@@ -1,178 +1,108 @@
-# Bamboo M2 设计
+# Bamboo 服务端设计
 
-这份文档是 M2 实现的总约定。协议和客户端行为的事实看同目录的规格：
+目标为 Java 26.3，协议 777，`DataVersion` 5023。读实现可以从 `mc-bamboo-game/src/world.rs` 的 `World::tick_phases` 开始，跟进 `island.rs`、`world/island_hybrid.rs`、`director_host.rs` 和 `director_thread.rs`。运行参数和嵌入用法的区别见[配置](configuration.md)。
 
-| 文件 | 内容 |
-|---|---|
-| `coverage.md` | 69 个 serverbound 包的分类、合并后的进服、离开、tick 顺序、超时规则、验收用例。**所有实现者都要读** |
-| `chunks-movement.md` | 移动包、`T(vd)`、`PlayerChunkSender`、传送确认 |
-| `entities.md` | Tab 列表、可见性、`sendChanges`、元数据、挥手、装备 |
-| `blocks-inventory.md` | 破坏、放置、ack、物品栏、中键、数据生成、方块实体列表 |
-| `chat-join.md` | 文本组件、聊天、命令、进服序列 |
-| `folia.md` 第 6 节 | 线程规则 R1–R12 的出处 |
+## 1. 状态归属
 
-规格之间冲突时以 `coverage.md` 为准。规格和这份文档冲突时以这份文档的“决定”一节为准。
+同一时刻，一份可变的游戏状态只有一个所有者。世界线程运行主控，可以把整座岛或一个维度的 Director 宿主分别交给其他线程。两种交接彼此独立。
 
-## 1. 目标和范围
-
-做到：两个真实 26.3 客户端能走动（区块跟随）、互相看见、一起破坏和放置方块、聊天，长时间不断线。
-
-不做：存档、世界生成、生存模式、服务端物理、方块更新和红石、性能优化（光照裁剪、区块缓存、`light_update`）。`section_blocks_update` 后来照官方做了，见 D4。
-
-## 2. 决定
-
-| # | 问题 | 决定 | 理由 |
-|---|---|---|---|
-| D1 | 方块实体列表 | **实现**。`Chunk` 记录有方块实体的位置，区块包写条目，NBT 写 `00` | 这是世界数据本来就该有的东西，几十行。拒绝放置箱子等于创造模式玩不了 |
-| D2 | 同名重连 | **按官方踢旧连接**：旧连接收到 `multiplayer.disconnect.duplicate_login`，新连接等它离开后进入 | 断网时旧连接最多留 30 秒，这段时间重连被拒绝很烦人 |
-| D3 | 放不好的方块 | 拒绝放置（只回 ack）：两格方块 47 种、默认含水 24 种、`PlaceOnWaterBlockItem` 2 种、`GameMasterBlockItem` 7 种。其余一律放默认状态 | 规格第 10 章的建议。README 写明 |
-| D4 | 放置音效 `sound`、`section_blocks_update` | `sound` 不做。`section_blocks_update` **照官方做**（M2 之后补上）：`ChunkHolder.broadcastChanges` 逐个区块先发 `light_update`，再从下往上逐段发方块。一段这一 tick 只改了一格发 `block_update`，改了几格发一个 `section_blocks_update`，格子按官方 `ShortOpenHashSet` 的遍历顺序，后面跟着方块实体的 `block_entity_data`。实现在 `mc-bamboo-game` 的 `chunk_broadcast` | `sound` 是 P2。水流、红石和以后的 `/fill` 一 tick 改很多格：改满一段从 4096 个包、45056 字节变成 1 个包、8205 字节，客户端看到的结果不变 |
-| D5 | `update_attributes` | 进服时发给自己一次，配对时不发 | `coverage.md` 第 3 节第 3 条 |
-| D6 | 入站积压 | 不停止读 socket。每连接 `InFlight` 配额 4096，超了就断开这名玩家 | `coverage.md` G14。这条代替 `folia.md` 6.4 的“停止读 socket” |
-| D7 | 断开原因 | 用翻译键：`disconnect.timeout`、`multiplayer.disconnect.server_shutdown`、`multiplayer.disconnect.duplicate_login`、`multiplayer.disconnect.invalid_player_movement`、`multiplayer.disconnect.illegal_characters` | 客户端按自己的语言显示 |
-| D8 | `GlobalEffect` | 现在不建这个类型。`Region` 的方法拿不到 `Global`，`Global` 的方法只返回要广播的帧，由 `World` 路由 | 目前没有真正的 Region → Global 影响，不做空抽象 |
-| D9 | ticket | 现在不做。所有区块读写都经过 `ChunkStore`，以后 ticket 加在这一个入口上 | 平坦世界没有加载这回事 |
-| D10 | Latency | 走 `Inbound::Latency` 消息，不用共享原子变量 | 每 15 秒一条，世界状态保持单一所有者 |
-
-## 3. Crate 结构
-
-```text
-mc-bamboo (bin)      apps/desktop
-        └──────┬───────────┘
-        mc-bamboo-server        网络：accept、握手、登录、配置、连接任务、读写队列
-               │
-        mc-bamboo-game          世界线程：tick、玩家、区块跟踪、实体同步、方块交互、聊天。不依赖 tokio
-          ┌────┴─────┐
- mc-bamboo-world  mc-bamboo-protocol
-          │          │  └─ mc-bamboo-nbt
-          └────┬─────┘
-       mc-bamboo-core  mc-bamboo-data
-```
-
-- `mc-bamboo-core`：`BlockPos`、`ChunkPos`、`Vec3`、`Direction`、`Hand`。已写好。
-- `mc-bamboo-game`：`src/inbound.rs` 的公开约定已写好，不要改它的公开形状，确实要改时写进返回结果说明原因。
-- `chunk_encoding.rs` 从 `mc-bamboo-server` 搬到 `mc-bamboo-game`。
-
-## 4. 线程和队列
-
-```text
-连接任务（tokio，每玩家一个）                    世界线程（std::thread，20 TPS）
-  读帧、解码
-  keep_alive / ping_request / Other 就地处理
-  其余 ──────────────── Inbound（std mpsc，全局一条）──▶  按 FIFO 处理
-  写任务 ◀──── 出站队列（每连接一条，按字节限额）──────  每 tick 每玩家 send 一次
-```
-
-| 通道 | 类型 | 满或断开时 |
+| 所有者 | 负责的状态 | 与其他部分的边界 |
 |---|---|---|
-| inbox | `std::sync::mpsc::Sender<Inbound>`，无界 | `InFlight` 配额 4096，超了断开。`Join`、`Leave`、`Latency`、`Shutdown`、`WhitelistReload`、`ConsoleCommand` 不占配额。`ConsoleCommand` 由命令行版单独的控制台输入线程读 stdin 产生（世界线程不读 stdin），用服务器控制台来源执行 |
-| 出站 | `tokio::sync::mpsc::UnboundedSender` 加一个字节计数 | 超过 64 MiB 时 `send` 返回 `false` 并立刻中止连接 |
+| 连接任务 | 协议阶段、编解码、心跳、登录准入、读写队列 | 用 `Inbound` 送入请求，用 `PlayerSink` 接收出站数据 |
+| `World.master` | `Global`、时间天气、规则、名单、计分板、数据包、插件调度、票中心、跨维度转移和存盘会话 | 向岛发布 `GlobalView`，收取回执和 `GlobalEffect` |
+| `World.islands` 中的 `Island` | 一个维度内一组区块及其 `Region`，包括方块和方块实体、玩家、实体、兴趣点、容器、光照、随机源和 `Links` | 整座岛停放在主控或由一个工作线程独占。只在停放时交接玩家和区块 |
+| 每维度的 `DirectorHost` | 票的传播、区块流水线、在途任务、交付与撤回、卸载和存盘编排 | 经信件和回执与岛交接区块，向计算池和文件线程派发任务 |
 
-规则：
+`IslandSlot` 停放时持有 `Box<Island>`。派出后保留玩家编号、派发记录、欠刻等信息，主控通过 `IslandAccess::Away` 投信。需要直接借用岛的工作由 `run_or_hold` 检查所需范围，暂时拿不到的等交回后再做。跨维度迁移由主控的 `dim_transits` 协调。
 
-1. 世界状态只有世界线程能写（R1）。没有 `Arc<Mutex<...>>`。`Shared.players` 不是游戏状态，它是登录准入表，留在 `mc-bamboo-server`。
-2. 世界线程永不阻塞（R5）。
-3. tick 里迭代的集合有确定顺序（R10）：`BTreeMap`、`BTreeSet`、`Vec`。查找用的 `HashMap` 可以用，但不迭代。
-4. 全服遍历只在 `Global` 和 `World` 里（R11）。`Region` 里写“看得见这个区块的玩家”。
-5. 世界线程 panic 是致命错误（R12）：`mc-bamboo-server` 用 `catch_unwind` 记日志，然后走关闭流程，取消所有连接。
-6. 心跳只在连接任务里，计时不依赖 socket 写完成（`coverage.md` 5.2）。
-7. 所有写 socket 的路径都有时限。
+分区器在同一维度内按加载范围拆分、合并岛。`region/island_split.rs` 随区块迁移本地状态，玩家和链路一起移动。局部计时用 `RegionTick`，合并时按目标岛的时钟换算。天气、天色和世界时钟取主控发布的快照。划分依据和历史设计见[世界模型](world-model-design.md)、[多区域推进](multi-region-tick-design.md)和[岛的实施计划](island-implementation-plan.md)。
 
-### 4.1 `mc-bamboo-game` 内部形状
+## 2. 一刻如何推进
 
-```rust
-// world.rs
-pub struct WorldConfig { pub view_distance: i32 /* 已 clamp 到 2..=32 */, pub max_players: i32 }
-pub struct World { /* global, region, inbox */ }
-impl World {
-    pub fn new(config: WorldConfig, inbox: Receiver<Inbound>) -> Self;
-    /// 阻塞运行到收到 Shutdown 或 inbox 断开。按绝对时间排下一 tick。
-    pub fn run(self);
-    fn tick(&mut self) -> ControlFlow<()>;   // 测试直接调用
-}
+`World::run_with_tick_hook` 按目标刻率调度，默认每秒 20 刻。改速、冲刺、冻结和无人暂停各有自己的条件。下文描述正常运行的一刻。
 
-// global.rs：名单、时间、聊天。不碰玩家的链路，方法只返回帧
-struct Global { time: GameTime, roster: BTreeMap<PlayerId, RosterEntry> }
+| 驱动 | 选用条件 | 主控等到何时 |
+|---|---|---|
+| 齐步 | `island_threads = 0` | 主控直接运行岛。跨维度时先依次跑完所有岛的世界段，再依次跑玩家段。同维度时逐岛跑完两段 |
+| 分离，等全部交回 | `island_threads > 0` 且 `islands = false` | 岛线程跑模拟，主控并行推进 Director，收齐本轮再继续 |
+| 混合 | `island_threads > 0` 且 `islands = true` | 到本刻截止时间可以继续，仍在运行的岛单独记欠刻。是否启用取决于配置，当前只有一个岛时也成立 |
 
-// region.rs：区块、玩家在世界里的状态、方块变化、出站链路
-struct Region { players: BTreeMap<PlayerId, Player>, links: Links, chunks: ChunkStore, ... }
+服务端配置默认打开多岛，岛线程数按逻辑核数的一半取值，限制在 2 到 8。测试需要固定相位时显式选齐步。岛线程数、岛内实体并行和区块计算池是三个独立选项。
 
-// links.rs：每玩家一个缓冲区，整 tick 的包攒在一起 flush 一次
-struct Links { ... }
-impl Links {
-    fn add(&mut self, id: PlayerId, sink: Box<dyn PlayerSink>);
-    fn remove(&mut self, id: PlayerId);
-    fn send<P: ClientboundPacket>(&mut self, to: PlayerId, packet: &P);
-    fn send_frames(&mut self, to: PlayerId, frames: &[u8]);
-    fn broadcast(&mut self, frames: &[u8]);
-    fn broadcast_except(&mut self, except: PlayerId, frames: &[u8]);
-    fn kick(&mut self, to: PlayerId, reason: &Component);  // 发 disconnect，flush，close，之后的写入丢弃
-    fn flush(&mut self);
-}
-```
+### 主控
 
-`Links` 放在 `Region` 里，和 `players` 是两个字段，这样遍历 `players` 时可以写 `links`，借用不冲突。以后有多个 region 时，玩家和它的链路一起移动。
+1. 混合驱动先接回上轮返回的岛。开启本刻的宿主和信箱，处理数据包函数、计划任务及到期工作。多岛时函数按执行位置分派，见[命令上下文](command-execution-context.md)。
+2. 分离驱动让停放的岛接收此前的信件。主控处理入站、文件结果和插件工作，按需更新票和全局快照。
+3. 齐步时先处理票、区块生成后处理和光照，再推进全局时钟与岛内时钟。分离时先推进全局时钟，再派出岛。主控并行推进票超时、到点任务和存盘队列。
+4. `finish_tick` 处理交回的全局改动、睡眠、待办、迁移、延迟广播、停放岛的剩余出站数据和自动存盘。混合驱动随后尝试让欠刻的岛追赶。超过 `MAX_DEBT`（40 刻）时丢弃积欠并记日志。
 
-被踢的玩家留在世界里，直到 `Leave` 到达。这段时间它的请求被忽略，写入被丢弃。`Leave` 处理要幂等：未知 ID 直接忽略。
+### 岛
 
-`Inbound` 严格按 FIFO 处理，`Join`、`Request`、`Leave` 不分批。这和 `coverage.md` 4.3 的阶段 0、1 等价，因为同一玩家的消息本来就有序。
+分离时 `run_detached_island` 先按序处理本地请求，再做生成后处理、光照和局部时钟推进。两种驱动共用下面两段。
 
-### 4.2 tick 顺序
+- `run_island_world` 执行分配到本岛的函数和插件工作、计划刻、袭击、刷怪、随机刻、方块事件、实体及乘骑、传送和方块实体等。冻结、维度活跃度和区块档位分别约束各项工作。
+- `run_island_players` 推进玩家状态、统计和计分板等，更新视图，广播区块变化，处理实体配对、属性、装备、方块操作确认及区块发送。部分饥饿处理延后到冻结相关逻辑之后。
 
-```text
-1. 取出 inbox 里已有的全部消息，FIFO 处理
-   然后算排着的光照，记下变了的段（官方的光照线程在两个 tick 之间做这一步）。
-   每 tick 最多做 8 万步（release 构建约 10 ms），一轮可以停在半路，剩下的下一 tick 接着算；
-   一轮算完才换上新的光照
-2. game_time + 1
-3. 派生状态：head_yaw、姿势、元数据脏标记
-4. 区块跟踪：比较 (center, vd)，center → forget → pending
-5. 逐个区块：light_update 发给区块在跟踪范围边上的玩家，再按段广播方块变化给 isChunkTracked 的玩家（D4）
-6. visible 配对和解除，然后每名玩家 send_changes
-7. 比较装备，发 set_equipment
-8. 每名玩家 block_changed_ack
-9. 每 601 tick 广播 UPDATE_LATENCY
-10. 每名玩家发一批区块
-11. 全部 flush
-```
+分离时岛线程先 `links.flush()`，再按收到的名单做 `save_pass()` 并交回。主控之后写入的广播等另行刷出。快岛的出站无需等最慢的岛。
 
-### 4.3 进服
+岛通过 `GlobalPort` 提交全局改动。单岛齐步、没有等待通关流程的玩家且允许直接写时，`Direct` 立即应用并重发快照。多岛或工作线程运行时，`Queued` 在岛内记下改动，主控交回时按队列顺序应用。同刻后续读取和反馈的可见时机可能不同。
 
-按 `coverage.md` 4.1。`World::on_join` 调用 `Region` 和 `Global` 的方法把 10 步串起来，全部写进同一条出站缓冲。
+### 玩家顺序的边界
 
-### 4.4 离开
+26.3 在世界段逐个调用 `ServerPlayer.tick`（包括游戏模式），连接段再由 `ServerGamePacketListenerImpl.tickPlayer` 调用各自的 `ServerPlayer.doTick` 和 `Player.tick`。Bamboo 的 `tick_player_state` 按子系统处理玩家。清理方块内状态后有 24 个调用点，含有条件的告示牌编辑检查。之后还有统计、计分板、睡眠、地图、磁石和肩上实体六项。部分调用只处理活跃玩家或有变化的记录。
 
-按 `coverage.md` 4.2。连接层保证：`Leave` 发出之后 `PlayerSession` 才销毁。
+例如一座岛上先处理所有玩家的攻击，再处理所有玩家的效果。涉及另一名玩家时，读到的状态可能属于不同阶段。附魔谓词、食用音效等共用区域随机源，调用顺序也会影响哪名玩家取到哪次随机数。跨维度齐步的两段顺序由 `world_segments_of_every_dimension_run_before_player_segments` 约束，段内仍保留上述差异。
 
-### 4.5 关闭
+## 3. Director 与区块
 
-`Server::run` 收到关闭信号后：
+`World.master.host` 按维度保存宿主，下界和末地按需建立。`director_mode = "tick"` 时由主控推进。服务端配置默认 `"thread"`，有区块计算池时为各维度启动 `DirectorRuntime`。没有计算池时仍在主控推进。嵌入用的 `WorldConfig::default()` 选刻内推进。
 
-1. 放开端口。
-2. 发 `Inbound::Shutdown`。
-3. 世界线程给所有玩家发 `multiplayer.disconnect.server_shutdown`，flush，`close`，退出。
-4. 等世界线程结束，取消 `cancel`，等连接任务结束。
+- 主控在刻间等待和等岛的窗口调用 `lend_director`，以占位宿主换出真正的宿主。后台持有期间 `async_pump` 接收文件和计算结果、推进后继任务，记录需要主控回放的动作。
+- 主控需要宿主时 `recall_director`，在约定的阶段回放记录。交接槽通过互斥量和条件变量在 `Idle → Offered → Held → Returned → Idle` 之间流转。尚未被后台取走时可以从 `Offered` 直接回到 `Idle`。锁只保护交接，持有者独占宿主。追赶时不另开借出窗口。
+- 文件线程负责磁盘读写。计算池承担解析、分阶段生成、区块组装和存盘编码等工作，内联配置由调用线程执行。完成、交付给岛、允许模拟是不同的时点。
 
-世界线程提前结束（panic）时也走第 4 步。连接任务发现 `cancel` 时补发一次断开包，队列已经关闭时这一步什么也不做。
+`TicketTable` 区分加载票和模拟票。`TickLevels` 还要看邻居是否已交付，方块和实体分别需要 3×3 和 5×5。实体进入 tick 名单要求加载等级不大于 31 并满足邻居条件，实际按距离模拟还要求模拟等级不大于 31。详见[区块票](chunk-tickets.md)和[Director 交接设计](director-thread-design.md)。
 
-## 5. 代码规范
+## 4. 岛内模拟
 
-- 注释写中文，只在代码表达不了意图时写。公开项写 `///`。
-- 风格跟现有代码：小函数、有意义的命名、`thiserror`、`expect("中文原因")` 只用于确实不可能的情况。客户端发来的任何值都不能触发 panic。
-- 不要用 Rust 1.96 之后才稳定的 API。工作区 `rust-version` 是 1.96，本机工具链是 1.99.1，编译器不会替你检查这一点。
-- 全部通过 `cargo fmt`、`cargo clippy --all-targets`（0 警告）、`cargo test`。桌面端 crate 也要能编译：`cargo check -p mc-bamboo-desktop`。
-- 不要提交。不要改 `crates/mc-bamboo/src/main.rs`，那里有用户未提交的修改。
-- 不要把反编译的源码、Folia、Pumpkin 的代码抄进仓库。可以读，只能按规格自己写。Folia 和 Pumpkin 是 GPL，Bamboo 是 AGPL-3.0-only。
-- 不要启动真实的 Minecraft 服务端或客户端，不要接受 EULA。
-- 字节例子都写成单元测试。规格里标了官方实测字节的，测试就用那些字节。
+- 方块逻辑通过 `Level` 访问游戏层提供的 `RegionLevel`。启用[红石缓存](redstone-cache-design.md)时，录制层要保留游戏层对难度、保护、玩家、容器、兴趣点等查询和写入的语义。
+- 实体精确驱动逐行推进。并行驱动先从只读视图计算，再按确定顺序提交效果。齐步可用主控的实体池，分离时岛工作线程按需复用本线程的池。要求精确实体事件的插件会切回精确路径。新增查询要同时检查真实世界、只读源和包装层，逐方法测试列出有意沿用的缺省实现。
+- 载具带着乘客递归推进，根载具暂停时整棵暂停，乘客自身还要在名单内。两种驱动目前按 UID 排列实体，退出名单再加入时可能改变物品合并结果，见[重入顺序复现和方案](entity-tick-order.md)。身份与索引见[实体标识](entity-identity.md)。
 
-## 6. 验证
+## 5. 从连接到玩家
 
-1. 单元测试：协议字节、`T(vd)`、`PlayerChunkSender`、`send_changes`、放置、物品栏。
-2. `mc-bamboo-game` 的测试用假的 `PlayerSink` 直接驱动 `World::tick`，不开 socket。
-   测试要用到的区块位置必须先加载：用 `Harness::ensure_loaded(&[ChunkPos])` 走正式的
-   加票/交付路径把这片区域交付好，再写方块、读光照、取放区块或编帧；
-   `BAMBOO_TEST_LOADED=1` 可以把整套测试改走服务端实际用的已加载模式。
-3. `mc-bamboo-server/tests`：真实 TCP，两个客户端。
-4. `tools/mc-bamboo-vanilla` 的 `probe`：官方网络代码解码 Bamboo 发出的每个包。
-5. 用户的真实客户端：`coverage.md` 第 8 节、`blocks-inventory.md` 第 13 章。这一步只有用户能做。
+`InboundSender` 有世界通道和玩家通道。`Sequenced` 记录序号，主控合并处理。分离时可将同一玩家的一批纯本地移动、交互请求交给岛在刻首处理。聊天、命令、进出服及管理请求等需要主控参与，不能分派的请求按顺序保留。不同岛上的玩家没有一条共同的实际执行顺序。
+
+新连接使用已有 UUID 时，连接层通知旧连接离开，等旧会话结束再准入。`World::begin_join` 复核准入和玩家数据，准备目标维度及区块票。`finish_join` 在目标岛可用时完成进服。离开时移除玩家、链路和票并保存数据。被踢后到 `Leave` 之间忽略其请求，重复离开应安全。
+
+原设计的决定编号保留在下表，便于对照[早期覆盖表](coverage.md)、[聊天与进服](chat-join.md)、[移动和区块发送](chunks-movement.md)、[实体同步](entities.md)和[方块与物品栏](blocks-inventory.md)。
+
+| 编号 | 当前实现 |
+|---|---|
+| D1 | 区块包包含方块实体位置、类型和更新数据，告示牌、旗帜等按各自的同步内容编码 |
+| D2 | 重复登录以 UUID 仲裁，旧连接收到 `multiplayer.disconnect.duplicate_login` |
+| D3 | 根据物品和方块的放置逻辑计算状态，检查权限、空间和存活条件，处理相邻更新和操作确认 |
+| D4 | `chunk_broadcast` 逐区块先发光照，再自下而上逐段发单格或多格变化，随后发相关方块实体更新 |
+| D5 | 自己进服和新配对需要完整属性。配对时属性在配对包束之后单发，后续同步脏属性 |
+| D6 | 每连接 `InFlight` 请求限额 4096，处理完释放。离开通知无需额度。出站队列按字节限制到 64 MiB，超限中止连接 |
+| D7 | 超时、关服、非法移动等断开原因使用翻译键 |
+| D8 | `GlobalEffect` 表达岛提交给主控的全局改动 |
+| D9 | 票和交付状态共同决定区块的可用性 |
+| D10 | 心跳由连接层处理，延迟经 `Inbound::Latency` 上报，主控定期广播 |
+
+## 6. 存盘、故障与关服
+
+`World::save_all` 需要相关岛交回，保存玩家和世界数据，并由各维度宿主发起 `begin_save_all`。等待写入回执，带 `flush` 时还要等文件线程的栅栏。失败要反馈给调用者。存档格式见[存储设计](m3-storage.md)。
+
+岛线程的异常随岛交回，主控重新抛出。混合驱动另有 `world/island_death.rs` 处理长时间无响应或积压过量的岛，通过保留的连接句柄断开受影响的玩家，区块从上次存盘恢复，未保存的改动可能丢失。
+
+`World::shut_down` 处理管理和插件关服回调，收回并停止 Director，收集岛和剩余改动，完成可用数据的保存与刷盘，再断开连接。关服等待岛有 10 秒上限。超时要记录无法保存的区块，仍然写完主控已有的快照并释放世界目录锁。
+
+## 7. 代码和验证
+
+`core`、`data`、`nbt` 提供基础类型和数据。`protocol`、`auth` 和 `server` 负责网络边界。`game` 编排世界、命令执行和同步，连接 `blocks`、`world`、`worldgen`、`storage` 及数据包、进度、配方、战利品、命令和插件模块。上面省略了包名的 `mc-bamboo-` 前缀。
+
+- 工作区最低版本为 1.96。公开项写 `///`，需要说明意图时注释先中文后英文。客户端输入不能触发 panic。
+- 行为以 26.3 字节码为准，按确认的规则独立实现。协议字节、执行顺序、存档副作用分别用对应层的测试验证。
+- 游戏层用假的 `PlayerSink` 驱动 `World::tick`。测试先用 `Harness::ensure_loaded` 走正式加票和交付路径，再操作区块。涉及交接时同时检查齐步、分离和混合驱动的适用场景。
+- 连接层测试覆盖真实套接字和断开流程。官方对拍在进程内调用对应类。新增用例要能检出刻意引入的错误，保留差异复现和正常对照。

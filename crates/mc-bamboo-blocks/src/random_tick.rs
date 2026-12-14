@@ -72,19 +72,48 @@ fn tick_chunk_in(world: &mut World, chunk: ChunkPos, speed: i32) {
     let origin = BlockPos::new(chunk.x << 4, 0, chunk.z << 4);
     roll_precipitation(world, origin, speed);
     if speed > 0 {
-        let first = world.min_y() >> 4;
-        let last = world.max_y() >> 4;
         // 官方逐段问 `isRandomlyTicking`。这里一次问出整个区块的答案：绝大多数区块段
         // 没有会随机刻的方块，逐段问就是每个区块每刻白查二十来次。
         let mut ticking = world.randomly_ticking_sections(chunk);
-        for (index, section_y) in (first..=last).enumerate() {
-            if ticking & (1 << index) != 0 {
-                let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
-                tick_section(world, section_origin, speed);
-                // 刚跑的随机刻可能改了后面区块段里的方块（往上长、往上烧），
-                // 官方轮到那一段时看到的是改过之后的样子，所以重新问一次。
-                ticking = world.randomly_ticking_sections(chunk);
-            }
+        if ticking == 0 {
+            return;
+        }
+        let first = world.min_y() >> 4;
+        let last = world.max_y() >> 4;
+        while ticking != 0 {
+            // 连续落在不刻的格子上时只借一次区块。命中就交还借用，余下的格子逐次
+            // 读取，不能把方块或流体可能改写的状态提前取好。
+            // Borrow the chunk across misses only. Release it on a hit and read
+            // remaining picks individually so block and fluid writes are visible.
+            let mut hit = None;
+            world.with_block_reader(&mut |read| {
+                let random = world.level().random();
+                while ticking != 0 {
+                    let section_y = first + ticking.trailing_zeros() as i32;
+                    if section_y > last {
+                        return;
+                    }
+                    let base = BlockPos::new(origin.x, section_y << 4, origin.z);
+                    for remaining in (0..speed).rev() {
+                        let pos = random.block_random_pos(base, SECTION_Y_MASK);
+                        let state = read(pos);
+                        if state.is_randomly_ticking() || state.is_fluid_randomly_ticking() {
+                            hit = Some((pos, state, base, remaining));
+                            return;
+                        }
+                    }
+                    ticking &= ticking - 1;
+                }
+            });
+            let Some((pos, state, base, remaining)) = hit else {
+                break;
+            };
+            tick_state(world, pos, state);
+            tick_section(world, base, remaining);
+            let index = ticking.trailing_zeros();
+            // 方块往上长或烧时要读新掩码，只保留还没走到的段。
+            // Growth or fire can reach higher sections. Keep only the unvisited bits.
+            ticking = world.randomly_ticking_sections(chunk) & ((u32::MAX << index) << 1);
         }
     }
 }
@@ -213,7 +242,10 @@ pub fn lightning_target_around(world: &World, rolled: BlockPos) -> BlockPos {
 /// `DifficultyInstance.getEffectiveDifficulty()`：`ServerLevel.getCurrentDifficultyAt`。
 fn effective_difficulty(world: &World, _pos: BlockPos) -> f32 {
     let clock = world.level().clock_ticks();
-    let moon = sky::moon_brightness_in(world.dimension(), clock);
+    let moon = world
+        .level()
+        .timelines()
+        .moon_brightness_in(world.dimension(), clock);
     sky::effective_difficulty(world.difficulty_id(), clock, 0, moon)
 }
 
@@ -237,9 +269,10 @@ fn tick_precipitation(world: &mut World, pos: BlockPos) {
     // 看 below 的温度，`shouldSnow` 看 top。
     // Vanilla asks `getBiome` once at top; `shouldFreeze` and `handlePrecipitation` use
     // that biome with below's temperature, `shouldSnow` with top's.
-    let below_facts = world.level().precipitation_facts_from(top, below);
-    let top_facts = world.level().precipitation_facts_from(top, top);
-    if should_freeze(world, below, below_facts) {
+    let (below_facts, top_facts) = world.level().precipitation_facts_pair(top, below, top);
+    if should_freeze(world, below, below_facts)
+        && !world.vetoes_form(below, BlockState(blocks::ICE))
+    {
         world.set_block_and_update(below, BlockState(blocks::ICE));
     }
     if !world.is_raining() {
@@ -250,11 +283,11 @@ fn tick_precipitation(world: &mut World, pos: BlockPos) {
         let state = world.block_state(top);
         if state.is(blocks::SNOW) {
             let layers = state.get(LAYERS);
-            if layers < max_snow.min(8) {
+            if layers < max_snow.min(8) && !world.vetoes_form(top, state.with(LAYERS, layers + 1)) {
                 // 官方还要 `pushEntitiesUp`，Bamboo 没有实体可以推。
                 world.set_block_and_update(top, state.with(LAYERS, layers + 1));
             }
-        } else {
+        } else if !world.vetoes_form(top, BlockState(blocks::SNOW)) {
             world.set_block_and_update(top, BlockState(blocks::SNOW));
         }
     }
@@ -293,6 +326,8 @@ fn should_snow(world: &World, pos: BlockPos, facts: crate::weather::Precipitatio
     BlockState(blocks::SNOW).can_survive(world, pos)
 }
 
+use crate::block_hooks::CauldronReason;
+
 /// `Block.handlePrecipitation`：只有空锅和分层锅会接，别的方块是空实现。
 fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
     let chance = match kind {
@@ -317,6 +352,9 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
         } else {
             BlockState(blocks::POWDER_SNOW_CAULDRON)
         };
+        if world.vetoes_cauldron(None, pos, state, filled, CauldronReason::NaturalFill) {
+            return;
+        }
         world.set_block_and_update(pos, filled);
         // `CauldronBlock.handlePrecipitation`：`gameEvent(null, BLOCK_CHANGE, pos)`，没有受影响状态。
         // `CauldronBlock.handlePrecipitation`: `gameEvent(null, BLOCK_CHANGE, pos)`, no state.
@@ -331,6 +369,9 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
     };
     if level < 3 && layered {
         let filled = state.cycle(LEVEL_CAULDRON);
+        if world.vetoes_cauldron(None, pos, state, filled, CauldronReason::NaturalFill) {
+            return;
+        }
         world.set_block_and_update(pos, filled);
         // `LayeredCauldronBlock.handlePrecipitation`：`gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`。
         // `LayeredCauldronBlock.handlePrecipitation`: `BLOCK_CHANGE` with the new state.
@@ -356,23 +397,53 @@ fn in_world(world: &World, pos: BlockPos) -> bool {
     world.is_inside_build_height(pos.y)
 }
 
-/// 一个区块段里挑 `speed` 格做随机刻。
-fn tick_section(world: &mut World, origin: BlockPos, speed: i32) {
+/// 一个区块段里挑 `speed` 格做随机刻。返回有没有哪一格真的跑了方块或流体的随机刻。
+///
+/// 每格读状态都要等前一格的随机刻跑完（它可能改了这一格）。试过先挑好四格一起读，
+/// 噪声地形上反而多了约 16% 指令：挑中的格子大多不随机刻，批量的簿记比省下的等待多。
+/// 这里和下面的 [`tick_one`] 强制内联进区块循环，省掉每格两次调用。
+///
+/// Pick `speed` cells in one section and random-tick them. Returns whether any cell
+/// actually ran a block or fluid random tick.
+///
+/// Each read waits for the cell before it to finish its random tick (that may change
+/// this cell). Picking four cells first and reading them together cost about 16% more
+/// instructions on noise terrain: most picked cells do not random-tick, and the batch
+/// bookkeeping outweighed the waits it saved. This and [`tick_one`] are forced inline
+/// into the chunk loop, which drops two calls per cell.
+#[inline(always)]
+fn tick_section(world: &mut World, origin: BlockPos, speed: i32) -> bool {
+    let mut ran = false;
     for _ in 0..speed {
         let pos = world.block_random_pos(origin, SECTION_Y_MASK);
-        tick_one(world, pos);
+        ran |= tick_one(world, pos);
     }
+    ran
 }
 
 /// 选中的一格：方块的 `randomTick`，再是开始时那个状态的流体的 `randomTick`。
-fn tick_one(world: &mut World, pos: BlockPos) {
+/// 返回有没有跑随机刻。
+/// The picked cell: the block's `randomTick`, then the `randomTick` of the fluid of the
+/// state it started with. Returns whether a random tick ran.
+#[inline(always)]
+fn tick_one(world: &mut World, pos: BlockPos) -> bool {
     let state = world.block_state(pos);
-    if state.is_randomly_ticking() {
+    tick_state(world, pos, state)
+}
+
+/// [`tick_one`] 读到状态以后的部分。返回有没有跑随机刻。
+/// The part of [`tick_one`] after the state is read. Returns whether a random tick ran.
+#[inline(always)]
+fn tick_state(world: &mut World, pos: BlockPos, state: BlockState) -> bool {
+    let block = state.is_randomly_ticking();
+    if block {
         state.random_tick(world, pos);
     }
-    if state.is_fluid_randomly_ticking() {
+    let fluid = state.is_fluid_randomly_ticking();
+    if fluid {
         fluid::random_tick(world, pos, state.fluid());
     }
+    block || fluid
 }
 
 /// 只对 `pos` 这一格做一次随机刻，和 `tickChunk` 选中这一格时做的事相同。oracle 用它逐个方块比较。
@@ -380,6 +451,73 @@ pub fn random_tick(level: &mut dyn Level, ticks: &mut BlockTicks, pos: BlockPos)
     let mut world = World::new(level, ticks);
     tick_one(&mut world, pos);
     finish(world, InteractionResult::Pass)
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_sections_consume_the_same_draws_as_an_upward_scan() {
+    use crate::testing::TestLevel;
+
+    let chunk = ChunkPos::new(0, 0);
+    let origin = BlockPos::new(0, 0, 0);
+    let run = |scan: bool| {
+        let mut level = TestLevel::new();
+        for y in [-64, 16, 304] {
+            level.set(BlockPos::new(3, y, 6), BlockState(blocks::GRASS_BLOCK));
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for speed in [0, 1, 3, 32, 128] {
+            if scan {
+                roll_precipitation(&mut world, origin, speed);
+                for sy in (world.min_y() >> 4)..=(world.max_y() >> 4) {
+                    if world.level().is_randomly_ticking_section(chunk, sy) {
+                        tick_section(&mut world, BlockPos::new(0, sy << 4, 0), speed);
+                    }
+                }
+            } else {
+                tick_chunk_in(&mut world, chunk, speed);
+            }
+        }
+        (
+            world.random().seed(),
+            std::array::from_fn::<_, 8, _>(|_| world.block_random_pos(origin, SECTION_Y_MASK)),
+        )
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[cfg(test)]
+#[test]
+fn growth_activates_the_next_section_before_drawing_again() {
+    use crate::{random::LevelRandom, state::AGE_15, testing::TestLevel};
+
+    let origin = BlockPos::new(0, 0, 0);
+    let (seed, pos, draws) = (0..1024)
+        .find_map(|seed| {
+            let draws = LevelRandom::new(seed);
+            if (0..3).any(|_| draws.source().next_int(PRECIPITATION_CHANCE) == 0) {
+                return None;
+            }
+            let pos = draws.block_random_pos(origin, SECTION_Y_MASK);
+            (pos.y == 15).then_some((seed, pos, draws))
+        })
+        .unwrap();
+    let mut level = TestLevel::new();
+    level.random = LevelRandom::new(seed);
+    level.set(pos, BlockState(blocks::SUGAR_CANE).with(AGE_15, 15));
+    let mut ticks = BlockTicks::new();
+    tick_chunk(&mut level, &mut ticks, pos.chunk(), 3);
+    assert!(level.get(pos.above()).is(blocks::SUGAR_CANE));
+    // 原段还剩两格，新长出来的那段要抽三格。
+    // Two picks remain in the original section and three in the newly active one.
+    for _ in 0..5 {
+        draws.block_random_pos(origin, SECTION_Y_MASK);
+    }
+    assert_eq!(
+        level.random.block_random_pos(origin, SECTION_Y_MASK),
+        draws.block_random_pos(origin, SECTION_Y_MASK)
+    );
 }
 
 #[cfg(test)]
@@ -462,5 +600,112 @@ mod thunder_tests {
         let _ = world.random().next_double();
         let expected = world.level().random().source().seed();
         assert_ne!(before, expected);
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    use crate::{BlockTicks, LevelRandom, state::AGE_15, testing::TestLevel};
+
+    /// 逐段走掩码里的段，每段之后按 `tick` 交回的新掩码只跳过已经走过的段。
+    /// Walk the sections in the mask, skipping only visited heights of the mask `tick`
+    /// returns after each section.
+    fn tick_sections(first: i32, last: i32, mut mask: u32, mut tick: impl FnMut(i32) -> u32) {
+        while mask != 0 {
+            let index = mask.trailing_zeros();
+            let section_y = first + index as i32;
+            if section_y > last {
+                break;
+            }
+            mask = tick(section_y) & u32::MAX.checked_shl(index + 1).unwrap_or(0);
+        }
+    }
+
+    /// 原来的写法：每段之后都重查掩码。
+    /// The previous way: refresh the mask after every section.
+    fn tick_chunk_refreshing_every_section(world: &mut World, chunk: ChunkPos, speed: i32) {
+        let origin = BlockPos::new(chunk.x << 4, 0, chunk.z << 4);
+        roll_precipitation(world, origin, speed);
+        let (first, last) = (world.min_y() >> 4, world.max_y() >> 4);
+        tick_sections(
+            first,
+            last,
+            world.randomly_ticking_sections(chunk),
+            |section_y| {
+                let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
+                tick_section(world, section_origin, speed);
+                world.randomly_ticking_sections(chunk)
+            },
+        );
+    }
+
+    /// 跑完之后的方块和两条随机序列。
+    /// Blocks and both random sequences after a run.
+    fn outcome(level: &TestLevel) -> (Vec<(BlockPos, BlockState)>, i64, BlockPos) {
+        let mut blocks: Vec<_> = level.blocks_snapshot().into_iter().collect();
+        blocks.sort_unstable_by_key(|&(pos, _)| (pos.x, pos.y, pos.z));
+        let next_pick = level.random.block_random_pos(BlockPos::new(0, 0, 0), 15);
+        (blocks, level.random.source().seed(), next_pick)
+    }
+
+    /// 一个区块段顶上一株长满的仙人掌往上长进空着的那一段，那一段就开始有随机刻；
+    /// 草方块盖在仙人掌旁边，一部分压在石头下面。速度调到每段两万格，几乎每格都会挑到。
+    /// 跳过没跑过随机刻的段的掩码，和每段都重查的结果逐格、逐个随机数相同，
+    /// 而且上面那一段真的跑过（新长出的仙人掌也长了岁数）。
+    ///
+    /// A full-grown cactus at the top of one section grows into the empty section above,
+    /// which then starts random ticking; grass lies around it, partly under stone. At
+    /// twenty thousand picks per section nearly every cell is picked. Skipping the mask
+    /// lookup after sections where nothing ticked gives the same blocks and the same
+    /// random numbers as refreshing it after every section, and the upper section did
+    /// run (the new cactus aged).
+    #[test]
+    fn skipped_mask_lookups_match_refreshing_every_section() {
+        let chunk = ChunkPos::new(0, 0);
+        let cactus = BlockPos::new(5, 79, 9);
+        let build = || {
+            let mut level = TestLevel::new();
+            level.random = LevelRandom::new(20_261_214);
+            for x in 0..16 {
+                for z in 0..16 {
+                    level.set(BlockPos::new(x, 70, z), BlockState(blocks::DIRT));
+                    let top = if (x + z) % 3 == 0 {
+                        blocks::DIRT
+                    } else {
+                        blocks::GRASS_BLOCK
+                    };
+                    level.set(BlockPos::new(x, 71, z), BlockState(top));
+                    if x % 4 == 0 {
+                        level.set(BlockPos::new(x, 72, z), BlockState(blocks::STONE));
+                    }
+                }
+            }
+            level.set(cactus.below(), BlockState(blocks::SAND));
+            level.set(cactus, BlockState(blocks::CACTUS).with(AGE_15, 15));
+            level
+        };
+        let run = |skipping: bool| {
+            let mut level = build();
+            let mut ticks = BlockTicks::new();
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                for _ in 0..2 {
+                    if skipping {
+                        tick_chunk_in(&mut world, chunk, 20_000);
+                    } else {
+                        tick_chunk_refreshing_every_section(&mut world, chunk, 20_000);
+                    }
+                }
+            }
+            outcome(&level)
+        };
+        let skipping = run(true);
+        assert_eq!(skipping, run(false));
+        let grown = skipping.0.iter().find(|&&(pos, _)| pos == cactus.above());
+        assert!(
+            grown.is_some_and(|&(_, state)| state.is(blocks::CACTUS) && state.get(AGE_15) > 0),
+            "the cactus grew into the next section and aged there: {grown:?}"
+        );
     }
 }

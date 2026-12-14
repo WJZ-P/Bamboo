@@ -6,18 +6,19 @@
 //! `SetWalkTargetAwayFrom`、`SetLookAndInteract`、`SetEntityLookTarget`）。还有看金子、
 //! 以物易物、被打之后的报复和群体愤怒（`angerNearbyPiglins` 也在这里）。
 //!
-//! 长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）先占位：登记一样的记忆和
-//! 类名，但从不启动。幼年猪灵骑幼年疣猪兽（`Mount`、`DismountOrSkipMounting`、骑着时的
-//! 看人闸门）照官方接上了。
+//! 长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）按 `SPEAR_STATUS` 接力：
+//! 远处靠近、举矛冲锋、退开再来。幼年猪灵骑幼年疣猪兽（`Mount`、`DismountOrSkipMounting`、
+//! 骑着时的看人闸门）照官方接上了。
 //!
 //! The piglin and piglin brute brains: vanilla `PiglinAi` / `PiglinBruteAi` activity
 //! tables, the two dedicated sensors, the six behaviour classes of the `piglin` package
 //! and the shared behaviours they use. Admiring gold, bartering, retaliation and group
 //! anger (including `angerNearbyPiglins`) live here as well.
 //!
-//! The spear trio is a placeholder for now: it registers the same memories and class
-//! names but never starts. Baby piglins riding baby hoglins (`Mount`,
-//! `DismountOrSkipMounting`, the look gate while riding) follow vanilla.
+//! The spear trio (`SpearApproach` / `SpearAttack` / `SpearRetreat`) hands over through
+//! `SPEAR_STATUS`: close in from afar, charge with the spear raised, back off and repeat.
+//! Baby piglins riding baby hoglins (`Mount`, `DismountOrSkipMounting`, the look gate while
+//! riding) follow vanilla.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
@@ -478,6 +479,216 @@ pub enum SpearStage {
     Retreat,
 }
 
+/// `SpearAttack.SpearStatus` 的序号：`APPROACH` / `CHARGING` / `RETREAT`。
+///
+/// The ordinals of `SpearAttack.SpearStatus`: `APPROACH` / `CHARGING` / `RETREAT`.
+const SPEAR_APPROACH: i32 = 0;
+const SPEAR_CHARGING: i32 = 1;
+const SPEAR_RETREAT: i32 = 2;
+
+/// `SpearApproach` 的 `approachDistance`（10 格，平方 100）。
+///
+/// `SpearApproach`'s `approachDistance` (10 blocks, squared 100).
+const SPEAR_APPROACH_DISTANCE_SQ: f64 = 100.0;
+
+/// `SpearAttack` 的 `targetInRangeRadius`（2 格，平方 4）。
+///
+/// `SpearAttack`'s `targetInRangeRadius` (2 blocks, squared 4).
+const SPEAR_IN_RANGE_SQ: f64 = 4.0;
+
+/// `SpearRetreat.MAX_FLEEING_TIME`。
+const SPEAR_MAX_FLEEING_TIME: i32 = 100;
+
+/// 三件套的移速倍率都是 1（`speedModifierWhenCharging` / `WhenRepositioning`）。
+///
+/// Every speed modifier of the trio is 1.
+const SPEAR_SPEED: f64 = 1.0;
+
+/// 三个类共用的 `ableToAttack`：有 `ATTACK_TARGET`，主手有 `KINETIC_WEAPON`。
+/// 返回目标当前的位置。
+///
+/// The shared `ableToAttack`: an `ATTACK_TARGET` and a main-hand `KINETIC_WEAPON`.
+/// Returns the target's position.
+fn spear_target(cx: &Cx) -> Option<(EntityUid, Vec3)> {
+    let uid = cx.memories.entity(AttackTarget)?;
+    super::spear::use_duration(cx.mob)?;
+    let view = sensor::living(cx, uid)?;
+    Some((uid, view.position))
+}
+
+/// 生物 `isUsingItem()`。 / A mob's `isUsingItem()`.
+fn spear_using(cx: &Cx) -> bool {
+    cx.mob.using_item_flags & 1 != 0
+}
+
+/// `getMemory(SPEAR_STATUS).orElse(APPROACH)`。
+fn spear_status(cx: &Cx) -> i32 {
+    cx.memories.int(SpearStatus).unwrap_or(SPEAR_APPROACH)
+}
+
+/// `LOOK_TARGET = new EntityTracker(target, true)`。
+fn spear_look_at(cx: &mut Cx, uid: EntityUid) {
+    cx.memories.set(
+        LookTarget,
+        MemoryValue::Look(PositionTracker::Entity {
+            uid,
+            track_eye: true,
+            target_eye: false,
+        }),
+    );
+}
+
+fn spear_extra_start(stage: SpearStage, cx: &mut Cx) -> bool {
+    let Some((_, target)) = spear_target(cx) else {
+        return false;
+    };
+    if spear_using(cx) {
+        return false;
+    }
+    match stage {
+        SpearStage::Approach => true,
+        SpearStage::Attack => spear_status(cx) == SPEAR_CHARGING,
+        SpearStage::Retreat => {
+            if spear_status(cx) != SPEAR_RETREAT {
+                return false;
+            }
+            // `LandRandomPos.getPosAway(mob, max(0, 9+extra-d), max(1, 11+extra-d), 7, target)`。
+            let gap = cx.me.position.distance_to_sqr(target).sqrt();
+            let extra = if cx.me.vehicle.is_some() { 2.0 } else { 0.0 };
+            let Some(away) = goals::land_random_pos_away_range(
+                cx.me,
+                cx.mob,
+                cx.ctx.blocks(),
+                ((9.0 + extra - gap).max(0.0), (11.0 + extra - gap).max(1.0)),
+                7,
+                target,
+            ) else {
+                return false;
+            };
+            cx.memories
+                .set(SpearFleeingPosition, MemoryValue::Vec3(away));
+            true
+        }
+    }
+}
+
+fn spear_start(stage: SpearStage, cx: &mut Cx) {
+    cx.mob.aggressive = true;
+    match stage {
+        SpearStage::Approach => cx
+            .memories
+            .set(SpearStatus, MemoryValue::Int(SPEAR_APPROACH)),
+        SpearStage::Attack => {
+            let duration = super::spear::use_duration(cx.mob).unwrap_or(0);
+            cx.memories.set(SpearEngageTime, MemoryValue::Int(duration));
+            cx.memories.erase(SpearChargePosition);
+            super::spear::start_using(cx.me, cx.mob, cx.ctx);
+        }
+        SpearStage::Retreat => cx.memories.set(SpearFleeingTime, MemoryValue::Int(0)),
+    }
+}
+
+fn spear_can_still_use(stage: SpearStage, cx: &mut Cx) -> bool {
+    match stage {
+        SpearStage::Approach => spear_target(cx).is_some_and(|(_, target)| {
+            cx.me.position.distance_to_sqr(target) > SPEAR_APPROACH_DISTANCE_SQ
+        }),
+        SpearStage::Attack => {
+            cx.memories.int(SpearEngageTime).unwrap_or(0) > 0 && spear_target(cx).is_some()
+        }
+        SpearStage::Retreat => {
+            cx.memories
+                .int(SpearFleeingTime)
+                .unwrap_or(SPEAR_MAX_FLEEING_TIME)
+                < SPEAR_MAX_FLEEING_TIME
+                && cx.memories.has(SpearFleeingPosition)
+                && !cx.mob.navigation.is_done()
+                && spear_target(cx).is_some()
+        }
+    }
+}
+
+fn spear_tick(stage: SpearStage, cx: &mut Cx) {
+    let Some((uid, target)) = spear_target(cx) else {
+        return;
+    };
+    let speed = super::spear::charge_speed_modifier(cx.me, &*cx.ctx) * SPEAR_SPEED;
+    spear_look_at(cx, uid);
+    let nav = living::nav_mob(cx.me, cx.mob, cx.ctx.blocks());
+    match stage {
+        SpearStage::Approach => {
+            cx.mob
+                .navigation
+                .move_to_entity(cx.ctx.blocks(), &nav, target, speed, 1);
+        }
+        SpearStage::Attack => {
+            let distance_sq = cx.me.position.distance_to_sqr(target);
+            let extra = if cx.me.vehicle.is_some() { 2.0 } else { 0.0 };
+            let engage = cx.memories.int(SpearEngageTime).unwrap_or(0);
+            cx.memories
+                .set(SpearEngageTime, MemoryValue::Int(engage.wrapping_sub(1)));
+            if let Some(MemoryValue::Vec3(charge)) = cx.memories.get(SpearChargePosition).cloned() {
+                cx.mob
+                    .navigation
+                    .move_to(cx.ctx.blocks(), &nav, charge, speed);
+                if cx.mob.navigation.is_done() {
+                    cx.memories.erase(SpearChargePosition);
+                }
+            } else {
+                cx.mob
+                    .navigation
+                    .move_to_entity(cx.ctx.blocks(), &nav, target, speed, 1);
+                if distance_sq < SPEAR_IN_RANGE_SQ || cx.mob.navigation.is_done() {
+                    let gap = distance_sq.sqrt();
+                    let away = goals::land_random_pos_away_range(
+                        cx.me,
+                        cx.mob,
+                        cx.ctx.blocks(),
+                        (6.0 + extra - gap, 7.0 + extra - gap),
+                        7,
+                        target,
+                    );
+                    cx.memories
+                        .set_or_erase(SpearChargePosition, away.map(MemoryValue::Vec3));
+                }
+            }
+        }
+        SpearStage::Retreat => {
+            let fleeing = cx.memories.int(SpearFleeingTime).unwrap_or(0);
+            cx.memories
+                .set(SpearFleeingTime, MemoryValue::Int(fleeing.wrapping_add(1)));
+            if let Some(MemoryValue::Vec3(away)) = cx.memories.get(SpearFleeingPosition).cloned() {
+                cx.mob
+                    .navigation
+                    .move_to(cx.ctx.blocks(), &nav, away, speed);
+            }
+        }
+    }
+}
+
+fn spear_stop(stage: SpearStage, cx: &mut Cx) {
+    cx.mob.navigation.stop();
+    match stage {
+        SpearStage::Approach => cx
+            .memories
+            .set(SpearStatus, MemoryValue::Int(SPEAR_CHARGING)),
+        SpearStage::Attack => {
+            super::spear::stop_using(cx.me, cx.mob, cx.ctx);
+            cx.memories.erase(SpearChargePosition);
+            cx.memories.erase(SpearEngageTime);
+            cx.memories
+                .set(SpearStatus, MemoryValue::Int(SPEAR_RETREAT));
+        }
+        SpearStage::Retreat => {
+            cx.mob.aggressive = false;
+            super::spear::stop_using(cx.me, cx.mob, cx.ctx);
+            cx.memories.erase(SpearFleeingTime);
+            cx.memories.erase(SpearFleeingPosition);
+            cx.memories.erase(SpearStatus);
+        }
+    }
+}
+
 /// `CrossbowAttack.CrossbowState` 和攻击延迟。
 ///
 /// `CrossbowAttack.CrossbowState` plus the attack delay.
@@ -550,7 +761,7 @@ pub enum Behavior {
     BackUpIfTooClose,
     /// `SetWalkTargetFromAttackTargetIfTargetOutOfReach.create(1.0)`。
     SetWalkTargetFromAttackTarget,
-    /// 占位：从不启动。
+    /// `SpearApproach(1, 10)` / `SpearAttack(1, 1, 2)` / `SpearRetreat(1)`。
     Spear(SpearStage),
     /// `MeleeAttack.create(20)`。
     MeleeAttack,
@@ -710,6 +921,9 @@ impl Behavior {
                 min: 1200,
                 max: 1200,
             },
+            // `SpearRetreat` 是 `Behavior(map, 100)`，另两个是缺省的 60。
+            // `SpearRetreat` is `Behavior(map, 100)`; the other two use the default 60.
+            Self::Spear(SpearStage::Retreat) => Class::Timed { min: 100, max: 100 },
             Self::Spear(_) => Class::Timed { min: 60, max: 60 },
             _ => Class::OneShot,
         }
@@ -756,29 +970,38 @@ impl Behavior {
         match self {
             // `CrossbowAttack.checkExtraStartConditions`：拿着弩、看得见、在射程里。
             Self::CrossbowAttack(_) => crossbow_can_use(cx),
-            // 长矛三件套的 `ableToAttack` 要拿着长矛；占位从不启动。
-            Self::Spear(_) => false,
+            Self::Spear(stage) => spear_extra_start(*stage, cx),
             _ => true,
         }
     }
 
-    pub(super) fn start(&mut self, _cx: &mut Cx) {}
+    pub(super) fn start(&mut self, cx: &mut Cx) {
+        if let Self::Spear(stage) = self {
+            spear_start(*stage, cx);
+        }
+    }
 
     pub(super) fn can_still_use(&mut self, cx: &mut Cx) -> bool {
         match self {
             // `CrossbowAttack.canStillUse`：还有攻击目标且开始条件仍成立。
             Self::CrossbowAttack(_) => cx.memories.has(AttackTarget) && crossbow_can_use(cx),
+            Self::Spear(stage) => spear_can_still_use(*stage, cx),
             _ => false,
         }
     }
 
     pub(super) fn tick(&mut self, cx: &mut Cx) {
-        if let Self::CrossbowAttack(state) = self {
-            crossbow_tick(state, cx);
+        match self {
+            Self::CrossbowAttack(state) => crossbow_tick(state, cx),
+            Self::Spear(stage) => spear_tick(*stage, cx),
+            _ => {}
         }
     }
 
     pub(super) fn stop(&mut self, cx: &mut Cx) {
+        if let Self::Spear(stage) = self {
+            spear_stop(*stage, cx);
+        }
         if let Self::CrossbowAttack(_) = self {
             // `CrossbowAttack.stop`：在用就停；拿着弩就清充能标志。官方最后那句
             // `getUseItem().set(CHARGED_PROJECTILES, EMPTY)` 在 `stopUsingItem` 之后，
@@ -787,7 +1010,7 @@ impl Behavior {
             // crossbow. Vanilla's final `getUseItem().set(CHARGED_PROJECTILES, EMPTY)`
             // runs after `stopUsingItem`, on the empty use item, and changes nothing.
             if crossbow::is_using(cx.mob) {
-                crossbow::stop_using(cx.mob);
+                crossbow::stop_using(cx.me, cx.mob, cx.ctx);
             }
             if crossbow::is_holding(cx.mob) {
                 cx.mob.crossbow.charging = false;
@@ -1352,6 +1575,7 @@ fn trigger_melee(cx: &mut Cx) -> bool {
     }
     cx.memories
         .set(LookTarget, MemoryValue::Look(entity_tracker(target, true)));
+    crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), 20);
@@ -1622,7 +1846,8 @@ fn crossbow_tick(state: &mut CrossbowState, cx: &mut Cx) {
         .set(LookTarget, MemoryValue::Look(entity_tracker(target, true)));
     match state.stage {
         CrossbowStage::Uncharged => {
-            crossbow::start_using(cx.mob, crossbow::weapon_hand(cx.mob));
+            let hand = crossbow::weapon_hand(cx.mob);
+            crossbow::start_using(cx.me, cx.mob, cx.ctx, hand);
             state.stage = CrossbowStage::Charging;
             cx.mob.crossbow.charging = true;
         }
@@ -1632,7 +1857,7 @@ fn crossbow_tick(state: &mut CrossbowState, cx: &mut Cx) {
             }
             let weapon = crossbow::use_item(cx.mob);
             if crossbow::ticks_using(cx.mob) >= crossbow::charge_duration(&weapon) {
-                crossbow::release_using(cx.me, cx.mob, &*cx.ctx);
+                crossbow::release_using(cx.me, cx.mob, cx.ctx);
                 state.stage = CrossbowStage::Charged;
                 state.attack_delay = 20 + cx.me.random.next_int_bounded(20);
                 cx.mob.crossbow.charging = false;
@@ -1726,7 +1951,7 @@ fn flags_of(player: &PlayerView) -> PlayerFlags {
 
 /// `PiglinSpecificSensor.doTick`。
 pub(super) fn sense_piglin_specific(cx: &mut Cx) {
-    let repellent = find_nearest_repellent(cx);
+    let repellent = find_nearest_repellent(cx.ctx.blocks(), cx.me.block_position());
     cx.memories
         .set_or_erase(NearestRepellent, repellent.map(MemoryValue::BlockPos));
     let players = player_flags(&*cx.ctx);
@@ -1867,9 +2092,8 @@ fn find_nearby_adult_piglins(cx: &mut Cx) -> Vec<EntityUid> {
 
 /// `PiglinSpecificSensor.findNearestRepellent`：曼哈顿距离 8（竖直 4）内的第一个
 /// `#piglin_repellents`，灵魂营火要点着。
-fn find_nearest_repellent(cx: &Cx) -> Option<BlockPos> {
-    let view = cx.ctx.blocks();
-    super::hoglin_ai::within_box_by_manhattan(cx.me.block_position(), (8, 4, 8), &mut |pos| {
+pub(super) fn find_nearest_repellent(view: &dyn BlockView, origin: BlockPos) -> Option<BlockPos> {
+    super::hoglin_ai::within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
         let state = view.block_state(pos);
         if !state.is_tagged(block_tags::PIGLIN_REPELLENTS) {
             return false;
@@ -1915,6 +2139,33 @@ thread_local! {
     /// [`was_hurt_by`] runs; group alerts landing synchronously read it too.
     static TICKING_ATTACKER: std::cell::Cell<Option<TargetInfo>> =
         const { std::cell::Cell::new(None) };
+}
+
+/// 受伤路径上的 `Sensor.isEntityAttackableIgnoringLineOfSight(level, me, attacker)`：
+/// 打得到就返回攻击者的 UUID。攻击者正在自己的 tick 里、不在实体表里时按伤害来源补出它。
+///
+/// `Sensor.isEntityAttackableIgnoringLineOfSight(level, me, attacker)` on the hurt path:
+/// the attacker's UUID when it is attackable. An attacker ticking out of the entity table is
+/// rebuilt from the damage source.
+pub(super) fn attacker_uuid_if_attackable(
+    me: &Entity,
+    mob: &mut Mob,
+    memories: &Memories,
+    ctx: &dyn EntityCtx,
+    attacker: EntityUid,
+    source: &super::DamageSource,
+) -> Option<[u8; 16]> {
+    let _guard = if target_info(ctx, attacker).is_none() {
+        let info = attacker_from_source(source, attacker, me)?;
+        TICKING_ATTACKER.with(|cell| cell.set(Some(info)));
+        Some(TickingAttackerGuard)
+    } else {
+        None
+    };
+    if !is_entity_attackable(me, mob, memories, ctx, attacker, false) {
+        return None;
+    }
+    target_info(ctx, attacker)?.uuid
 }
 
 fn ticking_attacker(uid: EntityUid) -> Option<TargetInfo> {
@@ -2025,7 +2276,7 @@ fn target_info(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<TargetInfo> {
 }
 
 /// 按维度 UUID 解析岛内可见活物。 / Resolve a locally visible living entity by its dimension UUID.
-fn living_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
+pub(super) fn living_by_uuid(ctx: &dyn EntityCtx, uuid: [u8; 16]) -> Option<EntityUid> {
     let uid = crate::entity::arrow::resolve_owner(ctx, uuid)?;
     (ctx.player(uid).is_some() || matches!(ctx.other(uid)?.kind, KindPublic::Mob(_))).then_some(uid)
 }
@@ -2044,7 +2295,7 @@ fn mob_can_attack(ctx: &dyn EntityCtx, target: EntityUid) -> bool {
 
 /// `Sensor.isEntityAttackable(IgnoringLineOfSight)`：`TargetingConditions.forCombat()`，
 /// 距离是自己的跟随距离；当前攻击目标不测隐身。
-fn is_entity_attackable(
+pub(super) fn is_entity_attackable(
     me: &Entity,
     mob: &mut Mob,
     memories: &Memories,
@@ -2556,11 +2807,14 @@ fn throw_items_toward_random_pos(
 /// `PiglinAi.throwItemsTowardPos`：非空才挥手，逐件 `BehaviorUtils.throwItem(pos + (0, 1, 0))`。
 fn throw_items_toward(
     me: &mut Entity,
-    mob: &Mob,
+    mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     stacks: Vec<ItemStack>,
     target: Vec3,
 ) {
+    if !stacks.is_empty() {
+        super::swing::toss(me.tick_count, mob);
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     for stack in stacks {
         if stack.is_empty() {
@@ -2604,17 +2858,11 @@ fn throw_barter_items(
         None => goals::land_random_pos(me, mob, ctx.blocks(), 4, 2).unwrap_or(me.position),
     };
     let request = super::EntityLootRequest::new(BARTER_LOOT_TABLE, me, mob, None);
-    let eye_y = me.position.y + f64::from(mob.eye_height);
-    ctx.emit(
-        Command::PiglinBarter {
-            thrower: me.uuid,
-            request,
-            position: me.position,
-            eye_y,
-            target,
-        },
-        me,
-    );
+    if !ctx.with_world(&mut |world| {
+        apply_barter(world, me, mob, request.clone(), target);
+    }) {
+        ctx.emit(Command::PiglinBarter { request, target }, me);
+    }
 }
 
 /// `BuiltInLootTables.PIGLIN_BARTERING`。
@@ -2623,13 +2871,30 @@ pub const BARTER_LOOT_TABLE: &str = "minecraft:gameplay/piglin_bartering";
 /// 落地 [`Command::PiglinBarter`]：抽表、逐件扔出。
 pub(crate) fn apply_barter(
     world: &mut crate::World<'_>,
+    me: &Entity,
+    mob: &mut Mob,
     request: super::EntityLootRequest,
-    position: Vec3,
-    eye_y: f64,
     target: Vec3,
-    thrower: [u8; 16],
 ) {
+    let position = request.origin;
+    let thrower = me.uuid;
+    let eye_y = position.y + f64::from(mob.eye_height);
     let stacks = world.entity_loot_drops(request);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::BARTER != 0
+        && hooks.notify(
+            Subject::of(me, super::MobType::Piglin.entity_type()),
+            EntityEvent::Barter(stacks.len() as i32),
+        )
+    {
+        return;
+    }
+    // `throwItems`：`piglin.swing(OFF_HAND)`，列表非空才挥。
+    // `throwItems`: `piglin.swing(OFF_HAND)` when the list is not empty.
+    if !stacks.is_empty() {
+        super::swing::toss(me.tick_count, mob);
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     let origin = Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
     let speed = f64::from(0.3_f32);
@@ -3640,6 +3905,85 @@ mod tests {
                 "{activity}"
             );
         }
+    }
+
+    /// 拿金矛的猪灵：目标在 10 格外时 `SpearApproach` 记 `APPROACH`；进了 10 格它停下、
+    /// 记 `CHARGING`，下一刻 `SpearAttack` 举矛（使用标志、`SPEAR_ENGAGE_TIME` 等于矛的
+    /// `computeDamageUseDuration`），之后每刻减一。没矛时三件套都不启动。
+    ///
+    /// A piglin with a golden spear: beyond 10 blocks `SpearApproach` records `APPROACH`;
+    /// within 10 it stops and records `CHARGING`, and `SpearAttack` raises the spear the next
+    /// tick (using flag, `SPEAR_ENGAGE_TIME` = the spear's `computeDamageUseDuration`),
+    /// counting down each tick. Without a spear none of the trio starts.
+    #[test]
+    fn a_spear_piglin_approaches_then_charges() {
+        use crate::{
+            BlockTicks, World,
+            entity::{ctx::PreciseCtx, mob::throttle::test_player},
+            testing::TestLevel,
+        };
+        const PLAYER: EntityUid = 9;
+        let run = |spear: bool, player_x: f64, ticks: usize| {
+            let mut level = TestLevel::new();
+            level
+                .players
+                .push(test_player(PLAYER, Vec3::new(player_x, 64.0, 0.5)));
+            let mut world_ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut world_ticks);
+            let mut me = Entity::by_mob_type(MobType::Piglin, Vec3::new(0.5, 64.0, 0.5));
+            me.id = crate::entity::FIRST_ENTITY_ID;
+            me.on_ground = true;
+            let mut out = Vec::new();
+            me.with_mob(|me, mob| {
+                let held = if spear {
+                    ItemStack::new(items::GOLDEN_SPEAR, 1)
+                } else {
+                    ItemStack::new(items::GOLDEN_SWORD, 1)
+                };
+                mob.equipment.set(EquipmentSlot::MainHand, held);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                for _ in 0..ticks {
+                    if let Some(brain) = mob.brain.as_mut() {
+                        brain
+                            .memories
+                            .set(AttackTarget, MemoryValue::Entity(PLAYER));
+                    }
+                    custom_server_ai_step(me, mob, &mut ctx, 1);
+                    let memories = &mob.brain.as_ref().expect("piglin brain").memories;
+                    out.push((
+                        memories.int(SpearStatus),
+                        memories.int(SpearEngageTime),
+                        mob.using_item_flags & 1 != 0,
+                    ));
+                }
+            })
+            .expect("a piglin is a mob");
+            out
+        };
+        let far = run(true, 15.5, 2);
+        assert_eq!(far.last(), Some(&(Some(SPEAR_APPROACH), None, false)));
+        let near = run(true, 5.5, 4);
+        let duration = super::super::spear::use_duration(&{
+            let mut mob = Mob::new(MobType::Piglin);
+            mob.equipment.set(
+                EquipmentSlot::MainHand,
+                ItemStack::new(items::GOLDEN_SPEAR, 1),
+            );
+            mob
+        })
+        .expect("a golden spear is a kinetic weapon");
+        let charging = near
+            .iter()
+            .position(|row| row.2)
+            .expect("the piglin raises the spear");
+        assert_eq!(near[charging].0, Some(SPEAR_CHARGING));
+        assert_eq!(near[charging].1, Some(duration - 1));
+        assert_eq!(near[charging + 1].1, Some(duration - 2));
+        assert!(
+            run(false, 5.5, 4)
+                .iter()
+                .all(|row| *row == (None, None, false))
+        );
     }
 
     /// 蛮兵：三个活动、专属传感器。

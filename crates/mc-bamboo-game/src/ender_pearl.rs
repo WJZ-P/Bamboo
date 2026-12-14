@@ -63,22 +63,56 @@ pub(crate) fn on_cooldown(player: &crate::player::Player, stack: &ItemStack) -> 
 /// `UseCooldown.apply` after a successful `ItemStack.use`. Returns the packet
 /// `ServerItemCooldowns.onCooldownStarted` sends.
 pub(crate) fn apply_cooldown(
-    player: &mut crate::player::Player,
+    region: &mut Region,
+    id: PlayerId,
     stack: &ItemStack,
 ) -> Option<mc_bamboo_protocol::packet::play::Cooldown> {
+    let player = region.players.get_mut(&id)?;
     let (ticks, group) = use_cooldown(stack);
     if ticks <= 0 {
         return None;
     }
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let key = group.map_or(
-        crate::item_cooldowns::CooldownKey::Item(stack.item),
-        crate::item_cooldowns::CooldownKey::Group,
-    );
-    Some(mc_bamboo_protocol::packet::play::Cooldown {
-        group: key.group_name(),
-        duration: ticks,
-    })
+    Some(start_cooldown(
+        &region.extended_hooks,
+        &mut region.plugins,
+        region.global.time.0,
+        player,
+        stack.item,
+        group,
+        ticks,
+    ))
+}
+
+/// 三种入口共用同一组键。拒绝时回发旧的剩余时间以修正客户端预测。
+/// All sources share one key. On refusal correct prediction with the old time left.
+pub(crate) fn start_cooldown(
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &mut crate::player::Player,
+    item: i32,
+    group: Option<String>,
+    ticks: i32,
+) -> mc_bamboo_protocol::packet::play::Cooldown {
+    use crate::item_cooldowns::CooldownKey;
+    let name = group.map_or(CooldownKey::Item(item), CooldownKey::Group);
+    let group = match &name {
+        CooldownKey::Item(_) => None,
+        CooldownKey::Group(key) => Some(key.as_str()),
+    };
+    let key = name.group_name();
+    let duration = if hooks.contains(mc_bamboo_plugin::abi::PLAYER_ITEM_COOLDOWN)
+        && crate::plugin::refuses_cooldown(plugins, now, player, item, ticks, &key)
+    {
+        player.cooldowns.remaining(item, group)
+    } else {
+        player.cooldowns.add(item, group, ticks);
+        ticks
+    };
+    mc_bamboo_protocol::packet::play::Cooldown {
+        group: key,
+        duration,
+    }
 }
 
 /// 玩家扔出一枚珍珠，注册到他的 `enderPearls` 集合里。
@@ -129,7 +163,7 @@ pub(crate) fn reload_owner(region: &mut Region, before: &EntityRow, after: &mut 
 pub(crate) fn unregister(region: &mut Region, owner: [u8; 16], pearl: i32) {
     for player in region.players.values_mut() {
         if *player.uuid.as_bytes() == owner {
-            player.ender_pearls.remove(&pearl);
+            player.ender_pearls.remove(pearl);
         }
     }
 }
@@ -149,10 +183,23 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    // 借用拆开：`movement::teleport` 需要玩家、链路和网格三份可变借用。
-    // Split the borrows: `movement::teleport` needs all three.
-    let links = &mut region.links;
-    let grid = &mut region.player_grid;
+    teleport_unmounted(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        now,
+        position,
+    );
+}
+
+/// 同岛命中时直接更新玩家和空间索引。 / Update the player and spatial index on a local landing.
+pub(crate) fn teleport_unmounted(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    grid: &mut crate::player_grid::PlayerGrid,
+    now: crate::region::RegionTick,
+    position: Vec3,
+) {
     crate::movement::teleport_with_relative_rotation(player, links, grid, now, position);
     player.motion.delta = Vec3::default();
     player.motion.fall_distance = 0.0;
@@ -249,11 +296,7 @@ pub(crate) fn remove_dead_owners_pearls(region: &mut Region, vanish: bool) {
         })
         .flat_map(|(_, player)| {
             let uuid = *player.uuid.as_bytes();
-            player
-                .ender_pearls
-                .iter()
-                .copied()
-                .map(move |uid| (uid, uuid))
+            player.ender_pearls.iter().map(move |uid| (uid, uuid))
         })
         .collect();
     for (uid, uuid) in doomed {
@@ -279,36 +322,32 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    for uid in std::mem::take(&mut player.ender_pearls) {
-        region.edit_entity(uid, |entity| entity.removed = true);
+    for uid in std::mem::take(&mut player.ender_pearls).iter() {
+        if let Some(entity) = region.entities.public_at(uid) {
+            region.dirty.mark_entities(entity.chunk_position());
+            region.entities.unload(uid);
+            crate::entity_tracking::remove_tracked(region, uid);
+        }
     }
 }
 
-/// 读取这份实体表里玩家登记的活珠。 / Read the player's registered live pearls in this entity table.
-pub(crate) fn local_tags<'a>(
-    region: &'a Region,
-    player: &'a crate::player::Player,
-) -> impl Iterator<Item = Tag> + 'a {
-    player.ender_pearls.iter().filter_map(move |&uid| {
-        let entity = region.entities.get(uid)?;
-        save_tag(
-            region.dim,
-            &entity.split(),
-            region.entities.persistent_data().get(&uid),
-        )
-    })
+/// 在本岛取一枚珍珠的存档。 / Snapshot one pearl on this island.
+pub(crate) fn local_tag(region: &Region, uid: i32) -> Option<Tag> {
+    let entity = region.entities.get(uid)?;
+    save_tag(
+        region.dim,
+        &entity.split(),
+        region.entities.persistent_data().get(&uid),
+    )
 }
 
-/// 保存前刷新这名玩家的 `ender_pearls` 快照。
-///
-/// Refresh one player's `ender_pearls` snapshot before saving.
-pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId, mut tags: Vec<Tag>) {
-    if let Some(player) = region.players.get(&id) {
-        tags.extend(local_tags(region, player));
-    }
-    if let Some(player) = region.players.get_mut(&id) {
-        player.saved_ender_pearls = tags;
-    }
+/// 同一玩家在各岛的珍珠必须按同一个集合遍历，不能按岛串接。
+/// Traverse the player's set across all islands, without grouping by island.
+pub(crate) fn ordered_tags(
+    player: &crate::player::Player,
+    lookup: impl FnMut(i32) -> Option<Tag>,
+) -> Vec<Tag> {
+    player.ender_pearls.iter().filter_map(lookup).collect()
 }
 
 /// 推进玩家的物品冷却。 / Advance item cooldowns.

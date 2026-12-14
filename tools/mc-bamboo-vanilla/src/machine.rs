@@ -495,7 +495,7 @@ impl Machine {
     fn award(&mut self, world: &mut World) {
         if let Self::Furnace(entity) = self {
             // 官方题目传 `Vec3.ZERO`。
-            entity.award_experience(world, mc_bamboo_core::Vec3::default());
+            entity.award_experience(world, mc_bamboo_core::Vec3::default(), None);
         }
     }
 }
@@ -608,6 +608,7 @@ fn replay_brush(run: &BrushRun, mismatches: &mut Vec<String>) -> Result<(), Stri
         may_build: true,
         prevents_block_drops: false,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let hit = BlockHit {
@@ -1040,6 +1041,7 @@ fn player_effect_rows(effects: &[Effect]) -> Vec<[i32; 7]> {
                 ambient,
                 visible,
                 show_icon,
+                ..
             } => Some([
                 target,
                 effect,

@@ -5,11 +5,14 @@
 //! 既能挂到方块实体的 ticker 上，也能逐刻对拍。字段、codec 的省略规则、状态转移和事件
 //! 编号都在 26.3 的字节码与数据包上核对过。
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_protocol::{components::cursor::parse_identifier, item::ItemStack};
 
 use crate::{
     LegacyRandom,
@@ -21,6 +24,22 @@ use crate::{
     level::Effect,
     state::{OMINOUS, TRIAL_SPAWNER_STATE, TrialSpawnerState},
 };
+
+/// FullConfig 和状态数据省略的可选键不能从旧存档合并回来。
+/// Optional keys omitted by the config or state codec must not return from preserved disk data.
+pub const TRIAL_SPAWNER_KEYS: &[&str] = &[
+    "normal_config",
+    "ominous_config",
+    "target_cooldown_length",
+    "required_player_range",
+    "registered_players",
+    "current_mobs",
+    "cooldown_ends_at",
+    "next_mob_spawns_at",
+    "total_mobs_spawned",
+    "spawn_data",
+    "ejecting_loot_table",
+];
 
 /// 官方 `TrialSpawnerConfig.DEFAULT.ticksBetweenItemSpawners()`。
 pub const TICKS_BETWEEN_ITEM_SPAWNERS: i64 = 160;
@@ -142,84 +161,75 @@ impl Config {
         )
     }
 
-    /// 按官方 `DIRECT_CODEC` 的九个 `optionalFieldOf` 宽松解码；等于默认值时编码省略。
-    /// 注册表引用（字符串）没有内联数值，用默认值参与计算，但存档原样保留字符串。
+    /// 读取注册表引用或内联配置。单独读取失败时返回默认配置。
+    /// Read a registry reference or inline config, defaulting on standalone failure.
     pub fn read(raw: &Tag) -> Self {
-        let mut out = Self {
-            raw: raw.clone(),
-            ..Self::default()
-        };
-        let Tag::Compound(values) = raw else {
-            return out;
-        };
-        let get = |key: &str| {
-            values
-                .iter()
-                .rev()
-                .find(|(name, _)| name == key)
-                .map(|(_, v)| v)
-        };
-        let numeric = |key: &str, default: f32, min: f32| -> f32 {
-            let Some(tag) = get(key) else {
-                return default;
-            };
-            let Ok(value) = tag::java_f32(tag) else {
-                return default;
-            };
-            if value.is_nan() || value < min {
-                default
-            } else {
-                value
+        Self::holder(raw).unwrap_or_default()
+    }
+
+    fn holder(raw: &Tag) -> Option<Self> {
+        match raw {
+            Tag::String(id) => {
+                let key = parse_identifier(id).ok()?;
+                registered_config(&key)
             }
+            Tag::Compound(_) => Some(Self::inline(raw)),
+            _ => None,
+        }
+    }
+
+    fn inline(raw: &Tag) -> Self {
+        let mut out = Self::default();
+        let number = |key, default| {
+            field(raw, key)
+                .and_then(|tag| tag::java_f32(tag).ok())
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or(default)
         };
-        out.spawn_range = numeric("spawn_range", 4.0, 1.0).clamp(1.0, 128.0) as i32;
-        out.total_mobs = numeric("total_mobs", 6.0, 0.0);
-        out.simultaneous_mobs = numeric("simultaneous_mobs", 2.0, 0.0);
-        out.total_mobs_added_per_player = numeric("total_mobs_added_per_player", 2.0, 0.0);
-        out.simultaneous_mobs_added_per_player =
-            numeric("simultaneous_mobs_added_per_player", 1.0, 0.0);
-        out.ticks_between_spawn =
-            numeric("ticks_between_spawn", 40.0, 0.0).clamp(0.0, i32::MAX as f32) as i32;
-        if let Some(Tag::List(items)) = get("spawn_potentials") {
-            out.spawn_potentials = weighted(items, |data| Some(data.clone()));
+        out.spawn_range = int_in(raw, "spawn_range", out.spawn_range, 1, 128);
+        out.total_mobs = number("total_mobs", out.total_mobs);
+        out.simultaneous_mobs = number("simultaneous_mobs", out.simultaneous_mobs);
+        out.total_mobs_added_per_player = number(
+            "total_mobs_added_per_player",
+            out.total_mobs_added_per_player,
+        );
+        out.simultaneous_mobs_added_per_player = number(
+            "simultaneous_mobs_added_per_player",
+            out.simultaneous_mobs_added_per_player,
+        );
+        out.ticks_between_spawn = int_in(
+            raw,
+            "ticks_between_spawn",
+            out.ticks_between_spawn,
+            0,
+            i32::MAX,
+        );
+        if let Some(items) = field(raw, "spawn_potentials") {
+            out.spawn_potentials = weighted(items, |data| {
+                matches!(field(data, "entity"), Some(Tag::Compound(_))).then(|| data.clone())
+            })
+            .unwrap_or_default();
         }
-        if let Some(Tag::List(items)) = get("loot_tables_to_eject") {
-            out.loot_tables_to_eject = weighted(items, |data| match data {
-                Tag::String(text) => Some(text.clone()),
-                _ => None,
-            });
-        }
-        if let Some(Tag::String(text)) = get("items_to_drop_when_ominous") {
-            out.items_to_drop_when_ominous = text.clone();
-        }
-        if let Some(value) = get("ticks_between_item_spawners")
-            && let Ok(ticks) = tag::java_i64(value)
+        if let Some(items) =
+            field(raw, "loot_tables_to_eject").and_then(|items| weighted(items, resource_key))
         {
-            out.ticks_between_item_spawners = ticks.max(0);
+            out.loot_tables_to_eject = items;
         }
+        if let Some(table) = field(raw, "items_to_drop_when_ominous").and_then(resource_key) {
+            out.items_to_drop_when_ominous = table;
+        }
+        out.raw = raw.clone();
         out
     }
 
-    /// 官方 `DIRECT_CODEC` 的写出规则：九个字段只有不等于默认值时写。
+    /// 按 `DIRECT_CODEC` 写内联配置。刷怪蛋覆盖注册表引用后也使用这些字段。
+    /// Encode the direct value, including after an egg overrides a registry entry.
     pub fn write(&self) -> Vec<(String, Tag)> {
         let mut out = Vec::new();
-        if self.raw != Tag::Compound(Vec::new()) && !matches!(self.raw, Tag::Compound(_)) {
-            // 注册表引用没有可解析的数值字段，整条原样保留。
-            return Vec::new();
+        if self.spawn_range != 4 {
+            put(&mut out, "spawn_range", Tag::Int(self.spawn_range));
         }
-        let Tag::Compound(values) = &self.raw else {
-            return out;
-        };
-        let get = |key: &str| {
-            values
-                .iter()
-                .rev()
-                .find(|(name, _)| name == key)
-                .map(|(_, v)| v)
-        };
-        // 只重写数值和列表字段；其余由 raw 的调用方原样保留。
         for (key, value, default) in [
-            ("spawn_range", self.spawn_range as f32, 4.0),
             ("total_mobs", self.total_mobs, 6.0),
             ("simultaneous_mobs", self.simultaneous_mobs, 2.0),
             (
@@ -232,33 +242,34 @@ impl Config {
                 self.simultaneous_mobs_added_per_player,
                 1.0,
             ),
-            ("ticks_between_spawn", self.ticks_between_spawn as f32, 40.0),
         ] {
             if value != default {
-                put(&mut out, key, numeric_tag(get(key), value));
+                put(&mut out, key, Tag::Float(value));
             }
         }
-        if let Some(Tag::List(items)) = get("spawn_potentials") {
-            put(&mut out, "spawn_potentials", Tag::List(items.clone()));
+        if self.ticks_between_spawn != 40 {
+            put(
+                &mut out,
+                "ticks_between_spawn",
+                Tag::Int(self.ticks_between_spawn),
+            );
         }
-        if let Some(Tag::List(items)) = get("loot_tables_to_eject") {
-            put(&mut out, "loot_tables_to_eject", Tag::List(items.clone()));
+        if !self.spawn_potentials.is_empty() {
+            put(
+                &mut out,
+                "spawn_potentials",
+                write_weighted(&self.spawn_potentials, Clone::clone),
+            );
         }
-        if let Some(original) = get("ticks_between_item_spawners")
-            && self.ticks_between_item_spawners != TICKS_BETWEEN_ITEM_SPAWNERS
+        if !matches!(self.loot_tables_to_eject.as_slice(), [a, b] if a.data == DEFAULT_LOOT_TABLE && b.data == DEFAULT_KEY_LOOT_TABLE && a.weight == 1 && b.weight == 1)
         {
             put(
                 &mut out,
-                "ticks_between_item_spawners",
-                match original {
-                    Tag::Int(_) => Tag::Int(self.ticks_between_item_spawners as i32),
-                    _ => Tag::Long(self.ticks_between_item_spawners),
-                },
+                "loot_tables_to_eject",
+                write_weighted(&self.loot_tables_to_eject, |key| Tag::String(key.clone())),
             );
         }
-        if let Some(Tag::String(text)) = get("items_to_drop_when_ominous")
-            && text != &self.items_to_drop_when_ominous
-        {
+        if self.items_to_drop_when_ominous != DEFAULT_ITEMS_TO_DROP_WHEN_OMINOUS {
             put(
                 &mut out,
                 "items_to_drop_when_ominous",
@@ -267,9 +278,7 @@ impl Config {
         }
         out
     }
-}
 
-impl Config {
     /// `TrialSpawnerConfig.withSpawning(type)`：其余字段照旧，刷怪表换成只有一条
     /// `{entity: {id}}`、权重 1。结果是内联配置，存档时按 `DIRECT_CODEC` 写出。
     ///
@@ -277,65 +286,92 @@ impl Config {
     /// becomes the single entry `{entity: {id}}` with weight 1. The result is an inline config,
     /// written with `DIRECT_CODEC`.
     pub fn with_spawning(&self, entity_id: &str) -> Self {
-        let data = Tag::Compound(vec![(
-            "entity".to_owned(),
-            Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]),
-        )]);
-        let mut raw = match &self.raw {
-            Tag::Compound(values) => values.clone(),
-            _ => Vec::new(),
-        };
-        raw.retain(|(key, _)| key != "spawn_potentials");
-        raw.push((
-            "spawn_potentials".to_owned(),
-            Tag::List(vec![Tag::Compound(vec![
-                ("data".to_owned(), data.clone()),
-                ("weight".to_owned(), Tag::Int(1)),
-            ])]),
-        ));
-        Self {
-            spawn_potentials: vec![Weighted::new(data, 1)],
-            raw: Tag::Compound(raw),
-            ..self.clone()
+        self.with_spawning_data(entity_id, None)
+    }
+
+    fn with_spawning_data(&self, entity_id: &str, patch: Option<&Tag>) -> Self {
+        let mut entity = Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]);
+        if let Some(patch) = patch {
+            entity.merge_from(patch);
         }
+        let data = Tag::Compound(vec![("entity".to_owned(), entity)]);
+        let mut config = Self {
+            spawn_potentials: vec![Weighted::new(data, 1)],
+            ..self.clone()
+        };
+        config.raw = Tag::Compound(config.write());
+        config
     }
 }
 
-fn numeric_tag(original: Option<&Tag>, value: f32) -> Tag {
-    match original {
-        Some(Tag::Int(_)) => Tag::Int(value as i32),
-        Some(Tag::Float(_)) => Tag::Float(value),
-        Some(Tag::Double(_)) => Tag::Double(f64::from(value)),
-        Some(Tag::Long(_)) => Tag::Long(value as i64),
-        Some(Tag::Byte(_)) => Tag::Byte(value as i8),
-        Some(Tag::Short(_)) => Tag::Short(value as i16),
-        _ if value.fract() == 0.0 && value.abs() <= i32::MAX as f32 => Tag::Int(value as i32),
-        _ => Tag::Float(value),
+// 内置定义只在首次遇到引用时解码。活实例持有自己的值，后续逐刻不再查表。
+// Decode built-ins on the first reference. Live spawners own their values and never look them up on tick.
+fn registered_config(key: &str) -> Option<Config> {
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && world.keyed(mc_bamboo_data::keyed::TRIAL_SPAWNER).is_some()
+    {
+        let json = mc_bamboo_data::keyed::trial_spawner(key)?;
+        let mut config = Config::inline(&mc_bamboo_nbt::json::json_text_to_tag(&json)?);
+        config.raw = Tag::String(key.to_owned());
+        return Some(config);
     }
+
+    static CORE: LazyLock<BTreeMap<String, Config>> = LazyLock::new(|| {
+        mc_bamboo_data::world_registries::CORE_FILES
+            .iter()
+            .filter_map(|(file, json)| {
+                let path = file
+                    .strip_prefix("minecraft/trial_spawner/")?
+                    .strip_suffix(".json")?;
+                let tag = mc_bamboo_nbt::json::json_to_tag(&serde_json::from_str(json).ok()?);
+                let mut config = Config::inline(&tag);
+                let key = format!("minecraft:{path}");
+                config.raw = Tag::String(key.clone());
+                Some((key, config))
+            })
+            .collect()
+    });
+    CORE.get(key).cloned()
 }
 
-fn weighted<T>(items: &[Tag], data: impl Fn(&Tag) -> Option<T>) -> Vec<Weighted<T>> {
+fn int_in(tag: &Tag, key: &str, default: i32, min: i32, max: i32) -> i32 {
+    field(tag, key)
+        .and_then(|value| tag::java_i32(value).ok())
+        .filter(|n| (min..=max).contains(n))
+        .unwrap_or(default)
+}
+
+fn resource_key(tag: &Tag) -> Option<String> {
+    let Tag::String(key) = tag else { return None };
+    parse_identifier(key).ok()
+}
+
+fn weighted<T>(items: &Tag, data: impl Fn(&Tag) -> Option<T>) -> Option<Vec<Weighted<T>>> {
+    let Tag::List(items) = items else { return None };
+    let mut total = 0_i32;
     items
         .iter()
-        .filter_map(|entry| {
-            let Tag::Compound(values) = entry else {
-                return None;
-            };
-            let inner = values
-                .iter()
-                .rev()
-                .find(|(name, _)| name == "data")
-                .map(|(_, value)| value)?;
-            let weight = values
-                .iter()
-                .rev()
-                .find(|(name, _)| name == "weight")
-                .and_then(|(_, value)| tag::java_i32(value).ok())
-                .unwrap_or(1)
-                .max(0);
-            Some(Weighted::new(data(inner)?, weight))
+        .map(|entry| {
+            let value = data(field(entry, "data")?)?;
+            let weight = int_in(entry, "weight", 1, 0, i32::MAX);
+            total = total.checked_add(weight)?;
+            Some(Weighted::new(value, weight))
         })
         .collect()
+}
+
+fn write_weighted<T>(items: &[Weighted<T>], data: impl Fn(&T) -> Tag) -> Tag {
+    Tag::List(
+        items
+            .iter()
+            .map(|entry| {
+                Tag::Compound(vec![
+                    ("data".into(), data(&entry.data)),
+                    ("weight".into(), Tag::Int(entry.weight)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// `WeightedList.getRandom(random)`：总权重为 0 时不取随机数。
@@ -366,6 +402,16 @@ pub struct FullConfig {
     /// `normal_config` / `ominous_config` 的原始标签（可能是注册表引用）。
     pub normal_raw: Option<Tag>,
     pub ominous_raw: Option<Tag>,
+    /// 引用还要按本世界的 `trial_spawner` 表再解析一次。进程里有包改过按键表、而读的线程
+    /// 绑着的不是带启动表的世界时（世界生成和放置地物时绑的是内置数据），先按内置表读，留到
+    /// 方块实体第一次在世界线程上跑时（[`FullConfig::resolve_references`]）定下来。
+    ///
+    /// The references still need one resolution against this world's `trial_spawner` table.
+    /// When packs changed keyed tables somewhere in the process and the reading thread is bound
+    /// to something other than a world with startup tables (world generation and feature
+    /// placement bind the built-in data), the built-in table answers first and the block entity
+    /// settles it on its first run on a world thread ([`FullConfig::resolve_references`]).
+    pub pending_references: bool,
 }
 
 impl Default for FullConfig {
@@ -377,44 +423,75 @@ impl Default for FullConfig {
             required_player_range: DEFAULT_REQUIRED_PLAYER_RANGE,
             normal_raw: None,
             ominous_raw: None,
+            pending_references: false,
         }
     }
 }
 
 impl FullConfig {
     pub fn read(tag: &Tag) -> Self {
-        let mut out = Self {
-            normal_raw: field(tag, "normal_config").cloned(),
-            ominous_raw: field(tag, "ominous_config").cloned(),
-            ..Self::default()
+        // 这个线程显式绑着内置数据（世界生成）、看不到本世界的表时，引用先留着。别的线程按它
+        // 看得到的表当场定。
+        // Keep the references while this thread is explicitly bound to built-in data (world
+        // generation) and cannot see the world's table. Other threads settle on the table they see.
+        let deferred = mc_bamboo_data::keyed::pack_tables_seen()
+            && mc_bamboo_data::world_data::in_built_in_scope()
+            && mc_bamboo_data::world_registries::active().is_none();
+        let mut pending_references = false;
+        // OptionalFieldCodec 缺键时提供部分结果，只有读不到的那份配置回到默认值。
+        // OptionalFieldCodec supplies a partial result, defaulting just the unresolved holder.
+        let mut holder = |key| {
+            let raw = field(tag, key);
+            if deferred && let Some(raw @ Tag::String(_)) = raw {
+                pending_references = true;
+                return (Config::read(raw), Some(raw.clone()));
+            }
+            match raw.and_then(Config::holder) {
+                Some(value) => {
+                    let saved = value.raw.clone();
+                    (value, Some(saved))
+                }
+                None => (Config::default(), None),
+            }
         };
-        if let Some(raw) = &out.normal_raw {
-            out.normal = Config::read(raw);
+        let (normal, normal_raw) = holder("normal_config");
+        let (ominous, ominous_raw) = holder("ominous_config");
+        Self {
+            normal,
+            normal_raw,
+            ominous,
+            ominous_raw,
+            pending_references,
+            target_cooldown_length: int_in(
+                tag,
+                "target_cooldown_length",
+                DEFAULT_TARGET_COOLDOWN_LENGTH,
+                0,
+                i32::MAX,
+            ),
+            required_player_range: int_in(
+                tag,
+                "required_player_range",
+                DEFAULT_REQUIRED_PLAYER_RANGE,
+                1,
+                128,
+            ),
         }
-        if let Some(raw) = &out.ominous_raw {
-            out.ominous = Config::read(raw);
-        }
-        out.target_cooldown_length = tag::int_or(tag, "target_cooldown_length", 36_000).max(0);
-        out.required_player_range = tag::int_or(tag, "required_player_range", 14).clamp(1, 128);
-        out
     }
 
     /// 按官方 `FullConfig.MAP_CODEC` 的顺序写四个字段。
     pub fn write(&self) -> Vec<(String, Tag)> {
         let mut out = Vec::new();
-        if let Some(raw) = &self.normal_raw {
-            put(
-                &mut out,
-                "normal_config",
-                write_config_ref(raw, &self.normal),
-            );
-        }
-        if let Some(raw) = &self.ominous_raw {
-            put(
-                &mut out,
-                "ominous_config",
-                write_config_ref(raw, &self.ominous),
-            );
+        for (key, raw, config) in [
+            ("normal_config", &self.normal_raw, &self.normal),
+            ("ominous_config", &self.ominous_raw, &self.ominous),
+        ] {
+            if let Some(raw) = raw {
+                let value = write_config_ref(raw, config);
+                if !matches!(&value, Tag::Compound(fields) if fields.is_empty()) {
+                    put(&mut out, key, value);
+                }
+            }
         }
         if self.target_cooldown_length != DEFAULT_TARGET_COOLDOWN_LENGTH {
             put(
@@ -433,6 +510,36 @@ impl FullConfig {
         out
     }
 
+    /// 按当前世界的 `trial_spawner` 表把留着的引用定下来（官方 `RegistryFileCodec`）。找不到的
+    /// 引用和读档时一样，只有那一份配置回到默认值。
+    ///
+    /// Settle the kept references against the bound world's `trial_spawner` table (official
+    /// `RegistryFileCodec`). A missing reference defaults only its own config, as when reading.
+    pub fn resolve_references(&mut self) {
+        if !self.pending_references {
+            return;
+        }
+        self.pending_references = false;
+        for (config, raw) in [
+            (&mut self.normal, &mut self.normal_raw),
+            (&mut self.ominous, &mut self.ominous_raw),
+        ] {
+            if !matches!(raw, Some(Tag::String(_))) {
+                continue;
+            }
+            match raw.as_ref().and_then(Config::holder) {
+                Some(value) => {
+                    *raw = Some(value.raw.clone());
+                    *config = value;
+                }
+                None => {
+                    *raw = None;
+                    *config = Config::default();
+                }
+            }
+        }
+    }
+
     pub fn active(&self, ominous: bool) -> &Config {
         if ominous { &self.ominous } else { &self.normal }
     }
@@ -441,8 +548,12 @@ impl FullConfig {
     ///
     /// `FullConfig.overrideEntity(type)`: both configs become inline `withSpawning(type)` ones.
     pub fn override_entity(&mut self, entity_id: &str) {
-        self.normal = self.normal.with_spawning(entity_id);
-        self.ominous = self.ominous.with_spawning(entity_id);
+        self.override_entity_data(entity_id, None);
+    }
+
+    fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
+        self.normal = self.normal.with_spawning_data(entity_id, patch);
+        self.ominous = self.ominous.with_spawning_data(entity_id, patch);
         self.normal_raw = Some(self.normal.raw.clone());
         self.ominous_raw = Some(self.ominous.raw.clone());
     }
@@ -802,13 +913,12 @@ impl TrialSpawner {
         ctx: &mut C,
     ) -> TrialSpawnerState {
         let now = ctx.game_time();
-        let config = self.config.active(self.ominous).clone();
         match self.state {
             TrialSpawnerState::Inactive => {
-                if ctx.has_display_entity(
-                    TrialSpawnerState::WaitingForPlayers,
-                    self.data.next_spawn_data.as_ref(),
-                ) {
+                let data = self.get_or_create_next_spawn_data(ctx);
+                if spawn_data_id(data).is_some()
+                    && ctx.has_display_entity(TrialSpawnerState::WaitingForPlayers, Some(data))
+                {
                     TrialSpawnerState::WaitingForPlayers
                 } else {
                     TrialSpawnerState::Inactive
@@ -837,16 +947,16 @@ impl TrialSpawner {
                 if !self.has_mob_to_spawn(ctx) {
                     return TrialSpawnerState::Inactive;
                 }
-                // 官方在探测玩家之前就算 additional，之后加进来的人不影响这一刻。
+                // 探测可能切换到不祥状态，本刻仍用探测前的配置和额外玩家数。
+                // Detection can switch to ominous. This tick retains the previous config and player count.
+                let was_ominous = self.ominous;
                 let additional = self.data.additional_players();
                 self.try_detect_players(pos, ctx);
                 if self.ominous {
-                    self.spawn_ominous_item_spawner(pos, ctx, &config);
+                    self.spawn_ominous_item_spawner(pos, ctx, was_ominous);
                 }
-                if self
-                    .data
-                    .has_finished_spawning_all_mobs(&config, additional)
-                {
+                let config = self.config.active(was_ominous);
+                if self.data.has_finished_spawning_all_mobs(config, additional) {
                     if self.data.current_mobs.is_empty() {
                         self.data.cooldown_ends_at =
                             now.saturating_add(i64::from(self.config.target_cooldown_length));
@@ -854,9 +964,9 @@ impl TrialSpawner {
                         self.data.next_mob_spawns_at = 0;
                         return TrialSpawnerState::WaitingForRewardEjection;
                     }
-                } else if self.data.ready_to_spawn_next_mob(now, &config, additional)
-                    && let Some(data) = self.data.next_spawn_data.clone()
-                    && let Some(uuid) = ctx.spawn_mob(pos, &data, self.ominous, config.spawn_range)
+                } else if self.data.ready_to_spawn_next_mob(now, config, additional)
+                    && let Some(data) = self.data.next_spawn_data.as_ref()
+                    && let Some(uuid) = ctx.spawn_mob(pos, data, self.ominous, config.spawn_range)
                 {
                     self.data.current_mobs.insert(uuid);
                     self.data.total_mobs_spawned = self.data.total_mobs_spawned.saturating_add(1);
@@ -888,11 +998,12 @@ impl TrialSpawner {
                 }
                 if let Some(first) = self.data.detected_players.iter().next().copied() {
                     if self.data.ejecting_loot_table.is_none() {
+                        let config = self.config.active(self.ominous);
                         self.data.ejecting_loot_table =
                             pick(&config.loot_tables_to_eject, ctx.random());
                     }
-                    if let Some(table) = self.data.ejecting_loot_table.clone()
-                        && ctx.eject_reward(pos, &table)
+                    if let Some(table) = self.data.ejecting_loot_table.as_deref()
+                        && ctx.eject_reward(pos, table)
                     {
                         ctx.level_event(level_event::EJECT_ITEM, pos, 0);
                     }
@@ -922,20 +1033,20 @@ impl TrialSpawner {
         }
     }
 
-    /// `hasMobToSpawn` 会顺手把 `nextSpawnData` 从 `spawnPotentials` 里抽出来。
-    fn has_mob_to_spawn<C: TrialSpawnerContext>(&mut self, ctx: &C) -> bool {
+    /// 显示实体与实际刷怪共用第一次选择，空候选也要缓存默认的 `SpawnData`。
+    /// Display and spawning share one selection, including the empty default.
+    fn get_or_create_next_spawn_data<C: TrialSpawnerContext>(&mut self, ctx: &C) -> &Tag {
         let config = self.config.active(self.ominous);
-        if self.data.next_spawn_data.is_none()
-            && !config.spawn_potentials.is_empty()
-            && let Some(data) = pick(&config.spawn_potentials, ctx.random())
-        {
-            self.data.next_spawn_data = Some(data);
-        }
-        self.data
-            .next_spawn_data
-            .as_ref()
-            .is_some_and(spawn_data_has_id)
-            || !config.spawn_potentials.is_empty()
+        self.data.next_spawn_data.get_or_insert_with(|| {
+            pick(&config.spawn_potentials, ctx.random()).unwrap_or_else(|| {
+                Tag::Compound(vec![("entity".to_owned(), Tag::Compound(Vec::new()))])
+            })
+        })
+    }
+
+    fn has_mob_to_spawn<C: TrialSpawnerContext>(&mut self, ctx: &C) -> bool {
+        spawn_data_id(self.get_or_create_next_spawn_data(ctx)).is_some()
+            || !self.config.active(self.ominous).spawn_potentials.is_empty()
     }
 
     /// `tryDetectPlayers`：`(pos.asLong + gameTime) % 20 == 0` 才扫。
@@ -1036,9 +1147,10 @@ impl TrialSpawner {
         &mut self,
         pos: BlockPos,
         ctx: &mut C,
-        config: &Config,
+        was_ominous: bool,
     ) {
         if self.data.dispensing.is_none() {
+            let config = self.config.active(was_ominous);
             let entries: Vec<Weighted<ItemStack>> = ctx
                 .ominous_dispensing(pos, &config.items_to_drop_when_ominous)
                 .into_iter()
@@ -1074,10 +1186,11 @@ impl TrialSpawner {
     }
 }
 
-fn spawn_data_has_id(tag: &Tag) -> bool {
-    field(tag, "entity")
-        .and_then(|entity| field(entity, "id"))
-        .is_some_and(|id| matches!(id, Tag::String(text) if !text.is_empty()))
+fn spawn_data_id(tag: &Tag) -> Option<&str> {
+    match field(field(tag, "entity")?, "id")? {
+        Tag::String(id) if !id.is_empty() => Some(id),
+        _ => None,
+    }
 }
 
 /// `calculatePositionToSpawnSpawner` 的一个候选实体。
@@ -1112,8 +1225,16 @@ impl TrialSpawnerBlockEntity {
     /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
     /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
     pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
+        self.override_entity_data(entity_id, None);
+    }
+
+    /// 两套配置都从空的 `SpawnData` 写入刷怪蛋数据。
+    ///
+    /// Both configurations load the egg into fresh `SpawnData`.
+    pub(crate) fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
+        self.spawner.config.resolve_references();
         self.spawner.data.reset();
-        self.spawner.config.override_entity(entity_id);
+        self.spawner.config.override_entity_data(entity_id, patch);
     }
 }
 
@@ -1123,6 +1244,7 @@ impl crate::BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn tick(&mut self, world: &mut crate::World) {
+        self.spawner.config.resolve_references();
         // 官方 `tickServer` 每刻从方块状态读回 `state`，`ominous` 由调用方传入。
         let block = world.block_state(self.pos);
         self.spawner.state = block.get(TRIAL_SPAWNER_STATE);
@@ -1218,8 +1340,19 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             .collect()
     }
 
-    fn has_display_entity(&self, _state: TrialSpawnerState, _spawn_data: Option<&Tag>) -> bool {
-        self.world.trial_spawner_has_display_entity()
+    fn has_display_entity(&self, _state: TrialSpawnerState, spawn_data: Option<&Tag>) -> bool {
+        use mc_bamboo_data::registries::entity_type;
+
+        // 展示用的生成请求跳过常规生成限制，玩家的工厂仍然返回空。
+        // Display requests ignore spawn checks, but the player factory returns null.
+        let Some(id) = spawn_data.and_then(spawn_data_id) else {
+            return false;
+        };
+        !matches!(id, "minecraft:player" | "player")
+            && entity_type::NAMES
+                .iter()
+                .any(|name| *name == id || name.strip_prefix("minecraft:") == Some(id))
+            && self.world.trial_spawner_has_display_entity()
     }
 
     fn mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
@@ -1233,25 +1366,20 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         ominous: bool,
         spawn_range: i32,
     ) -> Option<[u8; 16]> {
+        use crate::behaviour::machines::spawner::{non_mob_spawn_box, random_position, read_pos};
         let entity_tag = field(spawn_data, "entity")?;
         let equipment = field(spawn_data, "equipment");
-        // `lambda$spawnMob$1`：生点 (x + (d-d)*range + 0.5, y + nextInt(3) - 1, z + ...)。
-        let random = self.world.random();
-        let range = f64::from(spawn_range);
-        let position = Vec3::new(
-            f64::from(pos.x) + (random.next_double() - random.next_double()) * range + 0.5,
-            f64::from(pos.y + random.next_int(3) - 1),
-            f64::from(pos.z) + (random.next_double() - random.next_double()) * range + 0.5,
-        );
-        // `noCollision(entityType.getSpawnAABB(x,y,z))`：生点周围不能撞方块。
-        let id = field(entity_tag, "id").and_then(|value| match value {
-            Tag::String(text) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })?;
-        let kind = MobType::by_name(id)?;
-        // `EntityType.getSpawnAABB(x,y,z)`：生点周围的碰撞盒，与普通刷怪笼共用
-        // `natural::spawn_aabb_at`。
-        let spawn_box = natural::spawn_aabb_at(kind, position.x, position.y, position.z);
+        let id = tag::string_or(entity_tag, "id")?;
+        let position =
+            read_pos(entity_tag).unwrap_or_else(|| random_position(self.world, pos, spawn_range));
+        let kind = MobType::by_name(id);
+        let spawn_box = match kind {
+            Some(kind) => natural::spawn_aabb_at(kind, position.x, position.y, position.z),
+            None => non_mob_spawn_box(
+                mc_bamboo_data::registries::entity_type::by_name(id)?,
+                position,
+            )?,
+        };
         // `noCollision(...)`：生点周围不能撞方块 / 硬碰撞实体。
         if !natural::no_collision(self.world, spawn_box) {
             return None;
@@ -1271,13 +1399,14 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         // 共用 natural.rs 的判定。`SpawnPlacements.checkSpawnRules` 对 `TRIAL_SPAWNER`
         // 恒真（`isSpawner` 跳过脚下检查，和平难度已被 `canSpawnInLevel` 挡掉），
         // 试炼密室的 `spawn_potentials` 也不带 `custom_spawn_rules`。
-        if natural::contains_any_liquid(self.world, spawn_box)
-            || !natural::is_unobstructed_by_entities(self.world, spawn_box)
+        if kind.is_some_and(MobType::is_mob_class)
+            && (natural::contains_any_liquid(self.world, spawn_box)
+                || !natural::is_unobstructed_by_entities(self.world, spawn_box))
         {
             return None;
         }
         // `lambda$spawnMob$2`：朝向 (nextFloat*360, 0)。
-        let yaw = random.next_float() * 360.0;
+        let yaw = self.world.random().next_float() * 360.0;
         let uuid = self.world.spawn_from_spawn_data(
             entity_tag,
             position,
@@ -1285,6 +1414,7 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             0.0,
             SpawnReason::TrialSpawner,
             equipment,
+            pos,
         )?;
         let flame = if ominous {
             flame_particle::OMINOUS
@@ -1502,6 +1632,21 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
     }
 }
 
+/// `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, ...)` 的速度：先取
+/// `g = nextDouble * 0.1 + 0.2`（UP 方向用不上，但照取），再取三次三角分布。
+///
+/// The velocity of `spawnItem(level, stack, 2, UP, ...)`: draws `g` (unused for UP) and then
+/// three triangle samples.
+pub fn reward_velocity(random: &crate::random::LegacyRandom) -> Vec3 {
+    let _g = random.next_double() * 0.1 + 0.2;
+    let spread = 0.017_227_5 * 2.0;
+    Vec3::new(
+        random.triangle(0.0, spread),
+        random.triangle(0.2, spread),
+        random.triangle(0.0, spread),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1688,6 +1833,151 @@ mod tests {
     }
 
     #[test]
+    fn trial_chamber_template_resolves_both_holders_and_saves_their_keys() {
+        use mc_bamboo_worldgen::structure::template::StructureTemplate;
+
+        let template =
+            StructureTemplate::load("minecraft:trial_chambers/spawner/breeze/breeze").unwrap();
+        let tag = template.blocks.iter().filter_map(|b| b.nbt.as_ref())
+            .find(|tag| matches!(field(tag, "id"), Some(Tag::String(id)) if id == "minecraft:trial_spawner"))
+            .unwrap();
+        let entity = crate::archive::create_block_entity(
+            "minecraft:trial_spawner",
+            BlockPos::new(0, 64, 0),
+            crate::BlockState(mc_bamboo_data::blocks::TRIAL_SPAWNER),
+            tag,
+        )
+        .unwrap()
+        .unwrap();
+        let spawner = entity
+            .as_any()
+            .downcast_ref::<TrialSpawnerBlockEntity>()
+            .unwrap()
+            .trial_spawner();
+        let normal = &spawner.config.normal;
+        let ominous = &spawner.config.ominous;
+        assert_eq!(
+            normal.spawn_potentials,
+            [Weighted::new(spawn_data("minecraft:breeze"), 1)]
+        );
+        assert_eq!(normal.spawn_potentials, ominous.spawn_potentials);
+        assert_eq!((normal.total_mobs, normal.simultaneous_mobs), (2.0, 1.0));
+        assert_eq!((ominous.total_mobs, ominous.simultaneous_mobs), (4.0, 2.0));
+        assert_eq!(normal.target_simultaneous_mobs(2), 2);
+        assert_eq!(normal.ticks_between_spawn, 20);
+        assert_eq!(ominous.ticks_between_spawn, 20);
+        assert_eq!(
+            ominous.loot_tables_to_eject,
+            [
+                Weighted::new("minecraft:spawners/ominous/trial_chamber/key".into(), 3),
+                Weighted::new(
+                    "minecraft:spawners/ominous/trial_chamber/consumables".into(),
+                    7
+                ),
+            ]
+        );
+        let saved = Tag::Compound(entity.write_additional().unwrap());
+        for kind in ["normal", "ominous"] {
+            let key = format!("{kind}_config");
+            assert_eq!(
+                field(&saved, &key),
+                Some(&Tag::String(format!(
+                    "minecraft:trial_chamber/breeze/{kind}"
+                )))
+            );
+        }
+        let mut config = FullConfig::read(&saved);
+        config.override_entity("minecraft:cow");
+        let saved = Tag::Compound(config.write());
+        assert!(matches!(
+            field(&saved, "normal_config"),
+            Some(Tag::Compound(_))
+        ));
+        let loaded = FullConfig::read(&saved);
+        assert_eq!(
+            loaded.ominous.loot_tables_to_eject,
+            ominous.loot_tables_to_eject
+        );
+        assert_eq!(loaded.normal.total_mobs, 2.0);
+        assert_eq!(
+            loaded.ominous.spawn_potentials,
+            [Weighted::new(spawn_data("minecraft:cow"), 1)]
+        );
+    }
+
+    #[test]
+    fn missing_holder_defaults_only_its_field_and_keeps_trial_progress() {
+        let tag = Tag::Compound(vec![
+            (
+                "normal_config".into(),
+                Tag::String("trial_chamber/breeze/normal".into()),
+            ),
+            (
+                "ominous_config".into(),
+                Tag::String("minecraft:missing".into()),
+            ),
+            ("target_cooldown_length".into(), Tag::Int(500)),
+            ("required_player_range".into(), Tag::Int(6)),
+            ("total_mobs_spawned".into(), Tag::Int(3)),
+        ]);
+        let spawner = TrialSpawner::read(&tag, TrialSpawnerState::Active, false);
+        assert_eq!(spawner.config.normal.total_mobs, 2.0);
+        assert_eq!(spawner.config.ominous, Config::default());
+        assert_eq!(spawner.config.target_cooldown_length, 500);
+        assert_eq!(spawner.config.required_player_range, 6);
+        assert_eq!(spawner.data.total_mobs_spawned, 3);
+        let saved = Tag::Compound(spawner.additional());
+        assert_eq!(
+            field(&saved, "normal_config"),
+            Some(&Tag::String("minecraft:trial_chamber/breeze/normal".into()))
+        );
+        assert!(field(&saved, "ominous_config").is_none());
+    }
+
+    #[test]
+    fn all_builtin_trial_spawner_keys_resolve_including_weighted_and_equipped_mobs() {
+        let mut count = 0;
+        for (path, _) in mc_bamboo_data::world_registries::CORE_FILES {
+            let Some(id) = path
+                .strip_prefix("minecraft/trial_spawner/")
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let config = Config::read(&Tag::String(id.into()));
+            assert!(!config.spawn_potentials.is_empty(), "{id}");
+            assert!(
+                config
+                    .spawn_potentials
+                    .iter()
+                    .all(|p| spawn_data_id(&p.data).is_some() && p.weight > 0),
+                "{id}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 28);
+        let slime = Config::read(&Tag::String(
+            "trial_chamber/small_melee/slime/normal".into(),
+        ));
+        assert_eq!(
+            slime
+                .spawn_potentials
+                .iter()
+                .map(|p| p.weight)
+                .collect::<Vec<_>>(),
+            [3, 1]
+        );
+        let husk = Config::read(&Tag::String("trial_chamber/melee/husk/ominous".into()));
+        let equipment = field(&husk.spawn_potentials[0].data, "equipment").unwrap();
+        assert_eq!(
+            field(equipment, "loot_table"),
+            Some(&Tag::String(
+                "minecraft:equipment/trial_chamber_melee".into()
+            ))
+        );
+    }
+
+    #[test]
     fn defaults_match_the_datapack_builder() {
         let config = Config::default();
         assert_eq!(config.spawn_range, 4);
@@ -1856,6 +2146,68 @@ mod tests {
         assert!(TrialSpawner::default().additional().is_empty());
     }
 
+    /// 缺失的引用只影响对应的配置。
+    /// A missing holder only defaults its own field.
+    #[test]
+    fn registry_references_resolve_through_the_trial_spawner_table() {
+        let tag = Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("trial_chamber/breeze/ominous".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]);
+        let config = FullConfig::read(&tag);
+        assert!(!config.normal.spawn_potentials.is_empty());
+        assert_eq!(config.normal.total_mobs, 2.0);
+        assert_eq!(config.normal.simultaneous_mobs, 1.0);
+        assert_eq!(config.normal.ticks_between_spawn, 20);
+        assert_eq!(config.normal.spawn_potentials.len(), 1);
+        assert_eq!(
+            config.normal.spawn_potentials[0].data,
+            spawn_data("minecraft:breeze")
+        );
+        assert_eq!(config.ominous.total_mobs, 4.0);
+        assert_eq!(config.ominous.loot_tables_to_eject.len(), 2);
+        assert_eq!(config.required_player_range, 9);
+        let written = Tag::Compound(config.write());
+        assert_eq!(
+            field(&written, "normal_config"),
+            Some(&Tag::String(
+                "minecraft:trial_chamber/breeze/normal".to_owned()
+            ))
+        );
+
+        let missing = FullConfig::read(&Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("probe:absent".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]));
+        assert_eq!(missing.normal, config.normal);
+        assert_eq!(missing.ominous, Config::default());
+        assert_eq!(missing.required_player_range, 9);
+        assert_eq!(
+            missing.write(),
+            vec![
+                (
+                    "normal_config".to_owned(),
+                    Tag::String("minecraft:trial_chamber/breeze/normal".to_owned())
+                ),
+                ("required_player_range".to_owned(), Tag::Int(9)),
+            ]
+        );
+    }
+
     #[test]
     fn malformed_client_data_never_panics() {
         let bad = Tag::Compound(vec![
@@ -1885,6 +2237,40 @@ mod tests {
         fake.display = true;
         spawner.tick(BlockPos::new(0, 0, 0), false, &mut fake);
         assert_eq!(spawner.state, TrialSpawnerState::WaitingForPlayers);
+    }
+
+    #[test]
+    fn inactive_selects_spawn_data_once_even_before_players_arrive() {
+        let mut spawner = spawner_with(1.0, TrialSpawnerState::Inactive);
+        let mut fake = Fake::new(1);
+        let expected = LegacyRandom::new(7);
+        let _ = expected.next_int(1);
+        for tick in 1..=3 {
+            fake.time = tick;
+            spawner.tick(BlockPos::new(0, 64, 0), false, &mut fake);
+            assert_eq!(spawner.state, TrialSpawnerState::WaitingForPlayers);
+            assert_eq!(
+                spawner.data.next_spawn_data,
+                Some(spawn_data("minecraft:zombie"))
+            );
+            assert_eq!(fake.random.seed(), expected.seed());
+        }
+    }
+
+    #[test]
+    fn inactive_without_potentials_caches_empty_spawn_data_and_stays_inactive() {
+        let mut spawner = TrialSpawner::default();
+        let mut fake = Fake::new(1);
+        let seed = fake.random.seed();
+        let empty = Tag::Compound(vec![("entity".to_owned(), Tag::Compound(Vec::new()))]);
+        for tick in 1..=40 {
+            fake.time = tick;
+            spawner.tick(BlockPos::new(0, 64, 0), false, &mut fake);
+            assert_eq!(spawner.state, TrialSpawnerState::Inactive);
+            assert_eq!(spawner.data.next_spawn_data.as_ref(), Some(&empty));
+            assert_eq!(fake.random.seed(), seed);
+        }
+        assert!(fake.states.is_empty());
     }
 
     /// 不祥物品选址的生物候选：只看这台刷怪笼记着的生物，留下活着、离中心不超过

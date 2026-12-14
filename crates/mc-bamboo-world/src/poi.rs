@@ -171,12 +171,12 @@ pub const fn section_relative(pos: BlockPos) -> u16 {
 /// 一个 16³ 段，对应官方 `PoiSection`。
 ///
 /// `records` 按段内下标索引；`by_type` 按类型索引同一批记录（用段内下标引用，
-/// 顺序按 Java `HashSet<PoiRecord>` 的桶序排好，见 [`java_set_order`]）。
+/// 顺序按 Java `HashSet<PoiRecord>` 的桶序排好，见 [`RecordSet`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PoiSection {
     pub valid: bool,
     records: BTreeMap<u16, PoiRecord>,
-    by_type: BTreeMap<PoiType, Vec<u16>>,
+    by_type: BTreeMap<PoiType, RecordSet>,
     /// 段内下标的插入顺序，用来复刻 fastutil 开放寻址的槽布局。
     insertion: Vec<u16>,
 }
@@ -247,13 +247,16 @@ impl PoiSection {
         if let Some(old) = self.records.remove(&key) {
             self.by_type
                 .entry(old.kind)
-                .and_modify(|keys| keys.retain(|&k| k != key));
+                .and_modify(|set| set.keys.retain(|&k| k != key));
             self.insertion.retain(|&k| k != key);
         }
-        self.by_type.entry(record.kind).or_default().push(key);
+        let kind = record.kind;
         self.records.insert(key, record);
         self.insertion.push(key);
-        self.sort_by_type(record_type(&self.records, key));
+        self.by_type
+            .entry(kind)
+            .or_default()
+            .insert(key, &self.records);
     }
 
     /// `PoiSection.remove`：返回是否真的删掉了一条。
@@ -262,27 +265,11 @@ impl PoiSection {
         let Some(old) = self.records.remove(&key) else {
             return false;
         };
-        if let Some(keys) = self.by_type.get_mut(&old.kind) {
-            keys.retain(|&k| k != key);
-            if keys.is_empty() {
-                self.by_type.remove(&old.kind);
-            }
+        if let Some(set) = self.by_type.get_mut(&old.kind) {
+            set.keys.retain(|&k| k != key);
         }
         self.insertion.retain(|&k| k != key);
         true
-    }
-
-    fn sort_by_type(&mut self, kind: Option<PoiType>) {
-        let Some(kind) = kind else { return };
-        let hashes: HashMap<u16, i32> = self
-            .records
-            .iter()
-            .map(|(&key, record)| (key, record.java_hash()))
-            .collect();
-        let Some(keys) = self.by_type.get_mut(&kind) else {
-            return;
-        };
-        java_set_order(keys, |key| hashes.get(key).copied().unwrap_or(0));
     }
 
     /// 官方 `getRecords(typePredicate, Occupancy)` 的遍历序：
@@ -293,11 +280,11 @@ impl PoiSection {
         occupancy: Occupancy,
     ) -> Vec<&PoiRecord> {
         let mut out = Vec::new();
-        for (&kind, keys) in &self.by_type {
+        for (&kind, set) in &self.by_type {
             if !type_predicate(kind) {
                 continue;
             }
-            for key in keys {
+            for key in &set.keys {
                 if let Some(record) = self.records.get(key)
                     && occupancy.accepts(record.free_tickets, record.max_tickets())
                 {
@@ -337,10 +324,6 @@ impl PoiSection {
         self.valid = true;
         true
     }
-}
-
-fn record_type(records: &BTreeMap<u16, PoiRecord>, key: u16) -> Option<PoiType> {
-    records.get(&key).map(|record| record.kind)
 }
 
 /// 复刻 `Short2ObjectOpenHashMap.values()` 的槽序。
@@ -417,33 +400,43 @@ fn fastutil_array_size(expected: usize) -> usize {
     size
 }
 
-/// 复刻 Java `HashSet` / `HashMap` 的遍历序：按桶下标升序，同桶保持插入序。
-/// `HashSet` 的初始容量是 16，装到 `0.75 * capacity` 时翻倍；`hash(h) = h ^ (h >>> 16)`。
-/// 这里用稳定排序而不是真的开链，同桶里的插入序因此保住（官方 `HashMap` 尾插同义）。
-fn java_set_order(items: &mut Vec<u16>, hash: impl Fn(&u16) -> i32) {
-    let capacity = java_hash_capacity(items.len());
-    let mask = capacity - 1;
-    let mut decorated: Vec<(usize, usize, u16)> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let h = hash(item) as u32;
-            let spread = h ^ (h >> 16);
-            ((spread as usize) & mask, index, *item)
-        })
-        .collect();
-    decorated.sort_by_key(|&(bucket, index, _)| (bucket, index));
-    items.clear();
-    items.extend(decorated.into_iter().map(|(_, _, key)| key));
+/// `PoiSection.remove` 只从该类型的集合删记录，即使清空也保留扩容后的桶数。
+/// `PoiSection.remove` keeps the per-type set and its bucket count even when emptied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordSet {
+    keys: Vec<u16>,
+    buckets: usize,
 }
 
-/// Java `HashMap` 的容量：首次插入 16，之后每超过 `0.75*n` 翻倍。
-fn java_hash_capacity(len: usize) -> usize {
-    let mut capacity = 16usize;
-    while len > capacity * 3 / 4 {
-        capacity *= 2;
+impl Default for RecordSet {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            buckets: 16,
+        }
     }
-    capacity
+}
+
+impl RecordSet {
+    fn insert(&mut self, key: u16, records: &BTreeMap<u16, PoiRecord>) {
+        let bucket = |k: &u16, count: usize| {
+            let h = records[k].java_hash() as u32;
+            (h ^ (h >> 16)) as usize & (count - 1)
+        };
+        let index = bucket(&key, self.buckets);
+        let end = self
+            .keys
+            .partition_point(|k| bucket(k, self.buckets) <= index);
+        // 第九个同桶节点在表小于 64 桶时会提前扩容。拆桶时各自保留插入顺序。
+        // A ninth entry in a bin grows tables below 64 buckets. Splits keep insertion order.
+        let crowded =
+            self.buckets < 64 && end >= 8 && bucket(&self.keys[end - 8], self.buckets) == index;
+        self.keys.insert(end, key);
+        if crowded || self.keys.len() > self.buckets * 3 / 4 {
+            self.buckets *= 2;
+            self.keys.sort_by_key(|k| bucket(k, self.buckets));
+        }
+    }
 }
 
 /// 官方 `SectionPos.asLong` 的打包（和 Bamboo 的 `SectionPos` 一致的三元组）。
@@ -1173,11 +1166,11 @@ fn reach_cube(center: (i32, i32, i32)) -> impl Iterator<Item = ((i32, i32, i32),
 /// 判定所用的计数形式（`#minecraft:village` 标签 + `IS_OCCUPIED`）。不分配。
 fn village_occupied_count(section: &PoiSection) -> u32 {
     let mut count = 0u32;
-    for (&kind, keys) in &section.by_type {
+    for (&kind, set) in &section.by_type {
         if !is_village_type(kind) {
             continue;
         }
-        for key in keys {
+        for key in &set.keys {
             if let Some(record) = section.records.get(key)
                 && Occupancy::IsOccupied.accepts(record.free_tickets, record.max_tickets())
             {

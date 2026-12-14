@@ -42,13 +42,20 @@ impl SingleBlockPillarFeature {
     ///
     /// Parse the config; `direction` must be `up` or `down`.
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let up = match object.get("direction")?.as_str()? {
             "up" => true,
             "down" => false,
             _ => return None,
         };
-        let block = StateProvider::parse(object.get("block")?)?;
+        let block = StateProvider::parse_with(object.get("block")?, lookup)?;
         if !block.supported() {
             return None;
         }
@@ -80,7 +87,7 @@ impl SingleBlockPillarFeature {
             && random.next_float() < self.chance_to_continue
             && !is_outside_build_height(world, pos)
         {
-            let Some(state) = self.block.get_optional_state(world, random, pos) else {
+            let Some(state) = self.block.get_state_at(world, random, pos) else {
                 break;
             };
             world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);

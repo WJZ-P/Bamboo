@@ -13,6 +13,7 @@ use crate::entity::{
 
 fn request(target: BlockPos) -> PathRequest {
     PathRequest {
+        fly_start: None,
         mob: PathMob {
             position: Vec3::new(0.5, 64.0, 0.5),
             on_ground: true,
@@ -42,6 +43,7 @@ fn nav_request(local: u32, target: BlockPos) -> NavRequest {
             path: request.mob,
             speed: 1.0,
             in_liquid: false,
+            passenger: false,
             follow_range: 16.0,
             game_time: 0,
             owner_uid: 1,
@@ -102,6 +104,7 @@ fn empty(_: &PathRequest) -> (Option<Path>, u64) {
 fn some_path(_: &PathRequest) -> (Option<Path>, u64) {
     (
         Some(Path {
+            debug: None,
             nodes: Vec::new(),
             next_node_index: 0,
             target: BlockPos::new(1, 64, 0),
@@ -318,4 +321,33 @@ fn take_path_requests_keys_by_navigation_owner() {
     assert_eq!(requests[0].uid, owner, "必须按导航 owner 记账");
     assert_ne!(requests[0].uid, uid, "不能按存下请求的行 uid 记账");
     assert_eq!(requests[0].nav.owner_uid, owner);
+}
+
+#[test]
+fn debug_paths_only_retain_search_nodes_when_requested() {
+    use crate::{BlockState, BlockTicks, World, entity::mob::path::find_path};
+    let mut level = crate::testing::TestLevel::new();
+    for x in -3..=6 {
+        for z in -3..=3 {
+            level.set(
+                BlockPos::new(x, 63, z),
+                BlockState(mc_bamboo_data::blocks::STONE),
+            );
+        }
+    }
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let request = request(BlockPos::new(3, 64, 0));
+    let plain = find_path(&world, &request).unwrap();
+    assert!(plain.debug.is_none());
+    let table = world.level_mut().game_event_listeners_mut().unwrap();
+    table.debug = Some(Box::default());
+    table.debug.as_mut().unwrap().paths = true;
+    let captured = find_path(&world, &request).unwrap();
+    assert_eq!(plain.nodes, captured.nodes);
+    let data = captured.debug.unwrap();
+    assert!(!data.open.is_empty());
+    assert_eq!(data.targets.len(), 1);
+    assert_eq!(data.targets[0].pos(), request.target);
+    assert_eq!(data.targets[0].walked_distance, 0.0);
 }

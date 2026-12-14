@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    Entity,
+    Entity, EntityUid,
     ctx::{Command, EntityCtx},
     mob::DamageKind,
 };
@@ -85,11 +85,22 @@ pub fn turn_farmland_to_dirt(
 }
 
 /// `TurtleEggBlock.destroyEgg` 的随机数和方块更新。调用方检查实体是否有权限踩蛋。
-/// Random draw and block update in `TurtleEggBlock.destroyEgg`. The caller checks eligibility.
-pub fn trample_turtle_egg(world: &mut World<'_>, pos: BlockPos, chance: i32) {
+/// 取完随机数后问世界方块事件，拒绝时蛋不少。
+///
+/// Random draw and block update in `TurtleEggBlock.destroyEgg`. The caller checks
+/// eligibility; the world block event comes after the draw.
+pub fn trample_turtle_egg(world: &mut World<'_>, by: EntityUid, pos: BlockPos, chance: i32) {
     let state = world.block_state(pos);
     if state.is(blocks::TURTLE_EGG) && chance > 0 && world.random().next_int(chance) == 0 {
-        crate::behaviour::misc::turtle_egg::decrease_eggs(world, pos, state);
+        let eggs = state.get(crate::state::EGGS);
+        let proposed = if eggs <= 1 {
+            world.fluid_state(pos).legacy_block()
+        } else {
+            state.with(crate::state::EGGS, eggs - 1)
+        };
+        if !world.vetoes_entity_change(by, pos, proposed) {
+            crate::behaviour::misc::turtle_egg::decrease_eggs(world, pos, state);
+        }
     }
 }
 

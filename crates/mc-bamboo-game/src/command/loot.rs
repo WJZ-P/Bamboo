@@ -36,7 +36,6 @@ use crate::{
         feedback::{self, CommandFail, fail, fail_with},
         players, predicate_view, select, source,
     },
-    container::kind_of,
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -368,7 +367,11 @@ fn evaluate(
     mine: Option<MineInputs>,
 ) -> Result<(Vec<LootStack>, Option<String>), CommandFail> {
     let fallback = region.random.source();
-    let level = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let level = predicate_view::CommandLevel::new(region).with_source(
+        command_source
+            .entity
+            .map_or(&**region, |entity| region.holder(entity)),
+    );
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
     // All three sources put the source entity into `THIS_ENTITY` (optional, left out
     // without an entity).
@@ -828,17 +831,51 @@ fn distribute_container(
         }
         return Ok(());
     }
-    let state = region
-        .chunks
-        .block(pos)
-        .map(BlockState)
-        .and_then(kind_of)
-        .ok_or_else(|| fail("command.failed"))?;
-    crate::container::forget_loot_table(region, pos);
-    let entry = crate::container::entry_in(&mut region.containers, pos, state);
-    for (offset, (slot, stack)) in entry.slots.iter_mut().zip(stacks).enumerate() {
-        *slot = crate::loot_stacks::loot_stack(stack);
-        delivered.track(offset);
+    // `blockDistribute`：每一堆照 `distributeToContainer` 从第 0 格往后找，能放（`canPlaceItem`）
+    // 的空格整堆放下就停；同种物品的格（`canMergeItems`：没超过上限、物品和组件都相同）补到
+    // 物品上限，满格也算放进去了。`getItem` 先解包战利品表。
+    // `blockDistribute`: each stack runs `distributeToContainer` from slot 0: an empty slot that
+    // accepts it (`canPlaceItem`) takes the whole stack and ends the search; a slot holding the
+    // same item (`canMergeItems`: not over its limit, same item and components) is topped up to
+    // the item limit, and even a full one counts as a placement. `getItem` unpacks the loot table.
+    use super::slots::{BlockRole, block_items, container_at, set_block_slot};
+    let size = container_at(region, pos, BlockRole::Target)?.slots() as i32;
+    for (offset, loot) in stacks.iter().enumerate() {
+        let mut stack = crate::loot_stacks::loot_stack(loot);
+        let mut placed = false;
+        for slot in 0..size {
+            if stack.is_empty() {
+                break;
+            }
+            let current = block_items(region, pos, &[slot], true, BlockRole::Target)?
+                .remove(&slot)
+                .unwrap_or_else(ItemStack::empty);
+            if current.is_empty() {
+                if set_block_slot(region, pos, slot, stack.clone(), true) {
+                    placed = true;
+                    break;
+                }
+                continue;
+            }
+            if current.count > current.max_stack_size()
+                || !current.is_same_item_same_components(&stack)
+            {
+                continue;
+            }
+            let moved = stack
+                .count
+                .min(stack.max_stack_size() - current.count)
+                .max(0);
+            let mut grown = current;
+            grown.count += moved;
+            if set_block_slot(region, pos, slot, grown, true) {
+                stack.count -= moved;
+                placed = true;
+            }
+        }
+        if placed {
+            delivered.track(offset);
+        }
     }
     Ok(())
 }
@@ -1227,5 +1264,27 @@ mod tests {
             ["commands.drop.success.single(1, chat.square_brackets(item.minecraft.stick))"]
         );
         assert_eq!(result, Some(1));
+    }
+
+    #[test]
+    fn loot_player_stat_reads_zero_then_the_current_count() {
+        let mut scene = scene();
+        let line = r#"loot give @s loot {pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:stick",condition:{type:"minecraft:entity_properties",entity:"this",predicate:{"minecraft:type_specific/player":{stats:[{type:"minecraft:mined",stat:"minecraft:stone",value:0}]}}}}]}]}"#;
+        assert_eq!(scene.run(line).1, Some(1));
+        let stone =
+            mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::STONE).unwrap() as i32;
+        let id = scene.id(0);
+        scene
+            .region
+            .players
+            .get_mut(&id)
+            .unwrap()
+            .item_use_stats
+            .award(
+                crate::stats::Stat::new(crate::stats::StatKind::Mined, stone),
+                3,
+            );
+        assert_eq!(scene.run(line).1, Some(0));
+        assert_eq!(scene.run(&line.replace("value:0", "value:3")).1, Some(1));
     }
 }

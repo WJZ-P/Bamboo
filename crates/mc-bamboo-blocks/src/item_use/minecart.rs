@@ -52,11 +52,14 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         entity.apply_vehicle_stack_name(stack);
     }
     let entity = world.prepare_entity(entity);
+    if world.refuses_placement(ctx.actor.uid, &entity) {
+        return InteractionResult::Fail;
+    }
     world.add_prepared_entity(entity);
     world.game_event(
         GameEvent::EntityPlace,
-        position,
-        EventContext::for_actor(ctx.actor, None),
+        crate::world::block_center_public(pos),
+        EventContext::for_actor(ctx.actor, Some(world.block_state(pos.below()))),
     );
     world.set_item_exchange(ItemExchange::Shrink);
     InteractionResult::Success
@@ -86,6 +89,7 @@ mod tests {
             may_build: true,
             prevents_block_drops: false,
             can_use_game_master_blocks: false,
+            text_filtering: false,
             respawn: None,
         }
     }
@@ -105,6 +109,25 @@ mod tests {
 
     fn rail(shape: RailShape) -> BlockState {
         BlockState(blocks::RAIL).with(RAIL_SHAPE, shape)
+    }
+
+    #[test]
+    fn landing_veto_refuses_placement_before_cart_insertion() {
+        use crate::block_hooks::{
+            PLACE_ENTITY,
+            tests::{listen, seen},
+        };
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let pos = BlockPos::new(0, 64, 0);
+        level.set(pos, rail(RailShape::NorthSouth));
+        let sink = listen(&mut level, PLACE_ENTITY, None);
+        let a = actor(items::MINECART);
+        let mut world = World::new(&mut level, &mut ticks);
+        let ctx = UseContext::new(&a, Hand::Main, hit(pos));
+        assert_eq!(use_on(&mut world, &ctx), InteractionResult::Fail);
+        assert!(world.entity_ids().is_empty());
+        assert_eq!(seen(&sink), [PLACE_ENTITY]);
     }
 
     #[test]

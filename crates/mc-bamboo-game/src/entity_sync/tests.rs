@@ -780,6 +780,24 @@ fn metadata_dirty_starts_a_cycle_on_an_odd_tick_even_without_movement() {
     assert!(!stage.player().sync.metadata_dirty);
 }
 
+/// 身上多插一支箭：`DATA_ARROW_COUNT_ID`（12 号，INT）照常进下一轮的元数据。
+///
+/// One more stuck arrow: `DATA_ARROW_COUNT_ID` (12, INT) goes out with the next cycle's
+/// metadata.
+#[test]
+fn a_stuck_arrow_is_sent_as_the_arrow_count() {
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+
+    stage.player().arrows.add();
+    stage.step();
+
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 0c 01 01 ff")]
+    );
+}
+
 #[test]
 fn metadata_that_went_back_to_the_sent_value_sends_nothing() {
     let mut stage = Stage::at(POSITION);
@@ -880,6 +898,7 @@ fn using_an_item_sets_the_living_flags_for_observers() {
         remaining: 140,
         total: 140,
         bundle: false,
+        consume_particles: false,
     };
 
     stage.player().use_item = Some(using(Hand::Main));
@@ -1191,7 +1210,18 @@ fn fall_flying_starts_and_sends_the_shared_flag_to_observers() {
         )],
     );
     let stopped_pair = parse_frames(&pairing_frames(stage.player()));
-    assert_eq!(standing_pair[1], stopped_pair[1]);
+    // 取消滑翔只改姿势，后加入的观察者仍收到上次同步的速度。
+    // Leaving the glide pose keeps the last tracked velocity for newly paired viewers.
+    let cached = format!(
+        "07 06 9a 79 f4 44 e9 47 26 a5 be fc a9 0e 38 aa f5 9f 01 {POSITION_HEX} f1 ff 7f fe ff ff 00 00 00 00"
+    );
+    assert_eq!(stopped_pair[1], frame(clientbound::ADD_ENTITY, &cached));
+    stage.player().motion.delta = Vec3::default();
+    stage.player().sync.needs_sync = true;
+    before_entity_ticks(&mut stage.region);
+    stage.step();
+    let settled_pair = parse_frames(&pairing_frames(stage.player()));
+    assert_eq!(standing_pair[1], settled_pair[1]);
 }
 
 #[test]
@@ -1377,6 +1407,36 @@ fn punch_swings_the_main_hand_for_viewers_only() {
 }
 
 #[test]
+fn punch_reads_only_the_main_hand_attack_animation_and_preserves_its_duration() {
+    use mc_bamboo_data::{items, registries::data_component_type as kinds};
+    let mut stage = Stage::at(POSITION);
+    let hand = stage.player().inventory.hand_slot(Hand::Main);
+    let mut punch = |held: ItemStack, bytes: &str| {
+        stage.player().inventory.slots[hand] = held;
+        stage.player().attack_strength_ticker = 14;
+        on_punch(&mut stage.region, STEVE);
+        assert_eq!(stage.player().attack_strength_ticker, 0);
+        assert_eq!(
+            stage.flush_watcher(),
+            [frame(clientbound::SWING_ANIMATION, bytes)]
+        );
+        assert!(stage.flush_own().is_empty());
+    };
+    let mut spear = ItemStack::new(items::IRON_SPEAR, 1);
+    punch(spear.clone(), "07 00 02 13");
+    spear.removed.push(kinds::ATTACK_ANIMATION);
+    punch(spear, "07 00 01 06");
+    let mut held = ItemStack::new(items::STONE, 1);
+    held.added.push((kinds::INTERACT_ANIMATION, vec![1, 7]));
+    held.added.push((kinds::ATTACK_ANIMATION, vec![2, 0x82, 1]));
+    punch(held.clone(), "07 00 02 82 01");
+    held.added[1].1 = vec![0, 8];
+    punch(held.clone(), "07 00 00 08");
+    held.added[1].1 = vec![1, 0x80];
+    punch(held, "07 00 01 06");
+}
+
+#[test]
 fn placing_with_the_off_hand_swings_that_hand() {
     let mut stage = Stage::at(POSITION);
 
@@ -1453,6 +1513,46 @@ fn equipment_change_matches_official_bytes() {
              05 01 bc 08 00 00"
         )]
     );
+    assert!(stage.flush_own().is_empty());
+}
+
+#[test]
+fn start_using_sends_the_active_hand_immediately_without_consuming_the_equipment_diff() {
+    let mut stage = Stage::at(POSITION);
+    stage.player().inventory.slots[OFF_HAND_SLOT] =
+        ItemStack::new(mc_bamboo_data::items::SHIELD, 1);
+    let off = frame(clientbound::SET_EQUIPMENT, "07 01 01 a6 0b 00 00");
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert_eq!(stage.flush_watcher(), std::slice::from_ref(&off));
+    assert!(stage.flush_own().is_empty());
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert!(stage.flush_watcher().is_empty());
+    send_equipment_changes(&mut stage.region);
+    assert_eq!(stage.flush_watcher(), [off]);
+
+    crate::player_consume::stop_using_item(&mut stage.region, STEVE);
+    stage.player().inventory.slots[HOTBAR_SLOT] = ItemStack::new(mc_bamboo_data::items::APPLE, 2);
+    send_equipment_changes(&mut stage.region);
+    stage.flush_watcher();
+    assert!(crate::player_consume::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Main
+    ));
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SET_EQUIPMENT, "07 00 02 ef 07 00 00")]
+    );
+    send_equipment_changes(&mut stage.region);
+    assert!(stage.flush_watcher().is_empty());
     assert!(stage.flush_own().is_empty());
 }
 
@@ -1931,6 +2031,37 @@ fn changed_client_information_reaches_the_viewers_and_the_player_itself() {
     assert!(!server.player(&bob).sync.metadata_dirty);
 }
 
+/// 箭插在玩家身上：`DATA_ARROW_COUNT_ID`（index 12，INT）随下一轮元数据发给观看者和本人。
+///
+/// An arrow stuck in a player: `DATA_ARROW_COUNT_ID` (index 12, INT) goes to the viewers and
+/// the player in the next metadata round.
+#[test]
+fn a_stuck_arrow_reaches_the_viewers_and_the_player_itself() {
+    let (mut server, alice, bob) = two_players();
+    for receiver in [&alice, &bob] {
+        receiver.take_frames();
+    }
+
+    server
+        .world
+        .islands
+        .region
+        .players
+        .get_mut(&bob.id)
+        .expect("鲍勃在主岛上")
+        .arrows
+        .add();
+    server.tick();
+
+    let id = bob.id.0 as u8;
+    for receiver in [&alice, &bob] {
+        let frames = receiver.take_frames();
+        let data = frames_with_id(&frames, clientbound::SET_ENTITY_DATA);
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].body, [id, 0x0c, 0x01, 0x01, 0xff]);
+    }
+}
+
 #[test]
 fn new_viewer_gets_the_metadata_set_before_it_arrived() {
     let mut server = Harness::new(8);
@@ -2168,4 +2299,35 @@ fn world_borders_do_not_break_the_sync() {
     }
 
     assert!(!alice.is_closed() && !bob.is_closed());
+}
+
+#[test]
+fn a_suppressed_punch_resets_attack_strength_but_does_not_resend_the_swing() {
+    let mut stage = Stage::at(POSITION);
+    let mut held = ItemStack::new(mc_bamboo_data::items::STONE, 1);
+    held.added.push((
+        mc_bamboo_data::registries::data_component_type::ATTACK_ANIMATION,
+        vec![2, 5],
+    ));
+    *stage
+        .player()
+        .inventory
+        .equipment_mut(EquipmentSlot::MainHand)
+        .unwrap() = held;
+    on_punch(&mut stage.region, STEVE);
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SWING_ANIMATION, "07 00 02 05")]
+    );
+    stage.player().entity_ticks = 2;
+    stage.player().attack_strength_ticker = 5;
+    on_punch(&mut stage.region, STEVE);
+    assert!(stage.flush_watcher().is_empty());
+    assert_eq!(stage.player().attack_strength_ticker, 0);
+    stage.player().entity_ticks = 3;
+    on_punch(&mut stage.region, STEVE);
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SWING_ANIMATION, "07 00 02 05")]
+    );
 }

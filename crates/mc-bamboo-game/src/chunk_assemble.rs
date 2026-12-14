@@ -37,13 +37,6 @@ pub(crate) struct AssembleInputs {
     ///
     /// Chunk position.
     pub(crate) pos: ChunkPos,
-    /// `Task::Assemble` 带来的原盒子（生成流水线交回的半成品 / 模板 / 读盘盒子）。
-    /// 它既不能从盘上重读、也不能纯函数重算出来，取消时必须随回执带回。
-    ///
-    /// The original box carried by `Task::Assemble` (pipeline half-built box,
-    /// template, or decoded box). It is neither re-readable from disk nor
-    /// pure-recomputable, so a cancelled task must carry it back in its reply.
-    pub(crate) column: Box<RegionColumn>,
     /// 这个位置的 CARVERS 快照（`partials` 里的 `Arc<GeneratedChunk>`，可能没有）。
     ///
     /// This position's CARVERS snapshot (the `Arc<GeneratedChunk>` in
@@ -96,6 +89,7 @@ pub(crate) struct AssembleInputs {
     ///
     /// The `SPAWN_MONSTERS` rule value at dispatch, carried like `spawn_mobs`.
     pub(crate) spawn_monsters: bool,
+    pub(crate) generation_time: crate::worldgen_finalize::GenerationTime,
 }
 
 /// 按和原来内联分支完全相同的先后做完整个组装，返回交付盒子。
@@ -113,7 +107,7 @@ pub(crate) struct AssembleInputs {
 /// bump the persisted status to `Full` when needed. `chunk_finished` is not
 /// here: it stays on the host side and is called after the result arrives, to
 /// keep cache-release ordering deterministic (plan B, section 5.2).
-pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
+pub(crate) fn assemble(mut column: Box<RegionColumn>, inputs: AssembleInputs) -> Box<RegionColumn> {
     #[cfg(feature = "pipeline-bench")]
     use crate::pipeline_bench::{Phase, enter};
     #[cfg(feature = "pipeline-bench")]
@@ -121,7 +115,6 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
 
     let AssembleInputs {
         pos,
-        mut column,
         carvers,
         feature_deltas,
         disk_saved_after_features,
@@ -132,6 +125,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         world_gen_config,
         spawn_mobs,
         spawn_monsters,
+        generation_time,
     } = inputs;
 
     // 盘上状态已经跑到 FEATURES 时，方块层是「地物写完之后」的视图，不能拿
@@ -151,7 +145,8 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         if let (Some(snapshot), Some(mut groups)) = (carvers, feature_deltas) {
             let mut assembled = (*snapshot.as_ref()).clone();
             merge_feature_writes(&mut assembled, groups.drain(..));
-            crate::worldgen::build_region_column(&assembled).unwrap_or(column)
+            crate::worldgen::build_region_column_in(&assembled, world_gen_config.biome_count())
+                .unwrap_or(column)
         } else {
             column
         }
@@ -159,7 +154,8 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         match carvers {
             Some(snapshot) => {
                 let mut deltas = feature_deltas.unwrap_or_default();
-                assemble_feature_column(snapshot.as_ref(), &mut deltas).unwrap_or(column)
+                assemble_feature_column(&world_gen_config, snapshot.as_ref(), &mut deltas)
+                    .unwrap_or(column)
             }
             None => column,
         }
@@ -198,6 +194,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
             &mut column,
             spawn_mobs,
             spawn_monsters,
+            generation_time,
         );
     }
 

@@ -8,16 +8,16 @@
 //! `ChunkColumn` 里有的东西。上层可以把每个方块实体位置的额外 NBT 片段和
 //! `block_ticks` / `fluid_ticks` 列表交给 [`ChunkEncodeExtra`]，原样合并进条目。
 
-use mc_bamboo_core::{ChunkPos, sign::SignContent};
+use mc_bamboo_core::{ChunkPos, LightLayer, sign::SignContent};
 use mc_bamboo_data::dimension::DimensionFacts;
-use mc_bamboo_data::{blocks, registries, version};
+use mc_bamboo_data::{blocks, keyed, registries, version};
 use mc_bamboo_nbt::{Accounter, FileError, Tag, read_named, write_named};
 use mc_bamboo_protocol::block_state_nbt;
 use mc_bamboo_world::{
     LevelHeight,
     chunk::HeightmapKind,
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
-    light::{DataLayer, LAYER_BYTES},
+    light::{DataLayer, LAYER_BYTES, SectionPos},
     palette::{
         BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, first_index_out_of_range,
         packed_capacity,
@@ -341,10 +341,12 @@ fn missing_palette_key(registry: &'static str, name: &str) -> ChunkNbtError {
     }
 }
 
+const BIOME: &str = "minecraft:worldgen/biome";
+
 fn biome_palette_entry(id: u32) -> Result<Tag, ChunkNbtError> {
-    let name = registries::biome::name_of(id as i32)
+    let name = keyed::key(BIOME, id as i32)
         .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown biome id {id}")))?;
-    Ok(Tag::String(name.to_owned()))
+    Ok(Tag::String(name.into_owned()))
 }
 
 fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
@@ -356,11 +358,12 @@ fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
             ));
         }
     };
-    let id = match registries::biome::by_name(name) {
+    let id = match keyed::id(BIOME, name) {
         Some(id) => id,
-        None => match missing_palette_key("minecraft:worldgen/biome", name) {
-            ChunkNbtError::MissingKey { registry, key } => registries::biome::by_name(&key)
-                .ok_or(ChunkNbtError::MissingKey { registry, key })?,
+        None => match missing_palette_key(BIOME, name) {
+            ChunkNbtError::MissingKey { registry, key } => {
+                keyed::id(BIOME, &key).ok_or(ChunkNbtError::MissingKey { registry, key })?
+            }
             error => return Err(error),
         },
     };
@@ -368,7 +371,10 @@ fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
 }
 
 /// 一个磁盘调色板容器：`{ palette, data? }`。
-fn write_container(palette: Vec<u32>, data: Vec<u64>, biomes: bool) -> Result<Tag, ChunkNbtError> {
+fn write_container(
+    (palette, data): (Vec<u32>, Vec<u64>),
+    biomes: bool,
+) -> Result<Tag, ChunkNbtError> {
     let entries: Vec<Tag> = if biomes {
         palette
             .iter()
@@ -387,7 +393,7 @@ fn write_container(palette: Vec<u32>, data: Vec<u64>, biomes: bool) -> Result<Ta
         put(
             &mut out,
             "data",
-            Tag::LongArray(data.iter().map(|&word| word as i64).collect()),
+            Tag::LongArray(data.into_iter().map(|word| word as i64).collect()),
         );
     }
     Ok(compound(out))
@@ -516,72 +522,7 @@ fn read_light(tag: &Tag, key: &str) -> Result<DataLayer, ChunkNbtError> {
     Ok(DataLayer::Data(Box::new(array)))
 }
 
-/// 告示牌一面文字的 NBT，和官方 `SignText.CODEC` 一致。
-fn sign_text_tag(text: &mc_bamboo_core::sign::SignText) -> Tag {
-    compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(text.messages.iter().cloned().map(Tag::String).collect()),
-        ),
-        (
-            "color".to_owned(),
-            Tag::String(text.color.name().to_owned()),
-        ),
-        ("has_glowing_text".to_owned(), Tag::Byte(text.glowing as i8)),
-    ])
-}
-
-fn find_color(name: &str) -> mc_bamboo_core::sign::DyeColor {
-    mc_bamboo_core::sign::DyeColor::ALL
-        .iter()
-        .copied()
-        .find(|color| color.name() == name)
-        .unwrap_or(mc_bamboo_core::sign::DyeColor::Black)
-}
-
-/// 一条告示牌方块实体条目里的文字：读盘和 `/data block` 的写回共用。
-///
-/// The text of one sign block entity entry, shared by disk loads and `/data block` writes.
-pub fn decode_sign_content(tag: &Tag) -> SignContent {
-    let mut content = SignContent::BLANK;
-    if let Some(front) = field(tag, "front_text") {
-        content.front = parse_sign_text(front);
-    }
-    if let Some(back) = field(tag, "back_text") {
-        content.back = parse_sign_text(back);
-    }
-    if let Some(Tag::Byte(waxed)) = field(tag, "is_waxed") {
-        content.waxed = *waxed != 0;
-    }
-    content
-}
-
-fn parse_sign_text(tag: &Tag) -> mc_bamboo_core::sign::SignText {
-    let mut text = mc_bamboo_core::sign::SignText::EMPTY;
-    // `SignText.DIRECT_CODEC`：`messages` 是必填的四行（`listOf(4, 4)`），缺了或行数不对
-    // 整面都解不出来，`SignBlockEntity` 换成空白的那一面，颜色和发光也不留。
-    // `SignText.DIRECT_CODEC`: `messages` is a required list of four lines
-    // (`listOf(4, 4)`); without it, or with another length, the whole side fails and
-    // `SignBlockEntity` falls back to a blank side, colour and glow included.
-    let Some(Tag::List(lines)) = field(tag, "messages") else {
-        return text;
-    };
-    if lines.len() != 4 {
-        return text;
-    }
-    for (index, line) in lines.iter().enumerate() {
-        if let Tag::String(value) = line {
-            text.messages[index] = value.clone();
-        }
-    }
-    if let Some(Tag::String(color)) = field(tag, "color") {
-        text.color = find_color(color);
-    }
-    if let Some(Tag::Byte(glowing)) = field(tag, "has_glowing_text") {
-        text.glowing = *glowing != 0;
-    }
-    text
-}
+pub use mc_bamboo_protocol::sign_nbt::{decode_sign_content, sign_text_tag};
 
 fn tag_position(tag: &Tag) -> Option<(i32, i32, i32)> {
     let x = match field(tag, "x")? {
@@ -672,6 +613,11 @@ fn write_block_entity(
             .sign(entity.x, entity.y, entity.z)
             .cloned()
             .unwrap_or(SignContent::BLANK);
+        // `SignBlockEntity.saveAdditional`：`allow_op_features` 只在为真时写。
+        // `SignBlockEntity.saveAdditional` writes `allow_op_features` only when true.
+        if content.allow_op_features {
+            put(&mut entries, "allow_op_features", Tag::Byte(1));
+        }
         put(&mut entries, "front_text", sign_text_tag(&content.front));
         put(&mut entries, "back_text", sign_text_tag(&content.back));
         put(&mut entries, "is_waxed", Tag::Byte(content.waxed as i8));
@@ -713,8 +659,7 @@ fn write_block_entity(
 /// 把一个区块束编码成带名字的根标签。段的范围跟区块束的世界高度；没有天空光的维度
 /// 区块束里没有天空光，照官方 `SerializableChunkData.copyOf` 一段 `SkyLight` 都不写。
 pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag, ChunkNbtError> {
-    let parts = ChunkColumnParts::read_from(column);
-    let height = parts.height;
+    let height = column.chunk().height();
     let (min_section, max_section) = (height.min_section_y(), height.max_section_y());
     let archive = column.chunk().archive();
     let light_on = column.light_on();
@@ -736,52 +681,41 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
     for slot in 0..height.light_section_count() {
         let section_y = height.min_light_section() + slot as i32;
         let mut entry = Vec::new();
-        let block_section = (min_section..=max_section)
-            .contains(&section_y)
-            .then(|| &parts.sections[(section_y - min_section) as usize]);
-        if let Some(section) = block_section {
+        if (min_section..=max_section).contains(&section_y) {
+            let section = &column.chunk().sections()[(section_y - min_section) as usize];
             put(
                 &mut entry,
                 "block_states",
-                write_container(
-                    section.block_palette.clone(),
-                    section.block_data.clone(),
-                    false,
-                )?,
+                write_container(section.blocks().packed_for_disk(), false)?,
             );
             put(
                 &mut entry,
                 "biomes",
-                write_container(
-                    section.biome_palette.clone(),
-                    section.biome_data.clone(),
-                    true,
-                )?,
+                write_container(section.biomes().packed_for_disk(), true)?,
             );
         }
-        // 官方只在 `!DataLayer.isEmpty()` 时写：没分配数组且默认值 0 的不写。
-        for (key, layer) in [("BlockLight", 1usize), ("SkyLight", 0usize)] {
-            let Some(Some(data)) = parts.light[layer].get(slot) else {
+        let pos = SectionPos::new(extra.chunk_pos.x, section_y, extra.chunk_pos.z);
+        for (key, layer) in [
+            ("BlockLight", LightLayer::Block),
+            ("SkyLight", LightLayer::Sky),
+        ] {
+            let Some(data) = column.section(layer, pos) else {
                 continue;
             };
             // 官方 `copyOf` 跳过 `DataLayer.isEmpty()`，但 Bamboo 的 `Filled(0)`
             // 表示「这一段存着光照，全是 0」，和 `None`（没存）不同。为了原样
             // 往返，存着的层一律写成 2048 字节；官方 `parse` 读成非空 DataLayer，
             // `write()` 也会把它写回来，所以对拍仍然一致。
-            let bytes = data.bytes();
+            let bytes = data.bytes().into_owned();
             put(
                 &mut entry,
                 key,
-                Tag::ByteArray(bytes.iter().map(|&byte| byte as i8).collect()),
+                Tag::ByteArray(bytes.into_iter().map(|byte| byte as i8).collect()),
             );
         }
         // 官方 `copyOf`：有方块段、或者有光照数据时产出一项。
         // 方块段（主世界 24 个）一定写，上下多出来的光照段（主世界 -5 和 20）只有真有光照时才写。
-        if block_section.is_some()
-            || entry
-                .iter()
-                .any(|(key, _)| key == "BlockLight" || key == "SkyLight")
-        {
+        if !entry.is_empty() {
             put(&mut entry, "Y", Tag::Byte(section_y as i8));
             sections.push(compound(entry));
         }
@@ -1033,12 +967,14 @@ pub fn decode_in(
     let inhabited_time = as_long(field(root, "InhabitedTime"), "InhabitedTime")?;
     let light_on = matches!(field(root, "isLightOn"), Some(Tag::Byte(value)) if *value != 0);
 
+    let plains = keyed::from_core(BIOME, registries::biome::PLAINS)
+        .ok_or_else(|| missing_palette_key(BIOME, "minecraft:plains"))? as u32;
     let mut parts = ChunkColumnParts {
         sections: vec![
             SectionParts {
                 block_palette: vec![blocks::AIR],
                 block_data: Vec::new(),
-                biome_palette: vec![registries::biome::PLAINS as u32],
+                biome_palette: vec![plains],
                 biome_data: Vec::new(),
             };
             height.section_count()
@@ -1076,7 +1012,7 @@ pub fn decode_in(
             };
             let (biomes, biome_data) = match field(tag, "biomes") {
                 Some(tag) => read_container(tag, true)?,
-                None => (vec![registries::biome::PLAINS as u32], Vec::new()),
+                None => (vec![plains], Vec::new()),
             };
             parts.sections[index] = SectionParts {
                 block_palette: palette,
@@ -1218,8 +1154,8 @@ pub fn decode_in(
     // 这一柱上，不用再装第二遍。
     // `from_parts` installs this on-disk metadata on the column as is; no
     // second install is needed.
-    let column =
-        ChunkColumn::from_parts(parts).map_err(|error| ChunkNbtError::Column(error.to_string()))?;
+    let column = ChunkColumn::from_parts_with_biome_count(parts, keyed::count(BIOME) as u32)
+        .map_err(|error| ChunkNbtError::Column(error.to_string()))?;
 
     Ok(DecodedChunk {
         column: Box::new(column),
@@ -1339,10 +1275,10 @@ mod tests {
         store.set_block(BlockPos::new(3, -60, 5), blocks::CHEST);
         store.set_block(BlockPos::new(7, -60, 9), blocks::OAK_SIGN);
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "竹 hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("竹 hello".to_owned());
         content.front.color = DyeColor::Red;
         content.front.glowing = true;
-        content.back.messages[1] = "back".to_owned();
+        content.back.messages[1] = mc_bamboo_nbt::Tag::String("back".to_owned());
         content.waxed = true;
         store.set_sign(BlockPos::new(7, -60, 9), content);
         store.finish_light_updates();
@@ -1438,6 +1374,53 @@ mod tests {
         for (x, y, z, content) in column.chunk().signs() {
             assert_eq!(decoded.column.chunk().sign(x, y, z), Some(content));
         }
+    }
+
+    #[test]
+    fn biome_palette_reopens_by_key_and_reports_removed_pack_entries() {
+        use mc_bamboo_data::{
+            WorldData,
+            keyed::{KeyedData, KeyedTable},
+            registries::biome,
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let options = extra(ChunkPos::new(0, 0));
+        let original = encode(&flat_column(), &options).unwrap();
+        let mut keys: Vec<_> = biome::NAMES.iter().map(|name| name.to_string()).collect();
+        keys.insert(0, "probe:aaa".into());
+        keys.extend((keys.len()..129).map(|id| format!("probe:zzz_{id}")));
+        let tables = WorldTables {
+            keyed: vec![KeyedTable::new(super::BIOME, keys, KeyedData::Keys)],
+            ..Default::default()
+        };
+        let world = WorldData {
+            registries: WorldRegistries::new(&tables).unwrap().map(Into::into),
+            ..Default::default()
+        };
+        let custom = {
+            let _bound = world.bind();
+            let old = decode(&original).unwrap();
+            let mut parts = ChunkColumnParts::read_from(&old.column);
+            assert_eq!(parts.sections[0].biome_palette, [biome::PLAINS as u32 + 1]);
+            let section = &mut parts.sections[0];
+            section.biome_palette = vec![0, 128, 4, 5, 6, 7, 8, 9, 10];
+            section.biome_data = vec![0x876543210, 0, 0, 0];
+            let column = ChunkColumn::from_parts_with_biome_count(parts, 129).unwrap();
+            let saved = encode(&column, &options).unwrap();
+            let reopened = decode(&saved).unwrap();
+            let palette = reopened.column.chunk().sections()[0].biomes();
+            assert_eq!(palette.bits(), 8);
+            assert_eq!((palette.get(0), palette.get(1)), (0, 128));
+            saved
+        };
+        assert!(matches!(decode(&custom),
+            Err(ChunkNbtError::MissingKey { registry: super::BIOME, key }) if key == "probe:aaa"));
+        assert_eq!(
+            decode(&original).unwrap().column.chunk().sections()[0]
+                .biomes()
+                .get(0),
+            biome::PLAINS as u32
+        );
     }
 
     /// 官方 `SerializableChunkData.write()` 生成的 NBT 能被读回来。
@@ -1917,6 +1900,38 @@ mod tests {
                 assert!(field(section, "biomes").is_some());
             }
         }
+    }
+
+    #[test]
+    fn section_light_bytes_keep_layer_order_and_explicit_zeroes() {
+        let mut parts = ChunkColumnParts::read_from(&flat_column());
+        let mut sky = DataLayer::Filled(15);
+        sky.set(0, 0, 0, 3);
+        parts.light[0][1] = Some(sky);
+        parts.light[1][1] = Some(DataLayer::Filled(0));
+        let column = ChunkColumn::from_parts(parts).unwrap();
+        let root = encode(&column, &extra(ChunkPos::new(-7, 8))).unwrap();
+        let Some(Tag::List(sections)) = field(&root, "sections") else {
+            panic!("缺少区块段");
+        };
+        let section = sections
+            .iter()
+            .find(|s| field(s, "Y") == Some(&Tag::Byte((MIN_LIGHT_SECTION + 1) as i8)))
+            .unwrap();
+        let Tag::Compound(fields) = section else {
+            panic!("段不是复合标签")
+        };
+        assert_eq!(
+            fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            ["block_states", "biomes", "BlockLight", "SkyLight", "Y"]
+        );
+        assert_eq!(
+            field(section, "BlockLight"),
+            Some(&Tag::ByteArray(vec![0; LAYER_BYTES]))
+        );
+        let mut sky = vec![-1; LAYER_BYTES];
+        sky[0] = 0xf3_u8 as i8;
+        assert_eq!(field(section, "SkyLight"), Some(&Tag::ByteArray(sky)));
     }
 
     #[test]

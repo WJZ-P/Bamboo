@@ -16,8 +16,8 @@
 //! 营火、紫颂花、饰纹陶罐、滴水石锥和 TNT 先问 `Projectile.mayInteract`：主人是玩家时按
 //! `ServerLevel.mayInteract`（出生点保护和世界边界），主人是别的实体时看 `mob_griefing`，没有主人时
 //! 放行。打碎的三种再问 `Projectile.mayBreak`：类型在 `#impact_projectiles` 里、
-//! `projectiles_can_break_blocks` 开着，并且 `canBreakBlockInAdventureMode` 通过。弹射物自己的
-//! `canBreak` 谓词（拿着带 `can_break` 的武器射出）没有建模，按空谓词算。蜡烛、紫水晶、钟、垂滴叶和
+//! `projectiles_can_break_blocks` 开着，并且 `canBreakBlockInAdventureMode` 通过。箭的 `can_break`
+//! 来自弹药本身。蜡烛、紫水晶、钟、垂滴叶和
 //! 标靶官方不问这两项。
 //!
 //! Official `BlockState.onProjectileHit`: what a block does when a projectile hits it.
@@ -26,8 +26,7 @@
 //! protection and the world border), with another owner it is `mob_griefing`, and without an
 //! owner it passes. The three breaking cases also ask `Projectile.mayBreak`: the type is in
 //! `#impact_projectiles`, `projectiles_can_break_blocks` is on and
-//! `canBreakBlockInAdventureMode` passes. The projectile's own `canBreak` predicate (shot from
-//! a weapon with `can_break`) is not modelled and counts as empty. Candles, amethyst, bells,
+//! `canBreakBlockInAdventureMode` passes. Arrows inherit `can_break` from the ammo. Candles, amethyst, bells,
 //! big dripleaves and targets ask neither.
 
 use mc_bamboo_core::{Axis, BlockPos, Direction, Vec3, mth};
@@ -57,7 +56,15 @@ const TARGET_TICKS_OTHER: i32 = 8;
 ///
 /// The projectile that hit the block: what `onProjectileHit` looks at.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ProjectileHit {
+pub struct ProjectileHit<'a> {
+    /// 弹射物自己的实体编号，世界方块事件把它当改方块的实体。
+    ///
+    /// The projectile's own uid; world block events report it as the changing entity.
+    pub entity: EntityUid,
+    /// 投射物自己的谓词。 / The projectile's saved predicate.
+    pub can_break: Option<&'a mc_bamboo_protocol::components::ComponentValue>,
+    /// 箭的原物品，点燃 TNT 时单独检查。 / The original arrow stack, checked separately for TNT.
+    pub pickup: Option<&'a mc_bamboo_protocol::item::ItemStack>,
     /// 弹射物的实体类型 ID（`#impact_projectiles` 按它查）。
     ///
     /// The projectile's entity type id (checked against `#impact_projectiles`).
@@ -110,7 +117,7 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
         // `AbstractCandleBlock.onProjectileHit`: a burning projectile lights a candle that
         // `canBeLit`, flags 11; a candle must also be dry.
         let dry = !state.is_a(BlockAncestor::CandleBlock) || !state.get(WATERLOGGED);
-        if hit.on_fire && dry && !state.get(LIT) {
+        if hit.on_fire && dry && !state.get(LIT) && !arrow_ignition_vetoed(world, hit, pos, state) {
             world.set_block(pos, state.with(LIT, true), UPDATE_ALL_IMMEDIATE);
         }
     } else if state.is_a(BlockAncestor::AmethystBlock) {
@@ -155,11 +162,15 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             && may_interact(world, hit, pos)
             && !state.get(LIT)
             && !state.get(WATERLOGGED)
+            && !arrow_ignition_vetoed(world, hit, pos, state)
         {
             world.set_block(pos, state.with(LIT, true), UPDATE_ALL_IMMEDIATE);
         }
     } else if state.is_a(BlockAncestor::ChorusFlowerBlock) {
-        if may_interact(world, hit, pos) && may_break(world, hit, pos) {
+        if may_interact(world, hit, pos)
+            && may_break(world, hit, pos)
+            && !shatter_vetoed(world, hit, pos)
+        {
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
     } else if state.is_a(BlockAncestor::DecoratedPotBlock) {
@@ -167,7 +178,10 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
         // 掉落表按裂开的样子掉陶片。
         // `DecoratedPotBlock.onProjectileHit`: `setBlock(cracked, 260)` first, then
         // `destroyBlock`, so the loot table drops sherds for a cracked pot.
-        if may_interact(world, hit, pos) && may_break(world, hit, pos) {
+        if may_interact(world, hit, pos)
+            && may_break(world, hit, pos)
+            && !shatter_vetoed(world, hit, pos)
+        {
             world.set_block(pos, state.with(CRACKED, true), UPDATE_NONE);
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
@@ -176,22 +190,28 @@ pub fn on_projectile_hit(world: &mut World, pos: BlockPos, hit: &ProjectileHit) 
             && may_break(world, hit, pos)
             && hit.trident
             && hit.delta.length() > 0.6
+            && !shatter_vetoed(world, hit, pos)
         {
             world.destroy_block(pos, true, UPDATE_LIMIT);
         }
     } else if state.is_a(BlockAncestor::TargetBlock) {
         target_hit(world, pos, hit);
     } else if state.is_a(BlockAncestor::TntBlock) && hit.on_fire && may_interact(world, hit, pos) {
-        // `TntBlock.prime(level, pos, 活体主人, 箭的原物品)` 成功才 `removeBlock`。冒险模式的
-        // 主人要看物品的 `can_break`，箭上没有，按点不着算。
-        // `TntBlock.prime(level, pos, living owner, arrow origin stack)` must succeed before
-        // `removeBlock`. An adventure-mode owner needs the stack's `can_break`, which arrows
-        // lack, so it does not light.
-        if owner_mode(world, hit) == Some(ADVENTURE) {
+        if owner_mode(world, hit) == Some(ADVENTURE)
+            && !hit.pickup.is_some_and(|stack| {
+                let patch = stack.patch();
+                matches!(patch.get(mc_bamboo_data::registries::data_component_type::CAN_BREAK),
+                    Some(mc_bamboo_protocol::components::ComponentValue::CanBreak(rules))
+                        if crate::predicate::any_matches(rules, state))
+            })
+        {
             return;
         }
         let igniter = hit.owner.filter(|_| hit.owner_living);
-        if world.spawn_tnt(pos, igniter) >= 0 {
+        let cause = crate::block_hooks::PrimeCause::Projectile;
+        let refused =
+            world.block_game_rules().tnt_explodes && world.vetoes_prime(hit.owner, pos, cause);
+        if !refused && world.spawn_tnt(pos, igniter) >= 0 {
             world.remove_block(pos);
         }
     }
@@ -255,6 +275,29 @@ fn owner_player(world: &World, hit: &ProjectileHit) -> Option<EntityUid> {
     owner_mode(world, hit).and(hit.owner)
 }
 
+/// 着火的弹射物点蜡烛或营火之前问监听方（`BlockIgniteEvent` 的 `ARROW`）。
+///
+/// Ask listeners before a burning projectile lights a candle or campfire.
+/// 弹射物打碎紫颂花、饰纹陶罐或滴水石锥之前问世界方块事件（Paper 的
+/// `EntityChangeBlockEvent`，拟写状态是流体留下的方块）；拒绝时方块留着。
+///
+/// Ask the world block event before a projectile shatters a chorus flower, decorated pot or
+/// dripstone (Paper's `EntityChangeBlockEvent`, proposing what the fluid leaves); a veto keeps
+/// the block.
+fn shatter_vetoed(world: &World, hit: &ProjectileHit, pos: BlockPos) -> bool {
+    world.vetoes_entity_change(hit.entity, pos, world.fluid_state(pos).legacy_block())
+}
+
+fn arrow_ignition_vetoed(
+    world: &World,
+    hit: &ProjectileHit,
+    pos: BlockPos,
+    state: crate::BlockState,
+) -> bool {
+    let cause = crate::block_hooks::IgniteCause::Arrow;
+    world.vetoes_ignition(hit.owner, pos, state.with(LIT, true), cause)
+}
+
 /// 主人是玩家时它的游戏模式 ID。
 ///
 /// The game mode id of the owner when it is a player.
@@ -297,24 +340,33 @@ pub(crate) fn projectile_may_interact(
     }
 }
 
-/// 官方 `Projectile.mayBreak(level, pos)`。`canBreakBlockInAdventureMode`：没有主人时只要默认
-/// 游戏模式不是冒险就过（Bamboo 按不是冒险算）；主人是非冒险模式的玩家就过；其余（冒险模式的
-/// 玩家、别的实体）要看弹射物的 `canBreak` 谓词，没有建模，按不过算。
-///
-/// Official `Projectile.mayBreak(level, pos)`. `canBreakBlockInAdventureMode`: without an
-/// owner it passes unless the default game mode is adventure (Bamboo assumes it is not);
-/// a non-adventure player owner passes; anything else (an adventure player, another
-/// entity) needs the projectile's `canBreak` predicate, which is not modelled and fails.
-fn may_break(world: &World, hit: &ProjectileHit, _pos: BlockPos) -> bool {
+/// 无主投射物读服务器默认模式，生物射出的投射物也要通过谓词。
+/// Ownerless shots use the server default mode. Mob shots also require a predicate.
+fn may_break(world: &World, hit: &ProjectileHit, pos: BlockPos) -> bool {
     let impact = entity_type_tag("minecraft:impact_projectiles")
         .is_some_and(|ids| ids.contains(&hit.entity_type));
     if !impact || !world.block_game_rules().projectiles_can_break_blocks {
         return false;
     }
-    match hit.owner {
-        None => true,
+    let unrestricted = match hit.owner {
+        None => !world.level().default_adventure_mode(),
         Some(_) => owner_mode(world, hit).is_some_and(|mode| mode != ADVENTURE),
+    };
+    if unrestricted {
+        return true;
     }
+    let Some(mc_bamboo_protocol::components::ComponentValue::CanBreak(rules)) = hit.can_break
+    else {
+        return false;
+    };
+    let state = world.block_state(pos);
+    rules.iter().any(|rule| {
+        crate::predicate::matches_state(rule, state)
+            && rule
+                .nbt
+                .as_ref()
+                .is_none_or(|nbt| world.level().projectile_matches_nbt(pos, nbt))
+    })
 }
 
 #[cfg(test)]
@@ -337,8 +389,11 @@ mod tests {
     /// 玩家 `SHOOTER` 射出的弹射物。
     ///
     /// A projectile shot by the player `SHOOTER`.
-    fn shot(entity_type: i32, on_fire: bool) -> ProjectileHit {
+    fn shot(entity_type: i32, on_fire: bool) -> ProjectileHit<'static> {
         ProjectileHit {
+            entity: 8,
+            can_break: None,
+            pickup: None,
             entity_type,
             on_fire,
             owner: Some(SHOOTER),

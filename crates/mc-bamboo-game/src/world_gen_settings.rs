@@ -61,7 +61,7 @@ fn boolean(tag: &Tag, key: &str, default: bool) -> bool {
 /// Encode a session's world-gen config into the official `WorldGenSettings` `data` compound.
 pub fn encode(config: &WorldGenConfig) -> Tag {
     let generator = if config.level_type.is_flat() {
-        flat_generator(&config.flat)
+        flat_generator(config)
     } else {
         noise_generator(
             config
@@ -149,6 +149,21 @@ pub fn with_all_stems(data: Tag) -> Tag {
     Tag::Compound(fields)
 }
 
+/// 检查这次实际使用的维度层时保留其他维度的全部引用。
+/// Preserve all other dimensions' references when checking the effective overworld stem.
+pub(crate) fn with_overworld(mut saved: Tag, config: &WorldGenConfig) -> Tag {
+    let generated = encode(config);
+    if let Some(next) =
+        field(&generated, "dimensions").and_then(|d| field(d, "minecraft:overworld"))
+        && let Tag::Compound(fields) = &mut saved
+        && let Some((_, Tag::Compound(dims))) = fields.iter_mut().find(|(k, _)| k == "dimensions")
+        && let Some((_, stem)) = dims.iter_mut().find(|(k, _)| k == "minecraft:overworld")
+    {
+        *stem = next.clone();
+    }
+    saved
+}
+
 fn string_tag(value: &str) -> Tag {
     Tag::String(value.to_owned())
 }
@@ -174,7 +189,8 @@ fn noise_generator(settings_id: &str) -> Tag {
 /// 写出超平坦生成器的设置，保留缺省与显式空的结构集。
 ///
 /// Encode the flat generator settings, preserving absent and explicitly empty structure sets.
-fn flat_generator(flat: &FlatSettings) -> Tag {
+fn flat_generator(config: &WorldGenConfig) -> Tag {
+    let flat = &config.flat;
     let layers = flat
         .layers
         .iter()
@@ -188,10 +204,7 @@ fn flat_generator(flat: &FlatSettings) -> Tag {
             ])
         })
         .collect();
-    let biome = registries::biome::NAMES
-        .get(flat.biome as usize)
-        .copied()
-        .unwrap_or("minecraft:plains");
+    let biome = config.biome_name(flat.biome).unwrap_or("minecraft:plains");
     let mut settings = vec![
         ("features".to_owned(), Tag::Byte(i8::from(flat.features))),
         ("lakes".to_owned(), Tag::Byte(i8::from(flat.lakes))),
@@ -391,13 +404,28 @@ pub(crate) fn references(data: &Tag) -> StemReferences {
 /// cannot resolve (official `LevelStorageSource.getLevelDataAndDimensions` decodes
 /// `WorldGenSettings` against this run's world registries). Each item names the registry, the key
 /// and the dimension. Tag references and inline definitions are not checked here.
-pub fn unresolved_references(data: &Tag) -> Vec<String> {
+pub(crate) fn unresolved_references(
+    data: &Tag,
+    world: Option<&crate::worldgen::GenerationContext>,
+) -> Vec<String> {
     use mc_bamboo_data::world_registries::CORE_TABLES;
     let found = references(data);
     let mut missing: Vec<String> = found
         .references
         .iter()
         .filter(|reference| {
+            if reference.registry == mc_bamboo_data::keyed::BIOME
+                && let Some(table) = world.and_then(|w| w.tables.biome_registry())
+            {
+                return table.id(&reference.key).is_none();
+            }
+            if reference.registry == "minecraft:worldgen/structure_set"
+                && let Some(world) = world
+            {
+                return world.tables.raw()["structure_set"]
+                    .get(&reference.key)
+                    .is_none();
+            }
             !CORE_TABLES
                 .iter()
                 .find(|table| table.name == reference.registry)
@@ -420,13 +448,20 @@ pub fn unresolved_references(data: &Tag) -> Vec<String> {
 /// Restore world-gen config from a saved `data` compound. `None` on a missing or
 /// malformed file; the caller falls back to `server.properties`.
 pub fn decode(data: &Tag) -> Option<WorldGenConfig> {
+    decode_in(data, None)
+}
+
+pub(crate) fn decode_in(
+    data: &Tag,
+    world: Option<&crate::worldgen::GenerationContext>,
+) -> Option<WorldGenConfig> {
     let seed = long(data, "seed")?;
     let generate_structures = boolean(data, "generate_structures", true);
     let dimensions = field(data, "dimensions")?;
     let overworld = field(dimensions, "minecraft:overworld")?;
     let generator = field(overworld, "generator")?;
     let kind = string(generator, "type")?;
-    let (level_type, flat) = match kind {
+    let (level_type, mut flat) = match kind {
         "minecraft:flat" => (LevelType::Flat, decode_flat(generator)),
         "minecraft:noise" => {
             let settings = string(generator, "settings").unwrap_or("minecraft:overworld");
@@ -439,12 +474,21 @@ pub fn decode(data: &Tag) -> Option<WorldGenConfig> {
         }
         _ => return None,
     };
+    if level_type.is_flat()
+        && let Some(table) = world.and_then(|w| w.tables.biome_registry())
+    {
+        let key = field(generator, "settings")
+            .and_then(|s| string(s, "biome"))
+            .unwrap_or("minecraft:plains");
+        flat.biome = table.id(&mc_bamboo_datapack::ident::parse(key)?)?;
+    }
     Some(WorldGenConfig {
         seed,
         level_type,
         generate_structures,
         flat,
         dimension: mc_bamboo_core::DimId::Overworld,
+        generation: None,
     })
 }
 
@@ -616,6 +660,7 @@ mod tests {
             level_type: LevelType::Flat,
             generate_structures: true,
             dimension: mc_bamboo_core::DimId::Overworld,
+            generation: None,
             flat: FlatSettings {
                 layers: vec![(mc_bamboo_data::blocks::STONE, 3)],
                 biome: registries::biome::DESERT as u32,

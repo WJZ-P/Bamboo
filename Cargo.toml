@@ -13,7 +13,7 @@ repository = "https://github.com/WJZ-P/Bamboo"
 
 [workspace.dependencies]
 mc-bamboo-plugin = { path = "crates/mc-bamboo-plugin", version = "0.0.0" }
-mc-bamboo-plugin-abi = { path = "crates/mc-bamboo-plugin-abi", version = "1.1.0" }
+mc-bamboo-plugin-abi = { path = "crates/mc-bamboo-plugin-abi", version = "1.2.0" }
 mc-bamboo-advancements = { path = "crates/mc-bamboo-advancements", version = "0.0.0" }
 mc-bamboo-auth = { path = "crates/mc-bamboo-auth", version = "0.0.0" }
 mc-bamboo-blocks = { path = "crates/mc-bamboo-blocks", version = "0.0.0" }
@@ -48,6 +48,7 @@ native-tls = "0.2"
 # 数据包 `filter` 段的正则（官方是 java.util.regex）。
 # Regular expressions of the data pack `filter` section (java.util.regex officially).
 regex = "1.13"
+fancy-regex = "0.18"
 regex-syntax = "0.8.11"
 rand_core = { version = "0.6", features = ["getrandom"] }
 rsa = "0.9"
@@ -65,6 +66,7 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha1 = "0.10"
 sha2 = "0.10.9"
 thiserror = "2.0.21"
+thread_local = "1.1.10"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }
 tokio-native-tls = "0.3"
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -73,3 +75,8 @@ toml = "1.2.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2"] }
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

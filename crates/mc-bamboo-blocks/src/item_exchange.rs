@@ -51,6 +51,18 @@ pub enum ItemExchange {
     /// `BucketItem.getEmptySuccessItem` in `SolidBucketItem.useOn`: survival mode replaces the
     /// hand with a fresh empty bucket (whatever `consume` left is dropped), creative keeps it.
     EmptyBucket,
+    /// `Inventory.setItem(getSelectedSlot(), stack)`：手里整堆换成这一堆（架子单格对换），
+    /// 不看创造模式。
+    ///
+    /// `Inventory.setItem(getSelectedSlot(), stack)`: the held stack becomes this one (a
+    /// shelf's single swap), creative or not.
+    Replace(ItemStack),
+    /// 通了红石的架子和快捷栏对换：`(快捷栏第几格, 换成的那一堆)`，按官方
+    /// `removeItemNoUpdate` 再 `setItem` 的结果。
+    ///
+    /// A powered shelf row swapped with the hotbar: `(hotbar slot, new stack)`, the result of
+    /// vanilla's `removeItemNoUpdate` followed by `setItem`.
+    Hotbar(Vec<(usize, ItemStack)>),
 }
 
 /// 官方 `PotionContents.createItemStack(Items.POTION, Potions.WATER)`。

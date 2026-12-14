@@ -42,7 +42,6 @@ pub mod dolphin;
 pub mod dolphin_goals;
 pub mod drowned;
 pub mod effects;
-pub mod enchantment_effects;
 pub mod enchantment_wiring;
 pub mod ender_dragon;
 pub(crate) mod enderman;
@@ -50,6 +49,7 @@ pub mod endermite;
 pub mod equine;
 pub mod equipment;
 pub mod evoker;
+pub mod farm_variant;
 pub mod fish;
 pub mod fox;
 pub mod fox_goals;
@@ -121,6 +121,7 @@ pub mod squid;
 pub mod stray;
 pub mod strider;
 pub mod sulfur_cube;
+pub mod swing;
 pub mod tadpole;
 pub mod tame;
 pub mod throttle;
@@ -216,7 +217,7 @@ pub fn start_riding_jump(
             "minecraft:entity.camel.dash"
         };
         living::make_sound(entity, mob, sound);
-        mob.camel.dashing = true;
+        camel::set_dashing(entity, mob, true);
         return RidingJump::Dashed;
     }
     if nautilus::is_nautilus(mob.mob_type) {
@@ -462,9 +463,9 @@ pub enum MobType {
 }
 
 impl MobType {
-    /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
+    /// 全部已建模的种类，也是注册表 ID 索引的来源。
     ///
-    /// Every modelled kind; lookups by name or registry id walk this list.
+    /// Every modelled kind, also used to build the registry id index.
     pub const ALL: [Self; 92] = [
         Self::Cow,
         Self::Mooshroom,
@@ -796,6 +797,15 @@ impl MobType {
         mc_bamboo_data::in_tag("minecraft:entity_type", name, self.entity_type())
     }
 
+    /// `Entity.dismountsUnderwater`：在 `#dismounts_underwater` 里的载具，乘客眼睛进水
+    /// （不是气泡柱）时乘客自己下来。
+    ///
+    /// `Entity.dismountsUnderwater`: a vehicle in `#dismounts_underwater` loses a passenger
+    /// whose eyes are under water (outside a bubble column).
+    pub fn dismounts_underwater(self) -> bool {
+        self.in_entity_tag("minecraft:dismounts_underwater")
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
@@ -831,7 +841,24 @@ impl MobType {
     }
 
     /// 成年和幼年的（宽，高，眼高）。
+    #[inline]
     pub fn dimensions(self, baby: bool) -> (f32, f32, f32) {
+        // ALL 按查找顺序列举，和枚举值顺序不同。只缓存种类的基础尺寸，姿态和大小仍由实体处理。
+        // ALL is in lookup order, not discriminant order. Pose and size overrides stay on the entity.
+        static BASE: [[(f32, f32, f32); 2]; MobType::ALL.len()] = {
+            let mut table = [[(0.0, 0.0, 0.0); 2]; MobType::ALL.len()];
+            let mut i = 0;
+            while i < MobType::ALL.len() {
+                let kind = MobType::ALL[i];
+                table[kind as usize] = [kind.base_dimensions(false), kind.base_dimensions(true)];
+                i += 1;
+            }
+            table
+        };
+        BASE[self as usize][usize::from(baby)]
+    }
+
+    const fn base_dimensions(self, baby: bool) -> (f32, f32, f32) {
         match (self, baby) {
             // 三种骷髅的 `EntityType` 都是 `sized(0.6F, 1.99F).eyeHeight(1.74F)`。
             // All three skeletons are `sized(0.6F, 1.99F).eyeHeight(1.74F)`.
@@ -1368,6 +1395,7 @@ impl MobType {
             && !matches!(
                 self,
                 Self::Bat
+                    | Self::Allay
                     | Self::Phantom
                     | Self::IronGolem
                     | Self::SnowGolem
@@ -1495,8 +1523,6 @@ impl MobType {
                     // `Guardian.getMovementEmission()` = `EVENTS`.
                     | Self::Guardian
                     | Self::ElderGuardian
-                    | Self::Nautilus
-                    | Self::ZombieNautilus
             )
     }
 
@@ -1770,16 +1796,11 @@ impl MobType {
         // `Guardian.getAmbientSoundInterval()` = 160.
         if matches!(self, Self::Guardian | Self::ElderGuardian) {
             160
-        } else if matches!(self, Self::Nautilus | Self::Allay) {
-            // `Mob.getAmbientSoundInterval()` 的缺省 80：鹦鹉螺和悦灵都是
-            // `PathfinderMob`，没有覆写这个方法（悦灵不是 `Animal`，不吃 120）。
-            // `Mob.getAmbientSoundInterval()`'s default 80: nautiluses and allays are
-            // `PathfinderMob`s that do not override it (allays are not `Animal`s, so 120).
+        } else if matches!(self, Self::Allay) {
             80
-        } else if matches!(self, Self::Hoglin) {
-            // 疣猪兽是 `Animal`：`Animal.getAmbientSoundInterval()` 的 120，虽然它也是 `Enemy`。
-            // Hoglins are `Animal`s: `Animal.getAmbientSoundInterval()`'s 120, though they
-            // are also `Enemy`.
+        } else if matches!(self, Self::Hoglin | Self::Nautilus | Self::ZombieNautilus) {
+            // 这些物种继承 Animal 的叫声间隔，包括敌对的僵尸鹦鹉螺。
+            // These species inherit the Animal interval, including hostile zombie nautiluses.
             120
         } else if matches!(self, Self::Ocelot) {
             900
@@ -2517,9 +2538,18 @@ impl MobType {
     /// Looks a kind up by `minecraft:entity_type` registry id; `None` for types
     /// Bamboo does not model.
     pub fn by_entity_type(entity_type: i32) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.entity_type() == entity_type)
+        const TYPES: usize = mc_bamboo_data::registries::entity_type::NAMES.len();
+        static BY_ID: [Option<MobType>; TYPES] = {
+            let mut kinds = [None; TYPES];
+            let mut i = 0;
+            while i < MobType::ALL.len() {
+                let kind = MobType::ALL[i];
+                kinds[kind.entity_type() as usize] = Some(kind);
+                i += 1;
+            }
+            kinds
+        };
+        BY_ID.get(entity_type as usize).copied().flatten()
     }
 
     /// `EntityType.getCategory()`。
@@ -2675,103 +2705,6 @@ impl MobType {
     }
 }
 
-/// 牛的花纹，`cow_variant` 注册表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CowVariant {
-    #[default]
-    Temperate,
-    Warm,
-    Cold,
-}
-
-impl CowVariant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Temperate => "minecraft:temperate",
-            Self::Warm => "minecraft:warm",
-            Self::Cold => "minecraft:cold",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Temperate, Self::Warm, Self::Cold]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    /// 注册表里的下标（`cow_variant` 按名字排序：cold、temperate、warm），同步元数据用。
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Cold => 0,
-            Self::Temperate => 1,
-            Self::Warm => 2,
-        }
-    }
-}
-
-/// 牛的叫声，`cow_sound_variant` 注册表。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CowSoundVariant {
-    #[default]
-    Classic,
-    Moody,
-}
-
-impl CowSoundVariant {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:classic",
-            Self::Moody => "minecraft:moody",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Classic, Self::Moody]
-            .into_iter()
-            .find(|variant| variant.name() == name)
-    }
-
-    /// 注册表里的下标（`cow_sound_variant` 按名字排序），同步元数据用。
-    pub const fn registry_id(self) -> i32 {
-        match self {
-            Self::Classic => 0,
-            Self::Moody => 1,
-        }
-    }
-
-    /// `CowSoundVariant.ambientSound`。
-    pub const fn ambient(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.ambient",
-            Self::Moody => "minecraft:entity.cow_moody.ambient",
-        }
-    }
-
-    /// `CowSoundVariant.hurtSound`。
-    pub const fn hurt(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.hurt",
-            Self::Moody => "minecraft:entity.cow_moody.hurt",
-        }
-    }
-
-    /// `CowSoundVariant.deathSound`。
-    pub const fn death(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.death",
-            Self::Moody => "minecraft:entity.cow_moody.death",
-        }
-    }
-
-    /// `CowSoundVariant.stepSound`。
-    pub const fn step(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:entity.cow.step",
-            Self::Moody => "minecraft:entity.cow_moody.step",
-        }
-    }
-}
-
 /// 一种流体的跟踪器，`EntityFluidInteraction.Tracker`。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FluidTracker {
@@ -2794,8 +2727,9 @@ pub enum DeathMessageType {
     IntentionalGameDesign,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DamageKind {
+    #[default]
     Generic,
     GenericKill,
     InWall,
@@ -2961,12 +2895,131 @@ pub enum DamageKind {
     /// (`DamageSources.outOfBorder`). exhaustion 0, message_id `outsideBorder`,
     /// bypasses armour and has no knockback.
     OutsideBorder,
+    /// 点燃的营火，`minecraft:campfire`（`CampfireBlock.entityInside`）。
+    ///
+    /// A lit campfire, `minecraft:campfire` (`CampfireBlock.entityInside`).
+    Campfire,
+    /// 龙息，`minecraft:dragon_breath`。26.3 的服务端没有调用方，只有 `/damage` 和数据包用得到。
+    ///
+    /// Dragon breath, `minecraft:dragon_breath`. Nothing in the 26.3 server deals it; only `/damage`
+    /// and data packs refer to it.
+    DragonBreath,
+    /// 包新增的伤害类型，编号只在绑定的世界中有效。
+    /// A pack-added damage type whose id belongs to the bound world.
+    Pack(i32),
 }
 
 impl DamageKind {
-    /// 注册名。
-    pub const fn name(self) -> &'static str {
+    /// `damage_type` 注册表里的全部 51 种，按注册名排序（下标就是核心 ID）。
+    ///
+    /// All 51 kinds of the `damage_type` registry, sorted by registry name (the index is the core
+    /// id).
+    pub const ALL: [Self; 51] = [
+        Self::Arrow,
+        Self::BadRespawnPoint,
+        Self::Cactus,
+        Self::Campfire,
+        Self::Cramming,
+        Self::DragonBreath,
+        Self::Drown,
+        Self::DryOut,
+        Self::EnderPearl,
+        Self::Explosion,
+        Self::Fall,
+        Self::FallingAnvil,
+        Self::FallingBlock,
+        Self::FallingStalactite,
+        Self::Fireball,
+        Self::Fireworks,
+        Self::FlyIntoWall,
+        Self::Freeze,
+        Self::Generic,
+        Self::GenericKill,
+        Self::HotFloor,
+        Self::InFire,
+        Self::InWall,
+        Self::IndirectMagic,
+        Self::Lava,
+        Self::LightningBolt,
+        Self::Mace,
+        Self::Magic,
+        Self::MobAttack,
+        Self::MobAttackNoAggro,
+        Self::MobProjectile,
+        Self::OnFire,
+        Self::OutOfWorld,
+        Self::OutsideBorder,
+        Self::PlayerAttack,
+        Self::PlayerExplosion,
+        Self::SonicBoom,
+        Self::Spear,
+        Self::Spit,
+        Self::Stalagmite,
+        Self::Starve,
+        Self::Sting,
+        Self::SulfurCubeHot,
+        Self::SweetBerryBush,
+        Self::Thorns,
+        Self::Thrown,
+        Self::Trident,
+        Self::UnattributedFireball,
+        Self::WindCharge,
+        Self::Wither,
+        Self::WitherSkull,
+    ];
+
+    /// 读取当前世界里的注册名，核心类型直接借用静态键。
+    /// Read the bound registry name, borrowing static keys for core types.
+    pub fn name(self) -> std::borrow::Cow<'static, str> {
+        if let Self::Pack(id) = self {
+            return mc_bamboo_data::keyed::key(mc_bamboo_data::keyed::DAMAGE_TYPE, id)
+                .unwrap_or_default();
+        }
+        std::borrow::Cow::Borrowed(self.core_key())
+    }
+
+    /// 当前世界的网络和标签编号。 / Network and tag id in the current world.
+    pub fn registry_id(self) -> Option<i32> {
         match self {
+            Self::Pack(id) => Some(id),
+            _ => mc_bamboo_data::damage_type_id(self.core_key()),
+        }
+    }
+
+    /// 按当前世界的编号解析物品组件。 / Resolve an item component by world id.
+    pub fn from_id(id: i32) -> Option<Self> {
+        use mc_bamboo_data::keyed;
+        if let Some(core) = keyed::to_core(keyed::DAMAGE_TYPE, id) {
+            Self::ALL.get(core as usize).copied()
+        } else {
+            ((id as usize) < keyed::count(keyed::DAMAGE_TYPE)).then_some(Self::Pack(id))
+        }
+    }
+
+    /// 按完整注册名或省略默认命名空间的路径查找。
+    /// Resolve a full key or a path in the default namespace.
+    pub fn from_key(key: &str) -> Option<Self> {
+        if let Some(core) = Self::by_name(key.strip_prefix("minecraft:").unwrap_or(key)) {
+            return Some(core);
+        }
+        let id = mc_bamboo_data::damage_type_id(key)?;
+        Self::from_id(id)
+    }
+
+    fn with_definition<T>(
+        self,
+        read: impl FnOnce(&mc_bamboo_data::keyed::DamageType) -> T,
+    ) -> Option<T> {
+        use mc_bamboo_data::keyed;
+        match self {
+            Self::Pack(id) => keyed::with_damage_type_id(id, read),
+            _ => keyed::with_damage_type(self.core_key(), read),
+        }
+    }
+
+    const fn core_key(self) -> &'static str {
+        match self {
+            Self::Pack(_) => "",
             Self::Generic => "minecraft:generic",
             Self::GenericKill => "minecraft:generic_kill",
             Self::InWall => "minecraft:in_wall",
@@ -3016,6 +3069,8 @@ impl DamageKind {
             Self::FallingBlock => "minecraft:falling_block",
             Self::FallingStalactite => "minecraft:falling_stalactite",
             Self::OutsideBorder => "minecraft:outside_border",
+            Self::Campfire => "minecraft:campfire",
+            Self::DragonBreath => "minecraft:dragon_breath",
         }
     }
 
@@ -3031,6 +3086,95 @@ impl DamageKind {
             Self::BadRespawnPoint => DeathMessageType::IntentionalGameDesign,
             _ => DeathMessageType::Default,
         }
+    }
+
+    /// 官方数据包里这种伤害的 `effects`（玩家受伤时的声音）。
+    ///
+    /// The `effects` of this damage in the official data pack (the sound of a hurt player).
+    pub const fn core_effects(self) -> mc_bamboo_data::keyed::DamageEffects {
+        use mc_bamboo_data::keyed::DamageEffects;
+        match self {
+            Self::Drown => DamageEffects::Drowning,
+            Self::Freeze => DamageEffects::Freezing,
+            Self::OnFire
+            | Self::InFire
+            | Self::Campfire
+            | Self::Lava
+            | Self::HotFloor
+            | Self::Fireball
+            | Self::UnattributedFireball
+            | Self::SulfurCubeHot => DamageEffects::Burning,
+            Self::SweetBerryBush => DamageEffects::Poking,
+            Self::Thorns => DamageEffects::Thorns,
+            _ => DamageEffects::Hurt,
+        }
+    }
+
+    /// 写死在代码里的核心定义，和官方数据包的 `damage_type/*.json` 相同。
+    ///
+    /// The core definition written in code, equal to `damage_type/*.json` of the official pack.
+    pub fn core_definition(self) -> mc_bamboo_data::keyed::DamageType {
+        use mc_bamboo_data::keyed::{DamageScaling, DamageType, DeathMessage};
+        DamageType {
+            message_id: self.message_id().to_owned(),
+            scaling: if self.scales_with_difficulty() {
+                DamageScaling::Always
+            } else {
+                DamageScaling::WhenCausedByLivingNonPlayer
+            },
+            exhaustion: self.exhaustion(),
+            effects: self.core_effects(),
+            death_message: match self.death_message_type() {
+                DeathMessageType::Default => DeathMessage::Default,
+                DeathMessageType::FallVariants => DeathMessage::FallVariants,
+                DeathMessageType::IntentionalGameDesign => DeathMessage::IntentionalGameDesign,
+            },
+        }
+    }
+
+    /// 当前世界里这种伤害的 `effects`：包改过伤害类型表时读包的定义。
+    ///
+    /// This damage's `effects` in the bound world: the pack definition when packs changed the
+    /// damage type table.
+    pub fn effects(self) -> mc_bamboo_data::keyed::DamageEffects {
+        self.with_definition(|def| def.effects)
+            .unwrap_or(self.core_effects())
+    }
+
+    /// 当前世界里的 `message_id`。
+    ///
+    /// The `message_id` in the bound world.
+    pub fn world_message_id(self) -> std::borrow::Cow<'static, str> {
+        self.with_definition(|def| def.message_id.clone())
+            .map_or(std::borrow::Cow::Borrowed(self.message_id()), Into::into)
+    }
+
+    /// 当前世界里的 `death_message_type`。
+    ///
+    /// The `death_message_type` in the bound world.
+    pub fn world_death_message_type(self) -> DeathMessageType {
+        use mc_bamboo_data::keyed::DeathMessage;
+        self.with_definition(|def| match def.death_message {
+            DeathMessage::Default => DeathMessageType::Default,
+            DeathMessage::FallVariants => DeathMessageType::FallVariants,
+            DeathMessage::IntentionalGameDesign => DeathMessageType::IntentionalGameDesign,
+        })
+        .unwrap_or(self.death_message_type())
+    }
+
+    /// 当前世界里的 `exhaustion`。
+    ///
+    /// The `exhaustion` in the bound world.
+    pub fn world_exhaustion(self) -> f32 {
+        self.with_definition(|def| def.exhaustion)
+            .unwrap_or(self.exhaustion())
+    }
+
+    /// 当前世界里的 `scaling`；没改时按写死的核心定义。
+    ///
+    /// The `scaling` in the bound world; the core definition written in code when unchanged.
+    pub fn world_scaling(self) -> Option<mc_bamboo_data::keyed::DamageScaling> {
+        self.with_definition(|def| def.scaling)
     }
 
     /// `DamageTypeTags.IS_FALL`：摔落伤害（`minecraft:fall` 和 `minecraft:ender_pearl`）。
@@ -3083,7 +3227,7 @@ impl DamageKind {
             Self::LightningBolt => "lightningBolt",
             Self::SulfurCubeHot => "sulfurCubeHot",
             Self::BadRespawnPoint => "badRespawnPoint",
-            Self::WindCharge => "windCharge",
+            Self::WindCharge => "mob",
             Self::SonicBoom => "sonic_boom",
             Self::Mace => "mace_smash",
             Self::Spear => "spear",
@@ -3092,6 +3236,9 @@ impl DamageKind {
             Self::FallingBlock => "fallingBlock",
             Self::FallingStalactite => "fallingStalactite",
             Self::OutsideBorder => "outsideBorder",
+            Self::Campfire => "inFire",
+            Self::DragonBreath => "dragonBreath",
+            Self::Pack(_) => "generic",
         }
     }
 
@@ -3099,58 +3246,9 @@ impl DamageKind {
     ///
     /// Finds a kind by its short official name. Unknown names return `None`.
     pub fn by_name(name: &str) -> Option<Self> {
-        let all = [
-            Self::Generic,
-            Self::GenericKill,
-            Self::InWall,
-            Self::Cramming,
-            Self::Drown,
-            Self::OnFire,
-            Self::InFire,
-            Self::Lava,
-            Self::HotFloor,
-            Self::Cactus,
-            Self::SweetBerryBush,
-            Self::Fall,
-            Self::Stalagmite,
-            Self::FlyIntoWall,
-            Self::Freeze,
-            Self::OutOfWorld,
-            Self::PlayerAttack,
-            Self::MobAttack,
-            Self::MobAttackNoAggro,
-            Self::Arrow,
-            Self::Trident,
-            Self::Spit,
-            Self::Sting,
-            Self::Thrown,
-            Self::Starve,
-            Self::Thorns,
-            Self::Magic,
-            Self::IndirectMagic,
-            Self::Wither,
-            Self::WitherSkull,
-            Self::MobProjectile,
-            Self::Fireball,
-            Self::UnattributedFireball,
-            Self::Explosion,
-            Self::DryOut,
-            Self::PlayerExplosion,
-            Self::EnderPearl,
-            Self::LightningBolt,
-            Self::SulfurCubeHot,
-            Self::BadRespawnPoint,
-            Self::SonicBoom,
-            Self::Mace,
-            Self::Spear,
-            Self::Fireworks,
-            Self::FallingAnvil,
-            Self::FallingBlock,
-            Self::FallingStalactite,
-            Self::OutsideBorder,
-        ];
-        all.into_iter()
-            .find(|kind| kind.name().strip_prefix("minecraft:") == Some(name))
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.core_key().strip_prefix("minecraft:") == Some(name))
     }
 
     /// `#no_knockback`。
@@ -3227,7 +3325,7 @@ impl DamageKind {
     ///
     /// The shared hot-path entry that reads a `minecraft:damage_type` tag by name.
     pub fn in_tag(self, tag: &str) -> bool {
-        let Some(id) = mc_bamboo_data::damage_type_id(self.name()) else {
+        let Some(id) = self.registry_id() else {
             return false;
         };
         mc_bamboo_data::in_tag("minecraft:damage_type", tag, id)
@@ -3266,6 +3364,7 @@ impl DamageKind {
             | Self::PlayerExplosion
             | Self::Cactus
             | Self::InFire
+            | Self::Campfire
             | Self::Lava
             | Self::HotFloor
             | Self::SweetBerryBush
@@ -3309,7 +3408,7 @@ impl DamageKind {
 
 /// 一次伤害的来源，`DamageSource`。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DamageSource {
+pub struct DamageSource<Program = crate::enchantment::killer::ValueProgram> {
     pub kind: DamageKind,
     /// `getEntity()`：造成伤害的实体，也是 `DamageEvent` 的 `source_cause`。
     pub attacker: Option<EntityUid>,
@@ -3346,19 +3445,24 @@ pub struct DamageSource {
     /// armour-reduction fraction by `modifyArmorEffectiveness`. The hurt path
     /// adds it to `effective/25` and clamps to [0,1]. Defaults to 0.
     pub armor_effectiveness: f32,
-    /// 火矢命中时，在受伤判定前尝试点燃目标的刻数。
+    /// 火矢或小火球命中玩家时，在受伤判定前尝试点燃目标的刻数。
     ///
-    /// If nonzero, a flaming arrow tries to ignite the target before damage.
+    /// Ignition before damage from a flaming arrow or a small fireball hitting a player.
     pub arrow_ignite_ticks: i32,
     /// 箭命中后 `AbstractArrow.doKnockback` 用的附魔强度。
     ///
     /// Enchantment strength for the post-hit `AbstractArrow.doKnockback`.
-    pub arrow_punch: i32,
+    pub arrow_punch: f32,
     /// 攻击者是驯服的狼时它主人的 UUID：`resolvePlayerResponsibleForDamage` 记到主人头上。
     ///
     /// The owner of a tamed wolf attacker, credited as the responsible player.
     pub owner_credit: Option<[u8; 16]>,
-    pub(super) looting_level: i32,
+    /// 攻击者装备上的 `equipment_drops` 效果（原版抢夺），命中时求好条件。
+    /// The attacker's `equipment_drops` effects (vanilla Looting), conditions fixed at the hit.
+    pub drop_chance: Program,
+    /// 攻击者装备上的 `mob_experience` 效果，命中时求好条件。
+    /// The attacker's `mob_experience` effects, conditions fixed at the hit.
+    pub mob_experience: Program,
     /// 攻击者的实体类型（注册表 ID）。打人的生物自己正在 tick、不在实体表里，战利品表的
     /// `source_entity` 条件（青蛙吃史莱姆）查不到它，就靠这个。
     ///
@@ -3372,7 +3476,12 @@ pub struct DamageSource {
     /// The frog variant when the attacker is a frog: like [`Self::attacker_type`], a ticking
     /// frog is absent from the entity table, so the magma-cube loot table's `source_entity`
     /// component condition (`frog/variant` picks the froglight) relies on it.
-    pub attacker_frog_variant: Option<frog::Variant>,
+    ///
+    /// 存的是品种 ID 加一，占两个字节，伤害源不变大（大脑记忆内联它）；读写走
+    /// [`Self::attacker_frog_variant`] / [`Self::set_attacker_frog_variant`]。
+    /// Holds the variant id plus one in two bytes so the damage source does not grow (brain
+    /// memories inline it); use [`Self::attacker_frog_variant`] / [`Self::set_attacker_frog_variant`].
+    pub attacker_frog_variant_plus_one: Option<std::num::NonZeroU16>,
     /// 来源是闪电苦力怕的爆炸（`DamageSources.explosion(creeper, creeper)` 且
     /// `isPowered()`）：受害者死时先走 `Creeper.killedEntity` 掉头颅。
     ///
@@ -3391,6 +3500,9 @@ pub struct DamageSource {
     /// Whether the attacker of `Zombie.killedEntity` is a zombie. Callers fill it
     /// for external damage sources (arrows, players, commands).
     pub attacker_is_zombie: bool,
+    /// 僵尸感染村民时，事件 1026 看攻击者的静音标志。
+    /// The attacking zombie's silence controls infection event 1026.
+    pub zombie_silent: bool,
     /// `getEntity()` 是不是 `LivingEntity`。几乎所有带造成者的伤害都是；下落方块
     /// 是例外：它自己既是直接实体又是造成者（`DamageSources.source(type, entity)`），
     /// 受害者不能把它记成 `lastHurtByMob`。
@@ -3427,7 +3539,7 @@ pub struct DamageSource {
     /// The direct entity's type (registry id). The projectile is inside its impact
     /// command and absent from the entity table, so loot `direct_entity` conditions (the
     /// ghast's disc) and the ghast's reflected-fireball check read this.
-    pub direct_type: Option<i32>,
+    pub direct_type_plus_one: Option<std::num::NonZeroI32>,
     /// 官方在这一下之后会不会接着跑 `EnchantmentHelper.doPostAttackEffects`（近战、投射物
     /// 命中）。打玩家的伤害延后到效果阶段落地时，落地那一方看它补跑被打者一侧的附魔效果
     /// （荆棘）和攻击者武器的效果；当场落地的路径自己跑，不看它。
@@ -3473,8 +3585,78 @@ impl PostAttack {
     }
 }
 
+impl<Program> DamageSource<Program> {
+    /// 直接实体的类型。加一编码给受伤记忆里的伤害类型编号留位置。
+    /// The direct entity type, offset by one to leave room for the damage id in hurt memories.
+    pub fn direct_type(&self) -> Option<i32> {
+        self.direct_type_plus_one
+            .and_then(|id| id.get().checked_sub(1))
+    }
+
+    /// 记录直接实体的类型。 / Remember the direct entity type.
+    pub fn set_direct_type(&mut self, id: i32) {
+        self.direct_type_plus_one = id.checked_add(1).and_then(std::num::NonZeroI32::new);
+    }
+}
+
 impl DamageSource {
-    /// 没有攻击者的环境伤害。
+    /// 受伤记忆不参与死亡结算，省去攻击者的两段值效果。
+    /// Hurt memories never settle a death, so omit both killer programs.
+    fn remembered(self) -> DamageSource<()> {
+        DamageSource {
+            drop_chance: (),
+            mob_experience: (),
+            kind: self.kind,
+            attacker: self.attacker,
+            direct: self.direct,
+            attacker_is_player: self.attacker_is_player,
+            creative_player: self.creative_player,
+            position: self.position,
+            projectile_motion: self.projectile_motion,
+            raw_position: self.raw_position,
+            sprint_yaw: self.sprint_yaw,
+            attacker_uuid: self.attacker_uuid,
+            attacker_may_build: self.attacker_may_build,
+            scale_when_non_player: self.scale_when_non_player,
+            weapon: self.weapon,
+            armor_effectiveness: self.armor_effectiveness,
+            arrow_ignite_ticks: self.arrow_ignite_ticks,
+            arrow_punch: self.arrow_punch,
+            owner_credit: self.owner_credit,
+            attacker_type: self.attacker_type,
+            attacker_frog_variant_plus_one: self.attacker_frog_variant_plus_one,
+            charged_creeper: self.charged_creeper,
+            villager_conversion_roll: self.villager_conversion_roll,
+            attacker_is_zombie: self.attacker_is_zombie,
+            zombie_silent: self.zombie_silent,
+            causing_living: self.causing_living,
+            disable_blocking_seconds: self.disable_blocking_seconds,
+            direct_piercing: self.direct_piercing,
+            thrown_potion: self.thrown_potion,
+            direct_type_plus_one: self.direct_type_plus_one,
+            post_attack: self.post_attack,
+        }
+    }
+
+    /// 攻击者青蛙的品种 ID（`frog_variant` 表）。
+    ///
+    /// The attacking frog's variant id (`frog_variant` table).
+    pub fn attacker_frog_variant(&self) -> Option<i32> {
+        self.attacker_frog_variant_plus_one
+            .map(|id| i32::from(id.get()) - 1)
+    }
+
+    /// 记下攻击者青蛙的品种 ID；装不进两个字节的 ID 当作没有。
+    ///
+    /// Record the attacking frog's variant id; an id that does not fit two bytes counts as absent.
+    pub fn set_attacker_frog_variant(&mut self, id: i32) {
+        self.attacker_frog_variant_plus_one = id
+            .checked_add(1)
+            .and_then(|id| u16::try_from(id).ok())
+            .and_then(std::num::NonZeroU16::new);
+    }
+
+    /// 没有攻击者的环境伤害。 / Environmental damage with no attacker.
     pub const fn environment(kind: DamageKind) -> Self {
         Self {
             kind,
@@ -3492,19 +3674,21 @@ impl DamageSource {
             weapon: None,
             armor_effectiveness: 0.0,
             arrow_ignite_ticks: 0,
-            arrow_punch: 0,
+            arrow_punch: 0.0,
             owner_credit: None,
-            looting_level: 0,
+            drop_chance: crate::enchantment::killer::ValueProgram::EMPTY,
+            mob_experience: crate::enchantment::killer::ValueProgram::EMPTY,
             attacker_type: None,
-            attacker_frog_variant: None,
+            attacker_frog_variant_plus_one: None,
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
-            direct_type: None,
+            direct_type_plus_one: None,
             post_attack: PostAttack::No,
         }
     }
@@ -3553,7 +3737,7 @@ impl DamageSource {
     ///
     /// Adds to the ordinary damage knockback; this is the separate post-hit arrow push.
     pub fn arrow_push(&self, resistance: f64) -> Option<Vec3> {
-        if self.arrow_punch <= 0 {
+        if self.arrow_punch <= 0.0 {
             return None;
         }
         let movement = self
@@ -3614,7 +3798,8 @@ impl DamageSource {
     /// Capture the causing player's UUID and their main-hand Looting at impact.
     pub(crate) fn with_player_mob_attack(mut self, player: PlayerMobAttack) -> Self {
         self.attacker_uuid = Some(player.uuid);
-        self.looting_level = player.looting;
+        self.drop_chance = player.drop_chance;
+        self.mob_experience = player.mob_experience;
         self.attacker_may_build = player.may_build;
         self
     }
@@ -3637,27 +3822,40 @@ impl DamageSource {
             weapon: None,
             armor_effectiveness: 0.0,
             arrow_ignite_ticks: 0,
-            arrow_punch: 0,
+            arrow_punch: 0.0,
             owner_credit: None,
-            looting_level: 0,
+            drop_chance: crate::enchantment::killer::ValueProgram::EMPTY,
+            mob_experience: crate::enchantment::killer::ValueProgram::EMPTY,
             attacker_type: None,
-            attacker_frog_variant: None,
+            attacker_frog_variant_plus_one: None,
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
-            direct_type: None,
+            direct_type_plus_one: None,
             post_attack: PostAttack::No,
         }
     }
 
     /// `DamageSource.scalesWithDifficulty()`：`always` 恒缩放，
-    /// `when_caused_by_living_non_player` 只在造成者是非玩家生物时缩放。
-    pub const fn scales_with_difficulty(self) -> bool {
-        self.kind.scales_with_difficulty() || self.scale_when_non_player
+    /// `when_caused_by_living_non_player` 只在造成者是非玩家生物时缩放，`never` 不缩放。
+    /// 包改过伤害类型表时按本世界的 `scaling`。
+    ///
+    /// `DamageSource.scalesWithDifficulty()`: `always` always scales,
+    /// `when_caused_by_living_non_player` only with a living non-player cause, `never` never. A
+    /// world whose packs changed the damage type table uses its own `scaling`.
+    pub fn scales_with_difficulty(self) -> bool {
+        use mc_bamboo_data::keyed::DamageScaling;
+        match self.kind.world_scaling() {
+            Some(DamageScaling::Always) => true,
+            Some(DamageScaling::Never) => false,
+            Some(DamageScaling::WhenCausedByLivingNonPlayer) => self.scale_when_non_player,
+            None => self.kind.scales_with_difficulty() || self.scale_when_non_player,
+        }
     }
 }
 
@@ -3667,7 +3865,10 @@ impl DamageSource {
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerMobAttack {
     pub uuid: [u8; 16],
-    pub looting: i32,
+    /// 装备上的 `equipment_drops` 效果。 / The equipment's `equipment_drops` effects.
+    pub drop_chance: crate::enchantment::killer::ValueProgram,
+    /// 装备上的 `mob_experience` 效果。 / The equipment's `mob_experience` effects.
+    pub mob_experience: crate::enchantment::killer::ValueProgram,
     /// `Player.getAbilities().mayBuild`。
     pub may_build: bool,
 }
@@ -3705,6 +3906,8 @@ pub struct MobDeathLoot {
     /// The block an enderman carries: `dropCustomDeathLoot` drops it with a fake
     /// silk-touch tool.
     pub carried: Option<crate::state::BlockState>,
+    /// 包改了末影人掉落的工具附魔时才有。 / The tool when packs changed enderman drops.
+    pub carried_tool: Option<Box<mc_bamboo_protocol::item::ItemStack>>,
     /// `Raider.isCaptain()`：是巡逻队长并且头上戴着灾厄旗帜。掠夺者的战利品表按它掉不祥之瓶。
     ///
     /// `Raider.isCaptain()`: a patrol leader wearing the ominous banner. The pillager loot
@@ -3722,7 +3925,10 @@ pub struct EntityLootRequest {
     pub kind: MobType,
     pub origin: Vec3,
     pub wool: u8,
-    pub variant: CowVariant,
+    /// 花色在这种动物花色表里的 ID（[`farm_variant`]）。
+    ///
+    /// The coat id in this animal's coat table ([`farm_variant`]).
+    pub variant: i32,
     pub tool: Option<mc_bamboo_protocol::item::ItemStack>,
 }
 
@@ -3766,6 +3972,7 @@ impl MobDeathLoot {
             recent_player: mob.last_hurt_by_player_ref.filter(|_| credited),
             recent_player_id: mob.last_hurt_by_player.filter(|_| credited),
             carried: mob.enderman.carried,
+            carried_tool: None,
             captain: mob.mob_type.is_raider() && raider::is_captain(mob),
         }
     }
@@ -3834,7 +4041,14 @@ pub struct Mob {
     ///
     /// `activeEffects`. Relative countdowns only; moved with the entity row.
     pub effects: EffectMap,
+    /// 当前挥手的重启限制。 / Restart window of the current swing.
+    pub swing: swing::SwingState,
     pub attributes: Attributes,
+    /// 身上插着的箭（`DATA_ARROW_COUNT_ID`）及其移除计时，和蜂针同一套计时。
+    ///
+    /// Arrows stuck in the body (`DATA_ARROW_COUNT_ID`) and their removal timer, timed like
+    /// the stingers.
+    pub arrows: bee::Stingers,
     /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
     pub stingers: bee::Stingers,
     pub health: f32,
@@ -3847,6 +4061,9 @@ pub struct Mob {
     /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
     pub shift_key_down: bool,
     pub last_hurt: f32,
+    /// 实际扣血前的伤害原始位。 / Raw damage bits just before health subtraction.
+    #[cfg(feature = "oracle-samples")]
+    pub combat_damage_bits: u32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
     pub last_damage_stamp: i64,
@@ -3884,7 +4101,7 @@ pub struct Mob {
     /// `activeLocationDependentEnchantments`：每个 `location_changed` 效果的激活状态。
     ///
     /// `activeLocationDependentEnchantments`: active state of each location effect.
-    pub active_location_effects: enchantment_effects::ActiveLocationEffects,
+    pub active_location_effects: crate::enchantment::location::ActiveLocationEffects,
     pub last_climbable_pos: Option<BlockPos>,
     pub(crate) in_block_state: Option<(BlockPos, crate::BlockState)>,
     pub fall_flying: bool,
@@ -3987,8 +4204,15 @@ pub struct Mob {
     pub age_locked: bool,
     pub in_love: i32,
     pub love_cause: Option<[u8; 16]>,
-    pub variant: CowVariant,
-    pub sound_variant: CowSoundVariant,
+    /// 牛、猪、鸡的花色：各自花色表里当前世界的 ID（[`farm_variant`]）。
+    ///
+    /// The coat of cows, pigs and chickens: the bound world's id in each coat table
+    /// ([`farm_variant`]).
+    pub variant: i32,
+    /// 牛（和哞菇）的叫声：`cow_sound_variant` 里的 ID。
+    ///
+    /// The voice of cows (and mooshrooms): an id in `cow_sound_variant`.
+    pub sound_variant: i32,
     pub rabbit: rabbit::Rabbit,
     pub fox: fox::Fox,
     /// `TamableAnimal` 的驯服状态（只有可驯服的种类用）。
@@ -3997,7 +4221,10 @@ pub struct Mob {
     pub tame: tame::Tamable,
     pub(crate) owned_combat: Option<Box<tame::combat::History>>,
     pub wolf: wolf::Wolf,
-    pub pig_sound_variant: pig::SoundVariant,
+    /// 猪的叫声：`pig_sound_variant` 里的 ID。
+    ///
+    /// The pig's voice: an id in `pig_sound_variant`.
+    pub pig_sound_variant: i32,
     /// 猪和炽足兽的 `ItemBasedSteering`（两者同一个类，同步给客户端的都是 `DATA_BOOST_TIME`）。
     ///
     /// The pig's and strider's `ItemBasedSteering` (the same class; both sync
@@ -4015,7 +4242,7 @@ pub struct Mob {
     /// 鸡的叫声变种和下蛋倒计时 `eggTime`。
     ///
     /// The chicken sound variant and `eggTime` countdown.
-    pub chicken_sound_variant: chicken::SoundVariant,
+    pub chicken_sound_variant: i32,
     pub egg_time: i32,
     /// `Chicken.isChickenJockey`：鸡骑士的坐骑不会自然消失，存档写 `IsChickenJockey`。
     ///
@@ -4213,15 +4440,15 @@ pub struct Mob {
     /// `Entity.needsSync`: `jumpFromGround` fired this tick, so the move packets carry velocity.
     pub needs_sync: bool,
     /// 上一次同步之后被击退过（`LivingEntity.knockback` 里的 `needsSync = true`）。受伤常常
-    /// 发生在生物自己的一刻之外，所以先记在这里，下一刻开头并进 `needs_sync`。不存档。
+    /// 发生在生物自己的一刻之外，由接下来的生物刻或跟踪同步先到者消费。不存档。
     ///
     /// Knocked back since the last sync (`needsSync = true` in `LivingEntity.knockback`).
-    /// Hits often land outside the mob's own tick, so the flag waits here and is folded
-    /// into `needs_sync` at the start of the next tick. Not saved.
+    /// Consumed by the next mob tick or tracking pass, whichever comes first. Not saved.
     pub knockback_sync: bool,
     /// `hurtMarked`：速度要强制同步一次。
     pub hurt_marked: bool,
-    /// 这一刻 `BreedGoal` 决定生小牛；`living::tick` 在把 `kind` 放回实体之后落地。
+    /// 目标选择器跑完后在同一刻处理的繁殖对象。
+    /// Breeding partner to process after the goal selector in this tick.
     pub pending_breed: Option<EntityUid>,
     /// 这一刻刚被 `ejectPassengers` 甩下来的乘客，供同一刻的 `push_entities` 跳过
     /// （官方甩人时同步把骑手挪到载具旁边，Bamboo 的 `riding::tick` 在实体阶段后才挪）。
@@ -4347,6 +4574,13 @@ pub struct Mob {
 /// 要发给客户端的一次生物事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobEvent {
+    /// 已通过动画间隔检查的挥手，包内保留组件的原时长。
+    /// An accepted swing, with the original component duration on the wire.
+    Swing {
+        hand: mc_bamboo_core::Hand,
+        animation: mc_bamboo_protocol::packet::play::SwingAnimationType,
+        duration: i32,
+    },
     /// 有主人的可驯服动物死亡，交给游戏层生成死亡消息。
     /// An owned tame animal died; the game layer renders its death message.
     OwnerDeathMessage(Box<tame::combat::Death>),
@@ -4418,15 +4652,35 @@ pub enum MobEvent {
         speed: f32,
         count: i32,
     },
+    /// 三个轴各带速度、`ALTERNATIVE_WITH_SPEED` 随机化的粒子：
+    /// `sendParticles(particle, x, y, z, count, dx, dy, dz, xSpeed, ySpeed, zSpeed,
+    /// ALTERNATIVE_WITH_SPEED)`。`spell` 是 `SpellParticleOption` 的颜色和强度，简单粒子为
+    /// `None`。
+    ///
+    /// A particle with per-axis speeds and `ALTERNATIVE_WITH_SPEED` randomization. `spell` is
+    /// the colour and power of a `SpellParticleOption`; `None` for simple particles.
+    AlternativeParticles {
+        particle: i32,
+        spell: Option<(i32, f32)>,
+        position: Vec3,
+        offset: Vec3,
+        speed: [f32; 3],
+        count: i32,
+    },
     /// 细雪里的雪花粒子（`PowderSnowBlock.entityInside`），发给所在方块中心离粒子不到 32 格的
     /// 玩家。
     ///
     /// A snowflake in powder snow (`PowderSnowBlock.entityInside`), for players whose block
     /// centre is within 32 blocks.
     Snowflake(crate::entity::powder_snow::Snowflake),
-    /// 玩家音源（`SoundSource.PLAYERS`）的音效，比如给羊染色。
+    /// `Level.playSound(except, entity, ...)`：由世界播放、跟随实体的声音，不受实体静音标志
+    /// 影响。位置只决定听距，客户端按实体编号播放。
+    /// A world sound attached to an entity, independent of the silent flag. The position
+    /// determines the audience. Clients follow the entity by id.
+    EntitySound(crate::level::EntitySound),
+    /// 玩家音源（`SoundSource.PLAYERS`）的坐标音效。
     ///
-    /// A sound in the player category, such as dyeing a sheep.
+    /// A positional sound in the player category.
     PlayerSound { sound: &'static str, position: Vec3 },
     /// 同上，但带音量：弩的装填音效是 `SoundSource.PLAYERS`、音量 0.5。
     ///
@@ -4448,9 +4702,69 @@ pub enum MobEvent {
         hostile: bool,
         seed: Option<i64>,
     },
+    /// 不在注册表里的内联音效（`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`），比如自定义可消耗物品的吃喝声和 `play_sound`。
+    ///
+    /// An inline sound event outside the registry (`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`), such as a custom consumable's eating sound and `play_sound`.
+    InlineSound {
+        location: String,
+        /// `fixed_range`：有值时只有这个距离内听得见。 / Audible only within it when set.
+        fixed_range: Option<f32>,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        hostile: bool,
+    },
 }
 
-/// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
+impl MobEvent {
+    /// 当成「某处的一个音效」看时的内容：位置音效和挂在实体上的音效都算，供只看声音本身的
+    /// 对拍和重放用。
+    ///
+    /// The event seen as "a sound somewhere": both positioned and entity-attached sounds,
+    /// for oracles and replays that only look at the sound itself.
+    pub fn heard(
+        &self,
+    ) -> Option<(
+        &'static str,
+        mc_bamboo_data::sounds::SoundSource,
+        Vec3,
+        f32,
+        f32,
+    )> {
+        use mc_bamboo_data::sounds;
+        match *self {
+            Self::Sound {
+                sound,
+                volume,
+                pitch,
+                position,
+                hostile,
+                ..
+            } => Some((
+                sound,
+                if hostile {
+                    sounds::HOSTILE
+                } else {
+                    sounds::NEUTRAL
+                },
+                position,
+                volume,
+                pitch,
+            )),
+            Self::EntitySound(event) => Some((
+                sounds::SOUND_EVENTS.get(event.sound as usize)?.name,
+                event.source,
+                event.origin,
+                event.volume,
+                event.pitch,
+            )),
+            _ => None,
+        }
+    }
+}
+
 impl Mob {
     pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
         if !crate::entity::hooks::active(crate::entity::hooks::TARGET)
@@ -4698,7 +5012,7 @@ impl Mob {
             // alongside the brain.
             MobType::Tadpole => fish::goals(mob_type),
             MobType::Phantom => phantom::goals(),
-            MobType::ZombieHorse => GoalSelector::default(),
+            MobType::ZombieHorse => equine::goals(mob_type, &mut navigation),
             MobType::SkeletonHorse => {
                 // `AbstractHorse.registerGoals` 的公共表 + `SkeletonHorse.addBehaviourGoals` 空覆写；
                 // `setTrap` 再把 `SkeletonTrapGoal` 挂上。
@@ -4821,12 +5135,7 @@ impl Mob {
             }
             MobType::ZombifiedPiglin => zombified_piglin::targets(),
             MobType::Slime | MobType::MagmaCube => slime::targets(),
-            MobType::SulfurCube => GoalSelector::default(),
-            MobType::Creaking => GoalSelector::from_goals(vec![goals::WrappedGoal {
-                priority: 1,
-                goal: goals::Goal::nearest_target(goals::TargetType::Player),
-                running: false,
-            }]),
+            MobType::SulfurCube | MobType::Creaking => GoalSelector::default(),
             MobType::Drowned => drowned::targets(),
             MobType::Witch => witch::targets(),
             MobType::Phantom => phantom::target_goals(),
@@ -4889,7 +5198,9 @@ impl Mob {
             tags: Vec::new(),
             passthrough: Vec::new(),
             effects: EffectMap::new(),
+            swing: swing::SwingState::default(),
             attributes,
+            arrows: bee::Stingers::default(),
             stingers: bee::Stingers::default(),
             health,
             dead: false,
@@ -4899,6 +5210,8 @@ impl Mob {
             damage_cooldown: 0,
             shift_key_down: false,
             last_hurt: 0.0,
+            #[cfg(feature = "oracle-samples")]
+            combat_damage_bits: 0,
             last_damage_source: None,
             last_damage_stamp: 0,
             skip_drop_experience: false,
@@ -4923,7 +5236,7 @@ impl Mob {
             y_body_rot: 0.0,
             y_body_rot_o: 0.0,
             last_pos: None,
-            active_location_effects: enchantment_effects::ActiveLocationEffects::default(),
+            active_location_effects: Default::default(),
             last_climbable_pos: None,
             in_block_state: None,
             fall_flying: false,
@@ -4991,7 +5304,9 @@ impl Mob {
                 MobType::Tadpole => fish::malus(),
                 // 蝙蝠直接继承 `Mob`，没有 `Animal` 的两项覆盖。
                 // Bats extend `Mob` directly, without the two `Animal` overrides.
-                MobType::Bat | MobType::Phantom | MobType::Ghast => Malus::monster(),
+                MobType::Bat | MobType::Phantom | MobType::Ghast | MobType::Creaking => {
+                    Malus::monster()
+                }
                 MobType::CopperGolem => {
                     // `CopperGolem` 构造函数的三项寻路代价。
                     // The three pathfinding maluses from the `CopperGolem` constructor.
@@ -5050,18 +5365,26 @@ impl Mob {
             age_locked: false,
             in_love: 0,
             love_cause: None,
-            variant: CowVariant::Temperate,
-            sound_variant: CowSoundVariant::Classic,
+            variant: farm_variant::default_coat(mob_type),
+            sound_variant: farm_variant::default_sound(MobType::Cow),
             rabbit: rabbit::Rabbit::default(),
             fox: fox::Fox::default(),
             tame: tame::Tamable::default(),
             owned_combat: None,
             wolf: wolf::Wolf::default(),
-            pig_sound_variant: pig::SoundVariant::Classic,
+            pig_sound_variant: if mob_type == MobType::Pig {
+                farm_variant::default_sound(MobType::Pig)
+            } else {
+                0
+            },
             pig_steering: pig::Steering::default(),
             strider_suffocating: false,
             wool: 0,
-            chicken_sound_variant: chicken::SoundVariant::Classic,
+            chicken_sound_variant: if mob_type == MobType::Chicken {
+                farm_variant::default_sound(MobType::Chicken)
+            } else {
+                0
+            },
             egg_time: 0,
             chicken_jockey: false,
             freeze_conversion: conversion::ConversionTracker::default(),
@@ -5110,7 +5433,14 @@ impl Mob {
             guardian: guardian::GuardianState::default(),
             sulfur_cube: sulfur_cube::SulfurCubeState::default(),
             creaking: creaking::CreakingState::new(),
-            nautilus: nautilus::NautilusState::default(),
+            nautilus: nautilus::NautilusState {
+                variant: if mob_type == MobType::ZombieNautilus {
+                    nautilus::default_variant()
+                } else {
+                    0
+                },
+                ..nautilus::NautilusState::default()
+            },
             sniffer: sniffer::Sniffer::default(),
             breeze: breeze::Breeze::default(),
             happy_ghast: happy_ghast::initial_state(),
@@ -5162,9 +5492,9 @@ impl Mob {
             // The trailing `setCanPickUpLoot(true)` in the `Villager` constructor.
             mob.can_pick_up_loot = true;
         }
-        if mob_type == MobType::ElderGuardian {
-            // `ElderGuardian` 构造函数：`setPersistenceRequired()`。
-            // The `ElderGuardian` constructor: `setPersistenceRequired()`.
+        if matches!(mob_type, MobType::ElderGuardian | MobType::CopperGolem) {
+            // `ElderGuardian` 和 `CopperGolem` 的构造函数：`setPersistenceRequired()`。
+            // The `ElderGuardian` and `CopperGolem` constructors: `setPersistenceRequired()`.
             mob.persistence_required = true;
         }
         if mob_type == MobType::Salmon {
@@ -5547,12 +5877,9 @@ impl Mob {
         }
     }
 
-    /// `Entity.getControllingPassenger()`：上鞍的载具由第一位乘客控制。
-    /// 官方的马、猪和骆驼都是这一条；羊驼没有鞍位，所以永远不由玩家控制。
-    ///
-    /// `Entity.getControllingPassenger()`: a saddled vehicle is controlled by its
-    /// first passenger. Vanilla horses, pigs and camels follow this rule; llamas
-    /// have no saddle slot, so a player never controls one.
+    /// 只按坐骑状态筛选第一位乘客，猪和炽足兽还须检查玩家手里的钓竿。
+    /// Filter the first passenger by mount state. Pigs and striders also require
+    /// the steering item in one of the player's hands.
     pub fn controlling_passenger(&self, first: Option<EntityUid>) -> Option<EntityUid> {
         if self.mob_type == MobType::HappyGhast {
             // `HappyGhast.getControllingPassenger`：穿了挽具、不在悬停超时、
@@ -5607,6 +5934,30 @@ impl Mob {
     }
 }
 
+/// [`MobPublic`] 最近一次生成或刷新后，是不是持有工作站的活村民（[`MobPublic::holds_job_site`]），
+/// 并且之前不是（新生成的一律算之前不是），或者工作站、职业变了。实体表把这份公开数据
+/// 放进表里时读它，决定换不换工作站戳。只是这一次刷新的结论：不参与相等比较，调试输出不带值。
+///
+/// Whether a [`MobPublic`] was, after it was last built or refreshed, a live villager
+/// holding a job site ([`MobPublic::holds_job_site`]) that was not one before (a fresh
+/// one never was) or whose job site or profession changed. The entity table reads it
+/// when the data enters the table to decide on renewing the job-site stamp. It is the
+/// verdict of that one refresh only: ignored by equality and blank in debug output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JobHolderChanged(pub(crate) bool);
+
+impl PartialEq for JobHolderChanged {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for JobHolderChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JobHolderChanged")
+    }
+}
+
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
@@ -5634,6 +5985,8 @@ pub struct MobPublic {
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
     pub attributes: Attributes,
+    /// 身上插着的箭数元数据。 / Stuck arrow count for metadata.
+    pub arrow_count: i32,
     /// 活体蜂针元数据。 / Embedded stinger count for metadata.
     pub stinger_count: i32,
     pub health: f32,
@@ -5670,8 +6023,8 @@ pub struct MobPublic {
     ///
     /// `LivingEntity.isInvulnerable()`: the NBT `Invulnerable` flag.
     pub invulnerable: bool,
-    pub variant: CowVariant,
-    pub sound_variant: CowSoundVariant,
+    pub variant: i32,
+    pub sound_variant: i32,
     pub rabbit_variant: i32,
     /// `Fox.DATA_TYPE_ID` / `DATA_FLAGS_ID` / 两个信任格。
     ///
@@ -5706,7 +6059,7 @@ pub struct MobPublic {
     pub wolf_variant: i32,
     pub wolf_sound_variant: i32,
     pub needs_sync: bool,
-    pub pig_sound_variant: pig::SoundVariant,
+    pub pig_sound_variant: i32,
     /// 猪和炽足兽的 `DATA_BOOST_TIME`。
     ///
     /// The pig's and strider's `DATA_BOOST_TIME`.
@@ -5726,7 +6079,7 @@ pub struct MobPublic {
     /// entity is split). `ride_entity_in_lava` reads it for the vehicle a player rides.
     pub in_lava: bool,
     pub wool: u8,
-    pub chicken_sound_variant: chicken::SoundVariant,
+    pub chicken_sound_variant: i32,
     /// `Armadillo.ARMADILLO_STATE` 的网络 ID。
     ///
     /// The network id of `Armadillo.ARMADILLO_STATE`.
@@ -5829,6 +6182,8 @@ pub struct MobPublic {
     pub zombie_villager_converting: bool,
     /// `Bat.DATA_ID_FLAGS`。
     pub bat_flags: u8,
+    /// 仅倒挂时保留旧盒底。 / Previous bottom while hanging.
+    pub(crate) bat_box_y: Option<f64>,
     /// `Phantom.ID_SIZE`。
     pub phantom_size: i32,
     /// 鱼的桶标记、花纹和河豚的膨胀程度。
@@ -5943,6 +6298,12 @@ pub struct MobPublic {
     ///
     /// `Mob.isPersistenceRequired()`: persistent mobs are left out of the spawn counts.
     pub persistence_required: bool,
+    /// `Mob.canPickUpLoot()`：发射器能不能把装备塞进普通生物的槽位
+    /// （`Mob.canDispenserEquipIntoSlot`）。
+    ///
+    /// `Mob.canPickUpLoot()`: whether a dispenser may put equipment into an ordinary mob's
+    /// slots (`Mob.canDispenserEquipIntoSlot`).
+    pub can_pick_up_loot: bool,
     /// 非空的装备槽，按 ordinal；配对时的 `set_equipment` 用它。
     pub equipment: Vec<(
         mc_bamboo_protocol::packet::play::EquipmentSlot,
@@ -6014,6 +6375,13 @@ pub struct MobPublic {
     ///
     /// `Mob.getLastHurtByMobTimestamp()`, likewise.
     pub last_hurt_by_mob_timestamp: i32,
+    /// `lastDamageSource.getEntity()` 是玩家时，那名玩家和 `lastDamageStamp`。
+    /// `getLastDamageSource()` 只认 40 刻内的；美西螈的 `onStopAttacking` 读它。
+    ///
+    /// The player behind `lastDamageSource.getEntity()`, with `lastDamageStamp`.
+    /// `getLastDamageSource()` only honours the last 40 ticks; read by the axolotl's
+    /// `onStopAttacking`.
+    pub last_damage_player: Option<(EntityUid, i64)>,
     /// `Hoglin.canBeHunted()`：成年且没有 `CannotBeHunted`。猪灵的
     /// `PiglinSpecificSensor` / `StartHuntingHoglin` 读它；别的生物恒假。
     ///
@@ -6036,6 +6404,11 @@ pub struct MobPublic {
     pub(crate) attributes_gen: attributes::CacheGen,
     pub(crate) effects_gen: attributes::CacheGen,
     pub(crate) equipment_gen: attributes::CacheGen,
+    /// 最近一次 [`Self::of`] 或 [`Self::refresh_from`] 的结论，见 [`JobHolderChanged`]。
+    ///
+    /// The verdict of the latest [`Self::of`] or [`Self::refresh_from`], see
+    /// [`JobHolderChanged`].
+    pub(crate) job_holder_changed: JobHolderChanged,
 }
 
 /// 会开门的生物（村民、猪灵、猪灵蛮兵、铜傀儡）当前路径的上一个 / 下一个节点，
@@ -6060,15 +6433,24 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
     let path = mob.navigation.path.as_ref()?;
     (!path.nodes.is_empty() && !path.is_done() && path.next_node_index > 0).then(|| {
         (
-            path.nodes[path.next_node_index - 1].pos(),
+            path.nodes[path.next_index() - 1].pos(),
             path.next_node_pos(),
         )
     })
 }
 
+/// [`MobPublic::last_damage_player`] 的取值。 / The value of [`MobPublic::last_damage_player`].
+fn last_damage_player(mob: &Mob) -> Option<(EntityUid, i64)> {
+    let source = mob.last_damage_source.as_ref()?;
+    if !source.attacker_is_player {
+        return None;
+    }
+    Some((source.attacker?, mob.last_damage_stamp))
+}
+
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool, passengers: &[EntityUid]) -> Self {
-        Self {
+        let mut public = Self {
             in_block_state: Default::default(),
             fall_flying: mob.fall_flying,
             look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
@@ -6081,6 +6463,7 @@ impl MobPublic {
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
             attributes: mob.attributes.clone(),
+            arrow_count: mob.arrows.count,
             stinger_count: mob.stingers.count,
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6149,6 +6532,7 @@ impl MobPublic {
             sniffer_state: mob.sniffer.state,
             sniffer_drop_seed_at_tick: mob.sniffer.drop_seed_at_tick,
             bat_flags: mob.bat.flags,
+            bat_box_y: None,
             golem_flags: if mob.mob_type == MobType::IronGolem {
                 mob.iron_golem.flags
             } else {
@@ -6184,6 +6568,7 @@ impl MobPublic {
             axolotl_from_bucket: mob.axolotl.from_bucket,
             on_fire: mob.visible_fire,
             persistence_required: mob.persistence_required,
+            can_pick_up_loot: mob.can_pick_up_loot,
             ticks_frozen: mob.ticks_frozen,
             air_supply: mob.air_supply,
             custom_name: mob.custom_name.clone(),
@@ -6246,6 +6631,7 @@ impl MobPublic {
             shulker: mob.shulker.public(),
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
+            last_damage_player: last_damage_player(mob),
             hoglin_can_be_hunted: hoglin::can_be_hunted(mob),
             hoglin_immune_to_zombification: mob.hoglin.immune_to_zombification,
             blaze_flags: mob.blaze.flags(),
@@ -6253,7 +6639,10 @@ impl MobPublic {
             attributes_gen: attributes::CacheGen(mob.attributes.generation()),
             effects_gen: attributes::CacheGen(mob.effects.generation()),
             equipment_gen: attributes::CacheGen(mob.equipment.generation()),
-        }
+            job_holder_changed: JobHolderChanged(false),
+        };
+        public.job_holder_changed.0 = public.holds_job_site();
+        public
     }
 
     /// 原地刷新公开数据：标量直接赋值，带堆的字段复用已有缓冲，
@@ -6262,7 +6651,14 @@ impl MobPublic {
     /// Refresh public data in place: assign scalars directly, reuse heap buffers
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
+    ///
+    /// 顺带记下 [`Self::job_holder_changed`]，实体表据此换工作站戳。
+    ///
+    /// Also records [`Self::job_holder_changed`], on which the entity table renews its
+    /// job-site stamp.
     pub fn refresh_from(&mut self, mob: &Mob, in_water: bool, passengers: &[EntityUid]) {
+        let held_job_site = self.holds_job_site();
+        let mut job_changed = false;
         self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
         self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
@@ -6284,6 +6680,7 @@ impl MobPublic {
                 "attributes mutated without bumping generation"
             );
         }
+        self.arrow_count = mob.arrows.count;
         self.stinger_count = mob.stingers.count;
         self.health = mob.health;
         let effects_gen = mob.effects.generation();
@@ -6376,7 +6773,7 @@ impl MobPublic {
         self.shift_key_down = mob.shift_key_down;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
-                existing.refresh_from(mob);
+                job_changed = existing.refresh_from(mob);
             } else {
                 self.villager = Some(Box::new(villager::VillagerPublic::of(mob)));
             }
@@ -6402,6 +6799,7 @@ impl MobPublic {
         self.axolotl_from_bucket = mob.axolotl.from_bucket;
         self.on_fire = mob.visible_fire;
         self.persistence_required = mob.persistence_required;
+        self.can_pick_up_loot = mob.can_pick_up_loot;
         self.ticks_frozen = mob.ticks_frozen;
         self.air_supply = mob.air_supply;
         match (&mut self.custom_name, &mob.custom_name) {
@@ -6484,10 +6882,12 @@ impl MobPublic {
         self.shulker = mob.shulker.public();
         self.last_hurt_by_mob = mob.last_hurt_by_mob;
         self.last_hurt_by_mob_timestamp = mob.last_hurt_by_mob_timestamp;
+        self.last_damage_player = last_damage_player(mob);
         self.hoglin_can_be_hunted = hoglin::can_be_hunted(mob);
         self.hoglin_immune_to_zombification = mob.hoglin.immune_to_zombification;
         self.blaze_flags = mob.blaze.flags();
         self.ghast_charging = mob.ghast.charging;
+        self.job_holder_changed.0 = self.holds_job_site() && (job_changed || !held_job_site);
     }
 
     pub fn dimensions(&self) -> (f32, f32) {
@@ -6557,6 +6957,19 @@ impl MobPublic {
 
     pub fn is_alive(&self) -> bool {
         self.health > 0.0
+    }
+
+    /// 活着、记着工作站的村民：`PoiCompetitorScan` 只可能把这样的实体当成竞争者。
+    ///
+    /// A live villager remembering a job site, the only kind of entity that
+    /// `PoiCompetitorScan` can count as a competitor.
+    pub fn holds_job_site(&self) -> bool {
+        self.mob_type == MobType::Villager
+            && self.is_alive()
+            && self
+                .villager
+                .as_deref()
+                .is_some_and(|villager| villager.job_site.is_some())
     }
 
     /// `LivingEntity.getArmorCoverPercentage()`：头、胸、腿、脚四个人形盔甲槽里非空的比例。
@@ -6679,6 +7092,17 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use mc_bamboo_data::registries::attribute;
+
+    #[test]
+    fn mob_lookup_matches_the_registry_including_unmodelled_types() {
+        let count = mc_bamboo_data::registries::entity_type::NAMES.len() as i32;
+        for id in (0..=count).chain([i32::MIN, -1, i32::MAX]) {
+            let expected = MobType::ALL
+                .into_iter()
+                .find(|kind| kind.entity_type() == id);
+            assert_eq!(MobType::by_entity_type(id), expected, "id={id}");
+        }
+    }
 
     /// `DamageKind` 的每个 `#xxx` 判断都读生成的官方标签：各挑几个在 / 不在标签里的例子。
     ///
@@ -6929,6 +7353,20 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), MobType::ALL.len());
+    }
+
+    #[test]
+    fn dimension_table_matches_each_kind_and_age_bit_for_bit() {
+        let bits = |(w, h, eye): (f32, f32, f32)| [w.to_bits(), h.to_bits(), eye.to_bits()];
+        for kind in MobType::ALL {
+            for baby in [false, true] {
+                assert_eq!(
+                    bits(kind.dimensions(baby)),
+                    bits(kind.base_dimensions(baby)),
+                    "{kind:?} baby={baby}"
+                );
+            }
+        }
     }
 
     /// 守卫者 / 远古守卫者的注册事实：新增种类时别把名字、ID、掉落表和经验填错。

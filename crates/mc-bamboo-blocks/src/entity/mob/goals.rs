@@ -29,30 +29,24 @@ pub enum Flag {
     Target = 3,
 }
 
-/// `Entity.hasControllingPassenger()`：载具不是 NoAI，第一位乘客是能控制载具的
-/// 生物（不在 `#non_controlling_rider` 里），或者上鞍载具上的玩家。官方
-/// `RandomStrollGoal.canUse` 用它当场短路，连随机数都不取。
-///
-/// Vanilla `Entity.hasControllingPassenger()`: the first passenger is a mob that
-/// can control the vehicle (or a player on a saddled vehicle). Official
-/// `RandomStrollGoal.canUse` short-circuits on it before drawing any random.
+/// 玩家按骑乘条件判定，生物骑手才检查 NoAI 和骑手标签。
+/// Players use the riding conditions. Only mob riders check NoAI and the rider tag.
 pub(super) fn has_controlling_passenger(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    if mob.no_ai {
-        return false;
-    }
     let Some(&first) = me.passengers.first() else {
         return false;
     };
-    if mob
-        .controlling_passenger(me.passengers.first().copied())
-        .is_some()
-    {
-        return true;
+    if first < crate::entity::FIRST_ENTITY_ID {
+        return super::living::controlling_player(me, mob, ctx).is_some();
     }
-    ctx.other(first).is_some_and(|public| match &public.kind {
-        KindPublic::Mob(rider) => rider.mob_type.can_control_vehicle(),
-        _ => false,
-    })
+    if mob.no_ai {
+        return false;
+    }
+    let mut controls = false;
+    ctx.with_other(first, &mut |public| {
+        controls =
+            matches!(&public.kind, KindPublic::Mob(rider) if rider.mob_type.can_control_vehicle());
+    });
+    controls
 }
 
 /// 一个目标和它自己的状态。
@@ -474,6 +468,7 @@ pub enum Goal {
     /// player holding a swallowable item with the cube move control, no pathfinding.
     SulfurCubeTempt {
         player: Option<EntityUid>,
+        calm_down: i32,
     },
     /// `SulfurCube.SulfurCubeSearchForItemsGoal`：找 8 格内最近的、可吞的掉落物。
     ///
@@ -553,13 +548,18 @@ pub enum Goal {
         wanted: Vec3,
         force_trigger: bool,
     },
-    /// `NearestHealableRaiderTargetGoal`：Bamboo 没有袭击，但官方每刻照样抽一个
-    /// `nextBoolean`，这里保住这次取数。
+    /// `NearestHealableRaiderTargetGoal(this, Raider.class, true, selector)`：袭击进行中，
+    /// 冷却过了、`nextBoolean` 抽中时，把跟随距离内看得见的最近一个别的袭击者（不是女巫）
+    /// 设成目标，远程攻击扔治疗 / 再生药水；启动时冷却 `reducedTickDelay(200)`。
     ///
-    /// `NearestHealableRaiderTargetGoal`: there are no raids, but vanilla still draws one
-    /// `nextBoolean` each check, so the draw is kept.
+    /// `NearestHealableRaiderTargetGoal(this, Raider.class, true, selector)`: during an
+    /// active raid, once the cooldown is over and `nextBoolean` hits, target the nearest
+    /// other visible non-witch raider within the follow range so the ranged attack throws
+    /// healing or regeneration; starting sets the cooldown to `reducedTickDelay(200)`.
     WitchHealRaiders {
         cooldown: i32,
+        found: Option<EntityUid>,
+        unseen_ticks: i32,
     },
     /// `RangedAttackGoal`：女巫每 60 刻投一瓶喷溅药水，射程 10 格。
     ///
@@ -706,10 +706,9 @@ pub enum AvoidTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetType {
     Player,
-    /// `AbstractVillager`：官方还包含流浪商人，Bamboo 只匹配 `MobType::Villager`。
+    /// `AbstractVillager`：村民和流浪商人。
     ///
-    /// `AbstractVillager`: vanilla also covers wandering traders; Bamboo matches
-    /// `MobType::Villager` only.
+    /// `AbstractVillager`: villagers and wandering traders.
     Villager,
     /// `IronGolem`，僵尸 / 溺尸 / 蜘蛛 / 史莱姆 / 掠夺者的目标。
     ///
@@ -1858,11 +1857,12 @@ pub(super) const fn melee_attack(speed: f64, track_target: bool, class: &'static
 ///
 /// Rabbits and foxes wrap a few shared goals in inner subclasses; the oracle
 /// compares the subclass names.
-fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
+pub fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
     use super::MobType::{Cat, Fox, Ocelot, Parrot, Rabbit, Tadpole, Turtle, Wolf};
     match (kind, name) {
         // `AbstractFish.FishSwimGoal`。
         (Tadpole, "RandomSwimmingGoal") => "FishSwimGoal",
+        (kind, "RandomSwimmingGoal") if super::fish::is_fish(kind) => "FishSwimGoal",
         (Turtle, "PanicGoal") => "TurtlePanicGoal",
         (Turtle, "BreedGoal") => "TurtleBreedGoal",
         (Turtle, "RandomStrollGoal") => "TurtleRandomStrollGoal",
@@ -2306,11 +2306,12 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 return false;
             }
             let harnessed = super::happy_ghast::is_wearing_harness(mob);
-            if harnessed {
-                *player = super::goals::nearest_happy_ghast_tempting_player(me, mob, ctx);
-            } else {
-                *player = super::goals::nearest_tempting_player(me, mob, ctx, false);
-            }
+            *player = nearest_player_holding_tag(
+                me,
+                mob,
+                ctx,
+                super::happy_ghast::tempt_item_tag(harnessed),
+            );
             player.is_some()
         }
         Goal::HappyGhastFloatAround { .. } => {
@@ -2523,6 +2524,9 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         Goal::Swim {
             interval, wanted, ..
         } => {
+            if super::fish::is_schooling(mob.mob_type) && super::fish::is_follower(mob, ctx) {
+                return false;
+            }
             if mob.no_action_time >= 100 {
                 return false;
             }
@@ -2756,12 +2760,19 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 ));
             *start_path = mob.navigation.create_path(
                 ctx.blocks(),
-                &nav,
+                nav.with_random(&mut me.random),
                 BlockPos::containing(target.position),
                 0,
             );
             let ok = start_path.is_some() || within_melee_range(me, mob, target, ctx);
-            if mob.mob_type == super::MobType::Bee {
+            // 反击也能选中白天在岸上的玩家。先走父类的寻路和冷却，再检查目标。
+            // Retaliation can select a dry player in daylight. Check after pathfinding and cooldown.
+            if mob.mob_type == super::MobType::Drowned {
+                ok && super::drowned::ok_target(
+                    ctx,
+                    Some((target.position, combat_target_in_water(ctx, &target))),
+                )
+            } else if mob.mob_type == super::MobType::Bee {
                 ok && mob.anger.is_angry(now) && !mob.bee.has_stung()
             } else {
                 ok
@@ -2845,7 +2856,18 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             };
             *owner_last_hurt_by = last_hurt_by;
             stamp != *timestamp
-                && last_hurt_by.is_some_and(|uid| target_by_uid(me, mob, ctx, uid).is_some())
+                && last_hurt_by
+                    .and_then(|uid| target_by_uid(me, mob, ctx, uid))
+                    .is_some_and(|target| {
+                        within_home(mob, BlockPos::containing(target.position))
+                            && living::has_line_of_sight(
+                                me,
+                                mob,
+                                ctx.blocks(),
+                                target.uid,
+                                target.eye_position(),
+                            )
+                    })
         }
         // `RangedAttackGoal.canUse`：`getTarget()` 不为空且活着，记进自己的字段。
         // `RangedAttackGoal.canUse`: a living `getTarget()`, remembered in the goal.
@@ -2923,6 +2945,14 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             {
                 return false;
             }
+            // `NearestAttackableWitchTargetGoal.canUse`：`canAttack` 为假时短路，不取数。
+            // `NearestAttackableWitchTargetGoal.canUse` short-circuits on `canAttack`.
+            if mob.mob_type == super::MobType::Witch
+                && *kind == TargetType::Player
+                && mob.witch.players_blocked
+            {
+                return false;
+            }
             // 官方先按 `randomInterval` 取数，再按类型找目标。缺实体的目标
             // 虽跳过搜索，取数次数必须和官方一致，否则随机源会错开。
             if *interval > 0 && me.random.next_int_bounded(*interval) != 0 {
@@ -2942,10 +2972,18 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 TargetType::Zombie => nearest_mob_target(me, mob, ctx, |kind| {
                     kind.is_zombie() && kind != super::MobType::ZombifiedPiglin
                 }),
-                // 行商羊驼的灾厄村民目标；Bamboo 只建模卫道士和掠夺者。
-                // The trader llama's illager target; Bamboo models vindicators and pillagers.
+                // 行商羊驼的 `AbstractIllager` 目标：掠夺者、卫道士、唤魔者、幻术师
+                // （劫掠兽和女巫是 `Raider` 但不是 `AbstractIllager`）。
+                // The trader llama's `AbstractIllager` target: pillagers, vindicators,
+                // evokers and illusioners (ravagers and witches are raiders, not illagers).
                 TargetType::Illager => nearest_mob_target(me, mob, ctx, |kind| {
-                    matches!(kind, super::MobType::Vindicator | super::MobType::Pillager)
+                    matches!(
+                        kind,
+                        super::MobType::Vindicator
+                            | super::MobType::Pillager
+                            | super::MobType::Evoker
+                            | super::MobType::Illusioner
+                    )
                 }),
                 // `NearestAttackableTargetGoal<Fox>`：北极熊找狐狸，幼崽不打。
                 // 不要把这个分支并回下面的玩家搜索：08:40 的回归就是 Fox 走了玩家分支，
@@ -2983,11 +3021,16 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 TargetType::BabyTurtleOnLand => {
                     nearest_mob_target_with(me, mob, ctx, baby_turtle_on_land)
                 }
-                // `AbstractVillager`：官方还含流浪商人，Bamboo 没有建模，只匹配村民。
-                // `AbstractVillager`: vanilla also covers wandering traders, which are not
-                // modelled; match villagers only.
+                // `AbstractVillager`：村民和流浪商人。
+                // `AbstractVillager`: villagers and wandering traders.
                 TargetType::Villager => {
-                    nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::Villager)
+                    let adults_only = mob.mob_type == super::MobType::Ravager;
+                    nearest_mob_target_with(me, mob, ctx, |target| {
+                        matches!(
+                            target.mob_type,
+                            super::MobType::Villager | super::MobType::WanderingTrader
+                        ) && !(adults_only && target.baby)
+                    })
                 }
                 TargetType::IronGolem => {
                     nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::IronGolem)
@@ -3058,13 +3101,20 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         // `CubeMobKeepOnJumpingGoal.canUse` 是 `!isPassenger()`。
         // `CubeMobKeepOnJumpingGoal.canUse` is `!isPassenger()`.
         Goal::CubeKeepJumping => me.vehicle.is_none(),
-        Goal::SulfurCubeTempt { player } => {
+        Goal::SulfurCubeTempt { player, calm_down } => {
+            if *calm_down > 0 {
+                *calm_down -= 1;
+                return false;
+            }
             // `SulfurCubeTemptGoal` 的 predicate：幼年认 `#sulfur_cube_food`
             // (slime_ball)，成年认 `#sulfur_cube_swallowable`。
-            let baby = mob.age < 0;
-            let found = nearest_sulfur_cube_tempting_player(me, mob, ctx, baby);
-            *player = found;
-            found.is_some()
+            let tag = if mob.age < 0 {
+                mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD
+            } else {
+                mc_bamboo_data::tags::item_tags::SULFUR_CUBE_SWALLOWABLE
+            };
+            *player = nearest_player_holding_tag(me, mob, ctx, tag);
+            player.is_some()
         }
         Goal::SulfurCubeSearchForItems { target } => {
             let state = &mob.sulfur_cube;
@@ -3159,14 +3209,25 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             *force_trigger = false;
             true
         }
-        // `NearestHealableRaiderTargetGoal.canUse`：冷却后先抽一个 `nextBoolean`，
-        // 再问 `hasActiveRaid()`。Bamboo 没有袭击，所以恒假，但取数保留。
-        Goal::WitchHealRaiders { cooldown } => {
-            if *cooldown > 0 {
+        // `NearestHealableRaiderTargetGoal.canUse`：冷却没过直接返回；再抽一个
+        // `nextBoolean`，抽中且 `hasActiveRaid()` 才 `findTarget`。选择器是
+        // `hasActiveRaid() && !target.is(WITCH)`，条件是 `forCombat` + 跟随距离 + 视线。
+        // `NearestHealableRaiderTargetGoal.canUse`: return while cooling down, then draw
+        // `nextBoolean`; only a hit with `hasActiveRaid()` runs `findTarget`, whose
+        // selector is `hasActiveRaid() && !target.is(WITCH)` under combat conditions.
+        Goal::WitchHealRaiders {
+            cooldown, found, ..
+        } => {
+            if *cooldown > 0 || !me.random.next_boolean() {
                 return false;
             }
-            let _rolled = me.random.next_boolean();
-            false
+            if !mob.raider.has_active_raid(ctx.blocks(), me.position) {
+                return false;
+            }
+            *found = nearest_mob_target(me, mob, ctx, |kind| {
+                kind.is_raider() && kind != super::MobType::Witch
+            });
+            found.is_some()
         }
         Goal::WitchRangedAttack { target, .. } | Goal::SnowGolemRangedAttack { target, .. } => {
             let alive = mob.target.filter(|&uid| alive_target(ctx, uid).is_some());
@@ -3326,7 +3387,6 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Parrot(goal) => goal.can_continue(me, mob, ctx),
         Goal::Bee(goal) => goal.can_continue(me, mob, ctx),
         Goal::LeapAtTarget { .. } => !me.on_ground,
-        // `Drowned.DrownedAttackGoal.canContinueToUse`：僵尸的近战条件加 `okTarget`。
         Goal::RandomStroll { .. } | Goal::DrownedGoToWater { .. } => !mob.navigation.is_done(),
         Goal::DrownedSwimUp { stuck, .. } => {
             !*stuck
@@ -3347,8 +3407,13 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
                 && *try_ticks <= 1200
                 && block_pos.is_some_and(|pos| beach_target_valid(ctx.blocks(), pos))
         }
-        Goal::WitchHealRaiders { .. } => combat_target(me, mob, ctx)
-            .is_some_and(|target| target_in_follow_range(me, mob, target)),
+        // `TargetGoal.canContinueToUse`（`mustSee`，`unseenMemoryTicks` 60）。远程攻击把
+        // 治疗药水扔出去时 `setTarget(null)`，这里就结束。
+        // `TargetGoal.canContinueToUse` with `mustSee` and 60 unseen memory ticks; it ends
+        // once the ranged attack throws and clears the target.
+        Goal::WitchHealRaiders { unseen_ticks, .. } => {
+            target_still_seen(me, mob, ctx, unseen_ticks, 1.0, 60)
+        }
         // `RangedAttackGoal.canContinueToUse`：`canUse` 或目标还活着且导航没完。
         //
         // `RangedAttackGoal.canContinueToUse`: `canUse` or the stored target is alive while navigating.
@@ -3645,7 +3710,12 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             unseen_ticks,
             must_see: true,
             ..
-        } if mob.mob_type.uses_target_memory() => {
+        } if mob.mob_type.uses_target_memory()
+            || matches!(
+                mob.mob_type,
+                super::MobType::Vindicator | super::MobType::Ravager
+            ) =>
+        {
             let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
@@ -3793,11 +3863,34 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         // the main-hand item.
         Goal::DrownedTridentAttack { .. } => {
             mob.aggressive = true;
-            mob.using_item_flags |= 1;
+            // `startUsingItem(MAIN_HAND)`：主手空着或已经在用就什么也不改，否则发
+            // `ITEM_INTERACT_START`。
+            // `startUsingItem(MAIN_HAND)` does nothing with an empty main hand or an item
+            // already in use; otherwise it emits `ITEM_INTERACT_START`.
+            if mob.using_item_flags & 1 == 0
+                && !mob
+                    .equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                    .is_empty()
+            {
+                mob.using_item_flags |= 1;
+                living::cause_use_vibration(
+                    me,
+                    ctx,
+                    mob.equipment
+                        .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand),
+                    crate::game_event::GameEvent::ItemInteractStart,
+                );
+            }
         }
         Goal::Panic { speed, target, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
-            mob.navigation.move_to(ctx.blocks(), &nav, *target, *speed);
+            mob.navigation.move_to(
+                ctx.blocks(),
+                nav.with_random(&mut me.random),
+                *target,
+                *speed,
+            );
         }
         Goal::FollowParent {
             time_to_recalc_path,
@@ -3810,7 +3903,12 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         }
         Goal::Stroll { speed, wanted, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
-            mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
+            mob.navigation.move_to(
+                ctx.blocks(),
+                nav.with_random(&mut me.random),
+                *wanted,
+                *speed,
+            );
         }
         Goal::MoveTowardsTarget { speed, wanted, .. }
         | Goal::GolemStroll { speed, wanted, .. }
@@ -3862,7 +3960,15 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
             let inner = me.random.next_int_bounded(1200);
             *max_stay_ticks = me.random.next_int_bounded(inner + 1200) + 1200;
         }
-        Goal::WitchHealRaiders { cooldown } => *cooldown = reduced_tick_delay(200),
+        Goal::WitchHealRaiders {
+            cooldown,
+            found,
+            unseen_ticks,
+        } => {
+            *cooldown = reduced_tick_delay(200);
+            super::enderman::set_target(me, mob, *found);
+            *unseen_ticks = 0;
+        }
         Goal::Swim { speed, wanted, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
             mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
@@ -4171,7 +4277,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::SilverfishMergeWithStone { .. } => mob.navigation.stop(),
         Goal::EndermanGaze(goal) => goal.stop(me, mob),
         Goal::EndermanFreeze | Goal::EndermanBlock { .. } => {}
-        Goal::Bow(bow) => bow.stop(mob),
+        Goal::Bow(bow) => bow.stop(me, mob, ctx),
         Goal::Breed {
             partner, love_time, ..
         } => {
@@ -4260,18 +4366,21 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         | Goal::DrownedGoToWater { .. }
         | Goal::RandomStroll { .. }
         | Goal::RandomStand { .. }
-        | Goal::WitchHealRaiders { .. }
         | Goal::RunAroundLikeCrazy { .. } => {}
-        Goal::SulfurCubeTempt { player } => {
+        // `TargetGoal.stop`：`setTarget(null)`。 / `TargetGoal.stop`: `setTarget(null)`.
+        Goal::WitchHealRaiders { found, .. } => {
+            super::enderman::set_target(me, mob, None);
+            *found = None;
+        }
+        Goal::SulfurCubeTempt { player, calm_down } => {
+            *calm_down = reduced_tick_delay(100);
             *player = None;
             super::sulfur_cube::stop_tempt(mob);
         }
         Goal::HappyGhastTempt {
             player, calm_down, ..
         } => {
-            // `TemptGoal.stop`：10 刻冷静期、清玩家、`setWait()`。
-            // `TemptGoal.stop`: a 10-tick calm-down, clear the player, `setWait()`.
-            *calm_down = 10;
+            *calm_down = reduced_tick_delay(100);
             *player = None;
             super::happy_ghast::tempt_stop(mob);
         }
@@ -4301,12 +4410,8 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         // `TargetGoal.stop`：`setTarget(null)`，`targetMob = null`。
         Goal::HurtByTarget { .. }
         | Goal::LlamaHurtByTarget { .. }
+        | Goal::TraderLlamaDefendWanderingTrader { .. }
         | Goal::DefendVillageTarget { .. } => super::enderman::set_target(me, mob, None),
-        // `TraderLlamaDefendWanderingTraderGoal` 不覆写 `stop`：`TargetGoal.stop` 只
-        // `setAggressive(false)`，羊驼不用这个标志。
-        // The defend goal does not override `stop`; `TargetGoal.stop` only calls
-        // `setAggressive(false)`, which llamas do not use.
-        Goal::TraderLlamaDefendWanderingTrader { .. } => {}
         // `UseItemGoal.stop`：清主手，播喝完音效（音高 `0.9 + nextFloat * 0.2`）。
         // 饮水状态在 `updatingUsingItem` 完成时已经清空。
         // `UseItemGoal.stop`: clear the main hand and play the finish sound (pitch
@@ -4342,7 +4447,30 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             *see_time = 0;
             *attack_time = -1;
             mob.aggressive = false;
+            let was_using = mob.using_item_flags & 1 != 0;
             mob.using_item_flags &= !1;
+            if was_using {
+                // `useItem` 是开始时那把三叉戟；手里已经空了就按缺省组件算。
+                // `useItem` is the trident from the start; with an empty hand use its
+                // default components.
+                let held = mob
+                    .equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand);
+                let trident;
+                let used = if held.is_empty() {
+                    trident =
+                        mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
+                    &trident
+                } else {
+                    held
+                };
+                living::cause_use_vibration(
+                    me,
+                    ctx,
+                    used,
+                    crate::game_event::GameEvent::ItemInteractFinish,
+                );
+            }
         }
         Goal::NearestAttackableTarget { found, .. } => {
             super::enderman::set_target(me, mob, None);
@@ -4382,7 +4510,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     }
 }
 
-fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+pub(super) fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     match goal {
         Goal::SilverfishWakeFriends { look_for_friends } => {
             *look_for_friends -= 1;
@@ -4424,23 +4552,24 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             mob.cube.aggressive = false;
         }
         Goal::CubeKeepJumping => super::slime::set_wanted_movement(mob, 1.0),
-        Goal::SulfurCubeTempt { player } => {
-            let Some(uid) = *player else { return };
-            let Some(found) = player_by_uid(ctx.blocks(), uid) else {
+        Goal::SulfurCubeTempt { player, .. } => {
+            let Some(found) = player.and_then(|uid| player_by_uid(ctx.blocks(), uid)) else {
                 return;
             };
-            // `Mob.lookAt(player, 10, 10)`；`SulfurCubeLookControl` 在有 body 时
-            // 把 yRot 折回直角，所以这里仅写 look 目标。
             mob.look.set_look_at(
                 found.position.x,
                 found.eye_y(),
                 found.position.z,
-                10.0,
-                0.0,
+                (super::control::MAX_HEAD_Y_ROT + 20) as f32,
+                max_head_x_rot(mob),
             );
-            super::slime::set_wanted_movement(mob, 1.0);
-            mob.cube.move_y_rot = me.y_rot;
-            mob.cube.aggressive = false;
+            if me.position.distance_to_sqr(found.position) < 1.0 {
+                super::sulfur_cube::stop_tempt(mob);
+            } else {
+                living::look_at(me, mob, CombatTarget::player(found, false), 10.0);
+                mob.cube.move_y_rot = me.y_rot;
+                mob.cube.aggressive = true;
+            }
         }
         Goal::SulfurCubeSearchForItems { target } => {
             let Some(uid) = *target else { return };
@@ -4627,8 +4756,12 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 return;
             };
             let eye = found.eye_position();
-            mob.look.set_look_at(eye.x, eye.y, eye.z, 10.0, 10.0);
-            super::happy_ghast::tempt_navigate(me, mob, eye, 1.0);
+            mob.look.set_look_at(eye.x, eye.y, eye.z, (super::control::MAX_HEAD_Y_ROT + 20) as f32, max_head_x_rot(mob));
+            if me.position.distance_to_sqr(found.position) < 7.0 * 7.0 {
+                super::happy_ghast::tempt_stop(mob);
+            } else {
+                super::happy_ghast::tempt_navigate(me, mob, eye, 1.0);
+            }
         }
         Goal::HappyGhastFloatAround { .. } => {}
         // 没有每刻逻辑的目标（`tick()` 是空方法）。
@@ -4643,7 +4776,10 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             let Some(other) = partner.and_then(|uid| ctx.other(uid)) else {
                 return;
             };
-            let eye = other.position.y + f64::from(mob.mob_type.dimensions(false).2);
+            let KindPublic::Mob(mate) = &other.kind else {
+                return;
+            };
+            let eye = other.position.y + f64::from(mate.eye_height);
             mob.look.set_look_at(
                 other.position.x,
                 eye,
@@ -4653,15 +4789,15 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             );
             let nav = living::nav_mob(me, mob, ctx.blocks());
             mob.navigation
-                .move_to_entity(ctx.blocks(), &nav, other.position, *speed, 1);
+                .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), other.position, *speed, 1);
             *love_time += 1;
             // `BreedGoal.tick`：累计 `adjustedTickDelay(60)` 刻且距离小于 3 格时生小牛。
             // 非每刻目标把 60 折成 30，因为整套目标隔刻才跑一次。
             if *love_time >= reduced_tick_delay(60)
                 && me.position.distance_to_sqr(other.position) < 9.0
             {
-                // 生物状态此刻被从 `me.kind` 里借出来，`Command` 落地要等
-                // `living::tick` 把 `kind` 放回去之后；见 `Mob::pending_breed`。
+                // 在本刻目标选择器跑完后处理，见 `Mob::pending_breed`。
+                // Process after the goal selector in this same tick, see `Mob::pending_breed`.
                 mob.pending_breed = Some(other.uid);
             }
         }
@@ -4681,7 +4817,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             } else {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 mob.navigation
-                    .move_to_entity(ctx.blocks(), &nav, player.position, *speed, 1);
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), player.position, *speed, 1);
             }
         }
         Goal::OcelotAttack {
@@ -4701,7 +4837,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             if let Some(other) = parent.and_then(|uid| ctx.other(uid)) {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 mob.navigation
-                    .move_to_entity(ctx.blocks(), &nav, other.position, *speed, 1);
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), other.position, *speed, 1);
             }
         }
         Goal::LookAtPlayer {
@@ -5015,7 +5151,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 if !mob
                     .navigation
-                    .move_to_entity(ctx.blocks(), &nav, target.position, *speed, 0)
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), target.position, *speed, 0)
                 {
                     *ticks_until_path_recalc += 15;
                 }
@@ -5041,6 +5177,9 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 )
             {
                 *ticks_until_next_attack = adjusted_tick_delay(true, 20);
+                if mob.mob_type != super::MobType::Fox {
+                    super::swing::attack(me.tick_count, mob);
+                }
                 if mob.mob_type == super::MobType::IronGolem {
                     super::iron_golem::do_hurt_target(me, mob, ctx, target);
                 } else {
@@ -5056,7 +5195,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             // `ticksUntilNextAttack` 决定举不举手。
             if matches!(
                 mob.mob_type,
-                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
+                super::MobType::Zombie | super::MobType::ZombieVillager | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
             ) {
                 *raise_arm_ticks += 1;
                 mob.aggressive = *raise_arm_ticks >= 5
@@ -5203,11 +5342,11 @@ pub(super) fn float_can_use(me: &Entity, mob: &Mob) -> bool {
 /// `PanicGoal.shouldPanic`：最近 40 刻的伤害在 `#panic_causes` 里。
 fn should_panic(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     // 成年北极熊只怕环境伤害（`PANIC_ENVIRONMENTAL_CAUSES`），幼崽和别的动物一样；
-    // 狼的 `TamableAnimalPanicGoal` 也只认环境伤害。
+    // 熊猫和狼也只认环境伤害。
     // Adult polar bears panic from environmental damage only; cubs panic like any animal.
-    // The wolf's `TamableAnimalPanicGoal` only reacts to `#panic_environmental_causes`.
+    // Pandas and wolves only react to environmental damage.
     let environmental = (mob.mob_type == super::MobType::PolarBear && !mob.is_baby())
-        || mob.mob_type == super::MobType::Wolf;
+        || matches!(mob.mob_type, super::MobType::Wolf | super::MobType::Panda);
     living::last_damage_source(mob, ctx.blocks().game_time()).is_some_and(|source| {
         if environmental {
             damage_type_tagged("minecraft:panic_environmental_causes", source.kind)
@@ -5338,7 +5477,7 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     if mob.door_open_dir[0] * to_x + mob.door_open_dir[1] * to_z < 0.0 {
         mob.door_passed = true;
     }
-    // `BreakDoorGoal.tick`：1/20 敲门声（挥手动画不建模，不取随机数），
+    // `BreakDoorGoal.tick`：1/20 敲门声，同时尝试挥手，
     // 每十分之一进度发一次裂纹，到点在有效难度下拆门。
     if me.random.next_int_bounded(20) == 0 {
         ctx.emit(
@@ -5349,6 +5488,7 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             },
             me,
         );
+        super::swing::knock(me.tick_count, mob);
     }
     mob.door_break_time += 1;
     let progress = (mob.door_break_time as f32 / DOOR_BREAK_TIME as f32 * 10.0) as i32;
@@ -5399,17 +5539,30 @@ pub(crate) fn door_is_open(mob: &mut Mob, view: &dyn BlockView) -> bool {
 /// `DoorInteractGoal.canUse`：撞墙了、路径没走完时，在当前和下一个节点里找离自己
 /// 1.5 格内的木门（按节点上方一格、水平距离用节点整数坐标）；都没有就看头顶这一格。
 pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn BlockView) -> bool {
-    if !me.horizontal_collision {
-        return false;
-    }
-    let Some(path) = &mob.navigation.path else {
+    let Some((door, wooden)) = scan_door(me, mob, view) else {
         return false;
     };
-    if path.is_done() {
-        return false;
+    mob.door_pos = door;
+    mob.has_door = wooden;
+    wooden
+}
+
+/// `DoorInteractGoal.canUse` 最后写进 `doorPos` / `hasDoor` 的值；提前返回（没撞墙、
+/// 没有路径或路径走完）时是 `None`，两个字段都不动。节点循环里每看一个够近的节点都会
+/// 覆盖一次，所以只有最后一次写入有意义。
+///
+/// The `doorPos` / `hasDoor` that `DoorInteractGoal.canUse` ends up writing; `None` for
+/// the early returns that leave both fields alone. Only the last write in the node loop
+/// survives, so only that one is returned.
+pub(crate) fn scan_door(me: &Entity, mob: &Mob, view: &dyn BlockView) -> Option<(BlockPos, bool)> {
+    if !me.horizontal_collision {
+        return None;
     }
-    let end = (path.next_node_index + 2).min(path.node_count());
-    let mut found = None;
+    let path = mob.navigation.path.as_ref()?;
+    if path.is_done() {
+        return None;
+    }
+    let end = (path.next_index() + 2).min(path.node_count());
     for node in &path.nodes[..end] {
         let door = BlockPos::new(node.x, node.y + 1, node.z);
         let dx = f64::from(door.x) - me.position.x;
@@ -5418,21 +5571,14 @@ pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn Block
         if dx * dx + dz * dz > 2.25 {
             continue;
         }
-        let wooden = is_wooden_door(view, door);
-        mob.door_pos = door;
-        mob.has_door = wooden;
-        if wooden {
-            found = Some(door);
-            break;
+        // 够近但不是木门的节点照样写字段，只是接着找；循环结束后头顶那一格会再覆盖。
+        // A close non-door node also writes the fields; the head cell overwrites them after.
+        if is_wooden_door(view, door) {
+            return Some((door, true));
         }
     }
-    if found.is_some() {
-        return true;
-    }
     let door = me.block_position().above();
-    mob.door_pos = door;
-    mob.has_door = is_wooden_door(view, door);
-    mob.has_door
+    Some((door, is_wooden_door(view, door)))
 }
 
 /// `Vec3i.distToCenterSqr`：到方块中心的距离平方。
@@ -5725,53 +5871,35 @@ fn nearest_guardian_target_impl(
     found
 }
 
-/// `SulfurCubeTemptGoal` 的 `canUse`：按 `TEMPT_RANGE` 找拿着目标物品的最近玩家，
-/// 和平难度不参与（`TargetingConditions.forNonCombat` 不排除创造玩家，这里沿用）。
+/// 诱惑目标忽略视线，也允许创造玩家。
 ///
-/// `SulfurCubeTemptGoal.canUse`: nearest player holding the predicate item within
-/// `TEMPT_RANGE`. Creative players are not excluded.
-fn nearest_sulfur_cube_tempting_player(
+/// Temptation ignores line of sight and includes creative players.
+fn nearest_player_holding_tag(
     me: &Entity,
     mob: &mut Mob,
     ctx: &dyn EntityCtx,
-    baby: bool,
+    tag: mc_bamboo_data::ItemTag,
 ) -> Option<EntityUid> {
     let view = ctx.blocks();
     let range = mob
         .attributes
         .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
-    let mut players = Vec::new();
-    view.for_each_player(&mut |player| players.push(*player));
     let mut best = f64::INFINITY;
     let mut found = None;
-    for player in players {
-        if player.spectator || !player.alive {
-            continue;
-        }
-        let follows = [player.main_hand, player.off_hand].into_iter().any(|item| {
-            if baby {
-                crate::state::item_is_tagged(
-                    item,
-                    mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD,
-                )
-            } else {
-                super::sulfur_cube::is_swallowable(&mc_bamboo_protocol::item::ItemStack::new(
-                    item, 1,
-                ))
-            }
-        });
-        if !follows {
-            continue;
-        }
-        if !targeting_test(me, mob, view, &player, range, false, false) {
-            continue;
+    view.for_each_player(&mut |player| {
+        if ![player.main_hand, player.off_hand]
+            .into_iter()
+            .any(|item| crate::state::item_is_tagged(item, tag))
+            || !targeting_test(me, mob, view, player, range, false, false)
+        {
+            return;
         }
         let distance = player.position.distance_to_sqr(me.position);
         if distance < best {
             best = distance;
             found = Some(player.uid);
         }
-    }
+    });
     found
 }
 
@@ -5833,47 +5961,6 @@ pub(super) fn nearest_tempting_player(
     found
 }
 
-/// `HappyGhast.registerGoals` 的 `TemptGoal.ForNonPathfinders` predicate：
-/// 穿了挽具的成年认 `#happy_ghast_tempt_items`（雪球不认）。
-///
-/// The predicate of `TemptGoal.ForNonPathfinders` in `HappyGhast.registerGoals`:
-/// a harnessed adult follows `#happy_ghast_tempt_items` instead of snowballs.
-pub(super) fn nearest_happy_ghast_tempting_player(
-    me: &Entity,
-    mob: &mut Mob,
-    ctx: &dyn EntityCtx,
-) -> Option<EntityUid> {
-    let view = ctx.blocks();
-    let range = mob
-        .attributes
-        .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
-    let tag = super::happy_ghast::tempt_item_tag(true);
-    let mut players = Vec::new();
-    view.for_each_player(&mut |player| players.push(*player));
-    let mut best = f64::INFINITY;
-    let mut found = None;
-    for player in players {
-        if player.spectator || !player.alive {
-            continue;
-        }
-        if ![player.main_hand, player.off_hand]
-            .into_iter()
-            .any(|item| crate::state::item_is_tagged(item, tag))
-        {
-            continue;
-        }
-        if !targeting_test(me, mob, view, &player, range, false, false) {
-            continue;
-        }
-        let distance = player.position.distance_to_sqr(me.position);
-        if distance < best {
-            best = distance;
-            found = Some(player.uid);
-        }
-    }
-    found
-}
-
 /// `BreedGoal.getFreePartner`：8 格内同种、在发情、不在恐慌的，取最近的。
 /// 马科按 `canMate`：双方都 `canParent`，马和驴可以互配。
 ///
@@ -5881,7 +5968,9 @@ pub(super) fn nearest_happy_ghast_tempting_player(
 /// 8 blocks. Equines use `canMate`, where both must `canParent` and horses pair
 /// with donkeys.
 fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid> {
-    if mob.mob_type.is_equine() && !super::equine::can_parent(mob, me.passengers.is_empty()) {
+    if mob.mob_type.is_equine()
+        && (me.vehicle.is_some() || !super::equine::can_parent(mob, me.passengers.is_empty()))
+    {
         return None;
     }
     let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
@@ -5892,7 +5981,12 @@ fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid
             return;
         };
         let compatible = if mob.mob_type.is_equine() {
+            // 羊驼按自身运行时类搜索，行商羊驼只能主动找到行商羊驼。
+            // Llamas search by runtime class, so a trader llama only selects other trader llamas.
             public.can_parent_equine
+                && other.vehicle.is_none()
+                && (mob.mob_type != super::MobType::TraderLlama
+                    || public.mob_type == super::MobType::TraderLlama)
                 && super::equine::offspring_kind(mob.mob_type, public.mob_type).is_some()
         } else {
             public.mob_type == mob.mob_type
@@ -6112,6 +6206,13 @@ fn has_malus(mob: &Mob, view: &dyn BlockView, pos: BlockPos) -> bool {
 /// `Animal.getWalkTargetValue`：脚下是草方块给 10，否则按亮度；
 /// `Monster.getWalkTargetValue` 取负的光照路径代价。
 pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) -> f32 {
+    if mob.mob_type == super::MobType::HappyGhast {
+        return super::happy_ghast::walk_target_value(
+            view.block_state(pos).is_air(),
+            view.block_state(pos.below()).is_air(),
+            !view.block_state(pos.below().below()).is_air(),
+        );
+    }
     // 史莱姆不是 `PathfinderMob`，`Mob.checkSpawnRules` 恒真。
     // Slimes are not `PathfinderMob`s; `Mob.checkSpawnRules` is always true.
     if matches!(
@@ -6801,11 +6902,20 @@ pub(super) fn target_goal_can_continue(me: &Entity, mob: &Mob, ctx: &dyn EntityC
     combat_target(me, mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
 }
 
-/// `Mob.getMaxHeadXRot`：坐着的狼是 20，其余 40。
+/// `Mob.getMaxHeadXRot`：坐着的狼是 20，美西螈和海豚 1，史莱姆一支（`AbstractCubeMob`）0，
+/// 其余 40。
 ///
-/// `Mob.getMaxHeadXRot`: 20 for a sitting wolf, otherwise 40.
+/// `Mob.getMaxHeadXRot`: 20 for a sitting wolf, 1 for axolotls and dolphins, 0 for the
+/// `AbstractCubeMob` family, otherwise 40.
 pub(crate) fn max_head_x_rot(mob: &Mob) -> f32 {
-    if mob.mob_type == super::MobType::Wolf {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Axolotl | super::MobType::Dolphin
+    ) {
+        1.0
+    } else if mob.mob_type.is_cube_mob() {
+        0.0
+    } else if mob.mob_type == super::MobType::Wolf {
         super::wolf::max_head_x_rot(mob)
     } else if super::guardian::is_guardian(mob.mob_type) {
         // `Guardian.getMaxHeadXRot()` = 180。
@@ -6832,6 +6942,7 @@ fn target_by_uid(
     // witches and ocelots can target other mobs; zombies (villagers, iron golems,
     // turtles) and slimes (iron golems) do too.
     let mobs_allowed = mob.mob_type.full_target_rules()
+        || mob.mob_type.is_raider()
         || mob.mob_type.is_zombie()
         || matches!(
             mob.mob_type,
@@ -6842,7 +6953,6 @@ fn target_by_uid(
                 | super::MobType::Wolf
                 | super::MobType::Llama
                 | super::MobType::TraderLlama
-                | super::MobType::Witch
                 | super::MobType::Ocelot
                 | super::MobType::Cat
                 | super::MobType::Bee
@@ -7148,7 +7258,7 @@ fn nearest_attackable(
         }
         // `Drowned.okTarget` 是玩家那条目标的子选择器：白天只打在水里的玩家。
         //
-        // The drowned's `okTarget` subselector: outside daylight it only targets wet players.
+        // The drowned's `okTarget` subselector: in daylight it only targets wet players.
         if mob.mob_type == super::MobType::Drowned
             && view.is_bright_outside()
             && !view
@@ -7516,6 +7626,61 @@ mod tests {
         testing::TestLevel,
     };
 
+    /// `DrownedTridentAttackGoal`：`start` 的 `startUsingItem(MAIN_HAND)` 对三叉戟发
+    /// `ITEM_INTERACT_START`（空手什么也不发、也不进使用状态），`stop` 的 `stopUsingItem` 发
+    /// `ITEM_INTERACT_FINISH`。
+    ///
+    /// `DrownedTridentAttackGoal`: `start`'s `startUsingItem(MAIN_HAND)` emits
+    /// `ITEM_INTERACT_START` for the trident (an empty hand emits nothing and does not start
+    /// using), and `stop`'s `stopUsingItem` emits `ITEM_INTERACT_FINISH`.
+    #[test]
+    fn the_drowned_trident_goal_emits_item_interact_start_and_finish() {
+        use crate::game_event::GameEvent;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+        for held in [mc_bamboo_data::items::TRIDENT, mc_bamboo_data::items::AIR] {
+            let mut level = TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::default();
+            let mut me = Entity::by_mob_type(MobType::Drowned, Vec3::new(0.5, 64.0, 0.5));
+            let mut mob = Mob::new(MobType::Drowned);
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(held, 1));
+            let mut goal = Goal::DrownedTridentAttack {
+                target: None,
+                attack_time: -1,
+                see_time: 0,
+            };
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                start_goal(&mut goal, &mut me, &mut mob, &mut ctx);
+            }
+            let started: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            assert_eq!(mob.using_item_flags & 1, u8::from(held != 0), "{held}");
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                stop_goal(&mut goal, &mut me, &mut mob, &mut ctx);
+            }
+            let stopped: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            if held == mc_bamboo_data::items::TRIDENT {
+                assert_eq!(started, vec![GameEvent::ItemInteractStart]);
+                assert_eq!(stopped, vec![GameEvent::ItemInteractFinish]);
+            } else {
+                assert!(started.is_empty(), "{started:?}");
+                assert!(stopped.is_empty(), "{stopped:?}");
+            }
+        }
+    }
+
     /// 官方 `TargetingConditions.forCombat()` 经 `canBeSeenAsEnemy()` 排除创造玩家；
     /// `forNonCombat()`（LookAtPlayer / Tempt）不排除。
     ///
@@ -7575,6 +7740,241 @@ mod tests {
         let mut ctx = PreciseCtx::new(&mut binding, 2);
         assert!(!can_continue(&mut goal, &mut me, &mut mob, &mut ctx));
         assert_eq!(mob.target, None, "切到创造后锁定目标要被放掉");
+    }
+
+    /// 蜜蜂目标表第三条 `ResetUniversalAngerTargetGoal(this, true)`：开了 `universalAnger`、
+    /// 最近一次被玩家打时启动，重抽自己 400–780 刻的愤怒并提醒跟随距离内（竖直 ±10 格）
+    /// 别的蜜蜂；同一次受伤只触发一次。
+    ///
+    /// The bee's third target goal `ResetUniversalAngerTargetGoal(this, true)`: starts once
+    /// per player hit with `universalAnger` on, redraws its own 400–780 tick anger and
+    /// alerts other bees within the follow range (±10 vertically).
+    #[test]
+    fn bee_universal_anger_resets_and_alerts_other_bees() {
+        let mut level = TestLevel::new();
+        level.rules.universal_anger = true;
+        level
+            .players
+            .push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let near = world.spawn_entity(Entity::by_mob_type(MobType::Bee, Vec3::new(2.5, 64.0, 0.5)));
+        let high = world.spawn_entity(Entity::by_mob_type(MobType::Bee, Vec3::new(2.5, 80.0, 0.5)));
+        let mut selector = super::super::bee_goals::target_goals();
+        assert_eq!(selector.goals[2].priority, 3);
+        let goal = &mut selector.goals[2].goal;
+        assert!(matches!(
+            goal,
+            Goal::ResetUniversalAnger {
+                alert_others: true,
+                ..
+            }
+        ));
+        assert_eq!(goal.name(), "ResetUniversalAngerTargetGoal");
+        let mut me = Entity::by_mob_type(MobType::Bee, Vec3::new(0.5, 64.0, 0.5));
+        me.id = high + 1;
+        let now = world.game_time();
+        let own = me
+            .with_mob(|me, mob| {
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                assert!(!can_use(goal, me, mob, &mut ctx), "never hurt by a player");
+                mob.last_hurt_by_mob = Some(near);
+                mob.last_hurt_by_mob_timestamp = 7;
+                assert!(!can_use(goal, me, mob, &mut ctx), "hurt by a bee");
+                mob.last_hurt_by_mob = Some(1);
+                assert!(can_use(goal, me, mob, &mut ctx));
+                start_goal(goal, me, mob, &mut ctx);
+                assert_eq!(mob.last_hurt_by_mob, None);
+                assert!(!can_use(goal, me, mob, &mut ctx), "the same hit only once");
+                (mob.anger.end_time, mob.bee.anger_end_time)
+            })
+            .expect("a bee is a mob");
+        assert!((now + 400..=now + 780).contains(&own.0), "{own:?}");
+        assert_eq!(own.0, own.1);
+        let anger = |uid| {
+            let entity = world.entity(uid).expect("spawned bee");
+            let mob = entity.kind.mob().expect("a bee is a mob");
+            (mob.anger.end_time, mob.bee.anger_end_time)
+        };
+        let alerted = anger(near);
+        assert!((now + 400..=now + 780).contains(&alerted.0), "{alerted:?}");
+        assert_eq!(alerted.0, alerted.1);
+        assert_eq!(anger(high), (-1, -1), "outside the ±10 vertical range");
+    }
+
+    /// 一场对每一格都生效的进行中袭击。 / An active raid answered for every cell.
+    fn active_raid(id: i32) -> crate::entity::raid::RaidView {
+        crate::entity::raid::RaidView {
+            id,
+            center: BlockPos::new(0, 64, 0),
+            has_first_wave_spawned: true,
+            is_between_waves: false,
+            is_victory: false,
+            active: true,
+            is_over: false,
+            is_loss: false,
+            is_stopped: false,
+            enchant_odds: 0.0,
+            leaders: [0; 8],
+            leader_count: 0,
+        }
+    }
+
+    /// 女巫的 `NearestHealableRaiderTargetGoal`：冷却过了每次检查先抽 `nextBoolean`，
+    /// 抽中且自己在进行中的袭击里才找最近的非女巫袭击者（隔壁的女巫被选择器排除）；
+    /// 启动时冷却 `reducedTickDelay(200)` 并把袭击者设成目标；冷却期间不再取数。
+    ///
+    /// The witch's `NearestHealableRaiderTargetGoal`: past the cooldown every check draws
+    /// `nextBoolean`, and only a hit inside an active raid searches for the nearest
+    /// non-witch raider (the neighbouring witch is filtered out); starting sets the
+    /// `reducedTickDelay(200)` cooldown and the target, and no draw happens while it runs.
+    #[test]
+    fn witch_heals_the_nearest_raider_during_a_raid() {
+        let mut level = TestLevel::new();
+        level.raid = Some(active_raid(3));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let other_witch = world.spawn_entity(Entity::by_mob_type(
+            MobType::Witch,
+            Vec3::new(2.5, 64.0, 0.5),
+        ));
+        let pillager = world.spawn_entity(Entity::by_mob_type(
+            MobType::Pillager,
+            Vec3::new(5.5, 64.0, 0.5),
+        ));
+        let mut me = Entity::by_mob_type(MobType::Witch, Vec3::new(0.5, 64.0, 0.5));
+        me.id = pillager + 1;
+        let selector = super::super::witch::targets();
+        let mut goal = selector.goals[1].goal.clone();
+        assert_eq!(selector.goals[1].priority, 2);
+        assert_eq!(goal.name(), "NearestHealableRaiderTargetGoal");
+        me.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            // 不在袭击里：抽中也找不到。 / Outside the raid nothing is found.
+            for _ in 0..16 {
+                assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            }
+            mob.raider.raid_id = Some(3);
+            let mut misses = 0;
+            while !can_use(&mut goal, me, mob, &mut ctx) {
+                misses += 1;
+                assert!(misses < 64, "nextBoolean never hit");
+            }
+            assert!(matches!(
+                goal,
+                Goal::WitchHealRaiders { found: Some(uid), .. } if uid == pillager
+            ));
+            start_goal(&mut goal, me, mob, &mut ctx);
+            assert_eq!(mob.target, Some(pillager));
+            assert!(matches!(
+                goal,
+                Goal::WitchHealRaiders { cooldown, .. } if cooldown == reduced_tick_delay(200)
+            ));
+            let before = me.random;
+            assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            assert_eq!(me.random, before, "no draw while cooling down");
+            assert!(can_continue(&mut goal, me, mob, &mut ctx));
+            // 远程攻击扔出药水时清目标，目标随即结束。
+            // The ranged attack clears the target when it throws, which ends the goal.
+            mob.target = None;
+            assert!(!can_continue(&mut goal, me, mob, &mut ctx));
+        })
+        .expect("a witch is a mob");
+        let _ = other_witch;
+    }
+
+    /// `NearestAttackableWitchTargetGoal.canUse`：治疗冷却没过时短路，不找玩家也不取数。
+    ///
+    /// `NearestAttackableWitchTargetGoal.canUse` short-circuits during the heal cooldown,
+    /// without searching for players or drawing.
+    #[test]
+    fn witch_player_target_waits_for_the_heal_cooldown() {
+        let mut level = TestLevel::new();
+        level
+            .players
+            .push(test_player(1, Vec3::new(3.5, 64.0, 0.5)));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let selector = super::super::witch::targets();
+        let mut goal = selector.goals[2].goal.clone();
+        let mut me = Entity::by_mob_type(MobType::Witch, Vec3::new(0.5, 64.0, 0.5));
+        me.id = crate::entity::FIRST_ENTITY_ID;
+        me.with_mob(|me, mob| {
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            mob.witch.players_blocked = true;
+            let before = me.random;
+            assert!(!can_use(&mut goal, me, mob, &mut ctx));
+            assert_eq!(me.random, before);
+            mob.witch.players_blocked = false;
+            let mut misses = 0;
+            while !can_use(&mut goal, me, mob, &mut ctx) {
+                misses += 1;
+                assert!(misses < 256, "the player is never found");
+            }
+        })
+        .expect("a witch is a mob");
+    }
+
+    /// 行商羊驼的 `NearestAttackableTargetGoal(AbstractIllager.class)` 认唤魔者和幻术师，
+    /// 不认同是袭击者的女巫和劫掠兽。
+    ///
+    /// The trader llama's `AbstractIllager` target accepts evokers and illusioners but not
+    /// the witch or ravager, which are raiders without being illagers.
+    #[test]
+    fn trader_llama_targets_every_abstract_illager() {
+        for (kind, expected) in [
+            (MobType::Evoker, true),
+            (MobType::Illusioner, true),
+            (MobType::Vindicator, true),
+            (MobType::Pillager, true),
+            (MobType::Witch, false),
+            (MobType::Ravager, false),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let other = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(5.5, 64.0, 0.5)));
+            let mut me = Entity::by_mob_type(MobType::TraderLlama, Vec3::new(0.5, 64.0, 0.5));
+            me.id = other + 1;
+            let mut goal = Goal::nearest_target(TargetType::Illager);
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    (0..64).any(|_| can_use(&mut goal, me, mob, &mut ctx))
+                })
+                .expect("a trader llama is a mob");
+            assert_eq!(found, expected, "{kind:?}");
+        }
+    }
+
+    /// 僵尸和灾厄村民的 `NearestAttackableTargetGoal(AbstractVillager.class)` 也认流浪商人，
+    /// 不认僵尸村民和铁傀儡。
+    ///
+    /// The zombie and illager `AbstractVillager` target also accepts wandering traders, but
+    /// not zombie villagers or iron golems.
+    #[test]
+    fn villager_targets_include_wandering_traders() {
+        for (kind, expected) in [
+            (MobType::Villager, true),
+            (MobType::WanderingTrader, true),
+            (MobType::ZombieVillager, false),
+            (MobType::IronGolem, false),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let other = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(5.5, 64.0, 0.5)));
+            let mut me = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+            me.id = other + 1;
+            let mut goal = Goal::nearest_target_without_sight(TargetType::Villager);
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    (0..64).any(|_| can_use(&mut goal, me, mob, &mut ctx))
+                })
+                .expect("a zombie is a mob");
+            assert_eq!(found, expected, "{kind:?}");
+        }
     }
 
     /// 僵尸的四个目标：`mustSee` 只有村民为假，海龟用 BABY_ON_LAND_SELECTOR。

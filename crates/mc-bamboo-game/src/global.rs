@@ -4,13 +4,16 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+mod clocks;
+use clocks::PackClocks;
+
 use mc_bamboo_blocks::{BlockGameRules, BlockWeather, WorldBorder};
 use mc_bamboo_core::{DimId, PerDim};
 use mc_bamboo_protocol::{
     packet::{
         play::{
             ChangeDifficulty, GameMode, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate,
-            SetDefaultSpawnPosition, SystemChat,
+            SetDefaultSpawnPosition,
         },
         profile::ProfileProperty,
     },
@@ -36,97 +39,7 @@ const LATENCY_BROADCAST_THRESHOLD: u32 = 600;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct GameTime(pub(crate) i64);
 
-/// 一个世界时钟的状态，官方 `ServerClockInstance`；字段和
-/// `ClockState.CODEC`（`world_clocks.dat`）一一对应。
-///
-/// 26.x 起主世界和末地各有一个。两者都用 [`Clock::default`] 的官方初值
-/// （0 刻、流速 1、不暂停）；老存档由 `world_clocks.dat` 覆盖。
-///
-/// Since 26.x the overworld and the End each have one. Both use the official
-/// [`Clock::default`] (tick 0, rate 1, running); a saved `world_clocks.dat`
-/// overwrites them at startup.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Clock {
-    pub(crate) total_ticks: i64,
-    /// 不足一整刻的部分。流速不是整数时靠它攒出下一整刻。
-    ///
-    /// The fraction of a tick. A non-integer rate accumulates the next whole tick here.
-    pub(crate) partial_tick: f32,
-    pub(crate) rate: f32,
-    pub(crate) paused: bool,
-}
-
-/// 官方 `ServerClockInstance` 的构造器：四个字段都是 Java 的缺省值。
-///
-/// The official `ServerClockInstance` constructor: all four fields are Java's defaults.
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            total_ticks: 0,
-            partial_tick: 0.0,
-            rate: 1.0,
-            paused: false,
-        }
-    }
-}
-
-impl Clock {
-    /// 官方 `ServerClockInstance.tick`。暂停时什么都不做。
-    ///
-    /// Official `ServerClockInstance.tick`. A paused clock does nothing.
-    pub(crate) fn tick(&mut self) {
-        if self.paused {
-            return;
-        }
-        self.partial_tick += self.rate;
-        let full = self.partial_tick.floor();
-        self.partial_tick -= full;
-        self.total_ticks += full as i64;
-    }
-
-    /// 官方 `setTotalTicks`：不足一整刻的部分清零。
-    ///
-    /// Official `setTotalTicks`: the partial tick is cleared.
-    pub(crate) fn set_total_ticks(&mut self, ticks: i64) {
-        self.total_ticks = ticks;
-        self.partial_tick = 0.0;
-    }
-
-    /// 官方 `addTicks`：加上这些刻，结果不低于 0，不足一整刻的部分保留。
-    ///
-    /// Official `addTicks`: add this many ticks, clamp at 0, and keep the partial tick.
-    pub(crate) fn add_ticks(&mut self, ticks: i64) {
-        self.total_ticks = (self.total_ticks + ticks).max(0);
-    }
-
-    /// 发给客户端的流速。官方 `packNetworkState` 在时钟暂停或
-    /// `advance_time` 规则为假时发 0，客户端才不会自己把时间往前推。
-    ///
-    /// The rate sent to the client. Official `packNetworkState` sends 0 while
-    /// the clock is paused or `advance_time` is false, so the client does not
-    /// advance time on its own.
-    pub(crate) fn network_rate(&self, advance_time: bool) -> f32 {
-        if self.paused || !advance_time {
-            0.0
-        } else {
-            self.rate
-        }
-    }
-
-    /// 官方 `setPaused`。
-    ///
-    /// Official `setPaused`.
-    pub(crate) fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
-    }
-
-    /// 官方 `setRate`。
-    ///
-    /// Official `setRate`.
-    pub(crate) fn set_rate(&mut self, rate: f32) {
-        self.rate = rate;
-    }
-}
+pub(crate) use mc_bamboo_data::timeline::Clock;
 
 /// 名单上的一名玩家。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +86,9 @@ impl RosterEntry {
 
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
+    pub(crate) management: Option<Box<crate::management::Service>>,
+    pub(crate) tick_requests: std::collections::BTreeSet<PlayerId>,
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
@@ -188,6 +104,7 @@ pub(crate) struct Global {
     ///
     /// The End clock, with the same official defaults.
     end_clock: Clock,
+    pack_clocks: Option<Box<PackClocks>>,
     roster: BTreeMap<PlayerId, RosterEntry>,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
     permission_players: Option<Arc<crate::plugin::permissions::Players>>,
@@ -202,6 +119,8 @@ pub(crate) struct Global {
     /// replaced by `GameTime`, which resumes from `level.dat`'s `Time`.
     server_ticks: i32,
     pub(crate) tick_rate: crate::tick_rate::ServerTickRateManager,
+    /// `/debug` 和 `/perf` 的计时。 / `/debug` and `/perf` timing.
+    pub(crate) profilers: crate::command::profiling::TickProfilers,
     /// 测试专用：故意按 `gameTime` 判断周期同步（旧的错相位），改坏确认。
     #[cfg(test)]
     pub(crate) time_sync_break_by_game_time: bool,
@@ -242,10 +161,11 @@ pub(crate) struct Global {
     /// Each dimension's `ServerLevel.emptyTime` (see `World::tick_empty_time`),
     /// published by the island's dimension.
     pub(crate) empty_time: PerDim<u32>,
-    /// 全服一份的计分板和队伍。不写存档。和 [`GlobalView`] 共享，改的时候才复制一份。
+    /// 全服一份的计分板和队伍，存进 `data/minecraft/scoreboard.dat`。和 [`GlobalView`] 共享，
+    /// 改的时候才复制一份。
     ///
-    /// The one scoreboard and team set for the whole server. Never saved. Shared
-    /// with [`GlobalView`]; copied only when written.
+    /// The one scoreboard and team set for the whole server, saved to
+    /// `data/minecraft/scoreboard.dat`. Shared with [`GlobalView`]; copied only when written.
     scoreboard: Arc<Scoreboard>,
     /// 全服一份的地图索引与地图数据（`data/minecraft/maps/last_id.dat` 与 `<id>.dat`）。
     /// 和 [`GlobalView`] 共享；每张地图按 `Arc` 独立写时复制，避免改一张图复制整张表。
@@ -290,6 +210,7 @@ pub(crate) struct Global {
     pub(crate) shared_border: bool,
     /// OP、封禁和白名单的权威副本。世界线程是唯一写者。
     pub(crate) admin: crate::admin::AdminState,
+    pub(crate) profile_lookup: Option<crate::admin::ProfileLookup>,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
     pub(crate) admin_messages: Option<std::sync::mpsc::Sender<crate::admin::AdminMessage>>,
     /// 命令压进来的存档请求，由 `World` 在 tick 里消费（命令动作不碰 IO）。
@@ -335,6 +256,10 @@ pub(crate) struct Global {
     /// The official `MinecraftServer.getStopwatches()`: the server-wide `/stopwatch`
     /// table, saved to `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: crate::command::stopwatch::Stopwatches,
+    /// 官方 `GameTestTicker.SINGLETON`：在跑的测试和上一轮失败的测试。
+    ///
+    /// Vanilla `GameTestTicker.SINGLETON`: the running tests and last run's failures.
+    pub(crate) game_tests: crate::gametest::runner::Tests,
     /// `/random` 和 `/loot` 的按名随机序列（官方 `ServerLevel.getRandomSequences()`，全世界
     /// 一份）。按世界种子建，不存档。岛的实施计划 3.3「岛的随机源」第 2 条：放在主控上，
     /// 用它的命令归全局类，所以多岛时同名序列也只有一条。
@@ -353,6 +278,7 @@ pub(crate) struct Global {
     /// `None` with one island: the weather uses that island's `Level.random`
     /// as vanilla does.
     pub(crate) weather_random: Option<mc_bamboo_blocks::random::LevelRandom>,
+    pub(crate) spawners: Option<crate::village_spawn::Schedule>,
     /// 全服一份的 `WanderingTraderData`（`data/minecraft/wandering_trader.dat`）。
     ///
     /// The one `WanderingTraderData` (`data/minecraft/wandering_trader.dat`).
@@ -456,6 +382,27 @@ pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
     result
 }
 
+/// 方块和矿车先用岛的时钟、规则和世界设置判定同刻连锁，实际广播和事件由主控发。
+/// Blocks and carts use the island's clocks, rules and settings for same-tick chains.
+/// The master owns the broadcasts and events.
+pub(crate) fn with_settings_shadow<W: AsMut<Region> + ?Sized, T>(
+    region: &mut W,
+    f: impl FnOnce(&mut Global, &mut W) -> T,
+) -> T {
+    with_shadow(region, true, |shadow, region| {
+        let view = &region.as_mut().global;
+        shadow.clock = view.clock;
+        shadow.end_clock = view.end_clock;
+        shadow.state.difficulty = view.difficulty;
+        shadow.state.hardcore = view.hardcore;
+        shadow.state.weather = view.weather;
+        shadow.state.seed = view.seed;
+        let result = f(shadow, region);
+        shadow.refresh_settings(region.as_mut());
+        result
+    })
+}
+
 impl Default for Global {
     fn default() -> Self {
         Self {
@@ -467,11 +414,15 @@ impl Default for Global {
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
+            pack_clocks: None,
             roster: BTreeMap::new(),
             tab_names: None,
             permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
+            tick_sample: Default::default(),
+            tick_requests: Default::default(),
+            profilers: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
             ticks_since_latency_broadcast: 0,
@@ -491,6 +442,8 @@ impl Default for Global {
             shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
+            profile_lookup: None,
+            management: None,
             save_requests: Vec::new(),
             forced_chunks: std::collections::BTreeSet::new(),
             forced_elsewhere: Default::default(),
@@ -499,12 +452,14 @@ impl Default for Global {
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             stopwatches: crate::command::stopwatch::Stopwatches::default(),
+            game_tests: crate::gametest::runner::Tests::default(),
             packs: crate::datapack::PackState::default(),
             functions_on_islands: false,
             due_sequence: 0,
             shadow: false,
             random_sequences: mc_bamboo_loot::RandomSequences::new(crate::world_state::WORLD_SEED),
             weather_random: None,
+            spawners: None,
             world_gen: crate::world_options::WorldGenConfig::default(),
             properties: crate::server_properties::ServerProperties::default(),
             wandering_trader_data: mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData::default(),
@@ -537,10 +492,8 @@ impl Global {
         }
     }
 
-    /// 两份世界时钟，按注册名。`world_clocks.dat` 的编码从这里读。
-    ///
-    /// Both world clocks keyed by registry name; the `world_clocks.dat`
-    /// encoder reads them.
+    /// 两个维度的默认时钟。 / The default clocks of the two dimensions.
+    #[cfg(test)]
     pub(crate) fn clocks(&self) -> [(&'static str, Clock); 2] {
         [
             ("minecraft:overworld", self.clock),
@@ -566,7 +519,7 @@ impl Global {
     /// 全服的计分板和队伍。
     ///
     /// The server-wide scoreboard and teams.
-    pub(crate) fn scoreboard(&self) -> &Scoreboard {
+    pub(crate) fn scoreboard(&self) -> &Arc<Scoreboard> {
         &self.scoreboard
     }
 
@@ -575,10 +528,6 @@ impl Global {
     ///
     /// Mutable [`scoreboard`](Self::scoreboard). Copies first while a snapshot
     /// still shares it, so call it only when actually writing.
-    pub(crate) fn scoreboard_arc(&self) -> &Arc<Scoreboard> {
-        &self.scoreboard
-    }
-
     pub(crate) fn scoreboard_mut(&mut self) -> &mut Scoreboard {
         Arc::make_mut(&mut self.scoreboard)
     }
@@ -740,6 +689,14 @@ impl Global {
     /// dimension; dimensions that cannot have weather (nether, end) see clear
     /// skies (dimension design 2.3).
     pub(crate) fn view_for(&self, dim: DimId) -> GlobalView {
+        self.view_with_config(dim, self.world_gen.for_dimension(dim))
+    }
+
+    fn view_with_config(
+        &self,
+        dim: DimId,
+        world_gen: crate::world_options::WorldGenConfig,
+    ) -> GlobalView {
         let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
         let weather = if facts.can_have_weather() {
             self.state.weather
@@ -747,10 +704,12 @@ impl Global {
             Weather::default()
         };
         GlobalView {
+            tick_sample: self.tick_sample,
             ticking: self.tick_rate.snapshot,
             time: self.time,
             clock: self.clock,
             end_clock: self.end_clock,
+            pack_clocks: self.pack_clocks.as_deref().map(PackClocks::snapshot),
             block_rules: self.rules.block_snapshot(),
             send_command_feedback: self
                 .rules
@@ -764,6 +723,8 @@ impl Global {
             rules: Arc::clone(&self.rules),
             weather,
             block_weather: weather.snapshot(),
+            timelines: self.game_tests.timelines[dim]
+                .unwrap_or_else(|| mc_bamboo_blocks::sky::Timelines::of(facts)),
             sky_darken: self.sky_darken_of(dim),
             villager_activity: self.villager_activity(),
             baby_villager_activity: self.baby_villager_activity(),
@@ -779,7 +740,7 @@ impl Global {
             seed: self.state.seed,
             // 岛读到的是自己维度的生成配置（种子、结构开关全服一份，世界类型只管主世界）。
             // Islands read their own dimension's generation config.
-            world_gen: self.world_gen.for_dimension(dim),
+            world_gen,
             idle_timeout_minutes: self.admin.idle_timeout_minutes,
             properties: self.properties,
             hardcore: self.state.hardcore,
@@ -791,6 +752,7 @@ impl Global {
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
+            spawn_plan: self.spawners.as_ref().map(|s| s.plan),
             templates: self.packs.templates.clone(),
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
@@ -806,15 +768,22 @@ impl Global {
     /// current overworld clock and smoothed weather levels. Vanilla calls it
     /// once per `ServerLevel.tick`, after the weather step and before `tickTime`
     /// and block ticks; recomputing at every publish is equivalent.
-    /// 维度 `dim` 的天色。主世界照 [`Self::sky_darken`]；下界和末地按维度层的
-    /// `SKY_LIGHT_LEVEL`（`skyDarken = (int)(15 - 它)`）。时间线（`#in_nether` / `#in_end`）
-    /// 改它的部分没有建模，玩家进不去这两个维度之前用不到。
-    ///
-    /// The sky darkening of `dim`: the overworld per [`Self::sky_darken`]; the
-    /// nether and end from the dimension-level `SKY_LIGHT_LEVEL`
-    /// (`skyDarken = (int)(15 - it)`). Timeline changes to it (`#in_nether` /
-    /// `#in_end`) are not modelled; nobody can be there yet.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
+        let test_layers = self.game_tests.timelines[dim];
+        if test_layers.is_some() || self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
+            let weather = &self.state.weather;
+            let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
+                weather.o_rain_level,
+                weather.rain_level,
+                weather.o_thunder_level,
+                weather.thunder_level,
+            );
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+            return test_layers
+                .unwrap_or_else(|| mc_bamboo_blocks::sky::Timelines::of(facts))
+                .sky_darken(facts, self.clock.total_ticks, rain, thunder);
+        }
         if dim == DimId::Overworld {
             return self.sky_darken();
         }
@@ -838,6 +807,11 @@ impl Global {
     /// Current adult villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::villager_activity(self.clock.total_ticks)
     }
 
@@ -846,6 +820,11 @@ impl Global {
     /// Current baby villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn baby_villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::baby_villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::baby_villager_activity(self.clock.total_ticks)
     }
 
@@ -878,6 +857,30 @@ impl Global {
         }
     }
 
+    pub(crate) fn is_shadow(&self) -> bool {
+        self.shadow
+    }
+
+    pub(crate) fn refresh_settings(&self, region: &mut Region) {
+        use mc_bamboo_data::gamerules;
+        let view = &mut region.global;
+        view.difficulty = self.state.difficulty;
+        if view.clock != self.clock || view.end_clock != self.end_clock {
+            view.clock = self.clock;
+            view.end_clock = self.end_clock;
+            view.villager_activity = self.villager_activity();
+            view.baby_villager_activity = self.baby_villager_activity();
+            view.sky_darken = self.sky_darken_of(region.dim);
+        }
+        if !Arc::ptr_eq(&view.rules, &self.rules) {
+            view.rules = Arc::clone(&self.rules);
+            view.block_rules = self.rules.block_snapshot();
+            view.send_command_feedback = self.rules.bool(gamerules::SEND_COMMAND_FEEDBACK);
+            view.log_admin_commands = self.rules.bool(gamerules::LOG_ADMIN_COMMANDS);
+            view.command_blocks_work = self.rules.bool(gamerules::COMMAND_BLOCKS_WORK);
+        }
+    }
+
     pub(crate) fn publish(&self, region: &mut Region) {
         if self.shadow {
             self.refresh_shared(region);
@@ -885,13 +888,36 @@ impl Global {
         }
         #[cfg(test)]
         FULL_PUBLISHES.with(|count| count.set(count.get() + 1));
-        let view = self.view_for(region.dim);
+        // 发布时上一份快照即将销毁。配置相同时把它的两个缓冲移入新快照，
+        // 避免每批函数都复制层和结构名称。
+        // Publishing replaces the old snapshot. Move its buffers when the
+        // configuration still matches, avoiding copies on each function batch.
+        let previous = &mut region.global.world_gen;
+        let same_dimension = previous.dimension == region.dim;
+        previous.dimension = self.world_gen.dimension;
+        let changed = !same_dimension || *previous != self.world_gen;
+        let view = if changed {
+            self.view_for(region.dim)
+        } else {
+            let flat = &mut previous.flat;
+            let config = crate::world_options::WorldGenConfig {
+                dimension: region.dim,
+                flat: crate::world_options::FlatSettings {
+                    layers: std::mem::take(&mut flat.layers),
+                    structure_overrides: flat.structure_overrides.take(),
+                    ..*flat
+                },
+                generation: previous.generation.take(),
+                ..self.world_gen
+            };
+            self.view_with_config(region.dim, config)
+        };
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；
         // 配置换掉时整张清空，下一次查询按新配置重算。
         //
         // The structure spawn index is a pure function of the world-generation
         // config; clear it when the config changes so the next query rebuilds it.
-        if view.world_gen != region.global.world_gen {
+        if changed {
             *region.structure_spawn_index.borrow_mut() =
                 crate::structure_spawn::StructureSpawnIndex::default();
         }
@@ -901,7 +927,6 @@ impl Global {
         region.global = view;
     }
 
-    #[cfg(test)]
     pub(crate) fn clock(&self) -> Clock {
         self.clock
     }
@@ -977,34 +1002,6 @@ impl Global {
         })
     }
 
-    /// 按注册名取时钟。只有主世界和末地，别的名字返回 `None`。
-    ///
-    /// Looks up a clock by registry name. Only the overworld and the End exist.
-    pub(crate) fn clock_named(&self, name: &str) -> Option<&Clock> {
-        match name {
-            "minecraft:overworld" => Some(&self.clock),
-            "minecraft:the_end" => Some(&self.end_clock),
-            _ => None,
-        }
-    }
-
-    /// [`clock_named`](Self::clock_named) 的可变版本。
-    ///
-    /// Mutable [`clock_named`](Self::clock_named).
-    pub(crate) fn clock_named_mut(&mut self, name: &str) -> Option<&mut Clock> {
-        match name {
-            "minecraft:overworld" => Some(&mut self.clock),
-            "minecraft:the_end" => Some(&mut self.end_clock),
-            _ => None,
-        }
-    }
-
-    /// 官方 `MinecraftServer.tickChildren` 的 "clocks" 阶段和
-    /// `ServerLevel.tickTime`：游戏时间总在加，世界时钟只在 `advance_time` 为真时走。
-    ///
-    /// Official `MinecraftServer.tickChildren`'s "clocks" phase and
-    /// `ServerLevel.tickTime`: the game time always advances; the world clocks
-    /// tick only while `advance_time` is true.
     /// 官方 `MinecraftServer.tickChildren` 的 "clocks" 阶段：所有世界时钟在
     /// `ServerLevel.tick` 之前推进，只在 `advance_time` 为真时走。
     ///
@@ -1016,6 +1013,12 @@ impl Global {
         }
         self.clock.tick();
         self.end_clock.tick();
+        if let Some(pool) = &mut self.pack_clocks {
+            for clock in pool.writable() {
+                clock.tick();
+            }
+        }
+        self.publish_clock_ticks();
     }
 
     /// 官方 `ServerLevel.tickTime`：游戏时间每刻照常加一。
@@ -1160,6 +1163,12 @@ impl Global {
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).insert(id, crate::plugin::permissions::Profile::from(&entry));
         }
+        if let Some(service) = &self.management {
+            service.notify(
+                "players/joined",
+                Some(crate::management::player(entry.uuid, &entry.name)),
+            );
+        }
         self.roster.insert(id, entry);
         frames
     }
@@ -1183,7 +1192,14 @@ impl Global {
 
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
+        self.tick_requests.remove(&id);
         let entry = self.roster.remove(&id)?;
+        if let Some(service) = &self.management {
+            service.notify(
+                "players/left",
+                Some(crate::management::player(entry.uuid, &entry.name)),
+            );
+        }
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).remove(&id);
         }
@@ -1255,6 +1271,32 @@ impl Global {
         self.roster.get(&id).map(|entry| entry.uuid)
     }
 
+    /// 全服在线玩家：连接句柄、UUID 和名字，按句柄（进服先后）排。
+    ///
+    /// Every online player: handle, UUID and name, in handle (join) order.
+    pub(crate) fn roster_players(&self) -> impl Iterator<Item = (PlayerId, Uuid, &str)> {
+        self.roster
+            .iter()
+            .map(|(id, entry)| (*id, entry.uuid, entry.name.as_str()))
+    }
+
+    /// 全服在线玩家的档案：UUID、名字和皮肤等属性，按进服先后。
+    ///
+    /// Every online player's profile: UUID, name and properties such as the skin, in join
+    /// order.
+    pub(crate) fn roster_profiles(&self) -> impl Iterator<Item = (Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .values()
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
+    }
+
+    /// 名单里这名玩家的档案。 / This player's profile in the roster.
+    pub(crate) fn roster_profile(&self, id: PlayerId) -> Option<(Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .get(&id)
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
+    }
+
     /// 名单里这名玩家的名字。
     ///
     /// This player's name in the roster.
@@ -1275,10 +1317,7 @@ impl Global {
     fn player_message(&self, id: PlayerId, key: &str) -> Option<Vec<u8>> {
         let entry = self.roster.get(&id)?;
         let content = Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow);
-        Some(encode_frames(&SystemChat {
-            content: &content,
-            overlay: false,
-        }))
+        Some(crate::chat::system_frames(&content))
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1339,12 +1378,15 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
+    pub(crate) spawn_plan: Option<crate::village_spawn::Plan>,
     pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。
     pub(crate) clock: Clock,
     /// 末地时钟，整表同步时和主世界一起发。
     pub(crate) end_clock: Clock,
+    pack_clocks: Option<Arc<[Clock]>>,
     pub(crate) rules: Arc<GameRuleSet>,
     /// 方块逻辑读的那几条规则（挤压上限恒为 0，实体逻辑另取一份带配置的快照）。
     pub(crate) block_rules: BlockGameRules,
@@ -1357,6 +1399,8 @@ pub(crate) struct GlobalView {
     pub(crate) weather: Weather,
     /// 方块逻辑读的天气。
     pub(crate) block_weather: BlockWeather,
+    /// 该维度的时间线，包含测试环境追加的层。 / Dimension timelines including test layers.
+    pub(crate) timelines: mc_bamboo_blocks::sky::Timelines,
     /// `Level.getSkyDarken()`：按官方 `updateSkyBrightness` 从主世界时钟和天气算出，
     /// 每刻随全局快照一起发布。精确模式的 `World`、并行的实体视图和两种驱动读同一份。
     ///
@@ -1468,17 +1512,6 @@ impl GlobalView {
     /// `GameRules.ADVANCE_TIME`: the network clock rate becomes zero when it is off.
     pub(crate) fn time_advances(&self) -> bool {
         self.rules.bool(mc_bamboo_data::gamerules::ADVANCE_TIME)
-    }
-
-    /// 快照里的两份世界时钟，按注册名。进服和规则变化时的整表同步从这里读。
-    ///
-    /// Both world clocks in this snapshot, keyed by registry name. Full syncs
-    /// on join and game-rule changes read from here.
-    pub(crate) fn clocks(&self) -> [(&'static str, Clock); 2] {
-        [
-            ("minecraft:overworld", self.clock),
-            ("minecraft:the_end", self.end_clock),
-        ]
     }
 
     /// 写进 `login` 包的种子哈希（官方 `BiomeManager.obfuscateSeed`）。
@@ -1653,7 +1686,7 @@ mod tests {
             (global.left_message(STEVE), "multiplayer.player.left"),
         ] {
             let content = Component::translate(key, ["Steve".into()]).color(Color::Yellow);
-            let expected = encode_frames(&SystemChat {
+            let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
                 content: &content,
                 overlay: false,
             });

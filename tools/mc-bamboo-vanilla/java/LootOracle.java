@@ -69,6 +69,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.stats.Stats;
+import net.minecraft.stats.ServerStatsCounter;
+import net.minecraft.stats.StatsCounter;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.animal.chicken.Chicken;
@@ -186,6 +189,7 @@ public final class LootOracle {
         boolean explorer = false;
         Path functions = null;
         Path packs = null;
+        boolean weather = false;
         String selectedPack = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -195,6 +199,7 @@ public final class LootOracle {
                 case "--packs" -> packs = Path.of(args[++i]);
                 case "--selected" -> selectedPack = args[++i];
                 case "--functions" -> functions = Path.of(args[++i]);
+                case "--weather" -> weather = true;
                 case "--entity-table" -> entityTable = args[++i];
                 default -> throw new IllegalArgumentException(
                         "usage: LootOracle [--explorer | --entity-table ID] [--cases N] [--seed S]");
@@ -212,8 +217,18 @@ public final class LootOracle {
         try (CloseableResourceManager resources =
                 new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
             World world = World.load(resources);
+            // 攻击和掉落拆堆都先查物品特性。默认特性下结果恒真时，游戏热路径可省略这一步。
+            // Attacks and loot splitting both check item features. The default set enables every stack.
+            if (BuiltInRegistries.ITEM.size() != 1658 || !ItemStack.EMPTY.isItemEnabled(FeatureFlags.DEFAULT_FLAGS)) {
+                throw new AssertionError("Unexpected default item registry or empty stack");
+            }
+            for (Item item : BuiltInRegistries.ITEM) {
+                if (!item.getDefaultInstance().isItemEnabled(FeatureFlags.DEFAULT_FLAGS)) {
+                    throw new AssertionError("Disabled item in attacks and drops: " + BuiltInRegistries.ITEM.getKey(item));
+                }
+            }
             if (functions != null) {
-                functionCases(world, functions, seed, cases);
+                functionCases(world, functions, seed, cases, packs != null, weather);
                 return;
             }
             if (explorer) {
@@ -252,7 +267,8 @@ public final class LootOracle {
         }
     }
 
-    private static void functionCases(World world, Path fixture, long seed, int cases) throws Exception {
+    private static void functionCases(World world, Path fixture, long seed, int cases, boolean packs,
+            boolean weather) throws Exception {
         if (cases < 1) throw new IllegalArgumentException("--functions needs at least one seed");
         JsonArray scenarios = JsonParser.parseString(Files.readString(fixture)).getAsJsonArray();
         setField(Level.class, world.level, "random", RandomSource.create(1L));
@@ -260,9 +276,32 @@ public final class LootOracle {
         if (entity == null) throw new IllegalStateException("cannot create fixture pig");
         entity.setCustomName(Component.literal("Oracle Pig"));
         ((LivingEntity) entity).setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND, 3));
-        prepareFunctionServices(world);
-        ServerPlayer player = allocate(ServerPlayer.class);
+        prepareFunctionServices(world, packs, weather);
+        ServerPlayer player = allocate(SightPlayer.class);
+        setField(Entity.class, player, "eyeHeight", 1.62F);
+        Entity cow = world.entityType("cow").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
+        var mount = world.entityType("pig").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
+        cow.setPos(0, 1, 3);
+        cow.setUUID(new UUID(0, 100));
+        mount.setPos(0, 0, 3);
+        setField(Entity.class, cow, "vehicle", mount);
+        setField(Entity.class, mount, "passengers", com.google.common.collect.ImmutableList.of(cow));
+        setField(net.minecraft.world.entity.Mob.class, cow, "target", mount);
+        world.level.nearby = java.util.List.of(cow, mount);
         setField(Player.class, player, "gameProfile", new GameProfile(new UUID(0, 42), "LootOracle"));
+        setField(Player.class, player, "foodData", new net.minecraft.world.food.FoodData());
+        var mode = allocate(net.minecraft.server.level.ServerPlayerGameMode.class);
+        setField(mode.getClass(), mode, "gameModeForPlayer", net.minecraft.world.level.GameType.SURVIVAL);
+        setField(ServerPlayer.class, player, "gameMode", mode);
+        var stats = allocate(ServerStatsCounter.class);
+        var values = new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<net.minecraft.stats.Stat<?>>();
+        values.put(Stats.BLOCK_MINED.get(Blocks.STONE), 7);
+        values.put(Stats.ENTITY_KILLED.get(world.entityType("pig")), 3);
+        setField(StatsCounter.class, stats, "stats", values);
+        setField(ServerPlayer.class, player, "stats", stats);
+        setField(Entity.class, player, "level", world.level);
+        setField(Entity.class, player, "position", Vec3.ZERO);
+        setField(Entity.class, player, "type", world.entityType("player"));
         var ops = RegistryOps.create(JsonOps.INSTANCE, world.registries);
         int count = 0;
         for (JsonElement element : scenarios) {
@@ -306,10 +345,26 @@ public final class LootOracle {
                 count++;
                 continue;
             }
-            LootParams params = new LootParams.Builder(world.level)
+            var builder = new LootParams.Builder(world.level)
                     .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
-                    .withParameter(LootContextParams.THIS_ENTITY, scenario.has("player") ? player : entity)
-                    .create(LootContextParamSets.CHEST);
+                    .withParameter(LootContextParams.THIS_ENTITY, scenario.has("player") ? player : entity);
+            boolean slots = scenario.has("container");
+            if (slots) {
+                var container = new net.minecraft.world.SimpleContainer(
+                        new ItemStack(Items.STONE, 2), ItemStack.EMPTY, new ItemStack(Items.DIAMOND, 3));
+                builder.withParameter(LootContextParams.CONTAINER, container);
+            }
+            if (scenario.has("lectern")) {
+                var state = Blocks.LECTERN.defaultBlockState();
+                var lectern = new net.minecraft.world.level.block.entity.LecternBlockEntity(BlockPos.ZERO, state);
+                lectern.setBook(new ItemStack(Items.WRITABLE_BOOK));
+                lectern.setLevel(world.level);
+                builder.withParameter(LootContextParams.BLOCK_ENTITY, lectern)
+                        .withParameter(LootContextParams.BLOCK_STATE, state)
+                        .withParameter(LootContextParams.TOOL, ItemStack.EMPTY);
+            }
+            LootParams params = builder.create(scenario.has("lectern") ? LootContextParamSets.BLOCK
+                    : slots ? LootContextParamSets.COMMAND_SLOT_SOURCE : LootContextParamSets.CHEST);
             Item item = BuiltInRegistries.ITEM.getValue(Identifier.parse(scenario.get("item").getAsString()));
             var modifier = LootItemFunctions.DIRECT_CODEC.parse(ops, scenario.get("modifier"))
                     .getOrThrow(message -> new IllegalArgumentException(name + ": " + message));
@@ -320,12 +375,37 @@ public final class LootOracle {
                 ItemStack output = modifier.apply(new ItemStack(item), context);
                 JsonObject line = new JsonObject();
                 line.addProperty("kind", "function");
+                if (slots) {
+                    var source = scenario.getAsJsonObject("modifier").getAsJsonArray("entries")
+                            .get(0).getAsJsonObject().get("slot_source");
+                    var collection = net.minecraft.world.item.slot.SlotSources.DIRECT_CODEC
+                            .parse(ops, source).getOrThrow().provide(context);
+                    JsonArray counts = new JsonArray();
+                    collection.itemCopies().forEach(stack -> counts.add(stack.getCount()));
+                    line.add("slot_counts", counts);
+                }
                 line.addProperty("scenario", name);
                 line.addProperty("seed", Long.toString(caseSeed));
                 line.addProperty("nextLong", Long.toString(context.getRandom().nextLong()));
                 line.addProperty("toolItem", BuiltInRegistries.ITEM.getId(output.getItem()));
                 line.addProperty("toolCount", output.getCount());
-                line.add("patch", DataComponentPatch.CODEC.encodeStart(ops, output.getComponentsPatch()).getOrThrow());
+                var custom = output.get(DataComponents.CUSTOM_DATA);
+                if (custom != null) {
+                    line.addProperty("custom_snbt", custom.copyTag().toString());
+                }
+                var patch = DataComponentPatch.CODEC.encodeStart(ops, output.getComponentsPatch()).getOrThrow().getAsJsonObject();
+                // 将原始单精度值无损提升，避免输出时按单精度截短十进制。
+                // Widen each float exactly before writing JSON to preserve the full binary value.
+                if (patch.has("minecraft:custom_model_data")) {
+                    var model = patch.getAsJsonObject("minecraft:custom_model_data");
+                    if (model.has("floats")) {
+                        var floats = model.getAsJsonArray("floats");
+                        for (int j = 0; j < floats.size(); j++) {
+                            floats.set(j, new com.google.gson.JsonPrimitive((double) floats.get(j).getAsFloat()));
+                        }
+                    }
+                }
+                line.add("patch", patch);
                 OUT.println(line);
                 count++;
             }
@@ -336,7 +416,7 @@ public final class LootOracle {
         OUT.println(summary);
     }
 
-    private static void prepareFunctionServices(World world) {
+    private static void prepareFunctionServices(World world, boolean packs, boolean weather) {
         ServerScoreboard board = new ServerScoreboard(world.server);
         var objective = board.addObjective("oracle", ObjectiveCriteria.DUMMY, Component.literal("Oracle"),
                 ObjectiveCriteria.RenderType.INTEGER, false, null);
@@ -350,7 +430,31 @@ public final class LootOracle {
                 return tag;
             }
         });
+        if (packs) {
+            var layers = EnvironmentAttributeSystem.builder()
+                    .addConstantLayer(world.level.dimensionType().attributes())
+                    .addConstantLayer(world.plains.value().getAttributes());
+            var clock = new net.minecraft.world.clock.ClockInstance() {
+                public long totalTicks() { return 0L; }
+                public float partialTick() { return 0F; }
+                public float rate() { return 1F; }
+                public boolean isPaused() { return false; }
+            };
+            world.level.dimensionType().timelines().forEach(holder -> layers.addTimelineLayer(holder, key -> clock));
+            if (weather) {
+                // 下满的雨加一半的雷，两层都参与混合。
+                // Full rain with half thunder, so both layers take part in the blend.
+                net.minecraft.world.attribute.WeatherAttributes.addBuiltinLayers(layers,
+                        new net.minecraft.world.attribute.WeatherAttributes.WeatherAccess() {
+                            public float rainLevel() { return 1F; }
+                            public float thunderLevel() { return 0.5F; }
+                        });
+            }
+            world.level.setEnvironmentAttributes(layers.build());
+            return;
+        }
         world.level.setEnvironmentAttributes(EnvironmentAttributeSystem.builder()
+                .addConstantLayer(world.level.dimensionType().attributes())
                 .addConstantLayer(EnvironmentAttributes.CLOUD_HEIGHT, previous -> 2.5F)
                 .addConstantLayer(EnvironmentAttributes.WATER_EVAPORATES, previous -> true)
                 .build());
@@ -1454,11 +1558,33 @@ public final class LootOracle {
         }
     }
 
+    private static final class SightPlayer extends ServerPlayer {
+        private SightPlayer() { super(null, null, null, null); }
+        @Override public boolean hasLineOfSight(Entity other) { return true; }
+    }
+
     /**
      * 构造函数不跑。战利品求值碰到的世界查询在这里给出和空超平坦一样的答案：
      * 空气、平原、不下雨、亮度 15、看得到天。
      */
     private static final class FakeLevel extends ServerLevel {
+        java.util.List<Entity> nearby;
+        @Override public <T extends Entity> void getEntities(
+                net.minecraft.world.level.entity.EntityTypeTest<Entity, T> type,
+                net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> filter,
+                java.util.List<? super T> output, int limit) {
+            for (Entity entity : nearby) {
+                T match = type.tryCast(entity);
+                if (match != null && box.intersects(match.getBoundingBox()) && filter.test(match)) output.add(match);
+                if (output.size() >= limit) return;
+            }
+        }
+        @Override public java.util.List<Entity> getEntities(Entity except, net.minecraft.world.phys.AABB box,
+                java.util.function.Predicate<? super Entity> predicate) {
+            if (nearby == null) return super.getEntities(except, box, predicate);
+            return nearby.stream().filter(e -> e != except && e.getBoundingBox().intersects(box))
+                    .filter(predicate).toList();
+        }
         FakeServer server;
         Holder<Biome> plains;
         int nextEntityId = 1;

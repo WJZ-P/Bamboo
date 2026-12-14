@@ -69,10 +69,30 @@ pub(crate) fn refusal_message(refusal: &LoginRefusal) -> Component {
     line
 }
 
-/// 官方 `ServerPlayer.resetLastActionTime` 对应的 18 个处理器。
-/// Bamboo 已经解码并且能对应上的都在这里；其余见 README。
+/// 官方调用 `ServerPlayer.resetLastActionTime` 的处理器。攻击要客户端加载完、不是旁观者，
+/// 右键实体要客户端加载完；旁观者附身在 [`crate::camera::on_spectator_action`] 里重置。
+///
+/// The vanilla handlers that call `ServerPlayer.resetLastActionTime`. Attacking needs a loaded
+/// client and a non-spectator, interacting needs a loaded client; spectator possession resets
+/// in [`crate::camera::on_spectator_action`].
 pub(crate) fn note_action(region: &mut Region, player: PlayerId, request: &PlayRequest) {
-    let active = matches!(
+    let loaded = || {
+        region
+            .players
+            .get(&player)
+            .is_some_and(|p| p.motion.client_loaded())
+    };
+    let spectator = || {
+        region
+            .players
+            .get(&player)
+            .is_some_and(|p| p.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator)
+    };
+    let active = match request {
+        PlayRequest::Attack { .. } => loaded() && !spectator(),
+        PlayRequest::Interact { .. } => loaded(),
+        _ => false,
+    } || matches!(
         request,
         PlayRequest::Chat { .. }
             | PlayRequest::ChatCommand { .. }
@@ -139,10 +159,10 @@ pub(crate) fn tick_idle(region: &mut Region) {
 
 /// 官方 `GameProfileArgument.getGameProfiles`：`@` 选在线玩家，名字解析成 `(UUID, 名字)`。
 ///
-/// 在线模式没有 Mojang 查询，不在线的名字按官方「查不到」报
-/// `argument.player.unknown`；离线模式用 `UUIDUtil.createOfflinePlayerUUID`。
+/// 正版模式查档案，离线模式用 `UUIDUtil.createOfflinePlayerUUID`。
+/// Online mode resolves a profile. Offline mode derives an offline UUID.
 fn game_profiles(
-    global: &Global,
+    global: &mut Global,
     region: &Region,
     source: PlayerId,
     parsed: &ParsedCommand,
@@ -178,13 +198,9 @@ fn game_profiles(
                     name: player.name.clone(),
                 }]);
             }
-            // 官方 `CachedUserNameToIdResolver.get` 先查本次启动见过的档案缓存，
-            // 再问 Mojang。Bamboo 没有 Mojang 查询，查不到就走官方的错误分支。
             if region.online_mode {
                 return global
-                    .admin
-                    .known_player(name)
-                    .cloned()
+                    .resolve_profile(name)
                     .map(|entry| vec![entry])
                     .ok_or_else(|| fail("argument.player.unknown"));
             }
@@ -206,7 +222,7 @@ fn game_profile_players(
 }
 
 /// 官方 `UUIDUtil.createOfflinePlayerUUID`：`OfflinePlayer:<name>` 的 MD5，version 3。
-fn offline_uuid(name: &str) -> Uuid {
+pub(crate) fn offline_uuid(name: &str) -> Uuid {
     use md5::{Digest, Md5};
     let digest = Md5::digest(format!("OfflinePlayer:{name}"));
     Builder::from_md5_bytes(digest.into()).into_uuid()
@@ -223,7 +239,7 @@ fn offline_name(region: &Region, name: &str) -> Result<NameAndId, CommandFail> {
 
 /// 官方 `PlayerList.op/deop` 之后的 `sendPlayerPermissionLevel`：
 /// entity_event 24+等级，再发这名玩家用得了的整棵命令树。
-fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
+pub(crate) fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8, op: bool) {
     let targets: Vec<PlayerId> = region
         .players
         .iter()
@@ -336,7 +352,7 @@ fn new_ban(region: &Region, source: PlayerId, reason: Option<String>) -> BanEntr
 }
 
 /// 官方 `MinecraftServer.kickUnlistedPlayers`。
-fn kick_unlisted(global: &Global, region: &mut Region) {
+pub(crate) fn kick_unlisted(global: &Global, region: &mut Region) {
     if !global.admin.kicks_unlisted() {
         return;
     }
@@ -373,6 +389,16 @@ pub(crate) fn op(
         }
         let level = global.properties.op_permission_level;
         global.admin.op_player(target.clone(), level);
+        if let Some(service) = &global.management {
+            service.notify(
+                "operators/added",
+                Some(crate::management::lists::op(
+                    target.uuid,
+                    &target.name,
+                    global.admin.ops[&target.uuid].entry,
+                )),
+            );
+        }
         let level = global.admin.op(target.uuid).map_or(OP_LEVEL, |op| op.level);
         global.set_roster_permission(target.uuid, level);
         apply_online_permission(region, target.uuid, level, true);
@@ -403,6 +429,18 @@ pub(crate) fn deop(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
+        if let Some(service) = &global.management
+            && let Some(op) = global.admin.ops.get(&target.uuid)
+        {
+            service.notify(
+                "operators/removed",
+                Some(crate::management::lists::op(
+                    target.uuid,
+                    &op.name,
+                    op.entry,
+                )),
+            );
+        }
         if !global.admin.deop_player(target.uuid) {
             continue;
         }
@@ -448,13 +486,22 @@ pub(crate) fn ban(
             continue;
         }
         let entry = new_ban(region, id, reason.clone());
-        global.admin.player_bans.insert(
+        global.admin.ban_player(
             target.uuid,
             BanListEntry {
                 name: target.name.clone(),
                 entry: entry.clone(),
             },
         );
+        if let Some(service) = &global.management {
+            service.notify(
+                "bans/added",
+                Some(crate::management::lists::ban(
+                    Some(target.uuid),
+                    &global.admin.player_bans[&target.uuid],
+                )),
+            );
+        }
         feedback::success(
             region,
             id,
@@ -491,7 +538,7 @@ fn optional_reason(
     }
 }
 
-fn kick_by_uuid(region: &mut Region, uuid: Uuid, key: &'static str) {
+pub(crate) fn kick_by_uuid(region: &mut Region, uuid: Uuid, key: &'static str) {
     let reason = Component::translate(key, []);
     let ids: Vec<PlayerId> = region
         .players
@@ -536,13 +583,22 @@ pub(crate) fn ban_ip(
     }
     let reason = optional_reason(region, id, parsed)?;
     let entry = new_ban(region, id, reason);
-    global.admin.ip_bans.insert(
+    global.admin.ban_ip(
         ip.clone(),
         BanListEntry {
             name: ip.clone(),
             entry: entry.clone(),
         },
     );
+    if let Some(service) = &global.management {
+        service.notify(
+            "ip_bans/added",
+            Some(crate::management::lists::ban(
+                None,
+                &global.admin.ip_bans[&ip],
+            )),
+        );
+    }
     feedback::success(
         region,
         id,
@@ -569,10 +625,7 @@ pub(crate) fn ban_ip(
             id,
             Component::translate(
                 "commands.banip.info",
-                [
-                    TranslateArg::from(affected.len() as i32),
-                    Component::text(names).into(),
-                ],
+                [TranslateArg::from(affected.len() as i32), names.into()],
             ),
             true,
         );
@@ -588,11 +641,24 @@ pub(crate) fn ban_ip(
     Ok(())
 }
 
-fn join_names(region: &Region, ids: &[PlayerId]) -> String {
-    ids.iter()
-        .map(|id| player_name(region, *id))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// 官方 `EntitySelector.joinNames`：各人的 `getDisplayName()`（队伍格式、点击、悬停）用灰色
+/// `", "` 连起来（`ComponentUtils.formatList`）。
+///
+/// Vanilla `EntitySelector.joinNames`: each `getDisplayName()` (team format, click, hover)
+/// joined by a gray `", "` (`ComponentUtils.formatList`).
+fn join_names(region: &Region, ids: &[PlayerId]) -> Component {
+    let names: Vec<Component> = ids
+        .iter()
+        .filter_map(|id| region.players.get(id))
+        .map(|player| {
+            crate::player_death::player_display_name(
+                &region.global.scoreboard,
+                &player.name,
+                *player.uuid.as_bytes(),
+            )
+        })
+        .collect();
+    crate::scoreboard::format_list(&names)
 }
 
 pub(crate) fn banlist_all(
@@ -641,8 +707,10 @@ fn show_banlist(
     kind: BanListKind,
 ) -> Result<(), CommandFail> {
     let mut entries: Vec<(Component, String, Component)> = Vec::new();
+    // 官方 `getEntries()` 是 `HashMap.values()`：按官方遍历顺序。
+    // Vanilla `getEntries()` is `HashMap.values()`: follow vanilla's iteration order.
     if kind != BanListKind::Ips {
-        for ban in global.admin.player_bans.values() {
+        for (_, ban) in global.admin.order.player_bans(&global.admin.player_bans) {
             entries.push((
                 Component::text(ban.name.clone()),
                 ban.entry.source.clone(),
@@ -651,7 +719,7 @@ fn show_banlist(
         }
     }
     if kind != BanListKind::Players {
-        for ban in global.admin.ip_bans.values() {
+        for (_, ban) in global.admin.order.ip_bans(&global.admin.ip_bans) {
             entries.push((
                 Component::text(ban.name.clone()),
                 ban.entry.source.clone(),
@@ -704,8 +772,14 @@ pub(crate) fn pardon(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
-        if global.admin.player_bans.remove(&target.uuid).is_none() {
+        if !global.admin.pardon_player(target.uuid) {
             continue;
+        }
+        if let Some(service) = &global.management {
+            service.notify(
+                "bans/removed",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
         }
         feedback::success(
             region,
@@ -738,8 +812,11 @@ pub(crate) fn pardon_ip(
     if !is_inet_address(target) {
         return Err(fail("commands.pardonip.invalid"));
     }
-    if global.admin.ip_bans.remove(target).is_none() {
+    if !global.admin.pardon_ip(target) {
         return Err(fail("commands.pardonip.failed"));
+    }
+    if let Some(service) = &global.management {
+        service.notify("ip_bans/removed", Some(target.into()));
     }
     feedback::success(
         region,
@@ -810,7 +887,13 @@ pub(crate) fn whitelist_add(
         if global.admin.whitelist.contains_key(&target.uuid) {
             continue;
         }
-        global.admin.whitelist.insert(target.uuid, target.clone());
+        global.admin.whitelist_player(target.clone());
+        if let Some(service) = &global.management {
+            service.notify(
+                "allowlist/added",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
+        }
         feedback::success(
             region,
             id,
@@ -841,8 +924,14 @@ pub(crate) fn whitelist_remove(
     let targets = game_profiles(global, region, id, parsed, "targets")?;
     let mut changed = 0;
     for target in targets {
-        if global.admin.whitelist.remove(&target.uuid).is_none() {
+        if !global.admin.unwhitelist_player(target.uuid) {
             continue;
+        }
+        if let Some(service) = &global.management {
+            service.notify(
+                "allowlist/removed",
+                Some(crate::management::player(target.uuid, &target.name)),
+            );
         }
         feedback::success(
             region,
@@ -873,11 +962,14 @@ pub(crate) fn whitelist_list(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let _ = parsed;
+    // 官方 `getUserList()` 按 `HashMap` 的遍历顺序。
+    // Vanilla `getUserList()` follows the `HashMap` iteration order.
     let names: Vec<String> = global
         .admin
-        .whitelist
-        .values()
-        .map(|entry| entry.name.clone())
+        .order
+        .whitelist(&global.admin.whitelist)
+        .into_iter()
+        .map(|(_, entry)| entry.name.clone())
         .collect();
     if names.is_empty() {
         feedback::success(
@@ -894,7 +986,9 @@ pub(crate) fn whitelist_list(
                 "commands.whitelist.list",
                 [
                     TranslateArg::from(names.len() as i32),
-                    TranslateArg::from(names.join(",")),
+                    // 官方 `String.join(", ", names)`。
+                    // Vanilla `String.join(", ", names)`.
+                    TranslateArg::from(names.join(", ")),
                 ],
             ),
             false,
@@ -1075,7 +1169,11 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate(
         "commands.version.build_time",
-        [Component::text(BUILD_TIME).into()],
+        [Component::text(
+            java_date_text(BUILD_TIME, jiff::tz::TimeZone::system())
+                .unwrap_or_else(|| BUILD_TIME.to_owned()),
+        )
+        .into()],
     ));
     lines.push(Component::translate(
         "commands.version.pack.resource",
@@ -1087,6 +1185,18 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate("commands.version.stable.yes", []));
     lines
+}
+
+/// `Date.toString()` 用构建时刻所在时区的缩写，包括当时生效的夏令时。
+/// `Date.toString()` uses the zone abbreviation in effect at the build instant, including DST.
+fn java_date_text(iso: &str, zone: jiff::tz::TimeZone) -> Option<String> {
+    let instant = iso.parse::<jiff::Timestamp>().ok()?;
+    Some(
+        instant
+            .to_zoned(zone)
+            .strftime("%a %b %d %H:%M:%S %Z %Y")
+            .to_string(),
+    )
 }
 
 #[cfg(test)]

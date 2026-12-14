@@ -84,6 +84,13 @@ pub struct GeodeFeature {
 
 impl GeodeFeature {
     pub fn parse(config: &Value) -> Result<Self, String> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Result<Self, String> {
         let object = config
             .as_object()
             .ok_or("geode feature must be an object")?;
@@ -118,18 +125,31 @@ impl GeodeFeature {
         };
         Ok(Self {
             blocks: GeodeBlockSettings {
-                filling_provider: StateProvider::parse(block_field("filling_provider")?)
-                    .ok_or("geode filling_provider is unported")?,
-                inner_layer_provider: StateProvider::parse(block_field("inner_layer_provider")?)
-                    .ok_or("geode inner_layer_provider is unported")?,
-                alternate_inner_layer_provider: StateProvider::parse(block_field(
-                    "alternate_inner_layer_provider",
-                )?)
+                filling_provider: StateProvider::parse_with(
+                    block_field("filling_provider")?,
+                    lookup,
+                )
+                .ok_or("geode filling_provider is unported")?,
+                inner_layer_provider: StateProvider::parse_with(
+                    block_field("inner_layer_provider")?,
+                    lookup,
+                )
+                .ok_or("geode inner_layer_provider is unported")?,
+                alternate_inner_layer_provider: StateProvider::parse_with(
+                    block_field("alternate_inner_layer_provider")?,
+                    lookup,
+                )
                 .ok_or("geode alternate_inner_layer_provider is unported")?,
-                middle_layer_provider: StateProvider::parse(block_field("middle_layer_provider")?)
-                    .ok_or("geode middle_layer_provider is unported")?,
-                outer_layer_provider: StateProvider::parse(block_field("outer_layer_provider")?)
-                    .ok_or("geode outer_layer_provider is unported")?,
+                middle_layer_provider: StateProvider::parse_with(
+                    block_field("middle_layer_provider")?,
+                    lookup,
+                )
+                .ok_or("geode middle_layer_provider is unported")?,
+                outer_layer_provider: StateProvider::parse_with(
+                    block_field("outer_layer_provider")?,
+                    lookup,
+                )
+                .ok_or("geode outer_layer_provider is unported")?,
                 inner_placements: block_field("inner_placements")?
                     .as_array()
                     .ok_or("geode inner_placements is not an array")?
@@ -528,7 +548,7 @@ fn place_provider(
     provider: &StateProvider,
     cannot_replace: &[i32],
 ) {
-    let Some(state) = provider.get_optional_state(world, random, pos) else {
+    let Some(state) = provider.get_state_at(world, random, pos) else {
         return;
     };
     place_if_replaceable(world, pos, state, cannot_replace);

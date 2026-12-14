@@ -12,6 +12,11 @@
 //! 环境变量：`BENCH_PLAYERS`（缺省 `1,20,100`）、`BENCH_MOBS`（缺省 `500,1000`）、
 //! `BENCH_WARMUP`（缺省 40 刻）、`BENCH_TICKS`（缺省 100 刻）。
 //!
+//! 用 `BENCH_ENTITY_THREADS` 和 `BENCH_ISLAND_THREADS` 分别指定实体和岛线程数，
+//! 缺省都为 0。固定这两项和场景参数后，可用 `contend.py` 包住编好的测试程序。
+//! Set both thread counts and scene parameters for repeatable runs under
+//! contention. Both default to zero. Wrap the built test binary with `contend.py`.
+//!
 //! 第二个基准 `entity_phase_with_a_frozen_ring` 走已加载模式：20 名玩家站在中间，
 //! 生物铺满整片已加载的区域（视距 + 2），模拟距离取 `BENCH_SIM`（缺省 `8,4`），
 //! 模拟距离外的生物不在实体 tick 范围里。
@@ -82,7 +87,12 @@ struct Scene {
 
 impl Scene {
     fn new(players: usize, mobs: usize) -> Self {
-        let mut server = Harness::new_with_island_threads(VIEW, false, 0);
+        let mut server = Harness::new_with_island_threads(
+            VIEW,
+            false,
+            number_from_env("BENCH_ISLAND_THREADS", 0),
+        );
+        server.set_entity_threads(number_from_env("BENCH_ENTITY_THREADS", 0));
         server
             .world
             .master
@@ -162,7 +172,9 @@ impl Scene {
         }
         let profiler = &self.server.world.islands.region.profiler;
         (
-            profiler.phase_nanos_this_tick(Phase::Entities),
+            profiler.phase_nanos_this_tick(Phase::Entities)
+                + profiler.phase_nanos_this_tick(Phase::EntityCompute)
+                + profiler.phase_nanos_this_tick(Phase::EntityCommit),
             profiler.phase_nanos_this_tick(Phase::EntitySyncAndTracking),
             whole,
         )
@@ -196,12 +208,19 @@ fn entity_phase_against_players_and_mobs() {
             let mut entity_phase = Vec::with_capacity(ticks);
             let mut sync_phase = Vec::with_capacity(ticks);
             let mut whole_tick = Vec::with_capacity(ticks);
+            let start = process_counters();
             for _ in 0..ticks {
                 let (entities, sync, whole) = scene.tick();
                 entity_phase.push(entities);
                 sync_phase.push(sync);
                 whole_tick.push(whole);
             }
+            let instructions = start
+                .zip(process_counters())
+                .map(|(a, b)| (b.0 - a.0) / ticks as u64);
+            whole_tick.sort_unstable();
+            let p99 = quantile_ms(&whole_tick, 0.99);
+            println!("ticks={ticks} p99={p99:.3}ms instructions/tick={instructions:?}");
             let after = scene.server.region().entities.len();
             let pairs: usize = scene
                 .server
@@ -463,6 +482,96 @@ fn pasture_500_alloc_count() {
     );
 }
 
+/// 三座实际拆开的岛，各自用两条实体线程。每刻都等所有实体阶段结束，
+/// 只把这段时间内所有线程的分配计入，单独运行以免混入其他测试的分配。
+///
+/// Three split islands with two entity threads apiece. Count allocations on all
+/// threads across the joined entity phases. Run alone to exclude unrelated tests.
+#[test]
+#[ignore = "进程级分配计数，单独用 release 跑"]
+fn island_pasture_alloc_count() {
+    use super::island_split_tests::{Y, at, region_at, set_up, with_stack};
+    use mc_bamboo_blocks::entity::{
+        mob::MobType,
+        parallel::{Executor, WorkerPool},
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    with_stack(|| {
+        let warmup = number_from_env("BENCH_WARMUP", 200);
+        let ticks = number_from_env("BENCH_TICKS", 300).max(1);
+        let mut scene = set_up(21, Harness::new_islands(2, 3));
+        let world = &mut scene.server.world;
+        let kinds = [MobType::Cow, MobType::Sheep, MobType::Pig, MobType::Chicken];
+        for (index, &center) in scene.centers.iter().enumerate() {
+            let region = region_at(world, center);
+            for player in region.players.values_mut() {
+                player.game_mode = GameMode::Creative;
+            }
+            let (mut level, scheduled) = region.block_level();
+            let mut island = mc_bamboo_blocks::World::new(&mut level, scheduled);
+            for i in 0..[167, 167, 166][index] {
+                let pos = at(center, 2 + i % 13, Y, 2 + i / 13);
+                let feet = Vec3::new(f64::from(pos.x) + 0.5, f64::from(Y), f64::from(pos.z) + 0.5);
+                island.spawn_entity(Entity::by_mob_type(kinds[i as usize % kinds.len()], feet));
+            }
+        }
+        let drivers = WorkerPool::new("islands", 3).unwrap();
+        let mut regions: Vec<_> = world
+            .islands
+            .iter_mut()
+            .filter(|island| !island.region.players.is_empty())
+            .map(|island| (&mut island.region, WorkerPool::new("entities", 2).unwrap()))
+            .collect();
+        assert_eq!(regions.len(), 3);
+        let mut counts = Vec::with_capacity(ticks);
+        let mut times = Vec::with_capacity(ticks);
+        let callers = AtomicU64::new(0);
+        for tick in 0..warmup + ticks {
+            let jobs = regions
+                .iter_mut()
+                .map(|(region, pool)| {
+                    let callers = &callers;
+                    let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                        region.advance_tick();
+                        region.block_ticks.set_time(region.tick.game_time());
+                        let ((_, precise), local) = crate::alloc_count::allocations(|| {
+                            crate::interaction::run_entity_ticks_with_mode(2, region, Some(pool))
+                        });
+                        assert!(!precise);
+                        callers.fetch_add(local, Ordering::Relaxed);
+                    });
+                    job
+                })
+                .collect();
+            if tick < warmup {
+                drivers.run(jobs);
+                callers.store(0, Ordering::Relaxed);
+                continue;
+            }
+            let start = Instant::now();
+            let total = crate::alloc_count::all_threads(|| drivers.run(jobs));
+            times.push(start.elapsed().as_nanos() as u64);
+            counts.push(total);
+        }
+        let alive: usize = regions.iter().map(|(r, _)| r.entities.len()).sum();
+        assert_eq!(alive, 500);
+        let total: u64 = counts.iter().sum();
+        let local = callers.into_inner();
+        assert!(total > local);
+        counts.sort_unstable();
+        let (p50, mean) = summary(times);
+        println!(
+            "ISLAND-ALLOC islands=3 entity_threads=2 alive={alive} warm={warmup} ticks={ticks} \
+             total={total} callers={local} other={} allocs/tick p50={} mean={:.3} \
+             time p50={p50:.3}ms mean={mean:.3}ms",
+            total - local,
+            counts[ticks / 2],
+            total as f64 / ticks as f64,
+        );
+    });
+}
+
 /// 一直回确认，直到连着几刻既没有新的区块批次、也没有等着交付的区块。
 ///
 /// Acknowledge batches until a few ticks in a row bring no new chunk batch and
@@ -498,7 +607,7 @@ fn settle_loaded(scene: &mut Scene) {
 ///
 /// Instructions retired and cycles used by the whole process so far (macOS only).
 #[cfg(target_os = "macos")]
-pub(super) fn process_counters() -> Option<(u64, u64)> {
+pub(crate) fn process_counters() -> Option<(u64, u64)> {
     // SAFETY: `rusage_info_v4` 全是整数，全零合法；内核只写这个结构。
     // SAFETY: `rusage_info_v4` is all integers, so all-zero is valid; the kernel only writes it.
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
@@ -515,7 +624,7 @@ pub(super) fn process_counters() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn process_counters() -> Option<(u64, u64)> {
+pub(crate) fn process_counters() -> Option<(u64, u64)> {
     None
 }
 
@@ -875,3 +984,118 @@ fn entity_driver_scenes() {
         );
     }
 }
+
+/// 入段顺序的固定工作量。分别量单岛、四岛并行落地、单段碰撞箱筛选和精确驱动的行取还。
+/// Fixed work for section entry order, parallel publication, box scans and row checkout.
+#[test]
+#[ignore = "manual release benchmark"]
+fn section_entry_cost() {
+    use crate::{interaction, region::Region};
+    use mc_bamboo_blocks::{
+        BlockState,
+        entity::{EntityStore, parallel::WorkerPool},
+    };
+    use mc_bamboo_core::Aabb;
+    use std::{hint::black_box, sync::Barrier};
+
+    fn measure(label: &str, units: usize, work: impl FnOnce()) {
+        let before = process_counters();
+        let start = Instant::now();
+        work();
+        let wall = start.elapsed().as_micros();
+        let counters = process_counters()
+            .zip(before)
+            .map(|((i, c), (i0, c0))| (i - i0, c - c0));
+        eprintln!("section {label} units={units} retired/cycles={counters:?} wall_us={wall}");
+    }
+
+    const ROWS: usize = 2048;
+    const TICKS: usize = 28;
+    for islands in [1, 4] {
+        let barrier = Barrier::new(islands + 1);
+        std::thread::scope(|scope| {
+            for island in 0..islands {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut region = Region::new(2, 20, false);
+                    let pool = WorkerPool::new("entry", 2).unwrap();
+                    for i in 0..ROWS {
+                        let pos = BlockPos::new(
+                            (island * 32768 + i % 64 * 3) as i32,
+                            200,
+                            (i / 64 * 3) as i32,
+                        );
+                        let mut sand = Entity::falling_block(pos, BlockState(blocks::SAND));
+                        sand.delta.x = 32.0;
+                        region.entities.spawn(sand);
+                    }
+                    let step = |region: &mut Region| {
+                        let (_, precise) =
+                            interaction::run_entity_ticks_with_mode(2, region, Some(&pool));
+                        assert!(!precise);
+                    };
+                    for _ in 0..4 {
+                        step(&mut region);
+                    }
+                    // 32 次阻尼之后速度仍超过每刻一段。/ Still more than one section per tick after 32 drag steps.
+                    barrier.wait();
+                    barrier.wait();
+                    for _ in 0..TICKS {
+                        step(&mut region);
+                    }
+                    barrier.wait();
+                    barrier.wait();
+                    assert_eq!(region.entities.len(), ROWS);
+                    for (i, entity) in region.entities.iter_public().enumerate() {
+                        assert!(entity.delta.x > 16.0);
+                        assert!(entity.position.x > (island * 32768 + i % 64 * 3 + 700) as f64);
+                    }
+                });
+            }
+            barrier.wait();
+            measure(
+                if islands == 1 { "one" } else { "four" },
+                islands * ROWS * TICKS,
+                || {
+                    barrier.wait();
+                    barrier.wait();
+                },
+            );
+            barrier.wait();
+        });
+    }
+
+    let mut store = EntityStore::new();
+    let mut ids = Vec::new();
+    for i in 0..32768 {
+        let pos = BlockPos::new(i % 8, 67, 3);
+        ids.push(store.spawn(Entity::falling_block(pos, BlockState(blocks::SAND))));
+    }
+    let area = Aabb::new(12.0, 66.0, 2.0, 13.0, 69.0, 4.0);
+    let scan = || store.for_each_in(black_box(area), &mut |_| unreachable!());
+    scan();
+    measure("boxes", 4096 * ids.len(), || {
+        for _ in 0..4096 {
+            scan();
+        }
+    });
+    let mut store = EntityStore::new();
+    ids.clear();
+    for i in 0..4096 {
+        ids.push(store.spawn(Entity::falling_block(
+            BlockPos::new(i % 128 * 4, 67, i / 128 * 4),
+            BlockState(blocks::SAND),
+        )));
+    }
+    measure("checkout", 64 * ids.len(), || {
+        for _ in 0..64 {
+            for &uid in &ids {
+                let row = store.take(uid).unwrap();
+                store.put(black_box(row));
+            }
+        }
+    });
+}
+
+#[path = "entity_phase_bench/registration.rs"]
+mod registration;

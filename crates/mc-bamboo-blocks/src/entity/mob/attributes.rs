@@ -528,6 +528,13 @@ impl Attributes {
         self.generation = other.generation;
     }
 
+    /// 只改基础值、不建实例，对应建表时 `AttributeSupplier.Builder.add` 的覆盖。运行时官方是
+    /// `getAttribute(...).setBaseValue(...)` 的地方用 [`Self::set_instance_base`]，否则存档少写
+    /// 这条、配对时少发这条。
+    ///
+    /// Change the base without instantiating: the override of `AttributeSupplier.Builder.add`
+    /// while building a table. Where vanilla calls `getAttribute(...).setBaseValue(...)` at
+    /// runtime use [`Self::set_instance_base`], or the save and the pairing miss the entry.
     pub fn set_base(&mut self, id: i32, base: f64) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
             && entry.base.to_bits() != base.to_bits()
@@ -547,6 +554,24 @@ impl Attributes {
         entry.instantiated = true;
         self.generation.bump();
         Some(entry)
+    }
+
+    /// `getAttribute(holder).setBaseValue(base)`：懒创建实例再设基础值。只在真的新建了实例或
+    /// 基础值变了时才推进代数，每刻都设一次的调用方（劫掠兽的移速）不会无故把属性表标脏。
+    ///
+    /// `getAttribute(holder).setBaseValue(base)`: lazily instantiate, then set the base.
+    /// The generation moves only when an instance was created or the base changed, so a
+    /// caller that sets it every tick (the ravager's speed) does not dirty the table for
+    /// nothing.
+    pub fn set_instance_base(&mut self, id: i32, base: f64) {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        if !entry.instantiated || entry.base.to_bits() != base.to_bits() {
+            entry.instantiated = true;
+            entry.base = base;
+            self.generation.bump();
+        }
     }
 
     /// 懒创建实例并删掉指定修饰符；只在真的实例化或删掉了修饰符时才推进代数，

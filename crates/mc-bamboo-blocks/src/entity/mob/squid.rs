@@ -170,10 +170,15 @@ pub(super) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    let striker = source.attacker;
     if !living::living_hurt_server(me, mob, ctx, source, amount) {
         return false;
     }
-    if last_hurt_by_mob_position(mob, ctx).is_none() {
+    // 正在出手的攻击者这一刻从实体表里借出去了，`ctx.other` 查不到它，但它显然还活着。
+    // The attacker striking right now is checked out of the entity table, so `ctx.other`
+    // cannot see it, yet it is plainly alive.
+    let striking = mob.last_hurt_by_mob.is_some() && mob.last_hurt_by_mob == striker;
+    if !striking && last_hurt_by_mob_position(mob, ctx).is_none() {
         return false;
     }
     spawn_ink(me, mob);

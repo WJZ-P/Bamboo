@@ -55,7 +55,7 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilde
  *
  * <p>输出：SETS/STRUCTURES 两张名字表，BIOME（每个 structure 的合法群系名），
  * 以及每条查询的 H（中心 + 四角高度）、Q（每结构的整列 + 起点群系判定）、
- * S（每个结构集的加权尝试序列）、D（顺序组合出的选中结构与有效性）。
+ * S（加权尝试序列和命中标志）、D（原组合）、P（经过放置门的组合）。
  *
  * <p>Compare the generic gates of findValidGenerationPoint against vanilla 26.3's
  * Structure.GenerationContext: couldValidBiomeExistOnTopOfChunkCenter,
@@ -66,11 +66,16 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePiecesBuilde
  * <p>Usage: StructureValidityOracle &lt;worldgen.json&gt; &lt;queries.txt&gt;
  */
 public final class StructureValidityOracle {
-    // 六个 random_spread 结构集，都没有 exclusion zone、不需要 concentric_rings。
-    // Six random_spread sets, none with an exclusion zone, none needing concentric_rings.
+    // 前六个保留原组合，另按主世界全部随机分布结构集检查放置门。
+    // Keep the original six, then test placement for all overworld random spread sets.
+    private static final int BASELINE = 6;
     private static final String[] SETS = {
         "minecraft:villages", "minecraft:desert_pyramids", "minecraft:igloos",
         "minecraft:jungle_temples", "minecraft:swamp_huts", "minecraft:ocean_ruins",
+        "minecraft:abandoned_camp", "minecraft:ancient_cities", "minecraft:buried_treasures",
+        "minecraft:mineshafts", "minecraft:ocean_monuments", "minecraft:pillager_outposts",
+        "minecraft:ruined_portals", "minecraft:shipwrecks", "minecraft:trail_ruins",
+        "minecraft:trial_chambers", "minecraft:woodland_mansions",
     };
     private static final int SIZE_X = 16;
     private static final int SIZE_Z = 16;
@@ -142,8 +147,8 @@ public final class StructureValidityOracle {
         }
         JsonObject setJson = root.getAsJsonObject("structure_set");
 
-        // 把六个集合里的结构去重，按名字排序，作为 Q 判定覆盖的结构。
-        // Dedup and sort the structures of the six sets; these are the Q-covered structures.
+        // 把集合里的结构去重，按名字排序，作为 Q 判定覆盖的结构。
+        // Dedup and sort the structures of the sets; these are the Q-covered structures.
         List<String> structures = new ArrayList<>();
         for (String set : SETS) {
             for (JsonElement e : setJson.getAsJsonObject(set).getAsJsonArray("structures")) {
@@ -158,6 +163,8 @@ public final class StructureValidityOracle {
         // 每条查询按种子分组，RandomState / climateSampler 只按种子建一次。
         // Group queries by seed; RandomState / climateSampler are built once per seed.
         List<String> lines = Files.readAllLines(queriesPath, StandardCharsets.UTF_8);
+        var structureSets = registries.lookupOrThrow(Registries.STRUCTURE_SET);
+        Map<Long, net.minecraft.world.level.chunk.ChunkGeneratorStructureState> placements = new HashMap<>();
         Map<Long, RandomState> states = new HashMap<>();
         Map<Long, net.minecraft.world.level.biome.Climate.Sampler> samplers = new HashMap<>();
         for (String line : lines) {
@@ -166,6 +173,7 @@ public final class StructureValidityOracle {
                 if (!states.containsKey(seed)) {
                     RandomState state = RandomState.create(noiseLookup, seed, settings);
                     states.put(seed, state);
+                    placements.put(seed, generator.createState(structureSets, state, seed));
                     samplers.put(seed,
                             state.createClimateSampler(SamplerContext.builder().enableCaches().build()));
                 }
@@ -265,29 +273,38 @@ public final class StructureValidityOracle {
                 out.append("Q ").append(k).append(' ').append(id).append(' ').append(g[0]).append(' ')
                         .append(g[1]).append('\n');
             }
+            Map<String, Boolean> hits = new HashMap<>();
             for (String set : SETS) {
+                var placement = structureSets.getValue(Identifier.parse(set)).placement();
+                boolean hit = placement.isStructureChunk(placements.get(seed), cx, cz);
+                hits.put(set, hit);
                 out.append("S ").append(k).append(' ').append(set).append(' ')
-                        .append(String.join(",", orders.get(k + " " + set))).append('\n');
+                        .append(String.join(",", orders.get(k + " " + set))).append(' ')
+                        .append(hit ? 1 : 0).append('\n');
             }
-            // D：按集合顺序、每集合内按加权顺序，第一个 col&&pv 的就是选中的结构。
-            // D: over sets in order, weighted order inside each, the first col&&pv wins.
-            String selectedSet = "-";
-            String selected = "-";
-            boolean valid = false;
-            outer:
-            for (String set : SETS) {
-                for (String id : orders.get(k + " " + set)) {
-                    int[] g = gates.get(k + " " + id);
-                    if (g != null && g[0] == 1 && g[1] == 1) {
-                        selectedSet = set;
-                        selected = id;
-                        valid = true;
-                        break outer;
+            for (boolean filtered : new boolean[] {false, true}) {
+                String selectedSet = "-";
+                String selected = "-";
+                boolean valid = false;
+                outer:
+                for (int i = 0; i < (filtered ? SETS.length : BASELINE); ++i) {
+                    String set = SETS[i];
+                    if (filtered && !hits.get(set)) {
+                        continue;
+                    }
+                    for (String id : orders.get(k + " " + set)) {
+                        int[] g = gates.get(k + " " + id);
+                        if (g != null && g[0] == 1 && g[1] == 1) {
+                            selectedSet = set;
+                            selected = id;
+                            valid = true;
+                            break outer;
+                        }
                     }
                 }
+                out.append(filtered ? "P " : "D ").append(k).append(' ').append(selectedSet).append(' ')
+                        .append(selected).append(' ').append(valid ? 1 : 0).append(' ').append(h[0]).append('\n');
             }
-            out.append("D ").append(k).append(' ').append(selectedSet).append(' ').append(selected)
-                    .append(' ').append(valid ? 1 : 0).append(' ').append(h[0]).append('\n');
         }
         System.out.print(out);
     }

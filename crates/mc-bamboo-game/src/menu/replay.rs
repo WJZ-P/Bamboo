@@ -347,15 +347,40 @@ impl Replay {
         inventory: &[(i32, i32)],
         creative: bool,
     ) -> Self {
+        let mut nautilus = mc_bamboo_blocks::entity::mob::Mob::new(
+            mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+        );
+        mc_bamboo_blocks::entity::mob::tame::set_tame(&mut nautilus, true, false);
+        Self::mount(&nautilus, 0, container, inventory, creative)
+    }
+
+    /// `HorseInventoryMenu` / `NautilusInventoryMenu` 的重放：鞍、身体、`columns` 列箱子格加玩家
+    /// 36 格。`mount` 给出鞍位能不能用（`canUseSlot`）和实体类型（`isEquippableInSlot`）。
+    ///
+    /// Replay of `HorseInventoryMenu` / `NautilusInventoryMenu`: saddle, body, `columns`
+    /// chest columns and the player's 36 slots. `mount` decides whether the saddle slot is
+    /// usable (`canUseSlot`) and the entity type (`isEquippableInSlot`).
+    pub fn mount(
+        mount: &mc_bamboo_blocks::entity::mob::Mob,
+        columns: u8,
+        container: &[(i32, i32)],
+        inventory: &[(i32, i32)],
+        creative: bool,
+    ) -> Self {
         let seeds: Vec<(usize, ItemStack)> = container
             .iter()
-            .take(2)
+            .take(2 + 3 * usize::from(columns))
             .enumerate()
             .filter(|(_, entry)| entry.0 != 0 && entry.1 > 0)
             .map(|(index, &(item, count))| (index, stack(item, count)))
             .collect();
-        let station =
-            super::station::prepare_mount_replay(&bamboo_inventory(inventory), &seeds, creative);
+        let station = super::station::prepare_mount_replay(
+            &bamboo_inventory(inventory),
+            &seeds,
+            creative,
+            mount,
+            columns,
+        );
         let mut replay = Self::new(ReplayShape::Chest(1), &[], &[]);
         replay.creative = creative;
         replay.station = Some(station);

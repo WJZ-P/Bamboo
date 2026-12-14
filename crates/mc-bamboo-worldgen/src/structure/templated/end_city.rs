@@ -448,7 +448,7 @@ pub struct CityStart {
 /// `EndCityStructure.findGenerationPoint` plus `generatePieces`; `None` is vanilla's
 /// `Optional.empty()`. The final `isValidBiome` is left to the caller.
 pub fn generate(
-    generator: &Generator<'_>,
+    generator: &Generator,
     seed: i64,
     cx: i32,
     cz: i32,

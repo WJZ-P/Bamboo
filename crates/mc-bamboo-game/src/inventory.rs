@@ -287,6 +287,21 @@ impl Inventory {
                 }
                 ItemStack::empty()
             }
+            ItemExchange::Replace(stack) => {
+                let slot = self.hand_slot(hand);
+                self.slots[slot] = stack.clone();
+                ItemStack::empty()
+            }
+            ItemExchange::Hotbar(writes) => {
+                for (slot, stack) in writes {
+                    if let Some(stored) = self.slots.get_mut(HOTBAR_START + slot)
+                        && *slot < HOTBAR_SIZE
+                    {
+                        *stored = stack.clone();
+                    }
+                }
+                ItemStack::empty()
+            }
         };
         let changed = self
             .slots
@@ -580,10 +595,10 @@ pub(crate) fn on_set_carried_item(region: &mut Region, id: PlayerId, slot: i16) 
 
 /// `set_creative_mode_slot`：改了一个槽。`blocks-inventory.md` 8.2、8.3。
 ///
-/// 不回包。负数的槽是拖出界面，生成物品实体。
+/// 只有插件拒绝写槽时回发原格。负数的槽是拖出界面，生成物品实体。
 /// 槽 0 是合成结果，它和超出范围、数量超限的包一样静默忽略。
 ///
-/// No inventory reply. A negative slot drops the stack as an item entity.
+/// Only a refused write resends the original slot. A negative slot drops the stack as an item entity.
 /// Slot 0 is the crafting result and is ignored, same as an out-of-range or oversized stack.
 pub(crate) fn on_set_creative_mode_slot(
     region: &mut Region,
@@ -602,13 +617,25 @@ pub(crate) fn on_set_creative_mode_slot(
     // A negative slot is a drag outside the screen. The throttle lives in
     // [`crate::drops::creative_drop_outside`].
     if slot < 0 {
-        crate::drops::creative_drop_outside(region, id, stack);
+        crate::drops::creative_drop_outside(region, id, slot, stack);
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     if (1..MENU_SLOTS as i16).contains(&slot) {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CREATIVE) != 0
+            && crate::plugin::inventory_creative(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &stack,
+            )
+        {
+            send_slot(player, &mut region.links, slot as usize);
+            return;
+        }
         player.inventory.slots[slot as usize] = stack;
     }
 }
@@ -624,11 +651,35 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
-    if player.weapon_use.take().is_some() {
-        player.sync.metadata_dirty = true;
-    }
+    // 官方换完手（相同的两堆也照换）最后 `stopUsingItem`：吃喝、刷子、盾牌、武器都停，在用
+    // 的那一堆振动 `ITEM_INTERACT_FINISH`。这里先停再换，振动取的还是原来那只手里的同一堆。
+    // Vanilla swaps (identical stacks too) and then calls `stopUsingItem`: eating, brushing,
+    // shields and weapons all stop, and the stack in use vibrates `ITEM_INTERACT_FINISH`.
+    // Stopping first reads that same stack from its original hand.
+    crate::player_consume::stop_using_item(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     let main_hand = player.inventory.hand_slot(Hand::Main);
     if player.inventory.slots[main_hand] == player.inventory.slots[OFF_HAND] {
+        return;
+    }
+    // 插件事件 `PlayerSwapHands`（Paper 的 `PlayerSwapHandItemsEvent`）：拒绝时两只手不动，
+    // 把两格发回去。没人听时只测一位。
+    //
+    // The `PlayerSwapHands` plugin event: a refusal keeps both hands and resends the two
+    // slots. Unheard it costs one bit test.
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_SWAP_HANDS) != 0
+        && crate::plugin::swap_hands(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            main_hand,
+            OFF_HAND,
+        )
+    {
+        send_slot(player, &mut region.links, main_hand);
+        send_slot(player, &mut region.links, OFF_HAND);
         return;
     }
     player.inventory.slots.swap(main_hand, OFF_HAND);
@@ -841,16 +892,19 @@ pub(crate) fn clear_or_count(
             counting_only,
         );
     }
-    // 光标上的物品官方也会清掉，Bamboo 不保存它。
+    // 官方接着清当前菜单的光标（`containerMenu.getCarried()`）。光标不在 `Inventory` 里，由
+    // 调用方（`command/items.rs` 的 `/clear`）用 [`clear_slot`] 接着清。
     //
-    // Official also clears the cursor item. Bamboo does not store it.
+    // Vanilla goes on to the current menu's cursor (`containerMenu.getCarried()`). The cursor
+    // is not part of `Inventory`; the caller (`/clear` in `command/items.rs`) clears it next
+    // with [`clear_slot`].
     count
 }
 
 /// 官方 `ContainerHelper.clearOrCountMatchingItems` 处理一个物品堆的部分。
 ///
 /// The per-stack part of official `ContainerHelper.clearOrCountMatchingItems`.
-fn clear_slot(
+pub(crate) fn clear_slot(
     stack: &mut ItemStack,
     predicate: &dyn Fn(&ItemStack) -> bool,
     amount_to_remove: i32,

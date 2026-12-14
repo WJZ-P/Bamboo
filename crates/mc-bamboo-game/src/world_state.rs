@@ -1,12 +1,14 @@
 //! 不属于任何区块、但全世界共用的状态。权威副本挂在 [`Global`](crate::global::Global) 上。
 //!
 //! 难度、默认游戏模式、世界出生点、种子、天气和随机序列都由命令改，进服序列从这里读。
-//! 难度、默认游戏模式、出生点写进 `level.dat` 并在启动时读回；天气、种子、随机序列不存档；
+//! 难度、默认游戏模式、出生点写进 `level.dat`，天气写进 `data/minecraft/weather.dat`，启动时
+//! 读回；种子、随机序列不在这里存；
 //! 玩家自己的重生点存在 `Player`，不在这里。
 //!
 //! World-wide state that belongs to no chunk. Commands change it and the join sequence reads it.
-//! Difficulty, default game mode and spawn are saved to `level.dat` and read back at startup;
-//! weather, seed and random sequences are not saved. Per-player respawn points live on `Player`.
+//! Difficulty, default game mode and spawn are saved to `level.dat` and weather to
+//! `data/minecraft/weather.dat`, read back at startup; seed and random sequences are not saved
+//! from here. Per-player respawn points live on `Player`.
 
 use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_protocol::packet::play::GameMode;
@@ -120,7 +122,7 @@ impl Weather {
     }
 }
 
-/// 一局游戏的世界设置。不存档，重启全部回到默认值。
+/// 一局游戏的世界设置。存哪些见模块说明。
 pub(crate) struct WorldState {
     pub(crate) difficulty: Difficulty,
     /// 官方 `isDifficultyLocked()`。没有命令能改它，命令发来的锁定状态照官方处理。

@@ -62,6 +62,11 @@ pub(crate) const CLASSES: &[(&str, CommandClass)] = &[
     ("spawnpoint", CommandClass::Island),
     ("transfer", CommandClass::Island),
     ("tick", CommandClass::Global),
+    ("debug", CommandClass::Global),
+    ("fetchprofile", CommandClass::Global),
+    ("test", CommandClass::Global),
+    ("perf", CommandClass::Global),
+    ("jfr", CommandClass::Global),
     ("time", CommandClass::Global),
     ("weather", CommandClass::Global),
     ("gamerule", CommandClass::Global),
@@ -194,6 +199,11 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("spawnpoint", CommandScope::Players),
     ("transfer", CommandScope::Players),
     ("tick", CommandScope::Players),
+    ("debug", CommandScope::Players),
+    ("fetchprofile", CommandScope::World),
+    ("test", CommandScope::World),
+    ("perf", CommandScope::Players),
+    ("jfr", CommandScope::Players),
     ("time", CommandScope::Players),
     ("weather", CommandScope::Players),
     ("gamerule", CommandScope::Players),
@@ -235,7 +245,10 @@ pub(crate) const SCOPES: &[(&str, CommandScope)] = &[
     ("effect", CommandScope::World),
     ("teleport", CommandScope::World),
     ("tp", CommandScope::World),
-    ("give", CommandScope::Players),
+    // `GiveCommand.giveItem` 在玩家所在的世界里扔假物品或掉落物、放捡起音效。
+    // `GiveCommand.giveItem` throws a dummy or a leftover and plays the pickup sound in the
+    // player's own level.
+    ("give", CommandScope::World),
     ("clear", CommandScope::Players),
     ("kick", CommandScope::Players),
     ("title", CommandScope::Players),
@@ -341,8 +354,11 @@ mod tests {
         // `/spreadplayers`, `/forceload`, `/recipe`, `/locate`, `/place` and `/fillbiome`.
         // 再加上 `/tick` 和 `/item`。
         // Plus `/tick` and `/item`.
-        assert_eq!(roots.len(), 87);
-        assert_eq!(CLASSES.len(), 87);
+        // 再加上 `/debug`、`/perf` 和 `/jfr`。
+        // Plus `/debug`, `/perf` and `/jfr`.
+        // 再加上 `/test`。 / Plus `/test`.
+        assert_eq!(roots.len(), 92);
+        assert_eq!(CLASSES.len(), 92);
         // 每个顶层字面量都定了范围（计划 4.5），不多不少。
         // Every root literal has a scope (plan 4.5), no more and no fewer.
         let scoped: BTreeSet<&str> = SCOPES.iter().map(|(name, _)| *name).collect();
@@ -380,6 +396,7 @@ mod tests {
         assert_eq!(scope_of("/fill 1 2 3 4 5 6 stone"), CommandScope::World);
         assert_eq!(scope_of("gamemode creative @a"), CommandScope::World);
         assert_eq!(scope_of("msg someone hi"), CommandScope::Players);
+        assert_eq!(scope_of("give @a minecraft:stone"), CommandScope::World);
         assert_eq!(scope_of("  "), CommandScope::Players);
         assert_eq!(scope_of("nosuchcommand 1"), CommandScope::Players);
     }

@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 
-use mc_bamboo_data::BIOME_CLIMATES;
+use crate::biome_registry::{self, BiomeRegistry};
 
 use crate::{
     chunk::Generator,
@@ -49,12 +49,18 @@ fn quart(block: i32) -> i32 {
 ///
 /// Expand `StructureDef.biomes` (`BIOME_CLIMATES` indices) into a set of biome names.
 pub fn allowed_biome_names(def: &StructureDef) -> Result<HashSet<String>, String> {
+    allowed_names(def, None)
+}
+
+pub(super) fn allowed_names(
+    def: &StructureDef,
+    registry: Option<&BiomeRegistry>,
+) -> Result<HashSet<String>, String> {
     def.biomes
         .iter()
         .map(|&id| {
-            BIOME_CLIMATES
-                .get(id as usize)
-                .map(|biome| biome.name.to_owned())
+            biome_registry::name(registry, id)
+                .map(str::to_owned)
                 .ok_or_else(|| format!("biome id {id} has no name"))
         })
         .collect()
@@ -249,7 +255,7 @@ pub fn select_start(
             let Some(def) = structures.get(structure_id) else {
                 continue;
             };
-            let allowed = allowed_biome_names(def)?;
+            let allowed = allowed_names(def, generator.biome_registry())?;
             let point = find_valid_generation_point(generator, resolver, chunk, &allowed, dims)?;
             if point.valid {
                 return Ok(Some(SelectedStart {

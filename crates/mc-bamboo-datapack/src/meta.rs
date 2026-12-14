@@ -2,6 +2,8 @@
 //!
 //! `pack.mcmeta`: the `pack`, `features`, `overlays` and `filter` sections.
 
+mod filter_syntax;
+
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ast::{self, Ast, Visitor};
 use serde_json::{Map, Value};
@@ -16,24 +18,68 @@ pub const FILE_NAME: &str = "pack.mcmeta";
 
 /// 官方 `ResourceFilterSection`：一组 `{namespace?, path?}` 正则。
 ///
-/// 官方用 `Pattern::asPredicate`，是「找得到」而不是「整串匹配」。正则方言是
-/// java.util.regex，这里用 `regex` crate，常见写法两边一样，回溯引用等写法这里不支持。
+/// 普通表达式按字节查找，环视、反向引用和占有量词使用有界回溯。
 ///
-/// Official `ResourceFilterSection`: a list of `{namespace?, path?}` patterns.
-///
-/// The official code uses `Pattern::asPredicate`, which is "find", not "match the whole
-/// string". The dialect is java.util.regex; this uses the `regex` crate, which agrees on
-/// common patterns but has no backreferences or look-around.
+/// Resource filters use find semantics. Look-around, backreferences and possessive quantifiers
+/// need bounded backtracking.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
-    blocks: Vec<(Option<Regex>, Option<Regex>)>,
+    blocks: Vec<(Option<Pattern>, Option<Pattern>)>,
 }
+
+#[derive(Debug, Clone)]
+enum Pattern {
+    Regular(Regex),
+    Extended(Box<fancy_regex::Regex>),
+}
+
+impl Pattern {
+    fn compile(text: &str) -> Result<Self, String> {
+        use ast::ErrorKind;
+        let source = text;
+        let translated = filter_syntax::translate(source, false)?;
+        let text = translated.as_ref();
+        let error = match compile_pattern(text) {
+            Ok(regex) => return Ok(Self::Regular(regex)),
+            Err(error) => error,
+        };
+        match ast::parse::Parser::new().parse(text) {
+            Ok(tree) => {
+                if ast::visit(&tree, FilterDialect::default()) != Err(POSSESSIVE) {
+                    return Err(error);
+                }
+            }
+            Err(parse) => match parse.kind() {
+                ErrorKind::UnsupportedBackreference | ErrorKind::UnsupportedLookAround => {}
+                ErrorKind::EscapeUnrecognized if text.contains(r"\k<") => {}
+                ErrorKind::FlagUnrecognized if text.contains("(?>") => {}
+                _ => return Err(error),
+            },
+        }
+        let extended = filter_syntax::translate(source, true)?;
+        let regex = fancy_regex::Regex::new(&extended).map_err(|error| error.to_string())?;
+        Ok(Self::Extended(Box::new(regex)))
+    }
+
+    fn matches(&self, value: &str) -> bool {
+        match self {
+            Self::Regular(regex) => regex.is_match(value.as_bytes()),
+            Self::Extended(regex) => regex.is_match(value).unwrap_or_else(|error| {
+                warn!(%error, "pack filter match failed");
+                false
+            }),
+        }
+    }
+}
+
+const POSSESSIVE: &str = "possessive quantifier requires atomic repetition";
 
 /// 拒绝两种方言都能编译、含义却不同的写法。
 /// Reject constructs that compile with different meanings in the two dialects.
 #[derive(Default)]
 struct FilterDialect {
     ascii_case: bool,
+    possessive: bool,
 }
 
 impl Visitor for FilterDialect {
@@ -41,14 +87,26 @@ impl Visitor for FilterDialect {
     type Err = &'static str;
 
     fn finish(self) -> Result<bool, Self::Err> {
+        if self.possessive {
+            return Err(POSSESSIVE);
+        }
         Ok(self.ascii_case)
     }
 
     fn visit_pre(&mut self, node: &Ast) -> Result<(), Self::Err> {
         if let Ast::Repetition(rep) = node
-            && matches!(*rep.ast, Ast::Repetition(_))
+            && let Ast::Repetition(inner) = &*rep.ast
         {
-            return Err("possessive quantifiers are unsupported");
+            // 量词后面只能再跟一个 `+`，而且前一个量词不能已经带 `?` 或 `+` 后缀。
+            // A quantifier takes one more `+` at most, and only when it has no `?` or `+` suffix yet.
+            if !matches!(rep.op.kind, ast::RepetitionKind::OneOrMore)
+                || !rep.greedy
+                || !inner.greedy
+                || matches!(*inner.ast, Ast::Repetition(_))
+            {
+                return Err("invalid nested quantifier");
+            }
+            self.possessive = true;
         }
         let flags = match node {
             Ast::Group(group) => group.flags(),
@@ -109,7 +167,7 @@ impl Filter {
         self.blocks.iter().any(|(pattern, _)| {
             pattern
                 .as_ref()
-                .is_none_or(|regex| regex.is_match(namespace.as_bytes()))
+                .is_none_or(|regex| regex.matches(namespace))
         })
     }
 
@@ -119,11 +177,9 @@ impl Filter {
     /// Official `isPathFiltered`: any entry's path pattern matches. It is checked
     /// independently of the namespace check, not per entry.
     pub fn path_filtered(&self, path: &str) -> bool {
-        self.blocks.iter().any(|(_, pattern)| {
-            pattern
-                .as_ref()
-                .is_none_or(|regex| regex.is_match(path.as_bytes()))
-        })
+        self.blocks
+            .iter()
+            .any(|(_, pattern)| pattern.as_ref().is_none_or(|regex| regex.matches(path)))
     }
 
     fn read(section: &Value) -> Result<Self, String> {
@@ -133,7 +189,7 @@ impl Filter {
             .ok_or("No key block")?;
         let pattern = |entry: &Value, key: &str| match entry.get(key) {
             None => Ok(None),
-            Some(Value::String(text)) => compile_pattern(text)
+            Some(Value::String(text)) => Pattern::compile(text)
                 .map(Some)
                 .map_err(|error| format!("Invalid regex pattern '{text}': {error}")),
             Some(other) => Err(format!("Not a string: {other}")),
@@ -393,6 +449,143 @@ mod tests {
         // 第二条没写路径，所以任何路径都算命中。
         // The second entry has no path, so every path counts as filtered.
         assert!(filter.path_filtered("anything"));
+    }
+
+    #[test]
+    fn extended_filters_find_lookaround_and_backreferences() {
+        for (text, yes, no) in [
+            ("(?=foo)", "somefoo", "somefo"),
+            (r"(foo)\1", "foofoo", "foobar"),
+            (r"(?<key>[a-z]+)/\k<key>$", "a/b/b", "a/b/c"),
+            ("(?<!keep/)foo(?!bar)", "data/foo", "keep/foo"),
+            ("(?<=a/)foo(?=bar)", "a/foobar", "a/foo"),
+        ] {
+            let pattern = Pattern::compile(text).unwrap();
+            assert!(pattern.matches(yes), "{text}");
+            assert!(!pattern.matches(no), "{text}");
+        }
+        assert!(Pattern::compile("(?=broken").is_err());
+    }
+
+    #[test]
+    fn possessive_filters_never_give_characters_back() {
+        for (text, input, found) in [
+            ("^a++a$", "aaa", false),
+            ("^a*+a$", "a", false),
+            ("^a?+a$", "a", false),
+            ("^a?+a$", "aa", true),
+            ("^a{2,4}+a$", "aaa", false),
+            ("^a{2,4}+a$", "aaaaa", true),
+            ("^(?:a|ab)++b$", "abb", false),
+            ("^(?:a|ab)++b$", "ab", true),
+            (r"^a\++a$", "a++a", true),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn filters_use_nested_class_union_and_identifier_properties() {
+        for (text, yes, no) in [
+            ("^[[:alpha:]]$", "p", "b"),
+            ("^[a~~c]$", "a", "b"),
+            ("^[a-z--[b]]$", "b", "3"),
+            ("^[a-z&&[^d-f]]$", "b", "d"),
+            ("^[a-z&&[a-c]x]$", "x", "f"),
+            (r"^\p{javaLowerCase}++$", "abc", "3"),
+            (r"^[\p{Alpha}&&[^b]]$", "a", "b"),
+            (r"^\p{XDigit}++$", "fa", "g"),
+            (r"^\Qtest.file\E$", "test.file", "testxfile"),
+            (r"^\H++$", "key/1", "key 1"),
+        ] {
+            let pattern = Pattern::compile(text).unwrap();
+            assert!(pattern.matches(yes), "{text}");
+            assert!(!pattern.matches(no), "{text}");
+        }
+        assert!(Pattern::compile("[a--z]").is_err());
+    }
+
+    #[test]
+    fn filters_follow_the_official_class_and_escape_grammar() {
+        for (text, input, found) in [
+            (r"^[\d-a]$", "-", true),
+            (r"^[\d-a]$", "b", false),
+            ("^[--a]$", "0", true),
+            ("^[--a]$", "b", false),
+            (r"^[\w-.]$", ".", true),
+            (r"^[\v-a]$", "0", true),
+            (r"^[\0141\e]$", "a", true),
+            (r"^[\0141\e]$", "b", false),
+            (r"^\0141\cA?$", "a", true),
+            (r"^[\Qa\E-c]$", "b", true),
+            (r"^[\Qa\E-c]$", "d", false),
+            (r"^[\p{Lower}-]x$", "-x", true),
+            (r"^[^\P{Lower}]$", "a", true),
+            ("^[a-z&&[def]g]$", "g", true),
+            ("^[a-z&&[def]g]$", "a", false),
+            ("^(?i)[A-C&&[^B]]$", "b", false),
+            ("^(?i)[A-C&&[^B]]$", "c", true),
+            (r"^a\>$", "a", false),
+            (r"^a\<*b$", "ab", true),
+            (r"^a\Z", "a", true),
+            (r"\Gb", "ab", false),
+            (r"\Ga", "ab", true),
+            (r"^a\b{g}b\R?\X$", "abc", true),
+            (r"^(?d)a(?u:b)(?U)\w$", "abc", true),
+            (r"^\p{LD}\p{InBasicLatin}\p{javaDefined}$", "a-b", true),
+            (r"^\p{LD}\p{InBasicLatin}\p{javaDefined}$", "-ab", false),
+            (r"^\p{blk=basic latin}$", "a", true),
+            (r"^\p{javaTitleCase}?a$", "a", true),
+            (r"\p{javaTitleCase}", "a", false),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text} on {input}"
+            );
+        }
+        // 官方同样拒绝这些写法。
+        // The official parser rejects these as well.
+        for text in [
+            "a*?+",
+            "a+?+",
+            "a+++",
+            "(?P<n>a)",
+            r"\u{61}",
+            r"\U00000061",
+            r"\b{start}a",
+            "a(?d)?",
+            "(?R)a",
+            r"[a-\d]",
+        ] {
+            assert!(Pattern::compile(text).is_err(), "{text}");
+        }
+        // 官方接受这几种交集写法，操作数的结合方式在这里写不出来，所以拒绝而不是算错。
+        // The official parser accepts these intersections. Their operand grouping cannot be
+        // expressed here, so they are rejected instead of being evaluated differently.
+        for text in ["[&&a]", "[a&&]", "[a-z&&[b]c&&d]"] {
+            assert!(Pattern::compile(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn possessive_groups_keep_each_finished_round() {
+        for (text, input, found) in [
+            ("^(?:a|ab){2}+$", "abab", false),
+            ("^(?:a|ab){2}+$", "aa", true),
+            ("^(?:a|ab){2}$", "abab", true),
+            ("^(a|ab){2,}+b$", "abab", false),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text} on {input}"
+            );
+        }
     }
 
     #[test]

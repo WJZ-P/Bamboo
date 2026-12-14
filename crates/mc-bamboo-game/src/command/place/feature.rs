@@ -2,10 +2,12 @@
 //!
 //! Place a registered or inline feature.
 
+mod inline;
+
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_worldgen::{
-    biome_manager::{BiomeManager, fiddled_corner, obfuscate_seed},
+    biome_manager::{fiddled_corner, obfuscate_seed},
     feature::{
         composition::place_placed,
         placement::PlacementEnv,
@@ -41,17 +43,27 @@ fn place_feature(
         .get("feature")
         .ok_or_else(|| fail("command.failed"))?;
     let name = feature.as_str();
-    let definition = match feature {
+    let mut definition = match feature {
         Value::String(id) => serde_json::Value::String(id.clone()),
-        Value::Nbt(raw) => {
-            let json = mc_bamboo_loot::tag_to_json(raw);
-            if !valid_inline_feature(&json) {
-                return Err(fail("commands.place.feature.failed"));
-            }
-            json
-        }
+        Value::Nbt(raw) => mc_bamboo_loot::tag_to_json(raw),
         _ => return Err(fail("command.failed")),
     };
+    if name.is_none() && !inline::prepare(&mut definition) {
+        // 其余复杂配置只允许本维度已注册的完整定义。
+        // Other complex configurations must exactly match an existing definition in this dimension.
+        let config = region.global.world_gen.for_dimension(region.dim);
+        let registered = worldgen::with_generator(&config, |generator| {
+            let registry = generator.feature_registry();
+            Ok(registry.names().enumerate().any(|(id, _)| {
+                registry
+                    .feature(id)
+                    .is_some_and(|entry| entry.config == definition)
+            }))
+        });
+        if !matches!(registered, Ok(true)) {
+            return Err(fail("commands.place.feature.failed"));
+        }
+    }
     let pos = position(region, id, parsed, "pos")?;
     let center = pos.chunk();
     check_loaded(
@@ -80,7 +92,7 @@ fn place_feature(
         let world = FeatureWorld::new(&input, sea_level, config.seed)?;
         let zoom = obfuscate_seed(config.seed);
         let mut context = Context::uncached();
-        let manager = BiomeManager::new(generator.biome_source(), config.seed);
+        let manager = generator.biome_manager();
         let mut biome_at = |x, y, z| {
             let (qx, qy, qz) = fiddled_corner(zoom, x, y, z);
             noise_biome_in(&input.biomes, center.x, center.z, input.min_y, qx, qy, qz)
@@ -129,20 +141,6 @@ fn place_feature(
     Ok(())
 }
 
-fn valid_inline_feature(feature: &serde_json::Value) -> bool {
-    let kind = feature.get("type").and_then(serde_json::Value::as_str);
-    kind == Some("minecraft:simple_block")
-        && feature.get("to_place").is_some_and(|provider| {
-            let state = match provider.get("type").and_then(serde_json::Value::as_str) {
-                Some("minecraft:simple") => provider.get("state"),
-                None if provider.get("id").is_some() => Some(provider),
-                _ => None,
-            };
-            state
-                .is_some_and(|state| mc_bamboo_worldgen::feature::state::parse_state(state).is_ok())
-        })
-}
-
 /// `new WorldGenerationContext(generator, level)`：噪声世界取噪声设置的高度范围（下界、末地的
 /// 噪声只到 128 格，比区块矮），超平坦取主世界的区块高度。主世界的噪声设置就是 −64..320。
 ///
@@ -152,7 +150,7 @@ fn valid_inline_feature(feature: &serde_json::Value) -> bool {
 /// settings are −64..320 anyway.
 pub(super) fn generation_context(
     config: &crate::world_options::WorldGenConfig,
-    generator: &mc_bamboo_worldgen::chunk::Generator<'_>,
+    generator: &mc_bamboo_worldgen::chunk::Generator,
     sea_level: i32,
 ) -> WorldGenerationContext {
     if config.is_flat() {

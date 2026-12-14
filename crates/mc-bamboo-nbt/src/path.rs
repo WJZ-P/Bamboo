@@ -19,7 +19,7 @@ enum Node {
     Index(i32),
     /// 列表里的全部元素。
     All,
-    /// 列表里满足 `{键=值}` 的元素；本期只解析，不匹配时返回空。
+    /// 列表里满足 `{键=值}` 的元素。
     Match(Tag),
 }
 
@@ -28,6 +28,8 @@ enum Node {
 pub struct NbtPath {
     text: String,
     nodes: Vec<Node>,
+    /// 每个节点在原文里结束的字节位置（官方 `nodeToOriginalPosition`）。
+    ends: Vec<usize>,
 }
 
 /// 路径解析失败。
@@ -38,7 +40,9 @@ impl NbtPath {
     /// 解析一条路径文本。空路径是合法的（指向整条复合标签）。
     pub fn parse(text: &str) -> Result<Self, PathError> {
         let mut nodes = Vec::new();
+        let mut ends = Vec::new();
         let chars: Vec<char> = text.chars().collect();
+        let byte_at = |at: usize| chars[..at].iter().map(|c| c.len_utf8()).sum::<usize>();
         let mut at = 0;
         while at < chars.len() {
             if chars[at] == '.' {
@@ -49,15 +53,18 @@ impl NbtPath {
                 let (node, next) = parse_bracket(&chars, at)?;
                 nodes.push(node);
                 at = next;
+                ends.push(byte_at(at));
                 continue;
             }
             let (key, next) = parse_key(&chars, at)?;
             nodes.push(Node::Key(key));
             at = next;
+            ends.push(byte_at(at));
         }
         Ok(Self {
             text: text.to_owned(),
             nodes,
+            ends,
         })
     }
 
@@ -79,33 +86,37 @@ impl NbtPath {
     pub fn get<'a>(&self, root: &'a Tag) -> Vec<&'a Tag> {
         let mut current = vec![root];
         for node in &self.nodes {
-            let mut next = Vec::new();
-            for tag in current {
-                match (node, tag) {
-                    (Node::Key(key), Tag::Compound(entries)) => {
-                        if let Some((_, value)) = entries.iter().find(|(name, _)| name == key) {
-                            next.push(value);
-                        }
-                    }
-                    (Node::Index(index), Tag::List(items)) => {
-                        if let Some(value) = at_index(items, *index) {
-                            next.push(value);
-                        }
-                    }
-                    (Node::All, Tag::List(items)) => next.extend(items.iter()),
-                    (Node::Match(pattern), Tag::List(items)) => {
-                        for item in items {
-                            if matches_pattern(item, pattern) {
-                                next.push(item);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            current = next;
+            current = step(node, current);
         }
         current
+    }
+
+    /// 官方 `NbtPath.get` 一个都没找到时 `arguments.nbtpath.nothing_found` 的参数
+    /// （`createNotFoundException`）：原文截到第一个取空的节点为止。官方按节点对象记位置，
+    /// `[]` 全路径共用一个对象，所以它记的是最后一个 `[]` 的位置。找到了时是 `None`。
+    ///
+    /// The argument of `arguments.nbtpath.nothing_found` when vanilla `NbtPath.get` finds
+    /// nothing (`createNotFoundException`): the text up to the first node that comes back
+    /// empty. Vanilla keys positions by node object and every `[]` shares one, so it holds
+    /// the last `[]`'s position. `None` when something is found.
+    pub fn not_found_prefix(&self, root: &Tag) -> Option<&str> {
+        let mut current = vec![root];
+        for (index, node) in self.nodes.iter().enumerate() {
+            current = step(node, current);
+            if current.is_empty() {
+                let index = if matches!(node, Node::All) {
+                    self.nodes
+                        .iter()
+                        .rposition(|node| matches!(node, Node::All))
+                        .unwrap_or(index)
+                } else {
+                    index
+                };
+                let end = self.ends.get(index).copied().unwrap_or(self.text.len());
+                return Some(self.text.get(..end).unwrap_or(&self.text));
+            }
+        }
+        None
     }
 
     /// 官方 `NbtPath.getOrCreate(tag)`：为写入建出路径；只支持键和整数下标。
@@ -143,6 +154,88 @@ impl NbtPath {
         current
     }
 
+    /// 按下一节点选择缺失的父容器，末端用调用者提供的值。
+    ///
+    /// Create missing parents according to the next node and seed missing leaves.
+    pub fn get_or_create<'a>(&self, root: &'a mut Tag, leaf: &Tag) -> Vec<&'a mut Tag> {
+        self.write_targets(root, leaf, false)
+    }
+
+    /// 替换全部匹配项。末端筛选器只在列表为空时插入新元素。
+    ///
+    /// Replace every match. A terminal filter inserts only into an empty list.
+    pub fn replace(&self, root: &mut Tag, value: &Tag) {
+        if self.nodes.is_empty() || too_deep(value, self.nodes.len()) {
+            return;
+        }
+        for slot in self.write_targets(root, value, true) {
+            *slot = value.clone();
+        }
+    }
+
+    fn write_targets<'a>(
+        &self,
+        root: &'a mut Tag,
+        leaf: &Tag,
+        replacing: bool,
+    ) -> Vec<&'a mut Tag> {
+        if self.nodes.len() >= 512 {
+            return Vec::new();
+        }
+        let mut current = vec![root];
+        for (i, node) in self.nodes.iter().enumerate() {
+            let following = self.nodes.get(i + 1);
+            let create = || match following {
+                Some(Node::Key(_)) => Tag::Compound(Vec::new()),
+                Some(_) => Tag::List(Vec::new()),
+                None => leaf.clone(),
+            };
+            let mut next = Vec::new();
+            for parent in current {
+                match (node, parent) {
+                    (Node::Key(key), Tag::Compound(entries)) => {
+                        let index = entries
+                            .iter()
+                            .position(|(name, _)| name == key)
+                            .unwrap_or_else(|| {
+                                entries.push((key.clone(), create()));
+                                entries.len() - 1
+                            });
+                        next.push(&mut entries[index].1);
+                    }
+                    (Node::Index(index), Tag::List(items)) => {
+                        if let Some(index) = resolve_index(items.len(), *index) {
+                            next.push(&mut items[index]);
+                        }
+                    }
+                    (Node::All, Tag::List(items)) => {
+                        if items.is_empty() {
+                            items.push(create());
+                        }
+                        next.extend(items.iter_mut());
+                    }
+                    (Node::Match(pattern), Tag::List(items)) => {
+                        if replacing && following.is_none() && items.is_empty() {
+                            items.push(create());
+                        } else if !(replacing && following.is_none())
+                            && !items.iter().any(|item| matches_pattern(item, pattern))
+                        {
+                            items.push(pattern.clone());
+                        }
+                        next.extend(
+                            items
+                                .iter_mut()
+                                .filter(|item| matches_pattern(item, pattern)),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            current = next;
+        }
+        current
+    }
+
     /// 官方 `NbtPath.remove(tag)`：删掉路径末端，返回删掉的条数。
     pub fn remove(&self, root: &mut Tag) -> usize {
         if self.nodes.is_empty() {
@@ -151,6 +244,7 @@ impl NbtPath {
         let parents = NbtPath {
             text: self.text.clone(),
             nodes: self.nodes[..self.nodes.len() - 1].to_vec(),
+            ends: self.ends[..self.nodes.len() - 1].to_vec(),
         };
         let last = &self.nodes[self.nodes.len() - 1];
         let mut removed = 0;
@@ -178,6 +272,15 @@ impl NbtPath {
     }
 }
 
+fn too_deep(tag: &Tag, depth: usize) -> bool {
+    depth >= 512
+        || match tag {
+            Tag::Compound(entries) => entries.iter().any(|(_, tag)| too_deep(tag, depth + 1)),
+            Tag::List(items) => items.iter().any(|tag| too_deep(tag, depth + 1)),
+            _ => false,
+        }
+}
+
 fn at_index(items: &[Tag], index: i32) -> Option<&Tag> {
     resolve_index(items.len(), index).and_then(|position| items.get(position))
 }
@@ -201,6 +304,37 @@ fn matches_pattern(tag: &Tag, pattern: &Tag) -> bool {
     entries
         .iter()
         .all(|(key, want)| values.iter().any(|(name, got)| name == key && got == want))
+}
+
+/// 路径的一步：从这一层的标签里取出下一层（官方 `Node.get`）。
+///
+/// One path step: the next layer of tags from this one (vanilla `Node.get`).
+fn step<'a>(node: &Node, current: Vec<&'a Tag>) -> Vec<&'a Tag> {
+    let mut next = Vec::new();
+    for tag in current {
+        match (node, tag) {
+            (Node::Key(key), Tag::Compound(entries)) => {
+                if let Some((_, value)) = entries.iter().find(|(name, _)| name == key) {
+                    next.push(value);
+                }
+            }
+            (Node::Index(index), Tag::List(items)) => {
+                if let Some(value) = at_index(items, *index) {
+                    next.push(value);
+                }
+            }
+            (Node::All, Tag::List(items)) => next.extend(items.iter()),
+            (Node::Match(pattern), Tag::List(items)) => {
+                for item in items {
+                    if matches_pattern(item, pattern) {
+                        next.push(item);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    next
 }
 
 fn parse_key(chars: &[char], start: usize) -> Result<(String, usize), PathError> {
@@ -295,6 +429,31 @@ mod tests {
         assert_eq!(path.remove(&mut root), 1);
         assert_eq!(path.get(&root), Vec::<&Tag>::new());
         assert_eq!(NbtPath::parse("").unwrap().get(&root), vec![&root]);
+    }
+
+    /// `createNotFoundException` 截到第一个取空的节点；`[]` 用最后一个 `[]` 的位置。
+    ///
+    /// `createNotFoundException` cuts at the first empty node; `[]` uses the last `[]`.
+    #[test]
+    fn not_found_names_the_prefix_up_to_the_empty_node() {
+        let root = compound(vec![
+            ("Items", Tag::List(Vec::new())),
+            (
+                "a",
+                Tag::List(vec![compound(vec![("b", Tag::List(Vec::new()))])]),
+            ),
+        ]);
+        let prefix = |text: &str| {
+            NbtPath::parse(text)
+                .unwrap()
+                .not_found_prefix(&root)
+                .map(str::to_owned)
+        };
+        assert_eq!(prefix("Items[0].Slot").as_deref(), Some("Items[0]"));
+        assert_eq!(prefix("Missing.x").as_deref(), Some("Missing"));
+        assert_eq!(prefix("a[].b[].c").as_deref(), Some("a[].b[]"));
+        assert_eq!(prefix("a[].b").as_deref(), None);
+        assert_eq!(prefix("\"é\".x").as_deref(), Some("\"é\""));
     }
 
     #[test]

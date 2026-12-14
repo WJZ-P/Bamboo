@@ -60,9 +60,35 @@ bamboo 127.0.0.1:25566                  # 临时覆盖这一次的监听地址�
 | `enable-query` / `query.port` | bool / 整数 | `false` / `25565` | 提供 GameSpy4 UDP 查询。完整状态缓存 5 秒，玩家段按进服顺序列出玩家，和官方一样独立于 `hide-online-players` |
 | `enable-rcon` / `rcon.port` / `rcon.password` | bool / 整数 / 字符串 | `false` / `25575` / 空 | 远程控制台使用 TCP；密码为空或端口无效时关闭。命令在主控刻边界以等级 4 执行 |
 | `broadcast-rcon-to-ops` | bool | `true` | 将应广播的远程控制台命令反馈发给在线 OP，另受游戏规则 `send_command_feedback` 控制 |
+| `enable-code-of-conduct` | bool | `false` | 开着时启动读服务器目录下的 `codeofconduct/`（官方 `DedicatedServer.readCodeOfConducts`）：每个 `<语言>.txt` 一份，名字转小写当语言，按行读再用换行连起来、去掉 `§` 颜色代码；文件夹不在、文件链接到文件夹外、读不了或两个文件名小写后重复时**拒绝启动**。配置阶段在标签之后、资源包之前按客户端语言发准则（找不到用 `en_us`，再没有用第一份），玩家同意后才继续；等待期间照常发心跳、不计进服时限。准则超过 32767 个字符时 Bamboo 启动就报错（官方要到发包时才编码失败）。文件夹里没有 `.txt` 时不发 |
 | `enable-status` | bool | `true` | 关掉后不回应服务器列表请求（握手是 status 时直接关连接，官方 `IGNORE_STATUS_REASON`） |
 
 GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getTime()` 记录签发时间，却用基于 `System.nanoTime()` 的 `Util.getMillis()` 清扫，两个时间基准不同，令牌在常规运行中不会过期。Bamboo 两端都用单调时钟，让旧令牌和对应来源记录能及时释放。
+
+### 管理服务器
+
+管理接口在独立端口的 `/` 上提供 JSON-RPC，使用 WebSocket 文本帧。关闭时不监听端口，也不启动管理任务。
+启用时，密钥不合格、TLS 初始化失败或地址绑定失败都会阻止服务器启动。
+认证失败返回 HTTP 401。名单、玩家、设置和游戏规则的操作由主控在刻边界执行。
+连接层接收设置变更后更新服务器列表、查询响应和登录限制。正版模式按玩家名查找时可以查询档案服务，按 UUID 查找时使用在线玩家和本地缓存。
+通知包括玩家进出、名单增删、存档、规则变化、开服、关服和正版登录活动。登录活动通知至少间隔 30 秒。
+
+| 键 | 缺省值 | 作用 |
+|---|---|---|
+| `management-server-enabled` | `false` | 启用管理接口 |
+| `management-server-host` | `localhost` | 监听主机 |
+| `management-server-port` | `0` | 监听端口，0 由系统分配，实际地址见启动日志 |
+| `management-server-secret` | 随机生成 | 40 位 ASCII 字母和数字组成的密钥。缺键时生成，已有空值或非法值需在启用前更换 |
+| `management-server-allowed-origins` | 空 | 允许浏览器通过子协议认证的来源，按逗号分隔并精确匹配，不要在逗号后加空格 |
+| `management-server-tls-enabled` | `true` | 启用 TLS。证书加载失败会中止启动 |
+| `management-server-tls-keystore` | 空 | 含私钥和证书的 PKCS#12 文件路径，相对路径从服务器目录解析 |
+| `management-server-tls-keystore-password` | 空 | 密钥库口令，环境变量 `MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD` 优先 |
+| `status-heartbeat-interval` | `0` | 状态心跳间隔，单位为秒，非正值关闭 |
+
+客户端在握手中发送 `Authorization: Bearer <密钥>`。浏览器可改用
+`Sec-WebSocket-Protocol: minecraft-v1, <密钥>`，同时发送允许的 `Origin`。
+连接后发送 `{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}` 可查询方法和通知。
+密钥能管理整个服务器，请限制配置文件的读取权限。明文连接会暴露密钥，只适合受信的本地链路。
 
 ### 玩法相关的键
 
@@ -88,6 +114,9 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `entity-broadcast-range-percentage` | 整数 | `100` | 将实体及其乘客的最大跟踪距离乘以该百分比，再取观察者视距上限；范围 10–1000 |
 | `function-permission-level` | 整数 | `2` | 启动和重载时用该权限编译函数。整数夹到 0–4，解析失败用 2 |
 | `simulation-distance` | 整数 | `10` | 各维度中玩家周围的模拟半径，影响实体活动、随机刻和自然刷怪；进服包独立发送这个值 |
+| `initial-enabled-packs` / `initial-disabled-packs` | 逗号分隔的包名 | `vanilla` / 空 | **只对全新世界生效**（没有 `level.dat`，官方 `Main.loadOrCreateConfig`）：先选启用表里的包，找不到的只记 `Missing data pack`；再自动加上其余新包，禁用表里的除外。之后以 `level.dat` 的 `DataPacks` 为准。按 `Splitter.on(',').trimResults()` 切开。官方新世界允许包打开实验特性，Bamboo 不支持实验特性，要求实验特性的包照旧不加载 |
+| `region-file-compression` | 名字 | `deflate` | 区块、实体、POI 区域文件新写的区块用哪种压缩：`deflate`（zlib）或 `none`（不压缩），区分大小写；已有的区块按各自的压缩 ID 读。官方还认 `lz4`，Bamboo 写不了 LZ4，记一条警告后用 `deflate`；别的名字照官方记一条错误、用 `deflate`。原文照写回 |
+| `max-chained-neighbor-updates` | 整数 | `1000000` | 一串邻居更新（官方 `CollectingNeighborUpdater`）最多排多少条，超过的跳过并记一条错误日志；负数不限，坏值用默认 |
 | `max-world-size` | 整数 | `29999984` | 世界边界的绝对最大值（`absoluteMaxSize`），读进来夹到 1..=29999984、写回夹过的值，坏值用默认。开服时在读回 `world_border.dat` 之后设上（官方 `MinecraftServer.createLevels` 的 `setAbsoluteMaxSize`），会跟着 `initialize_border` 发给客户端 |
 
 读配置文件启动时这些键一律生效，所以**命令行版和桌面版新开的服务器默认是生存模式**
@@ -100,7 +129,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 水桶、玻璃瓶和刷怪蛋检查射线落点是否受保护。玩家发射弹射物改变营火、紫颂花、饰纹陶罐、
 滴水石锥和 TNT 时也检查保护；左键攻击盔甲架、画、物品展示框和坐垫同样受保护。
-着火实体融化细雪或降低炼药锅水位的交互尚未接入。
+着火的玩家融化细雪、让炼药锅降一层前同样查出生点保护（`Player.mayInteract`），弹射物按主人查。
 
 ### 世界生成相关的键
 
@@ -136,10 +165,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 49 个（代码里的
-`IMPLEMENTED`），还没实现的共 **20 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 63 个（代码里的
+`IMPLEMENTED`），还没实现的共 **6 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 20 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 6 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
@@ -147,16 +176,15 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   - `white-list`：白名单本身有（`/whitelist`），但官方 26.3 的默认值是 `true`。接上以后，
     现有服务器目录（文件里已经写着 `white-list=true`）里所有不是 OP、也不在白名单上的玩家都进不来，
     所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
-  - `max-chained-neighbor-updates`：邻居更新链上限固定 1000000（官方默认值）。
-  - `sync-chunk-writes`、`region-file-compression`：区块在后台写入，用 zlib 压缩；每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘。
-  - `initial-enabled-packs` / `initial-disabled-packs`：启动从世界 `level.dat` 恢复启用和禁用列表，新世界走默认包选择。
+  - `sync-chunk-writes`：**已知差异，有意不做**。官方默认 `true` 时区域文件带 `DSYNC` 打开
+    （`RegionFile` 的 `StandardOpenOption.DSYNC`），每写一个区块都等落盘。Bamboo 为了性能不这么做：
+    区块在后台成组写入，每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
+    这个键读进来原样保留，不起作用；断电时最近一轮自动保存之后的区块可能没落盘。
 - **对应的功能 Bamboo 还没有**：
-  `enable-code-of-conduct`（不发行为准则）、`text-filtering-config` / `text-filtering-version`（没有文本过滤）、
-  `management-server-*` 八个键和 `status-heartbeat-interval`
-  （管理服务器）、`enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
+  `text-filtering-config` / `text-filtering-version`（没有文本过滤）、
+  `enable-jmx-monitoring`、`use-native-transport`（Netty 专属）。
 
-`management-server-secret` 官方是启动时随机生成的，Bamboo 不实现管理服务器，
-生成的文件里这一项是空的。键和值的转义照 Java `Properties.store`（`=`、`:`、
+键和值的转义照 Java `Properties.store`（`=`、`:`、
 `#`、`!`、反斜杠、开头的空格），读回来时按 `Properties.load` 还原，反复写回不会
 把反斜杠越堆越多。
 
@@ -268,8 +296,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 那一遍不写，跑新的缺省值。`bamboo-loadtest serve` 缺省也是嵌入用法的精确配置，加
 `--server-defaults` 换成 `bamboo.toml` 的缺省。
 
-**实体并行驱动**在服务端启动时按 `entity_threads` 建好一批常驻线程，所有岛共用，按刻派活；
-一个岛正在用时别的岛不排队，在自己的 tick 线程上把这一批算完（结果和由谁来算无关）。
+**实体并行驱动**在齐步时可用主控的实体池。分离时，执行岛的线程按需创建并复用
+自己的实体池。同一条线程先后执行不同的岛时可以复用这个池。
 剖析器把这段记成 `entity_compute` 和 `entity_commit` 两段，串行驱动仍是 `entities` 一段。
 3000 个掉落物加 300 个下落方块的场景里 8 线程整刻快 4.0 倍；2000 头牛的牧场 2.3 倍，
 350 只牛挤一格的刷怪塔没有收益（落地阶段串行，靠推挤上限）。
@@ -306,36 +334,23 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 ### 岛的 tick 线程
 
-`island_threads`（`island-implementation-plan.md` 第 6 节第 7 步、`world-model-design.md`
-第 6.2 节和第 12 节）。世界线程就是主控线程，持有 `Global`（时间、天气、规则、名单、
-计分板）和 Director（票、区块流水线、存盘编排）；「岛」是一块 `Region`（区块、方块、
-实体、玩家）。多岛关着时整个世界一个岛；开着时（默认）每群相距很远的玩家一个岛，
-见下面「多岛」。下面说的三段是一个岛时的样子，多岛时由混合驱动按岛各自推进。
+世界线程运行主控，负责全局状态和每维度的 Director 宿主。每座岛持有一个维度内的
+区块、方块实体、玩家及其他实体。关闭 `islands` 会停止同一维度内的拆岛。具体阶段见
+[服务端设计](design.md)。
 
-- **0 = 齐步**：岛一直在世界线程上，主控和岛按原来的顺序一行不差地交替执行，
-  区块在 Director 发出的那一刻当场交付。这是精确模式：所有对拍、探针和要求逐位一致的
-  测试都显式选它，不靠缺省值。
-- **≥ 1 = 分离（默认 1）**：每刻分三段。① 岛停放在主控手里：岛先收上一刻投来的区块
-  信件；主控收入站消息（玩家请求、进服、控制台命令）、推进边界 / 天气 / 时间。
-  ② 岛整个（一个指针）交给常驻的 tick 线程（线程名 `bamboo-island-N`）跑它的一刻：
-  光照、方块、实体、视图、方块广播、实体同步、发区块，最后照上次的名单编存盘快照；
-  主控同时推进 Director（超时票、到点任务、匀速存盘队列），只往岛的邮筒投信、碰不到岛。
-  ③ 岛交回、停放：主控收下回执和排队的全局改动、发延迟广播、刷出站缓冲、给下一份
-  存盘名单、处理 `/save-all` 和关服。
-- **相对齐步的差别只有时序**：区块晚一刻交付（Director 的信件下一刻开头才收）；
-  `/save-all` 等岛这一刻交回之后才过栅栏，成功消息晚一刻；岛里算出来的计分板准则
-  变化和每 30 秒一次的延迟广播在岛交回后写进玩家的缓冲，和这一刻岛写的包同一次刷出，
-  只是排在这一刻的包后面。包的内容、同一刻里岛自己写的包的顺序、盘上字节都不变
-  （有测试：线程数 0 / 1 / 3 在没有区块信件的场景里玩家收到的字节逐位相同，
-  齐步 / 分离 × 内联 / 计算池四份存档逐字节相同）。
-- **玩家的出站缓冲归岛**：只有在岛停放的时候主控才往玩家的缓冲里写（第 ① ③ 段），
-  岛在线程上跑的时候主控不碰它，所以主控的包不会和岛的包抢、也不会插到岛这一刻的包
-  中间；刷出在第 ③ 段，主控这一刻的包和岛的包同一次交给连接层。
+- **`island_threads = 0` 齐步执行**。主控直接推进岛。跨维度时先跑完各岛世界段，
+  再跑各岛玩家段。需要固定顺序的对拍和测试显式选用这个模式。
+- **`island_threads ≥ 1` 分离执行**。主控先让停放的岛收信，收入站、推进天气和时钟。
+  岛在工作线程上处理本地请求、光照、方块、实体和玩家同步。主控同时推进 Director，
+  给运行中的岛投信。关闭多岛时主控等全部岛交回，默认开启多岛时按下文的混合驱动推进。
+- **出站和时序**。岛线程跑完一刻就刷出玩家缓冲，再编存盘快照。主控在交回后处理排队的
+  全局改动，计分板和延迟广播等后续数据可以另一次刷出。交付给运行中岛的区块要等它
+  下次收信。`/save-all` 需要等涉及的岛停放以及写入回执，成功消息可能晚到。
 - **栅栏**：`/save-all`、`/stop` 和关服都在岛停放之后做，存下的是这一刻结束时的世界
   （有测试：最后一刻里掉下去的沙子在盘上已经是空气）。关服请求到达时岛还在跑，主控
   再等它 10 秒；还不回来就当它卡死了，不再等：`level.dat` 和 `data/` 照常写、主控手里
   已有的区块快照写完、世界目录的锁放掉，日志里列出岛上存不下来的区块，然后退出。
-  没有关服请求时一刻跑得再慢主控也一直等，每 10 秒记一条「岛的一刻还在跑」。
+  关闭多岛且没有关服请求时，主控会继续等，每 10 秒记一条「岛的一刻还在跑」。
 - **崩溃**：岛在 tick 线程上 panic 时，线程把 panic 连同岛一起交回，主控在世界线程上
   原样重新抛出，走原来的「世界线程 panic → 关服、告诉玩家原因」那条路，不会静默挂起；
   tick 线程整个没了（交回的通道断开）同样当成崩溃。
@@ -348,7 +363,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   ② 一半：另一半留给主控线程、连接层、区块计算池、IO 线程和机器上的别的进程；
   `islands-16` 在 14 核的机器上 4 条和 8 条的每刻均值都降到多岛关着时的约 0.2 倍（0.23
   对 0.21），8 条的交接 p95 在机器忙时到几毫秒（线程被唤醒得慢）。③ 最多 8：岛再多也只按 8 条并行，空着的线程不占 CPU。
-  多岛关着时只有一个岛，多给的线程闲着，没有坏处。
+  同一维度只有一座岛时，多给的线程可接其他维度的岛。
 - **剖析器**（`BAMBOO_PROFILE`）分离时多记三项：`master_busy`（主控线程这一刻自己干活
   的时间）、`island_busy`（岛在 tick 线程上的时间）、`island_handoff`（派出到线程开跑，
   加上岛跑完到主控接着干活）；`delivery` 阶段记的是并行那段里主控推进 Director 的耗时。
@@ -364,20 +379,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 `islands`（`island-implementation-plan.md` 第 5 节、第 6 节第 10 步）。**默认开**。分区器
 把相距很远（已加载的区块之间隔着至少几个空区块）的玩家群拆成各自的岛，靠近了再合并。
 
-### 世界时间、昼夜时钟与天色（全局状态）
-
-新世界主世界和末地的 `Clock` 都用官方初值（0 刻、流速 1、不暂停），`advance_time`
-规则为真时每刻推进，`advance_weather` 规则为真时天气倒计时推进。主控在天气阶段之后、
-方块刻之前按官方 `Level.updateSkyBrightness` 从主世界时钟 +
-`SKY_LIGHT_LEVEL`（`minecraft:day` 时间线关键帧）+ 雨 / 雷暴的渐变强度算出
-`sky_darken`，随全局快照一起发布给每个岛；精确模式的 `World` 与并行
-`SourceView` 读同一份值，多岛时每个岛看到的都是同一份全局时间算出的天色。
-出站时间同步照官方：进服 / 重生发两份时钟整表，`/time` 只发被改的时钟，
-`/gamerule advance_time` 发整表，每 20 刻发一次只带 `gameTime` 的空表；
-客户端收到的流速在时钟暂停或规则关闭时为 0。
-
-各岛在 tick 线程上并行推进，各有自己的时钟，主控（时间、天气、规则、名单、Director）
-每刻 20 次照常走，不等慢的岛（「混合驱动」，计划 5.5）。
+有岛线程时各岛并行推进，各有自己的时钟。主控按目标刻率（默认每秒 20 刻）推进，
+到截止时间仍未交回的岛单独记欠刻，采用混合驱动。
 
 - **只有一个岛时**（玩家都在一处）和多岛关着几乎一样：每刻多花约 10 µs 的记账
   （分区器、截止时间、落地检查）。
@@ -405,12 +408,30 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   测试都显式选它，不靠缺省值。
 - **环境变量 `BAMBOO_ISLANDS=0|1`**：在运行时盖过文件里的值，不写回文件。
 
+### 世界时间、昼夜时钟与天色（全局状态）
+
+新世界主世界和末地的 `Clock` 都用官方初值（0 刻、流速 1、不暂停），`advance_time`
+规则为真时每刻推进，`advance_weather` 规则为真时天气倒计时推进。主控在天气阶段之后、
+方块刻之前按官方 `Level.updateSkyBrightness` 从主世界时钟 +
+`SKY_LIGHT_LEVEL`（`minecraft:day` 时间线关键帧）+ 雨 / 雷暴的渐变强度算出
+`sky_darken`，随全局快照一起发布给每个岛；精确模式的 `World` 与并行
+`SourceView` 读同一份值，多岛时每个岛看到的都是同一份全局时间算出的天色。
+出站时间同步照官方：进服 / 重生发两份时钟整表，`/time` 只发被改的时钟，
+`/gamerule advance_time` 发整表，每 20 刻发一次只带 `gameTime` 的空表；
+客户端收到的流速在时钟暂停或规则关闭时为 0。
+
 ### 不在文件里的项
 
-- `session_server_url`（Mojang 的 `hasJoined` 地址）只给测试用，留在 `ServerConfig`
-  里由代码指定，不开放给用户改。
+- 在线模式默认从 `https://discovery.minecraftservices.com/minecraft/client` 发现三个服务地址。
+  在 `discovery` 下分别读 `authentication.endpoints.getPublicKeys.uri`、
+  `session.endpoints.verify.uri` 和 `profiles.endpoints.getByName.uri`。生产环境只接受 HTTPS。
+  官方先读虚拟机系统属性 `minecraft.api.env`（忽略大小写的 `prod` 或 `staging`），
+  无法识别才读 `minecraft.api.discovery.host` 指定的完整地址，二者都没有就用生产环境。
+  这些属性不属于环境变量或 `server.properties`。Bamboo 沿用生产环境，不模拟虚拟机属性。
+  本地测试可由代码指定 `ServerConfig.session_server_url`，此时直接访问该会话地址，
+  只从同源的 `/publickeys` 取公钥，按需从同源的 `/minecraft/client` 发现名字查询地址。
 - 四份管理名单（`ops.json`、`banned-players.json`、`banned-ips.json`、
-  `whitelist.json`）固定在服务器目录里，不单独配置。
+  `whitelist.json`）和档案缓存 `usercache.json` 固定在服务器目录里，不单独配置。
 - `BAMBOO_PROFILE=<秒>`（剖析器）和 `BAMBOO_TEST_LOADED=1`（测试走已加载模式）
   是调试用的环境变量，保持环境变量，不进配置文件。`log_level` / `log_file_level` /
   `log_filter` 是 `bamboo.toml` 里的项（见上面表格和「日志和崩溃报告」）；`RUST_LOG`
@@ -450,7 +471,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 |---|---|
 | `logs/latest.log` | 本次运行的日志，行首是本地时间。专用写线程 `bamboo-log-writer` 落盘（控制台另有一条 `bamboo-log-console`），发出日志的线程只把一行拷进内存、往通道投一次，不等磁盘也不等控制台；排队有上限（文件 64 MiB、控制台 8 MiB、APP 界面 10000 行），哪一路卡住只丢那一路超出的行并记下丢了几行，控制台卡住时文件照样完整 |
 | `logs/YYYY-MM-DD-N.log.gz` | 照官方 Log4j 配置归档：启动时归档上一份（非空的）`latest.log`，开着跨过零点时再滚动一次。日期是被归档内容的那一天（启动时取旧文件的最后修改日期），N 从 1 起取那天没用过的最小号。压缩失败时是不压缩的 `YYYY-MM-DD-N.log` |
-| `crash-reports/crash-YYYY-MM-DD_HH.MM.SS-server.txt` | 任何线程 panic 时的崩溃报告：时间、Bamboo 版本 / 提交号 / Minecraft 版本、线程名、位置、消息、`Backtrace::force_capture()`、每条 tick 线程正在跑的岛和最后跑完的阶段、在线玩家位置（最多一秒前的快照） |
+| `crash-reports/crash-YYYY-MM-DD_HH.MM.SS-server.txt` | 任何线程 panic 时的崩溃报告：时间、Bamboo 版本 / 提交号 / Minecraft 版本、线程名、位置、消息、`Backtrace::force_capture()`、每条 tick 线程正在跑的岛和最后跑完的阶段、在线玩家位置（随移动更新，岛编号按成员快照） |
+| `debug/chunk-<关卡>-YYYY-MM-DD_HH.mm.ss-server.txt` | 区块读取、解码或写入失败时的诊断，包含关卡、维度、存储类型、位置和原因。外置文件缺失时只记录错误并按缺失处理 |
 | `crash-reports/island-dead-YYYY-MM-DD_HH.MM.SS-server.txt` | 岛判死时写一份：判死日志的全部字段，加上所有 tick 线程的信标和在线玩家位置 |
 
 三个键拼成两条 EnvFilter 指令：

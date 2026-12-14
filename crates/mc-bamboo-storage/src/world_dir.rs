@@ -67,53 +67,43 @@ pub fn player_uuid_string(bytes: &[u8; 16]) -> String {
     )
 }
 
-/// 官方 `FileNameDateFormatter`：`yyyy-MM-dd_HH-mm-ss`，给坏掉的玩家文件做备份名。
-/// 官方用 `ZonedDateTime.now()`（本地时区）；这里按 UTC 的 epoch 秒算，只有备份文件名
-/// 里的时刻会因时区不同，格式和归档行为一致（见 README 已知限制）。
-///
-/// Official `FileNameDateFormatter`: `yyyy-MM-dd_HH-mm-ss`, used for the corrupted
-/// player-file backup name. Vanilla uses local time (`ZonedDateTime.now()`); here we
-/// derive it from UTC epoch seconds, so only the clock in the backup name differs by
-/// timezone. The format and archival behaviour match (see README known limitations).
-fn file_name_stamp(secs_since_epoch: i64) -> String {
-    let days = secs_since_epoch.div_euclid(86_400);
-    let rem = secs_since_epoch.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}_{:02}-{:02}-{:02}",
-        rem / 3600,
-        (rem % 3600) / 60,
-        rem % 60,
-    )
-}
-
-/// 天数（相对 1970-01-01）→ 公历年月日，Howard Hinnant 的 civil_from_days。
-/// Days since 1970-01-01 -> civil (year, month, day), Howard Hinnant's algorithm.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    if month <= 2 {
-        year += 1;
-    }
-    (year, month, day)
+/// 坏玩家文件的备份名按保存时的服务器本地时间生成。
+/// Use server local time for the corrupted player backup name.
+fn file_name_stamp(time: chrono::DateTime<chrono::Local>) -> String {
+    time.format("%Y-%m-%d_%H-%M-%S").to_string()
 }
 
 /// 一个世界目录。所有路径都从根派生，不在这里创建任何文件。
 #[derive(Debug, Clone)]
 pub struct WorldDir {
     root: PathBuf,
+    /// 区域文件新写的区块用哪种压缩（`region-file-compression`），默认 zlib。
+    ///
+    /// The compression newly written chunks use (`region-file-compression`), zlib by
+    /// default.
+    compression: crate::anvil::RegionCompression,
 }
 
 impl WorldDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            compression: crate::anvil::RegionCompression::Zlib,
+        }
+    }
+
+    /// 改成用 `compression` 写区域文件（官方 `RegionFileVersion.configure`）。
+    ///
+    /// Write region files with `compression` (vanilla `RegionFileVersion.configure`).
+    pub fn set_region_compression(&mut self, compression: crate::anvil::RegionCompression) {
+        self.compression = compression;
+    }
+
+    /// 区域文件新写的区块用的压缩。
+    ///
+    /// The compression newly written chunks use.
+    pub fn region_compression(&self) -> crate::anvil::RegionCompression {
+        self.compression
     }
 
     pub fn root(&self) -> &Path {
@@ -582,7 +572,7 @@ pub fn player_paths(dir: &WorldDir, uuid: &str) -> (PathBuf, PathBuf) {
 }
 
 /// 读玩家存档的原始 gzip 字节（连接层做 IO，世界线程再解析）。
-/// 主文件坏了就另存 `<uuid>_corrupted_<毫秒>.dat` 并退回 `<uuid>.dat_old`（官方 §8）。
+/// 主文件坏了就另存 `<uuid>_corrupted_<本地日期和时间>.dat` 并退回 `<uuid>.dat_old`（官方 §8）。
 /// 文件不存在或都坏了返回 `None`，按新玩家进服。
 pub fn read_player_bytes(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
     let primary = dir.player_dat(uuid);
@@ -610,13 +600,10 @@ fn read_valid_player_old(dir: &WorldDir, uuid: &str) -> Option<Vec<u8>> {
 fn backup_corrupted_player(dir: &WorldDir, uuid: &str, primary: &Path) {
     // 官方 `PlayerDataStorage.backup`：`<uuid>_corrupted_<FileNameDateFormatter 日期>.dat`。
     // Official `PlayerDataStorage.backup`: `<uuid>_corrupted_<date>.dat`.
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
-    let backup = dir
-        .players_data_dir()
-        .join(format!("{uuid}_corrupted_{}.dat", file_name_stamp(secs)));
+    let backup = dir.players_data_dir().join(format!(
+        "{uuid}_corrupted_{}.dat",
+        file_name_stamp(chrono::Local::now())
+    ));
     let _ = fs::copy(primary, backup);
 }
 
@@ -661,7 +648,7 @@ pub fn read_saved_data_at(path: &Path) -> Option<Tag> {
     field(&Tag::Compound(entries), "data").cloned()
 }
 
-/// 补 10：Bamboo 没建模的 saved data（`weather`、`world_gen_settings` 等）**不写空
+/// 补 10：Bamboo 没建模的 saved data **不写空
 /// `{}` 文件。官方 `SavedDataStorage.computeIfAbsent` 找不到文件就用默认构造，
 /// 「没有就不写」是安全的；写空 `{}` 反而可能被官方 codec 当成坏档。已经存在的
 /// 这类文件（旧世界或官方服务端写的）原样保留，读盘时照常处理。
@@ -671,8 +658,8 @@ pub fn read_saved_data_at(path: &Path) -> Option<Tag> {
 /// an official codec. Existing such files are left untouched.
 ///
 /// Written files are `level.dat`, `game_rules.dat`, `world_border.dat`,
-/// `world_clocks.dat`, `world_gen_settings.dat`, `chunk_tickets.dat` and one
-/// `command_storage.dat` per namespace, all via `SaveSession::encode_saves`.
+/// `world_clocks.dat`, `world_gen_settings.dat`, `weather.dat`, `chunk_tickets.dat` and
+/// one `command_storage.dat` per namespace, all via `SaveSession::encode_saves`.
 /// 连接层进服时读一份官方格式的进度档案（纯文本 JSON）。
 /// 文件不存在、读失败或不是 UTF-8 时返回 `None`，按新玩家处理；不 panic。
 pub fn read_player_advancements(dir: &WorldDir, uuid: &str) -> Option<String> {
@@ -1011,10 +998,10 @@ mod tests {
         let value = Tag::Compound(vec![("keepTerrain".to_owned(), Tag::Byte(0))]);
         write_saved_data(&dir, "minecraft:game_rules", &value).unwrap();
         assert_eq!(read_saved_data(&dir, "minecraft:game_rules"), Some(value));
-        // 补 10：建目录不会凭空写出未建模的 saved data，官方 computeIfAbsent 会自己造默认值。
+        // 补 10：建目录不会凭空写出 saved data，官方 computeIfAbsent 会自己造默认值。
         assert!(
             read_saved_data(&dir, "minecraft:weather").is_none(),
-            "unmodelled saved data must not be written as empty files"
+            "creating the layout must not write saved data files"
         );
     }
 
@@ -1041,13 +1028,33 @@ mod tests {
 
     /// 坏文件的备份名照 `FileNameDateFormatter`：`yyyy-MM-dd_HH-mm-ss`，不是毫秒。
     /// The corrupted-backup name follows `FileNameDateFormatter` (a date, not millis).
+    #[cfg(unix)]
+    #[test]
+    fn corrupted_backup_name_uses_the_local_date_after_midnight() {
+        if std::env::var_os("BAMBOO_TEST_BACKUP_ZONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("TZ", "Asia/Shanghai")
+                .env("BAMBOO_TEST_BACKUP_ZONE", "1")
+                .arg("--exact")
+                .arg("world_dir::tests::corrupted_backup_name_uses_the_local_date_after_midnight")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let instant = chrono::DateTime::parse_from_rfc3339("2026-12-31T16:02:03Z").unwrap();
+        assert_eq!(file_name_stamp(instant.into()), "2027-01-01_00-02-03");
+    }
+
     #[test]
     fn corrupted_backup_name_uses_the_official_date_format() {
-        // 1970-01-01 00:00:00 UTC 和 2026-11-12 各一个时刻，钉住格式。
-        // Two instants pin the format: epoch and a known date.
-        assert_eq!(file_name_stamp(0), "1970-01-01_00-00-00");
-        let secs = 1_763_000_000;
-        let stamp = file_name_stamp(secs);
+        use chrono::{Local, TimeZone};
+        let epoch = Local
+            .with_ymd_and_hms(1970, 1, 1, 0, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(file_name_stamp(epoch), "1970-01-01_00-00-00");
+        let stamp = file_name_stamp(Local.timestamp_opt(1_763_000_000, 0).unwrap());
         assert_eq!(stamp.len(), 19, "yyyy-MM-dd_HH-mm-ss");
         assert_eq!(&stamp[4..5], "-");
         assert_eq!(&stamp[7..8], "-");

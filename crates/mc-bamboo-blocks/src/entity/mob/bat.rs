@@ -94,6 +94,17 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
 ///
 /// One hanging tick: take off when the block above stops conducting; otherwise turn the
 /// head on a 1-in-200 roll and take off when a visible player is within four blocks.
+#[inline]
+fn refuses_rest(me: &Entity, mob: &Mob, resting: bool) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::REST)
+        && mob.bat.is_resting() != resting
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Rest(resting),
+        )
+}
+
 fn rest_step(
     me: &mut Entity,
     mob: &mut Mob,
@@ -108,6 +119,9 @@ fn rest_step(
         if !player_nearby(me, mob, ctx) {
             return;
         }
+    }
+    if refuses_rest(me, mob, false) {
+        return;
     }
     mob.bat.set_resting(false);
     if !mob.silent {
@@ -181,7 +195,10 @@ fn fly_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, above: Bloc
     let turn = mth::wrap_degrees(wanted - me.y_rot);
     mob.zza = 0.5;
     me.y_rot += turn;
-    if me.random.next_int_bounded(100) == 0 && view.block_state(above).is_redstone_conductor() {
+    if me.random.next_int_bounded(100) == 0
+        && view.block_state(above).is_redstone_conductor()
+        && !refuses_rest(me, mob, true)
+    {
         mob.bat.set_resting(true);
     }
 }
@@ -220,6 +237,10 @@ fn random_target(me: &mut Entity) -> BlockPos {
     BlockPos::containing(Vec3::new(x, y, z))
 }
 
+pub(in crate::entity) fn hanging_y(y: f64, height: f32) -> f64 {
+    f64::from(mth::floor(y)) + 1.0 - f64::from(height)
+}
+
 /// `Bat.tick` 在 `super.tick()` 之后的部分：倒挂时速度清零、`setPosRaw` 到这一格顶部
 /// 下面一个身高；飞行时竖直速度乘 0.6。
 ///
@@ -229,8 +250,12 @@ fn random_target(me: &mut Entity) -> BlockPos {
 pub(super) fn tick_after(me: &mut Entity, mob: &Mob) {
     if mob.bat.is_resting() {
         me.delta = Vec3::default();
-        let y = f64::from(mth::floor(me.position.y)) + 1.0 - f64::from(me.dimensions.1);
-        me.position = Vec3::new(me.position.x, y, me.position.z);
+        // setPosRaw 只改坐标，下一次移动的碰撞检测仍从原来的盒子出发。
+        // setPosRaw keeps the old box for the next movement collision check.
+        let bottom = me.bounding_box().min_y;
+        me.position.y = hanging_y(me.position.y, me.dimensions.1);
+        me.box_override =
+            (bottom != me.position.y).then_some(crate::entity::BoxOverride::Bat(bottom));
     } else {
         me.delta = me.delta.multiply(1.0, 0.6, 1.0);
     }
@@ -249,7 +274,9 @@ pub(super) fn hurt_server(
     if living::is_invulnerable_to(me, mob, &source) {
         return false;
     }
-    mob.bat.set_resting(false);
+    if !refuses_rest(me, mob, false) {
+        mob.bat.set_resting(false);
+    }
     living::living_hurt_server(me, mob, ctx, source, amount)
 }
 

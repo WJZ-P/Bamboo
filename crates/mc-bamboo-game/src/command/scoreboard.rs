@@ -3,6 +3,8 @@
 //! 语法和反馈按官方 `ScoreboardCommand`：等级 2，`CommandResponseTracker` 按目标数量
 //! 选 single/multiple 的翻译键，目标只有被显示出来才开始广播包。
 
+use std::sync::{Arc, LazyLock};
+
 use mc_bamboo_command::{ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value};
 use mc_bamboo_protocol::{
     packet::play::NumberFormat,
@@ -18,7 +20,7 @@ use crate::{
     global::Global,
     inbound::PlayerId,
     region::Region,
-    scoreboard::{Holder, ScoreFailure},
+    scoreboard::{Holder, ScoreFailure, Scoreboard},
 };
 
 /// 一次命令里解析出的记分板名字。
@@ -92,6 +94,14 @@ fn ok(
 }
 
 fn goal(global: &Global, parsed: &ParsedCommand, name: &str) -> Result<String, CommandFail> {
+    checked_goal(global, parsed, name).map(str::to_owned)
+}
+
+fn checked_goal<'a>(
+    global: &Global,
+    parsed: &'a ParsedCommand,
+    name: &str,
+) -> Result<&'a str, CommandFail> {
     let name = parsed
         .get(name)
         .and_then(Value::as_str)
@@ -102,12 +112,16 @@ fn goal(global: &Global, parsed: &ParsedCommand, name: &str) -> Result<String, C
             args([name.into()]),
         ));
     }
-    Ok(name.to_owned())
+    Ok(name)
 }
 
-fn writable(global: &Global, parsed: &ParsedCommand, name: &str) -> Result<String, CommandFail> {
-    let objective = goal(global, parsed, name)?;
-    if global.scoreboard().is_read_only(&objective) {
+fn writable<'a>(
+    global: &Global,
+    parsed: &'a ParsedCommand,
+    name: &str,
+) -> Result<&'a str, CommandFail> {
+    let objective = checked_goal(global, parsed, name)?;
+    if global.scoreboard().is_read_only(objective) {
         return Err(fail_with(
             "arguments.objective.readonly",
             args([objective.into()]),
@@ -731,23 +745,55 @@ fn write_score(
     action: ScoreAction,
 ) -> Result<(), CommandFail> {
     let objective = writable(global, parsed, "objective")?;
+    if feedback::is_silent()
+        && let Some(ScoreHolderSpec::Text(name)) =
+            parsed.get("targets").and_then(Value::as_score_holder)
+    {
+        // 仅当前岛和权威表持有它时，暂时放下岛的引用。此处只写已校验的
+        // 字面名字并通知连接，不执行选择器或回调，也不改目标和队伍。
+        // Release this island's reference when it is the only other owner.
+        // This validated literal write only notifies connections. It runs no
+        // selectors or callbacks and never changes objectives or teams.
+        static EMPTY: LazyLock<Arc<Scoreboard>> = LazyLock::new(Arc::default);
+        let reuse = Arc::ptr_eq(global.scoreboard(), &region.global.scoreboard)
+            && Arc::strong_count(global.scoreboard()) == 2;
+        if reuse {
+            region.global.scoreboard = Arc::clone(&EMPTY);
+        }
+        let value = global.scoreboard_mut().write_named_score(
+            name,
+            objective,
+            action.delta,
+            action.add,
+            region,
+        );
+        if reuse {
+            region.global.scoreboard = Arc::clone(global.scoreboard());
+        }
+        feedback::set_result(value);
+        return Ok(());
+    }
     let holders = holders(global, region, id, parsed, "targets")?;
-    let formatted = objective_name(global, &objective)?;
     let mut response = Response::new();
     for name in &holders.names {
         let holder = holder_of(global, &holders, name);
         let value = if action.add {
             global
                 .scoreboard_mut()
-                .add_score(&holder, &objective, action.delta, region)
+                .add_score(&holder, objective, action.delta, region)
         } else {
             global
                 .scoreboard_mut()
-                .set_score(&holder, &objective, action.delta, region);
+                .set_score(&holder, objective, action.delta, region);
             action.delta
         };
         response.track(value);
     }
+    if feedback::is_silent() {
+        feedback::set_result(response.total);
+        return Ok(());
+    }
+    let formatted = objective_name(global, objective)?;
     // 官方 add / remove 用 `ElementType.ANY` 数元素，set 用缺省的 `NON_ZERO`：
     // 只数 `track` 进来的值不是 0 的那些。所以置 0 时一个都不算，
     // 反馈走 multiple，数量是 0。恰好一个元素时走 single，数字是 `totalValue`
@@ -941,7 +987,7 @@ pub(crate) fn players_operation(
         .ok_or_else(|| fail("command.failed"))?;
     let targets = holders(global, region, id, parsed, "targets")?;
     let sources = holders(global, region, id, parsed, "source")?;
-    let formatted = objective_name(global, &target_objective)?;
+    let formatted = objective_name(global, target_objective)?;
     let mut response = Response::new();
     for target in &targets.names {
         let target_holder = holder_of(global, &targets, target);
@@ -949,7 +995,7 @@ pub(crate) fn players_operation(
             let source_holder = holder_of(global, &sources, source);
             match global.scoreboard_mut().operate(
                 &target_holder,
-                &target_objective,
+                target_objective,
                 operation,
                 &source_holder,
                 &source_objective,
@@ -970,7 +1016,7 @@ pub(crate) fn players_operation(
         }
         let value = global
             .scoreboard()
-            .score_value(target, &target_objective)
+            .score_value(target, target_objective)
             .unwrap_or(0);
         response.track(value);
     }

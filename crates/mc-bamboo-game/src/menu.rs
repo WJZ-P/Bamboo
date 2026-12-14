@@ -1168,6 +1168,22 @@ fn open_block_with_resolver(
     // A shulker checks the space above first. The lock is checked when the menu is created.
     // An ender chest is not a `BaseContainerBlockEntity`. The lectern closes only when this
     // menu will actually open.
+    // 官方 `RandomizableContainerBlockEntity.canOpen`：还有战利品表时旁观者打不开（双箱任一半
+    // 有表也不行，`ChestBlock` 的合并菜单两半都要 `canOpen`）。末影箱没有战利品表。
+    // Vanilla `RandomizableContainerBlockEntity.canOpen`: a spectator cannot open while a loot
+    // table is pending (nor a double chest with one on either half, as `ChestBlock`'s combined
+    // menu needs `canOpen` on both). Ender chests have no loot table.
+    if is_spectator(region, id)
+        && target.positions().iter().any(|pos| {
+            region
+                .containers
+                .get(pos)
+                .is_some_and(|entry| entry.loot_table.is_some())
+        })
+    {
+        spectator_cant_open(region, id);
+        return true;
+    }
     if locked_message(region, id, &target, title) {
         return false;
     }
@@ -1235,14 +1251,40 @@ fn open_block_with_resolver(
 
 /// `AbstractChestBoat` / `MinecartChest` / `MinecartHopper` 的
 /// `interactWithContainerVehicle` → `Player.openMenu`：打开运输船 / 运输矿车的
-/// 27 格菜单（漏斗矿车是 5 格）。旁观者不开（`createMenu` 返回 null）；打开前按官方
-/// `unpackChestVehicleLootTable(player)` 带玩家和幸运值解包战利品表。
+/// 27 格菜单（漏斗矿车是 5 格）。旁观者不走这里（见 [`open_entity_container_as_spectator`]）；
+/// 打开前按官方 `unpackChestVehicleLootTable(player)` 带玩家和幸运值解包战利品表。
 ///
 /// `AbstractChestBoat` / `MinecartChest` / `MinecartHopper`'s
 /// `interactWithContainerVehicle` → `Player.openMenu`: open the chest boat /
-/// chest cart 27-slot menu (5 slots for a hopper cart). Spectators get no menu;
-/// the loot table is unpacked with the player before opening.
+/// chest cart 27-slot menu (5 slots for a hopper cart). Spectators do not come here (see
+/// [`open_entity_container_as_spectator`]); the loot table is unpacked with the player
+/// before opening.
 pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i32) -> bool {
+    if is_spectator(region, id) {
+        return false;
+    }
+    open_entity_menu(region, id, entity, false)
+}
+
+/// 官方 `Player.interactOn` 的旁观者分支：实体是 `MenuProvider`（运输船、运输矿车、漏斗矿车）
+/// 就 `openMenu`。`createMenu` 在还有战利品表时对旁观者返回 null，这时 `ServerPlayer.openMenu`
+/// 发红字的 `container.spectatorCantOpen`；否则照常打开，但不解包、不发 `CONTAINER_OPEN`、
+/// 不激怒猪灵（那些在 `interact` 里，旁观者不走）。
+///
+/// The spectator branch of vanilla `Player.interactOn`: an entity that is a `MenuProvider`
+/// (chest boat, chest minecart, hopper minecart) gets `openMenu`. `createMenu` returns null
+/// for a spectator while a loot table is pending, and `ServerPlayer.openMenu` then sends the
+/// red `container.spectatorCantOpen`; otherwise the menu opens as usual, without unpacking,
+/// `CONTAINER_OPEN` or piglin anger (those live in `interact`, which spectators skip).
+pub(crate) fn open_entity_container_as_spectator(
+    region: &mut Region,
+    id: PlayerId,
+    entity: i32,
+) -> bool {
+    open_entity_menu(region, id, entity, true)
+}
+
+fn open_entity_menu(region: &mut Region, id: PlayerId, entity: i32, spectator: bool) -> bool {
     let container = region.entities.public_at(entity).and_then(|public| {
         if public.removed {
             return None;
@@ -1272,9 +1314,21 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
     if !region.players.contains_key(&id) {
         return false;
     }
-    // 官方 `createMenu`：旁观者返回 null，不开菜单。
-    if is_spectator(region, id) {
-        return false;
+    if spectator
+        && region
+            .entities
+            .with_mut(entity, |e| match &e.kind {
+                mc_bamboo_blocks::entity::EntityKind::Boat(boat) => boat
+                    .chest
+                    .as_ref()
+                    .is_some_and(|chest| chest.loot_table.is_some()),
+                mc_bamboo_blocks::entity::EntityKind::Minecart(cart) => cart.loot_table.is_some(),
+                _ => false,
+            })
+            .unwrap_or(false)
+    {
+        spectator_cant_open(region, id);
+        return true;
     }
     if region.hook_mask & (1 << mc_bamboo_plugin::abi::CONTAINER_OPEN) != 0
         && crate::plugin::container_open(region, id, kind.menu_type())
@@ -1287,17 +1341,15 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
             return false;
         };
         (
-            crate::interaction::level::player_loot_view(
-                &region.chunks,
-                &region.block_entities,
-                player,
-            ),
+            crate::interaction::level::player_loot_view(region, player),
             player
                 .attributes
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32,
         )
     };
-    crate::container_loot::unpack_entity_container_for_player(region, entity, id, view, luck);
+    if !spectator {
+        crate::container_loot::unpack_entity_container_for_player(region, entity, id, view, luck);
+    }
     if region.menus.contains_key(&id) {
         close_menu(region, id);
     }
@@ -1331,7 +1383,7 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
     // `AbstractChestBoat.interact` / `openCustomInventoryScreen` and `MinecartChest.interact`
     // post `CONTAINER_OPEN` from the player after opening, then anger nearby piglins. A hopper
     // cart only runs `interactWithContainerVehicle`, which just opens the menu.
-    if kind == ContainerKind::Chest {
+    if kind == ContainerKind::Chest && !spectator {
         vehicle_container_event(
             region,
             id,
@@ -1344,6 +1396,25 @@ pub(crate) fn open_entity_container(region: &mut Region, id: PlayerId, entity: i
         mc_bamboo_blocks::entity::mob::piglin_ai::anger_nearby_piglins(&mut world, id.0, true);
     }
     true
+}
+
+/// 官方 `ServerPlayer.openMenu` 里 `createMenu` 返回 null 的那一支：先关掉当前菜单、推进
+/// 容器编号，旁观者再收到红字的 `container.spectatorCantOpen`（快捷栏上方）。
+///
+/// The branch of vanilla `ServerPlayer.openMenu` where `createMenu` returns null: close the
+/// current menu and advance the container counter, then a spectator gets the red
+/// `container.spectatorCantOpen` above the hotbar.
+fn spectator_cant_open(region: &mut Region, id: PlayerId) {
+    crate::lectern::close_for_other_menu(region, id);
+    if region.menus.contains_key(&id) {
+        close_menu(region, id);
+    }
+    if let Some(player) = region.players.get_mut(&id) {
+        player.container_counter = player.container_counter % 100 + 1;
+    }
+    let content = Component::translate("container.spectatorCantOpen", [])
+        .color(mc_bamboo_protocol::text::Color::Red);
+    crate::chat::send_system_message(region, id, &content, true);
 }
 
 /// 箱船、运输矿车的容器事件：`Entity.gameEvent(event, player)` 和 `stopOpen` 都在载具自己的
@@ -1378,13 +1449,14 @@ fn vehicle_container_event(
     crate::interaction::send_effects(region, None, &effects);
 }
 
-/// 锁住了就发 `container.isLocked`，菜单不开。旁观者和末影箱不查锁。
+/// 锁住了就照官方 `BaseContainerBlockEntity.sendChestLockedNotifications` 发
+/// `container.isLocked`（快捷栏上方），再在容器中心（双箱是两半的中点）以无来源的
+/// `playSound` 播 `block.chest.locked`，菜单不开。旁观者和末影箱不查锁。
 ///
-/// 官方同时播 `CHEST_LOCKED`。这里没有音效包，只发快捷栏上方的提示。
-///
-/// A lock sends `container.isLocked` and does not open the menu. Spectators and
-/// ender chests skip the check. Vanilla also plays `CHEST_LOCKED`; there is no
-/// sound packet, so only the overlay is sent.
+/// A lock follows vanilla `BaseContainerBlockEntity.sendChestLockedNotifications`: the
+/// `container.isLocked` overlay, then `block.chest.locked` played with no source at the
+/// container's centre (the midpoint of both halves of a double chest); no menu opens.
+/// Spectators and ender chests skip the check.
 pub(super) fn locked_message(
     region: &mut Region,
     id: PlayerId,
@@ -1412,6 +1484,29 @@ pub(super) fn locked_message(
     //
     // Official `sendOverlayMessage` → `sendSystemMessage(message, true)`; overlay always arrives.
     crate::chat::send_system_message(region, id, &content, true);
+    let positions = target.positions();
+    let count = positions.len().max(1) as f64;
+    let (x, y, z) = positions.iter().fold((0.0, 0.0, 0.0), |(x, y, z), pos| {
+        (
+            x + f64::from(pos.x) + 0.5,
+            y + f64::from(pos.y) + 0.5,
+            z + f64::from(pos.z) + 0.5,
+        )
+    });
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_sound(
+            Vec3::new(x / count, y / count, z / count),
+            mc_bamboo_data::sounds::sound_event("minecraft:block.chest.locked"),
+            mc_bamboo_data::sounds::BLOCKS,
+            1.0,
+            1.0,
+            false,
+        );
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
     true
 }
 
@@ -1442,7 +1537,8 @@ fn menu_shape(
     kind: ContainerKind,
 ) -> Option<(Target, usize, i32, &'static str)> {
     Some(match kind {
-        ContainerKind::Chest => match container::chest_shape(&region.chunks, pos) {
+        ContainerKind::Chest => match container::chest_shape(&region.chunks, &region.entities, pos)
+        {
             Err(()) => return None,
             Ok(None) => (
                 Target::Single(pos),
@@ -1660,7 +1756,26 @@ pub(crate) fn on_place_recipe(
     if !known || mc_bamboo_recipes::placement(recipe).is_impossible_to_place() {
         return;
     }
-    if open.is_some() {
+    let in_menu = open.is_some();
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::RECIPE_BOOK_CLICK) != 0
+        && open.is_none_or(|menu| {
+            menu.station
+                .as_ref()
+                .is_some_and(|station| station.is_recipe_book_menu())
+        })
+        && crate::plugin::recipe_book_click(
+            region,
+            id,
+            container_id,
+            display,
+            recipe.id,
+            use_max_items,
+        )
+    {
+        resend_current_menu(region, id);
+        return;
+    }
+    if in_menu {
         station::place_in_menu(region, id, recipe, entry.display_bytes(), use_max_items);
     } else {
         station::place_in_inventory(region, id, recipe, entry.display_bytes(), use_max_items);
@@ -2133,6 +2248,11 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     if drag_end {
         station::reset_drag(region, id);
     }
+    resend_current_menu(region, id);
+    true
+}
+
+fn resend_current_menu(region: &mut Region, id: PlayerId) {
     if let Some(mut menu) = region.menus.remove(&id) {
         if let Some(s) = &mut menu.station {
             station::resend(region, id, s);
@@ -2143,7 +2263,6 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     } else {
         station::resend_inventory(region, id);
     }
-    true
 }
 
 /// 通用点击（箱子 / 工作站 / 商人菜单的付款格和玩家物品栏）。
@@ -2255,19 +2374,42 @@ fn on_click_default_with_maps(
                 packet.input,
             );
         };
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0 {
+        let check_drops = region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0;
+        let merchant = menu
+            .merchant
+            .as_ref()
+            .filter(|_| region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TRADE) != 0)
+            .map(|state| state.villager);
+        if check_drops || merchant.is_some() {
             let mut next_menu = menu.clone();
             let mut next_inventory = player.inventory.clone();
             apply(&mut next_menu, &mut next_inventory);
-            if thrown.iter().any(|s| {
-                crate::plugin::drop_stack(
+            if let Some(villager) = merchant
+                && crate::plugin::rejects_trades(
                     &mut region.plugins,
                     region.global.time.0,
                     player,
-                    s.item,
-                    s.count,
+                    villager,
+                    &offers,
+                    &uses_before,
                 )
-            }) {
+            {
+                broadcast_full_state(region, id, &mut menu);
+                crate::merchant::send_offers(region, id, &menu);
+                region.menus.insert(id, menu);
+                return;
+            }
+            if check_drops
+                && thrown.iter().any(|s| {
+                    crate::plugin::drop_stack(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        s.item,
+                        s.count,
+                    )
+                })
+            {
                 broadcast_full_state(region, id, &mut menu);
                 region.menus.insert(id, menu);
                 return;
@@ -2388,7 +2530,7 @@ fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
 }
 
 /// 官方 `broadcastFullState`：每个槽都当成变了，打包成一个 `container_set_content`。
-fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
+pub(crate) fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
     let items = network_slots(region, id, menu);
     let state_id = menu.take_full_state(&items);
     region.links.send(

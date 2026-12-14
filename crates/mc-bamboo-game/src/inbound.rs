@@ -179,6 +179,8 @@ pub enum Inbound {
     ///
     /// Run an authenticated command at the tick boundary; the callback delivers its output.
     RconCommand(String, Box<dyn FnOnce(String) + Send>),
+    /// 已认证的管理操作。 / Authenticated management call.
+    Management(Box<crate::management::Request>),
     /// 踢出所有玩家并结束世界线程。
     Shutdown,
 }

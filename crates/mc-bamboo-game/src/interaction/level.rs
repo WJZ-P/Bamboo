@@ -24,16 +24,11 @@ use mc_bamboo_protocol::{
 };
 use mc_bamboo_world::{
     poi::PoiStore,
-    store::{ChunkStore, ChunkStoreMut},
+    store::{ChunkStoreMut, ChunkStoreRef},
 };
 
 use super::BlockChanges;
-use crate::{
-    container::{ContainerEntry, ContainerKind},
-    inbound::PlayerId,
-    player::Player,
-    tick_levels::TickLevels,
-};
+use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_levels::TickLevels};
 
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
@@ -44,7 +39,8 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
-    pub(crate) hook_mask: &'a u64,
+    pub(crate) hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
@@ -62,6 +58,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
+    pub(crate) lecterns: &'a crate::lectern::Tables,
     /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
@@ -83,7 +80,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一岛的游戏事件监听者登记表。
     pub(crate) game_event_listeners:
         &'a mut mc_bamboo_blocks::game_event::registry::GameEventListeners,
-    pub(crate) containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
+    pub(crate) containers: &'a mut crate::container::Containers,
     pub(crate) entities: &'a mut Entities,
     pub(crate) loot_sequences: &'a mc_bamboo_loot::RandomSequences,
     pub(crate) loot_global: &'a crate::global::GlobalView,
@@ -92,11 +89,13 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) block_weather: mc_bamboo_blocks::BlockWeather,
     /// `Level.getSkyDarken()`：这一刻由全局快照算好的天色变暗值。
     pub(crate) sky_darken: i32,
+    /// 该维度的时间线。 / The timelines for this dimension.
+    pub(crate) timelines: mc_bamboo_blocks::sky::Timelines,
     /// 村民 / 幼年村民日程活动快照，和 `sky_darken` 一同从 `GlobalView` 读入。
     pub(crate) villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     pub(crate) baby_villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     /// 本岛袭击表的只读快照：`SetRaidStatus` / `ReactToBell` 按中心位置查。
-    pub(crate) raids: mc_bamboo_blocks::entity::raid::Raids,
+    pub(crate) raids: &'a mc_bamboo_blocks::entity::raid::Raids,
     /// `getOverworldClockTime()`：主世界时钟的整数刻，`MONSTERS_BURN` 和区域难度读它。
     pub(crate) clock_ticks: i64,
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。
@@ -144,7 +143,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一维度的世界边界快照，`Level.getWorldBorder()`。
     ///
     /// This dimension's world-border snapshot, `Level.getWorldBorder()`.
-    pub(crate) world_border: WorldBorder,
+    pub(crate) world_border: &'a WorldBorder,
     pub(crate) command_blocks:
         &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
     /// 这一刻哪些区块参与各阶段。无限超平坦模式下恒为真。
@@ -167,7 +166,7 @@ pub(crate) struct RegionLevel<'a> {
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
-    pub(crate) tracking: &'a crate::entity_tracking::EntityTracking,
+    pub(crate) tracking: &'a mut crate::entity_tracking::EntityTracking,
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
     pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
@@ -177,6 +176,11 @@ pub(crate) struct PlayerSide<'a> {
     /// 精确驱动的实体循环把受伤产生的进度事件也攒回区域队列。
     pub(crate) neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     pub(crate) pending_triggers: &'a mut Vec<crate::advancement_triggers::PendingEvent>,
+    /// 图腾的随机传送排进区域队列（[`crate::region::Region::pending_totem_teleports`]）。
+    ///
+    /// Totem random teleports queue on the region
+    /// ([`crate::region::Region::pending_totem_teleports`]).
+    pub(crate) totem_teleports: &'a mut Vec<crate::player_totem::PendingTeleport>,
     /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
     ///
     /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by
@@ -261,6 +265,7 @@ impl RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -278,6 +283,7 @@ impl RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -310,6 +316,49 @@ impl RegionLevel<'_> {
     /// this block world before the break. Other break paths leave it empty.
     pub(crate) fn set_break_tool(&mut self, tool: mc_bamboo_protocol::item::ItemStack) {
         self.break_tool = tool;
+    }
+
+    #[inline]
+    fn spawn_timelines(&self) -> Option<&mc_bamboo_data::timeline::TimelineSet> {
+        self.loot_global
+            .data
+            .bound
+            .registries
+            .as_ref()?
+            .timelines
+            .as_deref()
+    }
+
+    // 官方 overlay 按分类和实体键覆盖。只取调用方要的那一项，避免合并整张表。
+    // Overlay replaces categories and cost keys. Resolve just the requested entry.
+    #[cold]
+    fn spawn_track<'a, T: Copy>(
+        &self,
+        set: &'a mc_bamboo_data::timeline::TimelineSet,
+        empty: T,
+        read: impl Fn(&'a mc_bamboo_data::timeline::SpawnFrame) -> Option<T>,
+    ) -> Option<T> {
+        use mc_bamboo_data::timeline::{Attribute, Modifier, Value};
+        let mut result = None;
+        for timeline in set.for_dimension(self.dimension().type_key) {
+            let Some(track) = timeline.track(Attribute::NaturalMobSpawns) else {
+                continue;
+            };
+            let ticks = set.ticks(&timeline.clock, self.clock_ticks);
+            let Value::Spawns(id) =
+                mc_bamboo_blocks::timeline::sample(track, timeline.period, ticks)
+            else {
+                continue;
+            };
+            let Some(frame) = timeline.spawns.get(id as usize) else {
+                continue;
+            };
+            if track.modifier == Modifier::Override {
+                result = Some(empty);
+            }
+            result = read(frame).or(result);
+        }
+        result
     }
 
     /// 这一维度的群系查询（`Level.getBiome` / `getNoiseBiome`），读的是同一份区块表。
@@ -353,6 +402,10 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn locates_structures(&self) -> bool {
+        self.world_gen.generate_structures
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.players
             .get(&PlayerId(uid))
@@ -362,6 +415,66 @@ impl Level for RegionLevel<'_> {
     fn sting_player_now(&mut self, target: i32) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             player.stingers.add();
+        }
+    }
+
+    fn falling_portal_target(
+        &self,
+        kind: mc_bamboo_blocks::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        use mc_bamboo_blocks::portal_travel::PortalKind;
+        use mc_bamboo_core::DimId;
+        match kind {
+            PortalKind::EndGateway => return Some(self.dimension.dim),
+            PortalKind::Nether => {
+                let to = crate::nether_portal::other_side(self.dimension.dim);
+                return crate::nether_portal::allows_target(self.loot_global, to).then_some(to);
+            }
+            PortalKind::End if self.dimension.dim != DimId::End => return Some(DimId::End),
+            PortalKind::End => {}
+        }
+        let to = self.loot_global.spawn.dim;
+        if to == DimId::Overworld
+            && passengers.iter().any(|&uid| {
+                self.players
+                    .get(&PlayerId(uid))
+                    .is_some_and(|p| !p.carried_save.seen_credits())
+            })
+        {
+            return None;
+        }
+        Some(to)
+    }
+
+    fn has_tracking_players(&self, uid: i32) -> bool {
+        self.player_side
+            .as_ref()
+            .or(self.melee_player_side.as_ref())
+            .is_some_and(|side| side.tracking.has_viewers(uid))
+    }
+
+    fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
+        // 不提前取走离场事件。只有发包时才消费它们，未交付的效果仍可在同步时补发。
+        // Leave events in the store until delivery so sync can still flush an unconsumed batch.
+        if effects.is_empty()
+            && let Some(side) = self
+                .player_side
+                .as_mut()
+                .or(self.melee_player_side.as_mut())
+            && !self.entities.has_departed_events(uid)
+        {
+            side.tracking.remove(uid, side.links);
+        } else {
+            // 方块和命令的世界没有借连接，第一条效果也要排入移除。
+            // Block and command worlds borrow no links, even for the first effect.
+            effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
+        }
+    }
+
+    fn stick_arrow_in_player_now(&mut self, target: i32) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
+            player.arrows.add();
         }
     }
 
@@ -420,6 +533,48 @@ impl Level for RegionLevel<'_> {
         }
         *to = from.take();
         true
+    }
+
+    fn teleport_player_now(
+        &mut self,
+        target: i32,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        // 插件回调需要完整区域，留给原来的落地入口。
+        // Plugin callbacks need the full region at the existing landing entry.
+        let id = PlayerId(target);
+        let side = self.player_side.as_mut()?;
+        if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || !self
+                .chunks
+                .is_loaded(ChunkPos::containing(position.x, position.z))
+            || !side.links.is_open(id)
+        {
+            return None;
+        }
+        let player = self.players.players_mut().get_mut(&id)?;
+        if player.dead || player.health.health <= 0.0 || player.sleep.is_some() {
+            return None;
+        }
+        let mut result = mc_bamboo_blocks::entity::thrown_egg::PearlTeleport::default();
+        if player.riding.is_passenger() {
+            if self.entities.hooks.mask & mc_bamboo_blocks::entity::hooks::RIDE != 0 {
+                return None;
+            }
+            let (vehicle, sound) = crate::riding::detach_rider(self.entities, player, 0)?;
+            result.dismounted_at = self.entities.public_at(vehicle).map(|row| row.position);
+            result.cushion_sound = sound.is_some();
+            crate::riding::after_remove_vehicle(self.entities, side.links, id, vehicle);
+        }
+        if portal_cooldown {
+            player.portal.cooldown =
+                mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay();
+        }
+        crate::ender_pearl::teleport_unmounted(player, side.links, side.grid, side.tick, position);
+        player.carried_save.reset_impulse_context();
+        player.motion.travel_active = true;
+        Some(result)
     }
 
     fn routes_pearl_impacts(&self) -> bool {
@@ -522,7 +677,7 @@ impl Level for RegionLevel<'_> {
     }
 
     fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
-        self.tick_levels.has_entity_ticking_status(chunk)
+        self.tick_levels.entity_listed(chunk)
     }
 
     fn chunk_is_loaded(&self, chunk: ChunkPos) -> bool {
@@ -555,6 +710,16 @@ impl Level for RegionLevel<'_> {
                 &crate::player_move::PlayerBlocks::new(&self.chunks, self.block_entities),
             )
         })
+    }
+
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        for p in self.players.values() {
+            visit(
+                p.join_order,
+                p.position(),
+                p.game_mode == GameMode::Spectator,
+            );
+        }
     }
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
@@ -609,6 +774,28 @@ impl Level for RegionLevel<'_> {
         self.players
             .get(&PlayerId(uid))
             .map_or([None; 8], |player| player.inventory.visibility_equipment())
+    }
+
+    /// 物品栏菜单的 36–44 格就是官方 `Inventory` 的 0–8 格。
+    ///
+    /// Inventory menu slots 36–44 are vanilla `Inventory` slots 0–8.
+    fn player_hotbar(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        let player = self.players.get(&PlayerId(uid))?;
+        Some(std::array::from_fn(|slot| {
+            player.inventory.slots[crate::inventory::HOTBAR_START + slot].clone()
+        }))
+    }
+
+    fn player_section_order(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> u64 {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or(0, |player| player.push_order)
+    }
+
+    fn player_is_op(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.players
+            .get(&PlayerId(uid))
+            .is_some_and(|player| player.is_op)
     }
 
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
@@ -738,7 +925,8 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         params.this_entity = Some(mc_bamboo_loot::EntityView::new(mob_type.entity_type()));
@@ -847,7 +1035,8 @@ impl Level for RegionLevel<'_> {
         );
         let seed = self.world_seed.wrapping_add(low.pack());
         let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -869,46 +1058,21 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
-            return false;
-        };
-        let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-        let mut params = mc_bamboo_loot::LootParams::new(0.0);
-        params.level = Some(&level);
-        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
-        // 走表的 `random_sequence`，不消耗 `level.random`。
-        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
-        // `random_sequence` instead of consuming `level.random`.
-        let Ok(stacks) = table.get_random_items_with_seed(
-            &params,
-            0,
-            Some(self.loot_sequences),
-            self.random.source(),
-        ) else {
+        let Some(stacks) = self.trial_spawner_reward_items(pos, loot_table) else {
             return false;
         };
         if stacks.is_empty() {
             return false;
         }
         for stack in stacks {
-            let stack = crate::loot_stacks::loot_stack(&stack);
             // `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, atBottomCenterOf(pos).relative(UP, 1.2))`。
             let position = Vec3::new(
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 1.2 - 0.125,
                 f64::from(pos.z) + 0.5,
             );
-            let random = self.random.source();
-            // `spawnItem` 先取 `g = nextDouble * 0.1 + 0.2`，UP 方向 stepX/stepZ 是 0，
-            // 这个值用不上但取数仍要发生。
-            let _g = random.next_double() * 0.1 + 0.2;
-            let spread = 0.017_227_5 * 2.0;
-            let velocity = Vec3::new(
-                random.triangle(0.0, spread),
-                random.triangle(0.2, spread),
-                random.triangle(0.0, spread),
-            );
+            let velocity =
+                mc_bamboo_blocks::behaviour::trial_spawner::reward_velocity(self.random.source());
             let uid = mc_bamboo_blocks::level::LevelEntities::spawn_entity(
                 self,
                 mc_bamboo_blocks::entity::Entity::ground_item(position, stack),
@@ -918,6 +1082,29 @@ impl Level for RegionLevel<'_> {
             });
         }
         true
+    }
+
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
+            return None;
+        };
+        let level =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
+        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
+        // 走表的 `random_sequence`，不消耗 `level.random`。
+        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
+        // `random_sequence` instead of consuming `level.random`.
+        let stacks = table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .ok()?;
+        Some(stacks.iter().map(crate::loot_stacks::loot_stack).collect())
     }
 
     fn vault_players(&self, pos: BlockPos, range: f64) -> Vec<[u8; 16]> {
@@ -957,14 +1144,15 @@ impl Level for RegionLevel<'_> {
                 f64::from(pos.z) + 0.5,
             ));
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         params.level = Some(&view);
         params.tool = Some(game_stack_to_loot(key));
         params.this_entity = Some(
             self.players
                 .values()
                 .find(|p| p.uuid.as_bytes() == &player)
-                .map(|p| player_loot_view(&self.chunks, self.block_entities, p))
+                .map(|p| self.player_loot_view(p))
                 .unwrap_or_else(|| mc_bamboo_loot::EntityView::new(entity_type::PLAYER)),
         );
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -976,6 +1164,59 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
+    }
+
+    /// `Block.dropFromBlockInteractLootTable`：`block_interact` 参数集，没有工具，
+    /// `getRandomItems(params)` 走表自己的随机序列。
+    ///
+    /// The `block_interact` parameter set without a tool; the table's own random sequence.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
+        let interacting = interacting
+            .and_then(|uid| self.players.get(&PlayerId(uid)))
+            .map(|p| self.player_loot_view(p));
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            block_entity,
+            interacting_entity: interacting,
+            ..Default::default()
+        };
+        match table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(self.loot_sequences),
+            self.random.source(),
+        ) {
+            Ok(stacks) => stacks.iter().map(crate::loot_stacks::loot_stack).collect(),
+            Err(error) => {
+                tracing::debug!(%error, "skipping block interact loot");
+                Vec::new()
+            }
+        }
     }
 
     fn brush_loot(
@@ -995,7 +1236,8 @@ impl Level for RegionLevel<'_> {
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32
         });
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(mc_bamboo_loot::Position::new(
@@ -1003,7 +1245,7 @@ impl Level for RegionLevel<'_> {
                 f64::from(pos.y) + 0.5,
                 f64::from(pos.z) + 0.5,
             )),
-            this_entity: player.map(|p| player_loot_view(&self.chunks, self.block_entities, p)),
+            this_entity: player.map(|p| self.player_loot_view(p)),
             tool: Some(game_stack_to_loot(tool)),
             luck,
             ..Default::default()
@@ -1081,6 +1323,45 @@ impl Level for RegionLevel<'_> {
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         BlockState(self.chunks.block(pos).unwrap_or(blocks::VOID_AIR))
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(mc_bamboo_blocks::level::BlockReader<'_>)) {
+        let chunks = ChunkStoreRef::new(&self.chunks);
+        run(&|pos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR)));
+    }
+
+    fn needs_collision_margin(&self, min: BlockPos, max: BlockPos) -> bool {
+        use mc_bamboo_data::{CollisionShapeKind, collision_shape_kind};
+
+        let first = min.chunk();
+        let last = max.chunk();
+        let bottom = min.y >> 4;
+        let top = max.y >> 4;
+        if last.x - first.x > 1 || last.z - first.z > 1 || top - bottom > 1 {
+            return true;
+        }
+        for z in first.z..=last.z {
+            for x in first.x..=last.x {
+                let chunk = self.chunks.chunk(ChunkPos::new(x, z));
+                for y in bottom..=top {
+                    let Some(index) = chunk.height().section_index(y) else {
+                        continue;
+                    };
+                    if chunk.sections()[index].maybe_has(|state| {
+                        match collision_shape_kind(state) {
+                            CollisionShapeKind::Empty | CollisionShapeKind::FullBlock => false,
+                            _ => {
+                                shape::has_large_collision_shape(BlockState(state))
+                                    || BlockState(state).is(blocks::MOVING_PISTON)
+                            }
+                        }
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
@@ -1178,6 +1459,12 @@ impl Level for RegionLevel<'_> {
         self.dimension
     }
 
+    fn enchantment_providers(
+        &self,
+    ) -> Option<&dyn mc_bamboo_blocks::enchantment::EnchantmentProviders> {
+        self.loot_global.data.enchantment_providers()
+    }
+
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
         self.enchant_mob_spawn_equipment_from(stack, special, self.random().source());
     }
@@ -1192,21 +1479,11 @@ impl Level for RegionLevel<'_> {
         special: f32,
         random: &dyn mc_bamboo_blocks::random::RandomSource,
     ) {
-        use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
-        let levels = mc_bamboo_loot::mob_spawn_enchantments(
-            &self.loot_global.data.loot,
-            &game_stack_to_loot(stack),
-            special,
-            random,
-        );
-        if !levels.is_empty() {
-            let mut patch = stack.patch();
-            patch.put(
-                kinds::ENCHANTMENTS,
-                PatchEntry::Set(ComponentValue::Enchantments(levels)),
-            );
-            (stack.added, stack.removed) = patch.to_opaque();
+        if let Some(providers) = self.enchantment_providers() {
+            providers.apply("minecraft:mob_spawn_equipment", stack, special, random);
+            return;
         }
+        enchant_spawn_gear(&self.loot_global.data.loot, stack, special, random);
     }
 
     fn random(&self) -> &LevelRandom {
@@ -1304,6 +1581,15 @@ impl Level for RegionLevel<'_> {
         );
     }
 
+    fn default_adventure_mode(&self) -> bool {
+        self.loot_global.default_game_mode == mc_bamboo_protocol::packet::play::GameMode::Adventure
+    }
+
+    fn projectile_matches_nbt(&self, pos: BlockPos, expected: &[(String, Tag)]) -> bool {
+        let actual = crate::region::block_entity_cell::projectile_pot(self, pos);
+        super::adventure::matches_nbt(expected, actual.as_ref())
+    }
+
     fn block_game_rules(&self) -> BlockGameRules {
         self.block_rules
     }
@@ -1314,6 +1600,10 @@ impl Level for RegionLevel<'_> {
 
     /// `getSkyDarken()`：权威副本在 `GlobalView`，精确模式的 `World` 和
     /// 并行的 `SourceView` 都读这一份。
+    fn timelines(&self) -> mc_bamboo_blocks::sky::Timelines {
+        self.timelines
+    }
+
     fn sky_darken(&self) -> i32 {
         self.sky_darken
     }
@@ -1335,8 +1625,103 @@ impl Level for RegionLevel<'_> {
         self.clock_ticks
     }
 
+    fn live_features(
+        &self,
+    ) -> Option<std::sync::Arc<dyn mc_bamboo_blocks::features::FeaturePlacer>> {
+        Some(self.world_gen.generation.as_ref()?.live.clone())
+    }
+
     fn world_seed(&self) -> i64 {
         self.world_seed
+    }
+
+    fn natural_spawn_table(
+        &self,
+        pos: BlockPos,
+        category: mc_bamboo_data::spawning::MobCategory,
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
+        if let Some(set) = self.spawn_timelines()
+            && let Some(rows) = self.spawn_track(set, &[][..], |frame| {
+                frame.spawns[category.index()].as_deref()
+            })
+        {
+            return rows;
+        }
+        let id = self.biome_id(pos);
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(id as u32)
+                .map_or(&[], |s| &s.spawns[category.index()]);
+        }
+        mc_bamboo_data::spawning::for_biome_id(id).mobs_to_spawn(category)
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        if let Some(set) = self.spawn_timelines()
+            && let Some(cost) = self.spawn_track(set, None, |frame| {
+                frame
+                    .costs
+                    .iter()
+                    .find(|cost| cost.entity_type == entity_type)
+                    .copied()
+                    .map(Some)
+            })
+        {
+            return cost;
+        }
+        let id = self.biome_id(pos);
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(id as u32)?
+                .costs
+                .iter()
+                .find(|cost| cost.entity_type == entity_type)
+                .copied();
+        }
+        mc_bamboo_data::spawning::for_biome_id(id).spawn_cost(entity_type)
+    }
+
+    // 时间线只看有没有哪一帧给它记了代价（比按维度、按刻采样宽），够判断能不能跳过群系查询。
+    // Timelines count when any frame charges the type (wider than sampling by dimension and
+    // tick), which is enough to decide whether the biome lookup can be skipped.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        if let Some(set) = self.spawn_timelines()
+            && set.timelines.iter().any(|timeline| {
+                timeline.spawns.iter().any(|frame| {
+                    frame
+                        .costs
+                        .iter()
+                        .any(|cost| cost.entity_type == entity_type)
+                })
+            })
+        {
+            return true;
+        }
+        match self.world_gen.biomes() {
+            Some(table) => table.charges_spawn_cost(entity_type),
+            None => mc_bamboo_data::spawning::any_spawn_cost(entity_type),
+        }
+    }
+
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        let id = self.noise_biome_id(pos);
+        let base = self.dimension().attributes.increased_fire_burnout;
+        match self.world_gen.biomes() {
+            Some(table) => table
+                .gameplay(id as u32)
+                .and_then(|s| s.increased_fire_burnout)
+                .unwrap_or(base),
+            None => base || mc_bamboo_blocks::level::core_fire_burnout(id),
+        }
+    }
+
+    fn snow_golem_melts(&self, pos: BlockPos) -> bool {
+        self.biomes()
+            .snow_golem_melts(pos, self.dimension().attributes.snow_golem_melts)
     }
 
     /// `ChunkGenerator.getMobsAt` 的结构分支：位置落在结构覆盖盒里就用结构的表。
@@ -1347,7 +1732,7 @@ impl Level for RegionLevel<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         use crate::structure_spawn::ChunkStructures;
         let chunks = &*self.chunks;
         crate::structure_spawn::override_at_loaded(
@@ -1386,6 +1771,24 @@ impl Level for RegionLevel<'_> {
         )
     }
 
+    fn structure_piece_at(&self, pos: BlockPos, structure: &str) -> bool {
+        use crate::structure_spawn::ChunkStructures;
+        let chunks = &*self.chunks;
+        crate::structure_spawn::structure_piece_at_loaded(
+            self.world_gen,
+            self.structure_spawn_index,
+            pos,
+            structure,
+            |chunk| {
+                if chunks.is_loaded(chunk) {
+                    ChunkStructures::Loaded(chunks.chunk(chunk).archive().structures.as_ref())
+                } else {
+                    ChunkStructures::NotLoaded
+                }
+            },
+        )
+    }
+
     /// `EnvironmentAttributes.CAN_PILLAGER_PATROL_SPAWN`：群系属性（蘑菇岛关掉）叠加
     /// `EARLY_GAME` 时间线（主世界时钟 120000 刻之前不刷巡逻队）。
     ///
@@ -1399,7 +1802,15 @@ impl Level for RegionLevel<'_> {
     /// `getNoiseBiomeAtPosition`.
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let biome = self.noise_biome_id(pos);
-        mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(self.clock_ticks, biome)
+        let biome_allows = match self.world_gen.biomes() {
+            Some(table) => table
+                .gameplay(biome as u32)
+                .and_then(|s| s.can_patrol)
+                .unwrap_or(true),
+            None => biome != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS,
+        };
+        self.timelines
+            .can_patrol_spawn_in(self.dimension(), self.clock_ticks, biome_allows)
     }
 
     /// `ServerLevel.hasChunksAt(x - margin, z - margin, x + margin, z + margin)`。
@@ -1544,8 +1955,16 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
+        let id = PlayerId(target);
+        let incoming_motion = if self.player_side.is_some() && !source.kind.no_knockback() {
+            self.players
+                .get(&id)
+                .map(|player| crate::player_move::melee_motion(&self.chunks, player))
+        } else {
+            None
+        };
         self.with_hurt_parts(attacker, true, |parts| {
-            crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
+            crate::player_hurt::hurt_player_by_mob(parts, id, source, amount, incoming_motion)
         })
     }
 
@@ -1581,6 +2000,7 @@ impl Level for RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1598,6 +2018,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -1611,10 +2032,10 @@ impl Level for RegionLevel<'_> {
         Some((blocked, std::mem::take(&mut parts.game_events)))
     }
 
-    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场改速度、发速度包。
+    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场累加速度，追踪时同步。
     ///
     /// A goat ramming a player in the precise driver: same borrows as the hurt hook, the
-    /// velocity changes and is sent at once.
+    /// velocity changes immediately and is sent during tracking.
     fn knock_back_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
@@ -1626,6 +2047,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1643,6 +2065,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };
@@ -1669,6 +2092,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1686,6 +2110,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };
@@ -1760,12 +2185,16 @@ impl Level for RegionLevel<'_> {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         if self.player_side.is_none() {
             return false;
         }
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
-            crate::player_environment::lightning_fire(player);
+            crate::player_environment::lightning_fire(player, &self.entities.hooks, bolt);
         }
         true
     }
@@ -1774,6 +2203,7 @@ impl Level for RegionLevel<'_> {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         instance: &mc_bamboo_blocks::entity::mob::effects::EffectInstance,
+        source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
     ) -> bool {
         let Some(side) = self.player_side.as_mut() else {
             return false;
@@ -1781,12 +2211,35 @@ impl Level for RegionLevel<'_> {
         if mc_bamboo_blocks::entity::mob::effects::is_instantaneous(instance.effect) {
             return false;
         }
-        crate::player_effects::give_in(
+        let id = PlayerId(target);
+        if crate::player_effects::give_in(
+            &self.entities.hooks,
             self.players.players_mut(),
             side.links,
-            PlayerId(target),
+            id,
             instance.clone(),
-        );
+        ) {
+            // `ServerPlayer.onEffectAdded/Updated` 的 `EffectsChangedTrigger.trigger(this, source)`。
+            let players = self.players.players_mut();
+            let source = crate::advancement_triggers::effect_source_descriptor_in(
+                players,
+                self.entities,
+                self.dimension.key,
+                source,
+            );
+            if let Some(mut payload) = players.get(&id).map(crate::player_effects::effects_payload)
+            {
+                if let Some(source) = source {
+                    payload["source"] = source;
+                }
+                side.pending_triggers
+                    .push(crate::advancement_triggers::PendingEvent {
+                        player: id,
+                        trigger: "minecraft:effects_changed",
+                        payload,
+                    });
+            }
+        }
         true
     }
 
@@ -1851,7 +2304,29 @@ impl Level for RegionLevel<'_> {
         biome_pos: BlockPos,
         pos: BlockPos,
     ) -> mc_bamboo_blocks::PrecipitationFacts {
-        crate::entity_view::precipitation_facts(self.biome_id(biome_pos), pos, self.sea_level)
+        crate::entity_view::precipitation_facts(
+            self.biomes().climate(biome_pos),
+            pos,
+            self.sea_level,
+        )
+    }
+
+    /// 群系只查一次，两份事实都用它。
+    /// One biome lookup shared by both facts.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (
+        mc_bamboo_blocks::PrecipitationFacts,
+        mc_bamboo_blocks::PrecipitationFacts,
+    ) {
+        let biome = self.biomes().climate(biome_pos);
+        (
+            crate::entity_view::precipitation_facts(biome, first, self.sea_level),
+            crate::entity_view::precipitation_facts(biome, second, self.sea_level),
+        )
     }
 
     /// `Level.getBiome(pos)`：八角插值选 quart，读区块调色板，没加载的区块问群系源。
@@ -1867,6 +2342,20 @@ impl Level for RegionLevel<'_> {
     /// `BiomeManager.getNoiseBiomeAtPosition(pos)`: the quart containing the cell.
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         self.biomes().noise_biome_at(pos) as i32
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        matches!(
+            crate::container::kind_in(&self.chunks, pos),
+            Some(
+                ContainerKind::Chest
+                    | ContainerKind::ShulkerBox
+                    | ContainerKind::Barrel
+                    | ContainerKind::Hopper
+                    | ContainerKind::Dropper
+                    | ContainerKind::Dispenser
+            )
+        )
     }
 
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`
@@ -2015,7 +2504,7 @@ impl Level for RegionLevel<'_> {
     fn container_signal(&self, pos: BlockPos) -> i32 {
         let kind = crate::container::kind_in(&self.chunks, pos);
         if kind == Some(ContainerKind::Chest) {
-            match crate::container::chest_shape(&self.chunks, pos) {
+            match crate::container::chest_shape(&self.chunks, self.entities, pos) {
                 Err(()) => return 0,
                 Ok(None) => {}
                 Ok(Some(chest)) => {
@@ -2078,6 +2567,7 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
+                entities: self.entities,
                 player: None,
                 luck: 0.0,
                 explorer: None,
@@ -2086,6 +2576,7 @@ impl Level for RegionLevel<'_> {
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                players: &self.players,
                 dimension: self.dimension,
             },
             pos,
@@ -2100,6 +2591,7 @@ impl Level for RegionLevel<'_> {
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                players: &self.players,
                 dimension: self.dimension,
             },
             entity,
@@ -2145,13 +2637,7 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         source_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2178,13 +2664,7 @@ impl Level for RegionLevel<'_> {
         radius: f32,
         source_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2201,24 +2681,109 @@ impl Level for RegionLevel<'_> {
         )
     }
 
+    fn compost_layers(&self, attempt: mc_bamboo_blocks::level::CompostAttempt<'_>) -> Option<i32> {
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
+        view.compost_layers(
+            attempt,
+            || std::borrow::Cow::Borrowed(self.random.source()),
+            |uid| {
+                self.players
+                    .get(&crate::inbound::PlayerId(uid))
+                    .map(crate::command::predicate_view::player_entity_view)
+            },
+        )
+    }
+
+    fn workstation_fuel(
+        &self,
+        machine: &dyn mc_bamboo_blocks::BlockEntity,
+        items: &[ItemStack],
+        fuel: &ItemStack,
+        station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        use mc_bamboo_data::registries::data_component_type as kinds;
+        use mc_bamboo_loot::{LootContext, LootParams, Position};
+        use mc_bamboo_protocol::components::defaults;
+
+        let pos = machine.pos();
+
+        let numbers = self.loot_global.data.numbers.as_ref()?;
+        let kind = match station {
+            mc_bamboo_recipes::FuelStation::BrewingStand => kinds::BREWING_FUEL,
+            _ => kinds::COOKING_FUEL,
+        };
+        let fuel_patch = fuel.patch();
+        let component = defaults::resolve(fuel.item, &fuel_patch, kind)?;
+        let mut view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
+        let mut params = LootParams::new(0.0).with_origin(Position::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ));
+        params.block_state = Some(self.block_state(pos));
+        let cells = WorkstationCells {
+            level: self,
+            machine,
+            items,
+        };
+        view.cells = Some(&cells);
+        params.level = Some(&view);
+        params.block_entity = crate::block_drops::BlockAccess::components(&cells, pos);
+        numbers.fuel(component, &LootContext::new(&params, self.random.source()))
+    }
+
     /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手；破坏方块的实体是
     /// `THIS_ENTITY`。
     ///
     /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
     /// breaking entity as `THIS_ENTITY`.
+    fn interact_loot(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        table: &str,
+        player: i32,
+        tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(loot_position(mc_bamboo_blocks::world::block_center_public(
+                pos,
+            ))),
+            block_state: Some(state),
+            block_entity: crate::block_drops::collect_from_level(self, state, pos),
+            interacting_entity: self
+                .players
+                .get(&PlayerId(player))
+                .map(|p| self.player_loot_view(p)),
+            tool: Some(game_stack_to_loot(tool)),
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .unwrap_or_default()
+            .iter()
+            .map(crate::loot_stacks::loot_stack)
+            .collect()
+    }
+
     fn block_loot_drops(
         &mut self,
         state: BlockState,
         pos: BlockPos,
         breaker_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2243,17 +2808,27 @@ impl Level for RegionLevel<'_> {
     fn mob_loot_drops(
         &mut self,
         loot: mc_bamboo_blocks::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &mc_bamboo_blocks::entity::Entity,
     ) -> Vec<ItemStack> {
+        let origin = victim_entity.position;
         use mc_bamboo_blocks::entity::KindPublic;
         let source = loot.source;
         let actor = |uid| {
             if let Some(player) = self.players.get(&PlayerId(uid)) {
-                return Some(player_loot_view(&self.chunks, self.block_entities, player));
+                return Some(self.player_loot_view(player));
             }
             if let Some(entity) = self.entities.public_at(uid) {
                 let mut view = mc_bamboo_loot::EntityView::new(entity.kind.entity_type());
                 view.position = Some(loot_position(entity.position));
+                let inputs = self.loot_global.data.loot.entity_inputs;
+                if (inputs.scoreboard || inputs.nbt || inputs.movement || inputs.slots)
+                    && let Some(row) = self
+                        .entities
+                        .row_of(uid)
+                        .and_then(|index| self.entities.row_at(index))
+                {
+                    describe_row(&mut view, row, &self.chunks, self.loot_global);
+                }
                 if let KindPublic::Mob(mob) = &entity.kind {
                     view.is_living = true;
                     // 青蛙吃掉岩浆怪：`entities/magma_cube` 按攻击者的 `frog/variant` 组件
@@ -2263,7 +2838,10 @@ impl Level for RegionLevel<'_> {
                     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Frog {
                         view.components.insert(
                             "minecraft:frog/variant".to_owned(),
-                            serde_json::Value::String(mob.frog.variant.key().to_owned()),
+                            serde_json::Value::String(
+                                mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant)
+                                    .into_owned(),
+                            ),
                         );
                     }
                     view.equipment[mc_bamboo_loot::EquipmentSlot::Mainhand.index()] = mob
@@ -2284,7 +2862,7 @@ impl Level for RegionLevel<'_> {
                 return None;
             }
             source
-                .direct_type
+                .direct_type()
                 .map(mc_bamboo_loot::EntityView::new)
                 .or_else(|| {
                     source
@@ -2301,10 +2879,13 @@ impl Level for RegionLevel<'_> {
                     // 砸死生物的下落方块不是活体。
                     // A falling block that killed the mob is not living.
                     view.is_living = source.causing_living;
-                    if let Some(variant) = source.attacker_frog_variant {
+                    if let Some(variant) = source.attacker_frog_variant() {
                         view.components.insert(
                             "minecraft:frog/variant".to_owned(),
-                            serde_json::Value::String(variant.key().to_owned()),
+                            serde_json::Value::String(
+                                mc_bamboo_blocks::entity::mob::frog::variant_key(variant)
+                                    .into_owned(),
+                            ),
                         );
                     }
                     view
@@ -2326,8 +2907,9 @@ impl Level for RegionLevel<'_> {
                 .recent_player_id
                 .and_then(|uid| self.players.get(&PlayerId(uid))),
         }
-        .map(|player| player_loot_view(&self.chunks, self.block_entities, player));
+        .map(|player| self.player_loot_view(player));
         let mut victim = mc_bamboo_loot::EntityView::new(loot.victim.entity_type());
+        describe_nonplayer(&mut victim, victim_entity, &self.chunks, self.loot_global);
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
         victim.position = Some(loot_position(origin));
@@ -2341,12 +2923,13 @@ impl Level for RegionLevel<'_> {
         victim.is_raider = loot.victim.is_raider();
         victim.is_captain = loot.captain;
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::EntityDeathParams {
             entity: victim,
             origin: loot_position(origin),
             damage_source: mc_bamboo_loot::DamageSourceView {
-                damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or_default(),
+                damage_type: source.kind.registry_id().unwrap_or_default(),
                 direct_entity: direct.clone().map(Box::new),
                 source_entity: attacker.clone().map(Box::new),
                 is_direct: source.direct == source.attacker,
@@ -2378,25 +2961,13 @@ impl Level for RegionLevel<'_> {
         // `Enderman.dropCustomDeathLoot`: the carried block's table is rolled with a fake
         // silk-touch diamond axe.
         if let Some(carried) = loot.carried {
-            let mut tool = mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
-            if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
-                tool.enchant(silk_touch, 1);
-            }
-            let at = mc_bamboo_core::BlockPos::containing(origin);
-            let view =
-                crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-            let block = mc_bamboo_loot::BlockDropParams {
-                state: carried,
-                pos: (at.x, at.y, at.z),
-                level: &view,
-                block_entity: None,
-                breaker: None,
-                tool: Some(tool),
-                explosion_radius: None,
-                luck: 0.0,
-            };
-            match mc_bamboo_loot::block_drops(
-                &block,
+            // 数据包的 `enderman_loot_drop` 给假斧头附过魔时用它，否则用内置的精准采集钻石斧。
+            // Use the fake axe the data pack's `enderman_loot_drop` enchanted, else the built-in
+            // silk-touch diamond axe.
+            let tool = loot.carried_tool.map(|tool| game_stack_to_loot(&tool));
+            match params.carried_block_drops(
+                carried,
+                tool,
                 Some(self.loot_sequences),
                 self.random.source(),
             ) {
@@ -2444,28 +3015,47 @@ impl Level for RegionLevel<'_> {
     fn player_mob_attack(
         &self,
         uid: i32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        victim: Option<&mc_bamboo_blocks::enchantment::attack::Struck>,
     ) -> Option<mc_bamboo_blocks::entity::mob::PlayerMobAttack> {
-        let player = self.players.get(&PlayerId(uid))?;
-        let held = player.inventory.held(mc_bamboo_core::Hand::Main);
-        let patch = held.patch();
-        let enchantments = mc_bamboo_protocol::components::defaults::resolve(
-            held.item,
-            &patch,
-            kinds::ENCHANTMENTS,
-        );
-        let looting = match (
-            mc_bamboo_loot::enchantment_id("minecraft:looting"),
-            enchantments,
-        ) {
-            (Some(id), Some(ComponentValue::Enchantments(levels))) => levels
-                .iter()
-                .find_map(|&(kind, level)| (kind == id).then_some(level))
-                .unwrap_or(0),
-            _ => 0,
+        use mc_bamboo_blocks::enchantment::{
+            attack::{Hit, Struck},
+            killer::{ValueProgram, equipment_drop_program, mob_experience_program},
         };
+        let player = self.players.get(&PlayerId(uid))?;
+        // `processEquipmentDropChance` 的伤害上下文：`THIS_ENTITY` 和造成者都是这名玩家，
+        // 直接实体不是它时（箭、三叉戟）另记。
+        // The damage context of `processEquipmentDropChance`: `THIS_ENTITY` and the causing
+        // entity are this player; a different direct entity (an arrow, a trident) is kept apart.
+        let position = player.position();
+        let attacker = Struck::at(mc_bamboo_data::registries::entity_type::PLAYER, position);
+        let direct = if source.direct != source.attacker {
+            source
+                .direct_type()
+                .map(|kind| Struck::at(kind, source.position.unwrap_or(position)))
+        } else {
+            None
+        };
+        let hit = Hit {
+            struck: Some(attacker),
+            kind: source.kind,
+            direct,
+            attacker: Some(attacker),
+        };
+        let empty = ItemStack::empty();
+        let equipment = mc_bamboo_blocks::entity::mob::equipment::SLOTS
+            .iter()
+            .map(|&slot| (slot, player.inventory.equipment(slot).unwrap_or(&empty)));
+        let random = self.random().source();
+        let mut level_random = || random.next_float();
+        let drop_chance = equipment_drop_program(equipment.clone(), &hit, &mut level_random);
+        let mob_experience = victim.map_or(ValueProgram::EMPTY, |victim| {
+            mob_experience_program(equipment, victim, &mut level_random)
+        });
         Some(mc_bamboo_blocks::entity::mob::PlayerMobAttack {
             uuid: *player.uuid.as_bytes(),
-            looting,
+            drop_chance,
+            mob_experience,
             may_build: !matches!(
                 player.game_mode,
                 mc_bamboo_protocol::packet::play::GameMode::Adventure
@@ -2544,8 +3134,17 @@ impl Level for RegionLevel<'_> {
         self.entities.with_mut(entity_id, |entity| {
             entity.with_mob(|_, mob| {
                 mob.equipment.set(slot, stack.clone());
-                mob.equipment.set_drop_chance(slot, 2.0);
-                mob.persistence_required = true;
+                // 只有 `instanceof Mob` 才设保证掉落和持久化；盔甲架、人偶不是 `Mob`。
+                // Only `instanceof Mob` gets the guaranteed drop and persistence; armour
+                // stands and mannequins are not `Mob`s.
+                if !matches!(
+                    mob.mob_type,
+                    mc_bamboo_blocks::entity::mob::MobType::ArmorStand
+                        | mc_bamboo_blocks::entity::mob::MobType::Mannequin
+                ) {
+                    mob.equipment.set_drop_chance(slot, 2.0);
+                    mob.persistence_required = true;
+                }
             })
         })?;
         Some(0)
@@ -2566,10 +3165,24 @@ impl Level for RegionLevel<'_> {
         self.partition_profiler
             .is_some_and(crate::profiler::Profiler::partition_enabled)
     }
+
+    fn max_chained_neighbor_updates(&self) -> i32 {
+        self.loot_global.properties.max_chained_neighbor_updates
+    }
 }
 
-/// 发射器可写的生物装备槽。
-/// Equipment slots a dispenser can fill on this mob.
+/// 发射器可写的生物装备槽：官方 `LivingEntity.canEquipWithDispenser` 里和生物有关的两项，
+/// `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`，外加 `isAlive()`。普通生物
+/// （`Mob.canDispenserEquipIntoSlot`）只在 `canPickUpLoot` 时每个槽都能装，狼也一样；
+/// 猪 / 炽足兽的鞍、马科驯服后的鞍和身体、快乐恶魂 / 硫磺方块怪的身体、驯服鹦鹉螺的鞍和身体
+/// 另有覆写。人偶不是 `Mob`，八个槽都能装。
+///
+/// Equipment slots a dispenser can fill on this mob: the mob half of vanilla
+/// `LivingEntity.canEquipWithDispenser`, `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`,
+/// plus `isAlive()`. An ordinary mob (`Mob.canDispenserEquipIntoSlot`), the wolf included,
+/// takes every slot only with `canPickUpLoot`; pig / strider saddles, tamed equine saddles and
+/// bodies, happy ghast / sulfur cube bodies and tamed nautilus saddles and bodies have their
+/// own overrides. A mannequin is not a `Mob` and takes all eight slots.
 fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<EquipTarget> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -2579,29 +3192,69 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
     if mob.mob_type == MobType::ArmorStand {
         return Some(armour_stand_equip_target(public, mob));
     }
-    use EquipmentSlot::{Body, Saddle};
-    let grown = mob.health > 0.0 && !mob.baby;
-    let (body, saddle) = match mob.mob_type {
-        MobType::Pig | MobType::Strider => (false, grown),
-        MobType::Wolf => (true, false),
-        MobType::HappyGhast => (grown, false),
-        MobType::Nautilus | MobType::ZombieNautilus => {
-            let available =
-                grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
-            (available, available)
+    if mob.health <= 0.0 {
+        return None;
+    }
+    // `equippable.slot` 的注册表顺序：主手、脚、腿、胸、头、副手、身体、鞍。
+    // `equippable.slot` registry order: main hand, feet, legs, chest, head, off hand, body,
+    // saddle.
+    const MAIN_HAND: usize = 0;
+    const BODY: usize = 6;
+    const SADDLE: usize = 7;
+    const SLOTS: [EquipmentSlot; 8] = [
+        EquipmentSlot::MainHand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+        EquipmentSlot::OffHand,
+        EquipmentSlot::Body,
+        EquipmentSlot::Saddle,
+    ];
+    let loot = mob.can_pick_up_loot;
+    let grown = !mob.baby;
+    let usable = |index: usize| -> bool {
+        match mob.mob_type {
+            MobType::Mannequin => true,
+            MobType::Allay => false,
+            MobType::Fox | MobType::Dolphin | MobType::Panda => index == MAIN_HAND && loot,
+            MobType::HappyGhast | MobType::SulfurCube => index == BODY && grown,
+            MobType::Pig | MobType::Strider => {
+                if index == SADDLE {
+                    grown
+                } else {
+                    loot
+                }
+            }
+            MobType::Nautilus | MobType::ZombieNautilus => {
+                if index == BODY || index == SADDLE {
+                    grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0
+                } else {
+                    loot
+                }
+            }
+            kind if kind.is_equine() => {
+                // `Camel.isTamed` 恒真。`AbstractHorse.canUseSlot(SADDLE)` 要成年且驯服，
+                // 马、骷髅马、僵尸马和羊驼把 `canUseSlot` 覆写成恒真。
+                // `Camel.isTamed` is always true. `AbstractHorse.canUseSlot(SADDLE)` needs a
+                // tamed adult; horses, skeleton / zombie horses and llamas override it to true.
+                let tamed = kind.is_camel() || mob.equine.is_some_and(|e| e.is_tamed());
+                let can_use = index != SADDLE
+                    || !matches!(
+                        kind,
+                        MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
+                    )
+                    || (grown && tamed);
+                can_use && (((index == BODY || index == SADDLE) && tamed) || loot)
+            }
+            _ => loot,
         }
-        kind if kind.is_equine() && mob.equine.is_some_and(|e| e.is_tamed()) => {
-            let needs_adult = matches!(
-                kind,
-                MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
-            );
-            (true, !needs_adult || grown)
-        }
-        _ => return None,
     };
-    let mut equipment = std::array::from_fn(|_| None);
-    for (index, slot, available) in [(6, Body, body), (7, Saddle, saddle)] {
-        if available {
+    let mut equipment: [Option<ItemStack>; 8] = std::array::from_fn(|_| None);
+    let mut any = false;
+    for (index, slot) in SLOTS.into_iter().enumerate() {
+        if usable(index) {
+            any = true;
             equipment[index] = Some(
                 mob.equipment
                     .iter()
@@ -2610,6 +3263,9 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
                     .unwrap_or_else(ItemStack::empty),
             );
         }
+    }
+    if !any {
+        return None;
     }
     Some(EquipTarget {
         entity_id: public.uid,
@@ -2714,19 +3370,227 @@ fn loot_position(pos: Vec3) -> mc_bamboo_loot::Position {
     mc_bamboo_loot::Position::new(pos.x, pos.y, pos.z)
 }
 
-/// 战利品条件里的玩家 `THIS_ENTITY` 视角，生物死亡和运输船打开菜单共用。
-/// 掉落路径上的玩家实体视角，和命令谓词共用 `player_entity_view`（不含队伍）。
-///
-/// A player's entity view on the loot paths, shared with command predicates through
-/// `player_entity_view` (without the team).
+impl RegionLevel<'_> {
+    fn player_loot_view(&self, player: &Player) -> mc_bamboo_loot::EntityView {
+        let scene = crate::command::looking_at::Scene {
+            chunks: &self.chunks,
+            block_entities: self.block_entities,
+            players: &self.players,
+            entities: self.entities,
+        };
+        describe_player(
+            &scene,
+            self.loot_global,
+            player,
+            player.inventory_cursor.carried(),
+            0,
+        )
+    }
+}
+
 pub(crate) fn player_loot_view(
-    chunks: &ChunkStore,
-    block_entities: &BlockEntities,
+    region: &crate::region::Region,
     player: &Player,
 ) -> mc_bamboo_loot::EntityView {
-    let mut view = crate::command::predicate_view::player_entity_view(player);
-    crate::command::predicate_view::player_world_fields(chunks, block_entities, player, &mut view);
+    let carried = region.menus.get(&player.id).map_or_else(
+        || player.inventory_cursor.carried(),
+        crate::menu::Menu::carried,
+    );
+    describe_player(&region.into(), &region.global, player, carried, 0)
+}
+
+/// 死亡和收竿时实体已从实体表中取出，直接借本次结算的实体。
+/// During death and retrieval the entity is out of the store. Borrow the live entity directly.
+pub(crate) fn describe_nonplayer(
+    view: &mut mc_bamboo_loot::EntityView,
+    entity: &mc_bamboo_blocks::entity::Entity,
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    global: &crate::global::GlobalView,
+) {
+    let inputs = global.data.loot.entity_inputs;
+    if inputs.nbt || inputs.slots {
+        describe_row(view, &entity.clone().split(), chunks, global);
+        return;
+    }
+    if inputs.scoreboard {
+        describe_holder(view, entity.uuid, global);
+    }
+    if inputs.movement {
+        view.movement = Some(loot_position(entity.delta));
+        view.fall_distance = Some(entity.fall_distance);
+        view.is_on_ground = entity.on_ground;
+        crate::command::predicate_view::entity_world_fields(
+            chunks,
+            entity.position,
+            entity.main_supporting_block,
+            entity.in_water,
+            view,
+        );
+    }
+}
+
+fn describe_holder(
+    view: &mut mc_bamboo_loot::EntityView,
+    uuid: [u8; 16],
+    global: &crate::global::GlobalView,
+) {
+    let name = uuid::Uuid::from_bytes(uuid).to_string();
+    view.team = global.scoreboard.team_of(&name).map(str::to_owned);
+    view.scoreboard_name = Some(name);
+}
+
+fn describe_row(
+    view: &mut mc_bamboo_loot::EntityView,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    global: &crate::global::GlobalView,
+) {
+    let inputs = global.data.loot.entity_inputs;
+    if inputs.scoreboard {
+        describe_holder(view, row.public.uuid, global);
+    }
+    if inputs.nbt {
+        view.nbt = mc_bamboo_blocks::archive::entity::predicate_tag(row).ok();
+    }
+    if inputs.slots {
+        view.slots = crate::command::slots::row_items(row)
+            .iter()
+            .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
+            .collect();
+    }
+    if inputs.movement {
+        view.movement = Some(loot_position(row.public.delta));
+        view.fall_distance = Some(row.state.fall_distance);
+        view.is_on_ground = row.public.on_ground;
+        crate::command::predicate_view::entity_world_fields(
+            chunks,
+            row.public.position,
+            row.state.main_supporting_block,
+            row.state.in_water,
+            view,
+        );
+    }
+}
+
+fn describe_player(
+    scene: &crate::command::looking_at::Scene<'_>,
+    global: &crate::global::GlobalView,
+    player: &Player,
+    carried: &ItemStack,
+    depth: usize,
+) -> mc_bamboo_loot::EntityView {
+    use crate::command::{predicate_view, select::Target, slots};
+    let inputs = global.data.loot.entity_inputs;
+    let mut view = predicate_view::player_entity_view(player);
+    if inputs.profile {
+        predicate_view::add_profile(&mut view, player);
+    }
+    predicate_view::player_world_fields(scene.chunks, scene.block_entities, player, &mut view);
+    if inputs.scoreboard {
+        view.team = global.scoreboard.team_of(&player.name).map(str::to_owned);
+    }
+    if inputs.slots {
+        view.slots = slots::inventory_items(player, carried)
+            .iter()
+            .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
+            .collect();
+    }
+    if let Some(edges) = inputs.relations.get(depth) {
+        if edges.looking_at
+            && let Some(info) = &mut view.player
+        {
+            info.looking_at = Some(
+                scene
+                    .target(player.id)
+                    .and_then(|target| related_view(scene, global, target, depth + 1))
+                    .map(Box::new),
+            );
+        }
+        if edges.vehicle
+            && let Some(uid) = player.riding.vehicle
+        {
+            view.vehicle = related_view(scene, global, Target::World(uid), depth + 1).map(Box::new);
+        }
+    }
     view
+}
+
+/// 运行时和生成区域共用同一附魔提供器，取数跟随调用方的随机源。
+/// Both live and generation regions use the provider with the caller's random source.
+pub(crate) fn enchant_spawn_gear(
+    data: &mc_bamboo_loot::LootData,
+    stack: &mut ItemStack,
+    special: f32,
+    random: &dyn mc_bamboo_blocks::RandomSource,
+) {
+    use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
+    let levels =
+        mc_bamboo_loot::mob_spawn_enchantments(data, &game_stack_to_loot(stack), special, random);
+    if !levels.is_empty() {
+        let mut patch = stack.patch();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(levels)),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
+}
+
+/// 视线目标、载具、乘客和攻击目标按谓词引用的方向逐层展开。
+/// Expand sight targets, vehicles, passengers and attack targets in the directions predicates use.
+fn related_view(
+    scene: &crate::command::looking_at::Scene<'_>,
+    global: &crate::global::GlobalView,
+    target: crate::command::select::Target,
+    depth: usize,
+) -> Option<mc_bamboo_loot::EntityView> {
+    use crate::command::{predicate_view, select::Target};
+    use mc_bamboo_blocks::entity::{FIRST_ENTITY_ID, KindState};
+
+    let uid = match target {
+        Target::Player(id) => {
+            let player = scene.players.get(&id)?;
+            return Some(describe_player(
+                scene,
+                global,
+                player,
+                player.inventory_cursor.carried(),
+                depth,
+            ));
+        }
+        Target::World(uid) => uid,
+    };
+    let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
+    let mut view = predicate_view::row_base(row);
+    describe_row(&mut view, row, scene.chunks, global);
+    if let Some(edges) = global.data.loot.entity_inputs.relations.get(depth) {
+        let child = |uid| {
+            let target = if uid < FIRST_ENTITY_ID {
+                Target::Player(PlayerId(uid))
+            } else {
+                Target::World(uid)
+            };
+            related_view(scene, global, target, depth + 1)
+        };
+        if edges.vehicle {
+            view.vehicle = row.public.vehicle.and_then(child).map(Box::new);
+        }
+        if edges.passenger {
+            view.passengers = row
+                .public
+                .passengers
+                .iter()
+                .copied()
+                .filter_map(child)
+                .collect();
+        }
+        if edges.targeted_entity
+            && let KindState::Mob(mob) = &row.state.kind
+        {
+            view.targeted_entity = mob.target.and_then(child).map(Box::new);
+        }
+    }
+    Some(view)
 }
 
 /// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读
@@ -2753,6 +3617,188 @@ mod tests {
 
     use crate::region::Region;
     use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn adventure_projectile_reads_the_live_decorated_pot_before_it_cracks() {
+        use crate::container::{ContainerKind, entry_at};
+        use mc_bamboo_blocks::Level;
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_nbt::Tag;
+        let mut region = Region::new(2, 20, false);
+        let pos = BlockPos::new(3, 64, 0);
+        region
+            .chunks
+            .set_block(pos, mc_bamboo_data::blocks::DECORATED_POT);
+        let expected = [(
+            "item".into(),
+            Tag::Compound(vec![("id".into(), Tag::String("minecraft:emerald".into()))]),
+        )];
+        assert!(
+            !region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos, &expected)
+        );
+        entry_at(&mut region, pos, ContainerKind::DecoratedPot).slots[0] =
+            ItemStack::new(items::EMERALD, 5);
+        assert!(
+            region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos, &expected)
+        );
+        assert!(
+            !region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos.above(), &[])
+        );
+        region.global.default_game_mode = mc_bamboo_protocol::packet::play::GameMode::Adventure;
+        let (mut level, _) = region.block_level();
+        let recording = mc_bamboo_blocks::recording::Recording::new(&mut level);
+        assert!(recording.default_adventure_mode());
+        assert!(recording.projectile_matches_nbt(pos, &expected));
+        assert!(!recording.projectile_matches_nbt(pos.above(), &[]));
+    }
+
+    #[test]
+    fn collision_sweep_appends_after_entities_in_scan_order() {
+        use mc_bamboo_blocks::{entity::ctx::BlockView, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let area = Aabb::new(-0.2, 63.7, 0.2, 0.2, 64.2, 0.8);
+        let before = Aabb::new(-1.0, 63.0, 0.0, 0.0, 64.0, 1.0);
+        let after = before.moved(1.0, 1.0, 0.0);
+        for pos in [BlockPos::new(-1, 63, 0), BlockPos::new(0, 64, 0)] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+            assert!(region.chunks.set_block(pos, blocks::STONE));
+        }
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        let mut colliders = vec![area];
+        world.append_block_colliders(area, CollisionContext::Empty, &mut colliders);
+        assert_eq!(colliders, [area, before, after]);
+
+        // 下方一格的栅栏高 1.5，要从外圈伸进来；换成石头时外圈可以跳过。
+        // A fence one cell below is 1.5 tall and reaches in from the margin;
+        // stone in its place lets the margin be skipped.
+        let below = BlockPos::new(4, 63, 4);
+        let above = Aabb::new(4.4, 64.2, 4.4, 4.6, 64.7, 4.6);
+        let post = Aabb::new(4.375, 63.0, 4.375, 4.625, 64.5, 4.625);
+        for (state, expected) in [(blocks::OAK_FENCE, vec![post]), (blocks::STONE, vec![])] {
+            assert!(region.chunks.set_block(below, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let mut colliders = Vec::new();
+            world.append_block_colliders(above, CollisionContext::Empty, &mut colliders);
+            assert_eq!(colliders, expected);
+        }
+    }
+
+    #[test]
+    fn collision_margin_keeps_fences_across_section_boundaries() {
+        use mc_bamboo_blocks::{Level, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let min = BlockPos::new(-2, 63, -2);
+        let max = BlockPos::new(0, 65, 0);
+        let fence = BlockPos::new(-1, 63, -1);
+        region
+            .chunks
+            .load(fence.chunk(), Box::new(ChunkColumn::from_template()));
+        let query = Aabb::new(-0.6, 64.2, -0.6, -0.4, 64.4, -0.4);
+        for (state, margin) in [(blocks::STONE, false), (blocks::OAK_FENCE, true)] {
+            assert!(region.chunks.set_block(fence, state));
+            let (mut level, ticks) = region.block_level();
+            assert_eq!(level.needs_collision_margin(min, max), margin);
+            let world = World::new(&mut level, ticks);
+            let center = Vec3::new(-0.5, 64.2, -0.5);
+            assert_eq!(
+                world.find_supporting_block(
+                    center,
+                    query.moved(0.0, -0.5, 0.0),
+                    CollisionContext::Empty
+                ),
+                Some(fence),
+            );
+            assert_eq!(
+                world.find_supporting_block(
+                    Vec3::new(-0.5, 64.2, -0.5),
+                    query,
+                    CollisionContext::Empty,
+                ),
+                margin.then_some(fence),
+            );
+        }
+    }
+
+    #[test]
+    fn collision_reader_matches_live_blocks_across_chunk_and_height_edges() {
+        use mc_bamboo_blocks::{BlockState, entity::ctx::BlockView};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let left = BlockPos::new(-1, 64, -1);
+        let right = BlockPos::new(0, 64, -1);
+        for pos in [left, right] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+        }
+        for state in [blocks::STONE, blocks::GLASS] {
+            assert!(region.chunks.set_block(left, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let view: &dyn BlockView = &world;
+            let mut calls = 0;
+            let ((), allocations) = crate::alloc_count::allocations(|| {
+                view.with_block_reader(&mut |read| {
+                    calls += 1;
+                    for pos in [
+                        left,
+                        right,
+                        left,
+                        BlockPos::new(0, 64, 0),
+                        BlockPos::new(0, i32::MIN, -1),
+                        BlockPos::new(-1, i32::MAX, -1),
+                        right,
+                    ] {
+                        assert_eq!(read(pos), world.block_state(pos));
+                    }
+                    assert_eq!(read(left), BlockState(state));
+                });
+            });
+            assert_eq!((calls, allocations), (1, 0));
+        }
+    }
+
+    #[test]
+    fn level_reads_current_raids_and_border_without_allocating() {
+        use mc_bamboo_blocks::{Level, entity::raid::Raid};
+        use mc_bamboo_core::BlockPos;
+
+        let mut region = Region::new(2, 20, false);
+        let pos = BlockPos::new(11, 64, 22);
+        for id in [1, 2] {
+            region.raids.raids.clear();
+            region.raids.raids.insert(id, Raid::new(pos, 2));
+            region.global.world_border.set_center(f64::from(id), 22.0);
+            let ((level, _), count) = crate::alloc_count::allocations(|| region.block_level());
+            assert_eq!(count, 0);
+            assert_eq!(level.raid_at(pos).unwrap().id, id);
+            assert_eq!(level.world_border().center_x(), f64::from(id));
+        }
+    }
 
     #[test]
     fn indirect_skeleton_death_uses_the_causing_players_current_looting() {
@@ -2933,6 +3979,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn trial_spawner_pending_conversion_only_changes_the_selected_player() {
+        use crate::{inbound::PlayerId, player::Player};
+        use mc_bamboo_blocks::{Effect, World, entity::mob::effects::EffectInstance};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::registries::mob_effect;
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+        let mut region = Region::new(2, 20, false);
+        for id in [1, 2] {
+            let mut player = Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("P{id}"),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(2.5, 64.0, 0.5),
+            );
+            player
+                .effects
+                .add(EffectInstance::with_amplifier(mob_effect::BAD_OMEN, 600, 1));
+            region.insert_player(player);
+        }
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.push_effect(Effect::TrialSpawnerTransformBadOmen {
+            player: 2_u128.to_be_bytes(),
+            duration: 36000,
+        });
+        let players = world.trial_spawner_players(BlockPos::new(5, 64, 0), 14.0);
+        assert_eq!(players.len(), 2);
+        for player in players {
+            let converted = player.uuid == 2_u128.to_be_bytes();
+            assert_eq!(player.trial_omen, converted);
+            assert_eq!(player.bad_omen_amplifier, (!converted).then_some(1));
+        }
+    }
+
     /// 试炼刷怪笼的玩家筛选照官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，
     /// 距离按整块坐标的平方距离 `< range²`。
     ///
@@ -3014,9 +4098,165 @@ mod tests {
             ]
         );
     }
+
+    /// 发射器目标的可用槽照 `canUseSlot && canDispenserEquipIntoSlot`：狼和僵尸只在
+    /// `canPickUpLoot` 时每格都能装；狐狸只有主手；悦灵哪格都不行；骆驼没有驯服标志也能上鞍
+    /// （`Camel.isTamed` 恒真）；驯服的驴身体和鞍都行，没驯服的不行。
+    ///
+    /// Dispenser target slots follow `canUseSlot && canDispenserEquipIntoSlot`: wolves and
+    /// zombies take every slot only with `canPickUpLoot`; a fox only its main hand; an allay
+    /// nothing; a camel takes a saddle without the tame flag (`Camel.isTamed` is always true);
+    /// a tamed donkey takes body and saddle, a wild one neither.
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`：只有 `instanceof Mob` 才
+    /// `setGuaranteedDrop` 和 `setPersistenceRequired`；人偶和盔甲架只穿上。
+    ///
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`: only `instanceof Mob` gets
+    /// `setGuaranteedDrop` and `setPersistenceRequired`; mannequins and armour stands are
+    /// only dressed.
+    #[test]
+    fn dispensed_equipment_guarantees_drops_only_on_mobs() {
+        use mc_bamboo_blocks::Level;
+
+        for (kind, is_mob) in [
+            (MobType::Zombie, true),
+            (MobType::Mannequin, false),
+            (MobType::ArmorStand, false),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let before = entity
+                .kind
+                .mob()
+                .map(|mob| mob.equipment.drop_chance(EquipmentSlot::Head))
+                .expect("是生物");
+            let uid = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity)
+            };
+            {
+                let (mut level, _) = region.block_level();
+                assert_eq!(
+                    level.set_dispenser_equipment(uid, 4, ItemStack::new(items::IRON_HELMET, 1)),
+                    Some(0)
+                );
+            }
+            let mob = region
+                .entities
+                .get(uid)
+                .and_then(|entity| entity.kind.mob().cloned())
+                .expect("还在");
+            assert_eq!(
+                mob.equipment.get(EquipmentSlot::Head).item,
+                items::IRON_HELMET
+            );
+            let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
+            if is_mob {
+                assert!(chance > 1.0, "{kind:?}");
+                assert!(mob.persistence_required, "{kind:?}");
+            } else {
+                assert_eq!(chance, before, "{kind:?}");
+                assert!(!mob.persistence_required, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dispenser_targets_follow_can_use_slot_and_can_dispenser_equip() {
+        use mc_bamboo_blocks::{Aabb, Level};
+
+        let cases: [(MobType, bool, bool, [bool; 8]); 9] = [
+            (MobType::Wolf, false, false, [false; 8]),
+            (MobType::Wolf, true, false, [true; 8]),
+            (MobType::Zombie, false, false, [false; 8]),
+            (MobType::Zombie, true, false, [true; 8]),
+            (
+                MobType::Fox,
+                true,
+                false,
+                [true, false, false, false, false, false, false, false],
+            ),
+            (MobType::Allay, true, false, [false; 8]),
+            (
+                MobType::Camel,
+                false,
+                false,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (
+                MobType::Donkey,
+                false,
+                true,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (MobType::Donkey, false, false, [false; 8]),
+        ];
+        for (kind, loot, tame, expected) in cases {
+            let mut region = Region::new(2, 20, false);
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            entity.with_mob(|_, mob| {
+                mob.can_pick_up_loot = loot;
+                if let Some(state) = mob.equine.as_mut() {
+                    state.tame = tame;
+                }
+            });
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity);
+            }
+            let (level, _) = region.block_level();
+            let targets = level.dispenser_targets_in(Aabb::new(0.0, 64.0, 0.0, 1.0, 65.0, 1.0));
+            let usable = targets.first().map_or([false; 8], |target| {
+                target.equipment.each_ref().map(Option::is_some)
+            });
+            assert_eq!(usable, expected, "{kind:?} loot={loot} tame={tame}");
+        }
+    }
 }
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static SERIAL_MELEE_COMMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct WorkstationCells<'a, 'b> {
+    level: &'a RegionLevel<'b>,
+    machine: &'a dyn mc_bamboo_blocks::BlockEntity,
+    items: &'a [ItemStack],
+}
+
+impl crate::block_drops::BlockAccess for WorkstationCells<'_, '_> {
+    fn nbt(&self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        crate::region::block_entity_cell::read_during_tick(self.level, self.machine, pos)
+    }
+    fn components(&self, pos: BlockPos) -> Option<mc_bamboo_loot::BlockEntityView> {
+        if pos == self.machine.pos() {
+            use mc_bamboo_data::registries::data_component_type as kinds;
+            use mc_bamboo_protocol::components::PatchEntry;
+            // 刻执行时工作站已从方块实体表取出，用消耗燃料前的槽位补齐组件。
+            // The ticking machine is out of the block entity table. Read its slots before consumption.
+            let mut patch = self
+                .level
+                .block_items
+                .get(&pos)
+                .cloned()
+                .unwrap_or_default();
+            patch.put(
+                kinds::CONTAINER,
+                PatchEntry::Set(crate::block_items::container_contents_value(self.items)),
+            );
+            return Some(mc_bamboo_loot::BlockEntityView {
+                nbt: None,
+                components: crate::loot_stacks::component_json(&patch),
+            });
+        }
+        crate::block_drops::collect_view(
+            self.level.block_items,
+            self.level.containers,
+            self.level.block_entities,
+            self.level.block_state(pos),
+            pos,
+        )
+    }
 }

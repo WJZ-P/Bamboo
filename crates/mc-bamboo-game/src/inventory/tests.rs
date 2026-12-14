@@ -434,6 +434,42 @@ fn swapping_hands_sends_both_slots_with_growing_state_ids() {
     );
 }
 
+/// `SWAP_ITEM_WITH_OFFHAND` 最后 `stopUsingItem`：两只手拿着一样的面包，换完主手还是面包，
+/// 照样不再吃，使用标志清掉。
+///
+/// `SWAP_ITEM_WITH_OFFHAND` ends with `stopUsingItem`: with the same bread in both hands the
+/// main hand still holds bread after the swap, yet eating stops and the using flag clears.
+#[test]
+fn swapping_hands_stops_eating() {
+    let (mut server, client) = settled();
+    fill(
+        &mut server,
+        &client,
+        &[
+            (36, ItemStack::new(items::BREAD, 1)),
+            (45, ItemStack::new(items::BREAD, 1)),
+        ],
+    );
+    {
+        let region = server.region();
+        let player = region.players.get_mut(&client.id).expect("玩家在");
+        player.health.food.food_level = 10;
+        assert!(crate::player_consume::start(
+            region,
+            client.id,
+            mc_bamboo_core::Hand::Main
+        ));
+        assert!(region.players[&client.id].use_item.is_some());
+    }
+
+    action(&server, &client, PlayerActionKind::SwapItemWithOffhand);
+    server.tick();
+
+    let player = &server.region().players[&client.id];
+    assert!(player.use_item.is_none());
+    assert_eq!(player.inventory.slots[45], ItemStack::new(items::BREAD, 1));
+}
+
 /// 官方 `handlePlayerAction` 的 `SWAP_ITEM_WITH_OFFHAND` 先查 `!isSpectator()`。
 ///
 /// Official `handlePlayerAction` checks `!isSpectator()` for `SWAP_ITEM_WITH_OFFHAND`.
@@ -929,33 +965,130 @@ fn picking_a_chest_with_data_brings_its_contents_along() {
     assert_eq!(plain, ItemStack::new(items::CHEST, 1));
 }
 
-/// Ctrl+中键选取告示牌：文字进 `block_entity_data` 组件，官方不把它算进隐式组件。
+/// 正反面和蜡封各用自己的组件，只有剩余字段进入方块实体数据。
+/// The two faces and wax are components. Only leftover fields go into the block entity tag.
 #[test]
 fn picking_a_sign_with_data_keeps_the_text() {
     let (mut server, client) = settled();
     set_block(&mut server, ABOVE, blocks::OAK_SIGN);
     let mut content = mc_bamboo_core::sign::SignContent::BLANK;
-    content.front.messages[0] = "hello".to_owned();
-    assert!(server.region().chunks.set_sign(ABOVE, content));
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
+    content.front.color = mc_bamboo_core::sign::DyeColor::Red;
+    content.back.messages[3] = mc_bamboo_nbt::Tag::String("back".to_owned());
+    content.back.glowing = true;
+    content.waxed = true;
+    assert!(server.region().chunks.set_sign(ABOVE, content.clone()));
 
     pick_with_data(&server, &client, ABOVE);
     server.tick();
 
     let picked = inventory(&server, &client).slots[36].clone();
     assert_eq!(picked.item, items::OAK_SIGN);
-    let data = picked
-        .patch()
-        .get(data_component_type::BLOCK_ENTITY_DATA)
-        .cloned();
-    let Some(ComponentValue::BlockEntityData(data)) = data else {
-        panic!("中键带数据的告示牌要有 block_entity_data：{picked:?}");
+    let patch = picked.patch();
+    let Some(ComponentValue::SignTextFront(front)) =
+        patch.get(data_component_type::SIGN_TEXT_FRONT)
+    else {
+        panic!("missing front")
+    };
+    let Some(ComponentValue::SignTextBack(back)) = patch.get(data_component_type::SIGN_TEXT_BACK)
+    else {
+        panic!("missing back")
+    };
+    assert_eq!(
+        front.messages[0].tag(),
+        &mc_bamboo_nbt::Tag::String("hello".into())
+    );
+    assert_eq!(front.color, 14);
+    assert_eq!(
+        back.messages[3].tag(),
+        &mc_bamboo_nbt::Tag::String("back".into())
+    );
+    assert!(back.has_glowing_text);
+    assert_eq!(
+        patch.get(data_component_type::WAXED),
+        Some(&ComponentValue::Waxed)
+    );
+    assert!(patch.get(data_component_type::BLOCK_ENTITY_DATA).is_none());
+
+    server
+        .region()
+        .chunks
+        .set_sign(ABOVE, mc_bamboo_core::sign::SignContent::BLANK);
+    crate::block_items::apply(server.region(), ABOVE, client.id, &picked);
+    assert_eq!(server.region().chunks.sign(ABOVE), Some(content));
+}
+
+#[test]
+fn picking_a_sign_with_data_retains_only_the_non_component_fields() {
+    use mc_bamboo_nbt::Tag;
+    let (mut server, _) = settled();
+    set_block(&mut server, ABOVE, blocks::OAK_SIGN);
+    let remaining = vec![("allow_op_features".to_owned(), Tag::Byte(1))];
+    crate::region::block_entity_cell::write(
+        server.region(),
+        ABOVE,
+        &Tag::Compound(remaining.clone()),
+    )
+    .unwrap();
+    let mut picked = ItemStack::new(items::OAK_SIGN, 1);
+    crate::block_items::add_block_data(server.region(), ABOVE, &mut picked);
+    let patch = picked.patch();
+    let Some(ComponentValue::BlockEntityData(data)) =
+        patch.get(data_component_type::BLOCK_ENTITY_DATA)
+    else {
+        panic!("missing block entity data")
     };
     assert_eq!(data.kind, block_entity_type::SIGN);
-    assert!(
-        format!("{:?}", data.tag).contains("hello"),
-        "{:?}",
-        data.tag
-    );
+    assert_eq!(data.tag, remaining);
+}
+
+#[test]
+fn picked_sign_components_do_not_grant_or_erase_op_features() {
+    use mc_bamboo_core::sign::SignContent;
+    use mc_bamboo_nbt::Tag;
+    let (mut server, client) = settled();
+    set_block(&mut server, ABOVE, blocks::OAK_SIGN);
+    let mut sign = SignContent::BLANK;
+    sign.allow_op_features = true;
+    sign.waxed = true;
+    sign.front.messages[0] = Tag::Compound(vec![
+        (
+            "click_event".into(),
+            Tag::Compound(vec![
+                ("action".into(), Tag::String("run_command".into())),
+                ("command".into(), Tag::String("/say hello".into())),
+            ]),
+        ),
+        ("text".into(), Tag::String("Run".into())),
+        ("bold".into(), Tag::Byte(1)),
+    ]);
+    sign.back.messages[3] = Tag::String("Back".into());
+    assert!(server.region().chunks.set_sign(ABOVE, sign.clone()));
+    let mut picked = ItemStack::new(items::OAK_SIGN, 1);
+    crate::block_items::add_block_data(server.region(), ABOVE, &mut picked);
+    for (mode, level, allowed) in [
+        (GameMode::Creative, 0, false),
+        (
+            GameMode::Survival,
+            mc_bamboo_command::permission::GAMEMASTERS,
+            false,
+        ),
+        (
+            GameMode::Creative,
+            mc_bamboo_command::permission::GAMEMASTERS,
+            true,
+        ),
+    ] {
+        let player = player_mut(&mut server, &client);
+        player.game_mode = mode;
+        player.permission_level = level;
+        server.region().chunks.set_sign(ABOVE, SignContent::BLANK);
+        crate::block_items::apply(server.region(), ABOVE, client.id, &picked);
+        sign.allow_op_features = allowed;
+        let placed = server.region().chunks.sign(ABOVE).unwrap();
+        assert_eq!(placed.allow_op_features, allowed);
+        assert_eq!(placed, sign);
+    }
 }
 
 #[test]

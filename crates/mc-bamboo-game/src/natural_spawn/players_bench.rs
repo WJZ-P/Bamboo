@@ -15,7 +15,11 @@
 //! and the [`super::inhabited_time_chunks`] the random ticks need; newly spawned
 //! mobs are removed at once so the mob count stays put.
 
-use std::{collections::BTreeSet, time::Instant};
+use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    time::Instant,
+};
 
 use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -101,12 +105,17 @@ fn scene(players: usize, mobs: usize) -> Region {
 fn natural_spawn_against_players() {
     let players = list_from_env("BENCH_PLAYERS", &[1, 20, 100]);
     let mobs = number_from_env("BENCH_MOBS", 1000);
-    let ticks = number_from_env("BENCH_TICKS", 200);
+    let ticks = number_from_env("BENCH_TICKS", 200).max(1);
     for &count in &players {
         let mut region = scene(count, mobs);
         let keep: BTreeSet<_> = region.entities.iter_public().map(|e| e.uid).collect();
         let mut samples = Vec::with_capacity(ticks);
         let mut spawned = 0_usize;
+        let mut signature = DefaultHasher::new();
+        // 进程退休指令数，含每刻计时段外的签名和删生物（改前改后同样的活）。
+        // Retired instructions of the process, including the signature and the
+        // removals outside the timed part (the same work before and after a change).
+        let counters = crate::world::entity_phase_bench::process_counters();
         for tick in 0..ticks + 20 {
             region.tick = region.tick.plus(1);
             let started = Instant::now();
@@ -114,11 +123,25 @@ fn natural_spawn_against_players() {
                 super::tick(&mut region).unwrap_or_else(|| super::inhabited_time_chunks(&region));
             let elapsed = started.elapsed();
             std::hint::black_box(chunks);
+            // 在计时段外，按每刻的生成顺序核对实体和世界随机源。
+            // Outside the timed interval, fingerprint spawns in order and the world RNG.
+            region.random.source().seed().hash(&mut signature);
             let fresh: Vec<_> = region
                 .entities
                 .iter_public()
-                .map(|e| e.uid)
-                .filter(|uid| !keep.contains(uid))
+                .filter(|e| !keep.contains(&e.uid))
+                .map(|e| {
+                    let pos = e.position;
+                    (
+                        e.uid,
+                        e.kind.entity_type(),
+                        pos.x.to_bits(),
+                        pos.y.to_bits(),
+                        pos.z.to_bits(),
+                    )
+                        .hash(&mut signature);
+                    e.uid
+                })
                 .collect();
             spawned += fresh.len();
             for uid in fresh {
@@ -128,13 +151,18 @@ fn natural_spawn_against_players() {
                 samples.push(elapsed.as_nanos() as u64);
             }
         }
+        let instructions = counters
+            .zip(crate::world::entity_phase_bench::process_counters())
+            .map_or(0, |(before, after)| after.0 - before.0);
         samples.sort_unstable();
         let mean = samples.iter().sum::<u64>() as f64 / samples.len() as f64 / 1e6;
         println!(
-            "players={count} mobs={mobs} chunks={}: median {:.3} ms mean {mean:.3} ms p90 {:.3} ms, spawned {spawned}",
+            "players={count} mobs={mobs} chunks={}: median {:.3} ms mean {mean:.3} ms p90 {:.3} ms p99 {:.3} ms, spawned {spawned} signature={:016x} instructions={instructions}",
             region.chunks.loaded_positions().len(),
             samples[samples.len() / 2] as f64 / 1e6,
             samples[samples.len() * 9 / 10] as f64 / 1e6,
+            samples[(samples.len() * 99).div_ceil(100) - 1] as f64 / 1e6,
+            signature.finish(),
         );
     }
 }

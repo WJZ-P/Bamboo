@@ -342,6 +342,7 @@ impl World {
             }
             Inbound::WhitelistReload(_)
             | Inbound::ConsoleCommand(_)
+            | Inbound::Management(_)
             | Inbound::RconCommand(..)
             | Inbound::Shutdown => Source::Master,
         };
@@ -498,7 +499,7 @@ impl World {
                 if !self.islands.all_parked() {
                     return wait(Inbound::WhitelistReload(reload));
                 }
-                self.master.global.admin.whitelist = reload.entries;
+                self.master.global.admin.reload_whitelist(reload.entries);
                 let home = self.islands.template().unwrap_or(HOME_REGION);
                 self.on_master(home, Borrow::All, |global, region| {
                     crate::command::admin::after_reload(global, region);
@@ -517,6 +518,39 @@ impl World {
                     && crate::dev_restart::is_command(&line) =>
             {
                 self.request_dev_restart();
+                Ok(())
+            }
+            Inbound::Management(request) => {
+                if !self.islands.all_parked() {
+                    return wait(Inbound::Management(request));
+                }
+                let crate::management::Request {
+                    method,
+                    argument,
+                    reply,
+                } = *request;
+                let response = self.on_master(HOME_REGION, Borrow::All, |global, region| {
+                    crate::management::call(global, region, method, &argument)
+                });
+                if method == "serversettings/max_players/set"
+                    && let Ok(value) = &response
+                    && let Some(limit) = value.as_i64().and_then(|n| i32::try_from(n).ok())
+                {
+                    self.master.hybrid.max_players = limit;
+                    for island in self.islands.parked_mut() {
+                        island.region.max_players = limit;
+                    }
+                }
+                if method == "server/save"
+                    && response.is_ok()
+                    && let Some(service) = &mut self.master.global.management
+                    && let Some(crate::save_session::SaveCommand::SaveAll { source, .. }) =
+                        self.master.global.save_requests.last_mut()
+                {
+                    *source = service.save(reply);
+                } else {
+                    reply(response);
+                }
                 Ok(())
             }
             command @ (Inbound::ConsoleCommand(_) | Inbound::RconCommand(..)) => {
@@ -575,6 +609,10 @@ impl World {
                 | PlayRequest::SetGameRule { .. }
                 | PlayRequest::SetStructureBlock(_)
                 | PlayRequest::JigsawGenerate { .. }
+        ) || matches!(
+            request,
+            PlayRequest::TestInstanceBlockAction(action)
+                if !crate::test_block_editor::is_query(action.action)
         )
     }
 
@@ -591,6 +629,7 @@ impl World {
                 Held::Join(pending) => pending.lookup_rider_anger,
                 Held::Message(message) => match &**message {
                     Inbound::ConsoleCommand(_)
+                    | Inbound::Management(_)
                     | Inbound::RconCommand(..)
                     | Inbound::WhitelistReload(_) => true,
                     Inbound::Request {
@@ -1100,6 +1139,28 @@ impl World {
         }
     }
 
+    // 普通轮和追赶都只在等岛时借出。落地和下一次发岛要用真宿主，提前退出也先收回。
+    // Both rounds and catch-up lend only while waiting. Recall even on early
+    // exit, before landing or dispatching the next island needs the real host.
+    fn wait_with_director(&mut self, first: bool) -> ControlFlow<(), Vec<RegionId>> {
+        let threaded = self.directors.iter().any(|(_, runtime)| runtime.is_some());
+        if threaded {
+            self.lend_director();
+        }
+        let wait = scope(if first {
+            "tick.catch_up_wait"
+        } else {
+            "tick.await_islands"
+        });
+        let flow = self.await_islands(self.master.hybrid.deadline, first);
+        drop(wait);
+        if threaded {
+            let _recall = scope("tick.recall_wait");
+            self.recall_director();
+        }
+        flow
+    }
+
     /// 等岛交回：等到没有还在等的岛、或者到 `deadline`；`first` 为真时回来一个就返回。
     /// 回来的岛放回槽位，返回它们的编号。没有截止时间（直接调 `World::tick`）时一直等，
     /// 每隔一段报告一次；收到关服请求之后再等 `island_stop_timeout`，还不回来就关服
@@ -1132,7 +1193,7 @@ impl World {
                 None => ISLAND_WAIT_SLICE,
             };
             let pool = self.master.pool.as_mut().expect("分离驱动一定有线程池");
-            match pool.wait(slice) {
+            match pool.wait_for_tick(slice) {
                 Wait::Back(back) => {
                     ids.extend(self.seat(*back, Some(began)));
                     continue;
@@ -1224,21 +1285,7 @@ impl World {
         self.master.director_step(&mut IslandAccess::Away);
         drop(step);
         let master_done = Instant::now();
-        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回 / 落座、不碰宿主，借给
-        // Director 线程推进流水线。第 ③ 段落地（在 `finish_tick`）要用宿主，所以
-        // `await_islands` 一回来就收回；第 ④ 段 `catch_up` 第一版不借。
-        // W2 island wait: islands run on tick threads and the master only
-        // waits / seats them here, so lend the host to the Director thread.
-        // Part 3 landing (`finish_tick`) needs the host, so recall as soon as
-        // `await_islands` returns; part 4 `catch_up` does not lend (v1).
-        self.lend_director();
-        let deadline = self.master.hybrid.deadline;
-        let wait = scope("tick.await_islands");
-        let flow = self.await_islands(deadline, false);
-        drop(wait);
-        let recall = scope("tick.recall_wait");
-        self.recall_director();
-        drop(recall);
+        let flow = self.wait_with_director(false);
         let resumed = Instant::now();
         if flow.is_break() {
             return ControlFlow::Break(());
@@ -1291,9 +1338,7 @@ impl World {
             // 追赶时等岛的时间也不算主控干活（`master_busy`）。
             // Waiting for islands while catching up is not master work either.
             let waiting = Instant::now();
-            let catch_up_wait = scope("tick.catch_up_wait");
-            let ids = self.await_islands(deadline, true)?;
-            drop(catch_up_wait);
+            let ids = self.wait_with_director(true)?;
             self.master.island_wait += waiting.elapsed();
             self.land_seated(ids);
         }
@@ -1350,6 +1395,9 @@ impl World {
     /// Autosave: every online player plus `level.dat` and `data/` (enqueue
     /// only). Waits for every island.
     pub(super) fn autosave(&mut self) {
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/saving", None);
+        }
         crate::plugin::world_events::save(
             &mut self.master.global,
             mc_bamboo_plugin::abi::SAVE_AUTO,
@@ -1362,12 +1410,21 @@ impl World {
         self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
-            save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
+            save.encode_saves(
+                &master.global,
+                &raid_tables,
+                crate::admin::now_millis(),
+                Some((&master.host, false)),
+            )
         });
         match files {
             Some(Ok(files)) => self.master.host.submit_file_writes(files),
             Some(Err(error)) => warn!(%error, "could not encode level data for autosave"),
             None => {}
+        }
+        self.master.host.check_disk_space();
+        if let Some(service) = &self.master.global.management {
+            service.notify("server/saved", None);
         }
     }
 

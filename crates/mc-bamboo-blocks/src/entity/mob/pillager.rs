@@ -4,17 +4,16 @@
 //! （`LongDistancePatrolGoal`）、巡逻途中先原地对峙再进攻（`HoldGroundAttackGoal`）。
 //! 生成时主手一把弩，三百分之一带穿透 I；队长头上戴必掉的灾厄旗帜。
 //!
-//! 袭击不在范围内：`Raider` 注册的四个袭击目标只占着注册顺序（`canUse` 恒假、不取
-//! 随机数），`Wave` / `CanJoinRaid` / `RaidId` 只当存档数据；五格背包也供命令访问。
+//! `Raider` 注册的四个袭击目标（夺旗、去袭击、穿村、庆祝）见 [`super::raider`]，
+//! `Wave` / `CanJoinRaid` / `RaidId` 存档；五格背包也供命令访问。
 //!
 //! Pillager: vanilla `PatrollingMonster` → `Raider` → `AbstractIllager` → `Pillager`. Its
 //! own behaviour: the crossbow (`RangedCrossbowAttackGoal`: 25 ticks to load, 20–39 more
 //! before firing), patrols (`LongDistancePatrolGoal`) and the stand-off before a patrol
 //! attacks (`HoldGroundAttackGoal`). It spawns with a crossbow, Piercing I one time in
-//! 300, and a leader wears an always-dropped ominous banner. Raids are out of scope: the
-//! four `Raider` raid goals only keep their registration slots (`canUse` is false and
-//! draws nothing). `Wave` / `CanJoinRaid` / `RaidId` are stored data only. Commands
-//! can also access the five-slot inventory.
+//! 300, and a leader wears an always-dropped ominous banner. The four `Raider` raid
+//! goals live in [`super::raider`]; `Wave` / `CanJoinRaid` / `RaidId` are saved.
+//! Commands can also access the five-slot inventory.
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{items, registries::attribute};
@@ -194,7 +193,7 @@ pub(super) fn targets() -> GoalSelector {
 pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity, reason: SpawnReason) {
     let special = ((BlockView::effective_difficulty(world, entity.block_position()) - 2.0) / 2.0)
         .clamp(0.0, 1.0);
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         mob.equipment
             .set(EquipmentSlot::MainHand, ItemStack::new(items::CROSSBOW, 1));
@@ -216,7 +215,7 @@ pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity, reason:
 fn enchant_spawned_weapon(
     world: &World<'_>,
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     special: f32,
 ) {
     if random.next_float() < 0.25 * special {
@@ -229,7 +228,16 @@ fn enchant_spawned_weapon(
     if random.next_int(300) == 0 {
         let mut stack = mob.equipment.get(EquipmentSlot::MainHand).clone();
         if stack.item == items::CROSSBOW {
-            add_piercing(&mut stack);
+            if let Some(providers) = world.level().enchantment_providers() {
+                providers.apply(
+                    "minecraft:pillager_spawn_crossbow",
+                    &mut stack,
+                    special,
+                    random,
+                );
+            } else {
+                add_piercing(&mut stack);
+            }
             mob.equipment.set(EquipmentSlot::MainHand, stack);
         }
     }
@@ -258,13 +266,7 @@ fn add_piercing(stack: &mut ItemStack) {
 }
 
 fn enchantment_id(name: &str) -> Option<i32> {
-    mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")?
-        .entries
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+    crate::enchantment::id(name)
 }
 
 /// `Pillager.applyRaidBuffs`：抽一次 `nextFloat` 和 `Raid.getEnchantOdds()` 比，
@@ -274,7 +276,13 @@ fn enchantment_id(name: &str) -> Option<i32> {
 /// `Pillager.applyRaidBuffs`: draw `nextFloat` once against `getEnchantOdds()`; a
 /// hit replaces the crossbow with Quick Charge only past the easy waves
 /// (`wave > 5` gives II, otherwise I). Nothing is swapped otherwise.
-pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave: i32) {
+pub(crate) fn apply_raid_buffs(
+    me: &mut Entity,
+    mob: &mut Mob,
+    enchant_odds: f32,
+    wave: i32,
+    providers: Option<(&dyn crate::enchantment::EnchantmentProviders, f32)>,
+) {
     if me.random.next_float() > enchant_odds {
         return;
     }
@@ -286,7 +294,16 @@ pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32
         return;
     };
     let mut crossbow = ItemStack::new(items::CROSSBOW, 1);
-    super::raider::add_enchantment(&mut crossbow, "minecraft:quick_charge", level);
+    if let Some((providers, special)) = providers {
+        let key = if wave > 5 {
+            "minecraft:raid/pillager_post_wave_5"
+        } else {
+            "minecraft:raid/pillager_post_wave_3"
+        };
+        crate::enchantment::apply_for_entity(providers, key, &mut crossbow, special, me);
+    } else {
+        super::raider::add_enchantment(&mut crossbow, "minecraft:quick_charge", level);
+    }
     mob.equipment.set(EquipmentSlot::MainHand, crossbow);
 }
 

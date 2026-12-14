@@ -223,7 +223,18 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
     };
     let script: Vec<(u64, Act)> = vec![
         (1, Act::Command(0, "gamemode creative @a")),
-        (2, Act::Command(1, "give @a minecraft:stone 3")),
+        // 放东西用 `/loot give`（官方只 `Inventory.add`）：`/give` 照官方每堆从岛的音效种子源取数、
+        // 丢假物品，多岛时各岛的随机源和实体种子本来就和对照的不同（计划 3.3），逐字节比不了。
+        // 跨岛的 `/give` 由 `island_command_tests` 和 `command_dims_tests` 看。
+        // Items arrive through `/loot give` (vanilla only calls `Inventory.add`): `/give` draws
+        // from the island's sound seed source and drops a fake item per stack like vanilla,
+        // and island random sources and entity seeds differ from the control's by design
+        // (plan 3.3), so it cannot be compared byte for byte. `island_command_tests` and
+        // `command_dims_tests` cover `/give` across islands.
+        (
+            2,
+            Act::Command(1, "loot give @a loot minecraft:blocks/cobblestone"),
+        ),
         (3, Act::Command(2, "tellraw @a {\"text\":\"hi\"}")),
         (4, Act::Chat(2, "hello everyone")),
         (5, Act::Console("say from the console")),
@@ -231,9 +242,12 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         (7, Act::Command(1, "msg {g2} psst")),
         (8, Act::Command(2, "gamemode survival {g0}")),
         (9, Act::Command(0, "time set 1000")),
-        (10, Act::Console("give {g2} minecraft:dirt 2")),
+        (
+            10,
+            Act::Console("loot give {g2} loot minecraft:blocks/dirt"),
+        ),
         (11, Act::Join("late")),
-        (13, Act::Command(1, "clear @a minecraft:stone")),
+        (13, Act::Command(1, "clear @a minecraft:cobblestone")),
         (15, Act::Leave(2)),
         (16, Act::Chat(0, "bye")),
         (18, Act::Command(0, "list")),
@@ -1182,6 +1196,72 @@ fn data_position_in_an_unloaded_chunk_is_hidden_until_the_chunk_loads() {
     });
 }
 
+/// 命令从乘客岛发出。首次定位之前原区块从未入表提升到只入表、未进模拟距离。
+/// Issue the command on the passenger island. Promote the old chunk to listed
+/// outside simulation range before the first positioning.
+#[test]
+fn riding_mob_crosses_after_the_source_chunk_enters_the_tick_list() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let destination = h.world.islands.island_of_player(new.id).unwrap();
+            h.world.islands.get_mut(destination).unwrap().entity_threads = threads;
+            let (cow, uuid) = spawn_tracked_cow(&mut h, &old);
+            let origin = h
+                .player_region(&old)
+                .entities
+                .public_at(cow)
+                .unwrap()
+                .chunk_position();
+            let mut horse = Entity::by_mob_type(MobType::Horse, h.player(&new).position());
+            horse.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            let region = h.player_region(&new);
+            let horse = region.entities.spawn(horse);
+            let mount = uuid::Uuid::from_bytes(region.entities.public_at(horse).unwrap().uuid);
+            let change = |loading| mc_bamboo_world::ticket::LevelChange {
+                pos: origin,
+                loading: (0, loading),
+                simulation: (0, 33),
+            };
+            h.player_region(&old)
+                .tick_levels
+                .level_changed(&[change(33)]);
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(format!("ride {uuid} mount {mount}")),
+            );
+            for _ in 0..4 {
+                h.tick();
+            }
+            let region = h.player_region(&new);
+            let rider = region.entities.public_at(cow).unwrap();
+            assert_eq!(rider.vehicle, Some(horse));
+            assert_eq!(rider.chunk_position(), origin);
+            assert!(!region.tick_levels.entity_listed(origin));
+            h.player_region(&old)
+                .tick_levels
+                .level_changed(&[change(31)]);
+            for _ in 0..4 {
+                h.tick();
+            }
+            let region = h.player_region(&new);
+            let rider = region.entities.public_at(cow).unwrap();
+            assert_eq!(rider.vehicle, Some(horse));
+            assert_eq!(
+                rider.chunk_position(),
+                region.entities.public_at(horse).unwrap().chunk_position()
+            );
+            assert!(region.tick_levels.rider_origins.is_empty());
+            assert!(!region.tick_levels.has_entity_ticking_status(origin));
+            assert!(!region.tick_levels.chunk_ticks_entities(origin));
+            h.shut_down();
+        }
+    });
+}
+
 /// 骑上别的岛的马时，生物和载具到载具的岛；传送乘客时按原版先下马。
 ///
 /// A mob mounting across islands goes with its mount; teleporting the passenger dismounts it.
@@ -1429,4 +1509,81 @@ fn entity_packet_ids(frames: Vec<Frame>, uid: i32) -> Vec<i32> {
             }
         })
         .collect()
+}
+
+/// 把主控执行命令和刷包放在两次岛刻之间，模拟收岛后才执行的传送。
+/// Run the command and flush between island ticks, as for a teleport held until hand-back.
+#[test]
+fn command_teleport_confirmed_before_the_next_island_tick() {
+    with_stack(|| {
+        for delay in [false, true] {
+            let mut server = Harness::new_islands(2, crate::island::recommended_island_threads());
+            let client = server.join_and_settle("Traveller");
+            let old = Vec3::new(625.5, 96.0, 0.5);
+            let target = Vec3::new(225.5, 96.0, 0.5);
+            server.move_to_position(&client, old);
+            region_of_player(&mut server.world, client.id)
+                .players
+                .get_mut(&client.id)
+                .unwrap()
+                .permission_level = 4;
+            server.request(&client, PlayRequest::unsigned_command("tp @s 225.5 96 0.5"));
+            assert!(server.world.process_inbox().is_continue());
+            let region = region_of_player(&mut server.world, client.id);
+            region.links.flush();
+            let frames = client.take_frames();
+            let mut positions = frames
+                .iter()
+                .filter(|f| f.id == clientbound::PLAYER_POSITION);
+            let mut reader = Reader::new(&positions.next().unwrap().body);
+            let id = reader.varint().unwrap();
+            assert_eq!(
+                Vec3::new(
+                    reader.f64().unwrap(),
+                    reader.f64().unwrap(),
+                    reader.f64().unwrap()
+                ),
+                target
+            );
+            assert!(positions.next().is_none());
+            let confirm = |id, pos: Vec3| PlayRequest::AcceptTeleportation {
+                id,
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+            let step = |position| PlayRequest::MovePlayer {
+                position: Some(position),
+                rotation: None,
+                on_ground: false,
+                horizontal_collision: false,
+            };
+            server.request(&client, confirm(id - 1, old));
+            server.request(&client, step(old));
+            server.client_tick_end(&client);
+            if delay {
+                server.tick();
+                let player = &region_of_player(&mut server.world, client.id).players[&client.id];
+                assert_eq!(player.teleport.awaiting_position, Some(target));
+                assert_eq!(player.position(), target);
+            }
+            server.request(&client, confirm(id, target));
+            let next = Vec3::new(225.75, 96.0, 0.5);
+            server.request(&client, step(next));
+            server.tick();
+            assert!(!client.is_closed());
+            assert!(
+                !client
+                    .take_frames()
+                    .iter()
+                    .any(|f| f.id == clientbound::PLAYER_POSITION),
+                "不能把确认落点当作移动了 -400 格"
+            );
+            let player = &region_of_player(&mut server.world, client.id).players[&client.id];
+            assert_eq!(player.teleport.awaiting_position, None);
+            assert_eq!(player.position(), next);
+        }
+    });
 }

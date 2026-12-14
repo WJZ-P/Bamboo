@@ -15,7 +15,7 @@ pub use replay::*;
 use mc_bamboo_blocks::{
     World,
     entity::{
-        Entity,
+        Entities, Entity, KindPublic,
         mob::{
             MobType,
             effects::EffectInstance,
@@ -33,7 +33,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos, Vec3, mth};
 use mc_bamboo_data::{gamerules::RAIDS, registries::mob_effect, sounds};
 use mc_bamboo_protocol::{
     packet::play::{BossAction, BossEvent, GameMode, Sound},
-    text::{Component, TranslateArg},
+    text::Component,
 };
 use mc_bamboo_world::poi::{Occupancy, PoiRecord, is_village_type};
 use uuid::Uuid;
@@ -57,16 +57,26 @@ fn bar_name(name: mc_bamboo_blocks::entity::raid::RaidBarName, remaining: i32) -
         Name::Victory => "event.minecraft.raid.victory.full",
         Name::Defeat => "event.minecraft.raid.defeat.full",
     };
-    let base = Component::translate(key, []);
-    if name == Name::RaidersRemaining {
-        base.extra(Component::text(" - "))
-            .extra(Component::translate(
-                "event.minecraft.raid.raiders_remaining",
-                [TranslateArg::from(remaining)],
-            ))
-    } else {
-        base
+    if name != Name::RaidersRemaining {
+        return Component::translate(key, []);
     }
+    // 保留网络 NBT 的键序和混合列表里的字面字符串。
+    // Preserve network NBT key order and the literal in the mixed list.
+    use mc_bamboo_nbt::Tag;
+    let count = Tag::Compound(vec![
+        ("with".into(), Tag::List(vec![Tag::Int(remaining)])),
+        (
+            "translate".into(),
+            Tag::String("event.minecraft.raid.raiders_remaining".into()),
+        ),
+    ]);
+    Component::trusted(Tag::Compound(vec![
+        (
+            "extra".into(),
+            Tag::List(vec![Tag::String(" - ".into()), count]),
+        ),
+        ("translate".into(), Tag::String(key.into())),
+    ]))
 }
 
 /// bossbar 的 add 包。
@@ -225,45 +235,53 @@ fn stop_bar(raid: &mut Raid, out: &mut Vec<(PlayerId, Vec<u8>)>) {
     raid.status = RaidStatus::Stopped;
 }
 
-/// 首波刷出时的号角：`ClientboundSoundPacket(RAID_HORN, NEUTRAL, 64, 1, seed)`。
-fn raid_horn(region: &Region, pos: BlockPos) -> Vec<u8> {
-    let sound = Sound {
+/// 每波刷出时的号角：`ClientboundSoundPacket(RAID_HORN, NEUTRAL, 64, 1, seed)`。
+fn raid_horn(pos: BlockPos, listener: Vec3, watching: bool, seed: i64) -> Option<Sound> {
+    let dx = f64::from(pos.x) + 0.5 - listener.x;
+    let dz = f64::from(pos.z) + 0.5 - listener.z;
+    let distance = (dx * dx + dz * dz).sqrt();
+    if distance > 64.0 && !watching {
+        return None;
+    }
+    // 同一水平位置时，官方把两个 NaN 坐标编码为 0。
+    // At zero horizontal distance both NaN coordinates encode as zero.
+    let scale = 13.0 / distance;
+    Some(Sound {
         sound: i32::from(sounds::sound_event("minecraft:event.raid.horn")),
         inline: None,
         source: sounds::NEUTRAL,
-        x: f64::from(pos.x),
-        y: f64::from(pos.y),
-        z: f64::from(pos.z),
+        x: listener.x + scale * dx,
+        y: listener.y,
+        z: listener.z + scale * dz,
         volume: 64.0,
         pitch: 1.0,
-        seed: region.sound_seed_generator.source().next_long(),
-    };
-    encode_frames(&sound)
+        seed,
+    })
 }
 
 /// `BadOmenMobEffect.applyEffectTick`：玩家带不祥之兆时每刻调用。进村、非和平、
 /// 非旁观、且附近袭击没到不祥等级上限时，转成 600 刻的袭击之兆并记下村庄坐标，
-/// 移除不祥之兆。`amplifier` 是当前 BAD_OMEN 的等级，转换后沿用。
+/// 返回是否因新增效果而中断本刻的迭代。
 ///
 /// Vanilla `BadOmenMobEffect.applyEffectTick`: called every tick while BAD_OMEN
 /// is active. On village entry (non-peaceful, non-spectator, and no nearby raid
 /// at the max omen level) convert to a 600-tick RAID_OMEN, record the village
-/// position and remove BAD_OMEN. `amplifier` is carried over.
-pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) {
+/// position and report whether insertion interrupted the current iteration.
+pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) -> bool {
     let Some((spectator, pos)) = region.players.get(&id).map(|player| {
         (
             player.game_mode == GameMode::Spectator,
             BlockPos::containing(player.position()),
         )
     }) else {
-        return;
+        return false;
     };
     if spectator || region.global.difficulty as i32 == DIFFICULTY_PEACEFUL {
-        return;
+        return false;
     }
     // `ServerLevel.isVillage(pos)` = `sectionsToVillage <= 1`。
     if !region.poi.is_close_to_village(pos, 1) {
-        return;
+        return false;
     }
     // `ServerLevel.getRaidAt(pos)`；已有且满级的袭击不再吸收不祥之兆。
     if let Some(raid_id) = region
@@ -272,15 +290,22 @@ pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) 
         && let Some(raid) = region.raids.raids.get(&raid_id)
         && raid.raid_omen_level >= MAX_RAID_OMEN_LEVEL
     {
-        return;
+        return false;
     }
+    let inserted = !region.players[&id].effects.has(mob_effect::RAID_OMEN);
     let converted = EffectInstance::with_amplifier(mob_effect::RAID_OMEN, 600, amplifier);
     crate::player_effects::give(region, id, converted);
-    // `applyEffectTick` 返回 false 会立刻移除本效果。
-    crate::player_effects::clear(region, id, Some(mob_effect::BAD_OMEN));
+    // 首次插入使 tickEffects 的迭代器失效，remove 抛出的异常被捕获。
+    // 下一刻更新已有条目才会成功移除不祥之兆。
+    // The first insertion invalidates the iterator. tickEffects catches the failed
+    // remove, which succeeds on the next tick when the entry already exists.
+    if !inserted {
+        crate::player_effects::clear(region, id, Some(mob_effect::BAD_OMEN));
+    }
     if let Some(player) = region.players.get_mut(&id) {
         player.raid_omen_position = Some(pos);
     }
+    inserted
 }
 
 /// `RaidOmenMobEffect.applyEffectTick`：袭击之兆倒计时最后一刻调用。用记下的
@@ -293,6 +318,7 @@ pub(crate) fn raid_omen_expire(region: &mut Region, id: PlayerId, amplifier: i32
     let Some(pos) = region
         .players
         .get(&id)
+        .filter(|player| player.game_mode != GameMode::Spectator)
         .and_then(|player| player.raid_omen_position)
     else {
         return;
@@ -405,7 +431,7 @@ pub(crate) fn tick(region: &mut Region) {
     let mut plans = Vec::new();
     let mut rewards: Vec<([u8; 16], i32)> = Vec::new();
     let mut frames: Vec<(PlayerId, Vec<u8>)> = Vec::new();
-    let mut horns: Vec<(BlockPos, i32)> = Vec::new();
+    let mut horns: Vec<(i32, BlockPos, i64)> = Vec::new();
     let active: Vec<(i32, BlockPos)> = raids
         .raids
         .iter()
@@ -436,17 +462,28 @@ pub(crate) fn tick(region: &mut Region) {
     let effects = if plans.is_empty() {
         Vec::new()
     } else {
+        let data = region
+            .global
+            .data
+            .enchantment_providers()
+            .map(|_| std::sync::Arc::clone(&region.global.data));
+        let providers = data.as_ref().and_then(|data| data.enchantment_providers());
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         let mut spawned = Vec::new();
         for plan in &plans {
-            let members = spawn_group(&mut world, plan);
-            spawned.push((plan.raid_id, plan.wave, members));
+            let (members, leader) = spawn_group(&mut world, plan, providers);
+            spawned.push((plan.raid_id, plan.wave, members, leader));
         }
         let fx = world.into_effects();
-        for (raid_id, wave, members) in spawned {
+        for (raid_id, wave, members, leader) in spawned {
             let health: f32 = members.iter().map(|(_, hp)| *hp).sum();
             if let Some(raid) = raids.raids.get_mut(&raid_id) {
+                // `setLeader(wave, raider)` 在 `joinRaid` 之前：队长先进 `groupToLeaderMap`。
+                // `setLeader(wave, raider)` runs before `joinRaid`.
+                if let Some(leader) = leader {
+                    raid.leaders.insert(wave, leader);
+                }
                 for (uid, hp) in members {
                     raid.add_wave_mob(wave, uid, hp, true);
                 }
@@ -462,12 +499,15 @@ pub(crate) fn tick(region: &mut Region) {
     raids.raids.retain(|_, raid| !raid.is_stopped());
     region.raids = raids;
     crate::interaction::send_effects(region, None, &effects);
-    // 首波号角：按官方 `playSound` 对附近玩家发一份 seed 相同的包。
-    for (pos, _) in horns {
-        let frame = raid_horn(region, pos);
-        for id in region.players.keys() {
-            if region.links.is_open(*id) {
-                region.links.send_frames(*id, &frame);
+    for (raid_id, pos, seed) in horns {
+        let raid = region.raids.raids.get(&raid_id);
+        for (&id, player) in &region.players {
+            if !region.links.is_open(id) {
+                continue;
+            }
+            let watching = raid.is_some_and(|r| r.boss_players.binary_search(&id.0).is_ok());
+            if let Some(sound) = raid_horn(pos, player.position(), watching, seed) {
+                region.links.send(id, &sound);
             }
         }
     }
@@ -492,7 +532,7 @@ fn step_one(
     plans: &mut Vec<SpawnPlan>,
     rewards: &mut Vec<([u8; 16], i32)>,
     frames: &mut Vec<(PlayerId, Vec<u8>)>,
-    horns: &mut Vec<(BlockPos, i32)>,
+    horns: &mut Vec<(i32, BlockPos, i64)>,
 ) {
     if raid.status == RaidStatus::Ongoing {
         let was_active = raid.active;
@@ -528,9 +568,15 @@ fn step_one(
         let alive = raid.total_raiders();
         if alive == 0 && raid.has_more_waves() {
             if raid.cooldown_ticks > 0 {
-                // 官方：波次位置缺失且 cooldown%5==0，或已有位置但不再实体 tick，
-                // 都重新找一次位置。这里只判前者（后者的区块档位还没建模）。
-                if raid.wave_spawn_pos.is_none() && raid.cooldown_ticks % 5 == 0 {
+                // 官方：波次位置缺失且 cooldown%5==0，或已有位置但不再实体 tick
+                // （`isPositionEntityTicking`），都重新找一次位置。
+                // Vanilla re-finds the spot when it is missing and cooldown%5==0, or when
+                // the stored one is no longer entity-ticking (`isPositionEntityTicking`).
+                let refind = match raid.wave_spawn_pos {
+                    None => raid.cooldown_ticks % 5 == 0,
+                    Some(pos) => !position_entity_ticking(view, pos),
+                };
+                if refind {
                     raid.wave_spawn_pos = find_random_spawn_pos(view, raid);
                 }
                 if raid.cooldown_ticks == DEFAULT_PRE_RAID_TICKS || raid.cooldown_ticks % 20 == 0 {
@@ -551,7 +597,7 @@ fn step_one(
         }
         if raid.ticks_active % 20 == 0 {
             update_players(view, active, raid_id, raid, frames);
-            update_raiders(view, raid);
+            update_raiders(view, raid, frames);
             use mc_bamboo_blocks::entity::raid::RaidBarName as Name;
             let (name, remaining) = if (1..=2).contains(&alive) {
                 (Name::RaidersRemaining, alive)
@@ -582,7 +628,11 @@ fn step_one(
                     riders,
                 });
                 if !first_sound {
-                    horns.push((pos, raid_id));
+                    // playSound 从袭击随机源取 nextLong，会影响下一波的位置和人数。
+                    // The horn draws nextLong from the raid RNG before the next wave.
+                    let high = i64::from(raid.next_bits(32)) << 32;
+                    let seed = high.wrapping_add(i64::from(raid.next_bits(32)));
+                    horns.push((raid_id, pos, seed));
                     first_sound = true;
                 }
             } else {
@@ -700,18 +750,52 @@ fn spawn_group_plan(
     (members, riders)
 }
 
-/// 阶段 B：在世界里生成一波的实体，返回 (uid, 血量) 供回填名册。
+/// 阶段 B：在世界里生成一波的实体，返回 (uid, 血量) 供回填名册，以及这一波的队长。
 /// 第 5 波的劫掠兽在生成后紧接着生成一只掠夺者骑手并 `startRiding`。
-fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
+///
+/// 官方 `spawnGroup` 用 `EntitySpawnReason.EVENT` 生成（`finalizeSpawn` 不抽 6% 的队长）；
+/// 这一波第一只 `canBeLeader` 的袭击者（劫掠兽和女巫不行）先 `setPatrolLeader(true)`，再
+/// `setLeader(wave, raider)` 戴上灾厄旗帜（掉率 2.0）。骑手不参与选队长。
+///
+/// Phase B: spawn one wave and return (uid, health) for the roster plus the wave leader.
+/// Vanilla `spawnGroup` spawns with `EntitySpawnReason.EVENT` (no 6% leader roll in
+/// `finalizeSpawn`); the wave's first raider that `canBeLeader` (not ravagers or witches)
+/// gets `setPatrolLeader(true)` and then `setLeader(wave, raider)`, which puts on the ominous
+/// banner with drop chance 2.0. Riders never lead.
+fn spawn_group(
+    world: &mut World,
+    plan: &SpawnPlan,
+    providers: Option<&dyn mc_bamboo_blocks::enchantment::EnchantmentProviders>,
+) -> (Vec<(i32, f32)>, Option<i32>) {
     let mut out = Vec::new();
+    let mut leader = None;
     for (index, &mob) in plan.members.iter().enumerate() {
         let at = Vec3::new(
             f64::from(plan.pos.x) + 0.5,
             f64::from(plan.pos.y) + 1.0,
             f64::from(plan.pos.z) + 0.5,
         );
+        let buffs = providers.map(|providers| {
+            let difficulty = mc_bamboo_blocks::entity::ctx::BlockView::effective_difficulty(
+                world,
+                BlockPos::containing(at),
+            );
+            (providers, ((difficulty - 2.0) / 2.0).clamp(0.0, 1.0))
+        });
         let mut entity = world.prepare_entity(Entity::by_mob_type(mob, at));
-        finalize_spawn(world, mob, &mut entity, SpawnReason::Natural);
+        let leads = leader.is_none() && !matches!(mob, MobType::Ravager | MobType::Witch);
+        if leads {
+            entity.with_mob(|_, mob| {
+                mob.raider.patrol_leader = true;
+                mob.equipment.set(
+                    mc_bamboo_protocol::packet::play::EquipmentSlot::Head,
+                    mc_bamboo_blocks::entity::mob::raider::ominous_banner(),
+                );
+                mob.equipment
+                    .set_drop_chance(mc_bamboo_protocol::packet::play::EquipmentSlot::Head, 2.0);
+            });
+        }
+        finalize_spawn(world, mob, &mut entity, SpawnReason::Event);
         let health = entity.kind.mob().map_or(0.0, |m| m.health);
         let uid = world.add_prepared_entity_with_reason(
             entity,
@@ -720,7 +804,17 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
         if uid < 0 {
             continue;
         }
-        join_mob(world, uid, plan.raid_id, plan.wave, plan.enchant_odds);
+        if leads {
+            leader = Some(uid);
+        }
+        join_mob(
+            world,
+            uid,
+            plan.raid_id,
+            plan.wave,
+            plan.enchant_odds,
+            buffs,
+        );
         out.push((uid, health));
         for &(vehicle_index, rider) in &plan.riders {
             if vehicle_index != index {
@@ -735,7 +829,7 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
                 f64::from(plan.pos.z) + 0.5,
             );
             let mut rider_entity = world.prepare_entity(Entity::by_mob_type(rider, rider_pos));
-            finalize_spawn(world, rider, &mut rider_entity, SpawnReason::Natural);
+            finalize_spawn(world, rider, &mut rider_entity, SpawnReason::Event);
             let rider_health = rider_entity.kind.mob().map_or(0.0, |m| m.health);
             let rider_uid = world.add_prepared_entity_with_reason(
                 rider_entity,
@@ -744,7 +838,14 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             if rider_uid < 0 {
                 continue;
             }
-            join_mob(world, rider_uid, plan.raid_id, plan.wave, plan.enchant_odds);
+            join_mob(
+                world,
+                rider_uid,
+                plan.raid_id,
+                plan.wave,
+                plan.enchant_odds,
+                buffs,
+            );
             world.with_entity_mut(rider_uid, &mut |rider_entity| {
                 rider_entity.position = rider_pos;
                 rider_entity.old_position = rider_pos;
@@ -759,7 +860,7 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             out.push((rider_uid, rider_health));
         }
     }
-    out
+    (out, leader)
 }
 
 /// `Raid.joinRaid` 里写回实体的那部分：登记 `RaidId`、波次、能加入袭击、清零离队
@@ -767,32 +868,67 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
 ///
 /// The entity-side half of `Raid.joinRaid`: record the `RaidId` and wave, allow
 /// joining, reset the outside-raid timer and apply the wave enchantment.
-fn join_mob(world: &mut World, uid: i32, raid_id: i32, wave: i32, enchant_odds: f32) {
+fn join_mob(
+    world: &mut World,
+    uid: i32,
+    raid_id: i32,
+    wave: i32,
+    enchant_odds: f32,
+    providers: Option<(
+        &dyn mc_bamboo_blocks::enchantment::EnchantmentProviders,
+        f32,
+    )>,
+) {
     world.with_entity_mut(uid, &mut |entity| {
         entity.with_mob(|me, mob| {
             mob.raider.raid_id = Some(raid_id);
             mob.raider.wave = wave;
             mob.raider.can_join_raid = true;
             mob.raider.ticks_outside_raid = 0;
-            mc_bamboo_blocks::entity::mob::raider::apply_raid_buffs(me, mob, enchant_odds, wave);
+            mc_bamboo_blocks::entity::mob::raider::apply_raid_buffs_in(
+                me,
+                mob,
+                enchant_odds,
+                wave,
+                providers,
+            );
         });
     });
 }
 
 /// `updateRaiders`：每 20 刻清掉已移除 / 离中心太远的袭击者（其余离队条件
 /// 依赖 Raider 上的 `noActionTime` / `ticksOutsideRaid`，后续补）。
-fn update_raiders(view: &Region, raid: &mut Raid) {
+fn update_raiders(view: &Region, raid: &mut Raid, frames: &mut Vec<(PlayerId, Vec<u8>)>) {
     let center = raid.center;
-    for members in raid.raiders.values_mut() {
+    let mut changed = false;
+    for (&wave, members) in &mut raid.raiders {
         members.retain(|uid| {
-            view.entities.public_at(*uid).is_some_and(|public| {
-                !public.removed && {
-                    let dx = public.position.x - f64::from(center.x);
-                    let dz = public.position.z - f64::from(center.z);
-                    dx * dx + dz * dz < RAID_REMOVAL_THRESHOLD_SQR
+            let unloaded = raid.unloaded_raiders.remove(uid);
+            let health = if let Some(public) = view.entities.public_at(*uid) {
+                let pos = public.block_position();
+                let dx = f64::from(pos.x) - f64::from(center.x);
+                let dy = f64::from(pos.y) - f64::from(center.y);
+                let dz = f64::from(pos.z) - f64::from(center.z);
+                if !public.removed && dx * dx + dy * dy + dz * dz < RAID_REMOVAL_THRESHOLD_SQR {
+                    return true;
                 }
-            })
+                match &public.kind {
+                    KindPublic::Mob(mob) => mob.health,
+                    _ => 0.0,
+                }
+            } else {
+                unloaded.map_or(0.0, |(_, health)| health)
+            };
+            if raid.leaders.get(&wave) == Some(uid) {
+                raid.leaders.remove(&wave);
+            }
+            raid.total_health -= health;
+            changed = true;
+            false
         });
+    }
+    if changed {
+        set_progress(raid, roster_progress(raid, &view.entities), frames);
     }
 }
 
@@ -842,12 +978,37 @@ fn find_random_spawn_pos(view: &Region, raid: &mut Raid) -> Option<BlockPos> {
                 }
             }
         }
-        if !loaded {
+        if !loaded || !position_entity_ticking(view, pos) {
+            continue;
+        }
+        // 劫掠兽的 `ON_GROUND` 落点，或者雪层上的空气。
+        // The ravager's `ON_GROUND` spot, or air on snow layers.
+        let state =
+            |pos: BlockPos| mc_bamboo_blocks::BlockState(view.chunks.block(pos).unwrap_or(0));
+        let within_border = view.global.world_border.is_within_bounds_pos(pos);
+        if !mc_bamboo_blocks::entity::mob::natural::raid_spawn_position_ok(
+            within_border,
+            state(pos.below()),
+            state(pos),
+            state(pos.above()),
+        ) {
             continue;
         }
         return Some(pos);
     }
     None
+}
+
+/// `ServerLevel.isPositionEntityTicking`：实体分区能 tick（区块到了 `ENTITY_TICKING`），
+/// 且在模拟距离里（`inEntityTickingRange`）。
+///
+/// `ServerLevel.isPositionEntityTicking`: the entity section can tick (the chunk reached
+/// `ENTITY_TICKING`) and it is within the simulation distance (`inEntityTickingRange`).
+fn position_entity_ticking(view: &Region, pos: BlockPos) -> bool {
+    let chunk = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+    view.chunks.is_loaded(chunk)
+        && view.tick_levels.has_entity_ticking_status(chunk)
+        && view.tick_levels.chunk_ticks_entities(chunk)
 }
 
 /// 胜利分支：给英雄（按 UUID 找在线玩家）加 HERO_OF_THE_VILLAGE。
@@ -904,6 +1065,50 @@ pub(crate) fn set_leader(region: &mut Region, id: i32, wave: i32, leader: i32) {
     }
 }
 
+/// 官方名册保留卸载的对象到清点时，区块交还时只记下还要用的两项。
+/// Retain the two fields still needed from a removed raider until the next sweep.
+pub(crate) fn remember_unloaded_raider(
+    raids: &mut mc_bamboo_blocks::entity::raid::Raids,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+) {
+    if let mc_bamboo_blocks::entity::KindState::Mob(mob) = &row.state.kind
+        && let Some(id) = mob.raider.raid_id
+        && let Some(raid) = raids.raids.get_mut(&id)
+        && raid
+            .raiders
+            .get(&mob.raider.wave)
+            .is_some_and(|members| members.contains(&row.public.uid))
+        && let KindPublic::Mob(public) = &row.public.kind
+    {
+        raid.unloaded_raiders
+            .insert(row.public.uid, (row.public.uuid, public.health));
+    }
+}
+
+fn roster_progress(raid: &Raid, entities: &Entities) -> f32 {
+    let mut living = 0.0;
+    for &uid in raid.raiders.values().flatten() {
+        if let Some(public) = entities.public_at(uid)
+            && let KindPublic::Mob(mob) = &public.kind
+        {
+            living += mob.health;
+        } else if let Some((_, health)) = raid.unloaded_raiders.get(&uid) {
+            living += health;
+        }
+    }
+    raid.bossbar_progress(living)
+}
+
+fn publish_progress(raid: &mut Raid, entities: &Entities, links: &mut crate::links::Links) {
+    let mut frames = Vec::new();
+    set_progress(raid, roster_progress(raid, entities), &mut frames);
+    for (id, frame) in frames {
+        if links.is_open(id) {
+            links.send_frames(id, &frame);
+        }
+    }
+}
+
 /// `Raider.readAdditionalSaveData` 里袭击那一段：读盘的袭击者按存档里的 `RaidId`
 /// 找到袭击，`addWaveMob(level, wave, this, false)` 登记回名册（不动总血量），
 /// 它是巡逻队长的话再 `setLeader`。袭击不在这张表里（已经结束）就什么都不做。
@@ -914,33 +1119,40 @@ pub(crate) fn set_leader(region: &mut Region, id: i32, wave: i32, leader: i32) {
 /// patrol leader, becomes the wave's leader. A raid no longer in the table (it
 /// is over) leaves nothing to do.
 pub(crate) fn rejoin_loaded_raider(
-    raids: &mut mc_bamboo_blocks::entity::raid::Raids,
+    region: &mut Region,
     raider: mc_bamboo_blocks::entity::LoadedRaider,
 ) {
-    let Some(raid) = raids.raids.get_mut(&raider.raid_id) else {
+    let Some(raid) = region.raids.raids.get_mut(&raider.raid_id) else {
         return;
     };
+    if let Some(public) = region.entities.public_at(raider.uid)
+        && let Some(members) = raid.raiders.get(&raider.wave)
+        && let Some(&old) = members.iter().find(|uid| {
+            raid.unloaded_raiders
+                .get(uid)
+                .is_some_and(|(uuid, _)| *uuid == public.uuid)
+        })
+    {
+        raid.remove_raider(raider.wave, old, 0.0, false);
+    }
     raid.add_wave_mob(raider.wave, raider.uid, 0.0, false);
+    publish_progress(raid, &region.entities, &mut region.links);
     if raider.patrol_leader {
         raid.leaders.insert(raider.wave, raider.uid);
     }
 }
 
-/// `Raider.die`：找到死者所在位置的活跃袭击，记英雄、从名册移除、清队长
-/// 旗帜的登记（`removeFromRaid(..., false)` 不扣总血量），再刷新血条进度。
+/// `Raider.die` 按当前袭击归属记英雄。波次生成点可能已在村庄查找半径之外。
 ///
-/// `Raider.die`: find the active raid at the death position, credit the killer
-/// as a hero, remove the raider from the roster / leader map (without
-/// subtracting `totalHealth`) and refresh the bar's progress.
-pub(crate) fn raider_died(region: &mut Region, uid: i32, position: Vec3, killer: Option<[u8; 16]>) {
-    let pos = BlockPos::containing(position);
-    let Some(raid_id) = region
-        .raids
-        .nearby_raid(pos, f64::from(VALID_RAID_RADIUS_SQR))
-    else {
-        return;
-    };
-    let Some(raid) = region.raids.raids.get_mut(&raid_id) else {
+/// Credit the raider's own raid. A wave can spawn outside the village lookup radius.
+pub(crate) fn raider_died(region: &mut Region, uid: i32, killer: Option<[u8; 16]>) {
+    let Some((raid, wave)) = region.raids.raids.values_mut().find_map(|raid| {
+        let wave = raid
+            .raiders
+            .iter()
+            .find_map(|(&wave, members)| members.contains(&uid).then_some(wave))?;
+        Some((raid, wave))
+    }) else {
         return;
     };
     if let Some(uuid) = killer {
@@ -951,27 +1163,11 @@ pub(crate) fn raider_died(region: &mut Region, uid: i32, position: Vec3, killer:
     //
     // Official `Raider.die` calls `removeFromRaid(level, raider, false)`:
     // `totalHealth` stays, and the bar's numerator falls with the survivors.
-    for &wave in raid.raiders.clone().keys() {
-        if raid.remove_raider(wave, uid, 0.0, false) {
-            break;
-        }
+    raid.remove_raider(wave, uid, 0.0, false);
+    if raid.leaders.get(&wave) == Some(&uid) {
+        raid.leaders.remove(&wave);
     }
-    if raid.leaders.values().any(|&leader| leader == uid) {
-        raid.leaders.retain(|_, leader| *leader != uid);
-    }
-    let living: f32 = raid
-        .raiders
-        .values()
-        .flatten()
-        .filter_map(|&member| {
-            let public = region.entities.public_at(member)?;
-            match &public.kind {
-                mc_bamboo_blocks::entity::KindPublic::Mob(mob) => Some(mob.health.max(0.0)),
-                _ => None,
-            }
-        })
-        .sum();
-    raid.boss_progress = raid.bossbar_progress(living);
+    publish_progress(raid, &region.entities, &mut region.links);
 }
 
 #[cfg(test)]
@@ -1071,7 +1267,16 @@ mod tests {
         let (mut region, id, _) = region_with_player();
         make_village(&mut region);
         give_bad_omen(&mut region, id, 2);
-        bad_omen_check(&mut region, id, 2);
+        assert!(bad_omen_check(&mut region, id, 2));
+        assert_eq!(
+            region.players[&id]
+                .effects
+                .get(mob_effect::BAD_OMEN)
+                .unwrap()
+                .duration,
+            120000
+        );
+        assert!(!bad_omen_check(&mut region, id, 2));
         let player = &region.players[&id];
         assert!(player.effects.has(mob_effect::RAID_OMEN));
         assert!(!player.effects.has(mob_effect::BAD_OMEN));
@@ -1184,6 +1389,46 @@ mod tests {
                 mc_bamboo_blocks::entity::KindPublic::Mob(_)
             ));
         }
+    }
+
+    /// 官方 `spawnGroup`：这一波第一只能当队长的袭击者 `setPatrolLeader(true)` 再
+    /// `setLeader(wave, raider)`，戴灾厄旗帜（掉率 2.0）、进 `groupToLeaderMap`；其余的
+    /// 用 `EVENT` 原因生成，不抽 6% 的队长，所以每波正好一个队长。
+    ///
+    /// Vanilla `spawnGroup`: the wave's first raider able to lead gets
+    /// `setPatrolLeader(true)` and `setLeader(wave, raider)` (ominous banner, drop chance 2.0,
+    /// `groupToLeaderMap`); the rest spawn with `EVENT` and roll no 6% leader, so each wave has
+    /// exactly one leader.
+    #[test]
+    fn each_wave_crowns_its_first_raider_with_the_ominous_banner() {
+        use mc_bamboo_protocol::packet::play::EquipmentSlot;
+        let (mut region, _id, _) = region_with_player();
+        make_village(&mut region);
+        let raid_id = region.raids.unique_id();
+        let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+        raid.wave_spawn_pos = Some(BlockPos::new(0, 64, 0));
+        region.raids.raids.insert(raid_id, raid);
+        for _ in 0..(DEFAULT_PRE_RAID_TICKS + 2) {
+            tick(&mut region);
+        }
+        let raid = &region.raids.raids[&raid_id];
+        assert_eq!(raid.groups_spawned, 1);
+        let leader = *raid.leaders.get(&1).expect("第一波有队长");
+        let first = *raid.raiders[&1].iter().min().expect("第一波有人");
+        assert_eq!(leader, first, "队长是这一波第一只");
+        let mut leaders = 0;
+        for &uid in &raid.raiders[&1] {
+            let entity = region.entities.get(uid).expect("袭击者");
+            let mob = entity.kind.mob().expect("生物");
+            if mob.raider.patrol_leader {
+                leaders += 1;
+                assert!(mc_bamboo_blocks::entity::mob::raider::is_captain(mob));
+                assert_eq!(mob.equipment.drop_chance(EquipmentSlot::Head), 2.0);
+            } else {
+                assert!(mob.equipment.get(EquipmentSlot::Head).is_empty());
+            }
+        }
+        assert_eq!(leaders, 1, "每波正好一个队长");
     }
 
     /// 一个就要刷第一波的袭击，旁边一层紫水晶母岩，随机刻速度调高。返回刷波之前还要
@@ -1477,6 +1722,20 @@ mod tests {
         assert_eq!(region.raids.raids[&raid_id].boss_players, vec![id.0]);
     }
 
+    #[test]
+    fn horn_projects_from_each_listener_and_includes_distant_bar_viewers() {
+        let pos = BlockPos::new(104, -61, 4);
+        let boundary = Vec3::new(168.5, 190.25, 4.5);
+        let horn = raid_horn(pos, boundary, false, 123).unwrap();
+        assert_eq!(
+            (horn.x, horn.y, horn.z, horn.seed),
+            (155.5, 190.25, 4.5, 123)
+        );
+        let far = Vec3::new(168.625, -60.0, 4.5);
+        assert!(raid_horn(pos, far, false, 123).is_none());
+        assert_eq!(raid_horn(pos, far, true, 123).unwrap().x, 155.625);
+    }
+
     /// 首波刷出时：号角音效 + 血条进度变满；progress 用刷出的总血量算。
     #[test]
     fn first_wave_plays_horn_and_fills_the_bossbar() {
@@ -1513,8 +1772,13 @@ mod tests {
         raid.add_wave_mob(1, 42, 24.0, true);
         raid.leaders.insert(1, 42);
         region.raids.raids.insert(raid_id, raid);
-        // 死亡位置要落在袭击中心的半径内。
-        raider_died(&mut region, 42, Vec3::new(0.5, 64.0, 0.5), Some(uuid));
+        raider_died(&mut region, 43, Some(uuid));
+        assert!(
+            region.raids.raids[&raid_id]
+                .heroes_of_the_village
+                .is_empty()
+        );
+        raider_died(&mut region, 42, Some(uuid));
         let raid = &region.raids.raids[&raid_id];
         assert_eq!(raid.heroes_of_the_village, vec![uuid]);
         assert!(raid.raiders.values().all(|members| members.is_empty()));
@@ -1523,6 +1787,51 @@ mod tests {
             raid.total_health, 24.0,
             "官方 removeFromRaid(..., false) 不扣总血量"
         );
+    }
+
+    /// `Raid.tick` 冷却期里存着的波次位置不再 `isPositionEntityTicking`（区块不在实体 tick
+    /// 档位）就重新找；还在实体 tick 的位置不动。模板区块是空气，重找的结果是「没找到」。
+    ///
+    /// During the cooldown of `Raid.tick` a stored wave spot that is no longer
+    /// `isPositionEntityTicking` (its chunk is out of the entity-ticking tier) is searched
+    /// again; one still entity-ticking stays. The template chunks are air, so the new search
+    /// finds nothing.
+    #[test]
+    fn a_wave_spot_that_stops_entity_ticking_is_searched_again() {
+        use mc_bamboo_world::director::Desired;
+        let template = mc_bamboo_world::column::ChunkColumn::from_template();
+        for (spot, kept) in [
+            (BlockPos::new(8, 64, 8), true),
+            (BlockPos::new(8 + 16 * 8, 64, 8), false),
+        ] {
+            let (mut region, _id, _) = region_with_player();
+            let mut store = mc_bamboo_world::store::ChunkStore::loaded();
+            let mut delivered = Vec::new();
+            for x in -6..=12 {
+                for z in -6..=6 {
+                    let pos = ChunkPos::new(x, z);
+                    store.load(pos, Box::new(template.clone()));
+                    let level = if x <= 3 { 31 } else { 33 };
+                    delivered.push((pos, Desired::new(level, level)));
+                }
+            }
+            region.chunks = store;
+            region.tick_levels = crate::tick_levels::TickLevels::new(true);
+            region.tick_levels.deliver(delivered);
+            assert_eq!(position_entity_ticking(&region, spot), kept, "{spot:?}");
+            make_village(&mut region);
+            let raid_id = region.raids.unique_id();
+            let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+            raid.wave_spawn_pos = Some(spot);
+            region.raids.raids.insert(raid_id, raid);
+            tick(&mut region);
+            let raid = &region.raids.raids[&raid_id];
+            assert!(
+                raid.cooldown_ticks < DEFAULT_PRE_RAID_TICKS,
+                "在冷却里走了一刻"
+            );
+            assert_eq!(raid.wave_spawn_pos == Some(spot), kept, "{spot:?}");
+        }
     }
 
     /// 袭击之兆到期建袭击并清掉坐标。

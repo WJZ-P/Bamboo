@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.common.collect.ImmutableList;
 import com.mojang.authlib.GameProfile;
 import com.mojang.serialization.DataResult;
@@ -115,17 +116,20 @@ import net.minecraft.world.clock.ClockInstance;
 import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageSources;
+import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
 import net.minecraft.world.entity.ai.attributes.AttributeMap;
 import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+import net.minecraft.world.entity.animal.turtle.Turtle;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.entity.player.Inventory;
@@ -177,6 +181,9 @@ import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DriedGhastBlock;
+import net.minecraft.world.level.block.SnifferEggBlock;
+import net.minecraft.world.level.block.TurtleEggBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CakeBlock;
 import net.minecraft.world.level.block.CampfireBlock;
@@ -390,9 +397,10 @@ import sun.misc.Unsafe;
  *     itemReached  place、use：方块没有吃掉这次点击，轮到了手里的物品（ServerPlayerGameMode 走到了 itemStack.useOn）。
  *               和 itemUseOn 同时为真时结果来自物品自己的 useOn，不在 mc-bamboo-blocks 的范围里。别的题永远是假。
  *     gained    [item id,...] 只有 item 题有内容：物品栏里新出现的物品。创造模式用空桶舀起东西时，装满的桶放进物品栏。
- *     spawned   [entity type id,...] 这次动作生成的实体，比如掉落物。只是记录，不用比较。
+ *     spawned   [entity type id,...] 这次动作生成的实体，比较虫蚀方块的蠹虫数量。
+ *     hatchlings 孵化刻新生的幼体，按生成顺序记录类型、位置、朝向和持久性。
  *     rng       碰过随机数但是结果不依赖它，比如开门的音调。只是记录，不用比较。
- *     randomSeed 结束时世界随机源（LegacyRandomSource）的内部种子。跑过发射器或合成器计划刻的题会逐位比较，
+ *     randomSeed 结束时世界随机源（LegacyRandomSource）的内部种子。发射器、合成器和孵化刻等题会逐位比较，
  *               这样吐到空气时少取一个 triangle 也会被发现。其它题里官方还会为没移植的实体和声音取数，不比较。
  *
  * skip 行没有答案，表示这题只能排除。reason 的前缀：
@@ -537,6 +545,7 @@ public final class BlockOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
             Official official = Official.load(resources);
+            official.useBiome(options.biome);
             official.useDimension(options.dimension);
             official.weather = options.weather;
             official.clockTicks = options.clockTicks;
@@ -794,10 +803,10 @@ public final class BlockOracle {
     }
 
     private record Options(long seed, int cases, String only, Set<String> avoid, Set<String> untick, Set<String> unrandom, int single,
-            boolean explain, Map<String, String> rules, String weather, int clockTicks, String dimension) {
+            boolean explain, Map<String, String> rules, String weather, int clockTicks, String dimension, String biome) {
         private static final String USAGE = "usage: BlockOracle [--seed S] [--cases N] [--only <block id, item id or class>] [--avoid <classes>]"
                 + " [--untick <classes>] [--unrandom <classes>] [--case I] [--explain] [--rule name=value]"
-                + " [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end]";
+                + " [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--biome <biome>]";
 
         static Options parse(String[] args) {
             long seed = 1;
@@ -812,6 +821,7 @@ public final class BlockOracle {
             String weather = "clear";
             int clockTicks = NOON_TICKS;
             String dimension = "minecraft:overworld";
+            String biome = "minecraft:plains";
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
                     case "--seed" -> seed = Long.parseLong(value(args, ++i));
@@ -825,6 +835,10 @@ public final class BlockOracle {
                     case "--weather" -> weather = value(args, ++i);
                     case "--clock-ticks" -> clockTicks = Integer.parseInt(value(args, ++i));
                     case "--dimension" -> dimension = dimensionKey(value(args, ++i));
+                    case "--biome" -> {
+                        String key = value(args, ++i);
+                        biome = key.contains(":") ? key : "minecraft:" + key;
+                    }
                     case "--rule" -> {
                         String pair = value(args, ++i);
                         int split = pair.indexOf('=');
@@ -843,7 +857,8 @@ public final class BlockOracle {
             if (!dimension.equals("minecraft:overworld") && !weather.equals("clear")) {
                 throw new IllegalArgumentException("--dimension " + dimension + " has no weather: " + USAGE);
             }
-            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks, dimension);
+            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks, dimension,
+                    biome);
         }
 
         /** `--dimension` 的写法：可以省掉命名空间，nether、end 是简写。 */
@@ -886,7 +901,8 @@ public final class BlockOracle {
         /** 假世界的维度类型和维度键，`--dimension` 换。 */
         Holder<DimensionType> dimensionType;
         ResourceKey<Level> dimensionKey = Level.OVERWORLD;
-        final Holder<Biome> plains;
+        /** 假世界处处是这一个群系，默认平原，`--biome` 换。 */
+        Holder<Biome> plains;
         final BiomeManager biomes;
         final DamageSources damageSources;
         final FakeServer server;
@@ -951,7 +967,9 @@ public final class BlockOracle {
             this.overworld = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD);
             this.dimensionType = overworld;
             this.plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-            this.biomes = new BiomeManager((x, y, z) -> plains, 0L);
+            // 每次都读字段：`useBiome` 换了群系，之后的查询跟着换。
+            // Reads the field each time, so `useBiome` changes later lookups.
+            this.biomes = new BiomeManager((x, y, z) -> this.plains, 0L);
             // 树苗、骨粉放地物时官方把它传给 `Feature.place`；能到的地物都不读它，给一个平原的超平坦。
             // Saplings and bone meal hand it to `Feature.place`; no reachable feature reads it.
             this.chunkSource.generator = new FlatLevelSource(new FlatLevelGeneratorSettings(Optional.empty(), plains, List.of()));
@@ -1017,6 +1035,19 @@ public final class BlockOracle {
          * 有维度和生物群系这两层，再照 `addDynamicLayers` 叠上维度的时间线，时钟停在题面的
          * {@link #clockTicks}（眼眸花开合、嘎枝之心、蜜蜂回巢读它们）。天气层不加。
          */
+        /**
+         * 换成 `key` 这个群系：之后建的假世界处处是它（草方块骨粉的花表、降水温度都跟着换）。
+         * 要在 {@link #useDimension} 之前调，环境属性的群系层按它重建。
+         *
+         * <p>Switches every later fake level to the biome {@code key} (the grass bone meal flowers and
+         * the precipitation temperature follow). Call it before {@link #useDimension}, which rebuilds the
+         * attribute layers.
+         */
+        void useBiome(String key) {
+            plains = registries.lookupOrThrow(Registries.BIOME)
+                    .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.parse(key)));
+        }
+
         void useDimension(String key) {
             dimensionKey = ResourceKey.create(Registries.DIMENSION, Identifier.parse(key));
             ResourceKey<DimensionType> typeKey = dimensionKey == Level.NETHER ? BuiltinDimensionTypes.NETHER
@@ -1597,6 +1628,8 @@ public final class BlockOracle {
         private static final Method TICK_FLUID = method(ServerLevel.class, "tickFluid", BlockPos.class, Fluid.class);
 
         private Official official;
+        private Holder<Biome> biome;
+        private BiomeManager biomes;
         private Map<MapId, MapItemSavedData> maps;
         private int nextMapId;
 
@@ -1636,6 +1669,7 @@ public final class BlockOracle {
         private List<GameEventPlay> gameEvents;
         private List<SoundPlay> sounds;
         private List<String> spawned;
+        private JsonArray hatchlings;
         private Set<String> ranBlocks;
         private boolean analogContent;
         private FixedLevelData data;
@@ -1655,6 +1689,8 @@ public final class BlockOracle {
         static FakeLevel create(Official official, OracleRandom random) {
             FakeLevel level = allocate(FakeLevel.class);
             level.official = official;
+            level.biome = official.plains;
+            level.biomes = official.biomes;
             level.blocks = new Long2ObjectOpenHashMap<>();
             level.blockEntities = new Long2ObjectOpenHashMap<>();
             level.blockEvents = new LinkedHashSet<>();
@@ -2379,7 +2415,20 @@ public final class BlockOracle {
 
         @Override
         public boolean addFreshEntity(Entity entity) {
-            spawned.add(EntityType.getKey(entity.getType()).toString());
+            String type = EntityType.getKey(entity.getType()).toString();
+            spawned.add(type);
+            if (hatchlings != null && entity instanceof Mob mob) {
+                JsonObject baby = new JsonObject();
+                baby.addProperty("kind", type);
+                baby.addProperty("x", Long.toHexString(Double.doubleToRawLongBits(mob.getX())));
+                baby.addProperty("y", Long.toHexString(Double.doubleToRawLongBits(mob.getY())));
+                baby.addProperty("z", Long.toHexString(Double.doubleToRawLongBits(mob.getZ())));
+                baby.addProperty("yaw", Integer.toHexString(Float.floatToRawIntBits(mob.getYRot())));
+                baby.addProperty("persistent", mob.isPersistenceRequired());
+                if (mob instanceof AgeableMob ageable) baby.addProperty("age", ageable.getAge());
+                if (mob instanceof Turtle turtle) baby.addProperty("home", turtle.getHomePos().asLong());
+                hatchlings.add(baby);
+            }
             // 画的变体是官方 `Painting.create` 用实体自己的 `RandomSource.create()`（nanoTime 播种）
             // 从最大面积的候选里抽的，每次跑都不同，放置音效的坐标跟着变。照 mob 对拍的实体种子源
             // 给这张画换种、重挑一遍变体，再把已经记下的 place 音效坐标挪到新变体的位置。
@@ -2597,17 +2646,17 @@ public final class BlockOracle {
 
         @Override
         public BiomeManager getBiomeManager() {
-            return official.biomes;
+            return biomes;
         }
 
         @Override
         public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
-            return official.plains;
+            return biome;
         }
 
         @Override
         public Holder<Biome> getUncachedNoiseBiome(int quartX, int quartY, int quartZ) {
-            return official.plains;
+            return biome;
         }
 
         @Override
@@ -2926,6 +2975,7 @@ public final class BlockOracle {
         final List<ScheduledBlockTick> ticks = new ArrayList<>();
         final List<ContainerStack> contents = new ArrayList<>();
         final List<String> spawned;
+        final JsonArray hatchlings;
         final List<String> ran;
         final boolean itemReached;
         final boolean analogContent;
@@ -2945,6 +2995,7 @@ public final class BlockOracle {
             this.gameEvents = level.gameEvents;
             this.sounds = level.sounds;
             this.spawned = level.spawned;
+            this.hatchlings = level.hatchlings;
             this.ran = List.copyOf(level.ranBlocks);
             this.analogContent = level.analogContent;
             collectChanges(level, c.scene);
@@ -3041,6 +3092,7 @@ public final class BlockOracle {
         final Block subject;
         final Item item;
         final Height height;
+        ResourceKey<Biome> biome;
         int sourceMapId;
         Integer sourceMapScale;
         final Long2ObjectOpenHashMap<BlockState> scene = new Long2ObjectOpenHashMap<>();
@@ -3616,6 +3668,61 @@ public final class BlockOracle {
             return cases;
         }
 
+        /** 孵化刻取不同种子，另给一格失去支撑的蛙卵。 */
+        /** Hatch with different seeds and include frogspawn that lost its support. */
+        private void hatchCases(List<Case> cases, int base) {
+            BlockPos cell = new BlockPos(-3, 64, 2);
+            for (int i = 0; i < 9; i++) {
+                Case c = new Case(base + i * Oracle.TREE_ID_STEP, Kind.TICK,
+                        new Subject(Blocks.FROGSPAWN, null), height);
+                c.put(cell.below(), (i == 0 ? Blocks.STONE : Blocks.WATER).defaultBlockState());
+                c.put(cell, Blocks.FROGSPAWN.defaultBlockState());
+                randomTickAt(c, cell);
+                cases.add(c);
+            }
+            for (int stage = 0; stage <= 2; stage++) {
+                for (Block support : List.of(Blocks.DIRT, Blocks.MOSS_BLOCK)) {
+                    int id = base + 200_000 + 2 * stage + (support == Blocks.MOSS_BLOCK ? 1 : 0);
+                    Case c = new Case(id, Kind.TICK, new Subject(Blocks.SNIFFER_EGG, null), height);
+                    c.put(cell.below(), support.defaultBlockState());
+                    c.put(cell, Blocks.SNIFFER_EGG.defaultBlockState().setValue(SnifferEggBlock.HATCH, stage));
+                    randomTickAt(c, cell);
+                    cases.add(c);
+                }
+            }
+            int id = base + 300_000;
+            for (int hydration = 0; hydration <= 3; hydration++) {
+                for (boolean wet : new boolean[] {false, true}) {
+                    for (Kind kind : List.of(Kind.RANDOM, Kind.TICK)) {
+                        for (Direction facing : Direction.Plane.HORIZONTAL) {
+                            Case c = new Case(id++, kind, new Subject(Blocks.DRIED_GHAST, null), height);
+                            c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                            c.put(cell, Blocks.DRIED_GHAST.defaultBlockState()
+                                    .setValue(BlockStateProperties.HORIZONTAL_FACING, facing)
+                                    .setValue(DriedGhastBlock.WATERLOGGED, wet)
+                                    .setValue(DriedGhastBlock.HYDRATION_LEVEL, hydration));
+                            randomTickAt(c, cell);
+                            cases.add(c);
+                        }
+                    }
+                }
+            }
+            // 每个裂纹阶段、每种蛋数，另有石头上的对照。
+            // Every stage and clutch size, with a control on stone.
+            for (int stage = 0; stage <= 2; stage++) {
+                for (int eggs = 0; eggs <= 4; eggs++) {
+                    Case c = new Case(base + 100_000 + 10 * stage + eggs, Kind.RANDOM,
+                            new Subject(Blocks.TURTLE_EGG, null), height);
+                    c.put(cell.below(), (eggs == 0 ? Blocks.STONE : Blocks.SAND).defaultBlockState());
+                    c.put(cell, Blocks.TURTLE_EGG.defaultBlockState()
+                            .setValue(TurtleEggBlock.EGGS, Math.max(eggs, 1))
+                            .setValue(TurtleEggBlock.HATCH, stage));
+                    randomTickAt(c, cell);
+                    cases.add(c);
+                }
+            }
+        }
+
         /** 以 `center` 为中心、边长 `2 * radius + 1` 的一层地板。 */
         private static void floor(Case c, BlockPos center, int radius, Block block) {
             for (int dx = -radius; dx <= radius; dx++) {
@@ -3912,6 +4019,17 @@ public final class BlockOracle {
                 c.put(TREE_CELL, grown(Blocks.DARK_OAK_SAPLING));
                 boneMeal(c, TREE_CELL);
             }), null);
+            // 各种花表和无花群系。放在原有场景之后，保持旧题号和种子。
+            // Cover distinct flower lists and an empty list without changing earlier seeds.
+            for (ResourceKey<Biome> biome : List.of(Biomes.FOREST, Biomes.BIRCH_FOREST, Biomes.FLOWER_FOREST,
+                    Biomes.SWAMP, Biomes.MEADOW, Biomes.CHERRY_GROVE, Biomes.PALE_GARDEN, Biomes.MUSHROOM_FIELDS)) {
+                add.accept(new Scenario(Kind.USE, Blocks.GRASS_BLOCK, Items.BONE_MEAL, c -> {
+                    c.biome = biome;
+                    groundOf(c, Blocks.GRASS_BLOCK, 0, 7);
+                    boneMeal(c, TREE_CELL.below());
+                }), biome == Biomes.MUSHROOM_FIELDS ? GREW : outcome -> outcome.changes.values().stream()
+                        .anyMatch(state -> !state.is(Blocks.SHORT_GRASS) && !state.is(Blocks.TALL_GRASS)));
+            }
             return scenarios;
         }
 
@@ -5848,6 +5966,7 @@ public final class BlockOracle {
         private static final int TREE_CASE_BASE = 9_000_000;
         /** 维度规则的固定题的 id 从这里开始，远在长树题按 {@link #TREE_ID_STEP} 找题能走到的号段之外。 */
         private static final int DIMENSION_CASE_BASE = 2_000_000_000;
+        private static final int HATCH_CASE_BASE = 2_001_000_000;
         /**
          * 找题时题号每次跳这么多。世界随机源的种子是 `seed * 31 + id`，相邻种子的头几个数几乎一样
          * （`java.util.Random` 的老毛病），跳一个大素数才能换到不一样的随机数。
@@ -5905,12 +6024,14 @@ public final class BlockOracle {
             List<Case> golemCases = generator.golemCases(GOLEM_CASE_BASE);
             List<Case> machineCases = generator.machineCases(MACHINE_CASE_BASE);
             boolean single = options.single >= 0;
-            List<Case> dimensionCases = new ArrayList<>();
-            for (Case c : generator.dimensionCases(DIMENSION_CASE_BASE)) {
+            List<Case> fixed = generator.dimensionCases(DIMENSION_CASE_BASE);
+            generator.hatchCases(fixed, HATCH_CASE_BASE);
+            List<Case> selected = new ArrayList<>();
+            for (Case c : fixed) {
                 boolean wanted = single ? c.id == options.single
                         : options.only == null || Subjects.matches(options.only, c.subject);
                 if (wanted) {
-                    dimensionCases.add(c);
+                    selected.add(c);
                 }
             }
             boolean trees = single ? options.single >= TREE_CASE_BASE && options.single < DIMENSION_CASE_BASE
@@ -5950,7 +6071,7 @@ public final class BlockOracle {
                     + (armorStands ? armorStandCases.size() : 0)
                     + (machines ? machineCases.size() : 0)
                     + treeCases.size()
-                    + dimensionCases.size()
+                    + selected.size()
                     + mines.size());            int first = Math.max(options.single, 0);
             int end = single && options.single < PISTON_CASE_BASE ? options.single + 1 : options.cases;
             for (int id = 0; id < end; id++) {
@@ -6021,7 +6142,7 @@ public final class BlockOracle {
                     runBuilt(c, statsOf(c.subject));
                 }
             }
-            for (Case c : dimensionCases) {
+            for (Case c : selected) {
                 runBuilt(c, statsOf(c.subject));
             }
             for (MineSpec spec : mines) {
@@ -6403,7 +6524,16 @@ public final class BlockOracle {
 
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
+            if (c.biome != null) {
+                level.biome = official.registries.lookupOrThrow(Registries.BIOME).getOrThrow(c.biome);
+                level.biomes = new BiomeManager((x, y, z) -> level.biome, 0L);
+            }
             level.liveExplosions = c.liveExplosions;
+            if ((c.kind == Kind.TICK && (c.subject == Blocks.FROGSPAWN || c.subject == Blocks.SNIFFER_EGG
+                    || c.subject == Blocks.DRIED_GHAST))
+                    || (c.kind == Kind.RANDOM && c.subject == Blocks.TURTLE_EGG)) {
+                level.hatchlings = new JsonArray();
+            }
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());
             if (c.sourceMapScale != null) {
                 level.nextMapId = c.sourceMapId;
@@ -6526,6 +6656,9 @@ public final class BlockOracle {
             if (!options.overworld()) {
                 line.append(",\"dimension\":\"").append(options.dimension).append('"');
             }
+            if (!options.biome.equals("minecraft:plains")) {
+                line.append(",\"biome\":\"").append(options.biome).append('"');
+            }
             line.append(",\"skyDarken\":").append(official.skyDarkenValue);
             line.append(",\"blockBrightness\":").append(official.blockBrightness);
             if (!options.rules.isEmpty()) {
@@ -6562,6 +6695,7 @@ public final class BlockOracle {
             positions(c.scene);
             line.append(",\"contents\":");
             sceneContents(c.contents);
+            if (c.biome != null) line.append(",\"biome\":\"").append(c.biome.identifier()).append('"');
             if (c.sourceMapScale != null) line.append(",\"source_map\":[").append(c.sourceMapId)
                     .append(',').append(c.sourceMapScale).append(']');
             writeAction(c);
@@ -6703,6 +6837,9 @@ public final class BlockOracle {
             line.append(",\"itemReached\":").append(outcome.itemReached);
             strings("gained", outcome.gained);
             strings("spawned", outcome.spawned);
+            if (outcome.hatchlings != null) {
+                line.append(",\"hatchlings\":").append(outcome.hatchlings);
+            }
             line.append(",\"rng\":").append(outcome.touchedRandom);
             line.append(",\"randomSeed\":").append(outcome.randomSeed).append('}');
         }

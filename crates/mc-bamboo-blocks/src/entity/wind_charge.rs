@@ -98,6 +98,8 @@ pub struct WindCharge {
     /// `Projectile.leftOwner` / `hasBeenShot`。
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     /// `WindCharge.noDeflectTicks`。
     pub no_deflect_ticks: i32,
     pub needs_sync: bool,
@@ -126,6 +128,7 @@ impl WindCharge {
 
     pub(crate) fn public(&self, fire: i32) -> WindChargePublic {
         WindChargePublic {
+            acceleration_power: self.acceleration_power,
             variant: self.variant,
             owner: self.owner,
             pitch: self.pitch,
@@ -139,6 +142,8 @@ impl WindCharge {
 /// 同步层要读的那一半。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindChargePublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub pitch: f32,
@@ -406,7 +411,7 @@ fn find_hit(
 }
 
 /// [`Command::WindChargeImpact`] 的落地：1 点 `wind_charge` 伤害 + TRIGGER 爆炸。
-pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
+pub fn impact(me: &mut Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let EntityKind::WindCharge(charge) = &me.kind else {
         return;
     };
@@ -472,10 +477,9 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
                     super::post_attack::Victim::Player(target),
                 )
             } else {
-                (
-                    world.hurt_mob(target, damage, 1.0),
-                    super::post_attack::Victim::Mob(target),
-                )
+                let hurt = world.hurt_mob(target, damage, 1.0);
+                world.finish_dragon_ignition(me);
+                (hurt, super::post_attack::Victim::Mob(target))
             };
             // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。末影龙的
             // 分体不是活体，不跑。

@@ -255,18 +255,43 @@ pub struct TradeSet {
 }
 
 impl TradeSet {
-    /// 从 `trade_set` 的原文解析，标签展开表由生成器导出。
+    /// 按名字解析一个交易集，原文和交易标签按当前线程解析时要看的那一代
+    /// （[`crate::LootData::trade_set`]）。
+    ///
+    /// Parse a trade set by name, with its text and trade tags from the generation the current
+    /// thread parses against ([`crate::LootData::trade_set`]).
     pub fn parse(name: &str) -> Result<Self> {
+        crate::data::current(|data| data.trade_set(name))
+    }
+
+    /// 从生成好的 `trade_set` 原文解析，标签展开表由生成器导出。
+    ///
+    /// Parse from the generated `trade_set` text, with the tag expansion exported by the generator.
+    pub(crate) fn parse_static(name: &str) -> Result<Self> {
         let raw = data::trade_set(name)
             .ok_or_else(|| LootError::Invalid(format!("unknown trade set `{name}`")))?;
+        let entries = data::trade_set_entries(name).ok_or_else(|| {
+            LootError::Invalid(format!("trade set `{name}` has no tag expansion"))
+        })?;
+        Self::parse_text(name, raw, |_| {
+            entries.iter().map(|entry| (*entry).to_owned()).collect()
+        })
+    }
+
+    /// 从原文解析。`trades` 按官方 `RegistryCodecs.holderSet`：`#标签`（由 `tag` 展开）、
+    /// 一个交易名或交易名列表。
+    ///
+    /// Parse from the text. `trades` follows official `RegistryCodecs.holderSet`: a `#tag`
+    /// (expanded by `tag`), one trade name or a list of them.
+    pub fn parse_text(
+        name: &str,
+        raw: &str,
+        tag: impl FnOnce(&str) -> Vec<String>,
+    ) -> Result<Self> {
         let value: Value = serde_json::from_str(raw)
             .map_err(|error| LootError::Invalid(format!("trade set `{name}`: {error}")))?;
         let map = object(&value, name)?;
-        let entries = data::trade_set_entries(name)
-            .ok_or_else(|| LootError::Invalid(format!("trade set `{name}` has no tag expansion")))?
-            .iter()
-            .map(|entry| (*entry).to_owned())
-            .collect();
+        let entries = trade_references(required(map, "trades", name)?, name, tag)?;
         let amount = parse_int_provider(required(map, "amount", name)?, "amount")?;
         let allow_duplicates = opt_bool(map, "allow_duplicates", name, false)?;
         let random_sequence = opt_string(map, "random_sequence", name)?.map(str::to_owned);
@@ -281,6 +306,33 @@ impl TradeSet {
     /// `TradeSet.calculateNumberOfTrades`。
     pub fn amount(&self, context: &LootContext<'_, '_, '_>) -> Result<i32> {
         self.amount.get(context)
+    }
+}
+
+/// 官方 `RegistryCodecs.holderSet(VILLAGER_TRADE)`：`#标签`、一个引用或引用列表（不收内联定义）。
+///
+/// Official `RegistryCodecs.holderSet(VILLAGER_TRADE)`: a `#tag`, one reference or a list of
+/// references (no inline definitions).
+fn trade_references(
+    value: &Value,
+    set: &str,
+    tag: impl FnOnce(&str) -> Vec<String>,
+) -> Result<Vec<String>> {
+    let reference = |value: &Value| -> Result<String> {
+        let text = value.as_str().ok_or_else(|| {
+            LootError::Invalid(format!("trade set `{set}`: trades must be references"))
+        })?;
+        Ok(crate::entity_parts::namespaced(text))
+    };
+    match value {
+        Value::String(text) => match text.strip_prefix('#') {
+            Some(name) => Ok(tag(&crate::entity_parts::namespaced(name))),
+            None => Ok(vec![reference(value)?]),
+        },
+        Value::Array(items) => items.iter().map(reference).collect(),
+        _ => Err(LootError::Invalid(format!(
+            "trade set `{set}`: trades must be a tag or references"
+        ))),
     }
 }
 

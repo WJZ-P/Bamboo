@@ -73,8 +73,4 @@ impl ReloadableTags {
     pub(crate) fn group(&self, registry: &str) -> Option<&BTreeMap<String, Vec<String>>> {
         self.groups.get(registry)
     }
-
-    pub(crate) fn get(&self, registry: &str, name: &str) -> Option<&[String]> {
-        self.groups.get(registry)?.get(name).map(Vec::as_slice)
-    }
 }

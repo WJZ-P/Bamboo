@@ -366,7 +366,7 @@ pub(crate) fn complete_use(
         return;
     }
     copy.count = 1;
-    book::resolve_for_item(&mut copy);
+    book::resolve_for_item(region, id, &mut copy);
     let creative = player.game_mode == GameMode::Creative;
     let PlacedBook {
         page_count,
@@ -559,6 +559,15 @@ fn turn_page(region: &mut Region, pos: BlockPos, button_id: i32) -> bool {
 }
 
 fn take_book(region: &mut Region, id: PlayerId, pos: BlockPos) {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::LECTERN_TAKE) != 0
+        && let Some(book) = region.lecterns.books.get(&pos)
+        && crate::plugin::lectern_take(region, id, pos, book.stack.item, book.page)
+    {
+        if let Some(view) = region.lecterns.views.get(&id) {
+            resend_book(region, id, pos, view.container_id, view.state_id);
+        }
+        return;
+    }
     region.touch(pos);
     let Some(book) = region.lecterns.books.remove(&pos) else {
         return;
@@ -819,6 +828,11 @@ pub(crate) fn refuse_click(region: &mut Region, id: PlayerId, packet: &menus::Cl
     {
         return false;
     }
+    resend_book(region, id, pos, container_id, state_id);
+    true
+}
+
+fn resend_book(region: &mut Region, id: PlayerId, pos: BlockPos, container_id: i32, state_id: i32) {
     if let Some(book) = region.lecterns.books.get(&pos) {
         region.links.send(
             id,
@@ -830,7 +844,6 @@ pub(crate) fn refuse_click(region: &mut Region, id: PlayerId, packet: &menus::Cl
             },
         );
     }
-    true
 }
 fn close_view(region: &mut Region, id: PlayerId, notify: bool) {
     let Some(view) = region.lecterns.views.remove(&id) else {
@@ -1387,6 +1400,9 @@ mod tests {
         server.tick();
         let frames = client.take_frames();
         assert!(frames_with_id(&frames, clientbound::OPEN_BOOK).is_empty());
+        let stats = &server.player(&client).item_use_stats;
+        assert_eq!(stats.item_used(items::WRITTEN_BOOK), 2);
+        assert_eq!(stats.item_used(items::WRITABLE_BOOK), 1);
     }
 
     #[test]

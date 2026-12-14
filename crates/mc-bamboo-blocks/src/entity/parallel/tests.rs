@@ -4,6 +4,7 @@ use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
 mod batch_view;
+mod ordered_damage;
 mod shared_pickup;
 
 use crate::{
@@ -143,6 +144,57 @@ fn one_two_and_eight_threads_produce_bit_identical_results() {
             "threads={threads}"
         );
     }
+}
+
+#[test]
+fn splitting_state_into_more_jobs_only_allocates_the_closures() {
+    // 在同一线程反向跑各份，计数覆盖所有任务，也能查出按领活顺序配错的行。
+    // Run jobs in reverse on one thread to count all allocations and catch misplaced rows.
+    struct Reverse(usize);
+    impl Executor for Reverse {
+        fn parallelism(&self) -> usize {
+            self.0
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            for job in jobs.into_iter().rev() {
+                job();
+            }
+        }
+    }
+
+    let blocks = SourceView::new(GatedSource {
+        floor_y: 64,
+        frozen: ChunkPos::new(0, 0),
+    });
+    let run = |width| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..127 {
+            let mut item = Entity::ground_item(Vec3::new(0.5, 70.0, 0.5), ItemStack::new(1, 1));
+            item.tick_count = index;
+            world.spawn_entity(item);
+        }
+        world.begin_entity_tick();
+        let (computed, allocations) = crate::alloc_count::allocations(|| {
+            compute(&blocks, level.entities_mut_for_test(), &Reverse(width))
+        });
+        assert_eq!(computed.uids().len(), 127);
+        for (index, row) in computed.results.iter().enumerate() {
+            let entity = row.entity.as_ref().unwrap();
+            assert_eq!(entity.tick_count, index as i32);
+            assert_eq!(entity.id, computed.uids()[index]);
+        }
+        allocations
+    };
+    // 预热线程局部表。127 行分成 4 份和 8 份，最后一份都短一行。
+    // Warm thread-local tables. Both the four and eight jobs end one row short.
+    run(1);
+    let four = run(1);
+    let eight = run(8);
+    println!("four={four} eight={eight}");
+    assert!(eight <= four + 4, "four={four}, eight={eight}");
 }
 
 /// 两段式接口：算和落地之间调用方重新构造 `World`，结果和一体式包装逐位相同。
@@ -935,6 +987,43 @@ fn the_push_cap_does_not_change_cramming_damage() {
     assert_eq!(off_hurt, on_hurt, "上限不该改伤害判定的结果");
 }
 
+#[test]
+fn only_unclaimed_jobs_need_another_worker() {
+    use std::sync::atomic::Ordering;
+
+    let jobs = (0..3)
+        .map(|_| Box::new(|| {}) as Box<dyn FnOnce() + Send>)
+        .collect();
+    let batch = super::SharedBatch::new(jobs);
+    // 已领未完成的任务不能再分。领空时游标还可能越过末尾。
+    // In-flight jobs cannot be shared again. The cursor can overshoot the end.
+    for claimed in 0..=4 {
+        batch.next.store(claimed, Ordering::Relaxed);
+        assert_eq!(batch.has_parallel_work(), claimed < 2);
+    }
+}
+
+/// 短批派活的固定工作量。检查派活线程和后台线程合起来恰好处理每一份。
+/// Fixed work for short batches. Check every job ran exactly once across all threads.
+#[test]
+#[ignore = "压力基准，手工跑"]
+fn short_batch_dispatch_cost() {
+    let pool = WorkerPool::new("short-batch", 8).expect("起实体线程池");
+    let mut counts = [0_u32; 14];
+    let started = std::time::Instant::now();
+    for round in 0..20000 {
+        let len = if round % 2 == 0 { 8 } else { 14 };
+        let jobs = counts[..len]
+            .iter_mut()
+            .map(|count| Box::new(move || *count += 1) as Box<dyn FnOnce() + Send + '_>)
+            .collect();
+        pool.run(jobs);
+    }
+    println!("batches=20000 jobs=220000 elapsed={:?}", started.elapsed());
+    assert_eq!(&counts[..8], &[20000; 8]);
+    assert_eq!(&counts[8..], &[10000; 6]);
+}
+
 /// 一条后台线程拿到了这一批却迟迟排不上（CPU 被占满）：别的线程把全部任务领走做完，
 /// 派活线程不等它就返回；它后来醒了看到没有可领的，下一批照常参加。改前每条后台线程
 /// 预分一份首块、派活线程要等每条线程跑完，这里会一直等到那条线程排上。
@@ -1226,6 +1315,62 @@ fn a_frozen_vehicle_keeps_its_passengers_still_in_both_drivers() {
         (rider.position.y - (64.0 + 0.765 - 0.7)).abs() < 1.0e-6,
         "{rider:?}"
     );
+}
+
+/// `tickPassenger` 只截断未入表的那一支，恢复后仍能按原有骑乘关系继续。
+/// `tickPassenger` skips only the unlisted branch and keeps its links for resumption.
+#[test]
+fn an_unlisted_rider_keeps_motion_and_does_not_freeze_siblings() {
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let motion = Vec3::new(0.1, 0.2, 0.3);
+        let [root, missing, child, sibling] = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut tree = [0.5, 16.5, 32.5, 0.5].map(|x| {
+                world.prepare_entity(Entity::ground_item_with_delta(
+                    Vec3::new(x, 64.0, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 64),
+                    motion,
+                ))
+            });
+            for (parent, rider) in [(0, 1), (1, 2), (0, 3)] {
+                tree[parent].passengers.push(tree[rider].id);
+                tree[rider].vehicle = Some(tree[parent].id);
+            }
+            tree.map(|item| world.add_prepared_entity(item))
+        };
+        for paused in [true, false] {
+            let chunk = ChunkPos::new(1, 0);
+            level.set_frozen(chunk, paused);
+            let mut world = World::new(&mut level, &mut ticks);
+            if parallel {
+                let view = SourceView::new(GatedSource {
+                    floor_y: 63,
+                    frozen: if paused { chunk } else { ChunkPos::new(99, 99) },
+                });
+                tick_entities_parallel(&view, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            for id in [root, sibling] {
+                assert_eq!(
+                    world.entity(id).unwrap().tick_count,
+                    if paused { 1 } else { 2 }
+                );
+            }
+            for (id, vehicle) in [(missing, root), (child, missing)] {
+                let rider = world.entity(id).unwrap();
+                assert_eq!(rider.vehicle, Some(vehicle));
+                assert_eq!(rider.tick_count, i32::from(!paused));
+                if paused {
+                    assert_eq!(rider.delta, motion);
+                } else {
+                    assert_eq!(rider.block_position().chunk(), ChunkPos::new(0, 0));
+                }
+            }
+        }
+    }
 }
 
 /// 官方 `ServerLevel.tick` 对 `EntityTickList` 里的每个实体先跑 `checkDespawn`，再看
@@ -1930,6 +2075,65 @@ fn the_parallel_adapter_overrides_every_block_view_method() {
     assert!(
         missing.is_empty(),
         "ParallelBlockView falls back to the trait default for {missing:?}"
+    );
+}
+
+/// 两条生产路径只允许下列缺省方法。每实体随机数和装备损耗由最外层适配器接管。
+/// Only these defaults are intentional. The outer adapter supplies per-entity randomness and durability.
+#[test]
+fn production_block_views_account_for_every_query() {
+    use crate::recording::forwarding_tests::{block_after, code_only, top_level_fns};
+
+    let ctx = code_only(include_str!("../ctx.rs"));
+    let view = code_only(include_str!("../view.rs"));
+    let game = code_only(include_str!(
+        "../../../../mc-bamboo-game/src/entity_view.rs"
+    ));
+    let queries = top_level_fns(block_after(&ctx, "pub trait BlockView"));
+    let shared_defaults = [
+        "clip_visual",
+        "cloud_height",
+        "is_in_clouds",
+        "read_states",
+        "snow_layer_can_survive",
+    ];
+    for (source, header, defaults) in [
+        (
+            &ctx,
+            "BlockView for World",
+            &[
+                "section_is_safe_path_neighbor",
+                "with_batch_view",
+                "with_parallel_entity_view",
+            ][..],
+        ),
+        (
+            &view,
+            "BlockView for SourceView",
+            &[
+                "hurt_mob_equipment",
+                "level_random_boolean",
+                "level_random_double",
+                "level_random_float",
+                "level_random_int",
+            ][..],
+        ),
+    ] {
+        let overrides = top_level_fns(block_after(source, header));
+        let actual: std::collections::BTreeSet<_> =
+            queries.difference(&overrides).map(String::as_str).collect();
+        let allowed = shared_defaults
+            .into_iter()
+            .chain(defaults.iter().copied())
+            .collect();
+        assert_eq!(actual, allowed, "unexpected defaults in {header}");
+    }
+    let source = top_level_fns(block_after(&view, "pub trait BlockSource"));
+    let reads = top_level_fns(block_after(&game, "BlockSource for WorldReads"));
+    assert!(source.len() > 20, "parsed {source:?}");
+    assert_eq!(
+        source, reads,
+        "WorldReads must implement every block source query"
     );
 }
 
@@ -2660,5 +2864,1280 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         let live = World::new(&mut level, &mut ticks).live_entities();
         assert!(live.iter().all(|entity| entity.id != spider), "{live:?}");
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
+    }
+}
+
+#[test]
+fn piercing_arrow_uses_the_moved_target_for_the_first_and_following_segments() {
+    use crate::entity::{EntityKind, mob::MobType};
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let targets = [2.0, 3.5, 5.5].map(|x| {
+            let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, 0.5));
+            target.with_mob(|_, mob| mob.no_ai = x != 2.0);
+            if x == 2.0 {
+                target.delta = Vec3::new(0.0, 0.0, 2.0);
+            }
+            world.spawn_entity(target)
+        });
+        let mut arrow = Entity::arrow(Vec3::new(0.5, 66.0, 0.5));
+        if let EntityKind::Arrow(data) = &mut arrow.kind {
+            data.pierce = 1;
+            data.base_damage = 0.5;
+        }
+        arrow.shoot_arrow(Vec3::new(1.0, 0.0, 0.0), 6.0, 0.0);
+        world.spawn_entity(arrow);
+        if parallel {
+            tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+        } else {
+            world.tick_entities();
+        }
+        let moved = world.entity(targets[0]).unwrap().position;
+        assert!(moved.z > 2.0, "{moved:?}, parallel={parallel}");
+        let health = targets.map(|id| world.entity(id).unwrap().kind.mob().unwrap().health);
+        assert_eq!(health, [10.0, 7.0, 7.0], "parallel={parallel}");
+    }
+}
+
+#[test]
+fn boat_leash_rotates_with_a_ghast_holder_only() {
+    use crate::entity::mob::{MobType, leash};
+    use mc_bamboo_data::registries::entity_type::OAK_BOAT;
+
+    fn trace(parallel: bool, happy: bool, yaw: f32) -> Vec<Vec3> {
+        let mut level = TestLevel::new();
+        // 只让船跑刻，牵引者停在相邻区块，避免自身转向。
+        // Keep the holder in a frozen adjacent chunk so its yaw cannot change.
+        let frozen = ChunkPos::new(1, 0);
+        level.set_frozen(frozen, true);
+        let blocks = SourceView::new(GatedSource {
+            floor_y: 64,
+            frozen,
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(16.5, 75.0, 0.5);
+        let mut holder = if happy {
+            Entity::by_mob_type(MobType::HappyGhast, at)
+        } else {
+            Entity::boat(OAK_BOAT, at)
+        };
+        holder.with_mob(|_, mob| mob.no_ai = true);
+        let id = world.spawn_entity(holder);
+        world.with_entity_mut(id, &mut |entity| entity.y_rot = yaw);
+        let uuid = world.entity(id).unwrap().uuid;
+        let mut boat = Entity::boat(OAK_BOAT, Vec3::new(8.5, 75.0, 0.5));
+        boat.with_leashable(|_, b| leash::set_leashed_to(b, id, leash::LeashDelayed::Entity(uuid)));
+        let uid = world.spawn_entity(boat);
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            if parallel {
+                tick_entities_parallel(&blocks, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let row = world.entity(uid).unwrap();
+            assert!(row.delta.x > 0.0);
+            steps.push(row.delta);
+            if happy {
+                let holder = world.entity(id).unwrap();
+                assert_eq!(holder.kind.mob().unwrap().happy_ghast.leash_holder_time, 5);
+            }
+        }
+        steps
+    }
+    for parallel in [false, true] {
+        assert_eq!(trace(parallel, false, 0.0), trace(parallel, false, 45.0));
+        assert_ne!(trace(parallel, true, 0.0), trace(parallel, true, 45.0));
+    }
+}
+
+#[test]
+fn hanging_bat_keeps_the_old_box_until_its_next_move() {
+    use crate::entity::mob::MobType;
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        level.set(
+            mc_bamboo_core::BlockPos::new(0, 68, 0),
+            BlockState(mc_bamboo_data::blocks::STONE),
+        );
+        let ceiling = SourceView::new(FlatSource {
+            floor_y: 68,
+            facts: ViewFacts::default(),
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let start = Vec3::new(0.5, 67.0, 0.5);
+        let mut bat = Entity::by_mob_type(MobType::Bat, start);
+        bat.with_mob(|_, mob| mob.no_ai = true);
+        let uid = world.spawn_entity(bat);
+        for tick in 0..3 {
+            if tick == 2 {
+                world.with_entity_mut(uid, &mut |e| e.kind.mob_mut().unwrap().no_ai = false);
+            }
+            if parallel {
+                tick_entities_parallel(&ceiling, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let bat = world.entity(uid).unwrap();
+            let height = f64::from(bat.dimensions.1);
+            assert_eq!(bat.position.y, 68.0 - height);
+            let y = if tick < 2 { start.y } else { bat.position.y };
+            assert_eq!(bat.bounding_box().min_y, y);
+            assert_eq!(
+                world
+                    .level()
+                    .entity_public(uid)
+                    .unwrap()
+                    .bounding_box()
+                    .min_y,
+                y
+            );
+            assert_eq!(bat.make_bounding_box_at(bat.position).min_y, bat.position.y);
+        }
+    }
+}
+
+#[test]
+fn trader_llama_checks_the_remaining_lead_after_base_tick() {
+    use crate::entity::mob::{MobType, leash};
+    for parallel in [false, true] {
+        for (holder_kind, distance, tame, separate, expected) in [
+            (MobType::WanderingTrader, 3.0, false, false, 122),
+            (MobType::WanderingTrader, 49.0, false, false, 6),
+            (MobType::WanderingTrader, 49.0, false, true, 6),
+            (MobType::Cow, 3.0, false, false, 7),
+            (MobType::Cow, 49.0, true, false, 7),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut llama = Entity::by_mob_type(MobType::TraderLlama, Vec3::new(0.5, 65.0, 0.5));
+            llama.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.trader_llama.despawn_delay = 7;
+                mob.equine.as_mut().unwrap().tame = tame;
+            });
+            let uid = world.spawn_entity(llama);
+            let mut holder = Entity::by_mob_type(holder_kind, Vec3::new(0.5 + distance, 65.0, 0.5));
+            holder.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.wandering_trader.despawn_delay = 123;
+            });
+            let id = world.spawn_entity(holder);
+            let uuid = world.entity(id).unwrap().uuid;
+            world.with_entity_mut(uid, &mut |e| {
+                e.with_mob(|_, mob| {
+                    leash::set_leashed_to(mob, id, leash::LeashDelayed::Entity(uuid))
+                });
+            });
+            let _remote = separate.then(|| {
+                world
+                    .level_mut()
+                    .entities_table_mut()
+                    .split_off(&[ChunkPos::new(3, 0)].into(), 7)
+                    .unwrap()
+            });
+            if parallel {
+                tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let llama = world.entity(uid).unwrap();
+            let mob = llama.kind.mob().unwrap();
+            assert_eq!(leash::is_leashed(mob), distance < 12.0);
+            assert_eq!(
+                mob.trader_llama.despawn_delay, expected,
+                "{parallel} {holder_kind:?} {distance} {separate}"
+            );
+        }
+    }
+}
+
+/// 船上的狐狸吃下紫颂果，在自己的 tick 里 `stopRiding` 后随机传送：`rideTick` 末尾的
+/// `isPassenger()` 为假，不再按船定位；船的名单落地时摘掉它。两个驱动结果一样。
+///
+/// A fox in a boat eats a chorus fruit, stops riding in its own tick and teleports: the
+/// trailing `isPassenger()` of `rideTick` is false, so it is not positioned at the boat, and
+/// the boat's list drops it when the command lands. Both drivers agree.
+#[test]
+fn a_rider_teleporting_off_in_its_tick_is_not_pulled_back() {
+    use crate::entity::mob::MobType;
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let at = Vec3::new(0.5, 65.0, 0.5);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            at,
+        ));
+        let fox = world.spawn_entity(Entity::by_mob_type(MobType::Fox, at));
+        world.with_entity_mut(fox, &mut |entity| {
+            entity.on_ground = true;
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.fox.ticks_since_eaten = 600;
+                mob.equipment.set(
+                    EquipmentSlot::MainHand,
+                    ItemStack::new(mc_bamboo_data::items::CHORUS_FRUIT, 1),
+                );
+            }
+        });
+        assert!(world.start_riding(fox, boat));
+        (boat, fox)
+    }
+    fn outcome(level: &mut TestLevel, boat: i32, fox: i32) -> (Vec<i32>, Option<i32>, Vec3) {
+        let mut ticks = BlockTicks::new();
+        let world = World::new(level, &mut ticks);
+        let passengers = world.entity(boat).expect("船").passengers.to_vec();
+        let fox = world.entity(fox).expect("狐狸");
+        (passengers, fox.vehicle, fox.position)
+    }
+
+    let mut ticks = BlockTicks::new();
+    let mut precise = TestLevel::new();
+    let (boat, fox) = setup(&mut precise);
+    World::new(&mut precise, &mut ticks).tick_entities();
+    let expected = outcome(&mut precise, boat, fox);
+    assert!(expected.0.is_empty(), "{expected:?}");
+    assert_eq!(expected.1, None);
+    let boat_at = World::new(&mut precise, &mut ticks)
+        .entity(boat)
+        .expect("船")
+        .position;
+    assert_ne!(expected.2, boat_at, "传送走了");
+
+    for threads in [1, 2] {
+        let executor = WorkerPool::new("chorus", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        }
+        assert_eq!(
+            outcome(&mut level, boat, fox),
+            expected,
+            "threads {threads}"
+        );
+    }
+}
+
+#[test]
+fn a_locked_mailbox_never_stalls_the_dispatcher() {
+    let pool = WorkerPool::new("preempted", 2).unwrap();
+    let held = pool.workers[0].slot.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut counts = [0; 8];
+            pool.run(
+                counts
+                    .iter_mut()
+                    .map(|n| Box::new(move || *n += 1) as Box<dyn FnOnce() + Send + '_>)
+                    .collect(),
+            );
+            tx.send(counts).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(held);
+        assert_eq!(result.unwrap(), [1; 8]);
+    });
+}
+
+#[test]
+fn only_light_entity_work_stays_local() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountDispatches(AtomicUsize);
+    impl Executor for CountDispatches {
+        fn parallelism(&self) -> usize {
+            7
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            InlineExecutor.run(jobs);
+        }
+    }
+
+    let dispatches = |count: usize, mobs: bool, first_tick: bool| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..count {
+            let pos = Vec3::new(8.0 * index as f64, 65.0, 0.5);
+            let mut entity = if mobs {
+                Entity::cow(pos)
+            } else {
+                Entity::ground_item(pos, ItemStack::new(1, 1))
+            };
+            entity.first_tick = first_tick;
+            world.spawn_entity(entity);
+        }
+        let executor = CountDispatches(AtomicUsize::new(0));
+        let result = compute(&flat_blocks(), level.entities_mut_for_test(), &executor);
+        assert_eq!(result.uids().len(), count);
+        executor.0.load(Ordering::Relaxed)
+    };
+    assert_eq!(dispatches(16, false, true), 0);
+    assert_eq!(dispatches(16, true, false), 1);
+    assert_eq!(dispatches(8, true, false), 0);
+    assert_eq!(dispatches(8, true, true), 1);
+    assert_eq!(dispatches(64, false, false), 1);
+}
+
+/// 两条船同一刻压着同一头牛：精确驱动按 uid 升序 tick，先轮到的船 A 把牛拉上去，后轮到的
+/// 船 B 看到牛已经在骑，两个座位给身边另外三头牛里的前两头。并行驱动两条船都按刻初快照
+/// 挑中这头牛，落地时按 uid 升序复核：A 先落地上船，B 落地发现牛已在骑，撤回并改为推挤，
+/// 再由本来因满员落选的牛补上座位，第三头仍因满员只被推挤。1、2、4、7 线程的骑乘关系都和
+/// 精确驱动一致，也没有一头牛同时挂在两条船的乘客表里。改坏确认：落地不复核对方是否在骑、
+/// 不复核座位、落选的牛不补位，这条都失败。
+///
+/// Two boats touch the same cow in one tick. The precise driver ticks by ascending uid: boat
+/// A goes first and takes the cow, boat B then sees it riding and seats the first two of the
+/// three other cows next to it. On the parallel driver both boats pick the cow from the
+/// tick-start snapshot; landing in uid order, A boards it, B finds it riding, withdraws and
+/// pushes instead, a cow left out for lack of seats takes the free one and the third is
+/// still only pushed. Riding at 1, 2, 4 and 7 threads matches the precise driver and no cow
+/// is on two passenger lists.
+#[test]
+fn contested_boarding_follows_the_precise_tick_order() {
+    use crate::entity::mob::MobType;
+
+    fn setup(level: &mut TestLevel) -> [i32; 6] {
+        for x in -4..=4 {
+            for z in -4..=4 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let boat = |world: &mut World, x| {
+            world.spawn_entity(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(x, 65.0, 0.5),
+            ))
+        };
+        let cow = |world: &mut World, x, z| {
+            let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, z)));
+            world.with_entity_mut(id, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.no_ai = true;
+                }
+            });
+            id
+        };
+        let a = boat(&mut world, -0.1);
+        let b = boat(&mut world, 1.1);
+        // 两条船都够得着的牛，和只有 B 够得着的三头。 / One cow both boats reach, three only B reaches.
+        let shared = cow(&mut world, 0.5, 0.5);
+        let left = cow(&mut world, 2.2, -0.1);
+        let middle = cow(&mut world, 2.2, 0.5);
+        let right = cow(&mut world, 2.2, 1.1);
+        [a, b, shared, left, middle, right]
+    }
+    fn riding(entities: &[Entity]) -> Vec<(i32, Option<i32>, Vec<i32>)> {
+        entities
+            .iter()
+            .map(|me| (me.id, me.vehicle, me.passengers.iter().copied().collect()))
+            .collect()
+    }
+
+    let mut precise_level = TestLevel::new();
+    let [a, b, shared, left, middle, right] = setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    World::new(&mut precise_level, &mut ticks).tick_entities();
+    let precise = riding(&World::new(&mut precise_level, &mut ticks).live_entities());
+    let of = |id| precise.iter().find(|row| row.0 == id).unwrap().clone();
+    assert_eq!(of(shared).1, Some(a), "{precise:?}");
+    assert_eq!(of(a).2, [shared], "{precise:?}");
+    let taken = of(b).2;
+    assert_eq!(taken.len(), 2, "{precise:?}");
+    assert!(
+        taken.iter().all(|id| [left, middle, right].contains(id)),
+        "{precise:?}"
+    );
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("boarding", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let blocks = flat_blocks();
+        let mut world = World::new(&mut level, &mut ticks);
+        tick_entities_parallel(&blocks, &mut world, &executor);
+        let parallel = riding(&world.live_entities());
+        assert_eq!(parallel, precise, "threads={threads}");
+    }
+}
+
+/// 两头互为伴侣的牛同一刻攒满繁殖时间。精确驱动按 uid 升序 tick：先轮到的那头生小牛、当场
+/// 清掉伴侣的恋爱，伴侣随后 `canContinueToUse` 失败，只生一只。并行驱动两头都按刻初快照
+/// 生了一次；落地按 uid 升序，先落地的那次生，后落地的发现双方本刻已经繁殖过，撤回。两种
+/// 驱动和 1、2、4、7 线程都只多出一头小牛。
+///
+/// Two cows courting each other finish their breeding time in the same tick. The precise
+/// driver ticks by ascending uid: the first cow breeds and clears its partner's love at
+/// once, so the partner's `canContinueToUse` fails and one calf is born. On the parallel
+/// driver both bred from the tick-start snapshot; landing in uid order, the first breeds and
+/// the second finds the pair already bred this tick and withdraws. Every driver and thread
+/// count ends with one calf.
+#[test]
+fn mutual_breeding_produces_one_calf_in_both_drivers() {
+    use crate::entity::mob::MobType;
+
+    fn setup(level: &mut TestLevel) {
+        for x in -8..=8 {
+            for z in -8..=8 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for x in [-0.5, 1.5] {
+            // 中间隔一只不动的蝙蝠，两头牛的 uid 同奇偶，目标隔刻跑在同一拍上。
+            // A still bat between them gives both cows uids of the same parity, so their
+            // every-other-tick goals run on the same tick.
+            if x > 0.0 {
+                let bat = world
+                    .spawn_entity(Entity::by_mob_type(MobType::Bat, Vec3::new(6.5, 66.0, 6.5)));
+                world.with_entity_mut(bat, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.no_ai = true);
+                });
+            }
+            let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, 0.5)));
+            world.with_entity_mut(id, &mut |entity| {
+                entity.with_mob(|_, mob| mob.in_love = 600);
+            });
+        }
+    }
+    fn calves(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Cow && mob.age < 0)
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    for _ in 0..80 {
+        World::new(&mut precise_level, &mut ticks).tick_entities();
+    }
+    let precise = World::new(&mut precise_level, &mut ticks).live_entities();
+    assert_eq!(calves(&precise), 1, "precise");
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("breeding", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let blocks = flat_blocks();
+        for _ in 0..80 {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+        }
+        let parallel = World::new(&mut level, &mut ticks).live_entities();
+        assert_eq!(calves(&parallel), 1, "threads={threads}");
+    }
+}
+
+/// 受了伤的村民各困在一格深坑里，都刚睡过，第 100 刻 `VillagerPanicTrigger` 一起
+/// `spawnGolemIfNeeded(3)`。精确驱动按 uid 升序 tick：第一只召出铁傀儡、当场给范围内的村民
+/// 记上 `GOLEM_DETECTED_RECENTLY`，它们不再想召唤，后 tick 的村民也不再算它们的票。并行驱动
+/// 都按刻初快照凑票；落地按 uid 升序，被告知的召唤者撤回，扣掉被告知的投票者后票数不够的也
+/// 撤回。第一组三只挨在一起；第二组最右的那只不在第一只的范围里，只靠中间那只凑够三票。两种
+/// 驱动和 1、2、4、7 线程都只出一只铁傀儡。
+///
+/// Hurt villagers, each in its own pit and all recently slept, run
+/// `spawnGolemIfNeeded(3)` together from `VillagerPanicTrigger` at tick 100. The precise
+/// driver ticks by ascending uid: the first summons a golem and marks
+/// `GOLEM_DETECTED_RECENTLY` on the villagers in range at once, so they no longer want one
+/// and later villagers no longer count their votes. On the parallel driver every villager
+/// counts from the tick-start snapshot; landing in uid order, a told summoner withdraws, and
+/// so does one whose votes fall short once told voters are dropped. The first group stands
+/// together; in the second the rightmost villager is out of the first one's range and
+/// reaches three votes only through the middle one. Every driver and thread count ends with
+/// one golem.
+#[test]
+fn panicking_villagers_summon_one_golem_in_both_drivers() {
+    use crate::entity::mob::brain::memory::{MemoryType, MemoryValue};
+    use crate::entity::mob::{DamageKind, DamageSource, MobType};
+    use mc_bamboo_core::BlockPos;
+
+    fn solid(cells: &[i32], pos: BlockPos) -> bool {
+        pos.y == 64
+            || ((pos.y == 65 || pos.y == 66)
+                && pos.z.abs() <= 1
+                && cells
+                    .iter()
+                    .any(|&x| (pos.x - x).abs() <= 1 && (pos.x, pos.z) != (x, 0)))
+    }
+    struct PitSource {
+        cells: &'static [i32],
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for PitSource {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            if solid(self.cells, pos) {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+    }
+    fn setup(level: &mut TestLevel, cells: &[i32]) -> Vec<crate::entity::EntityUid> {
+        for x in -32..=32 {
+            for z in -12..=12 {
+                for y in 64..=66 {
+                    let pos = BlockPos::new(x, y, z);
+                    if solid(cells, pos) {
+                        level.set(pos, BlockState(mc_bamboo_data::blocks::STONE));
+                    }
+                }
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut villagers = Vec::new();
+        for &x in cells {
+            let mut entity =
+                Entity::by_mob_type(MobType::Villager, Vec3::new(f64::from(x) + 0.5, 65.0, 0.5));
+            {
+                let world = World::new(level, &mut ticks);
+                entity.with_mob(|_, mob| {
+                    crate::entity::mob::villager_ai::register_brain_goals(mob, &world, 0);
+                    if let Some(brain) = mob.brain.as_mut() {
+                        brain
+                            .memories
+                            .set(MemoryType::LastSlept, MemoryValue::Long(0));
+                    }
+                });
+            }
+            villagers.push(World::new(level, &mut ticks).spawn_entity(entity));
+        }
+        villagers
+    }
+    fn hurt(world: &mut World<'_>, villagers: &[crate::entity::EntityUid], now: i64) {
+        for &uid in villagers {
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.last_damage_source = Some(DamageSource::environment(DamageKind::Generic));
+                    mob.last_damage_stamp = now;
+                });
+            });
+        }
+    }
+    /// 铁傀儡数和每只村民有没有 `GOLEM_DETECTED_RECENTLY`。
+    /// The golem count and whether each villager holds `GOLEM_DETECTED_RECENTLY`.
+    fn outcome(entities: &[Entity]) -> (usize, Vec<bool>) {
+        let golems = entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::IronGolem)
+            })
+            .count();
+        let told = entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| mob.mob_type == MobType::Villager)
+            .map(|mob| {
+                mob.brain
+                    .as_ref()
+                    .is_some_and(|brain| brain.memories.has(MemoryType::GolemDetectedRecently))
+            })
+            .collect();
+        (golems, told)
+    }
+
+    for cells in [&[-3, 0, 3][..], &[-6, -2, 3, 12, 14][..]] {
+        let mut precise_level = TestLevel::new();
+        let villagers = setup(&mut precise_level, cells);
+        let mut ticks = BlockTicks::new();
+        for now in 1..=160 {
+            ticks.set_time(now);
+            let mut world = World::new(&mut precise_level, &mut ticks);
+            hurt(&mut world, &villagers, now);
+            world.tick_entities();
+        }
+        let precise = outcome(&World::new(&mut precise_level, &mut ticks).live_entities());
+        assert_eq!(precise.0, 1, "precise {cells:?}");
+        for threads in [1, 2, 4, 7] {
+            let executor = WorkerPool::new("golem", threads).expect("起实体线程池");
+            let mut level = TestLevel::new();
+            let villagers = setup(&mut level, cells);
+            let mut facts = ViewFacts::default();
+            for now in 1..=160 {
+                ticks.set_time(now);
+                facts.game_time = now;
+                let blocks = SourceView::new(PitSource { cells, facts });
+                let mut world = World::new(&mut level, &mut ticks);
+                hurt(&mut world, &villagers, now);
+                tick_entities_parallel(&blocks, &mut world, &executor);
+            }
+            let parallel = outcome(&World::new(&mut level, &mut ticks).live_entities());
+            assert_eq!(parallel, precise, "threads={threads} {cells:?}");
+        }
+    }
+}
+
+/// 两只村民身边只有一张空床，`AcquirePoi(HOME)` 同一刻开跑。精确驱动按 uid 升序 tick：第一只
+/// 寻路到床、扣掉床的那张票并记下 `HOME`，第二只按 `HAS_SPACE` 找不到空床。并行驱动两只都按
+/// 刻初快照看到空床、都记下 `HOME`；落地按 uid 升序，后落地的扣票失败，撤回自己的 `HOME` 和
+/// 高兴粒子。两种驱动和 1、2、4、7 线程都只有一只认这张床。
+///
+/// Two villagers share one free bed and run `AcquirePoi(HOME)` on the same tick. The precise
+/// driver ticks by ascending uid: the first paths to the bed, takes its ticket and records
+/// `HOME`, and the second finds no bed with `HAS_SPACE`. On the parallel driver both see the
+/// free bed in the tick-start snapshot and record `HOME`; landing in uid order, the later
+/// take fails and withdraws its `HOME` and the happy particles. Every driver and thread count
+/// ends with one villager owning the bed.
+#[test]
+fn two_villagers_claim_one_bed_in_both_drivers() {
+    use crate::entity::mob::MobType;
+    use crate::entity::mob::brain::memory::MemoryType;
+    use crate::state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED};
+    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_world::poi::{Occupancy, PoiStore};
+
+    const HEAD: BlockPos = BlockPos::new(2, 65, 0);
+    const FOOT: BlockPos = BlockPos::new(2, 65, 1);
+    fn block(pos: BlockPos) -> BlockState {
+        let part = if pos == HEAD {
+            BedPart::Head
+        } else if pos == FOOT {
+            BedPart::Foot
+        } else if pos.y == 64 {
+            return BlockState(mc_bamboo_data::blocks::STONE);
+        } else {
+            return BlockState::AIR;
+        };
+        BlockState(mc_bamboo_data::blocks::RED_BED)
+            .with(HORIZONTAL_FACING, Direction::North)
+            .with(BED_PART, part)
+            .with(OCCUPIED, false)
+    }
+    fn occupancy(raw: u8) -> Option<Occupancy> {
+        match raw {
+            0 => Some(Occupancy::HasSpace),
+            1 => Some(Occupancy::IsOccupied),
+            2 => Some(Occupancy::Any),
+            _ => None,
+        }
+    }
+    /// 刻初的方块和 POI 快照，答案和 `TestLevel` 一样。
+    /// The tick-start blocks and POI snapshot, answering as `TestLevel` does.
+    struct BedSource {
+        poi: PoiStore,
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for BedSource {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            block(pos)
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+
+        fn poi_type_at(&self, pos: BlockPos) -> Option<u8> {
+            self.poi.get_type(pos)
+        }
+
+        fn poi_count_in_range(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            kind: u8,
+            occupancy_raw: u8,
+        ) -> usize {
+            occupancy(occupancy_raw).map_or(0, |occupancy| {
+                self.poi
+                    .get_count_in_range(|found| found == kind, center, radius, occupancy)
+            })
+        }
+
+        fn poi_find_closest(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            kind: u8,
+            occupancy_raw: u8,
+            position_filter: &dyn Fn(BlockPos) -> bool,
+        ) -> Option<BlockPos> {
+            let occupancy = occupancy(occupancy_raw)?;
+            self.poi.find_closest(
+                |found| found == kind,
+                position_filter,
+                center,
+                radius,
+                occupancy,
+            )
+        }
+
+        fn poi_in_range(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            type_mask: u32,
+            occupancy_raw: u8,
+        ) -> Vec<(u8, BlockPos)> {
+            occupancy(occupancy_raw).map_or_else(Vec::new, |occupancy| {
+                self.poi
+                    .get_in_range(
+                        |found| (type_mask & (1_u32 << found)) != 0,
+                        center,
+                        radius,
+                        occupancy,
+                    )
+                    .into_iter()
+                    .map(|record| (record.kind, record.pos))
+                    .collect()
+            })
+        }
+
+        fn poi_sections_to_village(&self, pos: BlockPos) -> i32 {
+            self.poi
+                .sections_to_village(mc_bamboo_world::light::SectionPos::of(pos))
+        }
+
+        fn poi_is_close_to_village(&self, pos: BlockPos, sections: i32) -> bool {
+            self.poi.is_close_to_village(pos, sections)
+        }
+    }
+    fn setup(level: &mut TestLevel) {
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(BlockPos::new(x, 64, z), block(BlockPos::new(x, 64, z)));
+            }
+        }
+        level.set(HEAD, block(HEAD));
+        level.set(FOOT, block(FOOT));
+        let mut ticks = BlockTicks::new();
+        for x in [-1.5, 5.5] {
+            let mut entity = Entity::by_mob_type(MobType::Villager, Vec3::new(x, 65.0, 0.5));
+            {
+                let world = World::new(level, &mut ticks);
+                entity.with_mob(|_, mob| {
+                    crate::entity::mob::villager_ai::register_brain_goals(mob, &world, 0);
+                    // 两只的 `AcquirePoi` 都排在第 5 刻开跑。
+                    // Both villagers' `AcquirePoi` are scheduled to start at tick 5.
+                    for kind in mob
+                        .brain
+                        .as_mut()
+                        .into_iter()
+                        .flat_map(|brain| brain.kinds_mut())
+                    {
+                        if let crate::entity::mob::brain::behavior::Kind::Villager(
+                            crate::entity::mob::villager_ai::Behavior::AcquirePoi(state),
+                        ) = kind
+                        {
+                            state.next_scheduled_start = 5;
+                        }
+                    }
+                });
+            }
+            World::new(level, &mut ticks).spawn_entity(entity);
+        }
+    }
+    fn owners(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| {
+                mob.brain.as_ref().is_some_and(|brain| {
+                    brain
+                        .memories
+                        .global_pos(MemoryType::Home)
+                        .is_some_and(|home| home.pos == HEAD)
+                })
+            })
+            .count()
+    }
+
+    /// 带着高兴粒子（事件 14）的村民数。
+    /// The villagers carrying happy particles (event 14).
+    fn happy(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| {
+                mob.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        crate::entity::mob::MobEvent::EntityEvent { event: 14 }
+                    )
+                })
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut precise_happy = 0;
+    for now in 1..=80 {
+        ticks.set_time(now);
+        World::new(&mut precise_level, &mut ticks).tick_entities();
+        precise_happy = precise_happy.max(happy(
+            &World::new(&mut precise_level, &mut ticks).live_entities(),
+        ));
+    }
+    let precise = owners(&World::new(&mut precise_level, &mut ticks).live_entities());
+    assert_eq!((precise, precise_happy), (1, 1), "precise");
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("bed", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let mut facts = ViewFacts::default();
+        let mut parallel_happy = 0;
+        for now in 1..=80 {
+            ticks.set_time(now);
+            facts.game_time = now;
+            let blocks = SourceView::new(BedSource {
+                poi: level.poi.clone(),
+                facts,
+            });
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+            parallel_happy =
+                parallel_happy.max(happy(&World::new(&mut level, &mut ticks).live_entities()));
+        }
+        let parallel = owners(&World::new(&mut level, &mut ticks).live_entities());
+        assert_eq!(
+            (parallel, parallel_happy),
+            (precise, precise_happy),
+            "threads={threads}"
+        );
+    }
+}
+
+/// 村民生崽的落地复核，按并行驱动的落地顺序（uid 升序）逐条落地。精确驱动里先 tick 的一方
+/// 生完，伴侣当场 `setAge(6000)`、不会再生；后 tick 的另一对找不到空床，双方冒怒气。这里
+/// 两对村民同一刻都按刻初快照「抢到」唯一那张空床：第一对生一胎；伴侣自己那条撤回；第二对
+/// 扣不到床票，按没床处理，年龄退回 0。只出一只幼崽。
+///
+/// Villager birth landings rechecked, landed one by one in the parallel driver's order
+/// (ascending uid). On the precise driver the parent ticking first gives birth and its
+/// partner's age becomes 6000 at once, so the partner does not give birth; a second pair
+/// ticking later finds no free bed and both show anger. Here two pairs both "took" the only
+/// free bed from the tick-start snapshot: the first pair has a child, the partner's own birth
+/// withdraws, and the second pair fails to take the bed ticket, counts as having no bed and
+/// returns to age 0. One child is born.
+#[test]
+fn villager_births_recheck_the_pair_and_the_bed_where_they_land() {
+    use crate::entity::ctx::apply;
+    use crate::entity::mob::villager::{Birth, OffspringType};
+    use crate::entity::mob::{MobEvent, MobType, living::set_age};
+    use crate::state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED};
+    use mc_bamboo_core::{BlockPos, Direction};
+
+    let head = BlockPos::new(2, 65, 0);
+    let foot = BlockPos::new(2, 65, 1);
+    let mut level = TestLevel::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            level.set(
+                BlockPos::new(x, 64, z),
+                BlockState(mc_bamboo_data::blocks::STONE),
+            );
+        }
+    }
+    for (pos, part) in [(head, BedPart::Head), (foot, BedPart::Foot)] {
+        level.set(
+            pos,
+            BlockState(mc_bamboo_data::blocks::RED_BED)
+                .with(HORIZONTAL_FACING, Direction::North)
+                .with(BED_PART, part)
+                .with(OCCUPIED, false),
+        );
+    }
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let parents: Vec<_> = [-2.5, -1.5, 4.5, 5.5]
+        .into_iter()
+        .map(|x| {
+            world.spawn_entity(Entity::by_mob_type(
+                MobType::Villager,
+                Vec3::new(x, 65.0, 0.5),
+            ))
+        })
+        .collect();
+    world.begin_entity_tick();
+    for (issuer, partner) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+        let mut me = world
+            .entities_mut()
+            .take_entity(parents[issuer])
+            .expect("父母在表里");
+        // 算阶段的 `breed`：自己 `setAge(6000)`。
+        // The compute's `breed`: the parent's own `setAge(6000)`.
+        me.with_mob(|me, mob| set_age(me, mob, 6000));
+        let birth = Birth {
+            partner: parents[partner],
+            kind: OffspringType::Fixed(0),
+            position: me.position,
+            bed: head,
+        };
+        apply(Command::VillagerBirth(Box::new(birth)), &mut me, &mut world);
+        world.entities_mut().put_entity(me);
+    }
+    let live = world.live_entities();
+    let age_and_anger = |uid| {
+        live.iter()
+            .find(|me| me.id == uid)
+            .and_then(|me| me.kind.mob())
+            .map(|mob| {
+                let angry = mob
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, MobEvent::EntityEvent { event: 13 }));
+                (mob.age, angry)
+            })
+    };
+    let children = live
+        .iter()
+        .filter_map(|me| me.kind.mob())
+        .filter(|mob| mob.mob_type == MobType::Villager && mob.age < 0)
+        .count();
+    assert_eq!(children, 1);
+    assert_eq!(age_and_anger(parents[0]), Some((6000, false)));
+    assert_eq!(age_and_anger(parents[1]), Some((6000, false)));
+    assert_eq!(age_and_anger(parents[2]), Some((0, true)));
+    assert_eq!(age_and_anger(parents[3]), Some((0, true)));
+}
+
+/// 玩家左肩已经站着一只鹦鹉，两只属于他的鹦鹉同一刻碰到他。`ServerPlayer.setEntityOnShoulder`
+/// 先给第一只右肩，第二只两肩都满、返回 false，留在世界里接着试。玩家视图要到实体阶段之后
+/// 才刷新，所以两种驱动里两只都按刻初视图看到一个空肩；落地按顺序复核这一刻已经上肩的数，
+/// 第二只撤回、不被移除。第 4 刻左肩那只离开，留下的那只接着试、落上左肩。两种驱动和
+/// 1、2、4、7 线程在第 3 刻都是上肩一只、世界里留下一只，最后两只都上了肩。
+///
+/// A parrot already sits on the player's left shoulder and two of his parrots touch him on
+/// the same tick. `ServerPlayer.setEntityOnShoulder` gives the first the right shoulder and
+/// returns false for the second, which stays in the world and keeps trying. Player views
+/// refresh only after the entity phase, so on both drivers both parrots see one free
+/// shoulder in the tick-start view; landings recheck the perches already made this tick in
+/// order, and the second withdraws without being removed. At tick 4 the left-shoulder
+/// parrot leaves and the remaining one keeps trying and takes the left shoulder. Every
+/// driver and thread count has one parrot perched and one in the world at tick 3, and
+/// both perched at the end.
+#[test]
+fn two_parrots_share_one_free_shoulder_in_both_drivers() {
+    use crate::entity::ctx::PlayerView;
+    use crate::entity::mob::MobType;
+
+    const PLAYER: crate::entity::EntityUid = 900_000;
+    const OWNER: [u8; 16] = [7; 16];
+    struct PerchSource {
+        players: Vec<PlayerView>,
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for PerchSource {
+        fn block_state(&self, pos: mc_bamboo_core::BlockPos) -> BlockState {
+            if pos.y == 64 {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+
+        fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
+            for player in &self.players {
+                visit(player);
+            }
+        }
+    }
+    fn setup(level: &mut TestLevel) {
+        for x in -6..=6 {
+            for z in -6..=6 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut player =
+            crate::entity::mob::throttle::test_player(PLAYER, Vec3::new(0.5, 65.0, 0.5));
+        player.uuid = Some(OWNER);
+        player.shoulder_left = Some(0);
+        level.players.push(player);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for _ in 0..2 {
+            let id = world.spawn_entity(Entity::by_mob_type(
+                MobType::Parrot,
+                Vec3::new(0.5, 65.0, 0.5),
+            ));
+            world.with_entity_mut(id, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.tame.owner = Some(OWNER);
+                    mob.tame.flags |= crate::entity::mob::tame::FLAG_TAME;
+                    mob.parrot.ride_cooldown = 200;
+                });
+            });
+        }
+    }
+    /// 游戏层在实体阶段之后做的事：把上肩效果写进玩家肩膀，下一刻的视图就看得到。
+    /// What the game layer does after the entity phase: write perches into the player's
+    /// shoulders so the next tick's view sees them.
+    fn settle(world: &mut World<'_>, perched: &mut usize) -> Vec<crate::entity::EntityUid> {
+        let mut filled = Vec::new();
+        for effect in world.drain_effects() {
+            if let crate::Effect::PlayerShoulder { player, .. } = effect {
+                *perched += 1;
+                filled.push(player);
+            }
+        }
+        filled
+    }
+    fn fill(level: &mut TestLevel, filled: Vec<crate::entity::EntityUid>, now: i64) {
+        if now == 3 {
+            level.players[0].shoulder_left = None;
+        }
+        for uid in filled {
+            if let Some(player) = level.players.iter_mut().find(|player| player.uid == uid) {
+                if player.shoulder_left.is_none() {
+                    player.shoulder_left = Some(0);
+                } else if player.shoulder_right.is_none() {
+                    player.shoulder_right = Some(0);
+                }
+            }
+        }
+    }
+    fn parrots(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Parrot)
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut precise_perched = 0;
+    let mut precise_at_3 = (0, 0);
+    for now in 1..=8 {
+        ticks.set_time(now);
+        let mut world = World::new(&mut precise_level, &mut ticks);
+        world.tick_entities();
+        let filled = settle(&mut world, &mut precise_perched);
+        if now == 3 {
+            precise_at_3 = (parrots(&world.live_entities()), precise_perched);
+        }
+        drop(world);
+        fill(&mut precise_level, filled, now);
+    }
+    let precise = parrots(&World::new(&mut precise_level, &mut ticks).live_entities());
+    assert_eq!(
+        (precise_at_3, precise, precise_perched),
+        ((1, 1), 0, 2),
+        "precise"
+    );
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("perch", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let mut facts = ViewFacts::default();
+        let mut perched = 0;
+        let mut at_3 = (0, 0);
+        for now in 1..=8 {
+            ticks.set_time(now);
+            facts.game_time = now;
+            let blocks = SourceView::new(PerchSource {
+                players: level.players.clone(),
+                facts,
+            });
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+            let filled = settle(&mut world, &mut perched);
+            if now == 3 {
+                at_3 = (parrots(&world.live_entities()), perched);
+            }
+            drop(world);
+            fill(&mut level, filled, now);
+        }
+        let parallel = parrots(&World::new(&mut level, &mut ticks).live_entities());
+        assert_eq!(
+            (at_3, parallel, perched),
+            (precise_at_3, precise, precise_perched),
+            "threads={threads}"
+        );
+    }
+}
+
+/// 船这一刻拉一头牛上船，同时身下站着一名玩家。精确驱动的上船命令当场落地，推玩家时船已经
+/// 载着牛，不再被推回去；并行驱动要到落地才挂上乘客，推玩家时也按「这一刻有生物上船」算。
+/// 两种驱动和 1、2、4 线程里船的速度、位置和骑乘关系都一样。改坏确认：推玩家时只看乘客
+/// 名单，并行驱动的船多吃一次反推，这条失败。
+///
+/// A boat pulls a cow aboard in the same tick a player stands against it. The precise driver
+/// lands the boarding at once, so the boat already carries the cow when it pushes the player
+/// and is not pushed back; the parallel driver links the rider at commit and counts the mob
+/// boarding this tick when it pushes the player. The boat's motion, position and riders match
+/// across both drivers at 1, 2 and 4 threads. Checking only the passenger list there gives the
+/// parallel boat an extra push back and fails this test.
+#[test]
+fn a_boat_boarding_a_mob_is_not_pushed_back_by_a_player_in_either_driver() {
+    use crate::entity::ctx::PlayerView;
+    use crate::entity::mob::MobType;
+
+    struct Players(Vec<PlayerView>);
+    impl crate::entity::view::BlockSource for Players {
+        fn block_state(&self, pos: mc_bamboo_core::BlockPos) -> BlockState {
+            if pos.y == 64 {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+
+        fn facts(&self) -> ViewFacts {
+            ViewFacts::default()
+        }
+
+        fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
+            for player in &self.0 {
+                visit(player);
+            }
+        }
+    }
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in -4..=4 {
+            for z in -4..=4 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                900_000,
+                Vec3::new(0.9, 65.0, 0.5),
+            ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(1.5, 65.0, 0.5)));
+        world.with_entity_mut(cow, &mut |entity| {
+            entity.with_mob(|_, mob| mob.no_ai = true);
+        });
+        (boat, cow)
+    }
+    fn state(world: &World<'_>, boat: i32, cow: i32) -> (Vec3, Vec3, Option<i32>) {
+        let row = world.entity(boat).unwrap();
+        (row.delta, row.position, world.entity(cow).unwrap().vehicle)
+    }
+
+    let mut precise_level = TestLevel::new();
+    let (boat, cow) = setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut precise_level, &mut ticks);
+    world.tick_entities();
+    let precise = state(&world, boat, cow);
+    assert_eq!(precise.2, Some(boat), "{precise:?}");
+    for threads in [1, 2, 4] {
+        let executor = WorkerPool::new("boat-push", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let blocks = SourceView::new(Players(level.players.clone()));
+        let mut world = World::new(&mut level, &mut ticks);
+        tick_entities_parallel(&blocks, &mut world, &executor);
+        assert_eq!(state(&world, boat, cow), precise, "threads={threads}");
+    }
+}
+
+/// 船 tick 里把贴在墙上的潜影贝拉上船：`Shulker.startRiding` 先 `setAttachFace(DOWN)`。上船
+/// 改到落地复核之后，两种驱动落地时都要换贴面。改坏确认：落地复核不调
+/// `shulker::on_start_riding`，这条失败。
+///
+/// A boat's tick pulls a wall-attached shulker aboard: `Shulker.startRiding` calls
+/// `setAttachFace(DOWN)` first. Boarding now lands after the commit recheck, and both drivers
+/// switch the face there. Leaving `shulker::on_start_riding` out of the recheck fails this.
+#[test]
+fn a_shulker_pulled_onto_a_boat_sits_on_its_bottom_face_in_both_drivers() {
+    use crate::entity::mob::MobType;
+    use mc_bamboo_core::Direction;
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in -4..=4 {
+            for z in -4..=4 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 65.0, 0.5),
+        ));
+        let mut shulker = Entity::by_mob_type(MobType::Shulker, Vec3::new(1.5, 65.0, 0.5));
+        shulker.with_mob(|_, mob| {
+            mob.no_ai = true;
+            mob.shulker.attach_face = Direction::North;
+        });
+        (boat, world.spawn_entity(shulker))
+    }
+    fn state(world: &World<'_>, shulker: i32) -> (Option<i32>, Option<Direction>) {
+        let row = world.entity(shulker).unwrap();
+        (
+            row.vehicle,
+            row.kind.mob().map(|mob| mob.shulker.attach_face),
+        )
+    }
+
+    let mut precise_level = TestLevel::new();
+    let (boat, shulker) = setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut precise_level, &mut ticks);
+    world.tick_entities();
+    let precise = state(&world, shulker);
+    assert_eq!(precise, (Some(boat), Some(Direction::Down)));
+    for threads in [1, 2, 4] {
+        let executor = WorkerPool::new("shulker-boat", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let mut world = World::new(&mut level, &mut ticks);
+        tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        assert_eq!(state(&world, shulker), precise, "threads={threads}");
     }
 }

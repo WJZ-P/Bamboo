@@ -240,24 +240,36 @@ fn include_template(
     area.include(x.saturating_add(dx), z.saturating_add(dz));
 }
 
-pub(crate) struct DeferredPlace {
+pub(crate) enum Task {
+    Place {
+        name: String,
+        parsed: mc_bamboo_command::ParsedCommand,
+    },
+    Spread {
+        plan: crate::command::spread::Plan,
+        line: String,
+        callbacks: Option<crate::command::execute::SpreadCallbacks>,
+    },
+}
+
+pub(crate) struct DeferredCommand {
     pub(crate) receiver: Option<(crate::base_command_block::Owner, bool)>,
     pub(crate) bound: crate::datapack::exec::Bound,
     pub(crate) dim: DimId,
-    pub(crate) name: String,
-    pub(crate) parsed: mc_bamboo_command::ParsedCommand,
+    pub(crate) origin: BlockPos,
+    pub(crate) task: Task,
 }
 
 pub(crate) enum Entry {
     Editor(Request),
-    Place(Box<DeferredPlace>),
+    Command(Box<DeferredCommand>),
 }
 
 impl Entry {
     fn editor_mut(&mut self) -> Option<&mut Request> {
         match self {
             Self::Editor(req) => Some(req),
-            Self::Place(_) => None,
+            Self::Command(_) => None,
         }
     }
     fn conflicts(&self, dim: DimId, name: Option<&str>, area: Option<Area>) -> bool {
@@ -268,7 +280,12 @@ impl Entry {
                         || dim == req.dim
                             && req.scope.zip(area).is_none_or(|(a, b)| a.intersects(b)))
             }
-            Self::Place(cmd) => name == Some(cmd.name.as_str()) || cmd.dim == dim,
+            Self::Command(cmd) => match &cmd.task {
+                Task::Place { name: template, .. } => {
+                    name == Some(template.as_str()) || cmd.dim == dim
+                }
+                Task::Spread { .. } => false,
+            },
         }
     }
 }
@@ -383,19 +400,52 @@ pub(crate) fn defer_place(
     if !templates.editors.conflicts_with(dim, Some(name), None) && !templates.wait_for_file(name) {
         return false;
     }
-    templates.editors.push(Entry::Place(Box::new(DeferredPlace {
-        receiver: crate::base_command_block::output_receiver(id),
-        bound: crate::datapack::exec::Bound {
-            id,
-            source,
-            silent: crate::command::feedback::is_silent(),
-            permission: crate::command::source::bound_permission(id),
-        },
+    defer(
+        world,
+        id,
         dim,
-        name: name.to_owned(),
-        parsed: parsed.clone(),
-    })));
+        Task::Place {
+            name: name.to_owned(),
+            parsed: parsed.clone(),
+        },
+    );
     true
+}
+
+pub(crate) fn defer_spread(
+    world: &crate::command::CommandWorld<'_>,
+    id: PlayerId,
+    parsed: &mc_bamboo_command::ParsedCommand,
+    plan: crate::command::spread::Plan,
+    callbacks: Option<crate::command::execute::SpreadCallbacks>,
+) {
+    defer(
+        world,
+        id,
+        world.current(),
+        Task::Spread {
+            plan,
+            line: parsed.input.clone(),
+            callbacks,
+        },
+    );
+}
+
+fn defer(world: &crate::command::CommandWorld<'_>, id: PlayerId, dim: DimId, task: Task) {
+    let bound = crate::datapack::exec::Bound::current(world, id);
+    let origin = crate::base_command_block::block_origin()
+        .unwrap_or_else(|| BlockPos::containing(bound.source.position));
+    world
+        .global
+        .templates
+        .editors
+        .push(Entry::Command(Box::new(DeferredCommand {
+            receiver: crate::base_command_block::output_receiver(id),
+            bound,
+            dim,
+            origin,
+            task,
+        })));
 }
 
 fn submit(region: &mut Region, player: Option<PlayerId>, pos: BlockPos, action: Action) {

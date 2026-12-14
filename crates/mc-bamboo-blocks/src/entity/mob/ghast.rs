@@ -398,7 +398,7 @@ fn intersects_cell(bounds: mc_bamboo_core::Aabb, pos: BlockPos) -> bool {
 /// `Ghast.isReflectedFireball`: a large fireball as the direct entity and a player as the
 /// cause.
 pub fn is_reflected_fireball(source: &super::DamageSource) -> bool {
-    source.direct_type == Some(entity_type::FIREBALL) && source.attacker_is_player
+    source.direct_type() == Some(entity_type::FIREBALL) && source.attacker_is_player
 }
 
 /// `Ghast.addAdditionalSaveData`：`ExplosionPower`（字节）。
@@ -518,11 +518,11 @@ mod tests {
     fn only_a_player_fireball_counts_as_reflected() {
         let mut source =
             super::super::DamageSource::environment(super::super::DamageKind::Fireball);
-        source.direct_type = Some(entity_type::FIREBALL);
+        source.set_direct_type(entity_type::FIREBALL);
         assert!(!is_reflected_fireball(&source));
         source.attacker_is_player = true;
         assert!(is_reflected_fireball(&source));
-        source.direct_type = Some(entity_type::SMALL_FIREBALL);
+        source.set_direct_type(entity_type::SMALL_FIREBALL);
         assert!(!is_reflected_fireball(&source));
     }
 }

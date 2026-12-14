@@ -12,12 +12,13 @@ pub mod message;
 pub mod particle;
 pub mod primitives;
 pub mod scoreboard;
+mod slot_source;
 
 use crate::{
     ErrorArg, ParseError, Value,
     identifier::Identifier,
     reader::StringReader,
-    value::{EntityAnchor, GameMode, GameProfileInput, SlotSourceInput},
+    value::{EntityAnchor, GameMode, GameProfileInput, SlotNode, SlotSourceInput},
 };
 
 pub use primitives::StringKind;
@@ -224,6 +225,133 @@ pub enum ArgumentType {
     ///
     /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
     ColumnPos,
+    /// 官方 `UuidArgument`：开头连续的 `[-A-Fa-f0-9]` 按 Java `UUID.fromString` 读，结果是
+    /// 带连字符的小写 UUID 文本（[`Value::String`]）。
+    ///
+    /// Official `UuidArgument`: the leading run of `[-A-Fa-f0-9]` read with Java
+    /// `UUID.fromString`; the value is the hyphenated lower-case UUID text ([`Value::String`]).
+    Uuid,
+    /// 官方 `ResourceSelectorArgument`：读标识符字符加 `*`、`?` 组成的通配模式，没有冒号时补
+    /// `minecraft:`，结果是模式文本（[`Value::String`]）。这条命令所属世界的注册表里一个匹配的
+    /// 都没有时在解析期报 `argument.resource_selector.not_found`，游标在模式后面；启动表开世界
+    /// 以后不变，执行时再按同一张表选出条目。
+    ///
+    /// Official `ResourceSelectorArgument`: reads a wildcard pattern of identifier characters
+    /// plus `*` and `?`, prefixing `minecraft:` when it has no colon; the value is the pattern
+    /// text ([`Value::String`]). When the registry of the world this command belongs to has no
+    /// match, parsing fails with `argument.resource_selector.not_found`, the cursor after the
+    /// pattern; startup registries are fixed once the world is open, and the command selects the
+    /// entries from the same table when it runs.
+    ResourceSelector {
+        registry: &'static str,
+    },
+}
+
+/// Apache `FilenameUtils.wildcardMatch(name, pattern)`（区分大小写）：`*` 配任意串，`?` 配
+/// 一个字符。
+///
+/// Apache `FilenameUtils.wildcardMatch(name, pattern)` (case-sensitive): `*` matches any run,
+/// `?` one character.
+pub fn wildcard_match(name: &str, pattern: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    let pattern: Vec<char> = pattern.chars().collect();
+    let (mut n, mut p) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == name[n] => {
+                n += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((star_p, star_n)) => {
+                    p = star_p + 1;
+                    n = star_n + 1;
+                    star = Some((star_p, star_n + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// `ResourceSelectorArgument.parse`：`readPattern`、`ensureNamespaced`，再按注册表筛；一个都
+/// 不匹配时 `ERROR_NO_MATCHES.createWithContext(reader, …)`。
+///
+/// `ResourceSelectorArgument.parse`: `readPattern`, `ensureNamespaced`, then a filter over the
+/// registry; no match is `ERROR_NO_MATCHES.createWithContext(reader, …)`.
+fn parse_resource_selector(
+    reader: &mut StringReader,
+    registry: &'static str,
+) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    while reader.can_read() && {
+        let c = reader.peek();
+        crate::identifier::is_allowed_in_identifier(c) || c == '*' || c == '?'
+    } {
+        reader.skip();
+    }
+    let pattern = reader.slice(start, reader.cursor());
+    let pattern = if pattern.contains(':') {
+        pattern.to_owned()
+    } else {
+        format!("minecraft:{pattern}")
+    };
+    if !mc_bamboo_data::world_registries::any_key(registry, |key| wildcard_match(key, &pattern)) {
+        return Err(ParseError::with_args(
+            "argument.resource_selector.not_found",
+            [ErrorArg::Text(pattern), ErrorArg::Text(registry.to_owned())],
+        ));
+    }
+    Ok(Value::String(pattern))
+}
+
+/// 官方 `UuidArgument.parse`：没有匹配或 `UUID.fromString` 抛 `IllegalArgumentException` 时
+/// 报 `argument.uuid.invalid`，游标留在参数开头。
+///
+/// Official `UuidArgument.parse`: no match, or an `IllegalArgumentException` from
+/// `UUID.fromString`, reports `argument.uuid.invalid` with the cursor left at the start.
+fn parse_uuid(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    let mut text = String::new();
+    while reader.can_read() && (reader.peek().is_ascii_hexdigit() || reader.peek() == '-') {
+        text.push(reader.peek());
+        reader.skip();
+    }
+    reader.set_cursor(start);
+    let uuid = (!text.is_empty())
+        .then(|| java_uuid_from_string(&text))
+        .flatten()
+        .ok_or_else(|| ParseError::new("argument.uuid.invalid"))?;
+    reader.set_cursor(start + text.chars().count());
+    Ok(Value::String(uuid.hyphenated().to_string()))
+}
+
+/// Java `UUID.fromString`：最长 36 个字符，五段用 `-` 分开，每段按 `Long.parseLong(.., 16)`
+/// 读再截到各自的位宽。
+///
+/// Java `UUID.fromString`: at most 36 characters, five groups split by `-`, each read with
+/// `Long.parseLong(.., 16)` and masked to its width.
+fn java_uuid_from_string(text: &str) -> Option<uuid::Uuid> {
+    if text.len() > 36 {
+        return None;
+    }
+    let mut parts = text.split('-');
+    let mut group = |bits: u32| -> Option<u64> {
+        let value = i64::from_str_radix(parts.next()?, 16).ok()? as u64;
+        Some(value & (u64::MAX >> (64 - bits)))
+    };
+    let most = (group(32)? << 32) | (group(16)? << 16) | group(16)?;
+    let least = (group(16)? << 48) | group(48)?;
+    parts
+        .next()
+        .is_none()
+        .then(|| uuid::Uuid::from_u64_pair(most, least))
 }
 
 /// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
@@ -294,6 +422,8 @@ impl ArgumentType {
             Self::ItemSlots => "minecraft:item_slots",
             Self::SwingAnimation => "minecraft:swing_animation",
             Self::ColumnPos => "minecraft:column_pos",
+            Self::Uuid => "minecraft:uuid",
+            Self::ResourceSelector { .. } => "minecraft:resource_selector",
         }
     }
 
@@ -360,6 +490,8 @@ impl ArgumentType {
             Self::ItemSlots => registry::ITEM_SLOTS,
             Self::SwingAnimation => registry::SWING_ANIMATION,
             Self::ColumnPos => registry::COLUMN_POS,
+            Self::Uuid => registry::UUID,
+            Self::ResourceSelector { .. } => registry::RESOURCE_SELECTOR,
         }
     }
 
@@ -479,6 +611,8 @@ impl ArgumentType {
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
+            Self::Uuid => parse_uuid(reader),
+            Self::ResourceSelector { registry } => parse_resource_selector(reader, registry),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -514,26 +648,26 @@ impl ArgumentType {
                 }
             }
             Self::Dialog => {
-                for entry in registry_entries("minecraft:dialog").unwrap_or_default() {
-                    suggest_identifier(entry, lower, out);
+                // 当前世界的对话框表，包加的对话框也在里面。
+                // The bound world's dialog table, dialogs added by packs included.
+                use mc_bamboo_data::keyed::{DIALOG, count, key};
+                for id in 0..count(DIALOG) {
+                    if let Some(entry) = key(DIALOG, id as i32) {
+                        suggest_identifier(&entry, lower, out);
+                    }
                 }
             }
             Self::Resource { registry } => {
-                let Some(entries) = registry_entries(registry) else {
-                    return;
-                };
-                for entry in entries {
-                    suggest_identifier(entry, lower, out);
-                }
+                for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
             }
             Self::ResourceOrTag { registry } => suggest_resource_or_tag(registry, lower, out),
             Self::ResourceOrTagKey {
                 registry: "minecraft:worldgen/structure",
             } => {
                 suggest_structures(lower, out);
-                for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
-                    suggest_tag(name, lower, out);
-                }
+                mc_bamboo_data::tag_snapshot::for_each_structure_tag(|name| {
+                    suggest_tag(name, lower, out)
+                });
             }
             // 官方 `ResourceOrIdArgument.listSuggestions` → `suggestRegistryElements`：可重载
             // 注册表里这一代的全部名字。
@@ -614,10 +748,16 @@ fn parse_game_profile(
         if !allow_selectors {
             return Err(ParseError::new("argument.entity.selector.not_allowed"));
         }
-        let selector = entity::parse_entity(reader, false, true)?;
+        let selector = entity::parse_entity(reader, false, false)?;
         let Value::Entity(selector) = selector else {
             unreachable!("实体参数只会返回 Value::Entity");
         };
+        // 和 `EntityArgument` 不同：`@s` 也算带实体，报错时光标停在选择器后面。
+        // Unlike `EntityArgument`, `@s` counts as including entities too, and the error
+        // keeps the cursor after the selector.
+        if selector.includes_entities {
+            return Err(ParseError::new("argument.player.entities"));
+        }
         return Ok(Value::GameProfile(GameProfileInput::Selector(selector)));
     }
     let cursor = reader.cursor();
@@ -645,6 +785,13 @@ fn read_snbt(reader: &mut StringReader) -> Result<mc_bamboo_nbt::Tag, ParseError
                 ParseError::new("snbt.parser.expected_unquoted_string")
             }
             "expected ':'" => ParseError::text("argument.literal.incorrect", ":"),
+            "expected ']'" => ParseError::text("argument.literal.incorrect", ","),
+            "expected an integer literal" => ParseError::text("argument.literal.incorrect", "+"),
+            "expected 'B'" => ParseError::text("argument.literal.incorrect", "B"),
+            "expected '('" => ParseError::text("argument.literal.incorrect", "("),
+            "expected ';'" => ParseError::text("argument.literal.incorrect", ";"),
+            "expected '.'" => ParseError::text("argument.literal.incorrect", "."),
+            "expected ','" => ParseError::text("argument.literal.incorrect", ","),
             other => ParseError::text("argument.nbt.invalid", other),
         };
         error_kind.at(start + error.position)
@@ -740,7 +887,7 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
         if registry == "minecraft:point_of_interest_type" {
             mc_bamboo_data::poi::poi_type_id(&name).is_some()
         } else {
-            registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+            registry_has(registry, &name)
         }
     };
     if !found {
@@ -821,7 +968,7 @@ fn parse_resource_or_inline(
     if let Ok(id) = Identifier::read_non_empty(reader) {
         let name = id.to_registry_name();
         if registry == "minecraft:dialog"
-            && mc_bamboo_protocol::packet::dialog::builtin_id(&name).is_some()
+            && mc_bamboo_protocol::packet::dialog::registered_id(&name).is_some()
         {
             return Ok(Value::String(name));
         }
@@ -865,9 +1012,10 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // 字面量范围的 `Result.name()` 是范围名（`SlotRange.getSerializedName`）。
         // A literal range's `Result.name()` is the range name (`SlotRange.getSerializedName`).
         return Ok(Value::SlotSource(SlotSourceInput {
-            filters: Vec::new(),
+            transforms: Vec::new(),
             ids: ids.to_vec(),
             name: Some(name.to_string()),
+            tree: None,
         }));
     }
     reader.set_cursor(start);
@@ -878,26 +1026,11 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // registered name and the slots expand from the definition in the generation this
         // command belongs to.
         let name = id.to_registry_name();
-        let mut ids = Vec::new();
-        let mut filters = Vec::new();
         return match mc_bamboo_loot::data::current_slot_source(&name) {
-            Some(source)
-                if collect_slot_ranges(
-                    &mc_bamboo_loot::json_to_tag(&source),
-                    &mut ids,
-                    &mut filters,
-                ) =>
-            {
-                Ok(Value::SlotSource(SlotSourceInput {
-                    ids,
-                    name: Some(name),
-                    filters,
-                }))
+            Some(source) => {
+                slot_source::from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
+                    .map(Value::SlotSource)
             }
-            Some(_) => Err(ParseError::text(
-                "argument.resource_or_id.failed_to_parse",
-                "unsupported slot source",
-            )),
             None => Err(ParseError::with_args(
                 "argument.resource_or_id.no_such_element",
                 [
@@ -911,92 +1044,27 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
     let Value::Nbt(tag) = parse_nbt_tag(reader)? else {
         return Err(ParseError::new("command.failed"));
     };
-    let mut ids = Vec::new();
-    let mut filters = Vec::new();
-    if collect_slot_ranges(&tag, &mut ids, &mut filters) {
-        // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
-        // An inline source has no registered name.
-        Ok(Value::SlotSource(SlotSourceInput {
-            ids,
-            name: None,
-            filters,
-        }))
-    } else {
-        Err(ParseError::text(
-            "argument.resource_or_id.failed_to_parse",
-            "unsupported slot source",
-        ))
-    }
+    // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
+    // An inline source has no registered name.
+    slot_source::from_tag(&tag, None).map(Value::SlotSource)
 }
 
-/// 容器范围、空来源和分组可以展开成有序编号；重复项按 `SlotCollection.concat` 保留。
+/// `Codec.INT` 读 NBT 数值：任何数值标签都按 `Number.intValue` 取整数（长整数截低 32 位，
+/// 浮点数向零取整并饱和）。
 ///
-/// Container ranges, empty sources and groups flatten to ordered ids; preserve duplicates
-/// like `SlotCollection.concat`.
-fn collect_slot_ranges(
-    tag: &mc_bamboo_nbt::Tag,
-    ids: &mut Vec<i32>,
-    filters: &mut Vec<crate::value::SlotFilter>,
-) -> bool {
+/// `Codec.INT` reading an NBT number: any numeric tag through `Number.intValue` (a long
+/// keeps its low 32 bits, a float rounds toward zero and saturates).
+fn codec_int(tag: &mc_bamboo_nbt::Tag) -> Option<i32> {
     use mc_bamboo_nbt::Tag;
-    match tag {
-        Tag::List(terms) => terms
-            .iter()
-            .all(|term| collect_slot_ranges(term, ids, filters)),
-        Tag::Compound(entries) => {
-            let field = |name| {
-                entries
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, tag)| tag)
-            };
-            match field("type") {
-                Some(Tag::String(kind)) => match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-                    "empty" => true,
-                    "filtered" => {
-                        let (Some(source), Some(tag)) =
-                            (field("slot_source"), field("item_filter"))
-                        else {
-                            return false;
-                        };
-                        let start = ids.len();
-                        if !collect_slot_ranges(source, ids, filters) {
-                            return false;
-                        }
-                        let Ok(predicate) = mc_bamboo_loot::ItemPredicate::parse_tag(tag) else {
-                            return false;
-                        };
-                        filters.push(crate::value::SlotFilter {
-                            range: start..ids.len(),
-                            tag: tag.clone(),
-                            predicate: std::sync::Arc::new(predicate),
-                        });
-                        true
-                    }
-                    "group" => {
-                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids, filters))
-                    }
-                    "slot_range"
-                        if field("source").is_none_or(
-                            |source| matches!(source, Tag::String(name) if name == "container"),
-                        ) =>
-                    {
-                        let Some(Tag::String(range)) = field("slots") else {
-                            return false;
-                        };
-                        let Some(range) = mc_bamboo_data::slot_ranges::slots_of(range) else {
-                            return false;
-                        };
-                        ids.extend_from_slice(range);
-                        true
-                    }
-                    _ => false,
-                },
-                _ => false,
-            }
-        }
-        _ => false,
-    }
+    Some(match *tag {
+        Tag::Byte(value) => i32::from(value),
+        Tag::Short(value) => i32::from(value),
+        Tag::Int(value) => value,
+        Tag::Long(value) => value as i32,
+        Tag::Float(value) => value as i32,
+        Tag::Double(value) => value as i32,
+        _ => return None,
+    })
 }
 
 /// 官方 `FunctionArgument.parse`：`#` 开头是函数标签，否则是函数名；存不存在留到执行时查。
@@ -1018,7 +1086,7 @@ fn parse_function(reader: &mut StringReader) -> Result<Value, ParseError> {
 
 fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, ParseError> {
     let name = Identifier::read(reader)?.to_registry_name();
-    let found = registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()));
+    let found = registry_has(registry, &name);
     if !found {
         return Err(ParseError::with_args(
             "argument.resource.not_found",
@@ -1033,6 +1101,52 @@ fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, Pa
 /// Official `IdentifierArgument.parse`. Any valid identifier is accepted; lookup happens later.
 fn parse_resource_location(reader: &mut StringReader) -> Result<Value, ParseError> {
     Ok(Value::String(Identifier::read(reader)?.to_registry_name()))
+}
+
+/// 这个注册表在当前世界里有没有这个名字；按键表（附魔、乐器、对话框……）查本世界的表，
+/// 包加的条目也算。
+///
+/// Whether the registry has this name in the bound world; keyed tables (enchantments,
+/// instruments, dialogs, ...) read the world's table, entries packs added included.
+fn registry_has(registry: &str, name: &str) -> bool {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        return set.get(name).is_some();
+    }
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.iter().any(|key| key == name);
+    }
+    registry_entries(registry).is_some_and(|entries| entries.contains(&name))
+}
+
+/// 逐个列出这个注册表在当前世界里的名字，按键表同 [`registry_has`]。
+///
+/// Every name of the registry in the bound world; keyed tables as in [`registry_has`].
+fn for_each_registry_entry(registry: &str, mut visit: impl FnMut(&str)) {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        for timeline in &set.timelines {
+            visit(&timeline.key);
+        }
+        return;
+    }
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        for entry in keys {
+            visit(entry);
+        }
+        return;
+    }
+    for entry in registry_entries(registry).unwrap_or_default() {
+        visit(entry);
+    }
 }
 
 fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
@@ -1122,10 +1236,8 @@ fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
         for poi in mc_bamboo_data::poi::POI_TYPES {
             suggest_identifier(&format!("minecraft:{}", poi.name), lower, out);
         }
-    } else if let Some(entries) = registry_entries(registry) {
-        for entry in entries {
-            suggest_identifier(entry, lower, out);
-        }
+    } else {
+        for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
     }
     mc_bamboo_data::tag_snapshot::parser_group(registry, |group| {
         group.for_each(|name, _| suggest_tag(name, lower, out))
@@ -1211,6 +1323,28 @@ mod tests {
     /// indexes, match-all and compound filters (which may hold spaces and quotes) are part
     /// of it.
     #[test]
+    fn invalid_list_arguments_keep_the_first_failed_literal() {
+        for (input, cursor, expected) in [
+            ("{a:[}", 4, "B"),
+            ("{a:[I}", 5, ";"),
+            ("{a:[I;}", 6, "+"),
+            ("{a:[name}", 8, "("),
+            ("{a:[1}", 5, "."),
+            ("{a:['name'}", 10, ","),
+        ] {
+            let mut reader = StringReader::new(input);
+            let error = read_snbt(&mut reader).unwrap_err();
+            assert_eq!(error.key, "argument.literal.incorrect", "{input}");
+            assert_eq!(error.args, [crate::ErrorArg::from(expected)], "{input}");
+            assert_eq!(
+                error.context_cursor(reader.cursor()),
+                Some(cursor),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn nbt_paths_keep_brackets_and_compound_filters() {
         for (input, path) in [
             ("l[] run", "l[]"),
@@ -1230,6 +1364,279 @@ mod tests {
         }
     }
 
+    /// `limit_slots` 展开里面的来源再登记上限；`limit` 照 `Codec.INT` 读任何数值标签，
+    /// 再照 `ExtraCodecs.POSITIVE_INT` 拒绝 0 和负数；没有 `slot_source` 也解不出。
+    ///
+    /// `limit_slots` expands its inner source, then records the limit; `limit` reads any
+    /// numeric tag like `Codec.INT`, then rejects 0 and negatives like
+    /// `ExtraCodecs.POSITIVE_INT`; a missing `slot_source` fails too.
+    /// `contents` 解成来源树：读的时候展开物品里的容器（空格也算），写的时候往容器里放、
+    /// 不够就往后加格；外面套的 `limit_slots` 管的是里面的格数。组件名只认三种容器组件。
+    ///
+    /// `contents` parses into a tree: reading expands the item's container (empty slots
+    /// included), writing fills it and appends slots when needed; an enclosing
+    /// `limit_slots` counts the inner slots. Only the three container components are valid.
+    /// `slot_range` 的 `source` 照 `RangeSlotSource.SOURCE_CODEC`：`container` 和缺省一样走平铺
+    /// 的编号；`this` 读执行者，别的上下文名字一格都没有；名字不认识、带命名空间或者不是字符串
+    /// 都解不出。
+    ///
+    /// A `slot_range`'s `source` follows `RangeSlotSource.SOURCE_CODEC`: `container` behaves
+    /// like the default and stays flat; `this` reads the executor, other context names give no
+    /// slots; unknown or namespaced names and non-strings fail to parse.
+    #[test]
+    fn slot_range_sources_pick_the_target_or_the_executor() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        let parse =
+            |input: &str| match ArgumentType::SlotSource.parse(&mut StringReader::new(input)) {
+                Ok(Value::SlotSource(slots)) => Some(slots),
+                _ => None,
+            };
+        let flat = parse("{type:slot_range,source:container,slots:'weapon.mainhand'}").unwrap();
+        assert!(!flat.uses_tree());
+        assert_eq!(flat.ids, [98]);
+
+        let this = parse("[{type:slot_range,source:this,slots:'weapon.*'},{type:slot_range,slots:'hotbar.0'},{type:slot_range,source:attacker,slots:'hotbar.1'}]").unwrap();
+        assert!(this.uses_tree() && this.reads_executor());
+        assert_eq!(this.ids, [0]);
+        let target = std::collections::BTreeMap::from([
+            (0, ItemStack::new(items::STONE, 1)),
+            (1, ItemStack::new(items::DIRT, 1)),
+            (98, ItemStack::new(items::STICK, 1)),
+        ]);
+        let executor = std::collections::BTreeMap::from([
+            (98, ItemStack::new(items::DIAMOND, 2)),
+            (99, ItemStack::empty()),
+        ]);
+        let items = |copies: Vec<ItemStack>| {
+            copies
+                .iter()
+                .map(|stack| (stack.item, stack.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            items(this.item_copies(&target, Some(&executor))),
+            [(items::DIAMOND, 2), (items::AIR, 0), (items::STONE, 1)]
+        );
+        assert_eq!(items(this.item_copies(&target, None)), [(items::STONE, 1)]);
+
+        for bad in [
+            "{type:slot_range,source:'minecraft:this',slots:'hotbar.0'}",
+            "{type:slot_range,source:This,slots:'hotbar.0'}",
+            "{type:slot_range,source:killer,slots:'hotbar.0'}",
+            "{type:slot_range,source:1,slots:'hotbar.0'}",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn contents_slot_sources_read_and_fill_item_containers() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{
+            components::contents::{Contents, ContentsKind, item_copies},
+            item::ItemStack,
+        };
+
+        use crate::value::{ItemSupply, SlotBackend, SlotHolder};
+
+        struct Slots(std::collections::BTreeMap<i32, ItemStack>);
+        impl SlotBackend for Slots {
+            fn get(&mut self, holder: SlotHolder, slot: i32) -> Option<ItemStack> {
+                assert_eq!(holder, SlotHolder::Container);
+                self.0.get(&slot).cloned()
+            }
+            fn set(&mut self, holder: SlotHolder, slot: i32, stack: ItemStack) -> bool {
+                assert_eq!(holder, SlotHolder::Container);
+                self.0.insert(slot, stack);
+                true
+            }
+        }
+        struct Array(Vec<ItemStack>, usize);
+        impl ItemSupply for Array {
+            fn has_next(&self) -> bool {
+                self.1 < self.0.len()
+            }
+            fn next(&mut self) -> ItemStack {
+                self.1 += 1;
+                self.0[self.1 - 1].clone()
+            }
+            fn peek(&mut self) -> ItemStack {
+                self.0[self.1].clone()
+            }
+            fn find_next_non_empty(&mut self) -> bool {
+                match self.0[self.1..].iter().position(|stack| !stack.is_empty()) {
+                    Some(offset) => {
+                        self.1 += offset;
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+        let parse =
+            |input: &str| match ArgumentType::SlotSource.parse(&mut StringReader::new(input)) {
+                Ok(Value::SlotSource(slots)) => Some(slots),
+                _ => None,
+            };
+        let source = parse(
+            "{type:contents,component:container,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
+        )
+        .unwrap();
+        assert!(source.uses_tree());
+        assert_eq!(source.ids, [98]);
+        for bad in [
+            "{type:contents,component:food,slot_source:{type:slot_range,slots:'weapon.mainhand'}}",
+            "{type:contents,component:container}",
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+
+        let mut shulker = ItemStack::new(items::SHULKER_BOX, 1);
+        let mut contents = Contents::of(&shulker, ContentsKind::Container);
+        contents.push(ItemStack::new(items::DIAMOND, 1));
+        contents.push(ItemStack::empty());
+        contents.push(ItemStack::new(items::STONE, 3));
+        contents.write_back(&mut shulker);
+        let held = std::collections::BTreeMap::from([(98, shulker)]);
+        let copies = source.item_copies(&held, None);
+        assert_eq!(copies.len(), 3);
+        assert_eq!((copies[0].item, copies[0].count), (items::DIAMOND, 1));
+        assert!(copies[1].is_empty());
+        assert_eq!((copies[2].item, copies[2].count), (items::STONE, 3));
+
+        // 往没有容器组件的木棍里放两件：两件都加成新格。
+        // Two items into a stick without the component: both become new slots.
+        let mut target = Slots(std::collections::BTreeMap::from([(
+            98,
+            ItemStack::new(items::STICK, 1),
+        )]));
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut supply = Array(
+            vec![
+                ItemStack::new(items::DIRT, 2),
+                ItemStack::new(items::DIRT, 5),
+            ],
+            0,
+        );
+        assert_eq!(source.replace_slots(&mut target, &mut supply, &selected), 2);
+        assert_eq!(selected.get(), 2);
+        let inside = item_copies(&target.0[&98], ContentsKind::Container);
+        assert_eq!(
+            inside.iter().map(|stack| stack.count).collect::<Vec<_>>(),
+            [2, 5]
+        );
+
+        // 外面套 `limit_slots`：只放一格，第二件留在供应里。
+        // An enclosing `limit_slots`: only one slot, the second item stays in the supply.
+        let limited = parse(
+            "{type:limit_slots,limit:1,slot_source:{type:contents,component:container,slot_source:{type:slot_range,slots:'weapon.mainhand'}}}",
+        )
+        .unwrap();
+        let mut target = Slots(std::collections::BTreeMap::from([(
+            98,
+            ItemStack::new(items::STICK, 1),
+        )]));
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut supply = Array(
+            vec![
+                ItemStack::new(items::DIRT, 2),
+                ItemStack::new(items::DIRT, 5),
+            ],
+            0,
+        );
+        assert_eq!(
+            limited.replace_slots(&mut target, &mut supply, &selected),
+            1
+        );
+        assert_eq!(supply.1, 1);
+
+        // `modify` 只碰非空格：三格里两格有东西。
+        // `modify` only touches non-empty slots: two of the three hold something.
+        let mut target = Slots(held);
+        let selected = std::rc::Rc::new(std::cell::Cell::new(0));
+        let updated = source
+            .modify_slots::<()>(
+                &mut target,
+                &mut |mut stack| {
+                    stack.count = 7;
+                    Ok(stack)
+                },
+                &selected,
+            )
+            .unwrap();
+        assert_eq!(updated, 2);
+        let inside = item_copies(&target.0[&98], ContentsKind::Container);
+        assert_eq!(inside.len(), 3);
+        assert_eq!((inside[0].count, inside[2].count), (7, 7));
+        assert!(inside[1].is_empty());
+    }
+
+    #[test]
+    fn slot_source_reads_limit_slots() {
+        use crate::value::{SlotTransform, SlotTransformKind};
+        let parse = |input: &str| ArgumentType::SlotSource.parse(&mut StringReader::new(input));
+        assert_eq!(
+            parse(r#"[{type:"slot_range",slots:"weapon.offhand"},{type:"limit_slots",limit:2b,slot_source:{type:"slot_range",slots:"weapon.*"}}]"#)
+                .unwrap(),
+            Value::SlotSource(SlotSourceInput {
+                ids: vec![99, 98, 99],
+                name: None,
+                transforms: vec![SlotTransform {
+                    range: 1..3,
+                    kind: SlotTransformKind::Limit(2),
+                }],
+                tree: None,
+            })
+        );
+        for bad in [
+            r#"{type:"limit_slots",limit:0,slot_source:{type:"empty"}}"#,
+            r#"{type:"limit_slots",limit:-3,slot_source:{type:"empty"}}"#,
+            r#"{type:"limit_slots",limit:"2",slot_source:{type:"empty"}}"#,
+            r#"{type:"limit_slots",limit:2}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// 来源一侧按里层在前的顺序套变换：`limit_slots` 只数还在的格（不存在的格不算），
+    /// 套在 `filtered` 里外结果不同。
+    ///
+    /// The source side applies transforms inner first: `limit_slots` only counts slots that
+    /// are still there (missing ones do not count), and nesting it inside or outside
+    /// `filtered` gives different results.
+    #[test]
+    fn limit_slots_and_filters_apply_inner_first_on_the_source_side() {
+        use mc_bamboo_protocol::item::ItemStack;
+        let parse = |input: &str| match ArgumentType::SlotSource
+            .parse(&mut StringReader::new(input))
+            .unwrap()
+        {
+            Value::SlotSource(slots) => slots,
+            other => panic!("{other:?}"),
+        };
+        let stacks: std::collections::BTreeMap<i32, ItemStack> = [
+            (0, ItemStack::new(mc_bamboo_data::items::STONE, 1)),
+            (1, ItemStack::new(mc_bamboo_data::items::DIRT, 1)),
+            (2, ItemStack::new(mc_bamboo_data::items::DIRT, 1)),
+        ]
+        .into();
+        let range = r#"[{type:"slot_range",slots:"container.5"},{type:"slot_range",slots:"container.0"},{type:"slot_range",slots:"container.1"},{type:"slot_range",slots:"container.2"}]"#;
+        let limit_outside = parse(&format!(
+            r#"{{type:"limit_slots",limit:2,slot_source:{{type:"filtered",item_filter:{{items:"dirt"}},slot_source:{range}}}}}"#
+        ));
+        assert_eq!(&*limit_outside.matching_ids(&stacks), [1, 2]);
+        let limit_inside = parse(&format!(
+            r#"{{type:"filtered",item_filter:{{items:"dirt"}},slot_source:{{type:"limit_slots",limit:2,slot_source:{range}}}}}"#
+        ));
+        assert_eq!(&*limit_inside.matching_ids(&stacks), [1]);
+        // 目标一侧：上限和整条命令已选的格数比。
+        // Target side: the limit compares with what the command already selected.
+        assert!(limit_inside.selects(2, &stacks[&1], 1));
+        assert!(!limit_inside.selects(2, &stacks[&1], 2));
+        assert!(!limit_inside.selects(1, &stacks[&0], 0));
+    }
+
     #[test]
     fn slot_source_keeps_inline_group_order_and_duplicates() {
         let mut reader = StringReader::new(
@@ -1238,21 +1645,60 @@ mod tests {
         assert_eq!(
             ArgumentType::SlotSource.parse(&mut reader).unwrap(),
             Value::SlotSource(SlotSourceInput {
-                filters: Vec::new(),
+                transforms: Vec::new(),
                 ids: [&[99], &[98, 99][..], &[99]].concat(),
-                name: None
+                name: None,
+                tree: None,
             })
         );
         let mut reader = StringReader::new("weapon.* run");
         assert_eq!(
             ArgumentType::SlotSource.parse(&mut reader).unwrap(),
             Value::SlotSource(SlotSourceInput {
-                filters: Vec::new(),
+                transforms: Vec::new(),
                 ids: vec![98, 99],
-                name: Some("weapon.*".to_owned())
+                name: Some("weapon.*".to_owned()),
+                tree: None,
             })
         );
         assert_eq!(reader.remaining(), " run");
+    }
+
+    #[test]
+    fn biome_arguments_use_the_bound_table_for_names_and_suggestions() {
+        use mc_bamboo_data::{
+            WorldData,
+            keyed::{BIOME, KeyedData, KeyedTable},
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let mut tables = WorldTables::default();
+        tables.keyed.push(KeyedTable::new(
+            BIOME,
+            vec!["probe:aaa".into(), "minecraft:plains".into()],
+            KeyedData::Keys,
+        ));
+        let data = WorldData {
+            tags: mc_bamboo_data::TagSet::built_in().clone(),
+            registries: WorldRegistries::new(&tables)
+                .unwrap()
+                .map(std::sync::Arc::new),
+        };
+        let argument = ArgumentType::ResourceOrTag { registry: BIOME };
+        let parse = |key: &str| argument.parse(&mut StringReader::new(key));
+        assert!(parse("probe:aaa").is_err());
+        {
+            let _bound = data.bind();
+            assert_eq!(
+                parse("probe:aaa").unwrap(),
+                Value::String("probe:aaa".into())
+            );
+            assert!(parse("plains").is_ok());
+            assert!(parse("badlands").is_err());
+            let mut suggestions = Vec::new();
+            argument.suggest("probe:", &[], &mut suggestions);
+            assert_eq!(suggestions, ["probe:aaa"]);
+        }
+        assert!(parse("probe:aaa").is_err());
     }
 
     /// 官方三个在解析期查注册表的参数：错误键、参数和错误位置（标识符后面）。
@@ -1424,6 +1870,82 @@ mod tests {
     }
 
     #[test]
+    fn resource_selectors_read_a_wildcard_pattern_and_namespace_it() {
+        let selector = ArgumentType::ResourceSelector {
+            registry: "minecraft:test_instance",
+        };
+        assert_eq!(selector.parser_id(), 48);
+        // `readPattern` 读标识符字符和 `*`、`?`，遇到空格停；没有冒号时补 `minecraft:`。
+        // `readPattern` takes identifier characters, `*` and `?`, stopping at a space; without
+        // a colon `minecraft:` is prepended.
+        let mut reader = StringReader::new("*:*pas? 3");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("*:*pas?".to_owned())
+        );
+        assert_eq!(reader.remaining(), " 3");
+        let mut reader = StringReader::new("always_*");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("minecraft:always_*".to_owned())
+        );
+        // 注册表里没有匹配时在解析期报错，游标留在模式后面（`createWithContext(reader)`）。
+        // No match in the registry fails while parsing, the cursor left after the pattern
+        // (`createWithContext(reader)`).
+        let mut reader = StringReader::new("probe:* 3");
+        let error = selector.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.resource_selector.not_found");
+        assert_eq!(
+            error.args,
+            [
+                crate::ErrorArg::Text("probe:*".into()),
+                crate::ErrorArg::Text("minecraft:test_instance".into())
+            ]
+        );
+        assert_eq!(reader.remaining(), " 3");
+        // 空模式也照读（官方不拦），补上命名空间后没有匹配。
+        // An empty pattern is read too (vanilla does not stop it) and matches nothing once
+        // namespaced.
+        let mut reader = StringReader::new("!x");
+        let error = selector.parse(&mut reader).unwrap_err();
+        assert_eq!(
+            error.args[0],
+            crate::ErrorArg::Text("minecraft:".to_owned())
+        );
+        assert_eq!(reader.cursor(), 0);
+    }
+
+    #[test]
+    fn uuids_parse_like_java_from_string_and_keep_the_cursor_on_failure() {
+        assert_eq!(ArgumentType::Uuid.parser_id(), 61);
+        let mut reader = StringReader::new("dd12be42-52a9-4a91-a8a1-11c01849e498 x");
+        assert_eq!(
+            ArgumentType::Uuid.parse(&mut reader).unwrap(),
+            Value::String("dd12be42-52a9-4a91-a8a1-11c01849e498".to_owned())
+        );
+        assert_eq!(reader.remaining(), " x");
+        // `UUID.fromString` 不要求每段的长度。
+        // `UUID.fromString` does not require group lengths.
+        let mut reader = StringReader::new("1-2-3-4-5");
+        assert_eq!(
+            ArgumentType::Uuid.parse(&mut reader).unwrap(),
+            Value::String("00000001-0002-0003-0004-000000000005".to_owned())
+        );
+        for bad in [
+            "1-2-3-4",
+            "1-2-3-4-5-6",
+            "-1-2-3-4",
+            "zz",
+            "1-2-3-4-12345678901234567",
+        ] {
+            let mut reader = StringReader::new(bad);
+            let error = ArgumentType::Uuid.parse(&mut reader).unwrap_err();
+            assert_eq!(error.key, "argument.uuid.invalid", "{bad}");
+            assert_eq!(reader.cursor(), 0, "{bad}");
+        }
+    }
+
+    #[test]
     fn entity_anchors_parse_and_report_the_bad_word() {
         assert_eq!(ArgumentType::EntityAnchor.parser_id(), 38);
         assert_eq!(
@@ -1468,14 +1990,20 @@ mod tests {
         assert!(selector.uses_selectors);
         assert_eq!(reader.remaining(), " rest");
 
-        let mut reader = StringReader::new("@e");
-        assert_eq!(
-            ArgumentType::GameProfile
-                .parse(&mut reader)
-                .unwrap_err()
-                .key,
-            "argument.player.entities"
-        );
+        // 官方 `GameProfileArgument.parse`：`includesEntities()` 就报错，`@s` 也是；光标不回退。
+        // Vanilla `GameProfileArgument.parse` fails on `includesEntities()`, `@s` included,
+        // without moving the cursor back.
+        for (input, end) in [("@e", 2), ("@s", 2), ("@e[type=cow] x", 12)] {
+            let mut reader = StringReader::new(input);
+            assert_eq!(
+                ArgumentType::GameProfile
+                    .parse(&mut reader)
+                    .unwrap_err()
+                    .key,
+                "argument.player.entities"
+            );
+            assert_eq!(reader.cursor(), end, "{input}");
+        }
     }
 
     #[test]

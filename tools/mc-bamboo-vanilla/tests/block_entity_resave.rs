@@ -460,7 +460,10 @@ fn resave_after_with(
         column: Box::new(rebuilt),
         ticks: None,
         block_entities: Default::default(),
-        redstone: Default::default(),
+        // 红石表照真实读盘路径保留：读盘时在放的唱片机带着计时进了红石表。
+        // Keep the redstone table the real load built: a playing jukebox enters it with
+        // its timer.
+        redstone: decoded.column.parts().redstone.clone(),
         // 容器表照真实读盘路径保留：读盘时每个容器都在表里建了条目，表里没有条目
         // 的容器存盘时按空容器写（`write_game_fields`）。
         // Keep the container table the real load built: every container gets an entry
@@ -828,14 +831,18 @@ fn generated_block_entities_write_defaults_without_a_disk_entry() {
         let mut fields = fields.clone();
         // 没有盘上条目时官方走 `newBlockEntity` 构造器，不走 `loadAdditional`：拼图方块的
         // 构造器把 `joint` 设成 `ROLLABLE`（不按朝向推导），结构方块的构造器取方块状态的
-        // `mode`（缺省状态是 `LOAD`，不是缺键时的 `DATA`）。
+        // `mode`（缺省状态是 `LOAD`，不是缺键时的 `DATA`），测试方块的构造器同样取方块状态的
+        // `mode`（`TestBlock` 不登记缺省状态，取第一个值 `start`，不是缺键时的 `fail`）。
         // Without a disk entry vanilla uses the `newBlockEntity` constructor rather than
         // `loadAdditional`: the jigsaw constructor sets `joint` to `ROLLABLE` regardless of
         // the facing, and the structure block constructor takes `mode` from the block state
-        // (`LOAD` in the default state, not the missing-key `DATA`).
+        // (`LOAD` in the default state, not the missing-key `DATA`), and the test block
+        // constructor likewise takes `mode` from the block state (`TestBlock` registers no
+        // default state, so it is the first value `start`, not the missing-key `fail`).
         let constructed = match *id {
             "minecraft:jigsaw" => Some(("joint", "rollable")),
             "minecraft:structure_block" => Some(("mode", "LOAD")),
+            "minecraft:test_block" => Some(("mode", "start")),
             _ => None,
         };
         if let Some((field, constructed)) = constructed {
@@ -878,7 +885,7 @@ fn runtime_edits_win_over_the_disk_entry() {
     let written = resave_after(|parts| {
         // 告示牌：游戏里写了字、换颜色、上蜡，存盘写运行时内容而不是读盘的空告示牌。
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         content.front.color = DyeColor::Red;
         content.waxed = true;
         parts.column.chunk_mut().set_sign(
@@ -1320,7 +1327,7 @@ fn runtime_edits_keep_or_replace_rich_content() {
         );
         // 告示牌：写新字。
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "new".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("new".to_owned());
         content.front.color = DyeColor::Blue;
         parts.column.chunk_mut().set_sign(
             position_of("minecraft:sign").0 as usize,

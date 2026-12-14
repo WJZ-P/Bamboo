@@ -20,6 +20,8 @@ const MAX_STRING_CHARS: usize = 32767;
 /// 这里只解码服务端关心的包。其他合法的包归入 `Other`，由调用方忽略。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigurationRequest<'a> {
+    /// 未请求的 Cookie 回应。 / Unsolicited cookie response.
+    CookieResponse,
     /// 客户端确认了哪些内容包，内容是 (命名空间, ID, 版本)。
     SelectKnownPacks(Vec<(&'a str, &'a str, &'a str)>),
     /// 客户端的设置，进入 Play 状态后要用。
@@ -37,6 +39,11 @@ pub enum ConfigurationRequest<'a> {
     ///
     /// `ServerboundKeepAlivePacket` (configuration): a keep-alive answer.
     KeepAlive(i64),
+    /// `ServerboundAcceptCodeOfConductPacket`：玩家同意了服务器行为准则，没有内容。
+    ///
+    /// `ServerboundAcceptCodeOfConductPacket`: the player accepted the server code of
+    /// conduct; it has no body.
+    AcceptCodeOfConduct,
     Other(i32),
     /// 对话框发来的自定义点击动作。 Custom dialog click action.
     CustomClickAction(crate::packet::dialog::CustomClickAction),
@@ -93,6 +100,11 @@ impl<'a> ConfigurationRequest<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         match reader.varint()? {
+            serverbound::COOKIE_RESPONSE => {
+                super::read_cookie_response(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::CookieResponse)
+            }
             serverbound::SELECT_KNOWN_PACKS => {
                 let count = reader.count(MAX_KNOWN_PACKS)?;
                 let mut packs = Vec::with_capacity(count);
@@ -130,6 +142,10 @@ impl<'a> ConfigurationRequest<'a> {
                 let action = super::dialog::CustomClickAction::read(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::CustomClickAction(action))
+            }
+            serverbound::ACCEPT_CODE_OF_CONDUCT => {
+                reader.finish()?;
+                Ok(Self::AcceptCodeOfConduct)
             }
             other => Ok(Self::Other(other)),
         }
@@ -195,6 +211,31 @@ impl ClientboundPacket for ResourcePackPush<'_> {
         if let Some(prompt) = self.prompt {
             prompt.write(out);
         }
+    }
+}
+
+/// `ClientboundCodeOfConductPacket`：要玩家先看并同意的服务器行为准则（`STRING_UTF8`，
+/// 最多 32767 个 UTF-16 码元，见 [`CodeOfConduct::MAX_CHARS`]）。
+///
+/// `ClientboundCodeOfConductPacket`: the server code of conduct the player has to read and
+/// accept first (`STRING_UTF8`, at most 32767 UTF-16 units, see [`CodeOfConduct::MAX_CHARS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeOfConduct<'a> {
+    pub text: &'a str,
+}
+
+impl CodeOfConduct<'_> {
+    /// `ByteBufCodecs.STRING_UTF8` 的上限：超过的官方编码时就失败。
+    ///
+    /// The limit of `ByteBufCodecs.STRING_UTF8`; vanilla fails to encode anything longer.
+    pub const MAX_CHARS: usize = MAX_STRING_CHARS;
+}
+
+impl ClientboundPacket for CodeOfConduct<'_> {
+    const ID: i32 = clientbound::CODE_OF_CONDUCT;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_string(out, self.text);
     }
 }
 
@@ -419,6 +460,26 @@ mod tests {
         );
     }
 
+    /// 行为准则：下行一个 UTF-8 字符串；同意包没有包体，多出的字节是非法包。
+    ///
+    /// Code of conduct: one UTF-8 string down; the accept packet has no body and extra bytes
+    /// are malformed.
+    #[test]
+    fn code_of_conduct_text_and_acceptance_match_the_codecs() {
+        assert_eq!(
+            body(&CodeOfConduct { text: "Be nice" }),
+            [7, b'B', b'e', b' ', b'n', b'i', b'c', b'e']
+        );
+        assert_eq!(CodeOfConduct::ID, 20);
+        assert_eq!(
+            ConfigurationRequest::decode(&[serverbound::ACCEPT_CODE_OF_CONDUCT as u8]),
+            Ok(ConfigurationRequest::AcceptCodeOfConduct)
+        );
+        assert!(
+            ConfigurationRequest::decode(&[serverbound::ACCEPT_CODE_OF_CONDUCT as u8, 0]).is_err()
+        );
+    }
+
     #[test]
     fn disconnect_reason_is_a_component() {
         let reason = Component::text("hi");
@@ -459,6 +520,27 @@ mod tests {
         assert!(!ResourcePackAction::Accepted.is_terminal());
         assert!(!ResourcePackAction::Downloaded.is_terminal());
         assert!(ResourcePackAction::FailedDownload.is_terminal());
+    }
+
+    /// 行为准则：下行是一个 `STRING_UTF8`，上行的同意包没有内容，多一个字节就是非法包。
+    ///
+    /// Code of conduct: the clientbound packet is one `STRING_UTF8`; the accept packet has
+    /// no body and one more byte makes it malformed.
+    #[test]
+    fn code_of_conduct_packets_match_the_stream_codecs() {
+        assert_eq!(
+            CodeOfConduct::ID,
+            mc_bamboo_data::packets::configuration::clientbound::CODE_OF_CONDUCT
+        );
+        assert_eq!(body(&CodeOfConduct { text: "Be nice" }), b"\x07Be nice");
+        let mut payload = Vec::new();
+        write_varint(&mut payload, serverbound::ACCEPT_CODE_OF_CONDUCT);
+        assert_eq!(
+            ConfigurationRequest::decode(&payload),
+            Ok(ConfigurationRequest::AcceptCodeOfConduct)
+        );
+        payload.push(0);
+        assert!(ConfigurationRequest::decode(&payload).is_err());
     }
 
     #[test]

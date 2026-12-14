@@ -45,6 +45,28 @@ fn generated_header_matches_contract() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), out);
 }
 
+#[test]
+fn callback_typedefs_precede_struct_fields() {
+    let mut text = String::new();
+    declarations(&mut text);
+    let mut declared = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some((_, tail)) = line.split_once("(*Bamboo") {
+            declared.insert(tail.split_once(')').unwrap().0);
+        } else if let Some(name) = line
+            .trim_start()
+            .strip_prefix("Bamboo")
+            .and_then(|s| s.split_whitespace().next())
+            && name.ends_with("Fn")
+        {
+            assert!(
+                declared.contains(name),
+                "undeclared callback type in {line}"
+            );
+        }
+    }
+}
+
 fn declarations(out: &mut String) {
     macro_rules! number {
         ($(#[$d:meta])* $name:ident: $ty:ty = $value:expr) => {

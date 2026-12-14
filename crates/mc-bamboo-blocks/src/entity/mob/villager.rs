@@ -68,6 +68,22 @@ impl VillagerInventory {
             .unwrap_or_else(ItemStack::empty)
     }
 
+    /// 把一个 `item` 还回第 `index` 格：空格放一个，同种物品加一，别的物品时不动。
+    ///
+    /// Put one `item` back into slot `index`: one into an empty slot, plus one onto the
+    /// same item, nothing otherwise.
+    pub(crate) fn return_one(&mut self, index: usize, item: i32) {
+        let mut stack = self.get(index);
+        if stack.is_empty() {
+            stack = ItemStack::new(item, 1);
+        } else if stack.item == item {
+            stack.count += 1;
+        } else {
+            return;
+        }
+        self.set(index, stack);
+    }
+
     /// 写入第 `index` 格物品。
     pub fn set(&mut self, index: usize, stack: ItemStack) {
         if index >= Self::SIZE {
@@ -514,11 +530,39 @@ pub struct Birth {
 /// `new Villager` 定品种、职业 none、finalized；`setAge(-24000)`（跨过年龄边界重建大脑）；
 /// `snapTo`；加进世界；幼崽实体事件 12；`HOME` 设成那张床。
 ///
+/// 落地先复核：精确驱动里先 tick 的一方生完，伴侣当场 `setAge(6000)`，`isBreedingPossible`
+/// 不再成立，不会再生；并行驱动里双方都按刻初快照生了一次，后落地的发现双亲这一刻已经生过，
+/// 撤回。床票也在这里扣（`takeVacantBed` 的 `PoiManager.take`）：扣不到说明先落地的一胎占了
+/// 这张床，按官方没床的分支双方冒怒气（事件 13），自己的 `setAge(6000)` 退回 0。精确驱动里
+/// 这两条复核总是过的。
+///
 /// Applies [`crate::entity::ctx::Command::VillagerBirth`]: the partner `setAge(6000)`;
 /// `new Villager` with the type, profession none and finalized; `setAge(-24000)` (crossing
 /// the age boundary rebuilds the brain); `snapTo`; added to the world; child entity event
 /// 12; `HOME` set to the claimed bed.
-pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
+///
+/// The landing rechecks first: on the precise driver the parent ticking first gives birth
+/// and sets its partner's age to 6000 at once, so `isBreedingPossible` fails and the partner
+/// does not give birth too; on the parallel driver both did from the tick-start snapshot and
+/// the later landing finds the pair already bred this tick and withdraws. The bed's ticket is
+/// taken here as well (`takeVacantBed`'s `PoiManager.take`): a failed take means an earlier
+/// birth took the bed, so both parents show anger (event 13) as in vanilla's no-bed branch
+/// and the parent's own `setAge(6000)` goes back to 0. Under the precise driver both checks
+/// always pass.
+pub(crate) fn apply_birth(world: &mut World, parent: &mut Entity, birth: Birth) {
+    if world.bred_this_tick(parent.id, birth.partner) {
+        return;
+    }
+    if !world.poi_take(birth.bed, poi_name_mask("home")) {
+        apply_other(world, birth.partner, OtherOp::EntityEvent(13));
+        parent.with_mob(|me, mob| {
+            super::living::set_age(me, mob, 0);
+            mob.events.push(super::MobEvent::EntityEvent { event: 13 });
+        });
+        return;
+    }
+    world.note_breeding(parent.id, birth.partner);
+    let parent = parent.id;
     world.with_entity_mut(birth.partner, &mut |entity| {
         entity.with_mob(|me, mob| super::living::set_age(me, mob, 6000));
     });
@@ -567,29 +611,105 @@ pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
     }
 }
 
+/// [`crate::entity::ctx::Command::PoiTake`] 落地扣票失败：撤回算阶段记下的 `memory`（仍指着
+/// `pos` 时）和放进事件队列的 `event`。
+///
+/// [`crate::entity::ctx::Command::PoiTake`] failed at landing: withdraw the `memory` the
+/// compute recorded (while it still points at `pos`) and the queued `event`.
+pub(crate) fn withdraw_poi_claim(
+    me: &mut Entity,
+    pos: BlockPos,
+    memory: MemoryType,
+    event: Option<u8>,
+) {
+    me.with_mob(|_, mob| {
+        if let Some(brain) = mob.brain.as_mut()
+            && brain
+                .memories
+                .global_pos(memory)
+                .is_some_and(|held| held.pos == pos)
+        {
+            brain.memories.erase(memory);
+        }
+        if let Some(event) = event
+            && let Some(at) = mob.events.iter().rposition(
+                |queued| matches!(queued, super::MobEvent::EntityEvent { event: id } if *id == event),
+            )
+        {
+            mob.events.remove(at);
+        }
+    });
+}
+
 /// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的
 /// `snapTo` 朝向、`Mob.finalizeSpawn` 的跟随距离加成和左撇子。
 ///
+/// 另带召唤时凑票的村民、要凑的票数和要告知的村民，落地按它们复核。
+///
 /// The payload of [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the spot plus the
 /// `snapTo` yaw, the `Mob.finalizeSpawn` follow-range bonus and left-handedness already
-/// drawn in the tick.
+/// drawn in the tick. It also carries the villagers who voted, the votes required and the
+/// villagers to tell, which the landing rechecks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SummonedGolem {
     pub position: mc_bamboo_core::Vec3,
     pub yaw: f32,
     pub follow_range_bonus: f64,
     pub left_handed: bool,
+    /// 算进票数的其他村民（召唤者自己那一票不在里面）。
+    ///
+    /// The other villagers counted as wanting a golem (the summoner's own vote is not here).
+    pub voters: Vec<EntityUid>,
+    /// `spawnGolemIfNeeded` 的 `required`。
+    ///
+    /// The `required` of `spawnGolemIfNeeded`.
+    pub required: usize,
+    /// 范围内的村民，召唤成了就逐个 `GolemSensor.golemDetected`。
+    ///
+    /// The villagers in range, each told by `GolemSensor.golemDetected` once the summon
+    /// succeeds.
+    pub nearby: Vec<EntityUid>,
 }
 
 /// 落地 [`crate::entity::ctx::Command::SpawnSummonedGolem`]：`EntityType.create` 的构造、
 /// `snapTo`、头身朝向、`finalizeSpawn` 的两项结果，`addFreshEntityWithPassengers`。铁傀儡
 /// 没有环境音，`playAmbientSound` 什么都不做。
 ///
+///
+/// 落地先复核：精确驱动按 uid 升序 tick，先召唤的村民当场告知范围内的村民，后 tick 的不再
+/// 想召唤、也不再算票。并行驱动都按刻初快照凑票，落地按 uid 升序；召唤者已被告知，或者扣掉
+/// 已被告知的投票者后票数不够，就撤回这次召唤和算阶段给自己记的 `GOLEM_DETECTED_RECENTLY`。
+/// 精确驱动里这条复核总是过的。
+///
 /// Applies [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the `EntityType.create`
 /// construction, `snapTo`, head and body yaw, the two `finalizeSpawn` results and
 /// `addFreshEntityWithPassengers`. Iron golems have no ambient sound, so
 /// `playAmbientSound` does nothing.
-pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
+///
+/// The landing rechecks first: the precise driver ticks by ascending uid, the first
+/// summoner tells the villagers in range at once, and those ticking later neither want a
+/// golem nor count as votes. On the parallel driver every villager counts from the
+/// tick-start snapshot and landing goes by ascending uid; when the summoner was already
+/// told, or the votes left after dropping told voters fall short, the summon is withdrawn
+/// together with the `GOLEM_DETECTED_RECENTLY` its compute gave the summoner. Under the
+/// precise driver the recheck always passes.
+pub(crate) fn apply_summoned_golem(world: &mut World, summoner: &mut Entity, golem: SummonedGolem) {
+    let told = world.golem_told(summoner.id);
+    let votes = 1 + golem
+        .voters
+        .iter()
+        .filter(|&&voter| !world.golem_told(voter))
+        .count();
+    if told || votes.min(5) < golem.required {
+        if !told {
+            summoner.with_mob(|_, mob| {
+                if let Some(brain) = mob.brain.as_mut() {
+                    brain.memories.erase(MemoryType::GolemDetectedRecently);
+                }
+            });
+        }
+        return;
+    }
     let mut entity = world.prepare_entity(Entity::by_mob_type(
         super::MobType::IronGolem,
         mc_bamboo_core::Vec3::default(),
@@ -602,6 +722,11 @@ pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
         mob.left_handed = golem.left_handed;
     });
     world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
+    world.tell_golem(summoner.id);
+    for villager in golem.nearby {
+        world.tell_golem(villager);
+        apply_other(world, villager, OtherOp::GolemDetected);
+    }
 }
 
 /// 落地 [`crate::entity::ctx::Command::VillagerGift`]：抽礼物表，从眼睛下方 0.3 格逐件朝
@@ -673,16 +798,18 @@ pub(crate) fn ensure_offers(
     }
     let request = MerchantOffersRequest::of(mob, me.position);
     match ctx.merchant_offers(&request) {
-        Some(offers) => {
+        Some(mut offers) => {
+            use crate::entity::hooks::{self, EntityEvent, Subject};
+            if hooks::active(hooks::ACQUIRE) {
+                let subject = Subject::of(me, mob.mob_type.entity_type());
+                offers.retain(|offer| !hooks::detached(subject, EntityEvent::Acquire(offer)));
+            }
             mob.villager.offers = Some(offers);
             true
         }
         None => {
             ctx.emit(
-                crate::entity::ctx::Command::GenerateMerchantOffers {
-                    merchant: me.id,
-                    request,
-                },
+                crate::entity::ctx::Command::GenerateMerchantOffers { request },
                 me,
             );
             false
@@ -690,27 +817,34 @@ pub(crate) fn ensure_offers(
     }
 }
 
-/// [`crate::entity::ctx::Command::GenerateMerchantOffers`] 落地：生成后只在商人还没有
-/// 交易表时写进去。
+/// [`crate::entity::ctx::Command::GenerateMerchantOffers`] 落地：商人这时还没有交易表才
+/// 生成并写进去。提交时发出者整行拿在手里，不在表中。
 ///
-/// Lands a [`crate::entity::ctx::Command::GenerateMerchantOffers`]: generate, and store
-/// only if the merchant still has no offers.
+/// Lands a [`crate::entity::ctx::Command::GenerateMerchantOffers`]: generate and store
+/// only if the merchant still has no offers. The emitter is held out of the table at commit.
 pub(crate) fn apply_generated_offers(
     world: &mut World,
-    merchant: EntityUid,
+    me: &mut Entity,
     request: &MerchantOffersRequest,
 ) {
-    let Some(offers) = world.merchant_offers(request) else {
+    use crate::entity::hooks::{self, Subject};
+    let EntityKind::Mob(mob) = &me.kind else {
         return;
     };
-    let mut offers = Some(offers);
-    world.with_entity_mut(merchant, &mut |entity| {
-        if let EntityKind::Mob(mob) = &mut entity.kind
-            && mob.villager.offers.is_none()
-        {
-            mob.villager.offers = offers.take();
-        }
-    });
+    if mob.villager.offers.is_some() {
+        return;
+    }
+    let subject = Subject::of(me, mob.mob_type.entity_type());
+    let Some(mut offers) = world.merchant_offers(request) else {
+        return;
+    };
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::ACQUIRE != 0 {
+        hooks.filter_offers(subject, &mut offers);
+    }
+    if let EntityKind::Mob(mob) = &mut me.kind {
+        mob.villager.offers = Some(offers);
+    }
 }
 
 /// `BehaviorUtils.throwItem` 造出来的掉落物：给定位置和速度，`setDefaultPickUpDelay`。
@@ -842,6 +976,46 @@ pub struct Villager {
     ///
     /// Lazily boxed batch cache for baby villagers' `NearestBedSensor`.
     pub nearest_bed_cache: Option<Box<NearestBedCache>>,
+    /// 工作站竞争扫描上一次一无所获时的条件，见 [`CompetitorScanMemo`]。
+    ///
+    /// The conditions under which the last job-site competitor scan found nobody, see
+    /// [`CompetitorScanMemo`].
+    pub competitor_scan: CompetitorScanMemo,
+}
+
+/// `PoiCompetitorScan` 上一次没找到任何竞争者时的条件：自己的编号、附近活体名单、工作站、
+/// 工作站的兴趣点种类，以及实体表的工作站戳（[`crate::entity::EntityStore::job_site_stamp`]）。
+/// 名单里除玩家外的每个实体当时都在表里才会记。这些都没变时，名单里谁也成不了竞争者，
+/// 扫描不用再逐个读。派生数据：不存档，不参与相等比较，调试输出里也不带内容。
+///
+/// What the last `PoiCompetitorScan` saw when it found no competitor: own id, the
+/// nearby living list, the job site, its point-of-interest kind and the entity table's
+/// job-site stamp ([`crate::entity::EntityStore::job_site_stamp`]). It is recorded only
+/// when every listed non-player entity was in the table. While none of these change,
+/// nobody on the list can have become a competitor, so the scan need not read them
+/// again. Derived data: not saved, ignored by equality and blank in debug output.
+#[derive(Clone, Default)]
+pub struct CompetitorScanMemo(pub(crate) Option<Box<CompetitorScanSeen>>);
+
+#[derive(Clone)]
+pub(crate) struct CompetitorScanSeen {
+    pub(crate) me: EntityUid,
+    pub(crate) living: std::sync::Arc<[EntityUid]>,
+    pub(crate) site: GlobalPos,
+    pub(crate) poi_kind: u8,
+    pub(crate) stamp: u64,
+}
+
+impl PartialEq for CompetitorScanMemo {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for CompetitorScanMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CompetitorScanMemo")
+    }
 }
 
 impl Default for Villager {
@@ -868,6 +1042,7 @@ impl Default for Villager {
             trading_player: None,
             last_traded_player: None,
             nearest_bed_cache: None,
+            competitor_scan: CompetitorScanMemo::default(),
         }
     }
 }
@@ -943,15 +1118,18 @@ impl VillagerPublic {
     /// Snapshots the public villager state from the villager mob.
     pub fn of(mob: &super::Mob) -> Self {
         let mut out = Self::default();
-        out.refresh_from(mob);
+        let _ = out.refresh_from(mob);
         out
     }
 
-    /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。
+    /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。返回工作站或职业是不是
+    /// 变了：工作站竞争扫描只看这两项，实体表据此换工作站戳。
     ///
     /// Refresh the public villager snapshot in place, reusing the dimension string
-    /// buffers inside `GlobalPos`.
-    pub(crate) fn refresh_from(&mut self, mob: &super::Mob) {
+    /// buffers inside `GlobalPos`. Returns whether the job site or the profession
+    /// changed: the job-site competitor scan reads only those two, and the entity
+    /// table renews its job-site stamp on it.
+    pub(crate) fn refresh_from(&mut self, mob: &super::Mob) -> bool {
         fn refresh_global_pos(dst: &mut Option<GlobalPos>, src: Option<&GlobalPos>) {
             match (dst, src) {
                 (Some(d), Some(s)) => {
@@ -965,12 +1143,12 @@ impl VillagerPublic {
         let villager = &mob.villager;
         let brain = mob.brain.as_deref();
         let navigation = &mob.navigation;
+        let job_site = brain.and_then(|brain| brain.memories.global_pos(MemoryType::JobSite));
+        let job_changed =
+            self.job_site.as_ref() != job_site || self.profession != villager.profession;
         match brain {
             Some(brain) => {
-                refresh_global_pos(
-                    &mut self.job_site,
-                    brain.memories.global_pos(MemoryType::JobSite),
-                );
+                refresh_global_pos(&mut self.job_site, job_site);
                 refresh_global_pos(
                     &mut self.potential_job_site,
                     brain.memories.global_pos(MemoryType::PotentialJobSite),
@@ -1011,6 +1189,7 @@ impl VillagerPublic {
         if !same {
             self.gossips.clone_from(&villager.gossips);
         }
+        job_changed
     }
 
     /// `Villager.wantsToSpawnGolem(time)`：24000 刻内睡过觉、最近没看到铁傀儡。
@@ -1164,9 +1343,7 @@ impl Villager {
     /// with a trading player it runs `updateSpecialPrices`.
     pub fn restock(&mut self, game_time: i64, trading: Option<TradingPrice>) {
         self.update_demand();
-        for offer in self.offers.iter_mut().flatten() {
-            offer.uses = 0;
-        }
+        self.replenish_offers();
         if let Some(price) = trading {
             self.update_special_prices(price.reputation, price.hero_amplifier);
         }
@@ -1175,6 +1352,17 @@ impl Villager {
     }
 
     /// `Villager.updateDemand()`：遍历全部交易调 `MerchantOffer.updateDemand()`。
+    fn replenish_offers(&mut self) {
+        use crate::entity::hooks;
+        let watched = hooks::active(hooks::REPLENISH);
+        for offer in self.offers.iter_mut().flatten() {
+            if watched && offer.uses != 0 && hooks::rejects_replenishment(offer) {
+                continue;
+            }
+            offer.uses = 0;
+        }
+    }
+
     fn update_demand(&mut self) {
         for offer in self.offers.iter_mut().flatten() {
             update_offer_demand(offer);
@@ -1191,9 +1379,7 @@ impl Villager {
     fn catch_up_demand(&mut self, trading: Option<TradingPrice>) {
         let misses = (2 - self.restocks_today).max(0);
         if misses > 0 {
-            for offer in self.offers.iter_mut().flatten() {
-                offer.uses = 0;
-            }
+            self.replenish_offers();
         }
         for _ in 0..misses {
             self.update_demand();
@@ -1923,10 +2109,7 @@ pub fn stop_sleeping(
         // 并行计算时方块命令尚未落地，查站位时两半草床应当已经移除。
         // Parallel block writes land later. Search the dismount space after both straw halves disappear.
         let removed = state.class() == mc_bamboo_data::BlockClass::StrawBedBlock
-            && blocks
-                .dimension()
-                .attributes
-                .straw_bed_rule
+            && crate::timeline::bed_rule(blocks.dimension(), true, || blocks.clock_ticks())
                 .destroy_on_leave;
         let other = if state.get(crate::state::BED_PART) == crate::state::BedPart::Head {
             pos.relative(facing.opposite())
@@ -2249,7 +2432,7 @@ pub(crate) fn finalize_spawn(
     group: &mut Option<spawn::SpawnGroup>,
 ) {
     let biome = world.biome_id(entity.block_position());
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         if reason == SpawnReason::Breeding {
             mob.villager.profession = facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0);
@@ -2277,6 +2460,37 @@ mod tests {
     use crate::{BlockTicks, World, testing::TestLevel};
     use mc_bamboo_core::Vec3;
     use mc_bamboo_protocol::merchant::ItemCost;
+
+    #[test]
+    fn profession_veto_retains_uses_and_filters_new_offers_only() {
+        use crate::entity::hooks::{self, ACQUIRE, REPLENISH, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, ACQUIRE | REPLENISH, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let id = world.spawn_entity(Entity::by_mob_type(MobType::Villager, Vec3::default()));
+        hooks
+            .scope(|| {
+                world.run_on_mob(id, |me, mob, _| {
+                    let mut offers = vec![sample_offer(0), sample_offer(0)];
+                    hooks.filter_offers(
+                        hooks::Subject::of(me, mob.mob_type.entity_type()),
+                        &mut offers,
+                    );
+                    assert!(offers.is_empty());
+                    let v = &mut mob.villager;
+                    v.offers = Some(vec![sample_offer(8), sample_offer(0)]);
+                    v.restock(1000, None);
+                    let offers = v.offers.as_ref().unwrap();
+                    assert_eq!((offers[0].uses, offers[0].demand), (8, 4));
+                    assert_eq!((offers[1].uses, offers[1].demand), (0, -12));
+                    assert_eq!((v.last_restock, v.restocks_today), (1000, 1));
+                })
+            })
+            .unwrap();
+        assert_eq!(testing::seen(&sink), ["acquire", "acquire", "replenish"]);
+    }
 
     fn sample_offer(uses: i32) -> MerchantOffer {
         MerchantOffer {
@@ -2821,6 +3035,55 @@ mod tests {
                 1,
                 "convert={convert} should release job site ticket"
             );
+        }
+    }
+
+    /// `LivingEntity.die` 里 `killer.killedEntity` 为假时跳过 `ENTITY_DIE`：被僵尸转化的村民
+    /// 不发这个游戏事件（幽匿催发体不充能），普通死亡照发。
+    ///
+    /// `LivingEntity.die` skips `ENTITY_DIE` when `killer.killedEntity` is false: a villager
+    /// converted by a zombie posts no such game event (no catalyst charge), a plain death does.
+    #[test]
+    fn a_converted_villager_posts_no_entity_die() {
+        use crate::entity::mob::{DamageKind, DamageSource, living};
+        use crate::game_event::GameEvent;
+        use crate::level::LevelEntities;
+
+        for convert in [false, true] {
+            let mut level = TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let uid = spawn::summon_mob(
+                &mut world,
+                MobType::Villager,
+                Vec3::new(0.5, 64.0, 0.5),
+                None,
+            )
+            .unwrap();
+            let source = if convert {
+                DamageSource::environment(DamageKind::MobAttack)
+                    .with_zombie_attacker()
+                    .with_villager_conversion_roll(false)
+            } else {
+                DamageSource::environment(DamageKind::GenericKill)
+            };
+            drop(world);
+            let _ = level.take_game_event_log();
+            let mut me = level.take_entity(uid).unwrap();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, uid);
+            me.with_mob(|me, mob| {
+                living::hurt_server(me, mob, &mut ctx, source, 100.0);
+            });
+            drop(world);
+            let died = level
+                .take_game_event_log()
+                .into_iter()
+                .filter(|(event, _, _)| *event == GameEvent::EntityDie)
+                .count();
+            assert_eq!(died, usize::from(!convert), "convert={convert}");
+            assert_eq!(me.removed, convert, "convert={convert}");
         }
     }
 

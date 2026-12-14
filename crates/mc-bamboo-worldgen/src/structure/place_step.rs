@@ -11,7 +11,7 @@
 //! loop: structs are grouped by `structure.step().ordinal()`, seeded with a per-step
 //! local index, and `StructureStart.placeInChunk` runs before the step's features.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
 
@@ -28,6 +28,7 @@ use crate::{
         jigsaw::{self},
         piece_place::{self, PieceLevel},
         pieces::{self, Piece, intersects},
+        pipeline::{StartPieces as GeneratedPieces, WorldStructureStarts},
         post_process,
         processor::{BlockSetRef, BlockStateSpec, ProcessorListRef, ProcessorLists},
         processor_apply::{self, PlaceSettings as ProcessorPlaceSettings},
@@ -64,14 +65,12 @@ pub(crate) const fn skip_shape_check_public() -> bool {
     false
 }
 
-/// 本轮已经逐方块对拍 0 不一致的结构类型；其余起点和引用照官方生成，但放置标
-/// `unsupported` 跳过。`structure::single` 的四个代码生成单件结构和废弃传送门的
-/// `postProcess` 由另一个分支负责，等它合进来再打开。
+/// 放置已经逐方块对拍过的结构类型，26.3 原版的 16 种都在里面；不在表里的类型
+/// 起点和引用照官方生成，放置标 `unsupported` 跳过。
 ///
-/// Structure types whose placement is verified block-for-block this round; other
-/// starts/references are still generated but their placement is skipped as
-/// `unsupported`. The four code-built single-piece structures and ruined portals
-/// belong to another branch and stay off until their `postProcess` lands.
+/// Structure types whose placement is verified block-for-block; all 16 vanilla 26.3
+/// types are listed. Other types still get starts and references, but their placement is
+/// skipped as `unsupported`.
 pub const PLACEABLE_TYPES: &[&str] = &[
     "minecraft:jigsaw",
     "minecraft:mineshaft",
@@ -114,7 +113,7 @@ pub struct FeaturePlacementContext<'a> {
 
 pub struct StructurePlacement<'a> {
     groups: Vec<StepStructure<'a>>,
-    processor_lists: ProcessorLists,
+    processor_lists: Cow<'a, ProcessorLists>,
     seed: i64,
     /// 对拍改坏确认要跳过的结构类型 ID；正常路径为 `None`。
     /// Structure type ID to skip for the oracle's break confirmation.
@@ -148,6 +147,16 @@ impl StructurePlacement<'_> {
 
 impl<'a> StructurePlacement<'a> {
     pub fn new(groups: Vec<StepStructure<'a>>, processor_lists: ProcessorLists, seed: i64) -> Self {
+        Self::with_lists(groups, Cow::Owned(processor_lists), seed)
+    }
+
+    /// 生成任务可以直接借用只读处理器表。
+    /// A generation job can borrow the read-only processor lists.
+    pub fn with_lists(
+        groups: Vec<StepStructure<'a>>,
+        processor_lists: Cow<'a, ProcessorLists>,
+        seed: i64,
+    ) -> Self {
         Self {
             groups,
             processor_lists,
@@ -233,8 +242,32 @@ pub struct PlaceOptions<'a> {
 pub enum StartPieces {
     Layout(Vec<Piece>),
     Jigsaw(Vec<jigsaw::Piece>),
+    /// 生成期共享来源区块的起点，按 `StartInput::structure` 取出原始结构件列表。
+    /// Share the source chunk's starts and resolve the original list by structure name.
+    Shared(Arc<WorldStructureStarts>),
     /// 读盘只恢复了基类字段：不能放，标 unsupported 跳过。
     Sparse,
+}
+
+enum PieceView<'a> {
+    Layout(&'a [Piece]),
+    Jigsaw(&'a [jigsaw::Piece]),
+    Sparse,
+}
+
+impl StartInput {
+    fn pieces(&self) -> PieceView<'_> {
+        match &self.pieces {
+            StartPieces::Layout(pieces) => PieceView::Layout(pieces),
+            StartPieces::Jigsaw(pieces) => PieceView::Jigsaw(pieces),
+            StartPieces::Sparse => PieceView::Sparse,
+            StartPieces::Shared(starts) => match starts.get(&self.structure).map(|s| &s.pieces) {
+                Some(GeneratedPieces::Layout(pieces)) => PieceView::Layout(pieces),
+                Some(GeneratedPieces::Jigsaw(pieces)) => PieceView::Jigsaw(pieces),
+                Some(GeneratedPieces::Sparse(_)) | None => PieceView::Sparse,
+            },
+        }
+    }
 }
 
 /// 一个 step 的结构放置统计，对拍用它确认每类结构至少真的被放了一次。
@@ -409,8 +442,8 @@ fn place_start(
         chunk_bb[1] -= 1;
         chunk_bb[4] += 1;
     }
-    match &start.pieces {
-        StartPieces::Jigsaw(pieces) => {
+    match start.pieces() {
+        PieceView::Jigsaw(pieces) => {
             // `StructureStart.placeInChunk`：`referencePos` 是第一件包围盒的中心 X/Z 加它的
             // `minY`，所有结构件共用；`AxisAlignedLinearPosTest`（堡垒遗迹的 `high_rampart`）
             // 按它算距离。
@@ -456,7 +489,7 @@ fn place_start(
                     .or_default() += world.write_count.saturating_sub(before);
             }
         }
-        StartPieces::Layout(pieces) => {
+        PieceView::Layout(pieces) => {
             let kind = layout_kind(&start.type_id);
             if kind.is_none() || !PLACEABLE_TYPES.contains(&start.type_id.as_str()) {
                 stats.unsupported_pieces += pieces.len();
@@ -521,9 +554,17 @@ fn place_start(
                     continue;
                 }
                 let before = world.write_count;
-                if let Some(data) =
-                    place_layout_piece(world, original, updated, kind, &chunk_bb, options.random)?
-                {
+                if let Some(data) = place_layout_piece(
+                    world,
+                    original,
+                    updated,
+                    kind,
+                    &chunk_bb,
+                    options.random,
+                    options
+                        .feature_ctx
+                        .and_then(|ctx| ctx.registry.biomes.as_deref()),
+                )? {
                     pyramid_after = Some(data);
                 }
                 *stats
@@ -559,7 +600,7 @@ fn place_start(
                 pieces::woodland_mansion::after_place(pieces, &mut adapter, &chunk_bb);
             }
         }
-        StartPieces::Sparse => stats.unsupported_pieces += 1,
+        PieceView::Sparse => stats.unsupported_pieces += 1,
     }
     Ok(())
 }
@@ -693,7 +734,7 @@ fn place_single_pool_element(
     let Some(location) = element.location() else {
         return Ok(());
     };
-    let template = StructureTemplate::load(location)?;
+    let template = StructureTemplate::load_cached(location)?;
     let configured = match element {
         jigsaw::PoolElement::Single { processors, .. } => match processors {
             // `processor_list` 注册表键带 `minecraft:` 前缀，解析器保留原名；
@@ -704,21 +745,14 @@ fn place_single_pool_element(
             ProcessorListRef::Named(name) => inputs
                 .processor_lists
                 .get(name.as_str())
-                .map(|v| v.to_vec())
                 .unwrap_or_default(),
-            ProcessorListRef::Inline(processors) => processors.clone(),
+            ProcessorListRef::Inline(processors) => processors.as_slice(),
         },
-        _ => Vec::new(),
+        _ => &[],
     };
     // `SinglePoolElement.getSettings` 的 processor 链（含 legacy 的 pop-then-append）。
-    let chain = jigsaw::place::assemble_processors(element, &configured, inputs.keep_jigsaws)
+    let chain = jigsaw::place::assemble_processors(element, configured, inputs.keep_jigsaws)
         .unwrap_or_default();
-    // processor 只读世界当前状态，先拷一份快照，让 `place_piece` 独占可变 `world`。
-    // Processors only read the pre-placement world; snapshot it so `place_piece`
-    // can take the mutable borrow.
-    let level = FeatureProcessorLevel {
-        view: world.snapshot_view(),
-    };
     let settings = ProcessorPlaceSettings {
         piece_position: inputs.position,
         reference_pos: inputs.reference,
@@ -740,24 +774,22 @@ fn place_single_pool_element(
     // Vanilla's `StructureTemplate.placeInWorld` draws `nextLong()` from the same
     // `WorldgenRandom` handed to `StructureStart.placeInChunk`. A separate `bare`
     // source shifts the random stream for every later `FeaturePoolElement`.
-    let placed = jigsaw::place::place_piece(
+    let prepared = jigsaw::place::prepare_piece(
         &template,
         inputs.position,
         &chain,
-        &level,
+        &FeatureProcessorLevel { view: world },
         settings,
         0,
         inputs.rotation,
-        inputs.random.source(),
-        Some(inputs.random),
-        world,
     )?;
+    let placed = prepared.write(inputs.random.source(), Some(inputs.random), world)?;
     // 模板实体（村民、堡垒遗迹的猪灵 / 疣猪兽……）随放置交出去；创建实体、`finalizeSpawn`
     // 和归属区块由调用方按 `PlacedEntity` 做。
     // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
     // the placement; creating them, `finalizeSpawn` and chunk ownership are up to the
     // caller.
-    world.template_entities.extend(placed.entities);
+    world.add_template_entities(placed.entities, true);
     Ok(())
 }
 
@@ -792,6 +824,7 @@ fn place_layout_piece(
     kind: &str,
     chunk_bb: &[i32; 6],
     random: &WorldgenRandom,
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<Option<post_process::pyramid_after::PyramidAfterData>, String> {
     // 模板结构件的 `postProcess` 已经在 `FeatureWorld` 上跑（它们就按这个类型写的）；
     // 多件式结构的 `postProcess` 走 `PieceLevel`，这里给 `FeatureWorld` 加一层适配。
@@ -825,7 +858,7 @@ fn place_layout_piece(
             Ok(None)
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
-            place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            place_code_piece(&mut adapter, piece, kind, chunk_bb, random, biomes)?;
             Ok(None)
         }
         "end_city" => {
@@ -938,6 +971,7 @@ fn place_code_piece(
     kind: &str,
     chunk_bb: &[i32; 6],
     random: &WorldgenRandom,
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<(), String> {
     if kind == "mansion" {
         let mut collected = Vec::new();
@@ -973,7 +1007,7 @@ fn place_code_piece(
         } else {
             pieces::mineshaft_place::ShaftType::Normal
         };
-        let biome_blocking = mineshaft_biome_blocking(level.world, &piece.bb, chunk_bb)?;
+        let biome_blocking = mineshaft_biome_blocking(level.world, &piece.bb, chunk_bb, biomes)?;
         let mut sp = pieces::mineshaft_place::ShaftPiece {
             ctx: ctx.with_can_replace(shaft.can_replace_fn()),
             shaft,
@@ -999,6 +1033,7 @@ fn mineshaft_biome_blocking(
     world: &FeatureWorld<'_>,
     piece_bb: &[i32; 6],
     chunk_bb: &[i32; 6],
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<bool, String> {
     thread_local! {
         static BLOCKING: Vec<i32> = crate::structure::registry::resolve_biome_holders(
@@ -1012,6 +1047,11 @@ fn mineshaft_biome_blocking(
     let biome = world
         .get_noise_biome(corner.0, corner.1, corner.2)
         .ok_or_else(|| format!("mineshaft biome probe ({x},{y},{z}) left the 3x3"))?;
+    if let Some(table) = biomes {
+        return Ok(table
+            .tag("minecraft:mineshaft_blocking")
+            .is_some_and(|ids| ids.contains(&(biome as i32))));
+    }
     Ok(BLOCKING.with(|ids| ids.contains(&(biome as i32))))
 }
 
@@ -1178,6 +1218,12 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
         self.world.set_block_entity(x, y, z, nbt);
     }
 
+    // 每组只记一次，等前一组逐只初始化后才从同一随机源抽数量。
+    // Record one marker and draw the group size after the preceding mobs have finalized.
+    fn mansion_allay_count(&self) -> i32 {
+        1
+    }
+
     fn add_generated_entity(&mut self, entity: crate::feature::GeneratedEntity) {
         self.world.entities.push(entity);
     }
@@ -1207,26 +1253,13 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
 ///
 /// `FeatureWorld` as `ProcessorLevel`: template processors read world blocks, tags
 /// and heightmaps.
-struct FeatureProcessorLevel {
-    view: FeatureWorldView,
+struct FeatureProcessorLevel<'a, 'w> {
+    view: &'a FeatureWorld<'w>,
 }
 
-/// processor 只读的 3×3 方块/高度图快照（写由 `place_piece` 直接落在 `FeatureWorld`）。
-///
-/// Read-only 3x3 block/heightmap snapshot for processors; writes go straight to
-/// `FeatureWorld` through `place_piece`.
-struct FeatureWorldView {
-    center_x: i32,
-    center_z: i32,
-    min_y: i32,
-    height: i32,
-    blocks: [Vec<Vec<u32>>; 9],
-    heights: [crate::feature::Heightmaps; 9],
-}
-
-impl processor_apply::ProcessorLevel for FeatureProcessorLevel {
+impl processor_apply::ProcessorLevel for FeatureProcessorLevel<'_, '_> {
     fn block_state(&self, pos: (i32, i32, i32)) -> BlockStateSpec {
-        let state = view_get_block(&self.view, pos.0, pos.1, pos.2);
+        let state = view_get_block(self.view, pos.0, pos.1, pos.2);
         BlockStateSpec::parse_str(
             mc_bamboo_data::block_of_state(state)
                 .map(|block| block.name)
@@ -1261,27 +1294,29 @@ impl processor_apply::ProcessorLevel for FeatureProcessorLevel {
             "OCEAN_FLOOR" => HeightmapKind::OceanFloor,
             _ => return None,
         };
-        Some(view_get_height(&self.view, kind, x, z))
+        Some(view_get_height(self.view, kind, x, z))
     }
 }
 
 impl FeatureWorld<'_> {
-    /// 给 processor 链建一份只读快照（见 [`FeatureWorldView`]）。
-    ///
-    /// Snapshot the world for the processor chain (see `FeatureWorldView`).
-    fn snapshot_view(&self) -> FeatureWorldView {
-        FeatureWorldView {
-            center_x: self.center_x,
-            center_z: self.center_z,
-            min_y: self.min_y,
-            height: self.height,
-            blocks: self.blocks.clone(),
-            heights: self.heights,
-        }
+    pub(crate) fn add_template_entities(
+        &mut self,
+        entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+        finalize: bool,
+    ) {
+        let preceding_mobs = self.entities.len();
+        self.template_entities
+            .extend(entities.into_iter().map(|mut entity| {
+                entity.preceding_mobs = preceding_mobs;
+                entity.finalize = finalize;
+                entity
+            }));
     }
 }
 
-fn view_index(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
+// 保持原快照的 3×3 边界，不访问实时世界或外圈回退值。
+// Keep the original 3×3 snapshot bounds without consulting the live world or fallbacks.
+fn view_index(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
     if y < view.min_y || y >= view.min_y + view.height {
         return None;
     }
@@ -1296,13 +1331,13 @@ fn view_index(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> Option<(usize,
     Some((index, local_y * 256 + local))
 }
 
-fn view_get_block(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> u32 {
+fn view_get_block(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> u32 {
     view_index(view, x, y, z)
         .map(|(chunk, index)| view.blocks[chunk][index / 256][index % 256])
         .unwrap_or(mc_bamboo_data::blocks::AIR)
 }
 
-fn view_get_height(view: &FeatureWorldView, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+fn view_get_height(view: &FeatureWorld<'_>, kind: HeightmapKind, x: i32, z: i32) -> i32 {
     let dx = (x >> 4) - view.center_x;
     let dz = (z >> 4) - view.center_z;
     if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) {
@@ -1340,6 +1375,59 @@ mod tests {
         ] {
             assert!(PLACEABLE_TYPES.contains(&id), "{id} must be placeable");
         }
+    }
+
+    #[test]
+    fn placement_reads_the_original_piece_list() {
+        use crate::structure::pipeline::WorldStructureStart;
+
+        let mut starts = WorldStructureStarts::default();
+        let layout = vec![Piece::plain("room", [0; 6], 0)];
+        let original = layout.as_ptr();
+        starts.insert(WorldStructureStart {
+            structure: "mine".into(),
+            chunk_x: 4,
+            chunk_z: 0,
+            references: 0,
+            terrain_adaptation: false,
+            pieces: GeneratedPieces::Layout(layout),
+        });
+        let start = StartInput {
+            structure: "mine".into(),
+            type_id: "minecraft:mineshaft".into(),
+            source_x: 4,
+            source_z: 0,
+            pieces: StartPieces::Shared(Arc::new(starts)),
+        };
+        let PieceView::Layout(pieces) = start.pieces() else {
+            panic!("expected a layout");
+        };
+        assert_eq!(pieces.as_ptr(), original);
+        assert_eq!(pieces[0].id, "room");
+    }
+
+    #[test]
+    fn placement_borrows_the_shared_lists() {
+        let lists = ProcessorLists::parse(&serde_json::json!({"empty": []})).unwrap();
+        let placement = StructurePlacement::with_lists(Vec::new(), Cow::Borrowed(&lists), 0);
+        assert!(std::ptr::eq(&*placement.processor_lists, &lists));
+        assert_eq!(placement.processor_lists.get("empty").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn processor_view_reads_current_cells_and_stops_at_the_snapshot_edge() {
+        use mc_bamboo_data::blocks;
+        use processor_apply::ProcessorLevel;
+        let mut input = feature_chunks_stub(-1, 2);
+        input.blocks[0] = vec![vec![blocks::AIR; 256]];
+        input.heights[0].world_surface_wg[15] = 12;
+        let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
+        world.blocks[0][0][15] = blocks::STONE;
+        let level = FeatureProcessorLevel { view: &world };
+        assert_eq!(level.block_state((-32, -64, 31)).name, "minecraft:stone");
+        assert_eq!(level.block_state((-33, -64, 31)).name, "minecraft:air");
+        assert_eq!(level.height("WORLD_SURFACE_WG", -32, 31), Some(13));
+        assert_eq!(level.height("WORLD_SURFACE_WG", -33, 31), Some(-64));
     }
 
     #[test]

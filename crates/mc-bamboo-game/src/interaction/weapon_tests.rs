@@ -373,6 +373,36 @@ fn a_charged_trident_throws_and_consumes_itself() {
     assert_eq!(spawned.len(), 1, "蓄力够时扔出一支三叉戟");
     assert_eq!(spawned[0].variant, ArrowVariant::Trident);
     assert_eq!(spawned[0].pickup, Pickup::Allowed);
+    use mc_bamboo_data::sounds;
+    use mc_bamboo_protocol::codec::Reader;
+    let trident = server
+        .region()
+        .entities
+        .iter_public()
+        .find(|row| matches!(row.kind, mc_bamboo_blocks::entity::KindPublic::Arrow(_)))
+        .unwrap()
+        .uid;
+    let frames = client.take_frames();
+    let pair = frames
+        .iter()
+        .position(|f| {
+            f.id == clientbound::ADD_ENTITY && Reader::new(&f.body).varint().unwrap() == trident
+        })
+        .unwrap();
+    let sounds: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.id == clientbound::SOUND_ENTITY)
+        .collect();
+    assert_eq!(sounds.len(), 1);
+    assert!(pair < sounds[0].0);
+    let mut r = Reader::new(&sounds[0].1.body);
+    assert_eq!(
+        r.varint().unwrap(),
+        1 + i32::from(sounds::sound_event("minecraft:item.trident.throw"))
+    );
+    assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+    assert_eq!(r.varint().unwrap(), trident);
     let player = server.region().players.get(&client.id).unwrap();
     assert!(
         player.inventory.slots[36].is_empty(),

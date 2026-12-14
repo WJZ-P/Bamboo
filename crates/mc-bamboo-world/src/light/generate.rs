@@ -21,13 +21,16 @@
 //! block 0), matching the generation boundary; light travels at most 15 blocks,
 //! so only the center and its radius-1 neighbors can affect its result.
 
-use std::collections::BTreeMap;
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, VecDeque},
+};
 
-use mc_bamboo_core::{ChunkPos, LightLayer};
+use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 
 use crate::{LevelHeight, chunk::Chunk, store::ChunkMap};
 
-use super::{Chunks, DataLayer, Engines, LightColumn, LightStorage};
+use super::{Chunks, DataLayer, Engines, LightStorage};
 
 /// 生成期算出的一柱光照：天空光、方块光各 [`LevelHeight::light_section_count`] 段
 /// （主世界 26 段），`None` 表示官方不存这一段（`DataLayer::Filled(0)` 和它是两回事）。
@@ -163,17 +166,83 @@ impl LightChunk {
         &self,
         groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
     ) -> Self {
-        let clone_scope = mc_bamboo_core::scope_profile::scope("light.clone_base");
-        let mut chunk = self.chunk.clone();
-        drop(clone_scope);
-        let height = chunk.height();
+        let mut light = self.clone_for_writes();
+        light.stack(groups, |_| true);
+        light
+    }
+
+    /// 在这一块上就地叠几组写（规则同 [`with_writes`](Self::with_writes)），交回写到过的
+    /// 世界高度之内的格子。
+    ///
+    /// Stack groups of writes on this chunk in place (rules as in
+    /// [`with_writes`](Self::with_writes)) and return the cells inside the world
+    /// they wrote.
+    pub fn stack_recording<'a>(
+        &mut self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+    ) -> WrittenCells {
+        let mut written = WrittenCells::new(self.chunk.height());
+        self.stack(groups, |cell| {
+            written.insert(cell);
+            true
+        });
+        written
+    }
+
+    /// 和 [`with_writes`](Self::with_writes) 相同，但落在 `skip` 里的写不叠。
+    ///
+    /// 用法：一块的写里有一组最后叠、优先级最高（`skip` 记的就是它写到的格子）。先用
+    /// [`stack_recording`](Self::stack_recording) 把那一组叠上留着，各视图再叠前面
+    /// 那些组、跳过它写到的格子：那些格子最后反正是它写的值，其余格子它不碰，所以每一格、
+    /// 每段计数和天空光源表都和按原顺序全部叠一遍相同。
+    ///
+    /// Like [`with_writes`](Self::with_writes), skipping writes to cells in
+    /// `skip`. Use: when one group is stacked last and wins (`skip` holds the
+    /// cells it wrote), stack it once with
+    /// [`stack_recording`](Self::stack_recording) and keep the result; each view
+    /// then stacks the earlier groups and skips those cells. They end up with
+    /// that group's value anyway and it leaves every other cell alone, so every
+    /// cell, section count and the sky-light sources equal stacking all groups
+    /// in the original order.
+    #[must_use]
+    pub fn with_writes_except<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+        skip: &WrittenCells,
+    ) -> Self {
+        let mut light = self.clone_for_writes();
+        light.stack(groups, |cell| !skip.contains(cell));
+        light
+    }
+
+    fn clone_for_writes(&self) -> Self {
+        let _scope = mc_bamboo_core::scope_profile::scope("light.clone_base");
+        self.clone()
+    }
+
+    /// 按顺序叠写，`keep` 对每条世界高度之内的写（按格子下标）说叠不叠；叠过就重算
+    /// 天空光源表。
+    ///
+    /// Stack writes in order; `keep` decides per write inside the world (by cell
+    /// index) whether it applies. The sky-light sources are recomputed when any
+    /// write applied.
+    fn stack<'a>(
+        &mut self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+        mut keep: impl FnMut(usize) -> bool,
+    ) {
+        let height = self.chunk.height();
         let mut changed = false;
         let edit_scope = mc_bamboo_core::scope_profile::scope("light.edits");
+        let mut hint = 0;
         for group in groups {
             for &(x, y, z, state) in group {
                 if height.contains(y) {
-                    chunk.set_block_for_light((x & 15) as usize, y, (z & 15) as usize, state);
-                    changed = true;
+                    let (x, z) = ((x & 15) as usize, (z & 15) as usize);
+                    if keep(WrittenCells::index(height, x, y, z)) {
+                        self.chunk.set_block_for_light(x, y, z, state, &mut hint);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -183,9 +252,8 @@ impl LightChunk {
             // Sky-light sources depend on the blocks alone: recompute the table,
             // exactly as a whole-chunk conversion does.
             let _scope = mc_bamboo_core::scope_profile::scope("light.sky_sources");
-            chunk.initialize_light_sources();
+            self.chunk.initialize_light_sources();
         }
-        Self { chunk }
     }
 
     /// 这一块里的一个方块，测试和对拍核对用。
@@ -193,6 +261,50 @@ impl LightChunk {
     /// One block of this chunk, for tests and audits.
     pub fn block(&self, x: usize, y: i32, z: usize) -> u32 {
         self.chunk.block(x, y, z)
+    }
+}
+
+/// 一块里被写到过的格子，一格一位，自下而上每层 256 位（层内下标 `x * 16 + z`）。
+///
+/// The cells of one chunk that were written, one bit each, 256 bits per layer
+/// bottom-up (index `x * 16 + z` within a layer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenCells {
+    bits: Box<[u64]>,
+}
+
+impl WrittenCells {
+    fn new(height: LevelHeight) -> Self {
+        Self {
+            bits: vec![0; height.height() as usize * 4].into_boxed_slice(),
+        }
+    }
+
+    /// `y` 必须在世界高度之内。
+    /// `y` must be inside the world.
+    fn index(height: LevelHeight, x: usize, y: i32, z: usize) -> usize {
+        (y - height.min_y()) as usize * 256 + x * 16 + z
+    }
+
+    fn insert(&mut self, cell: usize) {
+        self.bits[cell / 64] |= 1 << (cell % 64);
+    }
+
+    fn contains(&self, cell: usize) -> bool {
+        self.bits[cell / 64] & (1 << (cell % 64)) != 0
+    }
+
+    /// 记下的格子数。
+    /// The number of cells recorded.
+    pub fn len(&self) -> usize {
+        self.bits
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bits.iter().all(|&word| word == 0)
     }
 }
 
@@ -220,6 +332,33 @@ pub fn generate_light_from_light_chunks(
     Ok(light_of(center, chunks, height, has_skylight))
 }
 
+type LightQueue = VecDeque<(BlockPos, u64)>;
+
+thread_local! {
+    static BLOCK_QUEUE: Cell<LightQueue> = const { Cell::new(VecDeque::new()) };
+    static SKY_QUEUE: Cell<LightQueue> = const { Cell::new(VecDeque::new()) };
+}
+
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_light_workspace() {
+    BLOCK_QUEUE.take();
+    SKY_QUEUE.take();
+}
+
+// 每层最多留 32768 项，避免偶发大批光源抬高工作线程常驻内存。
+// Keep at most 32768 entries per layer so an unusually large batch does not pin memory.
+fn recycle_queue(queue: LightQueue) -> LightQueue {
+    debug_assert!(queue.is_empty());
+    if queue.capacity() <= 32768 {
+        queue
+    } else {
+        VecDeque::new()
+    }
+}
+
 /// 几个入口共用的计算；`chunks` 按位置顺序装进 `ChunkMap`，遍历顺序因此和入口无关。
 ///
 /// Shared core of the entry points; `chunks` enters the `ChunkMap` in position
@@ -240,7 +379,7 @@ fn light_of(
     }
     let view = Chunks::new(&air, &edited);
 
-    let empty = |layer| LightStorage::new(layer, LightColumn::empty(), i32::MAX, height);
+    let empty = |layer| LightStorage::for_generation(layer, height);
     let mut engines = Engines::new(
         has_skylight.then(|| empty(LightLayer::Sky)),
         empty(LightLayer::Block),
@@ -259,14 +398,22 @@ fn light_of(
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
     // `light`: propagate sources (block then sky), then drain the queue.
-    let positions: Vec<ChunkPos> = edited.keys().copied().collect();
+    engines.block.increase = BLOCK_QUEUE.take();
+    if let Some(sky) = &mut engines.sky {
+        sky.increase = SKY_QUEUE.take();
+    }
     let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
-    for pos in positions {
+    for &pos in edited.keys() {
         engines.propagate_light_sources(&view, pos);
     }
     drop(sources_scope);
     let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
-    engines.run_light_updates(&view);
+    engines.block.run_generation_increases(&view, center);
+    if let Some(sky) = &mut engines.sky {
+        sky.run_generation_increases(&view, center);
+        SKY_QUEUE.set(recycle_queue(std::mem::take(&mut sky.increase)));
+    }
+    BLOCK_QUEUE.set(recycle_queue(engines.block.increase));
     drop(run_scope);
     let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 
@@ -285,8 +432,6 @@ fn light_of(
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_core::BlockPos;
-
     use super::*;
     use crate::{MIN_Y, flat, store::ChunkStore};
 
@@ -320,6 +465,11 @@ mod tests {
             }
         }
         let generated = generate_light(ChunkPos::new(0, 0), &chunks);
+        // 地面上方第一个完整段已逐格写入满天空光，必须有实际的字节数组。
+        // The first full section above ground must contain materialized full skylight.
+        assert!(
+            matches!(generated.sky[2].as_ref(), Some(DataLayer::Data(bytes)) if bytes.iter().all(|&b| b == 0xff))
+        );
         let ours = column_of_light(&generated);
 
         let store = ChunkStore::flat();
@@ -387,6 +537,7 @@ mod tests {
         let mut positions = Vec::new();
         let mut folded = Vec::new();
         let mut stacked = Vec::new();
+        let mut split_view = Vec::new();
         for x in -1..=1 {
             for z in -1..=1 {
                 // 三组写：前两组随机，第三组把最底下一段整段挖空，再往世界外写两条。
@@ -431,18 +582,36 @@ mod tests {
                 }
                 let base = LightChunk::from_layers(height, &terrain).unwrap();
                 let light = base.with_writes(groups.iter().map(Vec::as_slice));
+                // 最后一组先叠上留着，再叠前两组、跳过它写到的格子。
+                // Stack the last group first and keep it, then the first two
+                // skipping the cells it wrote.
+                let mut last_first = base.clone();
+                let written = last_first.stack_recording([groups[2].as_slice()]);
+                assert_eq!(written.len(), groups[2].len() - 2);
+                let split =
+                    last_first.with_writes_except(groups[..2].iter().map(Vec::as_slice), &written);
                 let whole = Chunk::for_light(height, &layers).unwrap();
                 for y in height.min_y()..height.top_y() {
                     for dx in 0..16 {
                         for dz in 0..16 {
                             assert_eq!(light.block(dx, y, dz), whole.block(dx, y, dz));
+                            assert_eq!(split.block(dx, y, dz), whole.block(dx, y, dz));
                         }
                     }
                 }
-                for (a, b) in light.chunk.sections().iter().zip(whole.sections()) {
+                for ((a, b), c) in light
+                    .chunk
+                    .sections()
+                    .iter()
+                    .zip(whole.sections())
+                    .zip(split.chunk.sections())
+                {
                     assert_eq!(a.is_empty(), b.is_empty());
+                    assert_eq!(c.block_count(), b.block_count());
                 }
                 assert_eq!(light.chunk.sky_light_sources(), whole.sky_light_sources());
+                assert_eq!(split.chunk.sky_light_sources(), whole.sky_light_sources());
+                split_view.push(split);
                 // 没叠写的那一份没被改动。
                 // The base the writes were stacked on is unchanged.
                 assert_eq!(base.block(0, MIN_Y, 0), terrain[0][0]);
@@ -459,13 +628,22 @@ mod tests {
         let expected = generate_light_from_layers(ChunkPos::new(0, 0), &columns).unwrap();
         let actual = generate_light_from_light_chunks(
             ChunkPos::new(0, 0),
-            positions.into_iter().zip(stacked).collect(),
+            positions.iter().copied().zip(stacked).collect(),
             height,
             true,
         )
         .unwrap();
         assert_eq!(actual.sky, expected.sky);
         assert_eq!(actual.block, expected.block);
+        let split = generate_light_from_light_chunks(
+            ChunkPos::new(0, 0),
+            positions.into_iter().zip(split_view).collect(),
+            height,
+            true,
+        )
+        .unwrap();
+        assert_eq!(split.sky, expected.sky);
+        assert_eq!(split.block, expected.block);
         assert!(
             expected
                 .block
@@ -474,6 +652,146 @@ mod tests {
                 .any(|layer| *layer != DataLayer::Filled(0)),
             "the sample must contain block light"
         );
+    }
+
+    #[test]
+    fn generation_block_light_matches_full_propagation_at_cutoff() {
+        use mc_bamboo_data::blocks;
+        let height = LevelHeight::OVERWORLD;
+        let air = Chunk::empty(0);
+        let center = ChunkPos::new(-2, 1);
+        let mut chunks = ChunkMap::default();
+        let mut seed = 73;
+        for x in -3..=-1 {
+            for z in 0..=2 {
+                let mut chunk = air.clone();
+                for y in 0..32 {
+                    for dz in 0..16 {
+                        for dx in 0..16 {
+                            let state = match next(&mut seed) % 23 {
+                                0 => blocks::GLOWSTONE,
+                                1 => blocks::WATER,
+                                2 => blocks::TORCH,
+                                3 => blocks::MAGMA_BLOCK,
+                                4..=7 => blocks::STONE,
+                                _ => blocks::AIR,
+                            };
+                            chunk.set_block_for_light(dx, y, dz, state, &mut 0);
+                        }
+                    }
+                }
+                if (x, z) == (-3, 1) {
+                    chunk.set_block_for_light(2, 52, 7, blocks::GLOWSTONE, &mut 0);
+                }
+                chunks.insert(ChunkPos::new(x, z), chunk);
+            }
+        }
+        let view = Chunks::new(&air, &chunks);
+        let run = |clipped| {
+            let mut engines = Engines::new(
+                None,
+                LightStorage::for_generation(LightLayer::Block, height),
+            );
+            for (&pos, chunk) in &chunks {
+                engines.initialize_chunk(chunk, pos);
+            }
+            engines.run_light_updates(&view);
+            for &pos in chunks.keys() {
+                engines.propagate_light_sources(&view, pos);
+            }
+            if clipped {
+                engines.block.run_generation_increases(&view, center);
+            } else {
+                engines.run_light_updates(&view);
+            }
+            engines
+                .block
+                .storage
+                .column_at(center)
+                .lit()
+                .into_layers(height)
+        };
+        let expected = run(false);
+        assert_eq!(expected[8].as_ref().unwrap().get(0, 4, 7), 1);
+        assert_eq!(expected, run(true));
+    }
+
+    #[test]
+    fn generation_sky_matches_full_propagation_with_and_without_gaps() {
+        use mc_bamboo_data::blocks;
+        let height = LevelHeight::OVERWORLD;
+        let air = Chunk::empty(0);
+        let center = ChunkPos::new(0, 0);
+        for (floor, gaps) in [(-16, false), (-64, true)] {
+            let mut chunks = ChunkMap::default();
+            for cx in -1..=1 {
+                for cz in -1..=1 {
+                    let mut chunk = air.clone();
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            chunk.set_block_for_light(x, floor, z, blocks::STONE, &mut 0);
+                            // 屋檐外最后一列到中心柱有十四步，亮度恰好剩一。
+                            // The last exposed column is fourteen steps from the center.
+                            if cx != -1 || x > 2 {
+                                chunk.set_block_for_light(x, 0, z, blocks::STONE, &mut 0);
+                            }
+                        }
+                    }
+                    if gaps && cx == 0 && cz == 0 {
+                        // 中心柱在相邻空段的高度仍存光，覆盖跨段写入的情况。
+                        // Keep storage opposite an empty neighbor section to exercise gap writes.
+                        chunk.set_block_for_light(8, -32, 8, blocks::STONE, &mut 0);
+                    }
+                    chunk.initialize_light_sources();
+                    chunks.insert(ChunkPos::new(cx, cz), chunk);
+                }
+            }
+            let view = Chunks::new(&air, &chunks);
+            let run = |clipped| {
+                let mut engines = Engines::new(
+                    Some(LightStorage::for_generation(LightLayer::Sky, height)),
+                    LightStorage::for_generation(LightLayer::Block, height),
+                );
+                for (&pos, chunk) in &chunks {
+                    engines.initialize_chunk(chunk, pos);
+                }
+                engines.run_light_updates(&view);
+                for &pos in chunks.keys() {
+                    engines.propagate_light_sources(&view, pos);
+                }
+                let sky = engines.sky.as_mut().unwrap();
+                assert_eq!(sky.storage.has_generation_gaps(), gaps);
+                if clipped {
+                    sky.run_generation_increases(&view, center);
+                } else {
+                    sky.run_light_updates(&view, &mut 0, usize::MAX);
+                }
+                sky.storage.column_at(center).lit().into_layers(height)
+            };
+            let full = run(false);
+            assert_eq!(full[4].as_ref().unwrap().get(0, 15, 7), 1);
+            assert_eq!(full, run(true));
+        }
+    }
+
+    #[test]
+    fn generation_reuses_only_drained_bounded_light_queues() {
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = flat::generate_chunk();
+        chunk.set_block(5, 2, 5, mc_bamboo_data::blocks::GLOWSTONE);
+        chunk.initialize_light_sources();
+        let chunks = BTreeMap::from([(pos, chunk)]);
+        let expected = generate_light(pos, &chunks);
+        for queue in [&BLOCK_QUEUE, &SKY_QUEUE] {
+            let drained = queue.take();
+            assert!(drained.is_empty());
+            assert!(drained.capacity() > 0);
+            queue.set(drained);
+        }
+        let again = generate_light(pos, &chunks);
+        assert_eq!(again.sky, expected.sky);
+        assert_eq!(again.block, expected.block);
+        assert_eq!(recycle_queue(VecDeque::with_capacity(65536)).capacity(), 0);
     }
 
     /// 结果是纯函数：同一输入连跑两遍逐段相同。

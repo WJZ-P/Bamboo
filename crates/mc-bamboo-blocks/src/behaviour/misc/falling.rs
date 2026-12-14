@@ -154,7 +154,7 @@ impl Behaviour for ConcretePowder {
         neighbor_pos: BlockPos,
         neighbor: BlockState,
     ) -> BlockState {
-        if touches_liquid(world, pos) {
+        if touches_liquid(world, pos) && !world.vetoes_form(pos, concrete_of(state)) {
             return concrete_of(state);
         }
         schedule_fall(state, world, pos, DELAY);
@@ -194,6 +194,17 @@ impl DragonEgg {
                 && world.is_within_world_border(target)
                 && world.is_inside_build_height(target.y)
             {
+                // 世界方块事件拒绝时这次不传送，也不再找别的位置（Paper 的 `BlockFromToEvent`）。
+                // A veto cancels this teleport without trying further spots.
+                if world.watches(crate::block_hooks::TELEPORT)
+                    && world.vetoes(crate::block_hooks::BlockChange::Teleport {
+                        from: pos,
+                        to: target,
+                        state,
+                    })
+                {
+                    return;
+                }
                 world.level_event(2015, pos, packed_difference(pos, target));
                 world.set_block(target, state, UPDATE_CLIENTS);
                 world.remove_block(pos);
@@ -258,6 +269,7 @@ pub(crate) fn on_land(world: &mut World, pos: BlockPos, state: BlockState, repla
     }
     if state.is_a(BlockAncestor::ConcretePowderBlock)
         && (can_solidify(replaced) || touches_liquid(world, pos))
+        && !world.vetoes_form(pos, concrete_of(state))
     {
         world.set_block_and_update(pos, concrete_of(state));
     }

@@ -41,6 +41,21 @@ fn pack(
     let repository = &global.packs.repository;
     let name = || id.to_owned().into();
     let Some(pack) = repository.pack(id) else {
+        // 默认特性下内置实验包仍可按名查询，不能选中。
+        // Built-in experiments are known by name but unavailable with default flags.
+        if matches!(
+            id,
+            "minecart_improvements" | "redstone_experiments" | "trade_rebalance"
+        ) {
+            return Err(if enabling {
+                fail_with(
+                    "commands.datapack.enable.failed.no_flags",
+                    [name(), format!("minecraft:{id}").into()],
+                )
+            } else {
+                fail_with("commands.datapack.disable.failed", [name()])
+            });
+        }
         return Err(fail_with("commands.datapack.unknown", [name()]));
     };
     let enabled = global.packs.is_selected(id);
@@ -198,13 +213,8 @@ pub(crate) fn disable(
     Ok(())
 }
 
-/// 官方 `listEnabledPacks`。官方先 `repository.reload()` 重新读盘；Bamboo 的世界线程不读盘，
-/// 列的是上一次发现的结果（`/reload` 会重新发现）。
-///
-/// Official `listEnabledPacks`. The official code rereads the disk with
-/// `repository.reload()` first; Bamboo's world thread does no disk IO, so this lists the
-/// last discovery (`/reload` rediscovers).
-fn list_enabled_message(global: &Global) -> (Component, usize) {
+fn list_enabled_message(global: &mut Global) -> (Component, usize) {
+    global.packs.refresh_listing();
     let packs: Vec<Component> = global
         .packs
         .selection()
@@ -232,7 +242,8 @@ fn list_enabled_message(global: &Global) -> (Component, usize) {
 ///
 /// Official `listAvailablePacks`: packs that are not selected and whose requested feature
 /// flags are all enabled.
-fn list_available_message(global: &Global) -> (Component, usize) {
+fn list_available_message(global: &mut Global) -> (Component, usize) {
+    global.packs.refresh_listing();
     let repository = &global.packs.repository;
     let packs: Vec<Component> = repository
         .available()
@@ -261,7 +272,6 @@ pub(crate) fn list(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    global.packs.repository.list_created();
     let (enabled, enabled_count) = list_enabled_message(global);
     feedback::success(region, id, enabled, false);
     let (available, available_count) = list_available_message(global);
@@ -278,7 +288,6 @@ pub(crate) fn list_available(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    global.packs.repository.list_created();
     let (message, count) = list_available_message(global);
     feedback::success(region, id, message, false);
     feedback::set_count(count);
@@ -291,7 +300,6 @@ pub(crate) fn list_enabled(
     id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    global.packs.repository.list_created();
     let (message, count) = list_enabled_message(global);
     feedback::success(region, id, message, false);
     feedback::set_count(count);

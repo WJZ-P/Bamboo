@@ -41,6 +41,13 @@ pub fn component_json(patch: &ComponentPatch) -> Components {
         let Ok(name) = read::id_name(Registry::DATA_COMPONENT_TYPE, *kind) else {
             continue;
         };
+        if let mc_bamboo_protocol::components::ComponentValue::CustomData(entries) = value {
+            out.insert(
+                name.into_owned(),
+                Value::String(mc_bamboo_nbt::Tag::Compound(entries.clone()).to_snbt()),
+            );
+            continue;
+        }
         match components::encode_value(value, 0) {
             Ok(encoded) => {
                 out.insert(name.into_owned(), dyn_to_json(&encoded));

@@ -16,6 +16,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::dimension::DimensionFacts;
+#[cfg(test)]
 use mc_bamboo_data::registries::world_clock;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::packet::play::{
@@ -110,7 +111,7 @@ pub(crate) fn temporary_position(region: &Region) -> Vec3 {
     let y = if region.global.world_gen.level_type.is_flat() {
         flat::surface_y()
     } else {
-        crate::spawn_landing::noise_sea_level(region.global.world_gen.level_type) + 1
+        region.global.world_gen.sea_level() + 1
     };
     Vec3::new(f64::from(pos.x) + 0.5, f64::from(y), f64::from(pos.z) + 0.5)
 }
@@ -244,7 +245,8 @@ impl ClockParts {
 
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
-    pub(crate) hook_mask: u64,
+    pub(crate) hook_mask: mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///
@@ -270,6 +272,13 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 受伤链路里自定义 `death_protection` 要做的随机传送和后续效果。
+    /// 受伤借用拿不到区块，借用交回后由 [`crate::player_totem::land_teleports`] 落地。
+    ///
+    /// Random teleports and subsequent effects of a custom `death_protection`.
+    /// The hurt borrow has no chunks, so
+    /// [`crate::player_totem::land_teleports`] lands them once the borrow is back.
+    pub(crate) pending_totem_teleports: Vec<crate::player_totem::PendingTeleport>,
     /// 等待提交的生物队色击杀分。 / Mob kills awaiting team-colour scores.
     pub(crate) team_kill_victims: Vec<([u8; 16], String)>,
     /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
@@ -301,11 +310,11 @@ pub(crate) struct Region {
     /// whole riding tree, root first), collected by the master at the tick tail.
     pub(crate) dimension_departures: Vec<crate::dimension_change::EntityDeparture>,
     /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。只在单测和 `oracle-samples`
-    /// 构建里由 `send_effects` 累加、由回放清空；正式构建一直是空的。
+    /// 构建里记录位置音效和实体音效，由回放清空；正式构建一直是空的。
     ///
     /// Sound effects emitted this tick; the oracle replay drains them for
     /// per-tick comparison. Only unit tests and `oracle-samples` builds fill it
-    /// in `send_effects`; in production builds it stays empty.
+    /// with positional and entity sounds. In production builds it stays empty.
     #[cfg_attr(
         not(any(test, feature = "oracle-samples")),
         allow(dead_code, reason = "only unit tests and oracle replays read it")
@@ -330,6 +339,8 @@ pub(crate) struct Region {
     pub(crate) remote_poi_releases: Vec<mc_bamboo_blocks::entity::mob::villager::RememberedPoi>,
     /// 每个已交付区块的等级档位和由此算出的 tick 集合。只从 Director 的消息更新。
     pub(crate) tick_levels: TickLevels,
+    /// 自然刷怪的玩家距离表。 / Player distances for natural spawning.
+    pub(crate) spawn_order: crate::natural_spawn::SpawnOrder,
     /// 没改过的区块共用的编码结果。
     pub(crate) template_body: Vec<u8>,
     /// 改过的区块的编码结果，区块变了就重新编码。
@@ -341,7 +352,7 @@ pub(crate) struct Region {
     /// 排队的计划刻。
     pub(crate) block_ticks: BlockTicks,
     /// 有内容的方块实体，按位置索引。只在这个区域里存在，没有持久化。
-    pub(crate) containers: crate::pos_map::PosMap<ContainerEntry>,
+    pub(crate) containers: crate::container::Containers,
     /// 方块实体从物品上带来的组件，官方 `BlockEntity.collectComponents` 的结果，
     /// 见 [`crate::block_items`]。
     pub(crate) block_items: crate::pos_map::PosMap<ComponentPatch>,
@@ -353,6 +364,8 @@ pub(crate) struct Region {
     pub(crate) lecterns: crate::lectern::Tables,
     /// 活塞这类会动的方块实体。实体算阶段要按位置读盖子开着的潜影盒。
     pub(crate) block_entities: BlockEntities,
+    /// 实体算阶段复用的信号缓冲。 / Reusable signal buffer for parallel entity computation.
+    pub(crate) cube_signals: Vec<(BlockPos, i32)>,
     /// 等这一刻末尾处理的方块事件，官方的 `Level.blockEvents`。
     block_events: BlockEvents,
     /// 这一岛的游戏事件监听者，按区段登记。
@@ -460,7 +473,7 @@ pub(crate) struct Region {
     pub(crate) tick: RegionTick,
     /// 服务端视距，已经 clamp 到合法范围。
     pub(crate) view_distance: i32,
-    max_players: i32,
+    pub(crate) max_players: i32,
     /// 写进 `login` 包的那一位，官方取的是 `MinecraftServer.usesAuthentication()`。
     pub(crate) online_mode: bool,
     /// 配置里的 `enforce-secure-profile`。真正强制还要正版验证和公钥都在。
@@ -616,9 +629,15 @@ impl Region {
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
-        if player.push_order == 0 {
-            player.push_order = self.entities.ids_handle().peek();
+        if player.join_order == 0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
+            player.join_order = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
         }
+        if player.push_order == 0 {
+            player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
+        }
+        player.publish_anger_target(&self.entities);
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
@@ -708,6 +727,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
@@ -721,6 +741,7 @@ impl Region {
             sound_effects: Vec::new(),
             snowflakes: Vec::new(),
             tick_levels: TickLevels::new(chunks.is_loaded_mode()),
+            spawn_order: Default::default(),
             chunks,
             poi: PoiStore::new(),
             remote_poi_releases: Vec::new(),
@@ -729,11 +750,12 @@ impl Region {
             block_changes: BlockChanges::default(),
             light_changes: BTreeMap::new(),
             block_ticks: BlockTicks::new(),
-            containers: crate::pos_map::PosMap::default(),
+            containers: crate::container::Containers::default(),
             block_items: crate::pos_map::PosMap::default(),
             menus: BTreeMap::new(),
             lecterns: crate::lectern::Tables::default(),
             block_entities: BlockEntities::default(),
+            cube_signals: Vec::new(),
             block_events: BlockEvents::default(),
             game_event_listeners: Default::default(),
             random: LevelRandom::new(unique_seed()),
@@ -774,6 +796,7 @@ impl Region {
             service_keys,
             clock_millis: None,
             hook_mask: 0,
+            extended_hooks: Default::default(),
             plugins: None,
             global: crate::global::GlobalView::default(),
             broadcast_console_to_ops: true,
@@ -818,6 +841,7 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.hook_mask = self.hook_mask;
+        blank.extended_hooks = self.extended_hooks;
         blank.plugins = self.plugins.as_ref().map(|p| p.blank());
         crate::plugin::bind_entities(&mut blank);
         blank.global = self.global.clone();
@@ -874,8 +898,9 @@ impl Region {
 
     pub(crate) fn advance_tick(&mut self) {
         self.tick.0 += i64::from(self.global.ticking.runs_normally);
-        if let Some(local) = &self.plugins {
+        if let Some(local) = &mut self.plugins {
             local.bridge.set_tick(&self.global);
+            local.count_tick(&mut self.profiler, self.dim);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
@@ -943,11 +968,7 @@ impl Region {
             self.block_entities.rebase(delta);
         }
         if parts.containers {
-            for entry in self.containers.values_mut() {
-                if let Some(at) = &mut entry.recheck_at {
-                    *at = at.rebased(delta);
-                }
-            }
+            self.containers.rebase(delta);
         }
         if parts.lecterns {
             self.lecterns.rebase(delta);
@@ -1083,7 +1104,7 @@ impl Region {
     ) {
         let entity_rules = self.entity_game_rules();
         let player_side = with_players.then(|| crate::interaction::level::PlayerSide {
-            tracking: &self.entity_tracking,
+            tracking: &mut self.entity_tracking,
             grid: &mut self.player_grid,
             tick: self.tick,
             links: &mut self.links,
@@ -1092,10 +1113,12 @@ impl Region {
             rules: &self.global.rules,
             neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
+            totem_teleports: &mut self.pending_totem_teleports,
             push_effects: None,
         });
         let level = RegionLevel {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             crafted_maps: &mut self.crafted_maps,
             dragon_fight: self
@@ -1107,6 +1130,7 @@ impl Region {
             remote_poi_releases: &mut self.remote_poi_releases,
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,
+            lecterns: &self.lecterns,
             break_tool: mc_bamboo_protocol::item::ItemStack::empty(),
             players: crate::interaction::level::PlayerTable::new(
                 &mut self.players,
@@ -1123,10 +1147,11 @@ impl Region {
             loot_global: &self.global,
             block_rules: entity_rules,
             block_weather: self.global.block_weather,
+            timelines: self.global.timelines,
             sky_darken: self.global.sky_darken,
             villager_activity: self.global.villager_activity,
             baby_villager_activity: self.global.baby_villager_activity,
-            raids: self.raids.clone(),
+            raids: &self.raids,
             clock_ticks: self.global.clock.total_ticks,
             scoreboard: &self.global.scoreboard,
             pvp: self.global.rules.bool(mc_bamboo_data::gamerules::PVP),
@@ -1138,7 +1163,7 @@ impl Region {
             sea_level: self.global.world_gen.sea_level(),
             dimension: self.facts,
             difficulty: self.global.difficulty,
-            world_border: self.global.world_border.clone(),
+            world_border: &self.global.world_border,
             command_blocks: &mut self.command_blocks,
             tick_levels: &self.tick_levels,
             dirty: &mut self.dirty,
@@ -1197,6 +1222,12 @@ impl Region {
             inbox,
         } = request;
         self.links.add(id, sink);
+        if self
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
+            self.links.watch_kick(id);
+        }
         self.peer_ips.insert(id, peer_ip);
 
         let login = Login {
@@ -1224,6 +1255,10 @@ impl Region {
             ),
             online_mode: self.online_mode,
             enforces_secure_chat: crate::secure_chat::enforces(self),
+            reduced_debug_info: self
+                .global
+                .rules
+                .bool(mc_bamboo_data::gamerules::REDUCED_DEBUG_INFO),
             // 官方 `PlayerList.placeNewPlayer`：规则开着就不显示死亡界面。
             // Vanilla `PlayerList.placeNewPlayer`: with the rule on, the
             // client does not show the death screen.
@@ -1236,7 +1271,11 @@ impl Region {
                 .rules
                 .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
-        let abilities = abilities_for_player(game_mode, flying);
+        let mut abilities = abilities_for_player(game_mode, flying);
+        if let Some(data) = restored {
+            abilities.flying_speed = data.abilities.fly_speed;
+            abilities.walking_speed = data.abilities.walk_speed;
+        }
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
@@ -1273,22 +1312,25 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if restored.is_none() {
-            match crate::spawn_landing::start_world_spawn(self, true) {
-                Ok(landing) => (landing.position, None),
-                Err(finder) => (temporary_position(self), Some(finder)),
-            }
-        } else {
-            // `SavedPosition.position()`：方块中心 +0.5，y 用存档里的精确值。
-            // `SavedPosition.position()`: block centre +0.5 with the saved y.
-            (
+        } else if let Some(data) = restored.filter(|data| !data.unread.position) {
+            // 预加载按方块选区块，入场时仍用存档的完整坐标。
+            // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
+            let [x, y, z] = data.position;
+            let position = if data.position.iter().all(|value| value.is_finite()) {
+                Vec3::new(x, y, z)
+            } else {
                 Vec3::new(
                     f64::from(spawn.pos.x) + 0.5,
                     f64::from(spawn.pos.y),
                     f64::from(spawn.pos.z) + 0.5,
-                ),
-                None,
-            )
+                )
+            };
+            (position, None)
+        } else {
+            match crate::spawn_landing::start_world_spawn(self, true) {
+                Ok(landing) => (landing.position, None),
+                Err(finder) => (temporary_position(self), Some(finder)),
+            }
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;
@@ -1364,7 +1406,6 @@ impl Region {
         // `PlayerList.sendLevelInfo` sends `level.getRespawnData()`, the border-adjusted spawn.
         let world_spawn = self.effective_spawn();
         let (time, weather) = (self.global.time, self.global.weather);
-        let clocks = self.global.clocks();
         let border = &self.global.world_border;
         self.links.send(
             id,
@@ -1379,7 +1420,7 @@ impl Region {
                 warning_time: border.warning_time(),
             },
         );
-        self.send_time(id, time, &clocks);
+        self.send_time(id, time);
         self.links.send(
             id,
             &SetDefaultSpawnPosition {
@@ -1432,13 +1473,6 @@ impl Region {
         self.links.send(id, &self.global.ticking.step);
     }
 
-    /// 把主世界时钟的当前状态发给所有人。`/time` 改了主世界之后调用。
-    ///
-    /// Broadcasts the overworld clock. Called after `/time` changes it.
-    pub(crate) fn broadcast_time(&mut self, time: GameTime, clock: Clock, advance_time: bool) {
-        self.broadcast_clock(time, world_clock::OVERWORLD, clock, advance_time);
-    }
-
     /// 把指定注册表 ID 的时钟发给所有人：官方 `ServerClockManager.modifyClock`
     /// 只带被改的那一个时钟。
     ///
@@ -1466,19 +1500,10 @@ impl Region {
     pub(crate) fn broadcast_all_clocks(
         &mut self,
         time: GameTime,
-        clocks: &[(&'static str, Clock)],
+        clocks: impl Iterator<Item = Clock>,
         advance_time: bool,
     ) {
-        let states: Vec<_> = clocks
-            .iter()
-            .map(|(name, clock)| {
-                let id = match *name {
-                    "minecraft:the_end" => world_clock::THE_END,
-                    _ => world_clock::OVERWORLD,
-                };
-                clock_state(id, *clock, advance_time)
-            })
-            .collect();
+        let states = clock_states(clocks, advance_time);
         self.links.broadcast(&crate::links::encode_frames(&SetTime {
             game_time: time.0,
             clocks: &states,
@@ -1496,18 +1521,11 @@ impl Region {
         }));
     }
 
-    fn send_time(&mut self, id: PlayerId, time: GameTime, clocks: &[(&'static str, Clock)]) {
-        let advance_time = self.global.time_advances();
-        let states: Vec<_> = clocks
-            .iter()
-            .map(|(name, clock)| {
-                let id = match *name {
-                    "minecraft:the_end" => world_clock::THE_END,
-                    _ => world_clock::OVERWORLD,
-                };
-                clock_state(id, *clock, advance_time)
-            })
-            .collect();
+    pub(crate) fn send_time(&mut self, id: PlayerId, time: GameTime) {
+        let states = clock_states(
+            self.global.clocks().map(|(_, clock)| clock),
+            self.global.time_advances(),
+        );
         self.links.send(
             id,
             &SetTime {
@@ -1528,6 +1546,16 @@ impl Region {
     pub(crate) fn max_players(&self) -> i32 {
         self.max_players
     }
+}
+
+fn clock_states(
+    clocks: impl Iterator<Item = Clock>,
+    advance_time: bool,
+) -> Vec<mc_bamboo_protocol::packet::play::ClockState> {
+    clocks
+        .enumerate()
+        .map(|(id, clock)| clock_state(id as i32, clock, advance_time))
+        .collect()
 }
 
 /// 官方 `ClockInstance.packNetworkState` 的一项。

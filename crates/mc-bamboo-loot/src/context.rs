@@ -303,6 +303,9 @@ pub struct DamageSourceView {
 /// 方块实体侧面，`copy_components` 的 `block_entity` 来源用。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockEntityView {
+    /// 破坏前的完整元数据，只在需要 NBT 来源时捕获。
+    /// Full metadata before removal, captured only for NBT sources.
+    pub nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
     pub components: BTreeMap<String, Value>,
 }
 
@@ -367,6 +370,12 @@ pub trait LevelView {
     /// 维度注册表名字，比如 `minecraft:overworld`。
     fn dimension(&self) -> Option<&'static str>;
 
+    /// 需要匹配 NBT 时才按带类型和坐标的形式编码。
+    /// Encode full metadata only when a predicate reads the tag.
+    fn block_entity_nbt(&self, _x: i32, _y: i32, _z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        None
+    }
+
     /// 方块实体的组件，`block_entity` 条件用。返回 `Ok(None)` 表示这个位置没有方块实体；
     /// 默认实现表示调用方没提供这个信息，求值会报不支持。
     fn block_entity_components(
@@ -396,10 +405,10 @@ pub trait LevelView {
     }
 
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`。
-    /// `structures` 是谓词里写的结构名字和 `#标签`，命名空间已经补齐。
+    /// `structures` 是展开标签并补齐命名空间后的结构名。
     ///
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`.
-    /// `structures` holds the structure names and `#tags` as written, namespaces filled in.
+    /// `structures` contains namespaced structure names after tag expansion.
     fn structure_with_piece_at(
         &self,
         _x: i32,
@@ -436,6 +445,18 @@ pub trait LevelView {
         None
     }
 
+    /// 按属性类型规范化条件值。 / Normalize a condition value using the attribute codec.
+    fn environment_expected(&self, _name: &str, _expected: &Value) -> Option<Value> {
+        None
+    }
+
+    /// 按来源实体解析名称或描述，缺失来源时保留原文。返回 None 表示此视图没有解析器。
+    /// Resolve a name or lore against the source entity, retaining text for a missing source.
+    /// None means this view has no resolver.
+    fn resolve_text(&self, _source: Option<&EntityView>, _lines: &[Value]) -> Option<Vec<Value>> {
+        None
+    }
+
     /// `SlotLoot`：`SlotSource.provide(context).itemCopies()` 的结果。`slot_source` 是
     /// 条目里 `slot_source` 字段的 JSON 文本，由世界侧按官方 slot 来源解析。返回 `None`
     /// 表示调用方没接槽位来源，求值时报不支持。
@@ -444,13 +465,6 @@ pub trait LevelView {
     /// is the JSON text of the entry's `slot_source` field, resolved by the level view.
     /// `None` means no slot source is wired in, so evaluation reports unsupported.
     fn slot_items(&self, _slot_source: &str) -> Option<Vec<LootStack>> {
-        None
-    }
-
-    /// 战利品表标签成员，顺序与加载后的注册表一致。空标签应返回 Some(vec![])。
-    ///
-    /// Members of a loot-table tag in registry order. A known empty tag returns Some(vec![]).
-    fn loot_table_tag(&self, _name: &str) -> Option<Vec<String>> {
         None
     }
 
@@ -529,6 +543,9 @@ pub struct LootParams<'w> {
     pub origin: Option<Position>,
     pub block_state: Option<BlockState>,
     pub block_entity: Option<BlockEntityView>,
+    /// 槽位来源的容器参数，保留空槽。
+    /// The container parameter for slot sources, including empty slots.
+    pub container_slots: Option<&'w [LootStack]>,
     pub tool: Option<LootStack>,
     pub this_entity: Option<EntityView>,
     pub interacting_entity: Option<EntityView>,

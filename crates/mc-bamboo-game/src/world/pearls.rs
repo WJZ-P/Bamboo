@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
 use mc_bamboo_blocks::entity::{EntityRow, KindState};
-use mc_bamboo_core::{ChunkPos, DimId, PerDim};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
@@ -89,6 +89,7 @@ pub(super) struct PearlTickets {
     dead_owner_pearls: BTreeMap<i32, PlayerId>,
     end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
+    entity_hits: Vec<([u8; 16], DimId, Vec3)>,
     registered: BTreeMap<i32, RegisteredPearl>,
     deadlines: BTreeSet<(u64, i32)>,
 }
@@ -108,6 +109,82 @@ fn ticket(chunk: ChunkPos) -> TicketOp {
         radius: 2,
         add: true,
     }
+}
+
+/// 主人和落点都在本岛时，命中应先于连接刻。跨岛和跨维度的请求仍由主控落地。
+/// Land local hits before the connection tick. The master still routes remote and cross-dimension hits.
+pub(super) fn land_local_hits(region: &mut crate::region::Region) {
+    if region.entities.pearl_events.is_empty() || region.players.is_empty() {
+        return;
+    }
+    let mut events = std::mem::take(&mut region.entities.pearl_events);
+    events.retain_mut(|event| {
+        let PearlEvent::Impact { owner, landing } = *event else {
+            return true;
+        };
+        let Some(player) = region
+            .players
+            .values()
+            .find(|p| p.uuid.as_bytes() == &owner)
+        else {
+            return true;
+        };
+        let id = player.id;
+        let old = player.position();
+        let (yaw, pitch) = (player.yaw, player.pitch);
+        let chunk = ChunkPos::containing(landing.position.x, landing.position.z);
+        if !region.chunks.is_loaded(chunk)
+            || (landing.endermite && !region.chunks.is_loaded(ChunkPos::containing(old.x, old.z)))
+        {
+            return true;
+        }
+        if !region.links.is_open(id)
+            || player.dead
+            || player.health.health <= 0.0
+            || player.sleep.is_some()
+            || crate::plugin::refuses_teleport(region, id, region.dim, landing.position)
+        {
+            return false;
+        }
+        if landing.portal_cooldown
+            && let Some(player) = region.players.get_mut(&id)
+        {
+            player.portal.cooldown =
+                mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay();
+        }
+        crate::ender_pearl::teleport(region, id.0, landing.position);
+        if landing.endermite {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::entity::thrown_egg::spawn_endermite(&mut world, old, yaw, pitch);
+            let effects = world.into_effects();
+            crate::interaction::send_effects(region, None, &effects);
+        }
+        hurt_after_landing(region, id);
+        *event = PearlEvent::Landed {
+            owner: id.0,
+            position: landing.position,
+        };
+        true
+    });
+    events.append(&mut region.entities.pearl_events);
+    region.entities.pearl_events = events;
+}
+
+fn hurt_after_landing(region: &mut crate::region::Region, id: PlayerId) {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+    if let Some(player) = region.players.get_mut(&id) {
+        player.motion.fall_distance = 0.0;
+        player.carried_save.reset_impulse_context();
+        player.motion.travel_active = true;
+    }
+    crate::player_hurt::hurt_player(
+        region,
+        id,
+        DamageSource::environment(DamageKind::EnderPearl),
+        5.0,
+        &mut None,
+    );
 }
 
 impl World {
@@ -144,6 +221,10 @@ impl World {
                         .end_returns
                         .insert(uid, (owner, island));
                 }
+                PearlEvent::Landed { owner, position } => {
+                    self.master.cancel_player_transit(PlayerId(owner));
+                    self.pearl_sound(dim, position, island);
+                }
                 PearlEvent::Impact { owner, landing } => {
                     if let Some(id) = self
                         .master
@@ -151,6 +232,11 @@ impl World {
                         .player_with_uuid(uuid::Uuid::from_bytes(owner))
                     {
                         self.master.pearl_tickets.hits.push((id, dim, landing));
+                    } else {
+                        self.master
+                            .pearl_tickets
+                            .entity_hits
+                            .push((owner, dim, landing.position));
                     }
                 }
                 PearlEvent::Remove(uid) => {
@@ -276,7 +362,7 @@ impl World {
                 if add {
                     player.ender_pearls.insert(uid);
                 } else {
-                    player.ender_pearls.remove(&uid);
+                    player.ender_pearls.remove(uid);
                 }
             }
         };
@@ -403,6 +489,125 @@ impl World {
         }
     }
 
+    /// 非玩家主人需要跨维时，赶在本刻收集离境实体之前把整棵骑乘树送出。
+    /// Send a non-player owner's riding tree before collecting this tick's departures.
+    pub(super) fn land_entity_pearl_hits(&mut self) {
+        if self.master.pearl_tickets.entity_hits.is_empty() {
+            return;
+        }
+        let mut hits = std::mem::take(&mut self.master.pearl_tickets.entity_hits);
+        hits.retain(|&(owner, dim, pos)| !self.land_entity_pearl_hit(owner, dim, pos));
+        self.master.pearl_tickets.entity_hits = hits;
+    }
+
+    fn land_entity_pearl_hit(&mut self, owner: [u8; 16], dim: DimId, pos: Vec3) -> bool {
+        use crate::dimension_change::{DimensionTransition, TransitTarget};
+        use mc_bamboo_blocks::entity::{
+            KindPublic,
+            mob::{MobType, fox},
+        };
+
+        let Some((from, uid)) = std::iter::once(dim)
+            .chain(DimId::ALL.into_iter().filter(|&d| d != dim))
+            .find_map(|d| {
+                self.master
+                    .entity_ids
+                    .registered_uid(d, &owner)
+                    .map(|uid| (d, uid))
+            })
+        else {
+            return !self
+                .master
+                .dim_transits
+                .departures
+                .iter()
+                .any(|trip| trip.rows.iter().any(|row| row.public.uuid == owner));
+        };
+        if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            return true;
+        }
+        let Some(source) = self
+            .islands
+            .parked()
+            .find(|i| {
+                i.region.dim == from
+                    && i.region
+                        .entities
+                        .public_at(uid)
+                        .is_some_and(|e| e.uuid == owner)
+            })
+            .map(|i| i.id)
+        else {
+            // UUID 仍登记着，主人所在的岛尚未交回，或正在移交区块。
+            // The UUID is still claimed by an away island or a chunk in transit.
+            return false;
+        };
+        if !self.islands.acks_handed_back(source) {
+            return false;
+        }
+        let chunk = ChunkPos::containing(pos.x, pos.z);
+        if self.usable_island_for(dim, chunk).is_none() {
+            return false;
+        }
+        let region = &mut self
+            .islands
+            .get_mut(source)
+            .expect("主人所在岛已交回")
+            .region;
+        let Some(entity) = region.entities.public_at(uid) else {
+            return true;
+        };
+        let cross = from != dim;
+        if entity.removed
+            || match &entity.kind {
+                KindPublic::Mob(mob) => {
+                    mob.health <= 0.0
+                        || mob.sleeping_pos.is_some()
+                        || (mob.mob_type == MobType::Fox && mob.fox_flags & fox::FLAG_SLEEPING != 0)
+                        || (cross
+                            && (matches!(mob.mob_type, MobType::Wither | MobType::EnderDragon)
+                                || mob.creaking.home_pos.is_some()))
+                }
+                KindPublic::FishingHook(_) => cross,
+                _ => false,
+            }
+        {
+            return true;
+        }
+        let on_ground = entity.on_ground;
+        let (yaw, pitch) = crate::entity_tracking::entity_rotation(entity);
+        if !cross
+            && !crate::command::teleport_keeping_rotation(
+                region,
+                crate::command::select::Target::World(uid),
+                pos,
+            )
+        {
+            return true;
+        }
+        region.entities.with_mut(uid, |entity| {
+            entity.fall_distance = 0.0;
+            entity.on_ground = on_ground;
+            if !cross {
+                entity.teleport_preserving_motion(pos);
+            }
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.impulse_grace_time = 0;
+                mob.impulse_impact = None;
+            }
+        });
+        if cross {
+            crate::dimension_change::send_entity(
+                region,
+                uid,
+                dim,
+                TransitTarget::Exact(DimensionTransition::absolute(pos, yaw, pitch)),
+            );
+        }
+        self.pearl_sound(dim, pos, source);
+        true
+    }
+
     /// 处理命中；主人或落点未交回时保留请求。 / Keep impacts pending while the owner or destination is away.
     pub(super) fn land_pearl_hits(&mut self) {
         let mut waiting = Vec::new();
@@ -416,7 +621,6 @@ impl World {
 
     fn land_pearl_hit(&mut self, id: PlayerId, dim: DimId, hit: PearlLanding) -> bool {
         use crate::dimension_change::DimensionTransition;
-        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
         let Some(from) = self.islands.island_of_player(id) else {
             return true;
         };
@@ -484,25 +688,21 @@ impl World {
             crate::interaction::send_effects(region, None, &effects);
         }
         let region = &mut self.islands.get_mut(island).expect("玩家已到达").region;
-        if let Some(player) = region.players.get_mut(&id) {
-            player.motion.fall_distance = 0.0;
-            player.carried_save.reset_impulse_context();
-        }
-        crate::player_hurt::hurt_player(
-            region,
-            id,
-            DamageSource::environment(DamageKind::EnderPearl),
-            5.0,
-            &mut None,
-        );
+        hurt_after_landing(region, id);
+        self.pearl_sound(dim, hit.position, island);
+        true
+    }
+
+    fn pearl_sound(&mut self, dim: DimId, pos: Vec3, fallback: RegionId) {
+        let chunk = ChunkPos::containing(pos.x, pos.z);
         let source = self
             .islands
             .island_of_chunk_in(dim, chunk)
-            .unwrap_or(island);
+            .unwrap_or(fallback);
         let seed = self
             .islands
             .get(source)
-            .expect("珍珠所在岛已交回")
+            .expect("珍珠或主人所在岛已交回")
             .region
             .sound_seed_generator
             .source()
@@ -513,9 +713,9 @@ impl World {
             )),
             inline: None,
             source: mc_bamboo_data::sounds::PLAYERS,
-            x: hit.position.x,
-            y: hit.position.y,
-            z: hit.position.z,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
             volume: 1.0,
             pitch: 1.0,
             seed,
@@ -537,7 +737,6 @@ impl World {
                 }))],
             );
         }
-        true
     }
 }
 
@@ -604,33 +803,11 @@ impl World {
             .all(|p| !p.away(&mut self.master.host, &self.islands))
     }
 
-    /// 保存玩家在各岛和在途的珍珠。 / Snapshot the player’s live and traveling pearls.
-    pub(super) fn snapshot_owned_pearls(&mut self, owner: PlayerId) {
-        let local = self.islands.island_of_player(owner);
-        let mut tags = Vec::new();
-        for (&uid, entry) in &self.master.pearl_tickets.registered {
-            if entry.owner != owner {
-                continue;
-            }
-            let live = self.islands.parked().find_map(|island| {
-                let row = island.region.entities.get(uid)?;
-                // 本岛的登记由 refresh_snapshot 一次写入。 / Local registrations are written together below.
-                if Some(island.id) == local
-                    && island
-                        .region
-                        .players
-                        .get(&owner)
-                        .is_some_and(|p| p.ender_pearls.contains(&uid))
-                {
-                    return Some(None);
-                }
-                Some(crate::ender_pearl::save_tag(
-                    island.region.dim,
-                    &row.split(),
-                    island.region.entities.persistent_data().get(&uid),
-                ))
-            });
-            let tag = live.unwrap_or_else(|| {
+    fn pearl_tag(&self, uid: i32) -> Option<Tag> {
+        self.islands
+            .parked()
+            .find_map(|island| crate::ender_pearl::local_tag(&island.region, uid))
+            .or_else(|| {
                 self.islands
                     .parked()
                     .flat_map(|i| {
@@ -651,9 +828,41 @@ impl World {
                             .find(|r| r.public.uid == uid)
                             .and_then(|row| crate::ender_pearl::save_tag(dim, row, data.get(&uid)))
                     })
-            });
-            tags.extend(tag);
+            })
+    }
+
+    /// 存盘和下线移除共用一份顺序。片尾玩家存完即离表，此后不能再查他的集合。
+    /// Share the order between saving and unloading. The player in the credits
+    /// is gone right after the save, so their set is no longer available then.
+    pub(super) fn snapshot_owned_pearls(&mut self, owner: PlayerId) -> Vec<i32> {
+        let registered = &self.master.pearl_tickets.registered;
+        let local = self.islands.island_of_player(owner);
+        let region = if let Some(island) = local {
+            self.islands.get(island).map(|i| &i.region)
+        } else {
+            self.master
+                .dim_transits
+                .credits
+                .region_mut(owner)
+                .map(|r| &*r)
+        };
+        let player = region.and_then(|region| region.players.get(&owner));
+        let mut ids = Vec::new();
+        if let Some(p) = player {
+            ids.extend(
+                p.ender_pearls
+                    .iter()
+                    .filter(|uid| registered.get(uid).is_none_or(|r| r.owner == owner)),
+            );
         }
+        // 玩家在途时登记可能还未送达。保留这些珠子，避免漏存或泄漏。
+        // Registrations can be in flight during transit. Keep those pearls too.
+        for (&uid, entry) in registered {
+            if entry.owner == owner && player.is_none_or(|p| !p.ender_pearls.contains(uid)) {
+                ids.push(uid);
+            }
+        }
+        let mut tags: Vec<_> = ids.iter().filter_map(|&uid| self.pearl_tag(uid)).collect();
         let pending = &self.master.pearl_tickets.loads;
         tags.extend(
             pending
@@ -672,20 +881,14 @@ impl World {
         } else {
             self.master.dim_transits.credits.region_mut(owner)
         };
-        if let Some(region) = region {
-            crate::ender_pearl::refresh_snapshot(region, owner, tags);
+        if let Some(player) = region.and_then(|region| region.players.get_mut(&owner)) {
+            player.saved_ender_pearls = tags;
         }
+        ids
     }
 
     /// 下线存盘后清理玩家的珍珠。 / Unload the player’s pearls after the logout save.
-    pub(super) fn unload_owned_pearls(&mut self, owner: PlayerId) {
-        let ids: Vec<_> = self
-            .master
-            .pearl_tickets
-            .registered
-            .iter()
-            .filter_map(|(&uid, p)| (p.owner == owner).then_some(uid))
-            .collect();
+    pub(super) fn unload_owned_pearls(&mut self, owner: PlayerId, ids: Vec<i32>) {
         for uid in ids {
             self.remove_registered_pearl(uid, false);
         }
@@ -709,6 +912,7 @@ impl World {
                 } else {
                     island.region.entities.unload(uid);
                 }
+                crate::entity_tracking::remove_tracked(&mut island.region, uid);
                 island.region.dirty.mark_entities(chunk);
             }
             for d in &mut island.region.dimension_departures {
@@ -743,6 +947,92 @@ fn remove_traveling_pearl(uid: i32, rows: &mut Vec<EntityRow>, riders: &mut Vec<
         row.public.passengers.remove_uid(uid);
         if row.public.vehicle == Some(uid) {
             row.public.vehicle = None;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "oracle-samples"))]
+impl World {
+    /// 在对拍的观察者场景执行正式的主控登记、跨岛存盘和卸载。
+    /// Use the master's registration, snapshot and unloading paths in a viewer scene.
+    pub(crate) fn logout_pearls_in_scene(region: &mut crate::region::Region, owner: PlayerId) {
+        let (_, receiver) = crate::inbound::channel();
+        let mut world = Self::new_infinite_flat_for_tests(
+            super::WorldConfig {
+                islands: false,
+                island_threads: 0,
+                ..Default::default()
+            },
+            receiver,
+        );
+        std::mem::swap(&mut world.islands.region, region);
+        let home = world.islands.island_of_player(owner).unwrap();
+        let ids: Vec<_> = world
+            .islands
+            .region
+            .entities
+            .iter_public()
+            .map(|p| p.uid)
+            .collect();
+        for uid in ids {
+            let row = world.islands.region.entities.public_at(uid).unwrap();
+            world.record_pearl(
+                uid,
+                RegisteredPearl {
+                    owner,
+                    dim: DimId::Overworld,
+                    chunk: row.chunk_position(),
+                    due: None,
+                    island: Some(home),
+                },
+                false,
+            );
+        }
+        let order = world.snapshot_owned_pearls(owner);
+        world.unload_owned_pearls(owner, order);
+        assert!(world.master.pearl_tickets.registered.is_empty());
+        std::mem::swap(&mut world.islands.region, region);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::tests::Harness;
+    use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn pearl_impact_checks_the_live_connection_before_inheriting_portal_cooldown() {
+        for (open, cooldown) in [(true, true), (true, false), (false, true)] {
+            let mut server = Harness::new(4);
+            let client = server.join_and_settle("Pearl");
+            let region = server.region();
+            let player = &region.players[&client.id];
+            let owner = *player.uuid.as_bytes();
+            let before = player.position();
+            let target = before.add(Vec3::new(0.25, 1.0, 0.25));
+            if !open {
+                region.links.kick(
+                    client.id,
+                    &mc_bamboo_protocol::text::Component::text("left"),
+                );
+            }
+            region.entities.pearl_events.push(PearlEvent::Impact {
+                owner,
+                landing: PearlLanding {
+                    position: target,
+                    portal_cooldown: cooldown,
+                    endermite: false,
+                },
+            });
+            land_local_hits(region);
+            let player = &region.players[&client.id];
+            assert_eq!(player.position(), if open { target } else { before });
+            assert_eq!(
+                player.portal.cooldown,
+                if open && cooldown { 10 } else { 0 }
+            );
+            assert_eq!(region.entities.pearl_events.len(), usize::from(open));
         }
     }
 }

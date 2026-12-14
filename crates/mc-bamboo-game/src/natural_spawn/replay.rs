@@ -21,9 +21,9 @@ use crate::{
     world_state::Difficulty,
 };
 
-/// 单群系地形夹具、可选要塞结构件和已有的末影人。
+/// 单群系地形夹具、可选结构件和已有的末影人。
 ///
-/// A single-biome terrain fixture, with optional fortress pieces and an existing enderman.
+/// A single-biome terrain fixture, with optional structure pieces and an existing enderman.
 pub struct DimensionSpawnScene {
     pub dim: DimId,
     pub biome: u32,
@@ -31,7 +31,12 @@ pub struct DimensionSpawnScene {
     pub floor: u32,
     pub floors: Vec<i32>,
     pub roof: Option<i32>,
-    pub fortress_pieces: Vec<[i32; 6]>,
+    /// 覆盖表所属结构。 Structure whose override is queried.
+    pub structure: Option<String>,
+    /// 结构件包围盒。 Structure piece bounds.
+    pub pieces: Vec<[i32; 6]>,
+    /// 地面到顶棚之间灌水。 Flood the space between floor and roof.
+    pub underwater: bool,
     pub charged: bool,
     pub category: MobCategory,
     pub seed: i64,
@@ -52,10 +57,10 @@ pub struct PortalSpawnScene {
     pub chicken: bool,
 }
 
-/// 实体种类、实际落点和传送门冷却。
+/// 实体种类、实际落点、传送门冷却，掠夺者另比队长标记、旗帜判定和主手。
 ///
-/// Entity type, exact position and portal cooldown.
-pub type SpawnedMob = (i32, [f64; 3], i32);
+/// Type, position, portal cooldown and pillager leader flag, captain check and main hand.
+pub type SpawnedMob = (i32, [f64; 3], i32, Option<(bool, bool, i32)>);
 
 /// RNG 末态、类别计数，以及顺序排列的实体种类、位置和传送门冷却。
 ///
@@ -93,7 +98,21 @@ fn add_player(region: &mut Region, position: Vec3) {
 fn entity_sample(entity: Entity) -> SpawnedMob {
     let mob = entity.kind.mob().expect("spawn fixture produces mobs");
     let Vec3 { x, y, z } = entity.position;
-    (mob.mob_type.entity_type(), [x, y, z], mob.portal_cooldown)
+    let patrol = (mob.mob_type == MobType::Pillager).then(|| {
+        (
+            mob.raider.patrol_leader,
+            mc_bamboo_blocks::entity::mob::raider::is_captain(mob),
+            mob.equipment
+                .get(mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand)
+                .item,
+        )
+    });
+    (
+        mob.mob_type.entity_type(),
+        [x, y, z],
+        mob.portal_cooldown,
+        patrol,
+    )
 }
 
 fn load_column(
@@ -128,6 +147,11 @@ pub fn replay_dimension_spawns(
     scene: &DimensionSpawnScene,
 ) -> Result<Vec<NaturalSpawnSample>, String> {
     let mut region = region(scene.dim, scene.seed);
+    if scene.dim == DimId::Overworld {
+        // 水域场景从空柱铺水，海平面为 63。门的单格场景仍用超平坦模板。
+        // Water scenes start with empty columns at sea level 63. The portal keeps its flat template.
+        region.global.world_gen.level_type = crate::world_options::LevelType::Normal;
+    }
     region.global.difficulty = Difficulty::Normal;
     let chunk = scene.chunk;
     let x0 = chunk.x * 16;
@@ -135,8 +159,7 @@ pub fn replay_dimension_spawns(
     let first_floor = *scene.floors.first().ok_or("spawn scene has no floor")?;
     let mut starts = WorldStructureStarts::default();
     let mut references = mc_bamboo_worldgen::structure::References::new();
-    if !scene.fortress_pieces.is_empty() {
-        let structure = "minecraft:fortress".to_owned();
+    if let Some(structure) = &scene.structure {
         starts.insert(WorldStructureStart {
             structure: structure.clone(),
             chunk_x: chunk.x,
@@ -144,7 +167,7 @@ pub fn replay_dimension_spawns(
             references: 0,
             pieces: StartPieces::Sparse(
                 scene
-                    .fortress_pieces
+                    .pieces
                     .iter()
                     .map(|&[x1, y1, z1, x2, y2, z2]| StructurePiece {
                         piece_type: "minecraft:nebcr".to_owned(),
@@ -163,7 +186,7 @@ pub fn replay_dimension_spawns(
             ),
             terrain_adaptation: false,
         });
-        references.insert(structure, vec![chunk_pos_pack(chunk.x, chunk.z)]);
+        references.insert(structure.clone(), vec![chunk_pos_pack(chunk.x, chunk.z)]);
     }
     let empty = WorldStructureStarts::default();
     for cx in chunk.x - 2..=chunk.x + 2 {
@@ -183,10 +206,28 @@ pub fn replay_dimension_spawns(
     }
     for x in x0 - 32..x0 + 48 {
         for z in z0 - 32..z0 + 48 {
+            if scene.dim == DimId::Overworld {
+                // 去掉超平坦模板地表以下的方块，随后只铺场景指定的生成面。
+                // Clear the flat template below its surface before laying the fixture floors.
+                let surface = region
+                    .chunks
+                    .world_surface_y(BlockPos::new(x, 0, z))
+                    .unwrap();
+                for y in region.chunks.height().min_y()..surface {
+                    region.chunks.set_block(BlockPos::new(x, y, z), blocks::AIR);
+                }
+            }
             for &y in &scene.floors {
                 region.chunks.set_block(BlockPos::new(x, y, z), scene.floor);
             }
             if let Some(roof) = scene.roof {
+                if scene.underwater {
+                    for y in first_floor + 1..roof {
+                        region
+                            .chunks
+                            .set_block(BlockPos::new(x, y, z), blocks::WATER);
+                    }
+                }
                 region
                     .chunks
                     .set_block(BlockPos::new(x, roof, z), blocks::BEDROCK);
@@ -199,9 +240,14 @@ pub fn replay_dimension_spawns(
         &mut region,
         Vec3::new(f64::from(x0) - 32.0, y, f64::from(z0) + 8.5),
     );
-    // 出生点在相同坐标的主世界，刷怪距离在当前维度不受它影响。
-    // The overworld spawn at these coordinates is outside this dimension.
-    region.global.spawn.pos = BlockPos::new(x0 + 8, first_floor + 1, z0 + 8);
+    // 主世界把出生点移出刷怪区，另外两维仍验证同坐标不同维度。
+    // Keep spawn clear in the overworld and test coincident coordinates in other dimensions.
+    let offset = if scene.dim == DimId::Overworld {
+        256
+    } else {
+        8
+    };
+    region.global.spawn.pos = BlockPos::new(x0 + offset, first_floor + 1, z0 + 8);
     if scene.charged {
         let (mut level, ticks) = region.block_level();
         World::new(&mut level, ticks).spawn_entity(Entity::by_mob_type(
@@ -231,6 +277,30 @@ pub fn replay_dimension_spawns(
         });
     }
     Ok(samples)
+}
+
+/// 在竹林里分别检查熊猫的放置和自然生成规则。
+/// Check panda placement and natural spawn rules in a bamboo jungle.
+pub fn replay_panda_spawn_checks(grass: bool, water: bool) -> [bool; 2] {
+    let mut region = region(DimId::Overworld, 42);
+    load_column(
+        &mut region,
+        ChunkPos::new(0, 0),
+        biome::BAMBOO_JUNGLE as u32,
+        None,
+    );
+    let pos = BlockPos::new(8, 64, 8);
+    let floor = if grass {
+        blocks::GRASS_BLOCK
+    } else {
+        blocks::AIR
+    };
+    region.chunks.set_block(pos.below(), floor);
+    region
+        .chunks
+        .set_block(pos, if water { blocks::WATER } else { blocks::AIR });
+    let (mut level, ticks) = region.block_level();
+    natural::sample_spawn_checks(&World::new(&mut level, ticks), MobType::Panda, pos, 63)
 }
 
 /// 经方块行为分派重放传送门随机刻。
@@ -271,5 +341,24 @@ pub fn replay_portal_spawn(scene: &PortalSpawnScene) -> NaturalSpawnSample {
         random,
         count: spawned.len() as i32 - i32::from(scene.chicken),
         spawned,
+    }
+}
+
+/// 在相邻帧之间保留玩家距离追踪器。 / Keep the player distance tracker across frames.
+#[derive(Default)]
+pub struct SpawnOrderReplay(super::SpawnOrder);
+
+impl SpawnOrderReplay {
+    /// 按玩家编号更新位置，重排已筛选的区块，返回筛选前的候选数。
+    /// Update players by index, order filtered chunks and return the unfiltered count.
+    pub fn order(&mut self, centers: &[[i32; 2]], chunks: &mut Vec<ChunkPos>) -> usize {
+        let count = self.0.sync(
+            centers
+                .iter()
+                .enumerate()
+                .map(|(id, &[x, z])| (PlayerId(id as i32), ChunkPos::new(x, z))),
+        );
+        self.0.reorder(chunks);
+        count
     }
 }

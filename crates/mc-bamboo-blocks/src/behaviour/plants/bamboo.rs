@@ -58,6 +58,7 @@ impl Behaviour for BambooSapling {
         if world.random().next_int(3) == 0
             && world.is_empty_block(above)
             && world.raw_brightness(above) >= GROWTH_MIN_BRIGHTNESS
+            && !world.vetoes_grow(above, shoot())
         {
             grow_shoot(world, pos);
         }
@@ -75,8 +76,12 @@ impl Behaviour for BambooSapling {
 
 /// `BambooSaplingBlock.growBamboo`：竹笋上面放一节带小叶子的竹子。
 fn grow_shoot(world: &mut World, pos: BlockPos) {
-    let shoot = BlockState(blocks::BAMBOO).with(BAMBOO_LEAVES, BambooLeaves::Small);
-    world.set_block_and_update(pos.above(), shoot);
+    world.set_block_and_update(pos.above(), shoot());
+}
+
+/// 竹笋长出的第一节。 / The first stalk a shoot grows.
+fn shoot() -> BlockState {
+    BlockState(blocks::BAMBOO).with(BAMBOO_LEAVES, BambooLeaves::Small)
 }
 
 /// `getHeightAboveUpToMax`：上面连着几节竹子，最多数到 16。
@@ -210,7 +215,10 @@ impl Behaviour for BambooStalk {
             && world.raw_brightness(above) >= GROWTH_MIN_BRIGHTNESS
         {
             let height = height_below(world, pos) + 1;
-            if height < MAX_HEIGHT {
+            // 新一节的叶子和阶段要先改下面几节、再取随机数才知道，事件里给不带属性的竹子。
+            // The new stalk's leaves and stage depend on later writes and draws, so the
+            // event proposes a plain stalk.
+            if height < MAX_HEIGHT && !world.vetoes_grow(above, BlockState(blocks::BAMBOO)) {
                 grow_stalk(state, world, pos, height);
             }
         }

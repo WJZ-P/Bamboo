@@ -107,10 +107,11 @@ fn apply_taming_side_effects(mob: &mut Mob) {
     }
 }
 
-/// `TamableAnimal.tame(player)`：驯服（带副作用）并记下主人。
-/// `TAME_ANIMAL` 进度触发器不建模。
+/// `TamableAnimal.tame(player)`：驯服（带副作用）并记下主人。`TAME_ANIMAL` 进度由游戏层
+/// 按交互结果记。
 ///
-/// `TamableAnimal.tame(player)`; the advancement trigger is not modelled.
+/// `TamableAnimal.tame(player)`; the game layer records `TAME_ANIMAL` from the interaction
+/// outcome.
 pub fn tame(mob: &mut Mob, player: [u8; 16]) {
     set_tame(mob, true, true);
     mob.tame.owner = Some(player);
@@ -190,6 +191,11 @@ fn maybe_teleport_to(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView, pos: 
         f64::from(pos.y),
         f64::from(pos.z) + 0.5,
     );
+    // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这一格当成传不过去，接着试下一格。
+    // The plugin event: a refusal treats this cell as unusable and the next one is tried.
+    if crate::entity::hooks::rejects_teleport(me, mob.mob_type.entity_type(), at) {
+        return false;
+    }
     // `snapTo(x, y, z, yRot, xRot)`：位置和上一刻的位置、朝向一起设。
     // `snapTo` sets the position, the previous position and the rotations.
     me.position = at;

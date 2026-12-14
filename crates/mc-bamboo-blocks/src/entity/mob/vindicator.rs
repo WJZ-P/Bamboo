@@ -1,14 +1,15 @@
 //! 卫道士：官方 `PatrollingMonster` → `Raider` → `AbstractIllager` → `Vindicator`。
 //!
-//! 属性、`Johnny` 彩蛋、主手铁斧和存档键照 26.3 字节码。袭击里的四个通用目标和
-//! `VindicatorBreakDoorGoal` 沿用现有的占位注册顺序（`canUse` 恒假、不取随机数），
-//! 破门行为留待袭击目标全面接入时补。
+//! 属性、`Johnny` 彩蛋、主手铁斧和存档键照 26.3 字节码。`Raider` 的四个袭击目标、
+//! 袭击中的 `VindicatorBreakDoorGoal`（普通难度也破门）和 `RaiderOpenDoorGoal`
+//! （开门后下一次检查就关上）的实现在 [`super::raider`]。
 //!
 //! Vindicator: vanilla `PatrollingMonster` → `Raider` → `AbstractIllager` →
 //! `Vindicator`. Attributes, the `Johnny` easter egg, the iron axe and the save
-//! keys follow the 26.3 bytecode. The four raid goals and
-//! `VindicatorBreakDoorGoal` keep their registration slots for now (`canUse` is
-//! false and draws nothing); door breaking arrives with the full raid goals.
+//! keys follow the 26.3 bytecode. The four `Raider` raid goals, the raid-only
+//! `VindicatorBreakDoorGoal` (breaking doors on normal too) and
+//! `RaiderOpenDoorGoal` (closing the door again at the next check) live in
+//! [`super::raider`].
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{items, registries::attribute};
@@ -62,7 +63,7 @@ pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
         ),
         // `VindicatorBreakDoorGoal(2)`：只在有活跃袭击时能启动。
         (2, Goal::Raider(RaiderGoal::BreakDoor)),
-        (3, Goal::Raider(RaiderGoal::OpenDoor)),
+        (3, Goal::Raider(RaiderGoal::OpenDoor(Default::default()))),
         (
             4,
             Goal::Raider(RaiderGoal::HoldGround {
@@ -144,13 +145,13 @@ pub(super) fn finalize_spawn(
     reason: super::spawn::SpawnReason,
 ) {
     entity.with_mob(|_, mob| {
-        mob.equipment
-            .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
         mob.raider.can_join_raid = true;
         // `Vindicator` 继承 `PatrollingMonster.canBeLeader() == true`（6% 当巡逻队长）。
         // `Vindicator` inherits `PatrollingMonster.canBeLeader() == true` (6% patrol leader).
         super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
+        mob.equipment
+            .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
     });
 }
 
@@ -171,12 +172,27 @@ pub(super) fn save(mob: &Mob, out: &mut Vec<(String, Tag)>) {
 /// `Raid.getEnchantOdds()`; a hit enchants a fresh iron axe with Sharpness
 /// (`wave > 5` gives post-wave-5 II, otherwise I). The main hand is always
 /// replaced with this axe.
-pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave: i32) {
+pub(crate) fn apply_raid_buffs(
+    me: &mut Entity,
+    mob: &mut Mob,
+    enchant_odds: f32,
+    wave: i32,
+    providers: Option<(&dyn crate::enchantment::EnchantmentProviders, f32)>,
+) {
     let enchant = me.random.next_float() <= enchant_odds;
     let mut axe = ItemStack::new(items::IRON_AXE, 1);
     if enchant {
-        let level = if wave > 5 { 2 } else { 1 };
-        super::raider::add_enchantment(&mut axe, "minecraft:sharpness", level);
+        if let Some((providers, special)) = providers {
+            let key = if wave > 5 {
+                "minecraft:raid/vindicator_post_wave_5"
+            } else {
+                "minecraft:raid/vindicator"
+            };
+            crate::enchantment::apply_for_entity(providers, key, &mut axe, special, me);
+        } else {
+            let level = if wave > 5 { 2 } else { 1 };
+            super::raider::add_enchantment(&mut axe, "minecraft:sharpness", level);
+        }
     }
     mob.equipment.set(EquipmentSlot::MainHand, axe);
 }
@@ -250,7 +266,7 @@ mod tests {
         let mut entity = Entity::by_mob_type(super::super::MobType::Vindicator, Vec3::default());
         entity.with_mob(|me, mob| {
             // 命中率 1：wave 2 → 锋利 I。
-            super::apply_raid_buffs(me, mob, 1.0, 2);
+            super::apply_raid_buffs(me, mob, 1.0, 2, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(axe.item, items::IRON_AXE);
             assert_eq!(
@@ -258,14 +274,14 @@ mod tests {
                 1
             );
             // 命中率 1：wave 7 → 锋利 II。
-            super::apply_raid_buffs(me, mob, 1.0, 7);
+            super::apply_raid_buffs(me, mob, 1.0, 7, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(
                 crate::entity::arrow::enchantment_level(axe, "minecraft:sharpness"),
                 2
             );
             // 命中率 0：主手换成无附魔的新铁斧。
-            super::apply_raid_buffs(me, mob, 0.0, 7);
+            super::apply_raid_buffs(me, mob, 0.0, 7, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(
                 crate::entity::arrow::enchantment_level(axe, "minecraft:sharpness"),

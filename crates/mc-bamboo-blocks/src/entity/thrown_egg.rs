@@ -13,7 +13,7 @@ use mc_bamboo_protocol::components::{ComponentValue, defaults};
 use mc_bamboo_protocol::item::ItemStack;
 
 use super::ctx::{BlockView, Command, EntityCtx};
-use super::mob::{CowVariant, DamageKind, DamageSource, MobType};
+use super::mob::{DamageKind, DamageSource, MobType};
 use super::{Entity, EntityKind, EntityUid, KindPublic};
 use crate::World;
 
@@ -97,6 +97,8 @@ pub struct ThrownEgg {
     pub no_gravity: bool,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     pub(crate) needs_sync: bool,
     sync_velocity: bool,
     /// 这一刻命中后广播了实体事件 3（碎蛋粒子），等同步层取走。
@@ -126,6 +128,7 @@ impl ThrownEgg {
             no_gravity: false,
             left_owner: false,
             has_been_shot: false,
+            can_break: None,
             needs_sync: false,
             sync_velocity: false,
             cracked: false,
@@ -178,11 +181,24 @@ pub enum PearlEvent {
     PortalTicket(mc_bamboo_core::ChunkPos),
     /// 离开末地前核对在线主人的片尾标记。 / Check the online owner's credits before leaving the End.
     EndReturn { uid: EntityUid, owner: [u8; 16] },
+    /// 同岛已完成的传送，由主控把声音发到整个维度。
+    /// A local landing whose sound still needs to reach the rest of the dimension.
+    Landed { owner: EntityUid, position: Vec3 },
     /// 转给主人所在岛的命中。 / A landing routed to the owner's island.
     Impact {
         owner: [u8; 16],
         landing: PearlLanding,
     },
+}
+
+/// 同岛传送时在原载具位置补发下车事件和坐垫声。
+/// Dismount event and cushion sound to dispatch at the former vehicle after a local teleport.
+#[derive(Default)]
+pub struct PearlTeleport {
+    /// 载具原位置，未骑乘时为空。 / Former vehicle position, absent when unmounted.
+    pub dismounted_at: Option<Vec3>,
+    /// 是否播放坐垫起身声。 / Whether to play the cushion get-up sound.
+    pub cushion_sound: bool,
 }
 
 /// 玩家珍珠命中时由珍珠确定的数据。 / Impact data sampled on the pearl's island.
@@ -764,6 +780,27 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
                 && rules.spawn_monsters
                 && world.difficulty_id() != 0,
         };
+        // 后一枚投射物的碰撞查询要看到传送后的位置。跨岛和需要完整区域的命中仍交回。
+        // Later projectiles must query the new position. Remote hits and callbacks still use the router.
+        if let Some(player) = pearl.owner.and_then(|uid| world.level().player_view(uid))
+            && player.uuid == Some(owner)
+            && world.try_teleport_player(player.uid, landing.position, landing.portal_cooldown)
+        {
+            if landing.endermite {
+                spawn_endermite(world, player.position, player.yaw, player.pitch);
+            }
+            world.hurt_player_from_mob(
+                player.uid,
+                DamageSource::environment(DamageKind::EnderPearl),
+                5.0,
+                None,
+            );
+            world.level_mut().pearl_event(PearlEvent::Landed {
+                owner: player.uid,
+                position: landing.position,
+            });
+            return;
+        }
         world
             .level_mut()
             .pearl_event(PearlEvent::Impact { owner, landing });
@@ -858,6 +895,16 @@ fn experience_bottle_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit)
         }
         None => me.delta.scale(-1.0),
     };
+    use super::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::BOTTLE != 0
+        && hooks.notify(
+            Subject::of(me, me.kind.entity_type()),
+            EntityEvent::Bottle(amount),
+        )
+    {
+        return;
+    }
     super::orb::award_with_direction(world, hit.location, direction, amount);
 }
 
@@ -991,17 +1038,14 @@ fn hatch(me: &Entity, world: &mut World<'_>) -> bool {
 /// 蛋上的 `minecraft:chicken/variant` 组件（含物品默认值）。
 ///
 /// The egg's `minecraft:chicken/variant` component, item defaults included.
-fn item_variant(stack: &ItemStack) -> Option<CowVariant> {
+fn item_variant(stack: &ItemStack) -> Option<i32> {
     let patch = stack.patch();
     let Some(ComponentValue::ChickenVariant(id)) =
         defaults::resolve(stack.item, &patch, kinds::CHICKEN_VARIANT)
     else {
         return None;
     };
-    let names = mc_bamboo_data::component_registries::registry_names::CHICKEN_VARIANT;
-    names
-        .get(usize::try_from(*id).ok()?)
-        .and_then(|name| CowVariant::from_name(name))
+    super::mob::farm_variant::coat_name_exists(MobType::Chicken, *id).then_some(*id)
 }
 
 /// 取走这一刻的碎蛋事件。
@@ -1013,3 +1057,48 @@ pub(crate) fn take_cracked(egg: &mut ThrownEgg) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn landing_veto_keeps_bottle_effects_without_orbs() {
+    use crate::entity::hooks::{BOTTLE, testing};
+    let mut level = crate::testing::TestLevel::new();
+    let sink = testing::listen(&mut level, BOTTLE, true);
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let shot = EggShot {
+        position: Vec3::default(),
+        direction: Vec3::new(0., -1., 0.),
+        power: 1.,
+        uncertainty: 0.,
+        projectile: ThrowableKind::ExperienceBottle,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(mc_bamboo_data::items::EXPERIENCE_BOTTLE, 1),
+    };
+    let mut bottle = Entity::thrown_egg(&shot);
+    impact(
+        &mut bottle,
+        &mut world,
+        EggHit {
+            target: EggTarget::Block,
+            location: Vec3::default(),
+            block: None,
+        },
+    );
+    assert!(bottle.removed);
+    assert_eq!(testing::seen(&sink), ["bottle"]);
+    assert!(world.entity_ids().is_empty());
+    let events: Vec<_> = world
+        .drain_effects()
+        .iter()
+        .filter_map(|e| {
+            if let crate::Effect::LevelEvent { event, .. } = e {
+                Some(*event)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(events, [2002, 1053]);
+}

@@ -228,11 +228,14 @@ impl Behavior {
         match self {
             Self::Emerging => {
                 cx.mob.warden.pose = WardenPose::Emerging;
+                sound(cx, "minecraft:entity.warden.emerge", 5.0, 1.0);
             }
             Self::Digging => {
                 if cx.me.on_ground {
                     cx.mob.warden.pose = WardenPose::Digging;
+                    sound(cx, "minecraft:entity.warden.dig", 5.0, 1.0);
                 } else {
+                    sound(cx, "minecraft:entity.warden.agitated", 5.0, 1.0);
                     // `Digging.start` 不在地面时当场 `stop()`。
                     cx.me.removed = true;
                 }
@@ -264,7 +267,7 @@ impl Behavior {
                 }
             }
             Self::Sniffing => {
-                // `Sniffing.start`：嗅探声（声音事件由同步层发）。
+                sound(cx, "minecraft:entity.warden.sniff", 5.0, 1.0);
             }
             Self::SonicBoom => {
                 cx.memories.set_with_ttl(
@@ -278,6 +281,7 @@ impl Behavior {
                     i64::from(SONIC_BOOM_SOUND_DELAY),
                 );
                 entity_event(cx, 62);
+                sound(cx, "minecraft:entity.warden.sonic_charge", 3.0, 1.0);
             }
             _ => {}
         }
@@ -328,7 +332,7 @@ impl Behavior {
                             .add(Vec3::new(0.0, f64::from(view.eye_height), 0.0))
                     })
                 {
-                    sonic_boom_damage(cx, target, eye);
+                    sonic_boom_damage(cx.me, cx.mob, cx.ctx, target, eye);
                 }
             }
             _ => {}
@@ -550,6 +554,7 @@ impl Behavior {
                         target_eye: false,
                     }),
                 );
+                crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
                 melee_damage(cx, target);
                 cx.memories
                     .set_with_ttl(M::AttackCoolingDown, MemoryValue::Bool(true), 18);
@@ -709,38 +714,62 @@ pub fn warden_entity_sensor(cx: &mut Cx) {
 }
 
 /// `Warden.canTargetEntity`：活着的 LivingEntity、不是自己、不在创造 / 旁观模式、
-/// 不是另一个监守者、还没被移除、不是无敌、碰撞箱在世界边界内。
-/// （盔甲架已建模，但同队 `isAlliedTo` 这一支 Bamboo 还没建模：生物不会加入队伍。）
+/// 不和自己同队（`isAlliedTo`）、不是盔甲架或另一个监守者、不是无敌、碰撞箱在世界边界内。
+/// 这几条对玩家和生物一样适用。
 ///
-/// `Warden.canTargetEntity`: a living entity, not self, not creative / spectator,
-/// not another warden, not removed, not invulnerable and inside the world border.
-/// (Armour stands are modelled now; the `isAlliedTo` branch is not, as mobs
-/// never join teams.)
+/// `Warden.canTargetEntity`: a living entity, not self, not creative / spectator, not on
+/// the warden's team (`isAlliedTo`), not an armour stand or another warden, not
+/// invulnerable and inside the world border. Players and mobs go through the same checks.
 fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
-    if uid == cx.me.id || cx.me.removed {
+    can_target_in(cx.me, cx.mob, cx.ctx, uid)
+}
+
+fn can_target_in(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
+    if uid == me.id || me.removed {
         return false;
     }
-    let Some(view) = super::brain::sensor::living(cx, uid) else {
+    let Some(view) = super::brain::sensor::living_in(ctx, uid, Some(mob.mob_type.entity_type()))
+    else {
         return false;
     };
-    if !view.alive {
+    if !view.alive || view.creative || view.spectator {
         return false;
     }
-    if view.player {
-        // `NO_CREATIVE_OR_SPECTATOR`：生存(0) / 冒险(2) 可以，创造(1) / 旁观(3) 不行。
-        return !matches!(
-            cx.ctx.player(uid).map(|player| player.game_mode),
-            Some(1 | 3)
-        );
+    if warden_allied_to(me, mob, ctx, &view) {
+        return false;
     }
-    if view.mob_type == Some(MobType::Warden) || view.invulnerable {
+    if matches!(view.mob_type, Some(MobType::ArmorStand | MobType::Warden)) || view.invulnerable {
         return false;
     }
     // `level().getWorldBorder().isWithinBounds(livingEntity.getBoundingBox())`。
-    cx.ctx
-        .blocks()
+    ctx.blocks()
         .world_border()
         .is_within_bounds_aabb(view.bounding_box)
+}
+
+/// `Warden.isAlliedTo(entity.getTeam())`：自己在队伍里，而且对方是同一队。
+///
+/// `Warden.isAlliedTo(entity.getTeam())`: the warden has a team and the other entity is
+/// on that same team.
+fn warden_allied_to(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+    view: &super::brain::sensor::LivingView,
+) -> bool {
+    let blocks = ctx.blocks();
+    let Some(own) = super::living::mob_team(&me.uuid, mob, blocks) else {
+        return false;
+    };
+    let other = if view.player {
+        blocks
+            .player_by_uid(view.uid)
+            .and_then(|player| player.team)
+    } else {
+        ctx.other(view.uid)
+            .and_then(|other| super::living::public_team(&other, blocks))
+    };
+    other == Some(own)
 }
 
 /// `BehaviorUtils.isWithinAttackRange` 与 `MeleeAttack` 共用的判定：看得见且在
@@ -778,14 +807,7 @@ fn entity_event(cx: &mut Cx, event: u8) {
 }
 
 fn sound(cx: &mut Cx, name: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
-        sound: name,
-        volume,
-        pitch,
-        position: cx.me.position,
-        hostile: true,
-        seed: None,
-    });
+    super::living::play_sound(cx.me, cx.mob, name, volume, pitch);
 }
 
 /// `LivingEntity.getVoicePitch()`：两次实体随机数决定音高。
@@ -841,14 +863,20 @@ pub(crate) fn announce_attack(
 
 /// `SonicBoom.lambda$tick$2`：从胸口附着点到目标眼睛发一串 `sonic_boom` 粒子，
 /// 播放音爆声，再打 10 点 `sonic_boom` 伤害；打中才补一次 `push`。
-fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
+pub(super) fn sonic_boom_damage(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    target: EntityUid,
+    eye: Vec3,
+) {
     // `EntityAttachments.get(WARDEN_CHEST, 0, yRot)`：官方胸口附着点是相对脚底
     // 的 (0, 1.6, 0)，X/Z 都是 0，绕 Y 旋转后不变。官方把 1.6 按 f32 存，
     // 转成 f64 是 1.600000023841858，这里照用这个值。
     let chest = Vec3::new(
-        cx.me.position.x,
-        cx.me.position.y + f64::from(1.6_f32),
-        cx.me.position.z,
+        me.position.x,
+        me.position.y + f64::from(1.6_f32),
+        me.position.z,
     );
     let to_eye = eye.subtract(chest);
     let length = to_eye.length();
@@ -856,7 +884,7 @@ fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
     let count = mth::floor(length) + 7;
     for step in 1..count {
         let at = chest.add(direction.scale(f64::from(step)));
-        cx.mob.events.push(MobEvent::Particles {
+        mob.events.push(MobEvent::Particles {
             particle: particle_type::SONIC_BOOM,
             item: None,
             position: at,
@@ -865,65 +893,59 @@ fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
             count: 1,
         });
     }
-    sound(cx, "minecraft:entity.warden.sonic_boom", 3.0, 1.0);
+    super::living::play_sound(me, mob, "minecraft:entity.warden.sonic_boom", 3.0, 1.0);
     let mut source = DamageSource::environment(DamageKind::SonicBoom).with_non_player_cause(true);
-    source.attacker = Some(cx.me.id);
-    source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.me.uuid);
-    source.attacker_type = Some(cx.mob.mob_type.entity_type());
-    source.position = Some(cx.me.position);
-    let is_player = cx.ctx.player(target).is_some();
-    if is_player {
-        cx.ctx.emit(
-            Command::HurtPlayer {
+    source.attacker = Some(me.id);
+    source.direct = Some(me.id);
+    source.attacker_uuid = Some(me.uuid);
+    source.attacker_type = Some(mob.mob_type.entity_type());
+    source.position = Some(me.position);
+    if ctx.player(target).is_some() {
+        ctx.emit(
+            Command::SonicBoomPlayer {
                 target,
                 source,
-                amount: 10.0,
+                direction,
             },
-            cx.me,
+            me,
         );
-    } else {
-        cx.ctx.emit(
-            Command::HurtMob {
-                target,
-                source,
-                amount: 10.0,
-                on_hit: None,
-            },
-            cx.me,
-        );
+        return;
     }
-    // 官方 `push` 用受害者的 KNOCKBACK_RESISTANCE 分别缩放水平 / 竖直量。
-    // 玩家视图没有击退抗性字段，正式入口在同步层按官方值算；这里照对拍夹具
-    // （无抗性修饰）按 0 处理。生物直接从公开属性表读。
-    // The official `push` scales the horizontal / vertical amounts by the victim's
-    // KNOCKBACK_RESISTANCE. Player views don't carry that attribute (the sync
-    // layer computes it), so fixtures use 0; mobs read it from their public
-    // attribute table.
-    let mut resistance = 0.0_f64;
-    if !is_player {
-        cx.ctx.with_other(target, &mut |public| {
-            if let crate::entity::KindPublic::Mob(mob) = &public.kind {
-                resistance = mob
-                    .attributes
-                    .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE);
-            }
-        });
-    }
-    let horizontal = 2.5 * (1.0 - resistance);
-    let vertical = 0.5 * (1.0 - resistance);
-    cx.ctx.emit(
+    ctx.emit(
+        Command::HurtMob {
+            target,
+            source,
+            amount: 10.0,
+            on_hit: None,
+        },
+        me,
+    );
+    let mut resistance = 0.0;
+    ctx.with_other(target, &mut |public| {
+        if let crate::entity::KindPublic::Mob(mob) = &public.kind {
+            resistance = mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE);
+        }
+    });
+    ctx.emit(
         Command::SonicBoomPush {
             target,
-            player: is_player,
-            push: Vec3::new(
-                direction.x * horizontal,
-                direction.y * vertical,
-                direction.z * horizontal,
-            ),
+            player: false,
+            push: sonic_boom_push(direction, resistance),
         },
-        cx.me,
+        me,
     );
+}
+
+pub(crate) fn sonic_boom_push(direction: Vec3, resistance: f64) -> Vec3 {
+    let horizontal = 2.5 * (1.0 - resistance);
+    let vertical = 0.5 * (1.0 - resistance);
+    Vec3::new(
+        direction.x * horizontal,
+        direction.y * vertical,
+        direction.z * horizontal,
+    )
 }
 
 /// `Warden.increaseAngerAt(entity, amount, playSound)`：加愤怒、刷钻地冷却，
@@ -1079,10 +1101,7 @@ pub fn custom_server_ai_step(
     if let Some(listener) = mob.entity_listener.as_mut() {
         listener.vibration = data;
     }
-    if let Some(mut brain) = mob.brain.take() {
-        let replaced = brain.tick_by(me, mob, ctx, decision_gap.max(1));
-        mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-    }
+    super::brain::Brain::tick_attached(me, mob, ctx, decision_gap.max(1));
     // `Warden.customServerAiStep`：`(tickCount + getId()) % 120 == 0` 时给半径
     // 20 内的玩家上 260 刻黑暗效果。
     //
@@ -1099,7 +1118,23 @@ pub fn custom_server_ai_step(
         );
     }
     if me.tick_count % ANGER_TICK_DELAY == 0 {
-        mob.warden.anger.tick();
+        let mut anger = std::mem::take(&mut mob.warden.anger);
+        anger.tick_with(
+            |uuid| {
+                if let Some(uid) = ctx.uid_by_uuid(uuid) {
+                    return Some((uid, false));
+                }
+                let mut found = None;
+                ctx.blocks().for_each_player(&mut |player| {
+                    if player.uuid.as_ref() == Some(uuid) {
+                        found = Some((player.uid, true));
+                    }
+                });
+                found
+            },
+            |suspect| can_target_in(me, mob, ctx, suspect.uid),
+        );
+        mob.warden.anger = anger;
         let target = mob
             .brain
             .as_ref()
@@ -1353,5 +1388,53 @@ impl VibrationUser for WardenVibrationUser<'_> {
 
     fn send_particles(&mut self, _from: Vec3, _to: Vec3, _travel: i32) -> usize {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        BlockTicks, World,
+        entity::{Entity, ctx::PreciseCtx, mob::throttle::test_player},
+        testing::TestLevel,
+    };
+
+    /// `Warden.canTargetEntity` 的 `isAlliedTo`：和监守者同队的玩家不进 `NEAREST_ATTACKABLE`，
+    /// 别队或没队的照常进。
+    ///
+    /// `Warden.canTargetEntity`'s `isAlliedTo`: a player on the warden's team stays out of
+    /// `NEAREST_ATTACKABLE`; one on another team or none gets in.
+    #[test]
+    fn a_warden_ignores_players_on_its_team() {
+        const PLAYER: crate::entity::EntityUid = 7;
+        let warden_uuid = [3; 16];
+        for (player_team, expected) in [
+            (Some(5), None),
+            (Some(6), Some(PLAYER)),
+            (None, Some(PLAYER)),
+        ] {
+            let mut level = TestLevel::new();
+            level.entity_teams.push((warden_uuid, 5));
+            let mut player = test_player(PLAYER, Vec3::new(3.5, 64.0, 0.5));
+            player.team = player_team;
+            level.players.push(player);
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::by_mob_type(MobType::Warden, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 900;
+            me.uuid = warden_uuid;
+            let found = me
+                .with_mob(|me, mob| {
+                    let mut brain = mob.brain.take().expect("warden brain");
+                    let mut ctx = PreciseCtx::new(&mut world, me.id);
+                    brain.with_cx(me, mob, &mut ctx, |cx| {
+                        warden_entity_sensor(cx);
+                        cx.memories.entity(M::NearestAttackable)
+                    })
+                })
+                .expect("a warden is a mob");
+            assert_eq!(found, expected, "player team {player_team:?}");
+        }
     }
 }

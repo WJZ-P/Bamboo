@@ -19,7 +19,10 @@ pub struct SpearUse {
     done: bool,
 }
 
-fn use_duration(mob: &Mob) -> Option<i32> {
+/// 主手 `KINETIC_WEAPON` 的 `computeDamageUseDuration`；没有这个组件是 `None`。
+///
+/// The main hand's `KINETIC_WEAPON` `computeDamageUseDuration`; `None` without it.
+pub(super) fn use_duration(mob: &Mob) -> Option<i32> {
     let held = mob.equipment.get(EquipmentSlot::MainHand);
     if held.is_empty() {
         return None;
@@ -69,21 +72,7 @@ impl SpearUse {
         };
         let distance_sq = me.position.distance_to_sqr(target.position);
         let mounted = me.vehicle.is_some();
-        let speed = if mounted {
-            let root = living::root_vehicle(me.id, me.vehicle, ctx);
-            ctx.other(root)
-                .and_then(|e| match e.kind {
-                    KindPublic::Mob(mount) => Some(mount.mob_type),
-                    _ => None,
-                })
-                .map_or(1.0, |kind| match kind {
-                    MobType::CamelHusk => 4.0,
-                    MobType::ZombieHorse => f64::from(1.4_f32),
-                    _ => 1.0,
-                })
-        } else {
-            1.0
-        };
+        let speed = charge_speed_modifier(me, ctx);
         let extra = if mounted { 2.0 } else { 0.0 };
         living::look_at(me, mob, target, 30.0);
         let eye = target.eye_position();
@@ -96,28 +85,7 @@ impl SpearUse {
                 return;
             }
             self.engage = goals::reduced_tick_delay(use_duration(mob).unwrap_or_default());
-            let stack = mob.equipment.get(EquipmentSlot::MainHand);
-            mob.events.push(super::MobEvent::Equipment(vec![(
-                EquipmentSlot::MainHand,
-                stack.clone(),
-            )]));
-            let vibrates = matches!(
-                defaults::resolve(stack.item, &stack.patch(), data_component_type::USE_EFFECTS),
-                Some(ComponentValue::UseEffects {
-                    interact_vibrations: true,
-                    ..
-                })
-            );
-            mob.spear_charge = Some(Box::new(Charge {
-                vibrates,
-                item: stack.item,
-                elapsed: 0,
-                recent: Vec::new(),
-            }));
-            mob.using_item_flags = (mob.using_item_flags & !2) | 1;
-            if vibrates {
-                vibrate(me, ctx, crate::game_event::GameEvent::ItemInteractStart);
-            }
+            start_using(me, mob, ctx);
         }
         if self.engage > 0 {
             self.engage -= 1;
@@ -169,6 +137,58 @@ impl SpearUse {
     }
 }
 
+/// `getRootVehicle()` 是生物时的 `Mob.chargeSpeedModifier()`：骆驼尸壳 4、僵尸马 1.4，
+/// 别的生物（没骑东西时就是自己）是 1。
+///
+/// `Mob.chargeSpeedModifier()` of the root vehicle when it is a mob: 4 for camel husks,
+/// 1.4 for zombie horses, 1 for other mobs (the mob itself when not riding).
+pub(super) fn charge_speed_modifier(me: &Entity, ctx: &dyn EntityCtx) -> f64 {
+    if me.vehicle.is_none() {
+        return 1.0;
+    }
+    let root = living::root_vehicle(me.id, me.vehicle, ctx);
+    ctx.other(root)
+        .and_then(|e| match e.kind {
+            KindPublic::Mob(mount) => Some(mount.mob_type),
+            _ => None,
+        })
+        .map_or(1.0, |kind| match kind {
+            MobType::CamelHusk => 4.0,
+            MobType::ZombieHorse => f64::from(1.4_f32),
+            _ => 1.0,
+        })
+}
+
+/// 生物 `startUsingItem(MAIN_HAND)` 举起主手的矛：记下这次使用、置使用标志，
+/// 带 `interact_vibrations` 的矛发 `ITEM_INTERACT_START`。
+///
+/// A mob's `startUsingItem(MAIN_HAND)` raising the main-hand spear: record the use,
+/// set the using flags, and emit `ITEM_INTERACT_START` for a vibrating spear.
+pub(super) fn start_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    let stack = mob.equipment.get(EquipmentSlot::MainHand);
+    mob.events.push(super::MobEvent::Equipment(vec![(
+        EquipmentSlot::MainHand,
+        stack.clone(),
+    )]));
+    let vibrates = matches!(
+        defaults::resolve(stack.item, &stack.patch(), data_component_type::USE_EFFECTS),
+        Some(ComponentValue::UseEffects {
+            interact_vibrations: true,
+            ..
+        })
+    );
+    mob.spear_charge = Some(Box::new(Charge {
+        vibrates,
+        item: stack.item,
+        elapsed: 0,
+        recent: Vec::new(),
+    }));
+    mob.using_item_flags = (mob.using_item_flags & !2) | 1;
+    if vibrates {
+        vibrate(me, ctx, crate::game_event::GameEvent::ItemInteractStart);
+    }
+}
+
 /// 使用中的矛；重新举矛时清空接触记录。 / A raised spear and contacts since it was raised.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Charge {
@@ -192,7 +212,10 @@ fn vibrate(me: &mut Entity, ctx: &mut dyn EntityCtx, event: crate::game_event::G
     );
 }
 
-fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+/// 生物 `stopUsingItem()`：清使用标志，带 `interact_vibrations` 的矛发 `ITEM_INTERACT_FINISH`。
+///
+/// A mob's `stopUsingItem()`: clear the flags; a vibrating spear emits `ITEM_INTERACT_FINISH`.
+pub(super) fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.using_item_flags &= !3;
     if mob
         .spear_charge
@@ -461,12 +484,10 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
         }
         if !hits.is_empty() {
             let kind = if let Some(ComponentValue::DamageType(id)) =
-                defaults::resolve(held.item, &patch, data_component_type::DAMAGE_TYPE)
+                defaults::resolve_in_world(held.item, &patch, data_component_type::DAMAGE_TYPE)
+                    .as_deref()
             {
-                mc_bamboo_data::component_registries::registry_names::DAMAGE_TYPE
-                    .get(*id as usize)
-                    .and_then(|name| name.strip_prefix("minecraft:"))
-                    .and_then(super::DamageKind::by_name)
+                super::DamageKind::from_id(*id)
             } else {
                 None
             };
@@ -483,13 +504,24 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
             }
             source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
             source.post_attack = super::PostAttack::OnHurt;
-            let breach = crate::entity::arrow::enchantment_level(held, "minecraft:breach");
-            source = source.with_armor_effectiveness(-0.15 * breach as f32);
-            let amount = mob
-                .attributes
-                .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
-                as f32
-                + crate::entity::arrow::enchantment_level(held, "minecraft:knockback") as f32;
+            let mut draw = || ctx.blocks().level_random_float();
+            source = source.with_armor_effectiveness(
+                crate::enchantment::attack::armor_effectiveness_offset(
+                    held,
+                    None,
+                    source.kind,
+                    &mut draw,
+                ),
+            );
+            let amount = crate::enchantment::attack::knockback(
+                held,
+                None,
+                source.kind,
+                mob.attributes
+                    .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
+                    as f32,
+                &mut draw,
+            );
             let attacker = hits.iter().any(|hit| hit.player && hit.damage).then(|| {
                 let mut whole = me.clone();
                 whole.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
@@ -564,8 +596,17 @@ impl Hits {
     ) -> bool {
         let mut feedback = false;
         for hit in self.hits {
+            let held = attacker.as_ref().map(|(me, mob)| (&**me, &**mob));
+            let mut damage = hit.amount;
             let hurt = if hit.damage {
-                let amount = hit.amount + crate::entity::weapon::damage_bonus(&self.held, hit.kind);
+                let random = world.random();
+                let amount = hit.amount
+                    + crate::entity::weapon::damage_bonus(
+                        &self.held,
+                        hit.kind,
+                        &mut crate::enchantment::attack::level_draw(random),
+                    );
+                damage = amount;
                 if hit.player {
                     world.hurt_player_from_mob(
                         hit.uid,
@@ -574,7 +615,7 @@ impl Hits {
                         self.attacker.as_deref(),
                     )
                 } else if hit.living {
-                    world.hurt_mob(hit.uid, self.source, amount)
+                    world.hurt_mob_with_actor(hit.uid, self.source, amount, held)
                 } else {
                     world.hurt_spear_nonliving(hit.uid, self.source, amount)
                 }
@@ -582,7 +623,7 @@ impl Hits {
                 false
             };
             if hit.knockback && hit.living {
-                for amount in [0.4, self.knockback] {
+                for (amount, extra) in [(0.4, false), (self.knockback, true)] {
                     if amount <= 0.0 {
                         continue;
                     }
@@ -590,7 +631,22 @@ impl Hits {
                     if hit.player {
                         world.knock_back_player(hit.uid, strength, self.direction);
                     } else {
-                        world.knockback_mob(hit.uid, strength, self.direction.0, self.direction.1);
+                        world.knockback_mob_with(
+                            hit.uid,
+                            strength,
+                            self.direction,
+                            damage,
+                            extra,
+                            |world| {
+                                held.map(|(me, mob)| super::sulfur_cube::Hitter::held(me, mob))
+                                    .or_else(|| {
+                                        super::sulfur_cube::Hitter::of(
+                                            &crate::entity::ctx::PreciseCtx::new(world, hit.uid),
+                                            self.source.attacker?,
+                                        )
+                                    })
+                            },
+                        );
                     }
                 }
             }
@@ -606,7 +662,12 @@ impl Hits {
             // sides go to whoever lands it (the source carries `post_attack`).
             if hurt && after_hit(world, attacker.as_mut(), &hit, &self.source) {
                 crate::entity::weapon::post_attack_effects(
-                    world, hit.uid, &self.held, hit.kind, hit.player,
+                    world,
+                    hit.uid,
+                    &self.held,
+                    hit.kind,
+                    hit.player,
+                    self.source.attacker,
                 );
             }
             feedback |= hurt || hit.knockback || hit.dismount;

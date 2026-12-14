@@ -23,7 +23,7 @@ use mc_bamboo_data::{items, registries::data_component_type, sounds};
 use mc_bamboo_protocol::{
     components::{ComponentValue, cursor::Holder, defaults},
     item::ItemStack,
-    packet::play::{Cooldown, SoundEntity},
+    packet::play::SoundEntity,
 };
 
 use crate::{inbound::PlayerId, links::encode_frames, region::Region};
@@ -80,16 +80,20 @@ impl Instrument {
 /// unknown registry id counts as none.
 pub(crate) fn instrument_of(stack: &ItemStack) -> Option<Instrument> {
     let patch = stack.patch();
-    let ComponentValue::Instrument(holder) =
-        defaults::resolve(stack.item, &patch, data_component_type::INSTRUMENT)?
-    else {
+    let resolved = defaults::resolve_in_world(stack.item, &patch, data_component_type::INSTRUMENT)?;
+    let ComponentValue::Instrument(holder) = &*resolved else {
         return None;
     };
     Some(match holder {
         Holder::Id(id) => {
-            let def = mc_bamboo_data::instruments::get(*id)?;
+            let def = mc_bamboo_data::keyed::instrument(*id)?;
             Instrument {
-                sound: Ok(i32::from(def.sound)),
+                sound: match def.sound {
+                    mc_bamboo_data::variant::SoundRef::Registered(name) => {
+                        Ok(i32::from(mc_bamboo_data::sounds::sound_event(name)))
+                    }
+                    mc_bamboo_data::variant::SoundRef::Inline { id, range } => Err((id, range)),
+                },
                 use_duration: def.use_duration,
                 range: def.range,
                 durability_damage: def.durability_damage,
@@ -161,9 +165,10 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack,
         remaining: ticks,
         total: ticks,
         bundle: false,
+        consume_particles: false,
     });
     player.sync.metadata_dirty = true;
-    crate::player_consume::use_vibration(region, id, stack, GameEvent::ItemInteractStart);
+    crate::player_consume::announce_start(region, id, hand, stack);
 }
 
 /// `InstrumentItem.play`：`level.playSound(player, player, sound, RECORDS, range / 16, 1)`，
@@ -227,18 +232,16 @@ fn add_cooldown(region: &mut Region, id: PlayerId, stack: &ItemStack, ticks: i32
         return;
     };
     let (_, group) = crate::ender_pearl::use_cooldown(stack);
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let key = group.map_or(
-        crate::item_cooldowns::CooldownKey::Item(stack.item),
-        crate::item_cooldowns::CooldownKey::Group,
+    let packet = crate::ender_pearl::start_cooldown(
+        &region.extended_hooks,
+        &mut region.plugins,
+        region.global.time.0,
+        player,
+        stack.item,
+        group,
+        ticks,
     );
-    region.links.send(
-        id,
-        &Cooldown {
-            group: key.group_name(),
-            duration: ticks,
-        },
-    );
+    region.links.send(id, &packet);
 }
 
 /// 这件物品的使用是不是走山羊角的收尾（不吃、不消耗）。

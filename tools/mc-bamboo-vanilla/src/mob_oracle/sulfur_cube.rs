@@ -27,6 +27,7 @@ pub(super) struct SulfurCubeCase {
 #[serde(rename_all = "camelCase")]
 struct SulfurFrame {
     gone: bool,
+    tempted: Option<bool>,
     #[serde(flatten)]
     state: Option<SulfurState>,
     level_seed: i64,
@@ -203,6 +204,9 @@ impl Report {
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
+        let before = self.mismatches.len();
+        let tempt = case.name.starts_with("sulfur_cube_tempt");
+        let baby = case.name == "sulfur_cube_tempt_baby";
         let grow = case.name.starts_with("sulfur_cube_grow");
         let mut entity = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 61.0, 0.5));
         entity.id = case.first_id;
@@ -216,17 +220,21 @@ impl Report {
             // regular 原型的 GRAVITY 不受影响；夹具里没有属性修饰，重力是 0.08。
             mob.attributes
                 .set_base_for_oracle(mc_bamboo_data::registries::attribute::GRAVITY, 0.08);
-            if grow {
+            if grow || baby {
                 // 官方 `setSize(1, true)` 顺带 `setBaby(true)`，再 `setAge(-2)`：立方体的尺寸不看年龄。
                 // Vanilla's `setSize(1, true)` also runs `setBaby(true)`, then `setAge(-2)`; a
                 // cube's box ignores the age.
                 sulfur_cube::set_size(me, mob, 1, true);
-                mob.age = -2;
+                if grow {
+                    mob.age = -2;
+                }
             } else {
                 sulfur_cube::set_size(me, mob, 2, true);
             }
             let body = match case.name.as_str() {
-                "sulfur_cube_swallow" | "sulfur_cube_interact" => Some(mc_bamboo_data::items::DIRT),
+                "sulfur_cube_hurt_block" | "sulfur_cube_swallow" | "sulfur_cube_interact" => {
+                    Some(mc_bamboo_data::items::DIRT)
+                }
                 "sulfur_cube_hot" => Some(mc_bamboo_data::items::MAGMA_BLOCK),
                 "sulfur_cube_explosive" | "sulfur_cube_fuse" => Some(mc_bamboo_data::items::TNT),
                 _ => None,
@@ -247,13 +255,44 @@ impl Report {
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let break_test = self.break_test.clone();
         let interact = case.name == "sulfur_cube_interact";
+        if tempt {
+            let mut player = super::skeleton_death::player_view();
+            player.uid = case.first_id + 1024;
+            player.uuid = Some(((1_u128 << 64) | 3).to_be_bytes());
+            level.players.push(player);
+        }
         if interact || grow {
             level.game_event_listeners.observed = Some(Vec::new());
         }
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick != 0 {
                 ticks.set_time(1000 + tick as i64);
+                if tempt {
+                    use mc_bamboo_data::items;
+                    let item = if baby { items::SLIME_BALL } else { items::DIRT };
+                    let dx = if tick < 17 {
+                        5.0
+                    } else if tick < 23 {
+                        0.95
+                    } else {
+                        -5.0
+                    };
+                    let pos = level.entities.get(id).unwrap().position;
+                    let player = &mut level.players[0];
+                    player.position = Vec3::new(pos.x + dx, 61.0, pos.z);
+                    player.main_hand = if tick < 35 { item } else { items::AIR };
+                    player.off_hand = if tick >= 41 && break_test.as_deref() != Some("sulfur_tempt")
+                    {
+                        item
+                    } else {
+                        items::AIR
+                    };
+                }
                 let mut world = World::new(&mut level, &mut ticks);
+                if tick == 5 && case.name.starts_with("sulfur_cube_hurt") {
+                    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+                    world.hurt_mob(id, DamageSource::environment(DamageKind::Fall), 2.0);
+                }
                 if interact && let Some(held) = interact_held(tick) {
                     world.interact_mob(id, &interact_request(case.first_id, held));
                 }
@@ -312,6 +351,20 @@ impl Report {
                     expected.gone,
                     public.is_none()
                 ));
+            }
+            if tempt {
+                let running = level.entities.get(id).map(|entity| {
+                    let mob = entity.kind.mob().unwrap();
+                    mob.goals
+                        .running_names_of(mob)
+                        .contains(&"SulfurCubeTemptGoal")
+                });
+                if running != expected.tempted {
+                    self.mismatch(format!(
+                        "{label} tempted: official {:?}, bamboo {running:?}",
+                        expected.tempted
+                    ));
+                }
             }
             let mut ours = level.entities.get(id).map(|entity| sulfur_state(&entity));
             // 三处改坏确认：每一处都故意改掉被逐刻比较的一个字段。
@@ -396,9 +449,10 @@ impl Report {
             }
             self.steps += 1;
             if self.mismatches.len() >= self.show {
-                return;
+                break;
             }
         }
+        self.label_break(before, &[("sulfur_tempt", "sulfur_cube_tempt")], &case.name);
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 

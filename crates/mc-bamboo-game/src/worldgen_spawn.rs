@@ -58,7 +58,7 @@ pub(crate) fn select_spawn(config: &WorldGenConfig) -> Option<SpawnSelection> {
         return None;
     }
     let settings_id = config.level_type.settings_id()?;
-    let worldgen = mc_bamboo_worldgen::Worldgen::shared().ok()?;
+    let worldgen = config.worldgen().ok()?;
     let origin =
         mc_bamboo_worldgen::spawn::spawn_origin(worldgen, settings_id, config.seed).ok()?;
     let (cx, cz) = origin;

@@ -192,28 +192,44 @@ pub(super) fn spawn_egg(
     // `EntityType.create` 的 `canSpawn`：和平难度拦下敌对生物，不取随机数。
     // `EntityType.create`'s `canSpawn`: hostile mobs are refused on peaceful,
     // before any random draw.
-    let Some(kind) = MobType::by_entity_type(data.kind)
-        .filter(|kind| kind.allowed_in_peaceful() || world.difficulty_id() != 0)
-    else {
+    let kind = MobType::by_entity_type(data.kind);
+    if kind.is_some_and(|kind| !kind.allowed_in_peaceful() && world.difficulty_id() == 0) {
         return Shot::plain(stack);
-    };
-    let custom_name = match defaults::resolve(stack.item, &patch, kinds::CUSTOM_NAME) {
-        Some(ComponentValue::CustomName(name)) => Some(name.tag().clone()),
-        _ => None,
-    };
+    }
     // `EntityType.spawn(..., DISPENSER, facing != UP, false)`：前方一格，`shouldOffsetY`
     // 除朝上外都为真，`offsetMore` 恒假。
     //
     // `EntityType.spawn(..., DISPENSER, facing != UP, false)`: one cell in front;
     // `shouldOffsetY` is true except when facing up, `offsetMore` is always false.
-    spawn::spawn_dispenser_egg(
-        world,
-        kind,
-        pos.relative(facing),
-        facing != Direction::Up,
-        custom_name,
-        &data.tag,
-    );
+    if let Some(kind) = kind {
+        spawn::spawn_dispenser_egg(
+            world,
+            kind,
+            pos.relative(facing),
+            facing != Direction::Up,
+            spawn::StackComponents {
+                item: stack.item,
+                patch: &patch,
+            },
+            &data.tag,
+        );
+    } else {
+        let egg = crate::item_use::spawn_egg::Egg {
+            entity_type: data.kind,
+            data: data.tag.clone(),
+            item: stack.item,
+            patch: patch.clone(),
+        };
+        if !egg.spawn_nonmob(
+            world,
+            pos.relative(facing),
+            facing != Direction::Up,
+            false,
+            false,
+        ) {
+            return Shot::plain(stack);
+        }
+    }
     world.game_event(
         GameEvent::EntityPlace,
         Vec3::new(

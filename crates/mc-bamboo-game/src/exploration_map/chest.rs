@@ -176,7 +176,8 @@ fn next_query(region: &Region, request: &OpenChest, prepared: &ChestMaps) -> Opt
         missing.borrow_mut().get_or_insert(query);
         None
     };
-    let mut level = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let mut level = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     level.explorer = Some(&capture);
     for (pos, loot, table, slots) in tables {
         if loot.seed == 0 && table.random_sequence().is_none() {
@@ -359,7 +360,13 @@ impl World {
                 .map(|io| io.structure_reader());
             let (done, receiver) = mpsc::channel();
             if searches.submit(Job {
-                search: Search::new(config, loaded, reader, claims.claims_sender()),
+                search: Search::new(
+                    &self.generation_caches,
+                    config,
+                    loaded,
+                    reader,
+                    claims.claims_sender(),
+                ),
                 query,
                 done,
             }) {

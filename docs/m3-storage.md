@@ -91,8 +91,8 @@ Linear、转换工具、POI、结构、DataFixerUpper、多维度仍按上表不
 | S1 | 存档格式抽象 | `trait ChunkStorage`：`read(ChunkPos) -> Option<Vec<u8>>`、`write(ChunkPos, Option<&[u8]>)`、`flush()`。进出都是**未压缩的 NBT 字节**，压缩是实现内部的事 | Anvil 每区块一段压缩流，Linear 整个区域一段，只有这个边界两边都成立 |
 | S2 | 先做哪个 | Anvil 先做并且作为默认。Linear 是可选项 | 只有 Anvil 能和官方代码对照验证，Linear 没有权威规范 |
 | S3 | 快照在哪一层 | **不用 `ChunkSnapshot`**：`ChunkColumn`（区块束）本身就是搬运单位，存盘时复制它，读盘时从 NBT 组装它 | 见 `world-model-design.md` 4.2；这一节原来写的 `ChunkStore::snapshot` 已废弃 |
-| S4 | 后台线程数 | **实现改成一条 IO 线程**（区域文件的压缩 / 解压 + 读写，都是 `std::thread` + `std::sync::mpsc`）加一个可选的计算池 | 对应官方 `IOWorker` 的单 IO 线程；NBT 解析 / 序列化不碰文件句柄，默认由世界线程的 `InlineCodec` 内联做，`chunk_worker_threads ≥ 1` 时交给常驻计算池（`world-model-design.md` 5.3.1）。原决定里的两条独立线程没有采用 |
-| S5 | 压缩方式 | Anvil 默认 zlib（压缩 ID 2），对应官方 `region-file-compression=deflate`。读的时候认 gzip、zlib、none | 和原版默认一致，用已有的 `flate2`，不加依赖 |
+| S4 | 后台线程数 | **实现改成每维度一条 IO 线程**，按需共用最多 4 条区域压缩 / 解压线程，另有可选的计算池 | 对应官方 `IOWorker` 的单 IO 线程；NBT 解析 / 序列化不碰文件句柄，默认由世界线程的 `InlineCodec` 内联做，`chunk_worker_threads ≥ 1` 时交给常驻计算池（`world-model-design.md` 5.3.1）。原决定里的两条独立线程没有采用 |
+| S5 | 压缩方式 | Anvil 默认 zlib（压缩 ID 2），对应官方 `region-file-compression=deflate`；配成 `none` 时写不压缩（ID 3），`lz4` 写不了、退回 zlib。读的时候认 gzip、zlib、none | 和原版默认一致，用已有的 `flate2`，不加依赖 |
 | S6 | lz4 区块 | **不支持**，读到压缩 ID 4 就报错 | 原版默认不写 lz4，要加新依赖，见第 13 节 Q2 |
 | S7 | 调色板上盘形式 | 磁盘上永远是“调色板 + 下标”，位数按调色板大小重算，和网络格式分开写 | 官方 `PalettedContainer.pack` 就是这样，见第 5.2 节 |
 | S8 | 坏区块 | 当成“这个区块不存在”，日志 `warn`，继续跑。不 panic，不删文件 | 对应 `ChunkMap` 读失败后重新生成的行为 |
@@ -733,7 +733,7 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
    读到 ID 4（lz4）或 127（自定义）在错误里写清楚不支持。Linear 不做。
    验证：第 11 节第 1、2、3、4 条；官方 `RegionFile` 双向、扇区重用、坏表项、模糊。
 5. ✅ **区块平面的加载和保存**（按 `world-model-design.md` 第 5 节）。
-   `mc-bamboo-storage::chunk_io` 起一条 IO 线程读写区域 / 实体文件（压缩解压都在 IO 线程），
+   `mc-bamboo-storage::chunk_io` 起一条 IO 线程读写区域、实体和 POI 文件（压缩解压交给按需启动的帮手，读回执按提交顺序送出，见性能记录 64.6），
    世界线程绝不等待 IO：启动时扫区域文件头得到「盘上有哪些区块」的内存集合（写盘时更新）。
    **带世界目录时所有区块都走同一条异步读流水线**（`05d8fa1`）：盘上有数据就发异步读，
    盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在下一刻开头经信箱收回、按距离排序交付，
@@ -1039,7 +1039,7 @@ Bamboo 真的有对应状态；「读入值」指官方开服后不再改、照�
 - 方块实体里不存档的运行态（容器开合人数、告示牌编辑中的玩家等）改了不标脏；
   `chunk_nbt` 目前不存的字段（结构、生物群系等）不进判脏。**以后接结构、生物群系
   存档时必须补上对应的标脏入口**，否则会静默丢数据。
-- 世界随机源 / 随机序列、计分板 / 队伍 / Boss 栏、火把抖动表等仍不存档。
+- 世界随机源、岛上的战利品随机序列、火把抖动表等仍不存档（计分板和队伍写 `data/minecraft/scoreboard.dat`，命令建的 Boss 栏写 `custom_boss_events.dat`，`/random` 和 `/loot` 的按名随机序列写 `random_sequences.dat`）。
 
 - `saved_data_samples` 不再是无条件编译的生产代码：`mc-bamboo-game` 加了
   `oracle-samples` feature（默认关），`mc-bamboo-vanilla` 的 `oracle` feature

@@ -51,6 +51,12 @@ pub(crate) fn weather(
         .get("duration")
         .and_then(Value::as_time)
         .unwrap_or(-1);
+    // 默认时长只在主控抽一次，反馈和返回值只看请求。
+    // Only the master samples the duration. Feedback and result use the request.
+    if global.is_shadow() {
+        respond(region, id, kind, requested);
+        return Ok(());
+    }
     let duration = if requested == -1 {
         let (min, max) = match kind {
             Kind::Clear => RAIN_DELAY,
@@ -94,6 +100,11 @@ pub(crate) fn weather(
     // 官方命令本身不广播，但方块逻辑这一刻就要看到新的强度吗？不：强度由循环渐变，
     // 这里只需把还没变的快照保持一致。
     global.publish(region);
+    respond(region, id, kind, requested);
+    Ok(())
+}
+
+fn respond(region: &mut CommandWorld<'_>, id: PlayerId, kind: Kind, requested: i32) {
     let key = match kind {
         Kind::Clear => "commands.weather.set.clear",
         Kind::Rain => "commands.weather.set.rain",
@@ -105,7 +116,6 @@ pub(crate) fn weather(
     // Official `setClear` / `setRain` / `setThunder` return the duration argument; -1
     // when none was given, not the randomly drawn duration.
     feedback::set_result(requested);
-    Ok(())
 }
 
 #[cfg(test)]

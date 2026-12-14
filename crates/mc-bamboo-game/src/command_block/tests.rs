@@ -617,10 +617,8 @@ fn command_block_state_survives_a_save_and_load() {
     assert_eq!(*after, before);
 }
 
-/// 多岛的排队端口下，全局类命令连同来源交给主控，岛上算成功。
-///
-/// Under the queued port of several islands a global command goes to the master with its
-/// source and counts as a success on the island.
+/// 多岛的排队端口下，岛先算出加时成功，命令连同来源交给主控。
+/// The island previews the time change and queues the command with its source.
 #[test]
 fn a_global_command_is_queued_under_the_queued_port() {
     let mut scene = scene();
@@ -643,6 +641,113 @@ fn a_global_command_is_queued_under_the_queued_port() {
             .any(|effect| matches!(effect, GlobalEffect::Deferred { .. })),
         "the command waits for the master"
     );
+}
+
+#[test]
+fn queued_output_follows_the_block_even_when_the_source_moves() {
+    for (command, expected, key) in [
+        (
+            "execute positioned 9 -60 9 run difficulty hard",
+            1,
+            "commands.difficulty.success",
+        ),
+        ("difficulty easy", 0, "commands.difficulty.failure"),
+        (
+            "scoreboard players add #total result 1",
+            1,
+            "commands.scoreboard.players.add.success.single",
+        ),
+    ] {
+        let mut scene = scene();
+        let pos = at(2, 2);
+        scene.run("setblock 2 -60 2 command_block[facing=east]");
+        edit(&mut scene, pos, command, CommandBlockMode::Redstone, false);
+        scene.run("setblock 1 -60 2 redstone_block");
+        scene.region.links.flush();
+        scene.players[0].1.take_frames();
+        scene.region.advance_tick();
+        let mut effects = Vec::new();
+        crate::interaction::run_block_ticks(
+            &mut GlobalPort::Queued(&mut effects),
+            &mut scene.region,
+        );
+        assert_eq!(record(&scene, pos).success_count, expected, "{command}");
+        assert!(
+            last_output(&scene, pos).is_some_and(|text| text.contains(key)),
+            "{command}"
+        );
+        let mut rest = Vec::new();
+        let effects = effects
+            .into_iter()
+            .filter_map(|e| crate::global_port::FunctionWrite::take(e, &mut rest))
+            .map(crate::global_port::FunctionWrite::into_effect)
+            .collect();
+        crate::global_port::apply_all(
+            &mut scene.global,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
+            effects,
+        );
+        assert_eq!(record(&scene, pos).success_count, expected, "{command}");
+        scene.region.links.flush();
+        let system_chat = <mc_bamboo_protocol::packet::play::SystemChat<'_> as
+            mc_bamboo_protocol::packet::ClientboundPacket>::ID;
+        let messages = scene.players[0]
+            .1
+            .take_frames()
+            .into_iter()
+            .filter(|(id, _)| *id == system_chat)
+            .count();
+        assert_eq!(messages, expected as usize, "{command}");
+        let actual = last_output(&scene, pos);
+        assert!(
+            actual.as_ref().is_some_and(|s| s.contains(key)),
+            "{command}: {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn queued_output_does_not_overwrite_a_later_edit() {
+    for command in ["difficulty easy", "bossbar remove missing"] {
+        let mut scene = scene();
+        let pos = at(2, 2);
+        scene.run("setblock 2 -60 2 command_block[facing=east]");
+        edit(&mut scene, pos, command, CommandBlockMode::Redstone, false);
+        scene.run("setblock 1 -60 2 redstone_block");
+        scene.region.advance_tick();
+        let mut effects = Vec::new();
+        crate::interaction::run_block_ticks(
+            &mut GlobalPort::Queued(&mut effects),
+            &mut scene.region,
+        );
+        let before = last_output(&scene, pos);
+        if command == "difficulty easy" {
+            assert!(
+                before
+                    .as_ref()
+                    .is_some_and(|text| text.contains("commands.difficulty.failure"))
+            );
+            scene
+                .global
+                .set_difficulty(crate::world_state::Difficulty::Hard);
+        } else {
+            assert_eq!(before, None);
+        }
+        edit(
+            &mut scene,
+            pos,
+            "say next",
+            CommandBlockMode::Redstone,
+            false,
+        );
+        crate::global_port::apply_all(
+            &mut scene.global,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
+            effects,
+        );
+        assert_eq!(record(&scene, pos).success_count, 0);
+        assert_eq!(last_output(&scene, pos), before);
+    }
 }
 
 /// 同一刻里命令方块的改动后面的计划刻看得到：两个命令方块同一刻到期，前一个把后一个
@@ -906,4 +1011,183 @@ fn scheduled_tick_benchmark() {
         ["without", "with"],
         &mut samples,
     );
+}
+
+#[test]
+fn queued_settings_stop_a_conditional_chain_on_a_repeated_set() {
+    for (line, key) in [
+        ("difficulty hard", "commands.difficulty.failure"),
+        ("time set 123", "commands.time.set.already_at_time"),
+        ("gamerule random_tick_speed 7", "commands.gamerule.not_set"),
+    ] {
+        let mut scene = scene();
+        scene.run("setblock 2 -60 2 command_block[facing=east]");
+        scene.run("setblock 3 -60 2 chain_command_block[facing=east]");
+        scene.run("setblock 4 -60 2 chain_command_block[facing=east,conditional=true]");
+        edit(
+            &mut scene,
+            at(2, 2),
+            line,
+            CommandBlockMode::Redstone,
+            false,
+        );
+        edit(&mut scene, at(3, 2), line, CommandBlockMode::Sequence, true);
+        edit_with(
+            &mut scene,
+            at(4, 2),
+            "setblock 5 -60 2 stone",
+            CommandBlockMode::Sequence,
+            true,
+            true,
+        );
+        scene.run("setblock 1 -60 2 redstone_block");
+        scene.region.advance_tick();
+        let mut effects = Vec::new();
+        crate::interaction::run_block_ticks(
+            &mut GlobalPort::Queued(&mut effects),
+            &mut scene.region,
+        );
+        let check = |scene: &Scene| {
+            assert_eq!(
+                [2, 3, 4].map(|x| record(scene, at(x, 2)).success_count),
+                [1, 0, 0],
+                "{line}"
+            );
+            assert!(!record(scene, at(4, 2)).condition_met);
+            assert_eq!(block(scene, at(5, 2)), blocks::AIR);
+            assert!(
+                last_output(scene, at(3, 2)).is_some_and(|text| text.contains(key)),
+                "{line}"
+            );
+        };
+        check(&scene);
+        crate::global_port::apply_all(
+            &mut scene.global,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
+            effects,
+        );
+        check(&scene);
+    }
+}
+
+#[test]
+fn queued_settings_preview_store_and_correct_after_another_write() {
+    for (line, initial, final_value) in [
+        (
+            "execute store success score #test result run difficulty easy",
+            0,
+            1,
+        ),
+        (
+            "execute store success score #test result run difficulty hard",
+            1,
+            0,
+        ),
+        (
+            "execute store result score #test result run difficulty hard",
+            0,
+            0,
+        ),
+        (
+            "execute store result score #test result run weather rain",
+            -1,
+            -1,
+        ),
+        (
+            "execute store result score #test result run time set 123",
+            123,
+            123,
+        ),
+        (
+            "execute store result score #test result run gamerule random_tick_speed 7",
+            7,
+            7,
+        ),
+    ] {
+        let mut scene = scene();
+        let pos = at(2, 2);
+        scene.run("setblock 2 -60 2 command_block[facing=east]");
+        edit(&mut scene, pos, line, CommandBlockMode::Redstone, false);
+        scene.run("setblock 1 -60 2 redstone_block");
+        scene.region.advance_tick();
+        let mut effects = Vec::new();
+        crate::interaction::run_block_ticks(
+            &mut GlobalPort::Queued(&mut effects),
+            &mut scene.region,
+        );
+        let score = |scene: &Scene| {
+            scene
+                .region
+                .global
+                .scoreboard
+                .score_value("#test", "result")
+        };
+        assert_eq!(score(&scene), Some(initial), "{line}");
+        assert_eq!(
+            scene.global.scoreboard().score_value("#test", "result"),
+            None
+        );
+        let mut rest = Vec::new();
+        let held: Vec<_> = effects
+            .into_iter()
+            .filter_map(|effect| crate::global_port::FunctionWrite::take(effect, &mut rest))
+            .collect();
+        scene.global.publish(&mut scene.region);
+        for write in &held {
+            write.replay(&mut scene.region);
+        }
+        assert_eq!(score(&scene), Some(initial), "{line}");
+        if line.ends_with("time set 123") {
+            assert_eq!(scene.region.global.clock.total_ticks, 123);
+        }
+        scene
+            .global
+            .set_difficulty(crate::world_state::Difficulty::Hard);
+        crate::global_port::apply_all(
+            &mut scene.global,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
+            held.into_iter()
+                .map(crate::global_port::FunctionWrite::into_effect)
+                .collect(),
+        );
+        assert_eq!(score(&scene), Some(final_value), "{line}");
+        assert_eq!(
+            record(&scene, pos).success_count,
+            i32::from(!line.ends_with("difficulty hard")),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn queued_settings_seed_is_visible_in_storage_before_handback() {
+    use mc_bamboo_nbt::Tag;
+    let mut scene = scene();
+    scene.global.state_mut().seed = 0x1_ffff_fffe;
+    scene.global.publish(&mut scene.region);
+    scene.run("setblock 2 -60 2 command_block[facing=east]");
+    let pos = at(2, 2);
+    edit(
+        &mut scene,
+        pos,
+        "execute store result storage minecraft:t value int 1 run seed",
+        CommandBlockMode::Redstone,
+        false,
+    );
+    scene.run("setblock 1 -60 2 redstone_block");
+    scene.region.advance_tick();
+    let mut effects = Vec::new();
+    crate::interaction::run_block_ticks(&mut GlobalPort::Queued(&mut effects), &mut scene.region);
+    let expected = Tag::Compound(vec![("value".into(), Tag::Int(-2))]);
+    assert_eq!(
+        scene.region.global.command_storage.get("minecraft:t"),
+        expected
+    );
+    assert!(last_output(&scene, pos).is_some_and(|text| text.contains("commands.seed.success")));
+    crate::global_port::apply_all(
+        &mut scene.global,
+        &mut crate::command::CommandWorld::single(&mut scene.region),
+        effects,
+    );
+    assert_eq!(scene.global.command_storage.get("minecraft:t"), expected);
 }

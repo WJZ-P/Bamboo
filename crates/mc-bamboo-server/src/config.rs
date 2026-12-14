@@ -223,6 +223,15 @@ pub struct ServerConfig {
     /// Embedded use defaults to superflat / seed 0; a world created from
     /// `server.properties` is switched to the official default `normal`.
     pub world_gen: WorldGenConfig,
+    /// 官方 `initial-enabled-packs` / `initial-disabled-packs`：新世界（没有 `level.dat`）
+    /// 选哪些数据包。默认只选 `vanilla`。
+    ///
+    /// Official `initial-enabled-packs` / `initial-disabled-packs`: which data packs a new
+    /// world (no `level.dat`) selects. Defaults to `vanilla`.
+    pub initial_data_packs: mc_bamboo_game::server_properties::InitialDataPacks,
+    /// 新世界在启动表里选择的预设。嵌入用法缺省按 world_gen 选。
+    /// Preset to resolve at creation. Embedded worlds default to world_gen.
+    pub world_preset: Option<mc_bamboo_game::world_options::PresetSelection>,
     /// 启动时给官方 `respawn_radius` 定值；`None` 用官方缺省 10。嵌入式测试
     /// 需要固定出生点时可以显式给 0，等价于官方规则为 0 的结果。
     /// Optional initial value for the official `respawn_radius`; `None` keeps
@@ -284,6 +293,8 @@ pub struct ServerConfig {
     ///
     /// Enable the query listener.
     pub enable_query: bool,
+    /// 管理接口，缺省关闭。 / Optional management endpoint.
+    pub management: Option<Box<crate::ManagementConfig>>,
     /// 连接日志是否显示对端地址。
     ///
     /// Whether connection logs show the peer address.
@@ -308,11 +319,25 @@ pub struct ServerConfig {
     ///
     /// Official `hide-online-players`: the server list gets no online player sample.
     pub hide_online_players: bool,
+    /// 官方 `enable-code-of-conduct` 读到的行为准则（语言小写 → 文本，按读到的顺序）。
+    /// 空表示不发，配置阶段没有这一步。
+    ///
+    /// The codes of conduct read for official `enable-code-of-conduct` (lowercase language →
+    /// text, in reading order). Empty sends none and skips the configuration step.
+    pub code_of_conduct: Vec<(String, String)>,
     /// 官方 `bug-report-link` 校验过的地址，配置阶段作为「报告错误」服务器链接发出。
     ///
     /// The validated official `bug-report-link`, sent during configuration as the
     /// "report bug" server link.
     pub bug_report_link: Option<String>,
+    /// 官方 `enable-code-of-conduct` 打开时的 `codeofconduct/` 目录，开服时读；读不了就起不来。
+    /// `None` 不发行为准则。
+    ///
+    /// The `codeofconduct/` folder when the official `enable-code-of-conduct` is on, read at
+    /// startup; the server does not start if it cannot be read. `None` sends no code of
+    /// conduct.
+    pub code_of_conduct_directory: Option<std::path::PathBuf>,
+
     /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
     /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
     ///
@@ -362,6 +387,8 @@ impl Default for ServerConfig {
             islands: mc_bamboo_game::default_islands(),
             island_dead_timeout: mc_bamboo_game::default_island_dead_timeout(),
             world_gen: WorldGenConfig::flat_template(),
+            initial_data_packs: mc_bamboo_game::server_properties::InitialDataPacks::default(),
+            world_preset: None,
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,
@@ -375,12 +402,15 @@ impl Default for ServerConfig {
             query_host: String::new(),
             level_name: "world".into(),
             enable_query: false,
+            management: None,
             log_ips: true,
             accepts_transfers: false,
             properties_directory: None,
             resource_pack: None,
             hide_online_players: false,
+            code_of_conduct: Vec::new(),
             bug_report_link: None,
+            code_of_conduct_directory: None,
             director_mode: DirectorMode::Thread,
         }
     }

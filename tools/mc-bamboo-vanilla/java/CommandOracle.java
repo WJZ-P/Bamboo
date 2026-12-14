@@ -92,6 +92,52 @@ public final class CommandOracle {
         System.exit(0);
     }
 
+    // 相同散列和只在扩容后分开的桶。逐次读取官方集合的实际遍历顺序。
+    // Equal hashes and bins that split on growth. Read actual iteration after each edit.
+    private static void emitCollisions(Writer out) throws Exception {
+        for (int pattern = 0; pattern < 3; pattern++) {
+            var compound = new net.minecraft.nbt.CompoundTag();
+            FakeEntity entity = new FakeEntity(IDS[0]);
+            var keys = new ArrayList<String>();
+            int serial = 0;
+            for (int step = 0; step < 96; step++) {
+                int value = pattern == 0 ? step : (step * 51 + 29) & 127;
+                StringBuilder text = new StringBuilder();
+                for (int bit = 6; bit >= 0; bit--) {
+                    text.append((value & (1 << bit)) == 0 ? "Aa" : "BB");
+                }
+                String key = text.toString();
+                if (pattern == 2) {
+                    do {
+                        key = "bin" + serial++;
+                    } while (((key.hashCode() ^ (key.hashCode() >>> 16)) & 63) != 3);
+                }
+                entity.addTag(key);
+                emitTags(out, entity, "+" + key);
+                compound.putInt(key, step);
+                keys.add(key);
+                out.write("{\"type\":\"compound\",\"input\":" + quote(String.join(",", keys))
+                        + ",\"result\":" + quote(String.join(",", compound.keySet())) + "}\n");
+            }
+            for (int i = 0; i < keys.size(); i++) {
+                String key = keys.get(i * 37 % keys.size());
+                entity.removeTag(key);
+                emitTags(out, entity, "-" + key);
+                if (i == 47) {
+                    FakeEntity restored = new FakeEntity(IDS[0]);
+                    entity.entityTags().forEach(restored::addTag);
+                    entity = restored;
+                    emitTags(out, entity, "reload");
+                }
+            }
+        }
+    }
+
+    private static void emitTags(Writer out, Entity entity, String operation) throws Exception {
+        out.write("{\"type\":\"tags\",\"input\":" + quote(operation)
+                + ",\"result\":" + quote(String.join(",", entity.entityTags())) + "}\n");
+    }
+
     private static void run(String[] args, PrintStream log) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
@@ -104,6 +150,7 @@ public final class CommandOracle {
             out.write("\",\"protocol\":");
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
+            emitCollisions(out);
             for (String input : SELECTORS) {
                 emit(out, input);
             }
@@ -125,14 +172,21 @@ public final class CommandOracle {
                 emitAdvancement(out, dispatcher, source, input);
             }
             var lookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
-            var context = net.minecraft.commands.Commands.createValidationContext(lookup);
-            net.minecraft.server.commands.GiveCommand.register(dispatcher, context);
-            net.minecraft.server.commands.ClearInventoryCommands.register(dispatcher, context);
-            net.minecraft.server.commands.SetBlockCommand.register(dispatcher, context);
-            net.minecraft.server.commands.item.ItemCommands.register(dispatcher, context);
-            net.minecraft.server.commands.LootCommand.register(dispatcher, context);
+            // 缺少注册表时，参数只读语法，跳过内联来源的解码。
+            // Without the registry the argument skips decoding inline slot sources.
+            var slots = new net.minecraft.core.MappedRegistry<>(
+                    net.minecraft.core.registries.Registries.SLOT_SOURCE,
+                    com.mojang.serialization.Lifecycle.stable()).freeze();
+            var registries = net.minecraft.core.HolderLookup.Provider.create(
+                    java.util.stream.Stream.concat(lookup.listRegistries(), java.util.stream.Stream.of(slots)));
+            var context = net.minecraft.commands.Commands.createValidationContext(registries);
+            var commands = new net.minecraft.commands.Commands(
+                    net.minecraft.commands.Commands.CommandSelection.DEDICATED, context);
+            var owner = source.withPermission(net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER);
             for (String input : args) {
-                var parsed = dispatcher.parse(input, source);
+                boolean privileged = input.startsWith("#owner ");
+                var parsed = commands.getDispatcher().parse(
+                        privileged ? input.substring(7) : input, privileged ? owner : source);
                 var exception = net.minecraft.commands.Commands.getParseException(parsed);
                 String result = "ok";
                 if (exception != null) {

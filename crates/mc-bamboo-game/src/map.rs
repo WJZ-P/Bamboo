@@ -17,7 +17,7 @@ use std::{
 };
 
 use mc_bamboo_blocks::{
-    BlockState, InteractionResult, SupportType, World as BlockWorld,
+    BlockState, InteractionResult, SupportType,
     entity::{KindPublic, hanging::ItemFramePublic},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand};
@@ -1511,20 +1511,17 @@ pub(crate) fn use_empty_map(
     crate::item_use_stats::award(region, id, items::MAP);
 
     // 3. `serverLevel.playSound(null, player, UI_CARTOGRAPHY_TABLE_TAKE_RESULT, player.getSoundSource(), 1.0F, 1.0F)`
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = BlockWorld::new(&mut level, ticks);
-        world.play_sound(
-            pos,
-            sounds::sound_event("minecraft:ui.cartography_table.take_result"),
-            sounds::PLAYERS,
-            1.0,
-            1.0,
-            false,
-        );
-        world.drain_effects()
-    };
-    crate::interaction::send_effects(region, None, &effects);
+    let sound = mc_bamboo_blocks::level::EntitySound::new(
+        id.0,
+        pos,
+        sounds::sound_event("minecraft:ui.cartography_table.take_result"),
+        sounds::PLAYERS,
+    );
+    crate::interaction::send_effects(
+        region,
+        None,
+        &[mc_bamboo_blocks::Effect::EntitySound(sound)],
+    );
 
     // 4. `MapItem.create(serverLevel, player.getBlockX(), player.getBlockZ(), 0, true, false)`
     let block_x = pos.x.floor() as i32;
@@ -1553,9 +1550,7 @@ pub(crate) fn use_empty_map(
         crate::inventory::give_or_drop(region, id, filled);
     }
 
-    if let Some(player) = region.players.get_mut(&id) {
-        crate::ender_pearl::apply_cooldown(player, &held);
-    }
+    crate::ender_pearl::apply_cooldown(region, id, &held);
     true
 }
 
@@ -2692,9 +2687,20 @@ mod tests {
         while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).unwrap() {
             let end = bounds.header_len + bounds.payload_len;
             let mut r = Reader::new(&rest[bounds.header_len..end]);
-            if r.varint().unwrap() == clientbound::SOUND {
+            let kind = r.varint().unwrap();
+            if kind == clientbound::SOUND_ENTITY {
+                assert_eq!(
+                    r.varint().unwrap(),
+                    1 + i32::from(sounds::sound_event(
+                        "minecraft:ui.cartography_table.take_result"
+                    ))
+                );
+                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+                assert_eq!(r.varint().unwrap(), p_id.0);
+                assert!(!saw_sound);
                 saw_sound = true;
             }
+            assert_ne!(kind, clientbound::SOUND);
             rest = &rest[end..];
         }
         assert!(saw_sound, "should play cartography take_result sound");

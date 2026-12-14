@@ -125,12 +125,6 @@ import net.minecraft.world.item.component.FireworkExplosion;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.component.MapPostProcessing;
 import net.minecraft.world.item.crafting.Ingredient;
-import net.minecraft.world.item.enchantment.ConditionalEffect;
-import net.minecraft.world.item.enchantment.Enchantment;
-import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
-import net.minecraft.world.item.enchantment.TargetedConditionalEffect;
-import net.minecraft.world.item.enchantment.effects.EnchantmentEntityEffect;
-import net.minecraft.world.item.enchantment.effects.EnchantmentValueEffect;
 import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.item.ItemStackTemplate;
 import net.minecraft.world.item.crafting.*;
@@ -303,9 +297,6 @@ public final class Extractor {
             root.add("lightTables", new LightTables().build());
             root.add("blockMaps", blockMaps(resources, layers.compositeAccess()));
             root.add("blockTransformers", blockTransformers(layers.compositeAccess()));
-            root.add("itemDamageEnchantments", itemDamageEnchantments(layers.compositeAccess()));
-            root.add("damageEnchantments", damageEnchantments(layers.compositeAccess()));
-            root.add("postAttackEnchantments", postAttackEnchantments(layers.compositeAccess()));
             root.add("recipes", recipes(layers.compositeAccess()));
             root.add("recipeSources", dataFiles(resources, "recipe"));
             root.add("heightmaps", heightmaps());
@@ -2603,105 +2594,6 @@ public final class Extractor {
                 "copperChest",
                 data.transformType() == BlockTransformer.TransformType.COPPER_CHEST);
         return transform;
-    }
-
-    /**
-     * 带 {@code minecraft:item_damage} 效果的附魔。耐久附魔是数据驱动的，这里用官方 codec 把效果原样编出来。
-     *
-     * <p>没有这个效果的附魔不出现。效果列表的顺序就是 {@code Enchantment.getEffects} 的顺序。
-     *
-     * <p>Enchantments whose {@code minecraft:item_damage} list is non-empty. The codec output is kept as-is, in
-     * {@code Enchantment.getEffects} order.
-     */
-    private static JsonArray itemDamageEnchantments(RegistryAccess registries) {
-        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
-        Codec<List<ConditionalEffect<EnchantmentValueEffect>>> codec =
-                ConditionalEffect.codec(EnchantmentValueEffect.CODEC).listOf();
-        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
-        JsonArray enchantments = new JsonArray();
-        for (Identifier name : registry.keySet().stream().sorted().toList()) {
-            List<ConditionalEffect<EnchantmentValueEffect>> effects =
-                    registry.getValue(name).getEffects(EnchantmentEffectComponents.ITEM_DAMAGE);
-            if (effects.isEmpty()) {
-                continue;
-            }
-            JsonObject entry = new JsonObject();
-            entry.addProperty("name", name.toString());
-            entry.add("effects", codec.encodeStart(ops, effects).getOrThrow());
-            enchantments.add(entry);
-        }
-        return enchantments;
-    }
-
-    /**
-     * 带 {@code minecraft:damage_protection} 或 {@code minecraft:damage_immunity} 效果的附魔，
-     * 连同 {@code slots}（{@code Enchantment.matchingSlot} 用的槽位组）。效果用官方 codec 原样编出来。
-     *
-     * <p>Enchantments with {@code minecraft:damage_protection} or {@code minecraft:damage_immunity}
-     * effects, plus their {@code slots} (the slot groups {@code Enchantment.matchingSlot} tests). The
-     * effects are encoded with the official codecs as-is.
-     */
-    private static JsonArray damageEnchantments(RegistryAccess registries) {
-        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
-        Codec<List<ConditionalEffect<EnchantmentValueEffect>>> protectionCodec =
-                ConditionalEffect.codec(EnchantmentValueEffect.CODEC).listOf();
-        Codec<List<ConditionalEffect<net.minecraft.world.item.enchantment.effects.DamageImmunity>>> immunityCodec =
-                ConditionalEffect.codec(net.minecraft.world.item.enchantment.effects.DamageImmunity.CODEC).listOf();
-        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
-        JsonArray enchantments = new JsonArray();
-        for (Identifier name : registry.keySet().stream().sorted().toList()) {
-            Enchantment enchantment = registry.getValue(name);
-            var protection = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_PROTECTION);
-            var immunity = enchantment.getEffects(EnchantmentEffectComponents.DAMAGE_IMMUNITY);
-            if (protection.isEmpty() && immunity.isEmpty()) {
-                continue;
-            }
-            JsonObject entry = new JsonObject();
-            entry.addProperty("name", name.toString());
-            JsonArray slots = new JsonArray();
-            for (EquipmentSlotGroup group : enchantment.definition().slots()) {
-                slots.add(group.getSerializedName());
-            }
-            entry.add("slots", slots);
-            entry.add("protection", protectionCodec.encodeStart(ops, protection).getOrThrow());
-            entry.add("immunity", immunityCodec.encodeStart(ops, immunity).getOrThrow());
-            enchantments.add(entry);
-        }
-        return enchantments;
-    }
-
-    /**
-     * 带 {@code minecraft:post_attack} 效果的附魔，连同 {@code slots}。{@code EnchantmentHelper.doPostAttackEffects}
-     * 逐件装备、逐个附魔跑这些 {@code TargetedConditionalEffect}；效果用官方 codec 原样编出来。
-     *
-     * <p>Enchantments with {@code minecraft:post_attack} effects, plus their {@code slots}.
-     * {@code EnchantmentHelper.doPostAttackEffects} runs these {@code TargetedConditionalEffect}s per equipped
-     * item and enchantment; the effects are encoded with the official codec as-is.
-     */
-    private static JsonArray postAttackEnchantments(RegistryAccess registries) {
-        Registry<Enchantment> registry = registries.lookupOrThrow(Registries.ENCHANTMENT);
-        Codec<List<TargetedConditionalEffect<EnchantmentEntityEffect>>> codec =
-                TargetedConditionalEffect.codec(EnchantmentEntityEffect.CODEC).listOf();
-        RegistryOps<JsonElement> ops = registries.createSerializationContext(JsonOps.INSTANCE);
-        JsonArray enchantments = new JsonArray();
-        for (Identifier name : registry.keySet().stream().sorted().toList()) {
-            Enchantment enchantment = registry.getValue(name);
-            List<TargetedConditionalEffect<EnchantmentEntityEffect>> effects =
-                    enchantment.getEffects(EnchantmentEffectComponents.POST_ATTACK);
-            if (effects.isEmpty()) {
-                continue;
-            }
-            JsonObject entry = new JsonObject();
-            entry.addProperty("name", name.toString());
-            JsonArray slots = new JsonArray();
-            for (EquipmentSlotGroup group : enchantment.definition().slots()) {
-                slots.add(group.getSerializedName());
-            }
-            entry.add("slots", slots);
-            entry.add("effects", codec.encodeStart(ops, effects).getOrThrow());
-            enchantments.add(entry);
-        }
-        return enchantments;
     }
 
     private static JsonObject stateProvider(BlockStateProvider provider) throws ReflectiveOperationException {

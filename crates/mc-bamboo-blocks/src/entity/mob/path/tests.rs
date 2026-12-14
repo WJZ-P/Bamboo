@@ -548,6 +548,7 @@ fn run(view: &dyn BlockView, terrain: &Terrain, seed: u64, count: usize) -> (u64
             digest.path(path.as_ref());
         } else {
             let request = PathRequest {
+                fly_start: None,
                 mob,
                 flags,
                 target: target_at(&mut rng),
@@ -652,6 +653,7 @@ fn run_chase(view: &dyn BlockView, seed: u64, count: usize) -> (u64, u64) {
             z + (f64::from(distance) * angle.sin()) as i32,
         );
         let request = PathRequest {
+            fly_start: None,
             mob,
             flags: EvaluatorFlags::default(),
             target,

@@ -81,11 +81,16 @@ impl DedupKey {
         let position = request.mob.position;
         // 起点格按 A* 里 `getStart` / `getFloorLevel` 的取整规则近似；同一生物同一刻的
         // 连续请求不会落到两个不同的起点格。
-        let start = (
-            mth::floor(position.x),
-            mth::floor(position.y + 0.5),
-            mth::floor(position.z),
-        );
+        let start = request
+            .fly_start
+            .map(|pos| (pos.x, pos.y, pos.z))
+            .unwrap_or_else(|| {
+                (
+                    mth::floor(position.x),
+                    mth::floor(position.y + 0.5),
+                    mth::floor(position.z),
+                )
+            });
         Self {
             start,
             target: request.target,

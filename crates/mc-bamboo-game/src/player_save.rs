@@ -64,17 +64,31 @@ pub(crate) struct CarriedSave {
     equipment_preserved: Vec<(String, mc_bamboo_nbt::Tag)>,
     seen_credits: bool,
     spawn_extra_particles_on_fall: bool,
+    pub(crate) impulse_impact: Option<mc_bamboo_core::Vec3>,
+    pub(crate) impulse_grace: i32,
 }
 
+const IMPULSE_GRACE: &str = "current_impulse_context_reset_grace_time";
+
 impl CarriedSave {
-    /// 清除持久化的冲量落点和宽限期。 / Clear the saved impulse position and grace period.
+    /// 突进给予十刻宽限，较长的宽限保留。
+    /// Lunge grants ten ticks without shortening a longer grace period.
+    pub(crate) fn apply_lunge_grace(&mut self) {
+        self.impulse_grace = self.impulse_grace.max(10);
+    }
+
+    /// 记录冲量起点，连续下砸沿用较低的位置。 / Consecutive smashes retain the lower origin.
+    pub(crate) fn start_impulse(&mut self, origin: mc_bamboo_core::Vec3, smash: bool) {
+        if !smash || self.impulse_impact.is_none_or(|pos| pos.y > origin.y) {
+            self.impulse_impact = Some(origin);
+        }
+        self.impulse_grace = self.impulse_grace.max(40);
+    }
+
+    /// 清除冲量落点和宽限期。 / Clear the impulse position and grace period.
     pub(crate) fn reset_impulse_context(&mut self) {
-        self.preserved.retain_mut(|(key, value)| {
-            if key == "current_impulse_context_reset_grace_time" {
-                *value = mc_bamboo_nbt::Tag::Int(0);
-            }
-            key != "current_explosion_impact_pos"
-        });
+        self.impulse_impact = None;
+        self.impulse_grace = 0;
     }
 
     /// 官方 `ServerPlayer.seenCredits`：看过片尾（存档键 `seenCredits`）。
@@ -92,11 +106,36 @@ impl CarriedSave {
     }
 
     fn of(data: &PlayerData) -> Self {
+        use mc_bamboo_nbt::Tag;
+        let mut impulse_impact = None;
+        let mut impulse_grace = 0;
+        for (key, tag) in &data.preserved {
+            match (key.as_str(), tag) {
+                ("current_explosion_impact_pos", Tag::List(pos)) => {
+                    if let [Tag::Double(x), Tag::Double(y), Tag::Double(z)] = pos.as_slice()
+                        && x.is_finite()
+                        && y.is_finite()
+                        && z.is_finite()
+                    {
+                        impulse_impact = Some(mc_bamboo_core::Vec3::new(*x, *y, *z));
+                    }
+                }
+                (IMPULSE_GRACE, Tag::Int(ticks)) => impulse_grace = (*ticks).max(0),
+                _ => {}
+            }
+        }
         Self {
+            impulse_impact,
+            impulse_grace,
             preserved: data
                 .preserved
                 .iter()
-                .filter(|(name, _)| name != "locator_bar_icon")
+                .filter(|(name, _)| {
+                    !matches!(
+                        name.as_str(),
+                        "locator_bar_icon" | "current_explosion_impact_pos" | IMPULSE_GRACE
+                    )
+                })
                 .cloned()
                 .collect(),
             nested_preserved: data.nested_preserved.clone(),
@@ -107,7 +146,22 @@ impl CarriedSave {
     }
 
     fn write(&self, data: &mut PlayerData) {
+        use mc_bamboo_nbt::Tag;
         data.preserved.clone_from(&self.preserved);
+        if self.impulse_grace != 0 || self.impulse_impact.is_some() {
+            data.preserved
+                .push((IMPULSE_GRACE.into(), Tag::Int(self.impulse_grace)));
+        }
+        if let Some(pos) = self.impulse_impact {
+            data.preserved.push((
+                "current_explosion_impact_pos".into(),
+                Tag::List(vec![
+                    Tag::Double(pos.x),
+                    Tag::Double(pos.y),
+                    Tag::Double(pos.z),
+                ]),
+            ));
+        }
         data.nested_preserved.clone_from(&self.nested_preserved);
         data.equipment
             .preserved
@@ -135,8 +189,10 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
-    data.abilities.flying =
-        crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying;
+    let abilities = player.abilities();
+    data.abilities.flying = abilities.flying;
+    data.abilities.fly_speed = abilities.flying_speed;
+    data.abilities.walk_speed = abilities.walking_speed;
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
@@ -209,6 +265,22 @@ pub fn game_mode_from_id(id: i32) -> GameMode {
         2 => GameMode::Adventure,
         3 => GameMode::Spectator,
         _ => GameMode::Survival,
+    }
+}
+
+/// 进服时把玩家文件里读不出来的维度和朝向换成世界出生点的（官方 `PrepareSpawnTask.start` 对
+/// `ServerPlayer.SavedPosition` 的回退）。位置读不出来由调用方走出生点寻找，游戏模式读不出来
+/// 由调用方用服务端默认值。
+///
+/// On join, replace an unread dimension and rotation with the world spawn's (the fallback of
+/// vanilla `PrepareSpawnTask.start` for `ServerPlayer.SavedPosition`). Callers run the spawn
+/// finder for an unread position and use the server default for an unread game mode.
+pub(crate) fn fill_unread_for_join(data: &mut PlayerData, spawn: crate::world_state::RespawnData) {
+    if data.unread.dimension {
+        data.dimension = spawn.dim.key().to_owned();
+    }
+    if data.unread.rotation {
+        data.rotation = [spawn.yaw, spawn.pitch];
     }
 }
 
@@ -290,6 +362,14 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     if let Some(tag) = &data.attributes {
         mc_bamboo_blocks::entity::mob::nbt::read_attributes_tag(&mut player.attributes, tag);
     }
+    // `Player.readAdditionalSaveData` 在加载属性之后才用行走速度覆盖基础值。
+    // The walk speed overrides the base after attributes and their modifiers have loaded.
+    player.fly_speed = data.abilities.fly_speed;
+    player.walk_speed = data.abilities.walk_speed;
+    player.attributes.set_base(
+        mc_bamboo_data::registries::attribute::MOVEMENT_SPEED,
+        f64::from(player.walk_speed),
+    );
     // `LivingEntity.readAdditionalSaveData`：读盘不触发 `onEffectAdded` 的包。
     player.post_effects.clone_from(&data.post_effects);
     player.effects = data
@@ -356,6 +436,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     };
     player.score = data.score;
     player.tags.clone_from(&data.tags);
+    player.tag_capacity.clone_from(&data.tag_capacity);
     player.recipe_book = crate::recipe_book::RecipeBook::read(
         data.recipe_book.as_ref(),
         player.recipe_book.source.clone(),
@@ -401,6 +482,51 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_checks_saved_grace_keeps_longer_impulses_and_clears_on_creative() {
+        let (_, mut region, id) = crate::command::tests::world_with("Traveller", 2);
+        let player = region.players.get_mut(&id).unwrap();
+        player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        let start = player.position();
+        player.carried_save.start_impulse(start, false);
+        for _ in 0..3 {
+            crate::player_hurt::tick(&mut region);
+        }
+        let player = region.players.get_mut(&id).unwrap();
+        assert_eq!(player.carried_save.impulse_grace, 37);
+        player.carried_save.apply_lunge_grace();
+        let saved = PlayerData::decode(&runtime_player_data(player).encode()).unwrap();
+        assert_eq!(CarriedSave::of(&saved).impulse_grace, 37);
+        assert_eq!(CarriedSave::of(&saved).impulse_impact, Some(start));
+        assert!(crate::command::set_mode(
+            &mut region,
+            id,
+            mc_bamboo_protocol::packet::play::GameMode::Creative
+        ));
+        assert_eq!(region.players[&id].carried_save.impulse_grace, 0);
+        assert_eq!(region.players[&id].carried_save.impulse_impact, None);
+    }
+
+    #[test]
+    fn impulse_origin_and_grace_survive_a_save_and_reset() {
+        use mc_bamboo_core::Vec3;
+        let mut state = CarriedSave::default();
+        let start = Vec3::new(1.5, 64.5, 2.5);
+        state.start_impulse(start, false);
+        state.start_impulse(Vec3::new(1.5, 69.0, 3.5), true);
+        assert_eq!(state.impulse_grace, 40);
+        state.impulse_grace -= 3;
+        let mut disk = PlayerData::default();
+        state.write(&mut disk);
+        let mut state = CarriedSave::of(&disk);
+        assert_eq!(state.impulse_impact, Some(start));
+        assert_eq!(state.impulse_grace, 37);
+        state.reset_impulse_context();
+        state.write(&mut disk);
+        assert_eq!(CarriedSave::of(&disk).impulse_impact, None);
+        assert_eq!(CarriedSave::of(&disk).impulse_grace, 0);
+    }
 
     #[test]
     fn saved_locator_icon_follows_live_changes_and_reset() {

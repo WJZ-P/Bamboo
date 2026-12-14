@@ -31,7 +31,7 @@ use crate::{
     math::java_floor_div,
     structure::{
         pieces::{self, union, x_span, z_span},
-        rings::{BiomeResolver, resolve_allowed_biomes},
+        rings::{BiomeResolver, resolve_allowed},
         validity::{corner_heights, is_valid_biome_at, lowest_y},
     },
 };
@@ -133,7 +133,10 @@ pub fn site_gates(
     let lowest = lowest_y(corners);
     let below_60 = lowest < 60;
 
-    let surrounding_tag = resolve_allowed_biomes("#minecraft:required_ocean_monument_surrounding")?;
+    let surrounding_tag = resolve_allowed(
+        "#minecraft:required_ocean_monument_surrounding",
+        generator.biome_registry(),
+    )?;
     let surrounding = surrounding_ok(resolver, offset_x9, offset_z9, &surrounding_tag);
 
     Ok(SiteGates {

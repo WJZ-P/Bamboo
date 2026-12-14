@@ -451,7 +451,7 @@ fn trigger_fly_stroll(cx: &mut Cx) -> bool {
 }
 
 /// `AllayAi.throwItem`：从背包拿一个，朝目标上方以 `THROW_VELOCITY` 扔出，
-/// 每 7 刻有 1/10 的机会播一声随机音高的 `ALLAY_THROW`。
+/// 每 7 刻有 9/10 的机会播一声随机音高的 `ALLAY_THROW`。
 fn throw_item(cx: &mut Cx, at: Vec3) {
     let stack = cx.mob.allay.remove_one();
     if stack.is_empty() {
@@ -488,12 +488,14 @@ fn throw_item(cx: &mut Cx, at: Vec3) {
     if time % 7 == 0 && cx.ctx.blocks().level_random_double() < 0.9 {
         let pitch =
             THROW_SOUND_PITCHES[cx.level_next_int(THROW_SOUND_PITCHES.len() as i32) as usize];
-        super::living::play_sound(
+        super::living::entity_sound(
             cx.me,
             cx.mob,
             "minecraft:entity.allay.item_thrown",
+            mc_bamboo_data::sounds::NEUTRAL,
             1.0,
             pitch,
+            None,
         );
     }
 }
@@ -506,6 +508,31 @@ const THROW_SOUND_PITCHES: [f32; 16] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn throw_sound_is_attached_without_excluding_the_liked_player() {
+        let sounds = crate::entity::mob::brain::behavior_sounds(
+            crate::entity::mob::MobType::Allay,
+            &mut crate::testing::TestLevel::new(),
+            |cx| {
+                cx.mob
+                    .allay
+                    .add_item(mc_bamboo_protocol::item::ItemStack::new(
+                        mc_bamboo_data::items::STONE,
+                        1,
+                    ));
+                throw_item(cx, cx.me.position);
+            },
+        );
+        assert_eq!(
+            sounds,
+            [(
+                "minecraft:entity.allay.item_thrown",
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0
+            )]
+        );
+    }
 
     /// 官方的传感器、活动和行为结构表。
     #[test]

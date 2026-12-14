@@ -15,10 +15,16 @@
 //! on-disk `structures` tag, while `structure_references` recomputes the radius-8
 //! neighborhood from the same cache without widening the Director's neighbor view.
 
+mod lifetime;
+pub(crate) use lifetime::{CacheOwner, WorldCaches};
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use mc_bamboo_nbt::Tag;
@@ -38,8 +44,8 @@ use mc_bamboo_worldgen::{
         placement::Placement,
         save::{self, load_start},
         selection_sequence,
-        start::StructureStarts,
-        structure_references, structures_tag,
+        start::references_from_boxes,
+        structures_tag,
     },
 };
 
@@ -78,12 +84,11 @@ struct StructureThread {
     /// climate table; both are shared per `(seed, settings, flat)`, while the R-tree
     /// `lastResult` stays thread-local per (thread, table).
     preset: Arc<StructureBiomes>,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
     /// 正常世界共用 `Worldgen::shared_generator` 那一份；平坦世界要覆盖常数列，
     /// 按线程各留一份。
     /// Normal worlds share the single `Worldgen::shared_generator` instance; flat
     /// worlds override the constant columns and keep one per thread.
-    generator: std::sync::Arc<chunk::Generator<'static>>,
+    generator: std::sync::Arc<chunk::Generator>,
     starts: StartsCache,
     locate_starts: HashMap<(usize, i32, i32), Option<String>>,
     /// 每个中心区块的引用结果，纯函数缓存：`features` / `terrain` / 对拍入口
@@ -91,6 +96,37 @@ struct StructureThread {
     /// Per-centre references cache: features/terrain/oracles repeatedly ask the
     /// same centre and recomputing the 17x17 starts is expensive.
     references: HashMap<(i32, i32), References>,
+}
+
+type WorkerState = RefCell<HashMap<ThreadKey, StructureThread>>;
+type WorkerDisk = RefCell<HashMap<DiskKey, Tag>>;
+type SharedStates = OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>>;
+type Beardifiers = OnceLock<Mutex<HashMap<BeardifierKey, Option<Beardifier>>>>;
+
+/// 读档覆盖和采样器按线程隔离，解析状态、起点和地形适配只在本世界内共享。
+/// Disk overrides and samplers are thread-local. Parsed states, starts and terrain adaptation
+/// are shared only within this world.
+#[derive(Default)]
+pub(crate) struct StructureCaches {
+    workers: thread_local::ThreadLocal<WorkerState>,
+    disk: thread_local::ThreadLocal<WorkerDisk>,
+    shared: SharedStates,
+    starts: OnceLock<Vec<Mutex<SharedStartsShard>>>,
+    beardifiers: Beardifiers,
+}
+
+fn with_workers<T>(config: &WorldGenConfig, f: impl FnOnce(&WorkerState) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.structures.workers.get_or_default()),
+        None => STRUCTURE_THREADS.with(f),
+    }
+}
+
+fn with_disk<T>(config: &WorldGenConfig, f: impl FnOnce(&WorkerDisk) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.structures.disk.get_or_default()),
+        None => DISK_STRUCTURES.with(f),
+    }
 }
 
 thread_local! {
@@ -129,7 +165,31 @@ type SharedStartsKey = (ThreadKey, i32, i32);
 /// 一个区块生成出来的起点，或正在算它的线程占位。
 ///
 /// A chunk's generated starts, or the placeholder of the thread computing them.
-type SharedStartsSlot = Arc<OnceLock<Result<Arc<WorldStructureStarts>, String>>>;
+type SharedStartsSlot = Arc<SharedStarts>;
+
+#[derive(Default)]
+struct SharedStarts {
+    cell: OnceLock<Result<Arc<WorldStructureStarts>, String>>,
+    /// 有一条计算线程正在替别人预热这一格（见 [`warm_structure_starts`]）。tick 线程
+    /// 看到它就不等，别的预热请求看到它就跳过。
+    ///
+    /// A compute thread is warming this slot for someone else (see
+    /// [`warm_structure_starts`]). Tick threads seeing it do not wait and other
+    /// warm-up requests skip it.
+    warming: AtomicBool,
+}
+
+/// 预热占位的守卫：不管算完、失败还是 panic，都把占位放开。
+///
+/// Guard of a warm-up claim: released whether the computation finished, failed
+/// or panicked.
+struct WarmingClaim(SharedStartsSlot);
+
+impl Drop for WarmingClaim {
+    fn drop(&mut self) {
+        self.0.warming.store(false, Ordering::Release);
+    }
+}
 
 /// 全进程共享的起点表的一片：按插入顺序封顶。淘汰只影响速度，结果是纯函数。
 ///
@@ -150,9 +210,16 @@ const SHARED_STARTS_SHARDS: usize = 16;
 const SHARED_STARTS_SHARD_CAP: usize = 2048;
 static SHARED_STARTS: OnceLock<Vec<Mutex<SharedStartsShard>>> = OnceLock::new();
 
-fn shared_starts_shard(key: &SharedStartsKey) -> &'static Mutex<SharedStartsShard> {
+fn shared_starts_shard<'a>(
+    config: &'a WorldGenConfig,
+    key: &SharedStartsKey,
+) -> &'a Mutex<SharedStartsShard> {
     use std::hash::{Hash, Hasher};
-    let shards = SHARED_STARTS.get_or_init(|| {
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&SHARED_STARTS, |world| &world.structures.starts);
+    let shards = cache.get_or_init(|| {
         (0..SHARED_STARTS_SHARDS)
             .map(|_| Mutex::new(SharedStartsShard::default()))
             .collect()
@@ -166,12 +233,12 @@ fn shared_starts_shard(key: &SharedStartsKey) -> &'static Mutex<SharedStartsShar
 ///
 /// The key's placeholder, created on first use. The lock covers only the lookup;
 /// starts are generated outside it.
-fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
-    let Ok(mut shard) = shared_starts_shard(key).lock() else {
+fn shared_starts_slot(config: &WorldGenConfig, key: &SharedStartsKey) -> SharedStartsSlot {
+    let Ok(mut shard) = shared_starts_shard(config, key).lock() else {
         // 锁被毒化时不影响正确性：给一个不进表的占位，这次自己算。
         // A poisoned lock must not change results: an unshared placeholder makes
         // this call compute on its own.
-        return Arc::new(OnceLock::new());
+        return Arc::default();
     };
     if let Some(slot) = shard.slots.get(key) {
         return Arc::clone(slot);
@@ -182,17 +249,31 @@ fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
         };
         shard.slots.remove(&oldest);
     }
-    let slot: SharedStartsSlot = Arc::new(OnceLock::new());
+    let slot = SharedStartsSlot::default();
     shard.order.push_back(key.clone());
     shard.slots.insert(key.clone(), Arc::clone(&slot));
     slot
 }
 
+/// 这个键现在是不是正由一条计算线程预热着、还没出结果。只查表，不建占位、不等。
+///
+/// Whether a compute thread is warming this key right now with no result yet.
+/// Only a lookup: no placeholder is created and nothing waits.
+fn shared_starts_warming(config: &WorldGenConfig, key: &SharedStartsKey) -> bool {
+    let Ok(shard) = shared_starts_shard(config, key).lock() else {
+        return false;
+    };
+    shard
+        .slots
+        .get(key)
+        .is_some_and(|slot| slot.cell.get().is_none() && slot.warming.load(Ordering::Acquire))
+}
+
 /// 移除一个失败的占位；只移除指向同一个 `Arc` 的那个，别误删后来者新建的。
 ///
 /// Remove a failed placeholder, only if it is still this very `Arc`.
-fn forget_shared_starts(key: &SharedStartsKey, slot: &SharedStartsSlot) {
-    if let Ok(mut shard) = shared_starts_shard(key).lock()
+fn forget_shared_starts(config: &WorldGenConfig, key: &SharedStartsKey, slot: &SharedStartsSlot) {
+    if let Ok(mut shard) = shared_starts_shard(config, key).lock()
         && shard
             .slots
             .get(key)
@@ -251,7 +332,7 @@ fn thread_key(config: &WorldGenConfig) -> ThreadKey {
 /// before dispatch; oracles use it to simulate loading a chunk and generating neighbours.
 pub fn install_disk_structures(config: &WorldGenConfig, x: i32, z: i32, tag: Option<&Tag>) {
     let key = (thread_key(config), x, z);
-    DISK_STRUCTURES.with(|map| {
+    with_disk(config, |map| {
         let mut map = map.borrow_mut();
         match tag {
             Some(tag) => {
@@ -289,8 +370,8 @@ pub fn clear_disk_structures() {
 /// 全进程按 `(seed, settings, flat)` 共享的结构阶段只读数据。
 ///
 /// Process-wide read-only structure-stage data keyed by `(seed, settings, flat)`.
-#[derive(Clone)]
 struct SharedStructure {
+    router: SeededRouter,
     state: Arc<WorldStructureState>,
     preset: Arc<StructureBiomes>,
 }
@@ -303,7 +384,7 @@ struct SharedStructure {
 /// slot), `TheEndBiomeSource` for the end (stateless, one per process).
 enum StructureBiomes {
     MultiNoise(MultiNoiseBiomeSource),
-    End(&'static mc_bamboo_worldgen::biome::TheEndBiomeSource),
+    End(mc_bamboo_worldgen::biome::TheEndBiomeSource),
 }
 
 impl StructureBiomes {
@@ -329,11 +410,11 @@ impl mc_bamboo_worldgen::structure::rings::NoiseBiomeLookup for StructureBiomes 
 /// 平坦世界固定群系（按注册表 ID 查名字），正常世界返回 `None`。
 ///
 /// Fixed flat-world biome (resolved from its registry id); `None` for normal worlds.
-fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
+fn flat_biome(config: &WorldGenConfig) -> Result<Option<&str>, String> {
     if config.is_flat() {
         Ok(Some(
-            *mc_bamboo_data::registries::biome::NAMES
-                .get(config.flat.biome as usize)
+            config
+                .biome_name(config.flat.biome)
                 .ok_or("unknown flat biome")?,
         ))
     } else {
@@ -342,15 +423,15 @@ fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
 }
 
 /// 取（必要时先建）给定配置的共享结构状态。首个调用者建好后，其余线程直接克隆 `Arc`；
-/// 建的时候用一条临时 `SeededRouter`，与改动前「每线程建一份」的输入完全相同。
+/// 保留预热时编译的 `SeededRouter`，与改动前「每线程建一份」的输入完全相同。
 ///
 /// Get (building once if needed) the shared structure state for a config. The first caller
-/// builds it with a temporary `SeededRouter`; later threads clone the `Arc`. The inputs are
+/// keeps the initial `SeededRouter`; later threads clone the `Arc`. The inputs are
 /// exactly those the old per-thread builder used.
 fn shared_structure(
     config: &WorldGenConfig,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
-) -> Result<SharedStructure, String> {
+    settings: &mc_bamboo_worldgen::settings::Settings,
+) -> Result<Arc<SharedStructure>, String> {
     shared_structure_cell(config)?
         .get_or_init(|| build_shared_structure(config, settings))
         .clone()
@@ -362,11 +443,22 @@ fn shared_structure(
 /// One config's shared structure state, immutable once built. Building holds
 /// only this cell, not the map lock, so other threads can ask whether it is
 /// ready without waiting ([`shared_structure_if_ready`]).
-type SharedStructureCell = Arc<OnceLock<Result<SharedStructure, String>>>;
+type SharedStructureCell = Arc<OnceLock<Result<Arc<SharedStructure>, String>>>;
+
+static SHARED_STRUCTURES: SharedStates = OnceLock::new();
+
+// 绑定了世界生成数据的世界用自己的表；内置数据的世界共用全进程这张，关世界时按登记回收。
+// Worlds with bound generation data own their table. Built-in worlds share this one,
+// evicted by registration when the last such world closes.
+fn shared_states(config: &WorldGenConfig) -> &SharedStates {
+    config
+        .generation
+        .as_ref()
+        .map_or(&SHARED_STRUCTURES, |world| &world.structures.shared)
+}
 
 fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell, String> {
-    static CACHE: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> = OnceLock::new();
-    let mut cache = CACHE
+    let mut cache = shared_states(config)
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .map_err(|_| "structure state cache poisoned".to_owned())?;
@@ -378,8 +470,14 @@ fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell,
 ///
 /// The shared structure state of this config if it is already built; `None`
 /// while it is missing or being built on another thread. Never waits.
-fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure> {
-    shared_structure_cell(config).ok()?.get()?.clone().ok()
+fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<Arc<SharedStructure>> {
+    let cell = shared_states(config)
+        .get()?
+        .lock()
+        .ok()?
+        .get(&thread_key(config))?
+        .clone();
+    cell.get()?.clone().ok()
 }
 
 /// 真正建一份共享结构状态：解析结构集和结构定义、过滤可能的结构集、算要塞环位置、
@@ -394,9 +492,9 @@ fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure>
 /// a tick thread.
 fn build_shared_structure(
     config: &WorldGenConfig,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
-) -> Result<SharedStructure, String> {
-    let worldgen = Worldgen::shared()?;
+    settings: &mc_bamboo_worldgen::settings::Settings,
+) -> Result<Arc<SharedStructure>, String> {
+    let worldgen = config.worldgen()?;
     let fixed = flat_biome(config)?;
     let dimension = config.worldgen_dimension();
     let preset = match (fixed, dimension.biome_source()) {
@@ -420,7 +518,7 @@ fn build_shared_structure(
             )
         }
         (None, mc_bamboo_worldgen::dimension::BiomeSourceKind::TheEnd) => {
-            StructureBiomes::End(worldgen.end_biomes())
+            StructureBiomes::End(worldgen.end_biomes().clone())
         }
     };
     let mut router = SeededRouter::new(settings, config.seed);
@@ -464,10 +562,11 @@ fn build_shared_structure(
             WorldStructureState::for_dimension(worldgen, dimension, config.seed, &mut resolver)?
         }
     };
-    Ok(SharedStructure {
+    Ok(Arc::new(SharedStructure {
+        router,
         state: Arc::new(state),
         preset: Arc::new(preset),
-    })
+    }))
 }
 
 /// 把这份配置要用的全进程一次性状态先建好：解析世界生成数据、共享结构状态、共享的
@@ -488,7 +587,7 @@ fn build_shared_structure(
 /// is already compiled and they never wait on its lock for a compilation.
 pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
-    let worldgen = Worldgen::shared()?;
+    let worldgen = config.worldgen()?;
     let settings = worldgen
         .settings(settings_id)
         .ok_or("missing noise settings")?;
@@ -511,10 +610,17 @@ pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
 /// generation waits for it (as before, but nothing is computed twice) and tick
 /// threads do not wait (see [`structure_starts_if_ready`]).
 pub fn warm_up_in_background(config: &WorldGenConfig) {
+    start_warm_up(config, None);
+}
+
+/// 后台工作持有引用，停服不必等待它。
+/// Keep the cache alive during warm-up without waiting at shutdown.
+pub(crate) fn start_warm_up(config: &WorldGenConfig, owner: Option<Arc<CacheOwner>>) {
     let config = config.clone();
     let spawned = std::thread::Builder::new()
         .name("bamboo-worldgen-warm-up".to_owned())
         .spawn(move || {
+            let _owner = owner;
             #[cfg(test)]
             if warm_up_gate::pass() {
                 return;
@@ -605,8 +711,8 @@ pub(crate) mod warm_up_gate {
 fn shared_terrain_generator(
     config: &WorldGenConfig,
     settings_id: &str,
-) -> Result<Arc<chunk::Generator<'static>>, String> {
-    let worldgen = Worldgen::shared()?;
+) -> Result<Arc<chunk::Generator>, String> {
+    let worldgen = config.worldgen()?;
     if config.dimension == mc_bamboo_core::DimId::Overworld {
         worldgen.shared_generator(settings_id, config.seed)
     } else {
@@ -625,11 +731,11 @@ fn with_thread<T>(
     // keyed by neither world nor tag generation.
     let _built_in = mc_bamboo_data::world_data::bind_built_in();
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
-    STRUCTURE_THREADS.with(|cache| {
+    with_workers(config, |cache| {
         let key = thread_key(config);
         let mut cache = cache.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key.clone()) {
-            let worldgen = Worldgen::shared()?;
+            let worldgen = config.worldgen()?;
             let settings = worldgen
                 .settings(settings_id)
                 .ok_or("missing noise settings")?;
@@ -645,8 +751,15 @@ fn with_thread<T>(
                     "minecraft:overworld",
                     config.seed,
                 )?;
+                let name = match config.biomes() {
+                    Some(_) => std::borrow::Cow::Owned(biome.to_owned()),
+                    None => std::borrow::Cow::Borrowed(
+                        mc_bamboo_data::registries::biome::name_of(config.flat.biome as i32)
+                            .ok_or("unknown flat biome")?,
+                    ),
+                };
                 generator.set_flat_columns(
-                    biome,
+                    name,
                     mc_bamboo_world::MIN_Y,
                     mc_bamboo_world::WORLD_HEIGHT,
                     &config.flat.layers,
@@ -659,10 +772,9 @@ fn with_thread<T>(
                 shared_terrain_generator(config, settings_id)?
             };
             entry.insert(StructureThread {
-                state: shared.state,
-                router: SeededRouter::new(settings, config.seed),
-                preset: shared.preset,
-                settings,
+                state: Arc::clone(&shared.state),
+                router: shared.router.fork(),
+                preset: Arc::clone(&shared.preset),
                 generator,
                 starts: HashMap::new(),
                 locate_starts: HashMap::new(),
@@ -1026,8 +1138,9 @@ pub(crate) fn locate_structure_search<'a>(
                     None => Ok(None),
                 };
             }
-            let disk = DISK_STRUCTURES
-                .with(|map| map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned());
+            let disk = with_disk(config, |map| {
+                map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned()
+            });
             if let Some(tag) = disk {
                 return search_saved_structure(&tag, structures, pos, claim);
             }
@@ -1351,7 +1464,7 @@ fn structure_dimensions(config: &WorldGenConfig, thread: &StructureThread) -> (i
         (
             thread.generator.level_min_y(),
             thread.generator.level_height(),
-            thread.settings.sea_level,
+            thread.generator.settings().sea_level,
         )
     }
 }
@@ -1367,77 +1480,89 @@ pub fn structure_starts(
     z: i32,
 ) -> Result<Arc<WorldStructureStarts>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
-    let key = (x, z);
-    let disk = DISK_STRUCTURES.with(|map| map.borrow().get(&(thread_key(config), x, z)).cloned());
+    let disk = with_disk(config, |map| {
+        map.borrow().get(&(thread_key(config), x, z)).cloned()
+    });
     if disk.is_none() && !config.generate_structures {
         return Ok(Arc::new(WorldStructureStarts::default()));
     }
     with_thread(config, |thread| {
-        // 每次调用都把本线程的 R 树 / 采样器状态清到同一起点：计算池里各区块的
-        // 到达顺序不确定，缓存命中与否不能改变之后的群系判定（1/4 线程逐字节一致）。
-        // Reset this thread's R-tree / sampler state on every call: chunk arrival
-        // order in the pool varies, and cache hits must not change later biome
-        // decisions (1-vs-4-thread results are byte-identical).
-        thread.preset.reset();
-        thread.router.reset_context();
-        thread.generator.reset_biome_state();
-        if let Some(tag) = &disk {
-            let starts = starts_from_tag(tag, config, &thread.state)?;
-            if !starts.by_structure.is_empty() || !config.generate_structures {
-                let arc = Arc::new(starts);
-                thread.starts.insert(key, Arc::clone(&arc));
-                return Ok(arc);
-            }
-        }
-        if let Some(cached) = thread.starts.get(&key) {
-            return Ok(Arc::clone(cached));
-        }
-        let arc = if config.generate_structures {
-            // 生成的起点只由 `(种子, 设置, x, z)` 决定（上面每次都把线程状态清到同一
-            // 起点），全进程只算一次：别的线程正在算同一个区块时在它的 `OnceLock` 上等，
-            // 拿到同一个 `Arc`。读盘覆盖是线程本地的，走上面那条路，不进这张表。
-            // Generated starts depend only on `(seed, settings, x, z)` (the thread
-            // state was just reset to a fixed start), so they are computed once per
-            // process: a thread asking for a chunk another thread is computing waits
-            // on its `OnceLock` and receives the same `Arc`. Disk overrides are
-            // thread-local, take the branch above and never enter this table.
-            let shared_key = (thread_key(config), x, z);
-            let slot = shared_starts_slot(&shared_key);
-            let result = slot.get_or_init(|| {
-                let dims = structure_dimensions(config, thread);
-                let empty = WorldStructureStarts::default();
-                #[cfg(test)]
-                STARTS_GENERATED.with(|count| count.set(count.get() + 1));
-                create_structures(
-                    &thread.state,
-                    &thread.generator,
-                    &mut thread.router,
-                    &thread.preset,
-                    dims,
-                    (x, z),
-                    &empty,
-                )
-                .map(Arc::new)
-            });
-            match result {
-                Ok(arc) => Arc::clone(arc),
-                Err(error) => {
-                    // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
-                    // Remove a failed placeholder or the key returns the stale Err forever.
-                    forget_shared_starts(&shared_key, &slot);
-                    return Err(error.clone());
-                }
-            }
-        } else {
-            Arc::new(WorldStructureStarts::default())
-        };
-        if thread.starts.len() >= STARTS_CACHE_CAP {
-            thread.starts.clear();
-            thread.references.clear();
-        }
-        thread.starts.insert(key, Arc::clone(&arc));
-        Ok(arc)
+        starts_on_thread(thread, config, x, z, disk.as_ref())
     })
+}
+
+fn starts_on_thread(
+    thread: &mut StructureThread,
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    disk: Option<&Tag>,
+) -> Result<Arc<WorldStructureStarts>, String> {
+    let key = (x, z);
+    // 每次调用都把本线程的 R 树 / 采样器状态清到同一起点：计算池里各区块的
+    // 到达顺序不确定，缓存命中与否不能改变之后的群系判定（1/4 线程逐字节一致）。
+    // Reset this thread's R-tree / sampler state on every call: chunk arrival
+    // order in the pool varies, and cache hits must not change later biome
+    // decisions (1-vs-4-thread results are byte-identical).
+    thread.preset.reset();
+    thread.router.reset_context();
+    thread.generator.reset_biome_state();
+    if let Some(tag) = disk {
+        let starts = starts_from_tag(tag, config, &thread.state)?;
+        if !starts.by_structure.is_empty() || !config.generate_structures {
+            let arc = Arc::new(starts);
+            thread.starts.insert(key, Arc::clone(&arc));
+            return Ok(arc);
+        }
+    }
+    if let Some(cached) = thread.starts.get(&key) {
+        return Ok(Arc::clone(cached));
+    }
+    let arc = if config.generate_structures {
+        // 生成的起点只由 `(种子, 设置, x, z)` 决定（上面每次都把线程状态清到同一
+        // 起点），全进程只算一次：别的线程正在算同一个区块时在它的 `OnceLock` 上等，
+        // 拿到同一个 `Arc`。读盘覆盖是线程本地的，走上面那条路，不进这张表。
+        // Generated starts depend only on `(seed, settings, x, z)` (the thread
+        // state was just reset to a fixed start), so they are computed once per
+        // process: a thread asking for a chunk another thread is computing waits
+        // on its `OnceLock` and receives the same `Arc`. Disk overrides are
+        // thread-local, take the branch above and never enter this table.
+        let shared_key = (thread_key(config), x, z);
+        let slot = shared_starts_slot(config, &shared_key);
+        let result = slot.cell.get_or_init(|| {
+            let dims = structure_dimensions(config, thread);
+            let empty = WorldStructureStarts::default();
+            #[cfg(test)]
+            STARTS_GENERATED.with(|count| count.set(count.get() + 1));
+            create_structures(
+                &thread.state,
+                &thread.generator,
+                &mut thread.router,
+                &thread.preset,
+                dims,
+                (x, z),
+                &empty,
+            )
+            .map(Arc::new)
+        });
+        match result {
+            Ok(arc) => Arc::clone(arc),
+            Err(error) => {
+                // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
+                // Remove a failed placeholder or the key returns the stale Err forever.
+                forget_shared_starts(config, &shared_key, &slot);
+                return Err(error.clone());
+            }
+        }
+    } else {
+        Arc::new(WorldStructureStarts::default())
+    };
+    if thread.starts.len() >= STARTS_CACHE_CAP {
+        thread.starts.clear();
+        thread.references.clear();
+    }
+    thread.starts.insert(key, Arc::clone(&arc));
+    Ok(arc)
 }
 
 /// 同 [`structure_starts`]，但共享结构状态还没建好时返回 `None`，不等。给 tick 线程
@@ -1446,6 +1571,13 @@ pub fn structure_starts(
 /// Like [`structure_starts`], but `None` while the shared structure state is not
 /// built yet instead of waiting. For tick threads, which must not stall a tick on
 /// one-off process-wide initialisation.
+///
+/// 这个区块的起点正由计算线程预热（[`warm_structure_starts`]）时同样返回 `None`：
+/// 计算线程优先级低，tick 线程在它的占位上等可能比自己算还久。
+///
+/// Also `None` while a compute thread is warming this chunk's starts
+/// ([`warm_structure_starts`]): compute threads run at a lower priority, so a
+/// tick thread waiting on their placeholder could take longer than computing.
 pub fn structure_starts_if_ready(
     config: &WorldGenConfig,
     x: i32,
@@ -1453,8 +1585,90 @@ pub fn structure_starts_if_ready(
 ) -> Option<Arc<WorldStructureStarts>> {
     if config.generate_structures {
         shared_structure_if_ready(config)?;
+        if shared_starts_warming(config, &(thread_key(config), x, z)) {
+            return None;
+        }
     }
     structure_starts(config, x, z).ok()
+}
+
+/// 在计算线程上提前把一个区块的起点算进全进程共享的表，tick 线程之后问到时直接拿。
+/// 从不等：共享结构状态还没建好、这一格已经有结果、或者别的线程正在预热它，都直接
+/// 返回。返回这一次有没有真的去算。
+///
+/// Generate a chunk's starts into the process-wide table ahead of time on a
+/// compute thread, so a tick thread asking later just takes them. Never waits:
+/// returns at once when the shared structure state is not built, the slot
+/// already has a result or another thread is warming it. Returns whether this
+/// call did the work.
+pub(crate) fn warm_structure_starts(config: &WorldGenConfig, x: i32, z: i32) -> bool {
+    if !config.generate_structures || shared_structure_if_ready(config).is_none() {
+        return false;
+    }
+    let slot = shared_starts_slot(config, &(thread_key(config), x, z));
+    if slot.cell.get().is_some() || slot.warming.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let _claim = WarmingClaim(slot);
+    #[cfg(test)]
+    warm_gate::pass();
+    structure_starts(config, x, z).is_ok()
+}
+
+/// 测试用：把预热线程拦在「已占位、还没算」的地方，模拟预热正在进行。
+///
+/// For tests: hold a warming thread between claiming its slot and generating,
+/// standing in for a warm-up in progress.
+#[cfg(test)]
+pub(crate) mod warm_gate {
+    use std::sync::{Condvar, Mutex};
+
+    /// （闸门关着，停在闸门前的线程数）。
+    ///
+    /// (Whether the gate is held, threads waiting at it.)
+    static GATE: Mutex<(bool, usize)> = Mutex::new((false, 0));
+    static CHANGED: Condvar = Condvar::new();
+
+    fn gate() -> std::sync::MutexGuard<'static, (bool, usize)> {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn hold() {
+        gate().0 = true;
+    }
+
+    pub(crate) fn release() {
+        gate().0 = false;
+        CHANGED.notify_all();
+    }
+
+    /// 等到有 `count` 条线程停在闸门前。
+    ///
+    /// Wait until `count` threads are held at the gate.
+    pub(crate) fn wait_for(count: usize) {
+        let mut gate = gate();
+        while gate.1 < count {
+            gate = CHANGED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    pub(super) fn pass() {
+        let mut gate = gate();
+        if !gate.0 {
+            return;
+        }
+        gate.1 += 1;
+        CHANGED.notify_all();
+        while gate.0 {
+            gate = CHANGED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        gate.1 -= 1;
+    }
 }
 
 /// 从一个已加载区块的 `structures` 标签里读结构 `structure` 的起点盒子（官方
@@ -1537,7 +1751,7 @@ pub fn structure_references_stage(
     z: i32,
 ) -> Result<References, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.references");
-    if let Some(cached) = STRUCTURE_THREADS.with(|cache| {
+    if let Some(cached) = with_workers(config, |cache| {
         cache
             .borrow()
             .get(&thread_key(config))
@@ -1546,23 +1760,40 @@ pub fn structure_references_stage(
     }) {
         return Ok(cached);
     }
-    let mut neighbors = Vec::with_capacity(17 * 17);
-    let mut sparse: Vec<StructureStarts> = Vec::with_capacity(17 * 17);
-    for dx in -8..=8 {
-        for dz in -8..=8 {
-            let starts = structure_starts(config, x + dx, z + dz)?;
-            sparse.push(starts.as_sparse());
+    let mut neighbors = Vec::new();
+    // 没有读盘覆盖时，整片邻域只需绑定一次内置数据和线程状态。
+    // Bind built-in data and thread state once per neighborhood without disk overrides.
+    let mut scan = |mut thread: Option<&mut StructureThread>| -> Result<(), String> {
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                let (sx, sz) = (x + dx, z + dz);
+                let starts = if let Some(thread) = thread.as_deref_mut() {
+                    let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
+                    starts_on_thread(thread, config, sx, sz, None)?
+                } else {
+                    structure_starts(config, sx, sz)?
+                };
+                if !starts.by_structure.is_empty() {
+                    neighbors.push((sx, sz, starts));
+                }
+            }
         }
+        Ok(())
+    };
+    if config.generate_structures && with_disk(config, |map| map.borrow().is_empty()) {
+        with_thread(config, |thread| scan(Some(thread)))?;
+    } else {
+        scan(None)?;
     }
-    let mut index = 0;
-    for dx in -8..=8 {
-        for dz in -8..=8 {
-            neighbors.push((x + dx, z + dz, &sparse[index]));
-            index += 1;
-        }
-    }
-    let result = structure_references(x, z, &neighbors);
-    STRUCTURE_THREADS.with(|cache| {
+    let boxes = neighbors.iter().flat_map(|(sx, sz, starts)| {
+        starts
+            .by_structure
+            .values()
+            .filter(|start| start.is_valid())
+            .map(move |start| (*sx, *sz, start.structure.as_str(), start.bounding_box()))
+    });
+    let result = references_from_boxes(x, z, boxes);
+    with_workers(config, |cache| {
         if let Some(thread) = cache.borrow_mut().get_mut(&thread_key(config)) {
             thread.references.insert((x, z), result.clone());
         }
@@ -1587,9 +1818,13 @@ pub fn beardifier_for(
 ) -> Result<Option<Beardifier>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.beardifier");
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<BeardifierKey, Option<Beardifier>>>> = OnceLock::new();
+    static CACHE: Beardifiers = OnceLock::new();
     let key = beardifier_key(config, x, z);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&CACHE, |world| &world.structures.beardifiers)
+        .get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(value) = cache.lock().ok().and_then(|map| map.get(&key).cloned()) {
         return Ok(value);
     }
@@ -1843,6 +2078,42 @@ mod tests {
     }
 
     #[test]
+    fn structure_caches_are_owned_by_one_open_world() {
+        let open = || WorldGenConfig {
+            generation: Some(Arc::new(crate::worldgen::GenerationContext::new(
+                Worldgen::load().unwrap(),
+            ))),
+            ..WorldGenConfig::default()
+        };
+        let a = open();
+        let b = open();
+        let state =
+            |config| with_thread(config, |thread| Ok(Arc::downgrade(&thread.state))).unwrap();
+        let mine = state(&a);
+        assert!(!mine.ptr_eq(&state(&b)));
+        let key = (thread_key(&a), 5, -2);
+        let slot = shared_starts_slot(&a, &key);
+        assert!(!Arc::ptr_eq(&slot, &shared_starts_slot(&b, &key)));
+        let saved = Tag::Compound(vec![]);
+        install_disk_structures(&a, 5, -2, Some(&saved));
+        assert!(with_disk(&b, |disk| disk.borrow().is_empty()));
+        assert_eq!(
+            with_disk(&a, |disk| disk.borrow().get(&key).cloned()),
+            Some(saved)
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(mine.ptr_eq(&state(&a)));
+                assert!(Arc::ptr_eq(&slot, &shared_starts_slot(&a, &key)));
+                assert!(with_disk(&a, |disk| disk.borrow().is_empty()));
+            });
+        });
+        drop(a);
+        assert!(mine.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&slot), 1);
+    }
+
+    #[test]
     fn flat_village_start_obeys_overrides_and_global_switch() {
         use mc_bamboo_worldgen::structure::Placement;
         let mut config = WorldGenConfig::default();
@@ -1893,6 +2164,29 @@ mod tests {
                 (x, z)
             );
         }
+    }
+
+    #[test]
+    fn direct_references_match_sparse_projection_in_scan_order() {
+        let config = normal(42);
+        let (x, z) = (0, -17);
+        let mut sparse = Vec::new();
+        for sx in x - 8..=x + 8 {
+            for sz in z - 8..=z + 8 {
+                sparse.push((
+                    sx,
+                    sz,
+                    structure_starts(&config, sx, sz).unwrap().as_sparse(),
+                ));
+            }
+        }
+        let neighbors: Vec<_> = sparse
+            .iter()
+            .map(|(sx, sz, starts)| (*sx, *sz, starts))
+            .collect();
+        let expected = mc_bamboo_worldgen::structure::structure_references(x, z, &neighbors);
+        assert!(!expected.is_empty());
+        assert_eq!(structure_references_stage(&config, x, z).unwrap(), expected);
     }
 
     /// 旧存档里的 `References` LongArray 是生成顺序；新存档是官方
@@ -2282,7 +2576,7 @@ mod tests {
         .unwrap();
         assert_eq!(local, remote);
         let terrain = crate::worldgen::with_generator(&config, |generator| {
-            Ok(generator as *const chunk::Generator<'static> as usize)
+            Ok(generator as *const chunk::Generator as usize)
         })
         .unwrap();
         assert_eq!(local, terrain);

@@ -44,7 +44,7 @@ pub struct CarversChunk {
 ///
 /// Generate one chunk through CARVERS: build the 3×3 biome view first so the surface
 /// reads the stored biome cells.
-pub fn carvers_chunk(generator: &Generator<'_>, x: i32, z: i32) -> Result<CarversChunk, String> {
+pub fn carvers_chunk(generator: &Generator, x: i32, z: i32) -> Result<CarversChunk, String> {
     carvers_chunk_with(generator, x, z, None)
 }
 
@@ -54,7 +54,7 @@ pub fn carvers_chunk(generator: &Generator<'_>, x: i32, z: i32) -> Result<Carver
 /// [`carvers_chunk`] with the chunk's own `Beardifier` (with structures on, vanilla's
 /// `createNoiseChunk` builds it from the chunk's references).
 pub fn carvers_chunk_with(
-    generator: &Generator<'_>,
+    generator: &Generator,
     x: i32,
     z: i32,
     beardifier: Option<&Beardifier>,
@@ -80,7 +80,7 @@ pub fn carvers_chunk_with(
 /// `applyBiomeDecoration` 的输入：9 个 CARVERS 区块（`dz` 外、`dx` 内）。
 ///
 /// The `applyBiomeDecoration` input: nine CARVERS chunks (`dz` outer, `dx` inner).
-pub fn feature_input(generator: &Generator<'_>, x: i32, z: i32) -> Result<FeatureChunks, String> {
+pub fn feature_input(generator: &Generator, x: i32, z: i32) -> Result<FeatureChunks, String> {
     let (min_y, height) = generator.level_bounds();
     let mut blocks = Vec::with_capacity(9);
     let mut biomes = Vec::with_capacity(9);
@@ -133,7 +133,7 @@ pub struct SourceWrites {
 /// `(dz+1)*3 + (dx+1)`, the source's offset from the target) on a clean 3×3 of
 /// CARVERS chunks and collect what lands in the target.
 pub fn source_writes_into(
-    generator: &Generator<'_>,
+    generator: &Generator,
     x: i32,
     z: i32,
 ) -> Result<Vec<SourceWrites>, String> {

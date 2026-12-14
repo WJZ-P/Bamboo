@@ -92,8 +92,8 @@ enum Step {
 pub struct FossilFeature {
     fossil_structures: Vec<String>,
     overlay_structures: Vec<String>,
-    fossil_processors: String,
-    overlay_processors: String,
+    fossil_processors: Chain,
+    overlay_processors: Chain,
     max_empty_corners_allowed: i32,
 }
 
@@ -121,8 +121,8 @@ impl FossilFeature {
         Some(Self {
             fossil_structures,
             overlay_structures,
-            fossil_processors: object.get("fossil_processors")?.as_str()?.to_owned(),
-            overlay_processors: object.get("overlay_processors")?.as_str()?.to_owned(),
+            fossil_processors: Self::chain(object.get("fossil_processors")?)?,
+            overlay_processors: Self::chain(object.get("overlay_processors")?)?,
             max_empty_corners_allowed: object.get("max_empty_corners_allowed")?.as_i64()? as i32,
         })
     }
@@ -135,31 +135,14 @@ impl FossilFeature {
         if self.fossil_structures.len() != self.overlay_structures.len() {
             return false;
         }
-        self.chain(&self.fossil_processors).is_some()
-            && self.chain(&self.overlay_processors).is_some()
-            && self
-                .fossil_structures
-                .iter()
-                .chain(self.overlay_structures.iter())
-                .all(|id| StructureTemplate::load_cached(id).is_ok())
+        self.fossil_structures
+            .iter()
+            .chain(self.overlay_structures.iter())
+            .all(|id| StructureTemplate::load_cached(id).is_ok())
     }
 
-    /// 从 `processor_list` 注册表解析一条链；含未移植的 processor 时返回 `None`。
-    ///
-    /// Resolve one chain from the `processor_list` registry; `None` when it contains an
-    /// unported processor kind.
-    fn chain(&self, name: &str) -> Option<Chain> {
-        // 用共享的 `Worldgen` 里那份 `processor_list`，别再整份解析 `worldgen.json`：
-        // 这段在放置化石时执行，每次全员重解析会白白吃掉几 MB 临时内存。
-        // Read `processor_list` from the shared `Worldgen` instead of re-parsing the whole
-        // `worldgen.json`: this runs while placing a fossil and the full parse would burn
-        // several MB of temporary memory each time.
-        let list = crate::Worldgen::shared()
-            .ok()?
-            .raw()
-            .get("processor_list")?
-            .get(name)?;
-        let processors = list.get("processors")?.as_array()?;
+    fn chain(value: &Value) -> Option<Chain> {
+        let processors = super::registry::processor_entries(value)?;
         let mut steps = Vec::with_capacity(processors.len());
         for processor in processors {
             let kind = processor.get("processor_type")?.as_str()?;
@@ -201,13 +184,6 @@ impl FossilFeature {
         random: &WorldgenRandom,
         origin: Pos,
     ) -> bool {
-        let Some(fossil_chain) = self.chain(&self.fossil_processors) else {
-            return false;
-        };
-        let Some(overlay_chain) = self.chain(&self.overlay_processors) else {
-            return false;
-        };
-
         // `Rotation.getRandom(random)` -> `Util.getRandom(values(), random)`，
         // 即一次 `nextInt(4)`，落在 `values()` 的 ordinal 上。
         //
@@ -272,7 +248,7 @@ impl FossilFeature {
             random,
             rotation,
             target,
-            &fossil_chain,
+            &self.fossil_processors,
             (box_min_x, box_min_y, box_min_z),
             (box_max_x, box_max_y, box_max_z),
         );
@@ -282,7 +258,7 @@ impl FossilFeature {
             random,
             rotation,
             target,
-            &overlay_chain,
+            &self.overlay_processors,
             (box_min_x, box_min_y, box_min_z),
             (box_max_x, box_max_y, box_max_z),
         );
@@ -590,6 +566,30 @@ mod tests {
             feature.supported(),
             "fossil_rot / fossil_coal chains and all templates must resolve"
         );
+    }
+
+    #[test]
+    fn fossil_processor_holders_resolve_both_inline_forms_and_registry_keys() {
+        let worldgen = crate::Worldgen::shared().unwrap();
+        let lists = &worldgen.raw()["processor_list"];
+        let mut config = fossil_config();
+        config["fossil_processors"] = lists["minecraft:fossil_rot"].clone();
+        config["overlay_processors"] = lists["minecraft:fossil_coal"]["processors"].clone();
+        let inline = FossilFeature::parse(&config).unwrap();
+        for (chain, expected) in [
+            (&inline.fossil_processors, 0.9),
+            (&inline.overlay_processors, 0.1),
+        ] {
+            let [Step::BlockRot { integrity, .. }, Step::Protected { .. }] = chain.steps.as_slice()
+            else {
+                panic!()
+            };
+            assert_eq!(*integrity, expected);
+        }
+        config["fossil_processors"] = Value::from("fossil_rot");
+        assert!(FossilFeature::parse(&config).is_some());
+        config["overlay_processors"] = Value::from("test:missing");
+        assert!(FossilFeature::parse(&config).is_none());
     }
 
     #[test]

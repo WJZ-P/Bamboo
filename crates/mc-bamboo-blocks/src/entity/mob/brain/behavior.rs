@@ -80,6 +80,13 @@ impl Cx<'_> {
         self.activity.set_default_activity(activity);
     }
 
+    /// 在本轮行为选择中立即恢复默认活动。
+    /// Resume the default activity during this behaviour selection pass.
+    pub fn use_default_activity(&mut self) {
+        let default = *self.activity.default_activity;
+        self.activity.set_active_activity(self.memories, default);
+    }
+
     /// `Brain.setActiveActivityIfPossible`：条件满足则切过去，否则退回默认活动。
     ///
     /// `Brain.setActiveActivityIfPossible`: switches if requirements hold, else uses

@@ -412,13 +412,20 @@ async fn in_process_dev_restart_loads_fresh_copies_and_kicks_without_transfers()
     let handle = server.handle();
     let plugins = handle.plugins();
     assert_eq!(plugins.len(), 1);
+    // 计数插件用工作区里的 SDK 编，报的是当前 ABI 版本。
+    // The counter plugin builds against the workspace SDK and reports the current ABI.
+    let abi = format!(
+        "{}.{}",
+        mc_bamboo_plugin::abi::ABI_MAJOR,
+        mc_bamboo_plugin::abi::ABI_MINOR
+    );
     assert_eq!(
         (
             plugins[0].id.as_str(),
             &plugins[0].state,
             plugins[0].abi.as_str()
         ),
-        ("counter", &PluginState::Enabled, "1.1")
+        ("counter", &PluginState::Enabled, abi.as_str())
     );
     assert_eq!(plugins[0].channels, ["counter:sync"]);
     assert_eq!(plugins[0].datapack.as_deref(), Some("plugin/counter"));
