@@ -886,6 +886,7 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
                     &mc_bamboo_loot::json_to_tag(&source),
                     &mut ids,
                     &mut filters,
+                    0,
                 ) =>
             {
                 Ok(Value::SlotSource(SlotSourceInput {
@@ -913,7 +914,7 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
     };
     let mut ids = Vec::new();
     let mut filters = Vec::new();
-    if collect_slot_ranges(&tag, &mut ids, &mut filters) {
+    if collect_slot_ranges(&tag, &mut ids, &mut filters, 0) {
         // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
         // An inline source has no registered name.
         Ok(Value::SlotSource(SlotSourceInput {
@@ -937,12 +938,32 @@ fn collect_slot_ranges(
     tag: &mc_bamboo_nbt::Tag,
     ids: &mut Vec<i32>,
     filters: &mut Vec<crate::value::SlotFilter>,
+    depth: u32,
 ) -> bool {
+    use crate::value::{SlotFilter, SlotOperation};
     use mc_bamboo_nbt::Tag;
+    if depth > 32 {
+        return false;
+    }
     match tag {
+        Tag::String(name) => {
+            let name = if name.contains(':') {
+                name.clone()
+            } else {
+                format!("minecraft:{name}")
+            };
+            mc_bamboo_loot::data::current_slot_source(&name).is_some_and(|source| {
+                collect_slot_ranges(
+                    &mc_bamboo_loot::json_to_tag(&source),
+                    ids,
+                    filters,
+                    depth + 1,
+                )
+            })
+        }
         Tag::List(terms) => terms
             .iter()
-            .all(|term| collect_slot_ranges(term, ids, filters)),
+            .all(|term| collect_slot_ranges(term, ids, filters, depth + 1)),
         Tag::Compound(entries) => {
             let field = |name| {
                 entries
@@ -953,6 +974,27 @@ fn collect_slot_ranges(
             match field("type") {
                 Some(Tag::String(kind)) => match kind.strip_prefix("minecraft:").unwrap_or(kind) {
                     "empty" => true,
+                    "limit_slots" => {
+                        let Some(source) = field("slot_source") else {
+                            return false;
+                        };
+                        let limit = match field("limit") {
+                            Some(Tag::Byte(n)) => i32::from(*n),
+                            Some(Tag::Short(n)) => i32::from(*n),
+                            Some(Tag::Int(n)) => *n,
+                            _ => return false,
+                        };
+                        let start = ids.len();
+                        if limit < 1 || !collect_slot_ranges(source, ids, filters, depth + 1) {
+                            return false;
+                        }
+                        filters.push(SlotFilter {
+                            range: start..ids.len(),
+                            tag: Tag::Int(limit),
+                            operation: SlotOperation::Limit(limit as usize),
+                        });
+                        true
+                    }
                     "filtered" => {
                         let (Some(source), Some(tag)) =
                             (field("slot_source"), field("item_filter"))
@@ -960,21 +1002,21 @@ fn collect_slot_ranges(
                             return false;
                         };
                         let start = ids.len();
-                        if !collect_slot_ranges(source, ids, filters) {
+                        if !collect_slot_ranges(source, ids, filters, depth + 1) {
                             return false;
                         }
                         let Ok(predicate) = mc_bamboo_loot::ItemPredicate::parse_tag(tag) else {
                             return false;
                         };
-                        filters.push(crate::value::SlotFilter {
+                        filters.push(SlotFilter {
                             range: start..ids.len(),
                             tag: tag.clone(),
-                            predicate: std::sync::Arc::new(predicate),
+                            operation: SlotOperation::Match(std::sync::Arc::new(predicate)),
                         });
                         true
                     }
                     "group" => {
-                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids, filters))
+                        matches!(field("terms"), Some(terms @ Tag::List(_)) if collect_slot_ranges(terms, ids, filters, depth + 1))
                     }
                     "slot_range"
                         if field("source").is_none_or(

@@ -51,6 +51,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
         ),
         ("data/test/context_int_provider/count.json", b"6"),
         (
+            "data/test/slot_source/tail.json",
+            br#"{"type":"minecraft:slot_range","slots":"container.2"}"#,
+        ),
+        (
             "data/test/context_int_provider/by_block.json",
             br#"{"type":"minecraft:conditional","condition":"minecraft:block/fast_cooking","on_true":7,"on_false":"test:count"}"#,
         ),

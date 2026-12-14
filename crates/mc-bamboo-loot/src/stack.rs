@@ -386,6 +386,26 @@ impl LootStack {
         self.components.insert(name.to_owned(), value);
     }
 
+    pub(crate) fn set_contents(&mut self, name: &str, value: Value) {
+        // 清空时若得到的就是物品原型，原来的覆盖和移除项都要消失。
+        // Empty contents equal to the prototype cancel both overrides and removals.
+        if value.as_array().is_some_and(Vec::is_empty)
+            && let Some(kind) = crate::item_parts::component_kind(name)
+            && let Some(default) = defaults::default_in_world(self.item, kind)
+            && crate::item_parts::decode(kind, &value).as_ref() == Some(default.as_ref())
+        {
+            self.components.remove(name);
+            self.components.remove(&format!("!{name}"));
+            if let Some(opaque) = self.opaque.as_mut() {
+                let opaque = Arc::make_mut(opaque);
+                opaque.added.retain(|(id, _)| *id != kind);
+                opaque.removed.retain(|id| *id != kind);
+            }
+        } else {
+            self.set_component(name, value);
+        }
+    }
+
     pub(crate) fn clear_component(&mut self, name: &str) {
         self.forget_custom_data(name);
         self.components.remove(name);

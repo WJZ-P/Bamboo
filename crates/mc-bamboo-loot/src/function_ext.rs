@@ -401,7 +401,7 @@ pub fn run(
                 }
             }
             let split = crate::table::create_stack_splitter(contents);
-            stack.set_component(
+            stack.set_contents(
                 component,
                 encode_contents(component, split.into_iter().enumerate())?,
             );
@@ -435,7 +435,7 @@ pub fn run(
                 *item = modifier.apply(std::mem::replace(item, LootStack::empty()), context)?;
                 item.set_count(item.count.min(item.max_stack_size()));
             }
-            stack.set_component(component, encode_contents(component, changed)?);
+            stack.set_contents(component, encode_contents(component, changed)?);
         }
         Extended::SetLootTable { table, seed } => {
             let mut value = json!({"loot_table": table});

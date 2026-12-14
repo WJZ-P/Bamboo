@@ -430,7 +430,13 @@ pub struct SlotSourceInput {
 pub(crate) struct SlotFilter {
     pub range: std::ops::Range<usize>,
     pub tag: Tag,
-    pub predicate: std::sync::Arc<mc_bamboo_loot::ItemPredicate>,
+    pub operation: SlotOperation,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SlotOperation {
+    Match(std::sync::Arc<mc_bamboo_loot::ItemPredicate>),
+    Limit(usize),
 }
 
 impl PartialEq for SlotFilter {
@@ -450,37 +456,50 @@ impl SlotSourceInput {
         if self.filters.is_empty() {
             return std::borrow::Cow::Borrowed(&self.ids);
         }
-        std::borrow::Cow::Owned(
-            self.ids
-                .iter()
-                .enumerate()
-                .filter_map(|(index, &id)| {
-                    let stack = stacks.get(&id)?;
-                    let patch = stack.patch();
-                    let source = mc_bamboo_loot::PatchSource {
-                        item: stack.item,
-                        patch: &patch,
-                    };
-                    self.filters
-                        .iter()
-                        .filter(|filter| filter.range.contains(&index))
-                        .all(|filter| {
-                            filter
-                                .predicate
-                                .matches_source(stack.item, stack.count, &source)
-                                .unwrap_or(false)
-                        })
-                        .then_some(id)
-                })
-                .collect(),
-        )
+        // 先过滤无效槽。每个子来源的变换按从内到外的次序执行，空槽也占上限。
+        // Remove invalid slots first. Inner transformations precede outer ones and empty slots count.
+        let mut selected: Vec<_> = self
+            .ids
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, id)| stacks.contains_key(id))
+            .collect();
+        for filter in &self.filters {
+            let mut taken = 0;
+            selected.retain(|(index, id)| {
+                if !filter.range.contains(index) {
+                    return true;
+                }
+                match &filter.operation {
+                    SlotOperation::Limit(limit) => {
+                        taken += 1;
+                        taken <= *limit
+                    }
+                    SlotOperation::Match(predicate) => {
+                        let stack = &stacks[id];
+                        let patch = stack.patch();
+                        let source = mc_bamboo_loot::PatchSource {
+                            item: stack.item,
+                            patch: &patch,
+                        };
+                        predicate
+                            .matches_source(stack.item, stack.count, &source)
+                            .unwrap_or(false)
+                    }
+                }
+            });
+        }
+        std::borrow::Cow::Owned(selected.into_iter().map(|(_, id)| id).collect())
     }
 
     /// 槽位计数时是否也要读取物品。
     ///
     /// Whether counting slots requires reading their items.
     pub fn is_filtered(&self) -> bool {
-        !self.filters.is_empty()
+        self.filters
+            .iter()
+            .any(|filter| matches!(filter.operation, SlotOperation::Match(_)))
     }
 }
 

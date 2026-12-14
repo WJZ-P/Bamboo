@@ -316,10 +316,16 @@ public final class LootOracle {
                 count++;
                 continue;
             }
-            LootParams params = new LootParams.Builder(world.level)
+            var builder = new LootParams.Builder(world.level)
                     .withParameter(LootContextParams.ORIGIN, Vec3.ZERO)
-                    .withParameter(LootContextParams.THIS_ENTITY, scenario.has("player") ? player : entity)
-                    .create(LootContextParamSets.CHEST);
+                    .withParameter(LootContextParams.THIS_ENTITY, scenario.has("player") ? player : entity);
+            boolean slots = scenario.has("container");
+            if (slots) {
+                var container = new net.minecraft.world.SimpleContainer(
+                        new ItemStack(Items.STONE, 2), ItemStack.EMPTY, new ItemStack(Items.DIAMOND, 3));
+                builder.withParameter(LootContextParams.CONTAINER, container);
+            }
+            LootParams params = builder.create(slots ? LootContextParamSets.COMMAND_SLOT_SOURCE : LootContextParamSets.CHEST);
             Item item = BuiltInRegistries.ITEM.getValue(Identifier.parse(scenario.get("item").getAsString()));
             var modifier = LootItemFunctions.DIRECT_CODEC.parse(ops, scenario.get("modifier"))
                     .getOrThrow(message -> new IllegalArgumentException(name + ": " + message));
@@ -330,6 +336,15 @@ public final class LootOracle {
                 ItemStack output = modifier.apply(new ItemStack(item), context);
                 JsonObject line = new JsonObject();
                 line.addProperty("kind", "function");
+                if (slots) {
+                    var source = scenario.getAsJsonObject("modifier").getAsJsonArray("entries")
+                            .get(0).getAsJsonObject().get("slot_source");
+                    var collection = net.minecraft.world.item.slot.SlotSources.DIRECT_CODEC
+                            .parse(ops, source).getOrThrow().provide(context);
+                    JsonArray counts = new JsonArray();
+                    collection.itemCopies().forEach(stack -> counts.add(stack.getCount()));
+                    line.add("slot_counts", counts);
+                }
                 line.addProperty("scenario", name);
                 line.addProperty("seed", Long.toString(caseSeed));
                 line.addProperty("nextLong", Long.toString(context.getRandom().nextLong()));

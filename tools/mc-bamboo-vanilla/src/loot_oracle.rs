@@ -92,6 +92,8 @@ struct Line {
     #[serde(default)]
     custom_snbt: Option<String>,
     #[serde(default)]
+    slot_counts: Option<Vec<i32>>,
+    #[serde(default)]
     block: Option<String>,
     #[serde(default)]
     state: u32,
@@ -453,6 +455,42 @@ impl Report {
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
         params.level = Some(world);
+        let slots;
+        if let Some(expected) = &case.slot_counts {
+            use mc_bamboo_command::{ArgumentType, StringReader};
+            use mc_bamboo_protocol::item::ItemStack;
+            let source = &scenario.modifier["entries"][0]["slot_source"];
+            let input = source
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| source.to_string());
+            let mut reader = StringReader::new(&input);
+            let parsed = world
+                .loot_data()
+                .scope(|| ArgumentType::SlotSource.parse(&mut reader))
+                .map_err(|e| format!("container source {e:?}"))?;
+            let mc_bamboo_command::Value::SlotSource(source) = parsed else {
+                return Err("missing container source".into());
+            };
+            let contents = BTreeMap::from([
+                (0, ItemStack::new(items::STONE, 2)),
+                (1, ItemStack::empty()),
+                (2, ItemStack::new(items::DIAMOND, 3)),
+            ]);
+            let counts: Vec<_> = source
+                .matching_ids(&contents)
+                .iter()
+                .filter_map(|id| contents.get(id).map(|stack| stack.count))
+                .collect();
+            if counts != *expected {
+                return Err(format!("slot counts {counts:?} vs {expected:?}"));
+            }
+            slots = contents
+                .values()
+                .map(LootStack::from_game_stack)
+                .collect::<Vec<_>>();
+            params.container_slots = Some(&slots);
+        }
         let context = LootContext::new(&params, &random);
         let output = modifier
             .apply(LootStack::new(item, 1), &context)
