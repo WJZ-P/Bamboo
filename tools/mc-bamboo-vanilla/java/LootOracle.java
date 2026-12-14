@@ -335,6 +335,10 @@ public final class LootOracle {
                 line.addProperty("nextLong", Long.toString(context.getRandom().nextLong()));
                 line.addProperty("toolItem", BuiltInRegistries.ITEM.getId(output.getItem()));
                 line.addProperty("toolCount", output.getCount());
+                var custom = output.get(DataComponents.CUSTOM_DATA);
+                if (custom != null) {
+                    line.addProperty("custom_snbt", custom.copyTag().toString());
+                }
                 line.add("patch", DataComponentPatch.CODEC.encodeStart(ops, output.getComponentsPatch()).getOrThrow());
                 OUT.println(line);
                 count++;

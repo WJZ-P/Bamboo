@@ -58,6 +58,10 @@ pub fn with_packs<T>(
     // the current thread the way the world thread does.
     let _bound = global.packs.data.bind();
     let mut region = Region::new(2, 20, false);
+    global.command_storage.set(
+        "minecraft:oracle",
+        Tag::Compound(vec![("Counter".to_owned(), Tag::Long(4_294_967_301))]),
+    );
     global.publish(&mut region);
     let recipes = region.global.data.recipe_source();
     Ok(evaluate(

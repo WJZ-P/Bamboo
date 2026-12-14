@@ -90,6 +90,8 @@ struct Line {
     #[serde(default)]
     patch: BTreeMap<String, Value>,
     #[serde(default)]
+    custom_snbt: Option<String>,
+    #[serde(default)]
     block: Option<String>,
     #[serde(default)]
     state: u32,
@@ -455,6 +457,24 @@ impl Report {
         let output = modifier
             .apply(LootStack::new(item, 1), &context)
             .map_err(|error| error.to_string())?;
+        if let Some(text) = &case.custom_snbt {
+            let mut expected = mc_bamboo_nbt::parse_snbt(text).map_err(|e| e.to_string())?;
+            let patch = mc_bamboo_game::loot_stack(&output).patch();
+            let Some(ComponentValue::CustomData(data)) =
+                patch.get(registries::data_component_type::CUSTOM_DATA)
+            else {
+                return Err("missing assembled custom_data".into());
+            };
+            let mut actual = Tag::Compound(data.clone());
+            sort_custom_keys(&mut expected);
+            sort_custom_keys(&mut actual);
+            if expected != actual {
+                return Err(format!(
+                    "assembled custom_data {:?} vs {:?}",
+                    actual, expected
+                ));
+            }
+        }
         if self.break_function_rng && case.scenario == "set_random_dyes" {
             let _ = random.next_long();
         }
@@ -1306,5 +1326,20 @@ impl LootContainer for SlotContainer {
 
     fn set_slot(&mut self, slot: usize, stack: LootStack) {
         self.slots[slot] = stack;
+    }
+}
+
+// 复合标签的键序不参与相等比较，列表顺序和每个标签的类型都参与。
+// Compound key order is immaterial. List order and all tag types are significant.
+fn sort_custom_keys(tag: &mut Tag) {
+    match tag {
+        Tag::Compound(entries) => {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (_, child) in entries {
+                sort_custom_keys(child);
+            }
+        }
+        Tag::List(values) => values.iter_mut().for_each(sort_custom_keys),
+        _ => {}
     }
 }

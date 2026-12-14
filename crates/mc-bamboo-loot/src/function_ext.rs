@@ -26,11 +26,10 @@ use crate::json::{
     array, field, i32_value, invalid, object, opt_bool, opt_i32, opt_string, required, string,
 };
 use crate::number::{parse_float_provider, parse_int_provider};
-use crate::stack::LootStack;
+use crate::stack::{CUSTOM_DATA, LootStack};
 use crate::{LootError, Result};
 
 // 组件名字集中放在这里，避免拼错。
-const CUSTOM_DATA: &str = "minecraft:custom_data";
 const ATTRIBUTE_MODIFIERS: &str = "minecraft:attribute_modifiers";
 const CUSTOM_NAME: &str = "minecraft:custom_name";
 const LORE: &str = "minecraft:lore";
@@ -240,7 +239,10 @@ pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
                     .map_err(|error| invalid(format!("set_custom_data tag: {error}")))?
             } else {
                 object(tag, "set_custom_data tag")?;
-                json_to_compound(Some(tag))
+                let Tag::Compound(entries) = crate::json_to_tag(tag) else {
+                    return Err(invalid("expected compound custom data"));
+                };
+                entries
             };
             Extended::SetCustomData(Tag::Compound(entries))
         }
@@ -338,7 +340,7 @@ pub fn run(
             if let Tag::Compound(entries) = tag {
                 merge_compound(&mut merged, entries);
             }
-            stack.set_component(CUSTOM_DATA, tag_to_json(&Tag::Compound(merged)));
+            stack.set_custom_data(&Tag::Compound(merged));
         }
         Extended::SetAttributes { modifiers, replace } => {
             let mut list = if *replace {
@@ -508,7 +510,7 @@ pub fn run(
                 }
             }
             if let Some(target) = target {
-                stack.set_component(CUSTOM_DATA, tag_to_json(&target));
+                stack.set_custom_data(&target);
             }
         }
         Extended::SetBannerPattern { patterns, append } => {
@@ -1148,6 +1150,9 @@ fn tag_to_json(tag: &Tag) -> Value {
 }
 
 fn json_to_compound(value: Option<&Value>) -> Vec<(String, Tag)> {
+    if let Some(text) = value.and_then(Value::as_str) {
+        return mc_bamboo_nbt::parse_snbt_compound(text).unwrap_or_default();
+    }
     match value.and_then(Value::as_object) {
         Some(map) => map
             .iter()
