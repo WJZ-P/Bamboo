@@ -3173,3 +3173,57 @@ fn loot_names_and_lore_resolve_scores_and_self_in_player_context() {
         Some(vec![score])
     );
 }
+
+#[test]
+fn locate_poi_reads_saved_columns_without_loading_or_shadowing_live_changes() {
+    use mc_bamboo_core::{BlockPos, DimId};
+    use mc_bamboo_storage::{
+        anvil::{RegionCompression, RegionFile, RegionPos},
+        world_dir::WorldDir,
+    };
+    use mc_bamboo_world::poi::PoiStore;
+
+    let root = Packs::new("locate-poi");
+    let mut world = harness(&[], &[]);
+    world.global.packs =
+        PackState::open(Some(root.0.join("datapacks")), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let origin = BlockPos::containing(world.region.players[&world.id].position());
+    let kind = mc_bamboo_data::poi::poi_type_id("minecraft:home").unwrap();
+    let save = |pos: BlockPos| {
+        let mut poi = PoiStore::new();
+        let chunk = pos.chunk();
+        poi.install_chunk(chunk, None);
+        assert!(poi.add(pos, kind));
+        let bytes = crate::chunk_codec::encode_poi(Some(&poi.take_column(chunk))).unwrap();
+        let directory = WorldDir::new(&root.0).poi_dir(DimId::Overworld);
+        RegionFile::open(
+            directory.join(RegionPos::of(chunk).file_name()),
+            &directory,
+            RegionCompression::Zlib,
+        )
+        .unwrap()
+        .write(chunk, Some(&bytes), 0)
+        .unwrap();
+    };
+    let edge = origin.offset(256, 0, 0);
+    let west = origin.offset(-64, 0, 0);
+    save(edge);
+    save(west);
+    save(origin.offset(0, 1, -256));
+    let east = origin.offset(64, 0, 0);
+    world.region.poi.install_chunk(east.chunk(), None);
+    world.region.poi.add(east, kind);
+    world.run("locate poi minecraft:home");
+    assert_eq!(world.count(&format!("/tp @s {} ~ {}", west.x, west.z)), 1);
+    assert!(!world.region.poi.is_chunk_loaded(west.chunk()));
+    world.region.poi.install_chunk(west.chunk(), None);
+    world.run("locate poi minecraft:home");
+    assert_eq!(world.count(&format!("/tp @s {} ~ {}", east.x, east.z)), 1);
+    world.region.poi.remove(east);
+    world.run("execute store result score #distance x run locate poi #minecraft:village");
+    assert_eq!(world.score("#distance"), Some(256));
+    world.region.poi.install_chunk(edge.chunk(), None);
+    world.run("locate poi minecraft:home");
+    assert_eq!(world.count("commands.locate.poi.not_found"), 1);
+}
