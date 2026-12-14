@@ -122,7 +122,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
                 "{selected}{}",
                 if weather.is_some() { " (storm)" } else { "" }
             );
-            let command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
+            let mut command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
+            if weather.is_some() {
+                command.arg("--weather");
+            }
             mc_bamboo_game::loot_world_samples::with_packs(
                 root,
                 &config,
@@ -133,7 +136,6 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
                         root,
                         selected,
                         &fixture.join(cases),
-                        weather.is_some(),
                         world,
                         recipes,
                         views,
