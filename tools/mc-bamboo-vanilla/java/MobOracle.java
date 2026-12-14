@@ -4908,6 +4908,15 @@ public final class MobOracle {
             chicken.mob(7, 0.5, 64.0, 0.5, 0.0F, 47L, 0);
             chicken.mob(5, 8.5, 64.0, 0.5, 0.0F, 48L, 0);
             scenes.add(chicken);
+            for (boolean rabbit : new boolean[] {true, false}) {
+                Scene pickup = new Scene(rabbit ? "fox_prey_rabbit" : "fox_prey_chicken").ticks(350).drops();
+                pickup.foxHunts = true;
+                Scenes.ground(pickup, 15);
+                long seed = rabbit ? 43L : 41L;
+                pickup.mob(7, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+                pickup.mob(rabbit ? 6 : 5, rabbit ? 9.5 : 8.5, 64.0, 0.5, 0.0F, seed + 1, 0);
+                scenes.add(pickup);
+            }
         }
     }
 
@@ -41642,7 +41651,11 @@ public final class MobOracle {
         level.bornInIdOrder = bornInIdOrder;
         // 新生幼崽的随机源要从场景的种子源接着取，不然官方用 `System.nanoTime()` 起的随机源。
         // Newborns draw their random from the scene's seed source, not a nanoTime-seeded one.
-        if (bornInIdOrder) level.dropUuids = true;
+        boolean foxPrey = scene.name.startsWith("fox_prey_");
+        if (bornInIdOrder || foxPrey) level.dropUuids = true;
+        int firstDrop = -1;
+        int firstTake = -1;
+        var preyDrops = foxPrey ? new ArrayList<net.minecraft.world.entity.item.ItemEntity>() : null;
         BORN_BRAIN_SEEDS.clear();
         if (trackOrbs) level.trackOrbs = true;
         level.playersList().addAll(players);
@@ -42104,7 +42117,7 @@ public final class MobOracle {
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
-        level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_")
+        level.compareEquipment = scene.pickupLoot || foxPrey || scene.name.startsWith("fox_stew_")
                 || scene.name.startsWith("drowned_reload_")
                 || scene.name.startsWith("activity_other_hoglin_breed");
         for (double[] ground : scene.groundItems) {
@@ -42615,6 +42628,15 @@ public final class MobOracle {
                     tickMobRiders(mob);
                 }
             }
+            if (foxPrey) {
+                for (var drop : preyDrops) {
+                    if (!drop.isRemoved()) {
+                        drop.commonTick();
+                        drop.tick();
+                    }
+                }
+                if (!takeList.isEmpty() && firstTake == -1) firstTake = tick;
+            }
             // 和独立旋风人场景一样，已发射的风弹从下一刻起在生物之后行动。
             // As in the dedicated breeze cases, tick existing wind charges after the mob.
             for (int i = 0; i < beforeBreeze; i++) {
@@ -42888,6 +42910,11 @@ public final class MobOracle {
                 for (Entity born : level.spawned) {
                     level.reseedBorn(born);
                     spawns.get(tick).add(spawnJson(born));
+                    if (foxPrey && born instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+                        if (firstDrop == -1) firstDrop = tick;
+                        level.tracked.add(drop);
+                        preyDrops.add(drop);
+                    }
                     if (born instanceof net.minecraft.world.entity.item.ItemEntity drop
                             && drop.getItem().is(Items.SLIME_BALL)) {
                         slimeBalls += drop.getItem().getCount();
@@ -43142,6 +43169,10 @@ public final class MobOracle {
                     || rabbit.hasCustomName() != evil) {
                 throw new IllegalStateException(scene.name + " failed to exercise the variant");
             }
+        }
+        if (foxPrey && (!mobs.get(1).isDeadOrDying() || firstDrop < 0 || firstTake < firstDrop + 10
+                || mobs.get(0).getMainHandItem().isEmpty())) {
+            throw new AssertionError(scene.name + " drop=" + firstDrop + " take=" + firstTake + " mouth=" + mobs.get(0).getMainHandItem());
         }
         if (scene.name.startsWith("fox_stew_")) {
             ItemStack held = mobs.get(0).getMainHandItem();

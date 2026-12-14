@@ -3673,6 +3673,7 @@ impl Report {
             &[
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
+                ("fox_freeze", "fox_prey_"),
                 ("frog_drop", "frog_tongue_"),
                 ("loaded_columns", "enderman_day_unloaded"),
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
@@ -3830,6 +3831,7 @@ impl Report {
                 compare_equipment: case.pickup_loot
                     || case.name.starts_with("drowned_reload_")
                     || case.name.starts_with("fox_stew_")
+                    || case.name.starts_with("fox_prey_")
                     || case.name.starts_with("activity_other_hoglin_breed"),
                 player_sleep: None,
                 trial_spawner_omen: (false, None),
@@ -5388,7 +5390,11 @@ impl Report {
                     }
                 }
             }
-            freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            if !case.name.starts_with("fox_prey_")
+                || self.break_test.as_deref() == Some("fox_freeze")
+            {
+                freeze_born_items(&mut level, &mut ticks, &spawn_public);
+            }
             // 新生成的掉落物和经验球在假世界里不 tick，忽略它们自己发的游戏事件。
             // New drops and orbs do not tick in the fixture, so omit events they emit themselves.
             born_items.extend(
