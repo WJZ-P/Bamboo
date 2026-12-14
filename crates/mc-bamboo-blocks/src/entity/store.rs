@@ -1672,7 +1672,7 @@ impl std::hash::Hasher for SectionHasher {
 #[derive(Debug, Clone)]
 enum SectionRows {
     Inline { len: u8, items: [usize; 8] },
-    Heap(Vec<usize>),
+    Heap { rows: Vec<usize>, types: u64 },
 }
 
 impl Default for SectionRows {
@@ -1689,7 +1689,7 @@ impl SectionRows {
     fn as_slice(&self) -> &[usize] {
         match self {
             Self::Inline { len, items } => &items[..usize::from(*len)],
-            Self::Heap(rows) => rows.as_slice(),
+            Self::Heap { rows, .. } => rows.as_slice(),
         }
     }
 
@@ -1703,7 +1703,22 @@ impl SectionRows {
         self.len() == 0
     }
 
-    fn insert(&mut self, row: usize) {
+    // 只用来证明某类型不在段里。碰撞和离场留下的位只会多查，命中仍要逐行核实。
+    // Only prove absence. Collisions and stale bits after removal just cause an extra scan.
+    fn type_bit(kind: i32) -> u64 {
+        1u64.wrapping_shl(kind as u32)
+    }
+
+    fn candidates(&self, filter: Option<&[i32]>) -> &[usize] {
+        if let (Self::Heap { types, .. }, Some(kinds)) = (self, filter)
+            && kinds.iter().all(|&kind| types & Self::type_bit(kind) == 0)
+        {
+            return &[];
+        }
+        self.as_slice()
+    }
+
+    fn insert(&mut self, row: usize, boxes: &[RowBox]) {
         match self {
             Self::Inline { len, items } => {
                 let count = usize::from(*len);
@@ -1717,10 +1732,14 @@ impl SectionRows {
                     let mut heap = Vec::with_capacity(16);
                     heap.extend_from_slice(items);
                     heap.push(row);
-                    *self = Self::Heap(heap);
+                    let types = heap
+                        .iter()
+                        .fold(0, |mask, &i| mask | Self::type_bit(boxes[i].entity_type));
+                    *self = Self::Heap { rows: heap, types };
                 }
             }
-            Self::Heap(rows) => {
+            Self::Heap { rows, types } => {
+                *types |= Self::type_bit(boxes[row].entity_type);
                 if !rows.contains(&row) {
                     rows.push(row);
                 }
@@ -1738,7 +1757,7 @@ impl SectionRows {
                     *len = last as u8;
                 }
             }
-            Self::Heap(rows) => {
+            Self::Heap { rows, .. } => {
                 if let Some(pos) = rows.iter().position(|&item| item == row) {
                     rows.swap_remove(pos);
                 }
@@ -2406,13 +2425,7 @@ impl EntityStore {
                 self.note_entity_change(now.0);
             }
         }
-        let new_box = new.public.bounding_box();
-        let new_sections = section_range(&new_box);
-        if old_sections != new_sections {
-            self.grid_remove_range(row, old_sections);
-            self.grid_insert_range(row, new_sections);
-        }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.update_grid(row, &new.public, Some(old_sections));
         self.slots[row] = Some(new);
         Some(result)
     }
@@ -2835,7 +2848,7 @@ impl EntityStore {
             };
             if first == last {
                 if let Some(rows) = self.grid.get(&first) {
-                    let slice = rows.as_slice();
+                    let slice = rows.candidates(types);
                     note_grid_rows_read(slice.len());
                     for &row in slice {
                         consider(row, &mut scratch.found);
@@ -2916,7 +2929,7 @@ impl EntityStore {
             };
             if first == last {
                 if let Some(rows) = self.grid.get(&first) {
-                    let slice = rows.as_slice();
+                    let slice = rows.candidates(types);
                     note_grid_rows_read(slice.len());
                     for &row in slice {
                         consider(row, &mut scratch.found);
@@ -3031,13 +3044,7 @@ impl EntityStore {
                 self.note_entity_change(now.0);
             }
         }
-        let new_box = new.public.bounding_box();
-        let new_sections = section_range(&new_box);
-        if old_sections != new_sections {
-            self.grid_remove_range(row, old_sections);
-            self.grid_insert_range(row, new_sections);
-        }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.update_grid(row, &new.public, Some(old_sections));
         self.slots[row] = Some(new);
     }
 
@@ -3346,9 +3353,7 @@ impl EntityStore {
         self.remember_row(row.public.uid, row_index);
         self.index.insert(row.public.uid, row_index);
         self.chunk_index_add(row.public.uid, row.public.chunk_position());
-        let bounds = row.public.bounding_box();
-        self.grid_insert_range(row_index, section_range(&bounds));
-        self.boxes[row_index] = RowBox::of(&row.public, bounds);
+        self.update_grid(row_index, &row.public, None);
         self.slots[row_index] = Some(row);
     }
 
@@ -3408,11 +3413,30 @@ impl EntityStore {
         &self.boxes[row]
     }
 
-    fn grid_insert_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+    fn update_grid(&mut self, row: usize, public: &EntityPublic, previous: Option<SectionRange>) {
+        let bounds = public.bounding_box();
+        let sections = section_range(&bounds);
+        let old_type = self.boxes[row].entity_type;
+        self.boxes[row] = RowBox::of(public, bounds);
+        if previous != Some(sections) {
+            if let Some(old) = previous {
+                self.grid_remove_range(row, old);
+            }
+            self.grid_insert_range(row, sections);
+        } else if old_type != self.boxes[row].entity_type {
+            // 同段转化也要补新类型的位。 / Record the new type even for a conversion in place.
+            self.grid_insert_range(row, sections);
+        }
+    }
+
+    fn grid_insert_range(&mut self, row: usize, (first, last): SectionRange) {
         for x in first.0..=last.0 {
             for y in first.1..=last.1 {
                 for z in first.2..=last.2 {
-                    self.grid.entry((x, y, z)).or_default().insert(row);
+                    self.grid
+                        .entry((x, y, z))
+                        .or_default()
+                        .insert(row, &self.boxes);
                 }
             }
         }
@@ -3422,7 +3446,7 @@ impl EntityStore {
         self.grid_remove_range(row, section_range(&self.cached_box(row, public)));
     }
 
-    fn grid_remove_range(&mut self, row: usize, (first, last): ((i32, i32, i32), (i32, i32, i32))) {
+    fn grid_remove_range(&mut self, row: usize, (first, last): SectionRange) {
         for x in first.0..=last.0 {
             for y in first.1..=last.1 {
                 for z in first.2..=last.2 {
@@ -4038,16 +4062,11 @@ impl EntityStore {
     }
 
     fn install_row(&mut self, row: usize, new: EntityRow, previous_bounds: Option<Aabb>) {
-        let new_box = new.public.bounding_box();
-        let old_sections = previous_bounds.as_ref().map(section_range);
-        let new_sections = section_range(&new_box);
-        if old_sections != Some(new_sections) {
-            if let Some(old_sections) = old_sections {
-                self.grid_remove_range(row, old_sections);
-            }
-            self.grid_insert_range(row, new_sections);
-        }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.update_grid(
+            row,
+            &new.public,
+            previous_bounds.as_ref().map(section_range),
+        );
         self.slots[row] = Some(new);
     }
 
@@ -5126,6 +5145,8 @@ fn preserved_chunk(tag: &Tag) -> ChunkPos {
     let [x, _, z] = crate::archive::tag::vec3(tag, "Pos", [0.0; 3]);
     ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4)
 }
+
+type SectionRange = ((i32, i32, i32), (i32, i32, i32));
 
 /// [`EntityStore::for_each_grid_section_in`] 的访问回调：段键和这一段登记的行。
 ///
@@ -6610,6 +6631,38 @@ mod grid_box_tests {
         }
         found.sort_unstable();
         found.into_iter().map(|(_, uid)| uid).collect()
+    }
+
+    #[test]
+    fn dense_section_type_filter_follows_replacements_and_reused_rows() {
+        use mc_bamboo_data::registries::entity_type as ids;
+        let mut store = EntityStore::new();
+        let at = Vec3::new(8.0, 65.0, 8.0);
+        let area = Aabb::new(7.0, 64.0, 7.0, 9.0, 70.0, 9.0);
+        let first = store.spawn(Entity::cow(at));
+        for _ in 0..8 {
+            store.spawn(Entity::cow(at));
+        }
+        let query = |store: &EntityStore, types: &[i32]| {
+            let mut got = Vec::new();
+            store.for_each_of_types_in(area, types, &mut |e| got.push(e.uid));
+            got
+        };
+        assert_eq!(
+            rows_read(|| assert!(query(&store, &[ids::MINECART]).is_empty())),
+            0
+        );
+        assert!(query(&store, &[ids::COW + 64]).is_empty());
+        let mut entity = store.take(first).unwrap();
+        entity.kind = Entity::zombie(at).kind;
+        store.put(entity);
+        assert_eq!(query(&store, &[ids::ZOMBIE]), [first]);
+        let item = store.spawn(Entity::ground_item(at, ItemStack::new(1, 1)));
+        assert_eq!(query(&store, &[ids::ITEM, ids::ZOMBIE]), [first, item]);
+        store.remove(item);
+        let orb = store.spawn(Entity::experience_orb(at, 1));
+        assert_eq!(query(&store, &[ids::ITEM, ids::EXPERIENCE_ORB]), [orb]);
+        assert_eq!(query(&store, &[ids::COW]).len(), 8);
     }
 
     fn rows_read(read: impl FnOnce()) -> usize {
