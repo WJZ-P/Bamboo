@@ -25,6 +25,9 @@ pub struct ScopeRow {
     /// 独占墙钟纳秒（含被别的进程抢走的时间）。
     /// Exclusive wall-clock nanoseconds (including time lost to preemption).
     pub nanos: u64,
+    /// 独占退休指令数。只有安装了计数器的线程参与。
+    /// Exclusive retired instructions on threads with a counter installed.
+    pub instructions: u64,
     /// 分配次数（`alloc` / `alloc_zeroed` / `realloc` 各算一次）。
     /// Allocation calls (`alloc`, `alloc_zeroed` and `realloc` each count once).
     pub allocs: u64,
@@ -53,6 +56,7 @@ mod imp {
     struct Counters {
         calls: AtomicU64,
         nanos: AtomicU64,
+        instructions: AtomicU64,
         allocs: AtomicU64,
         bytes: AtomicU64,
     }
@@ -62,6 +66,7 @@ mod imp {
         Counters {
             calls: AtomicU64::new(0),
             nanos: AtomicU64::new(0),
+            instructions: AtomicU64::new(0),
             allocs: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
         }
@@ -74,6 +79,8 @@ mod imp {
         /// 当前最内层作用域；分配器只读这一个 `Cell`，不会重入别的线程本地状态。
         /// The innermost scope; the allocator reads only this `Cell`.
         static CURRENT: Cell<u16> = const { Cell::new(0) };
+        static INSTRUCTIONS: Cell<Option<fn() -> u64>> = const { Cell::new(None) };
+        static PREVIOUS: Cell<u64> = const { Cell::new(0) };
         static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
         /// 每层记 `(外层作用域, 本层序号)`；序号让晚丢的守卫认得出自己那层还在不在。
         /// Each level keeps `(enclosing scope, serial)`; the serial lets a guard
@@ -114,8 +121,22 @@ mod imp {
         })
     }
 
+    /// 给当前线程安装单调计数器。进程计数器只适用于单线程基准。
+    /// Install a monotonic counter on this thread. Process counters require a single-threaded run.
+    pub fn set_instruction_counter(counter: Option<fn() -> u64>) {
+        INSTRUCTIONS.set(counter);
+        PREVIOUS.set(counter.map_or(0, |read| read()));
+    }
+
     fn charge(now: Instant) {
         let current = CURRENT.with(Cell::get);
+        if let Some(read) = INSTRUCTIONS.get() {
+            let count = read();
+            let delta = count.saturating_sub(PREVIOUS.replace(count));
+            COUNTERS[usize::from(current)]
+                .instructions
+                .fetch_add(delta, Ordering::Relaxed);
+        }
         if let Some(since) = SINCE.with(|since| since.replace(Some(now))) {
             let nanos = now.duration_since(since).as_nanos() as u64;
             COUNTERS[usize::from(current)]
@@ -262,9 +283,12 @@ mod imp {
         for counters in &COUNTERS {
             counters.calls.store(0, Ordering::Relaxed);
             counters.nanos.store(0, Ordering::Relaxed);
+            counters.instructions.store(0, Ordering::Relaxed);
             counters.allocs.store(0, Ordering::Relaxed);
             counters.bytes.store(0, Ordering::Relaxed);
         }
+        SINCE.set(None);
+        set_instruction_counter(INSTRUCTIONS.get());
         ENABLED.store(true, Ordering::Relaxed);
     }
 
@@ -290,6 +314,7 @@ mod imp {
                     .unwrap_or_else(|| "(no scope)".to_owned()),
                 calls: counters.calls.load(Ordering::Relaxed),
                 nanos: counters.nanos.load(Ordering::Relaxed),
+                instructions: counters.instructions.load(Ordering::Relaxed),
                 allocs: counters.allocs.load(Ordering::Relaxed),
                 bytes: counters.bytes.load(Ordering::Relaxed),
             };
@@ -353,6 +378,9 @@ mod imp {
     }
 }
 
+#[cfg(feature = "scope-profile")]
+pub use imp::set_instruction_counter;
+
 pub use imp::{
     Scope, disable, note_alloc, phase, reset, scope, scope_with_prefix, set_thread_prefix, snapshot,
 };
@@ -373,23 +401,33 @@ mod tests {
     /// assertion lives in this one test and the names are used nowhere else.
     #[test]
     fn scopes_record_calls_allocations_and_survive_out_of_order_drops() {
+        thread_local! {
+            static TICKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        set_instruction_counter(Some(|| TICKS.get()));
         reset();
         {
             let _outer = scope("test.outer");
             note_alloc(10);
+            TICKS.set(13);
             {
                 let _inner = scope_with_prefix("test.", "inner");
                 note_alloc(7);
                 note_alloc(5);
+                TICKS.set(21);
             }
             // 回到外层以后的分配又记在外层上。
             // Allocations after the inner scope ends belong to the outer one again.
             note_alloc(1);
+            TICKS.set(24);
         }
         let outer = row("test.outer").expect("outer scope recorded");
         assert_eq!((outer.calls, outer.allocs, outer.bytes), (1, 2, 11));
         let inner = row("test.inner").expect("inner scope recorded");
         assert_eq!((inner.calls, inner.allocs, inner.bytes), (1, 2, 12));
+
+        assert_eq!((outer.instructions, inner.instructions), (16, 8));
+        set_instruction_counter(None);
 
         // 外层先丢：里层的守卫晚丢时不能把别的层截掉。
         // Outer dropped first: the inner guard dropped late must not pop anything else.

@@ -67,6 +67,13 @@ const SURFACE_OFFSETS: [[i32; 2]; 13] = [
     [1, 1],
 ];
 
+#[derive(Clone, Copy, Default)]
+struct Candidate {
+    index: usize,
+    height: i32,
+    horizontal_squared: i32,
+}
+
 /// `Aquifer.NoiseBasedAquifer` 的区块级状态。
 pub struct Aquifer<'a> {
     /// `None` 对应 `Aquifer.createDisabled`：维度没有 `aquifers` 配置（下界）。
@@ -89,6 +96,8 @@ pub struct Aquifer<'a> {
     /// 计算过的格子：`aquiferCache` 和 `aquiferLocationCache`。
     status: Vec<Option<FluidStatus>>,
     locations: Vec<i64>,
+    candidate_key: Option<(i32, i32, i32)>,
+    candidates: [Candidate; 12],
     /// `surfaceLevel` 的 (x, z) → 高度，按 quart 格缓存。
     surface_levels: HashMap<i64, i32>,
     /// 高于这个 y 就不采样含水层，直接用全局流体规则。
@@ -140,6 +149,8 @@ impl<'a> Aquifer<'a> {
             grid_size_z,
             status: vec![None; cells],
             locations: vec![LOCATION_EMPTY; cells],
+            candidate_key: None,
+            candidates: [Candidate::default(); 12],
             surface_levels: HashMap::new(),
             skip_sampling_above_y: 0,
             should_schedule_fluid_update: false,
@@ -184,6 +195,8 @@ impl<'a> Aquifer<'a> {
             grid_size_z: 0,
             status: Vec::new(),
             locations: Vec::new(),
+            candidate_key: None,
+            candidates: [Candidate::default(); 12],
             surface_levels: HashMap::new(),
             skip_sampling_above_y: 0,
             should_schedule_fluid_update: false,
@@ -197,7 +210,20 @@ impl<'a> Aquifer<'a> {
         self.skip_sampling_above_y
     }
 
+    /// 连续方块列中需要调用含水层的底部行数。再往上只可能是默认方块或空气。
+    /// Number of bottom rows needing the aquifer in a unit-step column. Higher rows are solid or air.
+    pub(super) fn substance_rows(&self, min_y: i32, height: i32) -> usize {
+        let dry_from = if self.disabled {
+            self.sea_level
+        } else {
+            self.sea_level
+                .max(self.skip_sampling_above_y.saturating_add(1))
+        };
+        dry_from.saturating_sub(min_y).clamp(0, height) as usize
+    }
+
     /// `computeSubstance(x, y, z, density)`：`null` 表示用维度的默认方块（石头）。
+    #[inline]
     pub fn compute_substance(
         &mut self,
         context: &mut Context,
@@ -226,21 +252,16 @@ impl<'a> Aquifer<'a> {
             return Some(self.default_lava);
         }
 
+        self.sample_grid(context, x, y, z, density)
+    }
+
+    // 同列且处在同一个垂直网格内时，12 个候选只需更新垂直距离。
+    // In one column and vertical cell only the vertical distances change.
+    fn prepare_candidates(&mut self, x: i32, grid_y: i32, z: i32) {
+        self.candidate_key = Some((x, grid_y, z));
         let grid_x = grid_x(x - 5);
-        let grid_y = grid_y(y + 1);
         let grid_z = grid_z(z - 5);
-        // 四个最近的格子，按到 (x,y,z) 的平方距离排序；等距时按官方的插入顺序。
-        let mut distances = [i32::MAX; 4];
-        let mut indices = [0usize; 4];
-        const NO_STATUS: [FluidStatus; 4] = [FluidStatus {
-            level: 0,
-            fluid: Fluid::Water,
-            water: 0,
-            lava: 0,
-            air: 0,
-        }; 4];
-        let mut fluids = NO_STATUS;
-        // 官方是 x: 0..1、y: -1..1、z: 0..1 一共 12 个候选格子，不是 27 个。
+        let mut slot = 0;
         for dx in 0..=1 {
             for dy in -1..=1 {
                 for dz in 0..=1 {
@@ -248,6 +269,9 @@ impl<'a> Aquifer<'a> {
                     let index = self.index(cx, cy, cz);
                     let location = self.locations[index];
                     let (px, py, pz) = if location == LOCATION_EMPTY {
+                        // 首次使用原始坐标，此后从压缩位置解码，越界坐标可能截断。
+                        // The first visit uses raw coordinates. Packed positions can truncate them.
+                        self.candidate_key = None;
                         let random = self.positional.at(cx, cy, cz);
                         let px = from_grid_x(cx, random.next_int(10));
                         let py = from_grid_y(cy, random.next_int(9));
@@ -262,42 +286,54 @@ impl<'a> Aquifer<'a> {
                             block_pos_z(location),
                         )
                     };
-                    let (ox, oy, oz) = (px - x, py - y, pz - z);
-                    let distance = ox * ox + oy * oy + oz * oz;
-                    if distance <= distances[0] {
-                        shift4(
-                            &mut indices,
-                            &mut distances,
-                            &mut fluids,
-                            0,
-                            index,
-                            distance,
-                        );
-                    } else if distance <= distances[1] {
-                        shift4(
-                            &mut indices,
-                            &mut distances,
-                            &mut fluids,
-                            1,
-                            index,
-                            distance,
-                        );
-                    } else if distance <= distances[2] {
-                        shift4(
-                            &mut indices,
-                            &mut distances,
-                            &mut fluids,
-                            2,
-                            index,
-                            distance,
-                        );
-                    } else if distance <= distances[3] {
-                        indices[3] = index;
-                        distances[3] = distance;
-                    }
+                    let (ox, oz) = (px - x, pz - z);
+                    self.candidates[slot] = Candidate {
+                        index,
+                        height: py,
+                        horizontal_squared: ox * ox + oz * oz,
+                    };
+                    slot += 1;
                 }
             }
         }
+    }
+
+    fn nearest(&mut self, x: i32, y: i32, z: i32) -> ([usize; 4], [i32; 4]) {
+        let grid_y = grid_y(y + 1);
+        if self.candidate_key != Some((x, grid_y, z)) {
+            self.prepare_candidates(x, grid_y, z);
+        }
+        let mut distances = [i32::MAX; 4];
+        let mut indices = [0usize; 4];
+        // 按 x、y、z 顺序访问，等距时后来的候选排在前面。
+        // Visit in x, y, z order. Later candidates win ties.
+        for candidate in &self.candidates {
+            let oy = candidate.height - y;
+            let distance = candidate.horizontal_squared + oy * oy;
+            let index = candidate.index;
+            if distance <= distances[0] {
+                shift4(&mut indices, &mut distances, 0, index, distance);
+            } else if distance <= distances[1] {
+                shift4(&mut indices, &mut distances, 1, index, distance);
+            } else if distance <= distances[2] {
+                shift4(&mut indices, &mut distances, 2, index, distance);
+            } else if distance <= distances[3] {
+                indices[3] = index;
+                distances[3] = distance;
+            }
+        }
+        (indices, distances)
+    }
+
+    fn sample_grid(
+        &mut self,
+        context: &mut Context,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+    ) -> Option<u32> {
+        let (indices, distances) = self.nearest(x, y, z);
         let first = self.status(context, indices[0]);
         let nearest = similarity(distances[0], distances[1]);
         let fluid = first.at(y);
@@ -770,11 +806,9 @@ fn is_air(state: u32) -> bool {
     state == 0
 }
 
-/// 把第四个格子往后挤一格；`fluids` 是占位，值到用的时候才从缓存取。
 fn shift4(
     indices: &mut [usize; 4],
     distances: &mut [i32; 4],
-    fluids: &mut [FluidStatus; 4],
     at: usize,
     index: usize,
     distance: i32,
@@ -782,8 +816,89 @@ fn shift4(
     for slot in (at + 1..4).rev() {
         indices[slot] = indices[slot - 1];
         distances[slot] = distances[slot - 1];
-        fluids[slot] = fluids[slot - 1];
     }
     indices[at] = index;
     distances[at] = distance;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_columns_begin_above_the_grid_and_at_or_above_sea_level() {
+        let mut aquifer = Aquifer::new_disabled(
+            crate::random::PositionalFactory::Legacy { seed: 73 },
+            63,
+            1,
+            2,
+            0,
+        );
+        aquifer.skip_sampling_above_y = 90;
+        assert_eq!(aquifer.substance_rows(-64, 384), 127);
+        aquifer.disabled = false;
+        assert_eq!(aquifer.substance_rows(-64, 384), 155);
+        assert_eq!(aquifer.substance_rows(91, 17), 0);
+        assert_eq!(aquifer.substance_rows(-64, 32), 32);
+        aquifer.skip_sampling_above_y = 61;
+        assert_eq!(aquifer.substance_rows(-64, 384), 127);
+        let mut context = Context::uncached();
+        for y in [63, 64, 319] {
+            for density in [-1.0, -0.0, 0.0, 0.125] {
+                assert_eq!(
+                    aquifer.compute_substance(&mut context, 0, y, 0, density),
+                    if density > 0.0 { None } else { Some(0) }
+                );
+                assert!(!aquifer.should_schedule_fluid_update());
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_matches_full_distance_sort_across_columns_and_grid_boundaries() {
+        let mut aquifer = Aquifer::new_disabled(
+            crate::random::PositionalFactory::Legacy { seed: 73 },
+            63,
+            1,
+            2,
+            0,
+        );
+        aquifer.min_grid_x = -2;
+        aquifer.min_grid_y = -3;
+        aquifer.min_grid_z = -2;
+        aquifer.grid_size_x = 4;
+        aquifer.grid_size_z = 4;
+        for initial in [LOCATION_EMPTY, 0] {
+            aquifer.locations = vec![initial; 4 * 4 * 7];
+            aquifer.candidate_key = None;
+            for (x, z) in [(-12, -12), (4, 4), (5, 4), (5, 5), (6, 5), (6, 6)] {
+                for y in (-16..=16).rev() {
+                    let (indices, distances) = aquifer.nearest(x, y, z);
+                    let mut all = Vec::new();
+                    for dx in 0..2 {
+                        for dy in -1..=1 {
+                            for dz in 0..2 {
+                                let i = aquifer.index(
+                                    grid_x(x - 5) + dx,
+                                    grid_y(y + 1) + dy,
+                                    grid_z(z - 5) + dz,
+                                );
+                                let pos = aquifer.locations[i];
+                                assert_ne!(pos, LOCATION_EMPTY);
+                                let d = (block_pos_x(pos) - x).pow(2)
+                                    + (block_pos_y(pos) - y).pow(2)
+                                    + (block_pos_z(pos) - z).pow(2);
+                                all.push((d, i));
+                            }
+                        }
+                    }
+                    all.reverse();
+                    all.sort_by_key(|&(distance, _)| distance);
+                    for i in 0..4 {
+                        assert_eq!((distances[i], indices[i]), all[i]);
+                    }
+                }
+            }
+        }
+    }
 }

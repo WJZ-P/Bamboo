@@ -461,13 +461,32 @@ impl<K: SetKey> Bin<K> {
 }
 
 enum Bucket<K> {
+    Empty,
+    Single(K),
     List(Vec<K>),
     Tree(Box<Bin<K>>),
 }
 
 impl<K: SetKey> Bucket<K> {
+    // 单元素桶最常见，第二个键进入同一个桶时才分配链表。
+    // Singletons dominate. Allocate a list only when a second key shares the bin.
+    fn append(&mut self, key: K, hash: u32) {
+        match self {
+            Self::Empty => *self = Self::Single(key),
+            Self::Single(first) => {
+                let mut list = Vec::with_capacity(4);
+                list.extend([*first, key]);
+                *self = Self::List(list);
+            }
+            Self::List(list) => list.push(key),
+            Self::Tree(tree) => tree.insert_node(key, hash),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
+            Self::Empty => 0,
+            Self::Single(_) => 1,
             Self::List(list) => list.len(),
             Self::Tree(tree) => tree.order.len(),
         }
@@ -475,6 +494,8 @@ impl<K: SetKey> Bucket<K> {
 
     fn iter(&self) -> impl Iterator<Item = K> + '_ {
         (0..self.len()).map(|i| match self {
+            Self::Empty => unreachable!(),
+            Self::Single(key) => *key,
             Self::List(list) => list[i],
             Self::Tree(tree) => tree.nodes[tree.order[i]].key,
         })
@@ -482,6 +503,8 @@ impl<K: SetKey> Bucket<K> {
 
     fn contains(&self, key: K) -> bool {
         match self {
+            Self::Empty => false,
+            Self::Single(first) => *first == key,
             Self::List(list) => list.contains(&key),
             Self::Tree(tree) => {
                 let key = Node::new(key, spread(key.hash_code()));
@@ -548,7 +571,7 @@ impl<K: SetKey> JavaSet<K> {
     /// Returns true for a newly inserted key.
     pub fn insert(&mut self, key: K) -> bool {
         if self.buckets.is_empty() {
-            self.buckets = (0..16).map(|_| Bucket::List(Vec::new())).collect();
+            self.buckets = (0..16).map(|_| Bucket::Empty).collect();
         }
         let cap = self.buckets.len();
         let hash = spread(key.hash_code());
@@ -556,17 +579,14 @@ impl<K: SetKey> JavaSet<K> {
         if bucket.contains(key) {
             return false;
         }
-        match bucket {
-            Bucket::Tree(tree) => tree.insert_node(key, hash),
-            Bucket::List(list) => {
-                list.push(key);
-                if list.len() > TREEIFY_THRESHOLD {
-                    if cap >= MIN_TREEIFY_CAPACITY {
-                        *bucket = Bucket::from_half(std::mem::take(list), true);
-                    } else {
-                        self.resize();
-                    }
-                }
+        bucket.append(key, hash);
+        if let Bucket::List(list) = bucket
+            && list.len() > TREEIFY_THRESHOLD
+        {
+            if cap >= MIN_TREEIFY_CAPACITY {
+                *bucket = Bucket::from_half(std::mem::take(list), true);
+            } else {
+                self.resize();
             }
         }
         self.len += 1;
@@ -578,7 +598,7 @@ impl<K: SetKey> JavaSet<K> {
 
     fn resize(&mut self) {
         let cap = self.buckets.len();
-        let new = (0..cap * 2).map(|_| Bucket::List(Vec::new())).collect();
+        let new = (0..cap * 2).map(|_| Bucket::Empty).collect();
         let old = std::mem::replace(&mut self.buckets, new);
         for (i, bucket) in old.into_iter().enumerate() {
             if bucket.len() == 0 {
@@ -594,10 +614,15 @@ impl<K: SetKey> JavaSet<K> {
                 } else {
                     bucket
                 };
+            } else if !tree {
+                for key in bucket.iter() {
+                    let hash = spread(key.hash_code());
+                    self.buckets[i + (hash as usize & cap)].append(key, hash);
+                }
             } else {
                 let (hi, lo): (Vec<_>, Vec<_>) = bucket.iter().partition(|&p| high(p));
                 for (slot, half) in [(i, lo), (i + cap, hi)] {
-                    let treeify = tree && half.len() > UNTREEIFY_THRESHOLD;
+                    let treeify = half.len() > UNTREEIFY_THRESHOLD;
                     self.buckets[slot] = Bucket::from_half(half, treeify);
                 }
             }
@@ -622,6 +647,8 @@ impl<K: SetKey> JavaSet<K> {
             return false;
         };
         match bucket {
+            Bucket::Empty => unreachable!(),
+            Bucket::Single(_) => *bucket = Bucket::Empty,
             Bucket::List(list) => {
                 list.remove(at);
             }
@@ -648,11 +675,17 @@ impl<K: SetKey> JavaSet<K> {
         let bucket = self.buckets.iter_mut().find(|b| b.len() != 0)?;
         self.len -= 1;
         Some(match bucket {
+            Bucket::Empty => unreachable!(),
+            Bucket::Single(key) => {
+                let first = *key;
+                *bucket = Bucket::Empty;
+                first
+            }
             Bucket::List(list) => list.remove(0),
             Bucket::Tree(tree) => {
                 let key = tree.remove_at(0);
                 if tree.order.is_empty() {
-                    *bucket = Bucket::List(Vec::new());
+                    *bucket = Bucket::Empty;
                 }
                 key
             }
@@ -669,5 +702,49 @@ impl<K: SetKey> JavaSet<K> {
     /// Collects the keys in iteration order.
     pub fn to_vec(&self) -> Vec<K> {
         self.iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_chains_preserve_order_on_pop_spill_and_split() {
+        let mut set = JavaSet::<(i32, i32, i32)>::new();
+        let pos = |x| (x, 0, 0);
+        assert!(set.insert(pos(0)));
+        assert_eq!(set.pop_first(), Some(pos(0)));
+        assert!(set.insert(pos(0)));
+        assert!(set.insert(pos(16)));
+        assert_eq!(set.pop_first(), Some(pos(0)));
+        assert!(!set.insert(pos(16)));
+        for x in [32, 48, 64] {
+            assert!(set.insert(pos(x)));
+        }
+        assert_eq!(set.to_vec(), [16, 32, 48, 64].map(pos));
+        set.resize();
+        for x in [32, 64, 16, 48] {
+            assert_eq!(set.pop_first(), Some(pos(x)));
+            assert!(!set.contains(pos(x)));
+        }
+        assert!(set.is_empty());
+        assert_eq!(set.pop_first(), None);
+    }
+
+    #[test]
+    fn removing_a_singleton_or_a_short_chain_entry_keeps_the_rest() {
+        let mut set = JavaSet::<(i32, i32, i32)>::new();
+        let pos = |x| (x, 0, 0);
+        for x in [0, 16, 1] {
+            assert!(set.insert(pos(x)));
+        }
+        assert!(set.remove(pos(1)));
+        assert!(!set.remove(pos(1)));
+        assert!(set.remove(pos(0)));
+        assert_eq!(set.to_vec(), [pos(16)]);
+        assert!(set.insert(pos(1)));
+        assert_eq!(set.to_vec(), [pos(16), pos(1)]);
+        assert_eq!(set.len(), 2);
     }
 }

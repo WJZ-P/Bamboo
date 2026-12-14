@@ -497,6 +497,9 @@ pub struct World {
     /// with their hosts). Pointer-swap exclusive handoff: during a lend window
     /// `master.host` holds a placeholder for that dimension.
     directors: PerDim<Option<crate::director_thread::DirectorRuntime>>,
+    // 保持在最后，等工作线程结束后再回收它们持有的生成缓存。
+    // Keep last so worker pools stop before shared generation entries are released.
+    pub(crate) generation_caches: crate::worldgen_structures::WorldCaches,
 }
 
 impl Drop for World {
@@ -1015,6 +1018,7 @@ impl World {
         if let Some(d) = definitions {
             d.bake(&mut world_gen);
         }
+        let generation_caches = crate::worldgen_structures::WorldCaches::new(&world_gen);
         let staged = !infinite_flat
             && (!world_gen.level_type.is_flat()
                 || world_gen.generate_structures
@@ -1072,7 +1076,10 @@ impl World {
                 tracing::error!(%error, "could not load the world generation data");
             }
             if world_gen.generate_structures {
-                crate::worldgen_structures::warm_up_in_background(&world_gen);
+                crate::worldgen_structures::start_warm_up(
+                    &world_gen,
+                    Some(generation_caches.background()),
+                );
             }
         }
         // 全新世界（没有 level.dat）按官方 `MinecraftServer.setInitialSpawn` 选出生点；
@@ -1194,6 +1201,7 @@ impl World {
                 Islands::new(island)
             },
             directors: PerDim::default(),
+            generation_caches,
         };
         world
             .master

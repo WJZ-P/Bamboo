@@ -86,6 +86,7 @@ struct Generated {
 }
 
 pub(super) struct Search {
+    _caches: Arc<crate::worldgen_structures::CacheOwner>,
     config: WorldGenConfig,
     loaded: BTreeMap<ChunkPos, Option<Tag>>,
     reader: Option<StructureReader>,
@@ -100,12 +101,14 @@ pub(super) struct Search {
 
 impl Search {
     pub(super) fn new(
+        caches: &crate::worldgen_structures::WorldCaches,
         config: WorldGenConfig,
         loaded: BTreeMap<ChunkPos, Option<Tag>>,
         reader: Option<StructureReader>,
         claims: Sender<Claim>,
     ) -> Self {
         Self {
+            _caches: caches.background(),
             config,
             loaded,
             reader,
@@ -783,6 +786,7 @@ impl World {
         let (done, result) = mpsc::channel();
         let worker = Worker {
             search: Search::new(
+                &self.generation_caches,
                 region.global.world_gen.for_dimension(request.dim),
                 loaded,
                 self.master
@@ -888,7 +892,8 @@ mod tests {
                     .all(|s| s.biomes().get(0) == id)
             );
             assert_eq!(column.chunk().archive().status, ChunkStatus::Empty);
-            let search = Search::new(config, BTreeMap::new(), None, mpsc::channel().0);
+            let caches = crate::worldgen_structures::WorldCaches::new(&config);
+            let search = Search::new(&caches, config, BTreeMap::new(), None, mpsc::channel().0);
             let start = search.encode_start(pos, &Tag::Compound(vec![])).unwrap();
             let facts = DimensionFacts::of(dim);
             let decoded = mc_bamboo_storage::chunk_nbt::decode_bytes_in(

@@ -176,7 +176,7 @@ fn node_distance(space: &[Parameter; PARAMETER_COUNT], target: &[i64; PARAMETER_
 pub struct ParameterList<T> {
     points: Arc<[ParameterPoint]>,
     values: Arc<[T]>,
-    root: Arc<Node>,
+    tree: Arc<SearchTree>,
     /// 该表在进程内的唯一编号，用来索引线程本地的 `lastResult` 槽。
     ///
     /// Process-unique id indexing this table's `lastResult` slot in thread-local storage.
@@ -222,10 +222,11 @@ impl<T> ParameterList<T> {
         }
         let leaves: Vec<Node> = (0..points.len()).map(Node::Leaf).collect();
         let root = build(leaves, &points, children_per_node);
+        let tree = Arc::new(SearchTree::new(&root, &points));
         Self {
             points: points.into(),
             values: values.into(),
-            root: Arc::new(root),
+            tree,
             id: NEXT_PARAMETER_LIST_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -240,7 +241,7 @@ impl<T> ParameterList<T> {
         Self {
             points: Arc::clone(&self.points),
             values: Arc::clone(&self.values),
-            root: Arc::clone(&self.root),
+            tree: Arc::clone(&self.tree),
             id: NEXT_PARAMETER_LIST_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -269,7 +270,7 @@ impl<T> ParameterList<T> {
             if slots.len() <= self.id {
                 slots.resize(self.id + 1, None);
             }
-            let leaf = search(&self.root, &array, slots[self.id], &self.points);
+            let leaf = self.tree.find(&array, slots[self.id], &self.points);
             slots[self.id] = Some(leaf);
             leaf
         })
@@ -329,9 +330,130 @@ impl<T> ParameterList<T> {
     }
 }
 
-/// `Climate.RTree.Node.search`。
-#[inline]
-fn search(
+/// 查找用的树：每个子树的子节点范围和去向各自连续存放，逐个比较时只扫一段内存。
+/// 形状、子节点次序和比较次序都照 [`build`] 的结果，所以平局时挑中的叶子不变。
+///
+/// The tree used for lookups: each subtree keeps its children's bounds and links
+/// in one contiguous run, so comparing them scans a single block of memory. Shape,
+/// child order and comparison order all come from [`build`], so ties resolve to
+/// the same leaf.
+#[derive(Debug)]
+struct SearchTree {
+    root: Link,
+    /// 每个子树的子节点在 `spaces` / `links` 里的范围。
+    /// Each subtree's child range in `spaces` / `links`.
+    nodes: Vec<(u32, u32)>,
+    spaces: Vec<[Parameter; PARAMETER_COUNT]>,
+    links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Link {
+    Leaf(u32),
+    SubTree(u32),
+}
+
+impl SearchTree {
+    fn new(root: &Node, leaves: &[ParameterPoint]) -> Self {
+        let mut tree = Self {
+            root: Link::Leaf(0),
+            nodes: Vec::new(),
+            spaces: Vec::new(),
+            links: Vec::new(),
+        };
+        tree.root = tree.add(root, leaves);
+        tree
+    }
+
+    fn add(&mut self, node: &Node, leaves: &[ParameterPoint]) -> Link {
+        let narrow = |value: usize| u32::try_from(value).expect("下标放得进 u32");
+        match node {
+            Node::Leaf(index) => Link::Leaf(narrow(*index)),
+            Node::SubTree { children, .. } => {
+                let id = self.nodes.len();
+                let start = self.links.len();
+                let end = start + children.len();
+                self.nodes.push((narrow(start), narrow(end)));
+                self.spaces
+                    .extend(children.iter().map(|child| *child.space(leaves)));
+                self.links.resize(end, Link::Leaf(0));
+                for (offset, child) in children.iter().enumerate() {
+                    self.links[start + offset] = self.add(child, leaves);
+                }
+                Link::SubTree(narrow(id))
+            }
+        }
+    }
+
+    /// `Climate.RTree.search`：根是叶子时直接返回它，否则从 `candidate` 出发往下找。
+    ///
+    /// `Climate.RTree.search`: a leaf root is the answer; otherwise descend
+    /// starting from `candidate`.
+    #[inline]
+    fn find(
+        &self,
+        target: &[i64; PARAMETER_COUNT],
+        candidate: Option<usize>,
+        leaves: &[ParameterPoint],
+    ) -> usize {
+        match self.root {
+            Link::Leaf(index) => index as usize,
+            Link::SubTree(node) => {
+                let distance = candidate.map_or(i64::MAX, |index| {
+                    node_distance(&leaves[index].space, target)
+                });
+                self.search(node as usize, target, candidate, distance)
+                    .0
+                    .expect("搜索至少会进一个子节点")
+            }
+        }
+    }
+
+    /// `Climate.RTree.Node.search`。`min_distance` 是 `closest` 到目标的距离（没有候选时
+    /// 是 `i64::MAX`），返回找到的叶子和它的距离：官方每进一层、每回一层各重算一次的
+    /// 就是这两个数，这里直接带着走。
+    ///
+    /// `Climate.RTree.Node.search`. `min_distance` is the distance of `closest`
+    /// (`i64::MAX` without a candidate) and the result carries the found leaf with
+    /// its distance: these are the two values vanilla recomputes on every descent
+    /// and return, carried along here instead.
+    fn search(
+        &self,
+        node: usize,
+        target: &[i64; PARAMETER_COUNT],
+        mut closest: Option<usize>,
+        mut min_distance: i64,
+    ) -> (Option<usize>, i64) {
+        let (start, end) = self.nodes[node];
+        let range = start as usize..end as usize;
+        for (space, link) in self.spaces[range.clone()].iter().zip(&self.links[range]) {
+            let child_distance = node_distance(space, target);
+            if min_distance > child_distance {
+                match *link {
+                    // 官方比较的是引用：子节点本身就是叶子时距离不用重算。
+                    Link::Leaf(index) => {
+                        min_distance = child_distance;
+                        closest = Some(index as usize);
+                    }
+                    Link::SubTree(child) => {
+                        let (leaf, leaf_distance) =
+                            self.search(child as usize, target, closest, min_distance);
+                        if min_distance > leaf_distance {
+                            min_distance = leaf_distance;
+                            closest = leaf;
+                        }
+                    }
+                }
+            }
+        }
+        (closest, min_distance)
+    }
+}
+
+/// `Climate.RTree.Node.search` 的逐字写法，只给测试当参照。
+/// The literal `Climate.RTree.Node.search`, kept as the reference for tests.
+#[cfg(test)]
+fn search_reference(
     node: &Node,
     target: &[i64; PARAMETER_COUNT],
     candidate: Option<usize>,
@@ -347,8 +469,7 @@ fn search(
             for child in children {
                 let child_distance = node_distance(child.space(leaves), target);
                 if min_distance > child_distance {
-                    let leaf = search(child, target, closest, leaves);
-                    // 官方比较的是引用：子节点本身就是叶子时距离不用重算。
+                    let leaf = search_reference(child, target, closest, leaves);
                     let leaf_distance = if matches!(child, Node::Leaf(_)) {
                         child_distance
                     } else {
@@ -654,6 +775,62 @@ mod tests {
         let first = *list.find_value(target(0, 0));
         let again = *list.find_value(target(0, 0));
         assert_eq!(first, again);
+    }
+
+    /// 扁平树和逐字照抄的递归查找挑中同一片叶子：平局很多的表、各种初始候选、
+    /// 浅树深树都比一遍。
+    ///
+    /// The flattened tree picks the same leaf as the literal recursive search,
+    /// over tie-heavy tables, every kind of starting candidate and both shallow
+    /// and deep trees.
+    #[test]
+    fn flattened_search_matches_the_recursive_reference() {
+        for (count, children_per_node) in [(1, 6), (5, 6), (40, 3), (400, 6), (400, 19)] {
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ count as u64;
+            let mut next = |modulus: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % modulus) as i64
+            };
+            let points: Vec<ParameterPoint> = (0..count)
+                .map(|_| {
+                    let mut values = [0_i64; 13];
+                    for dimension in 0..6 {
+                        let low = (next(9) - 4) * 500;
+                        values[dimension * 2] = low;
+                        values[dimension * 2 + 1] = low + next(3) * 500;
+                    }
+                    values[12] = next(2) * 250;
+                    ParameterPoint::from_quantized(values)
+                })
+                .collect();
+            let leaves: Vec<Node> = (0..count).map(Node::Leaf).collect();
+            let root = build(leaves, &points, children_per_node);
+            let tree = SearchTree::new(&root, &points);
+            assert_eq!(tree.spaces.len(), tree.links.len());
+            let mut ties = 0;
+            for round in 0..4000 {
+                let mut target = [0_i64; PARAMETER_COUNT];
+                for value in target.iter_mut().take(6) {
+                    *value = (next(21) - 10) * 250;
+                }
+                let candidate = (round % 3 != 0).then(|| next(count as u64) as usize);
+                let expected = search_reference(&root, &target, candidate, &points);
+                assert_eq!(
+                    tree.find(&target, candidate, &points),
+                    expected,
+                    "{count} entries, {children_per_node} per node, round {round}"
+                );
+                let best = node_distance(&points[expected].space, &target);
+                ties += points
+                    .iter()
+                    .filter(|point| node_distance(&point.space, &target) == best)
+                    .count()
+                    - 1;
+            }
+            assert!(count == 1 || ties > 0, "the table should produce ties");
+        }
     }
 
     #[test]

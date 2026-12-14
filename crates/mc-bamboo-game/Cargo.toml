@@ -17,7 +17,11 @@ plugin-test = ["mc-bamboo-plugin/test-observer"]
 oracle-samples = ["mc-bamboo-blocks/oracle-samples"]
 # 仅用于区块流水线基准；默认构建不含插桩。
 # Chunk pipeline benchmark only; absent from default builds.
-pipeline-bench = ["mc-bamboo-world/pipeline-bench", "mc-bamboo-core/scope-profile"]
+pipeline-bench = [
+    "mc-bamboo-world/pipeline-bench",
+    "mc-bamboo-worldgen/pipeline-bench",
+    "mc-bamboo-core/scope-profile",
+]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -62,3 +66,11 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[[example]]
+name = "worldgen_alloc"
+required-features = ["pipeline-bench"]
+
+[[example]]
+name = "worldgen_memory"
+required-features = ["pipeline-bench"]

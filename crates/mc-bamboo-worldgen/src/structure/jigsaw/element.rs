@@ -10,14 +10,14 @@
 //! (`buildInfoList` sorts by `(y, x, z)`; jigsaws all land in the block-entity group),
 //! then `Util.shuffle`, then a stable sort by descending selectionPriority.
 
-use std::cmp::Reverse;
+use std::{cmp::Reverse, sync::Arc};
 
 use crate::{
     random::WorldgenRandom,
     structure::{
         BoundingBox,
         processor::ProcessorListRef,
-        template::{Direction, JointType, TemplateShape},
+        template::{Direction, JigsawEntry, JointType, TemplateShape},
     },
 };
 use serde_json::Value;
@@ -104,13 +104,65 @@ pub struct JigsawBlock {
 /// `sourceFront == targetFront.getOpposite()`，且（rollable 或 top 相同），
 /// 且 target 的 name 为 null 或 `source.target == target.name`。
 pub fn can_attach(source: &JigsawBlock, target: &JigsawBlock) -> bool {
-    let rollable = source.joint == JointType::Rollable;
-    source.front == target.front.opposite()
-        && (rollable || source.top == target.top)
-        && target
-            .name
-            .as_ref()
-            .is_none_or(|name| source.target == *name)
+    matches_target(source, target.front, target.top, target.name.as_deref())
+}
+
+fn matches_target(
+    source: &JigsawBlock,
+    front: Direction,
+    top: Direction,
+    name: Option<&str>,
+) -> bool {
+    source.front == front.opposite()
+        && (source.joint == JointType::Rollable || source.top == top)
+        && name.is_none_or(|name| source.target == name)
+}
+
+/// 同一次尝试的四个旋转共用模板。只在返回完整拼图方块时复制字符串。
+/// All four rotations share a template. Only owned blocks need string copies.
+pub(super) enum JigsawSource {
+    Empty,
+    Feature,
+    Template(Arc<TemplateShape>),
+}
+
+pub(super) struct Connector<'a> {
+    pub pos: (i32, i32, i32),
+    pub front: Direction,
+    top: Direction,
+    entry: Option<&'a JigsawEntry>,
+}
+
+impl Connector<'_> {
+    pub(super) fn pool(&self) -> &str {
+        self.entry.map_or("minecraft:empty", |e| &e.pool)
+    }
+
+    pub(super) fn accepts(&self, source: &JigsawBlock) -> bool {
+        matches_target(
+            source,
+            self.front,
+            self.top,
+            self.entry.map(|e| e.name.as_str()),
+        )
+    }
+
+    fn into_block(self) -> JigsawBlock {
+        JigsawBlock {
+            pos: self.pos,
+            name: self.entry.map(|e| e.name.clone()),
+            target: self
+                .entry
+                .map_or("minecraft:empty", |e| &e.target)
+                .to_owned(),
+            pool: self.pool().to_owned(),
+            placement_priority: self.entry.map_or(0, |e| e.placement_priority),
+            selection_priority: self.entry.map_or(0, |e| e.selection_priority),
+            front: self.front,
+            top: self.top,
+            joint: self.entry.map_or(JointType::Rollable, |e| e.joint),
+        }
+    }
 }
 
 /// 解析 `orientation` 名字 `<front>_<top>`（如 `north_up` / `down_south`）。
@@ -282,60 +334,74 @@ impl PoolElement {
         rotation: Rotation,
         random: &WorldgenRandom,
     ) -> Result<Vec<JigsawBlock>, String> {
+        let source = self.jigsaw_source()?;
+        let mut blocks = Vec::new();
+        source.shuffle_into(position, rotation, random, &mut blocks)?;
+        Ok(blocks.into_iter().map(Connector::into_block).collect())
+    }
+
+    pub(super) fn jigsaw_source(&self) -> Result<JigsawSource, String> {
         match self {
-            Self::Empty => Ok(Vec::new()),
+            Self::Empty => Ok(JigsawSource::Empty),
             Self::List { elements, .. } => elements
                 .first()
                 .ok_or("empty list pool element")?
-                .shuffled_jigsaws(position, rotation, random),
-            Self::Feature { .. } => Ok(vec![JigsawBlock {
+                .jigsaw_source(),
+            Self::Feature { .. } => Ok(JigsawSource::Feature),
+            Self::Single { location, .. } => {
+                TemplateShape::load(location).map(JigsawSource::Template)
+            }
+        }
+    }
+}
+
+impl JigsawSource {
+    pub(super) fn shuffle_into<'a>(
+        &'a self,
+        position: (i32, i32, i32),
+        rotation: Rotation,
+        random: &WorldgenRandom,
+        blocks: &mut Vec<Connector<'a>>,
+    ) -> Result<(), String> {
+        blocks.clear();
+        match self {
+            Self::Empty => {}
+            Self::Feature => blocks.push(Connector {
                 pos: position,
-                name: None,
-                target: "minecraft:empty".to_owned(),
-                pool: "minecraft:empty".to_owned(),
-                placement_priority: 0,
-                selection_priority: 0,
                 front: Direction::Down,
                 top: Direction::South,
-                joint: JointType::Rollable,
-            }]),
-            Self::Single { location, .. } => {
-                let template = TemplateShape::load(location)?;
+                entry: None,
+            }),
+            Self::Template(template) => {
                 // `getJigsaws(position, rotation)`：`getRandomPalette` 按**世界位置**选
                 // palette，然后 `Palette.jigsaws()` 已是 `(y, x, z)` 顺序。
                 // `getJigsaws(position, rotation)`: `getRandomPalette` picks the palette
                 // from the **world position**; `Palette.jigsaws()` is already in
                 // `(y, x, z)` order.
-                let mut blocks: Vec<JigsawBlock> = template
-                    .jigsaws_at(position)
-                    .iter()
-                    .map(|jigsaw| {
-                        let (front0, top0) = parse_orientation(&jigsaw.orientation)?;
-                        let local = rotation.transform(jigsaw.pos);
-                        Ok(JigsawBlock {
-                            pos: (
-                                local.0 + position.0,
-                                local.1 + position.1,
-                                local.2 + position.2,
-                            ),
-                            name: Some(jigsaw.name.clone()),
-                            target: jigsaw.target.clone(),
-                            pool: jigsaw.pool.clone(),
-                            placement_priority: jigsaw.placement_priority,
-                            selection_priority: jigsaw.selection_priority,
-                            front: rotation.rotate_direction(front0),
-                            top: rotation.rotate_direction(top0),
-                            joint: jigsaw.joint,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                shuffle(&mut blocks, random);
+                let entries = template.jigsaws_at(position);
+                blocks.reserve(entries.len());
+                for entry in entries {
+                    let (front, top) = parse_orientation(&entry.orientation)?;
+                    let local = rotation.transform(entry.pos);
+                    blocks.push(Connector {
+                        pos: (
+                            local.0 + position.0,
+                            local.1 + position.1,
+                            local.2 + position.2,
+                        ),
+                        front: rotation.rotate_direction(front),
+                        top: rotation.rotate_direction(top),
+                        entry: Some(entry),
+                    });
+                }
+                shuffle(blocks, random);
                 // Java `List.sort` 是稳定的；同 selectionPriority 保持洗牌后的顺序。
                 // Java `List.sort` is stable; equal priorities keep the shuffled order.
-                blocks.sort_by_key(|block| Reverse(block.selection_priority));
-                Ok(blocks)
+                blocks
+                    .sort_by_key(|block| Reverse(block.entry.map_or(0, |e| e.selection_priority)));
             }
         }
+        Ok(())
     }
 }
 
@@ -344,4 +410,39 @@ fn string_field(raw: &Value, key: &str) -> Result<String, String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| format!("pool element has no {key}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::random::Random;
+    use mc_bamboo_blocks::LegacyRandom;
+
+    #[test]
+    fn rotations_reshuffle_the_original_entries() {
+        let template =
+            TemplateShape::load("minecraft:village/plains/town_centers/plains_fountain_01")
+                .unwrap();
+        let pos = (0, 0, 0);
+        let entries = template.jigsaws_at(pos);
+        assert!(entries.len() > 1);
+        let source = JigsawSource::Template(template.clone());
+        let random = || WorldgenRandom::new(Random::Legacy(LegacyRandom::new(42)));
+        let (actual, expected) = (random(), random());
+        let mut blocks = Vec::new();
+        for rotation in Rotation::ALL {
+            source
+                .shuffle_into(pos, rotation, &actual, &mut blocks)
+                .unwrap();
+            let mut order: Vec<_> = entries.iter().collect();
+            shuffle(&mut order, &expected);
+            order.sort_by_key(|entry| Reverse(entry.selection_priority));
+            assert_eq!(blocks.len(), order.len());
+            for (block, entry) in blocks.iter().zip(order) {
+                assert!(std::ptr::eq(block.entry.unwrap(), entry));
+                assert_eq!(block.pos, rotation.transform(entry.pos));
+            }
+        }
+        assert_eq!(actual.next_long(), expected.next_long());
+    }
 }

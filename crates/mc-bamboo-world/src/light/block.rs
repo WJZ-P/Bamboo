@@ -8,7 +8,10 @@ use super::{
     engine::{LightEngine, PULL_LIGHT_IN_ENTRY, entry},
     properties::{emission, is_empty_shape, opacity, shape_occludes},
 };
-use crate::{SECTION_SIZE, chunk::Chunk};
+use crate::{
+    SECTION_SIZE,
+    palette::{BLOCKS_PER_SECTION, PaletteView, PalettedContainer, for_each_packed},
+};
 
 impl LightEngine {
     /// `getEmission`：光照没打开的区块柱里方块不发光。
@@ -139,24 +142,53 @@ impl LightEngine {
                 continue;
             }
             let bottom = chunk.height().min_y() + index as i32 * SECTION_SIZE;
-            for y in bottom..bottom + SECTION_SIZE {
-                self.enqueue_emitters_in_layer(chunk, pos, y);
-            }
+            visit_emitters(section.blocks(), |index, data| {
+                let x = index as i32 & 15;
+                let z = (index as i32 >> 4) & 15;
+                let y = bottom + (index as i32 >> 8);
+                self.enqueue_increase(BlockPos::new(pos.x * 16 + x, y, pos.z * 16 + z), data);
+            });
         }
     }
+}
 
-    /// 一层 16×16 里发光的方块，z、x 升序。
-    fn enqueue_emitters_in_layer(&mut self, chunk: &Chunk, pos: ChunkPos, y: i32) {
-        for z in 0..16 {
-            for x in 0..16 {
-                let state = chunk.block(x, y, z);
-                let emission = emission(state);
-                if emission != 0 {
-                    let node = BlockPos::new(pos.x * 16 + x as i32, y, pos.z * 16 + z as i32);
-                    let data = entry::increase_light_from_emission(emission, is_empty_shape(state));
-                    self.enqueue_increase(node, data);
+// 打包下标就是官方的 y、z、x 扫描顺序。局部调色板最多 256 项，零表示不发光。
+// Packed indices follow the y, z, x scan order. A local palette has at most 256 entries.
+// Zero denotes a non-emitter.
+fn visit_emitters(blocks: &PalettedContainer, mut visit: impl FnMut(usize, u64)) {
+    let source = |state| match emission(state) {
+        0 => 0,
+        level => entry::increase_light_from_emission(level, is_empty_shape(state)),
+    };
+    let mut index = 0;
+    let mut emit = |data| {
+        if data != 0 {
+            visit(index, data);
+        }
+        index += 1;
+    };
+    match blocks.palette() {
+        PaletteView::Single(state) => {
+            let data = source(state);
+            if data != 0 {
+                for i in 0..BLOCKS_PER_SECTION {
+                    visit(i, data);
                 }
             }
+        }
+        PaletteView::Indirect(states) => {
+            let mut entries = [0; 256];
+            for (slot, &state) in entries.iter_mut().zip(states) {
+                *slot = source(state);
+            }
+            for_each_packed(blocks.data(), blocks.bits(), BLOCKS_PER_SECTION, |id| {
+                emit(entries[id as usize]);
+            });
+        }
+        PaletteView::Global => {
+            for_each_packed(blocks.data(), blocks.bits(), BLOCKS_PER_SECTION, |id| {
+                emit(source(id));
+            });
         }
     }
 }
@@ -167,5 +199,44 @@ pub(super) fn propagating_state(chunks: &Chunks<'_>, from: BlockPos, data: u64) 
         blocks::AIR
     } else {
         chunks.state(from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_emitters_follow_the_full_cell_scan() {
+        for count in [0, 1, 16, 32, 64, 128, 256] {
+            let mut section = PalettedContainer::blocks(blocks::GLOWSTONE);
+            for i in 0..count {
+                section.set(i, i as u32);
+            }
+            if count > 0 {
+                for i in (count..BLOCKS_PER_SECTION).step_by(7) {
+                    section.set(i, blocks::AIR);
+                }
+                section.set(BLOCKS_PER_SECTION - 1, blocks::TORCH);
+            }
+            let mut actual = Vec::new();
+            visit_emitters(&section, |i, data| actual.push((i, data)));
+            let expected = (0..BLOCKS_PER_SECTION)
+                .filter_map(|i| {
+                    let state = section.get(i);
+                    let power = emission(state);
+                    (power != 0).then(|| {
+                        (
+                            i,
+                            entry::increase_light_from_emission(power, is_empty_shape(state)),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual.len(), expected.len());
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert_eq!(a, b);
+            }
+        }
     }
 }

@@ -15,11 +15,12 @@ use serde_json::Value;
 
 use crate::{
     aquifer::Aquifer,
-    biome_manager::{BiomeManager, ClimateCache},
+    biome::{BiomeSource, TheEndBiomeSource},
+    biome_manager::BiomeManager,
     biome_region::BiomeGetter,
     density::NoiseRegistry,
     material::MaterialRules,
-    math::{floor, java_floor_div},
+    math::floor,
     random::{PositionalFactory, Random, WorldgenRandom},
     sampler::Context,
     settings::{Samplers as RouterSamplers, Settings},
@@ -456,6 +457,14 @@ impl TunnelRandom {
 }
 
 impl Carvers {
+    fn end_has_carvers(&self, source: &TheEndBiomeSource, id: impl Fn(&str) -> u32) -> bool {
+        source.possible_biomes().into_iter().any(|name| {
+            self.per_biome
+                .get(id(name) as usize)
+                .is_some_and(|list| !list.is_empty())
+        })
+    }
+
     /// 从 `worldgen.json` 的 `carver` 和 `biome_carvers` 解析。
     pub fn compile(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
         Self::compile_with_biomes(root, None)
@@ -521,20 +530,17 @@ impl Carvers {
         seed: i64,
         post_processing: &mut Vec<(i32, i32, i32)>,
     ) -> Result<(), String> {
+        // 末地查询没有状态。多噪声源即使没有雕刻器也要更新上次命中的叶节点。
+        // End queries are stateless. Multi-noise queries must still update the last matched leaf.
+        if let BiomeSource::TheEnd(source) = biome_manager.source()
+            && !self.end_has_carvers(source, |name| biome_manager.id(name))
+        {
+            return Ok(());
+        }
         let min_y = settings.min_y;
         let height = settings.height;
         let max_y = min_y + height - 1 - 7;
         let mut mask = CarvingMask::new(min_y + 1, max_y);
-        // 邻域只在 y=0 这一层问 quart 群系：offset -8..=8 对应 quart 坐标
-        // chunk*4-32 .. chunk*4+32，共 65×65 格，按 quart 坐标缓存气候参数。
-        let mut climate = ClimateCache::new(
-            chunk_x.wrapping_mul(4).wrapping_sub(32),
-            0,
-            chunk_z.wrapping_mul(4).wrapping_sub(32),
-            65,
-            1,
-            65,
-        );
         // 初值不影响结果：每个 (邻域, carver) 都会重新 setLargeFeatureSeed。
         let worldgen_random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
         // `generateCarvers` 的邻域是硬编码的 -8..=8，不是 `getRange()` 的 4。
@@ -543,16 +549,7 @@ impl Carvers {
                 let neighbor_x = chunk_x + offset_x;
                 let neighbor_z = chunk_z + offset_z;
                 // `WorldGenRegion` 为 null 走 `getBiomeGenerationSettingsForCarver`。
-                let quart_x = java_floor_div(neighbor_x * 16, 4);
-                let quart_z = java_floor_div(neighbor_z * 16, 4);
-                let biome = biome_manager.noise_biome_cached(
-                    router,
-                    &mut Context::uncached(),
-                    quart_x,
-                    0,
-                    quart_z,
-                    &mut climate,
-                );
+                let biome = biome_manager.carver_biome(router, neighbor_x, neighbor_z);
 
                 let list = self
                     .per_biome
@@ -1189,6 +1186,7 @@ fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::biome_manager::biome_id;
     use mc_bamboo_data::registries::biome;
 
     #[test]
@@ -1216,5 +1214,30 @@ mod tests {
                 .unwrap_err()
                 .contains("probe:missing")
         );
+    }
+
+    #[test]
+    fn end_checks_all_possible_carver_lists() {
+        let source = TheEndBiomeSource {
+            end: "minecraft:the_end".into(),
+            highlands: "minecraft:end_highlands".into(),
+            midlands: "minecraft:end_midlands".into(),
+            islands: "minecraft:small_end_islands".into(),
+            barrens: "minecraft:end_barrens".into(),
+        };
+        let mut carvers = Carvers {
+            per_biome: vec![vec![]; biome::NAMES.len()],
+        };
+        let cave = Arc::new(
+            Carver::parse(&crate::Worldgen::shared().unwrap().raw()["carver"]["minecraft:cave"])
+                .unwrap(),
+        );
+        assert!(!carvers.end_has_carvers(&source, biome_id));
+        for name in source.possible_biomes() {
+            let id = biome_id(name) as usize;
+            carvers.per_biome[id].push(Arc::clone(&cave));
+            assert!(carvers.end_has_carvers(&source, biome_id), "{name}");
+            carvers.per_biome[id].clear();
+        }
     }
 }

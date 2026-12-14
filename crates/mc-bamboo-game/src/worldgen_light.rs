@@ -34,14 +34,13 @@ use crate::{
     worldgen::GeneratedChunk,
     worldgen_features::{
         LightFeatureRuns, SnapshotView, cached_generate_chunk_with_structures as terrain_cell,
-        light_write_order,
     },
     worldgen_profile::{LIGHT_CALLS, LIGHT_NS},
 };
 
 mod light_base;
 
-pub(crate) use light_base::clear as clear_light_base_cache;
+pub(crate) use light_base::{LightBase, clear as clear_light_base_cache};
 
 /// 整块光照对拍用的输入：默认（和游戏里一样）只折 3×3 内来源的 FEATURES 写；
 /// `Carvers` 故意退回旧行为，证明比较器会抓住树冠 / 光源附近的差异。
@@ -107,12 +106,17 @@ fn resolve_shared_view(
 }
 
 /// 只折来源中心和写入格都在光照目标 3×3 内的地物写：每个视图格取它那块地形的
-/// 光照段（按地形快照共享），克隆后按 [`light_write_order`] 的先后叠上交集内的写。
+/// 光照段（按地形快照共享，已叠上这一柱自己的写），克隆后按
+/// [`light_write_order`](crate::worldgen_features::light_write_order) 的先后叠上交集内
+/// 邻居溢出过来的写，跳过自己的写碰过的格子。
 ///
 /// Fold feature writes only when the source center and destination both lie
 /// inside the light target's 3×3: each view cell takes its terrain's light
-/// sections (shared per terrain snapshot), clones them and stacks the writes
-/// from the intersection in [`light_write_order`].
+/// sections (shared per terrain snapshot, with the column's own writes already
+/// stacked), clones them and stacks the writes neighbours in the intersection
+/// spilled in, in
+/// [`light_write_order`](crate::worldgen_features::light_write_order), skipping
+/// the cells the column's own writes reached.
 fn post_features_view(
     config: &WorldGenConfig,
     cx: i32,
@@ -120,13 +124,18 @@ fn post_features_view(
     terrain: &[Arc<GeneratedChunk>; 9],
 ) -> Result<Vec<(ChunkPos, LightChunk)>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     view_positions(cx, cz)
         .zip(terrain)
         .enumerate()
         .map(|(slot, (pos, cell))| {
-            let base = light_base::get(config, pos.x, pos.z, cell)?;
+            // 这一柱自己的写已经叠在共享的那份里，这里只叠邻居溢出过来的。
+            // The column's own writes are already in the shared entry; only the
+            // writes neighbours spilled in are stacked here.
+            let base =
+                light_base::get(config, pos.x, pos.z, cell, || runs.own(slot, &mut scratch))?;
             let _scope = mc_bamboo_core::scope_profile::scope("light.stack_writes");
-            Ok((pos, base.with_writes(light_write_order(runs.sources(slot)))))
+            Ok((pos, base.with_neighbor_writes(runs.neighbor_sources(slot))))
         })
         .collect()
 }
@@ -144,6 +153,7 @@ fn post_features_layers(
     terrain: &[Arc<GeneratedChunk>; 9],
 ) -> Result<Vec<Vec<Vec<u32>>>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     Ok(terrain
         .iter()
         .enumerate()
@@ -151,7 +161,7 @@ fn post_features_layers(
             crate::worldgen_features::fold_light_blocks(
                 &cell.blocks,
                 cell.level_height().min_y(),
-                runs.sources(slot),
+                runs.sources(slot, &mut scratch),
             )
         })
         .collect())
@@ -411,11 +421,17 @@ mod tests {
         let mut changed = (*original).clone();
         let top_layer = changed.blocks.last_mut().unwrap();
         top_layer[0] = mc_bamboo_data::blocks::STONE;
-        let original_base = light_base::get(&config, 0, 0, &original).unwrap();
-        let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed)).unwrap();
+        let original_base = light_base::get(&config, 0, 0, &original, || &[]).unwrap();
+        let changed_base = light_base::get(&config, 0, 0, &Arc::new(changed), || &[]).unwrap();
         let top = config.level_height().top_y() - 1;
-        assert_eq!(original_base.block(0, top, 0), mc_bamboo_data::blocks::AIR);
-        assert_eq!(changed_base.block(0, top, 0), mc_bamboo_data::blocks::STONE);
+        assert_eq!(
+            original_base.chunk.block(0, top, 0),
+            mc_bamboo_data::blocks::AIR
+        );
+        assert_eq!(
+            changed_base.chunk.block(0, top, 0),
+            mc_bamboo_data::blocks::STONE
+        );
     }
 
     /// 一个视图叠上去的写不会漏进共享的那份光照段：别的视图再取，还是没叠写的地形。
@@ -426,16 +442,37 @@ mod tests {
     fn stacked_writes_do_not_leak_into_the_shared_light_sections() {
         let config = WorldGenConfig::flat_template();
         let terrain = terrain_cell(&config, 41, 12).unwrap();
-        let base = light_base::get(&config, 41, 12, &terrain).unwrap();
         let y = mc_bamboo_world::MIN_Y + mc_bamboo_world::WORLD_HEIGHT - 1;
-        let delta = [(41 * 16, y, 12 * 16, mc_bamboo_data::blocks::STONE)];
+        let own = [(41 * 16 + 1, y, 12 * 16, mc_bamboo_data::blocks::GLASS)];
+        let base = light_base::get(&config, 41, 12, &terrain, || &own).unwrap();
+        // 邻居的写：一格没人碰过，一格自己的写也写了（自己的最后叠，赢）。
+        // Neighbour writes: one to an untouched cell, one to a cell the own
+        // writes reached too (those are stacked last and win).
+        let delta = [
+            (41 * 16, y, 12 * 16, mc_bamboo_data::blocks::STONE),
+            (41 * 16 + 1, y, 12 * 16, mc_bamboo_data::blocks::STONE),
+        ];
         let mut sources: [&[_]; 9] = [&[]; 9];
-        sources[4] = &delta;
-        let included = base.with_writes(light_write_order(sources));
+        sources[0] = &delta;
+        let included = base.with_neighbor_writes(sources);
         assert_eq!(included.block(0, y, 0), mc_bamboo_data::blocks::STONE);
-        let again = light_base::get(&config, 41, 12, &terrain).unwrap();
+        assert_eq!(included.block(1, y, 0), mc_bamboo_data::blocks::GLASS);
+        // 和按原顺序把自己的写一起叠一遍相同。
+        // Equal to stacking the own writes with them in the original order.
+        let mut all = sources;
+        all[4] = &own;
+        let reference = LightChunk::from_layers(terrain.level_height(), &terrain.blocks)
+            .unwrap()
+            .with_writes(crate::worldgen_features::light_write_order(all));
+        for x in 0..2 {
+            assert_eq!(included.block(x, y, 0), reference.block(x, y, 0));
+        }
+        // 表里有了就不再要自己的写。
+        // Once stored, the own writes are not asked for again.
+        let again = light_base::get(&config, 41, 12, &terrain, || unreachable!()).unwrap();
         assert!(Arc::ptr_eq(&base, &again));
-        assert_eq!(again.block(0, y, 0), mc_bamboo_data::blocks::AIR);
+        assert_eq!(again.chunk.block(0, y, 0), mc_bamboo_data::blocks::AIR);
+        assert_eq!(again.chunk.block(1, y, 0), mc_bamboo_data::blocks::GLASS);
     }
 
     /// 同一输入连跑两遍光照逐段相同（光引擎纯函数，随机源不参与）。

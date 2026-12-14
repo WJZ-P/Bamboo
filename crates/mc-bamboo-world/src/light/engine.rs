@@ -119,7 +119,7 @@ pub(crate) struct LightEngine {
     nodes_to_check: VecDeque<BlockPos>,
     checking: HashSet<BlockPos>,
     decrease: VecDeque<(BlockPos, u64)>,
-    increase: VecDeque<(BlockPos, u64)>,
+    pub(super) increase: VecDeque<(BlockPos, u64)>,
 }
 
 impl LightEngine {
@@ -187,6 +187,29 @@ impl LightEngine {
         self.checking.clear();
         self.storage.mark_new_inconsistencies();
         true
+    }
+
+    /// 生成期只读取中心柱。普通传播每步至少减一，剩余亮度到不了中心时可以跳过。
+    /// 天空光跨空段时会直接写入下一列，可能覆盖旧值，此时必须保留完整队列顺序。
+    ///
+    /// Only the center column is read. Ordinary steps lose at least one level.
+    /// Sky light across gaps can overwrite earlier levels, so keep the full queue in that case.
+    pub(super) fn run_generation_increases(&mut self, chunks: &Chunks<'_>, center: ChunkPos) {
+        debug_assert!(self.nodes_to_check.is_empty() && self.decrease.is_empty());
+        if self.layer() == LightLayer::Sky && self.storage.has_generation_gaps() {
+            self.run_light_updates(chunks, &mut 0, usize::MAX);
+            return;
+        }
+        let x = center.x.wrapping_mul(16);
+        let z = center.z.wrapping_mul(16);
+        while let Some((node, data)) = self.increase.pop_front() {
+            let dx = node.x.abs_diff(node.x.clamp(x, x + 15));
+            let dz = node.z.abs_diff(node.z.clamp(z, z + 15));
+            if dx.saturating_add(dz) < u32::from(entry::from_level(data)) {
+                self.propagate_increase(chunks, node, data);
+            }
+        }
+        self.storage.mark_new_inconsistencies();
     }
 
     /// `propagateLightSources`：一个刚生成的区块第一次算光照。

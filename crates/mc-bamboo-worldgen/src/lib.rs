@@ -124,6 +124,8 @@ pub struct Worldgen {
     generators: Mutex<HashMap<(String, i64), Arc<chunk::Generator>>>,
 }
 
+static SHARED: OnceLock<Result<Worldgen, String>> = OnceLock::new();
+
 impl Worldgen {
     /// 读 `mc-bamboo-data` 里嵌着的那份官方数据。
     pub fn load() -> Result<Self, String> {
@@ -139,7 +141,6 @@ impl Worldgen {
     /// generation data is read-only; per-thread mutable state such as the R-tree
     /// `lastResult` is not stored here (see [`crate::climate::ParameterList`]).
     pub fn shared() -> Result<&'static Worldgen, String> {
-        static SHARED: OnceLock<Result<Worldgen, String>> = OnceLock::new();
         SHARED
             .get_or_init(Worldgen::load)
             .as_ref()
@@ -334,6 +335,24 @@ impl Worldgen {
     /// The jigsaw pools shared by this world's workers.
     pub fn template_pools(&self) -> &Arc<TemplatePools> {
         &self.pools
+    }
+
+    /// 最后一个使用者关闭后移除共享条目。未使用生成时不触发注册表加载。
+    /// Remove a shared entry on last close without loading an unused registry.
+    pub fn release_shared_generator(dimension: dimension::Dimension, settings_id: &str, seed: i64) {
+        let Some(Ok(worldgen)) = SHARED.get() else {
+            return;
+        };
+        let name = if dimension == dimension::Dimension::Overworld {
+            settings_id.to_owned()
+        } else {
+            format!("stem:{}", dimension.key())
+        };
+        worldgen
+            .generators
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&(name, seed));
     }
 
     /// 取一份 (设置, 种子) 共用的生成器，第一次调用时编译。

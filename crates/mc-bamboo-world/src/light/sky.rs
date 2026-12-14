@@ -253,6 +253,17 @@ impl LightEngine {
     pub(super) fn propagate_sky_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         self.storage.set_light_enabled(pos, true);
         let sources = Neighborhood::of(chunks, pos);
+        let highest = [
+            sources.center,
+            sources.north,
+            sources.south,
+            sources.west,
+            sources.east,
+        ]
+        .into_iter()
+        .map(SkyLightSources::highest_lowest_source_y)
+        .max()
+        .unwrap_or(i32::MIN);
         let top = self.storage.top_section_y(pos);
         let bottom = self.storage.lowest_section();
         for section_y in (bottom..top).rev() {
@@ -260,24 +271,33 @@ impl LightEngine {
             if !self.storage.storing_light_for_section(section) {
                 continue;
             }
-            if !self.light_section_sources(&sources, section) {
+            if !self.light_section_sources(&sources, section, highest) {
                 break;
             }
         }
     }
 
     /// 一段里的光源。返回这一段下面还有没有光源。
-    ///
-    /// 写数据时借着这一段，所以要往外照的格子先记下来，写完再按原来的顺序入队。
-    fn light_section_sources(&mut self, sources: &Neighborhood<'_>, section: SectionPos) -> bool {
+    fn light_section_sources(
+        &mut self,
+        sources: &Neighborhood<'_>,
+        section: SectionPos,
+        highest: i32,
+    ) -> bool {
         let section_min = section_bottom(section.y);
         let section_max = section_min + 15;
         let mut sources_below = false;
-        let mut increases = Vec::new();
         let layer = self
             .storage
             .layer_to_write(section)
             .expect("调用方确认过这一段存着光照");
+        // 高于本区块和四邻的全部光源下沿时，没有一格会入队。等高时仍需向下传播。
+        // Strictly above every local and adjacent source edge, no cell enqueues a wave.
+        // At equality the lowest source must still propagate downwards.
+        if section_min > highest {
+            layer.set_all(MAX_LEVEL);
+            return true;
+        }
         for z in 0..16 {
             for x in 0..16 {
                 let lowest = sources.center.lowest_source_y(x, z);
@@ -299,14 +319,11 @@ impl LightEngine {
                             y < west,
                             y < east,
                         );
-                        increases.push((node, data));
+                        self.increase.push_back((node, data));
                     }
                 }
                 sources_below |= lowest < section_min;
             }
-        }
-        for (node, data) in increases {
-            self.enqueue_increase(node, data);
         }
         sources_below
     }

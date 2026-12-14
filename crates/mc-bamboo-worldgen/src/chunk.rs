@@ -26,7 +26,7 @@ use crate::{
     beardifier::Beardifier,
     biome::BiomeSource,
     biome_manager::BiomeManager,
-    biome_region::{BiomeGetter, ChunkBiomes, RegionBiomes},
+    biome_region::{BiomeGetter, BiomeSections, ChunkBiomes, RegionBiomes},
     carver::Carvers,
     climate::TargetPoint,
     density::{self, FunctionRegistry, NoiseRegistry, Ref},
@@ -120,6 +120,7 @@ pub struct Generator {
     cache_count: usize,
     material: MaterialRules,
     carvers: Carvers,
+    carver_climate: crate::biome_manager::CarverClimate,
     /// `RandomState.random`，`MaterialSystem` 用同一个 positional factory 造噪声。
     positional: crate::random::PositionalFactory,
     seed: i64,
@@ -312,6 +313,7 @@ impl Generator {
             cache_count,
             material,
             carvers,
+            carver_climate: Default::default(),
             positional,
             seed,
             zoom_seed: crate::biome_manager::obfuscate_seed(seed),
@@ -395,8 +397,8 @@ impl Generator {
     /// Build one chunk's quart biome cells (the `ChunkStatus.BIOMES` output), for
     /// assembling the 3×3 region.
     pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<ChunkBiomes, String> {
-        let sections = self.biomes(chunk_x, chunk_z)?;
-        Ok(ChunkBiomes::new(
+        let sections = self.biome_sections(chunk_x, chunk_z)?;
+        Ok(ChunkBiomes::from_sections(
             chunk_x,
             chunk_z,
             self.level_min_y,
@@ -445,19 +447,29 @@ impl Generator {
     /// multi-noise source has computed stay in [`crate::biome_cache`]: both the
     /// result and the R-tree's last hit afterwards equal a from-scratch run.
     pub fn biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u32>>, String> {
+        self.biome_sections(chunk_x, chunk_z)
+            .map(|sections| match sections {
+                BiomeSections::Shared(sections) => std::sync::Arc::unwrap_or_clone(sections),
+                BiomeSections::Owned(sections) => sections,
+            })
+    }
+
+    fn biome_sections(&self, chunk_x: i32, chunk_z: i32) -> Result<BiomeSections, String> {
         crate::perf::mark(crate::perf::Phase::Biomes);
         // 群系格填满整个区块（`DimensionType` 的高度），不是噪声设置那一截。
         // Biome cells cover the whole chunk (`DimensionType` height), not just the noise.
         let sections = (self.level_height / 16) as usize;
         let quart_y = java_floor_div(self.level_min_y, 4);
         let result = match self.biome_source() {
-            BiomeSource::MultiNoise(source) => {
-                self.biome_cache
-                    .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
-                        self.multi_noise_biomes(source, chunk_x, chunk_z)
-                    })
-            }
-            BiomeSource::TheEnd(end) => self.end_biomes(end, chunk_x, chunk_z, quart_y, sections),
+            BiomeSource::MultiNoise(source) => self
+                .biome_cache
+                .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
+                    self.multi_noise_biomes(source, chunk_x, chunk_z)
+                })
+                .map(BiomeSections::Shared),
+            BiomeSource::TheEnd(end) => self
+                .end_biomes(end, chunk_x, chunk_z, quart_y, sections)
+                .map(BiomeSections::Owned),
         };
         crate::perf::pause();
         result
@@ -491,20 +503,20 @@ impl Generator {
             ),
             (4, 4, 4),
         );
-        let mut context = Context::new(self.cache_count);
-        let mut columns: Vec<Vec<f32>> = Vec::with_capacity(6);
-        for sampler in [
+        let mut context = Context::take_terrain(self.cache_count);
+        let columns = [
             &self.router.temperature,
             &self.router.vegetation,
             &self.router.continents,
             &self.router.erosion,
             &self.router.depth,
             &self.router.ridges,
-        ] {
+        ]
+        .map(|sampler| {
             let mut buffer = context.acquire(volume.len());
             sampler.sample_volume(&mut context, &mut buffer, &volume);
-            columns.push(buffer);
-        }
+            buffer
+        });
 
         let parameters = source.parameters();
         // 逐格按名字查注册表要做上万次字符串哈希；条目是固定的，先按条目下标排好。
@@ -545,15 +557,16 @@ impl Generator {
             }
             result.push(cells);
         }
-        for column in columns {
+        for column in columns.into_iter().rev() {
             context.release(column);
         }
+        context.recycle_terrain();
         let (first_target, first_leaf) =
             first.ok_or_else(|| "the chunk has no biome cells".to_owned())?;
         Ok(crate::biome_cache::Computed {
             first_target,
             first_leaf,
-            sections: result,
+            sections: std::sync::Arc::new(result),
         })
     }
 
@@ -573,26 +586,23 @@ impl Generator {
         quart_y: i32,
         sections: usize,
     ) -> Result<Vec<Vec<u32>>, String> {
-        let mut context = Context::new(self.cache_count);
+        let mut context = Context::take_terrain(self.cache_count);
         let quart_x = java_floor_div(chunk_x * 16, 4);
         let quart_z = java_floor_div(chunk_z * 16, 4);
-        let mut result = Vec::with_capacity(sections);
-        for section_y in 0..sections {
-            let mut cells = Vec::with_capacity(64);
-            for x in 0..4 {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        let quart = (quart_x + x, quart_y + section_y as i32 * 4 + y, quart_z + z);
-                        cells.push(self.biome_id(end.biome(
-                            &self.router.erosion,
-                            &mut context,
-                            quart,
-                        ))?);
-                    }
-                }
+        let mut result = RegionBiomes::end_sections(sections);
+        for (section_y, cells) in result.iter_mut().enumerate() {
+            // 末地按区块中心的 x、z 和当前格的 y 取侵蚀值。每层的 16 个水平格相同。
+            // End erosion uses the chunk centre in x/z and the cell's y. All 16 horizontal cells agree.
+            for y in 0..4 {
+                let quart = (quart_x, quart_y + section_y as i32 * 4 + y, quart_z);
+                let id = self.biome_id(end.biome(&self.router.erosion, &mut context, quart))?;
+                cells.extend([id; 4]);
             }
-            result.push(cells);
+            for _ in 1..4 {
+                cells.extend_from_within(..16);
+            }
         }
+        context.recycle_terrain();
         Ok(result)
     }
 
@@ -733,7 +743,7 @@ impl Generator {
             (16, density_height, 16),
             (chunk_x * 16, density_min_y, chunk_z * 16),
         );
-        let mut context = Context::new(self.cache_count);
+        let mut context = Context::take_terrain(self.cache_count);
         if let Some(beardifier) = beardifier {
             context.set_beardifier(std::sync::Arc::new(beardifier.clone()));
         }
@@ -761,18 +771,32 @@ impl Generator {
         // (surface rules, carvers, features, light) treat that volume as empty, matching
         // "the deep part has not been generated yet". That is the cost the measurement
         // experiment is after.
+        let substance_rows = aquifer.substance_rows(density_min_y, density_height);
         for z in 0..16 {
             let block_z = chunk_z * 16 + z;
             for x in 0..16 {
                 let block_x = chunk_x * 16 + x;
-                for local_y in (0..density_height).rev() {
-                    let block_y = density_min_y + local_y;
-                    let value = f64::from(density[volume.index(x, local_y, z)]);
+                let start = volume.index(x, 0, z);
+                let column = &density[start..start + density_height as usize];
+                let slot = (x * 16 + z) as usize;
+                let rows = &mut layers[(density_min_y - min_y) as usize..];
+                // 上部无流体更新，非正密度保留初始化的空气。
+                // Dry rows cannot request fluid updates. Leave nonpositive densities as air.
+                let (column, dry) = column.split_at(substance_rows);
+                let (rows, upper) = rows.split_at_mut(substance_rows);
+                for (&value, row) in dry.iter().zip(upper).rev() {
+                    if value > 0.0 {
+                        row[slot] = self.default_block;
+                    }
+                }
+                for (local_y, (&value, row)) in column.iter().zip(rows).enumerate().rev() {
+                    let block_y = density_min_y + local_y as i32;
+                    let value = f64::from(value);
                     let state = aquifer
                         .compute_substance(&mut context, block_x, block_y, block_z, value)
                         .unwrap_or(self.default_block);
                     if state != self.empty {
-                        layers[(block_y - min_y) as usize][x as usize * 16 + z as usize] = state;
+                        row[slot] = state;
                         // `NoiseBasedChunkGenerator.doFill`：含水层要求流体更新、
                         // 且该状态确有流体时记进 PostProcessing。
                         // `NoiseBasedChunkGenerator.doFill`: mark the cell when the
@@ -788,7 +812,9 @@ impl Generator {
             }
         }
         context.release(density);
-        let biome_manager = self.biome_manager();
+        let biome_manager = self
+            .biome_manager()
+            .with_carver_climate(&self.carver_climate);
         let biome_getter = match region {
             Some(region) => BiomeGetter::Region {
                 manager: &biome_manager,
@@ -831,6 +857,7 @@ impl Generator {
                 &mut post_processing,
             )?;
         }
+        context.recycle_terrain();
         crate::perf::pause();
         // 噪声设置比区块矮时（下界、末地），噪声那一截之外的段全是空气：官方 `doFill`
         // 只写噪声体积里的格子，地表规则和雕刻器也只在 `WorldGenerationContext` 范围内。
@@ -1365,7 +1392,14 @@ impl Generator {
         ),
         String,
     > {
-        self.run_decoration(input, steps_mask, allowed_kinds, structures, None)
+        self.run_decoration(
+            input,
+            input.blocks.clone(),
+            steps_mask,
+            allowed_kinds,
+            structures,
+            None,
+        )
     }
 
     pub fn features_flat(
@@ -1382,12 +1416,42 @@ impl Generator {
         ),
         String,
     > {
-        self.run_decoration(input, steps_mask, allowed_kinds, structures, Some(flat))
+        self.run_decoration(
+            input,
+            input.blocks.clone(),
+            steps_mask,
+            allowed_kinds,
+            structures,
+            Some(flat),
+        )
+    }
+
+    /// 地物任务已从共享快照复制了可写方块。把它们直接移交给放置过程，
+    /// 结构放置只从输入读坐标、世界高度和群系，方块读写都经过地物世界。
+    /// Transfer the task's writable copy of the snapshots. Structure placement
+    /// reads coordinates, bounds and biomes from the input and blocks from the world.
+    pub fn decorate_owned(
+        &self,
+        mut input: crate::feature::FeatureChunks,
+        steps_mask: i32,
+        allowed_kinds: Option<&[String]>,
+        structures: Option<&crate::structure::place_step::StructurePlacement<'_>>,
+        flat: Option<&crate::feature::flat::FlatDecoration<'_>>,
+    ) -> Result<
+        (
+            crate::feature::FeatureResult,
+            Option<crate::structure::place_step::PlaceStats>,
+        ),
+        String,
+    > {
+        let blocks = std::mem::take(&mut input.blocks);
+        self.run_decoration(&input, blocks, steps_mask, allowed_kinds, structures, flat)
     }
 
     fn run_decoration(
         &self,
         input: &crate::feature::FeatureChunks,
+        blocks: [crate::feature::ChunkBlocks; 9],
         steps_mask: i32,
         allowed_kinds: Option<&[String]>,
         structures: Option<&crate::structure::place_step::StructurePlacement<'_>>,
@@ -1434,7 +1498,7 @@ impl Generator {
             region_random: &region_random,
             structures,
         };
-        let result = crate::feature::run::features(input, &context)?;
+        let result = crate::feature::run::features_with_blocks(input, blocks, &context)?;
         let stats = structures.map(|placement| placement.total_stats());
         Ok((result, stats))
     }
@@ -1652,6 +1716,55 @@ mod tests {
     }
 
     #[test]
+    fn end_sections_match_individual_quart_samples() {
+        let generator =
+            Generator::for_dimension(Worldgen::shared().unwrap(), Dimension::End, 42).unwrap();
+        for (cx, cz) in [(0, 0), (-64, 0), (100, -1), (-103, 7)] {
+            let sections = generator.biomes(cx, cz).unwrap();
+            for (section, cells) in sections.iter().enumerate() {
+                assert_eq!(cells.len(), 64);
+                for (index, &cell) in cells.iter().enumerate() {
+                    let x = cx * 4 + (index / 16) as i32;
+                    let y = section as i32 * 4 + (index / 4 % 4) as i32;
+                    let z = cz * 4 + (index % 4) as i32;
+                    assert_eq!(cell, generator.uncached_noise_biome(x, y, z));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recycled_end_biome_cells_are_rewritten_for_every_column() {
+        let generator =
+            Generator::for_dimension(Worldgen::shared().unwrap(), Dimension::End, 42).unwrap();
+        for (cx, cz) in [(0, 0), (100, -1), (-104, 7), (0, 0)] {
+            let region = generator.biome_region(cx, cz).unwrap();
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let x = (cx + dx) * 4;
+                    let z = (cz + dz) * 4;
+                    for y in 0..64 {
+                        assert_eq!(
+                            region.get(x, y, z),
+                            Some(generator.uncached_noise_biome(x, y, z))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn biome_views_share_cells_on_a_matching_cache_hit() {
+        let generator = Generator::new(Worldgen::shared().unwrap(), 42).unwrap();
+        generator.reset_biome_state();
+        let first = generator.chunk_biomes(1, -2).unwrap();
+        generator.reset_biome_state();
+        let second = generator.chunk_biomes(1, -2).unwrap();
+        assert!(std::ptr::eq(first.sections(), second.sections()));
+    }
+
+    #[test]
     fn overworld_biomes_are_a_whole_chunk() {
         let worldgen = Worldgen::load().expect("能读数据");
         let generator = Generator::new(&worldgen, 1).expect("能建生成器");
@@ -1701,7 +1814,7 @@ mod tests {
                 let expected_last = parameters.last_leaf();
                 parameters.set_last_leaf(entering);
                 let cached = generator.biomes(x, z).expect("能生成群系");
-                assert!(cached == expected.sections, "区块 {x},{z} 的群系格不同");
+                assert!(cached == *expected.sections, "区块 {x},{z} 的群系格不同");
                 assert_eq!(parameters.last_leaf(), expected_last, "区块 {x},{z}");
                 entering = expected_last;
             }

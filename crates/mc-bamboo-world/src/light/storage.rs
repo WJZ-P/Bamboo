@@ -272,6 +272,9 @@ pub(crate) struct LightStorage {
     columns: HashMap<ChunkPos, Box<LightColumn>, ChunkHasherBuilder>,
     /// 每个区块柱最后一次被写时拿到的版本号，见 [`revision`](Self::revision)。
     revisions: HashMap<ChunkPos, u64, ChunkHasherBuilder>,
+    /// 生成期直接读取最终光照，不发布增量，也没有区块版本的读者。
+    /// Generation reads the final layers directly, with no delta or revision consumers.
+    track_changes: bool,
     /// `currentLowestY`：存过光照的最低区块段，只降不升。
     lowest_section: i32,
     /// `toRemove`：这一轮结束时要丢掉的段。
@@ -340,6 +343,7 @@ impl LightStorage {
             template,
             columns: HashMap::default(),
             revisions: HashMap::default(),
+            track_changes: true,
             lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
@@ -350,6 +354,23 @@ impl LightStorage {
             loaded: None,
             height,
         }
+    }
+
+    /// 仅供一次性生成光照使用。
+    pub(super) fn for_generation(layer: LightLayer, height: LevelHeight) -> Self {
+        let mut storage = Self::new(layer, LightColumn::empty(), i32::MAX, height);
+        storage.track_changes = false;
+        storage
+    }
+
+    /// 生成时每个有光照的柱都从全局最低段连续存储，才不会跨过空段传播。
+    /// Contiguous storage down to the common bottom excludes propagation across gaps.
+    pub(super) fn has_generation_gaps(&self) -> bool {
+        debug_assert!(!self.track_changes);
+        self.columns.values().any(|column| {
+            (self.lowest_section..column.top_section_y(self.lowest_section))
+                .any(|y| column.layer(y).is_none())
+        })
     }
 
     /// 世界高度。
@@ -507,7 +528,9 @@ impl LightStorage {
             .and_then(Option::as_mut)
             .expect("只写存着光照的区块段")
             .set(x, y, z, level);
-        self.mark_affected_around(pos);
+        if self.track_changes {
+            self.mark_affected_around(pos);
+        }
     }
 
     /// `getDataLayerToWrite`：直接改整段，不记受影响的段。
@@ -533,7 +556,7 @@ impl LightStorage {
             .columns
             .entry(section.chunk())
             .or_insert_with(|| Box::new(template.clone()));
-        if column.changed & (1 << slot) == 0 {
+        if self.track_changes && column.changed & (1 << slot) == 0 {
             column.changed |= 1 << slot;
             self.changed.push(section);
         }
@@ -710,7 +733,9 @@ impl LightStorage {
             .slot_to_write(section)
             .expect("只有世界上下各多一段的范围里才有光照") = Some(layer);
         self.lowest_section = self.lowest_section.min(section.y);
-        self.mark_section_and_neighbors_as_affected(section);
+        if self.track_changes {
+            self.mark_section_and_neighbors_as_affected(section);
+        }
         self.has_inconsistencies = true;
     }
 
@@ -848,6 +873,7 @@ impl LightStorage {
             template: self.template.clone(),
             columns: HashMap::with_capacity_and_hasher(capacity, Default::default()),
             revisions: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+            track_changes: self.track_changes,
             lowest_section: self.lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
@@ -920,6 +946,9 @@ impl LightStorage {
 
     /// 给这个区块柱记下一个从没用过的版本号。
     fn assign_revision(&mut self, pos: ChunkPos) {
+        if !self.track_changes {
+            return;
+        }
         self.last_revision += 1;
         self.revisions.insert(pos, self.last_revision);
     }
@@ -1158,6 +1187,21 @@ mod tests {
         let layer = storage.layer(SectionPos::new(0, 0, 0)).expect("刚存了光照");
         assert_eq!(layer.get(5, 9, 5), 6);
         assert_eq!(layer.get(4, 9, 5), 15);
+    }
+
+    #[test]
+    fn generation_writes_light_without_publishing_changes() {
+        let mut storage = LightStorage::for_generation(LightLayer::Sky, LevelHeight::OVERWORLD);
+        storage.update_section_status(ORIGIN, false);
+        let edge = BlockPos::new(15, -60, 0);
+        storage.set_stored_level(edge, 7);
+        assert_eq!(storage.stored_level(edge), 7);
+        assert!(storage.take_affected().is_empty());
+        assert!(storage.changed.is_empty());
+        assert!(storage.revisions.is_empty());
+        storage.update_section_status(ORIGIN, true);
+        storage.mark_new_inconsistencies();
+        assert!(!storage.storing_light_for_section(ORIGIN));
     }
 
     #[test]

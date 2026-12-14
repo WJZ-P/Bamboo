@@ -87,7 +87,37 @@ pub struct Context {
     beardifier: Option<Arc<Beardifier>>,
 }
 
+thread_local! {
+    static TERRAIN_CONTEXT: std::cell::Cell<Option<Context>> = const { std::cell::Cell::new(None) };
+}
+
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_density_workspace() {
+    TERRAIN_CONTEXT.take();
+}
+
 impl Context {
+    pub(crate) fn take_terrain(cache_count: usize) -> Self {
+        TERRAIN_CONTEXT
+            .take()
+            .unwrap_or_else(|| Self::new(cache_count))
+    }
+
+    pub(crate) fn recycle_terrain(mut self) {
+        // 只留下容量。格子各自保留缓冲，避免小体积和整柱反复交换容量。
+        // Keep each cell's own allocation so small volumes and full columns do not trade buffers.
+        self.beardifier = None;
+        for cell in &mut self.cells {
+            cell.value = f32::NAN;
+            cell.volume = None;
+            cell.buffer.clear();
+        }
+        TERRAIN_CONTEXT.set(Some(self));
+    }
+
     /// 开了缓存的上下文，和官方 `SamplerContext.builder().enableCaches()` 一样。
     pub fn new(cache_count: usize) -> Self {
         Self {
@@ -589,7 +619,16 @@ impl Sampler {
                 spline,
                 coordinates,
             } => {
-                let mut cached = vec![f32::NAN; coordinates.len()];
+                // 常用样条只有几个坐标，较大的自定义样条仍按实际长度分配。
+                // Common splines have few coordinates. Larger custom splines retain their full size.
+                let mut inline = [f32::NAN; 8];
+                let mut overflow;
+                let cached = if let Some(slice) = inline.get_mut(..coordinates.len()) {
+                    slice
+                } else {
+                    overflow = vec![f32::NAN; coordinates.len()];
+                    &mut overflow[..]
+                };
                 spline.sample(&mut |index: &usize| {
                     if !cached[*index].is_nan() {
                         return cached[*index];
@@ -943,9 +982,7 @@ impl Sampler {
             },
             Self::Unary { op, factor, input } => {
                 input.sample_volume(context, out, volume);
-                for value in out.iter_mut() {
-                    *value = apply_unary(*op, *factor, *value);
-                }
+                apply_unary_volume(*op, *factor, out);
             }
             Self::RoundInteger { op, input } => {
                 input.sample_volume(context, out, volume);
@@ -1627,6 +1664,44 @@ fn fill_cell(
     let end_x = size.0.min(volume.size_x - offset_x) - 1;
     let end_y = size.1.min(volume.size_y - offset_y) - 1;
     let end_z = size.0.min(volume.size_z - offset_z) - 1;
+    let offset = [offset_x, offset_y, offset_z];
+    let start = [start_x, start_y, start_z];
+    let end = [end_x, end_y, end_z];
+    // 整格给出常量边界，便于展开逐次累加。裁过的格子仍从原格起点算偏移。
+    // Fixed bounds unroll the repeated additions. Clipped cells keep their original offsets.
+    match (size, start, end) {
+        ((4, 8), [0, 0, 0], [3, 7, 3]) => fill_cell_rows(
+            out,
+            volume,
+            offset,
+            [0; 3],
+            [3, 7, 3],
+            values,
+            (0.25, 0.125),
+        ),
+        ((8, 4), [0, 0, 0], [7, 3, 7]) => fill_cell_rows(
+            out,
+            volume,
+            offset,
+            [0; 3],
+            [7, 3, 7],
+            values,
+            (0.125, 0.25),
+        ),
+        _ => fill_cell_rows(out, volume, offset, start, end, values, inverse),
+    }
+}
+
+#[inline(always)]
+fn fill_cell_rows(
+    out: &mut [f32],
+    volume: &Volume,
+    [offset_x, offset_y, offset_z]: [i32; 3],
+    [start_x, start_y, start_z]: [i32; 3],
+    [end_x, end_y, end_z]: [i32; 3],
+    values: CellCorners,
+    inverse: (f32, f32),
+) {
     let [l00, l10, l01, l11] = values.lower;
     let [u00, u10, u01, u11] = values.upper;
     for local_z in start_z..=end_z {
@@ -1650,6 +1725,18 @@ fn fill_cell(
                 value += delta;
             }
         }
+    }
+}
+
+// 整个体积共用一种运算，让常用的两种内循环只做浮点计算。
+// The whole volume shares an operation. Keep dispatch outside the two hot loops.
+fn apply_unary_volume(op: UnaryOp, factor: f32, out: &mut [f32]) {
+    match op {
+        UnaryOp::Abs => out.iter_mut().for_each(|v| *v = v.abs()),
+        UnaryOp::Squeeze => out.iter_mut().for_each(|v| *v = squeeze(*v)),
+        _ => out
+            .iter_mut()
+            .for_each(|v| *v = apply_unary(op, factor, *v)),
     }
 }
 
@@ -1725,7 +1812,7 @@ fn end_island_height(noise: &SimplexNoise, section_x: i32, section_z: i32) -> f3
 }
 
 /// 官方 `RandomState` 加 `DensityFunctionCompiler`：给一个种子把密度函数编译成采样器。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Compiler {
     seed: i64,
     use_legacy_random: bool,
@@ -2481,6 +2568,32 @@ mod tests {
     use super::*;
     use crate::density::{FunctionRegistry, NoiseRegistry};
 
+    #[test]
+    fn volume_unary_preserves_scalar_bits() {
+        let values = [
+            f32::NEG_INFINITY,
+            -2.0,
+            -1.0,
+            -0.7,
+            -f32::MIN_POSITIVE,
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            0.875,
+            1.0,
+            2.0,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for op in [UnaryOp::Abs, UnaryOp::Squeeze, UnaryOp::HalfNegative] {
+            let mut actual = values.repeat(5);
+            apply_unary_volume(op, 0.5, &mut actual);
+            for (result, value) in actual.into_iter().zip(values.into_iter().cycle()) {
+                assert_eq!(result.to_bits(), apply_unary(op, 0.5, value).to_bits());
+            }
+        }
+    }
+
     fn compile(noise: &str, functions: &str, id: &str) -> (Sampler, Context) {
         let noise: Value = serde_json::from_str(noise).expect("合法的 JSON");
         let functions: Value = serde_json::from_str(functions).expect("合法的 JSON");
@@ -2501,6 +2614,50 @@ mod tests {
             | Sampler::SliceZ { input, .. }
             | Sampler::SliceXz { input, .. } => unsliced(input),
             other => other,
+        }
+    }
+
+    #[test]
+    fn recycled_terrain_keeps_buffers_but_no_sample_or_structure() {
+        let mut context = Context::new(1);
+        let volume = Volume::blocks((2, 1, 1), (0, 0, 0));
+        context.set_beardifier(Arc::new(Beardifier::empty()));
+        let cell = context.cell(0).unwrap();
+        cell.value = 7.0;
+        cell.volume = Some(volume);
+        cell.buffer = vec![2.0, 3.0];
+        let ptr = cell.buffer.as_ptr();
+        context.recycle_terrain();
+
+        let mut next = Context::take_terrain(2);
+        assert!(next.beardifier.is_none());
+        assert_eq!(next.cell(0).unwrap().buffer.as_ptr(), ptr);
+        assert!(next.cell(1).is_some());
+        let input = Sampler::Constant(9.0);
+        assert_eq!(sample_value_cached(&mut next, 0, &input, 0, 0, 0), 9.0);
+        let mut out = [0.0; 2];
+        sample_volume_cached(&mut next, 0, &input, &mut out, &volume);
+        assert_eq!(out, [9.0; 2]);
+    }
+
+    #[test]
+    fn point_spline_reads_the_last_inline_and_overflow_coordinates() {
+        use crate::spline::{Multipoint, Spline};
+
+        for count in [1, 8, 9, 17] {
+            let sampler = Sampler::Spline {
+                coordinates: (0..count)
+                    .map(|i| Sampler::Constant(i as f32 + 0.25))
+                    .collect(),
+                spline: Spline::Multipoint(Multipoint {
+                    coordinate: count - 1,
+                    locations: vec![0.0],
+                    values: vec![Spline::Constant(0.0)],
+                    derivatives: vec![1.0],
+                }),
+            };
+            let value = sampler.sample_value(&mut Context::uncached(), 0, 0, 0);
+            assert_eq!(value.to_bits(), (count as f32 - 0.75).to_bits());
         }
     }
 
@@ -2668,6 +2825,48 @@ mod tests {
                     );
                     assert_eq!(out[volume.index(x, y, z)], (bx + 2 * by + 3 * bz) as f32);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn whole_cell_interpolation_preserves_serial_y_additions() {
+        let values = CellCorners {
+            lower: [-0.0, 5.6, -3.2, 0.1234567],
+            upper: [1.1, -2.345, 3.45678, 0.0],
+        };
+        for (xz, y) in [(4, 8), (8, 4)] {
+            let volume = Volume::blocks((16, 32, 16), (-16, -64, 0));
+            let corners = Volume::new((4, 4, 4), (-16, -64, 0), (xz, y, xz));
+            let inverse = (1.0 / xz as f32, 1.0 / y as f32);
+            let mut actual = vec![0.0; volume.len()];
+            let mut expected = actual.clone();
+            fill_cell(
+                &mut actual,
+                &volume,
+                &corners,
+                (1, 1, 1),
+                values,
+                (xz, y),
+                inverse,
+            );
+            for dx in 0..xz {
+                for dz in 0..xz {
+                    let plane = |[a, b, c, d]: [f32; 4]| {
+                        let f = dz as f32 / xz as f32;
+                        lerp(dx as f32 / xz as f32, lerp(f, a, c), lerp(f, b, d))
+                    };
+                    let lo = plane(values.lower);
+                    let delta = (plane(values.upper) - lo) / y as f32;
+                    let mut v = lo + delta * 0.0;
+                    for dy in 0..y {
+                        expected[volume.index(xz + dx, y + dy, xz + dz)] = v;
+                        v += delta;
+                    }
+                }
+            }
+            for (i, (&a, &b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "index {i}, cell {xz}x{y}");
             }
         }
     }

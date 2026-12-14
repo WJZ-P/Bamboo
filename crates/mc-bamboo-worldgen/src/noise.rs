@@ -160,19 +160,6 @@ impl GradientNoise {
     }
 }
 
-/// 一叠噪声里摊平后的一层：梯度表、抹平系数、本层的 x/y 缩放和振幅。
-///
-/// 三个缩放都是「原表达式照抄」：`NoiseStack.addToPoint` 本来就把
-/// `xz_scale * frequency`、`y_scale * frequency`、`amplitude * layer.amplitude`
-/// 作为常量乘好再传给层，这里只把它们的计算次数从「每点一次」变成「每块一次」。
-struct ColumnLayer<'a> {
-    perlin: &'a GradientNoise,
-    fudge: Option<f64>,
-    xz_scale: f64,
-    y_scale: f64,
-    amplitude: f32,
-}
-
 /// 一列的 x/z 坐标上不变的量，和官方 `PerlinNoise.addToVolume` 在 z、x 循环里算的那几个
 /// 局部变量一一对应。提到列外面不改变任何表达式：同一列每个 y 用的本来就是同一个值。
 struct PerlinColumnXz {
@@ -183,6 +170,13 @@ struct PerlinColumnXz {
     smooth_z: f32,
     perm_x0: i32,
     perm_x1: i32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PerlinRow {
+    floor: i32,
+    smooth: f32,
+    gradient_y: f32,
 }
 
 impl GradientNoise {
@@ -205,18 +199,7 @@ impl GradientNoise {
         }
     }
 
-    /// 一个点在这一层上的贡献，和 `add_to_point` 是同一串运算。x/z 的量由
-    /// [`Self::column_xz`] 算好，八个角的梯度按 `floor_y` 缓存在 [`PerlinColumnYCache`]
-    /// （官方 `addToVolume` 也是用 `lastY != floorY` 这么缓存的）。
-    fn column_value(
-        &self,
-        xz: &PerlinColumnXz,
-        cache: &mut PerlinColumnYCache,
-        block_y: i32,
-        y_scale: f64,
-        amplitude: f32,
-        fudge: Option<f64>,
-    ) -> f32 {
+    fn row(&self, block_y: i32, y_scale: f64, fudge: Option<f64>) -> PerlinRow {
         let original_y = f64::from(block_y) * y_scale;
         let y_value = wrap(original_y) + self.offset_y;
         let floor_y = floor(y_value);
@@ -235,9 +218,29 @@ impl GradientNoise {
                 (relative_y - fudge) as f32
             }
         };
+        // 平滑权重始终使用原来的相对高度，只有点积使用修正高度。
+        // Only the dot products use the adjusted height, never the smoothing weight.
+        PerlinRow {
+            floor: floor_y,
+            smooth: smoothstep(relative_y_f32),
+            gradient_y: fudged,
+        }
+    }
+
+    // 让每列的八个角留在内层循环中，避免逐点传递整个缓存。
+    // Inline both lookups to keep the eight corners local to the column loop.
+    #[inline(always)]
+    fn column_value(
+        &self,
+        xz: &PerlinColumnXz,
+        cache: &mut PerlinColumnYCache,
+        row: PerlinRow,
+        amplitude: f32,
+    ) -> f32 {
+        let fudged = row.gradient_y;
         let slice = cache.at(
             self,
-            floor_y,
+            row.floor,
             xz.floor_z,
             xz.perm_x0,
             xz.perm_x1,
@@ -258,7 +261,7 @@ impl GradientNoise {
             slice[6].0 + slice[6].1 * (fudged - 1.0),
             slice[7].0 + slice[7].1 * (fudged - 1.0),
         ];
-        amplitude * lerp3((xz.smooth_x, smoothstep(relative_y_f32), xz.smooth_z), dots)
+        amplitude * lerp3((xz.smooth_x, row.smooth, xz.smooth_z), dots)
     }
 }
 
@@ -279,6 +282,7 @@ impl PerlinColumnYCache {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn at(
         &mut self,
         base: &GradientNoise,
@@ -291,30 +295,30 @@ impl PerlinColumnYCache {
         if self.floor_y != floor_y {
             let (rx, rx1, rz, rz1) = relative;
             let z1 = floor_z.wrapping_add(1);
-            let xy00 = base.permute(perm_x0.wrapping_add(floor_y));
-            let xy01 = base.permute(perm_x0.wrapping_add(floor_y).wrapping_add(1));
-            let xy10 = base.permute(perm_x1.wrapping_add(floor_y));
-            let xy11 = base.permute(perm_x1.wrapping_add(floor_y).wrapping_add(1));
-            let gradients = [
-                base.permute_to_grad(xy00.wrapping_add(floor_z)),
-                base.permute_to_grad(xy10.wrapping_add(floor_z)),
-                base.permute_to_grad(xy01.wrapping_add(floor_z)),
-                base.permute_to_grad(xy11.wrapping_add(floor_z)),
-                base.permute_to_grad(xy00.wrapping_add(z1)),
-                base.permute_to_grad(xy10.wrapping_add(z1)),
-                base.permute_to_grad(xy01.wrapping_add(z1)),
-                base.permute_to_grad(xy11.wrapping_add(z1)),
-            ];
-            self.dots = [
-                (grad_dot_xz(gradients[0], rx, rz), gradients[0][1] as f32),
-                (grad_dot_xz(gradients[1], rx1, rz), gradients[1][1] as f32),
-                (grad_dot_xz(gradients[2], rx, rz), gradients[2][1] as f32),
-                (grad_dot_xz(gradients[3], rx1, rz), gradients[3][1] as f32),
-                (grad_dot_xz(gradients[4], rx, rz1), gradients[4][1] as f32),
-                (grad_dot_xz(gradients[5], rx1, rz1), gradients[5][1] as f32),
-                (grad_dot_xz(gradients[6], rx, rz1), gradients[6][1] as f32),
-                (grad_dot_xz(gradients[7], rx1, rz1), gradients[7][1] as f32),
-            ];
+            let plane = |y: i32| {
+                let x0 = base.permute(perm_x0.wrapping_add(y));
+                let x1 = base.permute(perm_x1.wrapping_add(y));
+                let corner = |xy: i32, z: i32, x: f32, rz: f32| {
+                    let gradient = base.permute_to_grad(xy.wrapping_add(z));
+                    (grad_dot_xz(gradient, x, rz), gradient[1] as f32)
+                };
+                [
+                    corner(x0, floor_z, rx, rz),
+                    corner(x1, floor_z, rx1, rz),
+                    corner(x0, z1, rx, rz1),
+                    corner(x1, z1, rx1, rz1),
+                ]
+            };
+            // 同列向上跨一格时，旧顶面和新底面的梯度、水平偏移都相同。
+            // Moving up one cell keeps both gradients and horizontal offsets on the shared face.
+            let [a, b, c, d] =
+                if self.floor_y != i32::MIN && floor_y == self.floor_y.wrapping_add(1) {
+                    [self.dots[2], self.dots[3], self.dots[6], self.dots[7]]
+                } else {
+                    plane(floor_y)
+                };
+            let [e, f, g, h] = plane(floor_y.wrapping_add(1));
+            self.dots = [a, b, e, f, c, d, g, h];
             self.floor_y = floor_y;
         }
         &self.dots
@@ -801,104 +805,67 @@ impl Noise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let layers: Option<Vec<ColumnLayer<'_>>> = match self {
-            Self::Perlin(noise) => Some(vec![ColumnLayer {
-                perlin: &noise.base,
-                fudge: None,
-                xz_scale,
-                y_scale,
-                amplitude,
-            }]),
-            Self::Smeared(noise) => Some(vec![ColumnLayer {
-                perlin: &noise.base,
-                fudge: Some(noise.fudge_y_scale),
-                xz_scale,
-                y_scale,
-                amplitude,
-            }]),
-            Self::Stack(stack) => stack
-                .layers
-                .iter()
-                .map(|layer| match &layer.noise {
-                    Self::Perlin(noise) => Some(ColumnLayer {
-                        perlin: &noise.base,
-                        fudge: None,
-                        xz_scale: xz_scale * layer.frequency,
-                        y_scale: y_scale * layer.frequency,
-                        amplitude: amplitude * layer.amplitude,
-                    }),
-                    Self::Smeared(noise) => Some(ColumnLayer {
-                        perlin: &noise.base,
-                        fudge: Some(noise.fudge_y_scale),
-                        xz_scale: xz_scale * layer.frequency,
-                        y_scale: y_scale * layer.frequency,
-                        amplitude: amplitude * layer.amplitude,
-                    }),
-                    _ => None,
-                })
-                .collect(),
-            _ => None,
+        let (perlin, fudge) = match self {
+            Self::Perlin(noise) => (&noise.base, None),
+            Self::Smeared(noise) => (&noise.base, Some(noise.fudge_y_scale)),
+            Self::Stack(stack) => {
+                // 采样器从正零开始，逐层写回和每点先累加再写回逐位相同。
+                // 非零初值和嵌套叠保留逐点加法的结合顺序。
+                // A zeroed sampler output can accumulate one layer at a time.
+                // Preserve grouping for nonzero inputs and nested stacks.
+                if !out.iter().all(|v| v.to_bits() == 0)
+                    || stack
+                        .layers
+                        .iter()
+                        .any(|layer| !matches!(layer.noise, Self::Perlin(_) | Self::Smeared(_)))
+                {
+                    return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
+                }
+                for layer in &stack.layers {
+                    layer.noise.add_to_volume(
+                        out,
+                        volume,
+                        xz_scale * layer.frequency,
+                        y_scale * layer.frequency,
+                        amplitude * layer.amplitude,
+                    );
+                }
+                return;
+            }
+            Self::Simplex(_) => {
+                return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
+            }
         };
-        let Some(layers) = layers else {
-            return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
-        };
-        // 每个点按原来的顺序逐层累加，再把累加值加到 out 上；每列只在换列时重算
-        // x/z 的量和八个角的梯度。层的 x/y 缩放、振幅也只在一块体积开始时算一次。
-        let mut columns: Vec<(PerlinColumnXz, PerlinColumnYCache)> = layers
-            .iter()
-            .map(|_| {
-                (
-                    PerlinColumnXz {
-                        floor_z: 0,
-                        relative_x: 0.0,
-                        relative_z: 0.0,
-                        smooth_x: 0.0,
-                        smooth_z: 0.0,
-                        perm_x0: 0,
-                        perm_x1: 0,
-                    },
-                    PerlinColumnYCache::empty(),
-                )
-            })
-            .collect();
+        // 同一层噪声的所有列共享 y 轴。单列和超高体积直接计算，避免额外分配。
+        // Columns of a noise layer share the y axis. Compute single or very tall columns directly.
+        let mut scratch = [PerlinRow::default(); 384];
+        let mut rows = scratch
+            .get_mut(..volume.size_y as usize)
+            .filter(|_| volume.size_x > 1 || volume.size_z > 1);
+        if let Some(rows) = rows.as_deref_mut() {
+            for (y, row) in rows.iter_mut().enumerate() {
+                *row = perlin.row(volume.block_y(y as i32), y_scale, fudge);
+            }
+        }
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
             for x in 0..volume.size_x {
-                let block_x = volume.block_x(x);
-                for (layer, state) in layers.iter().zip(&mut columns) {
-                    state.0 = layer.perlin.column_xz(block_x, block_z, layer.xz_scale);
-                    state.1.floor_y = i32::MIN;
-                }
+                let xz = perlin.column_xz(volume.block_x(x), block_z, xz_scale);
+                let mut cache = PerlinColumnYCache::empty();
                 let start = volume.index(x, 0, z);
-                for y in 0..volume.size_y {
-                    // 单个 `Perlin` / `Smeared` 原来直接返回那一层的值，没有 `0.0 +`；
-                    // `NoiseStack` 才是 `let mut value = 0.0; for layer { value += ... }`。
-                    // 这里照着分，免得 `-0.0` 之类的一位之差。
-                    let mut value = None;
-                    for (layer, (xz, cache)) in layers.iter().zip(&mut columns) {
-                        let contribution = layer.perlin.column_value(
-                            xz,
-                            cache,
-                            volume.block_y(y),
-                            layer.y_scale,
-                            layer.amplitude,
-                            layer.fudge,
-                        );
-                        value = Some(match value {
-                            None if self.is_stack() => 0.0_f32 + contribution,
-                            None => contribution,
-                            Some(sum) => sum + contribution,
-                        });
+                let column = &mut out[start..start + volume.size_y as usize];
+                if let Some(rows) = rows.as_deref() {
+                    for (value, &row) in column.iter_mut().zip(rows) {
+                        *value += perlin.column_value(&xz, &mut cache, row, amplitude);
                     }
-                    out[start + y as usize] += value.unwrap_or(0.0);
+                } else {
+                    for (y, value) in column.iter_mut().enumerate() {
+                        let row = perlin.row(volume.block_y(y as i32), y_scale, fudge);
+                        *value += perlin.column_value(&xz, &mut cache, row, amplitude);
+                    }
                 }
             }
         }
-    }
-
-    /// 这一叠是不是官方的 `NoiseStack`（累加从 `0.0` 开始）。
-    fn is_stack(&self) -> bool {
-        matches!(self, Self::Stack(_))
     }
 
     /// 逐点路径：`Noise.addToVolume` 的默认实现（含 Simplex 的叠走这里）。
@@ -1421,6 +1388,40 @@ mod tests {
                 (point - volume).abs() < 1.0e-5,
                 "{point} vs {volume} at {block:?}"
             );
+        }
+    }
+
+    #[test]
+    fn stacked_columns_match_point_bits_from_zero() {
+        let mut builder = NoiseStack::builder();
+        builder.add(Noise::Perlin(PerlinNoise::new(&xoroshiro(2))), 0.5, -0.25);
+        builder.add(
+            Noise::Smeared(SmearedPerlinNoise::new(&xoroshiro(3), 8.0)),
+            1.5,
+            0.75,
+        );
+        builder.add(Noise::Perlin(PerlinNoise::new(&xoroshiro(5))), 0.125, 1.0);
+        builder.add(
+            Noise::Smeared(SmearedPerlinNoise::new(&xoroshiro(7), 0.125)),
+            0.25,
+            -0.5,
+        );
+        let noise = Noise::Stack(builder.build());
+        for (size, step) in [
+            ((5, 49, 5), (1, 1, 1)),
+            ((5, 49, 5), (4, 8, 4)),
+            ((1, 128, 1), (1, 1, 1)),
+            ((2, 384, 2), (1, 1, 1)),
+            ((2, 385, 2), (1, 1, 1)),
+        ] {
+            let volume = Volume::new(size, (-16, -64, 32), step);
+            let mut actual = vec![0.0; volume.len()];
+            let mut expected = actual.clone();
+            noise.add_to_volume(&mut actual, &volume, 0.35, 0.7, 1.5);
+            noise.add_to_volume_points(&mut expected, &volume, 0.35, 0.7, 1.5);
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
         }
     }
 

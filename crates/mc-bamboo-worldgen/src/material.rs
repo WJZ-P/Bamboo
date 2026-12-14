@@ -41,7 +41,8 @@ const BAND_COUNT: usize = 192;
 /// 规则树的编译产物，按种子建一次。
 #[derive(Debug)]
 pub struct MaterialRules {
-    root: RuleNode,
+    steps: Vec<RuleStep>,
+    biome_conditions: Vec<Vec<u32>>,
     biomes: Option<Arc<crate::biome_registry::BiomeRegistry>>,
     badlands: u32,
     frozen_oceans: [u32; 2],
@@ -79,8 +80,7 @@ struct VeinBuffers {
 /// 求值直接用 `RuleContext` 当前状态即可，缓存只影响速度。
 #[derive(Debug)]
 enum CondNode {
-    Biome(Vec<u32>),
-    Not(Box<CondNode>),
+    Biome(usize),
     Hole,
     Steep,
     StoneDepth {
@@ -115,11 +115,16 @@ enum CondNode {
 }
 
 #[derive(Debug)]
-enum RuleNode {
+enum RuleStep {
     Block(u32),
     Bandlands,
-    Sequence(Vec<RuleNode>),
-    Condition(Box<CondNode>, Box<RuleNode>),
+    // 条件不满足时跳到整个 then_run 之后。成功写方块即结束余下全部序列。
+    // A false condition skips its entire then_run. The first block ends all enclosing sequences.
+    Condition {
+        node: CondNode,
+        inverted: bool,
+        skip_to: usize,
+    },
     Vein(usize),
 }
 
@@ -166,23 +171,20 @@ struct Scan<'a> {
     clay_bands_offset_noise: &'a NoiseInstance,
     /// `MaterialSystem.noiseRandom`，`getSurfaceDepth` 和冰山扩展用它。
     positional: PositionalFactory,
-    noises: Vec<Arc<NoiseInstance>>,
-    clay_bands: Vec<u32>,
+    noises: &'a [Arc<NoiseInstance>],
+    clay_bands: &'a [u32],
     sea_level: i32,
     min_y: i32,
     height: i32,
     /// 矿脉成批求值的体积。
     expected: Volume,
+    vein_column: Option<usize>,
     preliminary: Volume,
     preliminary_buffer: Vec<f32>,
     preliminary_ready: bool,
     router: &'a RouterSamplers,
     biome_manager: &'a BiomeGetter<'a>,
-    /// 官方 `MaterialRuleContext.possibleBiomes()`：`None` 时每个群系条件都逐格判定。
-    ///
-    /// Vanilla `MaterialRuleContext.possibleBiomes()`; `None` decides every biome
-    /// condition per cell.
-    possible: Option<&'a [u32]>,
+    next_step: &'a [usize],
     /// 一次扫描里反复问的气候参数；`topMaterial` 单独建一张 1×1×1 的。
     climate: &'a mut ClimateCache,
     block_x: i32,
@@ -197,6 +199,7 @@ struct Scan<'a> {
     stone_depth_below: i32,
     stone_depth_above: i32,
     biome: Option<u32>,
+    octant: Option<(i32, Option<u32>)>,
     /// `MaterialRuleContext.createNoiseSampler2d/3d` 的 `DoubleSupplier`：按代数惰性求值，
     /// 每列（2d）或每格（3d）第一次被问到才算一次。
     noise_2d: Vec<Option<(usize, f64)>>,
@@ -345,9 +348,12 @@ impl MaterialRules {
         let mut resolving = HashSet::new();
         let mut veins = Vec::new();
         let mut noise_ids = Vec::new();
+        let mut biome_conditions = Vec::new();
         let mut noise_map = HashMap::new();
         let mut visited = HashSet::new();
-        let tree = parse_rule(
+        let mut steps = Vec::new();
+        parse_rule(
+            &mut steps,
             material_rule,
             rules,
             conditions,
@@ -357,8 +363,9 @@ impl MaterialRules {
             &mut resolving,
             compiler,
             &mut veins,
-            &mut RuleIds {
-                biomes: biomes.map(Arc::as_ref),
+            &mut ConditionIds {
+                registry: biomes.map(Arc::as_ref),
+                biomes: &mut biome_conditions,
                 names: &mut noise_ids,
                 map: &mut noise_map,
             },
@@ -367,7 +374,8 @@ impl MaterialRules {
         let bound =
             |key| crate::biome_registry::resolve(biomes.map(Arc::as_ref), key).unwrap_or(u32::MAX);
         Ok(Self {
-            root: tree,
+            steps,
+            biome_conditions,
             biomes: biomes.cloned(),
             badlands: bound("minecraft:eroded_badlands"),
             frozen_oceans: [
@@ -447,7 +455,8 @@ impl MaterialRules {
             .system
             .as_ref()
             .ok_or("material system was not prepared")?;
-        let highest = highest_filled_section(layers);
+        let mut heights = SurfaceHeights::new(layers, settings.min_y);
+        let highest = heights.highest_section(settings.min_y);
         let top_y = (highest + settings.min_y / 16) * 16 + 15;
         let min_x = chunk_x.wrapping_mul(16);
         let min_z = chunk_z.wrapping_mul(16);
@@ -461,6 +470,40 @@ impl MaterialRules {
             java_floor_div(settings.height, 4).wrapping_add(4),
             8,
         );
+        // 内置最长的地表序列有 263 步。更长的自定义规则仍按实际长度处理。
+        // The longest built-in sequence has 263 steps. Custom sequences can be longer.
+        let mut local = [0; 320];
+        let mut extra;
+        let next_step: &[usize] = if let Some(possible) = possible_biomes
+            && !self.biome_conditions.is_empty()
+        {
+            let len = self.steps.len() + 1;
+            let targets = if let Some(buf) = local.get_mut(..len) {
+                buf
+            } else {
+                extra = vec![0; len];
+                &mut extra
+            };
+            link_biomes(&self.steps, &self.biome_conditions, possible, targets);
+            targets
+        } else {
+            &[]
+        };
+        // 同一高度的各列共用规则入口。超过内置高度的部分从头求值。
+        // All columns share an entry at each height. Taller custom levels start at step zero above the table.
+        let mut entries = [0; 384];
+        for (dy, entry) in entries
+            .iter_mut()
+            .take(settings.height as usize)
+            .enumerate()
+        {
+            *entry = height_entry(
+                &self.steps,
+                settings.min_y,
+                settings.height,
+                settings.min_y.wrapping_add(dy as i32),
+            );
+        }
         let mut scan = Scan::new(
             self,
             system,
@@ -471,7 +514,7 @@ impl MaterialRules {
             context,
             router,
             biome_manager,
-            possible_biomes,
+            next_step,
             &mut climate,
             noises,
             positional,
@@ -485,7 +528,7 @@ impl MaterialRules {
             for z in 0..16 {
                 let block_x = min_x + x;
                 let block_z = min_z + z;
-                let start = world_surface_height(layers, settings.min_y, x, z) + 1;
+                let start = heights.at(x, z) + 1;
                 let biome = scan.biome_manager.biome_cached(
                     router,
                     &mut Context::uncached(),
@@ -498,16 +541,12 @@ impl MaterialRules {
                     eroded_badlands_extension(
                         layers, system, settings, x, z, block_x, block_z, start,
                     );
+                    heights.refresh(layers, settings.min_y, x, z);
                 }
-                let start = world_surface_height(layers, settings.min_y, x, z) + 1;
-                scan.update_xz(
-                    block_x,
-                    block_z,
-                    world_surface_height(layers, settings.min_y, (x + 1).min(15), z)
-                        - world_surface_height(layers, settings.min_y, (x - 1).max(0), z),
-                    world_surface_height(layers, settings.min_y, x, (z + 1).min(15))
-                        - world_surface_height(layers, settings.min_y, x, (z - 1).max(0)),
-                );
+                let start = heights.at(x, z) + 1;
+                let (gradient_x, gradient_z) = heights.gradients(x, z);
+                scan.update_xz(block_x, block_z, gradient_x, gradient_z);
+                let mut refresh = false;
                 let mut stone_depth_above: i32 = 0;
                 let mut min_y_stone = I32_MAX;
                 let mut water_height = I32_MIN;
@@ -519,36 +558,36 @@ impl MaterialRules {
                     if y < scan_floor {
                         break;
                     }
-                    let state = layer_get(layers, settings.min_y, x, y, z);
-                    if biome_manager::is_air(state) {
-                        stone_depth_above = 0;
-                        water_height = I32_MIN;
-                        continue;
-                    }
-                    if !biome_manager::fluid_is_empty(state) {
-                        if water_height == I32_MIN {
-                            water_height = y.wrapping_add(1);
+                    match surface_layer(layers, settings.min_y, x, y, z, min_y_stone) {
+                        SurfaceLayer::Air => {
+                            stone_depth_above = 0;
+                            water_height = I32_MIN;
+                            continue;
                         }
-                        continue;
-                    }
-                    if min_y_stone >= y {
-                        min_y_stone = WAY_BELOW_MIN_Y;
-                        let mut below = y.wrapping_sub(1);
-                        while below >= settings.min_y.wrapping_sub(1) {
-                            if !is_stone(layer_get(layers, settings.min_y, x, below, z)) {
-                                min_y_stone = below.wrapping_add(1);
-                                break;
+                        SurfaceLayer::Fluid => {
+                            if water_height == I32_MIN {
+                                water_height = y.wrapping_add(1);
                             }
-                            below = below.wrapping_sub(1);
+                            continue;
                         }
+                        SurfaceLayer::Stone(bottom) => min_y_stone = bottom,
                     }
                     stone_depth_above = stone_depth_above.wrapping_add(1);
                     let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
                     scan.update_y(stone_depth_above, stone_depth_below, water_height, y);
                     if y >= settings.min_y && y < settings.min_y + settings.height {
-                        let state = self.apply(&self.root, &mut scan, context, block_x, y, block_z);
+                        let entry = entries
+                            .get((y - settings.min_y) as usize)
+                            .copied()
+                            .unwrap_or(0);
+                        let state = self.apply(&mut scan, context, entry);
                         if state != NO_STATE {
                             layer_set(layers, settings.min_y, x, y, z, state);
+                            // 扫描只替换非空方块，仅移除原列顶时可能改变高度。
+                            // Rules only replace non-air blocks, so only removing the top changes height.
+                            if y == start - 1 && biome_manager::is_air(state) {
+                                refresh = true;
+                            }
                             // `MaterialSystem$1.BlockColumn.setBlock`：地表规则写出的
                             // 每个有流体的状态都记进 PostProcessing（不看含水层标志）。
                             // `MaterialSystem$1.BlockColumn.setBlock`: every fluid
@@ -576,6 +615,10 @@ impl MaterialRules {
                         min_surface,
                         crate::biome_registry::climate(self.biomes.as_deref(), biome),
                     );
+                    refresh = true;
+                }
+                if refresh {
+                    heights.refresh(layers, settings.min_y, x, z);
                 }
             }
         }
@@ -633,7 +676,7 @@ impl MaterialRules {
             biome_manager,
             // 官方 `topMaterial` 传 `possibleBiomes = null`，永不折叠。
             // Vanilla `topMaterial` passes `possibleBiomes = null`, so nothing folds.
-            None,
+            &[],
             &mut climate,
             noises,
             positional,
@@ -644,7 +687,7 @@ impl MaterialRules {
         )?;
         scan.update_xz(x, z, surface_gradient_x, surface_gradient_z);
         scan.update_y(1, 1, water_height, y);
-        let state = self.apply(&self.root, &mut scan, context, x, y, z);
+        let state = self.apply(&mut scan, context, 0);
         for buffer in scan.veins {
             context.release(buffer.density);
             context.release(buffer.richness);
@@ -654,99 +697,69 @@ impl MaterialRules {
     }
 
     /// `RuleEvaluator.tryApply`。
-    fn apply(
-        &self,
-        node: &RuleNode,
-        scan: &mut Scan<'_>,
-        context: &mut Context,
-        x: i32,
-        y: i32,
-        z: i32,
-    ) -> u32 {
-        match node {
-            RuleNode::Block(state) => *state,
-            RuleNode::Bandlands => scan.get_band(x, y, z),
-            RuleNode::Sequence(sequence) => {
-                for child in sequence {
-                    let state = self.apply(child, scan, context, x, y, z);
-                    if state != NO_STATE {
-                        return state;
+    fn apply(&self, scan: &mut Scan<'_>, context: &mut Context, mut pc: usize) -> u32 {
+        let (x, y, z) = (scan.block_x, scan.block_y, scan.block_z);
+        loop {
+            if let Some(&next) = scan.next_step.get(pc) {
+                pc = next;
+            }
+            let Some(step) = self.steps.get(pc) else {
+                break;
+            };
+            pc += 1;
+            match step {
+                RuleStep::Block(state) => return *state,
+                RuleStep::Bandlands => return scan.get_band(x, y, z),
+                RuleStep::Condition {
+                    node,
+                    inverted,
+                    skip_to,
+                } => {
+                    if self.test(node, scan, context) == *inverted {
+                        pc = *skip_to;
                     }
                 }
-                NO_STATE
-            }
-            RuleNode::Condition(condition, then) => {
-                if self.test(condition, scan, context) {
-                    self.apply(then, scan, context, x, y, z)
-                } else {
-                    NO_STATE
-                }
-            }
-            RuleNode::Vein(index) => {
-                let vein = &self.veins[*index];
-                let buffers = &scan.veins[*index];
-                let density = density_get(
-                    context,
-                    &vein.density,
-                    &buffers.density,
-                    scan.expected,
-                    x,
-                    y,
-                    z,
-                );
-                if density <= 0.0 {
-                    return NO_STATE;
-                }
-                let random = self.ore_random.at(x, y, z);
-                if random.next_float() > density {
-                    return NO_STATE;
-                }
-                let richness = density_get(
-                    context,
-                    &vein.richness,
-                    &buffers.richness,
-                    scan.expected,
-                    x,
-                    y,
-                    z,
-                );
-                if random.next_float() < richness
-                    && vein.filler_gap.sample_value(context, x, y, z) < 0.0
-                {
-                    if random.next_float() < vein.raw_ore_chance {
-                        return vein.raw_ore;
+                RuleStep::Vein(index) => {
+                    let vein = &self.veins[*index];
+                    let buffers = &scan.veins[*index];
+                    let position = vein_index(&scan.expected, scan.vein_column, y);
+                    let density =
+                        density_get(context, &vein.density, &buffers.density, position, x, y, z);
+                    if density <= 0.0 {
+                        continue;
                     }
-                    return vein.ore;
+                    let random = self.ore_random.at(x, y, z);
+                    if random.next_float() > density {
+                        continue;
+                    }
+                    let richness = density_get(
+                        context,
+                        &vein.richness,
+                        &buffers.richness,
+                        position,
+                        x,
+                        y,
+                        z,
+                    );
+                    if random.next_float() < richness
+                        && vein.filler_gap.sample_value(context, x, y, z) < 0.0
+                    {
+                        if random.next_float() < vein.raw_ore_chance {
+                            return vein.raw_ore;
+                        }
+                        return vein.ore;
+                    }
+                    return vein.filler;
                 }
-                vein.filler
             }
         }
+        NO_STATE
     }
 
+    #[inline(always)]
     fn test(&self, condition: &CondNode, scan: &mut Scan<'_>, context: &mut Context) -> bool {
         match condition {
-            // 官方 `BiomeCondition.compile`：`possibleBiomes != null` 时先把
-            // 「集合里没有任何该群系」折叠成常量 `false`、「集合里全是该群系」折叠成常量
-            // `true`，都不碰 `getBiome`。规则树编译一次就固定，所以这里每次重算折叠结论
-            // 和编译期折叠等价，关键是**不调用** `getBiome`（它会推进 R 树的 lastResult）。
-            //
-            // Vanilla `BiomeCondition.compile` folds to constant `false` when none of the
-            // condition's biomes is possible and to constant `true` when all possible
-            // biomes match, without touching `getBiome`. The tree is compiled once, so
-            // re-deciding the fold here is equivalent; what matters is *not* calling
-            // `getBiome`, which advances the R-tree `lastResult`.
-            CondNode::Biome(biomes) => {
-                if let Some(possible) = scan.possible {
-                    if !biomes.iter().any(|biome| possible.contains(biome)) {
-                        return false;
-                    }
-                    if possible.iter().all(|biome| biomes.contains(biome)) {
-                        return true;
-                    }
-                }
-                biomes.contains(&scan.get_biome())
-            }
-            CondNode::Not(child) => !self.test(child, scan, context),
+            CondNode::Biome(index) => self.biome_conditions[*index].contains(&scan.get_biome()),
             CondNode::Hole => scan.surface_depth <= 0,
             CondNode::Steep => scan.surface_gradient_x <= -4 || scan.surface_gradient_z >= 4,
             CondNode::StoneDepth {
@@ -864,7 +877,7 @@ impl<'a> Scan<'a> {
         context: &mut Context,
         router: &'a RouterSamplers,
         biome_manager: &'a BiomeGetter<'a>,
-        possible: Option<&'a [u32]>,
+        next_step: &'a [usize],
         climate: &'a mut ClimateCache,
         _noises: &NoiseRegistry,
         positional: PositionalFactory,
@@ -888,25 +901,24 @@ impl<'a> Scan<'a> {
             vein_buffers.push(VeinBuffers { density, richness });
         }
         let preliminary = Volume::blocks(preliminary_size, preliminary_min);
-        let condition_noises = rules.condition_noises.clone();
-
         Ok(Scan {
             surface_noise: &system.surface,
             surface_secondary_noise: &system.surface_secondary,
             clay_bands_offset_noise: &system.clay_bands_offset,
             positional,
-            noises: condition_noises,
-            clay_bands: rules.clay_bands.clone(),
+            noises: &rules.condition_noises,
+            clay_bands: &rules.clay_bands,
             sea_level: settings.sea_level,
             min_y: settings.min_y,
             height: settings.height,
             expected,
+            vein_column: None,
             preliminary,
             preliminary_buffer: context.acquire(preliminary.len()),
             preliminary_ready: false,
             router,
             biome_manager,
-            possible,
+            next_step,
             climate,
             block_x: min_x,
             block_z: min_z,
@@ -920,6 +932,7 @@ impl<'a> Scan<'a> {
             stone_depth_below: 0,
             stone_depth_above: 0,
             biome: None,
+            octant: None,
             noise_2d: vec![None; rules.noise_ids.len()],
             noise_3d: vec![None; rules.noise_ids.len()],
             update_xz: 0,
@@ -936,12 +949,14 @@ impl Scan<'_> {
         self.update_y = self.update_y.wrapping_add(1);
         self.block_x = x;
         self.block_z = z;
+        self.vein_column = self.expected.index_of_block(x, self.expected.min_y, z);
         self.surface_gradient_x = gradient_x;
         self.surface_gradient_z = gradient_z;
         self.surface_depth = surface_depth(self.surface_noise, self.positional, x, z);
         self.surface_secondary = None;
         self.min_surface_level = None;
         self.biome = None;
+        self.octant = None;
     }
 
     fn update_y(&mut self, above: i32, below: i32, water: i32, y: i32) {
@@ -956,6 +971,20 @@ impl Scan<'_> {
     fn get_biome(&mut self) -> u32 {
         if let Some(id) = self.biome {
             return id;
+        }
+        if let BiomeGetter::Region { region, .. } = self.biome_manager {
+            let quart = |v: i32| v.wrapping_sub(2) >> 2;
+            let qy = quart(self.block_y);
+            if self.octant.is_none_or(|(y, _)| y != qy) {
+                self.octant = Some((
+                    qy,
+                    region.uniform_octant(quart(self.block_x), qy, quart(self.block_z)),
+                ));
+            }
+            if let Some((_, Some(id))) = self.octant {
+                self.biome = Some(id);
+                return id;
+            }
         }
         let id = self.biome_manager.biome_cached(
             self.router,
@@ -1086,14 +1115,86 @@ impl System {
     }
 }
 
-/// 编译期按首次出现顺序给条件噪声编号。
-struct RuleIds<'a> {
-    biomes: Option<&'a crate::biome_registry::BiomeRegistry>,
+// 只跳过由高度决定的前缀。随机过渡带和依赖列状态的条件必须留在原位。
+// Stop at the first random transition or condition that depends on column state.
+fn height_entry(steps: &[RuleStep], min_y: i32, height: i32, y: i32) -> usize {
+    let mut pc = 0;
+    while let Some(RuleStep::Condition {
+        node,
+        inverted,
+        skip_to,
+    }) = steps.get(pc)
+    {
+        let result = match node {
+            CondNode::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above,
+                ..
+            } => {
+                if y <= true_at_and_below.resolve(min_y, height) {
+                    true
+                } else if y >= false_at_and_above.resolve(min_y, height) {
+                    false
+                } else {
+                    break;
+                }
+            }
+            CondNode::YAbove {
+                anchor,
+                add_stone_depth: false,
+                surface_depth_multiplier: 0,
+            } => y >= anchor.resolve(min_y, height),
+            _ => break,
+        };
+        pc = if result == *inverted {
+            *skip_to
+        } else {
+            pc + 1
+        };
+    }
+    pc
+}
+
+// 官方 `BiomeCondition.compile` 先判无交集。常量条件不能查群系，否则会推进 R 树的 lastResult。
+// Vanilla checks disjointness first. A folded test must leave the R-tree lastResult untouched.
+fn fold_biome(ids: &[u32], possible: &[u32]) -> Option<bool> {
+    if !ids.iter().any(|id| possible.contains(id)) {
+        Some(false)
+    } else if possible.iter().all(|id| ids.contains(id)) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+// 所有目标都指向后面的步骤。倒序串起确定的群系分支，保留动态条件的求值顺序。
+// Every branch points forward. Resolve known biome branches backwards without moving dynamic tests.
+fn link_biomes(steps: &[RuleStep], biomes: &[Vec<u32>], possible: &[u32], next: &mut [usize]) {
+    next[steps.len()] = steps.len();
+    for (i, step) in steps.iter().enumerate().rev() {
+        next[i] = if let RuleStep::Condition {
+            node: CondNode::Biome(index),
+            inverted,
+            skip_to,
+        } = step
+            && let Some(result) = fold_biome(&biomes[*index], possible)
+        {
+            next[if result == *inverted { *skip_to } else { i + 1 }]
+        } else {
+            i
+        };
+    }
+}
+
+/// 编译期给群系条件和条件噪声编号。
+struct ConditionIds<'a> {
+    registry: Option<&'a crate::biome_registry::BiomeRegistry>,
+    biomes: &'a mut Vec<Vec<u32>>,
     names: &'a mut Vec<String>,
     map: &'a mut HashMap<String, usize>,
 }
 
-impl RuleIds<'_> {
+impl ConditionIds<'_> {
     fn id(&mut self, name: &str) -> usize {
         if let Some(id) = self.map.get(name) {
             return *id;
@@ -1107,6 +1208,7 @@ impl RuleIds<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn parse_rule(
+    steps: &mut Vec<RuleStep>,
     value: &Value,
     rules: &serde_json::Map<String, Value>,
     conditions: &serde_json::Map<String, Value>,
@@ -1116,9 +1218,9 @@ fn parse_rule(
     resolving: &mut HashSet<String>,
     compiler: &mut Compiler,
     veins: &mut Vec<Vein>,
-    noise_ids: &mut RuleIds<'_>,
+    ids: &mut ConditionIds<'_>,
     visited: &mut HashSet<String>,
-) -> Result<RuleNode, String> {
+) -> Result<(), String> {
     if let Value::String(id) = value {
         if !visited.insert(id.clone()) {
             return Err(format!("recursive material rule {id}"));
@@ -1126,7 +1228,8 @@ fn parse_rule(
         let found = rules
             .get(id)
             .ok_or_else(|| format!("unknown material rule {id}"))?;
-        let parsed = parse_rule(
+        parse_rule(
+            steps,
             found,
             rules,
             conditions,
@@ -1136,22 +1239,22 @@ fn parse_rule(
             resolving,
             compiler,
             veins,
-            noise_ids,
+            ids,
             visited,
         )?;
         visited.remove(id);
-        return Ok(parsed);
+        return Ok(());
     }
     let object = value.as_object().ok_or("material rule must be an object")?;
     match string_field(object, "type")? {
-        "minecraft:block" => Ok(RuleNode::Block(crate::feature::state::parse_state(
+        "minecraft:block" => steps.push(RuleStep::Block(crate::feature::state::parse_state(
             object.get("result_state").ok_or("missing result_state")?,
         )?)),
-        "minecraft:bandlands" => Ok(RuleNode::Bandlands),
+        "minecraft:bandlands" => steps.push(RuleStep::Bandlands),
         "minecraft:sequence" => {
-            let mut sequence = Vec::new();
             for child in array_field(object, "sequence")? {
-                sequence.push(parse_rule(
+                parse_rule(
+                    steps,
                     child,
                     rules,
                     conditions,
@@ -1161,20 +1264,26 @@ fn parse_rule(
                     resolving,
                     compiler,
                     veins,
-                    noise_ids,
+                    ids,
                     visited,
-                )?);
+                )?;
             }
-            Ok(RuleNode::Sequence(sequence))
         }
         "minecraft:condition" => {
-            let condition = parse_condition(
+            let (node, inverted) = parse_condition(
                 object.get("if_true").ok_or("missing if_true")?,
                 conditions,
                 compiler,
-                noise_ids,
+                ids,
             )?;
-            let then = parse_rule(
+            let index = steps.len();
+            steps.push(RuleStep::Condition {
+                node,
+                inverted,
+                skip_to: 0,
+            });
+            parse_rule(
+                steps,
                 object.get("then_run").ok_or("missing then_run")?,
                 rules,
                 conditions,
@@ -1184,10 +1293,13 @@ fn parse_rule(
                 resolving,
                 compiler,
                 veins,
-                noise_ids,
+                ids,
                 visited,
             )?;
-            Ok(RuleNode::Condition(Box::new(condition), Box::new(then)))
+            let end = steps.len();
+            if let RuleStep::Condition { skip_to, .. } = &mut steps[index] {
+                *skip_to = end;
+            }
         }
         "minecraft:ore_vein" => {
             let density = compile_density(
@@ -1224,23 +1336,24 @@ fn parse_rule(
                 richness,
                 filler_gap,
             });
-            Ok(RuleNode::Vein(index))
+            steps.push(RuleStep::Vein(index));
         }
-        other => Err(format!("unknown material rule type {other}")),
+        other => return Err(format!("unknown material rule type {other}")),
     }
+    Ok(())
 }
 
 fn parse_condition(
     value: &Value,
     conditions: &serde_json::Map<String, Value>,
     compiler: &mut Compiler,
-    noise_ids: &mut RuleIds<'_>,
-) -> Result<CondNode, String> {
+    ids: &mut ConditionIds<'_>,
+) -> Result<(CondNode, bool), String> {
     if let Value::String(id) = value {
         let found = conditions
             .get(id)
             .ok_or_else(|| format!("unknown material condition {id}"))?;
-        return parse_condition(found, conditions, compiler, noise_ids);
+        return parse_condition(found, conditions, compiler, ids);
     }
     let object = value.as_object().ok_or("condition must be an object")?;
     if let Some(multiplier) = object.get("surface_depth_multiplier")
@@ -1248,9 +1361,10 @@ fn parse_condition(
     {
         return Err("surface_depth_multiplier outside [-20,20]".into());
     }
-    match string_field(object, "type")? {
+    let node = match string_field(object, "type")? {
         "minecraft:biome" => {
-            let biome_id = |name: &str| crate::biome_registry::resolve(noise_ids.biomes, name);
+            let registry = ids.registry;
+            let biome_id = |name: &str| crate::biome_registry::resolve(registry, name);
             let names: Vec<u32> = match object.get("biome_is") {
                 Some(Value::String(name)) => vec![biome_id(name)?],
                 Some(Value::Array(items)) => items
@@ -1263,14 +1377,21 @@ fn parse_condition(
                     .collect::<Result<_, _>>()?,
                 _ => return Err("missing biome_is".to_owned()),
             };
-            Ok(CondNode::Biome(names))
+            let index = ids.biomes.len();
+            ids.biomes.push(names);
+            Ok(CondNode::Biome(index))
         }
-        "minecraft:not" => Ok(CondNode::Not(Box::new(parse_condition(
-            object.get("invert").ok_or("missing invert")?,
-            conditions,
-            compiler,
-            noise_ids,
-        )?))),
+        // 取反不改变子条件的求值次数和顺序，只翻转跳转方向。
+        // Negation changes only the branch direction, never child evaluation.
+        "minecraft:not" => {
+            let (node, inverted) = parse_condition(
+                object.get("invert").ok_or("missing invert")?,
+                conditions,
+                compiler,
+                ids,
+            )?;
+            return Ok((node, !inverted));
+        }
         "minecraft:hole" => Ok(CondNode::Hole),
         "minecraft:steep" => Ok(CondNode::Steep),
         "minecraft:stone_depth" => Ok(CondNode::StoneDepth {
@@ -1294,7 +1415,7 @@ fn parse_condition(
             add_stone_depth: bool_field(object, "add_stone_depth")?,
         }),
         "minecraft:noise_threshold" => Ok(CondNode::NoiseThreshold {
-            noise: noise_ids.id(string_field(object, "noise")?),
+            noise: ids.id(string_field(object, "noise")?),
             is_3d: bool_field(object, "is_3d").unwrap_or(false),
             min: double_field(object, "min_threshold")?,
             max: double_field(object, "max_threshold")?,
@@ -1319,7 +1440,8 @@ fn parse_condition(
         "minecraft:above_preliminary_surface" => Ok(CondNode::AbovePreliminarySurface),
         "minecraft:temperature" => Ok(CondNode::Temperature),
         other => Err(format!("unknown material condition type {other}")),
-    }
+    }?;
+    Ok((node, false))
 }
 
 fn compile_density(
@@ -1348,17 +1470,28 @@ fn surface_depth(noise: &NoiseInstance, positional: PositionalFactory, x: i32, z
     (with_constant + jitter) as i32
 }
 
+// 地表和单点规则都用步长为 1 的体积，列内的高度连续。扩展高出体积时仍须单点求值。
+// Both surface and point rules have unit strides. Extensions above the volume still sample points.
+fn vein_index(volume: &Volume, column: Option<usize>, y: i32) -> Option<usize> {
+    let dy = y.wrapping_sub(volume.min_y) as usize;
+    if dy < volume.size_y as usize {
+        Some(column? + dy)
+    } else {
+        None
+    }
+}
+
 /// `MaterialRules.DensityGetter`：落在 expectedVolume 的格点就读成批缓冲，否则单点求值。
 fn density_get(
     context: &mut Context,
     sampler: &Sampler,
     buffer: &[f32],
-    volume: Volume,
+    position: Option<usize>,
     x: i32,
     y: i32,
     z: i32,
 ) -> f32 {
-    match volume.index_of_block(x, y, z) {
+    match position {
         Some(index) => buffer[index],
         None => sampler.sample_value(context, x, y, z),
     }
@@ -1569,15 +1702,78 @@ fn world_surface_height(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 
     min_y - 1
 }
 
-/// `getHighestFilledSectionIndex`：最上面那个非全空的 16 格段（相对 minY 的段号）。
-fn highest_filled_section(layers: &[Vec<u32>]) -> i32 {
-    let mut top = -1;
-    for (index, layer) in layers.iter().enumerate() {
-        if layer.iter().any(|state| !biome_manager::is_air(*state)) {
-            top = index as i32 / 16;
-        }
+/// 梯度读的是当前的世界表面，后面的列必须看到前面列的写入。
+/// Gradients use the current surface, including changes made to earlier columns.
+struct SurfaceHeights([i32; 256]);
+
+impl SurfaceHeights {
+    fn new(layers: &[Vec<u32>], min_y: i32) -> Self {
+        // 上界只对初始高度生效，后续地表扩展可能写到更高处。
+        // Limit only the initial scan. Later extensions can raise the surface.
+        let height = layers
+            .iter()
+            .rposition(|layer| layer.as_slice() != [blocks::AIR; 256])
+            .map_or(0, |i| i + 1);
+        Self(std::array::from_fn(|i| {
+            world_surface_height(&layers[..height], min_y, (i / 16) as i32, (i % 16) as i32)
+        }))
     }
-    top
+
+    fn highest_section(&self, min_y: i32) -> i32 {
+        (self.0.iter().copied().max().unwrap_or(min_y - 1) - min_y).div_euclid(16)
+    }
+
+    fn at(&self, x: i32, z: i32) -> i32 {
+        self.0[x as usize * 16 + z as usize]
+    }
+
+    fn refresh(&mut self, layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) {
+        self.0[x as usize * 16 + z as usize] = world_surface_height(layers, min_y, x, z);
+    }
+
+    fn gradients(&self, x: i32, z: i32) -> (i32, i32) {
+        (
+            self.at((x + 1).min(15), z) - self.at((x - 1).max(0), z),
+            self.at(x, (z + 1).min(15)) - self.at(x, (z - 1).max(0)),
+        )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SurfaceLayer {
+    Air,
+    Fluid,
+    Stone(i32),
+}
+
+fn surface_layer(
+    layers: &[Vec<u32>],
+    min_y: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stone_bottom: i32,
+) -> SurfaceLayer {
+    // 规则只写当前格，向下探过的连续石层在扫描到它之前不会改变。
+    // Rules write only the current cell, leaving the rest of the probed run intact.
+    if y >= stone_bottom {
+        return SurfaceLayer::Stone(stone_bottom);
+    }
+    let state = layer_get(layers, min_y, x, y, z);
+    if biome_manager::is_air(state) {
+        return SurfaceLayer::Air;
+    }
+    if !biome_manager::fluid_is_empty(state) {
+        return SurfaceLayer::Fluid;
+    }
+    let mut below = y.wrapping_sub(1);
+    while below >= min_y.wrapping_sub(1) {
+        if !is_stone(layer_get(layers, min_y, x, below, z)) {
+            return SurfaceLayer::Stone(below.wrapping_add(1));
+        }
+        below = below.wrapping_sub(1);
+    }
+    SurfaceLayer::Stone(WAY_BELOW_MIN_Y)
 }
 
 fn is_stone(state: u32) -> bool {
@@ -1663,6 +1859,229 @@ fn array_field<'a>(
         .get(name)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_conditions_skip_their_whole_nested_sequence() {
+        let worldgen = crate::Worldgen::shared().unwrap();
+        let root = serde_json::json!({
+            "material_condition": {"empty": {"type":"minecraft:hole"}},
+            "material_rule": {
+                "root": {"type":"minecraft:sequence", "sequence":[
+                    {"type":"minecraft:condition","if_true":"empty","then_run":"nested"},
+                    {"type":"minecraft:block","result_state":"minecraft:stone"}
+                ]},
+                "nested": {"type":"minecraft:sequence", "sequence":[
+                    {"type":"minecraft:condition","if_true":"empty","then_run":{"type":"minecraft:bandlands"}},
+                    {"type":"minecraft:block","result_state":"minecraft:air"}
+                ]}
+            }
+        });
+        let rules = MaterialRules::compile(
+            root.as_object().unwrap(),
+            &Default::default(),
+            worldgen.noises(),
+            worldgen.functions(),
+            &mut Compiler::new(1, false),
+            "root",
+        )
+        .unwrap();
+        assert!(matches!(
+            rules.steps.as_slice(),
+            [
+                RuleStep::Condition {
+                    node: CondNode::Hole,
+                    inverted: false,
+                    skip_to: 4
+                },
+                RuleStep::Condition {
+                    node: CondNode::Hole,
+                    inverted: false,
+                    skip_to: 3
+                },
+                RuleStep::Bandlands,
+                RuleStep::Block(blocks::AIR),
+                RuleStep::Block(blocks::STONE),
+            ]
+        ));
+    }
+
+    #[test]
+    fn vein_column_preserves_point_fallback_outside_the_volume() {
+        for volume in [
+            Volume::blocks((16, 144, 16), (-16, -64, 32)),
+            Volume::point(-11, -16, 37),
+        ] {
+            for x in -17..=0 {
+                for z in 31..=48 {
+                    let base = volume.index_of_block(x, volume.min_y, z);
+                    for y in -65..=81 {
+                        assert_eq!(vein_index(&volume, base, y), volume.index_of_block(x, y, z));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nested_negation_flips_only_the_condition_branch() {
+        let conditions = serde_json::json!({
+            "empty": {"type":"minecraft:hole"},
+            "full": {"type":"minecraft:not", "invert":"empty"},
+            "again": {"type":"minecraft:not", "invert":"full"}
+        });
+        let mut ids = ConditionIds {
+            registry: None,
+            biomes: &mut Vec::new(),
+            names: &mut Vec::new(),
+            map: &mut HashMap::new(),
+        };
+        for (name, expected) in [("empty", false), ("full", true), ("again", false)] {
+            let (node, inverted) = parse_condition(
+                &Value::from(name),
+                conditions.as_object().unwrap(),
+                &mut Compiler::new(1, false),
+                &mut ids,
+            )
+            .unwrap();
+            assert!(matches!(node, CondNode::Hole));
+            assert_eq!(inverted, expected);
+        }
+    }
+
+    #[test]
+    fn height_entries_preserve_both_gradient_transitions() {
+        let gradient = |low, high, inverted, skip_to| RuleStep::Condition {
+            node: CondNode::VerticalGradient {
+                true_at_and_below: low,
+                false_at_and_above: high,
+                random: PositionalFactory::Legacy { seed: 0 },
+            },
+            inverted,
+            skip_to,
+        };
+        let steps = [
+            gradient(Anchor::AboveBottom(0), Anchor::AboveBottom(3), false, 2),
+            RuleStep::Block(1),
+            gradient(Anchor::BelowTop(3), Anchor::BelowTop(0), true, 4),
+            RuleStep::Block(2),
+            RuleStep::Condition {
+                node: CondNode::YAbove {
+                    anchor: Anchor::Absolute(0),
+                    add_stone_depth: false,
+                    surface_depth_multiplier: 0,
+                },
+                inverted: false,
+                skip_to: 6,
+            },
+            RuleStep::Block(3),
+            RuleStep::Condition {
+                node: CondNode::Hole,
+                inverted: false,
+                skip_to: 7,
+            },
+        ];
+        for (y, expected) in (-5..5).zip([1, 0, 0, 6, 6, 5, 5, 2, 2, 3]) {
+            assert_eq!(height_entry(&steps, -5, 10, y), expected, "y={y}");
+        }
+    }
+
+    #[test]
+    fn biome_links_preserve_partial_and_inverted_branches() {
+        let check = |i, inverted, skip_to| RuleStep::Condition {
+            node: CondNode::Biome(i),
+            inverted,
+            skip_to,
+        };
+        let steps = [
+            check(0, false, 2),
+            RuleStep::Block(1),
+            check(1, true, 4),
+            check(2, false, 5),
+            RuleStep::Block(2),
+        ];
+        let ids = [vec![1], vec![2, 3], vec![2]];
+        let mut next = [0; 6];
+        link_biomes(&steps, &ids, &[2, 3], &mut next);
+        assert_eq!(next, [4, 1, 4, 3, 4, 5]);
+        link_biomes(&steps, &ids, &[1], &mut next);
+        assert_eq!(next, [1, 1, 5, 5, 4, 5]);
+        link_biomes(&steps, &ids, &[1, 2], &mut next);
+        assert_eq!(next, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn biome_folding_preserves_disjoint_first_and_partial_matches() {
+        assert_eq!(fold_biome(&[1, 2], &[]), Some(false));
+        assert_eq!(fold_biome(&[1, 2], &[3]), Some(false));
+        assert_eq!(fold_biome(&[1, 2], &[2]), Some(true));
+        assert_eq!(fold_biome(&[1, 2], &[2, 3]), None);
+    }
+
+    #[test]
+    fn stone_runs_stop_at_fluids_air_and_the_column_floor() {
+        use SurfaceLayer::{Air, Fluid, Stone};
+
+        let mut layers = vec![vec![blocks::STONE; 256]; 8];
+        layer_set(&mut layers, -4, 3, -2, 5, blocks::WATER);
+        layer_set(&mut layers, -4, 3, 0, 5, blocks::AIR);
+        let mut bottom = I32_MAX;
+        for (y, expected) in (-4..=4).rev().zip([
+            Air,
+            Stone(1),
+            Stone(1),
+            Stone(1),
+            Air,
+            Stone(-1),
+            Fluid,
+            Stone(-4),
+            Stone(-4),
+        ]) {
+            let layer = surface_layer(&layers, -4, 3, y, 5, bottom);
+            assert_eq!(layer, expected);
+            if let Stone(floor) = layer {
+                bottom = floor;
+                layer_set(&mut layers, -4, 3, y, 5, blocks::AIR);
+            }
+        }
+    }
+
+    #[test]
+    fn surface_heights_follow_column_edits_and_clamp_edges() {
+        let min = -64;
+        let mut layers = vec![vec![blocks::AIR; 256]; 48];
+        let mut heights = SurfaceHeights::new(&layers, min);
+        assert_eq!(heights.highest_section(min), -1);
+        for (x, z, y, state) in [
+            (0, 0, 16, blocks::STONE),
+            (1, 0, 47, blocks::STONE),
+            (0, 1, 12, blocks::STONE),
+            (15, 15, 20, blocks::STONE),
+            (1, 0, 47, blocks::AIR),
+        ] {
+            layer_set(&mut layers, min, x, min + y, z, state);
+            heights.refresh(&layers, min, x, z);
+            assert_eq!(SurfaceHeights::new(&layers, min).0, heights.0);
+            for (cx, cz) in [(0, 0), (0, 1), (1, 0), (15, 14), (15, 15)] {
+                assert_eq!(
+                    heights.at(cx, cz),
+                    world_surface_height(&layers, min, cx, cz)
+                );
+                assert_eq!(
+                    heights.gradients(cx, cz),
+                    (
+                        surface_gradient_x(&layers, min, cx, cz),
+                        surface_gradient_z(&layers, min, cx, cz),
+                    )
+                );
+            }
+        }
+        assert_eq!(heights.highest_section(min), 1);
+    }
 }
 
 #[cfg(test)]

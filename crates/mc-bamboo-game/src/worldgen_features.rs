@@ -20,6 +20,8 @@
 //! `Arc<GeneratedChunk>` and merges deltas copy-on-write via `Arc::make_mut`.
 
 use std::{
+    borrow::Cow,
+    cell::Cell,
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
@@ -29,10 +31,10 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
     feature::{
-        CENTER, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps,
+        CENTER, ChunkBlocks, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps,
+        world::prime_heightmaps,
     },
     structure::{
-        pipeline::StartPieces,
         place_step::{StartInput, StartPieces as PlacePieces, StepStructure, StructurePlacement},
         processor::ProcessorLists,
     },
@@ -365,15 +367,25 @@ pub(crate) fn processor_lists(config: &WorldGenConfig) -> Result<&ProcessorLists
 static PRIMED_HEIGHTS: crate::worldgen_side_cache::TerrainSideCache<Heightmaps> =
     crate::worldgen_side_cache::TerrainSideCache::new(256);
 
-/// 这块地形 prime 出来的六张高度图。一块地形会出现在周围 9 个中心的地物视图里，每个
-/// 视图都从同一份方块自顶向下扫一遍；这里扫一次留着（一份 6 KB），各视图拷走自己那份
-/// 再随地物的写去改。对拍的改坏开关（`perf` 特性的 `heightmap_break`）打开时不走缓存。
-///
-/// The six heightmaps primed from this terrain. A terrain appears in the feature
-/// views of nine centers and each view scans the same blocks top-down; scan once
-/// and keep it (6 KB each), and let every view copy its own to update as features
-/// write. The oracle's break switch (`heightmap_break` under `perf`) bypasses the
-/// cache.
+// CARVERS 快照已从最终方块算过六张图。地形按 x+16*z 存首个空位，地物按
+// 16*x+z 存地面。手工构造的视图可能缺图，仍从方块重算。
+// CARVERS already computed all six maps. Convert first-free heights in x+16*z
+// order to ground heights in 16*x+z order. Synthetic views can omit the maps.
+fn terrain_heights(terrain: &GeneratedChunk) -> Option<Heightmaps> {
+    let read = |name| {
+        let map: &[i32; 256] = terrain.heightmaps.get(name)?.as_slice().try_into().ok()?;
+        Some(std::array::from_fn(|i| map[(i % 16) * 16 + i / 16] - 1))
+    };
+    Some(Heightmaps {
+        world_surface_wg: read("WORLD_SURFACE_WG")?,
+        world_surface: read("WORLD_SURFACE")?,
+        ocean_floor_wg: read("OCEAN_FLOOR_WG")?,
+        ocean_floor: read("OCEAN_FLOOR")?,
+        motion_blocking: read("MOTION_BLOCKING")?,
+        motion_blocking_no_leaves: read("MOTION_BLOCKING_NO_LEAVES")?,
+    })
+}
+
 fn primed_heights(
     config: &WorldGenConfig,
     x: i32,
@@ -389,7 +401,53 @@ fn primed_heights(
         .generation
         .as_ref()
         .map_or(&PRIMED_HEIGHTS, |world| &world.features.heights);
-    cache.get_or_compute(config, x, z, terrain, || Ok(prime()))
+    cache.get_or_compute(config, x, z, terrain, || {
+        Ok(terrain_heights(terrain).unwrap_or_else(prime))
+    })
+}
+
+thread_local! {
+    // 一个工作线程只保留上次的九份方块层。取出后逐层覆盖，跨维度也同步层数。
+    // Keep just the last nine columns per worker. Overwrite every layer and match
+    // the source height even when the next job is for another dimension.
+    static FEATURE_BLOCKS: Cell<[ChunkBlocks; 9]> = const { Cell::new([const { Vec::new() }; 9]) };
+}
+
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_feature_workspace() {
+    FEATURE_BLOCKS.take();
+}
+
+fn copy_feature_blocks(view: &[Arc<GeneratedChunk>; 9]) -> [ChunkBlocks; 9] {
+    let mut blocks = FEATURE_BLOCKS.take();
+    for (dst, src) in blocks.iter_mut().zip(view) {
+        dst.clone_from(&src.blocks);
+    }
+    blocks
+}
+
+// 地物只读取群系并集和按高度夹取的格子。顶段每个水平位置的四层全等于下段
+// 顶层时，复用下段顶层既保留首次出现顺序，也保留所有高度的查询结果。
+// Decoration only collects distinct biomes and clamps quart reads. A top section
+// repeating the layer below adds no new biome and can reuse that layer for all reads.
+fn feature_biomes(mut sections: &[Vec<u32>]) -> Vec<Vec<u32>> {
+    while let [.., below, top] = sections {
+        if below.len() != 64
+            || top.len() != 64
+            || !(0..4).all(|x| {
+                let start = x * 16;
+                let row = &below[start + 12..start + 16];
+                (0..4).all(|y| top[start + 4 * y..start + 4 * y + 4] == *row)
+            })
+        {
+            break;
+        }
+        sections = &sections[..sections.len() - 1];
+    }
+    sections.to_vec()
 }
 
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
@@ -423,8 +481,8 @@ fn run_features_filtered(
     }
     let level = config.level_height();
     let clone_scope = mc_bamboo_core::scope_profile::scope("features.clone_view");
-    let blocks: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.blocks.clone());
-    let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.biomes.clone());
+    let blocks = copy_feature_blocks(&view);
+    let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| feature_biomes(&chunk.biomes));
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
     drop(clone_scope);
@@ -454,7 +512,7 @@ fn run_features_filtered(
     } else {
         Default::default()
     };
-    let mut starts: Vec<StartInput> = Vec::new();
+    let mut by_name = std::collections::BTreeMap::<&str, Vec<StartInput>>::new();
     if config.generate_structures {
         for (structure, keys) in &references {
             let Some(type_id) = crate::worldgen_structures::structure_type(config, structure)
@@ -464,20 +522,15 @@ fn run_features_filtered(
             for &packed in keys {
                 let (sx, sz) = crate::worldgen_structures::unpack_chunk_pos(packed);
                 let rich = crate::worldgen_structures::structure_starts(config, sx, sz)?;
-                let Some(start) = rich.get(structure) else {
+                if rich.get(structure).is_none() {
                     continue;
-                };
-                let pieces = match &start.pieces {
-                    StartPieces::Layout(pieces) => PlacePieces::Layout(pieces.clone()),
-                    StartPieces::Jigsaw(pieces) => PlacePieces::Jigsaw(pieces.clone()),
-                    StartPieces::Sparse(_) => PlacePieces::Sparse,
-                };
-                starts.push(StartInput {
+                }
+                by_name.entry(structure).or_default().push(StartInput {
                     structure: structure.clone(),
                     type_id: type_id.clone(),
                     source_x: sx,
                     source_z: sz,
-                    pieces,
+                    pieces: PlacePieces::Shared(rich),
                 });
             }
         }
@@ -488,36 +541,34 @@ fn run_features_filtered(
     // Vanilla's `structuresByStep` groups the **whole** STRUCTURE registry by
     // `step().ordinal()`: the local index counts every structure at the step,
     // referenced or not, so every registry structure gets a group.
-    let mut by_name: std::collections::BTreeMap<String, Vec<StartInput>> =
-        std::collections::BTreeMap::new();
-    for start in starts {
-        by_name
-            .entry(start.structure.clone())
-            .or_default()
-            .push(start);
-    }
-    let all_structures = crate::worldgen_structures::structure_names(config);
-    let mut owned: Vec<(String, Vec<StartInput>)> = Vec::new();
-    for name in all_structures {
-        owned.push((name.clone(), by_name.remove(&name).unwrap_or_default()));
-    }
-    let groups: Vec<StepStructure<'_>> = owned
-        .iter()
-        .map(|(name, group)| StepStructure {
-            structure: name.as_str(),
-            step: crate::worldgen_structures::structure_step(config, name).unwrap_or(4),
-            starts: group.as_slice(),
-        })
-        .collect();
-    let lists_scope = mc_bamboo_core::scope_profile::scope("features.processor_lists_clone");
-    let lists = processor_lists(config)?.clone();
-    drop(lists_scope);
-    let mut placement = StructurePlacement::new(groups, lists, config.seed);
-    // 对拍改坏确认：跳过某个结构类型的结构件放置（`None` 是正常路径）。
-    // Oracle break confirmation: drop one structure type's pieces.
-    if let Some(skip) = skip_structure {
-        placement.skip_type(skip);
-    }
+    // 没有起点时，整个结构分支都不会写方块或消耗地物的随机源。
+    // With no starts, structure placement writes nothing and uses no feature randoms.
+    let names = if by_name.is_empty() {
+        Vec::new()
+    } else {
+        crate::worldgen_structures::structure_names(config)
+    };
+    let placement = if names.is_empty() {
+        None
+    } else {
+        let groups = names
+            .iter()
+            .map(|name| StepStructure {
+                structure: name,
+                step: crate::worldgen_structures::structure_step(config, name).unwrap_or(4),
+                starts: by_name.get(name.as_str()).map_or(&[], Vec::as_slice),
+            })
+            .collect();
+        let mut placement = StructurePlacement::with_lists(
+            groups,
+            Cow::Borrowed(processor_lists(config)?),
+            config.seed,
+        );
+        if let Some(skip) = skip_structure {
+            placement.skip_type(skip);
+        }
+        Some(placement)
+    };
     // 上面反查起点 / 引用会改写一个群的系 R 树 `lastResult`；`BiomeManager`
     // 在 features 里按同样顺序查它，进主循环前清到确定状态。
     // Resolving starts/references above mutates the shared biome R-tree
@@ -526,19 +577,23 @@ fn run_features_filtered(
         crate::worldgen_structures::reset_generator_biome_state(config)?;
     }
     with_generator(config, |generator| {
-        let placement = Some(&placement);
-        if config.is_flat() {
-            let flat = &config.flat;
-            let decoration = mc_bamboo_worldgen::feature::flat::FlatDecoration {
-                biome: flat.biome,
-                features: flat.features,
-                lakes: flat.lakes,
-                layers: &flat.layers,
-            };
-            generator.features_flat(&input, steps_mask, allowed_kinds, placement, &decoration)
-        } else {
-            generator.features_with_structures(&input, steps_mask, allowed_kinds, placement)
-        }
+        let flat = &config.flat;
+        let decoration =
+            config
+                .is_flat()
+                .then_some(mc_bamboo_worldgen::feature::flat::FlatDecoration {
+                    biome: flat.biome,
+                    features: flat.features,
+                    lakes: flat.lakes,
+                    layers: &flat.layers,
+                });
+        generator.decorate_owned(
+            input,
+            steps_mask,
+            allowed_kinds,
+            placement.as_ref(),
+            decoration.as_ref(),
+        )
     })
 }
 
@@ -768,6 +823,9 @@ pub fn game_pipeline(
     })
 }
 
+mod packed_center;
+use packed_center::PackedCenter;
+
 /// 一次 `applyBiomeDecoration` 里需要复用的紧凑结果：给 3×3 九宫格各格的
 /// 写增量。中心那格是中心自己的地物写（[`center_writes`]，相对干净 CARVERS 地形
 /// 变了的格子），8 个邻居格是溢出去的写。
@@ -777,6 +835,9 @@ pub fn game_pipeline(
 /// ([`center_writes`], cells changed against clean CARVERS terrain); the other
 /// eight hold the overflow into the neighbors.
 struct FeatureRun {
+    // 中心写在压缩成功时只存一份，邻柱溢出和放不下的中心仍用原坐标。
+    // Packed centers replace the middle vector. Spills and unrepresentable centers stay verbatim.
+    center: Option<PackedCenter>,
     deltas: [Vec<BlockDelta>; 9],
     /// 这次运行写下的方块实体，按目标格（3×3 下标）分开。
     /// Block entities this run wrote, split by target cell (3×3 index).
@@ -796,6 +857,15 @@ struct FeatureRun {
     /// The nether's / end's other entity entries, split by target cell with
     /// call order preserved.
     entity_tags: [Vec<Tag>; 9],
+}
+
+impl FeatureRun {
+    fn center_writes(&self) -> Vec<BlockDelta> {
+        match &self.center {
+            Some(packed) => packed.iter().collect(),
+            None => self.deltas[CENTER].clone(),
+        }
+    }
 }
 
 pub(crate) type FeatureCacheKey = (
@@ -913,6 +983,7 @@ fn feature_run_heap_bytes(run: &FeatureRun) -> usize {
         + run.entities.capacity() * size_of::<mc_bamboo_worldgen::feature::GeneratedEntity>()
         + run.templates.capacity()
             * (size_of::<mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity>() + 256)
+        + run.center.as_ref().map_or(0, PackedCenter::bytes)
 }
 
 pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> FeatureCacheKey {
@@ -1167,20 +1238,57 @@ impl LightFeatureRuns {
         Ok(Self(runs.map(Option::unwrap)))
     }
 
-    /// 对一个视图格，用相对该格的来源下标借用交集内的写。
+    /// 视图格 `dest` 自己那次运行写进自己的写，即全部来源里 `CENTER` 那一组。
     ///
-    /// For one view cell, borrow writes from the intersection, indexed by
-    /// the source slot relative to that cell.
-    pub(crate) fn sources(&self, dest: usize) -> [&[BlockDelta]; 9] {
+    /// The writes the run of view cell `dest` made into that cell: the `CENTER`
+    /// group of all its sources.
+    pub(crate) fn own<'a>(
+        &'a self,
+        dest: usize,
+        scratch: &'a mut Vec<BlockDelta>,
+    ) -> &'a [BlockDelta] {
+        match &self.0[dest].center {
+            Some(center) => {
+                scratch.clear();
+                scratch.extend(center.iter());
+                scratch.as_slice()
+            }
+            None => &self.0[dest].deltas[CENTER],
+        }
+    }
+
+    /// 视图格 `dest` 交集内的来源，`CENTER` 那一组留空，即邻居溢出进来的写。
+    ///
+    /// The sources of view cell `dest` within the intersection with the `CENTER`
+    /// group left empty: the writes neighbours spilled in.
+    pub(crate) fn neighbor_sources(&self, dest: usize) -> [&[BlockDelta]; 9] {
         std::array::from_fn(|slot| {
             let x = dest as i32 % 3 + slot as i32 % 3 - 1;
             let z = dest as i32 / 3 + slot as i32 / 3 - 1;
-            if (0..3).contains(&x) && (0..3).contains(&z) {
+            if slot != CENTER && (0..3).contains(&x) && (0..3).contains(&z) {
                 self.0[(z * 3 + x) as usize].deltas[8 - slot].as_slice()
             } else {
                 &[]
             }
         })
+    }
+
+    /// 对一个视图格，用相对该格的来源下标借用交集内的全部写（含 `CENTER`），给参照实现
+    /// 和测试用；游戏里分成 [`own`](Self::own) 和 [`neighbor_sources`](Self::neighbor_sources)。
+    ///
+    /// For one view cell, borrow all writes from the intersection (`CENTER`
+    /// included), indexed by the source slot relative to that cell; for the
+    /// reference fold and tests. The game uses [`own`](Self::own) and
+    /// [`neighbor_sources`](Self::neighbor_sources) separately.
+    #[cfg(test)]
+    pub(crate) fn sources<'a>(
+        &'a self,
+        dest: usize,
+        scratch: &'a mut Vec<BlockDelta>,
+    ) -> [&'a [BlockDelta]; 9] {
+        let mut groups = self.neighbor_sources(dest);
+        groups[CENTER] = self.own(dest, scratch);
+        groups
     }
 }
 
@@ -1285,8 +1393,10 @@ fn compute_feature_run(
         let _scope = mc_bamboo_core::scope_profile::scope("features.center_writes");
         center_writes(cx, cz, &terrain, &result)
     };
+    FEATURE_BLOCKS.set(result.blocks);
     let mut deltas = result.deltas;
-    deltas[CENTER] = own;
+    let center = PackedCenter::pack(cx, cz, terrain.level_height().min_y(), &own);
+    deltas[CENTER] = if center.is_some() { Vec::new() } else { own };
     let marks = split_new_marks(cx, cz, &result.post_processing, input_marks);
     let mut block_entities: [Vec<GeneratedBlockEntity>; 9] = std::array::from_fn(|_| Vec::new());
     for ((x, y, z), tag) in result.block_entities {
@@ -1312,6 +1422,7 @@ fn compute_feature_run(
         }
     }
     Ok(Arc::new(FeatureRun {
+        center,
         deltas,
         block_entities,
         marks,
@@ -1412,7 +1523,11 @@ impl FeatureRun {
         let index = 8 - slot;
         let mut writes = FeatureWrites {
             slot: slot as u8,
-            deltas: self.deltas[index].clone(),
+            deltas: if index == CENTER {
+                self.center_writes()
+            } else {
+                self.deltas[index].clone()
+            },
             marks: self.marks[index].clone(),
             block_entities: self.block_entities[index].clone(),
             entities: Vec::new(),
@@ -1463,13 +1578,27 @@ fn center_writes(
     let after = &result.blocks[CENTER];
     let mut out = Vec::new();
     for (y, layer) in after.iter().enumerate() {
-        let world_y = terrain.level_height().min_y() + y as i32;
         let before = &terrain.blocks[y];
-        for column in 0..256 {
-            if layer[column] != before[column] {
-                let x = cx * 16 + (column / 16) as i32;
-                let z = cz * 16 + (column % 16) as i32;
-                out.push((x, world_y, z, layer[column]));
+        if layer == before {
+            continue;
+        }
+        let world_y = terrain.level_height().min_y() + y as i32;
+        // 只展开改动行，仍按 y、x、z 的顺序输出增量。
+        // Expand changed rows only, preserving y, x, z order.
+        for (x, (old, new)) in before
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .zip(layer.as_chunks::<16>().0)
+            .enumerate()
+        {
+            if old == new {
+                continue;
+            }
+            for (z, (&old, &state)) in old.iter().zip(new).enumerate() {
+                if old != state {
+                    out.push((cx * 16 + x as i32, world_y, cz * 16 + z as i32, state));
+                }
             }
         }
     }
@@ -1840,6 +1969,7 @@ mod tests {
             entities: Vec::new(),
             templates: vec![cat; 64],
             entity_tags: Default::default(),
+            center: None,
         };
         let config = normal(4);
         let from_cache = |clock| {
@@ -1894,6 +2024,107 @@ mod tests {
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
         assert!(std::ptr::eq(cached, processor_lists(&config).unwrap()));
+    }
+
+    #[test]
+    fn repeated_top_biomes_keep_all_quart_reads_and_first_occurrences() {
+        use mc_bamboo_worldgen::feature::world::noise_biome_in;
+        let mut sections = vec![(0..64).map(|i| i / 16 * 4 + i % 4).collect::<Vec<u32>>(); 24];
+        sections[0][1] = 101;
+        sections[4][63] = 102;
+        let full = std::array::from_fn(|_| sections.clone());
+        let compact = full.each_ref().map(|v| feature_biomes(v));
+        assert_eq!(compact[CENTER].len(), 6);
+        let distinct = |sections: &[Vec<u32>]| {
+            let mut ids = Vec::new();
+            for &id in sections.iter().flatten() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        assert_eq!(distinct(&full[CENTER]), distinct(&compact[CENTER]));
+        for x in -4..8 {
+            for y in -20..88 {
+                for z in -4..8 {
+                    assert_eq!(
+                        noise_biome_in(&full, 0, 0, -64, x, y, z),
+                        noise_biome_in(&compact, 0, 0, -64, x, y, z)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn converted_terrain_heights_match_a_fresh_scan() {
+        let mut chunk = crate::worldgen::generate_chunk(&normal(42), 2, -3).unwrap();
+        for row in &mut chunk.blocks {
+            row.fill(mc_bamboo_data::blocks::AIR);
+        }
+        for i in 1..256 {
+            chunk.blocks[i][i] = mc_bamboo_data::blocks::STONE;
+            chunk.blocks[i + 1][i] = mc_bamboo_data::blocks::OAK_LEAVES;
+            chunk.blocks[i + 2][i] = mc_bamboo_data::blocks::WATER;
+        }
+        for (name, map) in &mut chunk.heightmaps {
+            let top = match *name {
+                "OCEAN_FLOOR" | "OCEAN_FLOOR_WG" => 1,
+                _ => 2,
+            };
+            map[0] = MIN_Y;
+            for i in 1..256 {
+                map[(i % 16) * 16 + i / 16] = MIN_Y + i as i32 + top + 1;
+            }
+        }
+        let expected = prime_heightmaps(&chunk.blocks, MIN_Y, WORLD_HEIGHT);
+        let actual = terrain_heights(&chunk).unwrap();
+        assert_eq!(actual.world_surface_wg, expected.world_surface_wg);
+        assert_eq!(actual.world_surface, expected.world_surface);
+        assert_eq!(actual.ocean_floor_wg, expected.ocean_floor_wg);
+        assert_eq!(actual.ocean_floor, expected.ocean_floor);
+        assert_eq!(actual.motion_blocking, expected.motion_blocking);
+        assert_eq!(
+            actual.motion_blocking_no_leaves,
+            expected.motion_blocking_no_leaves
+        );
+        chunk.heightmaps.get_mut("WORLD_SURFACE").unwrap().pop();
+        assert!(terrain_heights(&chunk).is_none());
+        chunk.heightmaps.clear();
+        assert!(terrain_heights(&chunk).is_none());
+    }
+
+    #[test]
+    fn feature_layers_reuse_storage_and_replace_every_cell() {
+        let mut layers = std::array::from_fn(|_| vec![vec![u32::MAX; 256]; 384]);
+        let first = layers.each_ref().map(|chunk| chunk[0].as_ptr());
+        for height in [256, 384, 384] {
+            let view = std::array::from_fn(|slot| {
+                Arc::new(GeneratedChunk {
+                    dimension: if height == 256 {
+                        mc_bamboo_core::DimId::Nether
+                    } else {
+                        mc_bamboo_core::DimId::Overworld
+                    },
+                    blocks: vec![vec![slot as u32; 256]; height],
+                    biomes: Vec::new(),
+                    heightmaps: Default::default(),
+                    post_processing: Vec::new(),
+                    block_entities: Vec::new(),
+                    entities: Vec::new(),
+                    entity_tags: Vec::new(),
+                })
+            });
+            FEATURE_BLOCKS.set(layers);
+            layers = copy_feature_blocks(&view);
+            for (i, layer) in layers.iter_mut().enumerate() {
+                assert_eq!(*layer, view[i].blocks);
+                assert_eq!(layer[0].as_ptr(), first[i]);
+                layer[0][0] = u32::MAX;
+                assert_eq!(view[i].blocks[0][0], i as u32);
+            }
+        }
     }
 
     /// 同一输入跑两遍 features，输出逐字节一致（随机源只从种子和坐标派生）。
@@ -2091,8 +2322,8 @@ mod tests {
         let terrain = cached_generate_chunk_with_structures(&config, cx, cz).unwrap();
         let own = center_writes(cx, cz, &terrain, &fresh);
         assert!(!own.is_empty(), "the test center must write into itself");
-        assert_eq!(first.deltas[CENTER], own);
-        assert_eq!(again.deltas[CENTER], own);
+        assert_eq!(first.center_writes(), own);
+        assert_eq!(again.center_writes(), own);
         assert!(
             (0..9).any(|index| index != CENTER && !fresh.deltas[index].is_empty()),
             "the test center must spill into some neighbor"
@@ -2127,6 +2358,7 @@ mod tests {
         let again = cached_feature_run(&config, cx, cz).unwrap();
         assert!(!Arc::ptr_eq(&first, &again), "recomputed after the release");
         assert_eq!(first.deltas, again.deltas);
+        assert_eq!(first.center_writes(), again.center_writes());
         assert_eq!(first.marks, again.marks);
     }
 
@@ -2137,6 +2369,7 @@ mod tests {
     fn a_zero_limit_keeps_neither_entry_nor_placeholder() {
         let key = feature_cache_key(&normal(0x0fea_0000), 3, -4);
         let run = Arc::new(FeatureRun {
+            center: None,
             deltas: Default::default(),
             marks: Default::default(),
             block_entities: Default::default(),
@@ -2225,6 +2458,35 @@ mod tests {
             "ores should change some center blocks (unsupported={})",
             result.unsupported
         );
+    }
+
+    #[test]
+    fn center_deltas_preserve_sparse_and_dense_layer_order() {
+        let config = normal(2026);
+        let (cx, cz) = (-2, 5);
+        let view = build_view(&config, cx, cz).unwrap();
+        let terrain = Arc::clone(&view[CENTER]);
+        let mut result = run_features(&config, cx, cz, view).unwrap();
+        result.blocks[CENTER].clone_from(&terrain.blocks);
+        assert!(center_writes(cx, cz, &terrain, &result).is_empty());
+        let top = terrain.blocks.len() - 1;
+        let mut expected = Vec::new();
+        for y in [0, 3, top] {
+            for column in 0..256 {
+                if y != 3 && ![0, 15, 16, 247, 255].contains(&column) {
+                    continue;
+                }
+                let state = terrain.blocks[y][column] ^ 1;
+                result.blocks[CENTER][y][column] = state;
+                expected.push((
+                    cx * 16 + (column / 16) as i32,
+                    terrain.level_height().min_y() + y as i32,
+                    cz * 16 + (column % 16) as i32,
+                    state,
+                ));
+            }
+        }
+        assert_eq!(center_writes(cx, cz, &terrain, &result), expected);
     }
 
     /// 同一格多次写按来源中心的固定先后、先写的赢：中心自己最先，邻居按

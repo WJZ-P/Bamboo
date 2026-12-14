@@ -14,6 +14,7 @@ use super::*;
 
 fn empty_run() -> FeatureRun {
     FeatureRun {
+        center: None,
         deltas: Default::default(),
         block_entities: Default::default(),
         marks: Default::default(),
@@ -88,10 +89,14 @@ fn outer_feature_spill_changes_light_at_target_edge() {
         let mut runs = LightFeatureRuns(std::array::from_fn(|_| Arc::new(empty_run())));
         runs.0[5] = Arc::new(run);
         let mut included = terrain.clone();
-        included[5] = fold_light_blocks(&terrain[5], MIN_Y, runs.sources(4));
+        included[5] = fold_light_blocks(&terrain[5], MIN_Y, runs.sources(4, &mut Vec::new()));
         let excluded_runs = LightFeatureRuns(std::array::from_fn(|_| Arc::new(empty_run())));
         let mut excluded = terrain.clone();
-        excluded[5] = fold_light_blocks(&terrain[5], MIN_Y, excluded_runs.sources(5));
+        excluded[5] = fold_light_blocks(
+            &terrain[5],
+            MIN_Y,
+            excluded_runs.sources(5, &mut Vec::new()),
+        );
         let mut full = terrain.clone();
         set(&mut full[5], delta.0, delta.1, delta.2, delta.3);
         let exact = light(&included);
@@ -179,8 +184,18 @@ fn light_fold_preserves_source_precedence_and_last_write() {
     runs.0[0] = Arc::new(first_neighbor);
     runs.0[4] = Arc::new(own);
     runs.0[8] = Arc::new(last_neighbor);
-    let result = fold_light_blocks(&base, MIN_Y, runs.sources(4));
+    let result = fold_light_blocks(&base, MIN_Y, runs.sources(4, &mut Vec::new()));
     assert_eq!((result[0][0], result[0][16]), (2, 4));
+}
+
+/// 光照段共享的前提：一柱自己那组写（`CENTER`）总是最后叠。
+/// The premise of the shared light sections: a column's own group (`CENTER`)
+/// is always stacked last.
+#[test]
+fn light_write_order_stacks_the_columns_own_writes_last() {
+    let groups: [Vec<BlockDelta>; 9] = std::array::from_fn(|slot| vec![(0, MIN_Y, 0, slot as u32)]);
+    let ordered = light_write_order(std::array::from_fn(|slot| groups[slot].as_slice()));
+    assert_eq!(ordered[8][0].3, CENTER as u32);
 }
 
 #[test]
@@ -193,7 +208,8 @@ fn light_view_uses_only_the_intersection_and_the_correct_destination_slot() {
         Arc::new(run)
     }));
     for dest in 0..9 {
-        let sources = runs.sources(dest);
+        let mut scratch = Vec::new();
+        let sources = runs.sources(dest, &mut scratch);
         let mut expected = [None; 9];
         for source in 0..9_i32 {
             let dx = dest as i32 % 3 - source % 3;

@@ -38,6 +38,7 @@ const DIRECTIONS: [Pos; 6] = [
 ];
 
 const MAX_DISTANCE: usize = 7;
+const DISTANCES: [&str; MAX_DISTANCE] = ["0", "1", "2", "3", "4", "5", "6"];
 
 /// `TreeFeature.place` 的收尾：算包围盒，跑 `updateLeaves`。
 /// 返回官方那个已填充的 `DiscreteVoxelShape` 和包围盒，没有任何位置时返回 `None`。
@@ -59,7 +60,7 @@ pub(crate) fn update_leaves(place: &mut TreePlace<'_, '_>) -> Option<(HashSet<Po
             shape.insert(pos);
         }
     }
-    let mut to_check: Vec<JavaPosSet> = (0..MAX_DISTANCE).map(|_| JavaPosSet::new()).collect();
+    let mut to_check: [JavaPosSet; MAX_DISTANCE] = std::array::from_fn(|_| JavaPosSet::new());
     // `toCheck.get(0).addAll(logs)`：按 logs 的迭代顺序逐个 add。
     // `toCheck.get(0).addAll(logs)`: adds one by one in the iteration order of logs.
     for pos in place.trunks.iter() {
@@ -84,7 +85,7 @@ pub(crate) fn update_leaves(place: &mut TreePlace<'_, '_>) -> Option<(HashSet<Po
                 // 位置在登记时都有这个属性，这里遇到没有的就原样跳过。
                 // Official `setValue` throws without a `distance` property; every
                 // registered position had one, so a missing one is simply skipped.
-                if let Some(updated) = with_property(state, "distance", &smallest.to_string()) {
+                if let Some(updated) = with_property(state, "distance", DISTANCES[smallest]) {
                     place.world.set_tree_block(pos.0, pos.1, pos.2, updated);
                 }
             }
@@ -158,5 +159,21 @@ impl BoundingBox {
             && pos.1 <= self.max.1
             && pos.2 >= self.min.2
             && pos.2 <= self.max.2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_distance_buckets_round_trip_through_block_states() {
+        let state = mc_bamboo_data::block_by_name("minecraft:oak_leaves")
+            .unwrap()
+            .default_state;
+        for (distance, value) in DISTANCES.iter().enumerate().skip(1) {
+            let updated = with_property(state, "distance", value).unwrap();
+            assert_eq!(optional_distance_at(updated), Some(distance as i32));
+        }
     }
 }

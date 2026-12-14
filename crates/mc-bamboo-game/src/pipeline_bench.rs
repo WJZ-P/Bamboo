@@ -239,6 +239,232 @@ impl QueueMeter {
     }
 }
 
+/// 在同一线程跑三个计算任务。邻居留空，缺的快照由正常的缓存路径补齐。
+/// Run three worker jobs on one thread, letting the normal cache fill missing neighbors.
+pub fn generate_column(
+    config: &crate::world_options::WorldGenConfig,
+    x: i32,
+    z: i32,
+) -> Result<(), String> {
+    use crate::worldgen_features::{generate_features_stage, generate_terrain_stage};
+    use std::hint::black_box;
+
+    let terrain = generate_terrain_stage(config, x, z)?;
+    let center = terrain.terrain;
+    black_box(terrain.column);
+    black_box(generate_features_stage(config, x, z, center.clone(), &[])?);
+    black_box(crate::worldgen_light::generate_light_stage(
+        config,
+        x,
+        z,
+        center,
+        &[],
+    )?);
+    Ok(())
+}
+
+/// 单线程回放飞行任务。已生成的地形作为只读邻柱快照，样本外的缺口由生成器补齐。
+/// Replay flight jobs on one thread, using completed terrain as snapshots and filling gaps on demand.
+#[derive(Default)]
+pub struct FlightReplay {
+    snapshots: std::collections::HashMap<
+        mc_bamboo_core::ChunkPos,
+        std::sync::Arc<crate::worldgen::GeneratedChunk>,
+    >,
+}
+
+impl FlightReplay {
+    /// 按记录的次序执行一个任务，最后一个光照使用者结束时照常通知缓存。
+    /// Run one recorded job and report completion to the caches after lighting.
+    pub fn run(
+        &mut self,
+        config: &crate::world_options::WorldGenConfig,
+        pos: mc_bamboo_core::ChunkPos,
+        stage: mc_bamboo_world::ticket::ChunkStatus,
+    ) -> Result<(), String> {
+        use crate::worldgen_features::{generate_features_stage, generate_terrain_stage};
+        use mc_bamboo_core::ChunkPos;
+        use mc_bamboo_world::ticket::ChunkStatus;
+        use std::hint::black_box;
+
+        let (x, z) = (pos.x, pos.z);
+        if stage == ChunkStatus::Terrain {
+            let terrain = generate_terrain_stage(config, x, z)?;
+            self.snapshots
+                .insert(pos, terrain.terrain.ok_or("missing flight terrain")?);
+            black_box(terrain.column);
+            return Ok(());
+        }
+        let center = self
+            .snapshots
+            .get(&pos)
+            .ok_or("flight terrain out of order")?;
+        match stage {
+            ChunkStatus::Features => {
+                black_box(generate_features_stage(
+                    config,
+                    x,
+                    z,
+                    Some(center.clone()),
+                    &[],
+                )?);
+            }
+            ChunkStatus::Light => {
+                let neighbors: [_; 8] = std::array::from_fn(|index| {
+                    let slot = index as i32 + i32::from(index >= 4);
+                    let target = ChunkPos::new(x + slot % 3 - 1, z + slot / 3 - 1);
+                    (target, self.snapshots.get(&target).cloned())
+                });
+                black_box(crate::worldgen_light::generate_light_stage(
+                    config,
+                    x,
+                    z,
+                    Some(center.clone()),
+                    &neighbors,
+                )?);
+                crate::worldgen_cache::chunk_finished(config, pos);
+            }
+            _ => return Err("unexpected flight stage".into()),
+        }
+        Ok(())
+    }
+}
+
+/// 内存基准使用正式生成与完工组装路径，保留方块、光照和结构。
+/// Build an assembled column including blocks, light and structures for the memory benchmark.
+pub fn assembled_column(
+    config: &crate::world_options::WorldGenConfig,
+    pos: mc_bamboo_core::ChunkPos,
+) -> Result<Box<crate::region::RegionColumn>, String> {
+    use crate::{
+        chunk_assemble::{AssembleInputs, assemble},
+        worldgen_features::{generate_features_stage, generate_terrain_stage},
+        worldgen_light::generate_light_stage,
+    };
+
+    let (x, z) = (pos.x, pos.z);
+    let center = generate_terrain_stage(config, x, z)?.terrain;
+    let mut features = generate_features_stage(config, x, z, center.clone(), &[])?;
+    let light = generate_light_stage(config, x, z, center.clone(), &[])?;
+    let (target, groups) = features.deltas.pop().ok_or("缺少地物写入")?;
+    assert_eq!(target, pos);
+    assert!(features.deltas.is_empty());
+    Ok(assemble(AssembleInputs {
+        pos,
+        column: features.column,
+        carvers: center,
+        feature_deltas: Some(groups),
+        disk_saved_after_features: false,
+        runs_spawn: false,
+        disk_upper_bytes: None,
+        generated_light: Some(light),
+        generated_structures: features.structures,
+        world_gen_config: config.clone(),
+        spawn_mobs: false,
+        spawn_monsters: false,
+    }))
+}
+
+/// 只接收生成结果，不接受玩家或推进世界刻。
+/// Receive generated columns without players or world ticks.
+pub struct LoadedColumns(crate::region::Region);
+
+impl Default for LoadedColumns {
+    fn default() -> Self {
+        Self(crate::region::Region::with_keys(
+            8,
+            500,
+            false,
+            false,
+            crate::secure_chat::empty_keys(),
+        ))
+    }
+}
+
+impl LoadedColumns {
+    /// 固定顺序交付，上一柱的光照必须先完成。
+    /// Deliver in order after finishing the preceding light work.
+    pub fn deliver(
+        &mut self,
+        config: &crate::world_options::WorldGenConfig,
+        pos: mc_bamboo_core::ChunkPos,
+        column: Box<crate::region::RegionColumn>,
+    ) {
+        assert!(!self.0.chunks.is_loaded(pos));
+        crate::worldgen_cache::chunk_finished(config, pos);
+        assert!(self.0.deliver_column(pos, column).is_ok());
+        self.0.chunks.finish_light_updates();
+    }
+
+    /// 分开测交付后空队列、当刻预算和下次交付前的收尾。
+    /// Measure empty drains, one tick of work and the backlog before the next delivery.
+    pub fn measure_delivery_light(&mut self) -> Result<(), String> {
+        use crate::world_options::{LevelType, WorldGenConfig};
+        use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, scope_profile::scope};
+        use mc_bamboo_data::blocks;
+
+        let config = WorldGenConfig {
+            seed: 20261116,
+            level_type: LevelType::Normal,
+            generate_structures: true,
+            ..Default::default()
+        };
+        let region = &mut self.0;
+        for batch in 0..4 {
+            for i in batch * 16..(batch + 1) * 16 {
+                let pos = ChunkPos::new(i % 8, i / 8);
+                let column = assembled_column(&config, pos)?;
+                crate::worldgen_cache::chunk_finished(&config, pos);
+                assert!(region.deliver_column(pos, column).is_ok());
+            }
+            {
+                let _scope = scope("runtime.delivery_baked");
+                region.chunks.finish_light_updates();
+            }
+            // 在新交付的两行柱内跨段放置光源，确保一刻后仍有可测的收尾。
+            // Span several sections in the two new rows to leave work after one tick.
+            let sources = || {
+                (0..128).step_by(8).flat_map(|x| {
+                    (0..32).step_by(8).flat_map(move |z| {
+                        (240..288)
+                            .step_by(8)
+                            .map(move |y| BlockPos::new(x, y, batch * 32 + z))
+                    })
+                })
+            };
+            for pos in sources() {
+                assert!(region.chunks.set_block(pos, blocks::GLOWSTONE));
+            }
+            {
+                let _scope = scope("runtime.delivery_tick");
+                crate::light_updates::run_light_updates(region);
+            }
+            assert!(!region.chunks.ready_to_move_columns());
+            {
+                let _scope = scope("runtime.delivery_finish");
+                region.chunks.finish_light_updates();
+            }
+            assert!(region.chunks.ready_to_move_columns());
+            for pos in sources() {
+                assert_eq!(region.chunks.light_value(LightLayer::Block, pos), 15);
+                let next = BlockPos::new(pos.x + 1, pos.y, pos.z);
+                assert_eq!(region.chunks.light_value(LightLayer::Block, next), 14);
+            }
+        }
+        assert_eq!(self.count(), 64);
+        Ok(())
+    }
+
+    /// 交付后仍在内存的柱数。
+    /// Number of delivered columns still loaded.
+    pub fn count(&self) -> usize {
+        self.0
+            .chunks
+            .loaded_count()
+            .expect("内存基准使用已加载模式")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

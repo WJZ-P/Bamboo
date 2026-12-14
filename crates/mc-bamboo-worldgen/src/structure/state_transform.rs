@@ -189,93 +189,91 @@ fn rule_of(state: u32) -> Rule {
     let Some(block) = block_of_state(state) else {
         return Rule::Identity;
     };
-    let class = format!("{:?}", block.class);
-    let names: Vec<String> = std::iter::once(class)
-        .chain(block.class.ancestors().iter().map(|a| format!("{a:?}")))
-        .collect();
-    let has = |wanted: &[&str]| names.iter().any(|name| wanted.contains(&name.as_str()));
-    if has(&["DoorBlock"]) {
+    use mc_bamboo_data::BlockAncestor::{self, *};
+    let ancestors = block.class.ancestors();
+    let has = |wanted: &[BlockAncestor]| ancestors.iter().any(|ancestor| wanted.contains(ancestor));
+    if has(&[DoorBlock]) {
         Rule::Door
-    } else if has(&["StairBlock"]) {
+    } else if has(&[StairBlock]) {
         Rule::Stair
-    } else if has(&["RailBlock", "PoweredRailBlock", "DetectorRailBlock"]) {
+    } else if has(&[RailBlock, PoweredRailBlock, DetectorRailBlock]) {
         Rule::Rail
     } else if has(&[
-        "CrossCollisionBlock",
-        "WallBlock",
-        "VineBlock",
-        "TripWireBlock",
-        "RedstoneWireBlock",
-        "MossyCarpetBlock",
+        CrossCollisionBlock,
+        WallBlock,
+        VineBlock,
+        TripWireBlock,
+        RedstoneWireBlock,
+        MossyCarpetBlock,
     ]) {
         Rule::Sides
-    } else if has(&["HugeMushroomBlock", "MultifaceBlock"]) {
+    } else if has(&[HugeMushroomBlock, MultifaceBlock]) {
         Rule::Faces
     } else if has(&[
-        "RotatedPillarBlock",
-        "InfestedRotatedPillarBlock",
-        "CreakingHeartBlock",
-        "NetherPortalBlock",
+        RotatedPillarBlock,
+        InfestedRotatedPillarBlock,
+        CreakingHeartBlock,
+        NetherPortalBlock,
     ]) {
         Rule::Pillar
     } else if has(&[
-        "BannerBlock",
-        "StandingSignBlock",
-        "CeilingHangingSignBlock",
-        "SkullBlock",
+        BannerBlock,
+        StandingSignBlock,
+        CeilingHangingSignBlock,
+        SkullBlock,
     ]) {
         Rule::Rotation16
-    } else if has(&["JigsawBlock", "CrafterBlock"]) {
+    } else if has(&[JigsawBlock, CrafterBlock]) {
         Rule::Orientation
-    } else if has(&["RodBlock"]) {
+    } else if has(&[RodBlock]) {
         Rule::Rod
-    } else if has(&["AnvilBlock"]) {
+    } else if has(&[AnvilBlock]) {
         Rule::FacingRotateOnly
     } else if has(&[
-        "HorizontalDirectionalBlock",
-        "AbstractFurnaceBlock",
-        "AmethystClusterBlock",
-        "AttachedStemBlock",
-        "BarrelBlock",
-        "BaseCoralWallFanBlock",
-        "BeehiveBlock",
-        "BellBlock",
-        "CalibratedSculkSensorBlock",
-        "CampfireBlock",
-        "ChestBlock",
-        "ChiseledBookShelfBlock",
-        "CommandBlock",
-        "CopperGolemStatueBlock",
-        "DecoratedPotBlock",
-        "DispenserBlock",
-        "EnderChestBlock",
-        "EndPortalFrameBlock",
-        "FlowerBedBlock",
-        "GrindstoneBlock",
-        "HopperBlock",
-        "LadderBlock",
-        "LeafLitterBlock",
-        "LecternBlock",
-        "ObserverBlock",
-        "RedstoneWallTorchBlock",
-        "ShelfBlock",
-        "ShulkerBoxBlock",
-        "SmallDripleafBlock",
-        "StonecutterBlock",
-        "TripWireHookBlock",
-        "VaultBlock",
+        HorizontalDirectionalBlock,
+        AbstractFurnaceBlock,
+        AmethystClusterBlock,
+        AttachedStemBlock,
+        BarrelBlock,
+        BaseCoralWallFanBlock,
+        BeehiveBlock,
+        BellBlock,
+        CalibratedSculkSensorBlock,
+        CampfireBlock,
+        ChestBlock,
+        ChiseledBookShelfBlock,
+        CommandBlock,
+        CopperGolemStatueBlock,
+        DecoratedPotBlock,
+        DispenserBlock,
+        EnderChestBlock,
+        EndPortalFrameBlock,
+        FlowerBedBlock,
+        GrindstoneBlock,
+        HopperBlock,
+        LadderBlock,
+        LeafLitterBlock,
+        LecternBlock,
+        ObserverBlock,
+        RedstoneWallTorchBlock,
+        ShelfBlock,
+        ShulkerBoxBlock,
+        SmallDripleafBlock,
+        StonecutterBlock,
+        TripWireHookBlock,
+        VaultBlock,
         // 活塞三个类都自己重写了 rotate / mirror，父类 DirectionalBlock 没有重写，
         // 所以不能靠祖先类查出来。`sticky_piston` 也是 PistonBaseBlock。
         // The three piston classes override rotate / mirror themselves; their parent
         // DirectionalBlock does not. `sticky_piston` is also a PistonBaseBlock.
-        "PistonBaseBlock",
-        "PistonHeadBlock",
-        "MovingPistonBlock",
-        "WallBannerBlock",
-        "WallHangingSignBlock",
-        "WallSignBlock",
-        "WallSkullBlock",
-        "WallTorchBlock",
+        PistonBaseBlock,
+        PistonHeadBlock,
+        MovingPistonBlock,
+        WallBannerBlock,
+        WallHangingSignBlock,
+        WallSignBlock,
+        WallSkullBlock,
+        WallTorchBlock,
     ]) {
         Rule::Facing
     } else {

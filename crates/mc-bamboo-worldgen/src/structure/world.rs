@@ -197,14 +197,9 @@ impl<'g> StructureWorld<'g> {
             for &packed in keys {
                 let (sx, sz) = unpack(packed);
                 let starts = self.starts(sx, sz)?;
-                let Some(start) = starts.get(structure) else {
+                if starts.get(structure).is_none() {
                     continue;
-                };
-                let pieces = match &start.pieces {
-                    StartPieces::Layout(pieces) => place_step::StartPieces::Layout(pieces.clone()),
-                    StartPieces::Jigsaw(pieces) => place_step::StartPieces::Jigsaw(pieces.clone()),
-                    StartPieces::Sparse(_) => place_step::StartPieces::Sparse,
-                };
+                }
                 by_name
                     .entry(structure.clone())
                     .or_default()
@@ -213,7 +208,7 @@ impl<'g> StructureWorld<'g> {
                         type_id: def.type_id.clone(),
                         source_x: sx,
                         source_z: sz,
-                        pieces,
+                        pieces: place_step::StartPieces::Shared(starts),
                     });
             }
         }

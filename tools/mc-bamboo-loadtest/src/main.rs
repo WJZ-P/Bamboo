@@ -58,8 +58,36 @@ const DEFAULT_MAX_PLAYERS: u32 = 500;
 const DEFAULT_NAME_PREFIX: &str = "Bot";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    init_tracing();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
+        println!(
+            "Usage:
+  {name} [client options]
+  {name} serve [server options]
+  {name} describe <scenario> [--dim-bots <n,n,n>]
+  {name} tick-bench --scenario <name> [--warm <ticks>] [--ticks <ticks>] [--redstone-cache]
+
+Common options for client and server
+  --addr <host:port>  --scenario <name>  --dim-bots <n,n,n>
+
+Client options
+  --bots <count>  --pattern stand|walk|fly|wander|roam  --layout cluster|spread
+  --speed <blocks/s>  --duration <seconds>  --ramp <seconds>  --name-prefix <text>
+  --json <file>  --trace-json <file>  --chunk-trace
+
+Server options
+  --max-players <count>  --view-distance <chunks>  --world-dir <path>
+  --chunk-worker-threads <count>  --director-mode tick|thread  --server-defaults
+
+  -h, --help  Print this help and exit.",
+            name = env!("CARGO_BIN_NAME")
+        );
+        return Ok(());
+    }
+    init_tracing();
     if args.first().is_some_and(|first| first == "serve") {
         return serve(&args[1..]);
     }

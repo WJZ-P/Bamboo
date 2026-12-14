@@ -715,13 +715,6 @@ fn vertical_direction(name: &str) -> Option<i32> {
     }
 }
 
-/// `FeaturePlacer` 的栈 DFS；每遇到最后一个 modifier 产生的候选位置就立刻调
-/// `place` 回调。
-///
-/// **不能先收集全部候选位置再放置**：官方在栈 DFS 过程中交错执行
-/// `PlacementModifier.modify` 和 `Feature.place`，而 `Feature.place` 会消费
-/// 随机数；后续候选位置的 `in_square` / `height_range` 求值会读到被它推进过的
-/// 随机源。先收集会得到一个完全不同的随机序列。
 /// 一次 `Feature.place` 的结果：`supported` 表示涉及的分支是否都已移植，`placed`
 /// 是官方 `FeaturePlacer.place` 的 `placedAny`（Sequence 的短路要用）。
 ///
@@ -747,6 +740,31 @@ impl PlaceOutcome {
     }
 }
 
+#[derive(Default)]
+pub(super) struct CandidateBuffers {
+    stack: Vec<(Pos, usize)>,
+    modified: Vec<Pos>,
+}
+
+impl CandidateBuffers {
+    fn push_next(&mut self, index: usize) {
+        // 倒序入栈，确保下一层按原顺序消费随机数。
+        // Push in reverse so the next modifier consumes randomness in the original order.
+        self.stack
+            .extend(self.modified.iter().rev().map(|&pos| (pos, index)));
+    }
+}
+
+/// `FeaturePlacer` 的栈 DFS；每遇到最后一个 modifier 产生的候选位置就立刻调
+/// `place` 回调。
+///
+/// **不能先收集全部候选位置再放置**：官方在栈 DFS 过程中交错执行
+/// `PlacementModifier.modify` 和 `Feature.place`，而 `Feature.place` 会消费
+/// 随机数；后续候选位置的 `in_square` / `height_range` 求值会读到被它推进过的
+/// 随机源。先收集会得到一个完全不同的随机序列。
+///
+/// Run placement during the depth-first traversal so each feature consumes its random
+/// draws before the following candidate is sampled.
 pub fn place_candidates(
     modifiers: &[Modifier],
     world: &mut FeatureWorld<'_>,
@@ -763,11 +781,12 @@ pub fn place_candidates(
         total.combine(place(world, env, origin));
         return total;
     }
-    let mut positions = vec![origin];
-    let mut indices = vec![0usize];
-    let mut modified: Vec<Pos> = Vec::new();
-    while let (Some(pos), Some(index)) = (positions.pop(), indices.pop()) {
-        modified.clear();
+    // 回调会递归放置地物。外层的栈和候选位置在回调结束前都不能被覆盖。
+    // Recursive placement must not overwrite the caller's stack or pending candidates.
+    let mut buffers = std::mem::take(&mut world.candidates);
+    buffers.stack.push((origin, 0));
+    while let Some((pos, index)) = buffers.stack.pop() {
+        buffers.modified.clear();
         {
             // `modify` 只读世界，借用在这一个作用域里结束，放置回调才能可变借用。
             // `modify` only reads the world; ending this scope lets the place callback borrow it.
@@ -780,14 +799,16 @@ pub fn place_candidates(
                 registry: env.registry,
                 top_feature: env.top_feature,
             };
-            modify(&modifiers[index], &mut ctx, random, pos, &mut modified);
+            modify(
+                &modifiers[index],
+                &mut ctx,
+                random,
+                pos,
+                &mut buffers.modified,
+            );
         }
         if index + 1 < modifiers.len() {
-            // 字节码 237-294：倒序压栈。
-            for &next in modified.iter().rev() {
-                positions.push(next);
-                indices.push(index + 1);
-            }
+            buffers.push_next(index + 1);
         } else {
             // 字节码 300-378：最后一个 modifier，正序放置。
             // 候选位置先记进测量（高度分布要完整），再按「切割线以下不放地物」的
@@ -797,7 +818,7 @@ pub fn place_candidates(
             // runs every candidate.
             let floor = crate::perf::floors().feature;
             let top_level = env.top_feature.is_some();
-            for &candidate in &modified {
+            for &candidate in &buffers.modified {
                 if top_level {
                     crate::perf::candidate(candidate.1);
                 }
@@ -811,6 +832,7 @@ pub fn place_candidates(
             }
         }
     }
+    world.candidates = buffers;
     total
 }
 
@@ -856,6 +878,21 @@ impl OreFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_stack_visits_children_before_the_next_sibling() {
+        let mut buffers = CandidateBuffers::default();
+        buffers.modified.extend([(1, 0, 0), (2, 0, 0)]);
+        buffers.push_next(1);
+        assert_eq!(buffers.stack.pop(), Some(((1, 0, 0), 1)));
+        buffers.modified.clear();
+        buffers.modified.extend([(1, 1, 0), (1, 2, 0)]);
+        buffers.push_next(2);
+        assert_eq!(buffers.stack.pop(), Some(((1, 1, 0), 2)));
+        assert_eq!(buffers.stack.pop(), Some(((1, 2, 0), 2)));
+        assert_eq!(buffers.stack.pop(), Some(((2, 0, 0), 1)));
+        assert!(buffers.stack.is_empty());
+    }
 
     #[test]
     fn parses_every_step_six_ore_modifier() {
