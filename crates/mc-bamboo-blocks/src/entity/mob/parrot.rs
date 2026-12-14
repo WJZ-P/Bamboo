@@ -494,7 +494,15 @@ impl ParrotGoal {
                 }
                 // 官方 `setEntityOnShoulder`：先在目标里按 `Entity.save` 写整份 NBT，
                 // 命令落地再写玩家肩膀、`discard()`。tick 期间 `me.kind` 是占位，
-                // 所以把 `mob` 克隆回实体再 split。
+                // 所以把 `mob` 克隆回实体再 split。`isSittingOnShoulder` 是
+                // `setEntityOnShoulder` 的结果，要到落地才知道：成了鹦鹉被移除，这个标志
+                // 用不上；没成（同一刻空肩被先落地的鹦鹉占了）保持假，下一刻接着试。
+                // Vanilla `setEntityOnShoulder`: the goal writes the full NBT as
+                // `Entity.save` does, and the landing fills the shoulder and `discard()`s.
+                // `isSittingOnShoulder` is the result of `setEntityOnShoulder`, known only at
+                // landing: on success the parrot is removed and the flag is moot; on failure
+                // (a parrot landing earlier this tick took the free shoulder) it stays false
+                // and the parrot tries again next tick.
                 let mut snapshot = me.clone();
                 snapshot.kind = crate::entity::EntityKind::Mob(Box::new(mob.clone()));
                 let tag = super::nbt::write_mob(&snapshot.split())
@@ -506,7 +514,6 @@ impl ParrotGoal {
                     },
                     me,
                 );
-                *sitting_on_shoulder = true;
             }
         }
     }

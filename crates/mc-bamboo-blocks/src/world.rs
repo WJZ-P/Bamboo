@@ -602,6 +602,13 @@ pub struct World<'a> {
     /// phase, summoners included; cleared by [`World::begin_entity_tick`]. Landing goes by
     /// ascending uid on the parallel driver, and later summons are rechecked against it.
     golem_told_this_tick: Vec<EntityUid>,
+    /// 本次实体阶段已经有鹦鹉落地上肩的玩家，一只一条，[`World::begin_entity_tick`] 清空。
+    /// 玩家视图到实体阶段之后才刷新肩膀，同一刻的后几只靠它复核还剩不剩空肩。
+    ///
+    /// Players a parrot perched on in this entity phase, one entry per parrot, cleared by
+    /// [`World::begin_entity_tick`]. Player views refresh their shoulders only after the
+    /// entity phase, so later parrots in the same tick recheck free shoulders against it.
+    perched_this_tick: Vec<EntityUid>,
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
@@ -930,6 +937,7 @@ impl<'a> World<'a> {
             dropped_skull_creepers: Vec::new(),
             bred_this_tick: Vec::new(),
             golem_told_this_tick: Vec::new(),
+            perched_this_tick: Vec::new(),
         }
     }
 
@@ -1920,6 +1928,7 @@ impl<'a> World<'a> {
     pub fn begin_entity_tick(&mut self) {
         self.bred_this_tick.clear();
         self.golem_told_this_tick.clear();
+        self.perched_this_tick.clear();
         self.level.begin_entity_tick();
     }
 
@@ -1942,6 +1951,30 @@ impl<'a> World<'a> {
     /// A golem summon landing already marked `GOLEM_DETECTED_RECENTLY` on `villager` this tick.
     pub(crate) fn golem_told(&self, villager: EntityUid) -> bool {
         self.golem_told_this_tick.contains(&villager)
+    }
+
+    /// `ServerPlayer.setEntityOnShoulder` 的空肩判断：刻初视图里的空肩数减去这一刻已经落地
+    /// 的上肩，还有剩就记下一只、返回真；玩家不在或两肩都满返回假。
+    ///
+    /// The free-shoulder check of `ServerPlayer.setEntityOnShoulder`: free shoulders in the
+    /// tick-start view minus the perches already landed this tick. When one is left, record
+    /// the perch and return true; false when the player is gone or both shoulders are full.
+    pub(crate) fn claim_shoulder(&mut self, player: EntityUid) -> bool {
+        let Some(view) = self.level.player_view(player) else {
+            return false;
+        };
+        let free =
+            usize::from(view.shoulder_left.is_none()) + usize::from(view.shoulder_right.is_none());
+        let taken = self
+            .perched_this_tick
+            .iter()
+            .filter(|&&uid| uid == player)
+            .count();
+        if taken >= free {
+            return false;
+        }
+        self.perched_this_tick.push(player);
+        true
     }
 
     /// 记下召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。

@@ -3294,3 +3294,170 @@ fn villager_births_recheck_the_pair_and_the_bed_where_they_land() {
     assert_eq!(age_and_anger(parents[2]), Some((0, true)));
     assert_eq!(age_and_anger(parents[3]), Some((0, true)));
 }
+
+/// 玩家左肩已经站着一只鹦鹉，两只属于他的鹦鹉同一刻碰到他。`ServerPlayer.setEntityOnShoulder`
+/// 先给第一只右肩，第二只两肩都满、返回 false，留在世界里接着试。玩家视图要到实体阶段之后
+/// 才刷新，所以两种驱动里两只都按刻初视图看到一个空肩；落地按顺序复核这一刻已经上肩的数，
+/// 第二只撤回、不被移除。第 4 刻左肩那只离开，留下的那只接着试、落上左肩。两种驱动和
+/// 1、2、4、7 线程在第 3 刻都是上肩一只、世界里留下一只，最后两只都上了肩。
+///
+/// A parrot already sits on the player's left shoulder and two of his parrots touch him on
+/// the same tick. `ServerPlayer.setEntityOnShoulder` gives the first the right shoulder and
+/// returns false for the second, which stays in the world and keeps trying. Player views
+/// refresh only after the entity phase, so on both drivers both parrots see one free
+/// shoulder in the tick-start view; landings recheck the perches already made this tick in
+/// order, and the second withdraws without being removed. At tick 4 the left-shoulder
+/// parrot leaves and the remaining one keeps trying and takes the left shoulder. Every
+/// driver and thread count has one parrot perched and one in the world at tick 3, and
+/// both perched at the end.
+#[test]
+fn two_parrots_share_one_free_shoulder_in_both_drivers() {
+    use crate::entity::ctx::PlayerView;
+    use crate::entity::mob::MobType;
+
+    const PLAYER: crate::entity::EntityUid = 900_000;
+    const OWNER: [u8; 16] = [7; 16];
+    struct PerchSource {
+        players: Vec<PlayerView>,
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for PerchSource {
+        fn block_state(&self, pos: mc_bamboo_core::BlockPos) -> BlockState {
+            if pos.y == 64 {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+
+        fn for_each_player(&self, visit: &mut dyn FnMut(&PlayerView)) {
+            for player in &self.players {
+                visit(player);
+            }
+        }
+    }
+    fn setup(level: &mut TestLevel) {
+        for x in -6..=6 {
+            for z in -6..=6 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut player =
+            crate::entity::mob::throttle::test_player(PLAYER, Vec3::new(0.5, 65.0, 0.5));
+        player.uuid = Some(OWNER);
+        player.shoulder_left = Some(0);
+        level.players.push(player);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for _ in 0..2 {
+            let id = world.spawn_entity(Entity::by_mob_type(
+                MobType::Parrot,
+                Vec3::new(0.5, 65.0, 0.5),
+            ));
+            world.with_entity_mut(id, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.tame.owner = Some(OWNER);
+                    mob.tame.flags |= crate::entity::mob::tame::FLAG_TAME;
+                    mob.parrot.ride_cooldown = 200;
+                });
+            });
+        }
+    }
+    /// 游戏层在实体阶段之后做的事：把上肩效果写进玩家肩膀，下一刻的视图就看得到。
+    /// What the game layer does after the entity phase: write perches into the player's
+    /// shoulders so the next tick's view sees them.
+    fn settle(world: &mut World<'_>, perched: &mut usize) -> Vec<crate::entity::EntityUid> {
+        let mut filled = Vec::new();
+        for effect in world.drain_effects() {
+            if let crate::Effect::PlayerShoulder { player, .. } = effect {
+                *perched += 1;
+                filled.push(player);
+            }
+        }
+        filled
+    }
+    fn fill(level: &mut TestLevel, filled: Vec<crate::entity::EntityUid>, now: i64) {
+        if now == 3 {
+            level.players[0].shoulder_left = None;
+        }
+        for uid in filled {
+            if let Some(player) = level.players.iter_mut().find(|player| player.uid == uid) {
+                if player.shoulder_left.is_none() {
+                    player.shoulder_left = Some(0);
+                } else if player.shoulder_right.is_none() {
+                    player.shoulder_right = Some(0);
+                }
+            }
+        }
+    }
+    fn parrots(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Parrot)
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut precise_perched = 0;
+    let mut precise_at_3 = (0, 0);
+    for now in 1..=8 {
+        ticks.set_time(now);
+        let mut world = World::new(&mut precise_level, &mut ticks);
+        world.tick_entities();
+        let filled = settle(&mut world, &mut precise_perched);
+        if now == 3 {
+            precise_at_3 = (parrots(&world.live_entities()), precise_perched);
+        }
+        drop(world);
+        fill(&mut precise_level, filled, now);
+    }
+    let precise = parrots(&World::new(&mut precise_level, &mut ticks).live_entities());
+    assert_eq!(
+        (precise_at_3, precise, precise_perched),
+        ((1, 1), 0, 2),
+        "precise"
+    );
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("perch", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let mut facts = ViewFacts::default();
+        let mut perched = 0;
+        let mut at_3 = (0, 0);
+        for now in 1..=8 {
+            ticks.set_time(now);
+            facts.game_time = now;
+            let blocks = SourceView::new(PerchSource {
+                players: level.players.clone(),
+                facts,
+            });
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+            let filled = settle(&mut world, &mut perched);
+            if now == 3 {
+                at_3 = (parrots(&world.live_entities()), perched);
+            }
+            drop(world);
+            fill(&mut level, filled, now);
+        }
+        let parallel = parrots(&World::new(&mut level, &mut ticks).live_entities());
+        assert_eq!(
+            (at_3, parallel, perched),
+            (precise_at_3, precise, precise_perched),
+            "threads={threads}"
+        );
+    }
+}

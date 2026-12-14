@@ -1572,11 +1572,13 @@ pub enum Command {
     /// `getDismountLocationForPassenger`.
     MobStopRiding,
     /// `ShoulderRidingEntity.setEntityOnShoulder`：这只鹦鹉（me）落到玩家肩上。
-    /// 落地时把整只鹦鹉序列化成 NBT 交给游戏层，随后把鹦鹉从世界移除。
+    /// 落地先按 [`World::claim_shoulder`] 复核还有没有空肩，有就把整只鹦鹉的 NBT 交给
+    /// 游戏层，随后把鹦鹉从世界移除；没有就留在世界里。
     ///
     /// `ShoulderRidingEntity.setEntityOnShoulder`: this parrot (me) perches on a
-    /// player's shoulder. Landing serializes the whole parrot to NBT for the game
-    /// layer, then removes the parrot from the world.
+    /// player's shoulder. Landing rechecks a free shoulder with [`World::claim_shoulder`];
+    /// when one is left the whole parrot goes to the game layer as NBT and leaves the
+    /// world, otherwise it stays.
     SetEntityOnShoulder {
         player: EntityUid,
         /// 落地前的 `saveWithoutId` NBT（含 `id`）。目标里才有完整的鹦鹉状态；
@@ -3223,10 +3225,17 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::SetEntityOnShoulder { player, tag } => {
             // 目标里已经按官方 `Entity.save` 写好整份 NBT（含 `id`）：交给游戏层
-            // 存进玩家肩膀，再把鹦鹉从世界移除。
-            world.push_effect(crate::Effect::PlayerShoulder { player, tag });
-            if !super::shoulder::keep_entity_on_perch() {
-                me.discard();
+            // 存进玩家肩膀，再把鹦鹉从世界移除。玩家不在或这一刻的空肩已被先落地的鹦鹉
+            // 占满时，`setEntityOnShoulder` 返回 false，鹦鹉留在世界里。
+            // The goal already wrote the full NBT (with `id`) as vanilla `Entity.save`
+            // does: the game layer stores it on the shoulder and the parrot leaves the
+            // world. When the player is gone or parrots landing earlier this tick filled the
+            // free shoulders, `setEntityOnShoulder` returns false and the parrot stays.
+            if world.claim_shoulder(player) {
+                world.push_effect(crate::Effect::PlayerShoulder { player, tag });
+                if !super::shoulder::keep_entity_on_perch() {
+                    me.discard();
+                }
             }
         }
         Command::GameEvent {
