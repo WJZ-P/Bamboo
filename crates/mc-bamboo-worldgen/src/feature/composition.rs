@@ -72,14 +72,14 @@ enum Resolved<'a> {
 }
 
 /// 一次放置用的叶子配置放在哪：注册表条目上（各次放置共用），或者这一次放置
-/// 自己的格子里（内联地物，各候选位置共用）。
+/// 自己的格子里（内联地物，各候选位置共用；格子放在调用方的栈上）。
 ///
 /// Where a placement keeps its leaf config: on the registry entry (shared by all
 /// placements of it) or in a cell of this placement (inline features, shared by
-/// its candidates).
+/// its candidates; the cell lives on the caller's stack).
 enum LeafSlot<'a> {
     Entry(&'a [std::sync::OnceLock<Option<Leaf>>; 2]),
-    Local(std::cell::OnceCell<Option<Leaf>>),
+    Local(&'a std::cell::OnceCell<Option<Leaf>>),
 }
 
 impl LeafSlot<'_> {
@@ -216,7 +216,8 @@ pub fn place_placed<'a>(
     // A leaf's parsed config depends only on `(kind, config, registry, live mode)`
     // and every candidate of this placement uses the same one: parse it on first
     // use and reuse it for the remaining candidates.
-    let leaf = LeafSlot::Local(std::cell::OnceCell::new());
+    let cell = std::cell::OnceCell::new();
+    let leaf = LeafSlot::Local(&cell);
     place_parsed(
         registry,
         feature_value,
@@ -599,7 +600,8 @@ mod tests {
         ore(true);
         ore(false);
         assert_eq!(parses.get(), 2);
-        let local = LeafSlot::Local(std::cell::OnceCell::new());
+        let cell = std::cell::OnceCell::new();
+        let local = LeafSlot::Local(&cell);
         assert!(local.get_or_init(false, || None).is_none());
         assert!(
             local

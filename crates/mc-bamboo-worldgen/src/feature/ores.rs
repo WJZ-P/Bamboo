@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn sphere_cells_match_the_per_cell_loop() {
         use crate::random::Algorithm;
-        let rng = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(0x0ce1_15));
+        let rng = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(0x000c_e115));
         let mut squares = [Vec::new(), Vec::new()];
         let mut visited = 0;
         let mut cut_by_level = 0;
