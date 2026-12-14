@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 1);
+            ABI_MINOR: u16 = 2);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1205,6 +1205,25 @@ macro_rules! records {
             PlayerChannelFn(player: Handle, channel: Str, out: *mut u8) -> Status);
         callback!(/// 提交异步工作 / Schedule background work.
             RunAsyncFn(task: Task) -> Status);
+        callback!(/// 复制当前事件的格列表，容量不足时返回 TOO_OLD 并写回所需个数。
+            /// Copy the current event's cell list; TOO_OLD writes back the needed count.
+            EventBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
+            /// Keep only the given cells, each still listed and unique.
+            SetEventBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
+        callback!(/// 读当前事件的可改数值，含本监听器尚未提交的修改。
+            /// Read the current event's editable amount, including this listener's pending edit.
+            EventAmountFn(out: *mut i32) -> Status);
+        callback!(/// 改当前事件的可改数值，超出事件允许的范围返回 INVALID。
+            /// Replace the current event's editable amount; out of range is INVALID.
+            SetEventAmountFn(value: i32) -> Status);
+        callback!(/// 读当前事件的物品列表，含本监听器尚未提交的修改；容量不够时写入总数并返回 TOO_OLD。
+            /// Read the current event's items, including this listener's pending edit; too small a
+            /// buffer gets the total and TOO_OLD.
+            EventItemsFn(out: *mut Item, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 替换当前物品列表，长度不得增加，只允许有效的非空气物品，数量 1–99。
+            /// Replace the current list without growing it. Use valid non-air ids and counts of 1–99.
+            SetEventItemsFn(items: *const Item, count: u32) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1399,6 +1418,18 @@ macro_rules! records {
                 send_payload: Option<SendPayloadFn>,
                 /// 查询通道 / Query peer registration.
                 player_channel: Option<PlayerChannelFn>,
+                /// 读取当前事件的格列表（爆炸、骨粉、海绵、树） / Read the current event's cell list.
+                event_blocks: Option<EventBlocksFn>,
+                /// 把当前事件的格列表换成其中一部分 / Narrow the current event's cell list.
+                set_event_blocks: Option<SetEventBlocksFn>,
+                /// 读取当前事件的可改数值 / Read the current event's editable amount.
+                event_amount: Option<EventAmountFn>,
+                /// 改当前事件的可改数值 / Replace the current event's editable amount.
+                set_event_amount: Option<SetEventAmountFn>,
+                /// 读取当前事件的物品列表 / Read the current event's item list.
+                event_items: Option<EventItemsFn>,
+                /// 替换当前事件的物品列表 / Replace the current event's item list.
+                set_event_items: Option<SetEventItemsFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -1632,6 +1663,2263 @@ macro_rules! records {
                 channel: Str,
                 /// 数据 / Bytes.
                 data: Bytes,
+            });
+        number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
+            BLOCK_EXPLODE: u16 = 51);
+        record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.
+            BlockExplode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 爆炸中心 / Centre.
+                location: Location,
+                /// 爆炸强度 / Power.
+                power: f32,
+                /// 直接来源实体的注册号，没有时为负一 / Direct source entity type or minus one.
+                source_type: i32,
+                /// 直接来源实体，没有时为零 / Direct source entity or zero.
+                source: Handle,
+            });
+        number!(/// 活塞推拉前 / Piston about to move blocks.
+            PISTON_MOVE: u16 = 52);
+        record!(/// 活塞推拉前 / Piston about to move blocks.
+            PistonMove {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 活塞座 / Piston base.
+                pos: BlockPos,
+                /// 活塞朝向 / Piston facing.
+                direction: u8,
+                /// 伸出为一，粘性活塞回拉为零 / One when extending, zero for a sticky pull.
+                extending: u8,
+                /// 被推动的格，BlockPos 数组 / Moved cells as a BlockPos array.
+                moved: Bytes,
+                /// 被打掉的格，BlockPos 数组 / Destroyed cells as a BlockPos array.
+                destroyed: Bytes,
+            });
+        number!(/// 流体流入前 / Fluid about to flow.
+            FLUID_FLOW: u16 = 53);
+        record!(/// 流体流入前 / Fluid about to flow.
+            FluidFlow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 流出的格 / Source cell.
+                from: BlockPos,
+                /// 流入的格 / Target cell.
+                to: BlockPos,
+                /// 流向 / Direction.
+                direction: u8,
+                /// 目标原状态 / Previous target state.
+                previous: Handle,
+                /// 流入后的流体方块 / Proposed fluid block.
+                proposed: Handle,
+            });
+        number!(/// 火烧毁方块前 / Fire about to burn a block.
+            BLOCK_BURN: u16 = 54);
+        record!(/// 火烧毁方块前 / Fire about to burn a block.
+            BlockBurn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 火所在格 / Fire cell.
+                fire: BlockPos,
+                /// 被烧的格 / Burning cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 换成的火或空气 / Fire or air.
+                proposed: Handle,
+            });
+        number!(/// 火蔓延前 / Fire about to spread.
+            FIRE_SPREAD: u16 = 55);
+        record!(/// 火蔓延前 / Fire about to spread.
+            FireSpread {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 火所在格 / Fire cell.
+                fire: BlockPos,
+                /// 新火的格 / Target cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 新火 / Fire state.
+                proposed: Handle,
+            });
+        number!(/// 随机刻生长前 / Random tick growth.
+            BLOCK_GROW: u16 = 56);
+        record!(/// 随机刻生长前 / Random tick growth.
+            BlockGrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 蔓延到别的格前 / Spread to another cell.
+            BLOCK_SPREAD: u16 = 57);
+        record!(/// 蔓延到别的格前 / Spread to another cell.
+            BlockSpread {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 来源格 / Source cell.
+                source: BlockPos,
+                /// 目标格 / Target cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 树叶消失前 / Leaves about to decay.
+            LEAVES_DECAY: u16 = 58);
+        record!(/// 树叶消失前 / Leaves about to decay.
+            LeavesDecay {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 树叶格 / Leaves cell.
+                pos: BlockPos,
+                /// 树叶状态 / Leaves state.
+                state: Handle,
+            });
+        number!(/// 方块形成前 / Block about to form.
+            BLOCK_FORM: u16 = 59);
+        record!(/// 天气、流体、环境或实体让方块形成前 / Before weather, fluids, surroundings or an entity form a block.
+            BlockForm {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+                /// 造成形成的实体或玩家，零表示世界自己 / Forming entity or player, zero for the world.
+                entity: Handle,
+            });
+        number!(/// 方块消退前 / Block about to fade.
+            BLOCK_FADE: u16 = 60);
+        record!(/// 方块融化、干涸或消退前 / Before a block melts, dries or fades.
+            BlockFade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 实体改方块前 / Entity about to change a block.
+            ENTITY_CHANGE_BLOCK: u16 = 61);
+        record!(/// 生物或玩家改动一格方块前 / Before a mob or player changes one block.
+            EntityChangeBlock {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体或玩家 / Entity or player.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 变化的格 / Cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 骨粉催熟后 / Bone meal growth.
+            BLOCK_FERTILIZE: u16 = 62);
+        record!(/// 骨粉催熟改动了方块；格列表经宿主表读写 / Bone meal changed blocks; cells via the host table.
+            BlockFertilize {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 用骨粉的玩家，零表示发射器 / Player, zero for a dispenser.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 施骨粉的格 / Fertilized cell.
+                pos: BlockPos,
+            });
+        number!(/// 耕地湿度变化前 / Farmland moisture change.
+            MOISTURE_CHANGE: u16 = 63);
+        record!(/// 耕地变湿或变干前 / Before farmland gets wetter or drier.
+            MoistureChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 耕地格 / Farmland cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+            });
+        number!(/// 海绵吸水前 / Sponge about to absorb.
+            SPONGE_ABSORB: u16 = 64);
+        record!(/// 海绵吸水前；要吸掉的格经宿主表读写 / Before a sponge absorbs; cells via the host table.
+            SpongeAbsorb {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 海绵格 / Sponge cell.
+                pos: BlockPos,
+            });
+        number!(/// 炼药锅水位变化前 / Cauldron level change.
+            CAULDRON_LEVEL_CHANGE: u16 = 65);
+        record!(/// 炼药锅里的东西或层数变化前 / Before a cauldron's contents or level change.
+            CauldronLevelChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 相关实体或玩家，零表示无 / Entity or player, zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炼药锅格 / Cauldron cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 拟写状态 / Proposed state.
+                proposed: Handle,
+                /// 原因编号 / Reason.
+                reason: u8,
+            });
+        number!(/// 炼药锅变化原因：用桶舀走 / Cauldron change: Scooped with a bucket.
+            CAULDRON_BUCKET_FILL: u8 = 0);
+        number!(/// 炼药锅变化原因：倒桶 / Cauldron change: Emptied a bucket into it.
+            CAULDRON_BUCKET_EMPTY: u8 = 1);
+        number!(/// 炼药锅变化原因：装水瓶 / Cauldron change: Filled a bottle.
+            CAULDRON_BOTTLE_FILL: u8 = 2);
+        number!(/// 炼药锅变化原因：倒水瓶 / Cauldron change: Poured a water bottle.
+            CAULDRON_BOTTLE_EMPTY: u8 = 3);
+        number!(/// 炼药锅变化原因：洗旗帜 / Cauldron change: Washed a banner.
+            CAULDRON_BANNER_WASH: u8 = 4);
+        number!(/// 炼药锅变化原因：洗染色物品 / Cauldron change: Washed a dyed item.
+            CAULDRON_ARMOR_WASH: u8 = 5);
+        number!(/// 炼药锅变化原因：洗潜影盒 / Cauldron change: Washed a shulker box.
+            CAULDRON_SHULKER_WASH: u8 = 6);
+        number!(/// 炼药锅变化原因：着火的实体灭火 / Cauldron change: A burning entity was extinguished.
+            CAULDRON_EXTINGUISH: u8 = 7);
+        number!(/// 炼药锅变化原因：雨、雪或滴水石锥 / Cauldron change: Rain, snow or dripstone.
+            CAULDRON_NATURAL_FILL: u8 = 8);
+        number!(/// 方块传送前 / Block about to teleport.
+            BLOCK_TELEPORT: u16 = 66);
+        record!(/// 龙蛋传送前 / Before a dragon egg teleports.
+            BlockTeleport {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 原位置 / Origin.
+                from: BlockPos,
+                /// 目标位置 / Destination.
+                to: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+            });
+        number!(/// 方块被点着前 / Block about to be ignited.
+            BLOCK_IGNITE: u16 = 67);
+        record!(/// 闪电、爆炸、火球、末影水晶、打火石、火焰弹、发射器或着火的弹射物点火前 / Before lightning, explosions, fireballs, crystals, flint and steel, fire charges, dispensers or burning projectiles ignite a block.
+            BlockIgnite {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 点火的实体、玩家或弹射物的主人，零表示无 / Igniting entity, player or projectile owner; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被点着的格 / Ignited cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 火，或点着的营火、蜡烛 / Fire, or the lit campfire or candle.
+                proposed: Handle,
+                /// 原因编号 / Cause.
+                cause: u8,
+            });
+        number!(/// 点火原因：闪电 / Ignite cause: Lightning.
+            IGNITE_LIGHTNING: u8 = 0);
+        number!(/// 点火原因：爆炸放火 / Ignite cause: An explosion's fire.
+            IGNITE_EXPLOSION: u8 = 1);
+        number!(/// 点火原因：小火球 / Ignite cause: A small fireball.
+            IGNITE_FIREBALL: u8 = 2);
+        number!(/// 点火原因：末影水晶 / Ignite cause: An end crystal.
+            IGNITE_ENDER_CRYSTAL: u8 = 3);
+        number!(/// 点火原因：玩家用打火石 / Ignite cause: A player's flint and steel.
+            IGNITE_FLINT_AND_STEEL: u8 = 4);
+        number!(/// 点火原因：玩家用火焰弹 / Ignite cause: A player's fire charge.
+            IGNITE_FIRE_CHARGE: u8 = 5);
+        number!(/// 点火原因：发射器里的打火石 / Ignite cause: Flint and steel in a dispenser.
+            IGNITE_DISPENSER: u8 = 6);
+        number!(/// 点火原因：着火的弹射物 / Ignite cause: A burning projectile.
+            IGNITE_ARROW: u8 = 7);
+        number!(/// TNT 被点燃前 / TNT about to be primed.
+            TNT_PRIME: u16 = 68);
+        record!(/// TNT 方块变成点燃的 TNT 实体前 / Before a TNT block becomes primed TNT.
+            TntPrime {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 点燃的实体、玩家或弹射物的主人，零表示无 / Priming entity, player or projectile owner; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// TNT 格 / TNT cell.
+                pos: BlockPos,
+                /// 原因编号 / Cause.
+                cause: u8,
+            });
+        number!(/// 点燃原因：火烧到 / Prime cause: Fire.
+            PRIME_FIRE: u8 = 0);
+        number!(/// 点燃原因：红石信号 / Prime cause: Redstone.
+            PRIME_REDSTONE: u8 = 1);
+        number!(/// 点燃原因：玩家用打火石或火焰弹 / Prime cause: A player's flint and steel or fire charge.
+            PRIME_PLAYER: u8 = 2);
+        number!(/// 点燃原因：爆炸 / Prime cause: An explosion.
+            PRIME_EXPLOSION: u8 = 3);
+        number!(/// 点燃原因：着火的弹射物 / Prime cause: A burning projectile.
+            PRIME_PROJECTILE: u8 = 4);
+        number!(/// 点燃原因：发射器里的打火石 / Prime cause: Flint and steel in a dispenser.
+            PRIME_DISPENSER: u8 = 5);
+        number!(/// 树或大型蘑菇长成后 / Tree or huge mushroom grown.
+            STRUCTURE_GROW: u16 = 69);
+        record!(/// 树苗长成树、蘑菇和菌长成大型蘑菇和大型菌之后；格列表用 event_blocks 读写 / After a sapling, mushroom or fungus grows into its structure; cells via event_blocks.
+            StructureGrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 用骨粉的玩家，随机刻、发射器和村民为零 / Bone meal player; zero for random ticks, dispensers and villagers.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 树苗、蘑菇或菌所在格 / Sapling, mushroom or fungus cell.
+                pos: BlockPos,
+                /// 长之前的树苗、蘑菇或菌 / The sapling, mushroom or fungus before growing.
+                previous: Handle,
+                /// 骨粉催出来的为 1 / One when grown by bone meal.
+                bonemeal: u8,
+            });
+        number!(/// 流动的流体原地变高变低或干涸前 / Flowing fluid about to change level or dry up.
+            FLUID_LEVEL_CHANGE: u16 = 70);
+        record!(/// FlowingFluid.tick 里非源头的流体按邻格重算出新的高度、和原来不同时，写入之前（Paper 的 FluidLevelChangeEvent） / Before a non-source fluid rewrites its own cell with a recomputed level or air.
+            FluidLevelChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 流体格 / Fluid cell.
+                pos: BlockPos,
+                /// 原状态 / Previous state.
+                previous: Handle,
+                /// 新的流体方块，干涸时是空气 / New fluid block, or air when drying up.
+                proposed: Handle,
+            });
+        number!(/// 发射器或投掷器发出物品前 / Dispenser or dropper about to dispense.
+            BLOCK_DISPENSE: u16 = 71);
+        record!(/// 发射器按物品行为发出、投掷器往前面扔出一件物品之前（Paper 的 BlockDispenseEvent） / Before a dispenser runs an item behaviour or a dropper throws an item.
+            BlockDispense {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器或投掷器 / Dispenser or dropper cell.
+                pos: BlockPos,
+                /// 选中格子里的物品编号 / Item id in the chosen slot.
+                item: i32,
+                /// 选中格子里的数量 / Count in the chosen slot.
+                count: i32,
+                /// 选中的格子 / Chosen slot.
+                slot: u8,
+                /// 朝向 / Facing.
+                direction: u8,
+                /// 投掷器为 1 / One for a dropper.
+                dropper: u8,
+            });
+        number!(/// 熔炉烧掉一个燃料前 / Furnace about to consume fuel.
+            FURNACE_BURN: u16 = 72);
+        record!(/// 熔炉、高炉或烟熏炉点火消耗一个燃料前；燃烧刻数用 event_amount 读写（Paper 的 FurnaceBurnEvent） / Before a furnace lights up on a fuel item; burn ticks via event_amount.
+            FurnaceBurn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 熔炉格 / Furnace cell.
+                pos: BlockPos,
+                /// 燃料物品编号 / Fuel item id.
+                fuel: i32,
+                /// 官方算出的燃烧刻数 / Vanilla burn ticks.
+                burn_time: i32,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+            });
+        number!(/// 熔炉或营火烧好一件前 / Furnace or campfire about to finish a cook.
+            BLOCK_COOK: u16 = 73);
+        record!(/// 熔炉、高炉、烟熏炉把原料烧成产物，或营火烤好一件之前（Paper 的 FurnaceSmeltEvent、BlockCookEvent） / Before a furnace or campfire turns an ingredient into its result.
+            BlockCook {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炉子或营火格 / Furnace or campfire cell.
+                pos: BlockPos,
+                /// 原料物品编号 / Ingredient item id.
+                source: i32,
+                /// 产物物品编号 / Result item id.
+                result: i32,
+                /// 产物数量 / Result count.
+                count: i32,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+                /// 营火的格子，熔炉为零 / Campfire slot, zero for furnaces.
+                slot: u8,
+            });
+        number!(/// 炉子种类：熔炉 / Station: Furnace.
+            COOK_FURNACE: u8 = 0);
+        number!(/// 炉子种类：高炉 / Station: Blast furnace.
+            COOK_BLAST_FURNACE: u8 = 1);
+        number!(/// 炉子种类：烟熏炉 / Station: Smoker.
+            COOK_SMOKER: u8 = 2);
+        number!(/// 炉子种类：营火 / Station: Campfire.
+            COOK_CAMPFIRE: u8 = 3);
+        number!(/// 酿造台酿好前 / Brewing stand about to finish.
+            BREW: u16 = 74);
+        record!(/// 酿造台倒计时到零、把三格药水换成产物之前（Paper 的 BrewEvent） / Before a brewing stand turns its bottles into the results.
+            Brew {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 酿造台格 / Brewing stand cell.
+                pos: BlockPos,
+                /// 材料物品编号 / Ingredient item id.
+                ingredient: i32,
+                /// 剩余燃料次数 / Remaining fuel uses.
+                fuel: i32,
+            });
+        number!(/// 漏斗或投掷器在容器间搬一件物品前 / Hopper or dropper about to move an item.
+            INVENTORY_MOVE_ITEM: u16 = 75);
+        record!(/// 漏斗往外送、往里吸，漏斗矿车往里吸，投掷器往前面的容器塞一件物品之前（Paper 的 InventoryMoveItemEvent） / Before a hopper pushes or pulls, a hopper minecart pulls, or a dropper inserts an item between containers.
+            InventoryMoveItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 来源容器所在格 / Source container cell.
+                from: BlockPos,
+                /// 目标容器所在格 / Destination container cell.
+                to: BlockPos,
+                /// 来源是实体容器时的实体，否则为零 / Source entity container, or zero.
+                from_entity: Handle,
+                /// 目标是实体容器时的实体，否则为零 / Destination entity container, or zero.
+                to_entity: Handle,
+                /// 搬的物品编号 / Moved item id.
+                item: i32,
+                /// 搬的数量 / Moved count.
+                count: i32,
+                /// 来源发起（漏斗送出、投掷器）为 1，目标吸取为 0 / One when the source pushes, zero when the destination pulls.
+                source_initiated: u8,
+            });
+        number!(/// 音符盒奏响前 / Note block about to play.
+            NOTE_PLAY: u16 = 76);
+        record!(/// 音符盒被敲、被右键或收到红石信号、排下奏响的方块事件之前（Paper 的 NotePlayEvent） / Before a note block queues its play event from a hit, a use or redstone.
+            NotePlay {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 敲或右键的玩家，红石为零 / Player who hit or used it; zero for redstone.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 音符盒 / Note block cell.
+                pos: BlockPos,
+                /// 乐器，按官方 NoteBlockInstrument 的顺序从零编号 / Instrument, numbered in vanilla NoteBlockInstrument order.
+                instrument: u8,
+                /// 音高 0–24 / Note 0–24.
+                note: u8,
+            });
+        number!(/// 钟被敲响前 / Bell about to ring.
+            BELL_RING: u16 = 77);
+        record!(/// 钟被玩家、弹射物、村民、红石或爆炸敲响之前（Paper 的 BellRingEvent） / Before a bell rings from a player, a projectile, a villager, redstone or an explosion.
+            BellRing {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 敲钟的实体、玩家或弹射物，红石和爆炸为零 / Ringing entity, player or projectile; zero for redstone and explosions.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 钟 / Bell cell.
+                pos: BlockPos,
+                /// 敲击方向（Direction 编号），没给方向时是钟的朝向 / Hit direction id, the bell's facing when none is given.
+                direction: u8,
+            });
+        number!(/// 方块收到游戏事件前 / Block about to accept a game event.
+            BLOCK_RECEIVE_GAME_EVENT: u16 = 78);
+        record!(/// 幽匿感测体、校频幽匿感测体、幽匿尖啸体收下一次振动，或幽匿催发体收下一次死亡之前（Paper 的 BlockReceiveGameEvent 的子集） / Before a sculk sensor, calibrated sensor or shrieker accepts a vibration, or a catalyst accepts a death.
+            BlockReceiveGameEvent {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 振动或死亡的来源实体或玩家，没有时为零 / Source entity or player of the event; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 收事件的方块 / Receiving block cell.
+                pos: BlockPos,
+                /// 事件源 X / Event source X.
+                x: f64,
+                /// 事件源 Y / Event source Y.
+                y: f64,
+                /// 事件源 Z / Event source Z.
+                z: f64,
+                /// 游戏事件注册表编号 / Game event registry id.
+                game_event: u8,
+            });
+        number!(/// 方块掉经验前 / Block about to drop experience.
+            BLOCK_EXP: u16 = 79);
+        record!(/// 矿石、幽匿方块或刷怪笼被破坏、算出要掉的经验之后、生成经验球之前；经验值用 event_amount 读写，不可取消（Paper 的 BlockExpEvent） / After a broken ore, sculk block or spawner computes its experience and before orbs spawn; amount via event_amount, not cancellable.
+            BlockExp {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被破坏的格 / Broken cell.
+                pos: BlockPos,
+                /// 被破坏的方块 / Broken block state.
+                state: Handle,
+                /// 官方算出的经验 / Vanilla experience.
+                experience: i32,
+            });
+        number!(/// 传送门或末地平台生成前 / Portal or end platform about to be built.
+            PORTAL_CREATE: u16 = 80);
+        record!(/// 火点着黑曜石框架生成下界传送门、实体穿过下界传送门时在对面建门，或玩家进末地时补黑曜石平台之前（Paper 的 PortalCreateEvent） / Before fire lights a nether portal, a paired portal is built for a traveller, or the end platform is placed.
+            PortalCreate {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 造成生成的实体或玩家，不知道时为零 / Entity or player causing it; zero when unknown.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 要写的格的最小角 / Minimum corner of the cells to write.
+                min: BlockPos,
+                /// 要写的格的最大角（含） / Maximum corner, inclusive.
+                max: BlockPos,
+                /// PORTAL_* 原因 / PORTAL_* reason.
+                reason: u8,
+            });
+        number!(/// 传送门生成原因：火点着框架 / Portal reason: fire lit a frame.
+            PORTAL_FIRE: u8 = 0);
+        number!(/// 传送门生成原因：对面建门 / Portal reason: paired portal for a traveller.
+            PORTAL_NETHER_PAIR: u8 = 1);
+        number!(/// 传送门生成原因：末地平台 / Portal reason: end platform.
+            PORTAL_END_PLATFORM: u8 = 2);
+        number!(/// 方块被破坏、掉落物生成前 / Broken block about to drop items.
+            BLOCK_DROP_ITEM: u16 = 81);
+        record!(/// 方块被玩家挖掉、被爆炸炸掉、被实体破坏或因活塞、水流、失去支撑等被打掉，算出掉落物之后、生成掉落物实体之前；掉落列表用 event_items 读写（Paper 的 BlockDropItemEvent，这里覆盖所有掉落路径） / After a broken block computes its drops and before the item entities spawn; the list via event_items.
+            BlockDropItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖掉方块的玩家，或间接来源是玩家的爆炸里的那个玩家；其余为零 / Mining player, or the player behind a blast; zero otherwise.
+                player: Handle,
+                /// 破坏方块的实体或爆炸的直接来源，零表示无 / Breaking entity or blast source; zero if none.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被破坏的格 / Broken cell.
+                pos: BlockPos,
+                /// 被破坏的方块状态 / Broken block state.
+                state: Handle,
+                /// 原因编号 DROP_* / Cause, one of DROP_*.
+                cause: u8,
+            });
+        number!(/// 玩家挖掉 / Mined by a player.
+            DROP_PLAYER: u8 = 0);
+        number!(/// 爆炸 / An explosion.
+            DROP_EXPLOSION: u8 = 1);
+        number!(/// 实体破坏（destroyBlock 带实体） / Destroyed by an entity.
+            DROP_ENTITY: u8 = 2);
+        number!(/// 活塞、水流、失去支撑、树叶腐烂等方块逻辑 / Pistons, water, lost support, leaf decay and other block logic.
+            DROP_BLOCK: u8 = 3);
+        number!(/// 熔炉、营火或酿造台开始烧一件前 / Furnace, campfire or brewing stand about to start an item.
+            COOK_START: u16 = 82);
+        record!(/// 熔炉类开始烧下一件原料、营火放上食物、酿造台开始一轮酿造时，定下总时长之前；总刻数用 event_amount 读写，不可取消（Paper 的 FurnaceStartSmeltEvent、CampfireStartEvent、BrewingStartEvent） / Before a furnace starts its next input, a campfire takes food or a brewing stand starts a brew; total ticks via event_amount, not cancellable.
+            CookStart {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 方块格 / Block cell.
+                pos: BlockPos,
+                /// COOK_* 种类，酿造台是 COOK_BREWING_STAND / COOK_* station; COOK_BREWING_STAND for brewing stands.
+                station: u8,
+                /// 原料或材料物品编号 / Input or ingredient item id.
+                item: i32,
+                /// 官方算出的总刻数 / Vanilla total ticks.
+                total: i32,
+            });
+        number!(/// 酿造台 / Brewing stand.
+            COOK_BREWING_STAND: u8 = 4);
+        number!(/// 玩家从熔炉取出成品、拿经验前 / Player taking furnace output and experience.
+            FURNACE_EXTRACT: u16 = 83);
+        record!(/// 玩家从熔炉、高炉或烟熏炉取出成品、按配方统计生成经验球之前；经验用 event_amount 读写，不可取消（Paper 的 FurnaceExtractEvent） / Before orbs spawn for a player taking furnace output; experience via event_amount, not cancellable.
+            FurnaceExtract {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 取出的玩家 / Taking player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 炉子格 / Furnace cell.
+                pos: BlockPos,
+                /// COOK_* 炉子种类 / COOK_* station.
+                station: u8,
+                /// 官方算出的经验 / Vanilla experience.
+                experience: i32,
+            });
+        number!(/// 酿造台吃燃料前 / Brewing stand about to consume fuel.
+            BREWING_FUEL: u16 = 84);
+        record!(/// 酿造台燃料用完、从燃料格吃一个烈焰粉之前；补上的次数用 event_amount 读写（Paper 的 BrewingStandFuelEvent） / Before a brewing stand eats a fuel item; the refilled uses via event_amount.
+            BrewingFuel {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 酿造台 / Brewing stand.
+                pos: BlockPos,
+                /// 燃料物品编号 / Fuel item id.
+                fuel: i32,
+                /// 官方补上的次数 / Vanilla refilled uses.
+                uses: i32,
+            });
+        number!(/// 漏斗或漏斗矿车吸地上物品前 / Hopper or hopper minecart about to pick up an item entity.
+            INVENTORY_PICKUP_ITEM: u16 = 85);
+        record!(/// 漏斗方块或漏斗矿车把一个物品实体（整堆或一部分）吸进自己之前（Paper 的 InventoryPickupItemEvent） / Before a hopper block or hopper minecart absorbs an item entity.
+            InventoryPickupItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 漏斗格，漏斗矿车是它所在的格 / Hopper cell, or the cell a hopper minecart is in.
+                pos: BlockPos,
+                /// 漏斗矿车，方块漏斗为零 / Hopper minecart; zero for a hopper block.
+                cart: Handle,
+                /// 地上的物品实体 / The item entity.
+                item_entity: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 地上这一堆的数量 / Stack count on the ground.
+                count: i32,
+            });
+        number!(/// 发射器给实体穿装备前 / Dispenser about to equip an entity.
+            BLOCK_DISPENSE_ARMOR: u16 = 86);
+        record!(/// 发射器把盔甲、鞍、地毯、狼铠这类可装备物品穿到前面的实体身上之前（Paper 的 BlockDispenseArmorEvent） / Before a dispenser equips the entity in front with an equippable item.
+            BlockDispenseArmor {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器 / Dispenser.
+                pos: BlockPos,
+                /// 要穿上装备的实体 / Entity to equip.
+                entity: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 装备栏位（Equippable 的 slot 编号） / Equipment slot (the Equippable slot id).
+                slot: u8,
+            });
+        number!(/// 发射器剪实体前 / Dispenser about to shear an entity.
+            BLOCK_SHEAR_ENTITY: u16 = 87);
+        record!(/// 发射器里的剪刀剪羊、哞菇、沼骸、雪傀儡或硫磺立方之前（Paper 的 BlockShearEntityEvent）；剪拴绳不经过这里 / Before a dispenser's shears shear a sheep, mooshroom, bogged, snow golem or sulfur cube; leash snipping is not included.
+            BlockShearEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发射器 / Dispenser.
+                pos: BlockPos,
+                /// 要剪的实体 / Entity to shear.
+                entity: Handle,
+                /// 剪刀物品编号 / Shears item id.
+                tool: i32,
+            });
+        number!(/// 合成器合成前 / Crafter about to craft.
+            CRAFTER_CRAFT: u16 = 88);
+        record!(/// 合成器收到红石信号、找到配方算出成品之后，吐出成品和消耗材料之前；成品用 event_items 读写（Paper 的 CrafterCraftEvent） / After a crafter assembles its result and before it ejects it and spends the grid; the result via event_items.
+            CrafterCraft {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 合成器 / Crafter.
+                pos: BlockPos,
+                /// 官方成品物品编号 / Vanilla result item id.
+                item: i32,
+                /// 官方成品数量 / Vanilla result count.
+                count: i32,
+            });
+        number!(/// 堆肥桶收下一件物品前 / Composter about to take an item.
+            COMPOST_ITEM: u16 = 89);
+        record!(/// 玩家右键或漏斗往堆肥桶里放一件可堆肥物品、抽完要加几层之后，写入之前；层数用 event_amount 读写（Paper 的 CompostItemEvent、EntityCompostItemEvent） / After a composter rolls the layers for an item from a player or a hopper and before it writes; layers via event_amount.
+            CompostItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 放物品的玩家，漏斗为零 / Composting player; zero for a hopper.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 堆肥桶 / Composter.
+                pos: BlockPos,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 官方抽出的层数，0 表示这次不加层 / Vanilla rolled layers; zero adds none.
+                layers: i32,
+            });
+        number!(/// 刷怪笼或试炼刷怪笼刷出一只前 / Spawner or trial spawner about to spawn a mob.
+            SPAWNER_SPAWN: u16 = 90);
+        record!(/// 刷怪笼（含刷怪笼矿车）或试炼刷怪笼构造好一只生物、通过全部生成检查之后，放进世界之前（Paper 的 SpawnerSpawnEvent、TrialSpawnerSpawnEvent） / After a spawner or trial spawner builds a mob that passed every spawn check and before it enters the world.
+            SpawnerSpawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 刷怪笼格，刷怪笼矿车是它所在的格 / Spawner cell; a spawner minecart's own cell.
+                pos: BlockPos,
+                /// 刚构造、还没进世界的生物 / The mob, built but not yet in the world.
+                entity: Handle,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+                /// 落点 / Spawn location.
+                location: Location,
+                /// 试炼刷怪笼为 1 / One for a trial spawner.
+                trial: u8,
+            });
+        number!(/// 信标给一个玩家加效果前 / Beacon about to give a player an effect.
+            BEACON_EFFECT: u16 = 91);
+        record!(/// 信标每 80 刻给范围内每个玩家加主效果或副效果之前，每个玩家每个效果一次（Paper 的 BeaconEffectEvent） / Before a beacon's 80-tick pulse gives one player its primary or secondary effect; once per player and effect.
+            BeaconEffect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 信标 / Beacon.
+                pos: BlockPos,
+                /// 效果注册表编号 / Effect registry id.
+                effect: i32,
+                /// 效果等级减一 / Amplifier.
+                amplifier: i32,
+                /// 持续刻数 / Duration in ticks.
+                duration: i32,
+                /// 主效果为 1 / One for the primary effect.
+                primary: u8,
+            });
+        number!(/// 宝库或试炼刷怪笼弹出奖励前 / Vault or trial spawner about to dispense loot.
+            BLOCK_DISPENSE_LOOT: u16 = 92);
+        record!(/// 宝库收下钥匙、算出奖励之后解锁之前，或试炼刷怪笼算出一轮奖励之后弹出之前；奖励用 event_items 读写（Paper 的 BlockDispenseLootEvent） / After a vault resolves its reward for a key and before it unlocks, or a trial spawner resolves a reward and before ejecting; the loot via event_items.
+            BlockDispenseLoot {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 插钥匙的玩家，试炼刷怪笼为零 / Key player; zero for a trial spawner.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 宝库或试炼刷怪笼 / Vault or trial spawner.
+                pos: BlockPos,
+                /// 试炼刷怪笼为 1 / One for a trial spawner.
+                trial: u8,
+            });
+        number!(/// 宝库换状态前 / Vault about to change state.
+            VAULT_CHANGE_STATE: u16 = 93);
+        record!(/// 宝库在不活动、活动、解锁、弹出四种状态之间切换、写方块之前（Paper 的 VaultChangeStateEvent） / Before a vault switches between inactive, active, unlocking and ejecting and writes its block.
+            VaultChangeState {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 插钥匙解锁的玩家，其余为零 / Key player for unlocking; zero otherwise.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 宝库 / Vault.
+                pos: BlockPos,
+                /// 原状态，VAULT_* / Previous state.
+                from: u8,
+                /// 新状态，VAULT_* / New state.
+                to: u8,
+            });
+        number!(/// 不活动 / Inactive.
+            VAULT_INACTIVE: u8 = 0);
+        number!(/// 活动 / Active.
+            VAULT_ACTIVE: u8 = 1);
+        number!(/// 解锁 / Unlocking.
+            VAULT_UNLOCKING: u8 = 2);
+        number!(/// 弹出 / Ejecting.
+            VAULT_EJECTING: u8 = 3);
+        number!(/// 监守者或悦灵收下一次振动前 / Warden or allay about to accept a vibration.
+            ENTITY_RECEIVE_GAME_EVENT: u16 = 94);
+        record!(/// 监守者或悦灵这类实体监听者通过事件过滤和羊毛遮挡、要把一次游戏事件记成振动候选之前；BlockReceiveGameEvent 的实体侧，Paper 没有对应事件 / Before an entity listener such as a warden or allay records a game event as a vibration candidate; the entity side of BlockReceiveGameEvent, with no Paper counterpart.
+            EntityReceiveGameEvent {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 收振动的实体 / Listening entity.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发出事件的实体或玩家，零表示无 / Source entity or player; zero if none.
+                source_entity: Handle,
+                /// 游戏事件注册表编号 / Game event registry id.
+                event: u8,
+                /// 事件源坐标 / Event source position.
+                location: Location,
+            });
+        number!(/// 玩家开始挖一格前 / Player about to start digging a block.
+            BLOCK_DAMAGE: u16 = 95);
+        record!(/// 生存或冒险模式的玩家开始挖一格（START_DESTROY_BLOCK）、敲过方块算出这一下的进度之后，决定是否当场挖掉之前（Paper 的 BlockDamageEvent）；是否瞬间挖掉用 event_amount 读写，0 或 1 / After a survival or adventure player starts digging and the first hit's progress is known, before deciding whether the block breaks at once; instant break via event_amount, 0 or 1.
+            BlockDamage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖方块的玩家 / Digging player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被挖的格 / Dug cell.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+                /// 点到的面，Direction 编号 / Clicked face, a Direction id.
+                face: u8,
+                /// 主手物品编号 / Main-hand item id.
+                item: i32,
+                /// 官方判定是否当场挖掉 / Whether vanilla breaks it at once.
+                insta_break: u8,
+            });
+        number!(/// 玩家中途放弃挖一格 / Player stopped digging a block midway.
+            BLOCK_DAMAGE_ABORT: u16 = 96);
+        record!(/// 玩家挖到一半放弃（ABORT_DESTROY_BLOCK），清掉裂纹之后（Paper 的 BlockDamageAbortEvent）；不可取消 / After a player aborts digging and the cracks are cleared; not cancellable.
+            BlockDamageAbort {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖方块的玩家 / Digging player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 放弃的格 / Aborted cell.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+                /// 主手物品编号 / Main-hand item id.
+                item: i32,
+            });
+        number!(/// 放方块前的能否放置判断 / Whether a block may be placed.
+            BLOCK_CAN_BUILD: u16 = 97);
+        record!(/// 玩家或发射器用方块物品放方块，算出要放的状态和官方的能否放置判断（站得住、不被实体挡住）之后（Paper 的 BlockCanBuildEvent）；能否放置用 event_amount 读写，0 或 1，不可取消 / After a player or dispenser placing a block item computes the state and vanilla's placeability (survival and no entity in the way); placeability via event_amount, 0 or 1, not cancellable.
+            BlockCanBuild {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 放方块的玩家，发射器为零 / Placing player; zero for a dispenser.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 要放的格 / Target cell.
+                pos: BlockPos,
+                /// 要放的方块状态 / State to place.
+                state: Handle,
+                /// 官方判定能否放置 / Vanilla's placeability.
+                buildable: u8,
+            });
+        number!(/// 玩家右键收获方块前 / Player about to harvest a block.
+            PLAYER_HARVEST_BLOCK: u16 = 98);
+        record!(/// 玩家右键摘甜浆果、摘发光浆果或用剪刀从满蜜的蜂巢剪下蜜脾，算出收获物之后、掉出来之前（Paper 的 PlayerHarvestBlockEvent）；收获物用 event_items 读写 / After a player's harvest of sweet berries, glow berries or honeycomb computes the items and before they drop; the items via event_items.
+            PlayerHarvestBlock {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 收获的玩家 / Harvesting player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被收获的格 / Harvested cell.
+                pos: BlockPos,
+                /// 收获前的方块状态 / Block state before the harvest.
+                state: Handle,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
+        number!(/// 玩家剪实体前 / Player about to shear an entity.
+            PLAYER_SHEAR_ENTITY: u16 = 99);
+        record!(/// 玩家拿剪刀右键可以剪的羊、哞菇、沼骸、雪傀儡或硫磺方块怪，算出要掉的东西之后、剪之前（Paper 的 PlayerShearEntityEvent）；掉落用 event_items 读写 / After a player's shears compute what a shearable sheep, mooshroom, bogged, snow golem or sulfur cube drops and before the cut; the drops via event_items.
+            PlayerShearEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 剪的玩家 / Shearing player.
+                player: Handle,
+                /// 被剪的实体 / Sheared entity.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 剪刀物品编号 / Shears item id.
+                tool: i32,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
+        number!(/// 玩家钓鱼 / Player fishing.
+            PLAYER_FISH: u16 = 100);
+        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
+            /// Cast, bobber tick and reel-in. Listeners require precise entity ticks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
+            PlayerFish {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 钓鱼的玩家 / Fishing player.
+                player: Handle,
+                /// 浮漂，抛竿时为零 / Bobber; zero when casting.
+                hook: Handle,
+                /// 钩住的实体，没有为零 / Hooked entity; zero if none.
+                caught: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// FISH_* 状态 / FISH_* state.
+                state: u8,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
+        number!(/// 抛竿 / Casting.
+            FISH_CAST: u8 = 0);
+        number!(/// 钓到东西 / Caught items.
+            FISH_CAUGHT_FISH: u8 = 1);
+        number!(/// 钩住实体 / Hooked an entity.
+            FISH_CAUGHT_ENTITY: u8 = 2);
+        number!(/// 浮漂落在地上 / Bobber on the ground.
+            FISH_IN_GROUND: u8 = 3);
+        number!(/// 空收 / Reeled in empty.
+            FISH_REEL_IN: u8 = 4);
+        number!(/// 即将咬钩 / About to bite.
+            FISH_BITE: u8 = 5);
+        number!(/// 咬钩期结束，鱼已跑掉，只通知 / Missed bite, notification only.
+            FISH_FAILED_ATTEMPT: u8 = 6);
+        number!(/// 已引来鱼，开始接近浮漂 / A fish starts approaching the bobber.
+            FISH_LURED: u8 = 7);
+        number!(/// 玩家上床前 / Player about to get into bed.
+            PLAYER_BED_ENTER: u16 = 101);
+        record!(/// 玩家右键床、官方算完能不能睡（时间、怪物、距离、遮挡）之后、躺下和设重生点之前（Paper 的 PlayerBedEnterEvent）；能不能睡用 event_amount 读写，0 或 1 / After a player's bed click computes whether sleep is possible and before lying down or setting spawn; the verdict via event_amount, 0 or 1.
+            PlayerBedEnter {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 上床的玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 床头 / Bed head.
+                pos: BlockPos,
+                /// 官方结果 BED_* / Vanilla result BED_*.
+                result: u8,
+            });
+        number!(/// 能睡 / Sleep possible.
+            BED_OK: u8 = 0);
+        number!(/// 不是夜里也没有雷暴 / Not night nor thunder.
+            BED_NOT_POSSIBLE_NOW: u8 = 1);
+        number!(/// 附近有怪物 / Monsters nearby.
+            BED_NOT_SAFE: u8 = 2);
+        number!(/// 床太远 / Too far away.
+            BED_TOO_FAR_AWAY: u8 = 3);
+        number!(/// 床上方被挡住 / Obstructed.
+            BED_OBSTRUCTED: u8 = 4);
+        number!(/// 已经睡着或者不在人世 / Already asleep or dead.
+            BED_OTHER_PROBLEM: u8 = 5);
+        number!(/// 玩家下床时 / Player leaving bed.
+            PLAYER_BED_LEAVE: u16 = 102);
+        record!(/// 睡着的玩家起床、被叫醒或被强制叫醒、离开床之前（Paper 的 PlayerBedLeaveEvent），只通知 / Before a sleeping player leaves the bed, woken or forced; notice only.
+            PlayerBedLeave {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 下床的玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 床头 / Bed head.
+                pos: BlockPos,
+                /// 官方 wakeImmediately：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 / Vanilla wakeImmediately: 1 when hurt, teleported, changing dimension or quitting, 0 on getting up or morning.
+                forced: u8,
+            });
+        number!(/// 实体引发的爆炸开始前 / Entity explosion about to start.
+            EXPLOSION_PRIME: u16 = 103);
+        record!(/// TNT、TNT 矿车、苦力怕、硫磺方块怪、凋灵之首、恶魂火球或末影水晶的爆炸开始之前，发爆炸游戏事件、算射线和伤实体之前（Paper 的 ExplosionPrimeEvent） / Before an explosion of TNT, a TNT minecart, a creeper, a sulfur cube, a wither skull, a ghast fireball or an end crystal starts, ahead of its game event, rays and damage.
+            ExplosionPrime {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 爆炸的实体 / Exploding entity.
+                source: Handle,
+                /// 实体类型编号 / Entity type id.
+                source_type: i32,
+                /// 爆炸中心 / Explosion centre.
+                location: Location,
+                /// 爆炸强度 / Explosion power.
+                power: f32,
+                /// 是否放火 / Whether it sets fire.
+                fire: u8,
+            });
+        number!(/// 非玩家实体穿过传送门前 / Non-player entity about to use a portal.
+            ENTITY_PORTAL: u16 = 104);
+        record!(/// 非玩家实体在下界传送门、末地传送门或末地折跃门里计时完成、要离开这个岛换维度或折跃之前（Paper 的 EntityPortalEvent）；玩家走 ChangeDimension 和 PlayerTeleport / Before a non-player entity done waiting in a nether portal, end portal or end gateway leaves for its destination; players use ChangeDimension and PlayerTeleport.
+            EntityPortal {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 穿门的实体 / Travelling entity.
+                entity: Handle,
+                /// 实体类型编号 / Entity type id.
+                entity_type: i32,
+                /// 实体现在的位置 / Current position.
+                location: Location,
+                /// 目标维度 / Target dimension.
+                to: Handle,
+                /// 传送门种类 PORTAL_* / Portal kind PORTAL_*.
+                portal: u8,
+            });
+        number!(/// 下界传送门 / Nether portal.
+            PORTAL_NETHER: u8 = 0);
+        number!(/// 末地传送门 / End portal.
+            PORTAL_END: u8 = 1);
+        number!(/// 末地折跃门 / End gateway.
+            PORTAL_END_GATEWAY: u8 = 2);
+        number!(/// 玩家切换潜行、疾跑或飞行前 / Player about to toggle sneaking, sprinting or flight.
+            PLAYER_TOGGLE: u16 = 105);
+        record!(/// 玩家的潜行键、疾跑或飞行状态要变的时候，写进服务端状态之前（Paper 的 PlayerToggleSneakEvent、PlayerToggleSprintEvent、PlayerToggleFlightEvent）；状态没变的包不触发 / Before a player's sneak key, sprint or flight state changes on the server; packets that change nothing do not fire.
+            PlayerToggle {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 切换的是什么 TOGGLE_* / What toggles, TOGGLE_*.
+                toggle: u8,
+                /// 新状态，1 开 0 关 / New state, 1 on and 0 off.
+                state: u8,
+            });
+        number!(/// 潜行键 / Sneak key.
+            TOGGLE_SNEAK: u8 = 0);
+        number!(/// 疾跑 / Sprinting.
+            TOGGLE_SPRINT: u8 = 1);
+        number!(/// 飞行 / Flight.
+            TOGGLE_FLIGHT: u8 = 2);
+        number!(/// 玩家交换主副手物品前 / Player about to swap hand items.
+            PLAYER_SWAP_HANDS: u16 = 106);
+        record!(/// 玩家按交换主副手键、两只手的物品不一样、交换之前（Paper 的 PlayerSwapHandItemsEvent，这里只能取消） / Before a player's swap-hands key exchanges two different hand items; cancel only.
+            PlayerSwapHands {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手物品编号 / Main hand item id.
+                main_hand: i32,
+                /// 主手数量 / Main hand count.
+                main_count: i32,
+                /// 副手物品编号 / Off hand item id.
+                off_hand: i32,
+                /// 副手数量 / Off hand count.
+                off_count: i32,
+            });
+        number!(/// 玩家物品掉耐久前 / Player's item about to lose durability.
+            PLAYER_ITEM_DAMAGE: u16 = 107);
+        record!(/// 玩家物品按耐久附魔算完这次要扣的耐久之后、写进物品之前（Paper 的 PlayerItemDamageEvent）；扣多少用 event_amount 读写 / After a player's item has its durability loss computed with enchantments and before it is written; the loss via event_amount.
+            PlayerItemDamage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 装备槽，见 WEAR_* / Equipment slot, see WEAR_*.
+                hand: u8,
+                /// 附魔前的扣减量 / Loss before enchantments.
+                original: i32,
+            });
+        number!(/// 玩家物品用坏了 / Player's item broke.
+            PLAYER_ITEM_BREAK: u16 = 108);
+        record!(/// 玩家物品耐久用尽、数量减一之后（Paper 的 PlayerItemBreakEvent），只通知 / After a player's item runs out of durability and shrinks; notice only.
+            PlayerItemBreak {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 装备槽，见 WEAR_* / Equipment slot, see WEAR_*.
+                hand: u8,
+            });
+        number!(/// 主手 / Main hand.
+            WEAR_MAIN_HAND: u8 = 0);
+        number!(/// 副手 / Off hand.
+            WEAR_OFF_HAND: u8 = 1);
+        number!(/// 脚 / Feet.
+            WEAR_FEET: u8 = 2);
+        number!(/// 腿 / Legs.
+            WEAR_LEGS: u8 = 3);
+        number!(/// 胸 / Chest.
+            WEAR_CHEST: u8 = 4);
+        number!(/// 头 / Head.
+            WEAR_HEAD: u8 = 5);
+        number!(/// 生物捡起地上的物品前 / Mob about to pick up an item.
+            ENTITY_PICKUP_ITEM: u16 = 109);
+        record!(/// 生物在自己的刻里看中脚边一个掉落物、要捡起来之前（Paper 的 EntityPickupItemEvent 的生物那一半；玩家捡东西是 26 ItemPickup）；登记它的岛实体阶段退回精确驱动 / Before a mob picks up an item it wants in its own tick (the mob half of Paper's EntityPickupItemEvent; players use 26 ItemPickup); a listening island's entity stage runs on the precise drive.
+            EntityPickupItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 捡东西的生物 / Picking mob.
+                subject: EntitySubject,
+                /// 地上的掉落物实体 / Item entity on the ground.
+                item: Handle,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 地上那堆的数量 / Count on the ground.
+                count: i32,
+            });
+        number!(/// 非玩家实体自己传送前 / Non-player entity about to teleport itself.
+            ENTITY_TELEPORT: u16 = 110);
+        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）；登记它的岛实体阶段退回精确驱动 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats; a listening island's entity stage runs on the precise drive.
+            EntityTeleport {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 传送的实体，位置是出发点 / Teleporting entity at its start.
+                subject: EntitySubject,
+                /// 落点 / Landing.
+                to: Location,
+            });
+        number!(/// 玩家或实体着火前 / Player or entity about to catch fire.
+            ENTITY_COMBUST: u16 = 111);
+        record!(/// 玩家或实体着火前。登记后本岛实体阶段使用精确驱动 / Before ignition. Listening runs the island's entity stage on the precise drive.
+            EntityCombust {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 着火的实体 / Entity catching fire.
+                subject: EntitySubject,
+                /// 点火来源实体，零表示没有外部实体 / Source entity, zero without an external entity.
+                combuster: Handle,
+                /// 要着火的刻数 / Fire ticks to set.
+                ticks: i32,
+                /// 原因，COMBUST_* / Cause, COMBUST_*.
+                cause: u8,
+            });
+        number!(/// 阳光 / Sunlight.
+            COMBUST_SUN: u8 = 0);
+        number!(/// 火、灵魂火 / Fire or soul fire.
+            COMBUST_FIRE: u8 = 1);
+        number!(/// 熔岩、熔岩炼药锅 / Lava.
+            COMBUST_LAVA: u8 = 2);
+        number!(/// 着火的箭 / Burning arrow.
+            COMBUST_ARROW: u8 = 3);
+        number!(/// 火焰附加或火矢 / Fire Aspect or Flame.
+            COMBUST_ENCHANTMENT: u8 = 4);
+        number!(/// 小火球 / Small fireball.
+            COMBUST_FIREBALL: u8 = 5);
+        number!(/// 着火的僵尸空手攻击 / An unarmed burning zombie.
+            COMBUST_ZOMBIE: u8 = 6);
+        number!(/// 雷击 / Lightning strike.
+            COMBUST_LIGHTNING: u8 = 7);
+        number!(/// 火球自身燃烧 / A fireball sustaining its own flames.
+            COMBUST_PROJECTILE: u8 = 8);
+        number!(/// 凋灵骷髅点燃新箭 / A wither skeleton igniting an arrow.
+            COMBUST_WITHER_SKELETON: u8 = 9);
+        number!(/// 停栖中的末影龙点燃弹射物 / A sitting dragon igniting a projectile.
+            COMBUST_DRAGON: u8 = 10);
+        number!(/// 掉落物到期 / Item expiry.
+            ITEM_DESPAWN: u16 = 112);
+        record!(/// 掉落物因年龄将被移除，拒绝时年龄归零 / Refusing age-based removal resets the age to zero.
+            ItemDespawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 将消失的掉落物 / Expiring item.
+                subject: EntitySubject,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 数量 / Count.
+                count: i32,
+            });
+        number!(/// 掉落物合并 / Ground item merge.
+            ITEM_MERGE: u16 = 113);
+        record!(/// 两个可堆叠的掉落物合并前，拒绝时两堆不变 / Before combining compatible ground items. Refusal leaves both intact.
+            ItemMerge {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 并入另一堆的掉落物 / Source item.
+                subject: EntitySubject,
+                /// 接收的掉落物 / Destination item.
+                target: Handle,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 来源堆数量 / Source count.
+                count: i32,
+                /// 目标堆数量 / Destination count.
+                target_count: i32,
+            });
+        number!(/// 实体复生 / Entity resurrection.
+            ENTITY_RESURRECT: u16 = 114);
+        record!(/// 致命伤害后，消耗死亡保护物品前。没有物品时初始为取消 / After lethal damage and before consuming protection. Initially cancelled without protection.
+            EntityResurrect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 受伤实体 / Victim.
+                subject: EntitySubject,
+                /// 受伤玩家，生物为零 / Victim player, zero for a mob.
+                player: Handle,
+                /// 物品编号，无物品为零 / Item id, zero if absent.
+                item_id: i32,
+                /// 主手 0、副手 1、没有物品 RESURRECT_NO_HAND / Main 0, off 1 or RESURRECT_NO_HAND.
+                hand: u8,
+            });
+        number!(/// 没有死亡保护物品 / No death protection item.
+            RESURRECT_NO_HAND: u8 = 255);
+        number!(/// 玩家经验修补 / Player mending.
+            PLAYER_ITEM_MEND: u16 = 115);
+        record!(/// 抽到损坏的装备后、修补前，修补量可在零与原量之间修改 / Before repairing the selected equipment. Repair can be reduced to any amount down to zero.
+            PlayerItemMend {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 拾取者 / Recipient.
+                player: Handle,
+                /// 经验球 / Experience orb.
+                orb: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 本次可用经验 / Remaining experience.
+                experience: i32,
+                /// 原修补量 / Original repair amount.
+                original: i32,
+                /// 装备槽，沿用 PlayerItemDamage.hand / Equipment slot as in PlayerItemDamage.hand.
+                slot: u8,
+            });
+        number!(/// 创造物品栏操作 / Creative inventory action.
+            INVENTORY_CREATIVE: u16 = 116);
+        record!(/// 创造模式设槽或向外丢弃物品前 / Before a creative slot write or drop outside the inventory.
+            InventoryCreative {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品栏槽 1 至 45，拖出为负 / Inventory slot 1 through 45, negative for a drop.
+                slot: i32,
+                /// 新物品编号，清空为零 / New item id, zero when clearing.
+                item: i32,
+                /// 新数量 / New count.
+                count: i32,
+            });
+        number!(/// 玩家挥手 / Player arm swing.
+            PLAYER_ANIMATION: u16 = 117);
+        record!(/// 入站挥空包，向观察者广播和重置攻击计时前 / An inbound punch before broadcasting the swing and resetting the attack timer.
+            PlayerAnimation {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 手持物品编号 / Held item id.
+                item: i32,
+                /// 挥空包只用主手 0 / Punch uses main hand 0.
+                hand: u8,
+            });
+        number!(/// 附魔台确认附魔 / Enchanting table selection.
+            ENCHANT_ITEM: u16 = 118);
+        record!(/// 抽出非空附魔列表后、消耗等级和青金石前 / After a nonempty roll and before spending levels or lapis.
+            EnchantItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 附魔台 / Enchanting table.
+                pos: BlockPos,
+                /// 附魔前的物品编号 / Item id before enchanting.
+                item: i32,
+                /// 选项 0、1 或 2 / Selected option 0, 1 or 2.
+                button: i32,
+                /// 选项显示的等级门槛 / Level requirement shown for the offer.
+                required_level: i32,
+                /// 抽中的附魔数量 / Number of rolled enchantments.
+                enchantments: i32,
+            });
+        number!(/// 选择商人报价 / Merchant offer selection.
+            TRADE_SELECT: u16 = 119);
+        record!(/// 选择有效报价后、自动填入付款前 / Before filling payments for a valid offer.
+            TradeSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 商人 / Merchant.
+                merchant: Handle,
+                /// 交易序号，从零开始 / Zero-based offer index.
+                index: i32,
+                /// 出售的物品编号 / Result item id.
+                item: i32,
+                /// 单笔数量 / Items sold per trade.
+                count: i32,
+            });
+        number!(/// 玩家与商人成交 / Player trade.
+            PLAYER_TRADE: u16 = 120);
+        record!(/// 每笔成交写回前，拒绝一笔将取消整次点击 / A refusal cancels the entire click before any trade is applied.
+            PlayerTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 商人 / Merchant.
+                merchant: Handle,
+                /// 交易序号，从零开始 / Zero-based offer index.
+                index: i32,
+                /// 出售的物品编号 / Result item id.
+                item: i32,
+                /// 单笔数量 / Items sold per trade.
+                count: i32,
+                /// 第一种付款物品 / First payment item.
+                cost_a: i32,
+                /// 第一种实际价格 / Adjusted first cost.
+                count_a: i32,
+                /// 第二种付款物品，没有时为零 / Second payment item or zero.
+                cost_b: i32,
+                /// 第二种付款数量 / Second cost.
+                count_b: i32,
+                /// 成交前已使用次数 / Uses before this trade.
+                uses: i32,
+            });
+        number!(/// 选择切石配方 / Select a stonecutting recipe.
+            STONECUTTER_SELECT: u16 = 121);
+        record!(/// 可取消，配方键只在回调内有效 / Cancellable with a callback-scoped recipe key.
+            StonecutterSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 从零开始的选项 / Zero-based option.
+                index: i32,
+                /// 输入物品 / Input item.
+                item: i32,
+                /// 配方键 / Recipe key.
+                recipe: Str,
+            });
+        number!(/// 选择织布图案 / Select a loom pattern.
+            LOOM_SELECT: u16 = 122);
+        record!(/// 可在生成预览前取消 / Cancellable before updating the preview.
+            LoomSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 从零开始的选项 / Zero-based option.
+                index: i32,
+                /// 图案注册表编号 / Pattern registry id.
+                pattern: i32,
+                /// 旗帜 / Banner.
+                banner: i32,
+                /// 染料 / Dye.
+                dye: i32,
+            });
+        number!(/// 工作站结果预览 / Workstation result preview.
+            PREPARE_RESULT: u16 = 123);
+        record!(/// 可取消最终预览，保留输入 / Cancelling clears the final preview and preserves inputs.
+            PrepareResult {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 菜单编号 / Container id.
+                container: i32,
+                /// 菜单类型 / Menu type.
+                menu_type: i32,
+                /// 结果格 / Result slot.
+                slot: i32,
+                /// 结果物品 / Result item.
+                item: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 铁砧等级费用，其余为零 / Anvil level cost or zero.
+                cost: i32,
+                /// 制图材料，其余为零 / Cartography ingredient or zero.
+                addition: i32,
+                /// 制图输入地图编号，其余为负一 / Input map id or minus one.
+                map_id: i32,
+                /// 合成或锻造配方键，其余为空 / Crafting or smithing recipe key, otherwise empty.
+                recipe: Str,
+            });
+        number!(/// 学习配方 / Learn a recipe.
+            RECIPE_DISCOVER: u16 = 124);
+        record!(/// 可在学习和高亮前取消 / Cancellable before learning and highlighting.
+            RecipeDiscover {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 回调期内有效的配方键 / Callback-scoped recipe key.
+                recipe: Str,
+            });
+        number!(/// 配方书摆料 / Recipe book placement.
+            RECIPE_BOOK_CLICK: u16 = 125);
+        record!(/// 可在移动物品前取消 / Cancellable before moving items.
+            RecipeBookClick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 菜单编号 / Container id.
+                container: i32,
+                /// 显示编号 / Display id.
+                display: i32,
+                /// 回调期内有效的配方键 / Callback-scoped recipe key.
+                recipe: Str,
+                /// 摆尽可能多份 / Place as many as possible.
+                use_max_items: u8,
+            });
+        number!(/// 附魔选项预览 / Enchantment offers.
+            PREPARE_ENCHANT: u16 = 126);
+        record!(/// 可在发送三个选项前一并取消 / Cancellable as a group before publishing the three offers.
+            PrepareEnchant {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 输入物品 / Input item.
+                item: i32,
+                /// 选项 0 等级要求 / Offer 0 cost.
+                cost_0: i32,
+                /// 选项 1 等级要求 / Offer 1 cost.
+                cost_1: i32,
+                /// 选项 2 等级要求 / Offer 2 cost.
+                cost_2: i32,
+                /// 选项 0 提示附魔 / Offer 0 enchantment hint.
+                clue_0: i32,
+                /// 选项 1 提示附魔 / Offer 1 enchantment hint.
+                clue_1: i32,
+                /// 选项 2 提示附魔 / Offer 2 enchantment hint.
+                clue_2: i32,
+                /// 选项 0 提示等级 / Offer 0 level hint.
+                level_0: i32,
+                /// 选项 1 提示等级 / Offer 1 level hint.
+                level_1: i32,
+                /// 选项 2 提示等级 / Offer 2 level hint.
+                level_2: i32,
+            });
+        number!(/// 取讲台书 / Take a lectern book.
+            LECTERN_TAKE: u16 = 127);
+        record!(/// 可在移除书本前取消 / Cancellable before removing the book.
+            LecternTake {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 书物品编号 / Book item id.
+                item: i32,
+                /// 当前页，从零开始，空书可能为负一 / Zero-based page, possibly minus one for an empty book.
+                page: i32,
+            });
+        number!(/// 编辑书页或签名 / Edit or sign a book.
+            BOOK_EDIT: u16 = 128);
+        record!(/// 写入前可取消，书名和书页仅在回调内可读 / Cancellable before writing with callback-scoped title and pages.
+            BookEdit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 快捷栏 0–8 或副手 40 / Hotbar 0–8 or offhand 40.
+                slot: i32,
+                /// 是否签名 / Signing flag.
+                signing: u8,
+                /// 书名，不签名为空 / Title, empty when unsigned.
+                title: Str,
+                /// 书页视图数组 / Array of page views.
+                pages: *const Str,
+                /// 书页数，最多 100 / Page count, at most 100.
+                count: usize,
+            });
+        number!(/// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+            PLAYER_MOVE: u16 = 129);
+        record!(/// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+            PlayerMove {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原位置 / Previous position.
+                from: Location,
+                /// 目标位置 / Target position.
+                to: Location,
+                /// 原偏航角 / Previous yaw.
+                from_yaw: f32,
+                /// 原俯仰角 / Previous pitch.
+                from_pitch: f32,
+                /// 目标偏航角 / Target yaw.
+                yaw: f32,
+                /// 目标俯仰角 / Target pitch.
+                pitch: f32,
+                /// 客户端报告落地 / Reported ground flag.
+                on_ground: u8,
+            });
+        number!(/// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+            INVENTORY_SEARCH: u16 = 130);
+        record!(/// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+            InventorySearch {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发起格 / Initiator cell.
+                origin: BlockPos,
+                /// 查找格 / Searched cell.
+                target: BlockPos,
+                /// 漏斗矿车或零 / Hopper minecart or zero.
+                cart: Handle,
+                /// 命中的容器实体或零 / Selected entity container or zero.
+                container: Handle,
+                /// 命中方块或实体容器 / A block or entity container was found.
+                found: u8,
+                /// 吸取为一，送出为零 / One for pull, zero for push.
+                pull: u8,
+                /// 投掷器为一 / One for a dropper.
+                dropper: u8,
+            });
+        number!(/// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+            CLIENT_OPTIONS: u16 = 131);
+        record!(/// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+            ClientOptions {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 语言 / Language.
+                language: Str,
+                /// 请求的视距 / Requested view distance.
+                view_distance: i32,
+                /// 聊天可见性 / Chat visibility.
+                chat_visibility: u8,
+                /// 聊天颜色 / Chat colors.
+                chat_colors: u8,
+                /// 皮肤部件掩码 / Skin part mask.
+                model_customisation: u8,
+                /// 主手，右为一 / Main hand, one for right.
+                main_hand: u8,
+                /// 过滤文本 / Filter text.
+                text_filtering: u8,
+                /// 允许列出 / Allow listing.
+                allows_listing: u8,
+                /// 粒子设置 / Particle status.
+                particle_status: u8,
+            });
+        number!(/// 游戏中语言变化，只读 / Language changed in play, read only.
+            LOCALE_CHANGE: u16 = 132);
+        record!(/// 游戏中语言变化，只读 / Language changed in play, read only.
+            LocaleChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原语言 / Previous language.
+                previous: Str,
+                /// 新语言 / New language.
+                language: Str,
+            });
+        number!(/// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+            RESOURCE_PACK_STATUS: u16 = 133);
+        record!(/// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+            ResourcePackStatus {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 资源包标识 / Pack identifier.
+                pack: Uuid,
+                /// 协议回应序号 0–7 / Protocol response ordinal 0–7.
+                action: u8,
+            });
+        number!(/// 客户端输入变化，只读 / Changed client input, read only.
+            PLAYER_INPUT: u16 = 134);
+        record!(/// 客户端输入变化，只读 / Changed client input, read only.
+            PlayerInput {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次输入位 / Previous input bits.
+                previous: u8,
+                /// 新输入位 / New input bits.
+                flags: u8,
+            });
+        number!(/// 地面起跳前可取消 / Cancellable before a ground jump.
+            PLAYER_JUMP: u16 = 135);
+        record!(/// 地面起跳前可取消 / Cancellable before a ground jump.
+            PlayerJump {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 起跳前位置 / Position before the jump.
+                from: Location,
+                /// 客户端请求位置 / Requested position.
+                to: Location,
+            });
+        number!(/// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+            PLAYER_KICK: u16 = 136);
+        record!(/// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+            PlayerKick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 断开包的网络文本组件 / Network text component from the disconnect packet.
+                reason: Bytes,
+            });
+        number!(/// 授予新判据前可取消 / Cancellable before granting a new criterion.
+            ADVANCEMENT_CRITERION: u16 = 137);
+        record!(/// 授予新判据前可取消 / Cancellable before granting a new criterion.
+            AdvancementCriterion {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 进度键 / Advancement key.
+                advancement: Str,
+                /// 判据名 / Criterion name.
+                criterion: Str,
+            });
+        number!(/// 完成进度后发奖励前只读 / Read only after completion before rewards.
+            ADVANCEMENT_DONE: u16 = 138);
+        record!(/// 完成进度后发奖励前只读 / Read only after completion before rewards.
+            AdvancementDone {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 进度键 / Advancement key.
+                advancement: Str,
+            });
+        number!(/// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+            PLAYER_OPEN_SIGN: u16 = 139);
+        record!(/// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+            PlayerOpenSign {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 告示牌坐标 / Sign position.
+                pos: BlockPos,
+                /// 背面为零，正面为一 / Back is zero and front is one.
+                side: u8,
+            });
+        number!(/// 写入冷却前可取消 / Cancellable before setting a cooldown.
+            PLAYER_ITEM_COOLDOWN: u16 = 140);
+        record!(/// 写入冷却前可取消 / Cancellable before setting a cooldown.
+            PlayerItemCooldown {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 拟写入的刻数 / Proposed ticks.
+                ticks: i32,
+                /// 生效的冷却组键 / Effective cooldown group key.
+                group: Str,
+            });
+        number!(/// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+            PLAYER_LEASH_ENTITY: u16 = 141);
+        record!(/// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+            PlayerLeashEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 被牵引实体 / Leashed entity.
+                entity: Handle,
+                /// 新牵引者 / New holder.
+                holder: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+            });
+        number!(/// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+            PLAYER_UNLEASH_ENTITY: u16 = 142);
+        record!(/// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+            PlayerUnleashEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 被牵引实体 / Leashed entity.
+                entity: Handle,
+                /// 原牵引者 / Previous holder.
+                holder: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+            });
+        number!(/// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
+            ENTITY_UNLEASH: u16 = 143);
+        record!(/// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
+            EntityUnleash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 被牵引实体 / Leashed entity.
+                subject: EntitySubject,
+                /// 旧牵引者，未解析时为零 / Former holder or zero if unresolved.
+                holder: Handle,
+                /// 断绳原因 / Break reason.
+                reason: u8,
+            });
+        number!(/// 超出拉伸极限 / Beyond snap distance.
+            UNLEASH_DISTANCE: u8 = 0);
+        number!(/// 一端不可交互 / Either end is unavailable.
+            UNLEASH_INVALID: u8 = 1);
+        number!(/// 未能恢复牵引者 / Holder restoration timed out.
+            UNLEASH_TIMEOUT: u8 = 2);
+        number!(/// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+            ENTITY_POTION_EFFECT: u16 = 144);
+        record!(/// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+            EntityPotionEffect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 受影响的实体 / Affected entity.
+                subject: EntitySubject,
+                /// 旧效果，缺失时编号为 -1 / Old effect or id -1.
+                previous: MobEffect,
+                /// 传入效果，移除时编号为 -1 / Incoming effect or id -1 on removal.
+                proposed: MobEffect,
+                /// 变化类型 / Transition kind.
+                action: u8,
+            });
+        number!(/// 首次施加 / First application.
+            POTION_ADD: u8 = 0);
+        number!(/// 尝试合并 / Attempted merge.
+            POTION_UPDATE: u8 = 1);
+        number!(/// 单项移除 / Explicit removal.
+            POTION_REMOVE: u8 = 2);
+        number!(/// 批量清除 / Bulk removal.
+            POTION_CLEAR: u8 = 3);
+        number!(/// 自然失效 / Expiration.
+            POTION_EXPIRE: u8 = 4);
+        number!(/// 恢复隐藏层 / Restore a hidden effect.
+            POTION_RESTORE: u8 = 5);
+        number!(/// 击退前，可取消 / Before knockback, cancellable.
+            ENTITY_KNOCKBACK: u16 = 145);
+        record!(/// 击退前，可取消 / Before knockback, cancellable.
+            EntityKnockback {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 抗性结算后的力度 / Strength after resistance.
+                strength: f64,
+                /// 新速度 x 分量 / Proposed velocity on x.
+                x: f64,
+                /// 新速度 y 分量 / Proposed velocity on y.
+                y: f64,
+                /// 新速度 z 分量 / Proposed velocity on z.
+                z: f64,
+            });
+        number!(/// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+            ENTITY_DROP_ITEM: u16 = 146);
+        record!(/// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+            EntityDropItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 数量 / Count.
+                count: i32,
+            });
+        number!(/// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+            ENTITY_TOGGLE_GLIDE: u16 = 147);
+        record!(/// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+            EntityToggleGlide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 新状态，1 开启，0 关闭 / Proposed state, 1 on or 0 off.
+                enabled: u8,
+            });
+        number!(/// 切换游泳前，可取消 / Before swimming changes, cancellable.
+            ENTITY_TOGGLE_SWIM: u16 = 148);
+        record!(/// 切换游泳前，可取消 / Before swimming changes, cancellable.
+            EntityToggleSwim {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 新状态，1 开启，0 关闭 / Proposed state, 1 on or 0 off.
+                enabled: u8,
+            });
+        number!(/// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+            ENTITY_INTERACT: u16 = 149);
+        record!(/// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+            EntityInteract {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 触发实体或玩家 / Triggering entity or player.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+            });
+        number!(/// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+            PLAYER_ITEM_FRAME_CHANGE: u16 = 150);
+        record!(/// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+            PlayerItemFrameChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 展示框 / Frame.
+                frame: Handle,
+                /// 放入或框内的物品 / Inserted or displayed item.
+                item_id: i32,
+                /// 动作 / Frame action.
+                action: u8,
+            });
+        number!(/// 放入 / Insert.
+            FRAME_INSERT: u8 = 0);
+        number!(/// 旋转 / Rotate.
+            FRAME_ROTATE: u8 = 1);
+        number!(/// 取下 / Pop.
+            FRAME_REMOVE: u8 = 2);
+        number!(/// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+            PLAYER_NAME_ENTITY: u16 = 151);
+        record!(/// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+            PlayerNameEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 目标 / Target.
+                entity: Handle,
+                /// 新名字的 SNBT 文本组件 / Proposed text component as SNBT.
+                name: Str,
+            });
+        number!(/// 激流释放前，可取消 / Before riptide, cancellable.
+            PLAYER_RIPTIDE: u16 = 152);
+        record!(/// 激流释放前，可取消 / Before riptide, cancellable.
+            PlayerRiptide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 激流力度 / Spin strength.
+                strength: f32,
+            });
+        number!(/// 烟花助推前，可取消 / Before boosting, cancellable.
+            PLAYER_ELYTRA_BOOST: u16 = 153);
+        record!(/// 烟花助推前，可取消 / Before boosting, cancellable.
+            PlayerElytraBoost {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 手中烟花数 / Held rocket count.
+                count: i32,
+            });
+        number!(/// 护甲同步时，只读 / Armor change at sync, read only.
+            PLAYER_ARMOR_CHANGE: u16 = 154);
+        record!(/// 护甲同步时，只读 / Armor change at sync, read only.
+            PlayerArmorChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 装备槽 2–5 / Equipment slot 2–5.
+                slot: u8,
+                /// 旧物品，空为 -1 / Old item or -1.
+                previous: i32,
+                /// 新物品，空为 -1 / New item or -1.
+                current: i32,
+            });
+        number!(/// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+            PLAYER_SET_SPAWN: u16 = 155);
+        record!(/// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+            PlayerSetSpawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 目标维度 / Target dimension.
+                dimension: Handle,
+                /// 目标格 / Destination.
+                pos: BlockPos,
+                /// 水平朝向 / Yaw.
+                yaw: f32,
+                /// 俯仰 / Pitch.
+                pitch: f32,
+                /// 原因 / Reason.
+                cause: u8,
+                /// 是否强制 / Forced spawn flag.
+                forced: u8,
+            });
+        number!(/// 床 / Bed.
+            SET_SPAWN_BED: u8 = 0);
+        number!(/// 重生锚 / Respawn anchor.
+            SET_SPAWN_ANCHOR: u8 = 1);
+        number!(/// 命令 / Command.
+            SET_SPAWN_COMMAND: u8 = 2);
+        number!(/// 停止使用物品，只读 / Stopped using an item, read only.
+            PLAYER_STOP_USING_ITEM: u16 = 156);
+        record!(/// 停止使用物品，只读 / Stopped using an item, read only.
+            PlayerStopUsingItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 开始使用时的物品 / Original item.
+                item_id: i32,
+                /// 已使用刻数 / Elapsed ticks.
+                ticks: i32,
+            });
+        number!(/// 喷溅前，可取消 / Before splashing, cancellable.
+            POTION_SPLASH: u16 = 157);
+        record!(/// 喷溅前，可取消 / Before splashing, cancellable.
+            PotionSplash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 投掷者，未知为零 / Thrower or zero.
+                owner: Handle,
+                /// 基础药水，无为 -1 / Base potion or -1.
+                potion: i32,
+            });
+        number!(/// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+            LINGERING_POTION_SPLASH: u16 = 158);
+        record!(/// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+            LingeringPotionSplash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 投掷者，未知为零 / Thrower or zero.
+                owner: Handle,
+                /// 基础药水，无为 -1 / Base potion or -1.
+                potion: i32,
+            });
+        number!(/// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+            AREA_EFFECT_CLOUD_APPLY: u16 = 159);
+        record!(/// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+            AreaEffectCloudApply {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 目标 / Target.
+                target: Handle,
+                /// 当前半径 / Current radius.
+                radius: f32,
+            });
+        number!(/// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+            EXP_BOTTLE: u16 = 160);
+        record!(/// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+            ExpBottle {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 抽出的经验 / Rolled experience.
+                experience: i32,
+            });
+        number!(/// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+            FIREWORK_EXPLODE: u16 = 161);
+        record!(/// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+            FireworkExplode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 发射者，未知为零 / Owner or zero.
+                owner: Handle,
+            });
+        number!(/// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+            ENTITY_PLACE: u16 = 162);
+        record!(/// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+            EntityPlace {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 拟生成位置 / Spawn location.
+                location: Location,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+            });
+        number!(/// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+            SHEEP_DYE_WOOL: u16 = 163);
+        record!(/// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+            SheepDyeWool {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 玩家，施法时为零 / Player or zero for a spell.
+                player: Handle,
+                /// 原颜色 / Old dye.
+                previous: i32,
+                /// 新颜色 / Proposed dye.
+                proposed: i32,
+            });
+        number!(/// 长毛前，可取消 / Before wool regrowth, cancellable.
+            SHEEP_REGROW_WOOL: u16 = 164);
+        record!(/// 长毛前，可取消 / Before wool regrowth, cancellable.
+            SheepRegrowWool {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+            });
+        number!(/// 分裂前，可取消 / Before splitting, cancellable.
+            SLIME_SPLIT: u16 = 165);
+        record!(/// 分裂前，可取消 / Before splitting, cancellable.
+            SlimeSplit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 原尺寸 / Parent size.
+                size: i32,
+                /// 子代数量 / Child count.
+                count: i32,
+            });
+        number!(/// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+            CREEPER_POWER: u16 = 166);
+        record!(/// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+            CreeperPower {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 雷电 / Lightning bolt.
+                bolt: Handle,
+            });
+        number!(/// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+            PIG_ZAP: u16 = 167);
+        record!(/// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+            PigZap {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 雷电 / Lightning bolt.
+                bolt: Handle,
+            });
+        number!(/// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+            STRIDER_TEMPERATURE_CHANGE: u16 = 168);
+        record!(/// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+            StriderTemperatureChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 变冷为 1 / One when turning cold.
+                cold: u8,
+            });
+        number!(/// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+            BAT_TOGGLE_SLEEP: u16 = 169);
+        record!(/// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+            BatToggleSleep {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 开始休息为 1 / One when starting rest.
+                resting: u8,
+            });
+        number!(/// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+            PIGLIN_BARTER: u16 = 170);
+        record!(/// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+            PiglinBarter {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 回报堆数 / Reward stack count.
+                stacks: i32,
+            });
+        number!(/// 村民转职前，可取消 / Before changing profession, cancellable.
+            VILLAGER_CAREER_CHANGE: u16 = 171);
+        record!(/// 村民转职前，可取消 / Before changing profession, cancellable.
+            VillagerCareerChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 旧职业 / Old profession.
+                previous: i32,
+                /// 新职业 / Proposed profession.
+                proposed: i32,
+            });
+        number!(/// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+            VILLAGER_ACQUIRE_TRADE: u16 = 172);
+        record!(/// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+            VillagerAcquireTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 首项支付物品 / First payment item.
+                cost: i32,
+                /// 结果物品 / Result item.
+                result: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 现有使用次数 / Current uses.
+                uses: i32,
+                /// 最大使用次数 / Maximum uses.
+                max_uses: i32,
+            });
+        number!(/// 补货前，可取消 / Before replenishing an offer, cancellable.
+            VILLAGER_REPLENISH_TRADE: u16 = 173);
+        record!(/// 补货前，可取消 / Before replenishing an offer, cancellable.
+            VillagerReplenishTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 首项支付物品 / First payment item.
+                cost: i32,
+                /// 结果物品 / Result item.
+                result: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 现有使用次数 / Current uses.
+                uses: i32,
+                /// 最大使用次数 / Maximum uses.
+                max_uses: i32,
+            });
+        number!(/// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+            HORSE_JUMP: u16 = 174);
+        record!(/// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+            HorseJump {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 骑手 / Rider.
+                rider: Handle,
+                /// 跳跃蓄力 / Jump charge.
+                scale: i32,
+            });
+        number!(/// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+            ENTITY_ENTER_LOVE_MODE: u16 = 175);
+        record!(/// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+            EntityEnterLoveMode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 喂食者 / Feeder.
+                player: Handle,
+                /// 持续刻数 / Duration.
+                ticks: i32,
+            });
+        number!(/// 释放法术前，可取消 / Before casting, cancellable.
+            ENTITY_SPELL_CAST: u16 = 176);
+        record!(/// 释放法术前，可取消 / Before casting, cancellable.
+            EntitySpellCast {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 法术编号 / Spell id.
+                spell: i32,
+            });
+        number!(/// 惯用手变更，只读 / Preferred hand changed, read only.
+            PLAYER_CHANGED_MAIN_HAND: u16 = 177);
+        record!(/// 惯用手变更，只读 / Preferred hand changed, read only.
+            PlayerChangedMainHand {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原惯用手，左 0 右 1 / Previous arm, left 0 or right 1.
+                previous: u8,
+                /// 新惯用手 / New arm.
+                current: u8,
+            });
+        number!(/// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+            PLAYER_READY_ARROW: u16 = 178);
+        record!(/// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+            PlayerReadyArrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 武器物品编号 / Weapon item ID.
+                weapon: i32,
+                /// 弹药物品编号 / Ammunition item ID.
+                ammo: i32,
+                /// 取用前的数量 / Stack size before drawing.
+                count: i32,
+            });
+        number!(/// 施加速度前，可取消 / Before applying velocity, cancellable.
+            PLAYER_VELOCITY: u16 = 179);
+        record!(/// 施加速度前，可取消 / Before applying velocity, cancellable.
+            PlayerVelocity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 新速度 x / Proposed velocity x.
+                x: f64,
+                /// 新速度 y / Proposed velocity y.
+                y: f64,
+                /// 新速度 z / Proposed velocity z.
+                z: f64,
+            });
+        number!(/// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+            PLAYER_FLOWER_POT_MANIPULATE: u16 = 180);
+        record!(/// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+            PlayerFlowerPotManipulate {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 花盆位置 / Pot position.
+                pos: BlockPos,
+                /// 原状态 / Previous block state.
+                previous: Handle,
+                /// 拟生效状态 / Proposed block state.
+                current: Handle,
+                /// 种入 1，取出 0 / Plant 1, take 0.
+                planting: u8,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

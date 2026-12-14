@@ -81,7 +81,8 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx, plan: ThrottlePlan)
         }
         use crate::entity::hooks;
         let _actor =
-            hooks::active(hooks::TARGET).then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
+            hooks::active(hooks::TARGET | hooks::POTION | hooks::DROP_ITEM | hooks::REPLENISH)
+                .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
         tick_mob(me, mob, ctx, plan);
         timing::end_mob!();
     }
@@ -105,8 +106,9 @@ pub(crate) fn with_mob<R>(
         EntityKind::Mob(mob) => {
             me.experience_consumed |= mob.skip_drop_experience;
             use crate::entity::hooks;
-            let _actor = hooks::active(hooks::TARGET)
-                .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
+            let _actor =
+                hooks::active(hooks::TARGET | hooks::POTION | hooks::DROP_ITEM | hooks::REPLENISH)
+                    .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
             let value = f(me, mob);
             if me.experience_consumed {
                 mob.skip_drop_experience = true;
@@ -483,7 +485,16 @@ fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let slot = EquipmentSlot::Head;
     let stack = mob.equipment.get(slot);
     if stack.is_empty() {
-        motion::ignite_for_seconds(me, mob, 8.0);
+        // 插件事件（Paper 的 `EntityCombustEvent`）：拒绝时这一刻不着火。
+        // The plugin event: a refusal leaves it unlit this tick.
+        if !crate::entity::hooks::rejects_combust(
+            me,
+            mob.mob_type.entity_type(),
+            crate::entity::hooks::CombustCause::Sun,
+            160,
+        ) {
+            motion::ignite_for_seconds(me, mob, 8.0);
+        }
         return;
     }
     if !crate::durability::is_damageable_stack(stack) {
@@ -503,6 +514,66 @@ fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             event: super::equipment::break_event(slot),
         });
         super::equipment::remove_stack_modifiers(&before, slot, &mut mob.attributes);
+    }
+}
+
+#[cfg(test)]
+mod combust_tests {
+    use super::*;
+    use crate::entity::{
+        ctx::PreciseCtx,
+        hooks::{COMBUST, testing},
+    };
+    use crate::{BlockTicks, World, testing::TestLevel};
+
+    #[test]
+    fn burning_unarmed_zombie_combust_can_be_refused_after_a_hit() {
+        use crate::entity::{JavaRandom, hooks::CombustCause, post_attack::Victim};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cow = world.spawn_entity(Entity::cow(Vec3::default()));
+        let mut zombie = world.prepare_entity(Entity::zombie(Vec3::default()));
+        zombie.remaining_fire_ticks = 20;
+        zombie.random = JavaRandom::new(4096);
+        let hit = MeleeHit {
+            victim: Victim::Mob(cow),
+            source: DamageSource::environment(DamageKind::Generic),
+            amount: 1.0,
+            yaw: 0.0,
+            lift: None,
+            fall: 0.0,
+        };
+        zombie.with_mob(|me, mob| hit.after_species_hit(me, mob, &mut world));
+        assert_eq!(
+            *sink.ignitions.lock().unwrap(),
+            [(cow, CombustCause::Zombie, Some(zombie.id), 40)]
+        );
+        assert_eq!(world.entity(cow).unwrap().remaining_fire_ticks, 0);
+    }
+
+    #[test]
+    fn sunlight_combust_can_be_vetoed_before_burning_or_thawing() {
+        for refuse in [false, true] {
+            let mut level = TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::default());
+            let hooks = world.level().entity_hooks().clone();
+            hooks.scope(|| {
+                let mut ctx = PreciseCtx::new(&mut world, zombie.id);
+                zombie.with_mob(|me, mob| {
+                    mob.ticks_frozen = 11;
+                    burn_undead(me, mob, &mut ctx);
+                    assert_eq!(mob.ticks_frozen, if refuse { 11 } else { 0 });
+                });
+            });
+            assert_eq!(zombie.remaining_fire_ticks, if refuse { 0 } else { 160 });
+            assert_eq!(testing::seen(&sink), ["combust"]);
+            assert_eq!(testing::kinds(&sink), [MobType::Zombie.entity_type()]);
+        }
     }
 }
 
@@ -2250,7 +2321,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 found = Some((other.uid, stack.clone()));
             }
         });
-        if let Some((item, taken)) = found {
+        // 插件事件（Paper 的 `EntityPickupItemEvent`）：拒绝时这一刻不捡。
+        // The plugin event: a refusal picks nothing up this tick.
+        if let Some((item, taken)) = found.filter(|(item, taken)| {
+            !crate::entity::hooks::rejects_pickup(me, mob.mob_type.entity_type(), *item, taken)
+        }) {
             // 主手在这里就放上（精确驱动当场落地时熊猫的状态借在 tick 手里，落地那边
             // 改不到它）；落地时再对着物品当前的状态核一遍。
             // The main hand is filled here (when the precise driver commits at once the
@@ -2299,7 +2374,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // snapshot, and whatever the later one cannot have is taken back out of its
         // inventory, so one stack is never handed out twice.
         for (item, stack) in items {
-            if mob.villager.wants_to_pick_up(&stack) {
+            if mob.villager.wants_to_pick_up(&stack)
+                && !crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 let mut taken = stack.clone();
                 let leftover = mob.villager.inventory.add_item(stack);
                 taken.count -= leftover.count;
@@ -2343,7 +2425,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             }
         });
         for (item, stack) in items {
-            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing) {
+            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing)
+                || crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 continue;
             }
             let count = super::piglin_ai::pick_up_item(me, mob, ctx, &stack);
@@ -2405,7 +2494,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // 同上：这里加进背包，落地时核对。
         // As above: added here, checked at commit time.
         for (item, stack) in items {
-            if super::allay::wants_to_pick_up(mob, &stack, &rules) {
+            if super::allay::wants_to_pick_up(mob, &stack, &rules)
+                && !crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 let mut taken = stack.clone();
                 let leftover = mob.allay.add_item(stack);
                 taken.count -= leftover.count;
@@ -4704,21 +4800,37 @@ pub(crate) fn check_totem_death_protection(
     if source.kind.bypasses_invulnerability() {
         return false;
     }
-    let mut effects = None;
-    for slot in [EquipmentSlot::MainHand, EquipmentSlot::OffHand] {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    use mc_bamboo_core::Hand;
+    let found = [
+        (EquipmentSlot::MainHand, Hand::Main),
+        (EquipmentSlot::OffHand, Hand::Off),
+    ]
+    .into_iter()
+    .find_map(|(slot, hand)| {
         let stack = mob.equipment.get(slot);
-        if let Some(found) = crate::shield::death_protection(stack) {
-            let mut rest = stack.clone();
-            rest.count -= 1;
-            if rest.count <= 0 {
-                rest = mc_bamboo_protocol::item::ItemStack::empty();
-            }
-            mob.equipment.set(slot, rest);
-            effects = Some(found);
-            break;
-        }
+        crate::shield::death_protection(stack).map(|effects| (slot, (hand, stack.item), effects))
+    });
+    let listening = hooks::active(hooks::RESURRECT);
+    if listening
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Resurrect(found.as_ref().map(|f| f.1)),
+        )
+    {
+        return false;
     }
-    let Some(effects) = effects else {
+    let effects = if let Some((slot, _, effects)) = found {
+        let mut rest = mob.equipment.get(slot).clone();
+        rest.count -= 1;
+        if rest.count <= 0 {
+            rest = mc_bamboo_protocol::item::ItemStack::empty();
+        }
+        mob.equipment.set(slot, rest);
+        effects
+    } else if listening && let Some(effects) = crate::shield::default_death_protection() {
+        effects
+    } else {
         return false;
     };
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;
@@ -5057,7 +5169,6 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     }
     // 官方在这里置 `needsSync`，留到下一次 `sendChanges`。
     // Vanilla sets `needsSync` here and keeps it until the next `sendChanges`.
-    mob.knockback_sync = true;
     let (mut dx, mut dz) = (dx, dz);
     let delta = me.delta;
     while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
@@ -5068,9 +5179,10 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     // `Shulker.setDeltaMovement` 是空方法：取过随机数、置过 `needsSync`，速度仍是 0。
     // `Shulker.setDeltaMovement` is empty: the draws and `needsSync` stay, the velocity is 0.
     if mob.mob_type == super::MobType::Shulker {
+        mob.knockback_sync = true;
         return;
     }
-    me.delta = Vec3::new(
+    let velocity = Vec3::new(
         delta.x / 2.0 - push.x,
         if me.on_ground {
             mth::java_min(0.4, delta.y / 2.0 + strength)
@@ -5079,6 +5191,17 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         },
         delta.z / 2.0 - push.z,
     );
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::KNOCKBACK)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Knockback(strength, velocity),
+        )
+    {
+        return;
+    }
+    mob.knockback_sync = true;
+    me.delta = velocity;
 }
 
 /// `Mob.doHurtTarget`：ATTACK_DAMAGE 加空手的伤害修正，再走玩家/生物的伤害入口。
@@ -5315,12 +5438,17 @@ impl MeleeHit {
             if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
             {
                 let ticks = 40 * difficulty as i32;
-                match self.victim {
-                    Victim::Player(uid) => world.ignite_player_from_mob(uid, ticks),
-                    Victim::Mob(uid) => {
-                        world.ignite_mob(uid, ticks);
-                    }
-                }
+                let (uid, player) = match self.victim {
+                    Victim::Player(uid) => (uid, true),
+                    Victim::Mob(uid) => (uid, false),
+                };
+                world.ignite_after_hit(
+                    uid,
+                    player,
+                    ticks,
+                    crate::entity::hooks::CombustCause::Zombie,
+                    Some(me.id),
+                );
             }
             if mob.mob_type == MobType::Husk {
                 give_effect(
@@ -5375,11 +5503,19 @@ pub(crate) fn apply_hurt_player(
 /// Applies [`Command::EatBlock`]: re-checks the target block before running
 /// `destroyBlock(pos, false)` for a plant, or a 2001 event and a flag-2 swap to
 /// dirt for the grass block below.
-pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, grass_below: bool) {
+pub(crate) fn apply_eat_block(
+    world: &mut crate::world::World,
+    eater: super::super::EntityUid,
+    pos: BlockPos,
+    grass_below: bool,
+) {
+    // 世界方块事件拒绝时方块留着；吃草的动作和长毛照常，和 Paper 一样。
+    // A vetoed change keeps the block; the eating itself still happens, as in Paper.
     if !grass_below {
         if world
             .block_state(pos)
             .is_tagged(block_tags::EDIBLE_FOR_SHEEP)
+            && !world.vetoes_entity_change(eater, pos, world.fluid_state(pos).legacy_block())
         {
             world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
         }
@@ -5388,6 +5524,11 @@ pub(crate) fn apply_eat_block(world: &mut crate::world::World, pos: BlockPos, gr
     if !world
         .block_state(pos)
         .is(mc_bamboo_data::blocks::GRASS_BLOCK)
+        || world.vetoes_entity_change(
+            eater,
+            pos,
+            crate::state::BlockState(mc_bamboo_data::blocks::DIRT),
+        )
     {
         return;
     }
@@ -6076,7 +6217,7 @@ pub(crate) fn apply_breed(
     // `Sniffer.spawnChildFromBreeding`：不产幼崽，下一颗蛋。
     // `Sniffer.spawnChildFromBreeding`: no calf — it lays an egg.
     if kind == super::MobType::Sniffer {
-        super::sniffer::breed(partner, position, parent.sniffer_orb, world);
+        super::sniffer::breed(me, partner, position, parent.sniffer_orb, world);
         return;
     }
     let mother = world.entity(partner).and_then(|entity| {

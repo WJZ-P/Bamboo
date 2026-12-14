@@ -13,7 +13,7 @@ repository = "https://github.com/WJZ-P/Bamboo"
 
 [workspace.dependencies]
 mc-bamboo-plugin = { path = "crates/mc-bamboo-plugin", version = "0.0.0" }
-mc-bamboo-plugin-abi = { path = "crates/mc-bamboo-plugin-abi", version = "1.1.0" }
+mc-bamboo-plugin-abi = { path = "crates/mc-bamboo-plugin-abi", version = "1.2.0" }
 mc-bamboo-advancements = { path = "crates/mc-bamboo-advancements", version = "0.0.0" }
 mc-bamboo-auth = { path = "crates/mc-bamboo-auth", version = "0.0.0" }
 mc-bamboo-blocks = { path = "crates/mc-bamboo-blocks", version = "0.0.0" }

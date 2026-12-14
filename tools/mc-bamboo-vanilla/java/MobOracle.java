@@ -925,6 +925,12 @@ public final class MobOracle {
             if (only == null || only.startsWith("ender_eye")) {
                 cases += playEnderEye(official, out, only);
             }
+            if (only == null || only.startsWith("bone_meal")) {
+                cases += playBoneMeal(official, out, only);
+            }
+            if (only == null || only.startsWith("harvest")) {
+                cases += playHarvest(official, out, only);
+            }
             if ("skeleton_spawn".equals(only)
                     || (only == null && !net.minecraft.util.SpecialDates.isHalloween())) {
                 cases += playSkeletonSpawns(official, out, false);
@@ -19604,6 +19610,147 @@ public final class MobOracle {
     }
 
     /**
+     * 右键收获对拍：生存玩家空手对熟透的甜浆果丛（age 3）、半熟的（age 2）和带果的洞穴藤蔓
+     * 调 `useWithoutItem`。比结果、掉落物（物品、数量、坐标原始位）、收获后的方块状态和世界随机源。
+     *
+     * Harvest parity: a survival player's bare hand runs `useWithoutItem` on a ripe sweet berry
+     * bush (age 3), a half-grown one (age 2) and cave vines with berries; compares the result,
+     * the drops (item, count, raw coordinate bits), the state after and the level random.
+     */
+    private static int playHarvest(Official official, Writer out, String only) throws Exception {
+        String[] names = {"harvest_ripe_bush", "harvest_half_bush", "harvest_cave_vines"};
+        int cases = 0;
+        for (int index = 0; index < names.length; index++) {
+            if (only != null && !names[index].startsWith(only)) continue;
+            // 每个场景从新的随机序列起步，和 Bamboo 侧每个场景新建的世界一致。
+            // Each scene starts fresh random sequences, like Bamboo's fresh level per scene.
+            official.server.sequences = new RandomSequences();
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.levelEvents = new ArrayList<>();
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -2; x <= 5; x++) {
+                for (int z = -2; z <= 5; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockPos pos = new BlockPos(2, 64, 2);
+            BlockState state = switch (index) {
+                case 0 -> Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3);
+                case 1 -> Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 2);
+                default -> Blocks.CAVE_VINES.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.CaveVines.BERRIES, true);
+            };
+            level.blocks.put(pos.asLong(), state);
+            ServerPlayer player = new ServerPlayer(
+                    official.server,
+                    level,
+                    new GameProfile(new UUID(1L, 9L), "HarvestOracle"),
+                    ClientInformation.createDefault());
+            player.setId(FIRST_ID + 100);
+            player.setPos(2.5, 64.0, 4.5);
+            player.getAbilities().instabuild = false;
+            player.getAbilities().mayBuild = true;
+            var hit = new net.minecraft.world.phys.BlockHitResult(
+                    Vec3.atCenterOf(pos), Direction.SOUTH, pos, false);
+            var result = state.useWithoutItem(level, player, hit);
+            StringBuilder drops = new StringBuilder("[");
+            boolean first = true;
+            for (Entity e : level.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie) {
+                    if (!first) drops.append(',');
+                    first = false;
+                    drops.append('[').append(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()))
+                            .append(',').append(ie.getItem().getCount())
+                            .append(',').append(Double.doubleToRawLongBits(ie.getX()))
+                            .append(',').append(Double.doubleToRawLongBits(ie.getY()))
+                            .append(',').append(Double.doubleToRawLongBits(ie.getZ()))
+                            .append(']');
+                }
+            }
+            drops.append(']');
+            out.write("{\"type\":\"harvest\",\"name\":\"" + names[index] + "\",\"consumes\":"
+                    + (result.consumesAction() ? 1 : 0)
+                    + ",\"after\":" + Block.getId(level.getBlockState(pos))
+                    + ",\"seed\":" + levelSeed(level)
+                    + ",\"drops\":" + drops + "}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 骨粉手持数量对拍：生存玩家拿 3 个骨粉对耕地上的小麦连用 `BoneMealItem.useOn` 三次，
+     * 第四次点在石头上。逐次比结果、手里剩几个、小麦 `age`、1505 事件数和世界随机源。
+     *
+     * Bone meal count parity: a survival player uses three bone meal on wheat, then clicks
+     * stone; each use compares the result, the held count, the wheat age, 1505 events and
+     * the level random.
+     */
+    private static int playBoneMeal(Official official, Writer out, String only) throws Exception {
+        if (only != null && !"bone_meal_wheat".startsWith(only)) return 0;
+        FakeLevel level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.nextId = FIRST_ID;
+        level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+        level.spawned = new ArrayList<>();
+        level.tracked = new ArrayList<>();
+        level.levelEvents = new ArrayList<>();
+        level.getRandom().setSeed(1L);
+        level.gameTime = START_TIME;
+        for (int x = -2; x <= 5; x++) {
+            for (int z = -2; z <= 5; z++) {
+                level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        BlockPos wheat = new BlockPos(2, 64, 2);
+        level.blocks.put(wheat.below().asLong(), Blocks.FARMLAND.defaultBlockState());
+        level.blocks.put(wheat.asLong(), Blocks.WHEAT.defaultBlockState());
+        ServerPlayer player = new ServerPlayer(
+                official.server,
+                level,
+                new GameProfile(new UUID(1L, 9L), "BoneMealOracle"),
+                ClientInformation.createDefault());
+        player.setId(FIRST_ID + 100);
+        player.setPos(2.5, 64.0, 4.5);
+        player.getAbilities().instabuild = false;
+        player.getAbilities().mayBuild = true;
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BONE_MEAL, 3));
+        StringBuilder frames = new StringBuilder("[");
+        for (int use = 0; use < 4; use++) {
+            level.levelEvents.clear();
+            BlockPos target = use < 3 ? wheat : new BlockPos(0, 63, 0);
+            var hit = new net.minecraft.world.phys.BlockHitResult(
+                    Vec3.atCenterOf(target).add(0.0, 0.5, 0.0), Direction.UP, target, false);
+            var ctx = new net.minecraft.world.item.context.UseOnContext(
+                    player, InteractionHand.MAIN_HAND, hit);
+            var result = Items.BONE_MEAL.useOn(ctx);
+            int events = 0;
+            for (int[] ev : level.levelEvents) {
+                if (ev[0] == 1505) events++;
+            }
+            if (use > 0) frames.append(',');
+            frames.append('[')
+                    .append(result.consumesAction() ? 1 : 0).append(',')
+                    .append(player.getMainHandItem().getCount()).append(',')
+                    .append(level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE)).append(',')
+                    .append(events).append(',')
+                    .append(levelSeed(level))
+                    .append(']');
+        }
+        frames.append(']');
+        out.write("{\"type\":\"boneMeal\",\"name\":\"bone_meal_wheat\",\"frames\":" + frames + "}\n");
+        return 1;
+    }
+
+    /**
      * 悬挂实体（画、物品展示框、荧光物品展示框）逐刻与事件对拍：
      * 1. `hanging_painting_4x4`：4x4 墙放画（随机最大面积变体、精确位置/包围盒/配对包），拆背后方块后第 101 刻掉落；
      * 2. `hanging_painting_2x1`：2x1 窄墙放画（只剩 2x1 最大面积候选），拆墙后第 101 刻掉落；
@@ -33146,7 +33293,7 @@ public final class MobOracle {
      */
     private static int playBoatBubble(Official official, Writer out, String only) throws Exception {
         String[] names = {"boat_bubble_up", "boat_bubble_down", "boat_bubble_edge",
-                "boat_bubble_drift", "boat_bubble_slide"};
+                "boat_bubble_drift", "boat_bubble_slide", "boat_bubble_lily"};
         int written = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -33156,7 +33303,15 @@ public final class MobOracle {
             // `Entity.move` 发的移动事件。
             // Two cases without columns: drifting on water (`SWIM`) and sliding on ice
             // (`STEP`), for the movement events of a server-run `Entity.move`.
-            boolean drift = name.equals("boat_bubble_drift");
+            // `_lily` 是漂的那一道加一片睡莲：`LilyPadBlock.entityInside` 对船
+            // `destroyBlock(pos, true, boat)`，掉一个睡莲（`popResource` 取世界随机数）、发 2001 和
+            // `BLOCK_DESTROY`。另比睡莲那格每次变化、世界事件和掉落物的物品、数量与位置。
+            // `_lily` is the drift with a lily pad: `LilyPadBlock.entityInside` runs
+            // `destroyBlock(pos, true, boat)` for a boat, dropping one lily pad (`popResource` draws
+            // the level random) with 2001 and `BLOCK_DESTROY`. Also compares each change of that
+            // cell, the level events and the drops' item, count and position.
+            boolean lily = name.equals("boat_bubble_lily");
+            boolean drift = name.equals("boat_bubble_drift") || lily;
             boolean slide = name.equals("boat_bubble_slide");
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
@@ -33184,6 +33339,12 @@ public final class MobOracle {
                     }
                 }
             }
+            BlockPos lilyPos = new BlockPos(0, 65, 0);
+            if (lily) {
+                world.blocks.put(lilyPos.asLong(), Blocks.LILY_PAD.defaultBlockState());
+                world.levelEvents = new ArrayList<>();
+                world.spawned = new ArrayList<>();
+            }
             world.nextId = FIRST_ID;
             var boat = new net.minecraft.world.entity.vehicle.boat.Boat(
                     EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
@@ -33199,12 +33360,27 @@ public final class MobOracle {
 
             StringBuilder frames = new StringBuilder("[");
             List<String> events = new ArrayList<>();
+            JsonArray lilyChanges = new JsonArray();
+            JsonArray levelEventsJson = new JsonArray();
+            int lilyState = Block.getId(world.getBlockState(lilyPos));
             int ticks = 240;
             for (int tick = 1; tick <= ticks; tick++) {
                 world.gameTime = 1000L + tick;
                 int before = world.gameEventDetailLog.size();
                 boat.commonTick();
                 boat.tick();
+                if (lily) {
+                    int now = Block.getId(world.getBlockState(lilyPos));
+                    if (now != lilyState) {
+                        lilyChanges.add(tick + ":" + now);
+                        lilyState = now;
+                    }
+                    for (int[] ev : world.levelEvents) {
+                        levelEventsJson.add(tick + ":" + ev[0] + "@" + ev[1] + "," + ev[2] + "," + ev[3]
+                                + ":" + ev[4]);
+                    }
+                    world.levelEvents.clear();
+                }
                 for (int i = before; i < world.gameEventDetailLog.size(); i++) {
                     String ev = world.gameEventDetailLog.get(i);
                     String[] parts = ev.substring(0, ev.indexOf('@')).split("\\|");
@@ -33228,9 +33404,32 @@ public final class MobOracle {
                 eventsJson.append(jsonString(events.get(i)));
             }
             eventsJson.append(']');
+            StringBuilder drops = new StringBuilder("[");
+            if (lily) {
+                if (lilyChanges.isEmpty()) {
+                    throw new IllegalStateException("boat_bubble_lily: the boat never crushed the lily pad");
+                }
+                boolean firstDrop = true;
+                for (Entity e : world.spawned) {
+                    if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        if (!firstDrop) drops.append(',');
+                        firstDrop = false;
+                        drops.append('[').append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()))
+                                .append(',').append(item.getItem().getCount())
+                                .append(',').append(Double.doubleToRawLongBits(item.getX()))
+                                .append(',').append(Double.doubleToRawLongBits(item.getY()))
+                                .append(',').append(Double.doubleToRawLongBits(item.getZ()))
+                                .append(']');
+                    }
+                }
+            }
+            drops.append(']');
             out.write("{\"type\":\"boatBubble\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames
                     + ",\"events\":" + eventsJson
+                    + ",\"lily\":" + lilyChanges
+                    + ",\"levelEvents\":" + levelEventsJson
+                    + ",\"drops\":" + drops
                     + ",\"nextRandom\":" + boat.getRandom().nextInt() + "}\n");
             written++;
         }

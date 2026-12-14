@@ -106,6 +106,32 @@ fn a_hit_removes_explodes_and_notifies() {
     assert!(!hurt(&mut world, uid, &source));
 }
 
+/// 爆炸开始事件：被拒绝时照 Paper 水晶留着、这一下返回假、不炸也不通知；没人听时照常。
+///
+/// The explosion prime event: refused, the crystal stays, the hit returns false and nothing
+/// explodes or is announced, as in Paper; unheard it goes as usual.
+#[test]
+fn a_refused_crystal_blast_keeps_the_crystal() {
+    use crate::block_hooks::{EXPLOSION_PRIME, tests::listen};
+    let mut level = end_level();
+    let sink = listen(&mut level, EXPLOSION_PRIME, None);
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 80.0, 0.5);
+    let uid = spawn_crystal(&mut world, at);
+    let source = DamageSource::player(1, Vec3::new(0.5, 80.0, 4.5), false);
+    assert!(!hurt(&mut world, uid, &source));
+    assert!(world.entity(uid).is_some());
+    let effects = world.drain_effects();
+    assert!(explosions(&effects).is_empty());
+    assert!(destroyed(&effects).is_empty());
+    drop(world);
+    assert_eq!(
+        crate::block_hooks::tests::seen(&sink),
+        vec![EXPLOSION_PRIME]
+    );
+}
+
 /// 爆炸伤害只移除、不再炸；一颗水晶炸了，范围里的另一颗跟着没了但不连环爆炸。
 #[test]
 fn explosion_damage_removes_without_exploding() {

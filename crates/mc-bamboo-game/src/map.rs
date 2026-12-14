@@ -1551,9 +1551,7 @@ pub(crate) fn use_empty_map(
         crate::inventory::give_or_drop(region, id, filled);
     }
 
-    if let Some(player) = region.players.get_mut(&id) {
-        crate::ender_pearl::apply_cooldown(player, &held);
-    }
+    crate::ender_pearl::apply_cooldown(region, id, &held);
     true
 }
 

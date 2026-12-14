@@ -265,11 +265,15 @@ fn apply_inner(
     for target in &targets {
         let mut value = 0usize;
         for &index in &indices {
-            let Some(player) = region.players.get_mut(target) else {
+            let r: &mut crate::region::Region = region;
+            let Some(player) = r.players.get_mut(target) else {
                 continue;
             };
-            let state = &mut player.advancements;
-            let was_done = state.progress.get(&index).is_some_and(|p| p.is_done());
+            let was_done = player
+                .advancements
+                .progress
+                .get(&index)
+                .is_some_and(|p| p.is_done());
             let names: Vec<String> = tree.nodes[index]
                 .advancement
                 .criteria
@@ -285,14 +289,29 @@ fn apply_inner(
             let mut changed = false;
             for name in names {
                 if grant {
-                    changed |= state.award(tree, index, &name);
+                    changed |= advancements::award_criterion(
+                        &r.extended_hooks,
+                        &mut r.plugins,
+                        r.global.time.0,
+                        player,
+                        tree,
+                        index,
+                        &name,
+                    );
                 } else {
-                    changed |= state.revoke(tree, index, &name);
+                    changed |= player.advancements.revoke(tree, index, &name);
                 }
             }
             if changed {
                 value += 1;
-                if grant && !was_done && state.progress.get(&index).is_some_and(|p| p.is_done()) {
+                if grant
+                    && !was_done
+                    && player
+                        .advancements
+                        .progress
+                        .get(&index)
+                        .is_some_and(|p| p.is_done())
+                {
                     crate::advancement_rewards::grant_in(port, region, *target, index);
                 }
             }

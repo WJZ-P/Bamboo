@@ -1192,7 +1192,7 @@ pub(crate) fn apply_pick_up_banner(
         return;
     };
     if old.drop {
-        world.spawn_at_location(me.position, old.stack);
+        world.drop_from_entity(me, me.position, old.stack);
     }
     let amount = banner.count;
     super::pickup::on_item_pickup(world, thrower, banner, me.id, kind);

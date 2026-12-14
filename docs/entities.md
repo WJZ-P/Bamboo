@@ -711,9 +711,9 @@ Bamboo 的实体（`entity_tracking.rs`）配对时只发非默认的项；某�
 
 `SwingState` 还会丢弃动画前半段里的重复挥手（`[跑]`：duration 6 时，开始后第 1 到 3 tick 返回 false，第 4 tick 返回 true）。Bamboo 不用实现：客户端自己也跑 `startIfAble`，多发的包会被忽略。
 
-动画值：默认 `SwingAnimation.DEFAULT` = (WHACK, 6)。物品没有自定义 `attack_animation` / `interact_animation` 组件时都是它。官方里只有长矛这类设了 STAB（`Item.Properties.spear`）。M2 恒发 (WHACK, 6)。
+动画值：默认 `SwingAnimation.DEFAULT` = (WHACK, 6)。物品没有自定义 `attack_animation` / `interact_animation` 组件时都是它。官方里只有长矛这类设了 STAB（`Item.Properties.spear`）。处理 `punch` 时读主手物品的 `attack_animation`，先看物品补丁，再查默认组件表。显式移除该组件时用 (WHACK, 6)。
 
-其他 `swing_animation` 来源 M2 都不做：`use_item`（`handleUseItem`）、`interact`（`handleInteract`）、丢物品（`LivingEntity.drop`，`player_action` 4、5）。手持带 `piercing_weapon` 组件的物品（长矛）时客户端不发 `punch`，改发 `player_action` 8 `STAB`（`MultiPlayerGameMode.piercingAttack`），官方在 `PiercingWeapon.attack` 里挥手。所以 M2 里别人看不到长矛的挥手。
+其他 `swing_animation` 来源 M2 都不做：`use_item`（`handleUseItem`）、`interact`（`handleInteract`）、丢物品（`LivingEntity.drop`，`player_action` 4、5）。手持带 `piercing_weapon` 组件的物品（长矛）时客户端不发 `punch`，改发 `player_action` 8 `STAB`（`MultiPlayerGameMode.piercingAttack`），官方在 `PiercingWeapon.attack` 里挥手。服务端处理 `STAB` 和 `punch` 时共用同一套攻击动画读取逻辑。
 
 ### punch
 

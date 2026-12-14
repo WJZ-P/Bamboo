@@ -196,6 +196,12 @@ fn on_place(state: BlockState, world: &mut World, pos: BlockPos, old: BlockState
     let portal = in_portal_dimension(world)
         .then(|| PortalShape::find_empty(world, pos, Axis::X))
         .flatten();
+    // 世界方块事件拒绝生成传送门时，这团火当普通的火处理：放得住就留着。
+    // A vetoed portal leaves this as ordinary fire, kept where it can survive.
+    let portal = portal.filter(|shape| {
+        let (min, max) = shape.bounds();
+        !world.vetoes_portal(None, min, max, crate::block_hooks::PortalReason::Fire)
+    });
     if let Some(shape) = portal {
         shape.create_portal_blocks(world);
     } else if !state.can_survive(world, pos) {
@@ -231,21 +237,58 @@ fn ignite_odds_at(world: &World, pos: BlockPos) -> i32 {
         .fold(0, i32::max)
 }
 
+/// 火在 `FireBlock.tick` 里自己熄灭（站不住、雨浇、烧尽）。世界方块事件拒绝时火留着，
+/// 这一刻其余的流程和熄灭了一样照走，随机数的取法不变。
+///
+/// Fire going out inside `FireBlock.tick`. A vetoed fade keeps the fire; the rest of the
+/// tick runs as if it went out, drawing the same random numbers.
+fn go_out(world: &mut World, pos: BlockPos) {
+    if !world.vetoes_fade(pos, BlockState::AIR) {
+        world.remove_block(pos);
+    }
+}
+
 /// `checkBurnOut`：旁边的方块按 `burnOdds` 烧掉，有时烧成火。
-fn check_burn_out(world: &mut World, pos: BlockPos, chance: i32, age: i32) {
+///
+/// 世界方块事件在取完这一次的随机数之后、改方块之前；拒绝时这一格不烧，取数顺序和不拒绝时相同。
+/// The world block event comes after this burn's draws and before the write, so a veto
+/// keeps the block without changing the draw order.
+fn check_burn_out(world: &mut World, fire: BlockPos, pos: BlockPos, chance: i32, age: i32) {
     let odds = burn_odds(world.block_state(pos));
     if world.random().next_int(chance) >= odds {
         return;
     }
     let old = world.block_state(pos);
-    if world.random().next_int(age + 10) < 5 && !world.is_raining_at(pos) {
+    let ignited = if world.random().next_int(age + 10) < 5 && !world.is_raining_at(pos) {
         let new_age = (age + world.random().next_int(5) / 4).min(MAX_AGE);
-        let fire = state_with_age(world, pos, new_age);
+        Some(state_with_age(world, pos, new_age))
+    } else {
+        None
+    };
+    if world.watches(crate::block_hooks::BURN)
+        && world.vetoes(crate::block_hooks::BlockChange::Burn {
+            fire,
+            pos,
+            previous: old,
+            proposed: ignited.unwrap_or(BlockState::AIR),
+        })
+    {
+        return;
+    }
+    // 拒绝点燃时这格 TNT 不烧，留着。 / A refused prime keeps the TNT unburnt.
+    let tnt = old.is_a(BlockAncestor::TntBlock);
+    if tnt
+        && world.block_game_rules().tnt_explodes
+        && world.vetoes_prime(None, pos, crate::block_hooks::PrimeCause::Fire)
+    {
+        return;
+    }
+    if let Some(fire) = ignited {
         world.set_block_and_update(pos, fire);
     } else {
         world.remove_block(pos);
     }
-    if old.is_a(BlockAncestor::TntBlock) {
+    if tnt {
         // `TntBlock.prime`：方块已经 `removeBlock` 了，这里只生成实体并放点燃声。
         // `TntBlock.prime`: the block is already `removeBlock`ed. This only spawns the entity
         // and plays the primed sound.
@@ -262,13 +305,13 @@ fn spread(world: &mut World, pos: BlockPos, age: i32) {
                     continue;
                 }
                 let rate = if dy > 1 { 100 + (dy - 1) * 100 } else { 100 };
-                spread_to(world, pos.offset(dx, dy, dz), rate, age);
+                spread_to(world, pos, pos.offset(dx, dy, dz), rate, age);
             }
         }
     }
 }
 
-fn spread_to(world: &mut World, target: BlockPos, rate: i32, age: i32) {
+fn spread_to(world: &mut World, fire: BlockPos, target: BlockPos, rate: i32, age: i32) {
     let ignite = ignite_odds_at(world, target);
     if ignite <= 0 {
         return;
@@ -280,8 +323,18 @@ fn spread_to(world: &mut World, target: BlockPos, rate: i32, age: i32) {
         && !(world.is_raining() && world.is_near_rain(target))
     {
         let spread_age = (age + world.random().next_int(5) / 4).min(MAX_AGE);
-        let fire = state_with_age(world, target, spread_age);
-        world.set_block_and_update(target, fire);
+        let state = state_with_age(world, target, spread_age);
+        if world.watches(crate::block_hooks::IGNITE)
+            && world.vetoes(crate::block_hooks::BlockChange::Ignite {
+                fire,
+                pos: target,
+                previous: world.block_state(target),
+                proposed: state,
+            })
+        {
+            return;
+        }
+        world.set_block_and_update(target, state);
     }
 }
 
@@ -299,7 +352,7 @@ impl Fire {
         }
         if !is_valid_location(world, pos) {
             if !world.is_face_sturdy(pos.below(), Direction::Up, SupportType::Full) || age > 3 {
-                world.remove_block(pos);
+                go_out(world, pos);
             }
             return false;
         }
@@ -307,7 +360,7 @@ impl Fire {
             && world.random().next_int(4) == 0
             && !can_burn(world.block_state(pos.below()));
         if burnt_out {
-            world.remove_block(pos);
+            go_out(world, pos);
         }
         !burnt_out
     }
@@ -330,7 +383,7 @@ impl Behaviour for Fire {
             return;
         }
         if !state.can_survive(world, pos) {
-            world.remove_block(pos);
+            go_out(world, pos);
         }
         let infiniburn = world
             .block_state(pos.below())
@@ -342,7 +395,7 @@ impl Behaviour for Fire {
             && world.is_near_rain(pos)
             && world.random().next_float() < 0.2 + age as f32 * 0.03
         {
-            world.remove_block(pos);
+            go_out(world, pos);
             return;
         }
         if !Self::burn(state, world, pos, infiniburn) {
@@ -355,7 +408,7 @@ impl Behaviour for Fire {
             0
         };
         for (side, chance) in BURN_OUT_CHANCES {
-            check_burn_out(world, pos.relative(side), chance + bonus, age);
+            check_burn_out(world, pos, pos.relative(side), chance + bonus, age);
         }
         spread(world, pos, age);
     }

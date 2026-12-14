@@ -171,7 +171,11 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
     let griefing = world.block_game_rules().mob_griefing;
     let damage = explosion_source(me, world, owner);
     let source = me.clone().split().public;
-    world.explode_fireball(&source, me.position, power as f32, griefing, damage);
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时不炸，火球照样消失。
+    // The plugin event: refused, nothing explodes and the fireball is still gone.
+    if !world.vetoes_explosion_prime(&source, me.position, power as f32, griefing) {
+        world.explode_fireball(&source, me.position, power as f32, griefing, damage);
+    }
     me.removed = true;
 }
 
@@ -276,6 +280,37 @@ mod tests {
             owner_uuid: None,
             item: ItemStack::empty(),
             rotation: None,
+        }
+    }
+
+    #[test]
+    fn combust_can_stop_large_and_small_fireballs_from_reigniting_each_tick() {
+        use crate::entity::hooks::{COMBUST, CombustCause, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let shot = shot(Vec3::new(0.5, 100.0, 0.5), Vec3::new(0.0, 0.0, 2.0));
+        let large = world.spawn_large_fireball(&shot, 3);
+        let small = world.spawn_small_fireball(&FireballShot {
+            position: Vec3::new(10.5, 100.0, 0.5),
+            ..shot
+        });
+        let hooks = world.level().entity_hooks().clone();
+        for _ in 0..2 {
+            hooks.scope(|| world.tick_entities());
+            let mut log = sink.ignitions.lock().unwrap();
+            assert_eq!(
+                *log,
+                [
+                    (large, CombustCause::Projectile, None, 20),
+                    (small, CombustCause::Projectile, None, 20)
+                ]
+            );
+            log.clear();
+            for uid in [large, small] {
+                assert!(world.entity(uid).unwrap().remaining_fire_ticks <= 0);
+            }
         }
     }
 

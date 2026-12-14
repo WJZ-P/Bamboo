@@ -11,6 +11,7 @@
 //! Durations are relative countdowns, never absolute island-clock instants.
 //! Everything here is pure; the caller applies the returned events.
 
+use crate::entity::hooks::{self, PotionChange};
 use std::collections::BTreeMap;
 
 use mc_bamboo_data::registries::{attribute, mob_effect};
@@ -198,6 +199,13 @@ impl EffectInstance {
     /// `downgradeToHiddenEffect`：当前层归零时把隐藏层的详情提上来。
     fn downgrade_to_hidden(&mut self) -> bool {
         if self.duration != 0 {
+            return false;
+        }
+        if hooks::active(hooks::POTION)
+            && let Some(next) = self.hidden.as_deref()
+            && hooks::rejects_potion(PotionChange::Restore(self, next))
+        {
+            self.duration = 1;
             return false;
         }
         let Some(hidden) = self.hidden.take() else {
@@ -677,6 +685,11 @@ impl EffectMap {
     pub fn add(&mut self, instance: EffectInstance) -> EffectEvents {
         let effect = instance.effect;
         let mut events = EffectEvents::default();
+        if hooks::active(hooks::POTION)
+            && hooks::rejects_potion(PotionChange::Apply(self.entries.get(&effect), &instance))
+        {
+            return events;
+        }
         if let Some(current) = self.entries.get_mut(&effect) {
             if current.update(&instance) {
                 self.generation.bump();
@@ -720,6 +733,12 @@ impl EffectMap {
     /// `removeEffect` / `removeEffectNoUpdate`; reports whether it was present.
     pub fn remove(&mut self, effect: i32) -> EffectEvents {
         let mut events = EffectEvents::default();
+        if hooks::active(hooks::POTION)
+            && let Some(old) = self.entries.get(&effect)
+            && hooks::rejects_potion(PotionChange::Remove(old))
+        {
+            return events;
+        }
         if self.entries.remove(&effect).is_some() {
             self.generation.bump();
             events.changes.push(EffectChange::Removed(effect));
@@ -737,6 +756,12 @@ impl EffectMap {
         let ids: Vec<i32> = self.entries.keys().copied().collect();
         let mut events = EffectEvents::default();
         for id in ids {
+            if hooks::active(hooks::POTION)
+                && let Some(old) = self.entries.get(&id)
+                && hooks::rejects_potion(PotionChange::Clear(old))
+            {
+                continue;
+            }
             if self.entries.remove(&id).is_some() {
                 events.changes.push(EffectChange::Removed(id));
             }
@@ -761,6 +786,12 @@ impl EffectMap {
             .collect();
         let mut events = EffectEvents::default();
         for id in ids {
+            if hooks::active(hooks::POTION)
+                && let Some(old) = self.entries.get(&id)
+                && hooks::rejects_potion(PotionChange::Clear(old))
+            {
+                continue;
+            }
             if self.entries.remove(&id).is_some() {
                 events.changes.push(EffectChange::Removed(id));
             }
@@ -794,6 +825,14 @@ impl EffectMap {
             let EffectTickOutcome::Continues(actions) = outcome else {
                 // `applyEffectTick` 返回 false：官方不减时长，直接移除并走
                 // `onEffectsRemoved`（属性 / 元数据脏、发移除包）。
+                if hooks::active(hooks::POTION)
+                    && hooks::rejects_potion(PotionChange::Expire(instance))
+                {
+                    if instance.duration == 0 {
+                        instance.duration = 1;
+                    }
+                    continue;
+                }
                 self.entries.remove(&id);
                 events.changes.push(EffectChange::Removed(id));
                 events.attributes_changed = true;
@@ -806,6 +845,14 @@ impl EffectMap {
                 events.actions.push(EffectTick { effect: id, action });
             }
             if !instance.has_remaining() {
+                if hooks::active(hooks::POTION)
+                    && hooks::rejects_potion(PotionChange::Expire(instance))
+                {
+                    if instance.duration == 0 {
+                        instance.duration = 1;
+                    }
+                    continue;
+                }
                 self.entries.remove(&id);
                 events.changes.push(EffectChange::Removed(id));
                 events.attributes_changed = true;

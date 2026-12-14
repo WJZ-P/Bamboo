@@ -12,7 +12,10 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::arrow::{ArrowShot, Pickup, TridentShot},
+    entity::{
+        arrow::{ArrowShot, Pickup, TridentShot},
+        hooks::{self, EntityEvent},
+    },
 };
 use mc_bamboo_core::{Hand, Vec3, mth};
 use mc_bamboo_data::{items, registries::data_component_type as kinds, sounds, tags::item_tags};
@@ -171,6 +174,19 @@ pub(crate) fn tick(region: &mut Region) {
             // The held weapon changed; vanilla `updateUsingItem` stops.
             if let Some(player) = region.players.get_mut(&id) {
                 player.weapon_use = None;
+                if region
+                    .extended_hooks
+                    .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+                {
+                    crate::plugin::stopped_using(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        hand,
+                        item,
+                        time_held,
+                    );
+                }
                 player.sync.metadata_dirty = true;
             }
             // `stopUsingItem` 的 `ITEM_INTERACT_FINISH`，物品是原来在用的那件。
@@ -268,6 +284,15 @@ fn load_projectiles(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(ammo) = find_projectile(player, true) else {
         return false;
     };
+    let hooks = &region.entities.hooks;
+    if hooks.mask & hooks::READY_ARROW != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::ReadyArrow(hand, stack.item, ammo.1.item, ammo.1.count),
+        )
+    {
+        return false;
+    }
     let (drawn, consumed) = draw_ammo(player, &stack, ammo);
     if drawn.is_empty() {
         return false;
@@ -308,6 +333,19 @@ pub(crate) fn release(region: &mut Region, id: PlayerId) {
         return;
     };
     player.sync.metadata_dirty = true;
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+    {
+        crate::plugin::stopped_using(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            using.hand,
+            using.item,
+            using.time_held(),
+        );
+    }
     let held = player.inventory.held(using.hand).clone();
     let in_hand = held.item == using.item;
     release_weapon(region, id, &using, held.item);
@@ -430,6 +468,14 @@ fn release_trident(region: &mut Region, id: PlayerId, hand: Hand, time_held: i32
     }
     // `ItemStack.nextDamageWillBreak()`。
     if mc_bamboo_blocks::durability::next_damage_will_break(&stack) {
+        return;
+    }
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_RIPTIDE)
+        && spin > 0.
+        && crate::plugin::refuses_riptide(region, id, hand, spin)
+    {
         return;
     }
     let sound = trident_sound(&stack);
@@ -561,6 +607,15 @@ fn release_bow(region: &mut Region, id: PlayerId, hand: Hand, power: f32) {
     let Some(ammo) = find_projectile(player, false) else {
         return;
     };
+    let hooks = &region.entities.hooks;
+    if hooks.mask & hooks::READY_ARROW != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::ReadyArrow(hand, weapon.item, ammo.1.item, ammo.1.count),
+        )
+    {
+        return;
+    }
     let (drawn, consumed) = draw_ammo(player, &weapon, ammo);
     let Some(projectile) = drawn.into_iter().next() else {
         return;
@@ -1246,12 +1301,12 @@ pub(crate) fn play_sound(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mc_bamboo_data::registries::{SYNCED_REGISTRIES, data_component_type};
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
 
-    fn enchanted(name: &str, level: i32) -> ItemStack {
+    pub(crate) fn enchanted(name: &str, level: i32) -> ItemStack {
         let mut stack = ItemStack::new(items::TRIDENT, 1);
         let id = SYNCED_REGISTRIES
             .iter()

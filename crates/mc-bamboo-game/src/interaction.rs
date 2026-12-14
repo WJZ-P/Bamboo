@@ -119,7 +119,7 @@ pub(crate) struct UseItemOn {
 /// command block due the block layer runs everything in one pass, as before.
 pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let now = region.tick.game_time();
-    let cached = region.redstone_cache.config().enabled;
+    let cached = cache_usable(region);
     let mut first = true;
     loop {
         let prior = region.crafted_maps.len();
@@ -144,11 +144,21 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     }
 }
 
+/// 红石缓存开着，而且岛上没人监听方块逻辑里的世界方块事件：命中的触发直接重放结果，
+/// 不会经过事件点。只由玩家动作分发的位不影响缓存。
+///
+/// The redstone cache is on and nobody on the island listens for world block events raised
+/// inside block logic; a cache hit replays its writes without reaching the event points.
+/// Bits raised only by player actions leave the cache alone.
+fn cache_usable(region: &Region) -> bool {
+    region.redstone_cache.config().enabled && region.entities.hooks.allows_redstone_cache()
+}
+
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。
 ///
 /// `ServerLevel.runBlockEvents`: after random ticks, before entities.
 pub(crate) fn run_block_events(region: &mut Region) {
-    if region.redstone_cache.config().enabled {
+    if cache_usable(region) {
         let now = region.tick.game_time();
         let (mut level, ticks, cache) = region.block_level_with_cache();
         let outcome =
@@ -176,8 +186,9 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
         }
     }
     let now = region.tick.game_time();
+    let cached = cache_usable(region);
     let (mut level, ticks, cache) = region.split_level(true);
-    let cache = cache.config().enabled.then_some(cache);
+    let cache = cached.then_some(cache);
     let outcome = mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, cache);
     send_effects(region, None, &outcome.effects);
 }
@@ -207,21 +218,62 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        let activations = region
-            .entities
-            .hooks
-            .clone()
-            .scope(|| run_owned_entity_ticks(0, region, pool));
-        return (activations, true);
+    use mc_bamboo_plugin::abi::{
+        ENTITY_TABLE_EVENTS, ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS,
+    };
+    if region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS | ENTITY_TABLE_EVENTS) != 0
+        || region.extended_hooks.requires_entity_scope()
+    {
+        return run_listened_entity_ticks(entity_threads, region, pool);
     }
     (
-        run_owned_entity_ticks(entity_threads, region, pool),
+        run_owned_entity_ticks::<false>(entity_threads, region, pool),
         entity_threads == 0,
     )
 }
 
-fn run_owned_entity_ticks(
+#[inline(never)]
+fn run_listened_entity_ticks(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (
+    Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
+    bool,
+) {
+    use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
+    if entity_threads == 0
+        || region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0
+        || region.extended_hooks.requires_precise()
+    {
+        let hooks = region.entities.hooks.clone();
+        return (
+            hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
+            true,
+        );
+    }
+    // 27、28 从实体表分发。算阶段的转化须照常排队，不能在私有行上接纳替身。
+    // Admission and removal use the live table. Compute must still queue conversions.
+    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | DROP_ITEM);
+    if mask == 0 {
+        return (
+            run_owned_entity_ticks::<false>(entity_threads, region, pool),
+            false,
+        );
+    }
+    let mut hooks = region.entities.hooks.clone();
+    hooks.mask = mask;
+    let effects = hooks.scope(|| {
+        if mask & ORDERED_COMPUTE == 0 {
+            run_owned_entity_ticks::<false>(entity_threads, region, pool)
+        } else {
+            run_owned_entity_ticks::<true>(entity_threads, region, pool)
+        }
+    });
+    (effects, false)
+}
+
+fn run_owned_entity_ticks<const ORDERED: bool>(
     entity_threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -254,7 +306,7 @@ fn run_owned_entity_ticks(
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
         send_entity_effects(region, &outcome.effects)
     } else {
-        parallel_entity_ticks(entity_threads, region, pool)
+        parallel_entity_ticks_inner::<ORDERED>(entity_threads, region, pool)
     }
 }
 
@@ -399,7 +451,16 @@ pub(crate) fn release_local_entity_pool() {
 /// the detached drive, and tests calling this directly, have none and use the
 /// calling thread's own ([`local_entity_pool`]; with `threads = 1` it has no
 /// background thread at all).
+#[cfg(test)]
 pub(crate) fn parallel_entity_ticks(
+    threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    parallel_entity_ticks_inner::<false>(threads, region, pool)
+}
+
+fn parallel_entity_ticks_inner<const ORDERED: bool>(
     threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -412,12 +473,26 @@ pub(crate) fn parallel_entity_ticks(
         Some(_) => None,
         None => Some(local_entity_pool(threads)),
     };
-    let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
+    let executor = pool
         .or(owned_pool.as_deref())
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
-    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    let (computed, _melee) = with_entity_view(region, |view, entities| {
+        if ORDERED {
+            let (result, _candidates, _replays) =
+                mc_bamboo_blocks::entity::parallel::compute_with_decisions(
+                    view, entities, executor,
+                );
+            (result, (_candidates, _replays))
+        } else {
+            (compute(view, entities, executor), (0, 0))
+        }
+    });
+    #[cfg(test)]
+    if ORDERED {
+        region.profiler.melee_preflight = _melee;
+    }
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
         let (mut level, ticks) = region.entity_level();
@@ -1437,9 +1512,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 pos,
                 progress,
             } => mining::send_destroy_progress(region, breaker, pos, progress),
-            Effect::LightningFirePlayer { target } => {
+            Effect::LightningFirePlayer { target, bolt } => {
                 if let Some(player) = region.players.get_mut(&PlayerId(target)) {
-                    crate::player_environment::lightning_fire(player);
+                    crate::player_environment::lightning_fire(player, &region.entities.hooks, bolt);
                 }
             }
             Effect::IgnitePlayer { target, ticks } => {
@@ -2297,9 +2372,7 @@ fn use_held_item(
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
-        if let Some(player) = region.players.get_mut(&id)
-            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
-        {
+        if let Some(cooldown) = crate::ender_pearl::apply_cooldown(region, id, &held) {
             region.links.send(id, &cooldown);
         }
         let payload = serde_json::json!({
@@ -2330,9 +2403,7 @@ fn use_held_item(
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
             crate::item_use_stats::award(region, id, held.item);
-            if let Some(player) = region.players.get_mut(&id) {
-                crate::ender_pearl::apply_cooldown(player, &held);
-            }
+            crate::ender_pearl::apply_cooldown(region, id, &held);
             let block = block_name(region, packet.pos);
             let payload = serde_json::json!({
                 "block": block,
@@ -2742,6 +2813,13 @@ pub(crate) fn on_use_item_with_maps(
             return;
         };
         if !fall_flying {
+            return;
+        }
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ELYTRA_BOOST)
+            && crate::plugin::refuses_boost(region, id, hand, held.count)
+        {
             return;
         }
         let effects = {

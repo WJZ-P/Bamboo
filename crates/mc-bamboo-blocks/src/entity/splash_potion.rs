@@ -14,7 +14,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     ctx::{BlockView, Command, EntityCtx},
-    mob::{DamageKind, DamageSource, effects::EffectInstance, living},
+    mob::{DamageKind, DamageSource, effects::EffectInstance},
 };
 use crate::{Effect, World};
 
@@ -464,6 +464,20 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
     let variant = potion.variant;
     let stack = potion.item.clone();
     let base = base_potion(&stack);
+    use super::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    let bit = match variant {
+        PotionVariant::Splash => hooks::SPLASH,
+        PotionVariant::Lingering => hooks::LINGERING,
+    };
+    let refused = hooks.mask & bit != 0
+        && hooks.notify(
+            Subject::of(me, me.kind.entity_type()),
+            match variant {
+                PotionVariant::Splash => EntityEvent::Splash(owner, base.unwrap_or(-1)),
+                PotionVariant::Lingering => EntityEvent::Lingering(owner, base.unwrap_or(-1)),
+            },
+        );
     // `super.onHit`：方块命中先 `Projectile.onHitBlock`（→ `onProjectileHit`），再是
     // `AbstractThrownPotion.onHitBlock` 的浇火；两条分支最后都发 `PROJECTILE_LAND`。
     // `super.onHit`: a block hit runs `Projectile.onHitBlock` (→ `onProjectileHit`), then the
@@ -471,7 +485,7 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
     match hit.block {
         Some(block) => {
             super::throwable_hit::hit_block(me, world, block, owner);
-            if potion_in_tag(base, "minecraft:douses_fire") {
+            if !refused && potion_in_tag(base, "minecraft:douses_fire") {
                 let relative = block.pos.relative(block.face);
                 douse_fire(me, world, relative, owner);
                 douse_fire(me, world, relative.relative(block.face.opposite()), owner);
@@ -483,12 +497,14 @@ pub(super) fn impact(me: &mut Entity, world: &mut World<'_>, hit: SplashHit) {
         }
         None => super::throwable_hit::land_on_entity(me, world, hit.location, owner),
     }
-    affect_entities_around(me, world, base);
+    if !refused {
+        affect_entities_around(me, world, base);
+    }
     let (effects, duration_scale) = super::arrow::potion_raw_effects_and_scale(&stack);
     let instant = super::arrow::potion_has_instant(&stack);
     let color = super::arrow::potion_contents_color(&stack);
     let silent = false;
-    if !effects.is_empty() {
+    if !refused && !effects.is_empty() {
         match variant {
             PotionVariant::Splash => {
                 let box_now = me.bounding_box();
@@ -563,11 +579,24 @@ fn douse_fire(me: &Entity, world: &mut World<'_>, pos: BlockPos, owner: Option<E
     use mc_bamboo_data::tags::block_tags;
 
     let state = world.block_state(pos);
+    // 世界方块事件（Paper 的 `EntityChangeBlockEvent`，实体是药水）拒绝时这一格不灭。
+    // A vetoed change (Paper's `EntityChangeBlockEvent`, the potion as entity) keeps this cell.
+    let doused = |world: &World<'_>, proposed: crate::BlockState| {
+        !world.vetoes_entity_change(me.id, pos, proposed)
+    };
     if state.is_tagged(block_tags::FIRE) {
-        world.destroy_block_by(pos, false, 512, Some(me));
+        if doused(world, world.fluid_state(pos).legacy_block()) {
+            world.destroy_block_by(pos, false, 512, Some(me));
+        }
     } else if crate::behaviour::misc::candle::is_lit(state) {
-        crate::behaviour::misc::candle::extinguish(state, world, pos, None);
-    } else if state.has(LIT) && state.is_tagged(block_tags::CAMPFIRES) && state.get(LIT) {
+        if doused(world, state.with(LIT, false)) {
+            crate::behaviour::misc::candle::extinguish(state, world, pos, None);
+        }
+    } else if state.has(LIT)
+        && state.is_tagged(block_tags::CAMPFIRES)
+        && state.get(LIT)
+        && doused(world, state.with(LIT, false))
+    {
         world.level_event(1009, pos, 0);
         let is_player =
             owner.is_some_and(|uid| world.player_views().iter().any(|player| player.uid == uid));
@@ -942,11 +971,7 @@ pub(super) fn apply_to_mob(
         effect.ambient,
         effect.visible,
     );
-    world.with_entity_mut(uid, &mut |entity| {
-        if let Some(mob) = entity.kind.mob_mut() {
-            living::add_effect(mob, instance.clone());
-        }
-    });
+    world.give_mob_effect(uid, instance);
 }
 
 /// 玩家身上的同一套结算：瞬时治疗走 `heal_player`，瞬时伤害按 `indirectMagic` 走

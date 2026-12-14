@@ -81,6 +81,10 @@ pub(super) async fn serve(
     };
 
     let reader = RequestReader {
+        report_packs: shared
+            .network_plugins
+            .get()
+            .is_some_and(|n| n.listens(mc_bamboo_plugin::abi::RESOURCE_PACK_STATUS)),
         configuration_tags,
         rate,
         player,
@@ -269,6 +273,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
+    report_packs: bool,
     configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     rate: Option<Arc<crate::rate::Counter>>,
     player: PlayerId,
@@ -453,7 +458,16 @@ impl RequestReader<'_> {
             // Vanilla `ServerCommonPacketListenerImpl.handleResourcePackResponse`: declining a
             // required server pack disconnects; every other answer (download failures
             // included) does nothing.
-            PlayRequest::ResourcePack { action, .. } => {
+            PlayRequest::ResourcePack { id, action } => {
+                if self.report_packs {
+                    let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                        .ok_or(ConnectionError::TooManyRequests)?;
+                    self.send_request(Inbound::Request {
+                        player: self.player,
+                        request: PlayRequest::ResourcePack { id, action },
+                        in_flight,
+                    })?;
+                }
                 if action == ResourcePackAction::Declined
                     && self
                         .shared

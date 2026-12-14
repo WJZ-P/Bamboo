@@ -66,6 +66,11 @@ fn should_spread(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
         } else {
             continue;
         };
+        // 形成被拒绝时岩浆留着，也不排流体刻，和凝固了一样这次不流。
+        // A vetoed form keeps the lava and, as if it hardened, schedules no fluid tick.
+        if world.vetoes_form(pos, hardened) {
+            return false;
+        }
         world.set_block_and_update(pos, hardened);
         // `fizz`：凝固时的嘶嘶声。
         world.level_event(1501, pos, 0);

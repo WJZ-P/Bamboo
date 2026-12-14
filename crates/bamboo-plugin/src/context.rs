@@ -550,6 +550,29 @@ pub struct ServerList {
     pub sample: Vec<StatusPlayer>,
 }
 
+/// 仅在本次回调内有效的书页。 / Book pages borrowed for the current callback.
+#[derive(Clone, Copy, Debug)]
+pub struct BookPages<'a>(&'a [abi::Str]);
+
+impl<'a> BookPages<'a> {
+    /// 书页数。 / Page count.
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// 是否没有书页。 / Whether the book has no pages.
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// 从零开始读取一页。 / Read a page by zero-based index.
+    pub fn get(self, index: usize) -> Option<&'a str> {
+        // 只有回调解码能构造本视图，页面与数组的借用期相同。
+        // Only callback decoding constructs this view. Text and array share a lifetime.
+        unsafe { self.0.get(index)?.as_str() }
+    }
+}
+
 /// 事件的只读载荷。 / Read-only event payload.
 #[derive(Clone, Copy, Debug)]
 pub enum EventData<'a> {
@@ -660,6 +683,277 @@ pub enum EventData<'a> {
     WorldSave(abi::WorldSave),
     /// DatapackReload / DatapackReload.
     DatapackReload(abi::DatapackReload),
+    /// 爆炸毁方块前，格列表用 [`Api::event_blocks`] 读写 / Explosion; cells via [`Api::event_blocks`].
+    BlockExplode(abi::BlockExplode),
+    /// 活塞推拉前：事件、被推动的格、被打掉的格 / Piston move with its moved and destroyed cells.
+    PistonMove(
+        abi::PistonMove,
+        crate::world_events::Positions<'a>,
+        crate::world_events::Positions<'a>,
+    ),
+    /// 流体流入前 / FluidFlow.
+    FluidFlow(abi::FluidFlow),
+    /// 火烧毁方块前 / BlockBurn.
+    BlockBurn(abi::BlockBurn),
+    /// 火蔓延前 / FireSpread.
+    FireSpread(abi::FireSpread),
+    /// 随机刻生长前 / BlockGrow.
+    BlockGrow(abi::BlockGrow),
+    /// 蔓延到别的格前 / BlockSpread.
+    BlockSpread(abi::BlockSpread),
+    /// 树叶消失前 / LeavesDecay.
+    LeavesDecay(abi::LeavesDecay),
+    /// 方块形成前 / BlockForm.
+    BlockForm(abi::BlockForm),
+    /// 方块消退前 / BlockFade.
+    BlockFade(abi::BlockFade),
+    /// 实体改方块前 / EntityChangeBlock.
+    EntityChangeBlock(abi::EntityChangeBlock),
+    /// 骨粉催熟后；格列表用 [`crate::Api::event_blocks`] 读写 / BlockFertilize.
+    BlockFertilize(abi::BlockFertilize),
+    /// 耕地湿度变化前 / MoistureChange.
+    MoistureChange(abi::MoistureChange),
+    /// 海绵吸水前；格列表用 [`crate::Api::event_blocks`] 读写 / SpongeAbsorb.
+    SpongeAbsorb(abi::SpongeAbsorb),
+    /// 炼药锅变化前 / CauldronLevelChange.
+    CauldronLevelChange(abi::CauldronLevelChange),
+    /// 龙蛋传送前 / BlockTeleport.
+    BlockTeleport(abi::BlockTeleport),
+    /// 方块被点着前 / BlockIgnite.
+    BlockIgnite(abi::BlockIgnite),
+    /// TNT 被点燃前 / TntPrime.
+    TntPrime(abi::TntPrime),
+    /// 树或大型蘑菇长成后；格列表用 [`crate::Api::event_blocks`] 读写 / StructureGrow.
+    StructureGrow(abi::StructureGrow),
+    /// 流体原地变高变低或干涸前 / FluidLevelChange.
+    FluidLevelChange(abi::FluidLevelChange),
+    /// 发射器或投掷器发出物品前 / BlockDispense.
+    BlockDispense(abi::BlockDispense),
+    /// 熔炉烧掉一个燃料前；燃烧刻数用 [`crate::Api::event_amount`] 读写 / FurnaceBurn.
+    FurnaceBurn(abi::FurnaceBurn),
+    /// 熔炉或营火烧好一件前 / BlockCook.
+    BlockCook(abi::BlockCook),
+    /// 酿造台酿好前 / Brew.
+    Brew(abi::Brew),
+    /// 漏斗或投掷器在容器间搬一件物品前 / InventoryMoveItem.
+    InventoryMoveItem(abi::InventoryMoveItem),
+    /// 音符盒奏响前 / NotePlay.
+    NotePlay(abi::NotePlay),
+    /// 钟被敲响前 / BellRing.
+    BellRing(abi::BellRing),
+    /// 方块收到游戏事件前 / BlockReceiveGameEvent.
+    BlockReceiveGameEvent(abi::BlockReceiveGameEvent),
+    /// 方块掉经验前；经验值用 [`crate::Api::event_amount`] 读写 / BlockExp.
+    BlockExp(abi::BlockExp),
+    /// 传送门或末地平台生成前 / PortalCreate.
+    PortalCreate(abi::PortalCreate),
+    /// 方块掉落物生成前；列表用 [`crate::Api::event_items`] 读写 / BlockDropItem.
+    BlockDropItem(abi::BlockDropItem),
+    /// 开始烧一件前；总刻数用 [`crate::Api::event_amount`] 读写 / CookStart.
+    CookStart(abi::CookStart),
+    /// 取出熔炉成品、拿经验前；经验用 [`crate::Api::event_amount`] 读写 / FurnaceExtract.
+    FurnaceExtract(abi::FurnaceExtract),
+    /// 酿造台吃燃料前；补上的次数用 [`crate::Api::event_amount`] 读写 / BrewingFuel.
+    BrewingFuel(abi::BrewingFuel),
+    /// 漏斗或漏斗矿车吸地上物品前 / InventoryPickupItem.
+    InventoryPickupItem(abi::InventoryPickupItem),
+    /// 发射器给实体穿装备前 / BlockDispenseArmor.
+    BlockDispenseArmor(abi::BlockDispenseArmor),
+    /// 发射器剪实体前 / BlockShearEntity.
+    BlockShearEntity(abi::BlockShearEntity),
+    /// 合成器合成前；成品用 [`crate::Api::event_items`] 读写 / CrafterCraft.
+    CrafterCraft(abi::CrafterCraft),
+    /// 堆肥桶收下一件物品前；层数用 [`crate::Api::event_amount`] 读写 / CompostItem.
+    CompostItem(abi::CompostItem),
+    /// 刷怪笼或试炼刷怪笼刷出一只前 / SpawnerSpawn.
+    SpawnerSpawn(abi::SpawnerSpawn),
+    /// 信标给一个玩家加效果前 / BeaconEffect.
+    BeaconEffect(abi::BeaconEffect),
+    /// 宝库或试炼刷怪笼弹出奖励前；奖励用 [`crate::Api::event_items`] 读写 / BlockDispenseLoot.
+    BlockDispenseLoot(abi::BlockDispenseLoot),
+    /// 宝库换状态前 / VaultChangeState.
+    VaultChangeState(abi::VaultChangeState),
+    /// 监守者或悦灵收下一次振动前 / EntityReceiveGameEvent.
+    EntityReceiveGameEvent(abi::EntityReceiveGameEvent),
+    /// 玩家开始挖一格前 / BlockDamage.
+    BlockDamage(abi::BlockDamage),
+    /// 玩家中途放弃挖一格 / BlockDamageAbort.
+    BlockDamageAbort(abi::BlockDamageAbort),
+    /// 放方块前的能否放置判断 / BlockCanBuild.
+    BlockCanBuild(abi::BlockCanBuild),
+    /// 玩家右键收获方块前 / PlayerHarvestBlock.
+    PlayerHarvestBlock(abi::PlayerHarvestBlock),
+    /// 玩家剪实体前 / PlayerShearEntity.
+    PlayerShearEntity(abi::PlayerShearEntity),
+    /// 抛竿、浮漂刻和收竿 / PlayerFish.
+    PlayerFish(abi::PlayerFish),
+    /// 玩家上床前 / PlayerBedEnter.
+    PlayerBedEnter(abi::PlayerBedEnter),
+    /// 玩家下床时 / PlayerBedLeave.
+    PlayerBedLeave(abi::PlayerBedLeave),
+    /// 实体引发的爆炸开始前 / ExplosionPrime.
+    ExplosionPrime(abi::ExplosionPrime),
+    /// 非玩家实体穿过传送门前 / EntityPortal.
+    EntityPortal(abi::EntityPortal),
+    /// 玩家切换潜行、疾跑或飞行前 / PlayerToggle.
+    PlayerToggle(abi::PlayerToggle),
+    /// 玩家交换主副手物品前 / PlayerSwapHands.
+    PlayerSwapHands(abi::PlayerSwapHands),
+    /// 玩家物品掉耐久前 / PlayerItemDamage.
+    PlayerItemDamage(abi::PlayerItemDamage),
+    /// 玩家物品用坏了 / PlayerItemBreak.
+    PlayerItemBreak(abi::PlayerItemBreak),
+    /// 生物捡起地上的物品前 / EntityPickupItem.
+    EntityPickupItem(abi::EntityPickupItem),
+    /// 非玩家实体自己传送前 / EntityTeleport.
+    EntityTeleport(abi::EntityTeleport),
+    /// 玩家或实体着火前 / EntityCombust.
+    EntityCombust(abi::EntityCombust),
+    /// 掉落物到期前 / Before a ground item expires.
+    ItemDespawn(abi::ItemDespawn),
+    /// 掉落物合并前 / Before two ground items merge.
+    ItemMerge(abi::ItemMerge),
+    /// 玩家或生物复生前 / Before a player or mob is saved from death.
+    EntityResurrect(abi::EntityResurrect),
+    /// 经验修补前，修补量用 [`crate::Api::event_amount`] 读写 / Before mending, with editable repair amount.
+    PlayerItemMend(abi::PlayerItemMend),
+    /// 创造模式设槽或拖出 / Creative slot write or drop.
+    InventoryCreative(abi::InventoryCreative),
+    /// 玩家挥空 / Player punches the air.
+    PlayerAnimation(abi::PlayerAnimation),
+    /// 附魔台确认附魔 / Before applying a table enchantment.
+    EnchantItem(abi::EnchantItem),
+    /// 选择商人报价 / Merchant offer selection.
+    TradeSelect(abi::TradeSelect),
+    /// 玩家与商人成交 / Player trade.
+    PlayerTrade(abi::PlayerTrade),
+    /// 选择切石配方 / Select a stonecutting recipe.
+    StonecutterSelect(abi::StonecutterSelect),
+    /// 选择织布图案 / Select a loom pattern.
+    LoomSelect(abi::LoomSelect),
+    /// 工作站结果预览 / Workstation result preview.
+    PrepareResult(abi::PrepareResult),
+    /// 学习配方 / Learn a recipe.
+    RecipeDiscover(abi::RecipeDiscover),
+    /// 配方书摆料 / Recipe book placement.
+    RecipeBookClick(abi::RecipeBookClick),
+    /// 附魔选项预览 / Enchantment offers.
+    PrepareEnchant(abi::PrepareEnchant),
+    /// 取讲台书 / Take a lectern book.
+    LecternTake(abi::LecternTake),
+    /// 编辑书页或签名 / Edit or sign a book.
+    BookEdit {
+        /// 快捷栏 0–8 或副手 40。 / Hotbar 0–8 or offhand 40.
+        slot: i32,
+        /// 仅签名时有书名。 / Title only when signing.
+        title: Option<&'a str>,
+        /// 书页。 / Pages.
+        pages: BookPages<'a>,
+    },
+    /// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+    PlayerMove(abi::PlayerMove),
+    /// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+    InventorySearch(abi::InventorySearch),
+    /// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+    ClientOptions(abi::ClientOptions, &'a str),
+    /// 游戏中语言变化，只读 / Language changed in play, read only.
+    LocaleChange(&'a str, &'a str),
+    /// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+    ResourcePackStatus(abi::ResourcePackStatus),
+    /// 客户端输入变化，只读 / Changed client input, read only.
+    PlayerInput(abi::PlayerInput),
+    /// 地面起跳前可取消 / Cancellable before a ground jump.
+    PlayerJump(abi::PlayerJump),
+    /// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+    PlayerKick(&'a [u8]),
+    /// 授予新判据前可取消 / Cancellable before granting a new criterion.
+    AdvancementCriterion(&'a str, &'a str),
+    /// 完成进度后发奖励前只读 / Read only after completion before rewards.
+    AdvancementDone(&'a str),
+    /// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+    PlayerOpenSign(abi::PlayerOpenSign),
+    /// 写入冷却前可取消 / Cancellable before setting a cooldown.
+    PlayerItemCooldown(i32, i32, &'a str),
+    /// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+    PlayerLeashEntity(abi::PlayerLeashEntity),
+    /// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+    PlayerUnleashEntity(abi::PlayerUnleashEntity),
+    /// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
+    EntityUnleash(abi::EntityUnleash),
+    /// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+    EntityPotionEffect(abi::EntityPotionEffect),
+    /// 击退前，可取消 / Before knockback, cancellable.
+    EntityKnockback(abi::EntityKnockback),
+    /// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+    EntityDropItem(abi::EntityDropItem),
+    /// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+    EntityToggleGlide(abi::EntityToggleGlide),
+    /// 切换游泳前，可取消 / Before swimming changes, cancellable.
+    EntityToggleSwim(abi::EntityToggleSwim),
+    /// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+    EntityInteract(abi::EntityInteract),
+    /// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+    PlayerItemFrameChange(abi::PlayerItemFrameChange),
+    /// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+    PlayerNameEntity(abi::Handle, &'a str),
+    /// 激流释放前，可取消 / Before riptide, cancellable.
+    PlayerRiptide(abi::PlayerRiptide),
+    /// 烟花助推前，可取消 / Before boosting, cancellable.
+    PlayerElytraBoost(abi::PlayerElytraBoost),
+    /// 护甲同步时，只读 / Armor change at sync, read only.
+    PlayerArmorChange(abi::PlayerArmorChange),
+    /// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+    PlayerSetSpawn(abi::PlayerSetSpawn),
+    /// 停止使用物品，只读 / Stopped using an item, read only.
+    PlayerStopUsingItem(abi::PlayerStopUsingItem),
+    /// 喷溅前，可取消 / Before splashing, cancellable.
+    PotionSplash(abi::PotionSplash),
+    /// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+    LingeringPotionSplash(abi::LingeringPotionSplash),
+    /// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+    AreaEffectCloudApply(abi::AreaEffectCloudApply),
+    /// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+    ExpBottle(abi::ExpBottle),
+    /// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+    FireworkExplode(abi::FireworkExplode),
+    /// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+    EntityPlace(abi::EntityPlace),
+    /// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+    SheepDyeWool(abi::SheepDyeWool),
+    /// 长毛前，可取消 / Before wool regrowth, cancellable.
+    SheepRegrowWool(abi::SheepRegrowWool),
+    /// 分裂前，可取消 / Before splitting, cancellable.
+    SlimeSplit(abi::SlimeSplit),
+    /// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+    CreeperPower(abi::CreeperPower),
+    /// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+    PigZap(abi::PigZap),
+    /// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+    StriderTemperatureChange(abi::StriderTemperatureChange),
+    /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+    BatToggleSleep(abi::BatToggleSleep),
+    /// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+    PiglinBarter(abi::PiglinBarter),
+    /// 村民转职前，可取消 / Before changing profession, cancellable.
+    VillagerCareerChange(abi::VillagerCareerChange),
+    /// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+    VillagerAcquireTrade(abi::VillagerAcquireTrade),
+    /// 补货前，可取消 / Before replenishing an offer, cancellable.
+    VillagerReplenishTrade(abi::VillagerReplenishTrade),
+    /// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+    HorseJump(abi::HorseJump),
+    /// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+    EntityEnterLoveMode(abi::EntityEnterLoveMode),
+    /// 释放法术前，可取消 / Before casting, cancellable.
+    EntitySpellCast(abi::EntitySpellCast),
+    /// 惯用手变更，只读 / Preferred hand changed, read only.
+    PlayerChangedMainHand(abi::PlayerChangedMainHand),
+    /// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+    PlayerReadyArrow(abi::PlayerReadyArrow),
+    /// 施加速度前，可取消 / Before applying velocity, cancellable.
+    PlayerVelocity(abi::PlayerVelocity),
+    /// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+    PlayerFlowerPotManipulate(abi::PlayerFlowerPotManipulate),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -942,6 +1236,451 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::TIME_JUMP => (0, EventData::TimeJump(record!(abi::TimeJump))),
         abi::WORLD_SAVE => (0, EventData::WorldSave(record!(abi::WorldSave))),
         abi::DATAPACK_RELOAD => (0, EventData::DatapackReload(record!(abi::DatapackReload))),
+        abi::BLOCK_EXPLODE => (0, EventData::BlockExplode(record!(abi::BlockExplode))),
+        abi::PISTON_MOVE => {
+            let e = record!(abi::PistonMove);
+            let cells = |bytes: abi::Bytes| {
+                unsafe { bytes.as_slice() }
+                    .ok_or(Status::INVALID)
+                    .and_then(crate::world_events::Positions::new)
+            };
+            (
+                0,
+                EventData::PistonMove(e, cells(e.moved)?, cells(e.destroyed)?),
+            )
+        }
+        abi::FLUID_FLOW => (0, EventData::FluidFlow(record!(abi::FluidFlow))),
+        abi::BLOCK_BURN => (0, EventData::BlockBurn(record!(abi::BlockBurn))),
+        abi::FIRE_SPREAD => (0, EventData::FireSpread(record!(abi::FireSpread))),
+        abi::BLOCK_GROW => (0, EventData::BlockGrow(record!(abi::BlockGrow))),
+        abi::BLOCK_SPREAD => (0, EventData::BlockSpread(record!(abi::BlockSpread))),
+        abi::LEAVES_DECAY => (0, EventData::LeavesDecay(record!(abi::LeavesDecay))),
+        abi::BLOCK_FORM => (0, EventData::BlockForm(record!(abi::BlockForm))),
+        abi::BLOCK_FADE => (0, EventData::BlockFade(record!(abi::BlockFade))),
+        abi::ENTITY_CHANGE_BLOCK => (
+            0,
+            EventData::EntityChangeBlock(record!(abi::EntityChangeBlock)),
+        ),
+        abi::BLOCK_FERTILIZE => {
+            let e = record!(abi::BlockFertilize);
+            (e.player, EventData::BlockFertilize(e))
+        }
+        abi::MOISTURE_CHANGE => (0, EventData::MoistureChange(record!(abi::MoistureChange))),
+        abi::SPONGE_ABSORB => (0, EventData::SpongeAbsorb(record!(abi::SpongeAbsorb))),
+        abi::CAULDRON_LEVEL_CHANGE => (
+            0,
+            EventData::CauldronLevelChange(record!(abi::CauldronLevelChange)),
+        ),
+        abi::BLOCK_TELEPORT => (0, EventData::BlockTeleport(record!(abi::BlockTeleport))),
+        abi::BLOCK_IGNITE => (0, EventData::BlockIgnite(record!(abi::BlockIgnite))),
+        abi::TNT_PRIME => (0, EventData::TntPrime(record!(abi::TntPrime))),
+        abi::STRUCTURE_GROW => {
+            let e = record!(abi::StructureGrow);
+            (e.player, EventData::StructureGrow(e))
+        }
+        abi::FLUID_LEVEL_CHANGE => (
+            0,
+            EventData::FluidLevelChange(record!(abi::FluidLevelChange)),
+        ),
+        abi::BLOCK_DISPENSE => (0, EventData::BlockDispense(record!(abi::BlockDispense))),
+        abi::FURNACE_BURN => (0, EventData::FurnaceBurn(record!(abi::FurnaceBurn))),
+        abi::BLOCK_COOK => (0, EventData::BlockCook(record!(abi::BlockCook))),
+        abi::BREW => (0, EventData::Brew(record!(abi::Brew))),
+        abi::INVENTORY_MOVE_ITEM => (
+            0,
+            EventData::InventoryMoveItem(record!(abi::InventoryMoveItem)),
+        ),
+        abi::NOTE_PLAY => {
+            let e = record!(abi::NotePlay);
+            (e.player, EventData::NotePlay(e))
+        }
+        abi::BELL_RING => {
+            let e = record!(abi::BellRing);
+            (e.entity, EventData::BellRing(e))
+        }
+        abi::BLOCK_RECEIVE_GAME_EVENT => {
+            let e = record!(abi::BlockReceiveGameEvent);
+            (e.entity, EventData::BlockReceiveGameEvent(e))
+        }
+        abi::BLOCK_EXP => (0, EventData::BlockExp(record!(abi::BlockExp))),
+        abi::PORTAL_CREATE => {
+            let e = record!(abi::PortalCreate);
+            (e.entity, EventData::PortalCreate(e))
+        }
+        abi::BLOCK_DROP_ITEM => {
+            let e = record!(abi::BlockDropItem);
+            (e.player, EventData::BlockDropItem(e))
+        }
+        abi::COOK_START => (0, EventData::CookStart(record!(abi::CookStart))),
+        abi::FURNACE_EXTRACT => {
+            let e = record!(abi::FurnaceExtract);
+            (e.player, EventData::FurnaceExtract(e))
+        }
+        abi::BREWING_FUEL => (0, EventData::BrewingFuel(record!(abi::BrewingFuel))),
+        abi::INVENTORY_PICKUP_ITEM => (
+            0,
+            EventData::InventoryPickupItem(record!(abi::InventoryPickupItem)),
+        ),
+        abi::BLOCK_DISPENSE_ARMOR => (
+            0,
+            EventData::BlockDispenseArmor(record!(abi::BlockDispenseArmor)),
+        ),
+        abi::BLOCK_SHEAR_ENTITY => (
+            0,
+            EventData::BlockShearEntity(record!(abi::BlockShearEntity)),
+        ),
+        abi::CRAFTER_CRAFT => (0, EventData::CrafterCraft(record!(abi::CrafterCraft))),
+        abi::COMPOST_ITEM => {
+            let e = record!(abi::CompostItem);
+            (e.player, EventData::CompostItem(e))
+        }
+        abi::SPAWNER_SPAWN => (0, EventData::SpawnerSpawn(record!(abi::SpawnerSpawn))),
+        abi::BEACON_EFFECT => {
+            let e = record!(abi::BeaconEffect);
+            (e.player, EventData::BeaconEffect(e))
+        }
+        abi::BLOCK_DISPENSE_LOOT => {
+            let e = record!(abi::BlockDispenseLoot);
+            (e.player, EventData::BlockDispenseLoot(e))
+        }
+        abi::VAULT_CHANGE_STATE => {
+            let e = record!(abi::VaultChangeState);
+            (e.player, EventData::VaultChangeState(e))
+        }
+        abi::ENTITY_RECEIVE_GAME_EVENT => (
+            0,
+            EventData::EntityReceiveGameEvent(record!(abi::EntityReceiveGameEvent)),
+        ),
+        abi::BLOCK_DAMAGE => {
+            let e = record!(abi::BlockDamage);
+            (e.player, EventData::BlockDamage(e))
+        }
+        abi::BLOCK_DAMAGE_ABORT => {
+            let e = record!(abi::BlockDamageAbort);
+            (e.player, EventData::BlockDamageAbort(e))
+        }
+        abi::BLOCK_CAN_BUILD => {
+            let e = record!(abi::BlockCanBuild);
+            (e.player, EventData::BlockCanBuild(e))
+        }
+        abi::PLAYER_HARVEST_BLOCK => {
+            let e = record!(abi::PlayerHarvestBlock);
+            (e.player, EventData::PlayerHarvestBlock(e))
+        }
+        abi::PLAYER_SHEAR_ENTITY => {
+            let e = record!(abi::PlayerShearEntity);
+            (e.player, EventData::PlayerShearEntity(e))
+        }
+        abi::PLAYER_FISH => {
+            let e = record!(abi::PlayerFish);
+            (e.player, EventData::PlayerFish(e))
+        }
+        abi::PLAYER_BED_ENTER => {
+            let e = record!(abi::PlayerBedEnter);
+            (e.player, EventData::PlayerBedEnter(e))
+        }
+        abi::PLAYER_BED_LEAVE => {
+            let e = record!(abi::PlayerBedLeave);
+            (e.player, EventData::PlayerBedLeave(e))
+        }
+        abi::EXPLOSION_PRIME => (0, EventData::ExplosionPrime(record!(abi::ExplosionPrime))),
+        abi::ENTITY_PORTAL => (0, EventData::EntityPortal(record!(abi::EntityPortal))),
+        abi::PLAYER_TOGGLE => {
+            let e = record!(abi::PlayerToggle);
+            (e.player, EventData::PlayerToggle(e))
+        }
+        abi::PLAYER_SWAP_HANDS => {
+            let e = record!(abi::PlayerSwapHands);
+            (e.player, EventData::PlayerSwapHands(e))
+        }
+        abi::PLAYER_ITEM_DAMAGE => {
+            let e = record!(abi::PlayerItemDamage);
+            (e.player, EventData::PlayerItemDamage(e))
+        }
+        abi::PLAYER_ITEM_BREAK => {
+            let e = record!(abi::PlayerItemBreak);
+            (e.player, EventData::PlayerItemBreak(e))
+        }
+        abi::ENTITY_PICKUP_ITEM => (
+            0,
+            EventData::EntityPickupItem(record!(abi::EntityPickupItem)),
+        ),
+        abi::ENTITY_TELEPORT => (0, EventData::EntityTeleport(record!(abi::EntityTeleport))),
+        abi::ENTITY_COMBUST => (0, EventData::EntityCombust(record!(abi::EntityCombust))),
+        abi::ITEM_DESPAWN => (0, EventData::ItemDespawn(record!(abi::ItemDespawn))),
+        abi::ITEM_MERGE => (0, EventData::ItemMerge(record!(abi::ItemMerge))),
+        abi::ENTITY_RESURRECT => {
+            let e = record!(abi::EntityResurrect);
+            (e.player, EventData::EntityResurrect(e))
+        }
+        abi::PLAYER_ITEM_MEND => {
+            let e = record!(abi::PlayerItemMend);
+            (e.player, EventData::PlayerItemMend(e))
+        }
+        abi::INVENTORY_CREATIVE => {
+            let e = record!(abi::InventoryCreative);
+            (e.player, EventData::InventoryCreative(e))
+        }
+        abi::PLAYER_ANIMATION => {
+            let e = record!(abi::PlayerAnimation);
+            (e.player, EventData::PlayerAnimation(e))
+        }
+        abi::ENCHANT_ITEM => {
+            let e = record!(abi::EnchantItem);
+            (e.player, EventData::EnchantItem(e))
+        }
+        abi::TRADE_SELECT => {
+            let e = record!(abi::TradeSelect);
+            (e.player, EventData::TradeSelect(e))
+        }
+        abi::PLAYER_TRADE => {
+            let e = record!(abi::PlayerTrade);
+            (e.player, EventData::PlayerTrade(e))
+        }
+        abi::STONECUTTER_SELECT => {
+            let e = record!(abi::StonecutterSelect);
+            (e.player, EventData::StonecutterSelect(e))
+        }
+        abi::LOOM_SELECT => {
+            let e = record!(abi::LoomSelect);
+            (e.player, EventData::LoomSelect(e))
+        }
+        abi::PREPARE_RESULT => {
+            let e = record!(abi::PrepareResult);
+            (e.player, EventData::PrepareResult(e))
+        }
+        abi::RECIPE_DISCOVER => {
+            let e = record!(abi::RecipeDiscover);
+            (e.player, EventData::RecipeDiscover(e))
+        }
+        abi::RECIPE_BOOK_CLICK => {
+            let e = record!(abi::RecipeBookClick);
+            (e.player, EventData::RecipeBookClick(e))
+        }
+        abi::PREPARE_ENCHANT => {
+            let e = record!(abi::PrepareEnchant);
+            (e.player, EventData::PrepareEnchant(e))
+        }
+        abi::LECTERN_TAKE => {
+            let e = record!(abi::LecternTake);
+            (e.player, EventData::LecternTake(e))
+        }
+        abi::BOOK_EDIT => {
+            let e = record!(abi::BookEdit);
+            let pages = if e.count == 0 {
+                &[]
+            } else if e.count > 100 || e.pages.is_null() {
+                return Err(Status::INVALID);
+            } else {
+                unsafe { core::slice::from_raw_parts(e.pages, e.count) }
+            };
+            let title = if e.signing != 0 {
+                Some(unsafe { e.title.as_str() }.ok_or(Status::INVALID)?)
+            } else {
+                None
+            };
+            (
+                e.player,
+                EventData::BookEdit {
+                    slot: e.slot,
+                    title,
+                    pages: BookPages(pages),
+                },
+            )
+        }
+        abi::PLAYER_MOVE => {
+            let e = record!(abi::PlayerMove);
+            (e.player, EventData::PlayerMove(e))
+        }
+        abi::INVENTORY_SEARCH => (0, EventData::InventorySearch(record!(abi::InventorySearch))),
+        abi::CLIENT_OPTIONS => {
+            let e = record!(abi::ClientOptions);
+            (
+                e.player,
+                EventData::ClientOptions(e, unsafe { e.language.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::LOCALE_CHANGE => {
+            let e = record!(abi::LocaleChange);
+            (
+                e.player,
+                EventData::LocaleChange(
+                    unsafe { e.previous.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.language.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::RESOURCE_PACK_STATUS => {
+            let e = record!(abi::ResourcePackStatus);
+            (e.player, EventData::ResourcePackStatus(e))
+        }
+        abi::PLAYER_INPUT => {
+            let e = record!(abi::PlayerInput);
+            (e.player, EventData::PlayerInput(e))
+        }
+        abi::PLAYER_JUMP => {
+            let e = record!(abi::PlayerJump);
+            (e.player, EventData::PlayerJump(e))
+        }
+        abi::PLAYER_KICK => {
+            let e = record!(abi::PlayerKick);
+            (
+                e.player,
+                EventData::PlayerKick(unsafe { e.reason.as_slice() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::ADVANCEMENT_CRITERION => {
+            let e = record!(abi::AdvancementCriterion);
+            (
+                e.player,
+                EventData::AdvancementCriterion(
+                    unsafe { e.advancement.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.criterion.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::ADVANCEMENT_DONE => {
+            let e = record!(abi::AdvancementDone);
+            (
+                e.player,
+                EventData::AdvancementDone(
+                    unsafe { e.advancement.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::PLAYER_OPEN_SIGN => {
+            let e = record!(abi::PlayerOpenSign);
+            (e.player, EventData::PlayerOpenSign(e))
+        }
+        abi::PLAYER_ITEM_COOLDOWN => {
+            let e = record!(abi::PlayerItemCooldown);
+            (
+                e.player,
+                EventData::PlayerItemCooldown(
+                    e.item,
+                    e.ticks,
+                    unsafe { e.group.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::PLAYER_LEASH_ENTITY => {
+            let e = record!(abi::PlayerLeashEntity);
+            (e.player, EventData::PlayerLeashEntity(e))
+        }
+        abi::PLAYER_UNLEASH_ENTITY => {
+            let e = record!(abi::PlayerUnleashEntity);
+            (e.player, EventData::PlayerUnleashEntity(e))
+        }
+        abi::ENTITY_UNLEASH => (0, EventData::EntityUnleash(record!(abi::EntityUnleash))),
+        abi::ENTITY_POTION_EFFECT => (
+            0,
+            EventData::EntityPotionEffect(record!(abi::EntityPotionEffect)),
+        ),
+        abi::ENTITY_KNOCKBACK => (0, EventData::EntityKnockback(record!(abi::EntityKnockback))),
+        abi::ENTITY_DROP_ITEM => (0, EventData::EntityDropItem(record!(abi::EntityDropItem))),
+        abi::ENTITY_TOGGLE_GLIDE => (
+            0,
+            EventData::EntityToggleGlide(record!(abi::EntityToggleGlide)),
+        ),
+        abi::ENTITY_TOGGLE_SWIM => (
+            0,
+            EventData::EntityToggleSwim(record!(abi::EntityToggleSwim)),
+        ),
+        abi::ENTITY_INTERACT => (0, EventData::EntityInteract(record!(abi::EntityInteract))),
+        abi::PLAYER_ITEM_FRAME_CHANGE => {
+            let e = record!(abi::PlayerItemFrameChange);
+            (e.player, EventData::PlayerItemFrameChange(e))
+        }
+        abi::PLAYER_NAME_ENTITY => {
+            let e = record!(abi::PlayerNameEntity);
+            (
+                e.player,
+                EventData::PlayerNameEntity(
+                    e.entity,
+                    unsafe { e.name.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::PLAYER_RIPTIDE => {
+            let e = record!(abi::PlayerRiptide);
+            (e.player, EventData::PlayerRiptide(e))
+        }
+        abi::PLAYER_ELYTRA_BOOST => {
+            let e = record!(abi::PlayerElytraBoost);
+            (e.player, EventData::PlayerElytraBoost(e))
+        }
+        abi::PLAYER_ARMOR_CHANGE => {
+            let e = record!(abi::PlayerArmorChange);
+            (e.player, EventData::PlayerArmorChange(e))
+        }
+        abi::PLAYER_SET_SPAWN => {
+            let e = record!(abi::PlayerSetSpawn);
+            (e.player, EventData::PlayerSetSpawn(e))
+        }
+        abi::PLAYER_STOP_USING_ITEM => {
+            let e = record!(abi::PlayerStopUsingItem);
+            (e.player, EventData::PlayerStopUsingItem(e))
+        }
+        abi::POTION_SPLASH => (0, EventData::PotionSplash(record!(abi::PotionSplash))),
+        abi::LINGERING_POTION_SPLASH => (
+            0,
+            EventData::LingeringPotionSplash(record!(abi::LingeringPotionSplash)),
+        ),
+        abi::AREA_EFFECT_CLOUD_APPLY => (
+            0,
+            EventData::AreaEffectCloudApply(record!(abi::AreaEffectCloudApply)),
+        ),
+        abi::EXP_BOTTLE => (0, EventData::ExpBottle(record!(abi::ExpBottle))),
+        abi::FIREWORK_EXPLODE => (0, EventData::FireworkExplode(record!(abi::FireworkExplode))),
+        abi::ENTITY_PLACE => {
+            let e = record!(abi::EntityPlace);
+            (e.player, EventData::EntityPlace(e))
+        }
+        abi::SHEEP_DYE_WOOL => (0, EventData::SheepDyeWool(record!(abi::SheepDyeWool))),
+        abi::SHEEP_REGROW_WOOL => (0, EventData::SheepRegrowWool(record!(abi::SheepRegrowWool))),
+        abi::SLIME_SPLIT => (0, EventData::SlimeSplit(record!(abi::SlimeSplit))),
+        abi::CREEPER_POWER => (0, EventData::CreeperPower(record!(abi::CreeperPower))),
+        abi::PIG_ZAP => (0, EventData::PigZap(record!(abi::PigZap))),
+        abi::STRIDER_TEMPERATURE_CHANGE => (
+            0,
+            EventData::StriderTemperatureChange(record!(abi::StriderTemperatureChange)),
+        ),
+        abi::BAT_TOGGLE_SLEEP => (0, EventData::BatToggleSleep(record!(abi::BatToggleSleep))),
+        abi::PIGLIN_BARTER => (0, EventData::PiglinBarter(record!(abi::PiglinBarter))),
+        abi::VILLAGER_CAREER_CHANGE => (
+            0,
+            EventData::VillagerCareerChange(record!(abi::VillagerCareerChange)),
+        ),
+        abi::VILLAGER_ACQUIRE_TRADE => (
+            0,
+            EventData::VillagerAcquireTrade(record!(abi::VillagerAcquireTrade)),
+        ),
+        abi::VILLAGER_REPLENISH_TRADE => (
+            0,
+            EventData::VillagerReplenishTrade(record!(abi::VillagerReplenishTrade)),
+        ),
+        abi::HORSE_JUMP => (0, EventData::HorseJump(record!(abi::HorseJump))),
+        abi::ENTITY_ENTER_LOVE_MODE => (
+            0,
+            EventData::EntityEnterLoveMode(record!(abi::EntityEnterLoveMode)),
+        ),
+        abi::ENTITY_SPELL_CAST => (0, EventData::EntitySpellCast(record!(abi::EntitySpellCast))),
+        abi::PLAYER_CHANGED_MAIN_HAND => {
+            let e = record!(abi::PlayerChangedMainHand);
+            (e.player, EventData::PlayerChangedMainHand(e))
+        }
+        abi::PLAYER_READY_ARROW => {
+            let e = record!(abi::PlayerReadyArrow);
+            (e.player, EventData::PlayerReadyArrow(e))
+        }
+        abi::PLAYER_VELOCITY => {
+            let e = record!(abi::PlayerVelocity);
+            (e.player, EventData::PlayerVelocity(e))
+        }
+        abi::PLAYER_FLOWER_POT_MANIPULATE => {
+            let e = record!(abi::PlayerFlowerPotManipulate);
+            (e.player, EventData::PlayerFlowerPotManipulate(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))
@@ -955,7 +1694,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
     Ok(Event {
         network_reply,
         can_cancel: abi::cancellable(header.kind)
-            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0),
+            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0)
+            && !matches!(&data, EventData::PlayerFish(v) if v.state == abi::FISH_FAILED_ATTEMPT),
         player,
         data,
         cancelled: header.flags & abi::CANCELLED != 0,

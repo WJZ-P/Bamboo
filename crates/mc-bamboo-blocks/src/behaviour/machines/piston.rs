@@ -310,6 +310,19 @@ fn move_blocks(
     let to_push = resolver.to_push().to_vec();
     let to_destroy = resolver.to_destroy().to_vec();
     let push_direction = resolver.push_direction();
+    // 世界方块事件：拒绝时当作解析失败，伸出的活塞不动，往回拉的粘性活塞不带方块。
+    // World block event: a veto acts like a failed resolve.
+    if world.watches(crate::block_hooks::PISTON)
+        && world.vetoes(crate::block_hooks::BlockChange::Piston {
+            pos: piston_pos,
+            direction,
+            extending,
+            moved: &to_push,
+            destroyed: &to_destroy,
+        })
+    {
+        return false;
+    }
 
     // 官方先用 `deleteAfterMove` 记下这些格子原来的样子，换完方块后剩下的写成空气。
     // 遍历顺序是 `HashMap` 的桶顺序，见 [`DeleteAfterMove`]。

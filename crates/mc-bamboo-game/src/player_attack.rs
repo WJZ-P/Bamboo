@@ -1953,6 +1953,7 @@ fn land_attack(
                 &plan.held,
                 target.entity_type,
                 hits_player,
+                plan.source.attacker,
             );
         } else {
             push_sound(
@@ -2096,14 +2097,19 @@ fn finish_hit(
         && target.enemy.is_some()
         && let Some(player) = region.players.get_mut(&id)
     {
-        player.motion.delta.y = SMASH_IMPULSE_Y;
         player.motion.fall_distance = 0.0;
-        let movement = player.motion.delta;
-        let packet = encode_frames(&SetEntityMotion {
-            entity_id: id.0,
-            movement,
-        });
-        region.links.send_frames(id, &packet);
+        let movement = Vec3 {
+            y: SMASH_IMPULSE_Y,
+            ..player.motion.delta
+        };
+        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            player.motion.delta = movement;
+            let packet = encode_frames(&SetEntityMotion {
+                entity_id: id.0,
+                movement,
+            });
+            region.links.send_frames(id, &packet);
+        }
     }
     // 风爆 `wind_burst` 的 `pushFromExplosion` 在 `hurtEnemy` 之后：爆炸包发给 64 格内
     // 每名玩家（被推开的各带自己那份击退，客户端由它拿击退），攻击者再只改服务端速度，
@@ -2453,6 +2459,7 @@ fn do_sweep(
                 spec.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
     }
@@ -2752,19 +2759,41 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
 ///
 /// `ItemStack.getAttackAnimation()`: the `attack_animation` component, else
 /// `SwingAnimation.DEFAULT` (`whack`, duration 6).
-fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
-    if !held.is_empty()
-        && let Ok(patch) = ComponentPatch::from_opaque(held)
-        && let Some(ComponentValue::AttackAnimation(swing)) =
-            defaults::resolve(held.item, &patch, kinds::ATTACK_ANIMATION)
-    {
-        let animation = match swing.kind {
-            2 => SwingAnimationType::Stab,
-            _ => SwingAnimationType::Whack,
-        };
-        return (animation, swing.duration);
+pub(crate) fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
+    use mc_bamboo_protocol::components::{cursor::Cursor, value::SwingAnimation};
+    const DEFAULT: (SwingAnimationType, i32) = (SwingAnimationType::Whack, 6);
+    if held.is_empty() || held.removed.contains(&kinds::ATTACK_ANIMATION) {
+        return DEFAULT;
     }
-    (SwingAnimationType::Whack, 6)
+    // 挥空只读一个组件。逆序找最后一次写入，不解码整份物品补丁。
+    // Read only the last animation override without decoding the whole item patch.
+    let swing = if let Some((_, bytes)) = held
+        .added
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == kinds::ATTACK_ANIMATION)
+    {
+        let mut cursor = Cursor::new(bytes);
+        let Ok(value) = SwingAnimation::read(&mut cursor) else {
+            return DEFAULT;
+        };
+        if cursor.finish().is_err() {
+            return DEFAULT;
+        }
+        value
+    } else if let Some(ComponentValue::AttackAnimation(value)) =
+        defaults::of_item(held.item).get(kinds::ATTACK_ANIMATION)
+    {
+        *value
+    } else {
+        return DEFAULT;
+    };
+    let animation = match swing.kind {
+        0 => SwingAnimationType::None,
+        2 => SwingAnimationType::Stab,
+        _ => SwingAnimationType::Whack,
+    };
+    (animation, swing.duration)
 }
 
 /// `handlePlayerAction` STAB 分支的读玩家部分，也把 `PiercingWeapon.attack`
@@ -3131,6 +3160,7 @@ fn stab_hit(
             &setup.held,
             target.entity_type,
             target.is_player,
+            source.attacker,
         );
     }
     hit || setup.spec.deals_knockback
@@ -3187,7 +3217,14 @@ fn stab_vehicle(
         push_non_living(world, target.id, setup.knockback, setup.yaw);
     }
     if hurt {
-        post_attack_effects(world, target.id, &setup.held, target.entity_type, false);
+        post_attack_effects(
+            world,
+            target.id,
+            &setup.held,
+            target.entity_type,
+            false,
+            Some(attacker.0),
+        );
     }
     hurt || knockback
 }
@@ -3441,17 +3478,16 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
     // `LevelBasedValue`, widened to `double`.
     let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
     let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
-    let movement = {
-        let player = region.players.get_mut(&id).expect("玩家");
-        player.motion.delta = player.motion.delta.add(impulse);
-        player.motion.delta
-    };
-    // `ServerPlayer` 补发 `set_entity_motion`（`ApplyEntityImpulse` 同款）。
-    let packet = encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    region.links.send_frames(id, &packet);
+    let player = region.players.get_mut(&id).expect("玩家");
+    let movement = player.motion.delta.add(impulse);
+    if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+        player.motion.delta = movement;
+        let packet = encode_frames(&SetEntityMotion {
+            entity_id: id.0,
+            movement,
+        });
+        region.links.send_frames(id, &packet);
+    }
     // `change_item_damage`（1 点）和 `apply_exhaustion`（linear 4.0 / +4.0）。
     durability::run(region, id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
@@ -3938,6 +3974,7 @@ fn kinetic_stab_hit(
                 &setup.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
         return Some(magic);
@@ -5380,6 +5417,7 @@ mod tests {
                 &sword,
                 mc_bamboo_data::registries::entity_type::SPIDER,
                 false,
+                None,
             );
         }
 

@@ -63,22 +63,56 @@ pub(crate) fn on_cooldown(player: &crate::player::Player, stack: &ItemStack) -> 
 /// `UseCooldown.apply` after a successful `ItemStack.use`. Returns the packet
 /// `ServerItemCooldowns.onCooldownStarted` sends.
 pub(crate) fn apply_cooldown(
-    player: &mut crate::player::Player,
+    region: &mut Region,
+    id: PlayerId,
     stack: &ItemStack,
 ) -> Option<mc_bamboo_protocol::packet::play::Cooldown> {
+    let player = region.players.get_mut(&id)?;
     let (ticks, group) = use_cooldown(stack);
     if ticks <= 0 {
         return None;
     }
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let key = group.map_or(
-        crate::item_cooldowns::CooldownKey::Item(stack.item),
-        crate::item_cooldowns::CooldownKey::Group,
-    );
-    Some(mc_bamboo_protocol::packet::play::Cooldown {
-        group: key.group_name(),
-        duration: ticks,
-    })
+    Some(start_cooldown(
+        &region.extended_hooks,
+        &mut region.plugins,
+        region.global.time.0,
+        player,
+        stack.item,
+        group,
+        ticks,
+    ))
+}
+
+/// 三种入口共用同一组键。拒绝时回发旧的剩余时间以修正客户端预测。
+/// All sources share one key. On refusal correct prediction with the old time left.
+pub(crate) fn start_cooldown(
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &mut crate::player::Player,
+    item: i32,
+    group: Option<String>,
+    ticks: i32,
+) -> mc_bamboo_protocol::packet::play::Cooldown {
+    use crate::item_cooldowns::CooldownKey;
+    let name = group.map_or(CooldownKey::Item(item), CooldownKey::Group);
+    let group = match &name {
+        CooldownKey::Item(_) => None,
+        CooldownKey::Group(key) => Some(key.as_str()),
+    };
+    let key = name.group_name();
+    let duration = if hooks.contains(mc_bamboo_plugin::abi::PLAYER_ITEM_COOLDOWN)
+        && crate::plugin::refuses_cooldown(plugins, now, player, item, ticks, &key)
+    {
+        player.cooldowns.remaining(item, group)
+    } else {
+        player.cooldowns.add(item, group, ticks);
+        ticks
+    };
+    mc_bamboo_protocol::packet::play::Cooldown {
+        group: key,
+        duration,
+    }
 }
 
 /// 玩家扔出一枚珍珠，注册到他的 `enderPearls` 集合里。

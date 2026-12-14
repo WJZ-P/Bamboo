@@ -26,6 +26,7 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityUid, GroundItem,
         ctx::{BlockView, Command, EntityCtx},
+        hooks::{self, EntityEvent, Subject},
         mob::{DamageKind, DamageSource, motion::Splash},
     },
     fluid::Fluid,
@@ -275,9 +276,22 @@ impl Entity {
         if let Some(splash) = splash {
             me.play_splash(ctx, splash);
         }
-        let expired = me.ground().is_some_and(|item| item.age >= LIFETIME);
-        if expired {
-            me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
+        if let Some(item) = me.ground()
+            && item.age >= LIFETIME
+        {
+            if hooks::active(hooks::ITEM_DESPAWN)
+                && !me.removed
+                && hooks::detached(
+                    Subject::of(me, registries::entity_type::ITEM),
+                    EntityEvent::ItemDespawn(&item.stack),
+                )
+            {
+                if let Some(item) = me.ground_mut() {
+                    item.age = 0;
+                }
+            } else {
+                me.discard_with_reason(hooks::RemoveReason::Despawn);
+            }
         }
     }
 
@@ -478,6 +492,19 @@ impl Entity {
             return;
         }
         let merge_into_other = theirs.stack.count >= mine.stack.count;
+        if hooks::active(hooks::ITEM_MERGE) {
+            let (from, to, stack, target_count) = if merge_into_other {
+                (&*me, other_id, &mine.stack, theirs.stack.count)
+            } else {
+                (&other, me.id, &theirs.stack, mine.stack.count)
+            };
+            if hooks::detached(
+                Subject::of(from, registries::entity_type::ITEM),
+                EntityEvent::ItemMerge(to, stack, target_count),
+            ) {
+                return;
+            }
+        }
         if merge_into_other {
             let mut to_stack = theirs.stack.clone();
             let mut from_stack = mine.stack.clone();
@@ -535,11 +562,8 @@ impl Entity {
     ///
     /// Returns whether the lightning damage hit; the caller then posts `ENTITY_DAMAGE`
     /// (lightning damage has no source entity).
-    pub(crate) fn thunder_hit_item(&mut self) -> bool {
-        self.remaining_fire_ticks = self.remaining_fire_ticks.wrapping_add(1);
-        if self.remaining_fire_ticks == 0 {
-            self.ignite_for_seconds(8.0);
-        }
+    pub(crate) fn thunder_hit_item(&mut self, bolt: EntityUid) -> bool {
+        super::lightning::apply_thunder_fire(self, bolt);
         self.hurt_item(DamageKind::LightningBolt, 5.0, false)
     }
 
@@ -558,13 +582,6 @@ impl Entity {
         if hurt && (self.ground().is_some_and(|item| item.health <= 0) || self.tick_count % 10 == 0)
         {
             super::ctx::lava_hurt_sound(self, ctx);
-        }
-    }
-
-    fn ignite_for_seconds(&mut self, seconds: f32) {
-        let ticks = mth::floor(f64::from(seconds * 20.0));
-        if self.remaining_fire_ticks < ticks {
-            self.remaining_fire_ticks = ticks;
         }
     }
 
@@ -1259,6 +1276,45 @@ impl World<'_> {
         };
         let id = self.spawn_dropped_item(spawn, stack, true, 0);
         self.with_entity_mut(id, &mut |entity| entity.delta = velocity);
+    }
+
+    pub(crate) fn drop_from_entity(
+        &mut self,
+        source: &super::Entity,
+        position: Vec3,
+        stack: ItemStack,
+    ) -> Option<i32> {
+        let source = self.drop_source(|| super::hooks::drop_subject(source));
+        self.drop_from_snapshot(source, position, stack)
+    }
+
+    // 载具、坐垫在生成物品前已经离表，只有监听时才提前保存身份。
+    // Vehicles and cushions leave the table before the drop. Snapshot only if observed.
+    #[inline]
+    pub(crate) fn drop_source(
+        &self,
+        source: impl FnOnce() -> super::hooks::Subject,
+    ) -> Option<super::hooks::Subject> {
+        (self.level().entity_hooks().mask & super::hooks::DROP_ITEM != 0).then(source)
+    }
+
+    #[inline]
+    pub(crate) fn drop_from_snapshot(
+        &mut self,
+        source: Option<super::hooks::Subject>,
+        position: Vec3,
+        stack: ItemStack,
+    ) -> Option<i32> {
+        if let Some(source) = source
+            && !stack.is_empty()
+            && self
+                .level()
+                .entity_hooks()
+                .notify(source, super::hooks::EntityEvent::DropItem(&stack))
+        {
+            return None;
+        }
+        self.spawn_at_location(position, stack)
     }
 
     /// `Entity.spawnAtLocation`：用物品自己的随机速度，拾取延迟 10。

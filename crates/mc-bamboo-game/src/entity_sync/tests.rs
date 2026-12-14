@@ -1377,6 +1377,36 @@ fn punch_swings_the_main_hand_for_viewers_only() {
 }
 
 #[test]
+fn punch_reads_only_the_main_hand_attack_animation_and_preserves_its_duration() {
+    use mc_bamboo_data::{items, registries::data_component_type as kinds};
+    let mut stage = Stage::at(POSITION);
+    let hand = stage.player().inventory.hand_slot(Hand::Main);
+    let mut punch = |held: ItemStack, bytes: &str| {
+        stage.player().inventory.slots[hand] = held;
+        stage.player().attack_strength_ticker = 14;
+        on_punch(&mut stage.region, STEVE);
+        assert_eq!(stage.player().attack_strength_ticker, 0);
+        assert_eq!(
+            stage.flush_watcher(),
+            [frame(clientbound::SWING_ANIMATION, bytes)]
+        );
+        assert!(stage.flush_own().is_empty());
+    };
+    let mut spear = ItemStack::new(items::IRON_SPEAR, 1);
+    punch(spear.clone(), "07 00 02 13");
+    spear.removed.push(kinds::ATTACK_ANIMATION);
+    punch(spear, "07 00 01 06");
+    let mut held = ItemStack::new(items::STONE, 1);
+    held.added.push((kinds::INTERACT_ANIMATION, vec![1, 7]));
+    held.added.push((kinds::ATTACK_ANIMATION, vec![2, 0x82, 1]));
+    punch(held.clone(), "07 00 02 82 01");
+    held.added[1].1 = vec![0, 8];
+    punch(held.clone(), "07 00 00 08");
+    held.added[1].1 = vec![1, 0x80];
+    punch(held, "07 00 01 06");
+}
+
+#[test]
 fn placing_with_the_off_hand_swings_that_hand() {
     let mut stage = Stage::at(POSITION);
 

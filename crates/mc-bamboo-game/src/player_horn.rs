@@ -23,7 +23,7 @@ use mc_bamboo_data::{items, registries::data_component_type, sounds};
 use mc_bamboo_protocol::{
     components::{ComponentValue, cursor::Holder, defaults},
     item::ItemStack,
-    packet::play::{Cooldown, SoundEntity},
+    packet::play::SoundEntity,
 };
 
 use crate::{inbound::PlayerId, links::encode_frames, region::Region};
@@ -227,18 +227,16 @@ fn add_cooldown(region: &mut Region, id: PlayerId, stack: &ItemStack, ticks: i32
         return;
     };
     let (_, group) = crate::ender_pearl::use_cooldown(stack);
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let key = group.map_or(
-        crate::item_cooldowns::CooldownKey::Item(stack.item),
-        crate::item_cooldowns::CooldownKey::Group,
+    let packet = crate::ender_pearl::start_cooldown(
+        &region.extended_hooks,
+        &mut region.plugins,
+        region.global.time.0,
+        player,
+        stack.item,
+        group,
+        ticks,
     );
-    region.links.send(
-        id,
-        &Cooldown {
-            group: key.group_name(),
-            duration: ticks,
-        },
-    );
+    region.links.send(id, &packet);
 }
 
 /// 这件物品的使用是不是走山羊角的收尾（不吃、不消耗）。

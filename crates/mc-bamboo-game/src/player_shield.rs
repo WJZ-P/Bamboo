@@ -23,7 +23,7 @@ use mc_bamboo_core::{Hand, Vec3};
 use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{Cooldown, EntityEvent, GameMode, Sound},
+    packet::play::{EntityEvent, GameMode, Sound},
 };
 
 use crate::{
@@ -186,21 +186,25 @@ fn hurt_blocking_item(
     if damage <= 0 || player.game_mode == GameMode::Creative {
         return;
     }
-    let before = mc_bamboo_blocks::durability::damage_of(&player.inventory.slots[slot]);
-    let mut stack = player.inventory.slots[slot].clone();
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(
-        &mut stack,
+    let equipment = match hand {
+        Hand::Main => mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+        Hand::Off => mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand,
+    };
+    let spent = crate::durability::hurt_equipped(
+        player,
+        equipment,
         damage,
-        parts.level_random.source(),
+        None,
+        parts.level_random,
+        *parts.hook_mask,
+        parts.plugins,
     );
-    let after = mc_bamboo_blocks::durability::damage_of(&stack);
-    if stack.count <= 0 {
-        stack = ItemStack::empty();
+    if player.inventory.slots[slot].count <= 0 {
+        player.inventory.slots[slot] = ItemStack::empty();
     }
-    player.inventory.slots[slot] = stack;
     // `ItemStack.applyDamage` 每次耐久变化都触发 ITEM_DURABILITY_CHANGED。
     // `ItemStack.applyDamage` fires ITEM_DURABILITY_CHANGED on every change.
-    if let (Some(before), Some(after)) = (before, after)
+    if let Some(mc_bamboo_blocks::durability::EquipmentDamage { before, after, .. }) = spent
         && after != before
         && let Some(events) = parts.pending_triggers.as_deref_mut()
     {
@@ -217,7 +221,7 @@ fn hurt_blocking_item(
             }),
         });
     }
-    if broke {
+    if spent.is_some_and(|s| s.broke) {
         let event = match hand {
             Hand::Main => BREAK_MAIN_HAND,
             Hand::Off => BREAK_OFF_HAND,
@@ -306,15 +310,32 @@ fn disable(
     };
     let stack = player.inventory.held(hand).clone();
     let (_, group) = crate::ender_pearl::use_cooldown(&stack);
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let group = group
-        .map_or(
-            crate::item_cooldowns::CooldownKey::Item(stack.item),
-            crate::item_cooldowns::CooldownKey::Group,
-        )
-        .group_name();
+    let packet = crate::ender_pearl::start_cooldown(
+        parts.extended_hooks,
+        parts.plugins,
+        *parts.now,
+        player,
+        stack.item,
+        group,
+        ticks,
+    );
     // `LivingEntity.stopUsingItem`。
-    let was_using = player.weapon_use.take().is_some();
+    let using = player.weapon_use.take();
+    if parts
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+        && let Some(using) = &using
+    {
+        crate::plugin::stopped_using(
+            parts.plugins,
+            *parts.now,
+            player,
+            using.hand,
+            using.item,
+            using.time_held(),
+        );
+    }
+    let was_using = using.is_some();
     player.sync.metadata_dirty = true;
     let position = player.position();
     if was_using
@@ -328,13 +349,7 @@ fn disable(
             context,
         );
     }
-    parts.links.send(
-        id,
-        &Cooldown {
-            group,
-            duration: ticks,
-        },
-    );
+    parts.links.send(id, &packet);
     if let Some(sound) = &component.disabled_sound {
         let pitch = 0.8 + parts.level_random.source().next_float() * 0.4;
         play_sound(parts, sound, position, 0.8, pitch);

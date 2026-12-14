@@ -1660,7 +1660,26 @@ pub(crate) fn on_place_recipe(
     if !known || mc_bamboo_recipes::placement(recipe).is_impossible_to_place() {
         return;
     }
-    if open.is_some() {
+    let in_menu = open.is_some();
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::RECIPE_BOOK_CLICK) != 0
+        && open.is_none_or(|menu| {
+            menu.station
+                .as_ref()
+                .is_some_and(|station| station.is_recipe_book_menu())
+        })
+        && crate::plugin::recipe_book_click(
+            region,
+            id,
+            container_id,
+            display,
+            recipe.id,
+            use_max_items,
+        )
+    {
+        resend_current_menu(region, id);
+        return;
+    }
+    if in_menu {
         station::place_in_menu(region, id, recipe, entry.display_bytes(), use_max_items);
     } else {
         station::place_in_inventory(region, id, recipe, entry.display_bytes(), use_max_items);
@@ -2133,6 +2152,11 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     if drag_end {
         station::reset_drag(region, id);
     }
+    resend_current_menu(region, id);
+    true
+}
+
+fn resend_current_menu(region: &mut Region, id: PlayerId) {
     if let Some(mut menu) = region.menus.remove(&id) {
         if let Some(s) = &mut menu.station {
             station::resend(region, id, s);
@@ -2143,7 +2167,6 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     } else {
         station::resend_inventory(region, id);
     }
-    true
 }
 
 /// 通用点击（箱子 / 工作站 / 商人菜单的付款格和玩家物品栏）。
@@ -2255,19 +2278,42 @@ fn on_click_default_with_maps(
                 packet.input,
             );
         };
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0 {
+        let check_drops = region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0;
+        let merchant = menu
+            .merchant
+            .as_ref()
+            .filter(|_| region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TRADE) != 0)
+            .map(|state| state.villager);
+        if check_drops || merchant.is_some() {
             let mut next_menu = menu.clone();
             let mut next_inventory = player.inventory.clone();
             apply(&mut next_menu, &mut next_inventory);
-            if thrown.iter().any(|s| {
-                crate::plugin::drop_stack(
+            if let Some(villager) = merchant
+                && crate::plugin::rejects_trades(
                     &mut region.plugins,
                     region.global.time.0,
                     player,
-                    s.item,
-                    s.count,
+                    villager,
+                    &offers,
+                    &uses_before,
                 )
-            }) {
+            {
+                broadcast_full_state(region, id, &mut menu);
+                crate::merchant::send_offers(region, id, &menu);
+                region.menus.insert(id, menu);
+                return;
+            }
+            if check_drops
+                && thrown.iter().any(|s| {
+                    crate::plugin::drop_stack(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        s.item,
+                        s.count,
+                    )
+                })
+            {
                 broadcast_full_state(region, id, &mut menu);
                 region.menus.insert(id, menu);
                 return;
@@ -2388,7 +2434,7 @@ fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
 }
 
 /// 官方 `broadcastFullState`：每个槽都当成变了，打包成一个 `container_set_content`。
-fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
+pub(crate) fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
     let items = network_slots(region, id, menu);
     let state_id = menu.take_full_state(&items);
     region.links.send(

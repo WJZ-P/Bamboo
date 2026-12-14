@@ -743,7 +743,7 @@ pub fn replay_orb_pickup(
                 take_count += 1;
                 let mut changed = Vec::new();
                 let points =
-                    experience_pickup::repair_player_items(&mut player, value, &mut changed);
+                    experience_pickup::repair_player_items(&mut player, value, &mut changed, None);
                 if points > 0 {
                     player.give_experience_points(points);
                 }

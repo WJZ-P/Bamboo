@@ -135,6 +135,9 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
         mob.needs_sync = true;
     });
     // `addFreshEntityWithPassengers`。
+    if world.refuses_placement(ctx.actor.uid, &entity) {
+        return InteractionResult::Fail;
+    }
     let uid = world.add_prepared_entity(entity);
     world.finish_jockeys(uid);
     // `playSound(ARMOR_STAND_PLACE, BLOCKS, 0.75, 0.8)`，玩家自己也听得到。

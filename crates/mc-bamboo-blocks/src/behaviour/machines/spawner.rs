@@ -484,6 +484,13 @@ impl BaseSpawner {
                     continue;
                 }
             }
+            // 世界方块事件（Paper 的 `SpawnerSpawnEvent`）拒绝时这一只不刷，接着试下一只；
+            // 没刷成的轮次不重置延时，和官方没刷成时一样。
+            // A vetoed spawn (Paper's `SpawnerSpawnEvent`) skips this mob; a round that spawns
+            // nothing keeps its delay, as vanilla does.
+            if world.vetoes_spawner_spawn(pos, &entity, false) {
+                continue;
+            }
             // 只有 `id` 时跑 `finalizeSpawn`；普通刷怪笼不标持久、不套装备表。
             // 与试炼刷怪笼共用 World 层的提交路径（`finalize` / `add` / `finish_jockeys`）。
             // Shared commit path with the trial spawner (`finalize` / `add` / jockeys).

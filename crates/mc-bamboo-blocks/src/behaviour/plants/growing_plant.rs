@@ -217,9 +217,18 @@ fn pick_berries(
     world: &mut World,
     pos: BlockPos,
     source: crate::entity::EntityUid,
+    hand: mc_bamboo_core::Hand,
 ) -> InteractionResult {
     if state.try_get(BERRIES) != Some(true) {
         return InteractionResult::Pass;
+    }
+    // `dropFromBlockInteractLootTable(harvest/cave_vine)`：先掉发光浆果。这里只有玩家来摘
+    // （狐狸走自己的命令），世界方块事件拒绝时照 Paper 什么都不做，仍算成功。
+    //
+    // Drop the glow berries first. Only players reach here (foxes use their own command); a
+    // refusing listener leaves everything as is, still a success as in Paper.
+    if !world.harvest("minecraft:harvest/cave_vine", state, pos, source, hand) {
+        return InteractionResult::Success;
     }
     // `CaveVines.use` 摘果子前取一个音高，`Mth.randomBetween` 只用一个 `nextFloat`。
     // 它乘的是 `max - min`，和手写的 0.4 差最后一位。
@@ -290,7 +299,7 @@ impl Behaviour for GrowingPlantHead {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid, ctx.hand)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
@@ -308,7 +317,9 @@ impl Behaviour for GrowingPlantHead {
         let growth_pos = pos.relative(growth_direction(block));
         if can_grow_into(state, world.block_state(growth_pos)) {
             let grown = grow_into_state(state, world);
-            world.set_block_and_update(growth_pos, grown);
+            if !world.vetoes_grow(growth_pos, grown) {
+                world.set_block_and_update(growth_pos, grown);
+            }
         }
     }
 
@@ -402,7 +413,7 @@ impl Behaviour for GrowingPlantBody {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid, ctx.hand)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {

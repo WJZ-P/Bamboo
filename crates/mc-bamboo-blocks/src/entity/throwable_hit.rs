@@ -205,6 +205,7 @@ pub(crate) fn hit_block_as_of(
     position: Vec3,
 ) {
     let projectile = ProjectileHit {
+        entity: me.id,
         entity_type: me.kind.entity_type(),
         on_fire: me.remaining_fire_ticks > 0 && !matches!(me.kind, EntityKind::ShulkerBullet(_)),
         owner,

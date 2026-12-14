@@ -1096,7 +1096,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             min.to_bits().hash(&mut hasher);
             max.to_bits().hash(&mut hasher);
         }
-        Effect::LightningFirePlayer { target } => target.hash(&mut hasher),
+        Effect::LightningFirePlayer { target, bolt } => (target, bolt).hash(&mut hasher),
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);
             ticks.hash(&mut hasher);
@@ -2168,6 +2168,17 @@ impl LevelEntities for Recording<'_> {
         self.level.for_each_entity_of_types_in(area, types, visit);
     }
 
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        self.note_entities(8);
+        self.write(Write::Effect(stable_hash(&(8_u8, entity.id))));
+        self.level.remove_computed_entity(entity);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.note_entities(15);
+        self.level.keep_final_entity_events(entity);
+    }
+
     fn keep_departed_mob_events(&mut self, entity: &Entity) {
         self.note_entities(15);
         self.level.keep_departed_mob_events(entity);
@@ -2554,6 +2565,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn known_container(&self, pos: BlockPos) -> bool {
+        let value = self.level.known_container(pos);
+        self.fact(Some(pos), 47, value);
+        value
+    }
+
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
         let before = self.level.slots_at(pos);
         let applied = self.level.with_container(pos, f);
@@ -2733,6 +2750,18 @@ impl Level for Recording<'_> {
         self.read(Some(pos), K_DROPS, (1_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
+    }
+
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .block_interact_loot(table, state, pos, interacting)
     }
 
     fn brush_loot(
@@ -3385,6 +3414,15 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn trial_spawner_reward_items(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.trial_spawner_reward_items(pos, loot_table)
+    }
+
     fn trial_spawner_dispensing(
         &mut self,
         pos: BlockPos,
@@ -3765,9 +3803,9 @@ impl Level for Recording<'_> {
         self.level.ignite_player_now(target, ticks)
     }
 
-    fn lightning_fire_player_now(&mut self, target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, target: EntityUid, bolt: EntityUid) -> bool {
         self.note_entities(45);
-        self.level.lightning_fire_player_now(target)
+        self.level.lightning_fire_player_now(target, bolt)
     }
 
     fn give_player_effect_now(
@@ -4252,6 +4290,16 @@ pub(crate) mod forwarding_tests {
                 "{impl_header} falls back to the trait default for {missing:?}"
             );
         }
+    }
+
+    #[test]
+    fn recording_reports_known_containers_without_opening_them() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(3, 64, 2);
+        level.set_container(pos, vec![ItemStack::empty(); 27]);
+        let recording = Recording::new(&mut level);
+        assert!(recording.known_container(pos));
+        assert!(!recording.known_container(pos.above()));
     }
 
     /// 游戏层覆盖过的值穿过录制包装原样到达方块逻辑：天色、时钟、监守者警告。以前这三个

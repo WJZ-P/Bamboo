@@ -62,7 +62,18 @@ impl Behaviour for Beehive {
             // `releaseBeesAndResetHoneyLevel` (which here only clears the honey). A glass bottle
             // drops no honeycomb: record the bottle exchange, then play the fill sound and clear.
             if ctx.item == items::SHEARS {
-                world.pop_resource(pos, ItemStack::new(items::HONEYCOMB, 3));
+                // 世界方块事件（Paper 的 `PlayerHarvestBlockEvent`）可以改或清空蜜脾；拒绝时
+                // 什么都不做（不出声、不扣耐久、蜜不清零），仍算成功。没人听时只测一位。
+                //
+                // The world block event may edit or clear the honeycomb; a refusal does nothing
+                // at all and still succeeds. Unheard it costs one bit test.
+                let mut combs = vec![ItemStack::new(items::HONEYCOMB, 3)];
+                if world.vetoes_harvest(ctx.actor.uid, pos, state, ctx.hand, &mut combs) {
+                    return InteractionResult::Success;
+                }
+                for stack in combs {
+                    world.pop_resource(pos, stack);
+                }
                 world.play_sound(
                     ctx.actor.position,
                     sound_event("minecraft:block.beehive.shear"),

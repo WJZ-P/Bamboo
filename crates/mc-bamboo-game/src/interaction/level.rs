@@ -44,7 +44,8 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
-    pub(crate) hook_mask: &'a u64,
+    pub(crate) hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
@@ -261,6 +262,7 @@ impl RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -923,46 +925,21 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
-            return false;
-        };
-        let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-        let mut params = mc_bamboo_loot::LootParams::new(0.0);
-        params.level = Some(&level);
-        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
-        // 走表的 `random_sequence`，不消耗 `level.random`。
-        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
-        // `random_sequence` instead of consuming `level.random`.
-        let Ok(stacks) = table.get_random_items_with_seed(
-            &params,
-            0,
-            Some(self.loot_sequences),
-            self.random.source(),
-        ) else {
+        let Some(stacks) = self.trial_spawner_reward_items(pos, loot_table) else {
             return false;
         };
         if stacks.is_empty() {
             return false;
         }
         for stack in stacks {
-            let stack = crate::loot_stacks::loot_stack(&stack);
             // `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, atBottomCenterOf(pos).relative(UP, 1.2))`。
             let position = Vec3::new(
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 1.2 - 0.125,
                 f64::from(pos.z) + 0.5,
             );
-            let random = self.random.source();
-            // `spawnItem` 先取 `g = nextDouble * 0.1 + 0.2`，UP 方向 stepX/stepZ 是 0，
-            // 这个值用不上但取数仍要发生。
-            let _g = random.next_double() * 0.1 + 0.2;
-            let spread = 0.017_227_5 * 2.0;
-            let velocity = Vec3::new(
-                random.triangle(0.0, spread),
-                random.triangle(0.2, spread),
-                random.triangle(0.0, spread),
-            );
+            let velocity =
+                mc_bamboo_blocks::behaviour::trial_spawner::reward_velocity(self.random.source());
             let uid = mc_bamboo_blocks::level::LevelEntities::spawn_entity(
                 self,
                 mc_bamboo_blocks::entity::Entity::ground_item(position, stack),
@@ -972,6 +949,28 @@ impl Level for RegionLevel<'_> {
             });
         }
         true
+    }
+
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
+            return None;
+        };
+        let level =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
+        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
+        // 走表的 `random_sequence`，不消耗 `level.random`。
+        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
+        // `random_sequence` instead of consuming `level.random`.
+        let stacks = table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .ok()?;
+        Some(stacks.iter().map(crate::loot_stacks::loot_stack).collect())
     }
 
     fn vault_players(&self, pos: BlockPos, range: f64) -> Vec<[u8; 16]> {
@@ -1030,6 +1029,58 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
+    }
+
+    /// `Block.dropFromBlockInteractLootTable`：`block_interact` 参数集，没有工具，
+    /// `getRandomItems(params)` 走表自己的随机序列。
+    ///
+    /// The `block_interact` parameter set without a tool; the table's own random sequence.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
+        let interacting = interacting
+            .and_then(|uid| self.players.get(&PlayerId(uid)))
+            .map(|p| player_loot_view(&self.chunks, self.block_entities, p));
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            block_entity,
+            interacting_entity: interacting,
+            ..Default::default()
+        };
+        match table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(self.loot_sequences),
+            self.random.source(),
+        ) {
+            Ok(stacks) => stacks.iter().map(crate::loot_stacks::loot_stack).collect(),
+            Err(error) => {
+                tracing::debug!(%error, "skipping block interact loot");
+                Vec::new()
+            }
+        }
     }
 
     fn brush_loot(
@@ -1621,6 +1672,7 @@ impl Level for RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1666,6 +1718,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1709,6 +1762,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1800,12 +1854,16 @@ impl Level for RegionLevel<'_> {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         if self.player_side.is_none() {
             return false;
         }
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
-            crate::player_environment::lightning_fire(player);
+            crate::player_environment::lightning_fire(player, &self.entities.hooks, bolt);
         }
         true
     }
@@ -1822,6 +1880,7 @@ impl Level for RegionLevel<'_> {
             return false;
         }
         crate::player_effects::give_in(
+            &self.entities.hooks,
             self.players.players_mut(),
             side.links,
             PlayerId(target),
@@ -1907,6 +1966,20 @@ impl Level for RegionLevel<'_> {
     /// `BiomeManager.getNoiseBiomeAtPosition(pos)`: the quart containing the cell.
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         self.biomes().noise_biome_at(pos) as i32
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        matches!(
+            crate::container::kind_in(&self.chunks, pos),
+            Some(
+                ContainerKind::Chest
+                    | ContainerKind::ShulkerBox
+                    | ContainerKind::Barrel
+                    | ContainerKind::Hopper
+                    | ContainerKind::Dropper
+                    | ContainerKind::Dispenser
+            )
+        )
     }
 
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`

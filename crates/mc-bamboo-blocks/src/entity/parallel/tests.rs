@@ -4,6 +4,7 @@ use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
 mod batch_view;
+mod ordered_damage;
 mod shared_pickup;
 
 use crate::{

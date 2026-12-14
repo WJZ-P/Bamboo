@@ -35,7 +35,9 @@ fn ignite_above(world: &mut World, pos: BlockPos, passes: i32) {
         if state.is_air() {
             if has_flammable_neighbours(world, test) {
                 let fire = fire::state_at(world, test);
-                world.set_block_and_update(test, fire);
+                if !vetoed(world, pos, test, fire) {
+                    world.set_block_and_update(test, fire);
+                }
                 return;
             }
         } else if state.is_tagged(block_tags::BLOCKS_LAVA_FIRE_SPREAD) {
@@ -54,9 +56,26 @@ fn ignite_beside(world: &mut World, pos: BlockPos) {
         if world.is_empty_block(test.above()) && is_flammable(world, test) {
             // 官方按下面这一格算火的状态，不是按点火的那一格。
             let fire = fire::state_at(world, test);
-            world.set_block_and_update(test.above(), fire);
+            if !vetoed(world, pos, test.above(), fire) {
+                world.set_block_and_update(test.above(), fire);
+            }
         }
     }
+}
+
+/// 岩浆点火之前问世界方块事件（`FireSpread`，火源格是岩浆）；拒绝时这一格不点，
+/// 其余流程照走。
+///
+/// Ask the world block event (`FireSpread`, sourced at the lava) before igniting; a veto
+/// skips this cell only.
+fn vetoed(world: &World, lava: BlockPos, target: BlockPos, fire: BlockState) -> bool {
+    world.watches(crate::block_hooks::IGNITE)
+        && world.vetoes(crate::block_hooks::BlockChange::Ignite {
+            fire: lava,
+            pos: target,
+            previous: world.block_state(target),
+            proposed: fire,
+        })
 }
 
 /// `pos.offset(nextInt(3) - 1, dy, nextInt(3) - 1)`，先取 x 再取 z。

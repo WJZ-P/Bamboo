@@ -833,6 +833,10 @@ pub trait LevelEntities {
         _sections: std::collections::HashSet<(i32, i32, i32)>,
     ) {
     }
+    /// 发布时移除算阶段丢弃的行。 / Detach a computed discard at publication.
+    fn remove_computed_entity(&mut self, entity: &Entity);
+    /// 末次命令后通知一次并保存同步事件。 / Report removal once and save packets after the last command.
+    fn keep_final_entity_events(&mut self, entity: &Entity);
 }
 
 /// 用一整张 [`EntityStore`] 存实体的世界。实现它就自动得到 [`LevelEntities`]。
@@ -964,6 +968,19 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
     fn keep_departed_mob_events(&mut self, entity: &crate::entity::Entity) {
         self.entities_table_mut().keep_departed_events(entity);
+    }
+
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        if let Some(public) = self.entities_table().public_at(entity.id) {
+            self.mark_chunk_dirty(public.chunk_position());
+        }
+        self.entities_table_mut()
+            .remove_without_notification(entity.id);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.entities_table().notify_removed(entity);
+        self.entities_table_mut().keep_departed_packets(entity);
     }
 
     fn discard_entity(&mut self, uid: EntityUid) -> bool {
@@ -1636,6 +1653,12 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 不打开物品栏就能确认的普通容器。返回假时仍需按原规则查找。
+    /// A regular container known without opening it. False still needs normal lookup.
+    fn known_container(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// 这一格的物品栏，对应官方的 `getBlockContainer`（摆在方块里的那个）。
     ///
     /// 双箱已经按官方 `CompoundContainer` 的顺序合并成一张表。这一格不是容器方块时
@@ -1827,6 +1850,24 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// `Block.dropFromBlockInteractLootTable` 的求值部分：按 `block_interact` 参数集（方块中心、
+    /// 状态、可选的方块实体和交互实体，没有工具）求一张表，走表自己的随机序列。缺省没有
+    /// 收获物，和对拍里清空的表一致。
+    ///
+    /// The evaluation part of `Block.dropFromBlockInteractLootTable` with the `block_interact`
+    /// parameters (centre, state, optional block entity and interacting entity, no tool), using
+    /// the table's random sequence. No items by default, matching the oracle's emptied tables.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        let _ = (table, state, pos, interacting);
+        Vec::new()
+    }
+
     /// 求值一张考古战利品表，返回第一个物品堆。
     /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(
@@ -2012,6 +2053,19 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 默认不弹。
     fn trial_spawner_eject_reward(&mut self, _pos: BlockPos, _loot_table: &str) -> bool {
         false
+    }
+
+    /// [`Self::trial_spawner_eject_reward`] 的战利品部分：只算出要弹的物品，不生成实体。
+    /// 表不存在时是 `None`。世界方块事件有人听时由 [`World`] 自己生成实体。
+    ///
+    /// The loot half of [`Self::trial_spawner_eject_reward`]: the items only, no entities.
+    /// `None` when the table is missing. With a world block listener [`World`] spawns them.
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        _loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        None
     }
 
     /// `TrialSpawnerStateData.getDispensingItems`：按战利品表和 lowResolutionPosition
@@ -2516,7 +2570,7 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Entity.thunderHit` 写玩家火刻。返回 `false` 时改由游戏层落地。
     ///
     /// Update a player's fire timer for `Entity.thunderHit`. Returns `false` to defer to the game layer.
-    fn lightning_fire_player_now(&mut self, _target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, _target: EntityUid, _bolt: EntityUid) -> bool {
         false
     }
 
@@ -4153,7 +4207,7 @@ pub enum Effect {
     /// `Zombie.doHurtTarget` 的着火传染打到玩家：`igniteForTicks(ticks)`。
     IgnitePlayer { target: EntityUid, ticks: i32 },
     /// 闪电命中玩家的火刻更新。 / Fire timer update from a lightning hit on a player.
-    LightningFirePlayer { target: EntityUid },
+    LightningFirePlayer { target: EntityUid, bolt: EntityUid },
     /// 药水箭 / 光灵箭命中玩家：`LivingEntity.addEffect`。瞬间效果由游戏层当场结算。
     ///
     /// A tipped or spectral arrow hit a player: `LivingEntity.addEffect`.

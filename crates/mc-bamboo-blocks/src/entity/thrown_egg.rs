@@ -859,6 +859,16 @@ fn experience_bottle_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit)
         }
         None => me.delta.scale(-1.0),
     };
+    use super::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::BOTTLE != 0
+        && hooks.notify(
+            Subject::of(me, me.kind.entity_type()),
+            EntityEvent::Bottle(amount),
+        )
+    {
+        return;
+    }
     super::orb::award_with_direction(world, hit.location, direction, amount);
 }
 
@@ -1014,3 +1024,48 @@ pub(crate) fn take_cracked(egg: &mut ThrownEgg) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn landing_veto_keeps_bottle_effects_without_orbs() {
+    use crate::entity::hooks::{BOTTLE, testing};
+    let mut level = crate::testing::TestLevel::new();
+    let sink = testing::listen(&mut level, BOTTLE, true);
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let shot = EggShot {
+        position: Vec3::default(),
+        direction: Vec3::new(0., -1., 0.),
+        power: 1.,
+        uncertainty: 0.,
+        projectile: ThrowableKind::ExperienceBottle,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(mc_bamboo_data::items::EXPERIENCE_BOTTLE, 1),
+    };
+    let mut bottle = Entity::thrown_egg(&shot);
+    impact(
+        &mut bottle,
+        &mut world,
+        EggHit {
+            target: EggTarget::Block,
+            location: Vec3::default(),
+            block: None,
+        },
+    );
+    assert!(bottle.removed);
+    assert_eq!(testing::seen(&sink), ["bottle"]);
+    assert!(world.entity_ids().is_empty());
+    let events: Vec<_> = world
+        .drain_effects()
+        .iter()
+        .filter_map(|e| {
+            if let crate::Effect::LevelEvent { event, .. } = e {
+                Some(*event)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(events, [2002, 1053]);
+}

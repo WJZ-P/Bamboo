@@ -125,7 +125,12 @@ pub(crate) fn stop_using_item(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        if let Some(using) = player.use_item.take() {
+        if let Some(using) = take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        ) {
             player.sync.metadata_dirty = true;
             let held = player.inventory.held(using.hand);
             if held.item == using.item {
@@ -134,6 +139,19 @@ pub(crate) fn stop_using_item(region: &mut Region, id: PlayerId) {
                 Some(ItemStack::new(using.item, 1))
             }
         } else if let Some(using) = player.weapon_use.take() {
+            if region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+            {
+                crate::plugin::stopped_using(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    using.hand,
+                    using.item,
+                    using.time_held(),
+                );
+            }
             player.sync.metadata_dirty = true;
             let held = player.inventory.held(using.hand);
             if held.item == using.item {
@@ -396,7 +414,12 @@ pub(crate) fn tick(region: &mut Region) {
             // `ITEM_INTERACT_FINISH`。
             // `LivingEntity.updatingUsingItem`: the held item changed or was dropped;
             // stop using and emit `ITEM_INTERACT_FINISH`.
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             use_vibration(
                 region,
@@ -435,6 +458,21 @@ pub(crate) fn tick(region: &mut Region) {
                 // Ran out with the bundle still in hand: `completeUsingItem` sends event 9
                 // first and `finishUsingItem` returns the stack. A swapped item only stops.
                 // Either way `stopUsingItem` then emits `ITEM_INTERACT_FINISH`.
+                if region
+                    .extended_hooks
+                    .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+                    && let Some(player) = region.players.get(&id)
+                {
+                    crate::plugin::stopped_using(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        hand,
+                        item,
+                        crate::menu::bundle::USE_DURATION
+                            .saturating_sub(remaining.saturating_sub(1)),
+                    );
+                }
                 if remaining <= 1
                     && region
                         .players
@@ -465,7 +503,12 @@ pub(crate) fn tick(region: &mut Region) {
                 continue;
             }
             let hand = using.hand;
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             let used = player.inventory.held(hand).clone();
             send_use_item_complete(region, id);
@@ -489,7 +532,12 @@ pub(crate) fn tick(region: &mut Region) {
                 continue;
             }
             let hand = using.hand;
-            player.use_item = None;
+            take_used(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+            );
             player.sync.metadata_dirty = true;
             let used = player.inventory.held(hand).clone();
             send_use_item_complete(region, id);
@@ -509,7 +557,12 @@ pub(crate) fn tick(region: &mut Region) {
             continue;
         }
         let (hand, item) = (using.hand, using.item);
-        player.use_item = None;
+        take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        );
         player.sync.metadata_dirty = true;
         let used = player.inventory.held(hand).clone();
         send_use_item_complete(region, id);
@@ -546,7 +599,12 @@ fn held_or(region: &Region, id: PlayerId, hand: mc_bamboo_core::Hand, item: i32)
 /// `Player.releaseUsingItem` / `Player.stopUsingItem`：中断不结算。
 pub(crate) fn release(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id)
-        && let Some(using) = player.use_item.take()
+        && let Some(using) = take_used(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+        )
     {
         player.sync.metadata_dirty = true;
         // `releaseUsingItem`：手里还是用着的那件才 `releaseUsing`；望远镜的是放收起的声音。
@@ -981,6 +1039,26 @@ fn apply_custom_effect(region: &mut Region, id: PlayerId, instance: &MobEffectIn
             },
         );
     }
+}
+
+fn take_used(
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &mut Player,
+) -> Option<UsingItem> {
+    let using = player.use_item.take()?;
+    if hooks.contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM) {
+        crate::plugin::stopped_using(
+            plugins,
+            now,
+            player,
+            using.hand,
+            using.item,
+            using.total.saturating_sub(using.remaining),
+        );
+    }
+    Some(using)
 }
 
 #[cfg(test)]

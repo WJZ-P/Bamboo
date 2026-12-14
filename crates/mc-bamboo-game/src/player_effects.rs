@@ -9,6 +9,7 @@
 //! packets, and the re-sync after joining or respawning. The state lives in
 //! the shared mob-effect module; this file only translates its events.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityHooks, Subject};
 use mc_bamboo_blocks::entity::mob::{
     DamageKind, DamageSource,
     effects::{EffectAction, EffectChange, EffectInstance, EffectState},
@@ -18,12 +19,32 @@ use mc_bamboo_protocol::packet::play::{RemoveMobEffect, Sound, UpdateMobEffect};
 
 use crate::{inbound::PlayerId, player::Player, region::Region};
 
+#[inline]
+fn change<R>(hooks: &EntityHooks, player: &mut Player, apply: impl FnOnce(&mut Player) -> R) -> R {
+    if hooks.mask & hooks::POTION == 0 {
+        return apply(player);
+    }
+    let subject = Subject {
+        uid: player.id.0,
+        uuid: *player.uuid.as_bytes(),
+        kind: mc_bamboo_data::registries::entity_type::PLAYER,
+        position: player.position(),
+    };
+    hooks.player_effect_scope(subject, || apply(player))
+}
+
 /// 一次施加效果的动作。`visible` / `ambient` / `show_icon` 由调用方填好。
 ///
 /// One effect application; flags come from the caller.
 pub(crate) fn give(region: &mut Region, id: PlayerId, instance: EffectInstance) -> bool {
     let effect = instance.effect;
-    let changed = give_in(&mut region.players, &mut region.links, id, instance);
+    let changed = give_in(
+        &region.entities.hooks,
+        &mut region.players,
+        &mut region.links,
+        id,
+        instance,
+    );
     // `MobEffect.onEffectAdded`：三种不祥之兆带 `soundOnAdded`，
     // 按官方 `Level.playSound(null, x, y, z, sound, PLAYERS, 1, 1)` 发一份。
     //
@@ -76,6 +97,7 @@ fn apply_effect_sound(effect: i32) -> Option<&'static str> {
 /// Variant of [`give`] taking split player/link borrows so the precise driver's
 /// `RegionLevel` can apply effects immediately.
 pub(crate) fn give_in(
+    hooks: &EntityHooks,
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
@@ -84,7 +106,7 @@ pub(crate) fn give_in(
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.add(instance);
+    let events = change(hooks, player, |player| player.effects.add(instance));
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     for tick in &events.actions {
@@ -113,6 +135,7 @@ pub(crate) fn give_in(
 /// `LivingEntity.removeAllEffects` on split borrows, used by the totem on the hurt
 /// path. Returns whether anything was removed.
 pub(crate) fn clear_all_in(
+    hooks: &EntityHooks,
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
@@ -120,7 +143,7 @@ pub(crate) fn clear_all_in(
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.remove_all();
+    let events = change(hooks, player, |player| player.effects.remove_all());
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     if let Some(player) = players.get_mut(&id) {
@@ -141,10 +164,10 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    let events = match effect {
+    let events = change(&region.entities.hooks, player, |player| match effect {
         Some(effect) => player.effects.remove(effect),
         None => player.effects.remove_all(),
-    };
+    });
     let changed = !events.changes.is_empty();
     send_changes(region, id, &events.changes);
     if events.metadata_dirty {
@@ -166,7 +189,9 @@ pub(crate) fn clear_harmful(region: &mut Region, id: PlayerId) -> bool {
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.remove_harmful();
+    let events = change(&region.entities.hooks, player, |player| {
+        player.effects.remove_harmful()
+    });
     let changed = !events.changes.is_empty();
     send_changes(region, id, &events.changes);
     if events.metadata_dirty {
@@ -321,7 +346,7 @@ pub(crate) fn tick(region: &mut Region) {
         if player.post_effects_dirty {
             sync_post_effects(&mut region.links, player);
         }
-        if player.dead || player.spawn_pending.is_some() {
+        if player.dead || player.spawn_pending.is_some() || player.effects.is_empty() {
             continue;
         }
         let state = EffectState {
@@ -329,7 +354,9 @@ pub(crate) fn tick(region: &mut Region) {
             max_health: max_health(player),
             absorption: player.health.absorption,
         };
-        let events = player.effects.tick(player.entity_ticks, state);
+        let events = change(&region.entities.hooks, player, |player| {
+            player.effects.tick(player.entity_ticks, state)
+        });
         send_changes(region, id, &events.changes);
         for tick in &events.actions {
             apply_action(region, id, tick.effect, tick.action);
@@ -431,7 +458,7 @@ fn add_food_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {
@@ -458,7 +485,7 @@ pub(crate) fn eat_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {

@@ -53,6 +53,8 @@ pub struct InsideEntity {
     pub arrow: bool,
     /// 下落方块接触蛙卵时将其破坏。 A falling block crushes frogspawn on contact.
     pub falling_block: bool,
+    /// `instanceof AbstractBoat`：船压碎睡莲。 / A boat crushes lily pads.
+    pub boat: bool,
     /// 压力板 `gameEvent(entity, ...)` 的 `GameEvent.Context.of(entity)`。
     pub context: EventContext,
 }
@@ -84,6 +86,7 @@ impl InsideEntity {
             ),
             arrow: matches!(me.kind, EntityKind::Arrow(_)),
             falling_block: me.kind.is_falling_block(),
+            boat: matches!(me.kind, EntityKind::Boat(_)),
             context: EventContext {
                 source_entity: Some(me.id),
                 dampens_vibrations: dampens,
@@ -105,6 +108,7 @@ impl InsideEntity {
             ignores_triggers: mob_ignores_block_triggers(mob.mob_type, mob.armor_stand.is_marker()),
             arrow: false,
             falling_block: false,
+            boat: false,
             context: EventContext {
                 source_entity: Some(me.id),
                 // `Warden.dampensVibrations()` 恒真。
@@ -162,7 +166,7 @@ pub(crate) fn count_entities(
     world: &World,
     area: Aabb,
     ticking: Option<&InsideEntity>,
-    keep: impl Fn(Candidate) -> bool,
+    keep: impl Fn(Candidate, EntityUid) -> bool,
 ) -> usize {
     let skip = ticking.map(|entity| entity.uid);
     let mut count = 0;
@@ -170,7 +174,7 @@ pub(crate) fn count_entities(
         if Some(public.uid) != skip
             && !public.removed
             && public.bounding_box().intersects(area)
-            && keep(public_candidate(&public.kind))
+            && keep(public_candidate(&public.kind), public.uid)
         {
             count += 1;
         }
@@ -192,7 +196,7 @@ pub(crate) fn count_entities(
             living: true,
             ignores_triggers: false,
         };
-        if bounds.intersects(area) && keep(candidate) {
+        if bounds.intersects(area) && keep(candidate, player.uid) {
             count += 1;
         }
     });
@@ -201,7 +205,7 @@ pub(crate) fn count_entities(
             living: entity.living,
             ignores_triggers: entity.ignores_triggers,
         };
-        if entity.bounds.intersects(area) && keep(candidate) {
+        if entity.bounds.intersects(area) && keep(candidate, entity.uid) {
             count += 1;
         }
     }
@@ -241,7 +245,11 @@ pub fn entity_inside(world: &mut World, pos: BlockPos, state: BlockState, entity
         super::attached::button_entity_inside(state, world, pos, entity);
     } else if state.is(mc_bamboo_data::blocks::BIG_DRIPLEAF) {
         super::plants::big_dripleaf_entity_inside(state, world, pos, entity);
-    } else if entity.falling_block && state.is(mc_bamboo_data::blocks::FROGSPAWN) {
+    } else if entity.falling_block
+        && state.is(mc_bamboo_data::blocks::FROGSPAWN)
+        && !world.vetoes_entity_change(entity.uid, pos, world.fluid_state(pos).legacy_block())
+    {
+        // 世界方块事件拒绝时蛙卵留着。 / A vetoed change keeps the frogspawn.
         world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
     }
 }
@@ -275,6 +283,7 @@ mod tests {
             ignores_triggers: false,
             arrow: false,
             falling_block: false,
+            boat: false,
             context: EventContext::default(),
         };
         let mut world = World::new(&mut level, &mut ticks);

@@ -16,6 +16,7 @@ pub mod behaviour;
 mod block_container;
 pub mod block_entity;
 pub mod block_experience;
+pub mod block_hooks;
 pub mod brush;
 pub mod cache;
 pub mod cache_run;

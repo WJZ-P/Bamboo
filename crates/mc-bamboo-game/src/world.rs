@@ -4678,7 +4678,11 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            || region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
             crate::plugin::quit(region, id);
             self.finish_plugin_borrow(island);
         }
@@ -5105,9 +5109,24 @@ impl World {
         id: PlayerId,
         information: ClientInformation,
     ) {
-        let Some(player) = self.region_of(island).players.get_mut(&id) else {
+        use mc_bamboo_plugin::abi;
+        let region = self.region_of(island);
+        let Some(player) = region.players.get_mut(&id) else {
             return;
         };
+        let hooks = &region.extended_hooks;
+        if hooks.contains(abi::CLIENT_OPTIONS)
+            | hooks.contains(abi::LOCALE_CHANGE)
+            | hooks.contains(abi::PLAYER_CHANGED_MAIN_HAND)
+        {
+            crate::plugin::client_options(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                &information,
+                hooks,
+            );
+        }
         player.client = information;
 
         let show = player.shows_hat();
@@ -5887,6 +5906,8 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
+    #[cfg(test)]
+    let entity_start = Instant::now();
     let tick_entities = |region: &mut Region| {
         interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
     };
@@ -5896,6 +5917,10 @@ fn run_island_world(
         } else {
             tick_entities(region)
         };
+    #[cfg(test)]
+    {
+        region.profiler.entity_window = Some((entity_start, Instant::now(), precise_entities));
+    }
     if !activations.is_empty() {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),

@@ -2623,6 +2623,7 @@ pub const BARTER_LOOT_TABLE: &str = "minecraft:gameplay/piglin_bartering";
 /// 落地 [`Command::PiglinBarter`]：抽表、逐件扔出。
 pub(crate) fn apply_barter(
     world: &mut crate::World<'_>,
+    me: &Entity,
     request: super::EntityLootRequest,
     position: Vec3,
     eye_y: f64,
@@ -2630,6 +2631,16 @@ pub(crate) fn apply_barter(
     thrower: [u8; 16],
 ) {
     let stacks = world.entity_loot_drops(request);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::BARTER != 0
+        && hooks.notify(
+            Subject::of(me, super::MobType::Piglin.entity_type()),
+            EntityEvent::Barter(stacks.len() as i32),
+        )
+    {
+        return;
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     let origin = Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
     let speed = f64::from(0.3_f32);

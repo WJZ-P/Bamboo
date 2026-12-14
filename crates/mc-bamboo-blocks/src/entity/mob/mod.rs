@@ -3346,9 +3346,9 @@ pub struct DamageSource {
     /// armour-reduction fraction by `modifyArmorEffectiveness`. The hurt path
     /// adds it to `effective/25` and clamps to [0,1]. Defaults to 0.
     pub armor_effectiveness: f32,
-    /// 火矢命中时，在受伤判定前尝试点燃目标的刻数。
+    /// 火矢或小火球命中玩家时，在受伤判定前尝试点燃目标的刻数。
     ///
-    /// If nonzero, a flaming arrow tries to ignite the target before damage.
+    /// Ignition before damage from a flaming arrow or a small fireball hitting a player.
     pub arrow_ignite_ticks: i32,
     /// 箭命中后 `AbstractArrow.doKnockback` 用的附魔强度。
     ///

@@ -1987,7 +1987,8 @@ fn bonemeal_tick(state: &mut UseBonemealState, cx: &mut Cx) {
         && bonemeal_valid_pos(cx.ctx.blocks(), pos)
     {
         cx.mob.villager.inventory.shrink_slot(slot_idx, 1);
-        cx.ctx.emit(Command::GrowCrop { pos }, cx.me);
+        let slot = slot_idx;
+        cx.ctx.emit(Command::GrowCrop { pos, slot }, cx.me);
         state.crop_pos = pick_bonemeal_target(cx);
         set_bonemeal_crop_target(state.crop_pos, cx);
         state.next_work_cycle = cx.time + 40;
@@ -2812,6 +2813,16 @@ fn trigger_acquire_poi(state: &mut AcquirePoiState, cx: &mut Cx) -> bool {
     true
 }
 
+#[inline]
+fn refuses_career(me: &crate::entity::Entity, previous: i32, proposed: i32) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::CAREER)
+        && hooks::detached(
+            Subject::of(me, super::MobType::Villager.entity_type()),
+            EntityEvent::Career(previous, proposed),
+        )
+}
+
 fn trigger_assign_profession(cx: &mut Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() else {
         return false;
@@ -2819,18 +2830,25 @@ fn trigger_assign_profession(cx: &mut Cx) -> bool {
     if !closer_to_center_than(gp.pos, cx.me.position, 2.0) {
         return false;
     }
-    cx.memories.erase(PotentialJobSite);
-    cx.memories.set(JobSite, MemoryValue::GlobalPos(gp.clone()));
-    cx.mob.events.push(MobEvent::EntityEvent { event: 14 });
     let none_id = facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0);
-    if cx.mob.villager.profession != none_id {
-        return true;
-    }
-    if gp.dimension == cx.dimension_key()
-        && let Some(poi_kind) = cx.ctx.blocks().poi_type_at(gp.pos)
-        && let Some(new_prof) = villager::profession_for_poi(poi_kind)
+    let next = if cx.mob.villager.profession == none_id && gp.dimension == cx.dimension_key() {
+        cx.ctx
+            .blocks()
+            .poi_type_at(gp.pos)
+            .and_then(villager::profession_for_poi)
+    } else {
+        None
+    };
+    if let Some(prof) = next
+        && refuses_career(cx.me, none_id, prof)
     {
-        cx.mob.villager.set_profession(new_prof);
+        return false;
+    }
+    cx.memories.erase(PotentialJobSite);
+    cx.memories.set(JobSite, MemoryValue::GlobalPos(gp));
+    cx.mob.events.push(MobEvent::EntityEvent { event: 14 });
+    if let Some(prof) = next {
+        cx.mob.villager.set_profession(prof);
         cx.request_brain_refresh();
     }
     true
@@ -3036,6 +3054,9 @@ fn trigger_reset_profession(cx: &mut Cx) -> bool {
     let prof = cx.mob.villager.profession;
     if prof != none_id && prof != nitwit_id && cx.mob.villager.xp == 0 && cx.mob.villager.level <= 1
     {
+        if refuses_career(cx.me, prof, none_id) {
+            return false;
+        }
         cx.mob.villager.set_profession(none_id);
         cx.request_brain_refresh();
         true
@@ -5227,6 +5248,27 @@ mod tests {
 
     /// 受伤触发 `VillagerPanicTrigger` 立即切到 `PANIC` 并清理旧移动/注视记忆；
     /// 伤害消失后 `VillagerCalmDown` 切回日程活动。
+    #[test]
+    fn profession_veto_filters_assignment_and_loss() {
+        use crate::entity::{
+            Entity,
+            hooks::{CAREER, testing},
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, CAREER, true);
+        let mut ticks = crate::BlockTicks::new();
+        let world = crate::World::new(&mut level, &mut ticks);
+        let entity = Entity::by_mob_type(
+            crate::entity::mob::MobType::Villager,
+            mc_bamboo_core::Vec3::default(),
+        );
+        world.level().entity_hooks().scope(|| {
+            assert!(refuses_career(&entity, 0, 1));
+            assert!(refuses_career(&entity, 1, 0));
+        });
+        assert_eq!(testing::seen(&sink), ["career", "career"]);
+    }
+
     #[test]
     fn panic_trigger_and_calm_down_switch_activities() {
         let mut level = TestLevel::new();

@@ -100,7 +100,7 @@ fn check_pressed_with(world: &mut World, pos: BlockPos, pressed: bool) {
 fn check_pressed(world: &mut World, pos: BlockPos) {
     let state = world.block_state(pos);
     let area = shape_bounds(state, pos);
-    let pressed = count_entities(world, area, None, |entity| !entity.ignores_triggers) > 0;
+    let pressed = count_entities(world, area, None, |entity, _| !entity.ignores_triggers) > 0;
     check_pressed_with(world, pos, pressed);
 }
 
@@ -112,6 +112,17 @@ pub(crate) fn entity_inside(
     entity: &InsideEntity,
 ) {
     if state.get(POWERED) || world.has_scheduled_tick(pos, state.block()) {
+        return;
+    }
+    use crate::block_hooks::{BlockChange, TRIGGER};
+    if world.watches(TRIGGER)
+        && !entity.ignores_triggers
+        && world.vetoes(BlockChange::Trigger {
+            entity: entity.uid,
+            pos,
+            state,
+        })
+    {
         return;
     }
     check_pressed_with(world, pos, !entity.ignores_triggers);
@@ -312,6 +323,27 @@ mod tests {
     }
 
     /// 剪刀剪线：线先变成 `disarmed`，再发 `SHEAR` 游戏事件。
+    #[test]
+    fn trigger_veto_leaves_the_wire_and_both_hooks_idle() {
+        use crate::block_hooks::{
+            TRIGGER,
+            tests::{listen, seen},
+        };
+        let mut level = finished_line();
+        level.set(WIRES[0].below(), BlockState(blocks::STONE));
+        let sink = listen(&mut level, TRIGGER, None);
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            world.spawn_entity(pig_on(WIRES[0]));
+            world.tick_entities();
+        }
+        assert_eq!(seen(&sink), [TRIGGER]);
+        for p in [WIRES[0], WEST_HOOK, EAST_HOOK] {
+            assert!(!level.get(p).get(POWERED));
+        }
+    }
+
     #[test]
     fn shears_disarm_the_wire_before_it_is_removed() {
         let mut level = finished_line();

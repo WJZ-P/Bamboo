@@ -540,6 +540,15 @@ pub(super) fn split_on_remove(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     if ctx.blocks().difficulty() == 0 {
         return;
     }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::SPLIT)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Split(size, count),
+        )
+    {
+        return;
+    }
     let children = (0..count)
         .map(|index| SplitChild {
             xd: ((index % 2) as f32 - 0.5) * offset,
@@ -578,7 +587,7 @@ pub(crate) fn apply_split(
         let mut entity = world.prepare_entity(Entity::by_mob_type(from.mob_type, Vec3::default()));
         super::conversion::transfer_first_passenger(world, me, None);
         if let Some(drop) = leash_drop.take() {
-            super::leash::finish_drop_leash(world, drop);
+            super::leash::finish_detached_leash(world, drop, me, from);
         }
         let child_uuid = entity.uuid;
         entity.with_mob(|cube, mob| {

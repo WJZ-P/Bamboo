@@ -226,11 +226,32 @@ pub(crate) fn spawnpoint(
 ) -> Result<(), CommandFail> {
     let _ = port;
     let spawn = target_spawn(region, id, parsed)?;
-    let targets = if let Some(selector) = parsed.get("targets").and_then(Value::as_entity) {
+    let mut targets = if let Some(selector) = parsed.get("targets").and_then(Value::as_entity) {
         select::players(region, id, players::level_of(region, id), selector)?
     } else {
         vec![id]
     };
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+    {
+        let r: &mut crate::region::Region = region;
+        targets.retain(|target| {
+            r.players.get(target).is_some_and(|p| {
+                !crate::plugin::refuses_spawn(
+                    &mut r.plugins,
+                    r.global.time.0,
+                    p,
+                    spawn,
+                    mc_bamboo_plugin::abi::SET_SPAWN_COMMAND,
+                )
+            })
+        });
+        if targets.is_empty() {
+            feedback::set_count(0);
+            return Ok(());
+        }
+    }
     for target in &targets {
         if let Some(player) = region.players.get_mut(target) {
             // `SetSpawnCommand`：`new RespawnConfig(…, true)`，强制点。

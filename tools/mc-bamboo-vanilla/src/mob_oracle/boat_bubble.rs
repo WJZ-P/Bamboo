@@ -20,6 +20,16 @@ pub(super) struct BoatBubbleCase {
     frames: Vec<[i64; 7]>,
     /// `刻:事件:有无来源`。 / `tick:event:has-source`.
     events: Vec<String>,
+    /// `_lily`：睡莲那格每次变化，`刻:方块状态`。 / `_lily`: each change of the lily cell.
+    #[serde(default)]
+    lily: Vec<String>,
+    /// `_lily`：世界事件，`刻:事件@x,y,z:数据`。 / `_lily`: level events.
+    #[serde(default)]
+    level_events: Vec<String>,
+    /// `_lily`：掉落物 `[物品, 数量, x, y, z]`，坐标是原始位。
+    /// `_lily`: drops `[item, count, x, y, z]`, coordinates as raw bits.
+    #[serde(default)]
+    drops: Vec<[i64; 5]>,
     next_random: i32,
 }
 
@@ -41,7 +51,10 @@ impl Report {
         let edge = name == "boat_bubble_edge";
         // 没有气泡柱的两道：水里漂（`SWIM`）和冰上滑（`STEP`）。
         // Two cases without columns: drifting on water (`SWIM`) and sliding on ice (`STEP`).
-        let drift = name == "boat_bubble_drift";
+        // `_lily` 是漂的那一道加一片睡莲，看船压碎它（`LilyPadBlock.entityInside`）。
+        // `_lily` is the drift plus a lily pad the boat crushes (`LilyPadBlock.entityInside`).
+        let lily = name == "boat_bubble_lily";
+        let drift = name == "boat_bubble_drift" || lily;
         let slide = name == "boat_bubble_slide";
         let mut level = super::arrow_deflect::projectile_level(1 << 24);
         let column = BlockState(blocks::BUBBLE_COLUMN).with(DRAG, down);
@@ -80,6 +93,10 @@ impl Report {
                 }
             }
         }
+        let lily_pos = BlockPos::new(0, 65, 0);
+        if lily {
+            level.blocks.insert(lily_pos, BlockState(blocks::LILY_PAD));
+        }
         level.game_event_listeners.observed = Some(Vec::new());
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
@@ -101,13 +118,61 @@ impl Report {
         };
 
         let mut events = Vec::new();
+        let mut lily_changes = Vec::new();
+        let mut level_events = Vec::new();
+        let mut drops: Vec<[i64; 5]> = Vec::new();
+        let cell = |level: &MobLevel| level.blocks.get(&lily_pos).map_or(0, |state| state.0);
+        let mut lily_state = cell(&level);
         for (index, expected) in case.frames.iter().enumerate() {
             let tick = index as i64 + 1;
             ticks.set_time(1000 + tick);
             {
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
-                let _ = world.drain_effects();
+                for effect in world.drain_effects().into_iter().filter(|_| lily) {
+                    // `Effect::Destroyed` 是 `destroyBlock` 的 2001（数据是方块状态）。
+                    // `Effect::Destroyed` is `destroyBlock`'s 2001 (the data is the state).
+                    let (event, pos, data) = match effect {
+                        mc_bamboo_blocks::Effect::LevelEvent {
+                            event, pos, data, ..
+                        } => (event, pos, data),
+                        mc_bamboo_blocks::Effect::Destroyed { pos, state, .. } => {
+                            (2001, pos, state.0 as i32)
+                        }
+                        _ => continue,
+                    };
+                    level_events.push(format!(
+                        "{tick}:{event}@{},{},{}:{data}",
+                        pos.x, pos.y, pos.z
+                    ));
+                }
+            }
+            if lily {
+                // 官方侧只 tick 船，掉落物一出现就记下并拿走，不让它跟着 tick。
+                // The reference only ticks the boat, so a drop is recorded and taken away as
+                // soon as it appears.
+                let items: Vec<_> = level
+                    .entities
+                    .iter()
+                    .filter(|e| matches!(e.kind, mc_bamboo_blocks::entity::EntityKind::Item(_)))
+                    .collect();
+                for e in items {
+                    if let mc_bamboo_blocks::entity::EntityKind::Item(item) = &e.kind {
+                        drops.push([
+                            i64::from(item.stack.item),
+                            i64::from(item.stack.count),
+                            e.position.x.to_bits() as i64,
+                            e.position.y.to_bits() as i64,
+                            e.position.z.to_bits() as i64,
+                        ]);
+                    }
+                    level.entities.remove(e.id);
+                }
+                let now = cell(&level);
+                if now != lily_state {
+                    lily_changes.push(format!("{tick}:{now}"));
+                    lily_state = now;
+                }
             }
             for (event, _, context) in level
                 .game_event_listeners
@@ -158,6 +223,26 @@ impl Report {
                 "{name} events: official {:?}, bamboo {events:?}",
                 case.events
             ));
+        }
+        if lily {
+            for (what, official, ours) in [
+                ("lily", &case.lily, &lily_changes),
+                ("level events", &case.level_events, &level_events),
+            ] {
+                self.steps += 1;
+                if official != ours {
+                    self.mismatch(format!(
+                        "{name} {what}: official {official:?}, bamboo {ours:?}"
+                    ));
+                }
+            }
+            self.steps += 1;
+            if drops != case.drops {
+                self.mismatch(format!(
+                    "{name} drops: official {:?}, bamboo {drops:?}",
+                    case.drops
+                ));
+            }
         }
         self.steps += 1;
         let next = level

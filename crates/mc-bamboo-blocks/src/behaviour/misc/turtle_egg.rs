@@ -73,6 +73,13 @@ impl Behaviour for TurtleEgg {
         }
         let hatch = state.get(HATCH);
         let pitch = 0.9 + world.random().next_float() * 0.2;
+        // 世界方块事件：裂一道是生长，孵出来是消退；拒绝时这一下什么都不变，随机数照取。
+        // A crack is growth and hatching a fade; a veto changes nothing, keeping the draws.
+        if hatch < 2 && world.vetoes_grow(pos, state.with(HATCH, hatch + 1))
+            || hatch >= 2 && world.vetoes_fade(pos, BlockState::AIR)
+        {
+            return;
+        }
         if hatch < 2 {
             world.play_block_sound(
                 pos,

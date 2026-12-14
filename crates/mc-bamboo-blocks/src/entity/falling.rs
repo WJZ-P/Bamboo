@@ -200,6 +200,17 @@ pub(crate) fn land_falling_block(
                 placed = placed.with(WATERLOGGED, true);
             }
         }
+        // 世界方块事件（Paper 的 `EntityChangeBlockEvent`）拒绝落地时照 Paper：实体消失，
+        // 走 `callOnBrokenAfterFall`（铁砧落地声这类），不放方块也不掉物品。
+        //
+        // A vetoed landing follows Paper: the entity vanishes and `callOnBrokenAfterFall`
+        // runs, with neither the block nor a drop.
+        if world.vetoes_entity_change(me.id, pos, placed) {
+            let center = bounding_box_center(me);
+            me.discard();
+            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, data.state, center);
+            return;
+        }
         if world.set_block_and_update(pos, placed) {
             // 两个包都读放置后的世界，onLand 还可能把混凝土粉末变成混凝土。
             // Both packets read back the placement before onLand can harden concrete powder.
@@ -264,7 +275,7 @@ fn broken_after_discard(
 
 /// `Entity.spawnAtLocation(level, block)`：用方块对应的物品，空气不生成也不取实体随机数。
 fn spawn_falling_drop(me: &Entity, world: &mut World, state: BlockState) {
-    world.spawn_at_location(me.position, ItemStack::new(state.block().item, 1));
+    world.drop_from_entity(me, me.position, ItemStack::new(state.block().item, 1));
 }
 
 impl Entity {
@@ -496,6 +507,21 @@ mod tests {
             }
         }
         world.live_entities()
+    }
+
+    #[test]
+    fn drop_veto_keeps_failed_sand_landing_empty() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        level.set(GROUND, BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 65, 0), BlockState(blocks::TORCH));
+        let live = fall_until_spawn(&mut level, BlockPos::new(0, 66, 0), blocks::SAND, 8);
+        assert!(live.is_empty());
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::FALLING_BLOCK]
+        );
     }
 
     /// 落地放不回去时，只有 `entity_drops` 开着才 `spawnAtLocation`。

@@ -68,6 +68,22 @@ impl VillagerInventory {
             .unwrap_or_else(ItemStack::empty)
     }
 
+    /// 把一个 `item` 还回第 `index` 格：空格放一个，同种物品加一，别的物品时不动。
+    ///
+    /// Put one `item` back into slot `index`: one into an empty slot, plus one onto the
+    /// same item, nothing otherwise.
+    pub(crate) fn return_one(&mut self, index: usize, item: i32) {
+        let mut stack = self.get(index);
+        if stack.is_empty() {
+            stack = ItemStack::new(item, 1);
+        } else if stack.item == item {
+            stack.count += 1;
+        } else {
+            return;
+        }
+        self.set(index, stack);
+    }
+
     /// 写入第 `index` 格物品。
     pub fn set(&mut self, index: usize, stack: ItemStack) {
         if index >= Self::SIZE {
@@ -673,7 +689,12 @@ pub(crate) fn ensure_offers(
     }
     let request = MerchantOffersRequest::of(mob, me.position);
     match ctx.merchant_offers(&request) {
-        Some(offers) => {
+        Some(mut offers) => {
+            use crate::entity::hooks::{self, EntityEvent, Subject};
+            if hooks::active(hooks::ACQUIRE) {
+                let subject = Subject::of(me, mob.mob_type.entity_type());
+                offers.retain(|offer| !hooks::detached(subject, EntityEvent::Acquire(offer)));
+            }
             mob.villager.offers = Some(offers);
             true
         }
@@ -703,6 +724,14 @@ pub(crate) fn apply_generated_offers(
     let Some(offers) = world.merchant_offers(request) else {
         return;
     };
+    let mut offers = offers;
+    use crate::entity::hooks::{self, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::ACQUIRE != 0
+        && let Some(entity) = world.level().entity_public(merchant)
+    {
+        hooks.filter_offers(Subject::published(&entity), &mut offers);
+    }
     let mut offers = Some(offers);
     world.with_entity_mut(merchant, &mut |entity| {
         if let EntityKind::Mob(mob) = &mut entity.kind
@@ -1164,9 +1193,7 @@ impl Villager {
     /// with a trading player it runs `updateSpecialPrices`.
     pub fn restock(&mut self, game_time: i64, trading: Option<TradingPrice>) {
         self.update_demand();
-        for offer in self.offers.iter_mut().flatten() {
-            offer.uses = 0;
-        }
+        self.replenish_offers();
         if let Some(price) = trading {
             self.update_special_prices(price.reputation, price.hero_amplifier);
         }
@@ -1175,6 +1202,17 @@ impl Villager {
     }
 
     /// `Villager.updateDemand()`：遍历全部交易调 `MerchantOffer.updateDemand()`。
+    fn replenish_offers(&mut self) {
+        use crate::entity::hooks;
+        let watched = hooks::active(hooks::REPLENISH);
+        for offer in self.offers.iter_mut().flatten() {
+            if watched && offer.uses != 0 && hooks::rejects_replenishment(offer) {
+                continue;
+            }
+            offer.uses = 0;
+        }
+    }
+
     fn update_demand(&mut self) {
         for offer in self.offers.iter_mut().flatten() {
             update_offer_demand(offer);
@@ -1191,9 +1229,7 @@ impl Villager {
     fn catch_up_demand(&mut self, trading: Option<TradingPrice>) {
         let misses = (2 - self.restocks_today).max(0);
         if misses > 0 {
-            for offer in self.offers.iter_mut().flatten() {
-                offer.uses = 0;
-            }
+            self.replenish_offers();
         }
         for _ in 0..misses {
             self.update_demand();
@@ -2277,6 +2313,37 @@ mod tests {
     use crate::{BlockTicks, World, testing::TestLevel};
     use mc_bamboo_core::Vec3;
     use mc_bamboo_protocol::merchant::ItemCost;
+
+    #[test]
+    fn profession_veto_retains_uses_and_filters_new_offers_only() {
+        use crate::entity::hooks::{self, ACQUIRE, REPLENISH, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, ACQUIRE | REPLENISH, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let id = world.spawn_entity(Entity::by_mob_type(MobType::Villager, Vec3::default()));
+        hooks
+            .scope(|| {
+                world.run_on_mob(id, |me, mob, _| {
+                    let mut offers = vec![sample_offer(0), sample_offer(0)];
+                    hooks.filter_offers(
+                        hooks::Subject::of(me, mob.mob_type.entity_type()),
+                        &mut offers,
+                    );
+                    assert!(offers.is_empty());
+                    let v = &mut mob.villager;
+                    v.offers = Some(vec![sample_offer(8), sample_offer(0)]);
+                    v.restock(1000, None);
+                    let offers = v.offers.as_ref().unwrap();
+                    assert_eq!((offers[0].uses, offers[0].demand), (8, 4));
+                    assert_eq!((offers[1].uses, offers[1].demand), (0, -12));
+                    assert_eq!((v.last_restock, v.restocks_today), (1000, 1));
+                })
+            })
+            .unwrap();
+        assert_eq!(testing::seen(&sink), ["acquire", "acquire", "replenish"]);
+    }
 
     fn sample_offer(uses: i32) -> MerchantOffer {
         MerchantOffer {

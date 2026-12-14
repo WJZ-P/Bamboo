@@ -58,7 +58,7 @@ impl Behaviour for Cocoa {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         if world.random().next_int(GROWTH_CHANCE) == 0 {
             let age = state.get(AGE_2);
-            if age < MAX_AGE {
+            if age < MAX_AGE && !world.vetoes_grow(pos, state.with(AGE_2, age + 1)) {
                 world.set_block(pos, state.with(AGE_2, age + 1), UPDATE_CLIENTS);
             }
         }

@@ -309,9 +309,17 @@ impl BrewingStandEntity {
         if self.fuel > 0 {
             return false;
         }
-        let Some((uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
+        let Some((mut uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
             return false;
         };
+        // 世界方块事件（Paper 的 `BrewingStandFuelEvent`）拒绝时燃料不吃，下一刻再问；
+        // 监听方也可以改补上的次数。
+        //
+        // A vetoed refuel keeps the fuel item and asks again next tick; listeners may also
+        // edit the refilled uses.
+        if world.vetoes_brew_fuel(self.pos, self.items[SLOT_FUEL].item, &mut uses) {
+            return false;
+        }
         self.fuel = uses;
         self.total_fuel = uses;
         self.speed_multiplier = speed;
@@ -370,18 +378,20 @@ impl BrewingStandEntity {
         if is_brewing {
             self.brew_time -= 1;
             let done = self.brew_time == 0;
+            let mut brewed = false;
             if done && brewable {
-                self.do_brew(world);
+                // 世界方块事件（Paper 的 `BrewEvent`）拒绝时三格和材料都不变。
+                // A vetoed brew leaves the bottles and the ingredient untouched.
+                if !world.vetoes_brew(self.pos, self.items[SLOT_INGREDIENT].item, self.fuel) {
+                    self.do_brew(world);
+                    brewed = true;
+                }
             } else if !brewable || self.ingredient != Some(self.items[SLOT_INGREDIENT].item) {
                 self.brew_time = 0;
             }
             // 官方酿造倒计时的每一刻都 `setChanged`；只有 `doBrew` 那一才改物品。
             // Vanilla calls `setChanged` on every brewing tick; only `doBrew` changes items.
-            crate::machine_container::quiet_mark_container_changed(
-                world,
-                self.pos,
-                !done || !brewable,
-            );
+            crate::machine_container::quiet_mark_container_changed(world, self.pos, !brewed);
         } else if brewable && self.fuel > 0 {
             let speed = if self.speed_multiplier > 0.0 {
                 self.speed_multiplier
@@ -390,6 +400,14 @@ impl BrewingStandEntity {
             };
             self.fuel -= 1;
             self.brew_time = (BREWING_TIME_TICKS / speed).ceil() as i32;
+            // 世界方块事件（Paper 的 `BrewingStartEvent`）可以改这一轮的总刻数。
+            // Listeners may edit this brew's total ticks.
+            world.adjust_cook_start(
+                self.pos,
+                crate::block_hooks::CookStation::BrewingStand,
+                self.items[SLOT_INGREDIENT].item,
+                &mut self.brew_time,
+            );
             self.total_brew_time = self.brew_time;
             self.ingredient = Some(self.items[SLOT_INGREDIENT].item);
             // 官方开始酿造时 `setChanged`。

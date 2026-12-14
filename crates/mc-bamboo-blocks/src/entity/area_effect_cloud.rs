@@ -544,6 +544,16 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
         if dx * dx + dz * dz > f64::from(radius * radius) {
             continue;
         }
+        use super::hooks::{self, EntityEvent, Subject};
+        let hooks = world.level().entity_hooks();
+        if hooks.mask & hooks::CLOUD != 0
+            && hooks.notify(
+                Subject::of(me, me.kind.entity_type()),
+                EntityEvent::Cloud(uid, radius),
+            )
+        {
+            continue;
+        }
         let until = me.tick_count + cloud.reapplication_delay;
         let (radius_on_use, duration_on_use) = (cloud.radius_on_use, cloud.duration_on_use);
         if let EntityKind::AreaEffectCloud(cloud) = &mut me.kind {

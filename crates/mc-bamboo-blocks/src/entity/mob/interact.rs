@@ -441,7 +441,20 @@ pub fn leash_interact(
             req.player_uid,
         );
         let mut tied = false;
+        let mut refused = false;
         for uid in transfers {
+            if world.watches(crate::block_hooks::LEASH)
+                && crate::entity::leash_knot::can_attach_to(
+                    world,
+                    uid,
+                    me.position,
+                    me.dimensions.1,
+                )
+                && world.vetoes_leash(req.player_uid, uid, me.id, me.position, true)
+            {
+                refused = true;
+                continue;
+            }
             let controlled = super::leash::has_mob_rider(world.level(), uid);
             let mut attached = false;
             world.with_entity_mut(uid, &mut |other| {
@@ -497,14 +510,23 @@ pub fn leash_interact(
                 ..MobInteraction::pass()
             });
         }
+        if refused {
+            return Some(MobInteraction::pass());
+        }
     }
     // 分支 2：剪刀 → 剪断自己牵着的和牵着自己的所有拴绳。
-    if req.held.item == items::SHEARS && shear_off_all(world, me, mob, Some(req)) {
-        return Some(MobInteraction {
-            result: InteractionResult::Success,
-            damage_held: true,
-            ..MobInteraction::pass()
-        });
+    if req.held.item == items::SHEARS {
+        match shear_off_all(world, me, mob, Some(req)) {
+            Some(true) => {
+                return Some(MobInteraction {
+                    result: InteractionResult::Success,
+                    damage_held: true,
+                    ..MobInteraction::pass()
+                });
+            }
+            None => return Some(MobInteraction::pass()),
+            Some(false) => {}
+        }
     }
     // `Mob.attemptToShearEquipment`：可剪下的 BODY 装备（挽具）。官方在
     // `Entity.interact` 的拴绳剪断之后、`mobInteract` 之前处理。
@@ -539,6 +561,9 @@ pub fn leash_interact(
     }
     // 分支 4a：已经拴在自己身上 → 解开。创造模式 `removeLeash()`，生存 `dropLeash()`。
     if super::leash::leash_holder(mob) == Some(req.player_uid) {
+        if world.vetoes_leash(req.player_uid, me.id, req.player_uid, me.position, false) {
+            return Some(MobInteraction::pass());
+        }
         if req.creative {
             super::leash::remove_leash(mob);
         } else {
@@ -577,6 +602,9 @@ pub fn leash_interact(
             now,
         ) {
             return None;
+        }
+        if world.vetoes_leash(req.player_uid, me.id, req.player_uid, me.position, true) {
+            return Some(MobInteraction::pass());
         }
         if super::leash::is_leashed(mob) {
             // 官方 `setLeashedTo` 前对旧绳子调 `dropLeash()`：掉一根拴绳、通知旧 holder。
@@ -640,15 +668,24 @@ pub(crate) fn shear_off_all(
     me: &mut Entity,
     mob: &mut dyn super::leash::Leashable,
     req: Option<&MobInteractRequest>,
-) -> bool {
+) -> Option<bool> {
+    // None 表示全被拒绝，不能再走空手解绳。 / A full veto must not fall through to untying.
+    let mut refused = false;
     let others = world.nearby_leashed_to(me);
     let mut drops = Vec::new();
-    if super::leash::is_leashed(mob)
-        && let Some(drop) = super::leash::begin_drop_leash(me, mob)
-    {
-        drops.push(drop);
+    if let Some(holder) = super::leash::leash_holder(mob) {
+        if req.is_some_and(|r| world.vetoes_leash(r.player_uid, me.id, holder, me.position, false))
+        {
+            refused = true;
+        } else if let Some(drop) = super::leash::begin_drop_leash(me, mob) {
+            drops.push(drop);
+        }
     }
     for uid in others {
+        if req.is_some_and(|r| world.vetoes_leash(r.player_uid, uid, me.id, me.position, false)) {
+            refused = true;
+            continue;
+        }
         let mut drop = None;
         world.with_entity_mut(uid, &mut |other| {
             other.with_leashable(|other_me, other_mob| {
@@ -663,7 +700,11 @@ pub(crate) fn shear_off_all(
     if dropped {
         // 官方顺序：每根绳子 `dropLeash()` → `gameEvent(SHEAR, player)` → 剪刀音。
         for drop in drops {
-            super::leash::finish_drop_leash(world, drop);
+            if drop.leashee == me.id {
+                super::leash::finish_detached_leash(world, drop, me, mob);
+            } else {
+                super::leash::finish_drop_leash(world, drop);
+            }
         }
         crate::entity::leash_knot::shear_game_event(
             world,
@@ -686,7 +727,7 @@ pub(crate) fn shear_off_all(
                 1.0,
                 false,
             );
-            return true;
+            return Some(true);
         }
         // `shearOffAllLeashConnections`：`ServerLevel.playSound(null, blockPosition,
         // SHEARS_SNIP, player.getSoundSource())`。Bamboo 的音源按玩家的处理，这里记实体事件。
@@ -699,7 +740,7 @@ pub(crate) fn shear_off_all(
             seed: None,
         });
     }
-    dropped
+    (dropped || !refused).then_some(dropped)
 }
 
 /// `AgeableMob.mobInteract` 的金蒲公英一支（`canUseGoldenDandelion` + `setAgeLocked`）：只看
@@ -754,6 +795,16 @@ pub(super) fn golden_dandelion(
         });
     }
     None
+}
+
+#[inline]
+pub(super) fn refuses_love(me: &Entity, mob: &Mob, req: &MobInteractRequest) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::LOVE)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Love(req.player_uid),
+        )
 }
 
 /// `Animal.mobInteract`：吃的能让成年动物发情、让幼崽长大。
@@ -821,6 +872,9 @@ pub(super) fn animal_interact(
             (!req.creative, None)
         };
     if age == 0 && mob.in_love <= 0 && can_fall_in_love {
+        if refuses_love(me, mob, req) {
+            return MobInteraction::pass();
+        }
         // `Animal.setInLove(player)`：600 刻求爱、记住玩家 UUID、发爱心事件 18。
         mob.in_love = 600;
         mob.love_cause = Some(req.player_uuid);
@@ -962,12 +1016,15 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     match entity.kind.mob().map(|mob| mob.mob_type) {
-        Some(MobType::Sheep) => sheep::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
+        Some(MobType::Sheep) => sheep::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::SnowGolem) => {
+            super::snow_golem::apply_shear(world, entity, dispenser, tool, drops);
+        }
         // 玩家剪的那一支已经在 `sulfur_cube::interact` 里做完，这里只有发射器。
         // The player's branch already ran in `sulfur_cube::interact`; only dispensers land here.
         Some(MobType::SulfurCube) if dispenser => {
@@ -980,10 +1037,60 @@ pub(crate) fn apply_shear(
             if let Some(event) = event {
                 world.game_event_with_entity(event, entity.position, Some(entity.id), None);
             }
-            world.spawn_at_location(entity.position.add(offset), old);
+            // 剪毛事件给了掉落时按它掉（可能清空或换掉），否则掉原来的身体装备。
+            // The shear event's drops, possibly cleared or replaced, else the old body item.
+            for stack in drops.unwrap_or_else(|| vec![old]) {
+                world.drop_from_entity(entity, entity.position.add(offset), stack);
+            }
         }
         _ => {}
     }
+}
+
+/// `Shearable.readyForShearing` 加活着：发射器和玩家剪之前都看它。
+/// `Shearable.readyForShearing` plus alive, checked before dispensers and players shear.
+pub(crate) fn ready_for_shearing(mob: &super::Mob) -> bool {
+    !mob.is_dead_or_dying()
+        && match mob.mob_type {
+            MobType::Sheep => !mob.is_baby() && !sheep::is_sheared(mob),
+            MobType::Mooshroom => !mob.is_baby(),
+            MobType::Bogged => !mob.bogged_sheared,
+            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
+            // `SulfurCube.readyForShearing` only checks BODY.
+            MobType::SulfurCube => super::sulfur_cube::has_body_item(mob),
+            _ => false,
+        }
+}
+
+/// 剪毛事件要用的掉落：按种类求剪毛战利品表（各表走自己的随机序列，提前求不影响世界随机源），
+/// 硫磺方块怪是身上的装备。只在有人监听时调用。
+///
+/// The drops a shear event offers: the shearing loot table by kind (each has its own random
+/// sequence, so rolling early leaves the level random alone), or a sulfur cube's body item.
+/// Called only when someone listens.
+pub(crate) fn shear_drops(
+    world: &mut crate::world::World,
+    me: &Entity,
+    mob: &super::Mob,
+    tool: &ItemStack,
+) -> Vec<ItemStack> {
+    let table = match mob.mob_type {
+        MobType::Sheep => "minecraft:shearing/sheep",
+        MobType::Mooshroom => "minecraft:shearing/mooshroom",
+        MobType::Bogged => "minecraft:shearing/bogged",
+        MobType::SnowGolem => "minecraft:shearing/snow_golem",
+        MobType::SulfurCube => {
+            return vec![
+                mob.equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Body)
+                    .clone(),
+            ];
+        }
+        _ => return Vec::new(),
+    };
+    let request = super::EntityLootRequest::new(table, me, mob, Some(tool.clone()));
+    world.entity_loot_drops(request)
 }
 
 /// `AgeableMob.ageUp(int, boolean)`：跨过 0 时换尺寸，forcedAge 和粒子计时一起推进。
@@ -1120,6 +1227,7 @@ mod tests {
             Vec3::new(0.5, 64.0, 0.5),
         ));
         assert!(world.shear_for_dispenser(
+            mc_bamboo_core::BlockPos::new(0, 64, -1),
             mc_bamboo_core::BlockPos::new(0, 64, 0),
             &ItemStack::new(items::SHEARS, 1)
         ));
@@ -1152,6 +1260,7 @@ mod tests {
                     &mut entity,
                     dispenser,
                     &ItemStack::new(items::SHEARS, 1),
+                    None,
                 );
                 if dispenser {
                     assert!(world.drain_effects().iter().any(
@@ -1170,6 +1279,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn profession_veto_suppresses_love_spells_and_barter() {
+        use crate::entity::hooks::{BARTER, LOVE, SPELL, testing};
+        use crate::entity::mob::{
+            EntityLootRequest,
+            evoker::EvokerGoal,
+            piglin_ai,
+            spellcaster::{IllagerSpell, SpellcasterUseSpell},
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, LOVE | SPELL | BARTER, true);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let at = Vec3::new(0.5, 64., 0.5);
+        let cow = world.spawn_entity(Entity::cow(at));
+        assert!(!world.interact_mob(cow, &request(items::WHEAT)).shrink_held);
+        assert_eq!(world.entity(cow).unwrap().kind.mob().unwrap().in_love, 0);
+        let evoker = world.spawn_entity(Entity::by_mob_type(MobType::Evoker, at));
+        hooks
+            .scope(|| {
+                world.run_on_mob(evoker, |me, mob, ctx| {
+                    mob.spellcaster.set_spell(IllagerSpell::SummonVex);
+                    let mut goal = EvokerGoal::SummonSpell {
+                        spell: SpellcasterUseSpell {
+                            attack_warmup_delay: 1,
+                            next_attack_tick_count: 340,
+                        },
+                    };
+                    goal.tick(me, mob, ctx);
+                })
+            })
+            .unwrap();
+        let mut piglin = Entity::by_mob_type(MobType::Piglin, at);
+        let request = piglin
+            .with_mob(|me, mob| EntityLootRequest::new(piglin_ai::BARTER_LOOT_TABLE, me, mob, None))
+            .unwrap();
+        piglin_ai::apply_barter(&mut world, &piglin, request, at, 65., at, piglin.uuid);
+        assert_eq!(world.entity_ids().len(), 2);
+        assert_eq!(testing::seen(&sink), ["love", "spell", "barter"]);
+    }
+
+    #[test]
+    fn species_veto_preserves_wool_and_cold_and_rest_but_allows_growth() {
+        use crate::entity::hooks::{DYE, REGROW, REST, SPLIT, TEMPERATURE, testing};
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, DYE | REGROW | TEMPERATURE | REST | SPLIT, true);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let spawn = |world: &mut World<'_>, kind| {
+            world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(0.5, 64., 0.5)))
+        };
+        let id = spawn(&mut world, MobType::Sheep);
+        let before = sheep::color(world.entity(id).unwrap().kind.mob().unwrap());
+        let req = request(if before.id() == 14 {
+            items::WHITE_DYE
+        } else {
+            items::RED_DYE
+        });
+        assert!(!world.interact_mob(id, &req).shrink_held);
+        hooks.scope(|| {
+            world
+                .run_on_mob(id, |me, mob, _| {
+                    assert_eq!(sheep::color(mob), before);
+                    sheep::set_sheared(mob, true);
+                    living::set_age(me, mob, -2400);
+                    sheep::ate(me, mob);
+                    assert!(sheep::is_sheared(mob));
+                    assert_eq!(mob.age, -1200);
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Strider);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::strider::tick_before(me, mob, ctx);
+                    assert!(!mob.strider_suffocating);
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Bat);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::bat::custom_server_ai_step(me, mob, ctx);
+                    assert!(mob.bat.is_resting());
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Slime);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::slime::set_size(me, mob, 4, true);
+                    mob.health = 0.;
+                    super::super::slime::split_on_remove(me, mob, ctx);
+                })
+                .unwrap();
+        });
+        assert_eq!(world.entity_ids().len(), 4);
+        assert_eq!(
+            testing::seen(&sink),
+            ["dye", "regrow", "temperature", "rest", "split"]
+        );
     }
 
     fn request(item: i32) -> MobInteractRequest {

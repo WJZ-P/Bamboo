@@ -516,11 +516,13 @@ impl World<'_> {
             match follow_up {
                 PushFollowUp::CauldronOnFire { pos, state } => {
                     if self.player_may_interact(uid, pos) {
-                        crate::behaviour::misc::handle_entity_on_fire_inside(self, pos, state);
+                        crate::behaviour::misc::handle_entity_on_fire_inside(self, uid, pos, state);
                     }
                 }
                 PushFollowUp::MeltPowderSnow { pos } => {
-                    if self.player_may_interact(uid, pos) {
+                    if self.player_may_interact(uid, pos)
+                        && !self.vetoes_entity_change(uid, pos, crate::BlockState::AIR)
+                    {
                         let _ = self.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
                     }
                 }

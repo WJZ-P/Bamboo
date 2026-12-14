@@ -10,6 +10,7 @@
 //! [`commit`] 把算好的命令按序落地，需要完整的 `World`。游戏层在两段之间
 //! 可以重新构造 `World`（区块表被 `RegionLevel` 独占借着，没法同时借出只读视图）。
 
+mod ordered;
 mod riding;
 
 use std::cell::Cell;
@@ -492,6 +493,7 @@ struct Shared<'a> {
     rows: &'a [usize],
     entities: &'a EntityStore,
     replayed: std::sync::atomic::AtomicBool,
+    melee_replays: &'a [EntityUid],
     lone_player: Option<&'a PlayerView>,
 }
 
@@ -1170,7 +1172,25 @@ pub fn compute(
     entities: &mut EntityStore,
     executor: &dyn Executor,
 ) -> Computed {
-    compute_timed(blocks, entities, executor).0
+    compute_timed::<false>(blocks, entities, executor, executor).0
+}
+
+/// 按批次同步裁决，返回试算候选行数和实际重跑行数。
+/// Order entity callbacks and return counts of melee candidates and confirmed replays.
+pub fn compute_with_decisions(
+    blocks: &(dyn BlockView + Sync),
+    entities: &mut EntityStore,
+    pool: &WorkerPool,
+) -> (Computed, usize, usize) {
+    let mut hooks = entities.hooks.clone();
+    hooks.mask &= super::hooks::ORDERED_COMPUTE;
+    let ordered = ordered::Decisions {
+        pool,
+        hooks: &hooks,
+    };
+    let (computed, _, candidates, replays) =
+        hooks.scope(|| compute_timed::<true>(blocks, entities, pool, &ordered));
+    (computed, candidates, replays)
 }
 
 /// 算阶段工作窃取的小块大小（32–64 个实体）。
@@ -1187,11 +1207,12 @@ fn compute_chunk_size(count: usize, parallelism: usize) -> usize {
     }
 }
 
-fn compute_timed(
+fn compute_timed<const ORDERED: bool>(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
     executor: &dyn Executor,
-) -> (Computed, Duration) {
+    batches: &dyn Executor,
+) -> (Computed, Duration, usize, usize) {
     let mut times = PhaseTimes::default();
     // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
     #[cfg(test)]
@@ -1210,12 +1231,34 @@ fn compute_timed(
     };
     // 独立寻路阶段：上一刻算好的结果先挂回实体表里的导航，算阶段 tick 时统一处理。
     entities.begin_path_tick();
-    let (uids, rows, starting_state) = entities.take_states_for_tick();
+    let lone_player = (players.len() == 1).then(|| &players[0]);
+    let mut replay = ordered::Replays::default();
+    let (uids, rows, starting_state) = if ORDERED {
+        let (uids, rows) = entities.tick_rows();
+        let snapshot = Shared {
+            replayed: Default::default(),
+            melee_replays: &[],
+            lone_player,
+            uids: &uids,
+            rows: &rows,
+            entities,
+        };
+        replay = ordered::predict(blocks, &snapshot, &plans);
+        let states = rows
+            .iter()
+            .map(|&row| entities.take_state(row).expect("indexed row is live"))
+            .collect();
+        (uids, rows, states)
+    } else {
+        entities.take_states_for_tick()
+    };
+    let replays = replay.uids.as_slice();
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
-        lone_player: (players.len() == 1).then(|| &players[0]),
+        lone_player,
+        melee_replays: replays,
         uids: &uids,
         rows: &rows,
         entities,
@@ -1262,7 +1305,7 @@ fn compute_timed(
                     Box::new(move || {
                         with_batch_blocks(blocks, |blocks| {
                             for tree in &mut batch {
-                                run_tree(tree, shared_ref, blocks);
+                                run_tree::<ORDERED>(tree, shared_ref, blocks);
                             }
                         });
                         out.reserve(batch.iter().map(Vec::len).sum());
@@ -1276,7 +1319,7 @@ fn compute_timed(
                     }) as Box<dyn FnOnce() + Send + '_>
                 })
                 .collect();
-            executor.run(jobs);
+            batches.run(jobs);
             for mut done in batch_outputs {
                 for (index, result) in done.drain(..) {
                     results[index] = result;
@@ -1302,7 +1345,7 @@ fn compute_timed(
                         for (offset, (state, result)) in
                             states.into_iter().zip(result_chunk.iter_mut()).enumerate()
                         {
-                            run_single_entity(
+                            run_single_entity::<ORDERED>(
                                 base + offset,
                                 state,
                                 plans_ref
@@ -1319,7 +1362,7 @@ fn compute_timed(
                     crate::entity::mob::timing::imp::flush_counters();
                 }));
             }
-            executor.run(jobs);
+            batches.run(jobs);
         }
     }
     #[cfg(test)]
@@ -1344,12 +1387,14 @@ fn compute_timed(
             times,
         },
         clone_start.elapsed(),
+        replay.candidates,
+        replays.len(),
     )
 }
 
 /// 无骑乘关系单实体的算阶段执行：直接按只读公开引用 + 移入的私有状态拼出 `Entity`，
 /// 省掉 `TreeRow` 包装与 `MobPublic` 克隆。
-fn run_single_entity(
+fn run_single_entity<const ORDERED: bool>(
     index: usize,
     state: EntityState,
     plan: ThrottlePlan,
@@ -1391,7 +1436,7 @@ fn run_single_entity(
         result.entity = Some(me);
         return;
     }
-    let candidate = player_melee_candidate(&me, blocks, plan, shared.lone_player);
+    let candidate = !ORDERED && player_melee_candidate(&me, blocks, plan, shared.lone_player);
     with_entity_blocks(blocks, uid, |parallel_blocks| {
         let mut ctx = ParallelCtx {
             uid,
@@ -1400,7 +1445,9 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if candidate {
+        if ORDERED && shared.melee_replays.binary_search(&uid).is_ok() {
+            queue_player_melee(&mut ctx);
+        } else if candidate {
             tick_player_melee_candidate(&mut me, &mut ctx);
         } else {
             me.tick(&mut ctx);
@@ -1418,13 +1465,27 @@ fn tick_player_melee_candidate(me: &mut Entity, ctx: &mut ParallelCtx) {
     predicted.tick(ctx);
     if ctx.commands.commands.iter().any(player_melee) {
         ctx.commands.commands.clear();
-        ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
-        ctx.shared
-            .replayed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        queue_player_melee(ctx);
     } else {
         *me = predicted;
     }
+}
+
+fn queue_player_melee(ctx: &mut ParallelCtx) {
+    ctx.commands.push(Command::PlayerMeleeTick(ctx.plan));
+    ctx.shared
+        .replayed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn melee_target(mob: &super::mob::Mob) -> Option<EntityUid> {
+    use super::mob::brain::memory::MemoryType;
+    mob.target.or_else(|| {
+        mob.brain
+            .as_deref()?
+            .memories
+            .entity(MemoryType::AttackTarget)
+    })
 }
 
 fn player_melee_candidate(
@@ -1441,9 +1502,7 @@ fn player_melee_candidate(
         return false;
     }
     let brain = mob.brain.as_deref();
-    let target = mob
-        .target
-        .or_else(|| brain?.memories.entity(MemoryType::AttackTarget));
+    let target = melee_target(mob);
     let Some(target) = target else { return false };
     let fetched;
     let player = match lone_player {
@@ -1686,11 +1745,15 @@ fn solve_paths(
 /// `commonTick + rideTick + positionRider` in boarding order. Passengers read
 /// the tick-start snapshot for other entities but are positioned against their
 /// just-ticked vehicle.
-fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
+fn run_tree<const ORDERED: bool>(
+    tree: &mut [TreeRow],
+    shared: &Shared<'_>,
+    blocks: &dyn BlockView,
+) {
     if let [row] = tree
         && let Some(state) = row.state.take()
     {
-        run_single_entity(row.index, state, row.plan, shared, blocks, &mut row.result);
+        run_single_entity::<ORDERED>(row.index, state, row.plan, shared, blocks, &mut row.result);
         return;
     }
     // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
@@ -2207,6 +2270,26 @@ fn is_conversion(command: &Command) -> bool {
     )
 }
 
+#[cold]
+fn commit_departed(mut me: Entity, buffer: &mut CommandBuffer, world: &mut World<'_>) {
+    let converting = buffer.commands.iter().any(is_conversion);
+    for command in buffer.commands.drain(..) {
+        apply_parallel_command(command, &mut me, world);
+    }
+    if converting {
+        if me.removed {
+            world.depart_taken_entity(&me);
+        } else {
+            // 替身被拒，原行的槽、身份和关系仍保留。
+            // A refused replacement leaves the original slot, identity and links reserved.
+            world.entities_mut().put_entity(me);
+        }
+    } else if me.removed {
+        world.entities_mut().keep_final_entity_events(&me);
+        world.end_tracking(me.id);
+    }
+}
+
 fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Executor) -> PhaseTimes {
     let Computed {
         uids,
@@ -2261,21 +2344,14 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
             }
             continue;
         }
-        world.entities_mut().remove_entity(uids[*index]);
-        // 有命令时等最后的事件也落地，例如鸡蛋命中的碎裂动画。
-        // Wait for the final commands, such as an egg's impact animation.
-        if results[*index].commands.commands.is_empty() {
-            // 死亡冒烟等事件已经写在计算结果里，不一定有待执行命令。
-            // Death particles can already be in the computed row without any commands.
-            if let Some(entity) = entity {
-                world
-                    .entities_mut()
-                    .entities_table_mut()
-                    .keep_departed_packets(entity);
-            }
-            world.end_tracking(uids[*index]);
-        }
         if let Some(entity) = entity {
+            world.entities_mut().remove_computed_entity(entity);
+            // 离表和取号不等末次命令。只等命令产生的生成裁决和事件，再按最终行通知一次。
+            // Free the slot now. Report the final row once after the last commands and their spawns.
+            if results[*index].commands.commands.is_empty() {
+                world.entities_mut().keep_final_entity_events(entity);
+                world.end_tracking(entity.id);
+            }
             world.removed_rider_dismount(entity);
             if !entity.passengers.is_empty() {
                 let passengers = entity.passengers.to_vec();
@@ -2302,21 +2378,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 flush_game_events(&mut pending_game_events, world);
                 if let Ok(at) =
                     removed_entities.binary_search_by_key(&source_dense, |&(index, _)| index)
-                    && let Some(mut me) = removed_entities[at].1.take()
+                    && let Some(me) = removed_entities[at].1.take()
                 {
-                    let converting = result.commands.commands.iter().any(is_conversion);
-                    for command in result.commands.commands.drain(..) {
-                        apply_parallel_command(command, &mut me, world);
-                    }
-                    if converting {
-                        world.depart_taken_entity(&me);
-                    } else if me.removed {
-                        world
-                            .entities_mut()
-                            .entities_table_mut()
-                            .keep_departed_packets(&me);
-                        world.end_tracking(uid);
-                    }
+                    commit_departed(me, &mut result.commands, world);
                 }
                 batch.meta_valid = false;
                 continue;
@@ -2518,7 +2582,12 @@ pub fn tick_entities_parallel_timed(
     let snapshot_start = Instant::now();
     world.begin_entity_tick();
     // 一体包装里同时有 `&mut World`，可以直接把实体表可变借给算阶段。
-    let (computed, _) = compute_timed(blocks, world.entities_mut().entities_table_mut(), executor);
+    let (computed, ..) = compute_timed::<false>(
+        blocks,
+        world.entities_mut().entities_table_mut(),
+        executor,
+        executor,
+    );
     let mut times = commit_timed(computed, world, executor);
     // `begin_entity_tick` 和构造只读名单的开销算进发布这一段。
     times.publish += snapshot_start
@@ -2537,6 +2606,7 @@ pub(crate) fn shared_rows_in(
     let shared = Shared {
         replayed: std::sync::atomic::AtomicBool::new(false),
         lone_player: None,
+        melee_replays: &[],
         uids,
         rows,
         entities,

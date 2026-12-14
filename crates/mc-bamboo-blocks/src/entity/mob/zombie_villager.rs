@@ -345,6 +345,7 @@ pub(super) fn restore_cured_equipment(
     old: &Mob,
     new: &mut Mob,
     world: &mut crate::World,
+    source: &Entity,
     position: mc_bamboo_core::Vec3,
 ) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -365,7 +366,10 @@ pub(super) fn restore_cured_equipment(
             };
             new.villager.inventory.set(index, stack.clone());
         } else if old.equipment.is_preserved(slot) {
-            world.spawn_at_location(position, stack.clone());
+            let origin = world.drop_source(|| {
+                crate::entity::hooks::Subject::of(source, old.mob_type.entity_type())
+            });
+            world.drop_from_snapshot(origin, position, stack.clone());
         }
     }
 }

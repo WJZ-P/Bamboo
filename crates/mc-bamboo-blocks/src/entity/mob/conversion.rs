@@ -180,7 +180,7 @@ pub(super) fn convert_and_discard(
 }
 
 /// 改动乘骑关系之前检查并保留新 UUID。 / Reserve a replacement before transferring any links.
-pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
+pub(super) fn reserve_replacement(world: &World, source: &mut Entity, entity: &mut Entity) -> bool {
     use crate::entity::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
     let hooks = world.level().entity_hooks();
     if hooks.mask & SPAWN == 0 {
@@ -191,6 +191,12 @@ pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
         EntityEvent::Spawn(SpawnReason::Conversion),
     ) || !world.level().entities_table().claim_entity(entity)
     {
+        // 并行算阶段已预记原行离场。拒绝替身时撤销标记，保留原槽和关系。
+        // Undo the provisional discard from compute, keeping the original slot and links.
+        if source.removal_reason == crate::entity::hooks::RemoveReason::Conversion {
+            source.removed = false;
+            source.removal_reason = crate::entity::hooks::RemoveReason::Other;
+        }
         return false;
     }
     entity.uuid_reserved = true;
@@ -245,7 +251,7 @@ pub(crate) fn apply_convert(
             preserve_can_pick_up_loot: !cure && from.mob_type != MobType::Hoglin,
         },
     );
-    if !reserve_replacement(world, &mut entity) {
+    if !reserve_replacement(world, me, &mut entity) {
         return false;
     }
     transfer_single_links(world, me, &mut entity);
@@ -261,6 +267,7 @@ pub(crate) fn apply_convert(
             });
             found
         });
+    let source = &*me;
     entity.with_mob(|me, mob| {
         // `ZombieVillager` 与 `Villager` 的互转：官方的 `AfterConversion` 把
         // `VillagerData` / `Gossips` / `Offers` / `Xp` 和 finalized 一起搬过去。
@@ -292,7 +299,7 @@ pub(crate) fn apply_convert(
             // Cure complete: the new villager gets 200 ticks of nausea. The
             // player's advancement trigger is emitted by the game layer from
             // `ConversionPlayer`; the reputation went into the gossip above.
-            super::zombie_villager::restore_cured_equipment(from, mob, world, me.position);
+            super::zombie_villager::restore_cured_equipment(from, mob, world, source, me.position);
             super::zombie_villager::after_cure(me, mob);
         }
         // `Hoglin.finishConversion` 和 `AbstractPiglin.finishConversion` 的

@@ -210,21 +210,21 @@ impl EvokerGoal {
             }
             Self::AttackSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     perform_attack(me, mob, ctx);
                     living::play_sound(me, mob, "minecraft:entity.evoker.cast_spell", 1.0, 1.0);
                 }
             }
             Self::SummonSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     perform_summon(me, ctx);
                     living::play_sound(me, mob, "minecraft:entity.evoker.cast_spell", 1.0, 1.0);
                 }
             }
             Self::WololoSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     if let Some(sheep) = mob.evoker.wololo_target {
                         // 改坏确认 `evoker_wololo_color`：把红色（14）改错成白色（0）。
                         // Break check `evoker_wololo_color`: dye white (0) instead of red (14).

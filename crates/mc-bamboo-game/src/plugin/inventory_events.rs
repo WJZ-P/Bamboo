@@ -32,6 +32,192 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn stonecutter_select(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    index: i32,
+    item: i32,
+    recipe: &str,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::StonecutterSelect {
+            header: header::<abi::StonecutterSelect>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            index,
+            item,
+            recipe: abi::Str::borrowed(recipe),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn loom_select(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    index: i32,
+    pattern: i32,
+    banner: i32,
+    dye: i32,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::LoomSelect {
+            header: header::<abi::LoomSelect>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            index,
+            pattern,
+            banner,
+            dye,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn rejects_trades(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    merchant: i32,
+    offers: &[mc_bamboo_protocol::merchant::MerchantOffer],
+    previous: &[i32],
+) -> bool {
+    offers
+        .iter()
+        .zip(previous)
+        .enumerate()
+        .any(|(index, (offer, before))| {
+            (*before..offer.uses).any(|uses| {
+                let a = &offer.base_cost_a;
+                let (cost_b, count_b) = offer.cost_b.as_ref().map_or((0, 0), |b| (b.item, b.count));
+                subject_event(
+                    local,
+                    now,
+                    p,
+                    abi::PlayerTrade {
+                        header: header::<abi::PlayerTrade>(),
+                        player: handle(p.id),
+                        merchant: handle(PlayerId(merchant)),
+                        index: index as i32,
+                        item: offer.result.item,
+                        count: offer.result.count,
+                        cost_a: a.item,
+                        count_a: crate::merchant::cost_count(offer, a),
+                        cost_b,
+                        count_b,
+                        uses,
+                    },
+                )
+            })
+        })
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn trade_select(
+    r: &mut Region,
+    id: PlayerId,
+    merchant: i32,
+    index: i32,
+    result: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::TradeSelect {
+            header: header::<abi::TradeSelect>(),
+            player: handle(id),
+            merchant: handle(PlayerId(merchant)),
+            index,
+            item: result.item,
+            count: result.count,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn enchant_item(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    button: i32,
+    required_level: i32,
+    enchantments: usize,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::EnchantItem {
+            header: header::<abi::EnchantItem>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            button,
+            required_level,
+            enchantments: enchantments as i32,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn inventory_creative(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    slot: i16,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    let (item, count) = if stack.is_empty() {
+        (0, 0)
+    } else {
+        (stack.item, stack.count)
+    };
+    subject_event(
+        local,
+        now,
+        p,
+        abi::InventoryCreative {
+            header: header::<abi::InventoryCreative>(),
+            player: handle(p.id),
+            slot: i32::from(slot),
+            item,
+            count,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn inventory_click(
     r: &mut Region,
     id: PlayerId,
@@ -179,6 +365,178 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn book_edit(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    slot: i32,
+    pages: &[String],
+    title: Option<&str>,
+) -> bool {
+    use mc_bamboo_protocol::components::book::MAX_PAGES;
+    let mut views = [abi::Str::default(); MAX_PAGES];
+    let Some(active) = views.get_mut(..pages.len()) else {
+        return true;
+    };
+    for (view, text) in active.iter_mut().zip(pages) {
+        *view = abi::Str::borrowed(text);
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::BookEdit {
+            header: header::<abi::BookEdit>(),
+            player: handle(p.id),
+            slot,
+            signing: u8::from(title.is_some()),
+            title: abi::Str::borrowed(title.unwrap_or_default()),
+            pages: active.as_ptr(),
+            count: active.len(),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn lectern_take(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    page: i32,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::LecternTake {
+            header: header::<abi::LecternTake>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            page,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn prepare_enchant(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    data: &[i32],
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    let &[
+        cost_0,
+        cost_1,
+        cost_2,
+        _,
+        clue_0,
+        clue_1,
+        clue_2,
+        level_0,
+        level_1,
+        level_2,
+    ] = data
+    else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::PrepareEnchant {
+            header: header::<abi::PrepareEnchant>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            cost_0,
+            cost_1,
+            cost_2,
+            clue_0,
+            clue_1,
+            clue_2,
+            level_0,
+            level_1,
+            level_2,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn recipe_book_click(
+    r: &mut Region,
+    id: PlayerId,
+    container: i32,
+    display: i32,
+    recipe: &str,
+    use_max_items: bool,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::RecipeBookClick {
+            header: header::<abi::RecipeBookClick>(),
+            player: handle(id),
+            container,
+            display,
+            recipe: abi::Str::borrowed(recipe),
+            use_max_items: u8::from(use_max_items),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn recipe_discover(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    recipe: &str,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::RecipeDiscover {
+            header: header::<abi::RecipeDiscover>(),
+            player: handle(p.id),
+            recipe: abi::Str::borrowed(recipe),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn prepare_result(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    mut event: abi::PrepareResult,
+) -> bool {
+    event.header = header::<abi::PrepareResult>();
+    event.player = handle(p.id);
+    subject_event(local, now, p, event)
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn craft_result(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
@@ -188,4 +546,30 @@ pub(crate) fn craft_result(
     event.header = header::<abi::CraftResult>();
     event.player = handle(p.id);
     subject_event(local, now, p, event)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn swap_hands(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    main_slot: usize,
+    off_slot: usize,
+) -> bool {
+    let main = &p.inventory.slots[main_slot];
+    let off = &p.inventory.slots[off_slot];
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerSwapHands {
+            header: header::<abi::PlayerSwapHands>(),
+            player: handle(p.id),
+            main_hand: main.item,
+            main_count: main.count,
+            off_hand: off.item,
+            off_count: off.count,
+        },
+    )
 }

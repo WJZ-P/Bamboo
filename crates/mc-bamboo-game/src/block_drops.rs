@@ -61,8 +61,28 @@ pub(crate) fn drop_broken_block(
     };
     let (mut level, ticks) = region.block_level();
     let mut world = World::new(&mut level, ticks);
-    for stack in stacks {
-        pop_loot_stack(&mut world, pos, stack);
+    // 世界方块事件（Paper 的 `BlockDropItemEvent`）可以改或清空掉落；没人听时只测一位。
+    // 改过时按改后的列表逐个 `popResource`，每个照样取三个位置 double。
+    //
+    // The world block event may edit or clear the drops; unheard it costs one bit test.
+    // Edited drops are popped one by one, each drawing its three position doubles.
+    if world.watches(mc_bamboo_blocks::block_hooks::DROP) {
+        let mut items: Vec<ItemStack> = stacks.iter().map(loot_stacks::loot_stack).collect();
+        world.adjust_drops(
+            Some(player.0),
+            None,
+            pos,
+            state,
+            mc_bamboo_blocks::block_hooks::DropCause::Player,
+            &mut items,
+        );
+        for stack in items {
+            world.pop_resource(pos, stack);
+        }
+    } else {
+        for stack in stacks {
+            pop_loot_stack(&mut world, pos, stack);
+        }
     }
     // `Block.playerDestroy` → `dropResources` 的 `spawnAfterBreak(level, pos, tool, true)`：
     // 矿石、幽匿方块和刷怪笼掉经验，虫蚀方块刷蠹虫。顺序在掉落物之后，工具是同一件：

@@ -128,6 +128,8 @@ pub fn defer_after_transfer(row: &mut crate::entity::EntityRow) {
 
 /// 船和生物独有的拴绳状态。 / Leash state owned by boats and mobs.
 pub trait Leashable {
+    /// 被借出的实体类型 / Type of the checked-out entity.
+    fn leash_entity_type(&self) -> i32;
     /// 当前牵引数据。 / Current attachment data.
     fn leash(&self) -> &Option<LeashData>;
     /// 可写的牵引数据。 / Mutable attachment data.
@@ -145,6 +147,9 @@ pub trait Leashable {
 }
 
 impl Leashable for Mob {
+    fn leash_entity_type(&self) -> i32 {
+        self.mob_type.entity_type()
+    }
     fn leash(&self) -> &Option<LeashData> {
         &self.leash
     }
@@ -163,6 +168,9 @@ impl Leashable for Mob {
 }
 
 impl Leashable for crate::entity::boat::Boat {
+    fn leash_entity_type(&self) -> i32 {
+        self.entity_type
+    }
     fn leash(&self) -> &Option<LeashData> {
         &self.leash
     }
@@ -624,6 +632,16 @@ fn on_elastic_leash_pull(
 
 /// 每刻的拉扯：`Leashable.tickLeash`。
 pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mut dyn EntityCtx) {
+    use crate::entity::hooks::{self, EntityEvent, Subject, UnleashReason};
+    #[inline]
+    fn notify(me: &Entity, mob: &(impl Leashable + ?Sized), reason: UnleashReason) {
+        if hooks::active(hooks::UNLEASH) {
+            hooks::detached(
+                Subject::of(me, mob.leash_entity_type()),
+                EntityEvent::Unleash(leash_holder(mob), reason),
+            );
+        }
+    }
     // `restoreLeashFromSave`：读档进来的牵引者身份每刻试着重连成 uid。
     let attachment = mob
         .leash()
@@ -638,6 +656,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
                 mob.events().push(MobEvent::LeashLink { holder: Some(uid) });
             }
         } else if entity_attachment && me.tick_count.wrapping_sub(start) > 100 {
+            notify(me, mob, UnleashReason::Timeout);
             // 100 刻后还没找到：掉一根拴绳，绳子清空。
             *mob.leash_mut() = None;
             ctx.emit(
@@ -655,6 +674,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
     let holder = resolve_holder(ctx, holder_uid);
     let Some(holder) = holder else {
         // 牵引者不在这张表里（跨岛或已消失）：按 `entity_drops` 规则掉拴绳或直接解掉。
+        notify(me, mob, UnleashReason::Invalid);
         if ctx.blocks().block_game_rules().entity_drops {
             drop_leash(me, mob, ctx);
         } else if let Some(old) = remove_leash(mob) {
@@ -663,6 +683,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
         return;
     };
     if !entity_interactable || !holder.interactable {
+        notify(me, mob, UnleashReason::Invalid);
         if ctx.blocks().block_game_rules().entity_drops {
             // `tickLeash` 的 `dropLeash()`：掉拴绳、断链、通知。
             drop_leash(me, mob, ctx);
@@ -689,6 +710,7 @@ pub fn tick_leash(me: &mut Entity, mob: &mut (impl Leashable + ?Sized), ctx: &mu
             .map_or(LEASH_TOO_FAR_DIST, |m| snap_distance_of(m.mob_type))
     {
         // `level.playSound(null, holder.pos, LEAD_BREAK, NEUTRAL, 1, 1)`。
+        notify(me, mob, UnleashReason::Distance);
         mob.events().push(MobEvent::Sound {
             sound: "minecraft:item.lead.break",
             volume: 1.0,
@@ -953,8 +975,12 @@ pub fn set_leashed_to(
 /// `dropLeash()` 落地前的信息：`spawnAtLocation` 用解链时实体的位置，旧牵引者要通知。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LeashDrop {
+    /// 断绳位置 / Position at detachment.
     pub position: Vec3,
+    /// 原牵引者 / Previous holder.
     pub old_holder: EntityUid,
+    /// 被拴实体 / Leashed entity.
+    pub leashee: EntityUid,
 }
 
 /// `Leashable.dropLeash()` 第一段：有牵引者时清牵引数据、排队 `set_entity_link`
@@ -965,6 +991,7 @@ pub fn begin_drop_leash(me: &Entity, mob: &mut (impl Leashable + ?Sized)) -> Opt
     clear_leash(mob);
     mob.events().push(MobEvent::LeashLink { holder: None });
     Some(LeashDrop {
+        leashee: me.id,
         position: me.position,
         old_holder: old,
     })
@@ -973,7 +1000,27 @@ pub fn begin_drop_leash(me: &Entity, mob: &mut (impl Leashable + ?Sized)) -> Opt
 /// `Entity.spawnAtLocation(ServerLevel, Items.LEAD)` + `notifyLeasheeRemoved`：
 /// 在实体位置、零偏移、默认拾取延迟掉一根拴绳，再通知旧牵引者（拴绳结可因此消失）。
 pub fn finish_drop_leash(world: &mut crate::world::World<'_>, drop: LeashDrop) {
-    world.spawn_at_location(drop.position, lead_item());
+    use crate::entity::hooks;
+    let mut source = None;
+    if world.level().entity_hooks().mask & hooks::DROP_ITEM != 0 {
+        world.level().with_entity_public(drop.leashee, &mut |row| {
+            source = Some(hooks::Subject::published(row))
+        });
+    }
+    world.drop_from_snapshot(source, drop.position, lead_item());
+    crate::entity::leash_knot::notify_leashee_removed(world, drop.old_holder);
+}
+
+// 当前这行还在借用中，实体表里查不到它。 / The current row is borrowed out of the table.
+pub(super) fn finish_detached_leash(
+    world: &mut crate::world::World<'_>,
+    drop: LeashDrop,
+    me: &Entity,
+    mob: &(impl Leashable + ?Sized),
+) {
+    let source =
+        world.drop_source(|| crate::entity::hooks::Subject::of(me, mob.leash_entity_type()));
+    world.drop_from_snapshot(source, drop.position, lead_item());
     crate::entity::leash_knot::notify_leashee_removed(world, drop.old_holder);
 }
 
@@ -1003,7 +1050,7 @@ pub fn drop_leash_world(
     mob: &mut (impl Leashable + ?Sized),
 ) -> Option<EntityUid> {
     let drop = begin_drop_leash(me, mob)?;
-    finish_drop_leash(world, drop);
+    finish_detached_leash(world, drop, me, mob);
     Some(drop.old_holder)
 }
 

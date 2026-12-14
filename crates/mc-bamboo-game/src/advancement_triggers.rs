@@ -455,7 +455,15 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
             .progress
             .get(&index)
             .is_some_and(|progress| progress.is_done());
-        player.advancements.award(tree, index, &criterion);
+        crate::advancements::award_criterion(
+            &region.extended_hooks,
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            tree,
+            index,
+            &criterion,
+        );
         if !was_done
             && player
                 .advancements
@@ -2158,7 +2166,15 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
                 .progress
                 .get(&index)
                 .is_some_and(|p| p.is_done());
-            player.advancements.award(tree, index, &criterion);
+            crate::advancements::award_criterion(
+                &region.extended_hooks,
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                tree,
+                index,
+                &criterion,
+            );
             if !was_done
                 && player
                     .advancements

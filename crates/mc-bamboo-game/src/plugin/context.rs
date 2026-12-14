@@ -50,7 +50,7 @@ impl Context for Call<'_, '_> {
                 }
                 query(region.global.plugin_permissions.as_ref())
             }
-            Access::Subject(player) if player.id == id => {
+            Access::Subject(player, _) if player.id == id => {
                 let local = self.local.ok_or(Status::UNAVAILABLE)?;
                 Ok(allows(
                     &local.session().hooks,
@@ -198,6 +198,75 @@ impl Context for Call<'_, '_> {
     fn finish_chat_listener(&mut self, accept: bool, flags: &mut u16) {
         if let Some(changes) = &mut self.chat {
             changes.finish_listener(accept, flags);
+        }
+    }
+
+    fn event_block_count(&self) -> Result<usize, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.event_block_count(),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+
+    fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
+        match &self.access {
+            Access::Blocks(b) => b.event_block(index),
+            _ => None,
+        }
+    }
+
+    fn set_event_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_event_blocks(kept),
+            _ => Status::UNAVAILABLE,
+        }
+    }
+
+    fn charge(&mut self, plugin: usize, nanos: u64) {
+        if let Some(local) = self.local {
+            local.charge(plugin, nanos);
+        }
+    }
+
+    fn event_amount(&self) -> Result<i32, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.event_amount(),
+            Access::Subject(_, Some(a)) => Ok(a.get()),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+
+    fn event_item_count(&self) -> Result<usize, Status> {
+        match &self.access {
+            Access::Blocks(b) => b.event_item_count(),
+            _ => Err(Status::UNAVAILABLE),
+        }
+    }
+    fn event_item(&self, index: usize) -> Option<abi::Item> {
+        match &self.access {
+            Access::Blocks(b) => b.event_item(index),
+            _ => None,
+        }
+    }
+    fn set_event_items(&mut self, items: &[abi::Item]) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_event_items(items),
+            _ => Status::UNAVAILABLE,
+        }
+    }
+    fn set_event_amount(&mut self, value: i32) -> Status {
+        match &mut self.access {
+            Access::Blocks(b) => b.set_event_amount(value),
+            Access::Subject(_, Some(a)) => a.set(value),
+            _ => Status::UNAVAILABLE,
+        }
+    }
+
+    fn finish_block_listener(&mut self, accept: bool) {
+        match &mut self.access {
+            Access::Blocks(b) => b.finish_listener(accept),
+            Access::Subject(_, Some(a)) => a.finish(accept),
+            _ => {}
         }
     }
 
@@ -668,14 +737,7 @@ impl Context for Call<'_, '_> {
             .effects
             .get(effect)
             .ok_or(Status::NOT_FOUND)?;
-        Ok(abi::MobEffect {
-            id: effect,
-            duration: e.duration,
-            amplifier: e.amplifier as u8,
-            ambient: e.ambient.into(),
-            particles: e.visible.into(),
-            icon: e.show_icon.into(),
-        })
+        Ok(super::entity_events::mob_effect(e))
     }
     fn add_effect(&mut self, player: Handle, value: abi::MobEffect) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;
@@ -903,10 +965,10 @@ impl Context for Call<'_, '_> {
 
     fn player(&self, id: Handle) -> Result<(abi::PlayerInfo, &str), Status> {
         match &self.access {
-            Access::Subject(p) => {
+            Access::Subject(p, _) => {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
-            Access::Entity(_) => return Err(Status::UNAVAILABLE),
+            Access::Entity(_) | Access::Blocks(_) => return Err(Status::UNAVAILABLE),
             Access::Global(_) => None,
             Access::World(world) => player_id(id)
                 .and_then(|id| {
@@ -992,6 +1054,7 @@ impl Context for Call<'_, '_> {
             {
                 Some(u64::from(w.block_state(pos).0))
             }
+            Access::Blocks(b) => b.read_block(dim, pos),
             Access::Entity(_) | Access::Subject(..) => return Err(Status::UNAVAILABLE),
             _ => None,
         }
@@ -1038,7 +1101,9 @@ impl Context for Call<'_, '_> {
             {
                 w.set_block(pos, BlockState(id), UPDATE_ALL);
             }
-            Access::Entity(_) | Access::Subject(..) => return Status::UNAVAILABLE,
+            Access::Entity(_) | Access::Subject(..) | Access::Blocks(_) => {
+                return Status::UNAVAILABLE;
+            }
             _ => return Status::NOT_OWNED,
         }
         Status::OK

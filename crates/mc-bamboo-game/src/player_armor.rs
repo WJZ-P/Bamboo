@@ -35,7 +35,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{EntityEvent, EquipmentSlot, GameMode},
+    packet::play::{EntityEvent, EquipmentSlot},
 };
 
 use crate::{inbound::PlayerId, links::encode_frames, player_hurt::HurtParts};
@@ -117,18 +117,18 @@ fn hurt_slot(
     let Some(player) = parts.players.get_mut(&id) else {
         return;
     };
-    let infinite_materials = player.game_mode == GameMode::Creative;
     let Some(index) = player.inventory.equipment_index(slot) else {
         return;
     };
     let worn = player.inventory.slots[index].clone();
-    let stack = &mut player.inventory.slots[index];
-    let Some(spent) = durability::hurt_equipment_on_damage(
-        stack,
+    let Some(spent) = crate::durability::hurt_equipped(
+        player,
+        slot,
         damage,
-        kind,
-        parts.level_random.source(),
-        infinite_materials,
+        Some(kind),
+        parts.level_random,
+        *parts.hook_mask,
+        parts.plugins,
     ) else {
         return;
     };
@@ -151,16 +151,18 @@ pub(crate) fn hurt_slot_by_effect(
     let Some(player) = parts.players.get_mut(&id) else {
         return;
     };
-    let infinite_materials = player.game_mode == GameMode::Creative;
     let Some(index) = player.inventory.equipment_index(slot) else {
         return;
     };
     let worn = player.inventory.slots[index].clone();
-    let Some(spent) = durability::hurt_and_break_tracked(
-        &mut player.inventory.slots[index],
+    let Some(spent) = crate::durability::hurt_equipped(
+        player,
+        slot,
         amount,
-        parts.level_random.source(),
-        infinite_materials,
+        None,
+        parts.level_random,
+        *parts.hook_mask,
+        parts.plugins,
     ) else {
         return;
     };
@@ -267,7 +269,7 @@ mod tests {
     use mc_bamboo_protocol::{
         codec::Reader,
         frame::{MAX_FRAME_LEN, find_frame},
-        packet::play::ClientInformation,
+        packet::play::{ClientInformation, GameMode},
     };
     use uuid::Uuid;
 

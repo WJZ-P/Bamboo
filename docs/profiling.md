@@ -134,6 +134,11 @@ BAMBOO_PROFILE=10 cargo run --release --bin bamboo
 `tick_start_lateness`、`tick_interval_deviation` 和 `flush_bytes` 每刻一次
 （追赶和放弃追赶的刻少掉一条间隔偏差样本），`chunk_latency_us` 每发出一个区块一次。
 报告头部 `N ticks` 是这段时间内跑了多少刻。
+装了插件时报告里还有一段 `plugin callbacks`：一行一个插件，格式和 `phases` 一样。
+样本是岛每 32 刻结一次的窗，值是窗里抽中计时的回调自身耗时之和，也就是这 32 刻里该插件
+每刻回调耗时的估算平均（每种回调 32 次抽 1 次计时，放大 32 倍再除以 32 刻），单位 ms/刻。
+口径和慢回调日志相同，见 `plugin-api.md`「回调耗时和慢回调日志」。各岛的窗分别记，
+混合驱动下随岛的样本并进主控报告。
 `BAMBOO_PROFILE_CHUNKS=1` 时报告末尾还有第四段 `chunk-phases`：一行一个区块，
 五列是 `chunk <x> <z> <计划刻ns> <方块事件ns> <方块实体ns>`，数值是这段报告的
 累计纳秒（不是 ms），默认关时不打这一段；口径和读法见第 12 节。

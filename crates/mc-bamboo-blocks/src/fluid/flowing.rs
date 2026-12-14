@@ -20,6 +20,13 @@ const SOURCES_TO_KEEP_SPREADING: usize = 3;
 const FALLING_SPREAD_AMOUNT: i32 = 7;
 
 /// `FlowingFluid.tick`。
+///
+/// 非源头的流体原地改高度或干涸之前问世界方块事件（Paper 的 `FluidLevelChangeEvent`），
+/// 拒绝时这一格不变、不排下一刻，这一刻也不再往外流。延迟照常先算，取数不变。
+///
+/// A non-source fluid asks the world block event before rewriting its own cell; a veto
+/// keeps the cell, schedules nothing and skips this tick's spread. The delay is still
+/// computed first, so the draws do not change.
 pub(super) fn tick(
     world: &mut World,
     kind: Fluid,
@@ -31,6 +38,20 @@ pub(super) fn tick(
         let current = world.block_state(pos);
         let new = new_liquid(world, kind, pos, current);
         let delay = spread_delay(world, kind, pos, fluid, new);
+        if (new.is_empty() || new != fluid)
+            && world.watches(crate::block_hooks::LEVEL)
+            && world.vetoes(crate::block_hooks::BlockChange::Level {
+                pos,
+                previous: current,
+                proposed: if new.is_empty() {
+                    BlockState::AIR
+                } else {
+                    new.legacy_block()
+                },
+            })
+        {
+            return;
+        }
         if new.is_empty() {
             fluid = new;
             state = BlockState::AIR;
@@ -92,6 +113,11 @@ fn spread(world: &mut World, kind: Fluid, pos: BlockPos, state: BlockState, flui
         if can_be_replaced_with(below_fluid, world, below_pos, new_type, Direction::Down)
             && can_hold_specific_fluid(world, below_pos, below, new_type)
         {
+            // 往下流被拒绝时这一格这次不再往旁边流。
+            // A vetoed downward flow also skips this tick's sideways spread.
+            if flow_vetoed(world, pos, below_pos, below, Direction::Down, new_below) {
+                return;
+            }
             spread_to(world, kind, below_pos, below, Direction::Down, new_below);
             if source_neighbor_count(world, kind, pos) >= SOURCES_TO_KEEP_SPREADING {
                 spread_to_sides(world, kind, pos, fluid, state);
@@ -123,8 +149,33 @@ fn spread_to_sides(
     for (direction, new) in spread_targets(world, kind, pos, state) {
         let neighbor_pos = pos.relative(direction);
         let neighbor = world.block_state(neighbor_pos);
+        if flow_vetoed(world, pos, neighbor_pos, neighbor, direction, new) {
+            continue;
+        }
         spread_to(world, kind, neighbor_pos, neighbor, direction, new);
     }
+}
+
+/// 世界方块事件：流进 `to` 之前问监听方，没人听时只测一位。
+///
+/// World block event before flowing into `to`; a single bit test when nobody listens.
+#[inline]
+fn flow_vetoed(
+    world: &World,
+    from: BlockPos,
+    to: BlockPos,
+    previous: BlockState,
+    direction: Direction,
+    target: FluidState,
+) -> bool {
+    world.watches(crate::block_hooks::FLOW)
+        && world.vetoes(crate::block_hooks::BlockChange::Flow {
+            from,
+            to,
+            direction,
+            previous,
+            proposed: target.legacy_block(),
+        })
 }
 
 /// `getNewLiquid`：按四周和上面的同种流体，这一格应该是什么流体。
@@ -195,6 +246,11 @@ fn spread_to(
 ) {
     if kind == Fluid::Lava && direction == Direction::Down && world.fluid_state(pos).is_water() {
         if state.is_a(BlockAncestor::LiquidBlock) {
+            // 形成被拒绝时连嘶声也没有，水原样留着。
+            // A vetoed form leaves the water and skips the fizz.
+            if world.vetoes_form(pos, BlockState(blocks::STONE)) {
+                return;
+            }
             world.set_block_and_update(pos, BlockState(blocks::STONE));
         }
         // `LavaFluid.fizz`。

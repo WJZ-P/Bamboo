@@ -401,7 +401,7 @@ pub fn after_held_hit(
     source: &DamageSource,
 ) {
     if let Some(victim_type) = held_victim_side(me, mob, ctx, victim, source) {
-        held_weapon_effects(mob, ctx, victim, victim_type);
+        held_weapon_effects(me.id, mob, ctx, victim, victim_type);
     }
 }
 
@@ -448,7 +448,13 @@ pub fn held_victim_side(
 /// direct damage, so Fire Aspect's and Bane of Arthropods' `is_direct` holds; Wind Burst (an
 /// attacker that fell 1.5 blocks or more) is not wired for mobs, and Channeling needs a trident
 /// as the direct entity, which melee never is.
-fn held_weapon_effects(mob: &Mob, ctx: &mut dyn EntityCtx, victim: Victim, victim_type: i32) {
+fn held_weapon_effects(
+    attacker: EntityUid,
+    mob: &Mob,
+    ctx: &mut dyn EntityCtx,
+    victim: Victim,
+    victim_type: i32,
+) {
     let weapon = mob.equipment.get(EquipmentSlot::MainHand);
     if !has_any_enchantment(weapon) {
         return;
@@ -461,6 +467,7 @@ fn held_weapon_effects(mob: &Mob, ctx: &mut dyn EntityCtx, victim: Victim, victi
             &weapon,
             victim_type,
             matches!(victim, Victim::Player(_)),
+            Some(attacker),
         );
     });
 }
@@ -571,6 +578,7 @@ pub fn table_weapon_effects(world: &mut World<'_>, attacker: EntityUid, victim: 
         &weapon,
         victim_type,
         matches!(victim, Victim::Player(_)),
+        Some(attacker),
     );
 }
 

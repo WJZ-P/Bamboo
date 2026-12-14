@@ -63,6 +63,11 @@ pub struct FurnaceEntity {
     /// 一段没有可见事件的安静刻：`since` 之后每刻只按 `lit_step` / `cook_step`
     /// 线性推进两个数值，直到 `wake_at` 那一刻必须真跑 `server_tick`。
     sleep: Option<Sleep>,
+    /// 上一次真跑时岛上有人监听「开始烧一件」；有人听时进度为零的下一刻不能睡过去。
+    ///
+    /// Whether the island listened for item starts at the last real tick; if so the tick
+    /// after zero progress must not be slept through.
+    start_heard: bool,
 }
 
 /// 熔炉安静刻的线性公式。数值在 `since` 那一刻已经是真跑完的值。
@@ -92,6 +97,7 @@ impl FurnaceEntity {
             recipes: Default::default(),
             last_recipe: None,
             sleep: None,
+            start_heard: false,
         }
     }
 
@@ -317,6 +323,17 @@ impl FurnaceEntity {
         }
     }
 
+    /// 世界方块事件里的炉子种类。 / The station reported to world block events.
+    fn cook_station(&self) -> crate::block_hooks::CookStation {
+        use crate::block_hooks::CookStation;
+        match self.kind {
+            CookingKind::Smelting => CookStation::Furnace,
+            CookingKind::Blasting => CookStation::BlastFurnace,
+            CookingKind::Smoking => CookStation::Smoker,
+            CookingKind::Campfire => CookStation::Campfire,
+        }
+    }
+
     /// 官方 `getTotalCookTime(recipe, entity)`。
     fn cook_time_of(&self, recipe: &Recipe) -> i32 {
         let time = match recipe.kind {
@@ -413,14 +430,25 @@ impl FurnaceEntity {
     /// at the end of `awardUsedRecipesAndPopExperience` on a take; on a break the block
     /// entity is gone anyway). `position` is where vanilla spawns the orbs: the player's
     /// position when taking the result, the block centre when the furnace breaks.
+    ///
+    /// `player` 是取出成品的玩家。有人监听世界方块事件（Paper 的 `FurnaceExtractEvent`）时，
+    /// 照 Paper 先把每条配方的经验（含小数那次 `nextFloat`）加总，交给监听方改，再按改后的
+    /// 总量一次生成经验球；没人听时逐条生成，随机数顺序和官方一样。
+    ///
+    /// `player` is the taking player. With world block listeners, as in Paper, each recipe's
+    /// experience (with its fractional `nextFloat`) is summed, offered to listeners, and the
+    /// edited total spawns once; unheard, each recipe spawns in vanilla's random order.
     pub fn award_experience(
         &mut self,
         world: &mut World,
         position: Vec3,
+        player: Option<crate::entity::EntityUid>,
     ) -> Vec<std::borrow::Cow<'static, str>> {
         self.materialize(block_entity_clock().saturating_sub(1));
         let used = std::mem::take(&mut self.recipes_used);
         let mut awarded = Vec::with_capacity(used.len());
+        let pooled = player.filter(|_| world.watches(crate::block_hooks::EXTRACT));
+        let mut total = 0_i32;
         for (id, count) in used {
             let Some(recipe) = self.recipes.manager().recipe(&id) else {
                 continue;
@@ -429,7 +457,16 @@ impl FurnaceEntity {
                 continue;
             };
             awarded.push(id);
-            create_experience(world, position, count, experience);
+            let reward = experience_reward(world, count, experience);
+            if pooled.is_some() {
+                total = total.saturating_add(reward);
+            } else {
+                crate::entity::award(world, position, reward);
+            }
+        }
+        if let Some(player) = pooled {
+            world.adjust_extract(player, self.pos, self.cook_station(), &mut total);
+            crate::entity::award(world, position, total);
         }
         awarded
     }
@@ -439,6 +476,7 @@ impl FurnaceEntity {
         let now = block_entity_clock();
         self.materialize(now.saturating_sub(1));
         self.sleep = None;
+        self.start_heard = world.watches(crate::block_hooks::COOK_START);
         // 官方 `serverTick` 的 `changed`：只有燃料、成品或 `lit` 变了才 `setChanged`。
         //
         // Vanilla `serverTick`'s `changed`: `setChanged` runs only when fuel, the result, or `lit` changes.
@@ -468,7 +506,20 @@ impl FurnaceEntity {
                         && self.can_burn(&burn_result)
                     {
                         if !is_lit {
-                            let new_lit_time = self.burn_duration(&fuel);
+                            let mut new_lit_time = self.burn_duration(&fuel);
+                            // 世界方块事件（Paper 的 `FurnaceBurnEvent`）：监听方可以改燃烧刻数，
+                            // 拒绝或改成零时不烧这个燃料。
+                            // Listeners may edit the burn ticks; a veto or zero keeps the fuel.
+                            if new_lit_time > 0
+                                && world.vetoes_fuel(
+                                    self.pos,
+                                    fuel.item,
+                                    self.cook_station(),
+                                    &mut new_lit_time,
+                                )
+                            {
+                                new_lit_time = 0;
+                            }
                             let new_speed = self.speed_of(&fuel);
                             self.lit_time_remaining = new_lit_time;
                             self.lit_total_time = new_lit_time;
@@ -490,12 +541,34 @@ impl FurnaceEntity {
                         }
 
                         if is_lit {
+                            // 开始烧这一件（进度从零起步）之前，世界方块事件（Paper 的
+                            // `FurnaceStartSmeltEvent`）可以改总刻数；没人听时只测一位。
+                            //
+                            // Starting an item from zero progress, listeners may edit the
+                            // total ticks; unheard this costs one bit test.
+                            if self.cooking_timer == 0 {
+                                world.adjust_cook_start(
+                                    self.pos,
+                                    self.cook_station(),
+                                    ingredient.item,
+                                    &mut self.cooking_total_time,
+                                );
+                            }
                             self.cooking_timer += 1;
                             if self.cooking_timer >= self.cooking_total_time {
                                 self.cooking_timer = 0;
                                 self.cooking_total_time = self.cook_time_of(recipe.get());
-                                self.burn(&burn_result);
-                                self.set_recipe_used(&recipe);
+                                // 世界方块事件拒绝时这一件不出炉，进度照官方归零（Paper 同样）。
+                                // A vetoed smelt keeps the ingredient; progress resets as in Paper.
+                                if !world.vetoes_cook(
+                                    self.pos,
+                                    (self.cook_station(), 0),
+                                    ingredient.item,
+                                    &burn_result,
+                                ) {
+                                    self.burn(&burn_result);
+                                    self.set_recipe_used(&recipe);
+                                }
                                 changed = true;
                             }
                         } else {
@@ -570,6 +643,14 @@ impl FurnaceEntity {
             if !burn_result.is_some_and(|result| self.can_burn(&result)) {
                 return;
             }
+            // 有人监听时，进度为零的下一刻是「开始烧这一件」，要真跑一刻好问世界方块事件
+            // （见 `server_tick`）；之后再睡。没人听时照常睡。
+            //
+            // With listeners, the next tick from zero progress starts an item and must really
+            // run so the event can be asked; sleep afterwards. Unheard, sleep as before.
+            if self.cooking_timer == 0 && self.start_heard {
+                return;
+            }
             let cook_left = i64::from((self.cooking_total_time - self.cooking_timer).max(1));
             let fuel_left = i64::from(self.lit_time_remaining.max(1));
             self.sleep = Some(Sleep {
@@ -611,19 +692,13 @@ impl FurnaceEntity {
     }
 }
 
-/// 官方 `createExperience` 加 `ExperienceOrb.award`。
+/// 官方 `AbstractFurnaceBlockEntity.createExperience` 的经验部分：
+/// `reward = floor(amount * experience)`，小数部分按一次 `nextFloat` 决定要不要 +1。
+/// 调用方随后 `ExperienceOrb.award(level, position, reward)` 拆成球。
 ///
-/// 有一段小数概率时抽一次 `nextFloat`；随后按 `getExperienceValue` 分段把总量拆成好几个球，
-/// 每个球在 `tryMergeToExisting` 里抽一次 `nextInt(40)`。世界没有实体，合并永远失败，
-/// 但随机数照抽。
-/// 官方 `AbstractFurnaceBlockEntity.createExperience`：
-/// `reward = floor(amount * experience)`，小数部分按一次 `nextFloat` 决定要不要 +1，
-/// 然后 `ExperienceOrb.award(level, position, reward)` 拆成球。
-///
-/// Official `AbstractFurnaceBlockEntity.createExperience`: the fractional part
-/// decides one extra point via a single `nextFloat`, then
-/// `ExperienceOrb.award(level, position, reward)` splits it into orbs.
-fn create_experience(world: &mut World, position: Vec3, amount: i32, value: f32) {
+/// The experience part of `createExperience`: the fractional part decides one extra point
+/// via a single `nextFloat`; the caller then splits the reward into orbs.
+fn experience_reward(world: &mut World, amount: i32, value: f32) -> i32 {
     let experience = amount as f32 * value;
     let floor = experience.floor();
     let mut reward = floor as i32;
@@ -631,7 +706,7 @@ fn create_experience(world: &mut World, position: Vec3, amount: i32, value: f32)
     if fraction != 0.0 && world.random().next_float() < fraction {
         reward += 1;
     }
-    crate::entity::award(world, position, reward);
+    reward
 }
 
 impl BlockEntity for FurnaceEntity {
@@ -666,7 +741,7 @@ impl BlockEntity for FurnaceEntity {
             f64::from(self.pos.y) + 0.5,
             f64::from(self.pos.z) + 0.5,
         );
-        let _ = self.award_experience(world, center);
+        let _ = self.award_experience(world, center, None);
     }
 
     fn as_any(&self) -> &dyn Any {

@@ -292,7 +292,7 @@ fn freeze(region: &mut Region, id: PlayerId, req: &fx::FreezeRequest) {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for pos in cells {
-            if world.set_block(pos, ice, UPDATE_ALL) {
+            if !world.vetoes_entity_form(id.0, pos, ice) && world.set_block(pos, ice, UPDATE_ALL) {
                 // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿冰霜行者靴子的玩家。
                 // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the player.
                 world.game_event_at_block(
@@ -361,27 +361,33 @@ fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: 
     if player.game_mode == GameMode::Creative {
         return;
     }
-    let Some(stack) = player.inventory.equipment_mut(slot) else {
+    let Some(mc_bamboo_blocks::durability::EquipmentDamage {
+        before,
+        after,
+        broke,
+    }) = crate::durability::hurt_equipped(
+        player,
+        slot,
+        amount,
+        None,
+        random,
+        region.hook_mask,
+        &region.plugins,
+    )
+    else {
         return;
     };
-    // 官方 `Enchantment.modifyItemFilteredCount` 传的是 `serverLevel.getRandom()`，
-    // 不是玩家自己的 `this.random`。
-    // Vanilla's `Enchantment.modifyItemFilteredCount` passes `serverLevel.getRandom()`,
-    // not the player's own `this.random`.
-    let worn = stack.clone();
-    let before = mc_bamboo_blocks::durability::damage_of(stack);
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(stack, amount, random.source());
-    let after = mc_bamboo_blocks::durability::damage_of(stack);
-    if let (Some(before), Some(after)) = (before, after)
-        && after != before
-    {
+    let Some(item) = player.inventory.equipment(slot).map(|worn| worn.item) else {
+        return;
+    };
+    if before != after {
         crate::advancement_triggers::record(
             region,
             id,
             "minecraft:item_durability_changed",
             serde_json::json!({
                 "item": mc_bamboo_data::items::ITEMS
-                    .get(worn.item as usize)
+                    .get(item as usize)
                     .map_or("minecraft:air", |item| item.name),
                 "durability": after,
                 "delta": after - before,

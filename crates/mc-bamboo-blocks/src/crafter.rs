@@ -106,6 +106,14 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
         world.level_event(SOUND_CRAFTER_FAIL, pos, 0);
         return;
     };
+    // 世界方块事件（Paper 的 `CrafterCraftEvent`）拒绝时照 Paper 什么都不做：不亮、不吐、
+    // 不扣材料，也不发失败音效；改写成空时照常扣材料、吐剩余物，只是没有成品。
+    //
+    // A vetoed craft does nothing, as in Paper: no light, no ejection, no spent grid and no
+    // fail sound. A result cleared to nothing still spends the grid and ejects remainders.
+    if world.vetoes_craft(pos, &mut result) {
+        return;
+    }
     // `CrafterBlock.dispenseFrom` 给中心 17x17x17 里的 ServerPlayer 触发判据。
     world.push_effect(crate::level::Effect::CrafterCrafted {
         recipe: recipe.key(),
@@ -126,7 +134,9 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     if result.item == mc_bamboo_data::items::FILLED_MAP {
         world.level_mut().process_crafted_map(&mut result);
     }
-    dispense_item(world, pos, result, front);
+    if !result.is_empty() {
+        dispense_item(world, pos, result, front);
+    }
     for remainder in remaining_items(recipe.get(), input.slots()) {
         if !remainder.is_empty() {
             dispense_item(world, pos, remainder, front);

@@ -429,8 +429,15 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted:
         let state = view.block_state(pos);
         if state.is_tagged(block_tags::ENTITIES_CAN_TELEPORT_TO) {
             let destination = Vec3::new(clamped.x, y, clamped.z);
+            // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这次传送失败。
+            // The plugin event: a refusal fails this teleport.
             if state.is_tagged(block_tags::ENDERMAN_DOES_NOT_TELEPORT_TO)
                 || !safe_destination(me, ctx, destination)
+                || crate::entity::hooks::rejects_teleport(
+                    me,
+                    mob.mob_type.entity_type(),
+                    destination,
+                )
             {
                 return false;
             }
@@ -646,7 +653,9 @@ pub(crate) fn apply_block_goal(
         });
         if !occupied {
             let carried = world.update_from_neighbour_shapes(carried, pos);
-            if carried.can_survive(world, pos) {
+            // 世界方块事件拒绝时手里的方块留着，什么都不放。
+            // A vetoed change keeps the block in hand.
+            if carried.can_survive(world, pos) && !world.vetoes_entity_change(uid, pos, carried) {
                 // `EndermanLeaveBlockGoal.tick`：放下（不看返回值）、`BLOCK_PLACE`
                 // （`Context.of(enderman, carried)`）、手里清空。
                 // `EndermanLeaveBlockGoal.tick`: place (result ignored), `BLOCK_PLACE` with
@@ -675,7 +684,8 @@ pub(crate) fn apply_block_goal(
         let reachable = world
             .clip(from, to, crate::world::ClipFluid::None, 0)
             .is_none_or(|hit| hit.pos == pos);
-        if reachable {
+        if reachable && !world.vetoes_entity_change(uid, pos, world.fluid_state(pos).legacy_block())
+        {
             // `EndermanTakeBlockGoal.tick`：搬走（不看返回值）、`BLOCK_DESTROY`
             // （`Context.of(enderman, blockState)`）、拿上方块的默认状态。
             // `EndermanTakeBlockGoal.tick`: remove (result ignored), `BLOCK_DESTROY` with
@@ -767,6 +777,41 @@ mod tests {
             assert_eq!(
                 event.map(|e| (e.event, e.pos, e.source_entity)),
                 success.then_some((GameEvent::Teleport, origin, Some(me.id)))
+            );
+        }
+    }
+
+    /// 实体传送事件：监听方拒绝时末影人留在原地、传送失败；放行时照常过去，监听方看到的是
+    /// 末影人和落点。
+    ///
+    /// The entity teleport event: refused, the enderman stays and the teleport fails; allowed
+    /// it goes as usual, and the listener sees the enderman and the landing.
+    #[test]
+    fn a_refused_teleport_keeps_the_enderman() {
+        use crate::entity::ctx::PreciseCtx;
+        use crate::entity::hooks::{TELEPORT, testing};
+        for refuse in [true, false] {
+            let mut level = TestLevel::new();
+            level.set(BlockPos::new(4, 63, 0), BlockState(blocks::STONE));
+            let sink = testing::listen(&mut level, TELEPORT, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let origin = Vec3::new(0.5, 64.0, 0.5);
+            let destination = Vec3::new(4.5, 64.0, 0.5);
+            let mut me = Entity::by_mob_type(MobType::Enderman, origin);
+            me.id = 77;
+            let hooks = world.level().entity_hooks().clone();
+            let moved = hooks.scope(|| {
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                me.with_mob(|me, mob| try_teleport(me, mob, &mut ctx, destination))
+            });
+            assert_eq!(moved, Some(!refuse));
+            assert_eq!(me.position, if refuse { origin } else { destination });
+            drop(world);
+            assert_eq!(testing::seen(&sink), vec!["teleport"]);
+            assert_eq!(
+                testing::kinds(&sink),
+                vec![mc_bamboo_data::registries::entity_type::ENDERMAN]
             );
         }
     }

@@ -239,7 +239,9 @@ fn tick_precipitation(world: &mut World, pos: BlockPos) {
     // that biome with below's temperature, `shouldSnow` with top's.
     let below_facts = world.level().precipitation_facts_from(top, below);
     let top_facts = world.level().precipitation_facts_from(top, top);
-    if should_freeze(world, below, below_facts) {
+    if should_freeze(world, below, below_facts)
+        && !world.vetoes_form(below, BlockState(blocks::ICE))
+    {
         world.set_block_and_update(below, BlockState(blocks::ICE));
     }
     if !world.is_raining() {
@@ -250,11 +252,11 @@ fn tick_precipitation(world: &mut World, pos: BlockPos) {
         let state = world.block_state(top);
         if state.is(blocks::SNOW) {
             let layers = state.get(LAYERS);
-            if layers < max_snow.min(8) {
+            if layers < max_snow.min(8) && !world.vetoes_form(top, state.with(LAYERS, layers + 1)) {
                 // 官方还要 `pushEntitiesUp`，Bamboo 没有实体可以推。
                 world.set_block_and_update(top, state.with(LAYERS, layers + 1));
             }
-        } else {
+        } else if !world.vetoes_form(top, BlockState(blocks::SNOW)) {
             world.set_block_and_update(top, BlockState(blocks::SNOW));
         }
     }
@@ -293,6 +295,8 @@ fn should_snow(world: &World, pos: BlockPos, facts: crate::weather::Precipitatio
     BlockState(blocks::SNOW).can_survive(world, pos)
 }
 
+use crate::block_hooks::CauldronReason;
+
 /// `Block.handlePrecipitation`：只有空锅和分层锅会接，别的方块是空实现。
 fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
     let chance = match kind {
@@ -317,6 +321,9 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
         } else {
             BlockState(blocks::POWDER_SNOW_CAULDRON)
         };
+        if world.vetoes_cauldron(None, pos, state, filled, CauldronReason::NaturalFill) {
+            return;
+        }
         world.set_block_and_update(pos, filled);
         // `CauldronBlock.handlePrecipitation`：`gameEvent(null, BLOCK_CHANGE, pos)`，没有受影响状态。
         // `CauldronBlock.handlePrecipitation`: `gameEvent(null, BLOCK_CHANGE, pos)`, no state.
@@ -331,6 +338,9 @@ fn handle_precipitation(world: &mut World, pos: BlockPos, kind: Precipitation) {
     };
     if level < 3 && layered {
         let filled = state.cycle(LEVEL_CAULDRON);
+        if world.vetoes_cauldron(None, pos, state, filled, CauldronReason::NaturalFill) {
+            return;
+        }
         world.set_block_and_update(pos, filled);
         // `LayeredCauldronBlock.handlePrecipitation`：`gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`。
         // `LayeredCauldronBlock.handlePrecipitation`: `BLOCK_CHANGE` with the new state.

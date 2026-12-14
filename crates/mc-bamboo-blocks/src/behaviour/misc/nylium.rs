@@ -24,7 +24,9 @@ impl Behaviour for Nylium {
     /// `canBeNylium`：上面挡住了光就变回下界岩。
     fn random_tick(&self, _state: BlockState, world: &mut World, pos: BlockPos) {
         let above = world.block_state(pos.above());
-        if above.light_dampening_from_plain_block_below() >= MAX_LIGHT {
+        if above.light_dampening_from_plain_block_below() >= MAX_LIGHT
+            && !world.vetoes_fade(pos, BlockState(blocks::NETHERRACK))
+        {
             world.set_block_and_update(pos, BlockState(blocks::NETHERRACK));
         }
     }

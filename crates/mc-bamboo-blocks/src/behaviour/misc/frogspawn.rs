@@ -81,6 +81,16 @@ impl Behaviour for Frogspawn {
     /// sound plays and `spawnTadpoles` runs.
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         let hatches = self.can_survive(state, world, pos);
+        // 世界方块事件：孵化是消退。拒绝时蛙卵留着，按放下时的算法重新排计划刻；
+        // 站不住碎掉不经过事件。
+        //
+        // Hatching is a fade. A veto keeps the frogspawn and reschedules as placing it does;
+        // breaking off an unsupported spot skips the event.
+        if hatches && world.vetoes_fade(pos, BlockState::AIR) {
+            let delay = world.random().next_int_between(3600, 12000);
+            world.schedule_tick(pos, state.block(), delay);
+            return;
+        }
         world.destroy_block(pos, false, 512);
         if !hatches {
             return;

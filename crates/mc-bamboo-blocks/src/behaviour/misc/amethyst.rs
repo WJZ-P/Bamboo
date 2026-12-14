@@ -96,7 +96,9 @@ impl Behaviour for BuddingAmethyst {
             let grown = BlockState(stage)
                 .with(FACING, direction)
                 .with(WATERLOGGED, existing.fluid().is(fluid::WATER));
-            world.set_block_and_update(grow_pos, grown);
+            if !world.vetoes_spread(pos, grow_pos, grown) {
+                world.set_block_and_update(grow_pos, grown);
+            }
         }
     }
 }

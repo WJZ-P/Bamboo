@@ -223,6 +223,12 @@ pub(crate) fn consume_teleport(
         let Some(landing) = landing else {
             continue;
         };
+        // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时 `randomTeleport` 当成失败，接着试
+        // 下一次。
+        // The plugin event: a refusal fails this `randomTeleport` and the next try follows.
+        if crate::entity::hooks::rejects_teleport(me, mob.mob_type.entity_type(), landing) {
+            continue;
+        }
         let (y_rot, x_rot) = (me.y_rot, mob.x_rot);
         super::spawn::snap_to(me, landing, y_rot, x_rot);
         mob.events.push(MobEvent::EntityEvent { event: 46 });

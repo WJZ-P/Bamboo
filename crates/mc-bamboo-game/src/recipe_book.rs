@@ -471,6 +471,23 @@ pub(crate) fn add_recipes<'a>(
         let Some(player) = region.players.get_mut(&id) else {
             break;
         };
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::RECIPE_DISCOVER) != 0
+            && !is_special(recipe)
+            && !player.recipe_book.contains(recipe.id)
+            && !player
+                .recipe_book
+                .missing_known
+                .iter()
+                .any(|key| key == recipe.id)
+            && crate::plugin::recipe_discover(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                recipe.id,
+            )
+        {
+            continue;
+        }
         if learn(&mut player.recipe_book, recipe, &mut added) {
             crate::advancement_triggers::fire(
                 region,

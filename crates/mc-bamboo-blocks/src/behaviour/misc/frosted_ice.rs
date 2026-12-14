@@ -27,12 +27,23 @@ const MELT_DELAY: (i32, i32) = (20, 40);
 ///
 /// `IceBlock.melt`: `removeBlock` where water evaporates (the Nether), otherwise water,
 /// a neighbour update and a sourceless `BLOCK_DESTROY` carrying the melted ice.
-fn melt(state: BlockState, world: &mut World, pos: BlockPos) {
-    if world.water_evaporates(pos) {
-        world.remove_block(pos);
-        return;
+///
+/// 世界方块事件拒绝时不化，返回假。 / Returns false when a listener vetoes the fade.
+fn melt(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
+    let evaporates = world.water_evaporates(pos);
+    let into = if evaporates {
+        BlockState::AIR
+    } else {
+        BlockState::WATER
+    };
+    if world.vetoes_fade(pos, into) {
+        return false;
     }
-    let water = BlockState::WATER;
+    if evaporates {
+        world.remove_block(pos);
+        return true;
+    }
+    let water = into;
     world.set_block_and_update(pos, water);
     world.neighbor_changed(pos, water.block());
     world.game_event_at_block(
@@ -41,6 +52,7 @@ fn melt(state: BlockState, world: &mut World, pos: BlockPos) {
         None,
         Some(state),
     );
+    true
 }
 
 /// `IceBlock.randomTick`：方块光够亮就化。
@@ -78,14 +90,19 @@ fn schedule_melt(world: &mut World, pos: BlockPos, (min, max): (i32, i32)) {
 }
 
 /// `slightlyMelt`：长一级，已经是最后一级时化成水，返回真。
+/// 世界方块事件拒绝时什么都不改，返回假，调用方照常排下一次。
+///
+/// A vetoed fade changes nothing and returns false, so the caller reschedules as usual.
 fn slightly_melt(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
     let age = state.get(AGE_3);
     if age < MAX_AGE {
-        world.set_block(pos, state.with(AGE_3, age + 1), UPDATE_CLIENTS);
+        let aged = state.with(AGE_3, age + 1);
+        if !world.vetoes_fade(pos, aged) {
+            world.set_block(pos, aged, UPDATE_CLIENTS);
+        }
         false
     } else {
-        melt(state, world, pos);
-        true
+        melt(state, world, pos)
     }
 }
 

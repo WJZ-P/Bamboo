@@ -246,8 +246,12 @@ impl PushPlayers for RegionLevel<'_> {
         let Some(player) = self.players.players_mut().get_mut(&id) else {
             return Vec::new();
         };
-        let mut follow_ups =
-            crate::player_environment::run_pushed_actions(player, self.random, effects.collector);
+        let mut follow_ups = crate::player_environment::run_pushed_actions(
+            player,
+            self.random,
+            &self.entities.hooks,
+            effects.collector,
+        );
         // 官方先判着火、再查天：不着火时 `clearFire` 什么都不改。
         // Burning first, then the sky: without fire `clearFire` changes nothing.
         let rain_cells = crate::player_environment::is_on_fire(player)
