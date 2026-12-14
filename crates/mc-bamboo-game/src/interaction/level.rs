@@ -2953,6 +2953,12 @@ mod tests {
                 .0
                 .projectile_matches_nbt(pos.above(), &[])
         );
+        region.global.default_game_mode = mc_bamboo_protocol::packet::play::GameMode::Adventure;
+        let (mut level, _) = region.block_level();
+        let recording = mc_bamboo_blocks::recording::Recording::new(&mut level);
+        assert!(recording.default_adventure_mode());
+        assert!(recording.projectile_matches_nbt(pos, &expected));
+        assert!(!recording.projectile_matches_nbt(pos.above(), &[]));
     }
 
     #[test]
