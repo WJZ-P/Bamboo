@@ -107,6 +107,8 @@ struct Step {
 }
 
 pub(super) struct SceneFacts {
+    pub(super) river_bank: bool,
+    pub(super) full_table: bool,
     pub(super) biome: i32,
     pub(super) category: MobCategory,
     pub(super) entry: &'static MobSpawnerDef,
@@ -379,6 +381,9 @@ impl Report {
         })?;
         let broken = self.break_test.as_deref() == Some("natural_spawn");
         let mut level = fixture(case, kind, broken)?;
+        if self.break_test.as_deref() == Some("drowned_biome") {
+            level.natural_spawn.as_mut().unwrap().river_bank = false;
+        }
         let before = self.mismatches.len();
         if self.break_test.as_deref() == Some("stray_sky") {
             level.facts.exposed_sky_y = None;
@@ -420,7 +425,14 @@ impl Report {
                 ));
             }
         }
-        self.label_break(before, &[("stray_sky", "stray_powder_")], &case.name);
+        self.label_break(
+            before,
+            &[
+                ("stray_sky", "stray_powder_"),
+                ("drowned_biome", "drowned_mixed_"),
+            ],
+            &case.name,
+        );
         Ok(())
     }
 }
@@ -678,6 +690,8 @@ fn fixture(case: &Case, kind: MobType, broken: bool) -> Result<MobLevel, String>
             ..ZombieFacts::default()
         },
         natural_spawn: Some(SceneFacts {
+            river_bank: case.name.starts_with("drowned_mixed_"),
+            full_table: case.name == "drowned_mixed_table",
             biome,
             category,
             entry,

@@ -474,6 +474,8 @@ fn fixture(case: &Case, biome_id: i32) -> MobLevel {
             ..ZombieFacts::default()
         },
         natural_spawn: Some(SceneFacts {
+            river_bank: false,
+            full_table: false,
             biome: biome_id,
             category: MobCategory::Creature,
             entry: &entry[0],

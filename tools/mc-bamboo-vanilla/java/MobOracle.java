@@ -8555,6 +8555,13 @@ public final class MobOracle {
             // Drowned only target players at night (`okTarget`). The flat chase runs 120
             // ticks and covers the amphibious navigation, `DrownedGoToBeachGoal`'s
             // `nextInt(200)` and melee.
+            for (String hand : List.of("trident", "rod")) {
+                Scene reload = new Scene("drowned_reload_" + hand).ticks(12).difficulty(2).noAi();
+                ground(reload, 4);
+                reload.monstersBurn = false;
+                reload.mob(52, 0.5, 64.0, 0.5, 0.0F, 3L, 0);
+                scenes.add(reload);
+            }
             Scene drownedFlat = new Scene("drowned_flat_chase_3").ticks(120).difficulty(2);
             drownedFlat.brightOutside = false;
             drownedFlat.skyDarken = 11;
@@ -10960,6 +10967,8 @@ public final class MobOracle {
         scenes.add(new NaturalScene("witch_night", EntityTypes.WITCH, "plains", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("witch_torch", EntityTypes.WITCH, "plains", 2, 0, 1, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("witch_peaceful", EntityTypes.WITCH, "plains", 0, 0, 0, 11, false, -32, 0, 289, true, false));
+        scenes.add(new NaturalScene("drowned_mixed_shallow", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
+        scenes.add(new NaturalScene("drowned_mixed_table", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_deep_ocean", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_shallow_ocean", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_shallow_river", EntityTypes.DROWNED, "river", 2, 0, 0, 11, false, -32, 0, 289, true, false));
@@ -11057,6 +11066,7 @@ public final class MobOracle {
             long[] seeds = scene.name().startsWith("slime_swamp")
                     ? java.util.stream.LongStream.range(0, 60).toArray()
                     : scene.name().equals("drowned_shallow_river")
+                            || scene.name().startsWith("drowned_mixed_")
                             || scene.name().startsWith("stray_powder_")
                             || scene.name().equals("stray_night")
                             ? java.util.stream.LongStream.range(0, 16).toArray()
@@ -12392,6 +12402,10 @@ public final class MobOracle {
         put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
                 (x, y, z) -> level.naturalBiome, 0L));
         level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+        if (scene.name().startsWith("drowned_mixed_")) {
+            level.river = official.registries.lookupOrThrow(Registries.BIOME)
+                    .getOrThrow(net.minecraft.world.level.biome.Biomes.RIVER);
+        }
         boolean slime = scene.name().startsWith("slime_");
         // 沼泽场景：50 到 66 之间每隔 4 格一层地面，生成高度 51、55、59、63、67 都在 (50, 70) 里，
         // 层间 3 格空气放得下史莱姆 2.08 高的生成盒。
@@ -12464,6 +12478,13 @@ public final class MobOracle {
                 : WeightedList.<MobSpawnSettings.SpawnerData>builder().add(entry.value(), entry.weight()).build();
         level.chunkSource.naturalGenerator = generator;
 
+        if (scene.name().equals("drowned_mixed_table")) {
+            generator.table = settings.getMobsToSpawn(category);
+            generator.river = level.river.value().getAttributes()
+                    .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY)
+                    .getMobsToSpawn(category);
+        }
+
         boolean bat = scene.mob() == EntityTypes.BAT;
         BlockState floorState = bat ? Blocks.STONE.defaultBlockState()
                 : scene.name().equals("ocelot_jungle_leaves")
@@ -12476,7 +12497,7 @@ public final class MobOracle {
         // The axolotl fixture swaps the bottom water layer for clay so
         // `checkAxolotlSpawnRules` passes.
         boolean clayFloor = scene.mob() == EntityTypes.AXOLOTL;
-        level.naturalSeaLevel = scene.name().equals("drowned_deep_ocean") ? -51
+        level.naturalSeaLevel = scene.name().equals("drowned_deep_ocean") || scene.name().equals("drowned_mixed_table") ? -51
                 : scene.name().equals("ocelot_below_sea") ? -60
                 : monument ? -56
                 : (scene.mob() == EntityTypes.GLOW_SQUID || scene.name().equals("fish_tropical_lush") ? -20 : -63);
@@ -12857,6 +12878,8 @@ public final class MobOracle {
         MobCategory category;
         WeightedList<MobSpawnSettings.SpawnerData> table;
 
+        WeightedList<MobSpawnSettings.SpawnerData> river;
+
         private NaturalSpawnGenerator() {
             super(null);
         }
@@ -12864,6 +12887,7 @@ public final class MobOracle {
         @Override
         public WeightedList<MobSpawnSettings.SpawnerData> getMobsAt(
                 Level level, StructureManager structures, MobCategory category, BlockPos pos) {
+            if (river != null && this.category == category && pos.getX() >= 16) return river;
             return this.category == category ? table : WeightedList.of();
         }
     }
@@ -42081,6 +42105,7 @@ public final class MobOracle {
             level.tracked.add(dropped);
         }
         level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_")
+                || scene.name.startsWith("drowned_reload_")
                 || scene.name.startsWith("activity_other_hoglin_breed");
         for (double[] ground : scene.groundItems) {
             // 捡东西场景：一件掉落物，零速度、立刻可捡。
@@ -42358,6 +42383,25 @@ public final class MobOracle {
             }
             if (camelSounds && tick == 15 && scene.name.endsWith("_dash")) {
                 ((net.minecraft.world.entity.animal.camel.Camel) mobs.get(0)).handleStartJump(90);
+            }
+            if (tick == 2 && scene.name.startsWith("drowned_reload_")) {
+                Mob mob = mobs.get(0);
+                var main = net.minecraft.world.entity.EquipmentSlot.MAINHAND;
+                var off = net.minecraft.world.entity.EquipmentSlot.OFFHAND;
+                mob.setItemSlot(main, new ItemStack(scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT));
+                mob.setItemSlot(off, new ItemStack(Items.NAUTILUS_SHELL));
+                mob.setDropChance(off, 2.0F);
+                mob.setPersistenceRequired();
+                String expected = equipState(mob);
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                mob.saveWithoutId(output);
+                mob.setItemSlot(main, ItemStack.EMPTY);
+                mob.setItemSlot(off, ItemStack.EMPTY);
+                mob.setDropChance(off, 0.0F);
+                mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, output.buildResult()));
+                if (!expected.equals(equipState(mob))) throw new AssertionError(scene.name + " " + equipState(mob));
             }
             if (tick == 2 && scene.name.startsWith("slime_resize_")) {
                 Mob mob = mobs.get(0);
@@ -48422,6 +48466,7 @@ public final class MobOracle {
         NaturalScene naturalScene;
         boolean worldGenRegion;
         Holder<Biome> naturalBiome;
+        Holder<Biome> river;
         EnvironmentAttributeSystem naturalAttributes;
         LevelData.RespawnData naturalRespawn;
         boolean useDimensionHeight;
@@ -49724,6 +49769,7 @@ public final class MobOracle {
 
         @Override
         public Holder<Biome> getBiome(BlockPos pos) {
+            if (river != null && pos.getX() >= 16) return river;
             return naturalBiome == null ? official.plains : naturalBiome;
         }
 

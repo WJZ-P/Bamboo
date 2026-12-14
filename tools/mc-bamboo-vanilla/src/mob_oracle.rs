@@ -1862,20 +1862,24 @@ impl Level for MobLevel {
         }
     }
 
-    fn biome_id(&self, _pos: BlockPos) -> i32 {
+    fn biome_id(&self, pos: BlockPos) -> i32 {
         if let Some(biome) = self.biome {
             return biome;
         }
         self.natural_spawn
             .as_ref()
             .map_or(mc_bamboo_data::registries::biome::PLAINS, |scene| {
-                scene.biome
+                if scene.river_bank && pos.x >= 16 {
+                    mc_bamboo_data::registries::biome::RIVER
+                } else {
+                    scene.biome
+                }
             })
     }
 
-    /// 夹具的群系处处相同，quart 查询和插值查询是同一个答案。
+    /// 混合群系在区块边界切换，夹具的两种查询取同一侧。
     ///
-    /// The fixture biome is uniform, so the quart and the interpolated query agree.
+    /// Both queries switch biomes on the same chunk boundary in mixed scenes.
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         self.biome_id(pos)
     }
@@ -1886,6 +1890,9 @@ impl Level for MobLevel {
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
         match &self.natural_spawn {
+            Some(scene) if scene.full_table && category == scene.category => {
+                mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+            }
             Some(scene) if category == scene.category => std::slice::from_ref(scene.entry),
             Some(_) => &[],
             None => {
@@ -3669,6 +3676,7 @@ impl Report {
                 ("frog_drop", "frog_tongue_"),
                 ("loaded_columns", "enderman_day_unloaded"),
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
+                ("drowned_shell", "drowned_reload_"),
                 ("drowned_night", "drowned_day_"),
                 ("chicken_empty", "chicken_lay_empty"),
                 ("panda_dry", "panda_watch_thunder"),
@@ -3820,6 +3828,7 @@ impl Report {
                 bees_stay: None,
                 spawner_light: None,
                 compare_equipment: case.pickup_loot
+                    || case.name.starts_with("drowned_reload_")
                     || case.name.starts_with("fox_stew_")
                     || case.name.starts_with("activity_other_hoglin_breed"),
                 player_sleep: None,
@@ -5223,6 +5232,42 @@ impl Report {
                         });
                     });
                 }
+                if index == 2 && case.name.starts_with("drowned_reload_") {
+                    use mc_bamboo_blocks::archive::{read_entity, write_entity};
+                    use mc_bamboo_data::items;
+                    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+                    let uid = ids[0];
+                    let mut live = world.entity(uid).unwrap();
+                    let mob = live.kind.mob_mut().unwrap();
+                    let main = if case.name.ends_with("_rod") {
+                        items::FISHING_ROD
+                    } else {
+                        items::TRIDENT
+                    };
+                    mob.equipment
+                        .set(EquipmentSlot::MainHand, ItemStack::new(main, 1));
+                    mob.equipment.set(
+                        EquipmentSlot::OffHand,
+                        ItemStack::new(items::NAUTILUS_SHELL, 1),
+                    );
+                    mob.equipment.set_drop_chance(EquipmentSlot::OffHand, 2.0);
+                    mob.persistence_required = true;
+                    let saved = write_entity(&live.split()).unwrap();
+                    let mut rebuilt = read_entity(&saved, uid).unwrap().unwrap().into_entity();
+                    let loaded = rebuilt.kind.mob_mut().unwrap();
+                    if self.break_test.as_deref() == Some("drowned_shell") {
+                        loaded
+                            .equipment
+                            .set_drop_chance(EquipmentSlot::OffHand, 0.085);
+                    }
+                    // 同一只生物只替换存档里的装备和持久化标志，保留本刻的随机源和计数。
+                    // Load the inventory and persistence on the same live mob, keeping its tick and random state.
+                    world.with_entity_mut(uid, &mut |entity| {
+                        let mob = entity.kind.mob_mut().unwrap();
+                        mob.equipment = loaded.equipment.clone();
+                        mob.persistence_required = loaded.persistence_required;
+                    });
+                }
                 if index == 2 && case.name.starts_with("slime_resize_") {
                     use mc_bamboo_blocks::archive::{read_entity, write_entity};
                     use mc_bamboo_nbt::Tag;
@@ -5908,6 +5953,7 @@ impl Report {
             plain!(var);
             plain!(snd);
             plain!(goals);
+            plain!(equip);
             plain!(brain);
             if zombie_style(name) {
                 plain!(rabbit_carrot_ticks);
