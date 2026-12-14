@@ -2493,6 +2493,38 @@ fn with_component(item: i32, kind: i32, state: u32) -> ItemStack {
 }
 
 #[test]
+fn harvesting_honey_awards_the_original_item_once() {
+    use mc_bamboo_blocks::state::LEVEL_HONEY;
+
+    for (block, tool) in [
+        (blocks::BEE_NEST, items::GLASS_BOTTLE),
+        (blocks::BEEHIVE, items::SHEARS),
+    ] {
+        let (mut server, client) = settled();
+        set_block(
+            &mut server,
+            GROUND,
+            BlockState(block).with(LEVEL_HONEY, 5).0,
+        );
+        hold_stack(&mut server, &client, ItemStack::new(tool, 1));
+        click_top(&server, &client, GROUND, 1);
+        server.tick();
+        let stats = &server.player(&client).item_use_stats;
+        assert_eq!(stats.item_used(tool), 1);
+        assert_eq!(stats.item_used(items::HONEY_BOTTLE), 0);
+        assert_eq!(
+            block_at(&mut server, GROUND),
+            Some(BlockState(block).with(LEVEL_HONEY, 0).0)
+        );
+
+        hold_stack(&mut server, &client, ItemStack::new(tool, 1));
+        click_top(&server, &client, GROUND, 2);
+        server.tick();
+        assert_eq!(server.player(&client).item_use_stats.item_used(tool), 1);
+    }
+}
+
+#[test]
 fn adventure_mode_places_stone_where_can_place_on_matches() {
     let (mut server, client) = settled();
     set_adventure(&mut server, &client);
