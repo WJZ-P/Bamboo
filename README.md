@@ -14,11 +14,13 @@ A Minecraft server written from scratch in Rust
 
 ## 运行
 
-命令行版：
+命令行版在仓库根目录运行，日常开发用 `cargo run --release --bin bamboo`。只构建正式发行版用
+`cargo dist-server`，等价于 `cargo build --profile dist -p mc-bamboo --bin bamboo`。
+产物为 `target/dist/bamboo`，Windows 上为 `target/dist/bamboo.exe`。
 
-```bash
-cargo run --bin bamboo
-```
+日常使用 `release` 可以缩短编译时间。正式发行统一用 `dist`，启用薄链接优化，每个包只生成一个
+代码单元。实测命令行程序小约 34%，两组生存负载少执行约 3.5%–4.7% 的指令，冷构建约需两倍时间。
+[测量数据](docs/performance-optimizations.md#6425-发行配置的取舍)
 
 服务器目录缺省是当前目录，里面放 `server.properties`（官方 26.3 的键和默认值）和
 `bamboo.toml`（Bamboo 自己的项）；两个文件不存在时会按默认值写出来。
@@ -59,11 +61,13 @@ pnpm install
 pnpm start
 ```
 
-`pnpm start` 用 release 构建（`tauri dev --release`）。debug 构建不做优化，世界生成会明显变慢，
-跑图时区块会跟不上，只在需要调试器时用 `pnpm start:debug`。
+`pnpm start` 仍用 `release`，`pnpm start:debug` 用未优化的开发配置，适合调试。
+桌面端在 `apps/desktop` 下打包，以下产物路径相对仓库根目录。
 
-打包用 `pnpm tauri build`（生成 MSI 和 NSIS 安装包）。只要免安装的单个程序时用 `pnpm portable`
-（即 `tauri build --no-bundle`），产物是 `target/release/bamboo-desktop.exe`，不生成安装包。
+| 命令 | 配置 | 产物 |
+| --- | --- | --- |
+| `pnpm run package` | `dist` | `target/dist/bundle/` 下的安装包，Windows 上生成 MSI 和 NSIS |
+| `pnpm portable` | `dist` | 免安装程序 `target/dist/bamboo-desktop`，Windows 上带 `.exe` 后缀 |
 
 只想看界面、不想编译 Rust 端时，用 `pnpm dev` 起开发服务器，再用浏览器打开它给出的地址
 （默认 `http://localhost:1420`）。页面发现自己不在 Tauri 里，就会装上一个假后端：

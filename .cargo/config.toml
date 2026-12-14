@@ -1,3 +1,6 @@
+[alias]
+dist-server = "build --profile dist -p mc-bamboo --bin bamboo"
+
 # ARM（aarch64）上让 `aes` 0.8 用硬件 AES 指令。不加这个开关时它在 aarch64 上落到软件
 # fixslice 实现；协议的 AES/CFB8 每个字节要做一次完整的分组加密，正版验证的服每个出站
 # 字节都要过它（这台 Apple Silicon 上 1 MiB 约 250 ms → 10 ms）。Linux 和 macOS 上
