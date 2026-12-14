@@ -34,6 +34,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             br#"{"type":"minecraft:random_chance","chance":0.0}"#,
         ),
         (
+            "data/test/predicate/sight.json",
+            br#"{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"targeted_entity":{"entity_type":"minecraft:pig"},"vehicle":{"passenger":{"targeted_entity":{"entity_type":"minecraft:pig"}}}}}}}"#,
+        ),
+        (
             "data/test/predicate/always.json",
             br#"{"type":"minecraft:inverted","term":"test:never"}"#,
         ),

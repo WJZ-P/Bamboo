@@ -2956,6 +2956,7 @@ impl RegionLevel<'_> {
             self.loot_global,
             player,
             player.inventory_cursor.carried(),
+            0,
         )
     }
 }
@@ -2968,7 +2969,7 @@ pub(crate) fn player_loot_view(
         || player.inventory_cursor.carried(),
         crate::menu::Menu::carried,
     );
-    describe_player(&region.into(), &region.global, player, carried)
+    describe_player(&region.into(), &region.global, player, carried, 0)
 }
 
 /// 死亡和收竿时实体已从实体表中取出，直接借本次结算的实体。
@@ -3049,6 +3050,7 @@ fn describe_player(
     global: &crate::global::GlobalView,
     player: &Player,
     carried: &ItemStack,
+    depth: usize,
 ) -> mc_bamboo_loot::EntityView {
     use crate::command::{predicate_view, select::Target, slots};
     let inputs = global.data.loot.entity_inputs;
@@ -3066,32 +3068,79 @@ fn describe_player(
             .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
             .collect();
     }
-    if inputs.looking_at
-        && let Some(info) = &mut view.player
-    {
-        let target = scene.target(player.id).and_then(|target| match target {
-            Target::Player(id) => {
-                let other = scene.players.get(&id)?;
-                let mut seen = predicate_view::player_entity_view(other);
-                predicate_view::player_world_fields(
-                    scene.chunks,
-                    scene.block_entities,
-                    other,
-                    &mut seen,
-                );
-                seen.team = global.scoreboard.team_of(&other.name).map(str::to_owned);
-                Some(seen)
-            }
-            Target::World(uid) => {
-                let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
-                let mut seen = predicate_view::row_base(row);
-                describe_row(&mut seen, row, scene.chunks, global);
-                Some(seen)
-            }
-        });
-        info.looking_at = Some(target.map(Box::new));
+    if let Some(edges) = inputs.relations.get(depth) {
+        if edges.looking_at
+            && let Some(info) = &mut view.player
+        {
+            info.looking_at = Some(
+                scene
+                    .target(player.id)
+                    .and_then(|target| related_view(scene, global, target, depth + 1))
+                    .map(Box::new),
+            );
+        }
+        if edges.vehicle
+            && let Some(uid) = player.riding.vehicle
+        {
+            view.vehicle = related_view(scene, global, Target::World(uid), depth + 1).map(Box::new);
+        }
     }
     view
+}
+
+fn related_view(
+    scene: &crate::command::looking_at::Scene<'_>,
+    global: &crate::global::GlobalView,
+    target: crate::command::select::Target,
+    depth: usize,
+) -> Option<mc_bamboo_loot::EntityView> {
+    use crate::command::{predicate_view, select::Target};
+    use mc_bamboo_blocks::entity::{FIRST_ENTITY_ID, KindState};
+
+    let uid = match target {
+        Target::Player(id) => {
+            let player = scene.players.get(&id)?;
+            return Some(describe_player(
+                scene,
+                global,
+                player,
+                player.inventory_cursor.carried(),
+                depth,
+            ));
+        }
+        Target::World(uid) => uid,
+    };
+    let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
+    let mut view = predicate_view::row_base(row);
+    describe_row(&mut view, row, scene.chunks, global);
+    if let Some(edges) = global.data.loot.entity_inputs.relations.get(depth) {
+        let child = |uid| {
+            let target = if uid < FIRST_ENTITY_ID {
+                Target::Player(PlayerId(uid))
+            } else {
+                Target::World(uid)
+            };
+            related_view(scene, global, target, depth + 1)
+        };
+        if edges.vehicle {
+            view.vehicle = row.public.vehicle.and_then(child).map(Box::new);
+        }
+        if edges.passenger {
+            view.passengers = row
+                .public
+                .passengers
+                .iter()
+                .copied()
+                .filter_map(child)
+                .collect();
+        }
+        if edges.targeted_entity
+            && let KindState::Mob(mob) = &row.state.kind
+        {
+            view.targeted_entity = mob.target.and_then(child).map(Box::new);
+        }
+    }
+    Some(view)
 }
 
 /// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读

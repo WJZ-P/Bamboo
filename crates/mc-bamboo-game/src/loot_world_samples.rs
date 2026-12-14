@@ -43,6 +43,8 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
 /// 从分借的岛数据捕获的掉落输入。 / Loot inputs captured from split region data.
 #[derive(Debug, Default)]
 pub struct PackViews {
+    /// 面向骑乘中实体的玩家。 / Player looking at a mounted entity.
+    pub player: Option<mc_bamboo_loot::EntityView>,
     /// 讲台上的书。 / Book on a lectern.
     pub lectern: Option<mc_bamboo_loot::BlockEntityView>,
 }
@@ -95,7 +97,24 @@ pub fn with_packs<T>(
             mc_bamboo_core::Direction::North,
         ),
     );
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_core::Vec3;
+    let pig = region
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Pig, Vec3::new(0.0, 0.0, 3.0)));
+    let mut cow = Entity::cow(Vec3::new(0.0, 1.0, 3.0));
+    cow.vehicle = Some(pig);
+    cow.with_mob(|_, mob| mob.target = Some(pig));
+    let cow = region.entities.spawn(cow);
+    region
+        .entities
+        .with_mut(pig, |entity| entity.passengers.push(cow));
     let views = PackViews {
+        player: region
+            .players
+            .values()
+            .next()
+            .map(|player| crate::interaction::level::player_loot_view(&region, player)),
         lectern: crate::block_drops::collect_from_level(&region.block_level().0, state, pos),
     };
     let recipes = region.global.data.recipe_source();

@@ -274,7 +274,16 @@ public final class LootOracle {
         entity.setCustomName(Component.literal("Oracle Pig"));
         ((LivingEntity) entity).setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND, 3));
         prepareFunctionServices(world);
-        ServerPlayer player = allocate(ServerPlayer.class);
+        ServerPlayer player = allocate(SightPlayer.class);
+        setField(Entity.class, player, "eyeHeight", 1.62F);
+        Entity cow = world.entityType("cow").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
+        var mount = world.entityType("pig").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
+        cow.setPos(0, 1, 3);
+        mount.setPos(0, 0, 3);
+        setField(Entity.class, cow, "vehicle", mount);
+        setField(Entity.class, mount, "passengers", com.google.common.collect.ImmutableList.of(cow));
+        setField(net.minecraft.world.entity.Mob.class, cow, "target", mount);
+        world.level.nearby = java.util.List.of(cow, mount);
         setField(Player.class, player, "gameProfile", new GameProfile(new UUID(0, 42), "LootOracle"));
         setField(Player.class, player, "foodData", new net.minecraft.world.food.FoodData());
         var mode = allocate(net.minecraft.server.level.ServerPlayerGameMode.class);
@@ -1510,11 +1519,23 @@ public final class LootOracle {
         }
     }
 
+    private static final class SightPlayer extends ServerPlayer {
+        private SightPlayer() { super(null, null, null, null); }
+        @Override public boolean hasLineOfSight(Entity other) { return true; }
+    }
+
     /**
      * 构造函数不跑。战利品求值碰到的世界查询在这里给出和空超平坦一样的答案：
      * 空气、平原、不下雨、亮度 15、看得到天。
      */
     private static final class FakeLevel extends ServerLevel {
+        java.util.List<Entity> nearby;
+        @Override public java.util.List<Entity> getEntities(Entity except, net.minecraft.world.phys.AABB box,
+                java.util.function.Predicate<? super Entity> predicate) {
+            if (nearby == null) return super.getEntities(except, box, predicate);
+            return nearby.stream().filter(e -> e != except && e.getBoundingBox().intersects(box))
+                    .filter(predicate).toList();
+        }
         FakeServer server;
         Holder<Biome> plains;
         int nextEntityId = 1;
