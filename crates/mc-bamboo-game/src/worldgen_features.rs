@@ -1205,6 +1205,42 @@ impl LightFeatureRuns {
         Ok(Self(runs.map(Option::unwrap)))
     }
 
+    /// 视图格 `dest` 自己那次运行写进自己的写，即 [`sources`](Self::sources) 的
+    /// `CENTER` 那一组。
+    ///
+    /// The writes the run of view cell `dest` made into that cell: the `CENTER`
+    /// group of [`sources`](Self::sources).
+    pub(crate) fn own<'a>(
+        &'a self,
+        dest: usize,
+        scratch: &'a mut Vec<BlockDelta>,
+    ) -> &'a [BlockDelta] {
+        match &self.0[dest].center {
+            Some(center) => {
+                scratch.clear();
+                scratch.extend(center.iter());
+                scratch.as_slice()
+            }
+            None => &self.0[dest].deltas[CENTER],
+        }
+    }
+
+    /// [`sources`](Self::sources) 去掉 `CENTER` 那一组（留空），即邻居溢出进来的写。
+    ///
+    /// [`sources`](Self::sources) without the `CENTER` group (left empty): the
+    /// writes neighbours spilled in.
+    pub(crate) fn neighbor_sources(&self, dest: usize) -> [&[BlockDelta]; 9] {
+        std::array::from_fn(|slot| {
+            let x = dest as i32 % 3 + slot as i32 % 3 - 1;
+            let z = dest as i32 / 3 + slot as i32 / 3 - 1;
+            if slot != CENTER && (0..3).contains(&x) && (0..3).contains(&z) {
+                self.0[(z * 3 + x) as usize].deltas[8 - slot].as_slice()
+            } else {
+                &[]
+            }
+        })
+    }
+
     /// 对一个视图格，用相对该格的来源下标借用交集内的写。
     ///
     /// For one view cell, borrow writes from the intersection, indexed by
@@ -1214,20 +1250,8 @@ impl LightFeatureRuns {
         dest: usize,
         scratch: &'a mut Vec<BlockDelta>,
     ) -> [&'a [BlockDelta]; 9] {
-        let mut groups = std::array::from_fn(|slot| {
-            let x = dest as i32 % 3 + slot as i32 % 3 - 1;
-            let z = dest as i32 / 3 + slot as i32 / 3 - 1;
-            if (0..3).contains(&x) && (0..3).contains(&z) {
-                self.0[(z * 3 + x) as usize].deltas[8 - slot].as_slice()
-            } else {
-                &[]
-            }
-        });
-        if let Some(center) = &self.0[dest].center {
-            scratch.clear();
-            scratch.extend(center.iter());
-            groups[CENTER] = scratch.as_slice();
-        }
+        let mut groups = self.neighbor_sources(dest);
+        groups[CENTER] = self.own(dest, scratch);
         groups
     }
 }

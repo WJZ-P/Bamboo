@@ -166,24 +166,83 @@ impl LightChunk {
         &self,
         groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
     ) -> Self {
-        let clone_scope = mc_bamboo_core::scope_profile::scope("light.clone_base");
-        let mut chunk = self.chunk.clone();
-        drop(clone_scope);
-        let height = chunk.height();
+        let mut light = self.clone_for_writes();
+        light.stack(groups, |_| true);
+        light
+    }
+
+    /// 在这一块上就地叠几组写（规则同 [`with_writes`](Self::with_writes)），交回写到过的
+    /// 世界高度之内的格子。
+    ///
+    /// Stack groups of writes on this chunk in place (rules as in
+    /// [`with_writes`](Self::with_writes)) and return the cells inside the world
+    /// they wrote.
+    pub fn stack_recording<'a>(
+        &mut self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+    ) -> WrittenCells {
+        let mut written = WrittenCells::new(self.chunk.height());
+        self.stack(groups, |cell| {
+            written.insert(cell);
+            true
+        });
+        written
+    }
+
+    /// 和 [`with_writes`](Self::with_writes) 相同，但落在 `skip` 里的写不叠。
+    ///
+    /// 用法：一块的写里有一组最后叠、优先级最高（`skip` 记的就是它写到的格子）。先用
+    /// [`stack_recording`](Self::stack_recording) 把那一组叠上留着，各视图再叠前面
+    /// 那些组、跳过它写到的格子：那些格子最后反正是它写的值，其余格子它不碰，所以每一格、
+    /// 每段计数和天空光源表都和按原顺序全部叠一遍相同。
+    ///
+    /// Like [`with_writes`](Self::with_writes), skipping writes to cells in
+    /// `skip`. Use: when one group is stacked last and wins (`skip` holds the
+    /// cells it wrote), stack it once with
+    /// [`stack_recording`](Self::stack_recording) and keep the result; each view
+    /// then stacks the earlier groups and skips those cells. They end up with
+    /// that group's value anyway and it leaves every other cell alone, so every
+    /// cell, section count and the sky-light sources equal stacking all groups
+    /// in the original order.
+    #[must_use]
+    pub fn with_writes_except<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+        skip: &WrittenCells,
+    ) -> Self {
+        let mut light = self.clone_for_writes();
+        light.stack(groups, |cell| !skip.contains(cell));
+        light
+    }
+
+    fn clone_for_writes(&self) -> Self {
+        let _scope = mc_bamboo_core::scope_profile::scope("light.clone_base");
+        self.clone()
+    }
+
+    /// 按顺序叠写，`keep` 对每条世界高度之内的写（按格子下标）说叠不叠；叠过就重算
+    /// 天空光源表。
+    ///
+    /// Stack writes in order; `keep` decides per write inside the world (by cell
+    /// index) whether it applies. The sky-light sources are recomputed when any
+    /// write applied.
+    fn stack<'a>(
+        &mut self,
+        groups: impl IntoIterator<Item = &'a [(i32, i32, i32, u32)]>,
+        mut keep: impl FnMut(usize) -> bool,
+    ) {
+        let height = self.chunk.height();
         let mut changed = false;
         let edit_scope = mc_bamboo_core::scope_profile::scope("light.edits");
         let mut hint = 0;
         for group in groups {
             for &(x, y, z, state) in group {
                 if height.contains(y) {
-                    chunk.set_block_for_light(
-                        (x & 15) as usize,
-                        y,
-                        (z & 15) as usize,
-                        state,
-                        &mut hint,
-                    );
-                    changed = true;
+                    let (x, z) = ((x & 15) as usize, (z & 15) as usize);
+                    if keep(WrittenCells::index(height, x, y, z)) {
+                        self.chunk.set_block_for_light(x, y, z, state, &mut hint);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -193,9 +252,8 @@ impl LightChunk {
             // Sky-light sources depend on the blocks alone: recompute the table,
             // exactly as a whole-chunk conversion does.
             let _scope = mc_bamboo_core::scope_profile::scope("light.sky_sources");
-            chunk.initialize_light_sources();
+            self.chunk.initialize_light_sources();
         }
-        Self { chunk }
     }
 
     /// 这一块里的一个方块，测试和对拍核对用。
@@ -203,6 +261,50 @@ impl LightChunk {
     /// One block of this chunk, for tests and audits.
     pub fn block(&self, x: usize, y: i32, z: usize) -> u32 {
         self.chunk.block(x, y, z)
+    }
+}
+
+/// 一块里被写到过的格子，一格一位，自下而上每层 256 位（层内下标 `x * 16 + z`）。
+///
+/// The cells of one chunk that were written, one bit each, 256 bits per layer
+/// bottom-up (index `x * 16 + z` within a layer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenCells {
+    bits: Box<[u64]>,
+}
+
+impl WrittenCells {
+    fn new(height: LevelHeight) -> Self {
+        Self {
+            bits: vec![0; height.height() as usize * 4].into_boxed_slice(),
+        }
+    }
+
+    /// `y` 必须在世界高度之内。
+    /// `y` must be inside the world.
+    fn index(height: LevelHeight, x: usize, y: i32, z: usize) -> usize {
+        (y - height.min_y()) as usize * 256 + x * 16 + z
+    }
+
+    fn insert(&mut self, cell: usize) {
+        self.bits[cell / 64] |= 1 << (cell % 64);
+    }
+
+    fn contains(&self, cell: usize) -> bool {
+        self.bits[cell / 64] & (1 << (cell % 64)) != 0
+    }
+
+    /// 记下的格子数。
+    /// The number of cells recorded.
+    pub fn len(&self) -> usize {
+        self.bits
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bits.iter().all(|&word| word == 0)
     }
 }
 
@@ -435,6 +537,7 @@ mod tests {
         let mut positions = Vec::new();
         let mut folded = Vec::new();
         let mut stacked = Vec::new();
+        let mut split_view = Vec::new();
         for x in -1..=1 {
             for z in -1..=1 {
                 // 三组写：前两组随机，第三组把最底下一段整段挖空，再往世界外写两条。
@@ -479,18 +582,36 @@ mod tests {
                 }
                 let base = LightChunk::from_layers(height, &terrain).unwrap();
                 let light = base.with_writes(groups.iter().map(Vec::as_slice));
+                // 最后一组先叠上留着，再叠前两组、跳过它写到的格子。
+                // Stack the last group first and keep it, then the first two
+                // skipping the cells it wrote.
+                let mut last_first = base.clone();
+                let written = last_first.stack_recording([groups[2].as_slice()]);
+                assert_eq!(written.len(), groups[2].len() - 2);
+                let split =
+                    last_first.with_writes_except(groups[..2].iter().map(Vec::as_slice), &written);
                 let whole = Chunk::for_light(height, &layers).unwrap();
                 for y in height.min_y()..height.top_y() {
                     for dx in 0..16 {
                         for dz in 0..16 {
                             assert_eq!(light.block(dx, y, dz), whole.block(dx, y, dz));
+                            assert_eq!(split.block(dx, y, dz), whole.block(dx, y, dz));
                         }
                     }
                 }
-                for (a, b) in light.chunk.sections().iter().zip(whole.sections()) {
+                for ((a, b), c) in light
+                    .chunk
+                    .sections()
+                    .iter()
+                    .zip(whole.sections())
+                    .zip(split.chunk.sections())
+                {
                     assert_eq!(a.is_empty(), b.is_empty());
+                    assert_eq!(c.block_count(), b.block_count());
                 }
                 assert_eq!(light.chunk.sky_light_sources(), whole.sky_light_sources());
+                assert_eq!(split.chunk.sky_light_sources(), whole.sky_light_sources());
+                split_view.push(split);
                 // 没叠写的那一份没被改动。
                 // The base the writes were stacked on is unchanged.
                 assert_eq!(base.block(0, MIN_Y, 0), terrain[0][0]);
@@ -507,13 +628,22 @@ mod tests {
         let expected = generate_light_from_layers(ChunkPos::new(0, 0), &columns).unwrap();
         let actual = generate_light_from_light_chunks(
             ChunkPos::new(0, 0),
-            positions.into_iter().zip(stacked).collect(),
+            positions.iter().copied().zip(stacked).collect(),
             height,
             true,
         )
         .unwrap();
         assert_eq!(actual.sky, expected.sky);
         assert_eq!(actual.block, expected.block);
+        let split = generate_light_from_light_chunks(
+            ChunkPos::new(0, 0),
+            positions.into_iter().zip(split_view).collect(),
+            height,
+            true,
+        )
+        .unwrap();
+        assert_eq!(split.sky, expected.sky);
+        assert_eq!(split.block, expected.block);
         assert!(
             expected
                 .block

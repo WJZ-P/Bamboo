@@ -187,6 +187,16 @@ fn light_fold_preserves_source_precedence_and_last_write() {
     assert_eq!((result[0][0], result[0][16]), (2, 4));
 }
 
+/// 光照段共享的前提：一柱自己那组写（`CENTER`）总是最后叠。
+/// The premise of the shared light sections: a column's own group (`CENTER`)
+/// is always stacked last.
+#[test]
+fn light_write_order_stacks_the_columns_own_writes_last() {
+    let groups: [Vec<BlockDelta>; 9] = std::array::from_fn(|slot| vec![(0, MIN_Y, 0, slot as u32)]);
+    let ordered = light_write_order(std::array::from_fn(|slot| groups[slot].as_slice()));
+    assert_eq!(ordered[8][0].3, CENTER as u32);
+}
+
 #[test]
 fn light_view_uses_only_the_intersection_and_the_correct_destination_slot() {
     let runs = LightFeatureRuns(std::array::from_fn(|source| {
