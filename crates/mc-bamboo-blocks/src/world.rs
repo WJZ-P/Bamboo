@@ -6873,9 +6873,10 @@ impl<'a> World<'a> {
                     public.removed,
                     public.position,
                     matches!(public.kind, crate::entity::KindPublic::Mob(_)),
+                    matches!(public.kind, crate::entity::KindPublic::ItemFrame(_)),
                 ));
             });
-            let Some((riding, removed, position, mob)) = peek else {
+            let Some((riding, removed, position, mob, frame)) = peek else {
                 continue;
             };
             let chunk = ChunkPos::containing(position.x, position.z);
@@ -6922,16 +6923,26 @@ impl<'a> World<'a> {
                 }
                 continue;
             }
+            let plan = plans
+                .get(index)
+                .copied()
+                .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
+            if ticks
+                && frame
+                && !plan.tier.is_sleep()
+                && let Some(row) = row
+                && crate::entity::hanging::tick_frame_between_checks(self, row, id)
+            {
+                self.level
+                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                continue;
+            }
             let Some(mut entity) = self.level.take_entity(id) else {
                 continue;
             };
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
             if ticks {
-                let plan = plans
-                    .get(index)
-                    .copied()
-                    .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
                 let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
                 entity.tick(&mut ctx);
                 // `LivingEntity.updateDataBeforeSync`：`updateDirtyEffects` 把流浪商人
