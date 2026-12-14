@@ -1205,11 +1205,10 @@ impl LightFeatureRuns {
         Ok(Self(runs.map(Option::unwrap)))
     }
 
-    /// 视图格 `dest` 自己那次运行写进自己的写，即 [`sources`](Self::sources) 的
-    /// `CENTER` 那一组。
+    /// 视图格 `dest` 自己那次运行写进自己的写，即全部来源里 `CENTER` 那一组。
     ///
     /// The writes the run of view cell `dest` made into that cell: the `CENTER`
-    /// group of [`sources`](Self::sources).
+    /// group of all its sources.
     pub(crate) fn own<'a>(
         &'a self,
         dest: usize,
@@ -1225,10 +1224,10 @@ impl LightFeatureRuns {
         }
     }
 
-    /// [`sources`](Self::sources) 去掉 `CENTER` 那一组（留空），即邻居溢出进来的写。
+    /// 视图格 `dest` 交集内的来源，`CENTER` 那一组留空，即邻居溢出进来的写。
     ///
-    /// [`sources`](Self::sources) without the `CENTER` group (left empty): the
-    /// writes neighbours spilled in.
+    /// The sources of view cell `dest` within the intersection with the `CENTER`
+    /// group left empty: the writes neighbours spilled in.
     pub(crate) fn neighbor_sources(&self, dest: usize) -> [&[BlockDelta]; 9] {
         std::array::from_fn(|slot| {
             let x = dest as i32 % 3 + slot as i32 % 3 - 1;
@@ -1241,10 +1240,14 @@ impl LightFeatureRuns {
         })
     }
 
-    /// 对一个视图格，用相对该格的来源下标借用交集内的写。
+    /// 对一个视图格，用相对该格的来源下标借用交集内的全部写（含 `CENTER`），给参照实现
+    /// 和测试用；游戏里分成 [`own`](Self::own) 和 [`neighbor_sources`](Self::neighbor_sources)。
     ///
-    /// For one view cell, borrow writes from the intersection, indexed by
-    /// the source slot relative to that cell.
+    /// For one view cell, borrow all writes from the intersection (`CENTER`
+    /// included), indexed by the source slot relative to that cell; for the
+    /// reference fold and tests. The game uses [`own`](Self::own) and
+    /// [`neighbor_sources`](Self::neighbor_sources) separately.
+    #[cfg(test)]
     pub(crate) fn sources<'a>(
         &'a self,
         dest: usize,
