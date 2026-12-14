@@ -27571,6 +27571,8 @@ public final class MobOracle {
     }
 
     private static final List<String> NETHER_SCENES = List.of(
+            "nether_environment_blaze_lava", "nether_environment_ghast_lava",
+            "nether_environment_blaze_soul", "nether_environment_ghast_soul",
             "nether_blaze_idle", "nether_blaze_player", "nether_blaze_high", "nether_blaze_cow",
             "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
             "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
@@ -27599,7 +27601,10 @@ public final class MobOracle {
         boolean griefing = !name.endsWith("_no_grief");
         setRule(official, GameRules.MOB_GRIEFING, griefing);
         official.server.sequences = new RandomSequences();
-        FakeLevel level = FakeLevel.create(official);
+        boolean environment = name.startsWith("nether_environment_");
+        FakeLevel level = environment ? dimensionSpawnLevel(official, Level.NETHER,
+                name.endsWith("_lava") ? "nether_wastes" : "soul_sand_valley") : FakeLevel.create(official);
+        level.naturalScene = null;
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.injectedBrightOutside = false;
         level.injectedMonstersBurn = false;
@@ -27635,6 +27640,27 @@ public final class MobOracle {
             }
         }
         switch (name) {
+            case "nether_environment_blaze_lava", "nether_environment_ghast_lava",
+                    "nether_environment_blaze_soul", "nether_environment_ghast_soul" -> {
+                boolean lava = name.endsWith("_lava");
+                boolean blaze = name.contains("_blaze_");
+                for (int x = -12; x <= 12; x++) {
+                    for (int z = -12; z <= 12; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z),
+                                (lava ? Blocks.NETHERRACK : Blocks.SOUL_SOIL).defaultBlockState());
+                        if (x > 6) continue;
+                        if (lava) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.LAVA.defaultBlockState()
+                                    .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, Mth.clamp(x + 3, 0, 7)));
+                        } else if (Math.abs(z) < 3) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.SOUL_FIRE.defaultBlockState());
+                        }
+                    }
+                }
+                spawns.add(new double[] {blaze ? 1 : 2, 0.5, 64.0, 0.5, 0, 0, 0, blaze ? 111 : 211, 0});
+                playerSpec = new double[] {10.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 120;
+            }
             case "nether_blaze_idle" -> {
                 spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 101, 0});
                 ticks = 240;

@@ -876,7 +876,8 @@ impl World<'_> {
             if !self.block_state(pos.below()).is_solid_render() {
                 continue;
             }
-            self.set_block_and_update(*pos, BlockState(blocks::FIRE));
+            let fire = crate::behaviour::misc::fire::state_at(self, *pos);
+            self.set_block_and_update(*pos, fire);
         }
     }
 

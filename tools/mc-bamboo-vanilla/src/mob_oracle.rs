@@ -1359,6 +1359,7 @@ struct End {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ZombieFacts {
+    nether: bool,
     locates_structures: bool,
     halloween: bool,
     single_chunk: bool,
@@ -1832,6 +1833,14 @@ impl Level for MobLevel {
     /// overrides it.
     fn sea_level(&self) -> i32 {
         self.facts.sea_level
+    }
+
+    fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
+        if self.facts.nether {
+            &mc_bamboo_data::dimension::NETHER
+        } else {
+            &mc_bamboo_data::dimension::OVERWORLD
+        }
     }
 
     fn random(&self) -> &LevelRandom {
@@ -3811,6 +3820,7 @@ impl Report {
                 accumulates_inhabited: case.name.starts_with("zombie_inhabited_"),
                 can_see_sky: case.monsters_burn,
                 covered_sky_pos: None,
+                nether: false,
                 exposed_sky_y: None,
                 snow_golem_melts: false,
                 villager_activity: None,
