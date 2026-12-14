@@ -108,7 +108,7 @@ pub(crate) fn lay_egg(me: &mut Entity, mob: &mut Mob, world: &mut crate::World<'
     let drops = world.entity_loot_drops(request);
     if !drops.is_empty() {
         for stack in drops {
-            world.spawn_at_location(me.position, stack);
+            world.drop_from_entity(me, me.position, stack);
         }
         let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
         super::living::play_sound(me, mob, "minecraft:entity.chicken.egg", 1.0, pitch);
