@@ -469,7 +469,6 @@ fn joining_for_a_command_leaves_every_island_as_it_was() {
                 })
                 .collect()
         };
-        let before = shape(&scene);
         let sender = first_of(&scene, 1);
         for line in [
             "msg @a hi",
@@ -483,6 +482,24 @@ fn joining_for_a_command_leaves_every_island_as_it_was() {
         }
         scene.server.tick();
         assert_eq!(scene.server.world.islands.unified, 0, "只碰玩家的命令不拼");
+        // 借来的玩家每人都收到了石头。`/give` 照官方从岛的音效种子源取数、丢假物品，所以拼拆前后
+        // 的对照从这一刻之后开始。
+        // Every lent player got the stone. `/give` draws from the island's sound seed source
+        // and drops fake items like vanilla, so the join-and-split comparison starts after it.
+        let everyone: Vec<_> = scene.clients.iter().map(|(_, client)| client.id).collect();
+        for id in everyone {
+            let region = super::island_split_tests::region_of_player(&mut scene.server.world, id);
+            let player = region.players.get(&id).expect("在线");
+            let stone: i32 = player
+                .inventory
+                .slots
+                .iter()
+                .filter(|stack| stack.item == mc_bamboo_data::items::STONE)
+                .map(|stack| stack.count)
+                .sum();
+            assert_eq!(stone, 1, "{id:?} 收到了石头");
+        }
+        let before = shape(&scene);
         let target = spot(&scene.centers, 2, 4, 1, 4);
         // 没有权限的玩家发要整个世界的命令：解析一定失败，不拼。
         // A player without permission sending a whole-world command: it cannot

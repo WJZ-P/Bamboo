@@ -223,7 +223,18 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
     };
     let script: Vec<(u64, Act)> = vec![
         (1, Act::Command(0, "gamemode creative @a")),
-        (2, Act::Command(1, "give @a minecraft:stone 3")),
+        // 放东西用 `/loot give`（官方只 `Inventory.add`）：`/give` 照官方每堆从岛的音效种子源取数、
+        // 丢假物品，多岛时各岛的随机源和实体种子本来就和对照的不同（计划 3.3），逐字节比不了。
+        // 跨岛的 `/give` 由 `island_command_tests` 和 `command_dims_tests` 看。
+        // Items arrive through `/loot give` (vanilla only calls `Inventory.add`): `/give` draws
+        // from the island's sound seed source and drops a fake item per stack like vanilla,
+        // and island random sources and entity seeds differ from the control's by design
+        // (plan 3.3), so it cannot be compared byte for byte. `island_command_tests` and
+        // `command_dims_tests` cover `/give` across islands.
+        (
+            2,
+            Act::Command(1, "loot give @a loot minecraft:blocks/cobblestone"),
+        ),
         (3, Act::Command(2, "tellraw @a {\"text\":\"hi\"}")),
         (4, Act::Chat(2, "hello everyone")),
         (5, Act::Console("say from the console")),
@@ -231,9 +242,12 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         (7, Act::Command(1, "msg {g2} psst")),
         (8, Act::Command(2, "gamemode survival {g0}")),
         (9, Act::Command(0, "time set 1000")),
-        (10, Act::Console("give {g2} minecraft:dirt 2")),
+        (
+            10,
+            Act::Console("loot give {g2} loot minecraft:blocks/dirt"),
+        ),
         (11, Act::Join("late")),
-        (13, Act::Command(1, "clear @a minecraft:stone")),
+        (13, Act::Command(1, "clear @a minecraft:cobblestone")),
         (15, Act::Leave(2)),
         (16, Act::Chat(0, "bye")),
         (18, Act::Command(0, "list")),
