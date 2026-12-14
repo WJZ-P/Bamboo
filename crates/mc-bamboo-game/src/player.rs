@@ -49,6 +49,9 @@ pub(crate) struct Player {
     /// 玩家和普通实体共用最近一次入段的顺序。
     /// Order of the last section entry, shared with non-player entities.
     pub(crate) push_order: u64,
+    /// 玩家列表的加入次序，跨岛迁移时保留。编号可能在登录完成前分配。
+    /// Player list insertion order, retained across island transfers. IDs may predate login.
+    pub(crate) join_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -180,6 +183,10 @@ pub(crate) struct Player {
     /// Health, hurt cooldowns and hunger. All relative countdowns, moved with
     /// the whole player row and needing no clock rebasing.
     pub(crate) health: PlayerHealth,
+    /// 身上插着的箭（`DATA_ARROW_COUNT_ID`），和蜂针同一套计时。
+    ///
+    /// Arrows stuck in the body (`DATA_ARROW_COUNT_ID`), timed like the stingers.
+    pub(crate) arrows: mc_bamboo_blocks::entity::mob::bee::Stingers,
     pub(crate) stingers: mc_bamboo_blocks::entity::mob::bee::Stingers,
     /// `LivingEntity.activeEffects`：和生物层共用同一份表，只存相对剩余刻数。
     ///
@@ -444,6 +451,7 @@ impl Player {
             in_block_state: Default::default(),
             id,
             push_order: 0,
+            join_order: 0,
             uuid,
             name,
             profile_properties: Vec::new(),
@@ -485,6 +493,7 @@ impl Player {
             inbox: crate::inbound::PlayerInbox::default(),
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
+            arrows: Default::default(),
             stingers: Default::default(),
             effects: EffectMap::new(),
             post_effects: Vec::new(),
@@ -779,6 +788,8 @@ impl Player {
             pitch: self.pitch,
             combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
                 known_movement: self.motion.known_movement,
+                in_water: self.motion.was_touching_water,
+                in_powder_snow: self.environment.in_powder_snow,
                 vehicle: self.riding.vehicle,
                 ..self.combat_memory.view(self.entity_ticks)
             },

@@ -4094,13 +4094,13 @@ pub(crate) mod tests {
         assert_eq!(run(COMPOST, Some(3)), (3, Success, vec![COMPOST]));
     }
 
-    /// 刷怪笼刷猪：没人听时刷出猪；拒绝时一只都不刷，倒计时不重置。
-    /// A spawner of pigs: unheard it spawns; refused nothing spawns and the delay stays.
+    /// 刷怪笼刷猪或船：没人听时正常生成；拒绝时一只都不刷，倒计时不重置。
+    /// A pig or boat spawner: unheard it spawns; refused nothing spawns and the delay stays.
     #[test]
     fn a_refused_spawner_spawns_nothing() {
         use crate::behaviour::machines::spawner::SpawnerBlockEntity;
         use crate::entity::mob::MobType;
-        let run = |bits| {
+        let run = |bits, boat| {
             let mut level = TestLevel::new();
             let sink = listen(&mut level, bits, None);
             for x in -4..=4 {
@@ -4117,7 +4117,11 @@ pub(crate) mod tests {
             ticks.set_time(1000);
             let mut world = World::new(&mut level, &mut ticks);
             let mut spawner = SpawnerBlockEntity::new(POS);
-            spawner.set_entity_id(MobType::Pig, &world);
+            if boat {
+                spawner.set_entity_name("minecraft:oak_boat", &world);
+            } else {
+                spawner.set_entity_id(MobType::Pig, &world);
+            }
             spawner.set_delay_for_test(0);
             world.set_block_entity(Box::new(spawner));
             world.tick_block_entities();
@@ -4126,12 +4130,46 @@ pub(crate) mod tests {
                     spawner.delay_for_test()
                 })
                 .unwrap_or(-1);
-            let pigs = world.level().entities_table().iter().count();
-            (pigs > 0, delay == 0, seen(&sink).is_empty())
+            let spawned = world.level().entities_table().iter().count();
+            (spawned > 0, delay == 0, seen(&sink).is_empty())
         };
-        assert_eq!(run(0), (true, false, true));
-        let (spawned, kept_delay, quiet) = run(SPAWNER);
-        assert_eq!((spawned, kept_delay, quiet), (false, true, false));
+        for boat in [false, true] {
+            assert_eq!(run(0, boat), (true, false, true));
+            assert_eq!(run(SPAWNER, boat), (false, true, false));
+        }
+    }
+
+    #[test]
+    fn a_trial_spawner_offers_the_non_mob_root_once_before_its_riders() {
+        use crate::entity::mob::spawn::SpawnReason;
+        let tag = mc_bamboo_nbt::parse_snbt(
+            "{id:'minecraft:oak_boat',Passengers:[{id:'minecraft:cow'}]}",
+        )
+        .unwrap();
+        for bits in [0, SPAWNER] {
+            let mut level = TestLevel::new();
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let result = world.spawn_from_spawn_data(
+                &tag,
+                Vec3::new(1.5, 64.0, 1.5),
+                90.0,
+                0.0,
+                SpawnReason::TrialSpawner,
+                None,
+                POS,
+            );
+            if bits == 0 {
+                assert!(result.is_some());
+                assert_eq!(world.live_entities().len(), 2);
+                assert!(seen(&sink).is_empty());
+            } else {
+                assert!(result.is_none());
+                assert!(world.live_entities().is_empty());
+                assert_eq!(seen(&sink), [SPAWNER]);
+            }
+        }
     }
 
     /// 船压过睡莲：没人听时睡莲碎掉并掉一个睡莲；拒绝时睡莲留着。

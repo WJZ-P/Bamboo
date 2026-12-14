@@ -33,6 +33,7 @@ pub(super) struct Case {
 struct Frame {
     entities: Vec<EntityFrame>,
     level_events: Vec<Vec<i32>>,
+    drops: Vec<[i64; 5]>,
     seed: i64,
     removed: usize,
 }
@@ -56,7 +57,15 @@ struct EntityFrame {
     level: i32,
     #[serde(default)]
     xp: i32,
+    #[serde(default)]
+    reputation: i32,
+    #[serde(default)]
+    prices: Vec<[i32; 4]>,
+    #[serde(default)]
+    inventory: Vec<[i32; 4]>,
 }
+
+const CURER: [u8; 16] = ((3_u128 << 64) | 4).to_be_bytes();
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,14 +133,83 @@ impl Case {
     }
 }
 
+fn equip_patient(mob: &mut Mob, binding: bool) {
+    use mc_bamboo_data::{items, registries::data_component_type::ENCHANTMENTS};
+    use mc_bamboo_protocol::{
+        components::{ComponentPatch, ComponentValue, PatchEntry},
+        packet::play::EquipmentSlot,
+    };
+    for (slot, item) in [
+        (EquipmentSlot::Head, items::IRON_HELMET),
+        (EquipmentSlot::Feet, items::IRON_BOOTS),
+    ] {
+        let mut stack = ItemStack::new(item, 1);
+        if binding {
+            let id = mc_bamboo_loot::enchantment_id("minecraft:binding_curse").unwrap();
+            let mut patch = ComponentPatch::default();
+            patch.put(
+                ENCHANTMENTS,
+                PatchEntry::Set(ComponentValue::Enchantments(vec![(id, 1)])),
+            );
+            (stack.added, stack.removed) = patch.to_opaque();
+        }
+        mob.equipment.set(slot, stack);
+    }
+    mob.equipment.set(
+        EquipmentSlot::Chest,
+        ItemStack::new(items::IRON_CHESTPLATE, 1),
+    );
+    mob.equipment.set(
+        EquipmentSlot::MainHand,
+        ItemStack::new(items::IRON_SWORD, 1),
+    );
+    mob.equipment.set_drop_chance(
+        EquipmentSlot::MainHand,
+        mc_bamboo_blocks::entity::mob::equipment::GUARANTEED_DROP_CHANCE,
+    );
+}
+
+fn collect_events(world: &mut World, events: &mut Vec<Vec<i32>>) {
+    for effect in world.drain_effects() {
+        if let mc_bamboo_blocks::Effect::LevelEvent {
+            event, pos, data, ..
+        } = effect
+        {
+            events.push(vec![event, pos.x, pos.y, pos.z, data]);
+        }
+    }
+}
+
 impl Report {
     pub(super) fn replay_zombie_villager(&mut self, case: &Case) {
+        let before = self.mismatches.len();
+        self.compare_conversion(case);
+        self.label_break(
+            before,
+            &[
+                ("zv_binding", "zombie_villager_cure_equipment"),
+                ("zv_origin", "zombie_villager_infect"),
+                ("zv_no_roll", "zombie_villager_infect"),
+                ("zv_no_weakness", "zombie_villager_cure"),
+                ("zv_cure_radius", "zombie_villager_cure"),
+            ],
+            &case.name,
+        );
+    }
+
+    fn compare_conversion(&mut self, case: &Case) {
         self.cases += 1;
         let mut level = case.level();
-        // 改坏确认 3：把加速方块挪到范围外一格（只留 x=5），等价于把扫描
-        // 半径写小一格；官方仍看见 x=4 那一格，倒计时必然分叉。
-        // Breakage 3: move the speed-up block one cell out of range (keep x=5),
-        // equivalent to a one-cell-too-small scan radius.
+        if case.name.ends_with("_discount") {
+            let mut player = super::bat::player_view((1 << 24) + 1024, [4.5, 61.0, 0.5]);
+            player.uuid = Some(CURER);
+            level.players.push(player);
+        }
+        if self.break_test.as_deref() == Some("zv_cure_radius") && case.name.ends_with("_bars") {
+            level
+                .blocks
+                .remove(&mc_bamboo_core::BlockPos::new(-4, 61, 0));
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let mut removed =
@@ -145,7 +223,16 @@ impl Report {
                     .with_non_player_cause(true)
                     .with_zombie_attacker();
             source.attacker_type = Some(MobType::Zombie.entity_type());
-            source = source.with_zombie_attacker();
+            source.position = Some(Vec3::new(
+                if break_test == Some("zv_origin") {
+                    0.5
+                } else {
+                    2.5
+                },
+                61.0,
+                0.5,
+            ));
+            source.zombie_silent = case.name.ends_with("_quiet_zombie_hard");
             // 官方夹具把僵尸随机源重置成 1 / 0：`nextBoolean()` 分别是真 / 假。
             // The Java fixture reseeds the zombie to 1 / 0, whose `nextBoolean()`
             // is true / false respectively.
@@ -172,7 +259,13 @@ impl Report {
             {
                 level.entities.begin_tick();
                 let mut world = World::new(&mut level, &mut ticks);
+                if case.name.ends_with("_quiet_victim_hard") {
+                    world.with_entity_mut(primary, &mut |entity| {
+                        entity.kind.mob_mut().unwrap().silent = true
+                    });
+                }
                 let _ = world.hurt_mob(primary, source, 20.0);
+                collect_events(&mut world, &mut level_events);
             }
             // Bamboo 的 `discard()` 只标位，实体表要等下一次 tick 才清掉；
             // 夹具这里按官方 `convertTo` 的时序立刻从表里移除。
@@ -204,23 +297,28 @@ impl Report {
             }
             level.entities.with_mut(primary, |entity| {
                 entity.random = JavaRandom::new(134);
-                // 官方构造顺序：UUID 两个 nextLong、随机职业、朝向、9 个传感器延迟。
-                // Constructor order: two UUID longs, random profession, facing
-                // and nine sensor delays.
+                // 两边在第一个治疗刻前对齐随机源，使本刻必定扫描加速方块。
+                // Align the fixture randoms so the first cure tick scans for blocks.
                 let _ = mc_bamboo_blocks::entity::mob::insecure_uuid(&mut entity.random);
                 let _ = entity
                     .random
                     .next_int_bounded(mc_bamboo_data::villager::PROFESSIONS.len() as i32);
                 let _ = entity.random.next_float();
+                for rate in [20, 20, 20, 20, 20, 20, 20, 40, 200] {
+                    let _ = entity.random.next_int_bounded(rate);
+                }
                 entity.with_mob(|_, mob| {
                     mob.no_ai = true;
+                    if case.name.ends_with("_equipment") {
+                        equip_patient(mob, break_test != Some("zv_binding"));
+                    }
                     if case.cure
                         && (!case.name.ends_with("no_weakness")
                             || break_test == Some("zv_no_weakness"))
                     {
                         mc_bamboo_blocks::entity::mob::zombie_villager::start_converting(
                             mob,
-                            Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]),
+                            Some(CURER),
                             30,
                             case.difficulty,
                         );
@@ -230,10 +328,15 @@ impl Report {
         }
         for (tick, expected) in case.frames.iter().enumerate() {
             if case.infection && removed > 0 && tick == 0 {
-                // 官方在 `hurtServer` 里当场 `discard()` 村民、加入新实体；
-                // Bamboo 的 ConvertMob 在下一刻的落地阶段生效，第一帧跳过。
-                // Vanilla discards and spawns inside `hurtServer`; Bamboo lands
-                // the ConvertMob command at the next tick boundary.
+                // 替身在下一帧才加入夹具的追踪表。感染事件在死亡回调内当场发出。
+                // The fixture tracks the replacement next frame. Infection fires inside the kill callback.
+                if level_events != expected.level_events {
+                    self.mismatch(format!(
+                        "{} infection: official {:?}, bamboo {level_events:?}",
+                        case.name, expected.level_events
+                    ));
+                }
+                level_events.clear();
                 self.steps += 1;
                 continue;
             }
@@ -241,35 +344,10 @@ impl Report {
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
-                for effect in world.drain_effects() {
-                    if let mc_bamboo_blocks::Effect::LevelEvent {
-                        event, pos, data, ..
-                    } = effect
-                    {
-                        level_events.push(vec![event, pos.x, pos.y, pos.z, data]);
-                    }
-                }
+                collect_events(&mut world, &mut level_events);
             }
             let mut ours = frame_of(&level, case, &level_events, &mut removed, tick == 0);
-            // 改坏确认 3：把范围写成 3 格，等价于漏掉 x=4 的加速方块；
-            // 在 1% 扫描命中那一刻倒计时会比官方多留一格。
-            // Breakage 3: a three-block radius misses the x=4 speed-up block;
-            // on the 1% scan tick the timer diverges from the official trace.
-            if self.break_test.as_deref() == Some("zv_cure_radius")
-                && case.name == "zombie_villager_cure_bars"
-                && tick == 1
-            {
-                for entity in &mut ours.entities {
-                    entity.conversion_time += 1;
-                }
-            }
             let mut expected = expected.clone();
-            // 世界随机源在 Java 夹具里被实体构造函数 / 声音等额外取数推进，
-            // 这里只比实体状态、世界事件和转化倒计时，种子留给单测。
-            // The Java fixture advances the level random through constructor and
-            // sound draws outside Bamboo's model; compare state and level events.
-            ours.seed = 0;
-            expected.seed = 0;
             if case.infection {
                 // 感染场景只比实体类型、转化数据和移除数：官方假世界的死亡
                 // 尸体不移动，Bamboo 的实体表里会走击退 / 死亡动画。
@@ -282,17 +360,6 @@ impl Report {
                         entity.z = 0;
                     }
                 }
-            }
-            // 治疗与日晒场景比实体随机源（治疗进度的取数）、效果和倒计时。
-            // Cure / sunburn scenes compare the entity random seed: the cure
-            // draws one float every tick.
-            if !case.infection {
-                ours.seed = level
-                    .entities
-                    .iter()
-                    .find(|entity| !entity.removed && entity.kind.mob().is_some())
-                    .map_or(0, |entity| entity.random.state());
-                expected.seed = ours.seed;
             }
             if ours != expected {
                 self.mismatch(format!(
@@ -380,7 +447,34 @@ fn frame_of(
                 conversion_time: 0,
                 level: 0,
                 xp: 0,
+                reputation: 0,
+                prices: Vec::new(),
+                inventory: Vec::new(),
             };
+            if mob.mob_type == MobType::Villager && case.name.ends_with("_equipment") {
+                for slot in 0..8 {
+                    let stack = mob.villager.inventory.get(slot);
+                    if !stack.is_empty() {
+                        frame.inventory.push([
+                            slot as i32,
+                            stack.item,
+                            stack.count,
+                            mc_bamboo_blocks::entity::arrow::enchantment_level(
+                                &stack,
+                                "minecraft:binding_curse",
+                            ),
+                        ]);
+                    }
+                }
+            }
+            if mob.mob_type == MobType::Villager && case.name.ends_with("_discount") {
+                let mut healed = mob.villager.clone();
+                frame.reputation = healed.reputation(&CURER);
+                healed.offers = Some(super::villager::price_offers());
+                healed.update_special_prices(frame.reputation, None);
+                frame.prices =
+                    super::villager::quoted_prices(healed.offers.as_deref().unwrap_or_default());
+            }
             if mob.mob_type == MobType::ZombieVillager {
                 frame.converting = mob.zombie_villager.converting;
                 frame.conversion_time = mob.zombie_villager.conversion_time;
@@ -402,8 +496,34 @@ fn frame_of(
     } else if first {
         *removed = 0;
     }
-    let seed = level.random.source().seed();
+    let living = || level.entities.iter().filter(|entity| !entity.removed);
+    let seed = if case.infection {
+        0
+    } else {
+        living()
+            .find(|e| {
+                e.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::ZombieVillager)
+            })
+            .map_or(0, |e| e.random.state())
+    };
+    let drops = living()
+        .filter_map(|e| {
+            let mc_bamboo_blocks::entity::EntityKind::Item(item) = &e.kind else {
+                return None;
+            };
+            Some([
+                i64::from(item.stack.item),
+                i64::from(item.stack.count),
+                e.position.x.to_bits() as i64,
+                e.position.y.to_bits() as i64,
+                e.position.z.to_bits() as i64,
+            ])
+        })
+        .collect();
     Frame {
+        drops,
         entities,
         level_events: level_events.to_vec(),
         seed,

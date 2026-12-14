@@ -623,6 +623,16 @@ pub trait LevelEntities {
         &self.entities_table().hooks
     }
 
+    /// 记录导航通知，返回是否有候选路径。返回真时配对调用 `end_navigation_update`。
+    /// Record the notification. Pair a true result with `end_navigation_update`.
+    fn begin_navigation_update(&self, _pos: BlockPos, _old: BlockState, _new: BlockState) -> bool {
+        self.entities_table().has_navigators()
+    }
+
+    /// 导航通知结束，恢复方块逻辑记账。
+    /// Resume accounting for block logic after notifying navigators.
+    fn end_navigation_update(&self) {}
+
     /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
     fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
 
@@ -1114,6 +1124,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 这个世界能不能跑 `findNearestMapStructure`（游戏层开了结构生成）。为假时海豚找
+    /// 宝藏当场按「没找到」处理。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (the game layer generates
+    /// structures). When false, a dolphin's treasure lookup is answered "not found" at once.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 重锤着地点所需的玩家脚下状态。 / Player footing for a mace impact.
     fn player_footing(&self, _uid: i32) -> (bool, Option<BlockPos>) {
         (false, None)
@@ -1148,6 +1167,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 实体离表时解除配对，排在已经产生的事件之后。
     /// End pairing on departure, after any effects already emitted.
     fn on_tracking_end(&mut self, _uid: EntityUid, _effects: &mut Vec<Effect>) {}
+
+    /// 不穿透的箭射中玩家：身上插着的箭加一（`setArrowCount(getArrowCount() + 1)`）。
+    ///
+    /// A non-piercing arrow hit the player: one more arrow stuck in the body.
+    fn stick_arrow_in_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
     /// 在伤害包之前广播监守者的攻击动画和声音。
     /// Broadcast the warden's animation and impact sound before the damage packet.
@@ -1924,7 +1948,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// 世界里的玩家，按加入顺序。生物的 AI 读它。
+    /// 巡逻队先在全员中抽签，再检查旁观和村庄。首列为加入次序。
+    /// Patrols draw from the entire list before checking spectator and village status.
+    /// The first field is the join order.
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        let mut index = 0;
+        self.for_each_player(&mut |p| {
+            visit(index, p.position, p.spectator);
+            index += 1;
+        });
+    }
+
+    /// 世界里的玩家，供生物 AI 查询。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 
     /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比；游戏层的世界
@@ -1972,6 +2007,13 @@ pub trait Level: LevelSideState + LevelEntities {
             player.position.z,
         ));
         self.is_raining_at(feet) || self.is_raining_at(top)
+    }
+
+    /// 刷怪蛋写入刷怪笼时检查的 `PlayerList.isOp`，与游戏模式无关。
+    ///
+    /// `PlayerList.isOp` for spawn eggs on spawners, independent of game mode.
+    fn player_is_op(&self, _uid: EntityUid) -> bool {
+        false
     }
 
     /// 这名玩家在不在床上（`LivingEntity.isSleeping()`）。末影珍珠决定要不要传送主人时读它。
@@ -3913,10 +3955,12 @@ pub enum Effect {
         travel: i32,
     },
     /// `sendParticles(TrailParticleOption(target, color, duration), x, y, z, 1, 0, 0, 0, 0)`：
-    /// 眼眸花开合时飘出的那一缕。游戏层发给 32 格内的玩家。
+    /// 眼眸花只发 32 格，嘎枝之心同时打开两个显示标志，范围 512 格。
     ///
-    /// The eyeblossom's transform trail, sent to players within 32 blocks.
+    /// Eyeblossoms use 32 blocks. Creaking hearts set both visibility flags and use 512.
     TrailParticle {
+        /// 同时设置 overrideLimiter 与 alwaysShow。 / Set both visibility flags.
+        forced: bool,
         position: mc_bamboo_core::Vec3,
         target: mc_bamboo_core::Vec3,
         color: i32,
@@ -4144,6 +4188,10 @@ pub enum Effect {
     ///
     /// Food on a campfire changed. `CampfireBlockEntity.getUpdateTag` has to be sent again.
     CampfireChanged { pos: BlockPos },
+    /// 刷怪笼被禁用，给点击的玩家发系统消息。
+    ///
+    /// Tell the interacting player that spawners are disabled.
+    SpawnerDisabled,
     /// 快捷栏上方的提示。`key` 是翻译键，参数是已经序列化好的文本。
     ///
     /// An action-bar message. `key` is the translation key and the arguments are already text.
@@ -4255,6 +4303,24 @@ pub enum Effect {
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game event
     /// packet only to the player who received mining fatigue.
     GuardianElderEffect { target: EntityUid, silent: bool },
+    /// `Axolotl.applySupportingEffects(player)`：再生没有或 2399 刻内结束时换成
+    /// `min(2400, 100 + 剩余)` 刻的再生 I，再移除挖掘疲劳。游戏层读玩家的效果表落地。
+    ///
+    /// `Axolotl.applySupportingEffects(player)`: when regeneration is absent or ends within
+    /// 2399 ticks, give `min(2400, 100 + remaining)` ticks of Regeneration I, then remove
+    /// mining fatigue. The game layer applies it against the player's effect map.
+    AxolotlSupportingEffects { target: EntityUid },
+    /// 海豚 `DolphinSwimToTreasureGoal` 的定位请求：游戏层在后台线程跑
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`，结果填进这只海豚的
+    /// [`TreasureSlot`](crate::entity::mob::dolphin::TreasureSlot)。
+    ///
+    /// A dolphin's `DolphinSwimToTreasureGoal` lookup: the game layer runs
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` on a background thread
+    /// and fills the dolphin's `TreasureSlot`.
+    LocateDolphinTreasure {
+        dolphin: EntityUid,
+        origin: BlockPos,
+    },
     /// `transformBadOmenIntoTrialOmen`：把玩家的不祥之兆换成试炼之兆。游戏层按
     /// `player` 找玩家、移除 `BAD_OMEN`、加上 `TRIAL_OMEN`（时长 `duration`）。
     ///

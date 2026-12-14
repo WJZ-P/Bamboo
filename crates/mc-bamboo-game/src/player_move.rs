@@ -77,7 +77,7 @@ const METRES_PER_TICK: f32 = 100.0;
 #[derive(Debug, Clone)]
 pub(crate) struct Motion {
     steps: emission::Steps,
-    was_touching_water: bool,
+    pub(crate) was_touching_water: bool,
     /// 是否已经跑过至少一次流体状态更新（对应官方 `!this.firstTick`，防止进服直接在水里溅水）。
     ///
     /// Whether the fluid check has run at least once (vanilla `!this.firstTick`, so spawning in

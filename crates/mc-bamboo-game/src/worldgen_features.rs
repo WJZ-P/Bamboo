@@ -1795,6 +1795,7 @@ mod tests {
     fn cached_template_cats_read_the_dispatched_moon_phase() {
         let cat = mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity {
             preceding_mobs: 0,
+            finalize: true,
             block_pos: (1, 64, 1),
             x: 1.5,
             y: 64.0,

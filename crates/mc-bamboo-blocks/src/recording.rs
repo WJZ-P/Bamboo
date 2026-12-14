@@ -292,6 +292,7 @@ pub struct Recording<'a> {
     dispatch_depth: Cell<u32>,
     /// 最外层游戏事件开始分发前的记账模式。
     dispatch_mode: Cell<crate::level::RecordMode>,
+    navigation_mode: Cell<crate::level::RecordMode>,
     /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
     /// 不再多一次虚调用。
     ///
@@ -370,6 +371,7 @@ impl<'a> Recording<'a> {
             counted: Cell::new(0),
             dispatch_depth: Cell::new(0),
             dispatch_mode: Cell::new(crate::level::RecordMode::Off),
+            navigation_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
         }
     }
@@ -878,6 +880,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PageTurned { .. } => 14,
         Effect::DispenserEquipped { .. } => 15,
         Effect::CampfireChanged { .. } => 16,
+        Effect::SpawnerDisabled => 74,
         Effect::Overlay { .. } => 17,
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
@@ -901,6 +904,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::KilledByArrow { .. } => 28,
         Effect::EnderPearlTeleport { .. } => 29,
         Effect::GuardianElderEffect { .. } => 30,
+        Effect::AxolotlSupportingEffects { .. } => 72,
+        Effect::LocateDolphinTreasure { .. } => 73,
         Effect::VibrationParticle { .. } => 31,
         Effect::TrailParticle { .. } => 69,
         Effect::Explode { .. } => 32,
@@ -1149,6 +1154,11 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             silent.hash(&mut hasher);
         }
+        Effect::AxolotlSupportingEffects { target } => target.hash(&mut hasher),
+        Effect::LocateDolphinTreasure { dolphin, origin } => {
+            dolphin.hash(&mut hasher);
+            origin.hash(&mut hasher);
+        }
         Effect::TrialSpawnerTransformBadOmen { player, duration } => {
             player.hash(&mut hasher);
             duration.hash(&mut hasher);
@@ -1255,6 +1265,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);
         }
+        Effect::SpawnerDisabled => {}
         Effect::Overlay { key, first, second } => {
             key.hash(&mut hasher);
             first.hash(&mut hasher);
@@ -1285,6 +1296,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::TrailParticle {
             position,
+            forced,
             target,
             color,
             duration,
@@ -1296,6 +1308,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             color.hash(&mut hasher);
             duration.hash(&mut hasher);
+            if forced {
+                forced.hash(&mut hasher);
+            }
         }
         Effect::Explode {
             center,
@@ -1914,6 +1929,22 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    // 重放时按当时的路径重新通知，生物和寻路读到的地形不属于红石触发的输入。
+    // Notify current paths on replay. Mobs and terrain read by the search are not trigger inputs.
+    fn begin_navigation_update(&self, pos: BlockPos, old: BlockState, new: BlockState) -> bool {
+        self.runtime_effect(ReplayEffect::Navigation { pos, old, new });
+        if !self.level.entities_table().has_navigators() {
+            return false;
+        }
+        self.navigation_mode
+            .set(self.mode.replace(crate::level::RecordMode::Off));
+        true
+    }
+
+    fn end_navigation_update(&self) {
+        self.mode.set(self.navigation_mode.get());
+    }
+
     fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
         self.level.entity_hooks()
     }
@@ -2232,6 +2263,11 @@ impl Level for Recording<'_> {
         self.level.on_tracking_end(uid, effects);
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
+        self.note_entities(54);
+        self.level.stick_arrow_in_player_now(target);
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,
@@ -2249,6 +2285,9 @@ impl Level for Recording<'_> {
 
     fn routes_pearl_impacts(&self) -> bool {
         self.level.routes_pearl_impacts()
+    }
+    fn locates_structures(&self) -> bool {
+        self.level.locates_structures()
     }
     #[cfg(any(test, feature = "oracle-samples"))]
     fn records_game_events(&self) -> bool {
@@ -2384,6 +2423,11 @@ impl Level for Recording<'_> {
         let value = self.level.any_player_close_enough_for_spawning(pos);
         self.fact(Some(pos), 45, value);
         value
+    }
+
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        self.note_entities(5);
+        self.level.patrol_players(visit);
     }
 
     /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
@@ -3356,6 +3400,11 @@ impl Level for Recording<'_> {
     fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.note_entities(19);
         self.level.player_in_water_or_rain(player)
+    }
+
+    fn player_is_op(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_is_op(uid)
     }
 
     fn player_sleeping(&self, uid: EntityUid) -> bool {

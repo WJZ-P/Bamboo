@@ -1555,6 +1555,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             // 快捷栏提示和命令方块编辑器不进方块题的比较。
             //
             // Action-bar text and the command-block editor are not part of a block case.
+            | Effect::SpawnerDisabled
             | Effect::Overlay { .. }
             | Effect::OpenCommandBlock { .. }
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
@@ -1590,6 +1591,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EnderPearlTeleport { .. }
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
+            | Effect::AxolotlSupportingEffects { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::RaiderDied { .. }
             | Effect::KillScore { .. }
@@ -1769,6 +1772,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             // 营火食物的方块实体包，方块题不比较。游戏层会把它发出去。
             // The campfire food block-entity packet is not compared. The game layer still sends it.
             | Effect::CampfireChanged { .. }
+            | Effect::SpawnerDisabled
             | Effect::Overlay { .. }
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
@@ -1797,6 +1801,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EnderPearlTeleport { .. }
             | Effect::PushPlayerUp { .. }
             | Effect::GuardianElderEffect { .. }
+            | Effect::AxolotlSupportingEffects { .. }
+            | Effect::LocateDolphinTreasure { .. }
             | Effect::TrialSpawnerTransformBadOmen { .. }
             | Effect::Explode { .. }
             | Effect::PlayerShoulder { .. }

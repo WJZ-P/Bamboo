@@ -349,6 +349,19 @@ pub(crate) fn tick(region: &mut Region) {
         if player.dead || player.spawn_pending.is_some() || player.effects.is_empty() {
             continue;
         }
+        // 转换在扣时长之前执行，新插入的效果要留到下一刻再扣。
+        // Conversion precedes the countdown. A newly inserted effect ticks next time.
+        let player = if let Some(amplifier) = player.effects.amplifier(mob_effect::BAD_OMEN) {
+            if crate::raid::bad_omen_check(region, id, amplifier) {
+                continue;
+            }
+            let Some(player) = region.players.get_mut(&id) else {
+                continue;
+            };
+            player
+        } else {
+            player
+        };
         let state = EffectState {
             health: player.health.health,
             max_health: max_health(player),
@@ -412,10 +425,9 @@ fn apply_action(region: &mut Region, id: PlayerId, effect: i32, action: EffectAc
         EffectAction::AbsorptionEnded => {
             clear(region, id, Some(effect));
         }
-        // 不祥之兆 / 袭击之兆的副作用要访问世界，交给袭击模块。
-        EffectAction::BadOmenCheck(amplifier) => {
-            crate::raid::bad_omen_check(region, id, amplifier);
-        }
+        // 不祥之兆已在效果迭代之前判定。
+        // Bad omen was checked before iterating effects.
+        EffectAction::BadOmenCheck(_) => {}
         EffectAction::RaidOmenTrigger(amplifier) => {
             crate::raid::raid_omen_expire(region, id, amplifier);
         }
@@ -575,6 +587,51 @@ mod tests {
         player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
+    }
+
+    /// `Axolotl.applySupportingEffects`：再生没有或 2399 刻内结束时换成
+    /// `min(2400, 100 + 剩余)` 刻的再生 I，更长的不动；挖掘疲劳总是移除。
+    ///
+    /// `Axolotl.applySupportingEffects`: regeneration that is absent or ends within 2399
+    /// ticks becomes `min(2400, 100 + remaining)` ticks of Regeneration I, longer ones stay;
+    /// mining fatigue is always removed.
+    #[test]
+    fn axolotl_support_extends_regeneration_and_clears_mining_fatigue() {
+        for (before, after) in [
+            (None, 100),
+            (Some(50), 150),
+            (Some(2399), 2400),
+            (Some(3000), 3000),
+        ] {
+            let (mut region, id) = region_with_player();
+            if let Some(duration) = before {
+                give(
+                    &mut region,
+                    id,
+                    EffectInstance::new(mob_effect::REGENERATION, duration),
+                );
+            }
+            give(
+                &mut region,
+                id,
+                EffectInstance::new(mob_effect::MINING_FATIGUE, 600),
+            );
+            crate::interaction::send_effects(
+                &mut region,
+                None,
+                &[mc_bamboo_blocks::Effect::AxolotlSupportingEffects { target: id.0 }],
+            );
+            let player = &region.players[&id];
+            assert_eq!(
+                player
+                    .effects
+                    .get(mob_effect::REGENERATION)
+                    .map(|instance| (instance.duration, instance.amplifier)),
+                Some((after, 0)),
+                "regeneration before: {before:?}"
+            );
+            assert!(!player.effects.has(mob_effect::MINING_FATIGUE));
+        }
     }
 
     #[test]

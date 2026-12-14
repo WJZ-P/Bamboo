@@ -590,6 +590,7 @@ fn melee_attack(cx: &mut Cx, cooldown: i64) -> bool {
             target_eye: false,
         }),
     );
+    super::swing::swing_for_attack(cx.mob);
     do_hurt_target(cx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), cooldown);
@@ -780,14 +781,7 @@ fn broadcast(cx: &mut Cx, others: Vec<EntityUid>, target: &LivingView, retreat: 
 /// `HoglinSpecificSensor.doTick`: the nearest repellent (Manhattan order in an 8×4×8 box
 /// around the mob), then the visible adult piglins and hoglins.
 pub(in crate::entity::mob) fn sense_specific(cx: &mut Cx) {
-    let origin = cx.me.block_position();
-    let repellent = {
-        let view = cx.ctx.blocks();
-        within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
-            view.block_state(pos)
-                .is_tagged(block_tags::HOGLIN_REPELLENTS)
-        })
-    };
+    let repellent = find_nearest_repellent(cx.ctx.blocks(), cx.me.block_position());
     cx.memories
         .set_or_erase(NearestRepellent, repellent.map(MemoryValue::BlockPos));
     cx.mob.hoglin.nearest_repellent = repellent;
@@ -817,6 +811,16 @@ pub(in crate::entity::mob) fn sense_specific(cx: &mut Cx) {
         .set(VisibleAdultPiglinCount, MemoryValue::Int(piglins));
     cx.memories
         .set(VisibleAdultHoglinCount, MemoryValue::Int(count));
+}
+
+pub(super) fn find_nearest_repellent(
+    view: &dyn crate::entity::ctx::BlockView,
+    origin: BlockPos,
+) -> Option<BlockPos> {
+    within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
+        view.block_state(pos)
+            .is_tagged(block_tags::HOGLIN_REPELLENTS)
+    })
 }
 
 /// `BlockPos.withinBoxByManhattanDistance(origin, rx, ry, rz)`：按曼哈顿距离从近到远，
@@ -966,7 +970,7 @@ pub(in crate::entity::mob) fn after_hurt(
     ctx: &mut dyn EntityCtx,
     source: &super::DamageSource,
 ) {
-    let Some(attacker) = attacker_of(&*ctx, source, me.position) else {
+    let Some(attacker) = attacker_of(&*ctx, source, me, mob) else {
         return;
     };
     let Some(mut brain) = mob.brain.take() else {
@@ -1049,12 +1053,8 @@ pub(in crate::entity::mob) fn after_hurt(
     }
 }
 
-/// 打自己的那个活体：位置、种类、能不能打。正在 tick 的攻击者不在实体表里，读不到时从
-/// 伤害源里拿（攻击者的位置和类型），按活着、能打算。
-///
-/// The living attacker: position, type and attackability. An attacker that is ticking is
-/// out of the entity table; then the damage source supplies its position and type, and it
-/// counts as alive and attackable.
+/// 反击候选。僵尸疣猪兽只检查能否攻击，成年疣猪兽另查距离和视线。
+/// Retaliation candidate. Adult hoglins also check range and sight, unlike zoglins.
 struct Attacker {
     uid: EntityUid,
     position: Vec3,
@@ -1062,22 +1062,56 @@ struct Attacker {
     attackable: bool,
 }
 
-fn attacker_of(ctx: &dyn EntityCtx, source: &super::DamageSource, me: Vec3) -> Option<Attacker> {
+fn attacker_of(
+    ctx: &dyn EntityCtx,
+    source: &super::DamageSource,
+    me: &Entity,
+    mob: &mut Mob,
+) -> Option<Attacker> {
     let uid = source.living_attacker()?;
-    if let Some(view) = living_view(ctx, uid) {
+    let check_sight = mob.mob_type == MobType::Hoglin && !mob.is_baby();
+    if let Some(view) = sensor::living_in(ctx, uid, Some(mob.mob_type.entity_type())) {
+        let current = mob
+            .brain
+            .as_ref()
+            .and_then(|brain| brain.memories.entity(AttackTarget))
+            == Some(uid);
         return Some(Attacker {
             uid,
             position: view.position,
             mob_type: view.mob_type,
-            attackable: can_attack_view(ctx, &view),
+            attackable: can_attack_view(ctx, &view)
+                && (!check_sight
+                    || sensor::is_entity_targetable_in(me, mob, ctx.blocks(), &view, current)),
         });
     }
-    let peaceful = ctx.blocks().difficulty() == 0;
+    // 正在推进的近战攻击者暂时不在表中，用伤害源的位置和该物种的默认眼高。
+    // A ticking melee attacker is absent from the table. Use its source position and species eye height.
+    let position = source.position.unwrap_or(me.position);
+    let mob_type = source.attacker_type.and_then(MobType::by_entity_type);
+    let mut attackable = uid != me.id
+        && !(source.attacker_is_player
+            && (ctx.blocks().difficulty() == 0 || source.creative_player));
+    if attackable && check_sight {
+        let range = mob
+            .attributes
+            .value(mc_bamboo_data::registries::attribute::FOLLOW_RANGE);
+        let eye = mob_type.map_or(1.62, |kind| kind.dimensions(false).2);
+        attackable = (range <= 0.0
+            || me.position.distance_to_sqr(position) <= range.max(2.0).powi(2))
+            && living::has_line_of_sight(
+                me,
+                mob,
+                ctx.blocks(),
+                uid,
+                position.add(Vec3::new(0.0, f64::from(eye), 0.0)),
+            );
+    }
     Some(Attacker {
         uid,
-        position: source.position.unwrap_or(me),
-        mob_type: source.attacker_type.and_then(MobType::by_entity_type),
-        attackable: !(source.attacker_is_player && peaceful),
+        position,
+        mob_type,
+        attackable,
     })
 }
 
@@ -1093,13 +1127,9 @@ fn living_view(ctx: &dyn EntityCtx, uid: EntityUid) -> Option<LivingView> {
 }
 
 /// `LivingEntity.canAttack(target)`：和平难度不打玩家，目标要 `canBeSeenAsEnemy`
-/// （活着、不是旁观 / 创造、不无敌）。受伤路径里 `Sensor.isEntityAttackable` 的视线和跟随
-/// 距离不再测（打得到自己的一般看得见）。
+/// （活着、不是旁观 / 创造、不无敌）。
 ///
-/// `LivingEntity.canAttack(target)`: no player targets on peaceful, and the target must be
-/// `canBeSeenAsEnemy` (alive, not spectator / creative, not invulnerable). On the hurt path
-/// the line-of-sight and range parts of `Sensor.isEntityAttackable` are not retested
-/// (whatever can hit the mob can usually be seen).
+/// Exclude dead, spectator, creative and invulnerable targets, and players on peaceful.
 fn can_attack_view(ctx: &dyn EntityCtx, view: &LivingView) -> bool {
     if view.player && ctx.blocks().difficulty() == 0 {
         return false;
@@ -1378,6 +1408,42 @@ pub(crate) fn apply_ally(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_attacker_still_needs_sight_and_follow_range() {
+        for (x, wall, expected) in [
+            (16.5, false, true),
+            (16.51, false, false),
+            (6.5, true, false),
+        ] {
+            let mut level = crate::testing::TestLevel::new();
+            if wall {
+                for y in 64..67 {
+                    level.set(
+                        BlockPos::new(3, y, 0),
+                        crate::BlockState(mc_bamboo_data::blocks::STONE),
+                    );
+                }
+            }
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, 1);
+            let mut entity = Entity::by_mob_type(MobType::Hoglin, Vec3::new(0.5, 64.0, 0.5));
+            entity.id = 1;
+            let mut source =
+                super::super::DamageSource::environment(super::super::DamageKind::MobAttack);
+            source.attacker = Some(2);
+            source.attacker_type = Some(MobType::Zoglin.entity_type());
+            source.position = Some(Vec3::new(x, 64.0, 0.5));
+            entity.with_mob(|me, mob| {
+                after_hurt(me, mob, &mut ctx, &source);
+                assert_eq!(
+                    mob.brain.as_ref().unwrap().memories.entity(AttackTarget),
+                    expected.then_some(2)
+                );
+            });
+        }
+    }
 
     #[test]
     fn brain_tables_follow_the_vanilla_registration() {

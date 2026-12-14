@@ -125,6 +125,28 @@ pub fn igloo(
         &mut handle_data_marker,
     );
     piece.bb = outcome.bounding_box;
+    if !template.entities.is_empty() {
+        // 雪屋绕入口旋转，地下室保留模板内的村民存档，不再初始化。
+        // Igloos rotate around the entrance and keep the basement villagers' saved data.
+        let offset = settings.relative((0, 0, 0));
+        let origin = (corrected.0 + offset.0, corrected.1, corrected.2 + offset.2);
+        let [min_x, min_y, min_z, max_x, max_y, max_z] = chunk_bb;
+        let entities = crate::structure::jigsaw::place::place_entities(
+            &template,
+            origin,
+            0,
+            rotation as u32,
+            Some(crate::structure::BoundingBox {
+                min_x,
+                min_y,
+                min_z,
+                max_x,
+                max_y,
+                max_z,
+            }),
+        );
+        world.add_template_entities(entities, false);
+    }
 
     if template_name == IGLOO.template {
         let offset = settings.relative((3, 0, 5));

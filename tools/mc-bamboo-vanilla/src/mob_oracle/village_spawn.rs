@@ -74,6 +74,14 @@ impl Report {
         self.cases += 1;
         let break_test = self.break_test.as_deref();
         let mut level = fixture(case);
+        if case.name.starts_with("cat_spawner_hut") && break_test != Some("cat_hut") {
+            level.facts.cat_hut_left = Some(if case.name.ends_with("_outside") {
+                20
+            } else {
+                19
+            });
+            level.facts.cat_hut_origin = case.name.ends_with("_origin");
+        }
         let mut ticks = BlockTicks::new();
         let feet = Vec3::new(0.5, -62.0, 0.5);
         let players = [SiegePlayer {

@@ -277,10 +277,15 @@ impl Config {
     /// becomes the single entry `{entity: {id}}` with weight 1. The result is an inline config,
     /// written with `DIRECT_CODEC`.
     pub fn with_spawning(&self, entity_id: &str) -> Self {
-        let data = Tag::Compound(vec![(
-            "entity".to_owned(),
-            Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]),
-        )]);
+        self.with_spawning_data(entity_id, None)
+    }
+
+    fn with_spawning_data(&self, entity_id: &str, patch: Option<&Tag>) -> Self {
+        let mut entity = Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]);
+        if let Some(patch) = patch {
+            entity.merge_from(patch);
+        }
+        let data = Tag::Compound(vec![("entity".to_owned(), entity)]);
         let mut raw = match &self.raw {
             Tag::Compound(values) => values.clone(),
             _ => Vec::new(),
@@ -441,8 +446,12 @@ impl FullConfig {
     ///
     /// `FullConfig.overrideEntity(type)`: both configs become inline `withSpawning(type)` ones.
     pub fn override_entity(&mut self, entity_id: &str) {
-        self.normal = self.normal.with_spawning(entity_id);
-        self.ominous = self.ominous.with_spawning(entity_id);
+        self.override_entity_data(entity_id, None);
+    }
+
+    fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
+        self.normal = self.normal.with_spawning_data(entity_id, patch);
+        self.ominous = self.ominous.with_spawning_data(entity_id, patch);
         self.normal_raw = Some(self.normal.raw.clone());
         self.ominous_raw = Some(self.ominous.raw.clone());
     }
@@ -1112,8 +1121,15 @@ impl TrialSpawnerBlockEntity {
     /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
     /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
     pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
+        self.override_entity_data(entity_id, None);
+    }
+
+    /// 两套配置都从空的 `SpawnData` 写入刷怪蛋数据。
+    ///
+    /// Both configurations load the egg into fresh `SpawnData`.
+    pub(crate) fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
         self.spawner.data.reset();
-        self.spawner.config.override_entity(entity_id);
+        self.spawner.config.override_entity_data(entity_id, patch);
     }
 }
 
@@ -1233,25 +1249,20 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         ominous: bool,
         spawn_range: i32,
     ) -> Option<[u8; 16]> {
+        use crate::behaviour::machines::spawner::{non_mob_spawn_box, random_position, read_pos};
         let entity_tag = field(spawn_data, "entity")?;
         let equipment = field(spawn_data, "equipment");
-        // `lambda$spawnMob$1`：生点 (x + (d-d)*range + 0.5, y + nextInt(3) - 1, z + ...)。
-        let random = self.world.random();
-        let range = f64::from(spawn_range);
-        let position = Vec3::new(
-            f64::from(pos.x) + (random.next_double() - random.next_double()) * range + 0.5,
-            f64::from(pos.y + random.next_int(3) - 1),
-            f64::from(pos.z) + (random.next_double() - random.next_double()) * range + 0.5,
-        );
-        // `noCollision(entityType.getSpawnAABB(x,y,z))`：生点周围不能撞方块。
-        let id = field(entity_tag, "id").and_then(|value| match value {
-            Tag::String(text) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })?;
-        let kind = MobType::by_name(id)?;
-        // `EntityType.getSpawnAABB(x,y,z)`：生点周围的碰撞盒，与普通刷怪笼共用
-        // `natural::spawn_aabb_at`。
-        let spawn_box = natural::spawn_aabb_at(kind, position.x, position.y, position.z);
+        let id = tag::string_or(entity_tag, "id")?;
+        let position =
+            read_pos(entity_tag).unwrap_or_else(|| random_position(self.world, pos, spawn_range));
+        let kind = MobType::by_name(id);
+        let spawn_box = match kind {
+            Some(kind) => natural::spawn_aabb_at(kind, position.x, position.y, position.z),
+            None => non_mob_spawn_box(
+                mc_bamboo_data::registries::entity_type::by_name(id)?,
+                position,
+            )?,
+        };
         // `noCollision(...)`：生点周围不能撞方块 / 硬碰撞实体。
         if !natural::no_collision(self.world, spawn_box) {
             return None;
@@ -1271,13 +1282,14 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
         // 共用 natural.rs 的判定。`SpawnPlacements.checkSpawnRules` 对 `TRIAL_SPAWNER`
         // 恒真（`isSpawner` 跳过脚下检查，和平难度已被 `canSpawnInLevel` 挡掉），
         // 试炼密室的 `spawn_potentials` 也不带 `custom_spawn_rules`。
-        if natural::contains_any_liquid(self.world, spawn_box)
-            || !natural::is_unobstructed_by_entities(self.world, spawn_box)
+        if kind.is_some_and(MobType::is_mob_class)
+            && (natural::contains_any_liquid(self.world, spawn_box)
+                || !natural::is_unobstructed_by_entities(self.world, spawn_box))
         {
             return None;
         }
         // `lambda$spawnMob$2`：朝向 (nextFloat*360, 0)。
-        let yaw = random.next_float() * 360.0;
+        let yaw = self.world.random().next_float() * 360.0;
         let uuid = self.world.spawn_from_spawn_data(
             entity_tag,
             position,

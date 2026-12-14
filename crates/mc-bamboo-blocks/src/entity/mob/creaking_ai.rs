@@ -291,7 +291,10 @@ fn melee_attack(cx: &mut Cx) -> bool {
             target_eye: false,
         }),
     );
-    // `doHurtTarget`：挥击动画 15 刻 + 事件 4，再走 `Monster.doHurtTarget`。
+    // `MeleeAttack` 先 `swingForAttack(MAIN_HAND)`；`doHurtTarget`：挥击动画 15 刻 + 事件 4，
+    // 再走 `Monster.doHurtTarget`。
+    // `MeleeAttack` swings first; `doHurtTarget` then plays its own 15 tick attack animation.
+    super::swing::swing_for_attack(cx.mob);
     creaking::swing_and_hurt(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), 40);

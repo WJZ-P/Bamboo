@@ -218,7 +218,16 @@ fn inherit(
     }
 }
 
-fn apply_components<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a ComponentValue>) {
+/// `Entity.applyComponentsFromItemStack` → 各类的 `applyImplicitComponents`：名字、
+/// `custom_data`，再按种类套品种 / 颜色 / 大小这些组件。刷怪蛋生成幼崽和放下刷怪蛋共用。
+///
+/// `Entity.applyComponentsFromItemStack` → each class's `applyImplicitComponents`: the name,
+/// `custom_data`, then the variant / colour / size components of this kind. Shared by spawn
+/// egg offspring and placing a spawn egg.
+pub(crate) fn apply_components<'a>(
+    mob: &mut Mob,
+    resolve: &impl Fn(i32) -> Option<&'a ComponentValue>,
+) {
     if let Some(ComponentValue::CustomName(name)) = resolve(kinds::CUSTOM_NAME) {
         mob.custom_name = Some(name.tag().clone());
     }
@@ -289,11 +298,67 @@ fn apply_components<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a Comp
                 mob::sulfur_cube::set_content(mob, content);
             }
         }
-        MobType::Villager => {
+        // `Villager` / `ZombieVillager.applyImplicitComponent`：换类型后
+        // `setVillagerDataFinalized(true)`。
+        // `Villager` / `ZombieVillager.applyImplicitComponent`: set the type, then
+        // `setVillagerDataFinalized(true)`.
+        MobType::Villager | MobType::ZombieVillager => {
             if let Some(ComponentValue::VillagerVariant(variant)) = resolve(kinds::VILLAGER_VARIANT)
             {
                 mob.villager.kind = *variant;
+                mob.villager.finalized = true;
             }
+        }
+        MobType::Frog => {
+            if let Some(ComponentValue::FrogVariant(id)) = resolve(kinds::FROG_VARIANT)
+                && let Some(variant) = registry_names::FROG_VARIANT
+                    .get(*id as usize)
+                    .and_then(|name| mob::frog::Variant::from_name(name))
+            {
+                mob.frog.variant = variant;
+            }
+        }
+        MobType::Parrot => {
+            if let Some(ComponentValue::ParrotVariant(variant)) = resolve(kinds::PARROT_VARIANT) {
+                mob.parrot.variant = *variant;
+            }
+        }
+        MobType::Shulker => {
+            if let Some(ComponentValue::ShulkerColor(color)) = resolve(kinds::SHULKER_COLOR) {
+                mob.shulker.color = *color as i8;
+            }
+        }
+        MobType::ZombieNautilus => {
+            if let Some(ComponentValue::ZombieNautilusVariant(variant)) =
+                resolve(kinds::ZOMBIE_NAUTILUS_VARIANT)
+            {
+                mob.nautilus.variant = *variant;
+            }
+        }
+        MobType::Salmon => {
+            if let Some(ComponentValue::SalmonSize(size)) = resolve(kinds::SALMON_SIZE) {
+                // `ByIdMap.continuous(..., CLAMP)`。
+                mob.fish.variant = (*size).clamp(0, 2);
+            }
+        }
+        MobType::TropicalFish => {
+            let mut variant = mob.fish.variant;
+            if let Some(ComponentValue::TropicalFishPattern(pattern)) =
+                resolve(kinds::TROPICAL_FISH_PATTERN)
+            {
+                variant = (variant & !65535) | (pattern & 65535);
+            }
+            if let Some(ComponentValue::TropicalFishBaseColor(color)) =
+                resolve(kinds::TROPICAL_FISH_BASE_COLOR)
+            {
+                variant = (variant & !(0xFF << 16)) | (color & 0xFF) << 16;
+            }
+            if let Some(ComponentValue::TropicalFishPatternColor(color)) =
+                resolve(kinds::TROPICAL_FISH_PATTERN_COLOR)
+            {
+                variant = (variant & !(0xFF << 24)) | (color & 0xFF) << 24;
+            }
+            mob.fish.variant = variant;
         }
         MobType::Wolf => {
             if let Some(ComponentValue::WolfVariant(variant)) = resolve(kinds::WOLF_VARIANT) {

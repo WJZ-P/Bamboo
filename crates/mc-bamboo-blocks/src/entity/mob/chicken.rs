@@ -96,11 +96,25 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.egg_time > 0 {
         return;
     }
+    if !ctx.with_world(&mut |world| lay_egg(me, mob, world)) {
+        ctx.emit(Command::LayEgg, me);
+    }
+}
+
+/// 空礼物表不消耗两次音高随机数。并行时把声音、事件和下次计时一并留到求值后。
+/// Empty gift tables skip both pitch draws. Defer sound, event and timer with the roll in parallel.
+pub(crate) fn lay_egg(me: &mut Entity, mob: &mut Mob, world: &mut crate::World<'_>) {
     let request = super::EntityLootRequest::new("minecraft:gameplay/chicken_lay", me, mob, None);
-    ctx.emit(Command::DropEntityLoot(request), me);
-    let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
-    super::living::play_sound(me, mob, "minecraft:entity.chicken.egg", 1.0, pitch);
-    super::living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityPlace);
+    let drops = world.entity_loot_drops(request);
+    if !drops.is_empty() {
+        for stack in drops {
+            world.spawn_at_location(me.position, stack);
+        }
+        let pitch = (me.random.next_float() - me.random.next_float()) * 0.2 + 1.0;
+        super::living::play_sound(me, mob, "minecraft:entity.chicken.egg", 1.0, pitch);
+        let mut ctx = crate::entity::ctx::PreciseCtx::new(world, me.id);
+        super::living::own_game_event(me, &mut ctx, crate::game_event::GameEvent::EntityPlace);
+    }
     mob.egg_time = me.random.next_int_bounded(6000) + 6000;
 }
 
@@ -191,6 +205,21 @@ mod tests {
 
     use super::*;
     use crate::entity::store::{EntityIds, EntityStore};
+
+    #[test]
+    fn deferred_lay_with_empty_gift_rerolls_only_the_timer() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut chicken = Entity::by_mob_type(MobType::Chicken, Vec3::default());
+        let mut expected = chicken.clone();
+        let delay = expected.random.next_int_bounded(6000) + 6000;
+        crate::entity::ctx::apply(Command::LayEgg, &mut chicken, &mut world);
+        let mob = chicken.kind.mob().unwrap();
+        assert!(mob.events.is_empty());
+        assert_eq!(mob.egg_time, delay);
+        assert_eq!(chicken.random, expected.random);
+    }
 
     /// 羊毛字节、下蛋计时、叫声变种和猪鞍随实体整体搬到拆出去的岛，再原样合回来。
     ///

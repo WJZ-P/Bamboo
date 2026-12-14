@@ -107,10 +107,11 @@ fn apply_taming_side_effects(mob: &mut Mob) {
     }
 }
 
-/// `TamableAnimal.tame(player)`：驯服（带副作用）并记下主人。
-/// `TAME_ANIMAL` 进度触发器不建模。
+/// `TamableAnimal.tame(player)`：驯服（带副作用）并记下主人。`TAME_ANIMAL` 进度由游戏层
+/// 按交互结果记。
 ///
-/// `TamableAnimal.tame(player)`; the advancement trigger is not modelled.
+/// `TamableAnimal.tame(player)`; the game layer records `TAME_ANIMAL` from the interaction
+/// outcome.
 pub fn tame(mob: &mut Mob, player: [u8; 16]) {
     set_tame(mob, true, true);
     mob.tame.owner = Some(player);

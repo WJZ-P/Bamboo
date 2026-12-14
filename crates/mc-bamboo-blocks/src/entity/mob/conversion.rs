@@ -382,7 +382,7 @@ pub(crate) fn apply_convert(
 mod tests {
     use super::*;
 
-    /// 140 刻受影响后开始转化，再过 300 刻（倒计时减到 -1）才转化；中途离开就清零。
+    /// 受影响计数达到 140 时开始转化，倒计时从 300 减到 -1 时转化，离开细雪会中断。
     ///
     /// Conversion starts after 140 afflicted ticks and fires 301 ticks later when the
     /// countdown goes negative; leaving the affliction resets everything.
@@ -486,6 +486,34 @@ mod tests {
         assert_eq!(leash::leash_holder(mob), Some(holder));
         assert_eq!(mob.villager.sleeping_pos, Some(bed));
         assert!(!mob.can_pick_up_loot);
+    }
+
+    #[test]
+    fn freezing_skeleton_transfers_links_and_visible_fire_without_the_timer() {
+        use super::super::leash::{self, LeashDelayed};
+
+        let mut skeleton = Entity::by_mob_type(MobType::Skeleton, Vec3::default());
+        let mut stray = Entity::by_mob_type(MobType::Stray, Vec3::default());
+        let initial_fire = stray.remaining_fire_ticks;
+        let bed = mc_bamboo_core::BlockPos::new(3, 64, 1);
+        skeleton.remaining_fire_ticks = 80;
+        skeleton.with_mob(|_, mob| {
+            mob.villager.sleeping_pos = Some(bed);
+            leash::set_leashed_to(mob, 7, LeashDelayed::Entity([1; 16]));
+        });
+        convert_single(
+            &skeleton,
+            &mut stray,
+            ConversionParams {
+                keep_equipment: true,
+                preserve_can_pick_up_loot: true,
+            },
+        );
+        let mob = stray.kind.mob().unwrap();
+        assert_eq!(leash::leash_holder(mob), Some(7));
+        assert_eq!(mob.villager.sleeping_pos, Some(bed));
+        assert!(mob.visible_fire);
+        assert_eq!(stray.remaining_fire_ticks, initial_fire);
     }
 
     #[test]
@@ -659,6 +687,7 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
     let hooks = world.level().entity_hooks().clone();
     let mut detached = false;
     let mut boarded = false;
+    let mut view = None;
     let mut at = Vec3::default();
     world.with_entity_mut(vehicle, &mut |v| {
         if v.removed || !v.passengers.contains(&source.id) {
@@ -704,8 +733,14 @@ pub(super) fn transfer_single_links(world: &mut World, source: &mut Entity, targ
             boarded = true;
             target.vehicle = Some(vehicle);
             riding::add_passenger(&mut v.passengers, target.id, false);
+            view = riding::horse_mount_view(v);
         }
     });
+    // `AbstractHorse.addPassenger`：转化出来的骑手转成马的视角。
+    // `AbstractHorse.addPassenger`: the converted rider snaps to the horse's view.
+    if let Some((y_rot, x_rot)) = view {
+        riding::abs_snap_rotation_to(target, y_rot, x_rot);
+    }
     if detached {
         source.boarding_cooldown = 60;
         world.game_event_with_entity(GameEvent::EntityDismount, at, Some(source.id), None);
@@ -799,14 +834,16 @@ pub(super) fn convert_common(
 ///
 /// 官方在 `Monster.killedEntity` 之后判断：难度为 NORMAL 或 HARD、死者是 `Villager`
 /// 且攻击者是僵尸时，NORMAL 先用僵尸自己的随机源 `nextBoolean()` 掷一次（为真就不转化），
-/// HARD 必定，然后 `convertVillagerToZombieVillager` 生成僵尸村民；转化成功会把击杀统计
-/// 置为假（Bamboo 的击杀统计没建模，这里只跳过死亡掉落）。简单难度不转化、也不抽数。
+/// HARD 必定，然后 `convertVillagerToZombieVillager` 生成僵尸村民；转化成功时
+/// `killedEntity` 返回假，`LivingEntity.die` 跳过 `ENTITY_DIE`、掉落和凋灵玫瑰（调用方
+/// `die_impl` 按返回值处理）。简单难度不转化、也不抽数。
 /// 抽签已经在攻击者那一侧的 `doHurtTarget` 里完成，随 [`super::DamageSource`] 带过来。
 ///
 /// The villager conversion branch of `Zombie.killedEntity`. Vanilla converts a villager
 /// killed by a zombie on NORMAL (after the zombie's own `nextBoolean()` roll) or HARD;
-/// EASY neither converts nor draws. The roll is made on the attacker side in
-/// `doHurtTarget` and carried in [`super::DamageSource`].
+/// EASY neither converts nor draws. A conversion makes `killedEntity` return false, so
+/// `LivingEntity.die` skips `ENTITY_DIE`, the drops and the wither rose. The roll is made
+/// on the attacker side in `doHurtTarget` and carried in [`super::DamageSource`].
 pub(crate) fn zombie_killed_villager(
     me: &mut Entity,
     mob: &mut super::Mob,
@@ -825,12 +862,35 @@ pub(crate) fn zombie_killed_villager(
     if source.villager_conversion_roll.is_some_and(|roll| roll) {
         return false;
     }
-    convert_and_discard(
-        me,
-        mob,
-        ctx,
-        super::MobType::ZombieVillager,
-        super::zombie_villager::ZOMBIE_INFECTED_EVENT,
-        false,
-    )
+    if !convert_and_discard(me, mob, ctx, MobType::ZombieVillager, NO_LEVEL_EVENT, false) {
+        return false;
+    }
+    // 感染事件由攻击者发出。近战时攻击者可能正在推进，三叉戟则要回查溺尸。
+    // The attacker emits the infection event. A melee attacker may be ticking outside
+    // the store, while a trident needs the drowned's position instead of its own.
+    let mut silent = source.zombie_silent;
+    let mut pos = source
+        .position
+        .map_or_else(|| me.block_position(), mc_bamboo_core::BlockPos::containing);
+    if source.direct != source.attacker
+        && let Some(uid) = source.attacker
+    {
+        ctx.with_other(uid, &mut |attacker| {
+            if let crate::entity::KindPublic::Mob(mob) = &attacker.kind {
+                silent = mob.silent;
+                pos = mc_bamboo_core::BlockPos::containing(attacker.position);
+            }
+        });
+    }
+    if !silent {
+        ctx.emit(
+            Command::MobLevelEvent {
+                event: super::zombie_villager::ZOMBIE_INFECTED_EVENT,
+                pos,
+                data: 0,
+            },
+            me,
+        );
+    }
+    true
 }

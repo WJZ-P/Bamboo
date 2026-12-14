@@ -455,6 +455,8 @@ impl Report {
                 // once) are reported too, as on the official side.
                 level.entities.log_departures(true);
                 ticks.set_time(case.start_time + tick as i64);
+                let hit = (case.name.starts_with("nether_hoglin_hit_") && tick == 1)
+                    .then(|| case.player_attack(&level));
                 let kill = (matches!(
                     case.name.as_str(),
                     "nether_blaze_kill"
@@ -467,6 +469,12 @@ impl Report {
                     .then(|| case.punch(&level, &ids))
                     .flatten();
                 let mut world = World::new(&mut level, &mut ticks);
+                if let Some(mut source) = hit {
+                    if self.break_test.as_deref() == Some("hoglin_ignore_hit") {
+                        source.causing_living = false;
+                    }
+                    world.hurt_mob(ids[0], source, 1.0);
+                }
                 if let Some(source) = kill {
                     for (spawn, &id) in case.spawns.iter().zip(&ids) {
                         if matches!(spawn[0] as i32, 1 | 2 | 4 | 5) {
@@ -562,7 +570,12 @@ impl Report {
             }
             if ours != *expected {
                 self.mismatch(format!(
-                    "{} tick {tick}: official {expected:?}, bamboo {ours:?}",
+                    "{}{} tick {tick}: official {expected:?}, bamboo {ours:?}",
+                    if self.break_test.as_deref() == Some("hoglin_ignore_hit") {
+                        "hoglin_ignore_hit: "
+                    } else {
+                        ""
+                    },
                     case.name
                 ));
             }
@@ -665,6 +678,15 @@ impl Report {
                     })
             }
             "nether_hoglin_zombify" => saw_type(types::ZOGLIN) && removed(first),
+            "nether_hoglin_hit_clear" | "nether_hoglin_hit_wall" | "nether_hoglin_hit_far" => {
+                let target = format!("attack_target={}", case.player_uid());
+                health_changed(first)
+                    && case.frames[1]
+                        .brains
+                        .iter()
+                        .any(|(id, dump)| *id == first && dump.contains(&target))
+                        == case.name.ends_with("_clear")
+            }
             "nether_hoglin_retaliate" => {
                 let target = format!("attack_target={first}");
                 health_changed(first)

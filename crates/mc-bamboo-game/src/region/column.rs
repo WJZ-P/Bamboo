@@ -49,6 +49,7 @@ impl std::error::Error for NotReady {}
 
 #[derive(Debug)]
 struct PendingEntityReads {
+    owners: Vec<usize>,
     text: Vec<usize>,
     anger: Vec<usize>,
     needs_world: bool,
@@ -562,10 +563,17 @@ impl RegionColumn {
 
     /// 保存解码期记录的实体行号。
     /// Keep the affected row indices collected during decoding.
-    pub(super) fn mark_entity_reads(&mut self, text: Vec<usize>, anger: Vec<usize>, lookup: bool) {
-        if !text.is_empty() || !anger.is_empty() {
+    pub(super) fn mark_entity_reads(
+        &mut self,
+        text: Vec<usize>,
+        anger: Vec<usize>,
+        lookup: bool,
+        owners: Vec<usize>,
+    ) {
+        if !text.is_empty() || !anger.is_empty() || !owners.is_empty() {
             self.pending_reads = Some(Box::new(PendingEntityReads {
-                needs_world: !text.is_empty() || lookup,
+                needs_world: !text.is_empty() || lookup || !owners.is_empty(),
+                owners,
                 text,
                 anger,
                 waiting: false,
@@ -608,6 +616,24 @@ impl RegionColumn {
             return;
         };
         let mut entities = std::mem::take(&mut self.entities);
+        for index in pending.owners {
+            use mc_bamboo_blocks::entity::{KindPublic, KindState};
+            let row = &mut entities.rows_mut()[index];
+            if let (KindState::Mob(mob), KindPublic::Mob(public)) =
+                (&mut row.state.kind, &mut row.public.kind)
+            {
+                super::chunk_content::resolve_legacy_owner(mob, world.here().online_mode, |name| {
+                    world.shares().find_map(|region| {
+                        region
+                            .players
+                            .values()
+                            .find(|p| p.name.eq_ignore_ascii_case(name))
+                            .map(|p| p.uuid)
+                    })
+                });
+                public.refresh_from(mob, row.state.in_water, &row.public.passengers);
+            }
+        }
         for index in pending.anger {
             prepare_loaded_anger(world, &mut entities.rows_mut()[index]);
         }
@@ -1121,7 +1147,7 @@ impl Region {
         // Raiders read from disk rejoin their raid by `RaidId` (vanilla
         // `Raider.readAdditionalSaveData`).
         for raider in self.entities.insert_chunk(entities) {
-            crate::raid::rejoin_loaded_raider(&mut self.raids, raider);
+            crate::raid::rejoin_loaded_raider(self, raider);
         }
         drop(entities_scope);
 
@@ -1189,6 +1215,11 @@ impl Region {
         chunks: &BTreeSet<ChunkPos>,
     ) -> Result<BTreeMap<ChunkPos, Box<RegionColumn>>, NotReady> {
         let boxes = self.pack_columns(chunks, true)?;
+        if !self.raids.raids.is_empty() {
+            for row in boxes.values().flat_map(|column| column.entities().rows()) {
+                crate::raid::remember_unloaded_raider(&mut self.raids, row);
+            }
+        }
         let editors_scope = scope("reclaim.editors");
         self.global.templates.editors.unload(self.dim, chunks);
         drop(editors_scope);

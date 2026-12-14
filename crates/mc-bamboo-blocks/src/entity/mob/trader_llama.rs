@@ -83,10 +83,10 @@ pub(in crate::entity::mob) fn targets() -> GoalSelector {
 
 /// `Entity.countPlayerPassengers` 统计整棵乘客树，包括骑在另一名乘客上的玩家。
 /// Count players throughout the passenger tree, including riders of other passengers.
-fn exactly_one_player(me: &Entity, ctx: &dyn EntityCtx) -> bool {
+fn count_player_passengers(passengers: &[crate::entity::EntityUid], ctx: &dyn EntityCtx) -> usize {
     use crate::entity::FIRST_ENTITY_ID;
-    if me.passengers.is_empty() {
-        return false;
+    if passengers.is_empty() {
+        return 0;
     }
     let mut count = 0;
     let mut pending = Vec::new();
@@ -100,18 +100,26 @@ fn exactly_one_player(me: &Entity, ctx: &dyn EntityCtx) -> bool {
             }
         }
     };
-    visit(&me.passengers, &mut pending);
+    visit(passengers, &mut pending);
     while let Some(uid) = pending.pop() {
         ctx.with_other(uid, &mut |row| visit(&row.passengers, &mut pending));
     }
-    count == 1
+    count
 }
 
-fn can_despawn(mob: &Mob, one_player: bool) -> bool {
-    !mob.persistence_required
+/// `TraderLlama.canDespawn()`：驯服了、拴在流浪商人之外的东西上、正好有一名玩家乘客
+/// （`hasExactlyOnePlayerPassenger`，连间接乘客一起数）、锁龄、要求持久，任一成立都不消失。
+///
+/// `TraderLlama.canDespawn()`: no despawn when tamed, leashed to something other than a
+/// wandering trader, carrying exactly one player among all indirect passengers
+/// (`hasExactlyOnePlayerPassenger`), age-locked or persistence-required.
+fn can_despawn(mob: &Mob, leashed_elsewhere: bool, player_passengers: usize) -> bool {
+    let tamed = mob.equine.as_ref().is_some_and(|state| state.tame);
+    !tamed
+        && !leashed_elsewhere
+        && player_passengers != 1
         && !mob.age_locked
-        && !one_player
-        && !mob.equine.as_ref().is_some_and(|state| state.tame)
+        && !mob.persistence_required
 }
 
 /// `TraderLlama.maybeDespawn()`：`aiStep()` 末尾每刻跑一次。
@@ -122,25 +130,27 @@ fn can_despawn(mob: &Mob, one_player: bool) -> bool {
 /// While leashed to a wandering trader it follows the holder's
 /// `getDespawnDelay() - 1`; an unbound llama ticks down its own counter.
 pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
-    if !can_despawn(mob, exactly_one_player(me, ctx)) {
-        return;
-    }
-    let holder_delay = if let Some(uid) = leash::leash_holder(mob) {
-        let mut delay = None;
+    let holder = leash::leash_holder(mob);
+    let mut holder_delay = None;
+    if let Some(uid) = holder {
         ctx.with_other(uid, &mut |public| {
-            if let crate::entity::KindPublic::Mob(holder) = &public.kind
-                && holder.mob_type == MobType::WanderingTrader
+            if let crate::entity::KindPublic::Mob(trader) = &public.kind
+                && trader.mob_type == MobType::WanderingTrader
             {
-                delay = Some(holder.trader_despawn_delay);
+                holder_delay = Some(trader.trader_despawn_delay);
             }
         });
-        // baseTick 已经解开断绳；这里仍拴着但牵引者不是商人时暂停倒计时。
-        // baseTick already broke distant leads. A remaining non-trader lead pauses the timer.
-        let Some(delay) = delay else { return };
-        Some(delay)
-    } else {
-        None
-    };
+    }
+    // 基础刻先断绳，余下的非商人牵引者会暂停倒计时。
+    // After base tick breaks distant leads, a remaining non-trader lead pauses the timer.
+    let leashed_elsewhere = holder.is_some() && holder_delay.is_none();
+    if !can_despawn(
+        mob,
+        leashed_elsewhere,
+        count_player_passengers(&me.passengers, ctx),
+    ) {
+        return;
+    }
     if tick_despawn_delay(mob, holder_delay) {
         leash::remove_leash(mob);
         me.discard();
@@ -223,6 +233,46 @@ mod tests {
     fn persistence_required_blocks_despawn() {
         let mut mob = llama();
         mob.persistence_required = true;
-        assert!(!can_despawn(&mob, false));
+        assert!(!can_despawn(&mob, false, 0));
+    }
+
+    /// `canDespawn` 的另外三条：驯服、拴在商人之外、正好一名玩家乘客都挡住消失；
+    /// 两名玩家或只有生物乘客不挡。
+    ///
+    /// The other three `canDespawn` checks: tamed, leashed elsewhere and exactly one
+    /// player passenger block despawning; two players or only mob passengers do not.
+    #[test]
+    fn tame_foreign_leash_and_one_rider_block_despawn() {
+        let mob = llama();
+        assert!(can_despawn(&mob, false, 0));
+        assert!(!can_despawn(&mob, true, 0));
+        assert!(!can_despawn(&mob, false, 1));
+        assert!(can_despawn(&mob, false, 2));
+        let mut tamed = llama();
+        tamed.equine.as_mut().expect("llamas are equines").tame = true;
+        assert!(!can_despawn(&tamed, false, 0));
+    }
+
+    /// `countPlayerPassengers` 数间接乘客里的玩家：骑在生物乘客身上的玩家也算。
+    ///
+    /// `countPlayerPassengers` counts players among indirect passengers, including a player
+    /// riding a mob passenger.
+    #[test]
+    fn indirect_player_passengers_count() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut rider = Entity::by_mob_type(MobType::Zombie, mc_bamboo_core::Vec3::default());
+        rider.passengers = vec![3].into();
+        let rider = world.spawn_entity(rider);
+        let bare = world.spawn_entity(Entity::by_mob_type(
+            MobType::Zombie,
+            mc_bamboo_core::Vec3::default(),
+        ));
+        let ctx = PreciseCtx::new(&mut world, 900);
+        assert_eq!(count_player_passengers(&[rider], &ctx), 1);
+        assert_eq!(count_player_passengers(&[bare], &ctx), 0);
+        assert_eq!(count_player_passengers(&[2, rider], &ctx), 2);
     }
 }

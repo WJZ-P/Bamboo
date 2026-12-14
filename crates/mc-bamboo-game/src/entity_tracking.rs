@@ -1778,6 +1778,9 @@ impl<'a> KindData<'a> {
                 } else {
                     mob_non_default_data(mob)
                 };
+                if mob.arrow_count > 0 {
+                    data.push(EntityData::ArrowCount(mob.arrow_count));
+                }
                 if mob.stinger_count > 0 {
                     data.push(EntityData::StingerCount(mob.stinger_count));
                 }
@@ -2533,6 +2536,7 @@ fn default_data_for_type(
             9 => EntityData::Health(1.0),
             10 => EntityData::EffectParticles(Vec::new()),
             11 => EntityData::EffectAmbience(false),
+            12 => EntityData::ArrowCount(0),
             13 => EntityData::StingerCount(0),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
@@ -3869,6 +3873,24 @@ fn event_packet(
             entity_id: id,
             event: *event,
         })),
+        MobEvent::Swing(swing) => {
+            use mc_bamboo_protocol::packet::play::{SwingAnimation, SwingAnimationType};
+            let animation = match swing.kind {
+                0 => SwingAnimationType::None,
+                2 => SwingAnimationType::Stab,
+                _ => SwingAnimationType::Whack,
+            };
+            EventPacket::Tracking(packet_body(&SwingAnimation {
+                entity_id: id,
+                hand: if swing.off_hand {
+                    mc_bamboo_core::Hand::Off
+                } else {
+                    mc_bamboo_core::Hand::Main
+                },
+                animation,
+                duration: swing.duration,
+            }))
+        }
         MobEvent::Equipment(changes) => {
             let slots: Vec<_> = changes.iter().map(|(slot, stack)| (*slot, stack)).collect();
             match mc_bamboo_protocol::packet::play::SetEquipment::new(id, &slots) {
@@ -3935,6 +3957,41 @@ fn event_packet(
                     max_speed: [*speed; 3],
                     count: *count,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                }),
+                position: *position,
+            }
+        }
+        MobEvent::AlternativeParticles {
+            particle,
+            spell,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            // `SpellParticleOption.STREAM_CODEC`：颜色 `INT`、强度 `FLOAT`。
+            // `SpellParticleOption.STREAM_CODEC`: colour `INT`, power `FLOAT`.
+            let mut options = Vec::new();
+            mc_bamboo_protocol::codec::write_varint(&mut options, *particle);
+            if let Some((color, power)) = *spell {
+                options.extend_from_slice(&color.to_be_bytes());
+                options.extend_from_slice(&power.to_be_bytes());
+            }
+            EventPacket::Particles {
+                body: packet_body(&mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: *speed,
+                    count: *count,
+                    randomization:
+                        mc_bamboo_protocol::packet::play::Randomization::AlternativeWithSpeed,
                 }),
                 position: *position,
             }
@@ -4221,6 +4278,17 @@ pub(crate) fn send_particle_frames(
     frames: &[u8],
     position: mc_bamboo_core::Vec3,
 ) {
+    send_particle_frames_in_range(region, frames, position, 32.0);
+}
+
+/// 距离以接收者所在方块的中心为准，边界本身不算。
+/// Compare against the center of the recipient's block, excluding the boundary.
+pub(crate) fn send_particle_frames_in_range(
+    region: &mut Region,
+    frames: &[u8],
+    position: mc_bamboo_core::Vec3,
+    radius: f64,
+) {
     for player in region.players.values() {
         let block = mc_bamboo_core::BlockPos::containing(player.position());
         let center = mc_bamboo_core::Vec3::new(
@@ -4228,7 +4296,7 @@ pub(crate) fn send_particle_frames(
             f64::from(block.y) + 0.5,
             f64::from(block.z) + 0.5,
         );
-        if center.distance_to_sqr(position) < 32.0 * 32.0 {
+        if center.distance_to_sqr(position) < radius * radius {
             region.links.send_frames(player.id, frames);
         }
     }
@@ -5110,6 +5178,32 @@ mod armour_stand_tests {
         assert!(data.contains(&EntityData::SharedFlags(
             mc_bamboo_protocol::packet::play::ENTITY_FLAG_INVISIBLE
         )));
+    }
+
+    /// `LivingEntity.swing(hand, animation, false)` 给跟踪者发 `swing_animation`：
+    /// 实体 ID、手（副手 1）、动画类型（刺 2）、时长。
+    ///
+    /// `LivingEntity.swing` broadcasts `swing_animation`: the entity id, the hand (off
+    /// hand 1), the animation type (stab 2) and the duration.
+    #[test]
+    fn a_mob_swing_becomes_a_swing_animation_packet() {
+        let event = mc_bamboo_blocks::entity::mob::MobEvent::Swing(
+            mc_bamboo_blocks::entity::mob::swing::SwingDescription {
+                off_hand: true,
+                kind: 2,
+                duration: 19,
+            },
+        );
+        let EventPacket::Tracking(body) = event_packet(7, &event, &mut || 0) else {
+            panic!("a tracking packet");
+        };
+        let mut expected = Vec::new();
+        mc_bamboo_protocol::codec::write_varint(
+            &mut expected,
+            mc_bamboo_data::packets::play::clientbound::SWING_ANIMATION,
+        );
+        expected.extend([7, 1, 2, 19]);
+        assert_eq!(body, expected);
     }
 
     #[test]

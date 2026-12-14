@@ -2338,6 +2338,50 @@ fn summoned_anger_reads_the_remote_players_current_mode() {
 }
 
 #[test]
+fn legacy_owner_survives_reclaim_until_the_world_can_resolve_it() {
+    use mc_bamboo_storage::chunk_content::EntityFile;
+    use uuid::Uuid;
+    let chunk = super::chunk_content::encode(&RegionColumn::from_template(), CHUNK)
+        .unwrap()
+        .chunk;
+    let offline = "b50ad385-829d-3141-a216-7e7d7539ba7f";
+    let named = "e7433f21-7a21-4374-aa6b-c0a323a4f215";
+    for (online, name, expected) in [
+        (false, "Notch", Some(offline)),
+        (true, named, Some(named)),
+        (true, "unknown", None),
+        (false, "", None),
+        (false, "not-a-valid-player-name", None),
+    ] {
+        let mut file = EntityFile::empty(CHUNK);
+        file.entities.push(
+            mc_bamboo_nbt::parse_snbt(&format!(
+                r#"{{id:"minecraft:wolf",Pos:[1d,65d,1d],Owner:"{name}",Sitting:1b}}"#
+            ))
+            .unwrap(),
+        );
+        let decoded = super::chunk_content::decode(CHUNK, &chunk, file.encode().as_ref()).unwrap();
+        assert!(decoded.column.has_pending_reads());
+        let saved = super::chunk_content::encode(&decoded.column, CHUNK).unwrap();
+        let column = super::chunk_content::decode(CHUNK, &saved.chunk, saved.entities.as_ref())
+            .unwrap()
+            .column;
+        let mut world = Region::new(2, 20, online);
+        world.insert_column(CHUNK, column).unwrap();
+        let entity = world.entities.iter().next().unwrap();
+        let mob = entity.kind.mob().unwrap();
+        assert_eq!(
+            mob.tame.owner,
+            expected.map(|s| Uuid::parse_str(s).unwrap().into_bytes()),
+            "{name}"
+        );
+        assert_eq!(mob.tame.is_tame(), expected.is_some());
+        assert!(mob.tame.ordered_to_sit && mob.tame.in_sitting_pose());
+        assert!(!mob.passthrough.iter().any(|(key, _)| key == "Owner"));
+    }
+}
+
+#[test]
 fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
     use crate::command::command_world::CommandWorld;
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};

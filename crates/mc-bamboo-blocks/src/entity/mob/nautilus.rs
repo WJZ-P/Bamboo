@@ -36,14 +36,16 @@ pub const fn spawns_in_water(kind: MobType) -> bool {
     is_nautilus(kind)
 }
 
-/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`：成年 0.875×0.95、眼高 0.2751，
-/// 幼年整体乘 0.5（幼年没有单独的眼高，沿用成年值）。
+/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`：成年 0.875×0.95、眼高 0.2751；幼年是
+/// `Nautilus.BABY_DIMENSIONS` = `getDimensions().scale(0.5F)`，`EntityDimensions.scale` 连眼高
+/// 一起乘。
 ///
-/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`: 0.875 by 0.95 with eye height 0.2751
-/// as adults; babies scale both by 0.5 and keep the adult eye height.
+/// `EntityTypes.NAUTILUS` / `ZOMBIE_NAUTILUS`: 0.875 by 0.95 with eye height 0.2751 as
+/// adults; babies use `Nautilus.BABY_DIMENSIONS` = `getDimensions().scale(0.5F)`, and
+/// `EntityDimensions.scale` scales the eye height too.
 pub const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
-        (0.4375, 0.475, 0.2751)
+        (0.4375, 0.475, 0.2751 * 0.5)
     } else {
         (0.875, 0.95, 0.2751)
     }
@@ -188,13 +190,13 @@ impl Variant {
 /// `#spawns_coral_variant_zombie_nautilus` (warm ocean) yields warm.
 pub const CORAL_VARIANT_BIOME_TAG: &str = "minecraft:spawns_coral_variant_zombie_nautilus";
 
-/// `AbstractNautilus.isFood`：没驯服或幼年用 `#nautilus_food`，驯服的成年用
-/// `#nautilus_taming_items`。
+/// `AbstractNautilus.isFood`：驯服的或幼年的用 `#nautilus_food`（繁殖、喂食），没驯服的
+/// 成年用 `#nautilus_taming_items`（驯服）。
 ///
-/// `AbstractNautilus.isFood`: untamed or baby nautiluses eat `#nautilus_food`;
-/// tame adults take `#nautilus_taming_items`.
+/// `AbstractNautilus.isFood`: tame or baby nautiluses eat `#nautilus_food` (breeding and
+/// feeding); untamed adults take `#nautilus_taming_items` (taming).
 pub fn is_food(mob: &Mob, item: i32) -> bool {
-    if !mob.tame.is_tame() || mob.is_baby() {
+    if mob.tame.is_tame() || mob.is_baby() {
         item_is_tagged(item, item_tags::NAUTILUS_FOOD)
     } else {
         item_is_tagged(item, item_tags::NAUTILUS_TAMING_ITEMS)
@@ -415,14 +417,8 @@ fn try_to_tame_for(me: &mut Entity, mob: &mut Mob, uid: Option<i32>, player_uuid
     } else {
         mob.events.push(MobEvent::EntityEvent { event: 6 });
     }
-    mob.events.push(MobEvent::Sound {
-        sound: voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat),
-        volume: 1.0,
-        pitch: 1.0,
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+    let sound = voice(mob.mob_type, mob.is_baby(), me.in_water, Voice::Eat);
+    living::make_sound(me, mob, sound);
 }
 
 /// `AbstractNautilus.mobInteract`：幼年交给 `Animal`，潜行开物品栏，拿食物
@@ -570,7 +566,7 @@ mod tests {
         assert_eq!(MobType::Nautilus.entity_type(), ids::NAUTILUS);
         assert_eq!(MobType::ZombieNautilus.entity_type(), ids::ZOMBIE_NAUTILUS);
         assert_eq!(dimensions(false), (0.875, 0.95, 0.2751));
-        assert_eq!(dimensions(true), (0.4375, 0.475, 0.2751));
+        assert_eq!(dimensions(true), (0.4375, 0.475, 0.13755));
         let adult = attributes(MobType::Nautilus);
         assert_eq!(adult.value(attribute::MAX_HEALTH), 15.0);
         assert_eq!(adult.value(attribute::MOVEMENT_SPEED), 1.0);
@@ -619,11 +615,18 @@ mod tests {
             ambient_voice(MobType::Nautilus, true, false),
             Some("minecraft:entity.baby_nautilus.ambient_land")
         );
+        // `AbstractNautilus.isFood`：没驯服的成年只认 `#nautilus_taming_items`（河豚），
+        // 驯服以后换成 `#nautilus_food`（鱼）。
+        // `AbstractNautilus.isFood`: an untamed adult takes only `#nautilus_taming_items`
+        // (pufferfish); once tame it eats `#nautilus_food` (fish).
         let mut mob = Mob::new(MobType::Nautilus);
         assert!(is_food(&mob, items::PUFFERFISH));
+        assert!(!is_food(&mob, items::COD));
         assert!(!is_food(&mob, items::WHEAT));
         crate::entity::mob::tame::set_tame(&mut mob, true, false);
         assert!(is_food(&mob, items::PUFFERFISH));
+        assert!(is_food(&mob, items::COD));
+        assert!(!is_food(&mob, items::WHEAT));
         assert_eq!(
             bucket_replacement(items::COD_BUCKET),
             Some(items::WATER_BUCKET)

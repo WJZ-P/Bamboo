@@ -31,7 +31,7 @@ use super::{
 use crate::{
     entity::{
         Entity, EntityKind, EntityUid, KindPublic, PrimedTnt,
-        ctx::{BlockView, Command, EntityCtx, ThrottlePlan},
+        ctx::{BlockView, Command, EntityCtx, PlayerView, ThrottlePlan},
     },
     shape::{self, CollisionContext},
 };
@@ -160,6 +160,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     mob.y_rot_o = me.y_rot;
     mob.x_rot_o = mob.x_rot;
     me.tick_count += 1;
+    if mob.mob_type == super::MobType::Creaking {
+        super::creaking::tick_before(me, mob, ctx);
+    }
     // `ZombieVillager.tick`：转化倒计时在 `super.tick()` 之前。
     // `ZombieVillager.tick`: the cure countdown runs ahead of `super.tick()`.
     if mob.mob_type == super::MobType::ZombieVillager {
@@ -227,6 +230,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
     }
+    // `LivingEntity.tick`：先箭后蜂针，各按 `20 * (30 - 数量)` 刻掉一个。
+    // `LivingEntity.tick`: arrows, then stingers, each dropping one every `20 * (30 - count)`.
+    mob.arrows.tick();
     mob.stingers.tick();
     detect_equipment_updates(me, mob, ctx);
     // `LivingEntity.tick`：睡在床上但床没了时立刻起床。
@@ -300,35 +306,30 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     // 在第一刻才把血量夹到随机出来的最大血量。
     // `refreshDirtyAttributes`: a summoned equine clamps its health on its first tick.
     clamp_health(mob);
-    // `Mob.tick`：每 5 刻按乘客和载具重设控制标志。官方 `Mob.updateControlFlags`：
-    // 控制乘客是生物、且不在 `#non_controlling_rider` 里时，MOVE / JUMP / LOOK 都关掉
-    // （26.3 标签是史莱姆 / 岩浆怪 / 硫磺方块怪）。玩家骑手不算生物，标志保持打开；
-    // 船不在建模范围，JUMP 和 MOVE 同值。`Ravager` 覆写只看 `#raiders` 标签（掠夺者骑手
-    // 会关掉标志，别的生物骑手不会）。
-    //
-    // Vanilla `Mob.updateControlFlags`: a mob passenger outside
-    // `#non_controlling_rider` (slime, magma cube, sulfur cube) disables MOVE / JUMP /
-    // LOOK. A player rider is not a mob, so the flags stay on; boats are out of scope. `Ravager` overrides it
-    // to look at `#raiders` (a pillager rider disables the flags, other mob riders
-    // do not).
+    // 劫掠兽由袭击成员骑乘时仍自行寻路，其他能控制它的生物骑手会禁用这些目标。
+    // Ravagers keep navigating with raiders aboard. Other controlling mobs disable these goals.
     if me.tick_count % 5 == 0 {
-        let mob_rider = !mob.no_ai
-            && me.passengers.first().copied().is_some_and(|uid| {
-                ctx.other(uid).is_some_and(|public| match &public.kind {
-                    crate::entity::KindPublic::Mob(rider) => {
-                        if mob.mob_type == super::MobType::Ravager {
-                            rider.mob_type.in_entity_tag("minecraft:raiders")
-                        } else {
-                            rider.mob_type.can_control_vehicle()
-                        }
-                    }
-                    _ => false,
-                })
+        let ravager = mob.mob_type == super::MobType::Ravager;
+        let mut free = true;
+        if !mob.no_ai
+            && let Some(&uid) = me.passengers.first()
+        {
+            ctx.with_other(uid, &mut |public| {
+                if let crate::entity::KindPublic::Mob(rider) = &public.kind {
+                    free = !rider.mob_type.can_control_vehicle()
+                        || (ravager && rider.mob_type.in_entity_tag("minecraft:raiders"));
+                }
             });
-        let free = !mob_rider;
+        }
+        if ravager {
+            mob.goals.set_control_flag(Flag::Target, free);
+        }
         mob.goals.set_control_flag(Flag::Move, free);
         mob.goals.set_control_flag(Flag::Jump, free);
         mob.goals.set_control_flag(Flag::Look, free);
+    }
+    if super::fish::is_schooling(mob.mob_type) {
+        super::fish::tick_school(me, mob, ctx);
     }
     // `AbstractCubeMob.tick`：`super.tick()` 之后的落地判断。硫磺方块怪的
     // `getParticleType()` 是固定的 `sulfur_cube_goo`，这里用同一套取数顺序，
@@ -424,11 +425,6 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         });
         super::happy_ghast::tick_end(me, mob, player_above);
     }
-    // `Axolotl.customServerAiStep` 尾部：把 `PLAY_DEAD_TICKS` 记忆映射成元数据。
-    // Tail of `Axolotl.customServerAiStep`: map the PLAY_DEAD_TICKS memory to metadata.
-    if mob.mob_type == super::MobType::Axolotl {
-        super::axolotl::sync_playing_dead(mob);
-    }
     // `CopperGolem.tick` 在 `super.tick()` 之后：氧化计时与变雕像。
     // `CopperGolem.tick` after `super.tick()`: the weathering clock and statue conversion.
     if mob.mob_type == super::MobType::CopperGolem && !me.removed {
@@ -478,11 +474,14 @@ fn detect_equipment_updates(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     }
 }
 
-/// `Mob.burnUndead`：晒到太阳时，`sunProtectionSlot()`（头）有东西就替它挡；可损坏的
-/// 扣 `nextInt(2)` 点耐久（坏了广播实体事件 49），不可损坏的什么也不做。头上空着才着火 8 秒。
+/// 晒到太阳时，僵尸马与僵尸鹦鹉螺由身体装备遮阳，其他亡灵由头部装备遮阳。
+/// Zombie horses and zombie nautiluses use body armor for shade. Other undead use headgear.
 fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
-    let slot = EquipmentSlot::Head;
+    let slot = match mob.mob_type {
+        super::MobType::ZombieHorse | super::MobType::ZombieNautilus => EquipmentSlot::Body,
+        _ => EquipmentSlot::Head,
+    };
     let stack = mob.equipment.get(slot);
     if stack.is_empty() {
         // 插件事件（Paper 的 `EntityCombustEvent`）：拒绝时这一刻不着火。
@@ -599,20 +598,30 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 }
 
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
-fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
+fn steering_player(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<PlayerView> {
     let rider = ctx.player(uid)?;
     let stick = match kind {
         MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
         MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
-        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => {
-            return Some(rider.combat.known_movement);
-        }
-        kind if kind.is_equine() => return Some(rider.combat.known_movement),
-        _ => return None,
+        _ => return Some(rider),
     };
     [rider.main_hand, rider.off_hand]
         .contains(&stick)
-        .then_some(rider.combat.known_movement)
+        .then_some(rider)
+}
+
+/// 每刻按第一位骑手手里的物品判断，切换物品不需要重新上鞍。
+/// Recheck the first rider's hands each tick. Changing items does not require remounting.
+pub(super) fn controlling_player(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<PlayerView> {
+    let first = *me.passengers.first()?;
+    if first >= crate::entity::FIRST_ENTITY_ID {
+        return None;
+    }
+    steering_player(mob.mob_type, mob.controlling_passenger(Some(first))?, ctx)
 }
 
 /// 活坐骑的 `getKnownMovement` 优先读控制者最近上报的位移。
@@ -622,11 +631,10 @@ pub(super) fn controlling_player_movement(
     mob: &Mob,
     ctx: &dyn EntityCtx,
 ) -> Option<Vec3> {
-    let first = me.passengers.first().copied()?;
     if !is_alive(me, mob) {
         return None;
     }
-    rider_movement(mob.mob_type, mob.controlling_passenger(Some(first))?, ctx)
+    controlling_player(me, mob, ctx).map(|rider| rider.combat.known_movement)
 }
 
 /// 公开快照上与 `getKnownMovement`、`getKnownSpeed` 共用的玩家控制判定。
@@ -643,7 +651,7 @@ pub(super) fn public_rider_movement(
         crate::entity::KindPublic::Mob(mob)
             if !entity.removed && mob.first_passenger_controls && mob.is_alive() =>
         {
-            rider_movement(mob.mob_type, first, ctx)
+            steering_player(mob.mob_type, first, ctx).map(|rider| rider.combat.known_movement)
         }
         _ => None,
     }
@@ -739,8 +747,17 @@ pub(crate) fn eye_in_fluid(mob: &Mob, tag: FluidTag) -> bool {
         .any(|tracker| tracker.eyes_inside && fluid_is_tagged(tracker.fluid, tag))
 }
 
-/// `getFluidJumpThreshold`。
+/// `getFluidJumpThreshold`：旋风人覆写成眼高，硫磺方块怪覆写成 `getBbHeight() * 0.2`，
+/// 别的生物是 `Entity` 的「眼高不到 0.4 时 0，否则 0.4」。
+///
+/// `getFluidJumpThreshold`: the eye height for breezes, `getBbHeight() * 0.2` for sulfur
+/// cubes, and `Entity`'s "0 below an eye height of 0.4, else 0.4" for everyone else.
 pub(crate) fn fluid_jump_threshold(mob: &Mob) -> f64 {
+    match mob.mob_type {
+        super::MobType::Breeze => return f64::from(mob.eye_height),
+        super::MobType::SulfurCube => return f64::from(mob.dimensions().1) * 0.2,
+        _ => {}
+    }
     if f64::from(mob.eye_height) < 0.4 {
         0.0
     } else {
@@ -816,10 +833,21 @@ pub(crate) fn nav_mob_own(me: &Entity, mob: &Mob, view: &dyn BlockView) -> NavMo
         },
         speed: mob.speed,
         in_liquid: is_in_liquid(me, mob),
+        passenger: me.vehicle.is_some(),
         follow_range: mob.attributes.value(attribute::FOLLOW_RANGE),
         game_time: view.game_time(),
         owner_uid: me.id,
     }
+}
+
+/// `Entity.getLightLevelDependentMagicValue` 在未加载列返回零。
+/// `Entity.getLightLevelDependentMagicValue` returns zero in unloaded columns.
+pub(super) fn light_magic(view: &dyn BlockView, eye: BlockPos) -> f32 {
+    if !view.has_chunk(eye.chunk()) {
+        return 0.0;
+    }
+    let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
+    raw / (4.0 - 3.0 * raw)
 }
 
 /// `Mob.isSunBurnTick`：官方 `nextFloat` 在 `magic > 0.5` 之后取，
@@ -831,8 +859,7 @@ fn sun_burn_tick(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) -> bool {
         return false;
     }
     let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
-    let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
-    let magic = raw / (4.0 - 3.0 * raw);
+    let magic = light_magic(view, eye);
     if magic <= 0.5 {
         return false;
     }
@@ -842,8 +869,13 @@ fn sun_burn_tick(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) -> bool {
     roll && !wet && view.can_see_sky(eye)
 }
 
-/// `LivingEntity.maxUpStep()`。
+/// `LivingEntity.maxUpStep()`；`SulfurCube.maxUpStep` 吞了方块时是 0。
+///
+/// `LivingEntity.maxUpStep()`; `SulfurCube.maxUpStep` is 0 while it holds a block.
 pub(crate) fn max_up_step(mob: &Mob) -> f32 {
+    if mob.mob_type == super::MobType::SulfurCube && super::sulfur_cube::has_body_item(mob) {
+        return 0.0;
+    }
     mob.attributes.value(attribute::STEP_HEIGHT) as f32
 }
 
@@ -855,13 +887,16 @@ pub(crate) fn max_up_step(mob: &Mob) -> f32 {
 fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     mob.in_block_state = None;
     let pre_tick_air = mob.air_supply;
+    // `LivingEntity.baseTick` 第一句：`swingState.tick()`。
+    // The first statement of `LivingEntity.baseTick`: `swingState.tick()`.
+    mob.swing.tick();
     // 官方 `LivingEntity.baseTick` 开头的 `EnchantmentHelper.tickEffects`（TICK 组件）。
     // `EnchantmentHelper.tickEffects` at the head of vanilla `LivingEntity.baseTick`.
     super::enchantment_wiring::tick(me, mob, ctx);
     if mob_base_tick(me, mob, ctx) {
         return true;
     }
-    if super::nautilus::is_nautilus(mob.mob_type) {
+    if mob.mob_type == super::MobType::Nautilus {
         // `Nautilus.handleAirSupply`：水里回满 300，离水每刻掉 1，到 -20 受 2 点干死伤害。
         // `Nautilus.handleAirSupply`: refill to 300 in water, decrement on land,
         // and take two dry-out damage at -20.
@@ -1997,16 +2032,15 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Monster.aiStep` 先于 `LivingEntity.aiStep`：亮处每刻多涨 2 点 noActionTime。
     // `Entity.getLightLevelDependentMagicValue` 取眼睛所在格，
     // `LevelReader.getMaxLocalRawBrightness(pos)` 带上 `getSkyDarken()`。
-    if mob.mob_type.is_monster() {
+    if mob.mob_type.is_monster_class() {
         let view = ctx.blocks();
         let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
-        let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
         // `Blaze.getLightLevelDependentMagicValue()` 覆写成恒 1。
         // `Blaze.getLightLevelDependentMagicValue()` is overridden to always be 1.
         let magic = if mob.mob_type == super::MobType::Blaze {
             super::blaze::LIGHT_LEVEL_DEPENDENT_MAGIC_VALUE
         } else {
-            raw / (4.0 - 3.0 * raw)
+            light_magic(view, eye)
         };
         // `Raider.updateNoActionTime` 覆写成无条件加 2，不看亮度。
         // `Raider.updateNoActionTime` overrides it to an unconditional +2.
@@ -2043,21 +2077,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     } else {
         super::equine::is_immobile(me, mob)
     };
+    let ridden = controlling_player(me, mob, ctx).map(|rider| (rider.yaw, rider.pitch));
     if immobile {
         mob.jumping = false;
         mob.xxa = 0.0;
         mob.zza = 0.0;
-    } else if !mob.no_ai
-        && mob
-            .controlling_passenger(me.passengers.first().copied())
-            .is_none()
-    {
-        // 官方 `Mob.isEffectiveAi()` 在服务端等于「没有玩家在控制」：有人骑着上鞍的载具时
-        // AI 停摆，位置完全由客户端决定。
-        //
-        // On the server vanilla `Mob.isEffectiveAi()` means "no player is in
-        // control": AI stops while a player rides a saddled vehicle, and the
-        // client alone decides where it goes.
+    } else if !mob.no_ai && ridden.is_none() {
         server_ai_step(me, mob, ctx, plan);
     }
     // 休眠档每 20 刻的完整 tick：物理照跑，但这一刻不主动走动。
@@ -2119,12 +2144,6 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // Vanilla `LivingEntity.aiStep`: with a living player controlling passenger it
     // always goes through `travelRidden`, even for a NoAI vehicle; the other `travel`
     // branches are the ones gated on `canSimulateMovement()` / `isEffectiveAi()`.
-    let ridden = mob
-        .controlling_passenger(me.passengers.first().copied())
-        .and_then(|rider| {
-            let view = ctx.player(rider)?;
-            Some((view.yaw, view.pitch))
-        });
     if let Some((yaw, pitch)) = ridden {
         timing::span!(Travel);
         // `travelRidden` 的服务端只跑 `tickRidden` 再清零速度；位置由客户端的
@@ -2462,16 +2481,10 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Mob.aiStep` 的捡东西那一段：悦灵（`InventoryCarrier.pickUpItem`）。
     // `Allay.canPickUpLoot()` 还要求手里有模板物品、不在捡物冷却里。
     if mob.mob_type == super::MobType::Allay
-        && mob.can_pick_up_loot
-        && super::allay::Allay::has_item_in_hand(&mob.allay, mob)
+        && super::allay::can_pick_up_loot(mob)
         && is_alive(me, mob)
         && !mob.dead
         && ctx.blocks().block_game_rules().mob_griefing
-        && !mob.brain.as_ref().is_some_and(|brain| {
-            brain
-                .memories
-                .has(super::brain::memory::MemoryType::ItemPickupCooldownTicks)
-        })
     {
         let rules = ctx.blocks().block_game_rules();
         let mut items = Vec::new();
@@ -2710,35 +2723,33 @@ pub(crate) fn breed_with(
         .flatten();
     ctx.emit(
         Command::BreedAnimals {
-            variant: mob.variant,
-            lover: mob.love_cause,
-            // 哞菇借这个字节传自己的品种（落地时生物状态不在实体上）。
-            // Mooshrooms pass their type in this byte: the mob state is detached
-            // from the entity when the command lands.
-            wool: if mob.mob_type == super::MobType::Mooshroom {
-                mob.mooshroom.brown as u8
-            } else {
-                mob.wool
-            },
             partner,
             position: me.position,
-            // 熊猫父亲的基因（落地时父亲不在实体表里）。
-            // The panda father's genes (it is not in the table when this lands).
-            father_genes: (mob.mob_type == super::MobType::Panda).then(|| {
-                (
-                    mob.panda.main_gene.id() as u8,
-                    mob.panda.hidden_gene.id() as u8,
-                )
+            parent: Box::new(BreedFather {
+                kind: mob.mob_type,
+                variant: mob.variant,
+                wool: if mob.mob_type == super::MobType::Mooshroom {
+                    u8::from(mob.mooshroom.brown)
+                } else {
+                    mob.wool
+                },
+                genes: (mob.mob_type == super::MobType::Panda).then(|| {
+                    (
+                        mob.panda.main_gene.id() as u8,
+                        mob.panda.hidden_gene.id() as u8,
+                    )
+                }),
+                rabbit: mob.rabbit.variant,
+                fox: mob.fox.variant,
+                love: mob.love_cause,
+                wolf: mob.wolf,
+                tame: mob.tame,
+                cat: mob.cat,
+                screaming: mob.goat.screaming,
+                axolotl: mob.axolotl.variant,
+                equine: super::equine::Inheritance::of(mob),
+                sniffer_orb,
             }),
-            kind: mob.mob_type,
-            father_rabbit: mob.rabbit.variant,
-            father_fox: mob.fox.variant,
-            father_love: mob.love_cause,
-            father_wolf: Box::new((mob.wolf, mob.tame)),
-            father_cat: mob.cat,
-            father_screaming: mob.goat.screaming,
-            father_axolotl: mob.axolotl.variant,
-            sniffer_orb,
         },
         me,
     );
@@ -2808,7 +2819,11 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Bee$1.tick`：授粉期间跳过飞行导航 tick。
     // `Bee$1.tick`: skip flying navigation tick while pollinating.
     let skip_nav = mob.mob_type == super::MobType::Bee && mob.bee.pollinating;
-    if !skip_nav && let Some((wanted, speed)) = mob.navigation.tick(ctx.blocks(), &nav) {
+    if !skip_nav
+        && let Some((wanted, speed)) = mob
+            .navigation
+            .tick(ctx.blocks(), nav.with_random(&mut me.random))
+    {
         // 官方 `this.mob.getMoveControl()`：借导航时 getter 转到载具，而此时
         // `mob.mover` 仍是载具那份（控制段才临时换回自己的）。
         // Vanilla `this.mob.getMoveControl()`: while borrowing the getter resolves to
@@ -2915,8 +2930,12 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         super::drowned::move_control_tick(me, mob, ctx.blocks(), target, target_in_water);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Axolotl {
-        // `AxolotlMoveControl` / `AxolotlLookControl`：装死时两支都停。
-        // `AxolotlMoveControl` / `AxolotlLookControl`: both stop while playing dead.
+        // `Axolotl.customServerAiStep` 尾部先把 `PLAY_DEAD_TICKS` 记忆映射成元数据，
+        // 同一刻接着跑的 `AxolotlMoveControl` / `AxolotlLookControl` 装死时两支都停。
+        // The tail of `Axolotl.customServerAiStep` maps the `PLAY_DEAD_TICKS` memory to the
+        // metadata first; the `AxolotlMoveControl` / `AxolotlLookControl` ticks that follow
+        // in the same tick both stop while playing dead.
+        super::axolotl::sync_playing_dead(mob);
         super::axolotl::move_control_tick(me, mob);
         super::axolotl::look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Vex {
@@ -2966,7 +2985,9 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             super::camel::before_move_control(me, mob, ctx, time);
         }
         move_control_tick(me, mob, ctx.blocks());
-        look_control_tick(me, mob);
+        if !mob.mob_type.is_camel() || !super::goals::has_controlling_passenger(me, mob, ctx) {
+            look_control_tick(me, mob);
+        }
     }
     // `JumpControl.tick`。
     mob.jumping = mob.jump.jump;
@@ -3069,12 +3090,14 @@ fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision
     }
 }
 
-/// `Mob.getHeadRotSpeed()`：青蛙 35，其余 10。
+/// `Mob.getHeadRotSpeed()`：青蛙 35，旋风人 25，其余 10。
 ///
-/// `Mob.getHeadRotSpeed()`: 35 for frogs, 10 otherwise.
+/// `Mob.getHeadRotSpeed()`: 35 for frogs, 25 for breezes, otherwise 10.
 pub(crate) fn head_rot_speed(mob: &Mob) -> f32 {
     if mob.mob_type == super::MobType::Frog {
         35.0
+    } else if mob.mob_type == super::MobType::Breeze {
+        25.0
     } else {
         control::HEAD_ROT_SPEED as f32
     }
@@ -3235,11 +3258,19 @@ fn look_control_tick_with(me: &mut Entity, mob: &mut Mob, reset_x_rot: bool) {
     }
 }
 
-/// `Mob.getMaxHeadYRot()`：犰狳受惊时 0、平时 32，其余 75。
+/// `Mob.getMaxHeadYRot()`：犰狳受惊时 0、平时 32，美西螈和海豚 1，旋风人 30，其余 75。
 ///
-/// `Mob.getMaxHeadYRot()`: 0 for a scared armadillo, 32 otherwise; 75 for the rest.
-fn max_head_y_rot(mob: &Mob) -> f32 {
-    if mob.mob_type == super::MobType::Armadillo {
+/// `Mob.getMaxHeadYRot()`: 0 for a scared armadillo, 32 otherwise; 1 for axolotls and
+/// dolphins, 30 for breezes, 75 for the rest.
+pub(crate) fn max_head_y_rot(mob: &Mob) -> f32 {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Axolotl | super::MobType::Dolphin
+    ) {
+        1.0
+    } else if mob.mob_type == super::MobType::Breeze {
+        30.0
+    } else if mob.mob_type == super::MobType::Armadillo {
         super::armadillo::max_head_y_rot(mob)
     } else if mob.mob_type == super::MobType::Goat {
         // `Goat.getMaxHeadYRot`。
@@ -3727,6 +3758,9 @@ fn travel_in_fluid(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, inpu
         }
     }
     jump_out_of_fluid(me, mob, ctx.blocks(), old_y);
+    if mob.mob_type == super::MobType::SulfurCube {
+        super::sulfur_cube::float_in_fluid(me, mob);
+    }
 }
 
 /// `getFluidFallingAdjustedMovement`。
@@ -4365,8 +4399,10 @@ pub(crate) fn hurt_server(
         match super::creaking::hurt_server(me, mob, ctx, &source) {
             super::creaking::CreakingHurt::PassToSuper => {}
             super::creaking::CreakingHurt::Rejected => return false,
-            super::creaking::CreakingHurt::Hurt { home } => {
-                ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
+            super::creaking::CreakingHurt::Hurt { notify } => {
+                if let Some(home) = notify {
+                    ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
+                }
                 return true;
             }
         }
@@ -4407,6 +4443,29 @@ pub(crate) fn hurt_server(
                 },
                 me,
             );
+        }
+        // 吞了方块时对 `#sulfur_cube_with_block_immune_to` 免疫：只挨
+        // `dealDefaultKnockback(source, amount, true)`，`hurtServer` 返回真。
+        // Holding a block makes it immune to `#sulfur_cube_with_block_immune_to`: only the
+        // `dealDefaultKnockback(source, amount, true)` push, and `hurtServer` returns true.
+        if super::sulfur_cube::immune_with_block(mob, &source) {
+            if !source.kind.no_knockback() {
+                let (dx, dz) = source
+                    .knockback_direction(me.position)
+                    .unwrap_or((0.0, 0.0));
+                let attacker = source.attacker;
+                knockback_from(
+                    me,
+                    mob,
+                    || attacker.and_then(|uid| super::sulfur_cube::Hitter::of(&*ctx, uid)),
+                    f64::from(0.4_f32),
+                    dx,
+                    dz,
+                    amount,
+                    false,
+                );
+            }
+            return true;
         }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
@@ -4490,6 +4549,19 @@ pub(crate) fn hurt_server(
         let hurt = living_hurt_server(me, mob, ctx, source, amount);
         if hurt && let Some(attacker) = source.attacker {
             super::piglin_ai::was_hurt_by(me, mob, ctx, attacker, &source);
+        }
+        return hurt;
+    }
+    // `AbstractNautilus.hurtServer`：受了伤、来源实体是活物时 `NautilusAi.setAngerTarget`。
+    // `AbstractNautilus.hurtServer`: `NautilusAi.setAngerTarget` when the hit lands and the
+    // source entity is living.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Nautilus | super::MobType::ZombieNautilus
+    ) {
+        let hurt = living_hurt_server(me, mob, ctx, source, amount);
+        if hurt && let Some(attacker) = source.living_attacker() {
+            super::nautilus_ai::set_anger_target(me, mob, ctx, attacker, &source);
         }
         return hurt;
     }
@@ -4687,7 +4759,17 @@ fn hurt_living(
             let (dx, dz) = source
                 .knockback_direction(me.position)
                 .unwrap_or((0.0, 0.0));
-            knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            let attacker = source.attacker;
+            knockback_from(
+                me,
+                mob,
+                || attacker.and_then(|uid| super::sulfur_cube::Hitter::of(&*ctx, uid)),
+                f64::from(0.4_f32),
+                dx,
+                dz,
+                amount,
+                false,
+            );
         }
     }
     if mob.is_dead_or_dying() {
@@ -5158,6 +5240,34 @@ pub(crate) fn registered_sound_name(
 }
 
 /// `LivingEntity.knockback`。
+/// `LivingEntity.knockback(strength, x, z, source, amount, extra)`：吞了方块的硫磺方块怪在
+/// 攻击者（`source.getEntity()`）存在时走 [`super::sulfur_cube::hit_knockback`]，其余照
+/// [`knockback`]。`hitter` 只在前一种情况下才会被读。
+///
+/// `LivingEntity.knockback(strength, x, z, source, amount, extra)`: a sulfur cube holding a
+/// block with an attacker (`source.getEntity()`) takes [`super::sulfur_cube::hit_knockback`],
+/// everything else [`knockback`]. `hitter` is only read in the first case.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knockback_from(
+    me: &mut Entity,
+    mob: &mut Mob,
+    hitter: impl FnOnce() -> Option<super::sulfur_cube::Hitter>,
+    strength: f64,
+    dx: f64,
+    dz: f64,
+    amount: f32,
+    extra: bool,
+) {
+    if mob.mob_type == super::MobType::SulfurCube
+        && super::sulfur_cube::has_body_item(mob)
+        && let Some(hitter) = hitter()
+        && super::sulfur_cube::hit_knockback(me, mob, &hitter, strength, dx, dz, amount, extra)
+    {
+        return;
+    }
+    knockback(me, mob, strength, dx, dz);
+}
+
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
     if mob.mob_type == super::MobType::EnderDragon && super::ender_dragon::ignores_knockback(mob) {
@@ -5333,6 +5443,7 @@ impl MeleeHit {
                     matches!(other.kind, KindPublic::Mob(public) if public.mob_type == MobType::Villager
                         && public.health > 0.0 && public.health <= self.amount)) {
                     self.source = self.source.with_zombie_attacker();
+                    self.source.zombie_silent = mob.silent;
                     if ctx.blocks().difficulty() == 2 {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
@@ -5624,13 +5735,13 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);
     let rose_pos = me.block_position();
     award_kill_score(me, mob, ctx, &source);
-    die_impl(me, mob, ctx, source);
-    // `LivingEntity.createWitherRose(getKillCredit())`：击杀者是凋灵 Boss 时，
-    // 在掉落之后于脚下生成凋灵玫瑰。
+    let killed = die_impl(me, mob, ctx, source);
+    // `LivingEntity.createWitherRose(getKillCredit())`：`killedEntity` 为真、击杀者是凋灵
+    // Boss 时，在掉落之后于脚下生成凋灵玫瑰。
     //
-    // `LivingEntity.createWitherRose(getKillCredit())`: when the kill credit is the
-    // wither boss, grow a wither rose at the feet after the drops.
-    if killed_by_wither {
+    // `LivingEntity.createWitherRose(getKillCredit())`: when `killedEntity` held and the
+    // kill credit is the wither boss, grow a wither rose at the feet after the drops.
+    if killed && killed_by_wither {
         ctx.emit(Command::CreateWitherRose { pos: rose_pos }, me);
     }
 }
@@ -5696,7 +5807,7 @@ pub fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
     }
 }
 
-fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) {
+fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: DamageSource) -> bool {
     // `EnderDragon.handleKillingBlow` 取代 `dead = true`：在飞的龙回到 1 血进 `DYING`。
     // `EnderDragon.handleKillingBlow` replaces `dead = true`.
     if mob.mob_type == super::MobType::EnderDragon {
@@ -5725,6 +5836,31 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             },
             me,
         );
+    }
+    if mob.mob_type == super::MobType::Villager {
+        if mob.villager.sleeping {
+            super::villager::stop_sleeping(me, mob, None, ctx);
+        }
+        // `Villager.die`：先 `tellWitnessesThatIWasMurdered(source.getEntity())`，再在
+        // `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
+        // `Villager.die`: `tellWitnessesThatIWasMurdered(source.getEntity())` first, then
+        // release all POI tickets before `super.die` (covers both regular death and zombie
+        // conversion).
+        if let Some(killer) = source.attacker_uuid {
+            super::villager::tell_witnesses_murdered(me, mob, ctx, killer);
+        }
+        super::villager::release_all_pois(me, mob, ctx);
+        // `killer.killedEntity(level, this, source)`：僵尸杀死村民时走 `Zombie.killedEntity`
+        // 的转化分支，转化成功就返回假，`die` 跳过 `ENTITY_DIE`、掉落和凋灵玫瑰；
+        // `AbstractVillager.die` 之后照样 `stopTrading`。
+        // `killer.killedEntity(level, this, source)`: a villager killed by a zombie goes
+        // through `Zombie.killedEntity`'s conversion branch; a successful conversion returns
+        // false and `die` skips `ENTITY_DIE`, the drops and the wither rose, while
+        // `AbstractVillager.die` still runs `stopTrading` afterwards.
+        if super::conversion::zombie_killed_villager(me, mob, ctx, &source) {
+            mob.villager.stop_trading();
+            return false;
+        }
     }
     // `LivingEntity.die` 在掉落之前发 `ENTITY_DIE`：上下文的 `sourceEntity` 是死者，
     // 附近的幽匿催发体用它换经验充能。命令在伤害命令之后落地，但仍在同刻。
@@ -5791,17 +5927,17 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type.is_skeleton() {
         mob.events.push(MobEvent::Death);
         super::skeleton_drops::drop_on_death(me, mob, ctx, source, by_player);
-        return;
+        return true;
     }
     if mob.mob_type.is_equine() {
         mob.events.push(MobEvent::Death);
         super::equine::drop_on_death(me, mob, ctx, source, by_player);
-        return;
+        return true;
     }
     let adult = !mob.is_baby();
     let drops = ctx.blocks().block_game_rules().mob_drops;
@@ -5813,7 +5949,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // 村民不是 `Animal`：只有战利品表（官方的 `entities/villager` 是空表），
     // `xpReward` 是 0，没有 `Animal.getBaseExperienceReward` 那次抽数。
@@ -5821,24 +5957,6 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
     // Villagers are not `Animal`s: only the loot table (vanilla's
     // `entities/villager` is empty), and `xpReward` is 0 with no animal experience draw.
     if mob.mob_type == super::MobType::Villager {
-        if mob.villager.sleeping {
-            super::villager::stop_sleeping(me, mob, None, ctx);
-        }
-        // `Villager.die`：先 `tellWitnessesThatIWasMurdered(source.getEntity())`，再在
-        // `super.die` 之前归还全部 POI 票（覆盖普通死亡与僵尸转化）。
-        // `Villager.die`: `tellWitnessesThatIWasMurdered(source.getEntity())` first, then
-        // release all POI tickets before `super.die` (covers both regular death and zombie
-        // conversion).
-        if let Some(killer) = source.attacker_uuid {
-            super::villager::tell_witnesses_murdered(me, mob, ctx, killer);
-        }
-        super::villager::release_all_pois(me, mob, ctx);
-        // 僵尸杀死村民时官方走 `Zombie.killedEntity` 的转化分支。
-        // Vanilla routes a villager killed by a zombie through
-        // `Zombie.killedEntity`'s conversion branch.
-        if super::conversion::zombie_killed_villager(me, mob, ctx, &source) {
-            return;
-        }
         mob.events.push(MobEvent::Death);
         if drops {
             ctx.emit(
@@ -5846,7 +5964,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type == super::MobType::SulfurCube {
         // `SulfurCube.getBaseExperienceReward`：幼年 0，成年 `1 + nextInt(2)`。
@@ -5869,7 +5987,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     if mob.mob_type.is_slime_like() {
         // `Slime.setSize` / `MagmaCube.setSize` 把 `xpReward` 设成大小；没有装备加成。
@@ -5893,7 +6011,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // `Hoglin`：`LivingEntity.shouldDropLoot` 只让成年掉战利品，`shouldDropExperience`
     // 恒真、经验是 `xpReward`（成年 5、幼年 3，不取随机数）。`Zoglin` 是 `Monster`：
@@ -5920,7 +6038,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 me,
             );
         }
-        return;
+        return true;
     }
     // 幻翼、恶魂和潜影贝不是 `Monster`，但经验是构造函数里固定的 5，走下面怪物那一支。
     // Phantoms, ghasts and shulkers are not `Monster`s, yet their fixed 5 experience
@@ -5948,7 +6066,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 super::MobType::Tadpole | super::MobType::Bat | super::MobType::Creaking
             );
         animal_death_drops(me, mob, ctx, source, experience, adult && drops);
-        return;
+        return true;
     }
     // `Monster.xpReward=5`，幼年 `Zombie.getBaseExperienceReward` 乘 2.5。
     // `Piglin.getBaseExperienceReward` 直接返回 `xpReward`：幼年不加倍，装备也不加。
@@ -6002,6 +6120,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
             me,
         );
     }
+    true
 }
 
 /// `LivingEntity.shouldDropExperience`：怪物和疣猪兽恒真，蝌蚪恒假，其余成年才掉。
@@ -6096,33 +6215,34 @@ pub(crate) fn base_experience_reward(mob: &Mob, random: &mut crate::entity::Java
 /// 父亲那一份繁殖数据（落地时父亲被拆出来，读不到）。
 ///
 /// The father's breeding data; the father is detached when the command lands.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BreedFather {
-    pub(crate) kind: super::MobType,
-    pub(crate) variant: super::CowVariant,
-    pub(crate) wool: u8,
-    pub(crate) rabbit: super::rabbit::Variant,
-    pub(crate) fox: super::fox::Variant,
-    pub(crate) love: Option<[u8; 16]>,
-    pub(crate) wolf: super::wolf::Wolf,
-    pub(crate) tame: super::tame::Tamable,
-    pub(crate) cat: super::cat::Cat,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BreedFather {
+    equine: Option<super::equine::Inheritance>,
+    kind: super::MobType,
+    variant: super::CowVariant,
+    wool: u8,
+    rabbit: super::rabbit::Variant,
+    fox: super::fox::Variant,
+    love: Option<[u8; 16]>,
+    wolf: super::wolf::Wolf,
+    tame: super::tame::Tamable,
+    cat: super::cat::Cat,
     /// 山羊父亲是否尖叫。
     ///
     /// Whether the goat father is screaming.
-    pub(crate) screaming: bool,
+    screaming: bool,
     /// 熊猫父亲的显性 / 隐性基因。
     ///
     /// The panda father's main and hidden genes.
-    pub(crate) genes: Option<(u8, u8)>,
+    genes: Option<(u8, u8)>,
     /// 美西螈父亲的花色。
     ///
     /// The axolotl father's variant.
-    pub(crate) axolotl: i32,
+    axolotl: i32,
     /// 嗅探兽在 tick 里取好的经验球数值。
     ///
     /// The sniffer's experience orb value, drawn in the tick.
-    pub(crate) sniffer_orb: Option<i32>,
+    sniffer_orb: Option<i32>,
 }
 /// `LivingEntity.dropAllDeathLoot` 的动物分支：战利品表、`Mob.dropCustomDeathLoot`
 /// 按槽位顺序掉装备（鞍），最后 `Animal.getBaseExperienceReward` 取 `1 + nextInt(3)`。
@@ -6198,7 +6318,6 @@ pub(crate) fn apply_breed(
     partner: crate::entity::EntityUid,
     position: Vec3,
     parent: BreedFather,
-    lover: Option<[u8; 16]>,
     world: &mut crate::world::World,
 ) {
     let kind = parent.kind;
@@ -6220,21 +6339,12 @@ pub(crate) fn apply_breed(
         super::sniffer::breed(me, partner, position, parent.sniffer_orb, world);
         return;
     }
-    let mother = world.entity(partner).and_then(|entity| {
-        entity
-            .kind
-            .mob()
-            .map(|mob| (mob.rabbit.variant, mob.fox.variant, mob.love_cause))
-    });
-    let mother_wolf = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.wolf));
-    let mother_cat = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.cat));
-    let mother_axolotl = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.axolotl.variant));
+    let mate = world.entity(partner);
+    let mate_mob = mate.as_ref().and_then(|entity| entity.kind.mob());
+    let mother = mate_mob.map(|mob| (mob.rabbit.variant, mob.fox.variant, mob.love_cause));
+    let mother_wolf = mate_mob.map(|mob| mob.wolf);
+    let mother_cat = mate_mob.map(|mob| mob.cat);
+    let mother_axolotl = mate_mob.map(|mob| mob.axolotl.variant);
     let mut rabbit_variant = super::rabbit::Variant::default();
     let mut fox = None;
     let mut wolf = None;
@@ -6243,25 +6353,30 @@ pub(crate) fn apply_breed(
     // Mooshrooms draw their own type (`getOffspringVariant`) instead of the cow `nextBoolean`.
     let calf_brown = (kind == super::MobType::Mooshroom).then(|| {
         let mine = parent.wool != 0;
-        let mut mate = false;
-        world.with_entity_mut(partner, &mut |entity| {
-            mate = entity.kind.mob().is_some_and(|mob| mob.mooshroom.brown);
-        });
-        super::mooshroom::offspring_brown(mine, mate, &mut me.random)
+        let brown = mate_mob.is_some_and(|mob| mob.mooshroom.brown);
+        super::mooshroom::offspring_brown(mine, brown, &mut me.random)
     });
     // 马科的 `getBreedOffspring` 自己取数（属性遗传和花色），也不取 `nextBoolean`。
     // Equine `getBreedOffspring` makes its own draws instead of `nextBoolean`.
-    let foal = if kind.is_equine() {
-        let Some(first) = me.kind.mob() else {
+    let mut mate_kind = kind;
+    let mut child_kind = kind;
+    // 骆驼直接创建幼崽，不走马的属性遗传或花色抽选。
+    // Camels create the calf directly without horse attribute inheritance or a coat roll.
+    let foal = if kind.is_equine() && kind != super::MobType::Camel {
+        let Some(first) = parent.equine else {
             return;
         };
-        let Some(second) = world.entity(partner) else {
+        let Some(second) = mate_mob else {
             return;
         };
-        let Some(second) = second.kind.mob() else {
+        mate_kind = second.mob_type;
+        let Some(offspring) = super::equine::offspring_kind(kind, mate_kind) else {
             return;
         };
-        let Some(child) = super::equine::offspring(&mut me.random, first, second, position) else {
+        child_kind = offspring;
+        let Some(child) =
+            super::equine::inherit(&mut me.random, first, second, position, offspring)
+        else {
             return;
         };
         Some(child)
@@ -6279,7 +6394,7 @@ pub(crate) fn apply_breed(
                 super::panda::Gene::from_id(i32::from(hidden)),
             )
         });
-        let mother = world.entity(partner).and_then(|entity| {
+        let mother = mate.as_ref().and_then(|entity| {
             entity.kind.mob().map(|mob| {
                 (
                     (mob.panda.main_gene, mob.panda.hidden_gene),
@@ -6336,8 +6451,15 @@ pub(crate) fn apply_breed(
         | super::MobType::Armadillo
         | super::MobType::Goat
         // `Strider.getBreedOffspring` 只是 `EntityTypes.STRIDER.create`，没有花纹可选。
+        // `Nautilus.getBreedOffspring` 也不取随机数，只在父亲驯服时把主人和驯服位交给幼崽。
         // `Strider.getBreedOffspring` is a bare `EntityTypes.STRIDER.create` with no variant.
-        | super::MobType::Strider => {}
+        // `Nautilus.getBreedOffspring` draws nothing either; it only hands a tame father's
+        // owner and tame flag to the baby.
+        | super::MobType::Strider
+        | super::MobType::Bee
+        | super::MobType::Camel
+        | super::MobType::Hoglin
+        | super::MobType::Nautilus => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
         // picks a parent.
@@ -6443,6 +6565,11 @@ pub(crate) fn apply_breed(
                 super::tame::set_tame(mob, true, true);
             }
         }
+        if kind == super::MobType::Nautilus && parent.tame.is_tame() {
+            // `setOwnerReference(getOwnerReference())` + `setTame(true, true)`。
+            mob.tame.owner = parent.tame.owner;
+            super::tame::set_tame(mob, true, true);
+        }
         set_age(me, mob, -24000);
         match lamb_color {
             Some(color) => super::sheep::set_color(mob, color),
@@ -6450,6 +6577,9 @@ pub(crate) fn apply_breed(
         }
         if let Some(brown) = calf_brown {
             mob.mooshroom.brown = brown;
+        }
+        if kind == super::MobType::Hoglin {
+            mob.persistence_required = true;
         }
         if let Some(variant) = axolotl_variant {
             mob.axolotl.variant = variant;
@@ -6476,12 +6606,13 @@ pub(crate) fn apply_breed(
         entity.y_rot = 0.0;
     });
     // `Animal.finalizeSpawnChildFromBreeding`：给求爱者发 BRED_ANIMALS，
-    // 三个实体分别是父亲、母亲、幼崽（种类相同）。
+    // 马和驴杂交时，三个实体的种类各不相同。
+    // Crossbreeding a horse with a donkey yields three distinct entity types.
     world.push_effect(crate::level::Effect::BredAnimals {
         father: kind.name(),
-        mother: kind.name(),
-        child: kind.name(),
-        lover,
+        mother: mate_kind.name(),
+        child: child_kind.name(),
+        lover: parent.love,
         position,
     });
     if mob_drops {
@@ -6531,9 +6662,37 @@ pub(crate) fn apply_push(
         });
         return;
     }
-    let Some((dx, dz)) = push_amount(target.position, me.position) else {
-        return;
-    };
+    if let Some((dx, dz)) = push_amount(target.position, me.position) {
+        push_pair(me, other, &target, (dx, dz), self_pushable, world);
+    }
+    // `AbstractCubeMob.push(entity)`：推开以后，被铁傀儡推到的史莱姆 / 岩浆怪对它 `dealDamage`。
+    // `AbstractCubeMob.push(entity)`: after the push, a slime or magma cube reached by an iron
+    // golem runs `dealDamage` on it.
+    if me
+        .kind
+        .mob()
+        .is_some_and(|mob| mob.mob_type == super::MobType::IronGolem)
+        && target
+            .kind
+            .mob()
+            .is_some_and(|mob| mob.mob_type.is_slime_like())
+    {
+        super::slime::pushed_by_golem(world, other, &target, me);
+    }
+}
+
+/// `Entity.push(Entity)` 推算出来以后的两半：对方能推就推开，自己能推就推回来。
+///
+/// The two halves of `Entity.push(Entity)` once the amount is known: push the other away
+/// when it is pushable and this one back when it is.
+fn push_pair(
+    me: &mut Entity,
+    other: crate::entity::EntityUid,
+    target: &Entity,
+    (dx, dz): (f64, f64),
+    self_pushable: bool,
+    world: &mut crate::world::World,
+) {
     // `Entity.push(Entity)` 推对方那一半要 `!isVehicle() && isPushable()`：有乘客的生物和船
     // 都不动。`Creaking.push` 不能动时直接返回，已经包在 `isPushable` 里。
     // The other's half of `Entity.push(Entity)` needs `!isVehicle() && isPushable()`: mobs and

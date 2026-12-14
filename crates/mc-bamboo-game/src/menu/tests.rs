@@ -218,6 +218,32 @@ fn opening_a_chest_sends_the_screen_then_the_content() {
     assert_eq!(fixture.entry(pos).open_count, 1);
 }
 
+/// `ChestBlock.isChestBlockedAt` 的 `isCatSittingOnChest`：箱子上方一格盒里有摆着坐姿的猫，
+/// 箱子打不开；猫站着时照常打开。
+///
+/// `isCatSittingOnChest`: a cat in the sitting pose in the box above the chest keeps it
+/// shut, while a standing cat does not.
+#[test]
+fn a_sitting_cat_keeps_the_chest_shut() {
+    for (sitting, opens) in [(true, false), (false, true)] {
+        let mut fixture = Fixture::new();
+        let pos = Fixture::chest_pos();
+        fixture.place(pos, blocks::CHEST);
+        let mut cat = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::Cat,
+            mc_bamboo_core::Vec3::new(0.5, f64::from(pos.y + 1), 0.5),
+        );
+        cat.with_mob(|_, mob| mob.tame.set_in_sitting_pose(sitting));
+        fixture.region.entities.spawn(cat);
+        fixture.open(pos);
+        assert_eq!(
+            fixture.region.menus.contains_key(&fixture.id),
+            opens,
+            "sitting {sitting}"
+        );
+    }
+}
+
 /// 打开箱子会排一个方块事件，同一 tick 的计划刻阶段把人数发给附近的人。
 #[test]
 fn opening_a_chest_sends_a_block_event() {

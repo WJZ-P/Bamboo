@@ -355,6 +355,10 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn locates_structures(&self) -> bool {
+        self.world_gen.generate_structures
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.players
             .get(&PlayerId(uid))
@@ -418,6 +422,12 @@ impl Level for RegionLevel<'_> {
             // 方块和命令的世界没有借连接，第一条效果也要排入移除。
             // Block and command worlds borrow no links, even for the first effect.
             effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
+        }
+    }
+
+    fn stick_arrow_in_player_now(&mut self, target: i32) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
+            player.arrows.add();
         }
     }
 
@@ -613,6 +623,16 @@ impl Level for RegionLevel<'_> {
         })
     }
 
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        for p in self.players.values() {
+            visit(
+                p.join_order,
+                p.position(),
+                p.game_mode == GameMode::Spectator,
+            );
+        }
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
         for view in self.players.views() {
             visit(view);
@@ -668,6 +688,12 @@ impl Level for RegionLevel<'_> {
     }
 
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
+    fn player_is_op(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.players
+            .get(&PlayerId(uid))
+            .is_some_and(|player| player.is_op)
+    }
+
     fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.players
             .get(&PlayerId(uid))
@@ -2128,7 +2154,7 @@ impl Level for RegionLevel<'_> {
     fn container_signal(&self, pos: BlockPos) -> i32 {
         let kind = crate::container::kind_in(&self.chunks, pos);
         if kind == Some(ContainerKind::Chest) {
-            match crate::container::chest_shape(&self.chunks, pos) {
+            match crate::container::chest_shape(&self.chunks, self.entities, pos) {
                 Err(()) => return 0,
                 Ok(None) => {}
                 Ok(Some(chest)) => {
@@ -2491,25 +2517,8 @@ impl Level for RegionLevel<'_> {
         // `Enderman.dropCustomDeathLoot`: the carried block's table is rolled with a fake
         // silk-touch diamond axe.
         if let Some(carried) = loot.carried {
-            let mut tool = mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
-            if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
-                tool.enchant(silk_touch, 1);
-            }
-            let at = mc_bamboo_core::BlockPos::containing(origin);
-            let view =
-                crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-            let block = mc_bamboo_loot::BlockDropParams {
-                state: carried,
-                pos: (at.x, at.y, at.z),
-                level: &view,
-                block_entity: None,
-                breaker: None,
-                tool: Some(tool),
-                explosion_radius: None,
-                luck: 0.0,
-            };
-            match mc_bamboo_loot::block_drops(
-                &block,
+            match params.carried_block_drops(
+                carried,
                 Some(self.loot_sequences),
                 self.random.source(),
             ) {

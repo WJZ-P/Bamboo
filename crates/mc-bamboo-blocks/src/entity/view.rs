@@ -99,6 +99,11 @@ pub trait BlockSource {
     /// not call `run`, and the driver uses the shared view.
     fn with_batch_source(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     fn facts(&self) -> ViewFacts;
+    /// 查询视图是否提供该区块，默认视图覆盖全域。
+    /// Whether this source supplies the chunk. Views cover all chunks by default.
+    fn chunk_loaded(&self, _chunk: ChunkPos) -> bool {
+        true
+    }
     /// 岛级的方块变更版本戳，默认 0（缓存不命中）。
     ///
     /// Island-level block-change stamp; 0 by default (the cache never hits).
@@ -228,6 +233,13 @@ pub trait BlockSource {
         _section_z: i32,
     ) -> bool {
         false
+    }
+
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
     }
 
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
@@ -643,11 +655,16 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         state.is_face_sturdy(face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_loaded(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         let facts = self.0.facts();
         (facts.min_y..=facts.max_y).contains(&pos.y)
             && (pos.x >> 4).abs() <= 2_097_061
             && (pos.z >> 4).abs() <= 2_097_061
+            && self.0.chunk_loaded(ChunkPos::new(pos.x >> 4, pos.z >> 4))
     }
 
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool {
@@ -798,6 +815,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn game_time(&self) -> i64 {
         self.0.facts().game_time
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.0.creaking_protector(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {

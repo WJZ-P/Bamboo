@@ -181,6 +181,26 @@ fn tnt_explosion_drop_decay_thins_the_drops() {
 }
 
 #[test]
+fn creaking_trail_reaches_distant_players_but_excludes_the_boundary() {
+    for (x, expected) in [(511.5, true), (512.5, false)] {
+        let (mut region, captures) = region_with(&[(1, Vec3::new(x, 64.5, 0.5))], true);
+        super::send_effects(
+            &mut region,
+            None,
+            &[mc_bamboo_blocks::Effect::TrailParticle {
+                forced: true,
+                position: Vec3::new(0.5, 64.5, 0.5),
+                target: Vec3::default(),
+                color: 6_250_335,
+                duration: 10,
+            }],
+        );
+        region.links.flush();
+        assert_eq!(!captures[0].0.lock().unwrap().is_empty(), expected);
+    }
+}
+
+#[test]
 fn particle_range_uses_the_center_of_the_players_block() {
     use mc_bamboo_blocks::Effect;
     use mc_bamboo_data::registries::particle_type;
@@ -210,6 +230,7 @@ fn particle_range_uses_the_center_of_the_players_block() {
                 count: 1,
             },
             Effect::TrailParticle {
+                forced: false,
                 position,
                 target: position,
                 color: 0,

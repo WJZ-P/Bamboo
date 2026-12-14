@@ -1172,3 +1172,73 @@ pub(super) fn projectile_motion(entity: &Entity, pitch: f32) -> [i64; 8] {
         i64::from(pitch.to_bits() as i32),
     ]
 }
+
+/// 蛙卵计划刻，含失去支撑的对照。 / Frogspawn ticks, including loss of support.
+#[derive(Debug, Deserialize)]
+pub(super) struct FrogspawnCase {
+    name: String,
+    seed: i64,
+    supported: bool,
+    after: i64,
+    sounds: Vec<i32>,
+    rows: Vec<[i64; 4]>,
+}
+
+impl FrogspawnCase {
+    pub(super) fn replay(&self, report: &mut Report) {
+        use mc_bamboo_data::blocks;
+        report.cases += 1;
+        report.steps += 1;
+        let mut level = EggCase::empty_level(FIRST_ID);
+        let pos = BlockPos::new(-3, 64, 5);
+        let spawn = BlockState(blocks::FROGSPAWN);
+        level.blocks.insert(pos, spawn);
+        let supported = self.supported && report.break_test.as_deref() != Some("frogspawn");
+        level.blocks.insert(
+            pos.below(),
+            BlockState(if supported {
+                blocks::WATER
+            } else {
+                blocks::STONE
+            }),
+        );
+        level.random = LevelRandom::new(self.seed);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        spawn.tick(&mut world, pos);
+        let sounds: Vec<_> = world
+            .into_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                mc_bamboo_blocks::Effect::Sound { sound, .. } => Some(sound),
+                _ => None,
+            })
+            .collect();
+        let mut rows = Vec::new();
+        for entity in level.entities.iter() {
+            if !entity
+                .kind
+                .mob()
+                .is_some_and(|mob| mob.mob_type == MobType::Tadpole && mob.persistence_required)
+            {
+                report.mismatch(format!(
+                    "frogspawn: {} expected a persistent tadpole",
+                    self.name
+                ));
+            }
+            rows.push([
+                entity.position.x.to_bits() as i64,
+                entity.position.y.to_bits() as i64,
+                entity.position.z.to_bits() as i64,
+                i64::from(entity.y_rot.to_bits() as i32),
+            ]);
+        }
+        let after = level.random.source().seed();
+        let state = level.block_state(pos);
+        if !state.is_air() || after != self.after || sounds != self.sounds || rows != self.rows {
+            report.mismatch(format!(
+                "frogspawn: official {self:?}, bamboo {state:?} {after} {sounds:?} {rows:?}"
+            ));
+        }
+    }
+}

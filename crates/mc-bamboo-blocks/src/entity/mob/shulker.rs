@@ -618,6 +618,19 @@ fn set_attach_face(me: &mut Entity, mob: &mut Mob, face: Direction) {
     sync_box(me, mob);
 }
 
+/// `Shulker.startRiding`：上船 / 矿车前先 `setAttachFace(DOWN)`，船上的潜影贝贴着下面。
+/// 别的实体什么都不做。
+///
+/// `Shulker.startRiding`: `setAttachFace(DOWN)` before boarding, so a shulker in a boat or
+/// minecart sits on its bottom face. Other entities are left alone.
+pub fn on_start_riding(entity: &mut Entity) {
+    entity.with_mob(|me, mob| {
+        if mob.mob_type == MobType::Shulker {
+            set_attach_face(me, mob, Direction::Down);
+        }
+    });
+}
+
 /// `Shulker.updatePeekAmount`：朝原始值的 1% 每刻走 0.05，变了返回真。
 ///
 /// `Shulker.updatePeekAmount`: step 0.05 per tick towards 1% of the raw value;
@@ -790,12 +803,12 @@ pub(crate) fn entity_can_stand_on_face(
     shape::is_face_full(&boxes, face)
 }
 
-/// `CollisionGetter.noCollision(this, box)`：没有方块碰撞，也没有别的硬碰撞实体
-/// （潜影贝、船）。世界边界那一项没建模：瞬移点已经先判过 `isWithinBounds`。
+/// `CollisionGetter.noCollision(this, box)`：没有方块碰撞、没有别的硬碰撞实体（潜影贝、船），
+/// 也不碰世界边界（`noBorderCollision`：潜影贝自己离边界够近时，边界形状不能和盒子重叠）。
 ///
-/// `CollisionGetter.noCollision(this, box)`: no block collision and no other hard
-/// collider (shulkers, boats). The world-border part is not modelled; teleport
-/// spots are checked with `isWithinBounds` first.
+/// `CollisionGetter.noCollision(this, box)`: no block collision, no other hard collider
+/// (shulkers, boats) and no world-border collision (`noBorderCollision`: when the shulker
+/// itself is close to the border, the border shape must not overlap the box).
 fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, shape: Aabb) -> bool {
     if !ctx
         .blocks()
@@ -810,6 +823,10 @@ fn no_collision(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, shape: Aabb) -> boo
         blocked |= bounds.intersects(area);
     });
     !blocked
+        && ctx
+            .blocks()
+            .world_border()
+            .no_border_collision(me.position.x, me.position.z, shape)
 }
 
 /// `CollisionGetter.noCollision(source, box)` 的实体部分：范围里别的硬碰撞实体
@@ -1075,19 +1092,23 @@ pub(crate) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         ) {
             return false;
         }
-        // `unRide()`：骑着东西的潜影贝很少见，这里只断开自己这一侧。
-        // `unRide()`: a riding shulker is rare; only its own side is cleared here.
-        if crate::entity::hooks::active(crate::entity::hooks::RIDE)
-            && let Some(v) = me.vehicle
-        {
-            crate::entity::hooks::ride_detached(
-                me,
-                mob.mob_type.entity_type(),
-                me.id,
-                v,
-                false,
-                crate::entity::hooks::RideReason::Other,
-            );
+        // `unRide()` → `stopRiding()`：自己这一侧当场断开（之后的 `setPos` 照不骑时钉回
+        // 方块中心），载具那一侧的名单和 `ENTITY_DISMOUNT` 交给 [`Command::LeaveVehicle`]。
+        // `unRide()` → `stopRiding()`: this side lets go at once (the `setPos` below then snaps
+        // to the block centre as for a non-rider); [`Command::LeaveVehicle`] drops it from the
+        // vehicle's list and posts `ENTITY_DISMOUNT`.
+        if let Some(v) = me.vehicle {
+            if crate::entity::hooks::active(crate::entity::hooks::RIDE) {
+                crate::entity::hooks::ride_detached(
+                    me,
+                    mob.mob_type.entity_type(),
+                    me.id,
+                    v,
+                    false,
+                    crate::entity::hooks::RideReason::Other,
+                );
+            }
+            ctx.emit(Command::LeaveVehicle { vehicle: v }, me);
         }
         crate::entity::riding::dismount(me, None);
         set_attach_face(me, mob, face);
@@ -1698,6 +1719,37 @@ mod tests {
         );
     }
 
+    /// `noCollision(shulker, box)` 的 `noBorderCollision`：边界 10 格宽（x、z 在 ±5 之间），
+    /// 潜影贝站在 x = 3.5 离边界够近，边界外那格的盒子算碰撞，边界里的不算；潜影贝离得远时
+    /// （边界放大到 200 格）不看边界。
+    ///
+    /// `noBorderCollision` in `noCollision(shulker, box)`: with a 10 block border (x and z
+    /// within ±5) and the shulker at x = 3.5, close to it, a box past the border collides while
+    /// one inside does not; far from the border (a 200 block border) it is ignored.
+    #[test]
+    fn teleport_spots_respect_the_world_border() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+
+        let check = |size: f64, cell_x: f64| {
+            let mut level = TestLevel::new();
+            let _ = level.border.set_size(size);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut shulker = Entity::by_mob_type(MobType::Shulker, Vec3::new(3.5, 65.0, 0.5));
+            shulker
+                .with_mob(|me, mob| {
+                    let ctx = PreciseCtx::new(&mut world, me.id);
+                    let cell =
+                        Aabb::new(cell_x, 65.0, 0.0, cell_x + 1.0, 66.0, 1.0).deflated(1.0e-6);
+                    no_collision(me, mob, &ctx, cell)
+                })
+                .expect("a shulker is a mob")
+        };
+        assert!(check(10.0, 3.0), "inside the border");
+        assert!(!check(10.0, 5.0), "past the border");
+        assert!(check(200.0, 5.0), "far from a large border");
+    }
+
     /// `HappyGhast.canBeCollidedWith`：成年快乐恶魂在静止计时里挡谁都挡；背着东西时只挡别的
     /// 快乐恶魂；幼年的不挡。
     ///
@@ -1793,6 +1845,65 @@ mod tests {
         let ctx = PreciseCtx::new(&mut world, boat);
         let met = boat_movement_colliders(&boat_entity, &ctx, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(met, vec![beside_box]);
+    }
+
+    /// `Shulker.startRiding` 先 `setAttachFace(DOWN)`：贴在墙上的潜影贝上船后贴面换成下面。
+    /// 骑着船瞬移时 `unRide()` 两边一起断开：船的乘客名单里没有它了，载具位置发
+    /// `ENTITY_DISMOUNT`，位置照不骑时钉在方块中心，不会被船拉回去。
+    ///
+    /// `Shulker.startRiding` calls `setAttachFace(DOWN)` first: a wall-attached shulker boarding
+    /// a boat ends up on its bottom face. A teleport while riding runs `unRide()` on both sides:
+    /// the boat's list loses it, `ENTITY_DISMOUNT` is posted at the vehicle and the position is
+    /// snapped to a block centre as for a non-rider, not pulled back by the boat.
+    #[test]
+    fn a_shulker_boards_on_its_bottom_face_and_teleports_off_the_boat() {
+        use crate::{BlockState, BlockTicks, World, level::LevelEntities, testing::TestLevel};
+
+        let mut level = TestLevel::new();
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(
+                    BlockPos::new(x, 63, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        level.enable_game_event_log();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        let mut shulker_entity = Entity::by_mob_type(MobType::Shulker, Vec3::new(0.5, 64.0, 0.5));
+        shulker_entity.with_mob(|me, mob| set_attach_face(me, mob, Direction::North));
+        let shulker = world.spawn_entity(shulker_entity);
+        assert!(world.start_riding(shulker, boat));
+        let face = world
+            .entity(shulker)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.shulker.attach_face));
+        assert_eq!(face, Some(Direction::Down));
+        drop(world);
+        let _ = level.take_game_event_log();
+        let mut me = level.take_entity(shulker).expect("shulker");
+        let mut world = World::new(&mut level, &mut ticks);
+        let moved = {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, shulker);
+            me.with_mob(|me, mob| teleport_somewhere(me, mob, &mut ctx))
+        };
+        assert_eq!(moved, Some(true));
+        assert_eq!(me.vehicle, None);
+        assert_eq!(snap(me.position), me.position);
+        let passengers = world.entity(boat).expect("boat").passengers.to_vec();
+        assert!(!passengers.contains(&shulker), "{passengers:?}");
+        drop(world);
+        let events: Vec<_> = level
+            .take_game_event_log()
+            .into_iter()
+            .map(|(event, _, _)| event)
+            .filter(|event| matches!(event, GameEvent::EntityDismount | GameEvent::Teleport))
+            .collect();
+        assert_eq!(events, [GameEvent::EntityDismount, GameEvent::Teleport]);
     }
 
     /// `setPos` 把任意坐标钉到方块中心，竖直方向四舍五入。

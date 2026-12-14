@@ -268,6 +268,7 @@ pub fn place_entities(
         let y_rot = rotated + delta;
         out.push(PlacedEntity {
             preceding_mobs: 0,
+            finalize: true,
             block_pos,
             x: pos.0,
             y: pos.1,
@@ -380,6 +381,8 @@ pub struct PlacedEntity {
     /// 放置该模板时，结构件代码已经直接放下的生物数量。两组共用区域随机源。
     /// Number of piece-created mobs preceding this template on the shared region source.
     pub preceding_mobs: usize,
+    /// 放置时是否初始化生物。 Whether placement calls finalizeSpawn.
+    pub finalize: bool,
     /// `transform(entityInfo.blockPos, mirror, rotation, pivot).offset(position)`，整数。
     /// 既用于包围盒判定，也是 `block_pos` 改写后的值。
     ///
@@ -739,6 +742,12 @@ pub fn normalize_block_entity_nbt(block_name: &str, tag: &Tag) -> Tag {
     };
     let mut out = Vec::with_capacity(entries.len());
     for (key, value) in entries {
+        if block_name.ends_with("_banner")
+            && key == "patterns"
+            && matches!(value, Tag::List(v) if v.is_empty())
+        {
+            continue;
+        }
         let next = if is_int_when_saved(block_name, key) {
             numeric_as_int(value)
         } else if is_sign_text(block_name, key) {

@@ -213,11 +213,9 @@ pub(super) fn goals(kind: MobType) -> GoalSelector {
             priority: 5,
             running: false,
             goal: Goal::FollowFlock {
-                // 官方在构造函数里从实体随机源抽 `200 + nextInt(200) % 20` 再折半；
-                // 那一刻实体还没有自己的种子，这里用折半后的中位数 100。
-                // Vanilla rolls `200 + nextInt(200) % 20` and halves it in the goal
-                // constructor, before the entity has its seed; use the halved median.
-                next_start: 100,
+                // 实体取得独立种子后由 finish_mob_random 补构造取数。
+                // finish_mob_random draws the initial delay once the entity has a seed.
+                next_start: 0,
                 time_to_recalc: 0,
             },
         });
@@ -243,10 +241,19 @@ pub(super) const fn max_school_size(kind: MobType) -> i32 {
 ///
 /// `AbstractSchoolingFish.isFollower()`: the leader is still around.
 pub(super) fn is_follower(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    let Some(leader) = mob.fish.leader.and_then(|uid| ctx.other(uid)) else {
-        return false;
-    };
-    !leader.removed && matches!(leader.kind, crate::entity::store::KindPublic::Mob(_))
+    leader_position(mob, ctx).is_some()
+}
+
+fn leader_position(mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
+    let mut position = None;
+    ctx.with_other(mob.fish.leader?, &mut |leader| {
+        if !leader.removed
+            && matches!(&leader.kind, crate::entity::store::KindPublic::Mob(other) if other.is_alive())
+        {
+            position = Some(leader.position);
+        }
+    });
+    position
 }
 
 /// `AbstractSchoolingFish.hasFollowers()`，以及 `canBeFollowed()` 的上限判断。
@@ -261,6 +268,21 @@ pub(super) fn has_followers(mob: &Mob) -> bool {
 /// `AbstractSchoolingFish.canBeFollowed()`.
 pub(crate) fn can_be_followed(mob: &crate::entity::mob::MobPublic) -> bool {
     mob.school_size > 1 && mob.school_size < max_school_size(mob.mob_type)
+}
+
+fn flock_delay(random: &mut crate::entity::JavaRandom) -> i32 {
+    reduced_tick_delay(200 + random.next_int_bounded(200) % 20)
+}
+
+/// 构造和重新搜索共用同一个倒计时分布。
+/// Construction and subsequent searches use the same countdown distribution.
+pub(crate) fn init_flock(mob: &mut Mob, random: &mut crate::entity::JavaRandom) {
+    for wrapped in &mut mob.goals.goals {
+        if let Goal::FollowFlock { next_start, .. } = &mut wrapped.goal {
+            *next_start = flock_delay(random);
+            break;
+        }
+    }
 }
 
 /// `FollowFlockLeaderGoal.canUse`：有跟随者就退出；自己是跟随者就直接跑；否则倒计时，
@@ -284,10 +306,14 @@ pub(super) fn flock_can_use(
         *next_start -= 1;
         return false;
     }
-    *next_start = reduced_tick_delay(200 + me.random.next_int_bounded(200) % 20);
+    *next_start = flock_delay(&mut me.random);
     let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
-    let mut leaders = Vec::new();
-    let mut followers = Vec::new();
+    let mut leader = None;
+    // addFollowers 先限制数量再剔除领头鱼，候选序列中要保留本刻正在执行的鱼。
+    // addFollowers limits the stream before excluding the leader. Include the ticking fish.
+    let mut candidates = [me.id; 8];
+    let mut count = 0;
+    let mut inserted = false;
     ctx.for_each_other_in(area, &mut |other| {
         if other.uid == me.id || other.removed {
             return;
@@ -298,20 +324,35 @@ pub(super) fn flock_can_use(
         if public.mob_type != mob.mob_type || !other.bounding_box().intersects(area) {
             return;
         }
-        if can_be_followed(public) {
-            leaders.push(other.uid);
+        if leader.is_none() && can_be_followed(public) {
+            leader = Some((other.uid, public.school_size));
         }
-        if public.fish_leader.is_none() {
-            followers.push(other.uid);
+        if public.fish_leader.is_none() && count < candidates.len() {
+            if !inserted && other.uid > me.id {
+                count += 1;
+                inserted = true;
+            }
+            if count < candidates.len() {
+                candidates[count] = other.uid;
+                count += 1;
+            }
         }
     });
-    let leader = leaders.first().copied().unwrap_or(me.id);
-    if leader == me.id {
-        // `addFollowers`：最多补到 `maxSchoolSize`，跳过自己。
-        let room = (max_school_size(mob.mob_type) - mob.fish.school_size).max(0) as usize;
-        for follower in followers.into_iter().take(room) {
-            ctx.emit(Command::SchoolFollow { leader, follower }, me);
+    if !inserted && count < candidates.len() {
+        count += 1;
+    }
+    let (leader, size) = leader.unwrap_or((me.id, mob.fish.school_size));
+    let room = (max_school_size(mob.mob_type) - size).max(0) as usize;
+    for &follower in &candidates[..count.min(room)] {
+        if follower == leader {
+            continue;
         }
+        if leader == me.id {
+            mob.fish.school_size += 1;
+        } else if follower == me.id {
+            mob.fish.leader = Some(leader);
+        }
+        ctx.emit(Command::SchoolFollow { leader, follower }, me);
     }
     is_follower(mob, ctx)
 }
@@ -320,13 +361,7 @@ pub(super) fn flock_can_use(
 ///
 /// `FollowFlockLeaderGoal.canContinueToUse`: still following and within eleven blocks.
 pub(super) fn flock_can_continue(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    if !is_follower(mob, ctx) {
-        return false;
-    }
-    let Some(leader) = mob.fish.leader.and_then(|uid| ctx.other(uid)) else {
-        return false;
-    };
-    me.position.distance_to_sqr(leader.position) <= 121.0
+    leader_position(mob, ctx).is_some_and(|pos| me.position.distance_to_sqr(pos) <= 121.0)
 }
 
 /// `FollowFlockLeaderGoal.tick`：每 `adjustedTickDelay(10)` 刻把路重新指向领头的。
@@ -344,15 +379,12 @@ pub(super) fn flock_tick(
         return;
     }
     *time_to_recalc = super::goals::reduced_tick_delay(10);
-    if !is_follower(mob, ctx) {
-        return;
-    }
-    let Some(leader) = mob.fish.leader.and_then(|uid| ctx.other(uid)) else {
+    let Some(leader) = leader_position(mob, ctx) else {
         return;
     };
     let nav = living::nav_mob(me, mob, ctx.blocks());
     mob.navigation
-        .move_to_entity(ctx.blocks(), &nav, leader.position, 1.0, 1);
+        .move_to_entity(ctx.blocks(), &nav, leader, 1.0, 1);
 }
 
 /// `FollowFlockLeaderGoal.stop`：`stopFollowing()`。
@@ -367,6 +399,27 @@ pub(super) fn flock_stop(mob: &mut Mob, ctx: &mut dyn EntityCtx, me: &mut Entity
             },
             me,
         );
+    }
+}
+
+/// 领头鱼偶尔检查附近是否还有同类，落单就重置群体大小。
+/// A school leader occasionally checks for nearby fish of its type and resets its size if alone.
+pub(super) fn tick_school(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+    if !has_followers(mob) || ctx.blocks().level_random_int(200) != 1 {
+        return;
+    }
+    let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
+    let mut alone = true;
+    ctx.for_each_other_in(area, &mut |other| {
+        if other.uid != me.id && !other.removed
+            && matches!(&other.kind, crate::entity::store::KindPublic::Mob(fish) if fish.mob_type == mob.mob_type)
+            && other.bounding_box().intersects(area)
+        {
+            alone = false;
+        }
+    });
+    if alone {
+        mob.fish.school_size = 1;
     }
 }
 
@@ -411,8 +464,7 @@ pub(super) fn travel_in_water(
     super::motion::move_living(me, mob, ctx, movement);
     me.delta = me.delta.scale(0.9);
     if mob.target.is_none() {
-        let delta = me.delta;
-        me.delta = Vec3::new(delta.x, delta.y - 0.005, delta.z);
+        me.delta = me.delta.add(Vec3::new(0.0, -0.005, 0.0));
     }
 }
 

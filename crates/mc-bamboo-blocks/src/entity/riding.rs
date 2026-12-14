@@ -96,6 +96,42 @@ pub fn accepts_passengers(kind: i32) -> bool {
     )
 }
 
+/// `AbstractHorse.addPassenger` 读的载具视角：`getViewYRot(0)` 是
+/// `rotLerp(0, yHeadRotO, yHeadRot)`，`getViewXRot(0)` 是 `lerp(0, xRotO, xRot)`。只有马科
+/// （马、驴、骡、羊驼、骆驼、骷髅马、僵尸马）覆写了 `addPassenger`，别的载具返回 `None`。
+///
+/// The vehicle view read by `AbstractHorse.addPassenger`: `getViewYRot(0)` is
+/// `rotLerp(0, yHeadRotO, yHeadRot)` and `getViewXRot(0)` is `lerp(0, xRotO, xRot)`. Only the
+/// horse family overrides `addPassenger`; other vehicles give `None`.
+pub fn horse_mount_view(vehicle: &Entity) -> Option<(f32, f32)> {
+    let mob = vehicle.kind.mob()?;
+    if !mob.mob_type.is_equine() {
+        return None;
+    }
+    let y = mob.y_head_rot_o + 0.0 * mth::wrap_degrees(mob.y_head_rot - mob.y_head_rot_o);
+    let x = mob.x_rot_o + 0.0 * (mob.x_rot - mob.x_rot_o);
+    Some((y, x))
+}
+
+/// `Entity.absSnapRotationTo(yRot, xRot)`：`setYRot(yRot % 360)`、
+/// `setXRot(clamp(xRot, -90, 90) % 360)`，旧朝向跟着一起改。
+///
+/// `Entity.absSnapRotationTo(yRot, xRot)`: `setYRot(yRot % 360)` and
+/// `setXRot(clamp(xRot, -90, 90) % 360)`, with the old rotation following.
+pub fn abs_snap_rotation_to(me: &mut Entity, y_rot: f32, x_rot: f32) {
+    let y_rot = y_rot % 360.0;
+    let x_rot = x_rot.clamp(-90.0, 90.0) % 360.0;
+    if !y_rot.is_finite() || !x_rot.is_finite() {
+        return;
+    }
+    me.y_rot = y_rot;
+    if let Some(mob) = me.kind.mob_mut() {
+        mob.x_rot = x_rot;
+        mob.y_rot_o = y_rot;
+        mob.x_rot_o = x_rot;
+    }
+}
+
 /// 官方 `Entity.addPassenger`：调用方负责保证 `passenger.vehicle` 已经先设成
 /// `Some(vehicle)`（官方的前提），这里只把它挂进载具的乘客名单。服务端上「新乘客是
 /// 玩家、第一位乘客不是玩家」时插到 0 号，否则追加；玩家 ID 都小于
@@ -205,6 +241,7 @@ fn passenger_attachment(vehicle: &EntityPublic, index: usize) -> Vec3 {
         // JSON 双精度字面量，有的是 f32 算出来的（0.765 是 0.7649999856948853）。
         // Values are the exact bits registered in vanilla `EntityTypes`: some are
         // JSON doubles, some came out of f32 math (0.765 is 0.7649999856948853).
+        MobType::Ravager => (0.0, 2.2625, -0.0625),
         MobType::Spider => (0.0, 0.7649999856948853, 0.0),
         MobType::Chicken => (0.0, 0.7, -0.1),
         MobType::Cow | MobType::Mooshroom => (0.0, 1.368749976158142, 0.0),
@@ -325,7 +362,7 @@ fn vehicle_attachment(passenger: &EntityPublic) -> Vec3 {
         MobType::Piglin if mob.baby => 0.1875_f32,
         // `EntityTypes.ZOMBIFIED_PIGLIN` / `PIGLIN` / `PIGLIN_BRUTE.ridingOffset(-0.7F)`。
         MobType::ZombifiedPiglin | MobType::Piglin | MobType::PiglinBrute => 0.7_f32,
-        MobType::Pillager => 0.6_f32,
+        MobType::Pillager | MobType::Vindicator | MobType::Evoker => 0.6_f32,
         MobType::Phantom => 0.125_f32,
         _ => 0.0,
     };
@@ -663,19 +700,24 @@ pub(crate) fn apply_vehicle_look(vehicle: &mut Entity, target_eye: Vec3) {
 /// 官方 `AbstractSkeleton.rideTick()` / `Drowned.rideTick()` 显式这么抄
 /// （`super.rideTick()` 后 `if (getControlledVehicle() instanceof PathfinderMob)
 /// this.yBodyRot = vehicle.yBodyRot`）；对拍里蜘蛛骑士（骷髅）和鸡骑士（幼年僵尸）
-/// 都要求这个结果，所以对所有控制乘客统一处理。`getControlledVehicle()` 要求
+/// 都要求这个结果。`getControlledVehicle()` 要求
 /// `vehicle.getControllingPassenger() == this`，正好是 [`controls_vehicle`]。
 ///
 /// A controlling rider's `yBodyRot` matches the vehicle's: when the vehicle
 /// turns the rider's body snaps to the same angle and the head is then clamped
 /// to the body. `AbstractSkeleton.rideTick` / `Drowned.rideTick` do this
 /// explicitly; the oracle requires the same result for both the spider jockey
-/// (skeleton) and the chicken jockey (baby zombie), so it is applied to every
-/// controlling rider here.
+/// (skeleton) and the chicken jockey (baby zombie).
 pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     let (Some(rider_mob), Some(vehicle_mob)) = (rider.kind.mob_mut(), vehicle.kind.mob()) else {
         return;
     };
+    // AbstractHorse.positionRider 会同步所有活体乘客，包括骆驼的后座。
+    // AbstractHorse.positionRider aligns every living passenger, including a camel's rear rider.
+    if vehicle_mob.mob_type.is_equine() {
+        rider_mob.y_body_rot = vehicle_mob.y_body_rot;
+        return;
+    }
     // 炽足兽没有 `Chicken` 那样的 `positionRider` 覆写：只有骷髅一支和溺尸自己的
     // `rideTick` 会抄它的身体朝向（小炽足兽骑手保留自己的）。
     // The strider has no `positionRider` override like `Chicken`'s: only skeletons'
@@ -685,10 +727,9 @@ pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     {
         return;
     }
-    // 猪灵一系没有覆写 `rideTick`，骑疣猪兽（或叠在别的猪灵上）时保留自己的身体朝向。
-    // The piglin family has no `rideTick` override and keeps its own body yaw on a hoglin
-    // (or stacked on another piglin).
-    if super::mob::piglin::is_piglin(rider_mob.mob_type) {
+    // 猪灵和袭击骑手都沿用 LivingEntity.rideTick，保留自己的身体朝向。
+    // Piglins and raid riders inherit LivingEntity.rideTick and keep their own body yaw.
+    if super::mob::piglin::is_piglin(rider_mob.mob_type) || rider_mob.mob_type.is_raider() {
         return;
     }
     if controls_vehicle(

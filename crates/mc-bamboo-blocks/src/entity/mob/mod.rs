@@ -121,6 +121,7 @@ pub mod squid;
 pub mod stray;
 pub mod strider;
 pub mod sulfur_cube;
+pub mod swing;
 pub mod tadpole;
 pub mod tame;
 pub mod throttle;
@@ -1368,6 +1369,7 @@ impl MobType {
             && !matches!(
                 self,
                 Self::Bat
+                    | Self::Allay
                     | Self::Phantom
                     | Self::IronGolem
                     | Self::SnowGolem
@@ -1495,8 +1497,6 @@ impl MobType {
                     // `Guardian.getMovementEmission()` = `EVENTS`.
                     | Self::Guardian
                     | Self::ElderGuardian
-                    | Self::Nautilus
-                    | Self::ZombieNautilus
             )
     }
 
@@ -1770,16 +1770,11 @@ impl MobType {
         // `Guardian.getAmbientSoundInterval()` = 160.
         if matches!(self, Self::Guardian | Self::ElderGuardian) {
             160
-        } else if matches!(self, Self::Nautilus | Self::Allay) {
-            // `Mob.getAmbientSoundInterval()` 的缺省 80：鹦鹉螺和悦灵都是
-            // `PathfinderMob`，没有覆写这个方法（悦灵不是 `Animal`，不吃 120）。
-            // `Mob.getAmbientSoundInterval()`'s default 80: nautiluses and allays are
-            // `PathfinderMob`s that do not override it (allays are not `Animal`s, so 120).
+        } else if matches!(self, Self::Allay) {
             80
-        } else if matches!(self, Self::Hoglin) {
-            // 疣猪兽是 `Animal`：`Animal.getAmbientSoundInterval()` 的 120，虽然它也是 `Enemy`。
-            // Hoglins are `Animal`s: `Animal.getAmbientSoundInterval()`'s 120, though they
-            // are also `Enemy`.
+        } else if matches!(self, Self::Hoglin | Self::Nautilus | Self::ZombieNautilus) {
+            // 这些物种继承 Animal 的叫声间隔，包括敌对的僵尸鹦鹉螺。
+            // These species inherit the Animal interval, including hostile zombie nautiluses.
             120
         } else if matches!(self, Self::Ocelot) {
             900
@@ -3391,6 +3386,9 @@ pub struct DamageSource {
     /// Whether the attacker of `Zombie.killedEntity` is a zombie. Callers fill it
     /// for external damage sources (arrows, players, commands).
     pub attacker_is_zombie: bool,
+    /// 僵尸感染村民时，事件 1026 看攻击者的静音标志。
+    /// The attacking zombie's silence controls infection event 1026.
+    pub zombie_silent: bool,
     /// `getEntity()` 是不是 `LivingEntity`。几乎所有带造成者的伤害都是；下落方块
     /// 是例外：它自己既是直接实体又是造成者（`DamageSources.source(type, entity)`），
     /// 受害者不能把它记成 `lastHurtByMob`。
@@ -3500,6 +3498,7 @@ impl DamageSource {
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
@@ -3645,6 +3644,7 @@ impl DamageSource {
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
@@ -3835,6 +3835,11 @@ pub struct Mob {
     /// `activeEffects`. Relative countdowns only; moved with the entity row.
     pub effects: EffectMap,
     pub attributes: Attributes,
+    /// 身上插着的箭（`DATA_ARROW_COUNT_ID`）及其移除计时，和蜂针同一套计时。
+    ///
+    /// Arrows stuck in the body (`DATA_ARROW_COUNT_ID`) and their removal timer, timed like
+    /// the stingers.
+    pub arrows: bee::Stingers,
     /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
     pub stingers: bee::Stingers,
     pub health: f32,
@@ -4220,7 +4225,8 @@ pub struct Mob {
     pub knockback_sync: bool,
     /// `hurtMarked`：速度要强制同步一次。
     pub hurt_marked: bool,
-    /// 这一刻 `BreedGoal` 决定生小牛；`living::tick` 在把 `kind` 放回实体之后落地。
+    /// 目标选择器跑完后在同一刻处理的繁殖对象。
+    /// Breeding partner to process after the goal selector in this tick.
     pub pending_breed: Option<EntityUid>,
     /// 这一刻刚被 `ejectPassengers` 甩下来的乘客，供同一刻的 `push_entities` 跳过
     /// （官方甩人时同步把骑手挪到载具旁边，Bamboo 的 `riding::tick` 在实体阶段后才挪）。
@@ -4341,6 +4347,8 @@ pub struct Mob {
     pub armor_stand: armor_stand::ArmorStand,
     /// 人偶共享的外观快照。 / Shared mannequin appearance snapshot.
     pub mannequin: Option<std::sync::Arc<mannequin::Mannequin>>,
+    /// `LivingEntity.swingState`：正在挥的那一下。 / The swing in progress.
+    pub swing: swing::SwingState,
 }
 
 /// 要发给客户端的一次生物事件。
@@ -4363,6 +4371,11 @@ pub enum MobEvent {
     LeashLink { holder: Option<EntityUid> },
     /// 别的 `broadcastEntityEvent`：装备坏掉（47–52）、主副手互换（55）。
     EntityEvent { event: u8 },
+    /// `LivingEntity.swing(hand, animation, false)`：`sendToTrackingPlayers` 一个
+    /// `swing_animation`。
+    ///
+    /// `LivingEntity.swing(hand, animation, false)`: broadcast one `swing_animation`.
+    Swing(swing::SwingDescription),
     /// `broadcastDamageEvent`：受了一次完整的伤害。
     Damage {
         kind: DamageKind,
@@ -4415,6 +4428,21 @@ pub enum MobEvent {
         position: Vec3,
         offset: Vec3,
         speed: f32,
+        count: i32,
+    },
+    /// 三个轴各带速度、`ALTERNATIVE_WITH_SPEED` 随机化的粒子：
+    /// `sendParticles(particle, x, y, z, count, dx, dy, dz, xSpeed, ySpeed, zSpeed,
+    /// ALTERNATIVE_WITH_SPEED)`。`spell` 是 `SpellParticleOption` 的颜色和强度，简单粒子为
+    /// `None`。
+    ///
+    /// A particle with per-axis speeds and `ALTERNATIVE_WITH_SPEED` randomization. `spell` is
+    /// the colour and power of a `SpellParticleOption`; `None` for simple particles.
+    AlternativeParticles {
+        particle: i32,
+        spell: Option<(i32, f32)>,
+        position: Vec3,
+        offset: Vec3,
+        speed: [f32; 3],
         count: i32,
     },
     /// 细雪里的雪花粒子（`PowderSnowBlock.entityInside`），发给所在方块中心离粒子不到 32 格的
@@ -4482,7 +4510,6 @@ impl Mob {
     }
 }
 
-/// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
     pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
         if !crate::entity::hooks::active(crate::entity::hooks::TARGET)
@@ -4730,7 +4757,7 @@ impl Mob {
             // alongside the brain.
             MobType::Tadpole => fish::goals(mob_type),
             MobType::Phantom => phantom::goals(),
-            MobType::ZombieHorse => GoalSelector::default(),
+            MobType::ZombieHorse => equine::goals(mob_type, &mut navigation),
             MobType::SkeletonHorse => {
                 // `AbstractHorse.registerGoals` 的公共表 + `SkeletonHorse.addBehaviourGoals` 空覆写；
                 // `setTrap` 再把 `SkeletonTrapGoal` 挂上。
@@ -4853,12 +4880,7 @@ impl Mob {
             }
             MobType::ZombifiedPiglin => zombified_piglin::targets(),
             MobType::Slime | MobType::MagmaCube => slime::targets(),
-            MobType::SulfurCube => GoalSelector::default(),
-            MobType::Creaking => GoalSelector::from_goals(vec![goals::WrappedGoal {
-                priority: 1,
-                goal: goals::Goal::nearest_target(goals::TargetType::Player),
-                running: false,
-            }]),
+            MobType::SulfurCube | MobType::Creaking => GoalSelector::default(),
             MobType::Drowned => drowned::targets(),
             MobType::Witch => witch::targets(),
             MobType::Phantom => phantom::target_goals(),
@@ -4922,6 +4944,7 @@ impl Mob {
             passthrough: Vec::new(),
             effects: EffectMap::new(),
             attributes,
+            arrows: bee::Stingers::default(),
             stingers: bee::Stingers::default(),
             health,
             dead: false,
@@ -5023,7 +5046,9 @@ impl Mob {
                 MobType::Tadpole => fish::malus(),
                 // 蝙蝠直接继承 `Mob`，没有 `Animal` 的两项覆盖。
                 // Bats extend `Mob` directly, without the two `Animal` overrides.
-                MobType::Bat | MobType::Phantom | MobType::Ghast => Malus::monster(),
+                MobType::Bat | MobType::Phantom | MobType::Ghast | MobType::Creaking => {
+                    Malus::monster()
+                }
                 MobType::CopperGolem => {
                     // `CopperGolem` 构造函数的三项寻路代价。
                     // The three pathfinding maluses from the `CopperGolem` constructor.
@@ -5187,6 +5212,7 @@ impl Mob {
                 .then(|| Box::new(skeleton_horse::SkeletonHorseState::default())),
             armor_stand: armor_stand::ArmorStand::default(),
             mannequin: (mob_type == MobType::Mannequin).then(Default::default),
+            swing: swing::SwingState::default(),
         };
         if mob_type == MobType::Villager {
             // `Villager` 构造函数末尾的 `setCanPickUpLoot(true)`。
@@ -5579,12 +5605,9 @@ impl Mob {
         }
     }
 
-    /// `Entity.getControllingPassenger()`：上鞍的载具由第一位乘客控制。
-    /// 官方的马、猪和骆驼都是这一条；羊驼没有鞍位，所以永远不由玩家控制。
-    ///
-    /// `Entity.getControllingPassenger()`: a saddled vehicle is controlled by its
-    /// first passenger. Vanilla horses, pigs and camels follow this rule; llamas
-    /// have no saddle slot, so a player never controls one.
+    /// 只按坐骑状态筛选第一位乘客，猪和炽足兽还须检查玩家手里的钓竿。
+    /// Filter the first passenger by mount state. Pigs and striders also require
+    /// the steering item in one of the player's hands.
     pub fn controlling_passenger(&self, first: Option<EntityUid>) -> Option<EntityUid> {
         if self.mob_type == MobType::HappyGhast {
             // `HappyGhast.getControllingPassenger`：穿了挽具、不在悬停超时、
@@ -5666,6 +5689,8 @@ pub struct MobPublic {
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
     pub attributes: Attributes,
+    /// 身上插着的箭数元数据。 / Stuck arrow count for metadata.
+    pub arrow_count: i32,
     /// 活体蜂针元数据。 / Embedded stinger count for metadata.
     pub stinger_count: i32,
     pub health: f32,
@@ -6048,6 +6073,13 @@ pub struct MobPublic {
     ///
     /// `Mob.getLastHurtByMobTimestamp()`, likewise.
     pub last_hurt_by_mob_timestamp: i32,
+    /// `lastDamageSource.getEntity()` 是玩家时，那名玩家和 `lastDamageStamp`。
+    /// `getLastDamageSource()` 只认 40 刻内的；美西螈的 `onStopAttacking` 读它。
+    ///
+    /// The player behind `lastDamageSource.getEntity()`, with `lastDamageStamp`.
+    /// `getLastDamageSource()` only honours the last 40 ticks; read by the axolotl's
+    /// `onStopAttacking`.
+    pub last_damage_player: Option<(EntityUid, i64)>,
     /// `Hoglin.canBeHunted()`：成年且没有 `CannotBeHunted`。猪灵的
     /// `PiglinSpecificSensor` / `StartHuntingHoglin` 读它；别的生物恒假。
     ///
@@ -6100,6 +6132,15 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
     })
 }
 
+/// [`MobPublic::last_damage_player`] 的取值。 / The value of [`MobPublic::last_damage_player`].
+fn last_damage_player(mob: &Mob) -> Option<(EntityUid, i64)> {
+    let source = mob.last_damage_source.as_ref()?;
+    if !source.attacker_is_player {
+        return None;
+    }
+    Some((source.attacker?, mob.last_damage_stamp))
+}
+
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool, passengers: &[EntityUid]) -> Self {
         Self {
@@ -6115,6 +6156,7 @@ impl MobPublic {
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
             attributes: mob.attributes.clone(),
+            arrow_count: mob.arrows.count,
             stinger_count: mob.stingers.count,
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6281,6 +6323,7 @@ impl MobPublic {
             shulker: mob.shulker.public(),
             last_hurt_by_mob: mob.last_hurt_by_mob,
             last_hurt_by_mob_timestamp: mob.last_hurt_by_mob_timestamp,
+            last_damage_player: last_damage_player(mob),
             hoglin_can_be_hunted: hoglin::can_be_hunted(mob),
             hoglin_immune_to_zombification: mob.hoglin.immune_to_zombification,
             blaze_flags: mob.blaze.flags(),
@@ -6319,6 +6362,7 @@ impl MobPublic {
                 "attributes mutated without bumping generation"
             );
         }
+        self.arrow_count = mob.arrows.count;
         self.stinger_count = mob.stingers.count;
         self.health = mob.health;
         let effects_gen = mob.effects.generation();
@@ -6519,6 +6563,7 @@ impl MobPublic {
         self.shulker = mob.shulker.public();
         self.last_hurt_by_mob = mob.last_hurt_by_mob;
         self.last_hurt_by_mob_timestamp = mob.last_hurt_by_mob_timestamp;
+        self.last_damage_player = last_damage_player(mob);
         self.hoglin_can_be_hunted = hoglin::can_be_hunted(mob);
         self.hoglin_immune_to_zombification = mob.hoglin.immune_to_zombification;
         self.blaze_flags = mob.blaze.flags();

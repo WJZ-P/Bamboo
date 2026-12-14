@@ -911,10 +911,9 @@ pub(super) fn travel_tick(
 fn has_chunks_around(view: &dyn BlockView, next: Vec3) -> bool {
     let xc = next.x.floor() as i32;
     let zc = next.z.floor() as i32;
-    let y = view.min_y();
     ((xc - 34) >> 4..=(xc + 34) >> 4).all(|cx| {
         ((zc - 34) >> 4..=(zc + 34) >> 4)
-            .all(|cz| view.is_loaded(BlockPos::new(cx << 4, y, cz << 4)))
+            .all(|cz| view.has_chunk(mc_bamboo_core::ChunkPos::new(cx, cz)))
     })
 }
 

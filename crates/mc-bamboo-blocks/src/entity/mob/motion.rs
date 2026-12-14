@@ -531,9 +531,7 @@ fn movement_emission(
             // `waterSwimSound` → `playSwimSound`: the volume follows the speed and the
             // pitch draws two `nextFloat`s.
             if sounds {
-                let rider = mob
-                    .controlling_passenger(me.passengers.first().copied())
-                    .and_then(|id| ctx.player(id));
+                let rider = living::controlling_player(me, mob, ctx);
                 let (delta, gain) = rider.map_or((me.delta, 0.35), |p| (p.delta, 0.4));
                 let weight = f64::from(0.2_f32);
                 let speed =
@@ -549,7 +547,20 @@ fn movement_emission(
                 let first = me.random.next_float();
                 let second = me.random.next_float();
                 let pitch = 1.0 + (first - second) * 0.4;
-                super::living::play_sound(me, mob, mob.mob_type.swim_sound(), volume, pitch);
+                // `Nautilus.getSwimSound` 分幼年，`ZombieNautilus.getSwimSound` 只有一种。
+                // `Nautilus.getSwimSound` depends on age; `ZombieNautilus.getSwimSound` has one.
+                let sound = match mob.mob_type {
+                    kind @ (super::MobType::Nautilus | super::MobType::ZombieNautilus) => {
+                        super::nautilus::voice(
+                            kind,
+                            mob.is_baby(),
+                            true,
+                            super::nautilus::Voice::Swim,
+                        )
+                    }
+                    kind => kind.swim_sound(),
+                };
+                super::living::play_sound(me, mob, sound, volume, pitch);
             }
         }
     } else if on_state.is_air() {
@@ -678,7 +689,15 @@ fn step_effects(
         let sounds = state.sound_type();
         let name = mc_bamboo_data::sounds::SOUND_EVENTS[usize::from(sounds.step_sound)].name;
         super::living::play_sound(me, mob, name, sounds.volume * 0.15, sounds.pitch);
-    } else if play_sound && !mob.mob_type.is_water_animal() && mob.mob_type != super::MobType::Bee {
+    } else if play_sound
+        && !mob.mob_type.is_water_animal()
+        && !matches!(
+            mob.mob_type,
+            // `AbstractNautilus.playStepSound` 是空实现，但这一步仍算「踩过」。
+            // `AbstractNautilus.playStepSound` is empty yet the step still counts.
+            super::MobType::Bee | super::MobType::Nautilus | super::MobType::ZombieNautilus
+        )
+    {
         // `AbstractCow.playStepSound`：`playSound(stepSound, 0.15F, 1.0F)`。
         // 马科按自己的 `playStepSound`（方块声音类型、奔跑步声）走。
         // 苦力怕和末影人走 `Entity.playStepSound`（方块 `SoundType` 的脚步声）。
@@ -1117,9 +1136,7 @@ fn bubble_column_inside(
     down: bool,
 ) {
     let above = crate::entity::bubble_column::open_above(ctx.blocks(), pos);
-    let simulates = !mob
-        .controlling_passenger(me.passengers.first().copied())
-        .is_some_and(|rider| rider < crate::entity::FIRST_ENTITY_ID);
+    let simulates = living::controlling_player(me, mob, ctx).is_none();
     if simulates {
         me.delta = crate::entity::bubble_column::entity_speed(me.delta, down, above);
     }
@@ -1681,9 +1698,7 @@ pub(crate) fn play_mob_splash_sound(me: &mut Entity, mob: &mut Mob, splash: Spla
 pub(crate) fn splash_controller(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let &first = me.passengers.first()?;
     if first < crate::entity::FIRST_ENTITY_ID {
-        return mob
-            .controlling_passenger(Some(first))
-            .map(|_| rider_delta(ctx, first));
+        return living::controlling_player(me, mob, ctx).map(|rider| rider.delta);
     }
     if mob.no_ai {
         return None;
@@ -2146,6 +2161,81 @@ mod tests {
         for (flake, position) in flakes {
             assert_eq!(flake.position, Vec3::new(position.x, 65.0, position.z));
             assert!(flake.x_speed.abs() <= 0.083_333_336 && flake.z_speed.abs() <= 0.083_333_336);
+        }
+    }
+
+    #[test]
+    fn steering_item_switches_between_mount_ai_and_ridden_travel() {
+        use super::super::{MobType, goals, throttle::test_player};
+        use crate::entity::ctx::ThrottlePlan;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        let position = Vec3::new(0.5, 64., 0.5);
+        for (kind, stick, wrong) in [
+            (
+                MobType::Pig,
+                items::CARROT_ON_A_STICK,
+                items::WARPED_FUNGUS_ON_A_STICK,
+            ),
+            (
+                MobType::Strider,
+                items::WARPED_FUNGUS_ON_A_STICK,
+                items::CARROT_ON_A_STICK,
+            ),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut rider = test_player(7, position);
+            rider.yaw = 90.;
+            rider.pitch = 30.;
+            rider.delta = Vec3::new(0.25, 0., 0.);
+            level.players.push(rider);
+            let mut mount = Entity::by_mob_type(kind, position);
+            mount.passengers = vec![7].into();
+            let mob = mount.kind.mob_mut().unwrap();
+            mob.equipment
+                .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+            mob.pig_steering.boosting = true;
+            mob.pig_steering.boost_time_total = 140;
+            let mut boosts = 0;
+            for (main, off, controlled) in [
+                (0, 0, false),
+                (stick, 0, true),
+                (wrong, 0, false),
+                (wrong, stick, true),
+                (0, 0, false),
+            ] {
+                level.players[0].main_hand = main;
+                level.players[0].off_hand = off;
+                let mut world = World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, mount.id);
+                let mob = mount.kind.mob().unwrap();
+                assert_eq!(
+                    goals::has_controlling_passenger(&mount, mob, &ctx),
+                    controlled,
+                    "{kind:?} {main}/{off}"
+                );
+                assert_eq!(
+                    splash_controller(&mount, mob, &ctx),
+                    controlled.then_some(rider.delta)
+                );
+                mount.delta = Vec3::new(0.25, 0., 0.);
+                let x = mount.position.x;
+                living::tick(&mut mount, &mut ctx, ThrottlePlan::FULL);
+                boosts += i32::from(controlled);
+                let mob = mount.kind.mob().unwrap();
+                assert_eq!(mob.pig_steering.boost_time, boosts);
+                if controlled {
+                    assert_eq!(mount.y_rot, 90.);
+                    assert_eq!(mob.x_rot, 15.);
+                    assert_eq!(mount.delta, Vec3::default());
+                    assert_eq!(x, mount.position.x);
+                } else {
+                    assert_ne!(x, mount.position.x);
+                    assert!(mob.no_action_time > 0);
+                }
+            }
         }
     }
 

@@ -70,6 +70,7 @@ pub mod diagnostics;
 mod dimension_change;
 mod director_host;
 mod director_thread;
+mod dolphin_treasure;
 #[doc(hidden)]
 pub mod dragon_fight;
 mod drops;

@@ -194,12 +194,39 @@ pub(crate) fn constructor_move_y_rot(y_rot: f32) -> f32 {
 /// size really changes: yaw and body yaw snap to the head yaw, and `nextInt(20)` is drawn in
 /// water, see [`resized_in_water`].
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
-    // 生成、分裂、读档走这里，实体还没进过水；读档数据改大小时在水里掷中的溅水只取数、不放。
-    // 放溅水的只有长大那条路（[`resize`]）。
-    // Spawning, splitting and loading come here before the entity has touched water; a splash
-    // rolled while loaded data resizes a mob in water is drawn but not played. Only growing up
-    // ([`resize`]) plays one.
-    let _ = resize(me, mob, size, update_health);
+    if let Some(splash) = resize(me, mob, size, update_health) {
+        super::motion::play_mob_splash_sound(me, mob, splash);
+    }
+}
+
+/// 实体数据写回时恢复存档不含的水接触和随机源。返回是否还要在写回后发溅水事件。
+///
+/// Restore water contact and random state omitted from saved data. The caller posts
+/// the splash event after replacing the entity if the size update triggered a splash.
+pub fn restore_live_resize(live: &Entity, rebuilt: &mut Entity) -> bool {
+    let Some(before) = live.kind.mob().filter(|mob| mob.mob_type.is_cube_mob()) else {
+        return false;
+    };
+    rebuilt.random = live.random;
+    rebuilt.first_tick = live.first_tick;
+    rebuilt.in_water = live.in_water;
+    if !live.in_water {
+        return false;
+    }
+    rebuilt
+        .with_mob(|me, mob| {
+            // 存档的属性和血量已经覆盖 setSize 的结果，不能再次改它们。
+            // Saved attributes and health already override setSize. Leave them intact.
+            if before.cube.size != mob.cube.size
+                && let Some(splash) = resized_in_water(me, mob)
+            {
+                super::motion::play_mob_splash_sound(me, mob, splash);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.
@@ -716,6 +743,83 @@ pub fn player_touch(world: &mut World, slime: EntityUid, player: EntityUid) -> b
     hurt
 }
 
+/// `AbstractCubeMob.push(entity)` 的铁傀儡分支：铁傀儡的 `pushEntities` 推到史莱姆 / 岩浆怪时，
+/// 后者在照常被推开之后对铁傀儡 `dealDamage`：能造成伤害、活着、`doTeamsAllowDamage`、
+/// 在近战范围里、看得见，才用 `mobAttack(slime)` 打攻击力那么多；打中了放攻击音效。
+/// 铁傀儡这一刻正在 tick，伤害走它自己的受伤入口；它身上的护甲附魔回调（荆棘）没有接。
+///
+/// The iron golem branch of `AbstractCubeMob.push(entity)`: when an iron golem's
+/// `pushEntities` reaches a slime or magma cube, the cube, after being pushed as usual,
+/// runs `dealDamage` on the golem: able to deal damage, alive, `doTeamsAllowDamage`, in melee
+/// range and in sight, then `mobAttack(slime)` for its attack damage and the attack sound on
+/// a hit. The golem is mid-tick, so the hit goes through its own hurt path; post-attack
+/// callbacks of armour worn by the golem (Thorns) are not wired.
+pub(crate) fn pushed_by_golem(
+    world: &mut World,
+    slime_uid: EntityUid,
+    slime: &Entity,
+    golem: &mut Entity,
+) {
+    let Some(mob) = slime.kind.mob() else {
+        return;
+    };
+    if !mob.mob_type.is_slime_like()
+        || !can_deal_damage(mob)
+        || !living::is_alive(slime, mob)
+        || slime.removed
+    {
+        return;
+    }
+    let Some(golem_mob) = golem.kind.mob() else {
+        return;
+    };
+    let slime_team = living::mob_team(&slime.uuid, mob, world);
+    let golem_team = living::mob_team(&golem.uuid, golem_mob, world);
+    if !world.teams_allow_damage(slime_team, golem_team) {
+        return;
+    }
+    let reach = 2.039_999_961_853_027_3_f64.sqrt() - f64::from(0.6_f32);
+    if !slime
+        .bounding_box()
+        .inflate(reach, 0.0, reach)
+        .intersects(golem.bounding_box())
+    {
+        return;
+    }
+    // `LivingEntity.hasLineOfSight(golem)`：眼睛到眼睛不超过 128 格、中间没有碰撞方块。
+    // `LivingEntity.hasLineOfSight(golem)`: eye to eye within 128 blocks with no collider between.
+    let from = Vec3::new(
+        slime.position.x,
+        living::eye_y(slime, mob),
+        slime.position.z,
+    );
+    let to = Vec3::new(
+        golem.position.x,
+        living::eye_y(golem, golem_mob),
+        golem.position.z,
+    );
+    if to.distance_to_sqr(from).sqrt() > 128.0
+        || BlockView::clip_collider(world, from, to, slime.collision_context()).is_some()
+    {
+        return;
+    }
+    let mut source = DamageSource::environment(DamageKind::MobAttack).with_non_player_cause(true);
+    source.attacker = Some(slime_uid);
+    source.direct = Some(slime_uid);
+    source.attacker_uuid = Some(slime.uuid);
+    source.position = Some(slime.position);
+    let amount = attack_damage(mob);
+    let hurt = golem
+        .with_mob(|me, golem_mob| {
+            let mut ctx = crate::entity::ctx::PreciseCtx::new(world, me.id);
+            living::hurt_server(me, golem_mob, &mut ctx, source, amount)
+        })
+        .unwrap_or(false);
+    if hurt {
+        world.with_entity_mut(slime_uid, &mut after_touch_hit);
+    }
+}
+
 /// `dealDamage` 打中之后：`playSound(SLIME_ATTACK, 1.0F, (nextFloat - nextFloat) * 0.2F + 1.0F)`。
 ///
 /// After a successful `dealDamage` hit: the attack sound with its two pitch draws.
@@ -877,6 +981,51 @@ mod tests {
         });
     }
 
+    /// `/data` 改水里史莱姆的大小：大小真的变了才在水里取 `nextInt(20)`，掷中 0 时照
+    /// `doWaterSplashEffect` 放溅水声；不在水里时不取数、不放声。
+    ///
+    /// `/data` resizing a slime in water: only a real size change draws `nextInt(20)` in
+    /// water, and a 0 plays the `doWaterSplashEffect` sound; out of water nothing is drawn.
+    #[test]
+    fn resizing_a_slime_in_water_can_splash() {
+        let splashes = |in_water: bool| {
+            let mut entity = Entity::by_mob_type(MobType::Slime, Vec3::default());
+            entity.in_water = in_water;
+            entity.random = JavaRandom::new(5);
+            entity
+                .with_mob(|me, mob| {
+                    let mut played = 0;
+                    for size in 2..=80 {
+                        mob.events.clear();
+                        set_size(me, mob, size, false);
+                        // 大小不变：`onSyncedDataUpdated` 不跑，不取数。
+                        // Same size: no `onSyncedDataUpdated`, no draw.
+                        set_size(me, mob, size, false);
+                        played += mob
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                matches!(
+                                    event,
+                                    crate::entity::mob::MobEvent::Sound { sound, .. }
+                                        if sound.ends_with("splash")
+                                )
+                            })
+                            .count();
+                    }
+                    (played, me.random.next_long())
+                })
+                .unwrap()
+        };
+        let (played, _) = splashes(true);
+        assert!((1..79).contains(&played), "79 次 1/20 掷中了 {played} 次");
+        assert_eq!(
+            splashes(false),
+            (0, JavaRandom::new(5).next_long()),
+            "不在水里时不取数"
+        );
+    }
+
     /// 史莱姆区块：种子 0 时 (0, 0) 不是；已知的几个坐标用官方公式手算过
     /// （`new Random(seed ^ 987234911).nextInt(10) == 0`）。
     ///
@@ -1007,6 +1156,44 @@ mod tests {
             entity.with_mob(|me, mob| set_size(me, mob, 4, true));
         });
         touch_hit(&world, slime, 1).is_some()
+    }
+
+    /// 铁傀儡推到史莱姆：`AbstractCubeMob.push(golem)` 先推开再 `dealDamage(golem)`，2 号史莱姆
+    /// 打 2 点、铁傀儡记下是谁打的；1 号史莱姆 `canDealDamage` 为假不打；被推的是牛时什么都不打。
+    ///
+    /// An iron golem pushing a slime: `AbstractCubeMob.push(golem)` pushes, then runs
+    /// `dealDamage(golem)`. A size 2 slime deals 2 and the golem records the attacker; a size 1
+    /// slime cannot deal damage; a pushed cow deals nothing.
+    #[test]
+    fn a_slime_pushed_by_an_iron_golem_hurts_it() {
+        let hit = |kind: MobType, size: i32| {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let other = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(1.3, 64.0, 0.5)));
+            if kind.is_slime_like() {
+                world.with_entity_mut(other, &mut |entity| {
+                    entity.with_mob(|me, mob| set_size(me, mob, size, true));
+                });
+            }
+            let mut golem = Entity::by_mob_type(MobType::IronGolem, Vec3::new(0.5, 64.0, 0.5));
+            golem.id = crate::entity::FIRST_ENTITY_ID + 100;
+            let before = world.entity(other).map(|entity| entity.delta);
+            living::apply_push(
+                &mut golem,
+                other,
+                Vec3::new(1.3, 64.0, 0.5),
+                true,
+                &mut world,
+            );
+            let after = world.entity(other).map(|entity| entity.delta);
+            assert_ne!(before, after, "the {kind:?} is pushed either way");
+            let golem_mob = golem.kind.mob().expect("an iron golem is a mob");
+            (golem_mob.health, golem_mob.last_hurt_by_mob == Some(other))
+        };
+        assert_eq!(hit(MobType::Slime, 2), (98.0, true));
+        assert_eq!(hit(MobType::Slime, 1), (100.0, false));
+        assert_eq!(hit(MobType::Cow, 0), (100.0, false));
     }
 
     /// `AbstractCubeMob.dealDamage`：`this.doTeamsAllowDamage(target)` 为假时不打同队

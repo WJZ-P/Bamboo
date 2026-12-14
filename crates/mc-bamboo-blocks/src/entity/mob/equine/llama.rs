@@ -2,7 +2,7 @@
 //!
 //! Llama-only randomization: strength, colour and their inheritance.
 
-use super::{EquineState, JavaRandom, RandomSource};
+use super::{EquineState, Inheritance, JavaRandom, RandomSource};
 
 /// `Llama.finalizeSpawn`：先抽力量（4% 概率上限是 5）。
 ///
@@ -17,8 +17,8 @@ pub(super) fn roll_strength(state: &mut EquineState, random: &dyn RandomSource) 
 /// Strength drawn under the stronger parent plus a 3% bonus; colour from either parent.
 pub(super) fn inherit(
     child: &mut EquineState,
-    a: &EquineState,
-    b: &EquineState,
+    a: Inheritance,
+    b: Inheritance,
     random: &mut JavaRandom,
 ) {
     let base = 1 + random.next_int_bounded(a.strength.max(b.strength).max(1));

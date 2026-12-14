@@ -29,10 +29,9 @@ fn is_tamed(mob: &Mob) -> bool {
 }
 
 /// `RunAroundLikeCrazyGoal.canUse`：没被生物控制、没驯服、有人骑着，再取一个随机点。
-/// Bamboo 没有 `isMobControlled()` 为真的马科，所以第一位恒真。
 ///
 /// `RunAroundLikeCrazyGoal.canUse`: not mob controlled, not tamed, ridden, then a
-/// random spot. No Bamboo equine is mob controlled, so the first test is always true.
+/// random spot.
 pub(in crate::entity::mob) fn can_use(
     me: &mut Entity,
     mob: &Mob,
@@ -40,6 +39,14 @@ pub(in crate::entity::mob) fn can_use(
     wanted: &mut Vec3,
 ) -> bool {
     if is_tamed(mob) || me.passengers.is_empty() {
+        return false;
+    }
+    if mob.mob_type == crate::entity::mob::MobType::ZombieHorse
+        && let Some(&uid) = me.passengers.first()
+        && ctx
+            .other(uid)
+            .is_some_and(|rider| matches!(rider.kind, crate::entity::KindPublic::Mob(_)))
+    {
         return false;
     }
     match default_random_pos(me, mob, ctx.blocks(), 5, 4) {
@@ -123,11 +130,12 @@ pub(in crate::entity::mob) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn
     mob.events.push(MobEvent::EntityEvent { event: 6 });
 }
 
-/// `AbstractHorse.tameWithName`：记下主人、置驯服、广播事件 7。进度触发器
-/// `TAME_ANIMAL` 在 Bamboo 里没有对应系统。
+/// `AbstractHorse.tameWithName`：记下主人、置驯服、广播事件 7。`TAME_ANIMAL` 进度由
+/// 调用方推的 [`MobEvent::Tamed`] 交给游戏层记。
 ///
 /// `AbstractHorse.tameWithName`: remember the owner, mark it tamed and broadcast
-/// entity event 7. The `TAME_ANIMAL` criterion has no counterpart in Bamboo.
+/// entity event 7. The caller's [`MobEvent::Tamed`] lets the game layer record
+/// `TAME_ANIMAL`.
 fn tame_with_name(mob: &mut Mob, owner: Option<[u8; 16]>) {
     let state = state(mob);
     state.owner = owner;

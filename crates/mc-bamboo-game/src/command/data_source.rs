@@ -293,7 +293,18 @@ pub(crate) fn write(
                 let region = world.holder_mut(target);
                 crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
                 let position = rebuilt.public.position;
-                region.entities.reload(uid, rebuilt);
+                if region.entities.reload(uid, rebuilt) {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    world.game_event_with_entity(
+                        mc_bamboo_blocks::game_event::GameEvent::Splash,
+                        position,
+                        Some(uid),
+                        None,
+                    );
+                    let effects = world.into_effects();
+                    crate::interaction::send_effects(region, None, &effects);
+                }
                 if position != row.public.position {
                     let old_chunk = row.public.chunk_position();
                     let chunk = BlockPos::containing(position).chunk();

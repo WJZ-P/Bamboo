@@ -526,6 +526,7 @@ fn with_entity_view<R>(
         poi,
         entities,
         block_entities,
+        creaking_hearts,
         containers,
         global,
         tick_levels,
@@ -545,6 +546,19 @@ fn with_entity_view<R>(
         .collect();
     let player_sleeps = crate::player::player_sleeps(players);
     let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
+    creaking_hearts.clear();
+    for uid in entities.uids_of_type(mc_bamboo_data::registries::entity_type::CREAKING) {
+        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        if let Some(public) = entities.public_at(uid)
+            && let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
+            && let Some(home) = mob.creaking.home_pos
+            && let Some(heart) = block_entities.get::<CreakingHeartEntity>(home)
+            && let Some(uuid) = heart.creaking_uuid()
+        {
+            creaking_hearts.push((home, uuid));
+        }
+    }
+    creaking_hearts.sort_unstable_by_key(|(home, _)| *home);
     // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
     // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
     // The start-of-tick container snapshot for the copper golem's queries;
@@ -594,6 +608,7 @@ fn with_entity_view<R>(
         facts,
         dimension,
         open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
+        creaking_hearts,
         moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
         shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
         container_snapshot,
@@ -1304,6 +1319,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::TrailParticle {
                 position,
+                forced,
                 target,
                 color,
                 duration,
@@ -1322,8 +1338,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 mc_bamboo_protocol::codec::write_varint(&mut options, duration);
                 let packet = mc_bamboo_protocol::packet::play::LevelParticles {
                     options: &options,
-                    override_limiter: false,
-                    always_show: false,
+                    override_limiter: forced,
+                    always_show: forced,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1334,10 +1350,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                crate::entity_tracking::send_particle_frames(
+                crate::entity_tracking::send_particle_frames_in_range(
                     region,
                     &encode_frames(&packet),
                     position,
+                    if forced { 512.0 } else { 32.0 },
                 );
             }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
@@ -1409,6 +1426,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 crate::block_items::refresh_update_tag(region, pos);
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);
+            }
+            Effect::SpawnerDisabled => {
+                if let Some(id) = initiator {
+                    let content = Component::translate("advMode.notEnabled.spawner", []);
+                    crate::chat::send_system_message(region, id, &content, false);
+                }
             }
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`，
             // overlay 恒发（隐藏聊天也收）。只发给发起动作的那名玩家。
@@ -1618,6 +1641,31 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     amount,
                 );
             }
+            Effect::LocateDolphinTreasure { dolphin, origin } => {
+                crate::dolphin_treasure::request(region, dolphin, origin);
+            }
+            Effect::AxolotlSupportingEffects { target } => {
+                use mc_bamboo_data::registries::mob_effect;
+                let id = crate::inbound::PlayerId(target);
+                let Some(player) = region.players.get(&id) else {
+                    return;
+                };
+                // `MobEffectInstance.endsWithin(2399)`：不是无限、剩余不超过 2399 刻。
+                // `MobEffectInstance.endsWithin(2399)`: not infinite and at most 2399 ticks left.
+                let regeneration = player
+                    .effects
+                    .get(mob_effect::REGENERATION)
+                    .map(|instance| (instance.duration, instance.is_infinite()));
+                if regeneration.is_none_or(|(duration, infinite)| !infinite && duration <= 2399) {
+                    let remaining = regeneration.map_or(0, |(duration, _)| duration);
+                    let instance = mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                        mob_effect::REGENERATION,
+                        2400.min(100 + remaining),
+                    );
+                    crate::player_effects::give(region, id, instance);
+                }
+                crate::player_effects::clear(region, id, Some(mob_effect::MINING_FATIGUE));
+            }
             Effect::GuardianElderEffect { target, silent } => {
                 use mc_bamboo_protocol::packet::play::GameEvent;
                 let packet = GameEvent {
@@ -1640,12 +1688,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     crate::sleep::on_respawn_anchor_set_spawn(region, id, pos);
                 }
             }
-            Effect::RaiderDied {
-                uid,
-                position,
-                killer,
-            } => {
-                crate::raid::raider_died(region, uid, position, killer);
+            Effect::RaiderDied { uid, killer, .. } => {
+                crate::raid::raider_died(region, uid, killer);
             }
             Effect::RaidSetLeader { id, wave, leader } => {
                 crate::raid::set_leader(region, id, wave, leader);

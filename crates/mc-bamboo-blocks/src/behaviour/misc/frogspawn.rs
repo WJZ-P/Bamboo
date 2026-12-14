@@ -70,7 +70,7 @@ impl Behaviour for Frogspawn {
     }
 
     fn on_place(&self, state: BlockState, world: &mut World, pos: BlockPos, _old: BlockState) {
-        // `getFrogspawnHatchDelay`：`nextInt(3600, 12000)`。孵化本身不在范围里，这个数要照取。
+        // `getFrogspawnHatchDelay`：`nextInt(3600, 12000)`。
         let delay = world.random().next_int_between(3600, 12000);
         world.schedule_tick(pos, state.block(), delay);
     }

@@ -3105,6 +3105,59 @@ impl<'a> World<'a> {
         self.ready_riders.push(rider);
     }
 
+    /// 骑手跑自己的 `finalizeSpawn` 之前的骑士队列位置，交给 [`Self::spawn_detached_jockeys`]。
+    ///
+    /// The jockey queue position before a rider runs its own `finalizeSpawn`, for
+    /// [`Self::spawn_detached_jockeys`].
+    pub(crate) fn jockey_mark(&self) -> (usize, Option<EntityUid>) {
+        (self.jockeys.len(), self.existing_jockey_vehicle)
+    }
+
+    /// 骑手自己的 `finalizeSpawn` 掷中了鸡骑士、随后又 `startRiding` 别的坐骑：官方
+    /// `Entity.startRiding` 先 `stopRiding()`，新造的鸡（`finalizeSpawn(JOCKEY)`、
+    /// `setChickenJockey(true)`、`addFreshEntity`）空着留在世界里，附近找到的鸡也只是被下了车。
+    /// 这里把 `mark` 之后排进来的鸡照样生成、不骑，找到的旧鸡不再算坐骑。
+    ///
+    /// A rider whose own `finalizeSpawn` rolled a chicken jockey and then `startRiding`s
+    /// another mount: vanilla's `Entity.startRiding` calls `stopRiding()` first, so a fresh
+    /// chicken (`finalizeSpawn(JOCKEY)`, `setChickenJockey(true)`, `addFreshEntity`) stays in
+    /// the world empty and a found one is merely left. Chickens queued after `mark` spawn
+    /// unridden, and a found one no longer counts as the mount.
+    pub(crate) fn spawn_detached_jockeys(&mut self, mark: (usize, Option<EntityUid>)) {
+        let found = std::mem::replace(&mut self.existing_jockey_vehicle, mark.1);
+        // 开着生成钩子时，找到的鸡本来要等 `finish_jockeys` 才标成鸡骑士；这里补上。
+        // With spawn hooks on, a found chicken is normally marked in `finish_jockeys`.
+        if let Some(chicken) = found
+            && found != mark.1
+            && self.level.entity_hooks().mask & crate::entity::hooks::SPAWN != 0
+        {
+            self.mark_chicken_jockey(chicken);
+        }
+        if self.jockeys.len() <= mark.0 {
+            return;
+        }
+        let requests: Vec<_> = self.jockeys.drain(mark.0..).collect();
+        for request in requests {
+            let mut entity = self.prepare_entity(super::entity::Entity::by_mob_type(
+                request.kind,
+                request.position,
+            ));
+            super::entity::mob::spawn::snap_to(&mut entity, request.position, request.yaw, 0.0);
+            entity.with_mob(|me, mob| {
+                mob.y_head_rot = me.y_rot;
+                mob.y_body_rot = me.y_rot;
+            });
+            let reason = request
+                .reason
+                .unwrap_or(super::entity::mob::spawn::SpawnReason::Jockey);
+            super::entity::mob::spawn::finalize_spawn(self, request.kind, &mut entity, reason);
+            if request.kind == super::entity::mob::MobType::Chicken {
+                entity.with_mob(|_, mob| mob.chicken_jockey = true);
+            }
+            self.add_prepared_entity_with_reason(entity, reason.into());
+        }
+    }
+
     /// `Leashable.leashableLeashedTo(entity)`：以 `entity` 碰撞盒中心为中心、拴在它身上的
     /// 可拴实体。`entity` 可能正从表里借出，所以按它自己的碰撞盒定中心；每个实体按家段
     /// 只访问一次，跨段的不会重复。
@@ -3595,10 +3648,20 @@ impl<'a> World<'a> {
     fn link_riding(&mut self, passenger: EntityUid, vehicle: EntityUid) {
         self.level.with_entity_mut(passenger, &mut |entity| {
             entity.vehicle = Some(vehicle);
+            super::entity::mob::shulker::on_start_riding(entity);
         });
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        // `AbstractHorse.addPassenger`：乘客转成载具的视角。
+        // `AbstractHorse.addPassenger`: the passenger snaps to the vehicle's view.
+        if let Some((y_rot, x_rot)) = view {
+            self.level.with_entity_mut(passenger, &mut |entity| {
+                super::entity::riding::abs_snap_rotation_to(entity, y_rot, x_rot);
+            });
+        }
     }
 
     /// 船或矿车已挂好乘客关系：发上车事件，再按 `Mob.startRiding` 解开生物的拴绳。
@@ -3681,9 +3744,14 @@ impl<'a> World<'a> {
         }
         me.vehicle = Some(vehicle);
         let passenger = me.id;
+        let mut view = None;
         self.level.with_entity_mut(vehicle, &mut |entity| {
             super::entity::riding::add_passenger(&mut entity.passengers, passenger, false);
+            view = super::entity::riding::horse_mount_view(entity);
         });
+        if let Some((y_rot, x_rot)) = view {
+            super::entity::riding::abs_snap_rotation_to(me, y_rot, x_rot);
+        }
         self.game_event(
             crate::game_event::GameEvent::EntityMount,
             public.position,
@@ -3750,6 +3818,23 @@ impl<'a> World<'a> {
     /// the default box top otherwise).
     pub(crate) fn mob_stop_riding(&mut self, me: &mut crate::entity::Entity) {
         self.stop_riding_with_reason(me, RideReason::Voluntary);
+    }
+
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]：乘客自己这一侧已经断开，载具名单里还有它
+    /// 时摘掉，并照 `Entity.removeVehicle` 在载具位置发 `ENTITY_DISMOUNT`。
+    ///
+    /// [`crate::entity::ctx::Command::LeaveVehicle`]: the rider already let go; drop it from
+    /// the vehicle's list if still there and post `ENTITY_DISMOUNT` at the vehicle as
+    /// `Entity.removeVehicle` does.
+    pub(crate) fn leave_vehicle(&mut self, me: &crate::entity::Entity, vehicle: EntityUid) {
+        let mut listed = false;
+        self.level.with_entity_mut(vehicle, &mut |entity| {
+            listed = entity.passengers.contains(&me.id);
+            entity.passengers.remove_uid(me.id);
+        });
+        if listed {
+            self.rider_dismount_event(me.id, vehicle, dampens_vibrations(me));
+        }
     }
 
     /// 按实际解绑原因执行下车。 / Dismount with the cause of the relationship change.
@@ -4542,6 +4627,15 @@ impl<'a> World<'a> {
         true
     }
 
+    /// 导航在放置回调完成、邻居更新之前收到碰撞变化。重放也在这个时点通知。
+    /// Notify after placement and before neighbour updates, including during replay.
+    pub(crate) fn notify_navigation(&mut self, pos: BlockPos, old: BlockState, new: BlockState) {
+        if self.level.begin_navigation_update(pos, old, new) {
+            crate::entity::mob::navigation::block_changed(self, pos, old, new);
+            self.level.end_navigation_update();
+        }
+    }
+
     /// `Level.setBlock` 在 `LevelChunk.setBlockState` 之后的部分。
     fn after_block_changed(
         &mut self,
@@ -4551,6 +4645,9 @@ impl<'a> World<'a> {
         flags: u32,
         limit: u32,
     ) {
+        if flags & UPDATE_CLIENTS != 0 {
+            self.notify_navigation(pos, old, state);
+        }
         if flags & UPDATE_NEIGHBORS != 0 {
             self.update_neighbors_at(pos, old.block());
             if state.has_analog_output_signal() {
@@ -5319,8 +5416,18 @@ impl<'a> World<'a> {
             Tag::String(text) if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })?;
-        let kind = MobType::by_name(id)?;
-        let is_id_only = matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1);
+        let Some(kind) = MobType::by_name(id) else {
+            let mut entity =
+                crate::archive::entity::prepare_nonmob(self, entity_tag, position).ok()??;
+            snap_to(&mut entity, position, yaw, pitch);
+            if self.vetoes_spawner_spawn(spawner, &entity, true) {
+                return None;
+            }
+            let uuid = entity.uuid;
+            let uid =
+                crate::entity::mob::spawn::add_spawner_entity(self, entity, entity_tag, reason);
+            return (uid >= 0).then_some(uuid);
+        };
         let mut entity = self.prepare_entity(Entity::by_mob_type(kind, Vec3::default()));
         if load_into(&mut entity, entity_tag).is_err() {
             return None;
@@ -5330,7 +5437,7 @@ impl<'a> World<'a> {
             return None;
         }
         let (uuid, uid) =
-            self.commit_spawn_data_entity(entity, kind, is_id_only, reason, true, equipment);
+            self.commit_spawn_data_entity(entity, kind, entity_tag, reason, true, equipment);
         (uid >= 0).then_some(uuid)
     }
 
@@ -5349,19 +5456,22 @@ impl<'a> World<'a> {
         &mut self,
         mut entity: Entity,
         kind: crate::entity::mob::MobType,
-        is_id_only: bool,
+        entity_tag: &Tag,
         reason: crate::entity::mob::spawn::SpawnReason,
         persistent: bool,
         equipment: Option<&Tag>,
     ) -> ([u8; 16], crate::entity::EntityUid) {
-        use crate::entity::mob::spawn::finalize_spawn;
-        if is_id_only {
-            finalize_spawn(self, kind, &mut entity, reason);
+        use crate::entity::mob::spawn;
+        let mob = kind.is_mob_class();
+        if mob
+            && matches!(entity_tag, Tag::Compound(entries) if entries.len() == 1 && entries[0].0 == "id")
+        {
+            spawn::finalize_spawn(self, kind, &mut entity, reason);
         }
-        if persistent {
+        if mob && persistent {
             entity.with_mob(|_, mob| mob.persistence_required = true);
         }
-        if let Some(equipment) = equipment {
+        if mob && let Some(equipment) = equipment {
             let dropped = self.level.equip_mob(&mut entity, equipment);
             // `equipItemIfPossible` 里被换掉的旧装备按掉落几率掉出来。
             for stack in dropped {
@@ -5369,7 +5479,7 @@ impl<'a> World<'a> {
             }
         }
         let uuid = entity.uuid;
-        let uid = self.add_prepared_entity_with_reason(entity, reason.into());
+        let uid = spawn::add_spawner_entity(self, entity, entity_tag, reason);
         if uid >= 0 {
             self.finish_jockeys(uid);
         }
@@ -6702,6 +6812,50 @@ impl<'a> World<'a> {
         found
     }
 
+    /// 带攻击者的 `LivingEntity.knockback(strength, x, z, source, amount, extra)`：玩家
+    /// `causeExtraKnockback`（`extra` 为真）和横扫（为假）用。只有吞了方块的硫磺方块怪会读
+    /// 攻击者和伤害量，别的生物和 [`Self::knockback_mob`] 一样。
+    ///
+    /// `LivingEntity.knockback(strength, x, z, source, amount, extra)` with the attacker, for
+    /// the player's `causeExtraKnockback` (`extra` true) and sweep (false). Only a sulfur cube
+    /// holding a block reads the attacker and amount; other mobs behave as
+    /// [`Self::knockback_mob`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn knockback_mob_from_player(
+        &mut self,
+        id: i32,
+        strength: f64,
+        dx: f64,
+        dz: f64,
+        player: crate::entity::EntityUid,
+        amount: f32,
+        extra: bool,
+    ) -> bool {
+        let Some(mut entity) = self.level.take_entity(id) else {
+            return false;
+        };
+        let view = self.level.player_view(player);
+        let found = entity
+            .with_mob(|me, mob| {
+                crate::entity::mob::living::knockback_from(
+                    me,
+                    mob,
+                    || {
+                        view.as_ref()
+                            .map(crate::entity::mob::sulfur_cube::Hitter::of_player)
+                    },
+                    strength,
+                    dx,
+                    dz,
+                    amount,
+                    extra,
+                );
+            })
+            .is_some();
+        self.level.put_entity(entity);
+        found
+    }
+
     pub(crate) fn rejects_combust_from(
         &self,
         target: EntityUid,
@@ -8015,7 +8169,7 @@ fn clip_source(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option
 /// `ClipContext.Fluid.ANY`：任何非空流体都算命中，高度用流体自己的 `own_height`。
 ///
 /// `ClipContext.Fluid.ANY`: any non-empty fluid hits, at the fluid's own height.
-fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
+pub(crate) fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
     if fluid.is_empty() {
         return None;
     }
@@ -8529,6 +8683,7 @@ mod tests {
                 | Effect::DispenserEquipped { .. }
                 | Effect::CampfireChanged { .. }
                 | Effect::ConduitChanged { .. }
+                | Effect::SpawnerDisabled
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
@@ -8558,6 +8713,8 @@ mod tests {
                 | Effect::EnderPearlTeleport { .. }
                 | Effect::PushPlayerUp { .. }
                 | Effect::GuardianElderEffect { .. }
+                | Effect::AxolotlSupportingEffects { .. }
+                | Effect::LocateDolphinTreasure { .. }
                 | Effect::TrialSpawnerTransformBadOmen { .. }
                 | Effect::RaiderDied { .. }
                 | Effect::KillScore { .. }

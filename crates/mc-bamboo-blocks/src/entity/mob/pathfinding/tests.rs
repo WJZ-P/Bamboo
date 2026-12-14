@@ -13,6 +13,7 @@ use crate::entity::{
 
 fn request(target: BlockPos) -> PathRequest {
     PathRequest {
+        fly_start: None,
         mob: PathMob {
             position: Vec3::new(0.5, 64.0, 0.5),
             on_ground: true,
@@ -42,6 +43,7 @@ fn nav_request(local: u32, target: BlockPos) -> NavRequest {
             path: request.mob,
             speed: 1.0,
             in_liquid: false,
+            passenger: false,
             follow_range: 16.0,
             game_time: 0,
             owner_uid: 1,

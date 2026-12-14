@@ -231,7 +231,7 @@ public final class PoiOracle {
             Holder<?> before = PoiTypes.forState(state(op.get("old").getAsInt())).orElse(null);
             Holder<?> after = PoiTypes.forState(state(op.get("new").getAsInt())).orElse(null);
             if (before != after) {
-                poi.remove(pos);
+                if (before != null) poi.remove(pos);
                 if (after != null) {
                     @SuppressWarnings("unchecked")
                     Holder<net.minecraft.world.entity.ai.village.poi.PoiType> typed =
@@ -300,8 +300,11 @@ public final class PoiOracle {
                         });
                 answer.add("value", pairs);
             }
+            case "find" -> answer.add("value", poi.find(predicate, pos -> true, center, radius, occupancy)
+                    .map(PoiOracle::posArray).orElse(null));
             case "findClosest" -> {
-                answer.add("value", poi.findClosest(predicate, pos -> true, center, radius, occupancy)
+                BlockPos covered = query.has("covered") ? blockPos(query.getAsJsonArray("covered")) : null;
+                answer.add("value", poi.findClosest(predicate, pos -> !pos.equals(covered), center, radius, occupancy)
                         .map(PoiOracle::posArray).orElse(null));
             }
             case "findClosestWithType" -> {

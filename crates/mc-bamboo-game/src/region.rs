@@ -354,6 +354,10 @@ pub(crate) struct Region {
     pub(crate) lecterns: crate::lectern::Tables,
     /// 活塞这类会动的方块实体。实体算阶段要按位置读盖子开着的潜影盒。
     pub(crate) block_entities: BlockEntities,
+    /// 只保留并行实体刻要查的心，跨刻复用容量。
+    ///
+    /// Only hearts queried by the parallel entity phase, reusing capacity between ticks.
+    pub(crate) creaking_hearts: Vec<(BlockPos, [i32; 4])>,
     /// 等这一刻末尾处理的方块事件，官方的 `Level.blockEvents`。
     block_events: BlockEvents,
     /// 这一岛的游戏事件监听者，按区段登记。
@@ -617,6 +621,11 @@ impl Region {
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
+        if player.join_order == 0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
+            player.join_order = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
+        }
         if player.push_order == 0 {
             player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
@@ -736,6 +745,7 @@ impl Region {
             menus: BTreeMap::new(),
             lecterns: crate::lectern::Tables::default(),
             block_entities: BlockEntities::default(),
+            creaking_hearts: Vec::new(),
             block_events: BlockEvents::default(),
             game_event_listeners: Default::default(),
             random: LevelRandom::new(unique_seed()),

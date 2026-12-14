@@ -142,8 +142,6 @@ pub(super) fn attributes() -> Attributes {
 pub(super) fn configure(mob: &mut Mob) {
     use mc_bamboo_data::PathType;
     mob.anger.end_time = -1;
-    mob.navigation.flags.fly = true;
-    mob.navigation.flags.can_float = false;
     mob.navigation.flags.can_open_doors = false;
     mob.navigation.required_path_length = 48.0;
     mob.malus.set(PathType::Fire, -1.0);

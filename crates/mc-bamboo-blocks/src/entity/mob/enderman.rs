@@ -249,8 +249,7 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
             f64::from(mob.eye_height),
             0.0,
         )));
-        let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
-        let brightness = raw / (4.0 - 3.0 * raw);
+        let brightness = living::light_magic(view, eye);
         if brightness > 0.5
             && view.can_see_sky(me.block_position())
             && me.random.next_float() * 30.0 < (brightness - 0.4) * 2.0
@@ -420,7 +419,7 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted:
     let view = ctx.blocks();
     let clamped = view.world_border().clamp_vec3(wanted);
     let mut pos = BlockPos::containing(clamped);
-    if !view.is_loaded(pos) {
+    if !view.has_chunk(pos.chunk()) {
         return false;
     }
     let mut y = wanted.y;

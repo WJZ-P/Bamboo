@@ -720,7 +720,40 @@ fn is_valid_empty_spawn_block(
     immune_to: Option<mc_bamboo_data::BlockTag>,
     pos: BlockPos,
 ) -> bool {
-    let state = world.block_state(pos);
+    empty_spawn_state_ok(world.block_state(pos), fire_immune, immune_to)
+}
+
+/// `Raid.findRandomSpawnPos` 的落点判定：劫掠兽的 `ON_GROUND.isSpawnPositionOk`
+/// （边界内、脚下能刷、这一格和上一格是空位），或者脚下是雪层、这一格是空气。
+/// 三格的方块状态由调用方读，这里不碰世界。
+///
+/// The landing check of `Raid.findRandomSpawnPos`: the ravager's
+/// `ON_GROUND.isSpawnPositionOk` (inside the border, a spawnable floor, empty cell and
+/// head room), or snow layers below with air in the cell. The caller reads the three
+/// states; nothing here touches the world.
+pub fn raid_spawn_position_ok(
+    within_border: bool,
+    below: BlockState,
+    at: BlockState,
+    above: BlockState,
+) -> bool {
+    let kind = MobType::Ravager;
+    let on_ground = within_border
+        && below.is_valid_spawn_surface(kind.entity_type())
+        && empty_spawn_state_ok(at, kind.fire_immune(), kind.immune_to())
+        && empty_spawn_state_ok(above, kind.fire_immune(), kind.immune_to());
+    on_ground || (below.is(mc_bamboo_data::blocks::SNOW) && at.is_air())
+}
+
+/// `NaturalSpawner.isValidEmptySpawnBlock` 只看这一格的方块状态（流体也由状态决定）。
+///
+/// `NaturalSpawner.isValidEmptySpawnBlock` on the cell's state alone (its fluid comes from
+/// the state too).
+fn empty_spawn_state_ok(
+    state: BlockState,
+    fire_immune: bool,
+    immune_to: Option<mc_bamboo_data::BlockTag>,
+) -> bool {
     if state.is_air() {
         return true;
     }
@@ -730,7 +763,7 @@ fn is_valid_empty_spawn_block(
     if state.is_signal_source() {
         return false;
     }
-    if !world.fluid_state(pos).is_empty() {
+    if !state.fluid().is_empty() {
         return false;
     }
     if state.is_tagged(block_tags::PREVENT_MOB_SPAWNING_INSIDE) {
@@ -1475,6 +1508,32 @@ mod tests {
     use mc_bamboo_data::registries::entity_type as types;
 
     use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
+
+    /// `Raid.findRandomSpawnPos` 的落点：劫掠兽的 `ON_GROUND`（边界内、草方块上、空气两格）
+    /// 可以；脚下是树叶（劫掠兽不是豹猫 / 鹦鹉）、这一格是水、头顶是石头、出了边界都不行；
+    /// 雪层上方的空气不看边界和头顶，直接可以。
+    ///
+    /// `Raid.findRandomSpawnPos` landing: the ravager's `ON_GROUND` (inside the border, on
+    /// grass, two air cells) passes; leaves below (not an ocelot or parrot), water in the
+    /// cell, stone overhead or outside the border fail; air on snow layers passes regardless of
+    /// the border and the head room.
+    #[test]
+    fn raid_spawn_positions_follow_the_ravager_ground_rule_or_snow() {
+        let air = BlockState(blocks::AIR);
+        let grass = BlockState(blocks::GRASS_BLOCK);
+        let stone = BlockState(blocks::STONE);
+        let leaves = BlockState(blocks::OAK_LEAVES);
+        let water = BlockState(blocks::WATER);
+        let snow = BlockState(blocks::SNOW);
+        assert!(raid_spawn_position_ok(true, grass, air, air));
+        assert!(!raid_spawn_position_ok(false, grass, air, air));
+        assert!(!raid_spawn_position_ok(true, leaves, air, air));
+        assert!(!raid_spawn_position_ok(true, grass, water, air));
+        assert!(!raid_spawn_position_ok(true, grass, air, stone));
+        assert!(!raid_spawn_position_ok(true, air, air, air));
+        assert!(raid_spawn_position_ok(false, snow, air, stone));
+        assert!(!raid_spawn_position_ok(false, snow, water, air));
+    }
 
     /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
     /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。

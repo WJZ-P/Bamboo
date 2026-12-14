@@ -387,11 +387,24 @@ pub(crate) fn structure_entries_at(
             while let Some(template) = pending.next_if(|t| t.preceding_mobs <= i || i == mobs.len())
             {
                 let entry = crate::worldgen_entities::template_entity_tag(template);
-                out.push(finalize_entry(&mut level, &mut ticks, &entry).unwrap_or(entry));
+                out.push(
+                    finalize_entry(&mut level, &mut ticks, &entry, template.finalize)
+                        .unwrap_or(entry),
+                );
             }
             if let Some(mob) = mobs.get(i) {
                 if finalize(mob) {
-                    out.extend(finalize_structure_mob(&mut level, &mut ticks, mob));
+                    // 府邸标记先取悦灵数量，再逐只初始化，下一件沿用同一随机源。
+                    // Draw the mansion group size before finalizing each allay on the same stream.
+                    let count = if mob.entity_type == mc_bamboo_data::registries::entity_type::ALLAY
+                    {
+                        level.mob_spawn_random().next_int(3) + 1
+                    } else {
+                        1
+                    };
+                    for _ in 0..count {
+                        out.extend(finalize_structure_mob(&mut level, &mut ticks, mob));
+                    }
                 } else {
                     kept.push(*mob);
                 }
@@ -462,7 +475,12 @@ fn finalize_structure_mob(
 ///
 /// One template entry: read it, run `finalizeSpawn(STRUCTURE)` on a mob, write
 /// it back. `None` when the type is unknown; the caller keeps it verbatim.
-fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &Tag) -> Option<Tag> {
+fn finalize_entry(
+    level: &mut RegionLevel<'_>,
+    ticks: &mut BlockTicks,
+    entry: &Tag,
+    finalize: bool,
+) -> Option<Tag> {
     // 占位号直接用表的号（读完把分配器推过去），读进来的骑乘关系不用改号。
     // Placeholders are the table's own ids (the allocator is advanced past
     // them), so read riding links need no renumbering.
@@ -490,7 +508,7 @@ fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &T
         .filter(|&kind| kind != MobType::ArmorStand);
     {
         let mut world = World::new(level, ticks);
-        if let Some(kind) = kind {
+        if let Some(kind) = kind.filter(|_| finalize) {
             spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
         }
         world.add_prepared_entity(entity);
@@ -628,6 +646,49 @@ mod tests {
     use crate::world_options::LevelType;
 
     #[test]
+    fn template_and_direct_mobs_share_placement_order() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(42);
+        let direct = GeneratedEntity {
+            entity_type: entity_type::IRON_GOLEM,
+            pos: (2, 65, 2),
+            persistence_required: true,
+            full_health: false,
+        };
+        let mut middle = PlacedEntity {
+            preceding_mobs: 1,
+            finalize: true,
+            block_pos: direct.pos,
+            x: 2.5,
+            y: 65.,
+            z: 2.5,
+            y_rot: 0.,
+            x_rot: 0.,
+            raw_y_rot: 0.,
+            tag: Tag::Compound(vec![
+                ("id".into(), Tag::String("minecraft:iron_golem".into())),
+                ("PersistenceRequired".into(), Tag::Byte(1)),
+                ("anger_end_time".into(), Tag::Long(0)),
+            ]),
+        };
+        let last = GeneratedEntity {
+            pos: (4, 65, 4),
+            ..direct
+        };
+        let reference = structure_entity_entries(&config, 0, 0, &[direct, direct, last], &[]).1;
+        let mixed =
+            |template| structure_entity_entries(&config, 0, 0, &[direct, last], &[template]).1;
+        assert_eq!(mixed(middle.clone()), reference);
+        middle.finalize = false;
+        let unfinalized = mixed(middle);
+        assert!(!summary(&unfinalized[1]).contains("bonus=true"));
+        assert_eq!(
+            unfinalized[2],
+            structure_entity_entries(&config, 0, 0, &[direct, last], &[]).1[1]
+        );
+    }
+
+    #[test]
     fn structure_mobs_draw_from_the_region_source_without_reseeding() {
         use mc_bamboo_data::registries::entity_type;
         let config = overworld(42);
@@ -702,6 +763,7 @@ mod tests {
         };
         let template = |preceding_mobs| PlacedEntity {
             preceding_mobs,
+            finalize: true,
             block_pos: (1, 50, 1),
             x: 1.5,
             y: 50.0,

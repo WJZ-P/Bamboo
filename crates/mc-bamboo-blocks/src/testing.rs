@@ -76,6 +76,7 @@ pub(crate) struct TestLevel {
     pub(crate) border: crate::WorldBorder,
     /// 生物能看见的玩家。默认没有。
     pub(crate) players: Vec<crate::entity::ctx::PlayerView>,
+    pub(crate) operator: Option<crate::entity::EntityUid>,
     /// 这些玩家在睡觉（`LivingEntity.isSleeping()`）。末影珍珠读它。
     ///
     /// These players are sleeping (`LivingEntity.isSleeping()`), read by ender pearls.
@@ -105,6 +106,18 @@ pub(crate) struct TestLevel {
     pub(crate) spawn_protected: HashSet<BlockPos>,
     /// [`Level::dimension`]，默认主世界。
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    /// [`Level::raid_at`] 对每一格都回答的袭击；默认没有。
+    ///
+    /// The raid [`Level::raid_at`] answers for every cell; none by default.
+    pub(crate) raid: Option<crate::entity::raid::RaidView>,
+    /// [`Level::entity_team`] 的表：实体 UUID → 队伍下标。
+    ///
+    /// The [`Level::entity_team`] table: entity UUID → team index.
+    pub(crate) entity_teams: Vec<([u8; 16], u32)>,
+    /// [`Level::locates_structures`] 的答案。
+    ///
+    /// The answer to [`Level::locates_structures`].
+    pub(crate) locates_structures: bool,
 }
 
 impl TestLevel {
@@ -134,6 +147,7 @@ impl TestLevel {
             drop_order: Vec::new(),
             border: crate::WorldBorder::default(),
             players: Vec::new(),
+            operator: None,
             sleeping: Vec::new(),
             sky_darken: 0,
             clock_ticks: 0,
@@ -143,6 +157,9 @@ impl TestLevel {
             pvp: true,
             spawn_protected: HashSet::new(),
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            raid: None,
+            entity_teams: Vec::new(),
+            locates_structures: false,
         }
     }
 
@@ -341,6 +358,10 @@ impl Level for TestLevel {
 
     fn warn_warden(&mut self, _pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
         self.warden_warnings.entry(target).or_default().try_warn()
+    }
+
+    fn player_is_op(&self, uid: crate::entity::EntityUid) -> bool {
+        self.operator == Some(uid)
     }
 
     fn player_sleeping(&self, uid: crate::entity::EntityUid) -> bool {
@@ -687,6 +708,21 @@ impl Level for TestLevel {
 
     fn block_game_rules(&self) -> crate::gamerules::BlockGameRules {
         self.rules
+    }
+
+    fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
+        self.raid
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.locates_structures
+    }
+
+    fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
+        self.entity_teams
+            .iter()
+            .find(|(owner, _)| owner == uuid)
+            .map(|(_, team)| *team)
     }
 
     fn block_loot_drops(
