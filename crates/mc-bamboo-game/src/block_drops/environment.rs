@@ -1,7 +1,7 @@
 //! 掉落和命令共用同一份维度、天气和时间线快照。
 //! Drops and commands share the dimension, weather and timeline snapshot.
 
-use mc_bamboo_blocks::{sky, timeline};
+use mc_bamboo_blocks::sky;
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
     dimension::DimensionFacts,
@@ -37,21 +37,9 @@ impl ChunkLevel<'_> {
         // Non-positional attributes need no ORIGIN.
         match name {
             "gameplay/sky_light_level" => {
-                let base = attrs.sky_light_level;
-                let level = match timeline::value(
-                    Attribute::SkyLightLevel,
-                    facts,
-                    Value::Float(base),
-                    ticks,
-                ) {
-                    Some(Value::Float(value)) => value,
-                    _ if sky::has_day_timeline(facts) => base * sky::day_sky_light_factor(ticks),
-                    _ => base,
-                };
                 let (rain, thunder) = weather();
                 return Some(Json::from(
-                    sky::sky_light_level_with_weather(level, rain, thunder)
-                        .clamp(0.0, sky::MAX_SKY_LIGHT),
+                    layers.sky_light_level(facts, ticks, rain, thunder),
                 ));
             }
             "gameplay/fast_lava" => return Some(Json::Bool(attrs.fast_lava)),
@@ -63,7 +51,7 @@ impl ChunkLevel<'_> {
         };
         let pos = BlockPos::new(x, y, z);
         let biomes = || crate::biome_lookup::LevelBiomes::new(self.chunks, &global.world_gen);
-        let boolean = |attr, base| match timeline::value(attr, facts, Value::Bool(base), ticks) {
+        let boolean = |attr, base| match layers.value_in(attr, facts, Value::Bool(base), ticks) {
             Some(Value::Bool(value)) => Json::Bool(value),
             _ => Json::Bool(base),
         };
@@ -119,10 +107,7 @@ impl ChunkLevel<'_> {
                         .unwrap_or(true),
                     None => id as i32 != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS,
                 };
-                Json::Bool(
-                    sky::pack_can_patrol_spawn(facts, ticks, base)
-                        .unwrap_or(base && layers.patrol_time_allows(ticks)),
-                )
+                Json::Bool(layers.can_patrol_spawn_in(facts, ticks, base))
             }
             "gameplay/creature_world_gen_spawn_probability" => {
                 let id = biomes().noise_biome_at(pos);
@@ -145,7 +130,7 @@ impl ChunkLevel<'_> {
             }
             "visual/moon_phase" => {
                 let phase =
-                    match timeline::value(Attribute::MoonPhase, facts, Value::Index(0), ticks) {
+                    match layers.value_in(Attribute::MoonPhase, facts, Value::Index(0), ticks) {
                         Some(Value::Index(phase)) => usize::from(phase),
                         _ if sky::has_day_timeline(facts) => {
                             (ticks.rem_euclid(192_000) / 24_000) as usize

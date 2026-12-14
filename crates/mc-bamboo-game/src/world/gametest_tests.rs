@@ -664,3 +664,94 @@ fn gametest_timeline_attributes_replace_only_the_test_level_and_restore_on_stop(
     }
     server.shut_down();
 }
+
+/// 包里加的时钟和时间线也能当测试环境：`clock_time` 改包时钟并在收尾时改回，`timeline_attributes`
+/// 把包时间线叠在测试维度的默认层和天气之后，按本世界的时间线表采样。
+///
+/// Clocks and timelines added by a pack work as test environments too: `clock_time` sets a pack
+/// clock and restores it on teardown, and `timeline_attributes` layers a pack timeline over the
+/// test dimension's default and weather layers, sampled from this world's timeline table.
+#[test]
+fn gametest_environments_use_pack_clocks_and_pack_timelines() {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_core::DimId;
+
+    let dir = WorldDir::new("gametest_pack_timelines");
+    pack(&dir);
+    dir.write("datapacks/probe/data/probe/world_clock/noon.json", "{}");
+    dir.write(
+        "datapacks/probe/data/probe/timeline/tide.json",
+        r#"{"clock":"probe:noon","tracks":{
+            "gameplay/monsters_burn":{"keyframes":[{"ticks":0,"value":false},{"ticks":6000,"value":true}]},
+            "gameplay/sky_light_level":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.5}]}}}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_environment/tide.json",
+        r#"{"type":"minecraft:all_of","definitions":[
+            {"type":"minecraft:clock_time","clock":"probe:noon","time":6000},
+            {"type":"minecraft:timeline_attributes","timelines":["probe:tide"]}]}"#,
+    );
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/tide.json",
+        r#"{"type":"minecraft:function","function":"minecraft:always_pass","environment":"probe:tide",
+            "structure":"minecraft:empty","dimension":"minecraft:the_end","max_ticks":5,"setup_ticks":10}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+    let noon = |server: &Harness| {
+        server
+            .global()
+            .clock_named("probe:noon")
+            .unwrap()
+            .total_ticks
+    };
+    let before = noon(&server);
+    assert!(before < 6000);
+    assert_eq!(server.global().view_for(DimId::End).sky_darken, 0);
+
+    command(&mut server, &client, "test run probe:tide");
+    tick_until(&mut server, &client, "commands.test.batch.starting");
+    server.tick();
+    assert!((6000..6100).contains(&noon(&server)));
+    let region = &mut server
+        .world
+        .islands
+        .parked_mut()
+        .find(|island| island.region.dim == DimId::End)
+        .expect("末地测试岛")
+        .region;
+    // 岛在自己的刻里绑着这一刻的时钟页；这里在刻外读，照样绑上。
+    // An island binds this tick's clock page while it ticks; bind it for this read outside a tick.
+    let view = region.global.clone();
+    let bound = view.bind_data();
+    let (level, _) = region.block_level();
+    // 末地的天光 15 乘包时间线的 0.5；怪物燃烧在包时钟走到 6000 以后才是真。
+    // The End's sky light 15 times the pack timeline's 0.5; monsters burn only once the pack
+    // clock has reached 6000.
+    assert_eq!(level.sky_darken(), 7);
+    assert!(level.monsters_burn());
+    drop(bound);
+    assert!(server.global().game_tests.timelines[DimId::Overworld].is_none());
+    assert!(
+        !server
+            .global()
+            .view_for(DimId::Overworld)
+            .timelines
+            .monsters_burn_in(
+                mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld),
+                18_000
+            )
+    );
+
+    tick_until(
+        &mut server,
+        &client,
+        "commands.test.summary.all_required_passed",
+    );
+    assert!(noon(&server) < 6000);
+    let restored = server.global().view_for(DimId::End);
+    assert_eq!(restored.sky_darken, 0);
+    server.shut_down();
+}

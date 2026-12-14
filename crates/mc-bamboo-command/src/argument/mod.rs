@@ -232,20 +232,63 @@ pub enum ArgumentType {
     /// `UUID.fromString`; the value is the hyphenated lower-case UUID text ([`Value::String`]).
     Uuid,
     /// 官方 `ResourceSelectorArgument`：读标识符字符加 `*`、`?` 组成的通配模式，没有冒号时补
-    /// `minecraft:`，结果是模式文本（[`Value::String`]）。注册表可以由数据包改，按模式选条目
-    /// 留到执行时。
+    /// `minecraft:`，结果是模式文本（[`Value::String`]）。这条命令所属世界的注册表里一个匹配的
+    /// 都没有时在解析期报 `argument.resource_selector.not_found`，游标在模式后面；启动表开世界
+    /// 以后不变，执行时再按同一张表选出条目。
     ///
     /// Official `ResourceSelectorArgument`: reads a wildcard pattern of identifier characters
     /// plus `*` and `?`, prefixing `minecraft:` when it has no colon; the value is the pattern
-    /// text ([`Value::String`]). The registry may come from data packs, so matching entries
-    /// happens when the command runs.
+    /// text ([`Value::String`]). When the registry of the world this command belongs to has no
+    /// match, parsing fails with `argument.resource_selector.not_found`, the cursor after the
+    /// pattern; startup registries are fixed once the world is open, and the command selects the
+    /// entries from the same table when it runs.
     ResourceSelector {
         registry: &'static str,
     },
 }
 
-/// `ResourceSelectorArgument.readPattern` + `ensureNamespaced`.
-fn parse_resource_selector(reader: &mut StringReader) -> Result<Value, ParseError> {
+/// Apache `FilenameUtils.wildcardMatch(name, pattern)`（区分大小写）：`*` 配任意串，`?` 配
+/// 一个字符。
+///
+/// Apache `FilenameUtils.wildcardMatch(name, pattern)` (case-sensitive): `*` matches any run,
+/// `?` one character.
+pub fn wildcard_match(name: &str, pattern: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    let pattern: Vec<char> = pattern.chars().collect();
+    let (mut n, mut p) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                star = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == '?' || c == name[n] => {
+                n += 1;
+                p += 1;
+            }
+            _ => match star {
+                Some((star_p, star_n)) => {
+                    p = star_p + 1;
+                    n = star_n + 1;
+                    star = Some((star_p, star_n + 1));
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
+}
+
+/// `ResourceSelectorArgument.parse`：`readPattern`、`ensureNamespaced`，再按注册表筛；一个都
+/// 不匹配时 `ERROR_NO_MATCHES.createWithContext(reader, …)`。
+///
+/// `ResourceSelectorArgument.parse`: `readPattern`, `ensureNamespaced`, then a filter over the
+/// registry; no match is `ERROR_NO_MATCHES.createWithContext(reader, …)`.
+fn parse_resource_selector(
+    reader: &mut StringReader,
+    registry: &'static str,
+) -> Result<Value, ParseError> {
     let start = reader.cursor();
     while reader.can_read() && {
         let c = reader.peek();
@@ -254,11 +297,18 @@ fn parse_resource_selector(reader: &mut StringReader) -> Result<Value, ParseErro
         reader.skip();
     }
     let pattern = reader.slice(start, reader.cursor());
-    Ok(Value::String(if pattern.contains(':') {
+    let pattern = if pattern.contains(':') {
         pattern.to_owned()
     } else {
         format!("minecraft:{pattern}")
-    }))
+    };
+    if !mc_bamboo_data::world_registries::any_key(registry, |key| wildcard_match(key, &pattern)) {
+        return Err(ParseError::with_args(
+            "argument.resource_selector.not_found",
+            [ErrorArg::Text(pattern), ErrorArg::Text(registry.to_owned())],
+        ));
+    }
+    Ok(Value::String(pattern))
 }
 
 /// 官方 `UuidArgument.parse`：没有匹配或 `UUID.fromString` 抛 `IllegalArgumentException` 时
@@ -562,7 +612,7 @@ impl ArgumentType {
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
             Self::Uuid => parse_uuid(reader),
-            Self::ResourceSelector { .. } => parse_resource_selector(reader),
+            Self::ResourceSelector { registry } => parse_resource_selector(reader, registry),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -1828,10 +1878,10 @@ mod tests {
         // `readPattern` 读标识符字符和 `*`、`?`，遇到空格停；没有冒号时补 `minecraft:`。
         // `readPattern` takes identifier characters, `*` and `?`, stopping at a space; without
         // a colon `minecraft:` is prepended.
-        let mut reader = StringReader::new("probe:*pass? 3");
+        let mut reader = StringReader::new("*:*pas? 3");
         assert_eq!(
             selector.parse(&mut reader).unwrap(),
-            Value::String("probe:*pass?".to_owned())
+            Value::String("*:*pas?".to_owned())
         );
         assert_eq!(reader.remaining(), " 3");
         let mut reader = StringReader::new("always_*");
@@ -1839,12 +1889,28 @@ mod tests {
             selector.parse(&mut reader).unwrap(),
             Value::String("minecraft:always_*".to_owned())
         );
-        // 空模式也照读（官方不拦），执行时没有匹配再报错。
-        // An empty pattern is read too (vanilla does not stop it); execution reports no match.
-        let mut reader = StringReader::new("!x");
+        // 注册表里没有匹配时在解析期报错，游标留在模式后面（`createWithContext(reader)`）。
+        // No match in the registry fails while parsing, the cursor left after the pattern
+        // (`createWithContext(reader)`).
+        let mut reader = StringReader::new("probe:* 3");
+        let error = selector.parse(&mut reader).unwrap_err();
+        assert_eq!(error.key, "argument.resource_selector.not_found");
         assert_eq!(
-            selector.parse(&mut reader).unwrap(),
-            Value::String("minecraft:".to_owned())
+            error.args,
+            [
+                crate::ErrorArg::Text("probe:*".into()),
+                crate::ErrorArg::Text("minecraft:test_instance".into())
+            ]
+        );
+        assert_eq!(reader.remaining(), " 3");
+        // 空模式也照读（官方不拦），补上命名空间后没有匹配。
+        // An empty pattern is read too (vanilla does not stop it) and matches nothing once
+        // namespaced.
+        let mut reader = StringReader::new("!x");
+        let error = selector.parse(&mut reader).unwrap_err();
+        assert_eq!(
+            error.args[0],
+            crate::ErrorArg::Text("minecraft:".to_owned())
         );
         assert_eq!(reader.cursor(), 0);
     }

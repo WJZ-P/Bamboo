@@ -578,6 +578,37 @@ fn decode_table<T>(
     decoded
 }
 
+/// 测试环境能引用的两张表在本世界生效的键，用到时才列目录。
+///
+/// The effective keys of the two tables a test environment may refer to in this world, listed on
+/// first use.
+struct TestReferences<'a> {
+    resources: &'a ResourceManager,
+    keys: OnceLock<(Vec<String>, Vec<String>)>,
+}
+
+impl<'a> TestReferences<'a> {
+    fn new(resources: &'a ResourceManager) -> Self {
+        Self {
+            resources,
+            keys: OnceLock::new(),
+        }
+    }
+
+    fn known(&self) -> crate::gametest::registry::Known<'_> {
+        let keys = |registry| -> Vec<String> {
+            effective(self.resources, registry)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        };
+        let (clocks, timelines) = self
+            .keys
+            .get_or_init(|| (keys("minecraft:world_clock"), keys("minecraft:timeline")));
+        crate::gametest::registry::Known { clocks, timelines }
+    }
+}
+
 /// 把生成好的核心帧按表切开。
 /// Split the generated core frames by table.
 fn core_frames(bytes: &'static [u8]) -> Vec<&'static [u8]> {
@@ -656,6 +687,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut state_holders = None;
     let mut generation = generation::Tables::default();
     let mut dimensions = generation::Dimensions::default();
+    let test_references = TestReferences::new(&resources);
     let biome_files = effective(&resources, biomes::REGISTRY);
     let biome_keys: Vec<_> = biome_files.iter().map(|(key, _)| key.as_str()).collect();
     for table in CORE_TABLES {
@@ -711,12 +743,9 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:test_environment" => {
-                let decoded = decode_table(
-                    table.name,
-                    &files,
-                    &mut errors,
-                    crate::gametest::registry::decode_environment,
-                );
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    crate::gametest::registry::decode_environment(value, test_references.known())
+                });
                 game_tests
                     .get_or_insert_with(|| (**crate::gametest::registry::Registry::core()).clone())
                     .environments = decoded
@@ -727,12 +756,11 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:test_instance" => {
-                let decoded = decode_table(
-                    table.name,
-                    &files,
-                    &mut errors,
-                    crate::gametest::registry::decode_instance,
-                );
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    crate::gametest::registry::decode_instance(value, test_references.known())
+                });
+                tables.test_instances =
+                    Some(decoded.values.iter().map(|(key, _)| key.clone()).collect());
                 game_tests
                     .get_or_insert_with(|| (**crate::gametest::registry::Registry::core()).clone())
                     .instances = decoded

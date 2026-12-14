@@ -92,7 +92,7 @@ GameTest 的 `timeline_attributes` 只替换测试所在维度的服务端属性
 | `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
 | `villager_trade`、`trade_set`（服务端） | 村民和流浪商人按交易集抽交易；交易集的 `trades` 按这一代的 `tags/villager_trade` 展开，标签随 `/reload` 换，交易和交易集不换 |
 | `trial_spawner`（服务端） | 试炼刷怪笼 `normal_config` / `ominous_config` 里的注册表引用，加载时按本世界的表解析，引用找不到时只有对应字段回退到默认值；绑着内置数据的线程（世界生成、放置地物）读到的引用留到方块实体第一次运行时再定 |
-| `test_environment`、`test_instance` | 游戏测试环境和实例在启动时绑定，供 `/test` 和测试实例方块使用 |
+| `test_environment`、`test_instance` | 游戏测试环境和实例在启动时绑定，供 `/test`、测试运行器和测试实例方块使用。环境里的 `clock_time.clock`、`timeline_attributes.timelines` 按本世界生效的 `world_clock`、`timeline` 表核对，引用没定义的键整批失败；包里加的时钟和时间线可以直接引用 |
 
 对话框按官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）校验和整理，服务端只记键。同一张表的条目可以互相引用；`#` 标签引用要是内置标签或选中的包里定义了的标签，否则这条定义报错（官方在冻结时报 `Unbound tags`）。用 `RegistryConfigurationOracle check` 核对过加了三个对话框（`notice`、引用同表条目的 `dialog_list`、`confirmation`）的包：确认回执 435 条、3 条带 NBT，对话框表的原始帧和官方逐字节相同。
 

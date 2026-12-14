@@ -65,39 +65,6 @@ fn boolean(parsed: &ParsedCommand, name: &str) -> Option<bool> {
     parsed.get(name).and_then(Value::as_bool)
 }
 
-/// Apache `FilenameUtils.wildcardMatch(name, pattern)`（区分大小写）：`*` 配任意串，`?` 配
-/// 一个字符。
-///
-/// Apache `FilenameUtils.wildcardMatch(name, pattern)` (case-sensitive): `*` matches any run,
-/// `?` one character.
-pub(crate) fn wildcard_match(name: &str, pattern: &str) -> bool {
-    let name: Vec<char> = name.chars().collect();
-    let pattern: Vec<char> = pattern.chars().collect();
-    let (mut n, mut p) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
-        match pattern.get(p) {
-            Some('*') => {
-                star = Some((p, n));
-                p += 1;
-            }
-            Some(&c) if c == '?' || c == name[n] => {
-                n += 1;
-                p += 1;
-            }
-            _ => match star {
-                Some((star_p, star_n)) => {
-                    p = star_p + 1;
-                    n = star_n + 1;
-                    star = Some((star_p, star_n + 1));
-                }
-                None => return false,
-            },
-        }
-    }
-    pattern[p..].iter().all(|&c| c == '*')
-}
-
 /// `ResourceSelectorArgument.getSelectedResources`：按注册表顺序选出和模式匹配的测试；一个都
 /// 没有时报 `argument.resource_selector.not_found`。
 ///
@@ -114,7 +81,7 @@ fn selected(
     let found: Vec<_> = registry(global)
         .instances
         .iter()
-        .filter(|(name, _)| wildcard_match(name, pattern))
+        .filter(|(name, _)| mc_bamboo_command::argument::wildcard_match(name, pattern))
         .cloned()
         .collect();
     if found.is_empty() {
@@ -1206,6 +1173,7 @@ mod tests {
 
     #[test]
     fn wildcards_follow_filename_utils() {
+        use mc_bamboo_command::argument::wildcard_match;
         assert!(wildcard_match("minecraft:always_pass", "minecraft:*"));
         assert!(wildcard_match(
             "minecraft:always_pass",

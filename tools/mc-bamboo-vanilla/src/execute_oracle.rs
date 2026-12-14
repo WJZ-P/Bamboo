@@ -82,6 +82,7 @@ const BREAK_GROUPS: &[BreakGroup] = &[
     ("version", |line| line.ends_with("run version"), 5),
     ("recipe", |line| line.contains("recipe "), 5),
     ("spreadplayers", |line| line.contains("spreadplayers "), 5),
+    ("test", |line| line.contains("test r"), 5),
     (
         "spread_landing",
         |line| line.contains("spreadplayers ") && line.contains("#total"),
@@ -748,6 +749,24 @@ const SCENARIOS: &[&str] = &[
     "place jigsaw example:missing example:target 1",
     "execute as @e[type=cow,limit=1,sort=nearest] run random roll 1..10 example:roll",
     "execute as @a[name=Observer] run random roll 1..10 example:roll",
+    // `/test`：选择器在解析期按 `test_instance` 表核对，找不到时的反馈和上下文行；没有测试在跑
+    // 时的 `stop` 和 `runfailed`。要放结构、查测试方块的子命令假世界里跑不了。
+    // `/test`: selectors are checked against the `test_instance` table while parsing, with the
+    // feedback and context line of a miss; `stop` and `runfailed` with nothing running. The
+    // subcommands placing structures or looking up test blocks cannot run in the fake level.
+    "test run nothing:*",
+    "test run minecraft:missing",
+    "test locate nothing:*",
+    "test verify nothing:*",
+    "test stop",
+    "test runfailed",
+    "test runmultiple minecraft:missing 2",
+    "execute store result score #total result run test stop",
+    "execute store result score #total result run test run nothing:*",
+    "test run missing",
+    "test run *:nothing 2",
+    "execute if entity @s run test verify nothing:*",
+    "test run",
 ];
 
 /// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和

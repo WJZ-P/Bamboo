@@ -31,9 +31,65 @@ pub fn value(
     base: Value,
     clock_ticks: i64,
 ) -> Option<Value> {
+    layered(attribute, dimension, base, clock_ticks, &[])
+}
+
+/// 同 [`value`]，在维度的时间线之后再叠 `extra`（本世界时间线表的下标，测试环境追加的层）。
+///
+/// Like [`value`], with `extra` (indexes into the world's timeline table, the layers a test
+/// environment appends) applied after the dimension's timelines.
+#[inline]
+pub fn layered(
+    attribute: Attribute,
+    dimension: &DimensionFacts,
+    base: Value,
+    clock_ticks: i64,
+    extra: &[u16],
+) -> Option<Value> {
     let world = mc_bamboo_data::timeline::active()?;
     let set = world.timelines.as_deref()?;
-    Some(apply(set, dimension.type_key, attribute, base, clock_ticks))
+    let value = apply(set, dimension.type_key, attribute, base, clock_ticks);
+    Some(append(set, extra, attribute, value, clock_ticks))
+}
+
+/// 官方 `EnvironmentAttributeSystem.Builder.addTimelineLayer` 追加的层：按 `extra` 的顺序叠。
+/// 没有包时间线时原样返回。
+///
+/// The layers vanilla `EnvironmentAttributeSystem.Builder.addTimelineLayer` appends, applied in
+/// the order of `extra`. Returns the value unchanged without pack timelines.
+pub fn appended(extra: &[u16], attribute: Attribute, value: Value, clock_ticks: i64) -> Value {
+    if extra.is_empty() {
+        return value;
+    }
+    let Some(world) = mc_bamboo_data::timeline::active() else {
+        return value;
+    };
+    match world.timelines.as_deref() {
+        Some(set) => append(set, extra, attribute, value, clock_ticks),
+        None => value,
+    }
+}
+
+fn append(
+    set: &TimelineSet,
+    extra: &[u16],
+    attribute: Attribute,
+    mut value: Value,
+    clock_ticks: i64,
+) -> Value {
+    for &index in extra {
+        if let Some(timeline) = set.timelines.get(usize::from(index))
+            && let Some(track) = timeline.track(attribute)
+        {
+            let argument = sample(
+                track,
+                timeline.period,
+                set.ticks(&timeline.clock, clock_ticks),
+            );
+            value = modify(track.modifier, value, argument);
+        }
+    }
+    value
 }
 
 /// 有包时间线时才取时钟，避免给默认路径增加世界读操作。

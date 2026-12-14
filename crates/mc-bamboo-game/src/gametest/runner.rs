@@ -1344,7 +1344,12 @@ fn activate(
             Activation::Function(teardown.clone())
         }
         Environment::Timelines(names) => {
-            let layers = Timelines::for_test(cx.region.facts, names);
+            // 包时间线按本世界的表找下标，读表要绑着这个世界。
+            // Pack timelines are looked up in this world's table, which needs the world bound.
+            let layers = {
+                let _bound = cx.global.bind_data();
+                Timelines::for_test(cx.region.facts, names)
+            };
             let previous = cx.global.game_tests.timelines[cx.region.dim].replace(layers);
             cx.global.publish(cx.region);
             Activation::Timelines(previous)

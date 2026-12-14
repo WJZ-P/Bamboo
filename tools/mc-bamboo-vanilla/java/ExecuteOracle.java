@@ -744,6 +744,25 @@ public final class ExecuteOracle {
         "place jigsaw example:missing example:target 1",
         "execute as @e[type=cow,limit=1,sort=nearest] run random roll 1..10 example:roll",
         "execute as @a[name=Observer] run random roll 1..10 example:roll",
+        // `/test`：选择器在解析期按 `test_instance` 表核对，找不到时的反馈和上下文行；没有测试在跑
+        // 时的 `stop` 和 `runfailed`。要放结构、查测试方块的子命令假世界里跑不了。
+        // `/test`: selectors are checked against the `test_instance` table while parsing, with
+        // the feedback and context line of a miss; `stop` and `runfailed` with nothing running.
+        // The subcommands placing structures or looking up test blocks cannot run in the fake
+        // level.
+        "test run nothing:*",
+        "test run minecraft:missing",
+        "test locate nothing:*",
+        "test verify nothing:*",
+        "test stop",
+        "test runfailed",
+        "test runmultiple minecraft:missing 2",
+        "execute store result score #total result run test stop",
+        "execute store result score #total result run test run nothing:*",
+        "test run missing",
+        "test run *:nothing 2",
+        "execute if entity @s run test verify nothing:*",
+        "test run",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */

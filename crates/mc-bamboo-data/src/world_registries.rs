@@ -212,6 +212,10 @@ pub struct WorldTables {
     /// The whole timeline table in this world's id order when packs changed it
     /// ([`crate::timeline`]).
     pub timelines: Option<Vec<crate::timeline::Timeline>>,
+    /// 包改了 `test_instance` 表时它的键，按本世界 ID 排。命令的资源选择器在解析时按它核对。
+    /// The keys of the `test_instance` table in this world's id order when packs changed it.
+    /// Resource selectors in commands are checked against it while parsing.
+    pub test_instances: Option<Vec<String>>,
 }
 
 impl WorldTables {
@@ -223,6 +227,7 @@ impl WorldTables {
             && self.variants.is_empty()
             && self.keyed.is_empty()
             && self.timelines.is_none()
+            && self.test_instances.is_none()
     }
 
     /// 与核心不同的一张变种表。
@@ -243,6 +248,10 @@ impl WorldTables {
                     .map(|timeline| timeline.key.as_str())
                     .collect()
             }),
+            "minecraft:test_instance" => self
+                .test_instances
+                .as_ref()
+                .map(|keys| keys.iter().map(String::as_str).collect()),
             "minecraft:painting_variant" => self
                 .paintings
                 .as_ref()
@@ -306,6 +315,9 @@ pub struct WorldRegistries {
     /// This world's timelines and each dimension's timeline list when packs changed timelines or
     /// their tags ([`crate::timeline`]).
     pub timelines: Option<std::sync::Arc<crate::timeline::TimelineSet>>,
+    /// 包改了 `test_instance` 表时它的键，按本世界 ID 排。
+    /// The keys of the `test_instance` table in this world's id order when packs changed it.
+    pub test_instances: Option<Vec<String>>,
 }
 
 impl WorldRegistries {
@@ -355,6 +367,7 @@ impl WorldRegistries {
             variants: tables.variants.clone(),
             keyed: tables.keyed.clone(),
             timelines: None,
+            test_instances: tables.test_instances.clone(),
         }))
     }
 
@@ -391,6 +404,7 @@ impl WorldRegistries {
         match registry {
             "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
             "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
+            "minecraft:test_instance" => self.test_instances.as_deref(),
             _ => self
                 .variant(registry)
                 .map(|table| &table.keys[..])
@@ -438,6 +452,17 @@ pub fn id_of(registry: &str, name: &str) -> Option<usize> {
         return keys.iter().position(|key| key == name);
     }
     core_keys(registry)?.iter().position(|&key| key == name)
+}
+
+/// 某张同步表在当前世界里有没有满足条件的键。
+/// Whether a synced table has a key satisfying the predicate in the bound world.
+pub fn any_key(registry: &str, mut matches: impl FnMut(&str) -> bool) -> bool {
+    if let Some(world) = active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.iter().any(|key| matches(key));
+    }
+    core_keys(registry).is_some_and(|keys| keys.iter().any(|key| matches(key)))
 }
 
 fn core_keys(registry: &str) -> Option<&'static [&'static str]> {

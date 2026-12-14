@@ -40,6 +40,54 @@ impl EnvironmentRef {
     }
 }
 
+/// 解码时能引用的两张表的键：本世界生效的时钟和时间线（官方 `RegistryFixedCodec`，只认注册名）。
+///
+/// The keys of the two tables a definition may refer to while decoding: this world's effective
+/// clocks and timelines (vanilla `RegistryFixedCodec`, registered names only).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Known<'a> {
+    pub(crate) clocks: &'a [String],
+    pub(crate) timelines: &'a [String],
+}
+
+impl Known<'static> {
+    /// 核心包的时钟和时间线。 / The clocks and timelines of the core pack.
+    pub(crate) fn core() -> Self {
+        static CORE: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
+        let entries = |name: &str| -> Vec<String> {
+            mc_bamboo_data::registries::SYNCED_REGISTRIES
+                .iter()
+                .find(|registry| registry.name == name)
+                .map_or(&[][..], |registry| registry.entries)
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect()
+        };
+        let (clocks, timelines) = CORE.get_or_init(|| {
+            (
+                entries("minecraft:world_clock"),
+                entries("minecraft:timeline"),
+            )
+        });
+        Self { clocks, timelines }
+    }
+}
+
+impl Known<'_> {
+    /// 官方 `MappedRegistry.freeze`：引用了没有定义的键时整批失败。
+    ///
+    /// Vanilla `MappedRegistry.freeze`: a reference to an undefined key fails the batch.
+    fn bound(keys: &[String], registry: &str, key: &str) -> Result<(), String> {
+        if keys.iter().any(|known| known == key) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Unbound values in registry ResourceKey[minecraft:root / {registry}]: [{key}]"
+            ))
+        }
+    }
+}
+
 /// 官方 `Weather.Type`。 / Vanilla `Weather.Type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WeatherKind {
@@ -134,7 +182,7 @@ impl Registry {
                 if let Some(name) = rest
                     .strip_prefix("test_environment/")
                     .and_then(|name| name.strip_suffix(".json"))
-                    && let Ok((environment, _)) = decode_environment(&json)
+                    && let Ok((environment, _)) = decode_environment(&json, Known::core())
                 {
                     registry
                         .environments
@@ -142,7 +190,7 @@ impl Registry {
                 } else if let Some(name) = rest
                     .strip_prefix("test_instance/")
                     .and_then(|name| name.strip_suffix(".json"))
-                    && let Ok((instance, _)) = decode_instance(&json)
+                    && let Ok((instance, _)) = decode_instance(&json, Known::core())
                 {
                     registry
                         .instances
@@ -308,7 +356,11 @@ fn type_name(json: &Value) -> Result<String, String> {
 ///
 /// Vanilla `TestEnvironmentDefinition.CODEC` (`RegistryFileCodec`): a string names a registered
 /// definition, an object is inline.
-fn environment_ref(value: &Value, name: &str) -> Result<(EnvironmentRef, Tag), String> {
+fn environment_ref(
+    value: &Value,
+    name: &str,
+    known: Known<'_>,
+) -> Result<(EnvironmentRef, Tag), String> {
     match value {
         Value::String(text) => {
             let key = ident::parse(text)
@@ -316,15 +368,21 @@ fn environment_ref(value: &Value, name: &str) -> Result<(EnvironmentRef, Tag), S
             Ok((EnvironmentRef::Named(key.clone()), Tag::String(key)))
         }
         Value::Object(_) => {
-            let (environment, tag) = decode_environment(value)?;
+            let (environment, tag) = decode_environment(value, known)?;
             Ok((EnvironmentRef::Inline(Arc::new(environment)), tag))
         }
         other => Err(format!("{name}: Not a string or object: {other}")),
     }
 }
 
-/// 官方 `TestEnvironmentDefinition.DIRECT_CODEC`。 / Vanilla `TestEnvironmentDefinition.DIRECT_CODEC`.
-pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), String> {
+/// 官方 `TestEnvironmentDefinition.DIRECT_CODEC`。`known` 是时钟和时间线引用能落到的键。
+///
+/// Vanilla `TestEnvironmentDefinition.DIRECT_CODEC`. `known` holds the keys clock and timeline
+/// references may land on.
+pub(crate) fn decode_environment(
+    json: &Value,
+    known: Known<'_>,
+) -> Result<(Environment, Tag), String> {
     let kind = type_name(json)?;
     let mut out = vec![("type".to_owned(), Tag::String(kind.clone()))];
     let environment = match kind.as_str() {
@@ -337,7 +395,7 @@ pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), Str
             let mut definitions = Vec::with_capacity(list.len());
             let mut tags = Vec::with_capacity(list.len());
             for entry in list {
-                let (reference, tag) = environment_ref(entry, "definitions")?;
+                let (reference, tag) = environment_ref(entry, "definitions", known)?;
                 definitions.push(reference);
                 tags.push(tag);
             }
@@ -347,6 +405,7 @@ pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), Str
         "minecraft:clock_time" => {
             let clock = identifier(json.get("clock"), "clock")?;
             let time = ranged(json.get("time"), "time", None, 0..=i32::MAX)?;
+            Known::bound(known.clocks, "minecraft:world_clock", &clock)?;
             out.push(("clock".to_owned(), Tag::String(clock.clone())));
             out.push(("time".to_owned(), Tag::Int(time)));
             Environment::ClockTime { clock, time }
@@ -419,11 +478,7 @@ pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), Str
                 .map(|value| identifier(Some(value), "timelines"))
                 .collect::<Result<Vec<_>, _>>()?;
             for name in &timelines {
-                if mc_bamboo_data::world_registries::id_of("minecraft:timeline", name).is_none() {
-                    return Err(format!(
-                        "Unbound values in registry ResourceKey[minecraft:root / minecraft:timeline]: [{name}]"
-                    ));
-                }
+                Known::bound(known.timelines, "minecraft:timeline", name)?;
             }
             out.push((
                 "timelines".to_owned(),
@@ -455,7 +510,7 @@ pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), Str
 ///
 /// Vanilla `GameTestInstance.DIRECT_CODEC`: `type` dispatches to `function` or `block_based`,
 /// both inlining the fields of `TestData.CODEC`.
-pub(crate) fn decode_instance(json: &Value) -> Result<(Instance, Tag), String> {
+pub(crate) fn decode_instance(json: &Value, known: Known<'_>) -> Result<(Instance, Tag), String> {
     let kind_name = type_name(json)?;
     let mut out = vec![("type".to_owned(), Tag::String(kind_name.clone()))];
     let kind = match kind_name.as_str() {
@@ -470,6 +525,7 @@ pub(crate) fn decode_instance(json: &Value) -> Result<(Instance, Tag), String> {
     let (environment, environment_tag) = environment_ref(
         json.get("environment").ok_or("No key environment")?,
         "environment",
+        known,
     )?;
     out.push(("environment".to_owned(), environment_tag));
     let dimension = match json.get("dimension") {
@@ -573,7 +629,7 @@ mod tests {
             ))
             .unwrap()
         };
-        let (instance, _) = decode_instance(&base("")).unwrap();
+        let (instance, _) = decode_instance(&base(""), Known::core()).unwrap();
         assert_eq!(instance.kind, TestKind::BlockBased);
         assert_eq!(
             instance.environment,
@@ -581,14 +637,40 @@ mod tests {
         );
         assert_eq!(instance.structure, "minecraft:a");
         assert!(instance.required);
-        assert!(decode_instance(&base(r#","padding":129"#)).is_err());
-        assert!(decode_instance(&base(r#","max_attempts":0"#)).is_err());
-        assert!(decode_instance(&base(r#","setup_ticks":-1"#)).is_err());
-        let (instance, _) =
-            decode_instance(&base(r#","rotation":"180","sky_access":true"#)).unwrap();
+        assert!(decode_instance(&base(r#","padding":129"#), Known::core()).is_err());
+        assert!(decode_instance(&base(r#","max_attempts":0"#), Known::core()).is_err());
+        assert!(decode_instance(&base(r#","setup_ticks":-1"#), Known::core()).is_err());
+        let (instance, _) = decode_instance(
+            &base(r#","rotation":"180","sky_access":true"#),
+            Known::core(),
+        )
+        .unwrap();
         assert_eq!(instance.rotation, 2);
         assert!(instance.sky_access);
+        let clock = |name: &str| serde_json::json!({"type":"clock_time","clock":name,"time":6000});
+        let lines =
+            |name: &str| serde_json::json!({"type":"timeline_attributes","timelines":[name]});
+        assert!(decode_environment(&clock("the_end"), Known::core()).is_ok());
+        assert!(decode_environment(&lines("moon"), Known::core()).is_ok());
+        assert_eq!(
+            decode_environment(&clock("probe:noon"), Known::core()).unwrap_err(),
+            "Unbound values in registry ResourceKey[minecraft:root / minecraft:world_clock]: [probe:noon]"
+        );
+        assert!(decode_environment(&lines("probe:tide"), Known::core()).is_err());
+        let clocks = ["minecraft:overworld".to_owned(), "probe:noon".to_owned()];
+        let timelines = ["probe:tide".to_owned()];
+        let pack = Known {
+            clocks: &clocks,
+            timelines: &timelines,
+        };
+        assert!(decode_environment(&clock("probe:noon"), pack).is_ok());
+        assert!(decode_environment(&lines("probe:tide"), pack).is_ok());
+        // 测试里内联的环境也照同一份表核对。
+        // An environment inlined in a test is checked against the same tables.
+        let inline = |name: &str| serde_json::json!({"type":"block_based","environment":clock(name),"structure":"a","max_ticks":5});
+        assert!(decode_instance(&inline("probe:noon"), pack).is_ok());
+        assert!(decode_instance(&inline("probe:noon"), Known::core()).is_err());
         let zero = serde_json::json!({"type":"function","function":"x","environment":"default","structure":"a","max_ticks":0});
-        assert!(decode_instance(&zero).is_err());
+        assert!(decode_instance(&zero, Known::core()).is_err());
     }
 }

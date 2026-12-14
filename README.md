@@ -2054,10 +2054,18 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   接受、失败、日志三种在信号上升沿触发，开始方块触发后输出 15。
 - **GameTest**：`test_instance` / `test_environment` 两张启动表从数据包读（官方编解码规则，网络 NBT 和官方导出逐字节一致），
   `/test` 照官方 `TestCommand` 注册专用服上的全部子命令（`export*` 只在开发环境注册，不做）。
+  选择器照 `ResourceSelectorArgument.parse` 在解析期按本世界的 `test_instance` 表核对：一个都不匹配时报
+  `argument.resource_selector.not_found` 并带 `command.context.here` 那一行，函数里这样的行让函数加载失败。
+  `execute-oracle` 里 13 道 `/test` 题和官方逐条比反馈（找不到测试的各种写法、`stop`、`runfailed`）；要放结构或查测试方块的子命令
+  官方假世界跑不了，靠单元测试和探针。
   测试照 `GameTestRunner` 分批（同一环境最多 50 个），按网格摆放（`StructureGridSpawner`）、清场放结构、加屏障外壳，
   每刻在主控上推进；`block_based` 测试照 `BlockBasedTestInstance` 读开始 / 日志 / 接受 / 失败方块，`function` 测试只有官方内置的
   `always_pass`。重试、`untilFailed`、可选测试、`runfailed`、结果广播（`ReportGameListener`）和汇总照官方。
-  七种测试环境均支持生效和收尾。`timeline_attributes` 在测试维度的默认层和天气之后追加内置时间线，结束或中止时还原。新放的测试按 `dimension` 在主世界、下界或末地独立排布，
+  七种测试环境均支持生效和收尾。`clock_time` 和 `timeline_attributes` 引用的时钟、时间线在加载时按本世界生效的 `world_clock`、`timeline` 表核对
+  （官方 `RegistryFixedCodec`，没定义的键报 `Unbound values in registry` 整批失败），包里加的时钟和时间线都能用。
+  `timeline_attributes` 在测试维度的默认层和天气之后追加时间线，结束或中止时还原：没有包改时间线的世界按内置关键帧算，
+  包改了时间线的世界按本世界的时间线表采样（每条时间线读自己的时钟）。追加层只有天光严格排在天气之后，别的属性和维度自己的时间线一起叠；
+  床规则、村民日程和水蒸发这类不经 `Timelines` 读的属性不受追加层影响。新放的测试按 `dimension` 在主世界、下界或末地独立排布，
   等该维度的区块就绪后放结构。原地运行沿用测试方块所在的维度，未知维度报找不到维度。
 - **命令方块（分支 `command-blocks`）**：照 26.3 字节码（`CommandBlock`、`CommandBlockEntity`、`BaseCommandBlock`、`handleSetCommandBlock`）实现编辑和执行。
   - 脉冲型在红石信号的上升沿排 1 刻，到期执行一次；循环型通电或自动时每刻执行；连锁型沿朝向一格格传下去，最多 `max_command_sequence_length` 格（缺省 65536），通电或自动的才跑，同一刻已经跑过的那一格（`LastExecution` 等于这一刻）让整条停下，`UpdateLastExecution` 关掉时绕回来的连锁一直跑到上限。条件型看身后那一格命令方块的 `SuccessCount > 0`，不满足时自己的 `SuccessCount` 清零、不跑。自动（`auto`）由编辑界面和 `/data merge block` 设置（从假变真、没通电、不是连锁型时排第一刻）；连锁型的新方块实体本来就是自动的（`newBlockEntity` 里 `setAutomatic(true)`），`/setblock` 放下的也一样。

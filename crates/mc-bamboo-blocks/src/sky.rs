@@ -51,6 +51,31 @@ pub struct Timelines {
     days: u32,
     moon: bool,
     early_game: bool,
+    /// 包改了时间线的世界里测试环境追加的层：本世界时间线表的下标，按追加顺序。
+    ///
+    /// The layers a test environment appends in a world whose packs changed timelines: indexes
+    /// into the world's timeline table, in order.
+    extra: &'static [u16],
+}
+
+/// 追加层的下标表按内容去重后常驻，[`Timelines`] 因此还是 `Copy`。条数以不同的测试环境为限。
+///
+/// Index lists of appended layers are deduplicated by content and kept for the process, so
+/// [`Timelines`] stays `Copy`. Their number is bounded by the distinct test environments.
+fn intern(list: Vec<u16>) -> &'static [u16] {
+    static LISTS: std::sync::Mutex<Vec<&'static [u16]>> = std::sync::Mutex::new(Vec::new());
+    if list.is_empty() {
+        return &[];
+    }
+    let mut lists = LISTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = lists.iter().find(|known| ***known == list[..]) {
+        return known;
+    }
+    let kept: &'static [u16] = Box::leak(list.into_boxed_slice());
+    lists.push(kept);
+    kept
 }
 
 impl Timelines {
@@ -61,13 +86,33 @@ impl Timelines {
             days: overworld as u32,
             moon: overworld,
             early_game: overworld,
+            extra: &[],
         }
     }
 
-    /// `TestEnvironmentDefinition.Timelines` 从默认层重新构造，再依次追加。
-    /// Start with default layers for each definition, then append its timelines in order.
+    /// `TestEnvironmentDefinition.Timelines` 从默认层重新构造，再依次追加。包改了时间线的世界里
+    /// 追加的是本世界时间线表里的条目（调用线程要绑着这个世界），否则只有三条内置时间线有服务端
+    /// 效果。
+    ///
+    /// Start with default layers for each definition, then append its timelines in order. In a
+    /// world whose packs changed timelines the appended layers are entries of the world's
+    /// timeline table (the calling thread must be bound to that world); otherwise only the three
+    /// built-in timelines have server-side effects.
     pub fn for_test(dimension: &DimensionFacts, names: &[String]) -> Self {
         let mut layers = Self::of(dimension);
+        if let Some(world) = mc_bamboo_data::timeline::active()
+            && let Some(set) = world.timelines.as_deref()
+        {
+            layers.extra = intern(
+                names
+                    .iter()
+                    .filter_map(|name| {
+                        let index = set.timelines.iter().position(|line| line.key == *name)?;
+                        u16::try_from(index).ok()
+                    })
+                    .collect(),
+            );
+        }
         for name in names {
             match name.as_str() {
                 "minecraft:day" => layers.days = layers.days.saturating_add(1),
@@ -103,6 +148,62 @@ impl Timelines {
         !self.early_game || clock >= crate::entity::mob::patrol::EARLY_GAME_END
     }
 
+    /// `CAN_PILLAGER_PATROL_SPAWN`：`biome_allows` 是群系层之后的值（蘑菇岛关掉）。
+    /// `CAN_PILLAGER_PATROL_SPAWN`; `biome_allows` is the value after the biome layer (mushroom
+    /// fields turn it off).
+    pub fn can_patrol_spawn_in(
+        self,
+        dimension: &DimensionFacts,
+        clock: i64,
+        biome_allows: bool,
+    ) -> bool {
+        self.pack_bool(
+            Attribute::CanPillagerPatrolSpawn,
+            dimension,
+            biome_allows,
+            clock,
+        )
+        .unwrap_or_else(|| self.patrol_time_allows(clock) && biome_allows)
+    }
+
+    /// 包改了时间线时这个属性的值，含测试环境追加的层；没改时是 `None`。
+    /// The attribute's value with pack timelines, test layers included; `None` without them.
+    pub fn value_in(
+        self,
+        attribute: Attribute,
+        dimension: &DimensionFacts,
+        base: Value,
+        clock: i64,
+    ) -> Option<Value> {
+        timeline::layered(attribute, dimension, base, clock, self.extra)
+    }
+
+    fn pack_float(
+        self,
+        attribute: Attribute,
+        dimension: &DimensionFacts,
+        base: f32,
+        clock: i64,
+    ) -> Option<f32> {
+        match self.value_in(attribute, dimension, Value::Float(base), clock)? {
+            Value::Float(value) => Some(value),
+            _ => Some(base),
+        }
+    }
+
+    fn pack_bool(
+        self,
+        attribute: Attribute,
+        dimension: &DimensionFacts,
+        base: bool,
+        clock: i64,
+    ) -> Option<bool> {
+        match self.value_in(attribute, dimension, Value::Bool(base), clock)? {
+            Value::Bool(value) => Some(value),
+            _ => Some(base),
+        }
+    }
+
     /// 先求默认时间线，再依次施加雨、雷和测试时间线，最后才转成整数。
     /// Apply default timelines, rain, thunder and finally test timelines before truncation.
     pub fn sky_darken(
@@ -112,6 +213,18 @@ impl Timelines {
         rain: f32,
         thunder: f32,
     ) -> i32 {
+        (MAX_SKY_LIGHT - self.sky_light_level(dimension, clock, rain, thunder)) as i32
+    }
+
+    /// `EnvironmentAttributes.SKY_LIGHT_LEVEL` 叠完各层、裁到取值范围后的值。
+    /// `EnvironmentAttributes.SKY_LIGHT_LEVEL` after every layer, clamped into its range.
+    pub fn sky_light_level(
+        self,
+        dimension: &DimensionFacts,
+        clock: i64,
+        rain: f32,
+        thunder: f32,
+    ) -> f32 {
         let mut value = dimension.attributes.sky_light_level;
         let factor = if self.has_day() {
             day_sky_light_factor(clock)
@@ -119,13 +232,28 @@ impl Timelines {
             1.0
         };
         let default_day = has_day_timeline(dimension);
-        if let Some(pack) = pack_float(Attribute::SkyLightLevel, dimension, value, clock) {
+        let pack = pack_float(Attribute::SkyLightLevel, dimension, value, clock);
+        if let Some(pack) = pack {
             value = pack;
         } else if default_day {
             value *= factor;
         }
         if dimension.can_have_weather() {
             value = sky_light_level_with_weather(value, rain, thunder);
+        }
+        if pack.is_some() {
+            // 包时间线的世界里追加的层按本世界的表采样，不走下面内置关键帧的快路径。
+            // With pack timelines the appended layers are sampled from the world's table instead
+            // of the built-in keyframe fast path below.
+            if let Value::Float(layered) = timeline::appended(
+                self.extra,
+                Attribute::SkyLightLevel,
+                Value::Float(value),
+                clock,
+            ) {
+                value = layered;
+            }
+            return value.clamp(0.0, MAX_SKY_LIGHT);
         }
         for _ in u32::from(default_day)..self.days {
             let previous = value;
@@ -134,7 +262,7 @@ impl Timelines {
                 break;
             }
         }
-        (MAX_SKY_LIGHT - value.clamp(0.0, MAX_SKY_LIGHT)) as i32
+        value.clamp(0.0, MAX_SKY_LIGHT)
     }
 
     /// 无月相轨道时取满月。 / Without a moon phase track the default is full moon.
@@ -194,14 +322,14 @@ impl Timelines {
     /// `EnvironmentAttributes.MONSTERS_BURN`：只有 `day` 时间线会把它设成真。
     /// `EnvironmentAttributes.MONSTERS_BURN`: only the `day` timeline sets it.
     pub fn monsters_burn_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
-        pack_bool(Attribute::MonstersBurn, dimension, false, clock)
+        self.pack_bool(Attribute::MonstersBurn, dimension, false, clock)
             .unwrap_or_else(|| self.has_day() && monsters_burn(clock))
     }
 
     /// `EnvironmentAttributes.CREAKING_ACTIVE`：没有时间线改它时恒假。
     /// `EnvironmentAttributes.CREAKING_ACTIVE`: false unless a timeline changes it.
     pub fn creaking_active_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
-        pack_bool(Attribute::CreakingActive, dimension, false, clock)
+        self.pack_bool(Attribute::CreakingActive, dimension, false, clock)
             .unwrap_or_else(|| self.has_day() && creaking_active(clock))
     }
 
@@ -211,7 +339,7 @@ impl Timelines {
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN` (a `TriState`): without a timeline changing it
     /// the value stays at `DEFAULT`, `None`, and eyeblossoms keep their state.
     pub fn eyeblossom_open_in(self, dimension: &DimensionFacts, clock: i64) -> Option<bool> {
-        match timeline::value(
+        match self.value_in(
             Attribute::EyeblossomOpen,
             dimension,
             Value::TriState(None),
@@ -225,7 +353,7 @@ impl Timelines {
     /// `BEES_STAY_IN_HIVE` 的时间线部分；天气层由调用方另加。
     /// The timeline part of `BEES_STAY_IN_HIVE`; callers add the weather layers.
     pub fn bees_stay_in_hive_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
-        pack_bool(Attribute::BeesStayInHive, dimension, false, clock)
+        self.pack_bool(Attribute::BeesStayInHive, dimension, false, clock)
             .unwrap_or_else(|| self.has_day() && bees_stay_in_hive(clock))
     }
 
@@ -234,7 +362,7 @@ impl Timelines {
     /// `moon` timeline.
     pub fn moon_brightness_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
         if let Some(Value::Index(phase)) =
-            timeline::value(Attribute::MoonPhase, dimension, Value::Index(0), clock)
+            self.value_in(Attribute::MoonPhase, dimension, Value::Index(0), clock)
         {
             return MOON_BRIGHTNESS_PER_PHASE[usize::from(phase) % MOON_BRIGHTNESS_PER_PHASE.len()];
         }
@@ -244,7 +372,7 @@ impl Timelines {
     /// `SURFACE_SLIME_SPAWN_CHANCE`：没有 `moon` 时间线时是缺省值 0。
     /// `SURFACE_SLIME_SPAWN_CHANCE`: the default 0 without the `moon` timeline.
     pub fn surface_slime_spawn_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
-        match pack_float(Attribute::SurfaceSlimeSpawnChance, dimension, 0.0, clock) {
+        match self.pack_float(Attribute::SurfaceSlimeSpawnChance, dimension, 0.0, clock) {
             Some(chance) => chance.clamp(0.0, 1.0),
             None => self.surface_slime_spawn_chance(clock),
         }
@@ -253,7 +381,7 @@ impl Timelines {
     /// `CAT_WAKING_UP_GIFT_CHANCE`：没有 `day` 时间线时是缺省 0。
     /// `CAT_WAKING_UP_GIFT_CHANCE`: the 0 default without the `day` timeline.
     pub fn cat_waking_up_gift_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
-        match pack_float(Attribute::CatWakingUpGiftChance, dimension, 0.0, clock) {
+        match self.pack_float(Attribute::CatWakingUpGiftChance, dimension, 0.0, clock) {
             Some(chance) => chance.clamp(0.0, 1.0),
             None => self.cat_waking_up_gift_chance(clock),
         }
@@ -263,14 +391,15 @@ impl Timelines {
     /// `TURTLE_EGG_HATCH_CHANCE`: 0.002 by default, raised to 1 before dawn by the `day`
     /// timeline.
     pub fn turtle_egg_hatch_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
-        pack_turtle_egg_hatch_chance(dimension, clock)
+        self.pack_float(Attribute::TurtleEggHatchChance, dimension, 0.002, clock)
+            .map(|chance| chance.clamp(0.0, 1.0))
             .unwrap_or_else(|| self.turtle_egg_hatch_chance(clock))
     }
 
     /// `SUN_ANGLE`：没有 `day` 时间线时停在缺省值 0。
     /// `SUN_ANGLE`: 0 (the default) without the `day` timeline.
     pub fn sun_angle_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
-        pack_float(Attribute::SunAngle, dimension, 0.0, clock)
+        self.pack_float(Attribute::SunAngle, dimension, 0.0, clock)
             .unwrap_or_else(|| self.sun_angle(clock))
     }
 }
@@ -655,34 +784,6 @@ pub fn baby_villager_activity_in(
         .unwrap_or_else(|| baby_villager_activity(total_ticks))
 }
 
-/// 包改了时间线时 `TURTLE_EGG_HATCH_CHANCE`（缺省 0.002，裁到 [0,1]）；没改时是 `None`。
-/// `TURTLE_EGG_HATCH_CHANCE` (default 0.002, clamped into [0, 1]) with pack timelines, else `None`.
-pub fn pack_turtle_egg_hatch_chance(dimension: &DimensionFacts, total_ticks: i64) -> Option<f32> {
-    pack_float(
-        Attribute::TurtleEggHatchChance,
-        dimension,
-        0.002,
-        total_ticks,
-    )
-    .map(|chance| chance.clamp(0.0, 1.0))
-}
-
-/// 包改了时间线时 `CAN_PILLAGER_PATROL_SPAWN`；`biome_allows` 是群系层之后的值（蘑菇岛关掉）。
-/// `CAN_PILLAGER_PATROL_SPAWN` with pack timelines; `biome_allows` is the value after the biome
-/// layer (mushroom fields turn it off).
-pub fn pack_can_patrol_spawn(
-    dimension: &DimensionFacts,
-    total_ticks: i64,
-    biome_allows: bool,
-) -> Option<bool> {
-    pack_bool(
-        Attribute::CanPillagerPatrolSpawn,
-        dimension,
-        biome_allows,
-        total_ticks,
-    )
-}
-
 /// 包改了时间线时按通用采样器求一个数值属性。
 /// A float attribute from the generic sampler when packs changed timelines.
 fn pack_float(
@@ -693,20 +794,6 @@ fn pack_float(
 ) -> Option<f32> {
     match timeline::value(attribute, dimension, Value::Float(base), total_ticks)? {
         Value::Float(value) => Some(value),
-        _ => Some(base),
-    }
-}
-
-/// 包改了时间线时按通用采样器求一个布尔属性。
-/// A boolean attribute from the generic sampler when packs changed timelines.
-fn pack_bool(
-    attribute: Attribute,
-    dimension: &DimensionFacts,
-    base: bool,
-    total_ticks: i64,
-) -> Option<bool> {
-    match timeline::value(attribute, dimension, Value::Bool(base), total_ticks)? {
-        Value::Bool(value) => Some(value),
         _ => Some(base),
     }
 }

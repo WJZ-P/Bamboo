@@ -1631,14 +1631,8 @@ impl Level for RegionLevel<'_> {
                 .unwrap_or(true),
             None => biome != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS,
         };
-        if let Some(allowed) = mc_bamboo_blocks::sky::pack_can_patrol_spawn(
-            self.dimension(),
-            self.clock_ticks,
-            biome_allows,
-        ) {
-            return allowed;
-        }
-        self.timelines.patrol_time_allows(self.clock_ticks) && biome_allows
+        self.timelines
+            .can_patrol_spawn_in(self.dimension(), self.clock_ticks, biome_allows)
     }
 
     /// `ServerLevel.hasChunksAt(x - margin, z - margin, x + margin, z + margin)`。

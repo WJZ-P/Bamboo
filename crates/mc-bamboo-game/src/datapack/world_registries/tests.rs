@@ -600,16 +600,18 @@ fn supported_tests_and_unsupported_dimensions_are_reported_separately() {
 /// tables, and a reference to a missing environment fails the batch.
 #[test]
 fn game_test_tables_encode_like_vanilla_and_bind_their_environments() {
-    use crate::gametest::registry::{decode_environment, decode_instance};
+    use crate::gametest::registry::{
+        Environment, EnvironmentRef, Known, decode_environment, decode_instance,
+    };
     for full in [false, true] {
         for (registry, decode) in [
             (
                 "minecraft:test_environment",
-                (|value: &Value| decode_environment(value).map(|(_, tag)| tag))
+                (|value: &Value| decode_environment(value, Known::core()).map(|(_, tag)| tag))
                     as fn(&Value) -> Result<Tag, String>,
             ),
             ("minecraft:test_instance", |value: &Value| {
-                decode_instance(value).map(|(_, tag)| tag)
+                decode_instance(value, Known::core()).map(|(_, tag)| tag)
             }),
         ] {
             let entries: Vec<Entry> = core_values(registry)
@@ -669,6 +671,60 @@ fn game_test_tables_encode_like_vanilla_and_bind_their_environments() {
     );
     let error = load(&packs.resources(&["vanilla", "file/tests"])).unwrap_err();
     assert!(error.to_string().contains("Unbound values"), "{error}");
+
+    // 时钟和时间线的引用按本世界生效的表核对：包里加的认，没定义的整批失败。
+    // Clock and timeline references are checked against this world's effective tables: the ones a
+    // pack adds are accepted and an undefined one fails the batch.
+    packs.write(
+        "tests/data/probe/test_instance/lever.json",
+        r#"{"type":"minecraft:block_based","environment":"probe:rainy","structure":"probe:lever","max_ticks":20}"#,
+    );
+    packs.write("tests/data/probe/world_clock/noon.json", "{}");
+    packs.write(
+        "tests/data/probe/timeline/tide.json",
+        r#"{"clock":"probe:noon","period_ticks":100,"tracks":{"gameplay/monsters_burn":{"keyframes":[{"ticks":0,"value":true}]}}}"#,
+    );
+    packs.write(
+        "tests/data/probe/test_environment/noon.json",
+        r#"{"type":"minecraft:all_of","definitions":[{"type":"minecraft:clock_time","clock":"probe:noon","time":6000},{"type":"minecraft:timeline_attributes","timelines":["probe:tide","minecraft:day"]}]}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/tests"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let tests = world.game_tests.as_ref().unwrap();
+    let noon = tests
+        .environment(&EnvironmentRef::Named("probe:noon".into()))
+        .unwrap();
+    assert_eq!(
+        *noon,
+        Environment::AllOf(vec![
+            EnvironmentRef::Inline(Arc::new(Environment::ClockTime {
+                clock: "probe:noon".into(),
+                time: 6000
+            })),
+            EnvironmentRef::Inline(Arc::new(Environment::Timelines(vec![
+                "probe:tide".into(),
+                "minecraft:day".into()
+            ]))),
+        ])
+    );
+    for (file, body, registry) in [
+        (
+            "tests/data/probe/test_environment/noon.json",
+            r#"{"type":"minecraft:clock_time","clock":"probe:dusk","time":1}"#,
+            "minecraft:world_clock]: [probe:dusk]",
+        ),
+        (
+            "tests/data/probe/test_environment/noon.json",
+            r#"{"type":"minecraft:timeline_attributes","timelines":["probe:ebb"]}"#,
+            "minecraft:timeline]: [probe:ebb]",
+        ),
+    ] {
+        packs.write(file, body);
+        let error = load(&packs.resources(&["vanilla", "file/tests"])).unwrap_err();
+        assert!(error.to_string().contains(registry), "{error}");
+    }
 }
 
 /// 包里的对话框进同步表（官方 `Dialog.DIRECT_CODEC`）：同一张表里可以互相引用，编号先比路径再比
