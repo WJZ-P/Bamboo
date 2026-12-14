@@ -67,6 +67,20 @@ impl HealthSync {
     }
 }
 
+/// 官方 `ServerPlayer.tick` 的 `wardenSpawnTracker.tick()`：玩家在世界的实体阶段里 tick，
+/// 早于同一刻方块实体阶段里尖啸体的警告，所以警告那一刻结束时追踪器还是刚警告完的样子。
+/// 死了的玩家照样推进（重生前仍在实体表里）。
+///
+/// The `wardenSpawnTracker.tick()` of official `ServerPlayer.tick`: players tick in the
+/// world's entity phase, before a shrieker warns in the same tick's block entity phase, so
+/// the tracker ends the warning tick as the warning left it. Dead players advance too (they
+/// stay in the entity list until they respawn).
+pub(crate) fn tick_warden_trackers(region: &mut Region) {
+    for player in region.players.values_mut() {
+        player.warden_spawn_tracker.tick();
+    }
+}
+
 /// 独立推进健康的夹具没有后续的方块效果阶段。
 ///
 /// The isolated health fixtures run without a later block effects phase.
@@ -103,7 +117,6 @@ fn tick_inner<const AFTER_ENTITIES: bool>(
         // 官方 `ServerPlayer.tick` 在死亡后仍递减 damageCooldownTime，
         // `LivingEntity.baseTick` 也递减 hurtTime；只有 `isAlive()` 为真才
         // 跑 `tickRegeneration` / `FoodData.tick`。
-        player.warden_spawn_tracker.tick();
         if !AFTER_ENTITIES {
             player.health.tick_cooldowns();
         }

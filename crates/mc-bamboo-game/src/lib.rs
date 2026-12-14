@@ -533,8 +533,12 @@ pub fn replay_saved_abilities(
     )
 }
 
-/// 载入玩家档，在一次尖啸前后各推进一刻，再从在线玩家取回存档。
-/// Load a saved player and tick once on each side of a shrieker warning before saving.
+/// 载入玩家档，按官方一刻里的先后走两刻：实体阶段推进追踪器、方块实体阶段尖啸警告，下一刻
+/// 再推进一次，然后从在线玩家取回存档。
+///
+/// Load a saved player and run two ticks in official order: the entity phase advances the
+/// tracker and the block entity phase brings a shrieker warning, the next tick advances it
+/// again, then save from the live player.
 pub fn replay_warden_warning_save(
     data: &mc_bamboo_storage::player_data::PlayerData,
 ) -> mc_bamboo_storage::player_data::PlayerData {
@@ -554,12 +558,12 @@ pub fn replay_warden_warning_save(
     );
     player_save::restore_inventory(&mut player, data);
     region.insert_player(player);
-    player_hurt::tick(&mut region);
+    player_hurt::tick_warden_trackers(&mut region);
     region
         .block_level()
         .0
         .warn_warden(BlockPos::new(0, 0, 0), id.0);
-    player_hurt::tick(&mut region);
+    player_hurt::tick_warden_trackers(&mut region);
     player_save::runtime_player_data(&region.players[&id])
 }
 

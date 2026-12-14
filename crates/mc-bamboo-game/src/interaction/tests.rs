@@ -5622,3 +5622,73 @@ fn shelf_swaps_write_back_into_the_hand_and_hotbar() {
         ItemStack::new(items::EMERALD, 3)
     );
 }
+
+/// 尖啸体在方块实体阶段警告玩家。官方 `ServerPlayer.tick`（推进 `WardenSpawnTracker`）在同一刻
+/// 更早的实体阶段，所以警告那一刻结束时，追踪器和写进存档的都是刚警告完的 0 / 200，下一刻
+/// 才是 1 / 199。
+///
+/// A shrieker warns the player in the block entity phase. Official `ServerPlayer.tick`
+/// (which advances the `WardenSpawnTracker`) runs earlier in the same tick, in the entity
+/// phase, so at the end of the warning tick the tracker, and the save, hold the fresh 0 / 200;
+/// 1 / 199 comes a tick later.
+#[test]
+fn a_shrieker_warning_is_saved_as_the_block_entity_phase_left_it() {
+    use mc_bamboo_blocks::{
+        World,
+        behaviour::misc::sculk_shrieker::SculkShriekerEntity,
+        game_event::{GameEvent, dispatch::EventContext},
+        state::CAN_SUMMON,
+    };
+
+    let (mut server, client) = settled();
+    let shrieker = BlockPos::new(12, -60, 8);
+    set_block(
+        &mut server,
+        shrieker,
+        BlockState(blocks::SCULK_SHRIEKER).with(CAN_SUMMON, true).0,
+    );
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_entity(Box::new(SculkShriekerEntity::new(shrieker)));
+        // 感测体激活后发出的 `sculk_sensor_tendrils_clicking`，源是这名玩家。
+        // The `sculk_sensor_tendrils_clicking` an activated sensor emits, sourced by the player.
+        world.game_event(
+            GameEvent::SculkSensorTendrilsClicking,
+            Vec3::new(12.5, -59.5, 11.5),
+            EventContext {
+                source_player: Some(client.id.0),
+                ..Default::default()
+            },
+        );
+    }
+    let mut warned = None;
+    for _ in 0..20 {
+        server.tick();
+        let tracker = player_mut(&mut server, &client).warden_spawn_tracker;
+        if tracker.warning_level() == 1 {
+            warned = Some(tracker);
+            break;
+        }
+    }
+    let warned = warned.expect("the shrieker warns the player");
+    assert_eq!(
+        (warned.ticks_since_last_warning, warned.cooldown_ticks),
+        (0, 200)
+    );
+    let saved = crate::player_save::runtime_player_data(player_mut(&mut server, &client));
+    assert_eq!(
+        (
+            saved.warden_spawn_tracker.ticks_since_last_warning,
+            saved.warden_spawn_tracker.warning_level,
+            saved.warden_spawn_tracker.cooldown_ticks,
+        ),
+        (0, 1, 200)
+    );
+    server.tick();
+    let next = player_mut(&mut server, &client).warden_spawn_tracker;
+    assert_eq!(
+        (next.ticks_since_last_warning, next.cooldown_ticks),
+        (1, 199)
+    );
+}
