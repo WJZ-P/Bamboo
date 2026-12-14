@@ -2,6 +2,8 @@
 //!
 //! `pack.mcmeta`: the `pack`, `features`, `overlays` and `filter` sections.
 
+mod filter_syntax;
+
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ast::{self, Ast, Visitor};
 use serde_json::{Map, Value};
@@ -16,9 +18,9 @@ pub const FILE_NAME: &str = "pack.mcmeta";
 
 /// 官方 `ResourceFilterSection`：一组 `{namespace?, path?}` 正则。
 ///
-/// 普通表达式按字节查找，只有环视和反向引用需要有界回溯。
+/// 普通表达式按字节查找，环视、反向引用和占有量词使用有界回溯。
 ///
-/// Resource filters use find semantics. Only look-around and backreferences
+/// Resource filters use find semantics. Look-around, backreferences and possessive quantifiers
 /// need bounded backtracking.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
@@ -34,17 +36,24 @@ enum Pattern {
 impl Pattern {
     fn compile(text: &str) -> Result<Self, String> {
         use ast::ErrorKind;
+        let translated = filter_syntax::translate(text);
+        let text = translated.as_ref();
         let error = match compile_pattern(text) {
             Ok(regex) => return Ok(Self::Regular(regex)),
             Err(error) => error,
         };
-        let Err(parse) = ast::parse::Parser::new().parse(text) else {
-            return Err(error);
-        };
-        match parse.kind() {
-            ErrorKind::UnsupportedBackreference | ErrorKind::UnsupportedLookAround => {}
-            ErrorKind::EscapeUnrecognized if text.contains(r"\k<") => {}
-            _ => return Err(error),
+        match ast::parse::Parser::new().parse(text) {
+            Ok(tree) => {
+                if ast::visit(&tree, FilterDialect::default()) != Err(POSSESSIVE) {
+                    return Err(error);
+                }
+            }
+            Err(parse) => match parse.kind() {
+                ErrorKind::UnsupportedBackreference | ErrorKind::UnsupportedLookAround => {}
+                ErrorKind::EscapeUnrecognized if text.contains(r"\k<") => {}
+                ErrorKind::FlagUnrecognized if text.contains("(?>") => {}
+                _ => return Err(error),
+            },
         }
         let regex = fancy_regex::Regex::new(text).map_err(|error| error.to_string())?;
         Ok(Self::Extended(Box::new(regex)))
@@ -60,6 +69,8 @@ impl Pattern {
         }
     }
 }
+
+const POSSESSIVE: &str = "possessive quantifier requires atomic repetition";
 
 /// 拒绝两种方言都能编译、含义却不同的写法。
 /// Reject constructs that compile with different meanings in the two dialects.
@@ -80,7 +91,13 @@ impl Visitor for FilterDialect {
         if let Ast::Repetition(rep) = node
             && matches!(*rep.ast, Ast::Repetition(_))
         {
-            return Err("possessive quantifiers are unsupported");
+            return Err(
+                if matches!(rep.op.kind, ast::RepetitionKind::OneOrMore) && rep.greedy {
+                    POSSESSIVE
+                } else {
+                    "invalid nested quantifier"
+                },
+            );
         }
         let flags = match node {
             Ast::Group(group) => group.flags(),
@@ -439,6 +456,48 @@ mod tests {
             assert!(!pattern.matches(no), "{text}");
         }
         assert!(Pattern::compile("(?=broken").is_err());
+    }
+
+    #[test]
+    fn possessive_filters_never_give_characters_back() {
+        for (text, input, found) in [
+            ("^a++a$", "aaa", false),
+            ("^a*+a$", "a", false),
+            ("^a?+a$", "a", false),
+            ("^a?+a$", "aa", true),
+            ("^a{2,4}+a$", "aaa", false),
+            ("^a{2,4}+a$", "aaaaa", true),
+            ("^(?:a|ab)++b$", "abb", false),
+            ("^(?:a|ab)++b$", "ab", true),
+            (r"^a\++a$", "a++a", true),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn filters_use_nested_class_union_and_identifier_properties() {
+        for (text, yes, no) in [
+            ("^[[:alpha:]]$", "p", "b"),
+            ("^[a~~c]$", "a", "b"),
+            ("^[a-z--[b]]$", "b", "3"),
+            ("^[a-z&&[^d-f]]$", "b", "d"),
+            ("^[a-z&&[a-c]x]$", "x", "f"),
+            (r"^\p{javaLowerCase}++$", "abc", "3"),
+            (r"^[\p{Alpha}&&[^b]]$", "a", "b"),
+            (r"^\p{XDigit}++$", "fa", "g"),
+            (r"^\Qtest.file\E$", "test.file", "testxfile"),
+            (r"^\H++$", "key/1", "key 1"),
+        ] {
+            let pattern = Pattern::compile(text).unwrap();
+            assert!(pattern.matches(yes), "{text}");
+            assert!(!pattern.matches(no), "{text}");
+        }
+        assert!(Pattern::compile("[a--z]").is_err());
     }
 
     #[test]
