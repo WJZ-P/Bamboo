@@ -306,6 +306,7 @@ pub(super) fn pack_functions(
     folder: &std::path::Path,
     selected: &str,
     fixture: &std::path::Path,
+    weather: bool,
     world: &dyn LevelView,
     recipes: &mc_bamboo_recipes::RecipeSource,
     views: mc_bamboo_game::loot_world_samples::PackViews,
@@ -317,6 +318,9 @@ pub(super) fn pack_functions(
         .arg(selected)
         .arg("--functions")
         .arg(fixture);
+    if weather {
+        command.arg("--weather");
+    }
     let cases = std::fs::read_to_string(fixture).map_err(|e| e.to_string())?;
     run_cases(
         command,

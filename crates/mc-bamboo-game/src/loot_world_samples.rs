@@ -58,9 +58,15 @@ pub struct PackViews {
 pub fn with_packs<T>(
     folder: &std::path::Path,
     config: &mc_bamboo_datapack::PackConfig,
+    weather: Option<(f32, f32)>,
     evaluate: impl FnOnce(&dyn LevelView, &mc_bamboo_recipes::RecipeSource, PackViews) -> T,
 ) -> std::io::Result<T> {
     let mut global = crate::global::Global::default();
+    if let Some((rain, thunder)) = weather {
+        let state = &mut global.state_mut().weather;
+        (state.o_rain_level, state.rain_level) = (rain, rain);
+        (state.o_thunder_level, state.thunder_level) = (thunder, thunder);
+    }
     global.packs = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
     // 不经 `World` 直接开的包：像世界线程那样把这一代的标签和启动表绑到当前线程。
     // Packs opened without a `World`: bind this generation's tags and startup registries to

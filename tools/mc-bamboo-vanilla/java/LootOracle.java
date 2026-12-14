@@ -189,6 +189,7 @@ public final class LootOracle {
         boolean explorer = false;
         Path functions = null;
         Path packs = null;
+        boolean weather = false;
         String selectedPack = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -198,6 +199,7 @@ public final class LootOracle {
                 case "--packs" -> packs = Path.of(args[++i]);
                 case "--selected" -> selectedPack = args[++i];
                 case "--functions" -> functions = Path.of(args[++i]);
+                case "--weather" -> weather = true;
                 case "--entity-table" -> entityTable = args[++i];
                 default -> throw new IllegalArgumentException(
                         "usage: LootOracle [--explorer | --entity-table ID] [--cases N] [--seed S]");
@@ -226,7 +228,7 @@ public final class LootOracle {
                 }
             }
             if (functions != null) {
-                functionCases(world, functions, seed, cases, packs != null);
+                functionCases(world, functions, seed, cases, packs != null, weather);
                 return;
             }
             if (explorer) {
@@ -265,7 +267,8 @@ public final class LootOracle {
         }
     }
 
-    private static void functionCases(World world, Path fixture, long seed, int cases, boolean packs) throws Exception {
+    private static void functionCases(World world, Path fixture, long seed, int cases, boolean packs,
+            boolean weather) throws Exception {
         if (cases < 1) throw new IllegalArgumentException("--functions needs at least one seed");
         JsonArray scenarios = JsonParser.parseString(Files.readString(fixture)).getAsJsonArray();
         setField(Level.class, world.level, "random", RandomSource.create(1L));
@@ -273,7 +276,7 @@ public final class LootOracle {
         if (entity == null) throw new IllegalStateException("cannot create fixture pig");
         entity.setCustomName(Component.literal("Oracle Pig"));
         ((LivingEntity) entity).setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND, 3));
-        prepareFunctionServices(world, packs);
+        prepareFunctionServices(world, packs, weather);
         ServerPlayer player = allocate(SightPlayer.class);
         setField(Entity.class, player, "eyeHeight", 1.62F);
         Entity cow = world.entityType("cow").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
@@ -413,7 +416,7 @@ public final class LootOracle {
         OUT.println(summary);
     }
 
-    private static void prepareFunctionServices(World world, boolean packs) {
+    private static void prepareFunctionServices(World world, boolean packs, boolean weather) {
         ServerScoreboard board = new ServerScoreboard(world.server);
         var objective = board.addObjective("oracle", ObjectiveCriteria.DUMMY, Component.literal("Oracle"),
                 ObjectiveCriteria.RenderType.INTEGER, false, null);
@@ -438,6 +441,15 @@ public final class LootOracle {
                 public boolean isPaused() { return false; }
             };
             world.level.dimensionType().timelines().forEach(holder -> layers.addTimelineLayer(holder, key -> clock));
+            if (weather) {
+                // 下满的雨加一半的雷，两层都参与混合。
+                // Full rain with half thunder, so both layers take part in the blend.
+                net.minecraft.world.attribute.WeatherAttributes.addBuiltinLayers(layers,
+                        new net.minecraft.world.attribute.WeatherAttributes.WeatherAccess() {
+                            public float rainLevel() { return 1F; }
+                            public float thunderLevel() { return 0.5F; }
+                        });
+            }
             world.level.setEnvironmentAttributes(layers.build());
             return;
         }

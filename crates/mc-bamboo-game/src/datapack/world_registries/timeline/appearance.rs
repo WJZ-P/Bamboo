@@ -311,8 +311,15 @@ pub(crate) fn attribute(
         if amount <= 0.0 {
             continue;
         }
-        let shade = if storm { 0.25 } else { 0.5 };
-        let alpha = if storm { 0.52734375 } else { 0.3125 };
+        // `WeatherAttributes` 的颜色参数先经 `ARGB.colorFromFloat` / `ARGB.color` 量化成 8 位通道，
+        // 再转回浮点；浮点修饰器的透明度不量化。
+        // The colour arguments of `WeatherAttributes` pass through `ARGB.colorFromFloat` /
+        // `ARGB.color`, which quantize to 8-bit channels, before becoming floats again. The
+        // alpha of float modifiers is not quantized.
+        let alpha: f32 = if storm { 0.52734375 } else { 0.3125 };
+        let channel = |value: f32| (value * 255.0).floor() / 255.0;
+        let shade = channel(if storm { 0.25 } else { 0.5 });
+        let blue = channel(if storm { 0.3 } else { 0.6 });
         let (op, arg) = match name {
             "visual/sky_color" => (
                 Modifier::Other,
@@ -330,13 +337,12 @@ pub(crate) fn attribute(
                     Input::Gray(0.24, 0.5)
                 },
             ),
-            "visual/fog_color" | "visual/sunrise_sunset_color" => (
-                Modifier::Multiply,
-                Input::Color([shade, shade, if storm { 0.3 } else { 0.6 }, 1.0]),
-            ),
+            "visual/fog_color" | "visual/sunrise_sunset_color" => {
+                (Modifier::Multiply, Input::Color([shade, shade, blue, 1.0]))
+            }
             "visual/sky_light_color" => (
                 Modifier::AlphaBlend,
-                Input::Color([122.0 / 255.0, 122.0 / 255.0, 1.0, alpha]),
+                Input::Color([122.0 / 255.0, 122.0 / 255.0, 1.0, channel(alpha)]),
             ),
             "visual/sky_light_factor" => (
                 Modifier::AlphaBlend,

@@ -115,20 +115,33 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             enabled: vec!["vanilla".into(), selected.into()],
             disabled: vec![disabled.into()],
         };
-        println!("{selected}");
-        let command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
-        mc_bamboo_game::loot_world_samples::with_packs(root, &config, |world, recipes, views| {
-            super::loot_oracle::pack_functions(
-                command,
+        // 第二遍下着雷雨，只比较受天气层影响的属性。
+        // The second pass runs in a thunderstorm and compares the attributes its layers touch.
+        for (cases, weather) in [("functions.json", None), ("weather.json", Some((1.0, 0.5)))] {
+            println!(
+                "{selected}{}",
+                if weather.is_some() { " (storm)" } else { "" }
+            );
+            let command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
+            mc_bamboo_game::loot_world_samples::with_packs(
                 root,
-                selected,
-                &fixture.join("functions.json"),
-                world,
-                recipes,
-                views,
+                &config,
+                weather,
+                |world, recipes, views| {
+                    super::loot_oracle::pack_functions(
+                        command,
+                        root,
+                        selected,
+                        &fixture.join(cases),
+                        weather.is_some(),
+                        world,
+                        recipes,
+                        views,
+                    )
+                },
             )
-        })
-        .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())??;
+        }
     }
     Ok(())
 }
