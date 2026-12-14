@@ -227,3 +227,46 @@ fn random_tick_noise_cost() {
         signature.finish()
     );
 }
+
+/// 降水那两份天气事实一起取（群系只查一次）和分开取两次相同。点撒在八千格见方的噪声
+/// 世界上（没加载的区块问群系源），每列取几对高度：雪线附近温度随高度变，两格的事实
+/// 有时不同，确认这两份没有串位。
+///
+/// The two precipitation facts taken together (one biome lookup) equal two separate
+/// calls. Points are spread over eight thousand blocks of a noise world (unloaded
+/// chunks ask the biome source), with a few pairs of heights per column: near the
+/// snow line temperature changes with height, so the two facts sometimes differ, which
+/// shows they are not swapped or copied.
+#[test]
+fn precipitation_pair_matches_two_lookups() {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_core::BlockPos;
+
+    use crate::world_options::{LevelType, WorldGenConfig};
+
+    let config = WorldGenConfig {
+        seed: 20_261_214,
+        level_type: LevelType::Normal,
+        ..WorldGenConfig::default()
+    };
+    let mut region =
+        crate::natural_spawn::stage_bench::noise_region(&config, ChunkPos::new(0, 0), 0);
+    let (level, _) = region.block_level();
+    let mut differing = 0;
+    for x in (-4096..4096).step_by(256) {
+        for z in (-4096..4096).step_by(256) {
+            let top = BlockPos::new(x, 64, z);
+            for (first, second) in [(63, 64), (100, 160), (200, 260), (300, 120)] {
+                let (first, second) = (BlockPos::new(x, first, z), BlockPos::new(x, second, z));
+                let pair = level.precipitation_facts_pair(top, first, second);
+                let separate = (
+                    level.precipitation_facts_from(top, first),
+                    level.precipitation_facts_from(top, second),
+                );
+                assert_eq!(pair, separate, "{top:?} {first:?} {second:?}");
+                differing += usize::from(pair.0 != pair.1);
+            }
+        }
+    }
+    assert!(differing > 0, "no pair of heights differed");
+}

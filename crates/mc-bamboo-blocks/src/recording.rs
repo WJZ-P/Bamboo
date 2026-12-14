@@ -2510,6 +2510,20 @@ impl Level for Recording<'_> {
         value
     }
 
+    /// 逐份走自己的 [`Self::precipitation_facts_from`]，两次读都照常记下。
+    /// Goes through this wrapper's own `precipitation_facts_from` twice, logging both.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (PrecipitationFacts, PrecipitationFacts) {
+        (
+            self.precipitation_facts_from(biome_pos, first),
+            self.precipitation_facts_from(biome_pos, second),
+        )
+    }
+
     fn biome_id(&self, pos: BlockPos) -> i32 {
         let value = self.level.biome_id(pos);
         self.read(Some(pos), K_BIOME, (0_u8, value));

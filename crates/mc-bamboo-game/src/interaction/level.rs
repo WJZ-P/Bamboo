@@ -1854,6 +1854,24 @@ impl Level for RegionLevel<'_> {
         crate::entity_view::precipitation_facts(self.biome_id(biome_pos), pos, self.sea_level)
     }
 
+    /// 群系只查一次，两份事实都用它。
+    /// One biome lookup shared by both facts.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (
+        mc_bamboo_blocks::PrecipitationFacts,
+        mc_bamboo_blocks::PrecipitationFacts,
+    ) {
+        let biome = self.biome_id(biome_pos);
+        (
+            crate::entity_view::precipitation_facts(biome, first, self.sea_level),
+            crate::entity_view::precipitation_facts(biome, second, self.sea_level),
+        )
+    }
+
     /// `Level.getBiome(pos)`：八角插值选 quart，读区块调色板，没加载的区块问群系源。
     ///
     /// `Level.getBiome(pos)`: pick the quart by octant interpolation, read the chunk

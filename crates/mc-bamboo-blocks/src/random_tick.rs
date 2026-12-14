@@ -249,8 +249,7 @@ fn tick_precipitation(world: &mut World, pos: BlockPos) {
     // 看 below 的温度，`shouldSnow` 看 top。
     // Vanilla asks `getBiome` once at top; `shouldFreeze` and `handlePrecipitation` use
     // that biome with below's temperature, `shouldSnow` with top's.
-    let below_facts = world.level().precipitation_facts_from(top, below);
-    let top_facts = world.level().precipitation_facts_from(top, top);
+    let (below_facts, top_facts) = world.level().precipitation_facts_pair(top, below, top);
     if should_freeze(world, below, below_facts) {
         world.set_block_and_update(below, BlockState(blocks::ICE));
     }
