@@ -108,6 +108,8 @@ struct Header {
 struct Case {
     id: u32,
     shape: String,
+    #[serde(default)]
+    mount_type: Option<i32>,
     creative: bool,
     /// 讲台才有。箱子题不写这两项。
     ///
@@ -387,8 +389,8 @@ impl Report {
         if case.shape == "lectern" {
             return self.replay_lectern(case);
         }
-        if case.shape == "nautilus_mount" {
-            return self.replay_nautilus_mount(case);
+        if matches!(case.shape.as_str(), "nautilus_mount" | "horse_mount") {
+            return self.replay_mount(case);
         }
         if case.shape == "merchant" {
             return self.replay_merchant(case);
@@ -693,16 +695,33 @@ impl Report {
         }
     }
 
-    /// `NautilusInventoryMenu`：两格（鞍、身体）和玩家 36 格逐步点击。
+    /// 逐次比较坐骑装备、可选的驮箱和玩家 36 格。
     ///
-    /// `NautilusInventoryMenu`: saddle, body and the player's 36 slots, click by click.
-    fn replay_nautilus_mount(&mut self, case: &Case) -> Result<(), String> {
+    /// Compare each click on the equipment, optional chest and player inventory.
+    fn replay_mount(&mut self, case: &Case) -> Result<(), String> {
+        use mc_bamboo_blocks::entity::mob::MobType;
         self.cases += 1;
-        let mut replay = Replay::nautilus_mount(
-            &pairs(&case.container),
-            &plain_pairs(&case.inventory),
-            case.creative,
-        );
+        let container = pairs(&case.container);
+        let inventory = plain_pairs(&case.inventory);
+        let mut replay = if case.shape == "horse_mount" {
+            let kind = case
+                .mount_type
+                .and_then(MobType::by_entity_type)
+                .filter(|kind| kind.is_equine())
+                .ok_or_else(|| format!("case {}: invalid horse type", case.id))?;
+            let columns = container.len().saturating_sub(2) / 3;
+            if columns > 5 || container.len() != 2 + 3 * columns {
+                return Err(format!("case {}: invalid mount inventory size", case.id));
+            }
+            let kind = if self.break_test.as_deref() == Some("horse_slots") {
+                MobType::Nautilus
+            } else {
+                kind
+            };
+            Replay::mount(kind, columns as u8, &container, &inventory, case.creative)
+        } else {
+            Replay::nautilus_mount(&container, &inventory, case.creative)
+        };
         let snapshot = replay.open();
         self.compare(&format!("case {} open", case.id), &snapshot, &case.open);
         for (index, step) in case.steps.iter().enumerate() {

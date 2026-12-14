@@ -72,6 +72,11 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
+import net.minecraft.world.entity.animal.equine.AbstractChestedHorse;
+import net.minecraft.world.entity.animal.equine.Llama;
+import net.minecraft.world.inventory.HorseInventoryMenu;
 import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
 import net.minecraft.world.entity.animal.nautilus.Nautilus;
 import net.minecraft.world.inventory.NautilusInventoryMenu;
@@ -637,6 +642,10 @@ public final class MenuOracle {
                     write(PlaceCases.placeCase(written, index, options.seed()));
                     written++;
                 }
+                for (int variant = 0; variant < 21; variant++) {
+                    write(horseCase(written, variant));
+                    written++;
+                }
             }
 
             JsonObject end = new JsonObject();
@@ -760,6 +769,73 @@ public final class MenuOracle {
                 step.addProperty("menuButton", menuButton);
                 step.add("outcome", outcome(menu));
                 steps.add(step);
+            }
+            line.add("steps", steps);
+            return line;
+        }
+
+        /** 马科逐次比较装备位、驮箱和玩家背包。 */
+        private JsonObject horseCase(int id, int variant) {
+            boolean creative = variant >= 14;
+            FakePlayer player = FakePlayer.create(creative);
+            Inventory inventory = player.getInventory();
+            AbstractHorse horse = switch (variant % 7) {
+                case 0 -> new net.minecraft.world.entity.animal.equine.Horse(EntityTypes.HORSE, player.level());
+                case 1 -> new net.minecraft.world.entity.animal.equine.Donkey(EntityTypes.DONKEY, player.level());
+                case 2 -> new net.minecraft.world.entity.animal.equine.Mule(EntityTypes.MULE, player.level());
+                case 3 -> new Llama(EntityTypes.LLAMA, player.level());
+                case 4 -> new net.minecraft.world.entity.animal.equine.TraderLlama(EntityTypes.TRADER_LLAMA, player.level());
+                case 5 -> new net.minecraft.world.entity.animal.equine.SkeletonHorse(EntityTypes.SKELETON_HORSE, player.level());
+                default -> new net.minecraft.world.entity.animal.equine.ZombieHorse(EntityTypes.ZOMBIE_HORSE, player.level());
+            };
+            horse.setTamed(true);
+            if (horse instanceof AbstractChestedHorse pack && variant >= 7) {
+                if (horse instanceof Llama llama) {
+                    try {
+                        var strength = Llama.class.getDeclaredMethod("setStrength", int.class);
+                        strength.setAccessible(true);
+                        strength.invoke(llama, creative ? 5 : variant % 7 - 2);
+                    } catch (ReflectiveOperationException error) {
+                        throw new AssertionError(error);
+                    }
+                }
+                pack.setChest(true);
+            }
+            int columns = horse.getInventoryColumns();
+            SimpleContainer chest = new SimpleContainer(3 * columns);
+            if (columns > 0) chest.setItem(0, new ItemStack(Items.APPLE, 59));
+            inventory.setItem(9, new ItemStack(Items.SADDLE));
+            inventory.setItem(10, new ItemStack(Items.IRON_HORSE_ARMOR));
+            inventory.setItem(11, new ItemStack(BuiltInRegistries.ITEM.getValue(net.minecraft.resources.Identifier.withDefaultNamespace("red_carpet")), 4));
+            inventory.setItem(12, new ItemStack(Items.APPLE, 12));
+            inventory.setItem(13, new ItemStack(Items.IRON_NAUTILUS_ARMOR));
+            inventory.setItem(0, new ItemStack(Items.DIAMOND_HORSE_ARMOR));
+            var menu = new HorseInventoryMenu(CONTAINER_ID, inventory, chest, horse, columns);
+            menu.setSynchronizer(new Sync());
+            JsonObject line = new JsonObject();
+            line.addProperty("type", "case");
+            line.addProperty("id", id);
+            line.addProperty("shape", "horse_mount");
+            line.addProperty("mountType", BuiltInRegistries.ENTITY_TYPE.getId(horse.getType()));
+            line.addProperty("creative", creative);
+            int start = 2 + chest.getContainerSize();
+            JsonArray mount = new JsonArray();
+            for (int i = 0; i < start; i++) mount.add(idCount(menu.getSlot(i).getItem()));
+            line.add("container", mount);
+            line.add("inventory", inventoryItems(inventory));
+            line.add("data", new JsonArray());
+            line.add("open", outcome(menu));
+            JsonArray steps = new JsonArray();
+            // 快移依次尝试身体位、鞍位、驮箱和背包；再换热键、拿走装备并尝试放回。
+            // Quick moves try body, saddle, chest and inventory, followed by hotbar swaps and pickups.
+            for (int[] click : new int[][] {
+                    {start, 0, 1}, {start + 1, 0, 1}, {start + 2, 0, 1}, {start + 3, 0, 1},
+                    {start + 4, 0, 1}, {1, 0, 2}, {0, 0, 0}, {1, 0, 0}, {0, 0, 0},
+                    {1, 0, 1}, {0, 0, 1}, {2, 1, 0}, {start + 5, 1, 0}, {2, 0, 0}}) {
+                steps.add(bundleClick(menu, player, click[0], click[1], click[2], -1, -1));
+            }
+            for (int[] click : clickSequence(new Random(options.seed() * 17 + variant), menu.slots.size())) {
+                steps.add(bundleClick(menu, player, click[0], click[1], click[2], -1, -1));
             }
             line.add("steps", steps);
             return line;

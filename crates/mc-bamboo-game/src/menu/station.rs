@@ -3122,24 +3122,24 @@ enum Cell {
     Hidden(usize),
 }
 
-/// 坐骑物品栏的菜单重放：`NautilusInventoryMenu` 两格，生物已驯服成年，
-/// `saddle_usable = true`。装备写回生物这一步在真实游戏层做，重放里不比。
+/// 驯服的成年坐骑，鞍位可用，按给定列数建驮箱。
 ///
-/// Replay of the nautilus mount inventory: two slots on a tame adult, with
-/// `saddle_usable = true`. Equipping the real mob is done by the game layer.
+/// Build the equipment slots and chest of a tame adult mount.
 pub(crate) fn prepare_mount_replay(
+    mob_type: mc_bamboo_blocks::entity::mob::MobType,
+    columns: u8,
     inventory: &[ItemStack],
     seeds: &[(usize, ItemStack)],
     creative: bool,
 ) -> Station {
-    let mut station = Station::create(Kind::Mount(0), 1, BlockPos::new(0, 0, 0));
+    let mut station = Station::create(Kind::Mount(columns), 1, BlockPos::new(0, 0, 0));
     station.creative = creative;
     station.load_player(inventory, 0);
     station.mount = Some(mount::Mount {
         entity: 1,
-        mob_type: mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+        mob_type,
         saddle_usable: true,
-        chested: false,
+        chested: columns > 0,
         equips: Vec::new(),
     });
     station.suppress = true;

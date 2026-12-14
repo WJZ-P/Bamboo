@@ -347,15 +347,40 @@ impl Replay {
         inventory: &[(i32, i32)],
         creative: bool,
     ) -> Self {
+        Self::mount(
+            mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+            0,
+            container,
+            inventory,
+            creative,
+        )
+    }
+
+    /// 重放成年已驯服坐骑的物品栏，前两格是鞍和身体装备，后面是三行驮箱。
+    ///
+    /// Replay a tame adult mount inventory with saddle, body and three rows of chest slots.
+    pub fn mount(
+        mob_type: mc_bamboo_blocks::entity::mob::MobType,
+        columns: u8,
+        container: &[(i32, i32)],
+        inventory: &[(i32, i32)],
+        creative: bool,
+    ) -> Self {
+        let columns = columns.min(5);
         let seeds: Vec<(usize, ItemStack)> = container
             .iter()
-            .take(2)
+            .take(2 + 3 * usize::from(columns))
             .enumerate()
             .filter(|(_, entry)| entry.0 != 0 && entry.1 > 0)
             .map(|(index, &(item, count))| (index, stack(item, count)))
             .collect();
-        let station =
-            super::station::prepare_mount_replay(&bamboo_inventory(inventory), &seeds, creative);
+        let station = super::station::prepare_mount_replay(
+            mob_type,
+            columns,
+            &bamboo_inventory(inventory),
+            &seeds,
+            creative,
+        );
         let mut replay = Self::new(ReplayShape::Chest(1), &[], &[]);
         replay.creative = creative;
         replay.station = Some(station);
