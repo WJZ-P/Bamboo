@@ -18,6 +18,7 @@ pub(super) struct WardenCase {
     emerge: bool,
     player: bool,
     anger: i32,
+    saved_anger: Option<String>,
     attack_target: bool,
     erase_sonic: bool,
     erase_dig: bool,
@@ -38,6 +39,8 @@ pub(super) struct WardenCase {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WardenFrame {
+    suspects: Option<[i32; 4]>,
+    sounds: Option<Vec<[i64; 7]>>,
     pose: String,
     anger: i32,
     anger_level: String,
@@ -93,18 +96,29 @@ fn mob_level(case: &WardenCase) -> MobLevel {
         entities: Entities::with_next_id(case.first_id),
         players: Vec::new(),
         game: case.player.then(|| {
-            ReplayPlayers::new(
-                2,
-                &[ReplayPlayerSetup {
-                    id: case.first_id + 1,
-                    uuid: (1 << 64) | 2,
-                    name: "WardenOracle".to_owned(),
-                    position: Vec3::new(2.5, 64.0, 0.5),
+            let mut players = vec![ReplayPlayerSetup {
+                id: case.first_id + 1,
+                uuid: 2,
+                name: "WardenOracle".to_owned(),
+                position: Vec3::new(2.5, 64.0, 0.5),
+                health: 20.0,
+                seed: mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED,
+                creative: false,
+            }];
+            // 玩家受伤声只发给旁听者，固定位置可由声音包的八分之一格坐标精确还原。
+            // A listener receives the player hurt sound. The fixed position is exact at packet precision.
+            if case.name == "warden_sonic_boom" {
+                players.push(ReplayPlayerSetup {
+                    id: case.first_id + 2,
+                    uuid: 3,
+                    name: "Listener".to_owned(),
+                    position: Vec3::new(17.5, 64.0, 0.5),
                     health: 20.0,
-                    seed: mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED,
+                    seed: 3,
                     creative: false,
-                }],
-            )
+                });
+            }
+            ReplayPlayers::new(2, &players)
         }),
         inhabited: HashMap::new(),
         mob_teams: HashMap::new(),
@@ -153,6 +167,7 @@ impl Report {
         self.cases += 1;
         // 这个字段驱动 Java 的场景，Rust 侧由 `frames` 直接决定逐刻长度。
         let _ = case.level_seed;
+        let before = self.mismatches.len();
         let broken = self.break_test.clone();
         let broken = broken.as_deref();
         let mut level = mob_level(case);
@@ -189,7 +204,17 @@ impl Report {
                                 1200,
                             );
                         }
-                        if case.anger > 0 {
+                        if let Some(tag) = &case.saved_anger {
+                            let saved = mc_bamboo_nbt::parse_snbt(tag).expect("official anger tag");
+                            mob.warden.anger =
+                                mc_bamboo_blocks::entity::mob::warden::AngerManagement::read_codec(
+                                    &saved,
+                                );
+                            mob.warden.anger.conversion_delay = case.frames[0].suspects.unwrap()[0];
+                            if broken == Some("warden_resolve") {
+                                mob.warden.anger.anger_by_uuid.clear();
+                            }
+                        } else if case.anger > 0 {
                             // `Warden.increaseAngerAt(player, anger, false)`：刷钻地冷却、加愤怒。
                             // `Warden.increaseAngerAt(player, anger, false)`: refresh the
                             // dig cooldown and add anger.
@@ -270,6 +295,7 @@ impl Report {
                 zombie.set_uuid(2_u128.to_be_bytes());
                 zombie.with_mob(|_, mob| {
                     mob.no_ai = true;
+                    mob.invulnerable = case.name.ends_with("_invulnerable");
                     mob.no_gravity = true;
                 });
                 world.spawn_entity(zombie);
@@ -279,6 +305,7 @@ impl Report {
 
         let mut player_motion: Option<Vec3> = None;
         for (tick, expected) in case.frames.iter().enumerate() {
+            let mut effects = Vec::new();
             if tick > 0 {
                 let now = case.start_time + tick as i64;
                 ticks.set_time(now);
@@ -317,6 +344,7 @@ impl Report {
                 }
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
+                effects = world.into_effects();
                 // 这一击退事件发给玩家的速度包，逐刻读走。
                 player_motion = level
                     .game
@@ -329,6 +357,46 @@ impl Report {
                 level.players = views;
             }
 
+            if let Some(sounds) = &expected.sounds {
+                // 官方只推进监守者，作为目标的僵尸没有独立的环境音刻。
+                // The official driver ticks only the warden, so the target has no ambient sound ticks.
+                let mut events = level.entities.take_mob_events();
+                events.retain(|(uid, _)| *uid == warden_id);
+                let mut actual = super::hurt_sounds(&events, &effects, true);
+                if case.name == "warden_sonic_boom" {
+                    for packet in level.game.as_mut().unwrap().take_packets(case.first_id + 2) {
+                        let mut input = mc_bamboo_protocol::codec::Reader::new(&packet);
+                        if input.varint().unwrap()
+                            != mc_bamboo_data::packets::play::clientbound::SOUND
+                        {
+                            continue;
+                        }
+                        let id = input.varint().unwrap() - 1;
+                        let source = input.varint().unwrap();
+                        let pos = [
+                            input.i32().unwrap(),
+                            input.i32().unwrap(),
+                            input.i32().unwrap(),
+                        ]
+                        .map(|v| (f64::from(v) / 8.0).to_bits() as i64);
+                        actual.push([
+                            i64::from(id),
+                            i64::from(source),
+                            pos[0],
+                            pos[1],
+                            pos[2],
+                            i64::from(input.f32().unwrap().to_bits()),
+                            i64::from(input.f32().unwrap().to_bits()),
+                        ]);
+                    }
+                }
+                if actual != *sounds {
+                    self.mismatch(format!(
+                        "{} tick {tick} sounds: official {sounds:?}, bamboo {actual:?}",
+                        case.name
+                    ));
+                }
+            }
             let Some(entity) = level.entities.get(warden_id) else {
                 if !expected.removed {
                     self.mismatch(format!(
@@ -343,6 +411,21 @@ impl Report {
                 continue;
             };
             let mob = entity.kind.mob().expect("warden is a mob");
+            if let Some(suspects) = expected.suspects {
+                let anger = &mob.warden.anger;
+                let actual = [
+                    anger.conversion_delay,
+                    anger.anger_by_uuid.first().map_or(0, |entry| entry.1),
+                    anger.get_active_entity().unwrap_or(-1),
+                    anger.get_active_anger(Some(case.first_id + 1)),
+                ];
+                if actual != suspects {
+                    self.mismatch(format!(
+                        "{} tick {tick} suspects: official {suspects:?}, bamboo {actual:?}",
+                        case.name
+                    ));
+                }
+            }
             let mut pose = pose_name(mob.warden.pose).to_owned();
             let mut anger = mob.warden.client_anger_level;
             let anger_level = anger_level_name(mob.warden.anger.anger_level()).to_owned();
@@ -498,6 +581,7 @@ impl Report {
                 return;
             }
         }
+        self.label_break(before, &[("warden_resolve", "warden_reload_")], &case.name);
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

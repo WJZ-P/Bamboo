@@ -25862,6 +25862,11 @@ public final class MobOracle {
                 int anger, boolean attackTarget, boolean eraseSonic, boolean eraseDig,
                 int[] vibration, int[] vibration2, boolean comparePlayerMotion, boolean mob) {}
         List<WScene> scenes = List.of(
+                new WScene("warden_reload_player", 200, true, true, 100, false, false, false, null, null, false, false),
+                new WScene("warden_reload_mob", 200, true, false, 100, false, false, false, null, null, false, true),
+                new WScene("warden_reload_missing", 65, true, false, 2, false, false, false, null, null, false, false),
+                new WScene("warden_reload_invulnerable", 65, true, false, 100, false, false, false, null, null, false, true),
+                new WScene("warden_reload_expire", 65, true, true, 2, false, false, false, null, null, false, false),
                 new WScene("warden_emerge", 150, true, false, 0, false, false, false, null, null, false, false),
                 new WScene("warden_investigate", 200, true, true, 0, false, false, false,
                         new int[] {140, 5, 64, 0, 1, 0}, null, false, false),
@@ -25928,7 +25933,37 @@ public final class MobOracle {
                         net.minecraft.world.entity.ai.memory.MemoryModuleType.DIG_COOLDOWN,
                         net.minecraft.util.Unit.INSTANCE, 1200L);
             }
-            if (s.anger() > 0) {
+            if (s.name().equals("warden_sonic_boom")) {
+                ServerPlayer listener = pigPlayer(official, world);
+                listener.setId(FIRST_ID + 2);
+                listener.setUUID(new UUID(0L, 3L));
+                listener.setPos(17.5, 64.0, 0.5);
+                world.playersList().add(listener);
+                world.tracked.add(listener);
+            }
+            if (s.name().equals("warden_dig_back") || s.name().equals("warden_sonic_boom")) {
+                world.soundLog = new ArrayList<>();
+            }
+            String savedAnger = null;
+            if (s.name().startsWith("warden_reload_")) {
+                if (s.name().endsWith("_invulnerable")) zombie.setPermanentlyInvulnerable(true);
+                if (target == null) {
+                    target = EntityTypes.ZOMBIE.create(world, EntitySpawnReason.COMMAND);
+                    target.setUUID(new UUID(0, 2));
+                }
+                mob.getAngerManagement().increaseAnger(target, s.anger());
+                var codec = net.minecraft.world.entity.monster.warden.AngerManagement.codec(mob::canTargetEntity);
+                var ops = net.minecraft.nbt.NbtOps.INSTANCE;
+                var tag = codec.encodeStart(ops, mob.getAngerManagement()).getOrThrow();
+                savedAnger = tag.toString();
+                var loaded = codec.parse(ops, tag).getOrThrow();
+                // 初值来自独立的线程本地随机源，分别固定三个合法取值。
+                // Pin all three possible initial delays from the independent thread-local random.
+                int delay = s.name().endsWith("_mob") ? 2 : s.name().endsWith("_player") ? 0 : 1;
+                putInt(loaded.getClass(), loaded, "conversionDelay", delay);
+                put(Warden.class, mob, "angerManagement", loaded);
+                world.soundLog = new ArrayList<>();
+            } else if (s.anger() > 0) {
                 mob.increaseAngerAt(target, s.anger(), false);
             }
             if (s.attackTarget()) {
@@ -25997,7 +26032,23 @@ public final class MobOracle {
                             + Double.doubleToRawLongBits(v.z) + ']';
                 }
                 frames.append("{\"pose\":").append(jsonString(mob.getPose().name()))
-                        .append(",\"anger\":").append(mob.getClientAngerLevel())
+                        .append(",\"anger\":").append(mob.getClientAngerLevel());
+                if (savedAnger != null) {
+                    var anger = mob.getAngerManagement();
+                    var pending = (java.util.Map<?, ?>) readField(anger.getClass(), anger, "angerByUuid");
+                    int active = anger.getActiveEntity().map(Entity::getId).orElse(-1);
+                    if (tick == 60 && (active >= 0) != (s.anger() == 100 && !s.name().endsWith("_invulnerable"))) {
+                        throw new AssertionError(s.name() + " active=" + active);
+                    }
+                    frames.append(",\"suspects\":[").append(getInt(anger.getClass(), anger, "conversionDelay"))
+                            .append(',').append(pending.isEmpty() ? 0 : pending.values().iterator().next())
+                            .append(',').append(active).append(',').append(anger.getActiveAnger(target)).append(']');
+                }
+                if (world.soundLog != null) {
+                    frames.append(",\"sounds\":").append(world.soundLog.stream().map(Arrays::toString).toList());
+                    world.soundLog.clear();
+                }
+                frames
                         .append(",\"angerLevel\":").append(jsonString(mob.getAngerLevel().name()))
                         .append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)))
                         .append(",\"motion\":").append(projectileMotion(mob))
@@ -26013,6 +26064,7 @@ public final class MobOracle {
             }
             frames.append(']');
             out.write("{\"type\":\"warden\",\"name\":" + jsonString(s.name())
+                    + (savedAnger == null ? "" : ",\"savedAnger\":" + jsonString(savedAnger))
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
                     + ",\"ticks\":" + s.ticks()

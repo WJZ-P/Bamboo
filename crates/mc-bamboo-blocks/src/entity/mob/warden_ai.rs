@@ -228,11 +228,14 @@ impl Behavior {
         match self {
             Self::Emerging => {
                 cx.mob.warden.pose = WardenPose::Emerging;
+                sound(cx, "minecraft:entity.warden.emerge", 5.0, 1.0);
             }
             Self::Digging => {
                 if cx.me.on_ground {
                     cx.mob.warden.pose = WardenPose::Digging;
+                    sound(cx, "minecraft:entity.warden.dig", 5.0, 1.0);
                 } else {
+                    sound(cx, "minecraft:entity.warden.agitated", 5.0, 1.0);
                     // `Digging.start` 不在地面时当场 `stop()`。
                     cx.me.removed = true;
                 }
@@ -264,7 +267,7 @@ impl Behavior {
                 }
             }
             Self::Sniffing => {
-                // `Sniffing.start`：嗅探声（声音事件由同步层发）。
+                sound(cx, "minecraft:entity.warden.sniff", 5.0, 1.0);
             }
             Self::SonicBoom => {
                 cx.memories.set_with_ttl(
@@ -278,6 +281,7 @@ impl Behavior {
                     i64::from(SONIC_BOOM_SOUND_DELAY),
                 );
                 entity_event(cx, 62);
+                sound(cx, "minecraft:entity.warden.sonic_charge", 3.0, 1.0);
             }
             _ => {}
         }
@@ -717,24 +721,28 @@ pub fn warden_entity_sensor(cx: &mut Cx) {
 /// the warden's team (`isAlliedTo`), not an armour stand or another warden, not
 /// invulnerable and inside the world border. Players and mobs go through the same checks.
 fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
-    if uid == cx.me.id || cx.me.removed {
+    can_target_in(cx.me, cx.mob, cx.ctx, uid)
+}
+
+fn can_target_in(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, uid: EntityUid) -> bool {
+    if uid == me.id || me.removed {
         return false;
     }
-    let Some(view) = super::brain::sensor::living(cx, uid) else {
+    let Some(view) = super::brain::sensor::living_in(ctx, uid, Some(mob.mob_type.entity_type()))
+    else {
         return false;
     };
     if !view.alive || view.creative || view.spectator {
         return false;
     }
-    if warden_allied_to(cx, &view) {
+    if warden_allied_to(me, mob, ctx, &view) {
         return false;
     }
     if matches!(view.mob_type, Some(MobType::ArmorStand | MobType::Warden)) || view.invulnerable {
         return false;
     }
     // `level().getWorldBorder().isWithinBounds(livingEntity.getBoundingBox())`。
-    cx.ctx
-        .blocks()
+    ctx.blocks()
         .world_border()
         .is_within_bounds_aabb(view.bounding_box)
 }
@@ -743,9 +751,14 @@ fn can_target_entity(cx: &Cx, uid: crate::entity::EntityUid) -> bool {
 ///
 /// `Warden.isAlliedTo(entity.getTeam())`: the warden has a team and the other entity is
 /// on that same team.
-fn warden_allied_to(cx: &Cx, view: &super::brain::sensor::LivingView) -> bool {
-    let blocks = cx.ctx.blocks();
-    let Some(own) = super::living::mob_team(&cx.me.uuid, cx.mob, blocks) else {
+fn warden_allied_to(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+    view: &super::brain::sensor::LivingView,
+) -> bool {
+    let blocks = ctx.blocks();
+    let Some(own) = super::living::mob_team(&me.uuid, mob, blocks) else {
         return false;
     };
     let other = if view.player {
@@ -753,8 +766,7 @@ fn warden_allied_to(cx: &Cx, view: &super::brain::sensor::LivingView) -> bool {
             .player_by_uid(view.uid)
             .and_then(|player| player.team)
     } else {
-        cx.ctx
-            .other(view.uid)
+        ctx.other(view.uid)
             .and_then(|other| super::living::public_team(&other, blocks))
     };
     other == Some(own)
@@ -795,14 +807,7 @@ fn entity_event(cx: &mut Cx, event: u8) {
 }
 
 fn sound(cx: &mut Cx, name: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
-        sound: name,
-        volume,
-        pitch,
-        position: cx.me.position,
-        hostile: true,
-        seed: None,
-    });
+    super::living::play_sound(cx.me, cx.mob, name, volume, pitch);
 }
 
 /// `LivingEntity.getVoicePitch()`：两次实体随机数决定音高。
@@ -1116,7 +1121,23 @@ pub fn custom_server_ai_step(
         );
     }
     if me.tick_count % ANGER_TICK_DELAY == 0 {
-        mob.warden.anger.tick();
+        let mut anger = std::mem::take(&mut mob.warden.anger);
+        anger.tick_with(
+            |uuid| {
+                if let Some(uid) = ctx.uid_by_uuid(uuid) {
+                    return Some((uid, false));
+                }
+                let mut found = None;
+                ctx.blocks().for_each_player(&mut |player| {
+                    if player.uuid.as_ref() == Some(uuid) {
+                        found = Some((player.uid, true));
+                    }
+                });
+                found
+            },
+            |suspect| can_target_in(me, mob, ctx, suspect.uid),
+        );
+        mob.warden.anger = anger;
         let target = mob
             .brain
             .as_ref()

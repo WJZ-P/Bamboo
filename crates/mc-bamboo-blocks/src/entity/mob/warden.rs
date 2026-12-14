@@ -138,12 +138,14 @@ impl AngerManagement {
     ) -> i32 {
         let known = self.suspects.iter().position(|s| s.uid == uid);
         let base = known.map(|index| self.suspects[index].anger).unwrap_or(0);
-        let mut anger = (base + amount).min(Self::MAX_ANGER);
+        let mut anger = base.saturating_add(amount).min(Self::MAX_ANGER);
         if let Some(index) = known {
             self.suspects[index].anger = anger;
         } else {
             if let Some(staged) = self.anger_by_uuid.iter().position(|(id, _)| *id == uuid) {
-                anger = (anger + self.anger_by_uuid.remove(staged).1).min(Self::MAX_ANGER);
+                anger = anger
+                    .saturating_add(self.anger_by_uuid.remove(staged).1)
+                    .min(Self::MAX_ANGER);
             }
             self.suspects.push(Suspect {
                 uid,
@@ -156,23 +158,52 @@ impl AngerManagement {
         anger
     }
 
-    /// `AngerManagement.tick`：每 20 刻一次，嫌疑与按 UUID 暂存的愤怒各衰减 1、
-    /// 值到 1 就清掉，再重排。读档的 UUID→实体解析依赖世界查询，不在这里做
-    /// （对拍避开那几刻，见 README 已知限制）。
+    /// `AngerManagement.tick` 先按 UUID 解析，再检查目标，最后才衰减。2 降到 1 后还能保留一轮。
     ///
-    /// `AngerManagement.tick`: once every 20 ticks, decay every suspect and staged
-    /// anger by 1, drop values reaching 1, then re-sort. UUID→entity resolution
-    /// needs a world lookup and is not done here (the oracle avoids those ticks).
-    pub fn tick(&mut self) {
+    /// Resolve staged UUIDs before filtering and decaying. An anger of two survives one more cycle at one.
+    pub(super) fn tick_with(
+        &mut self,
+        mut resolve: impl FnMut(&[u8; 16]) -> Option<(EntityUid, bool)>,
+        mut valid: impl FnMut(&Suspect) -> bool,
+    ) {
+        self.conversion_delay = self.conversion_delay.saturating_sub(1);
+        if self.conversion_delay <= 0 {
+            self.conversion_delay = 2;
+            self.anger_by_uuid.retain(|&(uuid, anger)| {
+                let Some((uid, is_player)) = resolve(&uuid) else {
+                    return true;
+                };
+                self.suspects.push(Suspect {
+                    uid,
+                    uuid,
+                    anger,
+                    is_player,
+                });
+                false
+            });
+        }
         self.suspects.retain_mut(|s| {
+            if s.anger <= 1 || !valid(s) {
+                return false;
+            }
             s.anger -= 1;
-            s.anger > 1
+            true
         });
         self.anger_by_uuid.retain_mut(|(_, anger)| {
+            if *anger <= 1 {
+                return false;
+            }
             *anger -= 1;
-            *anger > 1
+            true
         });
         self.sort_and_update_highest();
+    }
+
+    /// 暂时没有世界视图时只推进倒数和衰减。
+    ///
+    /// Advance timers and decay without a world view.
+    pub fn tick(&mut self) {
+        self.tick_with(|_| None, |_| true);
     }
 
     /// `clearAnger(entity)`。
@@ -280,8 +311,19 @@ impl AngerManagement {
             }
             let anger = tag::int_or(item, "anger", 0);
             if anger > 0 {
-                out.anger_by_uuid.push((uuid_bytes(words), anger));
+                let uuid = uuid_bytes(words);
+                if let Some(entry) = out.anger_by_uuid.iter_mut().find(|entry| entry.0 == uuid) {
+                    entry.1 = anger;
+                } else {
+                    out.anger_by_uuid.push((uuid, anger));
+                }
             }
+        }
+        // 构造时的随机延迟独立于世界和实体的随机源。只在有待读回的嫌疑时需要初值。
+        // The initial delay uses randomness independent of the world and entity streams.
+        if let Some((uuid, _)) = out.anger_by_uuid.first() {
+            use std::hash::{BuildHasher, RandomState};
+            out.conversion_delay = (RandomState::new().hash_one(uuid) % 3) as i32;
         }
         out
     }
