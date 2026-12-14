@@ -36,7 +36,8 @@ enum Pattern {
 impl Pattern {
     fn compile(text: &str) -> Result<Self, String> {
         use ast::ErrorKind;
-        let translated = filter_syntax::translate(text);
+        let source = text;
+        let translated = filter_syntax::translate(source, false)?;
         let text = translated.as_ref();
         let error = match compile_pattern(text) {
             Ok(regex) => return Ok(Self::Regular(regex)),
@@ -55,7 +56,8 @@ impl Pattern {
                 _ => return Err(error),
             },
         }
-        let regex = fancy_regex::Regex::new(text).map_err(|error| error.to_string())?;
+        let extended = filter_syntax::translate(source, true)?;
+        let regex = fancy_regex::Regex::new(&extended).map_err(|error| error.to_string())?;
         Ok(Self::Extended(Box::new(regex)))
     }
 
@@ -77,6 +79,7 @@ const POSSESSIVE: &str = "possessive quantifier requires atomic repetition";
 #[derive(Default)]
 struct FilterDialect {
     ascii_case: bool,
+    possessive: bool,
 }
 
 impl Visitor for FilterDialect {
@@ -84,20 +87,26 @@ impl Visitor for FilterDialect {
     type Err = &'static str;
 
     fn finish(self) -> Result<bool, Self::Err> {
+        if self.possessive {
+            return Err(POSSESSIVE);
+        }
         Ok(self.ascii_case)
     }
 
     fn visit_pre(&mut self, node: &Ast) -> Result<(), Self::Err> {
         if let Ast::Repetition(rep) = node
-            && matches!(*rep.ast, Ast::Repetition(_))
+            && let Ast::Repetition(inner) = &*rep.ast
         {
-            return Err(
-                if matches!(rep.op.kind, ast::RepetitionKind::OneOrMore) && rep.greedy {
-                    POSSESSIVE
-                } else {
-                    "invalid nested quantifier"
-                },
-            );
+            // 量词后面只能再跟一个 `+`，而且前一个量词不能已经带 `?` 或 `+` 后缀。
+            // A quantifier takes one more `+` at most, and only when it has no `?` or `+` suffix yet.
+            if !matches!(rep.op.kind, ast::RepetitionKind::OneOrMore)
+                || !rep.greedy
+                || !inner.greedy
+                || matches!(*inner.ast, Ast::Repetition(_))
+            {
+                return Err("invalid nested quantifier");
+            }
+            self.possessive = true;
         }
         let flags = match node {
             Ast::Group(group) => group.flags(),
@@ -498,6 +507,85 @@ mod tests {
             assert!(!pattern.matches(no), "{text}");
         }
         assert!(Pattern::compile("[a--z]").is_err());
+    }
+
+    #[test]
+    fn filters_follow_the_official_class_and_escape_grammar() {
+        for (text, input, found) in [
+            (r"^[\d-a]$", "-", true),
+            (r"^[\d-a]$", "b", false),
+            ("^[--a]$", "0", true),
+            ("^[--a]$", "b", false),
+            (r"^[\w-.]$", ".", true),
+            (r"^[\v-a]$", "0", true),
+            (r"^[\0141\e]$", "a", true),
+            (r"^[\0141\e]$", "b", false),
+            (r"^\0141\cA?$", "a", true),
+            (r"^[\Qa\E-c]$", "b", true),
+            (r"^[\Qa\E-c]$", "d", false),
+            (r"^[\p{Lower}-]x$", "-x", true),
+            (r"^[^\P{Lower}]$", "a", true),
+            ("^[a-z&&[def]g]$", "g", true),
+            ("^[a-z&&[def]g]$", "a", false),
+            ("^(?i)[A-C&&[^B]]$", "b", false),
+            ("^(?i)[A-C&&[^B]]$", "c", true),
+            (r"^a\>$", "a", false),
+            (r"^a\<*b$", "ab", true),
+            (r"^a\Z", "a", true),
+            (r"\Gb", "ab", false),
+            (r"\Ga", "ab", true),
+            (r"^a\b{g}b\R?\X$", "abc", true),
+            (r"^(?d)a(?u:b)(?U)\w$", "abc", true),
+            (r"^\p{LD}\p{InBasicLatin}\p{javaDefined}$", "a-b", true),
+            (r"^\p{LD}\p{InBasicLatin}\p{javaDefined}$", "-ab", false),
+            (r"^\p{blk=basic latin}$", "a", true),
+            (r"^\p{javaTitleCase}?a$", "a", true),
+            (r"\p{javaTitleCase}", "a", false),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text} on {input}"
+            );
+        }
+        // 官方同样拒绝这些写法。
+        // The official parser rejects these as well.
+        for text in [
+            "a*?+",
+            "a+?+",
+            "a+++",
+            "(?P<n>a)",
+            r"\u{61}",
+            r"\U00000061",
+            r"\b{start}a",
+            "a(?d)?",
+            "(?R)a",
+            r"[a-\d]",
+        ] {
+            assert!(Pattern::compile(text).is_err(), "{text}");
+        }
+        // 官方接受这几种交集写法，操作数的结合方式在这里写不出来，所以拒绝而不是算错。
+        // The official parser accepts these intersections. Their operand grouping cannot be
+        // expressed here, so they are rejected instead of being evaluated differently.
+        for text in ["[&&a]", "[a&&]", "[a-z&&[b]c&&d]"] {
+            assert!(Pattern::compile(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn possessive_groups_keep_each_finished_round() {
+        for (text, input, found) in [
+            ("^(?:a|ab){2}+$", "abab", false),
+            ("^(?:a|ab){2}+$", "aa", true),
+            ("^(?:a|ab){2}$", "abab", true),
+            ("^(a|ab){2,}+b$", "abab", false),
+        ] {
+            assert_eq!(
+                Pattern::compile(text).unwrap().matches(input),
+                found,
+                "{text} on {input}"
+            );
+        }
     }
 
     #[test]
