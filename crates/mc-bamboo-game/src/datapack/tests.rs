@@ -3227,3 +3227,57 @@ fn locate_poi_reads_saved_columns_without_loading_or_shadowing_live_changes() {
     world.run("locate poi minecraft:home");
     assert_eq!(world.count("commands.locate.poi.not_found"), 1);
 }
+
+#[test]
+fn place_template_resolves_world_pack_and_filtered_builtin_sources_on_reload() {
+    use crate::structure_template::{Index, Templates, fill_from_world};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    let root = Packs::new("place-template");
+    root.pack("datapacks/one");
+    let id = "minecraft:village/plains/houses/plains_small_house_1";
+    let pos = BlockPos::new(8, 64, 8);
+    let mut world = harness(&[], &[]);
+    let save = |world: &mut Harness, folder: &str, block| {
+        world.region.chunks.set_block(pos, block);
+        let sample = fill_from_world(&world.region, pos, [1, 1, 1], false).unwrap();
+        let templates = Templates::new(Some(root.0.join(folder)), Index::default());
+        assert!(templates.save(id, sample, "Builder".into(), Some(world.id)));
+        world.region.chunks.set_block(pos, blocks::AIR);
+    };
+    let reload = |world: &mut Harness| {
+        world.run("reload");
+        world.global.packs.wait_for_reload();
+        world.global.publish(&mut world.region);
+        super::tick(&mut world.global, &mut world.region);
+    };
+    save(&mut world, "datapacks/one/data", blocks::GOLD_BLOCK);
+    world.global.packs =
+        PackState::open(Some(root.0.join("datapacks")), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let place = format!("place template {id} 8 64 8");
+    world.run(&place);
+    assert_eq!(world.region.chunks.block(pos), Some(blocks::GOLD_BLOCK));
+
+    save(&mut world, "generated", blocks::DIAMOND_BLOCK);
+    reload(&mut world);
+    world.run(&place);
+    assert_eq!(world.region.chunks.block(pos), Some(blocks::DIAMOND_BLOCK));
+
+    std::fs::remove_dir_all(root.0.join("generated")).unwrap();
+    std::fs::remove_dir_all(root.0.join("datapacks/one/data")).unwrap();
+    root.write(
+        "datapacks/one/pack.mcmeta",
+        r#"{"pack":{"description":"x","min_format":121,"max_format":121},
+            "filter":{"block":[{"namespace":"minecraft","path":"structure/village/plains/houses/plains_small_house_1[.]nbt"}]}}"#,
+    );
+    reload(&mut world);
+    world.run(&place);
+    assert_eq!(world.count("commands.place.template.invalid"), 1);
+    assert_eq!(world.region.chunks.block(pos), Some(blocks::DIAMOND_BLOCK));
+    root.pack("datapacks/one");
+    reload(&mut world);
+    world.run(&place);
+    assert_eq!(world.count("commands.place.template.success"), 3);
+}
