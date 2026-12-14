@@ -600,6 +600,13 @@ struct TerrainShard {
     /// 从冷层解码回来的次数。
     /// Lookups served by decoding a cold entry.
     cold_hits: u64,
+    /// 从冷层解码回热层的条目留着它压缩的那份（约 20 KiB，算进热层字节数）：地形
+    /// 不会再变，这个条目再被淘汰时把这一份直接放回冷层，不用重新压缩。
+    /// An entry decoded back into the hot tier keeps its compacted copy (~20 KiB,
+    /// counted in the hot bytes): terrain never changes, so when the entry is
+    /// evicted again this copy goes straight back to the cold tier instead of
+    /// being compacted anew.
+    thawed: HashMap<TerrainCacheKey, CompactTerrain>,
 }
 
 impl TerrainShard {
@@ -619,19 +626,21 @@ impl TerrainShard {
         Some((hot, cold))
     }
 
-    /// 把一条条目从热层拿走（连同占位和测量记录），位图留着。
-    /// Take an entry out of the hot tier (with its placeholder and measurement
-    /// record); its bitmap stays.
-    fn remove_hot(&mut self, key: &TerrainCacheKey) -> Option<Arc<GeneratedChunk>> {
+    /// 把一条条目从热层拿走（连同占位、测量记录和它留着的压缩副本），位图留着。
+    /// Take an entry out of the hot tier (with its placeholder, measurement
+    /// record and kept compacted copy); its bitmap stays.
+    fn remove_hot(&mut self, key: &TerrainCacheKey) -> Option<HotTerrain> {
         let removed = self.entries.remove(key)?;
         self.inflight.remove(key);
-        let bytes = generated_chunk_heap_bytes(&removed);
+        let kept = self.thawed.remove(key);
+        let bytes = generated_chunk_heap_bytes(&removed)
+            + kept.as_ref().map_or(0, CompactTerrain::heap_bytes);
         self.bytes = self.bytes.saturating_sub(bytes);
         TOTAL_BYTES.fetch_sub(bytes, Ordering::Relaxed);
         if let Some(threads) = self.computed_by.remove(key) {
             self.duplicate_total += threads.len().saturating_sub(1) as u64;
         }
-        Some(removed)
+        Some((removed, kept))
     }
 
     /// 把一条条目从冷层拿走，位图留着。
@@ -656,7 +665,7 @@ impl TerrainShard {
         &mut self,
         hot_limit: usize,
         cold_limit: usize,
-    ) -> Vec<(TerrainCacheKey, Arc<GeneratedChunk>)> {
+    ) -> Vec<(TerrainCacheKey, HotTerrain)> {
         let mut evicted = Vec::new();
         if self.bytes <= hot_limit {
             return evicted;
@@ -736,23 +745,29 @@ impl TerrainShard {
     }
 }
 
+/// 热层的一条：地形，和它从冷层解码回来时留下的压缩副本（没进过冷层就没有）。
+/// One hot entry: the terrain and the compacted copy kept when it was decoded
+/// from the cold tier (none if it has never been cold).
+type HotTerrain = (Arc<GeneratedChunk>, Option<CompactTerrain>);
+
 /// 从缓存删掉的一条（热层那份、冷层那份），在放开分片锁以后才释放。
 /// An entry removed from the cache (hot copy, cold copy), freed only after the
 /// shard lock is released.
-type RemovedTerrain = (Option<Arc<GeneratedChunk>>, Option<CompactTerrain>);
+type RemovedTerrain = (Option<HotTerrain>, Option<CompactTerrain>);
 
 /// 在分片锁外压缩 [`TerrainShard::trim_hot`] 拿走的条目，再短暂拿锁放进冷层；
-/// 冷层预算为 0 时只是在锁外释放它们。压缩约 150 µs 一条，放在锁外，别的线程
-/// （包括记依赖位的世界线程）就不会因为它等这把锁。
+/// 冷层预算为 0 时只是在锁外释放它们。压缩放在锁外，别的线程（包括记依赖位的
+/// 世界线程）就不会因为它等这把锁。条目留着压缩副本的直接用那份，不重新压缩。
 ///
 /// Compact the entries taken by [`TerrainShard::trim_hot`] outside the shard
 /// lock, then briefly relock to store them cold; with a zero cold budget they
-/// are just freed outside the lock. Compaction takes about 150 µs per entry, so
-/// doing it unlocked keeps other threads (including the world thread setting
-/// dependency bits) from waiting on this lock.
+/// are just freed outside the lock. Compacting unlocked keeps other threads
+/// (including the world thread setting dependency bits) from waiting on this
+/// lock. An entry that kept its compacted copy reuses it instead of being
+/// compacted again.
 fn demote_unlocked(
     shard: &Mutex<TerrainShard>,
-    evicted: Vec<(TerrainCacheKey, Arc<GeneratedChunk>)>,
+    evicted: Vec<(TerrainCacheKey, HotTerrain)>,
     cold_limit: usize,
 ) {
     if cold_limit == 0 || evicted.is_empty() {
@@ -760,7 +775,10 @@ fn demote_unlocked(
     }
     let compacted: Vec<(TerrainCacheKey, CompactTerrain)> = evicted
         .into_iter()
-        .map(|(key, chunk)| (key, CompactTerrain::encode(&chunk)))
+        .map(|(key, (chunk, kept))| {
+            let compact = kept.unwrap_or_else(|| CompactTerrain::encode(&chunk));
+            (key, compact)
+        })
         .collect();
     if let Ok(mut shard) = shard.lock() {
         for (key, compact) in compacted {
@@ -849,6 +867,7 @@ pub(crate) fn release_terrain_cache() {
         shard.cold_order.clear();
         shard.cold_order.shrink_to_fit();
         shard.cold.shrink_to_fit();
+        shard.thawed.shrink_to_fit();
         shard.entries.shrink_to_fit();
         shard.inflight.shrink_to_fit();
         shard.consumers_done.shrink_to_fit();
@@ -1285,7 +1304,7 @@ fn cached_terrain(
         // A copy taken from the cold tier decodes to the original terrain, no
         // regeneration needed. If another thread ran this closure first it has
         // no compacted copy and simply generates the same result.
-        if let Some(compact) = thawed.take() {
+        if let Some(compact) = &thawed {
             let _scope = mc_bamboo_core::scope_profile::scope("terrain.thaw");
             return Ok(Arc::new(compact.decode()));
         }
@@ -1366,6 +1385,16 @@ fn cached_terrain(
                 .or_insert_with(|| Arc::clone(&slot));
             shard.order.push_back(key.clone());
             shard.entries.insert(key.clone(), Arc::clone(&chunk));
+            // 这条线程手里有压缩副本，说明上面的闭包走的是解码：`chunk` 就是这份
+            // 副本解出来的，留着它，下次淘汰不用重新压缩。
+            // Holding a compacted copy means the closure above decoded it: `chunk`
+            // came out of this very copy, so keep it and the next eviction need
+            // not compact again.
+            let mut bytes = bytes;
+            if let Some(compact) = thawed.take() {
+                bytes += compact.heap_bytes();
+                shard.thawed.insert(key.clone(), compact);
+            }
             shard.bytes += bytes;
             let total = TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
             PEAK_BYTES.fetch_max(total, Ordering::Relaxed);
@@ -2468,13 +2497,48 @@ mod tests {
         assert_eq!(first.biomes, again.biomes);
         assert_eq!(first.heightmaps, again.heightmaps);
         assert_eq!(first.post_processing, again.post_processing);
-        let shard = terrain_shards()[shard_index(&key)].lock().unwrap();
+        let mut shard = terrain_shards()[shard_index(&key)].lock().unwrap();
         assert!(shard.entries.contains_key(&key) && !shard.cold.contains_key(&key));
         assert!(shard.cold_hits > before);
         assert_eq!(
             TEST_COMPUTATIONS.load(Ordering::Relaxed),
             computations,
             "a thaw must not regenerate"
+        );
+        // 解码回来的条目留着压缩副本，热层字节数把它算上；拿走条目时一并交回。
+        // The thawed entry keeps its compacted copy, counted in the hot bytes, and
+        // hands it back when the entry is taken out.
+        let kept_bytes = shard
+            .thawed
+            .get(&key)
+            .map(CompactTerrain::heap_bytes)
+            .expect("a thawed entry keeps its compacted copy");
+        let hot_bytes = shard.bytes;
+        let (chunk, kept) = shard.remove_hot(&key).unwrap();
+        assert_eq!(
+            hot_bytes - shard.bytes,
+            generated_chunk_heap_bytes(&chunk) + kept_bytes
+        );
+        assert!(kept.is_some() && !shard.thawed.contains_key(&key));
+        drop(shard);
+        // 再淘汰一次用的是留着的那份；再查到的还是同一份地形，仍然不现算。
+        // The next demotion uses the kept copy; the lookup after it still returns
+        // the same terrain without regenerating.
+        demote_unlocked(
+            shard_lock,
+            vec![(key.clone(), (chunk, kept))],
+            shard_byte_limits().1,
+        );
+        assert!(shard_lock.lock().unwrap().cold.contains_key(&key));
+        let third = cached_generate_chunk(&cfg, x, z).unwrap();
+        assert_eq!(first.blocks, third.blocks);
+        assert_eq!(first.biomes, third.biomes);
+        assert_eq!(first.heightmaps, third.heightmaps);
+        assert_eq!(first.post_processing, third.post_processing);
+        assert_eq!(
+            TEST_COMPUTATIONS.load(Ordering::Relaxed),
+            computations,
+            "a second thaw must not regenerate"
         );
     }
 
