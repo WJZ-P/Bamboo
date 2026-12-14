@@ -1146,7 +1146,8 @@ public final class MobOracle {
             if (only == null || only.startsWith("wither") || "wither".startsWith(only)) {
                 cases += playWitherSave(official, out);
             }
-            if (behaviorGroup(only, "wither_invul")) {
+            if (behaviorGroup(only, "wither_invul") || behaviorGroup(only, "wither_pattern")
+                    || behaviorGroup(only, "wither_heads")) {
                 cases += playWitherInvul(official, out, only);
             }
             if (behaviorGroup(only, "wither_explode")) {
@@ -27045,7 +27046,13 @@ public final class MobOracle {
         record WiScene(String name, int ticks, int invul) {}
         List<WiScene> scenes = List.of(
                 new WiScene("wither_invul_decay", 24, 220),
-                new WiScene("wither_invul_mid", 20, 100));
+                new WiScene("wither_invul_mid", 20, 100),
+                new WiScene("wither_pattern_x", 24, 220),
+                new WiScene("wither_pattern_z", 24, 220),
+                new WiScene("wither_pattern_blocked", 0, 0),
+                new WiScene("wither_pattern_missing", 0, 0),
+                new WiScene("wither_pattern_peaceful", 0, 0),
+                new WiScene("wither_heads_player", 20, 0));
         int cases = 0;
         for (WiScene s : scenes) {
             if (!selected(out, only, s.name())) continue;
@@ -27061,22 +27068,67 @@ public final class MobOracle {
             }
             world.gameTime = 1000L;
             world.getRandom().setSeed(1L);
-            var mob = (net.minecraft.world.entity.boss.wither.WitherBoss)
-                    EntityTypes.WITHER.create(world, EntitySpawnReason.TRIGGERED);
-            mob.setId(FIRST_ID);
-            mob.setUUID(new UUID(0L, 1L));
-            mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
-            setRandom(mob, 5L);
-            mob.setHealth(100.0F);
-            mob.setInvulnerableTicks(s.invul());
-            world.tracked.add(mob);
+            world.nextId = FIRST_ID;
+            world.levelEvents = new ArrayList<>();
+            boolean player = s.name().equals("wither_heads_player");
+            boolean pattern = s.name().startsWith("wither_pattern_");
+            net.minecraft.world.entity.boss.wither.WitherBoss mob;
+            List<int[]> cells = new ArrayList<>();
+            if (pattern) {
+                boolean alongZ = s.name().endsWith("_z");
+                boolean peaceful = s.name().endsWith("_peaceful");
+                ((TickingLevelData) world.levelData).difficulty = peaceful ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+                for (int i = -1; i <= 1; i++) {
+                    for (int y = 64; y <= 66; y++) {
+                        BlockPos cell = new BlockPos(alongZ ? 0 : i, y, alongZ ? i : 0);
+                        Block block = y == 66 ? Blocks.WITHER_SKELETON_SKULL
+                                : i == 0 ? Blocks.SOUL_SOIL : y == 65 ? Blocks.SOUL_SAND : Blocks.AIR;
+                        if (s.name().endsWith("_blocked") && i == 1 && y == 64) block = Blocks.STONE;
+                        if (s.name().endsWith("_missing") && i == 1 && y == 66) block = Blocks.AIR;
+                        world.blocks.put(cell.asLong(), block.defaultBlockState());
+                        cells.add(new int[] {cell.getX(), y, cell.getZ(), Block.getId(world.getBlockState(cell)), 0});
+                    }
+                }
+                BlockPos top = new BlockPos(0, 66, 0);
+                net.minecraft.world.level.block.WitherSkullBlock.checkSpawn(world, top,
+                        new net.minecraft.world.level.block.entity.SkullBlockEntity(top, world.getBlockState(top)));
+                for (int[] cell : cells) {
+                    cell[4] = Block.getId(world.getBlockState(new BlockPos(cell[0], cell[1], cell[2])));
+                }
+                if (world.spawned.size() != (s.ticks() == 0 ? 0 : 1)) throw new IllegalStateException(s.name());
+                mob = world.spawned.isEmpty() ? null
+                        : (net.minecraft.world.entity.boss.wither.WitherBoss) world.spawned.getFirst();
+            } else {
+                mob = EntityTypes.WITHER.create(world, EntitySpawnReason.TRIGGERED);
+                mob.snapTo(0.5, 64.0, 0.5, 0.0F, 0.0F);
+                mob.setHealth(100.0F);
+                mob.setInvulnerableTicks(s.invul());
+            }
+            if (mob != null) {
+                mob.setId(FIRST_ID);
+                mob.setUUID(new UUID(0L, 1L));
+                setRandom(mob, 5L);
+                world.tracked.add(mob);
+            }
+            if (player) {
+                ServerPlayer target = pigPlayer(official, world);
+                target.setId(FIRST_ID + 1);
+                target.setUUID(new UUID(0L, 2L));
+                target.setPos(8.5, 64.0, 0.5);
+                world.playersList().add(target);
+                world.tracked.add(target);
+            }
+            String setup = ",\"cells\":" + java.util.Arrays.deepToString(cells.toArray())
+                    + ",\"events\":" + java.util.Arrays.deepToString(world.levelEvents.toArray());
+            List<int[]> heads = new ArrayList<>();
+            boolean locked = false;
             // `RandomSource.create(5)` 的内部 state 不是 5；记下 `randomSeed(mob)`
             // 的实际值，Bamboo 侧 `JavaRandom::from_state` 用它。
             // `RandomSource.create(5)` has an internal state other than 5; record
             // the actual `randomSeed(mob)` for Bamboo's `JavaRandom::from_state`.
-            long mobSeed0 = randomSeed(mob);
+            long mobSeed0 = mob == null ? 0 : randomSeed(mob);
             StringBuilder frames = new StringBuilder("[");
-            for (int tick = 0; tick <= s.ticks(); tick++) {
+            for (int tick = 0; mob != null && tick <= s.ticks(); tick++) {
                 if (tick > 0) {
                     world.gameTime = 1000L + tick;
                     mob.commonTick();
@@ -27084,6 +27136,9 @@ public final class MobOracle {
                 }
                 if (tick > 0) frames.append(',');
                 Vec3 d = mob.getDeltaMovement();
+                int[] targets = {mob.getAlternativeTarget(0), mob.getAlternativeTarget(1), mob.getAlternativeTarget(2)};
+                heads.add(targets);
+                locked |= targets[1] == FIRST_ID + 1 && targets[2] == FIRST_ID + 1;
                 float[] hx = mob.getHeadXRots();
                 float[] hy = mob.getHeadYRots();
                 frames.append('[').append(mob.getInvulnerableTicks()).append(',')
@@ -27104,7 +27159,9 @@ public final class MobOracle {
                         .append(randomSeed(world.getRandom())).append(']');
             }
             frames.append(']');
-            out.write("{\"type\":\"witherInvul\",\"name\":" + jsonString(s.name())
+            if (player && !locked) throw new IllegalStateException("Both side heads must track the player");
+            setup += ",\"heads\":" + java.util.Arrays.deepToString(heads.toArray());
+            out.write("{\"type\":\"witherInvul\",\"name\":" + jsonString(s.name()) + setup
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
                     + ",\"ticks\":" + s.ticks()
@@ -27226,6 +27283,7 @@ public final class MobOracle {
         // a side head (1.3 blocks left of the wither) fires at a cow towards +x, through the wither
         // itself or a cow riding it; `Projectile.canHitEntity` skips the owner's riding tree
         // (`owner.isPassengerOfSameVehicle(target)`) until the skull leaves it, so the far cow is hit.
+        cases += playWitherSkull(official, out, only, "wither_skull_water", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_hit", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_owner_body", -0.8, 66.0, 0.5, 5.5, 64.0, 0.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_owner_passenger", -0.8, 68.15, 0.5, 5.5, 67.5, 0.5, true);
@@ -27249,6 +27307,14 @@ public final class MobOracle {
         for (int x = -4; x <= 4; x++) {
             for (int z = -4; z <= 12; z++) {
                 level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        boolean water = name.equals("wither_skull_water");
+        if (water) {
+            for (int y = 64; y <= 67; y++) {
+                for (int z = 2; z <= 5; z++) {
+                    level.blocks.put(BlockPos.asLong(0, y, z), Blocks.WATER.defaultBlockState());
+                }
             }
         }
         // 凋灵只作 owner（供 getOwner 查找），不 tick 它的 AI。
@@ -27291,7 +27357,8 @@ public final class MobOracle {
         skull.setPos(hx, hy, hz);
         level.addFreshEntity(skull);
         level.tracked.add(skull);
-        int ticks = 20;
+        boolean submerged = false;
+        int ticks = water ? 40 : 20;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -27300,6 +27367,7 @@ public final class MobOracle {
                 if (!skull.isRemoved()) {
                     skull.commonTick();
                     skull.tick();
+                    submerged |= skull.isInWater();
                 }
             }
             if (tick > 0) frames.append(',');
@@ -27324,6 +27392,7 @@ public final class MobOracle {
                     .append(eff == null ? 0 : eff.getAmplifier()).append(']');
         }
         frames.append(']');
+        if (water && (!submerged || cow.getHealth() >= cow.getMaxHealth())) throw new IllegalStateException(name);
         if (name.startsWith("wither_skull_owner") && cow.getHealth() >= cow.getMaxHealth()) {
             throw new IllegalStateException(name + ": the far cow was not hit");
         }

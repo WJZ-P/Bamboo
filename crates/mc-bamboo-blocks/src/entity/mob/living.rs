@@ -3034,9 +3034,12 @@ pub(crate) fn move_control_tick(me: &mut Entity, mob: &mut Mob, view: &dyn Block
         super::fish::move_control_tick(me, mob);
         return;
     }
-    if mob.mob_type == super::MobType::Parrot {
-        // `Parrot` 用 `FlyingMoveControl`。
-        // Parrots use `FlyingMoveControl`.
+    if matches!(
+        mob.mob_type,
+        super::MobType::Parrot | super::MobType::Wither
+    ) {
+        // 两者都用 FlyingMoveControl(10, false)，没有移动指令时恢复重力。
+        // Both use FlyingMoveControl(10, false) and restore gravity while idle.
         super::parrot::move_control_tick(me, mob);
         return;
     }

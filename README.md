@@ -2406,10 +2406,13 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   包围盒扫描区 36 格方块状态与两种随机源（第 20 刻 32 格石头全被破坏）。以上场景都 0 差异。
   改坏确认 `wither_save_invul` / `wither_save_health` / `wither_save_pos` / `wither_save_rotation` /
   `wither_invul` / `wither_explode` / `wither_skull` / `wither_arrow` / `wither_destroy` 都报不一致。
-  **已知限制**：召唤图案（T 形方块检测）的官方逐刻对拍场景还没做（召唤逻辑本身已接，只是没有逐刻夹具）；
+  `wither_pattern_` 覆盖两轴的灵魂沙 / 灵魂土混合图案、缺头、底角被堵和和平难度，
+  比较放置后的 9 格、清除事件顺序、生成数量和前 24 刻的无敌期。
+  `wither_heads_player` 比较三头的玩家目标、追踪时的飞行和两侧头部角度。
+  `wither_skull_water` 覆盖穿水后命中，气泡粒子只在客户端显示。
+  对应的改坏检查为 `wither_pattern`、`wither_player` 和 `wither_water`。
   凋灵之首命中已走通用的 `POST_ATTACK` 附魔效果框架（见「命中后附魔效果」），
-  命中无装备的目标时效果表为空；水中分支的气泡粒子官方用的是 `Level.addParticle`，服务端不发包，Bamboo 也不发（水中分支的对拍场景未覆盖）；侧头 `getNearbyEntities` 已按字节码把玩家一并纳入候选，
-  但玩家目标的逐刻对拍场景未覆盖。
+  命中无装备的目标时效果表为空。
 - 正版验证的限制：`server.properties` 的 `online-mode` 官方默认 true，命令行版和桌面端都读同一份文件、
   设置页里可以改；`ServerConfig::default()`（不读配置文件的嵌入用法）是 false。
   和代理转发互斥：打开转发时正版验证会被关掉，因为代理已经替服务端验过了。
