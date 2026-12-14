@@ -21810,7 +21810,7 @@ public final class MobOracle {
         int badOmenTick = shared ? 1 : ominousTest ? 65 : -1;
         int secondKill = registry && !missing ? 190 : -1;
         int killTick = registry ? (missing ? -1 : 90) : modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
-        int ticks = shared ? 40 : registry && !missing ? 320 : type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
+        int ticks = shared ? 40 : registry && !missing ? 320 : inactive && type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
 
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;

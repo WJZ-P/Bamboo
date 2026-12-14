@@ -515,7 +515,6 @@ public final class Probe {
             "handleAddEntity",
             "handleAddTransientBlockPacket",
             "handleAddObjective",
-            "handleAddTransientBlockPacket",
             "handleDebugBlockValue",
             "handleDebugChunkValue",
             "handleDebugEntityValue",
