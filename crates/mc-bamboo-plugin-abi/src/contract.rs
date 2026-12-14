@@ -2575,8 +2575,8 @@ macro_rules! records {
             });
         number!(/// 玩家钓鱼 / Player fishing.
             PLAYER_FISH: u16 = 100);
-        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
-            /// Cast, bobber tick and reel-in. Listeners require precise entity ticks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
+        record!(/// 抛竿、浮漂刻和收竿。浮漂刻在并行驱动的原检查点同步询问持岛线程，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
+            /// Cast, bobber tick and reel-in. The parallel driver asks the island thread at the original bobber checks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
             PlayerFish {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
@@ -2769,7 +2769,7 @@ macro_rules! records {
             WEAR_HEAD: u8 = 5);
         number!(/// 生物捡起地上的物品前 / Mob about to pick up an item.
             ENTITY_PICKUP_ITEM: u16 = 109);
-        record!(/// 生物在自己的刻里看中脚边一个掉落物、要捡起来之前（Paper 的 EntityPickupItemEvent 的生物那一半；玩家捡东西是 26 ItemPickup）；登记它的岛实体阶段退回精确驱动 / Before a mob picks up an item it wants in its own tick (the mob half of Paper's EntityPickupItemEvent; players use 26 ItemPickup); a listening island's entity stage runs on the precise drive.
+        record!(/// 生物在自己的刻里看中脚边一个掉落物、要捡起来之前（Paper 的 EntityPickupItemEvent 的生物那一半；玩家捡东西是 26 ItemPickup）。并行驱动按刻初那一堆询问，落地按地上实际剩余结算 / Before a mob picks up an item it wants in its own tick (the mob half of Paper's EntityPickupItemEvent; players use 26 ItemPickup). The parallel driver asks with the stack at tick start and settles against what is left on the ground.
             EntityPickupItem {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
@@ -2784,7 +2784,7 @@ macro_rules! records {
             });
         number!(/// 非玩家实体自己传送前 / Non-player entity about to teleport itself.
             ENTITY_TELEPORT: u16 = 110);
-        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）；登记它的岛实体阶段退回精确驱动 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats; a listening island's entity stage runs on the precise drive.
+        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）。并行驱动在原检查点同步询问持岛线程 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats. The parallel driver asks the island thread at the original check.
             EntityTeleport {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
@@ -2795,7 +2795,7 @@ macro_rules! records {
             });
         number!(/// 玩家或实体着火前 / Player or entity about to catch fire.
             ENTITY_COMBUST: u16 = 111);
-        record!(/// 玩家或实体着火前。登记后本岛实体阶段使用精确驱动 / Before ignition. Listening runs the island's entity stage on the precise drive.
+        record!(/// 玩家或实体着火前。并行驱动在原检查点同步询问持岛线程 / Before ignition. The parallel driver asks the island thread at the original check.
             EntityCombust {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,

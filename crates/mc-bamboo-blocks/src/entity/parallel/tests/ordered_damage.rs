@@ -292,6 +292,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                 kind: 1,
                 position: Vec3::default(),
             };
+            let stack = mc_bamboo_protocol::item::ItemStack::new(1, 3);
             let forward = |id| {
                 assert!(ask(id));
                 let change = hooks::PotionChange::Restore(&layer, &layer);
@@ -317,6 +318,35 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                     subject,
                     EntityEvent::Combust(hooks::CombustCause::Arrow, Some(id), 100)
                 ));
+                assert!(hooks::detached(subject, EntityEvent::Split(4, 3)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Tame(Some(id), [3; 16])
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Unleash(Some(id), hooks::UnleashReason::Distance)
+                ));
+                assert!(hooks::detached(subject, EntityEvent::Swim(true)));
+                assert!(hooks::detached(subject, EntityEvent::Career(3, 0)));
+                assert!(hooks::detached(subject, EntityEvent::Pickup(id, &stack)));
+                assert!(hooks::detached(subject, EntityEvent::ItemDespawn(&stack)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Fish(
+                        id,
+                        mc_bamboo_core::Hand::Off,
+                        crate::block_hooks::FishState::Bite
+                    )
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Target(None, Some(id))
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Teleport(Vec3::default())
+                ));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -328,5 +358,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 7);
+    assert_eq!(count.0.load(Relaxed), 514 * 17);
 }

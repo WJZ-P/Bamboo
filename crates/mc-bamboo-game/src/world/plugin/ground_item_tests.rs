@@ -42,7 +42,16 @@ impl Plugin for Preserve {
 bamboo_plugin::export_plugin!(Preserve, static_when = test);
 
 #[test]
-fn item_despawn_and_merge_decisions_precede_removal_on_a_precise_island() {
+fn item_despawn_and_merge_decisions_precede_removal() {
+    // 两种驱动都在移除前询问。并行驱动在双方都算完这一刻之后才合并，拾取延迟少一刻。
+    // Both drivers ask before removal. The parallel driver merges after both stacks ticked, one delay tick later.
+    for threads in [0, 4] {
+        decisions_precede_removal(threads);
+    }
+}
+
+fn decisions_precede_removal(threads: usize) {
+    SEEN.lock().unwrap().clear();
     let mut h = Harness::new(2);
     if let Some(session) = h.world.plugins.take() {
         session.hooks.disable();
@@ -78,7 +87,10 @@ fn item_despawn_and_merge_decisions_precede_removal_on_a_precise_island() {
     let small = spawn(8.5, items::DIRT, 1, 10, 1, 7);
     r.advance_tick();
     r.block_ticks.set_time(r.tick.game_time());
-    assert!(crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
+    assert_eq!(
+        crate::interaction::run_entity_ticks_with_mode(threads, r, None).1,
+        threads == 0
+    );
     let snapshot = |uid| {
         r.entities.get(uid).map(|e| {
             let g = e.ground().unwrap();
@@ -90,7 +102,10 @@ fn item_despawn_and_merge_decisions_precede_removal_on_a_precise_island() {
     assert_eq!(snapshot(infinite), Some((1, -32768, 0)));
     assert_eq!(snapshot(left), Some((2, 41, 7)));
     assert_eq!(snapshot(right), Some((2, 21, 2)));
-    assert_eq!(snapshot(large), Some((5, 11, 7)));
+    assert_eq!(
+        snapshot(large),
+        Some((5, 11, if threads == 0 { 7 } else { 6 }))
+    );
     assert_eq!(snapshot(small), None);
     let id = |uid| handle(PlayerId(uid));
     assert_eq!(

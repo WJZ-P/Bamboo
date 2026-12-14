@@ -13,6 +13,7 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{blocks, items};
 use mc_bamboo_protocol::{
     item::ItemStack,
+    merchant::{ItemCost, MerchantOffer},
     packet::play::{EquipmentSlot, GameMode},
 };
 use std::{
@@ -21,8 +22,8 @@ use std::{
 };
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
-static EVENTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
-const KINDS: [u16; 9] = [
+static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
+const KINDS: [u16; 30] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -32,6 +33,27 @@ const KINDS: [u16; 9] = [
     abi::ENTITY_COMBUST,
     abi::ENTITY_SPAWN,
     abi::ENTITY_REMOVE,
+    abi::EXP_BOTTLE,
+    abi::FIREWORK_EXPLODE,
+    abi::SLIME_SPLIT,
+    abi::ENTITY_BREED,
+    abi::ENTITY_UNLEASH,
+    abi::ENTITY_TOGGLE_SWIM,
+    abi::ENTITY_TAME,
+    abi::ENTITY_TOGGLE_GLIDE,
+    abi::PIGLIN_BARTER,
+    abi::VILLAGER_CAREER_CHANGE,
+    abi::VILLAGER_ACQUIRE_TRADE,
+    abi::VILLAGER_REPLENISH_TRADE,
+    abi::ENTITY_PICKUP_ITEM,
+    abi::ITEM_DESPAWN,
+    abi::ITEM_MERGE,
+    abi::PLAYER_FISH,
+    abi::POTION_SPLASH,
+    abi::LINGERING_POTION_SPLASH,
+    abi::AREA_EFFECT_CLOUD_APPLY,
+    abi::TARGET_CHANGE,
+    abi::ENTITY_TELEPORT,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -41,6 +63,12 @@ impl Plugin for Listen {
             4 => 0..4,
             5 => 4..7,
             6 => 7..9,
+            7 => 9..12,
+            8 => 12..17,
+            9 => 17..21,
+            10 => 21..24,
+            11 => 24..28,
+            12 => 28..30,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -127,9 +155,412 @@ fn setup(h: &mut Harness, client: &Client) {
     }
 }
 
+pub(super) fn harvest(at: Vec3) -> [Entity; 3] {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        firework_rocket::FireworkShot,
+        thrown_egg::{EggShot, ThrowableKind},
+    };
+    let down = Vec3::new(0., -1., 0.);
+    let mut bottle = Entity::thrown_egg(&EggShot {
+        position: at.add(Vec3::new(0., 0.25, 0.)),
+        direction: down,
+        power: 1.,
+        uncertainty: 0.,
+        projectile: ThrowableKind::ExperienceBottle,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(items::EXPERIENCE_BOTTLE, 1),
+    });
+    bottle.delta = down;
+    let mut rocket = Entity::firework_rocket(&FireworkShot {
+        position: at.add(Vec3::new(3., 5., 0.)),
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(items::FIREWORK_ROCKET, 1),
+        shot_at_angle: false,
+        attached_to_target: None,
+        shoot: None,
+    });
+    if let EntityKind::FireworkRocket(f) = &mut rocket.kind {
+        f.life = f.lifetime;
+    }
+    let mut slime = still(MobType::Slime, at.add(Vec3::new(6., 0., 0.)));
+    slime.with_mob(|_, m| {
+        m.cube.size = 4;
+        m.health = 0.;
+        m.dead = true;
+        m.death_time = 19;
+    });
+    [bottle, rocket, slime]
+}
+
+// 静止在地上的一堆物品。 / A ground stack at rest.
+pub(super) fn litter(at: Vec3, item: i32, count: i32, age: i32, tick: i32) -> Entity {
+    let mut e = Entity::ground_item_with_delta(at, ItemStack::new(item, count), Vec3::default());
+    e.tick_count = tick;
+    let ground = e.ground_mut().unwrap();
+    ground.age = age;
+    ground.pickup_delay = 0;
+    e
+}
+
+// 会捡东西、站着不动的僵尸。 / A stationary zombie that picks up loot.
+pub(super) fn scavenger(at: Vec3, held: Option<i32>) -> Entity {
+    let mut e = still(MobType::Zombie, at);
+    e.with_mob(|_, m| {
+        m.can_pick_up_loot = true;
+        if let Some(item) = held {
+            m.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(item, 1));
+        }
+    });
+    e
+}
+
+// 一片挨得很近、彼此不能合并的单件物品，再加四只守着木剑的持剑僵尸。
+// A dense field of single items that cannot merge, plus four armed zombies standing on wooden swords.
+fn litter_field(h: &mut Harness, client: &Client) {
+    let p = h.player(client).position();
+    let r = h.player_region(client);
+    let at = p.add(Vec3::new(6., 0., 26.));
+    for j in 0..256 {
+        let item = if (j % 16 + j / 16) % 2 == 0 {
+            items::COBBLESTONE
+        } else {
+            items::GRAVEL
+        };
+        let spot = at.add(Vec3::new(
+            0.5 * f64::from(j % 16),
+            0.,
+            20. + 0.5 * f64::from(j / 16),
+        ));
+        r.entities.spawn(litter(spot, item, 1, 0, j % 40));
+    }
+    for i in 0..4 {
+        let spot = at.add(Vec3::new(12. + 3. * f64::from(i), 0., 20.));
+        r.entities
+            .spawn(litter(spot, items::WOODEN_SWORD, 1, -32768, 1));
+        r.entities.spawn(scavenger(spot, Some(items::IRON_SWORD)));
+    }
+}
+
+// 浮在一格水里的浮漂，三个计时决定这一刻走到哪一步。
+// A bobber floating in one water block; the three timers pick this tick's step.
+pub(super) fn bobber(
+    owner: (i32, [u8; 16]),
+    water: BlockPos,
+    lured: i32,
+    hooked: i32,
+    nibble: i32,
+) -> Entity {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        fishing_hook::{FishHookState, FishingHookCast},
+    };
+    let at = Vec3::new(
+        f64::from(water.x) + 0.5,
+        f64::from(water.y) + 0.5,
+        f64::from(water.z) + 0.5,
+    );
+    let mut e = Entity::fishing_hook(&FishingHookCast {
+        owner: owner.0,
+        owner_uuid: owner.1,
+        owner_position: at,
+        owner_eye_y: at.y,
+        owner_yaw: 0.,
+        owner_pitch: 0.,
+        luck: 0,
+        lure_speed: 0,
+    });
+    e.position = at;
+    let EntityKind::FishingHook(hook) = &mut e.kind else {
+        unreachable!()
+    };
+    hook.state = FishHookState::Bobbing;
+    hook.time_until_lured = lured;
+    hook.time_until_hooked = hooked;
+    hook.nibble = nibble;
+    hook.biting = nibble > 0;
+    e
+}
+
+// `PotionContents.createItemStack`。
+pub(super) fn potion(item: i32, id: i32) -> ItemStack {
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+        PatchEntry::Set(ComponentValue::PotionContents {
+            potion: Some(id),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: None,
+        }),
+    );
+    let mut stack = ItemStack::new(item, 1);
+    (stack.added, stack.removed) = patch.to_opaque();
+    stack
+}
+
+// 即将落地的药水瓶。 / A thrown potion about to land.
+pub(super) fn thrown(at: Vec3, item: ItemStack) -> Entity {
+    let down = Vec3::new(0., -1., 0.);
+    let mut e =
+        Entity::thrown_splash_potion(&mc_bamboo_blocks::entity::splash_potion::SplashShot {
+            position: at,
+            direction: down,
+            power: 1.,
+            uncertainty: 0.,
+            source_movement: None,
+            owner: None,
+            owner_uuid: None,
+            item,
+        });
+    e.delta = down;
+    e
+}
+
+// 一池浮漂和一群站着不动的牛，主人拿着钓竿。
+// A pool of bobbers and a herd of still cows; the owner holds a rod.
+fn brew_field(h: &mut Harness, client: &Client) {
+    let p = h.player(client).position();
+    let owner = {
+        let player = h.player(client);
+        (player.id.0, *player.uuid.as_bytes())
+    };
+    let ground = BlockPos::containing(p).below();
+    for i in 0..48 {
+        h.set_block(ground.offset(-14 + i % 8, 0, 14 + i / 8), blocks::WATER);
+    }
+    let r = h.player_region(client);
+    let player = r.players.get_mut(&client.id).unwrap();
+    let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+    player.inventory.slots[slot] = ItemStack::new(items::FISHING_ROD, 1);
+    for i in 0..48 {
+        let water = ground.offset(-14 + i % 8, 0, 14 + i / 8);
+        r.entities.spawn(bobber(owner, water, 1 + i * 7 % 60, 0, 0));
+    }
+    for j in 0..8 {
+        let at = p.add(Vec3::new(
+            -14. + 2. * f64::from(j % 4),
+            0.,
+            24. + 2. * f64::from(j / 4),
+        ));
+        r.entities.spawn(still(MobType::Cow, at));
+    }
+}
+
+// 主人不在身边的驯服狼。 / A tamed wolf away from its owner.
+pub(super) fn stray(owner: [u8; 16], at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Wolf, at);
+    e.with_mob(|_, m| {
+        mc_bamboo_blocks::entity::mob::tame::tame(m, owner);
+        m.persistence_required = true;
+    });
+    e
+}
+
+pub(super) fn barterer(at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Piglin, at);
+    e.with_mob(|_, m| {
+        m.persistence_required = true;
+        m.piglin.immune_to_zombification = true;
+        m.equipment
+            .set(EquipmentSlot::OffHand, ItemStack::new(items::GOLD_INGOT, 1));
+    });
+    e
+}
+
+fn librarian(at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Villager, at);
+    e.with_mob(|_, m| {
+        m.persistence_required = true;
+        m.villager.set_profession(
+            mc_bamboo_data::villager::profession_id("minecraft:librarian").unwrap(),
+        );
+    });
+    e
+}
+
+// 没有工作站的一级图书管理员，下一刻就会失业。
+// A novice librarian without a workstation loses the job on its next tick.
+pub(super) fn apprentice(at: Vec3) -> Entity {
+    librarian(at)
+}
+
+pub(super) fn offer(uses: i32) -> MerchantOffer {
+    MerchantOffer {
+        base_cost_a: ItemCost::new(items::EMERALD, 1),
+        cost_b: None,
+        result: ItemStack::new(items::APPLE, 1),
+        uses,
+        max_uses: 12,
+        reward_exp: true,
+        special_price_diff: 0,
+        demand: 0,
+        price_multiplier: 0.0,
+        xp: 1,
+    }
+}
+
+// 四面围住的隔间，南侧脚边是一座已被占用的讲台。
+// A walled cell whose south side holds a claimed lectern.
+pub(super) fn stall(r: &mut crate::region::Region, cell: BlockPos) {
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for dy in 0..2 {
+            r.chunks.set_block(cell.offset(dx, dy, dz), blocks::STONE);
+        }
+    }
+    let site = cell.offset(0, 0, 1);
+    r.chunks.set_block(site, blocks::LECTERN);
+    r.poi
+        .add(site, mc_bamboo_data::poi::poi_type_id("librarian").unwrap());
+    assert!(r.poi.take(|_| true, |_, p| p == site, site, 1).is_some());
+}
+
+pub(super) fn clerk(cell: BlockPos, offers: Option<Vec<MerchantOffer>>) -> Entity {
+    use mc_bamboo_blocks::entity::mob::brain::memory::{MemoryType, MemoryValue};
+    let mut e = librarian(Vec3::new(
+        f64::from(cell.x) + 0.5,
+        f64::from(cell.y),
+        f64::from(cell.z) + 0.5,
+    ));
+    e.with_mob(|_, m| {
+        m.villager.xp = 1;
+        m.villager.offers = offers;
+        m.brain.as_mut().unwrap().memories.set(
+            MemoryType::JobSite,
+            MemoryValue::GlobalPos(mc_bamboo_protocol::components::value::GlobalPos {
+                dimension: mc_bamboo_core::DimId::Overworld.key().into(),
+                pos: cell.offset(0, 0, 1),
+            }),
+        );
+    });
+    e
+}
+
+// 村民的工作时段。 / Villager work hours.
+pub(super) fn work_hours(h: &mut Harness) {
+    h.world
+        .master
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .unwrap()
+        .set_total_ticks(3000);
+    h.world.publish_global();
+}
+
 fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
     let r = h.player_region(client);
     let p = r.players[&client.id].position();
+    if scene == "harvest" && t.is_multiple_of(5) {
+        for e in harvest(p.add(Vec3::new(15., 0., -8.))) {
+            r.entities.spawn(e);
+        }
+    }
+    if scene == "pets" && t.is_multiple_of(5) {
+        use mc_bamboo_blocks::entity::mob::leash::{self, LeashDelayed};
+        // 牵引者不在表里的牛、仍标着游泳的溺尸和一对即将生育的牛。
+        // A cow tied to a missing holder, a drowned still flagged as swimming and a pair about to breed.
+        let at = p.add(Vec3::new(15., 0., -8.));
+        let mut tied = Entity::cow(at);
+        tied.with_mob(|_, m| {
+            m.persistence_required = true;
+            leash::set_leashed_to(m, i32::MAX, LeashDelayed::Entity([7; 16]));
+        });
+        r.entities.spawn(tied);
+        let mut swimmer = still(MobType::Drowned, at.add(Vec3::new(2., 0., 0.)));
+        swimmer.with_mob(|_, m| m.swimming = true);
+        r.entities.spawn(swimmer);
+        let father = r.entities.spawn(Entity::cow(at.add(Vec3::new(4., 0., 0.))));
+        let mother = r.entities.spawn(Entity::cow(at.add(Vec3::new(4., 0., 1.))));
+        r.entities.with_mut(father, |e: &mut Entity| {
+            e.kind.mob_mut().unwrap().pending_breed = Some(mother)
+        });
+    }
+    if scene == "trade" && t.is_multiple_of(5) {
+        // 一只拿着金锭的猪灵、一名没有工作站的图书管理员，再轮流换掉一间隔间里的村民。
+        // A piglin holding gold, a librarian without a workstation and one stall clerk replaced in turn.
+        let at = p.add(Vec3::new(6., 0., 18.));
+        r.entities.spawn(barterer(at));
+        r.entities.spawn(apprentice(at.add(Vec3::new(2., 0., 0.))));
+        let slot = (t / 5 % 8) as i32;
+        let cell = BlockPos::containing(at).offset(3 * (slot % 4), 0, 4 + 4 * (slot / 4));
+        if t < 40 {
+            stall(r, cell);
+        }
+        let old = r
+            .entities
+            .iter()
+            .find(|e| e.kind.mob().is_some() && BlockPos::containing(e.position) == cell)
+            .map(|e| e.id);
+        if let Some(uid) = old {
+            r.entities.remove(uid);
+        }
+        let offers = (slot < 4).then(|| vec![offer(3), offer(0)]);
+        r.entities.spawn(clerk(cell, offers));
+    }
+    if scene == "brew" && t.is_multiple_of(5) {
+        // 每 5 刻两瓶喷溅药水和一瓶滞留药水落在牛群中间。
+        // Two splash potions and one lingering potion land among the cows every fifth tick.
+        use mc_bamboo_data::registries::potion as kind;
+        let at = p.add(Vec3::new(-13., 0.25, 25.));
+        for (dx, item, id) in [
+            (0., items::SPLASH_POTION, kind::SWIFTNESS),
+            (4., items::SPLASH_POTION, kind::SWIFTNESS),
+            (2., items::LINGERING_POTION, kind::SLOWNESS),
+        ] {
+            r.entities
+                .spawn(thrown(at.add(Vec3::new(dx, 0., 0.)), potion(item, id)));
+        }
+    }
+    if scene == "roam" && t.is_multiple_of(5) {
+        // 每 5 刻一只离不动村民 4 格的僵尸和一只远离主人的狼。
+        // Every fifth tick: a zombie four blocks from a still villager and a stray wolf.
+        let slot = (t / 5 % 16) as i32;
+        let at = p.add(Vec3::new(
+            6. + 3. * f64::from(slot % 8),
+            0.,
+            26. + 8. * f64::from(slot / 8),
+        ));
+        r.entities.spawn(still(MobType::Villager, at));
+        let mut zombie = Entity::by_mob_type(MobType::Zombie, at.add(Vec3::new(0., 0., 4.)));
+        zombie.with_mob(|_, m| m.persistence_required = true);
+        r.entities.spawn(zombie);
+        let owner = *r.players[&client.id].uuid.as_bytes();
+        let far = p.add(Vec3::new(
+            -14. + 2. * f64::from(slot % 8),
+            0.,
+            20. + 2. * f64::from(slot / 8),
+        ));
+        r.entities.spawn(stray(owner, far));
+    }
+    if scene == "litter" {
+        // 每刻 8 堆到期、4 对合并，每 5 刻一只空手僵尸和脚边的铁剑。
+        // Eight expiring stacks and four merging pairs a tick, an unarmed zombie over an iron sword every fifth.
+        let at = p.add(Vec3::new(6., 0., 26.));
+        for i in 0..8 {
+            let spot = at.add(Vec3::new(2. * f64::from(i), 0., 0.));
+            r.entities.spawn(litter(spot, items::STONE, 64, 5999, 1));
+        }
+        for i in 0..4 {
+            let pile = at.add(Vec3::new(3. * f64::from(i), 0., 3.));
+            r.entities.spawn(litter(pile, items::DIRT, 2, 5900, 39));
+            r.entities.spawn(litter(pile, items::DIRT, 5, 5900, 39));
+        }
+        if t.is_multiple_of(5) {
+            let slot = (t / 5 % 32) as i32;
+            let spot = at.add(Vec3::new(
+                3. * f64::from(slot % 8),
+                0.,
+                7. + 3. * f64::from(slot / 8),
+            ));
+            r.entities.spawn(litter(spot, items::IRON_SWORD, 1, 0, 1));
+            r.entities.spawn(scavenger(spot, None));
+        }
+    }
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
     for j in 0..4 {
         let mut e = Entity::by_mob_type(
@@ -221,8 +652,20 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
 fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Snapshot {
     let mut snapshot = Snapshot::default();
     let islands = if scene == "four" { 4 } else { 1 };
-    let mix = matches!(scene, "combat" | "survival" | "blast" | "drops");
-    assert!((1..=6).contains(&mode));
+    let mix = matches!(
+        scene,
+        "combat"
+            | "survival"
+            | "blast"
+            | "drops"
+            | "harvest"
+            | "pets"
+            | "trade"
+            | "litter"
+            | "brew"
+            | "roam"
+    );
+    assert!((1..=12).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -252,13 +695,17 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
         GROUP.store(u64::from(mode), Relaxed);
         super::install_fixture(&mut h, bamboo_plugin_v1);
     }
-    h.world
-        .master
-        .global
-        .clock_named_mut("minecraft:overworld")
-        .unwrap()
-        .set_total_ticks(18000);
-    h.world.publish_global();
+    if scene == "trade" {
+        work_hours(&mut h);
+    } else {
+        h.world
+            .master
+            .global
+            .clock_named_mut("minecraft:overworld")
+            .unwrap()
+            .set_total_ticks(18000);
+        h.world.publish_global();
+    }
     let clients: Vec<_> = (0..islands)
         .map(|i| {
             let c = h.join_and_settle(&format!("Bench{i}"));
@@ -269,7 +716,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
             c
         })
         .collect();
-    for _ in 0..20 {
+    // 讲台的工作冷却从零刻算起，交易场景先空转过这一段。
+    // The workstation cooldown counts from tick zero, so the trade scene idles past it first.
+    for _ in 0..if scene == "trade" { 320 } else { 20 } {
         h.tick();
     }
     let ids: std::collections::BTreeSet<_> = clients
@@ -304,6 +753,12 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     }
     if mix {
         setup(&mut h, &clients[0]);
+    }
+    if scene == "litter" {
+        litter_field(&mut h, &clients[0]);
+    }
+    if scene == "brew" {
+        brew_field(&mut h, &clients[0]);
     }
     for tick in 0..warm {
         if mix {
@@ -379,7 +834,8 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let [hurt, death, fall, arrow, player, explosion, pex, other] = stats;
 
     println!(
-        "scene={scene} mode={mode} islands={islands} workers={entity_threads} warm={warm} ticks={ticks} hurt={hurt} death={death} precise={precise_ticks} guarded={guarded} candidates={candidates} replays={replays} fall={fall} arrow={arrow} player={player} explosion={} other={other} allocs={allocations} tick50={:.4} tick99={:.4} entity50={:.4} entity99={:.4} ins={}",
+        "scene={scene} mode={} islands={islands} workers={entity_threads} warm={warm} ticks={ticks} hurt={hurt} death={death} precise={precise_ticks} guarded={guarded} candidates={candidates} replays={replays} fall={fall} arrow={arrow} player={player} explosion={} other={other} allocs={allocations} tick50={:.4} tick99={:.4} entity50={:.4} entity99={:.4} ins={}",
+        char::from_digit(mode.into(), 36).unwrap(),
         explosion + pex,
         quantile_ms(&whole, 0.5),
         quantile_ms(&whole, 0.99),
@@ -408,6 +864,12 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 4 if scene == "drops" => 0..4,
                 5 if scene == "blast" => 4..7,
                 6 => 7..9,
+                7 if scene == "harvest" => 9..12,
+                8 if scene == "pets" => 12..15,
+                9 if scene == "trade" => 17..21,
+                10 if scene == "litter" => 21..24,
+                11 if scene == "brew" => 24..28,
+                12 if scene == "roam" => 28..30,
                 _ => 0..0,
             };
             for i in required {
@@ -437,7 +899,8 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
 #[test]
 #[ignore = "单独测量有序裁决 / Isolated ordered dispatch measurement"]
 fn ordered_damage_benchmark() {
-    // 1 无插件，2 只监听伤害和死亡，3 其余并行事件。 / No plugins, damage only, other parallel listeners.
+    // 1 无插件，2 只监听伤害和死亡，3 其余并行事件，4 起为各组，10 以上写成 a、b、c。
+    // No plugins, damage only, other parallel listeners, then one group each. Ten and above are a, b, c.
     let short = std::env::var_os("QUICK").is_some();
     let (warm, ticks) = if short { (10, 40) } else { (80, 300) };
     let jobs = std::env::var("RUNS").unwrap_or_else(|_| {
@@ -445,7 +908,8 @@ fn ordered_damage_benchmark() {
     });
     for job in jobs.split_ascii_whitespace() {
         let (scene, mode) = job.split_at(job.len() - 1);
-        sample(scene, mode.parse().unwrap(), warm, ticks, false);
+        let mode = u8::from_str_radix(mode, 36).unwrap();
+        sample(scene, mode, warm, ticks, false);
     }
 }
 #[derive(Default)]
@@ -484,6 +948,15 @@ fn ordered_damage_world_exports() {
     let mut scenes = vec!["single", "combat", "four", "survival"];
     if group >= 4 {
         scenes.extend(["blast", "drops"]);
+    }
+    match group {
+        7 => scenes.push("harvest"),
+        8 => scenes.push("pets"),
+        9 => scenes.push("trade"),
+        10 => scenes.push("litter"),
+        11 => scenes.push("brew"),
+        12 => scenes.push("roam"),
+        _ => {}
     }
     for scene in scenes {
         let baseline = sample(scene, 1, 80, 300, true);

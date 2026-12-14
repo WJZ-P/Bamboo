@@ -1,12 +1,15 @@
 //! 按原批次顺序在持岛线程裁决实体事件。 / Decide entity events in batch order on the island thread.
 use super::{Executor, WorkerPool};
+use crate::block_hooks::FishState;
 use crate::entity::{
     hooks::{
         BlockHooks, CombustCause, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject,
+        UnleashReason,
     },
     mob::{DamageSource, effects::EffectInstance},
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_protocol::{item::ItemStack, merchant::MerchantOffer};
 use parking_lot::{Condvar, Mutex};
 use std::{
     cell::RefCell,
@@ -24,6 +27,19 @@ enum Decision {
     Resurrect(Option<(Hand, i32)>),
     Knockback(f64, Vec3),
     Hit(Option<EntityUid>, BlockPos, Option<Direction>),
+    Split(i32, i32),
+    Tame(Option<EntityUid>, [u8; 16]),
+    Unleash(Option<EntityUid>, UnleashReason),
+    Swim(bool),
+    Career(i32, i32),
+    // 补货很少发生，报价整份复制。 / Restocks are rare, so the offer is copied whole.
+    Replenish(Box<MerchantOffer>),
+    // 没有组件的物品堆复制时不分配。 / Copying a stack without components does not allocate.
+    Pickup(EntityUid, ItemStack),
+    ItemDespawn(ItemStack),
+    Fish(EntityUid, Hand, FishState),
+    Target(Option<EntityUid>, Option<EntityUid>),
+    Teleport(Vec3),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -46,6 +62,17 @@ impl Decision {
             EntityEvent::Resurrect(item) => Self::Resurrect(item),
             EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
             EntityEvent::ProjectileHit(target, pos, face) => Self::Hit(target, pos, face),
+            EntityEvent::Split(size, count) => Self::Split(size, count),
+            EntityEvent::Tame(player, owner) => Self::Tame(player, owner),
+            EntityEvent::Unleash(holder, reason) => Self::Unleash(holder, reason),
+            EntityEvent::Swim(enabled) => Self::Swim(enabled),
+            EntityEvent::Career(previous, proposed) => Self::Career(previous, proposed),
+            EntityEvent::Replenish(offer) => Self::Replenish(Box::new(offer.clone())),
+            EntityEvent::Pickup(item, stack) => Self::Pickup(item, stack.clone()),
+            EntityEvent::ItemDespawn(stack) => Self::ItemDespawn(stack.clone()),
+            EntityEvent::Fish(player, hand, state) => Self::Fish(player, hand, state),
+            EntityEvent::Target(previous, proposed) => Self::Target(previous, proposed),
+            EntityEvent::Teleport(to) => Self::Teleport(to),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -66,6 +93,17 @@ impl Decision {
             Self::Resurrect(item) => EntityEvent::Resurrect(*item),
             Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
             Self::Hit(target, pos, face) => EntityEvent::ProjectileHit(*target, *pos, *face),
+            Self::Split(size, count) => EntityEvent::Split(*size, *count),
+            Self::Tame(player, owner) => EntityEvent::Tame(*player, *owner),
+            Self::Unleash(holder, reason) => EntityEvent::Unleash(*holder, *reason),
+            Self::Swim(enabled) => EntityEvent::Swim(*enabled),
+            Self::Career(previous, proposed) => EntityEvent::Career(*previous, *proposed),
+            Self::Replenish(offer) => EntityEvent::Replenish(offer),
+            Self::Pickup(item, stack) => EntityEvent::Pickup(*item, stack),
+            Self::ItemDespawn(stack) => EntityEvent::ItemDespawn(stack),
+            Self::Fish(player, hand, state) => EntityEvent::Fish(*player, *hand, *state),
+            Self::Target(previous, proposed) => EntityEvent::Target(*previous, *proposed),
+            Self::Teleport(to) => EntityEvent::Teleport(*to),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

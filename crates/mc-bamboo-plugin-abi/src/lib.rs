@@ -178,49 +178,48 @@ pub const fn supports_minor(host: u16, required: u16) -> bool {
 pub const ORDERED_DAMAGE_EVENTS: u128 = (1 << ENTITY_HURT) | (1 << ENTITY_DEATH);
 
 /// 在持岛线程通过实体表裁决。 / Decisions through the live table on the owner.
-pub const ENTITY_TABLE_EVENTS: u128 = (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN);
+pub const ENTITY_TABLE_EVENTS: u128 =
+    (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN) | (1 << ENTITY_BREED);
 
 /// 并行驱动中需绑定的低区监听。 / Low listeners bound during parallel ticks.
 pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS
+    | (1 << ENTITY_TAME)
     | (1 << PROJECTILE_HIT)
     | (1 << EXPLOSION_PRIME)
     | (1 << ENTITY_COMBUST)
+    | (1 << ENTITY_PICKUP_ITEM)
+    | (1 << ITEM_DESPAWN)
+    | (1 << ITEM_MERGE)
+    | (1 << PLAYER_FISH)
+    | (1 << TARGET_CHANGE)
+    | (1 << ENTITY_TELEPORT)
     | (1 << ENTITY_RESURRECT);
 
 /// 并行驱动中需绑定的高区监听。 / High listeners bound during parallel ticks.
-pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_POTION_EFFECT - 128))
+pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
+    | (1 << (ENTITY_POTION_EFFECT - 128))
     | (1 << (ENTITY_KNOCKBACK - 128))
-    | (1 << (ENTITY_DROP_ITEM - 128));
-
-/// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
-pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_TAME)
-    | (1 << ENTITY_BREED)
-    | (1 << TARGET_CHANGE)
-    | (1 << ENTITY_RIDE)
-    | (1 << ENTITY_PICKUP_ITEM)
-    | (1 << ENTITY_TELEPORT)
-    | (1 << ITEM_DESPAWN)
-    | (1 << ITEM_MERGE)
-    | (1 << PLAYER_FISH);
-
-/// 高编号事件需要精确驱动的位，从 128 起算。 / Precise entity event bits relative to 128.
-pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
-    | (1 << (ENTITY_TOGGLE_GLIDE - 128))
+    | (1 << (ENTITY_DROP_ITEM - 128))
     | (1 << (ENTITY_TOGGLE_SWIM - 128))
     | (1 << (POTION_SPLASH - 128))
     | (1 << (LINGERING_POTION_SPLASH - 128))
     | (1 << (AREA_EFFECT_CLOUD_APPLY - 128))
     | (1 << (EXP_BOTTLE - 128))
     | (1 << (FIREWORK_EXPLODE - 128))
-    | (1 << (SHEEP_DYE_WOOL - 128))
-    | (1 << (SHEEP_REGROW_WOOL - 128))
     | (1 << (SLIME_SPLIT - 128))
+    | (1 << (PIGLIN_BARTER - 128))
+    | (1 << (VILLAGER_CAREER_CHANGE - 128))
+    | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
+    | (1 << (VILLAGER_REPLENISH_TRADE - 128));
+
+/// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
+pub const PRECISE_ENTITY_EVENTS: u128 = 1 << ENTITY_RIDE;
+
+/// 高编号事件需要精确驱动的位，从 128 起算。 / Precise entity event bits relative to 128.
+pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (SHEEP_DYE_WOOL - 128))
+    | (1 << (SHEEP_REGROW_WOOL - 128))
     | (1 << (CREEPER_POWER - 128))
     | (1 << (PIG_ZAP - 128))
     | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))
     | (1 << (BAT_TOGGLE_SLEEP - 128))
-    | (1 << (PIGLIN_BARTER - 128))
-    | (1 << (VILLAGER_CAREER_CHANGE - 128))
-    | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
-    | (1 << (VILLAGER_REPLENISH_TRADE - 128))
     | (1 << (ENTITY_SPELL_CAST - 128));

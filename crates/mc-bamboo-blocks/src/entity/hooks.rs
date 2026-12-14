@@ -332,7 +332,7 @@ pub const RESURRECT: u64 = 1 << 16;
 /// 断绳 / Natural leash break.
 pub const UNLEASH: u64 = 1 << 17;
 /// 实体刻的断绳原因 / Cause of a leash break during a tick.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnleashReason {
     /// 距离超限 / Beyond snap distance.
     Distance,
@@ -398,8 +398,28 @@ pub const READY_ARROW: u64 = 1 << 42;
 pub const VELOCITY: u64 = 1 << 43;
 
 /// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
-pub const ORDERED_COMPUTE: u64 =
-    HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST;
+pub const ORDERED_COMPUTE: u64 = HURT
+    | DEATH
+    | RESURRECT
+    | POTION
+    | KNOCKBACK
+    | HIT
+    | PRIME
+    | COMBUST
+    | SPLIT
+    | TAME
+    | UNLEASH
+    | SWIM
+    | CAREER
+    | REPLENISH
+    | PICKUP
+    | ITEM_DESPAWN
+    | FISH
+    | TARGET
+    | TELEPORT;
+
+/// 命令落地时在持岛线程经线程绑定询问的并行事件。 / Parallel decisions asked through the bound scope while commands land.
+pub const ORDERED_COMMIT: u64 = DROP_ITEM | ITEM_MERGE;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
@@ -459,24 +479,26 @@ pub(crate) fn rejects_ignition(
 }
 
 /// 非玩家实体在自己的刻里要传送到 `to` 之前问（Paper 的 `EntityTeleportEvent`），返回真
-/// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。只有精确驱动绑定了
-/// 监听位才会问，没人听时只测一位。
+/// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。并行驱动在算阶段经绑定
+/// 的请求槽同步询问持岛线程，没人听时只测一位。
 ///
 /// Ask before a non-player entity teleports itself to `to` in its own tick; true refuses
 /// and the caller treats it as no landing found, as in Paper. `kind` is the entity type.
-/// Only the precise drive binds the bits, so unheard it costs one bit test.
+/// The parallel driver asks the island thread through the bound request slot during
+/// compute; unheard it costs one bit test.
 #[inline]
 pub(crate) fn rejects_teleport(e: &Entity, kind: i32, to: Vec3) -> bool {
     active(TELEPORT) && detached(Subject::of(e, kind), EntityEvent::Teleport(to))
 }
 
 /// 生物在自己的刻里要捡起地上的掉落物之前问（Paper 的 `EntityPickupItemEvent`），返回真
-/// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。只有
-/// 精确驱动绑定了监听位才会问，没人听时只测一位。
+/// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。没人听时
+/// 只测一位。并行驱动在算阶段按刻初快照里的那一堆问，落地时再按地上实际剩余结算。
 ///
 /// Ask before a mob picks up a ground item in its own tick; true refuses and skips that
-/// stack. `kind` is the mob type (`e.kind` is a placeholder inside `with_mob`). Only the
-/// precise drive binds the bits, so unheard it costs one bit test.
+/// stack. `kind` is the mob type (`e.kind` is a placeholder inside `with_mob`). Unheard it
+/// costs one bit test. The parallel driver asks during compute with the stack from the
+/// tick-start snapshot and settles against what is left on the ground at commit.
 #[inline]
 pub(crate) fn rejects_pickup(
     e: &Entity,

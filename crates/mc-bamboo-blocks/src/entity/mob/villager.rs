@@ -700,10 +700,7 @@ pub(crate) fn ensure_offers(
         }
         None => {
             ctx.emit(
-                crate::entity::ctx::Command::GenerateMerchantOffers {
-                    merchant: me.id,
-                    request,
-                },
+                crate::entity::ctx::Command::GenerateMerchantOffers { request },
                 me,
             );
             false
@@ -711,35 +708,34 @@ pub(crate) fn ensure_offers(
     }
 }
 
-/// [`crate::entity::ctx::Command::GenerateMerchantOffers`] 落地：生成后只在商人还没有
-/// 交易表时写进去。
+/// [`crate::entity::ctx::Command::GenerateMerchantOffers`] 落地：商人这时还没有交易表才
+/// 生成并写进去。提交时发出者整行拿在手里，不在表中。
 ///
-/// Lands a [`crate::entity::ctx::Command::GenerateMerchantOffers`]: generate, and store
-/// only if the merchant still has no offers.
+/// Lands a [`crate::entity::ctx::Command::GenerateMerchantOffers`]: generate and store
+/// only if the merchant still has no offers. The emitter is held out of the table at commit.
 pub(crate) fn apply_generated_offers(
     world: &mut World,
-    merchant: EntityUid,
+    me: &mut Entity,
     request: &MerchantOffersRequest,
 ) {
-    let Some(offers) = world.merchant_offers(request) else {
+    use crate::entity::hooks::{self, Subject};
+    let EntityKind::Mob(mob) = &me.kind else {
         return;
     };
-    let mut offers = offers;
-    use crate::entity::hooks::{self, Subject};
-    let hooks = world.level().entity_hooks();
-    if hooks.mask & hooks::ACQUIRE != 0
-        && let Some(entity) = world.level().entity_public(merchant)
-    {
-        hooks.filter_offers(Subject::published(&entity), &mut offers);
+    if mob.villager.offers.is_some() {
+        return;
     }
-    let mut offers = Some(offers);
-    world.with_entity_mut(merchant, &mut |entity| {
-        if let EntityKind::Mob(mob) = &mut entity.kind
-            && mob.villager.offers.is_none()
-        {
-            mob.villager.offers = offers.take();
-        }
-    });
+    let subject = Subject::of(me, mob.mob_type.entity_type());
+    let Some(mut offers) = world.merchant_offers(request) else {
+        return;
+    };
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::ACQUIRE != 0 {
+        hooks.filter_offers(subject, &mut offers);
+    }
+    if let EntityKind::Mob(mob) = &mut me.kind {
+        mob.villager.offers = Some(offers);
+    }
 }
 
 /// `BehaviorUtils.throwItem` 造出来的掉落物：给定位置和速度，`setDefaultPickUpDelay`。
