@@ -333,12 +333,15 @@ fn read_packed(data: &[u64], bits: u8, index: usize) -> u32 {
     ((data[index / per_word] >> shift) & mask) as u32
 }
 
-fn write_packed(data: &mut [u64], bits: u8, index: usize, value: u32) {
+#[inline]
+fn write_packed(data: &mut [u64], bits: u8, index: usize, value: u32) -> u32 {
     let per_word = values_per_word(bits);
     let shift = (index % per_word) * bits as usize;
     let mask = (1u64 << bits) - 1;
     let word = &mut data[index / per_word];
-    *word = (*word & !(mask << shift)) | (u64::from(value) << shift);
+    let previous = *word;
+    *word = (previous & !(mask << shift)) | (u64::from(value) << shift);
+    ((previous >> shift) & mask) as u32
 }
 
 /// 容器当前使用的调色板。
@@ -801,6 +804,22 @@ impl PalettedContainer {
         write_packed(&mut self.data, self.bits, index, stored);
     }
 
+    /// 地物常连续写同一种方块。提示下标可能来自另一段，每次都在当前表里核对。
+    /// 扩位后再取旧下标，让读写共用一次定位，并按新表解释旧值。
+    /// Feature writes often repeat a state. Verify the hint in this section,
+    /// then read and replace one packed field using the post-growth palette.
+    #[inline]
+    pub(crate) fn replace_for_light(&mut self, index: usize, value: u32, hint: &mut u32) -> u32 {
+        if self.bits == 0 && self.palette[0] == value {
+            return value;
+        }
+        if self.palette.get(*hint as usize) != Some(&value) {
+            *hint = self.stored_form(value);
+        }
+        let old = write_packed(&mut self.data, self.bits, index, *hint);
+        self.palette.get(old as usize).copied().unwrap_or(old)
+    }
+
     /// 返回 `value` 在打包数据里的表示，必要时扩展调色板。
     fn stored_form(&mut self, value: u32) -> u32 {
         if self.rules.is_global(self.bits) {
@@ -865,6 +884,27 @@ impl PalettedContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_replacements_check_hints_across_sections_and_growth() {
+        let mut sections = [PalettedContainer::blocks(5), PalettedContainer::blocks(7)];
+        let mut expected = sections.clone();
+        let mut hint = 0;
+        for step in 0..600 {
+            for slot in 0..2 {
+                let index = step % 59;
+                let state = ((step + 13 * slot) % 300) as u32;
+                let old = sections[slot].replace_for_light(index, state, &mut hint);
+                assert_eq!(old, expected[slot].get(index));
+                expected[slot].set(index, state);
+                assert_eq!(sections[slot].get(index), state);
+                assert_eq!(
+                    sections[slot].replace_for_light(index, state, &mut hint),
+                    state
+                );
+            }
+        }
+    }
 
     #[test]
     fn light_rows_match_cell_writes_and_index_counts() {

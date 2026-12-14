@@ -397,9 +397,9 @@ impl Section {
     /// so a section written this way must stay inside a light-only chunk. The
     /// section hash is not updated incrementally; a remembered one is dropped, so a
     /// later query rescans instead of reading a stale value.
-    fn set_block_for_light(&mut self, x: usize, y: usize, z: usize, state: u32) {
+    fn set_block_for_light(&mut self, x: usize, y: usize, z: usize, state: u32, hint: &mut u32) {
         let index = Self::block_index(x, y, z);
-        let previous = self.blocks.get(index);
+        let previous = self.blocks.replace_for_light(index, state, hint);
         if previous == state {
             return;
         }
@@ -409,7 +409,6 @@ impl Section {
             _ => {}
         }
         self.block_hash.take();
-        self.blocks.set(index, state);
     }
 
     /// 整段方块状态的 128 位哈希，红石缓存的段哈希键读它。第一次问时整段算一遍并记下。
@@ -788,9 +787,16 @@ impl Chunk {
     /// caller recomputes them with
     /// [`initialize_light_sources`](Self::initialize_light_sources). `y` must be
     /// inside the world.
-    pub(crate) fn set_block_for_light(&mut self, x: usize, y: i32, z: usize, state: u32) {
+    pub(crate) fn set_block_for_light(
+        &mut self,
+        x: usize,
+        y: i32,
+        z: usize,
+        state: u32,
+        hint: &mut u32,
+    ) {
         let (section, local_y) = self.locate(y);
-        self.sections[section].set_block_for_light(x, local_y, z, state);
+        self.sections[section].set_block_for_light(x, local_y, z, state, hint);
     }
 
     /// 写入一个告示牌，坐标由调用方校验过。

@@ -172,10 +172,17 @@ impl LightChunk {
         let height = chunk.height();
         let mut changed = false;
         let edit_scope = mc_bamboo_core::scope_profile::scope("light.edits");
+        let mut hint = 0;
         for group in groups {
             for &(x, y, z, state) in group {
                 if height.contains(y) {
-                    chunk.set_block_for_light((x & 15) as usize, y, (z & 15) as usize, state);
+                    chunk.set_block_for_light(
+                        (x & 15) as usize,
+                        y,
+                        (z & 15) as usize,
+                        state,
+                        &mut hint,
+                    );
                     changed = true;
                 }
             }
@@ -539,12 +546,12 @@ mod tests {
                                 4..=7 => blocks::STONE,
                                 _ => blocks::AIR,
                             };
-                            chunk.set_block_for_light(dx, y, dz, state);
+                            chunk.set_block_for_light(dx, y, dz, state, &mut 0);
                         }
                     }
                 }
                 if (x, z) == (-3, 1) {
-                    chunk.set_block_for_light(2, 52, 7, blocks::GLOWSTONE);
+                    chunk.set_block_for_light(2, 52, 7, blocks::GLOWSTONE, &mut 0);
                 }
                 chunks.insert(ChunkPos::new(x, z), chunk);
             }
@@ -592,18 +599,18 @@ mod tests {
                     let mut chunk = air.clone();
                     for x in 0..16 {
                         for z in 0..16 {
-                            chunk.set_block_for_light(x, floor, z, blocks::STONE);
+                            chunk.set_block_for_light(x, floor, z, blocks::STONE, &mut 0);
                             // 屋檐外最后一列到中心柱有十四步，亮度恰好剩一。
                             // The last exposed column is fourteen steps from the center.
                             if cx != -1 || x > 2 {
-                                chunk.set_block_for_light(x, 0, z, blocks::STONE);
+                                chunk.set_block_for_light(x, 0, z, blocks::STONE, &mut 0);
                             }
                         }
                     }
                     if gaps && cx == 0 && cz == 0 {
                         // 中心柱在相邻空段的高度仍存光，覆盖跨段写入的情况。
                         // Keep storage opposite an empty neighbor section to exercise gap writes.
-                        chunk.set_block_for_light(8, -32, 8, blocks::STONE);
+                        chunk.set_block_for_light(8, -32, 8, blocks::STONE, &mut 0);
                     }
                     chunk.initialize_light_sources();
                     chunks.insert(ChunkPos::new(cx, cz), chunk);
