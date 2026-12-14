@@ -2109,11 +2109,18 @@ public final class ExecuteOracle {
         }
 
         @Override
-        public PackRepository getPackRepository() { return packs; }
+        public PackRepository getPackRepository() {
+            return packs != null ? packs : super.getPackRepository();
+        }
 
         @Override
         public java.nio.file.Path getWorldPath(net.minecraft.world.level.storage.LevelResource resource) {
-            if (resource == net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR) return packFolder;
+            // 没装夹具包的场景（建包对拍）用存档自己的目录。
+            // Scenes without the fixture packs (the pack creation comparison) use the storage's
+            // own folder.
+            if (resource == net.minecraft.world.level.storage.LevelResource.DATAPACK_DIR && packFolder != null) {
+                return packFolder;
+            }
             return super.getWorldPath(resource);
         }
 
