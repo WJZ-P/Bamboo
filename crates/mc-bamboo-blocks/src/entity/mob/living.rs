@@ -6748,6 +6748,27 @@ pub(crate) fn apply_breed(
     world: &mut crate::world::World,
 ) {
     let kind = parent.kind;
+    // 并行驱动里伴侣可能按刻初快照也和自己生了一次：先落地的算数，后落地的撤回算阶段给自己
+    // 挂的蛋和爱心，和精确驱动里伴侣当场被清掉恋爱、不再生一致。
+    // On the parallel driver the partner may also have bred with this parent from the
+    // tick-start snapshot: the first landing counts and the later one takes back the egg and
+    // hearts its compute gave itself, as when the precise driver clears the partner's love.
+    if world.bred_this_tick(me.id, partner) {
+        me.with_mob(|_, mob| {
+            if super::turtle::is_turtle(kind) {
+                mob.turtle.has_egg = false;
+            }
+            if let Some(at) = mob
+                .events
+                .iter()
+                .rposition(|event| matches!(event, MobEvent::Hearts))
+            {
+                mob.events.remove(at);
+            }
+        });
+        return;
+    }
+    world.note_breeding(me.id, partner);
     // `Turtle.TurtleBreedGoal`：不生成幼崽，给母亲挂一颗蛋。
     // `Turtle.TurtleBreedGoal`: the mother gets an egg instead of a calf.
     if super::turtle::is_turtle(kind) {

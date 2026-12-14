@@ -1698,14 +1698,17 @@ pub enum Command {
         event: u8,
         ejected: Vec<EntityUid>,
     },
-    /// `AbstractBoat.tick` 第 9 步的 `entity.startRiding(this)`：把乘客一侧的
-    /// `vehicle` 指向载具。船自己的乘客名单在 `boat::tick` 里写进本地状态。
+    /// `AbstractBoat.tick` 第 9 步的 `entity.startRiding(this)`，发出者是船。落地时复核后
+    /// 才挂两边，见 [`super::boat::board_at_commit`]；上不了船时 `push` 是算阶段的推挤参数
+    /// （对方位置、船自己能否被推回），没有就是高度门控不让推。
     ///
-    /// `AbstractBoat.tick`'s `entity.startRiding(this)`: point the passenger's
-    /// `vehicle` at the boat. The boat's passenger list is written locally in `boat::tick`.
+    /// `AbstractBoat.tick`'s `entity.startRiding(this)`, issued by the boat. Both sides are
+    /// linked after the recheck at commit, see [`super::boat::board_at_commit`]; when boarding
+    /// fails, `push` holds the compute-time push arguments (the other's position and whether
+    /// the boat itself is pushed back), or none when the height gate forbids the push.
     BoardBoat {
         passenger: EntityUid,
-        vehicle: EntityUid,
+        push: Option<(Vec3, bool)>,
     },
     /// 生物（me）自己骑上去：`LivingEntity.startRiding(vehicle)`（`force = false`）。
     /// 猪灵 `Mount` 用；`Piglin.startRiding` 换载具那一步已经在发出前做完。
@@ -1731,11 +1734,13 @@ pub enum Command {
         vehicle: EntityUid,
     },
     /// `ShoulderRidingEntity.setEntityOnShoulder`：这只鹦鹉（me）落到玩家肩上。
-    /// 落地时把整只鹦鹉序列化成 NBT 交给游戏层，随后把鹦鹉从世界移除。
+    /// 落地先按 [`World::claim_shoulder`] 复核还有没有空肩，有就把整只鹦鹉的 NBT 交给
+    /// 游戏层，随后把鹦鹉从世界移除；没有就留在世界里。
     ///
     /// `ShoulderRidingEntity.setEntityOnShoulder`: this parrot (me) perches on a
-    /// player's shoulder. Landing serializes the whole parrot to NBT for the game
-    /// layer, then removes the parrot from the world.
+    /// player's shoulder. Landing rechecks a free shoulder with [`World::claim_shoulder`];
+    /// when one is left the whole parrot goes to the game layer as NBT and leaves the
+    /// world, otherwise it stays.
     SetEntityOnShoulder {
         player: EntityUid,
         /// 落地前的 `saveWithoutId` NBT（含 `id`）。目标里才有完整的鹦鹉状态；
@@ -3056,12 +3061,19 @@ pub enum Command {
         eye_y: f64,
         target: Vec3,
     },
-    /// `PoiManager.take`：在 `pos` 处扣一张匹配 `type_mask` 的 POI 票。
+    /// `AcquirePoi` 的 `PoiManager.take`：在 `pos` 处扣一张匹配 `type_mask` 的 POI 票。
+    /// 算阶段已经记下 `memory` 并放了 `event`；落地扣票失败（并行驱动里先落地的村民已经
+    /// 扣走）就撤回这两样，和精确驱动里后 tick 的村民按 `HAS_SPACE` 找不到这一格一致。
     ///
-    /// `PoiManager.take`: consumes one ticket for a matching POI at `pos`.
+    /// `AcquirePoi`'s `PoiManager.take`: consumes one ticket for a matching POI at `pos`. The
+    /// compute already recorded `memory` and queued `event`; when the take fails at landing
+    /// (on the parallel driver an earlier villager took it), both are withdrawn, as a villager
+    /// ticking later on the precise driver finds no `HAS_SPACE` POI there.
     PoiTake {
         pos: BlockPos,
         type_mask: u32,
+        memory: super::mob::brain::memory::MemoryType,
+        event: Option<u8>,
     },
     /// `PoiManager.release`：归还 `pos` 处 POI 的一张票。
     ///
@@ -3394,19 +3406,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::MobStopRiding => world.mob_stop_riding(me),
         Command::LeaveVehicle { vehicle } => world.leave_vehicle(me, vehicle),
-        Command::BoardBoat { passenger, vehicle } => {
-            world.with_entity_mut(passenger, &mut |rider| {
-                rider.vehicle = Some(vehicle);
-                super::mob::shulker::on_start_riding(rider);
-            });
-            world.finish_vehicle_pickup(me.position, passenger, vehicle);
+        Command::BoardBoat { passenger, push } => {
+            if !super::boat::board_at_commit(me, passenger, world)
+                && let Some((from, self_pushable)) = push
+            {
+                super::mob::living::apply_push(me, passenger, from, self_pushable, world);
+            }
         }
         Command::SetEntityOnShoulder { player, tag } => {
             // 目标里已经按官方 `Entity.save` 写好整份 NBT（含 `id`）：交给游戏层
-            // 存进玩家肩膀，再把鹦鹉从世界移除。
-            world.push_effect(crate::Effect::PlayerShoulder { player, tag });
-            if !super::shoulder::keep_entity_on_perch() {
-                me.discard();
+            // 存进玩家肩膀，再把鹦鹉从世界移除。玩家不在或这一刻的空肩已被先落地的鹦鹉
+            // 占满时，`setEntityOnShoulder` 返回 false，鹦鹉留在世界里。
+            // The goal already wrote the full NBT (with `id`) as vanilla `Entity.save`
+            // does: the game layer stores it on the shoulder and the parrot leaves the
+            // world. When the player is gone or parrots landing earlier this tick filled the
+            // free shoulders, `setEntityOnShoulder` returns false and the parrot stays.
+            if world.claim_shoulder(player) {
+                world.push_effect(crate::Effect::PlayerShoulder { player, tag });
+                if !super::shoulder::keep_entity_on_perch() {
+                    me.discard();
+                }
             }
         }
         Command::GameEvent {
@@ -4660,17 +4679,24 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 Some(state),
             );
         }
-        Command::PoiTake { pos, type_mask } => {
-            let _ = world.poi_take(pos, type_mask);
+        Command::PoiTake {
+            pos,
+            type_mask,
+            memory,
+            event,
+        } => {
+            if !world.poi_take(pos, type_mask) {
+                super::mob::villager::withdraw_poi_claim(me, pos, memory, event);
+            }
         }
         Command::VillagerOther { target, op } => {
             super::mob::villager::apply_other(world, target, op);
         }
         Command::VillagerBirth(birth) => {
-            super::mob::villager::apply_birth(world, me.id, *birth);
+            super::mob::villager::apply_birth(world, me, *birth);
         }
         Command::SpawnSummonedGolem(golem) => {
-            super::mob::villager::apply_summoned_golem(world, *golem);
+            super::mob::villager::apply_summoned_golem(world, me, *golem);
         }
         Command::ThrowItem {
             thrower,

@@ -530,11 +530,39 @@ pub struct Birth {
 /// `new Villager` 定品种、职业 none、finalized；`setAge(-24000)`（跨过年龄边界重建大脑）；
 /// `snapTo`；加进世界；幼崽实体事件 12；`HOME` 设成那张床。
 ///
+/// 落地先复核：精确驱动里先 tick 的一方生完，伴侣当场 `setAge(6000)`，`isBreedingPossible`
+/// 不再成立，不会再生；并行驱动里双方都按刻初快照生了一次，后落地的发现双亲这一刻已经生过，
+/// 撤回。床票也在这里扣（`takeVacantBed` 的 `PoiManager.take`）：扣不到说明先落地的一胎占了
+/// 这张床，按官方没床的分支双方冒怒气（事件 13），自己的 `setAge(6000)` 退回 0。精确驱动里
+/// 这两条复核总是过的。
+///
 /// Applies [`crate::entity::ctx::Command::VillagerBirth`]: the partner `setAge(6000)`;
 /// `new Villager` with the type, profession none and finalized; `setAge(-24000)` (crossing
 /// the age boundary rebuilds the brain); `snapTo`; added to the world; child entity event
 /// 12; `HOME` set to the claimed bed.
-pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
+///
+/// The landing rechecks first: on the precise driver the parent ticking first gives birth
+/// and sets its partner's age to 6000 at once, so `isBreedingPossible` fails and the partner
+/// does not give birth too; on the parallel driver both did from the tick-start snapshot and
+/// the later landing finds the pair already bred this tick and withdraws. The bed's ticket is
+/// taken here as well (`takeVacantBed`'s `PoiManager.take`): a failed take means an earlier
+/// birth took the bed, so both parents show anger (event 13) as in vanilla's no-bed branch
+/// and the parent's own `setAge(6000)` goes back to 0. Under the precise driver both checks
+/// always pass.
+pub(crate) fn apply_birth(world: &mut World, parent: &mut Entity, birth: Birth) {
+    if world.bred_this_tick(parent.id, birth.partner) {
+        return;
+    }
+    if !world.poi_take(birth.bed, poi_name_mask("home")) {
+        apply_other(world, birth.partner, OtherOp::EntityEvent(13));
+        parent.with_mob(|me, mob| {
+            super::living::set_age(me, mob, 0);
+            mob.events.push(super::MobEvent::EntityEvent { event: 13 });
+        });
+        return;
+    }
+    world.note_breeding(parent.id, birth.partner);
+    let parent = parent.id;
     world.with_entity_mut(birth.partner, &mut |entity| {
         entity.with_mob(|me, mob| super::living::set_age(me, mob, 6000));
     });
@@ -583,29 +611,105 @@ pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
     }
 }
 
+/// [`crate::entity::ctx::Command::PoiTake`] 落地扣票失败：撤回算阶段记下的 `memory`（仍指着
+/// `pos` 时）和放进事件队列的 `event`。
+///
+/// [`crate::entity::ctx::Command::PoiTake`] failed at landing: withdraw the `memory` the
+/// compute recorded (while it still points at `pos`) and the queued `event`.
+pub(crate) fn withdraw_poi_claim(
+    me: &mut Entity,
+    pos: BlockPos,
+    memory: MemoryType,
+    event: Option<u8>,
+) {
+    me.with_mob(|_, mob| {
+        if let Some(brain) = mob.brain.as_mut()
+            && brain
+                .memories
+                .global_pos(memory)
+                .is_some_and(|held| held.pos == pos)
+        {
+            brain.memories.erase(memory);
+        }
+        if let Some(event) = event
+            && let Some(at) = mob.events.iter().rposition(
+                |queued| matches!(queued, super::MobEvent::EntityEvent { event: id } if *id == event),
+            )
+        {
+            mob.events.remove(at);
+        }
+    });
+}
+
 /// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的
 /// `snapTo` 朝向、`Mob.finalizeSpawn` 的跟随距离加成和左撇子。
 ///
+/// 另带召唤时凑票的村民、要凑的票数和要告知的村民，落地按它们复核。
+///
 /// The payload of [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the spot plus the
 /// `snapTo` yaw, the `Mob.finalizeSpawn` follow-range bonus and left-handedness already
-/// drawn in the tick.
+/// drawn in the tick. It also carries the villagers who voted, the votes required and the
+/// villagers to tell, which the landing rechecks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SummonedGolem {
     pub position: mc_bamboo_core::Vec3,
     pub yaw: f32,
     pub follow_range_bonus: f64,
     pub left_handed: bool,
+    /// 算进票数的其他村民（召唤者自己那一票不在里面）。
+    ///
+    /// The other villagers counted as wanting a golem (the summoner's own vote is not here).
+    pub voters: Vec<EntityUid>,
+    /// `spawnGolemIfNeeded` 的 `required`。
+    ///
+    /// The `required` of `spawnGolemIfNeeded`.
+    pub required: usize,
+    /// 范围内的村民，召唤成了就逐个 `GolemSensor.golemDetected`。
+    ///
+    /// The villagers in range, each told by `GolemSensor.golemDetected` once the summon
+    /// succeeds.
+    pub nearby: Vec<EntityUid>,
 }
 
 /// 落地 [`crate::entity::ctx::Command::SpawnSummonedGolem`]：`EntityType.create` 的构造、
 /// `snapTo`、头身朝向、`finalizeSpawn` 的两项结果，`addFreshEntityWithPassengers`。铁傀儡
 /// 没有环境音，`playAmbientSound` 什么都不做。
 ///
+///
+/// 落地先复核：精确驱动按 uid 升序 tick，先召唤的村民当场告知范围内的村民，后 tick 的不再
+/// 想召唤、也不再算票。并行驱动都按刻初快照凑票，落地按 uid 升序；召唤者已被告知，或者扣掉
+/// 已被告知的投票者后票数不够，就撤回这次召唤和算阶段给自己记的 `GOLEM_DETECTED_RECENTLY`。
+/// 精确驱动里这条复核总是过的。
+///
 /// Applies [`crate::entity::ctx::Command::SpawnSummonedGolem`]: the `EntityType.create`
 /// construction, `snapTo`, head and body yaw, the two `finalizeSpawn` results and
 /// `addFreshEntityWithPassengers`. Iron golems have no ambient sound, so
 /// `playAmbientSound` does nothing.
-pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
+///
+/// The landing rechecks first: the precise driver ticks by ascending uid, the first
+/// summoner tells the villagers in range at once, and those ticking later neither want a
+/// golem nor count as votes. On the parallel driver every villager counts from the
+/// tick-start snapshot and landing goes by ascending uid; when the summoner was already
+/// told, or the votes left after dropping told voters fall short, the summon is withdrawn
+/// together with the `GOLEM_DETECTED_RECENTLY` its compute gave the summoner. Under the
+/// precise driver the recheck always passes.
+pub(crate) fn apply_summoned_golem(world: &mut World, summoner: &mut Entity, golem: SummonedGolem) {
+    let told = world.golem_told(summoner.id);
+    let votes = 1 + golem
+        .voters
+        .iter()
+        .filter(|&&voter| !world.golem_told(voter))
+        .count();
+    if told || votes.min(5) < golem.required {
+        if !told {
+            summoner.with_mob(|_, mob| {
+                if let Some(brain) = mob.brain.as_mut() {
+                    brain.memories.erase(MemoryType::GolemDetectedRecently);
+                }
+            });
+        }
+        return;
+    }
     let mut entity = world.prepare_entity(Entity::by_mob_type(
         super::MobType::IronGolem,
         mc_bamboo_core::Vec3::default(),
@@ -618,6 +722,11 @@ pub(crate) fn apply_summoned_golem(world: &mut World, golem: SummonedGolem) {
         mob.left_handed = golem.left_handed;
     });
     world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
+    world.tell_golem(summoner.id);
+    for villager in golem.nearby {
+        world.tell_golem(villager);
+        apply_other(world, villager, OtherOp::GolemDetected);
+    }
 }
 
 /// 落地 [`crate::entity::ctx::Command::VillagerGift`]：抽礼物表，从眼睛下方 0.3 格逐件朝
