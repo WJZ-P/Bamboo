@@ -86,7 +86,7 @@ fn motion_veto_preserves_velocity_flags_and_chicken_timer() {
     r.entities.put(row);
     r.advance_tick();
     r.block_ticks.set_time(r.tick.game_time());
-    assert!(crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
+    assert!(!crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
     assert!(
         (6000..12000).contains(
             &r.entities

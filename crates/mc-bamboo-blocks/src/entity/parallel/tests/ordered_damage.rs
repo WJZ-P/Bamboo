@@ -318,6 +318,15 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                     EntityEvent::Combust(hooks::CombustCause::Arrow, Some(id), 100)
                 ));
                 assert!(hooks::detached(subject, EntityEvent::Split(4, 3)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Tame(Some(id), [3; 16])
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Unleash(Some(id), hooks::UnleashReason::Distance)
+                ));
+                assert!(hooks::detached(subject, EntityEvent::Swim(true)));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -329,5 +338,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 8);
+    assert_eq!(count.0.load(Relaxed), 514 * 11);
 }

@@ -674,3 +674,225 @@ mod harvest_commit {
         harvest::run(h, workers, mode, trace, false);
     }
 }
+
+mod breed {
+    use super::*;
+    listener!(ENTITY_BREED);
+
+    pub(super) fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        let EventData::EntityBreed(x) = e.data else {
+            unreachable!()
+        };
+        assert_eq!((x.partner, x.player), (x.parent + 1, 0));
+        (x.subject, x.parent as i32, true)
+    }
+
+    pub(super) fn pairs(r: &mut crate::region::Region) -> Vec<(i32, i32)> {
+        (0..8)
+            .map(|i| {
+                let at = Vec3::new(4.5 + f64::from(i), -60., 12.5);
+                let father = r.entities.spawn(Entity::cow(at));
+                let mother = r.entities.spawn(Entity::cow(at.add(Vec3::new(0., 0., 1.))));
+                r.entities.with_mut(father, |e: &mut Entity| {
+                    e.kind.mob_mut().unwrap().pending_breed = Some(mother)
+                });
+                (father, mother)
+            })
+            .collect()
+    }
+
+    pub(super) fn check(
+        r: &mut crate::region::Region,
+        pairs: &[(i32, i32)],
+        mode: Mode,
+        trace: &Mutex<Vec<Record>>,
+    ) {
+        let calves = r
+            .entities
+            .iter()
+            .filter(|e| e.kind.mob().is_some_and(|m| m.age < 0))
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        assert_eq!(calves.len(), if mode == Mode::Veto { 0 } else { 8 });
+        for &(father, mother) in pairs {
+            for parent in [father, mother] {
+                let e = r.entities.get(parent).unwrap();
+                let m = e.kind.mob().unwrap();
+                assert!(m.in_love == 0 && m.age > 5990, "parent {parent}");
+            }
+        }
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let births = calls
+            .iter()
+            .filter(|e| e.0 == abi::ENTITY_BREED)
+            .map(|e| e.2 - 1)
+            .collect::<Vec<_>>();
+        assert_eq!(births, pairs.iter().map(|p| p.0).collect::<Vec<_>>());
+        if mode == Mode::Check {
+            let born = calls
+                .iter()
+                .filter(|e| e.0 == abi::ENTITY_BREED)
+                .map(|e| e.1 as i32 - 1)
+                .collect::<Vec<_>>();
+            assert_eq!(born, calves);
+        }
+    }
+
+    // 只登记繁殖时沿用普通计算器，在幼体入表处询问。
+    // Breeding alone keeps the plain compute path and asks at admission.
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        let r = h.region();
+        let pairs = pairs(r);
+        assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        check(r, &pairs, mode, trace);
+    }
+}
+
+mod pets {
+    use super::*;
+    use mc_bamboo_blocks::entity::mob::leash::{self, LeashDelayed};
+    listener!(ENTITY_BREED, ENTITY_UNLEASH, ENTITY_TOGGLE_SWIM);
+
+    fn inspect(api: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::EntityUnleash(x) => {
+                (x.subject, x.holder as i32 * 4 + i32::from(x.reason), false)
+            }
+            EventData::EntityToggleSwim(x) => {
+                assert_eq!(x.enabled, 0);
+                (x.subject, 0, true)
+            }
+            _ => breed::inspect(api, e),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        let r = h.region();
+        let mut expected = Vec::new();
+        let mut tied = Vec::new();
+        for i in 0..4 {
+            let z = 1.5 + 3. * f64::from(i);
+            let mut cow = |x| {
+                r.entities
+                    .spawn(Entity::by_mob_type(MobType::Cow, Vec3::new(x, -60., z)))
+            };
+            let holder = cow(0.5);
+            let far = cow(15.5);
+            let near = cow(1.5);
+            let missing = cow(2.5);
+            for (uid, owner) in [(far, holder), (near, holder), (missing, 99999)] {
+                r.entities.with_mut(uid, |e: &mut Entity| {
+                    leash::set_leashed_to(
+                        e.kind.mob_mut().unwrap(),
+                        owner,
+                        LeashDelayed::Entity([7; 16]),
+                    )
+                });
+            }
+            expected.push((far, (holder + 1) * 4 + i32::from(abi::UNLEASH_DISTANCE)));
+            expected.push((missing, 100000 * 4 + i32::from(abi::UNLEASH_INVALID)));
+            tied.extend([(far, None), (near, Some(holder)), (missing, None)]);
+        }
+        let swimmers = (0..16)
+            .map(|i| {
+                let at = Vec3::new(4.5 + f64::from(i % 8), -60., 2.5 + 6. * f64::from(i / 8));
+                let mut e = Entity::by_mob_type(MobType::Drowned, at);
+                e.with_mob(|_, m| {
+                    m.no_ai = true;
+                    m.swimming = true;
+                });
+                r.entities.spawn(e)
+            })
+            .collect::<Vec<_>>();
+        let pairs = breed::pairs(r);
+        r.advance_tick();
+        r.block_ticks.set_time(r.tick.game_time());
+        assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        for (uid, owner) in tied {
+            let e = r.entities.get(uid).unwrap();
+            assert_eq!(e.kind.mob().and_then(leash::leash_holder), owner, "{uid}");
+        }
+        for &uid in &swimmers {
+            let e = r.entities.get(uid).unwrap();
+            assert_eq!(e.kind.mob().unwrap().swimming, mode == Mode::Veto);
+        }
+        breed::check(r, &pairs, mode, trace);
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let of = |kind| {
+            calls
+                .iter()
+                .filter(|e| e.0 == kind)
+                .map(|e| (e.1 as i32 - 1, e.2))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(abi::ENTITY_UNLEASH), expected);
+        assert_eq!(
+            of(abi::ENTITY_TOGGLE_SWIM),
+            swimmers.iter().map(|&uid| (uid, 0)).collect::<Vec<_>>()
+        );
+    }
+}
+
+mod taming {
+    use super::*;
+    listener!(ENTITY_TAME);
+
+    fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        let EventData::EntityTame(x) = e.data else {
+            unreachable!()
+        };
+        assert_ne!((x.owner_uuid.high, x.owner_uuid.low), (0, 0));
+        (x.subject, x.player as i32, true)
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        let c = h.join_and_settle("Rider");
+        let at = h.player(&c).position();
+        let r = h.player_region(&c);
+        if mode == Mode::Expired {
+            let lease = Arc::new(mc_bamboo_plugin::Lease::default());
+            lease.revoke();
+            r.plugins.as_ref().unwrap().bridge.set_lease(lease);
+        }
+        // 先放一批不动的牛，让马落在靠后的批次。
+        // Still cows go first so the horse lands in a later batch.
+        for i in 0..40 {
+            let mut cow =
+                Entity::cow(at.add(Vec3::new(3. + f64::from(i % 8), 0., 3. + f64::from(i / 8))));
+            cow.with_mob(|_, m| m.no_ai = true);
+            r.entities.spawn(cow);
+        }
+        let mut horse = Entity::by_mob_type(MobType::Horse, at);
+        horse.with_mob(|_, m| m.equine.as_mut().unwrap().temper = 100);
+        let horse = r.entities.spawn(horse);
+        assert!(crate::riding::reattach_passenger(r, c.id, horse));
+        let mut ticks = 0;
+        let tame = loop {
+            r.advance_tick();
+            r.block_ticks.set_time(r.tick.game_time());
+            assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+            let e = r.entities.get(horse).unwrap();
+            let tame = e.kind.mob().unwrap().equine.as_ref().unwrap().tame;
+            if tame || e.passengers.is_empty() {
+                break tame;
+            }
+            ticks += 1;
+            assert!(ticks < 4000, "the taming roll never came up");
+        };
+        assert_eq!(tame, mode != Mode::Veto);
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let rider = crate::plugin::handle(c.id) as i32;
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [Record(abi::ENTITY_TAME, horse as u64 + 1, rider, false)]
+        );
+    }
+}

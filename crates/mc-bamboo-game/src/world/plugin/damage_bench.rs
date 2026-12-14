@@ -22,7 +22,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 12] = [
+const KINDS: [u16; 17] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -35,6 +35,11 @@ const KINDS: [u16; 12] = [
     abi::EXP_BOTTLE,
     abi::FIREWORK_EXPLODE,
     abi::SLIME_SPLIT,
+    abi::ENTITY_BREED,
+    abi::ENTITY_UNLEASH,
+    abi::ENTITY_TOGGLE_SWIM,
+    abi::ENTITY_TAME,
+    abi::ENTITY_TOGGLE_GLIDE,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -45,6 +50,7 @@ impl Plugin for Listen {
             5 => 4..7,
             6 => 7..9,
             7 => 9..12,
+            8 => 12..17,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -180,6 +186,26 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
             r.entities.spawn(e);
         }
     }
+    if scene == "pets" && t.is_multiple_of(5) {
+        use mc_bamboo_blocks::entity::mob::leash::{self, LeashDelayed};
+        // 牵引者不在表里的牛、仍标着游泳的溺尸和一对即将生育的牛。
+        // A cow tied to a missing holder, a drowned still flagged as swimming and a pair about to breed.
+        let at = p.add(Vec3::new(15., 0., -8.));
+        let mut tied = Entity::cow(at);
+        tied.with_mob(|_, m| {
+            m.persistence_required = true;
+            leash::set_leashed_to(m, i32::MAX, LeashDelayed::Entity([7; 16]));
+        });
+        r.entities.spawn(tied);
+        let mut swimmer = still(MobType::Drowned, at.add(Vec3::new(2., 0., 0.)));
+        swimmer.with_mob(|_, m| m.swimming = true);
+        r.entities.spawn(swimmer);
+        let father = r.entities.spawn(Entity::cow(at.add(Vec3::new(4., 0., 0.))));
+        let mother = r.entities.spawn(Entity::cow(at.add(Vec3::new(4., 0., 1.))));
+        r.entities.with_mut(father, |e: &mut Entity| {
+            e.kind.mob_mut().unwrap().pending_breed = Some(mother)
+        });
+    }
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
     for j in 0..4 {
         let mut e = Entity::by_mob_type(
@@ -271,8 +297,11 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
 fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Snapshot {
     let mut snapshot = Snapshot::default();
     let islands = if scene == "four" { 4 } else { 1 };
-    let mix = matches!(scene, "combat" | "survival" | "blast" | "drops" | "harvest");
-    assert!((1..=7).contains(&mode));
+    let mix = matches!(
+        scene,
+        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets"
+    );
+    assert!((1..=8).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -460,6 +489,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 5 if scene == "blast" => 4..7,
                 6 => 7..9,
                 7 if scene == "harvest" => 9..12,
+                8 if scene == "pets" => 12..15,
                 _ => 0..0,
             };
             for i in required {
@@ -537,8 +567,10 @@ fn ordered_damage_world_exports() {
     if group >= 4 {
         scenes.extend(["blast", "drops"]);
     }
-    if group == 7 {
-        scenes.push("harvest");
+    match group {
+        7 => scenes.push("harvest"),
+        8 => scenes.push("pets"),
+        _ => {}
     }
     for scene in scenes {
         let baseline = sample(scene, 1, 80, 300, true);

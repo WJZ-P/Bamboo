@@ -3,6 +3,7 @@ use super::{Executor, WorkerPool};
 use crate::entity::{
     hooks::{
         BlockHooks, CombustCause, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject,
+        UnleashReason,
     },
     mob::{DamageSource, effects::EffectInstance},
 };
@@ -25,6 +26,9 @@ enum Decision {
     Knockback(f64, Vec3),
     Hit(Option<EntityUid>, BlockPos, Option<Direction>),
     Split(i32, i32),
+    Tame(Option<EntityUid>, [u8; 16]),
+    Unleash(Option<EntityUid>, UnleashReason),
+    Swim(bool),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -48,6 +52,9 @@ impl Decision {
             EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
             EntityEvent::ProjectileHit(target, pos, face) => Self::Hit(target, pos, face),
             EntityEvent::Split(size, count) => Self::Split(size, count),
+            EntityEvent::Tame(player, owner) => Self::Tame(player, owner),
+            EntityEvent::Unleash(holder, reason) => Self::Unleash(holder, reason),
+            EntityEvent::Swim(enabled) => Self::Swim(enabled),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -69,6 +76,9 @@ impl Decision {
             Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
             Self::Hit(target, pos, face) => EntityEvent::ProjectileHit(*target, *pos, *face),
             Self::Split(size, count) => EntityEvent::Split(*size, *count),
+            Self::Tame(player, owner) => EntityEvent::Tame(*player, *owner),
+            Self::Unleash(holder, reason) => EntityEvent::Unleash(*holder, *reason),
+            Self::Swim(enabled) => EntityEvent::Swim(*enabled),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

@@ -37,7 +37,7 @@ impl Plugin for Ties {
 }
 bamboo_plugin::export_plugin!(Ties, static_when = test);
 #[test]
-fn natural_leash_break_requires_precise_ticks_and_reports_the_old_holder() {
+fn natural_leash_break_keeps_parallel_ticks_and_reports_the_old_holder() {
     let mut h = Harness::new(2);
     h.ensure_loaded(&[ChunkPos::new(0, 0)]);
     super::install_fixture(&mut h, bamboo_plugin_v1);
@@ -61,7 +61,7 @@ fn natural_leash_break_requires_precise_ticks_and_reports_the_old_holder() {
     }
     r.advance_tick();
     r.block_ticks.set_time(r.tick.game_time());
-    assert!(crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
+    assert!(!crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
     let id = |uid| handle(PlayerId(uid));
     assert_eq!(
         *BREAKS.lock().unwrap(),

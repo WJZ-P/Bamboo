@@ -332,7 +332,7 @@ pub const RESURRECT: u64 = 1 << 16;
 /// 断绳 / Natural leash break.
 pub const UNLEASH: u64 = 1 << 17;
 /// 实体刻的断绳原因 / Cause of a leash break during a tick.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnleashReason {
     /// 距离超限 / Beyond snap distance.
     Distance,
@@ -398,8 +398,18 @@ pub const READY_ARROW: u64 = 1 << 42;
 pub const VELOCITY: u64 = 1 << 43;
 
 /// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
-pub const ORDERED_COMPUTE: u64 =
-    HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST | SPLIT;
+pub const ORDERED_COMPUTE: u64 = HURT
+    | DEATH
+    | RESURRECT
+    | POTION
+    | KNOCKBACK
+    | HIT
+    | PRIME
+    | COMBUST
+    | SPLIT
+    | TAME
+    | UNLEASH
+    | SWIM;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
