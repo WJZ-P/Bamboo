@@ -721,10 +721,6 @@ impl TrackedEntity {
         let (outside_push, outside_hurt) = self.outside_changes(snapshot);
         let needs_sync = needs_sync || pushed || outside_push;
         let sync_velocity = sync_velocity || outside_hurt;
-        // 掉落物这类至多一项的先就地和上一刻比，相同就不重算：等于算出来、比完再丢掉。
-        // Drops and the like (at most one item) compare in place first; when
-        // equal nothing is recomputed, the same as computing, comparing and
-        // dropping it.
         let recompute_data = recompute_data
             && (snapshot.base_name.is_some()
                 || snapshot.shared_burning
@@ -1485,15 +1481,8 @@ impl<'a> KindData<'a> {
         }
     }
 
-    /// 不分配、不抄物品堆就能看出 [`Self::pairing_values`] 等于 `last` 时返回真：只认掉落物、
-    /// 经验球、下落的方块和 TNT 这几类至多一项的，对它们和「算出来再比」完全相同；别的类型
-    /// 一律返回假，调用方照常重算。
-    ///
-    /// True when [`Self::pairing_values`] is seen to equal `last` without
-    /// allocating or copying an item stack: only for drops, experience orbs,
-    /// falling blocks and TNT (at most one item each), where it agrees exactly
-    /// with computing and comparing; false for every other kind, which the
-    /// caller recomputes as usual.
+    /// 能按配对顺序借读全部非默认值才比较，额外的旧项也算变化。
+    /// Compare borrowed non-default values in pairing order, including any leftover old entries.
     fn pairing_values_unchanged(&self, last: &[EntityData]) -> bool {
         match (self, last) {
             (
@@ -1510,6 +1499,33 @@ impl<'a> KindData<'a> {
                 },
                 [EntityData::Item(before)],
             ) => !stack.is_empty() && before == *stack,
+            (Self::ItemFrame(frame), last) => {
+                let mut old = last.iter();
+                (!frame.invisible
+                    || matches!(
+                        old.next(),
+                        Some(EntityData::SharedFlags(ENTITY_FLAG_INVISIBLE_BIT))
+                    ))
+                    && frame.custom_name.as_ref().is_none_or(|name| {
+                        matches!(old.next(), Some(EntityData::CustomName(before)) if before == name)
+                    })
+                    && (frame.direction == Direction::South
+                        || matches!(
+                            old.next(),
+                            Some(EntityData::HangingDirection(before)) if *before == frame.direction
+                        ))
+                    && (frame.item.is_empty()
+                        || matches!(
+                            old.next(),
+                            Some(EntityData::ItemFrameItem(before)) if *before == frame.item
+                        ))
+                    && (frame.rotation == 0
+                        || matches!(
+                            old.next(),
+                            Some(EntityData::ItemFrameRotation(before)) if *before == frame.rotation
+                        ))
+                    && old.next().is_none()
+            }
             (Self::ExperienceOrb { value }, []) => *value == 0,
             (Self::ExperienceOrb { value }, [EntityData::ExperienceValue(before)]) => {
                 *value != 0 && before == value

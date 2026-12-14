@@ -1112,14 +1112,14 @@ fn public_snapshots_match_the_full_table_in_uid_order() {
 }
 
 /// 就地比较（`pairing_values_unchanged`）对它认的几类和「算出来再比」逐个相同：空的和
-/// 不空的物品堆、数量和组件不同的物品堆、经验值、下落方块的起点、默认和缩短过的 TNT 引信，
+/// 不空的物品堆、数量和组件不同的物品堆、经验值、下落方块的起点、默认和缩短过的 TNT 引信、展示框非默认项的组合，
 /// 每一种都和各种上一刻的值（空的、自己的、别人的、同类不同值、多一项）比。别的类型一律
 /// 不认，照常重算。
 ///
 /// The in-place comparison agrees exactly with computing and comparing for
 /// the kinds it handles: empty and non-empty stacks, stacks differing in
 /// count or components, experience values, falling block starts, default and
-/// shortened TNT fuses, each against many previous values (empty, its own,
+/// shortened TNT fuses and frame metadata combinations, each against many previous values (empty, its own,
 /// another kind's, same kind with another value, one item too many). Other
 /// kinds are never handled.
 #[test]
@@ -1140,6 +1140,28 @@ fn in_place_pairing_comparison_agrees_with_recomputing() {
             silent: false,
         })
         .collect();
+    let frames: Vec<_> = (0..32)
+        .map(|mask| {
+            let mut frame = mc_bamboo_blocks::entity::hanging::ItemFrame::new(
+                BlockPos::new(2, 64, 3),
+                if mask & 1 == 0 {
+                    Direction::South
+                } else {
+                    Direction::West
+                },
+                true,
+            );
+            frame.invisible = mask & 2 != 0;
+            frame.custom_name =
+                (mask & 4 != 0).then(|| mc_bamboo_nbt::Tag::String("Gallery".into()));
+            if mask & 8 != 0 {
+                frame.item = stacks[4].clone();
+            }
+            frame.rotation = if mask & 16 == 0 { 0 } else { 5 };
+            frame.public()
+        })
+        .collect();
+    kinds.extend(frames.iter().map(KindData::ItemFrame));
     for value in [0, 1, 7] {
         kinds.push(KindData::ExperienceOrb { value });
     }
