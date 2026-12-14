@@ -225,14 +225,23 @@ impl LootCondition {
                 raining: optional_bool_field(map, "raining", what)?,
                 thundering: optional_bool_field(map, "thundering", what)?,
             }),
-            // `EnvironmentAttributeCheck.MAP_CODEC` 按 `attribute` 分派，`value` 用该属性
-            // 的值 codec。这里把值原样留成 JSON，求值时和世界侧给的 codec 值比较。
-            // `EnvironmentAttributeCheck.MAP_CODEC` dispatches on `attribute`; `value` uses
-            // that attribute's value codec. Keep the value as raw JSON and compare it.
-            "environment_attribute_check" => Ok(Self::EnvironmentAttributeCheck {
-                attribute: string(required(map, "attribute", what)?, "attribute")?.to_owned(),
-                value: required(map, "value", what)?.clone(),
-            }),
+            "environment_attribute_check" => {
+                let attribute = string(required(map, "attribute", what)?, "attribute")?;
+                let mut value = required(map, "value", what)?.clone();
+                if matches!(
+                    attribute.strip_prefix("minecraft:").unwrap_or(attribute),
+                    "gameplay/bed_rule" | "gameplay/straw_bed_rule"
+                ) && let Some(fields) = value.as_object_mut()
+                {
+                    for field in ["destroy_on_use", "destroy_on_leave"] {
+                        fields.entry(field).or_insert(Value::Bool(false));
+                    }
+                }
+                Ok(Self::EnvironmentAttributeCheck {
+                    attribute: attribute.to_owned(),
+                    value,
+                })
+            }
             // 官方 `loot_condition_type` 注册表的 20 种都在上面，别的名字是解码失败。
             // All 20 types of the official `loot_condition_type` registry are above; any
             // other name is a decoding failure.
@@ -418,6 +427,14 @@ impl LootCondition {
             // `EnvironmentAttributeCheck.test`: vanilla compares the attribute value for
             // equality. The attribute system lives behind `LevelView`.
             Self::EnvironmentAttributeCheck { attribute, value } => {
+                // MobSpawnSettings 沿用对象身份相等，条件单独解码出的实例不可能是世界持有的实例。
+                // MobSpawnSettings uses identity equality. The condition decodes a separate instance.
+                if matches!(
+                    attribute.as_str(),
+                    "minecraft:gameplay/natural_mob_spawns" | "gameplay/natural_mob_spawns"
+                ) {
+                    return Ok(false);
+                }
                 let origin = context.params.origin.map(|position| position.block_pos());
                 let actual = context
                     .params

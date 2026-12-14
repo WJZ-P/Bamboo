@@ -361,6 +361,7 @@ public final class LootOracle {
             }
         });
         world.level.setEnvironmentAttributes(EnvironmentAttributeSystem.builder()
+                .addConstantLayer(world.level.dimensionType().attributes())
                 .addConstantLayer(EnvironmentAttributes.CLOUD_HEIGHT, previous -> 2.5F)
                 .addConstantLayer(EnvironmentAttributes.WATER_EVAPORATES, previous -> true)
                 .build());

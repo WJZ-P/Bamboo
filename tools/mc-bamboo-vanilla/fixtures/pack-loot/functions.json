@@ -23,5 +23,9 @@
   {"name":"speed_furnace","float_provider":"minecraft:cooking/speed_default","block":"minecraft:furnace"},
   {"name":"speed_smoker","float_provider":"minecraft:cooking/speed_default","block":"minecraft:smoker"},
   {"name":"brewing_speed","float_provider":"minecraft:brewing/speed_default","block":"minecraft:brewing_stand"},
-  {"name":"missing_float","float_provider":"test:absent","block":"minecraft:furnace"}
+  {"name":"missing_float","float_provider":"test:absent","block":"minecraft:furnace"},
+  {"name":"bed_day","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/bed_rule","value":{"can_sleep":"when_dark","can_set_spawn":"always","destroy_on_use":false,"error_message":{"translate":"block.minecraft.bed.no_sleep"}}}}},
+  {"name":"bed_mismatch","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/bed_rule","value":{"can_sleep":"always","can_set_spawn":"always"}}}},
+  {"name":"straw_bed","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/straw_bed_rule","value":{"can_sleep":"when_dark","can_set_spawn":"never","destroy_on_leave":true,"error_message":{"translate":"block.minecraft.bed.no_sleep"}}}}},
+  {"name":"empty_spawns","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/natural_mob_spawns","value":{"spawns_by_category":{},"spawn_costs":{}}}}}
 ]

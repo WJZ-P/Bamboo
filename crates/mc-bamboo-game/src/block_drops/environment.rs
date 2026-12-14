@@ -4,7 +4,7 @@
 use mc_bamboo_blocks::{sky, timeline};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
-    dimension::DimensionFacts,
+    dimension::{BedRule, DimensionFacts},
     timeline::{Attribute, MOON_PHASES, Value},
 };
 use serde_json::Value as Json;
@@ -66,6 +66,32 @@ impl ChunkLevel<'_> {
             _ => Json::Bool(base),
         };
         Some(match name {
+            "gameplay/bed_rule" | "gameplay/straw_bed_rule" => {
+                let straw = name == "gameplay/straw_bed_rule";
+                timeline::bed_frame(
+                    facts,
+                    straw,
+                    || ticks,
+                    |frame| {
+                        let message = frame
+                            .message
+                            .as_deref()
+                            .and_then(crate::sleep::bed_message)
+                            .map(|message| mc_bamboo_loot::inline_to_json(message.tag(), None));
+                        bed_value(frame.rule, message)
+                    },
+                )
+                .unwrap_or_else(|| {
+                    bed_value(
+                        if straw {
+                            attrs.straw_bed_rule
+                        } else {
+                            attrs.bed_rule
+                        },
+                        None,
+                    )
+                })
+            }
             "gameplay/can_start_raid" => Json::Bool(attrs.can_start_raid),
             "gameplay/water_evaporates" => {
                 boolean(Attribute::WaterEvaporates, attrs.water_evaporates)
@@ -164,8 +190,34 @@ impl ChunkLevel<'_> {
     }
 }
 
+fn bed_value(rule: BedRule, message: Option<Json>) -> Json {
+    let mut value = serde_json::json!({
+        "can_sleep":rule.can_sleep.name(),
+        "can_set_spawn":rule.can_set_spawn.name(),
+        "destroy_on_use":rule.destroy_on_use,
+        "destroy_on_leave":rule.destroy_on_leave,
+    });
+    if let Some(message) = message.or_else(|| {
+        rule.error_message
+            .map(|key| serde_json::json!({"translate":key}))
+    }) {
+        value["error_message"] = message;
+    }
+    value
+}
+
 fn positional_default(name: &str) -> Option<Json> {
     Some(match name {
+        "gameplay/bed_rule" | "gameplay/straw_bed_rule" => {
+            let straw = name == "gameplay/straw_bed_rule";
+            serde_json::json!({
+                "can_sleep":"when_dark",
+                "can_set_spawn":if straw {"never"} else {"always"},
+                "destroy_on_use":false,
+                "destroy_on_leave":straw,
+                "error_message":{"translate":"block.minecraft.bed.no_sleep"}
+            })
+        }
         "gameplay/can_start_raid"
         | "gameplay/piglins_zombify"
         | "gameplay/can_pillager_patrol_spawn" => Json::Bool(true),
