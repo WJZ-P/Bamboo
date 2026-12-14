@@ -8,7 +8,7 @@
 //! `ChunkColumn` 里有的东西。上层可以把每个方块实体位置的额外 NBT 片段和
 //! `block_ticks` / `fluid_ticks` 列表交给 [`ChunkEncodeExtra`]，原样合并进条目。
 
-use mc_bamboo_core::{ChunkPos, sign::SignContent};
+use mc_bamboo_core::{ChunkPos, LightLayer, sign::SignContent};
 use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_data::{blocks, registries, version};
 use mc_bamboo_nbt::{Accounter, FileError, Tag, read_named, write_named};
@@ -17,7 +17,7 @@ use mc_bamboo_world::{
     LevelHeight,
     chunk::HeightmapKind,
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
-    light::{DataLayer, LAYER_BYTES},
+    light::{DataLayer, LAYER_BYTES, SectionPos},
     palette::{
         BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, first_index_out_of_range,
         packed_capacity,
@@ -368,7 +368,10 @@ fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
 }
 
 /// 一个磁盘调色板容器：`{ palette, data? }`。
-fn write_container(palette: Vec<u32>, data: Vec<u64>, biomes: bool) -> Result<Tag, ChunkNbtError> {
+fn write_container(
+    (palette, data): (Vec<u32>, Vec<u64>),
+    biomes: bool,
+) -> Result<Tag, ChunkNbtError> {
     let entries: Vec<Tag> = if biomes {
         palette
             .iter()
@@ -387,7 +390,7 @@ fn write_container(palette: Vec<u32>, data: Vec<u64>, biomes: bool) -> Result<Ta
         put(
             &mut out,
             "data",
-            Tag::LongArray(data.iter().map(|&word| word as i64).collect()),
+            Tag::LongArray(data.into_iter().map(|word| word as i64).collect()),
         );
     }
     Ok(compound(out))
@@ -713,8 +716,7 @@ fn write_block_entity(
 /// 把一个区块束编码成带名字的根标签。段的范围跟区块束的世界高度；没有天空光的维度
 /// 区块束里没有天空光，照官方 `SerializableChunkData.copyOf` 一段 `SkyLight` 都不写。
 pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag, ChunkNbtError> {
-    let parts = ChunkColumnParts::read_from(column);
-    let height = parts.height;
+    let height = column.chunk().height();
     let (min_section, max_section) = (height.min_section_y(), height.max_section_y());
     let archive = column.chunk().archive();
     let light_on = column.light_on();
@@ -736,52 +738,41 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
     for slot in 0..height.light_section_count() {
         let section_y = height.min_light_section() + slot as i32;
         let mut entry = Vec::new();
-        let block_section = (min_section..=max_section)
-            .contains(&section_y)
-            .then(|| &parts.sections[(section_y - min_section) as usize]);
-        if let Some(section) = block_section {
+        if (min_section..=max_section).contains(&section_y) {
+            let section = &column.chunk().sections()[(section_y - min_section) as usize];
             put(
                 &mut entry,
                 "block_states",
-                write_container(
-                    section.block_palette.clone(),
-                    section.block_data.clone(),
-                    false,
-                )?,
+                write_container(section.blocks().packed_for_disk(), false)?,
             );
             put(
                 &mut entry,
                 "biomes",
-                write_container(
-                    section.biome_palette.clone(),
-                    section.biome_data.clone(),
-                    true,
-                )?,
+                write_container(section.biomes().packed_for_disk(), true)?,
             );
         }
-        // 官方只在 `!DataLayer.isEmpty()` 时写：没分配数组且默认值 0 的不写。
-        for (key, layer) in [("BlockLight", 1usize), ("SkyLight", 0usize)] {
-            let Some(Some(data)) = parts.light[layer].get(slot) else {
+        let pos = SectionPos::new(extra.chunk_pos.x, section_y, extra.chunk_pos.z);
+        for (key, layer) in [
+            ("BlockLight", LightLayer::Block),
+            ("SkyLight", LightLayer::Sky),
+        ] {
+            let Some(data) = column.section(layer, pos) else {
                 continue;
             };
             // 官方 `copyOf` 跳过 `DataLayer.isEmpty()`，但 Bamboo 的 `Filled(0)`
             // 表示「这一段存着光照，全是 0」，和 `None`（没存）不同。为了原样
             // 往返，存着的层一律写成 2048 字节；官方 `parse` 读成非空 DataLayer，
             // `write()` 也会把它写回来，所以对拍仍然一致。
-            let bytes = data.bytes();
+            let bytes = data.bytes().into_owned();
             put(
                 &mut entry,
                 key,
-                Tag::ByteArray(bytes.iter().map(|&byte| byte as i8).collect()),
+                Tag::ByteArray(bytes.into_iter().map(|byte| byte as i8).collect()),
             );
         }
         // 官方 `copyOf`：有方块段、或者有光照数据时产出一项。
         // 方块段（主世界 24 个）一定写，上下多出来的光照段（主世界 -5 和 20）只有真有光照时才写。
-        if block_section.is_some()
-            || entry
-                .iter()
-                .any(|(key, _)| key == "BlockLight" || key == "SkyLight")
-        {
+        if !entry.is_empty() {
             put(&mut entry, "Y", Tag::Byte(section_y as i8));
             sections.push(compound(entry));
         }
@@ -1917,6 +1908,38 @@ mod tests {
                 assert!(field(section, "biomes").is_some());
             }
         }
+    }
+
+    #[test]
+    fn section_light_bytes_keep_layer_order_and_explicit_zeroes() {
+        let mut parts = ChunkColumnParts::read_from(&flat_column());
+        let mut sky = DataLayer::Filled(15);
+        sky.set(0, 0, 0, 3);
+        parts.light[0][1] = Some(sky);
+        parts.light[1][1] = Some(DataLayer::Filled(0));
+        let column = ChunkColumn::from_parts(parts).unwrap();
+        let root = encode(&column, &extra(ChunkPos::new(-7, 8))).unwrap();
+        let Some(Tag::List(sections)) = field(&root, "sections") else {
+            panic!("缺少区块段");
+        };
+        let section = sections
+            .iter()
+            .find(|s| field(s, "Y") == Some(&Tag::Byte((MIN_LIGHT_SECTION + 1) as i8)))
+            .unwrap();
+        let Tag::Compound(fields) = section else {
+            panic!("段不是复合标签")
+        };
+        assert_eq!(
+            fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            ["block_states", "biomes", "BlockLight", "SkyLight", "Y"]
+        );
+        assert_eq!(
+            field(section, "BlockLight"),
+            Some(&Tag::ByteArray(vec![0; LAYER_BYTES]))
+        );
+        let mut sky = vec![-1; LAYER_BYTES];
+        sky[0] = 0xf3_u8 as i8;
+        assert_eq!(field(section, "SkyLight"), Some(&Tag::ByteArray(sky)));
     }
 
     #[test]
