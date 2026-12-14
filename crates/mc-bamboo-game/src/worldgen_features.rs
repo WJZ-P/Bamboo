@@ -1141,12 +1141,36 @@ pub(crate) fn cached_generate_chunk_with_structures(
     x: i32,
     z: i32,
 ) -> Result<Arc<GeneratedChunk>, String> {
+    let beardifier = terrain_beardifier(config, x, z)?;
+    cached_terrain_with(config, x, z, beardifier.as_ref())
+}
+
+/// [`cached_generate_chunk_with_structures`] 给这一格用的 Beardifier：不开结构、超平坦
+/// 时没有。
+///
+/// The Beardifier [`cached_generate_chunk_with_structures`] uses for this cell:
+/// none without structures or in a superflat world.
+pub(crate) fn terrain_beardifier(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+) -> Result<Option<mc_bamboo_worldgen::beardifier::Beardifier>, String> {
     if !config.generate_structures || config.is_flat() {
-        return cached_generate_chunk(config, x, z);
+        return Ok(None);
     }
-    let beardifier = crate::worldgen_structures::beardifier_for(config, x, z)?;
+    crate::worldgen_structures::beardifier_for(config, x, z)
+}
+
+/// 用 [`terrain_beardifier`] 给的 Beardifier 取缓存的地形。
+/// Cached terrain with the Beardifier [`terrain_beardifier`] gave.
+pub(crate) fn cached_terrain_with(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    beardifier: Option<&mc_bamboo_worldgen::beardifier::Beardifier>,
+) -> Result<Arc<GeneratedChunk>, String> {
     match beardifier {
-        Some(beardifier) => cached_beardified_chunk(config, x, z, &beardifier),
+        Some(beardifier) => cached_beardified_chunk(config, x, z, beardifier),
         None => cached_generate_chunk(config, x, z),
     }
 }
