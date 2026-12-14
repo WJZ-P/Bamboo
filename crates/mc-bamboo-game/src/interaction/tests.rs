@@ -2525,6 +2525,50 @@ fn harvesting_honey_awards_the_original_item_once() {
 }
 
 #[test]
+fn adventure_nbt_checks_the_clicked_chest_and_its_live_items() {
+    use crate::container::{ContainerKind, entry_at};
+    use mc_bamboo_nbt::Tag;
+
+    let (mut server, client) = settled();
+    set_adventure(&mut server, &client);
+    set_block(&mut server, ABOVE, blocks::CHEST);
+    entry_at(server.region(), ABOVE, ContainerKind::Chest).slots[1] =
+        ItemStack::new(items::COAL, 2);
+    press_shift(&mut server, &client);
+    let mut expected = block_predicate(blocks::CHEST);
+    expected.nbt = Some(vec![
+        ("id".into(), Tag::String("minecraft:chest".into())),
+        ("x".into(), Tag::Int(ABOVE.x)),
+        (
+            "Items".into(),
+            Tag::List(vec![Tag::Compound(vec![(
+                "id".into(),
+                Tag::String("minecraft:diamond".into()),
+            )])]),
+        ),
+    ]);
+    let mut held = ItemStack::new(items::STONE, 1);
+    let mut bytes = Vec::new();
+    ComponentValue::CanPlaceOn(vec![expected.clone()]).write(&mut bytes);
+    held.added.push((kinds::CAN_PLACE_ON, bytes));
+    let mut bytes = Vec::new();
+    ComponentValue::CanBreak(vec![expected]).write(&mut bytes);
+    held.added.push((kinds::CAN_BREAK, bytes));
+    hold_stack(&mut server, &client, held.clone());
+    assert!(!super::adventure::can_break(server.region(), ABOVE, &held));
+    click_top(&server, &client, ABOVE, 1);
+    server.tick();
+    assert_eq!(block_at(&mut server, TWO_ABOVE), Some(blocks::AIR));
+
+    entry_at(server.region(), ABOVE, ContainerKind::Chest).slots[4] =
+        ItemStack::new(items::DIAMOND, 3);
+    assert!(super::adventure::can_break(server.region(), ABOVE, &held));
+    click_top(&server, &client, ABOVE, 2);
+    server.tick();
+    assert_eq!(block_at(&mut server, TWO_ABOVE), Some(blocks::STONE));
+}
+
+#[test]
 fn adventure_mode_places_stone_where_can_place_on_matches() {
     let (mut server, client) = settled();
     set_adventure(&mut server, &client);

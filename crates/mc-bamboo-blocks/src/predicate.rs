@@ -1,7 +1,7 @@
 //! 方块谓词，官方 `AdventureModePredicate` 和 `BlockPredicate.matches(BlockInWorld)`。
 //!
 //! `can_break` 和 `can_place_on` 组件里的每条谓词先比方块、再比方块状态属性。
-//! 带 NBT 的谓词要求方块实体，Bamboo 还读不出方块实体的 NBT，一律按不匹配算；
+//! 带 NBT 的谓词还要由调用方提供方块实体的完整数据。
 //! `components` 字段是给 `matches(ServerLevel, pos)` 用的，官方的 `BlockInWorld`
 //! 这个重载不看，这里也不看。
 //!
@@ -20,10 +20,15 @@ pub fn any_matches(predicates: &[BlockPredicate], state: BlockState) -> bool {
     predicates.iter().any(|predicate| matches(predicate, state))
 }
 
-/// 官方 `BlockPredicate.matches(BlockInWorld)`：方块、方块状态属性、方块实体 NBT。
-///
-/// 状态 ID 不在注册表里就没有方块，直接不匹配。不能当成空气，空气的方块 ID 正好是 0。
+/// 没有方块实体时的方块谓词。
+/// A block predicate for a cell without a block entity.
 pub fn matches(predicate: &BlockPredicate, state: BlockState) -> bool {
+    matches_state(predicate, state) && predicate.nbt.is_none()
+}
+
+/// 先比方块和属性。只有这一关通过后才需要读取方块实体。
+/// Test the block and properties before reading any block entity data.
+pub fn matches_state(predicate: &BlockPredicate, state: BlockState) -> bool {
     let Some(block) = block_id_of_state(state.0) else {
         return false;
     };
@@ -37,7 +42,7 @@ pub fn matches(predicate: &BlockPredicate, state: BlockState) -> bool {
     {
         return false;
     }
-    predicate.nbt.is_none()
+    true
 }
 
 /// 官方 `BlockPredicate.matchesState` 里 `state.is(blocks)` 那一半。
@@ -490,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn nbt_predicates_never_match_because_block_entities_cannot_be_read() {
+    fn nbt_predicates_require_a_block_entity_even_for_an_empty_compound() {
         assert!(!matches(
             &predicate(None, None, Some(Vec::new())),
             BlockState(blocks::STONE)

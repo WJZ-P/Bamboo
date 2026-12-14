@@ -171,7 +171,7 @@ fn block_action_restricted(region: &Region, snapshot: &Snapshot, pos: BlockPos) 
         return true;
     };
     let held = player.inventory.held(Hand::Main);
-    held.is_empty() || !adventure::can_break(held, block_state(region, pos))
+    held.is_empty() || !adventure::can_break(region, pos, held)
 }
 
 /// `ServerPlayerGameMode.handleBlockBreakAction`。四个破坏动作都从这里过。
