@@ -90,16 +90,18 @@ impl Default for Environment {
 impl Environment {
     /// 官方 `PlayerData`：Fire / Air / TicksFrozen。
     pub fn save(&self, data: &mut mc_bamboo_storage::player_data::PlayerData) {
-        data.fire = self
-            .remaining_fire_ticks
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        data.air = self.air_supply.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        // `Entity.saveWithoutId`：`putShort("Fire", (short) remainingFireTicks)`，按位截断；
+        // `Air` 由存档层写的时候截断。
+        // `Entity.saveWithoutId`: `putShort("Fire", (short) remainingFireTicks)` keeps the low
+        // bits; the storage layer narrows `Air` when it writes.
+        data.fire = self.remaining_fire_ticks as i16;
+        data.air = self.air_supply;
         data.ticks_frozen = self.ticks_frozen;
     }
 
     pub fn restore(&mut self, data: &mc_bamboo_storage::player_data::PlayerData) {
         self.remaining_fire_ticks = i32::from(data.fire);
-        self.air_supply = i32::from(data.air);
+        self.air_supply = data.air;
         self.ticks_frozen = data.ticks_frozen;
         self.in_powder_snow = false;
         self.froze_this_tick = false;

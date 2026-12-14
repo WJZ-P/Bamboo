@@ -39,7 +39,7 @@ const DEFAULT_WALK_SPEED: f32 = 0.1;
 /// 官方玩家血量（`LivingEntity` 的 `Health`）。
 const DEFAULT_HEALTH: f32 = 20.0;
 /// 官方 `Player.airSupply` 的默认值。
-const DEFAULT_AIR: i16 = 300;
+const DEFAULT_AIR: i32 = 300;
 
 /// 编解码失败的原因。输入当成不可信数据，所有分支返回 `Result`，不 panic。
 #[derive(Debug, thiserror::Error)]
@@ -72,7 +72,7 @@ pub struct PlayerData {
     pub rotation: [f32; 2],
     pub fall_distance: f64,
     pub fire: i16,
-    pub air: i16,
+    pub air: i32,
     /// `Entity.TicksFrozen`，只在大于 0 时写。
     pub ticks_frozen: i32,
     pub on_ground: bool,
@@ -380,7 +380,7 @@ impl RespawnConfig {
         let (dimension, pos) = global_pos(tag).ok()?;
         field_of(entries, "dimension")?;
         let angle = |key: &'static str, limit: f32| -> Option<f32> {
-            let value = number(field_of(entries, key)?)? as f32;
+            let value = codec_f32(field_of(entries, key)?)?;
             (-limit..=limit).contains(&value).then_some(value)
         };
         let yaw = angle("yaw", 180.0)?;
@@ -606,7 +606,9 @@ impl PlayerData {
         );
         push(&mut root, "fall_distance", zero_double(self.fall_distance));
         push(&mut root, "Fire", Tag::Short(self.fire));
-        push(&mut root, "Air", Tag::Short(self.air));
+        // `Entity.saveWithoutId`：`putShort("Air", (short) getAirSupply())`，按位截断。
+        // `Entity.saveWithoutId`: `putShort("Air", (short) getAirSupply())`, keeping the low bits.
+        push(&mut root, "Air", Tag::Short(self.air as i16));
         if self.ticks_frozen > 0 {
             push(&mut root, "TicksFrozen", Tag::Int(self.ticks_frozen));
         }
@@ -765,40 +767,47 @@ impl PlayerData {
     pub fn decode(root: &Tag) -> Result<Self, PlayerDataError> {
         let entries = compound(root, "root")?;
         let mut data = Self::default();
-        data.data_version = opt_int(entries, "DataVersion", version::DATA_VERSION)?;
+        // `get*Or` 字段照 `TagValueInput`：数值标签走 `NumericTag` 的取值（浮点先
+        // `Mth.floor`，短整数 / 字节取低位），不是数值标签按缺省。
+        // `get*Or` fields follow `TagValueInput`: a numeric tag goes through the `NumericTag`
+        // accessors (floats through `Mth.floor`, shorts and bytes keep the low bits), anything
+        // else reads as the default.
+        data.data_version = get_int_or(entries, "DataVersion", version::DATA_VERSION);
         data.uuid = uuid(entries)?;
         data.position = doubles3(entries, "Pos")?;
         data.motion = doubles3(entries, "Motion")?;
         data.rotation = floats2(entries, "Rotation")?;
-        data.fall_distance = opt_f64(entries, "fall_distance", 0.0)?;
-        data.fire = opt_short(entries, "Fire", 0)?;
-        data.air = opt_short(entries, "Air", DEFAULT_AIR)?;
-        data.ticks_frozen = opt_int(entries, "TicksFrozen", 0)?;
-        data.on_ground = opt_bool(entries, "OnGround", false)?;
-        data.invulnerable = opt_bool(entries, "Invulnerable", false)?;
-        data.portal_cooldown = opt_int(entries, "PortalCooldown", 0)?;
+        data.fall_distance = get_double_or(entries, "fall_distance", 0.0);
+        data.fire = get_short_or(entries, "Fire", 0);
+        // `Entity.load` 用 `getIntOr("Air", getMaxAirSupply())` 读，写的时候才截成 short。
+        // `Entity.load` reads `getIntOr("Air", getMaxAirSupply())`; only the save narrows it.
+        data.air = get_int_or(entries, "Air", DEFAULT_AIR);
+        data.ticks_frozen = get_int_or(entries, "TicksFrozen", 0);
+        data.on_ground = get_boolean_or(entries, "OnGround", false);
+        data.invulnerable = get_boolean_or(entries, "Invulnerable", false);
+        data.portal_cooldown = get_int_or(entries, "PortalCooldown", 0);
         data.tags = decode_tags(field_of(entries, "Tags"));
-        data.health = opt_f32(entries, "Health", DEFAULT_HEALTH)?;
-        data.hurt_time = opt_short(entries, "HurtTime", 0)?;
-        data.death_time = opt_short(entries, "DeathTime", 0)?;
-        data.absorption = opt_f32(entries, "AbsorptionAmount", 0.0)?;
-        data.fall_flying = opt_bool(entries, "FallFlying", false)?;
-        data.selected_item_slot = opt_int(entries, "SelectedItemSlot", 0)?;
-        data.sleep_timer = opt_short(entries, "SleepTimer", 0)?;
+        data.health = get_float_or(entries, "Health", DEFAULT_HEALTH);
+        data.hurt_time = get_short_or(entries, "HurtTime", 0);
+        data.death_time = get_short_or(entries, "DeathTime", 0);
+        data.absorption = get_float_or(entries, "AbsorptionAmount", 0.0);
+        data.fall_flying = get_boolean_or(entries, "FallFlying", false);
+        data.selected_item_slot = get_int_or(entries, "SelectedItemSlot", 0);
+        data.sleep_timer = get_short_or(entries, "SleepTimer", 0);
         data.sleeping_pos = block_pos(field_of(entries, "sleeping_pos"), "sleeping_pos").ok();
-        data.xp_p = opt_f32(entries, "XpP", 0.0)?;
-        data.xp_level = opt_int(entries, "XpLevel", 0)?;
-        data.xp_total = opt_int(entries, "XpTotal", 0)?;
-        data.xp_seed = opt_int(entries, "XpSeed", data.xp_seed)?;
-        data.score = opt_int(entries, "Score", DEFAULT_SCORE)?;
+        data.xp_p = get_float_or(entries, "XpP", 0.0);
+        data.xp_level = get_int_or(entries, "XpLevel", 0);
+        data.xp_total = get_int_or(entries, "XpTotal", 0);
+        data.xp_seed = get_int_or(entries, "XpSeed", data.xp_seed);
+        data.score = get_int_or(entries, "Score", DEFAULT_SCORE);
         data.last_death_location = match field_of(entries, "LastDeathLocation") {
             Some(tag) => Some(global_pos(tag)?),
             None => None,
         };
-        data.food_level = opt_int(entries, "foodLevel", DEFAULT_FOOD_LEVEL)?;
-        data.food_tick_timer = opt_int(entries, "foodTickTimer", 0)?;
-        data.food_saturation = opt_f32(entries, "foodSaturationLevel", 5.0)?;
-        data.food_exhaustion = opt_f32(entries, "foodExhaustionLevel", 0.0)?;
+        data.food_level = get_int_or(entries, "foodLevel", DEFAULT_FOOD_LEVEL);
+        data.food_tick_timer = get_int_or(entries, "foodTickTimer", 0);
+        data.food_saturation = get_float_or(entries, "foodSaturationLevel", 5.0);
+        data.food_exhaustion = get_float_or(entries, "foodExhaustionLevel", 0.0);
         data.attributes = field_of(entries, "attributes").cloned();
         if let Some(Tag::List(items)) = field_of(entries, "post_effects") {
             data.post_effects = items
@@ -834,7 +843,7 @@ impl PlayerData {
             Some(Tag::Long(value)) => Some(*value as i32),
             tag => tag.and_then(number).map(|value| value as i32),
         };
-        data.seen_credits = opt_bool(entries, "seenCredits", false)?;
+        data.seen_credits = get_boolean_or(entries, "seenCredits", false);
         data.entered_nether_pos = match field_of(entries, "entered_nether_pos") {
             Some(_) => doubles3(entries, "entered_nether_pos").ok(),
             None => None,
@@ -847,7 +856,7 @@ impl PlayerData {
             _ => None,
         };
         data.spawn_extra_particles_on_fall =
-            opt_bool(entries, "spawn_extra_particles_on_fall", false)?;
+            get_boolean_or(entries, "spawn_extra_particles_on_fall", false);
         data.warden_spawn_tracker =
             decode_warden_spawn_tracker(field_of(entries, "warden_spawn_tracker"));
         if let Some(tag) = field_of(entries, "abilities") {
@@ -1116,6 +1125,11 @@ fn as_int(tag: &Tag, name: &'static str) -> Result<i32, PlayerDataError> {
     }
 }
 
+/// codec 读的 int（`Codec.INT` 经 `NbtOps`，装箱后 `Number.intValue()`）：浮点截断，
+/// 不是数字报错。
+///
+/// An int read through a codec (`Codec.INT` via `NbtOps`, the boxed `Number.intValue()`):
+/// floating point truncates, anything but a number is an error.
 fn opt_int(
     entries: &[(String, Tag)],
     key: &'static str,
@@ -1127,17 +1141,82 @@ fn opt_int(
     }
 }
 
-fn opt_short(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: i16,
-) -> Result<i16, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag)
-            .map(|value| value as i16)
-            .ok_or_else(|| bad(key, "expected a number")),
-        None => Ok(default),
-    }
+/// 官方 `NumericTag.intValue()`：字节、短整数、整数照原值，长整数取低 32 位，
+/// 浮点数 `Mth.floor` 后饱和成 int（NaN 得 0）。
+///
+/// Official `NumericTag.intValue()`: bytes, shorts and ints as they are, a long keeps its low
+/// 32 bits, floating point goes through `Mth.floor` and saturates to an int (NaN gives 0).
+fn numeric_int(tag: &Tag) -> Option<i32> {
+    Some(match tag {
+        Tag::Byte(v) => i32::from(*v),
+        Tag::Short(v) => i32::from(*v),
+        Tag::Int(v) => *v,
+        Tag::Long(v) => *v as i32,
+        Tag::Float(v) => f64::from(*v).floor() as i32,
+        Tag::Double(v) => v.floor() as i32,
+        _ => return None,
+    })
+}
+
+/// 官方 `NumericTag.floatValue()`：长整数直接转 float（不经 double），双精度舍入成 float。
+///
+/// Official `NumericTag.floatValue()`: a long converts to float directly (not through
+/// double), a double rounds to float.
+fn numeric_float(tag: &Tag) -> Option<f32> {
+    Some(match tag {
+        Tag::Byte(v) => f32::from(*v),
+        Tag::Short(v) => f32::from(*v),
+        Tag::Int(v) => *v as f32,
+        Tag::Long(v) => *v as f32,
+        Tag::Float(v) => *v,
+        Tag::Double(v) => *v as f32,
+        _ => return None,
+    })
+}
+
+/// `TagValueInput.getIntOr`：不是数值标签就用缺省值。
+/// `TagValueInput.getIntOr`: anything but a numeric tag reads as the default.
+fn get_int_or(entries: &[(String, Tag)], key: &str, default: i32) -> i32 {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .unwrap_or(default)
+}
+
+/// `TagValueInput.getShortOr`：`NumericTag.shortValue()`，即 `intValue()` 的低 16 位。
+/// `TagValueInput.getShortOr`: `NumericTag.shortValue()`, the low 16 bits of `intValue()`.
+fn get_short_or(entries: &[(String, Tag)], key: &str, default: i16) -> i16 {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .map_or(default, |value| value as i16)
+}
+
+/// `TagValueInput.getBooleanOr`：`NumericTag.byteValue() != 0`，只看 `intValue()` 的低 8 位。
+/// `TagValueInput.getBooleanOr`: `NumericTag.byteValue() != 0`, only the low 8 bits of
+/// `intValue()` count.
+fn get_boolean_or(entries: &[(String, Tag)], key: &str, default: bool) -> bool {
+    field_of(entries, key)
+        .and_then(numeric_int)
+        .map_or(default, |value| value as i8 != 0)
+}
+
+/// `TagValueInput.getFloatOr`。 / `TagValueInput.getFloatOr`.
+fn get_float_or(entries: &[(String, Tag)], key: &str, default: f32) -> f32 {
+    field_of(entries, key)
+        .and_then(numeric_float)
+        .unwrap_or(default)
+}
+
+/// `TagValueInput.getDoubleOr`。 / `TagValueInput.getDoubleOr`.
+fn get_double_or(entries: &[(String, Tag)], key: &str, default: f64) -> f64 {
+    field_of(entries, key).and_then(number).unwrap_or(default)
+}
+
+/// `Codec.FLOAT` 经 `NbtOps.getNumberValue`：装箱后 `Number.floatValue()`，长整数直接转 float。
+///
+/// `Codec.FLOAT` through `NbtOps.getNumberValue`: the boxed `Number.floatValue()`, a long
+/// converting to float directly.
+fn codec_f32(tag: &Tag) -> Option<f32> {
+    numeric_float(tag)
 }
 
 fn opt_f32(
@@ -1146,24 +1225,15 @@ fn opt_f32(
     default: f32,
 ) -> Result<f32, PlayerDataError> {
     match field_of(entries, key) {
-        Some(tag) => number(tag)
-            .map(|value| value as f32)
-            .ok_or_else(|| bad(key, "expected a number")),
+        Some(tag) => codec_f32(tag).ok_or_else(|| bad(key, "expected a number")),
         None => Ok(default),
     }
 }
 
-fn opt_f64(
-    entries: &[(String, Tag)],
-    key: &'static str,
-    default: f64,
-) -> Result<f64, PlayerDataError> {
-    match field_of(entries, key) {
-        Some(tag) => number(tag).ok_or_else(|| bad(key, "expected a number")),
-        None => Ok(default),
-    }
-}
-
+/// codec 读的布尔（`Codec.BOOL` 经 `NbtOps.getBooleanValue`）：数值不等于 0 就是真。
+///
+/// A boolean read through a codec (`Codec.BOOL` via `NbtOps.getBooleanValue`): any nonzero
+/// number is true.
 fn opt_bool(
     entries: &[(String, Tag)],
     key: &'static str,
@@ -1213,29 +1283,37 @@ fn doubles3(entries: &[(String, Tag)], key: &'static str) -> Result<[f64; 3], Pl
 }
 
 fn floats2(entries: &[(String, Tag)], key: &'static str) -> Result<[f32; 2], PlayerDataError> {
-    let values = numeric_list(entries, key)?;
+    let values = numeric_tags(entries, key)?;
     if values.len() != 2 {
         return Err(bad(key, "expected 2 floats"));
     }
-    Ok([values[0] as f32, values[1] as f32])
+    let float = |tag: &Tag| codec_f32(tag).ok_or_else(|| bad(key, "expected a number"));
+    Ok([float(&values[0])?, float(&values[1])?])
 }
 
 fn numeric_list(entries: &[(String, Tag)], key: &'static str) -> Result<Vec<f64>, PlayerDataError> {
+    numeric_tags(entries, key)?
+        .iter()
+        .map(|tag| number(tag).ok_or_else(|| bad(key, "expected a number")))
+        .collect()
+}
+
+/// `NbtOps` 的列表视图：列表原样，三种数字数组逐个展开；缺键时是全 0 的默认长度。
+///
+/// The `NbtOps` list view: a list as is, the three numeric arrays element by element; a
+/// missing key gives zeros of the default length.
+fn numeric_tags(entries: &[(String, Tag)], key: &'static str) -> Result<Vec<Tag>, PlayerDataError> {
     let default_len = if key == "Rotation" { 2 } else { 3 };
     let Some(tag) = field_of(entries, key) else {
-        return Ok(vec![0.0; default_len]);
+        return Ok(vec![Tag::Double(0.0); default_len]);
     };
-    let values: Vec<Tag> = match tag {
+    Ok(match tag {
         Tag::List(values) => values.clone(),
         Tag::ByteArray(values) => values.iter().map(|v| Tag::Byte(*v)).collect(),
         Tag::IntArray(values) => values.iter().map(|v| Tag::Int(*v)).collect(),
         Tag::LongArray(values) => values.iter().map(|v| Tag::Long(*v)).collect(),
         _ => return Err(bad(key, "expected a list of numbers")),
-    };
-    values
-        .iter()
-        .map(|tag| number(tag).ok_or_else(|| bad(key, "expected a number")))
-        .collect()
+    })
 }
 
 /// 从游戏层的公开值造一份玩家存档（只是转换函数，不接进进服 / 离服流程）。
@@ -1570,6 +1648,45 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// `get*Or` 字段照 `NumericTag`：浮点先 `Mth.floor`，short / byte 取低位，`Air` 读成 int、
+    /// 写的时候才截成 short；不是数值标签按缺省，不让整份存档读失败。
+    ///
+    /// `get*Or` fields follow `NumericTag`: floats through `Mth.floor`, shorts and bytes keep
+    /// the low bits, `Air` reads as an int and is narrowed only when written; a non-numeric tag
+    /// reads as the default instead of failing the whole file.
+    #[test]
+    fn get_or_fields_follow_numeric_tag_narrowing() {
+        let root = Tag::Compound(vec![
+            ("Fire".into(), Tag::Int(40_000)),
+            ("Air".into(), Tag::Int(70_000)),
+            ("HurtTime".into(), Tag::Float(-0.5)),
+            ("SleepTimer".into(), Tag::Long(65_537)),
+            ("OnGround".into(), Tag::Int(256)),
+            ("FallFlying".into(), Tag::Double(-0.25)),
+            ("TicksFrozen".into(), Tag::Double(-2.5)),
+            ("XpP".into(), Tag::Long((1_i64 << 60) + (1_i64 << 36) + 1)),
+            ("Health".into(), Tag::String("5".into())),
+        ]);
+        let data = PlayerData::decode(&root).unwrap();
+        assert_eq!(data.fire, -25_536);
+        assert_eq!(data.air, 70_000);
+        assert_eq!(data.hurt_time, -1);
+        assert_eq!(data.sleep_timer, 1);
+        assert!(!data.on_ground);
+        assert!(data.fall_flying);
+        assert_eq!(data.ticks_frozen, -3);
+        assert_eq!(data.xp_p, ((1_i64 << 60) + (1_i64 << 37)) as f32);
+        assert_eq!(data.health, DEFAULT_HEALTH);
+        let Tag::Compound(written) = data.encode() else {
+            panic!("player data encodes to a compound");
+        };
+        assert!(
+            written
+                .iter()
+                .any(|(key, value)| key == "Air" && *value == Tag::Short(4_464))
+        );
     }
 
     #[test]

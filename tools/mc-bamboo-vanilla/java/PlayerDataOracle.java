@@ -505,7 +505,9 @@ public final class PlayerDataOracle {
                     .orElse(new ListTag())));
             fields.addProperty("fall_distance", input.getDoubleOr("fall_distance", 0.0));
             fields.addProperty("fire", input.getShortOr("Fire", (short) 0));
-            fields.addProperty("air", input.getShortOr("Air", (short) 300));
+            // `Entity.load` 用 `getIntOr("Air", getMaxAirSupply())` 读。
+            // `Entity.load` reads `getIntOr("Air", getMaxAirSupply())`.
+            fields.addProperty("air", input.getIntOr("Air", 300));
             fields.addProperty("ticks_frozen", input.getIntOr("TicksFrozen", 0));
             fields.addProperty("on_ground", input.getBooleanOr("OnGround", false));
             fields.addProperty("invulnerable", input.getBooleanOr("Invulnerable", false));
@@ -642,7 +644,7 @@ public final class PlayerDataOracle {
                     input.read("Rotation", net.minecraft.world.phys.Vec2.CODEC).orElse(new net.minecraft.world.phys.Vec2(0, 0)));
             tag.putDouble("fall_distance", input.getDoubleOr("fall_distance", 0.0));
             tag.putShort("Fire", (short) input.getShortOr("Fire", (short) 0));
-            tag.putShort("Air", (short) input.getShortOr("Air", (short) 300));
+            tag.putShort("Air", (short) input.getIntOr("Air", 300));
             int frozen = input.getIntOr("TicksFrozen", 0);
             if (frozen > 0) tag.putInt("TicksFrozen", frozen);
             tag.putBoolean("OnGround", input.getBooleanOr("OnGround", false));

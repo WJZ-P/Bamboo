@@ -535,6 +535,119 @@ fn run_cases(
         );
     }
 
+    // 坏的 `get*Or` 字段：官方 `TagValueInput` 用 `NumericTag` 的取值（浮点先 `Mth.floor`，
+    // short / byte 取低位，长整数直接转 float），不是数值标签按缺省。换掉一个键，比官方和
+    // Bamboo 读出来的这一个字段。
+    // Malformed `get*Or` fields: official `TagValueInput` goes through the `NumericTag`
+    // accessors (floats through `Mth.floor`, shorts and bytes keep the low bits, a long
+    // converts to float directly), and anything but a numeric tag reads as the default.
+    // Replace one key and compare that field as read by vanilla and by Bamboo.
+    let numeric_cases: [(&str, &str, Tag); 19] = [
+        ("Fire", "fire", Tag::Int(40_000)),
+        ("Fire", "fire", Tag::Float(-0.5)),
+        ("Fire", "fire", Tag::String("5".to_owned())),
+        ("Air", "air", Tag::Int(70_000)),
+        ("Air", "air", Tag::Long((1_i64 << 32) + 5)),
+        ("Air", "air", Tag::Double(-1e20)),
+        ("HurtTime", "hurt_time", Tag::Double(1e9)),
+        ("DeathTime", "death_time", Tag::Long(-70_000)),
+        ("SleepTimer", "sleep_timer", Tag::Int(65_537)),
+        ("OnGround", "on_ground", Tag::Int(256)),
+        ("FallFlying", "fall_flying", Tag::Float(0.5)),
+        ("Invulnerable", "invulnerable", Tag::Short(512)),
+        ("seenCredits", "seen_credits", Tag::Double(f64::NAN)),
+        (
+            "spawn_extra_particles_on_fall",
+            "spawn_extra_particles_on_fall",
+            Tag::Double(-0.25),
+        ),
+        ("TicksFrozen", "ticks_frozen", Tag::Float(-0.5)),
+        ("XpLevel", "xp_level", Tag::Double(-2.5)),
+        ("XpP", "xp_p", Tag::Long((1_i64 << 60) + (1_i64 << 36) + 1)),
+        ("Health", "health", Tag::String("20".to_owned())),
+        ("foodLevel", "food_level", Tag::Float(-0.01)),
+    ];
+    for (key, field_name, value) in numeric_cases {
+        let label = format!("{key} = {value:?}");
+        let Tag::Compound(mut root) = game_written(&PlayerData::default()).encode() else {
+            return Err("player data does not encode to a compound".into());
+        };
+        root.retain(|(own, _)| own != key);
+        root.push((key.to_owned(), value));
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "",
+            &Tag::Compound(root),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        let official = answer
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.get(field_name))
+            .cloned()
+            .unwrap_or(Value::Null);
+        report.cases += 1;
+        let read = match PlayerData::from_gzip(&bytes) {
+            Ok(read) => read,
+            Err(error) => {
+                report.check(
+                    false,
+                    format!("malformed {label}: official {official}, bamboo error {error}"),
+                );
+                continue;
+            }
+        };
+        // 浮点字段按 float 的原始位比。 / Float fields compare by raw float bits.
+        let float_bits = |value: &Value| value.as_f64().map(|value| (value as f32).to_bits());
+        let same = match field_name {
+            "fire" => official.as_i64() == Some(i64::from(read.fire)),
+            "air" => official.as_i64() == Some(i64::from(read.air)),
+            "hurt_time" => official.as_i64() == Some(i64::from(read.hurt_time)),
+            "death_time" => official.as_i64() == Some(i64::from(read.death_time)),
+            "sleep_timer" => official.as_i64() == Some(i64::from(read.sleep_timer)),
+            "ticks_frozen" => official.as_i64() == Some(i64::from(read.ticks_frozen)),
+            "xp_level" => official.as_i64() == Some(i64::from(read.xp_level)),
+            "food_level" => official.as_i64() == Some(i64::from(read.food_level)),
+            "on_ground" => official.as_bool() == Some(read.on_ground),
+            "fall_flying" => official.as_bool() == Some(read.fall_flying),
+            "invulnerable" => official.as_bool() == Some(read.invulnerable),
+            "seen_credits" => official.as_bool() == Some(read.seen_credits),
+            "spawn_extra_particles_on_fall" => {
+                official.as_bool() == Some(read.spawn_extra_particles_on_fall)
+            }
+            "xp_p" => float_bits(&official) == Some(read.xp_p.to_bits()),
+            "health" => float_bits(&official) == Some(read.health.to_bits()),
+            _ => false,
+        };
+        let bamboo = match field_name {
+            "fire" => json!(read.fire),
+            "air" => json!(read.air),
+            "hurt_time" => json!(read.hurt_time),
+            "death_time" => json!(read.death_time),
+            "sleep_timer" => json!(read.sleep_timer),
+            "ticks_frozen" => json!(read.ticks_frozen),
+            "xp_level" => json!(read.xp_level),
+            "food_level" => json!(read.food_level),
+            "on_ground" => json!(read.on_ground),
+            "fall_flying" => json!(read.fall_flying),
+            "invulnerable" => json!(read.invulnerable),
+            "seen_credits" => json!(read.seen_credits),
+            "spawn_extra_particles_on_fall" => json!(read.spawn_extra_particles_on_fall),
+            "xp_p" => json!(read.xp_p),
+            "health" => json!(read.health),
+            _ => Value::Null,
+        };
+        report.check(
+            same,
+            format!("malformed {label}: official {official}, bamboo {bamboo}"),
+        );
+    }
+
     // 3a. 生命 / 饥饿的运行时存档往返：正式的 `runtime_player_data` →
     // `restore_inventory`，逐字段按原始位比较，不另写一份转换逻辑。
     #[allow(

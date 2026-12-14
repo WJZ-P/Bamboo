@@ -337,6 +337,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   栅栏回执才报告成功或失败（比官方同步保存晚，
   但世界线程不等待 IO）；`/save-all` 和匀速保存都用 `BorrowedParts` 从 `&Region` 只读拍快照，
   **不取出/放回盒子、不算完待算光照、不动区块包缓存、不改运行态表的顺序和版本号**。
+- 玩家文件里用 `get*Or` 读的数值字段（`Fire`、`Air`、`HurtTime`、`DeathTime`、`SleepTimer`、
+  `OnGround`、`FallFlying`、`XpP`、`Health`、饥饿等）照官方 `TagValueInput` 走 `NumericTag` 的取值：
+  浮点数先 `Mth.floor`，short / byte 取低位（不饱和），长整数直接转 float；不是数值标签按缺省，
+  不会让整份文件读失败。`Air` 照 `Entity.load` 按 int 读，写的时候才截成 short。
+  `mc-bamboo-vanilla player-data` 有 19 个换掉单个键的坏数值用例，和官方读出的字段逐个比。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
   世界随机源 / 随机序列、计分板 / 队伍 / Boss 栏也不存档（沿用原有限制）。
 
