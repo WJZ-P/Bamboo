@@ -870,33 +870,18 @@ fn visit_block_collisions_impl<B, P, S>(
                     // Full cubes use the same Aabb check as `is_unit_cube`;
                     // single boxes keep `joinIsNotEmpty`, whose 1e-7 coordinate
                     // merging cannot be replaced by a bare Aabb intersection.
-                    let matched = match kind {
-                        CollisionShapeKind::FullBlock => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ if shape::is_unit_cube(&boxes) => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ => {
-                            let at_position = shape::moved(&boxes, x_origin, y_origin, z_origin);
-                            shape::join_is_not_empty(&at_position, &[box_], shape::BooleanOp::And)
-                        }
+                    let unit = shape::is_unit_cube(&boxes);
+                    let mut moved = boxes.into_owned();
+                    for bounds in &mut moved {
+                        *bounds = bounds.moved(x_origin, y_origin, z_origin);
+                    }
+                    let matched = if unit {
+                        box_.intersects(moved[0])
+                    } else {
+                        shape::join_is_not_empty(&moved, &[box_], shape::BooleanOp::And)
                     };
                     if matched {
-                        visit(
-                            pos,
-                            Cow::Owned(shape::moved(&boxes, x_origin, y_origin, z_origin)),
-                        );
+                        visit(pos, Cow::Owned(moved));
                     }
                 }
             }
@@ -8864,6 +8849,27 @@ mod tests {
             level.random.source().next_double().to_bits()
         );
     }
+    #[test]
+    fn collision_scan_returns_every_box_in_world_coordinates() {
+        use mc_bamboo_data::blocks;
+        let pos = BlockPos::new(-5, 71, 8);
+        for state in [blocks::OAK_SLAB, blocks::HOPPER, blocks::OAK_FENCE] {
+            let context = CollisionContext::Empty;
+            let boxes = shape::collision_boxes(BlockState(state), pos, context);
+            let expected = shape::moved(&boxes, -5.0, 71.0, 8.0);
+            let actual = collect_block_collisions(
+                shape::Aabb::new(-5.0, 71.0, 8.0, -4.0, 72.0, 9.0),
+                context,
+                CollisionBlocks {
+                    block_at: |at| BlockState(if at == pos { state } else { blocks::AIR }),
+                    piston_at: |_| None,
+                    shulker_at: |_| None,
+                },
+            );
+            assert_eq!(actual, [(pos, expected)]);
+        }
+    }
+
     /// 快路径和逐格通用路径逐位相同；故意改坏分类表会产生差异。
     #[test]
     fn collision_shape_fast_paths_match_the_generic_scan() {

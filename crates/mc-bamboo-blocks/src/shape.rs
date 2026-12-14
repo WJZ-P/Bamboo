@@ -463,6 +463,9 @@ const fn stretched(bounds: Aabb, axis: Axis) -> Aabb {
 // A query box meets a cell of a given box iff each axis has a common midpoint.
 // Even rejected boxes contribute coordinates to the shared epsilon grid.
 fn intersects_box(shape: &[Aabb], query: Aabb) -> bool {
+    if !shape.iter().any(|&bounds| query.intersects(bounds)) {
+        return false;
+    }
     let mut candidates = u16::MAX;
     for axis in [Axis::X, Axis::Y, Axis::Z] {
         let mut pairs = [[0.0; 2]; u16::BITS as usize + 1];
