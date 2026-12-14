@@ -352,8 +352,88 @@ pub fn update_shape_at_edge(
         random: LevelRandom::new(0),
         writes: Vec::new(),
     };
-    // `DiscreteVoxelShape.forAllFaces`：三个轴各扫一遍。
-    // `DiscreteVoxelShape.forAllFaces`: one sweep per axis.
+    let cells = ShapeCells::new(shape, min, size);
+    let filled = |cell: Pos| match &cells {
+        Some(cells) => cells.contains(cell),
+        None => shape.contains(&cell),
+    };
+    for_all_faces(filled, min, size, |cell, direction| {
+        if !level.world.live_update_face(cell, direction) {
+            update_face(&mut level, cell, direction);
+        }
+    });
+    level.writes
+}
+
+/// 形状落在包围盒里的那部分，一格一个标记。扫面时每一格要问三遍「在不在形状里」，
+/// 查这张表比查哈希集合便宜。
+///
+/// The part of a shape inside its bounding box, one flag per cell. The face sweeps
+/// ask three times per cell whether it belongs to the shape, and this table is
+/// cheaper to ask than the hash set.
+struct ShapeCells {
+    filled: Vec<bool>,
+    min: Pos,
+    size: [i32; 3],
+}
+
+impl ShapeCells {
+    /// 包围盒大到这么多格以上就不建表，直接查集合。
+    /// Boxes above this many cells get no table and query the set instead.
+    const MAX_CELLS: usize = 1 << 22;
+
+    fn new(shape: &HashSet<Pos>, min: Pos, size: [i32; 3]) -> Option<Self> {
+        let volume = size.iter().try_fold(1_usize, |volume, &side| {
+            volume.checked_mul(usize::try_from(side).ok()?)
+        })?;
+        if volume > Self::MAX_CELLS {
+            return None;
+        }
+        let mut cells = Self {
+            filled: vec![false; volume],
+            min,
+            size,
+        };
+        for &cell in shape {
+            if let Some(index) = cells.index(cell) {
+                cells.filled[index] = true;
+            }
+        }
+        Some(cells)
+    }
+
+    /// 包围盒外的格子没有下标。
+    /// Cells outside the box have no index.
+    fn index(&self, cell: Pos) -> Option<usize> {
+        let along = |value: i32, min: i32, size: i32| {
+            let offset = i64::from(value) - i64::from(min);
+            (0..i64::from(size))
+                .contains(&offset)
+                .then_some(offset as usize)
+        };
+        let x = along(cell.0, self.min.0, self.size[0])?;
+        let y = along(cell.1, self.min.1, self.size[1])?;
+        let z = along(cell.2, self.min.2, self.size[2])?;
+        Some((x * self.size[1] as usize + y) * self.size[2] as usize + z)
+    }
+
+    fn contains(&self, cell: Pos) -> bool {
+        self.index(cell).is_some_and(|index| self.filled[index])
+    }
+}
+
+/// `DiscreteVoxelShape.forAllFaces`：三个轴各扫一遍，形状的每个外表面按官方的先后
+/// 报给 `face`（表面所在的那一格和朝外的方向）。`filled` 只会被问到包围盒里的格子。
+///
+/// `DiscreteVoxelShape.forAllFaces`: one sweep per axis, reporting every outer face
+/// of the shape to `face` in the official order (the cell owning the face and the
+/// outward direction). `filled` is only asked about cells inside the box.
+fn for_all_faces(
+    filled: impl Fn(Pos) -> bool,
+    min: Pos,
+    size: [i32; 3],
+    mut face: impl FnMut(Pos, Direction),
+) {
     for cycle in [AxisCycle::None, AxisCycle::Forward, AxisCycle::Backward] {
         let inverse = cycle.inverse();
         let c_axis = inverse.axis(2);
@@ -371,19 +451,18 @@ pub fn update_shape_at_edge(
                         let (x, y, z) = inverse.coords((a, b, c));
                         (min.0 + x, min.1 + y, min.2 + z)
                     };
-                    let full = c != c_size && shape.contains(&cell(c));
-                    if !last_full && full && !level.world.live_update_face(cell(c), negative) {
-                        update_face(&mut level, cell(c), negative);
+                    let full = c != c_size && filled(cell(c));
+                    if !last_full && full {
+                        face(cell(c), negative);
                     }
-                    if last_full && !full && !level.world.live_update_face(cell(c - 1), positive) {
-                        update_face(&mut level, cell(c - 1), positive);
+                    if last_full && !full {
+                        face(cell(c - 1), positive);
                     }
                     last_full = full;
                 }
             }
         }
     }
-    level.writes
 }
 
 /// `updateShapeAtEdge` 里对一个面的处理：先更新形状内的这一格，再更新面对面的邻居。
@@ -454,6 +533,53 @@ mod tests {
         fn max_y(&self) -> i32 {
             319
         }
+    }
+
+    /// 查表和查集合报出同样的表面、同样的先后；形状里有包围盒外的格子也一样。
+    /// The table and the set report the same faces in the same order, also when
+    /// the shape has cells outside the box.
+    #[test]
+    fn the_cell_table_reports_the_faces_of_the_set() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: i32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as i32
+        };
+        let mut reported = 0;
+        for round in 0..400 {
+            let min = (next(40) - 20, next(40) - 20, next(40) - 20);
+            let size = [1 + next(7), 1 + next(9), 1 + next(5)];
+            let mut shape = HashSet::new();
+            for _ in 0..next(size[0] * size[1] * size[2] + 8) {
+                // 各轴多取两格，让一部分格子落在包围盒外。
+                // Two extra cells per axis put some of them outside the box.
+                shape.insert((
+                    min.0 - 1 + next(size[0] + 2),
+                    min.1 - 1 + next(size[1] + 2),
+                    min.2 - 1 + next(size[2] + 2),
+                ));
+            }
+            let cells = ShapeCells::new(&shape, min, size).expect("small box");
+            let faces = |filled: &dyn Fn(Pos) -> bool| {
+                let mut faces = Vec::new();
+                for_all_faces(filled, min, size, |cell, direction| {
+                    faces.push((cell, direction));
+                });
+                faces
+            };
+            let from_table = faces(&|cell| cells.contains(cell));
+            let from_set = faces(&|cell| shape.contains(&cell));
+            assert_eq!(from_table, from_set, "round {round}: {min:?} {size:?}");
+            reported += from_table.len();
+        }
+        assert!(reported > 10_000, "{reported}");
+        // 尺寸不是正数、或者大到不建表时没有表，调用方改查集合。
+        // No table for a non-positive size or a box too large; callers ask the set.
+        assert!(ShapeCells::new(&HashSet::new(), (0, 0, 0), [0, 4, 4]).is_some());
+        assert!(ShapeCells::new(&HashSet::new(), (0, 0, 0), [-1, 4, 4]).is_none());
+        assert!(ShapeCells::new(&HashSet::new(), (0, 0, 0), [1 << 12, 1 << 12, 2]).is_none());
     }
 
     #[test]
