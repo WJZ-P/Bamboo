@@ -2749,3 +2749,79 @@ fn contested_boarding_follows_the_precise_tick_order() {
         assert_eq!(parallel, precise, "threads={threads}");
     }
 }
+
+/// 两头互为伴侣的牛同一刻攒满繁殖时间。精确驱动按 uid 升序 tick：先轮到的那头生小牛、当场
+/// 清掉伴侣的恋爱，伴侣随后 `canContinueToUse` 失败，只生一只。并行驱动两头都按刻初快照
+/// 生了一次；落地按 uid 升序，先落地的那次生，后落地的发现双方本刻已经繁殖过，撤回。两种
+/// 驱动和 1、2、4、7 线程都只多出一头小牛。
+///
+/// Two cows courting each other finish their breeding time in the same tick. The precise
+/// driver ticks by ascending uid: the first cow breeds and clears its partner's love at
+/// once, so the partner's `canContinueToUse` fails and one calf is born. On the parallel
+/// driver both bred from the tick-start snapshot; landing in uid order, the first breeds and
+/// the second finds the pair already bred this tick and withdraws. Every driver and thread
+/// count ends with one calf.
+#[test]
+fn mutual_breeding_produces_one_calf_in_both_drivers() {
+    use crate::entity::mob::MobType;
+
+    fn setup(level: &mut TestLevel) {
+        for x in -8..=8 {
+            for z in -8..=8 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        for x in [-0.5, 1.5] {
+            // 中间隔一只不动的蝙蝠，两头牛的 uid 同奇偶，目标隔刻跑在同一拍上。
+            // A still bat between them gives both cows uids of the same parity, so their
+            // every-other-tick goals run on the same tick.
+            if x > 0.0 {
+                let bat = world
+                    .spawn_entity(Entity::by_mob_type(MobType::Bat, Vec3::new(6.5, 66.0, 6.5)));
+                world.with_entity_mut(bat, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.no_ai = true);
+                });
+            }
+            let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, 0.5)));
+            world.with_entity_mut(id, &mut |entity| {
+                entity.with_mob(|_, mob| mob.in_love = 600);
+            });
+        }
+    }
+    fn calves(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::Cow && mob.age < 0)
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    for _ in 0..80 {
+        World::new(&mut precise_level, &mut ticks).tick_entities();
+    }
+    let precise = World::new(&mut precise_level, &mut ticks).live_entities();
+    assert_eq!(calves(&precise), 1, "precise");
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("breeding", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let blocks = flat_blocks();
+        for _ in 0..80 {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+        }
+        let parallel = World::new(&mut level, &mut ticks).live_entities();
+        assert_eq!(calves(&parallel), 1, "threads={threads}");
+    }
+}

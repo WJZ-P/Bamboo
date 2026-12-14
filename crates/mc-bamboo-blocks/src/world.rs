@@ -587,6 +587,14 @@ pub struct World<'a> {
     /// operation. A creeper is removed right after exploding, so this only has to outlive
     /// the explosion.
     dropped_skull_creepers: Vec<EntityUid>,
+    /// 本次实体阶段已经繁殖过的双亲，[`World::begin_entity_tick`] 清空。并行驱动里一对
+    /// 互为伴侣的动物可能按刻初快照各生一次；落地按 uid 升序，先落地的那次算数。
+    ///
+    /// Parents that already bred in this entity phase, cleared by
+    /// [`World::begin_entity_tick`]. On the parallel driver two animals courting each other
+    /// may both breed from the tick-start snapshot; landing goes by ascending uid and the
+    /// first landing counts.
+    bred_this_tick: Vec<EntityUid>,
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
@@ -913,6 +921,7 @@ impl<'a> World<'a> {
             husk_jockey: false,
             push_source: None,
             dropped_skull_creepers: Vec::new(),
+            bred_this_tick: Vec::new(),
         }
     }
 
@@ -1901,7 +1910,20 @@ impl<'a> World<'a> {
 
     /// 两段式并行驱动的算阶段之前调用：把实体表切进「这一刻正在 tick」的状态。
     pub fn begin_entity_tick(&mut self) {
+        self.bred_this_tick.clear();
         self.level.begin_entity_tick();
+    }
+
+    /// 记下 `parent` 和 `partner` 这一刻繁殖；两者之一这一刻已经繁殖过时返回假、什么都不记。
+    ///
+    /// Record that `parent` and `partner` breed this tick; returns false and records nothing
+    /// when either already bred this tick.
+    pub(crate) fn claim_breeding(&mut self, parent: EntityUid, partner: EntityUid) -> bool {
+        if self.bred_this_tick.contains(&parent) || self.bred_this_tick.contains(&partner) {
+            return false;
+        }
+        self.bred_this_tick.extend([parent, partner]);
+        true
     }
 
     /// `getMinY`。
@@ -7114,7 +7136,7 @@ impl<'a> World<'a> {
         // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::new_tick!();
-        self.level.begin_entity_tick();
+        self.begin_entity_tick();
         // 独立寻路阶段：上一刻算好的结果先挂回各生物的导航，`tick_mob` 开头统一处理。
         self.level.begin_path_tick();
         // 降频开着时按 uid 升序算好这一刻的计划。两种驱动共用 `plans_for_tick`，
@@ -7132,7 +7154,7 @@ impl<'a> World<'a> {
     /// 冻结时玩家骑着的根载具，以及随其递归 tick 的乘客。
     /// Root vehicles carrying players during a freeze, including their passenger trees.
     pub(crate) fn tick_player_vehicles(&mut self, roots: Vec<EntityUid>) {
-        self.level.begin_entity_tick();
+        self.begin_entity_tick();
         self.level.begin_path_tick();
         self.tick_entity_rows(roots, &[]);
     }
