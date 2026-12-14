@@ -247,6 +247,8 @@ struct FunctionScenario {
     #[serde(default)]
     player: bool,
     #[serde(default)]
+    lectern: bool,
+    #[serde(default)]
     modifier: Value,
     /// 燃料数值题：按名字求一个 `context_int_provider`，上下文是 `block` 的缺省状态。
     ///
@@ -265,6 +267,7 @@ struct FunctionScenario {
 
 #[derive(Debug, Default)]
 struct Report {
+    views: mc_bamboo_game::loot_world_samples::PackViews,
     functions: Vec<FunctionScenario>,
     /// 燃料数值题按哪一代求；无包时是内置的。
     ///
@@ -294,6 +297,7 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
         include_str!("../java/loot-functions.json"),
         &FlatLevel(None),
         &mc_bamboo_recipes::RecipeSource::CORE,
+        Default::default(),
     )
 }
 
@@ -304,6 +308,7 @@ pub(super) fn pack_functions(
     fixture: &std::path::Path,
     world: &dyn LevelView,
     recipes: &mc_bamboo_recipes::RecipeSource,
+    views: mc_bamboo_game::loot_world_samples::PackViews,
 ) -> Result<(), String> {
     command
         .arg("--packs")
@@ -319,6 +324,7 @@ pub(super) fn pack_functions(
         &cases,
         world,
         recipes,
+        views,
     )
 }
 
@@ -328,6 +334,7 @@ fn run_cases(
     functions: &str,
     world: &dyn LevelView,
     recipes: &mc_bamboo_recipes::RecipeSource,
+    views: mc_bamboo_game::loot_world_samples::PackViews,
 ) -> Result<(), String> {
     let mut child = command
         .args(&options.forwarded)
@@ -339,6 +346,7 @@ fn run_cases(
     let stdout = child.stdout.take().ok_or("java has no stdout")?;
 
     let mut report = Report {
+        views,
         show: options.show.unwrap_or(DEFAULT_SHOW),
         functions: serde_json::from_str(functions).map_err(|error| error.to_string())?,
         recipes: recipes.clone(),
@@ -456,6 +464,9 @@ impl Report {
         }
         let mut params = LootParams::new(0.0).with_origin(Position::new(0.0, 0.0, 0.0));
         params.this_entity = Some(entity);
+        if scenario.lectern {
+            params.block_entity = self.views.lectern.clone();
+        }
         params.level = Some(world);
         let slots;
         if let Some(expected) = &case.slot_counts {

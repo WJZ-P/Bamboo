@@ -341,7 +341,17 @@ public final class LootOracle {
                         new ItemStack(Items.STONE, 2), ItemStack.EMPTY, new ItemStack(Items.DIAMOND, 3));
                 builder.withParameter(LootContextParams.CONTAINER, container);
             }
-            LootParams params = builder.create(slots ? LootContextParamSets.COMMAND_SLOT_SOURCE : LootContextParamSets.CHEST);
+            if (scenario.has("lectern")) {
+                var state = Blocks.LECTERN.defaultBlockState();
+                var lectern = new net.minecraft.world.level.block.entity.LecternBlockEntity(BlockPos.ZERO, state);
+                lectern.setBook(new ItemStack(Items.WRITABLE_BOOK));
+                lectern.setLevel(world.level);
+                builder.withParameter(LootContextParams.BLOCK_ENTITY, lectern)
+                        .withParameter(LootContextParams.BLOCK_STATE, state)
+                        .withParameter(LootContextParams.TOOL, ItemStack.EMPTY);
+            }
+            LootParams params = builder.create(scenario.has("lectern") ? LootContextParamSets.BLOCK
+                    : slots ? LootContextParamSets.COMMAND_SLOT_SOURCE : LootContextParamSets.CHEST);
             Item item = BuiltInRegistries.ITEM.getValue(Identifier.parse(scenario.get("item").getAsString()));
             var modifier = LootItemFunctions.DIRECT_CODEC.parse(ops, scenario.get("modifier"))
                     .getOrThrow(message -> new IllegalArgumentException(name + ": " + message));

@@ -38,6 +38,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             br#"{"type":"minecraft:inverted","term":"test:never"}"#,
         ),
         (
+            "data/test/item_modifier/book.json",
+            br#"{"type":"minecraft:copy_custom_data","source":"block_entity","ops":[{"source":"Book.id","target":"title","op":"replace"},{"source":"Page","target":"page","op":"replace"},{"source":"id","target":"kind","op":"replace"}]}"#,
+        ),
+        (
             "data/test/item_modifier/three.json",
             br#"{"type":"minecraft:set_count","count":3}"#,
         ),
@@ -97,7 +101,7 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
         };
         println!("{selected}");
         let command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
-        mc_bamboo_game::loot_world_samples::with_packs(root, &config, |world, recipes| {
+        mc_bamboo_game::loot_world_samples::with_packs(root, &config, |world, recipes, views| {
             super::loot_oracle::pack_functions(
                 command,
                 root,
@@ -105,6 +109,7 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
                 &fixture.join("functions.json"),
                 world,
                 recipes,
+                views,
             )
         })
         .map_err(|error| error.to_string())??;

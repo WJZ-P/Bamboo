@@ -66,7 +66,7 @@ struct RegionCell<'a> {
     containers: &'a crate::pos_map::PosMap<ContainerEntry>,
     block_items: &'a crate::pos_map::PosMap<ComponentPatch>,
     command_blocks: &'a crate::pos_map::PosMap<CommandBlockData>,
-    lecterns: Option<&'a crate::lectern::Tables>,
+    lecterns: &'a crate::lectern::Tables,
     chunk: &'a Chunk,
     redstone: ChunkRedstone,
 }
@@ -78,7 +78,7 @@ impl<'a> RegionCell<'a> {
             containers: &region.containers,
             block_items: &region.block_items,
             command_blocks: &region.command_blocks,
-            lecterns: Some(&region.lecterns),
+            lecterns: &region.lecterns,
             chunk: region.chunks.chunk(pos.chunk()),
             redstone: region
                 .redstone
@@ -116,7 +116,7 @@ impl BlockEntityParts for RegionCell<'_> {
     }
 
     fn book(&self, pos: BlockPos) -> Option<&Book> {
-        self.lecterns?.books.get(&pos)
+        self.lecterns.books.get(&pos)
     }
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn read_for_drops(
         containers: level.containers,
         block_items: level.block_items,
         command_blocks: level.command_blocks,
-        lecterns: None,
+        lecterns: level.lecterns,
         chunk: level.chunks.chunk(pos.chunk()),
         redstone: level
             .redstone

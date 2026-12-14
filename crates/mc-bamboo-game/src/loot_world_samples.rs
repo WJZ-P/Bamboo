@@ -40,6 +40,13 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
     ))
 }
 
+/// 从分借的岛数据捕获的掉落输入。 / Loot inputs captured from split region data.
+#[derive(Debug, Default)]
+pub struct PackViews {
+    /// 讲台上的书。 / Book on a lectern.
+    pub lectern: Option<mc_bamboo_loot::BlockEntityView>,
+}
+
 /// 用已选择指定包的游戏世界运行同一组掉落条件和修饰器。第二个参数是这一代机器读燃料
 /// 数值用的配方源。
 ///
@@ -49,7 +56,7 @@ pub fn with_world<T>(evaluate: impl FnOnce(&dyn LevelView) -> T) -> T {
 pub fn with_packs<T>(
     folder: &std::path::Path,
     config: &mc_bamboo_datapack::PackConfig,
-    evaluate: impl FnOnce(&dyn LevelView, &mc_bamboo_recipes::RecipeSource) -> T,
+    evaluate: impl FnOnce(&dyn LevelView, &mc_bamboo_recipes::RecipeSource, PackViews) -> T,
 ) -> std::io::Result<T> {
     let mut global = crate::global::Global::default();
     global.packs = crate::datapack::PackState::open(Some(folder.to_owned()), config, 2)?;
@@ -75,11 +82,28 @@ pub fn with_packs<T>(
         r#"{"stats":{"minecraft:mined":{"minecraft:stone":7},"minecraft:killed":{"minecraft:pig":3}}}"#,
     );
     region.insert_player(player);
+    let pos = mc_bamboo_core::BlockPos::new(0, 0, 0);
+    let state = mc_bamboo_blocks::BlockState(mc_bamboo_data::blocks::LECTERN)
+        .with(mc_bamboo_blocks::state::HAS_BOOK, true);
+    region.chunks = mc_bamboo_world::store::ChunkStore::flat();
+    region.chunks.set_block(pos, state.0);
+    region.lecterns.books.insert(
+        pos,
+        crate::lectern::Book::from_archive(
+            mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::WRITABLE_BOOK, 1),
+            0,
+            mc_bamboo_core::Direction::North,
+        ),
+    );
+    let views = PackViews {
+        lectern: crate::block_drops::collect_from_level(&region.block_level().0, state, pos),
+    };
     let recipes = region.global.data.recipe_source();
     Ok(evaluate(
         &ChunkLevel::new(&region.chunks, &region.global, region.facts)
             .with_players(&region.players),
         &recipes,
+        views,
     ))
 }
 
