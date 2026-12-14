@@ -263,6 +263,73 @@ pub fn generate_column(
     Ok(())
 }
 
+/// 单线程回放飞行任务。已生成的地形作为只读邻柱快照，样本外的缺口由生成器补齐。
+/// Replay flight jobs on one thread, using completed terrain as snapshots and filling gaps on demand.
+#[derive(Default)]
+pub struct FlightReplay {
+    snapshots: std::collections::HashMap<
+        mc_bamboo_core::ChunkPos,
+        std::sync::Arc<crate::worldgen::GeneratedChunk>,
+    >,
+}
+
+impl FlightReplay {
+    /// 按记录的次序执行一个任务，最后一个光照使用者结束时照常通知缓存。
+    /// Run one recorded job and report completion to the caches after lighting.
+    pub fn run(
+        &mut self,
+        config: &crate::world_options::WorldGenConfig,
+        pos: mc_bamboo_core::ChunkPos,
+        stage: mc_bamboo_world::ticket::ChunkStatus,
+    ) -> Result<(), String> {
+        use crate::worldgen_features::{generate_features_stage, generate_terrain_stage};
+        use mc_bamboo_core::ChunkPos;
+        use mc_bamboo_world::ticket::ChunkStatus;
+        use std::hint::black_box;
+
+        let (x, z) = (pos.x, pos.z);
+        if stage == ChunkStatus::Terrain {
+            let terrain = generate_terrain_stage(config, x, z)?;
+            self.snapshots
+                .insert(pos, terrain.terrain.ok_or("missing flight terrain")?);
+            black_box(terrain.column);
+            return Ok(());
+        }
+        let center = self
+            .snapshots
+            .get(&pos)
+            .ok_or("flight terrain out of order")?;
+        match stage {
+            ChunkStatus::Features => {
+                black_box(generate_features_stage(
+                    config,
+                    x,
+                    z,
+                    Some(center.clone()),
+                    &[],
+                )?);
+            }
+            ChunkStatus::Light => {
+                let neighbors: [_; 8] = std::array::from_fn(|index| {
+                    let slot = index as i32 + i32::from(index >= 4);
+                    let target = ChunkPos::new(x + slot % 3 - 1, z + slot / 3 - 1);
+                    (target, self.snapshots.get(&target).cloned())
+                });
+                black_box(crate::worldgen_light::generate_light_stage(
+                    config,
+                    x,
+                    z,
+                    Some(center.clone()),
+                    &neighbors,
+                )?);
+                crate::worldgen_cache::chunk_finished(config, pos);
+            }
+            _ => return Err("unexpected flight stage".into()),
+        }
+        Ok(())
+    }
+}
+
 /// 内存基准使用正式生成与完工组装路径，保留方块、光照和结构。
 /// Build an assembled column including blocks, light and structures for the memory benchmark.
 pub fn assembled_column(

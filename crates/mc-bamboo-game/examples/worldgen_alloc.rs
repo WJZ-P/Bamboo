@@ -7,10 +7,14 @@
 //! 用 `pipeline-bench` 特性构建，再运行 `worldgen_alloc overworld on`。
 //! 在工作树根目录运行 `worldgen_alloc runtime` 测量固定放挖与读盘。
 //! Run `worldgen_alloc runtime` at the workspace root for fixed edits and disk loads.
+//! 用 flight 测实际航线的独占开销，flight-cpu 关闭内部计数，只量整个任务。
+//! Use flight for exclusive scopes, flight-cpu for whole jobs with inner counters off.
 //! Build with `pipeline-bench` and run `worldgen_alloc overworld on`.
 
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;
+#[path = "support/flight.rs"]
+mod flight;
 #[path = "support/runtime_columns.rs"]
 mod runtime_columns;
 
@@ -56,20 +60,24 @@ fn stage(name: &str) -> &'static str {
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let (dimension, offset) = match args.next().as_deref() {
+    let mode = args.next();
+    let flight = matches!(mode.as_deref(), Some("flight" | "flight-cpu"));
+    let (dimension, offset) = match mode.as_deref() {
+        Some("flight" | "flight-cpu") => (DimId::Overworld, 0),
         Some("runtime") => return runtime_columns::run(),
         Some("overworld") => (DimId::Overworld, 0),
         Some("nether") => (DimId::Nether, 0),
         Some("end") => (DimId::End, 100),
-        _ => return Err("expected overworld, nether, end or runtime".into()),
+        _ => return Err("expected overworld, nether, end, runtime, flight or flight-cpu".into()),
     };
-    let generate_structures = match args.next().as_deref() {
-        Some("on") => true,
-        Some("off") => false,
-        _ => return Err("expected on or off".into()),
-    };
+    let generate_structures = flight
+        || match args.next().as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Err("expected on or off".into()),
+        };
     let config = WorldGenConfig {
-        seed: 20261116,
+        seed: if flight { 0 } else { 20261116 },
         level_type: LevelType::Normal,
         dimension,
         generate_structures,
@@ -77,14 +85,22 @@ fn main() -> Result<(), String> {
     };
     scope_profile::reset();
     generate_column(&config, 1000, -1000)?;
+    if mode.as_deref() == Some("flight-cpu") {
+        scope_profile::disable();
+        return flight::replay(&config, true);
+    }
     #[cfg(target_os = "macos")]
     scope_profile::set_instruction_counter(Some(instructions));
     scope_profile::reset();
     {
         let _batch = scope_profile::scope("batch");
-        for x in -2..2 {
-            for z in -2..2 {
-                generate_column(&config, offset + x, z)?;
+        if flight {
+            flight::replay(&config, false)?;
+        } else {
+            for x in -2..2 {
+                for z in -2..2 {
+                    generate_column(&config, offset + x, z)?;
+                }
             }
         }
     }
