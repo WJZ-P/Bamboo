@@ -5290,6 +5290,12 @@ fn melee_attack_hits_another_player() {
     for client in [&attacker, &victim, &bystander] {
         server.load_player(client);
     }
+    // 已加载模式下起点没有区块：等脚下的区块到了再打，受击者才会落地。
+    // In loaded mode nothing is loaded at first: wait for the chunks so the
+    // victim can land after the hit.
+    for client in [&attacker, &victim, &bystander] {
+        server.receive_all_chunks(client);
+    }
     server.tick();
     attacker.take_frames();
     victim.take_frames();
