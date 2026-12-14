@@ -268,6 +268,22 @@ pub fn game_mode_from_id(id: i32) -> GameMode {
     }
 }
 
+/// 进服时把玩家文件里读不出来的维度和朝向换成世界出生点的（官方 `PrepareSpawnTask.start` 对
+/// `ServerPlayer.SavedPosition` 的回退）。位置读不出来由调用方走出生点寻找，游戏模式读不出来
+/// 由调用方用服务端默认值。
+///
+/// On join, replace an unread dimension and rotation with the world spawn's (the fallback of
+/// vanilla `PrepareSpawnTask.start` for `ServerPlayer.SavedPosition`). Callers run the spawn
+/// finder for an unread position and use the server default for an unread game mode.
+pub(crate) fn fill_unread_for_join(data: &mut PlayerData, spawn: crate::world_state::RespawnData) {
+    if data.unread.dimension {
+        data.dimension = spawn.dim.key().to_owned();
+    }
+    if data.unread.rotation {
+        data.rotation = [spawn.yaw, spawn.pitch];
+    }
+}
+
 /// 存档位置所在的方块：每个坐标向下取整，和官方 `BlockPos.containing` 一样。
 /// 直接转整数是向零截断，负坐标会落到相邻的方块里（x = −10.7 在方块 −11，
 /// 截断得到 −10）。

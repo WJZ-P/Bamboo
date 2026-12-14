@@ -494,18 +494,43 @@ public final class PlayerDataOracle {
             JsonObject fields = new JsonObject();
             fields.addProperty("data_version", input.getIntOr("DataVersion", -1));
             fields.addProperty("uuid", java.util.Arrays.toString(input.getIntArray("UUID").orElse(new int[4])));
-            fields.add("pos", canonical(input.read("Pos", net.minecraft.world.phys.Vec3.CODEC)
-                    .map(value -> net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(), value).getOrThrow())
-                    .orElse(new ListTag())));
-            fields.add("motion", canonical(input.read("Motion", net.minecraft.world.phys.Vec3.CODEC)
-                    .map(value -> net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(), value).getOrThrow())
-                    .orElse(new ListTag())));
-            fields.add("rotation", canonical(input.read("Rotation", net.minecraft.world.phys.Vec2.CODEC)
-                    .map(value -> net.minecraft.world.phys.Vec2.CODEC.encodeStart(ops(), value).getOrThrow())
-                    .orElse(new ListTag())));
+            // `Entity.load`：读不出来按零。 / `Entity.load`: zero when unreadable.
+            fields.add("pos", canonical(net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(),
+                    input.read("Pos", net.minecraft.world.phys.Vec3.CODEC)
+                            .orElse(net.minecraft.world.phys.Vec3.ZERO)).getOrThrow()));
+            fields.add("motion", canonical(net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(),
+                    input.read("Motion", net.minecraft.world.phys.Vec3.CODEC)
+                            .orElse(net.minecraft.world.phys.Vec3.ZERO)).getOrThrow()));
+            fields.add("rotation", canonical(net.minecraft.world.phys.Vec2.CODEC.encodeStart(ops(),
+                    input.read("Rotation", net.minecraft.world.phys.Vec2.CODEC)
+                            .orElse(net.minecraft.world.phys.Vec2.ZERO)).getOrThrow()));
+            // `PrepareSpawnTask.start` 用 `ServerPlayer.SavedPosition.MAP_CODEC` 读进服的维度、位置和
+            // 朝向：三项各自读不出来时缺省（世界出生点那一份）。
+            // `PrepareSpawnTask.start` reads the join dimension, position and rotation through
+            // `ServerPlayer.SavedPosition.MAP_CODEC`; each part that does not read falls back on its
+            // own (to the world spawn's).
+            JsonObject savedPosition = new JsonObject();
+            input.read(net.minecraft.server.level.ServerPlayer.SavedPosition.MAP_CODEC).ifPresent(saved -> {
+                saved.dimension().ifPresent(key -> savedPosition.addProperty("dimension",
+                        key.identifier().toString()));
+                saved.position().ifPresent(pos -> savedPosition.add("pos", canonical(
+                        net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(), pos).getOrThrow())));
+                saved.rotation().ifPresent(rotation -> savedPosition.add("rotation", canonical(
+                        net.minecraft.world.phys.Vec2.CODEC.encodeStart(ops(), rotation).getOrThrow())));
+            });
+            fields.add("saved_position", savedPosition);
+            // `Entity.load`：`UUID` 读不出来不改。 / `Entity.load`: an unreadable `UUID` is skipped.
+            input.read("UUID", net.minecraft.core.UUIDUtil.CODEC).ifPresent(uuid -> fields.addProperty(
+                    "uuid_read", java.util.Arrays.toString(net.minecraft.core.UUIDUtil.uuidToIntArray(uuid))));
+            // `ServerPlayer.readPlayerMode`：读不出来是 null（进服时用服务端的默认游戏模式）。
+            // `ServerPlayer.readPlayerMode`: null when unreadable (the server default applies).
+            input.read("playerGameType", GameType.LEGACY_ID_CODEC)
+                    .ifPresent(mode -> fields.addProperty("game_type_read", mode.getId()));
             fields.addProperty("fall_distance", input.getDoubleOr("fall_distance", 0.0));
             fields.addProperty("fire", input.getShortOr("Fire", (short) 0));
-            fields.addProperty("air", input.getShortOr("Air", (short) 300));
+            // `Entity.load` 用 `getIntOr("Air", getMaxAirSupply())` 读。
+            // `Entity.load` reads `getIntOr("Air", getMaxAirSupply())`.
+            fields.addProperty("air", input.getIntOr("Air", 300));
             fields.addProperty("ticks_frozen", input.getIntOr("TicksFrozen", 0));
             fields.addProperty("on_ground", input.getBooleanOr("OnGround", false));
             fields.addProperty("invulnerable", input.getBooleanOr("Invulnerable", false));
@@ -557,7 +582,11 @@ public final class PlayerDataOracle {
             fields.add("abilities", canonical(input.read("abilities", Abilities.Packed.CODEC)
                     .map(value -> Abilities.Packed.CODEC.encodeStart(ops(), value).getOrThrow())
                     .orElse(new CompoundTag())));
-            fields.addProperty("dimension", input.getStringOr("Dimension", "minecraft:overworld"));
+            // 进服的维度：`SavedPosition` 读出来的那个，读不出来是世界出生点的主世界。
+            // The join dimension: the one `SavedPosition` reads, else the world spawn's overworld.
+            fields.addProperty("dimension", input.read(net.minecraft.server.level.ServerPlayer.SavedPosition.MAP_CODEC)
+                    .flatMap(net.minecraft.server.level.ServerPlayer.SavedPosition::dimension)
+                    .map(key -> key.identifier().toString()).orElse("minecraft:overworld"));
             fields.addProperty("game_type", input.read("playerGameType", GameType.LEGACY_ID_CODEC)
                     .map(GameType::getId).orElse(0));
             fields.addProperty("seen_credits", input.getBooleanOr("seenCredits", false));
@@ -577,6 +606,15 @@ public final class PlayerDataOracle {
                     .map(value -> net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC
                             .encodeStart(ops(), value).getOrThrow())
                     .map(Oracle::canonical).orElseGet(() -> new JsonObject()));
+            // `LivingEntity` 的 `sleeping_pos`（`BlockPos.CODEC`）和 `ServerPlayer.readPlayerMode` 读的
+            // `previousPlayerGameType`。
+            // `LivingEntity` `sleeping_pos` (`BlockPos.CODEC`) and the `previousPlayerGameType`
+            // read by `ServerPlayer.readPlayerMode`.
+            fields.add("sleeping_pos", input.read("sleeping_pos", BlockPos.CODEC)
+                    .map(value -> BlockPos.CODEC.encodeStart(ops(), value).getOrThrow())
+                    .map(Oracle::canonical).orElseGet(() -> new JsonObject()));
+            input.read("previousPlayerGameType", GameType.LEGACY_ID_CODEC)
+                    .ifPresent(mode -> fields.addProperty("previous_game_type", mode.getId()));
             fields.add("entered_nether_pos", input.read("entered_nether_pos", net.minecraft.world.phys.Vec3.CODEC)
                     .map(value -> net.minecraft.world.phys.Vec3.CODEC.encodeStart(ops(), value).getOrThrow())
                     .map(Oracle::canonical).orElseGet(() -> new JsonObject()));
@@ -642,14 +680,15 @@ public final class PlayerDataOracle {
                     input.read("Rotation", net.minecraft.world.phys.Vec2.CODEC).orElse(new net.minecraft.world.phys.Vec2(0, 0)));
             tag.putDouble("fall_distance", input.getDoubleOr("fall_distance", 0.0));
             tag.putShort("Fire", (short) input.getShortOr("Fire", (short) 0));
-            tag.putShort("Air", (short) input.getShortOr("Air", (short) 300));
+            tag.putShort("Air", (short) input.getIntOr("Air", 300));
             int frozen = input.getIntOr("TicksFrozen", 0);
             if (frozen > 0) tag.putInt("TicksFrozen", frozen);
             tag.putBoolean("OnGround", input.getBooleanOr("OnGround", false));
             tag.putBoolean("Invulnerable", input.getBooleanOr("Invulnerable", false));
             tag.putInt("PortalCooldown", input.getIntOr("PortalCooldown", 0));
-            putCodec(tag, "UUID", UUIDUtil.CODEC, UUIDUtil.uuidFromIntArray(
-                    input.getIntArray("UUID").orElse(new int[4])));
+            // 读不出来时实体留着原来的 UUID，这里用全零代替。
+            // An unreadable UUID leaves the entity's own; all zeros stand in for it here.
+            putCodec(tag, "UUID", UUIDUtil.CODEC, input.read("UUID", UUIDUtil.CODEC).orElse(new UUID(0L, 0L)));
             tag.putFloat("Health", input.getFloatOr("Health", 20.0F));
             tag.putShort("HurtTime", (short) input.getShortOr("HurtTime", (short) 0));
             tag.putShort("DeathTime", (short) input.getShortOr("DeathTime", (short) 0));

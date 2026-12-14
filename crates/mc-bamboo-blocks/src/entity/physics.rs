@@ -735,26 +735,29 @@ impl Entity {
             }
         }
         // `Entity.applyEffectsFromBlocks`：`onGround` 时以 `getOnPosLegacy`（offset 0.2）
-        // 调 `Block.stepOn`。非生物实体里只需要处理未激活的幽匿 / 校频幽匿感测体。
-        let sculk_sensor_step = self.sculk_sensor_underfoot(world);
+        // 调 `Block.stepOn`。非生物实体里只需要处理未激活的幽匿 / 校频幽匿感测体和幽匿尖啸体。
+        let step_on = self.step_on_underfoot(world);
         let movements = std::mem::take(&mut self.final_movements);
         let mut triggers = self.check_inside_blocks(world, &movements);
-        triggers.sculk_sensor_step = sculk_sensor_step;
+        triggers.step_on = step_on;
         self.final_movements = movements;
         triggers
     }
 
-    fn sculk_sensor_underfoot(&self, world: &dyn BlockView) -> Option<BlockPos> {
-        if self.on_ground {
-            let pos = self.on_pos(world, 0.2);
-            let state = world.block_state(pos);
-            ((state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
-                && state.get(crate::state::SCULK_SENSOR_PHASE)
-                    == crate::state::SculkSensorPhase::Inactive)
-                .then_some(pos)
-        } else {
-            None
+    /// 脚下（`getOnPosLegacy`）那一格是未激活的幽匿 / 校频幽匿感测体，或者幽匿尖啸体。
+    ///
+    /// The `getOnPosLegacy` cell when it holds an inactive sculk or calibrated sculk sensor,
+    /// or a sculk shrieker.
+    fn step_on_underfoot(&self, world: &dyn BlockView) -> Option<(BlockPos, BlockState)> {
+        if !self.on_ground {
+            return None;
         }
+        let pos = self.on_pos(world, 0.2);
+        let state = world.block_state(pos);
+        let sensor = (state.is(blocks::SCULK_SENSOR) || state.is(blocks::CALIBRATED_SCULK_SENSOR))
+            && state.get(crate::state::SCULK_SENSOR_PHASE)
+                == crate::state::SculkSensorPhase::Inactive;
+        (sensor || state.is(blocks::SCULK_SHRIEKER)).then_some((pos, state))
     }
 
     /// 旧矿车每次走格只访问当前位置，并耗掉本次移动记录。
@@ -762,7 +765,7 @@ impl Entity {
     pub(super) fn stationary_cart_effects(&mut self, ctx: &mut dyn EntityCtx) -> bool {
         self.movement_this_tick.clear();
         let mut triggers = self.apply_effects_along(ctx.blocks(), self.position);
-        triggers.sculk_sensor_step = self.sculk_sensor_underfoot(ctx.blocks());
+        triggers.step_on = self.step_on_underfoot(ctx.blocks());
         triggers.emit_contact(self, ctx)
     }
 
@@ -1192,7 +1195,9 @@ pub(crate) struct InsideTriggers {
     contact_kind: ContactKind,
     cells: Vec<(BlockPos, BlockState)>,
     portals: Vec<(BlockPos, PortalKind)>,
-    sculk_sensor_step: Option<BlockPos>,
+    /// `stepOn` 要处理的那一格：未激活的感测体或尖啸体。
+    /// The cell `stepOn` acts on: an inactive sensor or a shrieker.
+    step_on: Option<(BlockPos, BlockState)>,
     /// 船穿过的气泡柱格子和它们的 `DRAG_DOWN`，按访问顺序。
     /// Bubble-column cells a boat went through, with their `DRAG_DOWN`, in visit order.
     bubble_columns: Vec<(BlockPos, bool)>,
@@ -1396,8 +1401,12 @@ impl InsideTriggers {
                 ctx.emit(Command::DebugIntersection(event), me);
             }
         }
-        if let Some(pos) = self.sculk_sensor_step {
-            ctx.emit(Command::StepOnSculkSensor { pos }, me);
+        if let Some((pos, state)) = self.step_on {
+            if !state.is(blocks::SCULK_SHRIEKER) {
+                ctx.emit(Command::StepOnSculkSensor { pos }, me);
+            } else if let Some(player) = shrieker_player(me, ctx) {
+                ctx.emit(Command::StepOnSculkShrieker { pos, player }, me);
+            }
         }
         if self.honey_slides > 0
             && let Some(source) = honey_slide_sound(me)
@@ -1486,6 +1495,30 @@ fn honey_slide_sound(me: &Entity) -> Option<Option<mc_bamboo_data::sounds::Sound
 ///
 /// `Projectile.getOwner()`: the owner a projectile remembers; other entities have none and
 /// `Entity.mayInteract` is always true for them (no owner passes in [`cauldron_on_fire`]).
+/// `SculkShriekerBlockEntity.tryGetPlayer` 在非生物实体上的几支：船的控制者（第一位乘客是
+/// 玩家）、射弹的主人、掉落物的扔出者（`ItemEntity.getOwner`），都要是这一维度里的玩家。
+///
+/// The non-living branches of `SculkShriekerBlockEntity.tryGetPlayer`: a boat's controller
+/// (a player as first passenger), a projectile's owner and an item's thrower
+/// (`ItemEntity.getOwner`), each a player in this dimension.
+fn shrieker_player(me: &Entity, ctx: &dyn EntityCtx) -> Option<super::EntityUid> {
+    let here = |uid: super::EntityUid| uid < super::FIRST_ENTITY_ID && ctx.player(uid).is_some();
+    match &me.kind {
+        EntityKind::Boat(_) => me.passengers.first().copied().filter(|&uid| here(uid)),
+        EntityKind::Item(item) => {
+            let thrower = item.thrower?;
+            let mut found = None;
+            ctx.blocks().for_each_player(&mut |player| {
+                if found.is_none() && player.uuid == Some(thrower) {
+                    found = Some(player.uid);
+                }
+            });
+            found
+        }
+        _ => projectile_owner(me).filter(|&uid| here(uid)),
+    }
+}
+
 pub(super) fn projectile_owner(me: &Entity) -> Option<super::EntityUid> {
     match &me.kind {
         EntityKind::Arrow(arrow) => arrow.owner,

@@ -91,16 +91,18 @@ impl Default for Environment {
 impl Environment {
     /// 官方 `PlayerData`：Fire / Air / TicksFrozen。
     pub fn save(&self, data: &mut mc_bamboo_storage::player_data::PlayerData) {
-        data.fire = self
-            .remaining_fire_ticks
-            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        data.air = self.air_supply.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        // `Entity.saveWithoutId`：`putShort("Fire", (short) remainingFireTicks)`，按位截断；
+        // `Air` 由存档层写的时候截断。
+        // `Entity.saveWithoutId`: `putShort("Fire", (short) remainingFireTicks)` keeps the low
+        // bits; the storage layer narrows `Air` when it writes.
+        data.fire = self.remaining_fire_ticks as i16;
+        data.air = self.air_supply;
         data.ticks_frozen = self.ticks_frozen;
     }
 
     pub fn restore(&mut self, data: &mc_bamboo_storage::player_data::PlayerData) {
         self.remaining_fire_ticks = i32::from(data.fire);
-        self.air_supply = i32::from(data.air);
+        self.air_supply = data.air;
         self.ticks_frozen = data.ticks_frozen;
         self.in_powder_snow = false;
         self.froze_this_tick = false;
@@ -1109,19 +1111,28 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     let in_powder = body.iter().any(|(state, _)| state.is(blocks::POWDER_SNOW));
     let victim_died = player.combat_memory.victim_died(region);
     let on_magma = player.on_ground && below_state.is(blocks::MAGMA_BLOCK);
-    let sculk_sensor_step = if player.on_ground && !player.motion.no_physics {
+    // `Entity.applyEffectsFromBlocks`：`isAffectedByBlocks`（旁观者没有物理）且 `onGround` 时，
+    // 对 `getOnPosLegacy` 那一格调 `Block.stepOn`。
+    // `Entity.applyEffectsFromBlocks`: with `isAffectedByBlocks` (spectators have no physics)
+    // and `onGround`, call `Block.stepOn` on the `getOnPosLegacy` cell.
+    let stepped_on = (player.on_ground && !player.motion.no_physics).then(|| {
         let pos =
             mc_bamboo_blocks::entity::on_pos(position, player.motion.supporting_block, 0.2, |p| {
                 view.state(p)
             });
-        let st = view.state(pos);
+        (pos, view.state(pos))
+    });
+    let sculk_sensor_step = stepped_on.and_then(|(pos, st)| {
         ((st.is(blocks::SCULK_SENSOR) || st.is(blocks::CALIBRATED_SCULK_SENSOR))
             && st.get(mc_bamboo_blocks::state::SCULK_SENSOR_PHASE)
                 == mc_bamboo_blocks::state::SculkSensorPhase::Inactive)
             .then_some((pos, st, player.uuid))
-    } else {
-        None
-    };
+    });
+    // `SculkShriekerBlock.stepOn`：玩家自己就是 `tryGetPlayer` 的结果，潜行和游戏模式都不看。
+    // `SculkShriekerBlock.stepOn`: the player is its own `tryGetPlayer`; sneaking and the game
+    // mode do not matter.
+    let shrieker_step =
+        stepped_on.and_then(|(pos, st)| st.is(blocks::SCULK_SHRIEKER).then_some(pos));
     // `LivingEntity.baseTick`：`isInWall()` 时扣 `inWall`，否则只有玩家才看世界边界。
     // `LivingEntity.baseTick`: `isInWall()` takes `inWall`; otherwise only players check
     // the world border.
@@ -1264,6 +1275,15 @@ fn tick_player(region: &mut Region, id: PlayerId) {
             Some(id.0),
             Some(*uuid.as_bytes()),
         );
+    }
+    if let Some(pos) = shrieker_step {
+        let effects = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            mc_bamboo_blocks::behaviour::misc::sculk_shrieker::step_on(&mut world, pos, id.0);
+            world.into_effects()
+        };
+        crate::interaction::send_effects(region, None, &effects);
     }
 }
 
@@ -1430,6 +1450,170 @@ mod tests {
         assert_eq!(restored.ticks_frozen, 77);
         assert!(!restored.in_powder_snow);
         assert!(!restored.froze_this_tick);
+    }
+
+    /// `SculkShriekerBlockEntity.tryGetPlayer` 的掉落物一支：玩家扔出的物品落在尖啸体上，
+    /// 以扔出者的名义尖叫；没有扔出者的物品不会。
+    ///
+    /// The item branch of `SculkShriekerBlockEntity.tryGetPlayer`: an item thrown by a player
+    /// landing on a shrieker makes it shriek for the thrower; an item without a thrower does not.
+    #[test]
+    fn a_thrown_item_on_a_shrieker_shrieks_for_its_thrower() {
+        use mc_bamboo_blocks::{
+            BlockState,
+            behaviour::misc::sculk_shrieker::create_block_entity,
+            entity::{Entity, EntityKind},
+            state::SHRIEKING,
+        };
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        for thrown in [true, false] {
+            let mut region = Region::new(2, 20, false);
+            let shrieker = mc_bamboo_core::BlockPos::new(2, 64, 2);
+            for x in 0..=10 {
+                for z in 0..=10 {
+                    region
+                        .chunks
+                        .set_block(mc_bamboo_core::BlockPos::new(x, 63, z), blocks::STONE);
+                }
+            }
+            region.chunks.set_block(
+                shrieker,
+                BlockState(blocks::SCULK_SHRIEKER).default_state().0,
+            );
+            let id = PlayerId(1);
+            let uuid = Uuid::from_u128(7);
+            region.insert_player(Player::new(
+                id,
+                uuid,
+                "Thrower".to_owned(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(8.5, 64.0, 8.5),
+            ));
+            let mut item =
+                Entity::ground_item(Vec3::new(2.5, 64.6, 2.5), ItemStack::new(items::STONE, 1));
+            if let EntityKind::Item(ground) = &mut item.kind {
+                ground.thrower = thrown.then_some(*uuid.as_bytes());
+            }
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.set_block_entity(create_block_entity(shrieker));
+                world.spawn_entity(item);
+            }
+            for _ in 0..10 {
+                let effects = {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = World::new(&mut level, ticks);
+                    world.tick_entities();
+                    world.into_effects()
+                };
+                crate::interaction::send_effects(&mut region, None, &effects);
+            }
+            let state = BlockState(region.chunks.block(shrieker).unwrap_or(0));
+            assert_eq!(state.get(SHRIEKING), thrown, "thrown by a player: {thrown}");
+        }
+    }
+
+    /// `SculkShriekerBlockEntity.tryGetPlayer` 的控制者一支：船看第一位乘客，上了鞍的猪看
+    /// 拿着胡萝卜钓竿的骑手。空船、骑手手里没有钓竿的猪都不会让尖啸体尖叫。
+    ///
+    /// The controller branch of `SculkShriekerBlockEntity.tryGetPlayer`: a boat answers with its
+    /// first passenger, a saddled pig with a rider holding a carrot on a stick. An empty boat or a
+    /// pig whose rider holds no stick leaves the shrieker silent.
+    #[test]
+    fn a_vehicle_on_a_shrieker_shrieks_for_its_controlling_player() {
+        use mc_bamboo_blocks::{
+            BlockState,
+            behaviour::misc::sculk_shrieker::create_block_entity,
+            entity::{Entity, mob::MobType},
+            state::SHRIEKING,
+        };
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+        for (name, boat, ridden, stick, expected) in [
+            ("boat with a player", true, true, false, true),
+            ("empty boat", true, false, false, false),
+            ("pig steered with a stick", false, true, true, true),
+            ("pig without a stick", false, true, false, false),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let shrieker = mc_bamboo_core::BlockPos::new(2, 64, 2);
+            for x in 0..=10 {
+                for z in 0..=10 {
+                    region
+                        .chunks
+                        .set_block(mc_bamboo_core::BlockPos::new(x, 63, z), blocks::STONE);
+                }
+            }
+            region.chunks.set_block(
+                shrieker,
+                BlockState(blocks::SCULK_SHRIEKER).default_state().0,
+            );
+            let id = PlayerId(1);
+            region.insert_player(Player::new(
+                id,
+                Uuid::from_u128(9),
+                "Rider".to_owned(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(8.5, 64.0, 8.5),
+            ));
+            if stick {
+                let slot = region.players[&id]
+                    .inventory
+                    .hand_slot(mc_bamboo_core::Hand::Main);
+                region.players.get_mut(&id).unwrap().inventory.slots[slot] =
+                    ItemStack::new(items::CARROT_ON_A_STICK, 1);
+            }
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.set_block_entity(create_block_entity(shrieker));
+            }
+            let at = Vec3::new(2.5, 64.6, 2.5);
+            let vehicle = if boat {
+                region.entities.spawn(Entity::boat(
+                    mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                    at,
+                ))
+            } else {
+                // 没有 AI 的猪不自己落地，直接放在尖啸体顶面上。
+                // A pig without AI does not fall by itself; put it on the shrieker's top face.
+                let pig = region
+                    .entities
+                    .spawn(Entity::by_mob_type(MobType::Pig, Vec3::new(2.5, 64.5, 2.5)));
+                region.entities.with_mut(pig, |entity| {
+                    entity.on_ground = true;
+                    entity.with_mob(|_, mob| {
+                        mob.no_ai = true;
+                        mob.equipment
+                            .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+                    })
+                });
+                pig
+            };
+            // 先让载具落地再上去：玩家控制的载具服务端不移动，`onGround` 跟着客户端走。
+            // Land the vehicle before mounting: the server does not move a player-controlled
+            // vehicle, whose `onGround` follows the client.
+            for tick in 0..10 {
+                if tick == 5 && ridden {
+                    crate::riding::mount(&mut region, id, vehicle);
+                }
+                let effects = {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = World::new(&mut level, ticks);
+                    world.tick_entities();
+                    world.into_effects()
+                };
+                crate::interaction::send_effects(&mut region, None, &effects);
+            }
+            let state = BlockState(region.chunks.block(shrieker).unwrap_or(0));
+            assert_eq!(state.get(SHRIEKING), expected, "{name}");
+        }
     }
 
     #[test]

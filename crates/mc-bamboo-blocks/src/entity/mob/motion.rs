@@ -949,7 +949,31 @@ fn step_on(
         && state.get(crate::state::SCULK_SENSOR_PHASE) == crate::state::SculkSensorPhase::Inactive
     {
         ctx.emit(Command::StepOnSculkSensor { pos }, me);
+    } else if state.is(blocks::SCULK_SHRIEKER)
+        && let Some(player) = controlling_player(me, mob, ctx)
+    {
+        // `SculkShriekerBlock.stepOn`：生物的 `tryGetPlayer` 是控制它的玩家。
+        // `SculkShriekerBlock.stepOn`: a mob's `tryGetPlayer` is the player controlling it.
+        ctx.emit(Command::StepOnSculkShrieker { pos, player }, me);
     }
+}
+
+/// `getControllingPassenger()` 是这一维度里的玩家时返回他：上了鞍（或挽具）的坐骑由第一位乘客
+/// 控制，猪和炽足兽还要手里拿着对应的钓竿。
+///
+/// The player returned by `getControllingPassenger()`, when it is one in this dimension: a
+/// saddled (or harnessed) mount is controlled by its first passenger, and pigs and striders
+/// also need the matching stick in hand.
+fn controlling_player(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<crate::entity::EntityUid> {
+    let uid = mob.controlling_passenger(me.passengers.first().copied())?;
+    let rider = (uid < crate::entity::FIRST_ENTITY_ID)
+        .then(|| ctx.player(uid))
+        .flatten()?;
+    super::living::rider_can_steer(mob.mob_type, [rider.main_hand, rider.off_hand]).then_some(uid)
 }
 
 /// `TurtleEggBlock.destroyEgg`：生物（非海龟、蝙蝠、玩家）要 `mobGriefing`；

@@ -535,6 +535,425 @@ fn run_cases(
         );
     }
 
+    // 坏的 `get*Or` 字段：官方 `TagValueInput` 用 `NumericTag` 的取值（浮点先 `Mth.floor`，
+    // short / byte 取低位，长整数直接转 float），不是数值标签按缺省。换掉一个键，比官方和
+    // Bamboo 读出来的这一个字段。
+    // Malformed `get*Or` fields: official `TagValueInput` goes through the `NumericTag`
+    // accessors (floats through `Mth.floor`, shorts and bytes keep the low bits, a long
+    // converts to float directly), and anything but a numeric tag reads as the default.
+    // Replace one key and compare that field as read by vanilla and by Bamboo.
+    let numeric_cases: [(&str, &str, Tag); 19] = [
+        ("Fire", "fire", Tag::Int(40_000)),
+        ("Fire", "fire", Tag::Float(-0.5)),
+        ("Fire", "fire", Tag::String("5".to_owned())),
+        ("Air", "air", Tag::Int(70_000)),
+        ("Air", "air", Tag::Long((1_i64 << 32) + 5)),
+        ("Air", "air", Tag::Double(-1e20)),
+        ("HurtTime", "hurt_time", Tag::Double(1e9)),
+        ("DeathTime", "death_time", Tag::Long(-70_000)),
+        ("SleepTimer", "sleep_timer", Tag::Int(65_537)),
+        ("OnGround", "on_ground", Tag::Int(256)),
+        ("FallFlying", "fall_flying", Tag::Float(0.5)),
+        ("Invulnerable", "invulnerable", Tag::Short(512)),
+        ("seenCredits", "seen_credits", Tag::Double(f64::NAN)),
+        (
+            "spawn_extra_particles_on_fall",
+            "spawn_extra_particles_on_fall",
+            Tag::Double(-0.25),
+        ),
+        ("TicksFrozen", "ticks_frozen", Tag::Float(-0.5)),
+        ("XpLevel", "xp_level", Tag::Double(-2.5)),
+        ("XpP", "xp_p", Tag::Long((1_i64 << 60) + (1_i64 << 36) + 1)),
+        ("Health", "health", Tag::String("20".to_owned())),
+        ("foodLevel", "food_level", Tag::Float(-0.01)),
+    ];
+    for (key, field_name, value) in numeric_cases {
+        let label = format!("{key} = {value:?}");
+        let Tag::Compound(mut root) = game_written(&PlayerData::default()).encode() else {
+            return Err("player data does not encode to a compound".into());
+        };
+        root.retain(|(own, _)| own != key);
+        root.push((key.to_owned(), value));
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "",
+            &Tag::Compound(root),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        let official = answer
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.get(field_name))
+            .cloned()
+            .unwrap_or(Value::Null);
+        report.cases += 1;
+        let read = match PlayerData::from_gzip(&bytes) {
+            Ok(read) => read,
+            Err(error) => {
+                report.check(
+                    false,
+                    format!("malformed {label}: official {official}, bamboo error {error}"),
+                );
+                continue;
+            }
+        };
+        // 浮点字段按 float 的原始位比。 / Float fields compare by raw float bits.
+        let float_bits = |value: &Value| value.as_f64().map(|value| (value as f32).to_bits());
+        let same = match field_name {
+            "fire" => official.as_i64() == Some(i64::from(read.fire)),
+            "air" => official.as_i64() == Some(i64::from(read.air)),
+            "hurt_time" => official.as_i64() == Some(i64::from(read.hurt_time)),
+            "death_time" => official.as_i64() == Some(i64::from(read.death_time)),
+            "sleep_timer" => official.as_i64() == Some(i64::from(read.sleep_timer)),
+            "ticks_frozen" => official.as_i64() == Some(i64::from(read.ticks_frozen)),
+            "xp_level" => official.as_i64() == Some(i64::from(read.xp_level)),
+            "food_level" => official.as_i64() == Some(i64::from(read.food_level)),
+            "on_ground" => official.as_bool() == Some(read.on_ground),
+            "fall_flying" => official.as_bool() == Some(read.fall_flying),
+            "invulnerable" => official.as_bool() == Some(read.invulnerable),
+            "seen_credits" => official.as_bool() == Some(read.seen_credits),
+            "spawn_extra_particles_on_fall" => {
+                official.as_bool() == Some(read.spawn_extra_particles_on_fall)
+            }
+            "xp_p" => float_bits(&official) == Some(read.xp_p.to_bits()),
+            "health" => float_bits(&official) == Some(read.health.to_bits()),
+            _ => false,
+        };
+        let bamboo = match field_name {
+            "fire" => json!(read.fire),
+            "air" => json!(read.air),
+            "hurt_time" => json!(read.hurt_time),
+            "death_time" => json!(read.death_time),
+            "sleep_timer" => json!(read.sleep_timer),
+            "ticks_frozen" => json!(read.ticks_frozen),
+            "xp_level" => json!(read.xp_level),
+            "food_level" => json!(read.food_level),
+            "on_ground" => json!(read.on_ground),
+            "fall_flying" => json!(read.fall_flying),
+            "invulnerable" => json!(read.invulnerable),
+            "seen_credits" => json!(read.seen_credits),
+            "spawn_extra_particles_on_fall" => json!(read.spawn_extra_particles_on_fall),
+            "xp_p" => json!(read.xp_p),
+            "health" => json!(read.health),
+            _ => Value::Null,
+        };
+        report.check(
+            same,
+            format!("malformed {label}: official {official}, bamboo {bamboo}"),
+        );
+    }
+
+    // 用 codec 读的字段读坏：官方 `TagValueInput.read` 取 `DataResult` 的部分结果，连部分结果都
+    // 没有就当这一项没有（`orElse` / `ifPresent` / 进服时的缺省），整份文件照样读进来。换掉一个
+    // 键，Bamboo 必须读得进来，再逐字段和官方比；进服用的 `SavedPosition` 三项、`UUID` 和
+    // `playerGameType` 另外比读没读出来。
+    // Malformed codec fields: official `TagValueInput.read` takes the `DataResult` partial
+    // result, and without one that field alone is absent (`orElse` / `ifPresent` / the join
+    // defaults) while the rest of the file still loads. Replace one key; Bamboo must still read
+    // the file, then every field is compared with vanilla, plus whether the three
+    // `SavedPosition` parts, `UUID` and `playerGameType` were read.
+    let compound = |entries: Vec<(&str, Tag)>| {
+        Tag::Compound(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    };
+    let doubles = |values: &[f64]| Tag::List(values.iter().map(|&v| Tag::Double(v)).collect());
+    let codec_cases: Vec<(&str, Tag)> = vec![
+        ("Pos", Tag::String("0,64,0".to_owned())),
+        ("Pos", doubles(&[1.5, 70.0, -2.5, 9.0])),
+        ("Pos", doubles(&[1.5, 70.0])),
+        ("Pos", Tag::IntArray(vec![3, 65, -4])),
+        ("Rotation", Tag::Compound(Vec::new())),
+        (
+            "Rotation",
+            Tag::List(vec![Tag::Float(45.0), Tag::Float(-10.0), Tag::Float(3.0)]),
+        ),
+        ("Motion", Tag::String("fast".to_owned())),
+        ("Motion", doubles(&[0.25, -0.5, 0.125, 4.0])),
+        ("Dimension", Tag::Int(0)),
+        ("Dimension", Tag::String("Bad Name".to_owned())),
+        ("Dimension", Tag::String("the_nether".to_owned())),
+        ("UUID", Tag::String("not a uuid".to_owned())),
+        (
+            "UUID",
+            Tag::List(vec![
+                Tag::Int(1),
+                Tag::Int(2),
+                Tag::Int(3),
+                Tag::Int(4),
+                Tag::Int(5),
+            ]),
+        ),
+        ("UUID", Tag::IntArray(vec![1, 2, 3])),
+        ("playerGameType", Tag::String("1".to_owned())),
+        ("playerGameType", Tag::Int(7)),
+        ("playerGameType", Tag::Double(1.9)),
+        ("abilities", Tag::Int(1)),
+        (
+            "abilities",
+            compound(vec![
+                ("flying", Tag::String("yes".to_owned())),
+                ("flySpeed", Tag::Float(0.2)),
+                ("mayfly", Tag::Byte(1)),
+            ]),
+        ),
+        (
+            "abilities",
+            compound(vec![("walkSpeed", Tag::String("fast".to_owned()))]),
+        ),
+        ("LastDeathLocation", Tag::Int(5)),
+        (
+            "LastDeathLocation",
+            compound(vec![("pos", Tag::IntArray(vec![1, 2, 3]))]),
+        ),
+        (
+            "LastDeathLocation",
+            compound(vec![
+                ("dimension", Tag::String("minecraft:the_end".to_owned())),
+                (
+                    "pos",
+                    Tag::List(vec![Tag::Int(7), Tag::Int(8), Tag::Int(9), Tag::Int(10)]),
+                ),
+            ]),
+        ),
+        (
+            "LastDeathLocation",
+            compound(vec![
+                ("dimension", Tag::String("Bad Name".to_owned())),
+                ("pos", Tag::IntArray(vec![1, 2, 3])),
+            ]),
+        ),
+        ("previousPlayerGameType", Tag::String("2".to_owned())),
+        ("entered_nether_pos", doubles(&[8.0, 70.0, 8.0, 1.0])),
+        (
+            "sleeping_pos",
+            Tag::List(vec![Tag::Int(1), Tag::Int(64), Tag::Int(2), Tag::Int(3)]),
+        ),
+        (
+            "respawn",
+            compound(vec![
+                ("dimension", Tag::String("minecraft:overworld".to_owned())),
+                ("pos", Tag::IntArray(vec![10, 70, -10])),
+                ("yaw", Tag::String("north".to_owned())),
+            ]),
+        ),
+        ("Inventory", Tag::Int(3)),
+        ("EnderItems", Tag::String("chest".to_owned())),
+        ("equipment", Tag::Int(4)),
+        ("attributes", Tag::String("strong".to_owned())),
+        ("active_effects", Tag::Int(2)),
+        ("recipeBook", Tag::Int(1)),
+        ("Tags", Tag::Int(6)),
+        ("post_effects", Tag::Int(7)),
+        ("ShoulderEntityLeft", Tag::Int(8)),
+        ("RootVehicle", Tag::Int(9)),
+        ("ender_pearls", Tag::Int(10)),
+        ("playerGameType", Tag::Int(-1)),
+        ("previousPlayerGameType", Tag::Int(9)),
+        ("playerGameType", Tag::Long(1 << 32 | 3)),
+        (
+            "UUID",
+            Tag::List(
+                ["a", "b", "c", "d"]
+                    .map(|v| Tag::String(v.to_owned()))
+                    .to_vec(),
+            ),
+        ),
+        (
+            "Pos",
+            Tag::List(["1", "2", "3"].map(|v| Tag::String(v.to_owned())).to_vec()),
+        ),
+        ("Rotation", Tag::LongArray(vec![90, 45])),
+        (
+            "sleeping_pos",
+            Tag::List(vec![Tag::Double(1.9), Tag::Double(-64.5), Tag::Double(2.0)]),
+        ),
+        (
+            "respawn",
+            compound(vec![
+                ("dimension", Tag::String("the_nether".to_owned())),
+                ("pos", Tag::IntArray(vec![10, 70, -10, 5])),
+                ("yaw", Tag::Float(12.5)),
+                ("pitch", Tag::Float(-3.0)),
+            ]),
+        ),
+        (
+            "respawn",
+            compound(vec![
+                ("dimension", Tag::String("Bad Name".to_owned())),
+                ("pos", Tag::IntArray(vec![10, 70, -10])),
+            ]),
+        ),
+    ];
+    // 缺键：`SavedPosition` 三项和游戏模式也按读不出来处理。
+    // Missing keys: the three `SavedPosition` parts and the game mode count as unread too.
+    let codec_cases = codec_cases
+        .into_iter()
+        .map(|(key, value)| (key, Some(value)))
+        .chain(
+            [
+                "Pos",
+                "Rotation",
+                "Motion",
+                "Dimension",
+                "playerGameType",
+                "UUID",
+                "abilities",
+            ]
+            .map(|key| (key, None)),
+        );
+    for (key, value) in codec_cases {
+        let label = match &value {
+            Some(value) => format!("malformed {key} = {value:?}"),
+            None => format!("missing {key}"),
+        };
+        let Tag::Compound(mut root) = game_written(&PlayerData::default()).encode() else {
+            return Err("player data does not encode to a compound".into());
+        };
+        root.retain(|(own, _)| own != key);
+        if let Some(value) = value {
+            root.push((key.to_owned(), value));
+        }
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "",
+            &Tag::Compound(root),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        report.cases += 1;
+        let read = match PlayerData::from_gzip(&bytes) {
+            Ok(read) => read,
+            Err(error) => {
+                report.check(
+                    false,
+                    format!("{label}: bamboo could not read the file: {error}"),
+                );
+                continue;
+            }
+        };
+        // 官方读不出 `abilities` 时这个字段是空复合标签（玩家拿 `new Abilities()`），不逐项比，
+        // 只比进服发的能力包。
+        // When vanilla cannot read `abilities` the field is an empty compound (the player gets
+        // `new Abilities()`); only the joining abilities packet is compared then.
+        let abilities_unread = answer
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.get("abilities"))
+            .is_some_and(|value| *value == canonical_tag(&Tag::Compound(Vec::new())));
+        let mut fields_report = Report::default();
+        check_player_fields(&mut fields_report, &label, &read, answer.fields.as_ref());
+        report.checks += fields_report.checks;
+        report.failures.extend(
+            fields_report
+                .failures
+                .into_iter()
+                .filter(|failure| !(abilities_unread && failure.ends_with(": abilities"))),
+        );
+        let get = |name: &str| {
+            answer
+                .fields
+                .as_ref()
+                .and_then(|fields| fields.get(name))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let mut saved = serde_json::Map::new();
+        if !read.unread.dimension {
+            saved.insert("dimension".into(), json!(read.dimension));
+        }
+        if !read.unread.position {
+            saved.insert(
+                "pos".into(),
+                canonical_tag(&Tag::List(
+                    read.position.iter().map(|&v| Tag::Double(v)).collect(),
+                )),
+            );
+        }
+        if !read.unread.rotation {
+            saved.insert(
+                "rotation".into(),
+                canonical_tag(&Tag::List(
+                    read.rotation.iter().map(|&v| Tag::Float(v)).collect(),
+                )),
+            );
+        }
+        let saved = Value::Object(saved);
+        report.check(
+            get("saved_position") == saved,
+            format!(
+                "{label}: SavedPosition official {}, bamboo {saved}",
+                get("saved_position")
+            ),
+        );
+        let uuid = (!read.unread.uuid).then(|| {
+            json!(format!(
+                "[{}, {}, {}, {}]",
+                read.uuid[0], read.uuid[1], read.uuid[2], read.uuid[3]
+            ))
+        });
+        report.check(
+            get("uuid_read") == uuid.clone().unwrap_or(Value::Null),
+            format!(
+                "{label}: UUID official {}, bamboo {uuid:?}",
+                get("uuid_read")
+            ),
+        );
+        let game_type = (!read.unread.game_type).then_some(read.game_type);
+        report.check(
+            get("game_type_read") == game_type.map_or(Value::Null, |id| json!(id)),
+            format!(
+                "{label}: playerGameType official {}, bamboo {game_type:?}",
+                get("game_type_read")
+            ),
+        );
+    }
+
+    // 根名字不是空串：官方 `NbtIo.readUnnamedTag` 跳过根名，整份照读。
+    // A root name other than the empty string: vanilla `NbtIo.readUnnamedTag` skips it and
+    // reads the whole file.
+    {
+        let label = "named root \"Player\"";
+        let written = game_written(&PlayerData {
+            position: [12.5, 70.0, -3.25],
+            rotation: [30.0, -15.0],
+            game_type: 2,
+            xp_level: 9,
+            ..PlayerData::default()
+        });
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "Player",
+            &written.encode(),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        report.cases += 1;
+        match PlayerData::from_gzip(&bytes) {
+            Ok(read) => check_player_fields(report, label, &read, answer.fields.as_ref()),
+            Err(error) => report.check(
+                false,
+                format!("{label}: bamboo could not read the file: {error}"),
+            ),
+        }
+    }
+
     // 3a. 生命 / 饥饿的运行时存档往返：正式的 `runtime_player_data` →
     // `restore_inventory`，逐字段按原始位比较，不另写一份转换逻辑。
     #[allow(
@@ -1080,6 +1499,18 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
         get("entered_nether_pos") == expected_entered,
         format!("{name}: entered_nether_pos"),
     );
+    let expected_sleeping = match data.sleeping_pos {
+        Some(pos) => canonical_tag(&Tag::IntArray(pos.to_vec())),
+        None => json!({}),
+    };
+    report.check(
+        get("sleeping_pos") == expected_sleeping,
+        format!("{name}: sleeping_pos"),
+    );
+    report.check(
+        get("previous_game_type") == data.previous_game_type.map_or(Value::Null, |id| json!(id)),
+        format!("{name}: previousPlayerGameType"),
+    );
     // `warden_spawn_tracker`：WardenSpawnTracker.CODEC 的三个非负整数，恒写。
     let expected_warden = canonical_tag(&Tag::Compound(vec![
         (
@@ -1266,6 +1697,13 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
                 data.rotation.iter().map(|v| Tag::Float(*v)).collect(),
             )),
         format!("{name}: Rotation"),
+    );
+    report.check(
+        get("motion")
+            == canonical_tag(&Tag::List(
+                data.motion.iter().map(|v| Tag::Double(*v)).collect(),
+            )),
+        format!("{name}: Motion"),
     );
     let (login, base) = mc_bamboo_game::replay_saved_abilities(data);
     report.check(

@@ -45,7 +45,8 @@ use crate::{
     pacing::{Pacer, WallTiming},
     player::shows_hat,
     player_save::{
-        game_mode_from_id, restore_experience_seed, restore_inventory, runtime_player_data,
+        fill_unread_for_join, game_mode_from_id, restore_experience_seed, restore_inventory,
+        runtime_player_data,
     },
     profiler::{ChunkPhase, Metric, Phase, SubPhase},
     region::{JoinSettings, Region},
@@ -3921,7 +3922,10 @@ impl World {
             .map(<[u8]>::to_vec)
             .or_else(|| request.player_data.take());
         let restored = player_bytes.and_then(|bytes| match PlayerData::from_gzip(&bytes) {
-            Ok(data) => Some(data),
+            Ok(mut data) => {
+                fill_unread_for_join(&mut data, view.spawn);
+                Some(data)
+            }
             Err(error) => {
                 warn!(
                     %error,
@@ -3933,12 +3937,13 @@ impl World {
             }
         });
         // 官方 `ServerPlayer.calculateGameModeForNewPlayer`：`force-gamemode` 打开时
-        // 专用服务端一律用默认游戏模式，不看玩家存档。
+        // 专用服务端一律用默认游戏模式，不看玩家存档；存档里的模式读不出来也用默认的。
         // Official `ServerPlayer.calculateGameModeForNewPlayer`: with `force-gamemode`
-        // a dedicated server always uses the default game mode, whatever the save says.
+        // a dedicated server always uses the default game mode, whatever the save says;
+        // so does a saved mode that does not read.
         let game_mode = restored
             .as_ref()
-            .filter(|_| !view.properties.force_game_mode)
+            .filter(|data| !view.properties.force_game_mode && !data.unread.game_type)
             .map(|data| game_mode_from_id(data.game_type))
             .unwrap_or(view.default_game_mode);
         // `PrepareSpawnTask.start`：存档里的维度（`Dimension`）找得到就进那个维度，找不到用世界
@@ -3967,10 +3972,16 @@ impl World {
                 DimId::Overworld
             }
         };
+        // 位置读不出来时在那个维度里从世界出生点找落点。
+        // An unread position finds a landing from the world spawn in that dimension.
         let join_spawn = match &restored {
             Some(data) => RespawnData::of(
                 saved_dim(self, data),
-                crate::player_save::saved_block_pos(data.position),
+                if data.unread.position {
+                    view.spawn.pos
+                } else {
+                    crate::player_save::saved_block_pos(data.position)
+                },
                 data.rotation[0],
                 data.rotation[1],
             ),

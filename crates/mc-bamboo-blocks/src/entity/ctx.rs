@@ -722,6 +722,12 @@ pub struct TargetEffects {
     /// Whether `BREATH_OF_THE_NAUTILUS` is active, read when a nautilus refreshes it on
     /// its rider.
     pub breath_of_the_nautilus: bool,
+    /// `DARKNESS` 的剩余刻数（无限是 `INFINITE`），没有这个效果是 `None`。
+    /// `MobEffectUtil.addEffectToPlayersAround` 用它判断黑暗要不要续。
+    ///
+    /// The remaining `DARKNESS` ticks (`INFINITE` when infinite), `None` without the effect.
+    /// `MobEffectUtil.addEffectToPlayersAround` reads it to decide whether to refresh darkness.
+    pub darkness: Option<i32>,
 }
 
 impl TargetEffects {
@@ -738,6 +744,9 @@ impl TargetEffects {
                 .get(mob_effect::HERO_OF_THE_VILLAGE)
                 .map(|instance| instance.amplifier),
             breath_of_the_nautilus: effects.has(mob_effect::BREATH_OF_THE_NAUTILUS),
+            darkness: effects
+                .get(mob_effect::DARKNESS)
+                .map(|instance| instance.duration),
         }
     }
 }
@@ -2357,6 +2366,14 @@ pub enum Command {
     /// sensor force-schedules a `STEP` vibration.
     StepOnSculkSensor {
         pos: BlockPos,
+    },
+    /// `SculkShriekerBlock.stepOn`：踩上尖啸体的实体经 `tryGetPlayer` 找到了这名玩家。
+    ///
+    /// `SculkShriekerBlock.stepOn`: `tryGetPlayer` found this player for the entity standing
+    /// on a sculk shrieker.
+    StepOnSculkShrieker {
+        pos: BlockPos,
+        player: EntityUid,
     },
     /// `LivingEntity.die` 开头的 `awardKillScore` 和后面的 `killedEntity`：交给游戏层
     /// 给玩家记分，见 [`Effect::KillScore`](crate::Effect::KillScore)。
@@ -4013,6 +4030,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 Some(me.uuid),
             );
         }
+        Command::StepOnSculkShrieker { pos, player } => {
+            crate::behaviour::misc::sculk_shrieker::step_on(world, pos, player);
+        }
         Command::MergeExperienceOrbs { others, value } => {
             super::orb::apply_merge(me, &others, value, world)
         }
@@ -4029,11 +4049,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             radius,
             ticks,
         } => {
+            let team = world.level().entity_team(&me.uuid);
             world.darkness_around(
                 center,
                 radius,
                 ticks,
                 Some(super::mob::effects::EffectSource::of(me)),
+                team,
             );
         }
         Command::MeleeHit(hit) => {

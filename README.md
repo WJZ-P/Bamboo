@@ -340,6 +340,19 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   栅栏回执才报告成功或失败（比官方同步保存晚，
   但世界线程不等待 IO）；`/save-all` 和匀速保存都用 `BorrowedParts` 从 `&Region` 只读拍快照，
   **不取出/放回盒子、不算完待算光照、不动区块包缓存、不改运行态表的顺序和版本号**。
+- 玩家文件里用 `get*Or` 读的数值字段（`Fire`、`Air`、`HurtTime`、`DeathTime`、`SleepTimer`、
+  `OnGround`、`FallFlying`、`XpP`、`Health`、饥饿等）照官方 `TagValueInput` 走 `NumericTag` 的取值：
+  浮点数先 `Mth.floor`，short / byte 取低位（不饱和），长整数直接转 float；不是数值标签按缺省，
+  不会让整份文件读失败。`Air` 照 `Entity.load` 按 int 读，写的时候才截成 short。
+  `mc-bamboo-vanilla player-data` 有 19 个换掉单个键的坏数值用例，和官方读出的字段逐个比。
+- 玩家文件里用 codec 读的字段（`UUID`、`Pos`、`Motion`、`Rotation`、`Dimension`、`playerGameType`、
+  `previousPlayerGameType`、`abilities` 各项、`LastDeathLocation`、`sleeping_pos`、`entered_nether_pos`、
+  `respawn` 等）照官方 `TagValueInput.read` 取部分结果：列表长了取前几个，读不出来只让那一项缺省，
+  整份文件照样读进来，不会当成新玩家。进服时位置读不出来从世界出生点找落点，朝向和维度读不出来用
+  世界出生点的，游戏模式读不出来用服务端默认值（官方 `PrepareSpawnTask` 的 `SavedPosition` 和
+  `ServerPlayer.readPlayerMode`）。`player-data` 另有 55 个换掉（48）或删掉（7）单个键的坏 codec 用例，
+  比整份字段和进服用的三项读没读出来。根标签名照官方 `NbtIo.readUnnamedTag` 跳过、不检查，
+  `player-data` 有一个根名为 `Player` 的用例。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
   `/random` 和 `/loot` 命令用的按名随机序列照官方 `RandomSequences` 写进 `data/minecraft/random_sequences.dat`（`salt`、两个开关和每条序列的 Xoroshiro 状态；开服新建的第一次存盘就写，读回后要等有序列被取数才再写），重启后接着取数，`saved-data` 双向对拍并比较读档后的取数；世界随机源，以及方块掉落、容器战利品、钓鱼等用的岛上序列（每座岛一份，和官方全服一份不同）不存档；计分板和队伍写进 `data/minecraft/scoreboard.dat`，Boss 栏写进 `custom_boss_events.dat`。
 
@@ -2440,7 +2453,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   频率表、羊毛遮挡）已接进世界；幽匿感测体和校频幽匿感测体是真的振动监听者，能激活、给红石强度和比较器
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的
   投递顺序场景。幽匿尖啸体听感测体激活发出的 `sculk_sensor_tendrils_clicking`（源是玩家才响应），能警告
-  玩家、置 `shrieking` 状态并给附近玩家黑暗；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
+  玩家、置 `shrieking` 状态并给附近玩家黑暗。站在尖啸体上也会触发（`SculkShriekerBlock.stepOn`，潜行和
+  游戏模式都不看，旁观者没有物理不触发）：玩家自己，生物看控制它的玩家，船看第一位乘客，射弹看主人，
+  掉落物看扔出者；尖叫发出的 `shriek` 游戏事件以这名玩家为源。黑暗照
+  `MobEffectUtil.addEffectToPlayersAround`：只给生存 / 冒险、和源不同队、离中心严格小于半径的玩家，
+  不显示粒子和图标，已有黑暗剩不到 200 刻才续；复位那一刻 `tryRespond` 会再看一次 `canRespond`
+  （尖叫途中改成和平就不召唤也不给黑暗）。`mob-oracle --only sculk_shrieker_step_on` 11 个 230 刻
+  逐刻场景（普通 / 潜行 / 创造 / 旁观 / 腾空 / 玩家放置 / 和平 / 冷却中 / 已警告两次 / 已在尖叫 /
+  尖叫途中改和平），比尖叫状态、两边的警告等级、冷却、黑暗、3007 世界事件和事件源；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
   衰减已实现。玩家文件的 `warden_spawn_tracker` 能双向编解码（坏值照官方 `TagValueInput.read` 取部分结果），运行中的警告等级随玩家存档、重生保留；追踪器在世界的实体阶段推进，早于方块实体阶段的尖啸警告，和官方 `ServerPlayer.tick` 同位，警告那一刻结束时存下的是 0 刻 / 200 刻冷却。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
   `ON_TOP_OF_COLLIDER` 找脚下完整顶面）召唤监守者；`checkSpawnRules` / `checkSpawnObstruction`
   （含 `noCollision` 生成盒）也照官方；`Warden.finalizeSpawn(TRIGGERED)` 在监守者脚下格心放一声 `entity.warden.agitated`（音量 5、音高 1），之后 `SpawnUtil` 的 `playAmbientSound` 在 EMERGING 姿态下什么都不放、也不取音高随机数（之前误放成一声 `entity.warden.ambient`）；没召唤成才播按等级的回复音。
