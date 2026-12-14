@@ -26,21 +26,30 @@
 //! lookup really searches the first cell's target with the current last hit; if
 //! that leaf has a stored result it is used and the last hit is moved to the
 //! stored final leaf, the same state a full computation would leave.
+//!
+//! 一块正在从头算时，别的线程要同一块就先等它算完再查表，不重复算。
+//!
+//! While one thread computes a chunk from scratch, others asking for the same
+//! chunk wait for it and then look the table up again instead of computing it
+//! twice.
 
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
 use crate::climate::{ParameterList, TargetPoint};
 
-/// 最多留多少块。一份结果约 7 KB（主世界 24 段 × 64 格），512 块约 3.6 MB；一块地形只碰
-/// 3×3，探索时前沿来回用到的远少于这个数。
+/// 最多留多少块。一份结果约 7 KB（主世界 24 段 × 64 格），2048 块约 14 MB。一块的群系格
+/// 被周围 9 份地形各要一次，多人飞行时这 9 次之间隔着一两千块别的群系计算；512 块时
+/// 一半以上的群系计算是重算。
 ///
 /// Maximum chunks kept. One result is about 7 KB (24 sections × 64 cells in the
-/// overworld), so 512 chunks are about 3.6 MB; terrain touches only a 3×3 and an
-/// exploring frontier reuses far fewer chunks than this.
-const CAPACITY: usize = 512;
+/// overworld), so 2048 chunks are about 14 MB. A chunk's cells are requested by
+/// the nine terrains around it, and in a multiplayer flight one or two thousand
+/// other chunks' biomes are computed between those requests; with 512 chunks
+/// more than half of all biome computations were repeats.
+const CAPACITY: usize = 2048;
 
 /// 每个 section 的 64 个 quart 格的群系 ID。
 /// The biome ids of each section's 64 quart cells.
@@ -77,6 +86,9 @@ struct Table {
     /// 进表的先后，满了从最早的开始丢。
     /// Insertion order; the oldest goes first when full.
     order: VecDeque<(i32, i32)>,
+    /// 正在从头算的块。
+    /// Chunks being computed from scratch.
+    computing: HashSet<(i32, i32)>,
 }
 
 /// 见模块说明。一个 [`Generator`](crate::chunk::Generator) 一份（种子、噪声设置和参数表
@@ -87,6 +99,25 @@ struct Table {
 #[derive(Default)]
 pub(crate) struct BiomeCache {
     table: Mutex<Table>,
+    /// 有块算完（或算失败）时通知等它的线程。
+    /// Wakes the threads waiting when a chunk finishes (or fails) computing.
+    finished: Condvar,
+}
+
+/// 占着「正在算」的标记，析构时（算完、出错或展开）去掉标记并叫醒等的线程。
+///
+/// Holds a chunk's "being computed" mark; dropping it (done, failed or
+/// unwinding) clears the mark and wakes the waiting threads.
+struct Computing<'a> {
+    cache: &'a BiomeCache,
+    key: (i32, i32),
+}
+
+impl Drop for Computing<'_> {
+    fn drop(&mut self) {
+        self.cache.lock().computing.remove(&self.key);
+        self.cache.finished.notify_all();
+    }
 }
 
 impl std::fmt::Debug for BiomeCache {
@@ -117,17 +148,27 @@ impl BiomeCache {
     ) -> Result<Arc<Sections>, String> {
         let key = (chunk_x, chunk_z);
         let entering = parameters.last_leaf();
-        // 锁内只拷第一格的目标点；R 树查询在锁外做。
-        // Copy only the first cell's target under the lock; search outside it.
-        let first_target = self
-            .table
-            .lock()
-            .ok()
-            .and_then(|table| table.entries.get(&key).map(|entry| entry.first_target));
-        if let Some(first_target) = first_target {
+        let computing = loop {
+            let mut table = self.lock();
+            // 别的线程正在算这一块：等它算完再查，它存下的多半就是这里要的那份。
+            // Another thread is computing this chunk: wait, then look again; what
+            // it stores is almost always the variant wanted here.
+            while table.computing.contains(&key) {
+                table = self
+                    .finished
+                    .wait(table)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            // 锁内只拷第一格的目标点；R 树查询在锁外做。
+            // Copy only the first cell's target under the lock; search outside it.
+            let Some(first_target) = table.entries.get(&key).map(|entry| entry.first_target) else {
+                table.computing.insert(key);
+                break Computing { cache: self, key };
+            };
+            drop(table);
             let first_leaf = parameters.find_leaf(first_target);
-            let stored = self.table.lock().ok().and_then(|table| {
-                let entry = table.entries.get(&key)?;
+            let mut table = self.lock();
+            let stored = table.entries.get(&key).and_then(|entry| {
                 let variant = entry
                     .variants
                     .iter()
@@ -135,29 +176,41 @@ impl BiomeCache {
                 Some((Arc::clone(&variant.sections), variant.final_leaf))
             });
             if let Some((sections, final_leaf)) = stored {
+                drop(table);
                 parameters.set_last_leaf(Some(final_leaf));
                 return Ok(sections);
             }
-            // 这片叶子开头的还没算过：把「上一次」拨回进来时的样子，从头算。
-            // No result for this first leaf yet: restore the entering last hit
-            // and compute from scratch.
+            // 这片叶子开头的还没算过：把「上一次」拨回进来时的样子，从头算；查表的
+            // 间隙里别的线程开始算这一块时，先回去等它。
+            // No result for this first leaf yet: restore the entering last hit and
+            // compute from scratch; if another thread started on this chunk in the
+            // meantime, go back and wait for it first.
             parameters.set_last_leaf(entering);
-        }
+            if !table.computing.contains(&key) {
+                table.computing.insert(key);
+                break Computing { cache: self, key };
+            }
+        };
         let computed = compute()?;
         let Some(final_leaf) = parameters.last_leaf() else {
             // `compute` 没查过表（不该发生）：不存，结果照样交回。
             // `compute` never searched (should not happen): return without storing.
             return Ok(computed.sections);
         };
-        if let Ok(mut table) = self.table.lock() {
-            table.insert(key, &computed, final_leaf);
-        }
+        self.lock().insert(key, &computed, final_leaf);
+        drop(computing);
         Ok(computed.sections)
+    }
+
+    /// 表里的东西在每次改动后都是完整的，锁中毒也照常用。
+    /// The table is consistent after every change, so a poisoned lock is still used.
+    fn lock(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
     fn stored(&self) -> (usize, usize) {
-        let table = self.table.lock().unwrap();
+        let table = self.lock();
         (
             table.entries.len(),
             table
@@ -364,6 +417,79 @@ mod tests {
         get(0);
         drop(get);
         assert_eq!(computations, CAPACITY + 10 + 1);
+    }
+
+    /// 几条线程同时要同一块：只算一次，别的线程等它算完后拿同一份结果，「上一次」也和
+    /// 从头查一样。
+    ///
+    /// Several threads asking for one chunk at once compute it once; the others
+    /// wait and receive the same result, with the same last hit as a fresh lookup.
+    #[test]
+    fn concurrent_requests_for_one_chunk_compute_it_once() {
+        let parameters = tied_parameters();
+        let reference = parameters.fork();
+        let expected = direct(&reference, 2, -1);
+        let expected_leaf = reference.last_leaf();
+        let cache = BiomeCache::default();
+        let computations = std::sync::atomic::AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let got = cache
+                        .get_or_compute(&parameters, 2, -1, || {
+                            computations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            Ok(direct(&parameters, 2, -1))
+                        })
+                        .unwrap();
+                    assert_eq!(got, expected.sections);
+                    assert_eq!(parameters.last_leaf(), expected_leaf);
+                });
+            }
+        });
+        assert_eq!(computations.into_inner(), 1);
+        assert_eq!(cache.stored(), (1, 1));
+    }
+
+    /// 算的那条线程失败时，等它的线程自己再算；失败的不留在表里。
+    ///
+    /// When the computing thread fails, a waiting thread computes on its own;
+    /// the failure is not stored.
+    #[test]
+    fn a_waiting_thread_computes_after_a_failure() {
+        let parameters = tied_parameters();
+        let cache = BiomeCache::default();
+        let computations = std::sync::atomic::AtomicUsize::new(0);
+        let start = std::sync::Barrier::new(2);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        cache.get_or_compute(&parameters, 0, 0, || {
+                            let first = computations
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                == 0;
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            if first {
+                                Err("boom".to_owned())
+                            } else {
+                                Ok(direct(&parameters, 0, 0))
+                            }
+                        })
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        assert_eq!(computations.into_inner(), 2);
+        assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+        assert_eq!(cache.stored(), (1, 1));
     }
 
     /// `compute` 失败时什么都不存，错误原样交回。
