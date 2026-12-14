@@ -493,6 +493,7 @@ impl ChunkObservers {
     /// 是否有至少一名玩家的视野覆盖 `pos`。
     ///
     /// Whether at least one player's view covers `pos`.
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn has_any(&self, pos: ChunkPos) -> bool {
         self.chunks.contains_key(&pos)
     }
@@ -761,7 +762,7 @@ pub(crate) fn send_chunks_with_pool(
         }
     }
 
-    let overflow = preencode_missing_bodies(region, &batches, entity_pool, entity_threads);
+    let encoded = encode_missing_bodies(region, &batches, entity_pool, entity_threads);
 
     for (id, batch) in batches {
         if !region.links.is_open(id) {
@@ -779,7 +780,7 @@ pub(crate) fn send_chunks_with_pool(
                 skipped += 1;
                 continue;
             }
-            let frame_result = if let Some(body) = overflow.get(&pos) {
+            let frame_result = if let Some(body) = encoded.get(&pos) {
                 chunk_frame_with_body(
                     &mut region.chunk_cache,
                     &region.chunks,
@@ -824,26 +825,27 @@ pub(crate) fn send_chunks_with_pool(
     region.profiler.finish_chunk_sending();
     #[cfg(debug_assertions)]
     assert!(
-        region
-            .chunk_cache
-            .all_match(|pos| region.chunk_observers.has_any(pos)),
-        "chunk_cache 不应留有没有任何观察者的条目"
+        region.chunk_cache.all_match(
+            |pos| region.chunk_observers.has_any(pos),
+            |pos| region.chunks.is_loaded(pos),
+        ),
+        "chunk_cache 不应留有没人观察的帧，也不应留有没加载的区块的包体"
     );
 }
 
-/// 把本刻所有待发批次里缓存未命中的区块去重；达到阈值时并行编码并按确定顺序写进
-/// `chunk_cache`（超过包体缓存字节上限的条目暂留在返回的溢出表里供本刻组帧复用）。
+/// 把本刻所有待发批次里既没有帧、也没有预编码包体的区块去重；达到阈值时并行编码，
+/// 结果放在返回的表里供本刻组帧用。帧做好以后包体不再需要，所以不进 `chunk_cache`。
 ///
-/// Deduplicate all cache-miss chunks across this tick's batches; when at or
-/// above the threshold, encode them in parallel and insert into `chunk_cache`
-/// in deterministic order (entries past the byte cap stay in the returned
-/// overflow map for framing this tick).
-fn preencode_missing_bodies(
+/// Deduplicate the chunks in this tick's batches that have neither a frame nor
+/// a pre-encoded body; when at or above the threshold, encode them in parallel
+/// into the returned map for framing this tick. A body is not needed once its
+/// frame exists, so these never enter `chunk_cache`.
+fn encode_missing_bodies(
     region: &mut Region,
     batches: &[(PlayerId, Vec<ChunkPos>)],
     entity_pool: Option<&WorkerPool>,
     entity_threads: usize,
-) -> HashMap<ChunkPos, Box<[u8]>> {
+) -> HashMap<ChunkPos, Vec<u8>> {
     let mut missing = Vec::new();
     let mut seen = HashSet::new();
     for (_, batch) in batches {
@@ -875,16 +877,9 @@ fn preencode_missing_bodies(
     } else {
         parallel_encode_scoped(&region.chunks, &missing)
     };
-    let mut overflow = HashMap::new();
-    for (pos, body) in encoded {
-        let body = body.into_boxed_slice();
-        let revision = region.chunks.revision(pos);
-        if let Err(body) = region.chunk_cache.insert_body(pos, revision, body) {
-            overflow.insert(pos, body);
-        }
-    }
+    let encoded = encoded.into_iter().collect();
     region.profiler.end_sub();
-    overflow
+    encoded
 }
 
 fn refresh_gateway_tags(region: &mut Region, pos: ChunkPos) {
@@ -1837,7 +1832,8 @@ mod tests {
         let neighbor = chunk(1, 0);
         server.ensure_loaded(&[pos, neighbor]);
 
-        // 无人观察时，预编码包体不进缓存，避免遗留孤立条目。
+        // 无人观察时，预编码包体也留在缓存里，等第一次发送。
+        // With nobody watching the pre-encoded body is kept for the first send.
         let mut boxes = server
             .region()
             .take_columns(&[pos].into_iter().collect())
@@ -1850,9 +1846,24 @@ mod tests {
             .unwrap_or_else(|_| panic!("可插回"));
         let region = server.region();
         assert!(
-            !region.chunk_cache.has_fresh_body(&region.chunks, pos),
-            "无观察者时预编码包体不进缓存"
+            region.chunk_cache.has_fresh_body(&region.chunks, pos),
+            "无观察者时预编码包体留到第一次发送"
         );
+        // 区块收回（卸载）时跟着丢掉。
+        // Reclaiming (unloading) the chunk drops it.
+        let mut boxes = server
+            .region()
+            .take_columns(&[pos].into_iter().collect())
+            .expect("可取出");
+        assert!(
+            server.region().chunk_cache.positions().is_empty(),
+            "取出区块后缓存里不留它的包体"
+        );
+        let col = boxes.remove(&pos).expect("取出中心柱");
+        server
+            .region()
+            .insert_column(pos, col)
+            .unwrap_or_else(|_| panic!("可插回"));
 
         // 登记观察者后：取出 (0, 0)、预编码后再插回（rebind 不补建光照段），缓存应直接命中。
         server.region().chunk_observers.add(pos, PLAYER);
@@ -1894,6 +1905,78 @@ mod tests {
             !region.chunk_cache.has_fresh_body(&region.chunks, pos),
             "rebind 补建了光照段时旧的预编码包体不得入缓存"
         );
+    }
+
+    /// 没人看的时候交付的区块，玩家进来后第一次发送用的就是那份预编码包体，
+    /// 字节和现场编码一样；区块在这之间改过就现场重编。
+    ///
+    /// A chunk delivered while nobody watched is first sent from its
+    /// pre-encoded body, byte-identical to encoding on the spot; a chunk
+    /// changed in between is encoded afresh.
+    #[test]
+    fn a_body_pre_encoded_before_anyone_watched_is_the_one_first_sent() {
+        let mut server = Harness::new(2);
+        let kept = chunk(0, 0);
+        let marked = chunk(1, 0);
+        let edited = chunk(0, 1);
+        server.ensure_loaded(&[kept, marked, edited]);
+        for pos in [kept, marked, edited] {
+            let mut boxes = server
+                .region()
+                .take_columns(&[pos].into_iter().collect())
+                .expect("可取出");
+            let mut col = boxes.remove(&pos).expect("取出这一柱");
+            col.preencode_body();
+            server
+                .region()
+                .insert_column(pos, col)
+                .unwrap_or_else(|_| panic!("可插回"));
+        }
+        let region = server.region();
+        for pos in [kept, marked, edited] {
+            assert!(region.chunk_cache.has_fresh_body(&region.chunks, pos));
+        }
+        // 给 `marked` 的包体做个记号：发出去的帧带着记号，说明没有重新编码。
+        // Mark the body of `marked`: the mark in the sent frame proves nothing
+        // was encoded again.
+        let revision = region.chunks.revision(marked);
+        let mut body = encode_chunk(&region.chunks, marked).into_boxed_slice();
+        body[0] ^= 0xff;
+        assert!(
+            region
+                .chunk_cache
+                .insert_body(marked, revision, body.clone())
+                .is_ok()
+        );
+        // `edited` 在交付之后、发送之前改了一格。
+        // `edited` changes between its delivery and its first send.
+        region
+            .chunks
+            .set_block(BlockPos::new(1, -60, 17), blocks::STONE);
+        assert!(!region.chunk_cache.has_fresh_body(&region.chunks, edited));
+
+        let client = server.join("Kitten");
+        server.tick();
+        server.deliver_posted();
+        let frames = client.take_frames();
+        let sent = |pos: ChunkPos| {
+            frames
+                .iter()
+                .filter(|frame| frame.id == clientbound::LEVEL_CHUNK_WITH_LIGHT)
+                .find(|frame| crate::world::tests::chunk_position(frame) == pos)
+                .map(|frame| crate::world::tests::chunk_body(frame).to_vec())
+                .unwrap_or_else(|| panic!("{pos:?} 发出去了"))
+        };
+        let region = server.region();
+        assert_eq!(sent(kept), encode_chunk(&region.chunks, kept));
+        assert_eq!(sent(marked), body.to_vec());
+        assert_eq!(sent(edited), encode_chunk(&region.chunks, edited));
+        for pos in [kept, marked, edited] {
+            assert!(
+                !region.chunk_cache.has_fresh_body(&region.chunks, pos),
+                "帧做好以后包体不再留着"
+            );
+        }
     }
 
     #[test]

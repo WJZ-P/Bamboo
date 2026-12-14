@@ -316,14 +316,132 @@ fn retain_frees_the_bytes_of_dropped_entries() {
 }
 
 #[test]
+fn pre_encoded_bodies_evict_the_oldest_insertions_when_full() {
+    let mut store = ChunkStore::flat();
+    let positions = [0, 1, 2, 3].map(|x| BlockPos::new(x * 16 + 1, -60, 1));
+    for pos in positions {
+        store.set_block(pos, blocks::STONE);
+    }
+    let [first, second, third, fourth] = positions.map(BlockPos::chunk);
+    let body = |pos| encode_chunk(&store, pos).into_boxed_slice();
+    let size = body(first).len();
+    // 放得下两个。
+    let mut cache = ChunkCache::with_limit(2 * size);
+    for pos in [first, second] {
+        assert!(
+            cache
+                .insert_body(pos, store.revision(pos), body(pos))
+                .is_ok()
+        );
+    }
+    assert_eq!((cache.bodies.len(), cache.bytes), (2, 2 * size));
+
+    // 第三个进来，最早放入的那个让位。
+    assert!(
+        cache
+            .insert_body(third, store.revision(third), body(third))
+            .is_ok()
+    );
+    assert!(!cache.has_fresh_body(&store, first));
+    assert!(cache.has_fresh_body(&store, second) && cache.has_fresh_body(&store, third));
+    assert_eq!((cache.bodies.len(), cache.bytes), (2, 2 * size));
+
+    // 重新放入算新的：`second` 排到 `third` 后面，下一个进来时让位的是 `third`。
+    assert!(
+        cache
+            .insert_body(second, store.revision(second), body(second))
+            .is_ok()
+    );
+    assert!(
+        cache
+            .insert_body(fourth, store.revision(fourth), body(fourth))
+            .is_ok()
+    );
+    assert!(!cache.has_fresh_body(&store, third));
+    assert!(cache.has_fresh_body(&store, second) && cache.has_fresh_body(&store, fourth));
+    assert_eq!((cache.bodies.len(), cache.bytes), (2, 2 * size));
+
+    // 比整个上限还大的包体原样退回，缓存不动。
+    let oversized = vec![0; 2 * size + 1].into_boxed_slice();
+    let returned = cache
+        .insert_body(first, store.revision(first), oversized.clone())
+        .expect_err("放不下");
+    assert_eq!(returned, oversized);
+    assert_eq!((cache.bodies.len(), cache.bytes), (2, 2 * size));
+
+    // 现场编码的包体放不下就不存，不挤掉预编码的。
+    let inline = cache.body(&store, first);
+    assert!(matches!(inline, Cow::Owned(_)));
+    assert!(cache.has_fresh_body(&store, second) && cache.has_fresh_body(&store, fourth));
+}
+
+#[test]
+fn a_frame_drops_the_body_it_was_built_from() {
+    let mut store = ChunkStore::flat();
+    let template_body = encode_template(&store);
+    let pos = BlockPos::new(1, -60, 1);
+    let chunk = pos.chunk();
+    store.set_block(pos, blocks::STONE);
+    let mut cache = ChunkCache::default();
+    let mut body = encode_chunk(&store, chunk).into_boxed_slice();
+    // 改一个字节做记号：帧里带着这个记号，说明用的是放进去的包体，没有重新编码。
+    // Mark one byte: the frame carrying the mark proves it was built from the
+    // stored body rather than a fresh encoding.
+    body[0] ^= 0xff;
+    assert!(
+        cache
+            .insert_body(chunk, store.revision(chunk), body.clone())
+            .is_ok()
+    );
+    assert_eq!(cache.bytes, body.len());
+
+    let mut profiler = crate::profiler::Profiler::default();
+    let frames = crate::chunk_encoding::chunk_frame(
+        &mut cache,
+        &store,
+        &template_body,
+        chunk,
+        &mut profiler,
+    )
+    .expect("帧做得出来");
+    assert!(frames.raw().ends_with(&body), "帧的末尾就是放进去的包体");
+    assert!(cache.bodies.is_empty(), "帧做好以后包体不再留着");
+    assert_eq!(cache.bytes, 0);
+    assert!(cache.frame(&store, chunk).is_some());
+}
+
+#[test]
+fn removed_bodies_do_not_pile_up_in_the_insertion_order() {
+    let mut store = ChunkStore::flat();
+    let pos = BlockPos::new(1, -60, 1);
+    let chunk = pos.chunk();
+    store.set_block(pos, blocks::STONE);
+    let body = encode_chunk(&store, chunk).into_boxed_slice();
+    let mut cache = ChunkCache::default();
+    for _ in 0..10_000 {
+        assert!(
+            cache
+                .insert_body(chunk, store.revision(chunk), body.clone())
+                .is_ok()
+        );
+        cache.remove_pos(chunk);
+    }
+    assert!(cache.bodies.is_empty());
+    assert_eq!(cache.bytes, 0);
+    assert!(cache.order.len() <= 65, "{}", cache.order.len());
+}
+
+#[test]
 fn the_cache_forgets_chunks_nobody_tracks() {
     let mut server = Harness::new(2);
     let edited = BlockPos::new(1, -60, 1);
     server.ensure_loaded(&[edited.chunk()]);
     server.region().chunks.set_block(edited, blocks::STONE);
     let client = server.join_and_settle("Kitten");
+    // 帧做好以后包体就丢了，留下的只有帧。
+    // The body is dropped once its frame exists; only the frame stays.
     assert!(
-        server
+        !server
             .region()
             .chunk_cache
             .bodies
@@ -347,23 +465,20 @@ fn the_cache_forgets_chunks_nobody_tracks() {
     server.ensure_loaded(&view);
     server.tick();
 
-    // 无限模式里新视图共用模板帧，缓存全空；已加载模式里新视图每个区块
-    // 各编一份包体，所以条数正好是这片视图的区块数。多岛时走远是跨岛传送，玩家落到
-    // 新视图那个岛上：看他所在的岛的缓存；旧视图所在的家岛另外查一遍。
-    // With several islands the far move crosses islands: check the cache of
-    // the island the player is on, and the home island the old view was on.
-    let expected_bodies = if server.world_region().chunks.is_loaded_mode() {
-        view.len()
-    } else {
-        0
-    };
+    // 新视图里发出去的区块各有一份帧，包体在做帧时已经丢掉。多岛时走远是跨岛传送，
+    // 玩家落到新视图那个岛上：看他所在的岛的缓存；旧视图所在的家岛另外查一遍。
+    // Every chunk sent in the new view has a frame and its body was dropped when
+    // the frame was built. With several islands the far move crosses islands:
+    // check the cache of the island the player is on, and the home island the
+    // old view was on.
     let cache = &server.player_region(&client).chunk_cache;
-    assert_eq!(cache.bodies.len(), expected_bodies);
+    assert!(cache.bodies.is_empty(), "{:?}", cache.bodies.keys());
+    assert_eq!(cache.bytes, 0);
     // 旧视图的坐标一个都不留。
-    assert!(!cache.bodies.contains_key(&edited.chunk()));
+    assert!(!cache.frames.is_empty());
     assert!(
-        cache.bodies.keys().all(|pos| view.contains(pos)),
-        "留下的都是当前视图里的包体"
+        cache.frames.keys().all(|pos| view.contains(pos)),
+        "留下的都是当前视图里的帧"
     );
     assert!(!cache.frames.contains_key(&edited.chunk()));
     // 别的岛（只有一个岛时没有）上没人：缓存整个是空的，不只是不留旧视图的坐标。
