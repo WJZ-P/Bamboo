@@ -99,6 +99,9 @@ pub(super) struct WitherInvulCase {
     pattern: Option<WitherPattern>,
     mob_seed: i64,
     level_seed: i64,
+    cells: Vec<[i32; 5]>,
+    events: Vec<[i32; 5]>,
+    heads: Vec<[i32; 3]>,
     frames: Vec<[i64; 16]>,
 }
 
@@ -254,8 +257,28 @@ impl Report {
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
+        let before = self.mismatches.len();
+        let broken = self.break_test.as_deref();
+        if case.name == "wither_heads_player" && broken != Some("wither_player") {
+            let game = mc_bamboo_game::ReplayPlayers::new(
+                2,
+                &[mc_bamboo_game::ReplayPlayerSetup {
+                    id: case.first_id + 1,
+                    uuid: 2,
+                    name: "WitherTarget".into(),
+                    position: Vec3::new(8.5, 64.0, 0.5),
+                    health: 20.0,
+                    seed: 3,
+                    creative: false,
+                }],
+            );
+            level.players = game.views();
+            level.game = Some(game);
+        }
         let id = if let Some(pattern) = &case.pattern {
-            match pattern.place(&mut level, &mut ticks) {
+            // 从放下最后一个头颅的方块回调开始（地面和墙上头颅都有）。
+            // Start at the placement callback of the last skull (floor and wall skulls).
+            let id = match pattern.place(&mut level, &mut ticks) {
                 Ok(Some(id)) if !case.frames.is_empty() => id,
                 Ok(None) if case.frames.is_empty() => {
                     println!("{}: rejected pattern", case.name);
@@ -269,30 +292,90 @@ impl Report {
                     self.mismatch(format!("{}: {message}", case.name));
                     return;
                 }
-            }
-        } else {
-            let mut world = World::new(&mut level, &mut ticks);
-            let entity = Entity::by_mob_type(MobType::Wither, Vec3::new(0.5, 64.0, 0.5));
-            world.spawn_entity(entity)
-        };
-        {
+            };
             let mut world = World::new(&mut level, &mut ticks);
             world.with_entity_mut(id, &mut |entity| {
                 entity.random = JavaRandom::from_state(case.mob_seed);
                 entity.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-                if case.pattern.is_none() {
-                    entity.y_rot = 0.0;
-                    entity.old_position = Vec3::new(0.5, 64.0, 0.5);
-                    entity.with_mob(|_, mob| {
-                        mob.health = 100.0;
-                        mob.x_rot = 0.0;
-                        mob.wither.invulnerable_ticks = case.invul;
-                    });
-                }
             });
+            id
+        } else if case.cells.is_empty() {
+            let mut world = World::new(&mut level, &mut ticks);
+            let entity = Entity::by_mob_type(MobType::Wither, Vec3::new(0.5, 64.0, 0.5));
+            let id = world.spawn_entity(entity);
+            world.with_entity_mut(id, &mut |entity| {
+                entity.y_rot = 0.0;
+                entity.old_position = Vec3::new(0.5, 64.0, 0.5);
+                entity.random = JavaRandom::from_state(case.mob_seed);
+                entity.with_mob(|me, mob| {
+                    me.set_uuid([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+                    mob.health = 100.0;
+                    mob.x_rot = 0.0;
+                    mob.wither.invulnerable_ticks = case.invul;
+                });
+            });
+            id
+        } else {
+            if case.name.ends_with("_peaceful") {
+                level.facts.difficulty = 0;
+            }
+            for &[x, y, z, initial, _] in &case.cells {
+                level
+                    .blocks
+                    .insert(BlockPos::new(x, y, z), BlockState(initial as u32));
+            }
+            if broken == Some("wither_pattern") {
+                level
+                    .blocks
+                    .insert(BlockPos::new(0, 64, 0), BlockState::AIR);
+            }
+            let mut world = World::new(&mut level, &mut ticks);
+            let pos = BlockPos::new(0, 66, 0);
+            let actor = hanging::actor_for(mc_bamboo_data::items::WITHER_SKELETON_SKULL);
+            world
+                .block_state(pos)
+                .set_placed_by(&mut world, pos, &actor);
+            for &[x, y, z, _, expected] in &case.cells {
+                let pos = BlockPos::new(x, y, z);
+                let state = world.block_state(pos).0 as i32;
+                if state != expected {
+                    self.mismatch(format!(
+                        "{} {pos:?}: official {expected}, bamboo {state}",
+                        case.name
+                    ));
+                }
+            }
+            let events: Vec<_> = world
+                .drain_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    mc_bamboo_blocks::Effect::Destroyed { pos, state, .. } => {
+                        Some([2001, pos.x, pos.y, pos.z, state.0 as i32])
+                    }
+                    _ => None,
+                })
+                .collect();
+            if events != case.events {
+                self.mismatch(format!(
+                    "{} events: official {:?}, bamboo {events:?}",
+                    case.name, case.events
+                ));
+            }
+            world.with_entity_mut(case.first_id, &mut |entity| {
+                entity.random = JavaRandom::from_state(case.mob_seed);
+            });
+            case.first_id
+        };
+        let spawned = level.entities.take_spawn_snapshots();
+        if spawned.len() != usize::from(!case.frames.is_empty()) {
+            self.mismatch(format!(
+                "{} spawn count: official {}, bamboo {}",
+                case.name,
+                usize::from(!case.frames.is_empty()),
+                spawned.len()
+            ));
         }
-        let _ = level.entities.take_spawn_snapshots();
-        let before = self.mismatches.len();
+        assert_eq!(case.frames.len(), case.heads.len());
         let broken = self.break_test.as_deref() == Some("wither_invul");
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
@@ -307,6 +390,12 @@ impl Report {
                 continue;
             };
             let mob = entity.kind.mob().expect("wither is a mob");
+            if mob.wither.targets != case.heads[tick] {
+                self.mismatch(format!(
+                    "{} tick {tick} heads: official {:?}, bamboo {:?}",
+                    case.name, case.heads[tick], mob.wither.targets
+                ));
+            }
             let mut ours = [
                 i64::from(mob.wither.invulnerable_ticks),
                 i64::from(mob.health.to_bits() as i32),
@@ -336,7 +425,15 @@ impl Report {
             }
             self.steps += 1;
         }
-        self.label_break(before, &[("wither_invul", "wither_invul")], &case.name);
+        self.label_break(
+            before,
+            &[
+                ("wither_invul", "wither_invul"),
+                ("wither_pattern", "wither_pattern_"),
+                ("wither_player", "wither_heads_"),
+            ],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }
@@ -621,6 +718,17 @@ impl Report {
         self.cases += 1;
         let broken = self.break_test.as_deref() == Some("wither_skull");
         let mut level = case.level();
+        let before = self.mismatches.len();
+        if case.name == "wither_skull_water" && self.break_test.as_deref() != Some("wither_water") {
+            for y in 64..=67 {
+                for z in 2..=5 {
+                    level.blocks.insert(
+                        BlockPos::new(0, y, z),
+                        BlockState(mc_bamboo_data::blocks::WATER),
+                    );
+                }
+            }
+        }
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let start = Vec3::new(case.start[0], case.start[1], case.start[2]);
@@ -740,6 +848,11 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[("wither_water", "wither_skull_water")],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

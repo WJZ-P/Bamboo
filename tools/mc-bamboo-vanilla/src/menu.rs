@@ -742,12 +742,25 @@ impl Report {
     fn replay_horse_mount(&mut self, case: &Case) -> Result<(), String> {
         use mc_bamboo_blocks::entity::mob::{Mob, MobType};
         self.cases += 1;
-        let kind = MobType::by_entity_type(case.mount_type).ok_or_else(|| {
-            format!(
-                "case {}: unknown mount entity type {}",
-                case.id, case.mount_type
-            )
-        })?;
+        let kind = MobType::by_entity_type(case.mount_type)
+            .filter(|kind| kind.is_equine())
+            .ok_or_else(|| {
+                format!(
+                    "case {}: unknown mount entity type {}",
+                    case.id, case.mount_type
+                )
+            })?;
+        let columns = usize::from(case.columns);
+        if columns > 5 || case.container.len() != 2 + 3 * columns {
+            return Err(format!("case {}: invalid mount inventory size", case.id));
+        }
+        // 改坏：按鹦鹉螺的规则建坐骑，鞍位和身体位的判定都会错。
+        // Break test: build the mount with nautilus rules so saddle and body checks go wrong.
+        let kind = if self.break_test.as_deref() == Some("horse_slots") {
+            MobType::Nautilus
+        } else {
+            kind
+        };
         let mut mount = Mob::new(kind);
         if let Some(state) = mount.equine.as_mut() {
             state.tame = case.tame;

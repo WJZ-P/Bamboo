@@ -859,6 +859,28 @@ public final class EntityOracle {
             "{UUID:[I;1,2,10,2],profile:{name:'SkinOwner'},hidden_layers:['hat','cape'],main_hand:'left',pose:'crouching',description:{text:'Figurine',bold:true},immovable:true}",
             "{profile:{},hidden_layers:[],main_hand:'right',pose:'standing',hide_description:true,immovable:false}"},
         {"giant", "minecraft:giant", "{UUID:[I;1,2,9,1],Health:75f,Rotation:[90f,0f]}", ""},
+        // 读档时的 `setSize` / `setPhantomSize` / `setVariant` 走 `getAttribute(...).setBaseValue`：
+        // 懒创建的实例写进存档，可同步的那几条随配对和第一次 `sendChanges` 发出。岩浆怪的护甲用
+        // 夹取前的大小乘 3，负数、超大和 `Size + 1` 溢出的大小各一例。
+        // `setSize` / `setPhantomSize` / `setVariant` on load go through
+        // `getAttribute(...).setBaseValue`: the lazily created instances are saved and the
+        // syncable ones go out with the pairing and the first `sendChanges`. A magma cube's armour
+        // is three times the unclamped size, so one negative, one oversized and one case
+        // where `Size + 1` overflows.
+        // 大小 1 的血量上限是 1：给 0.5 血，避开「血量正好 1 时配对多发一条 Health」那条已知差异。
+        // Size 1 has 1 max health: 0.5 health sidesteps the known extra pairing `Health` at
+        // exactly 1.
+        {"slime_size", "minecraft:slime", "{UUID:[I;1,2,11,1],Size:2}", ""},
+        {"slime_size_default", "minecraft:slime", "{UUID:[I;1,2,11,2],Health:0.5f}", ""},
+        {"magma_cube_size", "minecraft:magma_cube", "{UUID:[I;1,2,11,3],Size:3}", ""},
+        {"magma_cube_negative_size", "minecraft:magma_cube", "{UUID:[I;1,2,11,4],Size:-4,Health:0.5f}", ""},
+        {"magma_cube_oversized", "minecraft:magma_cube", "{UUID:[I;1,2,11,5],Size:200}", ""},
+        {"magma_cube_wrapped_size", "minecraft:magma_cube",
+            "{UUID:[I;1,2,11,10],Size:2147483647,Health:0.5f}", ""},
+        {"phantom_size", "minecraft:phantom", "{UUID:[I;1,2,11,6],size:5}", ""},
+        {"phantom_size_default", "minecraft:phantom", "{UUID:[I;1,2,11,7]}", ""},
+        {"rabbit_killer", "minecraft:rabbit", "{UUID:[I;1,2,11,8],RabbitType:99}", ""},
+        {"sulfur_cube_size", "minecraft:sulfur_cube", "{UUID:[I;1,2,11,9],Size:1}", ""},
         {"cushion_summoned", "minecraft:cushion",
             "{UUID:[I;1,2,8,1],color:\"red\",CustomName:\"Seat\",Rotation:[90.0f,0.0f]}", "{color:\"lime\"}"},
     };

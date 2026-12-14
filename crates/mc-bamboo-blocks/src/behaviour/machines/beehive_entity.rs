@@ -79,7 +79,9 @@ const IGNORED_BEE_TAGS: &[&str] = &[
     "UUID",
 ];
 
-/// 官方 `Occupant`：`entity_data` 是抹掉了 `id` 和 25 个无关键的实体 NBT。
+/// 官方 `Occupant`：`entity_data` 是抹掉了 `id` 和 25 个无关键的实体 NBT，编码时再补类型。
+///
+/// The stored entity data drops `id` and the ignored fields; encoding adds the type back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Occupant {
     pub entity_data: Tag,
@@ -88,7 +90,9 @@ pub struct Occupant {
 }
 
 impl Occupant {
-    /// `Occupant.create(ticks)`：生成期的蜂巢每只蜂一条空实体数据。
+    /// `Occupant.create(ticks)` 用空数据和蜜蜂类型，编码时由 [`Occupant::into_tag`] 写出类型。
+    ///
+    /// Generated bees have no custom fields; [`Occupant::into_tag`] writes their type.
     pub fn generated(ticks_in_hive: i32) -> Self {
         Self {
             entity_data: Tag::Compound(Vec::new()),
@@ -148,10 +152,13 @@ impl Occupant {
         Some(entity)
     }
 
-    fn to_tag(&self) -> Tag {
-        // Occupant 内部留的是 copyTagWithoutId，存档和物品组件用 TypedEntityData。
-        // Occupants hold copyTagWithoutId internally. Saves and item components need the type.
-        let mut data = self.entity_data.clone();
+    /// 活蜂巢和区块生成共用的住户存档。`Occupant` 内部留的是 copyTagWithoutId，
+    /// 存档和物品组件用 TypedEntityData，所以这里补上类型。
+    ///
+    /// Encode an occupant for both live nests and chunk generation. Occupants hold
+    /// copyTagWithoutId internally; saves and item components carry the type.
+    pub fn into_tag(self) -> Tag {
+        let mut data = self.entity_data;
         if let Tag::Compound(entries) = &mut data
             && !entries.iter().any(|(key, _)| key == "id")
         {
@@ -487,7 +494,7 @@ impl BeehiveEntity {
     pub fn additional(&self) -> Vec<(String, Tag)> {
         let mut out = vec![(
             "bees".to_owned(),
-            Tag::List(self.bees.iter().map(Occupant::to_tag).collect()),
+            Tag::List(self.bees.iter().cloned().map(Occupant::into_tag).collect()),
         )];
         if let Some(flower) = self.flower_pos {
             out.push((

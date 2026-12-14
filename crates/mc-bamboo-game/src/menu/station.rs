@@ -3267,11 +3267,11 @@ enum Cell {
     Hidden(usize),
 }
 
-/// 坐骑物品栏的菜单重放：`NautilusInventoryMenu` 两格，生物已驯服成年，
-/// `saddle_usable = true`。装备写回生物这一步在真实游戏层做，重放里不比。
+/// 坐骑物品栏的重放：鞍位能不能用、能穿什么都由 `mount` 按 Bamboo 自己的规则算，
+/// 按给定列数建驮箱。
 ///
-/// Replay of the nautilus mount inventory: two slots on a tame adult, with
-/// `saddle_usable = true`. Equipping the real mob is done by the game layer.
+/// Build the equipment slots and chest of a mount; `mount` decides the saddle slot and
+/// the allowed gear by Bamboo's own rules.
 pub(crate) fn prepare_mount_replay(
     inventory: &[ItemStack],
     seeds: &[(usize, ItemStack)],

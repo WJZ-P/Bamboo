@@ -434,6 +434,24 @@ impl Report {
     pub(super) fn replay_nether_mob(&mut self, case: &NetherMobCase) {
         self.cases += 1;
         let mut level = case.level();
+        let environment = case.name.starts_with("nether_environment_");
+        if environment {
+            let broken = self.break_test.as_deref() == Some("nether_environment");
+            level.facts.nether = !broken;
+            level.facts.sea_level = 32;
+            level.biome = Some(if case.name.ends_with("_lava") {
+                mc_bamboo_data::registries::biome::NETHER_WASTES
+            } else {
+                mc_bamboo_data::registries::biome::SOUL_SAND_VALLEY
+            });
+            if broken {
+                for state in level.blocks.values_mut() {
+                    if state.is(mc_bamboo_data::blocks::SOUL_SOIL) {
+                        *state = BlockState(mc_bamboo_data::blocks::STONE);
+                    }
+                }
+            }
+        }
         let initial = level.blocks.clone();
         let mut ticks = BlockTicks::default();
         ticks.set_time(case.start_time);
@@ -575,6 +593,10 @@ impl Report {
                     "{}{} tick {tick}: official {expected:?}, bamboo {ours:?}",
                     if self.break_test.as_deref() == Some("hoglin_ignore_hit") {
                         "hoglin_ignore_hit: "
+                    } else if environment
+                        && self.break_test.as_deref() == Some("nether_environment")
+                    {
+                        "nether_environment: "
                     } else {
                         ""
                     },
@@ -630,6 +652,20 @@ impl Report {
                 .is_some_and(|frame| frame.entities.iter().any(|row| row[0] == id && row[2] == 1))
         };
         let ok = match case.name.as_str() {
+            "nether_environment_blaze_lava" | "nether_environment_blaze_soul" => {
+                !health_changed(first) && charged && saw_type(types::SMALL_FIREBALL)
+            }
+            "nether_environment_ghast_lava" | "nether_environment_ghast_soul" => {
+                !health_changed(first)
+                    && saw_type(types::FIREBALL)
+                    && (case.name.ends_with("_lava")
+                        || case.frames.iter().any(|frame| {
+                            frame
+                                .blocks
+                                .iter()
+                                .any(|row| row[3] == i64::from(mc_bamboo_data::blocks::SOUL_FIRE))
+                        }))
+            }
             "nether_blaze_player" | "nether_blaze_high" => {
                 charged && saw_type(types::SMALL_FIREBALL) && player_hurt
             }

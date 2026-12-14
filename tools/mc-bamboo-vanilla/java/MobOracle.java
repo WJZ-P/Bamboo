@@ -912,6 +912,17 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (behaviorGroup(only, "bee_decor")) {
+                for (var key : List.of(net.minecraft.data.worldgen.features.TreeFeatures.SUPER_BIRCH_BEES,
+                        net.minecraft.data.worldgen.features.TreeFeatures.FANCY_OAK_BEES)) {
+                    for (int seed = 0; seed < 8; seed++) {
+                        String name = "bee_decor_" + key.identifier().getPath() + "_" + seed;
+                        if (!selected(out, only, name)) continue;
+                        playBeeDecor(official, out, name, key, seed);
+                        cases++;
+                    }
+                }
+            }
             if (behaviorGroup(only, "bee_full")) {
                 for (String name : List.of(
                         "bee_full_hive_cycle",
@@ -1161,7 +1172,8 @@ public final class MobOracle {
             if (only == null || only.startsWith("wither") || "wither".startsWith(only)) {
                 cases += playWitherSave(official, out);
             }
-            if (behaviorGroup(only, "wither_invul")) {
+            if (behaviorGroup(only, "wither_invul") || behaviorGroup(only, "wither_pattern")
+                    || behaviorGroup(only, "wither_heads")) {
                 cases += playWitherInvul(official, out, only);
             }
             if (behaviorGroup(only, "wither_explode")) {
@@ -3738,6 +3750,24 @@ public final class MobOracle {
             Scenes.ground(sit, 15);
             sit.mob(20, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
             scenes.add(sit);
+            for (int kind : new int[] {62, 20}) {
+                String prefix = kind == 62 ? "camel_husk_sound_" : "camel_sound_";
+                for (boolean sand : new boolean[] {false, true}) {
+                    Scene walk = new Scene(prefix + (sand ? "sand" : "stone")).ticks(900).gameEvents();
+                    walk.fill(-15, 63, -15, 15, 63, 15,
+                            sand ? Blocks.SAND.defaultBlockState() : Scenes.STONE);
+                    walk.mob(kind, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                    scenes.add(walk);
+                }
+                Scene dash = new Scene(prefix + "dash").ticks(80).noAi();
+                Scenes.ground(dash, 5);
+                dash.mob(kind, 0.2, 64.0, 0.7, 0.0F, 47L, 0);
+                dash.player(2.5, 64.0, 0.5, Items.AIR);
+                dash.hurts.add(new double[] {3, 0, 2.0, 0});
+                dash.interact(10, 0, 0, BuiltInRegistries.ITEM.getId(kind == 62 ? Items.RABBIT_FOOT : Items.CACTUS), 0);
+                dash.interact(12, 0, 0, BuiltInRegistries.ITEM.getId(Items.SADDLE), 0);
+                scenes.add(dash);
+            }
             // 同样的仙人掌诱惑，只有露天的骆驼有空间站起来。
             // With the same cactus lure, only the camel outdoors has room to stand.
             for (boolean roof : new boolean[] {true, false}) {
@@ -4161,9 +4191,21 @@ public final class MobOracle {
 
         static String state(Mob mob) throws Exception {
             if (mob instanceof net.minecraft.world.entity.monster.Ravager ravager) {
+                // 最后一段是移速实例：`aiStep` 每刻 `getAttribute(MOVEMENT_SPEED).setBaseValue`，
+                // 懒创建的实例要写进存档、随 `sendDirtyEntityData` 同步。直接看 `AttributeMap`
+                // 里的表，不经 `getAttribute` 以免自己把它建出来；没有就写 `-`。
+                // The last field is the speed instance: `aiStep` calls
+                // `getAttribute(MOVEMENT_SPEED).setBaseValue` every tick, and the lazily created
+                // instance is saved and synced by `sendDirtyEntityData`. Read the map itself so
+                // this check never creates it; `-` when absent.
+                Object speed = ((java.util.Map<?, ?>) get(
+                        net.minecraft.world.entity.ai.attributes.AttributeMap.class, ravager.getAttributes(),
+                        "attributes")).get(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
                 return "ravager:" + ravager.getWave() + ':' + ravager.isCaptain()
                         + ':' + ravager.getAttackTick() + ':' + ravager.getStunnedTick()
-                        + ':' + ravager.getRoarTick();
+                        + ':' + ravager.getRoarTick() + ':'
+                        + (speed == null ? "-" : Long.toHexString(Double.doubleToRawLongBits(
+                                ((net.minecraft.world.entity.ai.attributes.AttributeInstance) speed).getBaseValue())));
             }
             if (mob instanceof net.minecraft.world.entity.raid.Raider raider) {
                 return "raider:" + raider.getWave() + ':' + raider.isCaptain();
@@ -4970,6 +5012,15 @@ public final class MobOracle {
             chicken.mob(7, 0.5, 64.0, 0.5, 0.0F, 47L, 0);
             chicken.mob(5, 8.5, 64.0, 0.5, 0.0F, 48L, 0);
             scenes.add(chicken);
+            for (boolean rabbit : new boolean[] {true, false}) {
+                Scene pickup = new Scene(rabbit ? "fox_prey_rabbit" : "fox_prey_chicken").ticks(350).drops();
+                pickup.foxHunts = true;
+                Scenes.ground(pickup, 15);
+                long seed = rabbit ? 43L : 41L;
+                pickup.mob(7, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+                pickup.mob(rabbit ? 6 : 5, rabbit ? 9.5 : 8.5, 64.0, 0.5, 0.0F, seed + 1, 0);
+                scenes.add(pickup);
+            }
         }
     }
 
@@ -8646,6 +8697,35 @@ public final class MobOracle {
             // Drowned only target players at night (`okTarget`). The flat chase runs 120
             // ticks and covers the amphibious navigation, `DrownedGoToBeachGoal`'s
             // `nextInt(200)` and melee.
+            for (String hand : List.of("trident", "rod")) {
+                Scene reload = new Scene("drowned_reload_" + hand).ticks(12).difficulty(2).noAi();
+                ground(reload, 4);
+                reload.monstersBurn = false;
+                reload.mob(52, 0.5, 64.0, 0.5, 0.0F, 3L, 0);
+                scenes.add(reload);
+            }
+            // 读档后被玩家打死：`Mob.dropCustomDeathLoot` 让主手三叉戟 / 钓鱼竿按 0.085 抽、
+            // 掉了带随机耐久，副手鹦鹉螺壳（掉落率 2.0）原样必掉；没掉的主手在
+            // `getBaseExperienceReward` 里多给经验。十二只各用一个种子、每刻死一只（同一刻
+            // 死几只时 Bamboo 的生物事件按生物分组，跨生物的包序不同），逐刻比掉落物和耐久。
+            //
+            // Killed by a player after the reload: `Mob.dropCustomDeathLoot` rolls the main-hand
+            // trident / fishing rod at 0.085 and damages a dropped one at random, while the
+            // off-hand nautilus shell (drop chance 2.0) always drops intact; a kept main hand adds
+            // experience in `getBaseExperienceReward`. Twelve drowned with their own seeds die one
+            // per tick; the drops and their damage are compared every tick.
+            for (String hand : List.of("trident", "rod")) {
+                Scene death = new Scene("drowned_reload_death_" + hand).ticks(40).difficulty(2).noAi()
+                        .drops();
+                ground(death, 12);
+                death.monstersBurn = false;
+                for (int i = 0; i < 12; i++) {
+                    death.mob(52, -8.5 + (i % 6) * 3.0, 64.0, -2.5 + (i / 6) * 3.0, 0.0F, 300L + i, 0);
+                    death.hurts.add(new double[] {3 + i, i, 100.0, 0});
+                }
+                death.player(0.5, 64.0, 8.5, Items.AIR);
+                scenes.add(death);
+            }
             Scene drownedFlat = new Scene("drowned_flat_chase_3").ticks(120).difficulty(2);
             drownedFlat.brightOutside = false;
             drownedFlat.skyDarken = 11;
@@ -11106,6 +11186,8 @@ public final class MobOracle {
         scenes.add(new NaturalScene("witch_night", EntityTypes.WITCH, "plains", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("witch_torch", EntityTypes.WITCH, "plains", 2, 0, 1, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("witch_peaceful", EntityTypes.WITCH, "plains", 0, 0, 0, 11, false, -32, 0, 289, true, false));
+        scenes.add(new NaturalScene("drowned_mixed_shallow", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
+        scenes.add(new NaturalScene("drowned_mixed_table", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_deep_ocean", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_shallow_ocean", EntityTypes.DROWNED, "deep_ocean", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("drowned_shallow_river", EntityTypes.DROWNED, "river", 2, 0, 0, 11, false, -32, 0, 289, true, false));
@@ -11116,6 +11198,10 @@ public final class MobOracle {
         // canSeeSky in this fixture); bogged are in the swamp table with the ordinary
         // monster rule, and peaceful clears them.
         scenes.add(new NaturalScene("stray_night", EntityTypes.STRAY, "snowy_plains", 2, 15, 0, 11, false, -32, 0, 289, true, false));
+        for (String variant : List.of("column", "gap", "roof")) {
+            scenes.add(new NaturalScene("stray_powder_" + variant, EntityTypes.STRAY, "snowy_plains",
+                    2, 15, 0, 11, false, -32, 0, 289, true, false));
+        }
         scenes.add(new NaturalScene("stray_no_sky", EntityTypes.STRAY, "snowy_plains", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("stray_peaceful", EntityTypes.STRAY, "snowy_plains", 0, 15, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("bogged_night", EntityTypes.BOGGED, "swamp", 2, 0, 0, 11, false, -32, 0, 289, true, false));
@@ -11199,6 +11285,8 @@ public final class MobOracle {
             long[] seeds = scene.name().startsWith("slime_swamp")
                     ? java.util.stream.LongStream.range(0, 60).toArray()
                     : scene.name().equals("drowned_shallow_river")
+                            || scene.name().startsWith("drowned_mixed_")
+                            || scene.name().startsWith("stray_powder_")
                             || scene.name().equals("stray_night")
                             ? java.util.stream.LongStream.range(0, 16).toArray()
                             : new long[] {0, 1, 2, 7, 42, 12345};
@@ -12533,6 +12621,10 @@ public final class MobOracle {
         put(Level.class, level, "biomeManager", new net.minecraft.world.level.biome.BiomeManager(
                 (x, y, z) -> level.naturalBiome, 0L));
         level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
+        if (scene.name().startsWith("drowned_mixed_")) {
+            level.river = official.registries.lookupOrThrow(Registries.BIOME)
+                    .getOrThrow(net.minecraft.world.level.biome.Biomes.RIVER);
+        }
         boolean slime = scene.name().startsWith("slime_");
         // 沼泽场景：50 到 66 之间每隔 4 格一层地面，生成高度 51、55、59、63、67 都在 (50, 70) 里，
         // 层间 3 格空气放得下史莱姆 2.08 高的生成盒。
@@ -12605,6 +12697,13 @@ public final class MobOracle {
                 : WeightedList.<MobSpawnSettings.SpawnerData>builder().add(entry.value(), entry.weight()).build();
         level.chunkSource.naturalGenerator = generator;
 
+        if (scene.name().equals("drowned_mixed_table")) {
+            generator.table = settings.getMobsToSpawn(category);
+            generator.river = level.river.value().getAttributes()
+                    .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY)
+                    .getMobsToSpawn(category);
+        }
+
         boolean bat = scene.mob() == EntityTypes.BAT;
         BlockState floorState = bat ? Blocks.STONE.defaultBlockState()
                 : scene.name().equals("ocelot_jungle_leaves")
@@ -12617,7 +12716,7 @@ public final class MobOracle {
         // The axolotl fixture swaps the bottom water layer for clay so
         // `checkAxolotlSpawnRules` passes.
         boolean clayFloor = scene.mob() == EntityTypes.AXOLOTL;
-        level.naturalSeaLevel = scene.name().equals("drowned_deep_ocean") ? -51
+        level.naturalSeaLevel = scene.name().equals("drowned_deep_ocean") || scene.name().equals("drowned_mixed_table") ? -51
                 : scene.name().equals("ocelot_below_sea") ? -60
                 : monument ? -56
                 : (scene.mob() == EntityTypes.GLOW_SQUID || scene.name().equals("fish_tropical_lush") ? -20 : -63);
@@ -12637,6 +12736,12 @@ public final class MobOracle {
                     }
                 } else {
                     level.blocks.put(BlockPos.asLong(x, -63, z), floorState);
+                }
+                if (scene.name().startsWith("stray_powder_")) {
+                    for (int y = -61; y <= -59; ++y) {
+                        if (y == -60 && scene.name().endsWith("_gap")) continue;
+                        level.blocks.put(BlockPos.asLong(x, y, z), Blocks.POWDER_SNOW.defaultBlockState());
+                    }
                 }
                 // 尸壳夹具：-60 层玻璃挡住骆驼尸壳的生成盒（Bamboo 没有骆驼尸壳和焦尸），
                 // 玻璃顶上也不能生成；尸壳本身 1.95 高，仍能站在 -62。
@@ -12912,9 +13017,14 @@ public final class MobOracle {
         NaturalSpawner.spawnMobsForChunkGeneration(level, new BlockPos(0, level.getMaxY(), 0), new ChunkPos(0, 0), random);
         JsonArray spawned = new JsonArray();
         JsonArray details = new JsonArray();
+        JsonArray saved = new JsonArray();
+        JsonArray reloaded = new JsonArray();
         for (Entity entity : level.spawned) {
             Mob mob = (Mob) entity;
             details.add(genSpawnDetail(mob));
+            String[] stored = protoChunkRoundTrip(official, level, mob);
+            saved.add(stored[0]);
+            reloaded.add(stored[1]);
             var row = new JsonArray();
             row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
             row.add(Double.doubleToRawLongBits(mob.getX()));
@@ -12948,9 +13058,42 @@ public final class MobOracle {
         result.addProperty("gameTime", level.getGameTime());
         result.add("spawned", spawned);
         result.add("details", details);
+        result.add("saved", saved);
+        result.add("reloaded", reloaded);
         result.addProperty("random", random.nextLong());
         result.addProperty("region", region.nextLong());
         return result;
+    }
+
+    /**
+     * 生成期的实体不直接进世界：`WorldGenRegion.addFreshEntity` 交给 `ProtoChunk.addEntity`
+     * 当场 `save` 成 NBT，区块升到 FULL 时 `ChunkStatusTasks.postLoadProtoChunk` 再按
+     * `EntitySpawnReason.LOAD` 读回。返回存下的 SNBT 和读回的实体再存一次的 SNBT。
+     * Generation-time entities never enter the level directly: `ProtoChunk.addEntity`
+     * saves them to NBT and `postLoadProtoChunk` loads them back with
+     * `EntitySpawnReason.LOAD` on promotion. Returns the stored SNBT and the SNBT the
+     * loaded entity saves again.
+     */
+    private static String[] protoChunkRoundTrip(Official official, FakeLevel level, Mob mob) {
+        var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        if (!mob.save(output)) {
+            throw new IllegalStateException("generation spawn did not save: " + mob);
+        }
+        var stored = output.buildResult();
+        Entity copy = EntityType.loadEntityRecursive(
+                net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, stored),
+                level, EntitySpawnReason.LOAD, net.minecraft.world.entity.EntityProcessor.NOP);
+        if (copy == null) {
+            throw new IllegalStateException("generation spawn did not load: " + stored);
+        }
+        var again = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        if (!copy.save(again)) {
+            throw new IllegalStateException("loaded generation spawn did not save: " + copy);
+        }
+        return new String[] {stored.toString(), again.buildResult().toString()};
     }
 
     /**
@@ -13010,6 +13153,8 @@ public final class MobOracle {
         MobCategory category;
         WeightedList<MobSpawnSettings.SpawnerData> table;
 
+        WeightedList<MobSpawnSettings.SpawnerData> river;
+
         private NaturalSpawnGenerator() {
             super(null);
         }
@@ -13017,6 +13162,7 @@ public final class MobOracle {
         @Override
         public WeightedList<MobSpawnSettings.SpawnerData> getMobsAt(
                 Level level, StructureManager structures, MobCategory category, BlockPos pos) {
+            if (river != null && this.category == category && pos.getX() >= 16) return river;
             return this.category == category ? table : WeightedList.of();
         }
     }
@@ -17913,6 +18059,51 @@ public final class MobOracle {
             // `Bee.<init>`：`Mth.nextInt(r, 20, 60)`。
             put(net.minecraft.world.entity.animal.bee.Bee.class, bee,
                     "remainingCooldownBeforeLocatingNewFlower", Mth.nextInt(r, 20, 60));
+        }
+
+        private static void playBeeDecor(Official official, Writer out, String name,
+                ResourceKey<net.minecraft.world.level.levelgen.feature.Feature> key, long seed) throws Exception {
+            FakeLevel level = FakeLevel.create(official);
+            level.beeDecor = true;
+            for (int cx = 0; cx <= 1; cx++) {
+                level.blockTicks.addContainer(new ChunkPos(cx, 0), new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+            BlockPos origin = new BlockPos(15, 64, 8);
+            level.blocks.put(origin.below().asLong(), Blocks.DIRT.defaultBlockState());
+            level.getRandom().setSeed(seed);
+            var tree = official.registries.lookupOrThrow(Registries.FEATURE).getOrThrow(key).value();
+            if (!tree.place(level, allocate(NaturalSpawnGenerator.class), level.getRandom(), origin)) {
+                throw new AssertionError(name + " tree placement");
+            }
+            var result = new JsonObject();
+            result.addProperty("type", "beeDecor");
+            result.addProperty("name", name);
+            result.addProperty("feature", key.identifier().toString());
+            result.addProperty("seed", seed);
+            result.addProperty("endSeed", levelSeed(level));
+            for (var entry : level.blocks.long2ObjectEntrySet()) {
+                if (!entry.getValue().is(Blocks.BEE_NEST)) continue;
+                if (result.has("nest")) throw new AssertionError(name + " duplicate nest");
+                BlockPos pos = BlockPos.of(entry.getLongKey());
+                var hive = level.blockEntities.get(entry.getLongKey());
+                if (hive == null) throw new AssertionError(name + " missing nest data");
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                hive.saveCustomOnly(output);
+                var tag = output.buildResult();
+                int count = tag.getListOrEmpty("bees").size();
+                if (count < 2 || count > 3) throw new AssertionError(name + " " + tag);
+                var nest = new JsonObject();
+                nest.addProperty("x", pos.getX());
+                nest.addProperty("y", pos.getY());
+                nest.addProperty("z", pos.getZ());
+                nest.addProperty("state", Block.getId(entry.getValue()));
+                nest.addProperty("nbt", tag.toString());
+                result.add("nest", nest);
+            }
+            if (!result.has("nest") && key == net.minecraft.data.worldgen.features.TreeFeatures.SUPER_BIRCH_BEES)
+                throw new AssertionError(name + " no nest");
+            out.write(result + "\n");
         }
 
         /** 真实 POI、真实方块实体、真目标链（不开 NoAi）的蜜蜂全量逐刻对拍。 */
@@ -26241,6 +26432,11 @@ public final class MobOracle {
                 int anger, boolean attackTarget, boolean eraseSonic, boolean eraseDig,
                 int[] vibration, int[] vibration2, boolean comparePlayerMotion, boolean mob) {}
         List<WScene> scenes = List.of(
+                new WScene("warden_reload_player", 200, true, true, 100, false, false, false, null, null, false, false),
+                new WScene("warden_reload_mob", 200, true, false, 100, false, false, false, null, null, false, true),
+                new WScene("warden_reload_missing", 65, true, false, 2, false, false, false, null, null, false, false),
+                new WScene("warden_reload_invulnerable", 65, true, false, 100, false, false, false, null, null, false, true),
+                new WScene("warden_reload_expire", 65, true, true, 2, false, false, false, null, null, false, false),
                 new WScene("warden_emerge", 150, true, false, 0, false, false, false, null, null, false, false),
                 new WScene("warden_investigate", 200, true, true, 0, false, false, false,
                         new int[] {140, 5, 64, 0, 1, 0}, null, false, false),
@@ -26307,7 +26503,38 @@ public final class MobOracle {
                         net.minecraft.world.entity.ai.memory.MemoryModuleType.DIG_COOLDOWN,
                         net.minecraft.util.Unit.INSTANCE, 1200L);
             }
-            if (s.anger() > 0) {
+            if (s.name().equals("warden_sonic_boom")) {
+                ServerPlayer listener = pigPlayer(official, world);
+                listener.setId(FIRST_ID + 2);
+                listener.setUUID(new UUID(0L, 3L));
+                listener.setPos(17.5, 64.0, 0.5);
+                world.playersList().add(listener);
+                world.tracked.add(listener);
+            }
+            if (s.name().equals("warden_dig_back") || s.name().equals("warden_sonic_boom")
+                    || s.name().equals("warden_emerge")) {
+                world.soundLog = new ArrayList<>();
+            }
+            String savedAnger = null;
+            if (s.name().startsWith("warden_reload_")) {
+                if (s.name().endsWith("_invulnerable")) zombie.setPermanentlyInvulnerable(true);
+                if (target == null) {
+                    target = EntityTypes.ZOMBIE.create(world, EntitySpawnReason.COMMAND);
+                    target.setUUID(new UUID(0, 2));
+                }
+                mob.getAngerManagement().increaseAnger(target, s.anger());
+                var codec = net.minecraft.world.entity.monster.warden.AngerManagement.codec(mob::canTargetEntity);
+                var ops = net.minecraft.nbt.NbtOps.INSTANCE;
+                var tag = codec.encodeStart(ops, mob.getAngerManagement()).getOrThrow();
+                savedAnger = tag.toString();
+                var loaded = codec.parse(ops, tag).getOrThrow();
+                // 初值来自独立的线程本地随机源，分别固定三个合法取值。
+                // Pin all three possible initial delays from the independent thread-local random.
+                int delay = s.name().endsWith("_mob") ? 2 : s.name().endsWith("_player") ? 0 : 1;
+                putInt(loaded.getClass(), loaded, "conversionDelay", delay);
+                put(Warden.class, mob, "angerManagement", loaded);
+                world.soundLog = new ArrayList<>();
+            } else if (s.anger() > 0) {
                 mob.increaseAngerAt(target, s.anger(), false);
             }
             if (s.attackTarget()) {
@@ -26378,7 +26605,23 @@ public final class MobOracle {
                 }
                 frames.append("{\"pose\":").append(jsonString(mob.getPose().name()))
                         .append(",\"swings\":").append(takeSwings(swings))
-                        .append(",\"anger\":").append(mob.getClientAngerLevel())
+                        .append(",\"anger\":").append(mob.getClientAngerLevel());
+                if (savedAnger != null) {
+                    var anger = mob.getAngerManagement();
+                    var pending = (java.util.Map<?, ?>) readField(anger.getClass(), anger, "angerByUuid");
+                    int active = anger.getActiveEntity().map(Entity::getId).orElse(-1);
+                    if (tick == 60 && (active >= 0) != (s.anger() == 100 && !s.name().endsWith("_invulnerable"))) {
+                        throw new AssertionError(s.name() + " active=" + active);
+                    }
+                    frames.append(",\"suspects\":[").append(getInt(anger.getClass(), anger, "conversionDelay"))
+                            .append(',').append(pending.isEmpty() ? 0 : pending.values().iterator().next())
+                            .append(',').append(active).append(',').append(anger.getActiveAnger(target)).append(']');
+                }
+                if (world.soundLog != null) {
+                    frames.append(",\"sounds\":").append(world.soundLog.stream().map(Arrays::toString).toList());
+                    world.soundLog.clear();
+                }
+                frames
                         .append(",\"angerLevel\":").append(jsonString(mob.getAngerLevel().name()))
                         .append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)))
                         .append(",\"motion\":").append(projectileMotion(mob))
@@ -26394,6 +26637,7 @@ public final class MobOracle {
             }
             frames.append(']');
             out.write("{\"type\":\"warden\",\"name\":" + jsonString(s.name())
+                    + (savedAnger == null ? "" : ",\"savedAnger\":" + jsonString(savedAnger))
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
                     + ",\"ticks\":" + s.ticks()
@@ -27428,7 +27672,13 @@ public final class MobOracle {
                 new WiScene("wither_invul_pattern_z", 24, 220),
                 new WiScene("wither_invul_pattern_missing", 0, 0),
                 new WiScene("wither_invul_pattern_blocked", 0, 0),
-                new WiScene("wither_invul_pattern_peaceful", 0, 0));
+                new WiScene("wither_invul_pattern_peaceful", 0, 0),
+                new WiScene("wither_pattern_x", 24, 220),
+                new WiScene("wither_pattern_z", 24, 220),
+                new WiScene("wither_pattern_blocked", 0, 0),
+                new WiScene("wither_pattern_missing", 0, 0),
+                new WiScene("wither_pattern_peaceful", 0, 0),
+                new WiScene("wither_heads_player", 20, 0));
         int cases = 0;
         for (WiScene s : scenes) {
             if (!selected(out, only, s.name())) continue;
@@ -27444,10 +27694,41 @@ public final class MobOracle {
             }
             world.gameTime = 1000L;
             world.getRandom().setSeed(1L);
-            String pattern = "null";
+            world.nextId = FIRST_ID;
+            world.levelEvents = new ArrayList<>();
+            boolean player = s.name().equals("wither_heads_player");
+            boolean pattern = s.name().startsWith("wither_pattern_");
             net.minecraft.world.entity.boss.wither.WitherBoss mob;
+            List<int[]> cells = new ArrayList<>();
+            String placed = "null";
             if (s.name().startsWith("wither_invul_pattern")) {
-                pattern = witherPattern(world, s.name(), s.invul() > 0);
+                // 从放下最后一个头颅的方块回调开始，墙上头颅也走这条。
+                // Start at the last skull's placement callback, wall skulls included.
+                placed = witherPattern(world, s.name(), s.invul() > 0);
+                mob = world.spawned.isEmpty() ? null
+                        : (net.minecraft.world.entity.boss.wither.WitherBoss) world.spawned.getFirst();
+            } else if (pattern) {
+                boolean alongZ = s.name().endsWith("_z");
+                boolean peaceful = s.name().endsWith("_peaceful");
+                ((TickingLevelData) world.levelData).difficulty = peaceful ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+                for (int i = -1; i <= 1; i++) {
+                    for (int y = 64; y <= 66; y++) {
+                        BlockPos cell = new BlockPos(alongZ ? 0 : i, y, alongZ ? i : 0);
+                        Block block = y == 66 ? Blocks.WITHER_SKELETON_SKULL
+                                : i == 0 ? Blocks.SOUL_SOIL : y == 65 ? Blocks.SOUL_SAND : Blocks.AIR;
+                        if (s.name().endsWith("_blocked") && i == 1 && y == 64) block = Blocks.STONE;
+                        if (s.name().endsWith("_missing") && i == 1 && y == 66) block = Blocks.AIR;
+                        world.blocks.put(cell.asLong(), block.defaultBlockState());
+                        cells.add(new int[] {cell.getX(), y, cell.getZ(), Block.getId(world.getBlockState(cell)), 0});
+                    }
+                }
+                BlockPos top = new BlockPos(0, 66, 0);
+                net.minecraft.world.level.block.WitherSkullBlock.checkSpawn(world, top,
+                        new net.minecraft.world.level.block.entity.SkullBlockEntity(top, world.getBlockState(top)));
+                for (int[] cell : cells) {
+                    cell[4] = Block.getId(world.getBlockState(new BlockPos(cell[0], cell[1], cell[2])));
+                }
+                if (world.spawned.size() != (s.ticks() == 0 ? 0 : 1)) throw new IllegalStateException(s.name());
                 mob = world.spawned.isEmpty() ? null
                         : (net.minecraft.world.entity.boss.wither.WitherBoss) world.spawned.getFirst();
             } else {
@@ -27462,6 +27743,20 @@ public final class MobOracle {
                 setRandom(mob, 5L);
                 world.tracked.add(mob);
             }
+            if (player) {
+                ServerPlayer target = pigPlayer(official, world);
+                target.setId(FIRST_ID + 1);
+                target.setUUID(new UUID(0L, 2L));
+                target.setPos(8.5, 64.0, 0.5);
+                world.playersList().add(target);
+                world.tracked.add(target);
+            }
+            String setup = ",\"cells\":" + java.util.Arrays.deepToString(cells.toArray())
+                    + ",\"events\":" + java.util.Arrays.deepToString(
+                            (pattern ? world.levelEvents : List.<int[]>of()).toArray())
+                    + ",\"pattern\":" + placed;
+            List<int[]> heads = new ArrayList<>();
+            boolean locked = false;
             // `RandomSource.create(5)` 的内部 state 不是 5；记下 `randomSeed(mob)`
             // 的实际值，Bamboo 侧 `JavaRandom::from_state` 用它。
             // `RandomSource.create(5)` has an internal state other than 5; record
@@ -27476,6 +27771,9 @@ public final class MobOracle {
                 }
                 if (tick > 0) frames.append(',');
                 Vec3 d = mob.getDeltaMovement();
+                int[] targets = {mob.getAlternativeTarget(0), mob.getAlternativeTarget(1), mob.getAlternativeTarget(2)};
+                heads.add(targets);
+                locked |= targets[1] == FIRST_ID + 1 && targets[2] == FIRST_ID + 1;
                 float[] hx = mob.getHeadXRots();
                 float[] hy = mob.getHeadYRots();
                 frames.append('[').append(mob.getInvulnerableTicks()).append(',')
@@ -27496,8 +27794,9 @@ public final class MobOracle {
                         .append(randomSeed(world.getRandom())).append(']');
             }
             frames.append(']');
-            out.write("{\"type\":\"witherInvul\",\"name\":" + jsonString(s.name())
-                    + ",\"pattern\":" + pattern
+            if (player && !locked) throw new IllegalStateException("Both side heads must track the player");
+            setup += ",\"heads\":" + java.util.Arrays.deepToString(heads.toArray());
+            out.write("{\"type\":\"witherInvul\",\"name\":" + jsonString(s.name()) + setup
                     + ",\"firstId\":" + FIRST_ID
                     + ",\"startTime\":1000"
                     + ",\"ticks\":" + s.ticks()
@@ -27619,6 +27918,7 @@ public final class MobOracle {
         // a side head (1.3 blocks left of the wither) fires at a cow towards +x, through the wither
         // itself or a cow riding it; `Projectile.canHitEntity` skips the owner's riding tree
         // (`owner.isPassengerOfSameVehicle(target)`) until the skull leaves it, so the far cow is hit.
+        cases += playWitherSkull(official, out, only, "wither_skull_water", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_hit", 0.5, 67.0, 0.5, 0.5, 64.0, 8.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_owner_body", -0.8, 66.0, 0.5, 5.5, 64.0, 0.5, false);
         cases += playWitherSkull(official, out, only, "wither_skull_owner_passenger", -0.8, 68.15, 0.5, 5.5, 67.5, 0.5, true);
@@ -27642,6 +27942,14 @@ public final class MobOracle {
         for (int x = -4; x <= 4; x++) {
             for (int z = -4; z <= 12; z++) {
                 level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.BEDROCK.defaultBlockState());
+            }
+        }
+        boolean water = name.equals("wither_skull_water");
+        if (water) {
+            for (int y = 64; y <= 67; y++) {
+                for (int z = 2; z <= 5; z++) {
+                    level.blocks.put(BlockPos.asLong(0, y, z), Blocks.WATER.defaultBlockState());
+                }
             }
         }
         // 凋灵只作 owner（供 getOwner 查找），不 tick 它的 AI。
@@ -27684,7 +27992,8 @@ public final class MobOracle {
         skull.setPos(hx, hy, hz);
         level.addFreshEntity(skull);
         level.tracked.add(skull);
-        int ticks = 20;
+        boolean submerged = false;
+        int ticks = water ? 40 : 20;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -27693,6 +28002,7 @@ public final class MobOracle {
                 if (!skull.isRemoved()) {
                     skull.commonTick();
                     skull.tick();
+                    submerged |= skull.isInWater();
                 }
             }
             if (tick > 0) frames.append(',');
@@ -27717,6 +28027,7 @@ public final class MobOracle {
                     .append(eff == null ? 0 : eff.getAmplifier()).append(']');
         }
         frames.append(']');
+        if (water && (!submerged || cow.getHealth() >= cow.getMaxHealth())) throw new IllegalStateException(name);
         if (name.startsWith("wither_skull_owner") && cow.getHealth() >= cow.getMaxHealth()) {
             throw new IllegalStateException(name + ": the far cow was not hit");
         }
@@ -28016,6 +28327,8 @@ public final class MobOracle {
     }
 
     private static final List<String> NETHER_SCENES = List.of(
+            "nether_environment_blaze_lava", "nether_environment_ghast_lava",
+            "nether_environment_blaze_soul", "nether_environment_ghast_soul",
             "nether_blaze_idle", "nether_blaze_player", "nether_blaze_high", "nether_blaze_cow",
             "nether_blaze_melee", "nether_blaze_water", "nether_blaze_kill",
             "nether_ghast_idle", "nether_ghast_player", "nether_ghast_player_no_grief",
@@ -28044,7 +28357,10 @@ public final class MobOracle {
         boolean griefing = !name.endsWith("_no_grief");
         setRule(official, GameRules.MOB_GRIEFING, griefing);
         official.server.sequences = new RandomSequences();
-        FakeLevel level = FakeLevel.create(official);
+        boolean environment = name.startsWith("nether_environment_");
+        FakeLevel level = environment ? dimensionSpawnLevel(official, Level.NETHER,
+                name.endsWith("_lava") ? "nether_wastes" : "soul_sand_valley") : FakeLevel.create(official);
+        level.naturalScene = null;
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.injectedBrightOutside = false;
         level.injectedMonstersBurn = false;
@@ -28080,6 +28396,27 @@ public final class MobOracle {
             }
         }
         switch (name) {
+            case "nether_environment_blaze_lava", "nether_environment_ghast_lava",
+                    "nether_environment_blaze_soul", "nether_environment_ghast_soul" -> {
+                boolean lava = name.endsWith("_lava");
+                boolean blaze = name.contains("_blaze_");
+                for (int x = -12; x <= 12; x++) {
+                    for (int z = -12; z <= 12; z++) {
+                        level.blocks.put(BlockPos.asLong(x, 63, z),
+                                (lava ? Blocks.NETHERRACK : Blocks.SOUL_SOIL).defaultBlockState());
+                        if (x > 6) continue;
+                        if (lava) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.LAVA.defaultBlockState()
+                                    .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, Mth.clamp(x + 3, 0, 7)));
+                        } else if (Math.abs(z) < 3) {
+                            level.blocks.put(BlockPos.asLong(x, 64, z), Blocks.SOUL_FIRE.defaultBlockState());
+                        }
+                    }
+                }
+                spawns.add(new double[] {blaze ? 1 : 2, 0.5, 64.0, 0.5, 0, 0, 0, blaze ? 111 : 211, 0});
+                playerSpec = new double[] {10.5, 64.0, 0.5, 90.0, 0.0};
+                ticks = 120;
+            }
             case "nether_blaze_idle" -> {
                 spawns.add(new double[] {1, 0.5, 64.0, 0.5, 0, 0, 0, 101, 0});
                 ticks = 240;
@@ -44182,7 +44519,8 @@ public final class MobOracle {
                 || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("zombified_piglin_")
-                || scene.name.startsWith("piglin_");
+                || scene.name.startsWith("piglin_")
+                || scene.name.startsWith("drowned_reload_death_");
         int idsBeforePlayers = level.nextId;
         boolean petDeath = scene.name.startsWith("wolf_death_");
         var petChat = new ArrayList<String>();
@@ -44272,7 +44610,11 @@ public final class MobOracle {
         level.bornInIdOrder = bornInIdOrder;
         // 新生幼崽的随机源要从场景的种子源接着取，不然官方用 `System.nanoTime()` 起的随机源。
         // Newborns draw their random from the scene's seed source, not a nanoTime-seeded one.
-        if (bornInIdOrder) level.dropUuids = true;
+        boolean foxPrey = scene.name.startsWith("fox_prey_");
+        if (bornInIdOrder || foxPrey) level.dropUuids = true;
+        int firstDrop = -1;
+        int firstTake = -1;
+        var preyDrops = foxPrey ? new ArrayList<net.minecraft.world.entity.item.ItemEntity>() : null;
         BORN_BRAIN_SEEDS.clear();
         if (trackOrbs) level.trackOrbs = true;
         level.playersList().addAll(players);
@@ -44310,13 +44652,15 @@ public final class MobOracle {
         // is empty.
         StringBuilder hurtSoundsJson = new StringBuilder("[[");
         boolean frogBreed = scene.name.startsWith("frog_breed");
-        boolean recordSounds = scene.hurtSounds || frogBreed;
+        boolean camelSounds = scene.name.startsWith("camel_husk_sound_") || scene.name.startsWith("camel_sound_");
+        boolean recordSounds = scene.hurtSounds || frogBreed || camelSounds;
+        var camelVoices = new java.util.HashSet<String>();
         int laySounds = 0;
         int thornsHits = 0;
         int thornsSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT);
         if (recordSounds) {
             level.soundLog = new ArrayList<>();
-            level.hurtSoundFilter = true;
+            level.hurtSoundFilter = !camelSounds;
         }
         java.util.List<int[]> worldEvents = new java.util.ArrayList<>();
         level.zombieLevelEvents = worldEvents::add;
@@ -44739,7 +45083,9 @@ public final class MobOracle {
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
-        level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_")
+        spawnDamage = scene.name.startsWith("drowned_reload_death_");
+        level.compareEquipment = scene.pickupLoot || foxPrey || scene.name.startsWith("fox_stew_")
+                || scene.name.startsWith("drowned_reload_")
                 || scene.name.startsWith("activity_other_hoglin_breed");
         for (double[] ground : scene.groundItems) {
             // 捡东西场景：一件掉落物，零速度、立刻可捡。
@@ -45015,6 +45361,38 @@ public final class MobOracle {
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
             }
+            if (camelSounds && tick == 15 && scene.name.endsWith("_dash")) {
+                ((net.minecraft.world.entity.animal.camel.Camel) mobs.get(0)).handleStartJump(90);
+            }
+            if (tick == 2 && scene.name.startsWith("drowned_reload_")) {
+                for (int index = 0; index < mobs.size(); index++) {
+                    Mob mob = mobs.get(index);
+                    var main = net.minecraft.world.entity.EquipmentSlot.MAINHAND;
+                    var off = net.minecraft.world.entity.EquipmentSlot.OFFHAND;
+                    mob.setItemSlot(main, new ItemStack(scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT));
+                    mob.setItemSlot(off, new ItemStack(Items.NAUTILUS_SHELL));
+                    mob.setDropChance(off, 2.0F);
+                    // 死亡场景里单号的溺尸主手掉落率改成 0.5（不到 1，掉了照样带随机耐久），
+                    // 保证随机耐久那一支真的跑到；双号保持缺省的 0.085。
+                    // In the death scenes the odd-numbered drowned get a 0.5 main-hand drop
+                    // chance (below 1, so a drop is still damaged at random) to make sure the
+                    // damage branch runs; the even ones keep the default 0.085.
+                    if (scene.name.startsWith("drowned_reload_death_") && index % 2 == 1) {
+                        mob.setDropChance(main, 0.5F);
+                    }
+                    mob.setPersistenceRequired();
+                    String expected = equipState(mob);
+                    var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                    mob.saveWithoutId(output);
+                    mob.setItemSlot(main, ItemStack.EMPTY);
+                    mob.setItemSlot(off, ItemStack.EMPTY);
+                    mob.setDropChance(off, 0.0F);
+                    mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries, output.buildResult()));
+                    if (!expected.equals(equipState(mob))) throw new AssertionError(scene.name + " " + equipState(mob));
+                }
+            }
             if (tick == 2 && scene.name.startsWith("slime_resize_")) {
                 Mob mob = mobs.get(0);
                 setRandom(mob, scene.name.endsWith("_miss") ? 1L : 0L);
@@ -45227,6 +45605,15 @@ public final class MobOracle {
                     tickMobRiders(mob);
                 }
             }
+            if (foxPrey) {
+                for (var drop : preyDrops) {
+                    if (!drop.isRemoved()) {
+                        drop.commonTick();
+                        drop.tick();
+                    }
+                }
+                if (!takeList.isEmpty() && firstTake == -1) firstTake = tick;
+            }
             // 和独立旋风人场景一样，已发射的风弹从下一刻起在生物之后行动。
             // As in the dedicated breeze cases, tick existing wind charges after the mob.
             for (int i = 0; i < beforeBreeze; i++) {
@@ -45407,6 +45794,7 @@ public final class MobOracle {
                 hurtSoundsJson.append("],[");
                 for (int i = 0; i < level.soundLog.size(); i++) {
                     long[] sound = level.soundLog.get(i);
+                    if (camelSounds) camelVoices.add(BuiltInRegistries.SOUND_EVENT.byId((int) sound[0]).location().getPath());
                     if (sound[0] == thornsSound) thornsHits++;
                     if (frogBreed && sound[0] == BuiltInRegistries.SOUND_EVENT.getId(
                             net.minecraft.sounds.SoundEvents.FROG_LAY_SPAWN)) laySounds++;
@@ -45507,6 +45895,11 @@ public final class MobOracle {
                 for (Entity born : level.spawned) {
                     level.reseedBorn(born);
                     spawns.get(tick).add(spawnJson(born));
+                    if (foxPrey && born instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+                        if (firstDrop == -1) firstDrop = tick;
+                        level.tracked.add(drop);
+                        preyDrops.add(drop);
+                    }
                     if (born instanceof net.minecraft.world.entity.item.ItemEntity drop
                             && drop.getItem().is(Items.SLIME_BALL)) {
                         slimeBalls += drop.getItem().getCount();
@@ -45564,6 +45957,14 @@ public final class MobOracle {
         if (scene.name.equals("armadillo_still")
                 && mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.DANGER_DETECTED_RECENTLY)) {
             throw new IllegalStateException(scene.name + " feared a stationary player");
+        }
+        if (camelSounds) {
+            String prefix = scene.name.startsWith("camel_husk_") ? "entity.camel_husk." : "entity.camel.";
+            var required = scene.name.endsWith("_dash") ? List.of("eat", "saddle", "dash", "dash_ready")
+                    : List.of("sit", "stand", scene.name.endsWith("_sand") ? "step_sand" : "step");
+            for (String sound : required) {
+                if (!camelVoices.contains(prefix + sound)) throw new AssertionError(scene.name + " " + camelVoices);
+            }
         }
         if (scene.name.startsWith("camel_seated_")
                 && (mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.SITTING) != scene.name.endsWith("_roof")) {
@@ -45692,6 +46093,15 @@ public final class MobOracle {
         if (scene.name.equals("parched_burn_night") && mobs.getFirst().getRemainingFireTicks() > 0) {
             throw new IllegalStateException("parched night scene burned unexpectedly");
         }
+        if (scene.name.startsWith("drowned_reload_death_")) {
+            String main = "\"item\":" + BuiltInRegistries.ITEM.getId(
+                    scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT) + ",";
+            boolean damaged = spawns.stream().flatMap(java.util.List::stream)
+                    .anyMatch(json -> json.contains(main) && json.contains("\"damage\":"));
+            if (!damaged) {
+                throw new IllegalStateException(scene.name + " dropped no damaged main hand");
+            }
+        }
         MagmaCubeChecks.check(scene, mobs, players, spawns);
         WitherSkeletonChecks.check(scene, mobs, players, spawns);
         ZombifiedPiglinChecks.check(scene, mobs, players, spawns);
@@ -45757,6 +46167,10 @@ public final class MobOracle {
                     || rabbit.hasCustomName() != evil) {
                 throw new IllegalStateException(scene.name + " failed to exercise the variant");
             }
+        }
+        if (foxPrey && (!mobs.get(1).isDeadOrDying() || firstDrop < 0 || firstTake < firstDrop + 10
+                || mobs.get(0).getMainHandItem().isEmpty())) {
+            throw new AssertionError(scene.name + " drop=" + firstDrop + " take=" + firstTake + " mouth=" + mobs.get(0).getMainHandItem());
         }
         if (scene.name.startsWith("fox_stew_")) {
             ItemStack held = mobs.get(0).getMainHandItem();
@@ -47789,6 +48203,14 @@ public final class MobOracle {
     private static final java.util.Set<String> BORN_IN_ID_ORDER =
             java.util.Set.of("goat_breed", "wolf_breed", "nautilus_breed");
 
+    /**
+     * 这个场景的掉落物还比耐久（`drowned_reload_death_`：死亡掉装的随机耐久）。
+     *
+     * Whether this scene's dropped items also compare their damage (`drowned_reload_death_`:
+     * the random damage of dropped equipment).
+     */
+    private static boolean spawnDamage;
+
     private static String spawnJson(Entity entity) throws Exception {
         StringBuilder out = new StringBuilder("{\"id\":").append(entity.getId());
         Vec3 pos = entity.position();
@@ -47799,6 +48221,9 @@ public final class MobOracle {
             out.append(",\"kind\":\"item\",\"item\":")
                     .append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()));
             out.append(",\"count\":").append(item.getItem().getCount());
+            if (spawnDamage && item.getItem().getDamageValue() != 0) {
+                out.append(",\"damage\":").append(item.getItem().getDamageValue());
+            }
         } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
             out.append(",\"kind\":\"orb\",\"value\":").append(orb.getValue());
         } else if (entity instanceof Animal calf) {
@@ -51124,6 +51549,7 @@ public final class MobOracle {
         NaturalScene naturalScene;
         boolean worldGenRegion;
         Holder<Biome> naturalBiome;
+        Holder<Biome> river;
         EnvironmentAttributeSystem naturalAttributes;
         LevelData.RespawnData naturalRespawn;
         boolean useDimensionHeight;
@@ -51170,6 +51596,7 @@ public final class MobOracle {
         private RandomSource entitySeeds;
         /** 僵尸场景注入的天色 / 天气 / 环境属性。 */
         int injectedSkyDarken;
+        boolean beeDecor;
         boolean injectedRaining;
         /** 刷怪笼对拍：注入方块光（-1 表示用缺省的 0），让光照规则挡住生成。 */
         /// Spawner parity: injected block light (-1 means the default 0), to let the
@@ -51707,6 +52134,11 @@ public final class MobOracle {
 
         @Override
         public boolean canSeeSky(BlockPos pos) {
+            // 怪物规则完成后只允许在连续雪列的最后一格看到天。
+            // After the monster rules, expose sky only at the top of the contiguous column.
+            if (naturalScene != null && naturalScene.name().startsWith("stray_powder_")) {
+                return pos.getY() == (naturalScene.name().endsWith("_roof") ? -58 : -59);
+            }
             return injectedCanSeeSky && !pos.equals(injectedCanSeeSkyExcept);
         }
 
@@ -51788,6 +52220,9 @@ public final class MobOracle {
                         blockEntities.remove(pos.asLong());
                     }
                 }
+            }
+            if (beeDecor && state.is(Blocks.BEE_NEST) && !old.is(Blocks.BEE_NEST)) {
+                putBlockEntity(new net.minecraft.world.level.block.entity.BeehiveBlockEntity(pos.immutable(), state));
             }
             updateRealPoi(pos, old, state);
             chunkCache.clear();
@@ -52631,6 +53066,7 @@ public final class MobOracle {
 
         @Override
         public Holder<Biome> getBiome(BlockPos pos) {
+            if (river != null && pos.getX() >= 16) return river;
             return naturalBiome == null ? official.plains : naturalBiome;
         }
 

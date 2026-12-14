@@ -136,7 +136,7 @@ pub fn head_x(head: i32, x: f64, y_body_rot: f32, scale: f32) -> f64 {
         return x;
     }
     let radians = (y_body_rot + 180.0 * (head - 1) as f32) * 0.017_453_292_f32;
-    x + f64::from(mth::cos(f64::from(radians)) * 1.3_f32) * f64::from(scale)
+    x + f64::from(mth::cos(f64::from(radians))) * 1.3 * f64::from(scale)
 }
 
 /// `getHeadY(head)`：中间头高 3 格，两侧头高 2.2 格。
@@ -144,7 +144,7 @@ pub fn head_x(head: i32, x: f64, y_body_rot: f32, scale: f32) -> f64 {
 /// `getHeadY(head)`: 3 blocks for the middle head, 2.2 for the side heads.
 pub fn head_y(head: i32, y: f64, scale: f32) -> f64 {
     let offset = if head <= 0 { 3.0_f32 } else { 2.2_f32 };
-    y + f64::from(offset) * f64::from(scale)
+    y + f64::from(offset * scale)
 }
 
 /// `getHeadZ(head)`。
@@ -153,7 +153,7 @@ pub fn head_z(head: i32, z: f64, y_body_rot: f32, scale: f32) -> f64 {
         return z;
     }
     let radians = (y_body_rot + 180.0 * (head - 1) as f32) * 0.017_453_292_f32;
-    z + f64::from(mth::sin(f64::from(radians)) * 1.3_f32) * f64::from(scale)
+    z + f64::from(mth::sin(f64::from(radians))) * 1.3 * f64::from(scale)
 }
 
 /// 无敌期的 Boss 血条进度：`1 - invul/220`。
@@ -293,12 +293,13 @@ pub(super) fn ai_step_flight(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) {
     let powered = is_powered(mob.health, max_health(mob));
     let target = mob.wither.targets[0];
     if target > 0
-        && let Some(other) = ctx.other(target)
+        && let Some((other, _)) = super::goals::target_view(ctx, target)
     {
         let mut dy = delta.y;
         if me.position.y < other.position.y || (!powered && me.position.y < other.position.y + 5.0)
         {
-            dy = dy.max(0.0) + 0.3 - dy * 0.6;
+            dy = dy.max(0.0);
+            dy += 0.3 - dy * f64::from(0.6_f32);
         }
         delta.y = dy;
         let dx = other.position.x - me.position.x;
@@ -312,7 +313,7 @@ pub(super) fn ai_step_flight(me: &mut Entity, mob: &Mob, ctx: &dyn EntityCtx) {
     }
     me.delta = delta;
     if delta.x * delta.x + delta.z * delta.z > 0.05 {
-        me.y_rot = (mth::atan2(delta.z, delta.x) * 57.295_776) as f32 - 90.0;
+        me.y_rot = mth::atan2(delta.z, delta.x) as f32 * 57.295_776 - 90.0;
     }
 }
 
@@ -330,20 +331,14 @@ pub(super) fn ai_step_heads(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
     for head in 0..2 {
         let target = mob.wither.targets[head + 1];
         if target > 0
-            && let Some(other) = ctx.other(target)
+            && let Some((other, _)) = super::goals::target_view(ctx, target)
         {
             let hx = head_x(head as i32 + 1, me.position.x, mob.y_body_rot, 1.0);
             let hy = head_y(head as i32 + 1, me.position.y, 1.0);
             let hz = head_z(head as i32 + 1, me.position.z, mob.y_body_rot, 1.0);
             let dx = other.position.x - hx;
             let dz = other.position.z - hz;
-            let eye_y = match &other.kind {
-                crate::entity::KindPublic::Mob(public) => {
-                    other.position.y + f64::from(public.mob_type.dimensions(false).2)
-                }
-                _ => other.position.y + 1.0,
-            };
-            let dy = eye_y - hy;
+            let dy = other.eye_position().y - hy;
             let horizontal = (dx * dx + dz * dz).sqrt();
             let yaw = (mth::atan2(dz, dx) * 57.295_776_367_187_5) as f32 - 90.0;
             let pitch = -(mth::atan2(dy, horizontal) * 57.295_776_367_187_5) as f32;

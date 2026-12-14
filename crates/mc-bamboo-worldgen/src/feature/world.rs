@@ -577,18 +577,10 @@ impl<'a> FeatureWorld<'a> {
             live.store_bees(x, y, z, ticks);
             return;
         }
+        use mc_bamboo_blocks::behaviour::machines::beehive_entity::Occupant;
         let occupants = ticks
             .iter()
-            .map(|&ticks| {
-                mc_bamboo_nbt::Tag::Compound(vec![
-                    (
-                        "entity_data".to_owned(),
-                        mc_bamboo_nbt::Tag::Compound(Vec::new()),
-                    ),
-                    ("ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(ticks)),
-                    ("min_ticks_in_hive".to_owned(), mc_bamboo_nbt::Tag::Int(600)),
-                ])
-            })
+            .map(|&ticks| Occupant::generated(ticks).into_tag())
             .collect();
         let nbt = mc_bamboo_nbt::Tag::Compound(vec![(
             "bees".to_owned(),

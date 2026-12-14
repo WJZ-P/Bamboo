@@ -12,7 +12,7 @@ use mc_bamboo_game::entity_tracking::{EntityTracking, Snapshot};
 use mc_bamboo_nbt::Tag;
 use serde::Deserialize;
 
-use super::{Report, canonical_tag, save_field};
+use super::{Report, canonical_tag, save_field, sort_attribute_list};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +52,65 @@ pub(super) fn decode(input: &str) -> Vec<u8> {
 
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 从 `bytes[*at..]` 读一个 VarInt，读不出来给 `None`。
+///
+/// Read one VarInt from `bytes[*at..]`, `None` when it does not parse.
+fn varint(bytes: &[u8], at: &mut usize) -> Option<i32> {
+    let mut value = 0_u32;
+    for shift in 0..5 {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u32::from(byte & 0x7f) << (7 * shift);
+        if byte & 0x80 == 0 {
+            return Some(value as i32);
+        }
+    }
+    None
+}
+
+/// `update_attributes` 的条目按属性 ID 排好再比，别的包原样返回。官方
+/// `AttributeMap.getSyncableAttributes` / `getAttributesToSync` 按 `Holder` 的身份哈希遍历，
+/// 两条以上时每个 JVM 的顺序都可能不同；客户端不看顺序。
+///
+/// Sort the entries of an `update_attributes` by attribute id; other packets come back
+/// unchanged. Vanilla walks `getSyncableAttributes` / `getAttributesToSync` in `Holder`
+/// identity-hash order, so with two or more entries the order varies per JVM; clients
+/// ignore it.
+fn canonical_packet(bytes: Vec<u8>) -> Vec<u8> {
+    use mc_bamboo_protocol::packet::{ClientboundPacket, play::UpdateAttributes};
+    let parse = |bytes: &[u8]| -> Option<Vec<u8>> {
+        let mut at = 0;
+        if varint(bytes, &mut at)? != UpdateAttributes::ID {
+            return None;
+        }
+        varint(bytes, &mut at)?;
+        let count = varint(bytes, &mut at)?;
+        let header = at;
+        let mut entries = Vec::new();
+        for _ in 0..count {
+            let start = at;
+            let id = varint(bytes, &mut at)?;
+            at += 8;
+            for _ in 0..varint(bytes, &mut at)? {
+                let length = usize::try_from(varint(bytes, &mut at)?).ok()?;
+                at += length + 8;
+                varint(bytes, &mut at)?;
+            }
+            entries.push((id, bytes.get(start..at)?));
+        }
+        if at != bytes.len() {
+            return None;
+        }
+        entries.sort_by_key(|entry| entry.0);
+        let mut out = bytes[..header].to_vec();
+        for (_, entry) in entries {
+            out.extend_from_slice(entry);
+        }
+        Some(out)
+    };
+    parse(&bytes).unwrap_or(bytes)
 }
 
 /// 官方 `CompoundTag.merge`：复合标签逐键递归合并，别的值整个替换。
@@ -103,7 +162,11 @@ fn load(tag: &Tag, id: i32) -> Result<mc_bamboo_blocks::entity::EntityRow, Strin
 impl Report {
     pub(super) fn compare_packets(&mut self, label: &str, want: &[String], got: &[Vec<u8>]) {
         self.steps += 1;
-        let want: Vec<Vec<u8>> = want.iter().map(|text| decode(text)).collect();
+        let want: Vec<Vec<u8>> = want
+            .iter()
+            .map(|text| canonical_packet(decode(text)))
+            .collect();
+        let got: Vec<Vec<u8>> = got.iter().cloned().map(canonical_packet).collect();
         if want.len() != got.len() {
             self.mismatch(format!(
                 "{label}: official sent {} packets {:?}, bamboo {} {:?}",
@@ -114,7 +177,7 @@ impl Report {
             ));
             return;
         }
-        for (index, (want, got)) in want.iter().zip(got).enumerate() {
+        for (index, (want, got)) in want.iter().zip(&got).enumerate() {
             if want != got {
                 self.mismatch(format!(
                     "{label} packet {index}: official {}, bamboo {}",
@@ -134,8 +197,15 @@ impl Report {
         };
         for (key, value) in want {
             self.steps += 1;
-            let ours = save_field(&actual, key);
-            if ours != Some(value) {
+            let mut ours = save_field(&actual, key).cloned();
+            let mut value = value.clone();
+            if key == "attributes" {
+                // 官方按身份哈希写这个列表，按 `id` 排好再比。
+                // Vanilla writes this list in identity-hash order; sort it by `id` first.
+                value = sort_attribute_list(&value);
+                ours = ours.map(|tag| sort_attribute_list(&tag));
+            }
+            if ours.as_ref() != Some(&value) {
                 self.mismatch(format!(
                     "{label} NBT {key}: official {value:?}, bamboo {ours:?}"
                 ));

@@ -896,7 +896,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         // `AbstractCubeMob.readAdditionalSaveData`: `setSize(Size + 1, false)` runs ahead of
         // `super.readAdditionalSaveData`, so the saved `attributes` and `Health` land on top.
         if mob.mob_type.is_cube_mob() {
-            let size = tag::int_or(tag, "Size", 0).saturating_add(1);
+            // Java 的 `int` 加法：`Size` 是 `Integer.MAX_VALUE` 时绕回最小值，夹成 1。
+            // Java `int` addition: an `Integer.MAX_VALUE` size wraps to the minimum and
+            // clamps to 1.
+            let size = tag::int_or(tag, "Size", 0).wrapping_add(1);
             if mob.mob_type == MobType::SulfurCube {
                 super::sulfur_cube::set_size(me, mob, size, false);
             } else {

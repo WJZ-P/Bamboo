@@ -1036,7 +1036,7 @@ impl World<'_> {
             if !self.block_state(pos.below()).is_solid_render() {
                 continue;
             }
-            let fire = BlockState(blocks::FIRE);
+            let fire = crate::behaviour::misc::fire::state_at(self, *pos);
             if self.vetoes_ignition(
                 source,
                 *pos,

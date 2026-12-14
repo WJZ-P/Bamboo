@@ -273,3 +273,88 @@ impl Report {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DecorCase {
+    name: String,
+    feature: String,
+    seed: i64,
+    end_seed: i64,
+    nest: Option<Nest>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Nest {
+    x: i32,
+    y: i32,
+    z: i32,
+    state: u32,
+    nbt: String,
+}
+
+impl Report {
+    /// 同一颗种子放树，比较巢的位置、方块状态、完整自定义存档和读回后的存档。
+    ///
+    /// Place a seeded tree and compare the nest, its state and its full custom data before and after reload.
+    pub(super) fn replay_bee_decor(&mut self, case: &DecorCase) -> Result<(), String> {
+        use mc_bamboo_data::blocks;
+        use small_mob::canonical_tag;
+        self.cases += 1;
+        self.steps += 1;
+        let mut level = water_mob::water_level(1, &[[15, 63, 8, blocks::DIRT as i32]]);
+        let mut ticks = BlockTicks::new();
+        let placer = mc_bamboo_blocks::features::feature_placer().ok_or("no tree placer")?;
+        let mut world = World::new(&mut level, &mut ticks);
+        world.random().set_seed(case.seed);
+        let placed = placer.place_feature(&mut world, &case.feature, BlockPos::new(15, 64, 8));
+        let end = world.random().seed();
+        let nests: Vec<_> = level
+            .blocks
+            .iter()
+            .filter(|(_, state)| state.is(blocks::BEE_NEST))
+            .map(|(&pos, &state)| (pos, state.0))
+            .collect();
+        let official: Vec<_> = case
+            .nest
+            .iter()
+            .map(|nest| (BlockPos::new(nest.x, nest.y, nest.z), nest.state))
+            .collect();
+        if !placed || nests != official || end != case.end_seed {
+            self.mismatch(format!(
+                "{}: placed {placed}, nests {nests:?}/{official:?}, seed {end}/{}",
+                case.name, case.end_seed
+            ));
+        }
+        let Some(nest) = &case.nest else {
+            return Ok(());
+        };
+        let pos = BlockPos::new(nest.x, nest.y, nest.z);
+        let expected =
+            canonical_tag(&mc_bamboo_nbt::parse_snbt(&nest.nbt).map_err(|e| e.to_string())?);
+        let actual = level.block_entities.get::<BeehiveEntity>(pos).map(|hive| {
+            let mut data = hive.additional();
+            if self.break_test.as_deref() == Some("bee_decor_id")
+                && let Some((_, Tag::List(bees))) = data.iter_mut().find(|(key, _)| key == "bees")
+                && let Some(Tag::Compound(bee)) = bees.first_mut()
+                && let Some((_, Tag::Compound(fields))) =
+                    bee.iter_mut().find(|(key, _)| key == "entity_data")
+            {
+                fields.retain(|(key, _)| key != "id");
+            }
+            canonical_tag(&Tag::Compound(data))
+        });
+        let reloaded = canonical_tag(&Tag::Compound(
+            BeehiveEntity::read(pos, &expected).additional(),
+        ));
+        let before = self.mismatches.len();
+        if actual.as_ref() != Some(&expected) || reloaded != expected {
+            self.mismatch(format!(
+                "{} at {pos:?}: official {expected:?}, bamboo {actual:?}, reloaded {reloaded:?}",
+                case.name
+            ));
+        }
+        self.label_break(before, &[("bee_decor_id", "bee_decor_")], &case.name);
+        Ok(())
+    }
+}

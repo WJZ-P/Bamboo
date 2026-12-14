@@ -691,7 +691,11 @@ fn play_equip_sound(me: &mut Entity, mob: &mut Mob, slot: EquipmentSlot, equippa
             me.in_water,
         ))
     } else if slot == EquipmentSlot::Saddle {
-        Some("minecraft:entity.horse.saddle")
+        Some(match mob.mob_type {
+            MobType::Camel => "minecraft:entity.camel.saddle",
+            MobType::CamelHusk => "minecraft:entity.camel_husk.saddle",
+            _ => "minecraft:entity.horse.saddle",
+        })
     } else {
         equip_sound(equippable)
     };

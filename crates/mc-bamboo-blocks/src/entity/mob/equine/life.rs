@@ -99,6 +99,19 @@ pub(in crate::entity::mob) fn play_step_sound(
         living::play_sound(me, mob, "minecraft:entity.llama.step", 0.15, 1.0);
         return;
     }
+    if mob.mob_type.is_camel() {
+        let sand =
+            block_state.is_tagged(mc_bamboo_data::tags::block_tags::CAMEL_SAND_STEP_SOUND_BLOCKS);
+        let husk = mob.mob_type == MobType::CamelHusk;
+        let sound = match (husk, sand) {
+            (true, true) => "minecraft:entity.camel_husk.step_sand",
+            (true, false) => "minecraft:entity.camel_husk.step",
+            (false, true) => "minecraft:entity.camel.step_sand",
+            (false, false) => "minecraft:entity.camel.step",
+        };
+        living::play_sound(me, mob, sound, if husk { 0.4 } else { 1.0 }, 1.0);
+        return;
+    }
     if block_state.is_liquid() {
         return;
     }

@@ -16,6 +16,7 @@
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, EntityTables, Level,
     LevelRandom, LevelTables, RedstoneMemory, World,
+    archive::reload_generated_rows,
     entity::{
         JavaRandom,
         mob::natural_gen::{GenSpawn, spawn_mobs_for_chunk_generation},
@@ -99,7 +100,9 @@ pub(crate) fn spawn_original_mobs_with_rules(
         ))
     });
     match rows {
-        Ok(rows) => column.add_generated_entities(rows),
+        // `ProtoChunk.addEntity` 存成 NBT、升到 FULL 时再读回：进世界前先过一趟存读。
+        // `ProtoChunk.addEntity` saves to NBT and promotion to FULL loads it back.
+        Ok(rows) => column.add_generated_entities(reload_generated_rows(rows)),
         Err(error) => warn!(%error, x = pos.x, z = pos.z, "world-generation spawning skipped"),
     }
 }
@@ -161,7 +164,9 @@ fn spawn_in_dimension(
         ))
     });
     match rows {
-        Ok(rows) => column.add_generated_entities(rows),
+        // `ProtoChunk.addEntity` 存成 NBT、升到 FULL 时再读回：进世界前先过一趟存读。
+        // `ProtoChunk.addEntity` saves to NBT and promotion to FULL loads it back.
+        Ok(rows) => column.add_generated_entities(reload_generated_rows(rows)),
         Err(error) => warn!(%error, x = pos.x, z = pos.z, "world-generation spawning skipped"),
     }
 }
@@ -487,6 +492,62 @@ mod tests {
             }
         }
         assert!(cows > 0, "576 个分散的区块里应该刷出牛");
+    }
+
+    /// 生成期刷出的生物放进盒子前已经过了一趟存读，所以盒子原样存、读、再存不会变：
+    /// 马科的血量不超过随机出的上限，野狼带着 `max_health` 实例。这批区块里有马和驴，
+    /// 不保证有狼。
+    ///
+    /// Generation spawns have been through one save and load before they reach the
+    /// box, so saving, loading and saving the box again changes nothing: an equine's
+    /// health is within its drawn maximum and a wild wolf carries its `max_health`
+    /// instance. These chunks hold horses and donkeys but may hold no wolf.
+    #[test]
+    fn generated_mobs_resave_unchanged() {
+        use mc_bamboo_blocks::{
+            archive::write_entity_tree,
+            entity::{EntityRow, KindState},
+        };
+        use mc_bamboo_data::registries::attribute::MAX_HEALTH;
+
+        let config = WorldGenConfig {
+            seed: 1234,
+            level_type: LevelType::Normal,
+            ..WorldGenConfig::default()
+        };
+        let save = |rows: &[EntityRow]| -> Vec<mc_bamboo_nbt::Tag> {
+            let lookup = |uid| rows.iter().find(|row| row.public.uid == uid).cloned();
+            rows.iter()
+                .filter(|row| row.public.vehicle.is_none())
+                .map(|row| write_entity_tree(row, &lookup).unwrap())
+                .collect()
+        };
+        let mut equines = 0;
+        for x in 0..24 {
+            for z in 0..24 {
+                let pos = ChunkPos::new(x * 9, z * 9);
+                let mut column = RegionColumn::from_template();
+                spawn_original_mobs(&config, pos, &mut column, true);
+                let rows = column.entities().rows().to_vec();
+                for row in &rows {
+                    let KindState::Mob(mob) = &row.state.kind else {
+                        panic!("generation spawns are mobs");
+                    };
+                    let health = mob.attributes.get(MAX_HEALTH).unwrap();
+                    assert!(f64::from(mob.health) <= mob.attributes.value(MAX_HEALTH));
+                    if mob.mob_type.is_equine() {
+                        equines += 1;
+                        assert!(health.instantiated);
+                    }
+                    if row.public.kind.entity_type() == entity_type::WOLF {
+                        assert!(health.instantiated);
+                        assert_eq!(health.base, 8.0);
+                    }
+                }
+                assert_eq!(save(&rows), save(&reload_generated_rows(rows.clone())));
+            }
+        }
+        assert!(equines > 0, "576 个分散的区块里应该刷出马科");
     }
 
     /// `ChunkAccess.getNoiseBiome` 把 quart y 夹进区块高度：顶上之外的查询等于最顶一层。
