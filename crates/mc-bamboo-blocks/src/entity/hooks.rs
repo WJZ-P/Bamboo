@@ -414,7 +414,9 @@ pub const ORDERED_COMPUTE: u64 = HURT
     | REPLENISH
     | PICKUP
     | ITEM_DESPAWN
-    | FISH;
+    | FISH
+    | TARGET
+    | TELEPORT;
 
 /// 命令落地时在持岛线程经线程绑定询问的并行事件。 / Parallel decisions asked through the bound scope while commands land.
 pub const ORDERED_COMMIT: u64 = DROP_ITEM | ITEM_MERGE;
@@ -477,12 +479,13 @@ pub(crate) fn rejects_ignition(
 }
 
 /// 非玩家实体在自己的刻里要传送到 `to` 之前问（Paper 的 `EntityTeleportEvent`），返回真
-/// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。只有精确驱动绑定了
-/// 监听位才会问，没人听时只测一位。
+/// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。并行驱动在算阶段经绑定
+/// 的请求槽同步询问持岛线程，没人听时只测一位。
 ///
 /// Ask before a non-player entity teleports itself to `to` in its own tick; true refuses
 /// and the caller treats it as no landing found, as in Paper. `kind` is the entity type.
-/// Only the precise drive binds the bits, so unheard it costs one bit test.
+/// The parallel driver asks the island thread through the bound request slot during
+/// compute; unheard it costs one bit test.
 #[inline]
 pub(crate) fn rejects_teleport(e: &Entity, kind: i32, to: Vec3) -> bool {
     active(TELEPORT) && detached(Subject::of(e, kind), EntityEvent::Teleport(to))

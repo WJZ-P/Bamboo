@@ -23,7 +23,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 28] = [
+const KINDS: [u16; 30] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -52,6 +52,8 @@ const KINDS: [u16; 28] = [
     abi::POTION_SPLASH,
     abi::LINGERING_POTION_SPLASH,
     abi::AREA_EFFECT_CLOUD_APPLY,
+    abi::TARGET_CHANGE,
+    abi::ENTITY_TELEPORT,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -66,6 +68,7 @@ impl Plugin for Listen {
             9 => 17..21,
             10 => 21..24,
             11 => 24..28,
+            12 => 28..30,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -349,6 +352,16 @@ fn brew_field(h: &mut Harness, client: &Client) {
     }
 }
 
+// 主人不在身边的驯服狼。 / A tamed wolf away from its owner.
+pub(super) fn stray(owner: [u8; 16], at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Wolf, at);
+    e.with_mob(|_, m| {
+        mc_bamboo_blocks::entity::mob::tame::tame(m, owner);
+        m.persistence_required = true;
+    });
+    e
+}
+
 pub(super) fn barterer(at: Vec3) -> Entity {
     let mut e = Entity::by_mob_type(MobType::Piglin, at);
     e.with_mob(|_, m| {
@@ -503,6 +516,27 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
                 .spawn(thrown(at.add(Vec3::new(dx, 0., 0.)), potion(item, id)));
         }
     }
+    if scene == "roam" && t.is_multiple_of(5) {
+        // 每 5 刻一只离不动村民 4 格的僵尸和一只远离主人的狼。
+        // Every fifth tick: a zombie four blocks from a still villager and a stray wolf.
+        let slot = (t / 5 % 16) as i32;
+        let at = p.add(Vec3::new(
+            6. + 3. * f64::from(slot % 8),
+            0.,
+            26. + 8. * f64::from(slot / 8),
+        ));
+        r.entities.spawn(still(MobType::Villager, at));
+        let mut zombie = Entity::by_mob_type(MobType::Zombie, at.add(Vec3::new(0., 0., 4.)));
+        zombie.with_mob(|_, m| m.persistence_required = true);
+        r.entities.spawn(zombie);
+        let owner = *r.players[&client.id].uuid.as_bytes();
+        let far = p.add(Vec3::new(
+            -14. + 2. * f64::from(slot % 8),
+            0.,
+            20. + 2. * f64::from(slot / 8),
+        ));
+        r.entities.spawn(stray(owner, far));
+    }
     if scene == "litter" {
         // 每刻 8 堆到期、4 对合并，每 5 刻一只空手僵尸和脚边的铁剑。
         // Eight expiring stacks and four merging pairs a tick, an unarmed zombie over an iron sword every fifth.
@@ -629,8 +663,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
             | "trade"
             | "litter"
             | "brew"
+            | "roam"
     );
-    assert!((1..=11).contains(&mode));
+    assert!((1..=12).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -835,6 +870,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 9 if scene == "trade" => 17..21,
                 10 if scene == "litter" => 21..24,
                 11 if scene == "brew" => 24..28,
+                12 if scene == "roam" => 28..30,
                 _ => 0..0,
             };
             for i in required {
@@ -920,6 +956,7 @@ fn ordered_damage_world_exports() {
         9 => scenes.push("trade"),
         10 => scenes.push("litter"),
         11 => scenes.push("brew"),
+        12 => scenes.push("roam"),
         _ => {}
     }
     for scene in scenes {

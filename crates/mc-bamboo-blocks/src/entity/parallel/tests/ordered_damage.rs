@@ -339,6 +339,14 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                         crate::block_hooks::FishState::Bite
                     )
                 ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Target(None, Some(id))
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Teleport(Vec3::default())
+                ));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -350,5 +358,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 15);
+    assert_eq!(count.0.load(Relaxed), 514 * 17);
 }

@@ -1721,3 +1721,138 @@ mod brew_commit {
         brew::compare(h, workers, mode, trace, false);
     }
 }
+
+mod roam {
+    use super::{super::super::damage_bench as bench, *};
+    listener!(TARGET_CHANGE, ENTITY_TELEPORT);
+
+    pub(super) fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::TargetChange(x) => {
+                assert_eq!(x.player, 0);
+                (x.subject, x.proposed as i32 - 1, true)
+            }
+            EventData::EntityTeleport(x) => {
+                let cell = |v: f64| v.floor() as i32;
+                (x.subject, cell(x.to.x) * 1000 + cell(x.to.z), true)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        run(h, workers, mode, trace);
+        if workers != 4 || mode != Mode::Check {
+            return;
+        }
+        // 只监听不取消时，期末实体和随机种子要和无插件一致。
+        // A passive listener must leave the same entities and seeds as no plugin.
+        let mut plain = Harness::new_with_island_threads(2, false, 0);
+        plain.ensure_loaded(&[ChunkPos::new(0, 0)]);
+        if let Some(session) = plain.world.plugins.take() {
+            session.hooks.disable();
+        }
+        let r = plain.region();
+        r.hook_mask = 0;
+        r.extended_hooks = Default::default();
+        r.plugins = None;
+        r.entities.hooks = Default::default();
+        r.entities.set_entity_seeds(1234);
+        run(&mut plain, workers, Mode::Disable, &Mutex::new(Vec::new()));
+        let state = |h: &mut Harness| {
+            let r = h.region();
+            (
+                r.entities.iter().collect::<Vec<_>>(),
+                r.random.source().seed(),
+                r.entities.next_entity_seed(),
+            )
+        };
+        assert_eq!(state(h), state(&mut plain));
+        plain.shut_down();
+    }
+
+    fn run(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        let c = h.join_and_settle("Roamer");
+        let at = h.player(&c).position();
+        let r = h.player_region(&c);
+        if mode == Mode::Expired {
+            let lease = Arc::new(mc_bamboo_plugin::Lease::default());
+            lease.revoke();
+            r.plugins.as_ref().unwrap().bridge.set_lease(lease);
+        }
+        let owner = *r.players[&c.id].uuid.as_bytes();
+        // 四对相隔 4 格的僵尸和不动的村民。 / Four zombies four blocks from still villagers.
+        let pairs = (0..4)
+            .map(|i| {
+                let x = -6. + 4. * f64::from(i);
+                let mut villager =
+                    Entity::by_mob_type(MobType::Villager, at.add(Vec3::new(x, 0., 8.)));
+                villager.with_mob(|_, m| {
+                    m.no_ai = true;
+                    m.persistence_required = true;
+                });
+                let villager = r.entities.spawn(villager);
+                let mut zombie =
+                    Entity::by_mob_type(MobType::Zombie, at.add(Vec3::new(x, 0., 12.)));
+                zombie.with_mob(|_, m| m.persistence_required = true);
+                (r.entities.spawn(zombie), villager)
+            })
+            .collect::<Vec<_>>();
+        // 离主人 14 格以外的狼。 / Tamed wolves more than 14 blocks from their owner.
+        let wolves = (0..3)
+            .map(|i| {
+                r.entities.spawn(bench::stray(
+                    owner,
+                    at.add(Vec3::new(14. + 2. * f64::from(i), 0., -2.)),
+                ))
+            })
+            .collect::<Vec<_>>();
+        const TICKS: usize = 40;
+        for _ in 0..TICKS {
+            r.advance_tick();
+            r.block_ticks.set_time(r.tick.game_time());
+            assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        }
+        let kept = mode == Mode::Veto;
+        let get = |uid: i32| r.entities.get(uid).unwrap();
+        let targets = pairs
+            .iter()
+            .filter(|&&(zombie, _)| get(zombie).kind.mob().unwrap().target.is_some())
+            .count();
+        if kept {
+            assert_eq!(targets, 0);
+        } else {
+            assert!(targets > 0);
+        }
+        for &wolf in &wolves {
+            let near = get(wolf).position.distance_to_sqr(at) < 36.;
+            assert_eq!(near, !kept, "wolf {wolf}");
+        }
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let of = |kind, uid: i32| {
+            calls
+                .iter()
+                .filter(|e| e.0 == kind && e.1 as i32 - 1 == uid)
+                .map(|e| e.2)
+                .collect::<Vec<_>>()
+        };
+        // 拒绝的落点换下一格再问。 / A refused landing moves on to the next cell.
+        for &wolf in &wolves {
+            let asked = of(abi::ENTITY_TELEPORT, wolf).len();
+            assert!(
+                if kept { asked > 1 } else { asked == 1 },
+                "wolf {wolf} {asked}"
+            );
+        }
+        // 被拒绝的僵尸继续按原间隔挑村民。 / A refused zombie keeps picking villagers at the usual interval.
+        let villagers = pairs.iter().map(|p| p.1).collect::<Vec<_>>();
+        for &(zombie, _) in &pairs {
+            let asked = of(abi::TARGET_CHANGE, zombie);
+            assert!(asked.iter().all(|t| villagers.contains(t)), "{asked:?}");
+            assert_eq!(asked.len() > 1, kept && !asked.is_empty(), "{asked:?}");
+        }
+    }
+}

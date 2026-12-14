@@ -2784,7 +2784,7 @@ macro_rules! records {
             });
         number!(/// 非玩家实体自己传送前 / Non-player entity about to teleport itself.
             ENTITY_TELEPORT: u16 = 110);
-        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）；登记它的岛实体阶段退回精确驱动 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats; a listening island's entity stage runs on the precise drive.
+        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）。并行驱动在原检查点同步询问持岛线程 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats. The parallel driver asks the island thread at the original check.
             EntityTeleport {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
