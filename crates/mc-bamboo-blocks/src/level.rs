@@ -1043,12 +1043,17 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     }
 
     fn take_entity(&mut self, uid: EntityUid) -> Option<Entity> {
-        let entity = self.entities_table_mut().take(uid)?;
+        // 原样交回取到的 `Option`，不拆开再包一层，省一次整份实体的搬运。
+        // Hand back the `Option` as taken instead of unwrapping and wrapping
+        // it again, which saves moving the whole entity once more.
+        let entity = self.entities_table_mut().take(uid);
         // 取出时也标一次：实体放回时可能已经换了区块，原来那个区块的实体也变了。
         // Mark on take too: by the time it is put back the entity may have
         // left this chunk, whose entity list then changed as well.
-        self.mark_chunk_dirty(entity.block_position().chunk());
-        Some(entity)
+        if let Some(entity) = &entity {
+            self.mark_chunk_dirty(entity.block_position().chunk());
+        }
+        entity
     }
 
     fn put_entity(&mut self, entity: Entity) {
