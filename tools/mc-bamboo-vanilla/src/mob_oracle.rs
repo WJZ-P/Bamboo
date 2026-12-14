@@ -1382,6 +1382,7 @@ struct ZombieFacts {
     /// the `can_see_sky` sample position. When unset every position uses the
     /// global `can_see_sky` value.
     covered_sky_pos: Option<BlockPos>,
+    exposed_sky_y: Option<i32>,
     sky_darken: i32,
     difficulty: i32,
     bright_outside: bool,
@@ -2237,7 +2238,9 @@ impl Level for MobLevel {
         }
     }
     fn can_see_sky(&self, pos: BlockPos) -> bool {
-        self.facts.can_see_sky && self.facts.covered_sky_pos != Some(pos)
+        self.facts.can_see_sky
+            && self.facts.covered_sky_pos != Some(pos)
+            && self.facts.exposed_sky_y.is_none_or(|y| pos.y == y)
     }
 
     fn is_raining_at(&self, _pos: BlockPos) -> bool {
@@ -3795,6 +3798,7 @@ impl Report {
                 accumulates_inhabited: case.name.starts_with("zombie_inhabited_"),
                 can_see_sky: case.monsters_burn,
                 covered_sky_pos: None,
+                exposed_sky_y: None,
                 snow_golem_melts: false,
                 villager_activity: None,
                 baby_villager_activity: None,

@@ -10952,6 +10952,10 @@ public final class MobOracle {
         // canSeeSky in this fixture); bogged are in the swamp table with the ordinary
         // monster rule, and peaceful clears them.
         scenes.add(new NaturalScene("stray_night", EntityTypes.STRAY, "snowy_plains", 2, 15, 0, 11, false, -32, 0, 289, true, false));
+        for (String variant : List.of("column", "gap", "roof")) {
+            scenes.add(new NaturalScene("stray_powder_" + variant, EntityTypes.STRAY, "snowy_plains",
+                    2, 15, 0, 11, false, -32, 0, 289, true, false));
+        }
         scenes.add(new NaturalScene("stray_no_sky", EntityTypes.STRAY, "snowy_plains", 2, 0, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("stray_peaceful", EntityTypes.STRAY, "snowy_plains", 0, 15, 0, 11, false, -32, 0, 289, true, false));
         scenes.add(new NaturalScene("bogged_night", EntityTypes.BOGGED, "swamp", 2, 0, 0, 11, false, -32, 0, 289, true, false));
@@ -11035,6 +11039,7 @@ public final class MobOracle {
             long[] seeds = scene.name().startsWith("slime_swamp")
                     ? java.util.stream.LongStream.range(0, 60).toArray()
                     : scene.name().equals("drowned_shallow_river")
+                            || scene.name().startsWith("stray_powder_")
                             || scene.name().equals("stray_night")
                             ? java.util.stream.LongStream.range(0, 16).toArray()
                             : new long[] {0, 1, 2, 7, 42, 12345};
@@ -12473,6 +12478,12 @@ public final class MobOracle {
                     }
                 } else {
                     level.blocks.put(BlockPos.asLong(x, -63, z), floorState);
+                }
+                if (scene.name().startsWith("stray_powder_")) {
+                    for (int y = -61; y <= -59; ++y) {
+                        if (y == -60 && scene.name().endsWith("_gap")) continue;
+                        level.blocks.put(BlockPos.asLong(x, y, z), Blocks.POWDER_SNOW.defaultBlockState());
+                    }
                 }
                 // 尸壳夹具：-60 层玻璃挡住骆驼尸壳的生成盒（Bamboo 没有骆驼尸壳和焦尸），
                 // 玻璃顶上也不能生成；尸壳本身 1.95 高，仍能站在 -62。
@@ -48777,6 +48788,11 @@ public final class MobOracle {
 
         @Override
         public boolean canSeeSky(BlockPos pos) {
+            // 怪物规则完成后只允许在连续雪列的最后一格看到天。
+            // After the monster rules, expose sky only at the top of the contiguous column.
+            if (naturalScene != null && naturalScene.name().startsWith("stray_powder_")) {
+                return pos.getY() == (naturalScene.name().endsWith("_roof") ? -58 : -59);
+            }
             return injectedCanSeeSky && !pos.equals(injectedCanSeeSkyExcept);
         }
 

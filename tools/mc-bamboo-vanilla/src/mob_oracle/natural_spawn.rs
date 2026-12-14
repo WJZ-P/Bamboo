@@ -247,6 +247,7 @@ impl Coverage {
         // rules went untested.
         for (scene, creature) in [
             ("stray_night", "strays"),
+            ("stray_powder_column", "strays"),
             ("bogged_night", "bogged"),
             ("parched_night", "parched"),
         ] {
@@ -255,6 +256,13 @@ impl Coverage {
             {
                 return Err(format!(
                     "natural spawn fixture {scene} did not spawn any {creature}"
+                ));
+            }
+        }
+        for scene in ["stray_powder_gap", "stray_powder_roof"] {
+            if self.per_scene.get(scene).is_some_and(|&count| count != 0) {
+                return Err(format!(
+                    "natural spawn fixture {scene} must not spawn strays"
                 ));
             }
         }
@@ -371,6 +379,10 @@ impl Report {
         })?;
         let broken = self.break_test.as_deref() == Some("natural_spawn");
         let mut level = fixture(case, kind, broken)?;
+        let before = self.mismatches.len();
+        if self.break_test.as_deref() == Some("stray_sky") {
+            level.facts.exposed_sky_y = None;
+        }
         let mut ticks = BlockTicks::new();
         {
             let mut world = World::new(&mut level, &mut ticks);
@@ -408,6 +420,7 @@ impl Report {
                 ));
             }
         }
+        self.label_break(before, &[("stray_sky", "stray_powder_")], &case.name);
         Ok(())
     }
 }
@@ -545,6 +558,8 @@ fn fixture(case: &Case, kind: MobType, broken: bool) -> Result<MobLevel, String>
     let monument_roof = case.monument_roof;
     let floors = case.floors.clone();
     let water_depth = case.water_depth;
+    let powder = case.name.starts_with("stray_powder_");
+    let gap = case.name == "stray_powder_gap";
     let blocks = (-16..48)
         .flat_map(|x| {
             let floors = floors.clone();
@@ -568,6 +583,13 @@ fn fixture(case: &Case, kind: MobType, broken: bool) -> Result<MobLevel, String>
                         BlockPos::new(x, floors[0] + dy, z),
                         BlockState(blocks::WATER),
                     ));
+                }
+                if powder {
+                    for y in -61..=-59 {
+                        if y != -60 || !gap {
+                            column.push((BlockPos::new(x, y, z), BlockState(blocks::POWDER_SNOW)));
+                        }
+                    }
                 }
                 if aquatic {
                     for y in -64..=-62 {
@@ -643,6 +665,11 @@ fn fixture(case: &Case, kind: MobType, broken: bool) -> Result<MobLevel, String>
             // Break-self-test: drop the stray positive scene's open-sky fact, so vanilla
             // still spawns and Bamboo does not — proving the fixture covers the sky gate.
             can_see_sky: case.sky == 15 && !(broken && case.name == "stray_night"),
+            exposed_sky_y: powder.then_some(if case.name == "stray_powder_roof" {
+                -58
+            } else {
+                -59
+            }),
             raining: case.thunder,
             halloween: case.halloween,
             clock: case.clock,
