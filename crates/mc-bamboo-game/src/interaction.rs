@@ -242,7 +242,7 @@ fn run_listened_entity_ticks(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
+    use mc_bamboo_blocks::entity::hooks::{ORDERED_COMMIT, ORDERED_COMPUTE};
     if entity_threads == 0
         || region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0
         || region.extended_hooks.requires_precise()
@@ -255,7 +255,7 @@ fn run_listened_entity_ticks(
     }
     // 27、28 从实体表分发。算阶段的转化须照常排队，不能在私有行上接纳替身。
     // Admission and removal use the live table. Compute must still queue conversions.
-    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | DROP_ITEM);
+    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | ORDERED_COMMIT);
     if mask == 0 {
         return (
             run_owned_entity_ticks::<false>(entity_threads, region, pool),

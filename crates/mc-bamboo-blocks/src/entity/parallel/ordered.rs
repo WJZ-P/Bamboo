@@ -8,7 +8,7 @@ use crate::entity::{
     mob::{DamageSource, effects::EffectInstance},
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_protocol::merchant::MerchantOffer;
+use mc_bamboo_protocol::{item::ItemStack, merchant::MerchantOffer};
 use parking_lot::{Condvar, Mutex};
 use std::{
     cell::RefCell,
@@ -33,6 +33,9 @@ enum Decision {
     Career(i32, i32),
     // 补货很少发生，报价整份复制。 / Restocks are rare, so the offer is copied whole.
     Replenish(Box<MerchantOffer>),
+    // 没有组件的物品堆复制时不分配。 / Copying a stack without components does not allocate.
+    Pickup(EntityUid, ItemStack),
+    ItemDespawn(ItemStack),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -61,6 +64,8 @@ impl Decision {
             EntityEvent::Swim(enabled) => Self::Swim(enabled),
             EntityEvent::Career(previous, proposed) => Self::Career(previous, proposed),
             EntityEvent::Replenish(offer) => Self::Replenish(Box::new(offer.clone())),
+            EntityEvent::Pickup(item, stack) => Self::Pickup(item, stack.clone()),
+            EntityEvent::ItemDespawn(stack) => Self::ItemDespawn(stack.clone()),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -87,6 +92,8 @@ impl Decision {
             Self::Swim(enabled) => EntityEvent::Swim(*enabled),
             Self::Career(previous, proposed) => EntityEvent::Career(*previous, *proposed),
             Self::Replenish(offer) => EntityEvent::Replenish(offer),
+            Self::Pickup(item, stack) => EntityEvent::Pickup(*item, stack),
+            Self::ItemDespawn(stack) => EntityEvent::ItemDespawn(stack),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

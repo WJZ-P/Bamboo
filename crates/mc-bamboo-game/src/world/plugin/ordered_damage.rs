@@ -334,10 +334,10 @@ fn ordered_damage_fallback_mask() {
         );
         assert_eq!(
             abi::ORDERED_ENTITY_EVENTS & (1 << kind) != 0,
-            matches!(kind, 29 | 30 | 42 | 44 | 103 | 111 | 114),
+            matches!(kind, 29 | 30 | 42 | 44 | 103 | 109 | 111..=114),
             "ordered event {kind}"
         );
-        let precise = matches!(kind, 45 | 46 | 100 | 109 | 110 | 112 | 113);
+        let precise = matches!(kind, 45 | 46 | 100 | 110);
         r.hook_mask = abi::ORDERED_DAMAGE_EVENTS | (1 << kind);
         assert_eq!(
             run_entity_ticks_with_mode(4, r, None).1,

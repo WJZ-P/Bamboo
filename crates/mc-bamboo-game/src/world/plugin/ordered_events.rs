@@ -1119,3 +1119,366 @@ mod trade_commit {
         trade::run(h, workers, mode, trace, false);
     }
 }
+
+mod litter {
+    use super::{super::super::damage_bench as bench, *};
+
+    listener!(ENTITY_PICKUP_ITEM, ITEM_DESPAWN, ITEM_MERGE);
+
+    pub(super) fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::EntityPickupItem(x) => {
+                assert!(matches!(
+                    x.item_id,
+                    items::IRON_SWORD | items::DIRT | items::WHEAT
+                ));
+                (x.subject, (x.item as i32 - 1) % 1000 * 100 + x.count, true)
+            }
+            EventData::ItemDespawn(x) => {
+                assert_eq!((x.item_id, x.count), (items::STONE, 64));
+                (x.subject, x.count, true)
+            }
+            EventData::ItemMerge(x) => {
+                assert_eq!(x.item_id, items::DIRT);
+                let target = (x.target as i32 - 1) % 1000;
+                (
+                    x.subject,
+                    target * 10000 + x.count * 100 + x.target_count,
+                    true,
+                )
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        compare(h, workers, mode, trace, true);
+    }
+
+    // 只监听不取消时，期末实体和随机种子要和无插件一致。
+    // A passive listener must leave the same entities and seeds as no plugin.
+    pub(super) fn compare(
+        h: &mut Harness,
+        workers: usize,
+        mode: Mode,
+        trace: &Mutex<Vec<Record>>,
+        compute: bool,
+    ) {
+        run(h, workers, mode, trace, compute);
+        if workers != 4 || mode != Mode::Check {
+            return;
+        }
+        let mut plain = Harness::new_with_island_threads(2, false, 0);
+        plain.ensure_loaded(&[ChunkPos::new(0, 0)]);
+        if let Some(session) = plain.world.plugins.take() {
+            session.hooks.disable();
+        }
+        let r = plain.region();
+        r.hook_mask = 0;
+        r.extended_hooks = Default::default();
+        r.plugins = None;
+        r.entities.hooks = Default::default();
+        r.entities.set_entity_seeds(1234);
+        run(
+            &mut plain,
+            workers,
+            Mode::Disable,
+            &Mutex::new(Vec::new()),
+            compute,
+        );
+        let state = |h: &mut Harness| {
+            let r = h.region();
+            (
+                r.entities.iter().collect::<Vec<_>>(),
+                r.random.source().seed(),
+                r.entities.next_entity_seed(),
+            )
+        };
+        assert_eq!(state(h), state(&mut plain));
+        plain.shut_down();
+    }
+
+    fn run(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>, compute: bool) {
+        let r = h.region();
+        let at = |x: f64, z: f64| Vec3::new(x, -60., z);
+        let expiring = (0..24)
+            .map(|i| {
+                let spot = at(1.5 + f64::from(i % 12), 0.5 + f64::from(i / 12));
+                r.entities
+                    .spawn(bench::litter(spot, items::STONE, 64, 5999, 1))
+            })
+            .collect::<Vec<_>>();
+        // 同一格的三堆，按编号顺序落地时逐级并入。
+        // Three stacks on one spot fold into each other as their commands land in UID order.
+        let piles = (0..6)
+            .map(|i| {
+                let spot = at(1.5 + 2. * f64::from(i), 4.5);
+                [10, 20, 30].map(|n| {
+                    r.entities
+                        .spawn(bench::litter(spot, items::DIRT, n, 100, 39))
+                })
+            })
+            .collect::<Vec<_>>();
+        let takers = (0..4)
+            .map(|i| {
+                let spot = at(1.5 + 3. * f64::from(i), 8.5);
+                let sword = r
+                    .entities
+                    .spawn(bench::litter(spot, items::IRON_SWORD, 1, 0, 1));
+                (r.entities.spawn(bench::scavenger(spot, None)), sword)
+            })
+            .collect::<Vec<_>>();
+        // 两只僵尸够得着同一把剑。 / Two zombies reach the same sword.
+        let rivals = (0..2)
+            .map(|i| {
+                let x = 2.5 + 6. * f64::from(i);
+                let sword =
+                    r.entities
+                        .spawn(bench::litter(at(x, 11.5), items::IRON_SWORD, 1, 0, 1));
+                let first = r.entities.spawn(bench::scavenger(at(x - 0.5, 11.5), None));
+                let second = r.entities.spawn(bench::scavenger(at(x + 0.5, 11.5), None));
+                (first, second, sword)
+            })
+            .collect::<Vec<_>>();
+        // 同一刻既要合并又被捡的一对，僵尸编号在后和在前各一组。
+        // A pair that merges and is picked up in one tick, with the zombie after and before the stacks.
+        let mut contested = |zombie_first: bool, x: f64| {
+            let spot = at(x, 14.5);
+            let early = zombie_first.then(|| r.entities.spawn(bench::scavenger(spot, None)));
+            let small = r
+                .entities
+                .spawn(bench::litter(spot, items::DIRT, 3, 100, 39));
+            let large = r
+                .entities
+                .spawn(bench::litter(spot, items::DIRT, 5, 100, 39));
+            let zombie = early.unwrap_or_else(|| r.entities.spawn(bench::scavenger(spot, None)));
+            (zombie, small, large)
+        };
+        let late = contested(false, 2.5);
+        let early = contested(true, 8.5);
+        // 两名村民看中同一堆 10 个小麦，编号在前的只装得下 4 个。
+        // Two villagers want one stack of ten wheat; the lower UID only has room for four.
+        let (wheat, cramped, roomy) = {
+            let spot = at(14.5, 14.5);
+            let wheat = r
+                .entities
+                .spawn(bench::litter(spot, items::WHEAT, 10, 0, 1));
+            let [cramped, roomy] = [-0.5, 0.5].map(|dx| {
+                let mut e = Entity::by_mob_type(MobType::Villager, spot.add(Vec3::new(dx, 0., 0.)));
+                e.with_mob(|_, m| {
+                    m.no_ai = true;
+                    m.persistence_required = true;
+                    m.can_pick_up_loot = true;
+                    if dx < 0. {
+                        for _ in 0..7 {
+                            m.villager
+                                .inventory
+                                .add_item(ItemStack::new(items::DIRT, 64));
+                        }
+                        m.villager
+                            .inventory
+                            .add_item(ItemStack::new(items::WHEAT, 60));
+                    }
+                });
+                r.entities.spawn(e)
+            });
+            (wheat, cramped, roomy)
+        };
+        r.advance_tick();
+        r.block_ticks.set_time(r.tick.game_time());
+        assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+
+        let veto = mode == Mode::Veto;
+        let kept = veto && compute;
+        let ground = |uid: i32| {
+            r.entities
+                .get(uid)
+                .map(|e| e.ground().map_or((0, 0), |g| (g.stack.count, g.age)))
+        };
+        let held = |uid: i32| {
+            let e = r.entities.get(uid).unwrap();
+            let stack = e.kind.mob().unwrap().equipment.get(EquipmentSlot::MainHand);
+            (stack.item, stack.count)
+        };
+        let empty = (ItemStack::empty().item, 0);
+        for &uid in &expiring {
+            assert_eq!(ground(uid), kept.then_some((64, 0)), "expiring {uid}");
+        }
+        for pile in &piles {
+            let counts = pile.map(|uid| ground(uid).map(|g| g.0));
+            if veto {
+                assert_eq!(counts, [Some(10), Some(20), Some(30)]);
+            } else {
+                assert_eq!(counts, [None, None, Some(60)]);
+            }
+        }
+        for &(zombie, sword) in &takers {
+            assert_eq!(ground(sword).is_some(), kept, "sword {sword}");
+            assert_eq!(held(zombie) == empty, kept, "taker {zombie}");
+        }
+        for &(first, second, sword) in &rivals {
+            assert_eq!(ground(sword).is_some(), kept);
+            assert_eq!(held(first) == empty, kept, "first rival {first}");
+            assert_eq!(held(second), empty, "second rival {second}");
+        }
+        // 落地按地上剩余结算：后一名只拿到前一名剩下的 6 个。
+        // Commits settle against what is left: the later villager only gets the remaining six.
+        let wheat_of = |uid: i32| {
+            r.entities
+                .get(uid)
+                .unwrap()
+                .kind
+                .mob()
+                .unwrap()
+                .villager
+                .inventory
+                .count_item(items::WHEAT)
+        };
+        assert_eq!(
+            (wheat_of(cramped), wheat_of(roomy), ground(wheat)),
+            if kept {
+                (60, 0, Some((10, 1)))
+            } else {
+                (64, 6, None)
+            }
+        );
+        for &(zombie, small, large) in [&late, &early] {
+            let total = [small, large]
+                .iter()
+                .filter_map(|&uid| ground(uid))
+                .map(|g| g.0)
+                .sum::<i32>()
+                + held(zombie).1;
+            assert_eq!(total, 8, "stacks near {zombie}");
+        }
+        if workers > 0 {
+            let state = |(zombie, small, large): (i32, i32, i32)| {
+                (
+                    held(zombie).1,
+                    ground(small).map(|g| g.0),
+                    ground(large).map(|g| g.0),
+                )
+            };
+            // 僵尸在后：先合并，捡的那一堆已经不在，手里退空。
+            // Zombie last: the merge lands first, the picked stack is gone and the hand is emptied.
+            assert_eq!(
+                state(late),
+                if kept {
+                    (0, Some(3), Some(5))
+                } else if veto {
+                    (3, None, Some(5))
+                } else {
+                    (0, None, Some(8))
+                }
+            );
+            // 僵尸在前：先捡走小堆，合并找不到它。
+            // Zombie first: the small stack is taken before its merge lands.
+            assert_eq!(
+                state(early),
+                if kept {
+                    (0, Some(3), Some(5))
+                } else {
+                    (3, None, Some(5))
+                }
+            );
+        }
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let of = |kind| {
+            calls
+                .iter()
+                .filter(|e| e.0 == kind)
+                .map(|e| (e.1 as i32 - 1, e.2))
+                .collect::<Vec<_>>()
+        };
+        let code = |uid: i32| uid % 1000;
+        let merges = of(abi::ITEM_MERGE);
+        let mut expected = Vec::new();
+        for &[a, b, c] in &piles {
+            if veto {
+                // 每条命令各问一遍，数量始终是落地时的实际值。
+                // Every command asks again, always with the counts at commit.
+                for (from, to, n, m) in [
+                    (a, b, 10, 20),
+                    (a, c, 10, 30),
+                    (a, b, 10, 20),
+                    (b, c, 20, 30),
+                    (a, c, 10, 30),
+                    (b, c, 20, 30),
+                ] {
+                    expected.push((from, code(to) * 10000 + n * 100 + m));
+                }
+            } else {
+                expected.push((a, code(b) * 10000 + 1020));
+                // 第二次合并时来源已经是并入后的 30。 / The second merge reports the folded 30.
+                expected.push((b, code(c) * 10000 + 3030));
+            }
+        }
+        if workers > 0 {
+            let (_, small, large) = late;
+            // 被拒绝时两堆各自的命令都会再问一遍。 / A refusal is asked again by the other stack's command.
+            let asks = if veto { 2 } else { 1 };
+            expected.extend(vec![(small, code(large) * 10000 + 305); asks]);
+            if kept {
+                let (_, small, large) = early;
+                expected.extend([(small, code(large) * 10000 + 305); 2]);
+            }
+            assert_eq!(merges, expected);
+        } else {
+            assert_eq!(merges[..expected.len()], expected);
+        }
+        if !compute {
+            assert_eq!(calls.len(), merges.len());
+            return;
+        }
+        assert_eq!(
+            of(abi::ITEM_DESPAWN),
+            expiring.iter().map(|&uid| (uid, 64)).collect::<Vec<_>>()
+        );
+        let pickups = of(abi::ENTITY_PICKUP_ITEM);
+        let asked = |zombie: i32| {
+            pickups
+                .iter()
+                .filter(|e| e.0 == zombie)
+                .map(|e| e.1)
+                .collect::<Vec<_>>()
+        };
+        for &(zombie, sword) in &takers {
+            assert_eq!(asked(zombie), [code(sword) * 100 + 1]);
+        }
+        for &(first, second, sword) in &rivals {
+            assert_eq!(asked(first), [code(sword) * 100 + 1]);
+            // 并行驱动里两只都按刻初快照问，精确驱动里后一只已经看不到剑。
+            // Both ask from the tick-start snapshot in parallel. The precise driver hides the sword from the second.
+            let seen = workers > 0 || veto;
+            assert_eq!(asked(second).len(), usize::from(seen));
+        }
+        // 并行驱动里后一名仍按刻初的 10 个问。 / In parallel the later villager still asks for the initial ten.
+        assert_eq!(asked(cramped), [code(wheat) * 100 + 10]);
+        assert_eq!(
+            asked(roomy),
+            [code(wheat) * 100 + if workers > 0 || veto { 10 } else { 6 }]
+        );
+        if workers > 0 {
+            for (zombie, small, large) in [late, early] {
+                assert_eq!(
+                    asked(zombie),
+                    [code(small) * 100 + 3, code(large) * 100 + 5]
+                );
+            }
+        }
+    }
+}
+
+// 只登记合并时沿用普通计算器，在命令落地处询问。
+// Merging alone keeps the plain compute path and asks where commands land.
+mod litter_commit {
+    use super::{litter::inspect, *};
+    listener!(ITEM_MERGE);
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        litter::compare(h, workers, mode, trace, false);
+    }
+}

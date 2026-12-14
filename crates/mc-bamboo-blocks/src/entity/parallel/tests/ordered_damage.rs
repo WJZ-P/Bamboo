@@ -292,6 +292,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                 kind: 1,
                 position: Vec3::default(),
             };
+            let stack = mc_bamboo_protocol::item::ItemStack::new(1, 3);
             let forward = |id| {
                 assert!(ask(id));
                 let change = hooks::PotionChange::Restore(&layer, &layer);
@@ -328,6 +329,8 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                 ));
                 assert!(hooks::detached(subject, EntityEvent::Swim(true)));
                 assert!(hooks::detached(subject, EntityEvent::Career(3, 0)));
+                assert!(hooks::detached(subject, EntityEvent::Pickup(id, &stack)));
+                assert!(hooks::detached(subject, EntityEvent::ItemDespawn(&stack)));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -339,5 +342,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 12);
+    assert_eq!(count.0.load(Relaxed), 514 * 14);
 }

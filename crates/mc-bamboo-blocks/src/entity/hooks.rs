@@ -411,7 +411,12 @@ pub const ORDERED_COMPUTE: u64 = HURT
     | UNLEASH
     | SWIM
     | CAREER
-    | REPLENISH;
+    | REPLENISH
+    | PICKUP
+    | ITEM_DESPAWN;
+
+/// 命令落地时在持岛线程经线程绑定询问的并行事件。 / Parallel decisions asked through the bound scope while commands land.
+pub const ORDERED_COMMIT: u64 = DROP_ITEM | ITEM_MERGE;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
@@ -483,12 +488,13 @@ pub(crate) fn rejects_teleport(e: &Entity, kind: i32, to: Vec3) -> bool {
 }
 
 /// 生物在自己的刻里要捡起地上的掉落物之前问（Paper 的 `EntityPickupItemEvent`），返回真
-/// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。只有
-/// 精确驱动绑定了监听位才会问，没人听时只测一位。
+/// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。没人听时
+/// 只测一位。并行驱动在算阶段按刻初快照里的那一堆问，落地时再按地上实际剩余结算。
 ///
 /// Ask before a mob picks up a ground item in its own tick; true refuses and skips that
-/// stack. `kind` is the mob type (`e.kind` is a placeholder inside `with_mob`). Only the
-/// precise drive binds the bits, so unheard it costs one bit test.
+/// stack. `kind` is the mob type (`e.kind` is a placeholder inside `with_mob`). Unheard it
+/// costs one bit test. The parallel driver asks during compute with the stack from the
+/// tick-start snapshot and settles against what is left on the ground at commit.
 #[inline]
 pub(crate) fn rejects_pickup(
     e: &Entity,

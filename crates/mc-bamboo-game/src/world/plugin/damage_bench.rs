@@ -23,7 +23,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 21] = [
+const KINDS: [u16; 24] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -45,6 +45,9 @@ const KINDS: [u16; 21] = [
     abi::VILLAGER_CAREER_CHANGE,
     abi::VILLAGER_ACQUIRE_TRADE,
     abi::VILLAGER_REPLENISH_TRADE,
+    abi::ENTITY_PICKUP_ITEM,
+    abi::ITEM_DESPAWN,
+    abi::ITEM_MERGE,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -57,6 +60,7 @@ impl Plugin for Listen {
             7 => 9..12,
             8 => 12..17,
             9 => 17..21,
+            10 => 21..24,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -182,6 +186,56 @@ pub(super) fn harvest(at: Vec3) -> [Entity; 3] {
         m.death_time = 19;
     });
     [bottle, rocket, slime]
+}
+
+// 静止在地上的一堆物品。 / A ground stack at rest.
+pub(super) fn litter(at: Vec3, item: i32, count: i32, age: i32, tick: i32) -> Entity {
+    let mut e = Entity::ground_item_with_delta(at, ItemStack::new(item, count), Vec3::default());
+    e.tick_count = tick;
+    let ground = e.ground_mut().unwrap();
+    ground.age = age;
+    ground.pickup_delay = 0;
+    e
+}
+
+// 会捡东西、站着不动的僵尸。 / A stationary zombie that picks up loot.
+pub(super) fn scavenger(at: Vec3, held: Option<i32>) -> Entity {
+    let mut e = still(MobType::Zombie, at);
+    e.with_mob(|_, m| {
+        m.can_pick_up_loot = true;
+        if let Some(item) = held {
+            m.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(item, 1));
+        }
+    });
+    e
+}
+
+// 一片挨得很近、彼此不能合并的单件物品，再加四只守着木剑的持剑僵尸。
+// A dense field of single items that cannot merge, plus four armed zombies standing on wooden swords.
+fn litter_field(h: &mut Harness, client: &Client) {
+    let p = h.player(client).position();
+    let r = h.player_region(client);
+    let at = p.add(Vec3::new(6., 0., 26.));
+    for j in 0..256 {
+        let item = if (j % 16 + j / 16) % 2 == 0 {
+            items::COBBLESTONE
+        } else {
+            items::GRAVEL
+        };
+        let spot = at.add(Vec3::new(
+            0.5 * f64::from(j % 16),
+            0.,
+            20. + 0.5 * f64::from(j / 16),
+        ));
+        r.entities.spawn(litter(spot, item, 1, 0, j % 40));
+    }
+    for i in 0..4 {
+        let spot = at.add(Vec3::new(12. + 3. * f64::from(i), 0., 20.));
+        r.entities
+            .spawn(litter(spot, items::WOODEN_SWORD, 1, -32768, 1));
+        r.entities.spawn(scavenger(spot, Some(items::IRON_SWORD)));
+    }
 }
 
 pub(super) fn barterer(at: Vec3) -> Entity {
@@ -324,6 +378,30 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
         let offers = (slot < 4).then(|| vec![offer(3), offer(0)]);
         r.entities.spawn(clerk(cell, offers));
     }
+    if scene == "litter" {
+        // 每刻 8 堆到期、4 对合并，每 5 刻一只空手僵尸和脚边的铁剑。
+        // Eight expiring stacks and four merging pairs a tick, an unarmed zombie over an iron sword every fifth.
+        let at = p.add(Vec3::new(6., 0., 26.));
+        for i in 0..8 {
+            let spot = at.add(Vec3::new(2. * f64::from(i), 0., 0.));
+            r.entities.spawn(litter(spot, items::STONE, 64, 5999, 1));
+        }
+        for i in 0..4 {
+            let pile = at.add(Vec3::new(3. * f64::from(i), 0., 3.));
+            r.entities.spawn(litter(pile, items::DIRT, 2, 5900, 39));
+            r.entities.spawn(litter(pile, items::DIRT, 5, 5900, 39));
+        }
+        if t.is_multiple_of(5) {
+            let slot = (t / 5 % 32) as i32;
+            let spot = at.add(Vec3::new(
+                3. * f64::from(slot % 8),
+                0.,
+                7. + 3. * f64::from(slot / 8),
+            ));
+            r.entities.spawn(litter(spot, items::IRON_SWORD, 1, 0, 1));
+            r.entities.spawn(scavenger(spot, None));
+        }
+    }
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
     for j in 0..4 {
         let mut e = Entity::by_mob_type(
@@ -417,9 +495,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let islands = if scene == "four" { 4 } else { 1 };
     let mix = matches!(
         scene,
-        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets" | "trade"
+        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets" | "trade" | "litter"
     );
-    assert!((1..=9).contains(&mode));
+    assert!((1..=10).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -508,6 +586,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     if mix {
         setup(&mut h, &clients[0]);
     }
+    if scene == "litter" {
+        litter_field(&mut h, &clients[0]);
+    }
     for tick in 0..warm {
         if mix {
             wave(&mut h, &clients[0], tick, scene);
@@ -583,7 +664,8 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let [hurt, death, fall, arrow, player, explosion, pex, other] = stats;
 
     println!(
-        "scene={scene} mode={mode} islands={islands} workers={entity_threads} warm={warm} ticks={ticks} hurt={hurt} death={death} precise={precise_ticks} guarded={guarded} candidates={candidates} replays={replays} fall={fall} arrow={arrow} player={player} explosion={} other={other} allocs={allocations} tick50={:.4} tick99={:.4} entity50={:.4} entity99={:.4} ins={}",
+        "scene={scene} mode={} islands={islands} workers={entity_threads} warm={warm} ticks={ticks} hurt={hurt} death={death} precise={precise_ticks} guarded={guarded} candidates={candidates} replays={replays} fall={fall} arrow={arrow} player={player} explosion={} other={other} allocs={allocations} tick50={:.4} tick99={:.4} entity50={:.4} entity99={:.4} ins={}",
+        char::from_digit(mode.into(), 36).unwrap(),
         explosion + pex,
         quantile_ms(&whole, 0.5),
         quantile_ms(&whole, 0.99),
@@ -615,6 +697,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 7 if scene == "harvest" => 9..12,
                 8 if scene == "pets" => 12..15,
                 9 if scene == "trade" => 17..21,
+                10 if scene == "litter" => 21..24,
                 _ => 0..0,
             };
             for i in required {
@@ -644,7 +727,8 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
 #[test]
 #[ignore = "单独测量有序裁决 / Isolated ordered dispatch measurement"]
 fn ordered_damage_benchmark() {
-    // 1 无插件，2 只监听伤害和死亡，3 其余并行事件。 / No plugins, damage only, other parallel listeners.
+    // 1 无插件，2 只监听伤害和死亡，3 其余并行事件，4 起为各组，10 以上写成 a、b、c。
+    // No plugins, damage only, other parallel listeners, then one group each. Ten and above are a, b, c.
     let short = std::env::var_os("QUICK").is_some();
     let (warm, ticks) = if short { (10, 40) } else { (80, 300) };
     let jobs = std::env::var("RUNS").unwrap_or_else(|_| {
@@ -652,7 +736,8 @@ fn ordered_damage_benchmark() {
     });
     for job in jobs.split_ascii_whitespace() {
         let (scene, mode) = job.split_at(job.len() - 1);
-        sample(scene, mode.parse().unwrap(), warm, ticks, false);
+        let mode = u8::from_str_radix(mode, 36).unwrap();
+        sample(scene, mode, warm, ticks, false);
     }
 }
 #[derive(Default)]
@@ -696,6 +781,7 @@ fn ordered_damage_world_exports() {
         7 => scenes.push("harvest"),
         8 => scenes.push("pets"),
         9 => scenes.push("trade"),
+        10 => scenes.push("litter"),
         _ => {}
     }
     for scene in scenes {
