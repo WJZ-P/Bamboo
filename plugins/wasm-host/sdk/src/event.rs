@@ -109,8 +109,16 @@ impl Event {
             flags,
         }
     }
-    pub(crate) fn flags(&self) -> u16 {
+    /// 事件标志的原值。只有第 0 位 [`CANCELLED`] 有定义。
+    /// The raw event flags; only bit 0, [`CANCELLED`], is defined.
+    pub fn flags(&self) -> u16 {
         self.flags
+    }
+    /// 直接改事件标志。带未定义位的值会让宿主停用这个插件，平时用 [`Self::set_cancelled`]。
+    /// Replace the raw flags. Undefined bits make the host disable this plugin; prefer
+    /// [`Self::set_cancelled`].
+    pub fn set_flags(&mut self, flags: u16) {
+        self.flags = flags;
     }
     /// 较早的监听器是否已经取消了事件。 / Whether an earlier listener cancelled the event.
     pub fn cancelled(&self) -> bool {

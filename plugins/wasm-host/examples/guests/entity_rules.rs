@@ -2,8 +2,8 @@
 //! Block phantoms, count kills on the victim's island and reward the killer, matching the
 //! native `entity_rules`.
 use bamboo_wasm::{
-    DataTarget, Event, EventData, IslandLocal, Manifest, PersistentKey, Plugin, Registrar,
-    Status, api, kind, priority,
+    DataTarget, Event, EventData, IslandLocal, Manifest, PersistentKey, Plugin, Registrar, Status,
+    api, kind, priority,
 };
 
 // 游戏 26.3 的注册编号。 / Registry numbers of game version 26.3.

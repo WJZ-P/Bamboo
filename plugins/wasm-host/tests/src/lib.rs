@@ -197,3 +197,24 @@ pub fn guest_stats(world: &World, id: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("guest {id} is not loaded"))
         .clone()
 }
+
+/// 取走一名玩家收到的系统消息的纯文本。 / Drain the plain text of a player's system messages.
+pub fn messages(world: &mut World, player: bamboo_plugin_test::Player) -> Vec<String> {
+    world
+        .take_output(player)
+        .into_iter()
+        .filter_map(|output| match output {
+            bamboo_plugin_test::Output::SystemMessage { text, .. } => {
+                text.literal().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 这个 guest 是否装上了。 / Whether this guest is loaded.
+pub fn loaded(world: &World, id: &str) -> bool {
+    host_stats(world)["guests"]
+        .as_array()
+        .is_some_and(|guests| guests.iter().any(|guest| guest["id"] == id))
+}

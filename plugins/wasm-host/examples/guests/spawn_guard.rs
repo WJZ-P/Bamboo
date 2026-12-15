@@ -2,8 +2,7 @@
 //! Spawn protection, death announcements and return travel, matching the native
 //! `spawn_guard`.
 use bamboo_wasm::{
-    BlockPos, Event, EventData, Location, Manifest, Plugin, Registrar, Status, api, kind,
-    priority,
+    BlockPos, Event, EventData, Location, Manifest, Plugin, Registrar, Status, api, kind, priority,
 };
 
 const SPAWN: Location = Location {

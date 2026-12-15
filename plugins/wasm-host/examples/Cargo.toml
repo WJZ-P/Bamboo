@@ -40,3 +40,38 @@ crate-type = ["cdylib"]
 name = "inspect"
 path = "fixtures/inspect.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "spin"
+path = "fixtures/spin.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "trap"
+path = "fixtures/trap.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "invalid"
+path = "fixtures/invalid.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "rival"
+path = "fixtures/rival.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "busy"
+path = "fixtures/busy.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "busy_single"
+path = "fixtures/busy_single.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "quiet"
+path = "fixtures/quiet.rs"
+crate-type = ["cdylib"]
