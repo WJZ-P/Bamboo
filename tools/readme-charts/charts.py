@@ -16,6 +16,23 @@
 5. 把 `docs/bench/*.json` 和 `assets/readme/` 拷进 `site/data/`、`site/gen/` 供本地预览网页
    （这两个目录不提交，部署时由 `.github/workflows/pages.yml` 同样拷贝）。
 
+`results.json` 的格式（网页 `site/main.js` 读同一份）：
+
+    {
+      "generated": "2026-12-20",
+      "machine": {"model": "...", "cpu": "...", "cores": 14, "memory_gib": 48, "os": "..."},
+      "servers": {"bamboo": {"version": "<提交号>"}, "paper": {"version": "..."}, "folia": {"version": "..."}},
+      "scenarios": [{
+        "id": "spread", "title_zh": "...", "title_en": "...", "notes_zh": "...", "notes_en": "...",
+        "metrics": [{
+          "id": "tps", "title_zh": "...", "title_en": "...", "unit": "tick/s",
+          "better": "higher",          # 或 "lower"
+          "median": {"bamboo": 20.0, "paper": 12.5, "folia": null},   # null 表示没测
+          "runs": {"bamboo": [20.0, 19.9], "paper": [12.0, 12.5], "folia": []}
+        }]
+      }]
+    }
+
 每张图出 `-zh` / `-en` 两种语言、`-light` / `-dark` 两种配色，README 用 `<picture>` 按
 GitHub 的主题选。图里的文字用 Fusion Pixel 12px 的点阵（`glyphs.json.gz`）画成方块，
 不依赖任何字体；字形表里没有的字退回系统字体并打印警告。
@@ -523,8 +540,10 @@ PAD = 28
 def header(svg: Svg, title: str, subtitle: str | None = None) -> float:
     top = PAD + 4
     svg.icon("bamboo", PAD + 4, top - 4, 2)
-    svg.text(PAD + 48, top, title, 2)
-    top += svg.line_height(2) + 4
+    # 标题放不下一行就按像素宽度折行，不能画出面板。
+    for line in wrap(svg.glyphs, title, (W - 2 * PAD - 56) // 2):
+        svg.text(PAD + 48, top, line, 2)
+        top += svg.line_height(2) + 4
     if subtitle:
         top = svg.paragraph(PAD + 4, top, subtitle, W - 2 * PAD - 8, 1, svg.colors["dim"])
     return top + 12
@@ -589,8 +608,7 @@ def chart_internal(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
     for value in ticks:
         svg.text(x_of(value), axis_top + 8, tick_label(value), 1, svg.colors["faint"], "middle")
     top = axis_top + 30
-    svg.text(bar_left, top, t["internal_axis"], 1, svg.colors["dim"])
-    top += svg.line_height(1) + 10
+    top = svg.paragraph(bar_left, top, t["internal_axis"], int(W - PAD - 8 - bar_left), 1, svg.colors["dim"]) + 10
     sources = sorted({i["source"].split("#")[0] for i in items})
     top = footer(svg, top, [f"{t['source']}: " + ", ".join(sources)])
     svg.height = top + PAD

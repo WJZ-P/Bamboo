@@ -18,6 +18,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -179,6 +180,28 @@ class ChartsTest(unittest.TestCase):
             text = (charts.ROOT / name).read_text(encoding="utf-8")
             self.assertIn(charts.MARK_START, text, name)
             self.assertIn(charts.MARK_END, text, name)
+
+    def test_text_stays_inside_charts(self):
+        overflow = []
+        original = charts.Svg.text
+
+        def checked(svg, x, top, text, scale=2, color=None, anchor="start"):
+            width = original(svg, x, top, text, scale, color, anchor)
+            left = x - (width / 2 if anchor == "middle" else width if anchor == "end" else 0)
+            if left < 0 or left + width > charts.W:
+                overflow.append((text, left, width))
+            return width
+
+        with mock.patch.object(charts.Svg, "text", checked), tempfile.TemporaryDirectory() as directory:
+            charts.generate(Path(directory), FAKE_RESULTS, self.internal, self.glyphs)
+        self.assertEqual(overflow, [])
+
+    def test_site_font_covers_site_text(self):
+        import site_font
+
+        wanted = set(site_font.wanted_chars(site_font.site_text()))
+        have = set((site_font.FONTS / "subset.txt").read_text(encoding="utf-8").rstrip("\n"))
+        self.assertEqual("".join(sorted(wanted - have)), "", "网页文字改了：重跑 python3 tools/readme-charts/site_font.py")
 
     def test_wrap_breaks_by_pixel_width(self):
         lines = charts.wrap(self.glyphs, "一二三四五六七八九十", 12 * 4)
