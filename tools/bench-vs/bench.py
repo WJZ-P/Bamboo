@@ -1073,9 +1073,14 @@ METRICS = {
     ],
 }
 
+def measured(value, samples):
+    """样本数是 0 时没有这个值（返回 None），不能写成 0。"""
+    return value if samples else None
+
+
 BOT_METRICS = [
     ("tps", "TPS（客户端测）", "TPS (client-measured)", "tick/s", "higher",
-     lambda r: r["client"]["tps_packets"]),
+     lambda r: measured(r["client"]["tps_packets"], r["client"]["tick_intervals"])),
     ("cpu", "服务端 CPU", "Server CPU", "% of one core", "lower",
      lambda r: r["window"]["cpu_cores"] * 100),
     ("memory", "内存（物理占用，窗口内峰值）", "Memory (physical footprint, window peak)", "MiB",
@@ -1085,17 +1090,19 @@ EXPLORE_METRICS = [
     ("chunks_per_sec", "每秒送达区块", "Chunks delivered per second", "chunk/s", "higher",
      lambda r: r["client"]["chunks_per_sec"]),
     ("chunk_wait", "等区块停在原地的时间占比", "Share of time stuck waiting for chunks", "%",
-     "lower", lambda r: r["client"]["chunk_wait_pct"]),
+     "lower", lambda r: measured(r["client"]["chunk_wait_pct"],
+                                 r["client"]["moves"] + r["client"]["chunk_waits"])),
     ("chunks_per_core", "每个核每秒送达区块", "Chunks delivered per second per core",
      "chunk/s", "higher", lambda r: r["client"]["chunks_per_sec"] / r["window"]["cpu_cores"]),
 ] + BOT_METRICS
 SPREAD_METRICS = BOT_METRICS + [
     ("tps_worst_bot", "最慢一名玩家看到的 TPS", "TPS seen by the slowest bot", "tick/s", "higher",
-     lambda r: r["client"]["bot_tps_min"]),
+     lambda r: measured(r["client"]["bot_tps_min"], r["client"]["bots_with_ticks"])),
     ("rtt_p99", "网络层往返 p99（ping/pong）", "Network round trip p99 (ping/pong)", "ms",
-     "lower", lambda r: r["client"]["rtt_p99_ms"]),
+     "lower", lambda r: measured(r["client"]["rtt_p99_ms"], r["client"]["rtt_samples"])),
     ("command_rtt_p99", "命令往返 p99（经主线程）", "Command round trip p99 (via tick thread)",
-     "ms", "lower", lambda r: r["client"]["command_rtt_p99_ms"]),
+     "ms", "lower",
+     lambda r: measured(r["client"]["command_rtt_p99_ms"], r["client"]["command_samples"])),
 ]
 
 TITLES = {
@@ -1313,16 +1320,21 @@ def summarize(args):
             continue
         metrics = []
         for metric_id, zh, en, unit, better, read in metrics_for(scenario):
+            # 没测或测不了的值不写 0：那一轮不进 runs，一个都没有时 runs 是 []、median 是 null
+            # （画图的一方会把 0 当成真实的 0）。
+            # Missing values are never written as 0: such a round is left out of
+            # runs, and with none at all runs is [] and median is null.
             median, values = {}, {}
             for server in SERVERS:
-                series = []
+                present = []
                 for run in runs[scenario].get(server, []):
                     try:
-                        series.append(rounded(read(run)))
-                    except (KeyError, TypeError):
-                        series.append(None)
-                present = [v for v in series if v is not None]
-                values[server] = series
+                        value = read(run)
+                    except (KeyError, TypeError, ZeroDivisionError):
+                        value = None
+                    if value is not None:
+                        present.append(rounded(value))
+                values[server] = present
                 median[server] = rounded(statistics.median(present)) if present else None
             metrics.append({"id": metric_id, "title_zh": zh, "title_en": en, "unit": unit,
                             "better": better, "median": median, "runs": values})
