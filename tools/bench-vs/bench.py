@@ -515,6 +515,10 @@ class Server:
         with self.lock:
             return [text for (t, text) in self.lines if start <= t <= end]
 
+    def timed_lines_between(self, start, end):
+        with self.lock:
+            return [(t, text) for (t, text) in self.lines if start <= t <= end]
+
     def stop(self, timeout=300):
         began = time.monotonic()
         self.command("stop")
@@ -645,7 +649,20 @@ def java_heap(pid, java_home):
 
 
 def bamboo_profile(lines):
-    """Bamboo 剖析报告里的 `tick_total`（每 10 秒一份）：按样本数加权的均值和最大的 p99。"""
+    """Bamboo 剖析报告（每 10 秒一份）：主控的 `tick_total` 和每个岛一行的刻数、刻率、忙碌时间。
+
+    传进来的只该是整份落在采样窗口里的报告（见 `bamboo_window_lines`）。`set_time` 由主控
+    发出，分离的岛落后了客户端也量不出来，所以岛的刻率要从这里读：按岛上玩家数加权的平均
+    刻率，和有玩家的岛里平均刻率最低的那个。
+
+    Bamboo's profile reports (one per 10 s): the master's `tick_total` and one
+    line per island with its ticks, tick rate and busy time. Only reports
+    lying wholly inside the window should be passed (see
+    `bamboo_window_lines`). `set_time` comes from the master, so a lagging
+    detached island is invisible to the client; island rates come from here:
+    the player-weighted mean, and the lowest per-island mean among islands
+    with players.
+    """
     reports = []
     for line in lines:
         match = re.search(
@@ -662,8 +679,6 @@ def bamboo_profile(lines):
     if not reports:
         return None
     total = sum(r["count"] for r in reports)
-    # 分离的岛各自一行：岛刻数、岛刻率和岛线程上每刻的忙碌时间。
-    # One line per detached island: its ticks, tick rate and busy time per tick.
     islands = []
     for line in lines:
         match = re.search(
@@ -673,16 +688,18 @@ def bamboo_profile(lines):
         )
         if match:
             values = match.groups()
-            islands.append({"players": int(values[2]), "ticks": int(values[4]),
+            islands.append({"id": int(values[0]), "players": int(values[2]),
+                            "entities": int(values[3]), "ticks": int(values[4]),
                             "tps": float(values[5]), "busy_mean": float(values[6]),
                             "busy_p99": float(values[8]), "busy_max": float(values[9])})
     out = {
-        "source": "BAMBOO_PROFILE tick_total (master) and island busy",
+        "source": "BAMBOO_PROFILE tick_total (master) and per-island lines",
         "reports": len(reports),
         "mspt_mean": sum(r["mean"] * r["count"] for r in reports) / total if total else None,
         "mspt_p99_max": max(r["p99"] for r in reports),
         "mspt_max": max(r["max"] for r in reports),
     }
+    peopled = [i for i in islands if i["players"] > 0]
     if islands:
         ticks = sum(i["ticks"] for i in islands)
         out.update({
@@ -693,7 +710,22 @@ def bamboo_profile(lines):
             "island_busy_p99_worst": max(i["busy_p99"] for i in islands),
             "island_tps_min": min(i["tps"] for i in islands),
         })
+    if peopled:
+        players = sum(i["players"] for i in peopled)
+        by_island = {}
+        for island in peopled:
+            by_island.setdefault(island["id"], []).append(island["tps"])
+        out.update({
+            "islands_with_players": len(by_island),
+            "island_tps_weighted": sum(i["tps"] * i["players"] for i in peopled) / players,
+            "island_tps_worst": min(sum(v) / len(v) for v in by_island.values()),
+        })
     return out
+
+
+def bamboo_window_lines(server, start, end):
+    """整份落在 [start, end] 里的剖析报告的行：报告在打印前 10 秒内统计。"""
+    return [text for (t, text) in server.timed_lines_between(start + 9.5, end + 1.0)]
 
 
 def paper_report(lines):
@@ -944,6 +976,9 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     client_log = open(run_dir / "client.txt", "w")
     began = time.monotonic()
     client = subprocess.Popen(command, stdout=client_log, stderr=subprocess.STDOUT)
+    # 客户端起跑时服务端已经跑了多久，server.log 每行前面的秒数和它对得上。
+    # Server uptime when the client starts, matching the seconds in server.log.
+    result["client_began_uptime"] = began - server.started
     sampler.watch("bots", client.pid)
     events = []
     if scenario.get("op_at") is not None:
@@ -995,7 +1030,7 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     elif server.name == "folia":
         result["self_report"] = folia_report(after)
     else:
-        result["self_report"] = bamboo_profile(server.lines_between(start, end + 10))
+        result["self_report"] = bamboo_profile(bamboo_window_lines(server, start, end))
     if scenario.get("mobs"):
         counts = {}
         for line in after:
@@ -1078,9 +1113,29 @@ def measured(value, samples):
     return value if samples else None
 
 
+def player_tps(run):
+    """玩家看到的 TPS。Bamboo 的 `set_time` 由主控发，量不出分离岛落后，所以取客户端值和
+    按玩家加权的岛刻率里低的那个；Paper / Folia 直接用客户端值。"""
+    client = run["client"]
+    value = measured(client["tps_packets"], client["tick_intervals"])
+    report = run.get("self_report") or {}
+    if run["server"] == "bamboo" and value is not None and report.get("island_tps_weighted"):
+        value = min(value, report["island_tps_weighted"])
+    return value
+
+
+def slowest_tps(run):
+    """最慢一名玩家看到的 TPS。Bamboo 同样取客户端值和最慢那个有人的岛里低的那个。"""
+    client = run["client"]
+    value = measured(client["bot_tps_min"], client["bots_with_ticks"])
+    report = run.get("self_report") or {}
+    if run["server"] == "bamboo" and value is not None and report.get("island_tps_worst"):
+        value = min(value, report["island_tps_worst"])
+    return value
+
+
 BOT_METRICS = [
-    ("tps", "TPS（客户端测）", "TPS (client-measured)", "tick/s", "higher",
-     lambda r: measured(r["client"]["tps_packets"], r["client"]["tick_intervals"])),
+    ("tps", "TPS（玩家看到的）", "TPS (as players see it)", "tick/s", "higher", player_tps),
     ("cpu", "服务端 CPU", "Server CPU", "% of one core", "lower",
      lambda r: r["window"]["cpu_cores"] * 100),
     ("memory", "内存（物理占用，窗口内峰值）", "Memory (physical footprint, window peak)", "MiB",
@@ -1097,7 +1152,7 @@ EXPLORE_METRICS = [
 ] + BOT_METRICS
 SPREAD_METRICS = BOT_METRICS + [
     ("tps_worst_bot", "最慢一名玩家看到的 TPS", "TPS seen by the slowest bot", "tick/s", "higher",
-     lambda r: measured(r["client"]["bot_tps_min"], r["client"]["bots_with_ticks"])),
+     slowest_tps),
     ("rtt_p99", "网络层往返 p99（ping/pong）", "Network round trip p99 (ping/pong)", "ms",
      "lower", lambda r: measured(r["client"]["rtt_p99_ms"], r["client"]["rtt_samples"])),
     ("command_rtt_p99", "命令往返 p99（经主线程）", "Command round trip p99 (via tick thread)",
