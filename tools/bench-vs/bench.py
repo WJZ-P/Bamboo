@@ -1067,8 +1067,9 @@ METRICS = {
          lambda r: r["idle"]["cpu_cores"] * 100),
         ("idle_memory", "空载 60 秒后的内存（物理占用）", "Memory after 60 s idle (physical footprint)",
          "MiB", "lower", lambda r: r["idle"]["footprint_mib_end"]),
-        ("paused_cpu", "空服暂停后 CPU", "CPU once paused when empty", "% of one core", "lower",
-         lambda r: r["idle_paused"]["cpu_cores"] * 100),
+        ("paused_cpu", "空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）",
+         "CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box)",
+         "% of one core", "lower", lambda r: r["idle_paused"]["cpu_cores"] * 100),
     ],
 }
 
@@ -1116,16 +1117,19 @@ NOTES = {
         "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；"
         "Java 两家还包括 JVM 启动和 10 GB 堆的预触（AlwaysPreTouch）。内存是 macOS 的物理占用"
         "（phys_footprint，算上被系统压缩的页）：JVM 预触过的堆闲着会被压缩，RSS 会很小，"
-        "不能拿来比。空载是探针断开后的 60 秒；之后三家都按官方缺省 pause-when-empty-seconds=60 "
-        "暂停 tick，再量 60 秒。",
+        "不能拿来比。空载是探针断开后的 60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 "
+        "pause-when-empty-seconds=60 这时已暂停 tick；Paper / Folia 生成的 server.properties 开箱是 "
+        "-1，不暂停，第二段仍是空服在跑。",
         "Cold start: from launching on a deleted world until a probe client "
         "receives its spawn position, spawn area generation included; for the "
         "Java servers this also covers JVM start-up and pre-touching the 10 GB "
         "heap (AlwaysPreTouch). Memory is the macOS physical footprint "
         "(phys_footprint, compressed pages included): an idle pre-touched JVM "
         "heap gets compressed and its RSS looks tiny, so RSS is not comparable. "
-        "Idle is the 60 s after the probe leaves; then all three pause ticking "
-        "per the default pause-when-empty-seconds=60 and another 60 s is measured.",
+        "Idle is the 60 s after the probe leaves, then 70–130 s is measured "
+        "too: Bamboo follows the vanilla default pause-when-empty-seconds=60 "
+        "and has paused ticking by then, while Paper and Folia generate -1 "
+        "(never pause) out of the box and keep ticking the empty server.",
     ),
     "explore-20": (
         "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。"
@@ -1145,7 +1149,7 @@ NOTES = {
         "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 "
         "y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是"
         "每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域"
-        "的线程）；网络层往返是 ping/pong，Paper / Folia 在网络线程直接回，不经过 tick。"
+        "的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。"
         "Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target "
         "thread(s)），所有区域轮流用这一个线程。",
         "Bots stand in groups of 4, spots 128 chunks apart on a spiral that "
@@ -1154,7 +1158,7 @@ NOTES = {
         "last 60 s are sampled. Command round trip: every bot sends /seed "
         "every 5 s and waits for the reply, which goes through the tick thread "
         "(Folia: the owning region's thread). Network round trip is ping/pong, "
-        "answered on the network thread by Paper and Folia. Out of the box "
+        "answered in the network layer by all three. Out of the box "
         "Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 "
         "target thread(s)), shared by all regions.",
     ),
