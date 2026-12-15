@@ -1085,8 +1085,12 @@ EXPLORE_METRICS = [
      lambda r: r["client"]["chunks_per_sec"]),
     ("chunk_wait", "等区块停在原地的时间占比", "Share of time stuck waiting for chunks", "%",
      "lower", lambda r: r["client"]["chunk_wait_pct"]),
+    ("chunks_per_core", "每个核每秒送达区块", "Chunks delivered per second per core",
+     "chunk/s", "higher", lambda r: r["client"]["chunks_per_sec"] / r["window"]["cpu_cores"]),
 ] + BOT_METRICS
 SPREAD_METRICS = BOT_METRICS + [
+    ("tps_worst_bot", "最慢一名玩家看到的 TPS", "TPS seen by the slowest bot", "tick/s", "higher",
+     lambda r: r["client"]["bot_tps_min"]),
     ("rtt_p99", "网络层往返 p99（ping/pong）", "Network round trip p99 (ping/pong)", "ms",
      "lower", lambda r: r["client"]["rtt_p99_ms"]),
     ("command_rtt_p99", "命令往返 p99（经主线程）", "Command round trip p99 (via tick thread)",
@@ -1360,6 +1364,53 @@ def summarize(args):
     print(f"wrote {out / 'results.json'} and {raw}")
 
 
+def fmt(value, unit):
+    if value is None:
+        return "—"
+    if unit == "tick/s":
+        return f"{value:.2f}"
+    if unit in ("MiB", "chunk/s", "% of one core") or abs(value) >= 100:
+        return f"{value:.0f}"
+    if abs(value) >= 10:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+UNITS_ZH = {"s": "秒", "MiB": "MiB", "% of one core": "% 单核", "tick/s": "刻/秒",
+            "chunk/s": "区块/秒", "ms": "毫秒", "%": "%"}
+
+
+def tables(args):
+    """把 results.json 印成文档用的 Markdown 表：每个场景一张中位数表、一张逐轮表。"""
+    document = json.loads(Path(args.results_json).read_text())
+    names = {"bamboo": "Bamboo", "paper": "Paper", "folia": "Folia"}
+    for scenario in document["scenarios"]:
+        servers = [s for s in ("bamboo", "paper", "folia")
+                   if any(m["runs"].get(s) for m in scenario["metrics"])]
+        print(f"### {scenario['title_zh']}（`{scenario['id']}`）\n")
+        print("| 指标 | " + " | ".join(names[s] for s in servers) + " |")
+        print("|---|" + "---:|" * len(servers))
+        for metric in scenario["metrics"]:
+            better = "越高越好" if metric["better"] == "higher" else "越低越好"
+            unit = UNITS_ZH.get(metric["unit"], metric["unit"])
+            cells = [fmt(metric["median"].get(s), metric["unit"]) for s in servers]
+            print(f"| {metric['title_zh']}（{unit}，{better}） | " + " | ".join(cells) + " |")
+        print()
+        print("<details><summary>逐轮原始值</summary>\n")
+        print("| 指标 | 服务端 | " + " | ".join(
+            f"第 {i + 1} 轮" for i in range(max(len(m["runs"].get(s) or [])
+                                              for m in scenario["metrics"] for s in servers))
+        ) + " |")
+        rounds = max(len(m["runs"].get(s) or []) for m in scenario["metrics"] for s in servers)
+        print("|---|---|" + "---:|" * rounds)
+        for metric in scenario["metrics"]:
+            for server in servers:
+                values = metric["runs"].get(server) or []
+                cells = [fmt(v, metric["unit"]) for v in values] + [""] * (rounds - len(values))
+                print(f"| {metric['title_zh']} | {names[server]} | " + " | ".join(cells) + " |")
+        print("\n</details>\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1401,8 +1452,12 @@ def main():
     p.add_argument("--java-home", default=default_java)
     p.set_defaults(func=summarize)
 
+    p = sub.add_parser("tables", help="把 results.json 印成 Markdown 表")
+    p.add_argument("results_json")
+    p.set_defaults(func=tables)
+
     args = parser.parse_args()
-    if getattr(args, "java_home", None) == "" and args.command != "summarize":
+    if getattr(args, "java_home", None) == "" and args.command not in ("summarize", "tables"):
         sys.exit("--java-home (或 JAVA_HOME) 要指向 JDK 25")
     args.func(args)
 
