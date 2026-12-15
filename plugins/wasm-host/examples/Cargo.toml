@@ -1,0 +1,42 @@
+[package]
+name = "bamboo-wasm-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Example component plugins for Bamboo."
+
+[lib]
+name = "guard"
+crate-type = ["cdylib"]
+
+[dependencies]
+bamboo-wasm = { path = "../sdk" }
+toml.workspace = true
+
+[[example]]
+name = "spawn_guard"
+path = "guests/spawn_guard.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "entity_rules"
+path = "guests/entity_rules.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "warp"
+path = "guests/warp.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "claims"
+path = "guests/claims.rs"
+crate-type = ["cdylib"]
+
+# 以下是端到端测试用的 guest。 / Guests below are end-to-end test fixtures.
+[[example]]
+name = "inspect"
+path = "fixtures/inspect.rs"
+crate-type = ["cdylib"]

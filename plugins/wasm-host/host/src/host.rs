@@ -1,0 +1,726 @@
+//! 原生插件的入口和回调：装载 guest、登记、把每个回调转给对应的 guest。
+//! Native entry points and callbacks: loading guests, registering and routing every
+//! callback to its guest.
+use crate::{
+    clock, convert,
+    guest::{self, Guest, Lease, Skip},
+    limits,
+    state::{Edits, Shared, SuggestOut, token_guest},
+    wit,
+};
+use mc_bamboo_plugin_abi::{self as abi, Status};
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicPtr, Ordering},
+    },
+};
+use wasmtime::{Config, Engine};
+
+/// 一条登记：原生回调的 `user` 是它在表里的下标。
+/// One registration; the native callback's `user` is its index in the table.
+#[derive(Clone, Copy)]
+struct Binding {
+    guest: u32,
+    user: u64,
+}
+
+/// 一次装载的全部状态。装载结束后不再改动；停用后整个留在内存里，晚到的回调读到的仍是
+/// 有效数据。
+/// Everything of one load. Immutable once loading ends and left in memory after disable,
+/// so a late callback still reads valid data.
+struct Host {
+    guests: Box<[Option<Guest>]>,
+    bindings: Box<[Binding]>,
+}
+
+struct Loading {
+    bindings: Vec<Binding>,
+    /// 根命令名和登记它的 guest。 / Root command names and the guests that registered them.
+    commands: HashMap<String, String>,
+    /// 正在装载的 guest 已经登记了多少条。 / Registrations of the guest being loaded.
+    current: usize,
+}
+
+static TABLE: OnceLock<abi::HostTable> = OnceLock::new();
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+static HOST: AtomicPtr<Host> = AtomicPtr::new(std::ptr::null_mut());
+static LOADING: Mutex<Option<Loading>> = Mutex::new(None);
+
+/// 原生宿主的函数表。 / The native host table.
+pub(crate) fn table() -> Option<&'static abi::HostTable> {
+    TABLE.get()
+}
+
+fn current() -> Option<&'static Host> {
+    // 装载好的状态从不释放。 / A loaded state is never freed.
+    unsafe { HOST.load(Ordering::Acquire).as_ref() }
+}
+
+/// 当前装着的 guest。 / The guests currently loaded.
+pub(crate) fn guests() -> impl Iterator<Item = &'static Guest> {
+    current()
+        .into_iter()
+        .flat_map(|host| host.guests.iter().flatten())
+}
+
+fn activity() -> (u64, bool) {
+    let mut calls = 0;
+    let mut running = guest::busy();
+    for guest in guests() {
+        calls += guest.calls();
+        running |= guest.running();
+    }
+    (calls, running)
+}
+
+fn log(level: u8, text: &str) {
+    if let Some(log) = table().and_then(|table| table.log) {
+        unsafe { log(level, abi::Str::borrowed(text)) };
+    }
+}
+
+/// 跑一个原生回调的主体。本库自己的 panic 记进日志，回调仍然报告成功。
+/// Run the body of a native callback. A panic of this library is logged while the callback
+/// still reports success.
+fn guarded(what: &str, body: impl FnOnce()) -> Status {
+    if catch_unwind(AssertUnwindSafe(body)).is_err() {
+        log(abi::LOG_ERROR, &format!("internal error in {what}"));
+    }
+    Status::OK
+}
+
+fn engine() -> Result<&'static Engine, String> {
+    if let Some(engine) = ENGINE.get() {
+        return Ok(engine);
+    }
+    let mut config = Config::new();
+    config
+        .epoch_interruption(true)
+        // 本库嵌在服务端进程里，不装进程级的信号处理器；越界等都用显式检查。
+        // This library lives inside the server process and installs no process-wide
+        // signal handler; bounds and the like are checked explicitly.
+        .signals_based_traps(false)
+        .max_wasm_stack(limits::WASM_STACK)
+        .memory_reservation(16 << 20)
+        .memory_reservation_for_growth(16 << 20)
+        .memory_guard_size(0);
+    // 显式检查和这两项缓解不能同时用。 / Explicit checks exclude these two mitigations.
+    unsafe {
+        config.cranelift_flag_set("enable_heap_access_spectre_mitigation", "false");
+        config.cranelift_flag_set("enable_table_access_spectre_mitigation", "false");
+    }
+    let engine = Engine::new(&config).map_err(|e| format!("{e:#}"))?;
+    Ok(ENGINE.get_or_init(|| engine))
+}
+
+fn components(directory: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wasm") && path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// 装载 `<插件目录>/plugins/*.wasm`。单个 guest 装不上只记日志，其余照常。
+/// Load `<plugin dir>/plugins/*.wasm`; a guest that fails to load is logged and skipped.
+pub(crate) unsafe extern "C" fn on_load(
+    table: *const abi::HostTable,
+    info: *const abi::LoadInfo,
+) -> Status {
+    if table.is_null() || info.is_null() {
+        return Status::INVALID;
+    }
+    // 先读尺寸前缀，够大才借完整的记录。 / Read the size prefix before borrowing the record.
+    if unsafe { table.cast::<u32>().read() } < size_of::<abi::HostTable>() as u32
+        || unsafe { info.cast::<u32>().read() } < size_of::<abi::LoadInfo>() as u32
+    {
+        return Status::TOO_OLD;
+    }
+    let table = TABLE.get_or_init(|| unsafe { *table });
+    if !abi::supports_minor(table.abi_minor, abi::ABI_MINOR) {
+        return Status::TOO_OLD;
+    }
+    let Some(directory) = (unsafe { (*info).plugin_dir.as_str() }) else {
+        return Status::INVALID;
+    };
+    let directory = Path::new(directory).join("plugins");
+    catch_unwind(AssertUnwindSafe(|| load(&directory))).unwrap_or(Status::PANICKED)
+}
+
+fn load(directory: &Path) -> Status {
+    if current().is_some() {
+        log(abi::LOG_ERROR, "already loaded in this process");
+        return Status::INVALID;
+    }
+    let engine = match engine() {
+        Ok(engine) => engine,
+        Err(reason) => {
+            log(
+                abi::LOG_ERROR,
+                &format!("cannot start the runtime: {reason}"),
+            );
+            return Status::INVALID;
+        }
+    };
+    let files = components(directory);
+    if files.len() > limits::GUESTS {
+        log(
+            abi::LOG_ERROR,
+            &format!(
+                "{} guests exceed the limit of {}",
+                files.len(),
+                limits::GUESTS
+            ),
+        );
+        return Status::INVALID;
+    }
+    if !files.is_empty() {
+        clock::start(engine.clone(), activity);
+    }
+    *LOADING.lock() = Some(Loading {
+        bindings: Vec::new(),
+        commands: HashMap::new(),
+        current: 0,
+    });
+    let mut guests = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let kept = {
+            let mut loading = LOADING.lock();
+            let loading = loading.as_mut().expect("loading");
+            loading.current = 0;
+            loading.bindings.len()
+        };
+        match Guest::load(engine, index as u32, file) {
+            Ok(guest) => {
+                log(
+                    abi::LOG_INFO,
+                    &format!("loaded guest {} {}", guest.shared.id, guest.version),
+                );
+                guests.push(Some(guest));
+            }
+            Err(reason) => {
+                // 原生宿主那边的登记撤不回来，让它们指向一个不存在的 guest。
+                // Native registrations cannot be undone; point them at no guest.
+                let mut loading = LOADING.lock();
+                for binding in &mut loading.as_mut().expect("loading").bindings[kept..] {
+                    binding.guest = u32::MAX;
+                }
+                log(
+                    abi::LOG_ERROR,
+                    &format!("cannot load guest {}: {reason}", file.display()),
+                );
+                guests.push(None);
+            }
+        }
+    }
+    let loading = LOADING.lock().take().expect("loading");
+    let host = Box::new(Host {
+        guests: guests.into_boxed_slice(),
+        bindings: loading.bindings.into_boxed_slice(),
+    });
+    HOST.store(Box::into_raw(host), Ordering::Release);
+    Status::OK
+}
+
+fn registering<R>(
+    shared: &Shared,
+    count: usize,
+    register: impl FnOnce(&mut Loading) -> Result<R, i32>,
+) -> Result<R, i32> {
+    let mut loading = LOADING.lock();
+    let loading = loading.as_mut().ok_or(Status::NO_CONTEXT.0)?;
+    if loading.current + count > limits::REGISTRATIONS {
+        log(
+            abi::LOG_WARN,
+            &format!(
+                "guest {}: more than {} registrations",
+                shared.id,
+                limits::REGISTRATIONS
+            ),
+        );
+        return Err(Status::REFUSED.0);
+    }
+    let result = register(loading)?;
+    loading.current += count;
+    Ok(result)
+}
+
+fn status(status: Status) -> Result<(), i32> {
+    match status {
+        Status::OK => Ok(()),
+        Status(code) => Err(code),
+    }
+}
+
+/// 登记监听器。 / Register a listener.
+pub(crate) fn listen(
+    shared: &Shared,
+    kind: u16,
+    priority: u8,
+    flags: u8,
+    user: u64,
+) -> Result<(), i32> {
+    let listen = table()
+        .and_then(|table| table.listen)
+        .ok_or(Status::TOO_OLD.0)?;
+    if !convert::supported(kind) {
+        return Err(Status::UNAVAILABLE.0);
+    }
+    registering(shared, 1, |loading| {
+        let index = loading.bindings.len() as u64;
+        status(unsafe { listen(kind, priority, flags, Some(listener), index) })?;
+        loading.bindings.push(Binding {
+            guest: shared.index,
+            user,
+        });
+        Ok(())
+    })
+}
+
+/// 根命令名先到先得：别的 guest 已经登记过的名字拒绝并警告。
+/// Root command names are first come, first served; a name another guest holds is refused
+/// with a warning.
+fn claim(loading: &Loading, shared: &Shared, name: &str) -> Result<(), i32> {
+    match loading.commands.get(name) {
+        Some(owner) if *owner != shared.id => {
+            log(
+                abi::LOG_WARN,
+                &format!(
+                    "guest {}: command /{name} is already registered by guest {owner}",
+                    shared.id
+                ),
+            );
+            Err(Status::REFUSED.0)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 登记带原文参数的根命令。 / Register a root command with a raw argument.
+pub(crate) fn command(shared: &Shared, name: &str, level: u8, user: u64) -> Result<(), i32> {
+    let register = table()
+        .and_then(|table| table.command)
+        .ok_or(Status::TOO_OLD.0)?;
+    registering(shared, 1, |loading| {
+        claim(loading, shared, name)?;
+        let index = loading.bindings.len() as u64;
+        status(unsafe { register(abi::Str::borrowed(name), level, Some(raw_command), index) })?;
+        loading.bindings.push(Binding {
+            guest: shared.index,
+            user,
+        });
+        loading.commands.insert(name.to_owned(), shared.id.clone());
+        Ok(())
+    })
+}
+
+/// 登记一棵命令树。 / Register one command tree.
+pub(crate) fn command_tree(
+    shared: &Shared,
+    scope: u8,
+    nodes: &[wit::CommandTreeNode],
+) -> Result<(), i32> {
+    let register = table()
+        .and_then(|table| table.command_tree)
+        .ok_or(Status::TOO_OLD.0)?;
+    let callbacks = nodes
+        .iter()
+        .map(|node| usize::from(node.execute.is_some()) + usize::from(node.suggest.is_some()))
+        .sum();
+    registering(shared, callbacks, |loading| {
+        if let Some(root) = nodes.first() {
+            claim(loading, shared, &root.name)?;
+        }
+        let kept = loading.bindings.len();
+        let mut bind = |user: Option<u64>| {
+            user.map_or(0, |user| {
+                loading.bindings.push(Binding {
+                    guest: shared.index,
+                    user,
+                });
+                (loading.bindings.len() - 1) as u64
+            })
+        };
+        let native: Vec<abi::CommandTreeNode> = nodes
+            .iter()
+            .map(|node| abi::CommandTreeNode {
+                parent: node.parent,
+                name: abi::Str::borrowed(&node.name),
+                kind: node.kind,
+                level: node.level,
+                flags: node.flags,
+                min: node.min,
+                max: node.max,
+                execute: node.execute.map(|_| parsed_command as abi::ParsedCommandFn),
+                suggest: node.suggest.map(|_| suggestion as abi::SuggestionFn),
+                user: bind(node.execute),
+                suggest_user: bind(node.suggest),
+            })
+            .collect();
+        if let Err(code) = status(unsafe { register(scope, native.as_ptr(), native.len()) }) {
+            loading.bindings.truncate(kept);
+            return Err(code);
+        }
+        if let Some(root) = nodes.first() {
+            loading
+                .commands
+                .insert(root.name.clone(), shared.id.clone());
+        }
+        Ok(())
+    })
+}
+
+/// 停用一个 guest：记日志，交回它的加载票。之后它的回调都被跳过。
+/// Disable a guest: log it and hand back its chunk tickets; its callbacks are skipped from
+/// now on.
+fn fail(guest: &Guest, reason: &str) {
+    if !guest.shared.disable(reason) {
+        return;
+    }
+    log(
+        abi::LOG_ERROR,
+        &format!("guest {} disabled: {reason}", guest.shared.id),
+    );
+    release_tickets(guest);
+}
+
+fn release_tickets(guest: &Guest) {
+    let tickets = std::mem::take(&mut *guest.shared.tickets.lock());
+    if let Some(release) = table().and_then(|table| table.release_chunk_ticket) {
+        for ticket in tickets {
+            // 当前线程交不回的票留给原生宿主在停用 `wasm_host` 时回收。
+            // Tickets this thread cannot release are reclaimed when `wasm_host` stops.
+            unsafe { release(ticket) };
+        }
+    }
+}
+
+/// 借一个实例；借不到时按原因记日志或停用 guest。
+/// Borrow an instance, logging or disabling the guest when that fails.
+fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
+    if guest.shared.disabled() {
+        return None;
+    }
+    let engine = ENGINE.get()?;
+    match guest.acquire(engine) {
+        Ok(lease) => Some(lease),
+        Err(Skip::Busy) => {
+            if guest.shared.skip_log_due(false) {
+                let stats = guest.stats();
+                log(
+                    abi::LOG_WARN,
+                    &format!(
+                        "guest {}: no instance became free within {} ms, callback skipped \
+                         ({} skipped so far)",
+                        guest.shared.id,
+                        limits::ACQUIRE_WAIT.as_millis(),
+                        stats.timeouts
+                    ),
+                );
+            }
+            None
+        }
+        Err(Skip::Nested) => {
+            if guest.shared.skip_log_due(true) {
+                let stats = guest.stats();
+                log(
+                    abi::LOG_DEBUG,
+                    &format!(
+                        "guest {}: no free instance for a nested callback, skipped \
+                         ({} skipped so far)",
+                        guest.shared.id, stats.nested_skips
+                    ),
+                );
+            }
+            None
+        }
+        Err(Skip::Failed(reason)) => {
+            fail(guest, &format!("a new instance {reason}"));
+            None
+        }
+    }
+}
+
+/// 在借到的实例上跑一个返回状态码的导出；非零、trap 和超时都停用这个 guest。
+/// Run a status-returning export on a borrowed instance; a nonzero status, a trap or a
+/// timeout disables the guest.
+fn run(
+    guest: &'static Guest,
+    what: &str,
+    budget_ms: u64,
+    call: impl FnOnce(&wit::Plugin, &mut wasmtime::Store<crate::state::State>) -> wasmtime::Result<i32>,
+) {
+    let Some(mut lease) = lease(guest) else {
+        return;
+    };
+    match guest::call(lease.instance(), budget_ms, call) {
+        Ok(0) => {}
+        Ok(code) => fail(guest, &format!("{what} returned {code}")),
+        Err(reason) => fail(guest, &format!("{what} {reason}")),
+    }
+}
+
+fn bound(user: u64) -> Option<(&'static Guest, u64)> {
+    let host = current()?;
+    let binding = host.bindings.get(usize::try_from(user).ok()?)?;
+    let guest = host.guests.get(binding.guest as usize)?.as_ref()?;
+    Some((guest, binding.user))
+}
+
+/// 在一个实例上各跑一次 `enable`。 / Run `enable` once, on one instance.
+pub(crate) unsafe extern "C" fn on_enable() -> Status {
+    guarded("on_enable", || {
+        for guest in guests() {
+            run(
+                guest,
+                "enable",
+                limits::LIFECYCLE_BUDGET_MS,
+                |exports, store| exports.call_enable(store),
+            );
+        }
+    })
+}
+
+/// 在一个实例上各跑一次 `disable`，然后丢掉全部实例。
+/// Run `disable` once, on one instance, then drop every instance.
+pub(crate) unsafe extern "C" fn on_disable() -> Status {
+    guarded("on_disable", || {
+        for guest in guests() {
+            run(
+                guest,
+                "disable",
+                limits::LIFECYCLE_BUDGET_MS,
+                |exports, store| exports.call_disable(store),
+            );
+            release_tickets(guest);
+        }
+        let host = HOST.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        // 结构本身留着不释放：别的线程上晚到的回调可能还拿着它。
+        // The record itself stays allocated: a late callback elsewhere may still hold it.
+        if let Some(host) = unsafe { host.as_ref() } {
+            for guest in host.guests.iter().flatten() {
+                guest.clear();
+            }
+        }
+    })
+}
+
+/// 事件监听器。成功时采用 guest 返回的取消位并提交它的事件修改；出错时两样都丢掉，原生
+/// 宿主那边看到的是一个什么都没做、成功返回的监听器。
+///
+/// The event listener. On success the guest's cancelled bit is applied and its edits are
+/// committed; on failure both are dropped and the native host sees a listener that did
+/// nothing and succeeded.
+unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status {
+    guarded("an event listener", || {
+        let Some((guest, user)) = bound(user) else {
+            return;
+        };
+        if event.is_null() {
+            return;
+        }
+        let Some(mut lease) = lease(guest) else {
+            return;
+        };
+        let (kind, flags) = unsafe { ((*event).kind, (*event).flags) };
+        let instance = lease.instance();
+        instance.store.data_mut().edits = Edits::default();
+        let result = guest::call(instance, limits::CALL_BUDGET_MS, |exports, store| {
+            unsafe { convert::call(exports, store, event, user) }
+                .unwrap_or(Ok(i32::from(flags & abi::CANCELLED)))
+        });
+        let edits = std::mem::take(&mut instance.store.data_mut().edits);
+        let failure = match result {
+            Ok(code) if code == 0 || code == i32::from(abi::CANCELLED) => {
+                unsafe { (*event).flags = (flags & !abi::CANCELLED) | code as u16 };
+                None
+            }
+            Ok(code) if code < 0 => Some(format!("returned status {}", code.unsigned_abs())),
+            Ok(code) => Some(format!("returned undefined flags {code:#x}")),
+            Err(reason) => Some(reason),
+        };
+        settle(edits, failure.is_none());
+        if let Some(reason) = failure {
+            fail(guest, &format!("the listener of event {kind} {reason}"));
+        }
+    })
+}
+
+/// 提交或撤回一个监听器的事件修改。 / Commit or undo one listener's event edits.
+fn settle(edits: Edits, commit: bool) {
+    let Some(table) = table() else {
+        return;
+    };
+    if commit {
+        if let (Some(cells), Some(write)) = (edits.blocks, table.set_event_blocks) {
+            unsafe { write(cells.as_ptr(), cells.len() as u32) };
+        }
+        return;
+    }
+    if let (Some(amount), Some(write)) = (edits.amount, table.set_event_amount) {
+        unsafe { write(amount) };
+    }
+    if let (Some(items), Some(write)) = (edits.items, table.set_event_items) {
+        unsafe { write(items.as_ptr(), items.len() as u32) };
+    }
+}
+
+unsafe extern "C" fn raw_command(sender: abi::Handle, arguments: abi::Str, user: u64) -> Status {
+    guarded("a command", || {
+        let Some((guest, user)) = bound(user) else {
+            return;
+        };
+        let Some(arguments) = (unsafe { arguments.as_str() }) else {
+            return;
+        };
+        run(
+            guest,
+            "on-command",
+            limits::CALL_BUDGET_MS,
+            |exports, store| exports.call_on_command(store, sender, arguments, user),
+        );
+    })
+}
+
+unsafe fn view<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() || len == 0 || len > isize::MAX as usize / size_of::<T>().max(1) {
+        return &[];
+    }
+    unsafe { core::slice::from_raw_parts(ptr, len) }
+}
+
+fn text(text: abi::Str) -> String {
+    unsafe { text.as_str() }.unwrap_or_default().to_owned()
+}
+
+unsafe fn arguments(arguments: abi::CommandArguments) -> Vec<wit::CommandArgument> {
+    unsafe { view(arguments.ptr, arguments.len) }
+        .iter()
+        .map(|argument| wit::CommandArgument {
+            name: text(argument.name),
+            kind: argument.kind,
+            integer: argument.integer,
+            number: argument.number,
+            text: text(argument.text),
+            location: wit::Location {
+                dimension: argument.location.dimension,
+                x: argument.location.x,
+                y: argument.location.y,
+                z: argument.location.z,
+            },
+            targets: unsafe { view(argument.targets, argument.target_count) }
+                .iter()
+                .map(|target| wit::CommandTarget {
+                    handle: target.handle,
+                    dimension: target.dimension,
+                    flags: target.flags,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+unsafe extern "C" fn parsed_command(
+    sender: abi::Handle,
+    parsed: abi::CommandArguments,
+    user: u64,
+) -> Status {
+    guarded("a command", || {
+        let Some((guest, user)) = bound(user) else {
+            return;
+        };
+        let parsed = unsafe { arguments(parsed) };
+        run(
+            guest,
+            "on-parsed-command",
+            limits::CALL_BUDGET_MS,
+            |exports, store| exports.call_on_parsed_command(store, sender, &parsed, user),
+        );
+    })
+}
+
+unsafe extern "C" fn suggestion(
+    request: *const abi::SuggestionRequest,
+    add: abi::SuggestionAddFn,
+    output: *mut u8,
+    user: u64,
+) -> Status {
+    guarded("a suggestion", || {
+        let Some((guest, user)) = bound(user) else {
+            return;
+        };
+        let Some(request) = (unsafe { request.as_ref() }) else {
+            return;
+        };
+        let request = wit::SuggestionRequest {
+            player: text(request.player),
+            uuid: wit::Uuid {
+                high: request.uuid.high,
+                low: request.uuid.low,
+            },
+            level: request.level,
+            input: text(request.input),
+            cursor: request.cursor,
+            remaining: text(request.remaining),
+            arguments: unsafe { arguments(request.arguments) },
+        };
+        let Some(mut lease) = lease(guest) else {
+            return;
+        };
+        let instance = lease.instance();
+        instance.store.data_mut().suggest = Some(SuggestOut { add, output });
+        let result = guest::call(instance, limits::CALL_BUDGET_MS, |exports, store| {
+            exports.call_on_suggestion(store, &request, user)
+        });
+        instance.store.data_mut().suggest = None;
+        match result {
+            Ok(0) => {}
+            Ok(code) => fail(guest, &format!("on-suggestion returned {code}")),
+            Err(reason) => fail(guest, &format!("on-suggestion {reason}")),
+        }
+    })
+}
+
+fn scheduled(token: u64) -> Option<(&'static Guest, u64)> {
+    let guest = current()?.guests.get(token_guest(token))?.as_ref()?;
+    let user = guest.shared.tasks.lock().take(token)?;
+    Some((guest, user))
+}
+
+/// 到期的任务。 / A due task.
+pub(crate) unsafe extern "C" fn task(player: abi::Handle, token: u64) -> Status {
+    guarded("a task", || {
+        if let Some((guest, user)) = scheduled(token) {
+            run(
+                guest,
+                "on-task",
+                limits::CALL_BUDGET_MS,
+                |exports, store| exports.call_on_task(store, player, user),
+            );
+        }
+    })
+}
+
+/// 目标已经消失的任务。 / A task whose target is gone.
+pub(crate) unsafe extern "C" fn retired(_: abi::Handle, token: u64) -> Status {
+    guarded("a retired task", || {
+        if let Some((guest, user)) = scheduled(token) {
+            run(
+                guest,
+                "on-retired",
+                limits::CALL_BUDGET_MS,
+                |exports, store| exports.call_on_retired(store, user),
+            );
+        }
+    })
+}

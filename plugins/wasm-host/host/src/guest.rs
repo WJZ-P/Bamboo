@@ -1,0 +1,488 @@
+//! 一个 guest：编译好的组件、它的实例池和取实例的规则。
+//! One guest: its compiled component, instance pool and the rules for borrowing an instance.
+use crate::{
+    clock, limits,
+    state::{Phase, Shared, State},
+    wasi, wit,
+};
+use parking_lot::{Mutex, MutexGuard};
+use serde::Deserialize;
+use std::{
+    cell::Cell,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+use wasmtime::{
+    Engine, Store, Trap,
+    component::{Component, HasSelf, Linker},
+};
+
+/// 一个实例：自己的线性内存和宿主状态。 / One instance with its own memory and host state.
+pub(crate) struct Instance {
+    pub store: Store<State>,
+    pub exports: wit::Plugin,
+}
+
+/// 池里的一个位置。按缓存行对齐，各线程主要只碰自己的那一个。
+/// One pool position, cache-line aligned since each thread mostly touches its own.
+#[repr(align(128))]
+#[derive(Default)]
+pub(crate) struct Slot {
+    instance: Mutex<Option<Box<Instance>>>,
+    running: AtomicBool,
+    calls: AtomicU64,
+    other_slot: AtomicU64,
+    waited: AtomicU64,
+    wait_nanos: AtomicU64,
+    wait_max: AtomicU64,
+    timeouts: AtomicU64,
+    nested_skips: AtomicU64,
+}
+
+/// 取实例的累计数字。 / Totals of instance borrowing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PoolStats {
+    /// 池的大小。 / Pool size.
+    pub slots: usize,
+    /// 已经创建的实例数。 / Instances created so far.
+    pub live: usize,
+    /// 借到实例的次数。 / Successful borrows.
+    pub calls: u64,
+    /// 其中没借到本线程固定的位置、借了别的空位的次数。 / Borrows served by another free slot.
+    pub other_slot: u64,
+    /// 其中等过的次数。 / Borrows that had to wait.
+    pub waited: u64,
+    /// 等待的总纳秒数。 / Total nanoseconds waited.
+    pub wait_nanos: u64,
+    /// 单次等待的最大纳秒数。 / Longest single wait in nanoseconds.
+    pub wait_max_nanos: u64,
+    /// 等满时限仍没借到、跳过的顶层回调数。 / Top-level callbacks skipped after the full wait.
+    pub timeouts: u64,
+    /// 没有空闲实例而跳过的嵌套回调数。 / Nested callbacks skipped for lack of a free instance.
+    pub nested_skips: u64,
+}
+
+thread_local! {
+    static HOME: Cell<usize> = const { Cell::new(usize::MAX) };
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+static NEXT_HOME: AtomicUsize = AtomicUsize::new(0);
+/// 池外正在跑的生命周期调用数，让时钟保持清醒。 / Lifecycle calls outside pools, keeping the clock awake.
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// 是否有不在池里的调用正在跑。 / Whether a call outside the pools is running.
+pub(crate) fn busy() -> bool {
+    BUSY.load(Ordering::SeqCst) > 0
+}
+
+fn home() -> usize {
+    HOME.with(|home| {
+        if home.get() == usize::MAX {
+            home.set(NEXT_HOME.fetch_add(1, Ordering::Relaxed));
+        }
+        home.get()
+    })
+}
+
+/// 清单，guest 的 `manifest` 导出返回的 TOML。 / The manifest returned by a guest's `manifest` export.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Manifest {
+    pub id: String,
+    pub version: String,
+    pub abi: String,
+    #[serde(default)]
+    pub instances: Instances,
+}
+
+/// 实例的组织方式。 / How instances are arranged.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Instances {
+    /// 每个线程尽量用自己的实例。 / Threads use their own instance where possible.
+    #[default]
+    Pooled,
+    /// 只有一个实例。 / Exactly one instance.
+    Single,
+}
+
+impl Manifest {
+    /// 解析并核对清单。`stem` 是 `.wasm` 的文件名。
+    /// Parse and check a manifest; `stem` is the `.wasm` file name.
+    pub(crate) fn parse(text: &str, stem: &str) -> Result<Self, String> {
+        let manifest: Self = toml::from_str(text).map_err(|e| format!("invalid manifest: {e}"))?;
+        if manifest.id != stem {
+            return Err(format!(
+                "manifest id {:?} does not match the file name {stem:?}",
+                manifest.id
+            ));
+        }
+        if manifest.version.is_empty() || manifest.version.len() > 64 {
+            return Err("manifest version must be 1 to 64 bytes".into());
+        }
+        let supported = manifest
+            .abi
+            .split_once('.')
+            .and_then(|(major, minor)| {
+                Some((major.parse::<u16>().ok()?, minor.parse::<u16>().ok()?))
+            })
+            .is_some_and(|(major, minor)| major == 1 && minor <= 2);
+        if !supported {
+            return Err(format!(
+                "manifest abi {:?} is not supported by contract 1.2",
+                manifest.abi
+            ));
+        }
+        Ok(manifest)
+    }
+}
+
+/// guest 的 id：小写字母、数字和下划线。 / Guest ids use lowercase letters, digits and underscores.
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
+/// 一个装好的 guest。 / A loaded guest.
+pub(crate) struct Guest {
+    pub shared: Arc<Shared>,
+    pub version: String,
+    pub instances: Instances,
+    config: String,
+    pre: wit::PluginPre<State>,
+    slots: Box<[Slot]>,
+}
+
+/// 缺省的池大小：逻辑核数加一（各岛线程加主控）。
+/// Default pool size: logical cores plus one, for the island threads and the coordinator.
+fn pool_size() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get() + 1)
+}
+
+fn describe(error: &wasmtime::Error, budget_ms: u64) -> String {
+    match error.downcast_ref::<Trap>() {
+        Some(Trap::Interrupt) => format!("interrupted after exceeding its {budget_ms} ms budget"),
+        Some(trap) => format!("trapped: {trap}"),
+        None => format!("failed: {}", error.root_cause()),
+    }
+}
+
+impl Guest {
+    /// 编译一个组件，读清单，在第一个实例上跑 `load`。失败时返回原因，不留下任何登记。
+    /// Compile a component, read its manifest and run `load` on the first instance. A
+    /// failure returns its reason and leaves no registration behind.
+    pub(crate) fn load(engine: &Engine, index: u32, path: &Path) -> Result<Self, String> {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| valid_id(stem))
+            .ok_or("the file name must use lowercase letters, digits and underscores")?;
+        let size = path.metadata().map_err(|e| e.to_string())?.len();
+        if size > limits::COMPONENT_BYTES {
+            return Err(format!(
+                "{size} bytes exceeds the {} byte limit",
+                limits::COMPONENT_BYTES
+            ));
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let component = Component::new(engine, &bytes).map_err(|e| format!("{e:#}"))?;
+        let mut linker = Linker::<State>::new(engine);
+        wit::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)
+            .and_then(|()| wasi::define(&mut linker, &component, engine))
+            .map_err(|e| format!("{e:#}"))?;
+        let pre = linker
+            .instantiate_pre(&component)
+            .and_then(wit::PluginPre::new)
+            .map_err(|e| format!("{e:#}"))?;
+        let config_path = path.with_extension("toml");
+        let config = match config_path.metadata() {
+            Ok(meta) if meta.len() > limits::CONFIG_BYTES => {
+                return Err(format!(
+                    "{} exceeds the {} byte limit",
+                    config_path.display(),
+                    limits::CONFIG_BYTES
+                ));
+            }
+            Ok(_) => std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+
+        let shared = Arc::new(Shared::new(index, stem.to_owned()));
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        clock::entering();
+        let first = (|| {
+            let mut instance = instantiate(engine, &pre, &shared, Phase::Manifest)?;
+            let manifest = call(
+                &mut instance,
+                limits::LIFECYCLE_BUDGET_MS,
+                |exports, store| exports.call_manifest(store),
+            )?;
+            let manifest = Manifest::parse(&manifest, stem)?;
+            instance.store.data_mut().phase = Phase::Load;
+            let status = call(
+                &mut instance,
+                limits::LIFECYCLE_BUDGET_MS,
+                |exports, store| exports.call_load(store, &config),
+            )?;
+            if status != 0 {
+                return Err(format!("load returned {status}"));
+            }
+            instance.store.data_mut().phase = Phase::Run;
+            Ok((manifest, instance))
+        })();
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+        let (manifest, instance) = first?;
+
+        let count = match manifest.instances {
+            Instances::Single => 1,
+            Instances::Pooled => pool_size(),
+        };
+        let slots: Box<[Slot]> = (0..count).map(|_| Slot::default()).collect();
+        // 第一个实例放在装载线程自己的位置上。 / The first instance takes the loading thread's slot.
+        *slots[home() % count].instance.lock() = Some(instance);
+        Ok(Self {
+            shared,
+            version: manifest.version,
+            instances: manifest.instances,
+            config,
+            pre,
+            slots,
+        })
+    }
+
+    /// 借一个实例。顶层调用先试本线程固定的位置，忙就找别的空位，都忙就限时等自己的位置，
+    /// 等不到返回 `None`。嵌套调用（本线程已经在某个 guest 里）只找空位，从不等待。借到的
+    /// 位置里还没有实例时就地创建并重放 `load`。
+    ///
+    /// Borrow an instance. A top-level call tries this thread's own slot, then any free
+    /// slot, then waits a bounded time for its own; `None` when that times out. A nested
+    /// call (this thread is already inside a guest) only takes free slots and never waits.
+    /// An empty slot gets its instance created and `load` replayed on the spot.
+    pub(crate) fn acquire(&self, engine: &Engine) -> Result<Lease<'_>, Skip> {
+        let count = self.slots.len();
+        let home = home() % count;
+        let depth = DEPTH.get();
+        if depth >= limits::GUEST_DEPTH {
+            self.slots[home]
+                .nested_skips
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(Skip::Nested);
+        }
+        let mut taken = self.slots[home]
+            .instance
+            .try_lock()
+            .map(|guard| (home, guard));
+        if taken.is_none() {
+            taken = (1..count).find_map(|step| {
+                let at = (home + step) % count;
+                self.slots[at].instance.try_lock().map(|guard| (at, guard))
+            });
+            if taken.is_some() {
+                self.slots[home].other_slot.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if taken.is_none() {
+            if depth > 0 {
+                self.slots[home]
+                    .nested_skips
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(Skip::Nested);
+            }
+            let started = Instant::now();
+            let guard = self.slots[home].instance.try_lock_for(limits::ACQUIRE_WAIT);
+            let nanos = started.elapsed().as_nanos() as u64;
+            let slot = &self.slots[home];
+            slot.wait_nanos.fetch_add(nanos, Ordering::Relaxed);
+            slot.wait_max.fetch_max(nanos, Ordering::Relaxed);
+            match guard {
+                Some(guard) => {
+                    slot.waited.fetch_add(1, Ordering::Relaxed);
+                    taken = Some((home, guard));
+                }
+                None => {
+                    slot.timeouts.fetch_add(1, Ordering::Relaxed);
+                    return Err(Skip::Busy);
+                }
+            }
+        }
+        let (at, guard) = taken.expect("a slot was taken");
+        let slot = &self.slots[at];
+        // 只有持有这把锁的线程写这个计数。 / Only the lock holder writes this counter.
+        slot.calls
+            .store(slot.calls.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+        slot.running.store(true, Ordering::SeqCst);
+        clock::entering();
+        DEPTH.set(depth + 1);
+        let mut lease = Lease { slot, guard };
+        if lease.guard.is_none() {
+            match self.replay(engine) {
+                Ok(instance) => *lease.guard = Some(instance),
+                Err(reason) => return Err(Skip::Failed(reason)),
+            }
+        }
+        Ok(lease)
+    }
+
+    fn replay(&self, engine: &Engine) -> Result<Box<Instance>, String> {
+        let mut instance = instantiate(engine, &self.pre, &self.shared, Phase::Replay)?;
+        let status = call(
+            &mut instance,
+            limits::LIFECYCLE_BUDGET_MS,
+            |exports, store| exports.call_load(store, &self.config),
+        )?;
+        if status != 0 {
+            return Err(format!("load returned {status} on a later instance"));
+        }
+        instance.store.data_mut().phase = Phase::Run;
+        Ok(instance)
+    }
+
+    /// 是否有实例正在运行。 / Whether any instance is running.
+    pub(crate) fn running(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| slot.running.load(Ordering::SeqCst))
+    }
+
+    /// 累计调用数，给时钟判断是否空闲。 / Total calls, for the clock's idle check.
+    pub(crate) fn calls(&self) -> u64 {
+        self.slots
+            .iter()
+            .map(|slot| slot.calls.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// 取实例的累计数字。 / Totals of instance borrowing.
+    pub(crate) fn stats(&self) -> PoolStats {
+        let mut stats = PoolStats {
+            slots: self.slots.len(),
+            ..PoolStats::default()
+        };
+        for slot in &self.slots {
+            // 正在运行的位置一定有实例；空闲的看一眼。 / A running slot has an instance; peek at idle ones.
+            let live = match slot.instance.try_lock() {
+                Some(guard) => guard.is_some(),
+                None => true,
+            };
+            stats.live += usize::from(live);
+            stats.calls += slot.calls.load(Ordering::Relaxed);
+            stats.other_slot += slot.other_slot.load(Ordering::Relaxed);
+            stats.waited += slot.waited.load(Ordering::Relaxed);
+            stats.wait_nanos += slot.wait_nanos.load(Ordering::Relaxed);
+            stats.wait_max_nanos = stats
+                .wait_max_nanos
+                .max(slot.wait_max.load(Ordering::Relaxed));
+            stats.timeouts += slot.timeouts.load(Ordering::Relaxed);
+            stats.nested_skips += slot.nested_skips.load(Ordering::Relaxed);
+        }
+        stats
+    }
+
+    /// 丢掉全部实例，等正在跑的回调结束。 / Drop every instance, waiting for running callbacks.
+    pub(crate) fn clear(&self) {
+        for slot in &self.slots {
+            slot.instance.lock().take();
+        }
+    }
+}
+
+/// 没借到实例的原因。 / Why no instance was borrowed.
+pub(crate) enum Skip {
+    /// 顶层调用等满了时限。 / A top-level call waited out its limit.
+    Busy,
+    /// 嵌套调用没有空闲实例，或者嵌套太深。 / A nested call found no free instance or nests too deep.
+    Nested,
+    /// 新实例创建或重放 `load` 失败。 / Creating an instance or replaying `load` failed.
+    Failed(String),
+}
+
+fn instantiate(
+    engine: &Engine,
+    pre: &wit::PluginPre<State>,
+    shared: &Arc<Shared>,
+    phase: Phase,
+) -> Result<Box<Instance>, String> {
+    let mut store = Store::new(engine, State::new(shared.clone(), phase));
+    store.limiter(|state| &mut state.limits);
+    store.epoch_deadline_callback(|mut context| Ok(context.data_mut().meter.tick()));
+    store.data_mut().meter.begin(limits::LIFECYCLE_BUDGET_MS);
+    store.set_epoch_deadline(1);
+    let exports = pre
+        .instantiate(&mut store)
+        .map_err(|e| describe(&e, limits::LIFECYCLE_BUDGET_MS))?;
+    Ok(Box::new(Instance { store, exports }))
+}
+
+/// 在一个实例上跑一次导出，带预算。 / Run one export on an instance under a budget.
+pub(crate) fn call<R>(
+    instance: &mut Instance,
+    budget_ms: u64,
+    run: impl FnOnce(&wit::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
+) -> Result<R, String> {
+    instance.store.data_mut().meter.begin(budget_ms);
+    instance.store.set_epoch_deadline(1);
+    run(&instance.exports, &mut instance.store).map_err(|e| describe(&e, budget_ms))
+}
+
+/// 借出的实例；离开作用域时归还。 / A borrowed instance, returned when it leaves scope.
+pub(crate) struct Lease<'a> {
+    slot: &'a Slot,
+    guard: MutexGuard<'a, Option<Box<Instance>>>,
+}
+
+impl Lease<'_> {
+    /// 借到的实例。 / The borrowed instance.
+    pub(crate) fn instance(&mut self) -> &mut Instance {
+        self.guard
+            .as_mut()
+            .expect("a lease always holds an instance")
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        self.slot.running.store(false, Ordering::Release);
+        DEPTH.set(DEPTH.get().saturating_sub(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifests_are_checked_against_the_file_name_and_contract() {
+        let text = "id = \"demo\"\nversion = \"1.0.0\"\nabi = \"1.2\"\ninstances = \"single\"\nname = \"x\"";
+        let manifest = Manifest::parse(text, "demo").unwrap();
+        assert_eq!(manifest.instances, Instances::Single);
+        assert!(Manifest::parse(text, "other").is_err());
+        let pooled = Manifest::parse("id = \"a\"\nversion = \"1\"\nabi = \"1.0\"", "a").unwrap();
+        assert_eq!(pooled.instances, Instances::Pooled);
+        for abi in ["1.3", "2.0", "1", "x.y"] {
+            let text = format!("id = \"a\"\nversion = \"1\"\nabi = \"{abi}\"");
+            assert!(Manifest::parse(&text, "a").is_err(), "{abi}");
+        }
+        assert!(
+            Manifest::parse(
+                "id = \"a\"\nversion = \"1\"\nabi = \"1.2\"\ninstances = \"many\"",
+                "a"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ids_use_the_native_alphabet() {
+        assert!(valid_id("spawn_guard2"));
+        for id in ["", "Guard", "a-b", "a/b", "a.b"] {
+            assert!(!valid_id(id), "{id}");
+        }
+    }
+}

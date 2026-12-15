@@ -1,0 +1,16 @@
+[package]
+name = "bamboo-wasm-host-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "End-to-end tests for the component plugin host."
+
+[dependencies]
+bamboo-plugin = { path = "../../../crates/bamboo-plugin" }
+bamboo-plugin-test = { path = "../../../crates/bamboo-plugin-test" }
+mc-bamboo-data = { path = "../../../crates/mc-bamboo-data" }
+mc-bamboo-plugin = { path = "../../../crates/mc-bamboo-plugin" }
+serde_json = "1"
+tempfile = "3"
