@@ -62,7 +62,7 @@ export const Button = styled.button<ButtonProps>`
   line-height: 1;
   text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.6);
   white-space: nowrap;
-  transition: transform ${({ theme }) => theme.motion.press} ease-out;
+
   ${focusRing}
 
   &:hover:not(:disabled) {
@@ -73,19 +73,21 @@ export const Button = styled.button<ButtonProps>`
     box-shadow:
       inset 2px 4px 0 0 rgba(0, 0, 0, 0.42),
       inset -2px -2px 0 0 rgba(255, 255, 255, 0.2);
-    transform: translateY(2px);
   }
 
   /* 不能点的按钮：面压暗、字变灰、去掉投影，和游戏里灰掉的按钮一样。 */
   &:disabled {
-    color: #b4b4ba;
+    color: #dedee4;
     text-shadow: none;
     cursor: not-allowed;
-    filter: saturate(0.3) brightness(0.6);
+    filter: saturate(0.3) brightness(0.76);
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    transition: none;
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform ${({ theme }) => theme.motion.press}ms ${({ theme }) => theme.motion.ease};
+
+    &:hover:not(:disabled) { transform: translateY(-2px); }
+    &:active:not(:disabled) { transform: translateY(2px); }
   }
 `;
 

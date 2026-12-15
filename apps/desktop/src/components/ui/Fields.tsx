@@ -5,6 +5,7 @@ import { Glyph } from "../../art/Pix";
 import { focusRing, textShadow } from "../../theme/mixins";
 
 const fieldBase = css`
+  min-width: 0;
   width: 100%;
   border: 2px solid ${({ theme }) => theme.color.fieldBorder};
   background: ${({ theme }) => theme.color.field};
@@ -36,6 +37,10 @@ export const TextInput = styled.input`
   ${fieldBase}
   height: 40px;
   padding: 0 10px;
+
+  &[inputmode="numeric"] {
+    text-align: right;
+  }
 `;
 
 export const TextArea = styled.textarea`
@@ -176,7 +181,7 @@ const Knob = styled.span<{ $on: boolean }>`
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.4),
     inset -2px -2px 0 0 rgba(0, 0, 0, 0.45);
   transform: translateX(${({ $on }) => ($on ? 24 : 0)}px);
-  transition: transform ${({ theme }) => theme.motion.quick} ${({ theme }) => theme.motion.ease};
+  transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -307,15 +312,11 @@ const Fill = styled.div`
   pointer-events: none;
 `;
 
-const TrackLabel = styled.div`
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 2px;
-  ${textShadow("rgba(0, 0, 0, 0.8)")}
-  pointer-events: none;
+const TrackLabel = styled.span`
+  flex: none;
+  min-width: 72px;
+  text-align: right;
+  ${textShadow()}
 `;
 
 const Thumb = styled.div`
@@ -345,12 +346,12 @@ interface SliderProps {
   max: number;
   step?: number;
   label: string;
-  /** 写在滑条正中的文字，比如「20 人」。 */
+  /** 滑条右侧的数值和单位。 / Value and unit beside the slider. */
   text: string;
   onChange: (value: number) => void;
 }
 
-/** 游戏选项里的那种滑块：整条是一个压暗的槽，数值写在正中，上面一个石头滑柄。 */
+/** 将读数放到轨道外，滑柄永远不会挡住数字。 / Keep the value clear of the thumb. */
 export function Slider({ value, min, max, step = 1, label, text, onChange }: SliderProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const ratio = Math.min(1, Math.max(0, (value - min) / (max - min)));
@@ -394,22 +395,24 @@ export function Slider({ value, min, max, step = 1, label, text, onChange }: Sli
   // 滑柄在槽里留出自己一半的宽度，两头不会探出去。
   const position = `calc(8px + (100% - 16px) * ${ratio})`;
   return (
-    <Track
-      ref={trackRef}
-      role="slider"
-      tabIndex={0}
-      aria-label={label}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={value}
-      aria-valuetext={text}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onKeyDown={handleKeyDown}
-    >
-      <Fill style={{ width: position }} />
-      <TrackLabel>{text}</TrackLabel>
-      <Thumb style={{ left: position }} />
-    </Track>
+    <>
+      <Track
+        ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        aria-valuetext={text}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onKeyDown={handleKeyDown}
+      >
+        <Fill style={{ width: position }} />
+        <Thumb style={{ left: position }} />
+      </Track>
+      <TrackLabel aria-hidden>{text}</TrackLabel>
+    </>
   );
 }

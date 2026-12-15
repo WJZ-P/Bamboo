@@ -4,10 +4,10 @@ import { Item, type ItemName } from "../../art/Pix";
 import { PAGES, type PageId, useNav } from "../../state/nav";
 import { useServer } from "../../state/ServerContext";
 import { useSettingsDraft } from "../../state/SettingsDraft";
-import { textShadow } from "../../theme/mixins";
+import { appear, textShadow } from "../../theme/mixins";
 
 const SLOT = 60;
-const STEP = 88;
+const STEP = 100;
 
 const Nav = styled.nav`
   position: relative;
@@ -17,7 +17,7 @@ const Nav = styled.nav`
   flex-direction: column;
   align-items: center;
   width: ${({ theme }) => theme.layout.hotbar}px;
-  padding: 18px 0 12px;
+  padding: 22px 0 12px;
 `;
 
 const Track = styled.div`
@@ -39,8 +39,8 @@ const Selector = styled.div`
     0 0 0 2px ${({ theme }) => theme.color.ink},
     inset 0 0 0 2px ${({ theme }) => theme.color.ink};
   pointer-events: none;
-  transition: transform ${({ theme }) => theme.motion.quick} ${({ theme }) => theme.motion.ease};
-  will-change: transform;
+  transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
+
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -61,7 +61,7 @@ const Entry = styled.button`
   ${textShadow("rgba(0, 0, 0, 0.9)")}
 
   &[aria-current="page"] {
-    color: #ffffff;
+    color: ${({ theme }) => theme.color.green};
   }
 
   &:focus-visible {
@@ -83,14 +83,22 @@ const Cell = styled.span`
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.28),
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.1),
     inset 4px 4px 0 0 rgba(0, 0, 0, 0.35);
-  transition: transform ${({ theme }) => theme.motion.press} ease-out;
+  @media (prefers-reduced-motion: no-preference) {
+    & > svg {
+      transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
+    }
+
+    ${Entry}:hover & > svg { transform: translateY(-2px); }
+    ${Entry}:active & > svg { transform: translateY(2px); }
+  }
 
   ${Entry}:hover & {
     background: rgba(40, 42, 54, 0.72);
   }
 
-  ${Entry}:active & {
-    transform: translateY(2px);
+  ${Entry}[aria-current] & {
+    background-color: rgba(43, 80, 28, 0.86);
+    background-image: var(--tex-grain);
   }
 
   ${Entry}:focus-visible & {
@@ -102,6 +110,7 @@ const Cell = styled.span`
 /** 格子右下角的数字，像物品的堆叠数。 */
 const Count = styled.span`
   position: absolute;
+  ${appear}
   right: 3px;
   bottom: -1px;
   color: #ffffff;
@@ -113,6 +122,7 @@ const Count = styled.span`
 /** 格子右上角的金色方点：设置页有改了还没保存的项。 */
 const Unsaved = styled.span`
   position: absolute;
+  ${appear}
   top: 4px;
   right: 4px;
   width: 8px;
@@ -124,26 +134,19 @@ const Unsaved = styled.span`
 /** 左上角的数字键提示。 */
 const Key = styled.span`
   position: absolute;
-  top: 2px;
-  left: 5px;
-  color: rgba(255, 255, 255, 0.45);
+  top: 0;
+  left: 0;
+  padding: 2px 4px;
+  color: #e0e4df;
+  background: rgba(0, 0, 0, 0.8);
   font-size: ${({ theme }) => theme.font.tiny};
   line-height: 1;
   text-shadow: none;
 `;
 
 const Label = styled.span`
-  margin-top: 6px;
+  margin-top: 8px;
   line-height: 20px;
-`;
-
-const Footer = styled.div`
-  margin-top: auto;
-  color: ${({ theme }) => theme.color.textDim};
-  font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 16px;
-  text-align: center;
-  ${textShadow("rgba(0, 0, 0, 0.9)")}
 `;
 
 const ICONS: Record<PageId, ItemName | "head" | "grass"> = {
@@ -180,7 +183,7 @@ export function Hotbar() {
             <Cell>
               <Key aria-hidden>{position + 1}</Key>
               <Item name={ICONS[id]} scale={3} />
-              {id === "players" && online > 0 && <Count aria-label={`${online} 人在线`}>{online}</Count>}
+              {id === "players" && page !== "overview" && page !== "players" && online > 0 && <Count aria-label={`${online} 人在线`}>{online}</Count>}
               {id === "settings" && unsaved > 0 && (
                 <Unsaved role="img" aria-label={`${unsaved} 项设置还没保存`} title={`${unsaved} 项设置还没保存`} />
               )}
@@ -189,11 +192,6 @@ export function Hotbar() {
           </Entry>
         ))}
       </Track>
-      <Footer>
-        MC {snapshot?.gameVersion ?? "-"}
-        <br />
-        协议 {snapshot?.protocolVersion ?? "-"}
-      </Footer>
     </Nav>
   );
 }

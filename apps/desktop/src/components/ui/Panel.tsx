@@ -11,7 +11,7 @@ export const Panel = styled.section`
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 14px 16px 16px;
+  padding: var(--gap) var(--inset) var(--inset);
 `;
 
 /** 面板里往下凹的一块，放日志、数据。 */
@@ -23,14 +23,15 @@ const Header = styled.header`
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
-  min-height: 32px;
-  margin-bottom: 10px;
+  gap: var(--gap);
+  min-height: var(--header);
+  margin-bottom: var(--gap);
 `;
 
 const Title = styled.h2`
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
+  white-space: nowrap;
   ${textShadow()}
 `;
 

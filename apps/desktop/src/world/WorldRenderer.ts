@@ -151,7 +151,6 @@ export class WorldRenderer {
     this.setUp();
     canvas.addEventListener("webglcontextlost", this.onContextLost);
     canvas.addEventListener("webglcontextrestored", this.onContextRestored);
-    this.frame = requestAnimationFrame(this.tick);
   }
 
   private setUp() {
@@ -277,7 +276,7 @@ export class WorldRenderer {
     // 画布按整数倍放大，多出来的一两个像素由容器裁掉。
     this.canvas.style.width = `${width * this.scale}px`;
     this.canvas.style.height = `${height * this.scale}px`;
-    this.dirty = true;
+    this.invalidate();
   }
 
   /** 0 是夜晚，1 是白天。`immediate` 为真时直接跳过去，不播过渡。 */
@@ -285,7 +284,7 @@ export class WorldRenderer {
     if (immediate || this.mode === "still") {
       this.day = this.dayFrom = this.dayTo = target;
       this.dayStart = -1;
-      this.dirty = true;
+      this.invalidate();
       return;
     }
     if (target === this.dayTo) {
@@ -305,13 +304,24 @@ export class WorldRenderer {
       this.day = this.dayFrom = this.dayTo;
       this.dayStart = -1;
     }
+    this.invalidate();
+  }
+
+  private invalidate() {
     this.dirty = true;
+    if (!this.disposed && !this.frame && !this.hidden && this.cssWidth && this.cssHeight) {
+      this.frame = requestAnimationFrame(this.tick);
+    }
   }
 
   setHidden(hidden: boolean) {
+    if (this.hidden === hidden) return;
     this.hidden = hidden;
-    if (!hidden) {
-      this.dirty = true;
+    if (hidden) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    } else {
+      this.invalidate();
     }
   }
 
@@ -355,18 +365,16 @@ export class WorldRenderer {
   }
 
   private readonly tick = (now: number) => {
-    if (this.disposed) {
+    this.frame = 0;
+    if (this.disposed || this.hidden || this.lost || !this.cssWidth || !this.cssHeight) {
       return;
     }
-    this.frame = requestAnimationFrame(this.tick);
     const sinceTick = now - this.lastTick;
     this.lastTick = now;
-    if (this.hidden || this.lost || this.cssWidth === 0) {
-      return;
-    }
     if (this.compiling) {
       try {
         if (!this.finishCompiling()) {
+          this.invalidate();
           return;
         }
       } catch (reason) {
@@ -377,8 +385,8 @@ export class WorldRenderer {
     }
 
     const transitioning = this.dayStart >= 0;
-    if (this.mode === "still" && !this.dirty && !transitioning) {
-      return;
+    if (this.mode !== "still") {
+      this.frame = requestAnimationFrame(this.tick);
     }
     // 留 3 毫秒余量：显示器的帧间隔本身会抖，卡着整数比较会无故跳帧。
     const elapsed = now - this.lastRender;

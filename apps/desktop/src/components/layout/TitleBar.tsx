@@ -3,9 +3,10 @@ import { useEffect, useState } from "react";
 import styled from "styled-components";
 
 import { Glyph, type GlyphName, Item } from "../../art/Pix";
+import { useNav } from "../../state/nav";
 import { usePref } from "../../state/prefs";
 import { type ServerPhase, useServer } from "../../state/ServerContext";
-import { textShadow } from "../../theme/mixins";
+import { appear, textShadow, truncate } from "../../theme/mixins";
 import { StatusLamp } from "../ui";
 
 const Bar = styled.header`
@@ -56,11 +57,16 @@ const Status = styled.div`
     inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.08);
   color: ${({ theme }) => theme.color.textDim};
+  min-width: 0;
   white-space: nowrap;
-  pointer-events: none;
+`;
+
+const Address = styled.span`
+  ${truncate}
 `;
 
 const Strong = styled.span`
+  ${appear}
   color: ${({ theme }) => theme.color.text};
 `;
 
@@ -142,6 +148,7 @@ const lampOf = (phase: ServerPhase) =>
 
 /** 自绘标题栏。`data-tauri-drag-region` 让这块区域可以拖动窗口。 */
 export function TitleBar() {
+  const { page } = useNav();
   const { snapshot, phase } = useServer();
   const [maximized, setMaximized] = useState(false);
   const [backdrop, setBackdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
@@ -178,7 +185,7 @@ export function TitleBar() {
       <Brand>
         <Item name="bamboo" scale={2} />
         <span>Bamboo</span>
-        <Sub>服务器控制台</Sub>
+        {snapshot && <Sub>{page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}</Sub>}
       </Brand>
       <Grow data-tauri-drag-region />
       <BackdropButton
@@ -190,16 +197,15 @@ export function TitleBar() {
       >
         <Glyph name={backdrop === "live" ? "pause" : "play"} />
       </BackdropButton>
-      <Status>
-        <StatusLamp $state={lampOf(phase)} />
-        <Strong>{PHASE_TEXT[phase]}</Strong>
-        {phase === "running" && snapshot?.address && <span>{snapshot.address}</span>}
-        {phase === "running" && (
-          <span>
-            {snapshot?.players.length ?? 0}/{snapshot?.maxPlayers ?? 0} 人
-          </span>
-        )}
-      </Status>
+      {page !== "overview" && snapshot && (
+        <Status>
+          <StatusLamp key={phase} $state={lampOf(phase)} />
+          <Strong>{PHASE_TEXT[phase]}</Strong>
+          {phase === "running" && snapshot.address && (
+            <Address title={`监听地址 ${snapshot.address}`}>{snapshot.address}</Address>
+          )}
+        </Status>
+      )}
       <WindowControls>
         {buttons.map(({ label, glyph, danger, run }) => (
           <WindowButton key={glyph} type="button" aria-label={label} title={label} $danger={danger} onClick={run}>

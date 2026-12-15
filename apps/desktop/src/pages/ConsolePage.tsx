@@ -8,9 +8,11 @@ import { CommandBar } from "../components/console/CommandBar";
 import { LogView } from "../components/console/LogView";
 import { Button, Panel, SearchBox, Split, Switch } from "../components/ui";
 import { formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
+import { useNav } from "../state/nav";
+import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
-import { enter, textShadow, wellSurface } from "../theme/mixins";
+import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
 import { theme } from "../theme/theme";
 
 type LevelFilter = "ALL" | "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR";
@@ -55,13 +57,13 @@ const Strip = styled.div`
   grid-template-columns: repeat(2, minmax(0, 1fr));
   /* 一行占满上栏高度，可以压到比内容矮。One row filling the pane, allowed to shrink. */
   grid-template-rows: minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--gap);
   ${enter(0)}
 `;
 
 const Card = styled(Panel)`
-  gap: 6px;
-  padding: 10px 14px 12px;
+  gap: 8px;
+  padding-bottom: var(--gap);
   overflow: hidden;
 `;
 
@@ -69,7 +71,7 @@ const CardHeader = styled.div`
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: var(--gap);
 `;
 
 const CardName = styled.span`
@@ -80,6 +82,7 @@ const CardName = styled.span`
 
 const CardValue = styled.span<{ $color: string }>`
   margin-left: auto;
+  text-align: right;
   color: ${({ $color }) => $color};
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
@@ -99,6 +102,7 @@ const AxisRow = styled.div`
 
 const Legend = styled.span`
   overflow: hidden;
+  color: ${({ theme }) => theme.color.textDim};
   text-overflow: ellipsis;
 `;
 
@@ -113,7 +117,7 @@ const Swatch = styled.span<{ $color: string }>`
 
 const LegendItem = styled.span`
   & + & {
-    margin-left: 14px;
+    margin-left: 12px;
   }
 `;
 
@@ -141,19 +145,16 @@ function MetricCard(props: {
       <CardHeader>
         <Item name={props.icon} />
         <CardName>{props.name}</CardName>
+        <Legend>近 60 秒</Legend>
         <CardValue $color={props.color}>{props.value}</CardValue>
       </CardHeader>
       <AxisRow>
         <Legend>{props.legend}</Legend>
-        <span>{props.scale}</span>
+        <span title="图表纵轴范围">0 – {props.scale}</span>
       </AxisRow>
       <ChartWell>
         <PixelChart series={props.series} max={props.max} grid={theme.chart.grid} />
       </ChartWell>
-      <AxisRow>
-        <span>60 秒前</span>
-        <span>现在</span>
-      </AxisRow>
     </Card>
   );
 }
@@ -190,13 +191,13 @@ function PerformanceStrip() {
       <MetricCard
         name="CPU"
         icon="chip"
-        value={latest ? formatPercent(latest.processCpu) : "--"}
+        value={latest ? formatPercent(latest.processCpu) : "等待采样"}
         color={theme.chart.cpu}
         legend={
           <>
             <LegendItem>
               <Swatch $color={theme.chart.cpu} />
-              Bamboo 进程
+              进程
             </LegendItem>
             <LegendItem>
               <Swatch $color={theme.chart.system} />
@@ -212,13 +213,13 @@ function PerformanceStrip() {
       <MetricCard
         name="内存"
         icon="memory"
-        value={latest ? formatBytes(latest.processMemory) : "--"}
+        value={latest ? formatBytes(latest.processMemory) : "等待采样"}
         color={theme.chart.memory}
         legend={
           <>
             <LegendItem>
               <Swatch $color={theme.chart.memory} />
-              Bamboo 工作集
+              工作集
             </LegendItem>
             <LegendItem>
               整机 {latest ? formatSystemMemory(latest.systemMemoryUsed, latest.systemMemoryTotal) : "--"}
@@ -237,53 +238,81 @@ function PerformanceStrip() {
 
 const LogPanel = styled(Panel)`
   flex: 1;
-  padding: 10px 12px 12px;
+  padding-bottom: var(--gap);
   ${enter(1)}
 `;
 
 const Toolbar = styled.div`
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--gap);
+  margin-bottom: var(--gap);
   container-type: inline-size;
 
-  /* 工具栏上的按钮和搜索框一样高。 */
-  & > button {
-    height: 36px;
-    padding: 0 12px 2px;
-  }
-
   & > button[aria-label] {
-    width: 36px;
-    padding: 0 0 2px;
+    width: var(--header);
+    height: var(--header);
+    padding: 0;
   }
 `;
 
-const Spacer = styled.div`
-  flex: 1;
-  min-width: 0;
+const Filters = styled.div`
+  ${wellSurface}
+  display: flex;
+  flex: none;
 `;
 
-/** 搜索框能伸缩：工具栏挤的时候它先让地方。 */
-const SearchSlot = styled.div`
-  flex: 1 1 140px;
-  max-width: 220px;
-`;
-
-/** 行数是锦上添花的信息，工具栏窄的时候不显示。 */
-const Count = styled.span`
+const Filter = styled.button`
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
   color: ${({ theme }) => theme.color.textDim};
   white-space: nowrap;
+  ${focusRing}
 
-  @container (max-width: 1040px) {
+  &:hover {
+    background: ${({ theme }) => theme.color.hover};
+    color: white;
+  }
+
+  &[aria-pressed="true"] {
+    background-color: ${({ theme }) => theme.color.bamboo.face};
+    background-image: var(--tex-bamboo);
+    background-size: 32px 32px;
+    box-shadow: inset 0 2px rgba(255, 255, 255, 0.3), inset 0 -4px rgba(0, 0, 0, 0.32);
+    color: white;
+    ${textShadow()}
+  }
+
+  @container (max-width: 880px) {
+    padding: 0 4px;
+  }
+`;
+
+const SearchSlot = styled.div`
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  margin-right: auto;
+`;
+
+const Count = styled.span`
+  flex: none;
+  min-width: 14ch;
+  color: ${({ theme }) => theme.color.textDim};
+  text-align: right;
+  white-space: nowrap;
+
+  @container (max-width: 900px) {
     display: none;
   }
 `;
 
 function LogConsole() {
+  const { phase } = useServer();
+  const { go } = useNav();
   const lines = useSyncExternalStore(logStore.subscribe, logStore.getSnapshot);
   const [filter, setFilter] = useState<LevelFilter>("ALL");
   const [search, setSearch] = useState("");
@@ -306,7 +335,11 @@ function LogConsole() {
   // The selected tier always stays, so its button does not vanish when the
   // lines scroll away.
   const shownFilters = useMemo(() => {
-    const present = new Set(lines.map((line) => line.level));
+    const present = new Set<LogLevel>();
+    for (const line of lines) {
+      present.add(line.level);
+      if (present.has("TRACE") && present.has("DEBUG")) break;
+    }
     return FILTERS.filter(
       ({ id, onlyWith }) =>
         id === filter || !onlyWith || onlyWith.some((level) => present.has(level)),
@@ -314,27 +347,37 @@ function LogConsole() {
   }, [lines, filter]);
 
   const filtered = filter !== "ALL" || query.length > 0;
+  const reset = () => {
+    setSearch("");
+    setFilter("ALL");
+    setFollowTail(true);
+  };
   return (
     <LogPanel>
       <Toolbar>
-        {shownFilters.map(({ id, label }) => (
-          <Button
-            key={id}
-            type="button"
-            $variant={id === filter ? "bamboo" : "stone"}
-            aria-pressed={id === filter}
-            onClick={() => setFilter(id)}
-          >
-            {label}
-          </Button>
-        ))}
+        <Filters role="group" aria-label="日志级别">
+          {shownFilters.map(({ id, label }) => (
+            <Filter key={id} type="button" aria-pressed={id === filter} onClick={() => setFilter(id)}>
+              {label}
+            </Filter>
+          ))}
+        </Filters>
         <SearchSlot>
           <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
         </SearchSlot>
-        <Spacer />
         <Count>{filtered ? `${visibleLines.length} / ${lines.length} 行` : `${lines.length} 行`}</Count>
         <Switch checked={followTail} label="跟随最新" onChange={setFollowTail} />
-        <Button type="button" $square aria-label="清空日志" title="清空界面上的日志" onClick={logStore.clear}>
+        <Button
+          type="button"
+          $square
+          aria-label="清空日志"
+          title="只清空界面，保留磁盘日志"
+          disabled={!lines.length}
+          onClick={() => {
+            logStore.clear();
+            reset();
+          }}
+        >
           <Glyph name="trash" />
         </Button>
       </Toolbar>
@@ -343,10 +386,20 @@ function LogConsole() {
         query={query}
         follow={followTail}
         onFollowChange={setFollowTail}
-        emptyText={
-          lines.length === 0
-            ? "还没有日志。启动服务器后，这里会显示运行记录。"
-            : "没有符合筛选条件的日志。"
+        empty={
+          filtered ? (
+            <>
+              没有匹配的日志
+              <Button type="button" $size="small" onClick={reset}>清除筛选</Button>
+            </>
+          ) : phase === "stopped" ? (
+            <>
+              启动服务器后可在这里查看日志、发送命令
+              <Button type="button" $size="small" onClick={() => go("overview")}>前往总览</Button>
+            </>
+          ) : phase === "starting"
+            ? "正在启动，等待服务器输出日志…"
+            : "等待新的日志，可在服务器目录的 logs/latest.log 查看历史记录。"
         }
       />
       <CommandBar />
@@ -359,7 +412,7 @@ export function ConsolePage() {
     <Split
       storageKey="bamboo.console.split"
       defaultRatio={0.3}
-      minTop={128}
+      minTop={144}
       minBottom={200}
       label="调整资源监控和控制台的高度"
       top={<PerformanceStrip />}

@@ -4,6 +4,7 @@ import styled from "styled-components";
 import { Glyph } from "../../art/Pix";
 import { readList, writeList } from "../../state/prefs";
 import { useServer } from "../../state/ServerContext";
+import { appear } from "../../theme/mixins";
 import { Button } from "../ui";
 
 /**
@@ -52,7 +53,7 @@ const Bar = styled.form`
   display: flex;
   flex: none;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: var(--gap);
 `;
 
 const Field = styled.label<{ $disabled: boolean }>`
@@ -90,6 +91,7 @@ const Input = styled.input`
 `;
 
 const Suggestions = styled.ul`
+  ${appear}
   position: absolute;
   bottom: 44px;
   left: 0;

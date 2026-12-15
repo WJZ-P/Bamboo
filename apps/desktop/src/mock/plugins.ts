@@ -143,10 +143,17 @@ export function pluginsView(
   serverDirectory: string,
   running: boolean,
   generation: number,
-  empty: boolean,
+  count: number,
 ): PluginsView {
   const directory = `${serverDirectory}/plugins`;
-  const list = empty ? [] : plugins(directory, running, generation);
+  const list = plugins(directory, running, generation);
+  if (count >= 0) {
+    const size = Math.min(500, Math.floor(count));
+    list.splice(size);
+    while (list.length < size) {
+      list.push(base(directory, `plugin-${list.length + 1}`, { state: running ? "enabled" : "ready" }));
+    }
+  }
   return {
     running,
     devRestart: running && list.some((plugin) => plugin.state === "enabled"),
