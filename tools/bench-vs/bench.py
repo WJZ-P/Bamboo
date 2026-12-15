@@ -1251,7 +1251,10 @@ METHOD = {
     "rounds": "at least 3 per server and scenario, run one at a time, server order rotated "
               "every round; the median and every round are reported",
     "tps": "client-side: 20 × (periodic set_time packets) / (sum of their arrival intervals), "
-           "over all bots in the window; Folia sends them per region",
+           "over all bots in the window; Folia sends them per region. Bamboo's set_time comes "
+           "from its master thread and cannot show a lagging detached island, so for Bamboo the "
+           "lower of that and the player-weighted island tick rate from its own 10 s profile "
+           "reports inside the window is used (slowest bot: the slowest island with players)",
     "cpu": "server process user+system CPU time over wall time from ps, in % of one core",
     "memory": "macOS physical footprint (footprint -p), compressed and swapped pages included; "
               "RSS and the JVM heap in use are in the raw data",
