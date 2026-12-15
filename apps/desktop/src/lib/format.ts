@@ -53,3 +53,8 @@ export async function copyText(text: string) {
     return false;
   }
 }
+
+/** 通配监听地址对应本机的环回入口。 / Resolve wildcard listeners for a local connection. */
+export function localAddress(address: string) {
+  return address.replace(/^0\.0\.0\.0:/, "127.0.0.1:").replace(/^\[::\]:/, "[::1]:");
+}

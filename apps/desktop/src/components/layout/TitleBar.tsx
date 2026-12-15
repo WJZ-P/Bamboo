@@ -185,7 +185,7 @@ export function TitleBar() {
       <Brand>
         <Item name="bamboo" scale={2} />
         <span>Bamboo</span>
-        {snapshot && <Sub>MC {snapshot.gameVersion} · 协议 {snapshot.protocolVersion}</Sub>}
+        {snapshot && <Sub>{page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}</Sub>}
       </Brand>
       <Grow data-tauri-drag-region />
       <BackdropButton

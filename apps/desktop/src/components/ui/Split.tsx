@@ -153,7 +153,7 @@ export function Split({ top, bottom, storageKey, defaultRatio, minTop, minBottom
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = 24;
-    const current = ratio * space;
+    const current = topPixels;
     if (event.key === "ArrowUp") apply(current - step);
     else if (event.key === "ArrowDown") apply(current + step);
     else if (event.key === "Home") apply(0);
@@ -168,7 +168,10 @@ export function Split({ top, bottom, storageKey, defaultRatio, minTop, minBottom
   };
 
   // 取偶数，上栏的边才落在 2px 的像素网格上。
-  const topPixels = Math.round((ratio * space) / 2) * 2;
+  const desired = Math.round((ratio * space) / 2) * 2;
+  const topPixels = ratio === 0 || ratio === 1
+    ? desired
+    : Math.max(minTop, Math.min(desired, space - minBottom));
   return (
     <Root ref={rootRef}>
       <Pane

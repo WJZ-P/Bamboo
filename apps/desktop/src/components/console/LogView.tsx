@@ -14,6 +14,7 @@ import styled from "styled-components";
 import type { LogLevel, LogLine } from "../../api/bamboo";
 import { Glyph } from "../../art/Pix";
 import { formatClock } from "../../lib/format";
+import { appear } from "../../theme/mixins";
 import { theme } from "../../theme/theme";
 import { Button, Well } from "../ui";
 
@@ -30,11 +31,11 @@ import { Button, Well } from "../ui";
  * list. Continuation rows start with an invisible U+2060 that the copy handler strips,
  * so copied text keeps each message on one line.
  */
-const ROW = 24;
+const ROW = theme.layout.row;
 const OVERSCAN = 6;
 const TIME_WIDTH = 76;
 const LEVEL_WIDTH = 56;
-const PADDING = 10;
+const PADDING = theme.layout.gap;
 const SCROLLBAR = 12;
 const FONT = `${theme.font.body} ${theme.font.family}`;
 const JOINER = "⁠";
@@ -115,7 +116,8 @@ const Scroller = styled.div`
   flex: 1;
   min-width: 0;
   overflow-x: hidden;
-  overflow-y: scroll;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   overflow-anchor: none;
   user-select: text;
 
@@ -167,19 +169,21 @@ const Mark = styled.mark`
   color: #1a1400;
 `;
 
-const Empty = styled.p`
+const Empty = styled.div`
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--gap);
   padding: 0 24px;
-  color: ${({ theme }) => theme.color.textFaint};
+  color: ${({ theme }) => theme.color.textDim};
   text-align: center;
-  pointer-events: none;
+  ${appear}
 `;
 
 const Jump = styled(Button)`
+  ${appear}
   position: absolute;
   right: ${SCROLLBAR + 10}px;
   bottom: 10px;
@@ -260,7 +264,7 @@ interface LogViewProps {
   query: string;
   follow: boolean;
   onFollowChange: (follow: boolean) => void;
-  emptyText: string;
+  empty: ReactNode;
 }
 
 /** 在按 id 升序的日志里找第一条 id 大于给定值的下标。 */
@@ -278,29 +282,33 @@ function firstAfter(lines: LogLine[], id: number) {
   return low;
 }
 
-export function LogView({ lines, query, follow, onFollowChange, emptyText }: LogViewProps) {
+// 同一窗口切回控制台时复用折行，淘汰的日志随对象回收。 / Reuse wrapping across page switches.
+const cachedRows = new WeakMap<LogLine, { width: number; rows: Rows }>();
+
+export function LogView({ lines, query, follow, onFollowChange, empty }: LogViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
   /** 字体加载完之前量到的是后备字体的宽度，加载完要重新折行。 */
-  const [fontEpoch, setFontEpoch] = useState(0);
+  const [fontReady, setFontReady] = useState(() => document.fonts.check(FONT));
   const followRef = useRef(follow);
   followRef.current = follow;
   /** 停止跟随那一刻最后一条日志的 id，用来数之后又来了多少条。 */
   const [pausedAt, setPausedAt] = useState<number | null>(null);
 
   useEffect(() => {
+    if (fontReady) return;
     let disposed = false;
     void document.fonts.ready.then(() => {
       if (!disposed) {
         widths = new Map();
-        setFontEpoch((value) => value + 1);
+        setFontReady(true);
       }
     });
     return () => {
       disposed = true;
     };
-  }, []);
+  }, [fontReady]);
 
   // 列宽变了（窗口缩放、拖分隔条）要重新折行；拖动时一帧只算一次。
   useEffect(() => {
@@ -325,29 +333,26 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
     };
   }, []);
 
-  const messageWidth = Math.max(80, viewport.width - PADDING * 2 - TIME_WIDTH - LEVEL_WIDTH);
-
-  /** 折行结果按日志对象缓存；列宽或字体变了整张表作废。 */
-  const wrapCache = useMemo(
-    () => new WeakMap<LogLine, Rows>(),
-    [messageWidth, fontEpoch],
-  );
+  const messageWidth = viewport.width - PADDING * 2 - TIME_WIDTH - LEVEL_WIDTH;
 
   const { offsets, total } = useMemo(() => {
+    if (messageWidth <= 0 || !fontReady) {
+      return { offsets: new Int32Array(1), total: 0 };
+    }
     const result = new Int32Array(lines.length + 1);
     let sum = 0;
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
-      let rows = wrapCache.get(line);
-      if (!rows) {
-        rows = wrap(line.message, messageWidth);
-        wrapCache.set(line, rows);
+      let cached = cachedRows.get(line);
+      if (cached?.width !== messageWidth) {
+        cached = { width: messageWidth, rows: wrap(line.message, messageWidth) };
+        cachedRows.set(line, cached);
       }
-      sum += rows.length;
+      sum += cached.rows.length;
       result[index + 1] = sum;
     }
     return { offsets: result, total: sum };
-  }, [lines, wrapCache, messageWidth]);
+  }, [lines, messageWidth, fontReady]);
 
   // 不跟随时，最前面的旧日志被挤掉了，要把滚动位置往回挪同样多，画面才不会自己跑。
   const previous = useRef<{ lines: LogLine[]; offsets: Int32Array }>({ lines: [], offsets: new Int32Array(1) });
@@ -393,13 +398,14 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
     if (!scroller) {
       return;
     }
-    setScrollTop(scroller.scrollTop);
+    if (!followRef.current) setScrollTop(scroller.scrollTop);
     const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < ROW;
     if (atBottom && !followRef.current) {
       followRef.current = true;
       onFollowChange(true);
     } else if (!atBottom && followRef.current && total * ROW > scroller.clientHeight) {
       // 用户自己往上翻了（拖滚动条、按键）：停下跟随，不和新日志抢滚动位置。
+      setScrollTop(scroller.scrollTop);
       pause();
     }
   };
@@ -419,8 +425,11 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
     );
   };
 
-  const firstRow = Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN);
-  const lastRow = Math.min(total, Math.ceil((scrollTop + viewport.height) / ROW) + OVERSCAN);
+  // 跟随时先画出新尾行，避免大批量追加时等滚动事件才补画。 / Paint the tail before the scroll event.
+  const bottom = Math.max(0, total * ROW - viewport.height);
+  const top = follow ? bottom : Math.min(scrollTop, bottom);
+  const firstRow = Math.max(0, Math.floor(top / ROW) - OVERSCAN);
+  const lastRow = Math.min(total, Math.ceil((top + viewport.height) / ROW) + OVERSCAN);
   const rows: ReactNode[] = [];
   if (total > 0) {
     // 二分找到第一条露出来的日志，再往后数。
@@ -436,7 +445,7 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
     }
     for (let index = low; index < lines.length && offsets[index] < lastRow; index += 1) {
       const line = lines[index];
-      const wrapped = wrapCache.get(line) ?? [[0, line.message.length] as const];
+      const wrapped = cachedRows.get(line)?.rows ?? [[0, line.message.length] as const];
       for (let part = 0; part < wrapped.length; part += 1) {
         const row = offsets[index] + part;
         if (row < firstRow || row >= lastRow) {
@@ -468,6 +477,7 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
         onWheel={(event) => {
           const scroller = event.currentTarget;
           if (event.deltaY < 0 && scroller.scrollHeight > scroller.clientHeight) {
+            setScrollTop(scroller.scrollTop);
             pause();
           }
         }}
@@ -477,7 +487,7 @@ export function LogView({ lines, query, follow, onFollowChange, emptyText }: Log
           <Window style={{ transform: `translate3d(0, ${firstRow * ROW}px, 0)` }}>{rows}</Window>
         </Spacer>
       </Scroller>
-      {total === 0 && <Empty>{emptyText}</Empty>}
+      {lines.length === 0 && <Empty>{empty}</Empty>}
       {!follow && total > 0 && (
         <Jump type="button" $size="small" $variant="bamboo" onClick={() => onFollowChange(true)}>
           <Glyph name="toBottom" />

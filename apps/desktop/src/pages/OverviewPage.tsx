@@ -1,18 +1,18 @@
-import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import styled, { keyframes } from "styled-components";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import styled from "styled-components";
 
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
 import { PixelChart } from "../components/console/charts";
 import { LogLineRow } from "../components/console/LogLineRow";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
-import { copyText, formatBytes, formatDuration, formatPercent, memoryScale } from "../lib/format";
+import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { useNav } from "../state/nav";
 import { type ServerPhase, useServer } from "../state/ServerContext";
 import { toastStore } from "../state/toastStore";
-import { enter, textShadow, wellSurface } from "../theme/mixins";
+import { appear, enter, focusRing, textShadow, truncate, wellSurface } from "../theme/mixins";
 import { theme } from "../theme/theme";
 
 /** 上半截不放面板，世界直接露出来；字标、状态和启动按钮浮在天空上。 */
@@ -22,8 +22,12 @@ const Hero = styled.div`
   flex: 1 1 0;
   flex-direction: column;
   justify-content: center;
-  min-height: 236px;
-  padding: 0 0 6px 10px;
+  min-height: 0;
+  padding: 0 0 4px 2px;
+
+  @media (max-height: 640px) {
+    img { width: auto; height: 48px; }
+  }
   ${enter(0)}
 `;
 
@@ -38,17 +42,12 @@ const Mark = styled.img`
   pointer-events: none;
 `;
 
-const pulse = keyframes`
-  0%, 100% { transform: rotate(-9deg) scale(1); }
-  50% { transform: rotate(-9deg) scale(1.07); }
-`;
-
-/** 字标右下角一句斜着的黄字，慢慢地一胀一缩。 */
 const Splash = styled.div`
   position: absolute;
-  right: -96px;
-  bottom: -4px;
-  width: 220px;
+  right: -64px;
+  bottom: -6px;
+  max-width: 220px;
+  ${truncate}
   color: ${({ theme }) => theme.color.gold};
   font-size: ${({ theme }) => theme.font.title};
   line-height: 1;
@@ -56,41 +55,32 @@ const Splash = styled.div`
   ${textShadow("#3f3600")}
   white-space: nowrap;
   transform: rotate(-9deg);
-  animation: ${pulse} 1.6s ease-in-out infinite;
   pointer-events: none;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
 `;
 
 const StatusRow = styled.h1`
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin-top: 18px;
-  padding-left: 6px;
+  gap: var(--gap);
+  margin-top: var(--inset);
+  padding-left: 4px;
+  ${appear}
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
   ${textShadow("rgba(0, 0, 0, 0.85)")}
 `;
 
-const Motd = styled.p`
-  margin-top: 2px;
-  padding-left: 6px;
-  overflow: hidden;
-  color: ${({ theme }) => theme.color.text};
-  line-height: 24px;
-  text-overflow: ellipsis;
-  ${textShadow("rgba(0, 0, 0, 0.85)")}
-  white-space: nowrap;
-  opacity: 0.86;
+const ConnectionHint = styled.p`
+  margin-top: 4px;
+  padding-left: 4px;
+  line-height: var(--row);
+  ${textShadow()}
 `;
 
 const Actions = styled.div`
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--gap);
   margin-top: 16px;
 `;
 
@@ -98,30 +88,19 @@ const PowerButton = styled(Button)`
   min-width: 248px;
 `;
 
-const dots = keyframes`
-  0% { clip-path: inset(0 100% 0 0); }
-  25% { clip-path: inset(0 66% 0 0); }
-  50% { clip-path: inset(0 33% 0 0); }
-  75%, 100% { clip-path: inset(0 0 0 0); }
-`;
-
-/** 「正在启动」后面一个一个冒出来的三个点。 */
-const Dots = styled.span`
-  display: inline-block;
-  width: 1.5em;
-  text-align: left;
-  animation: ${dots} 1.2s steps(1) infinite;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
+const ActionLabel = styled.span`
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  ${appear}
 `;
 
 const AddressChip = styled.div`
   ${wellSurface}
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--gap);
+  min-width: 0;
   height: 60px;
   padding: 0 10px 0 16px;
   background: rgba(8, 9, 14, 0.72);
@@ -135,6 +114,7 @@ const AddressLabel = styled.div`
 
 const AddressText = styled.code`
   display: block;
+  ${truncate}
   font-family: inherit;
   font-size: ${({ theme }) => theme.font.title};
   line-height: 28px;
@@ -146,8 +126,8 @@ const Tiles = styled.div`
   display: grid;
   flex: none;
   container-type: inline-size;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--gap);
   ${enter(1)}
 `;
 
@@ -156,10 +136,19 @@ const Tile = styled.div`
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--gap);
   min-width: 0;
-  height: 68px;
-  padding: 0 10px;
+  height: 76px;
+  padding: 0 var(--inset);
+  ${focusRing}
+
+  &:is(button):hover {
+    border-color: ${({ theme }) => theme.color.green};
+  }
+
+  @media (max-height: 640px) {
+    height: 64px;
+  }
   overflow: hidden;
   background: rgba(8, 9, 14, 0.78);
 
@@ -168,17 +157,17 @@ const Tile = styled.div`
     position: relative;
   }
 
-  /* 窗口窄的时候六格挤不下图标，只留文字。 */
-  @container (max-width: 990px) {
-    & > svg {
-      display: none;
-    }
+  @container (max-width: 940px) {
+    padding: 0 var(--gap);
+    gap: 8px;
   }
 `;
 
 const TileText = styled.div`
   position: relative;
   min-width: 0;
+  flex: 1;
+  text-align: right;
 `;
 
 const TileLabel = styled.div`
@@ -222,7 +211,7 @@ const MeterFill = styled.div`
     repeating-linear-gradient(90deg, transparent 0 14px, rgba(0, 0, 0, 0.45) 14px 16px),
     linear-gradient(#b8f070 0 2px, #7fe04f 2px 4px, #3f8f27 4px 6px);
   transform-origin: left;
-  transition: transform 320ms ${({ theme }) => theme.motion.ease};
+  transition: transform ${({ theme }) => theme.motion.slow}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -233,43 +222,37 @@ const Lower = styled.div`
   display: grid;
   flex: none;
   grid-template-columns: minmax(340px, 0.9fr) minmax(0, 1.6fr);
-  gap: 12px;
-  height: clamp(196px, 31vh, 320px);
+  gap: var(--gap);
+  height: clamp(218px, 31vh, 292px);
   ${enter(2)}
+
+  @media (max-height: 640px) {
+    height: 192px;
+  }
 `;
 
-const Steps = styled.ol`
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-`;
-
-const Step = styled.li`
-  display: flex;
-  gap: 10px;
-  line-height: 24px;
-`;
-
-const StepNumber = styled.span`
-  display: flex;
-  flex: none;
+const Config = styled.dl`
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: repeat(4, minmax(0, 1fr));
   align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 2px solid ${({ theme }) => theme.color.ink};
-  background-image: var(--tex-bamboo);
-  background-size: 32px 32px;
-  box-shadow: inset 2px 2px 0 0 rgba(255, 255, 255, 0.3);
-  line-height: 1;
-  ${textShadow()}
-`;
+  column-gap: var(--gap);
+  margin: 0;
 
-const Kbd = styled.span`
-  color: ${({ theme }) => theme.color.gold};
+  dt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: ${({ theme }) => theme.color.textDim};
+  }
+
+  dd {
+    ${truncate}
+    margin: 0;
+    text-align: right;
+    user-select: text;
+  }
 `;
 
 const RecentWell = styled(Well)`
@@ -278,7 +261,7 @@ const RecentWell = styled(Well)`
   flex-direction: column;
   justify-content: flex-end;
   min-height: 0;
-  padding: 6px 10px;
+  padding: 4px var(--gap);
   overflow: hidden;
 `;
 
@@ -287,9 +270,6 @@ const Hint = styled.p`
   color: ${({ theme }) => theme.color.textFaint};
   text-align: center;
 `;
-
-const SPLASHES = ["用 Rust 重写！", "竹子长得真快！", "一刻不落！", "不止一条线程！", "方块，还是方块！", "逐位对拍！"];
-const splash = SPLASHES[Math.floor(Math.random() * SPLASHES.length)];
 
 const STATUS_TEXT: Record<ServerPhase, string> = {
   stopped: "服务器已停止",
@@ -317,9 +297,23 @@ function Uptime({ startedAtMs }: { startedAtMs: number | null }) {
   return <Odometer text={formatDuration((now - startedAtMs) / 1000)} />;
 }
 
-function StatTile(props: { icon: ItemName | "head"; label: string; color?: string; children: ReactNode; extra?: ReactNode }) {
+function StatTile(props: {
+  icon: ItemName | "head";
+  label: string;
+  color?: string;
+  children: ReactNode;
+  extra?: ReactNode;
+  link?: "players" | "console";
+}) {
+  const { go } = useNav();
+  const { link } = props;
   return (
-    <Tile>
+    <Tile
+      as={link ? "button" : "div"}
+      type={link ? "button" : undefined}
+      title={link && (link === "players" ? "查看在线玩家" : "查看资源曲线")}
+      onClick={link ? () => go(link) : undefined}
+    >
       {props.extra}
       <Item name={props.icon} />
       <TileText>
@@ -346,7 +340,8 @@ function MetricTiles() {
     <>
       <StatTile
         icon="chip"
-        label="CPU"
+        label="进程 CPU"
+        link="console"
         color={theme.chart.cpu}
         extra={<TileChart series={cpuSeries} max={cpuMax} />}
       >
@@ -354,7 +349,8 @@ function MetricTiles() {
       </StatTile>
       <StatTile
         icon="memory"
-        label="内存"
+        label="进程内存"
+        link="console"
         color={theme.chart.memory}
         extra={<TileChart series={memorySeries} max={memoryScale(memory) * 1.3} />}
       >
@@ -364,16 +360,23 @@ function MetricTiles() {
   );
 }
 
-const RECENT_LINES = 12;
-
 /** 最近的几条日志，新的在下面。单独订阅日志，不让总览页的其余部分跟着刷新。 */
 function RecentLogs() {
   const lines = useSyncExternalStore(logStore.subscribe, logStore.getSnapshot);
-  const recent = lines.slice(-RECENT_LINES);
+  const ref = useRef<HTMLDivElement>(null);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      setCount(Math.floor(entry.contentRect.height / theme.layout.row));
+    });
+    if (ref.current) observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  const recent = count ? lines.slice(-count) : [];
   return (
-    <RecentWell>
-      {recent.length === 0 ? (
-        <Hint>启动服务器后，这里会显示最新的运行记录。</Hint>
+    <RecentWell ref={ref}>
+      {lines.length === 0 ? (
+        <Hint>暂无日志，可在控制台查看后续输出。</Hint>
       ) : (
         recent.map((line) => <LogLineRow key={line.id} line={line} />)
       )}
@@ -386,7 +389,8 @@ export function OverviewPage() {
   const { go } = useNav();
   const mark = useMemo(() => wordmark(), []);
   const [canForce, setCanForce] = useState(false);
-  const address = snapshot?.address ?? `${settings?.host ?? "-"}:${settings?.port ?? "-"}`;
+  const listener = snapshot?.address ?? (settings ? `${settings.host.trim()}:${settings.port}` : "");
+  const address = localAddress(listener);
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;
 
@@ -410,66 +414,51 @@ export function OverviewPage() {
   };
 
   const showStop = phase === "running" || phase === "stopping";
+  const label = phase === "starting" ? "正在启动…" : phase === "stopping"
+    ? canForce ? "强制停止" : "正在存盘…"
+    : showStop ? "停止服务器" : "启动服务器";
+  const auth = settings?.forwarding === "modern"
+    ? "现代转发"
+    : settings?.forwarding === "legacy"
+      ? "传统转发"
+      : settings?.onlineMode ? "正版验证" : "离线模式";
   return (
     <>
       <Hero>
         <MarkRow>
           <Mark src={mark.url} width={mark.width * 2} height={mark.height * 2} alt="Bamboo" />
-          <Splash aria-hidden>{splash}</Splash>
+          <Splash>MC {snapshot?.gameVersion}</Splash>
         </MarkRow>
-        <StatusRow>
+        <StatusRow key={phase} aria-live="polite">
           <StatusLamp
             $size={16}
             $state={phase === "running" ? "on" : phase === "stopped" ? "off" : "busy"}
           />
           {STATUS_TEXT[phase]}
         </StatusRow>
-        <Motd>{settings?.motd ?? ""}</Motd>
+        <ConnectionHint>
+          {address !== listener
+            ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家请填写这台电脑的局域网 IP`
+            : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
+        </ConnectionHint>
         <Actions>
-          {showStop ? (
-            <PowerButton
-              type="button"
-              $variant="redstone"
-              $size="large"
-              disabled={phase === "stopping" && !canForce}
-              title={phase === "stopping" ? "不等世界存盘，直接结束" : undefined}
-              onClick={() => void (phase === "stopping" ? forceStop() : stop())}
-            >
-              <Glyph name="stop" scale={3} />
-              {phase === "running" ? (
-                "停止服务器"
-              ) : canForce ? (
-                "强制停止"
-              ) : (
-                <>
-                  正在停止
-                  <Dots>...</Dots>
-                </>
-              )}
-            </PowerButton>
-          ) : (
-            <PowerButton
-              type="button"
-              $variant="bamboo"
-              $size="large"
-              disabled={phase === "starting" || !settings}
-              onClick={() => void start()}
-            >
-              <Glyph name="play" scale={3} />
-              {phase === "starting" ? (
-                <>
-                  正在启动
-                  <Dots>...</Dots>
-                </>
-              ) : (
-                "启动服务器"
-              )}
-            </PowerButton>
-          )}
+          <PowerButton
+            type="button"
+            $variant={showStop ? "redstone" : "bamboo"}
+            disabled={showStop ? phase === "stopping" && !canForce : phase === "starting" || !settings}
+            $size="large"
+            title={canForce ? "不等世界存盘，直接结束" : undefined}
+            onClick={() => void (phase === "stopping" ? forceStop() : showStop ? stop() : start())}
+          >
+            <ActionLabel key={label}>
+              <Glyph name={showStop ? "stop" : "play"} scale={3} />
+              {label}
+            </ActionLabel>
+          </PowerButton>
           <AddressChip>
-            <div>
-              <AddressLabel>{snapshot?.running ? "连接地址" : "启动后的地址"}</AddressLabel>
-              <AddressText>{address}</AddressText>
+            <div style={{ minWidth: 0 }}>
+              <AddressLabel>{snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
+              <AddressText title={address}>{address}</AddressText>
             </div>
             <Button type="button" $square aria-label="复制地址" title="复制地址" onClick={() => void copyAddress()}>
               <Glyph name="copy" />
@@ -482,6 +471,7 @@ export function OverviewPage() {
         <StatTile
           icon="head"
           label="在线玩家"
+          link="players"
           extra={
             <Meter>
               <MeterFill style={{ transform: `scaleX(${maxPlayers > 0 ? Math.min(1, online / maxPlayers) : 0})` }} />
@@ -493,34 +483,28 @@ export function OverviewPage() {
         <StatTile icon="clock" label="运行时长">
           <Uptime startedAtMs={snapshot?.startedAtMs ?? null} />
         </StatTile>
-        <StatTile icon="gem" label="游戏版本">
-          {snapshot?.gameVersion ?? "-"}
-        </StatTile>
-        <StatTile icon="link" label="协议号">
-          {snapshot?.protocolVersion ?? "-"}
-        </StatTile>
         <MetricTiles />
       </Tiles>
 
       <Lower>
         <Panel>
-          <PanelHeader title="如何连接" icon="sign" />
-          <Steps>
-            <Step>
-              <StepNumber>1</StepNumber>
-              <span>打开 Minecraft {snapshot?.gameVersion ?? ""} 的「多人游戏」</span>
-            </Step>
-            <Step>
-              <StepNumber>2</StepNumber>
-              <span>
-                添加服务器，地址填 <Kbd>{address}</Kbd>
-              </span>
-            </Step>
-            <Step>
-              <StepNumber>3</StepNumber>
-              <span>别的电脑来连，改填本机的局域网 IP</span>
-            </Step>
-          </Steps>
+          <PanelHeader title={showStop ? "下次启动" : "启动配置"} icon="sign">
+            <LinkButton type="button" onClick={() => go("settings")}>
+              修改设置 <Glyph name="chevronRight" />
+            </LinkButton>
+          </PanelHeader>
+          {settings ? (
+            <Config>
+              <dt><Item name="sapling" scale={1} />世界</dt>
+              <dd title={settings.levelName}>{settings.levelName}</dd>
+              <dt><Item name="scroll" scale={1} />介绍</dt>
+              <dd title={settings.motd}>{settings.motd || "未填写"}</dd>
+              <dt><Item name="shield" scale={1} />登录方式</dt>
+              <dd>{auth}</dd>
+              <dt><Item name="signal" scale={1} />视距</dt>
+              <dd>{settings.viewDistance} 区块</dd>
+            </Config>
+          ) : <Hint>请在设置页重新读取配置。</Hint>}
         </Panel>
         <Panel>
           <PanelHeader title="最近日志" icon="scroll">
