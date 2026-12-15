@@ -79,7 +79,7 @@ pub struct CommandNode<'a> {
 }
 
 impl CommandNode<'_> {
-    pub(crate) fn to_wit(&self) -> bindings::CommandTreeNode {
+    pub(crate) fn to_wit(self) -> bindings::CommandTreeNode {
         let (kind, flags, min, max) = match self.kind {
             ArgumentKind::Literal => (0, 0, 0, 0),
             ArgumentKind::Bool => (arg::BOOL, 0, 0, 0),

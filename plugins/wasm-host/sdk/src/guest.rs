@@ -118,7 +118,7 @@ impl Registrar {
         scope: CommandScope,
         nodes: &[CommandNode<'_>],
     ) -> Result<(), Status> {
-        let nodes: Vec<_> = nodes.iter().map(CommandNode::to_wit).collect();
+        let nodes: Vec<_> = nodes.iter().map(|node| node.to_wit()).collect();
         done(bindings::command_tree(scope as u8, &nodes))
     }
 }
