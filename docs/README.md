@@ -2,6 +2,20 @@
 
 目标版本只有一个：Minecraft Java 26.3，协议 777，`DataVersion` 5023。
 
+## 使用说明
+
+从原来的 README 挪过来的详细说明，原文保留。
+
+| 文件 | 内容 |
+|---|---|
+| [running.md](running.md) | 构建和运行、缺省的性能取舍、桌面控制台、日志和崩溃报告 |
+| [saves.md](saves.md) | 存档格式、能恢复的字段、兼容边界和已知限制 |
+| [features.md](features.md) | 现在能玩什么：逐项功能、对拍方法和已知限制 |
+| [architecture.md](architecture.md) | crate 划分、依赖方向、线程模型简述 |
+| [upgrading.md](upgrading.md) | 升级游戏版本、重新生成版本数据、各对拍命令的用法 |
+| [plugin-guide.md](plugin-guide.md) | 插件作者入门：模板、测试、打包、WASM 组件插件 |
+| [plugin-api.md](plugin-api.md) | 原生插件 C ABI 1.2 和 WASM 组件插件的接口说明 |
+
 ## 总约定
 
 | 文件 | 内容 |
