@@ -1,0 +1,128 @@
+//! 事件数据和取消位。 / Event data and the cancelled flag.
+use crate::{Adapter, CANCELLED, Plugin, bindings};
+
+macro_rules! owner {
+    (player, $event:ident) => {
+        $event.player
+    };
+    (none, $event:ident) => {{
+        let _ = $event;
+        0
+    }};
+}
+
+macro_rules! events {
+    ($($number:literal, $constant:ident, $name:ident, $guest:ident, $owner:ident;)*) => {
+        /// 事件编号，登记监听器时使用。 / Event numbers used to register listeners.
+        pub mod kind {
+            $(
+                #[doc = concat!("`", stringify!($name), "`")]
+                pub const $constant: u16 = $number;
+            )*
+        }
+
+        /// 一个事件的内容，字段和 C ABI 的同名记录一致。
+        /// One event's payload; fields match the C ABI record of the same name.
+        #[derive(Clone, Debug, PartialEq)]
+        #[non_exhaustive]
+        pub enum EventData {
+            $(
+                #[doc = concat!("事件 ", stringify!($number), "。 / Event ", stringify!($number), ".")]
+                $name(bindings::$name),
+            )*
+        }
+
+        impl EventData {
+            /// 事件编号。 / The event number.
+            pub fn kind(&self) -> u16 {
+                match self {
+                    $(Self::$name(_) => $number,)*
+                }
+            }
+            /// 事件里的玩家句柄，没有玩家字段时为零。
+            /// The event's player handle, zero without a player field.
+            pub fn player(&self) -> u64 {
+                match self {
+                    $(Self::$name(event) => owner!($owner, event),)*
+                }
+            }
+        }
+
+        impl<P: Plugin> bindings::Guest for Adapter<P> {
+            fn manifest() -> String {
+                Self::manifest()
+            }
+            fn load(config: String) -> i32 {
+                Self::load(&config)
+            }
+            fn enable() -> i32 {
+                Self::enable()
+            }
+            fn disable() -> i32 {
+                Self::disable()
+            }
+            fn on_command(sender: u64, arguments: String, user: u64) -> i32 {
+                Self::command(sender, &arguments, user)
+            }
+            fn on_parsed_command(
+                sender: u64,
+                arguments: Vec<bindings::CommandArgument>,
+                user: u64,
+            ) -> i32 {
+                Self::parsed_command(sender, &arguments, user)
+            }
+            fn on_suggestion(request: bindings::SuggestionRequest, user: u64) -> i32 {
+                Self::suggestion(&request, user)
+            }
+            fn on_task(player: u64, user: u64) -> i32 {
+                Self::task(player, user)
+            }
+            fn on_retired(user: u64) -> i32 {
+                Self::retired(user)
+            }
+            $(
+                fn $guest(event: bindings::$name, flags: u16, user: u64) -> i32 {
+                    Self::event(Event::new(EventData::$name(event), flags), user)
+                }
+            )*
+        }
+    };
+}
+
+include!("../../wit/1.2.0/events.rs");
+
+/// 一次事件回调。 / One event callback.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    /// 事件内容。 / The payload.
+    pub data: EventData,
+    /// 事件里的玩家句柄，没有时为零。 / The event's player handle, or zero.
+    pub player: u64,
+    flags: u16,
+}
+
+impl Event {
+    pub(crate) fn new(data: EventData, flags: u16) -> Self {
+        Self {
+            player: data.player(),
+            data,
+            flags,
+        }
+    }
+    pub(crate) fn flags(&self) -> u16 {
+        self.flags
+    }
+    /// 较早的监听器是否已经取消了事件。 / Whether an earlier listener cancelled the event.
+    pub fn cancelled(&self) -> bool {
+        self.flags & CANCELLED != 0
+    }
+    /// 取消或恢复事件；回调成功返回后生效。
+    /// Cancel or restore the event; applied when the callback returns successfully.
+    pub fn set_cancelled(&mut self, cancelled: bool) {
+        if cancelled {
+            self.flags |= CANCELLED;
+        } else {
+            self.flags &= !CANCELLED;
+        }
+    }
+}
