@@ -660,6 +660,48 @@ def java_heap(pid, java_home):
             "heap_used_mib": int(match.group(3)) / 1024.0}
 
 
+# 诊断用的穷人剖析器：窗口里隔一段时间 `jcmd Thread.print` 一次，数主线程的栈里出现过哪些方法。
+# 每次都要进安全点，会拖慢服务端一点，所以只在单独的诊断轮次里开，主结果和补充对比都不用。
+# A poor man's profiler for diagnostic runs only: `jcmd Thread.print` every
+# so often inside the window, counting which methods appear on the main
+# thread's stack. Each dump takes a safepoint, so it is never used for the
+# reported runs.
+STACK_THREADS = {"paper": '"Server thread"'}
+
+
+def sample_stacks(pid, java_home, thread, count, span, sink):
+    jcmd = Path(java_home) / "bin" / "jcmd"
+    inclusive, leaf, taken = {}, {}, 0
+    for index in range(count):
+        began = time.monotonic()
+        try:
+            out = subprocess.run([str(jcmd), str(pid), "Thread.print"], capture_output=True,
+                                 text=True, timeout=30).stdout
+        except subprocess.TimeoutExpired:
+            out = ""
+        frames, inside = [], False
+        for line in out.splitlines():
+            if line.startswith(thread):
+                inside = True
+            elif inside and not line.strip():
+                break
+            elif inside and line.startswith("\tat "):
+                frames.append(line[4:].split("(", 1)[0])
+        if frames:
+            taken += 1
+            for frame in set(frames):
+                inclusive[frame] = inclusive.get(frame, 0) + 1
+            leaf[frames[0]] = leaf.get(frames[0], 0) + 1
+        time.sleep(max(0.0, span / count - (time.monotonic() - began)))
+    top = sorted(inclusive.items(), key=lambda item: -item[1])
+    sink.update({
+        "thread": thread.strip('"'),
+        "samples": taken,
+        "inclusive_top": [[frame, n] for frame, n in top if not frame.startswith("java.")][:40],
+        "leaf_top": sorted(([f, n] for f, n in leaf.items()), key=lambda item: -item[1])[:20],
+    })
+
+
 def bamboo_profile(lines):
     """Bamboo 剖析报告（每 10 秒一份）：主控的 `tick_total` 和每个岛一行的刻数、刻率、忙碌时间。
 
@@ -996,11 +1038,19 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     if scenario.get("op_at") is not None:
         events.append((scenario["op_at"], "op"))
     events.append((window[1] - 2.0, "report"))
+    stacks = {}
+    if getattr(args, "stack_samples", 0) and server.name in STACK_THREADS:
+        events.append((window[0], "stacks"))
     if scenario.get("mobs"):
         events.append((window[1] - 1.0, "count"))
     for at, what in sorted(events):
         time.sleep(max(0.0, began + at - time.monotonic()))
-        if what == "op":
+        if what == "stacks":
+            threading.Thread(target=sample_stacks, daemon=True, args=(
+                server.process.pid, server.java_home, STACK_THREADS[server.name],
+                args.stack_samples, window[1] - window[0] - 4.0, stacks)).start()
+            log(f"sampling {args.stack_samples} stacks")
+        elif what == "op":
             for index in range(bots):
                 server.command(f"op Bot{index:04d}")
             log(f"opped {bots} bots")
@@ -1018,6 +1068,8 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
         time.sleep(max(0.0, began + window[1] - 0.5 - time.monotonic()))
         result["heap"] = java_heap(server.process.pid, server.java_home)
     client.wait(timeout=scenario["duration"] + 300)
+    if stacks:
+        result["stack_samples"] = stacks
     client_log.close()
     start, end = began + window[0], began + window[1]
     result["window"] = sampler.window(start, end)
@@ -1618,6 +1670,8 @@ def main():
             p.add_argument("--server", required=True, choices=sorted(SERVERS))
             p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
             p.add_argument("--round", type=int, default=1)
+            p.add_argument("--stack-samples", type=int, default=0,
+                           help="诊断用：窗口里取多少份 Paper 主线程的栈（会拖慢服务端，别和正式结果混用）")
             p.set_defaults(func=lambda a: run_one(a, a.server, a.scenario, a.round))
         else:
             p.add_argument("--servers", default="bamboo,paper,folia")
