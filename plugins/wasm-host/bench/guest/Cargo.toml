@@ -1,0 +1,13 @@
+[package]
+name = "bamboo-bench-guest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["macros", "realloc"] }

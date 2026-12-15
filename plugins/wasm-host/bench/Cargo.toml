@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["guest"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package]
+name = "bamboo-component-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wasmtime = { version = "49.0.7", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
