@@ -91,7 +91,7 @@
   <ul class="hotbar" id="stats" data-aria-zh="仓库统计" data-aria-en="Repository statistics" aria-label="仓库统计">
     <li class="slot">
       <img src="gen/icons/scroll.svg" width="40" height="40" alt="">
-      <span class="slot-text"><b data-stat="tests" data-value="7815">7815</b><small><span lang="zh-CN">个测试</span><span lang="en">tests</span></small></span>
+      <span class="slot-text"><b>7700+</b><small><span lang="zh-CN">个测试实跑通过</span><span lang="en">tests passing</span></small></span>
     </li>
     <li class="slot">
       <img src="gen/icons/gem.svg" width="40" height="40" alt="">
@@ -128,8 +128,8 @@
       <article class="card reveal">
         <img src="gen/icons/gem.svg" width="48" height="48" alt="">
         <h3><span lang="zh-CN">和官方逐位对拍</span><span lang="en">Checked against vanilla</span></h3>
-        <p lang="zh-CN">85 个对拍子命令在进程内调用官方 26.3 的代码出题、比答案：方块、光照、世界生成、战利品、菜单、生物逐刻状态……源码里有 7815 个测试。</p>
-        <p lang="en">85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… plus 7,815 tests in the sources.</p>
+        <p lang="zh-CN">85 个对拍子命令在进程内调用官方 26.3 的代码出题、比答案：方块、光照、世界生成、战利品、菜单、生物逐刻状态……完整验证实跑 cargo test，7700+ 个测试全部通过。</p>
+        <p lang="en">85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… and the full verification runs cargo test with 7,700+ tests, all passing.</p>
         <p class="links">
           <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/upgrading.md"><span lang="zh-CN">对拍工具</span><span lang="en">Oracle tools</span></a>
           <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/bench/project-stats.json"><span lang="zh-CN">怎么数的</span><span lang="en">How it's counted</span></a>
@@ -187,14 +187,34 @@
 
     <article class="panel reveal" id="vs">
       <h3 class="panel-title"><span lang="zh-CN">和 Paper、Folia 同机对比</span><span lang="en">Same machine as Paper and Folia</span></h3>
-      <div class="pending" id="vs-pending">
-        <img src="gen/icons/clock.svg" width="48" height="48" alt="">
-        <div>
-          <p class="pending-title"><span lang="zh-CN">测量中</span><span lang="en">Being measured</span></p>
-          <p lang="zh-CN">Bamboo、Paper、Folia 在同一台机器上的对比还在测量。结果出来后，这里会显示每个场景的交互图和每一轮的原始数字。</p>
-          <p lang="en">The comparison of Bamboo, Paper and Folia on one machine is still being measured. Once the results are in, this panel shows an interactive chart per scenario together with the raw number of every run.</p>
-        </div>
-      </div>
+      <p class="vs-setup" lang="zh-CN">Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2。三家都用开箱配置，每个场景 3 轮取中位数，假玩家和服务端在同一台机器上。方法、原始数字和全部可比性限制见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>。</p>
+      <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. All three out of the box, median of 3 runs per scenario, bots on the same machine. Method, raw numbers and every comparability limit: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>.</p>
+      <ul class="vs-points">
+        <li>
+          <p lang="zh-CN"><b>冷启动 1.6 秒</b>能进服，Paper / Folia 6.8 / 6.7 秒（含 JVM 启动和 10 GB 堆的预触）。空载 CPU：Bamboo 0.86% 单核，Paper 6.2%，Folia 3.3%。</p>
+          <p lang="en"><b>Cold start in 1.6 s</b>, against 6.8 / 6.7 s for Paper / Folia (JVM startup and pre-touching a 10 GB heap included). Idle CPU: Bamboo 0.86% of one core, Paper 6.2%, Folia 3.3%.</p>
+        </li>
+        <li>
+          <p lang="zh-CN"><b>开箱 200 人分散</b>：Bamboo 19.52 TPS，Folia 9.69，Paper 2.35；100 人时 Bamboo、Folia 20，Paper 14.5。Folia 开箱只有 1 条 tick 线程，调到 7 条后是 20.00 TPS，命令往返 p99 也比 Bamboo 好（52 对 191 毫秒，1 轮）。</p>
+          <p lang="en"><b>200 players spread out, defaults</b>: Bamboo 19.52 TPS, Folia 9.69, Paper 2.35; at 100 Bamboo and Folia hold 20, Paper 14.5. Folia starts 1 tick thread; with 7 it reaches 20.00 TPS and a better command p99 than Bamboo (52 vs 191 ms, 1 run).</p>
+        </li>
+        <li>
+          <p lang="zh-CN"><b>开箱跑图</b>：每秒 573 个区块，Paper / Folia 82 / 80。领先主要来自开箱线程数（3 条对 13 条）；它们调到 13 条后是 755 / 772，比 Bamboo 多，但 TPS 掉到 8.3 / 8.4（1 轮）。</p>
+          <p lang="en"><b>Exploring, defaults</b>: 573 chunks/s, Paper / Folia 82 / 80. Most of the lead is default thread counts (3 vs 13 workers); with 13 they deliver 755 / 772, more than Bamboo, while their TPS falls to 8.3 / 8.4 (1 run).</p>
+        </li>
+        <li class="caveat">
+          <p lang="zh-CN"><b>CPU 不总是更省</b>：家畜场景多用 10%–15%，50 人分散时也最多；命令在刻边界才处理，人少时往返慢一刻左右。Bamboo 实现的原版功能也比 Paper 少。</p>
+          <p lang="en"><b>Not always less CPU</b>: 10–15% more with farm animals and the most at 50 players; commands wait for the tick boundary, about a tick slower with few players. Bamboo also implements less of vanilla than Paper.</p>
+        </li>
+        <li class="caveat">
+          <p lang="zh-CN"><b>内存不能直接比</b>：Paper / Folia 用了固定 10 GB、预触的堆，物理占用约 11 GB 是设定，不是需要。GC 后实际用的堆：200 人约 6.1 GB（Bamboo 物理占用 5.1 GB），家畜场景 0.4–0.5 GB。</p>
+          <p lang="en"><b>Memory does not compare directly</b>: Paper / Folia run a fixed, pre-touched 10 GB heap, so ~11 GB is a setting, not a need. Heap after GC: ~6.1 GB at 200 players (Bamboo's footprint 5.1 GB), 0.4–0.5 GB with the animals.</p>
+        </li>
+      </ul>
+      <figure class="arch-figure" id="vs-pending">
+        <img lang="zh-CN" src="gen/vs-overview-zh-dark.svg" width="880" height="938" alt="Bamboo 对 Paper、Folia：每项指标差几倍" loading="lazy">
+        <img lang="en" src="gen/vs-overview-en-dark.svg" width="880" height="938" alt="Bamboo vs Paper and Folia: ratio per metric" loading="lazy">
+      </figure>
       <div class="vs-body" id="vs-body" hidden></div>
     </article>
 
@@ -320,7 +340,6 @@
       <div class="tabs" role="tablist" data-aria-zh="截图" data-aria-en="Screenshots" aria-label="截图">
         <button type="button" role="tab" id="tab-overview" aria-controls="shot" aria-selected="true" data-shot="app-overview"><span lang="zh-CN">总览</span><span lang="en">Overview</span></button>
         <button type="button" role="tab" id="tab-console" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-console"><span lang="zh-CN">控制台</span><span lang="en">Console</span></button>
-        <button type="button" role="tab" id="tab-plugins" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-plugins"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></button>
         <button type="button" role="tab" id="tab-settings" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-settings"><span lang="zh-CN">设置</span><span lang="en">Settings</span></button>
       </div>
       <div class="screen" id="shot" role="tabpanel" aria-labelledby="tab-overview">
@@ -329,7 +348,6 @@
       <ul class="shot-captions">
         <li data-caption="app-overview"><span lang="zh-CN">总览：启停、在线人数、运行时长、CPU 和内存，背后是 WebGL2 现算的方块世界。</span><span lang="en">Overview: start and stop, players online, uptime, CPU and memory, over a block world rendered live with WebGL2.</span></li>
         <li data-caption="app-console" hidden><span lang="zh-CN">控制台：近 60 秒的 CPU、内存曲线，按级别筛日志，命令补全和历史。</span><span lang="en">Console: the last 60 seconds of CPU and memory, logs filtered by level, command completion and history.</span></li>
-        <li data-caption="app-plugins" hidden><span lang="zh-CN">插件：每个插件的状态、命令、权限节点和回调耗时，出错的原因写在名字下面。</span><span lang="en">Plugins: state, commands, permission nodes and callback timings of every plugin, with the reason under its name when something is wrong.</span></li>
         <li data-caption="app-settings" hidden><span lang="zh-CN">设置：官方设置和 Bamboo 的优化项分开列，每项写明用途和默认值。</span><span lang="en">Settings: vanilla settings and Bamboo's own options listed apart, each with its purpose and default.</span></li>
       </ul>
       <p class="fine" lang="zh-CN">截图来自浏览器预览，数据由开发用的假后端生成。界面是中文的；贴图、图标、字标和头像都是代码里画的，没有用游戏素材。</p>

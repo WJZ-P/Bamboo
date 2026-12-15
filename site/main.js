@@ -17,6 +17,11 @@ const I18N = {
     higher: "越高越好",
     lower: "越低越好",
     notMeasured: "未测",
+    coresPE: "{n} 核（{p}P+{e}E）",
+    setup: "三家开箱配置，每个场景 3 轮取中位数",
+    matchedTab: "{title}（1 轮）",
+    supplementary: "补充对比，不是主结果：Paper / Folia 的线程数调成和 Bamboo 开箱一样，只跑了 1 轮；Bamboo 的数字取自主结果的同一场景。",
+    memoryNote: "Paper / Folia 的 Java 堆固定 10 GB 并在启动时预触（-Xms10G -Xmx10G），物理占用大半是这个设定，不是实际需要；GC 后实际用的堆见 docs/benchmarks.md。",
     against: "对 {name}",
     median: "中位数",
     runs: "{n} 轮：{list}",
@@ -47,6 +52,11 @@ const I18N = {
     higher: "higher is better",
     lower: "lower is better",
     notMeasured: "not measured",
+    coresPE: "{n} cores ({p}P+{e}E)",
+    setup: "all three out of the box, median of 3 runs per scenario",
+    matchedTab: "{title} (1 run)",
+    supplementary: "Supplementary, not a main result: Paper / Folia set to Bamboo's default thread counts, 1 run only; Bamboo's numbers are the same scenario from the main results.",
+    memoryNote: "Paper / Folia run a fixed 10 GB Java heap pre-touched at startup (-Xms10G -Xmx10G); most of their footprint is that setting, not what they need. Heap left after GC: see docs/benchmarks.md.",
     against: "vs {name}",
     median: "median",
     runs: "{n} runs: {list}",
@@ -382,15 +392,19 @@ function advantage(metric, server) {
 function renderVs() {
   if (!vsData) return;
   const s = short();
-  const scenarios = vsData.scenarios || [];
+  const supplementary = vsData.supplementary_scenarios || [];
+  const scenarios = [...(vsData.scenarios || []), ...supplementary];
   const scenario = scenarios[Math.min(vsScenario, scenarios.length - 1)];
+  const isSupplementary = supplementary.includes(scenario);
   const machine = vsData.machine || {};
-  const machineParts = ["model", "cpu", "os"].filter((key) => machine[key]).map((key) => machine[key]);
-  if (machine.cores) machineParts.push(text("cores", { n: machine.cores }));
+  const machineParts = ["cpu", "os"].filter((key) => machine[key]).map((key) => machine[key]);
+  if (machine.cores && machine.performance_cores && machine.efficiency_cores)
+    machineParts.push(text("coresPE", { n: machine.cores, p: machine.performance_cores, e: machine.efficiency_cores }));
+  else if (machine.cores) machineParts.push(text("cores", { n: machine.cores }));
   if (machine.memory_gib) machineParts.push(text("memory", { n: machine.memory_gib }));
   const versions = SERVERS.map((server) => `${server.name} ${(vsData.servers || {})[server.id]?.version || ""}`.trim());
   const meta = el("p", { class: "vs-meta" }, [
-    [machineParts.join(" · "), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
+    [machineParts.join(" · "), text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
       .filter(Boolean)
       .join(" | "),
   ]);
@@ -406,7 +420,9 @@ function renderVs() {
               type: "button",
               role: "tab",
               "aria-selected": String(item === scenario),
-              text: item[`title_${s}`] || item.id,
+              text: supplementary.includes(item)
+                ? text("matchedTab", { title: item[`title_${s}`] || item.id })
+                : item[`title_${s}`] || item.id,
             });
             button.addEventListener("click", () => {
               vsScenario = index;
@@ -419,7 +435,8 @@ function renderVs() {
 
   const readout = el("p", { class: "vs-readout", "aria-live": "polite", text: text("readoutHint") });
   const metrics = (scenario.metrics || []).map((metric) => {
-    const unit = metric.unit || "";
+    const unit = s === "zh" && metric.unit === "% of one core" ? "% 单核" : metric.unit || "";
+    const memory = (metric.id || "").includes("memory");
     const values = SERVERS.flatMap((server) => [metricValue(metric, server.id), ...metricRuns(metric, server.id)]);
     const maximum = Math.max(...values.filter((value) => value !== null), 0) || 1;
     const series = SERVERS.map((server) => {
@@ -476,12 +493,15 @@ function renderVs() {
         el("h4", { text: metric[`title_${s}`] || metric.id }),
         el("span", { text: `${unit ? `${unit} · ` : ""}${metric.better === "lower" ? text("lower") : text("higher")}` }),
       ]),
+      ...(memory ? [el("p", { class: "vs-note", text: text("memoryNote") })] : []),
       ...series,
-      chips,
+      // 内存不出倍数：Java 两家的堆是固定设定，倍数没有意义
+      ...(memory ? [] : [chips]),
     ]);
   });
 
   const notes = scenario[`notes_${s}`] ? el("p", { class: "vs-meta", text: scenario[`notes_${s}`] }) : null;
+  const matched = isSupplementary ? el("p", { class: "vs-note", text: text("supplementary") }) : null;
   const foot = el("p", { class: "panel-foot" }, [
     `${text("method")} `,
     el("a", { href: `${REPO}docs/benchmarks.md`, text: "docs/benchmarks.md" }),
@@ -489,7 +509,7 @@ function renderVs() {
     `${text("data")}: `,
     el("a", { href: `${REPO}docs/bench/results.json`, text: "results.json" }),
   ]);
-  vsBody.replaceChildren(meta, tabs, ...(notes ? [notes] : []), ...metrics, readout, foot);
+  vsBody.replaceChildren(meta, tabs, ...(matched ? [matched] : []), ...(notes ? [notes] : []), ...metrics, readout, foot);
 }
 
 renderers.push(renderVs);

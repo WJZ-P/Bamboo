@@ -1,7 +1,7 @@
 {
   "about_zh": "由 tools/readme-charts/charts.py 数出来的仓库规模。测试数是 Rust 源码里 #[test] 和 #[tokio::test] 的个数；对拍子命令是 tools/mc-bamboo-vanilla 里调官方代码比对结果的子命令，不含 not_oracles 列出的辅助命令；代码行数是 git 跟踪的 .rs 文件行数，不含 generated/ 目录里由官方数据生成的文件。",
   "about_en": "Repository size counted by tools/readme-charts/charts.py. Tests are #[test] and #[tokio::test] attributes in Rust sources; oracle subcommands are tools/mc-bamboo-vanilla subcommands that check results against vanilla code, excluding the helpers in not_oracles; lines are tracked .rs lines, excluding files generated from vanilla data under generated/.",
-  "tests": 7815,
+  "tests": 7822,
   "oracle_subcommands": 85,
   "oracles": [
     "admin-lists",
@@ -101,6 +101,6 @@
     "chunk-dump": "导出一个区块",
     "seed-world": "准备测试用的世界"
   },
-  "rust_lines": 1181018,
+  "rust_lines": 1182115,
   "crates": 21
 }

@@ -499,7 +499,7 @@ TEXT = {
         "data": "数据",
         "arch_title": "按岛并行：每份可变状态同一时刻只有一个所有者",
         "vs_overview_title": "Bamboo 对 Paper、Folia：每项指标差几倍",
-        "vs_overview_axis": "← Bamboo 落后　　　　　　Bamboo 领先 →",
+        "vs_overview_axis": "← Bamboo 落后|Bamboo 领先 →",
         "vs_against": "对 {name}",
         "higher": "越高越好",
         "lower": "越低越好",
@@ -511,6 +511,15 @@ TEXT = {
         "table_scenario": "场景",
         "table_metric": "指标",
         "details": "每个场景的详细图",
+        "bench_setup": "三家都用开箱配置，每个场景 3 轮取中位数；假玩家和服务端在同一台机器上",
+        "supplementary_note": "补充对比，不是主结果：Paper / Folia 的线程数调成和 Bamboo 开箱一样，只跑了 1 轮",
+        "memory_note": "Paper / Folia 的 Java 堆固定 10 GB 并在启动时预触（-Xms10G -Xmx10G、AlwaysPreTouch），物理占用大半是这个设定，不是实际需要；GC 后实际用的堆见 docs/benchmarks.md",
+        "overview_matched": "标「线程对齐」的几项是补充对比：Paper / Folia 调到和 Bamboo 开箱一样的线程数，只跑了 1 轮",
+        "overview_memory": "内存不在这张图里：Java 两家的堆固定 10 GB 并预触，物理占用不能直接比，见 docs/benchmarks.md",
+        "all_medians": "全部指标的中位数（主结果和线程对齐补充）",
+        "main_table": "主结果：三家开箱配置，每个场景 3 轮取中位数。",
+        "supplementary_table": "补充：Paper / Folia 线程数对齐 Bamboo，只跑了 1 轮；Bamboo 一列取自主结果的同一场景。",
+        "machine_line": "{cpu}，{cores} 核（{p} 个性能核 + {e} 个能效核），{mem} GB 内存，{os}",
     },
     "en": {
         "internal_title": "Bamboo's own optimizations: before → after",
@@ -520,7 +529,7 @@ TEXT = {
         "data": "Data",
         "arch_title": "Island parallelism: every piece of mutable state has one owner at a time",
         "vs_overview_title": "Bamboo vs Paper and Folia: ratio per metric",
-        "vs_overview_axis": "← Bamboo behind          Bamboo ahead →",
+        "vs_overview_axis": "← Bamboo behind|Bamboo ahead →",
         "vs_against": "vs {name}",
         "higher": "higher is better",
         "lower": "lower is better",
@@ -532,11 +541,86 @@ TEXT = {
         "table_scenario": "Scenario",
         "table_metric": "Metric",
         "details": "Detailed chart per scenario",
+        "bench_setup": "All three out of the box, median of 3 runs per scenario; the bots run on the same machine",
+        "supplementary_note": "Supplementary, not a main result: Paper / Folia set to Bamboo's default thread counts, 1 run only",
+        "memory_note": "Paper / Folia run a fixed 10 GB Java heap pre-touched at startup (-Xms10G -Xmx10G, AlwaysPreTouch); most of their footprint is that setting, not what they need. Heap left after GC: see docs/benchmarks.md",
+        "overview_matched": "Rows marked \"threads matched\" are supplementary: Paper / Folia set to Bamboo's default thread counts, 1 run only",
+        "overview_memory": "Memory is left out: the two Java servers run a fixed, pre-touched 10 GB heap, so footprints do not compare directly; see docs/benchmarks.md",
+        "all_medians": "Medians of every metric (main results and thread-matched runs)",
+        "main_table": "Main results: all three out of the box, median of 3 runs per scenario.",
+        "supplementary_table": "Supplementary: Paper / Folia with Bamboo's thread counts, 1 run only; the Bamboo column is the same scenario from the main results.",
+        "machine_line": "{cpu}, {cores} cores ({p} performance + {e} efficiency), {mem} GB, {os}",
     },
 }
 
 W = 880
 PAD = 28
+
+# 总览图挑的指标：(场景 id, 指标 id, 中文标签, 英文标签)。主打的几项和落后的几项都放，
+# 线程对齐的补充对比紧挨着开箱的数字。内存不放，原因见 TEXT 的 overview_memory。
+OVERVIEW_PICKS = [
+    ("startup-idle", "join_secs", "冷启动到能进服", "Cold start until joinable"),
+    ("startup-idle", "idle_cpu", "空载 CPU", "Idle CPU"),
+    ("explore-20", "chunks_per_sec", "20 人跑图：每秒送达区块（开箱）", "20 exploring: chunks/s (defaults)"),
+    ("explore-20-matched-threads", "chunks_per_sec", "20 人跑图：每秒送达区块（线程对齐，1 轮）", "20 exploring: chunks/s (threads matched, 1 run)"),
+    ("explore-20-matched-threads", "tps", "20 人跑图：TPS（线程对齐，1 轮）", "20 exploring: TPS (threads matched, 1 run)"),
+    ("spread-100", "tps", "100 人分散：TPS（开箱）", "100 spread out: TPS (defaults)"),
+    ("spread-200", "tps", "200 人分散：TPS（开箱）", "200 spread out: TPS (defaults)"),
+    ("spread-200-matched-threads", "tps", "200 人分散：TPS（线程对齐，1 轮）", "200 spread out: TPS (threads matched, 1 run)"),
+    ("spread-200-matched-threads", "command_rtt_p99", "200 人分散：命令往返 p99（线程对齐，1 轮）", "200 spread out: command p99 (threads matched, 1 run)"),
+    ("spread-50", "cpu", "50 人分散：CPU", "50 spread out: CPU"),
+    ("entities-3000", "cpu", "3000 只家畜：CPU", "3000 farm animals: CPU"),
+    ("entities-1000", "command_rtt_p99", "1000 只家畜：命令往返 p99", "1000 farm animals: command p99"),
+]
+
+
+UNITS_ZH = {"% of one core": "% 单核"}
+
+
+def unit_text(unit: str, lang: str) -> str:
+    return UNITS_ZH.get(unit, unit) if lang == "zh" else unit
+
+
+def all_scenarios(results: dict) -> list[dict]:
+    return list(results.get("scenarios", [])) + list(results.get("supplementary_scenarios", []))
+
+
+def is_supplementary(results: dict, scenario: dict) -> bool:
+    return any(scenario is item for item in results.get("supplementary_scenarios", []))
+
+
+def is_memory(metric: dict) -> bool:
+    return "memory" in metric.get("id", "")
+
+
+def machine_text(results: dict, lang: str) -> str:
+    machine = results.get("machine", {})
+    if machine.get("performance_cores") and machine.get("efficiency_cores") and machine.get("cpu"):
+        return TEXT[lang]["machine_line"].format(
+            cpu=machine["cpu"],
+            cores=machine.get("cores", ""),
+            p=machine["performance_cores"],
+            e=machine["efficiency_cores"],
+            mem=machine.get("memory_gib", "?"),
+            os=machine.get("os", ""),
+        )
+    line = ", ".join(str(machine[k]) for k in ("model", "cpu", "os") if machine.get(k))
+    if machine.get("cores"):
+        line += f", {machine['cores']} cores" if lang == "en" else f"，{machine['cores']} 核"
+    if machine.get("memory_gib"):
+        line += f", {machine['memory_gib']} GiB" if lang == "en" else f"，{machine['memory_gib']} GiB 内存"
+    return line
+
+
+def bench_footer(results: dict, lang: str, extra: list[str]) -> list[str]:
+    t = TEXT[lang]
+    machine_line = machine_text(results, lang)
+    versions = ", ".join(
+        f"{SERVER_NAMES[s]} {results.get('servers', {}).get(s, {}).get('version', '')}".strip() for s in SERVER_ORDER
+    )
+    lines = [f"{t['machine']}: {machine_line}" if machine_line else "", t["bench_setup"], *extra, versions]
+    lines.append(f"{t['data']}: docs/bench/results.json · docs/benchmarks.md")
+    return [line for line in lines if line]
 
 
 def header(svg: Svg, title: str, subtitle: str | None = None) -> float:
@@ -854,11 +938,13 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
     description = []
     for metric in scenario.get("metrics", []):
         title = metric.get(f"title_{lang}") or metric["id"]
-        unit = metric.get("unit", "")
+        unit = unit_text(metric.get("unit", ""), lang)
         better = t["higher"] if metric.get("better", "higher") == "higher" else t["lower"]
         svg.text(left, top, title, 2)
         svg.text(left + svg.text_width(title, 2) + 12, top + 10, f"{unit} · {better}" if unit else better, 1, c["dim"])
         top += svg.line_height(2) + 6
+        if is_memory(metric):
+            top = svg.paragraph(left, top, t["memory_note"], W - PAD - 12 - left, 1, c["dim"]) + 6
         values = [metric_value(metric, s) for s in SERVER_ORDER]
         runs = {s: metric_runs(metric, s) for s in SERVER_ORDER}
         maximum = max([v for v in values if v is not None] + [x for r in runs.values() for x in r] + [0])
@@ -883,20 +969,8 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
                 description.append(f"{title} {SERVER_NAMES[server]}: {format_number(value)} {unit}")
             top += 30
         top += 14
-    machine = results.get("machine", {})
-    machine_line = ", ".join(str(machine[k]) for k in ("model", "cpu", "os") if machine.get(k))
-    if machine.get("cores"):
-        machine_line += f", {machine['cores']} cores" if lang == "en" else f"，{machine['cores']} 核"
-    if machine.get("memory_gib"):
-        machine_line += f", {machine['memory_gib']} GiB" if lang == "en" else f"，{machine['memory_gib']} GiB 内存"
-    versions = ", ".join(
-        f"{SERVER_NAMES[s]} {results.get('servers', {}).get(s, {}).get('version', '')}".strip() for s in SERVER_ORDER
-    )
-    top = footer(
-        svg,
-        top,
-        [t["runs_note"], f"{t['machine']}: {machine_line}" if machine_line else "", versions, f"{t['data']}: docs/bench/results.json · docs/benchmarks.md"],
-    )
+    extra = [t["supplementary_note"]] if is_supplementary(results, scenario) else []
+    top = footer(svg, top, [t["runs_note"], *bench_footer(results, lang, extra)])
     svg.height = top + PAD
     panel = Svg(glyphs, W, theme)
     panel.panel(0, 0, W, svg.height)
@@ -906,12 +980,23 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
 
 def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str | None:
     t = TEXT[lang]
+    picked = []
+    by_id = {scenario["id"]: scenario for scenario in all_scenarios(results)}
+    for scenario_id, metric_id, label_zh, label_en in OVERVIEW_PICKS:
+        metric = next((m for m in by_id.get(scenario_id, {}).get("metrics", []) if m.get("id") == metric_id), None)
+        if metric is not None:
+            picked.append((label_zh if lang == "zh" else label_en, metric))
+    if not picked:  # 数据里没有挑好的指标（例如测试数据），就放主结果里除内存以外的全部指标
+        for scenario in results.get("scenarios", []):
+            for metric in scenario.get("metrics", []):
+                if not is_memory(metric):
+                    title = f"{scenario.get(f'title_{lang}') or scenario['id']} · {metric.get(f'title_{lang}') or metric['id']}"
+                    picked.append((title, metric))
     rows = []
-    for scenario in results.get("scenarios", []):
-        for metric in scenario.get("metrics", []):
-            ratios = {s: advantage(metric, s) for s in ("paper", "folia")}
-            if any(r is not None for r in ratios.values()):
-                rows.append((scenario, metric, ratios))
+    for label, metric in picked:
+        ratios = {s: advantage(metric, s) for s in ("paper", "folia")}
+        if any(r is not None for r in ratios.values()):
+            rows.append((label, metric, ratios))
     if not rows:
         return None
     svg = Svg(glyphs, W, theme)
@@ -936,10 +1021,9 @@ def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str 
         x = round(x_of(2.0**power) / 2) * 2
         svg.vline(x, plot_top - 4, plot_bottom, c["axis"] if power == 0 else c["grid"], 2, 0 if power == 0 else 4)
     description = []
-    for scenario, metric, ratios in rows:
-        scenario_title = scenario.get(f"title_{lang}") or scenario["id"]
-        metric_title = metric.get(f"title_{lang}") or metric["id"]
-        lines = wrap(glyphs, f"{scenario_title} · {metric_title}", label_width // 1)
+    for row_label, metric, ratios in rows:
+        scenario_title, metric_title = row_label, ""
+        lines = wrap(glyphs, row_label, label_width // 1)
         line_top = top + 4
         for line in lines[:3]:
             svg.text(left, line_top, line, 1)
@@ -950,7 +1034,7 @@ def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str 
             ratio = ratios[server]
             if ratio is None:
                 svg.text(center + 10, y + 2, t["missing"], 1, c["faint"])
-                description.append(f"{scenario_title} {metric_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {t['missing']}")
+                description.append(f"{scenario_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {t['missing']}")
                 continue
             x = x_of(ratio)
             start, end = (center, x) if x >= center else (x, center)
@@ -959,17 +1043,22 @@ def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str 
             label = f"{ratio:.2f}×" if ratio < 10 else f"{ratio:.0f}×"
             if ratio >= 1:
                 svg.text(round(start / 2) * 2 + width + 8, y + 2, label, 1)
+            elif round(start / 2) * 2 - 8 - svg.text_width(label, 1) < bar_left:
+                svg.text(center + 8, y + 2, label, 1)  # 左边放不下就写在 1× 线右边
             else:
                 svg.text(round(start / 2) * 2 - 8, y + 2, label, 1, c["text"], "end")
-            description.append(f"{scenario_title} {metric_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {label}")
+            description.append(f"{scenario_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {label}")
         top += row_height
     svg.hline(bar_left - 4, bar_right + 2, plot_bottom, c["axis"])
     for power in range(-int(span), int(span) + 1):
         svg.text(x_of(2.0**power), plot_bottom + 8, tick_label(2.0**power), 1, c["faint"], "middle")
     top = plot_bottom + 28
-    svg.text(center, top, t["vs_overview_axis"], 1, c["dim"], "middle")
+    behind, ahead = t["vs_overview_axis"].split("|")
+    svg.text(center - 12, top, behind, 1, c["dim"], "end")
+    svg.text(center + 12, top, ahead, 1, c["dim"])
     top += svg.line_height(1) + 12
-    top = footer(svg, top, [f"{t['data']}: docs/bench/results.json · docs/benchmarks.md"])
+    extra = [t["overview_matched"]] if results.get("supplementary_scenarios") else []
+    top = footer(svg, top, bench_footer(results, lang, extra + [t["overview_memory"]]))
     svg.height = top + PAD
     panel = Svg(glyphs, W, theme)
     panel.panel(0, 0, W, svg.height)
@@ -1008,7 +1097,8 @@ def badges(stats: dict) -> dict[str, str]:
         "protocol": ("protocol", "777", "stone"),
         "rust": ("Rust", "1.96+", "folia"),
         "license": ("license", "AGPL-3.0", "paper"),
-        "tests": ("tests", f"{stats['tests']}", "bamboo"),
+        # 完整验证（2026-12-15）实跑 cargo test 通过 7719 个；徽章写实跑数的下取整，不写源码里的属性个数。
+        "tests": ("tests", "7700+", "bamboo"),
         "oracles": ("vanilla oracles", f"{stats['oracle_subcommands']}", "diamond"),
     }
 
@@ -1037,27 +1127,43 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
     blocks = []
     if "vs-overview" in chart_names:
         blocks.append(picture("vs-overview", lang, t["vs_overview_title"]))
-    header_cells = [t["table_scenario"], t["table_metric"]] + [SERVER_NAMES[s] for s in SERVER_ORDER]
-    table = ["| " + " | ".join(header_cells) + " |", "|" + "---|" * 2 + "---:|" * 3]
-    for scenario in results.get("scenarios", []):
-        for metric in scenario.get("metrics", []):
-            unit = metric.get("unit", "")
-            better = "↑" if metric.get("better", "higher") == "higher" else "↓"
-            cells = [scenario.get(f"title_{lang}") or scenario["id"], f"{metric.get(f'title_{lang}') or metric['id']}（{unit} {better}）" if lang == "zh" else f"{metric.get(f'title_{lang}') or metric['id']} ({unit} {better})"]
-            values = {s: metric_value(metric, s) for s in SERVER_ORDER}
-            present = [v for v in values.values() if v is not None]
-            best = (max(present) if metric.get("better", "higher") == "higher" else min(present)) if present else None
-            for server in SERVER_ORDER:
-                value = values[server]
-                if value is None:
-                    cells.append("—")
-                else:
-                    text = format_number(value)
-                    cells.append(f"**{text}**" if value == best and len(present) > 1 else text)
-            table.append("| " + " | ".join(cells) + " |")
-    blocks.append("\n".join(table))
+
+    def median_table(scenarios: list[dict]) -> str:
+        header_cells = [t["table_scenario"], t["table_metric"]] + [SERVER_NAMES[s] for s in SERVER_ORDER]
+        table = ["| " + " | ".join(header_cells) + " |", "|" + "---|" * 2 + "---:|" * 3]
+        for scenario in scenarios:
+            for metric in scenario.get("metrics", []):
+                table.append(median_row(scenario, metric))
+        return "\n".join(table)
+
+    def median_row(scenario: dict, metric: dict) -> str:
+        unit = unit_text(metric.get("unit", ""), lang)
+        better = "↑" if metric.get("better", "higher") == "higher" else "↓"
+        cells = [scenario.get(f"title_{lang}") or scenario["id"], f"{metric.get(f'title_{lang}') or metric['id']}（{unit} {better}）" if lang == "zh" else f"{metric.get(f'title_{lang}') or metric['id']} ({unit} {better})"]
+        values = {s: metric_value(metric, s) for s in SERVER_ORDER}
+        present = [v for v in values.values() if v is not None]
+        best = (max(present) if metric.get("better", "higher") == "higher" else min(present)) if present else None
+        shown = {format_number(v) for v in present}
+        # 显示出来一样的不加粗（20.0 对 20.0）；内存不加粗，Java 两家的堆是固定设定
+        bold = best is not None and len(shown) > 1 and not is_memory(metric)
+        for server in SERVER_ORDER:
+            value = values[server]
+            if value is None:
+                cells.append("—")
+            else:
+                text = format_number(value)
+                cells.append(f"**{text}**" if bold and text == format_number(best) else text)
+        return "| " + " | ".join(cells) + " |"
+
+    medians = [f"<details>\n<summary>{t['all_medians']}</summary>\n", t["main_table"], "", median_table(results.get("scenarios", [])), ""]
+    memory_note = t["memory_note"].replace("docs/benchmarks.md", "[docs/benchmarks.md](docs/benchmarks.md)")
+    medians += [memory_note + ("。" if lang == "zh" else "."), ""]
+    if results.get("supplementary_scenarios"):
+        medians += [t["supplementary_table"], "", median_table(results["supplementary_scenarios"]), ""]
+    medians.append("</details>")
+    blocks.append("\n".join(medians))
     details = [f"<details>\n<summary>{t['details']}</summary>\n"]
-    for scenario in results.get("scenarios", []):
+    for scenario in all_scenarios(results):
         name = f"vs-{scenario['id']}"
         if name in chart_names:
             details.append(picture(name, lang, scenario.get(f"title_{lang}") or scenario["id"]) + "\n")
@@ -1162,7 +1268,7 @@ def generate(out: Path, results: dict | None, internal: dict, glyphs: Glyphs) ->
                 if overview:
                     write(out / f"vs-overview-{lang}-{theme}.svg", overview, written)
                     chart_names.append("vs-overview")
-                for scenario in results.get("scenarios", []):
+                for scenario in all_scenarios(results):
                     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", scenario["id"]):
                         raise SystemExit(f"场景 id 只能用小写字母、数字和连字符：{scenario['id']!r}")
                     write(out / f"vs-{scenario['id']}-{lang}-{theme}.svg", chart_scenario(glyphs, results, scenario, lang, theme), written)

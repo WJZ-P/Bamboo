@@ -714,6 +714,41 @@ h3 {
   color: var(--faint);
 }
 
+.vs-setup {
+  margin: 0 0 12px;
+  color: var(--dim);
+}
+
+.vs-points {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.vs-points li {
+  padding: 8px 12px;
+  background: var(--well);
+  border: 2px solid #000;
+  border-left: 6px solid var(--green-face);
+}
+
+.vs-points li.caveat {
+  border-left-color: var(--red);
+}
+
+.vs-points p {
+  margin: 0;
+}
+
+.vs-note {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dim);
+}
+
 .vs-tabs {
   display: flex;
   flex-wrap: wrap;

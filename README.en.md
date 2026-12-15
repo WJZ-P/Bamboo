@@ -37,7 +37,7 @@ Far-apart players form separate islands that island threads advance in parallel;
 <td width="33%" valign="top">
 <img src="assets/readme/icons/gem.svg" width="32" alt="" /><br />
 <b>Checked against vanilla</b><br />
-85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… plus 7,815 tests in the sources.
+85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… and the full verification runs <code>cargo test</code> with 7,700+ tests, all passing.
 <a href="docs/upgrading.md">Oracle tools</a> · <a href="docs/bench/project-stats.json">How it's counted</a>
 </td>
 <td width="33%" valign="top">
@@ -73,9 +73,136 @@ Start and stop, live CPU and memory, logs and commands, players, plugins and set
 
 ### Same machine as Paper and Folia
 
+Measured one after another on an Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. All three run out of the box, each scenario 3 times, medians shown; the bots run on the same machine. Method, the raw numbers of every run and all comparability limits: [docs/benchmarks.md](docs/benchmarks.md).
+
+- **Cold start in 1.6 s** until joinable, against 6.8 / 6.7 s for Paper / Folia, whose time includes JVM startup and pre-touching a 10 GB heap. Idle CPU: Bamboo 0.86% of one core, Paper 6.2%, Folia 3.3%.
+- **100 and 200 players spread out, defaults**: at 100 Bamboo and Folia hold 20 TPS, Paper 14.5; at 200 Bamboo 19.52, Folia 9.69, Paper 2.35. Out of the box Folia gets 1 tick thread on this machine; given the same 7 threads as Bamboo's islands it reaches 20.00 TPS with a better command p99 than Bamboo (52 vs 191 ms, 1 run). Paper stays at 2.3 with more threads.
+- **Exploring, defaults**: 20 players flying straight, Bamboo delivers 573 chunks/s, Paper / Folia 82 / 80. Most of that lead comes from default thread counts: Paper / Folia start 3 chunk workers, Bamboo 13 (one per core but one). With 13 workers they deliver 755 / 772 chunks/s, more than Bamboo, but their TPS falls to 8.3 / 8.4 (1 run).
+- **Not always less CPU**: with 1000 and 3000 farm animals Bamboo uses 10–15% more CPU than Paper / Folia, and the most with 50 players spread out. Commands wait for the tick boundary, so with few players their round trip is about a tick slower than Paper's. Bamboo also implements less of vanilla than Paper, and what is missing costs no CPU.
+- **Memory does not compare directly**: following the Paper docs, Paper / Folia run a fixed 10 GB heap pre-touched at startup (`-Xms10G -Xmx10G`), so their footprint sits near 11 GB by setting, not by need. Heap left after GC: about 6.1 GB at 200 players (Bamboo's footprint 5.1 GB), 0.4–0.5 GB with the animals (close to Bamboo's).
+
 <!-- readme-charts:vs:start -->
 
-The same-machine comparison with Paper and Folia is still being measured. Once the results land, `python3 tools/readme-charts/charts.py` renders the charts here; the method and the raw numbers of every run land with them in `docs/benchmarks.md`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-overview-en-dark.svg">
+  <img src="assets/readme/vs-overview-en-light.svg" alt="Bamboo vs Paper and Folia: ratio per metric" width="100%">
+</picture>
+
+<details>
+<summary>Medians of every metric (main results and thread-matched runs)</summary>
+
+Main results: all three out of the box, median of 3 runs per scenario.
+
+| Scenario | Metric | Bamboo | Paper | Folia |
+|---|---|---:|---:|---:|
+| Startup and idle | Cold start to joinable (s ↓) | **1.60** | 6.77 | 6.74 |
+| Startup and idle | Memory when joinable (physical footprint) (MiB ↓) | 283 | 11,054 | 10,882 |
+| Startup and idle | Idle CPU over 60 s (% of one core ↓) | **0.86** | 6.23 | 3.34 |
+| Startup and idle | Memory after 60 s idle (physical footprint) (MiB ↓) | 227 | 11,059 | 10,886 |
+| Startup and idle | CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box) (% of one core ↓) | **0.08** | 3.87 | 0.58 |
+| 20 players exploring by air | Chunks delivered per second (chunk/s ↑) | **573** | 81.8 | 80.4 |
+| 20 players exploring by air | Share of time stuck waiting for chunks (% ↓) | **0.06** | 27.9 | 24.6 |
+| 20 players exploring by air | Chunks delivered per second per core (chunk/s ↑) | **62.7** | 22.8 | 22.6 |
+| 20 players exploring by air | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
+| 20 players exploring by air | Server CPU (% of one core ↓) | 913 | 360 | **356** |
+| 20 players exploring by air | Memory (physical footprint, window peak) (MiB ↓) | 3,606 | 11,190 | 10,968 |
+| 50 players spread out | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
+| 50 players spread out | Server CPU (% of one core ↓) | 92.8 | 84.1 | **78.7** |
+| 50 players spread out | Memory (physical footprint, window peak) (MiB ↓) | 1,583 | 11,251 | 11,016 |
+| 50 players spread out | TPS seen by the slowest bot (tick/s ↑) | 20.0 | 20.0 | 20.0 |
+| 50 players spread out | Network round trip p99 (ping/pong) (ms ↓) | 0.73 | 2.07 | **0.32** |
+| 50 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 65.2 | **23.3** | 50.6 |
+| 100 players spread out | TPS (as players see it) (tick/s ↑) | **20.0** | 14.5 | **20.0** |
+| 100 players spread out | Server CPU (% of one core ↓) | 135 | 146 | **134** |
+| 100 players spread out | Memory (physical footprint, window peak) (MiB ↓) | 2,656 | 11,278 | 11,042 |
+| 100 players spread out | TPS seen by the slowest bot (tick/s ↑) | **20.0** | 14.4 | **20.0** |
+| 100 players spread out | Network round trip p99 (ping/pong) (ms ↓) | 0.61 | 3.59 | **0.55** |
+| 100 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 80.9 | 80.3 | **52.4** |
+| 200 players spread out | TPS (as players see it) (tick/s ↑) | **19.5** | 2.35 | 9.69 |
+| 200 players spread out | Server CPU (% of one core ↓) | 282 | **165** | 167 |
+| 200 players spread out | Memory (physical footprint, window peak) (MiB ↓) | 5,133 | 11,347 | 11,093 |
+| 200 players spread out | TPS seen by the slowest bot (tick/s ↑) | **19.5** | 2.35 | 9.65 |
+| 200 players spread out | Network round trip p99 (ping/pong) (ms ↓) | **1.39** | 9.17 | 1.71 |
+| 200 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 191 | 598 | **114** |
+| 1000 farm animals near spawn | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
+| 1000 farm animals near spawn | Server CPU (% of one core ↓) | 31.2 | 28.3 | **27.2** |
+| 1000 farm animals near spawn | Memory (physical footprint, window peak) (MiB ↓) | 415 | 11,141 | 10,931 |
+| 1000 farm animals near spawn | Command round trip p99 (via tick thread) (ms ↓) | 54.9 | **7.51** | 43.1 |
+| 3000 farm animals near spawn | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
+| 3000 farm animals near spawn | Server CPU (% of one core ↓) | 53.6 | **47.6** | 48.7 |
+| 3000 farm animals near spawn | Memory (physical footprint, window peak) (MiB ↓) | 464 | 11,135 | 10,934 |
+| 3000 farm animals near spawn | Command round trip p99 (via tick thread) (ms ↓) | 59.8 | **0.35** | 40.7 |
+
+Paper / Folia run a fixed 10 GB Java heap pre-touched at startup (-Xms10G -Xmx10G, AlwaysPreTouch); most of their footprint is that setting, not what they need. Heap left after GC: see [docs/benchmarks.md](docs/benchmarks.md).
+
+Supplementary: Paper / Folia with Bamboo's thread counts, 1 run only; the Bamboo column is the same scenario from the main results.
+
+| Scenario | Metric | Bamboo | Paper | Folia |
+|---|---|---:|---:|---:|
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | Chunks delivered per second (chunk/s ↑) | 573 | 755 | **772** |
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | Share of time stuck waiting for chunks (% ↓) | 0.06 | **0.00** | **0.00** |
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | Chunks delivered per second per core (chunk/s ↑) | 62.7 | 69.3 | **71.2** |
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | TPS (as players see it) (tick/s ↑) | **20.0** | 8.28 | 8.43 |
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | Server CPU (% of one core ↓) | **913** | 1,090 | 1,085 |
+| 20 players exploring by air (Paper / Folia threads matched to Bamboo) | Memory (physical footprint, window peak) (MiB ↓) | 3,606 | 11,232 | 10,993 |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | TPS (as players see it) (tick/s ↑) | 19.5 | 2.29 | **20.0** |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | Server CPU (% of one core ↓) | 282 | **163** | 311 |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | Memory (physical footprint, window peak) (MiB ↓) | 5,133 | 11,367 | 11,115 |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | TPS seen by the slowest bot (tick/s ↑) | 19.5 | 2.29 | **20.0** |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | Network round trip p99 (ping/pong) (ms ↓) | **1.39** | 12.6 | 1.86 |
+| 200 players spread out (Paper / Folia threads matched to Bamboo) | Command round trip p99 (via tick thread) (ms ↓) | 191 | 568 | **52.2** |
+
+</details>
+
+<details>
+<summary>Detailed chart per scenario</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-startup-idle-en-dark.svg">
+  <img src="assets/readme/vs-startup-idle-en-light.svg" alt="Startup and idle" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-explore-20-en-dark.svg">
+  <img src="assets/readme/vs-explore-20-en-light.svg" alt="20 players exploring by air" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-spread-50-en-dark.svg">
+  <img src="assets/readme/vs-spread-50-en-light.svg" alt="50 players spread out" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-spread-100-en-dark.svg">
+  <img src="assets/readme/vs-spread-100-en-light.svg" alt="100 players spread out" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-spread-200-en-dark.svg">
+  <img src="assets/readme/vs-spread-200-en-light.svg" alt="200 players spread out" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-entities-1000-en-dark.svg">
+  <img src="assets/readme/vs-entities-1000-en-light.svg" alt="1000 farm animals near spawn" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-entities-3000-en-dark.svg">
+  <img src="assets/readme/vs-entities-3000-en-light.svg" alt="3000 farm animals near spawn" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-explore-20-matched-threads-en-dark.svg">
+  <img src="assets/readme/vs-explore-20-matched-threads-en-light.svg" alt="20 players exploring by air (Paper / Folia threads matched to Bamboo)" width="100%">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-spread-200-matched-threads-en-dark.svg">
+  <img src="assets/readme/vs-spread-200-matched-threads-en-light.svg" alt="200 players spread out (Paper / Folia threads matched to Bamboo)" width="100%">
+</picture>
+
+</details>
 
 <!-- readme-charts:vs:end -->
 
@@ -134,13 +261,11 @@ Feature by feature: [features.md](docs/features.md); saves: [saves.md](docs/save
 
 <table>
 <tr>
-<td width="33%"><img src="assets/readme/app-console.webp" alt="Console page: CPU and memory charts, logs and a command line" /></td>
-<td width="33%"><img src="assets/readme/app-plugins.webp" alt="Plugins page: plugin list, state and callback timings" /></td>
-<td width="33%"><img src="assets/readme/app-settings.webp" alt="Settings page: vanilla settings and Bamboo's own options" /></td>
+<td width="50%"><img src="assets/readme/app-console.webp" alt="Console page: CPU and memory charts, logs and a command line" /></td>
+<td width="50%"><img src="assets/readme/app-settings.webp" alt="Settings page: vanilla settings and Bamboo's own options" /></td>
 </tr>
 <tr>
 <td align="center">Console: charts, logs, commands</td>
-<td align="center">Plugins: state, commands, timings</td>
 <td align="center">Settings: purpose and default of every item</td>
 </tr>
 </table>
@@ -218,6 +343,7 @@ Bamboo suits people who want to use many cores, care about vanilla behaviour and
 | [features.md](docs/features.md) · [saves.md](docs/saves.md) | Feature by feature with how each is checked; save format and compatibility |
 | [known-limitations.md](docs/known-limitations.md) · [coverage.md](docs/coverage.md) | Known limitations item by item; protocol coverage |
 | [design.md](docs/design.md) · [architecture.md](docs/architecture.md) · [folia.md](docs/folia.md) | Server design, crate layout, the Folia study |
+| [benchmarks.md](docs/benchmarks.md) | Same-machine runs against Paper and Folia: method, every run, comparability limits |
 | [performance-optimizations.md](docs/performance-optimizations.md) · [profiling.md](docs/profiling.md) | Optimizations with numbers; profiler and load tools |
 | [plugin-guide.md](docs/plugin-guide.md) · [plugin-api.md](docs/plugin-api.md) | Plugin tutorial and API reference |
 | [upgrading.md](docs/upgrading.md) | Upgrading the game version, regenerating data, every oracle command |
@@ -226,9 +352,11 @@ Bamboo suits people who want to use many cores, care about vanilla behaviour and
 
 The code is licensed under [AGPL-3.0-only](LICENSE). Not covered by the AGPL:
 
-- `assets/icon.png`, `apps/desktop/src/assets/icon.png` and `apps/desktop/src-tauri/icons/` are Minecraft's bamboo texture, © Mojang.
+- `assets/icon.png` is Minecraft's bamboo texture, © Mojang.
 - The data in `crates/mc-bamboo-data/src/generated/` comes from the official server; the related rights belong to Mojang.
 - `apps/desktop/src/assets/fonts/` is [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font); licenses are in `licenses/` next to it.
 - `tools/readme-charts/glyphs.json.gz` and `site/fonts/` are exported from Fusion Pixel Font under the same licenses, see `licenses/` in each directory.
+
+The desktop app icons (`apps/desktop/src-tauri/icons/`) are not that texture: `apps/desktop/scripts/make-icon.mjs` scales up a 16×16 bamboo pixel mark drawn in code, so they are part of this repository's code.
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
