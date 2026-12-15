@@ -196,6 +196,18 @@ class ChartsTest(unittest.TestCase):
             charts.generate(Path(directory), FAKE_RESULTS, self.internal, self.glyphs)
         self.assertEqual(overflow, [])
 
+    def test_chart_coordinates_are_whole_pixels(self):
+        import re
+
+        with tempfile.TemporaryDirectory() as directory:
+            written, _names = charts.generate(Path(directory), FAKE_RESULTS, self.internal, self.glyphs)
+            for path in written:
+                if path.suffix != ".svg":
+                    continue
+                body = re.sub(r"<(title|desc)[^>]*>.*?</\1>", "", path.read_text(encoding="utf-8"), flags=re.S)
+                fractions = re.findall(r'<[^>]*?="[^"]*\d\.\d[^"]*"[^>]*>', body)
+                self.assertEqual(fractions[:3], [], path.name)
+
     def test_site_font_covers_site_text(self):
         import site_font
 

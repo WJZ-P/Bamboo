@@ -364,9 +364,11 @@ class Svg:
             f'<path id="{gid}" d="{self.glyphs.path(char)}"/>' for char, gid in sorted(self.used.items(), key=lambda i: i[1])
         )
         height = math.ceil(self.height)
+        # 坐标全是整数，原尺寸显示本来就清楚。不加 crispEdges：README 和网页把图缩小显示时，
+        # crispEdges 会让一像素宽的笔画（比如「一」）整条消失，抗锯齿至少还留得下一道灰线。
         return (
             f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.width} {height}" width="{self.width}" '
-            f'height="{height}" shape-rendering="crispEdges" role="img" aria-labelledby="t d">'
+            f'height="{height}" role="img" aria-labelledby="t d">'
             f'<title id="t">{escape(title)}</title><desc id="d">{escape(description)}</desc>'
             f"<defs>{defs}</defs>" + "".join(self.parts) + "</svg>\n"
         )
@@ -755,7 +757,7 @@ def chart_architecture(glyphs: Glyphs, lang: str, theme: str) -> str:
         svg.text(round(x / 2) * 2 + 14, top + 18, label, 1, c["faint"])
     top += 52
     gap = 12
-    island_w = (islands_w - 2 * gap) / 3
+    island_w = (islands_w - 2 * gap) // 3
     box_h = 122
     names = ["1", "2", "N"]
     for i in range(3):

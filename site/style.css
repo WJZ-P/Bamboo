@@ -852,9 +852,9 @@ h3 {
   margin: 0;
 }
 
-/* 图里的点阵字按 1 倍画，宽度不超过原尺寸才不糊。 */
+/* 图里的点阵字按 1 倍画：最多按原尺寸显示，手机上保持原尺寸、左右滑动看。 */
 .arch-figure img,
-.plugin-chart img {
+.plugin-bars:not(.rendered) img {
   display: block;
   width: 100%;
   max-width: 880px;
@@ -1491,6 +1491,20 @@ h3 {
   .doc-grid li {
     transition-delay: 0ms !important;
   }
+
+  .speedups {
+    --cols: minmax(0, 1fr) auto;
+  }
+
+  .axis {
+    display: none;
+  }
+
+  .row-head {
+    grid-template-areas: "title ratio" "values ratio" "bar bar";
+    row-gap: 6px;
+    padding: 12px 8px;
+  }
 }
 
 @media (max-width: 720px) {
@@ -1535,14 +1549,15 @@ h3 {
     margin-top: 12px;
   }
 
-  /* 架构图里的点阵字按原尺寸显示，窄屏左右滑动看。 */
-  .arch-figure {
+  .arch-figure,
+  .plugin-bars:not(.rendered) {
     overflow-x: auto;
     margin: 0 -16px;
     padding: 0 16px 8px;
   }
 
-  .arch-figure img {
+  .arch-figure img,
+  .plugin-bars:not(.rendered) img {
     width: 880px;
     max-width: none;
   }
@@ -1675,19 +1690,6 @@ h3 {
     transition-delay: 0ms;
   }
 
-  .speedups {
-    --cols: minmax(0, 1fr) auto;
-  }
-
-  .axis {
-    display: none;
-  }
-
-  .row-head {
-    grid-template-areas: "title ratio" "values ratio" "bar bar";
-    row-gap: 6px;
-    padding: 12px 8px;
-  }
 
   .series {
     grid-template-columns: 64px minmax(0, 1fr);
