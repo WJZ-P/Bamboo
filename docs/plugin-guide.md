@@ -218,7 +218,7 @@ cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugins/
 ```
 
-同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后 `/plugins` 里的 `wasm_host` 一项带着每个 guest 的状态。
+同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
 
 写 guest 时记住三件事：
 
