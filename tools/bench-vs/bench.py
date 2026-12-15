@@ -125,9 +125,17 @@ def spread(bots, duration):
     各 1 个区段，加上生成用的外圈刚好挨上），试跑里 13 处只有 1 个区域；128 个区块时
     相邻两处之间空出 5 个区段，Folia 的区域和 Bamboo 的岛都各自独立。
 
+    采样窗口要在各处的区块都发完之后（只剩走动时跨区块边界的补发），量的是稳定状态下的
+    tick；生成新区块的吞吐归跑图场景。试跑里 50、100 人三家都在 90 秒内发完，200 人时
+    Bamboo 到第 213 秒才发完，所以 200 人跑 330 秒。
+
     Spread: 4 bots per spot, spots 128 chunks apart, the last 60 s sampled.
     At 64 chunks Folia merged neighbouring spots into one region; at 128
-    both Folia regions and Bamboo islands stay separate.
+    both Folia regions and Bamboo islands stay separate. The window must
+    start after every spot's chunks have arrived (only border-crossing
+    resends left), so it measures steady ticking; generation throughput is
+    the exploration scenario's job. With 200 bots Bamboo took until 213 s,
+    hence 330 s.
     """
     ramp = max(5, bots // 10)
     return {
@@ -186,7 +194,7 @@ SCENARIOS = {
     },
     "spread-50": spread(50, 150),
     "spread-100": spread(100, 180),
-    "spread-200": spread(200, 240),
+    "spread-200": spread(200, 330),
     "entities-1000": entities(1000),
     "entities-3000": entities(3000),
 }
@@ -1355,15 +1363,21 @@ def slim_machine(snapshot):
 
 
 def client_seconds(run_dir, window):
-    """窗口内每秒收到的区块数和等区块的客户端刻数（从 client.json 读）。"""
+    """每秒收到的区块数（整轮，看区块什么时候发完）和窗口内等区块的客户端刻数（从 client.json 读）。
+
+    Chunks received per second over the whole run (to see when loading
+    finished) and client ticks spent waiting for chunks inside the window.
+    """
     try:
         report = json.loads((run_dir / "client.json").read_text())
     except (OSError, ValueError):
         return None
-    seconds = report.get("seconds", [])[int(window[0]):int(window[1])]
+    seconds = report.get("seconds", [])
     return {
-        "chunks_in": [second.get("chunks_in") for second in seconds],
-        "chunk_waits": [second.get("chunk_waits") for second in seconds],
+        "chunks_in_whole_run": [second.get("chunks_in") for second in seconds],
+        "window_from": int(window[0]),
+        "chunk_waits": [second.get("chunk_waits")
+                        for second in seconds[int(window[0]):int(window[1])]],
     }
 
 
