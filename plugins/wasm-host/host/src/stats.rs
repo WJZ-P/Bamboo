@@ -21,8 +21,13 @@ fn quoted(text: &str, out: &mut String) {
 /// 当前装着的全部 guest。没有装载时 `guests` 为空。
 /// Every loaded guest; `guests` is empty while nothing is loaded.
 pub(crate) fn render() -> String {
-    let mut out = String::from("{\"clock_wakeups\":");
-    let _ = write!(out, "{},\"guests\":[", clock::wakeups());
+    let mut out = String::from("{\"clock_ticks\":");
+    let _ = write!(
+        out,
+        "{},\"clock_wakeups\":{},\"guests\":[",
+        clock::ticks(),
+        clock::wakeups()
+    );
     let mut first = true;
     for guest in host::guests() {
         if !std::mem::take(&mut first) {

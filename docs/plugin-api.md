@@ -1225,7 +1225,7 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 
 ### 统计
 
-动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟线程醒来的次数，以及每个 guest 的状态、停用原因、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。
+动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。
 
 ## 示例
 
