@@ -1,0 +1,1844 @@
+{
+ "generated": "2026-12-16T02:02:05+0800",
+ "machine": {
+  "model": "Mac16,7",
+  "cpu": "Apple M4 Pro",
+  "cores": 14,
+  "performance_cores": 10,
+  "efficiency_cores": 4,
+  "memory_gib": 48,
+  "os": "macOS 27.2 (26B123)"
+ },
+ "servers": {
+  "bamboo": {
+   "version": "main @ bea87b2c8",
+   "build": "cargo dist-server (target/dist/bamboo), default bamboo.toml",
+   "commit": "bea87b2c8"
+  },
+  "paper": {
+   "version": "26.3-277",
+   "jvm": {
+    "java": "openjdk version \"25.0.5\" 2026-10-20 LTS / OpenJDK Runtime Environment Temurin-25.0.5+8 (build 25.0.5+8-LTS)",
+    "flags": [
+     "-Xms10G",
+     "-Xmx10G",
+     "-XX:+AlwaysPreTouch",
+     "-XX:+DisableExplicitGC",
+     "-XX:+PerfDisableSharedMem",
+     "-XX:+UnlockExperimentalVMOptions",
+     "-XX:+UseG1GC",
+     "-XX:G1HeapRegionSize=8M",
+     "-XX:G1MaxNewSizePercent=40",
+     "-XX:G1MixedGCCountTarget=4",
+     "-XX:G1MixedGCLiveThresholdPercent=90",
+     "-XX:G1NewSizePercent=30",
+     "-XX:G1RSetUpdatingPauseTimePercent=5",
+     "-XX:G1ReservePercent=20",
+     "-XX:InitiatingHeapOccupancyPercent=15",
+     "-XX:MaxTenuringThreshold=1",
+     "-XX:SurvivorRatio=32",
+     "-XX:+UseCompactObjectHeaders",
+     "-Dusing.aikars.flags=https://mcflags.emc.gs",
+     "-Daikars.new.flags=true"
+    ],
+    "source": "https://docs.papermc.io/paper/aikars-flags"
+   },
+   "jar_sha256": "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425",
+   "config": "out of the box"
+  },
+  "folia": {
+   "version": "26.3-31",
+   "jvm": {
+    "java": "openjdk version \"25.0.5\" 2026-10-20 LTS / OpenJDK Runtime Environment Temurin-25.0.5+8 (build 25.0.5+8-LTS)",
+    "flags": [
+     "-Xms10G",
+     "-Xmx10G",
+     "-XX:+AlwaysPreTouch",
+     "-XX:+DisableExplicitGC",
+     "-XX:+PerfDisableSharedMem",
+     "-XX:+UnlockExperimentalVMOptions",
+     "-XX:+UseG1GC",
+     "-XX:G1HeapRegionSize=8M",
+     "-XX:G1MaxNewSizePercent=40",
+     "-XX:G1MixedGCCountTarget=4",
+     "-XX:G1MixedGCLiveThresholdPercent=90",
+     "-XX:G1NewSizePercent=30",
+     "-XX:G1RSetUpdatingPauseTimePercent=5",
+     "-XX:G1ReservePercent=20",
+     "-XX:InitiatingHeapOccupancyPercent=15",
+     "-XX:MaxTenuringThreshold=1",
+     "-XX:SurvivorRatio=32",
+     "-XX:+UseCompactObjectHeaders",
+     "-Dusing.aikars.flags=https://mcflags.emc.gs",
+     "-Daikars.new.flags=true"
+    ],
+    "source": "https://docs.papermc.io/paper/aikars-flags"
+   },
+   "jar_sha256": "c6c4db65d72cad13f3c6b3ebb994298c787db4b71e849ce44153876b349a086e",
+   "config": "out of the box"
+  }
+ },
+ "method": {
+  "server_properties": {
+   "server-ip": "127.0.0.1",
+   "online-mode": "false",
+   "level-name": "world",
+   "level-seed": "20261116",
+   "level-type": "minecraft:normal",
+   "view-distance": "10",
+   "simulation-distance": "10",
+   "max-players": "1000",
+   "spawn-protection": "0",
+   "difficulty": "normal",
+   "gamemode": "creative",
+   "white-list": "false",
+   "enforce-whitelist": "false",
+   "enable-rcon": "false",
+   "enable-query": "false",
+   "management-server-enabled": "false"
+  },
+  "rounds": "at least 3 per server and scenario, run one at a time, server order rotated every round; the median and every round are reported",
+  "tps": "client-side: 20 × (periodic set_time packets) / (sum of their arrival intervals), over all bots in the window; Folia sends them per region. Bamboo's set_time comes from its master thread and cannot show a lagging detached island, so for Bamboo the lower of that and the player-weighted island tick rate from its own 10 s profile reports inside the window is used (slowest bot: the slowest island with players)",
+  "cpu": "server process user+system CPU time over wall time from ps, in % of one core",
+  "memory": "macOS physical footprint (footprint -p), compressed and swapped pages included; RSS and the JVM heap in use are in the raw data",
+  "bots": "bamboo-loadtest on the same machine (its CPU is in raw bots_window); creative mode, client view distance 10, no rendering",
+  "noise": "whole-machine busy share (iostat us+sy) minus server and bots; a run above the limit is discarded and repeated (rejected.jsonl), the value is kept per run"
+ },
+ "scenarios": [
+  {
+   "id": "startup-idle",
+   "title_zh": "启动和空载",
+   "title_en": "Startup and idle",
+   "metrics": [
+    {
+     "id": "join_secs",
+     "title_zh": "冷启动到能进服",
+     "title_en": "Cold start to joinable",
+     "unit": "s",
+     "better": "lower",
+     "median": {
+      "bamboo": 1.604,
+      "paper": 6.768,
+      "folia": 6.74
+     },
+     "runs": {
+      "bamboo": [
+       1.604,
+       1.61,
+       1.479
+      ],
+      "paper": [
+       6.768,
+       6.618,
+       7.528
+      ],
+      "folia": [
+       7.128,
+       6.74,
+       6.667
+      ]
+     }
+    },
+    {
+     "id": "memory_at_join",
+     "title_zh": "能进服时的内存（物理占用）",
+     "title_en": "Memory when joinable (physical footprint)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 282.782,
+      "paper": 11054.259,
+      "folia": 10882.337
+     },
+     "runs": {
+      "bamboo": [
+       282.782,
+       273.313,
+       286.595
+      ],
+      "paper": [
+       11054.259,
+       11050.618,
+       11076.915
+      ],
+      "folia": [
+       10873.556,
+       10882.337,
+       10885.54
+      ]
+     }
+    },
+    {
+     "id": "idle_cpu",
+     "title_zh": "空载 60 秒 CPU",
+     "title_en": "Idle CPU over 60 s",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.863,
+      "paper": 6.226,
+      "folia": 3.337
+     },
+     "runs": {
+      "bamboo": [
+       0.863,
+       0.996,
+       0.847
+      ],
+      "paper": [
+       6.46,
+       6.124,
+       6.226
+      ],
+      "folia": [
+       3.104,
+       3.579,
+       3.337
+      ]
+     }
+    },
+    {
+     "id": "idle_memory",
+     "title_zh": "空载 60 秒后的内存（物理占用）",
+     "title_en": "Memory after 60 s idle (physical footprint)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 227.282,
+      "paper": 11059.259,
+      "folia": 10885.681
+     },
+     "runs": {
+      "bamboo": [
+       196.813,
+       239.11,
+       227.282
+      ],
+      "paper": [
+       11059.259,
+       11058.79,
+       11082.165
+      ],
+      "folia": [
+       10876.431,
+       10885.681,
+       10888.243
+      ]
+     }
+    },
+    {
+     "id": "paused_cpu",
+     "title_zh": "空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）",
+     "title_en": "CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box)",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.083,
+      "paper": 3.869,
+      "folia": 0.581
+     },
+     "runs": {
+      "bamboo": [
+       0.083,
+       0.083,
+       0.066
+      ],
+      "paper": [
+       3.702,
+       4.215,
+       3.869
+      ],
+      "folia": [
+       0.564,
+       0.644,
+       0.581
+      ]
+     }
+    }
+   ],
+   "notes_zh": "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；Java 两家还包括 JVM 启动和 10 GB 堆的预触（AlwaysPreTouch）。内存是 macOS 的物理占用（phys_footprint，算上被系统压缩的页）：JVM 预触过的堆闲着会被压缩，RSS 会很小，不能拿来比。空载是探针断开后的 60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 pause-when-empty-seconds=60 这时已暂停 tick；Paper / Folia 生成的 server.properties 开箱是 -1，不暂停，第二段仍是空服在跑。",
+   "notes_en": "Cold start: from launching on a deleted world until a probe client receives its spawn position, spawn area generation included; for the Java servers this also covers JVM start-up and pre-touching the 10 GB heap (AlwaysPreTouch). Memory is the macOS physical footprint (phys_footprint, compressed pages included): an idle pre-touched JVM heap gets compressed and its RSS looks tiny, so RSS is not comparable. Idle is the 60 s after the probe leaves, then 70–130 s is measured too: Bamboo follows the vanilla default pause-when-empty-seconds=60 and has paused ticking by then, while Paper and Folia generate -1 (never pause) out of the box and keep ticking the empty server.",
+   "raw": "raw/startup-idle/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": null,
+     "paper": null,
+     "folia": null
+    },
+    "runs": {
+     "bamboo": [],
+     "paper": [],
+     "folia": []
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 3,
+    "paper": 3,
+    "folia": 1
+   }
+  },
+  {
+   "id": "explore-20",
+   "title_zh": "20 名玩家飞行跑图",
+   "title_en": "20 players exploring by air",
+   "metrics": [
+    {
+     "id": "chunks_per_sec",
+     "title_zh": "每秒送达区块",
+     "title_en": "Chunks delivered per second",
+     "unit": "chunk/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 572.533,
+      "paper": 81.833,
+      "folia": 80.433
+     },
+     "runs": {
+      "bamboo": [
+       589.15,
+       572.533,
+       558.4
+      ],
+      "paper": [
+       83.667,
+       78.967,
+       81.833
+      ],
+      "folia": [
+       80.433,
+       76.733,
+       91.25
+      ]
+     }
+    },
+    {
+     "id": "chunk_wait",
+     "title_zh": "等区块停在原地的时间占比",
+     "title_en": "Share of time stuck waiting for chunks",
+     "unit": "%",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.063,
+      "paper": 27.876,
+      "folia": 24.634
+     },
+     "runs": {
+      "bamboo": [
+       0.0,
+       0.172,
+       0.063
+      ],
+      "paper": [
+       24.689,
+       28.787,
+       27.876
+      ],
+      "folia": [
+       24.634,
+       28.376,
+       19.178
+      ]
+     }
+    },
+    {
+     "id": "chunks_per_core",
+     "title_zh": "每个核每秒送达区块",
+     "title_en": "Chunks delivered per second per core",
+     "unit": "chunk/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 62.742,
+      "paper": 22.778,
+      "folia": 22.588
+     },
+     "runs": {
+      "bamboo": [
+       64.054,
+       62.742,
+       62.521
+      ],
+      "paper": [
+       23.152,
+       21.911,
+       22.778
+      ],
+      "folia": [
+       22.588,
+       22.077,
+       25.305
+      ]
+     }
+    },
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.997,
+      "paper": 20.006,
+      "folia": 19.975
+     },
+     "runs": {
+      "bamboo": [
+       19.997,
+       19.998,
+       19.996
+      ],
+      "paper": [
+       20.007,
+       20.006,
+       20.006
+      ],
+      "folia": [
+       19.975,
+       19.923,
+       20.007
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 912.519,
+      "paper": 360.391,
+      "folia": 356.097
+     },
+     "runs": {
+      "bamboo": [
+       919.775,
+       912.519,
+       893.133
+      ],
+      "paper": [
+       361.383,
+       360.391,
+       359.268
+      ],
+      "folia": [
+       356.097,
+       347.575,
+       360.595
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 3606.207,
+      "paper": 11190.103,
+      "folia": 10967.587
+     },
+     "runs": {
+      "bamboo": [
+       3375.254,
+       3606.207,
+       3834.035
+      ],
+      "paper": [
+       11186.806,
+       11193.54,
+       11190.103
+      ],
+      "folia": [
+       10967.587,
+       10973.087,
+       10964.571
+      ]
+     }
+    }
+   ],
+   "notes_zh": "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块来自缺省线程数，看 CPU 一栏。",
+   "notes_en": "20 bots fly out from spawn in different directions at 33 blocks/s (about elytra with rockets), view distance 10. Like the vanilla client they stand still while the chunk underfoot has not arrived. Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk worker threads (log: Paper is using 3 worker threads) while Bamboo's chunk pool uses logical cores minus one (13 here), so much of the throughput gap is default thread counts; see the CPU row.",
+   "raw": "raw/explore-20/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 6.273,
+     "paper": 7.058,
+     "folia": 2.414
+    },
+    "runs": {
+     "bamboo": [
+      6.256,
+      6.273,
+      6.279
+     ],
+     "paper": [
+      7.307,
+      6.061,
+      7.058
+     ],
+     "folia": [
+      2.414,
+      2.174,
+      2.632
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 0,
+    "paper": 0,
+    "folia": 0
+   }
+  },
+  {
+   "id": "spread-50",
+   "title_zh": "50 名玩家分散走动",
+   "title_en": "50 players spread out",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 20.0,
+      "paper": 20.001,
+      "folia": 20.0
+     },
+     "runs": {
+      "bamboo": [
+       20.001,
+       20.0,
+       19.998
+      ],
+      "paper": [
+       20.001,
+       20.001,
+       20.001
+      ],
+      "folia": [
+       20.0,
+       20.0,
+       20.0
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 92.753,
+      "paper": 84.143,
+      "folia": 78.747
+     },
+     "runs": {
+      "bamboo": [
+       91.077,
+       92.968,
+       92.753
+      ],
+      "paper": [
+       88.519,
+       84.143,
+       83.619
+      ],
+      "folia": [
+       76.26,
+       78.747,
+       78.755
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 1583.268,
+      "paper": 11251.259,
+      "folia": 11015.759
+     },
+     "runs": {
+      "bamboo": [
+       1583.268,
+       1510.127,
+       1605.127
+      ],
+      "paper": [
+       11235.446,
+       11259.134,
+       11251.259
+      ],
+      "folia": [
+       11018.196,
+       11008.196,
+       11015.759
+      ]
+     }
+    },
+    {
+     "id": "tps_worst_bot",
+     "title_zh": "最慢一名玩家看到的 TPS",
+     "title_en": "TPS seen by the slowest bot",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.999,
+      "paper": 20.0,
+      "folia": 19.999
+     },
+     "runs": {
+      "bamboo": [
+       19.999,
+       20.0,
+       19.998
+      ],
+      "paper": [
+       20.0,
+       20.0,
+       20.0
+      ],
+      "folia": [
+       19.999,
+       20.0,
+       19.999
+      ]
+     }
+    },
+    {
+     "id": "rtt_p99",
+     "title_zh": "网络层往返 p99（ping/pong）",
+     "title_en": "Network round trip p99 (ping/pong)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.731,
+      "paper": 2.068,
+      "folia": 0.323
+     },
+     "runs": {
+      "bamboo": [
+       0.639,
+       0.731,
+       0.809
+      ],
+      "paper": [
+       2.068,
+       2.133,
+       1.977
+      ],
+      "folia": [
+       0.323,
+       0.576,
+       0.297
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 65.192,
+      "paper": 23.314,
+      "folia": 50.585
+     },
+     "runs": {
+      "bamboo": [
+       65.192,
+       66.475,
+       62.623
+      ],
+      "paper": [
+       25.54,
+       21.851,
+       23.314
+      ],
+      "folia": [
+       50.585,
+       50.457,
+       51.367
+      ]
+     }
+    }
+   ],
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "raw": "raw/spread-50/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 9.267,
+     "paper": 8.983,
+     "folia": 7.874
+    },
+    "runs": {
+     "bamboo": [
+      9.267,
+      9.584,
+      8.9
+     ],
+     "paper": [
+      8.9,
+      8.983,
+      9.053
+     ],
+     "folia": [
+      7.874,
+      7.366,
+      8.109
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 1,
+    "paper": 1,
+    "folia": 0
+   }
+  },
+  {
+   "id": "spread-100",
+   "title_zh": "100 名玩家分散走动",
+   "title_en": "100 players spread out",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.999,
+      "paper": 14.457,
+      "folia": 19.998
+     },
+     "runs": {
+      "bamboo": [
+       20.0,
+       19.999,
+       19.998
+      ],
+      "paper": [
+       13.098,
+       14.953,
+       14.457
+      ],
+      "folia": [
+       19.949,
+       19.998,
+       20.0
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 135.125,
+      "paper": 145.976,
+      "folia": 134.182
+     },
+     "runs": {
+      "bamboo": [
+       135.125,
+       142.188,
+       133.361
+      ],
+      "paper": [
+       147.836,
+       145.976,
+       143.779
+      ],
+      "folia": [
+       141.732,
+       134.182,
+       134.064
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 2655.815,
+      "paper": 11278.15,
+      "folia": 11042.228
+     },
+     "runs": {
+      "bamboo": [
+       2789.487,
+       2655.815,
+       2562.362
+      ],
+      "paper": [
+       11278.15,
+       11277.884,
+       11279.071
+      ],
+      "folia": [
+       11046.212,
+       11042.228,
+       11041.165
+      ]
+     }
+    },
+    {
+     "id": "tps_worst_bot",
+     "title_zh": "最慢一名玩家看到的 TPS",
+     "title_en": "TPS seen by the slowest bot",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.998,
+      "paper": 14.443,
+      "folia": 19.993
+     },
+     "runs": {
+      "bamboo": [
+       19.998,
+       19.997,
+       19.998
+      ],
+      "paper": [
+       13.088,
+       14.945,
+       14.443
+      ],
+      "folia": [
+       19.932,
+       19.993,
+       19.999
+      ]
+     }
+    },
+    {
+     "id": "rtt_p99",
+     "title_zh": "网络层往返 p99（ping/pong）",
+     "title_en": "Network round trip p99 (ping/pong)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.608,
+      "paper": 3.589,
+      "folia": 0.553
+     },
+     "runs": {
+      "bamboo": [
+       0.608,
+       0.47,
+       0.685
+      ],
+      "paper": [
+       3.589,
+       3.854,
+       3.225
+      ],
+      "folia": [
+       0.378,
+       0.553,
+       0.716
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 80.857,
+      "paper": 80.283,
+      "folia": 52.367
+     },
+     "runs": {
+      "bamboo": [
+       76.497,
+       80.857,
+       81.358
+      ],
+      "paper": [
+       89.673,
+       77.856,
+       80.283
+      ],
+      "folia": [
+       55.292,
+       52.367,
+       51.894
+      ]
+     }
+    }
+   ],
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "raw": "raw/spread-100/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 13.793,
+     "paper": 17.601,
+     "folia": 13.353
+    },
+    "runs": {
+     "bamboo": [
+      13.359,
+      13.793,
+      13.823
+     ],
+     "paper": [
+      17.455,
+      18.188,
+      17.601
+     ],
+     "folia": [
+      13.353,
+      12.825,
+      13.484
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 1,
+    "paper": 2,
+    "folia": 0
+   }
+  },
+  {
+   "id": "spread-200",
+   "title_zh": "200 名玩家分散走动",
+   "title_en": "200 players spread out",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.52,
+      "paper": 2.352,
+      "folia": 9.687
+     },
+     "runs": {
+      "bamboo": [
+       19.897,
+       19.364,
+       19.52
+      ],
+      "paper": [
+       1.844,
+       2.446,
+       2.352
+      ],
+      "folia": [
+       9.871,
+       9.63,
+       9.687
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 282.02,
+      "paper": 165.431,
+      "folia": 166.585
+     },
+     "runs": {
+      "bamboo": [
+       282.829,
+       271.401,
+       282.02
+      ],
+      "paper": [
+       174.002,
+       153.7,
+       165.431
+      ],
+      "folia": [
+       166.585,
+       167.976,
+       155.984
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 5133.458,
+      "paper": 11346.54,
+      "folia": 11093.087
+     },
+     "runs": {
+      "bamboo": [
+       4997.677,
+       5133.458,
+       5163.724
+      ],
+      "paper": [
+       11364.072,
+       11346.54,
+       11259.743
+      ],
+      "folia": [
+       11093.087,
+       11097.259,
+       11085.962
+      ]
+     }
+    },
+    {
+     "id": "tps_worst_bot",
+     "title_zh": "最慢一名玩家看到的 TPS",
+     "title_en": "TPS seen by the slowest bot",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.52,
+      "paper": 2.345,
+      "folia": 9.649
+     },
+     "runs": {
+      "bamboo": [
+       19.863,
+       19.361,
+       19.52
+      ],
+      "paper": [
+       1.834,
+       2.442,
+       2.345
+      ],
+      "folia": [
+       9.843,
+       9.622,
+       9.649
+      ]
+     }
+    },
+    {
+     "id": "rtt_p99",
+     "title_zh": "网络层往返 p99（ping/pong）",
+     "title_en": "Network round trip p99 (ping/pong)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 1.394,
+      "paper": 9.168,
+      "folia": 1.714
+     },
+     "runs": {
+      "bamboo": [
+       1.585,
+       0.73,
+       1.394
+      ],
+      "paper": [
+       9.974,
+       6.753,
+       9.168
+      ],
+      "folia": [
+       1.714,
+       1.593,
+       1.862
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 191.398,
+      "paper": 597.824,
+      "folia": 114.249
+     },
+     "runs": {
+      "bamboo": [
+       152.764,
+       191.398,
+       197.336
+      ],
+      "paper": [
+       671.32,
+       597.824,
+       547.894
+      ],
+      "folia": [
+       114.205,
+       114.249,
+       114.89
+      ]
+     }
+    }
+   ],
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "raw": "raw/spread-200/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 22.552,
+     "paper": 26.707,
+     "folia": 19.851
+    },
+    "runs": {
+     "bamboo": [
+      22.43,
+      22.552,
+      22.865
+     ],
+     "paper": [
+      25.389,
+      27.098,
+      26.707
+     ],
+     "folia": [
+      19.729,
+      20.102,
+      19.851
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 2,
+    "paper": 1,
+    "folia": 0
+   }
+  },
+  {
+   "id": "entities-1000",
+   "title_zh": "出生点附近 1000 只家畜",
+   "title_en": "1000 farm animals near spawn",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 20.0,
+      "paper": 20.0,
+      "folia": 20.0
+     },
+     "runs": {
+      "bamboo": [
+       20.0,
+       19.998,
+       20.0
+      ],
+      "paper": [
+       19.998,
+       20.0,
+       20.0
+      ],
+      "folia": [
+       19.999,
+       20.0,
+       20.002
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 31.231,
+      "paper": 28.262,
+      "folia": 27.163
+     },
+     "runs": {
+      "bamboo": [
+       35.483,
+       31.231,
+       25.835
+      ],
+      "paper": [
+       28.507,
+       28.262,
+       27.772
+      ],
+      "folia": [
+       27.968,
+       27.163,
+       24.933
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 414.595,
+      "paper": 11140.868,
+      "folia": 10931.399
+     },
+     "runs": {
+      "bamboo": [
+       414.595,
+       415.814,
+       408.86
+      ],
+      "paper": [
+       11140.868,
+       11131.571,
+       11141.978
+      ],
+      "folia": [
+       10931.399,
+       10921.009,
+       10936.321
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 54.882,
+      "paper": 7.512,
+      "folia": 43.132
+     },
+     "runs": {
+      "bamboo": [
+       54.882,
+       54.812,
+       55.022
+      ],
+      "paper": [
+       6.675,
+       11.898,
+       7.512
+      ],
+      "folia": [
+       41.45,
+       44.316,
+       43.132
+      ]
+     }
+    }
+   ],
+   "notes_zh": "一名站在出生点的假玩家（创造模式、已 op）用 execute … positioned over motion_blocking_no_leaves run summon，每秒 100 条，在周围 48×48 格里召唤牛、羊、猪、鸡各四分之一；召唤完等 20 秒再采样 60 秒。三家都实现了这四种动物的 AI。窗口末尾用 execute if entity 数一次每种动物，见原始数据的 mob_counts（普通难度，会有自然刷新的生物，所以略多于召唤数）。",
+   "notes_en": "One bot standing at spawn (creative, op) summons cows, sheep, pigs and chickens in equal shares on a grid within 48×48 blocks, using execute ... positioned over motion_blocking_no_leaves run summon at 100 commands/s; 20 s after the last one, 60 s are sampled. All three implement these animals' AI. At the end of the window each kind is counted with execute if entity (mob_counts in the raw data; natural spawning on normal difficulty adds a few).",
+   "raw": "raw/entities-1000/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 0.597,
+     "paper": 0.538,
+     "folia": 0.473
+    },
+    "runs": {
+     "bamboo": [
+      0.531,
+      0.597,
+      0.631
+     ],
+     "paper": [
+      0.54,
+      0.531,
+      0.538
+     ],
+     "folia": [
+      0.506,
+      0.473,
+      0.439
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 1,
+    "paper": 0,
+    "folia": 1
+   }
+  },
+  {
+   "id": "entities-3000",
+   "title_zh": "出生点附近 3000 只家畜",
+   "title_en": "3000 farm animals near spawn",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 20.0,
+      "paper": 20.001,
+      "folia": 20.001
+     },
+     "runs": {
+      "bamboo": [
+       20.0,
+       20.0,
+       20.0
+      ],
+      "paper": [
+       20.002,
+       20.001,
+       19.999
+      ],
+      "folia": [
+       19.999,
+       20.002,
+       20.001
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 53.638,
+      "paper": 47.645,
+      "folia": 48.726
+     },
+     "runs": {
+      "bamboo": [
+       57.093,
+       53.591,
+       53.638
+      ],
+      "paper": [
+       49.338,
+       47.645,
+       47.531
+      ],
+      "folia": [
+       48.726,
+       47.651,
+       49.234
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 464.048,
+      "paper": 11134.837,
+      "folia": 10933.509
+     },
+     "runs": {
+      "bamboo": [
+       465.876,
+       453.064,
+       464.048
+      ],
+      "paper": [
+       11134.603,
+       11146.853,
+       11134.837
+      ],
+      "folia": [
+       10934.102,
+       10928.493,
+       10933.509
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 59.769,
+      "paper": 0.352,
+      "folia": 40.655
+     },
+     "runs": {
+      "bamboo": [
+       59.769,
+       58.575,
+       63.026
+      ],
+      "paper": [
+       0.352,
+       0.329,
+       0.358
+      ],
+      "folia": [
+       49.277,
+       29.738,
+       40.655
+      ]
+     }
+    }
+   ],
+   "notes_zh": "一名站在出生点的假玩家（创造模式、已 op）用 execute … positioned over motion_blocking_no_leaves run summon，每秒 100 条，在周围 48×48 格里召唤牛、羊、猪、鸡各四分之一；召唤完等 20 秒再采样 60 秒。三家都实现了这四种动物的 AI。窗口末尾用 execute if entity 数一次每种动物，见原始数据的 mob_counts（普通难度，会有自然刷新的生物，所以略多于召唤数）。",
+   "notes_en": "One bot standing at spawn (creative, op) summons cows, sheep, pigs and chickens in equal shares on a grid within 48×48 blocks, using execute ... positioned over motion_blocking_no_leaves run summon at 100 commands/s; 20 s after the last one, 60 s are sampled. All three implement these animals' AI. At the end of the window each kind is counted with execute if entity (mob_counts in the raw data; natural spawning on normal difficulty adds a few).",
+   "raw": "raw/entities-3000/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 3.247,
+     "paper": 1.394,
+     "folia": 1.391
+    },
+    "runs": {
+     "bamboo": [
+      3.502,
+      3.221,
+      3.247
+     ],
+     "paper": [
+      1.394,
+      1.418,
+      1.373
+     ],
+     "folia": [
+      1.391,
+      1.278,
+      1.448
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 1,
+    "paper": 0,
+    "folia": 0
+   }
+  }
+ ],
+ "supplementary_scenarios": [
+  {
+   "id": "explore-20-matched-threads",
+   "title_zh": "20 名玩家飞行跑图（Paper / Folia 线程数对齐 Bamboo）",
+   "title_en": "20 players exploring by air (Paper / Folia threads matched to Bamboo)",
+   "metrics": [
+    {
+     "id": "chunks_per_sec",
+     "title_zh": "每秒送达区块",
+     "title_en": "Chunks delivered per second",
+     "unit": "chunk/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 572.533,
+      "paper": 755.483,
+      "folia": 772.217
+     },
+     "runs": {
+      "bamboo": [
+       589.15,
+       572.533,
+       558.4
+      ],
+      "paper": [
+       755.483
+      ],
+      "folia": [
+       772.217
+      ]
+     }
+    },
+    {
+     "id": "chunk_wait",
+     "title_zh": "等区块停在原地的时间占比",
+     "title_en": "Share of time stuck waiting for chunks",
+     "unit": "%",
+     "better": "lower",
+     "median": {
+      "bamboo": 0.063,
+      "paper": 0.0,
+      "folia": 0.0
+     },
+     "runs": {
+      "bamboo": [
+       0.0,
+       0.172,
+       0.063
+      ],
+      "paper": [
+       0.0
+      ],
+      "folia": [
+       0.0
+      ]
+     }
+    },
+    {
+     "id": "chunks_per_core",
+     "title_zh": "每个核每秒送达区块",
+     "title_en": "Chunks delivered per second per core",
+     "unit": "chunk/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 62.742,
+      "paper": 69.304,
+      "folia": 71.17
+     },
+     "runs": {
+      "bamboo": [
+       64.054,
+       62.742,
+       62.521
+      ],
+      "paper": [
+       69.304
+      ],
+      "folia": [
+       71.17
+      ]
+     }
+    },
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.997,
+      "paper": 8.276,
+      "folia": 8.428
+     },
+     "runs": {
+      "bamboo": [
+       19.997,
+       19.998,
+       19.996
+      ],
+      "paper": [
+       8.276
+      ],
+      "folia": [
+       8.428
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 912.519,
+      "paper": 1090.096,
+      "folia": 1085.033
+     },
+     "runs": {
+      "bamboo": [
+       919.775,
+       912.519,
+       893.133
+      ],
+      "paper": [
+       1090.096
+      ],
+      "folia": [
+       1085.033
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 3606.207,
+      "paper": 11232.071,
+      "folia": 10992.665
+     },
+     "runs": {
+      "bamboo": [
+       3375.254,
+       3606.207,
+       3834.035
+      ],
+      "paper": [
+       11232.071
+      ],
+      "folia": [
+       10992.665
+      ]
+     }
+    }
+   ],
+   "notes_zh": "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 13（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 7（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字直接取自主结果的同一场景（raw/explore-20/）。20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块来自缺省线程数，看 CPU 一栏。",
+   "notes_en": "Supplementary, not a main result: Paper and Folia run with chunk-system.worker-threads 13 (Bamboo's chunk pool default) and Folia with threaded-regions.threads 7 (Bamboo's island thread default), nothing else changed. Bamboo already runs these thread counts out of the box and was not run again; its figures are the main result for the same scenario (raw/explore-20/). 20 bots fly out from spawn in different directions at 33 blocks/s (about elytra with rockets), view distance 10. Like the vanilla client they stand still while the chunk underfoot has not arrived. Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk worker threads (log: Paper is using 3 worker threads) while Bamboo's chunk pool uses logical cores minus one (13 here), so much of the throughput gap is default thread counts; see the CPU row.",
+   "raw": "raw/explore-20-matched-threads/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 6.273,
+     "paper": 9.413,
+     "folia": 6.576
+    },
+    "runs": {
+     "bamboo": [
+      6.256,
+      6.273,
+      6.279
+     ],
+     "paper": [
+      9.413
+     ],
+     "folia": [
+      6.576
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 0,
+    "paper": 0,
+    "folia": 0
+   },
+   "bamboo_runs_from": "explore-20",
+   "matched_threads": {
+    "folia": {
+     "chunk-system.worker-threads": 13,
+     "threaded-regions.threads": 7
+    },
+    "paper": {
+     "chunk-system.worker-threads": 13
+    }
+   }
+  },
+  {
+   "id": "spread-200-matched-threads",
+   "title_zh": "200 名玩家分散走动（Paper / Folia 线程数对齐 Bamboo）",
+   "title_en": "200 players spread out (Paper / Folia threads matched to Bamboo)",
+   "metrics": [
+    {
+     "id": "tps",
+     "title_zh": "TPS（玩家看到的）",
+     "title_en": "TPS (as players see it)",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.52,
+      "paper": 2.295,
+      "folia": 20.0
+     },
+     "runs": {
+      "bamboo": [
+       19.897,
+       19.364,
+       19.52
+      ],
+      "paper": [
+       2.295
+      ],
+      "folia": [
+       20.0
+      ]
+     }
+    },
+    {
+     "id": "cpu",
+     "title_zh": "服务端 CPU",
+     "title_en": "Server CPU",
+     "unit": "% of one core",
+     "better": "lower",
+     "median": {
+      "bamboo": 282.02,
+      "paper": 163.141,
+      "folia": 310.671
+     },
+     "runs": {
+      "bamboo": [
+       282.829,
+       271.401,
+       282.02
+      ],
+      "paper": [
+       163.141
+      ],
+      "folia": [
+       310.671
+      ]
+     }
+    },
+    {
+     "id": "memory",
+     "title_zh": "内存（物理占用，窗口内峰值）",
+     "title_en": "Memory (physical footprint, window peak)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": 5133.458,
+      "paper": 11366.634,
+      "folia": 11114.571
+     },
+     "runs": {
+      "bamboo": [
+       4997.677,
+       5133.458,
+       5163.724
+      ],
+      "paper": [
+       11366.634
+      ],
+      "folia": [
+       11114.571
+      ]
+     }
+    },
+    {
+     "id": "tps_worst_bot",
+     "title_zh": "最慢一名玩家看到的 TPS",
+     "title_en": "TPS seen by the slowest bot",
+     "unit": "tick/s",
+     "better": "higher",
+     "median": {
+      "bamboo": 19.52,
+      "paper": 2.289,
+      "folia": 19.999
+     },
+     "runs": {
+      "bamboo": [
+       19.863,
+       19.361,
+       19.52
+      ],
+      "paper": [
+       2.289
+      ],
+      "folia": [
+       19.999
+      ]
+     }
+    },
+    {
+     "id": "rtt_p99",
+     "title_zh": "网络层往返 p99（ping/pong）",
+     "title_en": "Network round trip p99 (ping/pong)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 1.394,
+      "paper": 12.57,
+      "folia": 1.859
+     },
+     "runs": {
+      "bamboo": [
+       1.585,
+       0.73,
+       1.394
+      ],
+      "paper": [
+       12.57
+      ],
+      "folia": [
+       1.859
+      ]
+     }
+    },
+    {
+     "id": "command_rtt_p99",
+     "title_zh": "命令往返 p99（经主线程）",
+     "title_en": "Command round trip p99 (via tick thread)",
+     "unit": "ms",
+     "better": "lower",
+     "median": {
+      "bamboo": 191.398,
+      "paper": 568.486,
+      "folia": 52.176
+     },
+     "runs": {
+      "bamboo": [
+       152.764,
+       191.398,
+       197.336
+      ],
+      "paper": [
+       568.486
+      ],
+      "folia": [
+       52.176
+      ]
+     }
+    }
+   ],
+   "notes_zh": "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 13（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 7（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字直接取自主结果的同一场景（raw/spread-200/）。假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
+   "notes_en": "Supplementary, not a main result: Paper and Folia run with chunk-system.worker-threads 13 (Bamboo's chunk pool default) and Folia with threaded-regions.threads 7 (Bamboo's island thread default), nothing else changed. Bamboo already runs these thread counts out of the box and was not run again; its figures are the main result for the same scenario (raw/spread-200/). Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "raw": "raw/spread-200-matched-threads/",
+   "bots_cpu": {
+    "unit": "% of one core",
+    "median": {
+     "bamboo": 22.552,
+     "paper": 27.709,
+     "folia": 26.047
+    },
+    "runs": {
+     "bamboo": [
+      22.43,
+      22.552,
+      22.865
+     ],
+     "paper": [
+      27.709
+     ],
+     "folia": [
+      26.047
+     ]
+    }
+   },
+   "rejected_runs": {
+    "bamboo": 2,
+    "paper": 1,
+    "folia": 0
+   },
+   "bamboo_runs_from": "spread-200",
+   "matched_threads": {
+    "folia": {
+     "chunk-system.worker-threads": 13,
+     "threaded-regions.threads": 7
+    },
+    "paper": {
+     "chunk-system.worker-threads": 13
+    }
+   }
+  }
+ ]
+}
