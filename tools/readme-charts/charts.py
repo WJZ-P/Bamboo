@@ -488,7 +488,7 @@ TEXT = {
         "runs_note": "竖线是各轮的最小到最大，柱长是中位数",
         "machine": "机器",
         "median": "中位数",
-        "pending": "和 Paper、Folia 的同机对比还在测量，结果落地后由 `python3 tools/readme-charts/charts.py` 生成到这里。方法见 [docs/benchmarks.md](docs/benchmarks.md)。",
+        "pending": "和 Paper、Folia 的同机对比还在测量，结果落地后由 `python3 tools/readme-charts/charts.py` 生成到这里，测量方法和每轮原始数字随结果一起写在 `docs/benchmarks.md`。",
         "table_scenario": "场景",
         "table_metric": "指标",
         "details": "每个场景的详细图",
@@ -509,7 +509,7 @@ TEXT = {
         "runs_note": "Whiskers span the runs (min to max); bars are medians",
         "machine": "Machine",
         "median": "median",
-        "pending": "The same-machine comparison with Paper and Folia is still being measured. Once the results land, `python3 tools/readme-charts/charts.py` renders the charts here. Method: [docs/benchmarks.md](docs/benchmarks.md).",
+        "pending": "The same-machine comparison with Paper and Folia is still being measured. Once the results land, `python3 tools/readme-charts/charts.py` renders the charts here; the method and the raw numbers of every run land with them in `docs/benchmarks.md`.",
         "table_scenario": "Scenario",
         "table_metric": "Metric",
         "details": "Detailed chart per scenario",
@@ -958,6 +958,42 @@ def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str 
 
 
 # --------------------------------------------------------------------------------------
+# 徽章
+# --------------------------------------------------------------------------------------
+
+
+def badge_svg(glyphs: Glyphs, label: str, value: str, series: str) -> str:
+    """像素风徽章：左边深灰写名字，右边系列色写值，黑描边、缺角。"""
+    svg = Svg(glyphs, 0, "dark")
+    pad = 6
+    label_w = glyphs.width(label) + 2 * pad
+    value_w = glyphs.width(value) + 2 * pad
+    width = label_w + value_w + 4
+    height = 22
+    svg.width = width
+    svg.notched(0, 0, width, height, "#000000", 2)
+    svg.bevel(2, 2, label_w, height - 4, "#3d3d3d", "#5f5f68", "#26262b", 2)
+    face, light, dark = SERIES[series]
+    svg.bevel(2 + label_w, 2, value_w, height - 4, face, light, dark, 2)
+    top = (height - glyphs.ascent - 1) / 2
+    svg.text(2 + pad, round(top), label, 1, "#ffffff")
+    svg.text(2 + label_w + pad, round(top), value, 1, "#ffffff")
+    svg.height = height
+    return svg.render(f"{label}: {value}", f"{label}: {value}")
+
+
+def badges(stats: dict) -> dict[str, str]:
+    return {
+        "minecraft": ("Minecraft", "Java 26.3", "bamboo"),
+        "protocol": ("protocol", "777", "stone"),
+        "rust": ("Rust", "1.96+", "folia"),
+        "license": ("license", "AGPL-3.0", "paper"),
+        "tests": ("tests", f"{stats['tests']}", "bamboo"),
+        "oracles": ("vanilla oracles", f"{stats['oracle_subcommands']}", "diamond"),
+    }
+
+
+# --------------------------------------------------------------------------------------
 # README 里的对比图位
 # --------------------------------------------------------------------------------------
 
@@ -1131,7 +1167,7 @@ def sync_site() -> None:
     generated = site / "gen"
     if generated.exists():
         shutil.rmtree(generated)
-    shutil.copytree(ASSETS, generated, ignore=shutil.ignore_patterns("*.png", "*.webp"))
+    shutil.copytree(ASSETS, generated)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1153,6 +1189,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out is None:
         stats = project_stats()
         (BENCH / "project-stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        for name, (label, value, series) in badges(stats).items():
+            write(out / "badges" / f"{name}.svg", badge_svg(glyphs, label, value, series), written)
         print(f"仓库统计：{stats['tests']} 个测试，{stats['oracle_subcommands']} 个对拍子命令，{stats['rust_lines']} 行 Rust")
         if not args.no_readme:
             for name, lang in (("README.md", "zh"), ("README.en.md", "en")):
