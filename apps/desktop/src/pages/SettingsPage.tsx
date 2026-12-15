@@ -14,6 +14,7 @@ import {
   Switch,
   TextArea,
   TextInput,
+  StateMessage,
 } from "../components/ui";
 import { copyText } from "../lib/format";
 import {
@@ -28,7 +29,7 @@ import {
 import { useServer } from "../state/ServerContext";
 import { useSettingsDraft } from "../state/SettingsDraft";
 import { toastStore } from "../state/toastStore";
-import { enter, focusRing, textShadow } from "../theme/mixins";
+import { appear, enter, focusRing, selection, textShadow, truncate } from "../theme/mixins";
 
 // ---------------------------------------------------------------- 布局
 
@@ -36,20 +37,20 @@ const Form = styled.form`
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap);
   min-height: 0;
 `;
 
 const Columns = styled.div`
   display: grid;
   flex: 1;
-  grid-template-columns: 232px minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: clamp(236px, 22%, 292px) minmax(0, 1fr);
+  gap: var(--gap);
   min-height: 0;
 `;
 
 const Catalog = styled(Panel)`
-  padding: 12px 10px;
+  padding: var(--gap);
   overflow-y: auto;
   ${enter(0)}
 `;
@@ -65,7 +66,7 @@ const SectionName = styled.div`
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin: 4px 4px 2px;
+  margin: 8px 4px 4px;
   color: ${({ theme }) => theme.color.gold};
   line-height: 22px;
   ${textShadow()}
@@ -81,24 +82,17 @@ const SectionFile = styled.span`
   text-shadow: none;
 `;
 
-const GroupButton = styled.button<{ $on: boolean }>`
+const GroupButton = styled.button`
+  ${selection}
   display: flex;
   flex: none;
   align-items: center;
-  gap: 10px;
+  gap: var(--gap);
   width: 100%;
-  height: 38px;
-  padding: 0 8px;
-  border: 2px solid ${({ $on }) => ($on ? "#ffffff" : "transparent")};
-  background: ${({ $on }) => ($on ? "rgba(255, 255, 255, 0.1)" : "none")};
-  color: ${({ theme, $on }) => ($on ? "#ffffff" : theme.color.textDim)};
+  height: 40px;
+  padding: 0 10px;
+  color: ${({ theme }) => theme.color.textDim};
   text-align: left;
-  ${focusRing}
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: #ffffff;
-  }
 `;
 
 const GroupLabel = styled.span`
@@ -110,6 +104,7 @@ const GroupLabel = styled.span`
 `;
 
 const ErrorBadge = styled.span`
+  ${appear}
   flex: none;
   min-width: 20px;
   height: 20px;
@@ -122,6 +117,7 @@ const ErrorBadge = styled.span`
 
 /** 金色小方点：这里有还没保存的修改。 */
 const DirtyDot = styled.span`
+  ${appear}
   display: inline-block;
   flex: none;
   width: 8px;
@@ -130,34 +126,34 @@ const DirtyDot = styled.span`
   box-shadow: 2px 2px 0 0 rgba(0, 0, 0, 0.6);
 `;
 
-const Directory = styled.div`
+const Directory = styled.button`
+  display: flex;
   flex: none;
+  align-items: center;
+  gap: var(--gap);
   margin-top: auto;
-  padding: 10px 4px 0;
-  color: ${({ theme }) => theme.color.textFaint};
-  font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 16px;
-`;
-
-const DirectoryPath = styled.button`
-  display: block;
-  width: 100%;
-  margin: 2px 0 6px;
-  padding: 0;
-  border: 0;
+  padding: 8px 4px 0;
+  border: none;
+  border-top: 2px solid ${({ theme }) => theme.color.rule};
   background: none;
-  color: ${({ theme }) => theme.color.textDim};
-  font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 16px;
   text-align: left;
-  overflow-wrap: anywhere;
+  ${focusRing}
+
+  span { min-width: 0; }
+
+  code {
+    ${truncate}
+    display: block;
+    direction: rtl;
+    text-align: left;
+    font-family: inherit;
+    font-size: ${({ theme }) => theme.font.tiny};
+    line-height: 18px;
+    color: ${({ theme }) => theme.color.textDim};
+  }
 
   &:hover {
     color: ${({ theme }) => theme.color.gold};
-  }
-
-  &:focus-visible {
-    outline: 2px solid ${({ theme }) => theme.color.gold};
   }
 `;
 
@@ -181,7 +177,7 @@ const fadeIn = keyframes`
 const SheetScroll = styled.div`
   flex: 1;
   min-height: 0;
-  padding: 14px 18px 18px;
+  padding: var(--gap) var(--inset) var(--inset);
   overflow-y: auto;
   animation: ${fadeIn} ${({ theme }) => theme.motion.enter}ms ${({ theme }) => theme.motion.ease};
 
@@ -191,12 +187,14 @@ const SheetScroll = styled.div`
 `;
 
 const GroupHeader = styled.header`
+  min-height: var(--header);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--gap);
 `;
 
 const GroupTitle = styled.h2`
+  ${truncate}
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
   ${textShadow()}
@@ -208,28 +206,10 @@ const GroupSection = styled.span`
   white-space: nowrap;
 `;
 
-/** 页面和分组的说明文字。 */
 const Lead = styled.p`
-  margin-top: 6px;
+  margin-top: 4px;
   color: ${({ theme }) => theme.color.textDim};
-  line-height: 1.6;
-`;
-
-/** 所属分区（官方设置 / Bamboo 优化设置）的说明，比分组说明淡一档。 */
-const SectionLead = styled(Lead)`
-  color: ${({ theme }) => theme.color.textFaint};
-`;
-
-/** 服务器运行中时的提醒。 */
-const Notice = styled.p`
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 6px 10px;
-  border-left: 4px solid ${({ theme }) => theme.color.gold};
-  background: rgba(255, 216, 61, 0.1);
-  color: ${({ theme }) => theme.color.text};
+  line-height: var(--row);
 `;
 
 // ---------------------------------------------------------------- 一项设置
@@ -238,13 +218,18 @@ const Row = styled.div<{ $stack: boolean; $disabled: boolean }>`
   display: grid;
   grid-template-columns: ${({ $stack }) => ($stack ? "minmax(0, 1fr)" : "minmax(0, 1fr) 260px")};
   gap: ${({ $stack }) => ($stack ? "8px" : "8px 20px")};
-  align-items: start;
-  padding: 14px 0;
+  align-items: center;
+  padding: 10px 0;
   border-top: 2px solid ${({ theme }) => theme.color.rule};
   opacity: ${({ $disabled }) => ($disabled ? 0.55 : 1)};
 
+  &:last-child {
+    padding-bottom: 0;
+  }
+
   &:first-of-type {
     border-top: 0;
+    padding-top: 0;
   }
 `;
 
@@ -256,11 +241,13 @@ const FieldLabel = styled.div`
   display: flex;
   align-items: center;
   gap: 8px;
-  line-height: 24px;
+  line-height: var(--row);
   ${textShadow()}
 `;
 
 const Revert = styled.button`
+  flex: none;
+  ${appear}
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -281,18 +268,22 @@ const Revert = styled.button`
 const Hint = styled.p`
   margin-top: 2px;
   color: ${({ theme }) => theme.color.textDim};
-  line-height: 1.55;
+  line-height: var(--row);
+  overflow-wrap: anywhere;
 `;
 
-const Meta = styled.p`
-  margin-top: 4px;
+const Meta = styled.span`
+  ${truncate}
+  flex: 1;
   color: ${({ theme }) => theme.color.textFaint};
   font-size: ${({ theme }) => theme.font.tiny};
   line-height: 16px;
+  text-shadow: none;
   user-select: text;
 `;
 
 const ErrorText = styled.p`
+  ${appear}
   margin-top: 4px;
   color: ${({ theme }) => theme.color.red};
   ${textShadow()}
@@ -300,6 +291,7 @@ const ErrorText = styled.p`
 
 const Control = styled.div`
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -327,20 +319,14 @@ const ResultTitle = styled.h3`
   }
 `;
 
-const NoResult = styled.p`
-  padding: 40px 0;
-  color: ${({ theme }) => theme.color.textFaint};
-  text-align: center;
-`;
-
 // ---------------------------------------------------------------- 保存栏
 
 const SaveBar = styled(Panel)`
   flex: none;
   flex-direction: row;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px 12px 16px;
+  gap: var(--gap);
+  padding: var(--gap) var(--inset);
   ${enter(2)}
 `;
 
@@ -360,6 +346,7 @@ const SaveStatus = styled.div<{ $tone: "idle" | "dirty" | "error" | "done" }>`
           : theme.color.textDim};
 
   & > span {
+    ${appear}
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -398,12 +385,22 @@ export function SettingsPage() {
   const [search, setSearch] = useState("");
   const [revealSecret, setRevealSecret] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [locate, setLocate] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [group, query]);
+
+  useEffect(() => {
+    if (!locate) return;
+    const row = scrollRef.current?.querySelector<HTMLElement>(`[data-field="${locate}"]`);
+    row?.scrollIntoView({ block: "nearest" });
+    row?.querySelector<HTMLElement>('input, textarea, [role="slider"], button[aria-invalid]')?.focus();
+    setLocate(null);
+  }, [locate]);
 
   const errors = useMemo(() => {
     const result = new Map<keyof ServerSettings, string>();
@@ -419,7 +416,7 @@ export function SettingsPage() {
   }, [draft]);
 
   if (!draft || !defaults || !settings) {
-    return null;
+    return <StateMessage icon="clock" title="正在读取设置" />;
   }
 
   const dirtyKeys = new Set(FIELDS.filter((field) => !sameValue(draft[field.key], settings[field.key])).map((field) => field.key));
@@ -433,31 +430,36 @@ export function SettingsPage() {
 
   const restoreDefaults = () => {
     replace({ ...defaults, serverDirectory: draft.serverDirectory });
-    setMessage("已填入默认值，还没有保存");
+    setMessage("已填入默认值");
   };
 
   const discard = () => {
     replace(settings);
-    setMessage(null);
+    setMessage("已放弃修改");
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!changed || errors.size > 0) {
+    if (saving || !changed || errors.size > 0) {
       return;
     }
+    setSaving(true);
     try {
       await updateSettings(draft);
       settle();
-      setMessage(running ? "已保存，重启服务器后生效" : "已保存");
+      setMessage(`已保存 · ${dirtyKeys.has("logLevel") ? "重启应用后生效" : "下次启动服务器时生效"}`);
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
+    } finally {
+      setSaving(false);
     }
   };
 
   const copyDirectory = async () => {
     if (await copyText(draft.serverDirectory)) {
       toastStore.push({ kind: "success", title: "目录已复制", body: draft.serverDirectory, icon: "folder" });
+    } else {
+      toastStore.push({ kind: "error", title: "复制失败", body: "请允许应用写入剪贴板后重试。", icon: "warning" });
     }
   };
 
@@ -488,6 +490,7 @@ export function SettingsPage() {
               type={field.control === "password" && !revealSecret ? "password" : "text"}
               aria-label={field.label}
               value={draft[field.key]}
+              title={field.control === "text" ? draft[field.key] : undefined}
               maxLength={field.maxLength}
               disabled={disabled}
               aria-invalid={invalid}
@@ -583,6 +586,7 @@ export function SettingsPage() {
   const fieldRow = (field: SettingField) => {
     const dirty = dirtyKeys.has(field.key);
     const stack = stacked(field);
+    const meta = `${field.fileKey} · 默认 ${describeDefault(field, defaults)}`;
     // 控件在右边时错误写在说明下面；控件独占一行时写在控件下面，紧挨着出错的地方。
     const error = errors.has(field.key) && <ErrorText role="alert">{errors.get(field.key)}</ErrorText>;
     return (
@@ -591,10 +595,11 @@ export function SettingsPage() {
       // Not a wrapping <label>: clicking the hints would send focus back to the
       // input, so clicking elsewhere in the cell could never blur it. Inputs carry
       // their own aria-label.
-      <Row key={field.key} $stack={stack} $disabled={field.disabled?.(draft) ?? false}>
+      <Row data-field={field.key} key={field.key} $stack={stack} $disabled={field.disabled?.(draft) ?? false}>
         <Info>
           <FieldLabel>
             {field.label}
+            <Meta title={meta}>{meta}</Meta>
             {dirty && (
               <Revert
                 type="button"
@@ -610,9 +615,6 @@ export function SettingsPage() {
             )}
           </FieldLabel>
           <Hint>{field.hint}</Hint>
-          <Meta>
-            {field.fileKey} · 默认 {describeDefault(field, defaults)}
-          </Meta>
           {!stack && error}
         </Info>
         <Control>{control(field)}</Control>
@@ -622,7 +624,6 @@ export function SettingsPage() {
   };
 
   const activeGroup = GROUPS.find(({ id }) => id === group) ?? GROUPS[0];
-  const activeSection = SECTIONS.find(({ id }) => id === activeGroup.section) ?? SECTIONS[0];
   const results = query
     ? FIELDS.filter((field) =>
         [field.label, field.hint, field.fileKey, field.key].some((text) => text.toLowerCase().includes(query)),
@@ -630,17 +631,19 @@ export function SettingsPage() {
     : [];
   const firstInvalid = FIELDS.find((field) => errors.has(field.key));
 
+  const effect = dirtyKeys.has("logLevel") || (!changed && !query && group === "logging")
+    ? "日志级别需重启应用后生效"
+    : running ? "保存后重启服务器生效" : "下次启动服务器时生效";
   let tone: "idle" | "dirty" | "error" | "done" = "idle";
-  let status = "每一项都是服务端启动时读一次，保存之后要重启服务器才会生效。";
-  if (errors.size > 0) {
+  let status = effect;
+  if (saving) {
+    status = "正在保存设置…";
+  } else if (errors.size > 0) {
     tone = "error";
-    status = `${errors.size} 项有误，改好才能保存`;
-  } else if (message && !changed) {
-    tone = "done";
-    status = message;
+    status = `${errors.size} 项有误，请修正后保存`;
   } else if (changed) {
     tone = "dirty";
-    status = message ?? `${dirtyKeys.size} 项修改还没有保存${running ? "；保存后要重启服务器才生效" : ""}`;
+    status = `${dirtyKeys.size} 项未保存 · ${effect}`;
   } else if (message) {
     tone = "done";
     status = message;
@@ -648,7 +651,7 @@ export function SettingsPage() {
 
   return (
     <Form onSubmit={(event) => void handleSubmit(event)}>
-      <Columns>
+      <Columns inert={saving}>
         <Catalog as="nav" aria-label="设置分类">
           <SearchSlot>
             <SearchBox value={search} label="搜索设置" placeholder="搜索设置项" onChange={setSearch} />
@@ -667,10 +670,10 @@ export function SettingsPage() {
                   <GroupButton
                     key={item.id}
                     type="button"
-                    $on={!query && item.id === group}
                     aria-current={!query && item.id === group ? "true" : undefined}
                     onClick={() => {
                       setGroup(item.id);
+                      setMessage(null);
                       setSearch("");
                     }}
                   >
@@ -683,12 +686,9 @@ export function SettingsPage() {
               })}
             </div>
           ))}
-          <Directory>
-            服务器目录（点一下复制）
-            <DirectoryPath type="button" title="点一下复制服务器目录" onClick={() => void copyDirectory()}>
-              {draft.serverDirectory || settings.serverDirectory}
-            </DirectoryPath>
-            命令行版加 --server-dir 指到这里，读的是同样的两份文件。
+          <Directory type="button" title={`复制服务器目录 · ${draft.serverDirectory}`} onClick={() => void copyDirectory()}>
+            <Glyph name="copy" />
+            <span>复制服务器目录<code><bdi dir="ltr">{draft.serverDirectory}</bdi></code></span>
           </Directory>
         </Catalog>
 
@@ -697,12 +697,14 @@ export function SettingsPage() {
             {query ? (
               <>
                 <GroupHeader>
-                  <GroupTitle>搜索「{search.trim()}」</GroupTitle>
+                  <GroupTitle title={search.trim()}>搜索「{search.trim()}」</GroupTitle>
                   <GroupSection>{results.length} 项</GroupSection>
                 </GroupHeader>
                 <Rule />
                 {results.length === 0 ? (
-                  <NoResult>没有名字、说明或者键名里带这个词的设置项。</NoResult>
+                  <StateMessage icon="gear" title="没有匹配的设置" hint="可按名称、说明或配置键搜索。">
+                    <Button type="button" onClick={() => setSearch("")}>清除搜索</Button>
+                  </StateMessage>
                 ) : (
                   GROUPS.filter((item) => results.some((field) => field.group === item.id)).map((item) => (
                     <div key={item.id}>
@@ -717,18 +719,8 @@ export function SettingsPage() {
                 <GroupHeader>
                   <Item name={GROUP_ICONS[activeGroup.id]} />
                   <GroupTitle>{activeGroup.title}</GroupTitle>
-                  <GroupSection title={activeSection.hint}>
-                    {activeSection.title} · {SECTION_FILES[activeSection.id]}
-                  </GroupSection>
                 </GroupHeader>
-                <Lead>{activeGroup.hint}</Lead>
-                <SectionLead>{activeSection.hint}</SectionLead>
-                {running && (
-                  <Notice role="status">
-                    <Item name="warning" />
-                    服务器正在运行，现在保存的修改要到下次启动时才生效。
-                  </Notice>
-                )}
+                {activeGroup.id !== "basic" && <Lead>{activeGroup.hint}</Lead>}
                 <Rule />
                 {FIELDS.filter((field) => field.group === activeGroup.id).map(fieldRow)}
               </>
@@ -741,7 +733,7 @@ export function SettingsPage() {
         <SaveStatus $tone={tone} role="status">
           {tone === "dirty" && <DirtyDot />}
           {tone === "done" && <Glyph name="check" />}
-          <span>{status}</span>
+          <span key={status} title={status}>{status}</span>
           {tone === "error" && firstInvalid && (
             <Button
               type="button"
@@ -749,20 +741,21 @@ export function SettingsPage() {
               onClick={() => {
                 setSearch("");
                 setGroup(firstInvalid.group);
+                setLocate(firstInvalid.key);
               }}
             >
-              去看看
+              定位错误
             </Button>
           )}
         </SaveStatus>
-        <Button type="button" disabled={!changed} onClick={discard}>
+        <Button type="button" disabled={saving || !changed} onClick={discard}>
           <Glyph name="undo" />
           放弃修改
         </Button>
-        <Button type="button" onClick={restoreDefaults}>
+        <Button type="button" disabled={saving} onClick={restoreDefaults}>
           恢复默认值
         </Button>
-        <Button type="submit" $variant="bamboo" disabled={!changed || errors.size > 0}>
+        <Button type="submit" $variant="bamboo" disabled={saving || !changed || errors.size > 0}>
           <Glyph name="save" />
           保存设置
         </Button>

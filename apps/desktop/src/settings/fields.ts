@@ -34,38 +34,38 @@ export const GROUPS = [
     id: "world",
     section: "official",
     title: "世界生成",
-    hint: "只对新建的世界生效：种子、世界类型和超平坦预设在建世界时写进存档，之后改这里不会改变已有的存档。",
+    hint: "以下设置只影响新世界，已有存档沿用原来的生成参数。",
   },
-  { id: "network", section: "official", title: "网络", hint: "连接本身怎么传数据。" },
+  { id: "network", section: "official", title: "网络", hint: "按带宽和处理器负载调整传输压缩。" },
   {
     id: "auth",
     section: "official",
     title: "正版验证",
-    hint: "要不要让 Mojang 确认每名玩家的账号。和代理转发互斥：代理已经替服务端验过了，两个只能开一个。",
+    hint: "启用代理转发时，请将账号验证交给代理并关闭这里的正版验证。",
   },
   {
     id: "forwarding",
     section: "bamboo",
     title: "代理转发",
-    hint: "服务端藏在 BungeeCord 或 Velocity 后面时才需要改。开启后一定要用防火墙挡住外部直连，否则任何人都能冒充任意玩家进服。",
+    hint: "仅在代理后方使用。开启转发前，请用防火墙限制外部直连，防止身份冒用。",
   },
   {
     id: "advanced",
     section: "bamboo",
     title: "连接护栏",
-    hint: "挡住赖着不走的连接，一般不用改。",
+    hint: "限制尚未进入游戏的连接占用的资源。",
   },
   {
     id: "performance",
     section: "bamboo",
     title: "性能",
-    hint: "缺省已经按性能优先设好，一般不用改。线程数填 0 是按这台电脑自动算；推挤上限和两个距离填 0 就是官方的做法（不限、不降频、不休眠）。",
+    hint: "线程数设为 0 时自动分配。推挤上限、降频和休眠距离设为 0 时分别取消限制。",
   },
   {
     id: "logging",
     section: "bamboo",
     title: "日志",
-    hint: "服务端写 logs/latest.log，启动时和每天零点把上一份按日期归档成 .log.gz；panic 和岛判死的报告在 crash-reports 目录。级别缺省 info，RUST_LOG 环境变量优先。改完要重启应用才生效。",
+    hint: "运行日志保存在 logs/latest.log，崩溃报告保存在 crash-reports 目录。",
   },
 ] as const;
 
@@ -163,7 +163,7 @@ export const FIELDS: readonly SettingField[] = [
     fileKey: "server-ip",
     label: "监听地址",
     control: "text",
-    hint: "0.0.0.0 对应官方默认的空 server-ip（监听所有网卡），127.0.0.1 只有本机能连。",
+    hint: "0.0.0.0 监听所有网卡，127.0.0.1 仅限本机。",
     validate: (draft) => (draft.host.trim().length > 0 ? null : "监听地址不能为空"),
   },
   {
@@ -183,7 +183,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "世界名字",
     control: "text",
     maxLength: 80,
-    hint: "服务器目录里的世界目录名。改了之后服务端会去读写另一个世界目录，原来的存档不会自动搬过去。",
+    hint: "改名会切换世界目录，原存档不会自动迁移。",
     validate: (draft) => {
       const name = draft.levelName.trim();
       if (name.length === 0) return "世界名字不能为空";
@@ -199,7 +199,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "text",
     maxLength: 120,
     wide: true,
-    hint: "服务器列表里显示在名字下面的那行字，对应官方的 motd。",
+    hint: "显示在多人游戏列表的服务器名称下方。",
   },
   {
     key: "maxPlayers",
@@ -210,7 +210,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 1,
     max: 100,
     wide: true,
-    hint: "同时在线的玩家上限，服务器列表里也会显示，对应官方的 max-players。",
+    hint: "同时在线人数上限，也会显示在服务器列表中。",
   },
   {
     key: "viewDistance",
@@ -222,7 +222,7 @@ export const FIELDS: readonly SettingField[] = [
     max: 32,
     unit: "区块",
     wide: true,
-    hint: "客户端的渲染半径，对应官方的 view-distance。越大，玩家进服时要传输的区块越多。",
+    hint: "渲染半径越大，玩家进服时传输的区块越多。",
   },
   {
     key: "levelSeed",
@@ -231,7 +231,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "世界种子",
     control: "text",
     wide: true,
-    hint: "留空表示新建世界时随机取一个。数字按 Long.parseLong 解释，其它字符串按 Java 的 String.hashCode 算成种子，和官方一致。只对新建的世界生效，已有存档的种子以存档里的为准。",
+    hint: "留空随机生成。可填写整数或文字，无法解析为 64 位整数时使用文本哈希值。",
   },
   {
     key: "levelType",
@@ -240,12 +240,12 @@ export const FIELDS: readonly SettingField[] = [
     label: "世界类型",
     control: "select",
     options: [
-      { value: "normal", label: "默认（噪声地形）" },
+      { value: "normal", label: "噪声地形" },
       { value: "flat", label: "超平坦" },
       { value: "largeBiomes", label: "巨型生物群系" },
       { value: "amplified", label: "放大化" },
     ],
-    hint: "新世界用的世界预设，对应官方的 level-type。默认是官方同款噪声地形；选超平坦才能用下面的超平坦设置。只对新建的世界生效，已有存档按存档里的世界类型继续生成。",
+    hint: "选择超平坦后，可在下方编辑方块层和生物群系。",
   },
   {
     key: "generateStructures",
@@ -254,7 +254,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "生成结构",
     control: "toggle",
     wide: true,
-    hint: "对应官方的 generate-structures，默认打开。关掉后新世界不生成村庄、要塞这些结构，只有地形和地物。只对新建的世界生效。",
+    hint: "关闭后不生成村庄、要塞等结构。",
   },
   {
     key: "generatorSettings",
@@ -265,7 +265,7 @@ export const FIELDS: readonly SettingField[] = [
     multiline: true,
     wide: true,
     disabled: (draft) => draft.levelType !== "flat",
-    hint: "世界类型是超平坦时才生效，对应官方的 generator-settings。layers 是从世界底部往上叠的方块层，biome 是群系；官方默认是基岩 1 层、泥土 2 层、草方块 1 层、平原群系，留空或 {} 就是这套默认值。",
+    hint: "layers 按从下到上的顺序设置方块层，biome 指定群系。留空或填 {} 使用默认预设。",
     validate: (draft) => {
       if (draft.levelType !== "flat") return null;
       const text = draft.generatorSettings.trim();
@@ -290,7 +290,7 @@ export const FIELDS: readonly SettingField[] = [
     min: -1,
     max: MAX_COMPRESSION_THRESHOLD,
     unit: "字节",
-    hint: "负载超过这么多字节的包才压缩，对应官方的 network-compression-threshold。-1 关闭压缩，0 压缩每一个包。",
+    hint: "-1 关闭压缩，0 压缩所有包。提高阈值可减少小包压缩开销。",
   },
   {
     key: "onlineMode",
@@ -299,7 +299,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "正版验证",
     control: "toggle",
     wide: true,
-    hint: "对应官方的 online-mode，默认打开。打开后登录过程会加密，每名玩家都要经过 Mojang 的 session server 确认，皮肤也由 Mojang 提供；服务端因此需要能访问外网。关掉才能用离线账号直连：既不加密也不验证，UUID 由玩家名算出来。打开了代理转发就不能再打开这一项。",
+    hint: "加密登录并在线验证账号，需要外网。关闭后可用离线账号直连，玩家名不再经过验证。",
     validate: (draft) =>
       draft.onlineMode && draft.forwarding !== "off"
         ? "正版验证和代理转发不能同时打开：代理已经替服务端验过身份了"
@@ -313,7 +313,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "toggle",
     wide: true,
     disabled: (draft) => !draft.onlineMode,
-    hint: "对应官方的 prevent-proxy-connections。打开后向 Mojang 提问时带上客户端的 IP，Mojang 会比对玩家登录时报备的那个，对不上就不认这次登录。玩家经过 VPN 或者代理进来时两边的 IP 不一样，会被挡住。",
+    hint: "核对客户端与登录时的 IP，使用代理或 VPN 的玩家可能无法登录。",
   },
   {
     key: "enforceSecureProfile",
@@ -322,7 +322,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "强制签名聊天",
     control: "toggle",
     wide: true,
-    hint: "对应官方的 enforce-secure-profile，默认打开。正版验证也打开、并且取到了 Mojang 的公钥之后，没有签名的聊天和需要签名的命令会被拒绝。没开正版验证时这一项不起作用。",
+    hint: "启用正版验证并取得公钥后，拒绝未签名的聊天和缺少必要签名的命令。",
   },
   {
     key: "forwarding",
@@ -336,7 +336,7 @@ export const FIELDS: readonly SettingField[] = [
       { value: "legacy", label: "BungeeCord 旧式" },
       { value: "modern", label: "Velocity 现代" },
     ],
-    hint: "玩家的 IP 和 UUID 由谁提供。不转发时由本服务端自己生成离线 UUID；旧式转发信任握手包里带的信息；现代转发会在登录时向代理索要并验证签名。开启转发就要把正版验证关掉。",
+    hint: "旧式转发信任握手中的玩家 IP 和 UUID，现代转发还会验证签名。启用转发需关闭正版验证。",
     validate: (draft) =>
       draft.onlineMode && draft.forwarding !== "off"
         ? "打开代理转发就要把正版验证关掉，服务端不能自己再验一次"
@@ -350,7 +350,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "password",
     wide: true,
     disabled: (draft) => draft.forwarding !== "modern",
-    hint: "只有现代转发用得上，内容就是 Velocity 的 forwarding.secret 文件。",
+    hint: "现代转发需填入代理的 forwarding.secret 文件内容。",
     validate: (draft) =>
       draft.forwarding === "modern" && draft.forwardingSecret.length === 0
         ? "现代转发必须填写转发密钥"
@@ -365,7 +365,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 1,
     max: 3600,
     unit: "秒",
-    hint: "一个连接从握手到真正进入游戏的总时限，超时就断开。官方没有这一项，它用来挡住连上来不说话的连接。",
+    hint: "从握手到进入游戏的总时限，超时将断开连接。",
   },
   {
     key: "maxPrePlayConnections",
@@ -375,7 +375,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "number",
     min: 1,
     max: 1_000_000,
-    hint: "同时处于握手、登录、配置阶段的连接上限，超出的连接直接丢弃。已经进入游戏的玩家不占名额。",
+    hint: "限制握手、登录和配置阶段的连接总数，超出上限的连接将被丢弃。",
   },
   {
     key: "keepAliveSeconds",
@@ -386,7 +386,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 1,
     max: MAX_KEEP_ALIVE_SECONDS,
     unit: "秒",
-    hint: "服务端每隔这么久发一次心跳，上一次还没有回应就断开。客户端 30 秒收不到任何数据就会自己断开，所以这里必须小于 30 秒。",
+    hint: "发送心跳时，上一次仍未收到回应就断开。间隔需小于 30 秒。",
   },
   {
     key: "entityThreads",
@@ -397,7 +397,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 0,
     max: MAX_ENTITY_THREADS,
     wide: true,
-    hint: "生物、掉落物这些实体用几条线程一起算。0 = 自动（缺省）：CPU 逻辑核数的一半，最多 8 条，一般不用改。1 = 不并行，一个一个算，和官方逐位一致但慢。2 以上 = 用这么多条线程。并行时实体看到的是这一刻开始时的样子，物品合并最多晚一刻，玩家基本感觉不到。",
+    hint: "1 为串行，2 及以上指定并行线程数。并行时物品合并可能晚一刻。",
   },
   {
     key: "maxEntityCollisions",
@@ -407,7 +407,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "number",
     min: 0,
     max: MAX_ENTITY_COLLISIONS,
-    hint: "每只生物每刻最多被别的生物推几次。缺省 8（和 Paper 一样）：挤成一团的生物散开得慢一点，挤压伤害照旧。0 = 不限，和官方一样；刷怪塔里挤着几百只生物时会非常卡（350 头牛挤在一格里，每刻从 4 毫秒涨到 130 毫秒）。",
+    hint: "每只生物每刻被推挤的次数上限，不影响挤压伤害。",
   },
   {
     key: "mobThrottleDistance",
@@ -418,7 +418,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 0,
     max: MAX_MOB_DISTANCE,
     unit: "格",
-    hint: "离最近的玩家超过这么多格的生物，每 2–4 刻才想一次下一步做什么，反应慢 0.1–0.2 秒；走路、掉落这些物理照常。缺省 32。0 = 不降频。",
+    hint: "超出距离后每 2–4 刻决策一次，移动照常。",
   },
   {
     key: "mobSleepDistance",
@@ -429,7 +429,7 @@ export const FIELDS: readonly SettingField[] = [
     min: 0,
     max: MAX_MOB_DISTANCE,
     unit: "格",
-    hint: "离最近的玩家超过这么多格的生物基本不动，每秒才完整活动一次，休眠久了会轮流醒一会儿。缺省 64。靠生物自己走进陷阱的远处刷怪塔会变慢，想让它们照常跑就调大，或者设成 0（不休眠）。",
+    hint: "超出距离后生物减少活动，远处刷怪塔可能变慢。",
   },
   {
     key: "chunkWorkerThreads",
@@ -439,7 +439,7 @@ export const FIELDS: readonly SettingField[] = [
     control: "number",
     min: 0,
     max: MAX_CHUNK_WORKER_THREADS,
-    hint: "生成新区块、读写存档里的区块放到几条后台线程上做。0 = 自动（缺省）：真实地形用 CPU 逻辑核数减一（至少 2 条，和官方一样），留一个核给每刻都要等的线程；超平坦世界不用。区块内容和线程数无关，只有到达的时刻可能不同。",
+    hint: "分配给区块解析、生成和存盘序列化的后台线程。",
   },
   {
     key: "spawnPerPlayerCap",
@@ -448,7 +448,7 @@ export const FIELDS: readonly SettingField[] = [
     label: "按玩家算刷怪上限",
     control: "toggle",
     wide: true,
-    hint: "缺省打开：每名玩家附近的同类生物不超过官方的上限，玩家扎堆或分散时刷怪都比较均匀。关掉只剩官方的全局上限（全服按刷怪区块数算一个总数）。",
+    hint: "关闭后只保留全局上限，玩家间刷怪可能不均。",
   },
   {
     key: "logLevel",
@@ -463,7 +463,7 @@ export const FIELDS: readonly SettingField[] = [
       { value: "debug", label: "DEBUG" },
       { value: "trace", label: "TRACE" },
     ],
-    hint: "控制台（这个界面和终端）和 logs/latest.log 按这个级别记，缺省 INFO。排查问题时才设成 DEBUG / TRACE，日志会多很多；RUST_LOG 环境变量设了就盖过这里。",
+    hint: "DEBUG 和 TRACE 会显著增加日志量。设置了 RUST_LOG 时，以环境变量为准。",
   },
 ];
 
