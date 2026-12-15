@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     io,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mc_bamboo_core::{ChunkPos, DimId};
@@ -25,7 +25,7 @@ use tokio::{
 use crate::{
     chunk_trace::SharedChunkTrace,
     motion::{Layout, Motion, Pattern},
-    stats::{Second, SharedStats},
+    stats::{Second, SharedStats, TickSample},
     wire::{self, ABILITY_FLYING, CLIENT_TICKS_PER_SECOND, ServerPacket, State},
 };
 
@@ -64,7 +64,10 @@ pub struct BotConfig {
     pub name_prefix: Arc<str>,
     /// 打开后按「进入视距 → 收到区块包」计时，每名假玩家各记一份。
     pub chunk_trace: SharedChunkTrace,
-    /// 服务端视距，用来复现 `T(vd)`。
+    /// 客户端在 `client_information` 里声明的视距（缺省 8），区块追踪也按它复现 `T(vd)`。
+    ///
+    /// The view distance declared in `client_information` (default 8); the
+    /// chunk trace reproduces `T(vd)` with it too.
     pub view_distance: i32,
     /// 是否量这名玩家从入口到下界区块到达的时间。
     ///
@@ -74,6 +77,71 @@ pub struct BotConfig {
     ///
     /// Wait for initial position before moving while spawn placement is asynchronous.
     pub wait_for_spawn: bool,
+    /// 先用自己的 `/tp` 去一个指定地点再落到地面，落地之前不动（同机对比的分散场景）。
+    ///
+    /// Go to a given place with an own `/tp` and drop to the ground first; no
+    /// movement before landing (the cross-server spread scenario).
+    pub spot: Option<Spot>,
+    /// 定时发一条命令，量到约定回执的往返。
+    ///
+    /// Send a command periodically and time the round trip to its agreed reply.
+    pub probe: Option<CommandProbe>,
+    /// 按固定速率发一串命令（只给一名假玩家，比如召唤生物）。
+    ///
+    /// Send a list of commands at a fixed rate (for one bot, e.g. summoning mobs).
+    pub script: Option<Script>,
+}
+
+/// 假玩家要去的地点：`(x, z)`、先停在哪个高度、什么时候出发。
+///
+/// Where a bot goes: `(x, z)`, the height to wait at, and when to set off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub x: f64,
+    pub z: f64,
+    pub hover_y: f64,
+    pub at: Instant,
+}
+
+/// 发出去等回执的命令。`token` 出现在 `system_chat` 负载里就算收到。
+///
+/// A command whose reply is awaited; the reply is the first `system_chat`
+/// whose payload contains `token`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandProbe {
+    pub command: Arc<str>,
+    pub token: Arc<[u8]>,
+    pub every: Duration,
+}
+
+/// 一串命令和发送速率。
+///
+/// A list of commands and the rate to send them at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Script {
+    pub lines: Arc<[String]>,
+    pub per_second: f64,
+    pub at: Instant,
+}
+
+/// 隔多久重发一次去地点、落地的命令（上一次没生效时）。
+const SPOT_RETRY: Duration = Duration::from_secs(5);
+/// 到了地点等中心区块多久还没等到就直接发落地命令。
+const SPOT_CHUNK_WAIT: Duration = Duration::from_secs(30);
+/// 落地：在自己的位置上按最高的挡路方块（不算树叶）放到地面。
+const LAND_COMMAND: &str =
+    "execute at @s positioned over motion_blocking_no_leaves run tp @s ~ ~ ~";
+
+/// 分散场景里一名假玩家走到哪一步了。
+///
+/// How far a bot has got in the spread scenario.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SpotPhase {
+    Waiting,
+    Teleporting { sent: Instant },
+    AwaitChunk { since: Instant },
+    Landing { sent: Instant, positions: u64 },
+    Landed,
 }
 
 /// 一名假玩家的结果。`Joined` 表示它走到过 Play 状态。
@@ -175,7 +243,11 @@ async fn run_inner(config: &BotConfig, until: Instant) -> Result<Outcome, Outcom
     stream
         .set_nodelay(true)
         .map_err(|error| Outcome::JoinFailed(format!("set_nodelay: {error}")))?;
-    let mut connection = Connection::new(stream, config.portal_probe);
+    let mut connection = Connection::new(stream, config.portal_probe, view_distance_byte(config));
+    connection.run_start = Some(*start);
+    connection.bot = *index;
+    connection.token = config.probe.as_ref().map(|probe| probe.token.clone());
+    connection.spot_chunk = config.spot.map(|spot| ChunkPos::containing(spot.x, spot.z));
     let joined = tokio::time::timeout(JOIN_TIMEOUT, connection.join(&name))
         .await
         .map_err(|_| Outcome::JoinFailed("login timed out".to_owned()))??;
@@ -201,6 +273,10 @@ struct PortalProbe {
     respawn: Option<Instant>,
 }
 
+fn view_distance_byte(config: &BotConfig) -> u8 {
+    u8::try_from(config.view_distance.clamp(2, 32)).unwrap_or(8)
+}
+
 /// 一条连接的读写状态和压缩阈值。
 struct Connection {
     stream: TcpStream,
@@ -211,10 +287,27 @@ struct Connection {
     arrival: Option<Arrival>,
     position_received: bool,
     portal: Option<PortalProbe>,
+    /// 在 `client_information` 里声明的视距。
+    view_distance: u8,
+    /// 整次运行的起点和这名假玩家的编号，给带时刻的样本用。
+    run_start: Option<Instant>,
+    bot: usize,
+    /// 这条连接上收到过几个 `set_time`、上一个的到达时刻和 `gameTime`。
+    set_times_seen: u32,
+    last_set_time: Option<(Instant, i64)>,
+    /// 服务端给过几次位置、最近一次（换算成绝对坐标）是哪里。
+    positions: u64,
+    last_position: Option<(f64, f64, f64)>,
+    /// 要去的地点所在的区块，和它是否已经到了。
+    spot_chunk: Option<ChunkPos>,
+    spot_chunk_seen: bool,
+    /// 命令往返：约定的回执字节串、在等的那一条是什么时候发的。
+    token: Option<Arc<[u8]>>,
+    awaiting_reply: Option<Instant>,
 }
 
 impl Connection {
-    fn new(stream: TcpStream, portal_probe: bool) -> Self {
+    fn new(stream: TcpStream, portal_probe: bool, view_distance: u8) -> Self {
         Self {
             stream,
             read_buffer: Vec::with_capacity(64 * 1024),
@@ -224,6 +317,17 @@ impl Connection {
             arrival: None,
             position_received: false,
             portal: portal_probe.then(PortalProbe::default),
+            view_distance,
+            run_start: None,
+            bot: 0,
+            set_times_seen: 0,
+            last_set_time: None,
+            positions: 0,
+            last_position: None,
+            spot_chunk: None,
+            spot_chunk_seen: false,
+            token: None,
+            awaiting_reply: None,
         }
     }
 
@@ -251,7 +355,7 @@ impl Connection {
                     self.write(&wire::login_acknowledged_frame())
                         .await
                         .map_err(Outcome::JoinFailed)?;
-                    self.write(&wire::client_information_frame())
+                    self.write(&wire::client_information_frame_with(self.view_distance))
                         .await
                         .map_err(Outcome::JoinFailed)?;
                 }
@@ -371,6 +475,16 @@ async fn play(
     let mut pending: HashMap<i64, Instant> = HashMap::new();
     let mut flying = false;
     let extra = extra_packets();
+    let mut spot_phase = if config.spot.is_some() {
+        SpotPhase::Waiting
+    } else {
+        SpotPhase::Landed
+    };
+    // 命令往返从落地（没有地点时从进服）5 秒后开始，按编号错开。
+    // Command round trips start 5 s after landing (or joining without a
+    // spot), staggered by index.
+    let mut probe_next: Option<Instant> = None;
+    let mut script_sent = 0_usize;
 
     // 真实客户端画出世界之后才发 player_loaded；这里进服就发，服务端才会接受移动。
     connection.write(&wire::player_loaded_frame()).await?;
@@ -425,6 +539,52 @@ async fn play(
         }
 
         let now = Instant::now();
+        let landed_before = spot_phase == SpotPhase::Landed;
+        if let Some(spot) = config.spot {
+            spot_phase = advance_spot(connection, &mut second, spot, spot_phase, now).await?;
+        }
+        if let Some(probe) = &config.probe
+            && spot_phase == SpotPhase::Landed
+        {
+            let due = *probe_next.get_or_insert_with(|| {
+                let every = probe.every.as_millis().max(1) as u64;
+                let offset = (*index as u64).wrapping_mul(7919) % every;
+                now + Duration::from_secs(5) + Duration::from_millis(offset)
+            });
+            if now >= due {
+                if connection.awaiting_reply.take().is_some() {
+                    stats.command_timeout(start.elapsed());
+                }
+                second.bytes_out += connection
+                    .write(&wire::chat_command_frame(&probe.command))
+                    .await?;
+                second.packets_out += 1;
+                connection.awaiting_reply = Some(Instant::now());
+                probe_next = Some(due + probe.every);
+            }
+        }
+        if let Some(script) = &config.script
+            && now >= script.at
+            && script_sent < script.lines.len()
+        {
+            let due = ((now - script.at).as_secs_f64() * script.per_second) as usize;
+            let due = due.clamp(script_sent, script.lines.len());
+            if due > script_sent {
+                let batch: Vec<u8> = script.lines[script_sent..due]
+                    .iter()
+                    .flat_map(|line| wire::chat_command_frame(line))
+                    .collect();
+                second.bytes_out += connection.write(&batch).await?;
+                second.packets_out += (due - script_sent) as u64;
+                if due == script.lines.len() {
+                    tracing::info!(bot = *index, lines = due, "bench script finished");
+                }
+                script_sent = due;
+            }
+        }
+        if !landed_before && spot_phase == SpotPhase::Landed {
+            tracing::debug!(bot = *index, "bench bot landed at its spot");
+        }
         if now >= second_ends {
             stats.second(second_index, second);
             second = Second::default();
@@ -446,6 +606,9 @@ async fn play(
             if config.wait_for_spawn
                 && (!connection.position_received || connection.arrival.is_some())
             {
+                continue;
+            }
+            if spot_phase != SpotPhase::Landed {
                 continue;
             }
             // 被服务端拉回之后从服务端给的位置继续走。
@@ -620,6 +783,8 @@ async fn handle(
         ServerPacket::PlayerPosition(position) => {
             connection.position_received = true;
             let at = position.resolve(motion.position());
+            connection.positions += 1;
+            connection.last_position = Some(at);
             if let Some(probe) = &mut connection.portal
                 && probe.entry.is_none()
                 && at == crate::dimensions::PORTAL_ENTRY
@@ -652,6 +817,9 @@ async fn handle(
         }
         ServerPacket::LevelChunkWithLight { x, z } => {
             second.chunks_in += 1;
+            if connection.spot_chunk == Some(ChunkPos::new(x, z)) {
+                connection.spot_chunk_seen = true;
+            }
             if let Some(Arrival::WaitingForChunk(dim, center)) = connection.arrival
                 && center == ChunkPos::new(x, z)
             {
@@ -697,6 +865,43 @@ async fn handle(
                     .unwrap_or_else(|| "unknown reason".to_owned())
             ));
         }
+        ServerPacket::SetTime { game_time, .. } => {
+            let now = Instant::now();
+            connection.set_times_seen = connection.set_times_seen.saturating_add(1);
+            // 进服那一个（带全部时钟）不在 20 刻的节拍上，从第二个起才算间隔。
+            // The join one (with every clock) is off the 20-tick beat; intervals
+            // count from the second one on.
+            if connection.set_times_seen >= 3
+                && let Some((previous, previous_time)) = connection.last_set_time
+            {
+                let interval = now - previous;
+                let game_ticks = game_time - previous_time;
+                second.set_times += 1;
+                second.set_time_us += interval.as_micros() as u64;
+                second.game_ticks += u64::try_from(game_ticks).unwrap_or(0);
+                if let Some(start) = connection.run_start {
+                    stats.tick_sample(TickSample {
+                        bot: connection.bot,
+                        at: now - start,
+                        interval,
+                        game_ticks,
+                    });
+                }
+            }
+            connection.last_set_time = Some((now, game_time));
+        }
+        ServerPacket::SystemChat => {
+            if let (Some(token), Some(sent)) = (&connection.token, connection.awaiting_reply)
+                && payload
+                    .windows(token.len())
+                    .any(|window| window == &token[..])
+            {
+                connection.awaiting_reply = None;
+                if let Some(start) = connection.run_start {
+                    stats.command_rtt(start.elapsed(), sent.elapsed());
+                }
+            }
+        }
         _ => {
             // pong_response 带客户端发起 ping 时的 id，用它量一次往返。
             let mut reader = Reader::new(payload);
@@ -705,6 +910,9 @@ async fn handle(
                 && let Some(sent) = pending.remove(&time)
             {
                 stats.keep_alive_rtt(sent.elapsed().as_millis() as u64);
+                if let Some(start) = connection.run_start {
+                    stats.timed_rtt(start.elapsed(), sent.elapsed());
+                }
             }
         }
     }
@@ -721,5 +929,265 @@ impl Connection {
             .await
             .map_err(|error| format!("write: {error}"))?;
         Ok(len)
+    }
+}
+
+/// 分散场景的一步：到点发 `/tp` 去地点，等那里的区块到了再落地；上一次没生效就隔
+/// [`SPOT_RETRY`] 重发（比如管理员权限还没给上）。
+///
+/// One step of the spread scenario: when due, `/tp` to the spot, wait for
+/// its chunk, then drop to the ground; resend every [`SPOT_RETRY`] while the
+/// last one has not taken effect (for example before operator status lands).
+async fn advance_spot(
+    connection: &mut Connection,
+    second: &mut Second,
+    spot: Spot,
+    phase: SpotPhase,
+    now: Instant,
+) -> Result<SpotPhase, String> {
+    let near = |position: Option<(f64, f64, f64)>| {
+        position.is_some_and(|(x, _, z)| (x - spot.x).abs() < 2.0 && (z - spot.z).abs() < 2.0)
+    };
+    let teleport = format!("tp @s {:.1} {:.1} {:.1}", spot.x, spot.hover_y, spot.z);
+    let next = match phase {
+        SpotPhase::Waiting if now >= spot.at && connection.position_received => {
+            send_command(connection, second, &teleport).await?;
+            SpotPhase::Teleporting { sent: now }
+        }
+        SpotPhase::Teleporting { .. } if near(connection.last_position) => {
+            SpotPhase::AwaitChunk { since: now }
+        }
+        SpotPhase::Teleporting { sent } if now - sent >= SPOT_RETRY => {
+            send_command(connection, second, &teleport).await?;
+            SpotPhase::Teleporting { sent: now }
+        }
+        SpotPhase::AwaitChunk { since }
+            if connection.spot_chunk_seen || now - since >= SPOT_CHUNK_WAIT =>
+        {
+            let positions = connection.positions;
+            send_command(connection, second, LAND_COMMAND).await?;
+            SpotPhase::Landing {
+                sent: now,
+                positions,
+            }
+        }
+        SpotPhase::Landing { positions, .. }
+            if connection.positions > positions && near(connection.last_position) =>
+        {
+            SpotPhase::Landed
+        }
+        SpotPhase::Landing { sent, .. } if now - sent >= SPOT_RETRY => {
+            let positions = connection.positions;
+            send_command(connection, second, LAND_COMMAND).await?;
+            SpotPhase::Landing {
+                sent: now,
+                positions,
+            }
+        }
+        other => other,
+    };
+    Ok(next)
+}
+
+async fn send_command(
+    connection: &mut Connection,
+    second: &mut Second,
+    command: &str,
+) -> Result<(), String> {
+    second.bytes_out += connection.write(&wire::chat_command_frame(command)).await?;
+    second.packets_out += 1;
+    Ok(())
+}
+
+/// 第 `n` 个地点在方形螺旋上的格子：0 是原点（出生点），1–8 是第一圈，依此类推。
+///
+/// The cell of spot `n` on a square spiral: 0 is the origin (spawn), 1–8
+/// the first ring, and so on.
+pub fn spiral_cell(n: usize) -> (i32, i32) {
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut remaining = n - 1;
+    let mut ring = 1_i32;
+    loop {
+        let cells = 8 * ring as usize;
+        if remaining < cells {
+            let side = 2 * ring as usize;
+            let k = (remaining % side) as i32;
+            return match remaining / side {
+                0 => (ring, -ring + 1 + k),
+                1 => (ring - 1 - k, ring),
+                2 => (-ring, ring - 1 - k),
+                _ => (-ring + 1 + k, -ring),
+            };
+        }
+        remaining -= cells;
+        ring += 1;
+    }
+}
+
+/// 第 `index` 名假玩家的地点中心：每 `per_spot` 人一处，地点之间隔 `spacing_chunks` 个区块，
+/// 从第一圈排起（不占出生点那一格）。
+///
+/// The spot centre for bot `index`: `per_spot` bots per spot, spots
+/// `spacing_chunks` chunks apart, starting from the first ring (spawn's cell
+/// is left out).
+pub fn spot_center(index: usize, per_spot: usize, spacing_chunks: i32) -> (f64, f64) {
+    let (cx, cz) = spiral_cell(index / per_spot.max(1) + 1);
+    let stride = f64::from(spacing_chunks) * 16.0;
+    (f64::from(cx) * stride + 8.5, f64::from(cz) * stride + 8.5)
+}
+
+/// `wait-join` 的结果：第几次尝试进的服，各个时刻（Unix 毫秒）。
+///
+/// The result of `wait-join`: which attempt got in and when (Unix ms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinTimes {
+    pub attempts: u32,
+    pub connected_ms: u128,
+    pub play_ms: u128,
+    pub position_ms: u128,
+    pub chunk_ms: u128,
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
+}
+
+/// 反复尝试进服，直到走进 Play、收到出生位置和第一个区块，或者到了 `deadline`。
+/// 服务端还没监听、还没开始处理登录时都只是重试。量冷启动到能进服的时间用。
+///
+/// Keep trying to join until Play is reached and the spawn position and a
+/// first chunk have arrived, or `deadline` passes. A server that is not yet
+/// listening or not yet handling logins is simply retried. Used to time a
+/// cold start until the server can be joined.
+pub async fn wait_join(
+    addr: &str,
+    name: &str,
+    view_distance: u8,
+    deadline: Instant,
+) -> Result<JoinTimes, String> {
+    let mut attempts = 0_u32;
+    let mut last_error = String::from("no attempt");
+    while Instant::now() < deadline {
+        attempts += 1;
+        let stream = match TcpStream::connect(addr).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                last_error = format!("connect: {error}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let connected_ms = unix_ms();
+        let mut connection = Connection::new(stream, false, view_distance);
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left.min(JOIN_TIMEOUT * 4), connection.join(name)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(outcome)) => {
+                last_error = format!("{outcome:?}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(_) => {
+                last_error = "login timed out".to_owned();
+                continue;
+            }
+        }
+        let play_ms = unix_ms();
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, first_world(&mut connection)).await {
+            Ok(Ok((position_ms, chunk_ms))) => {
+                return Ok(JoinTimes {
+                    attempts,
+                    connected_ms,
+                    play_ms,
+                    position_ms,
+                    chunk_ms,
+                });
+            }
+            Ok(Err(error)) => last_error = error,
+            Err(_) => last_error = "no position or chunk before the deadline".to_owned(),
+        }
+    }
+    Err(format!(
+        "could not join after {attempts} attempts: {last_error}"
+    ))
+}
+
+/// 进了 Play 以后等出生位置和第一个区块，期间照常回心跳、确认传送和区块批次。
+///
+/// After entering Play, wait for the spawn position and a first chunk while
+/// answering keep-alives, teleports and chunk batches as usual.
+async fn first_world(connection: &mut Connection) -> Result<(u128, u128), String> {
+    let mut position = None;
+    let mut chunk = None;
+    loop {
+        let payload = connection.read_packet().await?;
+        match wire::classify(State::Play, &payload) {
+            ServerPacket::KeepAlive(id) => {
+                connection.write(&wire::keep_alive_frame(id)).await?;
+            }
+            ServerPacket::ChunkBatchFinished => {
+                connection
+                    .write(&wire::chunk_batch_received_frame())
+                    .await?;
+            }
+            ServerPacket::PlayerPosition(teleport) => {
+                position.get_or_insert_with(unix_ms);
+                let at = teleport.resolve((0.0, 0.0, 0.0));
+                connection
+                    .write(&wire::accept_teleportation_frame(teleport.id, at))
+                    .await?;
+            }
+            ServerPacket::LevelChunkWithLight { .. } => {
+                chunk.get_or_insert_with(unix_ms);
+            }
+            ServerPacket::Disconnect(_) => {
+                return Err(format!(
+                    "kicked: {}",
+                    wire::disconnect_key(State::Play, &payload)
+                        .unwrap_or_else(|| "unknown reason".to_owned())
+                ));
+            }
+            _ => {}
+        }
+        if let (Some(position), Some(chunk)) = (position, chunk) {
+            return Ok((position, chunk));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn the_spiral_visits_distinct_cells_ring_by_ring() {
+        assert_eq!(spiral_cell(0), (0, 0));
+        let cells: Vec<(i32, i32)> = (1..=8).map(spiral_cell).collect();
+        let ring: BTreeSet<(i32, i32)> = cells.iter().copied().collect();
+        assert_eq!(ring.len(), 8);
+        assert!(ring.iter().all(|(x, z)| x.abs().max(z.abs()) == 1));
+        let all: BTreeSet<(i32, i32)> = (0..=200).map(spiral_cell).collect();
+        assert_eq!(all.len(), 201);
+        // 第 9–24 个在第二圈。 / Spots 9–24 are on the second ring.
+        assert!((9..=24).all(|n| {
+            let (x, z) = spiral_cell(n);
+            x.abs().max(z.abs()) == 2
+        }));
+    }
+
+    #[test]
+    fn spots_group_bots_and_skip_spawn() {
+        assert_eq!(spot_center(0, 4, 64), spot_center(3, 4, 64));
+        assert_ne!(spot_center(3, 4, 64), spot_center(4, 4, 64));
+        let (x, z) = spot_center(0, 4, 64);
+        assert_eq!((x, z), (1024.0 + 8.5, 8.5));
     }
 }

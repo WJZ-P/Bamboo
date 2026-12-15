@@ -91,15 +91,26 @@ pub fn login_acknowledged_frame() -> Vec<u8> {
 }
 
 /// `client_information`：Configuration 和 Play 的格式相同。
+#[cfg(test)]
 pub fn client_information_frame() -> Vec<u8> {
+    client_information_frame_with(VIEW_DISTANCE as u8)
+}
+
+/// 同 [`client_information_frame`]，但声明给定的客户端视距（同机对比时和服务端的
+/// `view-distance` 取一样，免得客户端这一侧把视距压小）。
+///
+/// Like [`client_information_frame`] with the given client view distance
+/// (the cross-server comparison matches the server's `view-distance` so the
+/// client side does not shrink it).
+pub fn client_information_frame_with(view_distance: u8) -> Vec<u8> {
     let mut body = packet(configuration::serverbound::CLIENT_INFORMATION);
-    write_client_information(&mut body);
+    write_client_information(&mut body, view_distance);
     frame(&body)
 }
 
-fn write_client_information(body: &mut Vec<u8>) {
+fn write_client_information(body: &mut Vec<u8>, view_distance: u8) {
     write_string(body, "en_us");
-    body.push(VIEW_DISTANCE as u8);
+    body.push(view_distance);
     write_varint(body, 0); // chat_visibility: full
     body.push(1); // chat_colors
     body.push(ALL_MODEL_PARTS);
@@ -262,9 +273,27 @@ pub enum ServerPacket {
     ChunkBatchFinished,
     PlayerPosition(PlayerPosition),
     Respawn(DimId),
-    LevelChunkWithLight { x: i32, z: i32 },
+    LevelChunkWithLight {
+        x: i32,
+        z: i32,
+    },
     PlayerCombatKill,
     Disconnect(&'static str),
+    /// `set_time`：服务端每 20 刻发一次（时钟表为空），进服和改时间时另发带时钟的。
+    /// 客户端按到达间隔算实际刻率，三家服务端同一种算法。
+    ///
+    /// `set_time`: sent every 20 ticks (empty clock map), plus extra ones
+    /// carrying clocks on join and time changes. The client derives the real
+    /// tick rate from their arrival times, the same way for every server.
+    SetTime {
+        game_time: i64,
+        clocks: i32,
+    },
+    /// `system_chat`：命令回执之类的系统消息。只看负载里有没有约定的字节串。
+    ///
+    /// `system_chat`: system messages such as command feedback. Only checked
+    /// for an agreed byte string in the payload.
+    SystemChat,
     Other,
 }
 
@@ -380,6 +409,13 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
             }
             play::clientbound::PLAYER_COMBAT_KILL => ServerPacket::PlayerCombatKill,
             play::clientbound::DISCONNECT => ServerPacket::Disconnect("disconnect"),
+            play::clientbound::SET_TIME => {
+                let (Ok(game_time), Ok(clocks)) = (reader.i64(), reader.varint()) else {
+                    return ServerPacket::Other;
+                };
+                ServerPacket::SetTime { game_time, clocks }
+            }
+            play::clientbound::SYSTEM_CHAT => ServerPacket::SystemChat,
             _ => ServerPacket::Other,
         },
     }
@@ -802,6 +838,54 @@ mod tests {
             disconnect_key(State::Play, frame_payload(&disconnect)).as_deref(),
             Some("disconnect.timeout")
         );
+    }
+
+    #[test]
+    fn set_time_and_system_chat_are_recognised() {
+        use mc_bamboo_protocol::packet::play::{ClockState, SetTime};
+
+        let periodic = server_frame(&SetTime {
+            game_time: 1234,
+            clocks: &[],
+        });
+        assert_eq!(
+            classify(State::Play, frame_payload(&periodic)),
+            ServerPacket::SetTime {
+                game_time: 1234,
+                clocks: 0
+            }
+        );
+        let full = server_frame(&SetTime {
+            game_time: -5,
+            clocks: &[ClockState {
+                clock: 0,
+                ticks: 6000,
+                partial: 0.0,
+                rate: 1.0,
+            }],
+        });
+        assert_eq!(
+            classify(State::Play, frame_payload(&full)),
+            ServerPacket::SetTime {
+                game_time: -5,
+                clocks: 1
+            }
+        );
+        let mut chat = packet(play::clientbound::SYSTEM_CHAT);
+        chat.extend_from_slice(b"seed 42");
+        assert_eq!(classify(State::Play, &chat), ServerPacket::SystemChat);
+        let mut truncated = packet(play::clientbound::SET_TIME);
+        truncated.push(1);
+        assert_eq!(classify(State::Play, &truncated), ServerPacket::Other);
+    }
+
+    #[test]
+    fn client_view_distance_is_written_into_client_information() {
+        let default = client_information_frame();
+        let custom = client_information_frame_with(10);
+        assert_eq!(default.len(), custom.len());
+        assert_eq!(client_information_frame_with(VIEW_DISTANCE as u8), default);
+        assert_ne!(custom, default);
     }
 
     #[test]

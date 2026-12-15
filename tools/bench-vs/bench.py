@@ -1,0 +1,1141 @@
+#!/usr/bin/env python3
+"""Bamboo、Paper、Folia 同机性能实测的驱动脚本。
+
+只用 Python 标准库。用法见同目录的 README.md：
+
+    python3 tools/bench-vs/bench.py prepare --root <实测目录>
+    python3 tools/bench-vs/bench.py suite   --root <实测目录> --results <结果目录>
+    python3 tools/bench-vs/bench.py summarize --results <结果目录> --out docs/bench
+
+脚本从不创建、修改或复制 eula.txt：Paper、Folia 的目录里没有 eula=true 时只提示用户
+本人去读、去同意，然后拒绝启动它们。
+
+Same-machine benchmark driver for Bamboo, Paper and Folia, standard library
+only. The script never creates, edits or copies eula.txt: without
+eula=true in the Paper / Folia directory it asks the user to read and
+accept the EULA themselves and refuses to start that server.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+# 种子、视距等三家一致的 server.properties 键。其余键保持各自的官方缺省。
+# The server.properties keys shared by all three; every other key keeps its default.
+SEED = "20261116"
+PROPERTIES = {
+    "server-ip": "127.0.0.1",
+    "online-mode": "false",
+    "level-name": "world",
+    "level-seed": SEED,
+    "level-type": "minecraft:normal",
+    "view-distance": "10",
+    "simulation-distance": "10",
+    "max-players": "1000",
+    "spawn-protection": "0",
+    "difficulty": "normal",
+    # 假玩家要飞（跑图）、要悬空等区块（分散场景），三家都用创造模式进服。
+    # Bots fly (exploration) and hover while chunks arrive (spread), so all
+    # three servers put new players in creative mode.
+    "gamemode": "creative",
+    # 26.3 的官方缺省是 white-list=true，不关掉假玩家进不来。
+    # The 26.3 default is white-list=true; bots could not join otherwise.
+    "white-list": "false",
+    "enforce-whitelist": "false",
+    "enable-rcon": "false",
+    "enable-query": "false",
+    "management-server-enabled": "false",
+}
+
+MOJANG_JAR = {
+    "file": "mojang_26.3.jar",
+    "url": "https://piston-data.mojang.com/v1/objects/"
+    "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar",
+    "sha256": "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64",
+}
+
+SERVERS = {
+    "bamboo": {"port": 43001},
+    "paper": {
+        "port": 43002,
+        "version": "26.3-277",
+        "jar": "paper-26.3-277.jar",
+        "url": "https://fill-data.papermc.io/v1/objects/"
+        "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425/paper-26.3-277.jar",
+        "sha256": "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425",
+    },
+    "folia": {
+        "port": 43003,
+        "version": "26.3-31",
+        "jar": "folia-26.3-31.jar",
+        "url": "https://fill-data.papermc.io/v1/objects/"
+        "c6c4db65d72cad13f3c6b3ebb994298c787db4b71e849ce44153876b349a086e/folia-26.3-31.jar",
+        "sha256": "c6c4db65d72cad13f3c6b3ebb994298c787db4b71e849ce44153876b349a086e",
+    },
+}
+
+# Paper 文档「Aikar's flags」页（docs.papermc.io/paper/aikars-flags，2026-12-13 更新）
+# 给的启动参数，原样照抄，堆也用页面上的 10G。只多加一项 GC 日志（同一页说开着无妨），
+# 用来读出每次 GC 之后实际占用的堆。
+# The flags from Paper's "Aikar's flags" page, verbatim, heap included; the
+# only addition is a GC log (the same page says it is harmless) to read the
+# heap actually in use after each collection.
+JVM_FLAGS = [
+    "-Xms10G",
+    "-Xmx10G",
+    "-XX:+AlwaysPreTouch",
+    "-XX:+DisableExplicitGC",
+    "-XX:+PerfDisableSharedMem",
+    "-XX:+UnlockExperimentalVMOptions",
+    "-XX:+UseG1GC",
+    "-XX:G1HeapRegionSize=8M",
+    "-XX:G1MaxNewSizePercent=40",
+    "-XX:G1MixedGCCountTarget=4",
+    "-XX:G1MixedGCLiveThresholdPercent=90",
+    "-XX:G1NewSizePercent=30",
+    "-XX:G1RSetUpdatingPauseTimePercent=5",
+    "-XX:G1ReservePercent=20",
+    "-XX:InitiatingHeapOccupancyPercent=15",
+    "-XX:MaxTenuringThreshold=1",
+    "-XX:SurvivorRatio=32",
+    "-XX:+UseCompactObjectHeaders",
+    "-Dusing.aikars.flags=https://mcflags.emc.gs",
+    "-Daikars.new.flags=true",
+]
+
+MOBS = ["minecraft:cow", "minecraft:sheep", "minecraft:pig", "minecraft:chicken"]
+
+
+def spread(bots, duration):
+    """多人分散：每 4 人一处、地点之间隔 64 个区块，最后 60 秒是采样窗口。"""
+    ramp = max(5, bots // 10)
+    return {
+        "kind": "bots",
+        "bots": bots,
+        "pattern": "wander",
+        "layout": "cluster",
+        "ramp": ramp,
+        "op_at": ramp + 3,
+        "spots": "64:4",
+        "spot_at": ramp + 8,
+        "probe": True,
+        "duration": duration,
+        "window": (duration - 60, duration),
+    }
+
+
+def entities(count):
+    """实体密集：一名站着的假玩家在出生点周围 48×48 格里召唤 count 只四种家畜。"""
+    script_at = 6
+    rate = 100
+    duration = script_at + count // rate + 20 + 60
+    return {
+        "kind": "bots",
+        "bots": 1,
+        "pattern": "stand",
+        "layout": "cluster",
+        "ramp": 0,
+        "op_at": 3,
+        "mobs": count,
+        "script_at": script_at,
+        "script_rate": rate,
+        "probe": True,
+        "duration": duration,
+        "window": (duration - 60, duration),
+    }
+
+
+SCENARIOS = {
+    "startup-idle": {"kind": "idle"},
+    "explore-20": {
+        "kind": "bots",
+        "bots": 20,
+        "pattern": "fly",
+        "layout": "spread",
+        "ramp": 5,
+        "duration": 75,
+        "window": (15, 75),
+    },
+    "spread-50": spread(50, 150),
+    "spread-100": spread(100, 180),
+    "spread-200": spread(200, 240),
+    "entities-1000": entities(1000),
+    "entities-3000": entities(3000),
+}
+
+# 开跑前整机 CPU 忙碌度（iostat 的 us+sy，5 秒平均）要低于这个百分比，否则等。
+# 14 核的机器上 15% 约是 2 个核在忙（桌面程序、别的后台）。
+# Before a run the whole-machine busy share (iostat us+sy over 5 s) must be
+# below this percentage; 15% is about two busy cores on a 14-core machine.
+BUSY_LIMIT = float(os.environ.get("BENCH_BUSY_LIMIT", "15"))
+LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "3600"))
+# 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均占了超过这个百分比，这一轮作废重跑。
+# A run is discarded and repeated when other processes (machine busy share
+# minus server and bots) averaged more than this percentage in the window.
+NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "8"))
+MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "4"))
+CORES = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1)
+
+
+# ---------------------------------------------------------------- 准备 / prepare
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fetch(url, path, expected):
+    """有就核对，没有就下载再核对；校验不对直接失败。"""
+    path = Path(path)
+    if path.exists():
+        actual = sha256(path)
+        if actual != expected:
+            sys.exit(f"{path}: SHA-256 {actual} != {expected}")
+        return
+    print(f"downloading {url}")
+    temporary = path.with_suffix(path.suffix + ".part")
+    with urllib.request.urlopen(url) as response, open(temporary, "wb") as out:
+        shutil.copyfileobj(response, out)
+    actual = sha256(temporary)
+    if actual != expected:
+        temporary.unlink()
+        sys.exit(f"{url}: SHA-256 {actual} != {expected}")
+    temporary.rename(path)
+
+
+def eula_accepted(directory):
+    path = Path(directory) / "eula.txt"
+    if not path.exists():
+        return False
+    for line in path.read_text(errors="replace").splitlines():
+        if line.strip().lower() == "eula=true":
+            return True
+    return False
+
+
+def eula_hint(directory):
+    return (
+        f"{directory}/eula.txt 不存在或不是 eula=true。请你本人阅读 Minecraft EULA"
+        " (https://aka.ms/MinecraftEULA)，同意的话自己在这个目录写一行 eula=true；"
+        "脚本不会替你写。\n"
+        f"{directory}/eula.txt is missing or not eula=true. Read the Minecraft EULA"
+        " yourself and, if you agree, write eula=true there; this script never does."
+    )
+
+
+def write_properties(directory, port):
+    """只改三家一致的键和端口，文件里其余键原样保留。"""
+    path = Path(directory) / "server.properties"
+    lines = path.read_text().splitlines() if path.exists() else []
+    wanted = dict(PROPERTIES)
+    wanted["server-port"] = str(port)
+    out = []
+    for line in lines:
+        key = line.split("=", 1)[0].strip()
+        if not line.startswith("#") and key in wanted:
+            out.append(f"{key}={wanted.pop(key)}")
+        else:
+            out.append(line)
+    out.extend(f"{key}={value}" for key, value in wanted.items())
+    path.write_text("\n".join(out) + "\n")
+
+
+def prepare(args):
+    root = Path(args.root)
+    java = Path(args.java_home) / "bin" / "java"
+    for name, info in SERVERS.items():
+        directory = root / name
+        directory.mkdir(parents=True, exist_ok=True)
+        write_properties(directory, info["port"])
+        if name == "bamboo":
+            continue
+        fetch(info["url"], directory / info["jar"], info["sha256"])
+        (directory / "cache").mkdir(exist_ok=True)
+        fetch(MOJANG_JAR["url"], directory / "cache" / MOJANG_JAR["file"], MOJANG_JAR["sha256"])
+        if not (directory / "versions").exists():
+            # 只打补丁就退出，不启动服务端，也不碰 eula.txt。
+            # Patch only and exit: no server start, eula.txt untouched.
+            subprocess.run(
+                [str(java), "-Dpaperclip.patchonly=true", "-jar", info["jar"]],
+                cwd=directory,
+                check=True,
+            )
+        if not eula_accepted(directory):
+            print(eula_hint(directory))
+    bamboo = REPO / "target" / "dist" / "bamboo"
+    if not bamboo.exists():
+        print(f"{bamboo} 不存在，先在仓库根目录跑 `cargo dist-server`。")
+    loadtest = REPO / "target" / "release" / "bamboo-loadtest"
+    if not loadtest.exists():
+        print(f"{loadtest} 不存在，先跑 `cargo build --release -p mc-bamboo-loadtest`。")
+
+
+# ---------------------------------------------------------------- 采样 / sampling
+
+
+def cpu_seconds(text):
+    """`ps -o time=` 的 `[[时:]分:]秒.百分秒` → 秒。"""
+    total = 0.0
+    for part in text.strip().split(":"):
+        total = total * 60 + float(part)
+    return total
+
+
+def footprint(pid):
+    """macOS 的物理占用（`phys_footprint`，活动监视器「内存」一栏）和进程至今的峰值，MiB。
+
+    `ps` 的 RSS 不算被压缩、被换出的脏页；这台机器内存紧时 JVM 预先摸过的堆会被压缩，
+    RSS 会掉到几十 MiB，所以内存一律以物理占用为准，RSS 只作参考。
+
+    macOS physical footprint and its lifetime peak in MiB. RSS leaves out
+    compressed and swapped dirty pages, so it is only kept for reference.
+    """
+    try:
+        out = subprocess.run(
+            ["footprint", "-p", str(pid), "--noCategories", "-f", "bytes"],
+            capture_output=True, text=True, timeout=20,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        return None
+    current = re.search(r"phys_footprint:\s*(\d+) B", out)
+    peak = re.search(r"phys_footprint_peak:\s*(\d+) B", out)
+    if not current:
+        return None
+    mib = 1024.0 * 1024.0
+    return {"footprint_mib": int(current.group(1)) / mib,
+            "footprint_peak_mib": int(peak.group(1)) / mib if peak else None}
+
+
+class Sampler(threading.Thread):
+    """每秒用 ps 读一次服务端（和假玩家进程）的常驻内存和累计 CPU 时间，用 iostat 读整机 CPU。"""
+
+    def __init__(self, pid):
+        super().__init__(daemon=True)
+        self.pids = {"server": pid}
+        self.rows = []
+        self.system = []
+        self.footprints = []
+        self.stopping = threading.Event()
+        self.iostat = subprocess.Popen(
+            ["iostat", "-w", "1"], stdout=subprocess.PIPE, text=True, bufsize=1
+        )
+        threading.Thread(target=self._read_iostat, daemon=True).start()
+        threading.Thread(target=self._read_footprint, daemon=True).start()
+
+    def _read_footprint(self):
+        # 每 5 秒一次，footprint 比 ps 贵。 / Every 5 s; footprint costs more than ps.
+        while not self.stopping.is_set():
+            began = time.monotonic()
+            sample = footprint(self.pids["server"])
+            if sample:
+                self.footprints.append((time.monotonic(), sample))
+            self.stopping.wait(max(0.0, 5.0 - (time.monotonic() - began)))
+
+    def watch(self, role, pid):
+        self.pids[role] = pid
+
+    def _read_iostat(self):
+        first = True
+        for line in self.iostat.stdout:
+            fields = line.split()
+            if len(fields) < 6 or not all(re.match(r"^[\d.]+$", f) for f in fields):
+                continue
+            if first:
+                first = False  # 第一行是开机以来的平均 / first line is since boot
+                continue
+            us, sy, idle = (float(v) for v in fields[-6:-3])
+            self.system.append((time.monotonic(), us + sy, idle))
+
+    def run(self):
+        while not self.stopping.is_set():
+            now = time.monotonic()
+            pids = {pid: role for role, pid in self.pids.items()}
+            try:
+                out = subprocess.run(
+                    ["ps", "-o", "pid=,rss=,time=", "-p", ",".join(str(p) for p in pids)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                ).stdout
+            except subprocess.TimeoutExpired:
+                out = ""
+            row = {"t": now}
+            for line in out.splitlines():
+                fields = line.split()
+                if len(fields) != 3:
+                    continue
+                role = pids.get(int(fields[0]))
+                if role:
+                    row[role] = (int(fields[1]), cpu_seconds(fields[2]))
+            if "server" in row:
+                self.rows.append(row)
+            self.stopping.wait(max(0.0, 1.0 - (time.monotonic() - now)))
+
+    def stop(self):
+        self.stopping.set()
+        self.iostat.terminate()
+        self.join(timeout=5)
+
+    def window(self, start, end, role="server"):
+        """`[start, end]` 里的平均 CPU（核）、内存峰值和末值（MiB）。"""
+        rows = [r for r in self.rows if role in r and start - 0.6 <= r["t"] <= end + 0.6]
+        if len(rows) < 2:
+            return None
+        first, last = rows[0], rows[-1]
+        span = last["t"] - first["t"]
+        cpu = (last[role][1] - first[role][1]) / span if span > 0 else 0.0
+        rss = [r[role][0] / 1024.0 for r in rows]
+        system = [busy for (t, busy, _) in self.system if start <= t <= end]
+        prints = [f for (t, f) in self.footprints if start - 2.5 <= t <= end + 2.5]
+        memory = {}
+        if prints and role == "server":
+            memory = {
+                "footprint_mib_end": prints[-1]["footprint_mib"],
+                "footprint_mib_peak": max(f["footprint_mib"] for f in prints),
+                "footprint_mib_mean": statistics.mean(f["footprint_mib"] for f in prints),
+                "footprint_lifetime_peak_mib": prints[-1]["footprint_peak_mib"],
+            }
+        return {
+            **memory,
+            "cpu_cores": cpu,
+            "rss_mib_peak": max(rss),
+            "rss_mib_end": rss[-1],
+            "rss_mib_mean": statistics.mean(rss),
+            "span_secs": span,
+            "system_busy_pct": statistics.mean(system) if system else None,
+        }
+
+    def series(self, start, end, origin):
+        """窗口里逐秒的 CPU（核）和内存（MiB），时间从 origin 算。"""
+        rows = [r for r in self.rows if start - 1.5 <= r["t"] <= end + 0.6]
+        out = []
+        for previous, row in zip(rows, rows[1:]):
+            span = row["t"] - previous["t"]
+            entry = {"t": round(row["t"] - origin, 1)}
+            for role in ("server", "bots"):
+                if role in row and role in previous and span > 0:
+                    entry[f"{role}_cpu"] = round((row[role][1] - previous[role][1]) / span, 3)
+                    entry[f"{role}_rss_mib"] = round(row[role][0] / 1024.0, 1)
+            out.append(entry)
+        return out
+
+
+# ---------------------------------------------------------------- 服务端进程 / server process
+
+
+class Server:
+    def __init__(self, name, root, run_dir, java_home, bamboo_bin):
+        self.name = name
+        self.java_home = java_home
+        self.directory = Path(root) / name
+        self.port = SERVERS[name]["port"]
+        self.run_dir = Path(run_dir)
+        self.lines = []
+        self.lock = threading.Lock()
+        env = dict(os.environ)
+        if name == "bamboo":
+            # 剖析器本来就一直在累计，这里只是让它每 10 秒打一份报告，给 MSPT 用。
+            # The profiler always accumulates; this only prints a report every 10 s.
+            env["BAMBOO_PROFILE"] = "10"
+            command = [str(bamboo_bin), "--server-dir", str(self.directory)]
+        else:
+            if not eula_accepted(self.directory):
+                sys.exit(eula_hint(self.directory))
+            java = Path(java_home) / "bin" / "java"
+            gc_log = self.run_dir / "gc.log"
+            command = (
+                [str(java)]
+                + JVM_FLAGS
+                + [f"-Xlog:gc:file={gc_log}:uptime", "-jar", SERVERS[name]["jar"], "--nogui"]
+            )
+            env["JAVA_HOME"] = str(java_home)
+        self.log = open(self.run_dir / "server.log", "w")
+        self.started_unix = time.time()
+        self.started = time.monotonic()
+        self.process = subprocess.Popen(
+            command,
+            cwd=self.directory,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.process.stdout:
+            now = time.monotonic()
+            with self.lock:
+                self.lines.append((now, line.rstrip("\n")))
+            self.log.write(f"{now - self.started:9.3f} {line}")
+            self.log.flush()
+
+    def command(self, line):
+        if self.process.poll() is None:
+            self.process.stdin.write(line + "\n")
+            self.process.stdin.flush()
+
+    def lines_between(self, start, end):
+        with self.lock:
+            return [text for (t, text) in self.lines if start <= t <= end]
+
+    def stop(self, timeout=300):
+        began = time.monotonic()
+        self.command("stop")
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.log.close()
+        return time.monotonic() - began
+
+
+def clean_world(directory):
+    """删掉世界和上一轮的名单缓存。eula.txt、配置文件、jar 一律不动。"""
+    directory = Path(directory)
+    for path in directory.iterdir():
+        if path.name == "eula.txt":
+            continue
+        if path.is_dir() and path.name.startswith("world"):
+            shutil.rmtree(path)
+        elif path.name in ("ops.json", "usercache.json"):
+            path.unlink()
+
+
+def loadavg():
+    text = subprocess.run(["sysctl", "-n", "vm.loadavg"], capture_output=True, text=True).stdout
+    return [float(v) for v in text.strip(" {}\n").split()[:3]]
+
+
+def machine_busy(seconds=5):
+    """整机 CPU 忙碌度：iostat 逐秒的 us+sy 取平均（去掉开机以来那一行）。"""
+    out = subprocess.run(
+        ["iostat", "-w", "1", "-c", str(seconds + 1)], capture_output=True, text=True
+    ).stdout
+    busy = []
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and all(re.match(r"^[\d.]+$", f) for f in fields):
+            busy.append(float(fields[-6]) + float(fields[-5]))
+    return statistics.mean(busy[1:]) if len(busy) > 1 else 100.0
+
+
+def wait_quiet(log):
+    began = time.monotonic()
+    while True:
+        busy = machine_busy()
+        if busy < BUSY_LIMIT or time.monotonic() - began > LOAD_WAIT_MAX:
+            break
+        log(f"machine {busy:.1f}% busy >= {BUSY_LIMIT}%, waiting")
+        time.sleep(15)
+    top = subprocess.run(
+        ["ps", "-A", "-r", "-o", "pcpu=,comm="], capture_output=True, text=True
+    ).stdout.splitlines()[:6]
+    return {
+        "busy_pct": busy,
+        "loadavg": loadavg(),
+        "waited_secs": time.monotonic() - began,
+        "top": [line.strip()[:120] for line in top],
+    }
+
+
+def loadtest_bin():
+    return REPO / "target" / "release" / "bamboo-loadtest"
+
+
+def wait_join(server, timeout=600):
+    out = subprocess.run(
+        [
+            str(loadtest_bin()),
+            "wait-join",
+            "--addr",
+            f"127.0.0.1:{server.port}",
+            "--name",
+            "Probe",
+            "--timeout",
+            str(timeout),
+            "--client-view-distance",
+            PROPERTIES["view-distance"],
+        ],
+        capture_output=True,
+        text=True,
+    )
+    for line in out.stdout.splitlines():
+        if line.startswith("{"):
+            return json.loads(line), time.monotonic()
+    raise RuntimeError(f"wait-join failed: {out.stdout[-500:]} {out.stderr[-2000:]}")
+
+
+# ---------------------------------------------------------------- 服务端自报 / self reports
+
+
+def gc_heap(path, start_uptime, end_uptime):
+    """GC 日志里窗口内每次 GC 之后的堆占用（MiB）：均值和最大值。"""
+    after = []
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        match = re.match(r"\[([\d.]+)s\].*?(\d+)M->(\d+)M\((\d+)M\)", line)
+        if match:
+            uptime = float(match.group(1))
+            if start_uptime <= uptime <= end_uptime:
+                after.append(int(match.group(3)))
+    if not after:
+        return None
+    return {"gc_count": len(after), "heap_after_gc_mib_mean": statistics.mean(after),
+            "heap_after_gc_mib_max": max(after)}
+
+
+def java_heap(pid, java_home):
+    """`jcmd <pid> GC.heap_info` 里 G1 堆的已用量（含还没回收的垃圾），MiB。"""
+    jcmd = Path(java_home) / "bin" / "jcmd"
+    try:
+        out = subprocess.run([str(jcmd), str(pid), "GC.heap_info"], capture_output=True,
+                             text=True, timeout=30).stdout
+    except subprocess.TimeoutExpired:
+        return None
+    match = re.search(r"garbage-first heap\s+total reserved (\d+)K, committed (\d+)K, used (\d+)K", out)
+    if not match:
+        return None
+    return {"heap_committed_mib": int(match.group(2)) / 1024.0,
+            "heap_used_mib": int(match.group(3)) / 1024.0}
+
+
+def bamboo_profile(lines):
+    """Bamboo 剖析报告里的 `tick_total`（每 10 秒一份）：按样本数加权的均值和最大的 p99。"""
+    reports = []
+    for line in lines:
+        match = re.search(
+            r"tick_total\s+samples=(\d+)\s+mean=\s*([\d.]+)\s+p50=\s*([\d.]+)\s+p95=\s*([\d.]+)"
+            r"\s+p99=\s*([\d.]+)\s+max=\s*([\d.]+)",
+            line,
+        )
+        if match:
+            count, mean, p50, p95, p99, top = match.groups()
+            reports.append(
+                {"count": int(count), "mean": float(mean), "p50": float(p50),
+                 "p99": float(p99), "max": float(top)}
+            )
+    if not reports:
+        return None
+    total = sum(r["count"] for r in reports)
+    # 分离的岛各自一行：岛刻数、岛刻率和岛线程上每刻的忙碌时间。
+    # One line per detached island: its ticks, tick rate and busy time per tick.
+    islands = []
+    for line in lines:
+        match = re.search(
+            r"island (\d+)\s+chunks=(\d+) players=(\d+) entities=(\d+) ticks=(\d+) "
+            r"tps=([\d.]+) busy mean=([\d.]+) p50=([\d.]+) p99=([\d.]+) max=([\d.]+)",
+            line,
+        )
+        if match:
+            values = match.groups()
+            islands.append({"players": int(values[2]), "ticks": int(values[4]),
+                            "tps": float(values[5]), "busy_mean": float(values[6]),
+                            "busy_p99": float(values[8]), "busy_max": float(values[9])})
+    out = {
+        "source": "BAMBOO_PROFILE tick_total (master) and island busy",
+        "reports": len(reports),
+        "mspt_mean": sum(r["mean"] * r["count"] for r in reports) / total if total else None,
+        "mspt_p99_max": max(r["p99"] for r in reports),
+        "mspt_max": max(r["max"] for r in reports),
+    }
+    if islands:
+        ticks = sum(i["ticks"] for i in islands)
+        out.update({
+            "island_lines": len(islands),
+            "island_busy_mean": sum(i["busy_mean"] * i["ticks"] for i in islands) / ticks
+            if ticks else None,
+            "island_busy_mean_worst": max(i["busy_mean"] for i in islands),
+            "island_busy_p99_worst": max(i["busy_p99"] for i in islands),
+            "island_tps_min": min(i["tps"] for i in islands),
+        })
+    return out
+
+
+def paper_report(lines):
+    keep = []
+    for index, line in enumerate(lines):
+        if "Server tick times" in line or "TPS from last" in line:
+            keep.extend(lines[index:index + 2])
+    out = {"source": "/mspt and /tps console", "raw": keep[:6]}
+    for index, line in enumerate(lines):
+        if "Server tick times" in line and index + 1 < len(lines):
+            triples = re.findall(r"([\d.]+)/([\d.]+)/([\d.]+)", lines[index + 1])
+            if len(triples) >= 3:
+                avg5, avg10, avg60 = (float(t[0]) for t in triples[:3])
+                out.update({"mspt_avg_5s": avg5, "mspt_avg_10s": avg10, "mspt_avg_1m": avg60,
+                            "mspt_max_1m": float(triples[2][2])})
+        match = re.search(r"TPS from last 1m, 5m, 15m:\s*\*?([\d.]+)", line)
+        if match:
+            out["tps_1m"] = float(match.group(1))
+    return out
+
+
+def folia_report(lines):
+    start = next((i for i, line in enumerate(lines) if "Server Health Report" in line), 0)
+    out = {"source": "/tps console (per region)", "raw": lines[start:start + 14]}
+    patterns = {
+        "lowest_region_tps": r"Lowest Region TPS:\s*([\d.]+)",
+        "median_region_tps": r"Median Region TPS:\s*([\d.]+)",
+        "highest_region_tps": r"Highest Region TPS:\s*([\d.]+)",
+        "regions": r"Total regions:\s*(\d+)",
+        "utilisation_pct": r"Utili[sz]ation:\s*([\d.]+)%",
+    }
+    for line in lines:
+        for key, pattern in patterns.items():
+            match = re.search(pattern, line)
+            if match:
+                out[key] = float(match.group(1))
+    return out
+
+
+# ---------------------------------------------------------------- 一轮 / one run
+
+
+def summon_script(count, path):
+    """在假玩家周围 48×48 格里按网格召唤四种家畜，落在最高的挡路方块上。"""
+    side = 1
+    while side * side < count:
+        side += 1
+    step = 48.0 / side
+    lines = []
+    for k in range(count):
+        dx = -24.0 + step * (k % side) + step / 2
+        dz = -24.0 + step * (k // side) + step / 2
+        mob = MOBS[k % len(MOBS)]
+        lines.append(
+            f"execute at @s positioned ~{dx:.2f} 0 ~{dz:.2f} positioned over "
+            f"motion_blocking_no_leaves run summon {mob}"
+        )
+    Path(path).write_text("\n".join(lines) + "\n")
+
+
+def run_one(args, server_name, scenario_name, round_index):
+    scenario = SCENARIOS[scenario_name]
+    root = Path(args.root)
+    run_dir = Path(args.results) / scenario_name / server_name / f"round-{round_index}"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+
+    def log(text):
+        line = f"[{time.strftime('%H:%M:%S')}] {server_name} {scenario_name} r{round_index}: {text}"
+        print(line, flush=True)
+        with open(run_dir / "driver.log", "a") as handle:
+            handle.write(line + "\n")
+
+    directory = root / server_name
+    clean_world(directory)
+    write_properties(directory, SERVERS[server_name]["port"])
+    machine_before = wait_quiet(log)
+    log(f"machine {machine_before['busy_pct']:.1f}% busy, load {machine_before['loadavg']}")
+    server = Server(server_name, root, run_dir, args.java_home, args.bamboo_bin)
+    sampler = Sampler(server.process.pid)
+    sampler.start()
+    result = {
+        "server": server_name,
+        "scenario": scenario_name,
+        "round": round_index,
+        "machine_before": machine_before,
+    }
+    try:
+        join, joined_at = wait_join(server)
+        startup = {
+            "join_secs": (join["position_unix_ms"] / 1000.0) - server.started_unix,
+            "first_chunk_secs": (join["chunk_unix_ms"] / 1000.0) - server.started_unix,
+            "attempts": join["attempts"],
+        }
+        at_join = footprint(server.process.pid)
+        if at_join:
+            startup["footprint_mib_at_join"] = at_join["footprint_mib"]
+            startup["footprint_peak_mib_at_join"] = at_join["footprint_peak_mib"]
+        rows = [r for r in sampler.rows if r["t"] <= joined_at + 0.6]
+        if rows:
+            startup["rss_mib_at_join"] = rows[-1]["server"][0] / 1024.0
+            startup["cpu_secs_to_join"] = rows[-1]["server"][1]
+        result["startup"] = startup
+        log(f"joinable after {startup['join_secs']:.2f}s")
+        if scenario["kind"] == "idle":
+            run_idle(server, sampler, result, joined_at, log)
+        else:
+            run_bots(args, server, sampler, scenario, result, run_dir, log)
+    finally:
+        result["stop_secs"] = server.stop()
+        sampler.stop()
+        result["machine_after"] = {"loadavg": loadavg()}
+        (run_dir / "result.json").write_text(json.dumps(result, indent=1))
+        if not args.keep_world:
+            clean_world(directory)
+    log("done")
+    return result
+
+
+def noise(server_window, bots_window=None):
+    """窗口里别的进程占整机的百分比：iostat 的忙碌度减去服务端和假玩家。"""
+    if not server_window or server_window.get("system_busy_pct") is None:
+        return None
+    ours = server_window["cpu_cores"] + ((bots_window or {}).get("cpu_cores") or 0.0)
+    return server_window["system_busy_pct"] - 100.0 * ours / CORES
+
+
+def run_idle(server, sampler, result, joined_at, log):
+    # 探针一断开，0 人在线；官方缺省 pause-when-empty-seconds=60，60 秒后暂停 tick。
+    # The probe has left; with the default pause-when-empty-seconds=60 the
+    # server stops ticking 60 s later.
+    windows = {"idle": (joined_at + 0.5, joined_at + 60.5),
+               "idle_paused": (joined_at + 70.5, joined_at + 130.5)}
+    time.sleep(max(0.0, windows["idle"][1] - time.monotonic()))
+    if server.name != "bamboo":
+        result["idle_heap"] = java_heap(server.process.pid, server.java_home)
+    time.sleep(max(0.0, windows["idle_paused"][1] + 1.0 - time.monotonic()))
+    for key, (start, end) in windows.items():
+        result[key] = sampler.window(start, end)
+        result[key + "_series"] = sampler.series(start, end, joined_at)
+        if server.name != "bamboo":
+            uptime = lambda t: t - server.started  # noqa: E731
+            result[key + "_gc"] = gc_heap(server.run_dir / "gc.log", uptime(start), uptime(end))
+        else:
+            result[key + "_profile"] = bamboo_profile(server.lines_between(start, end + 10))
+    startup_window = sampler.window(server.started, joined_at)
+    result["startup_window"] = startup_window
+    result["noise_pct"] = max(
+        (n for n in (noise(startup_window), noise(result["idle"]), noise(result["idle_paused"]))
+         if n is not None),
+        default=None,
+    )
+    log(f"idle cpu {result['idle']['cpu_cores']:.3f} cores,"
+        f" footprint {result['idle'].get('footprint_mib_end', 0):.0f} MiB,"
+        f" noise {result['noise_pct']}")
+
+
+def run_bots(args, server, sampler, scenario, result, run_dir, log):
+    bots = scenario["bots"]
+    window = scenario["window"]
+    command = [
+        str(loadtest_bin()),
+        "--addr", f"127.0.0.1:{server.port}",
+        "--bots", str(bots),
+        "--pattern", scenario["pattern"],
+        "--layout", scenario["layout"],
+        "--duration", str(scenario["duration"]),
+        "--ramp", str(scenario["ramp"]),
+        "--client-view-distance", PROPERTIES["view-distance"],
+        "--window", f"{window[0]},{window[1]}",
+        "--json", str(run_dir / "client.json"),
+    ]
+    if scenario.get("spots"):
+        command += ["--spots", scenario["spots"], "--spot-y", "200",
+                    "--spot-at", str(scenario["spot_at"])]
+    if scenario.get("probe"):
+        command += ["--probe-command", "seed", "--probe-token", SEED, "--probe-every", "5"]
+    if scenario.get("mobs"):
+        script = run_dir / "summon.txt"
+        summon_script(scenario["mobs"], script)
+        command += ["--script", str(script), "--script-rate", str(scenario["script_rate"]),
+                    "--script-at", str(scenario["script_at"])]
+    client_log = open(run_dir / "client.txt", "w")
+    began = time.monotonic()
+    client = subprocess.Popen(command, stdout=client_log, stderr=subprocess.STDOUT)
+    sampler.watch("bots", client.pid)
+    events = []
+    if scenario.get("op_at") is not None:
+        events.append((scenario["op_at"], "op"))
+    events.append((window[1] - 2.0, "report"))
+    if scenario.get("mobs"):
+        events.append((window[1] - 1.0, "count"))
+    for at, what in sorted(events):
+        time.sleep(max(0.0, began + at - time.monotonic()))
+        if what == "op":
+            for index in range(bots):
+                server.command(f"op Bot{index:04d}")
+            log(f"opped {bots} bots")
+        elif what == "report":
+            result["report_at"] = time.monotonic()
+            if server.name == "paper":
+                server.command("mspt")
+                server.command("tps")
+            elif server.name == "folia":
+                server.command("tps")
+        elif what == "count":
+            for mob in MOBS:
+                server.command(f"execute if entity @e[type={mob}]")
+    if server.name != "bamboo":
+        time.sleep(max(0.0, began + window[1] - 0.5 - time.monotonic()))
+        result["heap"] = java_heap(server.process.pid, server.java_home)
+    client.wait(timeout=scenario["duration"] + 300)
+    client_log.close()
+    start, end = began + window[0], began + window[1]
+    result["window"] = sampler.window(start, end)
+    result["bots_window"] = sampler.window(start, end, role="bots")
+    result["series"] = sampler.series(start, end, began)
+    try:
+        report = json.loads((run_dir / "client.json").read_text())
+    except (OSError, ValueError):
+        report = {}
+    result["client"] = report.get("window")
+    result["client_summary"] = {
+        key: report.get(key) for key in ("bots", "connected", "drops", "login_failures")
+    }
+    result["client_seconds"] = [
+        {key: second.get(key) for key in ("chunks_in", "set_times", "set_time_us", "game_ticks")}
+        for second in report.get("seconds", [])
+    ]
+    time.sleep(3.0)
+    after = server.lines_between(result.get("report_at", end) - 0.5, time.monotonic())
+    if server.name == "paper":
+        result["self_report"] = paper_report(after)
+    elif server.name == "folia":
+        result["self_report"] = folia_report(after)
+    else:
+        result["self_report"] = bamboo_profile(server.lines_between(start, end + 10))
+    if scenario.get("mobs"):
+        counts = {}
+        for line in after:
+            match = re.search(r"Test passed, count: (\d+)", line)
+            if match:
+                counts.setdefault("passed", []).append(int(match.group(1)))
+        result["mob_counts"] = counts
+    if server.name != "bamboo":
+        result["gc"] = gc_heap(server.run_dir / "gc.log", start - server.started, end - server.started)
+    result["noise_pct"] = noise(result["window"], result["bots_window"])
+    client_window = result.get("client") or {}
+    log(f"noise {result['noise_pct']}")
+    log(
+        "tps {:.2f} cpu {:.2f} cores footprint {:.0f} MiB chunks/s {:.0f}".format(
+            client_window.get("tps_packets", 0.0),
+            (result["window"] or {}).get("cpu_cores", 0.0),
+            (result["window"] or {}).get("footprint_mib_peak", 0.0),
+            client_window.get("chunks_per_sec", 0.0),
+        )
+    )
+
+
+def suite(args):
+    servers = args.servers.split(",")
+    scenarios = args.scenarios.split(",")
+    for scenario in scenarios:
+        if scenario not in SCENARIOS:
+            sys.exit(f"unknown scenario {scenario}")
+    for server in servers:
+        if server != "bamboo" and not eula_accepted(Path(args.root) / server):
+            sys.exit(eula_hint(Path(args.root) / server))
+    rounds = range(args.first_round, args.first_round + args.rounds)
+    for round_index in rounds:
+        for scenario in scenarios:
+            # 每轮把三家的先后顺序转一格，免得谁总在机器最凉 / 最热的时候跑。
+            # Rotate the order every round so nobody always runs first.
+            shift = (round_index - 1) % len(servers)
+            order = servers[shift:] + servers[:shift]
+            for server in order:
+                done = Path(args.results) / scenario / server / f"round-{round_index}" / "result.json"
+                if args.resume and done.exists():
+                    continue
+                for attempt in range(1, MAX_ATTEMPTS + 1):
+                    result = run_one(args, server, scenario, round_index)
+                    level = result.get("noise_pct")
+                    if level is None or level <= NOISE_LIMIT or attempt == MAX_ATTEMPTS:
+                        result["attempt"] = attempt
+                        done.write_text(json.dumps(result, indent=1))
+                        break
+                    # 作废的这一轮也留个记录，报告里照实写。
+                    # Keep a record of the discarded run for the report.
+                    with open(Path(args.results) / "rejected.jsonl", "a") as handle:
+                        handle.write(json.dumps({
+                            "server": server, "scenario": scenario, "round": round_index,
+                            "attempt": attempt, "noise_pct": level,
+                            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        }) + "\n")
+
+
+# ---------------------------------------------------------------- 汇总 / summary
+
+METRICS = {
+    "startup-idle": [
+        ("join_secs", "冷启动到能进服", "Cold start to joinable", "s", "lower",
+         lambda r: r["startup"]["join_secs"]),
+        ("memory_at_join", "能进服时的内存（物理占用）", "Memory when joinable (physical footprint)",
+         "MiB", "lower", lambda r: r["startup"].get("footprint_mib_at_join")),
+        ("idle_cpu", "空载 60 秒 CPU", "Idle CPU over 60 s", "% of one core", "lower",
+         lambda r: r["idle"]["cpu_cores"] * 100),
+        ("idle_memory", "空载 60 秒后的内存（物理占用）", "Memory after 60 s idle (physical footprint)",
+         "MiB", "lower", lambda r: r["idle"]["footprint_mib_end"]),
+        ("paused_cpu", "空服暂停后 CPU", "CPU once paused when empty", "% of one core", "lower",
+         lambda r: r["idle_paused"]["cpu_cores"] * 100),
+    ],
+}
+
+BOT_METRICS = [
+    ("tps", "TPS（客户端测）", "TPS (client-measured)", "tick/s", "higher",
+     lambda r: r["client"]["tps_packets"]),
+    ("cpu", "服务端 CPU", "Server CPU", "% of one core", "lower",
+     lambda r: r["window"]["cpu_cores"] * 100),
+    ("memory", "内存（物理占用，窗口内峰值）", "Memory (physical footprint, window peak)", "MiB",
+     "lower", lambda r: r["window"]["footprint_mib_peak"]),
+]
+EXPLORE_METRICS = [
+    ("chunks_per_sec", "每秒送达区块", "Chunks delivered per second", "chunk/s", "higher",
+     lambda r: r["client"]["chunks_per_sec"]),
+] + BOT_METRICS
+SPREAD_METRICS = BOT_METRICS + [
+    ("rtt_p99", "网络层往返 p99（ping/pong）", "Network round trip p99 (ping/pong)", "ms",
+     "lower", lambda r: r["client"]["rtt_p99_ms"]),
+    ("command_rtt_p99", "命令往返 p99（经主线程）", "Command round trip p99 (via tick thread)",
+     "ms", "lower", lambda r: r["client"]["command_rtt_p99_ms"]),
+]
+
+TITLES = {
+    "startup-idle": ("启动和空载", "Startup and idle"),
+    "explore-20": ("20 名玩家飞行跑图", "20 players exploring by air"),
+    "spread-50": ("50 名玩家分散走动", "50 players spread out"),
+    "spread-100": ("100 名玩家分散走动", "100 players spread out"),
+    "spread-200": ("200 名玩家分散走动", "200 players spread out"),
+    "entities-1000": ("出生点附近 1000 只家畜", "1000 farm animals near spawn"),
+    "entities-3000": ("出生点附近 3000 只家畜", "3000 farm animals near spawn"),
+}
+
+
+def metrics_for(scenario):
+    if scenario in METRICS:
+        return METRICS[scenario]
+    if scenario.startswith("explore"):
+        return EXPLORE_METRICS
+    if scenario.startswith("spread"):
+        return SPREAD_METRICS
+    return BOT_METRICS + [SPREAD_METRICS[-1]]
+
+
+def load_results(results):
+    runs = {}
+    for path in sorted(Path(results).glob("*/*/round-*/result.json")):
+        result = json.loads(path.read_text())
+        runs.setdefault(result["scenario"], {}).setdefault(result["server"], []).append(result)
+    for scenario in runs.values():
+        for server_runs in scenario.values():
+            server_runs.sort(key=lambda r: r["round"])
+    return runs
+
+
+def rounded(value):
+    return None if value is None else round(float(value), 3)
+
+
+def summarize(args):
+    runs = load_results(args.results)
+    out = Path(args.out)
+    raw = out / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    scenarios = []
+    for scenario in SCENARIOS:
+        if scenario not in runs:
+            continue
+        metrics = []
+        for metric_id, zh, en, unit, better, read in metrics_for(scenario):
+            median, values = {}, {}
+            for server in SERVERS:
+                series = []
+                for run in runs[scenario].get(server, []):
+                    try:
+                        series.append(rounded(read(run)))
+                    except (KeyError, TypeError):
+                        series.append(None)
+                present = [v for v in series if v is not None]
+                values[server] = series
+                median[server] = rounded(statistics.median(present)) if present else None
+            metrics.append({"id": metric_id, "title_zh": zh, "title_en": en, "unit": unit,
+                            "better": better, "median": median, "runs": values})
+        zh, en = TITLES.get(scenario, (scenario, scenario))
+        scenarios.append({"id": scenario, "title_zh": zh, "title_en": en, "metrics": metrics,
+                          "notes_zh": "", "notes_en": ""})
+        for server, server_runs in runs[scenario].items():
+            for run in server_runs:
+                slim = {key: run.get(key) for key in (
+                    "server", "scenario", "round", "machine_before", "machine_after", "startup",
+                    "idle", "idle_paused", "idle_gc", "idle_paused_gc", "idle_profile",
+                    "idle_paused_profile", "idle_heap", "startup_window", "heap", "window",
+                    "bots_window", "client", "client_summary", "self_report", "gc", "mob_counts",
+                    "noise_pct", "attempt", "stop_secs") if run.get(key) is not None}
+                if isinstance(slim.get("self_report"), dict):
+                    slim["self_report"] = {k: v for k, v in slim["self_report"].items()}
+                slim["series"] = run.get("series") or run.get("idle_series")
+                target = raw / scenario
+                target.mkdir(exist_ok=True)
+                (target / f"{server}-round-{run['round']}.json").write_text(
+                    json.dumps(slim, ensure_ascii=False, separators=(",", ":")) + "\n"
+                )
+    document = {"scenarios": scenarios}
+    (out / "summary.generated.json").write_text(json.dumps(document, ensure_ascii=False, indent=1))
+    print(f"wrote {out / 'summary.generated.json'} and {raw}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    default_root = os.environ.get("BENCH_VS_ROOT", str(REPO / ".deps" / "bench-vs"))
+    default_java = os.environ.get("JAVA_HOME", "")
+
+    def common(p):
+        p.add_argument("--root", default=default_root, help="Paper/Folia/Bamboo 服务端目录的上级")
+        p.add_argument("--java-home", default=default_java)
+
+    p = sub.add_parser("prepare", help="准备目录、核对或下载 jar、只打补丁")
+    common(p)
+    p.set_defaults(func=prepare)
+
+    for name, func in (("run", None), ("suite", suite)):
+        p = sub.add_parser(name)
+        common(p)
+        p.add_argument("--results", required=True)
+        p.add_argument("--bamboo-bin", default=str(REPO / "target" / "dist" / "bamboo"))
+        p.add_argument("--keep-world", action="store_true")
+        if name == "run":
+            p.add_argument("--server", required=True, choices=sorted(SERVERS))
+            p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
+            p.add_argument("--round", type=int, default=1)
+            p.set_defaults(func=lambda a: run_one(a, a.server, a.scenario, a.round))
+        else:
+            p.add_argument("--servers", default="bamboo,paper,folia")
+            p.add_argument("--scenarios", default=",".join(SCENARIOS))
+            p.add_argument("--rounds", type=int, default=3)
+            p.add_argument("--first-round", type=int, default=1)
+            p.add_argument("--resume", action="store_true")
+            p.set_defaults(func=func)
+
+    p = sub.add_parser("summarize", help="把结果目录汇总成 summary.generated.json 和 raw/")
+    p.add_argument("--results", required=True)
+    p.add_argument("--out", default=str(REPO / "docs" / "bench"))
+    p.set_defaults(func=summarize)
+
+    args = parser.parse_args()
+    if getattr(args, "java_home", None) == "" and args.command != "summarize":
+        sys.exit("--java-home (或 JAVA_HOME) 要指向 JDK 25")
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
