@@ -54,11 +54,21 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
 ## 3. 汇总
 
 ```bash
-python3 tools/bench-vs/bench.py summarize --results <结果目录> --out docs/bench
+python3 tools/bench-vs/bench.py summarize --results <结果目录> --out docs/bench \
+    [--matched <线程对齐的结果目录>]
+python3 tools/bench-vs/bench.py tables docs/bench/results.json
 ```
 
-写 `docs/bench/summary.generated.json`（每个指标的每轮值和中位数）和 `docs/bench/raw/<场景>/<服务端>-round-N.json`
-（每轮的小体积原始数据和窗口内逐秒序列）。`docs/bench/results.json` 由它加上机器、版本和说明整理而成。
+`summarize` 写 `docs/bench/results.json` 和 `docs/bench/raw/<场景>/<服务端>-round-N.json`（每轮的小体积
+原始数据、窗口内逐秒序列、整轮每秒收到的区块数）。`results.json` 里每个场景有每个指标的逐轮值和中位数；
+没测或测不了的值 `median` 是 `null`、`runs` 是 `[]`，不写 0。另外每个场景带 `bots_cpu`（假玩家自己的 CPU，
+不是服务端指标，所以不放进 `metrics`）和 `rejected_runs`（因噪声作废重跑的次数）。
+
+给了 `--matched` 时，线程对齐的补充结果放进顶层的 `supplementary_scenarios`，场景 id 加
+`-matched-threads` 后缀；Bamboo 开箱就是那些线程数，没有另跑，它的值取自主结果的同一场景
+（`bamboo_runs_from`）。
+
+`tables` 把 `results.json` 印成 `docs/benchmarks.md` 用的 Markdown 表。
 
 ## 场景
 

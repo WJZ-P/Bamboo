@@ -1385,8 +1385,103 @@ def client_seconds(run_dir, window):
     }
 
 
+def rejected_counts(results):
+    """每个场景、每家因噪声作废重跑了几次（rejected.jsonl）。"""
+    counts = {}
+    path = Path(results) / "rejected.jsonl"
+    if path.exists():
+        for line in path.read_text().splitlines():
+            if line.strip():
+                record = json.loads(line)
+                per = counts.setdefault(record["scenario"], {})
+                per[record["server"]] = per.get(record["server"], 0) + 1
+    return counts
+
+
+def scenario_entry(scenario_id, source, by_server, rejected):
+    """一个场景在 results.json 里的条目。source 是 SCENARIOS 里的场景名（定指标和说明）。"""
+    metrics = []
+    for metric_id, zh, en, unit, better, read in metrics_for(source):
+        # 没测或测不了的值不写 0：那一轮不进 runs，一个都没有时 runs 是 []、median 是 null
+        # （画图的一方会把 0 当成真实的 0）。
+        # Missing values are never written as 0: such a round is left out of
+        # runs, and with none at all runs is [] and median is null.
+        median, values = {}, {}
+        for server in SERVERS:
+            present = []
+            for run in by_server.get(server, []):
+                try:
+                    value = read(run)
+                except (KeyError, TypeError, ZeroDivisionError):
+                    value = None
+                if value is not None:
+                    present.append(rounded(value))
+            values[server] = present
+            median[server] = rounded(statistics.median(present)) if present else None
+        metrics.append({"id": metric_id, "title_zh": zh, "title_en": en, "unit": unit,
+                        "better": better, "median": median, "runs": values})
+    zh, en = TITLES.get(source, (source, source))
+    notes_zh, notes_en = NOTES.get(source, ("", ""))
+    # 假玩家自己用的 CPU 不是服务端的指标，单独放，不进 metrics（免得画成三家的比较）。
+    # The bots' own CPU is not a server metric, so it stays out of metrics.
+    bots = {server: [rounded(run["bots_window"]["cpu_cores"] * 100)
+                     for run in by_server.get(server, []) if run.get("bots_window")]
+            for server in SERVERS}
+    return {
+        "id": scenario_id, "title_zh": zh, "title_en": en, "metrics": metrics,
+        "notes_zh": notes_zh, "notes_en": notes_en, "raw": f"raw/{scenario_id}/",
+        "bots_cpu": {"unit": "% of one core",
+                     "median": {s: rounded(statistics.median(v)) if v else None
+                                for s, v in bots.items()},
+                     "runs": bots},
+        "rejected_runs": {server: rejected.get(server, 0) for server in SERVERS},
+    }
+
+
+def write_raw(raw, scenario_id, source, server, run, results):
+    slim = {key: run.get(key) for key in (
+        "server", "scenario", "round", "machine_before", "machine_after", "startup",
+        "idle", "idle_paused", "idle_gc", "idle_paused_gc", "idle_profile",
+        "idle_paused_profile", "idle_heap", "startup_window", "heap", "window",
+        "bots_window", "client", "client_summary", "self_report", "gc", "mob_counts",
+        "noise_pct", "attempt", "stop_secs", "matched_threads")
+        if run.get(key) is not None}
+    for key in ("machine_before", "machine_after"):
+        if key in slim:
+            slim[key] = slim_machine(slim[key])
+    if "idle_series" in run:
+        slim["idle_series"] = columns(run.get("idle_series"))
+        slim["idle_paused_series"] = columns(run.get("idle_paused_series"))
+    else:
+        slim["series"] = columns(run.get("series"))
+        window = SCENARIOS[source].get("window")
+        if window:
+            run_dir = Path(results) / source / server / f"round-{run['round']}"
+            slim["client_seconds"] = client_seconds(run_dir, window)
+    target = raw / scenario_id
+    target.mkdir(exist_ok=True)
+    (target / f"{server}-round-{run['round']}.json").write_text(
+        json.dumps(slim, ensure_ascii=False, separators=(",", ":")) + "\n"
+    )
+
+
+MATCHED_NOTE = (
+    "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 {workers}"
+    "（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 {ticks}"
+    "（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字"
+    "直接取自主结果的同一场景（raw/{source}/）。",
+    "Supplementary, not a main result: Paper and Folia run with "
+    "chunk-system.worker-threads {workers} (Bamboo's chunk pool default) and "
+    "Folia with threaded-regions.threads {ticks} (Bamboo's island thread "
+    "default), nothing else changed. Bamboo already runs these thread counts "
+    "out of the box and was not run again; its figures are the main result "
+    "for the same scenario (raw/{source}/).",
+)
+
+
 def summarize(args):
     runs = load_results(args.results)
+    rejected = rejected_counts(args.results)
     out = Path(args.out)
     raw = out / "raw"
     raw.mkdir(parents=True, exist_ok=True)
@@ -1394,57 +1489,42 @@ def summarize(args):
     for scenario in SCENARIOS:
         if scenario not in runs:
             continue
-        metrics = []
-        for metric_id, zh, en, unit, better, read in metrics_for(scenario):
-            # 没测或测不了的值不写 0：那一轮不进 runs，一个都没有时 runs 是 []、median 是 null
-            # （画图的一方会把 0 当成真实的 0）。
-            # Missing values are never written as 0: such a round is left out of
-            # runs, and with none at all runs is [] and median is null.
-            median, values = {}, {}
-            for server in SERVERS:
-                present = []
-                for run in runs[scenario].get(server, []):
-                    try:
-                        value = read(run)
-                    except (KeyError, TypeError, ZeroDivisionError):
-                        value = None
-                    if value is not None:
-                        present.append(rounded(value))
-                values[server] = present
-                median[server] = rounded(statistics.median(present)) if present else None
-            metrics.append({"id": metric_id, "title_zh": zh, "title_en": en, "unit": unit,
-                            "better": better, "median": median, "runs": values})
-        zh, en = TITLES.get(scenario, (scenario, scenario))
-        notes_zh, notes_en = NOTES.get(scenario, ("", ""))
-        scenarios.append({"id": scenario, "title_zh": zh, "title_en": en, "metrics": metrics,
-                          "notes_zh": notes_zh, "notes_en": notes_en,
-                          "raw": f"raw/{scenario}/"})
+        scenarios.append(scenario_entry(scenario, scenario, runs[scenario],
+                                        rejected.get(scenario, {})))
         for server, server_runs in runs[scenario].items():
             for run in server_runs:
-                slim = {key: run.get(key) for key in (
-                    "server", "scenario", "round", "machine_before", "machine_after", "startup",
-                    "idle", "idle_paused", "idle_gc", "idle_paused_gc", "idle_profile",
-                    "idle_paused_profile", "idle_heap", "startup_window", "heap", "window",
-                    "bots_window", "client", "client_summary", "self_report", "gc", "mob_counts",
-                    "noise_pct", "attempt", "stop_secs", "matched_threads")
-                    if run.get(key) is not None}
-                for key in ("machine_before", "machine_after"):
-                    if key in slim:
-                        slim[key] = slim_machine(slim[key])
-                if "idle_series" in run:
-                    slim["idle_series"] = columns(run.get("idle_series"))
-                    slim["idle_paused_series"] = columns(run.get("idle_paused_series"))
-                else:
-                    slim["series"] = columns(run.get("series"))
-                    window = SCENARIOS[scenario].get("window")
-                    if window:
-                        run_dir = Path(args.results) / scenario / server / f"round-{run['round']}"
-                        slim["client_seconds"] = client_seconds(run_dir, window)
-                target = raw / scenario
-                target.mkdir(exist_ok=True)
-                (target / f"{server}-round-{run['round']}.json").write_text(
-                    json.dumps(slim, ensure_ascii=False, separators=(",", ":")) + "\n"
-                )
+                write_raw(raw, scenario, scenario, server, run, args.results)
+    supplementary = []
+    if args.matched:
+        matched = load_results(args.matched)
+        matched_rejected = rejected_counts(args.matched)
+        for scenario in SCENARIOS:
+            if scenario not in matched:
+                continue
+            scenario_id = f"{scenario}-matched-threads"
+            by_server = {server: server_runs for server, server_runs in matched[scenario].items()
+                         if server != "bamboo"}
+            by_server["bamboo"] = runs.get(scenario, {}).get("bamboo", [])
+            entry = scenario_entry(scenario_id, scenario, by_server,
+                                   matched_rejected.get(scenario, {}))
+            values = {"workers": max(1, CORES - 1), "ticks": min(8, max(2, CORES // 2)),
+                      "source": scenario}
+            entry["title_zh"] += "（Paper / Folia 线程数对齐 Bamboo）"
+            entry["title_en"] += " (Paper / Folia threads matched to Bamboo)"
+            entry["notes_zh"] = MATCHED_NOTE[0].format(**values) + entry["notes_zh"]
+            entry["notes_en"] = MATCHED_NOTE[1].format(**values) + " " + entry["notes_en"]
+            entry["bamboo_runs_from"] = scenario
+            entry["rejected_runs"]["bamboo"] = rejected.get(scenario, {}).get("bamboo", 0)
+            entry["matched_threads"] = {
+                server: server_runs[0].get("matched_threads")
+                for server, server_runs in matched[scenario].items() if server != "bamboo"
+            }
+            supplementary.append(entry)
+            for server, server_runs in matched[scenario].items():
+                if server == "bamboo":
+                    continue
+                for run in server_runs:
+                    write_raw(raw, scenario_id, scenario, server, run, args.matched)
     document = {
         "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "machine": machine_info(),
@@ -1452,6 +1532,8 @@ def summarize(args):
         "method": METHOD,
         "scenarios": scenarios,
     }
+    if supplementary:
+        document["supplementary_scenarios"] = supplementary
     (out / "results.json").write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n")
     print(f"wrote {out / 'results.json'} and {raw}")
 
@@ -1476,7 +1558,7 @@ def tables(args):
     """把 results.json 印成文档用的 Markdown 表：每个场景一张中位数表、一张逐轮表。"""
     document = json.loads(Path(args.results_json).read_text())
     names = {"bamboo": "Bamboo", "paper": "Paper", "folia": "Folia"}
-    for scenario in document["scenarios"]:
+    for scenario in document["scenarios"] + document.get("supplementary_scenarios", []):
         servers = [s for s in ("bamboo", "paper", "folia")
                    if any(m["runs"].get(s) for m in scenario["metrics"])]
         print(f"### {scenario['title_zh']}（`{scenario['id']}`）\n")
@@ -1488,6 +1570,13 @@ def tables(args):
             cells = [fmt(metric["median"].get(s), metric["unit"]) for s in servers]
             print(f"| {metric['title_zh']}（{unit}，{better}） | " + " | ".join(cells) + " |")
         print()
+        bots = scenario.get("bots_cpu", {}).get("median", {})
+        if any(bots.get(s) is not None for s in servers):
+            print("假玩家自己的 CPU（中位数，% 单核）：" + "，".join(
+                f"{names[s]} {fmt(bots.get(s), '% of one core')}" for s in servers) + "。", end="")
+        rejected = scenario.get("rejected_runs", {})
+        print("因噪声作废重跑：" + "，".join(f"{names[s]} {rejected.get(s, 0)} 次" for s in servers)
+              + "。\n")
         print("<details><summary>逐轮原始值</summary>\n")
         print("| 指标 | 服务端 | " + " | ".join(
             f"第 {i + 1} 轮" for i in range(max(len(m["runs"].get(s) or [])
@@ -1542,6 +1631,7 @@ def main():
     p.add_argument("--results", required=True)
     p.add_argument("--out", default=str(REPO / "docs" / "bench"))
     p.add_argument("--java-home", default=default_java)
+    p.add_argument("--matched", help="线程数对齐的补充结果目录（suite --matched-threads 的输出）")
     p.set_defaults(func=summarize)
 
     p = sub.add_parser("tables", help="把 results.json 印成 Markdown 表")
