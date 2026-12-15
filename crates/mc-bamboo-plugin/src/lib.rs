@@ -70,7 +70,23 @@ pub struct Plugin {
     enable: abi::LifecycleFn,
     disable: abi::LifecycleFn,
     slow: slow::SlowLog,
+    /// 库里可选的统计入口，只有动态装载的库才可能有。 / The library's optional statistics entry.
+    stats: OnceLock<StatsFn>,
 }
+
+/// 可选导出符号 `bamboo_plugin_stats_v1` 的签名：把插件自己的统计写成一段 UTF-8 文本（约定
+/// 用 JSON）。缓冲不够时在 `len` 里写需要的长度并返回 `TOO_OLD`。它不在函数表和描述符里，
+/// 没有这个符号的库照常装载；可以在任何线程、任何时候调用。
+///
+/// Signature of the optional exported symbol `bamboo_plugin_stats_v1`: it writes the
+/// plugin's own statistics as UTF-8 text, JSON by convention. When the buffer is too small
+/// it stores the needed length in `len` and returns `TOO_OLD`. It is outside the host table
+/// and the descriptor, libraries without it load as before, and it may be called on any
+/// thread at any time.
+pub type StatsFn = unsafe extern "C" fn(out: *mut abi::TextBuffer) -> abi::Status;
+
+/// 统计文本的长度上限。 / Upper bound on the statistics text.
+const STATS_LIMIT: usize = 1 << 20;
 
 /// 宿主内事件 0–127 的监听位。 / Host-only subscription bits for events 0–127.
 pub type HookMask = u128;
@@ -193,6 +209,33 @@ impl Plugin {
             .enumerate()
             .filter(|&(kind, _)| kind != runtime::ASYNC)
             .fold((0, 0), |total, (_, slot)| add(total, slot.timing()))
+    }
+
+    /// 插件自己报告的统计文本；库没有统计入口、读取失败或不是 UTF-8 时为空。
+    /// The plugin's self-reported statistics, empty when the library has no statistics
+    /// entry, reading fails or the text is not UTF-8.
+    pub fn stats(&self) -> String {
+        let Some(read) = self.stats.get() else {
+            return String::new();
+        };
+        let mut bytes = vec![0u8; 1024];
+        loop {
+            let mut out = abi::TextBuffer {
+                ptr: bytes.as_mut_ptr(),
+                capacity: bytes.len(),
+                len: 0,
+            };
+            let status = unsafe { read(&mut out) };
+            if status == abi::Status::TOO_OLD && out.len > bytes.len() && out.len <= STATS_LIMIT {
+                bytes.resize(out.len, 0);
+                continue;
+            }
+            if status != abi::Status::OK || out.len > bytes.len() {
+                return String::new();
+            }
+            bytes.truncate(out.len);
+            return String::from_utf8(bytes).unwrap_or_default();
+        }
     }
 
     /// `run_async` 任务的耗时估算和精确次数，抽样同 [`Self::timing`]。
@@ -558,6 +601,7 @@ impl Loader {
             enable,
             disable,
             slow: slow::SlowLog::default(),
+            stats: OnceLock::new(),
         });
         let info = abi::LoadInfo {
             size: size_of::<abi::LoadInfo>() as u32,
@@ -626,14 +670,20 @@ impl Loader {
         );
         let entry =
             unsafe { lib.get::<abi::EntryFn>(b"bamboo_plugin_v1\0") }.map_err(|e| e.to_string())?;
-        unsafe {
+        let registered = unsafe {
             self.register_package(
                 &candidate.manifest.id,
                 &candidate.dir,
                 entry(),
                 candidate.extracted_pack.clone(),
             )
+        }?;
+        if let Ok(stats) = unsafe { lib.get::<StatsFn>(b"bamboo_plugin_stats_v1\0") }
+            && let Some(plugin) = self.plugins.last()
+        {
+            let _ = plugin.stats.set(*stats);
         }
+        Ok(registered)
     }
 
     /// 结束登记；没有成功装载的插件时不分配表。 / Finish registration, allocating no empty table.

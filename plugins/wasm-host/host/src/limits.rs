@@ -1,0 +1,50 @@
+//! 写死的资源上限。数值都记在 `docs/plugin-api.md` 的组件插件一节，没有配置项。
+//! Fixed resource limits, all documented in the component plugin section of
+//! `docs/plugin-api.md`; none is configurable.
+use std::time::Duration;
+
+/// 一个 `.wasm` 文件最大多少字节。 / Largest accepted `.wasm` file.
+pub(crate) const COMPONENT_BYTES: u64 = 32 << 20;
+/// 配置文件最大多少字节。 / Largest accepted configuration file.
+pub(crate) const CONFIG_BYTES: u64 = 1 << 20;
+/// 每个实例的线性内存上限。 / Linear memory limit per instance.
+pub(crate) const MEMORY_BYTES: usize = 64 << 20;
+/// 每张表的元素上限。 / Element limit per table.
+pub(crate) const TABLE_ELEMENTS: usize = 100_000;
+/// 一个组件实例里最多有多少个核心实例、表和内存。 / Core instances, tables and memories per component instance.
+pub(crate) const CORE_INSTANCES: usize = 32;
+/// 见上。 / See above.
+pub(crate) const TABLES: usize = 32;
+/// 见上。 / See above.
+pub(crate) const MEMORIES: usize = 4;
+/// guest 的调用栈上限。 / Guest call stack limit.
+pub(crate) const WASM_STACK: usize = 256 << 10;
+/// 传给导入的一段文本或一个列表最多多少字节。 / Largest text or list passed to an import.
+pub(crate) const INPUT_BYTES: usize = 1 << 20;
+/// 一行日志最多多少字节，超出的截掉。 / Log lines are cut at this many bytes.
+pub(crate) const LOG_LINE_BYTES: usize = 4096;
+/// 每个 guest 每秒最多写多少行日志，超出的丢弃。 / Log lines per guest per second; extras are dropped.
+pub(crate) const LOG_LINES_PER_SECOND: u32 = 100;
+/// 每个 guest 最多有多少个还没执行的任务。 / Pending tasks per guest.
+pub(crate) const PENDING_TASKS: usize = 4096;
+/// 每个 guest 最多持有多少张区块加载票。 / Chunk tickets per guest.
+pub(crate) const CHUNK_TICKETS: usize = 256;
+/// 每个 guest 最多登记多少个监听器、命令和命令节点回调。 / Listeners, commands and node callbacks per guest.
+pub(crate) const REGISTRATIONS: usize = 4096;
+/// 岛槽号必须小于这个值。 / Island slots must be below this.
+pub(crate) const ISLAND_SLOTS: u64 = 1 << 48;
+/// 最多装多少个 guest。 / Most guests loaded at once.
+pub(crate) const GUESTS: usize = 1024;
+/// 同一线程上 guest 调用最多嵌套几层。 / Deepest guest nesting on one thread.
+pub(crate) const GUEST_DEPTH: u32 = 4;
+
+/// 事件、任务和命令回调的预算，毫秒。 / Budget of event, task and command callbacks in milliseconds.
+pub(crate) const CALL_BUDGET_MS: u64 = 5;
+/// 装载、启用、停用和实例化的预算，毫秒。 / Budget of load, enable, disable and instantiation.
+pub(crate) const LIFECYCLE_BUDGET_MS: u64 = 50;
+/// 墙上时间的硬上限是预算的多少倍。 / Hard wall-clock cap as a multiple of the budget.
+pub(crate) const WALL_FACTOR: u64 = 20;
+/// 顶层调用等一个空闲实例最多等多久。 / Longest wait of a top-level call for a free instance.
+pub(crate) const ACQUIRE_WAIT: Duration = Duration::from_millis(5);
+/// 每个 guest 的跳过警告最少隔多久一条。 / Minimum spacing of skip warnings per guest.
+pub(crate) const SKIP_WARNING_EVERY: Duration = Duration::from_secs(60);

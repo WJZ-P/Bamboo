@@ -1,0 +1,28 @@
+package bamboo:bench;
+
+world probe {
+    record header { size: u32, kind: u16, %flags: u16 }
+    record uuid { high: u64, low: u64 }
+    record location { dimension: u64, x: f64, y: f64, z: f64 }
+    record subject { entity: u64, id: uuid, entity-type: s32, position: location }
+    record hurt { header: header, payload: damage }
+    record damage {
+        player: u64,
+        subject: subject,
+        damage-type: s32,
+        amount: f32,
+        attacker: u64,
+        attacker-id: uuid,
+    }
+
+    import health: func(player: u64) -> result<f32, s32>;
+    export empty: func();
+    export on-hurt: func(event: hurt) -> u16;
+    export typed-hurt: func(%flags: u16, user: u64, payload: damage) -> u16;
+    export chat: func(player: u64, text: string) -> u32;
+    export compute: func(n: u32, seed: u64) -> u64;
+    export reads: func(n: u32) -> f32;
+    export local-reads: func(n: u32) -> f32;
+    export pages: func() -> u32;
+    export spin: func();
+}

@@ -187,6 +187,7 @@ mod tests {
             callback_calls: 3,
             async_nanos: 64_000,
             async_calls: 2,
+            stats: String::new(),
         }
     }
 

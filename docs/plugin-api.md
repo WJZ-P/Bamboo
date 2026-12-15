@@ -9,7 +9,7 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 1.2。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)。更新当前头文件时逐份核对快照前缀，以后的小版本只能接在 1.1 的表尾之后。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前 ABI 为 1.2。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。今后函数表从 1.2 的 `set_event_items` 之后追加。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -19,7 +19,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–180 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 已冻结。[冻结核对表](plugin-api-1.2-checklist.md)列出 6 个新入口、事件 51–180 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -1125,6 +1125,107 @@ C 入口 `boss_bar_write` 的进度 `value` 是浮点位模式，颜色和样式
 每个成功装载的插件可提供一个 `datapack/pack.mcmeta`。仓库以 `plugin/<id>` 发现它，首次自动选择时排在世界包之后，同批插件包按 ID 排序。管理员可以使用现有的列表、禁用、启用和排序命令。启动和重载共用世界包的元数据校验、资源叠放和候选代加载流程。
 
 如果插件运行中停用，当前成功安装的数据代继续提供服务。下次重新发现时仓库移除该包，成功换代后函数等可重载资源随新选择生效。重启时先前启用而已消失的插件包记为缺失并从选中表移除。启动注册表沿用世界已有的冻结规则。
+
+## WASM 组件插件
+
+`wasm_host` 是一个普通的原生插件（ID `wasm_host`，源码在 [`plugins/wasm-host`](../plugins/wasm-host)，独立工作区）。它在自己的目录里装载 WebAssembly 组件，每个组件是一个 guest。服务端和桌面端本身不链接 WebAssembly 运行时；不装 `wasm_host` 就没有这部分代码。
+
+```text
+plugins/wasm_host/
+  plugin.toml
+  lib/<平台>/libwasm_host.dylib      # Linux 为 .so，Windows 为 wasm_host.dll
+  plugins/
+    greeter.wasm                     # guest，文件名就是它的 ID
+    greeter.toml                     # 可选，原文作为 load(config) 的参数
+```
+
+契约是 WIT 包 `bamboo:plugin@1.2.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.2.0/plugin.wit`](../plugins/wasm-host/wit/1.2.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.2 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.3 以后的契约放进新的版本目录，1.2.0 目录不再改。
+
+首版不含登录前、服务器列表和 Play 插件消息三种事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、五种任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
+
+### 清单和生命周期
+
+guest 导出 `manifest()`，返回一段 TOML：
+
+```toml
+id = "greeter"          # 必须等于文件名，字符集和原生插件 ID 相同
+version = "1.0.0"
+abi = "1.2"             # 主版本必须是 1，次版本不高于宿主的 2
+instances = "pooled"    # 或 "single"，缺省是 pooled
+```
+
+`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志；它已经登记的回调变成空操作。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
+
+### 实例池
+
+缺省每个 guest 有一个实例池，池的大小是逻辑核数加一，没有配置项。实例在第一次用到时才创建；新实例会重新执行一次 `load(config)`，这次的登记调用直接返回成功、不产生新的登记。所以：
+
+- `load` 必须是确定的，只依赖配置文本；
+- **实例内存里的状态不在线程之间共享**。要跨岛一致的数据放进持久数据或岛内值，或者声明 `instances = "single"`；
+- `single` 的 guest 只有一个实例，所有岛排队使用，适合把共享状态放在内存里的小插件（示例 `warp`）。
+
+取实例的规则对两种模式相同：
+
+1. 顶层回调先取本线程固定的那个实例；它正忙就找任何空闲实例；全都忙时等本线程的实例，最多 5 ms。
+2. 等不到就跳过这一次回调：事件保持原样（取消位和内容都不变），后面的监听器照常执行，原生回调返回成功。这不算 guest 故障。每个 guest 每分钟最多写一条 `warn` 日志，累计次数在快照的 `timeouts` 里。
+3. guest 回调里调用的宿主函数又触发了事件或命令时是嵌套回调。嵌套回调不等待：取一个不在当前调用栈上的空闲实例，取不到就跳过，规则同上，`debug` 日志限频，累计次数在 `nested_skips` 里。`single` 的 guest 因此收不到自己触发的事件。同一线程上 guest 回调最多嵌套 4 层，原生插件的 8 层上限照旧。
+
+宿主借出实例期间不持有任何全局锁。
+
+### 时间预算和故障
+
+| 回调 | 预算 |
+| --- | --- |
+| 事件、任务、命令、补全 | 5 ms |
+| `load`、`enable`、`disable`、新实例的初始化 | 50 ms |
+
+预算按本线程花在 guest 代码里的 CPU 时间计，宿主函数里的时间和被别的线程抢走的时间不算；另有墙上时间硬上限，是预算的 20 倍。计时的时钟周期是 1 ms，只在有 guest 运行时走，服务器空闲约 2 秒后时钟线程睡下去，下一次回调把它叫醒。
+
+以下情况停用这个 guest，并把原因写进日志和快照：超出预算被打断、trap（包括 Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力）、回调返回了错误状态或未定义的标志位、新实例初始化失败。停用只影响这一个 guest：
+
+- 原生回调照常返回成功，`wasm_host` 和其他 guest 不受影响；
+- 出故障的这次事件回调里设置的取消位被丢弃，`set-event-blocks`、`set-event-amount` 和 `set-event-items` 的改动被撤回；
+- **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**；
+- 停用后它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票被释放。重新启用要重启服务端。
+
+回调返回负数表示 guest 自己报告的错误（`Status` 取负），和原生插件的回调返回非 `OK` 状态一样按故障处理：停用这个 guest。可以预料的失败（玩家不在本岛、区块没加载）要在 guest 里处理掉，不要从回调里返回出来。
+
+### 资源上限
+
+这些数值写死在宿主里，没有配置项。
+
+| 项目 | 上限 |
+| --- | --- |
+| 组件文件 | 32 MiB |
+| 配置文件 | 1 MiB |
+| 每个实例的线性内存 | 64 MiB |
+| 每张表的元素 | 100 000 |
+| 每个组件实例的核心实例、表、内存 | 32、32、4 |
+| guest 调用栈 | 256 KiB |
+| 传给导入的一段文本或一个列表 | 1 MiB |
+| 一行日志 | 4096 字节，超出截断 |
+| 日志 | 每个 guest 每秒 100 行，超出丢弃 |
+| 未执行的任务 | 每个 guest 4096 个 |
+| 加载票 | 每个 guest 256 张 |
+| 监听器、命令和命令节点回调 | 每个 guest 4096 个 |
+| guest 数量 | 1024 |
+
+超过上限的导入调用返回 `REFUSED` 或 `INVALID`；内存和表增长失败按 WebAssembly 的规则返回失败值，由 guest 自己处理。
+
+文件系统、网络、环境变量、进程和线程一律不可用。组件里对这些 WASI 接口的导入可以存在（Rust 标准库会带上），但调用即 trap；标准输出和标准错误也在其中，日志要走 `log` 导入。只有时钟（`wasi:clocks`）、随机数（`wasi:random`，不是密码学强度）和空的环境变量表可用。
+
+### 和其他 guest 的隔离
+
+所有 guest 共用 `wasm_host` 的原生身份，宿主在这层身份之内再按 guest 分开：
+
+- 持久数据：guest 写的键 `kills` 存成 `wasm_host:<guest>/kills`；带别的名字空间的键被拒绝，读不到别的 guest 的数据。
+- 岛内值：槽号必须小于 2^48，每个 guest 有自己的槽空间。
+- 任务令牌和加载票：只能由登记它的 guest 使用和释放。
+- 命令：原生限定名是 `wasm_host:<命令>`。两个 guest 登记同名命令时，先装载（文件名靠前）的得到它，后一个的登记返回 `REFUSED` 并写一条 `warn` 日志。
+
+### 统计
+
+动态库可以导出可选符号 `bamboo_plugin_stats_v1(out: *mut TextBuffer) -> Status`，装载器把它返回的文本放进插件快照的 `stats` 字段（缓冲区不够时返回 `TOO_OLD` 并写所需长度，和其他文本出口相同）。`wasm_host` 用它报告一段 JSON：时钟走过的周期数和被叫醒的次数，以及每个 guest 的状态、停用原因、实例数、回调次数、借用别的实例的次数、等待次数和时长、超时跳过和嵌套跳过的次数、未执行的任务数。
 
 ## 示例
 

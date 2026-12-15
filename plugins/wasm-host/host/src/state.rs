@@ -1,0 +1,308 @@
+//! 每个实例的宿主状态：所属 guest、调用阶段、计时和事件编辑。
+//! Per-instance host state: the owning guest, call phase, metering and event edits.
+use crate::{clock, limits};
+use mc_bamboo_plugin_abi as abi;
+use parking_lot::Mutex;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+use wasmtime::{StoreLimits, StoreLimitsBuilder, UpdateDeadline};
+
+/// 一个 guest 里所有实例共用的部分。 / The part shared by every instance of one guest.
+pub(crate) struct Shared {
+    /// 在本次装载里的序号。 / Index within this load.
+    pub index: u32,
+    /// 清单里的 id。 / Manifest id.
+    pub id: String,
+    disabled: AtomicBool,
+    failure: Mutex<Option<String>>,
+    pub tasks: Mutex<Tasks>,
+    pub tickets: Mutex<Vec<u64>>,
+    log: Mutex<LogWindow>,
+    skip_warned: [Mutex<Option<Instant>>; 2],
+}
+
+struct LogWindow {
+    started: Instant,
+    lines: u32,
+    dropped: u64,
+}
+
+impl Shared {
+    pub(crate) fn new(index: u32, id: String) -> Self {
+        Self {
+            index,
+            id,
+            disabled: AtomicBool::new(false),
+            failure: Mutex::new(None),
+            tasks: Mutex::new(Tasks::default()),
+            tickets: Mutex::new(Vec::new()),
+            log: Mutex::new(LogWindow {
+                started: Instant::now(),
+                lines: 0,
+                dropped: 0,
+            }),
+            skip_warned: [Mutex::new(None), Mutex::new(None)],
+        }
+    }
+
+    /// 这个 guest 是否已被停用。 / Whether this guest was disabled.
+    #[inline]
+    pub(crate) fn disabled(&self) -> bool {
+        self.disabled.load(Ordering::Relaxed)
+    }
+
+    /// 停用原因。 / Why it was disabled.
+    pub(crate) fn failure(&self) -> Option<String> {
+        self.failure.lock().clone()
+    }
+
+    /// 停用这个 guest，只记第一次的原因。返回是否是第一次。
+    /// Disable this guest, keeping the first reason; returns whether this was the first.
+    pub(crate) fn disable(&self, reason: &str) -> bool {
+        let first = !self.disabled.swap(true, Ordering::SeqCst);
+        if first {
+            *self.failure.lock() = Some(reason.to_owned());
+        }
+        first
+    }
+
+    /// 这一行日志能不能写；能写时返回此前被丢掉的行数。
+    /// Whether a log line may be written, with the number of lines dropped before it.
+    pub(crate) fn log_allowed(&self) -> Option<u64> {
+        let mut window = self.log.lock();
+        if window.started.elapsed().as_secs() >= 1 {
+            window.started = Instant::now();
+            window.lines = 0;
+        }
+        if window.lines >= limits::LOG_LINES_PER_SECOND {
+            window.dropped += 1;
+            return None;
+        }
+        window.lines += 1;
+        Some(std::mem::take(&mut window.dropped))
+    }
+
+    /// 跳过日志是否到了可以再写一条的时候；顶层和嵌套各自限频。
+    /// Whether another skip log line is due; top-level and nested skips are limited apart.
+    pub(crate) fn skip_log_due(&self, nested: bool) -> bool {
+        let mut last = self.skip_warned[usize::from(nested)].lock();
+        if last.is_some_and(|at| at.elapsed() < limits::SKIP_WARNING_EVERY) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        true
+    }
+}
+
+/// 还没执行的任务：令牌对应 guest 自己的 `user`。
+/// Pending tasks: a token maps to the guest's own `user`.
+#[derive(Default)]
+pub(crate) struct Tasks {
+    entries: Vec<(u32, Option<u64>)>,
+    free: Vec<u16>,
+    live: usize,
+}
+
+impl Tasks {
+    /// 记下一个任务，返回交给原生宿主的令牌；满了返回 `None`。
+    /// Record a task and return the token handed to the native host, or `None` when full.
+    pub(crate) fn insert(&mut self, guest: u32, user: u64) -> Option<u64> {
+        if self.live >= limits::PENDING_TASKS {
+            return None;
+        }
+        let slot = match self.free.pop() {
+            Some(slot) => slot,
+            None => {
+                self.entries.push((0, None));
+                (self.entries.len() - 1) as u16
+            }
+        };
+        let entry = &mut self.entries[usize::from(slot)];
+        entry.0 = entry.0.wrapping_add(1);
+        entry.1 = Some(user);
+        self.live += 1;
+        Some((u64::from(guest) << 48) | (u64::from(entry.0) << 16) | u64::from(slot))
+    }
+
+    /// 取走令牌对应的任务；过期或重复的令牌返回 `None`。
+    /// Take the task of a token; stale or repeated tokens return `None`.
+    pub(crate) fn take(&mut self, token: u64) -> Option<u64> {
+        let slot = (token & 0xFFFF) as u16;
+        let generation = (token >> 16) as u32;
+        let entry = self.entries.get_mut(usize::from(slot))?;
+        if entry.0 != generation {
+            return None;
+        }
+        let user = entry.1.take()?;
+        self.free.push(slot);
+        self.live -= 1;
+        Some(user)
+    }
+
+    /// 还没执行的任务数。 / Number of pending tasks.
+    pub(crate) fn live(&self) -> usize {
+        self.live
+    }
+}
+
+/// 令牌里的 guest 序号。 / The guest index inside a token.
+pub(crate) fn token_guest(token: u64) -> usize {
+    (token >> 48) as usize
+}
+
+/// 当前调用处在哪个阶段。 / The phase of the current call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// 读清单：除了日志什么都不能调。 / Reading the manifest; only logging works.
+    Manifest,
+    /// 第一个实例的 `load`：登记真正生效。 / `load` of the first instance; registrations apply.
+    Load,
+    /// 其余实例重放 `load`：登记直接成功。 / A replayed `load`; registrations succeed without effect.
+    Replay,
+    /// 其余回调。 / Every other callback.
+    Run,
+}
+
+/// 补全回调的输出。 / Output of a suggestion callback.
+#[derive(Clone, Copy)]
+pub(crate) struct SuggestOut {
+    pub add: abi::SuggestionAddFn,
+    pub output: *mut u8,
+}
+// 只在补全回调所在的线程、回调期间使用。 / Used only on the callback's thread, during it.
+unsafe impl Send for SuggestOut {}
+
+/// 本监听器对事件做的、还没提交的修改。 / This listener's uncommitted event edits.
+#[derive(Default)]
+pub(crate) struct Edits {
+    /// 收窄后的格列表，成功返回后才交给原生宿主。 / Narrowed cells, handed over on success.
+    pub blocks: Option<Vec<abi::BlockPos>>,
+    /// 第一次改数值之前的原值，失败时写回去。 / The amount before the first edit, restored on failure.
+    pub amount: Option<i32>,
+    /// 第一次改物品之前的原列表，失败时写回去。 / The items before the first edit, restored on failure.
+    pub items: Option<Vec<abi::Item>>,
+}
+
+/// 一次调用的计时。 / Metering of one call.
+#[derive(Default)]
+pub(crate) struct Meter {
+    budget_ms: u64,
+    start_tick: u64,
+    cpu_mark: Option<u64>,
+    /// 在宿主函数里度过的时钟周期，不算 guest 的。 / Ticks spent inside host functions.
+    pub import_ticks: u64,
+}
+
+impl Meter {
+    /// 开始一次调用。 / Start one call.
+    pub(crate) fn begin(&mut self, budget_ms: u64) {
+        self.budget_ms = budget_ms;
+        self.start_tick = clock::ticks();
+        self.cpu_mark = None;
+        self.import_ticks = 0;
+    }
+
+    /// 时钟每走一个周期、guest 还在跑时调用一次。第一次只记下线程 CPU 时间；之后本线程
+    /// 用在 guest 里的 CPU 时间达到预算减一毫秒就打断，所以空转的 guest 在预算前后一个
+    /// 周期内被打断，被别的线程抢走的时间不算。墙上时间另有一个宽松的硬上限。
+    ///
+    /// Called once per clock tick while the guest still runs. The first call only records
+    /// the thread CPU time; later ones interrupt once the CPU time spent in the guest
+    /// reaches the budget minus one millisecond, so a spinning guest stops within a tick
+    /// of its budget while preemption is not charged. A loose wall-clock cap also applies.
+    pub(crate) fn tick(&mut self) -> UpdateDeadline {
+        let cpu = clock::thread_cpu_nanos();
+        let Some(mark) = self.cpu_mark else {
+            self.cpu_mark = Some(cpu);
+            self.import_ticks = 0;
+            return UpdateDeadline::Continue(1);
+        };
+        let tick = clock::TICK.as_nanos() as u64;
+        let used = cpu
+            .saturating_sub(mark)
+            .saturating_sub(self.import_ticks.saturating_mul(tick));
+        let wall = clock::ticks().saturating_sub(self.start_tick);
+        if used >= self.budget_ms.saturating_sub(1).saturating_mul(tick)
+            || wall >= self.budget_ms.saturating_mul(limits::WALL_FACTOR)
+        {
+            UpdateDeadline::Interrupt
+        } else {
+            UpdateDeadline::Continue(1)
+        }
+    }
+}
+
+/// 存在每个实例的 store 里的数据。 / Data kept in every instance's store.
+pub(crate) struct State {
+    pub shared: std::sync::Arc<Shared>,
+    pub phase: Phase,
+    pub suggest: Option<SuggestOut>,
+    pub edits: Edits,
+    pub meter: Meter,
+    pub limits: StoreLimits,
+}
+
+impl State {
+    pub(crate) fn new(shared: std::sync::Arc<Shared>, phase: Phase) -> Self {
+        Self {
+            shared,
+            phase,
+            suggest: None,
+            edits: Edits::default(),
+            meter: Meter::default(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(limits::MEMORY_BYTES)
+                .table_elements(limits::TABLE_ELEMENTS)
+                .instances(limits::CORE_INSTANCES)
+                .tables(limits::TABLES)
+                .memories(limits::MEMORIES)
+                .build(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_tokens_are_single_use_and_bounded() {
+        let mut tasks = Tasks::default();
+        let first = tasks.insert(3, 77).unwrap();
+        assert_eq!(token_guest(first), 3);
+        assert_eq!(tasks.take(first), Some(77));
+        assert_eq!(tasks.take(first), None);
+        // 复用同一个位置的新令牌和旧令牌不同。 / A reused slot yields a different token.
+        let second = tasks.insert(3, 78).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(tasks.take(first), None);
+        assert_eq!(tasks.take(second), Some(78));
+        for user in 0..limits::PENDING_TASKS as u64 {
+            assert!(tasks.insert(0, user).is_some());
+        }
+        assert_eq!(tasks.insert(0, 0), None);
+        assert_eq!(tasks.live(), limits::PENDING_TASKS);
+    }
+
+    #[test]
+    fn a_guest_keeps_its_first_failure() {
+        let shared = Shared::new(0, "demo".into());
+        assert!(!shared.disabled());
+        assert!(shared.disable("first"));
+        assert!(!shared.disable("second"));
+        assert!(shared.disabled());
+        assert_eq!(shared.failure().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn log_lines_are_dropped_past_the_rate() {
+        let shared = Shared::new(0, "demo".into());
+        for _ in 0..limits::LOG_LINES_PER_SECOND {
+            assert_eq!(shared.log_allowed(), Some(0));
+        }
+        assert_eq!(shared.log_allowed(), None);
+        assert_eq!(shared.log_allowed(), None);
+    }
+}

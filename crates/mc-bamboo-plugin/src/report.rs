@@ -109,6 +109,10 @@ pub struct PluginInfo {
     pub async_nanos: u64,
     /// `run_async` 任务的次数，精确值。 / Number of `run_async` tasks run, exact.
     pub async_calls: u64,
+    /// 插件自己报告的统计文本（约定用 JSON），见 [`crate::StatsFn`]；没有时为空。
+    /// The plugin's self-reported statistics, JSON by convention, see [`crate::StatsFn`];
+    /// empty when absent.
+    pub stats: String,
 }
 
 impl PluginInfo {
@@ -135,6 +139,7 @@ impl PluginInfo {
             callback_calls: 0,
             async_nanos: 0,
             async_calls: 0,
+            stats: String::new(),
         }
     }
 
@@ -172,6 +177,7 @@ impl Report {
                     }
                     (info.callback_nanos, info.callback_calls) = plugin.timing();
                     (info.async_nanos, info.async_calls) = plugin.async_timing();
+                    info.stats = plugin.stats();
                 }
                 info
             })

@@ -114,6 +114,47 @@ fn declarations(out: &mut String) {
     records!();
 }
 
+// 先核对字段声明，再用前缀本身的最大对齐还原旧大小。新字段可能提高整条记录的对齐。
+// Check declarations first. A new field may raise alignment, so use only the prefix to recover its size.
+fn assert_append_offset(name: &str, prefix_len: usize) {
+    use mc_bamboo_plugin_abi::*;
+    use std::mem::{align_of, offset_of, size_of};
+
+    macro_rules! number {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! status {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! alias {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! callback {
+        ($($t:tt)*) => {};
+    }
+    macro_rules! record {
+        ($(#[$d:meta])* $record:ident { $($(#[$f:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+            if name == concat!("Bamboo", stringify!($record)) {
+                let fields = [$( (offset_of!($record, $field), size_of::<$ty>(), align_of::<$ty>()) ),*];
+                return check_prefix(name, &fields, prefix_len);
+            }
+        };
+    }
+    fn check_prefix(name: &str, fields: &[(usize, usize, usize)], prefix_len: usize) {
+        let (prefix, added) = fields.split_at(prefix_len);
+        let alignment = prefix.iter().map(|&(_, _, align)| align).max().unwrap();
+        let &(offset, size, _) = prefix.last().unwrap();
+        let old_size = (offset + size).next_multiple_of(alignment);
+        assert!(
+            added[0].0 >= old_size,
+            "reused tail padding of {name}: offset {} < {old_size}",
+            added[0].0
+        );
+    }
+    records!();
+    panic!("missing layout for {name}");
+}
+
 /// 当前契约必须原样包含一份已冻结的小版本快照。
 /// The current contract must keep a frozen minor-version snapshot intact.
 fn assert_extends_frozen(version: &str, frozen_header: &str) {
@@ -156,6 +197,9 @@ fn assert_extends_frozen(version: &str, frozen_header: &str) {
                 actual.starts_with(&fields),
                 "changed {version} prefix of {name}: {actual:?}"
             );
+            if actual.len() > fields.len() {
+                assert_append_offset(name, fields.len());
+            }
         } else {
             assert_eq!(
                 actual, &fields,
@@ -177,4 +221,27 @@ fn current_contract_extends_the_frozen_1_1_prefix() {
     assert_extends_frozen("1.1", include_str!("snapshots/bamboo_plugin_1_1.h"));
     assert!(mc_bamboo_plugin_abi::supports_minor(2, 1));
     assert!(!mc_bamboo_plugin_abi::supports_minor(1, 2));
+}
+
+#[test]
+fn current_contract_extends_the_frozen_1_2_prefix() {
+    assert_extends_frozen("1.2", include_str!("snapshots/bamboo_plugin_1_2.h"));
+    assert!(mc_bamboo_plugin_abi::supports_minor(
+        mc_bamboo_plugin_abi::ABI_MINOR,
+        2
+    ));
+    assert!(!mc_bamboo_plugin_abi::supports_minor(1, 2));
+}
+
+#[test]
+#[should_panic(expected = "reused tail padding of BambooPlayerChangedMainHand")]
+fn adding_a_field_in_frozen_tail_padding_is_rejected() {
+    assert_extends_frozen(
+        "test",
+        "typedef struct BambooPlayerChangedMainHand {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t previous;
+} BambooPlayerChangedMainHand;",
+    );
 }

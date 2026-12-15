@@ -16,12 +16,23 @@ pub struct TestClient(Client);
 pub struct PluginHarness(Harness);
 
 impl PluginHarness {
-    /// 建内存世界。 / Build an in-memory world.
+    /// 建内存世界，各岛齐步推进。 / Build an in-memory world advancing islands in lockstep.
     pub fn new(hooks: Option<mc_bamboo_plugin::HookTable>, multi_island: bool) -> Self {
+        Self::with_island_threads(hooks, multi_island, 0)
+    }
+
+    /// 建内存世界。`island_threads` 为零时各岛齐步推进，否则各岛分给这么多个线程同时跑。
+    /// Build an in-memory world. Zero `island_threads` advances islands in lockstep;
+    /// otherwise that many threads tick them concurrently.
+    pub fn with_island_threads(
+        hooks: Option<mc_bamboo_plugin::HookTable>,
+        multi_island: bool,
+        island_threads: usize,
+    ) -> Self {
         let config = WorldConfig {
             view_distance: 2,
             enforce_secure_profile: false,
-            island_threads: 0,
+            island_threads,
             islands: multi_island,
             ..Default::default()
         };

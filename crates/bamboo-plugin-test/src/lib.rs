@@ -27,6 +27,23 @@ pub enum Mode {
     /// 每名玩家相隔 400 格出生，各有一个独立的岛，仍按刻齐步推进。
     /// Spawn each player 400 blocks apart on separate islands and advance in lockstep.
     MultiIsland,
+    /// 同 [`Mode::MultiIsland`]，但各岛分给这么多个线程同时跑，插件回调会并发进入。
+    /// 线程数为零时等同 `MultiIsland`。
+    /// Like [`Mode::MultiIsland`], with the islands ticked concurrently by this many
+    /// threads, so plugin callbacks run in parallel. Zero threads equals `MultiIsland`.
+    ParallelIslands(usize),
+}
+
+impl Mode {
+    fn multi_island(self) -> bool {
+        self != Self::Lockstep
+    }
+    fn island_threads(self) -> usize {
+        match self {
+            Self::ParallelIslands(threads) => threads,
+            _ => 0,
+        }
+    }
 }
 
 /// 一名假玩家的句柄，只能在创建它的世界使用。 / A fake player handle scoped to its world.
@@ -107,6 +124,7 @@ pub enum Click {
 pub struct WorldBuilder {
     mode: Mode,
     plugins: Vec<StaticPlugin>,
+    directory: Option<PathBuf>,
 }
 
 struct StaticPlugin {
@@ -144,9 +162,53 @@ impl WorldBuilder {
         });
     }
 
+    /// 改为从一个 `plugins/` 目录装载动态库插件，走服务端启动时的同一条发现和装载路径。
+    /// 设了目录就不能再静态登记。
+    /// Load dynamic library plugins from a `plugins/` directory instead, through the same
+    /// discovery and loading path the server uses at startup. Excludes static registration.
+    ///
+    /// # Safety
+    ///
+    /// 目录里每个库的入口和回调都必须遵守插件契约。同一个库同一时间只能属于一个世界。
+    /// Every library's entry and callbacks must obey the plugin contract, and a library can
+    /// belong to one live world at a time.
+    pub unsafe fn plugin_directory(&mut self, plugins: impl AsRef<Path>) {
+        self.directory = Some(plugins.as_ref().to_owned());
+    }
+
     /// 打开超平坦测试世界并启用插件。 / Open the superflat world and enable the plugins.
     pub fn build(self) -> Result<World, String> {
-        let multi_island = self.mode == Mode::MultiIsland;
+        let multi_island = self.mode.multi_island();
+        let threads = self.mode.island_threads();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observe = |hooks: &mut Option<mc_bamboo_plugin::HookTable>| {
+            if let Some(hooks) = hooks {
+                let events = events.clone();
+                hooks.observe_events(move |kind, cancelled| {
+                    events
+                        .lock()
+                        .unwrap()
+                        .push(EventOutcome { kind, cancelled });
+                });
+            }
+        };
+        static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
+        if let Some(directory) = &self.directory {
+            if !self.plugins.is_empty() {
+                return Err("a plugin directory excludes static registration".into());
+            }
+            let discovery = mc_bamboo_plugin::discover_all(directory);
+            let mut hooks = discovery.hooks;
+            observe(&mut hooks);
+            return Ok(World {
+                id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed),
+                harness: PluginHarness::with_island_threads(hooks, multi_island, threads),
+                mode: self.mode,
+                players: Vec::new(),
+                events: events.clone(),
+                report: discovery.report,
+            });
+        }
         let mut loader = Loader::default();
         for StaticPlugin {
             id,
@@ -161,24 +223,15 @@ impl WorldBuilder {
                 return Err(format!("{id}: {reason}"));
             }
         }
-        let events = Arc::new(Mutex::new(Vec::new()));
         let mut hooks = loader.freeze();
-        if let Some(hooks) = &mut hooks {
-            let events = events.clone();
-            hooks.observe_events(move |kind, cancelled| {
-                events
-                    .lock()
-                    .unwrap()
-                    .push(EventOutcome { kind, cancelled });
-            });
-        }
-        static NEXT_WORLD: AtomicU64 = AtomicU64::new(0);
+        observe(&mut hooks);
         Ok(World {
             id: NEXT_WORLD.fetch_add(1, Ordering::Relaxed),
-            harness: PluginHarness::new(hooks, multi_island),
+            harness: PluginHarness::with_island_threads(hooks, multi_island, threads),
             mode: self.mode,
             players: Vec::new(),
-            events,
+            events: events.clone(),
+            report: None,
         })
     }
 }
@@ -197,6 +250,7 @@ pub struct World {
     mode: Mode,
     players: Vec<Connected>,
     events: Arc<Mutex<Vec<EventOutcome>>>,
+    report: Option<mc_bamboo_plugin::Report>,
 }
 
 impl World {
@@ -214,7 +268,7 @@ impl World {
         let index = self.players.len();
         let offset = match self.mode {
             Mode::Lockstep => 0,
-            Mode::MultiIsland => {
+            Mode::MultiIsland | Mode::ParallelIslands(_) => {
                 let x = index.saturating_mul(400);
                 if x >= 29_999_984 {
                     return Err("no more spawn positions within the world border".into());
@@ -235,7 +289,7 @@ impl World {
         for _ in 0..128 {
             self.tick(1);
             if let Some(island) = self.island(player) {
-                if self.mode == Mode::MultiIsland
+                if self.mode.multi_island()
                     && self.players[..index]
                         .iter()
                         .any(|other| self.harness.island(&other.client) == Some(island))
@@ -474,6 +528,17 @@ impl World {
         self.players
             .get_mut(player.index)
             .map(|connected| std::mem::take(&mut connected.output))
+            .unwrap_or_default()
+    }
+
+    /// 从目录装载的插件的状态快照，和服务端控制台、桌面端看到的是同一份。静态登记的世界
+    /// 返回空表。
+    /// Status snapshot of directory-loaded plugins, as the server console and the desktop
+    /// see it. Empty for statically registered worlds.
+    pub fn plugins(&self) -> Vec<mc_bamboo_plugin::PluginInfo> {
+        self.report
+            .as_ref()
+            .map(mc_bamboo_plugin::Report::snapshot)
             .unwrap_or_default()
     }
 

@@ -141,3 +141,93 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 编译 `cargo build --release -p mc-bamboo-plugin-example --example network`，按上面的目录结构安装库和 `examples/network/plugin.toml`。这个插件拒绝名单里的 `Denied`，把 MOTD 改成 `Network example`，在玩家已公告 `network:echo` 时原样返回收到的数据。它将 UUID 和待处理字节交给异步任务，求和后通过 `run_on_player` 回到该玩家所在岛发送结果。玩家已离线时，调度器丢弃该玩家任务。
 
 随示例清单一起安装 `examples/network/datapack/` 后，`/datapack list enabled` 会显示 `plugin/network`，`/function network:hello` 会发出问候。散装插件把包放在 `plugins/<id>/datapack/`；模板打包脚本会把同名目录收入 zip。服务端为每次装载的 zip 单独解出数据包，替换版本后已删除的资源随旧版本一起消失。
+
+## 写一个 WASM 组件插件
+
+组件插件不用为每个平台各编一份，也碰不到服务端进程的内存、文件和网络。代价是每次回调多一层开销，能用的接口比原生插件少（见[接口文档的 WASM 一节](plugin-api.md#wasm-组件插件)）。它们由原生插件 `wasm_host` 装载，源码和 SDK 在 [`plugins/wasm-host`](../plugins/wasm-host)。
+
+### 装上宿主
+
+```sh
+cd plugins/wasm-host
+cargo build --release -p bamboo-wasm-host
+```
+
+把 `host/plugin.toml` 和 `target/release/libwasm_host.dylib`（Linux 为 `libwasm_host.so`，Windows 为 `wasm_host.dll`）按原生插件的目录结构装到服务端：
+
+```text
+plugins/wasm_host/
+  plugin.toml
+  lib/<平台>/libwasm_host.dylib
+  plugins/              # 组件放这里
+```
+
+### 用 Rust 写 guest
+
+准备一次目标平台：`rustup target add wasm32-wasip2`。新建一个库，`Cargo.toml` 里写：
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bamboo-wasm = { path = "<Bamboo 仓库>/plugins/wasm-host/sdk" }
+```
+
+`src/lib.rs`：
+
+```rust
+use bamboo_wasm::{Event, EventData, Manifest, Plugin, Registrar, Status, api, kind, priority};
+
+struct Greeter;
+
+impl Plugin for Greeter {
+    // id 必须等于安装后的文件名 greeter.wasm。
+    const MANIFEST: Manifest = Manifest::new("greeter", "1.0.0");
+
+    fn load(_config: &str, registrar: &Registrar) -> Result<Self, Status> {
+        registrar.event(kind::PLAYER_CHAT, priority::NORMAL, false, 0)?;
+        registrar.command("hello", 0, 0)?;
+        Ok(Self)
+    }
+
+    fn on_event(&mut self, event: &mut Event, _user: u64) -> Result<(), Status> {
+        if let EventData::PlayerChat(chat) = &event.data {
+            if chat.text.contains("spam") {
+                event.set_cancelled(true);
+                // 发不出去不算错：从回调里返回 Err 会让宿主停用这个插件。
+                let _ = api::message(event.player, "That message was not sent.");
+            }
+        }
+        Ok(())
+    }
+
+    fn on_command(&mut self, sender: u64, _arguments: &str, _user: u64) -> Result<(), Status> {
+        let _ = api::message(sender, "Hello!");
+        Ok(())
+    }
+}
+
+bamboo_wasm::export!(Greeter);
+```
+
+构建并安装：
+
+```sh
+cargo build --release --target wasm32-wasip2
+cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugins/
+```
+
+同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
+
+写 guest 时记住三件事：
+
+- 缺省每个线程用自己的实例，`self` 里的数据不跨岛共享。要共享就用 `PersistentKey`、`IslandLocal`，或者在清单上加 `.single()`。
+- 事件、任务和命令回调的预算是 5 ms，超出就被打断并停用。
+- 没有文件、网络、环境变量和线程；`println!` 会 trap，日志用 `api::log`。
+
+[`examples`](../plugins/wasm-host/examples) 里有 `guard`、`spawn_guard`、`entity_rules`、`warp` 和 `claims` 五个原生示例的组件版。端到端测试用 `bamboo-plugin-test` 的 `WorldBuilder::plugin_directory` 装一个真实的 `plugins/` 目录，写法见 [`tests`](../plugins/wasm-host/tests)。改完跑 `plugins/wasm-host/check.sh`。
+
+### 用 C 写 guest
+
+[`examples/c`](../plugins/wasm-host/examples/c) 是一个最小的 C 示例：装载时订阅聊天，拦下带 `spam` 的消息并提示发送者。`build.sh` 用 `wit-bindgen c` 从 WIT 生成绑定，用 `stubs.py` 给其余导出生成弱符号的缺省实现，再用 wasi-sdk 的 clang 编成组件；装法和 Rust 的一样，把 `chat_filter.wasm` 放进 `plugins/wasm_host/plugins/`。别的语言照同一份 WIT 生成绑定即可。
