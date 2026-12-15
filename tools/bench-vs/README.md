@@ -44,6 +44,9 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
   的那一轮作废重跑，最多 `BENCH_MAX_ATTEMPTS`（缺省 4）次；作废的记在 `<结果目录>/rejected.jsonl`。
 - 每轮开始前删掉世界目录和 `ops.json`、`usercache.json`，结束后再删一次；`eula.txt`、配置文件、jar 不动。
 - `--resume` 跳过已经有 `result.json` 的轮次。
+- `--matched-threads` 只用于补充对比：起服前把 Paper / Folia 的 `config/paper-global.yml` 里
+  `chunk-system.worker-threads` 改成逻辑核数 − 1、Folia 的 `threaded-regions.threads` 改成核数的
+  一半（都是 Bamboo 开箱的线程数），停服后还原原文件。主结果一律开箱配置，补充结果写到别的结果目录。
 
 每轮的目录 `<结果目录>/<场景>/<服务端>/round-N/` 里有：`server.log`（带秒数的服务端输出）、
 `client.json` / `client.txt`（假玩家统计）、`gc.log`（Java）、`driver.log`、`result.json`。

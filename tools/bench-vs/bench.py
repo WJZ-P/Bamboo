@@ -754,6 +754,50 @@ def summon_script(count, path):
     Path(path).write_text("\n".join(lines) + "\n")
 
 
+def matched_threads(server_name):
+    """补充对比：Paper / Folia 的线程数对齐 Bamboo 开箱的值。
+
+    区块工作线程 = 逻辑核数 − 1（Bamboo 的 chunk_worker_threads 自动值），Folia 的 tick 线程
+    = 逻辑核数的一半、2 到 8（Bamboo 的 island_threads 自动值）。主结果一律开箱，不用这个。
+
+    Supplementary only: Paper / Folia thread counts set to Bamboo's
+    out-of-the-box values (chunk workers = logical cores − 1, Folia tick
+    threads = half the cores, 2 to 8). The main results never use it.
+    """
+    values = {("chunk-system", "worker-threads"): max(1, CORES - 1)}
+    if server_name == "folia":
+        values[("threaded-regions", "threads")] = min(8, max(2, CORES // 2))
+    return values
+
+
+def set_yaml(path, values):
+    """改 paper-global.yml 里第二层的几个键（只认两格缩进的「键: 值」）。"""
+    lines = path.read_text().splitlines(keepends=True)
+    section, done = None, set()
+    for index, line in enumerate(lines):
+        if line[:1].isalpha():
+            section = line.split(":", 1)[0]
+            continue
+        if not line.startswith("  ") or line.startswith("   "):
+            continue
+        key = line.strip().split(":", 1)[0]
+        if (section, key) in values:
+            lines[index] = f"  {key}: {values[(section, key)]}\n"
+            done.add((section, key))
+    missing = set(values) - done
+    if missing:
+        raise RuntimeError(f"{path}: keys not found {sorted(missing)}")
+    path.write_text("".join(lines))
+
+
+def restore_config(directory):
+    config = directory / "config" / "paper-global.yml"
+    backup = config.with_name("paper-global.yml.bench-orig")
+    if backup.exists():
+        shutil.copy2(backup, config)
+        backup.unlink()
+
+
 def run_one(args, server_name, scenario_name, round_index):
     scenario = SCENARIOS[scenario_name]
     root = Path(args.root)
@@ -771,9 +815,24 @@ def run_one(args, server_name, scenario_name, round_index):
     directory = root / server_name
     clean_world(directory)
     write_properties(directory, SERVERS[server_name]["port"])
+    # 上一次补充对比中途退出留下的改动，先还原。
+    # Undo a supplementary run that stopped half way.
+    restore_config(directory)
+    matched = None
+    if getattr(args, "matched_threads", False) and server_name != "bamboo":
+        config = directory / "config" / "paper-global.yml"
+        shutil.copy2(config, config.with_name("paper-global.yml.bench-orig"))
+        values = matched_threads(server_name)
+        set_yaml(config, values)
+        matched = {f"{section}.{key}": value for (section, key), value in values.items()}
+        log(f"matched threads {matched}")
     machine_before = wait_quiet(log)
     log(f"machine {machine_before['busy_pct']:.1f}% busy, load {machine_before['loadavg']}")
-    server = Server(server_name, root, run_dir, args.java_home, args.bamboo_bin)
+    try:
+        server = Server(server_name, root, run_dir, args.java_home, args.bamboo_bin)
+    except BaseException:
+        restore_config(directory)
+        raise
     sampler = Sampler(server.process.pid)
     sampler.start()
     result = {
@@ -782,6 +841,8 @@ def run_one(args, server_name, scenario_name, round_index):
         "round": round_index,
         "machine_before": machine_before,
     }
+    if matched:
+        result["matched_threads"] = matched
     try:
         join, joined_at = wait_join(server)
         startup = {
@@ -806,6 +867,7 @@ def run_one(args, server_name, scenario_name, round_index):
     finally:
         result["stop_secs"] = server.stop()
         sampler.stop()
+        restore_config(directory)
         result["machine_after"] = {"loadavg": loadavg()}
         (run_dir / "result.json").write_text(json.dumps(result, indent=1))
         if not args.keep_world:
@@ -1268,7 +1330,8 @@ def summarize(args):
                     "idle", "idle_paused", "idle_gc", "idle_paused_gc", "idle_profile",
                     "idle_paused_profile", "idle_heap", "startup_window", "heap", "window",
                     "bots_window", "client", "client_summary", "self_report", "gc", "mob_counts",
-                    "noise_pct", "attempt", "stop_secs") if run.get(key) is not None}
+                    "noise_pct", "attempt", "stop_secs", "matched_threads")
+                    if run.get(key) is not None}
                 for key in ("machine_before", "machine_after"):
                     if key in slim:
                         slim[key] = slim_machine(slim[key])
@@ -1317,6 +1380,8 @@ def main():
         p.add_argument("--results", required=True)
         p.add_argument("--bamboo-bin", default=str(REPO / "target" / "dist" / "bamboo"))
         p.add_argument("--keep-world", action="store_true")
+        p.add_argument("--matched-threads", action="store_true",
+                       help="补充对比：Paper / Folia 的线程数对齐 Bamboo 开箱的值（主结果不用）")
         if name == "run":
             p.add_argument("--server", required=True, choices=sorted(SERVERS))
             p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
