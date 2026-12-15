@@ -6,12 +6,12 @@
  * （状态、玩家进出、每秒一次的性能采样、成批的日志）。地址栏参数可以调场景：
  *
  * - `state=running`：一打开就是运行中；
- * - `players=12`：开场在线人数；
+ * - `players=12`：开场在线人数，最多 500；
  * - `flood=200`：每秒额外灌这么多行日志，用来压虚拟滚动；
  * - `loglevel=trace`：开场的日志级别，带上 DEBUG / TRACE 行；
  * - `fail=1`：点启动会失败，用来看错误提示；
  * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定；
- * - `plugins=0`：`plugins/` 目录是空的。
+ * - `plugins=0`：`plugins/` 目录是空的，`plugins=50` 补到 50 个。
  *
  * A fake backend for previewing in a plain browser. `main.tsx` loads it only in
  * development and only outside Tauri, so it never reaches the production bundle.
@@ -412,7 +412,7 @@ function command(name: string, payload: unknown): unknown {
     case "recent_metrics":
       return [...recentMetrics];
     case "list_plugins":
-      return pluginsView(settings.serverDirectory, running, generation, params.get("plugins") === "0");
+      return pluginsView(settings.serverDirectory, running, generation, numberParam("plugins", -1));
     case "dev_restart":
       return devRestart();
     case "open_plugins_dir":
@@ -441,8 +441,12 @@ export function installMock() {
   if (params.get("state") === "running") {
     running = true;
     startedAtMs = now - 1000 * numberParam("uptime", 3725);
-    const count = Math.min(NAMES.length, numberParam("players", 5));
-    players = NAMES.slice(0, count).map((name) => ({ name, uuid: uuidFor(name) }));
+    const count = Math.min(500, Math.max(0, Math.floor(numberParam("players", 5))));
+    settings.maxPlayers = Math.max(settings.maxPlayers, count);
+    players = Array.from({ length: count }, (_, index) => {
+      const name = NAMES[index] ?? `Player_${index + 1}`;
+      return { name, uuid: uuidFor(name) };
+    });
     log("INFO", "mc_bamboo_server", `Starting Bamboo for Minecraft ${GAME_VERSION} (protocol ${PROTOCOL_VERSION})`);
     log("INFO", "mc_bamboo_data", "Loaded 1482 recipes, 1601 advancements, 1326 loot tables");
     log("INFO", "mc_bamboo_world", 'Preparing level "world"');
