@@ -16,7 +16,14 @@
 //!     降频 / 休眠、寻路阶段、村民降频），用来量新旧缺省的差别
 //! bamboo-loadtest tick-bench --scenario spread-16 [--warm 400] [--ticks 2400] [--redstone-cache]
 //!     不连网、不睡节拍，在本进程里把场景推进固定刻数，报每刻墙钟、各阶段耗时和分配次数
+//! bamboo-loadtest wait-join --addr 127.0.0.1:43001 [--timeout 600] [--client-view-distance 10]
+//!     反复尝试进服，直到收到出生位置和第一个区块，打印一行 JSON（量冷启动用，任何服务端都行）
 //! ```
+//!
+//! 同机对比（`tools/bench-vs/`）另外用到的客户端选项，缺省都不打开、不改原有行为：
+//! `--client-view-distance`、`--spots <区块间距>:<每处人数>`（`--spot-y`、`--spot-at`）、
+//! `--probe-command` / `--probe-token` / `--probe-every`、`--script <文件>`（`--script-rate`、
+//! `--script-at`）、`--window <起>,<止>`、`--wait-for-chunks`（脚下区块没到就原地等，和原版客户端一样）。
 //!
 //! `serve` 和假玩家是脚本里两个独立的进程，不共用一个 tokio 运行时。
 
@@ -69,6 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   {name} serve [server options]
   {name} describe <scenario> [--dim-bots <n,n,n>]
   {name} tick-bench --scenario <name> [--warm <ticks>] [--ticks <ticks>] [--redstone-cache]
+  {name} wait-join [--addr <host:port>] [--name <player>] [--timeout <seconds>] [--client-view-distance <chunks>]
 
 Common options for client and server
   --addr <host:port>  --scenario <name>  --dim-bots <n,n,n>
@@ -77,6 +85,11 @@ Client options
   --bots <count>  --pattern stand|walk|fly|wander|roam  --layout cluster|spread
   --speed <blocks/s>  --duration <seconds>  --ramp <seconds>  --name-prefix <text>
   --json <file>  --trace-json <file>  --chunk-trace
+  --client-view-distance <chunks>  --window <from>,<to>
+  --spots <spacing chunks>:<bots per spot>  --spot-y <y>  --spot-at <seconds>
+  --probe-command <command>  --probe-token <text>  --probe-every <seconds>
+  --script <file>  --script-rate <commands/s>  --script-at <seconds>
+  --wait-for-chunks
 
 Server options
   --max-players <count>  --view-distance <chunks>  --world-dir <path>
@@ -96,6 +109,9 @@ Server options
     }
     if args.first().is_some_and(|first| first == "tick-bench") {
         return tick_bench::run(&args[1..]);
+    }
+    if args.first().is_some_and(|first| first == "wait-join") {
+        return wait_join(&args[1..]);
     }
     loadtest(&args)
 }
@@ -337,6 +353,106 @@ async fn shutdown_signal() {
     }
 }
 
+/// 反复尝试进服，成功后打印一行 JSON：尝试次数和各个时刻（Unix 毫秒）。
+///
+/// Keep trying to join; on success print one JSON line with the attempt
+/// count and the moments reached (Unix ms).
+#[tokio::main]
+async fn wait_join(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
+    let name = option(args, "--name")?.unwrap_or_else(|| "Probe".to_owned());
+    if name.is_empty() || name.len() > 16 {
+        return Err("--name must be 1 to 16 characters".into());
+    }
+    let timeout = number_option::<f64>(args, "--timeout")?.unwrap_or(600.0);
+    if !timeout.is_finite() || timeout <= 0.0 {
+        return Err("--timeout must be a positive number of seconds".into());
+    }
+    let view_distance = client_view_distance(args)?;
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout);
+    let times = bot::wait_join(&addr, &name, view_distance, deadline).await?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "attempts": times.attempts,
+            "connected_unix_ms": times.connected_ms as u64,
+            "play_unix_ms": times.play_ms as u64,
+            "position_unix_ms": times.position_ms as u64,
+            "chunk_unix_ms": times.chunk_ms as u64,
+        })
+    );
+    Ok(())
+}
+
+/// `--client-view-distance`，缺省 8（和以前一样），限 2–32。
+///
+/// `--client-view-distance`, default 8 (as before), limited to 2–32.
+fn client_view_distance(args: &[String]) -> Result<u8, String> {
+    let value =
+        number_option::<u8>(args, "--client-view-distance")?.unwrap_or(wire::VIEW_DISTANCE as u8);
+    if !(2..=32).contains(&value) {
+        return Err("--client-view-distance must be between 2 and 32".to_owned());
+    }
+    Ok(value)
+}
+
+/// `--spots <区块间距>:<每处人数>`。
+///
+/// `--spots <spacing in chunks>:<bots per spot>`.
+fn spots_option(args: &[String]) -> Result<Option<(i32, usize)>, String> {
+    let Some(value) = option(args, "--spots")? else {
+        return Ok(None);
+    };
+    let parsed = value.split_once(':').and_then(|(spacing, per_spot)| {
+        Some((
+            spacing.trim().parse::<i32>().ok()?,
+            per_spot.trim().parse::<usize>().ok()?,
+        ))
+    });
+    match parsed {
+        Some((spacing, per_spot)) if (1..=4096).contains(&spacing) && per_spot >= 1 => {
+            Ok(Some((spacing, per_spot)))
+        }
+        _ => Err(format!(
+            "--spots needs <spacing chunks 1-4096>:<bots per spot >= 1>, got '{value}'"
+        )),
+    }
+}
+
+/// `--window <起>,<止>`（秒，从运行开始算）。
+///
+/// `--window <from>,<to>` (seconds since the run started).
+fn window_option(args: &[String]) -> Result<Option<stats::Window>, String> {
+    let Some(value) = option(args, "--window")? else {
+        return Ok(None);
+    };
+    let parsed = value.split_once(',').and_then(|(from, to)| {
+        Some((
+            from.trim().parse::<f64>().ok()?,
+            to.trim().parse::<f64>().ok()?,
+        ))
+    });
+    match parsed {
+        Some((from, to)) if from.is_finite() && to.is_finite() && 0.0 <= from && from < to => {
+            Ok(Some(stats::Window {
+                from: Duration::from_secs_f64(from),
+                to: Duration::from_secs_f64(to),
+            }))
+        }
+        _ => Err(format!(
+            "--window needs <from>,<to> seconds with from < to, got '{value}'"
+        )),
+    }
+}
+
+fn seconds_option(args: &[String], name: &str, default: f64) -> Result<Duration, String> {
+    let value = number_option::<f64>(args, name)?.unwrap_or(default);
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!("{name} must be a non-negative number of seconds"));
+    }
+    Ok(Duration::from_secs_f64(value))
+}
+
 #[tokio::main]
 async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
     let addr = option(args, "--addr")?.unwrap_or_else(|| DEFAULT_ADDR.to_owned());
@@ -385,6 +501,49 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
     if name_prefix.len() + 4 > 16 {
         return Err("--name-prefix plus a 4-digit index must fit in 16 characters".into());
     }
+    let view_distance = client_view_distance(args)?;
+    let window = window_option(args)?;
+    let spots = spots_option(args)?;
+    let spot_y = number_option::<f64>(args, "--spot-y")?.unwrap_or(200.0);
+    if !spot_y.is_finite() {
+        return Err("--spot-y must be a finite height".into());
+    }
+    let spot_at = seconds_option(args, "--spot-at", 10.0)?;
+    let probe = match option(args, "--probe-command")? {
+        Some(command) => {
+            let token = option(args, "--probe-token")?
+                .filter(|token| !token.is_empty())
+                .ok_or("--probe-command needs a non-empty --probe-token")?;
+            let every = seconds_option(args, "--probe-every", 5.0)?;
+            if every.is_zero() {
+                return Err("--probe-every must be positive".into());
+            }
+            Some(bot::CommandProbe {
+                command: command.into(),
+                token: token.into_bytes().into(),
+                every,
+            })
+        }
+        None => None,
+    };
+    let script_lines: Option<std::sync::Arc<[String]>> = match option(args, "--script")? {
+        Some(path) => Some(
+            std::fs::read_to_string(&path)
+                .map_err(|error| format!("cannot read --script {path}: {error}"))?
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(|line| line.trim_start_matches('/').to_owned())
+                .collect(),
+        ),
+        None => None,
+    };
+    let script_rate = number_option::<f64>(args, "--script-rate")?.unwrap_or(50.0);
+    if !script_rate.is_finite() || script_rate <= 0.0 {
+        return Err("--script-rate must be a positive number".into());
+    }
+    let script_at = seconds_option(args, "--script-at", 5.0)?;
+    let wait_for_chunks = args.iter().any(|arg| arg == "--wait-for-chunks");
 
     let duration = Duration::from_secs_f64(duration);
     let ramp = Duration::from_secs_f64(ramp);
@@ -425,9 +584,29 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
             stats: stats.clone(),
             name_prefix: name_prefix.clone(),
             chunk_trace: chunk_trace.clone(),
-            view_distance: 8,
+            view_distance: i32::from(view_distance),
             portal_probe,
             wait_for_spawn: kind == Some(ScenarioKind::Dims3),
+            spot: spots.map(|(spacing, per_spot)| {
+                let (x, z) = bot::spot_center(index, per_spot, spacing);
+                bot::Spot {
+                    x,
+                    z,
+                    hover_y: spot_y,
+                    at: start + spot_at,
+                }
+            }),
+            probe: probe.clone(),
+            script: (index == 0)
+                .then(|| {
+                    script_lines.clone().map(|lines| bot::Script {
+                        lines,
+                        per_second: script_rate,
+                        at: start + script_at,
+                    })
+                })
+                .flatten(),
+            wait_for_chunks,
         };
         tasks.spawn(async move {
             if !delay.is_zero() {
@@ -457,8 +636,16 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
 
     let report = stats.report(bots, duration);
     print!("{}", report.text());
+    let window_report = window.map(|window| stats.window_report(window));
+    if let Some(window) = &window_report {
+        println!("\nwindow: {window}");
+    }
     if let Some(path) = json_path {
-        std::fs::write(&path, serde_json::to_string_pretty(&report.json())?)?;
+        let mut json = report.json();
+        if let Some(window) = window_report {
+            json["window"] = window;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&json)?)?;
         println!("json report: {}", path.display());
     }
     if let (Some(trace), Some(path)) = (chunk_trace.as_deref(), trace_json_path.as_deref()) {
@@ -569,6 +756,32 @@ mod tests {
         );
         assert!(dimension_bots(&custom, Some(ScenarioKind::DimsPortal)).is_err());
         assert!(dimension_bots(&custom, None).is_err());
+    }
+
+    #[test]
+    fn bench_options_are_parsed_and_validated() {
+        assert_eq!(client_view_distance(&[]).unwrap(), 8);
+        assert_eq!(
+            client_view_distance(&args(&["--client-view-distance", "10"])).unwrap(),
+            10
+        );
+        assert!(client_view_distance(&args(&["--client-view-distance", "1"])).is_err());
+        assert_eq!(spots_option(&[]).unwrap(), None);
+        assert_eq!(
+            spots_option(&args(&["--spots", "64:4"])).unwrap(),
+            Some((64, 4))
+        );
+        assert!(spots_option(&args(&["--spots", "64"])).is_err());
+        assert!(spots_option(&args(&["--spots", "0:4"])).is_err());
+        assert!(spots_option(&args(&["--spots", "64:0"])).is_err());
+        let window = window_option(&args(&["--window", "30,90"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(window.from, Duration::from_secs(30));
+        assert_eq!(window.to, Duration::from_secs(90));
+        assert!(window_option(&args(&["--window", "90,30"])).is_err());
+        assert!(window_option(&args(&["--window", "x"])).is_err());
+        assert!(seconds_option(&args(&["--spot-at", "-1"]), "--spot-at", 0.0).is_err());
     }
 
     #[test]
