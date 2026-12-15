@@ -1461,7 +1461,7 @@ def fmt(value, unit):
         return "—"
     if unit == "tick/s":
         return f"{value:.2f}"
-    if unit in ("MiB", "chunk/s", "% of one core") or abs(value) >= 100:
+    if unit in ("MiB", "chunk/s") or abs(value) >= 100:
         return f"{value:.0f}"
     if abs(value) >= 10:
         return f"{value:.1f}"
