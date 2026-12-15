@@ -206,12 +206,12 @@ SCENARIOS = {
 # below this percentage; 20% is about 2.8 cores on a 14-core machine, and
 # this desktop idles at 10–15% with its usual apps open.
 BUSY_LIMIT = float(os.environ.get("BENCH_BUSY_LIMIT", "20"))
-LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "3600"))
+LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "14400"))
 # 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均占了超过这个百分比，这一轮作废重跑。
 # A run is discarded and repeated when other processes (machine busy share
 # minus server and bots) averaged more than this percentage in the window.
 NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "20"))
-MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "4"))
+MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "10"))
 CORES = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1)
 
 
@@ -574,13 +574,17 @@ def machine_busy(seconds=5):
 
 
 def wait_quiet(log):
+    """等到整机连续 3 次（15 秒）都低于 BUSY_LIMIT；别的任务时断时续时，一次低谷不算数。"""
     began = time.monotonic()
+    quiet = 0
     while True:
         busy = machine_busy()
-        if busy < BUSY_LIMIT or time.monotonic() - began > LOAD_WAIT_MAX:
+        quiet = quiet + 1 if busy < BUSY_LIMIT else 0
+        if quiet >= 3 or time.monotonic() - began > LOAD_WAIT_MAX:
             break
-        log(f"machine {busy:.1f}% busy >= {BUSY_LIMIT}%, waiting")
-        time.sleep(15)
+        if not quiet:
+            log(f"machine {busy:.1f}% busy >= {BUSY_LIMIT}%, waiting")
+            time.sleep(15)
     top = subprocess.run(
         ["ps", "-A", "-r", "-o", "pcpu=,comm="], capture_output=True, text=True
     ).stdout.splitlines()[:6]

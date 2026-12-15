@@ -39,9 +39,9 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
 ```
 
 - 三家顺序跑，从不并发；每轮把三家的先后顺序转一格。
-- 每次起服前用 `iostat` 量 5 秒整机忙碌度，高于 `BENCH_BUSY_LIMIT`（缺省 20%，约 2.8 个核；这台机器开着桌面程序时空闲就有 10%–15%）就等。
+- 每次起服前用 `iostat` 量 5 秒整机忙碌度，高于 `BENCH_BUSY_LIMIT`（缺省 20%，约 2.8 个核；这台机器开着桌面程序时空闲就有 10%–15%）就等，要连续 15 秒都低于它才开跑，最多等 `BENCH_LOAD_WAIT_MAX`（缺省 4 小时）。
 - 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均超过 `BENCH_NOISE_LIMIT`（缺省 20%）
-  的那一轮作废重跑，最多 `BENCH_MAX_ATTEMPTS`（缺省 4）次；作废的记在 `<结果目录>/rejected.jsonl`。
+  的那一轮作废重跑，最多 `BENCH_MAX_ATTEMPTS`（缺省 10）次；作废的记在 `<结果目录>/rejected.jsonl`。
 - 每轮开始前删掉世界目录和 `ops.json`、`usercache.json`，结束后再删一次；`eula.txt`、配置文件、jar 不动。
 - `--resume` 跳过已经有 `result.json` 的轮次。
 - `--matched-threads` 只用于补充对比：起服前把 Paper / Folia 的 `config/paper-global.yml` 里
