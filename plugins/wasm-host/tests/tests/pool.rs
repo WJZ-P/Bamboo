@@ -14,7 +14,7 @@ const PLAYERS: usize = 8;
 const TICKS: usize = 100;
 const CLICKS: usize = 16;
 
-fn measure(guest: &str, threads: usize, turns: u32) -> serde_json::Value {
+fn measure(guest: &str, threads: usize, turns: u32, ticks: usize) -> serde_json::Value {
     let plugins = Plugins::new();
     plugins.guest(guest, Some(&format!("turns = {turns}")));
     let mut world = plugins.world(Mode::ParallelIslands(threads));
@@ -32,7 +32,7 @@ fn measure(guest: &str, threads: usize, turns: u32) -> serde_json::Value {
     world.take_events();
     let before = guest_stats(&world, guest)["calls"].as_u64().unwrap();
     let started = Instant::now();
-    for _ in 0..TICKS {
+    for _ in 0..ticks {
         for (&player, &at) in players.iter().zip(&under) {
             for _ in 0..CLICKS {
                 assert!(world.click_block(player, at, Face::Up, Click::Right));
@@ -52,7 +52,7 @@ fn measure(guest: &str, threads: usize, turns: u32) -> serde_json::Value {
     let calls = stats["calls"].as_u64().unwrap() - before;
     let skipped = stats["timeouts"].as_u64().unwrap();
     println!(
-        "{guest}: threads={threads} players={PLAYERS} ticks={TICKS} turns={turns} \
+        "{guest}: threads={threads} players={PLAYERS} ticks={ticks} turns={turns} \
          events={uses} calls={calls} slots={} live={} other_slot={} waited={} \
          wait_nanos={} wait_max_nanos={} timeouts={skipped} nested_skips={} elapsed={elapsed:?}",
         stats["slots"],
@@ -63,7 +63,7 @@ fn measure(guest: &str, threads: usize, turns: u32) -> serde_json::Value {
         stats["wait_max_nanos"],
         stats["nested_skips"],
     );
-    assert_eq!(uses, PLAYERS * TICKS * CLICKS);
+    assert_eq!(uses, PLAYERS * ticks * CLICKS);
     // 没被跳过的回调都取消了交互；被跳过的保持原样。
     // Every callback that ran cancelled its interaction; skipped ones left it alone.
     assert_eq!(calls + skipped, uses as u64, "{stats}");
@@ -77,23 +77,35 @@ fn islands_borrow_instances_concurrently() {
     let _turn = one_world();
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(PLAYERS));
     // 齐步推进作对照：只有一个线程，谁也不用等。 / Lockstep as the baseline: one thread, no waits.
-    let lockstep = measure("busy", 0, 20_000);
+    let lockstep = measure("busy", 0, 20_000, TICKS);
     assert_eq!(lockstep["waited"], 0, "{lockstep}");
     assert_eq!(lockstep["other_slot"], 0, "{lockstep}");
 
     // 实例池：每个线程用自己的实例，不等也不跳过。
     // Pooled: every thread uses its own instance, with no wait and no skip.
-    let pooled = measure("busy", threads, 20_000);
+    let pooled = measure("busy", threads, 20_000, TICKS);
     assert_eq!(pooled["timeouts"], 0, "{pooled}");
     assert_eq!(pooled["waited"], 0, "{pooled}");
     assert!(pooled["live"].as_u64().unwrap() > 1, "{pooled}");
 
     // 单实例：各岛排队用同一个实例，等待有界。
     // Single: the islands queue for one instance and every wait is bounded.
-    let single = measure("busy_single", threads, 20_000);
+    let single = measure("busy_single", threads, 20_000, TICKS);
     assert_eq!(single["slots"], 1, "{single}");
     assert!(
         single["wait_max_nanos"].as_u64().unwrap() < 50_000_000,
         "{single}"
+    );
+
+    // 单实例、每次回调一毫秒多：排在后面的岛等不到 5 ms 以内的空位，这些回调被跳过，事件保持
+    // 原样；guest 不算出故障，跳过的次数记在统计里。
+    // Single with callbacks above a millisecond: islands at the back of the queue find no
+    // free instance within 5 ms, so those callbacks are skipped and their events stay as
+    // they were. The guest is not at fault and the skips are counted.
+    let crowded = measure("busy_single", threads, 400_000, 5);
+    assert!(crowded["timeouts"].as_u64().unwrap() > 0, "{crowded}");
+    assert!(
+        crowded["wait_max_nanos"].as_u64().unwrap() < 50_000_000,
+        "{crowded}"
     );
 }
