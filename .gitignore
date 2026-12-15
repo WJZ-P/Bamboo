@@ -14,3 +14,7 @@ node_modules/
 structure_place_rust.txt
 
 /.measure/
+
+# 网页的数据和生成图在部署时从 docs/bench 和 assets/readme 拷贝
+/site/data/
+/site/gen/
