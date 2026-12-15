@@ -57,10 +57,49 @@ const rise = keyframes`
  * 系统要求减少动效时直接出现。
  */
 export const enter = (index = 0) => css`
-  animation: ${rise} ${({ theme }) => theme.motion.enter} ${({ theme }) => theme.motion.easeOut}
-    ${index * 45}ms backwards;
+  animation: ${rise} ${({ theme }) => theme.motion.enter}ms ${({ theme }) => theme.motion.ease}
+    ${({ theme }) => index * theme.motion.stagger}ms backwards;
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
+  }
+`;
+
+/** 单行省略，完整内容由调用方放在 title 中。 / Single line with the full value in title. */
+export const truncate = css`
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+`;
+
+/** 轻量更新时仅移动两个美术像素。 / Move two art pixels on a small update. */
+const reveal = keyframes`
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+`;
+
+export const appear = css`
+  @media (prefers-reduced-motion: no-preference) {
+    animation: ${reveal} ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease} backwards;
+  }
+`;
+
+/** 分类和列表共用的当前行。 / Current item in a category or list. */
+export const selection = css`
+  border: 2px solid transparent;
+  background: none;
+  ${focusRing}
+
+  &:hover {
+    background: ${({ theme }) => theme.color.hover};
+    color: #ffffff;
+  }
+
+  &[aria-current="true"] {
+    border-color: ${({ theme }) => theme.color.greenDeep};
+    background: rgba(86, 166, 47, 0.2);
+    box-shadow: inset 4px 0 0 ${({ theme }) => theme.color.green};
+    color: #ffffff;
   }
 `;

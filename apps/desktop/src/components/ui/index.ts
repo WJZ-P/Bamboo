@@ -1,5 +1,5 @@
 export { Button, LinkButton, type ButtonVariant } from "./Button";
-export { Modal, Odometer, StatusLamp, Toasts } from "./Feedback";
+export { Modal, Odometer, StateMessage, StatusLamp, Toasts } from "./Feedback";
 export { SearchBox, Segmented, Slider, Switch, TextArea, TextInput } from "./Fields";
 export { Container, Panel, PanelHeader, Rule, Slot, Well } from "./Panel";
 export { Select } from "./Select";

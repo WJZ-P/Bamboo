@@ -66,7 +66,7 @@ const Card = styled.li<{ $leaving: boolean }>`
   animation: ${({ $leaving }) =>
     $leaving
       ? css`${popOut} 160ms ease-in forwards`
-      : css`${popIn} 220ms ${({ theme }) => theme.motion.easeOut} backwards`};
+      : css`${popIn} 220ms ${({ theme }) => theme.motion.ease} backwards`};
 
   &:hover {
     background: rgba(255, 255, 255, 0.05);

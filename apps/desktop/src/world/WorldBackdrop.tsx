@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
@@ -30,7 +31,7 @@ const Canvas = styled.canvas<{ $ready: boolean }>`
   display: block;
   image-rendering: pixelated;
   opacity: ${({ $ready }) => ($ready ? 1 : 0)};
-  transition: opacity 500ms ease-out;
+  transition: opacity ${({ theme }) => theme.motion.slow}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -91,7 +92,20 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
       renderer.resize(Math.round(entry.contentRect.width), Math.round(entry.contentRect.height)),
     );
     observer.observe(frame);
-    const onVisibility = () => renderer.setHidden(document.hidden);
+    // 有的窗口最小化时文档仍是 visible。 / Some minimized windows stay visible to the document.
+    const appWindow = getCurrentWindow();
+    let check = 0;
+    const onVisibility = async () => {
+      const current = ++check;
+      if (document.hidden) {
+        renderer.setHidden(true);
+        return;
+      }
+      const minimized = await appWindow.isMinimized().catch(() => false);
+      if (current === check) renderer.setHidden(Boolean(minimized));
+    };
+    const unlisten = [appWindow.onResized(onVisibility), appWindow.onFocusChanged(onVisibility)];
+    void onVisibility();
     const onFocus = () => renderer.setFocused(true);
     const onBlur = () => renderer.setFocused(false);
     document.addEventListener("visibilitychange", onVisibility);
@@ -106,6 +120,8 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
+      check += 1;
+      unlisten.forEach((pending) => void pending.then((stop) => stop()).catch(() => {}));
       renderer.dispose();
       rendererRef.current = null;
     };

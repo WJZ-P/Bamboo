@@ -1,25 +1,16 @@
 import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import styled, { css, keyframes } from "styled-components";
+import styled, { keyframes } from "styled-components";
 
 import { avatarOf } from "../../art/avatar";
-import { Item } from "../../art/Pix";
+import { Item, type ItemName } from "../../art/Pix";
+import { useNav } from "../../state/nav";
 import { type Toast, toastStore } from "../../state/toastStore";
-import { textShadow } from "../../theme/mixins";
+import { appear, textShadow, truncate } from "../../theme/mixins";
 import { Button } from "./Button";
 import { Container, Slot } from "./Panel";
 
 // ---------------------------------------------------------------- 状态灯
-
-const breathe = keyframes`
-  0%, 100% { opacity: 0.25; }
-  50% { opacity: 0.9; }
-`;
-
-const blink = keyframes`
-  0%, 49% { opacity: 1; }
-  50%, 100% { opacity: 0.25; }
-`;
 
 type LampState = "on" | "off" | "busy";
 
@@ -29,10 +20,7 @@ const LAMP = {
   busy: { face: "#ffd83d", light: "#fff3a0", halo: "rgba(255, 216, 61, 0.5)" },
 } as const;
 
-/**
- * 方形的红石灯。亮着时外面一圈光晕慢慢呼吸（只动透明度），忙的时候整盏灯快闪。
- * A square lamp: its halo breathes while on (opacity only) and the lamp blinks when busy.
- */
+/** 状态变化时亮起一次。 / Light up once on a state change. */
 export const StatusLamp = styled.span<{ $state: LampState; $size?: number }>`
   position: relative;
   display: inline-block;
@@ -42,33 +30,63 @@ export const StatusLamp = styled.span<{ $state: LampState; $size?: number }>`
   border: 2px solid ${({ theme }) => theme.color.ink};
   background: ${({ $state }) => LAMP[$state].face};
   box-shadow: inset 2px 2px 0 0 ${({ $state }) => LAMP[$state].light};
-  ${({ $state }) =>
-    $state === "busy" &&
-    css`
-      animation: ${blink} 0.5s steps(1) infinite;
-    `}
+  ${appear}
 
   &::after {
     content: "";
     position: absolute;
     inset: -6px;
     border: 2px solid ${({ $state }) => LAMP[$state].halo};
-    ${({ $state }) =>
-      $state === "on" &&
-      css`
-        animation: ${breathe} 2s ease-in-out infinite;
-      `}
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-
-    &::after {
-      animation: none;
-      opacity: 0.6;
-    }
   }
 `;
+
+// ---------------------------------------------------------------- 加载、空列表和错误
+
+const Message = styled.div`
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap);
+  min-height: 0;
+  padding: var(--inset);
+  overflow-wrap: anywhere;
+  color: ${({ theme }) => theme.color.textDim};
+  text-align: center;
+  ${appear}
+
+  p {
+    max-width: min(100%, 60ch);
+    max-height: 30vh;
+    overflow: auto;
+    user-select: text;
+  }
+
+  h3 {
+    color: ${({ theme }) => theme.color.text};
+    font-size: ${({ theme }) => theme.font.title};
+    line-height: 32px;
+    ${textShadow()}
+  }
+`;
+
+/** 列表和页面的状态说明及后续操作。 / A view state with its next action. */
+export function StateMessage({ icon, title, hint, children }: {
+  icon: ItemName | "head" | "grass";
+  title: string;
+  hint?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <Message role={icon === "warning" ? "alert" : "status"}>
+      <Item name={icon} scale={3} />
+      <h3>{title}</h3>
+      {hint && <p>{hint}</p>}
+      {children}
+    </Message>
+  );
+}
 
 // ---------------------------------------------------------------- 滚动的数字
 
@@ -83,8 +101,7 @@ const Reel = styled.span`
 const Strip = styled.span`
   display: flex;
   flex-direction: column;
-  transition: transform 180ms ${({ theme }) => theme.motion.ease};
-  will-change: transform;
+  transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -146,7 +163,10 @@ const slideOut = keyframes`
 const ToastStack = styled.div`
   position: absolute;
   top: ${({ theme }) => theme.layout.titleBar + 12}px;
-  right: 14px;
+  right: var(--inset);
+  max-height: calc(100% - 80px);
+  overflow: auto;
+  padding: 0 4px 4px 0;
   z-index: 200;
   display: flex;
   flex-direction: column;
@@ -174,7 +194,8 @@ const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
     4px 4px 0 0 rgba(0, 0, 0, 0.45);
   pointer-events: auto;
   animation: ${({ $leaving }) => ($leaving ? slideOut : slideIn)}
-    ${({ $leaving }) => ($leaving ? "140ms ease-in forwards" : "220ms cubic-bezier(0.16, 1, 0.3, 1)")};
+    ${({ theme, $leaving }) => ($leaving ? theme.motion.quick : theme.motion.enter)}ms
+    ${({ theme, $leaving }) => ($leaving ? theme.motion.easeIn : theme.motion.ease)} both;
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
@@ -188,6 +209,7 @@ const ToastText = styled.div`
 `;
 
 const ToastTitle = styled.div<{ $kind: Toast["kind"] }>`
+  ${truncate}
   color: ${({ $kind }) => TOAST_TITLE[$kind]};
   line-height: 24px;
   ${textShadow()}
@@ -195,17 +217,22 @@ const ToastTitle = styled.div<{ $kind: Toast["kind"] }>`
 
 const ToastBody = styled.div`
   color: ${({ theme }) => theme.color.text};
-  line-height: 22px;
+  line-height: var(--row);
+  max-height: 24vh;
+  overflow: auto;
   overflow-wrap: anywhere;
   user-select: text;
 `;
 
 const ToastActions = styled.div`
+  display: flex;
+  gap: 8px;
   margin-top: 8px;
 `;
 
 /** 右上角的提示条，样子像游戏里弹出来的成就条：左边一个物品格，右边标题和正文。 */
 export function Toasts() {
+  const { go } = useNav();
   const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
   return (
     <ToastStack>
@@ -224,10 +251,23 @@ export function Toasts() {
             )}
           </Slot>
           <ToastText>
-            <ToastTitle $kind={toast.kind}>{toast.title}</ToastTitle>
+            <ToastTitle $kind={toast.kind} title={toast.title}>{toast.title}</ToastTitle>
             {toast.body && <ToastBody>{toast.body}</ToastBody>}
             {toast.kind === "error" && (
               <ToastActions>
+                {toast.action && (
+                  <Button
+                    type="button"
+                    $size="small"
+                    $variant="bamboo"
+                    onClick={() => {
+                      if (toast.action) go(toast.action.page);
+                      toastStore.dismiss(toast.id);
+                    }}
+                  >
+                    {toast.action.label}
+                  </Button>
+                )}
                 <Button type="button" $size="small" onClick={() => toastStore.dismiss(toast.id)}>
                   知道了
                 </Button>
@@ -267,7 +307,7 @@ const Overlay = styled.div`
   justify-content: center;
   padding: 56px 24px 24px;
   background: rgba(4, 5, 10, 0.72);
-  animation: ${fade} 160ms ease-out;
+  animation: ${fade} ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
@@ -279,7 +319,7 @@ const Dialog = styled(Container)`
   flex-direction: column;
   width: min(600px, 100%);
   max-height: 100%;
-  animation: ${pop} 200ms ${({ theme }) => theme.motion.easeOut};
+  animation: ${pop} ${({ theme }) => theme.motion.enter}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;

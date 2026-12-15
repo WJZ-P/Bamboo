@@ -13,6 +13,13 @@ export const GlobalStyle = createGlobalStyle`
     box-sizing: border-box;
   }
 
+  :root {
+    --gap: ${({ theme }) => theme.layout.gap}px;
+    --inset: ${({ theme }) => theme.layout.inset}px;
+    --row: ${({ theme }) => theme.layout.row}px;
+    --header: ${({ theme }) => theme.layout.header}px;
+  }
+
   html, body, #root {
     height: 100%;
     margin: 0;
@@ -24,7 +31,8 @@ export const GlobalStyle = createGlobalStyle`
     color: ${({ theme }) => theme.color.text};
     font-family: ${({ theme }) => theme.font.family};
     font-size: ${({ theme }) => theme.font.body};
-    line-height: 1.5;
+    line-height: var(--row);
+    font-variant-numeric: tabular-nums;
     image-rendering: pixelated;
     -webkit-font-smoothing: none;
     font-smooth: never;
@@ -35,6 +43,7 @@ export const GlobalStyle = createGlobalStyle`
 
   button, input, select, textarea {
     font: inherit;
+    font-variant-numeric: tabular-nums;
     color: inherit;
   }
 

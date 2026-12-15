@@ -1,9 +1,9 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "react";
 import styled, { css, keyframes, ThemeProvider } from "styled-components";
 
 import { Hotbar } from "./components/layout/Hotbar";
 import { TitleBar } from "./components/layout/TitleBar";
-import { Toasts } from "./components/ui";
+import { Button, Panel, StateMessage, Toasts } from "./components/ui";
 import { ConsolePage } from "./pages/ConsolePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlayersPage } from "./pages/PlayersPage";
@@ -33,7 +33,7 @@ const Dim = styled.div<{ $strong: boolean }>`
   background: rgba(5, 6, 12, 0.62);
   opacity: ${({ $strong }) => ($strong ? 1 : 0)};
   pointer-events: none;
-  transition: opacity 320ms ease-out;
+  transition: opacity ${({ theme }) => theme.motion.slow}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -69,14 +69,14 @@ const Stage = styled.main<{ $leaving: boolean }>`
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--gap);
   min-width: 0;
   min-height: 0;
-  padding: 14px 18px 18px 2px;
+  padding: var(--inset) var(--inset) var(--inset) 4px;
   ${({ $leaving }) =>
     $leaving &&
     css`
-      animation: ${exit} ${({ theme }) => theme.motion.exit} ease-in forwards;
+      animation: ${exit} ${({ theme }) => theme.motion.exit}ms ${({ theme }) => theme.motion.easeIn} forwards;
     `}
 
   @media (prefers-reduced-motion: reduce) {
@@ -92,35 +92,29 @@ const PAGE_VIEWS = {
   settings: SettingsPage,
 };
 
-const EXIT_MS = 90;
-
 function Workspace() {
-  const { phase } = useServer();
+  const { phase, snapshot, settings, defaults, loadError, retry } = useServer();
   const [page, setPage] = useState<PageId>("overview");
   /** 真正画着的那一页：切页时旧页先退场，再换成新页。 */
   const [shown, setShown] = useState<PageId>("overview");
   const [direction, setDirection] = useState(1);
   const [backdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
-  const timer = useRef(0);
-
   const go = useCallback((next: PageId) => {
-    setPage((current) => {
-      if (next !== current) {
-        const from = PAGES.findIndex(({ id }) => id === current);
-        const to = PAGES.findIndex(({ id }) => id === next);
-        setDirection(to > from ? 1 : -1);
-      }
-      return next;
-    });
-  }, []);
+    const from = PAGES.findIndex(({ id }) => id === shown);
+    const to = PAGES.findIndex(({ id }) => id === next);
+    setDirection(to > from ? 1 : -1);
+    setPage(next);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(next);
+    }
+  }, [shown]);
 
   useEffect(() => {
     if (page === shown) {
       return;
     }
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    timer.current = window.setTimeout(() => setShown(page), reduced ? 0 : EXIT_MS);
-    return () => window.clearTimeout(timer.current);
+    const timer = window.setTimeout(() => setShown(page), theme.motion.exit);
+    return () => window.clearTimeout(timer);
   }, [page, shown]);
 
   // 数字键 1–5 切页；正在输入框里打字时不响应。
@@ -146,6 +140,8 @@ function Workspace() {
 
   const nav = useMemo(() => ({ page, go }), [page, go]);
   const PageView = PAGE_VIEWS[shown];
+  const loading = !snapshot || (shown === "overview" && !settings && !snapshot.running)
+    || (shown === "settings" && (!settings || !defaults));
   const day = phase === "running" || phase === "starting" ? 1 : 0;
 
   return (
@@ -158,7 +154,17 @@ function Workspace() {
         <Body style={{ "--enter-direction": direction } as CSSProperties}>
           <Hotbar />
           <Stage key={shown} $leaving={page !== shown}>
-            <PageView />
+            {loading ? (
+              <Panel style={{ flex: 1 }}>
+                {loadError ? (
+                  <StateMessage icon="warning" title="读取服务器信息失败" hint={loadError}>
+                    <Button type="button" onClick={retry}>重新读取</Button>
+                  </StateMessage>
+                ) : (
+                  <StateMessage icon="clock" title="正在读取服务器信息" hint="读取完成后将自动显示。" />
+                )}
+              </Panel>
+            ) : <PageView />}
           </Stage>
         </Body>
         <Toasts />

@@ -5,6 +5,7 @@ import { Glyph } from "../../art/Pix";
 import { focusRing, textShadow } from "../../theme/mixins";
 
 const fieldBase = css`
+  min-width: 0;
   width: 100%;
   border: 2px solid ${({ theme }) => theme.color.fieldBorder};
   background: ${({ theme }) => theme.color.field};
@@ -36,6 +37,10 @@ export const TextInput = styled.input`
   ${fieldBase}
   height: 40px;
   padding: 0 10px;
+
+  &[inputmode="numeric"] {
+    text-align: right;
+  }
 `;
 
 export const TextArea = styled.textarea`
@@ -176,7 +181,7 @@ const Knob = styled.span<{ $on: boolean }>`
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.4),
     inset -2px -2px 0 0 rgba(0, 0, 0, 0.45);
   transform: translateX(${({ $on }) => ($on ? 24 : 0)}px);
-  transition: transform ${({ theme }) => theme.motion.quick} ${({ theme }) => theme.motion.ease};
+  transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;

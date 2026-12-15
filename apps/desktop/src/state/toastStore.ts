@@ -1,3 +1,5 @@
+import { theme } from "../theme/theme";
+import type { PageId } from "./nav";
 import type { ItemName } from "../art/Pix";
 
 /**
@@ -16,13 +18,14 @@ export interface Toast {
   /** 左边物品格里的图标；玩家进出时给 `avatar`（UUID）画头像。 */
   icon?: ItemName | "head" | "grass";
   avatar?: string;
+  action?: { page: PageId; label: string };
   /** 正在退场，播完动画再真正移除。 */
   leaving?: boolean;
 }
 
 const VISIBLE = 4;
 const LIFETIME_MS = 3200;
-const EXIT_MS = 140;
+
 
 let toasts: Toast[] = [];
 let nextId = 1;
@@ -38,7 +41,7 @@ function dismiss(id: number) {
     return;
   }
   publish(toasts.map((toast) => (toast.id === id ? { ...toast, leaving: true } : toast)));
-  window.setTimeout(() => publish(toasts.filter((toast) => toast.id !== id)), EXIT_MS);
+  window.setTimeout(() => publish(toasts.filter((toast) => toast.id !== id)), theme.motion.quick);
 }
 
 function push(toast: Omit<Toast, "id" | "leaving">) {

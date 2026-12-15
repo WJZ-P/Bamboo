@@ -17,19 +17,19 @@ export const theme = {
 
     text: "#f6f6f2",
     textDim: "#b9bcc8",
-    textFaint: "#8a8d9c",
+    textFaint: "#a2a8b9",
     /** 文字的硬投影，取文字亮度的四分之一。 */
     textShadow: "#1c1c22",
 
     /** 「屏幕」面：压在世界上的深色半透明面板。 */
-    screen: "rgba(12, 13, 20, 0.84)",
+    screen: "rgba(16, 19, 26, 0.91)",
     screenSolid: "#12131b",
     screenLight: "rgba(255, 255, 255, 0.11)",
     screenShade: "rgba(0, 0, 0, 0.5)",
     /** 面板里再往下凹一层的区域：日志、数据格、输入框。 */
     well: "rgba(0, 0, 0, 0.46)",
     wellSolid: "#08090d",
-    rule: "rgba(255, 255, 255, 0.09)",
+    rule: "rgba(255, 255, 255, 0.13)",
     hover: "rgba(255, 255, 255, 0.07)",
 
     /** 「容器」面：浅灰的箱子面板，只给弹窗这类要抓住视线的东西用。 */
@@ -90,13 +90,19 @@ export const theme = {
   motion: {
     /** 位移类动画共用的缓动：出发快、收尾柔。 */
     ease: "cubic-bezier(0.2, 0.9, 0.3, 1)",
-    easeOut: "cubic-bezier(0.16, 1, 0.3, 1)",
-    press: "60ms",
-    quick: "160ms",
-    enter: "240ms",
-    exit: "90ms",
+    easeIn: "cubic-bezier(0.4, 0, 1, 1)",
+    press: 120,
+    quick: 160,
+    enter: 220,
+    exit: 100,
+    slow: 300,
+    stagger: 32,
   },
   layout: {
+    gap: 12,
+    inset: 16,
+    row: 24,
+    header: 36,
     titleBar: 40,
     hotbar: 92,
   },

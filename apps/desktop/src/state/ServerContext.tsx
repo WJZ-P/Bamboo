@@ -34,6 +34,8 @@ interface ServerContextValue {
   /** 出厂设置，设置页用它显示每一项的默认值。 */
   defaults: ServerSettings | null;
   phase: ServerPhase;
+  loadError: string | null;
+  retry: () => void;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   /** 优雅停止还没结束时再停一次：不等存盘，强制退出。 */
@@ -68,6 +70,12 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [defaults, setDefaults] = useState<ServerSettings | null>(null);
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setLoadError(null);
+    setAttempt((value) => value + 1);
+  }, []);
   const playersRef = useRef<PlayerView[] | null>(null);
   const runningRef = useRef<boolean | null>(null);
 
@@ -96,7 +104,6 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    let disposed = false;
     const unlisteners = [
       onStateChanged(accept),
       onPlayersChanged((players) => {
@@ -108,21 +115,33 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       }),
     ];
 
-    getSnapshot()
-      .then((value) => !disposed && accept(value))
-      .catch(reportError("读取服务器状态失败"));
-    loadSettings()
-      .then((value) => !disposed && setSettings(value))
-      .catch(reportError("读取设置失败"));
-    defaultSettings()
-      .then((value) => !disposed && setDefaults(value))
-      .catch(reportError("读取默认设置失败"));
-
     return () => {
-      disposed = true;
       unlisteners.forEach((unlisten) => void unlisten.then((stop) => stop()));
     };
   }, [accept]);
+
+  useEffect(() => {
+    let disposed = false;
+    const failed = (reason: unknown) => {
+      if (!disposed) setLoadError(errorText(reason));
+    };
+    if (runningRef.current === null) {
+      getSnapshot()
+        .then((value) => {
+          if (!disposed && runningRef.current === null) accept(value);
+        })
+        .catch(failed);
+    }
+    loadSettings()
+      .then((value) => !disposed && setSettings((current) => current ?? value))
+      .catch(failed);
+    defaultSettings()
+      .then((value) => !disposed && setDefaults(value))
+      .catch(failed);
+    return () => {
+      disposed = true;
+    };
+  }, [accept, attempt]);
 
   const start = useCallback(async () => {
     if (!settings) {
@@ -133,7 +152,13 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     try {
       accept(await startServer(settings));
     } catch (reason) {
-      reportError("启动失败")(reason);
+      toastStore.push({
+        kind: "error",
+        title: "启动失败",
+        body: errorText(reason),
+        icon: "warning",
+        action: { page: "settings", label: "检查设置" },
+      });
     } finally {
       setPending(null);
     }
@@ -184,13 +209,15 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       settings,
       defaults,
       phase,
+      loadError,
+      retry,
       start,
       stop,
       forceStop,
       runCommand,
       updateSettings,
     }),
-    [snapshot, settings, defaults, phase, start, stop, forceStop, runCommand, updateSettings],
+    [snapshot, settings, defaults, phase, loadError, retry, start, stop, forceStop, runCommand, updateSettings],
   );
 
   return <ServerContext.Provider value={value}>{children}</ServerContext.Provider>;

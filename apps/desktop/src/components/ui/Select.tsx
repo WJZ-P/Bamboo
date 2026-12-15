@@ -64,7 +64,7 @@ const List = styled.ul`
   background: ${({ theme }) => theme.color.wellSolid};
   box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.5);
   list-style: none;
-  animation: ${drop} 120ms ${({ theme }) => theme.motion.easeOut};
+  animation: ${drop} ${({ theme }) => theme.motion.press}ms ${({ theme }) => theme.motion.ease};
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
