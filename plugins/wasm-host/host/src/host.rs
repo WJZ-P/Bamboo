@@ -101,19 +101,15 @@ fn engine() -> Result<&'static Engine, String> {
     let mut config = Config::new();
     config
         .epoch_interruption(true)
-        // 本库嵌在服务端进程里，不装进程级的信号处理器；越界等都用显式检查。
-        // This library lives inside the server process and installs no process-wide
-        // signal handler; bounds and the like are checked explicitly.
-        .signals_based_traps(false)
+        // 越界和栈溢出走运行时的信号陷阱，保留缺省的 Spectre 缓解：guest 不受信任，
+        // 沙箱隔离比省下的一点检查更要紧。运行时的处理器只认自己代码里的故障，其余交回原处理。
+        // Out-of-bounds accesses and stack overflows use the runtime's signal traps and keep
+        // the default Spectre mitigations: guests are untrusted, so isolation matters more
+        // than the checks saved. The runtime handles only faults in its own code and passes
+        // the rest on.
         .max_wasm_stack(limits::WASM_STACK)
         .memory_reservation(16 << 20)
-        .memory_reservation_for_growth(16 << 20)
-        .memory_guard_size(0);
-    // 显式检查和这两项缓解不能同时用。 / Explicit checks exclude these two mitigations.
-    unsafe {
-        config.cranelift_flag_set("enable_heap_access_spectre_mitigation", "false");
-        config.cranelift_flag_set("enable_table_access_spectre_mitigation", "false");
-    }
+        .memory_reservation_for_growth(16 << 20);
     let engine = Engine::new(&config).map_err(|e| format!("{e:#}"))?;
     Ok(ENGINE.get_or_init(|| engine))
 }
