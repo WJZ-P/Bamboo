@@ -1,0 +1,53 @@
+# 把 site/ 部署到 GitHub Pages。网页读的数据和图不提交在 site/ 里，部署时从
+# docs/bench/ 和 assets/readme/ 拷进去（和 tools/readme-charts/charts.py 本地同步的做法一样）。
+# 不用任何仓库密钥：权限只有读代码、写 Pages 和 OIDC 令牌。
+# 第一次用之前，在仓库 Settings → Pages 里把 Source 选成 GitHub Actions。
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/bench/**"
+      - "assets/readme/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy data and generated images into the site
+        run: |
+          rm -rf site/data site/gen
+          mkdir -p site/data
+          cp docs/bench/*.json site/data/
+          cp -R assets/readme site/gen
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
