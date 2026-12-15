@@ -324,6 +324,7 @@ export function PluginsPage() {
 
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const listRef = useRef<HTMLUListElement>(null);
   const [search, setSearch] = useState("");
   const [onlyTroubled, setOnlyTroubled] = useState(false);
 
@@ -367,6 +368,11 @@ export function PluginsPage() {
     (!onlyTroubled || isTroubled(plugin)) &&
     (!query || plugin.id.toLowerCase().includes(query) || plugin.name.toLowerCase().includes(query)),
   );
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 });
+    setSelected(null);
+  }, [query, onlyTroubled]);
+
   const current = visible.find((plugin) => pluginKey(plugin) === selected) ?? visible[0];
   const canRestart = phase === "running" && view?.devRestart && !error;
 
@@ -449,7 +455,7 @@ export function PluginsPage() {
           </Tools>
           {current ? (
             <Columns>
-              <List aria-label="插件列表">
+              <List ref={listRef} aria-label="插件列表">
                 {visible.map((plugin) => {
                   const key = pluginKey(plugin);
                   const name = plugin.name || plugin.id;

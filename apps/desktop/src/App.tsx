@@ -45,7 +45,8 @@ const Vignette = styled.div`
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgba(0, 0, 0, 0.42) 0, rgba(0, 0, 0, 0) 150px),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.48) 0, rgba(0, 0, 0, 0) 150px),
+    radial-gradient(ellipse 600px 300px at 16% 32%, rgba(4, 9, 12, 0.48), transparent),
     linear-gradient(180deg, rgba(0, 0, 0, 0.34) 40px, rgba(0, 0, 0, 0) 130px),
     radial-gradient(ellipse at 55% 40%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.4) 100%);
   pointer-events: none;

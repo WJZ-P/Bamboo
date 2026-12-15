@@ -141,7 +141,7 @@ let generation = 0;
 
 const snapshot = (): ServerSnapshot => ({
   running,
-  address: running ? `${settings.host === "0.0.0.0" ? "127.0.0.1" : settings.host}:${settings.port}` : null,
+  address: running ? `${settings.host.trim()}:${settings.port}` : null,
   startedAtMs,
   maxPlayers: running ? settings.maxPlayers : null,
   players,
@@ -428,6 +428,14 @@ function command(name: string, payload: unknown): unknown {
 export function installMock() {
   mockWindows("main");
   mockIPC(command, { shouldMockEvents: true });
+
+  // 预览的移除逻辑读 id，实际取消订阅传 eventId。 / The mock expects id on unlisten.
+  const { __TAURI_INTERNALS__: ipc } = window as typeof window & {
+    __TAURI_INTERNALS__: { invoke: (name: string, args?: Record<string, unknown>) => Promise<unknown> };
+  };
+  const invoke = ipc.invoke;
+  ipc.invoke = (name, args) =>
+    invoke(name, name === "plugin:event|unlisten" ? { ...args, id: args?.eventId } : args);
 
   const quiet = params.has("quiet");
   const level = params.get("loglevel");

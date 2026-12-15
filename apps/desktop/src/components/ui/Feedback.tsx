@@ -145,7 +145,7 @@ export function Odometer({ text }: { text: string }) {
 const slideIn = keyframes`
   from {
     opacity: 0;
-    transform: translate3d(48px, 0, 0);
+    transform: translate3d(0, -14px, 0);
   }
   to {
     opacity: 1;
@@ -156,16 +156,17 @@ const slideIn = keyframes`
 const slideOut = keyframes`
   to {
     opacity: 0;
-    transform: translate3d(48px, 0, 0);
+    transform: translate3d(0, -14px, 0);
   }
 `;
 
-const ToastStack = styled.div`
+const ToastStack = styled.div<{ $overview: boolean }>`
   position: absolute;
   top: ${({ theme }) => theme.layout.titleBar + 12}px;
-  right: var(--inset);
+  right: ${({ $overview }) => ($overview ? "var(--inset)" : "calc(50% - 172px)")};
   max-height: calc(100% - 80px);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 0 4px 4px 0;
   z-index: 200;
   display: flex;
@@ -179,8 +180,9 @@ const TOAST_TITLE = { info: "#ffffff", success: "#ffd83d", error: "#ff7a6a" } as
 
 const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  flex: none;
+  gap: var(--gap);
   width: 340px;
   padding: 10px 12px;
   border: 2px solid ${({ theme }) => theme.color.ink};
@@ -192,7 +194,7 @@ const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
     inset -2px -2px 0 0 rgba(0, 0, 0, 0.5),
     inset 0 0 0 4px ${({ $kind }) => ($kind === "error" ? "rgba(216, 56, 44, 0.55)" : "transparent")},
     4px 4px 0 0 rgba(0, 0, 0, 0.45);
-  pointer-events: auto;
+  pointer-events: ${({ $kind }) => ($kind === "error" ? "auto" : "none")};
   animation: ${({ $leaving }) => ($leaving ? slideOut : slideIn)}
     ${({ theme, $leaving }) => ($leaving ? theme.motion.quick : theme.motion.enter)}ms
     ${({ theme, $leaving }) => ($leaving ? theme.motion.easeIn : theme.motion.ease)} both;
@@ -230,12 +232,12 @@ const ToastActions = styled.div`
   margin-top: 8px;
 `;
 
-/** 右上角的提示条，样子像游戏里弹出来的成就条：左边一个物品格，右边标题和正文。 */
+/** 总览让开字标，其余页面让开右上角的操作栏。 / Keep controls and the wordmark clear. */
 export function Toasts() {
-  const { go } = useNav();
+  const { page, go } = useNav();
   const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
   return (
-    <ToastStack>
+    <ToastStack $overview={page === "overview"}>
       {toasts.map((toast) => (
         <ToastCard
           key={toast.id}

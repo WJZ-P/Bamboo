@@ -414,9 +414,12 @@ export function OverviewPage() {
   };
 
   const showStop = phase === "running" || phase === "stopping";
-  const label = phase === "starting" ? "正在启动…" : phase === "stopping"
-    ? canForce ? "强制停止" : "正在存盘…"
-    : showStop ? "停止服务器" : "启动服务器";
+  const label = {
+    starting: "正在启动…",
+    running: "停止服务器",
+    stopping: canForce ? "强制停止" : "正在存盘…",
+    stopped: "启动服务器",
+  }[phase];
   const auth = settings?.forwarding === "modern"
     ? "现代转发"
     : settings?.forwarding === "legacy"

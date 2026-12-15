@@ -376,7 +376,8 @@ function LogConsole() {
           onClick={() => {
             logStore.clear();
             reset();
-          }}>
+          }}
+        >
           <Glyph name="trash" />
         </Button>
       </Toolbar>
@@ -396,7 +397,9 @@ function LogConsole() {
               启动服务器后可在这里查看日志、发送命令
               <Button type="button" $size="small" onClick={() => go("overview")}>前往总览</Button>
             </>
-          ) : phase === "starting" ? "正在启动，等待服务器输出日志…" : "等待新的日志，可在服务器目录的 logs/latest.log 查看历史记录。"
+          ) : phase === "starting"
+            ? "正在启动，等待服务器输出日志…"
+            : "等待新的日志，可在服务器目录的 logs/latest.log 查看历史记录。"
         }
       />
       <CommandBar />

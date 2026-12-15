@@ -218,7 +218,7 @@ const Row = styled.div<{ $stack: boolean; $disabled: boolean }>`
   display: grid;
   grid-template-columns: ${({ $stack }) => ($stack ? "minmax(0, 1fr)" : "minmax(0, 1fr) 260px")};
   gap: ${({ $stack }) => ($stack ? "8px" : "8px 20px")};
-  align-items: center;
+  align-items: start;
   padding: 10px 0;
   border-top: 2px solid ${({ theme }) => theme.color.rule};
   opacity: ${({ $disabled }) => ($disabled ? 0.55 : 1)};
@@ -284,7 +284,7 @@ const Meta = styled.span`
 
 const ErrorText = styled.p`
   ${appear}
-  margin-top: 4px;
+  margin-top: 2px;
   color: ${({ theme }) => theme.color.red};
   ${textShadow()}
 `;
@@ -614,8 +614,7 @@ export function SettingsPage() {
               </Revert>
             )}
           </FieldLabel>
-          <Hint>{field.hint}</Hint>
-          {!stack && error}
+          {!stack && error ? error : <Hint>{field.hint}</Hint>}
         </Info>
         <Control>{control(field)}</Control>
         {stack && error}

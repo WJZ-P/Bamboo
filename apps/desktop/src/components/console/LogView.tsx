@@ -289,7 +289,7 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
-  /** 字体加载完之前量到的是后备字体的宽度，加载完要重新折行。 */
+  /** 字体就绪后再按真实字宽折行。 / Wait for the final font metrics. */
   const [fontReady, setFontReady] = useState(() => document.fonts.check(FONT));
   const followRef = useRef(follow);
   followRef.current = follow;
@@ -370,28 +370,34 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
     const first = lines[0];
     if (first && before.lines.length > 0 && before.lines[0] !== first) {
       const dropped = firstAfter(before.lines, first.id - 1);
-      if (dropped > 0 && before.lines[dropped] === first) {
+      if (dropped > 0 && before.lines[dropped] === first && dropped < before.offsets.length) {
         scroller.scrollTop -= before.offsets[dropped] * ROW;
+        setScrollTop(scroller.scrollTop);
       }
     }
   }, [lines, offsets, viewport.height]);
 
-  // 重新打开跟随（点按钮或者拨开关）时落到底部。
+  const lastId = lines.at(-1)?.id ?? 0;
+
+  // 拨杆暂停时没有滚动事件，需要记下当前窗口。 / The pause switch fires no scroll event.
   useLayoutEffect(() => {
-    if (follow && scrollerRef.current) {
-      scrollerRef.current.scrollTop = scrollerRef.current.scrollHeight;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    if (follow) {
+      scroller.scrollTop = scroller.scrollHeight;
       setPausedAt(null);
+    } else {
+      setScrollTop(scroller.scrollTop);
+      setPausedAt(lastId);
     }
   }, [follow]);
 
-  const lastId = lines.at(-1)?.id ?? 0;
   const pause = useCallback(() => {
     if (followRef.current) {
       followRef.current = false;
-      setPausedAt(lastId);
       onFollowChange(false);
     }
-  }, [lastId, onFollowChange]);
+  }, [onFollowChange]);
 
   const onScroll = () => {
     const scroller = scrollerRef.current;
@@ -405,7 +411,6 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
       onFollowChange(true);
     } else if (!atBottom && followRef.current && total * ROW > scroller.clientHeight) {
       // 用户自己往上翻了（拖滚动条、按键）：停下跟随，不和新日志抢滚动位置。
-      setScrollTop(scroller.scrollTop);
       pause();
     }
   };
@@ -477,7 +482,6 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
         onWheel={(event) => {
           const scroller = event.currentTarget;
           if (event.deltaY < 0 && scroller.scrollHeight > scroller.clientHeight) {
-            setScrollTop(scroller.scrollTop);
             pause();
           }
         }}
