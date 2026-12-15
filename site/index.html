@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bamboo · 用 Rust 从零写的 Minecraft Java 26.3 服务端</title>
+<meta name="description" content="Bamboo 是用 Rust 从零写的 Minecraft Java 26.3 服务端：按岛多线程，和官方代码逐位对拍，支持原生和 WASM 插件，附像素风桌面控制台。">
+<meta name="theme-color" content="#0a0b10">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Bamboo">
+<meta property="og:description" content="A Minecraft Java 26.3 server written from scratch in Rust · 用 Rust 从零写的 Minecraft Java 26.3 服务端">
+<meta property="og:image" content="https://wjz-p.github.io/Bamboo/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="gen/logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/bamboo-pixel.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>
+  // 先定语言再画页面：网址里的 ?lang=、上次手动选的、浏览器语言，依次往下找。
+  (function () {
+    var root = document.documentElement;
+    var pick = null;
+    try { pick = new URLSearchParams(location.search).get("lang") || localStorage.getItem("bamboo-lang"); } catch (e) {}
+    if (!pick) {
+      var list = navigator.languages || [navigator.language || ""];
+      for (var i = 0; i < list.length && !pick; i++) if (/^(zh|en)/i.test(list[i])) pick = list[i];
+    }
+    root.lang = /^zh/i.test(pick || "en") ? "zh-CN" : "en";
+    root.classList.add("js");
+  })();
+</script>
+<script src="main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#highlights"><span lang="zh-CN">跳到正文</span><span lang="en">Skip to content</span></a>
+
+<header class="nav" id="nav">
+  <div class="nav-inner">
+    <a class="brand" href="#top" aria-label="Bamboo">
+      <img src="gen/logo.svg" width="32" height="32" alt="">
+      <span>BAMBOO</span>
+    </a>
+    <nav class="nav-links" id="nav-links" data-aria-zh="页面导航" data-aria-en="Page sections" aria-label="页面导航">
+      <a href="#highlights"><span lang="zh-CN">亮点</span><span lang="en">Highlights</span></a>
+      <a href="#performance"><span lang="zh-CN">性能</span><span lang="en">Performance</span></a>
+      <a href="#architecture"><span lang="zh-CN">架构</span><span lang="en">Architecture</span></a>
+      <a href="#plugins"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></a>
+      <a href="#console"><span lang="zh-CN">控制台</span><span lang="en">Console</span></a>
+      <a href="#start"><span lang="zh-CN">开始</span><span lang="en">Get started</span></a>
+      <a href="#docs"><span lang="zh-CN">文档</span><span lang="en">Docs</span></a>
+    </nav>
+    <div class="nav-tools">
+      <button class="btn btn-small lang-toggle" type="button" id="lang-toggle" data-aria-zh="Switch to English" data-aria-en="切换到中文" aria-label="Switch to English">
+        <span lang="zh-CN">EN</span><span lang="en">中文</span>
+      </button>
+      <a class="btn btn-small" href="https://github.com/WJZ-P/Bamboo">GitHub</a>
+      <button class="btn btn-small menu-toggle" type="button" id="menu-toggle" aria-expanded="false" aria-controls="nav-links" data-aria-zh="菜单" data-aria-en="Menu" aria-label="菜单">
+        <span class="menu-icon" aria-hidden="true"></span><span class="menu-label" lang="zh-CN" aria-hidden="true">菜单</span><span class="menu-label" lang="en" aria-hidden="true">Menu</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="hero" id="top">
+  <div class="hero-bg" id="hero-bg" aria-hidden="true">
+    <picture>
+      <source media="(max-aspect-ratio: 3/4)" srcset="img/hero-tall.webp" width="195" height="422">
+      <img src="img/hero-wide.webp" width="534" height="300" alt="" fetchpriority="high">
+    </picture>
+  </div>
+  <div class="hero-inner">
+    <img class="hero-logo" src="gen/logo.svg" width="96" height="96" alt="">
+    <h1 class="hero-title"><img src="gen/wordmark.svg" width="540" height="120" alt="Bamboo"></h1>
+    <p class="hero-tagline">
+      <span lang="zh-CN">用 Rust 从零写的 Minecraft Java 26.3 服务端</span>
+      <span lang="en">A Minecraft Java 26.3 server written from scratch in Rust</span>
+    </p>
+    <p class="hero-sub">
+      <span lang="zh-CN">按岛多线程 · 和官方代码逐位对拍 · 原生和 WASM 插件 · 像素风桌面控制台</span>
+      <span lang="en">Island-parallel ticking · bit-for-bit checks against vanilla code · native and WASM plugins · a pixel-art desktop console</span>
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#start"><span lang="zh-CN">快速开始</span><span lang="en">Get started</span></a>
+      <a class="btn" href="https://github.com/WJZ-P/Bamboo"><span lang="zh-CN">查看源码</span><span lang="en">View the source</span></a>
+    </div>
+    <p class="hero-note">
+      <span lang="zh-CN">个人开源项目，还在开发中，覆盖不完整的地方逐条记在<a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/known-limitations.md">已知限制</a>里。</span>
+      <span lang="en">A personal open-source project, still in development; every gap is listed in the <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/known-limitations.md">known limitations</a>.</span>
+    </p>
+  </div>
+  <ul class="hotbar" id="stats" data-aria-zh="仓库统计" data-aria-en="Repository statistics" aria-label="仓库统计">
+    <li class="slot">
+      <img src="gen/icons/scroll.svg" width="40" height="40" alt="">
+      <span class="slot-text"><b>7700+</b><small><span lang="zh-CN">个测试实跑通过</span><span lang="en">tests passing</span></small></span>
+    </li>
+    <li class="slot">
+      <img src="gen/icons/gem.svg" width="40" height="40" alt="">
+      <span class="slot-text"><b data-stat="oracle_subcommands" data-value="85">85</b><small><span lang="zh-CN">个对拍子命令</span><span lang="en">vanilla oracles</span></small></span>
+    </li>
+    <li class="slot">
+      <img src="gen/icons/chip.svg" width="40" height="40" alt="">
+      <span class="slot-text"><b data-stat="rust_lines" data-value="1181018">1181018</b><small><span lang="zh-CN">行 Rust</span><span lang="en">lines of Rust</span></small></span>
+    </li>
+    <li class="slot">
+      <img src="gen/icons/folder.svg" width="40" height="40" alt="">
+      <span class="slot-text"><b data-stat="crates" data-value="21">21</b><small><span lang="zh-CN">个 crate</span><span lang="en">crates</span></small></span>
+    </li>
+  </ul>
+</section>
+
+<section class="section" id="highlights">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/bamboo.svg" width="24" height="24" alt=""><span lang="zh-CN">亮点</span><span lang="en">Highlights</span></p>
+      <h2><span lang="zh-CN">把多核用起来，同时守住原版行为</span><span lang="en">Use every core, keep vanilla behaviour</span></h2>
+    </header>
+    <div class="cards">
+      <article class="card reveal">
+        <img src="gen/icons/relay.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">按岛并行</span><span lang="en">Island parallelism</span></h3>
+        <p lang="zh-CN">相距远的玩家各自成岛，交给岛线程并行推进；岛内的实体再分批并行，3000 个掉落物的压力场景里 8 线程快 4.0 倍。</p>
+        <p lang="en">Far-apart players form separate islands that island threads advance in parallel; entities inside an island run in parallel batches, 4.0× faster on 8 threads in a 3,000-item stress scene.</p>
+        <p class="links">
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/design.md"><span lang="zh-CN">设计</span><span lang="en">Design</span></a>
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/performance-optimizations.md#5-实体并行驱动8-线程从快-18-倍到快-40-倍"><span lang="zh-CN">实测</span><span lang="en">Numbers</span></a>
+        </p>
+      </article>
+      <article class="card reveal">
+        <img src="gen/icons/gem.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">和官方逐位对拍</span><span lang="en">Checked against vanilla</span></h3>
+        <p lang="zh-CN">85 个对拍子命令在进程内调用官方 26.3 的代码出题、比答案：方块、光照、世界生成、战利品、菜单、生物逐刻状态……完整验证实跑 cargo test，7700+ 个测试全部通过。</p>
+        <p lang="en">85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… and the full verification runs cargo test with 7,700+ tests, all passing.</p>
+        <p class="links">
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/upgrading.md"><span lang="zh-CN">对拍工具</span><span lang="en">Oracle tools</span></a>
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/bench/project-stats.json"><span lang="zh-CN">怎么数的</span><span lang="en">How it's counted</span></a>
+        </p>
+      </article>
+      <article class="card reveal">
+        <img src="gen/icons/shield.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">内存安全，没有 GC</span><span lang="en">Memory-safe, no GC</span></h3>
+        <p lang="zh-CN">Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一个所有者，靠所有权在编译期保证，而不是运行时检查。</p>
+        <p lang="en">Written in Rust, with no garbage-collection pauses. Every piece of mutable state has exactly one owner at a time, enforced by ownership at compile time instead of runtime checks.</p>
+        <p class="links">
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#0-结论"><span lang="zh-CN">为什么这样设计</span><span lang="en">Why</span></a>
+        </p>
+      </article>
+      <article class="card reveal">
+        <img src="gen/icons/bolt.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">开箱就是性能模式</span><span lang="en">Fast by default</span></h3>
+        <p lang="zh-CN">远处生物降频、推挤上限 8、区块生成线程按核数自动定。哪一项想回到官方做法，在 <code>bamboo.toml</code> 里设成 0 或 1 就行。</p>
+        <p lang="en">Distant mobs think less often, entity pushing is capped at 8, chunk generation threads follow the core count. Set an item to 0 or 1 in <code>bamboo.toml</code> to get vanilla behaviour back.</p>
+        <p class="links">
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/running.md#缺省是性能优先"><span lang="zh-CN">取舍清单</span><span lang="en">Trade-offs</span></a>
+        </p>
+      </article>
+      <article class="card reveal">
+        <img src="gen/icons/plugin.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">原生 + WASM 插件</span><span lang="en">Native + WASM plugins</span></h3>
+        <p lang="zh-CN">C ABI 1.2 已冻结，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。</p>
+        <p lang="en">A frozen C ABI 1.2 with a Rust SDK and template. WASM component plugins run in a sandbox with no access to process memory, files or network; a timeout or error disables only that plugin.</p>
+        <p class="links">
+          <a href="#plugins"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></a>
+          <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/plugin-guide.md"><span lang="zh-CN">插件教程</span><span lang="en">Plugin guide</span></a>
+        </p>
+      </article>
+      <article class="card reveal">
+        <img src="gen/icons/terminal.svg" width="48" height="48" alt="">
+        <h3><span lang="zh-CN">像素风桌面控制台</span><span lang="en">Pixel-art desktop console</span></h3>
+        <p lang="zh-CN">起停服务器、实时 CPU 和内存、日志和命令、玩家、插件、设置一个窗口里搞定；背景是 WebGL2 现算的方块世界。</p>
+        <p lang="en">Start and stop, live CPU and memory, logs and commands, players, plugins and settings in one window, over a block world rendered live with WebGL2.</p>
+        <p class="links">
+          <a href="#console"><span lang="zh-CN">截图</span><span lang="en">Screenshots</span></a>
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="performance">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/signal.svg" width="24" height="24" alt=""><span lang="zh-CN">性能</span><span lang="en">Performance</span></p>
+      <h2><span lang="zh-CN">每个数字都有出处</span><span lang="en">Every number has a source</span></h2>
+      <p class="lead" lang="zh-CN">两类数字分开放：和 Paper、Folia 的同机对比，以及 Bamboo 自己优化前后的对照。后者全部摘自仓库文档里记下的实测。</p>
+      <p class="lead" lang="en">Two kinds of numbers, kept apart: a same-machine comparison with Paper and Folia, and Bamboo's own before-and-after measurements, all taken from the repository's docs.</p>
+    </header>
+
+    <article class="panel reveal" id="vs">
+      <h3 class="panel-title"><span lang="zh-CN">和 Paper、Folia 同机对比</span><span lang="en">Same machine as Paper and Folia</span></h3>
+      <p class="vs-setup" lang="zh-CN">Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2。三家都用开箱配置，每个场景 3 轮取中位数，假玩家和服务端在同一台机器上。方法、原始数字和全部可比性限制见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>。</p>
+      <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. All three out of the box, median of 3 runs per scenario, bots on the same machine. Method, raw numbers and every comparability limit: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>.</p>
+      <ul class="vs-points">
+        <li>
+          <p lang="zh-CN"><b>冷启动 1.6 秒</b>能进服，Paper / Folia 6.8 / 6.7 秒（含 JVM 启动和 10 GB 堆的预触）。空载 CPU：Bamboo 0.86% 单核，Paper 6.2%，Folia 3.3%。</p>
+          <p lang="en"><b>Cold start in 1.6 s</b>, against 6.8 / 6.7 s for Paper / Folia (JVM startup and pre-touching a 10 GB heap included). Idle CPU: Bamboo 0.86% of one core, Paper 6.2%, Folia 3.3%.</p>
+        </li>
+        <li>
+          <p lang="zh-CN"><b>开箱 200 人分散</b>：Bamboo 19.52 TPS，Folia 9.69，Paper 2.35；100 人时 Bamboo、Folia 20，Paper 14.5。Folia 开箱只有 1 条 tick 线程，调到 7 条后是 20.00 TPS，命令往返 p99 也比 Bamboo 好（52 对 191 毫秒，1 轮）。</p>
+          <p lang="en"><b>200 players spread out, defaults</b>: Bamboo 19.52 TPS, Folia 9.69, Paper 2.35; at 100 Bamboo and Folia hold 20, Paper 14.5. Folia starts 1 tick thread; with 7 it reaches 20.00 TPS and a better command p99 than Bamboo (52 vs 191 ms, 1 run).</p>
+        </li>
+        <li>
+          <p lang="zh-CN"><b>开箱跑图</b>：每秒 573 个区块，Paper / Folia 82 / 80。领先主要来自开箱线程数（3 条对 13 条）；它们调到 13 条后是 755 / 772，比 Bamboo 多，但 TPS 掉到 8.3 / 8.4（1 轮）。</p>
+          <p lang="en"><b>Exploring, defaults</b>: 573 chunks/s, Paper / Folia 82 / 80. Most of the lead is default thread counts (3 vs 13 workers); with 13 they deliver 755 / 772, more than Bamboo, while their TPS falls to 8.3 / 8.4 (1 run).</p>
+        </li>
+        <li class="caveat">
+          <p lang="zh-CN"><b>CPU 不总是更省</b>：家畜场景多用 10%–15%，50 人分散时也最多；命令在刻边界才处理，人少时往返慢一刻左右。Bamboo 实现的原版功能也比 Paper 少。</p>
+          <p lang="en"><b>Not always less CPU</b>: 10–15% more with farm animals and the most at 50 players; commands wait for the tick boundary, about a tick slower with few players. Bamboo also implements less of vanilla than Paper.</p>
+        </li>
+        <li class="caveat">
+          <p lang="zh-CN"><b>内存不能直接比</b>：Paper / Folia 用了固定 10 GB、预触的堆，物理占用约 11 GB 是设定，不是需要。GC 后实际用的堆：200 人约 6.1 GB（Bamboo 物理占用 5.1 GB），家畜场景 0.4–0.5 GB。</p>
+          <p lang="en"><b>Memory does not compare directly</b>: Paper / Folia run a fixed, pre-touched 10 GB heap, so ~11 GB is a setting, not a need. Heap after GC: ~6.1 GB at 200 players (Bamboo's footprint 5.1 GB), 0.4–0.5 GB with the animals.</p>
+        </li>
+      </ul>
+      <figure class="arch-figure" id="vs-pending">
+        <img lang="zh-CN" src="gen/vs-overview-zh-dark.svg" width="880" height="938" alt="Bamboo 对 Paper、Folia：每项指标差几倍" loading="lazy">
+        <img lang="en" src="gen/vs-overview-en-dark.svg" width="880" height="938" alt="Bamboo vs Paper and Folia: ratio per metric" loading="lazy">
+      </figure>
+      <div class="vs-body" id="vs-body" hidden></div>
+    </article>
+
+    <article class="panel reveal" id="internal">
+      <h3 class="panel-title"><span lang="zh-CN">Bamboo 自己的优化</span><span lang="en">Bamboo's own optimizations</span></h3>
+      <p class="panel-note" lang="zh-CN">release 构建，同一台 Apple M4 Pro（10 个性能核加 4 个能效核），改前和改后在同一时间段交替测量。</p>
+      <p class="panel-note" lang="en">Release builds on one Apple M4 Pro (10 performance + 4 efficiency cores); before and after measured alternately in the same time window.</p>
+      <div class="speedups" id="internal-chart">
+        <div class="fallback-chart">
+          <img lang="zh-CN" src="gen/internal-zh-dark.svg" alt="Bamboo 自己的优化前后对比" loading="lazy">
+          <img lang="en" src="gen/internal-en-dark.svg" alt="Before and after Bamboo's own optimizations" loading="lazy">
+        </div>
+      </div>
+      <p class="panel-foot">
+        <span lang="zh-CN">点一行看细节和出处。全部优化和复现方法见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/performance-optimizations.md">performance-optimizations.md</a>，数据在 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/bench/bamboo-internal.json">bamboo-internal.json</a>。</span>
+        <span lang="en">Click a row for details and its source. All optimizations and how to reproduce them: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/performance-optimizations.md">performance-optimizations.md</a>; data: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/bench/bamboo-internal.json">bamboo-internal.json</a>.</span>
+      </p>
+    </article>
+  </div>
+</section>
+
+<section class="section" id="architecture">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/relay.svg" width="24" height="24" alt=""><span lang="zh-CN">架构</span><span lang="en">Architecture</span></p>
+      <h2><span lang="zh-CN">每份可变状态只有一个主人</span><span lang="en">One owner for every piece of mutable state</span></h2>
+    </header>
+    <div class="arch">
+      <figure class="arch-figure reveal">
+        <img lang="zh-CN" src="gen/architecture-zh-dark.svg" width="880" height="636" alt="Bamboo 的线程架构：连接任务、主控、岛、Director、计算池和文件线程" loading="lazy">
+        <img lang="en" src="gen/architecture-en-dark.svg" width="880" height="636" alt="Bamboo's threads: connections, master, islands, Director, compute pool and file thread" loading="lazy">
+      </figure>
+      <ul class="arch-list">
+        <li class="reveal">
+          <h3><span lang="zh-CN">连接任务</span><span lang="en">Connection tasks</span></h3>
+          <p lang="zh-CN">跑在 tokio 上，只管协议、编解码和心跳，世界状态一概不碰。</p>
+          <p lang="en">Run on tokio and only handle protocol, codecs and keep-alive; they never touch world state.</p>
+        </li>
+        <li class="reveal">
+          <h3><span lang="zh-CN">主控</span><span lang="en">The master</span></h3>
+          <p lang="zh-CN">持有全局状态，每刻把岛派给岛线程，到点收回；岛线程数缺省是逻辑核数的一半，限制在 2 到 8。</p>
+          <p lang="en">Owns global state, dispatches islands to island threads each tick and takes them back at the deadline. By default there are half as many island threads as logical cores, clamped to 2–8.</p>
+        </li>
+        <li class="reveal">
+          <h3><span lang="zh-CN">岛</span><span lang="en">Islands</span></h3>
+          <p lang="zh-CN">持有自己那片区块里的方块、玩家、实体、光照和随机源；跨岛的事只发消息，不共享可变状态。</p>
+          <p lang="en">Own the blocks, players, entities, light and randomness of their chunks; anything across islands goes by message, never by shared mutable state.</p>
+        </li>
+        <li class="reveal">
+          <h3>Director</h3>
+          <p lang="zh-CN">每个维度一个，管区块票和加载流水线；生成、解析、编码交给计算池，磁盘读写交给文件线程。</p>
+          <p lang="en">One per dimension, runs chunk tickets and the load pipeline; generation, parsing and encoding go to the compute pool, disk I/O to the file thread.</p>
+        </li>
+      </ul>
+    </div>
+    <p class="section-foot reveal">
+      <span lang="zh-CN">细节见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/design.md">design.md</a>、<a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/multi-region-tick-design.md">多区域推进</a>；和 Folia 的区别见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md">folia.md</a>。</span>
+      <span lang="en">Details: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/design.md">design.md</a>, <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/multi-region-tick-design.md">multi-region ticking</a>; how it differs from Folia: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md">folia.md</a>.</span>
+    </p>
+  </div>
+</section>
+
+<section class="section" id="plugins">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/plugin.svg" width="24" height="24" alt=""><span lang="zh-CN">插件</span><span lang="en">Plugins</span></p>
+      <h2><span lang="zh-CN">原生要快，WASM 要稳</span><span lang="en">Native for speed, WASM for isolation</span></h2>
+      <p class="lead" lang="zh-CN">两种插件用同一套事件和命令。注意：Bamboo 不兼容 Bukkit / Paper 插件。</p>
+      <p class="lead" lang="en">Both kinds share the same events and commands. Note that Bamboo does not run Bukkit / Paper plugins.</p>
+    </header>
+    <div class="plugin-grid">
+      <article class="panel plugin-card reveal">
+        <h3><img src="gen/icons/chip.svg" width="32" height="32" alt=""><span lang="zh-CN">原生插件</span><span lang="en">Native plugins</span></h3>
+        <dl>
+          <dt><span lang="zh-CN">接口</span><span lang="en">Interface</span></dt>
+          <dd><span lang="zh-CN">C ABI 1.2（已冻结），<a href="https://github.com/WJZ-P/Bamboo/blob/main/crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h">头文件</a></span><span lang="en">C ABI 1.2 (frozen), <a href="https://github.com/WJZ-P/Bamboo/blob/main/crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h">header</a></span></dd>
+          <dt><span lang="zh-CN">语言</span><span lang="en">Languages</span></dt>
+          <dd><span lang="zh-CN">Rust SDK 和<a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">模板</a>，或任何能导出 C 函数的语言</span><span lang="en">Rust SDK and <a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">template</a>, or anything that exports C functions</span></dd>
+          <dt><span lang="zh-CN">分发</span><span lang="en">Shipping</span></dt>
+          <dd><span lang="zh-CN">每个平台一份动态库</span><span lang="en">One dynamic library per platform</span></dd>
+          <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
+          <dd><span lang="zh-CN">和服务端同一进程</span><span lang="en">Same process as the server</span></dd>
+          <dt><span lang="zh-CN">能力</span><span lang="en">Reach</span></dt>
+          <dd><span lang="zh-CN">全部接口</span><span lang="en">The full API</span></dd>
+        </dl>
+      </article>
+      <article class="panel plugin-card reveal">
+        <h3><img src="gen/icons/gem.svg" width="32" height="32" alt=""><span lang="zh-CN">WASM 组件插件</span><span lang="en">WASM component plugins</span></h3>
+        <dl>
+          <dt><span lang="zh-CN">接口</span><span lang="en">Interface</span></dt>
+          <dd><span lang="zh-CN">WIT 包 <code>bamboo:plugin@1.2.0</code>，由 C ABI 生成</span><span lang="en">WIT package <code>bamboo:plugin@1.2.0</code>, generated from the C ABI</span></dd>
+          <dt><span lang="zh-CN">语言</span><span lang="en">Languages</span></dt>
+          <dd><span lang="zh-CN">Rust、C 等能编成 <code>wasm32-wasip2</code> 组件的语言</span><span lang="en">Rust, C and others that compile to <code>wasm32-wasip2</code> components</span></dd>
+          <dt><span lang="zh-CN">分发</span><span lang="en">Shipping</span></dt>
+          <dd><span lang="zh-CN">一份 <code>.wasm</code> 到处用</span><span lang="en">One <code>.wasm</code> everywhere</span></dd>
+          <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
+          <dd><span lang="zh-CN">沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个</span><span lang="en">Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest</span></dd>
+          <dt><span lang="zh-CN">能力</span><span lang="en">Reach</span></dt>
+          <dd><span lang="zh-CN">178 种事件、命令、任务、持久数据等；不含网络、计分板等几组</span><span lang="en">178 events, commands, tasks, persistent data and more; not networking, scoreboards and a few other groups</span></dd>
+        </dl>
+      </article>
+    </div>
+    <figure class="plugin-chart reveal">
+      <div class="plugin-bars" id="plugin-chart">
+        <img lang="zh-CN" src="gen/plugin-zh-dark.svg" width="880" height="446" alt="插件监听实体事件时实体阶段的耗时：不装插件 1.61 ms，原来 7.18 ms，同步裁决 1.62 ms" loading="lazy">
+        <img lang="en" src="gen/plugin-en-dark.svg" width="880" height="446" alt="Entity phase time with a plugin listening to entity events: 1.61 ms without plugins, 7.18 ms before, 1.62 ms with synchronous verdicts" loading="lazy">
+      </div>
+      <figcaption>
+        <span lang="zh-CN">插件监听实体受伤、死亡时，回调在岛线程上按实体顺序同步裁决，实体阶段仍然并行。出处：<a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/plugin-api.md#生产实现的交替测量">plugin-api.md</a></span>
+        <span lang="en">When a plugin listens to entity hurt and death events, its callbacks run on the island thread in entity order as synchronous verdicts and the entity phase stays parallel. Source: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/plugin-api.md#生产实现的交替测量">plugin-api.md</a></span>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="console">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/terminal.svg" width="24" height="24" alt=""><span lang="zh-CN">桌面控制台</span><span lang="en">Desktop console</span></p>
+      <h2><span lang="zh-CN">一个窗口管好服务器</span><span lang="en">Run the server from one window</span></h2>
+    </header>
+    <div class="gallery reveal">
+      <div class="tabs" role="tablist" data-aria-zh="截图" data-aria-en="Screenshots" aria-label="截图">
+        <button type="button" role="tab" id="tab-overview" aria-controls="shot" aria-selected="true" data-shot="app-overview"><span lang="zh-CN">总览</span><span lang="en">Overview</span></button>
+        <button type="button" role="tab" id="tab-console" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-console"><span lang="zh-CN">控制台</span><span lang="en">Console</span></button>
+        <button type="button" role="tab" id="tab-settings" aria-controls="shot" aria-selected="false" tabindex="-1" data-shot="app-settings"><span lang="zh-CN">设置</span><span lang="en">Settings</span></button>
+      </div>
+      <div class="screen" id="shot" role="tabpanel" aria-labelledby="tab-overview">
+        <img id="shot-img" src="gen/app-overview.webp" width="1280" height="800" alt="桌面控制台截图" loading="lazy">
+      </div>
+      <ul class="shot-captions">
+        <li data-caption="app-overview"><span lang="zh-CN">总览：启停、在线人数、运行时长、CPU 和内存，背后是 WebGL2 现算的方块世界。</span><span lang="en">Overview: start and stop, players online, uptime, CPU and memory, over a block world rendered live with WebGL2.</span></li>
+        <li data-caption="app-console" hidden><span lang="zh-CN">控制台：近 60 秒的 CPU、内存曲线，按级别筛日志，命令补全和历史。</span><span lang="en">Console: the last 60 seconds of CPU and memory, logs filtered by level, command completion and history.</span></li>
+        <li data-caption="app-settings" hidden><span lang="zh-CN">设置：官方设置和 Bamboo 的优化项分开列，每项写明用途和默认值。</span><span lang="en">Settings: vanilla settings and Bamboo's own options listed apart, each with its purpose and default.</span></li>
+      </ul>
+      <p class="fine" lang="zh-CN">截图来自浏览器预览，数据由开发用的假后端生成。界面是中文的；贴图、图标、字标和头像都是代码里画的，没有用游戏素材。</p>
+      <p class="fine" lang="en">Screenshots come from the browser preview with the development mock backend. The UI is in Chinese; textures, icons, the wordmark and avatars are all drawn in code, no game assets are used.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="compare">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/gear.svg" width="24" height="24" alt=""><span lang="zh-CN">取舍</span><span lang="en">Trade-offs</span></p>
+      <h2><span lang="zh-CN">和 Paper、Folia 比，长处和短处都写上</span><span lang="en">Against Paper and Folia, strengths and weaknesses</span></h2>
+    </header>
+    <div class="table-wrap panel reveal">
+      <table class="compare">
+        <thead>
+          <tr><th scope="col"></th><th scope="col" class="c-bamboo">Bamboo</th><th scope="col" class="c-paper">Paper</th><th scope="col" class="c-folia">Folia</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><span lang="zh-CN">实现</span><span lang="en">Implementation</span></th>
+            <td><span lang="zh-CN">Rust 从零写，不含官方代码</span><span lang="en">Rust from scratch, no vanilla code</span></td>
+            <td><span lang="zh-CN">Java，在官方服务端上打补丁</span><span lang="en">Java, patches on the vanilla server</span></td>
+            <td><span lang="zh-CN">Paper 的分支</span><span lang="en">A fork of Paper</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">内存管理</span><span lang="en">Memory management</span></th>
+            <td><span lang="zh-CN">没有 GC</span><span lang="en">No GC</span></td>
+            <td><span lang="zh-CN">JVM 垃圾回收</span><span lang="en">JVM garbage collection</span></td>
+            <td><span lang="zh-CN">JVM 垃圾回收</span><span lang="en">JVM garbage collection</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">刻的并行</span><span lang="en">Parallel ticking</span></th>
+            <td><span lang="zh-CN">按岛并行，岛内实体再并行；玩家扎堆时实体仍然并行</span><span lang="en">Islands in parallel, entities in parallel inside; entities stay parallel when players crowd together</span></td>
+            <td><span lang="zh-CN">一个主线程推进所有世界</span><span lang="en">One main thread ticks every world</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#0-结论">1</a></td>
+            <td><span lang="zh-CN">按区域并行；玩家挤在一起只有一个区域、一个线程，推荐 16 核以上</span><span lang="en">Regions in parallel; players crowded together are one region on one thread; 16+ cores recommended</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#29-已知限制和不兼容">2</a><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#36-目标硬件和用户">3</a></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">和官方的一致性</span><span lang="en">Agreement with vanilla</span></th>
+            <td><span lang="zh-CN">85 个对拍子命令进程内比对官方代码，有意的差异逐条记录</span><span lang="en">85 oracle subcommands compare against vanilla code in-process; deliberate differences are listed one by one</span></td>
+            <td><span lang="zh-CN">有自己的改动，例如在刻之间处理数据包</span><span lang="en">Has its own changes, such as handling packets between ticks</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#31-基线vanilla-263-的-tick-v">4</a></td>
+            <td><span lang="zh-CN">改动较多：命令方块不执行、数据包函数不 tick、<code>/tick</code> 不工作、区域之间没有公共时钟</span><span lang="en">Changes more: command blocks do nothing, datapack functions don't tick, <code>/tick</code> doesn't work, regions share no clock</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#3-folia-改变了哪些-vanilla-行为-事实">5</a></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></th>
+            <td class="weak"><span lang="zh-CN">原生 C ABI 和 WASM 沙箱；<b>不兼容 Bukkit / Paper 插件</b></span><span lang="en">Native C ABI and WASM sandbox; <b>not compatible with Bukkit / Paper plugins</b></span></td>
+            <td><span lang="zh-CN">Bukkit / Paper 插件，大多数公开插件面向它</span><span lang="en">Bukkit / Paper plugins, which most public plugins target</span></td>
+            <td><span lang="zh-CN">插件要专门适配并声明支持，Paper 插件大多不能直接用</span><span lang="en">Plugins must be adapted and declare support; most Paper plugins don't work as is</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#29-已知限制和不兼容">2</a></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">功能完整度</span><span lang="en">Completeness</span></th>
+            <td class="weak"><span lang="zh-CN"><b>还不完整</b>：生物、战斗、数据包等还有 157 项已知缺口</span><span lang="en"><b>Not complete</b>: 157 known gaps remain in mobs, combat, datapacks and more</span><a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/known-limitations.md#按归属统计">6</a></td>
+            <td><span lang="zh-CN">官方的全部功能</span><span lang="en">All vanilla features</span></td>
+            <td><span lang="zh-CN">官方功能减去它禁用的部分</span><span lang="en">Vanilla minus what it disables</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">生态和成熟度</span><span lang="en">Ecosystem and maturity</span></th>
+            <td class="weak"><span lang="zh-CN">个人项目，用户和插件都很少</span><span lang="en">A personal project with few users and plugins</span></td>
+            <td><span lang="zh-CN">成熟，生态最大</span><span lang="en">Mature, the largest ecosystem</span></td>
+            <td><span lang="zh-CN">面向玩家多且分散的大服</span><span lang="en">For large servers with many spread-out players</span></td>
+          </tr>
+          <tr>
+            <th scope="row"><span lang="zh-CN">许可证</span><span lang="en">License</span></th>
+            <td>AGPL-3.0-only</td>
+            <td>GPLv3<a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#4-许可证">7</a></td>
+            <td>GPLv3<a class="ref" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md#4-许可证">7</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="section-foot reveal" lang="zh-CN">Bamboo 适合想把多核用起来、又在意原版行为、愿意自己写插件的人；要现成插件生态，Paper 仍是更稳的选择。角标链到仓库里的 Folia 调研和已知限制。</p>
+    <p class="section-foot reveal" lang="en">Bamboo suits people who want to use many cores, care about vanilla behaviour and are willing to write their own plugins; for a ready-made plugin ecosystem, Paper remains the safer choice. Superscripts link to the Folia study and the known limitations in the repository.</p>
+  </div>
+</section>
+
+<section class="section" id="start">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/sapling.svg" width="24" height="24" alt=""><span lang="zh-CN">快速开始</span><span lang="en">Quick start</span></p>
+      <h2><span lang="zh-CN">种下第一根竹子</span><span lang="en">Plant the first bamboo</span></h2>
+      <p class="lead" lang="zh-CN">目前从源码构建，需要 Rust 1.96 或更新版本。</p>
+      <p class="lead" lang="en">Build from source for now; Rust 1.96 or newer is required.</p>
+    </header>
+    <ol class="steps">
+      <li class="panel step reveal">
+        <h3><span class="step-no">1</span><span lang="zh-CN">构建并启动服务端</span><span lang="en">Build and start the server</span></h3>
+        <div class="code">
+          <button class="btn btn-small copy" type="button" data-copy="code-server"><span lang="zh-CN">复制</span><span lang="en">Copy</span></button>
+<pre id="code-server"><code>git clone https://github.com/WJZ-P/Bamboo.git
+cd Bamboo
+cargo dist-server
+mkdir -p server &amp;&amp; cd server
+../target/dist/bamboo</code></pre>
+        </div>
+        <p lang="zh-CN"><code>cargo dist-server</code> 用正式发行配置，产物是 <code>target/dist/bamboo</code>；当前目录就是服务器目录。日常开发用 <code>cargo run --release --bin bamboo</code> 编得更快。</p>
+        <p lang="en"><code>cargo dist-server</code> uses the release profile for distribution and writes <code>target/dist/bamboo</code>; the current directory is the server directory. For everyday development, <code>cargo run --release --bin bamboo</code> builds faster.</p>
+      </li>
+      <li class="panel step reveal">
+        <h3><span class="step-no">2</span><span lang="zh-CN">进游戏</span><span lang="en">Join the game</span></h3>
+        <p lang="zh-CN">第一次启动会写出 <code>server.properties</code>（官方的键和默认值）和 <code>bamboo.toml</code>（Bamboo 自己的项）。想用离线账号在本机试玩，把 <code>online-mode</code> 改成 <code>false</code> 再重启，然后用 Java 版 26.3 客户端连 <code>127.0.0.1:25565</code>。</p>
+        <p lang="en">The first start writes <code>server.properties</code> (vanilla keys and defaults) and <code>bamboo.toml</code> (Bamboo's own options). To try it locally with an offline account, set <code>online-mode</code> to <code>false</code>, restart, and connect a Java Edition 26.3 client to <code>127.0.0.1:25565</code>.</p>
+      </li>
+      <li class="panel step reveal">
+        <h3><span class="step-no">3</span><span lang="zh-CN">桌面控制台（可选）</span><span lang="en">Desktop console (optional)</span></h3>
+        <div class="code">
+          <button class="btn btn-small copy" type="button" data-copy="code-app"><span lang="zh-CN">复制</span><span lang="en">Copy</span></button>
+<pre id="code-app"><code>cd apps/desktop
+pnpm install
+pnpm start</code></pre>
+        </div>
+        <p lang="zh-CN">需要 Node.js 和 pnpm。运行参数、打包和日志见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/running.md">running.md</a>，每一项配置见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/configuration.md">configuration.md</a>。</p>
+        <p lang="en">Needs Node.js and pnpm. Running, packaging and logs: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/running.md">running.md</a>; every config item: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/configuration.md">configuration.md</a>.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="section" id="docs">
+  <div class="wrap">
+    <header class="section-head reveal">
+      <p class="eyebrow"><img src="gen/icons/scroll.svg" width="24" height="24" alt=""><span lang="zh-CN">文档</span><span lang="en">Documentation</span></p>
+      <h2><span lang="zh-CN">想知道细节，都在仓库里</span><span lang="en">The details live in the repository</span></h2>
+      <p class="lead" lang="en">Most documentation is in Chinese.</p>
+    </header>
+    <ul class="doc-grid">
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/README.md"><b><span lang="zh-CN">文档索引</span><span lang="en">Index</span></b><span lang="zh-CN">全部文档的目录</span><span lang="en">Every document in one list</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/running.md"><b><span lang="zh-CN">运行和日志</span><span lang="en">Running and logs</span></b><span lang="zh-CN">构建、运行、桌面控制台、日志</span><span lang="en">Building, running, the desktop console, logs</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/configuration.md"><b><span lang="zh-CN">配置</span><span lang="en">Configuration</span></b><span lang="zh-CN">两份配置文件的每一项</span><span lang="en">Every item of both config files</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/features.md"><b><span lang="zh-CN">功能详解</span><span lang="en">Features</span></b><span lang="zh-CN">逐项功能和对拍方法</span><span lang="en">Feature by feature with how each is checked</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/known-limitations.md"><b><span lang="zh-CN">已知限制</span><span lang="en">Known limitations</span></b><span lang="zh-CN">还没做完的，逐项核对</span><span lang="en">What is still missing, item by item</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/design.md"><b><span lang="zh-CN">设计</span><span lang="en">Design</span></b><span lang="zh-CN">服务端设计和线程模型</span><span lang="en">Server design and threading model</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/performance-optimizations.md"><b><span lang="zh-CN">性能优化</span><span lang="en">Optimizations</span></b><span lang="zh-CN">做过的优化和数字</span><span lang="en">Optimizations with numbers</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/plugin-guide.md"><b><span lang="zh-CN">插件教程</span><span lang="en">Plugin guide</span></b><span lang="zh-CN">从模板写第一个插件</span><span lang="en">Your first plugin from the template</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/plugin-api.md"><b><span lang="zh-CN">插件接口</span><span lang="en">Plugin API</span></b><span lang="zh-CN">原生和 WASM 接口说明</span><span lang="en">Native and WASM API reference</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/saves.md"><b><span lang="zh-CN">存档</span><span lang="en">Saves</span></b><span lang="zh-CN">存档格式和兼容边界</span><span lang="en">Save format and compatibility</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/folia.md"><b><span lang="zh-CN">Folia 调研</span><span lang="en">The Folia study</span></b><span lang="zh-CN">Folia 怎么做、和 Bamboo 的区别</span><span lang="en">How Folia works and how Bamboo differs</span></a></li>
+      <li class="reveal"><a class="doc" href="https://github.com/WJZ-P/Bamboo/blob/main/docs/upgrading.md"><b><span lang="zh-CN">升级和对拍</span><span lang="en">Upgrading and oracles</span></b><span lang="zh-CN">升级游戏版本、各对拍命令</span><span lang="en">Upgrading the game version, every oracle command</span></a></li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer class="footer">
+  <div class="night" aria-hidden="true"></div>
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <img src="gen/logo.svg" width="48" height="48" alt="">
+      <div>
+        <p class="footer-name">BAMBOO</p>
+        <p><span lang="zh-CN">用 Rust 从零写的 Minecraft Java 26.3 服务端</span><span lang="en">A Minecraft Java 26.3 server written from scratch in Rust</span></p>
+      </div>
+      <a class="btn btn-primary" href="https://github.com/WJZ-P/Bamboo">GitHub</a>
+    </div>
+    <div class="footer-text">
+      <p lang="zh-CN">代码使用 <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a> 许可。网页的像素字体是 <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a> 的子集，许可证见 <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>。首屏和这里的风景由桌面控制台的背景渲染器画出。</p>
+      <p lang="en">The code is licensed under <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a>. The pixel font on this page is a subset of <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a>; licenses are in <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>. The landscapes at the top and here are drawn by the desktop console's backdrop renderer.</p>
+      <p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

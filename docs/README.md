@@ -2,6 +2,20 @@
 
 目标版本只有一个：Minecraft Java 26.3，协议 777，`DataVersion` 5023。
 
+## 使用说明
+
+从原来的 README 挪过来的详细说明，原文保留。
+
+| 文件 | 内容 |
+|---|---|
+| [running.md](running.md) | 构建和运行、缺省的性能取舍、桌面控制台、日志和崩溃报告 |
+| [saves.md](saves.md) | 存档格式、能恢复的字段、兼容边界和已知限制 |
+| [features.md](features.md) | 现在能玩什么：逐项功能、对拍方法和已知限制 |
+| [architecture.md](architecture.md) | crate 划分、依赖方向、线程模型简述 |
+| [upgrading.md](upgrading.md) | 升级游戏版本、重新生成版本数据、各对拍命令的用法 |
+| [plugin-guide.md](plugin-guide.md) | 插件作者入门：模板、测试、打包、WASM 组件插件 |
+| [plugin-api.md](plugin-api.md) | 原生插件 C ABI 1.2 和 WASM 组件插件的接口说明 |
+
 ## 总约定
 
 | 文件 | 内容 |
@@ -40,6 +54,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| `benchmarks.md` | 和 Paper、Folia 的同机实测：测试环境和开箱线程数、怎么量的、每个场景的结果、线程对齐的补充对比、可比性限制、复现方法；数据在 `bench/` |
 | `profiling.md` | tick 剖析器各项的含义、假玩家压测工具与 `run-baseline.sh` 的用法、第一份基线数据 |
 | `performance-optimizations.md` | 做过的性能优化：光照段状态重算、Director 记账、读方块热路径、计划刻冻结、实体并行、tick 节拍。每项写原来慢在哪、换成了什么、为什么快、怎么复现，以及测量方法和还没做的 |
 | `redstone-cache-experiment.md` | 红石机器缓存命中率实验：录制方法、近似及其影响方向、八台机器的三种键的命中率 / 可省耗时 / 记录数增长与内存、乐观口径的时间修正、对照设计稿 9.4 的预测、结论 |

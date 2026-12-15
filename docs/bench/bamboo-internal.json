@@ -1,0 +1,120 @@
+{
+  "about_zh": "Bamboo 自己的优化前后对照。只收录仓库文档里写明的实测数字，每项都带出处；没有和其他服务端比较。倍数是文档写的倍数，文档没写倍数的按前后两个数相除。",
+  "about_en": "Before/after measurements of Bamboo's own optimizations. Only numbers written down in the repository's docs, each with its source; no other server is involved. Speedups are the ones the docs state, or the ratio of the two numbers when the docs state none.",
+  "conditions_zh": "release 构建，同一台 Apple M4 Pro（10 个性能核加 4 个能效核），改前和改后在同一时间段交替测量。",
+  "conditions_en": "Release builds on one Apple M4 Pro (10 performance + 4 efficiency cores); before and after measured alternately in the same time window.",
+  "conditions_source": "docs/performance-optimizations.md",
+  "items": [
+    {
+      "id": "save-stall",
+      "title_zh": "save-all 时世界线程卡顿",
+      "title_en": "World-thread stall during save-all",
+      "before": "1296 ms",
+      "after": "37 ms",
+      "speedup": 33,
+      "speedup_text": "~33×",
+      "detail_zh": "整服两轮：1296 → 37 ms、1364 → 43 ms",
+      "detail_en": "Whole server, two rounds: 1296 → 37 ms, 1364 → 43 ms",
+      "source": "docs/performance-optimizations.md#49-已有大存档的读写读档少扫几遍落盘少刷几次盘换-zlib-后端2026-12-04分支-perf-large-save"
+    },
+    {
+      "id": "furnaces",
+      "title_zh": "400 台正在烧的熔炉",
+      "title_en": "400 burning furnaces",
+      "before": "74.8 µs",
+      "after": "4.8 µs",
+      "speedup": 15.2,
+      "speedup_text": "15.2–16.6×",
+      "detail_zh": "方块实体阶段每刻 74.8–81.9 → 4.8–5.0 µs，按事件休眠",
+      "detail_en": "Block-entity phase per tick 74.8–81.9 → 4.8–5.0 µs; sleep until an event",
+      "source": "docs/performance-optimizations.md#7g-会动的方块实体按事件休眠400-台熔炉-748819-µs--4850-µs--刻"
+    },
+    {
+      "id": "pathfinding",
+      "title_zh": "生物寻路：平地追逐",
+      "title_en": "Mob pathfinding: chase on flat ground",
+      "before": "70.3 ms",
+      "after": "8.0 ms",
+      "speedup": 9,
+      "speedup_text": "9–13×",
+      "detail_zh": "path_bench 单次搜索最小值 70.3–101.6 → 7.9–8.0 ms，按格缓存",
+      "detail_en": "path_bench, fastest single search 70.3–101.6 → 7.9–8.0 ms; per-cell cache",
+      "source": "docs/performance-optimizations.md#47-生物热路径寻路缓存推挤查询并行发布掉落物合并寻邻2026-12-04分支-perf-mobs"
+    },
+    {
+      "id": "surface-carvers",
+      "title_zh": "新区块地表和雕刻器",
+      "title_en": "Surface rules and carvers per chunk",
+      "before": "121.85 ms",
+      "after": "17.47 ms",
+      "speedup": 7.0,
+      "speedup_text": "7.0×",
+      "detail_zh": "一个区块跑到 CARVERS：121.85 → 17.47 ms，结果逐位不变",
+      "detail_en": "One chunk through CARVERS: 121.85 → 17.47 ms, bit-identical output",
+      "source": "docs/performance-optimizations.md#10-地表和雕刻器122-ms--17-ms--区块"
+    },
+    {
+      "id": "contention-tps",
+      "title_zh": "CPU 被抢满时单人跑图",
+      "title_en": "Exploring while the CPU is saturated",
+      "before": "~4 TPS",
+      "after": "20 TPS",
+      "speedup": 5,
+      "speedup_text": "~5×",
+      "detail_zh": "同机 14 个死循环抢 CPU，约 110 秒跑的刻数 404–484 → 2194–2217",
+      "detail_en": "14 busy loops on the same machine; ticks in ~110 s: 404–484 → 2194–2217",
+      "source": "docs/performance-optimizations.md#59-单人跑图的-cant-keep-up刻里的活不重是每刻要等的线程排不上2026-12-06分支-explore-lag"
+    },
+    {
+      "id": "plugin-entity-events",
+      "title_zh": "插件监听实体受伤和死亡",
+      "title_en": "Plugin listening to entity hurt and death",
+      "before": "7.18 ms",
+      "after": "1.62 ms",
+      "speedup": 4.4,
+      "speedup_text": "4.4×",
+      "detail_zh": "单岛牛群，实体阶段 p50；不装插件是 1.61 ms",
+      "detail_en": "Single-island cow herd, entity phase p50; 1.61 ms with no plugin",
+      "source": "docs/plugin-api.md#生产实现的交替测量"
+    },
+    {
+      "id": "explore-chunks",
+      "title_zh": "20 人飞行跑新地图收区块",
+      "title_en": "20 players flying into new terrain",
+      "before": "186.7 /s",
+      "after": "568.0 /s",
+      "speedup": 2.5,
+      "speedup_text": "2.5–3.0×",
+      "detail_zh": "客户端每秒收到的区块包，两对交替：186.7 → 568.0、294.4 → 732.1",
+      "detail_en": "Chunk packets received per second, two pairs: 186.7 → 568.0, 294.4 → 732.1",
+      "source": "docs/performance-optimizations.md#48-新地图探索生成流水线拆开计分和逐项优化2026-12-04分支-perf-worldgen"
+    },
+    {
+      "id": "terrain-cache-rss",
+      "title_zh": "8 线程生成地形的内存峰值",
+      "title_en": "Peak memory generating terrain on 8 threads",
+      "before": "4882 MB",
+      "after": "2042 MB",
+      "speedup": 2.4,
+      "speedup_text": "2.4×",
+      "detail_zh": "地形缓存改成全进程共用一份、按字节封顶，进程 RSS 峰值",
+      "detail_en": "One process-wide terrain cache with a byte cap; peak process RSS",
+      "source": "docs/performance-optimizations.md#14-地形缓存改成全进程共用一份按字节封顶8-线程-rss-4882--2042-mb"
+    }
+  ],
+  "plugin": {
+    "title_zh": "插件监听实体事件的开销",
+    "title_en": "Cost of a plugin listening to entity events",
+    "metric_zh": "实体阶段 p50（毫秒，越低越好）",
+    "metric_en": "Entity phase p50 (ms, lower is better)",
+    "detail_zh": "单岛牛群，7 条岛线程、7 条实体线程，预热 80 刻、采样 300 刻，A/B/A/B 交替取平均。",
+    "detail_en": "Single-island cow herd, 7 island and 7 entity threads, 80 warm-up and 300 sampled ticks, A/B/A/B alternation averaged.",
+    "source": "docs/plugin-api.md#生产实现的交替测量",
+    "bars": [
+      { "id": "none", "label_zh": "不装插件", "label_en": "No plugin", "value": 1.61375, "kind": "baseline" },
+      { "id": "noop", "label_zh": "装了插件，不监听实体事件", "label_en": "Plugin not listening", "value": 1.65725, "kind": "baseline" },
+      { "id": "exact", "label_zh": "监听受伤和死亡：原来切回精确驱动", "label_en": "Listening, old: falls back to exact driver", "value": 7.18445, "kind": "before" },
+      { "id": "verdict", "label_zh": "监听受伤和死亡：同步裁决", "label_en": "Listening, now: synchronous verdicts", "value": 1.62385, "kind": "after" }
+    ]
+  }
+}

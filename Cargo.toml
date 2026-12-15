@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/desktop/src-tauri", "tools/*"]
+# 同机实测的驱动脚本是 Python，不是 crate。 / The benchmark driver is Python, not a crate.
+exclude = ["tools/bench-vs"]
 # 默认只编译服务端，桌面端的 WebView 依赖要显式用 -p 选中。
 default-members = ["crates/*"]
 

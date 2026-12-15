@@ -14,6 +14,28 @@ pub struct Second {
     pub chunks_in: u64,
     pub bytes_out: u64,
     pub packets_out: u64,
+    /// 这一秒里收到、并且同一连接上之前已经收到过一个的 `set_time` 个数。
+    ///
+    /// `set_time` packets received this second that had an earlier one on
+    /// the same connection.
+    pub set_times: u64,
+    /// 上面这些 `set_time` 和各自前一个的到达间隔之和（微秒）。
+    ///
+    /// Sum of their arrival intervals from the previous one (microseconds).
+    pub set_time_us: u64,
+    /// 上面这些 `set_time` 和各自前一个的 `gameTime` 差之和。
+    ///
+    /// Sum of their `gameTime` differences from the previous one.
+    pub game_ticks: u64,
+    /// 这一秒里发出移动包的客户端刻数。
+    ///
+    /// Client ticks this second that sent a move.
+    pub moves: u64,
+    /// 这一秒里因为脚下区块还没收到而原地等着的客户端刻数（只在打开 `--wait-for-chunks` 时有）。
+    ///
+    /// Client ticks this second spent standing still because the chunk underfoot
+    /// had not arrived (only with `--wait-for-chunks`).
+    pub chunk_waits: u64,
 }
 
 /// 一次掉线。
@@ -22,6 +44,33 @@ pub struct Drop {
     pub bot: usize,
     pub at: Duration,
     pub reason: String,
+}
+
+/// 一次 `set_time` 间隔：哪名假玩家、到达时刻（从运行开始算）、间隔和 `gameTime` 差。
+///
+/// One `set_time` interval: which bot, arrival time since the run started,
+/// the interval and the `gameTime` difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickSample {
+    pub bot: usize,
+    pub at: Duration,
+    pub interval: Duration,
+    pub game_ticks: i64,
+}
+
+/// 只统计 `[from, to)` 这段时间（从运行开始算）里的样本。
+///
+/// Only samples inside `[from, to)` (since the run started) are counted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub from: Duration,
+    pub to: Duration,
+}
+
+impl Window {
+    fn contains(&self, at: Duration) -> bool {
+        at >= self.from && at < self.to
+    }
 }
 
 /// 全体假玩家的共享统计。锁只在一秒一次和连接结束时碰，热路径不拿锁。
@@ -38,6 +87,12 @@ struct Inner {
     seconds: BTreeMap<u64, Second>,
     rtt_ms: Vec<u64>,
     join_times: Vec<Duration>,
+    /// 带到达时刻的往返样本（微秒），给按窗口统计用。
+    rtt_timed: Vec<(Duration, u64)>,
+    /// 命令往返样本（微秒）和超时次数。
+    command_rtt: Vec<(Duration, u64)>,
+    command_timeouts: Vec<Duration>,
+    ticks: Vec<TickSample>,
 }
 
 /// 收集器的可克隆句柄。
@@ -77,12 +132,165 @@ impl Stats {
         slot.chunks_in += sample.chunks_in;
         slot.bytes_out += sample.bytes_out;
         slot.packets_out += sample.packets_out;
+        slot.set_times += sample.set_times;
+        slot.set_time_us += sample.set_time_us;
+        slot.game_ticks += sample.game_ticks;
+        slot.moves += sample.moves;
+        slot.chunk_waits += sample.chunk_waits;
     }
 
     /// 记一次心跳往返，单位毫秒。
     pub fn keep_alive_rtt(&self, millis: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         inner.rtt_ms.push(millis);
+    }
+
+    /// 记一次往返和它的到达时刻（从运行开始算），给按窗口统计用。
+    ///
+    /// Record a round trip with its arrival time since the run started, for
+    /// windowed statistics.
+    pub fn timed_rtt(&self, at: Duration, rtt: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.rtt_timed.push((at, rtt.as_micros() as u64));
+    }
+
+    /// 记一次命令往返（发出命令到收到约定的回执）。
+    ///
+    /// Record a command round trip (command sent to the agreed reply).
+    pub fn command_rtt(&self, at: Duration, rtt: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.command_rtt.push((at, rtt.as_micros() as u64));
+    }
+
+    /// 一条命令到下一次该发时还没等到回执。
+    ///
+    /// A command got no reply before the next one was due.
+    pub fn command_timeout(&self, at: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.command_timeouts.push(at);
+    }
+
+    /// 记一次 `set_time` 间隔。
+    ///
+    /// Record one `set_time` interval.
+    pub fn tick_sample(&self, sample: TickSample) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.ticks.push(sample);
+    }
+
+    /// 只看 `window` 里的样本：刻率（按包间隔和按 `gameTime` 两种）、每名假玩家刻率的分布、
+    /// 往返和命令往返的分位数、区块到达速率。
+    ///
+    /// Samples inside `window` only: tick rate (by packet interval and by
+    /// `gameTime`), the per-bot tick-rate distribution, round-trip and
+    /// command round-trip percentiles, and the chunk arrival rate.
+    pub fn window_report(&self, window: Window) -> serde_json::Value {
+        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let ticks: Vec<&TickSample> = inner
+            .ticks
+            .iter()
+            .filter(|sample| window.contains(sample.at))
+            .collect();
+        let total_secs: f64 = ticks.iter().map(|s| s.interval.as_secs_f64()).sum();
+        let total_game: i64 = ticks.iter().map(|s| s.game_ticks).sum();
+        let tps_packets = if total_secs > 0.0 {
+            20.0 * ticks.len() as f64 / total_secs
+        } else {
+            0.0
+        };
+        let tps_game = if total_secs > 0.0 {
+            total_game as f64 / total_secs
+        } else {
+            0.0
+        };
+        let mut per_bot: BTreeMap<usize, (u64, f64)> = BTreeMap::new();
+        for sample in &ticks {
+            let entry = per_bot.entry(sample.bot).or_default();
+            entry.0 += 1;
+            entry.1 += sample.interval.as_secs_f64();
+        }
+        let mut bot_tps: Vec<f64> = per_bot
+            .values()
+            .filter(|(_, secs)| *secs > 0.0)
+            .map(|(count, secs)| 20.0 * *count as f64 / secs)
+            .collect();
+        bot_tps.sort_by(f64::total_cmp);
+        let quantile = |values: &[f64], q: f64| -> f64 {
+            if values.is_empty() {
+                return 0.0;
+            }
+            let rank = ((values.len() as f64 * q).ceil() as usize).saturating_sub(1);
+            values[rank.min(values.len() - 1)]
+        };
+        let max_interval_ms = ticks
+            .iter()
+            .map(|s| s.interval.as_secs_f64() * 1000.0)
+            .fold(0.0, f64::max);
+        let micros = |samples: &[(Duration, u64)]| -> Vec<u64> {
+            let mut values: Vec<u64> = samples
+                .iter()
+                .filter(|(at, _)| window.contains(*at))
+                .map(|(_, us)| *us)
+                .collect();
+            values.sort_unstable();
+            values
+        };
+        let rtt = micros(&inner.rtt_timed);
+        let command = micros(&inner.command_rtt);
+        let ms = |values: &[u64], percent: usize| -> f64 {
+            if values.is_empty() {
+                return 0.0;
+            }
+            let rank = (values.len() * percent).div_ceil(100).saturating_sub(1);
+            values[rank.min(values.len() - 1)] as f64 / 1000.0
+        };
+        let timeouts = inner
+            .command_timeouts
+            .iter()
+            .filter(|at| window.contains(**at))
+            .count();
+        let first = window.from.as_secs();
+        let last = window.to.as_secs();
+        let seconds: Vec<&Second> = inner
+            .seconds
+            .range(first..last)
+            .map(|(_, second)| second)
+            .collect();
+        let chunks: u64 = seconds.iter().map(|s| s.chunks_in).sum();
+        let moves: u64 = seconds.iter().map(|s| s.moves).sum();
+        let waits: u64 = seconds.iter().map(|s| s.chunk_waits).sum();
+        let span = (last - first).max(1) as f64;
+        serde_json::json!({
+            "from_secs": window.from.as_secs_f64(),
+            "to_secs": window.to.as_secs_f64(),
+            "tps_packets": tps_packets,
+            "tps_game_time": tps_game,
+            "tick_intervals": ticks.len(),
+            "tick_interval_max_ms": max_interval_ms,
+            "bots_with_ticks": bot_tps.len(),
+            "bot_tps_min": bot_tps.first().copied().unwrap_or(0.0),
+            "bot_tps_p05": quantile(&bot_tps, 0.05),
+            "bot_tps_median": quantile(&bot_tps, 0.5),
+            "bot_tps_max": bot_tps.last().copied().unwrap_or(0.0),
+            "rtt_p50_ms": ms(&rtt, 50),
+            "rtt_p99_ms": ms(&rtt, 99),
+            "rtt_max_ms": ms(&rtt, 100),
+            "rtt_samples": rtt.len(),
+            "command_rtt_p50_ms": ms(&command, 50),
+            "command_rtt_p99_ms": ms(&command, 99),
+            "command_rtt_max_ms": ms(&command, 100),
+            "command_samples": command.len(),
+            "command_timeouts": timeouts,
+            "chunks": chunks,
+            "chunks_per_sec": chunks as f64 / span,
+            "moves": moves,
+            "chunk_waits": waits,
+            "chunk_wait_pct": if moves + waits == 0 {
+                0.0
+            } else {
+                100.0 * waits as f64 / (moves + waits) as f64
+            },
+        })
     }
 
     /// 打印人读的报告。基线脚本用 `--json` 再拿一份机器可读的结果。
@@ -211,6 +419,11 @@ impl Report {
                     "chunks_in": second.chunks_in,
                     "bytes_out": second.bytes_out,
                     "packets_out": second.packets_out,
+                    "set_times": second.set_times,
+                    "set_time_us": second.set_time_us,
+                    "game_ticks": second.game_ticks,
+                    "moves": second.moves,
+                    "chunk_waits": second.chunk_waits,
                 })
             })
             .collect();
@@ -325,5 +538,60 @@ mod tests {
         assert_eq!(json["connected"], 2);
         assert_eq!(json["mean_bytes_in"], 300.0);
         assert!(report.text().contains("dropped=1"));
+    }
+
+    #[test]
+    fn window_report_counts_only_samples_inside_the_window() {
+        let stats = Stats::shared();
+        let second = Duration::from_secs(1);
+        // 假玩家 0 每秒一个 `set_time`（20 TPS），假玩家 1 每两秒一个（10 TPS）。
+        // Bot 0 gets one `set_time` a second (20 TPS), bot 1 one every two (10 TPS).
+        for at in 1..=10_u64 {
+            stats.tick_sample(TickSample {
+                bot: 0,
+                at: Duration::from_secs(at),
+                interval: second,
+                game_ticks: 20,
+            });
+            if at % 2 == 0 {
+                stats.tick_sample(TickSample {
+                    bot: 1,
+                    at: Duration::from_secs(at),
+                    interval: 2 * second,
+                    game_ticks: 20,
+                });
+            }
+        }
+        stats.timed_rtt(Duration::from_secs(3), Duration::from_micros(500));
+        stats.timed_rtt(Duration::from_secs(30), Duration::from_millis(900));
+        stats.command_rtt(Duration::from_secs(5), Duration::from_millis(40));
+        stats.command_timeout(Duration::from_secs(6));
+        stats.second(
+            4,
+            Second {
+                chunks_in: 30,
+                moves: 15,
+                chunk_waits: 5,
+                ..Second::default()
+            },
+        );
+        let window = stats.window_report(Window {
+            from: Duration::from_secs(2),
+            to: Duration::from_secs(8),
+        });
+        // 窗口 [2, 8)：假玩家 0 有 6 个样本共 6 秒，假玩家 1 有 3 个样本共 6 秒。
+        // Window [2, 8): bot 0 has 6 samples over 6 s, bot 1 has 3 over 6 s.
+        assert_eq!(window["tick_intervals"], 9);
+        assert_eq!(window["tps_packets"], 15.0);
+        assert_eq!(window["tps_game_time"], 15.0);
+        assert_eq!(window["bot_tps_min"], 10.0);
+        assert_eq!(window["bot_tps_max"], 20.0);
+        assert_eq!(window["rtt_samples"], 1);
+        assert_eq!(window["rtt_p99_ms"], 0.5);
+        assert_eq!(window["command_rtt_p50_ms"], 40.0);
+        assert_eq!(window["command_timeouts"], 1);
+        assert_eq!(window["chunks"], 30);
+        assert_eq!(window["chunks_per_sec"], 5.0);
+        assert_eq!(window["chunk_wait_pct"], 25.0);
     }
 }
