@@ -27,6 +27,15 @@ pub struct Second {
     ///
     /// Sum of their `gameTime` differences from the previous one.
     pub game_ticks: u64,
+    /// 这一秒里发出移动包的客户端刻数。
+    ///
+    /// Client ticks this second that sent a move.
+    pub moves: u64,
+    /// 这一秒里因为脚下区块还没收到而原地等着的客户端刻数（只在打开 `--wait-for-chunks` 时有）。
+    ///
+    /// Client ticks this second spent standing still because the chunk underfoot
+    /// had not arrived (only with `--wait-for-chunks`).
+    pub chunk_waits: u64,
 }
 
 /// 一次掉线。
@@ -126,6 +135,8 @@ impl Stats {
         slot.set_times += sample.set_times;
         slot.set_time_us += sample.set_time_us;
         slot.game_ticks += sample.game_ticks;
+        slot.moves += sample.moves;
+        slot.chunk_waits += sample.chunk_waits;
     }
 
     /// 记一次心跳往返，单位毫秒。
@@ -246,6 +257,8 @@ impl Stats {
             .map(|(_, second)| second)
             .collect();
         let chunks: u64 = seconds.iter().map(|s| s.chunks_in).sum();
+        let moves: u64 = seconds.iter().map(|s| s.moves).sum();
+        let waits: u64 = seconds.iter().map(|s| s.chunk_waits).sum();
         let span = (last - first).max(1) as f64;
         serde_json::json!({
             "from_secs": window.from.as_secs_f64(),
@@ -270,6 +283,13 @@ impl Stats {
             "command_timeouts": timeouts,
             "chunks": chunks,
             "chunks_per_sec": chunks as f64 / span,
+            "moves": moves,
+            "chunk_waits": waits,
+            "chunk_wait_pct": if moves + waits == 0 {
+                0.0
+            } else {
+                100.0 * waits as f64 / (moves + waits) as f64
+            },
         })
     }
 
@@ -402,6 +422,8 @@ impl Report {
                     "set_times": second.set_times,
                     "set_time_us": second.set_time_us,
                     "game_ticks": second.game_ticks,
+                    "moves": second.moves,
+                    "chunk_waits": second.chunk_waits,
                 })
             })
             .collect();
@@ -548,6 +570,8 @@ mod tests {
             4,
             Second {
                 chunks_in: 30,
+                moves: 15,
+                chunk_waits: 5,
                 ..Second::default()
             },
         );
@@ -568,5 +592,6 @@ mod tests {
         assert_eq!(window["command_timeouts"], 1);
         assert_eq!(window["chunks"], 30);
         assert_eq!(window["chunks_per_sec"], 5.0);
+        assert_eq!(window["chunk_wait_pct"], 25.0);
     }
 }

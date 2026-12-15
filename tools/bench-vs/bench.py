@@ -119,7 +119,16 @@ MOBS = ["minecraft:cow", "minecraft:sheep", "minecraft:pig", "minecraft:chicken"
 
 
 def spread(bots, duration):
-    """多人分散：每 4 人一处、地点之间隔 64 个区块，最后 60 秒是采样窗口。"""
+    """多人分散：每 4 人一处、地点之间隔 128 个区块，最后 60 秒是采样窗口。
+
+    隔 64 个区块时 Folia 把相邻地点并成一个区域（区段 16 个区块、空区段半径和合并半径
+    各 1 个区段，加上生成用的外圈刚好挨上），试跑里 13 处只有 1 个区域；128 个区块时
+    相邻两处之间空出 5 个区段，Folia 的区域和 Bamboo 的岛都各自独立。
+
+    Spread: 4 bots per spot, spots 128 chunks apart, the last 60 s sampled.
+    At 64 chunks Folia merged neighbouring spots into one region; at 128
+    both Folia regions and Bamboo islands stay separate.
+    """
     ramp = max(5, bots // 10)
     return {
         "kind": "bots",
@@ -128,7 +137,7 @@ def spread(bots, duration):
         "layout": "cluster",
         "ramp": ramp,
         "op_at": ramp + 3,
-        "spots": "64:4",
+        "spots": "128:4",
         "spot_at": ramp + 8,
         "probe": True,
         "duration": duration,
@@ -159,11 +168,18 @@ def entities(count):
 
 SCENARIOS = {
     "startup-idle": {"kind": "idle"},
+    # 跑图：20 人从出生点各朝一个方向以 33 格/秒（鞘翅加烟花）飞。脚下区块没到就原地等，
+    # 和原版客户端一样；不等的话机器人会一直飞进没生成的地方，服务端永远追不上，量出来的
+    # 是「追不上时丢掉多少」而不是送区块的速度。
+    # Exploration: 20 bots fly out from spawn in different directions at 33
+    # blocks/s (elytra and rockets) and, like the vanilla client, stand still
+    # while the chunk underfoot has not arrived.
     "explore-20": {
         "kind": "bots",
         "bots": 20,
         "pattern": "fly",
         "layout": "spread",
+        "wait_for_chunks": True,
         "ramp": 5,
         "duration": 75,
         "window": (15, 75),
@@ -176,15 +192,17 @@ SCENARIOS = {
 }
 
 # 开跑前整机 CPU 忙碌度（iostat 的 us+sy，5 秒平均）要低于这个百分比，否则等。
-# 14 核的机器上 15% 约是 2 个核在忙（桌面程序、别的后台）。
+# 14 核的机器上 20% 约是 2.8 个核；实测这台机器开着桌面程序（浏览器、聊天、窗口服务）
+# 什么都不跑时就有 10%–15%。
 # Before a run the whole-machine busy share (iostat us+sy over 5 s) must be
-# below this percentage; 15% is about two busy cores on a 14-core machine.
-BUSY_LIMIT = float(os.environ.get("BENCH_BUSY_LIMIT", "15"))
+# below this percentage; 20% is about 2.8 cores on a 14-core machine, and
+# this desktop idles at 10–15% with its usual apps open.
+BUSY_LIMIT = float(os.environ.get("BENCH_BUSY_LIMIT", "20"))
 LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "3600"))
 # 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均占了超过这个百分比，这一轮作废重跑。
 # A run is discarded and repeated when other processes (machine busy share
 # minus server and bots) averaged more than this percentage in the window.
-NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "8"))
+NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "20"))
 MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "4"))
 CORES = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1)
 
@@ -854,6 +872,8 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
                     "--spot-at", str(scenario["spot_at"])]
     if scenario.get("probe"):
         command += ["--probe-command", "seed", "--probe-token", SEED, "--probe-every", "5"]
+    if scenario.get("wait_for_chunks"):
+        command.append("--wait-for-chunks")
     if scenario.get("mobs"):
         script = run_dir / "summon.txt"
         summon_script(scenario["mobs"], script)
@@ -917,7 +937,7 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     if scenario.get("mobs"):
         counts = {}
         for line in after:
-            match = re.search(r"Test passed, count: (\d+)", line)
+            match = re.search(r"Test passed[.,] [Cc]ount: (\d+)", line)
             if match:
                 counts.setdefault("passed", []).append(int(match.group(1)))
         result["mob_counts"] = counts
@@ -1001,6 +1021,8 @@ BOT_METRICS = [
 EXPLORE_METRICS = [
     ("chunks_per_sec", "每秒送达区块", "Chunks delivered per second", "chunk/s", "higher",
      lambda r: r["client"]["chunks_per_sec"]),
+    ("chunk_wait", "等区块停在原地的时间占比", "Share of time stuck waiting for chunks", "%",
+     "lower", lambda r: r["client"]["chunk_wait_pct"]),
 ] + BOT_METRICS
 SPREAD_METRICS = BOT_METRICS + [
     ("rtt_p99", "网络层往返 p99（ping/pong）", "Network round trip p99 (ping/pong)", "ms",

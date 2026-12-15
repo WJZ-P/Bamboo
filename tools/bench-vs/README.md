@@ -39,8 +39,8 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
 ```
 
 - 三家顺序跑，从不并发；每轮把三家的先后顺序转一格。
-- 每次起服前用 `iostat` 量 5 秒整机忙碌度，高于 `BENCH_BUSY_LIMIT`（缺省 15%）就等。
-- 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均超过 `BENCH_NOISE_LIMIT`（缺省 8%）
+- 每次起服前用 `iostat` 量 5 秒整机忙碌度，高于 `BENCH_BUSY_LIMIT`（缺省 20%，约 2.8 个核；这台机器开着桌面程序时空闲就有 10%–15%）就等。
+- 采样窗口里「别的进程」（整机忙碌减去服务端和假玩家）平均超过 `BENCH_NOISE_LIMIT`（缺省 20%）
   的那一轮作废重跑，最多 `BENCH_MAX_ATTEMPTS`（缺省 4）次；作废的记在 `<结果目录>/rejected.jsonl`。
 - 每轮开始前删掉世界目录和 `ops.json`、`usercache.json`，结束后再删一次；`eula.txt`、配置文件、jar 不动。
 - `--resume` 跳过已经有 `result.json` 的轮次。

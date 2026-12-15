@@ -277,6 +277,13 @@ pub enum ServerPacket {
         x: i32,
         z: i32,
     },
+    /// `forget_level_chunk`：客户端该卸掉这个区块。
+    ///
+    /// `forget_level_chunk`: the client should drop this chunk.
+    ForgetLevelChunk {
+        x: i32,
+        z: i32,
+    },
     PlayerCombatKill,
     Disconnect(&'static str),
     /// `set_time`：服务端每 20 刻发一次（时钟表为空），进服和改时间时另发带时钟的。
@@ -406,6 +413,14 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
                     return ServerPacket::Other;
                 };
                 ServerPacket::LevelChunkWithLight { x, z }
+            }
+            play::clientbound::FORGET_LEVEL_CHUNK => {
+                // 线上是一个 long，低 32 位是 x，所以大端读出来 z 在前。
+                // One long on the wire with x in the low half, so z comes first.
+                let (Ok(z), Ok(x)) = (reader.i32(), reader.i32()) else {
+                    return ServerPacket::Other;
+                };
+                ServerPacket::ForgetLevelChunk { x, z }
             }
             play::clientbound::PLAYER_COMBAT_KILL => ServerPacket::PlayerCombatKill,
             play::clientbound::DISCONNECT => ServerPacket::Disconnect("disconnect"),
@@ -877,6 +892,17 @@ mod tests {
         let mut truncated = packet(play::clientbound::SET_TIME);
         truncated.push(1);
         assert_eq!(classify(State::Play, &truncated), ServerPacket::Other);
+    }
+
+    #[test]
+    fn forgotten_chunks_are_recognised() {
+        use mc_bamboo_protocol::packet::play::ForgetLevelChunk;
+
+        let forget = server_frame(&ForgetLevelChunk { x: -3, z: 5 });
+        assert_eq!(
+            classify(State::Play, frame_payload(&forget)),
+            ServerPacket::ForgetLevelChunk { x: -3, z: 5 }
+        );
     }
 
     #[test]

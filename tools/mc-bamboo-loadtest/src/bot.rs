@@ -4,7 +4,7 @@
 //! 200 名假玩家也只有一个 tokio 运行时，不会一名玩家一个线程。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -90,6 +90,11 @@ pub struct BotConfig {
     ///
     /// Send a list of commands at a fixed rate (for one bot, e.g. summoning mobs).
     pub script: Option<Script>,
+    /// 像原版客户端一样：脚下的区块还没收到就原地不动，收到再走（同机对比的跑图场景）。
+    ///
+    /// Like the vanilla client: stand still while the chunk underfoot has not
+    /// arrived and move on once it has (the cross-server exploration scenario).
+    pub wait_for_chunks: bool,
 }
 
 /// 假玩家要去的地点：`(x, z)`、先停在哪个高度、什么时候出发。
@@ -248,6 +253,9 @@ async fn run_inner(config: &BotConfig, until: Instant) -> Result<Outcome, Outcom
     connection.bot = *index;
     connection.token = config.probe.as_ref().map(|probe| probe.token.clone());
     connection.spot_chunk = config.spot.map(|spot| ChunkPos::containing(spot.x, spot.z));
+    if config.wait_for_chunks {
+        connection.loaded = Some(HashSet::new());
+    }
     let joined = tokio::time::timeout(JOIN_TIMEOUT, connection.join(&name))
         .await
         .map_err(|_| Outcome::JoinFailed("login timed out".to_owned()))??;
@@ -304,6 +312,10 @@ struct Connection {
     /// 命令往返：约定的回执字节串、在等的那一条是什么时候发的。
     token: Option<Arc<[u8]>>,
     awaiting_reply: Option<Instant>,
+    /// 手上有哪些区块（只在 `wait_for_chunks` 时记）。
+    ///
+    /// The chunks held (tracked only with `wait_for_chunks`).
+    loaded: Option<HashSet<ChunkPos>>,
 }
 
 impl Connection {
@@ -328,6 +340,7 @@ impl Connection {
             spot_chunk_seen: false,
             token: None,
             awaiting_reply: None,
+            loaded: None,
         }
     }
 
@@ -611,6 +624,20 @@ async fn play(
             if spot_phase != SpotPhase::Landed {
                 continue;
             }
+            if let Some(loaded) = &connection.loaded {
+                // 原版客户端在收到出生位置之前、脚下区块没到时都不走这一刻，也不发移动包。
+                // The vanilla client skips the tick, move included, before the
+                // spawn position and while the chunk underfoot has not arrived.
+                if connection.positions == 0 {
+                    continue;
+                }
+                let (x, _, z) = motion.position();
+                if !loaded.contains(&ChunkPos::containing(x, z)) {
+                    second.chunk_waits += 1;
+                    continue;
+                }
+            }
+            second.moves += 1;
             // 被服务端拉回之后从服务端给的位置继续走。
             let position = motion.step(CLIENT_TICK.as_secs_f64());
             if let Some(trace) = tracing {
@@ -774,6 +801,9 @@ async fn handle(
         }
         ServerPacket::Respawn(dim) => {
             connection.arrival = Some(Arrival::WaitingForPosition(dim));
+            if let Some(loaded) = &mut connection.loaded {
+                loaded.clear();
+            }
             if dim == DimId::Nether
                 && let Some(probe) = &mut connection.portal
             {
@@ -817,6 +847,9 @@ async fn handle(
         }
         ServerPacket::LevelChunkWithLight { x, z } => {
             second.chunks_in += 1;
+            if let Some(loaded) = &mut connection.loaded {
+                loaded.insert(ChunkPos::new(x, z));
+            }
             if connection.spot_chunk == Some(ChunkPos::new(x, z)) {
                 connection.spot_chunk_seen = true;
             }
@@ -889,6 +922,11 @@ async fn handle(
                 }
             }
             connection.last_set_time = Some((now, game_time));
+        }
+        ServerPacket::ForgetLevelChunk { x, z } => {
+            if let Some(loaded) = &mut connection.loaded {
+                loaded.remove(&ChunkPos::new(x, z));
+            }
         }
         ServerPacket::SystemChat => {
             if let (Some(token), Some(sent)) = (&connection.token, connection.awaiting_reply)

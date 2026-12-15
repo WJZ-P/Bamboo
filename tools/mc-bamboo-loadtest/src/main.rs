@@ -23,7 +23,7 @@
 //! 同机对比（`tools/bench-vs/`）另外用到的客户端选项，缺省都不打开、不改原有行为：
 //! `--client-view-distance`、`--spots <区块间距>:<每处人数>`（`--spot-y`、`--spot-at`）、
 //! `--probe-command` / `--probe-token` / `--probe-every`、`--script <文件>`（`--script-rate`、
-//! `--script-at`）、`--window <起>,<止>`。
+//! `--script-at`）、`--window <起>,<止>`、`--wait-for-chunks`（脚下区块没到就原地等，和原版客户端一样）。
 //!
 //! `serve` 和假玩家是脚本里两个独立的进程，不共用一个 tokio 运行时。
 
@@ -89,6 +89,7 @@ Client options
   --spots <spacing chunks>:<bots per spot>  --spot-y <y>  --spot-at <seconds>
   --probe-command <command>  --probe-token <text>  --probe-every <seconds>
   --script <file>  --script-rate <commands/s>  --script-at <seconds>
+  --wait-for-chunks
 
 Server options
   --max-players <count>  --view-distance <chunks>  --world-dir <path>
@@ -542,6 +543,7 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Err("--script-rate must be a positive number".into());
     }
     let script_at = seconds_option(args, "--script-at", 5.0)?;
+    let wait_for_chunks = args.iter().any(|arg| arg == "--wait-for-chunks");
 
     let duration = Duration::from_secs_f64(duration);
     let ramp = Duration::from_secs_f64(ramp);
@@ -604,6 +606,7 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
                     })
                 })
                 .flatten(),
+            wait_for_chunks,
         };
         tasks.spawn(async move {
             if !delay.is_zero() {
