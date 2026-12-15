@@ -1041,6 +1041,94 @@ TITLES = {
     "entities-3000": ("出生点附近 3000 只家畜", "3000 farm animals near spawn"),
 }
 
+# 各场景的做法和要留意的地方，进 results.json 的 notes_zh / notes_en。结论另写在
+# docs/benchmarks.md，这里只写方法。
+# How each scenario is run and what to keep in mind, for notes_zh / notes_en
+# in results.json. Conclusions live in docs/benchmarks.md; this is method only.
+NOTES = {
+    "startup-idle": (
+        "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；"
+        "Java 两家还包括 JVM 启动和 10 GB 堆的预触（AlwaysPreTouch）。内存是 macOS 的物理占用"
+        "（phys_footprint，算上被系统压缩的页）：JVM 预触过的堆闲着会被压缩，RSS 会很小，"
+        "不能拿来比。空载是探针断开后的 60 秒；之后三家都按官方缺省 pause-when-empty-seconds=60 "
+        "暂停 tick，再量 60 秒。",
+        "Cold start: from launching on a deleted world until a probe client "
+        "receives its spawn position, spawn area generation included; for the "
+        "Java servers this also covers JVM start-up and pre-touching the 10 GB "
+        "heap (AlwaysPreTouch). Memory is the macOS physical footprint "
+        "(phys_footprint, compressed pages included): an idle pre-touched JVM "
+        "heap gets compressed and its RSS looks tiny, so RSS is not comparable. "
+        "Idle is the 60 s after the probe leaves; then all three pause ticking "
+        "per the default pause-when-empty-seconds=60 and another 60 s is measured.",
+    ),
+    "explore-20": (
+        "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。"
+        "和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。"
+        "Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），"
+        "Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块"
+        "来自缺省线程数，看 CPU 一栏。",
+        "20 bots fly out from spawn in different directions at 33 blocks/s "
+        "(about elytra with rockets), view distance 10. Like the vanilla "
+        "client they stand still while the chunk underfoot has not arrived. "
+        "Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk "
+        "worker threads (log: Paper is using 3 worker threads) while Bamboo's "
+        "chunk pool uses logical cores minus one (13 here), so much of the "
+        "throughput gap is default thread counts; see the CPU row.",
+    ),
+    "spread": (
+        "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 "
+        "y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是"
+        "每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域"
+        "的线程）；网络层往返是 ping/pong，Paper / Folia 在网络线程直接回，不经过 tick。"
+        "Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target "
+        "thread(s)），所有区域轮流用这一个线程。",
+        "Bots stand in groups of 4, spots 128 chunks apart on a spiral that "
+        "skips spawn; each one /tp's to y=200, hovers until the centre chunk "
+        "arrives, drops to the ground and walks within an 8-block radius. The "
+        "last 60 s are sampled. Command round trip: every bot sends /seed "
+        "every 5 s and waits for the reply, which goes through the tick thread "
+        "(Folia: the owning region's thread). Network round trip is ping/pong, "
+        "answered on the network thread by Paper and Folia. Out of the box "
+        "Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 "
+        "target thread(s)), shared by all regions.",
+    ),
+    "entities": (
+        "一名站在出生点的假玩家（创造模式、已 op）用 execute … positioned over "
+        "motion_blocking_no_leaves run summon，每秒 100 条，在周围 48×48 格里召唤牛、羊、猪、鸡"
+        "各四分之一；召唤完等 20 秒再采样 60 秒。三家都实现了这四种动物的 AI。窗口末尾用 "
+        "execute if entity 数一次每种动物，见原始数据的 mob_counts（普通难度，会有自然刷新的"
+        "生物，所以略多于召唤数）。",
+        "One bot standing at spawn (creative, op) summons cows, sheep, pigs and "
+        "chickens in equal shares on a grid within 48×48 blocks, using execute "
+        "... positioned over motion_blocking_no_leaves run summon at 100 "
+        "commands/s; 20 s after the last one, 60 s are sampled. All three "
+        "implement these animals' AI. At the end of the window each kind is "
+        "counted with execute if entity (mob_counts in the raw data; natural "
+        "spawning on normal difficulty adds a few).",
+    ),
+}
+for _id in list(SCENARIOS):
+    for _prefix in ("spread", "entities"):
+        if _id.startswith(_prefix + "-"):
+            NOTES[_id] = NOTES[_prefix]
+
+# results.json 顶层的「怎么量的」。
+# The "how it was measured" block at the top of results.json.
+METHOD = {
+    "server_properties": PROPERTIES,
+    "rounds": "at least 3 per server and scenario, run one at a time, server order rotated "
+              "every round; the median and every round are reported",
+    "tps": "client-side: 20 × (periodic set_time packets) / (sum of their arrival intervals), "
+           "over all bots in the window; Folia sends them per region",
+    "cpu": "server process user+system CPU time over wall time from ps, in % of one core",
+    "memory": "macOS physical footprint (footprint -p), compressed and swapped pages included; "
+              "RSS and the JVM heap in use are in the raw data",
+    "bots": "bamboo-loadtest on the same machine (its CPU is in raw bots_window); creative "
+            "mode, client view distance 10, no rendering",
+    "noise": "whole-machine busy share (iostat us+sy) minus server and bots; a run above the "
+             "limit is discarded and repeated (rejected.jsonl), the value is kept per run",
+}
+
 
 def metrics_for(scenario):
     if scenario in METRICS:
@@ -1065,6 +1153,83 @@ def load_results(results):
 
 def rounded(value):
     return None if value is None else round(float(value), 3)
+
+
+def sysctl(name):
+    return subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout.strip()
+
+
+def machine_info():
+    """机器型号、CPU、核数、内存、系统版本（汇总时现量，和跑的是同一台机器）。"""
+    product = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True)
+    build = subprocess.run(["sw_vers", "-buildVersion"], capture_output=True, text=True)
+    performance = sysctl("hw.perflevel0.physicalcpu")
+    efficiency = sysctl("hw.perflevel1.physicalcpu")
+    return {
+        "model": sysctl("hw.model"),
+        "cpu": sysctl("machdep.cpu.brand_string"),
+        "cores": int(sysctl("hw.ncpu") or 0),
+        "performance_cores": int(performance) if performance else None,
+        "efficiency_cores": int(efficiency) if efficiency else None,
+        "memory_gib": round(int(sysctl("hw.memsize") or 0) / 2 ** 30),
+        "os": f"macOS {product.stdout.strip()} ({build.stdout.strip()})",
+    }
+
+
+def servers_info(java_home):
+    # 服务端二进制从本分支和 main 的分叉点构建（本分支只改压测工具和这个脚本）。
+    # The server binary is built at this branch's fork point from main (the
+    # branch only changes the load tester and this script).
+    head = subprocess.run(["git", "-C", str(REPO), "merge-base", "HEAD", "origin/main"],
+                          capture_output=True, text=True).stdout.strip()[:9]
+    java = ""
+    if java_home:
+        out = subprocess.run([str(Path(java_home) / "bin" / "java"), "-version"],
+                             capture_output=True, text=True)
+        java = " / ".join(line.strip() for line in out.stderr.splitlines()[:2])
+    jvm = {"java": java, "flags": JVM_FLAGS,
+           "source": "https://docs.papermc.io/paper/aikars-flags"}
+    return {
+        "bamboo": {
+            "version": f"main @ {head}",
+            "build": "cargo dist-server (target/dist/bamboo), default bamboo.toml",
+            "commit": head,
+        },
+        "paper": {"version": SERVERS["paper"]["version"], "jvm": jvm,
+                  "jar_sha256": SERVERS["paper"]["sha256"], "config": "out of the box"},
+        "folia": {"version": SERVERS["folia"]["version"], "jvm": jvm,
+                  "jar_sha256": SERVERS["folia"]["sha256"], "config": "out of the box"},
+    }
+
+
+def columns(rows):
+    """每秒一行的列表改成按列存，原始文件小一半。"""
+    if not rows:
+        return None
+    keys = list(rows[0])
+    return {key: [row.get(key) for row in rows] for key in keys}
+
+
+def slim_machine(snapshot):
+    # 只留忙碌度、负载和等了多久；进程名是这台机器的私事，不进仓库。
+    # Keep busy share, load and wait; process names stay off the repository.
+    if not isinstance(snapshot, dict):
+        return snapshot
+    return {key: snapshot[key] for key in ("busy_pct", "loadavg", "waited_secs", "load")
+            if key in snapshot}
+
+
+def client_seconds(run_dir, window):
+    """窗口内每秒收到的区块数和等区块的客户端刻数（从 client.json 读）。"""
+    try:
+        report = json.loads((run_dir / "client.json").read_text())
+    except (OSError, ValueError):
+        return None
+    seconds = report.get("seconds", [])[int(window[0]):int(window[1])]
+    return {
+        "chunks_in": [second.get("chunks_in") for second in seconds],
+        "chunk_waits": [second.get("chunk_waits") for second in seconds],
+    }
 
 
 def summarize(args):
@@ -1092,8 +1257,10 @@ def summarize(args):
             metrics.append({"id": metric_id, "title_zh": zh, "title_en": en, "unit": unit,
                             "better": better, "median": median, "runs": values})
         zh, en = TITLES.get(scenario, (scenario, scenario))
+        notes_zh, notes_en = NOTES.get(scenario, ("", ""))
         scenarios.append({"id": scenario, "title_zh": zh, "title_en": en, "metrics": metrics,
-                          "notes_zh": "", "notes_en": ""})
+                          "notes_zh": notes_zh, "notes_en": notes_en,
+                          "raw": f"raw/{scenario}/"})
         for server, server_runs in runs[scenario].items():
             for run in server_runs:
                 slim = {key: run.get(key) for key in (
@@ -1102,17 +1269,32 @@ def summarize(args):
                     "idle_paused_profile", "idle_heap", "startup_window", "heap", "window",
                     "bots_window", "client", "client_summary", "self_report", "gc", "mob_counts",
                     "noise_pct", "attempt", "stop_secs") if run.get(key) is not None}
-                if isinstance(slim.get("self_report"), dict):
-                    slim["self_report"] = {k: v for k, v in slim["self_report"].items()}
-                slim["series"] = run.get("series") or run.get("idle_series")
+                for key in ("machine_before", "machine_after"):
+                    if key in slim:
+                        slim[key] = slim_machine(slim[key])
+                if "idle_series" in run:
+                    slim["idle_series"] = columns(run.get("idle_series"))
+                    slim["idle_paused_series"] = columns(run.get("idle_paused_series"))
+                else:
+                    slim["series"] = columns(run.get("series"))
+                    window = SCENARIOS[scenario].get("window")
+                    if window:
+                        run_dir = Path(args.results) / scenario / server / f"round-{run['round']}"
+                        slim["client_seconds"] = client_seconds(run_dir, window)
                 target = raw / scenario
                 target.mkdir(exist_ok=True)
                 (target / f"{server}-round-{run['round']}.json").write_text(
                     json.dumps(slim, ensure_ascii=False, separators=(",", ":")) + "\n"
                 )
-    document = {"scenarios": scenarios}
-    (out / "summary.generated.json").write_text(json.dumps(document, ensure_ascii=False, indent=1))
-    print(f"wrote {out / 'summary.generated.json'} and {raw}")
+    document = {
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "machine": machine_info(),
+        "servers": servers_info(args.java_home),
+        "method": METHOD,
+        "scenarios": scenarios,
+    }
+    (out / "results.json").write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n")
+    print(f"wrote {out / 'results.json'} and {raw}")
 
 
 def main():
@@ -1148,9 +1330,10 @@ def main():
             p.add_argument("--resume", action="store_true")
             p.set_defaults(func=func)
 
-    p = sub.add_parser("summarize", help="把结果目录汇总成 summary.generated.json 和 raw/")
+    p = sub.add_parser("summarize", help="把结果目录汇总成 results.json 和 raw/")
     p.add_argument("--results", required=True)
     p.add_argument("--out", default=str(REPO / "docs" / "bench"))
+    p.add_argument("--java-home", default=default_java)
     p.set_defaults(func=summarize)
 
     args = parser.parse_args()
