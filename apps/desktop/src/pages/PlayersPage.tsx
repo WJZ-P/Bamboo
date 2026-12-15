@@ -3,13 +3,14 @@ import styled, { css, keyframes } from "styled-components";
 
 import type { PlayerView } from "../api/bamboo";
 import { avatarOf } from "../art/avatar";
-import { Item } from "../art/Pix";
-import { Button, Panel, PanelHeader, SearchBox, Slot } from "../components/ui";
-import { copyText } from "../lib/format";
+import { Glyph } from "../art/Pix";
+import { Button, Panel, PanelHeader, SearchBox, Slot, StateMessage } from "../components/ui";
+import { copyText, localAddress } from "../lib/format";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { toastStore } from "../state/toastStore";
-import { enter, textShadow, wellSurface } from "../theme/mixins";
+import { appear, enter, textShadow, truncate, wellSurface } from "../theme/mixins";
+import { theme } from "../theme/theme";
 
 const Page = styled(Panel)`
   flex: 1;
@@ -18,7 +19,10 @@ const Page = styled(Panel)`
 
 const Capacity = styled.span`
   color: ${({ theme }) => theme.color.textDim};
+  margin-right: 4px;
+  text-align: right;
   white-space: nowrap;
+  ${appear}
 `;
 
 const Scroll = styled.div`
@@ -31,22 +35,11 @@ const Scroll = styled.div`
 
 const Grid = styled.ul`
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(400px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: var(--gap);
   margin: 0;
   padding: 0;
   list-style: none;
-`;
-
-const popIn = keyframes`
-  from {
-    opacity: 0;
-    transform: scale(0.92);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 `;
 
 const popOut = keyframes`
@@ -56,25 +49,25 @@ const popOut = keyframes`
   }
 `;
 
-const Card = styled.li<{ $leaving: boolean }>`
+const Card = styled.li<{ $leaving: boolean; $joining: boolean }>`
   ${wellSurface}
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--gap);
   min-width: 0;
-  padding: 10px 12px;
-  animation: ${({ $leaving }) =>
-    $leaving
-      ? css`${popOut} 160ms ease-in forwards`
-      : css`${popIn} 220ms ${({ theme }) => theme.motion.ease} backwards`};
+  padding: 10px var(--gap);
 
-  &:hover {
-    background: rgba(255, 255, 255, 0.05);
+  &:hover, &:focus-within {
+    background: ${({ theme }) => theme.color.hover};
+    border-color: ${({ theme }) => theme.color.greenDeep};
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
+  ${({ $joining }) => $joining && appear}
+  ${({ $leaving }) => $leaving && css`
+    @media (prefers-reduced-motion: no-preference) {
+      animation: ${popOut} ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.easeIn} forwards;
+    }
+  `}
 `;
 
 const Face = styled.img`
@@ -89,27 +82,27 @@ const Text = styled.div`
 `;
 
 const PlayerName = styled.div`
-  overflow: hidden;
+  ${truncate}
   font-size: ${({ theme }) => theme.font.title};
-  line-height: 30px;
-  text-overflow: ellipsis;
+  line-height: 32px;
   ${textShadow()}
-  white-space: nowrap;
 `;
 
 /** UUID 整条是个按钮，点一下复制。 */
 const Uuid = styled.button`
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   max-width: 100%;
   padding: 0;
   overflow: hidden;
   border: 0;
   background: none;
-  color: ${({ theme }) => theme.color.textFaint};
+  color: ${({ theme }) => theme.color.textDim};
   font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 20px;
+
+  span { ${truncate} }
 
   &:hover {
     color: ${({ theme }) => theme.color.gold};
@@ -120,57 +113,44 @@ const Uuid = styled.button`
   }
 `;
 
-const Empty = styled.div`
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: ${({ theme }) => theme.color.textDim};
-  text-align: center;
+const KickButton = styled(Button)`
+  width: 92px;
+
+  span { ${appear} }
 `;
 
-const Ghost = styled.div`
-  margin-bottom: 6px;
-  filter: grayscale(1) brightness(0.7);
-  opacity: 0.7;
-`;
+type Entry = { player: PlayerView; leaving?: boolean; joining?: boolean };
 
-const EmptyTitle = styled.p`
-  color: ${({ theme }) => theme.color.text};
-  font-size: ${({ theme }) => theme.font.title};
-  ${textShadow()}
-`;
+const byName = (a: Entry, b: Entry) => a.player.name.localeCompare(b.player.name);
 
-const EXIT_MS = 160;
-
-/** 离开的玩家多留一小会儿，等退场动画播完再从列表里拿掉。 */
+/** 只给进出服的玩家播动画，筛选和切页不重播。 / Animate roster changes only. */
 function usePresence(players: PlayerView[]) {
-  const [shown, setShown] = useState(() => players.map((player) => ({ player, leaving: false })));
+  const [shown, setShown] = useState<Entry[]>(() => players.map((player) => ({ player })).sort(byName));
+  const previous = useRef(players);
 
   useEffect(() => {
-    setShown((current) => {
-      const online = new Set(players.map((player) => player.uuid));
-      const kept = current
-        .filter(({ player }) => !online.has(player.uuid))
-        .map(({ player }) => ({ player, leaving: true }));
-      return [...players.map((player) => ({ player, leaving: false })), ...kept].sort((left, right) =>
-        left.player.name.localeCompare(right.player.name),
-      );
-    });
-    const timer = window.setTimeout(
-      () => setShown((current) => current.filter(({ leaving }) => !leaving)),
-      EXIT_MS,
-    );
+    if (previous.current === players) return;
+    const before = previous.current;
+    previous.current = players;
+    const known = new Set(before.map(({ uuid }) => uuid));
+    const online = new Set(players.map(({ uuid }) => uuid));
+    const departed = before.filter(({ uuid }) => !online.has(uuid));
+    const next = players.map((player) => ({ player, joining: !known.has(player.uuid) }));
+    const settled = players.map((player) => ({ player })).sort(byName);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(settled);
+      return;
+    }
+    setShown([...next, ...departed.map((player) => ({ player, leaving: true }))].sort(byName));
+    const timer = window.setTimeout(() => setShown(settled), theme.motion.quick);
     return () => window.clearTimeout(timer);
   }, [players]);
 
   return shown;
 }
 
-function PlayerCard({ player, leaving }: { player: PlayerView; leaving: boolean }) {
-  const { runCommand } = useServer();
+function PlayerCard({ player, leaving, joining }: Entry) {
+  const { phase, runCommand } = useServer();
   const [confirming, setConfirming] = useState(false);
   const timer = useRef(0);
 
@@ -198,26 +178,28 @@ function PlayerCard({ player, leaving }: { player: PlayerView; leaving: boolean 
   };
 
   return (
-    <Card $leaving={leaving}>
-      <Slot $size={60} $dark>
+    <Card $leaving={!!leaving} $joining={!!joining}>
+      <Slot $size={56} $dark>
         <Face src={avatarOf(player.uuid)} alt="" />
       </Slot>
       <Text>
-        <PlayerName>{player.name}</PlayerName>
-        <Uuid type="button" title="点一下复制 UUID" onClick={() => void copy()}>
-          {player.uuid}
+        <PlayerName title={player.name}>{player.name}</PlayerName>
+        <Uuid type="button" title={`复制 UUID · ${player.uuid}`} onClick={() => void copy()}>
+          <Glyph name="copy" scale={1} />
+          <span>{player.uuid}</span>
         </Uuid>
       </Text>
-      <Button
+      <KickButton
         type="button"
         $size="small"
         $variant={confirming ? "redstone" : "stone"}
-        disabled={leaving}
-        title="把这名玩家请出服务器（kick）"
+        disabled={leaving || phase !== "running"}
+        aria-label={`${confirming ? "确认踢出" : "踢出"} ${player.name}`}
+        title={confirming ? "3 秒内再次点击确认" : `踢出 ${player.name}`}
         onClick={kick}
       >
-        {confirming ? "确认踢出" : "踢出"}
-      </Button>
+        <span key={String(confirming)}>{confirming ? "确认踢出" : "踢出"}</span>
+      </KickButton>
     </Card>
   );
 }
@@ -235,49 +217,46 @@ export function PlayersPage() {
       )
     : shown;
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
-  const address = snapshot?.address ?? "";
+  const address = localAddress(snapshot?.address ?? "");
+  const empty = {
+    stopped: "启动后，玩家加入时会自动显示在这里。",
+    starting: "正在启动，完成后将自动更新玩家列表。",
+    stopping: "正在停止服务器，可在控制台查看存盘进度。",
+    running: `在本机的「多人游戏」中添加服务器 ${address}。`,
+  };
 
   return (
     <Page>
       <PanelHeader title="在线玩家" icon="head">
-        <Capacity>
+        <Capacity key={players.length}>
+          {query && `匹配 ${visible.filter((item) => !item.leaving).length} 人 · `}
           {players.length} / {maxPlayers} 人
         </Capacity>
-        <SearchBox
-          value={search}
-          label="搜索玩家"
-          placeholder="按名字或 UUID 找"
-          width={230}
-          onChange={setSearch}
-        />
+        {(shown.length > 0 || search) && (
+          <SearchBox
+            value={search}
+            label="搜索玩家"
+            placeholder="搜索名字或 UUID"
+            width={252}
+            onChange={setSearch}
+          />
+        )}
       </PanelHeader>
       {shown.length === 0 ? (
-        <Empty>
-          <Ghost>
-            <Item name="head" scale={4} />
-          </Ghost>
-          <EmptyTitle>现在没有玩家在线</EmptyTitle>
-          {phase === "running" ? (
-            <p>在游戏的「多人游戏」里添加服务器 {address}，进来的玩家会出现在这里。</p>
-          ) : (
-            <>
-              <p>服务器还没有启动。</p>
-              <Button type="button" onClick={() => go("overview")}>
-                去总览页启动
-              </Button>
-            </>
-          )}
-        </Empty>
+        <StateMessage icon="head" title="暂无在线玩家" hint={empty[phase]}>
+          <Button type="button" onClick={() => go(phase === "stopped" ? "overview" : "console")}>
+            {phase === "stopped" ? "去总览页启动" : "查看控制台"}
+          </Button>
+        </StateMessage>
       ) : visible.length === 0 ? (
-        <Empty>
-          <EmptyTitle>没有找到「{search.trim()}」</EmptyTitle>
-          <p>在线的 {players.length} 名玩家里没有名字或 UUID 对得上的。</p>
-        </Empty>
+        <StateMessage icon="head" title="没有匹配的玩家" hint="可输入玩家名或 UUID 的一部分。">
+          <Button type="button" onClick={() => setSearch("")}>清除搜索</Button>
+        </StateMessage>
       ) : (
         <Scroll>
           <Grid>
-            {visible.map(({ player, leaving }) => (
-              <PlayerCard key={player.uuid} player={player} leaving={leaving} />
+            {visible.map((entry) => (
+              <PlayerCard key={entry.player.uuid} {...entry} />
             ))}
           </Grid>
         </Scroll>

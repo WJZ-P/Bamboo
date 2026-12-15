@@ -125,6 +125,7 @@ function Workspace() {
         event.ctrlKey ||
         event.metaKey ||
         event.altKey ||
+        document.querySelector('[role="dialog"]') ||
         target?.closest("input, textarea, [contenteditable], [role='dialog'], [role='slider']")
       ) {
         return;

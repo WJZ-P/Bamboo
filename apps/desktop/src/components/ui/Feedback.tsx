@@ -341,6 +341,8 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const root = document.getElementById("root");
+    if (root) root.inert = true;
     dialogRef.current?.querySelector<HTMLElement>("button")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -350,6 +352,7 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
+      if (root) root.inert = false;
       previous?.focus();
     };
   }, []);
