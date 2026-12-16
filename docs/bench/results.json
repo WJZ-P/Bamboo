@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-16T12:38:53+0800",
+ "generated": "2026-12-16T14:02:45+0800",
  "machine": {
   "model": "Mac16,7",
   "cpu": "Apple M4 Pro",
@@ -117,19 +117,22 @@
      "unit": "s",
      "better": "lower",
      "median": {
-      "bamboo": 1.479,
-      "paper": 6.776,
-      "folia": 6.059
+      "bamboo": 1.51,
+      "paper": 6.571,
+      "folia": 6.113
      },
      "runs": {
       "bamboo": [
-       1.479
+       1.479,
+       1.541
       ],
       "paper": [
-       6.776
+       6.776,
+       6.365
       ],
       "folia": [
-       6.059
+       6.059,
+       6.166
       ]
      }
     },
@@ -140,19 +143,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 406.2,
-      "paper": 1430.5,
-      "folia": 1234.6
+      "bamboo": 401.3,
+      "paper": 1429.5,
+      "folia": 1235.3
      },
      "runs": {
       "bamboo": [
-       406.2
+       406.2,
+       396.4
       ],
       "paper": [
-       1430.5
+       1430.5,
+       1428.5
       ],
       "folia": [
-       1234.6
+       1234.6,
+       1236.0
       ]
      }
     },
@@ -163,19 +169,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 1.228,
-      "paper": 8.266,
-      "folia": 3.535
+      "bamboo": 1.161,
+      "paper": 8.29,
+      "folia": 3.966
      },
      "runs": {
       "bamboo": [
-       1.228
+       1.228,
+       1.095
       ],
       "paper": [
-       8.266
+       8.266,
+       8.315
       ],
       "folia": [
-       3.535
+       3.535,
+       4.397
       ]
      }
     },
@@ -186,19 +195,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 420.656,
-      "paper": 1443.0,
-      "folia": 1246.797
+      "bamboo": 416.781,
+      "paper": 1440.703,
+      "folia": 1248.64
      },
      "runs": {
       "bamboo": [
-       420.656
+       420.656,
+       412.906
       ],
       "paper": [
-       1443.0
+       1443.0,
+       1438.406
       ],
       "folia": [
-       1246.797
+       1246.797,
+       1250.484
       ]
      }
     },
@@ -210,16 +222,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 378.0,
-      "folia": 399.0
+      "paper": 371.0,
+      "folia": 407.5
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       378.0
+       378.0,
+       364.0
       ],
       "folia": [
-       399.0
+       399.0,
+       416.0
       ]
      }
     },
@@ -230,19 +244,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 0.101,
-      "paper": 4.116,
-      "folia": 0.68
+      "bamboo": 0.092,
+      "paper": 4.431,
+      "folia": 0.681
      },
      "runs": {
       "bamboo": [
-       0.101
+       0.101,
+       0.083
       ],
       "paper": [
-       4.116
+       4.116,
+       4.746
       ],
       "folia": [
-       0.68
+       0.68,
+       0.681
       ]
      }
     }
@@ -265,8 +282,8 @@
    },
    "rejected_runs": {
     "bamboo": 1,
-    "paper": 0,
-    "folia": 0
+    "paper": 2,
+    "folia": 1
    }
   },
   {
@@ -281,19 +298,22 @@
      "unit": "chunk/s",
      "better": "higher",
      "median": {
-      "bamboo": 556.217,
-      "paper": 699.083,
-      "folia": 730.367
+      "bamboo": 567.925,
+      "paper": 714.141,
+      "folia": 751.067
      },
      "runs": {
       "bamboo": [
-       556.217
+       556.217,
+       579.633
       ],
       "paper": [
-       699.083
+       699.083,
+       729.2
       ],
       "folia": [
-       730.367
+       730.367,
+       771.767
       ]
      }
     },
@@ -304,18 +324,21 @@
      "unit": "%",
      "better": "lower",
      "median": {
-      "bamboo": 0.0,
+      "bamboo": 0.015,
       "paper": 0.0,
       "folia": 0.0
      },
      "runs": {
       "bamboo": [
-       0.0
+       0.0,
+       0.029
       ],
       "paper": [
+       0.0,
        0.0
       ],
       "folia": [
+       0.0,
        0.0
       ]
      }
@@ -327,19 +350,22 @@
      "unit": "chunk/s",
      "better": "higher",
      "median": {
-      "bamboo": 63.114,
-      "paper": 64.551,
-      "folia": 65.132
+      "bamboo": 63.447,
+      "paper": 64.357,
+      "folia": 65.812
      },
      "runs": {
       "bamboo": [
-       63.114
+       63.114,
+       63.779
       ],
       "paper": [
-       64.551
+       64.551,
+       64.163
       ],
       "folia": [
-       65.132
+       65.132,
+       66.493
       ]
      }
     },
@@ -351,18 +377,21 @@
      "better": "higher",
      "median": {
       "bamboo": 19.995,
-      "paper": 8.003,
-      "folia": 7.286
+      "paper": 8.178,
+      "folia": 7.914
      },
      "runs": {
       "bamboo": [
-       19.995
+       19.995,
+       19.994
       ],
       "paper": [
-       8.003
+       8.003,
+       8.353
       ],
       "folia": [
-       7.286
+       7.286,
+       8.543
       ]
      }
     },
@@ -373,19 +402,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 881.284,
-      "paper": 1082.993,
-      "folia": 1121.358
+      "bamboo": 895.05,
+      "paper": 1109.736,
+      "folia": 1141.017
      },
      "runs": {
       "bamboo": [
-       881.284
+       881.284,
+       908.815
       ],
       "paper": [
-       1082.993
+       1082.993,
+       1136.48
       ],
       "folia": [
-       1121.358
+       1121.358,
+       1160.677
       ]
      }
     },
@@ -396,19 +428,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 3794.641,
-      "paper": 9608.484,
-      "folia": 10416.469
+      "bamboo": 4025.633,
+      "paper": 9897.156,
+      "folia": 10419.898
      },
      "runs": {
       "bamboo": [
-       3794.641
+       3794.641,
+       4256.625
       ],
       "paper": [
-       9608.484
+       9608.484,
+       10185.828
       ],
       "folia": [
-       10416.469
+       10416.469,
+       10423.328
       ]
      }
     },
@@ -420,16 +455,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 7448.0,
-      "folia": 7590.0
+      "paper": 7647.5,
+      "folia": 7513.0
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       7448.0
+       7448.0,
+       7847.0
       ],
       "folia": [
-       7590.0
+       7590.0,
+       7436.0
       ]
      }
     }
@@ -440,19 +477,22 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 6.107,
-     "paper": 9.019,
-     "folia": 6.008
+     "bamboo": 6.056,
+     "paper": 8.662,
+     "folia": 6.215
     },
     "runs": {
      "bamboo": [
-      6.107
+      6.107,
+      6.005
      ],
      "paper": [
-      9.019
+      9.019,
+      8.305
      ],
      "folia": [
-      6.008
+      6.008,
+      6.421
      ]
     }
    },
@@ -480,12 +520,15 @@
      },
      "runs": {
       "bamboo": [
-       20.002
+       20.002,
+       20.001
       ],
       "paper": [
+       19.999,
        19.999
       ],
       "folia": [
+       20.0,
        20.0
       ]
      }
@@ -497,19 +540,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 83.882,
-      "paper": 88.371,
-      "folia": 86.614
+      "bamboo": 86.079,
+      "paper": 85.948,
+      "folia": 88.595
      },
      "runs": {
       "bamboo": [
-       83.882
+       83.882,
+       88.276
       ],
       "paper": [
-       88.371
+       88.371,
+       83.526
       ],
       "folia": [
-       86.614
+       86.614,
+       90.576
       ]
      }
     },
@@ -520,19 +566,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 1852.938,
-      "paper": 4229.812,
-      "folia": 4211.531
+      "bamboo": 1857.329,
+      "paper": 4269.25,
+      "folia": 4210.578
      },
      "runs": {
       "bamboo": [
-       1852.938
+       1852.938,
+       1861.719
       ],
       "paper": [
-       4229.812
+       4229.812,
+       4308.688
       ],
       "folia": [
-       4211.531
+       4211.531,
+       4209.625
       ]
      }
     },
@@ -544,16 +593,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 2063.0,
-      "folia": 2031.0
+      "paper": 2012.5,
+      "folia": 2037.0
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       2063.0
+       2063.0,
+       1962.0
       ],
       "folia": [
-       2031.0
+       2031.0,
+       2043.0
       ]
      }
     },
@@ -564,19 +615,22 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 20.001,
+      "bamboo": 20.0,
       "paper": 19.999,
       "folia": 19.998
      },
      "runs": {
       "bamboo": [
-       20.001
+       20.001,
+       19.998
       ],
       "paper": [
+       19.999,
        19.999
       ],
       "folia": [
-       19.998
+       19.998,
+       19.997
       ]
      }
     },
@@ -587,19 +641,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 0.737,
-      "paper": 2.069,
-      "folia": 0.734
+      "bamboo": 0.59,
+      "paper": 1.603,
+      "folia": 0.554
      },
      "runs": {
       "bamboo": [
-       0.737
+       0.737,
+       0.443
       ],
       "paper": [
-       2.069
+       2.069,
+       1.136
       ],
       "folia": [
-       0.734
+       0.734,
+       0.375
       ]
      }
     },
@@ -610,19 +667,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 65.166,
-      "paper": 23.818,
-      "folia": 54.114
+      "bamboo": 65.548,
+      "paper": 22.809,
+      "folia": 55.599
      },
      "runs": {
       "bamboo": [
-       65.166
+       65.166,
+       65.931
       ],
       "paper": [
-       23.818
+       23.818,
+       21.801
       ],
       "folia": [
-       54.114
+       54.114,
+       57.084
       ]
      }
     }
@@ -633,19 +693,22 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 8.886,
-     "paper": 9.074,
-     "folia": 7.938
+     "bamboo": 8.931,
+     "paper": 8.541,
+     "folia": 8.132
     },
     "runs": {
      "bamboo": [
-      8.886
+      8.886,
+      8.976
      ],
      "paper": [
-      9.074
+      9.074,
+      8.009
      ],
      "folia": [
-      7.938
+      7.938,
+      8.326
      ]
     }
    },
@@ -668,17 +731,20 @@
      "better": "higher",
      "median": {
       "bamboo": 19.999,
-      "paper": 14.634,
+      "paper": 15.278,
       "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       19.999
+       19.999,
+       20.0
       ],
       "paper": [
-       14.634
+       14.634,
+       15.922
       ],
       "folia": [
+       20.0,
        20.0
       ]
      }
@@ -690,19 +756,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 130.786,
-      "paper": 151.715,
-      "folia": 146.657
+      "bamboo": 130.797,
+      "paper": 152.625,
+      "folia": 149.288
      },
      "runs": {
       "bamboo": [
-       130.786
+       130.786,
+       130.808
       ],
       "paper": [
-       151.715
+       151.715,
+       153.535
       ],
       "folia": [
-       146.657
+       146.657,
+       151.92
       ]
      }
     },
@@ -713,19 +782,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 2496.812,
-      "paper": 6443.969,
-      "folia": 6271.031
+      "bamboo": 2684.086,
+      "paper": 6598.375,
+      "folia": 6329.235
      },
      "runs": {
       "bamboo": [
-       2496.812
+       2496.812,
+       2871.359
       ],
       "paper": [
-       6443.969
+       6443.969,
+       6752.781
       ],
       "folia": [
-       6271.031
+       6271.031,
+       6387.438
       ]
      }
     },
@@ -737,16 +809,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 3431.0,
-      "folia": 3518.0
+      "paper": 3463.5,
+      "folia": 3502.5
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       3431.0
+       3431.0,
+       3496.0
       ],
       "folia": [
-       3518.0
+       3518.0,
+       3487.0
       ]
      }
     },
@@ -758,18 +832,21 @@
      "better": "higher",
      "median": {
       "bamboo": 19.998,
-      "paper": 14.622,
-      "folia": 19.996
+      "paper": 15.269,
+      "folia": 19.997
      },
      "runs": {
       "bamboo": [
+       19.998,
        19.998
       ],
       "paper": [
-       14.622
+       14.622,
+       15.916
       ],
       "folia": [
-       19.996
+       19.996,
+       19.999
       ]
      }
     },
@@ -780,19 +857,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 0.501,
-      "paper": 4.113,
-      "folia": 0.72
+      "bamboo": 0.403,
+      "paper": 2.909,
+      "folia": 0.798
      },
      "runs": {
       "bamboo": [
-       0.501
+       0.501,
+       0.306
       ],
       "paper": [
-       4.113
+       4.113,
+       1.705
       ],
       "folia": [
-       0.72
+       0.72,
+       0.877
       ]
      }
     },
@@ -803,19 +883,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 72.858,
-      "paper": 87.988,
-      "folia": 52.261
+      "bamboo": 77.593,
+      "paper": 81.172,
+      "folia": 53.204
      },
      "runs": {
       "bamboo": [
-       72.858
+       72.858,
+       82.327
       ],
       "paper": [
-       87.988
+       87.988,
+       74.355
       ],
       "folia": [
-       52.261
+       52.261,
+       54.147
       ]
      }
     }
@@ -826,19 +909,22 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 13.71,
-     "paper": 17.795,
-     "folia": 13.87
+     "bamboo": 13.44,
+     "paper": 17.144,
+     "folia": 13.243
     },
     "runs": {
      "bamboo": [
-      13.71
+      13.71,
+      13.169
      ],
      "paper": [
-      17.795
+      17.795,
+      16.492
      ],
      "folia": [
-      13.87
+      13.87,
+      12.616
      ]
     }
    },
@@ -860,16 +946,20 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.83,
-      "paper": null,
+      "bamboo": 19.853,
+      "paper": 1.777,
       "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       19.83
+       19.83,
+       19.877
       ],
-      "paper": [],
+      "paper": [
+       1.777
+      ],
       "folia": [
+       20.0,
        20.0
       ]
      }
@@ -881,17 +971,21 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 284.174,
-      "paper": null,
-      "folia": 314.223
+      "bamboo": 273.045,
+      "paper": 166.794,
+      "folia": 310.25
      },
      "runs": {
       "bamboo": [
-       284.174
+       284.174,
+       261.916
       ],
-      "paper": [],
+      "paper": [
+       166.794
+      ],
       "folia": [
-       314.223
+       314.223,
+       306.276
       ]
      }
     },
@@ -902,17 +996,21 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 5182.266,
-      "paper": null,
-      "folia": 10290.938
+      "bamboo": 5453.281,
+      "paper": 10817.0,
+      "folia": 10511.391
      },
      "runs": {
       "bamboo": [
-       5182.266
+       5182.266,
+       5724.297
       ],
-      "paper": [],
+      "paper": [
+       10817.0
+      ],
       "folia": [
-       10290.938
+       10290.938,
+       10731.844
       ]
      }
     },
@@ -924,14 +1022,17 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": null,
-      "folia": 6778.0
+      "paper": 6530.0,
+      "folia": 6883.5
      },
      "runs": {
       "bamboo": [],
-      "paper": [],
+      "paper": [
+       6530.0
+      ],
       "folia": [
-       6778.0
+       6778.0,
+       6989.0
       ]
      }
     },
@@ -942,16 +1043,20 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.829,
-      "paper": null,
+      "bamboo": 19.853,
+      "paper": 1.771,
       "folia": 19.999
      },
      "runs": {
       "bamboo": [
-       19.829
+       19.829,
+       19.877
       ],
-      "paper": [],
+      "paper": [
+       1.771
+      ],
       "folia": [
+       19.999,
        19.999
       ]
      }
@@ -963,17 +1068,21 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 1.634,
-      "paper": null,
-      "folia": 1.441
+      "bamboo": 1.441,
+      "paper": 11.636,
+      "folia": 1.627
      },
      "runs": {
       "bamboo": [
-       1.634
+       1.634,
+       1.248
       ],
-      "paper": [],
+      "paper": [
+       11.636
+      ],
       "folia": [
-       1.441
+       1.441,
+       1.812
       ]
      }
     },
@@ -984,17 +1093,21 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 147.379,
-      "paper": null,
-      "folia": 51.231
+      "bamboo": 153.153,
+      "paper": 1318.586,
+      "folia": 51.653
      },
      "runs": {
       "bamboo": [
-       147.379
+       147.379,
+       158.927
       ],
-      "paper": [],
+      "paper": [
+       1318.586
+      ],
       "folia": [
-       51.231
+       51.231,
+       52.074
       ]
      }
     }
@@ -1005,17 +1118,21 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 22.652,
-     "paper": null,
-     "folia": 24.011
+     "bamboo": 21.197,
+     "paper": 24.645,
+     "folia": 23.998
     },
     "runs": {
      "bamboo": [
-      22.652
+      22.652,
+      19.741
      ],
-     "paper": [],
+     "paper": [
+      24.645
+     ],
      "folia": [
-      24.011
+      24.011,
+      23.985
      ]
     }
    },
@@ -1037,18 +1154,21 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.999,
-      "paper": 20.001,
+      "bamboo": 20.0,
+      "paper": 20.002,
       "folia": 20.001
      },
      "runs": {
       "bamboo": [
-       19.999
-      ],
-      "paper": [
+       19.999,
        20.001
       ],
+      "paper": [
+       20.001,
+       20.002
+      ],
       "folia": [
+       20.001,
        20.001
       ]
      }
@@ -1060,19 +1180,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 27.173,
-      "paper": 26.893,
-      "folia": 27.613
+      "bamboo": 31.276,
+      "paper": 28.426,
+      "folia": 29.23
      },
      "runs": {
       "bamboo": [
-       27.173
+       27.173,
+       35.379
       ],
       "paper": [
-       26.893
+       26.893,
+       29.959
       ],
       "folia": [
-       27.613
+       27.613,
+       30.847
       ]
      }
     },
@@ -1083,19 +1206,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 535.359,
-      "paper": 1691.016,
-      "folia": 1436.984
+      "bamboo": 529.422,
+      "paper": 1694.852,
+      "folia": 1454.078
      },
      "runs": {
       "bamboo": [
-       535.359
+       535.359,
+       523.484
       ],
       "paper": [
-       1691.016
+       1691.016,
+       1698.688
       ],
       "folia": [
-       1436.984
+       1436.984,
+       1471.172
       ]
      }
     },
@@ -1107,16 +1233,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 459.0,
-      "folia": 464.0
+      "paper": 462.5,
+      "folia": 459.5
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       459.0
+       459.0,
+       466.0
       ],
       "folia": [
-       464.0
+       464.0,
+       455.0
       ]
      }
     },
@@ -1127,19 +1255,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 54.139,
-      "paper": 10.705,
-      "folia": 41.991
+      "bamboo": 54.597,
+      "paper": 5.662,
+      "folia": 50.914
      },
      "runs": {
       "bamboo": [
-       54.139
+       54.139,
+       55.056
       ],
       "paper": [
-       10.705
+       10.705,
+       0.618
       ],
       "folia": [
-       41.991
+       41.991,
+       59.837
       ]
      }
     }
@@ -1150,19 +1281,22 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 0.506,
-     "paper": 0.456,
-     "folia": 0.473
+     "bamboo": 0.565,
+     "paper": 0.489,
+     "folia": 0.489
     },
     "runs": {
      "bamboo": [
-      0.506
+      0.506,
+      0.623
      ],
      "paper": [
-      0.456
+      0.456,
+      0.521
      ],
      "folia": [
-      0.473
+      0.473,
+      0.505
      ]
     }
    },
@@ -1184,19 +1318,22 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 20.0,
-      "paper": 20.003,
-      "folia": 20.001
+      "bamboo": 19.999,
+      "paper": 20.002,
+      "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       20.0
+       20.0,
+       19.999
       ],
       "paper": [
-       20.003
+       20.003,
+       20.0
       ],
       "folia": [
-       20.001
+       20.001,
+       19.999
       ]
      }
     },
@@ -1207,19 +1344,22 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 49.581,
-      "paper": 57.763,
-      "folia": 57.088
+      "bamboo": 54.459,
+      "paper": 56.32,
+      "folia": 56.576
      },
      "runs": {
       "bamboo": [
-       49.581
+       49.581,
+       59.337
       ],
       "paper": [
-       57.763
+       57.763,
+       54.877
       ],
       "folia": [
-       57.088
+       57.088,
+       56.064
       ]
      }
     },
@@ -1230,19 +1370,22 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 578.359,
-      "paper": 1710.938,
-      "folia": 1497.906
+      "bamboo": 615.539,
+      "paper": 1700.875,
+      "folia": 1502.843
      },
      "runs": {
       "bamboo": [
-       578.359
+       578.359,
+       652.719
       ],
       "paper": [
-       1710.938
+       1710.938,
+       1690.812
       ],
       "folia": [
-       1497.906
+       1497.906,
+       1507.781
       ]
      }
     },
@@ -1254,16 +1397,18 @@
      "better": "lower",
      "median": {
       "bamboo": null,
-      "paper": 488.0,
-      "folia": 519.0
+      "paper": 495.0,
+      "folia": 500.5
      },
      "runs": {
       "bamboo": [],
       "paper": [
-       488.0
+       488.0,
+       502.0
       ],
       "folia": [
-       519.0
+       519.0,
+       482.0
       ]
      }
     },
@@ -1274,19 +1419,22 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 60.285,
-      "paper": 0.533,
-      "folia": 34.273
+      "bamboo": 55.255,
+      "paper": 0.524,
+      "folia": 36.901
      },
      "runs": {
       "bamboo": [
-       60.285
+       60.285,
+       50.225
       ],
       "paper": [
-       0.533
+       0.533,
+       0.515
       ],
       "folia": [
-       34.273
+       34.273,
+       39.53
       ]
      }
     }
@@ -1297,19 +1445,22 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 3.353,
-     "paper": 1.511,
-     "folia": 1.411
+     "bamboo": 3.535,
+     "paper": 1.429,
+     "folia": 1.446
     },
     "runs": {
      "bamboo": [
-      3.353
+      3.353,
+      3.717
      ],
      "paper": [
-      1.511
+      1.511,
+      1.346
      ],
      "folia": [
-      1.411
+      1.411,
+      1.48
      ]
     }
    },
