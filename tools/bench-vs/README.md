@@ -84,3 +84,37 @@ python3 tools/bench-vs/bench.py tables docs/bench/results.json
 | `entities-1000` / `-3000` | 1 名站在出生点，以 100 条/秒发 `summon`，在周围 48×48 格放牛、羊、猪、鸡 | 最后 60 秒 |
 
 需要管理员权限的场景由脚本从控制台发 `op Bot0000` 等。
+
+## 单区块僵尸与高频红石补测
+
+继续用上面的独立测试目录。三家先各启动一次再停服，生成 `bamboo.toml`、
+`config/paper-global.yml` 和 `config/paper-world-defaults.yml`。脚本每轮会清空测试世界。
+把下面的路径换成实际的目录，结果另存，避免与七场景的汇总混用。
+
+```bash
+export BENCH_VS_ROOT=/path/to/test-root
+python3 tools/bench-vs/stress.py crowd 1000 --results /path/to/results
+python3 tools/bench-vs/stress.py clocks 400 --results /path/to/results
+python3 tools/bench-vs/stress.py arrays 64 --results /path/to/results
+python3 tools/bench-vs/test_stress.py
+```
+
+- `--pilot` 只跑一轮，取 10 秒检查搭建和频率，跳过空闲等待，不计入正式结果。正式跑默认三轮，
+  每轮轮换顺序，搭建后预热至少 20 秒，采样 60 秒。采样时其他进程占用超过 20% 的轮次重跑。
+  可用 `--servers bamboo,paper,folia` 选服。重复同一命令会跳过已验收轮次，换构建或场景参数请换结果目录。
+- `crowd` 在区块 (1, 0) 的玻璃围墙内铺开召唤持久化成年僵尸（指定 NBT，跳过随机装备和幼体等出生初始化），固定午夜，关自然生成和拥挤伤害，
+  保留 AI 和各服默认推挤上限。生存模式玩家站在中央高台。假玩家每 3 秒在本区域执行
+  `execute if entity`，从回复的翻译参数读取框内数量。窗口前后必须各有一次有效计数，期间也必须一致。
+  Folia 的全局控制台无法直接遍历该区域实体。
+- `clocks` 每台用两个面对面的侦测器驱动 12 格红石线和一盏灯。每层 400 台，层间距 5 格。
+  `arrays` 把输出改成中继器驱动的 15×15 阵列，每层 64 台。Bamboo 打开 `redstone_cache`，
+  阵列还跑一组关闭缓存的对照。Paper 和 Folia 各测 VANILLA 和 ALTERNATE_CURRENT。每次停服还原配置。
+- `--watch-blocks` 按顺序记录每台最远一格红石线的单格与批量更新。典型时钟每 6 刻有两次切换，
+  采样期间每条线收到的更新至少要达到实测刻数的 1/5，避免只成功搭了一部分仍报告满载。
+  更新次数是客户端收到的通知数，不能用它反推缓存命中率。
+- 每轮 `result.json` 中的 `accepted` 为真才可汇总；`client.entity_counts` 为带时刻的计数，
+  `client.watched_changes` 为逐条线路更新数。TPS 沿用 `bench.player_tps`，即按时间包间隔计算，
+  Bamboo 还取按玩家加权的岛 TPS 与客户端值中较低的那个。
+
+跑完后执行 `python3 tools/bench-vs/stress_report.py /path/to/results`，把逐轮数据和对比图写到
+`docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。

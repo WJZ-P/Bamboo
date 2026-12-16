@@ -3,7 +3,7 @@
 //! 这里只写客户端方向的包。`mc-bamboo-protocol` 的解码器是这些包唯一需要读懂它们的地方，
 //! 所以每个编码函数都在 [`crate::wire::tests`] 里用服务端的解码器解回同样的内容。
 
-use mc_bamboo_core::DimId;
+use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_data::packets::{configuration, handshake, login, play};
 #[cfg(test)]
 use mc_bamboo_protocol::frame::{MAX_FRAME_LEN, find_frame};
@@ -301,6 +301,11 @@ pub enum ServerPacket {
     /// `system_chat`: system messages such as command feedback. Only checked
     /// for an agreed byte string in the payload.
     SystemChat,
+    /// `block_update` 或 `section_blocks_update`：方块变了。坐标用 [`block_changes`] 另读。
+    ///
+    /// `block_update` or `section_blocks_update`; read the positions with
+    /// [`block_changes`].
+    BlockChanges,
     Other,
 }
 
@@ -431,8 +436,62 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
                 ServerPacket::SetTime { game_time, clocks }
             }
             play::clientbound::SYSTEM_CHAT => ServerPacket::SystemChat,
+            play::clientbound::BLOCK_UPDATE | play::clientbound::SECTION_BLOCKS_UPDATE => {
+                ServerPacket::BlockChanges
+            }
             _ => ServerPacket::Other,
         },
+    }
+}
+
+/// 一段最多 16×16×16 格，`section_blocks_update` 的条数不会更多。
+const SECTION_BLOCKS: usize = 4096;
+
+/// 把一个方块变化包里变了的格子的坐标依次放进 `out`（先清空）：`block_update` 一格，
+/// `section_blocks_update` 一段里的若干格。读不完整的包放进已经读出的部分。
+///
+/// Put the positions changed by one block-change packet into `out` (cleared
+/// first): one for `block_update`, several within a section for
+/// `section_blocks_update`. A truncated packet yields what was read.
+pub fn block_changes(payload: &[u8], out: &mut Vec<BlockPos>) {
+    use mc_bamboo_protocol::codec::Reader;
+
+    out.clear();
+    let mut reader = Reader::new(payload);
+    match reader.varint() {
+        Ok(play::clientbound::BLOCK_UPDATE) => {
+            if let Ok(pos) = reader.block_pos() {
+                out.push(pos);
+            }
+        }
+        Ok(play::clientbound::SECTION_BLOCKS_UPDATE) => {
+            // 段坐标打成一个 long：x 占高 22 位、z 占中间 22 位、y 占低 20 位。
+            // The section packs into one long: x in the top 22 bits, z in the
+            // middle 22, y in the low 20.
+            let Ok(section) = reader.i64() else {
+                return;
+            };
+            let x = ((section >> 42) as i32) << 4;
+            let z = (((section << 22) >> 42) as i32) << 4;
+            let y = (((section << 44) >> 44) as i32) << 4;
+            let Ok(count) = reader.varint() else {
+                return;
+            };
+            let count = usize::try_from(count).unwrap_or(0).min(SECTION_BLOCKS);
+            for _ in 0..count {
+                // 每条是 `状态 << 12 | x << 8 | z << 4 | y`。 / `state << 12 | x << 8 | z << 4 | y`.
+                let Ok(entry) = reader.varlong() else {
+                    return;
+                };
+                let local = (entry & 0xfff) as i32;
+                out.push(BlockPos::new(
+                    x + ((local >> 8) & 15),
+                    y + (local & 15),
+                    z + ((local >> 4) & 15),
+                ));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -478,6 +537,43 @@ pub fn disconnect_key(state: State, payload: &[u8]) -> Option<String> {
     let mut nbt = mc_bamboo_nbt::Reader::new(rest, mc_bamboo_nbt::Accounter::default_quota());
     let tag = nbt.any_tag().ok()??;
     nbt_tag_key(&tag)
+}
+
+/// 从玩家收到的 /execute if entity 反馈取精确数量，不依赖语言或控制台的区域权限。
+/// Decode the player's count reply without a localized console or cross-region queries.
+pub fn conditional_count(payload: &[u8]) -> Option<u32> {
+    use mc_bamboo_nbt::{Accounter, Tag};
+    use mc_bamboo_protocol::codec::Reader;
+    let mut reader = Reader::new(payload);
+    if reader.varint().ok()? != play::clientbound::SYSTEM_CHAT {
+        return None;
+    }
+    let tag = mc_bamboo_nbt::Reader::new(reader.remaining(), Accounter::default_quota())
+        .any_tag()
+        .ok()??;
+    let count = match &tag {
+        Tag::Compound(entries)
+            if nbt_tag_key(&tag).as_deref() == Some("commands.execute.conditional.pass_count") =>
+        {
+            entries.iter().find_map(|(key, value)| {
+                if key != "with" {
+                    return None;
+                }
+                let Tag::List(args) = value else {
+                    return None;
+                };
+                match args.as_slice() {
+                    [Tag::Int(n)] => u32::try_from(*n).ok(),
+                    [Tag::Long(n)] => u32::try_from(*n).ok(),
+                    [Tag::String(text)] => text.parse().ok(),
+                    _ => None,
+                }
+            })
+        }
+        _ => None,
+    };
+    tag.release();
+    count
 }
 
 fn nbt_tag_key(tag: &mc_bamboo_nbt::Tag) -> Option<String> {
@@ -767,6 +863,56 @@ mod tests {
     }
 
     #[test]
+    fn block_changes_reads_both_packets_with_negative_sections() {
+        use mc_bamboo_protocol::packet::play::{BlockUpdate, SectionBlock, SectionBlocksUpdate};
+
+        let single = server_frame(&BlockUpdate {
+            pos: BlockPos::new(-33, 260, 47),
+            state: 5,
+        });
+        assert_eq!(
+            classify(State::Play, frame_payload(&single)),
+            ServerPacket::BlockChanges
+        );
+        let mut out = Vec::new();
+        block_changes(frame_payload(&single), &mut out);
+        assert_eq!(out, vec![BlockPos::new(-33, 260, 47)]);
+
+        // 段 (-3, -4, 2)：x = -48 + 15，y = -64 + 1，z = 32 + 7。
+        // Section (-3, -4, 2): x = -48 + 15, y = -64 + 1, z = 32 + 7.
+        let blocks = [
+            SectionBlock {
+                local: 0xf71,
+                state: 9000,
+            },
+            SectionBlock {
+                local: 0x000,
+                state: 1,
+            },
+        ];
+        let many = server_frame(&SectionBlocksUpdate {
+            x: -3,
+            y: -4,
+            z: 2,
+            blocks: &blocks,
+        });
+        assert_eq!(
+            classify(State::Play, frame_payload(&many)),
+            ServerPacket::BlockChanges
+        );
+        block_changes(frame_payload(&many), &mut out);
+        assert_eq!(
+            out,
+            vec![BlockPos::new(-33, -63, 39), BlockPos::new(-48, -64, 32)]
+        );
+
+        // 截断的包只给出读完整的那几格。 / A truncated packet yields the complete entries.
+        let payload = frame_payload(&many);
+        block_changes(&payload[..payload.len() - 1], &mut out);
+        assert_eq!(out, vec![BlockPos::new(-33, -63, 39)]);
+    }
+
+    #[test]
     fn classify_reads_the_packets_that_need_an_answer() {
         use mc_bamboo_protocol::packet::{
             login::{LoginCompression, LoginDisconnect, LoginFinished},
@@ -892,6 +1038,22 @@ mod tests {
         let mut truncated = packet(play::clientbound::SET_TIME);
         truncated.push(1);
         assert_eq!(classify(State::Play, &truncated), ServerPacket::Other);
+    }
+
+    #[test]
+    fn entity_count_requires_a_matching_translation() {
+        use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
+        for (key, expected) in [
+            ("commands.execute.conditional.pass_count", Some(2500)),
+            ("other", None),
+        ] {
+            let content = Component::translate(key, [2500_i32.into()]);
+            let frame = server_frame(&SystemChat {
+                content: &content,
+                overlay: false,
+            });
+            assert_eq!(conditional_count(frame_payload(&frame)), expected);
+        }
     }
 
     #[test]

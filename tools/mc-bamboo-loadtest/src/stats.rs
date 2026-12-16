@@ -36,6 +36,11 @@ pub struct Second {
     /// Client ticks this second spent standing still because the chunk underfoot
     /// had not arrived (only with `--wait-for-chunks`).
     pub chunk_waits: u64,
+    /// 这一秒里收到的方块变化格数（`block_update` 一格，`section_blocks_update` 一段多格）。
+    ///
+    /// Block changes received this second (one per `block_update`, several
+    /// per `section_blocks_update`).
+    pub block_changes: u64,
 }
 
 /// 一次掉线。
@@ -93,6 +98,11 @@ struct Inner {
     command_rtt: Vec<(Duration, u64)>,
     command_timeouts: Vec<Duration>,
     ticks: Vec<TickSample>,
+    /// 盯着的格子变了一次：到达时刻（从运行开始算）和它在 `--watch-blocks` 里的序号。
+    watched: Vec<(Duration, usize)>,
+    /// `--watch-blocks` 给了几格。
+    watched_len: usize,
+    entity_counts: Vec<(f64, u32)>,
 }
 
 /// 收集器的可克隆句柄。
@@ -137,6 +147,24 @@ impl Stats {
         slot.game_ticks += sample.game_ticks;
         slot.moves += sample.moves;
         slot.chunk_waits += sample.chunk_waits;
+        slot.block_changes += sample.block_changes;
+    }
+
+    /// 要盯几格（`--watch-blocks`）。窗口报告按这个长度给每格的变化次数，没变过的是 0。
+    ///
+    /// How many blocks are watched (`--watch-blocks`); the window report gives
+    /// one change count per watched block, 0 for those that never changed.
+    pub fn watch(&self, len: usize) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.watched_len = len;
+    }
+
+    /// 盯着的第 `index` 格变了一次。
+    ///
+    /// The watched block `index` changed once.
+    pub fn watched_change(&self, at: Duration, index: usize) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.watched.push((at, index));
     }
 
     /// 记一次心跳往返，单位毫秒。
@@ -168,6 +196,13 @@ impl Stats {
     pub fn command_timeout(&self, at: Duration) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         inner.command_timeouts.push(at);
+    }
+
+    /// 保留窗口两侧的样本，用于核对实测期间的实体数。
+    /// Keep samples on both sides of the window to verify the population.
+    pub fn entity_count(&self, at: Duration, count: u32) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.entity_counts.push((at.as_secs_f64(), count));
     }
 
     /// 记一次 `set_time` 间隔。
@@ -259,6 +294,15 @@ impl Stats {
         let chunks: u64 = seconds.iter().map(|s| s.chunks_in).sum();
         let moves: u64 = seconds.iter().map(|s| s.moves).sum();
         let waits: u64 = seconds.iter().map(|s| s.chunk_waits).sum();
+        let block_changes: u64 = seconds.iter().map(|s| s.block_changes).sum();
+        let mut watched = vec![0_u64; inner.watched_len];
+        for (at, index) in &inner.watched {
+            if window.contains(*at)
+                && let Some(count) = watched.get_mut(*index)
+            {
+                *count += 1;
+            }
+        }
         let span = (last - first).max(1) as f64;
         serde_json::json!({
             "from_secs": window.from.as_secs_f64(),
@@ -290,6 +334,10 @@ impl Stats {
             } else {
                 100.0 * waits as f64 / (moves + waits) as f64
             },
+            "block_changes": block_changes,
+            "block_changes_per_sec": block_changes as f64 / span,
+            "watched_changes": watched,
+            "entity_counts": inner.entity_counts,
         })
     }
 
@@ -424,6 +472,7 @@ impl Report {
                     "game_ticks": second.game_ticks,
                     "moves": second.moves,
                     "chunk_waits": second.chunk_waits,
+                    "block_changes": second.block_changes,
                 })
             })
             .collect();
@@ -572,9 +621,15 @@ mod tests {
                 chunks_in: 30,
                 moves: 15,
                 chunk_waits: 5,
+                block_changes: 12,
                 ..Second::default()
             },
         );
+        stats.watch(3);
+        stats.watched_change(Duration::from_secs(1), 0);
+        stats.watched_change(Duration::from_secs(3), 0);
+        stats.watched_change(Duration::from_secs(4), 2);
+        stats.watched_change(Duration::from_secs(5), 2);
         let window = stats.window_report(Window {
             from: Duration::from_secs(2),
             to: Duration::from_secs(8),
@@ -593,5 +648,10 @@ mod tests {
         assert_eq!(window["chunks"], 30);
         assert_eq!(window["chunks_per_sec"], 5.0);
         assert_eq!(window["chunk_wait_pct"], 25.0);
+        assert_eq!(window["block_changes"], 12);
+        assert_eq!(window["block_changes_per_sec"], 2.0);
+        // 第 1 秒那次在窗口外；第 1 格一次也没变，照样占一个 0。
+        // The change at 1 s is outside; block 1 never changed and still gets a 0.
+        assert_eq!(window["watched_changes"], serde_json::json!([1, 0, 2]));
     }
 }
