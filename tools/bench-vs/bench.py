@@ -1202,8 +1202,14 @@ METRICS = {
     "startup-idle": [
         ("join_secs", "冷启动到能进服", "Cold start to joinable", "s", "lower",
          lambda r: r["startup"]["join_secs"]),
-        ("memory_at_join", "能进服时的常驻内存", "Resident memory when joinable",
-         "MiB", "lower", lambda r: r["startup"].get("rss_mib_at_join")),
+        # 进服后 0.5 秒那一秒的读数。startup.rss_mib_at_join 取的是进服前最后一次采样，最多晚
+        # 1 秒，Bamboo 1.5 秒就能进服，那一刻还在长，会偏小，所以不用它。
+        # The reading 0.5 s after joining. startup.rss_mib_at_join is the last
+        # sample before joining, up to 1 s stale, which undercounts Bamboo
+        # while it is still growing at 1.5 s.
+        ("memory_at_join", "刚能进服时的常驻内存（进服后 0.5 秒）",
+         "Resident memory just after joinable (0.5 s in)",
+         "MiB", "lower", lambda r: r["idle_series"][0]["server_rss_mib"]),
         ("idle_cpu", "空载 60 秒 CPU", "Idle CPU over 60 s", "% of one core", "lower",
          lambda r: r["idle"]["cpu_cores"] * 100),
         ("idle_memory", "空载 60 秒后的常驻内存", "Resident memory after 60 s idle",

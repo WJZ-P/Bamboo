@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-16T02:02:05+0800",
+ "generated": "2026-12-16T12:38:53+0800",
  "machine": {
   "model": "Mac16,7",
   "cpu": "Apple M4 Pro",
@@ -20,9 +20,8 @@
    "jvm": {
     "java": "openjdk version \"25.0.5\" 2026-10-20 LTS / OpenJDK Runtime Environment Temurin-25.0.5+8 (build 25.0.5+8-LTS)",
     "flags": [
-     "-Xms10G",
+     "-Xms1G",
      "-Xmx10G",
-     "-XX:+AlwaysPreTouch",
      "-XX:+DisableExplicitGC",
      "-XX:+PerfDisableSharedMem",
      "-XX:+UnlockExperimentalVMOptions",
@@ -44,16 +43,15 @@
     "source": "https://docs.papermc.io/paper/aikars-flags"
    },
    "jar_sha256": "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425",
-   "config": "out of the box"
+   "config": "out of the box except chunk-system.worker-threads: 13"
   },
   "folia": {
    "version": "26.3-31",
    "jvm": {
     "java": "openjdk version \"25.0.5\" 2026-10-20 LTS / OpenJDK Runtime Environment Temurin-25.0.5+8 (build 25.0.5+8-LTS)",
     "flags": [
-     "-Xms10G",
+     "-Xms1G",
      "-Xmx10G",
-     "-XX:+AlwaysPreTouch",
      "-XX:+DisableExplicitGC",
      "-XX:+PerfDisableSharedMem",
      "-XX:+UnlockExperimentalVMOptions",
@@ -75,7 +73,7 @@
     "source": "https://docs.papermc.io/paper/aikars-flags"
    },
    "jar_sha256": "c6c4db65d72cad13f3c6b3ebb994298c787db4b71e849ce44153876b349a086e",
-   "config": "out of the box"
+   "config": "out of the box except chunk-system.worker-threads: 13, threaded-regions.threads: 7"
   }
  },
  "method": {
@@ -100,7 +98,9 @@
   "rounds": "at least 3 per server and scenario, run one at a time, server order rotated every round; the median and every round are reported",
   "tps": "client-side: 20 × (periodic set_time packets) / (sum of their arrival intervals), over all bots in the window; Folia sends them per region. Bamboo's set_time comes from its master thread and cannot show a lagging detached island, so for Bamboo the lower of that and the player-weighted island tick rate from its own 10 s profile reports inside the window is used (slowest bot: the slowest island with players)",
   "cpu": "server process user+system CPU time over wall time from ps, in % of one core",
-  "memory": "macOS physical footprint (footprint -p), compressed and swapped pages included; RSS and the JVM heap in use are in the raw data",
+  "threads": "Paper and Folia thread counts are matched to Bamboo's defaults: chunk-system.worker-threads = logical cores - 1 (13 here, Bamboo's chunk pool), and for Folia threaded-regions.threads = half the cores, 2 to 8 (7 here, Bamboo's island threads); everything else is out of the box",
+  "jvm": "Paper docs' Aikar's flags with -Xms1G -Xmx10G and without -XX:+AlwaysPreTouch, plus a GC log; no other GC flag changed",
+  "memory": "process resident set size (RSS from ps), window peak; for Paper and Folia also the heap in use after each GC (GC log). The macOS physical footprint is in the raw data",
   "bots": "bamboo-loadtest on the same machine (its CPU is in raw bots_window); creative mode, client view distance 10, no rendering",
   "noise": "whole-machine busy share (iostat us+sy) minus server and bots; a run above the limit is discarded and repeated (rejected.jsonl), the value is kept per run"
  },
@@ -117,54 +117,42 @@
      "unit": "s",
      "better": "lower",
      "median": {
-      "bamboo": 1.604,
-      "paper": 6.768,
-      "folia": 6.74
+      "bamboo": 1.479,
+      "paper": 6.776,
+      "folia": 6.059
      },
      "runs": {
       "bamboo": [
-       1.604,
-       1.61,
        1.479
       ],
       "paper": [
-       6.768,
-       6.618,
-       7.528
+       6.776
       ],
       "folia": [
-       7.128,
-       6.74,
-       6.667
+       6.059
       ]
      }
     },
     {
      "id": "memory_at_join",
-     "title_zh": "能进服时的内存（物理占用）",
-     "title_en": "Memory when joinable (physical footprint)",
+     "title_zh": "刚能进服时的常驻内存（进服后 0.5 秒）",
+     "title_en": "Resident memory just after joinable (0.5 s in)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 282.782,
-      "paper": 11054.259,
-      "folia": 10882.337
+      "bamboo": 406.2,
+      "paper": 1430.5,
+      "folia": 1234.6
      },
      "runs": {
       "bamboo": [
-       282.782,
-       273.313,
-       286.595
+       406.2
       ],
       "paper": [
-       11054.259,
-       11050.618,
-       11076.915
+       1430.5
       ],
       "folia": [
-       10873.556,
-       10882.337,
-       10885.54
+       1234.6
       ]
      }
     },
@@ -175,54 +163,63 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 0.863,
-      "paper": 6.226,
-      "folia": 3.337
+      "bamboo": 1.228,
+      "paper": 8.266,
+      "folia": 3.535
      },
      "runs": {
       "bamboo": [
-       0.863,
-       0.996,
-       0.847
+       1.228
       ],
       "paper": [
-       6.46,
-       6.124,
-       6.226
+       8.266
       ],
       "folia": [
-       3.104,
-       3.579,
-       3.337
+       3.535
       ]
      }
     },
     {
      "id": "idle_memory",
-     "title_zh": "空载 60 秒后的内存（物理占用）",
-     "title_en": "Memory after 60 s idle (physical footprint)",
+     "title_zh": "空载 60 秒后的常驻内存",
+     "title_en": "Resident memory after 60 s idle",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 227.282,
-      "paper": 11059.259,
-      "folia": 10885.681
+      "bamboo": 420.656,
+      "paper": 1443.0,
+      "folia": 1246.797
      },
      "runs": {
       "bamboo": [
-       196.813,
-       239.11,
-       227.282
+       420.656
       ],
       "paper": [
-       11059.259,
-       11058.79,
-       11082.165
+       1443.0
       ],
       "folia": [
-       10876.431,
-       10885.681,
-       10888.243
+       1246.797
+      ]
+     }
+    },
+    {
+     "id": "idle_heap_after_gc",
+     "title_zh": "到空载 60 秒为止最近一次 GC 后在用的堆（只有 Java）",
+     "title_en": "Java heap in use after the last GC up to 60 s idle (Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 378.0,
+      "folia": 399.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       378.0
+      ],
+      "folia": [
+       399.0
       ]
      }
     },
@@ -233,31 +230,25 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 0.083,
-      "paper": 3.869,
-      "folia": 0.581
+      "bamboo": 0.101,
+      "paper": 4.116,
+      "folia": 0.68
      },
      "runs": {
       "bamboo": [
-       0.083,
-       0.083,
-       0.066
+       0.101
       ],
       "paper": [
-       3.702,
-       4.215,
-       3.869
+       4.116
       ],
       "folia": [
-       0.564,
-       0.644,
-       0.581
+       0.68
       ]
      }
     }
    ],
-   "notes_zh": "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；Java 两家还包括 JVM 启动和 10 GB 堆的预触（AlwaysPreTouch）。内存是 macOS 的物理占用（phys_footprint，算上被系统压缩的页）：JVM 预触过的堆闲着会被压缩，RSS 会很小，不能拿来比。空载是探针断开后的 60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 pause-when-empty-seconds=60 这时已暂停 tick；Paper / Folia 生成的 server.properties 开箱是 -1，不暂停，第二段仍是空服在跑。",
-   "notes_en": "Cold start: from launching on a deleted world until a probe client receives its spawn position, spawn area generation included; for the Java servers this also covers JVM start-up and pre-touching the 10 GB heap (AlwaysPreTouch). Memory is the macOS physical footprint (phys_footprint, compressed pages included): an idle pre-touched JVM heap gets compressed and its RSS looks tiny, so RSS is not comparable. Idle is the 60 s after the probe leaves, then 70–130 s is measured too: Bamboo follows the vanilla default pause-when-empty-seconds=60 and has paused ticking by then, while Paper and Folia generate -1 (never pause) out of the box and keep ticking the empty server.",
+   "notes_zh": "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；Java 两家还包括 JVM 启动。内存是进程的常驻内存（ps 的 RSS）；Java 两家的堆初始 1 GB、上限 10 GB、不预触，另报空载 60 秒时最后一次 GC 之后在用的堆。空载是探针断开后的 60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 pause-when-empty-seconds=60 这时已暂停 tick；Paper / Folia 生成的 server.properties 开箱是 -1，不暂停，第二段仍是空服在跑。",
+   "notes_en": "Cold start: from launching on a deleted world until a probe client receives its spawn position, spawn area generation included, plus JVM start-up for the Java servers. Memory is the process's resident set (RSS from ps); the Java heap starts at 1 GB with a 10 GB cap and no pre-touch, and the heap in use after the last GC by 60 s idle is reported too. Idle is the 60 s after the probe leaves, then 70–130 s is measured too: Bamboo follows the vanilla default pause-when-empty-seconds=60 and has paused ticking by then, while Paper and Folia generate -1 (never pause) out of the box and keep ticking the empty server.",
    "raw": "raw/startup-idle/",
    "bots_cpu": {
     "unit": "% of one core",
@@ -273,9 +264,9 @@
     }
    },
    "rejected_runs": {
-    "bamboo": 3,
-    "paper": 3,
-    "folia": 1
+    "bamboo": 1,
+    "paper": 0,
+    "folia": 0
    }
   },
   {
@@ -290,25 +281,19 @@
      "unit": "chunk/s",
      "better": "higher",
      "median": {
-      "bamboo": 572.533,
-      "paper": 81.833,
-      "folia": 80.433
+      "bamboo": 556.217,
+      "paper": 699.083,
+      "folia": 730.367
      },
      "runs": {
       "bamboo": [
-       589.15,
-       572.533,
-       558.4
+       556.217
       ],
       "paper": [
-       83.667,
-       78.967,
-       81.833
+       699.083
       ],
       "folia": [
-       80.433,
-       76.733,
-       91.25
+       730.367
       ]
      }
     },
@@ -319,25 +304,19 @@
      "unit": "%",
      "better": "lower",
      "median": {
-      "bamboo": 0.063,
-      "paper": 27.876,
-      "folia": 24.634
+      "bamboo": 0.0,
+      "paper": 0.0,
+      "folia": 0.0
      },
      "runs": {
       "bamboo": [
-       0.0,
-       0.172,
-       0.063
+       0.0
       ],
       "paper": [
-       24.689,
-       28.787,
-       27.876
+       0.0
       ],
       "folia": [
-       24.634,
-       28.376,
-       19.178
+       0.0
       ]
      }
     },
@@ -348,25 +327,19 @@
      "unit": "chunk/s",
      "better": "higher",
      "median": {
-      "bamboo": 62.742,
-      "paper": 22.778,
-      "folia": 22.588
+      "bamboo": 63.114,
+      "paper": 64.551,
+      "folia": 65.132
      },
      "runs": {
       "bamboo": [
-       64.054,
-       62.742,
-       62.521
+       63.114
       ],
       "paper": [
-       23.152,
-       21.911,
-       22.778
+       64.551
       ],
       "folia": [
-       22.588,
-       22.077,
-       25.305
+       65.132
       ]
      }
     },
@@ -377,25 +350,19 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.997,
-      "paper": 20.006,
-      "folia": 19.975
+      "bamboo": 19.995,
+      "paper": 8.003,
+      "folia": 7.286
      },
      "runs": {
       "bamboo": [
-       19.997,
-       19.998,
-       19.996
+       19.995
       ],
       "paper": [
-       20.007,
-       20.006,
-       20.006
+       8.003
       ],
       "folia": [
-       19.975,
-       19.923,
-       20.007
+       7.286
       ]
      }
     },
@@ -406,83 +373,86 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 912.519,
-      "paper": 360.391,
-      "folia": 356.097
+      "bamboo": 881.284,
+      "paper": 1082.993,
+      "folia": 1121.358
      },
      "runs": {
       "bamboo": [
-       919.775,
-       912.519,
-       893.133
+       881.284
       ],
       "paper": [
-       361.383,
-       360.391,
-       359.268
+       1082.993
       ],
       "folia": [
-       356.097,
-       347.575,
-       360.595
+       1121.358
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 3606.207,
-      "paper": 11190.103,
-      "folia": 10967.587
+      "bamboo": 3794.641,
+      "paper": 9608.484,
+      "folia": 10416.469
      },
      "runs": {
       "bamboo": [
-       3375.254,
-       3606.207,
-       3834.035
+       3794.641
       ],
       "paper": [
-       11186.806,
-       11193.54,
-       11190.103
+       9608.484
       ],
       "folia": [
-       10967.587,
-       10973.087,
-       10964.571
+       10416.469
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 7448.0,
+      "folia": 7590.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       7448.0
+      ],
+      "folia": [
+       7590.0
       ]
      }
     }
    ],
-   "notes_zh": "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块来自缺省线程数，看 CPU 一栏。",
-   "notes_en": "20 bots fly out from spawn in different directions at 33 blocks/s (about elytra with rockets), view distance 10. Like the vanilla client they stand still while the chunk underfoot has not arrived. Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk worker threads (log: Paper is using 3 worker threads) while Bamboo's chunk pool uses logical cores minus one (13 here), so much of the throughput gap is default thread counts; see the CPU row.",
+   "notes_zh": "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。Paper / Folia 的区块工作线程设成 13 条，和 Bamboo 区块计算池的缺省一样（日志：Paper is using 13 worker threads）。",
+   "notes_en": "20 bots fly out from spawn in different directions at 33 blocks/s (about elytra with rockets), view distance 10. Like the vanilla client they stand still while the chunk underfoot has not arrived. Sampled from 15 s to 75 s. Paper and Folia run 13 chunk worker threads, the same as Bamboo's default chunk pool (log: Paper is using 13 worker threads).",
    "raw": "raw/explore-20/",
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 6.273,
-     "paper": 7.058,
-     "folia": 2.414
+     "bamboo": 6.107,
+     "paper": 9.019,
+     "folia": 6.008
     },
     "runs": {
      "bamboo": [
-      6.256,
-      6.273,
-      6.279
+      6.107
      ],
      "paper": [
-      7.307,
-      6.061,
-      7.058
+      9.019
      ],
      "folia": [
-      2.414,
-      2.174,
-      2.632
+      6.008
      ]
     }
    },
@@ -504,24 +474,18 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 20.0,
-      "paper": 20.001,
+      "bamboo": 20.002,
+      "paper": 19.999,
       "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       20.001,
-       20.0,
-       19.998
+       20.002
       ],
       "paper": [
-       20.001,
-       20.001,
-       20.001
+       19.999
       ],
       "folia": [
-       20.0,
-       20.0,
        20.0
       ]
      }
@@ -533,54 +497,63 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 92.753,
-      "paper": 84.143,
-      "folia": 78.747
+      "bamboo": 83.882,
+      "paper": 88.371,
+      "folia": 86.614
      },
      "runs": {
       "bamboo": [
-       91.077,
-       92.968,
-       92.753
+       83.882
       ],
       "paper": [
-       88.519,
-       84.143,
-       83.619
+       88.371
       ],
       "folia": [
-       76.26,
-       78.747,
-       78.755
+       86.614
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 1583.268,
-      "paper": 11251.259,
-      "folia": 11015.759
+      "bamboo": 1852.938,
+      "paper": 4229.812,
+      "folia": 4211.531
      },
      "runs": {
       "bamboo": [
-       1583.268,
-       1510.127,
-       1605.127
+       1852.938
       ],
       "paper": [
-       11235.446,
-       11259.134,
-       11251.259
+       4229.812
       ],
       "folia": [
-       11018.196,
-       11008.196,
-       11015.759
+       4211.531
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 2063.0,
+      "folia": 2031.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       2063.0
+      ],
+      "folia": [
+       2031.0
       ]
      }
     },
@@ -591,25 +564,19 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.999,
-      "paper": 20.0,
-      "folia": 19.999
+      "bamboo": 20.001,
+      "paper": 19.999,
+      "folia": 19.998
      },
      "runs": {
       "bamboo": [
-       19.999,
-       20.0,
-       19.998
+       20.001
       ],
       "paper": [
-       20.0,
-       20.0,
-       20.0
+       19.999
       ],
       "folia": [
-       19.999,
-       20.0,
-       19.999
+       19.998
       ]
      }
     },
@@ -620,25 +587,19 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 0.731,
-      "paper": 2.068,
-      "folia": 0.323
+      "bamboo": 0.737,
+      "paper": 2.069,
+      "folia": 0.734
      },
      "runs": {
       "bamboo": [
-       0.639,
-       0.731,
-       0.809
+       0.737
       ],
       "paper": [
-       2.068,
-       2.133,
-       1.977
+       2.069
       ],
       "folia": [
-       0.323,
-       0.576,
-       0.297
+       0.734
       ]
      }
     },
@@ -649,60 +610,48 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 65.192,
-      "paper": 23.314,
-      "folia": 50.585
+      "bamboo": 65.166,
+      "paper": 23.818,
+      "folia": 54.114
      },
      "runs": {
       "bamboo": [
-       65.192,
-       66.475,
-       62.623
+       65.166
       ],
       "paper": [
-       25.54,
-       21.851,
-       23.314
+       23.818
       ],
       "folia": [
-       50.585,
-       50.457,
-       51.367
+       54.114
       ]
      }
     }
    ],
-   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
-   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 的 tick 线程设成 7 条，和 Bamboo 岛线程的缺省一样（日志：initial 7 target thread(s)）。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Folia runs 7 tick threads, the same as Bamboo's default island threads (log: initial 7 target thread(s)).",
    "raw": "raw/spread-50/",
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 9.267,
-     "paper": 8.983,
-     "folia": 7.874
+     "bamboo": 8.886,
+     "paper": 9.074,
+     "folia": 7.938
     },
     "runs": {
      "bamboo": [
-      9.267,
-      9.584,
-      8.9
+      8.886
      ],
      "paper": [
-      8.9,
-      8.983,
-      9.053
+      9.074
      ],
      "folia": [
-      7.874,
-      7.366,
-      8.109
+      7.938
      ]
     }
    },
    "rejected_runs": {
-    "bamboo": 1,
-    "paper": 1,
+    "bamboo": 0,
+    "paper": 0,
     "folia": 0
    }
   },
@@ -719,23 +668,17 @@
      "better": "higher",
      "median": {
       "bamboo": 19.999,
-      "paper": 14.457,
-      "folia": 19.998
+      "paper": 14.634,
+      "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       20.0,
-       19.999,
-       19.998
+       19.999
       ],
       "paper": [
-       13.098,
-       14.953,
-       14.457
+       14.634
       ],
       "folia": [
-       19.949,
-       19.998,
        20.0
       ]
      }
@@ -747,54 +690,63 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 135.125,
-      "paper": 145.976,
-      "folia": 134.182
+      "bamboo": 130.786,
+      "paper": 151.715,
+      "folia": 146.657
      },
      "runs": {
       "bamboo": [
-       135.125,
-       142.188,
-       133.361
+       130.786
       ],
       "paper": [
-       147.836,
-       145.976,
-       143.779
+       151.715
       ],
       "folia": [
-       141.732,
-       134.182,
-       134.064
+       146.657
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 2655.815,
-      "paper": 11278.15,
-      "folia": 11042.228
+      "bamboo": 2496.812,
+      "paper": 6443.969,
+      "folia": 6271.031
      },
      "runs": {
       "bamboo": [
-       2789.487,
-       2655.815,
-       2562.362
+       2496.812
       ],
       "paper": [
-       11278.15,
-       11277.884,
-       11279.071
+       6443.969
       ],
       "folia": [
-       11046.212,
-       11042.228,
-       11041.165
+       6271.031
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 3431.0,
+      "folia": 3518.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       3431.0
+      ],
+      "folia": [
+       3518.0
       ]
      }
     },
@@ -806,24 +758,18 @@
      "better": "higher",
      "median": {
       "bamboo": 19.998,
-      "paper": 14.443,
-      "folia": 19.993
+      "paper": 14.622,
+      "folia": 19.996
      },
      "runs": {
       "bamboo": [
-       19.998,
-       19.997,
        19.998
       ],
       "paper": [
-       13.088,
-       14.945,
-       14.443
+       14.622
       ],
       "folia": [
-       19.932,
-       19.993,
-       19.999
+       19.996
       ]
      }
     },
@@ -834,25 +780,19 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 0.608,
-      "paper": 3.589,
-      "folia": 0.553
+      "bamboo": 0.501,
+      "paper": 4.113,
+      "folia": 0.72
      },
      "runs": {
       "bamboo": [
-       0.608,
-       0.47,
-       0.685
+       0.501
       ],
       "paper": [
-       3.589,
-       3.854,
-       3.225
+       4.113
       ],
       "folia": [
-       0.378,
-       0.553,
-       0.716
+       0.72
       ]
      }
     },
@@ -863,60 +803,48 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 80.857,
-      "paper": 80.283,
-      "folia": 52.367
+      "bamboo": 72.858,
+      "paper": 87.988,
+      "folia": 52.261
      },
      "runs": {
       "bamboo": [
-       76.497,
-       80.857,
-       81.358
+       72.858
       ],
       "paper": [
-       89.673,
-       77.856,
-       80.283
+       87.988
       ],
       "folia": [
-       55.292,
-       52.367,
-       51.894
+       52.261
       ]
      }
     }
    ],
-   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
-   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 的 tick 线程设成 7 条，和 Bamboo 岛线程的缺省一样（日志：initial 7 target thread(s)）。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Folia runs 7 tick threads, the same as Bamboo's default island threads (log: initial 7 target thread(s)).",
    "raw": "raw/spread-100/",
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 13.793,
-     "paper": 17.601,
-     "folia": 13.353
+     "bamboo": 13.71,
+     "paper": 17.795,
+     "folia": 13.87
     },
     "runs": {
      "bamboo": [
-      13.359,
-      13.793,
-      13.823
+      13.71
      ],
      "paper": [
-      17.455,
-      18.188,
-      17.601
+      17.795
      ],
      "folia": [
-      13.353,
-      12.825,
-      13.484
+      13.87
      ]
     }
    },
    "rejected_runs": {
-    "bamboo": 1,
-    "paper": 2,
+    "bamboo": 0,
+    "paper": 0,
     "folia": 0
    }
   },
@@ -932,25 +860,17 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.52,
-      "paper": 2.352,
-      "folia": 9.687
+      "bamboo": 19.83,
+      "paper": null,
+      "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       19.897,
-       19.364,
-       19.52
+       19.83
       ],
-      "paper": [
-       1.844,
-       2.446,
-       2.352
-      ],
+      "paper": [],
       "folia": [
-       9.871,
-       9.63,
-       9.687
+       20.0
       ]
      }
     },
@@ -961,54 +881,57 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 282.02,
-      "paper": 165.431,
-      "folia": 166.585
+      "bamboo": 284.174,
+      "paper": null,
+      "folia": 314.223
      },
      "runs": {
       "bamboo": [
-       282.829,
-       271.401,
-       282.02
+       284.174
       ],
-      "paper": [
-       174.002,
-       153.7,
-       165.431
-      ],
+      "paper": [],
       "folia": [
-       166.585,
-       167.976,
-       155.984
+       314.223
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 5133.458,
-      "paper": 11346.54,
-      "folia": 11093.087
+      "bamboo": 5182.266,
+      "paper": null,
+      "folia": 10290.938
      },
      "runs": {
       "bamboo": [
-       4997.677,
-       5133.458,
-       5163.724
+       5182.266
       ],
-      "paper": [
-       11364.072,
-       11346.54,
-       11259.743
-      ],
+      "paper": [],
       "folia": [
-       11093.087,
-       11097.259,
-       11085.962
+       10290.938
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": null,
+      "folia": 6778.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [],
+      "folia": [
+       6778.0
       ]
      }
     },
@@ -1019,25 +942,17 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.52,
-      "paper": 2.345,
-      "folia": 9.649
+      "bamboo": 19.829,
+      "paper": null,
+      "folia": 19.999
      },
      "runs": {
       "bamboo": [
-       19.863,
-       19.361,
-       19.52
+       19.829
       ],
-      "paper": [
-       1.834,
-       2.442,
-       2.345
-      ],
+      "paper": [],
       "folia": [
-       9.843,
-       9.622,
-       9.649
+       19.999
       ]
      }
     },
@@ -1048,25 +963,17 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 1.394,
-      "paper": 9.168,
-      "folia": 1.714
+      "bamboo": 1.634,
+      "paper": null,
+      "folia": 1.441
      },
      "runs": {
       "bamboo": [
-       1.585,
-       0.73,
-       1.394
+       1.634
       ],
-      "paper": [
-       9.974,
-       6.753,
-       9.168
-      ],
+      "paper": [],
       "folia": [
-       1.714,
-       1.593,
-       1.862
+       1.441
       ]
      }
     },
@@ -1077,59 +984,43 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 191.398,
-      "paper": 597.824,
-      "folia": 114.249
+      "bamboo": 147.379,
+      "paper": null,
+      "folia": 51.231
      },
      "runs": {
       "bamboo": [
-       152.764,
-       191.398,
-       197.336
+       147.379
       ],
-      "paper": [
-       671.32,
-       597.824,
-       547.894
-      ],
+      "paper": [],
       "folia": [
-       114.205,
-       114.249,
-       114.89
+       51.231
       ]
      }
     }
    ],
-   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
-   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
+   "notes_zh": "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 的 tick 线程设成 7 条，和 Bamboo 岛线程的缺省一样（日志：initial 7 target thread(s)）。",
+   "notes_en": "Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Folia runs 7 tick threads, the same as Bamboo's default island threads (log: initial 7 target thread(s)).",
    "raw": "raw/spread-200/",
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 22.552,
-     "paper": 26.707,
-     "folia": 19.851
+     "bamboo": 22.652,
+     "paper": null,
+     "folia": 24.011
     },
     "runs": {
      "bamboo": [
-      22.43,
-      22.552,
-      22.865
+      22.652
      ],
-     "paper": [
-      25.389,
-      27.098,
-      26.707
-     ],
+     "paper": [],
      "folia": [
-      19.729,
-      20.102,
-      19.851
+      24.011
      ]
     }
    },
    "rejected_runs": {
-    "bamboo": 2,
+    "bamboo": 1,
     "paper": 1,
     "folia": 0
    }
@@ -1146,25 +1037,19 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 20.0,
-      "paper": 20.0,
-      "folia": 20.0
+      "bamboo": 19.999,
+      "paper": 20.001,
+      "folia": 20.001
      },
      "runs": {
       "bamboo": [
-       20.0,
-       19.998,
-       20.0
+       19.999
       ],
       "paper": [
-       19.998,
-       20.0,
-       20.0
+       20.001
       ],
       "folia": [
-       19.999,
-       20.0,
-       20.002
+       20.001
       ]
      }
     },
@@ -1175,54 +1060,63 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 31.231,
-      "paper": 28.262,
-      "folia": 27.163
+      "bamboo": 27.173,
+      "paper": 26.893,
+      "folia": 27.613
      },
      "runs": {
       "bamboo": [
-       35.483,
-       31.231,
-       25.835
+       27.173
       ],
       "paper": [
-       28.507,
-       28.262,
-       27.772
+       26.893
       ],
       "folia": [
-       27.968,
-       27.163,
-       24.933
+       27.613
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 414.595,
-      "paper": 11140.868,
-      "folia": 10931.399
+      "bamboo": 535.359,
+      "paper": 1691.016,
+      "folia": 1436.984
      },
      "runs": {
       "bamboo": [
-       414.595,
-       415.814,
-       408.86
+       535.359
       ],
       "paper": [
-       11140.868,
-       11131.571,
-       11141.978
+       1691.016
       ],
       "folia": [
-       10931.399,
-       10921.009,
-       10936.321
+       1436.984
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 459.0,
+      "folia": 464.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       459.0
+      ],
+      "folia": [
+       464.0
       ]
      }
     },
@@ -1233,25 +1127,19 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 54.882,
-      "paper": 7.512,
-      "folia": 43.132
+      "bamboo": 54.139,
+      "paper": 10.705,
+      "folia": 41.991
      },
      "runs": {
       "bamboo": [
-       54.882,
-       54.812,
-       55.022
+       54.139
       ],
       "paper": [
-       6.675,
-       11.898,
-       7.512
+       10.705
       ],
       "folia": [
-       41.45,
-       44.316,
-       43.132
+       41.991
       ]
      }
     }
@@ -1262,32 +1150,26 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 0.597,
-     "paper": 0.538,
+     "bamboo": 0.506,
+     "paper": 0.456,
      "folia": 0.473
     },
     "runs": {
      "bamboo": [
-      0.531,
-      0.597,
-      0.631
+      0.506
      ],
      "paper": [
-      0.54,
-      0.531,
-      0.538
+      0.456
      ],
      "folia": [
-      0.506,
-      0.473,
-      0.439
+      0.473
      ]
     }
    },
    "rejected_runs": {
-    "bamboo": 1,
+    "bamboo": 0,
     "paper": 0,
-    "folia": 1
+    "folia": 0
    }
   },
   {
@@ -1303,23 +1185,17 @@
      "better": "higher",
      "median": {
       "bamboo": 20.0,
-      "paper": 20.001,
+      "paper": 20.003,
       "folia": 20.001
      },
      "runs": {
       "bamboo": [
-       20.0,
-       20.0,
        20.0
       ],
       "paper": [
-       20.002,
-       20.001,
-       19.999
+       20.003
       ],
       "folia": [
-       19.999,
-       20.002,
        20.001
       ]
      }
@@ -1331,54 +1207,63 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 53.638,
-      "paper": 47.645,
-      "folia": 48.726
+      "bamboo": 49.581,
+      "paper": 57.763,
+      "folia": 57.088
      },
      "runs": {
       "bamboo": [
-       57.093,
-       53.591,
-       53.638
+       49.581
       ],
       "paper": [
-       49.338,
-       47.645,
-       47.531
+       57.763
       ],
       "folia": [
-       48.726,
-       47.651,
-       49.234
+       57.088
       ]
      }
     },
     {
      "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
+     "title_zh": "常驻内存（窗口内峰值）",
+     "title_en": "Resident memory (window peak)",
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 464.048,
-      "paper": 11134.837,
-      "folia": 10933.509
+      "bamboo": 578.359,
+      "paper": 1710.938,
+      "folia": 1497.906
      },
      "runs": {
       "bamboo": [
-       465.876,
-       453.064,
-       464.048
+       578.359
       ],
       "paper": [
-       11134.603,
-       11146.853,
-       11134.837
+       1710.938
       ],
       "folia": [
-       10934.102,
-       10928.493,
-       10933.509
+       1497.906
+      ]
+     }
+    },
+    {
+     "id": "heap_after_gc",
+     "title_zh": "GC 后在用的堆（窗口内最大，只有 Java）",
+     "title_en": "Java heap in use after GC (window max, Java only)",
+     "unit": "MiB",
+     "better": "lower",
+     "median": {
+      "bamboo": null,
+      "paper": 488.0,
+      "folia": 519.0
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [
+       488.0
+      ],
+      "folia": [
+       519.0
       ]
      }
     },
@@ -1389,25 +1274,19 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 59.769,
-      "paper": 0.352,
-      "folia": 40.655
+      "bamboo": 60.285,
+      "paper": 0.533,
+      "folia": 34.273
      },
      "runs": {
       "bamboo": [
-       59.769,
-       58.575,
-       63.026
+       60.285
       ],
       "paper": [
-       0.352,
-       0.329,
-       0.358
+       0.533
       ],
       "folia": [
-       49.277,
-       29.738,
-       40.655
+       34.273
       ]
      }
     }
@@ -1418,25 +1297,19 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 3.247,
-     "paper": 1.394,
-     "folia": 1.391
+     "bamboo": 3.353,
+     "paper": 1.511,
+     "folia": 1.411
     },
     "runs": {
      "bamboo": [
-      3.502,
-      3.221,
-      3.247
+      3.353
      ],
      "paper": [
-      1.394,
-      1.418,
-      1.373
+      1.511
      ],
      "folia": [
-      1.391,
-      1.278,
-      1.448
+      1.411
      ]
     }
    },
@@ -1447,398 +1320,1114 @@
    }
   }
  ],
- "supplementary_scenarios": [
-  {
-   "id": "explore-20-matched-threads",
-   "title_zh": "20 名玩家飞行跑图（Paper / Folia 线程数对齐 Bamboo）",
-   "title_en": "20 players exploring by air (Paper / Folia threads matched to Bamboo)",
-   "metrics": [
-    {
-     "id": "chunks_per_sec",
-     "title_zh": "每秒送达区块",
-     "title_en": "Chunks delivered per second",
-     "unit": "chunk/s",
-     "better": "higher",
-     "median": {
-      "bamboo": 572.533,
-      "paper": 755.483,
-      "folia": 772.217
+ "appendix_out_of_box": {
+  "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+  "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+  "bamboo_version": "main @ bea87b2c8",
+  "jvm_flags": [
+   "-Xms10G",
+   "-Xmx10G",
+   "-XX:+AlwaysPreTouch",
+   "-XX:+DisableExplicitGC",
+   "-XX:+PerfDisableSharedMem",
+   "-XX:+UnlockExperimentalVMOptions",
+   "-XX:+UseG1GC",
+   "-XX:G1HeapRegionSize=8M",
+   "-XX:G1MaxNewSizePercent=40",
+   "-XX:G1MixedGCCountTarget=4",
+   "-XX:G1MixedGCLiveThresholdPercent=90",
+   "-XX:G1NewSizePercent=30",
+   "-XX:G1RSetUpdatingPauseTimePercent=5",
+   "-XX:G1ReservePercent=20",
+   "-XX:InitiatingHeapOccupancyPercent=15",
+   "-XX:MaxTenuringThreshold=1",
+   "-XX:SurvivorRatio=32",
+   "-XX:+UseCompactObjectHeaders",
+   "-Dusing.aikars.flags=https://mcflags.emc.gs",
+   "-Daikars.new.flags=true"
+  ],
+  "measured": "2026-12-15",
+  "scenarios": [
+   {
+    "id": "startup-idle",
+    "title_zh": "启动和空载",
+    "title_en": "Startup and idle",
+    "metrics": [
+     {
+      "id": "idle_cpu",
+      "title_zh": "空载 60 秒 CPU",
+      "title_en": "Idle CPU over 60 s",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 0.863,
+       "paper": 6.226,
+       "folia": 3.337
+      },
+      "runs": {
+       "bamboo": [
+        0.863,
+        0.996,
+        0.847
+       ],
+       "paper": [
+        6.46,
+        6.124,
+        6.226
+       ],
+       "folia": [
+        3.104,
+        3.579,
+        3.337
+       ]
+      }
      },
-     "runs": {
-      "bamboo": [
-       589.15,
-       572.533,
-       558.4
-      ],
-      "paper": [
-       755.483
-      ],
-      "folia": [
-       772.217
-      ]
+     {
+      "id": "paused_cpu",
+      "title_zh": "空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）",
+      "title_en": "CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box)",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 0.083,
+       "paper": 3.869,
+       "folia": 0.581
+      },
+      "runs": {
+       "bamboo": [
+        0.083,
+        0.083,
+        0.066
+       ],
+       "paper": [
+        3.702,
+        4.215,
+        3.869
+       ],
+       "folia": [
+        0.564,
+        0.644,
+        0.581
+       ]
+      }
      }
-    },
-    {
-     "id": "chunk_wait",
-     "title_zh": "等区块停在原地的时间占比",
-     "title_en": "Share of time stuck waiting for chunks",
-     "unit": "%",
-     "better": "lower",
-     "median": {
-      "bamboo": 0.063,
-      "paper": 0.0,
-      "folia": 0.0
-     },
-     "runs": {
-      "bamboo": [
-       0.0,
-       0.172,
-       0.063
-      ],
-      "paper": [
-       0.0
-      ],
-      "folia": [
-       0.0
-      ]
-     }
-    },
-    {
-     "id": "chunks_per_core",
-     "title_zh": "每个核每秒送达区块",
-     "title_en": "Chunks delivered per second per core",
-     "unit": "chunk/s",
-     "better": "higher",
-     "median": {
-      "bamboo": 62.742,
-      "paper": 69.304,
-      "folia": 71.17
-     },
-     "runs": {
-      "bamboo": [
-       64.054,
-       62.742,
-       62.521
-      ],
-      "paper": [
-       69.304
-      ],
-      "folia": [
-       71.17
-      ]
-     }
-    },
-    {
-     "id": "tps",
-     "title_zh": "TPS（玩家看到的）",
-     "title_en": "TPS (as players see it)",
-     "unit": "tick/s",
-     "better": "higher",
-     "median": {
-      "bamboo": 19.997,
-      "paper": 8.276,
-      "folia": 8.428
-     },
-     "runs": {
-      "bamboo": [
-       19.997,
-       19.998,
-       19.996
-      ],
-      "paper": [
-       8.276
-      ],
-      "folia": [
-       8.428
-      ]
-     }
-    },
-    {
-     "id": "cpu",
-     "title_zh": "服务端 CPU",
-     "title_en": "Server CPU",
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/startup-idle/",
+    "bots_cpu": {
      "unit": "% of one core",
-     "better": "lower",
      "median": {
-      "bamboo": 912.519,
-      "paper": 1090.096,
-      "folia": 1085.033
+      "bamboo": null,
+      "paper": null,
+      "folia": null
+     },
+     "runs": {
+      "bamboo": [],
+      "paper": [],
+      "folia": []
+     }
+    },
+    "rejected_runs": {
+     "bamboo": 3,
+     "paper": 3,
+     "folia": 1
+    }
+   },
+   {
+    "id": "explore-20",
+    "title_zh": "20 名玩家飞行跑图",
+    "title_en": "20 players exploring by air",
+    "metrics": [
+     {
+      "id": "chunks_per_sec",
+      "title_zh": "每秒送达区块",
+      "title_en": "Chunks delivered per second",
+      "unit": "chunk/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 572.533,
+       "paper": 81.833,
+       "folia": 80.433
+      },
+      "runs": {
+       "bamboo": [
+        589.15,
+        572.533,
+        558.4
+       ],
+       "paper": [
+        83.667,
+        78.967,
+        81.833
+       ],
+       "folia": [
+        80.433,
+        76.733,
+        91.25
+       ]
+      }
+     },
+     {
+      "id": "chunk_wait",
+      "title_zh": "等区块停在原地的时间占比",
+      "title_en": "Share of time stuck waiting for chunks",
+      "unit": "%",
+      "better": "lower",
+      "median": {
+       "bamboo": 0.063,
+       "paper": 27.876,
+       "folia": 24.634
+      },
+      "runs": {
+       "bamboo": [
+        0.0,
+        0.172,
+        0.063
+       ],
+       "paper": [
+        24.689,
+        28.787,
+        27.876
+       ],
+       "folia": [
+        24.634,
+        28.376,
+        19.178
+       ]
+      }
+     },
+     {
+      "id": "chunks_per_core",
+      "title_zh": "每个核每秒送达区块",
+      "title_en": "Chunks delivered per second per core",
+      "unit": "chunk/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 62.742,
+       "paper": 22.778,
+       "folia": 22.588
+      },
+      "runs": {
+       "bamboo": [
+        64.054,
+        62.742,
+        62.521
+       ],
+       "paper": [
+        23.152,
+        21.911,
+        22.778
+       ],
+       "folia": [
+        22.588,
+        22.077,
+        25.305
+       ]
+      }
+     },
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.997,
+       "paper": 20.006,
+       "folia": 19.975
+      },
+      "runs": {
+       "bamboo": [
+        19.997,
+        19.998,
+        19.996
+       ],
+       "paper": [
+        20.007,
+        20.006,
+        20.006
+       ],
+       "folia": [
+        19.975,
+        19.923,
+        20.007
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 912.519,
+       "paper": 360.391,
+       "folia": 356.097
+      },
+      "runs": {
+       "bamboo": [
+        919.775,
+        912.519,
+        893.133
+       ],
+       "paper": [
+        361.383,
+        360.391,
+        359.268
+       ],
+       "folia": [
+        356.097,
+        347.575,
+        360.595
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/explore-20/",
+    "bots_cpu": {
+     "unit": "% of one core",
+     "median": {
+      "bamboo": 6.273,
+      "paper": 7.058,
+      "folia": 2.414
      },
      "runs": {
       "bamboo": [
-       919.775,
-       912.519,
-       893.133
+       6.256,
+       6.273,
+       6.279
       ],
       "paper": [
-       1090.096
+       7.307,
+       6.061,
+       7.058
       ],
       "folia": [
-       1085.033
+       2.414,
+       2.174,
+       2.632
       ]
      }
     },
-    {
-     "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
-     "unit": "MiB",
-     "better": "lower",
+    "rejected_runs": {
+     "bamboo": 0,
+     "paper": 0,
+     "folia": 0
+    }
+   },
+   {
+    "id": "spread-50",
+    "title_zh": "50 名玩家分散走动",
+    "title_en": "50 players spread out",
+    "metrics": [
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 20.0,
+       "paper": 20.001,
+       "folia": 20.0
+      },
+      "runs": {
+       "bamboo": [
+        20.001,
+        20.0,
+        19.998
+       ],
+       "paper": [
+        20.001,
+        20.001,
+        20.001
+       ],
+       "folia": [
+        20.0,
+        20.0,
+        20.0
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 92.753,
+       "paper": 84.143,
+       "folia": 78.747
+      },
+      "runs": {
+       "bamboo": [
+        91.077,
+        92.968,
+        92.753
+       ],
+       "paper": [
+        88.519,
+        84.143,
+        83.619
+       ],
+       "folia": [
+        76.26,
+        78.747,
+        78.755
+       ]
+      }
+     },
+     {
+      "id": "tps_worst_bot",
+      "title_zh": "最慢一名玩家看到的 TPS",
+      "title_en": "TPS seen by the slowest bot",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.999,
+       "paper": 20.0,
+       "folia": 19.999
+      },
+      "runs": {
+       "bamboo": [
+        19.999,
+        20.0,
+        19.998
+       ],
+       "paper": [
+        20.0,
+        20.0,
+        20.0
+       ],
+       "folia": [
+        19.999,
+        20.0,
+        19.999
+       ]
+      }
+     },
+     {
+      "id": "rtt_p99",
+      "title_zh": "网络层往返 p99（ping/pong）",
+      "title_en": "Network round trip p99 (ping/pong)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 0.731,
+       "paper": 2.068,
+       "folia": 0.323
+      },
+      "runs": {
+       "bamboo": [
+        0.639,
+        0.731,
+        0.809
+       ],
+       "paper": [
+        2.068,
+        2.133,
+        1.977
+       ],
+       "folia": [
+        0.323,
+        0.576,
+        0.297
+       ]
+      }
+     },
+     {
+      "id": "command_rtt_p99",
+      "title_zh": "命令往返 p99（经主线程）",
+      "title_en": "Command round trip p99 (via tick thread)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 65.192,
+       "paper": 23.314,
+       "folia": 50.585
+      },
+      "runs": {
+       "bamboo": [
+        65.192,
+        66.475,
+        62.623
+       ],
+       "paper": [
+        25.54,
+        21.851,
+        23.314
+       ],
+       "folia": [
+        50.585,
+        50.457,
+        51.367
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/spread-50/",
+    "bots_cpu": {
+     "unit": "% of one core",
      "median": {
-      "bamboo": 3606.207,
-      "paper": 11232.071,
-      "folia": 10992.665
+      "bamboo": 9.267,
+      "paper": 8.983,
+      "folia": 7.874
      },
      "runs": {
       "bamboo": [
-       3375.254,
-       3606.207,
-       3834.035
+       9.267,
+       9.584,
+       8.9
       ],
       "paper": [
-       11232.071
+       8.9,
+       8.983,
+       9.053
       ],
       "folia": [
-       10992.665
+       7.874,
+       7.366,
+       8.109
       ]
      }
-    }
-   ],
-   "notes_zh": "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 13（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 7（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字直接取自主结果的同一场景（raw/explore-20/）。20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块来自缺省线程数，看 CPU 一栏。",
-   "notes_en": "Supplementary, not a main result: Paper and Folia run with chunk-system.worker-threads 13 (Bamboo's chunk pool default) and Folia with threaded-regions.threads 7 (Bamboo's island thread default), nothing else changed. Bamboo already runs these thread counts out of the box and was not run again; its figures are the main result for the same scenario (raw/explore-20/). 20 bots fly out from spawn in different directions at 33 blocks/s (about elytra with rockets), view distance 10. Like the vanilla client they stand still while the chunk underfoot has not arrived. Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk worker threads (log: Paper is using 3 worker threads) while Bamboo's chunk pool uses logical cores minus one (13 here), so much of the throughput gap is default thread counts; see the CPU row.",
-   "raw": "raw/explore-20-matched-threads/",
-   "bots_cpu": {
-    "unit": "% of one core",
-    "median": {
-     "bamboo": 6.273,
-     "paper": 9.413,
-     "folia": 6.576
     },
-    "runs": {
-     "bamboo": [
-      6.256,
-      6.273,
-      6.279
-     ],
-     "paper": [
-      9.413
-     ],
-     "folia": [
-      6.576
-     ]
+    "rejected_runs": {
+     "bamboo": 1,
+     "paper": 1,
+     "folia": 0
     }
    },
-   "rejected_runs": {
-    "bamboo": 0,
-    "paper": 0,
-    "folia": 0
-   },
-   "bamboo_runs_from": "explore-20",
-   "matched_threads": {
-    "folia": {
-     "chunk-system.worker-threads": 13,
-     "threaded-regions.threads": 7
+   {
+    "id": "spread-100",
+    "title_zh": "100 名玩家分散走动",
+    "title_en": "100 players spread out",
+    "metrics": [
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.999,
+       "paper": 14.457,
+       "folia": 19.998
+      },
+      "runs": {
+       "bamboo": [
+        20.0,
+        19.999,
+        19.998
+       ],
+       "paper": [
+        13.098,
+        14.953,
+        14.457
+       ],
+       "folia": [
+        19.949,
+        19.998,
+        20.0
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 135.125,
+       "paper": 145.976,
+       "folia": 134.182
+      },
+      "runs": {
+       "bamboo": [
+        135.125,
+        142.188,
+        133.361
+       ],
+       "paper": [
+        147.836,
+        145.976,
+        143.779
+       ],
+       "folia": [
+        141.732,
+        134.182,
+        134.064
+       ]
+      }
+     },
+     {
+      "id": "tps_worst_bot",
+      "title_zh": "最慢一名玩家看到的 TPS",
+      "title_en": "TPS seen by the slowest bot",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.998,
+       "paper": 14.443,
+       "folia": 19.993
+      },
+      "runs": {
+       "bamboo": [
+        19.998,
+        19.997,
+        19.998
+       ],
+       "paper": [
+        13.088,
+        14.945,
+        14.443
+       ],
+       "folia": [
+        19.932,
+        19.993,
+        19.999
+       ]
+      }
+     },
+     {
+      "id": "rtt_p99",
+      "title_zh": "网络层往返 p99（ping/pong）",
+      "title_en": "Network round trip p99 (ping/pong)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 0.608,
+       "paper": 3.589,
+       "folia": 0.553
+      },
+      "runs": {
+       "bamboo": [
+        0.608,
+        0.47,
+        0.685
+       ],
+       "paper": [
+        3.589,
+        3.854,
+        3.225
+       ],
+       "folia": [
+        0.378,
+        0.553,
+        0.716
+       ]
+      }
+     },
+     {
+      "id": "command_rtt_p99",
+      "title_zh": "命令往返 p99（经主线程）",
+      "title_en": "Command round trip p99 (via tick thread)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 80.857,
+       "paper": 80.283,
+       "folia": 52.367
+      },
+      "runs": {
+       "bamboo": [
+        76.497,
+        80.857,
+        81.358
+       ],
+       "paper": [
+        89.673,
+        77.856,
+        80.283
+       ],
+       "folia": [
+        55.292,
+        52.367,
+        51.894
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/spread-100/",
+    "bots_cpu": {
+     "unit": "% of one core",
+     "median": {
+      "bamboo": 13.793,
+      "paper": 17.601,
+      "folia": 13.353
+     },
+     "runs": {
+      "bamboo": [
+       13.359,
+       13.793,
+       13.823
+      ],
+      "paper": [
+       17.455,
+       18.188,
+       17.601
+      ],
+      "folia": [
+       13.353,
+       12.825,
+       13.484
+      ]
+     }
     },
-    "paper": {
-     "chunk-system.worker-threads": 13
+    "rejected_runs": {
+     "bamboo": 1,
+     "paper": 2,
+     "folia": 0
+    }
+   },
+   {
+    "id": "spread-200",
+    "title_zh": "200 名玩家分散走动",
+    "title_en": "200 players spread out",
+    "metrics": [
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.52,
+       "paper": 2.352,
+       "folia": 9.687
+      },
+      "runs": {
+       "bamboo": [
+        19.897,
+        19.364,
+        19.52
+       ],
+       "paper": [
+        1.844,
+        2.446,
+        2.352
+       ],
+       "folia": [
+        9.871,
+        9.63,
+        9.687
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 282.02,
+       "paper": 165.431,
+       "folia": 166.585
+      },
+      "runs": {
+       "bamboo": [
+        282.829,
+        271.401,
+        282.02
+       ],
+       "paper": [
+        174.002,
+        153.7,
+        165.431
+       ],
+       "folia": [
+        166.585,
+        167.976,
+        155.984
+       ]
+      }
+     },
+     {
+      "id": "tps_worst_bot",
+      "title_zh": "最慢一名玩家看到的 TPS",
+      "title_en": "TPS seen by the slowest bot",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 19.52,
+       "paper": 2.345,
+       "folia": 9.649
+      },
+      "runs": {
+       "bamboo": [
+        19.863,
+        19.361,
+        19.52
+       ],
+       "paper": [
+        1.834,
+        2.442,
+        2.345
+       ],
+       "folia": [
+        9.843,
+        9.622,
+        9.649
+       ]
+      }
+     },
+     {
+      "id": "rtt_p99",
+      "title_zh": "网络层往返 p99（ping/pong）",
+      "title_en": "Network round trip p99 (ping/pong)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 1.394,
+       "paper": 9.168,
+       "folia": 1.714
+      },
+      "runs": {
+       "bamboo": [
+        1.585,
+        0.73,
+        1.394
+       ],
+       "paper": [
+        9.974,
+        6.753,
+        9.168
+       ],
+       "folia": [
+        1.714,
+        1.593,
+        1.862
+       ]
+      }
+     },
+     {
+      "id": "command_rtt_p99",
+      "title_zh": "命令往返 p99（经主线程）",
+      "title_en": "Command round trip p99 (via tick thread)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 191.398,
+       "paper": 597.824,
+       "folia": 114.249
+      },
+      "runs": {
+       "bamboo": [
+        152.764,
+        191.398,
+        197.336
+       ],
+       "paper": [
+        671.32,
+        597.824,
+        547.894
+       ],
+       "folia": [
+        114.205,
+        114.249,
+        114.89
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/spread-200/",
+    "bots_cpu": {
+     "unit": "% of one core",
+     "median": {
+      "bamboo": 22.552,
+      "paper": 26.707,
+      "folia": 19.851
+     },
+     "runs": {
+      "bamboo": [
+       22.43,
+       22.552,
+       22.865
+      ],
+      "paper": [
+       25.389,
+       27.098,
+       26.707
+      ],
+      "folia": [
+       19.729,
+       20.102,
+       19.851
+      ]
+     }
+    },
+    "rejected_runs": {
+     "bamboo": 2,
+     "paper": 1,
+     "folia": 0
+    }
+   },
+   {
+    "id": "entities-1000",
+    "title_zh": "出生点附近 1000 只家畜",
+    "title_en": "1000 farm animals near spawn",
+    "metrics": [
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 20.0,
+       "paper": 20.0,
+       "folia": 20.0
+      },
+      "runs": {
+       "bamboo": [
+        20.0,
+        19.998,
+        20.0
+       ],
+       "paper": [
+        19.998,
+        20.0,
+        20.0
+       ],
+       "folia": [
+        19.999,
+        20.0,
+        20.002
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 31.231,
+       "paper": 28.262,
+       "folia": 27.163
+      },
+      "runs": {
+       "bamboo": [
+        35.483,
+        31.231,
+        25.835
+       ],
+       "paper": [
+        28.507,
+        28.262,
+        27.772
+       ],
+       "folia": [
+        27.968,
+        27.163,
+        24.933
+       ]
+      }
+     },
+     {
+      "id": "command_rtt_p99",
+      "title_zh": "命令往返 p99（经主线程）",
+      "title_en": "Command round trip p99 (via tick thread)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 54.882,
+       "paper": 7.512,
+       "folia": 43.132
+      },
+      "runs": {
+       "bamboo": [
+        54.882,
+        54.812,
+        55.022
+       ],
+       "paper": [
+        6.675,
+        11.898,
+        7.512
+       ],
+       "folia": [
+        41.45,
+        44.316,
+        43.132
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/entities-1000/",
+    "bots_cpu": {
+     "unit": "% of one core",
+     "median": {
+      "bamboo": 0.597,
+      "paper": 0.538,
+      "folia": 0.473
+     },
+     "runs": {
+      "bamboo": [
+       0.531,
+       0.597,
+       0.631
+      ],
+      "paper": [
+       0.54,
+       0.531,
+       0.538
+      ],
+      "folia": [
+       0.506,
+       0.473,
+       0.439
+      ]
+     }
+    },
+    "rejected_runs": {
+     "bamboo": 1,
+     "paper": 0,
+     "folia": 1
+    }
+   },
+   {
+    "id": "entities-3000",
+    "title_zh": "出生点附近 3000 只家畜",
+    "title_en": "3000 farm animals near spawn",
+    "metrics": [
+     {
+      "id": "tps",
+      "title_zh": "TPS（玩家看到的）",
+      "title_en": "TPS (as players see it)",
+      "unit": "tick/s",
+      "better": "higher",
+      "median": {
+       "bamboo": 20.0,
+       "paper": 20.001,
+       "folia": 20.001
+      },
+      "runs": {
+       "bamboo": [
+        20.0,
+        20.0,
+        20.0
+       ],
+       "paper": [
+        20.002,
+        20.001,
+        19.999
+       ],
+       "folia": [
+        19.999,
+        20.002,
+        20.001
+       ]
+      }
+     },
+     {
+      "id": "cpu",
+      "title_zh": "服务端 CPU",
+      "title_en": "Server CPU",
+      "unit": "% of one core",
+      "better": "lower",
+      "median": {
+       "bamboo": 53.638,
+       "paper": 47.645,
+       "folia": 48.726
+      },
+      "runs": {
+       "bamboo": [
+        57.093,
+        53.591,
+        53.638
+       ],
+       "paper": [
+        49.338,
+        47.645,
+        47.531
+       ],
+       "folia": [
+        48.726,
+        47.651,
+        49.234
+       ]
+      }
+     },
+     {
+      "id": "command_rtt_p99",
+      "title_zh": "命令往返 p99（经主线程）",
+      "title_en": "Command round trip p99 (via tick thread)",
+      "unit": "ms",
+      "better": "lower",
+      "median": {
+       "bamboo": 59.769,
+       "paper": 0.352,
+       "folia": 40.655
+      },
+      "runs": {
+       "bamboo": [
+        59.769,
+        58.575,
+        63.026
+       ],
+       "paper": [
+        0.352,
+        0.329,
+        0.358
+       ],
+       "folia": [
+        49.277,
+        29.738,
+        40.655
+       ]
+      }
+     }
+    ],
+    "notes_zh": "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 1 条），2026-12-15 测，Bamboo 是 main @ bea87b2c8。那一轮 Java 堆是 -Xms10G -Xmx10G 加 AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "notes_en": "Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.",
+    "raw": "raw/appendix-out-of-box/entities-3000/",
+    "bots_cpu": {
+     "unit": "% of one core",
+     "median": {
+      "bamboo": 3.247,
+      "paper": 1.394,
+      "folia": 1.391
+     },
+     "runs": {
+      "bamboo": [
+       3.502,
+       3.221,
+       3.247
+      ],
+      "paper": [
+       1.394,
+       1.418,
+       1.373
+      ],
+      "folia": [
+       1.391,
+       1.278,
+       1.448
+      ]
+     }
+    },
+    "rejected_runs": {
+     "bamboo": 1,
+     "paper": 0,
+     "folia": 0
     }
    }
-  },
-  {
-   "id": "spread-200-matched-threads",
-   "title_zh": "200 名玩家分散走动（Paper / Folia 线程数对齐 Bamboo）",
-   "title_en": "200 players spread out (Paper / Folia threads matched to Bamboo)",
-   "metrics": [
-    {
-     "id": "tps",
-     "title_zh": "TPS（玩家看到的）",
-     "title_en": "TPS (as players see it)",
-     "unit": "tick/s",
-     "better": "higher",
-     "median": {
-      "bamboo": 19.52,
-      "paper": 2.295,
-      "folia": 20.0
-     },
-     "runs": {
-      "bamboo": [
-       19.897,
-       19.364,
-       19.52
-      ],
-      "paper": [
-       2.295
-      ],
-      "folia": [
-       20.0
-      ]
-     }
-    },
-    {
-     "id": "cpu",
-     "title_zh": "服务端 CPU",
-     "title_en": "Server CPU",
-     "unit": "% of one core",
-     "better": "lower",
-     "median": {
-      "bamboo": 282.02,
-      "paper": 163.141,
-      "folia": 310.671
-     },
-     "runs": {
-      "bamboo": [
-       282.829,
-       271.401,
-       282.02
-      ],
-      "paper": [
-       163.141
-      ],
-      "folia": [
-       310.671
-      ]
-     }
-    },
-    {
-     "id": "memory",
-     "title_zh": "内存（物理占用，窗口内峰值）",
-     "title_en": "Memory (physical footprint, window peak)",
-     "unit": "MiB",
-     "better": "lower",
-     "median": {
-      "bamboo": 5133.458,
-      "paper": 11366.634,
-      "folia": 11114.571
-     },
-     "runs": {
-      "bamboo": [
-       4997.677,
-       5133.458,
-       5163.724
-      ],
-      "paper": [
-       11366.634
-      ],
-      "folia": [
-       11114.571
-      ]
-     }
-    },
-    {
-     "id": "tps_worst_bot",
-     "title_zh": "最慢一名玩家看到的 TPS",
-     "title_en": "TPS seen by the slowest bot",
-     "unit": "tick/s",
-     "better": "higher",
-     "median": {
-      "bamboo": 19.52,
-      "paper": 2.289,
-      "folia": 19.999
-     },
-     "runs": {
-      "bamboo": [
-       19.863,
-       19.361,
-       19.52
-      ],
-      "paper": [
-       2.289
-      ],
-      "folia": [
-       19.999
-      ]
-     }
-    },
-    {
-     "id": "rtt_p99",
-     "title_zh": "网络层往返 p99（ping/pong）",
-     "title_en": "Network round trip p99 (ping/pong)",
-     "unit": "ms",
-     "better": "lower",
-     "median": {
-      "bamboo": 1.394,
-      "paper": 12.57,
-      "folia": 1.859
-     },
-     "runs": {
-      "bamboo": [
-       1.585,
-       0.73,
-       1.394
-      ],
-      "paper": [
-       12.57
-      ],
-      "folia": [
-       1.859
-      ]
-     }
-    },
-    {
-     "id": "command_rtt_p99",
-     "title_zh": "命令往返 p99（经主线程）",
-     "title_en": "Command round trip p99 (via tick thread)",
-     "unit": "ms",
-     "better": "lower",
-     "median": {
-      "bamboo": 191.398,
-      "paper": 568.486,
-      "folia": 52.176
-     },
-     "runs": {
-      "bamboo": [
-       152.764,
-       191.398,
-       197.336
-      ],
-      "paper": [
-       568.486
-      ],
-      "folia": [
-       52.176
-      ]
-     }
-    }
-   ],
-   "notes_zh": "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 13（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 7（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字直接取自主结果的同一场景（raw/spread-200/）。假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target thread(s)），所有区域轮流用这一个线程。",
-   "notes_en": "Supplementary, not a main result: Paper and Folia run with chunk-system.worker-threads 13 (Bamboo's chunk pool default) and Folia with threaded-regions.threads 7 (Bamboo's island thread default), nothing else changed. Bamboo already runs these thread counts out of the box and was not run again; its figures are the main result for the same scenario (raw/spread-200/). Bots stand in groups of 4, spots 128 chunks apart on a spiral that skips spawn; each one /tp's to y=200, hovers until the centre chunk arrives, drops to the ground and walks within an 8-block radius. The last 60 s are sampled. Command round trip: every bot sends /seed every 5 s and waits for the reply, which goes through the tick thread (Folia: the owning region's thread). Network round trip is ping/pong, answered in the network layer by all three. Out of the box Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 target thread(s)), shared by all regions.",
-   "raw": "raw/spread-200-matched-threads/",
-   "bots_cpu": {
-    "unit": "% of one core",
-    "median": {
-     "bamboo": 22.552,
-     "paper": 27.709,
-     "folia": 26.047
-    },
-    "runs": {
-     "bamboo": [
-      22.43,
-      22.552,
-      22.865
-     ],
-     "paper": [
-      27.709
-     ],
-     "folia": [
-      26.047
-     ]
-    }
-   },
-   "rejected_runs": {
-    "bamboo": 2,
-    "paper": 1,
-    "folia": 0
-   },
-   "bamboo_runs_from": "spread-200",
-   "matched_threads": {
-    "folia": {
-     "chunk-system.worker-threads": 13,
-     "threaded-regions.threads": 7
-    },
-    "paper": {
-     "chunk-system.worker-threads": 13
-    }
-   }
-  }
- ]
+  ]
+ }
 }
