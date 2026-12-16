@@ -35,14 +35,17 @@ def collect(root):
                       rss_mib_peak=data["window"]["rss_mib_peak"],
                       tick_intervals=client["tick_intervals"],
                       client_tps=client["tps_packets"],
-                      island_tps=(data.get("self_report") or {}).get("island_tps_weighted"),
+                      island_tps=(data.get("self_report") or {}).get("single_island_tps",
+                          (data.get("self_report") or {}).get("island_tps_weighted")),
                       window=[client["from_secs"], client["to_secs"]])
         if kind == "crowd":
             record["entity_counts"] = client["entity_counts"]
         else:
             counts = client["watched_changes"]
             record.update(active=len(counts), updates_min=min(counts),
-                          updates_mean=statistics.mean(counts), updates_max=max(counts))
+                          updates_mean=statistics.mean(counts), updates_max=max(counts),
+                          updates_median=statistics.median(counts),
+                          away_reports=(data.get("self_report") or {}).get("away_reports", 0))
         key = (kind, int(count))
         groups.setdefault(key, {}).setdefault((data["server"], mode), []).append(record)
     result = []

@@ -118,6 +118,10 @@ def failure(run, kind, count):
     error = bench.run_failure(run)
     if error or not run.get("client"):
         return error or "no client report"
+    report = run.get("self_report") or {}
+    if (run["server"] == "bamboo" and not run["scenario"].startswith("pilot-")
+            and "single_island_tps" not in report and "island_tps_weighted" not in report):
+        return "no island TPS in sampling window"
     if kind == "crowd":
         client = run["client"]
         start, end = client["from_secs"], client["to_secs"]

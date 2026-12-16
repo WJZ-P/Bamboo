@@ -753,14 +753,14 @@ def bamboo_profile(lines):
     islands = []
     for line in lines:
         match = re.search(
-            r"island (\d+)\s+chunks=(\d+) players=(\d+) entities=(\d+) ticks=(\d+) "
+            r"island (\d+)\s+(?:chunks=(\d+) players=(\d+) entities=(\d+)|away) ticks=(\d+) "
             r"tps=([\d.]+) busy mean=([\d.]+) p50=([\d.]+) p99=([\d.]+) max=([\d.]+)",
             line,
         )
         if match:
             values = match.groups()
-            islands.append({"id": int(values[0]), "players": int(values[2]),
-                            "entities": int(values[3]), "ticks": int(values[4]),
+            islands.append({"id": int(values[0]), "players": int(values[2] or 0),
+                            "away": values[2] is None, "ticks": int(values[4]),
                             "tps": float(values[5]), "busy_mean": float(values[6]),
                             "busy_p99": float(values[8]), "busy_max": float(values[9])})
     out = {
@@ -770,6 +770,12 @@ def bamboo_profile(lines):
         "mspt_p99_max": max(r["p99"] for r in reports),
         "mspt_max": max(r["max"] for r in reports),
     }
+    # An island still running on a worker at report time is printed as
+    # "away" without a player count. For a single island in a bot run its
+    # rate is unambiguous. Never guess weights across multiple islands.
+    if len({i["id"] for i in islands}) == 1 and any(i["away"] for i in islands):
+        out["single_island_tps"] = statistics.mean(i["tps"] for i in islands)
+        out["away_reports"] = sum(i["away"] for i in islands)
     peopled = [i for i in islands if i["players"] > 0]
     if islands:
         ticks = sum(i["ticks"] for i in islands)
@@ -1244,8 +1250,9 @@ def player_tps(run):
     client = run["client"]
     value = measured(client["tps_packets"], client["tick_intervals"])
     report = run.get("self_report") or {}
-    if run["server"] == "bamboo" and value is not None and report.get("island_tps_weighted"):
-        value = min(value, report["island_tps_weighted"])
+    island_tps = report.get("single_island_tps", report.get("island_tps_weighted"))
+    if run["server"] == "bamboo" and value is not None and island_tps is not None:
+        value = min(value, island_tps)
     return value
 
 
@@ -1254,8 +1261,9 @@ def slowest_tps(run):
     client = run["client"]
     value = measured(client["bot_tps_min"], client["bots_with_ticks"])
     report = run.get("self_report") or {}
-    if run["server"] == "bamboo" and value is not None and report.get("island_tps_worst"):
-        value = min(value, report["island_tps_worst"])
+    island_tps = report.get("single_island_tps", report.get("island_tps_worst"))
+    if run["server"] == "bamboo" and value is not None and island_tps is not None:
+        value = min(value, island_tps)
     return value
 
 
