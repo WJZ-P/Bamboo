@@ -4,7 +4,7 @@
 
 ## 需要的东西
 
-- macOS（用到 `ps`、`iostat`、`footprint`、`sysctl`）和系统自带的 `python3`（3.9 起，只用标准库）。
+- macOS（用到 `ps`、`iostat`、`footprint`、`sysctl`；内存的主数是 `ps` 的常驻内存 RSS，`footprint` 只记进原始数据）和系统自带的 `python3`（3.9 起，只用标准库）。
 - JDK 25（`JAVA_HOME` 指向它）。
 - 仓库根目录先构建：
   ```bash
@@ -44,9 +44,13 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
   的那一轮作废重跑，最多 `BENCH_MAX_ATTEMPTS`（缺省 10）次；作废的记在 `<结果目录>/rejected.jsonl`。
 - 每轮开始前删掉世界目录和 `ops.json`、`usercache.json`，结束后再删一次；`eula.txt`、配置文件、jar 不动。
 - `--resume` 跳过已经有 `result.json` 的轮次。
-- `--matched-threads` 只用于补充对比：起服前把 Paper / Folia 的 `config/paper-global.yml` 里
-  `chunk-system.worker-threads` 改成逻辑核数 − 1、Folia 的 `threaded-regions.threads` 改成核数的
-  一半（都是 Bamboo 开箱的线程数），停服后还原原文件。主结果一律开箱配置，补充结果写到别的结果目录。
+- **线程数对齐 Bamboo 的缺省值（主结果的配置）**：起服前把 Paper / Folia 的 `config/paper-global.yml`
+  改两处，停服后还原原文件。
+  - `chunk-system.worker-threads` 改成逻辑核数 − 1，等于 Bamboo 区块计算池的缺省。
+  - Folia 的 `threaded-regions.threads` 改成核数的一半、2 到 8，等于 Bamboo 岛线程的缺省。
+  - 加 `--out-of-box` 时不改，Paper / Folia 用各自开箱的线程数。
+- **JVM 参数**：Paper 文档的 [Aikar's flags](https://docs.papermc.io/paper/aikars-flags)，只改堆的开法——
+  `-Xms1G -Xmx10G`、去掉 `-XX:+AlwaysPreTouch`，按普通服主的开法；另加 GC 日志。
 
 每轮的目录 `<结果目录>/<场景>/<服务端>/round-N/` 里有：`server.log`（带秒数的服务端输出）、
 `client.json` / `client.txt`（假玩家统计）、`gc.log`（Java）、`driver.log`、`result.json`。
@@ -55,7 +59,7 @@ python3 tools/bench-vs/bench.py run --root <实测目录> --results <结果目�
 
 ```bash
 python3 tools/bench-vs/bench.py summarize --results <结果目录> --out docs/bench \
-    [--matched <线程对齐的结果目录>]
+    [--appendix <开箱配置的旧结果目录>]
 python3 tools/bench-vs/bench.py tables docs/bench/results.json
 ```
 
@@ -64,9 +68,9 @@ python3 tools/bench-vs/bench.py tables docs/bench/results.json
 没测或测不了的值 `median` 是 `null`、`runs` 是 `[]`，不写 0。另外每个场景带 `bots_cpu`（假玩家自己的 CPU，
 不是服务端指标，所以不放进 `metrics`）和 `rejected_runs`（因噪声作废重跑的次数）。
 
-给了 `--matched` 时，线程对齐的补充结果放进顶层的 `supplementary_scenarios`，场景 id 加
-`-matched-threads` 后缀；Bamboo 开箱就是那些线程数，没有另跑，它的值取自主结果的同一场景
-（`bamboo_runs_from`）。
+给了 `--appendix` 时，那个目录的结果放进顶层的 `appendix_out_of_box.scenarios`，原始数据放在
+`docs/bench/raw/appendix-out-of-box/`。这组是 2026-12-15 用开箱线程数、`-Xms10G -Xmx10G -XX:+AlwaysPreTouch`
+测的，内存和冷启动时间都由预触的堆左右，所以指标里去掉了这几项，原始数据里的内存字段也去掉了。
 
 `tables` 把 `results.json` 印成 `docs/benchmarks.md` 用的 Markdown 表。
 

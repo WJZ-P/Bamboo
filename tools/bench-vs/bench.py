@@ -87,15 +87,17 @@ SERVERS = {
 }
 
 # Paper 文档「Aikar's flags」页（docs.papermc.io/paper/aikars-flags，2026-12-13 更新）
-# 给的启动参数，原样照抄，堆也用页面上的 10G。只多加一项 GC 日志（同一页说开着无妨），
-# 用来读出每次 GC 之后实际占用的堆。
-# The flags from Paper's "Aikar's flags" page, verbatim, heap included; the
-# only addition is a GC log (the same page says it is harmless) to read the
-# heap actually in use after each collection.
+# 给的启动参数，只改堆的开法：按普通服主的习惯初始 1 GB、上限 10 GB，去掉 AlwaysPreTouch
+# （不预先摸遍整个堆），内存数字才是服务端真的用了多少。另加一项 GC 日志（同一页说开着
+# 无妨），用来读出每次 GC 之后实际在用的堆。别的 GC 参数一项不改。
+# The flags from Paper's "Aikar's flags" page with one change to the heap:
+# start at 1 GB with a 10 GB cap and no AlwaysPreTouch, the way a typical
+# server owner runs it, so memory reflects what the server actually uses.
+# A GC log is added (the page says it is harmless) to read the heap in use
+# after each collection. No other GC flag is changed.
 JVM_FLAGS = [
-    "-Xms10G",
+    "-Xms1G",
     "-Xmx10G",
-    "-XX:+AlwaysPreTouch",
     "-XX:+DisableExplicitGC",
     "-XX:+PerfDisableSharedMem",
     "-XX:+UnlockExperimentalVMOptions",
@@ -645,6 +647,21 @@ def gc_heap(path, start_uptime, end_uptime):
             "heap_after_gc_mib_max": max(after)}
 
 
+def gc_last(path, end_uptime):
+    """GC 日志里 end_uptime 之前最后一次 GC 之后的堆（MiB）。"""
+    last = None
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        match = re.match(r"\[([\d.]+)s\].*?(\d+)M->(\d+)M\((\d+)M\)", line)
+        if match and float(match.group(1)) <= end_uptime:
+            last = {"at_uptime": float(match.group(1)), "heap_after_gc_mib": int(match.group(3)),
+                    "heap_committed_mib": int(match.group(4))}
+    return last
+
+
 def java_heap(pid, java_home):
     """`jcmd <pid> GC.heap_info` 里 G1 堆的已用量（含还没回收的垃圾），MiB。"""
     jcmd = Path(java_home) / "bin" / "jcmd"
@@ -841,14 +858,14 @@ def summon_script(count, path):
 
 
 def matched_threads(server_name):
-    """补充对比：Paper / Folia 的线程数对齐 Bamboo 开箱的值。
+    """主结果的配置：Paper / Folia 的线程数对齐 Bamboo 缺省的值。
 
     区块工作线程 = 逻辑核数 − 1（Bamboo 的 chunk_worker_threads 自动值），Folia 的 tick 线程
-    = 逻辑核数的一半、2 到 8（Bamboo 的 island_threads 自动值）。主结果一律开箱，不用这个。
+    = 逻辑核数的一半、2 到 8（Bamboo 的 island_threads 自动值）。`--out-of-box` 时不改。
 
-    Supplementary only: Paper / Folia thread counts set to Bamboo's
-    out-of-the-box values (chunk workers = logical cores − 1, Folia tick
-    threads = half the cores, 2 to 8). The main results never use it.
+    The main results' configuration: Paper / Folia thread counts set to
+    Bamboo's defaults (chunk workers = logical cores − 1, Folia tick threads
+    = half the cores, 2 to 8). Left alone with `--out-of-box`.
     """
     values = {("chunk-system", "worker-threads"): max(1, CORES - 1)}
     if server_name == "folia":
@@ -905,7 +922,7 @@ def run_one(args, server_name, scenario_name, round_index):
     # Undo a supplementary run that stopped half way.
     restore_config(directory)
     matched = None
-    if getattr(args, "matched_threads", False) and server_name != "bamboo":
+    if not getattr(args, "out_of_box", False) and server_name != "bamboo":
         config = directory / "config" / "paper-global.yml"
         shutil.copy2(config, config.with_name("paper-global.yml.bench-orig"))
         values = matched_threads(server_name)
@@ -995,8 +1012,11 @@ def run_idle(server, sampler, result, joined_at, log):
          if n is not None),
         default=None,
     )
+    if server.name != "bamboo":
+        result["idle_last_gc"] = gc_last(server.run_dir / "gc.log",
+                                         windows["idle"][1] - server.started)
     log(f"idle cpu {result['idle']['cpu_cores']:.3f} cores,"
-        f" footprint {result['idle'].get('footprint_mib_end', 0):.0f} MiB,"
+        f" rss {result['idle'].get('rss_mib_end', 0):.0f} MiB,"
         f" noise {result['noise_pct']}")
 
 
@@ -1108,10 +1128,10 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     client_window = result.get("client") or {}
     log(f"noise {result['noise_pct']}")
     log(
-        "tps {:.2f} cpu {:.2f} cores footprint {:.0f} MiB chunks/s {:.0f}".format(
+        "tps {:.2f} cpu {:.2f} cores rss {:.0f} MiB chunks/s {:.0f}".format(
             client_window.get("tps_packets", 0.0),
             (result["window"] or {}).get("cpu_cores", 0.0),
-            (result["window"] or {}).get("footprint_mib_peak", 0.0),
+            (result["window"] or {}).get("rss_mib_peak", 0.0),
             client_window.get("chunks_per_sec", 0.0),
         )
     )
@@ -1160,12 +1180,15 @@ METRICS = {
     "startup-idle": [
         ("join_secs", "冷启动到能进服", "Cold start to joinable", "s", "lower",
          lambda r: r["startup"]["join_secs"]),
-        ("memory_at_join", "能进服时的内存（物理占用）", "Memory when joinable (physical footprint)",
-         "MiB", "lower", lambda r: r["startup"].get("footprint_mib_at_join")),
+        ("memory_at_join", "能进服时的常驻内存", "Resident memory when joinable",
+         "MiB", "lower", lambda r: r["startup"].get("rss_mib_at_join")),
         ("idle_cpu", "空载 60 秒 CPU", "Idle CPU over 60 s", "% of one core", "lower",
          lambda r: r["idle"]["cpu_cores"] * 100),
-        ("idle_memory", "空载 60 秒后的内存（物理占用）", "Memory after 60 s idle (physical footprint)",
-         "MiB", "lower", lambda r: r["idle"]["footprint_mib_end"]),
+        ("idle_memory", "空载 60 秒后的常驻内存", "Resident memory after 60 s idle",
+         "MiB", "lower", lambda r: r["idle"]["rss_mib_end"]),
+        ("idle_heap_after_gc", "空载 60 秒时 GC 后在用的堆（只有 Java）",
+         "Java heap in use after the last GC by 60 s idle (Java only)", "MiB", "lower",
+         lambda r: (r.get("idle_last_gc") or {}).get("heap_after_gc_mib")),
         ("paused_cpu", "空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）",
          "CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box)",
          "% of one core", "lower", lambda r: r["idle_paused"]["cpu_cores"] * 100),
@@ -1202,8 +1225,11 @@ BOT_METRICS = [
     ("tps", "TPS（玩家看到的）", "TPS (as players see it)", "tick/s", "higher", player_tps),
     ("cpu", "服务端 CPU", "Server CPU", "% of one core", "lower",
      lambda r: r["window"]["cpu_cores"] * 100),
-    ("memory", "内存（物理占用，窗口内峰值）", "Memory (physical footprint, window peak)", "MiB",
-     "lower", lambda r: r["window"]["footprint_mib_peak"]),
+    ("memory", "常驻内存（窗口内峰值）", "Resident memory (window peak)", "MiB",
+     "lower", lambda r: r["window"]["rss_mib_peak"]),
+    ("heap_after_gc", "GC 后在用的堆（窗口内最大，只有 Java）",
+     "Java heap in use after GC (window max, Java only)", "MiB", "lower",
+     lambda r: (r.get("gc") or {}).get("heap_after_gc_mib_max")),
 ]
 EXPLORE_METRICS = [
     ("chunks_per_sec", "每秒送达区块", "Chunks delivered per second", "chunk/s", "higher",
@@ -1241,52 +1267,49 @@ TITLES = {
 NOTES = {
     "startup-idle": (
         "冷启动：删掉世界后起服，到一个探针客户端收到出生位置为止，包括生成出生区域；"
-        "Java 两家还包括 JVM 启动和 10 GB 堆的预触（AlwaysPreTouch）。内存是 macOS 的物理占用"
-        "（phys_footprint，算上被系统压缩的页）：JVM 预触过的堆闲着会被压缩，RSS 会很小，"
-        "不能拿来比。空载是探针断开后的 60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 "
-        "pause-when-empty-seconds=60 这时已暂停 tick；Paper / Folia 生成的 server.properties 开箱是 "
-        "-1，不暂停，第二段仍是空服在跑。",
+        "Java 两家还包括 JVM 启动。内存是进程的常驻内存（ps 的 RSS）；Java 两家的堆初始 1 GB、"
+        "上限 10 GB、不预触，另报空载 60 秒时最后一次 GC 之后在用的堆。空载是探针断开后的 "
+        "60 秒，接着再量第 70–130 秒：Bamboo 照原版缺省 pause-when-empty-seconds=60 这时已暂停 "
+        "tick；Paper / Folia 生成的 server.properties 开箱是 -1，不暂停，第二段仍是空服在跑。",
         "Cold start: from launching on a deleted world until a probe client "
-        "receives its spawn position, spawn area generation included; for the "
-        "Java servers this also covers JVM start-up and pre-touching the 10 GB "
-        "heap (AlwaysPreTouch). Memory is the macOS physical footprint "
-        "(phys_footprint, compressed pages included): an idle pre-touched JVM "
-        "heap gets compressed and its RSS looks tiny, so RSS is not comparable. "
-        "Idle is the 60 s after the probe leaves, then 70–130 s is measured "
-        "too: Bamboo follows the vanilla default pause-when-empty-seconds=60 "
-        "and has paused ticking by then, while Paper and Folia generate -1 "
-        "(never pause) out of the box and keep ticking the empty server.",
+        "receives its spawn position, spawn area generation included, plus JVM "
+        "start-up for the Java servers. Memory is the process's resident set "
+        "(RSS from ps); the Java heap starts at 1 GB with a 10 GB cap and no "
+        "pre-touch, and the heap in use after the last GC by 60 s idle is "
+        "reported too. Idle is the 60 s after the probe leaves, then 70–130 s is "
+        "measured too: Bamboo follows the vanilla default "
+        "pause-when-empty-seconds=60 and has paused ticking by then, while Paper "
+        "and Folia generate -1 (never pause) out of the box and keep ticking the "
+        "empty server.",
     ),
     "explore-20": (
         "20 名假玩家从出生点各朝一个方向以 33 格/秒飞（约等于鞘翅加烟花），视距 10。"
         "和原版客户端一样，脚下区块还没收到就停在原地等。采样窗口是第 15–75 秒。"
-        "Paper / Folia 开箱只开 3 条区块工作线程（日志：Paper is using 3 worker threads），"
-        "Bamboo 的区块计算池开箱是逻辑核数减 1（这台机器 13 条），区块吞吐的差距里有一大块"
-        "来自缺省线程数，看 CPU 一栏。",
+        "Paper / Folia 的区块工作线程设成 13 条，和 Bamboo 区块计算池的缺省一样"
+        "（日志：Paper is using 13 worker threads）。",
         "20 bots fly out from spawn in different directions at 33 blocks/s "
         "(about elytra with rockets), view distance 10. Like the vanilla "
         "client they stand still while the chunk underfoot has not arrived. "
-        "Sampled from 15 s to 75 s. Out of the box Paper and Folia run 3 chunk "
-        "worker threads (log: Paper is using 3 worker threads) while Bamboo's "
-        "chunk pool uses logical cores minus one (13 here), so much of the "
-        "throughput gap is default thread counts; see the CPU row.",
+        "Sampled from 15 s to 75 s. Paper and Folia run 13 chunk worker "
+        "threads, the same as Bamboo's default chunk pool (log: Paper is using "
+        "13 worker threads).",
     ),
     "spread": (
         "假玩家每 4 人一处，地点之间隔 128 个区块、按螺旋排开并跳过出生点；各自用 /tp 到 "
         "y=200 悬空等中心区块，再落到地面，在 8 格半径里走动。最后 60 秒采样。命令往返是"
         "每名假玩家每 5 秒发一次 /seed 到收到回执，要经过服务端的 tick 线程（Folia 是所在区域"
         "的线程）；网络层往返是 ping/pong，三家都在网络层直接回，不经过 tick。"
-        "Folia 开箱的 tick 线程数按它自己的公式在 14 核上是 1（日志：initial 1 target "
-        "thread(s)），所有区域轮流用这一个线程。",
+        "Folia 的 tick 线程设成 7 条，和 Bamboo 岛线程的缺省一样（日志：initial 7 target "
+        "thread(s)）。",
         "Bots stand in groups of 4, spots 128 chunks apart on a spiral that "
         "skips spawn; each one /tp's to y=200, hovers until the centre chunk "
         "arrives, drops to the ground and walks within an 8-block radius. The "
         "last 60 s are sampled. Command round trip: every bot sends /seed "
         "every 5 s and waits for the reply, which goes through the tick thread "
         "(Folia: the owning region's thread). Network round trip is ping/pong, "
-        "answered in the network layer by all three. Out of the box "
-        "Folia's own formula gives 1 tick thread on 14 cores (log: initial 1 "
-        "target thread(s)), shared by all regions.",
+        "answered in the network layer by all three. Folia runs 7 tick threads, "
+        "the same as Bamboo's default island threads (log: initial 7 target "
+        "thread(s)).",
     ),
     "entities": (
         "一名站在出生点的假玩家（创造模式、已 op）用 execute … positioned over "
@@ -1320,8 +1343,15 @@ METHOD = {
            "lower of that and the player-weighted island tick rate from its own 10 s profile "
            "reports inside the window is used (slowest bot: the slowest island with players)",
     "cpu": "server process user+system CPU time over wall time from ps, in % of one core",
-    "memory": "macOS physical footprint (footprint -p), compressed and swapped pages included; "
-              "RSS and the JVM heap in use are in the raw data",
+    "threads": "Paper and Folia thread counts are matched to Bamboo's defaults: "
+               "chunk-system.worker-threads = logical cores - 1 (13 here, Bamboo's chunk pool), "
+               "and for Folia threaded-regions.threads = half the cores, 2 to 8 (7 here, "
+               "Bamboo's island threads); everything else is out of the box",
+    "jvm": "Paper docs' Aikar's flags with -Xms1G -Xmx10G and without -XX:+AlwaysPreTouch, "
+           "plus a GC log; no other GC flag changed",
+    "memory": "process resident set size (RSS from ps), window peak; for Paper and Folia also "
+              "the heap in use after each GC (GC log). The macOS physical footprint is in the "
+              "raw data",
     "bots": "bamboo-loadtest on the same machine (its CPU is in raw bots_window); creative "
             "mode, client view distance 10, no rendering",
     "noise": "whole-machine busy share (iostat us+sy) minus server and bots; a run above the "
@@ -1395,9 +1425,13 @@ def servers_info(java_home):
             "commit": head,
         },
         "paper": {"version": SERVERS["paper"]["version"], "jvm": jvm,
-                  "jar_sha256": SERVERS["paper"]["sha256"], "config": "out of the box"},
+                  "jar_sha256": SERVERS["paper"]["sha256"],
+                  "config": "out of the box except " + ", ".join(
+                      f"{a}.{b}: {v}" for (a, b), v in matched_threads("paper").items())},
         "folia": {"version": SERVERS["folia"]["version"], "jvm": jvm,
-                  "jar_sha256": SERVERS["folia"]["sha256"], "config": "out of the box"},
+                  "jar_sha256": SERVERS["folia"]["sha256"],
+                  "config": "out of the box except " + ", ".join(
+                      f"{a}.{b}: {v}" for (a, b), v in matched_threads("folia").items())},
     }
 
 
@@ -1490,7 +1524,7 @@ def scenario_entry(scenario_id, source, by_server, rejected):
     }
 
 
-def write_raw(raw, scenario_id, source, server, run, results):
+def write_raw(raw, scenario_id, source, server, run, results, scrub=False):
     slim = {key: run.get(key) for key in (
         "server", "scenario", "round", "machine_before", "machine_after", "startup",
         "idle", "idle_paused", "idle_gc", "idle_paused_gc", "idle_profile",
@@ -1510,25 +1544,46 @@ def write_raw(raw, scenario_id, source, server, run, results):
         if window:
             run_dir = Path(results) / source / server / f"round-{run['round']}"
             slim["client_seconds"] = client_seconds(run_dir, window)
+    if scrub:
+        slim = scrub_memory(slim)
     target = raw / scenario_id
-    target.mkdir(exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
     (target / f"{server}-round-{run['round']}.json").write_text(
         json.dumps(slim, ensure_ascii=False, separators=(",", ":")) + "\n"
     )
 
 
-MATCHED_NOTE = (
-    "补充对比，不是主结果：Paper / Folia 的 chunk-system.worker-threads 设成 {workers}"
-    "（Bamboo 区块计算池的开箱值），Folia 的 threaded-regions.threads 设成 {ticks}"
-    "（Bamboo 岛线程的开箱值），别的照旧。Bamboo 开箱就是这些线程数，没有另跑，它的数字"
-    "直接取自主结果的同一场景（raw/{source}/）。",
-    "Supplementary, not a main result: Paper and Folia run with "
-    "chunk-system.worker-threads {workers} (Bamboo's chunk pool default) and "
-    "Folia with threaded-regions.threads {ticks} (Bamboo's island thread "
-    "default), nothing else changed. Bamboo already runs these thread counts "
-    "out of the box and was not run again; its figures are the main result "
-    "for the same scenario (raw/{source}/).",
+# 附录：上一轮（2026-12-15）的开箱配置结果。那一轮的 Java 堆是 -Xms10G -Xmx10G 加
+# AlwaysPreTouch，内存数字和冷启动时间都被它左右，所以附录里只留 TPS、区块吞吐、延迟和 CPU，
+# 原始数据里的内存字段也去掉。
+# Appendix: the previous round's out-of-the-box results (2026-12-15). That
+# round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which
+# dominates memory and cold start, so the appendix keeps tick rate, chunk
+# throughput, latency and CPU only and drops memory from its raw data too.
+APPENDIX_BAMBOO = "bea87b2c8"
+APPENDIX_JVM_FLAGS = ["-Xms10G", "-Xmx10G", "-XX:+AlwaysPreTouch"] + JVM_FLAGS[2:]
+APPENDIX_DROPPED = {"memory", "memory_at_join", "idle_memory", "heap_after_gc",
+                    "idle_heap_after_gc", "join_secs"}
+APPENDIX_NOTE = (
+    "附录，不是主结果：Paper / Folia 用各自开箱的线程数（区块工作线程 3 条，Folia 的 tick 线程 "
+    "1 条），2026-12-15 测，Bamboo 是 main @ {bamboo}。那一轮 Java 堆是 -Xms10G -Xmx10G 加 "
+    "AlwaysPreTouch，内存和冷启动时间都由它左右，所以这里只留 TPS、区块吞吐、延迟和 CPU。",
+    "Appendix, not a main result: Paper and Folia with their out-of-the-box "
+    "thread counts (3 chunk workers, 1 Folia tick thread), measured "
+    "2026-12-15 against Bamboo main @ {bamboo}. That round ran the Java heap "
+    "at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold "
+    "start, so only tick rate, chunk throughput, latency and CPU are kept.",
 )
+
+
+def scrub_memory(value):
+    """去掉原始数据里的内存字段（附录用）。"""
+    if isinstance(value, dict):
+        return {key: scrub_memory(item) for key, item in value.items()
+                if not any(word in key for word in ("footprint", "rss", "heap", "gc"))}
+    if isinstance(value, list):
+        return [scrub_memory(item) for item in value]
+    return value
 
 
 def summarize(args):
@@ -1546,37 +1601,23 @@ def summarize(args):
         for server, server_runs in runs[scenario].items():
             for run in server_runs:
                 write_raw(raw, scenario, scenario, server, run, args.results)
-    supplementary = []
-    if args.matched:
-        matched = load_results(args.matched)
-        matched_rejected = rejected_counts(args.matched)
+    appendix = []
+    if args.appendix:
+        old = load_results(args.appendix)
+        old_rejected = rejected_counts(args.appendix)
         for scenario in SCENARIOS:
-            if scenario not in matched:
+            if scenario not in old:
                 continue
-            scenario_id = f"{scenario}-matched-threads"
-            by_server = {server: server_runs for server, server_runs in matched[scenario].items()
-                         if server != "bamboo"}
-            by_server["bamboo"] = runs.get(scenario, {}).get("bamboo", [])
-            entry = scenario_entry(scenario_id, scenario, by_server,
-                                   matched_rejected.get(scenario, {}))
-            values = {"workers": max(1, CORES - 1), "ticks": min(8, max(2, CORES // 2)),
-                      "source": scenario}
-            entry["title_zh"] += "（Paper / Folia 线程数对齐 Bamboo）"
-            entry["title_en"] += " (Paper / Folia threads matched to Bamboo)"
-            entry["notes_zh"] = MATCHED_NOTE[0].format(**values) + entry["notes_zh"]
-            entry["notes_en"] = MATCHED_NOTE[1].format(**values) + " " + entry["notes_en"]
-            entry["bamboo_runs_from"] = scenario
-            entry["rejected_runs"]["bamboo"] = rejected.get(scenario, {}).get("bamboo", 0)
-            entry["matched_threads"] = {
-                server: server_runs[0].get("matched_threads")
-                for server, server_runs in matched[scenario].items() if server != "bamboo"
-            }
-            supplementary.append(entry)
-            for server, server_runs in matched[scenario].items():
-                if server == "bamboo":
-                    continue
+            entry = scenario_entry(scenario, scenario, old[scenario], old_rejected.get(scenario, {}))
+            entry["metrics"] = [m for m in entry["metrics"] if m["id"] not in APPENDIX_DROPPED]
+            entry["notes_zh"] = APPENDIX_NOTE[0].format(bamboo=APPENDIX_BAMBOO)
+            entry["notes_en"] = APPENDIX_NOTE[1].format(bamboo=APPENDIX_BAMBOO)
+            entry["raw"] = f"raw/appendix-out-of-box/{scenario}/"
+            appendix.append(entry)
+            for server, server_runs in old[scenario].items():
                 for run in server_runs:
-                    write_raw(raw, scenario_id, scenario, server, run, args.matched)
+                    write_raw(raw / "appendix-out-of-box", scenario, scenario, server, run,
+                              args.appendix, scrub=True)
     document = {
         "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "machine": machine_info(),
@@ -1584,8 +1625,15 @@ def summarize(args):
         "method": METHOD,
         "scenarios": scenarios,
     }
-    if supplementary:
-        document["supplementary_scenarios"] = supplementary
+    if appendix:
+        document["appendix_out_of_box"] = {
+            "notes_zh": APPENDIX_NOTE[0].format(bamboo=APPENDIX_BAMBOO),
+            "notes_en": APPENDIX_NOTE[1].format(bamboo=APPENDIX_BAMBOO),
+            "bamboo_version": f"main @ {APPENDIX_BAMBOO}",
+            "jvm_flags": APPENDIX_JVM_FLAGS,
+            "measured": "2026-12-15",
+            "scenarios": appendix,
+        }
     (out / "results.json").write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n")
     print(f"wrote {out / 'results.json'} and {raw}")
 
@@ -1610,7 +1658,8 @@ def tables(args):
     """把 results.json 印成文档用的 Markdown 表：每个场景一张中位数表、一张逐轮表。"""
     document = json.loads(Path(args.results_json).read_text())
     names = {"bamboo": "Bamboo", "paper": "Paper", "folia": "Folia"}
-    for scenario in document["scenarios"] + document.get("supplementary_scenarios", []):
+    appendix = (document.get("appendix_out_of_box") or {}).get("scenarios", [])
+    for scenario in document["scenarios"] + [dict(s, id=f"appendix:{s['id']}") for s in appendix]:
         servers = [s for s in ("bamboo", "paper", "folia")
                    if any(m["runs"].get(s) for m in scenario["metrics"])]
         print(f"### {scenario['title_zh']}（`{scenario['id']}`）\n")
@@ -1664,8 +1713,8 @@ def main():
         p.add_argument("--results", required=True)
         p.add_argument("--bamboo-bin", default=str(REPO / "target" / "dist" / "bamboo"))
         p.add_argument("--keep-world", action="store_true")
-        p.add_argument("--matched-threads", action="store_true",
-                       help="补充对比：Paper / Folia 的线程数对齐 Bamboo 开箱的值（主结果不用）")
+        p.add_argument("--out-of-box", action="store_true",
+                       help="Paper / Folia 用开箱的线程数（缺省把线程数对齐 Bamboo 的缺省值）")
         if name == "run":
             p.add_argument("--server", required=True, choices=sorted(SERVERS))
             p.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
@@ -1685,7 +1734,7 @@ def main():
     p.add_argument("--results", required=True)
     p.add_argument("--out", default=str(REPO / "docs" / "bench"))
     p.add_argument("--java-home", default=default_java)
-    p.add_argument("--matched", help="线程数对齐的补充结果目录（suite --matched-threads 的输出）")
+    p.add_argument("--appendix", help="开箱配置的旧结果目录，放进 appendix_out_of_box（去掉内存）")
     p.set_defaults(func=summarize)
 
     p = sub.add_parser("tables", help="把 results.json 印成 Markdown 表")
