@@ -114,7 +114,8 @@ python3 tools/bench-vs/test_stress.py
   更新次数是客户端收到的通知数，不能用它反推缓存命中率。
 - 每轮 `result.json` 中的 `accepted` 为真才可汇总；`client.entity_counts` 为带时刻的计数，
   `client.watched_changes` 为逐条线路更新数。TPS 沿用 `bench.player_tps`，即按时间包间隔计算，
-  Bamboo 还取按玩家加权的岛 TPS 与客户端值中较低的那个。
+  Bamboo 还取按玩家加权的岛 TPS 与客户端值中较低的那个。单岛在打印报告时可能还在工作线程上
+  （`away`），报告没有人数，此时对同一岛的全部 TPS 报告取均值。正式补测缺少岛报告会作废。
 
 跑完后执行 `python3 tools/bench-vs/stress_report.py /path/to/results`，把逐轮数据和对比图写到
 `docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。

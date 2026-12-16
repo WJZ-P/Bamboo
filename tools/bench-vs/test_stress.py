@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import bench
 import stress
 
 
@@ -11,6 +12,25 @@ class StressTests(unittest.TestCase):
             "client": {"tick_intervals": 59, "tps_packets": 20, "from_secs": 30, "to_secs": 90},
             "window": {"cpu_cores": 1.5}, "server": "paper",
         }
+
+    def test_time_packets_cannot_hide_a_lagging_island(self):
+        header = "tick_total samples=200 mean=49.7 p50=50 p95=50 p99=51 max=52"
+        away = "island 0    away ticks=100 tps=10 busy mean=99 p50=99 p99=120 max=130"
+        parked = "island 0    chunks=675 players=1 entities=260 ticks=200 tps=20 " \
+                 "busy mean=4 p50=4 p99=7 max=9"
+        self.run_data.update(server="bamboo", scenario="arrays-128-cache")
+        self.run_data["client"].update(bot_tps_min=20, bots_with_ticks=1,
+                                       watched_changes=[199, 200])
+        for lines, expected in [([away], 10), ([away, parked], 15), ([parked], 20)]:
+            self.run_data["self_report"] = bench.bamboo_profile([header, *lines])
+            self.assertEqual(bench.player_tps(self.run_data), expected)
+            self.assertEqual(bench.slowest_tps(self.run_data), expected)
+        self.run_data["self_report"] = bench.bamboo_profile([header])
+        self.assertIsNotNone(stress.failure(self.run_data, "arrays", 2))
+        self.run_data["self_report"] = bench.bamboo_profile([header, away])
+        self.assertIsNone(stress.failure(self.run_data, "arrays", 2))
+        mixed = bench.bamboo_profile([header, parked, away.replace("island 0", "island 1")])
+        self.assertNotIn("single_island_tps", mixed)
 
     def test_census_brackets_window_and_rejects_a_temporary_loss(self):
         counts = [(t, 2500) for t in range(28, 94, 3)]
