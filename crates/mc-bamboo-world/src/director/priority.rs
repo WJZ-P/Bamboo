@@ -9,7 +9,11 @@
 //! The same rank is used by the Director's dispatch queue, the host's read queue,
 //! compute backlog and delivery mailbox, so they cannot work against each other.
 
+use std::collections::HashMap;
+
 use mc_bamboo_core::ChunkPos;
+
+use crate::ticket::ChunkHasherBuilder;
 
 /// 前方最多抵掉几个区块的距离。方向只用来打破远近的平局，不能让远处的
 /// 区块抢到近处前面（`rank` 永远不小于 `distance - 2`）。
@@ -23,6 +27,23 @@ pub const DEFAULT_MAX_LOADS_PER_PLAYER: usize = 24;
 pub const DEFAULT_MAX_GENERATES_PER_PLAYER: usize = 24;
 /// 看得见这个任务的玩家半径：视距上限加一圈。超出的人不为它付费。
 const OWNER_RADIUS: i64 = 33;
+/// 玩家按边长 `1 << CELL_SHIFT`（64）个区块的格子分桶，见 [`DemandSnapshot::near`]。
+///
+/// Players are bucketed into cells `1 << CELL_SHIFT` (64) chunks wide; see
+/// [`DemandSnapshot::near`].
+const CELL_SHIFT: u32 = 6;
+/// 不在一个位置周围九格里的玩家，离它至少隔着一整格：切比雪夫距离不小于 65，rank 不小于
+/// `65 - MAX_DIRECTION_BONUS`。九格里比出来的 rank 不超过这个数时，别的玩家不用再比。
+///
+/// A player outside the nine cells around a position is at least a whole cell
+/// away: a Chebyshev distance of 65 or more, so a rank of at least
+/// `65 - MAX_DIRECTION_BONUS`. When the nine cells give a rank no larger than
+/// this, no other player can beat it.
+const FAR_RANK: i64 = (1 << CELL_SHIFT) + 1 - MAX_DIRECTION_BONUS;
+/// 玩家少于这么多时不建分桶，逐个比更快。
+///
+/// With fewer players than this no buckets are built; comparing each is faster.
+const INDEX_FROM: usize = 16;
 
 /// 一名玩家当前的加载需求。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,11 +58,51 @@ pub struct PlayerDemand {
 }
 
 /// 一组玩家需求。快照由宿主每刻更新，玩家跨格才变。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct DemandSnapshot {
     players: Vec<PlayerDemand>,
     max_loads: usize,
     max_generates: usize,
+    /// 每个格子周围九格（自己和八个邻居）里的玩家在 `players` 里的下标，升序。玩家不到
+    /// [`INDEX_FROM`] 名时是空的。
+    ///
+    /// 排名和归属都是「在全部玩家里取最小」，原来每问一个位置就把全部玩家比一遍；待派任务
+    /// 的数量和玩家数成正比，玩家一跨格就要给每个待派任务重算一次，合起来是玩家数的平方
+    /// （200 名分散玩家加载时一次重排 9 ms）。离得远的玩家不可能是最小的那个，所以只比
+    /// 位置所在格子周围九格里的玩家，结果和全部比一遍相同。
+    ///
+    /// For every cell, the indices into `players` of the players in the nine
+    /// cells around it (itself and its eight neighbours), ascending. Empty
+    /// with fewer than [`INDEX_FROM`] players.
+    ///
+    /// Rank and ownership are minima over all players, and used to compare
+    /// every player for every position asked. Pending tasks grow with the
+    /// player count and are all re-ranked whenever a player crosses a chunk,
+    /// so the total grew with the square of the player count (9 ms per
+    /// re-rank while 200 spread-out players were loading). A far player can
+    /// never be the minimum, so only the players in the nine cells around the
+    /// position are compared, with the same result as comparing them all.
+    near: HashMap<(i32, i32), Vec<u32>, ChunkHasherBuilder>,
+}
+
+/// 两份快照相同看的是玩家和上限；分桶是从玩家算出来的。
+///
+/// Snapshots are equal by players and caps; the buckets derive from the players.
+impl PartialEq for DemandSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.players == other.players
+            && self.max_loads == other.max_loads
+            && self.max_generates == other.max_generates
+    }
+}
+
+impl Eq for DemandSnapshot {}
+
+/// 位置所在的格子。
+///
+/// The cell a position lies in.
+const fn cell_of(pos: ChunkPos) -> (i32, i32) {
+    (pos.x >> CELL_SHIFT, pos.z >> CELL_SHIFT)
 }
 
 impl DemandSnapshot {
@@ -63,11 +124,41 @@ impl DemandSnapshot {
         // 按编号排，遍历顺序不依赖哈希图；同编号只留第一个。
         players.sort_by_key(|player| player.id);
         players.dedup_by_key(|player| player.id);
+        let mut near: HashMap<(i32, i32), Vec<u32>, ChunkHasherBuilder> = HashMap::default();
+        if players.len() >= INDEX_FROM {
+            for (index, player) in players.iter().enumerate() {
+                let (x, z) = cell_of(player.center);
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        near.entry((x + dx, z + dz)).or_default().push(index as u32);
+                    }
+                }
+            }
+        }
         Self {
             players,
             max_loads,
             max_generates,
+            near,
         }
+    }
+
+    /// 位置周围九格里的玩家；没建分桶时是全部玩家。第二项说这是不是全部玩家。
+    ///
+    /// The players in the nine cells around a position, or every player when
+    /// no buckets were built. The flag says whether these are all players.
+    fn near(&self, pos: ChunkPos) -> (impl Iterator<Item = &PlayerDemand>, bool) {
+        let (indices, all): (&[u32], bool) = if self.near.is_empty() {
+            (&[], true)
+        } else {
+            (
+                self.near.get(&cell_of(pos)).map_or(&[], Vec::as_slice),
+                false,
+            )
+        };
+        let listed = indices.iter().map(|&index| &self.players[index as usize]);
+        let everyone = self.players.iter().take(if all { usize::MAX } else { 0 });
+        (listed.chain(everyone), all)
     }
 
     pub fn players(&self) -> &[PlayerDemand] {
@@ -89,8 +180,10 @@ impl DemandSnapshot {
     /// Which player owns this chunk: the nearest one within view range,
     /// ties broken by id. Exactly one owner keeps per-player quotas disjoint.
     pub fn owner(&self, pos: ChunkPos) -> Option<u64> {
-        self.players
-            .iter()
+        // 归属只看 `OWNER_RADIUS` 以内的玩家，都在周围九格里。
+        // Only players within `OWNER_RADIUS` can own it, all in the nine cells.
+        self.near(pos)
+            .0
             .map(|player| (chebyshev(pos, player.center), player.id))
             .filter(|&(distance, _)| distance <= OWNER_RADIUS)
             .min()
@@ -103,14 +196,31 @@ impl DemandSnapshot {
     /// 背后的区块同样最多加这么多。多名玩家取各自 rank 的最小值。
     /// 排名用 `i64`，坐标差先转宽类型，客户端能到的坐标也不会溢出。
     pub fn rank(&self, pos: ChunkPos) -> i64 {
+        let (near, all) = self.near(pos);
+        let mut best = Self::best_rank(pos, near);
+        if !all && best > FAR_RANK {
+            // 周围九格里没有人，或者都比隔一格的人还不急（只有离所有玩家都很远的位置）：
+            // 全部比一遍。
+            // Nobody in the nine cells, or none more urgent than someone a
+            // cell away could be (only positions far from every player):
+            // compare them all.
+            best = Self::best_rank(pos, self.players.iter());
+        }
+        if best == i64::MAX { 0 } else { best }
+    }
+
+    /// `players` 里各自 rank 的最小值；一个都没有时是 `i64::MAX`。
+    ///
+    /// The smallest rank among `players`, or `i64::MAX` without any.
+    fn best_rank<'a>(pos: ChunkPos, players: impl Iterator<Item = &'a PlayerDemand>) -> i64 {
         let mut best = i64::MAX;
-        for player in &self.players {
+        for player in players {
             let distance = chebyshev(pos, player.center);
             let dx = i64::from(pos.x) - i64::from(player.center.x);
             let dz = i64::from(pos.z) - i64::from(player.center.z);
             let (vx, vz) = (i64::from(player.direction.0), i64::from(player.direction.1));
             // 投影落在 [-distance, distance]，只有朝前时才减 rank。用比较而不是
-            // 归一化，避免除零和浮点；`vx*dx + vz*dz` 不会溢出 i64（坐标到 ±3e7）。
+            // 归一化，避免除零和浮点；`vx*dx + vz*dz` 不会溢出 i64（坐标到 ±2^31）。
             let ahead = vx * dx + vz * dz;
             let denom = vx.abs() + vz.abs();
             let bonus = if denom == 0 || ahead == 0 {
@@ -127,7 +237,7 @@ impl DemandSnapshot {
                 break;
             }
         }
-        if best == i64::MAX { 0 } else { best }
+        best
     }
 
     /// `min(ahead / denom, MAX_DIRECTION_BONUS)`，要求 `ahead > 0`、`denom > 0`。
@@ -255,6 +365,67 @@ mod tests {
         let many = DemandSnapshot::new(many);
         assert_eq!(many.owner(ChunkPos::new(0, 0)), Some(0));
         assert_eq!(many.owner(ChunkPos::new(100, 100)), None);
+    }
+
+    /// 玩家多到建了分桶以后，排名和归属仍然和把全部玩家比一遍一样：格子边界两侧、离所有
+    /// 玩家都很远的位置、负坐标都算在内。
+    ///
+    /// With enough players for the buckets, rank and owner still equal a
+    /// comparison against every player: across cell borders, far from
+    /// everyone, and at negative coordinates.
+    #[test]
+    fn bucketed_players_rank_and_own_like_a_full_scan() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |span: i64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (2 * span as u64 + 1)) as i64 - span
+        };
+        for round in 0..40 {
+            // 一半的轮次把玩家挤在几个格子里，一半摊开；摊开时很多位置周围九格里没有人。
+            // Half the rounds crowd the players into a few cells and half
+            // spread them, leaving many positions with nobody in the nine cells.
+            let span = if round % 2 == 0 { 150 } else { 3000 };
+            let players: Vec<PlayerDemand> = (0..200)
+                .map(|id| PlayerDemand {
+                    id,
+                    center: ChunkPos::new(next(span) as i32, next(span) as i32),
+                    direction: (next(1) as i32, next(1) as i32),
+                })
+                .collect();
+            let indexed = DemandSnapshot::new(players.clone());
+            assert!(!indexed.near.is_empty(), "200 名玩家建了分桶");
+            let plain = DemandSnapshot {
+                near: HashMap::default(),
+                ..indexed.clone()
+            };
+            assert_eq!(indexed, plain, "分桶不算进快照的相等");
+            let mut probes: Vec<ChunkPos> = (0..2000)
+                .map(|_| ChunkPos::new(next(span + 200) as i32, next(span + 200) as i32))
+                .collect();
+            // 每名玩家周围、格子边界上的位置也都问一遍。
+            // Positions around each player and on cell borders as well.
+            for player in players.iter().take(40) {
+                for (dx, dz) in [(0, 0), (33, -33), (-34, 5), (63, 64), (-65, -64), (70, 1)] {
+                    probes.push(ChunkPos::new(player.center.x + dx, player.center.z + dz));
+                }
+                let (x, z) = cell_of(player.center);
+                probes.push(ChunkPos::new(x << CELL_SHIFT, z << CELL_SHIFT));
+                probes.push(ChunkPos::new(
+                    (x << CELL_SHIFT) - 1,
+                    ((z + 1) << CELL_SHIFT) - 1,
+                ));
+            }
+            for pos in probes {
+                assert_eq!(indexed.rank(pos), plain.rank(pos), "round {round} {pos:?}");
+                assert_eq!(
+                    indexed.owner(pos),
+                    plain.owner(pos),
+                    "round {round} {pos:?}"
+                );
+            }
+        }
     }
 
     #[test]
