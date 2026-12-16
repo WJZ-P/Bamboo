@@ -528,6 +528,35 @@ impl ChunkObservers {
         self.chunks.contains_key(&pos)
     }
 
+    /// 核对用：索引和「照 `players` 的跟踪范围从头建一份」是不是一模一样。不一样时返回
+    /// 第一处差异的说明。只在调试构建的不变量检查和测试里调。
+    ///
+    /// For checks: whether the index equals one rebuilt from the tracked
+    /// views of `players`. Returns a description of the first difference.
+    /// Only called by debug-build invariant checks and tests.
+    pub(crate) fn mismatch_with(&self, players: &BTreeMap<PlayerId, Player>) -> Option<String> {
+        // 每名玩家范围里的每个区块都登记着他；登记总数又和范围总数相等，就没有多出来的。
+        // Every chunk of every view lists its player, and the totals agree, so
+        // nothing extra is listed either.
+        let mut expected = 0usize;
+        for (&id, player) in players {
+            let Some(view) = player.chunks.view() else {
+                continue;
+            };
+            for pos in view.chunks() {
+                if !self.viewers(pos).contains(&id) {
+                    return Some(format!(
+                        "{pos:?} does not list {id:?}, whose view covers it"
+                    ));
+                }
+                expected += 1;
+            }
+        }
+        let indexed: usize = self.chunks.values().map(|list| list.as_slice().len()).sum();
+        (indexed != expected)
+            .then(|| format!("{indexed} entries indexed, the views of the players give {expected}"))
+    }
+
     /// 岛拆分：把 `moved` 里这些玩家的视野从原索引搬进新索引，原岛上失去最后观察者的区块
     /// 同步从 `cache` 丢弃。
     ///
@@ -577,6 +606,14 @@ impl ChunkObservers {
 #[derive(Debug, Default)]
 pub(crate) struct ChunkTracker {
     view: Option<ChunkView>,
+    /// 这名玩家在 [`ChunkObservers`] 里的登记被动过几次（换视图、丢视图、整个重新登记）。
+    /// 借玩家时用它判断「借出去期间登记有没有变」，见 [`Self::observer_state`]。
+    ///
+    /// How many times this player's entries in [`ChunkObservers`] were touched
+    /// (a view change, a dropped view, a fresh registration). Borrowing uses it
+    /// to tell whether the entries changed while on loan; see
+    /// [`Self::observer_state`].
+    observer_changes: u32,
     pub(crate) sender: PlayerChunkSender,
 }
 
@@ -616,6 +653,24 @@ impl ChunkTracker {
             observers.add(pos, id);
         }
         self.view = Some(next);
+        self.note_observer_change();
+    }
+
+    /// 这名玩家在观察者索引里的登记刚被动过。
+    ///
+    /// This player's entries in the observer index were just touched.
+    pub(crate) fn note_observer_change(&mut self) {
+        self.observer_changes = self.observer_changes.wrapping_add(1);
+    }
+
+    /// 跟踪范围和登记的变动计数。两次读到的一样，这名玩家在观察者索引里的登记期间就没
+    /// 被动过（范围变过又变回来也算动过）。
+    ///
+    /// The tracked view and the change count of the registrations. Two equal
+    /// readings mean the player's observer entries were not touched in between
+    /// (a view that changed and changed back counts as touched).
+    pub(crate) fn observer_state(&self) -> (Option<ChunkView>, u32) {
+        (self.view, self.observer_changes)
     }
 
     /// 换维度：旧维度的视图整个丢掉，不发 forget（客户端收到重生包时已经丢了全部区块）。
@@ -628,6 +683,7 @@ impl ChunkTracker {
     /// The sending pace belongs to the connection and stays.
     pub(crate) fn forget_level(&mut self) -> Option<ChunkView> {
         self.sender.clear_pending();
+        self.note_observer_change();
         self.view.take()
     }
 
@@ -679,6 +735,7 @@ impl ChunkTracker {
             center,
             view_distance,
         });
+        self.note_observer_change();
     }
 
     /// 跟踪范围的中心和切比雪夫半径（`T(vd)` 每个区块离中心都不超过 vd + 1）；还没有视图时

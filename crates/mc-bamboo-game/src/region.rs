@@ -642,6 +642,7 @@ impl Region {
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
         }
+        player.chunks.note_observer_change();
         // 刚进这个岛：他的配对下一刻整个重判（同一刻里先走又回来时，配对记录看不出来）。
         // Just entered: judge all of this player's pairs next tick (leaving and
         // coming back within one tick is invisible to the pairing records).

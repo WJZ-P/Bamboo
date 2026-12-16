@@ -385,6 +385,82 @@ fn borrowing_some_players_leaves_the_other_islands_alone() {
     });
 }
 
+/// 借玩家不搬「区块 → 观察者」索引（`region/island_split.rs` 的 `LentViews`）：借出去期间
+/// 原岛留着登记、借入的岛不登记；期间跟踪范围变了的、人没回来的，还的时候两边的索引都要
+/// 和玩家的跟踪范围对得上。
+///
+/// Borrowing leaves the chunk-observer index in place (`LentViews` in
+/// `region/island_split.rs`): the home island keeps its entries and the
+/// borrowing island adds none; for a view that changed meanwhile, or a player
+/// who did not come back, both indexes match the players' views after the return.
+#[test]
+fn borrowing_players_leaves_the_observer_index_in_place() {
+    use crate::island::Borrow;
+    with_stack(|| {
+        let mut scene = set_up(22, Harness::new_islands(2, 0));
+        let (a, b, c) = (
+            first_of(&scene, 0),
+            first_of(&scene, 1),
+            first_of(&scene, 2),
+        );
+        let (home, there, third) = (
+            island_of(&scene, &a),
+            island_of(&scene, &b),
+            island_of(&scene, &c),
+        );
+        let islands = &mut scene.server.world.islands;
+        let view_of = |islands: &crate::island::Islands, island, player| {
+            islands.get(island).expect("在表里").region.players[&player]
+                .chunks
+                .view()
+                .expect("已经有跟踪范围")
+        };
+        let (view_b, view_c) = (view_of(islands, there, b.id), view_of(islands, third, c.id));
+        let lists = |islands: &crate::island::Islands,
+                     island,
+                     view: crate::chunk_tracking::ChunkView,
+                     player| {
+            let region = &islands.get(island).expect("在表里").region;
+            view.chunks()
+                .filter(|&pos| region.chunk_observers.viewers(pos).contains(&player))
+                .count()
+        };
+        let whole = view_b.chunks().count();
+
+        // 原样借、原样还：两边的索引都没动过。
+        // Lent and returned unchanged: neither index is touched.
+        let gathered = islands.gather(home, &Borrow::All);
+        assert_eq!(lists(islands, home, view_b, b.id), 0, "借入的岛不登记");
+        assert_eq!(lists(islands, there, view_b, b.id), whole, "原岛留着登记");
+        islands.scatter(home, gathered);
+        assert_eq!(lists(islands, home, view_b, b.id), 0);
+        assert_eq!(lists(islands, there, view_b, b.id), whole);
+
+        // 借出去期间 b 的跟踪范围变了、c 离开了：还回去以后 b 的登记换到新范围，c 的撤掉，
+        // 借入的岛上什么都不留。
+        // While on loan b's view changes and c leaves: after the return b is
+        // listed for the new view, c is gone, and nothing stays on the borrower.
+        let gathered = islands.gather(home, &Borrow::All);
+        let here = &mut islands.get_mut(home).expect("在表里").region;
+        let center = mc_bamboo_core::ChunkPos::new(view_b.center.x + 3, view_b.center.z);
+        here.set_player_view_for_test(b.id, center, view_b.view_distance);
+        assert!(here.remove_player(c.id).is_some());
+        islands.scatter(home, gathered);
+        let moved = view_of(islands, there, b.id);
+        assert_eq!(moved.center, center);
+        assert_eq!(lists(islands, there, moved, b.id), whole);
+        assert_eq!(lists(islands, third, view_c, c.id), 0, "没回来的人撤掉登记");
+        for island in [home, there, third] {
+            let region = &islands.get(island).expect("在表里").region;
+            assert_eq!(
+                region.chunk_observers.mismatch_with(&region.players),
+                None,
+                "岛 {island} 的索引和玩家的跟踪范围一致"
+            );
+        }
+    });
+}
+
 /// 跑几刻，每刻断言不变量、每名在线玩家恰好在一个岛上。
 fn run_checked(scene: &mut Scene, ticks: usize, online: &[&Client]) {
     for _ in 0..ticks {

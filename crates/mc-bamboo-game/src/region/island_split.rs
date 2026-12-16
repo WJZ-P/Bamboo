@@ -1165,28 +1165,86 @@ pub(crate) struct PlayerTables {
     /// pending lectern slot); they are rebased by the clock difference when
     /// the tables enter another island (plan 5.5.2).
     clock: i64,
+    /// 借出那一刻每名玩家的跟踪范围，见 [`LentViews`]。
+    ///
+    /// Every player's tracked view at the moment of lending; see [`LentViews`].
+    views: LentViews,
 }
 
-impl PlayerTables {
-    /// 借出来的玩家，按编号升序。
-    pub(crate) fn ids(&self) -> Vec<PlayerId> {
-        self.players.keys().copied().collect()
+/// 借出去的玩家和他们借出那一刻的跟踪范围，按编号升序。
+///
+/// 借玩家是「借出去、做一件事、原样还回来」。一名玩家在「区块 → 观察者」索引里登记着
+/// `T(vd)` 的每个区块（视距 10 时 441 个），如果借出、还回各搬一遍，一条命令就要给全服每名
+/// 玩家做四遍 441 次哈希表增删，原岛的区块包缓存也跟着清空。所以借的时候索引不动：原岛
+/// 留着登记，借入的岛不登记。借来的玩家的视野盖的是他自己岛上的区块，借入的岛没有加载
+/// 它们，方块广播、光照广播、实体配对本来就查不到这些登记。还回去时按这里记下的范围核对：
+/// 没动过（绝大多数）什么都不用做；这件事真动了某名玩家的登记时（换了范围、换维度丢了
+/// 范围、被拿出去又放回来），借入的岛撤掉它期间登记上的，原岛从旧范围换到新范围，两边的
+/// 索引和逐个搬的结果相同。借入期间登记上的区块一定都在最后的范围里，所以按最后的范围撤
+/// 一遍就干净了。
+///
+/// The players on loan and the tracked view each had when lent, by ascending id.
+///
+/// Borrowing is "lend, do one thing, give back unchanged". A player is listed
+/// in the chunk-observer index for every chunk of `T(vd)` (441 at view
+/// distance 10); moving those entries out and back made one command cost four
+/// rounds of 441 hash-map updates for every player on the server and emptied
+/// the lending islands' chunk packet caches. So the index is left alone: the
+/// home island keeps its entries and the borrowing island adds none. A
+/// borrowed player's view covers chunks of their own island, which the
+/// borrowing island has not loaded, so block and light broadcasts and entity
+/// pairing never looked those entries up there. On return the views recorded
+/// here are compared: untouched (nearly always) means nothing to do; if the
+/// work did touch a player's entries (a new view, a view dropped on a
+/// dimension change, the player taken out and put back), the borrowing island
+/// drops what was registered meanwhile and the home island moves from the old
+/// view to the new one, ending with the same index a move in both directions
+/// gives. Whatever was registered on the borrowing island lies inside the
+/// final view, so removing that view there leaves nothing behind.
+#[derive(Default)]
+pub(crate) struct LentViews(Vec<(PlayerId, LentView)>);
+
+/// 借出那一刻的跟踪范围和登记变动计数（[`crate::chunk_tracking::ChunkTracker::observer_state`]）。
+type LentView = (Option<crate::chunk_tracking::ChunkView>, u32);
+
+impl LentViews {
+    /// 借出去的玩家，按编号升序。
+    ///
+    /// The players on loan, by ascending id.
+    pub(crate) fn ids(&self) -> BTreeSet<PlayerId> {
+        self.0.iter().map(|&(id, _)| id).collect()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
 impl Region {
     /// 把 `players` 的七类表整套借出去（见 [`PlayerTables`]）。不在这个岛上的编号跳过。
+    /// 区块观察者索引不动，见 [`LentViews`]。
     ///
     /// Lend the seven tables of `players` (see [`PlayerTables`]); ids not on
-    /// this island are skipped.
+    /// this island are skipped. The chunk-observer index stays as it is, see
+    /// [`LentViews`].
     pub(crate) fn lend_players(&mut self, players: &BTreeSet<PlayerId>) -> PlayerTables {
         let moved = split_players(&mut self.players, players);
-        for (&id, player) in &moved {
-            if let Some(view) = player.chunks.view() {
-                self.chunk_observers
-                    .remove_view(id, view, &mut self.chunk_cache);
-            }
-        }
+        let views = LentViews(
+            moved
+                .iter()
+                .map(|(&id, player)| (id, player.chunks.observer_state()))
+                .collect(),
+        );
+        self.split_player_tables(moved, players, views)
+    }
+
+    /// 七类表里除了玩家本身以外的六类跟着 `players` 拆出来。
+    fn split_player_tables(
+        &mut self,
+        moved: BTreeMap<PlayerId, crate::player::Player>,
+        players: &BTreeSet<PlayerId>,
+        views: LentViews,
+    ) -> PlayerTables {
         PlayerTables {
             players: moved,
             player_grid: self.player_grid.split_off(players),
@@ -1196,14 +1254,17 @@ impl Region {
             peer_ips: split_players(&mut self.peer_ips, players),
             last_action_millis: split_players(&mut self.last_action_millis, players),
             clock: self.tick.game_time(),
+            views,
         }
     }
 
-    /// 收下借来（或还回来）的玩家表。两个岛的时钟不同时（混合驱动下慢岛落后，计划 5.5），
-    /// 玩家身上按岛时钟记的两样绝对时刻按时钟差平移到这个岛的时钟（见
-    /// [`PlayerTables::clock`]）；还回去时再平移回来，一来一回分毫不差。
+    /// 收下借来的玩家表，返回他们借出时的跟踪范围，还的时候交给 [`Self::return_players`]。
+    /// 两个岛的时钟不同时（混合驱动下慢岛落后，计划 5.5），玩家身上按岛时钟记的两样绝对
+    /// 时刻按时钟差平移到这个岛的时钟（见 [`PlayerTables::clock`]）；还回去时再平移回来，
+    /// 一来一回分毫不差。
     ///
-    /// Take borrowed (or returned) player tables. When the clocks differ (a
+    /// Take borrowed player tables and return the views they were lent with,
+    /// to be handed to [`Self::return_players`]. When the clocks differ (a
     /// slow island lags under the hybrid drive, plan 5.5), the two absolute
     /// instants players carry are rebased onto this island's clock (see
     /// [`PlayerTables::clock`]); returning them rebases back exactly.
@@ -1212,7 +1273,79 @@ impl Region {
     ///
     /// `shift = false` skips the rebase on purpose (break-it checks only;
     /// always true on production paths).
-    pub(crate) fn take_players(&mut self, tables: PlayerTables, shift: bool) {
+    pub(crate) fn take_players(&mut self, mut tables: PlayerTables, shift: bool) -> LentViews {
+        let views = std::mem::take(&mut tables.views);
+        self.insert_player_tables(tables, shift);
+        views
+    }
+
+    /// 把借来的玩家（`views` 是 [`Self::take_players`] 给的）整套拿出来，准备还回原岛。
+    /// 期间登记被动过的玩家，撤掉他在这个岛的观察者索引里登记上的区块。
+    ///
+    /// Take the borrowed players out again (`views` came from
+    /// [`Self::take_players`]) to give them back. For a player whose entries
+    /// were touched meanwhile, the chunks registered in this island's
+    /// observer index are dropped.
+    pub(crate) fn return_players(&mut self, views: LentViews) -> PlayerTables {
+        let players = views.ids();
+        let moved = split_players(&mut self.players, &players);
+        for &(id, lent) in &views.0 {
+            let Some(player) = moved.get(&id) else {
+                continue;
+            };
+            let now = player.chunks.observer_state();
+            if now != lent
+                && let Some(view) = now.0
+            {
+                self.chunk_observers
+                    .remove_view(id, view, &mut self.chunk_cache);
+            }
+        }
+        self.split_player_tables(moved, &players, views)
+    }
+
+    /// 原岛收回借出去的玩家。登记在外面被动过的（或者人没回来的），把索引从借出时的范围
+    /// 换到现在的范围；没动过的索引本来就留在这里。
+    ///
+    /// The home island takes its players back. For a player whose entries were
+    /// touched while away (or who did not come back) the index moves from the
+    /// lent view to the current one; untouched entries never left the index.
+    pub(crate) fn take_back_players(&mut self, mut tables: PlayerTables, shift: bool) {
+        let views = std::mem::take(&mut tables.views);
+        for (id, lent) in views.0 {
+            let now = tables
+                .players
+                .get(&id)
+                .map(|player| player.chunks.observer_state());
+            if now == Some(lent) {
+                continue;
+            }
+            if let Some(view) = lent.0 {
+                self.chunk_observers
+                    .remove_view(id, view, &mut self.chunk_cache);
+            }
+            if let Some(view) = now.and_then(|state| state.0) {
+                self.chunk_observers.add_view(id, view);
+            }
+        }
+        self.insert_player_tables(tables, shift);
+    }
+
+    /// 借出去的玩家回不了原岛（原岛不在了）时留在这个岛：他们的跟踪范围在这里从头登记。
+    ///
+    /// Borrowed players whose home island is gone stay here: their views are
+    /// registered on this island from scratch.
+    pub(crate) fn keep_players(&mut self, mut tables: PlayerTables, shift: bool) {
+        tables.views = LentViews::default();
+        for (&id, player) in &tables.players {
+            if let Some(view) = player.chunks.view() {
+                self.chunk_observers.add_view(id, view);
+            }
+        }
+        self.insert_player_tables(tables, shift);
+    }
+
+    fn insert_player_tables(&mut self, tables: PlayerTables, shift: bool) {
         let PlayerTables {
             mut players,
             player_grid,
@@ -1222,7 +1355,9 @@ impl Region {
             peer_ips,
             last_action_millis,
             clock,
+            views,
         } = tables;
+        debug_assert!(views.is_empty(), "借出时的跟踪范围要先取走");
         let delta = self.tick.game_time() - clock;
         if delta != 0 && shift {
             lecterns.rebase(delta);
@@ -1232,9 +1367,6 @@ impl Region {
             }
         }
         for (id, player) in players {
-            if let Some(view) = player.chunks.view() {
-                self.chunk_observers.add_view(id, view);
-            }
             let previous = self.players.insert(id, player);
             assert!(previous.is_none(), "玩家 {id:?} 在两个岛上");
         }
