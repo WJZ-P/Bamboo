@@ -6,7 +6,52 @@
 
 ## 结论
 
-重测进行中：已跑完 3 轮。表里是已跑完各轮的中位数，Paper 的 200 人分散第 1 轮要补跑，结论等 3 轮跑完再写。
+测试机是 14 核的 Mac。Paper / Folia 的区块工作线程设成 13 条，Folia 的 tick 线程设成 7 条，都和 Bamboo 缺省一样（见「线程数怎么对齐」）。Java 堆初始 1 GB、上限 10 GB、不预触。每个场景每家跑 3 轮，下面都是中位数：
+
+- **启动和空载**：
+  - 进服：Bamboo 冷启动 1.5 秒就能进服，Paper 6.8 秒，Folia 6.1 秒。
+  - 空载 60 秒后的常驻内存：Bamboo 413 MiB，Paper 1438 MiB，Folia 1247 MiB。
+  - 空载 CPU：Bamboo 1.1% 单核，Paper 8.3%，Folia 4.3%。
+- **跑图**（20 名玩家飞）：
+  - Paper / Folia 每秒送出的区块比 Bamboo 多，729、772 对 580。但它们的 TPS 掉到 8.4、8.5，Bamboo 保持 20。
+  - 三家的玩家都几乎没有停下来等脚下的区块。
+- **玩家分散在 50 处、100 处、200 处**：
+  - 50 人：三家都是 20 TPS，CPU 也差不多（88%–90% 单核）。
+  - 100 人：Paper 掉到 14.6，Bamboo 和 Folia 仍是 20。
+  - 200 人：Folia 20.00，Bamboo 19.83，Paper 1.78。
+- **生物**：出生点附近 1000 只、3000 只家畜，三家都是 20 TPS，CPU 接近。
+- **常驻内存**：每个场景都是 Bamboo 最少，约为 Java 两家的 30%–50%。
+  - 200 人：Bamboo 5.3 GB，Folia 10.3 GB，Paper 10.8 GB。
+  - 3000 只家畜：Bamboo 0.59 GB，Paper 1.70 GB，Folia 1.50 GB。
+  - 这里面有 Java 堆开法的因素，见下面第 5 条。
+
+Bamboo 落后、或者没有优势的地方：
+
+1. **跑图送区块比 Paper / Folia 慢。** 线程数对齐以后，Paper / Folia 每秒多送 26%–33% 的区块。
+   - Bamboo 前快后慢。窗口前 15 秒它送得最多。窗口里，第 15–30 秒每秒约 960 个，第 60–75 秒降到约 390 个；Paper / Folia 只从约 920–950 个降到约 550 个。
+   - 算上窗口前那 15 秒，整轮 75 秒的总数三家接近。
+   - 同时 Paper / Folia 的 tick 慢了下来，只有 8 TPS 左右，玩家会觉得卡；Bamboo 一直是 20。开箱只有 3 条区块线程时它们是 20 TPS（见附录），所以这和多开的区块线程有关；tick 线程具体忙在哪，这次没有采样。
+2. **200 人分散时，Folia 比 Bamboo 好。**
+   - TPS 20.00 对 19.83，命令往返 p99 52 毫秒对 159 毫秒。
+   - Bamboo 的主控线程每刻平均 37–40 毫秒，接近一刻 50 毫秒的预算；每 10 秒统计的 p99 最高到 84–168 毫秒。三轮里有一轮掉到 18.99。这是 Bamboo 的下一个瓶颈。
+   - 加载阶段 Bamboo 送区块也最慢：第 150 秒时，假玩家累计收到 17.1 万个区块，Folia 21.8 万个，Paper 20.7 万个。
+   - Bamboo 用的 CPU 少一些：2.8 核，Folia 3.1 核。
+3. **命令往返慢。** Bamboo 在刻边界才处理命令，人少时 p99 也有 55–66 毫秒。Paper 主线程有空闲时收到就处理，生物场景里 p99 只有 0.5–6 毫秒。Folia 多数场景在两者之间。
+4. **CPU 没有明显优势。**
+   - 50 人时三家差不多。
+   - 100 人时 Bamboo 131% 单核，比 Paper / Folia 的 152%–153% 少约 14%。
+   - 生物场景 Bamboo 的中位数最低，但三轮里各有一轮偏高，差距在轮与轮的波动里。
+   - 另外，Bamboo 实现的原版功能比 Paper 少，没实现的部分不花 CPU（见「可比性限制」第 2 条）。
+5. **内存差距有一部分来自 Java 的堆开法。** 堆上限 10 GB 时，Java 的 G1 收集器会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统。
+   - 每次 GC 后剩下的堆：200 人时约 6.6–6.9 GB，Bamboo 的常驻内存 5.3 GB 比它还小；3000 只家畜时约 0.5 GB，和 Bamboo 的 0.59 GB 差不多。
+   - 堆上限设小一点，Java 的常驻内存会更小，GC 会更频繁，这次没有量。
+
+读数字前先看文末的「可比性限制」。其中最要紧的两条：
+
+- 线程数只对齐了能对齐的：Paper 只有一条 tick 线程，Bamboo 的实体线程在两家里也没有对应。
+- Bamboo 实现的原版功能比 Paper 少，没实现的部分不花 CPU。
+
+开箱线程数下的旧结果放在文末附录里。那时 Paper / Folia 跑图每秒只送出约 80 个区块；200 人时 Folia 只有 9.7 TPS。
 
 ## 测试环境
 
@@ -85,7 +130,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 ## 结果
 
 每张表是 3 轮的中位数，「逐轮原始值」展开后是每一轮的值。
-表下面一行是假玩家自己用的 CPU，以及因噪声作废重跑的次数。
+表下面一行是假玩家自己用的 CPU，以及作废重跑的次数（噪声超标，或服务端中途退出）。
 
 ### 启动和空载（`startup-idle`）
 
@@ -98,7 +143,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 到空载 60 秒为止最近一次 GC 后在用的堆（只有 Java）（MiB，越低越好） | — | 371 | 414 |
 | 空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）（% 单核，越低越好） | 0.08 | 4.12 | 0.68 |
 
-因噪声作废重跑：Bamboo 1 次，Paper 2 次，Folia 1 次。
+作废重跑：Bamboo 1 次，Paper 2 次，Folia 1 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -125,6 +170,11 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- 不预触堆以后，Java 两家还是要 6–7 秒才能进服，时间花在 JVM 启动、Paperclip 加载和世界初始化上。Bamboo 是一个原生二进制。
+- 刚能进服时，Bamboo 占约 400 MiB，空载 60 秒里基本不再涨。Java 两家 1.2–1.4 GB，空载 60 秒后最近一次 GC 后在用的堆只有 370–410 MiB；常驻内存里多出来的部分，包括还没回收的新对象、类元数据、JIT 编译的代码和线程栈。
+- Paper 的空载 CPU 里有一份是 spark 后台采样（开箱就开）。
+- 70–130 秒那一行比的是开箱默认值，不是同一件事做得快慢：Bamboo 照原版缺省空服 60 秒后暂停 tick；Paper / Folia 开箱不暂停，还在给空服 tick。
+
 
 ### 20 名玩家飞行跑图（`explore-20`）
 
@@ -138,7 +188,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 常驻内存（窗口内峰值）（MiB，越低越好） | 4064 | 10186 | 10416 |
 | GC 后在用的堆（窗口内最大，只有 Java）（MiB，越低越好） | — | 7448 | 7436 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 6.00，Paper 8.83，Folia 6.27。因噪声作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 6.00，Paper 8.83，Folia 6.27。作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -168,6 +218,26 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- **Paper / Folia 送区块更多，TPS 却掉了。** 区块工作线程给到 13 条以后，它们每秒送出的区块比 Bamboo 多 26%–33%，但 tick 线程跟着慢下来，玩家看到的 TPS 只有 8 左右（开箱 3 条区块线程时是 20，见附录）：
+  - Paper 的 `/mspt`，5 秒平均 174–207 毫秒，1 分钟平均 109–118 毫秒。
+  - Folia 的 20 名玩家都从出生点出发，窗口结束时 `/tps` 里只有 1 个区域，7 条 tick 线程用不上；这个区域的利用率约 101%。
+  - tick 线程上具体忙什么，这次没有采样。
+- **Bamboo 的 TPS 是 20。** 20 名玩家都在出生点那一个岛上，这个岛每刻平均忙约 23 毫秒（`BAMBOO_PROFILE`）。
+- **三家的送达率都是前高后低。** 按 15 秒一段（三轮中位）：
+
+  | 时段 | Bamboo | Paper | Folia |
+  |---|---:|---:|---:|
+  | 第 0–15 秒（窗口前） | 约 1500 | 约 1050 | 约 1040 |
+  | 第 15–30 秒 | 约 960 | 约 920 | 约 950 |
+  | 第 60–75 秒 | 约 390 | 约 550 | 约 550 |
+
+  - 开头要先填满每名玩家周围的视野，所以前面高。
+  - Bamboo 开头最快、后面掉得最多。算上窗口前的 15 秒，整轮 75 秒送出的总数三家接近：Bamboo 5.6–5.8 万个，Paper 5.8–6.3 万个，Folia 5.9–6.2 万个。
+  - 三家的假玩家几乎都没有停下来等脚下的区块。后半段视野外圈有没有跟上，这次没有量。
+  - 这些数从原始数据的 `client_seconds.chunks_in_whole_run`（整轮每秒收到的区块数）算出来。
+- 「每个核每秒送达区块」是区块数除以服务端的全部 CPU，里面也算上了 tick 和网络。三家都是 64–66 个。
+- **内存**：Java 两家的常驻内存涨到 10 GB 上下，贴着堆上限；GC 后在用的堆约 7.4 GB。Bamboo 4.1 GB。
+
 
 ### 50 名玩家分散走动（`spread-50`）
 
@@ -181,7 +251,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 网络层往返 p99（ping/pong）（毫秒，越低越好） | 0.52 | 1.14 | 0.41 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 65.9 | 21.8 | 57.0 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 8.93，Paper 8.24，Folia 7.94。因噪声作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 8.93，Paper 8.24，Folia 7.94。作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -211,6 +281,14 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- 三家都是满的 20 TPS，CPU 也差不多。
+- 每刻耗时：
+  - Bamboo 主控线程平均 7.1–7.8 毫秒，每个岛约 1.5 毫秒。
+  - Paper `/mspt` 约 28 毫秒。
+  - Folia 13 个区域分在 7 条线程上，利用率 55%–57%（满是 700%）。
+- 命令往返 p99：Paper 22 毫秒，主线程有空闲，收到就处理。Folia 57 毫秒，等所在区域的刻。Bamboo 66 毫秒，等刻边界。
+- 常驻内存：Bamboo 1.9 GB，Java 两家 4.2–4.3 GB，其中 GC 后在用的堆约 2.0 GB。
+
 
 ### 100 名玩家分散走动（`spread-100`）
 
@@ -224,7 +302,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 网络层往返 p99（ping/pong）（毫秒，越低越好） | 0.50 | 4.11 | 0.72 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 81.1 | 87.7 | 52.6 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 13.2，Paper 16.5，Folia 13.2。因噪声作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 13.2，Paper 16.5，Folia 13.2。作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -254,48 +332,67 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- **Paper 的主线程满了。** `/mspt` 的 5 秒平均是 64–73 毫秒，TPS 14.2–15.9。
+- **Bamboo 和 Folia 仍是 20。**
+  - Folia 25 个区域，利用率 95%–105%（满是 700%）。
+  - Bamboo 主控线程每刻平均约 13 毫秒。
+- CPU：Bamboo 131% 单核，Paper / Folia 152%–153%。
+- 命令往返 p99：Folia 53 毫秒，Bamboo 81 毫秒，Paper 88 毫秒。
+
 
 ### 200 名玩家分散走动（`spread-200`）
 
 | 指标 | Bamboo | Paper | Folia |
 |---|---:|---:|---:|
-| TPS（玩家看到的）（刻/秒，越高越好） | 19.83 | 1.74 | 20.00 |
-| 服务端 CPU（% 单核，越低越好） | 276 | 166 | 314 |
-| 常驻内存（窗口内峰值）（MiB，越低越好） | 5325 | 10721 | 10291 |
-| GC 后在用的堆（窗口内最大，只有 Java）（MiB，越低越好） | — | 6585 | 6856 |
-| 最慢一名玩家看到的 TPS（刻/秒，越高越好） | 19.83 | 1.73 | 20.00 |
-| 网络层往返 p99（ping/pong）（毫秒，越低越好） | 1.63 | 7.60 | 1.81 |
-| 命令往返 p99（经主线程）（毫秒，越低越好） | 159 | 1110 | 52.1 |
+| TPS（玩家看到的）（刻/秒，越高越好） | 19.83 | 1.78 | 20.00 |
+| 服务端 CPU（% 单核，越低越好） | 276 | 165 | 314 |
+| 常驻内存（窗口内峰值）（MiB，越低越好） | 5325 | 10805 | 10291 |
+| GC 后在用的堆（窗口内最大，只有 Java）（MiB，越低越好） | — | 6640 | 6856 |
+| 最慢一名玩家看到的 TPS（刻/秒，越高越好） | 19.83 | 1.77 | 20.00 |
+| 网络层往返 p99（ping/pong）（毫秒，越低越好） | 1.63 | 4.27 | 1.81 |
+| 命令往返 p99（经主线程）（毫秒，越低越好） | 159 | 1114 | 52.1 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 20.9，Paper 24.6，Folia 24.0。因噪声作废重跑：Bamboo 10 次，Paper 3 次，Folia 7 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 20.9，Paper 24.6，Folia 24.0。作废重跑：Bamboo 10 次，Paper 6 次，Folia 7 次。
 
 <details><summary>逐轮原始值</summary>
 
 | 指标 | 服务端 | 第 1 轮 | 第 2 轮 | 第 3 轮 |
 |---|---|---:|---:|---:|
 | TPS（玩家看到的） | Bamboo | 19.83 | 19.88 | 18.99 |
-| TPS（玩家看到的） | Paper | 1.78 | 1.70 |  |
+| TPS（玩家看到的） | Paper | 1.88 | 1.78 | 1.70 |
 | TPS（玩家看到的） | Folia | 20.00 | 20.00 | 20.00 |
 | 服务端 CPU | Bamboo | 284 | 262 | 276 |
-| 服务端 CPU | Paper | 167 | 165 |  |
+| 服务端 CPU | Paper | 165 | 167 | 165 |
 | 服务端 CPU | Folia | 314 | 306 | 324 |
 | 常驻内存（窗口内峰值） | Bamboo | 5182 | 5724 | 5325 |
-| 常驻内存（窗口内峰值） | Paper | 10817 | 10625 |  |
+| 常驻内存（窗口内峰值） | Paper | 10805 | 10817 | 10625 |
 | 常驻内存（窗口内峰值） | Folia | 10291 | 10732 | 10266 |
 | GC 后在用的堆（窗口内最大，只有 Java） | Bamboo |  |  |  |
-| GC 后在用的堆（窗口内最大，只有 Java） | Paper | 6530 | 6640 |  |
+| GC 后在用的堆（窗口内最大，只有 Java） | Paper | 6687 | 6530 | 6640 |
 | GC 后在用的堆（窗口内最大，只有 Java） | Folia | 6778 | 6989 | 6856 |
 | 最慢一名玩家看到的 TPS | Bamboo | 19.83 | 19.88 | 18.97 |
-| 最慢一名玩家看到的 TPS | Paper | 1.77 | 1.70 |  |
+| 最慢一名玩家看到的 TPS | Paper | 1.87 | 1.77 | 1.70 |
 | 最慢一名玩家看到的 TPS | Folia | 20.00 | 20.00 | 20.00 |
 | 网络层往返 p99（ping/pong） | Bamboo | 1.63 | 1.25 | 1.99 |
-| 网络层往返 p99（ping/pong） | Paper | 11.6 | 3.57 |  |
+| 网络层往返 p99（ping/pong） | Paper | 4.27 | 11.6 | 3.57 |
 | 网络层往返 p99（ping/pong） | Folia | 1.44 | 1.81 | 2.43 |
 | 命令往返 p99（经主线程） | Bamboo | 147 | 159 | 221 |
-| 命令往返 p99（经主线程） | Paper | 1319 | 902 |  |
+| 命令往返 p99（经主线程） | Paper | 1114 | 1319 | 902 |
 | 命令往返 p99（经主线程） | Folia | 51.2 | 52.1 | 52.1 |
 
 </details>
+
+- **Folia**：50 个区域分在 7 条 tick 线程上，利用率 212%–221%（满是 700%），每个区域都是 20 TPS，命令往返 p99 52 毫秒。三家里它最好。
+- **Bamboo**：
+  - 三轮是 19.83、19.88、18.99 TPS，用的是有人的岛按人数加权的刻率，比客户端测值更严。
+  - 岛本身每刻只忙约 1.2 毫秒，落后是跟着主控线程的慢刻：主控线程每刻平均 37–40 毫秒，接近一刻 50 毫秒的预算；每 10 秒统计一次的 p99 最高到 84–168 毫秒。
+  - 命令往返 p99 是 159 毫秒，是 Folia 的 3 倍。
+  - CPU 2.8 核，比 Folia 的 3.1 核少。
+- **Paper**：只有一条 tick 线程，跟不上。`/mspt` 的 5 秒平均 438–648 毫秒，TPS 1.7–1.9，命令往返 p99 约 1.1 秒，CPU 只用到 1.7 核。服务端日志里每轮有 3900–4700 次 `moved too quickly`，假玩家频繁被拉回原位。主线程具体忙在哪，这次没有采样。附录那一轮，加载阶段看门狗打的栈多数停在原版定位栏的更新（`ServerWaypointManager.updateWaypoint`），稳态是不是也慢在这里，没有断定。
+- **内存**：Bamboo 的常驻内存 5.3 GB。Java 两家 10.3–10.8 GB，贴着堆上限；其中 GC 后在用的堆 6.6–6.9 GB，Bamboo 比它还小。
+- **区块**：第 150 秒时假玩家累计收到的区块（三轮中位）：Folia 约 21.8 万个，Paper 约 20.7 万个，Bamboo 约 17.1 万个。加载这一段 Bamboo 最慢。采样窗口放在第 270–330 秒，避开加载最忙的一段；窗口里假玩家走动时会跨过区块边界，三家每秒仍在送出 430–680 个区块。累计数从 `client_seconds` 算出来。
+- **作废重跑**：这个场景的窗口长，整机的底噪容易超过 20%，三家都作废重跑了好几次。Bamboo 第 3 轮重跑到第 10 次才留下（18.99 TPS 那一轮）。
+- **Paper 有一次中途退出。** 第 1 轮第一次跑到服务端运行第 129 秒，进程没了：没有关服日志，也没有 JVM 错误日志，假玩家全部断线。原因没有查明。这一次作废，记在实测目录的 `rejected.jsonl` 里，之后补跑了这一轮。
 
 
 ### 出生点附近 1000 只家畜（`entities-1000`）
@@ -308,7 +405,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | GC 后在用的堆（窗口内最大，只有 Java）（MiB，越低越好） | — | 462 | 464 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 55.1 | 5.96 | 55.7 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 0.58，Paper 0.52，Folia 0.51。因噪声作废重跑：Bamboo 0 次，Paper 0 次，Folia 1 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 0.58，Paper 0.52，Folia 0.51。作废重跑：Bamboo 0 次，Paper 0 次，Folia 1 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -332,6 +429,15 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- 三家的动物数在 1060–1100 只之间（原始数据 `mob_counts`）。比召唤的 1000 只多一点，是普通难度下自然刷新的。
+- 三家都是 20 TPS。每刻耗时：
+  - Bamboo 岛的 tick 平均 5.9–8.9 毫秒。
+  - Paper `/mspt` 8–10 毫秒。
+  - Folia 区域利用率 19%–21%。
+- CPU 三家接近。Bamboo 三轮里有一轮偏高（35.4%），中位数最低。
+- 命令往返 p99：Paper 0.6–11 毫秒，主线程有空闲，收到就处理。Bamboo 和 Folia 55 毫秒左右，等刻。
+- 常驻内存：Bamboo 0.54 GB，Paper 1.70 GB，Folia 1.47 GB。Java 两家 GC 后在用的堆约 0.46 GB。
+
 
 ### 出生点附近 3000 只家畜（`entities-3000`）
 
@@ -343,7 +449,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | GC 后在用的堆（窗口内最大，只有 Java）（MiB，越低越好） | — | 499 | 501 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 57.5 | 0.53 | 35.6 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 3.35，Paper 1.39，Folia 1.41。因噪声作废重跑：Bamboo 1 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 3.35，Paper 1.39，Folia 1.41。作废重跑：Bamboo 1 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -367,6 +473,17 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 </details>
 
+- 三家的动物数在 2900–3050 只之间。
+- 每刻耗时：
+  - Bamboo 岛的 tick 平均 9.2–10.4 毫秒。
+  - Paper `/mspt` 18–21 毫秒。
+  - Folia 区域利用率 38%–39%。
+- Bamboo 的单刻墙钟时间约是 Paper 的一半，CPU 少约 14%（49.6% 对 57.8%）。三轮里同样有一轮偏高（59.3%）。
+  - 附录那组（开箱线程数、预触堆、Bamboo 旧版本）里是反过来的：Bamboo 比 Paper 多 13%。两次之间三样都变了，哪一样起的作用，这次没有拆开量。
+- 命令往返 p99：Paper 0.5 毫秒，Folia 36 毫秒，Bamboo 58 毫秒。
+- 常驻内存：Bamboo 0.59 GB，Paper 1.70 GB，Folia 1.50 GB。Java 两家 GC 后在用的堆约 0.5 GB。
+- 假玩家自己的 CPU，Bamboo 那几轮最高：3.35% 单核，Paper / Folia 约 1.4%。整轮里假玩家每秒收到的字节，Bamboo 比另两家多约 10%–20%，包数差不多，解释不了两倍多的 CPU，原因没有细查。这部分 CPU 算在假玩家头上，不在服务端里。
+
 
 ## 附录：开箱配置
 
@@ -381,7 +498,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 开箱配置下最显眼的几处：
 
 - **跑图**：Paper / Folia 只有 3 条区块线程，每秒只送出约 80 个区块，玩家约四分之一的时间停下来等区块。
-- **200 人分散**：Folia 只有 1 条 tick 线程，50 个区域挤在一起，只有 9.7 TPS；Paper 2.35 TPS。
+- **200 人分散**：Folia 只有 1 条 tick 线程，50 个区域挤在这 1 条线程上，只有 9.7 TPS；Paper 2.35 TPS。
 
 ### 启动和空载（附录，`startup-idle`）
 
@@ -390,7 +507,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 空载 60 秒 CPU（% 单核，越低越好） | 0.86 | 6.23 | 3.34 |
 | 空服 70–130 秒的 CPU（只有 Bamboo 开箱会暂停 tick）（% 单核，越低越好） | 0.08 | 3.87 | 0.58 |
 
-因噪声作废重跑：Bamboo 3 次，Paper 3 次，Folia 1 次。
+作废重跑：Bamboo 3 次，Paper 3 次，Folia 1 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -416,7 +533,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | TPS（玩家看到的）（刻/秒，越高越好） | 20.00 | 20.01 | 19.98 |
 | 服务端 CPU（% 单核，越低越好） | 913 | 360 | 356 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 6.27，Paper 7.06，Folia 2.41。因噪声作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 6.27，Paper 7.06，Folia 2.41。作废重跑：Bamboo 0 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -451,7 +568,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 网络层往返 p99（ping/pong）（毫秒，越低越好） | 0.73 | 2.07 | 0.32 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 65.2 | 23.3 | 50.6 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 9.27，Paper 8.98，Folia 7.87。因噪声作废重跑：Bamboo 1 次，Paper 1 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 9.27，Paper 8.98，Folia 7.87。作废重跑：Bamboo 1 次，Paper 1 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -486,7 +603,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 网络层往返 p99（ping/pong）（毫秒，越低越好） | 0.61 | 3.59 | 0.55 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 80.9 | 80.3 | 52.4 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 13.8，Paper 17.6，Folia 13.4。因噪声作废重跑：Bamboo 1 次，Paper 2 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 13.8，Paper 17.6，Folia 13.4。作废重跑：Bamboo 1 次，Paper 2 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -521,7 +638,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 网络层往返 p99（ping/pong）（毫秒，越低越好） | 1.39 | 9.17 | 1.71 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 191 | 598 | 114 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 22.6，Paper 26.7，Folia 19.9。因噪声作废重跑：Bamboo 2 次，Paper 1 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 22.6，Paper 26.7，Folia 19.9。作废重跑：Bamboo 2 次，Paper 1 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -554,7 +671,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 服务端 CPU（% 单核，越低越好） | 31.2 | 28.3 | 27.2 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 54.9 | 7.51 | 43.1 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 0.60，Paper 0.54，Folia 0.47。因噪声作废重跑：Bamboo 1 次，Paper 0 次，Folia 1 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 0.60，Paper 0.54，Folia 0.47。作废重跑：Bamboo 1 次，Paper 0 次，Folia 1 次。
 
 <details><summary>逐轮原始值</summary>
 
@@ -581,7 +698,7 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 | 服务端 CPU（% 单核，越低越好） | 53.6 | 47.6 | 48.7 |
 | 命令往返 p99（经主线程）（毫秒，越低越好） | 59.8 | 0.35 | 40.7 |
 
-假玩家自己的 CPU（中位数，% 单核）：Bamboo 3.25，Paper 1.39，Folia 1.39。因噪声作废重跑：Bamboo 1 次，Paper 0 次，Folia 0 次。
+假玩家自己的 CPU（中位数，% 单核）：Bamboo 3.25，Paper 1.39，Folia 1.39。作废重跑：Bamboo 1 次，Paper 0 次，Folia 0 次。
 
 <details><summary>逐轮原始值</summary>
 

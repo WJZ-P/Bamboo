@@ -1500,7 +1500,7 @@ def client_seconds(run_dir, window):
 
 
 def rejected_counts(results):
-    """每个场景、每家因噪声作废重跑了几次（rejected.jsonl）。"""
+    """每个场景、每家作废重跑了几次（rejected.jsonl：噪声超标，或服务端中途退出）。"""
     counts = {}
     path = Path(results) / "rejected.jsonl"
     if path.exists():
@@ -1704,7 +1704,7 @@ def tables(args):
             print("假玩家自己的 CPU（中位数，% 单核）：" + "，".join(
                 f"{names[s]} {fmt(bots.get(s), '% of one core')}" for s in servers) + "。", end="")
         rejected = scenario.get("rejected_runs", {})
-        print("因噪声作废重跑：" + "，".join(f"{names[s]} {rejected.get(s, 0)} 次" for s in servers)
+        print("作废重跑：" + "，".join(f"{names[s]} {rejected.get(s, 0)} 次" for s in servers)
               + "。\n")
         print("<details><summary>逐轮原始值</summary>\n")
         print("| 指标 | 服务端 | " + " | ".join(

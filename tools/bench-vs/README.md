@@ -66,7 +66,7 @@ python3 tools/bench-vs/bench.py tables docs/bench/results.json
 `summarize` 写 `docs/bench/results.json` 和 `docs/bench/raw/<场景>/<服务端>-round-N.json`（每轮的小体积
 原始数据、窗口内逐秒序列、整轮每秒收到的区块数）。`results.json` 里每个场景有每个指标的逐轮值和中位数；
 没测或测不了的值 `median` 是 `null`、`runs` 是 `[]`，不写 0。另外每个场景带 `bots_cpu`（假玩家自己的 CPU，
-不是服务端指标，所以不放进 `metrics`）和 `rejected_runs`（因噪声作废重跑的次数）。
+不是服务端指标，所以不放进 `metrics`）和 `rejected_runs`（作废重跑的次数：噪声超标，或服务端中途退出、假玩家过半掉线）。
 
 给了 `--appendix` 时，那个目录的结果放进顶层的 `appendix_out_of_box.scenarios`，原始数据放在
 `docs/bench/raw/appendix-out-of-box/`。这组是 2026-12-15 用开箱线程数、`-Xms10G -Xmx10G -XX:+AlwaysPreTouch`
