@@ -1137,6 +1137,22 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     )
 
 
+def run_failure(result):
+    """这一轮没跑成（服务端中途退出、假玩家全掉线）时返回原因，否则 None。"""
+    window = result.get("window") or result.get("idle") or {}
+    if not window or not window.get("cpu_cores"):
+        return "server not running in the window"
+    client = result.get("client")
+    if client is not None:
+        if not client.get("tick_intervals"):
+            return "no ticks seen by the bots in the window"
+        bots = (result.get("client_summary") or {}).get("bots") or 0
+        drops = len((result.get("client_summary") or {}).get("drops") or [])
+        if bots and drops * 2 >= bots:
+            return f"{drops} of {bots} bots dropped"
+    return None
+
+
 def suite(args):
     servers = args.servers.split(",")
     scenarios = args.scenarios.split(",")
@@ -1160,18 +1176,24 @@ def suite(args):
                 for attempt in range(1, MAX_ATTEMPTS + 1):
                     result = run_one(args, server, scenario, round_index)
                     level = result.get("noise_pct")
-                    if level is None or level <= NOISE_LIMIT or attempt == MAX_ATTEMPTS:
+                    failure = run_failure(result)
+                    if failure is None and (level is None or level <= NOISE_LIMIT):
                         result["attempt"] = attempt
                         done.write_text(json.dumps(result, indent=1))
                         break
-                    # 作废的这一轮也留个记录，报告里照实写。
-                    # Keep a record of the discarded run for the report.
+                    # 作废的这一轮也留个记录，报告里照实写。服务端中途退出的那一轮一律作废，
+                    # 用完重试次数也不收。
+                    # Keep a record of the discarded run for the report. A run
+                    # whose server went away is never kept, even on the last try.
                     with open(Path(args.results) / "rejected.jsonl", "a") as handle:
                         handle.write(json.dumps({
                             "server": server, "scenario": scenario, "round": round_index,
-                            "attempt": attempt, "noise_pct": level,
+                            "attempt": attempt, "noise_pct": level, "failure": failure,
                             "at": time.strftime("%Y-%m-%d %H:%M:%S"),
                         }) + "\n")
+                    if attempt == MAX_ATTEMPTS and failure is None:
+                        result["attempt"] = attempt
+                        done.write_text(json.dumps(result, indent=1))
 
 
 # ---------------------------------------------------------------- 汇总 / summary
