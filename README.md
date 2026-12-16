@@ -70,6 +70,13 @@ C ABI 1.2 已冻结，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里�
 
 ## 性能
 
+### 后续复测
+
+- [200 人分散走动](docs/performance-optimizations.md#658-复测)的 Bamboo 单独复测中，主控平均耗时从 38.62 降至 12.18 ms，命令往返 p99 从 155.44 降至 58.21 ms，TPS 达到 20.00。
+- [单区块拥挤和高频红石](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日)中，2,500 只僵尸时 Bamboo 保持 20 TPS。128 台红石阵列时，Bamboo 开缓存为 9.90 TPS，关缓存为 13.99。Paper、Folia 的 Alternate Current 都达到 20 TPS。
+
+下面七个场景保留当时三家同测的结果，使用的是主控优化前的 Bamboo。
+
 ### 和 Paper、Folia 同机对比
 
 在一台 Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2 的机器上依次实测。线程数对齐：Paper / Folia 的区块工作线程设成 13 条、Folia 的 tick 线程设成 7 条，和 Bamboo 缺省一样。Java 堆初始 1 GB、上限 10 GB、不预触。每个场景每家跑 3 轮取中位数，假玩家和服务端在同一台机器上。方法、每一轮的原始数字和全部可比性限制见 [docs/benchmarks.md](docs/benchmarks.md)。

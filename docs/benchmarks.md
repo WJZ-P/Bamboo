@@ -2,7 +2,7 @@
 
 这里的数字都是在同一台机器上依次实测得到的，用的脚本是 [`tools/bench-vs/bench.py`](../tools/bench-vs/)。
 汇总在 [`docs/bench/results.json`](bench/results.json)，每一轮的原始数据在 [`docs/bench/raw/`](bench/raw/)。
-本文的表格由 `bench.py tables docs/bench/results.json` 直接生成，没有手抄的数。
+原七个场景的表格由 `bench.py tables docs/bench/results.json` 生成。补测另存[逐轮数据](bench/stress.json)。
 
 另见[单区块僵尸和高频红石补测](#补测单区块僵尸和高频红石2026-12-16-至-17-日)。
 
@@ -343,6 +343,9 @@ Paper 和 Folia 用 jar 自带的 Paperclip 打补丁（`-Dpaperclip.patchonly=t
 
 
 ### 200 名玩家分散走动（`spread-200`）
+
+> 下表保留原三家同测数据。后来[只重测 Bamboo 主控线程](performance-optimizations.md#658-复测)，
+> 基线与优化版各三轮，主控耗时中位数从 38.62 降到 12.18 ms，命令往返 p99 从 155.44 降到 58.21 ms。
 
 | 指标 | Bamboo | Paper | Folia |
 |---|---:|---:|---:|

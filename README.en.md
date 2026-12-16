@@ -71,6 +71,13 @@ Start and stop, live CPU and memory, logs and commands, players, plugins and set
 
 ## Performance
 
+### Follow-up measurements
+
+- In a [Bamboo-only rerun with 200 players spread across 50 locations](docs/performance-optimizations.md#658-复测), mean master tick time fell from 38.62 to 12.18 ms and p99 command latency from 155.44 to 58.21 ms. TPS reached 20.00.
+- In [crowd and redstone tests](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日), Bamboo sustained 20 TPS with 2,500 zombies in one chunk. With 128 redstone arrays it ran at 9.90 TPS with caching enabled and 13.99 with it disabled. Paper and Folia each reached 20 TPS with Alternate Current.
+
+The original seven scenarios below used the earlier Bamboo build, before the master thread changes.
+
 ### Same machine as Paper and Folia
 
 Measured one after another on an Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. Threads are matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, the same as Bamboo's defaults. The Java heap starts at 1 GB, is capped at 10 GB and is not pre-touched. Each server runs every scenario 3 times, medians shown; the bots run on the same machine. Method, the raw numbers of every run and all comparability limits: [docs/benchmarks.md](docs/benchmarks.md).
