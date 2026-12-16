@@ -4853,7 +4853,7 @@ impl World {
                     .values()
                     .map(|player| {
                         (
-                            player,
+                            player.as_ref(),
                             crate::riding::root_vehicle_save(&island.region, player.id),
                         )
                     })
@@ -5162,7 +5162,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
                         crate::structure_editor::set_structure(region, player, *edit)
@@ -5173,7 +5173,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.on_master_world(
                         island,
@@ -5195,7 +5195,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
                         crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws)

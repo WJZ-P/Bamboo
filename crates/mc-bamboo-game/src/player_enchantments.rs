@@ -153,7 +153,7 @@ struct PlayerSite<'a> {
 
 impl PlayerSite<'_> {
     fn player(&mut self) -> Option<&mut Player> {
-        self.region.players.get_mut(&self.id)
+        self.region.players.get_mut(&self.id).map(Box::as_mut)
     }
 
     /// 在本岛世界上做一件事，把产生的效果发出去。

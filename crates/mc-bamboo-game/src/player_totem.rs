@@ -291,7 +291,7 @@ pub(crate) fn land_teleports(
 /// Vanilla `EffectsChangedTrigger.trigger(ServerPlayer, null)`, with all the player's effects
 /// now.
 fn effects_changed(
-    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     id: PlayerId,
 ) -> crate::advancement_triggers::PendingEvent {
     crate::advancement_triggers::PendingEvent {
@@ -299,7 +299,7 @@ fn effects_changed(
         trigger: "minecraft:effects_changed",
         payload: players.get(&id).map_or_else(
             || serde_json::json!({"effects": []}),
-            crate::player_effects::effects_payload,
+            |player| crate::player_effects::effects_payload(player),
         ),
     }
 }

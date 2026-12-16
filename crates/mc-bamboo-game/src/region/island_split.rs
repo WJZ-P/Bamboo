@@ -1150,7 +1150,7 @@ impl Region {
 /// a borrowed player on the sender's island (such as a grid entry written by
 /// `/tp`).
 pub(crate) struct PlayerTables {
-    players: BTreeMap<PlayerId, crate::player::Player>,
+    players: crate::player::PlayerMap,
     player_grid: crate::player_grid::PlayerGrid,
     links: crate::links::Links,
     menus: BTreeMap<PlayerId, crate::menu::Menu>,
@@ -1241,7 +1241,7 @@ impl Region {
     /// 七类表里除了玩家本身以外的六类跟着 `players` 拆出来。
     fn split_player_tables(
         &mut self,
-        moved: BTreeMap<PlayerId, crate::player::Player>,
+        moved: crate::player::PlayerMap,
         players: &BTreeSet<PlayerId>,
         views: LentViews,
     ) -> PlayerTables {

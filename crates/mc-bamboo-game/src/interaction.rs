@@ -2247,11 +2247,11 @@ fn send_nearby(
         let nearby = region
             .player_grid
             .near(origin.x, origin.z, range)
-            .filter_map(|id| region.players.get(&id));
+            .filter_map(|id| region.players.get(&id).map(Box::as_ref));
         send_audible(nearby, &mut region.links, except, origin, range, packet);
     } else {
         send_audible(
-            region.players.values(),
+            region.players.values().map(Box::as_ref),
             &mut region.links,
             except,
             origin,
@@ -2263,7 +2263,7 @@ fn send_nearby(
 
 /// [`send_sound`] 只用玩家表和连接的那一半。
 pub(crate) fn send_sound_to(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
     sound: &Sound,
@@ -2272,14 +2272,14 @@ pub(crate) fn send_sound_to(
 }
 
 pub(crate) fn send_ranged_sound(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
     sound: &Sound,
     inline_range: Option<f32>,
 ) {
     send_audible(
-        players.values(),
+        players.values().map(Box::as_ref),
         links,
         except,
         Vec3::new(sound.x, sound.y, sound.z),
@@ -3605,7 +3605,7 @@ pub(crate) fn on_interact_entity_at(
                 if region
                     .players
                     .get(&id)
-                    .is_some_and(crate::command_block::player_can_use) =>
+                    .is_some_and(|player| crate::command_block::player_can_use(player)) =>
             {
                 swing(region, id, hand, InteractionResult::Success);
             }

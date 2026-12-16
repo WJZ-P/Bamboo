@@ -1335,7 +1335,11 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
             }
         }
         if visit.fluid {
-            if !region.players.get(&id).is_some_and(is_alive) {
+            if !region
+                .players
+                .get(&id)
+                .is_some_and(|player| is_alive(player))
+            {
                 break;
             }
             collector.advance_step(visit.step);
@@ -1438,7 +1442,7 @@ pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: Pla
         && let Some(payload) = parts
             .players
             .get(&id)
-            .map(crate::player_effects::effects_payload)
+            .map(|player| crate::player_effects::effects_payload(player))
     {
         events.push(crate::advancement_triggers::PendingEvent {
             player: id,
@@ -3002,7 +3006,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
         );
         let center = observer.chunk_pos();
         observer.chunks.set_view_for_test(center, 8);
-        if let Some(chunk) = region.players.get(&id).map(Player::chunk_pos) {
+        if let Some(chunk) = region.players.get(&id).map(|player| player.chunk_pos()) {
             region.set_player_view_for_test(id, chunk, 8);
         }
         region

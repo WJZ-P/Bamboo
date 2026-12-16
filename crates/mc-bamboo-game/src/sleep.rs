@@ -79,10 +79,7 @@ impl SleepStatus {
     ///
     /// Takes the player table separately so it does not clash with the
     /// mutable borrow of `Region.sleep`.
-    pub(crate) fn update(
-        &mut self,
-        players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
-    ) -> bool {
+    pub(crate) fn update(&mut self, players: &crate::player::PlayerMap) -> bool {
         self.previous_active = self.active;
         self.previous_sleeping = self.sleeping;
         self.active = 0;

@@ -808,7 +808,7 @@ impl Level for RegionLevel<'_> {
     fn player_sleep_timer(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> i32 {
         self.players
             .get(&PlayerId(uid))
-            .map_or(0, crate::player::Player::sleep_timer)
+            .map_or(0, |player| player.sleep_timer())
     }
 
     fn player_catalyst_experience(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<i32> {
@@ -2079,7 +2079,7 @@ impl Level for RegionLevel<'_> {
     ) -> Option<f64> {
         self.players
             .get(&PlayerId(target))
-            .map(crate::player_hurt::knockback_resistance)
+            .map(|player| crate::player_hurt::knockback_resistance(player))
     }
 
     fn push_player_now(
@@ -2227,7 +2227,9 @@ impl Level for RegionLevel<'_> {
                 self.dimension.key,
                 source,
             );
-            if let Some(mut payload) = players.get(&id).map(crate::player_effects::effects_payload)
+            if let Some(mut payload) = players
+                .get(&id)
+                .map(|player| crate::player_effects::effects_payload(player))
             {
                 if let Some(source) = source {
                     payload["source"] = source;
@@ -2691,7 +2693,7 @@ impl Level for RegionLevel<'_> {
             |uid| {
                 self.players
                     .get(&crate::inbound::PlayerId(uid))
-                    .map(crate::command::predicate_view::player_entity_view)
+                    .map(|player| crate::command::predicate_view::player_entity_view(player))
             },
         )
     }
@@ -3069,7 +3071,11 @@ impl Level for RegionLevel<'_> {
     /// `getEntitiesOfClass(LivingEntity)`. Players are ordered by `PlayerId`, which is not
     /// necessarily the entity-list order.
     fn dispenser_targets(&self) -> Vec<EquipTarget> {
-        let mut targets: Vec<_> = self.players.values().map(equip_target).collect();
+        let mut targets: Vec<_> = self
+            .players
+            .values()
+            .map(|player| equip_target(player))
+            .collect();
         targets.extend(self.entities.iter_public().filter_map(mob_equip_target));
         targets
     }
@@ -3079,7 +3085,7 @@ impl Level for RegionLevel<'_> {
             .players
             .values()
             .filter(|player| player.bounding_box().intersects(bounds))
-            .map(equip_target)
+            .map(|player| equip_target(player))
             .collect();
         self.entities.for_each_in(bounds, &mut |row| {
             if !row.removed

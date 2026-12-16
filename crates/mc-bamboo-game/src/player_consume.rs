@@ -214,7 +214,10 @@ pub(crate) fn start_brush(
     hand: mc_bamboo_core::Hand,
     actor: &mc_bamboo_blocks::context::Actor,
 ) {
-    let boots = region.players.get(&id).is_some_and(wearing_leather_boots);
+    let boots = region
+        .players
+        .get(&id)
+        .is_some_and(|player| wearing_leather_boots(player));
     let (mut level, ticks) = region.block_level();
     let world = mc_bamboo_blocks::World::new(&mut level, ticks);
     if mc_bamboo_blocks::brush::hit(&world, actor, boots).is_none() {
@@ -971,7 +974,7 @@ fn apply_consume_effect(region: &mut Region, id: PlayerId, effect: &ConsumeEffec
 /// heard by the player too; inline sounds carry their fixed range. Shared by eating and the
 /// totem.
 pub(crate) fn play_consume_sound(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut crate::links::Links,
     sound_seeds: &mc_bamboo_blocks::LevelRandom,
     id: PlayerId,

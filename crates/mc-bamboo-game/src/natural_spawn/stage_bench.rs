@@ -104,7 +104,7 @@ pub(super) fn add_player(region: &mut Region, center: ChunkPos) {
         ClientInformation::default(),
         Vec3::new(f64::from(x) + 0.5, f64::from(surface), f64::from(z) + 0.5),
     );
-    region.players.insert(id, player);
+    region.players.insert(id, Box::new(player));
 }
 
 fn clear_entities(region: &mut Region) -> usize {

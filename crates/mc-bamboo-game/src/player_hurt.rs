@@ -20,8 +20,6 @@ use mc_bamboo_protocol::{
     },
 };
 
-use std::collections::BTreeMap;
-
 use mc_bamboo_blocks::{LevelRandom, PlayerDeathDrops, entity::Entities};
 
 use crate::{
@@ -305,7 +303,7 @@ pub(crate) struct HurtParts<'a> {
     ///
     /// The players' dimension (the `LastDeathLocation` carries it).
     pub dim: mc_bamboo_core::DimId,
-    pub players: &'a mut BTreeMap<PlayerId, Player>,
+    pub players: &'a mut crate::player::PlayerMap,
     pub links: &'a mut Links,
     pub sound_seeds: &'a LevelRandom,
     /// `Level.random`：盔甲和盾牌受击时耐久附魔、盾牌的格挡音 / 破盾音音高从这里取数。

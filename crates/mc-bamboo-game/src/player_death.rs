@@ -20,8 +20,6 @@ use mc_bamboo_protocol::{
     text::{Component, TranslateArg},
 };
 
-use std::collections::BTreeMap;
-
 use mc_bamboo_blocks::{PlayerDeathDrops, entity::Entities};
 
 use crate::{inbound::PlayerId, links, player::Player, player_hurt::HurtParts, region::Region};
@@ -795,7 +793,7 @@ pub(crate) fn die_in(
 /// `killer.awardKillScore`; finally the victim's `DEATHS` and the reset of
 /// `TIME_SINCE_DEATH` and `TIME_SINCE_REST`.
 fn award_death_scores(
-    players: &mut BTreeMap<PlayerId, Player>,
+    players: &mut crate::player::PlayerMap,
     id: PlayerId,
     killer: Option<&KillCredit>,
 ) {
@@ -1099,7 +1097,7 @@ fn current_attacker_name(
 /// `entity.minecraft.<type>` 翻译组件。
 fn attacker_name(
     board: &crate::scoreboard::Scoreboard,
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     entities: &Entities,
     ticking: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     uid: i32,
@@ -1204,7 +1202,7 @@ fn uuid_text(bytes: &[u8; 16]) -> String {
 }
 
 /// `getLocalizedDeathMessage` 里攻击者主手物品的 `custom_name`。
-fn named_weapon(players: &BTreeMap<PlayerId, Player>, source: &DamageSource) -> Option<Component> {
+fn named_weapon(players: &crate::player::PlayerMap, source: &DamageSource) -> Option<Component> {
     let uid = source.attacker.or(source.direct)?;
     let player = players.get(&PlayerId(uid))?;
     let stack = player.inventory.held(Hand::Main);

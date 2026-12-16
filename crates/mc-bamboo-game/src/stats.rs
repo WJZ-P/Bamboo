@@ -28,7 +28,7 @@ pub(crate) mod use_on_awards;
 /// 命令、进度和掉落里的玩家谓词均读当前计数，未授予的有效项目读作零。
 /// Commands, advancements and drops read the live counter, including zero for valid unearned stats.
 pub(crate) fn player_value(
-    players: &std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     name: &str,
     kind: &str,
     entry: &str,

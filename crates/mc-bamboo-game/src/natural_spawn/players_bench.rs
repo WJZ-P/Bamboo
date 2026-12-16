@@ -78,7 +78,7 @@ fn scene(players: usize, mobs: usize) -> Region {
             ClientInformation::default(),
             Vec3::new(x, -60.0, z),
         );
-        region.players.insert(id, player);
+        region.players.insert(id, Box::new(player));
     }
     let span = f64::from((side - 1) * SPACING * 16 + 16);
     let mut state = 7_u64;

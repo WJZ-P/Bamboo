@@ -118,7 +118,7 @@ fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut
 
 /// 每个实体扫全部玩家的配对。
 pub(super) fn update_pairings_full_scan(
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut Links,
     snapshot: &Snapshot<'_>,
     tracked: &mut TrackedEntity,

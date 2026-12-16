@@ -97,7 +97,7 @@ impl ChunkLevel<'_> {
         if found.len() > 1 {
             let distance = |target: &Target| {
                 let pos = match target {
-                    Target::Player(id) => players.get(id).map(crate::player::Player::position),
+                    Target::Player(id) => players.get(id).map(|player| player.position()),
                     Target::World(uid) => entities.public_at(*uid).map(|public| public.position),
                 };
                 pos.map_or(u64::MAX, |p| p.distance_to_sqr(origin).to_bits())

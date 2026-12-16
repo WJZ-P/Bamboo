@@ -1944,7 +1944,7 @@ pub(crate) struct FramedMapTickEffect {
 /// Build a [`FramedMapTickEffect`], or `None` when no players are on this island
 /// or the frame does not hold a filled map with a `map_id`.
 pub(crate) fn build_framed_map_tick(
-    players: &BTreeMap<PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     entity_id: i32,
     frame: &ItemFramePublic,
     game_time: i64,

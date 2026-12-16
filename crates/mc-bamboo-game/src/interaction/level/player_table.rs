@@ -3,11 +3,11 @@
 //! The player table a [`RegionLevel`](super::RegionLevel) borrows, with a
 //! [`PlayerView`] cache built on first use.
 
-use std::{cell::OnceCell, collections::BTreeMap, ops::Deref};
+use std::{cell::OnceCell, ops::Deref};
 
 use mc_bamboo_blocks::entity::{EntityUid, ctx::PlayerView};
 
-use crate::{inbound::PlayerId, player::Player, scoreboard::Scoreboard};
+use crate::scoreboard::Scoreboard;
 
 /// 一次方块 / 实体操作借用的玩家表和它的 [`PlayerView`] 缓存（按 `PlayerId` 升序，和
 /// 官方 `ServerLevel.players()` 的进服顺序一致）。
@@ -27,14 +27,14 @@ use crate::{inbound::PlayerId, player::Player, scoreboard::Scoreboard};
 /// which drops the cache. The scoreboard is read-only while the `RegionLevel`
 /// lives, so team indices cannot change underneath.
 pub(crate) struct PlayerTable<'a> {
-    players: &'a mut BTreeMap<PlayerId, Player>,
+    players: &'a mut crate::player::PlayerMap,
     scoreboard: &'a Scoreboard,
     views: OnceCell<Vec<PlayerView>>,
 }
 
 impl<'a> PlayerTable<'a> {
     pub(crate) fn new(
-        players: &'a mut BTreeMap<PlayerId, Player>,
+        players: &'a mut crate::player::PlayerMap,
         scoreboard: &'a Scoreboard,
     ) -> Self {
         Self {
@@ -47,7 +47,7 @@ impl<'a> PlayerTable<'a> {
     /// 可变的玩家表。视图缓存随之作废。
     ///
     /// The mutable player table; the view cache is dropped.
-    pub(crate) fn players_mut(&mut self) -> &mut BTreeMap<PlayerId, Player> {
+    pub(crate) fn players_mut(&mut self) -> &mut crate::player::PlayerMap {
         self.views.take();
         self.players
     }
@@ -81,7 +81,7 @@ impl<'a> PlayerTable<'a> {
 }
 
 impl Deref for PlayerTable<'_> {
-    type Target = BTreeMap<PlayerId, Player>;
+    type Target = crate::player::PlayerMap;
 
     fn deref(&self) -> &Self::Target {
         self.players
@@ -90,13 +90,14 @@ impl Deref for PlayerTable<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{inbound::PlayerId, player::Player};
     use mc_bamboo_core::Vec3;
     use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
     use uuid::Uuid;
 
     use super::*;
 
-    fn players(ids: &[i32]) -> BTreeMap<PlayerId, Player> {
+    fn players(ids: &[i32]) -> crate::player::PlayerMap {
         ids.iter()
             .map(|&id| {
                 let player = Player::new(
@@ -107,7 +108,7 @@ mod tests {
                     ClientInformation::default(),
                     Vec3::new(f64::from(id), 64.0, 0.0),
                 );
-                (PlayerId(id), player)
+                (PlayerId(id), Box::new(player))
             })
             .collect()
     }

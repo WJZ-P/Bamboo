@@ -42,6 +42,11 @@ const CROUCHING_HEIGHT: f64 = 1.5;
 /// 碰撞盒宽度的一半。
 pub(crate) const HALF_WIDTH: f64 = 0.3;
 
+/// 临时跨岛借玩家时，有序表频繁拆入拆出。只搬指针，避免每次移动完整的玩家状态。
+/// Temporary cross-island loans split and reassemble the ordered table.
+/// Move only pointers rather than shifting whole player records at every insertion.
+pub(crate) type PlayerMap = std::collections::BTreeMap<PlayerId, Box<Player>>;
+
 /// 世界里的一名玩家。
 pub(crate) struct Player {
     /// Entity.getInBlockState 的脚部状态，在自己的 baseTick 或换格时失效。
@@ -901,7 +906,7 @@ impl Player {
 /// of `ServerLevel.players()`: entity ids grow monotonically, joins append and
 /// leaves remove.
 pub(crate) fn player_views(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     board: &crate::scoreboard::Scoreboard,
 ) -> Vec<PlayerView> {
     players
@@ -915,7 +920,7 @@ pub(crate) fn player_views(
 /// The compute phase's sleep snapshot, in `PlayerId` order; only players asleep or
 /// with a running after-waking counter are listed.
 pub(crate) fn player_sleeps(
-    players: &std::collections::BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
 ) -> Vec<(i32, mc_bamboo_blocks::entity::ctx::PlayerSleep)> {
     players
         .iter()

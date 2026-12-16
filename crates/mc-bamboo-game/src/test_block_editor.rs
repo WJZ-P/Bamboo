@@ -40,7 +40,7 @@ fn allowed(region: &Region, player: PlayerId) -> bool {
     region
         .players
         .get(&player)
-        .is_some_and(crate::command_block::player_can_use)
+        .is_some_and(|player| crate::command_block::player_can_use(player))
 }
 
 fn set_entry(entries: &mut Vec<(String, Tag)>, key: &str, value: Tag) {

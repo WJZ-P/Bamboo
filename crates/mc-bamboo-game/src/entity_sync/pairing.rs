@@ -38,8 +38,6 @@
 //! judgement; `seen_by` already follows that result, so the pair can neither
 //! enter nor leave and skipping it sends exactly the bytes a full pass would.
 
-use std::collections::BTreeMap;
-
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_protocol::packet::play::GameMode;
 
@@ -201,7 +199,7 @@ pub(super) fn update_pairings(region: &mut Region) {
 /// player's sent-chunk log.
 fn refresh(
     pairing: &mut PlayerPairing,
-    players: &mut BTreeMap<PlayerId, Player>,
+    players: &mut crate::player::PlayerMap,
     globals: (i32, i32),
 ) {
     let everyone = pairing.globals != Some(globals);
@@ -273,7 +271,7 @@ fn within_skin(anchor: (f64, f64), position: (f64, f64)) -> bool {
 /// entries or exits, ascending.
 fn judge_changed_pairs(
     pairing: &mut PlayerPairing,
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     observers: &ChunkObservers,
     entity_range: i32,
 ) -> Vec<ViewerChanges> {

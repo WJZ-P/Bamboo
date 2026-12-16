@@ -4650,7 +4650,7 @@ struct Viewer<'p> {
     player: &'p Player,
 }
 
-fn viewer_table(players: &BTreeMap<PlayerId, Player>, view_distance: i32) -> Vec<Viewer<'_>> {
+fn viewer_table(players: &crate::player::PlayerMap, view_distance: i32) -> Vec<Viewer<'_>> {
     players
         .values()
         .map(|player| Viewer {

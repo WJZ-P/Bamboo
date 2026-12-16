@@ -262,19 +262,17 @@ impl World {
                 continue;
             };
             if let Some(player) = req.player {
-                let present = self
-                    .islands
-                    .island_of_player(player)
-                    .and_then(|id| self.islands.get(id))
-                    .is_some_and(|island| {
-                        island.region.dim == req.dim
-                            && island.region.links.is_open(player)
-                            && island
-                                .region
-                                .players
-                                .get(&player)
-                                .is_some_and(crate::command_block::player_can_use)
-                    });
+                let present =
+                    self.islands
+                        .island_of_player(player)
+                        .and_then(|id| self.islands.get(id))
+                        .is_some_and(|island| {
+                            island.region.dim == req.dim
+                                && island.region.links.is_open(player)
+                                && island.region.players.get(&player).is_some_and(|player| {
+                                    crate::command_block::player_can_use(player)
+                                })
+                        });
                 if !present {
                     self.editor_lease(None);
                     continue;

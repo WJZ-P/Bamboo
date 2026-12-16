@@ -859,7 +859,7 @@ impl World {
         let position = island
             .players
             .get(&id)
-            .map_or(Vec3::default(), crate::player::Player::position);
+            .map_or(Vec3::default(), |player| player.position());
         crate::advancement_triggers::record_dimension_change(
             island,
             id,

@@ -19,7 +19,7 @@
 //! [`Player::set_position`](crate::player::Player::set_position), and players enter and leave
 //! through `Region::insert_player` and [`PlayerGrid::remove`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use mc_bamboo_core::Vec3;
 
@@ -152,7 +152,7 @@ impl PlayerGrid {
         x: f64,
         z: f64,
         radius: f64,
-        players: &'a BTreeMap<PlayerId, crate::player::Player>,
+        players: &'a crate::player::PlayerMap,
     ) -> impl Iterator<Item = (PlayerId, f64)> + 'a {
         let radius_sq = radius * radius;
         let mut found: Vec<(PlayerId, f64)> = self
@@ -181,7 +181,7 @@ impl PlayerGrid {
         x: f64,
         z: f64,
         radius: f64,
-        players: &BTreeMap<PlayerId, crate::player::Player>,
+        players: &crate::player::PlayerMap,
     ) -> Option<f64> {
         let mut best = f64::INFINITY;
         for id in self.near(x, z, radius) {
@@ -256,7 +256,7 @@ mod tests {
         }
 
         let mut grid = PlayerGrid::default();
-        let mut players = BTreeMap::new();
+        let mut players = crate::player::PlayerMap::new();
         for (id, x, z) in [
             (9, 30.0, 40.0), // 距离 50
             (2, 3.0, 4.0),   // 距离 5
@@ -265,7 +265,7 @@ mod tests {
         ] {
             let p = player(id, x, z);
             grid.place(PlayerId(id), p.position());
-            players.insert(PlayerId(id), p);
+            players.insert(PlayerId(id), Box::new(p));
         }
         let found: Vec<_> = grid.players_within(0.0, 0.0, 64.0, &players).collect();
         assert_eq!(found.len(), 2);
@@ -280,7 +280,7 @@ mod tests {
         // 玩家跨格子移动后，查询跟着真实位置走；离开世界后不再出现。
         let moved = player(2, 300.0, 300.0);
         grid.place(PlayerId(2), moved.position());
-        players.insert(PlayerId(2), moved);
+        players.insert(PlayerId(2), Box::new(moved));
         assert_eq!(grid.nearest_distance(0.0, 0.0, 64.0, &players), Some(50.0));
         grid.remove(PlayerId(9));
         players.remove(&PlayerId(9));
@@ -300,7 +300,7 @@ mod tests {
 
         let id = PlayerId(1);
         let mut grid = PlayerGrid::default();
-        let mut players = BTreeMap::new();
+        let mut players = crate::player::PlayerMap::new();
         grid.place(id, Vec3::new(0.0, 64.0, 0.0));
         let player = crate::player::Player::new(
             id,
@@ -310,7 +310,7 @@ mod tests {
             ClientInformation::default(),
             Vec3::new(0.0, 64.0, 0.0),
         );
-        players.insert(id, player);
+        players.insert(id, Box::new(player));
         assert_eq!(grid.nearest_distance(0.0, 0.0, 64.0, &players), Some(0.0));
 
         // 把格子改坏（玩家其实已经走远，但网格没更新），精确距离会排除这个候选。
@@ -323,7 +323,7 @@ mod tests {
             ClientInformation::default(),
             Vec3::new(500.0, 64.0, 0.0),
         );
-        players.insert(id, moved);
+        players.insert(id, Box::new(moved));
         assert_eq!(grid.nearest_distance(0.0, 0.0, 64.0, &players), None);
         assert!(
             grid.players_within(0.0, 0.0, 64.0, &players)

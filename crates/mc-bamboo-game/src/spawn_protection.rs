@@ -23,9 +23,7 @@ use mc_bamboo_protocol::{
 };
 use mc_bamboo_world::store::ChunkStore;
 
-use std::collections::BTreeMap;
-
-use crate::{global::GlobalView, inbound::PlayerId, player::Player, region::Region};
+use crate::{global::GlobalView, inbound::PlayerId, region::Region};
 
 /// 这名玩家在 `pos` 是否受出生点保护。Bamboo 只有主世界，官方的维度判断恒为真。
 ///
@@ -47,7 +45,7 @@ pub(crate) fn protects(region: &Region, id: PlayerId, pos: BlockPos) -> bool {
 pub(crate) fn protects_in(
     chunks: &ChunkStore,
     global: &GlobalView,
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     id: PlayerId,
     pos: BlockPos,
 ) -> bool {

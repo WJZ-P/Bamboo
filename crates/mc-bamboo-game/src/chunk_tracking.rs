@@ -534,7 +534,7 @@ impl ChunkObservers {
     /// For checks: whether the index equals one rebuilt from the tracked
     /// views of `players`. Returns a description of the first difference.
     /// Only called by debug-build invariant checks and tests.
-    pub(crate) fn mismatch_with(&self, players: &BTreeMap<PlayerId, Player>) -> Option<String> {
+    pub(crate) fn mismatch_with(&self, players: &crate::player::PlayerMap) -> Option<String> {
         // 每名玩家范围里的每个区块都登记着他；登记总数又和范围总数相等，就没有多出来的。
         // Every chunk of every view lists its player, and the totals agree, so
         // nothing extra is listed either.
@@ -564,7 +564,7 @@ impl ChunkObservers {
     /// evicting chunks that lose their last observer from `cache`.
     pub(crate) fn split_off_players(
         &mut self,
-        moved: &BTreeMap<PlayerId, Player>,
+        moved: &crate::player::PlayerMap,
         mut cache: Option<&mut ChunkCache>,
     ) -> Self {
         let mut out = Self::default();
