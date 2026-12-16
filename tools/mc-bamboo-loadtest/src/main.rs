@@ -56,6 +56,9 @@ use tracing_subscriber::EnvFilter;
 ///
 /// Counts allocations only inside the `tick-bench` timed window; other
 /// subcommands pay one atomic load per allocation.
+/// `scopes` 特性自带一个按作用域记分配的全局分配器，两个不能同时装。
+/// The `scopes` feature installs its own per-scope counting allocator instead.
+#[cfg(not(feature = "scopes"))]
 #[global_allocator]
 static ALLOCATOR: tick_bench::Counting = tick_bench::Counting;
 

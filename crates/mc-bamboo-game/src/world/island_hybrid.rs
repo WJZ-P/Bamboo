@@ -1274,9 +1274,11 @@ impl World {
                 }
             }
         }
+        let dispatch = scope("tick.dispatch");
         for id in self.islands.parked_ids() {
             self.dispatch_island(id);
         }
+        drop(dispatch);
         // 岛在 tick 线程上跑；这里只碰主控自己的状态，信件只投进邮筒。
         // The islands run on tick threads; only master state is touched
         // here and mail is only posted.

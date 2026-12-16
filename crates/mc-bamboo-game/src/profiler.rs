@@ -1061,6 +1061,13 @@ impl Profiler {
     /// 世界创建时读一次 `BAMBOO_PROFILE`。`World::new` 及其几个入口都会走到这里。
     pub(crate) fn on_world_start(&mut self) {
         self.report_interval = report_interval_from_env();
+        if self.report_interval.is_some() {
+            // 编进了 `scope-profile` 特性时，报告末尾带上作用域的累计表（独占时间）；没编进去
+            // 时这一句是空操作。
+            // With the `scope-profile` feature compiled in, reports end with the
+            // cumulative scope table (exclusive time); a no-op otherwise.
+            mc_bamboo_core::scope_profile::reset();
+        }
         self.slow = slow_from_env();
         self.chunk_timing_on = chunk_profile_from_env();
         if let Some(verify) = partition_verify_from_env() {
@@ -1609,6 +1616,18 @@ impl Profiler {
             && now.duration_since(self.last_report) >= interval
         {
             tracing::info!("{}", self.report());
+            let scopes = mc_bamboo_core::scope_profile::snapshot();
+            if !scopes.is_empty() {
+                let mut text = String::from("scopes (cumulative, exclusive):");
+                for row in scopes {
+                    let _ = write!(
+                        text,
+                        "\n  scope {} calls={} nanos={}",
+                        row.name, row.calls, row.nanos
+                    );
+                }
+                tracing::info!("{text}");
+            }
             self.reset_samples();
             self.last_report = now;
         }
