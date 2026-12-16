@@ -450,8 +450,14 @@ pub(crate) struct DirectorHost {
     /// 写盘失败或快照被推迟、还欠一次保存的区块（复查「致命 2」「中 6」）。
     /// Chunks whose write failed or whose snapshot was deferred.
     retry_dirty: HashSet<ChunkPos>,
-    /// 版本/上层内容已判脏、但这一刻还没轮到拍快照的区块。
-    dirty_pending: HashSet<ChunkPos>,
+    /// 版本/上层内容已判脏、但这一刻还没轮到拍快照的区块，按坐标排着：每刻从头挑
+    /// （[`Self::choose_snapshots`]），不用每刻把积着的上万个重新排一遍。
+    ///
+    /// Chunks judged dirty whose snapshot has not come up yet, kept in
+    /// coordinate order: each tick picks from the front
+    /// ([`Self::choose_snapshots`]) instead of re-sorting a backlog of
+    /// thousands.
+    dirty_pending: BTreeSet<ChunkPos>,
     /// `/save-all` 请求还剩哪些快照没提交给 IO 线程。全部提交完才排自己的栅栏，
     /// 所以「保存真正完成」包含这次请求的全部写（复查报告「中 8 / 中 9」）。
     /// Pending save-all requests and the snapshot seqs they still owe IO. A
@@ -636,7 +642,7 @@ impl DirectorHost {
             consecutive_io_failures: 0,
             save_retry_after: 0,
             retry_dirty: HashSet::new(),
-            dirty_pending: HashSet::new(),
+            dirty_pending: BTreeSet::new(),
             save_all_requests: VecDeque::new(),
             ready_save_barriers: Vec::new(),
             last_tick: 0,
@@ -2324,39 +2330,57 @@ impl DirectorHost {
     /// waits. Returns (chosen, candidate count).
     fn choose_snapshots(
         &mut self,
-        mut dirty: Vec<ChunkPos>,
+        dirty: Vec<ChunkPos>,
         now_tick: u64,
         full: bool,
     ) -> (Vec<ChunkPos>, u64) {
-        // 上一刻没轮到的脏区块留在集合里，不会因为改动标记被取走而丢掉。
-        let pending = std::mem::take(&mut self.dirty_pending);
-        dirty.extend(
-            pending
-                .into_iter()
-                .filter(|pos| self.island_chunks.contains(pos)),
-        );
-        dirty.sort_unstable();
-        dirty.dedup();
+        // 上一刻没轮到的脏区块留在集合里，不会因为改动标记被取走而丢掉。这一刻新判出来的并
+        // 进去，再按坐标从头挑；挑够了就停，后面的原样留着。和「全部倒出来排序、挑前面的、
+        // 剩下的放回去」挑出来的是同一批，只是积着上万个时不用每刻都排一遍、放一遍。
+        // Chunks that did not come up last tick stay in the set. This tick's
+        // are merged in, then picked from the front in coordinate order,
+        // stopping once enough are chosen and leaving the rest in place: the
+        // same choice as draining, sorting, picking and putting the rest back,
+        // without sorting and re-inserting a backlog of thousands every tick.
+        debug_assert!(dirty.is_sorted(), "判脏给出的名单是排好序的");
+        self.dirty_pending.extend(dirty.iter().copied());
         let count = if full {
             usize::MAX
         } else {
             EAGER_SAVES_PER_TICK
         };
-        let candidates = dirty.len() as u64;
-        let mut remaining = Vec::new();
+        let candidates = self.dirty_pending.len() as u64;
         let mut eligible = Vec::new();
-        for pos in dirty {
+        // note_report 在卸载时撤掉待存标记。另有直接来自岛的变更，
+        // 这一刻仍应处理，即使回执尚未更新 island_chunks。
+        // note_report removes pending marks on unload. Still accept fresh
+        // changes from islands whose delivery has not yet been reported.
+        let mut gone = Vec::new();
+        for &pos in &self.dirty_pending {
+            if eligible.len() >= count {
+                break;
+            }
+            // 冷却表只记还在岛上的区块（`prune_saved`），所以先看冷却：积着的大多在冷却里，
+            // 每个只查这一次表。
+            // The cooldown table only holds chunks still on the island
+            // (`prune_saved`), so it is checked first: most of the backlog is
+            // cooling and costs this one lookup each.
             let cooling = self.loaded_save_tick.get(&pos).is_some_and(|&last| {
                 now_tick.saturating_sub(last) < SAVE_COOLDOWN_TICKS
                     && !self.retry_dirty.contains(&pos)
             });
-            if cooling || eligible.len() >= count {
-                remaining.push(pos);
-            } else {
-                eligible.push(pos);
+            if cooling {
+                continue;
             }
+            if !self.island_chunks.contains(&pos) && dirty.binary_search(&pos).is_err() {
+                gone.push(pos);
+                continue;
+            }
+            eligible.push(pos);
         }
-        self.dirty_pending.extend(remaining);
+        for pos in gone.iter().chain(&eligible) {
+            self.dirty_pending.remove(pos);
+        }
         (eligible, candidates)
     }
 
@@ -4503,6 +4527,9 @@ impl DirectorHost {
                 self.island_chunks.insert(pos);
             } else {
                 self.island_chunks.remove(&pos);
+                // 卸载另走存盘路径。别让旧的待存标记跟着这个坐标下次加载。
+                // Unload saves separately. A reload must not inherit this pending mark.
+                self.dirty_pending.remove(&pos);
             }
         }
         events.append(&mut report.events);
@@ -4758,6 +4785,36 @@ mod tests {
     }
 
     const ORIGIN: ChunkPos = ChunkPos::new(0, 0);
+
+    #[test]
+    fn pending_snapshots_respect_budget_cooldown_retry_and_unload() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let positions: Vec<_> = (0..EAGER_SAVES_PER_TICK + 4)
+            .map(|x| ChunkPos::new(x as i32, 0))
+            .collect();
+        host.island_chunks.extend(positions.iter().copied());
+        host.loaded_save_tick.insert(positions[0], 10);
+        host.loaded_save_tick.insert(positions[1], 10);
+        host.retry_dirty.insert(positions[1]);
+        host.dirty_pending.extend(positions.iter().rev().copied());
+        let (first, count) = host.choose_snapshots(positions.clone(), 11, false);
+        assert_eq!(count, positions.len() as u64);
+        assert_eq!(first, positions[1..=EAGER_SAVES_PER_TICK]);
+
+        let last = *positions.last().unwrap();
+        let mut report = MailReport::default();
+        report.moves.extend([(last, false), (last, true)]);
+        host.note_report(&mut report, &mut Vec::new());
+        let (next, count) = host.choose_snapshots(Vec::new(), 12, true);
+        assert_eq!(count, 3);
+        assert_eq!(
+            next,
+            positions[EAGER_SAVES_PER_TICK + 1..positions.len() - 1]
+        );
+        let (cooled, _) = host.choose_snapshots(Vec::new(), 10 + SAVE_COOLDOWN_TICKS, false);
+        assert_eq!(cooled, [positions[0]]);
+        assert!(host.dirty_pending.is_empty());
+    }
 
     /// 造一个「收回失败」的前提：实体表里有一行被借出去还没放回，
     /// `EntityStore::take_chunk` 会因此整批拒绝。
