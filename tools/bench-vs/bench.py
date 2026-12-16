@@ -1038,7 +1038,10 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
     if scenario.get("spots"):
         command += ["--spots", scenario["spots"], "--spot-y", "200",
                     "--spot-at", str(scenario["spot_at"])]
-    if scenario.get("probe"):
+    if scenario.get("census"):
+        command += ["--probe-command", scenario["census"],
+                    "--probe-token", "commands.execute.conditional.pass_count", "--probe-every", "3"]
+    elif scenario.get("probe"):
         command += ["--probe-command", "seed", "--probe-token", SEED, "--probe-every", "5"]
     if scenario.get("wait_for_chunks"):
         command.append("--wait-for-chunks")
@@ -1047,6 +1050,13 @@ def run_bots(args, server, sampler, scenario, result, run_dir, log):
         summon_script(scenario["mobs"], script)
         command += ["--script", str(script), "--script-rate", str(scenario["script_rate"]),
                     "--script-at", str(scenario["script_at"])]
+    if scenario.get("commands"):
+        script = run_dir / "setup.txt"
+        script.write_text("\n".join(scenario["commands"]) + "\n")
+        command += ["--script", str(script), "--script-rate", str(scenario["script_rate"]),
+                    "--script-at", str(scenario["script_at"])]
+    if scenario.get("watch"):
+        command += ["--watch-blocks", ";".join(scenario["watch"])]
     client_log = open(run_dir / "client.txt", "w")
     began = time.monotonic()
     client = subprocess.Popen(command, stdout=client_log, stderr=subprocess.STDOUT)
