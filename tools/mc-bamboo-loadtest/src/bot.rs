@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use mc_bamboo_core::{ChunkPos, DimId};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 use mc_bamboo_data::packets::configuration;
 use mc_bamboo_protocol::{
     codec::{Reader, write_varint},
@@ -95,6 +95,11 @@ pub struct BotConfig {
     /// Like the vanilla client: stand still while the chunk underfoot has not
     /// arrived and move on once it has (the cross-server exploration scenario).
     pub wait_for_chunks: bool,
+    /// 盯着这几格（绝对坐标），每变一次记一次（只给一名假玩家，比如核对红石机器在跑）。
+    ///
+    /// Count each change of these blocks (absolute positions; for one bot,
+    /// e.g. to check that redstone machines are running).
+    pub watch: Arc<[BlockPos]>,
 }
 
 /// 假玩家要去的地点：`(x, z)`、先停在哪个高度、什么时候出发。
@@ -252,6 +257,12 @@ async fn run_inner(config: &BotConfig, until: Instant) -> Result<Outcome, Outcom
     connection.run_start = Some(*start);
     connection.bot = *index;
     connection.token = config.probe.as_ref().map(|probe| probe.token.clone());
+    connection.watch = config
+        .watch
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| (pos, i))
+        .collect();
     connection.spot_chunk = config.spot.map(|spot| ChunkPos::containing(spot.x, spot.z));
     if config.wait_for_chunks {
         connection.loaded = Some(HashSet::new());
@@ -316,6 +327,11 @@ struct Connection {
     ///
     /// The chunks held (tracked only with `wait_for_chunks`).
     loaded: Option<HashSet<ChunkPos>>,
+    /// 盯着的格子，和读方块变化包用的缓冲。
+    ///
+    /// The watched blocks and a buffer for reading block-change packets.
+    watch: HashMap<BlockPos, usize>,
+    changes: Vec<BlockPos>,
 }
 
 impl Connection {
@@ -341,6 +357,8 @@ impl Connection {
             token: None,
             awaiting_reply: None,
             loaded: None,
+            watch: HashMap::new(),
+            changes: Vec::new(),
         }
     }
 
@@ -928,15 +946,35 @@ async fn handle(
                 loaded.remove(&ChunkPos::new(x, z));
             }
         }
+        ServerPacket::BlockChanges => {
+            let mut changes = std::mem::take(&mut connection.changes);
+            wire::block_changes(payload, &mut changes);
+            second.block_changes += changes.len() as u64;
+            if !connection.watch.is_empty()
+                && let Some(start) = connection.run_start
+            {
+                let at = start.elapsed();
+                for pos in &changes {
+                    if let Some(&index) = connection.watch.get(pos) {
+                        stats.watched_change(at, index);
+                    }
+                }
+            }
+            connection.changes = changes;
+        }
         ServerPacket::SystemChat => {
             if let (Some(token), Some(sent)) = (&connection.token, connection.awaiting_reply)
                 && payload
                     .windows(token.len())
                     .any(|window| window == &token[..])
             {
+                let census = &token[..] == b"commands.execute.conditional.pass_count";
                 connection.awaiting_reply = None;
                 if let Some(start) = connection.run_start {
                     stats.command_rtt(start.elapsed(), sent.elapsed());
+                    if census && let Some(count) = wire::conditional_count(payload) {
+                        stats.entity_count(start.elapsed(), count);
+                    }
                 }
             }
         }

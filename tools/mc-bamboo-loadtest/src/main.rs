@@ -89,7 +89,7 @@ Client options
   --spots <spacing chunks>:<bots per spot>  --spot-y <y>  --spot-at <seconds>
   --probe-command <command>  --probe-token <text>  --probe-every <seconds>
   --script <file>  --script-rate <commands/s>  --script-at <seconds>
-  --wait-for-chunks
+  --wait-for-chunks  --watch-blocks <x,y,z;x,y,z;...>
 
 Server options
   --max-players <count>  --view-distance <chunks>  --world-dir <path>
@@ -544,10 +544,15 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     let script_at = seconds_option(args, "--script-at", 5.0)?;
     let wait_for_chunks = args.iter().any(|arg| arg == "--wait-for-chunks");
+    let watch: std::sync::Arc<[mc_bamboo_core::BlockPos]> = match option(args, "--watch-blocks")? {
+        Some(text) => parse_watch_blocks(&text)?.into(),
+        None => std::sync::Arc::from([]),
+    };
 
     let duration = Duration::from_secs_f64(duration);
     let ramp = Duration::from_secs_f64(ramp);
     let stats = Stats::shared();
+    stats.watch(watch.len());
     let start = Instant::now();
     let stop = start + duration;
     let name_prefix: std::sync::Arc<str> = name_prefix.into();
@@ -607,6 +612,11 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
                 })
                 .flatten(),
             wait_for_chunks,
+            watch: if index == 0 {
+                watch.clone()
+            } else {
+                std::sync::Arc::from([])
+            },
         };
         tasks.spawn(async move {
             if !delay.is_zero() {
@@ -655,6 +665,38 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// `--watch-blocks`：分号隔开的若干个 `x,y,z`（整数方块坐标）。
+///
+/// `--watch-blocks`: `x,y,z` integer block positions separated by semicolons.
+fn parse_watch_blocks(text: &str) -> Result<Vec<mc_bamboo_core::BlockPos>, String> {
+    let positions = text
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let numbers: Vec<i32> = part
+                .split(',')
+                .map(|n| n.trim().parse::<i32>())
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("--watch-blocks {part}: {error}"))?;
+            match numbers[..] {
+                [x, y, z] => Ok(mc_bamboo_core::BlockPos::new(x, y, z)),
+                _ => Err(format!("--watch-blocks {part}: expected x,y,z")),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if positions.is_empty()
+        || positions
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != positions.len()
+    {
+        return Err("--watch-blocks needs distinct block positions".into());
+    }
+    Ok(positions)
+}
+
 /// 取一个 `--name value` 形式的参数。
 fn option(args: &[String], name: &str) -> Result<Option<String>, String> {
     let mut found = None;
@@ -688,6 +730,21 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn watch_blocks_are_parsed() {
+        assert_eq!(
+            parse_watch_blocks("1,2,3; -4,260,-5;").unwrap(),
+            vec![
+                mc_bamboo_core::BlockPos::new(1, 2, 3),
+                mc_bamboo_core::BlockPos::new(-4, 260, -5)
+            ]
+        );
+        assert!(parse_watch_blocks("1,2").is_err());
+        assert!(parse_watch_blocks(";").is_err());
+        assert!(parse_watch_blocks("1,2,3;1,2,3").is_err());
+        assert!(parse_watch_blocks("1,2,x").is_err());
     }
 
     #[test]
