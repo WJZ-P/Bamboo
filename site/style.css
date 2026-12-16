@@ -756,6 +756,14 @@ h3 {
   margin: 16px 0 8px;
 }
 
+.vs-tabs-label {
+  flex-basis: 100%;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--faint);
+}
+
 .vs-tabs button[aria-selected="true"] {
   background: var(--green-face);
   box-shadow: inset 2px 2px 0 var(--green), inset -2px -2px 0 var(--green-dark);

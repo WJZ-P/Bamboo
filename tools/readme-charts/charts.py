@@ -511,14 +511,14 @@ TEXT = {
         "table_scenario": "场景",
         "table_metric": "指标",
         "details": "每个场景的详细图",
-        "bench_setup": "三家都用开箱配置，每个场景 3 轮取中位数；假玩家和服务端在同一台机器上",
-        "supplementary_note": "补充对比，不是主结果：Paper / Folia 的线程数调成和 Bamboo 开箱一样，只跑了 1 轮",
-        "memory_note": "Paper / Folia 的 Java 堆固定 10 GB 并在启动时预触（-Xms10G -Xmx10G、AlwaysPreTouch），物理占用大半是这个设定，不是实际需要；GC 后实际用的堆见 docs/benchmarks.md",
-        "overview_matched": "标「线程对齐」的几项是补充对比：Paper / Folia 调到和 Bamboo 开箱一样的线程数，只跑了 1 轮",
-        "overview_memory": "内存不在这张图里：Java 两家的堆固定 10 GB 并预触，物理占用不能直接比，见 docs/benchmarks.md",
-        "all_medians": "全部指标的中位数（主结果和线程对齐补充）",
-        "main_table": "主结果：三家开箱配置，每个场景 3 轮取中位数。",
-        "supplementary_table": "补充：Paper / Folia 线程数对齐 Bamboo，只跑了 1 轮；Bamboo 一列取自主结果的同一场景。",
+        "bench_setup": "线程数对齐：Paper / Folia 的区块工作线程 13 条、Folia 的 tick 线程 7 条，和 Bamboo 缺省一样；Java 堆初始 1 GB、上限 10 GB、不预触；每个场景 3 轮取中位数；假玩家和服务端在同一台机器上",
+        "memory_note": "常驻内存三家用同一方法量。Java 两家的堆初始 1 GB、上限 10 GB、不预触：G1 会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统；堆上限设小一点，Java 的常驻内存会更小，GC 更频繁，这次没有量",
+        "heap_note": "只有 Java 有：GC 后还在用的堆，用来看 Java 两家的常驻内存里有多少是实际要用的",
+        "no_heap": "没有 Java 堆",
+        "overview_memory": "常驻内存三家同一方法量；Java 两家 GC 后在用的堆：200 人时 6.6–6.9 GB，比 Bamboo 的常驻 5.3 GB 还多，3000 只家畜时约 0.5 GB",
+        "all_medians": "全部指标的中位数",
+        "main_table": "线程数对齐、Java 堆初始 1 GB 上限 10 GB 不预触，每个场景 3 轮取中位数。「—」表示没有这一项：Bamboo 没有 Java 堆。",
+        "appendix_summary": "附录：开箱线程数下的旧结果",
         "machine_line": "{cpu}，{cores} 核（{p} 个性能核 + {e} 个能效核），{mem} GB 内存，{os}",
     },
     "en": {
@@ -541,14 +541,14 @@ TEXT = {
         "table_scenario": "Scenario",
         "table_metric": "Metric",
         "details": "Detailed chart per scenario",
-        "bench_setup": "All three out of the box, median of 3 runs per scenario; the bots run on the same machine",
-        "supplementary_note": "Supplementary, not a main result: Paper / Folia set to Bamboo's default thread counts, 1 run only",
-        "memory_note": "Paper / Folia run a fixed 10 GB Java heap pre-touched at startup (-Xms10G -Xmx10G, AlwaysPreTouch); most of their footprint is that setting, not what they need. Heap left after GC: see docs/benchmarks.md",
-        "overview_matched": "Rows marked \"threads matched\" are supplementary: Paper / Folia set to Bamboo's default thread counts, 1 run only",
-        "overview_memory": "Memory is left out: the two Java servers run a fixed, pre-touched 10 GB heap, so footprints do not compare directly; see docs/benchmarks.md",
-        "all_medians": "Medians of every metric (main results and thread-matched runs)",
-        "main_table": "Main results: all three out of the box, median of 3 runs per scenario.",
-        "supplementary_table": "Supplementary: Paper / Folia with Bamboo's thread counts, 1 run only; the Bamboo column is the same scenario from the main results.",
+        "bench_setup": "Threads matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, Bamboo's defaults; Java heap starts at 1 GB, capped at 10 GB, not pre-touched; median of 3 runs per scenario; bots on the same machine",
+        "memory_note": "Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow and collects garbage in batches, and is slow to hand freed memory back; a lower cap would shrink Java's footprint and collect more often, which was not measured",
+        "heap_note": "Java only: heap still in use after GC, showing how much of the Java footprint is actually needed",
+        "no_heap": "no Java heap",
+        "overview_memory": "Resident memory is measured the same way for all three; Java heap in use after GC: 6.6–6.9 GB at 200 players, more than Bamboo's 5.3 GB footprint, about 0.5 GB with 3000 animals",
+        "all_medians": "Medians of every metric",
+        "main_table": "Threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched; median of 3 runs per scenario. \"—\" means the metric does not apply: Bamboo has no Java heap.",
+        "appendix_summary": "Appendix: older results with out-of-the-box thread counts",
         "machine_line": "{cpu}, {cores} cores ({p} performance + {e} efficiency), {mem} GB, {os}",
     },
 }
@@ -556,22 +556,27 @@ TEXT = {
 W = 880
 PAD = 28
 
-# 总览图挑的指标：(场景 id, 指标 id, 中文标签, 英文标签)。主打的几项和落后的几项都放，
-# 线程对齐的补充对比紧挨着开箱的数字。内存不放，原因见 TEXT 的 overview_memory。
+# 总览图挑的指标：(场景 id, 指标 id, 中文标签, 英文标签)。领先的几项和落后的几项都放：
+# 跑图 TPS 旁边就是跑图送区块，200 人 TPS 旁边就是命令往返。
 OVERVIEW_PICKS = [
     ("startup-idle", "join_secs", "冷启动到能进服", "Cold start until joinable"),
     ("startup-idle", "idle_cpu", "空载 CPU", "Idle CPU"),
-    ("explore-20", "chunks_per_sec", "20 人跑图：每秒送达区块（开箱）", "20 exploring: chunks/s (defaults)"),
-    ("explore-20-matched-threads", "chunks_per_sec", "20 人跑图：每秒送达区块（线程对齐，1 轮）", "20 exploring: chunks/s (threads matched, 1 run)"),
-    ("explore-20-matched-threads", "tps", "20 人跑图：TPS（线程对齐，1 轮）", "20 exploring: TPS (threads matched, 1 run)"),
-    ("spread-100", "tps", "100 人分散：TPS（开箱）", "100 spread out: TPS (defaults)"),
-    ("spread-200", "tps", "200 人分散：TPS（开箱）", "200 spread out: TPS (defaults)"),
-    ("spread-200-matched-threads", "tps", "200 人分散：TPS（线程对齐，1 轮）", "200 spread out: TPS (threads matched, 1 run)"),
-    ("spread-200-matched-threads", "command_rtt_p99", "200 人分散：命令往返 p99（线程对齐，1 轮）", "200 spread out: command p99 (threads matched, 1 run)"),
+    ("startup-idle", "idle_memory", "空载常驻内存", "Idle resident memory"),
+    ("explore-20", "tps", "20 人跑图：TPS", "20 exploring: TPS"),
+    ("explore-20", "chunks_per_sec", "20 人跑图：每秒送达区块", "20 exploring: chunks/s"),
+    ("spread-100", "tps", "100 人分散：TPS", "100 spread out: TPS"),
+    ("spread-200", "tps", "200 人分散：TPS", "200 spread out: TPS"),
+    ("spread-200", "command_rtt_p99", "200 人分散：命令往返 p99", "200 spread out: command p99"),
+    ("spread-200", "memory", "200 人分散：常驻内存", "200 spread out: resident memory"),
     ("spread-50", "cpu", "50 人分散：CPU", "50 spread out: CPU"),
-    ("entities-3000", "cpu", "3000 只家畜：CPU", "3000 farm animals: CPU"),
+    ("spread-100", "cpu", "100 人分散：CPU", "100 spread out: CPU"),
     ("entities-1000", "command_rtt_p99", "1000 只家畜：命令往返 p99", "1000 farm animals: command p99"),
+    ("entities-3000", "memory", "3000 只家畜：常驻内存", "3000 farm animals: resident memory"),
 ]
+
+# 常驻内存：三家同一方法量。GC 后的堆：只有 Java 有，Bamboo 一栏是 null。
+RESIDENT_MEMORY_METRICS = {"memory", "memory_at_join", "idle_memory"}
+HEAP_METRICS = {"heap_after_gc", "idle_heap_after_gc"}
 
 
 UNITS_ZH = {"% of one core": "% 单核"}
@@ -581,16 +586,16 @@ def unit_text(unit: str, lang: str) -> str:
     return UNITS_ZH.get(unit, unit) if lang == "zh" else unit
 
 
-def all_scenarios(results: dict) -> list[dict]:
-    return list(results.get("scenarios", [])) + list(results.get("supplementary_scenarios", []))
+def appendix_scenarios(results: dict) -> list[dict]:
+    return list((results.get("appendix_out_of_box") or {}).get("scenarios", []))
 
 
-def is_supplementary(results: dict, scenario: dict) -> bool:
-    return any(scenario is item for item in results.get("supplementary_scenarios", []))
+def is_resident_memory(metric: dict) -> bool:
+    return metric.get("id") in RESIDENT_MEMORY_METRICS
 
 
-def is_memory(metric: dict) -> bool:
-    return "memory" in metric.get("id", "")
+def is_heap(metric: dict) -> bool:
+    return metric.get("id") in HEAP_METRICS
 
 
 def machine_text(results: dict, lang: str) -> str:
@@ -943,8 +948,9 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
         svg.text(left, top, title, 2)
         svg.text(left + svg.text_width(title, 2) + 12, top + 10, f"{unit} · {better}" if unit else better, 1, c["dim"])
         top += svg.line_height(2) + 6
-        if is_memory(metric):
-            top = svg.paragraph(left, top, t["memory_note"], W - PAD - 12 - left, 1, c["dim"]) + 6
+        note = t["memory_note"] if is_resident_memory(metric) else t["heap_note"] if is_heap(metric) else None
+        if note:
+            top = svg.paragraph(left, top, note, W - PAD - 12 - left, 1, c["dim"]) + 6
         values = [metric_value(metric, s) for s in SERVER_ORDER]
         runs = {s: metric_runs(metric, s) for s in SERVER_ORDER}
         maximum = max([v for v in values if v is not None] + [x for r in runs.values() for x in r] + [0])
@@ -952,8 +958,9 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
         for server, value in zip(SERVER_ORDER, values):
             svg.text(left, top + 2, SERVER_NAMES[server], 2, c["text"])
             if value is None:
-                svg.text(bar_left, top + 6, t["missing"], 1, c["faint"])
-                description.append(f"{title} {SERVER_NAMES[server]}: {t['missing']}")
+                missing = t["no_heap"] if is_heap(metric) and server == "bamboo" else t["missing"]
+                svg.text(bar_left, top + 6, missing, 1, c["faint"])
+                description.append(f"{title} {SERVER_NAMES[server]}: {missing}")
             else:
                 width = max(round((bar_right - bar_left) * max(value, 0) / maximum / 2) * 2, 2)
                 svg.block(bar_left, top + 2, width, 20, server)
@@ -969,8 +976,7 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
                 description.append(f"{title} {SERVER_NAMES[server]}: {format_number(value)} {unit}")
             top += 30
         top += 14
-    extra = [t["supplementary_note"]] if is_supplementary(results, scenario) else []
-    top = footer(svg, top, [t["runs_note"], *bench_footer(results, lang, extra)])
+    top = footer(svg, top, [t["runs_note"], *bench_footer(results, lang, [])])
     svg.height = top + PAD
     panel = Svg(glyphs, W, theme)
     panel.panel(0, 0, W, svg.height)
@@ -981,15 +987,15 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
 def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str | None:
     t = TEXT[lang]
     picked = []
-    by_id = {scenario["id"]: scenario for scenario in all_scenarios(results)}
+    by_id = {scenario["id"]: scenario for scenario in results.get("scenarios", [])}
     for scenario_id, metric_id, label_zh, label_en in OVERVIEW_PICKS:
         metric = next((m for m in by_id.get(scenario_id, {}).get("metrics", []) if m.get("id") == metric_id), None)
         if metric is not None:
             picked.append((label_zh if lang == "zh" else label_en, metric))
-    if not picked:  # 数据里没有挑好的指标（例如测试数据），就放主结果里除内存以外的全部指标
+    if not picked:  # 数据里没有挑好的指标（例如测试数据），就放主结果里除 Java 堆以外的全部指标
         for scenario in results.get("scenarios", []):
             for metric in scenario.get("metrics", []):
-                if not is_memory(metric):
+                if not is_heap(metric):
                     title = f"{scenario.get(f'title_{lang}') or scenario['id']} · {metric.get(f'title_{lang}') or metric['id']}"
                     picked.append((title, metric))
     rows = []
@@ -1057,8 +1063,7 @@ def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str 
     svg.text(center - 12, top, behind, 1, c["dim"], "end")
     svg.text(center + 12, top, ahead, 1, c["dim"])
     top += svg.line_height(1) + 12
-    extra = [t["overview_matched"]] if results.get("supplementary_scenarios") else []
-    top = footer(svg, top, bench_footer(results, lang, extra + [t["overview_memory"]]))
+    top = footer(svg, top, bench_footer(results, lang, [t["overview_memory"]]))
     svg.height = top + PAD
     panel = Svg(glyphs, W, theme)
     panel.panel(0, 0, W, svg.height)
@@ -1144,8 +1149,8 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
         present = [v for v in values.values() if v is not None]
         best = (max(present) if metric.get("better", "higher") == "higher" else min(present)) if present else None
         shown = {format_number(v) for v in present}
-        # 显示出来一样的不加粗（20.0 对 20.0）；内存不加粗，Java 两家的堆是固定设定
-        bold = best is not None and len(shown) > 1 and not is_memory(metric)
+        # 显示出来一样的不加粗（20.0 对 20.0）；GC 后的堆只有 Java 两家，不评高下
+        bold = best is not None and len(shown) > 1 and not is_heap(metric)
         for server in SERVER_ORDER:
             value = values[server]
             if value is None:
@@ -1156,14 +1161,17 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
         return "| " + " | ".join(cells) + " |"
 
     medians = [f"<details>\n<summary>{t['all_medians']}</summary>\n", t["main_table"], "", median_table(results.get("scenarios", [])), ""]
-    memory_note = t["memory_note"].replace("docs/benchmarks.md", "[docs/benchmarks.md](docs/benchmarks.md)")
-    medians += [memory_note + ("。" if lang == "zh" else "."), ""]
-    if results.get("supplementary_scenarios"):
-        medians += [t["supplementary_table"], "", median_table(results["supplementary_scenarios"]), ""]
-    medians.append("</details>")
+    medians += [t["memory_note"] + ("。" if lang == "zh" else "."), "", "</details>"]
     blocks.append("\n".join(medians))
+    appendix = results.get("appendix_out_of_box") or {}
+    if appendix.get("scenarios"):
+        lines = [f"<details>\n<summary>{t['appendix_summary']}</summary>\n"]
+        if appendix.get(f"notes_{lang}"):
+            lines += [appendix[f"notes_{lang}"], ""]
+        lines += [median_table(appendix["scenarios"]), "", "</details>"]
+        blocks.append("\n".join(lines))
     details = [f"<details>\n<summary>{t['details']}</summary>\n"]
-    for scenario in all_scenarios(results):
+    for scenario in results.get("scenarios", []):
         name = f"vs-{scenario['id']}"
         if name in chart_names:
             details.append(picture(name, lang, scenario.get(f"title_{lang}") or scenario["id"]) + "\n")
@@ -1268,7 +1276,7 @@ def generate(out: Path, results: dict | None, internal: dict, glyphs: Glyphs) ->
                 if overview:
                     write(out / f"vs-overview-{lang}-{theme}.svg", overview, written)
                     chart_names.append("vs-overview")
-                for scenario in all_scenarios(results):
+                for scenario in results.get("scenarios", []):
                     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", scenario["id"]):
                         raise SystemExit(f"场景 id 只能用小写字母、数字和连字符：{scenario['id']!r}")
                     write(out / f"vs-{scenario['id']}-{lang}-{theme}.svg", chart_scenario(glyphs, results, scenario, lang, theme), written)

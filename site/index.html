@@ -187,33 +187,33 @@
 
     <article class="panel reveal" id="vs">
       <h3 class="panel-title"><span lang="zh-CN">和 Paper、Folia 同机对比</span><span lang="en">Same machine as Paper and Folia</span></h3>
-      <p class="vs-setup" lang="zh-CN">Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2。三家都用开箱配置，每个场景 3 轮取中位数，假玩家和服务端在同一台机器上。方法、原始数字和全部可比性限制见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>。</p>
-      <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. All three out of the box, median of 3 runs per scenario, bots on the same machine. Method, raw numbers and every comparability limit: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>.</p>
+      <p class="vs-setup" lang="zh-CN">Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2。线程数对齐：Paper / Folia 的区块工作线程 13 条、Folia 的 tick 线程 7 条，和 Bamboo 缺省一样；Java 堆初始 1 GB、上限 10 GB、不预触。每个场景 3 轮取中位数，假玩家和服务端在同一台机器上。方法、原始数字和全部可比性限制见 <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>。</p>
+      <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. Threads matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, Bamboo's defaults; Java heap 1 GB initial, 10 GB cap, not pre-touched. Median of 3 runs per scenario, bots on the same machine. Method, raw numbers and every comparability limit: <a href="https://github.com/WJZ-P/Bamboo/blob/main/docs/benchmarks.md">docs/benchmarks.md</a>.</p>
       <ul class="vs-points">
         <li>
-          <p lang="zh-CN"><b>冷启动 1.6 秒</b>能进服，Paper / Folia 6.8 / 6.7 秒（含 JVM 启动和 10 GB 堆的预触）。空载 CPU：Bamboo 0.86% 单核，Paper 6.2%，Folia 3.3%。</p>
-          <p lang="en"><b>Cold start in 1.6 s</b>, against 6.8 / 6.7 s for Paper / Folia (JVM startup and pre-touching a 10 GB heap included). Idle CPU: Bamboo 0.86% of one core, Paper 6.2%, Folia 3.3%.</p>
+          <p lang="zh-CN"><b>冷启动 1.5 秒</b>能进服，Paper 6.8 秒，Folia 6.1 秒。空载 60 秒后，Bamboo 常驻内存 413 MiB、CPU 1.1% 单核；Paper 1438 MiB、8.3%；Folia 1247 MiB、4.3%。</p>
+          <p lang="en"><b>Cold start in 1.5 s</b>, against 6.8 s for Paper and 6.1 s for Folia. After 60 s idle: Bamboo 413 MiB resident and 1.1% of one core; Paper 1438 MiB and 8.3%; Folia 1247 MiB and 4.3%.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>开箱 200 人分散</b>：Bamboo 19.52 TPS，Folia 9.69，Paper 2.35；100 人时 Bamboo、Folia 20，Paper 14.5。Folia 开箱只有 1 条 tick 线程，调到 7 条后是 20.00 TPS，命令往返 p99 也比 Bamboo 好（52 对 191 毫秒，1 轮）。</p>
-          <p lang="en"><b>200 players spread out, defaults</b>: Bamboo 19.52 TPS, Folia 9.69, Paper 2.35; at 100 Bamboo and Folia hold 20, Paper 14.5. Folia starts 1 tick thread; with 7 it reaches 20.00 TPS and a better command p99 than Bamboo (52 vs 191 ms, 1 run).</p>
+          <p lang="zh-CN"><b>跑图不掉刻</b>：20 名玩家飞，Bamboo 一直是 20 TPS，Paper / Folia 掉到 8.4 / 8.5。100 人分散时 Paper 掉到 14.6，200 人时只有 1.78。</p>
+          <p lang="en"><b>Exploring without losing ticks</b>: with 20 players flying Bamboo stays at 20 TPS, Paper / Folia fall to 8.4 / 8.5. Spread out, Paper drops to 14.6 at 100 players and 1.78 at 200.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>开箱跑图</b>：每秒 573 个区块，Paper / Folia 82 / 80。领先主要来自开箱线程数（3 条对 13 条）；它们调到 13 条后是 755 / 772，比 Bamboo 多，但 TPS 掉到 8.3 / 8.4（1 轮）。</p>
-          <p lang="en"><b>Exploring, defaults</b>: 573 chunks/s, Paper / Folia 82 / 80. Most of the lead is default thread counts (3 vs 13 workers); with 13 they deliver 755 / 772, more than Bamboo, while their TPS falls to 8.3 / 8.4 (1 run).</p>
+          <p lang="zh-CN"><b>常驻内存每个场景都最少</b>，约为 Java 两家的 30%–50%：200 人时 5.3 GB 对 10.8 / 10.3 GB。其中有 Java 堆开法的因素：堆上限 10 GB 时 G1 让堆长大、攒一批再回收，空出来的不急着还；GC 后剩下的堆约 6.6–6.9 GB，仍比 Bamboo 的常驻内存多。</p>
+          <p lang="en"><b>Smallest resident memory in every scenario</b>, about 30–50% of the Java servers': 5.3 GB vs 10.8 / 10.3 GB at 200 players. Part of it is the Java heap setting: with a 10 GB cap G1 lets the heap grow and is slow to give memory back; the heap left after GC, about 6.6–6.9 GB, is still more than Bamboo's footprint.</p>
         </li>
         <li class="caveat">
-          <p lang="zh-CN"><b>CPU 不总是更省</b>：家畜场景多用 10%–15%，50 人分散时也最多；命令在刻边界才处理，人少时往返慢一刻左右。Bamboo 实现的原版功能也比 Paper 少。</p>
-          <p lang="en"><b>Not always less CPU</b>: 10–15% more with farm animals and the most at 50 players; commands wait for the tick boundary, about a tick slower with few players. Bamboo also implements less of vanilla than Paper.</p>
+          <p lang="zh-CN"><b>跑图送区块慢</b>：每秒 580 个，Paper / Folia 729 / 772，多 26%–33%。<b>200 人时 Folia 更好</b>：20.00 对 19.83 TPS，命令往返 p99 52 对 159 毫秒。</p>
+          <p lang="en"><b>Slower chunk delivery while exploring</b>: 580 per second against 729 / 772, 26–33% fewer. <b>Folia is better at 200 players</b>: 20.00 vs 19.83 TPS, command p99 52 vs 159 ms.</p>
         </li>
         <li class="caveat">
-          <p lang="zh-CN"><b>内存不能直接比</b>：Paper / Folia 用了固定 10 GB、预触的堆，物理占用约 11 GB 是设定，不是需要。GC 后实际用的堆：200 人约 6.1 GB（Bamboo 物理占用 5.1 GB），家畜场景 0.4–0.5 GB。</p>
-          <p lang="en"><b>Memory does not compare directly</b>: Paper / Folia run a fixed, pre-touched 10 GB heap, so ~11 GB is a setting, not a need. Heap after GC: ~6.1 GB at 200 players (Bamboo's footprint 5.1 GB), 0.4–0.5 GB with the animals.</p>
+          <p lang="zh-CN"><b>命令往返慢，CPU 没有明显优势</b>：命令在刻边界才处理，人少时 p99 也有 55–66 毫秒；50 人时三家 CPU 差不多，生物场景的差距在波动里。Bamboo 实现的原版功能也比 Paper 少。</p>
+          <p lang="en"><b>Slower commands, no clear CPU edge</b>: commands wait for the tick boundary, 55–66 ms p99 even with few players; CPU is about equal at 50 players and within noise with animals. Bamboo also implements less of vanilla than Paper.</p>
         </li>
       </ul>
       <figure class="arch-figure" id="vs-pending">
-        <img lang="zh-CN" src="gen/vs-overview-zh-dark.svg" width="880" height="938" alt="Bamboo 对 Paper、Folia：每项指标差几倍" loading="lazy">
-        <img lang="en" src="gen/vs-overview-en-dark.svg" width="880" height="938" alt="Bamboo vs Paper and Folia: ratio per metric" loading="lazy">
+        <img lang="zh-CN" src="gen/vs-overview-zh-dark.svg" width="880" height="996" alt="Bamboo 对 Paper、Folia：每项指标差几倍" loading="lazy">
+        <img lang="en" src="gen/vs-overview-en-dark.svg" width="880" height="1010" alt="Bamboo vs Paper and Folia: ratio per metric" loading="lazy">
       </figure>
       <div class="vs-body" id="vs-body" hidden></div>
     </article>

@@ -18,10 +18,11 @@ const I18N = {
     lower: "越低越好",
     notMeasured: "未测",
     coresPE: "{n} 核（{p}P+{e}E）",
-    setup: "三家开箱配置，每个场景 3 轮取中位数",
-    matchedTab: "{title}（1 轮）",
-    supplementary: "补充对比，不是主结果：Paper / Folia 的线程数调成和 Bamboo 开箱一样，只跑了 1 轮；Bamboo 的数字取自主结果的同一场景。",
-    memoryNote: "Paper / Folia 的 Java 堆固定 10 GB 并在启动时预触（-Xms10G -Xmx10G），物理占用大半是这个设定，不是实际需要；GC 后实际用的堆见 docs/benchmarks.md。",
+    setup: "线程数对齐，Java 堆初始 1 GB、上限 10 GB、不预触，每个场景 3 轮取中位数",
+    appendix: "附录：开箱线程数",
+    memoryNote: "常驻内存三家同一方法量。Java 两家的堆初始 1 GB、上限 10 GB、不预触：G1 会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统；堆上限设小一点，Java 的常驻内存会更小，这次没有量。",
+    heapNote: "只有 Java 有：GC 后还在用的堆，看 Java 两家的常驻内存里有多少是实际要用的。",
+    noHeap: "没有 Java 堆",
     against: "对 {name}",
     median: "中位数",
     runs: "{n} 轮：{list}",
@@ -53,10 +54,11 @@ const I18N = {
     lower: "lower is better",
     notMeasured: "not measured",
     coresPE: "{n} cores ({p}P+{e}E)",
-    setup: "all three out of the box, median of 3 runs per scenario",
-    matchedTab: "{title} (1 run)",
-    supplementary: "Supplementary, not a main result: Paper / Folia set to Bamboo's default thread counts, 1 run only; Bamboo's numbers are the same scenario from the main results.",
-    memoryNote: "Paper / Folia run a fixed 10 GB Java heap pre-touched at startup (-Xms10G -Xmx10G); most of their footprint is that setting, not what they need. Heap left after GC: see docs/benchmarks.md.",
+    setup: "threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched, median of 3 runs per scenario",
+    appendix: "Appendix: default thread counts",
+    memoryNote: "Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow, collects garbage in batches and is slow to hand freed memory back; a lower cap would shrink Java's footprint, which was not measured.",
+    heapNote: "Java only: heap still in use after GC, showing how much of the Java footprint is actually needed.",
+    noHeap: "no Java heap",
     against: "vs {name}",
     median: "median",
     runs: "{n} runs: {list}",
@@ -392,10 +394,12 @@ function advantage(metric, server) {
 function renderVs() {
   if (!vsData) return;
   const s = short();
-  const supplementary = vsData.supplementary_scenarios || [];
-  const scenarios = [...(vsData.scenarios || []), ...supplementary];
+  const appendixData = vsData.appendix_out_of_box || {};
+  const appendix = appendixData.scenarios || [];
+  const main = vsData.scenarios || [];
+  const scenarios = [...main, ...appendix];
   const scenario = scenarios[Math.min(vsScenario, scenarios.length - 1)];
-  const isSupplementary = supplementary.includes(scenario);
+  const inAppendix = appendix.includes(scenario);
   const machine = vsData.machine || {};
   const machineParts = ["cpu", "os"].filter((key) => machine[key]).map((key) => machine[key]);
   if (machine.cores && machine.performance_cores && machine.efficiency_cores)
@@ -404,7 +408,7 @@ function renderVs() {
   if (machine.memory_gib) machineParts.push(text("memory", { n: machine.memory_gib }));
   const versions = SERVERS.map((server) => `${server.name} ${(vsData.servers || {})[server.id]?.version || ""}`.trim());
   const meta = el("p", { class: "vs-meta" }, [
-    [machineParts.join(" · "), text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
+    [machineParts.join(" · "), inAppendix ? "" : text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
       .filter(Boolean)
       .join(" | "),
   ]);
@@ -414,21 +418,22 @@ function renderVs() {
       ? el(
           "div",
           { class: "vs-tabs", role: "tablist" },
-          scenarios.map((item, index) => {
+          scenarios.flatMap((item, index) => {
             const button = el("button", {
               class: "btn btn-small",
               type: "button",
               role: "tab",
               "aria-selected": String(item === scenario),
-              text: supplementary.includes(item)
-                ? text("matchedTab", { title: item[`title_${s}`] || item.id })
-                : item[`title_${s}`] || item.id,
+              text: item[`title_${s}`] || item.id,
             });
             button.addEventListener("click", () => {
               vsScenario = index;
               renderVs();
             });
-            return button;
+            // 附录（开箱线程数）的页签另起一行，前面写明是附录
+            return index === main.length
+              ? [el("span", { class: "vs-tabs-label", role: "presentation", text: text("appendix") }), button]
+              : [button];
           }),
         )
       : el("p", { class: "metric-head" }, [el("span", { text: scenario[`title_${s}`] || scenario.id })]);
@@ -436,17 +441,19 @@ function renderVs() {
   const readout = el("p", { class: "vs-readout", "aria-live": "polite", text: text("readoutHint") });
   const metrics = (scenario.metrics || []).map((metric) => {
     const unit = s === "zh" && metric.unit === "% of one core" ? "% 单核" : metric.unit || "";
-    const memory = (metric.id || "").includes("memory");
+    const memory = ["memory", "memory_at_join", "idle_memory"].includes(metric.id);
+    const heap = ["heap_after_gc", "idle_heap_after_gc"].includes(metric.id);
     const values = SERVERS.flatMap((server) => [metricValue(metric, server.id), ...metricRuns(metric, server.id)]);
     const maximum = Math.max(...values.filter((value) => value !== null), 0) || 1;
     const series = SERVERS.map((server) => {
       const value = metricValue(metric, server.id);
       const runs = metricRuns(metric, server.id);
-      const shown = value === null ? text("notMeasured") : `${formatNumber(value)} ${unit}`.trim();
+      const none = heap && server.id === "bamboo" ? text("noHeap") : text("notMeasured");
+      const shown = value === null ? none : `${formatNumber(value)} ${unit}`.trim();
       const summary = [
         server.name,
         text("colon"),
-        value === null ? text("notMeasured") : `${text("median")} ${shown}`,
+        value === null ? none : `${text("median")} ${shown}`,
         text("semicolon"),
         runs.length ? text("runs", { n: runs.length, list: runs.map(formatNumber).join(" / ") }) : text("noRuns"),
       ].join("");
@@ -493,15 +500,20 @@ function renderVs() {
         el("h4", { text: metric[`title_${s}`] || metric.id }),
         el("span", { text: `${unit ? `${unit} · ` : ""}${metric.better === "lower" ? text("lower") : text("higher")}` }),
       ]),
-      ...(memory ? [el("p", { class: "vs-note", text: text("memoryNote") })] : []),
+      ...(memory || heap ? [el("p", { class: "vs-note", text: text(memory ? "memoryNote" : "heapNote") })] : []),
       ...series,
-      // 内存不出倍数：Java 两家的堆是固定设定，倍数没有意义
-      ...(memory ? [] : [chips]),
+      // GC 后的堆只有 Java 两家，不出倍数
+      ...(heap ? [] : [chips]),
     ]);
   });
 
   const notes = scenario[`notes_${s}`] ? el("p", { class: "vs-meta", text: scenario[`notes_${s}`] }) : null;
-  const matched = isSupplementary ? el("p", { class: "vs-note", text: text("supplementary") }) : null;
+  // 附录场景自己的说明里已经写了「附录，不是主结果」；没写的才补上附录的总说明
+  const appendixNote = appendixData[`notes_${s}`] || "";
+  const matched =
+    inAppendix && appendixNote && !(scenario[`notes_${s}`] || "").startsWith(appendixNote.slice(0, 12))
+      ? el("p", { class: "vs-note", text: appendixNote })
+      : null;
   const foot = el("p", { class: "panel-foot" }, [
     `${text("method")} `,
     el("a", { href: `${REPO}docs/benchmarks.md`, text: "docs/benchmarks.md" }),
