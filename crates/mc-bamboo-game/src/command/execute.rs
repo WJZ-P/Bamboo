@@ -2108,7 +2108,7 @@ pub(crate) fn eye_height(region: &impl Dims, target: Target) -> f64 {
         Target::Player(id) => region
             .players
             .get(&id)
-            .map_or(0.0, crate::player::Player::eye_height),
+            .map_or(0.0, |player| player.eye_height()),
         Target::World(uid) => region
             .entities
             .get(uid)

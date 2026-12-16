@@ -660,7 +660,11 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
             }
         }
         InsideAction::CauldronOnFire(pos, state) => {
-            if !region.players.get(&id).is_some_and(is_on_fire) {
+            if !region
+                .players
+                .get(&id)
+                .is_some_and(|player| is_on_fire(player))
+            {
                 return;
             }
             let effects = {
@@ -678,7 +682,11 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
         // 玩家不看 `mobGriefing`，只要着火并且 `ServerPlayer.mayInteract`。
         // Players ignore `mobGriefing`; burning and `ServerPlayer.mayInteract` suffice.
         InsideAction::MeltPowderSnow(pos) => {
-            if !region.players.get(&id).is_some_and(is_on_fire) {
+            if !region
+                .players
+                .get(&id)
+                .is_some_and(|player| is_on_fire(player))
+            {
                 return;
             }
             let effects = {

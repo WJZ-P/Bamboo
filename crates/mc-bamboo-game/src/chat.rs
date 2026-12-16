@@ -561,7 +561,7 @@ pub(crate) fn broadcast_system_message(
 
 /// [`broadcast_system_message`] 只用玩家表和连接的那一半：实体循环里区域已经拆开时用。
 pub(crate) fn broadcast_system_frames(
-    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     links: &mut Links,
     frames: &[u8],
     except: Option<PlayerId>,

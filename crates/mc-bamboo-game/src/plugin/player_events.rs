@@ -508,7 +508,7 @@ pub(crate) fn refuses_passenger_teleport(
             return refuses_passenger_teleport(r, rider, shift, depth + 1);
         }
         let id = PlayerId(rider);
-        let Some(pos) = r.players.get(&id).map(Player::position) else {
+        let Some(pos) = r.players.get(&id).map(|player| player.position()) else {
             return false;
         };
         teleport_events(r, id, r.dim, pos.add(shift))

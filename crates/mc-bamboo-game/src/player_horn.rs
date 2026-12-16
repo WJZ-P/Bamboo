@@ -174,7 +174,7 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack,
 /// `InstrumentItem.play`：`level.playSound(player, player, sound, RECORDS, range / 16, 1)`，
 /// 种子取 `soundSeedGenerator.nextLong()`，再在玩家脚下发 `INSTRUMENT_PLAY`。
 fn play(region: &mut Region, id: PlayerId, instrument: &Instrument) {
-    let Some(origin) = region.players.get(&id).map(crate::player::Player::position) else {
+    let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
         return;
     };
     let seed = region.sound_seed_generator.source().next_long();

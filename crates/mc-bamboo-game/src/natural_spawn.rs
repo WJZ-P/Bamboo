@@ -390,7 +390,7 @@ mod tests {
             ClientInformation::default(),
             at,
         );
-        region.players.insert(id, player);
+        region.players.insert(id, Box::new(player));
         region
     }
 
@@ -515,7 +515,7 @@ mod tests {
                     ClientInformation::default(),
                     at,
                 );
-                region.players.insert(id, player);
+                region.players.insert(id, Box::new(player));
             }
             if case % 5 == 0 {
                 let mut rules = (*region.global.rules).clone();
@@ -632,7 +632,7 @@ mod tests {
                 ClientInformation::default(),
                 at,
             );
-            region.players.insert(id, player);
+            region.players.insert(id, Box::new(player));
         }
     }
 

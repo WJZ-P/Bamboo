@@ -101,7 +101,7 @@ fn allowed(region: &Region, player: PlayerId) -> bool {
     region
         .players
         .get(&player)
-        .is_some_and(crate::command_block::player_can_use)
+        .is_some_and(|player| crate::command_block::player_can_use(player))
 }
 
 fn edit_jigsaw(region: &mut Region, player: PlayerId, edit: JigsawBlockUpdate) {

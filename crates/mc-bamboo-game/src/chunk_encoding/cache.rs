@@ -11,6 +11,7 @@
 //! 内存有两道限制：
 //!
 //! - 帧只留有人跟踪（包括还没发的 `pending`）的区块，最后一个观察者离开时连同包体一起丢掉；
+//!   每个岛只保留最近做出的两批帧（见 [`FRAME_WINDOW`]），避免长期保留整个视野的原始帧和压缩副本。
 //!   区块卸载、重新交付、拆岛搬走时两样也都丢掉；
 //! - 包体条目加起来不超过 [`MAX_BYTES`]。交付时放进来的预编码包体放不下就按放入的先后
 //!   淘汰最早的（飞行时最早交付的不是已经发过，就是落在航线两侧、不会再发）；现场编码的
@@ -43,12 +44,18 @@ use crate::outgoing::SharedFrames;
 /// 比一名视距 32 的玩家跟踪的 3725 个区块多一倍。
 const MAX_BYTES: usize = 64 << 20;
 
+/// 每位玩家每刻最多收 64 个区块。保留最近两批，供同一地点相继发送的玩家复用。
+/// A player receives up to 64 chunks per tick. Keep two batches for nearby
+/// players without retaining a whole view of raw and compressed frames per island.
+const FRAME_WINDOW: usize = 128;
+
 /// 区块的编码结果，世界线程独占，不用锁。
 #[derive(Debug)]
 pub(crate) struct ChunkCache {
     bodies: HashMap<ChunkPos, CachedBody, ChunkHasherBuilder>,
     /// 按坐标缓存的完整帧，包头里有坐标，所以每个位置的帧都不同。
     frames: HashMap<ChunkPos, CachedFrame, ChunkHasherBuilder>,
+    frame_order: VecDeque<(ChunkPos, u64)>,
     /// 所有包体条目的字节数。
     bytes: usize,
     max_bytes: usize,
@@ -73,6 +80,7 @@ struct CachedBody {
 
 #[derive(Debug)]
 struct CachedFrame {
+    stamp: u64,
     revision: ChunkRevision,
     frames: Arc<SharedFrames>,
 }
@@ -88,6 +96,7 @@ impl ChunkCache {
         Self {
             bodies: HashMap::with_hasher(ChunkHasherBuilder::default()),
             frames: HashMap::with_hasher(ChunkHasherBuilder::default()),
+            frame_order: VecDeque::new(),
             bytes: 0,
             max_bytes,
             order: VecDeque::new(),
@@ -144,9 +153,24 @@ impl ChunkCache {
     ) -> Arc<SharedFrames> {
         self.remove(pos);
         let frames = Arc::new(SharedFrames::new(raw));
+        // 旧帧可能提前失效。同一坐标已有新帧时，过期记录不淘汰新帧。
+        // Earlier removal or replacement can leave a stale queue entry.
+        if self.frame_order.len() == FRAME_WINDOW
+            && let Some((old, stamp)) = self.frame_order.pop_front()
+            && self
+                .frames
+                .get(&old)
+                .is_some_and(|frame| frame.stamp == stamp)
+        {
+            self.frames.remove(&old);
+        }
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        self.frame_order.push_back((pos, stamp));
         self.frames.insert(
             pos,
             CachedFrame {
+                stamp,
                 revision: store.revision(pos),
                 frames: Arc::clone(&frames),
             },
@@ -333,3 +357,30 @@ impl ChunkCache {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn frame_window_does_not_evict_a_replacement_or_invalidate_a_sender() {
+        let mut cache = ChunkCache::default();
+        let store = ChunkStore::flat();
+        let pos = ChunkPos::new(0, 0);
+        let sent = cache.insert_frame(&store, pos, vec![1]);
+        cache.remove_pos(pos);
+        let replacement = cache.insert_frame(&store, pos, vec![2]);
+        for x in 1..FRAME_WINDOW as i32 {
+            cache.insert_frame(&store, ChunkPos::new(x, 0), vec![3]);
+        }
+        assert!(Arc::ptr_eq(
+            &cache.frame(&store, pos).unwrap(),
+            &replacement
+        ));
+        assert_eq!(sent.raw(), &[1]);
+        cache.insert_frame(&store, ChunkPos::new(-1, 0), vec![4]);
+        assert!(cache.frame(&store, pos).is_none());
+        assert_eq!(cache.frame_count(), FRAME_WINDOW);
+        assert_eq!(replacement.raw(), &[2]);
+    }
+}

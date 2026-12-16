@@ -438,8 +438,8 @@ impl<'a> CommandWorld<'a> {
             let here = self.slots[current.index()]
                 .get_mut()
                 .expect("当前维度一定有一份");
-            here.take_players(tables, true);
-            moved.push((dim, ids));
+            let views = here.take_players(tables, true);
+            moved.push((dim, ids, views));
         }
         if let Some(collect) = &self.collect {
             let away = collect.away.clone();
@@ -466,18 +466,18 @@ impl<'a> CommandWorld<'a> {
                 }
             }
         }
-        for (dim, ids) in moved {
+        for (dim, ids, views) in moved {
             let tables = self.slots[current.index()]
                 .get_mut()
                 .expect("当前维度一定有一份")
-                .lend_players(&ids);
+                .return_players(views);
             for id in &ids {
                 self.foreign.remove(id);
             }
             self.slots[dim.index()]
                 .get_mut()
                 .expect("借出去的那一份还在")
-                .take_players(tables, true);
+                .take_back_players(tables, true);
         }
         self.start_fan_out();
         out

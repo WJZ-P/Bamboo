@@ -167,7 +167,7 @@ pub(crate) fn tick(region: &mut Region) {
         // and `absSnapTo(firstGood…)` after `player.doTick()` (the glide `travel`) puts the
         // player back. Velocity, ground state and wall damage stay; the position only
         // follows the client's move packets.
-        let Some(first_good) = region.players.get(&id).map(Player::position) else {
+        let Some(first_good) = region.players.get(&id).map(|player| player.position()) else {
             continue;
         };
         crate::player_move::travel_fall_flying(region, id);

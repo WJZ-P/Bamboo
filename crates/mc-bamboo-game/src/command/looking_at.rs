@@ -44,7 +44,7 @@ pub(crate) struct Scene<'a> {
     pub(crate) chunks: &'a mc_bamboo_world::store::ChunkStore,
     pub(crate) block_entities: &'a mc_bamboo_blocks::BlockEntities,
     pub(crate) entities: &'a mc_bamboo_blocks::entity::Entities,
-    pub(crate) players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    pub(crate) players: &'a crate::player::PlayerMap,
 }
 
 impl<'a> From<&'a Region> for Scene<'a> {

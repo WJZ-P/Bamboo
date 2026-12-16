@@ -11,16 +11,16 @@
 //! `hideForOtherTeams`; `broadcastSystemToAllExceptTeam` (everyone outside the team) for
 //! `hideForOwnTeam`; nobody for `never`.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use super::{DeathAudience, Scoreboard};
-use crate::{inbound::PlayerId, links::Links, player::Player, region::Region};
+use crate::{inbound::PlayerId, links::Links, region::Region};
 
 /// 把一条死亡消息发给该看到它的玩家。
 ///
 /// Send one death message to the players who should see it.
 pub(crate) fn broadcast_death_message(
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut Links,
     board: &Scoreboard,
     frames: &[u8],
@@ -57,7 +57,7 @@ pub(crate) fn broadcast_death_message(
 ///
 /// Official `ServerPlayer.sendSystemMessage`: a player with HIDDEN chat is skipped.
 fn send_to_audience(
-    players: &BTreeMap<PlayerId, Player>,
+    players: &crate::player::PlayerMap,
     links: &mut Links,
     board: &Scoreboard,
     frames: &[u8],

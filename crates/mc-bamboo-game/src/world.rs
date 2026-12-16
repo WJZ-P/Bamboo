@@ -3116,6 +3116,7 @@ impl World {
     ///
     /// Publish the global snapshot to every island (once with one island).
     pub(crate) fn publish_global(&mut self) {
+        let _scope = scope("publish_global");
         // 混合驱动下只发给停放着的岛；岛每次派出之前都会再发一次（计划 5.5.5）。
         // Under the hybrid drive only parked islands get it; every island is
         // published to again right before it is dispatched (plan 5.5.5).
@@ -3344,7 +3345,9 @@ impl World {
             Borrow::World(_) | Borrow::Islands(..) => unreachable!("上面已经返回"),
         };
         let collect = !away.is_empty() || fan_out_credits;
+        let gather = scope("on_master.gather");
         let gathered = self.islands.gather(into, &borrow);
+        drop(gather);
         let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
         if collect {
             region.links.begin_fan_out(absent);
@@ -3355,9 +3358,13 @@ impl World {
         } else {
             Vec::new()
         };
+        let scatter = scope("on_master.scatter");
         self.islands.scatter(into, gathered);
+        drop(scatter);
         self.publish_global();
+        let stray = scope("on_master.stray");
         self.move_stray_entities(into);
+        drop(stray);
         if fan_out_credits {
             self.master.dim_transits.credits.apply_fan_out(&fan_out);
         }
@@ -3568,7 +3575,10 @@ impl World {
         // latency update in place.
         let latency_here =
             detached || self.islands.several() || !self.master.dim_transits.credits.is_empty();
+        let hand_back = scope("finish.hand_back");
         self.hand_back();
+        drop(hand_back);
+        let misc = scope("finish.polls");
         self.poll_exploration_chests();
         self.poll_exploration_trades();
         self.master
@@ -3582,10 +3592,14 @@ impl World {
         // and `sleepCounter`; sum the counts from all handed-back islands for
         // the start of the next tick.
         self.aggregate_sleep();
+        drop(misc);
         // 混合驱动：这一轮的岛落地以后，排着队的事能做的先做（都按时的时候队列是空的）。
         // Hybrid: once this round's islands have landed, run what was held
         // (nothing is held when every island is on time).
+        let held = scope("finish.drain_held");
         self.drain_held();
+        drop(held);
+        let flush = scope("finish.flush");
         if latency_here {
             // 延迟广播是主控的帧：齐步时在岛的同步阶段里原位发；分离时岛交回之后发，
             // 和这一刻岛写的帧同一次刷出。多岛时发给所有岛。
@@ -3612,6 +3626,8 @@ impl World {
             + self.master.dim_transits.credits.flush();
         self.profiler().record(Metric::FlushBytes, flush_bytes);
         self.profiler().lap(Phase::Flush);
+        drop(flush);
+        let saves = scope("finish.saves");
         // 正常每五分钟开启存盘轮。冲刺时按最近的实测刻速换算。
         // Start a save round every five minutes, using measured throughput during a sprint.
         let count = self.master.global.server_ticks();
@@ -3686,11 +3702,13 @@ impl World {
                 }
             }
         }
+        drop(saves);
         if self.master.global.admin.stop_requested {
             let flow = self.shut_down();
             self.profiler().lap(Phase::TickTail);
             return flow;
         }
+        let _settle = scope("finish.settle");
         // 名单变更在这一 tick 末尾统一发布：一条命令改多个目标只写一次盘。
         let mut changes = std::mem::take(&mut self.master.hybrid.admin);
         for island in self.islands.parked_mut() {
@@ -3805,11 +3823,15 @@ impl World {
     /// [`Self::process_inbox`] 的本体。
     fn process_inbox_messages(&mut self) -> ControlFlow<()> {
         // 先全部取出再处理：配额要处理完才归还，连接任务补不进新消息，所以这一步一定会结束。
+        let collect = scope("inbox.collect");
         let (messages, disconnected) = self.collect_inbound();
+        drop(collect);
 
         self.profiler()
             .record(Metric::InboundMessages, messages.len() as u64);
+        let hand = scope("inbox.hand_to_islands");
         let messages = self.hand_requests_to_islands(messages);
+        drop(hand);
         for Sequenced { message, .. } in messages {
             if matches!(message, Inbound::Shutdown) {
                 return self.shut_down();
@@ -3820,7 +3842,9 @@ impl World {
             // parked it queues behind its source (hybrid drive, plan 5.5.2).
             // Under the other drives every island is parked and it always runs.
             let request = matches!(message, Inbound::Request { .. });
+            let accept = scope("inbox.accept");
             self.accept_message(message);
+            drop(accept);
             if request {
                 // 玩家请求只经端口写全局状态，端口应用时自己重发快照。
                 // Player requests write global state only through the port,
@@ -4829,7 +4853,7 @@ impl World {
                     .values()
                     .map(|player| {
                         (
-                            player,
+                            player.as_ref(),
                             crate::riding::root_vehicle_save(&island.region, player.id),
                         )
                     })
@@ -5138,7 +5162,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
                         crate::structure_editor::set_structure(region, player, *edit)
@@ -5149,7 +5173,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.on_master_world(
                         island,
@@ -5171,7 +5195,7 @@ impl World {
                 if region
                     .players
                     .get(&player)
-                    .is_some_and(crate::command_block::player_can_use)
+                    .is_some_and(|player| crate::command_block::player_can_use(player))
                 {
                     self.with_players(island, Borrow::World(BorrowClass::Other), |_, region| {
                         crate::structure_editor::generate(region, player, pos, levels, keep_jigsaws)
@@ -5553,6 +5577,7 @@ impl World {
             }
         }
         self.route_remote_advancements(id);
+        let replies_scope = scope("hand_back.replies");
         // 分离驱动下岛这一刻开头收信产生的回执交给 Director；齐步下回执当场就给了。
         // Under the detached drive, feed the acks from this tick's mail to the
         // Director; in lockstep they were handed over on the spot.
@@ -5572,10 +5597,14 @@ impl World {
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };
+        drop(replies_scope);
+        let waypoints_scope = scope("hand_back.waypoints");
         let waypoints = std::mem::take(&mut island.waypoints);
         if !waypoints.is_empty() {
             self.master.global.apply_waypoints(waypoints);
         }
+        drop(waypoints_scope);
+        let _scope = scope("hand_back.effects");
         let Some(island) = self.islands.get_mut(id) else {
             return;
         };

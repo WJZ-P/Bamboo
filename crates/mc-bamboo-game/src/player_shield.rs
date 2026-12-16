@@ -274,7 +274,10 @@ fn block_using_item(
     }
     let seconds = source.disable_blocking_seconds;
     if seconds > 0.0
-        && let Some((hand, component)) = parts.players.get(&id).and_then(blocking_item)
+        && let Some((hand, component)) = parts
+            .players
+            .get(&id)
+            .and_then(|player| blocking_item(player))
     {
         disable(parts, id, hand, &component, seconds);
     }
@@ -361,7 +364,7 @@ pub(crate) fn on_blocked(parts: &mut HurtParts<'_>, id: PlayerId, component: &Bl
     let Some(sound) = &component.block_sound else {
         return;
     };
-    let Some(position) = parts.players.get(&id).map(Player::position) else {
+    let Some(position) = parts.players.get(&id).map(|player| player.position()) else {
         return;
     };
     let pitch = 0.8 + parts.level_random.source().next_float() * 0.4;

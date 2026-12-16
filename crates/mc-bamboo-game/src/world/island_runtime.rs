@@ -766,6 +766,23 @@ impl World {
             for entity in island.region.entities.ids() {
                 assert!(entity_ids.insert(entity), "实体网络 ID {entity} 重复");
             }
+            // 「区块 → 观察者」索引和本岛玩家的跟踪范围一一对应：主控借玩家时索引留在原岛
+            // 不动（`region/island_split.rs` 的 `LentViews`），借出去期间范围变了的要在还
+            // 回来时修好，这里核对没有漏掉的。
+            // The chunk-observer index matches the tracked views of this
+            // island's players: the master's borrowing leaves the index in
+            // place (`LentViews` in `region/island_split.rs`) and repairs it on
+            // return when a view changed meanwhile; check nothing was missed.
+            if let Some(difference) = island
+                .region
+                .chunk_observers
+                .mismatch_with(&island.region.players)
+            {
+                panic!(
+                    "岛 {} 的区块观察者索引和玩家的跟踪范围对不上：{difference}",
+                    island.id
+                );
+            }
         }
         for (&(dim, pos), &id) in &owner {
             for dx in -1..=1 {

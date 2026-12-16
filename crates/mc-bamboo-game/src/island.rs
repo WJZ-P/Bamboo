@@ -1434,13 +1434,13 @@ impl Islands {
                 }
                 region.lend_players(&players)
             };
-            let ids = lent.ids();
             let shift = self.lend_shift();
-            self.get_mut(into)
+            let views = self
+                .get_mut(into)
                 .expect("在表里")
                 .region
                 .take_players(lent, shift);
-            gathered.0.push((id, ids));
+            gathered.0.push((id, views));
         }
         gathered
     }
@@ -1474,13 +1474,13 @@ impl Islands {
                 }
                 region.lend_players(&players)
             };
-            let ids = lent.ids();
             let shift = self.lend_shift();
-            self.get_mut(into)
+            let views = self
+                .get_mut(into)
                 .expect("在表里")
                 .region
                 .take_players(lent, shift);
-            gathered.0.push((id, ids));
+            gathered.0.push((id, views));
         }
         gathered
     }
@@ -1503,21 +1503,20 @@ impl Islands {
     /// their islands; if an island vanished meanwhile (cannot happen: nothing
     /// splits or merges while borrowed) they stay on `into`.
     pub(crate) fn scatter(&mut self, into: RegionId, gathered: Gathered) {
-        for (id, ids) in gathered.0 {
-            let set: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+        for (id, views) in gathered.0 {
             let lent = self
                 .get_mut(into)
                 .expect("在表里")
                 .region
-                .lend_players(&set);
+                .return_players(views);
             let shift = self.lend_shift();
             match self.get_mut(id) {
-                Some(island) => island.region.take_players(lent, shift),
+                Some(island) => island.region.take_back_players(lent, shift),
                 None => self
                     .get_mut(into)
                     .expect("在表里")
                     .region
-                    .take_players(lent, shift),
+                    .keep_players(lent, shift),
             }
         }
     }
@@ -1809,8 +1808,11 @@ struct IslandShell {
     test_hook: Option<IslandTestHook>,
 }
 
-/// [`Islands::gather`] 借走的玩家：岛编号和那个岛的玩家编号。
-pub(crate) struct Gathered(Vec<(RegionId, Vec<crate::inbound::PlayerId>)>);
+/// [`Islands::gather`] 借走的玩家：岛编号、那个岛的玩家编号和他们借出时的跟踪范围。
+///
+/// The players [`Islands::gather`] borrowed: the island, its players and the
+/// views they were lent with.
+pub(crate) struct Gathered(Vec<(RegionId, crate::region::island_split::LentViews)>);
 
 impl std::ops::Deref for Islands {
     type Target = IslandSlot;

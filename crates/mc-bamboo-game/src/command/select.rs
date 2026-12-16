@@ -625,7 +625,7 @@ fn matches<const PLANNING: bool>(
     board: Option<&crate::scoreboard::Scoreboard>,
 ) -> bool {
     let (player, public, row) = match target {
-        Target::Player(id) => (region.players.get(&id), None, None),
+        Target::Player(id) => (region.players.get(&id).map(Box::as_ref), None, None),
         Target::World(uid) => (
             None,
             region.entities.public_at(uid),

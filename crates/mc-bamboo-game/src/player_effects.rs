@@ -144,7 +144,11 @@ fn record_effects_changed_from(
     id: PlayerId,
     source: Option<serde_json::Value>,
 ) {
-    let Some(mut payload) = region.players.get(&id).map(effects_payload) else {
+    let Some(mut payload) = region
+        .players
+        .get(&id)
+        .map(|player| effects_payload(player))
+    else {
         return;
     };
     if let Some(source) = source {
@@ -194,7 +198,7 @@ fn apply_effect_sound(effect: i32) -> Option<&'static str> {
 /// `RegionLevel` can apply effects immediately.
 pub(crate) fn give_in(
     hooks: &EntityHooks,
-    players: &mut std::collections::BTreeMap<PlayerId, Player>,
+    players: &mut crate::player::PlayerMap,
     links: &mut crate::links::Links,
     id: PlayerId,
     instance: EffectInstance,
@@ -251,7 +255,7 @@ pub(crate) fn holder_set_effects(
 /// used by the totem on the hurt path. Returns whether anything was removed.
 pub(crate) fn clear_in(
     hooks: &EntityHooks,
-    players: &mut std::collections::BTreeMap<PlayerId, Player>,
+    players: &mut crate::player::PlayerMap,
     links: &mut crate::links::Links,
     id: PlayerId,
     effect: Option<i32>,
@@ -355,7 +359,7 @@ fn send_changes(region: &mut Region, id: PlayerId, changes: &[EffectChange]) {
 }
 
 fn send_changes_in(
-    players: &mut std::collections::BTreeMap<PlayerId, Player>,
+    players: &mut crate::player::PlayerMap,
     links: &mut crate::links::Links,
     id: PlayerId,
     changes: &[EffectChange],

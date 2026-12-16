@@ -68,7 +68,7 @@ pub(crate) fn stop_sound(region: &mut Region, id: PlayerId) {
 /// 1, 1)`; the player is skipped (the client plays it itself) and the seed draws one
 /// `soundSeedGenerator.nextLong()`.
 fn play(region: &mut Region, id: PlayerId, name: &str) {
-    let Some(at) = region.players.get(&id).map(crate::player::Player::position) else {
+    let Some(at) = region.players.get(&id).map(|player| player.position()) else {
         return;
     };
     let seed = region.sound_seed_generator.source().next_long();

@@ -368,7 +368,7 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
         conditional,
         automatic,
     } = edit;
-    let Some(allowed) = region.players.get(&id).map(player_can_use) else {
+    let Some(allowed) = region.players.get(&id).map(|player| player_can_use(player)) else {
         return;
     };
     // `canUseGameMasterBlocks`，不是单独的权限等级。

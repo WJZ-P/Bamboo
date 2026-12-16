@@ -257,7 +257,7 @@ pub(crate) struct Region {
     /// The fact table of `dim`; the block layer reads it through `Level::dimension()`.
     pub(crate) facts: &'static DimensionFacts,
     /// 已经进入世界的玩家。被踢的玩家留在这里，直到连接层的 `Leave` 到达。
-    pub(crate) players: BTreeMap<PlayerId, Player>,
+    pub(crate) players: crate::player::PlayerMap,
     /// 玩家在哪一格，广播找附近的人用。和 `players` 一起增删，见 [`Region::insert_player`]。
     ///
     /// Which cell each player is in, for broadcasts. Kept in step with `players`; see
@@ -642,11 +642,12 @@ impl Region {
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
         }
+        player.chunks.note_observer_change();
         // 刚进这个岛：他的配对下一刻整个重判（同一刻里先走又回来时，配对记录看不出来）。
         // Just entered: judge all of this player's pairs next tick (leaving and
         // coming back within one tick is invisible to the pairing records).
         player.sync.invalidate_pairing();
-        self.players.insert(player.id, player);
+        self.players.insert(player.id, Box::new(player));
     }
 
     /// 让玩家离开这个岛：从玩家表、网格和区块观察者索引移除，失去最后观察者的区块立刻清缓存。
@@ -660,7 +661,7 @@ impl Region {
             self.chunk_observers
                 .remove_view(id, view, &mut self.chunk_cache);
         }
-        Some(player)
+        Some(*player)
     }
 
     /// 测试专用：直接设定岛内一名玩家的跟踪范围并同步更新 `chunk_observers`。

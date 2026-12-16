@@ -296,8 +296,7 @@ impl BlockAccess for Region {
 
 /// 战利品条件可查询的玩家表。
 /// Player table available to loot conditions.
-pub(crate) type LootPlayers =
-    std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>;
+pub(crate) type LootPlayers = crate::player::PlayerMap;
 
 /// 掉落时可读的区块和世界数据。 / Chunk and world data available to drops.
 pub(crate) struct ChunkLevel<'a> {

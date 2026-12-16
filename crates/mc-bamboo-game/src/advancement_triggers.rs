@@ -466,7 +466,7 @@ pub(crate) fn descriptor_of(region: &Region, uid: i32, kind: i32) -> Value {
 /// the applying entity itself, which keeps only its type and dimension while it ticks out of
 /// the table. `None` without a source.
 pub(crate) fn effect_source_descriptor_in(
-    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     entities: &mc_bamboo_blocks::entity::Entities,
     dimension: &str,
     source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
@@ -2117,7 +2117,7 @@ pub(crate) fn player_descriptor(region: &Region, id: PlayerId) -> Value {
 /// As [`player_descriptor`] on the split player and entity tables (the hurt path has no
 /// whole `Region`).
 pub(crate) fn player_descriptor_in(
-    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    players: &crate::player::PlayerMap,
     entities: &mc_bamboo_blocks::entity::Entities,
     dimension: &str,
     id: PlayerId,
