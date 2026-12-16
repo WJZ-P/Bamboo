@@ -237,6 +237,7 @@ fn report_sweep(store: &ChunkStore) {
     for x in 0..40 {
         for z in 0..25 {
             let entry = CachedFrame {
+                stamp: 0,
                 revision,
                 frames: Arc::new(SharedFrames::new(body.to_vec())),
             };
