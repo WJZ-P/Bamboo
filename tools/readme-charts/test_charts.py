@@ -175,6 +175,22 @@ class ChartsTest(unittest.TestCase):
             charts.update_readme(readme, "zh", FAKE_RESULTS, ["vs-overview", "vs-fake-spread", "vs-fake-start"])
             self.assertEqual(readme.read_text(encoding="utf-8"), once, "idempotent")
 
+    def test_readme_summary_uses_measured_cpu_and_hides_the_old_appendix(self):
+        results = charts.load_json(charts.BENCH / "results.json")
+        groups = charts.load_json(charts.BENCH / "stress.json")
+        if not results or not groups:
+            self.skipTest("no benchmark records")
+        results["stress"] = groups
+        import statistics
+        crowd = next(g for g in groups if g["kind"] == "crowd" and g["count"] == 5000)
+        case = next(c for c in crowd["cases"] if c["server"] == "bamboo")
+        cores = statistics.median(r["cpu_cores"] for r in case["runs"])
+        for lang in charts.LANGS:
+            text = charts.vs_section(results, lang, [])
+            self.assertIn(f"{cores:.2f}", text)
+            self.assertIn(f"{cores * 100 / results['machine']['cores']:.1f}%", text)
+            self.assertNotIn(charts.TEXT[lang]["appendix_summary"], text)
+
     def test_real_readmes_have_markers(self):
         for name in ("README.md", "README.en.md"):
             text = (charts.ROOT / name).read_text(encoding="utf-8")

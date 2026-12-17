@@ -515,7 +515,7 @@ TEXT = {
         "memory_note": "常驻内存三家用同一方法量。Java 两家的堆初始 1 GB、上限 10 GB、不预触：G1 会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统；堆上限设小一点，Java 的常驻内存会更小，GC 更频繁，这次没有量",
         "heap_note": "只有 Java 有：GC 后还在用的堆，用来看 Java 两家的常驻内存里有多少是实际要用的",
         "no_heap": "没有 Java 堆",
-        "overview_memory": "常驻内存三家同一方法量；Java 两家 GC 后在用的堆：200 人时 6.6–6.9 GB，比 Bamboo 的常驻 5.3 GB 还多，3000 只家畜时约 0.5 GB",
+        "overview_memory": "常驻内存三家同一方法量；Java 两家 GC 后在用的堆：200 人时 6.6–6.9 GB，比 Bamboo 的常驻 5,571 MiB 还多，3000 只家畜时约 0.5 GB",
         "all_medians": "全部指标的中位数",
         "main_table": "线程数对齐、Java 堆初始 1 GB 上限 10 GB 不预触，每个场景 3 轮取中位数。「—」表示没有这一项：Bamboo 没有 Java 堆。",
         "appendix_summary": "附录：开箱线程数下的旧结果",
@@ -545,7 +545,7 @@ TEXT = {
         "memory_note": "Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow and collects garbage in batches, and is slow to hand freed memory back; a lower cap would shrink Java's footprint and collect more often, which was not measured",
         "heap_note": "Java only: heap still in use after GC, showing how much of the Java footprint is actually needed",
         "no_heap": "no Java heap",
-        "overview_memory": "Resident memory is measured the same way for all three; Java heap in use after GC: 6.6–6.9 GB at 200 players, more than Bamboo's 5.3 GB footprint, about 0.5 GB with 3000 animals",
+        "overview_memory": "Resident memory is measured the same way for all three; Java heap in use after GC: 6.6–6.9 GB at 200 players, more than Bamboo's 5,571 MiB footprint, about 0.5 GB with 3000 animals",
         "all_medians": "Medians of every metric",
         "main_table": "Threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched; median of 3 runs per scenario. \"—\" means the metric does not apply: Bamboo has no Java heap.",
         "appendix_summary": "Appendix: older results with out-of-the-box thread counts",
@@ -1130,6 +1130,9 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
     if results is None:
         return t["pending"]
     blocks = []
+    if "stress" in results:
+        from performance import highlights
+        blocks.append(highlights(results, results["stress"], lang))
     if "vs-overview" in chart_names:
         blocks.append(picture("vs-overview", lang, t["vs_overview_title"]))
 
@@ -1163,13 +1166,6 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
     medians = [f"<details>\n<summary>{t['all_medians']}</summary>\n", t["main_table"], "", median_table(results.get("scenarios", [])), ""]
     medians += [t["memory_note"] + ("。" if lang == "zh" else "."), "", "</details>"]
     blocks.append("\n".join(medians))
-    appendix = results.get("appendix_out_of_box") or {}
-    if appendix.get("scenarios"):
-        lines = [f"<details>\n<summary>{t['appendix_summary']}</summary>\n"]
-        if appendix.get(f"notes_{lang}"):
-            lines += [appendix[f"notes_{lang}"], ""]
-        lines += [median_table(appendix["scenarios"]), "", "</details>"]
-        blocks.append("\n".join(lines))
     details = [f"<details>\n<summary>{t['details']}</summary>\n"]
     for scenario in results.get("scenarios", []):
         name = f"vs-{scenario['id']}"
@@ -1314,6 +1310,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     glyphs = Glyphs()
     results = load_json(args.results)
+    if results is not None and args.results == BENCH / "results.json":
+        groups = load_json(BENCH / "stress.json")
+        if groups:
+            results["stress"] = groups
+            serial = load_json(BENCH / "entity-serial.json")
+            if serial:
+                results["serial"] = serial
     internal = load_json(args.internal)
     if internal is None:
         raise SystemExit(f"找不到 {args.internal}")

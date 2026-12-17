@@ -1,6 +1,7 @@
 """Summarize validated three-round measurements and draw the TPS comparison."""
 import argparse
 import json
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -14,6 +15,23 @@ import charts
 LABELS = {"crowd": "单区块僵尸", "clocks": "侦测器时钟", "arrays": "15×15 红石阵列"}
 MODES = {"default": "", "cache": "Cache ON", "uncached": "Cache OFF",
          "vanilla": "Vanilla", "ac": "Alternate Current"}
+
+
+def stage_means(log, start, end):
+    """Average complete profile intervals, weighted by their sample counts."""
+    pattern = re.compile(
+        r"^\s*([\d.]+)\s+(entity_compute|entity_commit|entity_sync_and_tracking|tick_total)"
+        r"\s+(?:count|samples)=(\d+)\s+mean=\s*([\d.]+)")
+    totals, counts = {}, {}
+    for line in log:
+        match = pattern.match(line)
+        if not match:
+            continue
+        at, phase, count, mean = match.groups()
+        if start + 9.5 <= float(at) <= end + 1.0 and int(count):
+            counts[phase] = counts.get(phase, 0) + int(count)
+            totals[phase] = totals.get(phase, 0) + float(mean) * int(count)
+    return {key: round(totals[key] / n, 4) for key, n in counts.items()}
 
 
 def collect(root, servers=("bamboo", "paper", "folia")):
@@ -38,12 +56,20 @@ def collect(root, servers=("bamboo", "paper", "folia")):
                       island_tps=(data.get("self_report") or {}).get("single_island_tps",
                           (data.get("self_report") or {}).get("island_tps_weighted")),
                       window=[client["from_secs"], client["to_secs"]])
+        record["bot_cpu_cores"] = (data.get("bots_window") or {}).get("cpu_cores")
+        record["cpu_span_secs"] = data["window"]["span_secs"]
         if kind == "crowd":
             record["entity_counts"] = client["entity_counts"]
             record["tps_game_time"] = client["tps_game_time"]
             report = data.get("self_report") or {}
             if data["server"] == "bamboo":
                 record["island_busy_mean_ms"] = report.get("island_busy_mean")
+                log = file.with_name("server.log")
+                if log.exists() and "client_began_uptime" in data:
+                    base = data["client_began_uptime"]
+                    with log.open() as lines:
+                        record["stage_mean_ms"] = stage_means(
+                            lines, base + client["from_secs"], base + client["to_secs"])
             elif data["server"] == "folia":
                 # Archived raw console reports can predate the ANSI-aware parser.
                 parsed = bench.folia_report(report.get("raw", []))
@@ -64,7 +90,7 @@ def collect(root, servers=("bamboo", "paper", "folia")):
             if kind == "crowd":
                 modes = ["default"]
             elif server == "bamboo":
-                modes = ["cache", "uncached"] if kind == "arrays" else ["cache"]
+                modes = ["cache", "uncached"] if (kind == "arrays" or (server, "uncached") in variants) else ["cache"]
             else:
                 modes = ["vanilla", "ac"]
             for mode in modes:

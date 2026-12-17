@@ -4,6 +4,7 @@ from pathlib import Path
 
 import bench
 import stress
+import stress_report
 
 
 class StressTests(unittest.TestCase):
@@ -12,6 +13,13 @@ class StressTests(unittest.TestCase):
             "client": {"tick_intervals": 59, "tps_packets": 20, "from_secs": 30, "to_secs": 90},
             "window": {"cpu_cores": 1.5}, "server": "paper",
         }
+
+    def test_stage_time_uses_whole_reports_and_weights_by_tick_count(self):
+        lines = ["9.4 entity_compute count=200 mean= 50.0", "11.0 entity_compute count=1 mean= 6.0",
+                 "21.0 entity_compute count=3 mean= 2.0", "21.0 entities count=0 mean= 0.0", "21.0 entities samples=20 mean= 5200.0",
+                 "22.0 entity_compute count=200 mean= 60.0", "21.0 tick_total samples=20 mean= 12.0"]
+        self.assertEqual(stress_report.stage_means(lines, 0, 20),
+                         {"entity_compute": 3.0, "tick_total": 12.0})
 
     def test_folia_region_rate_survives_console_styling(self):
         lines = ["Server Health Report", " - Median Region TPS: \x1b[31m3.55\x1b[0m"]

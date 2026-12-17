@@ -199,12 +199,12 @@
           <p lang="en"><b>Exploring without losing ticks</b>: with 20 players flying Bamboo stays at 20 TPS, Paper / Folia fall to 8.4 / 8.5. Spread out, Paper drops to 14.6 at 100 players and 1.78 at 200.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>常驻内存每个场景都最少</b>，约为 Java 两家的 30%–50%：200 人时 5.3 GB 对 10.8 / 10.3 GB。其中有 Java 堆开法的因素：堆上限 10 GB 时 G1 让堆长大、攒一批再回收，空出来的不急着还；GC 后剩下的堆约 6.6–6.9 GB，仍比 Bamboo 的常驻内存多。</p>
-          <p lang="en"><b>Smallest resident memory in every scenario</b>, about 30–50% of the Java servers': 5.3 GB vs 10.8 / 10.3 GB at 200 players. Part of it is the Java heap setting: with a 10 GB cap G1 lets the heap grow and is slow to give memory back; the heap left after GC, about 6.6–6.9 GB, is still more than Bamboo's footprint.</p>
+          <p lang="zh-CN"><b>200 人分散走动</b>时，Bamboo 和 Folia 都达到 20 TPS。峰值常驻内存分别为 5,571 和 10,291 MiB，Paper 为 10,805 MiB。Java 堆上限会影响常驻内存。</p>
+          <p lang="en"><b>With 200 players spread out</b>, Bamboo and Folia both reached 20 TPS. Peak RSS was 5,571 MiB for Bamboo, 10,291 MiB for Folia and 10,805 MiB for Paper. The Java heap cap affects resident memory.</p>
         </li>
         <li class="caveat">
-          <p lang="zh-CN"><b>跑图送区块慢</b>：每秒 580 个，Paper / Folia 729 / 772，多 26%–33%。<b>200 人时 Folia 更好</b>：20.00 对 19.83 TPS，命令往返 p99 52 对 159 毫秒。</p>
-          <p lang="en"><b>Slower chunk delivery while exploring</b>: 580 per second against 729 / 772, 26–33% fewer. <b>Folia is better at 200 players</b>: 20.00 vs 19.83 TPS, command p99 52 vs 159 ms.</p>
+          <p lang="zh-CN"><b>跑图时的区块吞吐</b>为 Bamboo 每秒 580 个，Paper 729 个，Folia 772 个。200 人时命令往返 p99 为 Bamboo 58.2 毫秒，Folia 52.1 毫秒。</p>
+          <p lang="en"><b>Chunk delivery during exploration</b> reached 580 chunks/s for Bamboo, 729 for Paper and 772 for Folia. With 200 players, p99 command latency was 58.2 ms for Bamboo and 52.1 ms for Folia.</p>
         </li>
         <li class="caveat">
           <p lang="zh-CN"><b>命令往返慢，CPU 没有明显优势</b>：命令在刻边界才处理，人少时 p99 也有 55–66 毫秒；50 人时三家 CPU 差不多，生物场景的差距在波动里。Bamboo 实现的原版功能也比 Paper 少。</p>

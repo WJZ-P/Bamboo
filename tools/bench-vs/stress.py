@@ -172,8 +172,7 @@ def main():
             cases.append((server, "default"))
         elif server == "bamboo":
             cases.append((server, "cache"))
-            if args.kind == "arrays":
-                cases.append((server, "uncached"))
+            cases.append((server, "uncached"))
         else:
             cases.extend([(server, "vanilla"), (server, "ac")])
     if args.rounds < 1:

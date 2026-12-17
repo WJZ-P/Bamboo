@@ -109,8 +109,8 @@ python3 tools/bench-vs/test_stress.py
   `execute if entity`，从回复的翻译参数读取框内数量。窗口前后必须各有一次有效计数，期间也必须一致。
   Folia 的全局控制台无法直接遍历该区域实体。
 - `clocks` 每台用两个面对面的侦测器驱动 12 格红石线和一盏灯。每层 400 台，层间距 5 格。
-  `arrays` 把输出改成中继器驱动的 15×15 阵列，每层 64 台。Bamboo 打开 `redstone_cache`，
-  阵列还跑一组关闭缓存的对照。Paper 和 Folia 各测 VANILLA 和 ALTERNATE_CURRENT。每次停服还原配置。
+  `arrays` 把输出改成中继器驱动的 15×15 阵列，每层 64 台。Bamboo 两种电路均交替测量
+  `redstone_cache` 开启和关闭的配置。Paper 和 Folia 各测 VANILLA 和 ALTERNATE_CURRENT。每次停服还原配置。
 - `--watch-blocks` 按顺序记录每台最远一格红石线的单格与批量更新。典型时钟每 6 刻有两次切换，
   采样期间每条线收到的更新至少要达到实测刻数的 1/5，避免只成功搭了一部分仍报告满载。
   更新次数是客户端收到的通知数，不能用它反推缓存命中率。
@@ -123,8 +123,18 @@ python3 tools/bench-vs/test_stress.py
 `docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。
 
 只重测 Bamboo 时用独立结果目录和 `--servers bamboo`，汇总命令加 `--bamboo-only`，只写
-`stress-bamboo.json`。三家对比仍以同一份服务端构建跑过的负载档位为准。僵尸测试另存游戏时间增量、
+`stress-bamboo.json`。构建版本和服务器设置应对应到各自的场景。僵尸测试另存游戏时间增量、
 Bamboo 岛线程忙碌均值和 Folia 区域 TPS，以区分全局时间与游戏区域实际推进的速度。
+
+### 核对 CPU 和线程数
+
+同一台机器、相同发行构建，在两份隔离的测试目录里分别设置 `entity_threads = 7` 和
+`entity_threads = 1`。前者和 14 核测试机上的自动值一致，后者选择逐个执行的精确驱动。
+分别用 `stress.py crowd 5000 --servers bamboo` 指明不同的 `--root` 与 `--results`，
+每种设置三轮。运行期间保持红石缓存关闭，服务端和假玩家分进程计量。
+窗口内服务端 CPU 时间增量除以实际采样秒数即 `cpu_cores`，假玩家对应 `bot_cpu_cores`。
+`cpu_cores × 100 / 逻辑核数` 给出整机 CPU 时间占比，不能据此推算功耗。
+`stage_mean_ms` 读取完整落入窗口的剖析报告，各阶段按实际样本数加权。
 
 ### 检查每只僵尸是否还在运行 AI
 

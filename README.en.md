@@ -71,26 +71,66 @@ Start and stop, live CPU and memory, logs and commands, players, plugins and set
 
 ## Performance
 
-### Follow-up measurements
-
-- In a [Bamboo-only rerun with 200 players spread across 50 locations](docs/performance-optimizations.md#658-复测), mean master tick time fell from 38.62 to 12.18 ms and p99 command latency from 155.44 to 58.21 ms. TPS reached 20.00.
-- In [crowd and redstone tests](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日), with 5,000 zombies in one chunk, Bamboo sustained 20.00 TPS, Paper 3.70 and Folia 3.56. With 128 redstone arrays it ran at 9.90 TPS with caching enabled and 13.99 with it disabled. Paper and Folia each reached 20 TPS with Alternate Current.
-
-The original seven scenarios below used the earlier Bamboo build, before the master thread changes.
-
-### Same machine as Paper and Folia
-
-Measured one after another on an Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. Threads are matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, the same as Bamboo's defaults. The Java heap starts at 1 GB, is capped at 10 GB and is not pre-touched. Each server runs every scenario 3 times, medians shown; the bots run on the same machine. Method, the raw numbers of every run and all comparability limits: [docs/benchmarks.md](docs/benchmarks.md).
-
-- **Cold start in 1.5 s** until joinable, against 6.8 s for Paper and 6.1 s for Folia. After 60 s idle Bamboo sits at 413 MiB resident and 1.1% of one core; Paper 1438 MiB and 8.3%; Folia 1247 MiB and 4.3%.
-- **Exploring without losing ticks**: with 20 players flying straight Bamboo stays at 20 TPS while Paper / Folia fall to 8.4 / 8.5, which players feel as lag. Bamboo delivers fewer chunks per second, though: 580 against 729 / 772, so Paper / Folia send 26–33% more.
-- **Players spread out**: at 100 Paper drops to 14.6 while Bamboo and Folia hold 20; at 200 Paper is down to 1.78. At 200 Folia beats Bamboo: 20.00 vs 19.83 TPS, command p99 52 vs 159 ms.
-- **Bamboo has the smallest resident memory in every scenario**, about 30–50% of the Java servers': 5.3 GB at 200 players against 10.8 GB for Paper and 10.3 GB for Folia. Part of that is how the Java heap is set: with a 10 GB cap G1 lets the heap grow, collects garbage in batches and is slow to hand freed memory back. At 200 players the Java heap left after each GC is about 6.6–6.9 GB, more than Bamboo's whole footprint. A lower cap would shrink Java's footprint and collect more often; that was not measured.
-- **Where Bamboo is behind**: commands wait for the tick boundary, so even with few players their p99 is 55–66 ms, while Paper handles them right away when its main thread is idle. CPU shows no clear edge: about equal at 50 players, about 14% less for Bamboo at 100, and within run-to-run noise with the animals. Bamboo also implements less of vanilla than Paper, and what is missing costs no CPU.
-
-The older results with out-of-the-box thread counts (3 chunk workers for Paper / Folia, 1 Folia tick thread) are in the collapsed appendix below.
+Apple M4 Pro with 14 cores and 48 GB RAM. Servers ran one at a time, with medians over three runs. All three used 13 chunk workers. Bamboo and Folia used seven region threads each. The Java heap started at 1 GB with a 10 GB cap. Full speed is 20 TPS, or 50 ms per tick.
 
 <!-- readme-charts:vs:start -->
+
+### Startup, exploration and multiplayer
+
+| Workload and metric | Bamboo | Paper | Folia |
+|---|---:|---:|---:|
+| Cold start to join (s) | **1.48** | 6.78 | 6.06 |
+| Idle CPU (% of one core) | **1.09** | 8.27 | 4.32 |
+| Idle RSS (MiB) | **413** | 1,438 | 1,247 |
+| 20 flying players · TPS | **20.00** | 8.35 | 8.54 |
+| Exploration · chunks/s | **580** | 729 | 772 |
+| 50 spread-out players · TPS | **20.00** | 20.00 | 20.00 |
+| 100 spread-out players · TPS | **20.00** | 14.63 | 20.00 |
+| 200 spread-out players · TPS | **20.00** | 1.78 | 20.00 |
+| 200 players · command p99 (ms) | **58.2** | 1,114.3 | 52.1 |
+| 200 players · CPU (cores) | **2.24** | 1.65 | 3.14 |
+| 200 players · peak RSS (MiB) | **5,571** | 10,805 | 10,291 |
+
+### Zombies in one chunk
+
+| Count | Bamboo TPS | Paper TPS | Folia TPS |
+|---:|---:|---:|---:|
+| 1,000 | **20.00** | 20.00 | 20.00 |
+| 2,500 | **20.00** | 14.37 | 14.12 |
+| 5,000 | **20.00** | 3.70 | 3.56 |
+
+**Server cost with 5,000 zombies**
+
+| Metric | Bamboo | Paper | Folia |
+|---|---:|---:|---:|
+| Mean CPU (cores) | **2.29** | 1.12 | 1.13 |
+| One core = 100% | **229.2%** | 112.0% | 113.1% |
+| Share of 14 CPU cores | **16.4%** | 8.0% | 8.1% |
+| Bot CPU separately (cores) | **0.13** | 0.01 | 0.01 |
+| Peak RSS (MiB) | **838** | 1,772 | 1,624 |
+
+CPU is server process CPU time divided by elapsed time, excluding the bot. The machine share divides that figure by the core count. Bamboo uses more CPU while processing more ticks.
+
+Bamboo processes AI and movement across multiple threads even within one chunk. The default limit is eight pushes per mob per tick. Independent velocity changes are grouped by target and applied in parallel.
+
+In the [activity probe](docs/benchmarks.md#5000-只时每只僵尸还在执行-ai-吗), all 5,000 zombies ran 1,200 full-speed AI steps. 4,968 moved at least two blocks from their starting point and 32 were blocked in corners.
+
+With seven entity threads, the region was busy for 25.10 ms per tick. [Single-threaded precise mode](docs/bench/entity-serial.json) ran at 5.01 TPS on 1.00 core. The two modes differ in when they apply entity changes.
+
+### High-frequency redstone
+
+| Server and mode | 1,600 wire clocks · TPS | 128 grids of 15×15 · TPS |
+|---|---:|---:|
+| Bamboo cache on | 18.57 | 20.00 |
+| Bamboo cache off | 18.55 | 9.70 |
+| Paper default | 8.41 | 4.67 |
+| Paper Alternate Current | 20.00 | 20.00 |
+| Folia default | 7.14 | 4.16 |
+| Folia Alternate Current | 20.00 | 20.00 |
+
+On 128 arrays Bamboo used 0.22 cores with caching enabled and 1.01 with it disabled. We checked every circuit for updates at the far end. The difference on short wire clocks was within run-to-run variation.
+
+[Method and limitations](docs/benchmarks.md) · [Entity and redstone runs](docs/bench/stress.json)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-overview-en-dark.svg">
@@ -131,13 +171,13 @@ Threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched; median of 3
 | 100 players spread out | TPS seen by the slowest bot (tick/s ↑) | **20.0** | 14.6 | **20.0** |
 | 100 players spread out | Network round trip p99 (ping/pong) (ms ↓) | **0.50** | 4.11 | 0.72 |
 | 100 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 81.1 | 87.7 | **52.6** |
-| 200 players spread out | TPS (as players see it) (tick/s ↑) | 19.8 | 1.78 | **20.0** |
-| 200 players spread out | Server CPU (% of one core ↓) | 276 | **165** | 314 |
-| 200 players spread out | Resident memory (window peak) (MiB ↓) | **5,325** | 10,805 | 10,291 |
+| 200 players spread out | TPS (as players see it) (tick/s ↑) | **20.0** | 1.78 | **20.0** |
+| 200 players spread out | Server CPU (% of one core ↓) | 224 | **165** | 314 |
+| 200 players spread out | Resident memory (window peak) (MiB ↓) | **5,571** | 10,805 | 10,291 |
 | 200 players spread out | Java heap in use after GC (window max, Java only) (MiB ↓) | — | 6,640 | 6,856 |
-| 200 players spread out | TPS seen by the slowest bot (tick/s ↑) | 19.8 | 1.77 | **20.0** |
-| 200 players spread out | Network round trip p99 (ping/pong) (ms ↓) | **1.63** | 4.27 | 1.81 |
-| 200 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 159 | 1,114 | **52.1** |
+| 200 players spread out | TPS seen by the slowest bot (tick/s ↑) | **20.0** | 1.77 | **20.0** |
+| 200 players spread out | Network round trip p99 (ping/pong) (ms ↓) | **0.49** | 4.27 | 1.81 |
+| 200 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 58.2 | 1,114 | **52.1** |
 | 1000 farm animals near spawn | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
 | 1000 farm animals near spawn | Server CPU (% of one core ↓) | **27.2** | 29.1 | 30.0 |
 | 1000 farm animals near spawn | Resident memory (window peak) (MiB ↓) | **535** | 1,699 | 1,466 |
@@ -150,44 +190,6 @@ Threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched; median of 3
 | 3000 farm animals near spawn | Command round trip p99 (via tick thread) (ms ↓) | 57.5 | **0.53** | 35.6 |
 
 Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow and collects garbage in batches, and is slow to hand freed memory back; a lower cap would shrink Java's footprint and collect more often, which was not measured.
-
-</details>
-
-<details>
-<summary>Appendix: older results with out-of-the-box thread counts</summary>
-
-Appendix, not a main result: Paper and Folia with their out-of-the-box thread counts (3 chunk workers, 1 Folia tick thread), measured 2026-12-15 against Bamboo main @ bea87b2c8. That round ran the Java heap at -Xms10G -Xmx10G with AlwaysPreTouch, which dominates memory and cold start, so only tick rate, chunk throughput, latency and CPU are kept.
-
-| Scenario | Metric | Bamboo | Paper | Folia |
-|---|---|---:|---:|---:|
-| Startup and idle | Idle CPU over 60 s (% of one core ↓) | **0.86** | 6.23 | 3.34 |
-| Startup and idle | CPU 70–130 s after emptying (only Bamboo pauses ticking out of the box) (% of one core ↓) | **0.08** | 3.87 | 0.58 |
-| 20 players exploring by air | Chunks delivered per second (chunk/s ↑) | **573** | 81.8 | 80.4 |
-| 20 players exploring by air | Share of time stuck waiting for chunks (% ↓) | **0.06** | 27.9 | 24.6 |
-| 20 players exploring by air | Chunks delivered per second per core (chunk/s ↑) | **62.7** | 22.8 | 22.6 |
-| 20 players exploring by air | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
-| 20 players exploring by air | Server CPU (% of one core ↓) | 913 | 360 | **356** |
-| 50 players spread out | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
-| 50 players spread out | Server CPU (% of one core ↓) | 92.8 | 84.1 | **78.7** |
-| 50 players spread out | TPS seen by the slowest bot (tick/s ↑) | 20.0 | 20.0 | 20.0 |
-| 50 players spread out | Network round trip p99 (ping/pong) (ms ↓) | 0.73 | 2.07 | **0.32** |
-| 50 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 65.2 | **23.3** | 50.6 |
-| 100 players spread out | TPS (as players see it) (tick/s ↑) | **20.0** | 14.5 | **20.0** |
-| 100 players spread out | Server CPU (% of one core ↓) | 135 | 146 | **134** |
-| 100 players spread out | TPS seen by the slowest bot (tick/s ↑) | **20.0** | 14.4 | **20.0** |
-| 100 players spread out | Network round trip p99 (ping/pong) (ms ↓) | 0.61 | 3.59 | **0.55** |
-| 100 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 80.9 | 80.3 | **52.4** |
-| 200 players spread out | TPS (as players see it) (tick/s ↑) | **19.5** | 2.35 | 9.69 |
-| 200 players spread out | Server CPU (% of one core ↓) | 282 | **165** | 167 |
-| 200 players spread out | TPS seen by the slowest bot (tick/s ↑) | **19.5** | 2.35 | 9.65 |
-| 200 players spread out | Network round trip p99 (ping/pong) (ms ↓) | **1.39** | 9.17 | 1.71 |
-| 200 players spread out | Command round trip p99 (via tick thread) (ms ↓) | 191 | 598 | **114** |
-| 1000 farm animals near spawn | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
-| 1000 farm animals near spawn | Server CPU (% of one core ↓) | 31.2 | 28.3 | **27.2** |
-| 1000 farm animals near spawn | Command round trip p99 (via tick thread) (ms ↓) | 54.9 | **7.51** | 43.1 |
-| 3000 farm animals near spawn | TPS (as players see it) (tick/s ↑) | 20.0 | 20.0 | 20.0 |
-| 3000 farm animals near spawn | Server CPU (% of one core ↓) | 53.6 | **47.6** | 48.7 |
-| 3000 farm animals near spawn | Command round trip p99 (via tick thread) (ms ↓) | 59.8 | **0.35** | 40.7 |
 
 </details>
 

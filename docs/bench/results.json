@@ -11,9 +11,12 @@
  },
  "servers": {
   "bamboo": {
-   "version": "main @ bea87b2c8",
+   "version": "2004a41ef / 516c3d2bd",
    "build": "cargo dist-server (target/dist/bamboo), default bamboo.toml",
-   "commit": "bea87b2c8"
+   "commit": "2004a41ef",
+   "scenario_commits": {
+    "spread-200": "516c3d2bd"
+   }
   },
   "paper": {
    "version": "26.3-277",
@@ -1032,15 +1035,15 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.83,
+      "bamboo": 20.0,
       "paper": 1.777,
       "folia": 20.0
      },
      "runs": {
       "bamboo": [
-       19.83,
-       19.877,
-       18.988
+       20.0,
+       20.0,
+       20.0
       ],
       "paper": [
        1.876,
@@ -1061,15 +1064,15 @@
      "unit": "% of one core",
      "better": "lower",
      "median": {
-      "bamboo": 276.026,
+      "bamboo": 223.558,
       "paper": 165.296,
       "folia": 314.223
      },
      "runs": {
       "bamboo": [
-       284.174,
-       261.916,
-       276.026
+       224.86,
+       223.558,
+       221.24
       ],
       "paper": [
        164.559,
@@ -1090,15 +1093,15 @@
      "unit": "MiB",
      "better": "lower",
      "median": {
-      "bamboo": 5325.438,
+      "bamboo": 5571.031,
       "paper": 10804.812,
       "folia": 10290.938
      },
      "runs": {
       "bamboo": [
-       5182.266,
-       5724.297,
-       5325.438
+       5555.938,
+       5678.406,
+       5571.031
       ],
       "paper": [
        10804.812,
@@ -1144,15 +1147,15 @@
      "unit": "tick/s",
      "better": "higher",
      "median": {
-      "bamboo": 19.829,
+      "bamboo": 19.999,
       "paper": 1.771,
       "folia": 19.999
      },
      "runs": {
       "bamboo": [
-       19.829,
-       19.877,
-       18.97
+       19.999,
+       19.998,
+       20.0
       ],
       "paper": [
        1.868,
@@ -1173,15 +1176,15 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 1.634,
+      "bamboo": 0.488,
       "paper": 4.267,
       "folia": 1.812
      },
      "runs": {
       "bamboo": [
-       1.634,
-       1.248,
-       1.993
+       0.475,
+       0.52,
+       0.488
       ],
       "paper": [
        4.267,
@@ -1202,15 +1205,15 @@
      "unit": "ms",
      "better": "lower",
      "median": {
-      "bamboo": 158.927,
+      "bamboo": 58.207,
       "paper": 1114.319,
       "folia": 52.074
      },
      "runs": {
       "bamboo": [
-       147.379,
-       158.927,
-       221.157
+       60.144,
+       58.207,
+       55.935
       ],
       "paper": [
        1114.319,
@@ -1231,15 +1234,15 @@
    "bots_cpu": {
     "unit": "% of one core",
     "median": {
-     "bamboo": 20.897,
+     "bamboo": 23.611,
      "paper": 24.601,
      "folia": 24.011
     },
     "runs": {
      "bamboo": [
-      22.652,
-      19.741,
-      20.897
+      23.611,
+      23.431,
+      23.613
      ],
      "paper": [
       23.226,
@@ -1254,10 +1257,11 @@
     }
    },
    "rejected_runs": {
-    "bamboo": 10,
+    "bamboo": 0,
     "paper": 6,
     "folia": 7
-   }
+   },
+   "bamboo_commit": "516c3d2bd"
   },
   {
    "id": "entities-1000",
