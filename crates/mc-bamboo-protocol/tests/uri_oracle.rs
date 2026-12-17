@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -55,17 +55,34 @@ fn official(cases: &[String]) -> Vec<bool> {
         .spawn()
         .expect("java");
     let mut stdin = child.stdin.take().expect("stdin");
-    for uri in cases {
-        writeln!(stdin, "{}", base64(uri.as_bytes())).expect("write");
-    }
-    drop(stdin);
-    let stdout = child.stdout.take().expect("stdout");
-    let answers: Vec<bool> = BufReader::new(stdout)
+    // Java answers each request immediately. Drain both output pipes while
+    // sending the cases, even on systems with very small pipe buffers.
+    let output = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> std::io::Result<()> {
+            for uri in cases {
+                writeln!(stdin, "{}", base64(uri.as_bytes()))?;
+            }
+            Ok(())
+        });
+        let output = child.wait_with_output().expect("wait");
+        assert!(
+            output.status.success(),
+            "java exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        writer.join().expect("URI writer").expect("write");
+        output
+    });
+    let answers: Vec<bool> = std::str::from_utf8(&output.stdout)
+        .expect("oracle output")
         .lines()
-        .map(|line| line.expect("line") == "1")
+        .map(|line| match line {
+            "1" => true,
+            "0" => false,
+            _ => panic!("unexpected oracle answer: {line:?}"),
+        })
         .collect();
-    let status = child.wait().expect("wait");
-    assert!(status.success(), "java exited {status}");
     assert_eq!(answers.len(), cases.len());
     answers
 }
