@@ -364,9 +364,11 @@ mod slot_tests {
     #[test]
     fn batch_commit_never_opens_loot_or_partially_writes_a_chest() {
         let mut server = Harness::new(2);
+        let _client = server.join_and_settle("Shopper");
         let r = server.region();
         let pos = BlockPos::new(8, -60, 8);
-        r.chunks.set_block(pos, blocks::CHEST);
+        assert!(r.chunks.is_loaded(pos.chunk()));
+        assert!(r.chunks.set_block(pos, blocks::CHEST));
         let target = abi::DataTarget::block_entity(r.dim.index() as u64, position(pos));
         let commit = |r: &mut Region, edits: &[SlotChange]| {
             Call {
