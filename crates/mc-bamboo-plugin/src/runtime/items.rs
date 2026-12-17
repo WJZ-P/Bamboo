@@ -468,3 +468,96 @@ pub(crate) unsafe extern "C" fn persistent_keys(
     });
     unsafe { bytes_out(out, result.as_deref().map_err(|e| *e)) }
 }
+
+impl ItemCopies {
+    fn stack(&self, handle: Handle, empty: &ItemStack) -> Result<ItemStack> {
+        if handle == 0 {
+            return Ok(empty.clone());
+        }
+        self.0.get(&handle).cloned().ok_or(Status::NO_CONTEXT)
+    }
+
+    fn edits(&self, edits: &[abi::SlotEdit]) -> Result<Vec<super::SlotChange>> {
+        let mut used = 0_u64;
+        let empty = ItemStack::empty();
+        edits
+            .iter()
+            .map(|edit| {
+                if !(0..=40).contains(&edit.slot) || used & (1 << edit.slot) != 0 {
+                    return Err(Status::INVALID);
+                }
+                used |= 1 << edit.slot;
+                let replacement = self.stack(edit.replacement, &empty)?;
+                valid_item(&replacement)?;
+                if replacement.count > replacement.max_stack_size() {
+                    return Err(Status::INVALID);
+                }
+                Ok(super::SlotChange {
+                    slot: edit.slot,
+                    expected: self.stack(edit.expected, &empty)?,
+                    replacement,
+                })
+            })
+            .collect()
+    }
+}
+pub(crate) unsafe extern "C" fn item_matches(
+    a: Handle,
+    b: Handle,
+    ignore_count: u8,
+    out: *mut u8,
+) -> Status {
+    if ignore_count > 1 {
+        return Status::INVALID;
+    }
+    let matches = access(|_, _, items| {
+        let empty = ItemStack::empty();
+        let mut a = items.stack(a, &empty)?;
+        let b = items.stack(b, &empty)?;
+        if ignore_count == 1 {
+            a.count = b.count;
+        }
+        Ok(u8::from(a == b && a.bundle_selected == b.bundle_selected))
+    });
+    unsafe { output(out, matches) }
+}
+pub(crate) unsafe extern "C" fn commit_slots(
+    target: DataTarget,
+    edits: *const abi::SlotEdit,
+    count: u32,
+    conflict: *mut i32,
+) -> Status {
+    // Check the result buffer before the first possible side effect.
+    if conflict.is_null() || edits.is_null() || !(1..=41).contains(&count) {
+        return Status::INVALID;
+    }
+    let edits = unsafe { std::slice::from_raw_parts(edits, count as usize) };
+    let result = access(|_, ctx, items| ctx.commit_slots(target, &items.edits(edits)?));
+    unsafe { output(conflict, result) }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    #[test]
+    fn invalid_edits_fail_before_reaching_the_world() {
+        let _binding = mc_bamboo_data::world_data::bind_built_in();
+        let mut items = ItemCopies::default();
+        let handle = items.add(ItemStack::new(items::DIAMOND, 1)).unwrap();
+        let edit = abi::SlotEdit {
+            slot: 0,
+            expected: 0,
+            replacement: handle,
+        };
+        let batch = items.edits(&[edit]).unwrap();
+        assert!(batch[0].expected.is_empty());
+        assert_eq!(batch[0].replacement.item, items::DIAMOND);
+        assert_eq!(items.edits(&[edit, edit]).err(), Some(Status::INVALID));
+        assert_eq!(
+            ItemCopies::default().edits(&[edit]).err(),
+            Some(Status::NO_CONTEXT)
+        );
+        items.item(handle).unwrap().count = 65;
+        assert_eq!(items.edits(&[edit]).err(), Some(Status::INVALID));
+    }
+}

@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define BAMBOO_ABI_MAJOR ((uint16_t)1)
-#define BAMBOO_ABI_MINOR ((uint16_t)2)
+#define BAMBOO_ABI_MINOR ((uint16_t)3)
 typedef int32_t BambooStatus;
 #define BAMBOO_OK ((BambooStatus)0)
 #define BAMBOO_PANICKED ((BambooStatus)1)
@@ -657,6 +657,55 @@ typedef BambooStatus (*BambooEventAmountFn)(int32_t * out);
 typedef BambooStatus (*BambooSetEventAmountFn)(int32_t value);
 typedef BambooStatus (*BambooEventItemsFn)(BambooItem * out, uint32_t capacity, uint32_t * count);
 typedef BambooStatus (*BambooSetEventItemsFn)(const BambooItem * items, uint32_t count);
+#define BAMBOO_REGISTRY_ITEM ((uint8_t)1)
+#define BAMBOO_REGISTRY_BLOCK ((uint8_t)2)
+#define BAMBOO_REGISTRY_ENTITY_TYPE ((uint8_t)3)
+#define BAMBOO_REGISTRY_EFFECT ((uint8_t)4)
+#define BAMBOO_REGISTRY_SOUND ((uint8_t)5)
+#define BAMBOO_REGISTRY_BIOME ((uint8_t)6)
+#define BAMBOO_CONTEXT_GLOBAL ((uint8_t)1)
+#define BAMBOO_CONTEXT_ISLAND ((uint8_t)2)
+#define BAMBOO_CONTEXT_WORLD ((uint8_t)3)
+#define BAMBOO_CONTEXT_SUBJECT ((uint8_t)4)
+#define BAMBOO_CONTEXT_ENTITY ((uint8_t)5)
+#define BAMBOO_CONTEXT_BLOCKS ((uint8_t)6)
+#define BAMBOO_CONTEXT_PLACING ((uint8_t)7)
+typedef struct BambooArea {
+    BambooHandle dimension;
+    BambooBlockPos min;
+    BambooBlockPos max;
+} BambooArea;
+typedef struct BambooSlotEdit {
+    BambooHandle expected;
+    BambooHandle replacement;
+    int32_t slot;
+} BambooSlotEdit;
+typedef BambooStatus (*BambooContextKindFn)(uint8_t * out);
+typedef BambooStatus (*BambooOwnsChunkFn)(BambooHandle dimension, int32_t x, int32_t z, uint8_t * out);
+typedef BambooStatus (*BambooPlayersInFn)(BambooArea area, BambooHandle * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooRegistryIdFn)(uint8_t kind, BambooStr key, int32_t * out);
+typedef BambooStatus (*BambooRegistryKeyFn)(uint8_t kind, int32_t id, BambooTextBuffer * out);
+typedef BambooStatus (*BambooInTagFn)(uint8_t kind, int32_t id, BambooStr tag, uint8_t * out);
+typedef BambooStatus (*BambooParseStateFn)(BambooStr input, BambooHandle * out);
+typedef BambooStatus (*BambooFormatStateFn)(BambooHandle state, BambooTextBuffer * out);
+typedef BambooStatus (*BambooSnapshotBlocksFn)(BambooArea area, BambooHandle * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooItemMatchesFn)(BambooHandle a, BambooHandle b, uint8_t ignore_count, uint8_t * out);
+typedef BambooStatus (*BambooCommitSlotsFn)(BambooDataTarget target, const BambooSlotEdit * edits, uint32_t count, int32_t * conflict);
+#define BAMBOO_TASK_GLOBAL ((uint8_t)1)
+#define BAMBOO_TASK_CHUNK ((uint8_t)2)
+#define BAMBOO_TASK_PLAYER ((uint8_t)3)
+#define BAMBOO_TASK_ENTITY ((uint8_t)4)
+typedef struct BambooTaskPlan {
+    BambooHandle dimension;
+    BambooUuid uuid;
+    int32_t chunk_x;
+    int32_t chunk_z;
+    uint32_t delay;
+    uint32_t period;
+    uint8_t kind;
+} BambooTaskPlan;
+typedef BambooStatus (*BambooScheduleFn)(BambooTaskPlan plan, BambooTask task, BambooHandle * out);
+typedef BambooStatus (*BambooCancelTaskFn)(BambooHandle id, uint8_t * cancelled);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -760,6 +809,19 @@ typedef struct BambooHostTable {
     BambooSetEventAmountFn set_event_amount;
     BambooEventItemsFn event_items;
     BambooSetEventItemsFn set_event_items;
+    BambooContextKindFn context_kind;
+    BambooOwnsChunkFn owns_chunk;
+    BambooPlayersInFn players_in;
+    BambooRegistryIdFn registry_id;
+    BambooRegistryKeyFn registry_key;
+    BambooInTagFn in_tag;
+    BambooParseStateFn parse_state;
+    BambooFormatStateFn format_state;
+    BambooSnapshotBlocksFn snapshot_blocks;
+    BambooItemMatchesFn item_matches;
+    BambooCommitSlotsFn commit_slots;
+    BambooScheduleFn schedule;
+    BambooCancelTaskFn cancel_task;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

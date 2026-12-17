@@ -174,7 +174,7 @@ fn codec_status(error: CellError) -> Status {
     }
 }
 
-fn owns_chunk(region: &Region, pos: ChunkPos, whole: bool) -> bool {
+pub(super) fn owns_chunk(region: &Region, pos: ChunkPos, whole: bool) -> bool {
     region.chunks.is_loaded(pos)
         && (whole
             || region
@@ -277,5 +277,128 @@ impl Container {
         written.ok_or(Status::REFUSED)?;
         block_entity_cell::set_changed(region, pos);
         Ok(())
+    }
+}
+
+impl Call<'_, '_> {
+    /// Only ordinary storage slots can be written without invoking gameplay
+    /// between edits. Resolve every conflict before even creating an empty chest.
+    pub(super) fn compare_and_set(
+        &mut self,
+        target: abi::DataTarget,
+        edits: &[mc_bamboo_plugin::SlotChange],
+    ) -> Result<i32, Status> {
+        fn conflict(current: &ItemStack, expected: &ItemStack) -> bool {
+            current != expected || current.bundle_selected != expected.bundle_selected
+        }
+        match target.kind {
+            abi::DATA_PLAYER => {
+                let (region, id) = self.owned_region(target.owner)?;
+                let p = region.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
+                let slots = edits
+                    .iter()
+                    .map(|e| {
+                        if !(0..36).contains(&e.slot) {
+                            return Err(Status::INVALID);
+                        }
+                        inventory_index(e.slot)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (&slot, e) in slots.iter().zip(edits) {
+                    if conflict(&p.inventory.slots[slot], &e.expected) {
+                        return Ok(e.slot);
+                    }
+                }
+                for (&slot, e) in slots.iter().zip(edits) {
+                    p.inventory.slots[slot] = e.replacement.clone();
+                }
+                for slot in slots {
+                    crate::inventory::send_slot(p, &mut region.links, slot);
+                }
+            }
+            abi::DATA_BLOCK_ENTITY => {
+                let (r, pos) = self.world_cell(target.owner, target.pos)?;
+                let kind = kind_at(r, pos).ok_or(Status::NOT_FOUND)?;
+                if !matches!(kind, ContainerKind::Chest | ContainerKind::Barrel) {
+                    return Err(Status::REFUSED);
+                }
+                let entry = r.containers.get(&pos);
+                if entry.is_some_and(|c| {
+                    c.loot_table.is_some() || c.kind != kind || c.slots.len() != kind.slots()
+                }) {
+                    return Err(Status::REFUSED);
+                }
+                if edits.iter().any(|e| {
+                    e.slot < 0
+                        || e.slot as usize >= kind.slots()
+                        || e.replacement.count > mc_bamboo_blocks::container::CONTAINER_STACK_LIMIT
+                }) {
+                    return Err(Status::INVALID);
+                }
+                let empty = ItemStack::empty();
+                for e in edits {
+                    let old = entry.map_or(&empty, |c| &c.slots[e.slot as usize]);
+                    if conflict(old, &e.expected) {
+                        return Ok(e.slot);
+                    }
+                }
+                let chest = crate::container::entry_at(r, pos, kind);
+                for e in edits {
+                    chest.slots[e.slot as usize] = e.replacement.clone();
+                }
+                block_entity_cell::set_changed(r, pos);
+            }
+            _ => return Err(Status::INVALID),
+        }
+        Ok(-1)
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use crate::world::tests::Harness;
+    use mc_bamboo_data::{blocks, items};
+    use mc_bamboo_plugin::SlotChange;
+
+    #[test]
+    fn batch_commit_never_opens_loot_or_partially_writes_a_chest() {
+        let mut server = Harness::new(2);
+        let r = server.region();
+        let pos = BlockPos::new(8, -60, 8);
+        r.chunks.set_block(pos, blocks::CHEST);
+        let target = abi::DataTarget::block_entity(r.dim.index() as u64, position(pos));
+        let commit = |r: &mut Region, edits: &[SlotChange]| {
+            Call {
+                local: None,
+                access: Access::Island(r),
+                now: 0,
+                chat: None,
+                effects: Vec::new(),
+            }
+            .compare_and_set(target, edits)
+        };
+        let mut edits = [0, 26].map(|slot| SlotChange {
+            slot,
+            expected: ItemStack::empty(),
+            replacement: ItemStack::new(items::DIAMOND, 3),
+        });
+        let entry = crate::container::entry_at(r, pos, ContainerKind::Chest);
+        entry.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
+        assert_eq!(commit(r, &edits), Err(Status::REFUSED));
+        let entry = crate::container::entry_at(r, pos, ContainerKind::Chest);
+        assert_eq!(
+            entry.loot_table.take().as_deref(),
+            Some("minecraft:chests/simple_dungeon")
+        );
+        entry.slots[26] = ItemStack::new(items::DIAMOND, 1);
+        assert_eq!(commit(r, &edits), Ok(26));
+        assert!(r.containers.get(&pos).unwrap().slots[0].is_empty());
+        edits[1].expected = ItemStack::new(items::DIAMOND, 1);
+        assert_eq!(commit(r, &edits), Ok(-1));
+        let chest = r.containers.get(&pos).unwrap();
+        assert_eq!(chest.slots[0].count, 3);
+        assert_eq!(chest.slots[26].count, 3);
+        assert_eq!(commit(r, &edits), Ok(0));
     }
 }

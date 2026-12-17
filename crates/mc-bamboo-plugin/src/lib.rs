@@ -21,7 +21,7 @@ mod permissions;
 pub use dev::{DEV_STATE_DIR, DEV_STATE_MARKER};
 pub use permissions::valid_permission_key;
 pub use runtime::TicketChange;
-pub use runtime::{Command, Context, Event, Lease, Scheduled, Target};
+pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target};
 
 pub use mc_bamboo_plugin_abi as abi;
 use std::{
@@ -63,6 +63,7 @@ pub struct Plugin {
     disabled: AtomicBool,
     /// 第一次出错的回调和状态码，只在出错时分配。 / First failure, allocated only on error.
     failure: OnceLock<String>,
+    timers: runtime::timers::Timers,
     next_ticket: std::sync::atomic::AtomicU64,
     slots: [Slot; runtime::CALLBACK_COUNT],
     abi_minor: u16,
@@ -485,6 +486,19 @@ static HOST: abi::HostTable = abi::HostTable {
     set_event_amount: Some(runtime::set_event_amount),
     event_items: Some(runtime::event_items),
     set_event_items: Some(runtime::set_event_items),
+    context_kind: Some(runtime::queries::context_kind),
+    owns_chunk: Some(runtime::queries::owns_chunk),
+    players_in: Some(runtime::queries::players_in),
+    registry_id: Some(runtime::queries::registry_id),
+    registry_key: Some(runtime::queries::registry_key),
+    in_tag: Some(runtime::queries::in_tag),
+    parse_state: Some(runtime::queries::parse_state),
+    format_state: Some(runtime::queries::format_state),
+    snapshot_blocks: Some(runtime::queries::snapshot_blocks),
+    item_matches: Some(runtime::items::item_matches),
+    commit_slots: Some(runtime::items::commit_slots),
+    schedule: Some(runtime::timers::schedule),
+    cancel_task: Some(runtime::timers::cancel),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
@@ -595,6 +609,7 @@ impl Loader {
             logs: logging::LogSites::for_id(id),
             disabled: AtomicBool::new(false),
             failure: OnceLock::new(),
+            timers: Default::default(),
             next_ticket: std::sync::atomic::AtomicU64::new(0),
             slots: std::array::from_fn(|_| Slot::default()),
             abi_minor: minor,

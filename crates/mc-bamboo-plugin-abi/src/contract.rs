@@ -3,7 +3,7 @@ macro_rules! records {
         number!(/// ABI 主版本 / ABI major version.
             ABI_MAJOR: u16 = 1);
         number!(/// 所需的最低宿主小版本 / Minimum host minor version.
-            ABI_MINOR: u16 = 2);
+            ABI_MINOR: u16 = 3);
         status!(OK = 0, PANICKED = 1, NO_CONTEXT = 2, NOT_OWNED = 3, NOT_FOUND = 4, INVALID = 5, TOO_OLD = 6, UNAVAILABLE = 7, REFUSED = 8);
         alias!(/// 本次运行有效的对象或注册项 / Object or registry handle for this run.
             Handle = u64);
@@ -1224,6 +1224,88 @@ macro_rules! records {
         callback!(/// 替换当前物品列表，长度不得增加，只允许有效的非空气物品，数量 1–99。
             /// Replace the current list without growing it. Use valid non-air ids and counts of 1–99.
             SetEventItemsFn(items: *const Item, count: u32) -> Status);
+        number!(/// REGISTRY ITEM.
+            REGISTRY_ITEM: u8 = 1);
+        number!(/// REGISTRY BLOCK.
+            REGISTRY_BLOCK: u8 = 2);
+        number!(/// REGISTRY ENTITY_TYPE.
+            REGISTRY_ENTITY_TYPE: u8 = 3);
+        number!(/// REGISTRY EFFECT.
+            REGISTRY_EFFECT: u8 = 4);
+        number!(/// REGISTRY SOUND.
+            REGISTRY_SOUND: u8 = 5);
+        number!(/// REGISTRY BIOME.
+            REGISTRY_BIOME: u8 = 6);
+        number!(/// CONTEXT GLOBAL.
+            CONTEXT_GLOBAL: u8 = 1);
+        number!(/// CONTEXT ISLAND.
+            CONTEXT_ISLAND: u8 = 2);
+        number!(/// CONTEXT WORLD.
+            CONTEXT_WORLD: u8 = 3);
+        number!(/// CONTEXT SUBJECT.
+            CONTEXT_SUBJECT: u8 = 4);
+        number!(/// CONTEXT ENTITY.
+            CONTEXT_ENTITY: u8 = 5);
+        number!(/// CONTEXT BLOCKS.
+            CONTEXT_BLOCKS: u8 = 6);
+        number!(/// CONTEXT PLACING.
+            CONTEXT_PLACING: u8 = 7);
+        record!(/// 整数半开选区 / Integer box, inclusive min and exclusive max.
+            Area {
+                dimension: Handle,
+                min: BlockPos,
+                max: BlockPos,
+            });
+        record!(/// 物品副本句柄，0 表示空 / Stack copy handles, zero denotes empty.
+            SlotEdit {
+                expected: Handle,
+                replacement: Handle,
+                slot: i32,
+            });
+        callback!(/// 实际回调借用范围 / Current callback borrow kind.
+            ContextKindFn(out: *mut u8) -> Status);
+        callback!(/// 已加载且归当前回调管理 / Loaded and owned by this callback.
+            OwnsChunkFn(dimension: Handle, x: i32, z: i32, out: *mut u8) -> Status);
+        callback!(/// 区域内可见玩家，按编号排序 / Owned players inside the box in ID order.
+            PlayersInFn(area: Area, out: *mut Handle, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 注册名转编号 / Resolve a namespaced registry key.
+            RegistryIdFn(kind: u8, key: Str, out: *mut i32) -> Status);
+        callback!(/// 编号转完整注册名 / Get the namespaced registry key.
+            RegistryKeyFn(kind: u8, id: i32, out: *mut TextBuffer) -> Status);
+        callback!(/// 查询当前世界标签 / Test membership in the active world tag.
+            InTagFn(kind: u8, id: i32, tag: Str, out: *mut u8) -> Status);
+        callback!(/// 解析方块及属性 / Parse a block state with optional properties.
+            ParseStateFn(input: Str, out: *mut Handle) -> Status);
+        callback!(/// 输出规范方块状态 / Canonical full block state.
+            FormatStateFn(state: Handle, out: *mut TextBuffer) -> Status);
+        callback!(/// 按 y,z,x 读取，缺格为 UINT64_MAX / Read y,z,x order with UINT64_MAX for missing cells.
+            SnapshotBlocksFn(area: Area, out: *mut Handle, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 比较回调内物品副本 / Compare callback-owned stacks.
+            ItemMatchesFn(a: Handle, b: Handle, ignore_count: u8, out: *mut u8) -> Status);
+        callback!(/// 原子提交，成功写 -1，冲突写槽号 / Atomic batch, -1 on success or the conflicting slot.
+            CommitSlotsFn(target: DataTarget, edits: *const SlotEdit, count: u32, conflict: *mut i32) -> Status);
+        number!(/// 主控 / Global.
+            TASK_GLOBAL: u8 = 1);
+        number!(/// 区块 / Chunk.
+            TASK_CHUNK: u8 = 2);
+        number!(/// 玩家 UUID / Player UUID.
+            TASK_PLAYER: u8 = 3);
+        number!(/// 实体 UUID / Entity UUID.
+            TASK_ENTITY: u8 = 4);
+        record!(/// 延迟至少一刻，周期 0 表示单次 / Minimum delay one tick, zero period means once.
+            TaskPlan {
+                dimension: Handle,
+                uuid: Uuid,
+                chunk_x: i32,
+                chunk_z: i32,
+                delay: u32,
+                period: u32,
+                kind: u8,
+            });
+        callback!(/// 返回本插件的任务编号 / Return a plugin-owned task ID.
+            ScheduleFn(plan: TaskPlan, task: Task, out: *mut Handle) -> Status);
+        callback!(/// 取消未来执行，不打断当前回调 / Stop future calls without interrupting a running callback.
+            CancelTaskFn(id: Handle, cancelled: *mut u8) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1430,6 +1512,32 @@ macro_rules! records {
                 event_items: Option<EventItemsFn>,
                 /// 替换当前事件的物品列表 / Replace the current event's item list.
                 set_event_items: Option<SetEventItemsFn>,
+                /// 实际回调借用范围 / Current callback borrow kind.
+                context_kind: Option<ContextKindFn>,
+                /// 已加载且归当前回调管理 / Loaded and owned by this callback.
+                owns_chunk: Option<OwnsChunkFn>,
+                /// 区域内可见玩家，按编号排序 / Owned players inside the box in ID order.
+                players_in: Option<PlayersInFn>,
+                /// 注册名转编号 / Resolve a namespaced registry key.
+                registry_id: Option<RegistryIdFn>,
+                /// 编号转完整注册名 / Get the namespaced registry key.
+                registry_key: Option<RegistryKeyFn>,
+                /// 查询当前世界标签 / Test membership in the active world tag.
+                in_tag: Option<InTagFn>,
+                /// 解析方块及属性 / Parse a block state with optional properties.
+                parse_state: Option<ParseStateFn>,
+                /// 输出规范方块状态 / Canonical full block state.
+                format_state: Option<FormatStateFn>,
+                /// 按 y,z,x 读取，缺格为 UINT64_MAX / Read y,z,x order with UINT64_MAX for missing cells.
+                snapshot_blocks: Option<SnapshotBlocksFn>,
+                /// 比较回调内物品副本 / Compare callback-owned stacks.
+                item_matches: Option<ItemMatchesFn>,
+                /// 原子提交，成功写 -1，冲突写槽号 / Atomic batch, -1 on success or the conflicting slot.
+                commit_slots: Option<CommitSlotsFn>,
+                /// 可取消的单次或重复任务 / Cancellable one-shot or repeating task.
+                schedule: Option<ScheduleFn>,
+                /// 取消自己的任务 / Cancel an owned task.
+                cancel_task: Option<CancelTaskFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

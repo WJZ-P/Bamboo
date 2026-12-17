@@ -57,6 +57,7 @@ pub enum Target {
 /// 等待主控编号或派出的任务。 / Submitted task awaiting numbering or dispatch.
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
+    timer: Handle,
     /// 插件装载序 / Plugin index.
     pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
@@ -95,8 +96,43 @@ impl TicketChange {
     }
 }
 
+/// 同一次提交内的完整物品。 / Resolved stacks for a single atomic commit.
+pub struct SlotChange {
+    /// 目标槽号。 / Target slot.
+    pub slot: i32,
+    /// 期望的原值。 / Expected previous stack.
+    pub expected: mc_bamboo_protocol::item::ItemStack,
+    /// 成功时的新值。 / Replacement on success.
+    pub replacement: mc_bamboo_protocol::item::ItemStack,
+}
+
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// 当前借用的资源类别。 / Actual borrow kind.
+    fn context_kind(&self) -> Result<u8, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 只读归属检查。 / Check ownership without loading.
+    fn owns_chunk(&mut self, _: Handle, _: i32, _: i32) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 已持有的选区内玩家。 / Owned players in a bounded box.
+    fn players_in(&mut self, _: abi::Area) -> Result<Vec<Handle>, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 解析完整方块状态。 / Parse block state properties.
+    fn parse_state(&self, _: &str) -> Result<Handle, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 方块及全部属性。 / Canonical state name.
+    fn format_state(&self, _: Handle) -> Result<String, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 比较全部前值后一次写入。 / Compare all slots before applying any edit.
+    fn commit_slots(&mut self, _: abi::DataTarget, _: &[SlotChange]) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+
     /// 查询在线玩家的权限。 / Check a player's permission.
     fn has_permission(&self, _: Handle, _: &str) -> Result<bool, Status> {
         Err(Status::UNAVAILABLE)
@@ -473,6 +509,8 @@ pub trait Context {
 impl Context for () {}
 
 pub(super) mod items;
+pub(super) mod queries;
+pub(super) mod timers;
 
 struct Active<'a> {
     hooks: &'a HookTable,
@@ -1090,21 +1128,44 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) {
+        let Some(plugin) = self.frozen.plugins.get(task.plugin) else {
+            return;
+        };
+        let period = if task.timer == 0 {
+            0
+        } else {
+            let Some(period) = plugin.timers.begin(task.timer, retired) else {
+                return;
+            };
+            period
+        };
         let call = if retired {
             task.task.retired
         } else {
             task.task.call
         };
-        if let Some(call) = call
-            && task.plugin < self.frozen.plugins.len()
-        {
-            self.callback(
-                task.plugin,
-                if retired { RETIRED } else { TASK },
-                ctx,
-                lease,
-                || unsafe { call(player, task.task.user) },
-            );
+        let Some(call) = call else { return };
+        let result = self.callback(
+            task.plugin,
+            if retired { RETIRED } else { TASK },
+            ctx,
+            lease,
+            || unsafe { call(player, task.task.user) },
+        );
+        if period != 0 {
+            let valid = result == Status::OK
+                && !plugin.disabled()
+                && !lease.is_some_and(Lease::revoked)
+                && ctx.tick().checked_add(i64::from(period)).is_some();
+            if !valid
+                || !plugin.timers.pending(task.timer)
+                || ctx.schedule(Scheduled {
+                    delay: period,
+                    ..task
+                }) != Status::OK
+            {
+                plugin.timers.remove(task.timer);
+            }
         }
     }
     pub(super) fn lifecycle_context(
@@ -1434,6 +1495,7 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
             return Status::INVALID;
         }
         let pending = Scheduled {
+            timer: 0,
             plugin: f.index,
             target,
             delay: delay.max(1),
@@ -1643,6 +1705,7 @@ pub(super) extern "C" fn request_teleport(
             yaw,
             pitch,
             Scheduled {
+                timer: 0,
                 plugin,
                 target: Target::Arrival(uuid, player),
                 delay: 1,

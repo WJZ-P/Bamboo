@@ -272,3 +272,49 @@ impl ItemCopy {
         self.set_component(api, "damage", &Tag::Int(damage))
     }
 }
+
+/// One compare-and-set operation. None denotes an empty slot.
+#[derive(Clone, Copy)]
+pub struct SlotEdit {
+    /// Player inventory 0–35 or a chest/barrel half 0–26.
+    pub slot: i32,
+    /// Exact prior stack, including count and components.
+    pub expected: Option<ItemCopy>,
+    /// Complete new stack.
+    pub replacement: Option<ItemCopy>,
+}
+
+impl Api {
+    /// Compare complete stack copies, optionally ignoring count.
+    pub fn item_matches(
+        self,
+        a: ItemCopy,
+        b: ItemCopy,
+        ignore_count: bool,
+    ) -> Result<bool, Status> {
+        let f = self.0.item_matches.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(a.0, b.0, ignore_count.into(), out) }).map(|v| v != 0)
+    }
+    /// Commit all edits together. None means committed. Some(slot) means
+    /// that slot conflicted and no slot was changed.
+    pub fn commit_slots(
+        self,
+        target: abi::DataTarget,
+        edits: &[SlotEdit],
+    ) -> Result<Option<i32>, Status> {
+        if !(1..=41).contains(&edits.len()) {
+            return Err(Status::INVALID);
+        }
+        let f = self.0.commit_slots.ok_or(Status::TOO_OLD)?;
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|e| abi::SlotEdit {
+                slot: e.slot,
+                expected: e.expected.map_or(0, |i| i.0),
+                replacement: e.replacement.map_or(0, |i| i.0),
+            })
+            .collect();
+        read(|out| unsafe { f(target, edits.as_ptr(), edits.len() as u32, out) })
+            .map(|slot| (slot >= 0).then_some(slot))
+    }
+}

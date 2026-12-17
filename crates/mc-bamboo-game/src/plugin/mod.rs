@@ -246,6 +246,7 @@ pub(crate) fn with_world(
 pub(crate) mod context;
 mod entity_api;
 mod island_state;
+mod queries;
 pub(crate) mod suggestions;
 mod world_api;
 pub(crate) mod world_events;

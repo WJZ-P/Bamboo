@@ -1701,3 +1701,83 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         cancelled: header.flags & abi::CANCELLED != 0,
     })
 }
+
+impl Api {
+    /// The current CONTEXT_* resource scope. Query again in each callback.
+    pub fn context_kind(self) -> Result<u8, Status> {
+        let f = self.0.context_kind.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(out) })
+    }
+    /// Check loaded chunk ownership without loading it.
+    pub fn owns_chunk(self, dim: Handle, x: i32, z: i32) -> Result<bool, Status> {
+        let f = self.0.owns_chunk.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(dim, x, z, out) }).map(|v| v != 0)
+    }
+    /// Resolve a qualified key in a REGISTRY_* table.
+    pub fn registry_id(self, kind: u8, key: &str) -> Result<i32, Status> {
+        let f = self.0.registry_id.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(kind, abi::Str::borrowed(key), out) })
+    }
+    /// Reverse registry lookup, returning the namespace as well.
+    pub fn registry_key(self, kind: u8, id: i32) -> Result<String, Status> {
+        let f = self.0.registry_key.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(kind, id, out) })
+    }
+    /// Test a registry ID against a qualified tag in the active world.
+    pub fn in_tag(self, kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
+        let f = self.0.in_tag.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(kind, id, abi::Str::borrowed(tag), out) }).map(|v| v != 0)
+    }
+    /// Parse a full block state. Missing properties retain their defaults.
+    pub fn parse_state(self, input: &str) -> Result<Handle, Status> {
+        let f = self.0.parse_state.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(abi::Str::borrowed(input), out) })
+    }
+    /// Canonical state name with all properties.
+    pub fn format_state(self, state: Handle) -> Result<String, Status> {
+        let f = self.0.format_state.ok_or(Status::TOO_OLD)?;
+        name(|out| unsafe { f(state, out) })
+    }
+    /// Up to 256 players in a fully owned half-open box, sorted by handle.
+    pub fn players_in(self, area: abi::Area) -> Result<Vec<Handle>, Status> {
+        let f = self.0.players_in.ok_or(Status::TOO_OLD)?;
+        query_handles(256, |out, n, count| unsafe { f(area, out, n, count) })
+    }
+    /// Owned copy in y,z,x order (x fastest). None means unavailable, never air.
+    pub fn snapshot_blocks(self, area: abi::Area) -> Result<Vec<Option<Handle>>, Status> {
+        let f = self.0.snapshot_blocks.ok_or(Status::TOO_OLD)?;
+        Ok(
+            query_handles(4096, |out, n, count| unsafe { f(area, out, n, count) })?
+                .into_iter()
+                .map(|v| (v != Handle::MAX).then_some(v))
+                .collect(),
+        )
+    }
+}
+fn query_handles(
+    limit: u32,
+    f: impl FnOnce(*mut Handle, u32, *mut u32) -> Status,
+) -> Result<Vec<Handle>, Status> {
+    let mut out = vec![0; limit as usize];
+    let mut n = 0;
+    result(f(out.as_mut_ptr(), limit, &mut n))?;
+    if n > limit {
+        return Err(Status::INVALID);
+    }
+    out.truncate(n as usize);
+    Ok(out)
+}
+
+impl Api {
+    /// Run once (period 0) or repeat after the last invocation, resolving the
+    /// target at every delivery. A retired callback terminates the sequence.
+    pub fn schedule(self, plan: abi::TaskPlan, user: u64) -> Result<Handle, Status> {
+        let f = self.0.schedule.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(plan, self.task(user), out) })
+    }
+    /// Prevent future calls. A running callback is allowed to finish.
+    pub fn cancel_task(self, id: Handle) -> Result<bool, Status> {
+        let f = self.0.cancel_task.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(id, out) }).map(|v| v != 0)
+    }
+}

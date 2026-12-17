@@ -1,0 +1,125 @@
+//! 只在插件请求时构建查询结果。 / Materialize views only on demand.
+use super::*;
+use mc_bamboo_core::ChunkPos;
+use mc_bamboo_worldgen::feature::state::with_property;
+
+pub(super) fn parse(input: &str) -> Result<Handle, Status> {
+    let (name, properties) = match input.split_once('[') {
+        Some((name, tail)) => (name, Some(tail.strip_suffix(']').ok_or(Status::INVALID)?)),
+        None => (input, None),
+    };
+    if name.is_empty() || name.contains(['{', '}', ']']) {
+        return Err(Status::INVALID);
+    }
+    let block = mc_bamboo_data::block_by_name(name).ok_or(Status::NOT_FOUND)?;
+    let mut state = block.default_state;
+    if let Some(properties) = properties {
+        let mut seen = std::collections::BTreeSet::new();
+        for pair in properties.split(',') {
+            let (key, value) = pair.split_once('=').ok_or(Status::INVALID)?;
+            if !seen.insert(key) {
+                return Err(Status::INVALID);
+            }
+            state = with_property(state, key, value).ok_or(Status::INVALID)?;
+        }
+    }
+    Ok(state.into())
+}
+
+pub(super) fn format(state: Handle) -> Result<String, Status> {
+    use std::fmt::Write;
+    let state = u32::try_from(state).map_err(|_| Status::NOT_FOUND)?;
+    let block = mc_bamboo_data::block_of_state(state).ok_or(Status::NOT_FOUND)?;
+    let mut out = block.name.to_owned();
+    if !block.properties.is_empty() {
+        let mut index = (state - block.first_state) as usize;
+        let mut values = Vec::with_capacity(block.properties.len());
+        for property in block.properties.iter().rev() {
+            values.push(property.values[index % property.values.len()]);
+            index /= property.values.len();
+        }
+        out.push('[');
+        for (p, value) in block.properties.iter().zip(values.into_iter().rev()) {
+            if !out.ends_with('[') {
+                out.push(',');
+            }
+            let _ = write!(out, "{}={}", p.name, value);
+        }
+        out.push(']');
+    }
+    Ok(out)
+}
+
+impl Call<'_, '_> {
+    pub(super) fn nearby_players(&mut self, area: abi::Area) -> Result<Vec<Handle>, Status> {
+        let (lo, hi) = (area.min, area.max);
+        let whole = matches!(self.access, Access::World(_));
+        let region = self.dimension_region(area.dimension)?;
+        // A negative answer is meaningful only if the entire area is owned.
+        for x in (lo.x >> 4)..=((hi.x - 1) >> 4) {
+            for z in (lo.z >> 4)..=((hi.z - 1) >> 4) {
+                if !world_api::owns_chunk(region, ChunkPos::new(x, z), whole) {
+                    return Err(Status::NOT_OWNED);
+                }
+            }
+        }
+        let center = |a: i32, b: i32| f64::from(a + b) * 0.5;
+        let radius = f64::from((hi.x - lo.x).max(hi.z - lo.z)) * 0.5;
+        let contains = |a: i32, b: i32, v: f64| f64::from(a) <= v && v < f64::from(b);
+        let owner = region.plugins.as_ref().and_then(|p| p.owner.as_ref());
+        let mut found = Vec::new();
+        for (n, id) in region
+            .player_grid
+            .near(center(lo.x, hi.x), center(lo.z, hi.z), radius)
+            .enumerate()
+        {
+            if n >= 4096 {
+                return Err(Status::REFUSED);
+            }
+            if !whole && owner.is_some_and(|o| !o.players.contains(&id)) {
+                continue;
+            }
+            let Some(p) = region.players.get(&id) else {
+                continue;
+            };
+            let at = p.position();
+            if contains(lo.x, hi.x, at.x)
+                && contains(lo.y, hi.y, at.y)
+                && contains(lo.z, hi.z, at.z)
+            {
+                if found.len() == 256 {
+                    return Err(Status::REFUSED);
+                }
+                found.push(handle(id));
+            }
+        }
+        found.sort_unstable();
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_states_have_canonical_round_trips() {
+        for (i, block) in mc_bamboo_data::blocks::BLOCKS.iter().enumerate() {
+            assert_eq!(parse(block.name), Ok(block.default_state.into()));
+            for state in block.first_state..block.first_state + mc_bamboo_data::state_count(i) {
+                let name = format(state.into()).unwrap();
+                assert_eq!(parse(&name), Ok(state.into()), "{name}");
+            }
+        }
+        assert_eq!(format(u64::MAX), Err(Status::NOT_FOUND));
+        for input in [
+            "minecraft:oak_log[axis=x,axis=z]",
+            "minecraft:oak_log[axis=north]",
+            "minecraft:stone[]",
+            "minecraft:stone{}",
+            "minecraft:stone[foo=1]",
+            "minecraft:oak_log[axis=y] trailing",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+}

@@ -1027,6 +1027,51 @@ impl Context for Call<'_, '_> {
         }
         Status::OK
     }
+    fn context_kind(&self) -> Result<u8, Status> {
+        Ok(match &self.access {
+            Access::Island(_) => abi::CONTEXT_ISLAND,
+            Access::World(_) => abi::CONTEXT_WORLD,
+            Access::Entity(_) => abi::CONTEXT_ENTITY,
+            Access::Subject(..) => abi::CONTEXT_SUBJECT,
+            Access::Placing(..) => abi::CONTEXT_PLACING,
+            Access::Blocks(_) => abi::CONTEXT_BLOCKS,
+            Access::Global(_) => abi::CONTEXT_GLOBAL,
+        })
+    }
+    fn owns_chunk(&mut self, dim: Handle, x: i32, z: i32) -> Result<bool, Status> {
+        if x.unsigned_abs() > 1_875_000 || z.unsigned_abs() > 1_875_000 {
+            return Err(Status::INVALID);
+        }
+        let whole = matches!(self.access, Access::World(_));
+        if !whole && !matches!(self.access, Access::Island(_)) {
+            return Err(Status::UNAVAILABLE);
+        }
+        match self.dimension_region(dim) {
+            Ok(r) => Ok(world_api::owns_chunk(
+                r,
+                mc_bamboo_core::ChunkPos::new(x, z),
+                whole,
+            )),
+            Err(Status::NOT_OWNED) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    fn players_in(&mut self, area: abi::Area) -> Result<Vec<Handle>, Status> {
+        self.nearby_players(area)
+    }
+    fn parse_state(&self, input: &str) -> Result<Handle, Status> {
+        queries::parse(input)
+    }
+    fn format_state(&self, state: Handle) -> Result<String, Status> {
+        queries::format(state)
+    }
+    fn commit_slots(
+        &mut self,
+        target: abi::DataTarget,
+        edits: &[mc_bamboo_plugin::SlotChange],
+    ) -> Result<i32, Status> {
+        self.compare_and_set(target, edits)
+    }
     fn read_block(&self, dim: Handle, pos: abi::BlockPos) -> Result<Handle, Status> {
         let pos = checked_pos(pos)?;
         match &self.access {

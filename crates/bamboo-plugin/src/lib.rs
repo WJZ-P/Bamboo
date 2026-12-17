@@ -19,7 +19,7 @@ pub use command::{
 pub use context::{Api, BookPages, Entries, Event, EventData, ServerList, StatusPlayer};
 pub use island_local::IslandLocal;
 pub use mc_bamboo_plugin_abi as abi;
-pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, Tag};
+pub use persistent::{Compound, ItemCopy, PersistentKey, PersistentValue, SlotEdit, Tag};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
