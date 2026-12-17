@@ -26,7 +26,7 @@ mod wasi;
 /// 由契约生成的宿主侧绑定。 / Host bindings generated from the contract.
 #[allow(missing_docs, clippy::too_many_arguments)]
 pub(crate) mod wit {
-    wasmtime::component::bindgen!({ path: "../wit/1.2.0", world: "plugin" });
+    wasmtime::component::bindgen!({ path: "../wit/1.3.0", world: "plugin" });
 }
 
 use mc_bamboo_plugin_abi as abi;

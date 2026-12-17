@@ -101,6 +101,8 @@ impl Shared {
 #[derive(Default)]
 pub(crate) struct Tasks {
     entries: Vec<(u32, Option<u64>)>,
+    // Only for cancellable tasks. Never expose native IDs across guests.
+    timers: std::collections::BTreeMap<u64, (abi::Handle, bool)>,
     free: Vec<u16>,
     live: usize,
 }
@@ -115,15 +117,33 @@ impl Tasks {
         let slot = match self.free.pop() {
             Some(slot) => slot,
             None => {
+                if self.entries.len() > u16::MAX as usize {
+                    return None;
+                }
                 self.entries.push((0, None));
                 (self.entries.len() - 1) as u16
             }
         };
         let entry = &mut self.entries[usize::from(slot)];
-        entry.0 = entry.0.wrapping_add(1);
+        entry.0 = entry.0.checked_add(1)?;
         entry.1 = Some(user);
         self.live += 1;
         Some((u64::from(guest) << 48) | (u64::from(entry.0) << 16) | u64::from(slot))
+    }
+
+    pub(crate) fn bind(&mut self, token: u64, id: abi::Handle, repeating: bool) {
+        self.timers.insert(token, (id, repeating));
+    }
+
+    pub(crate) fn timer(&self, token: u64) -> Option<abi::Handle> {
+        self.timers.get(&token).map(|&(id, _)| id)
+    }
+
+    pub(crate) fn deliver(&mut self, token: u64, retired: bool) -> Option<u64> {
+        if !retired && self.timers.get(&token).is_some_and(|&(_, repeat)| repeat) {
+            return self.entries.get(usize::from(token as u16))?.1;
+        }
+        self.take(token)
     }
 
     /// 取走令牌对应的任务；过期或重复的令牌返回 `None`。
@@ -136,7 +156,10 @@ impl Tasks {
             return None;
         }
         let user = entry.1.take()?;
-        self.free.push(slot);
+        self.timers.remove(&token);
+        if entry.0 != u32::MAX {
+            self.free.push(slot);
+        }
         self.live -= 1;
         Some(user)
     }
@@ -241,6 +264,7 @@ pub(crate) struct State {
     pub suggest: Option<SuggestOut>,
     pub edits: Edits,
     pub meter: Meter,
+    pub queries_left: u16,
     pub limits: StoreLimits,
 }
 
@@ -252,6 +276,7 @@ impl State {
             suggest: None,
             edits: Edits::default(),
             meter: Meter::default(),
+            queries_left: 0,
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits::MEMORY_BYTES)
                 .table_elements(limits::TABLE_ELEMENTS)

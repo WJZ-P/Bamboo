@@ -80,5 +80,17 @@ fn drives_inputs_and_observes_the_owners_output() {
         // enable, one interaction, two chats with two listeners each, one command.
         assert_eq!(stats["calls"], 7, "{stats}");
         assert_eq!(stats["timeouts"], 0, "{stats}");
+        assert_eq!(world.inventory_slot(first, 1), None);
+        world.tick(12);
+        assert_eq!(
+            world.inventory_slot(first, 1),
+            Some(Item {
+                name: "minecraft:diamond",
+                count: 3
+            })
+        );
+        let stats = guest_stats(&world, "inspect");
+        assert_eq!(stats["state"], "enabled", "{stats}");
+        assert_eq!(stats["calls"], 10, "{stats}");
     }
 }

@@ -25,7 +25,7 @@ fn location(l: abi::Location) -> wit::Location {
         z: l.z,
     }
 }
-fn subject(s: abi::EntitySubject) -> wit::EntitySubject {
+pub(crate) fn subject(s: abi::EntitySubject) -> wit::EntitySubject {
     wit::EntitySubject {
         entity: s.entity,
         uuid: uuid(s.uuid),

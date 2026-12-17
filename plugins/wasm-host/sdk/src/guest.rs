@@ -61,7 +61,7 @@ impl Manifest {
             out
         }
         format!(
-            "id = {}\nversion = {}\nabi = \"1.2\"\ninstances = \"{}\"\nname = {}\ndescription = {}\n",
+            "id = {}\nversion = {}\nabi = \"1.3\"\ninstances = \"{}\"\nname = {}\ndescription = {}\n",
             quoted(self.id),
             quoted(self.version),
             if self.single { "single" } else { "pooled" },
@@ -282,7 +282,7 @@ mod tests {
             .single()
             .render();
         assert!(text.contains("id = \"demo\"\n"));
-        assert!(text.contains("abi = \"1.2\"\n"));
+        assert!(text.contains("abi = \"1.3\"\n"));
         assert!(text.contains("instances = \"single\"\n"));
         assert!(text.contains("name = \"A \\\"quoted\\\" name\"\n"));
     }

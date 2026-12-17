@@ -3,7 +3,7 @@
 把插件放在服务器目录的 `plugins/<id>/`，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
 从模板开始编写、测试、打包和安装插件，请参见[插件作者入门教程](plugin-guide.md)。
 
-当前稳定版本为 1.2。[1.3 接口提案](plugin-api-1.3-proposal.md)整理了插件作者的常见需求、区域线程约束和候选接口。提案中的签名与编号尚未发布。
+[1.3 开发版接口与示例](plugin-api-1.3.md)覆盖区域查询、完整方块状态、可取消任务和原子交易。[提案](plugin-api-1.3-proposal.md)另列尚未实现的能力。
 
 ## 变更说明
 
@@ -11,7 +11,7 @@
 
 ## 契约与生命周期
 
-当前 ABI 为 1.2。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。今后函数表从 1.2 的 `set_event_items` 之后追加。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 13 个入口，以 `cancel_task` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -1141,9 +1141,9 @@ plugins/wasm_host/
     greeter.toml                     # 可选，原文作为 load(config) 的参数
 ```
 
-契约是 WIT 包 `bamboo:plugin@1.2.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.2.0/plugin.wit`](../plugins/wasm-host/wit/1.2.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.2 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.3 以后的契约放进新的版本目录，1.2.0 目录不再改。
+契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.3 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
 
-首版不含登录前、服务器列表和 Play 插件消息三种事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、五种任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
+组件不含登录前、服务器列表和 Play 插件消息三种事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、普通和可取消任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
 
 ### 清单和生命周期
 
@@ -1152,7 +1152,7 @@ guest 导出 `manifest()`，返回一段 TOML：
 ```toml
 id = "greeter"          # 必须等于文件名，字符集和原生插件 ID 相同
 version = "1.0.0"
-abi = "1.2"             # 主版本必须是 1，次版本不高于宿主的 2
+abi = "1.3"             # 主版本必须是 1，次版本不高于宿主的 3
 instances = "pooled"    # 或 "single"，缺省是 pooled
 ```
 

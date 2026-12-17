@@ -12,7 +12,7 @@ cd "$(dirname "$0")"
 
 out=../../target/c-example
 mkdir -p "$out"
-wit-bindgen c ../../wit/1.2.0 --world plugin --out-dir "$out"
+wit-bindgen c ../../wit/1.3.0 --world plugin --out-dir "$out"
 python3 stubs.py "$out/plugin.h" "$out/stubs.c"
 "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip2 -mexec-model=reactor -O2 -Wall \
     -I "$out" -o "$out/chat_filter.wasm" \

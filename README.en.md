@@ -57,7 +57,7 @@ Distant mobs think less often, entity pushing is capped at 8, chunk generation t
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>Native + WASM plugins</b><br />
-A frozen C ABI 1.2 with a Rust SDK and template. WASM component plugins run in a sandbox with no access to process memory, files or network; a timeout or error disables only that plugin.
+The C ABI 1.3 preview adds local snapshots, cancellable tasks and atomic inventory edits, with a Rust SDK and template. WASM component plugins run in a sandbox with no access to process memory, files or network; a timeout or error disables only that plugin.
 <a href="docs/plugin-guide.md">Plugin guide</a>
 </td>
 <td width="33%" valign="top">
@@ -304,7 +304,7 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 | | Native plugins | WASM component plugins |
 |---|---|---|
-| Interface | C ABI 1.2 (frozen), [header](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT package `bamboo:plugin@1.2.0`, generated from the C ABI |
+| Interface | [C ABI 1.3 (preview)](docs/plugin-api-1.3.md), [header](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT package `bamboo:plugin@1.3.0`, generated from the C ABI |
 | Languages | Rust SDK and [template](tools/plugin-template), or anything that exports C functions | Rust, C and others that compile to `wasm32-wasip2` components |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |

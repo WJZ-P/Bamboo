@@ -56,7 +56,7 @@ Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>原生 + WASM 插件</b><br />
-C ABI 1.2 已冻结，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
+C ABI 1.3 开发版支持区域快照、可取消任务和多格背包交易，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
 <a href="docs/plugin-guide.md">插件教程</a>
 </td>
 <td width="33%" valign="top">
@@ -303,7 +303,7 @@ C ABI 1.2 已冻结，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里�
 
 | | 原生插件 | WASM 组件插件 |
 |---|---|---|
-| 接口 | C ABI 1.2（已冻结），[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.2.0`，由 C ABI 生成 |
+| 接口 | [C ABI 1.3（开发版）](docs/plugin-api-1.3.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.3.0`，由 C ABI 生成 |
 | 语言 | Rust SDK 和[模板](tools/plugin-template)，或任何能导出 C 函数的语言 | Rust、C 等能编成 `wasm32-wasip2` 组件的语言 |
 | 分发 | 每个平台一份动态库 | 一份 `.wasm` 到处用 |
 | 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |

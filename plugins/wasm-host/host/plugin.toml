@@ -1,5 +1,5 @@
 id = "wasm_host"
 name = "Wasm Host"
-version = "1.2.0"
+version = "1.3.0"
 abi = 1
 description = "Component plugin host"

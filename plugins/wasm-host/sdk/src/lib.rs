@@ -1,10 +1,10 @@
-//! Bamboo 组件插件的 guest SDK，对应契约 `bamboo:plugin@1.2.0`。
+//! Bamboo 组件插件的 guest SDK，对应契约 `bamboo:plugin@1.3.0`。
 //!
 //! 一个组件就是一个插件。宿主按需为它创建多个互不共享内存的实例，`Plugin::load` 在每个
 //! 实例上各跑一次，`enable` 和 `disable` 只在其中一个实例上跑。要在回调之间共享内存里的
 //! 可变状态，在清单里声明 [`Manifest::single`]。
 //!
-//! Guest SDK for Bamboo component plugins (`bamboo:plugin@1.2.0`).
+//! Guest SDK for Bamboo component plugins (`bamboo:plugin@1.3.0`).
 //!
 //! One component is one plugin. The host creates several instances with separate memories
 //! on demand: `Plugin::load` runs once per instance while `enable` and `disable` run on one
@@ -14,7 +14,7 @@
 #[allow(clippy::too_many_arguments, missing_docs)]
 pub mod bindings {
     wit_bindgen::generate!({
-        path: "../wit/1.2.0",
+        path: "../wit/1.3.0",
         world: "plugin",
         pub_export_macro: true,
         export_macro_name: "export_world",
@@ -30,8 +30,8 @@ mod guest;
 mod persistent;
 
 pub use bindings::{
-    BlockPos, CommandArgument, CommandTarget, DataTarget, EntitySubject, Item, Location, MobEffect,
-    PlayerDetails, SuggestionRequest, Uuid, WorldCounts,
+    Area, BlockPos, CommandArgument, CommandTarget, DataTarget, EntitySubject, FoodView, Item,
+    Location, MobEffect, PlayerDetails, SuggestionRequest, TaskPlan, Uuid, WorldCounts, XpView,
 };
 pub use command::{ArgumentKind, Arguments, CommandNode, CommandScope, Suggestions};
 pub use event::{Event, EventData, kind};
@@ -107,4 +107,32 @@ macro_rules! export {
         type __BambooGuest = $crate::Adapter<$plugin>;
         $crate::bindings::export_world!(__BambooGuest with_types_in $crate::bindings);
     };
+}
+
+/// Registry kinds used by the name, ID and tag lookups.
+pub mod registry {
+    pub const ITEM: u8 = 1;
+    pub const BLOCK: u8 = 2;
+    pub const ENTITY_TYPE: u8 = 3;
+    pub const EFFECT: u8 = 4;
+    pub const SOUND: u8 = 5;
+    pub const BIOME: u8 = 6;
+}
+/// Callback scopes returned by api::context_kind.
+pub mod scope {
+    pub const GLOBAL: u8 = 1;
+    pub const ISLAND: u8 = 2;
+    pub const WORLD: u8 = 3;
+    pub const SUBJECT: u8 = 4;
+    pub const ENTITY: u8 = 5;
+    pub const BLOCKS: u8 = 6;
+    pub const PLACING: u8 = 7;
+}
+
+/// Target kinds for TaskPlan. The player and entity targets follow the UUID.
+pub mod task {
+    pub const GLOBAL: u8 = 1;
+    pub const CHUNK: u8 = 2;
+    pub const PLAYER: u8 = 3;
+    pub const ENTITY: u8 = 4;
 }

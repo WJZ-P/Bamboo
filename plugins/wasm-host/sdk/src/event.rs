@@ -89,7 +89,7 @@ macro_rules! events {
     };
 }
 
-include!("../../wit/1.2.0/events.rs");
+include!("../../wit/1.3.0/events.rs");
 
 /// 一次事件回调。 / One event callback.
 #[derive(Clone, Debug, PartialEq)]

@@ -687,22 +687,31 @@ unsafe extern "C" fn suggestion(
     })
 }
 
-fn scheduled(token: u64) -> Option<(&'static Guest, u64)> {
+fn scheduled(token: u64, retired: bool) -> Option<(&'static Guest, u64)> {
     let guest = current()?.guests.get(token_guest(token))?.as_ref()?;
-    let user = guest.shared.tasks.lock().take(token)?;
+    let user = guest.shared.tasks.lock().deliver(token, retired)?;
     Some((guest, user))
 }
 
 /// 到期的任务。 / A due task.
 pub(crate) unsafe extern "C" fn task(player: abi::Handle, token: u64) -> Status {
     guarded("a task", || {
-        if let Some((guest, user)) = scheduled(token) {
+        if let Some((guest, user)) = scheduled(token, false) {
             run(
                 guest,
                 "on-task",
                 limits::CALL_BUDGET_MS,
                 |exports, store| exports.call_on_task(store, player, user),
             );
+            if guest.shared.disabled() {
+                let mut tasks = guest.shared.tasks.lock();
+                if let Some(id) = tasks.timer(token)
+                    && let Some(cancel) = table().and_then(|t| t.cancel_task)
+                {
+                    unsafe { cancel(id, &mut 0) };
+                    tasks.take(token);
+                }
+            }
         }
     })
 }
@@ -710,7 +719,7 @@ pub(crate) unsafe extern "C" fn task(player: abi::Handle, token: u64) -> Status 
 /// 目标已经消失的任务。 / A task whose target is gone.
 pub(crate) unsafe extern "C" fn retired(_: abi::Handle, token: u64) -> Status {
     guarded("a retired task", || {
-        if let Some((guest, user)) = scheduled(token) {
+        if let Some((guest, user)) = scheduled(token, true) {
             run(
                 guest,
                 "on-retired",

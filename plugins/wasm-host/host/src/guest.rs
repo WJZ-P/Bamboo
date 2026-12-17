@@ -129,10 +129,10 @@ impl Manifest {
             .and_then(|(major, minor)| {
                 Some((major.parse::<u16>().ok()?, minor.parse::<u16>().ok()?))
             })
-            .is_some_and(|(major, minor)| major == 1 && minor <= 2);
+            .is_some_and(|(major, minor)| major == 1 && minor <= mc_bamboo_plugin_abi::ABI_MINOR);
         if !supported {
             return Err(format!(
-                "manifest abi {:?} is not supported by contract 1.2",
+                "manifest abi {:?} is not supported by contract 1.3",
                 manifest.abi
             ));
         }
@@ -426,6 +426,7 @@ pub(crate) fn call<R>(
     budget_ms: u64,
     run: impl FnOnce(&wit::Plugin, &mut Store<State>) -> wasmtime::Result<R>,
 ) -> Result<R, String> {
+    instance.store.data_mut().queries_left = 64;
     instance.store.data_mut().meter.begin(budget_ms);
     instance.store.set_epoch_deadline(1);
     run(&instance.exports, &mut instance.store).map_err(|e| describe(&e, budget_ms))
@@ -465,7 +466,7 @@ mod tests {
         assert!(Manifest::parse(text, "other").is_err());
         let pooled = Manifest::parse("id = \"a\"\nversion = \"1\"\nabi = \"1.0\"", "a").unwrap();
         assert_eq!(pooled.instances, Instances::Pooled);
-        for abi in ["1.3", "2.0", "1", "x.y"] {
+        for abi in ["1.4", "2.0", "1", "x.y"] {
             let text = format!("id = \"a\"\nversion = \"1\"\nabi = \"{abi}\"");
             assert!(Manifest::parse(&text, "a").is_err(), "{abi}");
         }

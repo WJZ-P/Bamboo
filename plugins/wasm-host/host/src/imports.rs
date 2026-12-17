@@ -112,7 +112,42 @@ fn list<T: Default + Clone>(read: impl Fn(*mut T, u32, *mut u32) -> Status) -> D
     Ok(values)
 }
 
+fn guest_keys(bytes: &[u8], guest: &str) -> Done<Vec<String>> {
+    let keys: Vec<String> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let prefix = format!("wasm_host:{guest}/");
+    Ok(keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(&prefix).map(str::to_owned))
+        .collect())
+}
+
 impl State {
+    fn charge_query(&mut self) -> Done {
+        self.queries_left = self.queries_left.checked_sub(1).ok_or(REFUSED)?;
+        Ok(())
+    }
+    fn area_query(
+        &mut self,
+        bounds: wit::Area,
+        limit: u32,
+        read: abi::SnapshotBlocksFn,
+    ) -> Done<Vec<u64>> {
+        self.charge_query()?;
+        let bounds = abi::Area {
+            dimension: bounds.dimension,
+            min: pos(bounds.min),
+            max: pos(bounds.max),
+        };
+        let mut out = vec![0; limit as usize];
+        let mut count = 0;
+        done(self.native(|| unsafe { read(bounds, out.as_mut_ptr(), limit, &mut count) }))?;
+        if count > limit {
+            return Err(INVALID);
+        }
+        out.truncate(count as usize);
+        Ok(out)
+    }
+
     /// 只有运行阶段、guest 没被停用时才能调世界接口。
     /// World functions work only in the run phase of a guest that is not disabled.
     fn run(&self) -> Done<&'static abi::HostTable> {
@@ -323,11 +358,200 @@ impl wit::PluginImports for State {
         String::from_utf8(bytes).map_err(|_| INVALID)
     }
 
+    fn context_kind(&mut self) -> Done<u8> {
+        let read = entry!(self.run()?, context_kind);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(&mut out) }))?;
+        Ok(out)
+    }
+    fn owns_chunk(&mut self, dim: u64, x: i32, z: i32) -> Done<bool> {
+        let read = entry!(self.run()?, owns_chunk);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(dim, x, z, &mut out) }))?;
+        Ok(out != 0)
+    }
+    fn players_in(&mut self, bounds: wit::Area) -> Done<Vec<u64>> {
+        let read = entry!(self.run()?, players_in);
+        self.area_query(bounds, 256, read)
+    }
+    fn snapshot_blocks(&mut self, bounds: wit::Area) -> Done<Vec<Option<u64>>> {
+        let read = entry!(self.run()?, snapshot_blocks);
+        let values = self.area_query(bounds, 4096, read)?;
+        Ok(values
+            .into_iter()
+            .map(|v| (v != u64::MAX).then_some(v))
+            .collect())
+    }
+    fn registry_id(&mut self, kind: u8, key: String) -> Done<i32> {
+        let read = entry!(self.run()?, registry_id);
+        let key = text(&key)?;
+        let mut out = 0;
+        done(self.native(|| unsafe { read(kind, key, &mut out) }))?;
+        Ok(out)
+    }
+    fn registry_key(&mut self, kind: u8, id: i32) -> Done<String> {
+        let read = entry!(self.run()?, registry_key);
+        let bytes = self.native(|| buffer(|out| unsafe { read(kind, id, out) }))?;
+        String::from_utf8(bytes).map_err(|_| INVALID)
+    }
+    fn in_tag(&mut self, kind: u8, id: i32, tag: String) -> Done<bool> {
+        let read = entry!(self.run()?, in_tag);
+        let tag = text(&tag)?;
+        let mut out = 0;
+        done(self.native(|| unsafe { read(kind, id, tag, &mut out) }))?;
+        Ok(out != 0)
+    }
+    fn parse_state(&mut self, input: String) -> Done<u64> {
+        let read = entry!(self.run()?, parse_state);
+        let input = text(&input)?;
+        let mut out = 0;
+        done(self.native(|| unsafe { read(input, &mut out) }))?;
+        Ok(out)
+    }
+    fn format_state(&mut self, state: u64) -> Done<String> {
+        let read = entry!(self.run()?, format_state);
+        let bytes = self.native(|| buffer(|out| unsafe { read(state, out) }))?;
+        String::from_utf8(bytes).map_err(|_| INVALID)
+    }
+    fn item_matches(&mut self, a: u64, b: u64, ignore_count: bool) -> Done<bool> {
+        let read = entry!(self.run()?, item_matches);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(a, b, ignore_count.into(), &mut out) }))?;
+        Ok(out != 0)
+    }
+    fn commit_slots(
+        &mut self,
+        to: wit::DataTarget,
+        edits: Vec<wit::SlotEdit>,
+    ) -> Done<Option<i32>> {
+        let write = entry!(self.run()?, commit_slots);
+        if !(1..=41).contains(&edits.len()) {
+            return Err(INVALID);
+        }
+        let edits: Vec<_> = edits
+            .into_iter()
+            .map(|e| abi::SlotEdit {
+                slot: e.slot,
+                expected: e.expected,
+                replacement: e.replacement,
+            })
+            .collect();
+        let mut conflict = 0;
+        done(self.native(|| unsafe {
+            write(
+                target(to),
+                edits.as_ptr(),
+                edits.len() as u32,
+                &mut conflict,
+            )
+        }))?;
+        Ok((conflict >= 0).then_some(conflict))
+    }
+    fn food(&mut self, player: u64) -> Done<wit::FoodView> {
+        let read = entry!(self.run()?, food);
+        let mut out = abi::Food::default();
+        done(self.native(|| unsafe { read(player, &mut out) }))?;
+        Ok(wit::FoodView {
+            level: out.level,
+            saturation: out.saturation,
+        })
+    }
+    fn experience(&mut self, player: u64) -> Done<wit::XpView> {
+        let read = entry!(self.run()?, experience);
+        let mut out = abi::Experience::default();
+        done(self.native(|| unsafe { read(player, &mut out) }))?;
+        Ok(wit::XpView {
+            level: out.level,
+            total: out.total,
+            progress: out.progress,
+        })
+    }
+    fn entity_by_uuid(&mut self, id: wit::Uuid) -> Done<u64> {
+        let read = entry!(self.run()?, entity_by_uuid);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(uuid(id), &mut out) }))?;
+        Ok(out)
+    }
+    fn entity_subject_of(&mut self, entity: u64) -> Done<wit::EntitySubject> {
+        let read = entry!(self.run()?, entity_subject);
+        let mut out = abi::EntitySubject::default();
+        done(self.native(|| unsafe { read(entity, &mut out) }))?;
+        Ok(crate::convert::subject(out))
+    }
+    fn biome(&mut self, dim: u64, at: wit::BlockPos) -> Done<u32> {
+        let read = entry!(self.run()?, biome);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(dim, pos(at), &mut out) }))?;
+        Ok(out)
+    }
+    fn heightmap(&mut self, dim: u64, x: i32, z: i32, kind: u8) -> Done<i32> {
+        let read = entry!(self.run()?, heightmap);
+        let mut out = 0;
+        done(self.native(|| unsafe { read(dim, x, z, kind, &mut out) }))?;
+        Ok(out)
+    }
+    fn persistent_keys(&mut self, of: wit::DataTarget) -> Done<Vec<String>> {
+        let read = entry!(self.run()?, persistent_keys);
+        let bytes = self.native(|| buffer(|out| unsafe { read(target(of), out) }))?;
+        guest_keys(&bytes, &self.shared.id)
+    }
+    fn has_permission(&mut self, player: u64, node: String) -> Done<bool> {
+        let read = entry!(self.run()?, has_permission);
+        let node = text(&node)?;
+        self.charge_query()?;
+        let mut out = 0;
+        done(self.native(|| unsafe { read(player, node, &mut out) }))?;
+        Ok(out != 0)
+    }
     fn game_tick(&mut self) -> Done<i64> {
         let read = entry!(self.run()?, game_tick);
         let mut out = 0;
         done(self.native(|| unsafe { read(&mut out) }))?;
         Ok(out)
+    }
+
+    fn schedule(&mut self, plan: wit::TaskPlan, user: u64) -> Done<u64> {
+        let schedule = entry!(self.run()?, schedule);
+        let shared = self.shared.clone();
+        let mut tasks = shared.tasks.lock();
+        let token = tasks.insert(shared.index, user).ok_or(REFUSED)?;
+        let task = abi::Task {
+            call: Some(host::task),
+            retired: Some(host::retired),
+            user: token,
+        };
+        let native = abi::TaskPlan {
+            kind: plan.kind,
+            delay: plan.delay,
+            period: plan.period,
+            dimension: plan.dimension,
+            chunk_x: plan.chunk_x,
+            chunk_z: plan.chunk_z,
+            uuid: uuid(plan.id),
+        };
+        let mut id = 0;
+        let status = self.native(|| unsafe { schedule(native, task, &mut id) });
+        if status != Status::OK {
+            tasks.take(token);
+            return Err(status.0);
+        }
+        tasks.bind(token, id, plan.period != 0);
+        Ok(token)
+    }
+
+    fn cancel_task(&mut self, token: u64) -> Done<bool> {
+        let cancel = entry!(self.run()?, cancel_task);
+        let shared = self.shared.clone();
+        let mut tasks = shared.tasks.lock();
+        let Some(id) = tasks.timer(token) else {
+            return Ok(false);
+        };
+        let mut cancelled = 0;
+        done(self.native(|| unsafe { cancel(id, &mut cancelled) }))?;
+        if cancelled != 0 {
+            tasks.take(token);
+        }
+        Ok(cancelled != 0)
     }
 
     fn run_global(&mut self, delay: u32, user: u64) -> Done {
@@ -625,5 +849,15 @@ impl wit::PluginImports for State {
         let out = self.suggest.ok_or(NO_CONTEXT)?;
         let value = text(&value)?;
         done(self.native(|| unsafe { (out.add)(out.output, value) }))
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn keys_are_relative_to_one_guest_only() {
+        let keys = br#"["wasm_host:shop/a","wasm_host:shop/b","wasm_host:shop2/c","other:shop/d"]"#;
+        assert_eq!(super::guest_keys(keys, "shop").unwrap(), ["a", "b"]);
+        assert!(super::guest_keys(keys, "empty").unwrap().is_empty());
     }
 }

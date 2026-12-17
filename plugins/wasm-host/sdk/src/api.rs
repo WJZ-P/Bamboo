@@ -192,3 +192,110 @@ pub fn event_items() -> Result<Vec<Item>, Status> {
 pub fn set_event_items(items: &[Item]) -> Result<(), Status> {
     ok(bindings::set_event_items(items))
 }
+
+/// Scope of this callback. See the CONTEXT_* constants in the native header.
+pub fn context_kind() -> Result<u8, Status> {
+    ok(bindings::context_kind())
+}
+/// Check local ownership without loading any chunks.
+pub fn owns_chunk(dim: u64, x: i32, z: i32) -> Result<bool, Status> {
+    ok(bindings::owns_chunk(dim, x, z))
+}
+/// Owned players in a fully loaded and owned half-open box, ordered by handle.
+pub fn players_in(bounds: crate::Area) -> Result<Vec<u64>, Status> {
+    ok(bindings::players_in(bounds))
+}
+/// A copy in y,z,x order (x fastest). Missing cells are None.
+pub fn snapshot_blocks(bounds: crate::Area) -> Result<Vec<Option<u64>>, Status> {
+    ok(bindings::snapshot_blocks(bounds))
+}
+/// Resolve a qualified registry key.
+pub fn registry_id(kind: u8, key: &str) -> Result<i32, Status> {
+    ok(bindings::registry_id(kind, key))
+}
+/// Resolve a registry ID to a qualified key.
+pub fn registry_key(kind: u8, id: i32) -> Result<String, Status> {
+    ok(bindings::registry_key(kind, id))
+}
+/// Test membership in an active world tag.
+pub fn in_tag(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
+    ok(bindings::in_tag(kind, id, tag))
+}
+/// Parse a block state. Missing properties retain their defaults.
+pub fn parse_state(input: &str) -> Result<u64, Status> {
+    ok(bindings::parse_state(input))
+}
+/// Produce the full state with properties in canonical order.
+pub fn format_state(state: u64) -> Result<String, Status> {
+    ok(bindings::format_state(state))
+}
+/// Compare complete items including components, optionally ignoring counts.
+pub fn item_matches(a: ItemCopy, b: ItemCopy, ignore_count: bool) -> Result<bool, Status> {
+    ok(bindings::item_matches(a.0, b.0, ignore_count))
+}
+/// Compare and set a slot. None represents an empty stack.
+#[derive(Clone, Copy)]
+pub struct SlotEdit {
+    /// Player inventory or chest/barrel index.
+    pub slot: i32,
+    /// Complete expected stack.
+    pub expected: Option<ItemCopy>,
+    /// Complete replacement stack.
+    pub replacement: Option<ItemCopy>,
+}
+/// Commit all edits together, returning Some(conflicting_slot) on conflict and None on success.
+pub fn commit_slots(target: DataTarget, edits: &[SlotEdit]) -> Result<Option<i32>, Status> {
+    if !(1..=41).contains(&edits.len()) {
+        return Err(Status::INVALID);
+    }
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|e| bindings::SlotEdit {
+            slot: e.slot,
+            expected: e.expected.map_or(0, |i| i.0),
+            replacement: e.replacement.map_or(0, |i| i.0),
+        })
+        .collect();
+    ok(bindings::commit_slots(target, &edits))
+}
+/// Hunger and saturation of an owned player.
+pub fn food(player: u64) -> Result<crate::FoodView, Status> {
+    ok(bindings::food(player))
+}
+/// Level, total experience and progress to next level.
+pub fn experience(player: u64) -> Result<crate::XpView, Status> {
+    ok(bindings::experience(player))
+}
+/// Look up a locally visible entity by UUID.
+pub fn entity_by_uuid(id: Uuid) -> Result<u64, Status> {
+    ok(bindings::entity_by_uuid(id))
+}
+/// Entity identity, location and type.
+pub fn entity_subject_of(entity: u64) -> Result<crate::EntitySubject, Status> {
+    ok(bindings::entity_subject_of(entity))
+}
+/// Biome at an owned block position.
+pub fn biome(dim: u64, pos: BlockPos) -> Result<u32, Status> {
+    ok(bindings::biome(dim, pos))
+}
+/// Height at an owned column.
+pub fn heightmap(dim: u64, x: i32, z: i32, kind: u8) -> Result<i32, Status> {
+    ok(bindings::heightmap(dim, x, z, kind))
+}
+/// Only keys owned by this guest, without the namespace.
+pub fn persistent_keys(target: DataTarget) -> Result<Vec<String>, Status> {
+    ok(bindings::persistent_keys(target))
+}
+/// Ask the active permission provider.
+pub fn has_permission(player: u64, node: &str) -> Result<bool, Status> {
+    ok(bindings::has_permission(player, node))
+}
+
+/// Schedule once (period 0) or repeatedly, resolving the target on each run.
+pub fn schedule(plan: crate::TaskPlan, user: u64) -> Result<u64, Status> {
+    ok(bindings::schedule(plan, user))
+}
+/// Stop future calls for a task belonging to this guest.
+pub fn cancel_task(id: u64) -> Result<bool, Status> {
+    ok(bindings::cancel_task(id))
+}
