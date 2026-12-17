@@ -12,7 +12,12 @@ use mc_bamboo_core::BlockPos;
 
 use crate::{
     Level,
-    cache::{RedstoneCache, ReplayEffect, RuntimeRecord, guard::GuardRead, guard::ReadMethod},
+    cache::{
+        RedstoneCache, ReplayEffect, RuntimeRecord,
+        effects::{Action, Effects},
+        guard::GuardRead,
+        guard::ReadMethod,
+    },
     level::{RecordMode, Trigger},
     recording::ChunkSection,
     state::BlockState,
@@ -246,9 +251,14 @@ pub fn run_cached_trigger(
 }
 
 /// 按记录顺序落地效果。底层写入不触发邻居更新，也不报观察事件。
-fn apply_effects(world: &mut World<'_>, effects: &[ReplayEffect]) {
-    for effect in effects {
-        match effect {
+fn apply_effects(world: &mut World<'_>, effects: &Effects) {
+    effects.visit(|action| match action {
+        Action::Change(pos, old, new, flags) => {
+            world.notify_changed_always(pos);
+            world.replay_block(pos, new, flags);
+            world.notify_navigation(pos, old, new);
+        }
+        Action::Other(effect) => match effect {
             ReplayEffect::Block {
                 pos,
                 state,
@@ -347,8 +357,8 @@ fn apply_effects(world: &mut World<'_>, effects: &[ReplayEffect]) {
                 except_initiator: *except_initiator,
             }),
             ReplayEffect::GameEvent(effect) => world.replay_game_event(*effect),
-        }
-    }
+        },
+    });
 }
 
 /// `Trigger` 的位置。

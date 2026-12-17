@@ -779,10 +779,11 @@ impl<'a> Recording<'a> {
     /// 写方块时把旧值和新值从段哈希里异或掉/加进来，不用重扫整段。
     fn note_block_write(&self, pos: BlockPos, old: BlockState, new: BlockState) {
         let section = ChunkSection::of(pos);
-        self.ensure_section(section);
-        let mut inner = self.inner.borrow_mut();
-        let entry = inner.section_hashes.entry(section).or_default();
-        *entry ^= cell_hash(pos, old) ^ cell_hash(pos, new);
+        // Only a hash captured before the write needs the delta. Initializing
+        // from the level here would apply it twice and restore the old value.
+        if let Some(hash) = self.inner.borrow_mut().section_hashes.get_mut(&section) {
+            *hash ^= cell_hash(pos, old) ^ cell_hash(pos, new);
+        }
     }
 }
 
@@ -2522,10 +2523,19 @@ impl Level for Recording<'_> {
     }
 
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
-        let old = self.level.block_state(pos);
+        let track = !self.runtime_only || self.full_only();
+        let old = track.then(|| self.level.block_state(pos));
         let applied = self.level.write_block(pos, state, flags);
-        let new = self.level.block_state(pos);
-        self.note_block_write(pos, old, new);
+        if let Some(old) = old {
+            self.note_block_write(pos, old, self.level.block_state(pos));
+        } else if applied {
+            // Replay and counting use the level's current section hash. Do
+            // not read the same block twice just to maintain a second copy.
+            self.inner
+                .borrow_mut()
+                .section_hashes
+                .remove(&ChunkSection::of(pos));
+        }
         self.write(Write::Block {
             pos,
             state,
@@ -4463,6 +4473,37 @@ mod tests {
         level::{LevelTables, Trigger},
         testing::TestLevel,
     };
+
+    #[test]
+    fn first_write_and_replay_keep_the_current_section_hash() {
+        use crate::level::RecordMode;
+        for mode in [RecordMode::Off, RecordMode::Count, RecordMode::Full] {
+            let mut level = TestLevel::new();
+            let mut recorder = Recording::for_cache(&mut level);
+            let pos = BlockPos::new(-1, 64, 3);
+            let section = ChunkSection::of(pos);
+            for (x, mode) in [mode, RecordMode::Off, RecordMode::Full]
+                .into_iter()
+                .enumerate()
+            {
+                recorder.set_record_mode(mode);
+                let target = BlockPos::new(pos.x - x as i32, pos.y, pos.z);
+                assert!(recorder.write_block(target, BlockState(mc_bamboo_data::blocks::STONE), 0));
+                let actual = recorder
+                    .level()
+                    .section_hash(section.chunk, section.section_y);
+                assert_eq!(
+                    recorder.section_hash(section.chunk, section.section_y),
+                    actual
+                );
+                recorder.ensure_section(section);
+                assert_eq!(
+                    recorder.section_hash(section.chunk, section.section_y),
+                    actual
+                );
+            }
+        }
+    }
 
     #[test]
     fn runtime_only_keeps_the_same_guards_effects_and_work() {

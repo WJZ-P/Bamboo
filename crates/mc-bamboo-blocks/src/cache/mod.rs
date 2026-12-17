@@ -27,6 +27,7 @@ use crate::{
     ticks::TickPriority,
 };
 
+pub(crate) mod effects;
 pub mod guard;
 pub(crate) mod hopper;
 
@@ -473,7 +474,7 @@ struct KeyParts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     parts: KeyParts,
-    effects: Vec<ReplayEffect>,
+    effects: effects::Effects,
     bytes: usize,
     last_used: i64,
     /// 命中这条记录能省下的解释执行工作量。
@@ -666,7 +667,7 @@ impl RedstoneCache {
         section: &dyn Fn(ChunkSection) -> Option<u128>,
     ) -> Option<Vec<ReplayEffect>> {
         self.replay_effects(trigger, guard, section)
-            .map(<[_]>::to_vec)
+            .map(effects::Effects::expand)
     }
 
     // Applying effects borrows the world, not the cache. Borrow the hit
@@ -676,7 +677,7 @@ impl RedstoneCache {
         trigger: Trigger,
         guard: &mut dyn FnMut(&GuardRead) -> Option<u64>,
         section: &dyn Fn(ChunkSection) -> Option<u128>,
-    ) -> Option<&[ReplayEffect]> {
+    ) -> Option<&effects::Effects> {
         if !self.config.enabled {
             return None;
         }
@@ -717,7 +718,7 @@ impl RedstoneCache {
             }
         }
         self.note_trigger(guard_cost, found.as_ref().map(|(_, saved)| *saved));
-        found.map(|((key, index), _)| self.entries[&key][index].effects.as_slice())
+        found.map(|((key, index), _)| &self.entries[&key][index].effects)
     }
 
     /// 把一条解释执行得到的运行时记录收进缓存。返回是否收下了。
@@ -775,7 +776,8 @@ impl RedstoneCache {
                 bounds[index].replace(*read) != Some(*read)
             })
             .collect();
-        let bytes = entry_bytes(&reads, &record.effects, &sections);
+        let effects = effects::Effects::new(guard::trigger_pos(record.trigger), &record.effects);
+        let bytes = entry_bytes(&reads, &effects, &sections);
         if bytes > config.record_limit {
             self.stats.rejected += 1;
             return false;
@@ -790,13 +792,13 @@ impl RedstoneCache {
         if let Some(old) = bucket.iter_mut().find(|old| old.parts == parts) {
             self.bytes = self.bytes.saturating_sub(old.bytes).saturating_add(bytes);
             old.bytes = bytes;
-            old.effects = record.effects.clone();
+            old.effects = effects;
             old.last_used = self.now;
             old.saved_work = work;
         } else {
             bucket.push(Entry {
                 parts,
-                effects: record.effects.clone(),
+                effects,
                 bytes,
                 last_used: self.now,
                 saved_work: work,
@@ -921,10 +923,10 @@ fn guard_matches(entry: &Entry, guard: &mut dyn FnMut(&GuardRead) -> Option<u64>
     })
 }
 
-fn entry_bytes(reads: &[GuardRead], effects: &[ReplayEffect], sections: &[SectionKey]) -> usize {
+fn entry_bytes(reads: &[GuardRead], effects: &effects::Effects, sections: &[SectionKey]) -> usize {
     std::mem::size_of::<Entry>()
         + std::mem::size_of_val(reads)
-        + std::mem::size_of_val(effects)
+        + effects.bytes()
         + std::mem::size_of_val(sections)
 }
 
@@ -1223,9 +1225,15 @@ mod tests {
             let t = trigger(index as i32);
             cache.admits(t);
             cache.begin_probe();
-            cache.record(&record(t, 4, 0, index));
+            let evictions = cache.stats().evictions;
+            assert!(cache.record(&record(t, 4, 0, index)));
+            assert!(cache.bytes() <= cache.config().memory_limit);
+            // The 80% target applies at eviction. Subsequent inserts may
+            // fill that space again before the next eviction.
+            if cache.stats().evictions > evictions {
+                assert!(cache.bytes() <= cache.config().memory_limit * 80 / 100);
+            }
         }
-        assert!(cache.bytes() <= 800);
         assert!(cache.stats().evictions > 0);
         assert!(cache.entry_count() < 40);
     }
