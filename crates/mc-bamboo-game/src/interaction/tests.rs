@@ -6258,37 +6258,70 @@ fn a_shrieker_warning_is_saved_as_the_block_entity_phase_left_it() {
     );
 }
 
+struct Watcher(BlockPos, BlockPos);
+impl mc_bamboo_blocks::BlockEntity for Watcher {
+    fn pos(&self) -> BlockPos {
+        self.0
+    }
+    fn tick(&mut self, _: &mut mc_bamboo_blocks::World) {}
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn write_additional(
+        &self,
+    ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, mc_bamboo_blocks::archive::Error> {
+        Ok(vec![])
+    }
+    fn watch(&self) -> Option<mc_bamboo_blocks::block_entity::Watch> {
+        Some(mc_bamboo_blocks::block_entity::Watch {
+            cells: vec![self.1],
+            boxes: vec![],
+        })
+    }
+}
+
+#[test]
+fn changing_either_chest_half_wakes_only_its_current_pair() {
+    use mc_bamboo_blocks::{
+        Level,
+        state::{CHEST_TYPE, ChestType},
+    };
+    let mut server = Harness::new(3);
+    let _client = server.join_and_settle("ChestWatcher");
+    let region = server.region();
+    let left = BlockPos::new(15, -50, 3);
+    let right = left.offset(1, 0, 0);
+    let unrelated = left.offset(2, 0, 0);
+    let chest = BlockState(blocks::CHEST).with(HORIZONTAL_FACING, Direction::North);
+    for (pos, half) in [(left, ChestType::Left), (right, ChestType::Right)] {
+        assert!(region.chunks.set_block(pos, chest.with(CHEST_TYPE, half).0));
+    }
+    for changed in [left, right] {
+        for watched in [left, right, unrelated] {
+            let pos = watched.offset(0, 1, 0);
+            region
+                .block_entities
+                .insert(Box::new(Watcher(pos, watched)));
+            region.block_entities.schedule_wake(pos, Some(1000));
+            assert!(region.block_entities.has_cell_watchers(watched));
+        }
+        let (mut level, _) = region.block_level();
+        level.notify_storage_change(changed);
+        assert!(!region.block_entities.has_cell_watchers(left));
+        assert!(!region.block_entities.has_cell_watchers(right));
+        assert!(region.block_entities.has_cell_watchers(unrelated));
+    }
+}
+
 #[test]
 fn live_observer_array_replays_and_wakes_current_watchers() {
-    use mc_bamboo_blocks::{BlockEntity, World, block_entity::Watch};
     use mc_bamboo_blocks::{
         cache::{CacheConfig, RedstoneCache},
         state::FACING,
     };
-    struct Watcher(BlockPos, BlockPos);
-    impl BlockEntity for Watcher {
-        fn pos(&self) -> BlockPos {
-            self.0
-        }
-        fn tick(&mut self, _: &mut World) {}
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-            self
-        }
-        fn write_additional(
-            &self,
-        ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, mc_bamboo_blocks::archive::Error> {
-            Ok(vec![])
-        }
-        fn watch(&self) -> Option<Watch> {
-            Some(Watch {
-                cells: vec![self.1],
-                boxes: vec![],
-            })
-        }
-    }
     let simulate = |enabled| {
         let mut server = Harness::new(3);
         let _client = server.join_and_settle("Observer");

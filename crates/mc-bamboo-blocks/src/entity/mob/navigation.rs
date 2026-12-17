@@ -979,13 +979,13 @@ fn collision_boxes(
         .is(mc_bamboo_data::blocks::MOVING_PISTON)
         .then(|| view.moving_piston_shape(pos))
         .flatten();
-    crate::shape::block_collision_boxes(
-        state,
-        pos,
-        context,
-        piston.as_deref(),
-        view.shulker_box_shape(pos),
-    )
+    // Only the shulker-box branch of block_collision_boxes consults the
+    // block entity. Ordinary changes compare two static shapes.
+    let shulker = state
+        .is_a(mc_bamboo_data::BlockAncestor::ShulkerBoxBlock)
+        .then(|| view.shulker_box_shape(pos))
+        .flatten();
+    crate::shape::block_collision_boxes(state, pos, context, piston.as_deref(), shulker)
 }
 
 fn can_cut_corner(path_type: PathType) -> bool {

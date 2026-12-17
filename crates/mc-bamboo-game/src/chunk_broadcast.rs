@@ -45,13 +45,18 @@ pub(crate) fn broadcast_changes(region: &mut Region) {
 /// 按区块和段分好，格子按改的先后记进各段，官方的 `ChunkHolder.blockChanged`。
 fn group_by_section(changed: &[BlockPos]) -> BTreeMap<ChunkPos, ChangedSections> {
     let mut chunks: BTreeMap<ChunkPos, ChangedSections> = BTreeMap::new();
-    for &pos in changed {
-        chunks
-            .entry(pos.chunk())
+    // Consecutive changes often stay in one section. Look up that bucket
+    // once per run, preserving insertion order across returns to a section.
+    for run in changed.chunk_by(|a, b| a.chunk() == b.chunk() && a.y >> 4 == b.y >> 4) {
+        let first = run[0];
+        let section = chunks
+            .entry(first.chunk())
             .or_default()
-            .entry(pos.y >> 4)
-            .or_insert_with(ChangedBlocks::new)
-            .insert(local_of(pos));
+            .entry(first.y >> 4)
+            .or_insert_with(ChangedBlocks::new);
+        for &pos in run {
+            section.insert(local_of(pos));
+        }
     }
     chunks
 }

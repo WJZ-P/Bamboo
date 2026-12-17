@@ -307,3 +307,32 @@ fn changes_nobody_tracks_are_dropped() {
     server.tick();
     assert!(client.take_frames().is_empty());
 }
+
+#[test]
+fn revisiting_a_section_preserves_first_insert_order_and_deduplication() {
+    let mut positions = Vec::new();
+    for i in 0..512 {
+        let local = ((i * 173) % 4096) as u16;
+        let pos = block_pos(ChunkPos::new(-1, 2), -2, local);
+        positions.extend([pos, pos, pos.offset(0, 16, 0), pos.offset(16, 0, -16), pos]);
+    }
+    let mut expected = BTreeMap::<ChunkPos, ChangedSections>::new();
+    for &pos in &positions {
+        expected
+            .entry(pos.chunk())
+            .or_default()
+            .entry(pos.y >> 4)
+            .or_insert_with(ChangedBlocks::new)
+            .insert(local_of(pos));
+    }
+    let order = |groups: BTreeMap<ChunkPos, ChangedSections>| {
+        let mut result = Vec::new();
+        for (chunk, sections) in groups {
+            for (y, blocks) in sections {
+                result.extend(blocks.iter().map(|i| block_pos(chunk, y, i)));
+            }
+        }
+        result
+    };
+    assert_eq!(order(group_by_section(&positions)), order(expected));
+}

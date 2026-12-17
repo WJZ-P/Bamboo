@@ -377,11 +377,27 @@ impl RegionLevel<'_> {
     /// 和 `Region::touch` 是同一条规则，方块逻辑直接写上层表时走这里。
     fn notify_container(&mut self, pos: BlockPos) {
         self.block_entities.notify_cell(pos);
-        for other in self.container_positions(pos) {
-            if other != pos {
-                self.block_entities.notify_cell(other);
+        if let Some(pair) = self.container_pair(pos) {
+            for other in [pair.first, pair.second] {
+                if other != pos {
+                    self.block_entities.notify_cell(other);
+                }
             }
         }
+    }
+
+    /// Only a double chest has a second cell. A watcher in another chunk
+    /// must not turn every block update into a container scan and allocation.
+    fn container_pair(&self, pos: BlockPos) -> Option<crate::container::DoubleChest> {
+        let state = BlockState(self.chunks.block(pos)?);
+        if !state.is_a(mc_bamboo_data::BlockAncestor::ChestBlock)
+            || crate::container::kind_of(state) != Some(ContainerKind::Chest)
+        {
+            return None;
+        }
+        crate::container::chest_shape_with(&self.chunks, pos, true)
+            .ok()
+            .flatten()
     }
 }
 
@@ -2531,11 +2547,15 @@ impl Level for RegionLevel<'_> {
         redstone_signal(entry.slots.iter(), entry.slots.len())
     }
 
+    fn notify_storage_change(&mut self, pos: BlockPos) {
+        if self.block_entities.has_any_watchers() {
+            self.notify_container(pos);
+        }
+    }
+
     /// `CompoundContainer.setChanged`：双箱两半都通知。
     fn container_positions(&self, pos: BlockPos) -> Vec<BlockPos> {
-        if crate::container::kind_in(&self.chunks, pos) == Some(ContainerKind::Chest)
-            && let Ok(Some(chest)) = crate::container::chest_shape_with(&self.chunks, pos, true)
-        {
+        if let Some(chest) = self.container_pair(pos) {
             return vec![chest.first, chest.second];
         }
         vec![pos]
