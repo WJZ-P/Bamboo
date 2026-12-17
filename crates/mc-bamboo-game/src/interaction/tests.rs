@@ -6257,3 +6257,107 @@ fn a_shrieker_warning_is_saved_as_the_block_entity_phase_left_it() {
         (1, 199)
     );
 }
+
+#[test]
+fn live_observer_array_replays_and_wakes_current_watchers() {
+    use mc_bamboo_blocks::{BlockEntity, World, block_entity::Watch};
+    use mc_bamboo_blocks::{
+        cache::{CacheConfig, RedstoneCache},
+        state::FACING,
+    };
+    struct Watcher(BlockPos, BlockPos);
+    impl BlockEntity for Watcher {
+        fn pos(&self) -> BlockPos {
+            self.0
+        }
+        fn tick(&mut self, _: &mut World) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn write_additional(
+            &self,
+        ) -> Result<Vec<(String, mc_bamboo_nbt::Tag)>, mc_bamboo_blocks::archive::Error> {
+            Ok(vec![])
+        }
+        fn watch(&self) -> Option<Watch> {
+            Some(Watch {
+                cells: vec![self.1],
+                boxes: vec![],
+            })
+        }
+    }
+    let simulate = |enabled| {
+        let mut server = Harness::new(3);
+        let _client = server.join_and_settle("Observer");
+        let at = |x, z| BlockPos::new(x, -50, z);
+        let region = server.region();
+        // An unrelated sleeping observer used to invalidate every recording
+        // via the double-chest lookup performed by notify_changed.
+        region
+            .block_entities
+            .insert(Box::new(Watcher(at(22, 1), at(23, 1))));
+        region.block_entities.schedule_wake(at(22, 1), Some(1000));
+        assert!(region.block_entities.has_any_watchers());
+        region.redstone_cache = RedstoneCache::new(CacheConfig {
+            enabled,
+            ..CacheConfig::default()
+        });
+        for x in 2..=16 {
+            for z in 0..15 {
+                region.chunks.set_block(at(x, z).below(), blocks::STONE);
+                region.chunks.set_block(at(x, z), blocks::REDSTONE_WIRE);
+            }
+        }
+        region.chunks.set_block(
+            at(0, 7),
+            BlockState(blocks::OBSERVER).with(FACING, Direction::East).0,
+        );
+        region.chunks.set_block(
+            at(1, 7),
+            BlockState(blocks::OBSERVER).with(FACING, Direction::West).0,
+        );
+        region.chunks.set_block(
+            at(2, 7),
+            BlockState(blocks::REPEATER)
+                .with(HORIZONTAL_FACING, Direction::West)
+                .0,
+        );
+        region.chunks.set_block(at(17, 7), blocks::REDSTONE_LAMP);
+        region.block_ticks.schedule(
+            at(0, 7),
+            BlockState(blocks::OBSERVER).block_id(),
+            2,
+            TickPriority::Normal,
+        );
+        let mut states = Vec::new();
+        let mut wake = None;
+        for tick in 0..40 {
+            if tick == 24 {
+                let entities = &mut server.region().block_entities;
+                entities.insert(Box::new(Watcher(at(22, 2), at(16, 7))));
+                entities.schedule_wake(at(22, 2), Some(1000));
+                assert!(entities.has_cell_watchers(at(16, 7)));
+            }
+            server.tick();
+            let r = server.region();
+            states.push(r.chunks.block(at(16, 7)));
+            if tick >= 24 && wake.is_none() && !r.block_entities.has_cell_watchers(at(16, 7)) {
+                wake = Some(tick);
+                if enabled {
+                    assert!(r.redstone_cache.stats().replays > 0);
+                }
+            }
+        }
+        assert!(server.region().block_entities.has_cell_watchers(at(23, 1)));
+        assert!(wake.is_some());
+        assert!(states.windows(2).filter(|pair| pair[0] != pair[1]).count() > 8);
+        if enabled {
+            assert_eq!(server.region().redstone_cache.stats().rejected, 0);
+        }
+        (states, wake)
+    };
+    assert_eq!(simulate(true), simulate(false));
+}

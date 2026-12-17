@@ -518,7 +518,7 @@ pub fn run_scheduled_ticks_with_cache(
     ticks.collect_due(now, &can_tick);
     let effects;
     {
-        let mut recorder = crate::recording::Recording::new(&mut *level);
+        let mut recorder = crate::recording::Recording::for_cache(&mut *level);
         recorder.set_tick(now);
         // 缓存驱动默认不记账，只有确认划算的触发点才临时打开。
         recorder.set_record_mode(crate::level::RecordMode::Off);
@@ -536,7 +536,7 @@ pub fn run_scheduled_ticks_with_cache(
     let mut effects = effects;
     // 方块实体 tick 走带缓存的驱动：活塞门动画的每一次 ticker 都能命中。
     {
-        let mut recorder = crate::recording::Recording::new(level);
+        let mut recorder = crate::recording::Recording::for_cache(level);
         recorder.set_tick(now);
         recorder.set_record_mode(crate::level::RecordMode::Off);
         let mut world = World::new(&mut recorder, ticks);
@@ -586,7 +586,7 @@ pub fn run_block_event_phase_with_cache(
     if cache.dormant(now) {
         return run_block_event_phase(level, ticks);
     }
-    let mut recorder = crate::recording::Recording::new(level);
+    let mut recorder = crate::recording::Recording::for_cache(level);
     recorder.set_tick(now);
     recorder.set_record_mode(crate::level::RecordMode::Off);
     let mut world = World::in_world_tick(&mut recorder, ticks);
@@ -808,7 +808,7 @@ fn due_ticks_cached<const STOP: bool>(
     now: i64,
     cache: &mut RedstoneCache,
 ) -> (Outcome, Option<CommandBlockTick>) {
-    let mut recorder = crate::recording::Recording::new(level);
+    let mut recorder = crate::recording::Recording::for_cache(level);
     recorder.set_tick(now);
     // 缓存驱动默认不记账，只有确认划算的触发点才临时打开。
     recorder.set_record_mode(crate::level::RecordMode::Off);
@@ -888,7 +888,7 @@ pub fn run_block_entity_tick_with_cache(
     }
     let effects;
     {
-        let mut recorder = crate::recording::Recording::new(level);
+        let mut recorder = crate::recording::Recording::for_cache(level);
         recorder.set_tick(now);
         recorder.set_record_mode(crate::level::RecordMode::Off);
         let mut world = World::new(&mut recorder, ticks);

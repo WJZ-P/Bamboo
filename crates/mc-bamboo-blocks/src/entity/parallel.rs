@@ -395,7 +395,9 @@ impl Executor for WorkerPool {
                 Ok(guard) => guard,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
                 #[cfg(test)]
-                Err(std::sync::TryLockError::WouldBlock) if self.require_helper => worker.slot.lock(),
+                Err(std::sync::TryLockError::WouldBlock) if self.require_helper => {
+                    worker.slot.lock()
+                }
                 Err(std::sync::TryLockError::WouldBlock) => continue,
             };
             let wake = guard.replace(std::sync::Arc::clone(&batch)).is_none();

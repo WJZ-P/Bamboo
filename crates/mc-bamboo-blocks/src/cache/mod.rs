@@ -52,7 +52,7 @@ pub struct CacheConfig {
     /// 窗口内净收益低于这个阈值（工作量单位）就停掉该触发点。
     /// 默认 0：收支相抵也算不划算，因为还白占了内存。设成 `i64::MIN` 可关掉这条规则。
     pub ledger_min_gain: i64,
-    /// 窗口结算不划算时，至少已经命中过这么多次才停；给新点一点热起来的时间。
+    /// 有过命中的点至少累计这么多次才按亏损停录；一整个窗口都没命中的点直接冷却。
     pub ledger_min_hits: u64,
     /// 停掉一个触发点后的冷却刻数，每次停掉翻倍，上限 3200 刻。
     pub cooldown_ticks: i64,
@@ -137,13 +137,13 @@ pub struct PistonSoundEffect {
 /// 见 `World::replay_game_event`。上下文里带实体（来源玩家 / 实体、射弹拥有者、死者）的
 /// 事件不录，所以只存受影响的方块状态和三个标记。坐标存位模式，逐位还原。
 ///
-/// 字段排得紧凑（32 字节），让 [`ReplayEffect`] 保持 40 字节：每次命中都要克隆整条效果序列，
+/// 字段排得紧凑（32 字节），让 [`ReplayEffect`] 保持 40 字节：命中时按顺序读取整条效果序列，
 /// 内存上限也按它算。
 ///
 /// A replayable game event: replay emits it again to the listeners present then, see
 /// `World::replay_game_event`. Events whose context names an entity are not recorded, so
 /// only the affected block state and three flags are kept, and the position as bit patterns.
-/// Packed into 32 bytes so [`ReplayEffect`] stays at 40: every hit clones the whole effect
+/// Packed into 32 bytes so [`ReplayEffect`] stays at 40: every hit reads the whole effect
 /// list and the memory limit counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameEventEffect {
@@ -228,6 +228,8 @@ impl GameEventEffect {
 /// 不实现 `Hash`：`ItemStack` 没有 `Hash`，而效果序列只按值比较、不进键。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayEffect {
+    /// Re-evaluate live block-entity watchers before a storage change.
+    NotifyStorage(BlockPos),
     /// 放置回调结束后，按当时的碰撞形状通知导航。
     /// Notify navigators after placement callbacks with the current collision shapes.
     Navigation {
@@ -439,6 +441,7 @@ pub const fn supported_effect(effect: &ReplayEffect) -> bool {
     matches!(
         effect,
         ReplayEffect::Block { .. }
+            | ReplayEffect::NotifyStorage(_)
             | ReplayEffect::Navigation { .. }
             | ReplayEffect::ScheduledTick { .. }
             | ReplayEffect::ScheduledFluidTick { .. }
@@ -573,7 +576,7 @@ impl RedstoneCache {
     /// 这一刻整个缓存是不是都不用碰。
     ///
     /// 有活跃触发点时永远不休眠，保证大电路的每一刻都能命中；否则在开机后的
-    /// 64 刻试探窗口、以及任何冷却到点的触发点上放行一次，其余时刻驱动直接走
+    /// 64 刻试探窗口、之后每 200 刻的前 24 刻以及冷却到期的那一刻放行，其余时刻走
     /// 不带录制包装的原路径，常驻开销真的是 0。`min_work = 0` 的诊断配置
     /// （`immediate()`）永不停歇。
     pub fn dormant(&mut self, now: i64) -> bool {
@@ -581,12 +584,16 @@ impl RedstoneCache {
             return false;
         }
         let start = *self.started_at.get_or_insert(now);
-        if now.saturating_sub(start) < 64 {
+        // The first machine can be built long after server startup.
+        // Periodic discovery avoids both permanent sleep and a stale
+        // expired site keeping every subsequent tick awake.
+        let elapsed = now.saturating_sub(start);
+        if elapsed < 64 || elapsed % 200 < 24 {
             return false;
         }
         !self.sites.values().any(|state| {
             state.gate == Gate::Active
-                || (state.gate == Gate::Stopped && state.stopped_until <= now)
+                || (state.gate == Gate::Stopped && state.stopped_until == now)
         })
     }
 
@@ -662,6 +669,18 @@ impl RedstoneCache {
         guard: &mut dyn FnMut(&GuardRead) -> Option<u64>,
         section: &dyn Fn(ChunkSection) -> Option<u128>,
     ) -> Option<Vec<ReplayEffect>> {
+        self.replay_effects(trigger, guard, section)
+            .map(<[_]>::to_vec)
+    }
+
+    // Applying effects borrows the world, not the cache. Borrow the hit
+    // in place rather than cloning every write and navigation notification.
+    pub(crate) fn replay_effects(
+        &mut self,
+        trigger: Trigger,
+        guard: &mut dyn FnMut(&GuardRead) -> Option<u64>,
+        section: &dyn Fn(ChunkSection) -> Option<u128>,
+    ) -> Option<&[ReplayEffect]> {
         if !self.config.enabled {
             return None;
         }
@@ -669,12 +688,12 @@ impl RedstoneCache {
         self.site = site;
         let mut guard_cost = 0_u64;
         let mut found = None;
-        let keys = self.site_keys.get(&site).cloned().unwrap_or_default();
-        for key in keys {
+        let keys = self.site_keys.get(&site).map_or(&[][..], Vec::as_slice);
+        for &key in keys {
             let Some(bucket) = self.entries.get(&key) else {
                 continue;
             };
-            for entry in bucket {
+            for (index, entry) in bucket.iter().enumerate() {
                 if entry.parts.trigger != trigger {
                     continue;
                 }
@@ -694,7 +713,7 @@ impl RedstoneCache {
                     continue;
                 }
                 self.used.insert(key, self.now);
-                found = Some((entry.effects.clone(), entry.saved_work));
+                found = Some(((key, index), entry.saved_work));
                 break;
             }
             if found.is_some() {
@@ -702,7 +721,7 @@ impl RedstoneCache {
             }
         }
         self.note_trigger(guard_cost, found.as_ref().map(|(_, saved)| *saved));
-        found.map(|(effects, _)| effects)
+        found.map(|((key, index), _)| self.entries[&key][index].effects.as_slice())
     }
 
     /// 把一条解释执行得到的运行时记录收进缓存。返回是否收下了。
@@ -743,7 +762,24 @@ impl RedstoneCache {
         }
         let mut sections = record.sections.clone();
         sections.sort_by_key(|s| s.section);
-        let bytes = entry_bytes(&record.reads, &record.effects, &sections);
+        // Build height is immutable within a trigger. Hundreds of dust
+        // writes can ask for the same two values; retain every distinct
+        // check, but don't store or replay the identical pair hundreds of times.
+        let mut bounds = [None; 2];
+        let reads: Vec<_> = record
+            .reads
+            .iter()
+            .copied()
+            .filter(|read| {
+                let index = match read.method {
+                    ReadMethod::MinY => 0,
+                    ReadMethod::MaxY => 1,
+                    _ => return true,
+                };
+                bounds[index].replace(*read) != Some(*read)
+            })
+            .collect();
+        let bytes = entry_bytes(&reads, &record.effects, &sections);
         if bytes > config.record_limit {
             self.stats.rejected += 1;
             return false;
@@ -751,16 +787,16 @@ impl RedstoneCache {
         let parts = KeyParts {
             trigger: record.trigger,
             sections,
-            reads: record.reads.clone(),
+            reads,
         };
         let key = hash_parts(&parts);
         let bucket = self.entries.entry(key).or_default();
         if let Some(old) = bucket.iter_mut().find(|old| old.parts == parts) {
-            let delta = bytes.saturating_sub(old.bytes);
+            self.bytes = self.bytes.saturating_sub(old.bytes).saturating_add(bytes);
+            old.bytes = bytes;
             old.effects = record.effects.clone();
             old.last_used = self.now;
             old.saved_work = work;
-            self.bytes = self.bytes.saturating_add(delta);
         } else {
             bucket.push(Entry {
                 parts,
@@ -824,7 +860,7 @@ impl RedstoneCache {
         });
         if state.gate == Gate::Active
             && state.gain < self.config.ledger_min_gain
-            && state.hits >= self.config.ledger_min_hits
+            && (state.hits == 0 || state.hits >= self.config.ledger_min_hits)
         {
             self.stop_site(site);
         }
@@ -841,7 +877,7 @@ impl RedstoneCache {
         let cooldown = base.max(state.cooldown).min(3200);
         self.sites.entry(site).and_modify(|s| {
             s.gate = Gate::Stopped;
-            s.stopped_until = self.now + cooldown;
+            s.stopped_until = self.now.saturating_add(cooldown);
             s.cooldown = (cooldown * 2).min(3200);
             s.gain = 0;
             s.window_triggers = 0;
@@ -993,6 +1029,37 @@ mod tests {
         cache
             .try_replay(trigger, &mut |_| Some(value), &|_| Some(0))
             .is_some()
+    }
+
+    #[test]
+    fn dormant_cache_can_discover_a_machine_built_after_startup() {
+        let mut cache = RedstoneCache::new(CacheConfig::enabled());
+        assert!(!cache.dormant(12));
+        assert!(cache.dormant(110));
+        assert!(!cache.dormant(212));
+        assert!(cache.admits(trigger(0)));
+        cache.note_probe_work(100_000);
+        assert!(!cache.dormant(350));
+    }
+
+    #[test]
+    fn a_full_window_of_misses_cools_down_even_before_the_first_hit() {
+        let mut cache = RedstoneCache::new(CacheConfig {
+            enabled: true,
+            min_work: 1,
+            ledger_window_triggers: 4,
+            ..CacheConfig::default()
+        });
+        assert!(cache.admits(trigger(0)));
+        cache.note_probe_work(100);
+        for _ in 0..4 {
+            assert!(cache.admits(trigger(0)));
+            assert!(!trigger_once(&mut cache, trigger(0), 999));
+            cache.record(&record(trigger(0), 1, 1, 1));
+        }
+        assert!(!cache.admits(trigger(0)));
+        cache.set_time(200);
+        assert!(cache.admits(trigger(0)));
     }
 
     /// 便宜的触发点不录：试探窗口里每次解释执行只有几条读项，攒不够门槛。

@@ -212,10 +212,10 @@ pub fn run_cached_trigger(
             guard_value(read, level, ticks, state, pos, taken)
         };
         let section = |s: ChunkSection| level.section_hash(s.chunk, s.section_y);
-        cache.try_replay(trigger, &mut guard, &section)
+        cache.replay_effects(trigger, &mut guard, &section)
     };
     if let Some(effects) = effects {
-        apply_effects(world, &effects);
+        apply_effects(world, effects);
         return;
     }
 
@@ -259,6 +259,7 @@ fn apply_effects(world: &mut World<'_>, effects: &[ReplayEffect]) {
                     world.replay_block(*pos, *state, *flags);
                 }
             }
+            ReplayEffect::NotifyStorage(pos) => world.notify_changed_always(*pos),
             ReplayEffect::Navigation { pos, old, new } => world.notify_navigation(*pos, *old, *new),
             ReplayEffect::Comparator { pos, signal } => world.replay_comparator(*pos, *signal),
             ReplayEffect::BlockEvent(event) => world.replay_block_event(*event),

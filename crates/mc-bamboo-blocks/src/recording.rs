@@ -130,7 +130,6 @@ pub enum Uncacheable {
 /// Tables keyed by chunk section, looked up on every recorded read; they use
 /// the cheap chunk hash. Iteration order does not matter (results are sorted).
 type SectionMap<V> = HashMap<ChunkSection, V, BuildHasherDefault<crate::ticks::ChunkHasher>>;
-type SectionSet = HashSet<ChunkSection, BuildHasherDefault<crate::ticks::ChunkHasher>>;
 
 /// 一个 16³ 的区块段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -299,6 +298,9 @@ pub struct Recording<'a> {
     /// Whether the out-of-unit statistics are on, asked once like `World::new`,
     /// so each forwarded read or write tests a bool instead of a virtual call.
     partition_enabled: bool,
+    /// 运行时只需要重放记录。实验程序仍通过 new 保留逐项读写。
+    /// The cache needs replay records only. Experiments keep the full trace via new.
+    runtime_only: bool,
 }
 
 struct Inner {
@@ -326,6 +328,9 @@ struct Frame {
     started: Instant,
     /// 触发开始时各段的哈希快照。
     section_start: SectionMap<u128>,
+    last_section: Option<ChunkSection>,
+    // The section guard covers all of these reads, including repeated wire probes.
+    compact_block_reads: u64,
 }
 
 /// 一次触发的运行时录制，和实验的 `Record` 并行产出。
@@ -373,6 +378,16 @@ impl<'a> Recording<'a> {
             dispatch_mode: Cell::new(crate::level::RecordMode::Off),
             navigation_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
+            runtime_only: false,
+        }
+    }
+
+    /// 缓存驱动不消费实验明细。每次触发仍检查同一组段哈希、附加守卫和效果。
+    /// Skip experimental traces without weakening any replay guard.
+    pub(crate) fn for_cache(level: &'a mut dyn Level) -> Self {
+        Self {
+            runtime_only: true,
+            ..Self::new(level)
         }
     }
 
@@ -436,10 +451,10 @@ impl<'a> Recording<'a> {
 
     /// 记一条「必须与某个实验读项一一对应」的守卫读项。
     fn guarded_read(&self, method: ReadMethod, pos: Option<BlockPos>, value: impl Hash) {
-        let guard = GuardRead::new(method, pos, value);
         if !self.full_only() {
             return;
         }
+        let guard = GuardRead::new(method, pos, value);
         let mut inner = self.inner.borrow_mut();
         match inner.current.as_mut() {
             Some(frame) => {
@@ -541,11 +556,38 @@ impl<'a> Recording<'a> {
         if !self.accounting() {
             return;
         }
-        // 白名单之外的读项让这条运行时记录作废，见 `RuntimeRecord::supported`。
-        if !crate::cache::supported_kind(kind) {
-            self.reject_runtime();
+        // 方块状态由段哈希覆盖。运行时只计工作量并记下第一次读各段时的哈希。
+        // The first read pins the section guard for this trigger. Subsequent
+        // reads contribute to work, but need no per-cell hash or trace entry.
+        if self.runtime_only
+            && kind == K_BLOCK
+            && let Some(pos) = pos
+        {
+            let section = ChunkSection::of(pos);
+            let mut inner = self.inner.borrow_mut();
+            if let Some(frame) = inner.current.as_mut() {
+                frame.compact_block_reads += 1;
+                if frame.last_section == Some(section) {
+                    return;
+                }
+                frame.last_section = Some(section);
+                if frame.section_start.contains_key(&section) {
+                    return;
+                }
+                drop(inner);
+                self.ensure_section(section);
+                let mut inner = self.inner.borrow_mut();
+                let hash = inner.section_hashes[&section];
+                inner
+                    .current
+                    .as_mut()
+                    .expect("recording a trigger")
+                    .section_start
+                    .insert(section, hash);
+                return;
+            }
+            // A read outside a trigger is carried to the next frame below.
         }
-        // 运行时守卫按「类别 + 真实值」记一笔，白名单之外的读项让记录作废。
         if !crate::cache::supported_kind(kind) {
             self.reject_runtime();
         }
@@ -2879,6 +2921,13 @@ impl Level for Recording<'_> {
         self.level.set_command_block_condition_met(pos, met);
     }
 
+    fn notify_storage_change(&mut self, pos: BlockPos) {
+        // Record even if there are currently no listeners: one may be
+        // asleep here on replay. Actual container queries below still guard.
+        self.runtime_effect(ReplayEffect::NotifyStorage(pos));
+        self.level.notify_storage_change(pos);
+    }
+
     fn container_positions(&self, pos: BlockPos) -> Vec<BlockPos> {
         let value = self.level.container_positions(pos);
         self.read(Some(pos), K_CONTAINER_POSITIONS, &value);
@@ -3154,7 +3203,9 @@ impl Level for Recording<'_> {
                 let mut inner = self.inner.borrow_mut();
                 if let Some(frame) = inner.current.take() {
                     let (record, runtime) = finish_record(frame);
-                    inner.records.push(record);
+                    if !self.runtime_only {
+                        inner.records.push(record);
+                    }
                     inner.runtime.push(runtime);
                 }
                 let record = Record {
@@ -3184,6 +3235,8 @@ impl Level for Recording<'_> {
                     record,
                     started: Instant::now(),
                     section_start: SectionMap::default(),
+                    last_section: None,
+                    compact_block_reads: 0,
                 });
                 // 驱动循环在边界外读到的守卫项归到这一次触发（和实验的 pending_reads 一样）。
                 let pending = std::mem::take(&mut inner.pending_runtime_reads);
@@ -3221,7 +3274,9 @@ impl Level for Recording<'_> {
                 let mut inner = self.inner.borrow_mut();
                 if let Some(frame) = inner.current.take() {
                     let (record, runtime) = finish_record(frame);
-                    inner.records.push(record);
+                    if !self.runtime_only {
+                        inner.records.push(record);
+                    }
                     inner.runtime.push(runtime);
                 }
                 inner.boundary_writes = false;
@@ -4181,27 +4236,16 @@ impl Level for Recording<'_> {
 fn finish_record(mut frame: Frame) -> (Record, RuntimeRecord) {
     let nanos = u64::try_from(frame.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
     frame.record.nanos = nanos;
-    let used: SectionSet = frame
-        .record
-        .reads
-        .iter()
-        .filter_map(|read| read.pos)
-        .map(ChunkSection::of)
-        .collect();
-    frame.record.sections = frame
-        .section_start
-        .iter()
-        .filter(|(section, _)| used.contains(section))
-        .map(|(&section, &hash)| (section, hash))
-        .collect();
+    // section_start contains only sections that were read, including
+    // reads carried across the boundary. No second scan of the trace.
+    frame.record.sections = frame.section_start.into_iter().collect();
     frame.record.sections.sort_by_key(|(section, _)| *section);
-    let mut sections: Vec<SectionKey> = frame
+    let sections = frame
         .record
         .sections
         .iter()
         .map(|&(section, hash)| SectionKey { section, hash })
         .collect();
-    sections.sort_by_key(|s| s.section);
     let trigger = frame.runtime.trigger.unwrap_or(frame.record.trigger);
     // 触发本身这一格的方块状态进守卫，确认它还是记录里那个方块。
     let mut reads = frame.runtime.reads;
@@ -4250,7 +4294,7 @@ fn finish_record(mut frame: Frame) -> (Record, RuntimeRecord) {
         trigger,
         tick: frame.runtime.tick,
         nanos,
-        interpreted_items: frame.record.reads.len() as u64,
+        interpreted_items: frame.record.reads.len() as u64 + frame.compact_block_reads,
         written_items: frame.record.writes.len() as u64,
         reads,
         effects: frame.runtime.effects,
@@ -4419,6 +4463,51 @@ mod tests {
         level::{LevelTables, Trigger},
         testing::TestLevel,
     };
+
+    #[test]
+    fn runtime_only_keeps_the_same_guards_effects_and_work() {
+        fn capture(compact: bool) -> Vec<RuntimeRecord> {
+            let mut level = TestLevel::new();
+            let first = BlockPos::new(-1, 64, 0);
+            let other = BlockPos::new(0, 64, 0);
+            let stone = BlockState(mc_bamboo_data::blocks::STONE);
+            level.set(first, stone);
+            let mut recorder = if compact {
+                Recording::for_cache(&mut level)
+            } else {
+                Recording::new(&mut level)
+            };
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = crate::World::new(&mut recorder, &mut ticks);
+            world.block_state(other);
+            for state in [BlockState(mc_bamboo_data::blocks::DIRT), stone] {
+                world.begin_trigger(Trigger::ScheduledTick {
+                    pos: first,
+                    kind: 0,
+                });
+                for _ in 0..200 {
+                    world.block_state(first);
+                    world.block_state(other);
+                    world.block_state(first.above());
+                }
+                world.set_block(first, state, crate::world::UPDATE_ALL);
+                world.block_state(first);
+                world.set_comparator_output(other, 7);
+                world.end_trigger();
+            }
+            let records = recorder.take_records();
+            assert_eq!(records.len(), if compact { 0 } else { 2 });
+            let mut runtime = recorder.take_runtime_records();
+            assert_eq!(runtime.len(), 2);
+            for item in &mut runtime {
+                item.nanos = 0;
+                assert!(item.interpreted_items >= 600);
+                assert!(item.sections.len() >= 2);
+            }
+            runtime
+        }
+        assert_eq!(capture(true), capture(false));
+    }
 
     /// 录制包装转发全部读写：同一个场景开/关录制，方块和红石记忆的最终状态相同。
     #[test]

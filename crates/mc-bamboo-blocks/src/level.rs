@@ -1938,6 +1938,21 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Container.startOpen/stopOpen`：开箱者人数增减 `delta`。
     fn change_container_open_count(&mut self, _pos: BlockPos, _delta: i32) {}
 
+    /// 唤醒当前关注这一格或相连容器的方块实体。通知本身不读取电路输入。
+    /// Resolve the current listeners (including both halves of a chest) at
+    /// notification time. Listener bookkeeping is not a circuit input.
+    fn notify_storage_change(&mut self, pos: BlockPos) {
+        if !self.has_any_block_entity_watchers() {
+            return;
+        }
+        self.notify_block_entity_cell(pos);
+        for other in self.container_positions(pos) {
+            if other != pos {
+                self.notify_block_entity_cell(other);
+            }
+        }
+    }
+
     /// 这一格容器背后的方块位置：单箱是这一格，双箱是两半，见 `CompoundContainer.setChanged`。
     ///
     /// 和 [`Level::with_container`] 一样按能取到的那条规则算，被压住的箱子也算能取到。
