@@ -834,7 +834,10 @@ def folia_report(lines):
         "regions": r"Total regions:\s*(\d+)",
         "utilisation_pct": r"Utili[sz]ation:\s*([\d.]+)%",
     }
+    # The console may insert ANSI colour changes between the label and the number.
+    # Keep the original report intact and strip styling only for numeric extraction.
     for line in lines:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         for key, pattern in patterns.items():
             match = re.search(pattern, line)
             if match:

@@ -13,6 +13,12 @@ class StressTests(unittest.TestCase):
             "window": {"cpu_cores": 1.5}, "server": "paper",
         }
 
+    def test_folia_region_rate_survives_console_styling(self):
+        lines = ["Server Health Report", " - Median Region TPS: \x1b[31m3.55\x1b[0m"]
+        report = bench.folia_report(lines)
+        self.assertEqual(report["median_region_tps"], 3.55)
+        self.assertEqual(report["raw"], lines)
+
     def test_time_packets_cannot_hide_a_lagging_island(self):
         header = "tick_total samples=200 mean=49.7 p50=50 p95=50 p99=51 max=52"
         away = "island 0    away ticks=100 tps=10 busy mean=99 p50=99 p99=120 max=130"

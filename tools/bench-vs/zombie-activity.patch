@@ -1,0 +1,206 @@
+diff --git a/crates/mc-bamboo-blocks/src/entity/mob/living.rs b/crates/mc-bamboo-blocks/src/entity/mob/living.rs
+index a1e45ec64..fe9a0f4ad 100644
+--- a/crates/mc-bamboo-blocks/src/entity/mob/living.rs
++++ b/crates/mc-bamboo-blocks/src/entity/mob/living.rs
+@@ -2166,6 +2166,7 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
+         mob.zza = 0.0;
+     } else if !mob.no_ai && ridden.is_none() {
+         server_ai_step(me, mob, ctx, plan);
++        zombie_activity::observe(me, mob, ctx, plan);
+     }
+     // 休眠档每 20 刻的完整 tick：物理照跑，但这一刻不主动走动。
+     if plan.no_active_move {
+@@ -7177,3 +7178,181 @@ fn push_pair(
+         me.with_mob(|_, mob| mob.needs_sync = true);
+     }
+ }
++
++// Diagnostic only. No changes to the mob, the world, random streams or returned plan.
++// The observer runs after the controls in server_ai_step. Its lock and I/O
++// make this binary unsuitable for measuring server performance.
++pub(super) mod zombie_activity {
++    use super::*;
++    use std::{
++        collections::{HashMap, HashSet},
++        sync::{Mutex, OnceLock},
++    };
++    const N: usize = 5000;
++    const TICKS: i64 = 1200;
++
++    #[derive(Default)]
++    struct Sample {
++        first: Option<(f64, f64)>,
++        previous: Option<(f64, f64)>,
++        last: Option<(i64, i32)>,
++        gaps: u32,
++        calls: u32,
++        full: u32,
++        decisions: u32,
++        aiming: u32,
++        paths: u32,
++        inputs: u32,
++        steps: u32,
++        max_distance_sq: f64,
++        travel: f64,
++        horizontal_requests: u32,
++        blocked: u32,
++        touches_wall: u32,
++        corner: u32,
++        push_cap: u32,
++        y_min: f64,
++        y_max: f64,
++    }
++
++    #[derive(Default)]
++    struct Audit {
++        ready: HashSet<[u8; 16]>,
++        start: Option<i64>,
++        rows: HashMap<[u8; 16], Sample>,
++        done: bool,
++    }
++
++    static AUDIT: OnceLock<Mutex<Audit>> = OnceLock::new();
++
++    pub(in crate::entity::mob) fn collision(
++        me: &Entity,
++        mob: &Mob,
++        tick: i64,
++        requested: Vec3,
++        actual: Vec3,
++    ) {
++        if mob.mob_type != MobType::Zombie {
++            return;
++        }
++        let Some(lock) = AUDIT.get() else { return };
++        let mut audit = lock.lock().unwrap();
++        if audit.done || !audit.start.is_some_and(|t| tick > t && tick <= t + TICKS) {
++            return;
++        }
++        let Some(row) = audit.rows.get_mut(&me.uuid) else {
++            return;
++        };
++        if requested.x.abs().max(requested.z.abs()) > 1e-6 {
++            row.horizontal_requests += 1;
++            if me.horizontal_collision && actual.x.abs().max(actual.z.abs()) < 1e-9 {
++                row.blocked += 1;
++            }
++        }
++    }
++
++    pub(super) fn observe(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx, plan: ThrottlePlan) {
++        if mob.mob_type != MobType::Zombie {
++            return;
++        }
++        let p = me.position;
++        if !(16.0..32.0).contains(&p.x)
++            || !(219.0..226.0).contains(&p.y)
++            || !(0.0..16.0).contains(&p.z)
++        {
++            return;
++        }
++        let tick = ctx.blocks().game_time();
++        let aims_at_player = mob.target.and_then(|id| ctx.player(id)).is_some();
++        let mut audit = AUDIT.get_or_init(Default::default).lock().unwrap();
++        if audit.done {
++            return;
++        }
++        let Some(start) = audit.start else {
++            audit.ready.insert(me.uuid);
++            if audit.ready.len() == N {
++                // Wait ten seconds for the survival target and the initial push to settle.
++                audit.start = Some(tick + 200);
++                eprintln!("crowd-audit: {N} distinct zombies at tick {tick}");
++            }
++            return;
++        };
++        let offset = tick - start;
++        if offset < 0 {
++            return;
++        }
++        if offset > TICKS {
++            audit.done = true;
++            let mut samples = Vec::new();
++            for (uuid, row) in &audit.rows {
++                samples.push((u128::from_be_bytes(*uuid), row));
++            }
++            samples.sort_unstable_by_key(|p| p.0);
++            let mut csv = String::from(
++                "index,ai_calls,full,decisions,player_target,path,input,steps_ge_1mm,max_offset,travel,gaps,x0,z0,y_min,y_max,horizontal_requests,blocked,touches_wall,corner,push_cap\n",
++            );
++            use std::fmt::Write;
++            for (i, (_, r)) in samples.iter().enumerate() {
++                writeln!(
++                    csv,
++                    "{i},{},{},{},{},{},{},{},{:.8},{:.8},{},{:.7},{:.7},{:.7},{:.7},{},{},{},{},{}",
++                    r.calls,
++                    r.full,
++                    r.decisions,
++                    r.aiming,
++                    r.paths,
++                    r.inputs,
++                    r.steps,
++                    r.max_distance_sq.sqrt(),
++                    r.travel,
++                    r.gaps, r.first.unwrap().0, r.first.unwrap().1, r.y_min, r.y_max,
++                    r.horizontal_requests, r.blocked, r.touches_wall, r.corner, r.push_cap
++                )
++                .unwrap();
++            }
++            let output = std::env::var_os("BAMBOO_ZOMBIE_CSV")
++                .expect("Set BAMBOO_ZOMBIE_CSV for the diagnostic");
++            std::fs::write(output, csv).unwrap();
++            eprintln!(
++                "crowd-audit: wrote {} samples, initial positions at tick {start}, last tick {}",
++                samples.len(),
++                start + TICKS
++            );
++            return;
++        }
++        let row = audit.rows.entry(me.uuid).or_default();
++        let first = *row.first.get_or_insert((p.x, p.z));
++        let previous = row.previous.replace((p.x, p.z));
++        let last = row.last.replace((tick, me.tick_count));
++        if offset == 0 {
++            row.y_min = p.y;
++            row.y_max = p.y;
++            return;
++        }
++        if last != Some((tick - 1, me.tick_count - 1)) {
++            row.gaps += 1;
++        }
++        row.y_min = row.y_min.min(p.y);
++        row.y_max = row.y_max.max(p.y);
++        let radius = f64::from(me.dimensions.0) * 0.5;
++        let x_wall = (p.x - 17.0 - radius).abs() < 1e-6 || (31.0 - radius - p.x).abs() < 1e-6;
++        let z_wall = (p.z - 1.0 - radius).abs() < 1e-6 || (15.0 - radius - p.z).abs() < 1e-6;
++        row.touches_wall += u32::from(x_wall || z_wall);
++        row.corner += u32::from(x_wall && z_wall);
++        row.push_cap += u32::from(mob.push_count.0 == tick - 1 && mob.push_count.1 >= 8);
++        row.calls += 1;
++        row.full += u32::from(matches!(plan.tier, super::super::throttle::Tier::Full));
++        row.decisions += u32::from(plan.decisions_run);
++        row.aiming += u32::from(aims_at_player);
++        row.paths += u32::from(!mob.navigation.is_done());
++        row.inputs += u32::from(mob.xxa != 0.0 || mob.zza != 0.0 || mob.jumping);
++        if let Some((x, z)) = previous {
++            let d = ((p.x - x).powi(2) + (p.z - z).powi(2)).sqrt();
++            row.travel += d;
++            row.steps += u32::from(d >= 0.001);
++        }
++        row.max_distance_sq = row
++            .max_distance_sq
++            .max((p.x - first.0).powi(2) + (p.z - first.1).powi(2));
++    }
++}
+diff --git a/crates/mc-bamboo-blocks/src/entity/mob/motion.rs b/crates/mc-bamboo-blocks/src/entity/mob/motion.rs
+index 99cb9adbf..e2c892842 100644
+--- a/crates/mc-bamboo-blocks/src/entity/mob/motion.rs
++++ b/crates/mc-bamboo-blocks/src/entity/mob/motion.rs
+@@ -139,6 +139,7 @@ pub(crate) fn move_living_with(
+     let x_collision = !nearly_equal(delta.x, collided.x);
+     let z_collision = !nearly_equal(delta.z, collided.z);
+     me.horizontal_collision = x_collision || z_collision;
++    super::living::zombie_activity::collision(me, mob, ctx.blocks().game_time(), delta, collided);
+     let moved_vertically = delta.y.abs() > 0.0;
+     if client_colliders.is_none() || moved_vertically {
+         me.vertical_collision = delta.y != collided.y;

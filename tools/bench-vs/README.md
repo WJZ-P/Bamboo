@@ -94,8 +94,10 @@ python3 tools/bench-vs/bench.py tables docs/bench/results.json
 ```bash
 export BENCH_VS_ROOT=/path/to/test-root
 python3 tools/bench-vs/stress.py crowd 1000 --results /path/to/results
-python3 tools/bench-vs/stress.py clocks 400 --results /path/to/results
-python3 tools/bench-vs/stress.py arrays 64 --results /path/to/results
+python3 tools/bench-vs/stress.py crowd 2500 --results /path/to/results
+python3 tools/bench-vs/stress.py crowd 5000 --results /path/to/results
+python3 tools/bench-vs/stress.py clocks 1600 --results /path/to/results
+python3 tools/bench-vs/stress.py arrays 128 --results /path/to/results
 python3 tools/bench-vs/test_stress.py
 ```
 
@@ -119,3 +121,39 @@ python3 tools/bench-vs/test_stress.py
 
 跑完后执行 `python3 tools/bench-vs/stress_report.py /path/to/results`，把逐轮数据和对比图写到
 `docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。
+
+只重测 Bamboo 时用独立结果目录和 `--servers bamboo`，汇总命令加 `--bamboo-only`，只写
+`stress-bamboo.json`。三家对比仍以同一份服务端构建跑过的负载档位为准。僵尸测试另存游戏时间增量、
+Bamboo 岛线程忙碌均值和 Folia 区域 TPS，以区分全局时间与游戏区域实际推进的速度。
+
+### 检查每只僵尸是否还在运行 AI
+
+[诊断补丁](zombie-activity.patch)只用于上述 5,000 只僵尸场景。它在每只僵尸完成
+`server_ai_step` 后记录一次。见到围墙内 5,000 个不同的 UUID 后等 200 刻，记录起始位置，再跟踪 1,200 刻。
+逐只比较岛的游戏刻、实体自身的刻数、水平坐标和目标。输出只有按 UUID 排序后的序号，不包含 UUID。
+诊断会加锁并写文件，不能把该次 TPS 用于正式性能对比。
+
+在干净的压测工作树中执行，先按上面的说明准备服务端、机器人和测试目录。单独编译诊断版后立即撤下补丁。
+脚本的 `--results` 目录要与正式结果分开。
+
+```bash
+git apply --check tools/bench-vs/zombie-activity.patch
+git apply tools/bench-vs/zombie-activity.patch
+cargo dist-server --locked --target-dir target/audit
+git apply -R tools/bench-vs/zombie-activity.patch
+export BAMBOO_ZOMBIE_CSV="$PWD/target/zombies.csv"
+python3 tools/bench-vs/stress.py crowd 5000 --servers bamboo --rounds 1 \
+    --bamboo-bin "$PWD/target/audit/dist/bamboo" --results "$PWD/target/crowd-diagnostic"
+python3 tools/bench-vs/zombie_activity.py "$BAMBOO_ZOMBIE_CSV"
+```
+
+`full` 为全速档刻数，`decisions` 表示进入决策分支，`player_target` 为当前目标能解析为玩家的刻数。
+`path` 表示导航有未走完的路径，`input` 表示存在移动输入或跳跃意图。
+`steps_ge_1mm` 统计相邻两次采样水平位移至少 0.001 格的次数，`max_offset` 为离起点最远的水平距离，
+`travel` 为每步水平距离之和。`gaps` 非零表示岛或实体的相邻采样刻号不连续。
+
+第二轮增加碰撞观测。每刻在处理移动时记录是否有非零水平请求（任一轴绝对值大于 1e-6），
+是否发生水平碰撞且实际水平位移小于 1e-9 格。按僵尸的碰撞箱半宽和墙的内沿判断是否贴墙，
+两轴均贴墙记为角落。脚本也读取上一刻的推挤计数，达到 8 时计入 `push_cap`。
+两轮原始记录分别在 [AI 和位移](../../docs/bench/zombies-5000.csv) 与
+[补充碰撞记录](../../docs/bench/zombies-5000-collision.csv)，脚本兼容两种列格式。

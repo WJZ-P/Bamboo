@@ -16,7 +16,7 @@ MODES = {"default": "", "cache": "Cache ON", "uncached": "Cache OFF",
          "vanilla": "Vanilla", "ac": "Alternate Current"}
 
 
-def collect(root):
+def collect(root, servers=("bamboo", "paper", "folia")):
     groups = {}
     for file in sorted(root.glob("*/*/round-*/result.json")):
         data = json.loads(file.read_text())
@@ -40,6 +40,14 @@ def collect(root):
                       window=[client["from_secs"], client["to_secs"]])
         if kind == "crowd":
             record["entity_counts"] = client["entity_counts"]
+            record["tps_game_time"] = client["tps_game_time"]
+            report = data.get("self_report") or {}
+            if data["server"] == "bamboo":
+                record["island_busy_mean_ms"] = report.get("island_busy_mean")
+            elif data["server"] == "folia":
+                # Archived raw console reports can predate the ANSI-aware parser.
+                parsed = bench.folia_report(report.get("raw", []))
+                record["median_region_tps"] = parsed.get("median_region_tps")
         else:
             counts = client["watched_changes"]
             record.update(active=len(counts), updates_min=min(counts),
@@ -52,7 +60,7 @@ def collect(root):
     for kind, count in sorted(groups, key=lambda k: (list(LABELS).index(k[0]), k[1])):
         variants = groups[kind, count]
         cases = []
-        for server in ("bamboo", "paper", "folia"):
+        for server in servers:
             if kind == "crowd":
                 modes = ["default"]
             elif server == "bamboo":
@@ -108,7 +116,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--out", type=Path, default=bench.REPO / "docs/bench")
+    parser.add_argument("--bamboo-only", action="store_true",
+                        help="summarize a separate Bamboo-only run without changing the comparison")
     args = parser.parse_args()
+    if args.bamboo_only:
+        groups = collect(args.results, ("bamboo",))
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "stress-bamboo.json").write_text(json.dumps(groups, indent=2) + "\n")
+        sys.exit(0)
     groups = collect(args.results)
     picture = draw(groups)
     args.out.mkdir(parents=True, exist_ok=True)

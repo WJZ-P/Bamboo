@@ -56,7 +56,7 @@ Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
 <b>原生 + WASM 插件</b><br />
-C ABI 1.3 开发版支持区域快照、可取消任务和多格背包交易，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
+C ABI 1.3 开发版支持区域快照、可取消任务和背包多格原子更新，附 Rust SDK 和模板。WASM 组件插件跑在沙箱里，碰不到进程内存、文件和网络，超时或出错只停用它自己。
 <a href="docs/plugin-guide.md">插件教程</a>
 </td>
 <td width="33%" valign="top">
@@ -73,7 +73,7 @@ C ABI 1.3 开发版支持区域快照、可取消任务和多格背包交易，�
 ### 后续复测
 
 - [200 人分散走动](docs/performance-optimizations.md#658-复测)的 Bamboo 单独复测中，主控平均耗时从 38.62 降至 12.18 ms，命令往返 p99 从 155.44 降至 58.21 ms，TPS 达到 20.00。
-- [单区块拥挤和高频红石](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日)中，2,500 只僵尸时 Bamboo 保持 20 TPS。128 台红石阵列时，Bamboo 开缓存为 9.90 TPS，关缓存为 13.99。Paper、Folia 的 Alternate Current 都达到 20 TPS。
+- [单区块拥挤和高频红石](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日)中，5,000 只僵尸时 Bamboo、Paper、Folia 分别为 20.00、3.70、3.56 TPS。128 台红石阵列时，Bamboo 开缓存为 9.90 TPS，关缓存为 13.99。Paper、Folia 的 Alternate Current 都达到 20 TPS。
 
 下面七个场景保留当时三家同测的结果，使用的是主控优化前的 Bamboo。
 

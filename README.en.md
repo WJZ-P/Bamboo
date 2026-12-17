@@ -74,7 +74,7 @@ Start and stop, live CPU and memory, logs and commands, players, plugins and set
 ### Follow-up measurements
 
 - In a [Bamboo-only rerun with 200 players spread across 50 locations](docs/performance-optimizations.md#658-复测), mean master tick time fell from 38.62 to 12.18 ms and p99 command latency from 155.44 to 58.21 ms. TPS reached 20.00.
-- In [crowd and redstone tests](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日), Bamboo sustained 20 TPS with 2,500 zombies in one chunk. With 128 redstone arrays it ran at 9.90 TPS with caching enabled and 13.99 with it disabled. Paper and Folia each reached 20 TPS with Alternate Current.
+- In [crowd and redstone tests](docs/benchmarks.md#补测单区块僵尸和高频红石2026-12-16-至-17-日), with 5,000 zombies in one chunk, Bamboo sustained 20.00 TPS, Paper 3.70 and Folia 3.56. With 128 redstone arrays it ran at 9.90 TPS with caching enabled and 13.99 with it disabled. Paper and Folia each reached 20 TPS with Alternate Current.
 
 The original seven scenarios below used the earlier Bamboo build, before the master thread changes.
 
