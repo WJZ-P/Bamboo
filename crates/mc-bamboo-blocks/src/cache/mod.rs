@@ -534,6 +534,7 @@ pub struct RedstoneCache {
     site: u128,
     /// 第一次跑缓存驱动的时刻，用来给试探留一个窗口。
     started_at: Option<i64>,
+    active_sites: usize,
 }
 
 impl RedstoneCache {
@@ -549,6 +550,7 @@ impl RedstoneCache {
             stats: CacheStats::default(),
             site: 0,
             started_at: None,
+            active_sites: 0,
         }
     }
 
@@ -575,26 +577,18 @@ impl RedstoneCache {
 
     /// 这一刻整个缓存是不是都不用碰。
     ///
-    /// 有活跃触发点时永远不休眠，保证大电路的每一刻都能命中；否则在开机后的
-    /// 64 刻试探窗口、之后每 200 刻的前 24 刻以及冷却到期的那一刻放行，其余时刻走
-    /// 不带录制包装的原路径，常驻开销真的是 0。`min_work = 0` 的诊断配置
-    /// （`immediate()`）永不停歇。
+    /// 启动后先观察 64 刻。没有活跃电路时，每 61 刻只采一刻，避免小电路
+    /// 一次冷却到期就把整个岛套进录制器。61 与常见的 2、4、6 刻周期互质。
+    /// After the first 64 ticks, a cold island samples one tick in 61. A
+    /// stopped site's cooldown is a minimum; it retries on the next probe.
+    /// The interval visits all phases of common 2, 4 and 6 tick clocks.
     pub fn dormant(&mut self, now: i64) -> bool {
-        if self.config.min_work == 0 {
+        if self.config.min_work == 0 || self.active_sites != 0 {
             return false;
         }
         let start = *self.started_at.get_or_insert(now);
-        // The first machine can be built long after server startup.
-        // Periodic discovery avoids both permanent sleep and a stale
-        // expired site keeping every subsequent tick awake.
         let elapsed = now.saturating_sub(start);
-        if elapsed < 64 || elapsed % 200 < 24 {
-            return false;
-        }
-        !self.sites.values().any(|state| {
-            state.gate == Gate::Active
-                || (state.gate == Gate::Stopped && state.stopped_until == now)
-        })
+        elapsed >= 64 && elapsed % 61 != 0
     }
 
     /// 这个触发点现在值不值得碰缓存。
@@ -632,6 +626,7 @@ impl RedstoneCache {
         let state = self.sites.entry(site).or_default();
         if self.config.min_work == 0 && state.gate == Gate::Probing {
             state.gate = Gate::Active;
+            self.active_sites += 1;
         }
         state.gate == Gate::Active
     }
@@ -653,6 +648,7 @@ impl RedstoneCache {
         state.probe_triggers = state.probe_triggers.saturating_add(1);
         if work >= config.min_work {
             state.gate = Gate::Active;
+            self.active_sites += 1;
         } else if state.probe_triggers >= config.probe_triggers {
             self.stop_site(site);
         }
@@ -873,6 +869,9 @@ impl RedstoneCache {
         if state.gate == Gate::Stopped {
             return;
         }
+        if state.gate == Gate::Active {
+            self.active_sites -= 1;
+        }
         let base = self.config.cooldown_ticks.clamp(1, 3200);
         let cooldown = base.max(state.cooldown).min(3200);
         self.sites.entry(site).and_modify(|s| {
@@ -1036,10 +1035,21 @@ mod tests {
         let mut cache = RedstoneCache::new(CacheConfig::enabled());
         assert!(!cache.dormant(12));
         assert!(cache.dormant(110));
-        assert!(!cache.dormant(212));
+        let mut phases = std::collections::BTreeSet::new();
+        for tick in 76..=378 {
+            if !cache.dormant(tick) {
+                phases.insert(tick % 6);
+            }
+        }
+        assert_eq!(phases.len(), 5);
+        assert!(!cache.dormant(439));
+        phases.insert(439 % 6);
+        assert_eq!(phases.len(), 6);
         assert!(cache.admits(trigger(0)));
         cache.note_probe_work(100_000);
-        assert!(!cache.dormant(350));
+        assert!(!cache.dormant(440));
+        cache.stop_site(site_key(trigger(0)));
+        assert!(cache.dormant(441));
     }
 
     #[test]
