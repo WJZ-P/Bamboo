@@ -124,6 +124,29 @@ pub fn observer_clock() -> Machine {
     m
 }
 
+/// Two observers driving a 12-block dust line and a lamp. The lamp can
+/// receive multiple requests to schedule the same tick during one pulse.
+pub fn observer_wire_clock() -> Machine {
+    use mc_bamboo_blocks::state::{EAST_REDSTONE, RedstoneSide, WEST_REDSTONE};
+
+    let mut m = machine("侦测器长线", Input::None);
+    let a = at(0, 0);
+    let observer = BlockState(blocks::OBSERVER);
+    m.level.set(a, observer.with(FACING, Direction::East));
+    m.level
+        .set(at(1, 0), observer.with(FACING, Direction::West));
+    floor(&mut m.level, 2, 13, 0, 0);
+    let wire = BlockState(blocks::REDSTONE_WIRE)
+        .with(EAST_REDSTONE, RedstoneSide::Side)
+        .with(WEST_REDSTONE, RedstoneSide::Side);
+    for x in 2..=13 {
+        m.level.set(at(x, 0), wire);
+    }
+    m.level.set(at(14, 0), BlockState(blocks::REDSTONE_LAMP));
+    kick(&mut m.ticks, a, observer, 2);
+    m
+}
+
 /// 2×2 的粘性活塞门：四个活塞分两列朝中间推，周期输入翻转。
 pub fn piston_door() -> Machine {
     let mut m = machine("活塞门", Input::None);

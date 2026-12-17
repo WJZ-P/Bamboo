@@ -12,7 +12,7 @@
 //! （`docs/performance-optimizations.md` 7h），这里通过 [`Level::section_hash`] 读它。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
 };
 
@@ -45,6 +45,9 @@ pub struct CacheConfig {
     /// 145105 项；65536 落在两者之间，留约 2.5 倍 / 2.2 倍的余量。
     /// 0 表示不设门槛（方块对拍用）。
     pub min_work: u64,
+    /// Observer pulses driving dust lines have compact effects and repeat
+    /// well below the general threshold. The lower of the two limits applies.
+    pub observer_min_work: u64,
     /// 试探阶段允许的触发次数；这么多次里没有一次达到 `min_work` 就判为不划算，
     /// 按冷却规则过一阵再试。
     pub probe_triggers: u32,
@@ -68,6 +71,7 @@ impl Default for CacheConfig {
         Self {
             enabled: false,
             min_work: 65_536,
+            observer_min_work: 2_048,
             probe_triggers: 8,
             ledger_window_triggers: 128,
             ledger_min_gain: 0,
@@ -80,6 +84,15 @@ impl Default for CacheConfig {
 }
 
 impl CacheConfig {
+    fn work_threshold(&self, trigger: Trigger) -> u64 {
+        if let Trigger::ScheduledTick { kind, .. } = trigger
+            && Some(kind) == mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::OBSERVER)
+        {
+            return self.min_work.min(self.observer_min_work);
+        }
+        self.min_work
+    }
+
     /// 正式配置：总开关打开，其余按默认门槛。
     pub fn enabled() -> Self {
         Self {
@@ -637,7 +650,7 @@ impl RedstoneCache {
     /// `Count` 模式只累加一个计数器，不建帧、不哈希，所以这里是这个触发点
     /// 唯一的常驻开销。单次越过 `min_work` 就切成 `Active`，下次触发开始完整录制；
     /// 连续 `probe_triggers` 次都够不到门槛就判为不划算。
-    pub fn note_probe_work(&mut self, work: u64) {
+    pub fn note_probe_work(&mut self, trigger: Trigger, work: u64) {
         let site = self.site;
         let config = self.config;
         let Some(state) = self.sites.get_mut(&site) else {
@@ -647,7 +660,7 @@ impl RedstoneCache {
             return;
         }
         state.probe_triggers = state.probe_triggers.saturating_add(1);
-        if work >= config.min_work {
+        if work >= config.work_threshold(trigger) {
             state.gate = Gate::Active;
             self.active_sites += 1;
         } else if state.probe_triggers >= config.probe_triggers {
@@ -739,7 +752,7 @@ impl RedstoneCache {
             .sites
             .get(&site)
             .is_some_and(|s| s.gate == Gate::Stopped);
-        if work < config.min_work || unsupported || stopped {
+        if work < config.work_threshold(record.trigger) || unsupported || stopped {
             self.stats.rejected += 1;
             // 白名单以外的记录重放不了；连续几次都这样就不该继续为它付完整录制的开销。
             // `immediate()` 是诊断配置（`min_work = 0`），保留它逐题录制、逐题拒绝的行为。
@@ -763,6 +776,7 @@ impl RedstoneCache {
         // writes can ask for the same two values; retain every distinct
         // check, but don't store or replay the identical pair hundreds of times.
         let mut bounds = [None; 2];
+        let mut scheduled = HashSet::new();
         let reads: Vec<_> = record
             .reads
             .iter()
@@ -771,6 +785,14 @@ impl RedstoneCache {
                 let index = match read.method {
                     ReadMethod::MinY => 0,
                     ReadMethod::MaxY => 1,
+                    ReadMethod::Dedup(kind, fluid) => {
+                        // The queue cannot drain inside a trigger. The first
+                        // request guards its initial membership. Any later
+                        // positive check sees our own scheduling effect. Keep
+                        // every effect so order and tick priority stay intact.
+                        return scheduled.insert((read.pos, kind, fluid))
+                            || read.value != crate::recording::stable_hash(&true);
+                    }
                     _ => return true,
                 };
                 bounds[index].replace(*read) != Some(*read)
@@ -1048,7 +1070,7 @@ mod tests {
         phases.insert(439 % 6);
         assert_eq!(phases.len(), 6);
         assert!(cache.admits(trigger(0)));
-        cache.note_probe_work(100_000);
+        cache.note_probe_work(trigger(0), 100_000);
         assert!(!cache.dormant(440));
         cache.stop_site(site_key(trigger(0)));
         assert!(cache.dormant(441));
@@ -1063,7 +1085,7 @@ mod tests {
             ..CacheConfig::default()
         });
         assert!(cache.admits(trigger(0)));
-        cache.note_probe_work(100);
+        cache.note_probe_work(trigger(0), 100);
         for _ in 0..4 {
             assert!(cache.admits(trigger(0)));
             assert!(!trigger_once(&mut cache, trigger(0), 999));
@@ -1087,7 +1109,7 @@ mod tests {
         for _ in 0..4 {
             assert!(cache.admits(trigger(0)));
             assert!(!cache.begin_probe(), "便宜的触发点不该打开录制包装");
-            cache.note_probe_work(3);
+            cache.note_probe_work(trigger(0), 3);
         }
         assert_eq!(cache.stats().recorded, 0);
         assert!(!cache.admits(trigger(0)), "试探失败后应进冷却");
@@ -1105,12 +1127,65 @@ mod tests {
         });
         assert!(cache.admits(trigger(0)));
         assert!(!cache.begin_probe(), "第一次还在试探");
-        cache.note_probe_work(20);
+        cache.note_probe_work(trigger(0), 20);
         assert!(cache.admits(trigger(0)));
         assert!(cache.begin_probe(), "累计够贵就该开录");
         assert!(!cache.record(&record(trigger(0), 2, 0, 1)), "单条太便宜");
         assert!(cache.record(&record(trigger(0), 20, 0, 1)));
         assert_eq!(cache.stats().recorded, 1);
+    }
+
+    #[test]
+    fn only_observer_pulses_use_the_lower_work_threshold() {
+        let config = CacheConfig::enabled();
+        let observer = Trigger::ScheduledTick {
+            pos: BlockPos::new(9, 60, 9),
+            kind: BlockState(mc_bamboo_data::blocks::OBSERVER).block_id(),
+        };
+        for (trigger, work, active) in [
+            (trigger(0), 16_000, false),
+            (observer, config.observer_min_work - 1, false),
+            (observer, 3_200, true),
+            (observer, 16_000, true),
+        ] {
+            let mut cache = RedstoneCache::new(config);
+            assert!(cache.admits(trigger));
+            cache.note_probe_work(trigger, work);
+            assert_eq!(cache.begin_probe(), active);
+        }
+    }
+
+    #[test]
+    fn repeated_scheduling_guards_the_initial_queue_and_replays_every_request() {
+        let mut cache = RedstoneCache::new(CacheConfig::immediate());
+        let trigger = trigger(0);
+        let lamp = BlockPos::new(14, 64, 0);
+        let mut recorded = record(trigger, 0, 0, 0);
+        for existed in [false, true, true] {
+            recorded.reads.push(GuardRead::new(
+                ReadMethod::Dedup(17, false),
+                Some(lamp),
+                existed,
+            ));
+            recorded.effects.push(ReplayEffect::ScheduledTick {
+                pos: lamp,
+                block: 17,
+                delay: 4,
+                priority: TickPriority::Normal,
+            });
+        }
+        assert!(cache.admits(trigger));
+        assert!(cache.begin_probe());
+        assert!(cache.record(&recorded));
+        let check = |cache: &mut RedstoneCache, present| {
+            cache.try_replay(
+                trigger,
+                &mut |_| Some(crate::recording::stable_hash(&present)),
+                &|_| None,
+            )
+        };
+        assert_eq!(check(&mut cache, false), Some(recorded.effects));
+        assert!(check(&mut cache, true).is_none());
     }
 
     /// 净收益为负的触发点会停，冷却结束后重新试探。

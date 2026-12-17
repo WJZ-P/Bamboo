@@ -1,4 +1,4 @@
-//! 十台机器的开/关缓存逐刻差分（第十台是边界来回切过熔炉阵列）。
+//! 十一台机器的开/关缓存逐刻差分（包括边界切过熔炉阵列和侦测器长线）。
 //!
 //! ```bash
 //! cargo run --release -p mc-bamboo-hit-rate --bin cache_diff -- [刻数] [immediate]
@@ -27,6 +27,7 @@ fn main() {
     let mut total_mismatches = 0;
     let mut builds = machines::all();
     builds.push(machines::border_furnaces);
+    builds.push(machines::observer_wire_clock);
     for build in builds {
         let name = build().name;
         let mut cached = build();

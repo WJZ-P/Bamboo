@@ -246,7 +246,7 @@ pub fn run_cached_trigger(
     } else {
         let counted = world.take_counted_reads();
         world.set_record_mode(RecordMode::Off);
-        cache.note_probe_work(counted);
+        cache.note_probe_work(trigger, counted);
     }
 }
 
