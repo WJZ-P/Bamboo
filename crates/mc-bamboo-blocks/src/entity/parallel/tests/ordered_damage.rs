@@ -197,9 +197,19 @@ fn ask(id: i32) -> bool {
     hooks::detached(s, EntityEvent::Hurt(&source, 4.))
 }
 
+// 这两项测试把持岛线程和助手卡在同一个屏障上。正常调度在信箱忙时
+// 允许持岛线程独自跑完全部任务，第一份任务就会等不到第二份。
+// Both tests use a two-party barrier. The usual busy-mailbox fallback
+// would run the jobs sequentially and leave the first job waiting forever.
+fn rendezvous_pool(name: &str) -> WorkerPool {
+    let mut pool = WorkerPool::new(name, 2).unwrap();
+    pool.require_helper = true;
+    pool
+}
+
 #[test]
 fn unwinding_either_side_releases_the_pool_and_slots() {
-    let pool = WorkerPool::new("panic", 2).unwrap();
+    let pool = rendezvous_pool("panic");
     let owner = thread::current().id();
     let hooks = EntityHooks::new(
         HURT,
@@ -272,7 +282,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
             true
         }
     }
-    let pool = WorkerPool::new("handoff", 2).unwrap();
+    let pool = rendezvous_pool("handoff");
     let count = Arc::new(Count(AtomicUsize::new(0)));
     let hooks = EntityHooks::new(hooks::ORDERED_COMPUTE, count.clone());
     let sync = Barrier::new(2);

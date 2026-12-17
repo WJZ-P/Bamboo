@@ -244,6 +244,10 @@ impl Executor for ScopedThreads {
 /// 闭包借用算阶段或落地阶段的快照，派活线程在 `run` 返回前等全部任务跑完，借用不会
 /// 越过这一刻。结果和线程数无关，执行器只决定谁抢到哪一份。
 pub struct WorkerPool {
+    // 仅在用双人屏障验证回调交接时，必须确保助手收到任务。
+    // Only tests that rendezvous with a helper require guaranteed delivery.
+    #[cfg(test)]
+    require_helper: bool,
     workers: Vec<Worker>,
     /// 并行份数：后台线程各一份，当前线程最后一份。
     threads: usize,
@@ -319,6 +323,8 @@ impl WorkerPool {
             workers,
             threads,
             dispatch: std::sync::Mutex::new(()),
+            #[cfg(test)]
+            require_helper: false,
         })
     }
 
@@ -388,6 +394,8 @@ impl Executor for WorkerPool {
             let mut guard = match worker.slot.state.try_lock() {
                 Ok(guard) => guard,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                #[cfg(test)]
+                Err(std::sync::TryLockError::WouldBlock) if self.require_helper => worker.slot.lock(),
                 Err(std::sync::TryLockError::WouldBlock) => continue,
             };
             let wake = guard.replace(std::sync::Arc::clone(&batch)).is_none();
