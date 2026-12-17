@@ -355,7 +355,7 @@ pub fn replay_end_credits(scene: &EndCreditsScene) -> EndCreditsSample {
         overworld.global.weather.o_rain_level = 1.0;
     }
     overworld.links.add(id, Box::new(capture.clone()));
-    overworld.insert_player(player);
+    overworld.insert_player(*player);
     let spot = {
         let (mut level, ticks) = overworld.block_level();
         let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);

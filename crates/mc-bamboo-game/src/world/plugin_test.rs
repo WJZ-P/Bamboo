@@ -132,7 +132,7 @@ impl PluginHarness {
     fn player(&self, client: &TestClient) -> Option<&crate::player::Player> {
         let islands = &self.0.world.islands;
         let island = islands.get(islands.island_of_player(client.0.id)?)?;
-        island.region.players.get(&client.0.id)
+        island.region.players.get(&client.0.id).map(Box::as_ref)
     }
 
     /// 玩家位置。 / Player position.

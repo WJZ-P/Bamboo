@@ -336,7 +336,7 @@ impl ReplayPlayers {
         self.region
             .players
             .get(&PlayerId(target))
-            .map(crate::player_hurt::knockback_resistance)
+            .map(|p| crate::player_hurt::knockback_resistance(p))
     }
 
     /// 生物给玩家的额外击退：`LivingEntity.knockback(strength, dx, dz)`。
@@ -406,7 +406,7 @@ impl ReplayPlayers {
         self.region
             .players
             .get(&PlayerId(target))
-            .map_or(Vec3::default(), crate::player::Player::position)
+            .map_or(Vec3::default(), |player| player.position())
     }
 
     /// 玩家剩下的着火刻数（`getRemainingFireTicks`），被小火球点着后对拍读它。

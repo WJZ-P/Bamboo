@@ -768,6 +768,7 @@ fn current_player(world: &crate::World, id: PlayerId) -> Option<&Player> {
         .islands
         .parked()
         .find_map(|island| island.region.players.get(&id))
+        .map(Box::as_ref)
 }
 
 /// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
