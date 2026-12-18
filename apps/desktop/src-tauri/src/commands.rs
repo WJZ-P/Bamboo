@@ -73,10 +73,10 @@ pub async fn change_plugins_dir(
         None
     } else {
         let mut dialog = rfd::AsyncFileDialog::new().set_title("选择插件目录");
-        if let Ok(path) = plugins::directory(&settings::server_directory(&app)?) {
-            if path.is_dir() {
-                dialog = dialog.set_directory(path);
-            }
+        if let Ok(path) = plugins::directory(&settings::server_directory(&app)?)
+            && path.is_dir()
+        {
+            dialog = dialog.set_directory(path);
         }
         let Some(folder) = dialog.pick_folder().await else {
             return Ok(false);
