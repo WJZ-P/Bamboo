@@ -121,16 +121,41 @@ With seven entity threads, the region was busy for 25.10 ms per tick. [Single-th
 
 | Server and mode | 1,600 wire clocks · TPS | 128 grids of 15×15 · TPS |
 |---|---:|---:|
-| Bamboo cache on | 18.57 | 20.00 |
-| Bamboo cache off | 18.55 | 9.70 |
+| Bamboo cache on | 20.00 | 20.00 |
+| Bamboo cache off | 20.00 | 14.13 |
 | Paper default | 8.41 | 4.67 |
 | Paper Alternate Current | 20.00 | 20.00 |
 | Folia default | 7.14 | 4.16 |
 | Folia Alternate Current | 20.00 | 20.00 |
 
-On 128 arrays Bamboo used 0.22 cores with caching enabled and 1.01 with it disabled. We checked every circuit for updates at the far end. The difference on short wire clocks was within run-to-run variation.
+Caching reduced Bamboo’s mean CPU use from 0.75 to 0.16 cores for 1,600 clocks and from 1.01 to 0.10 cores for 128 arrays. We checked every circuit for updates at the far end.
 
 [Method and limitations](docs/benchmarks.md) · [Entity and redstone runs](docs/bench/stress.json)
+
+### Capacity of 15×15 redstone arrays
+
+We measured three 60-second runs per load. The highest loads to sustain at least 19.90 TPS (99.5% of target) in every run were **2,304 arrays for Bamboo, 960 for Paper and 960 for Folia**.
+
+The table shows median TPS. AC means Alternate Current.
+
+| Arrays | Bamboo cache on | Paper AC | Folia AC |
+|---:|---:|---:|---:|
+| 128 | 20.00 | 20.00 | 20.00 |
+| 512 | 20.00 | 20.00 | 20.00 |
+| 768 | 20.00 | 20.00 | 20.00 |
+| 896 | 20.00 | 20.00 | 20.00 |
+| 960 | 20.00 | 19.99 | 20.00 |
+| 1,024 | 20.00 | 18.55 | 18.55 |
+| 1,536 | 20.00 | 12.70 | 13.16 |
+| 2,048 | 20.00 | 10.04 | 10.24 |
+| 2,304 | 20.00 | 8.98 | 9.03 |
+| 2,368 | 20.00 | 8.52 | 9.12 |
+| 2,432 | 19.73 | 8.67 | 8.38 |
+| 2,560 | 18.59 | 8.02 | 8.02 |
+
+One Bamboo run at 2,368 arrays dipped to 19.46 TPS. At **2,560 arrays**, all nine runs fell below 19.90 TPS with every circuit output active. Mean server CPU use was 1.21, 1.12, 1.11 cores for Bamboo, Paper and Folia, respectively.
+
+[Load chart](docs/bench/array-limits.svg) · [TPS, CPU and output updates by run](docs/bench/array-limits.json)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/vs-overview-en-dark.svg">

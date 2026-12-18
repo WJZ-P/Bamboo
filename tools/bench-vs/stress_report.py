@@ -34,7 +34,7 @@ def stage_means(log, start, end):
     return {key: round(totals[key] / n, 4) for key, n in counts.items()}
 
 
-def collect(root, servers=("bamboo", "paper", "folia")):
+def collect(root, servers=("bamboo", "paper", "folia"), *, optimized=False, counts=None):
     groups = {}
     for file in sorted(root.glob("*/*/round-*/result.json")):
         data = json.loads(file.read_text())
@@ -42,9 +42,12 @@ def collect(root, servers=("bamboo", "paper", "folia")):
         if name.startswith("pilot-") or not data.get("accepted"):
             continue
         kind, count, mode = name.split("-")
+        if counts is not None and (kind, int(count)) not in counts:
+            continue
         error = stress.failure(data, kind, int(count))
-        if error or data["noise_pct"] > 20:
-            raise ValueError(f"{file}: {error or 'noise above 20%'}")
+        error = error or stress.resource_error(data, kind)
+        if error:
+            raise ValueError(f"{file}: {error}")
         client = data["client"]
         if client["to_secs"] - client["from_secs"] != 60:
             raise ValueError(f"{file}: expected a 60 s window")
@@ -75,19 +78,29 @@ def collect(root, servers=("bamboo", "paper", "folia")):
                 parsed = bench.folia_report(report.get("raw", []))
                 record["median_region_tps"] = parsed.get("median_region_tps")
         else:
-            counts = client["watched_changes"]
-            record.update(active=len(counts), updates_min=min(counts),
-                          updates_mean=statistics.mean(counts), updates_max=max(counts),
-                          updates_median=statistics.median(counts),
+            if optimized or "system_busy_5s_peak_pct" in data["window"]:
+                record["stop_secs"] = data.get("stop_secs")
+                for field in ("system_busy_pct", "system_busy_peak_pct", "system_busy_5s_peak_pct"):
+                    record[field] = data["window"].get(field)
+                if data["server"] == "bamboo":
+                    record["island_busy_mean_ms"] = data["self_report"].get("island_busy_mean")
+            changes = client["watched_changes"]
+            record.update(active=len(changes), updates_min=min(changes),
+                          updates_mean=statistics.mean(changes), updates_max=max(changes),
+                          updates_median=statistics.median(changes),
                           away_reports=(data.get("self_report") or {}).get("away_reports", 0))
         key = (kind, int(count))
         groups.setdefault(key, {}).setdefault((data["server"], mode), []).append(record)
+    if counts is not None and counts - groups.keys():
+        raise ValueError(f"Missing measurements for {sorted(counts - groups.keys())}")
     result = []
     for kind, count in sorted(groups, key=lambda k: (list(LABELS).index(k[0]), k[1])):
         variants = groups[kind, count]
         cases = []
         for server in servers:
-            if kind == "crowd":
+            if optimized and kind != "crowd":
+                modes = ["cache" if server == "bamboo" else "ac"]
+            elif kind == "crowd":
                 modes = ["default"]
             elif server == "bamboo":
                 modes = ["cache", "uncached"] if (kind == "arrays" or (server, "uncached") in variants) else ["cache"]
@@ -103,6 +116,26 @@ def collect(root, servers=("bamboo", "paper", "folia")):
     if not result:
         raise ValueError("No accepted measurements")
     return result
+
+
+def tps_bar(svg, x, right, top, case):
+    def at(tps):
+        return x + (right - x) * min(20, tps) / 20
+    value = case["median_tps"]
+    svg.block(x, top, at(value) - x, 18, case["server"])
+    points = [at(r["tps"]) for r in case["runs"]]
+    svg.hline(min(points), max(points), top + 9, svg.colors["text"], 2)
+    for point in (min(points), max(points)):
+        svg.vline(point, top + 3, top + 15, svg.colors["text"])
+    svg.text(right + 14, top + 3, f"{value:.2f}", 1)
+
+
+def render_panel(svg, top, desc):
+    svg.height = top + charts.PAD
+    panel = charts.Svg(svg.glyphs, charts.W, "light")
+    panel.panel(0, 0, charts.W, svg.height)
+    svg.parts = panel.parts + svg.parts
+    return svg.render("Bamboo / Paper / Folia", " · ".join(desc))
 
 
 def draw(groups):
@@ -122,20 +155,40 @@ def draw(groups):
             label = (charts.SERVER_NAMES[server] + " " + MODES[case["mode"]]).strip()
             value = case["median_tps"]
             svg.text(left, top + 3, label, 1)
-            svg.block(x, top, (right - x) * value / 20, 18, server)
-            points = [x + (right - x) * r["tps"] / 20 for r in case["runs"]]
-            svg.hline(min(points), max(points), top + 9, svg.colors["text"], 2)
-            for point in (min(points), max(points)):
-                svg.vline(point, top + 3, top + 15, svg.colors["text"])
-            svg.text(right + 14, top + 3, f"{value:.2f}", 1)
+            tps_bar(svg, x, right, top, case)
             desc.append(f"{label} {value:.2f}")
             top += 27
         top += 16
-    svg.height = top + charts.PAD
-    panel = charts.Svg(glyphs, charts.W, "light")
-    panel.panel(0, 0, charts.W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    return svg.render("Bamboo / Paper / Folia", " · ".join(desc))
+    return render_panel(svg, top, desc)
+
+
+def write_charts(out, groups, limits):
+    """Include the common overload point alongside the six-mode baseline."""
+    comparison = list(groups)
+    if limits:
+        comparison.append(limits[-1])
+        baseline = next(g for g in groups if g["kind"] == "arrays" and g["count"] == 128)
+        svg = charts.Svg(charts.Glyphs(), charts.W, "light")
+        top = charts.header(svg, "15×15 红石阵列 · 负载与 TPS",
+                            "三轮中位数，细线为最小到最大值 · 每轮 60 秒 · 满格 20 TPS")
+        left = charts.PAD + 8
+        svg.text(left, top, "阵列数", 1)
+        servers = ("bamboo", "paper", "folia")
+        columns = [left + 78 + i * 246 for i in range(3)]
+        for x, label in zip(columns, ("Bamboo Cache ON", "Paper Alternate Current", "Folia Alternate Current")):
+            svg.text(x, top, label, 1)
+        top += 28
+        desc = []
+        for group in [baseline, *limits]:
+            svg.text(left, top + 3, str(group["count"]), 1)
+            cases = {c["server"]: c for c in group["cases"] if c["mode"] in ("cache", "ac")}
+            for x, server in zip(columns, servers):
+                case = cases[server]
+                tps_bar(svg, x, x + 165, top, case)
+                desc.append(f'{group["count"]} {server} {case["median_tps"]:.2f}')
+            top += 34
+        (out / "array-limits.svg").write_text(render_panel(svg, top, desc))
+    (out / "stress.svg").write_text(draw(comparison))
 
 
 if __name__ == "__main__":
@@ -151,7 +204,7 @@ if __name__ == "__main__":
         (args.out / "stress-bamboo.json").write_text(json.dumps(groups, indent=2) + "\n")
         sys.exit(0)
     groups = collect(args.results)
-    picture = draw(groups)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "stress.json").write_text(json.dumps(groups, indent=2) + "\n")
-    (args.out / "stress.svg").write_text(picture)
+    limits = args.out / "array-limits.json"
+    write_charts(args.out, groups, json.loads(limits.read_text()) if limits.is_file() else [])

@@ -54,6 +54,9 @@ def clocks(count):
     return {"commands": commands, "watch": watch}
 
 
+MAX_ARRAYS = 2560
+
+
 def arrays(count):
     # Larger fan-out than one straight line. Reproduce the 15x15 dust
     # grid in mc-bamboo-hit-rate, with a real oscillator instead of a lever.
@@ -62,7 +65,10 @@ def arrays(count):
     for i in range(count):
         x = 24 - 80 + 20 * (i % 8)
         z = 8 - 63 + 18 * ((i // 8) % 8)
-        y = 220 + 5 * (i // 64)
+        # Preserve the original upper layers (Y=220..315) verbatim. For
+        # larger loads continue downwards, clear of the terrain and bot.
+        layer = i // 64
+        y = 220 + 5 * layer if layer < 20 else 215 - 5 * (layer - 20)
         commands.extend([
             f"fill {x+2} {y-1} {z-7} {x+16} {y-1} {z+7} stone",
             f"fill {x+2} {y} {z-7} {x+16} {y} {z+7} "
@@ -118,6 +124,8 @@ def failure(run, kind, count):
     error = bench.run_failure(run)
     if error or not run.get("client"):
         return error or "no client report"
+    if run.get("stop_secs", 0) >= bench.STOP_TIMEOUT or run.get("exit_code", 0) != 0:
+        return "server did not shut down cleanly"
     report = run.get("self_report") or {}
     if (run["server"] == "bamboo" and not run["scenario"].startswith("pilot-")
             and "single_island_tps" not in report and "island_tps_weighted" not in report):
@@ -142,11 +150,26 @@ def failure(run, kind, count):
     return None
 
 
+def resource_error(run, kind):
+    # Legacy runs recorded only the window mean under the stricter 20% rule.
+    noise = run.get("noise_pct")
+    window = run.get("window") or {}
+    peak = window.get("system_busy_5s_peak_pct")
+    limit = 50 if kind != "crowd" and peak is not None else 20
+    if noise is None or noise > limit:
+        return f"background CPU above {limit}% or missing"
+    if peak is not None and peak > 90:
+        return f"system busy for five seconds ({peak:.1f}%)"
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=sorted(BUILDERS))
     parser.add_argument("count", type=int)
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument("--optimized", action="store_true",
+                        help="only measure Bamboo cache and Java Alternate Current")
     parser.add_argument("--root", default=os.environ.get("BENCH_VS_ROOT", ".deps/bench-vs"))
     parser.add_argument("--results", required=True)
     parser.add_argument("--java-home", default=os.environ.get("JAVA_HOME"))
@@ -155,7 +178,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     parser.set_defaults(keep_world=False)
     args = parser.parse_args()
-    if not 1 <= args.count <= {"crowd": 10000, "clocks": 8000, "arrays": 1280}[args.kind]:
+    if not 1 <= args.count <= {"crowd": 10000, "clocks": 8000, "arrays": MAX_ARRAYS}[args.kind]:
         parser.error("count outside the arena limits")
     args.root = Path(args.root).resolve()
     args.results = Path(args.results).resolve()
@@ -175,6 +198,10 @@ def main():
             cases.append((server, "uncached"))
         else:
             cases.extend([(server, "vanilla"), (server, "ac")])
+    if args.optimized:
+        if args.kind == "crowd":
+            parser.error("--optimized applies to redstone scenarios only")
+        cases = [(s, m) for s, m in cases if m in ("cache", "ac")]
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     setup = scenario(args.kind, args.count, args.pilot)
@@ -189,24 +216,27 @@ def main():
             done = folder / "result.json"
             if done.exists():
                 previous = json.loads(done.read_text())
-                if previous.get("accepted") and not failure(previous, args.kind, args.count):
+                if (previous.get("accepted") and not failure(previous, args.kind, args.count)
+                        and not resource_error(previous, args.kind)
+                        and previous["noise_pct"] <= bench.NOISE_LIMIT):
                     continue
             for attempt in range(1, bench.MAX_ATTEMPTS + 1):
                 with configuration(args.root / server, server, mode):
                     run = bench.run_one(args, server, name, index)
                 error = failure(run, args.kind, args.count)
                 noise = run.get("noise_pct")
-                accepted = not error and noise is not None and noise <= bench.NOISE_LIMIT
+                resources = resource_error(run, args.kind)
+                accepted = not error and not resources and noise <= bench.NOISE_LIMIT
                 run.update(mode=mode, attempt=attempt, error=error,
                            accepted=accepted and not args.pilot)
                 done.write_text(json.dumps(run, indent=1))
-                print(name, server, "check:", error, "TPS:",
+                print(name, server, "check:", error or resources, "TPS:",
                       bench.player_tps(run) if run.get("client") else None, flush=True)
                 if args.pilot or run["accepted"]:
                     break
                 with (args.results / "rejected.jsonl").open("a") as log:
                     log.write(json.dumps({"scenario": name, "server": server, "round": index,
-                                          "noise_pct": noise, "error": error}) + "\n")
+                                          "noise_pct": noise, "error": error or resources}) + "\n")
                 if error:
                     raise SystemExit(error)
             else:

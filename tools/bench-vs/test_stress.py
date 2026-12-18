@@ -1,7 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+import array_limits
 import bench
 import stress
 import stress_report
@@ -55,6 +57,15 @@ class StressTests(unittest.TestCase):
         self.run_data["client"]["entity_counts"] = counts[7:]
         self.assertIsNotNone(stress.failure(self.run_data, "crowd", 2500))
 
+    def test_an_active_circuit_cannot_hide_a_shutdown_timeout(self):
+        self.run_data["client"]["watched_changes"] = [400, 400]
+        self.run_data.update(stop_secs=bench.STOP_TIMEOUT + 0.2)
+        self.assertIsNotNone(stress.failure(self.run_data, "clocks", 2))
+        self.run_data.update(stop_secs=1, exit_code=-9)
+        self.assertIsNotNone(stress.failure(self.run_data, "clocks", 2))
+        self.run_data.update(exit_code=0)
+        self.assertIsNone(stress.failure(self.run_data, "clocks", 2))
+
     def test_one_silent_clock_invalidates_the_run(self):
         self.run_data["client"]["watched_changes"] = [400, 400, 399]
         self.assertIsNone(stress.failure(self.run_data, "clocks", 3))
@@ -70,6 +81,87 @@ class StressTests(unittest.TestCase):
         arrays = stress.arrays(128)
         self.assertEqual(len(set(arrays["watch"])), 128)
         self.assertEqual(len(arrays["commands"]), 769)
+        full = stress.arrays(stress.MAX_ARRAYS)
+        self.assertEqual(full["commands"][:769], arrays["commands"])
+        self.assertEqual(len(set(full["watch"])), stress.MAX_ARRAYS)
+        self.assertEqual({int(p.split(",")[1]) for p in full["watch"]}, set(range(120, 316, 5)))
+        # The bot at (24, 200, 8) stays in the gap between adjacent grids.
+        for watch in full["watch"]:
+            x, y, z = map(int, watch.split(","))
+            if y in (200, 205):
+                self.assertFalse(x - 16 <= 24 <= x + 1 and abs(z - 8) <= 7)
+
+    def test_peak_tracks_consecutive_samples_only_inside_the_window(self):
+        sampler = object.__new__(bench.Sampler)
+        sampler.rows = [{"t": t, "server": (1024, t)} for t in range(8)]
+        sampler.footprints = []
+        sampler.system = [(t, busy, 100-busy) for t, busy in enumerate([100, 5, 20, 50, 75, 65, 25, 100])]
+        window = sampler.window(1, 6)
+        self.assertEqual(window["system_busy_peak_pct"], 75)
+        self.assertEqual(window["system_busy_5s_peak_pct"], (20+50+75+65+25)/5)
+
+    def test_redstone_load_needs_cpu_headroom_throughout_the_window(self):
+        self.run_data.update(noise_pct=42)
+        self.assertIsNotNone(stress.resource_error(self.run_data, "arrays"))
+        self.run_data["window"]["system_busy_5s_peak_pct"] = 75
+        self.assertIsNone(stress.resource_error(self.run_data, "arrays"))
+        self.assertIsNotNone(stress.resource_error(self.run_data, "crowd"))
+        self.run_data["window"]["system_busy_5s_peak_pct"] = 92
+        self.assertIsNotNone(stress.resource_error(self.run_data, "arrays"))
+        self.run_data.update(noise_pct=51)
+        self.run_data["window"]["system_busy_5s_peak_pct"] = 65
+        self.assertIsNotNone(stress.resource_error(self.run_data, "clocks"))
+
+    def test_capacity_requires_all_rounds_below_target_and_brackets_each_server(self):
+        def group(n, rates):
+            return {"count": n, "cases": [
+                {"server": server, "mode": mode, "median_tps": rate,
+                 "runs": [{"round": i + 1, "tps": rate} for i in range(3)]}
+                for (server, mode), rate in zip(array_limits.MODES.items(), rates)]}
+        base = group(128, [20, 20, 20])
+        high = group(512, [17, 15, 12])
+        self.assertEqual(array_limits.next_count([base]), 512)
+        self.assertEqual(array_limits.next_count([base, high]), 256)
+        high["cases"][0]["runs"][0]["tps"] = 19.90
+        self.assertEqual(array_limits.next_count([base, high]), 1024)
+        with self.assertRaises(ValueError):
+            array_limits.next_count([base, group(stress.MAX_ARRAYS, [20, 1, 2])])
+        groups = [base, group(256, [20, 20, 19]), group(320, [20, 18, 16]),
+                  group(384, [19, 16, 15]), group(512, [17, 15, 12])]
+        self.assertEqual(array_limits.next_count(groups), 192)
+        groups.append(group(192, [20, 20, 20]))
+        self.assertIsNone(array_limits.next_count(groups))
+        groups[-1]["cases"][1]["runs"].pop()
+        with self.assertRaises(ValueError):
+            array_limits.next_count(groups)
+        groups[-1]["cases"].pop(1)
+        with self.assertRaises(ValueError):
+            array_limits.next_count(groups)
+
+    def test_collect_only_completed_capacity_groups(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for n in (192, 256, 320):
+                for server, mode in array_limits.MODES.items():
+                    for index in (1, 2, 3):
+                        if n == 320 and index == 3:
+                            continue
+                        scenario = f"arrays-{n}-{mode}"
+                        folder = root / scenario / server / f"round-{index}"
+                        folder.mkdir(parents=True)
+                        record = dict(self.run_data, accepted=True, scenario=scenario, server=server,
+                                      self_report={"single_island_tps": 20} if server == "bamboo" else {},
+                                      round=index, attempt=1, noise_pct=5)
+                        record["window"].update(rss_mib_peak=500, span_secs=60)
+                        record["client"].update(watched_changes=[400] * n)
+                        (folder / "result.json").write_text(json.dumps(record))
+            groups = stress_report.collect(root, optimized=True, counts={("arrays", 192), ("arrays", 256)})
+            self.assertEqual([g["count"] for g in groups], [192, 256])
+            self.assertEqual([len(g["cases"]) for g in groups], [3, 3])
+            with self.assertRaises(ValueError):
+                stress_report.collect(root, optimized=True)
+            with self.assertRaises(ValueError):
+                stress_report.collect(root, optimized=True, counts={("arrays", 256), ("arrays", 512)})
 
     def test_all_adult_spawns_stay_inside_the_glass(self):
         arena = stress.crowd(2500)

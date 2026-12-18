@@ -110,14 +110,62 @@ def highlights(results, groups, lang):
             case = cases.get((kind, count, server, mode))
             values.append(f"{case['median_tps']:.2f}" if case else "—")
         table.append(row(label, *values))
-    def array_cpu(mode):
-        return statistics.median(r["cpu_cores"] for r in cases["arrays", 128, "bamboo", mode]["runs"])
+    def redstone_cpu(kind, count, mode):
+        return statistics.median(r["cpu_cores"] for r in cases[kind, count, "bamboo", mode]["runs"])
 
-    on, off = array_cpu("cache"), array_cpu("uncached")
-    table += ["", (f"128 台阵列开启缓存时 Bamboo 平均占用 {on:.2f} 核，关闭时占用 {off:.2f} 核。"
-                   "每台机器都检查了末端红石线更新。短线时钟的开关差异在波动范围内。"
-                   if zh else f"On 128 arrays Bamboo used {on:.2f} cores with caching enabled and {off:.2f} with it disabled. "
-                   "We checked every circuit for updates at the far end. The difference on short wire clocks was within run-to-run variation."),
+    on, off = (redstone_cpu("arrays", 128, m) for m in ("cache", "uncached"))
+    line_on, line_off = (redstone_cpu("clocks", 1600, m) for m in ("cache", "uncached"))
+    table += ["", (f"开启缓存后，Bamboo 在 1,600 台直线时钟下的平均 CPU 占用从 {line_off:.2f} 核降至 {line_on:.2f} 核，"
+                   f"在 128 台阵列下从 {off:.2f} 核降至 {on:.2f} 核。每台机器都检查了末端红石线更新。"
+                   if zh else f"Caching reduced Bamboo’s mean CPU use from {line_off:.2f} to {line_on:.2f} cores for 1,600 clocks "
+                   f"and from {off:.2f} to {on:.2f} cores for 128 arrays. We checked every circuit for updates at the far end."),
               "", ("[测试方法和限制](docs/benchmarks.md) · [实体和红石逐轮数据](docs/bench/stress.json)"
                    if zh else "[Method and limitations](docs/benchmarks.md) · [Entity and redstone runs](docs/bench/stress.json)")]
+    if results.get("array_limits"):
+        base = next(g for g in groups if g["kind"] == "arrays" and g["count"] == 128)
+        loads = [base, *results["array_limits"]]
+        cases_by_load = {
+            g["count"]: {c["server"]: c for c in g["cases"] if c["mode"] in ("cache", "ac")}
+            for g in loads
+        }
+        # Keep the three-run floor distinct from the median threshold. Small
+        # variations in packet timing can round a median up to 20.00 TPS.
+        def floor(n, server):
+            return min(r["tps"] for r in cases_by_load[n][server]["runs"])
+
+        full = 19.90
+        high = max(cases_by_load)
+        stable = {s: max(n for n in cases_by_load if floor(n, s) >= full) for s in SERVERS}
+        med_max = max(n for n, group in cases_by_load.items() if group["bamboo"]["median_tps"] >= full)
+        table += [
+            "", "### 15×15 红石阵列的负载上限" if zh else "### Capacity of 15×15 redstone arrays", "",
+            ("每档每家测 3 轮，每轮 60 秒。以每轮都达到 19.90 TPS（目标的 99.5%）为准，"
+             f'最高通过档为 **Bamboo {stable["bamboo"]:,} 台、Paper {stable["paper"]:,} 台、Folia {stable["folia"]:,} 台**。'
+             if zh else "We measured three 60-second runs per load. The highest loads to sustain at least 19.90 TPS "
+             f'(99.5% of target) in every run were **{stable["bamboo"]:,} arrays for Bamboo, {stable["paper"]:,} for Paper and {stable["folia"]:,} for Folia**.'),
+            "",
+            ("下表为 TPS 中位数。AC 指 Alternate Current。" if zh else "The table shows median TPS. AC means Alternate Current."),
+            "",
+            row("阵列数" if zh else "Arrays", "Bamboo 缓存开" if zh else "Bamboo cache on", "Paper AC", "Folia AC"),
+            "|---:|---:|---:|---:|",
+        ]
+        for n, group in sorted(cases_by_load.items()):
+            table.append(row(f'{n:,}', *(f'{group[s]["median_tps"]:.2f}' for s in SERVERS)))
+        note = ""
+        if med_max > stable["bamboo"]:
+            worst = floor(med_max, "bamboo")
+            note = (f"Bamboo 在 {med_max:,} 台时有一轮降至 {worst:.2f} TPS。" if zh else
+                    f"One Bamboo run at {med_max:,} arrays dipped to {worst:.2f} TPS. ")
+        high_cpu = [statistics.median(r["cpu_cores"] for r in cases_by_load[high][s]["runs"]) for s in SERVERS]
+        cpu_text = "、".join(f"{v:.2f}" for v in high_cpu) if zh else ", ".join(f"{v:.2f}" for v in high_cpu)
+        table += [
+            "",
+            note + (f"在 **{high:,} 台**时，三家共 9 轮均低于 19.90 TPS，每台阵列的末端都持续更新。"
+                    f"Bamboo、Paper、Folia 的服务端平均占用分别为 {cpu_text} 核。"
+                    if zh else f"At **{high:,} arrays**, all nine runs fell below 19.90 TPS with every circuit output active. "
+                    f"Mean server CPU use was {cpu_text} cores for Bamboo, Paper and Folia, respectively."),
+            "",
+            ("[阵列负载图](docs/bench/array-limits.svg) · [逐轮 TPS、CPU 和末端更新](docs/bench/array-limits.json)"
+             if zh else "[Load chart](docs/bench/array-limits.svg) · [TPS, CPU and output updates by run](docs/bench/array-limits.json)"),
+        ]
     return "\n".join(table)

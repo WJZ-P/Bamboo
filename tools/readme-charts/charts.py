@@ -1314,6 +1314,7 @@ def main(argv: list[str] | None = None) -> int:
         groups = load_json(BENCH / "stress.json")
         if groups:
             results["stress"] = groups
+            results["array_limits"] = load_json(BENCH / "array-limits.json")
             serial = load_json(BENCH / "entity-serial.json")
             if serial:
                 results["serial"] = serial

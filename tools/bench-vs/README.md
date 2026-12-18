@@ -85,7 +85,7 @@ python3 tools/bench-vs/bench.py tables docs/bench/results.json
 
 需要管理员权限的场景由脚本从控制台发 `op Bot0000` 等。
 
-## 单区块僵尸与高频红石补测
+## 单区块僵尸与高频红石
 
 继续用上面的独立测试目录。三家先各启动一次再停服，生成 `bamboo.toml`、
 `config/paper-global.yml` 和 `config/paper-world-defaults.yml`。脚本每轮会清空测试世界。
@@ -117,7 +117,7 @@ python3 tools/bench-vs/test_stress.py
 - 每轮 `result.json` 中的 `accepted` 为真才可汇总；`client.entity_counts` 为带时刻的计数，
   `client.watched_changes` 为逐条线路更新数。TPS 沿用 `bench.player_tps`，即按时间包间隔计算，
   Bamboo 还取按玩家加权的岛 TPS 与客户端值中较低的那个。单岛在打印报告时可能还在工作线程上
-  （`away`），报告没有人数，此时对同一岛的全部 TPS 报告取均值。正式补测缺少岛报告会作废。
+  （`away`），报告没有人数，此时对同一岛的全部 TPS 报告取均值。正式采样缺少岛报告会作废。
 
 跑完后执行 `python3 tools/bench-vs/stress_report.py /path/to/results`，把逐轮数据和对比图写到
 `docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。
@@ -125,6 +125,32 @@ python3 tools/bench-vs/test_stress.py
 只重测 Bamboo 时用独立结果目录和 `--servers bamboo`，汇总命令加 `--bamboo-only`，只写
 `stress-bamboo.json`。构建版本和服务器设置应对应到各自的场景。僵尸测试另存游戏时间增量、
 Bamboo 岛线程忙碌均值和 Folia 区域 TPS，以区分全局时间与游戏区域实际推进的速度。
+
+### 寻找红石阵列上限
+
+先完成上面的 128 台基准和汇总。沿用相同的构建、地图种子、线程设置和 `BENCH_VS_ROOT`，
+升压结果写入单独目录。Bamboo 开启剖析输出，确保能校验实际执行红石的岛刻率。
+
+```bash
+export RUST_LOG=info BENCH_BUSY_LIMIT=50 BENCH_NOISE_LIMIT=50
+python3 tools/bench-vs/array_limits.py --results /path/to/limits --out docs/bench
+python3 tools/readme-charts/charts.py --no-site
+```
+
+- 红石压测起跑前连续 15 秒整机忙碌度低于 50%，采样期间其他进程平均占用最多 50%。
+  另外用每秒的整机忙碌度计算连续 5 个样点的移动平均，峰值高于 90% 则重跑。
+  没有保留 5 秒峰值的记录只在背景平均不超过 20% 时纳入。僵尸组仍按 20% 验收。
+- 只测 Bamboo 开缓存和 Paper、Folia 的 Alternate Current。每档三轮，轮换执行顺序，每轮使用新世界。
+  单独跑一档可用 `stress.py arrays 512 --optimized --results /path/to/limits`。
+  重启脚本会跳过已经验收的轮次，切换版本或配置时另用新目录。
+- 每层 8×8 台，轮次内逐台检查末端更新。先测 512 台，如果最高档有任何一轮仍达到 19.90 TPS，
+  就再加 512 台。前 20 层沿用 Y=220 至 315，更多阵列从 Y=215 向下排到 120。
+  达到场地上限 2,560 台仍未全部降速时，脚本会报错。
+- 19.90 TPS 对应满速目标的 99.5%，用于过滤计时误差。三家共九轮都低于此值后，
+  在三轮中位数跨过此值的相邻档间插入新档，直到每一处跨越的间隔为 64 台。
+  因此结果给出这套电路下的容量区间，区间内的准确界限未测。
+- 结果保存为 `docs/bench/array-limits.json`。完整负载图为 `array-limits.svg`，
+  `stress.svg` 同时展示 128 台的六种配置和最高档的三种优化配置。
 
 ### 核对 CPU 和线程数
 

@@ -191,6 +191,23 @@ class ChartsTest(unittest.TestCase):
             self.assertIn(f"{cores * 100 / results['machine']['cores']:.1f}%", text)
             self.assertNotIn(charts.TEXT[lang]["appendix_summary"], text)
 
+    def test_array_capacity_uses_every_round_for_the_reported_stable_load(self):
+        results = charts.load_json(charts.BENCH / "results.json")
+        groups = charts.load_json(charts.BENCH / "stress.json")
+        loads = charts.load_json(charts.BENCH / "array-limits.json")
+        if not (results and groups and loads):
+            self.skipTest("no measured capacity series")
+        results.update(stress=groups, array_limits=loads)
+        for lang in charts.LANGS:
+            text = charts.vs_section(results, lang, [])
+            for group in loads:
+                cells = [f'{group["count"]:,}'] + [f'{c["median_tps"]:.2f}' for c in group["cases"]]
+                self.assertIn("| " + " | ".join(cells) + " |", text)
+            # A median rounding to 20 can hide a single slower run.
+            stable = max(g["count"] for g in loads if min(r["tps"] for r in g["cases"][0]["runs"]) >= 19.9)
+            self.assertIn(f"Bamboo {stable:,}" if lang == "zh" else f"{stable:,} arrays for Bamboo", text)
+            self.assertIn("docs/bench/array-limits.svg", text)
+
     def test_real_readmes_have_markers(self):
         for name in ("README.md", "README.en.md"):
             text = (charts.ROOT / name).read_text(encoding="utf-8")

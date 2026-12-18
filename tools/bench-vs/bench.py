@@ -214,6 +214,7 @@ LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "14400"))
 # minus server and bots) averaged more than this percentage in the window.
 NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "20"))
 MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "10"))
+STOP_TIMEOUT = 300
 CORES = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1)
 
 
@@ -447,6 +448,9 @@ class Sampler(threading.Thread):
             "rss_mib_mean": statistics.mean(rss),
             "span_secs": span,
             "system_busy_pct": statistics.mean(system) if system else None,
+            "system_busy_peak_pct": max(system, default=None),
+            "system_busy_5s_peak_pct": max(
+                (sum(system[i:i+5]) / 5 for i in range(len(system) - 4)), default=None),
         }
 
     def series(self, start, end, origin):
@@ -529,7 +533,7 @@ class Server:
         with self.lock:
             return [(t, text) for (t, text) in self.lines if start <= t <= end]
 
-    def stop(self, timeout=300):
+    def stop(self, timeout=STOP_TIMEOUT):
         began = time.monotonic()
         self.command("stop")
         try:
@@ -978,6 +982,7 @@ def run_one(args, server_name, scenario_name, round_index):
             run_bots(args, server, sampler, scenario, result, run_dir, log)
     finally:
         result["stop_secs"] = server.stop()
+        result["exit_code"] = server.process.returncode
         sampler.stop()
         restore_config(directory)
         result["machine_after"] = {"loadavg": loadavg()}
