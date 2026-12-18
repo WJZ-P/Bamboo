@@ -248,20 +248,26 @@ const FieldLabel = styled.div`
 const Revert = styled.button`
   flex: none;
   ${appear}
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 4px;
-  border: 0;
-  background: none;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid ${({ theme }) => theme.color.ink};
+  background: #34343e;
+  box-shadow: inset 0 2px #52525c, inset 0 -2px #20202a;
   color: ${({ theme }) => theme.color.gold};
-  font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 16px;
-  text-shadow: none;
   ${focusRing}
 
   &:hover {
-    color: #ffffff;
+    color: #fff;
+    border-color: currentColor;
+    background: #51515e;
+  }
+
+  &:active {
+    padding-top: 2px;
+    box-shadow: inset 0 2px #20202a;
   }
 `;
 
@@ -603,14 +609,14 @@ export function SettingsPage() {
             {dirty && (
               <Revert
                 type="button"
-                title="这一项改了还没保存，点一下改回保存的值"
+                aria-label={`撤销对${field.label}的修改`}
+                title={`将「${field.label}」恢复到已保存的值`}
                 onClick={() => {
                   patch({ [field.key]: settings[field.key] });
                   setMessage(null);
                 }}
               >
-                <DirtyDot />
-                撤销
+                <Glyph name="undo" />
               </Revert>
             )}
           </FieldLabel>

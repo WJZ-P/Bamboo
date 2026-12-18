@@ -630,7 +630,7 @@ def bench_footer(results: dict, lang: str, extra: list[str]) -> list[str]:
 
 def header(svg: Svg, title: str, subtitle: str | None = None) -> float:
     top = PAD + 4
-    svg.icon("bamboo", PAD + 4, top - 4, 2)
+    svg.icon("bamboo", PAD + 4, top - 4, 1)
     # 标题放不下一行就按像素宽度折行，不能画出面板。
     for line in wrap(svg.glyphs, title, (W - 2 * PAD - 56) // 2):
         svg.text(PAD + 48, top, line, 2)
@@ -1257,10 +1257,10 @@ def load_json(path: Path) -> dict | None:
 
 def generate(out: Path, results: dict | None, internal: dict, glyphs: Glyphs) -> tuple[list[Path], list[str]]:
     written: list[Path] = []
-    write(out / "logo.svg", icon_svg("bamboo", 8), written)
+    write(out / "logo.svg", icon_svg("bamboo", 4), written)
     write(out / "wordmark.svg", wordmark_svg(), written)
     for name in ICONS:
-        write(out / "icons" / f"{name}.svg", icon_svg(name, 4), written)
+        write(out / "icons" / f"{name}.svg", icon_svg(name, 64 // len(pixel_items()[name])), written)
     chart_names: list[str] = []
     for lang in LANGS:
         for theme in THEMES:

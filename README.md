@@ -310,6 +310,10 @@ Bamboo 在 2,368 台时有一轮降至 19.46 TPS。在 **2,560 台**时，三家
 
 ## 桌面控制台
 
+桌面版默认从 Bamboo 可执行文件旁的 `plugins/` 加载插件。停服后，在「插件」页点「选择目录」
+可指定其他文件夹，选择会保留到下次启动。「恢复默认」只重置路径，不移动文件。
+旧版用户可直接选回原来的 `server/plugins/`，或自行将插件移到新目录。
+
 <img src="assets/readme/app-overview.webp" alt="桌面控制台总览页：像素风的方块世界背景、启停按钮、在线人数、运行时长、CPU 和内存" width="100%" />
 
 <table>
@@ -405,11 +409,11 @@ Bamboo 适合想把多核用起来、又在意原版行为、愿意自己写插�
 
 代码使用 [AGPL-3.0-only](LICENSE) 许可。以下内容不在 AGPL 许可范围内：
 
-- `assets/icon.png` 是 Minecraft 的竹子贴图，版权归 Mojang 所有。
+- 金节竹标志参考了 Minecraft 的竹子物品贴图，原贴图版权归 Mojang 所有。
 - `crates/mc-bamboo-data/src/generated/` 里的数据来自官方服务端，相关权利归 Mojang 所有。
 - `apps/desktop/src/assets/fonts/` 是 [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)，许可证见同目录的 `licenses/`。
 - `tools/readme-charts/glyphs.json.gz` 和 `site/fonts/` 由 Fusion Pixel Font 导出，许可证同上，见各自目录的 `licenses/`。
 
-桌面 APP 的图标（`apps/desktop/src-tauri/icons/`）不是这张贴图：它由 `apps/desktop/scripts/make-icon.mjs` 把代码里画的 16×16 竹子像素图放大生成，属于本仓库的代码。
+桌面端、网站和 README 共用 [32×32 的金节竹图案](apps/desktop/src/art/pixels.ts)。运行 `node apps/desktop/scripts/make-icon.mjs` 生成各尺寸应用图标，运行 `python3 tools/readme-charts/charts.py` 更新网站和 README 的 SVG。
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

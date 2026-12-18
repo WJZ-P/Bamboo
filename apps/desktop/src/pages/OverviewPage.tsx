@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import styled from "styled-components";
+import styled, { css } from "styled-components";
 
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
@@ -86,6 +86,10 @@ const Actions = styled.div`
 
 const PowerButton = styled(Button)`
   min-width: 248px;
+  ${({ $variant }) => $variant === "bamboo" && css`
+    background-image: none;
+    &:hover:not(:disabled) { background-color: #469d2b; }
+  `}
 `;
 
 const ActionLabel = styled.span`

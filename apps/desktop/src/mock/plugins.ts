@@ -140,12 +140,11 @@ export function tickPlugins() {
 }
 
 export function pluginsView(
-  serverDirectory: string,
+  directory: string,
   running: boolean,
   generation: number,
   count: number,
 ): PluginsView {
-  const directory = `${serverDirectory}/plugins`;
   const list = plugins(directory, running, generation);
   if (count >= 0) {
     const size = Math.min(500, Math.floor(count));

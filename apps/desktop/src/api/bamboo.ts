@@ -184,6 +184,7 @@ export const listPlugins = () => invoke<PluginsView>("list_plugins");
 export const devRestart = () => invoke<void>("dev_restart");
 /** 用系统的文件管理器打开 `plugins/`，不存在就先建。 */
 export const openPluginsDir = () => invoke<void>("open_plugins_dir");
+export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
 export const saveSettings = (settings: ServerSettings) =>
   invoke<void>("save_settings", { settings });

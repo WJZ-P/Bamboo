@@ -62,10 +62,35 @@ pub async fn dev_restart(controller: State<'_, ServerController>) -> Result<(), 
     controller.dev_restart().await
 }
 
-/// 用系统的文件管理器打开服务器目录下的 `plugins/`。
+/// 取消选择保留原目录；恢复默认只移除路径设置。
+#[tauri::command]
+pub async fn change_plugins_dir(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+    reset: bool,
+) -> Result<bool, String> {
+    let selected = if reset {
+        None
+    } else {
+        let mut dialog = rfd::AsyncFileDialog::new().set_title("选择插件目录");
+        if let Ok(path) = plugins::directory(&settings::server_directory(&app)?) {
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        let Some(folder) = dialog.pick_folder().await else {
+            return Ok(false);
+        };
+        Some(folder.path().to_owned())
+    };
+    controller.set_plugins_directory(&app, selected).await?;
+    Ok(true)
+}
+
+/// 用系统的文件管理器打开当前插件目录。
 #[tauri::command]
 pub fn open_plugins_dir(app: AppHandle) -> Result<(), String> {
-    plugins::open_directory(&settings::server_directory(&app)?.join("plugins"))
+    plugins::open_directory(&plugins::directory(&settings::server_directory(&app)?)?)
 }
 
 #[tauri::command]

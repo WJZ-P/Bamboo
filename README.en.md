@@ -406,11 +406,11 @@ Bamboo suits people who want to use many cores, care about vanilla behaviour and
 
 The code is licensed under [AGPL-3.0-only](LICENSE). Not covered by the AGPL:
 
-- `assets/icon.png` is Minecraft's bamboo texture, © Mojang.
+- The gold-jointed bamboo mark takes inspiration from the Minecraft bamboo item texture. The original texture is © Mojang.
 - The data in `crates/mc-bamboo-data/src/generated/` comes from the official server; the related rights belong to Mojang.
 - `apps/desktop/src/assets/fonts/` is [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font); licenses are in `licenses/` next to it.
 - `tools/readme-charts/glyphs.json.gz` and `site/fonts/` are exported from Fusion Pixel Font under the same licenses, see `licenses/` in each directory.
 
-The desktop app icons (`apps/desktop/src-tauri/icons/`) are not that texture: `apps/desktop/scripts/make-icon.mjs` scales up a 16×16 bamboo pixel mark drawn in code, so they are part of this repository's code.
+The desktop app, website and README share [one 32×32 bamboo sprite](apps/desktop/src/art/pixels.ts). Run `node apps/desktop/scripts/make-icon.mjs` to regenerate the app icons and `python3 tools/readme-charts/charts.py` to update the SVGs.
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.

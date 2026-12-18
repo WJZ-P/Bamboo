@@ -1,13 +1,5 @@
-// 生成 App 图标的源图：把 `src/art/pixels.ts` 里那张 16×16 的竹子标志放大 64 倍，
-// 写成 1024×1024 的 PNG。不依赖任何包，PNG 是手写的最小编码。
-//
-//   node scripts/make-icon.mjs            # 写到 src-tauri/icons/icon-source.png
-//   corepack pnpm tauri icon src-tauri/icons/icon-source.png
-//
-// `tauri icon` 会多生成一批别的平台用的图，只留 tauri.conf.json 里列的那几张和 icon.png。
-//
-// Build the app icon source: the 16×16 bamboo mark scaled 64× into a 1024×1024 PNG,
-// written with a minimal hand-rolled encoder and no dependencies.
+// node scripts/make-icon.mjs：从标题栏像素图生成各平台图标，最近邻取样，不混色。
+// Generate PNG, ICO and ICNS directly from the title bar sprite without smoothing.
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,27 +8,6 @@ import { crc32, deflateSync } from "node:zlib";
 import { ITEMS, PALETTE } from "../src/art/pixels.ts";
 
 const ART = ITEMS.bamboo;
-const SCALE = 64;
-const size = ART.length * SCALE;
-
-const pixels = Buffer.alloc(size * size * 4);
-ART.forEach((row, artY) => {
-  [...row].forEach((char, artX) => {
-    if (char === ".") {
-      return;
-    }
-    const color = Number.parseInt(PALETTE[char].slice(1), 16);
-    for (let y = artY * SCALE; y < (artY + 1) * SCALE; y += 1) {
-      for (let x = artX * SCALE; x < (artX + 1) * SCALE; x += 1) {
-        const offset = (x + y * size) * 4;
-        pixels[offset] = (color >> 16) & 255;
-        pixels[offset + 1] = (color >> 8) & 255;
-        pixels[offset + 2] = color & 255;
-        pixels[offset + 3] = 255;
-      }
-    }
-  });
-});
 
 function chunk(type, data) {
   const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
@@ -47,24 +18,74 @@ function chunk(type, data) {
   return Buffer.concat([length, body, checksum]);
 }
 
-const header = Buffer.alloc(13);
-header.writeUInt32BE(size, 0);
-header.writeUInt32BE(size, 4);
-header.set([8, 6, 0, 0, 0], 8); // 8 位、RGBA、不隔行
-
-// 每行前面一个滤波字节 0。
-const raw = Buffer.alloc((size * 4 + 1) * size);
-for (let y = 0; y < size; y += 1) {
-  pixels.copy(raw, y * (size * 4 + 1) + 1, y * size * 4, (y + 1) * size * 4);
+function png(size) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 6], 8); // 8-bit RGBA
+  const stride = 1 + 4 * size; // 每行第一个字节是滤波方式 0。
+  const raw = Buffer.alloc(stride * size);
+  const sample = (i) => Math.floor(((i + 0.5) * ART.length) / size);
+  for (let y = 0; y < size; y++) {
+    const line = ART[sample(y)];
+    for (let x = 0; x < size; x++) {
+      const ch = line[sample(x)];
+      if (ch === ".") continue;
+      const offset = stride * y + 1 + x * 4;
+      raw.writeUIntBE(Number.parseInt(PALETTE[ch].slice(1), 16), offset, 3);
+      raw[offset + 3] = 255;
+    }
+  }
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw, { level: 9 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
-const png = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  chunk("IHDR", header),
-  chunk("IDAT", deflateSync(raw, { level: 9 })),
-  chunk("IEND", Buffer.alloc(0)),
-]);
+const images = new Map([16, 24, 32, 48, 64, 128, 256, 512, 1024].map(size => [size, png(size)]));
 
-const target = resolve(dirname(fileURLToPath(import.meta.url)), "../src-tauri/icons/icon-source.png");
-writeFileSync(target, png);
-console.log(`${target}  ${size}×${size}  ${png.length} 字节`);
+// ICO 每个目录项指向一张完整 PNG，宽高 256 用 0 表示。
+function ico(sizes) {
+  const dir = Buffer.alloc(6 + 16 * sizes.length);
+  dir.writeUInt16LE(1, 2);
+  dir.writeUInt16LE(sizes.length, 4);
+  let offset = dir.length;
+  for (const [i, size] of sizes.entries()) {
+    const entry = 6 + 16 * i;
+    dir[entry] = dir[entry + 1] = size % 256;
+    dir.writeUInt16LE(1, entry + 4);
+    dir.writeUInt16LE(32, entry + 6);
+    dir.writeUInt32LE(images.get(size).length, entry + 8);
+    dir.writeUInt32LE(offset, entry + 12);
+    offset += images.get(size).length;
+  }
+  return Buffer.concat([dir, ...sizes.map(size => images.get(size))]);
+}
+
+// ICNS 用类型标记区分普通和 Retina 尺寸，块长度含 8 字节头。
+function icnsBlock(type, body) {
+  const header = Buffer.alloc(8);
+  header.write(type);
+  header.writeUInt32BE(body.length + 8, 4);
+  return Buffer.concat([header, body]);
+}
+
+const mac = {
+  icp4: 16, icp5: 32, icp6: 64, ic07: 128, ic08: 256, ic09: 512,
+  ic11: 32, ic12: 64, ic13: 256, ic14: 512, ic10: 1024,
+};
+const icons = resolve(dirname(fileURLToPath(import.meta.url)), "../src-tauri/icons");
+const save = (name, data) => writeFileSync(resolve(icons, name), data);
+save("icon-source.png", images.get(1024));
+save("icon.png", images.get(512));
+save("128x128@2x.png", images.get(256));
+save("128x128.png", images.get(128));
+save("32x32.png", images.get(32));
+save("icon.ico", ico([16, 24, 32, 48, 64, 256]));
+save("icon.icns", icnsBlock("icns", Buffer.concat(
+  Object.entries(mac).map(([type, size]) => icnsBlock(type, images.get(size))),
+)));
+save("../../../../assets/icon.png", images.get(256));
+save("../../../web/src/assets/icon.png", images.get(256));

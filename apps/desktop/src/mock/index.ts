@@ -128,6 +128,8 @@ const pick = <T>(items: readonly T[]) => items[Math.floor(Math.random() * items.
 
 let settings: ServerSettings = { ...DEFAULTS };
 let running = false;
+const defaultPluginsDir = "/Bamboo/plugins";
+let pluginsDir = defaultPluginsDir;
 let startedAtMs: number | null = null;
 let players: PlayerView[] = [];
 let nextLogId = 1;
@@ -412,11 +414,17 @@ function command(name: string, payload: unknown): unknown {
     case "recent_metrics":
       return [...recentMetrics];
     case "list_plugins":
-      return pluginsView(settings.serverDirectory, running, generation, numberParam("plugins", -1));
+      return pluginsView(pluginsDir, running, generation, numberParam("plugins", -1));
+    case "change_plugins_dir": {
+      const chosen = args.reset ? defaultPluginsDir : window.prompt("选择插件目录", pluginsDir);
+      if (!chosen) return false;
+      pluginsDir = chosen;
+      return true;
+    }
     case "dev_restart":
       return devRestart();
     case "open_plugins_dir":
-      console.info(`[假后端] 打开 ${settings.serverDirectory}/plugins`);
+      console.info(`[假后端] 打开 ${pluginsDir}`);
       return null;
     default:
       // 窗口最小化、关闭这类命令在浏览器里没有意义，记一笔就算了。
