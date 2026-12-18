@@ -403,9 +403,15 @@ function renderVs() {
     machineParts.push(text("coresPE", { n: machine.cores, p: machine.performance_cores, e: machine.efficiency_cores }));
   else if (machine.cores) machineParts.push(text("cores", { n: machine.cores }));
   if (machine.memory_gib) machineParts.push(text("memory", { n: machine.memory_gib }));
-  const versions = SERVERS.map((server) => `${server.name} ${(vsData.servers || {})[server.id]?.version || ""}`.trim());
+  // The startup suite, zombie runs and redstone sweeps use separate builds.
+  // Only show the base suite's version and timestamp on its own tabs.
+  const source = scenario.source || "results.json";
+  const versions = SERVERS.map(server => {
+    const version = server.id === "bamboo" && scenario.source ? "" : vsData.servers?.[server.id]?.version;
+    return version ? `${server.name} ${version}` : server.name;
+  });
   const meta = el("p", { class: "vs-meta" }, [
-    [machineParts.join(" · "), text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
+    [machineParts.join(" · "), text("setup"), versions.join(" · "), !scenario.source && vsData.generated ? text("measured", { date: vsData.generated }) : ""]
       .filter(Boolean)
       .join(" | "),
   ]);
@@ -438,18 +444,20 @@ function renderVs() {
     const memory = ["memory", "memory_at_join", "idle_memory"].includes(metric.id);
     const heap = ["heap_after_gc", "idle_heap_after_gc"].includes(metric.id);
     const values = SERVERS.flatMap((server) => [metricValue(metric, server.id), ...metricRuns(metric, server.id)]);
-    const maximum = Math.max(...values.filter((value) => value !== null), 0) || 1;
+    // Keep the same full-speed reference across redstone and entity loads.
+    const maximum = Math.max(metric.id === "tps" ? 20 : 0, ...values.filter(value => value !== null)) || 1;
+    const showNumber = metric.id === "tps" ? value => value.toFixed(2) : formatNumber;
     const series = SERVERS.map((server) => {
       const value = metricValue(metric, server.id);
       const runs = metricRuns(metric, server.id);
       const none = heap && server.id === "bamboo" ? text("noHeap") : text("notMeasured");
-      const shown = value === null ? none : `${formatNumber(value)} ${unit}`.trim();
+      const shown = value === null ? none : `${showNumber(value)} ${unit}`.trim();
       const summary = [
         server.name,
         text("colon"),
         value === null ? none : `${text("median")} ${shown}`,
         text("semicolon"),
-        runs.length ? text("runs", { n: runs.length, list: runs.map(formatNumber).join(" / ") }) : text("noRuns"),
+        runs.length ? text("runs", { n: runs.length, list: runs.map(showNumber).join(" / ") }) : text("noRuns"),
       ].join("");
       const track = el(
         "span",
@@ -507,7 +515,7 @@ function renderVs() {
     el("a", { href: "docs/benchmarks.html", text: text("benchmark") }),
     " · ",
     `${text("data")}: `,
-    el("a", { href: "data/results.json", text: "results.json" }),
+    el("a", { href: `data/${source}`, text: source }),
   ]);
   vsBody.replaceChildren(meta, tabs, ...(notes ? [notes] : []), ...metrics, readout, foot);
 }
@@ -537,10 +545,10 @@ function comparisonHighlights(data, stress, arrays, clocks) {
     });
   }
   scenarios.push({
-    id: "crowd", title_zh: "单区块僵尸", title_en: "Zombies in one chunk",
+    id: "crowd", source: "stress.json", title_zh: "单区块僵尸", title_en: "Zombies in one chunk",
     metrics: tpsMetrics((stress || []).filter(g => g.kind === "crowd"), " 只僵尸"),
   }, {
-    id: "arrays", title_zh: "15×15 红石阵列", title_en: "15×15 redstone arrays",
+    id: "arrays", source: "array-limits.json", title_zh: "15×15 红石阵列", title_en: "15×15 redstone arrays",
     notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。每轮采样 60 秒。",
     notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. Each run samples 60 seconds.",
     metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0), " 台阵列"),
@@ -554,7 +562,7 @@ function comparisonHighlights(data, stress, arrays, clocks) {
       median[item.server] = [...cpu].sort((a, b) => a - b)[1];
     }
     scenarios.push({
-      id: "clocks", title_zh: "8,000 台时钟", title_en: "8,000 wire clocks",
+      id: "clocks", source: "clock-pressure.json", title_zh: "8,000 台时钟", title_en: "8,000 wire clocks",
       notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。1 核等于占满一个 CPU 核心。",
       notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. One unit is one fully occupied CPU core.",
       metrics: [{id: "cores", title_zh: "服务端平均 CPU 占用（核）", title_en: "Mean server CPU use (cores)", better: "lower", runs, median}],
