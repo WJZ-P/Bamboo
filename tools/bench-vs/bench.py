@@ -579,6 +579,26 @@ def machine_busy(seconds=5):
     return statistics.mean(busy[1:]) if len(busy) > 1 else 100.0
 
 
+def power_profile():
+    """Read the macOS power source and policy without changing either."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        def pmset(option):
+            return subprocess.run(["pmset", "-g", option], check=True, timeout=5,
+                                  capture_output=True, text=True).stdout
+        summary = pmset("batt")
+        source = re.search(r"Now drawing from '([^']+)'", summary)
+        if not source:
+            return None
+        policy = re.search(r"^\s*(lowpowermode|powermode)\s+(\d+)", pmset("live"), re.M)
+        return {"source": source.group(1),
+                "policy": policy.group(1) if policy else None,
+                "mode": int(policy.group(2)) if policy else None}
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def wait_quiet(log):
     """等到整机连续 3 次（15 秒）都低于 BUSY_LIMIT；别的任务时断时续时，一次低谷不算数。"""
     began = time.monotonic()
@@ -596,6 +616,7 @@ def wait_quiet(log):
     ).stdout.splitlines()[:6]
     return {
         "busy_pct": busy,
+        "power": power_profile(),
         "loadavg": loadavg(),
         "waited_secs": time.monotonic() - began,
         "top": [line.strip()[:120] for line in top],
@@ -985,7 +1006,7 @@ def run_one(args, server_name, scenario_name, round_index):
         result["exit_code"] = server.process.returncode
         sampler.stop()
         restore_config(directory)
-        result["machine_after"] = {"loadavg": loadavg()}
+        result["machine_after"] = {"loadavg": loadavg(), "power": power_profile()}
         (run_dir / "result.json").write_text(json.dumps(result, indent=1))
         if not args.keep_world:
             clean_world(directory)

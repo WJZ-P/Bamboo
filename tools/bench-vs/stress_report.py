@@ -36,6 +36,7 @@ def stage_means(log, start, end):
 
 def collect(root, servers=("bamboo", "paper", "folia"), *, optimized=False, counts=None):
     groups = {}
+    power_by_kind = {}
     for file in sorted(root.glob("*/*/round-*/result.json")):
         data = json.loads(file.read_text())
         name = data["scenario"]
@@ -52,6 +53,13 @@ def collect(root, servers=("bamboo", "paper", "folia"), *, optimized=False, coun
         if client["to_secs"] - client["from_secs"] != 60:
             raise ValueError(f"{file}: expected a 60 s window")
         record = {key: data[key] for key in ("round", "attempt", "noise_pct")}
+        power = (data.get("machine_before") or {}).get("power")
+        if power and (data.get("machine_after") or {}).get("power"):
+            # A machine can switch power source between two complete runs.
+            # Do not silently combine different operating modes in a sweep.
+            if power_by_kind.setdefault(kind, power) != power:
+                raise ValueError(f"{file}: mixed power profiles for {kind}")
+            record["power"] = power
         record.update(tps=bench.player_tps(data), cpu_cores=data["window"]["cpu_cores"],
                       rss_mib_peak=data["window"]["rss_mib_peak"],
                       tick_intervals=client["tick_intervals"],

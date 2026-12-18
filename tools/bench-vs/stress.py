@@ -159,6 +159,10 @@ def failure(run, kind, count):
 
 
 def resource_error(run, kind):
+    before = (run.get("machine_before") or {}).get("power")
+    after = (run.get("machine_after") or {}).get("power")
+    if before and after and before != after:
+        return "power source or power mode changed during sampling"
     # Legacy runs recorded only the window mean under the stricter 20% rule.
     noise = run.get("noise_pct")
     window = run.get("window") or {}
