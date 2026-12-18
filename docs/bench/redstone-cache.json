@@ -1,0 +1,190 @@
+{
+  "kind": "arrays",
+  "count": 3072,
+  "cases": [
+    {
+      "server": "bamboo",
+      "mode": "cache",
+      "runs": [
+        {
+          "round": 1,
+          "attempt": 1,
+          "noise_pct": 5.562740589220299,
+          "tps": 15.563333333333333,
+          "cpu_cores": 1.2019940472908592,
+          "rss_mib_peak": 914.6875,
+          "tick_intervals": 60,
+          "client_tps": 19.982326534049626,
+          "island_tps": 15.563333333333333,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.12396803293016302,
+          "cpu_span_secs": 60.49946766700009,
+          "stop_secs": 0.2543989999999212,
+          "system_busy_pct": 15.033898305084746,
+          "system_busy_peak_pct": 21.0,
+          "system_busy_5s_peak_pct": 18.0,
+          "island_busy_mean_ms": 63.84289754535752,
+          "active": 3072,
+          "updates_min": 311,
+          "updates_mean": 312.7822265625,
+          "updates_max": 468,
+          "updates_median": 312.0,
+          "away_reports": 6
+        },
+        {
+          "round": 2,
+          "attempt": 1,
+          "noise_pct": 10.71914894433802,
+          "tps": 0.8333333333333334,
+          "cpu_cores": 1.008812024344776,
+          "rss_mib_peak": 428.078125,
+          "tick_intervals": 60,
+          "client_tps": 19.941435190158415,
+          "island_tps": 0.8333333333333334,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.008134242091968774,
+          "cpu_span_secs": 60.23917095900015,
+          "stop_secs": 0.23977758300043206,
+          "system_busy_pct": 17.983050847457626,
+          "system_busy_peak_pct": 30.0,
+          "system_busy_5s_peak_pct": 23.8,
+          "island_busy_mean_ms": 1191.0662599999998,
+          "active": 3072,
+          "updates_min": 16,
+          "updates_mean": 17.054361979166668,
+          "updates_max": 25,
+          "updates_median": 17.0,
+          "away_reports": 6
+        },
+        {
+          "round": 3,
+          "attempt": 1,
+          "noise_pct": 13.078618199187005,
+          "tps": 16.783333333333335,
+          "cpu_cores": 1.2230222776249224,
+          "rss_mib_peak": 557.859375,
+          "tick_intervals": 60,
+          "client_tps": 19.984135898807867,
+          "island_tps": 16.783333333333335,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.1374965982177103,
+          "cpu_span_secs": 60.21967166700051,
+          "stop_secs": 0.2385184160002609,
+          "system_busy_pct": 22.796610169491526,
+          "system_busy_peak_pct": 40.0,
+          "system_busy_5s_peak_pct": 29.6,
+          "island_busy_mean_ms": 59.29500395647873,
+          "active": 3072,
+          "updates_min": 335,
+          "updates_mean": 337.1516927083333,
+          "updates_max": 504,
+          "updates_median": 336.0,
+          "away_reports": 6
+        }
+      ],
+      "median_tps": 15.563333333333333,
+      "build": "924ed4a28"
+    },
+    {
+      "server": "bamboo",
+      "mode": "cache",
+      "runs": [
+        {
+          "round": 1,
+          "attempt": 1,
+          "noise_pct": 23.09274498696309,
+          "tps": 14.469999999999999,
+          "cpu_cores": 1.2034868816710598,
+          "rss_mib_peak": 932.890625,
+          "tick_intervals": 60,
+          "client_tps": 19.99641210209939,
+          "island_tps": 14.469999999999999,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.1228621534874413,
+          "cpu_span_secs": 60.47427779099996,
+          "stop_secs": 0.2573367079999116,
+          "system_busy_pct": 32.56666666666667,
+          "system_busy_peak_pct": 72.0,
+          "system_busy_5s_peak_pct": 48.0,
+          "island_busy_mean_ms": 68.66300918484501,
+          "active": 3072,
+          "updates_min": 289,
+          "updates_mean": 293.8098958333333,
+          "updates_max": 434,
+          "updates_median": 289.0,
+          "away_reports": 6
+        },
+        {
+          "round": 2,
+          "attempt": 1,
+          "noise_pct": 10.593364868528571,
+          "tps": 16.326666666666668,
+          "cpu_cores": 1.233623115287694,
+          "rss_mib_peak": 941.0625,
+          "tick_intervals": 60,
+          "client_tps": 20.005088933199335,
+          "island_tps": 16.326666666666668,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.14262783701661128,
+          "cpu_span_secs": 60.36689737500001,
+          "stop_secs": 0.2579793340000833,
+          "system_busy_pct": 20.423728813559322,
+          "system_busy_peak_pct": 36.0,
+          "system_busy_5s_peak_pct": 25.2,
+          "island_busy_mean_ms": 60.97883197556008,
+          "active": 3072,
+          "updates_min": 326,
+          "updates_mean": 339.44140625,
+          "updates_max": 490,
+          "updates_median": 326.0,
+          "away_reports": 6
+        },
+        {
+          "round": 3,
+          "attempt": 1,
+          "noise_pct": 10.177141318390273,
+          "tps": 17.041666666666668,
+          "cpu_cores": 1.2315570419655075,
+          "rss_mib_peak": 913.140625,
+          "tick_intervals": 60,
+          "client_tps": 19.996154545184993,
+          "island_tps": 17.041666666666668,
+          "window": [
+            801.0,
+            861.0
+          ],
+          "bot_cpu_cores": 0.1388974107479895,
+          "cpu_span_secs": 60.476289333000295,
+          "stop_secs": 0.2522157500002322,
+          "system_busy_pct": 19.966101694915253,
+          "system_busy_peak_pct": 49.0,
+          "system_busy_5s_peak_pct": 30.0,
+          "island_busy_mean_ms": 58.42487609756098,
+          "active": 3072,
+          "updates_min": 340,
+          "updates_mean": 343.1689453125,
+          "updates_max": 512,
+          "updates_median": 341.0,
+          "away_reports": 6
+        }
+      ],
+      "median_tps": 16.326666666666668,
+      "build": "4ea12f813"
+    }
+  ]
+}
