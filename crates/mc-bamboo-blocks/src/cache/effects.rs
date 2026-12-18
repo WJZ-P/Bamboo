@@ -7,7 +7,7 @@ use super::{BlockPos, BlockState, ReplayEffect};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Effects {
     origin: BlockPos,
-    steps: Box<[Step]>,
+    steps: Steps,
     other: Box<[ReplayEffect]>,
 }
 
@@ -60,6 +60,108 @@ impl Step {
     }
 }
 
+/// A large pulse often makes the same state transition at hundreds of
+/// positions. Share only identical (old, new, flags) triples within the
+/// record. The coordinates and their order are still stored one for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Steps {
+    Direct(Box<[Step]>),
+    Indexed {
+        positions: Box<[IndexedStep]>,
+        palette: Box<[Transition]>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexedStep {
+    delta: [i8; 3],
+    index: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Transition {
+    old: u16,
+    new: u16,
+    flags: u8,
+}
+
+impl Steps {
+    fn new(steps: Vec<Step>) -> Self {
+        if steps.len() >= 32
+            && let Some(indexed) = Self::indexed(&steps)
+        {
+            indexed
+        } else {
+            Self::Direct(steps.into_boxed_slice())
+        }
+    }
+
+    fn indexed(steps: &[Step]) -> Option<Self> {
+        let mut indices = std::collections::HashMap::new();
+        let mut palette = Vec::new();
+        let mut positions = Vec::with_capacity(steps.len());
+        for &Step {
+            delta,
+            old,
+            new,
+            flags,
+        } in steps
+        {
+            let value = Transition { old, new, flags };
+            let index = match indices.entry(value) {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    // A sentinel is a normal palette element, so all 256
+                    // byte values are available and there is no truncation.
+                    let next = u8::try_from(palette.len()).ok()?;
+                    palette.push(value);
+                    e.insert(next);
+                    next
+                }
+            };
+            positions.push(IndexedStep { delta, index });
+        }
+        if size_of_val(positions.as_slice()) + size_of_val(palette.as_slice()) >= size_of_val(steps)
+        {
+            return None;
+        }
+        Some(Self::Indexed {
+            positions: positions.into_boxed_slice(),
+            palette: palette.into_boxed_slice(),
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Direct(steps) => size_of_val(&**steps),
+            Self::Indexed { positions, palette } => {
+                size_of_val(&**positions) + size_of_val(&**palette)
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Direct(steps) if steps.is_empty())
+    }
+
+    fn visit(&self, mut apply: impl FnMut(Step)) {
+        match self {
+            Self::Direct(steps) => steps.iter().copied().for_each(apply),
+            Self::Indexed { positions, palette } => {
+                for &IndexedStep { delta, index } in positions {
+                    let Transition { old, new, flags } = palette[usize::from(index)];
+                    apply(Step {
+                        delta,
+                        old,
+                        new,
+                        flags,
+                    });
+                }
+            }
+        }
+    }
+}
+
 pub(crate) enum Action<'a> {
     Change(BlockPos, BlockState, BlockState, u32),
     Other(&'a ReplayEffect),
@@ -80,23 +182,24 @@ impl Effects {
                 remaining = rest;
             }
         }
-        let packed = size_of_val(steps.as_slice()) + size_of_val(other.as_slice());
+        let steps = Steps::new(steps);
+        let packed = steps.bytes() + size_of_val(other.as_slice());
         if packed >= size_of_val(effects) {
             return Self {
                 origin,
-                steps: Box::default(),
+                steps: Steps::Direct(Box::default()),
                 other: effects.into(),
             };
         }
         Self {
             origin,
-            steps: steps.into_boxed_slice(),
+            steps,
             other: other.into_boxed_slice(),
         }
     }
 
     pub(super) fn bytes(&self) -> usize {
-        size_of_val(&*self.steps) + size_of_val(&*self.other)
+        self.steps.bytes() + size_of_val(&*self.other)
     }
 
     pub(crate) fn visit(&self, mut apply: impl FnMut(Action<'_>)) {
@@ -107,7 +210,7 @@ impl Effects {
             return;
         }
         let mut other = self.other.iter();
-        for step in &self.steps {
+        self.steps.visit(|step| {
             if step.flags == u8::MAX {
                 apply(Action::Other(other.next().expect("one effect per escape")));
             } else {
@@ -119,7 +222,7 @@ impl Effects {
                     u32::from(step.flags),
                 ));
             }
-        }
+        });
         debug_assert!(other.next().is_none());
     }
 
@@ -202,6 +305,30 @@ mod tests {
         assert!(!mixed.steps.is_empty());
         assert_eq!(mixed.expand(), raw);
         assert!(mixed.bytes() < size_of_val(raw.as_slice()));
+    }
+
+    #[test]
+    fn palette_preserves_order_escapes_and_all_256_indices() {
+        let origin = BlockPos::new(-600, 60, 80);
+        let mut raw = Vec::new();
+        for round in 0..4 {
+            for id in 0..255 {
+                raw.extend(write(origin.offset(id - 127, -1, round), id as u32, 900, 2));
+            }
+            raw.push(ReplayEffect::Comparator {
+                pos: origin,
+                signal: round,
+            });
+        }
+        let stored = Effects::new(origin, &raw);
+        assert!(matches!(&stored.steps, Steps::Indexed { palette, .. } if palette.len() == 256));
+        assert!(stored.bytes() < 8 * 1024);
+        assert_eq!(stored.expand(), raw);
+        // A different flag combination requires a new entry, not an alias.
+        raw.extend(write(origin, 0, 900, 3));
+        let fallback = Effects::new(origin, &raw);
+        assert!(matches!(fallback.steps, Steps::Direct(_)));
+        assert_eq!(fallback.expand(), raw);
     }
 
     #[test]
