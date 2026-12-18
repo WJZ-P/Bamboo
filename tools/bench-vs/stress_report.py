@@ -165,6 +165,10 @@ def draw(groups):
 def write_charts(out, groups, limits):
     """Include the common overload point alongside the six-mode baseline."""
     comparison = list(groups)
+    clocks = out / "clock-pressure.json"
+    if clocks.is_file():
+        comparison.extend(json.loads(clocks.read_text()))
+        comparison.sort(key=lambda g: (list(LABELS).index(g["kind"]), g["count"]))
     if limits:
         comparison.append(limits[-1])
         baseline = next(g for g in groups if g["kind"] == "arrays" and g["count"] == 128)
@@ -195,7 +199,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--out", type=Path, default=bench.REPO / "docs/bench")
-    parser.add_argument("--bamboo-only", action="store_true",
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--optimized-clocks", action="store_true",
+                         help="publish the high-load three-server clock comparison separately")
+    options.add_argument("--bamboo-only", action="store_true",
                         help="summarize a separate Bamboo-only run without changing the comparison")
     args = parser.parse_args()
     if args.bamboo_only:
@@ -203,8 +210,18 @@ if __name__ == "__main__":
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "stress-bamboo.json").write_text(json.dumps(groups, indent=2) + "\n")
         sys.exit(0)
-    groups = collect(args.results)
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "stress.json").write_text(json.dumps(groups, indent=2) + "\n")
+    base = args.out / "stress.json"
+    if args.optimized_clocks:
+        extra = collect(args.results, optimized=True)
+        if not all(g["kind"] == "clocks" for g in extra):
+            parser.error("use a separate results directory for optimized clocks")
+        (args.out / "clock-pressure.json").write_text(json.dumps(extra, indent=2) + "\n")
+        if not base.is_file():
+            sys.exit(0)
+        groups = json.loads(base.read_text())
+    else:
+        groups = collect(args.results)
+        base.write_text(json.dumps(groups, indent=2) + "\n")
     limits = args.out / "array-limits.json"
     write_charts(args.out, groups, json.loads(limits.read_text()) if limits.is_file() else [])

@@ -93,6 +93,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 开启缓存后，Bamboo 在 1,600 台直线时钟下的平均 CPU 占用从 0.75 核降至 0.16 核，在 128 台阵列下从 1.01 核降至 0.10 核。
 
+**8,000 台直线时钟**同时工作时，Bamboo 开缓存以平均 **0.82 核**维持 20.00 TPS。Paper 和 Folia 开启 Alternate Current 后分别使用 2.39 核和 2.49 核。
+
 **15×15 红石阵列**每档每家测 3 轮，每轮 60 秒，逐台检查末端更新。三轮均达到 19.90 TPS 的最高实测档为 **Bamboo 2,304 台、Paper 960 台、Folia 960 台**。
 
 | 阵列数 · TPS 中位数 | Bamboo 缓存开 | Paper Alternate Current | Folia Alternate Current |

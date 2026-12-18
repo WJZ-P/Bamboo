@@ -72,6 +72,19 @@ def highlights(results, groups, lang):
         f"and from {off:.2f} to {on:.2f} cores for 128 arrays."
     )
 
+    pressure = next((g for g in results.get("clock_pressure") or [] if g["count"] == 8000), None)
+    if pressure:
+        clock = {c["server"]: c for c in pressure["cases"]}
+        mean = {s: statistics.median(r["cpu_cores"] for r in clock[s]["runs"]) for s in SERVERS}
+        rate = clock["bamboo"]["median_tps"]
+        if rate >= 19.90 and mean["bamboo"] < min(mean["paper"], mean["folia"]):
+            table += [
+                "",
+                (f'**8,000 台直线时钟**同时工作时，Bamboo 开缓存以平均 **{mean["bamboo"]:.2f} 核**维持 {rate:.2f} TPS。'
+                 f'Paper 和 Folia 开启 Alternate Current 后分别使用 {mean["paper"]:.2f} 核和 {mean["folia"]:.2f} 核。'
+                 if zh else f'With **8,000 wire clocks**, Bamboo sustained {rate:.2f} TPS using **{mean["bamboo"]:.2f} cores** '
+                 f'with caching. Paper and Folia used {mean["paper"]:.2f} and {mean["folia"]:.2f} cores with Alternate Current.'),
+            ]
     if results.get("array_limits"):
         base = next(g for g in groups if g["kind"] == "arrays" and g["count"] == 128)
         loads = {

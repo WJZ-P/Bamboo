@@ -1315,6 +1315,7 @@ def main(argv: list[str] | None = None) -> int:
         if groups:
             results["stress"] = groups
             results["array_limits"] = load_json(BENCH / "array-limits.json")
+            results["clock_pressure"] = load_json(BENCH / "clock-pressure.json")
             serial = load_json(BENCH / "entity-serial.json")
             if serial:
                 results["serial"] = serial

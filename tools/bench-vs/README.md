@@ -126,6 +126,19 @@ python3 tools/bench-vs/test_stress.py
 `stress-bamboo.json`。构建版本和服务器设置应对应到各自的场景。僵尸测试另存游戏时间增量、
 Bamboo 岛线程忙碌均值和 Folia 区域 TPS，以区分全局时间与游戏区域实际推进的速度。
 
+### 8,000 台直线时钟
+
+另用一个目录，只比较三种优化配置。先按上文生成基础数据，再执行以下命令。
+红石场景的背景负载验收与阵列相同，停服超过 300 秒或进程退出异常也会判为无效。
+`clock-pressure.json` 保留每轮的末端更新统计、服务端 CPU、内存、背景负载和停服耗时。
+
+```bash
+export RUST_LOG=info BENCH_BUSY_LIMIT=50 BENCH_NOISE_LIMIT=50
+python3 tools/bench-vs/stress.py clocks 8000 --optimized --results /path/to/clock-pressure
+python3 tools/bench-vs/stress_report.py /path/to/clock-pressure --optimized-clocks
+python3 tools/readme-charts/charts.py --no-site
+```
+
 ### 寻找红石阵列上限
 
 先完成上面的 128 台基准和汇总。沿用相同的构建、地图种子、线程设置和 `BENCH_VS_ROOT`，

@@ -514,7 +514,7 @@ function renderVs() {
 
 // Keep the source records intact. The landing page and full report serve
 // different purposes, and the report is linked above and below the chart.
-function comparisonHighlights(data, stress, arrays) {
+function comparisonHighlights(data, stress, arrays, clocks) {
   const selected = {
     "startup-idle": ["join_secs", "idle_cpu", "idle_memory"],
     "explore-20": ["tps"],
@@ -545,6 +545,21 @@ function comparisonHighlights(data, stress, arrays) {
     notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. Each run samples 60 seconds.",
     metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0), " 台阵列"),
   });
+  const group = clocks?.find(g => g.count === 8000);
+  if (group) {
+    const runs = {}, median = {};
+    for (const item of group.cases) {
+      const cpu = item.runs.map(run => run.cpu_cores);
+      runs[item.server] = cpu;
+      median[item.server] = [...cpu].sort((a, b) => a - b)[1];
+    }
+    scenarios.push({
+      id: "clocks", title_zh: "8,000 台时钟", title_en: "8,000 wire clocks",
+      notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。1 核等于占满一个 CPU 核心。",
+      notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. One unit is one fully occupied CPU core.",
+      metrics: [{id: "cores", title_zh: "服务端平均 CPU 占用（核）", title_en: "Mean server CPU use (cores)", better: "lower", runs, median}],
+    });
+  }
   for (const scenario of scenarios) {
     scenario.metrics = scenario.metrics.filter(metric =>
       SERVERS.slice(1).every(server => advantage(metric, server.id) > 1 &&
@@ -554,10 +569,10 @@ function comparisonHighlights(data, stress, arrays) {
 }
 
 renderers.push(renderVs);
-Promise.all(["results", "stress", "array-limits"].map(name => loadJson(`data/${name}.json`)))
-  .then(([data, stress, arrays]) => {
+Promise.all(["results", "stress", "array-limits", "clock-pressure"].map(name => loadJson(`data/${name}.json`)))
+  .then(([data, stress, arrays, clocks]) => {
     if (!Array.isArray(data?.scenarios)) return;
-    const scenarios = comparisonHighlights(data, stress, arrays);
+    const scenarios = comparisonHighlights(data, stress, arrays, clocks);
     if (!scenarios.length) return;
     vsData = { ...data, scenarios };
     vsPending.hidden = true;

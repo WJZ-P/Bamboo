@@ -1,0 +1,275 @@
+[
+  {
+    "kind": "clocks",
+    "count": 8000,
+    "cases": [
+      {
+        "server": "bamboo",
+        "mode": "cache",
+        "runs": [
+          {
+            "round": 1,
+            "attempt": 3,
+            "noise_pct": 30.20510705858655,
+            "tps": 19.996960850891558,
+            "cpu_cores": 0.8224512087755917,
+            "rss_mib_peak": 597.578125,
+            "tick_intervals": 60,
+            "client_tps": 19.996960850891558,
+            "island_tps": 19.998,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.04483380302229151,
+            "cpu_span_secs": 60.22241741700009,
+            "stop_secs": 0.3413694170001236,
+            "system_busy_pct": 36.4,
+            "system_busy_peak_pct": 87.0,
+            "system_busy_5s_peak_pct": 60.6,
+            "island_busy_mean_ms": 37.371291126620136,
+            "active": 8000,
+            "updates_min": 404,
+            "updates_mean": 404.38375,
+            "updates_max": 607,
+            "updates_median": 404.0,
+            "away_reports": 1
+          },
+          {
+            "round": 2,
+            "attempt": 2,
+            "noise_pct": 22.801821323765065,
+            "tps": 20.0,
+            "cpu_cores": 0.8317220449045131,
+            "rss_mib_peak": 650.3125,
+            "tick_intervals": 60,
+            "client_tps": 20.01357231514084,
+            "island_tps": 20.0,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.04302296976837805,
+            "cpu_span_secs": 60.2004002499998,
+            "stop_secs": 0.33052908299987394,
+            "system_busy_pct": 29.05,
+            "system_busy_peak_pct": 42.0,
+            "system_busy_5s_peak_pct": 38.6,
+            "island_busy_mean_ms": 37.9874037886341,
+            "active": 8000,
+            "updates_min": 401,
+            "updates_mean": 401.331625,
+            "updates_max": 402,
+            "updates_median": 401.0,
+            "away_reports": 2
+          },
+          {
+            "round": 3,
+            "attempt": 2,
+            "noise_pct": 18.759757047475638,
+            "tps": 20.0,
+            "cpu_cores": 0.7742859578008534,
+            "rss_mib_peak": 649.40625,
+            "tick_intervals": 60,
+            "client_tps": 20.007088997804185,
+            "island_tps": 20.0,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.04334805555255742,
+            "cpu_span_secs": 60.210313167000095,
+            "stop_secs": 0.2893511669999498,
+            "system_busy_pct": 24.6,
+            "system_busy_peak_pct": 50.0,
+            "system_busy_5s_peak_pct": 32.4,
+            "island_busy_mean_ms": 33.8159960119641,
+            "active": 8000,
+            "updates_min": 405,
+            "updates_mean": 405.384875,
+            "updates_max": 608,
+            "updates_median": 405.0,
+            "away_reports": 1
+          }
+        ],
+        "median_tps": 20.0
+      },
+      {
+        "server": "paper",
+        "mode": "ac",
+        "runs": [
+          {
+            "round": 1,
+            "attempt": 1,
+            "noise_pct": 7.06879451702569,
+            "tps": 19.999192185296213,
+            "cpu_cores": 2.388987683546457,
+            "rss_mib_peak": 1665.703125,
+            "tick_intervals": 60,
+            "client_tps": 19.999192185296213,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.039714417403279745,
+            "cpu_span_secs": 60.431454291000136,
+            "stop_secs": 0.7142457499999182,
+            "system_busy_pct": 24.416666666666668,
+            "system_busy_peak_pct": 34.0,
+            "system_busy_5s_peak_pct": 29.2,
+            "active": 8000,
+            "updates_min": 400,
+            "updates_mean": 400,
+            "updates_max": 400,
+            "updates_median": 400.0,
+            "away_reports": 0
+          },
+          {
+            "round": 2,
+            "attempt": 1,
+            "noise_pct": 5.700927876460494,
+            "tps": 20.001069612533822,
+            "cpu_cores": 2.35414832257762,
+            "rss_mib_peak": 1682.25,
+            "tick_intervals": 60,
+            "client_tps": 20.001069612533822,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.03738844138457779,
+            "cpu_span_secs": 60.44648870900028,
+            "stop_secs": 0.7225633749999361,
+            "system_busy_pct": 22.783333333333335,
+            "system_busy_peak_pct": 26.0,
+            "system_busy_5s_peak_pct": 24.6,
+            "active": 8000,
+            "updates_min": 400,
+            "updates_mean": 400,
+            "updates_max": 400,
+            "updates_median": 400.0,
+            "away_reports": 0
+          },
+          {
+            "round": 3,
+            "attempt": 1,
+            "noise_pct": 7.194650372029617,
+            "tps": 20.00035496463321,
+            "cpu_cores": 2.4139635370530583,
+            "rss_mib_peak": 1679.53125,
+            "tick_intervals": 60,
+            "client_tps": 20.00035496463321,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.043192190523812166,
+            "cpu_span_secs": 60.427590458999475,
+            "stop_secs": 0.6656801250001081,
+            "system_busy_pct": 24.74576271186441,
+            "system_busy_peak_pct": 41.0,
+            "system_busy_5s_peak_pct": 28.2,
+            "active": 8000,
+            "updates_min": 400,
+            "updates_mean": 400,
+            "updates_max": 400,
+            "updates_median": 400.0,
+            "away_reports": 0
+          }
+        ],
+        "median_tps": 20.00035496463321
+      },
+      {
+        "server": "folia",
+        "mode": "ac",
+        "runs": [
+          {
+            "round": 1,
+            "attempt": 1,
+            "noise_pct": 6.066033008557895,
+            "tps": 19.848297518586314,
+            "cpu_cores": 2.4894241234569727,
+            "rss_mib_peak": 1419.78125,
+            "tick_intervals": 60,
+            "client_tps": 19.848297518586314,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.042687187548311765,
+            "cpu_span_secs": 60.439681042000075,
+            "stop_secs": 0.6638902910001434,
+            "system_busy_pct": 24.152542372881356,
+            "system_busy_peak_pct": 31.0,
+            "system_busy_5s_peak_pct": 27.0,
+            "active": 8000,
+            "updates_min": 396,
+            "updates_mean": 396.66975,
+            "updates_max": 398,
+            "updates_median": 397.0,
+            "away_reports": 0
+          },
+          {
+            "round": 2,
+            "attempt": 1,
+            "noise_pct": 6.894473875017784,
+            "tps": 19.98380737068513,
+            "cpu_cores": 2.4386256785960985,
+            "rss_mib_peak": 1426.203125,
+            "tick_intervals": 60,
+            "client_tps": 19.98380737068513,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.04248131223474531,
+            "cpu_span_secs": 60.49718958299991,
+            "stop_secs": 0.7292775000000802,
+            "system_busy_pct": 24.616666666666667,
+            "system_busy_peak_pct": 33.0,
+            "system_busy_5s_peak_pct": 29.6,
+            "active": 8000,
+            "updates_min": 399,
+            "updates_mean": 399.65725,
+            "updates_max": 400,
+            "updates_median": 400.0,
+            "away_reports": 0
+          },
+          {
+            "round": 3,
+            "attempt": 1,
+            "noise_pct": 6.11794021379654,
+            "tps": 19.827604036299725,
+            "cpu_cores": 2.4963028254908943,
+            "rss_mib_peak": 1419.203125,
+            "tick_intervals": 60,
+            "client_tps": 19.827604036299725,
+            "island_tps": null,
+            "window": [
+              433.0,
+              493.0
+            ],
+            "bot_cpu_cores": 0.03985221124425711,
+            "cpu_span_secs": 60.47343233299989,
+            "stop_secs": 0.6709949579999375,
+            "system_busy_pct": 24.233333333333334,
+            "system_busy_peak_pct": 42.0,
+            "system_busy_5s_peak_pct": 29.0,
+            "active": 8000,
+            "updates_min": 396,
+            "updates_mean": 396.4525,
+            "updates_max": 397,
+            "updates_median": 396.0,
+            "away_reports": 0
+          }
+        ],
+        "median_tps": 19.848297518586314
+      }
+    ]
+  }
+]

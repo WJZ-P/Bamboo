@@ -94,6 +94,8 @@ With **5,000 zombies in one chunk**, Bamboo sustained 20.00 TPS on an average of
 
 Caching reduced Bamboo’s mean CPU use from 0.75 to 0.16 cores for 1,600 wire clocks and from 1.01 to 0.10 cores for 128 arrays.
 
+With **8,000 wire clocks**, Bamboo sustained 20.00 TPS using **0.82 cores** with caching. Paper and Folia used 2.39 and 2.49 cores with Alternate Current.
+
 For **15×15 redstone arrays** we checked every output in three 60-second runs per load. The highest loads to reach 19.90 TPS in every run were **2,304 arrays for Bamboo, 960 for Paper and 960 for Folia**.
 
 | Arrays · median TPS | Bamboo cache on | Paper Alternate Current | Folia Alternate Current |
