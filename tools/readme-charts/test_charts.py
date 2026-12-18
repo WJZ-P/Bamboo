@@ -199,10 +199,15 @@ class ChartsTest(unittest.TestCase):
             self.skipTest("no measured capacity series")
         results.update(stress=groups, array_limits=loads)
         for lang in charts.LANGS:
-            text = charts.vs_section(results, lang, [])
-            for group in loads:
-                cells = [f'{group["count"]:,}'] + [f'{c["median_tps"]:.2f}' for c in group["cases"]]
-                self.assertIn("| " + " | ".join(cells) + " |", text)
+            text = charts.vs_section(results, lang, ["vs-overview", "vs-explore-20"])
+            self.assertNotIn("vs-overview", text)
+            self.assertNotIn("p99", text)
+            self.assertNotIn("| 512 |", text)
+            high = max(loads, key=lambda g: g["count"])
+            cells = [f'{high["count"]:,}'] + [f'{c["median_tps"]:.2f}' for c in high["cases"]]
+            cells[1] = f"**{cells[1]}**"
+            self.assertIn("| " + " | ".join(cells) + " |", text)
+            self.assertIn("docs/benchmarks.md", text)
             # A median rounding to 20 can hide a single slower run.
             stable = max(g["count"] for g in loads if min(r["tps"] for r in g["cases"][0]["runs"]) >= 19.9)
             self.assertIn(f"Bamboo {stable:,}" if lang == "zh" else f"{stable:,} arrays for Bamboo", text)

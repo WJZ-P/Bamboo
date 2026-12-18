@@ -167,9 +167,9 @@
   <div class="wrap">
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/signal.svg" width="24" height="24" alt=""><span lang="zh-CN">性能</span><span lang="en">Performance</span></p>
-      <h2><span lang="zh-CN">跑图、开服和人多的时候，表现怎么样？</span><span lang="en">How does Bamboo handle a busy server?</span></h2>
-      <p class="lead" lang="zh-CN">我在同一台机器上轮流跑了 Bamboo、Paper 和 Folia。跑图时，有两个数字值得一起看：服务器每秒能跑多少刻，玩家每秒能收到多少区块。</p>
-      <p class="lead" lang="en">I ran Bamboo, Paper and Folia on the same machine. When players explore, it’s worth looking at two numbers together: how often the server ticks and how many chunks it delivers.</p>
+      <h2><span lang="zh-CN">Bamboo 的性能亮点</span><span lang="en">Bamboo performance highlights</span></h2>
+      <p class="lead" lang="zh-CN">这里选取 Bamboo 领先的实测指标。<a href="docs/benchmarks.html">完整报告</a>包含各场景的测试条件和逐轮数据。</p>
+      <p class="lead" lang="en">Selected measurements where Bamboo led both servers. See the <a href="docs/benchmarks.html">full report</a> for workloads, test conditions and individual runs.</p>
     </header>
 
     <article class="panel reveal" id="vs">
@@ -178,34 +178,19 @@
       <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. Threads matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, Bamboo's defaults; Java heap 1 GB initial, 10 GB cap, not pre-touched. Median of 3 runs per scenario, bots on the same machine. See the <a href="docs/benchmarks.html">test setup, individual runs and caveats</a>.</p>
       <ul class="vs-points">
         <li>
-          <p lang="zh-CN"><b>冷启动 1.5 秒</b>能进服，Paper 6.8 秒，Folia 6.1 秒。空载 60 秒后，Bamboo 常驻内存 413 MiB、CPU 1.1% 单核；Paper 1438 MiB、8.3%；Folia 1247 MiB、4.3%。</p>
-          <p lang="en"><b>Cold start in 1.5 s</b>, against 6.8 s for Paper and 6.1 s for Folia. After 60 s idle: Bamboo 413 MiB resident and 1.1% of one core; Paper 1438 MiB and 8.3%; Folia 1247 MiB and 4.3%.</p>
+          <p lang="zh-CN"><b>冷启动 1.48 秒</b>即可进服。空载 60 秒时，Bamboo 的常驻内存为 413 MiB，Paper 为 1,438 MiB，Folia 为 1,247 MiB。</p>
+          <p lang="en"><b>Ready to join in 1.48 seconds.</b> After 60 seconds idle, Bamboo used 413 MiB of resident memory, Paper 1,438 MiB and Folia 1,247 MiB.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>20 人同时飞行跑图</b>时，Bamboo 跑到了 20 TPS，Paper 和 Folia 分别是 8.4 和 8.5。100 人分散时 Paper 掉到 14.6，200 人时只有 1.78。</p>
-          <p lang="en"><b>With 20 players flying into new terrain</b>, Bamboo ran at 20 TPS, Paper at 8.4 and Folia at 8.5. Spread out, Paper drops to 14.6 at 100 players and 1.78 at 200.</p>
+          <p lang="zh-CN"><b>单区块 5,000 只僵尸</b>时，Bamboo 以平均 2.29 核维持 20 TPS，Paper 为 3.70 TPS，Folia 为 3.56 TPS。</p>
+          <p lang="en"><b>5,000 zombies in one chunk.</b> Bamboo sustained 20 TPS using 2.29 CPU cores on average. Paper ran at 3.70 TPS and Folia at 3.56 TPS.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>200 人分散走动</b>时，Bamboo 和 Folia 都达到 20 TPS。峰值常驻内存分别为 5,571 和 10,291 MiB，Paper 为 10,805 MiB。Java 堆上限会影响常驻内存。</p>
-          <p lang="en"><b>With 200 players spread out</b>, Bamboo and Folia both reached 20 TPS. Peak RSS was 5,571 MiB for Bamboo, 10,291 MiB for Folia and 10,805 MiB for Paper. The Java heap cap affects resident memory.</p>
-        </li>
-        <li>
-          <p lang="zh-CN"><b>单区块 5,000 只僵尸</b>时，Bamboo 达到 20 TPS，平均占用 2.29 核。<a href="docs/benchmarks.html#红石阵列的负载上限">红石阵列压测</a>中，三轮都达到 19.90 TPS 的最高档为 Bamboo 2,304 台，Paper 和 Folia 各 960 台。</p>
-          <p lang="en"><b>5,000 zombies in one chunk</b> ran at 20 TPS on Bamboo with 2.29 CPU cores. In the <a href="docs/benchmarks.html#红石阵列的负载上限">redstone benchmark</a>, the highest loads to reach 19.90 TPS in all three runs were 2,304 arrays for Bamboo and 960 each for Paper and Folia.</p>
-        </li>
-        <li class="caveat">
-          <p lang="zh-CN"><b>跑图时的区块吞吐</b>为 Bamboo 每秒 580 个，Paper 729 个，Folia 772 个。200 人时命令往返 p99 为 Bamboo 58.2 毫秒，Folia 52.1 毫秒。</p>
-          <p lang="en"><b>Chunk delivery during exploration</b> reached 580 chunks/s for Bamboo, 729 for Paper and 772 for Folia. With 200 players, p99 command latency was 58.2 ms for Bamboo and 52.1 ms for Folia.</p>
-        </li>
-        <li class="caveat">
-          <p lang="zh-CN"><b>命令往返慢，CPU 没有明显优势</b>：命令在刻边界才处理，人少时 p99 也有 55–66 毫秒；50 人时三家 CPU 差不多，生物场景的差距在波动里。Bamboo 实现的原版功能也比 Paper 少。</p>
-          <p lang="en"><b>Slower commands, no clear CPU edge</b>: commands wait for the tick boundary, 55–66 ms p99 even with few players; CPU is about equal at 50 players and within noise with animals. Bamboo also implements less of vanilla than Paper.</p>
+          <p lang="zh-CN"><a href="docs/benchmarks.html#红石阵列的负载上限"><b>15×15 红石阵列</b></a>在三轮都达到 19.90 TPS 的最高实测档为 Bamboo 开缓存 2,304 台，Paper 和 Folia 使用 Alternate Current 各 960 台。</p>
+          <p lang="en"><a href="docs/benchmarks.html#红石阵列的负载上限"><b>15×15 redstone arrays.</b></a> The highest loads to reach 19.90 TPS in all three runs were 2,304 arrays for Bamboo with caching and 960 each for Paper and Folia with Alternate Current.</p>
         </li>
       </ul>
-      <figure class="arch-figure" id="vs-pending">
-        <img lang="zh-CN" src="gen/vs-overview-zh-dark.svg" width="880" height="996" alt="Bamboo 对 Paper、Folia：每项指标差几倍" loading="lazy">
-        <img lang="en" src="gen/vs-overview-en-dark.svg" width="880" height="1010" alt="Bamboo vs Paper and Folia: ratio per metric" loading="lazy">
-      </figure>
+      <p class="panel-foot" id="vs-pending"><a href="docs/benchmarks.html"><span lang="zh-CN">查看完整数据</span><span lang="en">View the full measurements</span></a></p>
       <div class="vs-body" id="vs-body" hidden></div>
     </article>
 

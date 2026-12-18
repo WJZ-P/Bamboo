@@ -1132,7 +1132,7 @@ def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
     blocks = []
     if "stress" in results:
         from performance import highlights
-        blocks.append(highlights(results, results["stress"], lang))
+        return highlights(results, results["stress"], lang)
     if "vs-overview" in chart_names:
         blocks.append(picture("vs-overview", lang, t["vs_overview_title"]))
 

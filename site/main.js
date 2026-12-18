@@ -395,12 +395,8 @@ function advantage(metric, server) {
 function renderVs() {
   if (!vsData) return;
   const s = short();
-  const appendixData = vsData.appendix_out_of_box || {};
-  const appendix = appendixData.scenarios || [];
-  const main = vsData.scenarios || [];
-  const scenarios = [...main, ...appendix];
+  const scenarios = vsData.scenarios;
   const scenario = scenarios[Math.min(vsScenario, scenarios.length - 1)];
-  const inAppendix = appendix.includes(scenario);
   const machine = vsData.machine || {};
   const machineParts = ["cpu", "os"].filter((key) => machine[key]).map((key) => machine[key]);
   if (machine.cores && machine.performance_cores && machine.efficiency_cores)
@@ -409,7 +405,7 @@ function renderVs() {
   if (machine.memory_gib) machineParts.push(text("memory", { n: machine.memory_gib }));
   const versions = SERVERS.map((server) => `${server.name} ${(vsData.servers || {})[server.id]?.version || ""}`.trim());
   const meta = el("p", { class: "vs-meta" }, [
-    [machineParts.join(" · "), inAppendix ? "" : text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
+    [machineParts.join(" · "), text("setup"), versions.join(" · "), vsData.generated ? text("measured", { date: vsData.generated }) : ""]
       .filter(Boolean)
       .join(" | "),
   ]);
@@ -419,7 +415,7 @@ function renderVs() {
       ? el(
           "div",
           { class: "vs-tabs", role: "tablist" },
-          scenarios.flatMap((item, index) => {
+          scenarios.map((item, index) => {
             const button = el("button", {
               class: "btn btn-small",
               type: "button",
@@ -431,10 +427,7 @@ function renderVs() {
               vsScenario = index;
               renderVs();
             });
-            // 附录（开箱线程数）的页签另起一行，前面写明是附录
-            return index === main.length
-              ? [el("span", { class: "vs-tabs-label", role: "presentation", text: text("appendix") }), button]
-              : [button];
+            return button;
           }),
         )
       : el("p", { class: "metric-head" }, [el("span", { text: scenario[`title_${s}`] || scenario.id })]);
@@ -509,12 +502,6 @@ function renderVs() {
   });
 
   const notes = scenario[`notes_${s}`] ? el("p", { class: "vs-meta", text: scenario[`notes_${s}`] }) : null;
-  // 附录场景自己的说明里已经写了「附录，不是主结果」；没写的才补上附录的总说明
-  const appendixNote = appendixData[`notes_${s}`] || "";
-  const matched =
-    inAppendix && appendixNote && !(scenario[`notes_${s}`] || "").startsWith(appendixNote.slice(0, 12))
-      ? el("p", { class: "vs-note", text: appendixNote })
-      : null;
   const foot = el("p", { class: "panel-foot" }, [
     `${text("method")} `,
     el("a", { href: "docs/benchmarks.html", text: text("benchmark") }),
@@ -522,18 +509,61 @@ function renderVs() {
     `${text("data")}: `,
     el("a", { href: "data/results.json", text: "results.json" }),
   ]);
-  vsBody.replaceChildren(meta, tabs, ...(matched ? [matched] : []), ...(notes ? [notes] : []), ...metrics, readout, foot);
+  vsBody.replaceChildren(meta, tabs, ...(notes ? [notes] : []), ...metrics, readout, foot);
+}
+
+// Keep the source records intact. The landing page and full report serve
+// different purposes, and the report is linked above and below the chart.
+function comparisonHighlights(data, stress, arrays) {
+  const selected = {
+    "startup-idle": ["join_secs", "idle_cpu", "idle_memory"],
+    "explore-20": ["tps"],
+    "spread-200": ["memory"],
+  };
+  const scenarios = data.scenarios.map(({ id, title_zh, title_en, metrics }) => ({
+    id, title_zh, title_en, metrics: metrics.filter(m => selected[id]?.includes(m.id)),
+  }));
+  function tpsMetrics(groups, label) {
+    return groups.map(group => {
+      const median = {};
+      const runs = {};
+      for (const item of group.cases) {
+        if (!["default", "cache", "ac"].includes(item.mode)) continue;
+        median[item.server] = item.median_tps;
+        runs[item.server] = item.runs.map(run => run.tps);
+      }
+      const n = group.count.toLocaleString("en");
+      return { id: "tps", title_zh: n + label, title_en: n, unit: "TPS", better: "higher", median, runs };
+    });
+  }
+  scenarios.push({
+    id: "crowd", title_zh: "单区块僵尸", title_en: "Zombies in one chunk",
+    metrics: tpsMetrics((stress || []).filter(g => g.kind === "crowd"), " 只僵尸"),
+  }, {
+    id: "arrays", title_zh: "15×15 红石阵列", title_en: "15×15 redstone arrays",
+    notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。每轮采样 60 秒。",
+    notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. Each run samples 60 seconds.",
+    metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0), " 台阵列"),
+  });
+  for (const scenario of scenarios) {
+    scenario.metrics = scenario.metrics.filter(metric =>
+      SERVERS.slice(1).every(server => advantage(metric, server.id) > 1 &&
+        formatNumber(metricValue(metric, "bamboo")) !== formatNumber(metricValue(metric, server.id))));
+  }
+  return scenarios.filter(item => item.metrics.length);
 }
 
 renderers.push(renderVs);
-loadJson("data/results.json").then((data) => {
-  if (data && Array.isArray(data.scenarios) && data.scenarios.length) {
-    vsData = data;
+Promise.all(["results", "stress", "array-limits"].map(name => loadJson(`data/${name}.json`)))
+  .then(([data, stress, arrays]) => {
+    if (!Array.isArray(data?.scenarios)) return;
+    const scenarios = comparisonHighlights(data, stress, arrays);
+    if (!scenarios.length) return;
+    vsData = { ...data, scenarios };
     vsPending.hidden = true;
     vsBody.hidden = false;
     renderVs();
-  }
-});
+  });
 
 // ------------------------------------------------------------------ 控制台截图
 
