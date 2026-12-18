@@ -146,7 +146,7 @@ python3 tools/readme-charts/charts.py --no-site
 
 ```bash
 export RUST_LOG=info BENCH_BUSY_LIMIT=50 BENCH_NOISE_LIMIT=50
-python3 tools/bench-vs/array_limits.py --results /path/to/limits --out docs/bench
+python3 tools/bench-vs/array_limits.py --minimum-peak 3072 --results /path/to/limits --out docs/bench
 python3 tools/readme-charts/charts.py --no-site
 ```
 
@@ -156,9 +156,11 @@ python3 tools/readme-charts/charts.py --no-site
 - 只测 Bamboo 开缓存和 Paper、Folia 的 Alternate Current。每档三轮，轮换执行顺序，每轮使用新世界。
   单独跑一档可用 `stress.py arrays 512 --optimized --results /path/to/limits`。
   重启脚本会跳过已经验收的轮次，切换版本或配置时另用新目录。
-- 每层 8×8 台，轮次内逐台检查末端更新。先测 512 台，如果最高档有任何一轮仍达到 19.90 TPS，
+- 中心区域每层 8×8 台，轮次内逐台检查末端更新。先测 512 台，如果最高档有任何一轮仍达到 19.90 TPS，
   就再加 512 台。前 20 层沿用 Y=220 至 315，更多阵列从 Y=215 向下排到 120。
-  达到场地上限 2,560 台仍未全部降速时，脚本会报错。
+  2,560 台以上在 Z 轴两侧按原有 18 格间隔对称增加行，每层每对行增加 16 台。
+  原有电路不移动，到 3,840 台仍未全部降速时，脚本会报错。
+  `--minimum-peak 3072` 让不同构建测到相同高压档。省略后只按实测结果决定何时停止加压。
 - 19.90 TPS 对应满速目标的 99.5%，用于过滤计时误差。三家共九轮都低于此值后，
   在三轮中位数跨过此值的相邻档间插入新档，直到每一处跨越的间隔为 64 台。
   因此结果给出这套电路下的容量区间，区间内的准确界限未测。

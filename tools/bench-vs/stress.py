@@ -54,7 +54,9 @@ def clocks(count):
     return {"commands": commands, "watch": watch}
 
 
-MAX_ARRAYS = 2560
+CORE_ARRAYS = 40 * 64
+# Two pairs of extra rows, staying inside the existing 10-chunk simulation radius.
+MAX_ARRAYS = CORE_ARRAYS + 2 * 40 * 16
 
 
 def arrays(count):
@@ -64,10 +66,16 @@ def arrays(count):
     watch = []
     for i in range(count):
         x = 24 - 80 + 20 * (i % 8)
-        z = 8 - 63 + 18 * ((i // 8) % 8)
-        # Preserve the original upper layers (Y=220..315) verbatim. For
-        # larger loads continue downwards, clear of the terrain and bot.
-        layer = i // 64
+        if i < CORE_ARRAYS:
+            z = 8 - 63 + 18 * ((i // 8) % 8)
+            layer = i // 64
+        else:
+            # Keep the first 2,560 circuits in their original positions.
+            # Add one row on each side, keeping the same 18-block pitch.
+            pair, offset = divmod(i - CORE_ARRAYS, 40 * 16)
+            side = -1 if offset % 16 < 8 else 1
+            z = 8 + side * (81 + 18 * pair)
+            layer = offset // 16
         y = 220 + 5 * layer if layer < 20 else 215 - 5 * (layer - 20)
         commands.extend([
             f"fill {x+2} {y-1} {z-7} {x+16} {y-1} {z+7} stone",

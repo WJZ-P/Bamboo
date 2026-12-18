@@ -19,7 +19,7 @@ def optimized(group):
             if case["mode"] == MODES[case["server"]]}
 
 
-def next_count(groups):
+def next_count(groups, minimum_peak=128):
     """Do not treat a single noisy round or a missing machine as saturation."""
     data = {g["count"]: optimized(g) for g in groups}
     if any(set(cases) != set(MODES) for cases in data.values()):
@@ -31,7 +31,7 @@ def next_count(groups):
     high = max(data)
     if high == 128:
         return 512
-    if any(r["tps"] >= FULL for c in data[high].values() for r in c["runs"]):
+    if high < minimum_peak or any(r["tps"] >= FULL for c in data[high].values() for r in c["runs"]):
         if high >= MAX_COUNT:
             raise ValueError("reached the arena limit without saturating all three")
         return min(MAX_COUNT, high + 512)
@@ -57,7 +57,11 @@ def main():
     parser.add_argument("--base", type=Path, default=stress_report.bench.REPO / "docs/bench/stress.json")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--bamboo-bin", type=Path, default=stress_report.bench.REPO / "target/dist/bamboo")
+    parser.add_argument("--minimum-peak", type=int, default=128,
+                        help="continue to at least this load for cross-build comparisons")
     args = parser.parse_args()
+    if not 128 <= args.minimum_peak <= MAX_COUNT:
+        parser.error(f"--minimum-peak must be between 128 and {MAX_COUNT}")
     base = json.loads(args.base.read_text())
     groups = [g for g in base if g["kind"] == "arrays" and g["count"] == 128]
     if len(groups) != 1:
@@ -66,7 +70,7 @@ def main():
     measured = []
     # The results directory contains only these capacity measurements. Run the
     # normal driver even on resume: it verifies and skips already accepted runs.
-    while (count := next_count(groups)) is not None:
+    while (count := next_count(groups, args.minimum_peak)) is not None:
         print("capacity: testing", count, flush=True)
         script = Path(__file__).with_name("stress.py")
         subprocess.run([sys.executable, "-u", str(script), "arrays", str(count), "--optimized",

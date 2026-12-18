@@ -83,7 +83,13 @@ class StressTests(unittest.TestCase):
         self.assertEqual(len(arrays["commands"]), 769)
         full = stress.arrays(stress.MAX_ARRAYS)
         self.assertEqual(full["commands"][:769], arrays["commands"])
+        core = stress.arrays(2560)
+        self.assertEqual(full["commands"][:len(core["commands"])], core["commands"])
         self.assertEqual(len(set(full["watch"])), stress.MAX_ARRAYS)
+        for watch in full["watch"][2560:]:
+            x, _, z = map(int, watch.split(","))
+            self.assertIn(abs(z - 8), (81, 99))
+            self.assertLessEqual(max(abs(x - 24), abs(x - 40), abs(z - 8) + 7), 7 * 16)
         self.assertEqual({int(p.split(",")[1]) for p in full["watch"]}, set(range(120, 316, 5)))
         # The bot at (24, 200, 8) stays in the gap between adjacent grids.
         for watch in full["watch"]:
@@ -122,6 +128,7 @@ class StressTests(unittest.TestCase):
         high = group(512, [17, 15, 12])
         self.assertEqual(array_limits.next_count([base]), 512)
         self.assertEqual(array_limits.next_count([base, high]), 256)
+        self.assertEqual(array_limits.next_count([base, high], minimum_peak=1024), 1024)
         high["cases"][0]["runs"][0]["tps"] = 19.90
         self.assertEqual(array_limits.next_count([base, high]), 1024)
         with self.assertRaises(ValueError):
