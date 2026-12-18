@@ -669,7 +669,7 @@ impl ChunkStore {
                 .update_section_status(SectionPos::of(pos), is_empty);
         }
         if light_changed {
-            self.light.check_block(pos);
+            self.light.check_block(pos, previous, state);
         }
         true
     }
@@ -802,6 +802,22 @@ impl ChunkStore {
             &Self::chunks_view(template, edited, loaded.as_ref()),
             budget,
         )
+    }
+
+    /// Spend the normal light budget first. If producers outpace it, do
+    /// additional complete slices before the next tick can append more work.
+    /// Keep the low-level budgeted API exact for callers that manage their
+    /// own scheduling. No edits or intermediate rounds are discarded.
+    pub fn run_tick_light_updates(&mut self, budget: usize) -> usize {
+        let mut work = self.run_light_updates(budget);
+        while self.light.needs_catch_up() {
+            let extra = self.run_light_updates(budget);
+            if extra == 0 {
+                break;
+            }
+            work += extra;
+        }
+        work
     }
 
     /// 光照引擎读方块时的视图，带已加载集合。

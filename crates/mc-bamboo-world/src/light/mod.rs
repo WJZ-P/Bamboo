@@ -8,6 +8,7 @@
 //! 每个区块都已经生成并且算过光照，没改过的区块柱的光照和模板一样，见 `LevelLight::for_template`。
 
 mod block;
+mod cycle;
 mod data_layer;
 mod engine;
 pub mod generate;
@@ -290,8 +291,16 @@ impl LevelLight {
     }
 
     /// `checkBlock`：这一格的光照性质变了。
-    pub(crate) fn check_block(&mut self, pos: BlockPos) {
-        self.queue.push(Task::CheckBlock(pos));
+    pub(crate) fn check_block(&mut self, pos: BlockPos, old: u32, new: u32) {
+        let lamp = mc_bamboo_data::block_id_of_state(mc_bamboo_data::blocks::REDSTONE_LAMP);
+        let task = if mc_bamboo_data::block_id_of_state(old) == lamp
+            && mc_bamboo_data::block_id_of_state(new) == lamp
+        {
+            Task::Lamp(pos, old, new)
+        } else {
+            Task::CheckBlock(pos)
+        };
+        self.queue.push(task);
     }
 
     /// `updateSectionStatus`：一个区块段变空了，或者从空的变得有方块了。
@@ -327,6 +336,10 @@ impl LevelLight {
             }
         }
         work
+    }
+
+    pub(crate) fn needs_catch_up(&self) -> bool {
+        self.queue.needs_catch_up()
     }
 
     /// 还有没算完的光照。

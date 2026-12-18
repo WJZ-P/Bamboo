@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// 每 tick 给光照的工作量：任务数加上传播的步数。官方在光照线程上算，主线程从不等它；
-/// 这里在世界线程上算，做不完的留到下一 tick：一次改很多方块时光照晚几 tick 出来，tick 不会被拖住。
+/// 这里在世界线程上算，做不完的留到下一 tick：积压持续增长时由当前 tick 多算几轮，避免无限保留旧区块和每一次写入。
 /// release 构建每毫秒大约做 8000 步，8 万步约 10 ms。按步数而不是按时间算，同样的输入每次结果都一样。
 const LIGHT_BUDGET: usize = 80_000;
 
@@ -27,11 +27,11 @@ const LIGHT_BUDGET: usize = 80_000;
 /// 官方在两个 tick 之间处理完玩家的包以后才排光照，所以这一 tick 处理过的请求在这里排成一轮；
 /// 计划刻改的方块要等到下一 tick 开头才排，和官方一样晚一 tick 发光照。
 ///
-/// 做到 [`LIGHT_BUDGET`] 就停，一轮可以停在半路。一轮算完才换上新的光照，
+/// 通常执行一份 [`LIGHT_BUDGET`]，积压过多时追加预算。一轮可以停在半路。一轮算完才换上新的光照，
 /// 方块规则读到的总是上一轮算完的结果。一轮读的是它排好那一刻的方块，那些方块最晚在那一 tick 广播出去，
 /// 所以发给客户端的光照不会比它手上的方块新。
 pub(crate) fn run_light_updates(region: &mut Region) {
-    region.chunks.run_light_updates(LIGHT_BUDGET);
+    region.chunks.run_tick_light_updates(LIGHT_BUDGET);
     merge_changes(
         &mut region.light_changes,
         region.chunks.take_light_changes(),

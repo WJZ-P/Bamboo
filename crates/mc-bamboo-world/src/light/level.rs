@@ -31,6 +31,7 @@ pub(super) struct Engines {
     changes: Changes,
     /// 正在算的一轮算到了哪一层。`None` 表示没有算到一半的轮次。
     round: Option<LightLayer>,
+    pub(super) cycle: super::cycle::Cycle,
 }
 
 impl Engines {
@@ -43,6 +44,7 @@ impl Engines {
             block: LightEngine::new(block),
             changes: Changes(BTreeMap::new(), height),
             round: None,
+            cycle: Default::default(),
         }
     }
 
@@ -53,6 +55,7 @@ impl Engines {
 
     /// `initializeLight` 的前半：登记区块里有方块的段。
     pub(super) fn initialize_chunk(&mut self, chunk: &Chunk, pos: ChunkPos) {
+        self.cycle.invalidate();
         let bottom = chunk.height().min_section_y();
         for (index, section) in chunk.sections().iter().enumerate() {
             if !section.is_empty() {
@@ -67,6 +70,7 @@ impl Engines {
 
     /// `propagateLightSources`：先方块光后天空光。
     pub(super) fn propagate_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
+        self.cycle.invalidate();
         self.block.propagate_light_sources(chunks, pos);
         if let Some(sky) = &mut self.sky {
             sky.propagate_light_sources(chunks, pos);
@@ -95,10 +99,13 @@ impl Engines {
     /// `runUpdate` 的前半：按顺序执行这一轮的任务。返回任务数。
     pub(super) fn start_round(&mut self, tasks: Vec<Task>) -> usize {
         let count = tasks.len();
+        let replay = self.cycle.begin(&tasks, self.block.has_light_work());
         for task in tasks {
             match task {
-                Task::CheckBlock(pos) => {
-                    self.block.check_block(pos);
+                Task::CheckBlock(pos) | Task::Lamp(pos, ..) => {
+                    if !replay {
+                        self.block.check_block(pos);
+                    }
                     if let Some(sky) = &mut self.sky {
                         sky.check_block(pos);
                     }
@@ -123,7 +130,7 @@ impl Engines {
         budget: usize,
     ) -> bool {
         if self.round == Some(LightLayer::Block) {
-            if !self.block.run_light_updates(chunks, work, budget) {
+            if !self.cycle.propagate(&mut self.block, chunks, work, budget) {
                 return false;
             }
             self.round = Some(LightLayer::Sky);
@@ -141,6 +148,7 @@ impl Engines {
 
     /// `swapSectionMap`：一轮算完，记下光照变了的段，再把变过的数据抄进 `visible`。
     pub(super) fn publish(&mut self, visible: &mut Visible) {
+        self.cycle.finish(&visible.block, &self.block.storage);
         self.collect_changes(LightLayer::Block);
         self.collect_changes(LightLayer::Sky);
         self.block.storage.publish(&mut visible.block);
@@ -158,6 +166,7 @@ impl Engines {
     /// 只在光照全部算完时调用，这时引擎和 [`Visible`] 里的两份内容相同。
     /// 没有天空光时天空光那一柱是空的，只跟着方块光记「光照已打开」。
     pub(super) fn take_column(&mut self, pos: ChunkPos) -> [LightColumn; 2] {
+        self.cycle.invalidate();
         debug_assert!(!self.in_round(), "一轮算到一半不能搬区块柱");
         debug_assert!(!self.has_light_work(), "引擎里不该剩下工作");
         let block = self.block.storage.take_column(pos);
@@ -176,6 +185,7 @@ impl Engines {
         [sky, block]: [LightColumn; 2],
         visible: &mut Visible,
     ) {
+        self.cycle.invalidate();
         if let (Some(engine), Some(visible)) = (&mut self.sky, &mut visible.sky) {
             engine.storage.insert_column(pos, &sky);
             visible.insert_column(pos, &sky);
@@ -191,6 +201,7 @@ impl Engines {
     /// 它整个随区块包发出去。返回天空光和方块光各自补建了数据层的段。
     /// 增量登记/注销（两层和两份都要同步）。
     pub(super) fn add_loaded(&mut self, pos: ChunkPos) {
+        self.cycle.invalidate();
         if let Some(sky) = &mut self.sky {
             sky.storage.add_loaded(pos);
         }
@@ -198,6 +209,7 @@ impl Engines {
     }
 
     pub(super) fn remove_loaded(&mut self, pos: ChunkPos) {
+        self.cycle.invalidate();
         if let Some(sky) = &mut self.sky {
             sky.storage.remove_loaded(pos);
         }
@@ -206,6 +218,7 @@ impl Engines {
 
     /// 切换已加载集合。两层和两份都要同步，见 `LightStorage::set_loaded`。
     pub(super) fn set_loaded(&mut self, loaded: Option<HashSet<ChunkPos, ChunkHasherBuilder>>) {
+        self.cycle.invalidate();
         if let Some(sky) = &mut self.sky {
             sky.storage.set_loaded(loaded.clone());
         }
@@ -217,6 +230,7 @@ impl Engines {
         pos: ChunkPos,
         area: &SectionStatesAround,
     ) -> [Vec<SectionPos>; 2] {
+        self.cycle.invalidate();
         let sky = self
             .sky
             .as_mut()
@@ -241,6 +255,7 @@ impl Engines {
     /// Island split: both storages and the pending changes split by chunk; the
     /// work queues are empty once light has settled.
     pub(super) fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
+        self.cycle.invalidate();
         debug_assert!(!self.in_round(), "一轮算到一半不能拆");
         debug_assert!(!self.has_light_work());
         let changes = self.changes.split_off(chunks);
@@ -252,11 +267,13 @@ impl Engines {
             block: LightEngine::new(self.block.storage.split_off(chunks)),
             changes,
             round: None,
+            cycle: Default::default(),
         }
     }
 
     /// 岛合并：[`Self::split_off`] 的逆操作。
     pub(super) fn absorb(&mut self, other: Self) {
+        self.cycle.invalidate();
         debug_assert!(!self.in_round() && !other.in_round());
         debug_assert_eq!(
             self.sky.is_some(),

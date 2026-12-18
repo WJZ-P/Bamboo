@@ -386,3 +386,38 @@ fn the_light_view_remembers_its_last_chunk_per_view() {
     assert_eq!(view.state(at), blocks::STONE);
     assert_eq!(with_past.state(at), blocks::GLOWSTONE);
 }
+
+#[test]
+fn a_stream_of_light_changes_catches_up_without_skipping_rounds() {
+    let mut eager = ChunkStore::flat();
+    let mut paced = ChunkStore::flat();
+    let mut caught_up = false;
+    for tick in 0..20 {
+        let state = if tick % 2 == 0 {
+            blocks::GLOWSTONE
+        } else {
+            blocks::AIR
+        };
+        for store in [&mut eager, &mut paced] {
+            place(store, 15, GROUND, 5, state);
+            place(store, 16, GROUND + 1, 5, state);
+        }
+        eager.finish_light_updates();
+        let work = paced.run_tick_light_updates(64);
+        if tick == 0 {
+            assert!(paced.has_pending_light_updates());
+            assert!(work <= 64);
+        }
+        caught_up |= work > 64;
+        assert!(!paced.light().needs_catch_up());
+    }
+    assert!(caught_up);
+    paced.finish_light_updates();
+    assert!(!paced.has_pending_light_updates());
+    assert_eq!(paced.take_light_changes(), eager.take_light_changes());
+    let bounds = ((-2, GROUND - 2, -12), (33, GROUND + 18, 22));
+    assert_eq!(
+        snapshot(&paced, bounds.0, bounds.1),
+        snapshot(&eager, bounds.0, bounds.1)
+    );
+}

@@ -23,6 +23,8 @@ use crate::chunk::Chunk;
 pub(super) enum Task {
     /// `checkBlock`：这一格的光照性质变了。
     CheckBlock(BlockPos),
+    /// Same check, carrying the exact lamp transition in this round.
+    Lamp(BlockPos, u32, u32),
     /// `updateSectionStatus`：这个区块段变空了（`true`），或者从空的变得有方块了。
     SectionStatus(SectionPos, bool),
 }
@@ -31,7 +33,7 @@ impl Task {
     /// 这个任务说的是哪个区块。
     fn chunk(self) -> ChunkPos {
         match self {
-            Self::CheckBlock(pos) => pos.chunk(),
+            Self::CheckBlock(pos) | Self::Lamp(pos, ..) => pos.chunk(),
             Self::SectionStatus(section, _) => ChunkPos::new(section.x, section.z),
         }
     }
@@ -92,6 +94,22 @@ impl TaskQueue {
 
     fn close_round(&mut self) {
         self.rounds.push_back(mem::take(&mut self.forming));
+    }
+
+    /// Bound both the number of batches and the edit history needed to
+    /// reconstruct them. A long stream of non-light-changing writes can fill
+    /// the history without adding a single light task.
+    pub(super) fn needs_catch_up(&self) -> bool {
+        const MAX_WAITING: usize = 4;
+        const MAX_EDITS: usize = 4 * 1024 * 1024 / size_of::<(BlockPos, u32)>();
+        self.rounds.len() > MAX_WAITING
+            || self.forming.blocks.len()
+                + self
+                    .rounds
+                    .iter()
+                    .map(|round| round.blocks.len())
+                    .sum::<usize>()
+                > MAX_EDITS
     }
 
     /// 还有没算完的任务：算到一半的、排好的和正在攒的都算。
@@ -229,6 +247,21 @@ mod tests {
 
     fn check(index: i32) -> Task {
         Task::CheckBlock(BlockPos::new(index, -60, 0))
+    }
+
+    #[test]
+    fn edit_history_alone_can_require_catching_up() {
+        let mut queue = TaskQueue::default();
+        queue.push(check(0));
+        queue.schedule();
+        queue.start_round().unwrap();
+        assert!(!queue.needs_catch_up());
+        // Non-light-changing edits do not produce new light tasks.
+        queue.forming.blocks.resize(262_145, (POS, blocks::STONE));
+        assert!(queue.needs_catch_up());
+        queue.finish_round();
+        assert!(!queue.needs_catch_up());
+        assert!(!queue.has_work());
     }
 
     #[test]

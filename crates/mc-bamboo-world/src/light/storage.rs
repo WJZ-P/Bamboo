@@ -391,7 +391,9 @@ pub(crate) struct LightStorage {
     /// `toRemove`：这一轮结束时要丢掉的段。
     to_remove: BTreeSet<SectionPos>,
     /// `sectionsAffectedByLightUpdates`：这一轮写过的段和它们的邻居。
-    affected: BTreeSet<SectionPos>,
+    // Many individual cells hit the same few sections. Deduplicate with
+    // the coordinate hasher and restore sorted order once at publication.
+    affected: HashSet<SectionPos, ChunkHasherBuilder>,
     /// 最近一次只登记了一个段（写的格子六个邻居都在同一段里）时登记的那一段，已经在
     /// `affected` 里。同一段里接着写就不用再插一次。`affected` 被取走或拆开时清掉。
     ///
@@ -463,7 +465,7 @@ impl LightStorage {
             track_changes: true,
             lowest_section,
             to_remove: BTreeSet::new(),
-            affected: BTreeSet::new(),
+            affected: HashSet::default(),
             last_affected: None,
             changed: Vec::new(),
             has_inconsistencies: false,
@@ -822,6 +824,29 @@ impl LightStorage {
         Some(&mut column.layers[slot])
     }
 
+    pub(super) fn batch_sections(
+        &self,
+    ) -> (&[SectionPos], &HashSet<SectionPos, ChunkHasherBuilder>) {
+        (&self.changed, &self.affected)
+    }
+
+    pub(super) fn apply_batch(
+        &mut self,
+        changed: &[(SectionPos, DataLayer)],
+        affected: &[SectionPos],
+    ) {
+        // Keep the original first-write order. publish() applies these to
+        // the visible copy in that order, including its revision counters.
+        for (section, layer) in changed {
+            let target = self
+                .slot_to_write(*section)
+                .and_then(Option::as_mut)
+                .expect("a replayed lamp update cannot create a light section");
+            target.clone_from(layer);
+        }
+        self.affected.extend(affected.iter().copied());
+    }
+
     /// `swapSectionMap` 的前半：把上次以后变过的段抄进 `visible`，别人从那里读光照。
     pub(crate) fn publish(&mut self, visible: &mut LightStorage) {
         for section in mem::take(&mut self.changed) {
@@ -1047,7 +1072,7 @@ impl LightStorage {
     /// 这一轮写过的段，取走以后清空。
     pub(crate) fn take_affected(&mut self) -> BTreeSet<SectionPos> {
         self.last_affected = None;
-        mem::take(&mut self.affected)
+        self.affected.drain().collect()
     }
 
     /// `SectionPos.aroundAndAtBlockPos`：这一格和它 6 个邻居所在的段。
@@ -1136,7 +1161,7 @@ impl LightStorage {
             track_changes: self.track_changes,
             lowest_section: self.lowest_section,
             to_remove: BTreeSet::new(),
-            affected: BTreeSet::new(),
+            affected: HashSet::default(),
             last_affected: None,
             changed: Vec::new(),
             has_inconsistencies: self.has_inconsistencies,
@@ -1214,11 +1239,8 @@ impl LightStorage {
 
     /// 这个位置和它那一轮有关的登记簿都清干净了。
     fn is_settled(&self, pos: ChunkPos) -> bool {
-        let none_here = |sections: &BTreeSet<SectionPos>| {
-            !sections.iter().any(|section| section.chunk() == pos)
-        };
-        none_here(&self.to_remove)
-            && none_here(&self.affected)
+        !self.to_remove.iter().any(|section| section.chunk() == pos)
+            && !self.affected.iter().any(|section| section.chunk() == pos)
             && !self.changed.iter().any(|section| section.chunk() == pos)
             && self.column(pos).changed == 0
             && !self.has_inconsistencies
