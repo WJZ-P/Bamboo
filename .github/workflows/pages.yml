@@ -1,5 +1,4 @@
-# 把 site/ 部署到 GitHub Pages。网页读的数据和图不提交在 site/ 里，部署时从
-# docs/bench/ 和 assets/readme/ 拷进去（和 tools/readme-charts/charts.py 本地同步的做法一样）。
+# 从站点源码、文档、实测数据和插件接口生成静态站，再部署到 GitHub Pages。
 # 不用任何仓库密钥：权限只有读代码、写 Pages 和 OIDC 令牌。
 # 第一次用之前，在仓库 Settings → Pages 里把 Source 选成 GitHub Actions。
 name: Pages
@@ -9,7 +8,11 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "docs/bench/**"
+      - "docs/**"
+      - "tools/pages/**"
+      - "tools/bench-vs/README.md"
+      - "crates/mc-bamboo-plugin-abi/src/**"
+      - "plugins/wasm-host/wit/**"
       - "assets/readme/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
@@ -29,18 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Copy data and generated images into the site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/pages/package-lock.json
+
+      - name: Build site and check links
+        working-directory: tools/pages
         run: |
-          rm -rf site/data site/gen
-          mkdir -p site/data
-          cp docs/bench/*.json site/data/
-          cp -R assets/readme site/gen
+          npm ci --ignore-scripts
+          npm run build
 
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: target/pages
 
   deploy:
     needs: build

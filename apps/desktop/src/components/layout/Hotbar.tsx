@@ -134,6 +134,7 @@ const Unsaved = styled.span`
 /** 左上角的数字键提示。 */
 const Key = styled.span`
   position: absolute;
+  z-index: 1;
   top: 0;
   left: 0;
   padding: 2px 4px;

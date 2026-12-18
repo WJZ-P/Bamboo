@@ -809,7 +809,10 @@ impl Server {
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
             .then(|| crate::rate::Samples::new(config.rate_limit))
             .unzip();
-        let plugins_dir = config.list_directory.join("plugins");
+        let plugins_dir = config
+            .plugins_directory
+            .clone()
+            .unwrap_or_else(|| config.list_directory.join("plugins"));
         let mc_bamboo_plugin::Discovery {
             hooks: plugins,
             report,

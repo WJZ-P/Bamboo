@@ -2,7 +2,6 @@
 // 没有脚本时页面照样能读：中文正文、静态的 SVG 图。
 "use strict";
 
-const REPO = "https://github.com/WJZ-P/Bamboo/blob/main/";
 const SERVERS = [
   { id: "bamboo", name: "Bamboo", color: "#3f8f27", text: "#84d455" },
   { id: "paper", name: "Paper", color: "#3b6fc4", text: "#82acef" },
@@ -31,7 +30,8 @@ const I18N = {
     cores: "{n} 核",
     memory: "{n} GiB 内存",
     measured: "测于 {date}",
-    method: "测量方法和每轮原始数字见",
+    method: "测试方法和每轮数据：",
+    benchmark: "同机实测",
     data: "数据",
     source: "出处",
     shotAlt: "桌面控制台截图。{caption}",
@@ -67,7 +67,8 @@ const I18N = {
     cores: "{n} cores",
     memory: "{n} GiB",
     measured: "measured {date}",
-    method: "Method and the raw number of every run:",
+    method: "Test setup and individual runs:",
+    benchmark: "Benchmarks",
     data: "Data",
     source: "Source",
     shotAlt: "Desktop console screenshot. {caption}",
@@ -320,7 +321,7 @@ function renderInternal() {
         el("p", { text: item[`detail_${s}`] }),
         el("p", {}, [
           `${text("source")}${text("colon")}`,
-          el("a", { href: REPO + item.source, text: item.source.split("#")[0].replace(/^docs\//, "") }),
+          el("a", { href: item.source.replace(/\.md(?=#|$)/, ".html"), text: item.source.split("#")[0].replace(/^docs\//, "").replace(/\.md$/, "") }),
         ]),
       ]);
       head.addEventListener("click", () => {
@@ -516,10 +517,10 @@ function renderVs() {
       : null;
   const foot = el("p", { class: "panel-foot" }, [
     `${text("method")} `,
-    el("a", { href: `${REPO}docs/benchmarks.md`, text: "docs/benchmarks.md" }),
+    el("a", { href: "docs/benchmarks.html", text: text("benchmark") }),
     " · ",
     `${text("data")}: `,
-    el("a", { href: `${REPO}docs/bench/results.json`, text: "results.json" }),
+    el("a", { href: "data/results.json", text: "results.json" }),
   ]);
   vsBody.replaceChildren(meta, tabs, ...(matched ? [matched] : []), ...(notes ? [notes] : []), ...metrics, readout, foot);
 }

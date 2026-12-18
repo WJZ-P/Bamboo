@@ -3,10 +3,51 @@
 //! The plugin page's data: the server's snapshot while running, otherwise a read-only
 //! scan of the `plugins/` directory.
 
-use std::path::Path;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use mc_bamboo_server::{PluginInfo, PluginSource, PluginState, SkipReason};
 use serde::Serialize;
+
+const LOCATION: &str = "desktop-plugins.json";
+
+pub fn directory(server: &Path) -> Result<PathBuf, String> {
+    match fs::read(server.join(LOCATION)) {
+        Ok(bytes) => {
+            let path: PathBuf =
+                serde_json::from_slice(&bytes).map_err(|e| format!("读取插件目录设置失败：{e}"))?;
+            if !path.is_absolute() {
+                return Err("请选择绝对路径或恢复默认插件目录".into());
+            }
+            Ok(path)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let exe = std::env::current_exe().map_err(|e| format!("定位 Bamboo 失败：{e}"))?;
+            Ok(exe.with_file_name("plugins"))
+        }
+        Err(e) => Err(format!("读取插件目录设置失败：{e}")),
+    }
+}
+
+pub fn save_directory(server: &Path, selected: Option<&Path>) -> Result<(), String> {
+    let file = server.join(LOCATION);
+    if let Some(path) = selected {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("请选择已存在的文件夹".into());
+        }
+        let bytes = serde_json::to_vec(path).map_err(|e| format!("保存插件路径失败：{e}"))?;
+        let tmp = file.with_extension("json.tmp");
+        fs::write(&tmp, bytes).and_then(|()| fs::rename(tmp, file))
+    } else {
+        match fs::remove_file(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+    .map_err(|e| format!("保存插件目录设置失败：{e}"))
+}
 
 /// 插件从哪里来。 / Where a plugin came from.
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +209,23 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn directory_override_and_reset_leave_plugins_alone() {
+        let root = std::env::temp_dir().join(format!("bamboo-dir-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let custom = root.join("我的 plugins");
+        fs::create_dir(&custom).unwrap();
+        let default = std::env::current_exe().unwrap().with_file_name("plugins");
+        assert_eq!(directory(&root).unwrap(), default);
+        save_directory(&root, Some(&custom)).unwrap();
+        assert!(save_directory(&root, Some(Path::new("relative"))).is_err());
+        assert_eq!(directory(&root).unwrap(), custom);
+        save_directory(&root, None).unwrap();
+        assert_eq!(directory(&root).unwrap(), default);
+        fs::remove_dir(custom).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     fn info(state: PluginState, source: PluginSource) -> PluginInfo {
         PluginInfo {

@@ -123,7 +123,9 @@ impl ServerController {
         // rules; the UI values go on top.
         let files = mc_bamboo_server::config_files::read(&directory)
             .map_err(|error| format!("读取配置文件失败：{error}"))?;
-        let config = settings.to_server_config(&files, &directory);
+        let plugins = crate::plugins::directory(&directory)?;
+        let mut config = settings.to_server_config(&files, &directory);
+        config.plugins_directory = Some(plugins.clone());
         let server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
         let (handles, handle) = watch::channel(server.handle());
@@ -131,6 +133,7 @@ impl ServerController {
         let (stop, stopped) = oneshot::channel::<()>();
         let exit_app = app.clone();
         let rebuild = Rebuild {
+            plugins,
             settings: settings.clone(),
             directory,
         };
@@ -218,8 +221,8 @@ impl ServerController {
     /// The plugin page: the server's discovery and load result while running, otherwise a
     /// read-only scan of `plugins/`.
     pub async fn plugins(&self, app: &AppHandle) -> Result<PluginsView, String> {
-        let directory = crate::settings::server_directory(app)?.join("plugins");
         let running = self.running.lock().await;
+        let directory = crate::plugins::directory(&crate::settings::server_directory(app)?)?;
         Ok(match alive(&running) {
             Some(server) => {
                 let handle = server.handle.borrow().clone();
@@ -241,6 +244,21 @@ impl ServerController {
                 PluginsView::new(false, false, &directory, scanned)
             }
         })
+    }
+
+    pub async fn set_plugins_directory(
+        &self,
+        app: &AppHandle,
+        selected: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let running = self.running.lock().await;
+        if alive(&running).is_some() {
+            return Err("请先停止服务器再更换插件目录".into());
+        }
+        crate::plugins::save_directory(
+            &crate::settings::server_directory(app)?,
+            selected.as_deref(),
+        )
     }
 
     /// 插件开发重启：和在控制台输入 `plugins dev-restart` 同一条路。
@@ -265,6 +283,7 @@ impl ServerController {
 
 /// 进程内重起时重新组装配置要用的东西。 / What an in-process restart rebuilds the config from.
 struct Rebuild {
+    plugins: PathBuf,
     settings: ServerSettings,
     directory: PathBuf,
 }
@@ -297,9 +316,10 @@ async fn serve(
                 return;
             }
         };
-        let config = rebuild
+        let mut config = rebuild
             .settings
             .to_server_config(&files, &rebuild.directory);
+        config.plugins_directory = Some(rebuild.plugins.clone());
         match restart.into_server(config) {
             Ok(next) => {
                 info!("plugin dev restart: the server restarted in this process");

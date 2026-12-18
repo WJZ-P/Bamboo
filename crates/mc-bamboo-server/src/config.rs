@@ -142,6 +142,8 @@ pub struct ServerConfig {
     /// 四份管理名单文件所在的目录。空路径表示工作目录，和官方一样。
     /// 测试把这个字段指到临时目录，不在仓库里留文件。
     pub list_directory: std::path::PathBuf,
+    /// 嵌入端指定的插件根目录；未指定时使用名单目录下的 plugins。
+    pub plugins_directory: Option<std::path::PathBuf>,
     /// 世界目录。`None` 表示不存档（测试、oracle、压测用），启动时不会建目录或拿锁。
     /// 命令行版由 `ConfigFiles::to_server_config` 按 `level-name` 设好。
     ///
@@ -365,6 +367,7 @@ impl Default for ServerConfig {
             forwarding: ForwardingMode::Off,
             forwarding_secret: String::new(),
             list_directory: std::path::PathBuf::new(),
+            plugins_directory: None,
             world_dir: None,
             entity_threads: 0,
             max_entity_collisions: 0,

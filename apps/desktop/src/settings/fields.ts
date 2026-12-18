@@ -206,10 +206,10 @@ export const FIELDS: readonly SettingField[] = [
     group: "basic",
     fileKey: "max-players",
     label: "最大玩家数",
-    control: "slider",
+    control: "number",
     min: 1,
-    max: 100,
-    wide: true,
+    max: 4_294_967_295, // 服务端使用非零 u32。
+    unit: "人",
     hint: "同时在线人数上限，也会显示在服务器列表中。",
   },
   {

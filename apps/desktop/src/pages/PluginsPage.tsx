@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
+import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
 import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
 import { averageAsync, averageCallback, formatNanos, isTroubled, SKIP_REASONS, STATE_LABELS, stateSummary } from "../lib/plugins";
 import { useServer } from "../state/ServerContext";
@@ -320,6 +320,7 @@ export function PluginsPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const timer = useRef(0);
 
   const [error, setError] = useState<string | null>(null);
@@ -376,6 +377,22 @@ export function PluginsPage() {
   const current = visible.find((plugin) => pluginKey(plugin) === selected) ?? visible[0];
   const canRestart = phase === "running" && view?.devRestart && !error;
 
+  const changeDirectory = async (reset: boolean) => {
+    setChoosing(true);
+    try {
+      if (await changePluginsDir(reset)) {
+        setSearch("");
+        setOnlyTroubled(false);
+        setSelected(null);
+        refresh();
+      }
+    } catch (error) {
+      toastStore.push({ kind: "error", title: "更换插件目录失败", body: errorText(error), icon: "folder" });
+    } finally {
+      setChoosing(false);
+    }
+  };
+
   const openDirectory = async () => {
     try {
       await openPluginsDir();
@@ -424,6 +441,20 @@ export function PluginsPage() {
           </Button>
         )}
       </PanelHeader>
+      <Tools>
+        <Scan title={view?.directory}>插件目录：{view?.directory ?? "—"}</Scan>
+        {phase === "stopped" ? (
+          <>
+            <Button type="button" $size="small" disabled={choosing} onClick={() => void changeDirectory(false)}>
+              选择目录
+            </Button>
+            <Button type="button" $size="small" disabled={choosing} onClick={() => void changeDirectory(true)}
+              title="使用 Bamboo 程序旁的 plugins 文件夹，保留原目录中的文件">
+              恢复默认
+            </Button>
+          </>
+        ) : <span>停服后可更换目录</span>}
+      </Tools>
       {error ? (
         <StateMessage icon="warning" title="读取插件列表失败" hint={error}>
           <Button type="button" onClick={refresh}>重新读取</Button>
@@ -434,7 +465,7 @@ export function PluginsPage() {
         <StateMessage
           icon="plugin"
           title={running ? "本次启动没有装载插件" : "插件目录为空"}
-          hint={`将插件目录或 zip 包放入 ${view.directory}，下次启动时装载。`}
+          hint="将插件文件夹或 zip 包放入上方目录，下次启动时装载。"
         />
       ) : (
         <>
