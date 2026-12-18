@@ -1,0 +1,272 @@
+# 插件接口速查
+
+面向 Bamboo 1.3 开发版。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
+
+原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误。对玩家离线、区块卸载等可预期的情况，应在回调内处理错误，避免插件被停用。
+
+WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件示例中的 `api::` 指 `bamboo_wasm::api`，`item` 是物品副本，`key` 是已声明的持久键。下表以 `BambooHostTable` 的字段名索引，另见 [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)、[组件 WIT](../plugins/wasm-host/wit/1.3.0/plugin.wit)和[回调权限表](plugin-api.md#回调中的同步能力)。
+
+## 日志与注册
+
+`registrar` 只在加载时用于注册。`user` 是插件自选的 64 位标记，宿主调用对应回调时原样传回。命令不要带斜杠。日志可用 `let logger = registrar.logger();` 取得的对象输出。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `log` | 写一行插件日志 | `logger.log(abi::LOG_INFO, "ready")` | 传日志级别和文本，原生直接返回 `Status`。组件使用 `api::log`，单行上限 4,096 字节。 |
+| `listen` | 订阅事件 | `registrar.event(abi::PLAYER_JOIN, abi::NORMAL, false, 1)?` | 依次为事件编号、优先级、是否跳过已取消事件、回调标记。普通监听进入 `on_event`，只读观察用 `registrar.monitor`。 |
+| `command` | 注册简单命令 | `registrar.command("home", 0, 2)?` | 名称、最低 OP 等级、回调标记。`on_command` 收到发送者和未解析的参数文本。建议用插件限定名避免重名。 |
+| `command_tree` | 注册带类型参数的命令树 | `registrar.command_tree(scope, nodes)?` | `scope` 决定执行位置。节点指定父节点、参数类型、执行和补全标记。解析后进入 `on_parsed_command`。 |
+| `permission_node` | 声明权限节点 | `registrar.permission_node("home.use", 0)?` | 节点名与默认最低 OP 等级 0–4。无外部提供者时按此等级判断。 |
+| `permission_provider` | 接管玩家权限查询 | `registrar.permission_provider(3)?` | 标记交给 `on_permission`。全服只能有一个提供者，重复登记返回 `REFUSED`。需要支持并发查询。 |
+| `permission_tree` | 给命令树逐节点指定权限 | `registrar.command_tree_with_permissions(scope, nodes, permissions)?` | 权限数组和节点等长。`None` 沿用等级，指定节点名时等级填 0。执行时检查从根到当前节点的权限。 |
+| `has_permission` | 查询玩家是否有权限 | `api.has_permission(player, "home.use")?` | 返回布尔值。查询在线玩家，跨岛时可读取名单快照。无提供者时未知节点返回假。 |
+
+## 回调范围与调度
+
+`delay` 和 `period` 的单位是游戏刻。延迟任务通过 `on_task` 执行，目标失效时由 `on_retired` 收尾。需要跨刻保存目标时优先取 UUID，避免长期缓存本次回调借到的对象。详见[上下文与调度](plugin-api.md#上下文与调度)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `context_kind` | 查询当前回调能访问的范围 | `api.context_kind()?` | 返回主控、本岛、世界、单玩家、单实体、方块事件或放置上下文编号。进入嵌套回调后重新查询。 |
+| `owns_chunk` | 检查已加载区块的归属 | `api.owns_chunk(dim, pos.x >> 4, pos.z >> 4)?` | 本岛或世界回调使用。传区块坐标，返回布尔值，不触发加载。 |
+| `game_tick` | 读取全局游戏刻 | `api.game_tick()?` | 返回有符号 64 位刻数，可作时间标记。各岛的实际推进进度可能不同。 |
+| `run_global` | 在主控安排一次任务 | `api.run_global(20, 1)?` | 延迟刻数和标记。主控回调不持有各岛的方块和完整玩家状态。 |
+| `run_at` | 在目标区块所属岛执行 | `api.run_at(dim, chunk_x, chunk_z, 1, 2)?` | 传维度、区块 X/Z、延迟和标记，到期重新定位归属。不会代替加载票。 |
+| `run_on_player` | 跟随玩家执行 | `api.run_on_player(api.player(player)?.uuid, 20, 3)?` | 按 UUID 调度，适合把受限回调中的玩家操作延后。任务收到届时的玩家句柄。 |
+| `run_on_entity` | 跟随非玩家实体执行 | `api.run_on_entity(uuid, 1, 4)?` | 按 UUID 跨岛和维度定位。目标确认消失后转入退役回调。 |
+| `run_exclusive` | 安排独占世界任务 | `api.run_exclusive(1, 5)?` | 主控等齐各岛后进入世界上下文。全服等待该回调完成，只适合短操作。 |
+| `run_async` | 提交后台任务 | `api.run_async(6)?` | 通过标记关联后台工作。避免直接访问游戏世界，将结果调度回主控或目标岛。 |
+| `schedule` | 安排可取消的单次或重复任务 | `api.schedule(plan, 42)?` | `TaskPlan` 指定主控、区块、玩家或实体。首次至少延迟一刻，周期为 0 时只执行一次。返回任务 ID。 |
+| `cancel_task` | 取消自己提交的任务 | `api.cancel_task(task_id)?` | 返回是否取消成功。可以在任务内部调用，已开始的本次执行会继续。 |
+| `acquire_chunk_ticket` | 申请临时区块加载票 | `api.acquire_chunk_ticket(dim, chunk_x, chunk_z)?` | 返回票句柄。区块异步加载，拿到票后仍要检查交付和归属。加载票不保证区块参与模拟。 |
+| `release_chunk_ticket` | 释放自己的加载票 | `api.release_chunk_ticket(ticket)?` | 同一位置可能有多张票。可重复释放自己的票，其他插件的票返回 `NOT_OWNED`。 |
+| `world_stats` | 读取全服统计 | `api.world_stats()?` | 在世界命令或独占任务中读取玩家、非玩家实体和已交付区块的计数。 |
+| `island_random` | 取得岛内伪随机数 | `api.island_random()?` | 返回 `u64`。不同插件和岛各用独立游标，不推进游戏的随机源。 |
+| `island_value` | 读取岛内临时值 | `api.island_value(7)?` | 按插件和槽号区分。Rust 可用 `IslandLocal<T>` 封装。数据仅在当前实例运行期间有效。 |
+| `set_island_value` | 写入岛内临时值 | `api.set_island_value(7, "ready")?` | 写入槽号和文本。WASM 槽号须小于 2 的 48 次方。需要跨重启保留时使用持久键。 |
+
+## 玩家状态与背包
+
+`player_info` 和 `player_name` 读取玩家视图。生命、食物、经验、效果和背包操作需要完整玩家访问权。受限事件中可先取得 UUID，再调用 `run_on_player`。详见[玩家状态](plugin-api.md#玩家状态与显示)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `player_info` | 读取玩家资料 | `api.player(player)?` | 返回 UUID、维度、坐标和游戏模式。需要显示名称时另用 `player_name`。 |
+| `player_name` | 读取玩家名称 | `api.player_name(player)?` | 返回玩家名字符串。跨会话关联同一玩家时用 UUID。 |
+| `health` | 读取玩家当前生命值 | `api.health(player)?` | 返回 `f32`。玩家句柄来自回调，非玩家实体用 `entity_health`。 |
+| `set_health` | 修改玩家生命值 | `api.set_health(player, 10.0)?` | 范围为 0 到最大生命，写 0 会触发死亡结算。已死亡或变更被否决时可返回 `REFUSED`。 |
+| `food` | 读取饥饿和饱和度 | `api.food(player)?` | 返回食物等级与饱和度，修改前可先保存当前值。 |
+| `set_food` | 修改饥饿和饱和度 | `api.set_food(player, food)?` | 传入完整 `Food`，同时提供等级和饱和度。变更可能被事件监听器否决。 |
+| `experience` | 查询经验 | `api.experience(player)?` | 返回等级、累计点数和当前等级内的进度。 |
+| `set_experience` | 设置经验 | `api.set_experience(player, xp)?` | `Experience` 包含等级、累计点数和进度。进度大于等于 0 且小于 1。 |
+| `set_game_mode` | 切换游戏模式 | `api.set_game_mode(player, 1)?` | 生存 0、创造 1、冒险 2、旁观 3。成功后同步玩家能力和名单。 |
+| `effect` | 查询一个状态效果 | `api.effect(player, effect_id)?` | 传效果注册编号。返回剩余刻数、等级和标志，无此效果时返回 `NOT_FOUND`。 |
+| `add_effect` | 施加状态效果 | `api.add_effect(player, effect)?` | `MobEffect` 中等级从 0 开始，持续时间用刻，−1 表示无限。 |
+| `remove_effect` | 移除状态效果 | `api.remove_effect(player, effect_id)?` | 传效果注册编号。未生效时返回 `NOT_FOUND`。 |
+| `inventory_slot` | 读取背包格摘要 | `api.inventory_slot(player, 0)?` | 快捷栏 0–8，主背包 9–35，护甲 36–39，副手 40。返回种类和数量，空格数量为 0。 |
+| `set_inventory_slot` | 写入背包格摘要 | `api.set_inventory_slot(player, 0, value)?` | `Item` 只含种类和数量。同种保留组件，换种使用默认组件。多格同时改变用 `commit_slots`。 |
+| `request_teleport` | 申请玩家传送 | `api.request_teleport(player, destination, yaw, pitch, 7)?` | 传位置、朝向和标记。成功表示请求已登记。到达后进入 `on_task`，被替换、取消或离线时进入 `on_retired`。 |
+| `kick` | 提交断开连接请求 | `api.kick(player, "服务器维护")?` | 可从全局或其他岛提交。由连接所属线程向该玩家发送文本原因。 |
+
+## 消息、聊天与显示
+
+标题、动作栏、声音和粒子需要完整的玩家上下文。修改聊天内容只在 `PlayerChat` 普通监听器中生效。观察者用于读取最终结果。详见[聊天格式](plugin-api.md#聊天格式)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `message` | 发送系统消息 | `api.message(player, "欢迎加入")?` | 玩家句柄为 0 时广播。纯文本用 `message`，JSON 文本组件用 `message_json`。 |
+| `title` | 在屏幕中央显示标题 | `api.title(player, "准备", "倒计时 3 秒")?` | 依次传玩家、主标题和副标题。 |
+| `action_bar` | 在快捷栏上方显示提示 | `api.action_bar(player, "已进入保护区")?` | 传玩家和短文本，适合临时状态提示。 |
+| `sound` | 在玩家位置播放声音 | `api.sound(player, sound_id, 1.0, 1.0)?` | 使用声音注册编号、音量和音高。后两项须为有限非负数。 |
+| `particles` | 在玩家位置显示粒子 | `api.particles(player, "minecraft:flame", 12)?` | 选项字符串使用游戏粒子命令语法，最后一个参数是数量。 |
+| `chat_replace` | 用系统消息替换本条聊天 | `api.replace_chat("消息已处理")?` | 原消息进入取消状态。JSON 版本用 `replace_chat_json`。后续监听器可以清除取消位。 |
+| `chat_decorate` | 套用已有聊天类型 | `api.decorate_chat("minecraft:emote_command", None, None)?` | 传已同步的类型注册名、可选发送者和目标 JSON 组件。要求目标的类型须提供目标。 |
+| `chat_decorate_inline` | 自定义本条消息的装饰 | `api.decorate_chat_inline(definition, None, None)?` | 定义 JSON 要含 `chat` 与 `narration`，二者的参数列表都要包含 `content`。保留签名正文。 |
+| `tab_header_footer` | 设置 Tab 列表页眉页脚 | `api.set_tab_header_footer(player, Some(header_json), None)?` | 前后两个参数是可选 JSON 组件。主控按提交顺序应用。 |
+| `tab_display_name` | 设置列表显示名 | `api.set_tab_display_name(player, Some(name_json))?` | 使用 JSON 组件。传 `None` 恢复默认显示名。 |
+
+## 实体查询与操作
+
+这组接口针对非玩家实体。优先在持有完整岛的任务中调用。只借到事件主体时可读取事件中的身份与位置快照，进一步操作可用 `run_on_entity`。详见[实体服务](plugin-api.md#实体服务)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `entity_by_uuid` | 按持久身份定位实体 | `api.entity_by_uuid(uuid)?` | 按 UUID 查找本岛可见的实体，返回当前句柄。 |
+| `entity_by_id` | 按运行时编号定位实体 | `api.entity_by_id(runtime_id)?` | 传本次运行的实体编号，返回本岛句柄。跨重启应保存 UUID。 |
+| `entity_subject` | 读取身份与位置 | `api.entity_subject(entity)?` | 返回句柄、UUID、类型和位置。WASM 的名称是 `entity_subject_of`。 |
+| `entity_velocity` | 读取三轴速度 | `api.entity_velocity(entity)?` | 返回 `Velocity`，各轴以格每刻为单位。 |
+| `set_entity_velocity` | 设置三轴速度 | `api.set_entity_velocity(entity, velocity)?` | 每轴须为 −10 到 10 之间的有限值。 |
+| `set_entity_position` | 在当前岛移动实体 | `api.set_entity_position(entity, destination)?` | 目标位置须已加载且属于本岛。玩家传送使用 `request_teleport`。 |
+| `set_entity_type` | 转换实体类型 | `api.set_entity_type(entity, type_id)?` | 传实体类型注册编号，保留运行时编号和 UUID。存在骑乘关系或涉及末影龙分体时可能被拒绝。 |
+| `entity_health` | 读取活体生命值 | `api.entity_health(entity)?` | 只适用于活体，返回 `f32`。玩家用 `health`。 |
+| `set_entity_health` | 设置活体生命值 | `api.set_entity_health(entity, 8.0)?` | 传入目标生命值，写 0 走致死伤害流程。 |
+| `entity_name` | 读取自定义名称 | `api.entity_name(entity)?` | 返回文本组件的 JSON 表示。 |
+| `set_entity_name` | 设置或清除名称 | `api.set_entity_name(entity, name_json)?` | 传 JSON 文本组件。空字符串用于清除。 |
+| `entity_tags` | 列出实体标签 | `api.entity_tags(entity)?` | 返回 JSON 字符串数组的文本。这里查询实体自身的标签。 |
+| `set_entity_tag` | 增删一个实体标签 | `api.set_entity_tag(entity, "arena", 1)?` | 最后传 1 添加、0 删除。 |
+| `spawn_entity` | 在本岛生成实体 | `api.spawn_entity(type_id, location)?` | 传支持的类型注册编号和本岛已加载的位置。成功返回新实体句柄。 |
+| `remove_entity` | 永久移除实体 | `api.remove_entity(entity)?` | 删除后停止使用这个句柄。若需要死亡结算，先核对活体伤害接口的语义。 |
+| `ride_entity` | 上下坐骑 | `api.ride_entity(entity, vehicle)?` | 第一个句柄为乘客，第二个为坐骑。传 0 表示下坐骑。 |
+
+## 方块、区域与注册表
+
+`BlockPos` 使用方块坐标。`Area` 只覆盖一个维度，下界包含、上界不包含，最多横跨 16 个区块列。区块没有交付或不归当前回调持有时，优先处理 `NOT_OWNED`，不要在回调里等待加载。详见[区域接口](plugin-api-1.3.md#回调与空间)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `read_block` | 读取一个方块状态 | `api.read_block(dim, pos)?` | 返回状态句柄。可用 `format_state` 查看具体属性。 |
+| `write_block` | 写入方块状态 | `api.write_block(dim, pos, state)?` | 传维度、坐标和状态句柄。要求可写上下文，世界方块事件中的只读借用不能直接写。 |
+| `find_block` | 按名称查默认状态 | `api.find_block("minecraft:stone")?` | 返回可传给 `write_block` 的状态句柄。指定属性时改用 `parse_state`。 |
+| `block_name` | 查询方块注册名 | `api.block_name(state)?` | 返回该状态所属方块的名称。完整属性另用 `format_state`。 |
+| `parse_state` | 解析带属性的状态 | `api.parse_state("minecraft:oak_log[axis=x]")?` | 省略的属性取默认值。未知属性、重复键或非法值会被拒绝，不修改世界。 |
+| `format_state` | 规范化状态字符串 | `api.format_state(state)?` | 返回命名空间、方块名和全部属性。可与 `parse_state` 配合使用。 |
+| `snapshot_blocks` | 批量读取区域方块 | `api.snapshot_blocks(area)?` | 一次最多 4,096 格，按 y、z、x 顺序返回，x 最快。不可读格为 `None`，与空气区分。写回前重新检查现场。 |
+| `players_in` | 列出区域内玩家 | `api.players_in(area)?` | 返回按编号排列的句柄。必须持有全部区块列。候选上限 4,096，结果上限 256，超出返回 `REFUSED`。 |
+| `read_block_entity` | 读取方块实体数据 | `api.read_block_entity(dim, pos)?` | 返回未压缩的网络 NBT 字节，根为无名复合标签，包含位置和类型。 |
+| `write_block_entity` | 写回方块实体数据 | `api.write_block_entity(dim, pos, nbt_bytes)?` | 使用同一网络 NBT 格式。坐标和类型取目标实际值，通过校验后标记存档和客户端更新。 |
+| `container_slot` | 读取容器格摘要 | `api.container_slot(dim, pos, 0)?` | 格号从 0 开始，双箱按单侧访问。首次访问有战利品表的容器可能触发解包。 |
+| `set_container_slot` | 写入容器格摘要 | `api.set_container_slot(dim, pos, 0, value)?` | 使用 `Item`。越界或超过堆叠上限返回 `INVALID`，某些特殊容器会拒绝写入。 |
+| `biome` | 查询位置所在群系 | `api.biome(dim, pos)?` | 返回插值后的群系注册编号。如果选中邻列，也需要持有该列。 |
+| `heightmap` | 查询一列的高度 | `api.heightmap(dim, x, z, abi::HEIGHT_WORLD_SURFACE)?` | 参数为方块 X/Z 和高度图种类。返回最高匹配方块上方一格的 Y，空列返回世界底部。 |
+| `registry_id` | 把注册名转为编号 | `api.registry_id(abi::REGISTRY_ITEM, "minecraft:apple")?` | 传注册表种类和完整键。支持物品、方块、实体类型、效果、声音和群系。方块编号不能当作状态句柄使用。 |
+| `registry_key` | 把注册编号转为键 | `api.registry_key(abi::REGISTRY_ITEM, item_id)?` | 返回带命名空间的注册名。跨版本保存时优先存键，重载后重新查询。 |
+| `in_tag` | 检查注册项所属标签 | `api.in_tag(abi::REGISTRY_BLOCK, block_id, "minecraft:logs")?` | 标签名不加井号。返回布尔值。没有可用的世界标签表时返回 `UNAVAILABLE`。 |
+
+## 物品副本与原子写入
+
+`target` 可用 `DataTarget::player(player)` 或 `DataTarget::block_entity(dim, pos)` 构造。`ItemCopy` 是宿主维护的临时副本，必须在创建它的同一次回调中使用。只修改副本不会更新实际背包。详见[完整物品和组件](plugin-api.md#完整物品和组件)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `item_from_slot` | 复制一个格子的完整物品 | `api.copy_slot(target, 0)?` | 返回 `ItemCopy`，保留组件补丁、移除标记和收纳袋选择状态。 |
+| `item_to_slot` | 将副本写入目标格 | `api.write_slot(target, 1, item)?` | 覆盖指定格。复制后写入不会自动清空来源格。转移物品建议用 `commit_slots`。 |
+| `item_new` | 创建新物品副本 | `api.new_item(item_id, 1)?` | 传物品注册编号和数量。返回临时副本，尚未放入背包。 |
+| `item_info` | 读取副本的种类和数量 | `item.info(api)?` | 返回 `Item`。要读取附魔或名称等组件，继续用副本接口。 |
+| `item_count` | 修改副本数量 | `item.set_count(api, 3)?` | 传新数量，写回格子前再检查堆叠限制。 |
+| `item_encode` | 将副本编码为 NBT | `item.encode(api)?` | 返回存档格式的无名根 NBT 字节。空堆无法用该格式编码。 |
+| `item_decode` | 从 NBT 还原副本 | `api.decode_item(bytes)?` | 输入 `item_encode` 输出的字节，返回本次回调的新副本。 |
+| `item_component` | 读取一个物品组件 | `item.component(api, "minecraft:damage")?` | 按注册名读取合并默认值后的组件，缺失返回 `NOT_FOUND`。名称和描述可使用 `custom_name`、`lore`。 |
+| `set_item_component` | 写入或清除组件 | `item.set_component(api, name, tag)?` | 原生 SDK 传 NBT 标签引用，清除用 `item.remove_component(api, name)?`。底层空字节表示清除，非法编码返回 `INVALID`。 |
+| `item_matches` | 比较两个完整副本 | `api.item_matches(a, b, false)?` | 返回布尔值。最后一个参数为真时忽略数量，仍比较组件、移除标记与收纳袋选择。 |
+| `commit_slots` | 有条件地一次提交多个格子 | `api.commit_slots(target, edits)?` | 传同一目标的 `SlotEdit` 切片，含格号、预期值和替换值。原生导入 `bamboo_plugin::SlotEdit`，WASM 导入 `bamboo_wasm::api::SlotEdit`。`None` 表示成功，`Some(slot)` 表示冲突且零写入。仅支持玩家 0–35 和普通箱子、木桶单侧 0–26。 |
+
+## 持久数据
+
+先用 `let key = PersistentKey::<i32>::new("kills");` 声明键。宿主按插件 ID 隔离键名。持久值可以随对象保存，岛内临时数据用 `island_value`。详见[持久数据类型和目标](plugin-api.md#持久数据)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `persistent_get` | 按类型读取键 | `key.get(api, target)?` | 返回 `Option<T>`，缺失时为 `None`。处理错误时区分键缺失和目标不可访问。 |
+| `persistent_set` | 写入本插件的键 | `key.set(api, target, &42)?` | 传目标和同类型的值引用。键名可省略自己的命名空间，不得使用其他插件前缀。 |
+| `persistent_remove` | 删除指定键 | `key.remove(api, target)?` | 只删除当前插件在此目标上的该项，不清空其他数据。 |
+| `persistent_has` | 检查键是否存在 | `key.has(api, target)?` | 返回布尔值，无需取回和反序列化完整数据。 |
+| `persistent_keys` | 列出自己的键 | `api.persistent_keys(target)?` | 返回键名列表。原生 C 接口输出 JSON 字符串数组。 |
+
+## 计分板与 Boss 栏
+
+查询读取当前回调的快照，变更按提交顺序由主控应用。提交后立即再查可能仍是旧值。详见[计分板、显示与权限](plugin-api.md#计分板显示与权限-api)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `scoreboard_read` | 查询目标、分数、显示位或队伍 | `api.score("kills", holder)?` | 得分对象用玩家名或实体 UUID 字符串。其他查询用 `objective`、`score_display`、`team`、`team_of`。 |
+| `scoreboard_write` | 提交一条计分板变更 | `api.edit_scoreboard(ScoreboardEdit::SetScore("kills", holder, 3))?` | `ScoreboardEdit` 可增删目标、设置得分和队伍。提交成功不保证只读准则或已删除的目标能写入。 |
+| `boss_bar_read` | 读取本插件的 Boss 栏 | `api.boss_bar("raid")?` | 按栏 ID 返回标题、进度、样式和观看者快照。 |
+| `boss_bar_write` | 创建、修改或移除 Boss 栏 | `api.edit_boss_bar("raid", BossBarEdit::Progress(0.5))?` | 进度范围为 0 到 1，C 接口传浮点位模式。创建用 `Create`，增删观看者用 `Viewer`。 |
+
+## 插件消息
+
+以下接口为原生插件提供，配合 `PluginMessage` 事件收发 Play 阶段的自定义载荷。详见[插件消息协议](plugin-api.md#play-插件消息)。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `register_channel` | 声明消息通道 | `registrar.channel("demo:sync")?` | 在 `on_load` 中登记命名空间和路径。使用自己的通道名，避开保留通道。 |
+| `player_channel` | 查询客户端通道公告 | `api.player_channel(player, "demo:sync")?` | 返回布尔值，反映客户端最近的登记或撤销状态。 |
+| `send_payload` | 发送自定义消息 | `api.send_payload(player, "demo:sync", bytes)?` | 目标玩家必须归当前上下文所有，通道须已声明。传原始字节，出站上限 1,048,576 字节。 |
+
+## 事件内容编辑
+
+只在支持对应能力的当前事件内使用。普通监听器可以写，观察回调只读。先确认[事件字段和注册方式](https://wjz-p.github.io/Bamboo/plugins.html)，再选适用的编辑方法。
+
+| 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
+|---|---|---|---|
+| `event_blocks` | 读取受影响的方块 | `api.event_blocks()?` | 返回坐标列表，适用于爆炸、骨粉、海绵或树木生长等事件。 |
+| `set_event_blocks` | 缩小受影响范围 | `api.set_event_blocks(keep)?` | 传原列表的子集，不能凭空增加位置。也可使用 `retain_event_blocks` 按条件保留。 |
+| `event_amount` | 读取可编辑的数值 | `api.event_amount()?` | 返回 `i32`，含义由事件决定，例如经验值、燃烧时间或耐久消耗。 |
+| `set_event_amount` | 修改事件数值 | `api.set_event_amount(amount)?` | 传事件允许范围内的值。布尔型数值按对应事件规则传 0 或 1。 |
+| `event_items` | 读取事件物品列表 | `api.event_items()?` | 返回物品摘要列表，用于掉落、收获、钓鱼等。钓鱼只在 `FISH_CAUGHT_FISH` 阶段开放。 |
+| `set_event_items` | 替换事件物品列表 | `api.set_event_items(items)?` | 传 `Item` 切片。先核对事件阶段，在不支持的阶段即使传空列表也会返回 `UNAVAILABLE`。 |
+
+## 从进服到延迟问候
+
+下面三步可以放入[原生模板](../tools/plugin-template/src/lib.rs)的相应回调。`on_load` 中把 `registrar.api()` 保存在插件的 `api` 字段。玩家进入时按 UUID 排任务，任务执行时使用回调传回的当前句柄。
+
+```rust
+// on_load
+registrar.event(abi::PLAYER_JOIN, abi::NORMAL, false, 1)?;
+```
+
+```rust
+// on_event
+if user == 1 {
+    let uuid = self.api.player(event.player)?.uuid;
+    self.api.run_on_player(uuid, 20, 2)?;
+}
+```
+
+```rust
+// on_task
+if user == 2 {
+    self.api.message(player, "欢迎来到竹林！")?;
+}
+```
+
+WASM Rust 使用 `bamboo_wasm::api` 模块。下面的函数可以在能读取玩家资料的组件回调里调用。
+
+```rust
+fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
+    use bamboo_wasm::api;
+    let uuid = api::player(player)?.uuid;
+    api::run_on_player(uuid, 20, 2)
+}
+```
+
+## 生命周期与回调
+
+| 场景 | 原生 Rust | WASM Rust | 处理方式 |
+|---|---|---|---|
+| 加载 | `on_load` | `load` | 登记监听器和命令，返回插件实例。组件须提供 `MANIFEST`。 |
+| 启动与关闭 | `on_enable`、`on_disable` | `enable`、`disable` | 初始化运行状态、清理资源。不要保留回调里的借用对象。 |
+| 事件 | `on_event`、`on_monitor` | `on_event` | 用 `user` 分流。用 `event.cancelled()` 查询，允许取消时调用 `event.set_cancelled(true)`。 |
+| 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
+| 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
+| 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
+| 权限 | `on_permission` | 无 | 已登记的权限提供者返回是否允许。 |
+| 开发重启 | `save_dev_state`、`restore_dev_state` | 无 | 原生插件可选的开发状态搬运，详见[开发重启](plugin-guide.md#开发时少重启)。 |
+
+## 返回值与错误处理
+
+原生 Rust 通常返回 `Result<T, Status>`。C 从 `BambooHostTable` 调用函数指针，先检查表大小、ABI 小版本和指针是否可用，读取成功后再访问输出参数。标有容量的缓冲区不足时，按返回的所需长度重新分配。WASM 导入把成功值放在 `result` 中，错误号与原生契约一致。
+
+| 状态 | 编号 | 如何处理 |
+|---|---:|---|
+| `OK` | 0 | 读取结果或继续执行。调度类调用成功表示已提交。 |
+| `PANICKED` | 1 | 查看宿主记录的失败回调，修复插件再重启。 |
+| `NO_CONTEXT` | 2 | 检查是否在有效回调中，避免复用过期的临时句柄。 |
+| `NOT_OWNED` | 3 | 检查区块是否加载、当前岛是否持有目标，或改为跟随目标调度。 |
+| `NOT_FOUND` | 4 | 检查对象、注册名或键是否存在。 |
+| `INVALID` | 5 | 核对值域、槽位、标识符、文本与二进制格式。 |
+| `TOO_OLD` | 6 | 核对宿主版本和表长度。批量读取还要检查缓冲区容量。 |
+| `UNAVAILABLE` | 7 | 当前上下文或事件阶段没有该能力，改用允许的回调。 |
+| `REFUSED` | 8 | 操作被规则、资源上限或监听器拒绝，检查原因后再决定是否重试。 |
+
+例如，C 插件在回调里检查玩家生命值时，先确认表和输出指针有效。下例假设宿主已经通过 ABI 版本与表大小检查。
+
+```c
+BambooStatus read_health(const BambooHostTable *host, BambooHandle player, float *out) {
+    if (!host || !out) return BAMBOO_INVALID;
+    if (!host->health) return BAMBOO_TOO_OLD;
+    return host->health(player, out);
+}
+```
+
+完整约定见[插件 API](plugin-api.md)、[1.3 新接口](plugin-api-1.3.md)和[组件资源限制](plugin-api.md#资源上限)。

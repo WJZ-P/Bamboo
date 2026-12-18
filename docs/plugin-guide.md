@@ -2,6 +2,34 @@
 
 从与服务端版本对应的 Bamboo 源码目录开始。本例在源码工作区里编译，模板通过本地路径依赖 SDK 和测试工具。打包脚本使用 Python 3.9 或更新版本。
 
+[在线接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [离线调用表](plugin-reference.md) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
+
+## 选择插件开发包
+
+两类插件可以装在同一台服务器。开发包随源码提供，建议用与服务端相同的版本。
+原生插件直接加载。WASM 组件通过可选的原生插件 [`wasm_host`](#装上宿主) 加载，
+服务端与桌面端无需内置 WebAssembly 运行时。
+
+| 用途 | 原生插件 | WASM 组件 |
+|---|---|---|
+| Rust 开发 | [bamboo-plugin](../crates/bamboo-plugin) · [起步模板](../tools/plugin-template) | [bamboo-wasm](../plugins/wasm-host/sdk) · [Rust 示例](../plugins/wasm-host/examples/guests) |
+| 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
+| 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
+| 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
+| 事件 | 181 种 | 178 种。登录前、服务器列表查询、Play 插件消息需要原生插件 |
+
+第一次开发建议从 Rust 入手。高频实体回调、计分板或网络接口可选原生。
+聊天过滤、入服提示和常规命令适合 WASM。用其他语言需要生成匹配 `bamboo:plugin@1.3.0` 的
+`plugin` 世界的组件，并确认运行时依赖符合[宿主的资源与能力限制](plugin-api.md#资源上限)。
+普通核心 Wasm 模块不能直接作为 Bamboo 组件使用。
+
+### 导出源码开发包
+
+在仓库根目录执行 `python3 tools/package-plugin-sdk.py`，生成 `target/plugin-packages/bamboo-plugin-sdk-<版本>.zip`。
+解压后按包内的 `README.md` 构建。包中有两套 SDK、WIT 与 C 头文件、原生模板、WASM 宿主及示例源码，
+也包含进程内测试所需的游戏模块。构建工具和 Cargo 外部依赖需另行准备。
+这个源码包用于开发。服务器的插件目录只接收构建出的原生插件包或宿主下的组件文件。
+
 ## 复制模板
 
 ```bash
@@ -166,7 +194,7 @@ plugins/wasm_host/
 
 ### 用 Rust 写 guest
 
-准备一次目标平台：`rustup target add wasm32-wasip2`。新建一个库，`Cargo.toml` 里写：
+准备一次目标平台：`rustup target add wasm32-wasip2`。在仓库外新建名为 `greeter` 的 Rust 库。把下面的 SDK 路径换成实际路径，加入 `Cargo.toml`。
 
 ```toml
 [lib]
@@ -189,7 +217,7 @@ impl Plugin for Greeter {
 
     fn load(_config: &str, registrar: &Registrar) -> Result<Self, Status> {
         registrar.event(kind::PLAYER_CHAT, priority::NORMAL, false, 0)?;
-        registrar.command("hello", 0, 0)?;
+        registrar.command("greet", 0, 0)?;
         Ok(Self)
     }
 
@@ -220,6 +248,7 @@ cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugins/
 ```
 
+示例注册 `/greet`，可以与原生模板的 `/hello` 同时使用。
 同目录下的 `greeter.toml`（可选）会原文传给 `load` 的第一个参数。重启服务端后日志里每个 guest 有一行 `loaded guest greeter 1.0.0` 或装载失败的原因。`/plugins` 只列出 `wasm_host` 自己；每个 guest 的状态和计数在插件快照的 `stats` 字段里。
 
 写 guest 时记住三件事：
@@ -233,3 +262,32 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 ### 用 C 写 guest
 
 [`examples/c`](../plugins/wasm-host/examples/c) 是一个最小的 C 示例：装载时订阅聊天，拦下带 `spam` 的消息并提示发送者。`build.sh` 用 `wit-bindgen c` 从 WIT 生成绑定，用 `stubs.py` 给其余导出生成弱符号的缺省实现，再用 wasi-sdk 的 clang 编成组件；装法和 Rust 的一样，把 `chat_filter.wasm` 放进 `plugins/wasm_host/plugins/`。别的语言照同一份 WIT 生成绑定即可。
+
+
+### 评估 WASM 调用成本
+
+事件、任务、命令和补全回调的 5 ms 是单次执行预算。实际成本取决于参数、业务逻辑、
+宿主调用和并发竞争。优先用事件现有字段，确实需要查世界时再调宿主，并尽量合并读写。
+默认实例池允许多个岛并行处理。`single` 会共享一个实例，适合调用不频繁、确实要共享内存状态的插件。
+实例等待超时和执行超时的处理不同，详见[实例池](plugin-api.md#实例池)与[回调预算](plugin-api.md#时间预算和故障)。
+
+在 Apple M4 Pro 上运行[组件微基准](../plugins/wasm-host/bench)，使用与宿主相同的 Wasmtime epoch 中断模式。
+下表是 9 轮的单次调用耗时中位数。测试用独立的 [probe.wit](../plugins/wasm-host/bench/wit/probe.wit)
+和[示例计算](../plugins/wasm-host/bench/guest/src/lib.rs)。每项每轮调用 524,288 次。
+
+| 调用 | 单次中位数 |
+|---|---:|
+| 空调用 | 30.2 ns |
+| 传入短聊天文本并处理长度 | 75.1 ns |
+| 传入完整受伤事件并做条件判断 | 165.9 ns |
+| 传入精简受伤参数并做同样判断 | 42.9 ns |
+
+这些数字只反映微基准中的组件边界和示例操作。真实插件还要支付事件分发、取实例、查询世界及自身逻辑的开销。
+要评估对 TPS 的影响，建议用同一世界和玩家负载对照测量启用与停用插件的每刻耗时。
+
+```sh
+cd plugins/wasm-host/bench
+cargo build --release --locked --target wasm32-wasip2 -p bamboo-bench-guest
+cargo build --release --locked -p bamboo-component-bench
+python3 measure.py
+```

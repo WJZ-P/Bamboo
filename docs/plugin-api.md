@@ -1,5 +1,7 @@
 # 原生插件 API
 
+[按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
+
 命令行版从服务器目录下的 `plugins/` 加载插件。桌面版默认用程序旁的 `plugins/`，也可以在「插件」页选择其他目录。
 
 每个散装插件放在插件目录下的 `<id>/` 里，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。

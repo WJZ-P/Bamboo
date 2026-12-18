@@ -148,6 +148,7 @@ export function plugins() {
       <h1>${t("插件开发", "Plugin development")}</h1>
       <p>${t("第一次写？从聊天事件入手，试着拦下一条消息。", "New to Bamboo? Try filtering a chat message.")}</p>
       <div class="quick-links">
+        <a href="docs/plugin-reference.html">${t("查宿主接口", "Host API reference")}</a>
         <a class="btn btn-small btn-primary" href="docs/plugin-guide.html">${t("写第一个插件", "Write your first plugin")}</a>
         <a href="docs/plugin-api.html">${t("API 手册", "API reference")}</a>
         <a href="docs/plugin-guide.html#写一个-wasm-组件插件">WASM ${t("教程", "guide")}</a>

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import GithubSlugger from "github-slugger";
 import MarkdownIt from "markdown-it";
 import { plugins } from "./events.mjs";
+import { apiReference } from "./api.mjs";
 import { checkLinks } from "./check.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
@@ -80,6 +81,9 @@ function renderDoc(source) {
       }
     }
   }
+  if (source === "docs/plugin-reference.md") {
+    return { title: headings[0].title, headings, body: apiReference(tokens, md) };
+  }
   // 只放行实测文档的折叠表，不开启任意 HTML。
   const body = md.renderer.render(tokens, md.options, {})
     .replace(/^<p>&lt;details&gt;&lt;summary&gt;([^<>]+)&lt;\/summary&gt;<\/p>$/gm, "<details><summary>$1</summary>")
@@ -110,6 +114,7 @@ function write(file, title, content) {
     <a class="brand" href="${root}/index.html" aria-label="Bamboo"><img src="${root}/gen/logo.svg" width="32" height="32" alt=""><span>BAMBOO</span></a>
     <a href="${root}/${index}" ${file === index ? 'aria-current="page"' : ""}><span lang="zh-CN">文档索引</span><span lang="en">Docs</span></a>
     <a href="${root}/plugins.html" ${file === "plugins.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">插件开发</span><span lang="en">Plugins</span></a>
+    <a href="${root}/docs/plugin-reference.html" ${file === "docs/plugin-reference.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">接口</span><span lang="en">API</span></a>
     <button type="button" class="btn btn-small" id="lang-toggle"><span lang="zh-CN">EN</span><span lang="en">中文</span></button>
   </div>
 </header>

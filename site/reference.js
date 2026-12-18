@@ -136,3 +136,71 @@ for (const block of document.querySelectorAll("pre > code")) {
     setTimeout(() => delete button.dataset.result, 1600);
   });
 }
+
+// The Markdown reference is readable without scripts. Filtering is local,
+// and fragment links still reveal an entry hidden by a previous search.
+const apiQuery = $("#api-query");
+if (apiQuery) {
+  const runtime = $("#api-runtime");
+  const norm = value => value.toLowerCase().replace(/[\s_.:#-]/g, "");
+  const entries = [...document.querySelectorAll(".api-entry")].map(row => ({
+    row,
+    text: norm(row.textContent),
+    name: norm(row.id),
+  }));
+  const groups = [...document.querySelectorAll(".api-group")];
+  const help = [...document.querySelectorAll(".api-help, .api-explain")];
+  function update() {
+    const value = norm(apiQuery.value);
+    const filtered = Boolean(value || runtime.value);
+    let found = 0;
+    for (const entry of entries) {
+      const { row, text } = entry;
+      row.hidden = (runtime.value !== "" && row.dataset.runtime !== runtime.value)
+        || !text.includes(value);
+      if (!row.hidden) found++;
+    }
+    for (const group of groups) group.hidden = !group.querySelector(".api-entry:not([hidden])");
+    for (const item of help) item.hidden = filtered;
+    $("#api-total").textContent = found + " / " + entries.length;
+    $("#api-empty").hidden = found > 0;
+  }
+  function clearSearch() {
+    apiQuery.value = "";
+    runtime.value = "";
+    update();
+  }
+  function jump() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (!target?.matches(".api-entry")) return;
+    if (target.hidden) clearSearch();
+    target.open = true;
+    target.scrollIntoView({ block: "start", behavior: "instant" });
+  }
+  $(".api-tools").hidden = false;
+  apiQuery.addEventListener("input", update);
+  apiQuery.addEventListener("keydown", e => {
+    if (e.key === "Escape") clearSearch();
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      const visible = entries.filter(e => !e.row.hidden);
+      const hit = visible.find(e => e.name === norm(apiQuery.value)) || visible[0];
+      if (hit) {
+        location.hash = hit.row.id;
+        jump();
+        hit.row.querySelector("summary").focus({ preventScroll: true });
+      }
+    }
+  });
+  runtime.addEventListener("change", update);
+  $("#api-clear").addEventListener("click", () => {
+    clearSearch();
+    for (const { row } of entries) row.open = false;
+    history.replaceState(null, "", location.pathname + location.search);
+    apiQuery.focus();
+  });
+  outline.addEventListener("click", e => { if (e.target.closest("a")) clearSearch(); });
+  addEventListener("hashchange", jump);
+  update();
+  jump();
+}

@@ -1,5 +1,7 @@
 # 插件 API 1.3 开发版
 
+[按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
+
 本版新增 13 个原生入口，均有 Rust SDK 和 WASM 对应方法。另将 8 个已有入口开放给组件。
 64 位 `BambooHostTable` 共 113 个函数指针，大小 912 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。

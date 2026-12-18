@@ -493,7 +493,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 Ctrl+C（或第二次停止）强制退出之前、panic 钩子里。每次最多等 3 秒，磁盘卡死不会把退出也
 卡死。
 
-已知限制见 README「日志和崩溃报告已知限制」。
+参见[日志和崩溃报告说明](running.md#日志和崩溃报告已知限制)。
 
 ## APP 和命令行怎么共用
 
@@ -519,4 +519,4 @@ Ctrl+C（或第二次停止）强制退出之前、panic 钩子里。每次最�
 `ServerConfig.world_dir`，命令行版和桌面版都会据此存档；`None` = 不落盘
 （`ServerConfig::default()` 就是这个值，单元测试 / oracle / 压测用它，不会碰世界目录）。
 世界线程启动时建 26.3 目录布局、拿 `session.lock` 独占锁、读 `level.dat`，
-关服按官方顺序写回并释放锁。格式和已知限制见 `docs/m3-storage.md` 与 README「存档」一节。
+关服按官方顺序写回并释放锁。格式和兼容范围见[存档说明](saves.md)和[存储设计](m3-storage.md)。

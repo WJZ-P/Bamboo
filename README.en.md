@@ -19,10 +19,9 @@ Island-parallel ticking · bit-for-bit checks against vanilla code · native and
 
 </div>
 
-Bamboo is a personal open-source project. It contains no vanilla code: the protocol, chunks, mob AI
-and world generation are all rewritten in Rust, aiming to behave like the official 26.3 server while
-putting every core to work. It is still in development; every gap is listed in the
-[known limitations](docs/known-limitations.md). Most documentation is in Chinese.
+Bamboo is a Rust server for Minecraft Java 26.3. Players far apart can explore in parallel. When players gather in one place, multiple threads can still share mob AI and movement.
+
+[Quick start](#quick-start) · [Desktop console](#desktop-console) · [Plugin development](#plugins) · [Documentation](docs/README.md)
 
 ## Highlights
 
@@ -37,7 +36,7 @@ Far-apart players form separate islands that island threads advance in parallel;
 <td width="33%" valign="top">
 <img src="assets/readme/icons/gem.svg" width="32" alt="" /><br />
 <b>Checked against vanilla</b><br />
-85 oracle subcommands run the official 26.3 code in-process to pose cases and compare answers: blocks, light, world generation, loot, menus, mob state tick by tick… and the full verification runs <code>cargo test</code> with 7,700+ tests, all passing.
+Bamboo checks block updates, lighting, terrain, loot, menus and mob behavior against the official 26.3 server using matching inputs.
 <a href="docs/upgrading.md">Oracle tools</a> · <a href="docs/bench/project-stats.json">How it's counted</a>
 </td>
 <td width="33%" valign="top">
@@ -51,8 +50,8 @@ Written in Rust, with no garbage-collection pauses. Every piece of mutable state
 <td width="33%" valign="top">
 <img src="assets/readme/icons/bolt.svg" width="32" alt="" /><br />
 <b>Fast by default</b><br />
-Distant mobs think less often, entity pushing is capped at 8, chunk generation threads follow the core count. Set an item to 0 or 1 in <code>bamboo.toml</code> to get vanilla behaviour back.
-<a href="docs/running.md#缺省是性能优先">Trade-offs</a>
+Bamboo sizes worker pools for your CPU. Use <code>bamboo.toml</code> to tune entity threads, mob activity distances and push limits.
+<a href="docs/running.md#缺省是性能优先">Configuration</a>
 </td>
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
@@ -156,7 +155,7 @@ how it differs from Folia: [folia.md](docs/folia.md); crate layout: [architectur
 - **Networking**: online-mode authentication and encryption, BungeeCord / Velocity forwarding, resource packs, GameSpy4 query.
 - **Operations**: log archiving, crash reports, two config files (`server.properties` as in vanilla, `bamboo.toml` for Bamboo's own options).
 
-Feature by feature: [features.md](docs/features.md); saves: [saves.md](docs/saves.md); what is still missing: [known-limitations.md](docs/known-limitations.md).
+[Feature guide](docs/features.md) · [World saves](docs/saves.md) · [Mob activity and performance settings](docs/running.md#缺省是性能优先)
 
 ## Desktop console
 
@@ -178,13 +177,17 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 ## Plugins
 
+[Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
+
+Native and WASM plugins can run together. Native plugins load directly and suit frequent callbacks or full API access. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
+
 | | Native plugins | WASM component plugins |
 |---|---|---|
 | Interface | [C ABI 1.3 (preview)](docs/plugin-api-1.3.md), [header](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT package `bamboo:plugin@1.3.0`, generated from the C ABI |
-| Languages | Rust SDK and [template](tools/plugin-template), or anything that exports C functions | Rust, C and others that compile to `wasm32-wasip2` components |
+| Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |
-| Reach | The full API | 178 events, commands, tasks, persistent data and more; not networking, scoreboards and a few other groups |
+| Events | 181 | 178. Pre-login, server list queries and plugin messages use the native API. |
 
 When a plugin listens to entity events such as hurt and death, its callbacks run on the island thread in entity order as synchronous verdicts, and the entity phase stays parallel:
 
@@ -208,11 +211,11 @@ mkdir -p server && cd server
 ../target/dist/bamboo          # the current directory is the server directory
 ```
 
-The first start writes `server.properties` (vanilla keys and defaults) and `bamboo.toml` (Bamboo's own options) into the server directory.
-To try it locally with an offline account, set `online-mode` to `false`, restart, and connect a Java Edition 26.3 client to `127.0.0.1:25565`.
+The server creates `server.properties` and `bamboo.toml` on first launch. Connect a Java Edition 26.3 client to `127.0.0.1:25565`.
+For local offline play only, set both `server-ip=127.0.0.1` and `online-mode=false` in `server.properties`, then restart. Back up an existing world and check the [save guide](docs/saves.md) before using it.
 For everyday development, `cargo run --release --bin bamboo` builds faster.
 
-The desktop console needs Node.js and pnpm:
+The desktop console requires Node.js and pnpm. Open a second terminal at the repository root.
 
 ```bash
 cd apps/desktop
@@ -229,13 +232,10 @@ Running, packaging and logs: [running.md](docs/running.md); every config item: [
 | Implementation | Rust from scratch, no vanilla code | Java, patches on the vanilla server | A fork of Paper |
 | Memory management | No GC | JVM garbage collection | JVM garbage collection |
 | Parallel ticking | Islands in parallel, entities in parallel inside; entities stay parallel when players crowd together | One main thread ticks every world[¹](docs/folia.md#0-结论) | Regions in parallel; players crowded together are one region on one thread[²](docs/folia.md#29-已知限制和不兼容); 16+ cores recommended[³](docs/folia.md#36-目标硬件和用户) |
-| Agreement with vanilla | 85 oracle subcommands compare against vanilla code in-process; deliberate differences are listed one by one | Has its own changes, such as handling packets between ticks[⁴](docs/folia.md#31-基线vanilla-263-的-tick-v) | Changes more: command blocks do nothing, datapack functions don't tick, `/tick` doesn't work, regions share no clock[⁵](docs/folia.md#3-folia-改变了哪些-vanilla-行为-事实) |
-| Plugins | Native C ABI and WASM sandbox; **not compatible with Bukkit / Paper plugins** | Bukkit / Paper plugins, which most public plugins target | Plugins must be adapted and declare support; most Paper plugins don't work as is[²](docs/folia.md#29-已知限制和不兼容) |
-| Completeness | **Not complete**: 157 known gaps remain in mobs, combat, datapacks and more[⁶](docs/known-limitations.md#按归属统计) | All vanilla features | Vanilla minus what it disables |
-| Ecosystem and maturity | A personal project with few users and plugins | Mature, the largest ecosystem | For large servers with many spread-out players |
-| License | AGPL-3.0-only | GPLv3[⁷](docs/folia.md#4-许可证) | GPLv3[⁷](docs/folia.md#4-许可证) |
+| Plugins | Native C ABI and WASM components | Bukkit / Paper plugins | Plugins adapted to Folia’s region scheduler |
+| License | AGPL-3.0-only | GPLv3[⁴](docs/folia.md#4-许可证) | GPLv3[⁴](docs/folia.md#4-许可证) |
 
-Bamboo suits people who want to use many cores, care about vanilla behaviour and are willing to write their own plugins; for a ready-made plugin ecosystem, Paper remains the safer choice.
+[Region scheduling and threading](docs/folia.md) · [Plugin guide](docs/plugin-guide.md)
 
 ## Documentation
 
@@ -244,7 +244,6 @@ Bamboo suits people who want to use many cores, care about vanilla behaviour and
 | [docs/README.md](docs/README.md) | Index of all documents |
 | [running.md](docs/running.md) · [configuration.md](docs/configuration.md) | Building, running, the desktop console, logs; every item of both config files |
 | [features.md](docs/features.md) · [saves.md](docs/saves.md) | Feature by feature with how each is checked; save format and compatibility |
-| [known-limitations.md](docs/known-limitations.md) · [coverage.md](docs/coverage.md) | Known limitations item by item; protocol coverage |
 | [design.md](docs/design.md) · [architecture.md](docs/architecture.md) · [folia.md](docs/folia.md) | Server design, crate layout, the Folia study |
 | [benchmarks.md](docs/benchmarks.md) | Same-machine runs against Paper and Folia: method, every run, comparability limits |
 | [performance-optimizations.md](docs/performance-optimizations.md) · [profiling.md](docs/profiling.md) | Optimizations with numbers; profiler and load tools |

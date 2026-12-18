@@ -71,8 +71,8 @@
       <a class="btn" href="https://github.com/WJZ-P/Bamboo"><span lang="zh-CN">查看源码</span><span lang="en">View the source</span></a>
     </div>
     <p class="hero-note">
-      <span lang="zh-CN">这是我在做的开源项目，还没做完。开服前，建议先看看<a href="docs/known-limitations.html">已知限制</a>。</span>
-      <span lang="en">I’m still working on Bamboo. Before you set up a server, check the <a href="docs/known-limitations.html">known limitations</a>.</span>
+      <span lang="zh-CN">开发版 · Minecraft Java 26.3 · <a href="docs/features.html">查看可玩内容</a></span>
+      <span lang="en">Development build · Minecraft Java 26.3 · <a href="docs/features.html">Explore gameplay</a></span>
     </p>
   </div>
   <ul class="hotbar" id="stats" data-aria-zh="仓库统计" data-aria-en="Repository statistics" aria-label="仓库统计">
@@ -99,7 +99,7 @@
   <div class="wrap">
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/bamboo.svg" width="24" height="24" alt=""><span lang="zh-CN">亮点</span><span lang="en">Highlights</span></p>
-      <h2><span lang="zh-CN">Bamboo 和原版有什么不同？</span><span lang="en">What changes when you run Bamboo?</span></h2>
+      <h2><span lang="zh-CN">Bamboo 怎么让多人世界跑起来？</span><span lang="en">How Bamboo runs a multiplayer world</span></h2>
     </header>
     <div class="cards">
       <article class="card reveal">
@@ -114,9 +114,9 @@
       </article>
       <article class="card reveal">
         <img src="gen/icons/gem.svg" width="48" height="48" alt="">
-        <h3><span lang="zh-CN">怎么知道和原版一样？</span><span lang="en">Checking against vanilla</span></h3>
-        <p lang="zh-CN">让 Bamboo 和官方 26.3 代码做同一道题，再比结果。比如同一颗种子生成的地形，或同一只怪每刻走到哪里。现在有 85 条对拍命令，最近一次完整验证通过了 7700 多个测试。</p>
-        <p lang="en">We give Bamboo and the vanilla 26.3 code the same input and compare the results, from terrain for a given seed to a mob’s position on each tick. There are 85 comparison commands. Over 7,700 tests passed in the last full run.</p>
+        <h3><span lang="zh-CN">与原版对照验证</span><span lang="en">Checking against vanilla</span></h3>
+        <p lang="zh-CN">用相同的世界种子检查地形生成，逐刻对照生物移动，再核对光照、方块更新和战利品。维护者可以用仓库里的 85 条对拍命令复现这些检查。</p>
+        <p lang="en">The test tools compare terrain from the same seed, mob movement tick by tick, lighting, block updates and loot against the official server. The repository includes 85 commands for these checks.</p>
         <p class="links">
           <a href="docs/upgrading.html"><span lang="zh-CN">对拍工具</span><span lang="en">Oracle tools</span></a>
           <a href="data/project-stats.json"><span lang="zh-CN">怎么数的</span><span lang="en">How it's counted</span></a>
@@ -133,11 +133,11 @@
       </article>
       <article class="card reveal">
         <img src="gen/icons/bolt.svg" width="48" height="48" alt="">
-        <h3><span lang="zh-CN">默认设置会影响玩法</span><span lang="en">What the defaults change</span></h3>
-        <p lang="zh-CN">离你远的生物会少算几次 AI。平时可能看不出来，但靠怪物自己走动的刷怪塔，离远了效率会低一些。想调回来，先看 <code>bamboo.toml</code> 里的距离设置。</p>
-        <p lang="en">Distant mobs run their AI less often. You might notice it if your farm needs mobs to walk into a trap while you’re far away. You can adjust the distances in <code>bamboo.toml</code>.</p>
+        <h3><span lang="zh-CN">按需调整性能</span><span lang="en">Tune the server for your world</span></h3>
+        <p lang="zh-CN">Bamboo 按 CPU 核数分配线程。服主可以在 <code>bamboo.toml</code> 里调整生物活动距离、实体线程数和推挤上限。</p>
+        <p lang="en">Bamboo sizes worker pools for your CPU. Tune mob activity distances, entity threads and push limits in <code>bamboo.toml</code>.</p>
         <p class="links">
-          <a href="docs/running.html#缺省是性能优先"><span lang="zh-CN">哪些设置会影响玩法</span><span lang="en">See the defaults</span></a>
+          <a href="docs/running.html#缺省是性能优先"><span lang="zh-CN">查看配置说明</span><span lang="en">See the defaults</span></a>
         </p>
       </article>
       <article class="card reveal">
@@ -258,10 +258,11 @@
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/plugin.svg" width="24" height="24" alt=""><span lang="zh-CN">插件</span><span lang="en">Plugins</span></p>
       <h2><span lang="zh-CN">想写个插件？</span><span lang="en">Writing a plugin?</span></h2>
-      <p class="lead" lang="zh-CN">想在玩家进服时打个招呼，或者拦下一次方块破坏？先查事件，看看能拿到哪些字段。Bamboo 有自己的插件接口，现成的 Bukkit 和 Paper 插件不能直接用。</p>
-      <p class="lead" lang="en">Want to greet players when they join or stop a block from breaking? Look up the event to see what your plugin can do. Bamboo has its own API and doesn’t load Bukkit or Paper plugins.</p>
+      <p class="lead" lang="zh-CN">原生和 WASM 插件可以同时运行。需要完整事件接口时用原生插件。想跨平台分发同一个文件时，安装 <code>wasm_host</code> 加载 WASM 组件。</p>
+      <p class="lead" lang="en">Native and WASM plugins can run together. Use native plugins for full event access, or install <code>wasm_host</code> to load the same WASM component across platforms.</p>
       <div class="plugin-links">
         <a class="btn btn-primary" href="plugins.html"><span lang="zh-CN">查插件事件</span><span lang="en">Browse events</span></a>
+        <a class="btn btn-small" href="docs/plugin-reference.html"><span lang="zh-CN">查插件接口</span><span lang="en">Browse API</span></a>
         <a href="plugins.html#PlayerJoin">PlayerJoin</a>
         <a href="plugins.html#BlockBreak">BlockBreak</a>
         <a href="docs/plugin-guide.html"><span lang="zh-CN">写第一个插件</span><span lang="en">Write your first plugin</span></a>
@@ -273,8 +274,8 @@
         <dl>
           <dt><span lang="zh-CN">接口</span><span lang="en">Interface</span></dt>
           <dd><span lang="zh-CN">C ABI 1.3（开发版），<a href="https://github.com/WJZ-P/Bamboo/blob/main/crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h">头文件</a></span><span lang="en">C ABI 1.3 (preview), <a href="https://github.com/WJZ-P/Bamboo/blob/main/crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h">header</a></span></dd>
-          <dt><span lang="zh-CN">语言</span><span lang="en">Languages</span></dt>
-          <dd><span lang="zh-CN">Rust SDK 和<a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">模板</a>，或任何能导出 C 函数的语言</span><span lang="en">Rust SDK and <a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">template</a>, or anything that exports C functions</span></dd>
+          <dt><span lang="zh-CN">开发工具</span><span lang="en">Developer tools</span></dt>
+          <dd><span lang="zh-CN"><a href="https://github.com/WJZ-P/Bamboo/tree/main/crates/bamboo-plugin">Rust SDK</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">插件模板</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/crates/bamboo-plugin-test">测试工具</a></span><span lang="en"><a href="https://github.com/WJZ-P/Bamboo/tree/main/crates/bamboo-plugin">Rust SDK</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/tools/plugin-template">Template</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/crates/bamboo-plugin-test">Test kit</a></span></dd>
           <dt><span lang="zh-CN">分发</span><span lang="en">Shipping</span></dt>
           <dd><span lang="zh-CN">每个平台一份动态库</span><span lang="en">One dynamic library per platform</span></dd>
           <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
@@ -288,8 +289,8 @@
         <dl>
           <dt><span lang="zh-CN">接口</span><span lang="en">Interface</span></dt>
           <dd><span lang="zh-CN">WIT 包 <code>bamboo:plugin@1.3.0</code>，由 C ABI 生成</span><span lang="en">WIT package <code>bamboo:plugin@1.3.0</code>, generated from the C ABI</span></dd>
-          <dt><span lang="zh-CN">语言</span><span lang="en">Languages</span></dt>
-          <dd><span lang="zh-CN">Rust、C 等能编成 <code>wasm32-wasip2</code> 组件的语言</span><span lang="en">Rust, C and others that compile to <code>wasm32-wasip2</code> components</span></dd>
+          <dt><span lang="zh-CN">开发工具</span><span lang="en">Developer tools</span></dt>
+          <dd><span lang="zh-CN"><a href="https://github.com/WJZ-P/Bamboo/tree/main/plugins/wasm-host/sdk">Rust SDK</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/plugins/wasm-host/examples/c">C 示例</a> · <a href="docs/plugin-guide.html#写一个-wasm-组件插件">安装说明</a></span><span lang="en"><a href="https://github.com/WJZ-P/Bamboo/tree/main/plugins/wasm-host/sdk">Rust SDK</a> · <a href="https://github.com/WJZ-P/Bamboo/tree/main/plugins/wasm-host/examples/c">C example</a> · <a href="docs/plugin-guide.html#写一个-wasm-组件插件">Setup</a></span></dd>
           <dt><span lang="zh-CN">分发</span><span lang="en">Shipping</span></dt>
           <dd><span lang="zh-CN">一份 <code>.wasm</code> 到处用</span><span lang="en">One <code>.wasm</code> everywhere</span></dd>
           <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
@@ -341,8 +342,8 @@
 <section class="section" id="compare">
   <div class="wrap">
     <header class="section-head reveal">
-      <p class="eyebrow"><img src="gen/icons/gear.svg" width="24" height="24" alt=""><span lang="zh-CN">取舍</span><span lang="en">Trade-offs</span></p>
-      <h2><span lang="zh-CN">已经在用 Paper 或 Folia，要换吗？</span><span lang="en">Already running Paper or Folia?</span></h2>
+      <p class="eyebrow"><img src="gen/icons/gear.svg" width="24" height="24" alt=""><span lang="zh-CN">对比</span><span lang="en">Comparison</span></p>
+      <h2><span lang="zh-CN">Bamboo、Paper 和 Folia 的架构</span><span lang="en">Bamboo, Paper and Folia architectures</span></h2>
     </header>
     <div class="table-wrap panel reveal">
       <table class="compare">
@@ -369,40 +370,22 @@
             <td><span lang="zh-CN">按区域并行；玩家挤在一起只有一个区域、一个线程，推荐 16 核以上</span><span lang="en">Regions in parallel; players crowded together are one region on one thread; 16+ cores recommended</span><a class="ref" href="docs/folia.html#29-已知限制和不兼容">2</a><a class="ref" href="docs/folia.html#36-目标硬件和用户">3</a></td>
           </tr>
           <tr>
-            <th scope="row"><span lang="zh-CN">和官方的一致性</span><span lang="en">Agreement with vanilla</span></th>
-            <td><span lang="zh-CN">85 个对拍子命令进程内比对官方代码，有意的差异逐条记录</span><span lang="en">85 oracle subcommands compare against vanilla code in-process; deliberate differences are listed one by one</span></td>
-            <td><span lang="zh-CN">有自己的改动，例如在刻之间处理数据包</span><span lang="en">Has its own changes, such as handling packets between ticks</span><a class="ref" href="docs/folia.html#31-基线vanilla-263-的-tick-v">4</a></td>
-            <td><span lang="zh-CN">改动较多：命令方块不执行、数据包函数不 tick、<code>/tick</code> 不工作、区域之间没有公共时钟</span><span lang="en">Changes more: command blocks do nothing, datapack functions don't tick, <code>/tick</code> doesn't work, regions share no clock</span><a class="ref" href="docs/folia.html#3-folia-改变了哪些-vanilla-行为-事实">5</a></td>
-          </tr>
-          <tr>
             <th scope="row"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></th>
-            <td class="weak"><span lang="zh-CN">原生 C ABI 和 WASM 沙箱；<b>不兼容 Bukkit / Paper 插件</b></span><span lang="en">Native C ABI and WASM sandbox; <b>not compatible with Bukkit / Paper plugins</b></span></td>
+            <td><span lang="zh-CN">原生 C ABI 和 WASM 组件</span><span lang="en">Native C ABI and WASM components</span></td>
             <td><span lang="zh-CN">Bukkit / Paper 插件，大多数公开插件面向它</span><span lang="en">Bukkit / Paper plugins, which most public plugins target</span></td>
             <td><span lang="zh-CN">插件要专门适配并声明支持，Paper 插件大多不能直接用</span><span lang="en">Plugins must be adapted and declare support; most Paper plugins don't work as is</span><a class="ref" href="docs/folia.html#29-已知限制和不兼容">2</a></td>
           </tr>
           <tr>
-            <th scope="row"><span lang="zh-CN">功能完整度</span><span lang="en">Completeness</span></th>
-            <td class="weak"><span lang="zh-CN"><b>还不完整</b>：生物、战斗、数据包等还有 157 项已知缺口</span><span lang="en"><b>Not complete</b>: 157 known gaps remain in mobs, combat, datapacks and more</span><a class="ref" href="docs/known-limitations.html#按归属统计">6</a></td>
-            <td><span lang="zh-CN">官方的全部功能</span><span lang="en">All vanilla features</span></td>
-            <td><span lang="zh-CN">官方功能减去它禁用的部分</span><span lang="en">Vanilla minus what it disables</span></td>
-          </tr>
-          <tr>
-            <th scope="row"><span lang="zh-CN">生态和成熟度</span><span lang="en">Ecosystem and maturity</span></th>
-            <td class="weak"><span lang="zh-CN">个人项目，用户和插件都很少</span><span lang="en">A personal project with few users and plugins</span></td>
-            <td><span lang="zh-CN">成熟，生态最大</span><span lang="en">Mature, the largest ecosystem</span></td>
-            <td><span lang="zh-CN">面向玩家多且分散的大服</span><span lang="en">For large servers with many spread-out players</span></td>
-          </tr>
-          <tr>
             <th scope="row"><span lang="zh-CN">许可证</span><span lang="en">License</span></th>
             <td>AGPL-3.0-only</td>
-            <td>GPLv3<a class="ref" href="docs/folia.html#4-许可证">7</a></td>
-            <td>GPLv3<a class="ref" href="docs/folia.html#4-许可证">7</a></td>
+            <td>GPLv3<a class="ref" href="docs/folia.html#4-许可证">4</a></td>
+            <td>GPLv3<a class="ref" href="docs/folia.html#4-许可证">4</a></td>
           </tr>
         </tbody>
       </table>
     </div>
-    <p class="section-foot reveal" lang="zh-CN">如果服里已经装了不少 Paper 插件，建议先留在 Paper。要是你正好想自己写插件，或者想看看玩家分散跑图时服务器能跑多快，欢迎试试 Bamboo。</p>
-    <p class="section-foot reveal" lang="en">If your server relies on Paper plugins, I’d stick with Paper for now. If you want to write your own plugins or see how your server handles players exploring in different directions, give Bamboo a try.</p>
+    <p class="section-foot reveal" lang="zh-CN">Bukkit 和 Paper 插件需要适配 Bamboo 的接口。<a href="docs/plugin-guide.html">查看插件开发指南</a></p>
+    <p class="section-foot reveal" lang="en">Bukkit and Paper plugins need porting to Bamboo’s API. <a href="docs/plugin-guide.html">Read the plugin guide</a></p>
   </div>
 </section>
 
@@ -430,8 +413,8 @@ mkdir -p server &amp;&amp; cd server
       </li>
       <li class="panel step reveal">
         <h3><span class="step-no">2</span><span lang="zh-CN">进游戏</span><span lang="en">Join the game</span></h3>
-        <p lang="zh-CN">第一次启动会写出 <code>server.properties</code>（官方的键和默认值）和 <code>bamboo.toml</code>（Bamboo 自己的项）。想用离线账号在本机试玩，把 <code>online-mode</code> 改成 <code>false</code> 再重启，然后用 Java 版 26.3 客户端连 <code>127.0.0.1:25565</code>。</p>
-        <p lang="en">The first start writes <code>server.properties</code> (vanilla keys and defaults) and <code>bamboo.toml</code> (Bamboo's own options). To try it locally with an offline account, set <code>online-mode</code> to <code>false</code>, restart, and connect a Java Edition 26.3 client to <code>127.0.0.1:25565</code>.</p>
+        <p lang="zh-CN">首次启动生成 <code>server.properties</code> 和 <code>bamboo.toml</code>。用 Java 版 26.3 客户端连接 <code>127.0.0.1:25565</code>。导入已有世界前，先备份并阅读<a href="docs/saves.html">存档说明</a>。</p>
+        <p lang="en">The first launch creates <code>server.properties</code> and <code>bamboo.toml</code>. Connect a Java Edition 26.3 client to <code>127.0.0.1:25565</code>. Before importing an existing world, back it up and check the <a href="docs/saves.html">save guide</a>.</p>
       </li>
       <li class="panel step reveal">
         <h3><span class="step-no">3</span><span lang="zh-CN">桌面控制台（可选）</span><span lang="en">Desktop console (optional)</span></h3>
@@ -461,7 +444,7 @@ pnpm start</code></pre>
       <li class="reveal"><a class="doc" href="docs/running.html"><b><span lang="zh-CN">运行和日志</span><span lang="en">Running and logs</span></b><span lang="zh-CN">构建、运行、桌面控制台、日志</span><span lang="en">Building, running, the desktop console, logs</span></a></li>
       <li class="reveal"><a class="doc" href="docs/configuration.html"><b><span lang="zh-CN">配置</span><span lang="en">Configuration</span></b><span lang="zh-CN">两份配置文件的每一项</span><span lang="en">Every item of both config files</span></a></li>
       <li class="reveal"><a class="doc" href="docs/features.html"><b><span lang="zh-CN">功能详解</span><span lang="en">Features</span></b><span lang="zh-CN">逐项功能和对拍方法</span><span lang="en">Feature by feature with how each is checked</span></a></li>
-      <li class="reveal"><a class="doc" href="docs/known-limitations.html"><b><span lang="zh-CN">已知限制</span><span lang="en">Known limitations</span></b><span lang="zh-CN">还没做完的，逐项核对</span><span lang="en">What is still missing, item by item</span></a></li>
+      <li class="reveal"><a class="doc" href="docs/plugin-reference.html"><b><span lang="zh-CN">接口速查</span><span lang="en">API reference</span></b><span lang="zh-CN">按用途查函数和调用示例</span><span lang="en">Find a function and see how to call it</span></a></li>
       <li class="reveal"><a class="doc" href="docs/design.html"><b><span lang="zh-CN">设计</span><span lang="en">Design</span></b><span lang="zh-CN">服务端设计和线程模型</span><span lang="en">Server design and threading model</span></a></li>
       <li class="reveal"><a class="doc" href="docs/performance-optimizations.html"><b><span lang="zh-CN">性能优化</span><span lang="en">Optimizations</span></b><span lang="zh-CN">做过的优化和数字</span><span lang="en">Optimizations with numbers</span></a></li>
       <li class="reveal"><a class="doc" href="docs/plugin-guide.html"><b><span lang="zh-CN">插件教程</span><span lang="en">Plugin guide</span></b><span lang="zh-CN">从模板写第一个插件</span><span lang="en">Your first plugin from the template</span></a></li>

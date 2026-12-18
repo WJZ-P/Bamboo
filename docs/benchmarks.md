@@ -902,7 +902,7 @@ Bamboo 在 2,304 台时，每刻平均忙碌时间的三轮中位数为 47.72 ms
    - Paper 只有一条 tick 主线程，没法对齐。
    - Bamboo 的 7 条实体线程在 Paper / Folia 里没有对应。
    - 开箱线程数下的结果见附录。
-2. **Bamboo 实现的功能比 Paper 少。** 还没实现的原版行为列在 [`docs/known-limitations.md`](known-limitations.md)，大头在生物和村庄、战斗和物品、数据包和注册表。没实现的东西不花 CPU，所以 Bamboo 的 CPU 数字里有一部分是「少做了事」。这里用到的功能三家都有：同一种子的地形生成、四种家畜的 AI、`/tp`、`/execute`、`/summon`、`/seed`、`/op`。Bamboo 没有 Bukkit / Paper 插件 API，三家这次都没装插件。
+2. **实现范围。** 各服务端的行为和默认设置有所不同。请结合[功能说明](features.md)、[运行设置](running.md#缺省是性能优先)与[历史核对记录](known-limitations.md)理解数据。
 3. **Paper 开箱开着 spark 的后台采样**（日志 `Starting background profiler`），它算在 Paper 的 CPU 里；Folia 的 spark 开箱不启用。
 4. **写盘方式不同。** `sync-chunk-writes=true` 是原版缺省，Paper / Folia 照此写区块；Bamboo 不认这个键，一律异步写，取舍记在已知限制里。跑图和分散场景都在不停地生成新区块，写盘量不小。
 5. **空服暂停。** Bamboo 照原版缺省 `pause-when-empty-seconds=60`，空服 60 秒后暂停 tick。Paper / Folia 生成的 `server.properties` 开箱是 `-1`，不暂停。「空服 70–130 秒的 CPU」比的就是这个开箱差别，不是同一件事做得快慢。

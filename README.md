@@ -19,9 +19,9 @@
 
 </div>
 
-Bamboo 是一个个人开源项目：不含官方代码，从协议、区块、生物 AI 到世界生成都用 Rust 重新写，
-目标是和官方 26.3 服务端行为一致，同时把多核用起来。还在开发中，覆盖不完整的地方逐条记在
-[已知限制](docs/known-limitations.md)里。
+Bamboo 用 Rust 实现 Minecraft Java 26.3 服务端。远处的玩家在不同区域并行活动，聚在一起时，多个线程也能分担生物 AI 和移动计算。
+
+[快速开始](#快速开始) · [桌面控制台](#桌面控制台) · [插件开发](#插件) · [文档索引](docs/README.md)
 
 ## 亮点
 
@@ -35,8 +35,8 @@ Bamboo 是一个个人开源项目：不含官方代码，从协议、区块、�
 </td>
 <td width="33%" valign="top">
 <img src="assets/readme/icons/gem.svg" width="32" alt="" /><br />
-<b>和官方逐位对拍</b><br />
-85 个对拍子命令在进程内调用官方 26.3 的代码出题、比答案：方块、光照、世界生成、战利品、菜单、生物逐刻状态……完整验证实跑 <code>cargo test</code>，7700+ 个测试全部通过。
+<b>对照原版验证</b><br />
+用相同输入对照 Bamboo 和官方 26.3 的输出，覆盖方块更新、光照、地形生成、战利品、菜单和生物行为。
 <a href="docs/upgrading.md">对拍工具</a> · <a href="docs/bench/project-stats.json">怎么数的</a>
 </td>
 <td width="33%" valign="top">
@@ -50,8 +50,8 @@ Rust 写成，没有垃圾回收停顿。一份可变状态同一时刻只有一
 <td width="33%" valign="top">
 <img src="assets/readme/icons/bolt.svg" width="32" alt="" /><br />
 <b>开箱就是性能模式</b><br />
-远处生物降频、推挤上限 8、区块生成线程按核数自动定。哪一项想回到官方做法，在 <code>bamboo.toml</code> 里设成 0 或 1 就行。
-<a href="docs/running.md#缺省是性能优先">取舍清单</a>
+服务端按 CPU 核数分配线程。可在 <code>bamboo.toml</code> 调整实体并行度、生物活动距离和推挤上限。
+<a href="docs/running.md#缺省是性能优先">配置说明</a>
 </td>
 <td width="33%" valign="top">
 <img src="assets/readme/icons/plugin.svg" width="32" alt="" /><br />
@@ -155,7 +155,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 - **联网**：正版验证和加密，BungeeCord / Velocity 代理转发，资源包推送，GameSpy4 查询。
 - **运维**：日志归档、崩溃报告、两份配置文件（`server.properties` 照官方，`bamboo.toml` 放 Bamboo 自己的项）。
 
-逐项说明在 [features.md](docs/features.md)，存档细节在 [saves.md](docs/saves.md)，还没做完的在 [known-limitations.md](docs/known-limitations.md)。
+[功能详解](docs/features.md) · [存档与迁移](docs/saves.md) · [生物活动与性能设置](docs/running.md#缺省是性能优先)
 
 ## 桌面控制台
 
@@ -181,13 +181,17 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 ## 插件
 
+[接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [导出插件 SDK 源码包](docs/plugin-guide.md#导出源码开发包) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
+
+原生和 WASM 插件可以同时运行。原生插件直接加载，适合高频事件和完整的服务端接口。安装可选的 [`wasm_host`](docs/plugin-guide.md#装上宿主) 后，同一份 WASM 组件可以跨平台分发。Bamboo 使用自己的插件接口，Bukkit 和 Paper 插件需要适配。
+
 | | 原生插件 | WASM 组件插件 |
 |---|---|---|
 | 接口 | [C ABI 1.3（开发版）](docs/plugin-api-1.3.md)，[头文件](crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | WIT 包 `bamboo:plugin@1.3.0`，由 C ABI 生成 |
-| 语言 | Rust SDK 和[模板](tools/plugin-template)，或任何能导出 C 函数的语言 | Rust、C 等能编成 `wasm32-wasip2` 组件的语言 |
+| 开发工具 | [Rust SDK](crates/bamboo-plugin)、[模板](tools/plugin-template)、[测试工具](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk)、[C 示例](plugins/wasm-host/examples/c)、[WIT 定义](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 分发 | 每个平台一份动态库 | 一份 `.wasm` 到处用 |
 | 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |
-| 能力 | 全部接口 | 178 种事件、命令、任务、持久数据等；不含网络、计分板等几组 |
+| 事件 | 181 种 | 178 种。登录前、服务器列表查询和插件消息使用原生接口 |
 
 插件监听实体受伤、死亡这类事件时，回调在岛线程上按实体顺序同步裁决，实体阶段仍然并行：
 
@@ -211,11 +215,11 @@ mkdir -p server && cd server
 ../target/dist/bamboo          # 当前目录就是服务器目录
 ```
 
-第一次启动会在服务器目录写出 `server.properties`（官方的键和默认值）和 `bamboo.toml`（Bamboo 自己的项）。
-想用离线账号在本机试玩，把 `online-mode` 改成 `false` 再重启，然后用 Java 版 26.3 客户端连 `127.0.0.1:25565`。
+第一次启动会在服务器目录写出 `server.properties` 和 `bamboo.toml`。用 Java 版 26.3 客户端连接 `127.0.0.1:25565`。
+仅在本机离线试玩时，可在 `server.properties` 同时设置 `server-ip=127.0.0.1` 和 `online-mode=false` 后重启。使用已有世界前，建议先备份并阅读[存档说明](docs/saves.md)。
 日常开发用 `cargo run --release --bin bamboo` 编得更快。
 
-桌面控制台需要 Node.js 和 pnpm：
+桌面控制台需要 Node.js 和 pnpm。另开终端，在仓库根目录运行以下命令。
 
 ```bash
 cd apps/desktop
@@ -232,13 +236,10 @@ pnpm start
 | 实现 | Rust 从零写，不含官方代码 | Java，在官方服务端上打补丁 | Paper 的分支 |
 | 内存管理 | 没有 GC | JVM 垃圾回收 | JVM 垃圾回收 |
 | 刻的并行 | 按岛并行，岛内实体再并行；玩家扎堆时实体仍然并行 | 一个主线程推进所有世界[¹](docs/folia.md#0-结论) | 按区域并行；玩家挤在一起只有一个区域、一个线程[²](docs/folia.md#29-已知限制和不兼容)，推荐 16 核以上[³](docs/folia.md#36-目标硬件和用户) |
-| 和官方的一致性 | 85 个对拍子命令进程内比对官方代码，有意的差异逐条记录 | 有自己的改动，例如在刻之间处理数据包[⁴](docs/folia.md#31-基线vanilla-263-的-tick-v) | 改动较多：命令方块不执行、数据包函数不 tick、`/tick` 不工作、区域之间没有公共时钟[⁵](docs/folia.md#3-folia-改变了哪些-vanilla-行为-事实) |
-| 插件 | 原生 C ABI 和 WASM 沙箱；**不兼容 Bukkit / Paper 插件** | Bukkit / Paper 插件，大多数公开插件面向它 | 插件要专门适配并声明支持，Paper 插件大多不能直接用[²](docs/folia.md#29-已知限制和不兼容) |
-| 功能完整度 | **还不完整**：生物、战斗、数据包等还有 157 项已知缺口[⁶](docs/known-limitations.md#按归属统计) | 官方的全部功能 | 官方功能减去它禁用的部分 |
-| 生态和成熟度 | 个人项目，用户和插件都很少 | 成熟，生态最大 | 面向玩家多且分散的大服 |
-| 许可证 | AGPL-3.0-only | GPLv3[⁷](docs/folia.md#4-许可证) | GPLv3[⁷](docs/folia.md#4-许可证) |
+| 插件 | 原生 C ABI、WASM 组件 | Bukkit / Paper 插件 | 需要适配 Folia 区域调度的插件 |
+| 许可证 | AGPL-3.0-only | GPLv3[⁴](docs/folia.md#4-许可证) | GPLv3[⁴](docs/folia.md#4-许可证) |
 
-Bamboo 适合想把多核用起来、又在意原版行为、愿意自己写插件的人；要现成插件生态，Paper 仍是更稳的选择。
+[多区域调度与线程模型](docs/folia.md) · [插件开发指南](docs/plugin-guide.md)
 
 ## 文档
 
@@ -247,7 +248,6 @@ Bamboo 适合想把多核用起来、又在意原版行为、愿意自己写插�
 | [docs/README.md](docs/README.md) | 全部文档的索引 |
 | [running.md](docs/running.md) · [configuration.md](docs/configuration.md) | 构建、运行、桌面控制台、日志；两份配置文件的每一项 |
 | [features.md](docs/features.md) · [saves.md](docs/saves.md) | 逐项功能、对拍方法；存档格式和兼容边界 |
-| [known-limitations.md](docs/known-limitations.md) · [coverage.md](docs/coverage.md) | 已知限制逐项核对；协议覆盖表 |
 | [design.md](docs/design.md) · [architecture.md](docs/architecture.md) · [folia.md](docs/folia.md) | 服务端设计、crate 划分、Folia 调研 |
 | [benchmarks.md](docs/benchmarks.md) | 和 Paper、Folia 的同机实测：方法、每轮数字、可比性限制 |
 | [performance-optimizations.md](docs/performance-optimizations.md) · [profiling.md](docs/profiling.md) | 做过的优化和数字、剖析和压测工具 |
