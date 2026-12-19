@@ -95,7 +95,8 @@ function renderEntry(entry) {
     <div class="catalog-foot">
       <details>
         <summary>${t("安装说明", "Installation")}</summary>
-        ${local ? `<p>${t("在 Bamboo 仓库根目录打包（Python 3.11+ 和 Rust）：", "From the Bamboo repository root, using Python 3.11+ and Rust:")}</p>
+        ${local ? `<p><a href="docs/plugin-catalog.html#获取仓库自带的插件">${t("下载 Windows / Linux x86_64 构建", "Get the Windows / Linux x86_64 build")}</a></p>
+          <p>${t("或者在 Bamboo 仓库根目录打包（Python 3.11+ 和 Rust）：", "Or build from the repository root with Python 3.11+ and Rust:")}</p>
           <pre><code>python3 tools/package-plugins.py --output-dir target/plugin-packages</code></pre>
           <p>${t(`停服后，把 target/plugin-packages/${id}.zip 复制到插件目录，重新启动服务器。`,
               `Stop the server, copy target/plugin-packages/${id}.zip into the plugin directory, then start the server again.`)}</p>`

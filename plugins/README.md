@@ -4,6 +4,23 @@
 
 有自己的插件？只需向 [catalog.json](catalog.json) 提交一条记录。源码继续放在你的仓库，别把动态库、压缩包或令牌提交到这里。合并后 Pages 会自动更新；页面只展示信息，不下载或运行第三方插件。
 
+## 获取仓库自带的插件
+
+登录 GitHub 后，打开 [Native plugin ZIPs 构建记录](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，选择对应提交的成功构建，
+在 Artifacts 中下载 `bamboo-native-plugins-windows-linux-x86_64`。只解压下载的**外层**压缩包。
+里面的每个插件 ZIP 都包含 Windows 和 Linux 的 x86_64 动态库，服务端按平台选择。用 `SHA256SUMS` 核对文件，
+停服后把要用的 ZIP 原样放到[插件目录](../docs/plugin-guide.md#安装到服务端)，不要改名或将其拆开。其他架构请按源码自行编译。
+
+从源码打包当前平台，或合并两个平台已经分别编译和验证过的构建（Python 3.11+）：
+
+```bash
+python3 tools/package-plugins.py
+python3 tools/merge-plugins.py --windows path/to/windows-build --linux path/to/linux-build --output-dir target/native-plugins
+```
+
+合并只接收本仓库维护的三款插件，不接受额外文件。合并器会比对两边的清单、目标平台、动态库头和文件名。
+社区插件请到对应作者的发布页下载。
+
 ## 提交或更新
 
 1. 把下面的示例放在 JSON 数组末尾，记得和前一条之间加逗号。换成你自己的插件信息、命令和源码链接。更新已有插件时，按原来的 `id` 修改同一条。
