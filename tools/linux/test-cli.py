@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Check an installed Linux CLI against a private, disposable flat world."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+def check(binary, directory, plugins):
+    # Even a help request should be side-effect free on an empty server.
+    help_text = subprocess.check_output([binary, "--help"], cwd=directory, text=True, timeout=10)
+    assert "--server-dir" in help_text and not any(directory.iterdir())
+    if plugins:
+        (directory / "plugins").mkdir()
+        for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome"):
+            shutil.copyfile(plugins / f"{name}.zip", directory / "plugins" / f"{name}.zip")
+    (directory / "server.properties").write_text(
+        "server-ip=127.0.0.1\nserver-port=0\nlevel-type=minecraft:flat\n"
+        "level-seed=0\nview-distance=3\nsimulation-distance=3\nonline-mode=false\n"
+    )
+    args = [binary, "--server-dir", directory, "127.0.0.1:0"]
+    env = dict(os.environ, RUST_LOG="info")
+    stream = directory / "output.txt"
+    for stop in ("signal", "command"):
+        with stream.open("w") as output, subprocess.Popen(
+            args, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
+        ) as child:
+            try:
+                child.stdin.write(b"plugins\nlist\n" if plugins else b"list\n")
+                child.stdin.flush()
+                deadline = time.monotonic() + 60
+                while "There are 0 of a max" not in stream.read_text(errors="replace"):
+                    if child.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError("Server did not answer list:\n" + stream.read_text(errors="replace"))
+                    time.sleep(0.1)
+                if stop == "signal":
+                    child.terminate()  # Linux SIGTERM, as sent by service managers.
+                else:
+                    child.stdin.write(b"stop\n")
+                    child.stdin.flush()
+                assert child.wait(timeout=60) == 0, stream.read_text(errors="replace")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        report = stream.read_text(errors="replace")
+        assert "Bamboo stopped" in report
+        if plugins:
+            assert "bamboo_essentials, bamboo_lands, bamboo_welcome" in report, report
+            assert (directory / "plugins/bamboo_welcome/config.toml").is_file()
+        assert (directory / "bamboo.toml").is_file()
+        assert (directory / "world/level.dat").stat().st_size > 0
+        print(f"CLI saved and stopped via {stop}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--plugins", type=Path, help="test the three trusted ZIPs built from this checkout")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="bamboo CLI ") as scratch:
+        check(args.binary.resolve(strict=True), Path(scratch), args.plugins)

@@ -1,0 +1,99 @@
+name: Linux binaries
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare GNU/Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y build-essential pkg-config libssl-dev
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+      - name: Build the embedded Web UI
+        working-directory: apps/desktop
+        run: |
+          npx --yes pnpm@12.23.0 install --frozen-lockfile --ignore-scripts
+          npm run build
+      - name: Build the CLI and headless panel
+        run: |
+          cargo dist-server --locked
+          cargo build --locked --profile dist -p mc-bamboo-desktop --no-default-features --features panel --bin bamboo-panel
+      - name: Build and exercise bundled plugins through the native loader
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          BAMBOO_BUILT_PLUGINS: ${{ github.workspace }}/target/plugin-packages
+        run: |
+          python3 tools/package-plugins.py
+          cargo test --locked -p bamboo-lands -p bamboo-essentials -p bamboo-welcome
+          cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
+      - name: Package and verify a user installation
+        env:
+          BAMBOO_PLUGIN_DIR: ${{ github.workspace }}/target/plugin-packages
+        run: |
+          bash tools/linux/test-install.sh
+          bash tools/linux/package.sh
+          (cd target/linux && sha256sum -c bamboo-linux-x86_64.tar.gz.sha256)
+          work=$(mktemp -d "$RUNNER_TEMP/bamboo-install.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          tar -xzf target/linux/bamboo-linux-x86_64.tar.gz -C "$work"
+          for id in bamboo_lands bamboo_essentials bamboo_welcome; do
+            cmp "target/plugin-packages/$id.zip" "$work/bamboo-linux-x86_64/optional-plugins/$id.zip"
+          done
+          bash "$work/bamboo-linux-x86_64/install.sh" --prefix "$work/prefix"
+          for program in bamboo bamboo-panel; do
+            test -x "$work/prefix/bin/$program"
+            cmp "target/dist/$program" "$work/prefix/bin/$program"
+          done
+          "$work/prefix/bin/bamboo-panel" --help
+          python3 tools/linux/test-cli.py "$work/prefix/bin/bamboo" --plugins "$work/bamboo-linux-x86_64/optional-plugins"
+          PANEL_BIN="$work/prefix/bin/bamboo-panel" node --test apps/desktop/scripts/test-panel.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bamboo-linux-x86_64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            target/linux/bamboo-linux-x86_64.tar.gz
+            target/linux/bamboo-linux-x86_64.tar.gz.sha256
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bamboo-linux-x86_64
+      - name: Publish the verified pair on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c bamboo-linux-x86_64.tar.gz.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            bamboo-linux-x86_64.tar.gz bamboo-linux-x86_64.tar.gz.sha256

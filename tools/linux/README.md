@@ -1,0 +1,80 @@
+# Bamboo · Linux x86_64
+
+包里有两个独立程序。只想在终端里开服，用 `bamboo`。想在浏览器里看日志、改设置、管理玩家，用 `bamboo-panel`；它自带网页和服务端，不用再运行 `bamboo`。同一份世界一次只开一个进程。
+
+## 安装
+
+目标是 x86_64 GNU/Linux，运行时需要 glibc 2.35 或更新版本、OpenSSL 3 和系统根证书，无需 Java、Node.js、GTK 或图形桌面。用普通用户操作。先把压缩包和同名 `.sha256` 文件放在一起：
+
+```bash
+sha256sum -c bamboo-linux-x86_64.tar.gz.sha256 &&
+tar -xzf bamboo-linux-x86_64.tar.gz &&
+bash bamboo-linux-x86_64/install.sh
+```
+
+默认安装到 `~/.local/bin`。可传 `--prefix /absolute/path` 安装到指定目录的 `bin/` 下。也可以不安装，直接用解压目录中 `bin/` 下的程序。安装不会自动启动服务、修改 PATH、写入世界或设置登录令牌。
+
+## 用浏览器开服
+
+先生成并保存一串 32 至 256 位不含空格的随机 ASCII 字符作为面板令牌。用 Bash 在服务器上运行下面的命令，在提示后粘贴令牌并回车。输入不会显示在终端里：
+
+```bash
+(
+  read -rsp 'Panel token: ' BAMBOO_PANEL_TOKEN || exit 1
+  printf '\n'
+  export BAMBOO_PANEL_TOKEN
+  exec "$HOME/.local/bin/bamboo-panel" --server-dir "$HOME/bamboo-server" --port 8765
+)
+```
+
+**本机开服**：打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)，输入令牌，改好设置再点「启动服务器」。下次也可以加 `--start`，直接启服。
+
+**远程开服**：管理端口只监听服务器本机。在自己的电脑上另开终端，把 `user@server` 换成实际 SSH 账号和主机：
+
+```bash
+ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 user@server
+```
+
+保持隧道运行，在自己电脑上打开同一个面板地址。别把令牌发给玩家；游戏端口默认是 25565，跟管理端口是两回事。关网页不会停服，但运行面板的进程需要一直在。用 Ctrl+C 或 SIGTERM 让面板存盘退出。
+
+## 只用终端开服
+
+```bash
+mkdir -p "$HOME/bamboo-server"
+"$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server"
+```
+
+在控制台输入 `stop` 存盘并退出。Linux 版也会处理 Ctrl+C 和 SIGTERM，让服务管理器停服时能保存世界。CLI 和 Web 面板默认使用服务器目录下的 `plugins/`；面板也会读取该目录里已有的 `desktop-plugins.json` 自定义路径。
+
+## 安装可选插件
+
+发行包的 `optional-plugins/` 中有三个独立 ZIP，安装脚本不会自动启用。停服后，把需要的 ZIP 原样放入插件目录，不要改名或者解压。例如只装领地插件：
+
+```bash
+mkdir -p "$HOME/bamboo-server/plugins"
+cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/plugins/"
+```
+
+- `bamboo_lands.zip`：`/res pos1`、`/res pos2` 选角，`/res create 家园` 圈地。只保护直接破坏和放置方块，不保护容器、爆炸等。
+- `bamboo_essentials.zip`：`/sethome`、`/home`、`/back` 和 `/delhome`。
+- `bamboo_welcome.zip`：进服欢迎语、`/welcome` 和 `/rules`。第一次启动后可编辑 `bamboo_welcome/config.toml`。
+
+重新开服后，在「插件」页检查是否已加载。原生插件与宿主在同一进程内运行；安装前需确认来源可信。
+
+## 更新
+
+先停服、备份服务器目录，再验证并解压新包，执行 `bash bamboo-linux-x86_64/install.sh --replace`。如首次安装用过 `--prefix`，升级也传相同路径。安装脚本只替换两个可执行文件，存档、配置和插件都在原位置。
+
+## 自行打包
+
+在 Linux 源码仓库根目录，使用 Rust ≥ 1.96、Node.js 24、pnpm、Python ≥ 3.11、C 编译工具、pkg-config 和 OpenSSL 开发包：
+
+```bash
+(cd apps/desktop && pnpm install --frozen-lockfile --ignore-scripts && pnpm build)
+cargo dist-server --locked
+cargo build --locked --profile dist -p mc-bamboo-desktop --no-default-features --features panel --bin bamboo-panel
+python3 tools/package-plugins.py
+BAMBOO_PLUGIN_DIR=target/plugin-packages bash tools/linux/package.sh
+```
+
+默认从 `target/dist/` 打包到 `target/linux/`。可用 `BAMBOO_BIN_DIR` 和 `BAMBOO_OUT_DIR` 覆盖。GitHub Actions 的 **Linux binaries** 可以手动构建测试包；推送 `v*` 标签时才自动创建 Release。源代码出处见包内 `SOURCE`，许可见 `LICENSE` 和 `licenses/`。
