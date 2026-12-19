@@ -185,7 +185,7 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", tag = "method", content = "args")]
-enum Command {
+enum PanelRequest {
     GetSnapshot,
     RecentLogs,
     RecentMetrics,
@@ -213,10 +213,10 @@ enum Command {
     DevRestart,
 }
 
-async fn run(panel: Arc<Panel>, cmd: Command) -> Result<Value, String> {
+async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
     let host = &panel.host;
     let server = &panel.server;
-    use Command::*;
+    use PanelRequest::*;
     match cmd {
         GetSnapshot => return Ok(json!(server.snapshot().await)),
         RecentLogs => return Ok(json!(panel.logs.recent())),
@@ -255,7 +255,7 @@ async fn run(panel: Arc<Panel>, cmd: Command) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-async fn rpc(State(panel): State<Arc<Panel>>, Json(cmd): Json<Command>) -> Response {
+async fn rpc(State(panel): State<Arc<Panel>>, Json(cmd): Json<PanelRequest>) -> Response {
     // A tab closing in the middle of a stop must not interrupt world saving.
     match tokio::spawn(run(panel, cmd)).await {
         Ok(Ok(data)) => Json(data).into_response(),
