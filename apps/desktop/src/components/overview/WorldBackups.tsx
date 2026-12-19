@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import styled from "styled-components";
 
-import { createBackup, listBackups, type BackupInfo } from "../../api/bamboo";
+import { createBackup, listBackups, verifyBackup, type BackupInfo } from "../../api/bamboo";
 import { Glyph, Item } from "../../art/Pix";
 import { copyText } from "../../lib/format";
 import { useServer } from "../../state/ServerContext";
@@ -51,6 +51,7 @@ const History = styled.section`
   ul { list-style: none; padding: 0; margin: 0; }
   li { border-top: 2px solid ${({ theme }) => theme.color.rule}; margin-top: 10px; padding-top: 8px; }
   p { margin: 6px 0; color: ${({ theme }) => theme.color.textDim}; }
+  p[role="status"] { color: ${({ theme }) => theme.color.green}; }
   p[role="alert"] { color: ${({ theme }) => theme.color.red}; }
 `;
 
@@ -68,7 +69,14 @@ const FileRow = styled.div`
   align-items: center;
   gap: 10px;
   margin-top: 4px;
-  code { min-width: 0; flex: 1; font-size: 14px; }
+  code { min-width: 0; flex: 1; font-size: 14px; word-break: break-all; text-wrap: balance; }
+  button { padding-inline: 8px; }
+  @media (max-width: 540px) {
+    flex-wrap: wrap;
+    gap: 6px;
+    code { flex-basis: 100%; }
+    button { flex: 1; }
+  }
 `;
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -86,9 +94,16 @@ function fileSize(bytes: number) {
   return `${Number(bytes.toFixed(2))} ${units[unit]}`;
 }
 
-function BackupFile({ file }: { file: BackupInfo }) {
+type Check = { name: string; status: "working" | "ok" | "error"; message: string };
+
+function BackupFile({ file, check, onVerify }: {
+  file: BackupInfo;
+  check: Check | null;
+  onVerify: (name: string) => void;
+}) {
   const [copied, setCopied] = useState<boolean | null>(null);
   const date = new Date(file.createdAtMs);
+  const own = check?.name === file.name ? check : null;
   return (
     <li>
       <Metadata>
@@ -98,11 +113,16 @@ function BackupFile({ file }: { file: BackupInfo }) {
       </Metadata>
       <FileRow>
         <code>{file.name}</code>
+        <Button type="button" $size="small" aria-label={`校验备份：${file.name}`}
+          disabled={check?.status === "working"} onClick={() => onVerify(file.name)}>
+          {own?.status === "working" ? "校验中…" : "校验"}
+        </Button>
         <Button type="button" $size="small" aria-label={`复制文件名：${file.name}`}
           onClick={async () => setCopied(await copyText(file.name))}>
           <Glyph name={copied ? "check" : "copy"} />{copied ? "已复制" : "复制"}
         </Button>
       </FileRow>
+      {own && <p role={own.status === "error" ? "alert" : "status"}>{own.message}</p>}
       {copied === false && <p role="alert">复制失败，请选中文件名手动复制。</p>}
     </li>
   );
@@ -118,6 +138,7 @@ export function WorldBackups() {
   const [error, setError] = useState("");
   const [created, setCreated] = useState("");
   const [creating, setCreating] = useState(false);
+  const [check, setCheck] = useState<Check | null>(null);
   const writing = useRef(false);
   const stopped = phase === "stopped";
 
@@ -136,9 +157,22 @@ export function WorldBackups() {
     if (writing.current) return;
     setOpen(true);
     setFiles(null);
+    setCheck(current => current?.status === "working" ? current : null);
     setCreated("");
     setError("");
     setRevision(n => n + 1);
+  };
+
+  const verify = async (name: string) => {
+    if (check?.status === "working") return;
+    setCheck({ name, status: "working", message: "正在逐个读取文件，不会解压到磁盘。" });
+    try {
+      const result = await verifyBackup(name);
+      setCheck({ name, status: "ok",
+        message: `ZIP 校验通过 · ${result.files} 个文件 · 解压后 ${fileSize(result.uncompressedBytes)}` });
+    } catch (reason) {
+      setCheck({ name, status: "error", message: `校验失败：${errorText(reason)}` });
+    }
   };
 
   const create = async () => {
@@ -148,9 +182,9 @@ export function WorldBackups() {
     setError("");
     setCreated("");
     try {
-      const file = await createBackup();
+      const file = await createBackup(settings.levelName);
       setFiles([file, ...files.filter(old => old.name !== file.name)].slice(0, 50));
-      setCreated(file.name);
+      setCreated(file.world);
     } catch (reason) {
       setError(`创建备份失败：${errorText(reason)}`);
     } finally {
@@ -175,7 +209,7 @@ export function WorldBackups() {
               只备份已保存的配置中指定的世界{settings && <>「<code>{settings.levelName}</code>」</>}。
               文件保存在服务器目录的 <code>backups/</code> 下，插件数据和服务器设置请另行备份。
             </p>
-            {!stopped && <p>当前只能查看备份。请先停止服务器，再创建备份。</p>}
+            {!stopped && <p>运行中可查看和校验已有备份。请先停止服务器，再创建备份。</p>}
             {stopped && <p>世界越大，备份需要的时间越长，请耐心等待。</p>}
             <Controls>
               <Button type="button" disabled={creating || (!files && !error)} onClick={refresh}>刷新列表</Button>
@@ -186,13 +220,14 @@ export function WorldBackups() {
             </Controls>
             {error && <p role="alert">{error}</p>}
             {creating && <p role="status">正在写入备份，请保持面板打开。</p>}
-            {created && <p role="status">已创建 <code>{created}</code></p>}
+            {created && <p role="status">已创建「{created}」的备份。</p>}
             {(!error || files) && <History aria-busy={!files}>
               <h3>最近备份</h3>
               {!files && !error && <p>正在读取备份列表…</p>}
               {files?.length === 0 && <p>还没有世界备份。</p>}
               {files && files.length > 0 && (
-                <ul>{files.map(file => <BackupFile key={file.name} file={file} />)}</ul>
+                <ul>{files.map(file =>
+                  <BackupFile key={file.name} file={file} check={check} onVerify={verify} />)}</ul>
               )}
             </History>}
           </Body>

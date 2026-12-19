@@ -90,12 +90,106 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
     assert_eq!(fs::metadata(&path).unwrap().len(), backup.size);
     assert_eq!(read_zip(&path), expected);
     assert_eq!(list(root).unwrap(), [backup.clone()]);
+    let check = verify(root, &backup.name).unwrap();
+    assert_eq!(check.files, expected.len());
+    assert_eq!(
+        check.uncompressed_bytes,
+        expected.values().map(|v| v.len() as u64).sum::<u64>()
+    );
     let json = serde_json::to_value(&backup).unwrap();
     assert_eq!(json["createdAtMs"], backup.created_at_ms);
     let second = create(root).unwrap();
     assert_ne!(second.name, backup.name);
     assert_eq!(list(root).unwrap().len(), 2);
     assert_eq!(read_zip(&path), expected);
+}
+
+#[test]
+fn never_silently_snapshots_a_different_world_or_empty_level() {
+    let (dir, world) = fixture("world");
+    assert!(create_if_current(dir.path(), Some("other")).is_err());
+    assert!(!dir.path().join(BACKUPS).exists());
+    fs::write(world.join("level.dat"), b"").unwrap();
+    assert!(create_if_current(dir.path(), Some("world")).is_err());
+    assert!(!dir.path().join(BACKUPS).exists());
+}
+
+#[test]
+fn verification_reads_even_the_last_entry_and_leaves_the_world_alone() {
+    let (dir, world) = fixture("旧世界");
+    let root = dir.path();
+    fs::create_dir(world.join("data")).unwrap();
+    fs::write(world.join("data/a.dat"), b"payload").unwrap();
+    let backup = create(root).unwrap();
+    let path = root.join(BACKUPS).join(&backup.name);
+    // Verification still works with the original world unavailable.
+    fs::rename(&world, root.join("parked")).unwrap();
+    fs::remove_file(root.join("server.properties")).unwrap();
+    assert_eq!(verify(root, &backup.name).unwrap().files, 2);
+    assert!(!world.exists());
+    assert!(!root.join("server.properties").exists());
+    let mut bytes = fs::read(&path).unwrap();
+    let offset = {
+        let mut zip = ZipArchive::new(io::Cursor::new(&bytes)).unwrap();
+        let file = zip.by_name("旧世界/data/a.dat").unwrap();
+        file.central_header_start() as usize
+    };
+    // Break only the CRC, not the payload or the footer read by list().
+    bytes[offset + 16] ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(list(root).unwrap(), [backup.clone()]);
+    assert!(
+        verify(root, &backup.name)
+            .unwrap_err()
+            .to_string()
+            .contains("data/a.dat")
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(verify(root, &backup.name).is_err());
+}
+
+#[test]
+fn verification_accepts_only_a_single_bamboo_basename_and_regular_file() {
+    let (dir, _) = fixture("world");
+    let root = dir.path();
+    let backup = create(root).unwrap();
+    for prefix in ["../backups/", "backups/", "./", "/tmp/", "..\\backups\\"] {
+        assert!(verify(root, &format!("{prefix}{}", backup.name)).is_err());
+    }
+    assert!(verify(root, "manual.zip").is_err());
+    let file = root.join(BACKUPS).join(&backup.name);
+    fs::hard_link(&file, root.join("link.zip")).unwrap();
+    assert!(verify(root, &backup.name).is_err());
+    assert!(timestamp("bamboo-999999999999999999-00000000000000000000000000000000.zip").is_none());
+}
+
+#[test]
+fn verification_checks_the_world_root_and_file_scope() {
+    let temp = tempdir().unwrap();
+    let server = root(temp.path()).unwrap();
+    server.create_dir(BACKUPS).unwrap();
+    let backups = child(&server, BACKUPS).unwrap();
+    for (first, second) in [
+        ("elsewhere/level.dat", "world/data/a.dat"),
+        ("world/level.dat", "elsewhere/data/a.dat"),
+        ("world/level.dat", "world/data/../other"),
+        ("world/level.dat", "world/plugins/plugin.toml"),
+        ("world/level.dat", "world/data/session.lock"),
+        ("world/data/level.dat", "world/icon.png"),
+    ] {
+        let name = format!("bamboo-1-{}.zip", Uuid::new_v4().simple());
+        publish(&backups, &name, |zip| {
+            zip.set_comment(format!("{COMMENT}world"));
+            for entry in [first, second] {
+                zip.start_file(entry, SimpleFileOptions::default())?;
+                zip.write_all(b"payload")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(verify(temp.path(), &name).is_err(), "{first}, {second}");
+    }
 }
 
 #[test]

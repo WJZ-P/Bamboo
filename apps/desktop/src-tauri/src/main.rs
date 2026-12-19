@@ -55,6 +55,7 @@ fn main() {
             commands::get_snapshot,
             commands::list_backups,
             commands::create_backup,
+            commands::verify_backup,
             commands::start_server,
             commands::stop_server,
             commands::send_command,

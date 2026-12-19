@@ -17,6 +17,9 @@ use std::{
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+mod verify;
+pub use verify::{BackupCheck, verify};
+
 const BACKUPS: &str = "backups";
 const COMMENT: &str = "Bamboo world v1:";
 const MAX_NAME: usize = 1024;
@@ -224,11 +227,7 @@ impl Walk {
             if excluded(&name)
                 || depth == 0
                     && !(meta.is_dir() && SAVE_DIRS.contains(&name.as_str())
-                        || meta.is_file()
-                            && matches!(
-                                name.as_str(),
-                                "level.dat_old" | "icon.png" | "resources.zip"
-                            ))
+                        || meta.is_file() && save_file(&name))
             {
                 self.skipped += 1;
                 continue;
@@ -247,6 +246,10 @@ impl Walk {
         }
         Ok(())
     }
+}
+
+fn save_file(name: &str) -> bool {
+    matches!(name, "level.dat_old" | "icon.png" | "resources.zip")
 }
 
 struct Staged<'a> {
@@ -307,8 +310,17 @@ fn publish(
 /// Save the configured world while holding the same exclusive file lock as
 /// storage::world_dir::SessionLock, without creating or rewriting its marker.
 pub fn create(server_dir: &Path) -> io::Result<BackupInfo> {
+    create_if_current(server_dir, None)
+}
+
+/// A panel may have displayed a different world before another operator
+/// edited the settings. Compare the hint, but never use it to select a path.
+pub fn create_if_current(server_dir: &Path, expected: Option<&str>) -> io::Result<BackupInfo> {
     let server = root(server_dir)?;
     let world = crate::config_files::read(server_dir)?.official.level_name;
+    if expected.is_some_and(|name| name != world) {
+        return Err(invalid("世界名称已有更新，请到设置页重新读取后再备份。"));
+    }
     if !safe_name(&world) || excluded(&world) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -330,6 +342,9 @@ pub fn create(server_dir: &Path) -> io::Result<BackupInfo> {
     })?;
     let level = regular(&source, "level.dat")
         .map_err(|e| io::Error::new(e.kind(), format!("需要现有世界的 level.dat：{e}")))?;
+    if level.metadata()?.len() == 0 {
+        return Err(invalid("世界的 level.dat 为空，请先检查存档。"));
+    }
     if let Err(e) = server.create_dir(BACKUPS)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
@@ -385,12 +400,13 @@ fn timestamp(name: &str) -> Option<u64> {
     {
         return None;
     }
-    time.parse().ok()
+    // Never emit a timestamp outside the range of JavaScript Date.
+    time.parse().ok().filter(|&ms| ms <= 8_640_000_000_000_000)
 }
 
 // Only inspect the standard end-of-central-directory record and our own UTF-8
 // comment. ZIP64 also has this footer. Do not load the whole central directory.
-fn inspect(mut file: File, name: String, created_at_ms: u64) -> io::Result<BackupInfo> {
+fn inspect(file: &mut File, name: String, created_at_ms: u64) -> io::Result<BackupInfo> {
     const HEADER: usize = 22;
     let size = file.metadata()?.len();
     let mut tail = [0u8; HEADER + COMMENT.len() + MAX_NAME];
@@ -440,7 +456,8 @@ pub fn list(server_dir: &Path) -> io::Result<Vec<BackupInfo>> {
     files.sort_unstable_by(|a, b| b.cmp(a));
     let mut result = Vec::new();
     for (ms, name) in files {
-        if let Ok(info) = regular(&backups, &name).and_then(|file| inspect(file, name, ms)) {
+        if let Ok(info) = regular(&backups, &name).and_then(|mut file| inspect(&mut file, name, ms))
+        {
             result.push(info);
             if result.len() == 50 {
                 break;

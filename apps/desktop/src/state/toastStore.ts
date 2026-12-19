@@ -79,5 +79,6 @@ export const toastStore = {
   },
 };
 
-/** 把 Tauri 抛出的错误统一成可以显示的文字。 */
-export const errorText = (error: unknown) => (typeof error === "string" ? error : String(error));
+/** Tauri 拒绝时多是字符串，Web 面板则抛 Error；两端显示相同的原因。 */
+export const errorText = (error: unknown) =>
+  error instanceof Error && error.message ? error.message : String(error);

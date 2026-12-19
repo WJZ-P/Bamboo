@@ -70,6 +70,12 @@ cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/pl
 ```
 
 文件在服务器目录的 `backups/` 下，不自动清理。请另行备份配置、插件和插件数据，尤其是领地记录。
+在面板点「校验」，或把下面的 `NAME` 替换成 ZIP 文件名（不带目录），逐个检查文件但不解压：
+
+```bash
+"$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server" --verify-backup NAME
+```
+
 建议保留异地副本，恢复时解到新的空目录试开，不直接覆盖原存档。
 
 验证并解压新包后，执行 `bash bamboo-linux-x86_64/install.sh --replace`。如首次安装用过 `--prefix`，升级也传相同路径。安装脚本只替换两个可执行文件，存档、配置和插件都在原位置。

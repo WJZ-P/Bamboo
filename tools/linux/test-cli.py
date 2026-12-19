@@ -64,9 +64,19 @@ def check(binary, directory, plugins):
         assert snapshot.read("world/level.dat") == level
         assert "world/session.lock" not in snapshot.namelist()
         assert all(path.startswith("world/") for path in snapshot.namelist())
+        entries = [entry for entry in snapshot.infolist() if not entry.is_dir()]
+        expected = f"{len(entries)} files, {sum(entry.file_size for entry in entries)} bytes uncompressed"
+    verify = [binary, "--server-dir", directory, "--verify-backup", archive.name]
+    result = subprocess.check_output(verify, text=True, timeout=60)
+    assert expected in result, result
+    print(result.strip())
+    with archive.open("r+b") as dst:
+        dst.truncate(archive.stat().st_size // 2)
+    bad = subprocess.run(verify, capture_output=True, timeout=60)
+    assert bad.returncode != 0 and b"Verified" not in bad.stdout
     assert (directory / "world/session.lock").read_bytes() == marker
     assert (directory / "world/level.dat").read_bytes() == level
-    print("CLI offline archive matches the saved world")
+    print("CLI offline archive matches the saved world; truncated copy rejected")
 
 
 if __name__ == "__main__":

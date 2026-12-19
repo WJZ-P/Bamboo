@@ -32,21 +32,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "Bamboo · Minecraft Java {GAME_VERSION}\n\
              Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
              Offline backup: bamboo --backup [--server-dir DIR]\n\
+             Check archive: bamboo --verify-backup NAME [--server-dir DIR] (filename inside backups/)\n\
              DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
              Type stop to save and exit. For browser controls, run bamboo-panel instead."
         );
         return Ok(());
     }
-    let (directory, address_override, backup) = parse_args(args)?;
-    if backup {
-        let info = mc_bamboo_server::backup::create(&directory)?;
-        println!(
-            "World backup: {} ({} bytes)",
-            directory.join("backups").join(info.name).display(),
-            info.size
-        );
-        return Ok(());
-    }
+    let (directory, action) = parse_args(args)?;
+    let address_override = match action {
+        Action::Serve(address) => address,
+        Action::Backup => {
+            let info = mc_bamboo_server::backup::create(&directory)?;
+            println!(
+                "World backup: {} ({} bytes)",
+                directory.join("backups").join(info.name).display(),
+                info.size
+            );
+            return Ok(());
+        }
+        Action::Verify(name) => {
+            let check = mc_bamboo_server::backup::verify(&directory, &name)?;
+            println!(
+                "Verified {name}: {} files, {} bytes uncompressed",
+                check.files, check.uncompressed_bytes
+            );
+            return Ok(());
+        }
+    };
     // 先只读看一眼日志级别，把订阅者装起来；随后 load_or_create 再读一次并写回，
     // 那一次的配置告警这时能被日志收下。
     // Peek at the log config read-only to install the subscriber; load_or_create
@@ -109,24 +121,40 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
     Ok(())
 }
 
-/// A backup never opens the listener and must not silently accept an address.
-fn parse_args(
-    args: impl IntoIterator<Item = OsString>,
-) -> Result<(PathBuf, Option<String>, bool), String> {
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Serve(Option<String>),
+    Backup,
+    Verify(String),
+}
+
+/// Backup actions never open the listener or silently accept an address.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Action), String> {
     let mut directory = PathBuf::from(".");
     let mut address = None;
-    let mut backup = false;
+    let mut action = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "--backup" {
-            if backup {
-                return Err("只能给一个 --backup".into());
+        if arg == "--backup" || arg == "--verify-backup" {
+            if action.is_some() {
+                return Err("只能选择一项备份操作。".into());
             }
-            backup = true;
+            action = Some(if arg == "--backup" {
+                Action::Backup
+            } else {
+                let name = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("--verify-backup 后面要有备份文件名")?;
+                Action::Verify(name)
+            });
             continue;
         }
         let value = if arg == "--server-dir" {
-            args.next().ok_or("--server-dir 后面要有目录路径")?
+            args.next()
+                .filter(|s| !s.as_encoded_bytes().starts_with(b"--"))
+                .ok_or("--server-dir 后面要有目录路径")?
         } else if let Some(bytes) = arg.as_encoded_bytes().strip_prefix(b"--server-dir=") {
             // 从原参数剥去 ASCII 前缀，边界一定在完整字符之间。
             // Removing the ASCII prefix preserves the original OS-string encoding boundary.
@@ -146,10 +174,10 @@ fn parse_args(
         }
         directory = PathBuf::from(value);
     }
-    if backup && address.is_some() {
+    if action.is_some() && address.is_some() {
         return Err("离线备份不需要监听地址。".into());
     }
-    Ok((directory, address, backup))
+    Ok((directory, action.unwrap_or(Action::Serve(address))))
 }
 
 async fn shutdown_signal() {
@@ -187,17 +215,16 @@ mod tests {
 
     #[test]
     fn the_default_directory_is_the_current_one() {
-        let (directory, address, backup) = parse_args([]).unwrap();
-        assert!(!backup);
+        let (directory, action) = parse_args([]).unwrap();
         assert_eq!(directory, PathBuf::from("."));
-        assert_eq!(address, None);
+        assert_eq!(action, Action::Serve(None));
     }
 
     #[test]
     fn the_server_dir_can_be_given_in_both_forms() {
-        let (directory, _, _) = parse_args(strings(&["--server-dir", "/tmp/bamboo"])).unwrap();
+        let (directory, _) = parse_args(strings(&["--server-dir", "/tmp/bamboo"])).unwrap();
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
-        let (directory, _, _) = parse_args(strings(&["--server-dir=/tmp/bamboo"])).unwrap();
+        let (directory, _) = parse_args(strings(&["--server-dir=/tmp/bamboo"])).unwrap();
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
     }
 
@@ -218,10 +245,9 @@ mod tests {
 
     #[test]
     fn a_position_argument_overrides_the_listening_address() {
-        let (directory, address, backup) = parse_args(strings(&["127.0.0.1:25566"])).unwrap();
-        assert!(!backup);
+        let (directory, action) = parse_args(strings(&["127.0.0.1:25566"])).unwrap();
         assert_eq!(directory, PathBuf::from("."));
-        assert_eq!(address.as_deref(), Some("127.0.0.1:25566"));
+        assert_eq!(action, Action::Serve(Some("127.0.0.1:25566".into())));
     }
 
     #[test]
@@ -232,11 +258,32 @@ mod tests {
         ] {
             assert_eq!(
                 parse_args(args).unwrap(),
-                (PathBuf::from("my world"), None, true)
+                (PathBuf::from("my world"), Action::Backup)
             );
         }
         assert!(parse_args(strings(&["--backup", "127.0.0.1:25566"])).is_err());
         assert!(parse_args(strings(&["--backup", "--backup"])).is_err());
+    }
+
+    #[test]
+    fn verify_backup_requires_an_explicit_filename_and_cannot_start_a_server() {
+        let args = strings(&["--verify-backup", "file.zip", "--server-dir=dir"]);
+        assert_eq!(
+            parse_args(args).unwrap(),
+            (PathBuf::from("dir"), Action::Verify("file.zip".into()))
+        );
+        for bad in [
+            &["--verify-backup"][..],
+            &["--verify-backup", ""],
+            &["--backup", "--verify-backup", "a"],
+            &["--verify-backup", "a", "--backup"],
+            &["--verify-backup", "--server-dir", "a"],
+            &["--verify-backup", "a", "127.0.0.1:0"],
+            &["--server-dir", "--backup"],
+            &["--server-dir", "--verify-backup", "a"],
+        ] {
+            assert!(parse_args(strings(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

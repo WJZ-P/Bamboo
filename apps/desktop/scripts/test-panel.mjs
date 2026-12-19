@@ -53,6 +53,11 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     assert.equal(result.status, 200, method);
     return result.json();
   };
+  const rejected = async (method, args) => {
+    const result = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method, args }) });
+    assert.equal(result.status, 400, method);
+    return result.text();
+  };
   const html = await (await fetch(url)).text();
   const script = html.match(/src="\/(assets\/[^"]+\.js)"/)?.[1];
   assert.ok(script);
@@ -90,8 +95,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal((await rpc("get_snapshot")).running, false);
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   assert.equal((await rpc("start_server", { settings })).running, true);
-  const busy = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method: "create_backup" }) });
-  assert.equal(busy.status, 400);
+  await rejected("create_backup", { world: settings.levelName });
   assert.deepEqual(await rpc("list_backups"), []);
   const waitForSample = async (matches) => {
     for (let i = 0; i < 100; ++i) {
@@ -133,12 +137,26 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal((await rpc("get_snapshot")).running, false);
   await waitForSample(t => t === null);
   const original = await readFile(join(dir, "world", "level.dat"));
-  const backup = await rpc("create_backup");
+  assert.match(await rejected("create_backup", { world: "stale" }), /世界名称已有更新/);
+  assert.deepEqual(await rpc("list_backups"), []);
+  const backup = await rpc("create_backup", { world: settings.levelName });
   assert.equal(backup.world, "world");
   assert.match(backup.name, /^bamboo-[0-9]+-[\da-f-]+\.zip$/i);
   assert.equal(backup.size, (await stat(join(dir, "backups", backup.name))).size);
   assert.ok(backup.size > 0);
   assert.deepEqual(await rpc("list_backups"), [backup]);
+  const check = await rpc("verify_backup", { name: backup.name });
+  assert.ok(check.files > 0 && check.uncompressedBytes >= original.length);
+  await rejected("verify_backup", { name: "../backups/" + backup.name });
+  // A corrupt CRC on level.dat is invisible to the lightweight list call.
+  const path = join(dir, "backups", backup.name);
+  const damaged = await readFile(path);
+  const central = damaged.readUInt32LE(damaged.lastIndexOf("PK\x05\x06") + 16);
+  assert.equal(damaged.readUInt32LE(central), 0x02014b50);
+  damaged[central + 16] ^= 1;
+  await writeFile(path, damaged);
+  assert.deepEqual(await rpc("list_backups"), [backup]);
+  assert.match(await rejected("verify_backup", { name: backup.name }), /level\.dat/);
   assert.deepEqual(await readFile(join(dir, "world", "level.dat")), original);
   assert.equal((await fetch(url + "backups/" + backup.name)).status, 404);
   const stopped = await rpc("list_plugins");

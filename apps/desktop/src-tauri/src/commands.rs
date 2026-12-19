@@ -26,8 +26,18 @@ pub async fn list_backups(
 pub async fn create_backup(
     app: AppHandle,
     controller: State<'_, ServerController>,
+    world: String,
 ) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
-    controller.create_backup(&app).await
+    controller.create_backup(&app, world).await
+}
+
+#[tauri::command]
+pub async fn verify_backup(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+    name: String,
+) -> Result<mc_bamboo_server::backup::BackupCheck, String> {
+    controller.verify_backup(&app, name).await
 }
 
 #[tauri::command]

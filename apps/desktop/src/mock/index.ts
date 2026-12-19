@@ -442,8 +442,14 @@ function command(name: string, payload: unknown): unknown {
       return pluginsView(pluginsDir, running, generation, numberParam("plugins", -1));
     case "list_backups":
       return [...backups];
+    case "verify_backup": {
+      const file = backups.find(entry => entry.name === args.name);
+      if (!file) throw "未找到备份文件。";
+      return { files: 207, uncompressedBytes: file.size * 2 };
+    }
     case "create_backup": {
       if (running) throw "请先停止服务器再备份世界。";
+      if (args.world !== settings.levelName) throw "世界名称已有更新，请到设置页重新读取后再备份。";
       const createdAtMs = Date.now();
       const entry = {
         name: `bamboo-${createdAtMs}-preview.zip`,

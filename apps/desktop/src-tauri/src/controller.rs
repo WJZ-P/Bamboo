@@ -86,6 +86,7 @@ pub struct ServerController {
     running: Arc<Mutex<Option<RunningServer>>>,
     force_handle: Mutex<Option<ServerHandle>>,
     backup: Arc<Mutex<()>>,
+    verification: Arc<Mutex<()>>,
 }
 
 impl ServerController {
@@ -222,6 +223,7 @@ impl ServerController {
     pub async fn create_backup(
         &self,
         app: &AppHandle,
+        world: String,
     ) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
         let guard = Arc::clone(&self.backup)
             .try_lock_owned()
@@ -235,7 +237,7 @@ impl ServerController {
         let root = crate::settings::server_directory(app)?;
         task::spawn_blocking(move || {
             let _guard = guard;
-            mc_bamboo_server::backup::create(&root)
+            mc_bamboo_server::backup::create_if_current(&root, Some(&world))
         })
         .await
         .map_err(|e| format!("备份任务中断：{e}"))?
@@ -251,6 +253,26 @@ impl ServerController {
             .await
             .map_err(|e| format!("查询备份中断：{e}"))?
             .map_err(|e| e.to_string())
+    }
+
+    /// A read-only check can run on a live server. Serialize only checks,
+    /// never stop/commands, even if the requesting tab is closed.
+    pub async fn verify_backup(
+        &self,
+        app: &AppHandle,
+        name: String,
+    ) -> Result<mc_bamboo_server::backup::BackupCheck, String> {
+        let guard = Arc::clone(&self.verification)
+            .try_lock_owned()
+            .map_err(|_| "正在校验另一份备份，请稍后重试。")?;
+        let root = crate::settings::server_directory(app)?;
+        task::spawn_blocking(move || {
+            let _guard = guard;
+            mc_bamboo_server::backup::verify(&root, &name)
+        })
+        .await
+        .map_err(|e| format!("校验任务中断：{e}"))?
+        .map_err(|e| e.to_string())
     }
 
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
