@@ -70,13 +70,13 @@ impl PluginHarness {
     }
 
     /// 排队断开玩家或取消还在等待的进服。 / Enqueue a leave or cancel a pending join.
-    pub fn leave(&self, client: &TestClient) {
+    pub fn leave(&self, client: &TestClient) -> bool {
         self.0.send_player_message(
             &client.0,
             Inbound::Leave {
                 player: client.0.id,
             },
-        );
+        )
     }
 
     /// 推进一刻。 / Advance one tick.

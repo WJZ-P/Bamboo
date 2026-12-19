@@ -14,6 +14,7 @@ impl Plugin for Inspection {
         registrar.event(abi::PLAYER_CHAT, abi::NORMAL, false, 0)?;
         registrar.event(abi::PLAYER_CHAT, abi::HIGH, false, 1)?;
         registrar.event(abi::USE_BLOCK, abi::NORMAL, false, 0)?;
+        registrar.event(abi::PLAYER_QUIT, abi::NORMAL, false, 0)?;
         registrar.command("reward", 0, 0)?;
         Ok(Self(registrar.api()))
     }
@@ -129,5 +130,25 @@ fn drives_inputs_and_observes_the_owners_output() {
             })
         );
         assert_eq!(world.inventory_slot(second, 0), None);
+        assert!(world.leave(first));
+        assert!(!world.leave(first));
+        assert!(world.position(first).is_none());
+        assert!(!world.chat(first, "stale"));
+        assert!(!world.command(first, "/reward"));
+        assert!(!world.click_block(first, [8, -61, 8], Face::Up, Click::Left));
+        world.tick(2);
+        assert_eq!(
+            world.take_events(),
+            [EventOutcome {
+                kind: abi::PLAYER_QUIT,
+                cancelled: false
+            }]
+        );
+        let rejoined = world.join("First").unwrap();
+        assert_ne!(first, rejoined);
+        assert!(world.island(second).is_some());
+        assert!(world.island(rejoined).is_some());
+        assert!(world.island(first).is_none());
+        assert!(!World::builder().build().unwrap().leave(second));
     }
 }

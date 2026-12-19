@@ -237,7 +237,8 @@ impl WorldBuilder {
 }
 
 struct Connected {
-    client: TestClient,
+    // Do not recycle indices: a stale Player must never address a reconnect.
+    client: Option<TestClient>,
     output: Vec<Output>,
     sequence: i32,
 }
@@ -278,7 +279,7 @@ impl World {
         };
         let client = self.harness.join(name, offset);
         self.players.push(Connected {
-            client,
+            client: Some(client),
             output: Vec::new(),
             sequence: 0,
         });
@@ -292,7 +293,8 @@ impl World {
                 if self.mode.multi_island()
                     && self.players[..index]
                         .iter()
-                        .any(|other| self.harness.island(&other.client) == Some(island))
+                        .filter_map(|other| other.client.as_ref())
+                        .any(|client| self.harness.island(client) == Some(island))
                 {
                     self.discard_join();
                     return Err(format!("{name} did not join a separate island"));
@@ -306,21 +308,40 @@ impl World {
     }
 
     fn discard_join(&mut self) {
-        if let Some(player) = self.players.pop() {
-            self.harness.leave(&player.client);
+        if let Some(client) = self.players.pop().and_then(|p| p.client) {
+            self.harness.leave(&client);
             self.tick(1);
         }
     }
 
-    fn connected(&self, player: Player) -> Option<&Connected> {
+    /// 将离服消息送入连接队列，调用方用 `tick` 推进到插件收到退出事件。
+    /// 旧句柄立即失效；先前收到的输出仍可以通过 `take_output` 取走。
+    /// Queue a disconnect without ticking. Returns false for invalid, already
+    /// disconnected or foreign handles. Previously collected output is retained.
+    pub fn leave(&mut self, player: Player) -> bool {
+        if player.world != self.id {
+            return false;
+        }
+        let Some(client) = self
+            .players
+            .get_mut(player.index)
+            .and_then(|p| p.client.take())
+        else {
+            return false;
+        };
+        self.harness.leave(&client)
+    }
+
+    fn connected(&self, player: Player) -> Option<&TestClient> {
         (player.world == self.id)
             .then(|| self.players.get(player.index))
             .flatten()
+            .and_then(|p| p.client.as_ref())
     }
 
     fn request(&self, player: Player, request: PlayRequest) -> bool {
         self.connected(player)
-            .is_some_and(|connected| self.harness.request(&connected.client, request))
+            .is_some_and(|client| self.harness.request(client, request))
     }
 
     /// 排队发送聊天，返回队列是否接受。 / Queue chat and report whether the queue accepted it.
@@ -363,6 +384,9 @@ impl World {
         let Some(connected) = self.players.get_mut(player.index) else {
             return false;
         };
+        let Some(client) = connected.client.as_ref() else {
+            return false;
+        };
         if !(-33_554_432..33_554_432).contains(&x)
             || !(-2048..2048).contains(&y)
             || !(-33_554_432..33_554_432).contains(&z)
@@ -389,7 +413,7 @@ impl World {
                 sequence,
             },
         };
-        if !self.harness.request(&connected.client, request) {
+        if !self.harness.request(client, request) {
             return false;
         }
         connected.sequence = sequence;
@@ -400,11 +424,13 @@ impl World {
     /// Advance the given number of ticks synchronously, collecting output and acknowledging batches and teleports.
     pub fn tick(&mut self, ticks: usize) {
         for _ in 0..ticks {
-            for player in &self.players {
-                self.harness.request(
-                    &player.client,
-                    PlayRequest::Other(serverbound::CLIENT_TICK_END),
-                );
+            for client in self
+                .players
+                .iter()
+                .filter_map(|player| player.client.as_ref())
+            {
+                self.harness
+                    .request(client, PlayRequest::Other(serverbound::CLIENT_TICK_END));
             }
             self.harness.tick();
             self.collect_output();
@@ -413,9 +439,12 @@ impl World {
 
     fn collect_output(&mut self) {
         for player in &mut self.players {
+            let Some(client) = player.client.as_ref() else {
+                continue;
+            };
             player.output.extend(
                 self.harness
-                    .drain(&player.client)
+                    .drain(client)
                     .filter_map(|(id, body)| output::decode(id, &body)),
             );
         }
@@ -423,14 +452,14 @@ impl World {
 
     /// 读取玩家的当前坐标。 / Read the player's current coordinates.
     pub fn position(&self, player: Player) -> Option<[f64; 3]> {
-        let position = self.harness.position(&self.connected(player)?.client)?;
+        let position = self.harness.position(self.connected(player)?)?;
         Some([position.x, position.y, position.z])
     }
 
     /// 比较玩家是否在同一岛时可用，编号只在当前世界有效。
     /// Compare island ownership using IDs scoped to this world.
     pub fn island(&self, player: Player) -> Option<u32> {
-        self.harness.island(&self.connected(player)?.client)
+        self.harness.island(self.connected(player)?)
     }
 
     /// 读取已加载的主世界方块状态。 / Read a loaded overworld block state.
@@ -513,9 +542,7 @@ impl World {
     /// 读取非空格子。格子编号和 SDK 一致，0–8 是快捷栏，40 是副手。
     /// Read a nonempty slot using SDK numbering. Slots 0–8 are the hotbar and 40 is the offhand.
     pub fn inventory_slot(&self, player: Player, slot: i32) -> Option<Item> {
-        let (id, count) = self
-            .harness
-            .inventory_slot(&self.connected(player)?.client, slot)?;
+        let (id, count) = self.harness.inventory_slot(self.connected(player)?, slot)?;
         let name = mc_bamboo_data::items::ITEMS.get(id as usize)?.name;
         Some(Item { name, count })
     }
