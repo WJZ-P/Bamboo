@@ -3221,17 +3221,39 @@ fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {
 #[test]
 fn shearing_a_mooshroom_plays_its_sound_then_removes_it_before_any_tick() {
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};
-    use mc_bamboo_protocol::{codec::Reader, packet::play::RemoveEntities};
-    let (mut server, client) = settled();
+    use mc_bamboo_protocol::{
+        codec::{Reader, write_varint},
+        packet::play::{LevelParticles, Randomization, RemoveEntities},
+    };
+    let (mut server, client, watcher) = two_players();
     hold(&server, &client, items::SHEARS);
     server.tick();
-    let uid = server.region().entities.spawn(Entity::by_mob_type(
-        MobType::Mooshroom,
-        Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z),
-    ));
+    let pos = Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z);
+    let cow = Entity::by_mob_type(MobType::Mooshroom, pos);
+    let mut options = Vec::new();
+    write_varint(
+        &mut options,
+        mc_bamboo_data::registries::particle_type::EXPLOSION,
+    );
+    let burst = frame_of(&LevelParticles {
+        options: &options,
+        override_limiter: false,
+        always_show: false,
+        x: pos.x,
+        y: pos.y + f64::from(cow.dimensions.1) * 0.5,
+        z: pos.z,
+        x_dist: 0.0,
+        y_dist: 0.0,
+        z_dist: 0.0,
+        max_speed: [0.0; 3],
+        count: 1,
+        randomization: Randomization::Default,
+    });
+    let uid = server.region().entities.spawn(cow);
     crate::entity_tracking::sync(server.region());
     server.region().links.flush();
     client.take_frames();
+    watcher.take_frames();
 
     crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
     server.region().links.flush();
@@ -3256,12 +3278,23 @@ fn shearing_a_mooshroom_plays_its_sound_then_removes_it_before_any_tick() {
         frames[removed],
         frame_of(&RemoveEntities { entity_ids: &[uid] })
     );
-    assert!(sound < removed);
+    assert_eq!(
+        frames_with_id(&frames, clientbound::LEVEL_PARTICLES),
+        [&burst]
+    );
+    let particle = frames.iter().position(|f| *f == burst).unwrap();
+    assert!(sound < particle && particle < removed);
+    let nearby = watcher.take_frames();
+    assert_eq!(
+        frames_with_id(&nearby, clientbound::LEVEL_PARTICLES),
+        [&burst]
+    );
     crate::entity_tracking::sync(server.region());
     server.region().links.flush();
     let later = client.take_frames();
     assert!(frames_with_id(&later, clientbound::REMOVE_ENTITIES).is_empty());
     assert!(frames_with_id(&later, clientbound::SOUND_ENTITY).is_empty());
+    assert!(frames_with_id(&later, clientbound::LEVEL_PARTICLES).is_empty());
 }
 
 /// 拿水桶右键一条鳕鱼：生存模式手里换成鳕鱼桶，鱼从世界消失。

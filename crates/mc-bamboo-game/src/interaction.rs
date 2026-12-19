@@ -1034,10 +1034,14 @@ fn send_pending_events(
     region.riding_global_effects = pending;
 }
 
-fn end_tracking(region: &mut Region, uid: i32) {
+fn send_departed_events(region: &mut Region, uid: i32) {
     if let Some(events) = region.entities.take_departed_events(uid) {
         send_pending_events(region, &(uid, events));
     }
+}
+
+fn end_tracking(region: &mut Region, uid: i32) {
+    send_departed_events(region, uid);
     crate::entity_tracking::remove_tracked(region, uid);
 }
 
@@ -3726,15 +3730,20 @@ pub(crate) fn on_interact_entity_at(
     // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
     // Shears lose durability inside the interaction, so lend the hands to block logic.
     let outcome = crate::durability::run(region, id, hand, |region| {
-        let result = {
+        let (result, effects) = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-            world.interact_mob(entity_id, &request)
+            let result = world.interact_mob(entity_id, &request);
+            (result, world.into_effects())
         };
-        // 交互直接交回结果，不经过实体阶段的效果队列。
-        // Interactions return their result directly, outside the entity phase's effect queue.
-        if (result.discard || result.shear) && region.entities.public_at(entity_id).is_none() {
-            end_tracking(region, entity_id);
+        // 哞菇的剪毛声挂在原实体上，先发声音，再按世界队列发转换粒子和移除。
+        // The shear sound belongs to the old mooshroom. Flush it before the
+        // conversion particles and let the queued EndTracking remove it once.
+        if !effects.is_empty() {
+            if result.shear {
+                send_departed_events(region, entity_id);
+            }
+            send_effects(region, Some(id), &effects);
         }
         result
     });

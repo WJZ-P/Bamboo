@@ -149,6 +149,12 @@
 
 用 `cargo test -p mc-bamboo-game --lib -- interaction::tests::cooldown_tests world::plugin::bucket_tests` 检查以上交互和启用桶事件监听器时的处理顺序。
 
+### 用剪刀剪生物（Rust 回归）
+
+羊、哞菇、沼骸、雪傀儡分别走手剪和发射器两条路径。玩家剪成功时，在生物位置依次发出 `SHEAR` 和 `ENTITY_INTERACT`，来源是玩家；发射器在前方格子中心发出没有玩家来源的 `SHEAR`。两种路径的剪毛声都挂在原生物上，音源分别是 `PLAYERS`、`BLOCKS`。监听器拒绝剪毛时不发出这些事件、剪毛声或转换粒子。
+
+玩家把哞菇剪成牛时，原哞菇的剪毛声先到，随后在哞菇半身高处出现一个爆炸粒子，再移除原实体。交互者和附近玩家都能看到粒子，下一轮追踪同步不会补发。运行 `cargo test -p mc-bamboo-blocks -p mc-bamboo-game --lib shear` 检查。
+
 ## 物品对方块使用
 
 前 22 行按注册物品的 `useOn` 声明类去重。后面列出 `Item.useOn` 从 `block_transformer` 组件分派的动作和其他常用交互。

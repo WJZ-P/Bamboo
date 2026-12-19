@@ -1304,6 +1304,84 @@ mod tests {
     }
 
     #[test]
+    fn shear_events_distinguish_player_and_dispenser_and_skip_vetoed_cuts() {
+        use crate::{
+            block_hooks::{
+                PLAYER_SHEAR, SHEAR,
+                tests::{listen, seen},
+            },
+            game_event::GameEvent,
+            testing::TestLevel,
+        };
+        use mc_bamboo_core::BlockPos;
+        let target = BlockPos::new(0, 64, 0);
+        let at = Vec3::new(0.25, 64.0, 0.75);
+        for kind in [
+            MobType::Sheep,
+            MobType::Mooshroom,
+            MobType::Bogged,
+            MobType::SnowGolem,
+        ] {
+            for dispenser in [false, true] {
+                for veto in [false, true] {
+                    let mut level = TestLevel::new();
+                    let sink = veto.then(|| listen(&mut level, SHEAR | PLAYER_SHEAR, None));
+                    level.enable_game_event_log();
+                    let mut ticks = crate::BlockTicks::new();
+                    let mut world = World::new(&mut level, &mut ticks);
+                    let id = world.spawn_entity(Entity::by_mob_type(kind, at));
+                    let req = request(items::SHEARS);
+                    let success = if dispenser {
+                        world.shear_for_dispenser(BlockPos::new(0, 64, -1), target, &req.held)
+                    } else {
+                        world.interact_mob(id, &req).shear
+                    };
+                    assert_eq!(success, !veto, "{kind:?} dispenser={dispenser}");
+                    let effects = world.into_effects();
+                    let emitted: Vec<_> = level
+                        .take_game_event_log()
+                        .into_iter()
+                        .filter(|(e, _, _)| {
+                            matches!(e, GameEvent::Shear | GameEvent::EntityInteract)
+                        })
+                        .map(|(e, pos, ctx)| (e, pos, ctx.source_player, ctx.source_entity))
+                        .collect();
+                    if let Some(sink) = sink {
+                        assert_eq!(seen(&sink), [if dispenser { SHEAR } else { PLAYER_SHEAR }]);
+                        assert!(emitted.is_empty());
+                        assert!(!effects.iter().any(|effect| matches!(
+                            effect,
+                            crate::Effect::Particles { .. } | crate::Effect::EntitySound(_)
+                        )));
+                        let entity = level.entities().get(id).unwrap();
+                        let mob = entity.kind.mob().unwrap();
+                        assert!(ready_for_shearing(mob));
+                        assert!(
+                            !mob.events
+                                .iter()
+                                .any(|e| matches!(e, MobEvent::EntitySound(_)))
+                        );
+                    } else if dispenser {
+                        assert_eq!(
+                            emitted,
+                            [(GameEvent::Shear, Vec3::new(0.5, 64.5, 0.5), None, None)]
+                        );
+                    } else {
+                        let source = Some(req.player_uid);
+                        assert_eq!(
+                            emitted,
+                            [
+                                (GameEvent::Shear, at, source, source),
+                                (GameEvent::EntityInteract, at, source, source),
+                            ]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shearing_attaches_to_the_original_entity_with_the_callers_category() {
         for (kind, name) in [
             (MobType::Sheep, "minecraft:entity.sheep.shear"),
