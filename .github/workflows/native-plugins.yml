@@ -12,6 +12,7 @@ on:
       - "crates/bamboo-plugin-test/**"
       - "crates/mc-bamboo-plugin/**"
       - "crates/mc-bamboo-plugin-abi/**"
+      - "crates/mc-bamboo-server/tests/plugin_welcome.rs"
       - "plugins/bamboo-*/**"
       - "plugins/catalog.json"
       - "tools/package-plugins.py"
@@ -67,6 +68,8 @@ jobs:
         run: python tools/package-plugins.py --target ${{ matrix.target }}
       - name: Exercise the actual ZIPs through the native loader
         run: cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
+      - name: Verify first-join persistence with a server restart and two clients
+        run: cargo test --locked -p mc-bamboo-server --test plugin_welcome -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: single-${{ matrix.target }}

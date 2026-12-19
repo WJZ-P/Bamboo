@@ -88,6 +88,7 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
     let visitor = world.join("Max").unwrap();
     expect(&mut world, owner, "Ada");
     command(&mut world, visitor, "/rules", "公共资源");
+    command(&mut world, visitor, "/welcome first", "新人提示");
     command(&mut world, owner, "/sethome", "已设置家");
     command(&mut world, owner, "/res pos1", "已选第 1 点");
     let home = world.position(owner).unwrap();

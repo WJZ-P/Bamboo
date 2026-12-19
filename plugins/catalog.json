@@ -35,16 +35,16 @@
     "id": "bamboo_welcome",
     "name": "Bamboo Welcome",
     "author": "Bamboo Contributors",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "abi": "1.3",
     "runtime": "native",
     "language": "Rust",
     "category": "administration",
     "description": {
-      "zh": "玩家进服时会收到一条个人欢迎语。输入 /welcome 可以再看一遍，/rules 随时查看服规。",
-      "en": "Greet each player when they join. They can read the welcome again with /welcome or check the server rules with /rules."
+      "zh": "私发进服欢迎语，首次记录玩家时还可附上新人说明。用 /welcome first 重看说明，/rules 按页查看服规。",
+      "en": "Greet players privately and optionally send a guide the first time the plugin records them. Read it again with /welcome first or browse rules by page."
     },
-    "commands": ["/welcome", "/rules"],
+    "commands": ["/welcome", "/welcome first", "/rules [page]"],
     "source": "plugins/bamboo-welcome"
   }
 ]

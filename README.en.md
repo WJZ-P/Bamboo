@@ -190,7 +190,15 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 [Browse the catalog](https://wjz-p.github.io/Bamboo/catalog.html) · [Submit a community plugin](plugins/README.md)
 
-The repository includes three optional Rust plugins: [Bamboo Lands](plugins/bamboo-lands/README.md) for building claims and trusted players, [Bamboo Essentials](plugins/bamboo-essentials/README.md) for homes and return trips, and [Bamboo Welcome](plugins/bamboo-welcome/README.md) for greetings and rules. Run `python3 tools/package-plugins.py` with Python 3.11+, copy the desired ZIPs from `target/plugin-packages/` into the server’s plugin directory and restart.
+Three native Rust plugins are available separately:
+
+| Plugin | Features | Try |
+|---|---|---|
+| [Bamboo Lands](plugins/bamboo-lands/README.md) | Claim land and invite friends to build | `/res`, `/res info` |
+| [Bamboo Essentials](plugins/bamboo-essentials/README.md) | Save named homes, return to your last location or ask to visit a player | `/sethome mine`, `/tpa Alex` |
+| [Bamboo Welcome](plugins/bamboo-welcome/README.md) | Send private first-visit tips and show paginated server rules | `/welcome first`, `/rules` |
+
+Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml). Unpack the outer artifact, copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
 
 [Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
 

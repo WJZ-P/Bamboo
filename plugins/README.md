@@ -6,6 +6,8 @@
 
 ## 获取仓库自带的插件
 
+[Bamboo Welcome](bamboo-welcome/README.md) 可以在插件首次记录玩家时私发新人说明，输入 `/welcome first` 重看，`/rules 2` 查看第二页服规。
+
 登录 GitHub 后，打开 [Native plugin ZIPs 构建记录](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，选择对应提交的成功构建，
 在 Artifacts 中下载 `bamboo-native-plugins-windows-linux-x86_64`。只解压下载的**外层**压缩包。
 里面的每个插件 ZIP 都包含 Windows 和 Linux 的 x86_64 动态库，服务端按平台选择。用 `SHA256SUMS` 核对文件，

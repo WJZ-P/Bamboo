@@ -194,8 +194,15 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [浏览插件目录](https://wjz-p.github.io/Bamboo/catalog.html) · [提交社区插件](plugins/README.md)
 
-仓库自带三个可选的 Rust 原生插件：用 [Bamboo Lands](plugins/bamboo-lands/README.md) 圈地、邀请朋友施工，用 [Bamboo Essentials](plugins/bamboo-essentials/README.md) 设置家和返回点，用 [Bamboo Welcome](plugins/bamboo-welcome/README.md) 配置进服提示与服规。
-用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，将 `target/plugin-packages/` 下需要的 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。
+仓库自带三个可选的 Rust 原生插件：
+
+| 插件 | 可以做什么 | 试一试 |
+|---|---|---|
+| [Bamboo Lands](plugins/bamboo-lands/README.md) | 圈地保护建筑，授权朋友一起施工 | `/res`、`/res info` |
+| [Bamboo Essentials](plugins/bamboo-essentials/README.md) | 设置多个家、原路返回、征得同意后拜访玩家 | `/sethome 矿洞`、`/tpa Alex` |
+| [Bamboo Welcome](plugins/bamboo-welcome/README.md) | 私发新人提示、重看入门指引、分页读服规 | `/welcome first`、`/rules` |
+
+下载 [Windows 和 Linux x86_64 合包](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，解开外层压缩包后，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
 
 [接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [导出插件 SDK 源码包](docs/plugin-guide.md#导出源码开发包) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
 
