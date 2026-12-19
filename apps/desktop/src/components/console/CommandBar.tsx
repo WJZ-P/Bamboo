@@ -1,11 +1,13 @@
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
+import { listPlugins } from "../../api/bamboo";
 import { Glyph } from "../../art/Pix";
 import { readList, writeList } from "../../state/prefs";
 import { useServer } from "../../state/ServerContext";
 import { appear } from "../../theme/mixins";
 import { Button } from "../ui";
+import { type CommandSuggestion, matchingCommands, pluginSuggestions } from "./commandSuggestions";
 
 /**
  * 控制台最下面的命令输入栏，样子像游戏里的聊天栏。
@@ -90,7 +92,7 @@ const Input = styled.input`
   }
 `;
 
-const Suggestions = styled.ul`
+const Popup = styled.div`
   ${appear}
   position: absolute;
   bottom: 44px;
@@ -98,11 +100,23 @@ const Suggestions = styled.ul`
   z-index: 5;
   min-width: min(360px, 100%);
   max-width: 100%;
-  margin: 0;
   padding: 2px;
   border: 2px solid ${({ theme }) => theme.color.ink};
   background: ${({ theme }) => theme.light ? theme.color.screenSolid : "rgba(8, 9, 14, 0.96)"};
   box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.45);
+  p {
+    border-top: 2px solid ${({ theme }) => theme.color.rule};
+    padding: 5px 8px;
+    font-size: 14px;
+    color: ${({ theme }) => theme.color.textDim};
+  }
+`;
+
+const Suggestions = styled.ul`
+  max-height: min(34dvh, 240px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
   list-style: none;
 `;
 
@@ -110,51 +124,97 @@ const Suggestion = styled.li<{ $active: boolean }>`
   display: flex;
   justify-content: space-between;
   gap: 24px;
-  height: 28px;
+  min-height: 30px;
   padding: 0 8px;
   background: ${({ theme, $active }) => ($active ? theme.color.bamboo.face : "transparent")};
   color: ${({ theme, $active }) => ($active ? theme.color.bamboo.text : theme.color.text)};
-  line-height: 28px;
-  white-space: nowrap;
-  @media (max-width: 460px) {
-    gap: 6px;
-    height: auto;
-    min-height: 34px;
-    white-space: normal;
-    overflow-wrap: anywhere;
+  align-items: center;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  @media (max-width: 600px) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding-block: 4px;
+    min-height: 40px;
   }
   cursor: pointer;
 `;
 
 const SuggestionHint = styled.span<{ $active: boolean }>`
+  text-align: right;
+  font-size: 14px;
+  max-width: 58%;
   color: ${({ theme, $active }) => ($active ? "#e6ffd6" : theme.color.textFaint)};
+  @media (max-width: 600px) {
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 16px;
+    text-align: left;
+  }
 `;
 
 export function CommandBar() {
-  const { phase, runCommand } = useServer();
+  const { phase, snapshot, runCommand } = useServer();
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(0);
+  const [composing, setComposing] = useState(false);
+  const [plugins, setPlugins] = useState<CommandSuggestion[]>([]);
+  const listId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
   /** 正在翻的历史位置，-1 表示没在翻；翻之前打的字留在 `stash` 里。 */
   const [cursor, setCursor] = useState(-1);
   const stash = useRef("");
   const history = useRef<string[]>(readList(HISTORY_KEY));
   const inputRef = useRef<HTMLInputElement>(null);
   const running = phase === "running";
+  const editingRoot = running && focused && cursor < 0 && !composing && /^\/?[a-z0-9_:]+$/i.test(text);
 
-  const matches = useMemo(() => {
-    const typed = text.replace(/^\//, "").toLowerCase();
-    if (typed.length === 0 || cursor >= 0) {
-      return [];
-    }
-    return COMMANDS.filter((command) => command.text.startsWith(typed) && command.text !== typed).slice(0, 6);
-  }, [text, cursor]);
-  const showMatches = focused && running && matches.length > 0;
+  // Only request a live snapshot while editing a root. Prefix changes reuse the same
+  // request; the next poll catches disabled plugins and in-process restarts.
+  useEffect(() => {
+    setPlugins([]);
+    if (!editingRoot) return;
+    let disposed = false;
+    let timer = 0;
+    const refresh = async () => {
+      try {
+        const view = await listPlugins();
+        if (!disposed) setPlugins(pluginSuggestions(view));
+      } catch {
+        // Keep built-in completions available if the plugin list cannot be refreshed.
+        if (!disposed) setPlugins([]);
+      }
+      if (!disposed) timer = window.setTimeout(refresh, 2000);
+    };
+    void refresh();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [editingRoot, snapshot?.startedAtMs]);
+
+  const matches = useMemo(() => matchingCommands(text, COMMANDS, editingRoot ? plugins : []), [text, editingRoot, plugins]);
+  const showMatches = focused && running && !composing && cursor < 0 && matches.length > 0;
   const activeIndex = Math.min(active, matches.length - 1);
+  const hasPlugin = matches.some(option => option.root);
+
+  const complete = (option: CommandSuggestion) => {
+    setText(option.text);
+    setActive(0);
+    inputRef.current?.focus();
+  };
+
+  const move = (delta: number) => {
+    const next = Math.max(0, Math.min(matches.length - 1, activeIndex + delta));
+    setActive(next);
+    listRef.current?.children[next]?.scrollIntoView({ block: "nearest" });
+  };
 
   const send = async () => {
     const command = text.trim();
-    if (command.length === 0 || !running) {
+    if (command.length === 0 || !running || composing) {
       return;
     }
     history.current = [command, ...history.current.filter((item) => item !== command)].slice(0, HISTORY_LIMIT);
@@ -176,21 +236,21 @@ export function CommandBar() {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Tab" && showMatches) {
+    if (composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === "Tab" && !event.shiftKey && showMatches) {
       event.preventDefault();
-      setText(matches[activeIndex].text);
-      setActive(0);
+      complete(matches[activeIndex]);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       if (showMatches) {
-        setActive(Math.max(0, activeIndex - 1));
+        move(-1);
       } else {
         recall(cursor + 1);
       }
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
       if (showMatches) {
-        setActive(Math.min(matches.length - 1, activeIndex + 1));
+        move(1);
       } else {
         recall(cursor - 1);
       }
@@ -208,26 +268,26 @@ export function CommandBar() {
       }}
     >
       {showMatches && (
-        <Suggestions role="listbox" aria-label="常用命令">
-          {matches.map((command, index) => (
-            <Suggestion
-              key={command.text}
-              role="option"
-              aria-selected={index === activeIndex}
-              $active={index === activeIndex}
-              onPointerEnter={() => setActive(index)}
-              // 用 pointerdown：等到 click 输入框已经失焦，提示早就收起来了。
-              onPointerDown={(event) => {
-                event.preventDefault();
-                setText(command.text);
-                inputRef.current?.focus();
-              }}
-            >
-              <span>{command.text.trim()}</span>
-              <SuggestionHint $active={index === activeIndex}>{command.hint}</SuggestionHint>
-            </Suggestion>
-          ))}
-        </Suggestions>
+        <Popup>
+          <Suggestions ref={listRef} id={listId} role="listbox" aria-label="命令补全">
+            {matches.map((command, index) => (
+              <Suggestion
+                key={command.text}
+                id={`${listId}-${index}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                $active={index === activeIndex}
+                onPointerMove={event => { if (event.pointerType === "mouse") setActive(index); }}
+                onPointerDown={event => event.preventDefault()}
+                onClick={() => complete(command)}
+              >
+                <span>{command.text.trim()}</span>
+                <SuggestionHint $active={index === activeIndex}>{command.hint}</SuggestionHint>
+              </Suggestion>
+            ))}
+          </Suggestions>
+          {hasPlugin && <p id={`${listId}-note`}>部分命令仅供玩家使用。点选或 Tab 只填入。</p>}
+        </Popup>
       )}
       <Field $disabled={!running}>
         <Glyph name="chevronRight" />
@@ -238,13 +298,22 @@ export function CommandBar() {
           spellCheck={false}
           autoComplete="off"
           aria-label="服务器命令"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={showMatches}
+          aria-controls={showMatches ? listId : undefined}
+          aria-activedescendant={showMatches ? `${listId}-${activeIndex}` : undefined}
+          aria-describedby={showMatches && hasPlugin ? `${listId}-note` : undefined}
           placeholder={running ? "输入命令，回车发送；Tab 补全，上下键翻历史" : "服务器启动后才能发命令"}
           onChange={(event) => {
             setText(event.target.value);
             setCursor(-1);
             setActive(0);
+            listRef.current?.scrollTo({ top: 0 });
           }}
           onKeyDown={onKeyDown}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
         />
