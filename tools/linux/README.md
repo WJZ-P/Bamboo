@@ -62,11 +62,12 @@ cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/pl
 拷贝后可以先运行 `"$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server" --check-plugins`。
 这会检查清单、依赖和平台库是否存在，不解压或加载插件。出现跳过的包会返回非零状态，修好后再启动。
 
-重新开服后，在「插件」页检查是否已加载。原生插件与宿主在同一进程内运行；安装前需确认来源可信。
+发行包里的插件 ZIP 只带 Linux 库。从 Windows 迁移时请另行复制插件数据文件夹，把原来的 Windows 插件 ZIP 换成 Linux 版本或双平台合包里的内层 ZIP。
+若面板选了自定义目录，请在面板的「插件」页核对实际加载结果。原生插件与宿主在同一进程内运行；安装前需确认来源可信。
 
 ## 更新
 
-先停服，等存盘结束后用总览的「备份」或下面的命令创建世界 ZIP：
+先停服，核对服务器目录和 `server.properties` 的 `level-name`。等存盘结束后用总览的「备份」或下面的命令创建世界 ZIP：
 
 ```bash
 "$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server" --backup
@@ -81,7 +82,9 @@ cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/pl
 
 建议保留异地副本，恢复时解到新的空目录试开，不直接覆盖原存档。
 
-验证并解压新包后，执行 `bash bamboo-linux-x86_64/install.sh --replace`。如首次安装用过 `--prefix`，升级也传相同路径。安装脚本只替换两个可执行文件，存档、配置和插件都在原位置。
+在网页停服或关掉标签页后，面板进程仍可能在运行。完成备份和校验后，在运行面板的终端按一次 Ctrl+C，或由服务管理器发送 SIGTERM，等面板进程退出。
+
+验证并解压新包后，执行 `bash bamboo-linux-x86_64/install.sh --replace`。如首次安装用过 `--prefix`，升级也传相同路径。安装脚本只替换两个可执行文件，不更新插件。需要升级的插件请先备份再更换 ZIP。最后重新启动 CLI 或面板，核对版本和插件加载结果。
 
 ## 自行打包
 

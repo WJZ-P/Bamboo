@@ -40,10 +40,13 @@ $ServerDir = Join-Path $env:APPDATA 'com.wjz.bamboo\server'
 
 ## 3. 用浏览器管理
 
-在同一目录打开 PowerShell，设置 `$ServerDir`，再运行下面的命令。先用密码管理器生成并保存一串 **32–256 位、不含空格的随机可打印 ASCII 字符**作为面板令牌。在提示处粘贴，不要把令牌写进命令、网址或发给玩家。
+在同一目录打开 PowerShell。先从上一节选一个 `$ServerDir`：新服可以用 `$HOME\Bamboo Server`，续玩已有世界则用原来的服务器目录（里面放的是 `server.properties`，不是 `level.dat`）。下面的命令保留你的选择。
+
+先用密码管理器生成并保存一串 **32–256 位、不含空格的随机可打印 ASCII 字符**作为面板令牌。在提示处粘贴，不要把令牌写进命令、网址或发给玩家。
 
 ```powershell
-$ServerDir = Join-Path $HOME 'Bamboo Server'
+if ([string]::IsNullOrWhiteSpace($ServerDir)) { throw '请先按上一节选择服务器目录' }
+Write-Host "即将管理：$ServerDir"
 $previousToken = $env:BAMBOO_PANEL_TOKEN
 try {
     $secret = Read-Host '面板令牌' -AsSecureString
@@ -70,6 +73,8 @@ try {
 
 桌面版用「插件」页显示的目录。命令行版用 `$ServerDir\plugins`。Web 面板默认与命令行版相同，但会沿用服务器目录中 `desktop-plugins.json` 记录的自选路径，实际位置以面板为准。
 
+免安装包里的插件 ZIP 只带 Windows 库。跨系统迁移时，先单独备份插件目录和数据，再换用目标系统发行包里的插件 ZIP 或 Windows/Linux 双平台合包里的内层 ZIP。不要把同一插件的两份 ZIP 一起放进目录。
+
 命令行版可以在开服前检查插件。沿用上面设置的 `$ServerDir`：
 
 ```powershell
@@ -80,7 +85,7 @@ try {
 
 ## 备份和更新
 
-1. 停服并等待存盘结束。在桌面或网页「总览 → 备份」创建并校验世界备份。也可以在 PowerShell 中确认 `$ServerDir` 指向要备份的服务器目录后运行：
+1. 停服并等待存盘结束。核对服务器目录和 `server.properties` 的 `level-name`。在桌面或网页「总览 → 备份」创建并校验世界备份。也可以在 PowerShell 中确认 `$ServerDir` 指向要备份的服务器目录后运行：
 
    ```powershell
    & '.\bin\bamboo.exe' --server-dir $ServerDir --backup
