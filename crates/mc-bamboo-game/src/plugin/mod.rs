@@ -490,13 +490,12 @@ pub(crate) fn placing(
     id: PlayerId,
     actor: &mc_bamboo_blocks::Actor,
     hand: mc_bamboo_core::Hand,
-    hit: Option<&mc_bamboo_blocks::BlockHit>,
+    // Block hit and permission to try the held item if the block passes. None for air use.
+    hit: Option<(&mc_bamboo_blocks::BlockHit, bool)>,
     stack: &mc_bamboo_protocol::item::ItemStack,
 ) -> mc_bamboo_blocks::Outcome {
     let mask = r.hook_mask;
     let dim = r.dim;
-    let may_use = actor.may_build
-        || hit.is_some_and(|hit| crate::interaction::adventure::can_place_on(r, hit.pos, stack));
     with_block_dispatch(r, |world, listener| {
         let item = stack.item;
         let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
@@ -552,7 +551,7 @@ pub(crate) fn placing(
                     )
             };
             match hit {
-                Some(hit) => mc_bamboo_blocks::interact::use_item_on_with_checks(
+                Some((hit, may_use)) => mc_bamboo_blocks::interact::use_item_on_with_checks(
                     world,
                     actor,
                     hand,

@@ -2705,14 +2705,15 @@ fn use_held_item(
     let actor = actor_of(player, id);
     // `can_place_on` 要在借出 `level` 之前从物品栏读出来。
     let held = player.inventory.held(packet.hand).clone();
-    // `FireworkRocketItem.useOn`：`player.isFallFlying()` 时官方直接 `PASS`，不生成
-    // 烟花也不扣物品。滑翔时的加速交给 `use`（对着空气右键）那条路径。
+    // 只限制物品自己的 useOn。方块先试 useItemOn / useWithoutItem，手持物冷却时
+    // 照样可以开箱、按按钮或给炼药锅倒水。滑翔中烟花的 PASS 也只属于物品阶段。
     //
-    // `FireworkRocketItem.useOn`: vanilla returns `PASS` directly while the player is
-    // fall flying, spawning and consuming nothing. Gliding boosts go through `use`.
-    if player.sync.is_fall_flying() && held.item == items::FIREWORK_ROCKET {
-        return;
-    }
+    // Only gate the item's useOn, after the clicked block has had its turn.
+    // The gliding firework's PASS also belongs to that item stage.
+    let gliding_rocket = player.sync.is_fall_flying() && held.item == items::FIREWORK_ROCKET;
+    let may_use = !gliding_rocket
+        && !crate::ender_pearl::on_cooldown(player, &held)
+        && (actor.may_build || adventure::can_place_on(region, packet.pos, &held));
     let is_placement_attempt = rules::is_placement_attempt(&held);
     let armed_book = lectern::arm_book(region, id, packet.pos, packet.hand);
     let state_before = region.chunks.block(packet.pos);
@@ -2720,9 +2721,15 @@ fn use_held_item(
     let mut outcome = durability::run(region, id, packet.hand, |region| {
         let hit = block_hit(packet);
         if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
-            return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
+            return crate::plugin::placing(
+                region,
+                id,
+                &actor,
+                packet.hand,
+                Some((&hit, may_use)),
+                &held,
+            );
         }
-        let may_use = actor.may_build || adventure::can_place_on(region, packet.pos, &held);
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::use_item_on_checked_with_stack(
             &mut level,
@@ -2743,15 +2750,7 @@ fn use_held_item(
         crate::player_consume::start(region, id, packet.hand);
     }
     if held.item == items::BRUSH && outcome.awards_item_used && outcome.result.consumes_action() {
-        if region
-            .players
-            .get(&id)
-            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
-        {
-            outcome.result = InteractionResult::Pass;
-        } else {
-            crate::player_consume::start_brush(region, id, packet.hand, &actor);
-        }
+        crate::player_consume::start_brush(region, id, packet.hand, &actor);
     }
     // `ItemStack.useOn`：物品自己的 `useOn` 成功后 `awardStat(Stats.ITEM_USED.get(usedItem))`。
     // `ItemStack.useOn`: a successful item `useOn` awards
@@ -2760,10 +2759,6 @@ fn use_held_item(
         && outcome.awards_item_used
         && held.item == items::COMPASS
         && state_before == Some(mc_bamboo_data::blocks::LODESTONE)
-        && !region
-            .players
-            .get(&id)
-            .is_some_and(|player| crate::ender_pearl::on_cooldown(player, &held))
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
@@ -2778,13 +2773,9 @@ fn use_held_item(
     // cooldown, and `mayBuild || canPlaceOn` holds, right-clicking a banner with
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
+        && outcome.awards_item_used
         && crate::map::is_map_item(held.item)
         && region.chunks.block(packet.pos).is_some()
-        && (actor.may_build || adventure::can_place_on(region, packet.pos, &held))
-        && !region
-            .players
-            .get(&id)
-            .is_some_and(|p| crate::ender_pearl::on_cooldown(p, &held))
         && let Some(map_result) = crate::map::use_map_on_banner(region, maps, packet.pos, &held)
     {
         outcome.result = map_result;

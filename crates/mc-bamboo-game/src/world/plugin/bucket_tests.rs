@@ -76,7 +76,10 @@ fn cauldrons_and_mob_buckets_check_the_exchange_before_writing() {
         ] {
             let r = h.player_region(&c);
             r.chunks.set_block(pos, old);
-            r.players.get_mut(&c.id).unwrap().inventory.slots[36] = ItemStack::new(item, 1);
+            let player = r.players.get_mut(&c.id).unwrap();
+            player.inventory.slots[36] = ItemStack::new(item, 1);
+            // The cauldron handles these exchanges before the item cooldown gate.
+            player.cooldowns.add(item, None, 1);
             h.request(
                 &c,
                 PlayRequest::UseItemOn {
@@ -97,7 +100,32 @@ fn cauldrons_and_mob_buckets_check_the_exchange_before_writing() {
                 [(kind, item, u64::from(old), u64::from(new))]
             );
         }
-        h.player_region(&c).chunks.set_block(pos, blocks::WATER);
+        // Placing powder snow uses the item's own useOn: no pending write or
+        // bucket callback should be produced for a stack still on cooldown.
+        let r = h.player_region(&c);
+        r.chunks.set_block(pos, blocks::AIR);
+        let player = r.players.get_mut(&c.id).unwrap();
+        player.inventory.slots[36] = ItemStack::new(items::POWDER_SNOW_BUCKET, 1);
+        player.cooldowns.add(items::POWDER_SNOW_BUCKET, None, 1);
+        h.request(
+            &c,
+            PlayRequest::UseItemOn {
+                hand: Hand::Main,
+                pos: pos.below(),
+                face: Direction::Up,
+                cursor: (0.5, 1.0, 0.5),
+                inside: false,
+                world_border_hit: false,
+                sequence: 2,
+            },
+        );
+        h.tick();
+        assert!(SEEN.lock().unwrap().is_empty());
+        assert_eq!(h.player_region(&c).chunks.block(pos), Some(blocks::AIR));
+        let r = h.player_region(&c);
+        r.players.get_mut(&c.id).unwrap().inventory.slots[36] =
+            ItemStack::new(items::WATER_BUCKET, 1);
+        r.chunks.set_block(pos, blocks::WATER);
         let at = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.2,
