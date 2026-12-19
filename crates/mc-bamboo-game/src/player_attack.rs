@@ -6184,6 +6184,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn dropped_experience(region: &Region) -> i32 {
+        use mc_bamboo_blocks::entity::EntityKind;
+
+        region
+            .entities
+            .iter()
+            .filter_map(|entity| match &entity.kind {
+                EntityKind::ExperienceOrb(orb) if !entity.removed => Some(orb.value * orb.count),
+                _ => None,
+            })
+            .sum()
+    }
+
+    // 50 拆成 37 + 7 + 3 + 3。两颗 3 点球可能合并，拾取一次只消耗一份。
+    // 50 splits into 37 + 7 + 3 + 3. The two threes can merge; each pickup takes one.
+    #[test]
+    fn merged_death_experience_is_counted_once_per_pickup() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+
+        let mut region = Region::new(2, 20, false);
+        let player = player_holding(GameMode::Survival, ItemStack::empty());
+        let id = player.id;
+        let mut merged = Entity::experience_orb(player.position(), 3);
+        let EntityKind::ExperienceOrb(orb) = &mut merged.kind else {
+            unreachable!()
+        };
+        orb.count = 2;
+        region.insert_player(player);
+        region.entities.spawn(merged);
+        assert_eq!(dropped_experience(&region), 6);
+        for (remaining, collected) in [(3, 3), (3, 3), (0, 6)] {
+            crate::drops::pickup_nearby(&mut region);
+            assert_eq!(dropped_experience(&region), remaining);
+            assert_eq!(region.players[&id].experience.total, collected);
+        }
+    }
+
     /// 包里的 `mob_experience` 按定义改死亡经验：一把带“赏金”（目标是牛时 `set 50`）和包里
     /// 每级加 5 的锋利 II 的剑一击打死牛，掉的经验球加起来正好 50；没有赏金时是原版的
     /// `1 + nextInt(3)`。
@@ -6194,7 +6231,7 @@ mod tests {
     /// vanilla `1 + nextInt(3)`.
     #[test]
     fn a_pack_mob_experience_effect_sets_the_death_experience() {
-        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+        use mc_bamboo_blocks::entity::Entity;
 
         let root =
             std::env::temp_dir().join(format!("bamboo-attack-pack-bounty-{}", std::process::id()));
@@ -6259,16 +6296,17 @@ mod tests {
             region.players.get_mut(&id).unwrap().attack_strength_ticker = 100;
             let cow = region
                 .entities
-                .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
+                .spawn(Entity::cow(Vec3::new(1.5, 64.0, 0.5)));
             on_attack(&mut region, id, cow);
-            region
-                .entities
-                .iter()
-                .filter_map(|entity| match &entity.kind {
-                    EntityKind::ExperienceOrb(orb) => Some(orb.value),
-                    _ => None,
-                })
-                .sum::<i32>()
+            let dropped = dropped_experience(&region);
+            // 最多四次拾取，每次间隔两刻。
+            // At most four pickups, two ticks apart.
+            for _ in 0..8 {
+                crate::drops::pickup_nearby(&mut region);
+            }
+            assert_eq!(region.players[&id].experience.total, dropped);
+            assert_eq!(dropped_experience(&region), 0);
+            dropped
         };
         assert_eq!(orbs_after_kill(true), 50);
         assert!((1..=3).contains(&orbs_after_kill(false)));
