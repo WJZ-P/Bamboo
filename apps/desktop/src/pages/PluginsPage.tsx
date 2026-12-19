@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
 import { isPanel } from "../api/panel";
 import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
+import { Glyph } from "../art/Pix";
 import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
-import { averageAsync, averageCallback, formatNanos, isTroubled, SKIP_REASONS, STATE_LABELS, stateSummary } from "../lib/plugins";
+import { copyText } from "../lib/format";
+import {
+  averageAsync, averageCallback, commandText, FILTER_LABELS, formatNanos, isTroubled,
+  type PluginFilter, pluginResults, SKIP_REASONS, STATE_LABELS, stateSummary,
+} from "../lib/plugins";
 import { useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
-import { appear, enter, selection, textShadow, truncate, wellSurface } from "../theme/mixins";
+import { appear, enter, focusRing, selection, textShadow, truncate, wellSurface } from "../theme/mixins";
 
 /** 运行时每隔这么久重读一次，回调耗时和禁用状态跟着变。 */
 const REFRESH_MS = 2000;
+const LIVE_FILTERS: PluginFilter[] = ["all", "enabled", "disabled", "skipped", "troubled"];
+const SCAN_FILTERS: PluginFilter[] = ["all", "ready", "skipped"];
 
 const Page = styled(Panel)`
   flex: 1;
@@ -31,7 +38,6 @@ const Tools = styled.div`
   @media (max-width: 600px) {
     flex-wrap: wrap;
     flex: none;
-    & > label { flex: 1; min-width: 0; }
   }
 `;
 
@@ -49,22 +55,59 @@ const Scan = styled.span`
   }
 `;
 
-const TroubleFilter = styled(Button)`
-  height: var(--header);
-  color: ${({ theme, $variant = "stone" }) => theme.light ? theme.color[$variant].text : theme.color.gold};
+const SearchBar = styled.div`
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+  @media (max-width: 840px) { grid-template-columns: minmax(0, 1fr); }
+`;
+
+const StateBar = styled.div`
+  ${wellSurface}
+  display: flex;
+`;
+
+const StateButton = styled.button`
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 9px;
+  min-height: 32px;
+  border: none;
+  background: none;
+  color: ${({ theme }) => theme.color.textDim};
+  ${focusRing}
+  &:hover { background: ${({ theme }) => theme.color.hover}; }
+  &[aria-pressed="true"] {
+    background: ${({ theme }) => theme.color.bamboo.face};
+    box-shadow: inset 2px 2px #ffffff4d, inset -2px -3px #0005;
+    color: ${({ theme }) => theme.color.bamboo.text};
+  }
+  @media (max-width: 600px) {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 0;
+    padding-inline: 0;
+    line-height: 18px;
+    font-size: 14px;
+  }
 `;
 
 const Columns = styled.div`
   display: grid;
   flex: 1;
+  min-height: 0;
   grid-template-columns: clamp(260px, 30%, 380px) minmax(0, 1fr);
   @media (max-width: 680px) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(110px, 28%) minmax(0, 1fr);
-    min-height: 270px;
+    &:has(ul > li:only-child) { grid-template-rows: auto minmax(0, 1fr); }
   }
   gap: var(--gap);
-  min-height: 0;
 `;
 
 const List = styled.ul`
@@ -158,7 +201,9 @@ const Version = styled.span`
 const Problem = styled.div<{ $tone: "red" | "gold" }>`
   padding: 8px 12px;
   border: 2px solid ${({ theme, $tone }) => theme.color[$tone]};
-  background: ${({ $tone }) => ($tone === "red" ? "rgba(179, 39, 29, 0.22)" : "rgba(200, 144, 28, 0.18)")};
+  background: ${({ theme, $tone }) => theme.light
+    ? ($tone === "red" ? "#ffefea" : "#fff5da")
+    : ($tone === "red" ? "rgba(179, 39, 29, 0.22)" : "rgba(200, 144, 28, 0.18)")};
   line-height: 22px;
 `;
 
@@ -204,6 +249,27 @@ const Tag = styled.code`
   background: rgba(255, 255, 255, 0.08);
   font-family: inherit;
   line-height: 20px;
+`;
+
+const CopyValue = styled.button`
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  min-height: 32px;
+  border: 2px solid ${({ theme }) => theme.color.fieldBorder};
+  background: ${({ theme }) => theme.color.field};
+  color: ${({ theme }) => theme.color.text};
+  text-align: left;
+  cursor: copy;
+  span { min-width: 0; overflow-wrap: anywhere; }
+  svg { color: ${({ theme }) => theme.color.textDim}; }
+  ${focusRing}
+  &:hover {
+    border-color: ${({ theme }) => theme.color.green};
+    color: ${({ theme }) => theme.color.green};
+  }
 `;
 
 const Faint = styled.span`
@@ -257,20 +323,37 @@ const Path = styled.code`
   overflow-wrap: anywhere;
 `;
 
-function TagList({ label, items }: { label: string; items: string[] }) {
+function CopyTag({ label, value }: { label: string; value: string }) {
+  const copy = async () => {
+    const ok = await copyText(value);
+    toastStore.push(ok
+      ? { kind: "success", title: `${label}已复制`, body: value, icon: "plugin" }
+      : { kind: "error", title: "复制失败", body: "请检查剪贴板权限。", icon: "warning" });
+  };
+  return (
+    <CopyValue type="button" title={`复制${label}：${value}`} aria-label={`复制${label}：${value}`} onClick={() => void copy()}>
+      <span>{value}</span><Glyph name="copy" />
+    </CopyValue>
+  );
+}
+
+function TagList({ label, items, copy = false }: { label: string; items: string[]; copy?: boolean }) {
   if (items.length === 0) return null;
   return (
     <>
       <dt>{label}</dt>
       <dd>
-        <Tags>{items.map((item) => <Tag key={item}>{item}</Tag>)}</Tags>
+        <Tags>{items.map(item => copy
+          ? <CopyTag key={item} label={label} value={item} />
+          : <Tag key={item}>{item}</Tag>)}</Tags>
       </dd>
     </>
   );
 }
 
-function PluginDetail({ plugin }: { plugin: PluginView }) {
+function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolean }) {
   const problemTone = plugin.state === "disabled" ? "red" : "gold";
+  const loaded = plugin.state === "enabled" || plugin.state === "disabled";
   return (
     <Detail>
       <DetailTitle>
@@ -289,7 +372,8 @@ function PluginDetail({ plugin }: { plugin: PluginView }) {
       )}
       {plugin.description && <p>{plugin.description}</p>}
       <Fields>
-        {plugin.id !== plugin.name && plugin.name && <><dt>ID</dt><dd>{plugin.id}</dd></>}
+        <dt>ID</dt><dd><CopyTag label="插件 ID" value={plugin.id} /></dd>
+        {loaded && <TagList label="命令" items={plugin.commands.map(commandText)} copy />}
         {plugin.abi && <><dt>ABI</dt><dd>{plugin.abi}</dd></>}
         {plugin.authors.length > 0 && <><dt>作者</dt><dd>{plugin.authors.join("、")}</dd></>}
         <dt>来源</dt>
@@ -300,15 +384,15 @@ function PluginDetail({ plugin }: { plugin: PluginView }) {
           <Path>{plugin.source.path}</Path>
         </dd>
         {plugin.datapack && <><dt>数据包</dt><dd>{plugin.datapack}</dd></>}
-        {(plugin.state === "enabled" || plugin.state === "disabled") && (
+        {loaded && (
           <>
-            <TagList label="命令" items={plugin.commands.map((command) => `/${command}`)} />
             <TagList label="权限节点" items={plugin.permissions} />
             <TagList label="消息通道" items={plugin.channels} />
           </>
         )}
       </Fields>
-      {(plugin.state === "enabled" || plugin.state === "disabled") && (
+      <Faint>{running ? "修改插件后需重启服务器。" : "当前仅扫描清单。启动后可查看已注册的命令、权限节点和消息通道。"}</Faint>
+      {loaded && (
         <Timing title="次数为实测值，耗时按每 32 次抽样一次估算">
           <thead>
             <tr><th>性能采样</th><th>次数</th><th>总耗时（估算）</th><th>平均耗时（估算）</th></tr>
@@ -351,7 +435,7 @@ export function PluginsPage() {
   const [attempt, setAttempt] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
   const [search, setSearch] = useState("");
-  const [onlyTroubled, setOnlyTroubled] = useState(false);
+  const [filter, setFilter] = useState<PluginFilter>("all");
 
   const refresh = () => {
     setView(null);
@@ -386,17 +470,19 @@ export function PluginsPage() {
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const plugins = view?.plugins ?? [];
-  const troubled = plugins.filter(isTroubled).length;
+  const filters = (view?.running ?? running) ? LIVE_FILTERS : SCAN_FILTERS;
+  const total = view?.plugins.length ?? 0;
   const query = search.trim().toLowerCase();
-  const visible = plugins.filter((plugin) =>
-    (!onlyTroubled || isTroubled(plugin)) &&
-    (!query || plugin.id.toLowerCase().includes(query) || plugin.name.toLowerCase().includes(query)),
+  const active = filters.includes(filter) ? filter : "all";
+  const { counts, visible } = useMemo(
+    () => pluginResults(view?.plugins ?? [], query, active),
+    [view, query, active],
   );
   useEffect(() => {
+    if (filter !== active) setFilter(active);
     listRef.current?.scrollTo({ top: 0 });
     setSelected(null);
-  }, [query, onlyTroubled]);
+  }, [query, filter, active]);
 
   const current = visible.find((plugin) => pluginKey(plugin) === selected) ?? visible[0];
   const canRestart = phase === "running" && view?.devRestart && !error;
@@ -406,7 +492,7 @@ export function PluginsPage() {
     try {
       if (await changePluginsDir(reset)) {
         setSearch("");
-        setOnlyTroubled(false);
+        setFilter("all");
         setSelected(null);
         refresh();
       }
@@ -450,8 +536,8 @@ export function PluginsPage() {
   return (
     <Page>
       <PanelHeader title="插件" icon="plugin">
-        {view && !error && plugins.length > 0 && (
-          <Count>{query || onlyTroubled ? `匹配 ${visible.length} / ${plugins.length} 个` : `共 ${plugins.length} 个`}</Count>
+        {view && !error && total > 0 && (
+          <Count>{query || active !== "all" ? `匹配 ${visible.length} / ${total} 个` : `共 ${total} 个`}</Count>
         )}
         {phase === "stopped" && !error && (
           <Button type="button" $size="small" disabled={!view} onClick={refresh}>重新扫描</Button>
@@ -485,7 +571,7 @@ export function PluginsPage() {
         </StateMessage>
       ) : !view ? (
         <StateMessage icon="clock" title="正在读取插件列表" hint="读取完成后将自动显示插件状态。" />
-      ) : plugins.length === 0 ? (
+      ) : total === 0 ? (
         <StateMessage
           icon="plugin"
           title={running ? "本次启动没有装载插件" : "插件目录为空"}
@@ -493,21 +579,27 @@ export function PluginsPage() {
         />
       ) : (
         <>
-          <Tools>
-            <SearchBox label="搜索插件" placeholder="搜索插件名或 ID" width={220} value={search} onChange={setSearch} />
-            {(troubled > 0 || onlyTroubled) && (
-              <TroubleFilter
-                type="button"
-                $size="small"
-                $variant={onlyTroubled ? "bamboo" : "stone"}
-                aria-pressed={onlyTroubled}
-                onClick={() => setOnlyTroubled(!onlyTroubled)}
-              >
-                仅异常（{troubled}）
-              </TroubleFilter>
-            )}
-            <Scan>{view.running ? "修改插件后需重启服务器。" : "仅扫描清单，启动时装载。"}</Scan>
-          </Tools>
+          <SearchBar>
+            <SearchBox
+              label="搜索插件"
+              placeholder={view.running ? "名称、ID、作者、版本、命令或权限" : "名称、ID、作者或版本"}
+              value={search}
+              onChange={setSearch}
+            />
+            <StateBar role="group" aria-label="按插件状态筛选">
+              {filters.map(state => (
+                <StateButton
+                  key={state}
+                  type="button"
+                  aria-pressed={state === active}
+                  title={state === "troubled" ? "只看已禁用或已跳过的插件" : FILTER_LABELS[state]}
+                  onClick={() => setFilter(active === state ? "all" : state)}
+                >
+                  {FILTER_LABELS[state]} <span>{counts[state]}</span>
+                </StateButton>
+              ))}
+            </StateBar>
+          </SearchBar>
           {current ? (
             <Columns>
               <List ref={listRef} aria-label="插件列表">
@@ -533,13 +625,13 @@ export function PluginsPage() {
                   );
                 })}
               </List>
-              <PluginDetail key={pluginKey(current)} plugin={current} />
+              <PluginDetail key={pluginKey(current)} plugin={current} running={view.running} />
             </Columns>
           ) : (
             <StateMessage icon="plugin" title="没有匹配的插件">
               <Button type="button" onClick={() => {
                 setSearch("");
-                setOnlyTroubled(false);
+                setFilter("all");
               }}>清除筛选</Button>
             </StateMessage>
           )}
