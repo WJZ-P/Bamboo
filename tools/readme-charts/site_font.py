@@ -3,7 +3,7 @@
 
     python3 tools/readme-charts/site_font.py
 
-扫 `site/` 下的 HTML、JS、CSS 收集用到的字，从 `glyphs.json.gz` 取点阵，把每个字的
+扫 `site/` 下的 HTML、JS、CSS、生成页面的模板及内置插件卡片，从 `glyphs.json.gz` 取点阵，把每个字的
 像素描成 TrueType 轮廓（一个像素 16 个单位，只有横竖边），写成
 `site/fonts/bamboo-pixel.woff2`，同时写出字表 `site/fonts/subset.txt` 并复制字体许可证。
 WOFF2 的 Brotli 压缩借用 Node 自带的 zlib；其余只用 Python 标准库。网页文字改了就重跑一次，
@@ -16,6 +16,7 @@ into TrueType outlines and packed as WOFF2 (Brotli via Node's built-in zlib).
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import struct
@@ -46,14 +47,25 @@ TIMESTAMP = 3_786_825_600  # 2024-01-01，从 1904-01-01 起算的秒数
 def site_text() -> str:
     """网页上可能显示出来的文字：HTML、JS、CSS 去掉注释后的全部内容。"""
     parts = []
-    for path in sorted(SITE.rglob("*")):
-        if path.suffix not in {".html", ".js", ".css"} or "gen" in path.relative_to(SITE).parts:
-            continue
+    pages = ROOT / "tools/pages"
+    sources = [path for path in SITE.rglob("*")
+               if path.suffix in {".html", ".js", ".css"} and "gen" not in path.relative_to(SITE).parts]
+    # Templates live outside site/. Include their UI labels, not the test
+    # fixtures or bundled JS dependencies copied into the generated site.
+    sources.extend(pages / name for name in (
+        "build.mjs", "catalog.mjs", "catalog-check.mjs", "api.mjs", "events.mjs", "layout.mjs",
+    ))
+    for path in sorted(sources):
         source = path.read_text(encoding="utf-8")
         source = re.sub(r"<!--.*?-->", "", source, flags=re.S)
         source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
         source = re.sub(r"(?m)^\s*//.*$", "", source)
         parts.append(source)
+    # Community submissions need no font rebuild; additional scripts fall back
+    # to the browser's other fonts, just like the full Markdown documents.
+    for entry in json.loads((ROOT / "plugins/catalog.json").read_text(encoding="utf-8")):
+        if entry["source"].startswith("plugins/"):
+            parts.append(json.dumps(entry, ensure_ascii=False))
     return "".join(parts)
 
 
@@ -404,7 +416,7 @@ def main() -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     (out / "bamboo-pixel.woff2").write_bytes(packed)
-    (out / "subset.txt").write_text("".join(chars) + "\n", encoding="utf-8")
+    (out / "subset.txt").write_bytes(("".join(chars) + "\n").encode("utf-8"))
     licenses = out / "licenses"
     licenses.mkdir(exist_ok=True)
     for path in sorted((HERE / "licenses").iterdir()):

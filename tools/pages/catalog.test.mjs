@@ -21,6 +21,33 @@ test("repository entries are valid and link to real sources", () => {
   }
 });
 
+test("only bundled cards point to successful native builds; the SDK is separate", () => {
+  const page = catalog([...entries, example]);
+  const base = "https://github.com/WJZ-P/Bamboo/actions/workflows/";
+  const builds = new URL(base + "native-plugins.yml?query=branch%3Amain+is%3Asuccess");
+  const sdk = new URL(base + "plugin-sdk.yml?query=branch%3Amain+is%3Asuccess");
+  assert.ok(page.includes(sdk.href));
+  assert.ok(page.includes("登录 GitHub"));
+  assert.ok(page.includes("Keep each plugin ZIP intact."));
+  for (const row of [...entries, example]) {
+    const card = page.split(`class="catalog-card panel" id="${row.id}"`)[1].split("</article>")[0];
+    const bundled = row.source.startsWith("plugins/");
+    assert.equal(card.includes(builds.href), bundled);
+    assert.equal(card.includes("bamboo-native-plugins-windows-linux-x86_64"), bundled);
+    assert.ok(!card.includes("download="));
+    if (bundled) assert.ok(card.includes(`<code>${row.id}.zip</code>`));
+  }
+  assert.ok(!catalog([example]).includes(builds.href));
+});
+
+test("filter and per-plugin sharing use stable IDs, not untrusted titles", () => {
+  const page = catalog([{ ...example, name: 'Test "><i>Plugin</i>' }]);
+  assert.ok(page.includes('data-share=""'));
+  assert.ok(page.includes('data-share="test_plugin"'));
+  assert.ok(page.includes('href="#test_plugin"'));
+  assert.ok(!page.includes("<i>Plugin</i>"));
+});
+
 test("metadata is mandatory, IDs and names are unique", () => {
   for (const key of Object.keys(example)) {
     const row = { ...example };

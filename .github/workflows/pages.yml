@@ -10,6 +10,8 @@ on:
       - "site/**"
       - "docs/**"
       - "tools/pages/**"
+      - "tools/readme-charts/site_font.py"
+      - "tools/readme-charts/test_charts.py"
       - "tools/bench-vs/README.md"
       - "tools/bench-vs/stress.py"
       - "tools/bench-vs/bench.py"
@@ -53,6 +55,9 @@ jobs:
 
       - name: Check bundled plugin versions and authors
         run: python3 tools/package-plugins.py --check
+
+      - name: Check chart output and pixel font coverage
+        run: python3 -B tools/readme-charts/test_charts.py
 
       - name: Build site and check links
         working-directory: tools/pages
