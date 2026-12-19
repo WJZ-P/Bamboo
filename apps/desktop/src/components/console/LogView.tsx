@@ -12,11 +12,11 @@ import {
 import styled, { useTheme } from "styled-components";
 
 import type { LogLevel, LogLine } from "../../api/bamboo";
-import { Glyph } from "../../art/Pix";
 import { formatClock } from "../../lib/format";
 import { appear } from "../../theme/mixins";
 import { theme } from "../../theme/theme";
-import { Button, Well } from "../ui";
+import { Well } from "../ui";
+import { protectLog } from "./logSelection";
 
 /**
  * 虚拟滚动的日志列表。
@@ -36,7 +36,6 @@ const OVERSCAN = 6;
 // 虚拟折行和视觉列宽须使用同一份参数。
 const WIDE = { time: 76, level: 56, padding: theme.layout.gap };
 const NARROW = { time: 58, level: 43, padding: 6 };
-const SCROLLBAR = 12;
 const FONT = `${theme.font.body} ${theme.font.family}`;
 const JOINER = "⁠";
 
@@ -171,7 +170,7 @@ const Level = styled.span`
 `;
 
 const Mark = styled.mark`
-  background: ${({ theme }) => theme.color.gold};
+  background: ${({ theme }) => theme.light ? "#ffe47d" : theme.color.gold};
   color: #1a1400;
 `;
 
@@ -186,13 +185,6 @@ const Empty = styled.div`
   color: ${({ theme }) => theme.color.textDim};
   text-align: center;
   ${appear}
-`;
-
-const Jump = styled(Button)`
-  ${appear}
-  position: absolute;
-  right: ${SCROLLBAR + 10}px;
-  bottom: 10px;
 `;
 
 const MESSAGE_COLOR: Partial<Record<LogLevel, string>> = { ERROR: "#ffc2bc", WARN: "#ffe4ad" };
@@ -271,28 +263,14 @@ interface LogViewProps {
   query: string;
   follow: boolean;
   onFollowChange: (follow: boolean) => void;
+  containsPrivateValue: (message: string) => boolean;
   empty: ReactNode;
-}
-
-/** 在按 id 升序的日志里找第一条 id 大于给定值的下标。 */
-function firstAfter(lines: LogLine[], id: number) {
-  let low = 0;
-  let high = lines.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (lines[middle].id > id) {
-      high = middle;
-    } else {
-      low = middle + 1;
-    }
-  }
-  return low;
 }
 
 // 同一窗口切回控制台时复用折行，淘汰的日志随对象回收。 / Reuse wrapping across page switches.
 const cachedRows = new WeakMap<LogLine, { width: number; rows: Rows }>();
 
-export function LogView({ lines, query, follow, onFollowChange, empty }: LogViewProps) {
+export function LogView({ lines, query, follow, onFollowChange, containsPrivateValue, empty }: LogViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -300,8 +278,6 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
   const [fontReady, setFontReady] = useState(() => document.fonts.check(FONT));
   const followRef = useRef(follow);
   followRef.current = follow;
-  /** 停止跟随那一刻最后一条日志的 id，用来数之后又来了多少条。 */
-  const [pausedAt, setPausedAt] = useState<number | null>(null);
 
   useEffect(() => {
     if (fontReady) return;
@@ -362,43 +338,16 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
     return { offsets: result, total: sum };
   }, [lines, messageWidth, fontReady]);
 
-  // 不跟随时，最前面的旧日志被挤掉了，要把滚动位置往回挪同样多，画面才不会自己跑。
-  const previous = useRef<{ lines: LogLine[]; offsets: Int32Array }>({ lines: [], offsets: new Int32Array(1) });
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current;
-    const before = previous.current;
-    previous.current = { lines, offsets };
-    if (!scroller) {
-      return;
-    }
-    if (followRef.current) {
-      scroller.scrollTop = scroller.scrollHeight;
-      return;
-    }
-    const first = lines[0];
-    if (first && before.lines.length > 0 && before.lines[0] !== first) {
-      const dropped = firstAfter(before.lines, first.id - 1);
-      if (dropped > 0 && before.lines[dropped] === first && dropped < before.offsets.length) {
-        scroller.scrollTop -= before.offsets[dropped] * ROW;
-        setScrollTop(scroller.scrollTop);
-      }
-    }
-  }, [lines, offsets, viewport.height]);
-
-  const lastId = lines.at(-1)?.id ?? 0;
-
-  // 拨杆暂停时没有滚动事件，需要记下当前窗口。 / The pause switch fires no scroll event.
+  // 暂停时父组件保留原始日志，实时缓存淘汰旧行也不会移走正在阅读的内容。
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
     if (follow) {
       scroller.scrollTop = scroller.scrollHeight;
-      setPausedAt(null);
     } else {
       setScrollTop(scroller.scrollTop);
-      setPausedAt(lastId);
     }
-  }, [follow]);
+  }, [follow, offsets, viewport.height]);
 
   const pause = useCallback(() => {
     if (followRef.current) {
@@ -413,8 +362,9 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
       return;
     }
     if (!followRef.current) setScrollTop(scroller.scrollTop);
-    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < ROW;
-    if (atBottom && !followRef.current) {
+    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 1;
+    // Filtering or resizing may clamp the offset. Resume only when scrolling down to the end.
+    if (atBottom && !followRef.current && scroller.scrollTop > scrollTop) {
       followRef.current = true;
       onFollowChange(true);
     } else if (!atBottom && followRef.current && total * ROW > scroller.clientHeight) {
@@ -429,13 +379,11 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
       return;
     }
     event.preventDefault();
-    event.clipboardData.setData(
-      "text/plain",
-      text
-        .replaceAll(`\n${JOINER}`, "")
-        .replaceAll(JOINER, "")
-        .replace(/[ \t]+$/gm, ""),
-    );
+    const selected = text
+      .replaceAll(`\n${JOINER}`, "")
+      .replaceAll(JOINER, "")
+      .replace(/[ \t]+$/gm, "");
+    event.clipboardData.setData("text/plain", protectLog(selected, containsPrivateValue));
   };
 
   // 跟随时先画出新尾行，避免大批量追加时等滚动事件才补画。 / Paint the tail before the scroll event.
@@ -478,7 +426,6 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
     }
   }
 
-  const unseen = pausedAt === null ? 0 : lines.length - firstAfter(lines, pausedAt);
   return (
     <Frame $columns={columns}>
       <Scroller
@@ -500,12 +447,6 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
         </Spacer>
       </Scroller>
       {lines.length === 0 && <Empty>{empty}</Empty>}
-      {!follow && total > 0 && (
-        <Jump type="button" $size="small" $variant="bamboo" onClick={() => onFollowChange(true)}>
-          <Glyph name="toBottom" />
-          {unseen > 0 ? `回到最新（新增 ${unseen > 999 ? "999+" : unseen} 条）` : "回到最新"}
-        </Jump>
-      )}
     </Frame>
   );
 }

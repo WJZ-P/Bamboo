@@ -4,6 +4,11 @@ export const isPanel = import.meta.env.PROD && !("__TAURI_INTERNALS__" in window
 let key = "";
 const events = new EventTarget();
 
+/** Check a log message before export without handing the panel credential to the UI. */
+export function containsPanelToken(message: string) {
+  return key.length > 0 && message.includes(key);
+}
+
 function post(path: string, body?: string) {
   return fetch(path, {
     method: "POST",

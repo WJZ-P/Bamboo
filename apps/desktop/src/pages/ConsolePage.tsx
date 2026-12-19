@@ -1,17 +1,20 @@
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import styled, { useTheme } from "styled-components";
 
-import type { LogLevel, MetricsSample } from "../api/bamboo";
+import type { LogLevel, LogLine, MetricsSample } from "../api/bamboo";
+import { containsPanelToken, isPanel } from "../api/panel";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { PixelChart, type Series } from "../components/console/charts";
 import { CommandBar } from "../components/console/CommandBar";
 import { LogView } from "../components/console/LogView";
+import { logReader, logText } from "../components/console/logSelection";
 import { Button, Panel, SearchBox, Split, Switch } from "../components/ui";
-import { formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
+import { copyText, formatBytes, formatPercent, formatSystemMemory, memoryScale } from "../lib/format";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
+import { toastStore } from "../state/toastStore";
 import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
 
 
@@ -26,7 +29,7 @@ interface FilterTier {
    * 只有服务端实际输出过这些级别之一时才显示这一档；不写就一直显示。
    * Shown only once the server has actually emitted one of these levels; always shown when absent.
    */
-  onlyWith?: LogLevel[];
+  onlyWith?: ("TRACE" | "DEBUG")[];
 }
 
 // 「仅 TRACE」「仅 DEBUG」和「信息及以上」三档只在服务端真的输出过 debug / trace 时才出现
@@ -277,14 +280,9 @@ const Toolbar = styled.div`
   margin-bottom: var(--gap);
   container-type: inline-size;
 
-  & > button[aria-label] {
-    width: var(--header);
-    height: var(--header);
-    padding: 0;
-  }
-  @media (max-width: 735px) {
-    flex-wrap: wrap;
-    & > button[aria-label] { height: var(--header); }
+  @media (max-width: 440px) {
+    gap: 5px;
+    & > button[role="switch"] { gap: 4px; font-size: 14px; }
   }
 `;
 
@@ -292,13 +290,20 @@ const Filters = styled.div`
   ${wellSurface}
   display: flex;
   flex: none;
+  @media (max-width: 735px) { display: none; }
+`;
+
+const CompactFilters = styled.select`
+  display: none;
   @media (max-width: 735px) {
-    display: grid;
-    width: 100%;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  @media (min-width: 640px) and (max-width: 735px) {
-    grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+    display: block;
+    width: 96px;
+    height: 36px;
+    font: inherit;
+    font-size: 14px;
+    color: ${({ theme }) => theme.color.text};
+    background: ${({ theme }) => theme.color.field};
+    border: 2px solid ${({ theme }) => theme.color.fieldBorder};
   }
 `;
 
@@ -340,65 +345,107 @@ const SearchSlot = styled.div`
   min-width: 0;
   max-width: 280px;
   margin-right: auto;
-`;
-
-const Count = styled.span`
-  flex: none;
-  min-width: 14ch;
-  color: ${({ theme }) => theme.color.textDim};
-  text-align: right;
-  white-space: nowrap;
-
-  @container (max-width: 900px) {
-    display: none;
+  @media (max-width: 440px) {
+    input:placeholder-shown { padding-right: 4px; text-overflow: ellipsis; }
   }
 `;
 
+const Actions = styled.div`
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  margin-bottom: var(--gap);
+  white-space: nowrap;
+  @media (max-width: 600px) {
+    gap: 4px;
+    button { padding-inline: 6px; font-size: 14px; }
+    button span { display: none; }
+  }
+`;
+
+const Count = styled.span`
+  color: ${({ theme }) => theme.color.textDim};
+  margin-right: auto;
+  white-space: normal;
+  @media (max-width: 440px) { font-size: 12px; line-height: 16px; }
+`;
+
+const Jump = styled(Button)`
+  background-image: none;
+  @media (max-width: 360px) {
+    svg { width: 12px; height: 12px; }
+  }
+`;
+
+function downloadLogs(text: string) {
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  link.href = url;
+  link.download = `bamboo-logs-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
+  try {
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+}
+
 function LogConsole() {
-  const { phase } = useServer();
+  const { phase, settings } = useServer();
   const { go } = useNav();
-  const lines = useSyncExternalStore(logStore.subscribe, logStore.getSnapshot);
   const [filter, setFilter] = useState<LevelFilter>("ALL");
   const [search, setSearch] = useState("");
-  const [followTail, setFollowTail] = useState(true);
+  const [paused, setPaused] = useState<LogLine[] | null>(null);
+  const followTail = paused === null;
   const query = search.trim().toLowerCase();
 
-  const visibleLines = useMemo(() => {
-    const levels = FILTERS.find(({ id }) => id === filter)?.levels;
-    if (!levels && query.length === 0) {
-      return lines;
-    }
-    return lines.filter(
-      (line) =>
-        (!levels || levels.includes(line.level)) &&
-        (query.length === 0 || line.message.toLowerCase().includes(query)),
-    );
-  }, [lines, filter, query]);
+  const getSelection = useMemo(
+    () => logReader(logStore.getSnapshot, FILTERS.find(item => item.id === filter)?.levels ?? null, query, paused),
+    [filter, query, paused],
+  );
+  const { lines, visible: visibleLines, trace, debug, unread } = useSyncExternalStore(logStore.subscribe, getSelection);
+  const setFollowTail = (follow: boolean) => setPaused(follow ? null : lines);
 
   // 正选着的那一档一直留着，免得日志滚走之后按钮自己消失。
   // The selected tier always stays, so its button does not vanish when the
   // lines scroll away.
-  const shownFilters = useMemo(() => {
-    const present = new Set<LogLevel>();
-    for (const line of lines) {
-      present.add(line.level);
-      if (present.has("TRACE") && present.has("DEBUG")) break;
-    }
-    return FILTERS.filter(
-      ({ id, onlyWith }) =>
-        id === filter || !onlyWith || onlyWith.some((level) => present.has(level)),
-    );
-  }, [lines, filter]);
+  const shownFilters = FILTERS.filter(({ id, onlyWith }) =>
+    id === filter || !onlyWith || onlyWith.some(level => level === "TRACE" ? trace : debug),
+  );
 
   const filtered = filter !== "ALL" || query.length > 0;
-  const reset = () => {
+  const resetFilters = () => {
     setSearch("");
     setFilter("ALL");
-    setFollowTail(true);
+  };
+  const containsPrivateValue = (text: string) =>
+    containsPanelToken(text) || (!!settings?.forwardingSecret && text.includes(settings.forwardingSecret));
+  const exportLogs = async (save: boolean) => {
+    try {
+      const text = logText(visibleLines, containsPrivateValue);
+      if (save) downloadLogs(text);
+      else if (!(await copyText(text))) throw new Error();
+      toastStore.push({
+        kind: "success",
+        title: `${save ? "开始下载" : "已复制"} ${visibleLines.length} 条日志`,
+        body: "分享前请检查玩家信息和聊天内容。",
+        icon: "scroll",
+      });
+    } catch {
+      toastStore.push({
+        kind: "error",
+        title: save ? "保存日志失败" : "复制日志失败",
+        body: save ? "请检查浏览器下载设置。" : "请检查剪贴板权限，或缩小筛选范围重试。",
+        icon: "warning",
+      });
+    }
   };
   return (
     <LogPanel>
       <Toolbar>
+        <CompactFilters aria-label="日志级别" value={filter} onChange={event => setFilter(event.target.value as LevelFilter)}>
+          {shownFilters.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </CompactFilters>
         <Filters role="group" aria-label="日志级别">
           {shownFilters.map(({ id, label }) => (
             <Filter key={id} type="button" aria-pressed={id === filter} onClick={() => setFilter(id)}>
@@ -409,32 +456,56 @@ function LogConsole() {
         <SearchSlot>
           <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
         </SearchSlot>
-        <Count>{filtered ? `${visibleLines.length} / ${lines.length} 行` : `${lines.length} 行`}</Count>
-        <Switch checked={followTail} label="跟随最新" onChange={setFollowTail} />
+        <Switch checked={followTail} label={followTail ? "跟随最新" : "已暂停"} aria-label="跟随最新" onChange={setFollowTail} />
+      </Toolbar>
+      <Actions>
+        <Count title={filtered ? "命中条数 / 当前日志条数" : "当前日志条数"}>
+          {filtered ? `${visibleLines.length} / ${lines.length} 条` : `${lines.length} 条`}
+        </Count>
+        {!followTail && (
+          <Jump type="button" $size="small" $variant="bamboo" title="回到最新并恢复跟随"
+            aria-label={`回到最新，${unread} 条未读`} onClick={() => setFollowTail(true)}>
+            <Glyph name="toBottom" />
+            {unread > 0 ? `未读 ${unread > 9999 ? "9999+" : unread}` : "回到最新"}
+          </Jump>
+        )}
+        <Button type="button" $size="small" aria-label="复制筛选日志" title="复制所有匹配的日志，含未滚动到的内容"
+          disabled={!visibleLines.length} onClick={() => void exportLogs(false)}>
+          <Glyph name="copy" /><span>复制日志</span>
+        </Button>
+        {isPanel && (
+          <Button type="button" $size="small" aria-label="保存筛选日志为 TXT" title="将所有匹配的日志保存为 TXT"
+            disabled={!visibleLines.length} onClick={() => void exportLogs(true)}>
+            <Glyph name="save" /><span>保存 TXT</span>
+          </Button>
+        )}
         <Button
           type="button"
           $square
+          $size="small"
           aria-label="清空日志"
           title="只清空界面，保留磁盘日志"
           disabled={!lines.length}
           onClick={() => {
             logStore.clear();
-            reset();
+            resetFilters();
+            setFollowTail(true);
           }}
         >
           <Glyph name="trash" />
         </Button>
-      </Toolbar>
+      </Actions>
       <LogView
         lines={visibleLines}
         query={query}
         follow={followTail}
         onFollowChange={setFollowTail}
+        containsPrivateValue={containsPrivateValue}
         empty={
           filtered ? (
             <>
               没有匹配的日志
-              <Button type="button" $size="small" onClick={reset}>清除筛选</Button>
+              <Button type="button" $size="small" onClick={resetFilters}>清除筛选</Button>
             </>
           ) : phase === "stopped" ? (
             <>
