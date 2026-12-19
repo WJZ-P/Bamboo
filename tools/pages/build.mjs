@@ -54,6 +54,7 @@ function documents(dir) {
 documents("docs");
 pages.set("tools/bench-vs/README.md", "docs/bench-vs.html");
 pages.set("tools/linux/README.md", "docs/linux.html");
+pages.set("tools/windows/README.md", "docs/windows.html");
 pages.set("plugins/README.md", "docs/plugin-catalog.html");
 const entries = JSON.parse(read("plugins/catalog.json"));
 const catalogBody = catalog(entries);

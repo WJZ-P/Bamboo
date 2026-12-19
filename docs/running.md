@@ -4,6 +4,8 @@
 
 ## 运行
 
+有免安装包时不需要编译：先看 [Windows x86_64 使用指南](../tools/windows/README.md) 或 [Linux x86_64 安装说明](../tools/linux/README.md)。
+
 命令行版在仓库根目录运行，日常开发用 `cargo run --release --bin bamboo`。只构建正式发行版用
 `cargo dist-server`，等价于 `cargo build --profile dist -p mc-bamboo --bin bamboo`。
 产物为 `target/dist/bamboo`，Windows 上为 `target/dist/bamboo.exe`。

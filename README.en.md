@@ -168,6 +168,8 @@ how it differs from Folia: [folia.md](docs/folia.md); crate layout: [architectur
 
 Switch themes from the title bar. [Light mode](assets/readme/app-light.webp) · [Web panel for headless Linux hosts](docs/running.md#web-panel)
 
+[Windows x86_64 portable guide](tools/windows/README.md) · [Manual Windows ZIP build](https://github.com/WJZ-P/Bamboo/actions/workflows/windows.yml). The archive includes the desktop, web and CLI programs. Choose one to run your server.
+
 Start the server with `bamboo-panel` to manage its lifecycle, logs, players, plugins and settings through an SSH tunnel in your browser. [Linux x86_64 installation and packaging](tools/linux/README.md) · [Linux builds](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
 <img src="assets/readme/app-overview.webp" alt="Desktop console overview: a pixel-art block world, start and stop, players online, uptime, CPU and memory" width="100%" />

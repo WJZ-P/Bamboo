@@ -16,6 +16,7 @@ on:
       - "tools/bench-vs/stress.py"
       - "tools/bench-vs/bench.py"
       - "tools/linux/README.md"
+      - "tools/windows/README.md"
       - "plugins/catalog.json"
       - "plugins/README.md"
       - "plugins/*/plugin.toml"

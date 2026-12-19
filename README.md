@@ -168,6 +168,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 标题栏可切换深浅配色。[查看浅色模式](assets/readme/app-light.webp) · [Linux 无桌面服务器的 Web 面板](docs/running.md#web-panel)
 
+[Windows x86_64 免安装版指南](tools/windows/README.md) · [手动构建 Windows ZIP](https://github.com/WJZ-P/Bamboo/actions/workflows/windows.yml)。解压后可选桌面控制台、Web 面板或命令行，三个入口任选一个开服。
+
 用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
 桌面版默认从 Bamboo 可执行文件旁的 `plugins/` 加载插件。停服后，在「插件」页点「选择目录」
