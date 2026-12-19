@@ -18,8 +18,8 @@ fn example() -> Claim {
 #[test]
 fn inclusive_three_dimensional_claims_and_dimension_names_survive_reload() {
     let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    let store = Store::open(dir.path(), Limits::default()).unwrap();
+    assert!(Store::open(dir.path(), Limits::default()).is_err());
     let c = example();
     assert_eq!(bounds([1, -1, -2], [-2, 3, 1]), (c.min, c.max));
     assert!(c.contains(c.dimension, c.min));
@@ -58,7 +58,7 @@ fn inclusive_three_dimensional_claims_and_dimension_names_survive_reload() {
             .unwrap()
             .contains("minecraft:the_nether")
     );
-    let restored = Store::open(dir.path()).unwrap();
+    let restored = Store::open(dir.path(), Limits::default()).unwrap();
     assert_eq!(restored.read(|list| list.len()), 3);
     assert!(
         restored
@@ -71,7 +71,12 @@ fn inclusive_three_dimensional_claims_and_dimension_names_survive_reload() {
     );
     restored.remove(&c).unwrap().unwrap();
     drop(restored);
-    assert_eq!(Store::open(dir.path()).unwrap().read(|list| list.len()), 2);
+    assert_eq!(
+        Store::open(dir.path(), Limits::default())
+            .unwrap()
+            .read(|list| list.len()),
+        2
+    );
 }
 
 #[test]
@@ -79,10 +84,10 @@ fn corrupt_data_and_failed_replacements_do_not_reset_the_registry() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("lands.json");
     fs::write(&file, "{").unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(Store::open(dir.path(), Limits::default()).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "{");
     fs::remove_file(&file).unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), Limits::default()).unwrap();
     fs::create_dir(&file).unwrap();
     assert!(store.create(example()).is_err());
     assert_eq!(store.read(|list| list.len()), 0);
@@ -91,7 +96,7 @@ fn corrupt_data_and_failed_replacements_do_not_reset_the_registry() {
 #[test]
 fn competing_creates_can_only_claim_once() {
     let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), Limits::default()).unwrap();
     std::thread::scope(|scope| {
         let jobs: Vec<_> = (0..8)
             .map(|_| scope.spawn(|| store.create(example()).unwrap()))
@@ -105,13 +110,18 @@ fn competing_creates_can_only_claim_once() {
         );
     });
     drop(store);
-    assert_eq!(Store::open(dir.path()).unwrap().read(|list| list.len()), 1);
+    assert_eq!(
+        Store::open(dir.path(), Limits::default())
+            .unwrap()
+            .read(|list| list.len()),
+        1
+    );
 }
 
 #[test]
 fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
     let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let store = Store::open(dir.path(), Limits::default()).unwrap();
     let c = example();
     store.create(c.clone()).unwrap().unwrap();
     let grant = |n| {
@@ -153,7 +163,7 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
             .is_err()
     );
     drop(store);
-    let restored = Store::open(dir.path()).unwrap();
+    let restored = Store::open(dir.path(), Limits::default()).unwrap();
     restored.read(|claims| {
         assert_eq!(claims[0].trusted.len(), 16);
         assert!((0..16).all(|n| claims[0].allows([1, n])));
@@ -168,12 +178,12 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
         .unwrap()
         .unwrap();
     drop(restored);
-    Store::open(dir.path())
+    Store::open(dir.path(), Limits::default())
         .unwrap()
         .read(|claims| assert!(!claims[0].allows([1, 0])));
 }
 
-// The harness starts players with an empty inventory. Supply a stone for right clicks
+// The harness starts players with an empty inventory. Supply items for right clicks
 // through a separate test-only plugin, without adding a backdoor to the shipped command.
 mod kit {
     use super::*;
@@ -189,13 +199,22 @@ mod kit {
         fn on_disable(&self) -> Status {
             Status::OK
         }
-        fn on_command(&self, p: abi::Handle, _: &str, _: u64) -> Result<(), Status> {
-            let id = self.0.registry_id(abi::REGISTRY_ITEM, "minecraft:stone")?;
-            self.0.set_inventory_slot(p, 0, abi::Item { id, count: 3 })
+        fn on_command(&self, p: abi::Handle, args: &str, _: u64) -> Result<(), Status> {
+            let (name, count) = match args.trim() {
+                "water" => ("minecraft:water_bucket", 1),
+                "empty" => ("minecraft:bucket", 1),
+                "snow" => ("minecraft:powder_snow_bucket", 1),
+                _ => ("minecraft:stone", 3),
+            };
+            let id = self.0.registry_id(abi::REGISTRY_ITEM, name)?;
+            self.0.set_inventory_slot(p, 0, abi::Item { id, count })
         }
     }
     export_plugin!(Kit, static_when = test);
 }
+
+// One static descriptor can only be registered by one test world at a time.
+static WORLD_LOCK: Mutex<()> = Mutex::new(());
 
 fn world(dir: &Path) -> World {
     let mut builder = World::builder();
@@ -220,6 +239,7 @@ fn command(w: &mut World, p: Player, cmd: &str, reply: &str) {
 
 #[test]
 fn real_commands_block_strangers_and_require_owner_confirmation() {
+    let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let manifest: toml::Table = toml::from_str(include_str!("../plugin.toml")).unwrap();
     assert_eq!(manifest["id"].as_str(), Some("bamboo_lands"));
     assert_eq!(
@@ -327,4 +347,243 @@ fn real_commands_block_strangers_and_require_owner_confirmation() {
     command(&mut w, renamed, "/res remove 小屋", "30 秒");
     command(&mut w, renamed, "/res confirm", "已删除领地");
     command(&mut w, renamed, "/res list", "还没有领地");
+}
+
+#[test]
+fn players_can_only_use_buckets_in_their_own_or_trusted_claims() {
+    let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir().unwrap();
+    let mut w = world(dir.path());
+    let owner = w.join("Owner").unwrap();
+    let guest = w.join("Visitor").unwrap();
+    let friend = w.join("Friend").unwrap();
+    command(&mut w, owner, "/res pos1", "已选第 1 点");
+    assert!(w.move_player(owner, [10.5, -60.0, 8.5], true));
+    w.tick(2);
+    command(&mut w, owner, "/res pos2", "已选第 2 点");
+    command(&mut w, owner, "/res create Base", "已创建领地");
+    command(&mut w, owner, "/res trust Base Friend", "已授权");
+    let pos = [9, -61, 8];
+    assert!(w.set_block(pos, "minecraft:cauldron"));
+    for (p, item, event, cancel, result) in [
+        (
+            guest,
+            "water",
+            abi::BUCKET_EMPTY,
+            true,
+            "minecraft:cauldron",
+        ),
+        (
+            owner,
+            "water",
+            abi::BUCKET_EMPTY,
+            false,
+            "minecraft:water_cauldron",
+        ),
+        (
+            guest,
+            "empty",
+            abi::BUCKET_FILL,
+            true,
+            "minecraft:water_cauldron",
+        ),
+        (
+            friend,
+            "empty",
+            abi::BUCKET_FILL,
+            false,
+            "minecraft:cauldron",
+        ),
+    ] {
+        assert!(w.command(p, &format!("kit {item}")));
+        w.tick(2);
+        let before = w.inventory_slot(p, 0).unwrap();
+        w.take_events();
+        assert!(w.click_block(p, pos, Face::Up, Click::Right));
+        w.tick(2);
+        let events = w.take_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == event && e.cancelled == cancel),
+            "{item} {p:?}: {events:?}"
+        );
+        assert_eq!(w.block(pos).unwrap().name, result);
+        if cancel {
+            assert_eq!(w.inventory_slot(p, 0), Some(before));
+        }
+    }
+    // The floor belongs to Base, but the cell above it does not.
+    assert!(w.set_block(pos, "minecraft:stone"));
+    assert!(w.command(guest, "kit snow"));
+    w.tick(2);
+    assert!(w.click_block(guest, pos, Face::Up, Click::Right));
+    w.tick(2);
+    assert_eq!(w.block([9, -60, 8]).unwrap().name, "minecraft:powder_snow");
+    assert!(
+        w.take_events()
+            .iter()
+            .any(|e| e.kind == abi::BUCKET_EMPTY && !e.cancelled)
+    );
+}
+
+#[test]
+fn sign_text_checks_both_sides_at_the_actual_position_and_dimension() {
+    let mut claim = example();
+    claim.trusted.push(Builder {
+        uuid: [0, 2],
+        name: "Builder".into(),
+    });
+    let claims = [claim];
+    let pos = abi::BlockPos { x: 0, y: 3, z: 0 };
+    for side in [0, 1] {
+        for dimension in [0, 1, 2] {
+            let data = EventData::SignEdit(dimension, pos, side, ["line", "", "", ""]);
+            let (dim, point) = protected_cell(&data).unwrap();
+            assert_eq!(denied(&claims, dim, point, Some([0, 3])), dimension == 0);
+            assert!(!denied(&claims, dim, point, Some([0, 1])));
+            assert!(!denied(&claims, dim, point, Some([0, 2])));
+        }
+    }
+    let adjacent = EventData::SignEdit(0, abi::BlockPos { y: 4, ..pos }, 0, ["", "", "", ""]);
+    let (dim, point) = protected_cell(&adjacent).unwrap();
+    assert!(!denied(&claims, dim, point, Some([0, 3])));
+    assert!(protected_cell(&EventData::ContainerOpen(abi::ContainerOpen::default())).is_none());
+}
+
+#[test]
+fn configuration_round_trip_and_invalid_policy_do_not_rewrite_files() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    assert_eq!(Limits::load(dir.path()).unwrap(), Limits::default());
+    assert!(path.is_file());
+    fs::write(&path, "max_width = 9").unwrap();
+    assert_eq!(
+        Limits::load(dir.path()).unwrap(),
+        Limits {
+            max_width: 9,
+            ..Default::default()
+        }
+    );
+    for invalid in [
+        "max_width=0",
+        "max_depth=-1",
+        "max_height=1025",
+        "max_claims=4097",
+        "max_claims_per_player=129",
+        "unknown=3",
+        "max_claims = 'bad'",
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert!(Limits::load(dir.path()).is_err(), "{invalid}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn only_new_claims_obey_count_and_axis_limits() {
+    let dir = tempdir().unwrap();
+    let limits = Limits {
+        max_width: 4,
+        max_height: 5,
+        max_depth: 4,
+        max_claims_per_player: 1,
+        max_claims: 2,
+    };
+    let store = Store::open(dir.path(), limits).unwrap();
+    for axis in 0..3 {
+        let mut claim = example();
+        claim.max[axis] += 1;
+        assert!(
+            store
+                .create(claim)
+                .unwrap()
+                .unwrap_err()
+                .contains("尺寸上限")
+        );
+    }
+    store.create(example()).unwrap().unwrap();
+    let mut second = Claim {
+        dimension: Dimension::End,
+        ..example()
+    };
+    assert!(
+        store
+            .create(second.clone())
+            .unwrap()
+            .unwrap_err()
+            .contains("你的领地数量")
+    );
+    second.owner = [0, 2];
+    store.create(second).unwrap().unwrap();
+    let third = Claim {
+        dimension: Dimension::Nether,
+        owner: [0, 3],
+        ..example()
+    };
+    assert!(
+        store
+            .create(third)
+            .unwrap()
+            .unwrap_err()
+            .contains("本服领地数量")
+    );
+}
+
+#[test]
+fn stricter_and_invalid_configuration_preserve_all_historical_claims() {
+    let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "max_width=200").unwrap();
+    let store = Store::open(dir.path(), Limits::load(dir.path()).unwrap()).unwrap();
+    let old = Claim {
+        min: [9, -61, 8],
+        max: [208, -61, 8],
+        ..example()
+    };
+    store.create(old.clone()).unwrap().unwrap();
+    store
+        .create(Claim {
+            dimension: Dimension::End,
+            ..old
+        })
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let snapshot = dir.path().join("lands.json");
+    let saved = fs::read(&snapshot).unwrap();
+    for config in [
+        "max_width=1\nmax_claims=1\nmax_claims_per_player=1",
+        "max_width=0",
+    ] {
+        fs::write(&path, config).unwrap();
+        let mut w = world(dir.path());
+        w.join("Owner").unwrap();
+        let visitor = w.join("Visitor").unwrap();
+        command(&mut w, visitor, "/res info house", "领主 A");
+        command(
+            &mut w,
+            visitor,
+            "/res",
+            if config.ends_with('0') {
+                "全服 1024 块"
+            } else {
+                "全服 1 块"
+            },
+        );
+        let target = [9, -61, 8];
+        assert!(w.set_block(target, "minecraft:stone"));
+        assert!(w.click_block(visitor, target, Face::Up, Click::Left));
+        w.tick(2);
+        assert_eq!(w.block(target).unwrap().name, "minecraft:stone");
+        assert!(
+            w.take_events()
+                .iter()
+                .any(|e| e.kind == abi::BLOCK_BREAK && e.cancelled)
+        );
+        drop(w);
+        assert_eq!(fs::read(&snapshot).unwrap(), saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    }
 }

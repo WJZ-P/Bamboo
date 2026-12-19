@@ -6,6 +6,7 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
+use crate::config::Limits;
 use bamboo_plugin::abi;
 use tempfile::NamedTempFile;
 
@@ -106,7 +107,7 @@ impl Claim {
             && (0..3).all(|i| self.min[i] <= other.max[i] && self.max[i] >= other.min[i])
     }
 
-    fn validate(&self, existing: &[Claim]) -> Result<(), &'static str> {
+    fn validate(&self, existing: &[Claim], limits: Limits) -> Result<(), &'static str> {
         for (i, builder) in self.trusted.iter().enumerate() {
             self.check_trust(builder, &self.trusted[..i])?;
         }
@@ -119,16 +120,18 @@ impl Claim {
         {
             return Err("名字限 1–24 个字母、汉字、数字、下划线或短横线。");
         }
-        if (0..3).any(|i| {
-            self.min[i] > self.max[i] || self.min[i].abs_diff(self.max[i]) >= [128, 512, 128][i]
-        }) {
-            return Err("选区过大或无效，长和宽最多 128 格，高最多 512 格。");
+        let sides = [limits.max_width, limits.max_height, limits.max_depth];
+        if (0..3)
+            .any(|i| self.min[i] > self.max[i] || self.min[i].abs_diff(self.max[i]) >= sides[i])
+        {
+            return Err("选区过大或无效，输入 /res 查看本服尺寸上限。");
         }
-        if existing.len() >= 1024 {
+        if existing.len() >= limits.max_claims {
             return Err("本服领地数量已达上限。");
         }
-        if existing.iter().filter(|c| c.owner == self.owner).count() >= 8 {
-            return Err("每人最多创建 8 块领地。");
+        if existing.iter().filter(|c| c.owner == self.owner).count() >= limits.max_claims_per_player
+        {
+            return Err("你的领地数量已达上限，输入 /res list 查看已有领地。");
         }
         if existing
             .iter()
@@ -151,6 +154,7 @@ struct Save {
 }
 
 pub struct Store {
+    pub limits: Limits,
     path: PathBuf,
     _lock: File,
     writer: Mutex<()>,
@@ -159,7 +163,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path, limits: Limits) -> io::Result<Self> {
         let lock = File::options()
             .read(true)
             .write(true)
@@ -176,7 +180,7 @@ impl Store {
                 }
                 for (i, claim) in data.claims.iter().enumerate() {
                     claim
-                        .validate(&data.claims[..i])
+                        .validate(&data.claims[..i], Limits::MAX)
                         .map_err(io::Error::other)?;
                 }
                 data.claims
@@ -185,6 +189,7 @@ impl Store {
             Err(e) => return Err(e),
         };
         Ok(Self {
+            limits,
             path,
             _lock: lock,
             writer: Mutex::new(()),
@@ -221,7 +226,7 @@ impl Store {
 
     pub fn create(&self, claim: Claim) -> io::Result<Result<(), &'static str>> {
         self.change(move |claims| {
-            claim.validate(claims)?;
+            claim.validate(claims, self.limits)?;
             claims.push(claim);
             Ok(())
         })

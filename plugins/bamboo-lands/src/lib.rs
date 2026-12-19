@@ -1,8 +1,10 @@
 //! Bamboo Lands: player-owned cuboids and direct block protection.
 
+mod config;
 mod store;
 
 use bamboo_plugin::{Api, Event, EventData, Logger, Plugin, Registrar, Status, abi, export_plugin};
+use config::Limits;
 use std::{
     collections::HashMap,
     sync::Mutex,
@@ -45,6 +47,26 @@ fn bounds(a: Point, b: Point) -> (Point, Point) {
         std::array::from_fn(|i| a[i].min(b[i])),
         std::array::from_fn(|i| a[i].max(b[i])),
     )
+}
+
+// Always use the host's final cell, never the clicked neighbour or the player's position.
+fn protected_cell(data: &EventData<'_>) -> Option<(Dimension, Point)> {
+    let (dim, pos) = match data {
+        EventData::Break(dim, pos, _)
+        | EventData::Place(dim, pos, _, _)
+        | EventData::SignEdit(dim, pos, _, _) => (*dim, *pos),
+        EventData::BucketFill(e) => (e.dimension, e.pos),
+        EventData::BucketEmpty(e) => (e.dimension, e.pos),
+        _ => return None,
+    };
+    Some((Dimension::from_handle(dim)?, [pos.x, pos.y, pos.z]))
+}
+
+fn denied(claims: &[Claim], dim: Dimension, point: Point, actor: Option<PlayerUuid>) -> bool {
+    claims
+        .iter()
+        .find(|c| c.contains(dim, point))
+        .is_some_and(|c| !actor.is_some_and(|id| c.allows(id)))
 }
 
 impl Lands {
@@ -114,7 +136,7 @@ impl Lands {
                         || "没有找到领地。".into(),
                         |c| {
                             let mut info = format!(
-                                "{} · {} · 领主 {} · {:?} 至 {:?} · 仅限制直接放置和破坏方块",
+                                "{} · {} · 领主 {} · {:?} 至 {:?} · 保护放置、挖掘、用桶和告示牌文字",
                                 c.name,
                                 dim.label(),
                                 c.owner_name,
@@ -153,7 +175,7 @@ impl Lands {
                     }
                     (
                         Membership::Trust(builder.clone()),
-                        format!("已授权 {} 在 {name} 放置和破坏方块。", builder.name),
+                        format!("已授权 {} 在 {name} 建造、用桶和修改告示牌文字。", builder.name),
                     )
                 } else {
                     (
@@ -218,7 +240,7 @@ impl Lands {
                     Err(e) => self.write_error(e),
                 }
             }
-            _ => HELP.into(),
+            _ => format!("{HELP}\n{}", self.store.limits.summary()),
         }
     }
 
@@ -231,14 +253,27 @@ impl Lands {
 impl Plugin for Lands {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         let log = reg.logger();
-        let store = Store::open(reg.plugin_dir()).map_err(|e| {
+        let limits = Limits::load(reg.plugin_dir()).unwrap_or_else(|e| {
+            log.log(
+                abi::LOG_ERROR,
+                &format!("bamboo_lands/config.toml 读取失败：{e}。本次采用默认新建上限，旧领地继续受保护。"),
+            );
+            Limits::default()
+        });
+        let store = Store::open(reg.plugin_dir(), limits).map_err(|e| {
             log.log(abi::LOG_ERROR, &format!("无法打开领地数据：{e}"));
             Status::INVALID
         })?;
         reg.command("res", 0, 0)?;
         reg.event(abi::PLAYER_JOIN, abi::NORMAL, false, 0)?;
         reg.event(abi::PLAYER_QUIT, abi::NORMAL, false, 0)?;
-        for kind in [abi::BLOCK_BREAK, abi::BLOCK_PLACE] {
+        for kind in [
+            abi::BLOCK_BREAK,
+            abi::BLOCK_PLACE,
+            abi::BUCKET_FILL,
+            abi::BUCKET_EMPTY,
+            abi::SIGN_EDIT,
+        ] {
             reg.event(kind, abi::HIGHEST, true, 0)?;
         }
         Ok(Self {
@@ -268,7 +303,7 @@ impl Plugin for Lands {
     }
 
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
-        let (dim, pos) = match event.data {
+        match event.data {
             EventData::Join => {
                 if let (Ok(p), Ok(name)) = (
                     self.api.player(event.player),
@@ -289,26 +324,19 @@ impl Plugin for Lands {
                 self.selections.lock().unwrap().remove(&event.player);
                 return Ok(());
             }
-            EventData::Break(dim, pos, _) | EventData::Place(dim, pos, _, _) => (dim, pos),
-            _ => return Ok(()),
-        };
-        let Some(dim) = Dimension::from_handle(dim) else {
+            _ => {}
+        }
+        let Some((dim, point)) = protected_cell(&event.data) else {
             return Ok(());
         };
         let actor = self.api.player(event.player).ok().map(uuid);
-        let denied = self.store.read(|claims| {
-            claims
-                .iter()
-                .find(|c| c.contains(dim, [pos.x, pos.y, pos.z]))
-                .is_some_and(|c| !actor.is_some_and(|id| c.allows(id)))
-        });
-        if denied {
+        if self.store.read(|claims| denied(claims, dim, point, actor)) {
             event.set_cancelled(true);
             // The SDK copies the cancellation bit back only if this callback succeeds.
             if event.player != 0 {
                 let _ = self.api.message(
                     event.player,
-                    "这是其他玩家的领地，不能在这里放置或破坏方块。",
+                    "这里是其他玩家的领地，请先向领主申请建造权限。",
                 );
             }
         }

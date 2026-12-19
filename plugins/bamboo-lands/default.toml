@@ -1,0 +1,9 @@
+# 新建领地的数量上限。降低上限不会删除旧领地。修改后重启服务端。
+# New claims only. Lower limits do not remove old claims. Restart after editing.
+max_claims = 1024            # 1–4096
+max_claims_per_player = 8    # 1–128
+
+# 两端都计入格数。 / Inclusive lengths in blocks.
+max_width = 128             # X: 1–4096
+max_height = 512            # Y: 1–1024
+max_depth = 128             # Z: 1–4096

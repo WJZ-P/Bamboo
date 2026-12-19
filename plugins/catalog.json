@@ -3,14 +3,14 @@
     "id": "bamboo_lands",
     "name": "Bamboo Lands",
     "author": "Bamboo Contributors",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "abi": "1.3",
     "runtime": "native",
     "language": "Rust",
     "category": "protection",
     "description": {
-      "zh": "站在两个对角点，用 /res 圈地，再给朋友开建造权限。未获授权的玩家不能直接放置或破坏领地内的方块。容器和环境伤害不在保护范围内。",
-      "en": "Mark opposite corners, claim your plot and invite friends to build. Other players can’t place or break blocks there directly. Containers and environmental damage aren’t covered."
+      "zh": "用 /res 圈地，和朋友一起建造。限制陌生玩家直接放置、挖掘、用桶和修改告示牌文字。服主可调整数量与尺寸上限。容器和环境伤害不在保护范围内。",
+      "en": "Claim land with /res and invite friends to build. Restrict direct block placement, breaking, bucket use and sign text edits. Claim sizes and counts are configurable. Containers and environmental damage aren’t covered."
     },
     "commands": ["/res pos1", "/res pos2", "/res create <name>", "/res info [name]", "/res list", "/res trust <name> <player>", "/res untrust <name> <player>", "/res remove <name>", "/res confirm"],
     "source": "plugins/bamboo-lands"

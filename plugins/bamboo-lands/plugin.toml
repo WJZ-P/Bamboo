@@ -1,6 +1,6 @@
 id = "bamboo_lands"
 name = "Bamboo Lands"
-version = "0.1.0"
+version = "0.2.0"
 abi = 1
 authors = ["Bamboo Contributors"]
-description = "用 /res 划分领地，授权好友共同建造，限制陌生玩家在选区内放置和破坏方块。"
+description = "用 /res 划分领地，授权朋友建造、用桶和修改告示牌。服主可以设置领地数量和尺寸上限。"
