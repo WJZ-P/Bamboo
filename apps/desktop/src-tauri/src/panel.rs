@@ -153,6 +153,8 @@ enum Command {
     RecentLogs,
     RecentMetrics,
     ListPlugins,
+    ListBackups,
+    CreateBackup,
     LoadSettings,
     DefaultSettings,
     StartServer { settings: Box<ServerSettings> },
@@ -171,15 +173,26 @@ async fn run(panel: Arc<Panel>, cmd: Command) -> Result<Value, String> {
         RecentLogs => return Ok(json!(panel.logs.recent())),
         RecentMetrics => return Ok(json!(panel.metrics.recent())),
         ListPlugins => return Ok(json!(server.plugins(host).await?)),
+        ListBackups => return Ok(json!(server.list_backups(host).await?)),
         DefaultSettings => return Ok(json!(settings::defaults(host)?)),
         _ => {}
     }
-    let _guard = panel.action.lock().await;
+    // Never queue another backup or start behind a long-running archive:
+    // the requesting browser may be gone by the time the first job finishes.
+    let _guard = if matches!(cmd, CreateBackup | StartServer { .. }) {
+        panel
+            .action
+            .try_lock()
+            .map_err(|_| "面板正在处理其他操作，请稍后重试。")?
+    } else {
+        panel.action.lock().await
+    };
     if *panel.closing.borrow() {
         return Err("面板正在退出".into());
     }
     match cmd {
         LoadSettings => return Ok(json!(settings::load(host)?)),
+        CreateBackup => return Ok(json!(server.create_backup(host).await?)),
         StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
         StopServer => return Ok(json!(server.stop(host).await)),
         SendCommand { command } => server.send_command(&command).await?,

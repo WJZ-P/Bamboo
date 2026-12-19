@@ -6,6 +6,7 @@
 //! 这里只有网络：accept、握手、登录、配置、连接任务和出站队列。
 //! 游戏逻辑在世界线程上，见 `mc-bamboo-game`。
 
+pub mod backup;
 mod code_of_conduct;
 mod config;
 pub mod config_files;

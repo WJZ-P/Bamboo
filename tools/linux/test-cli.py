@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from zipfile import ZipFile
 
 
 def check(binary, directory, plugins):
@@ -54,6 +55,18 @@ def check(binary, directory, plugins):
         assert (directory / "bamboo.toml").is_file()
         assert (directory / "world/level.dat").stat().st_size > 0
         print(f"CLI saved and stopped via {stop}")
+    level = (directory / "world/level.dat").read_bytes()
+    marker = (directory / "world/session.lock").read_bytes()
+    subprocess.run([binary, "--server-dir", directory, "--backup"], check=True, timeout=60)
+    (archive,) = (directory / "backups").glob("*.zip")
+    with ZipFile(archive) as snapshot:
+        assert snapshot.testzip() is None
+        assert snapshot.read("world/level.dat") == level
+        assert "world/session.lock" not in snapshot.namelist()
+        assert all(path.startswith("world/") for path in snapshot.namelist())
+    assert (directory / "world/session.lock").read_bytes() == marker
+    assert (directory / "world/level.dat").read_bytes() == level
+    print("CLI offline archive matches the saved world")
 
 
 if __name__ == "__main__":

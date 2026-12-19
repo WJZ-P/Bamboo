@@ -32,4 +32,5 @@ jobs:
           cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
           cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
           cargo test --locked -p mc-bamboo-server --test tick_metrics
+          cargo test --locked -p mc-bamboo-server --lib backup::
           node --test apps/desktop/scripts/test-panel.mjs

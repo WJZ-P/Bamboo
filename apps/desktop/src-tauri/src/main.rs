@@ -53,6 +53,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            commands::list_backups,
+            commands::create_backup,
             commands::start_server,
             commands::stop_server,
             commands::send_command,

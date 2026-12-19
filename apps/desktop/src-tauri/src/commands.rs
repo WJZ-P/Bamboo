@@ -15,6 +15,22 @@ use crate::{
 };
 
 #[tauri::command]
+pub async fn list_backups(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+) -> Result<Vec<mc_bamboo_server::backup::BackupInfo>, String> {
+    controller.list_backups(&app).await
+}
+
+#[tauri::command]
+pub async fn create_backup(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
+    controller.create_backup(&app).await
+}
+
+#[tauri::command]
 pub async fn get_snapshot(
     controller: State<'_, ServerController>,
 ) -> Result<ServerSnapshot, String> {

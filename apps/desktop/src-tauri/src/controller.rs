@@ -85,6 +85,7 @@ pub struct ServerSnapshot {
 pub struct ServerController {
     running: Arc<Mutex<Option<RunningServer>>>,
     force_handle: Mutex<Option<ServerHandle>>,
+    backup: Arc<Mutex<()>>,
 }
 
 impl ServerController {
@@ -111,6 +112,12 @@ impl ServerController {
         settings: &ServerSettings,
     ) -> Result<ServerSnapshot, String> {
         let mut running = self.running.lock().await;
+        if self.backup.try_lock().is_err() {
+            return Err("世界正在备份，请等待备份完成再开服。".into());
+        }
+        if self.force_handle.lock().await.is_some() {
+            return Err("服务器正在存盘，请稍后再试。".into());
+        }
         if alive(&running).is_some() {
             return Err("服务器已经在运行了".to_owned());
         }
@@ -181,11 +188,13 @@ impl ServerController {
         // 第二次按停止要能进来触发强制退出。
         // Take the running entry and drop the lock before awaiting, so a second
         // stop press can get in and force quit while the first one waits.
-        let running = self.running.lock().await.take();
+        let mut slot = self.running.lock().await;
+        let running = slot.take();
         if let Some(server) = running {
             // 优雅停止期间留着句柄，供第二次按停止强制退出。
             let handle = server.handle.borrow().clone();
             *self.force_handle.lock().await = Some(handle);
+            drop(slot);
             server.watcher_task.abort();
             // 接收端已经结束时发送会失败，那也正是我们要的结果。
             let _ = server.stop.send(());
@@ -203,6 +212,42 @@ impl ServerController {
         let snapshot = snapshot_of(None);
         emit_state(app, &snapshot);
         snapshot
+    }
+
+    /// Only back up the configured world. Transfer the exclusion guard to the
+    /// worker so even a disconnected UI cannot race a new start against a ZIP.
+    pub async fn create_backup(
+        &self,
+        app: &AppHandle,
+    ) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
+        let guard = Arc::clone(&self.backup)
+            .try_lock_owned()
+            .map_err(|_| "已有备份任务在运行，请稍后刷新列表。")?;
+        {
+            let running = self.running.lock().await;
+            if alive(&running).is_some() || self.force_handle.lock().await.is_some() {
+                return Err("请先停止服务器，等存盘完成后再备份。".into());
+            }
+        }
+        let root = crate::settings::server_directory(app)?;
+        task::spawn_blocking(move || {
+            let _guard = guard;
+            mc_bamboo_server::backup::create(&root)
+        })
+        .await
+        .map_err(|e| format!("备份任务中断：{e}"))?
+        .map_err(|e| e.to_string())
+    }
+
+    pub async fn list_backups(
+        &self,
+        app: &AppHandle,
+    ) -> Result<Vec<mc_bamboo_server::backup::BackupInfo>, String> {
+        let root = crate::settings::server_directory(app)?;
+        task::spawn_blocking(move || mc_bamboo_server::backup::list(&root))
+            .await
+            .map_err(|e| format!("查询备份中断：{e}"))?
+            .map_err(|e| e.to_string())
     }
 
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。

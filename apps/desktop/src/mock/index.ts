@@ -21,6 +21,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 import type {
+  BackupInfo,
   LogLevel,
   LogLine,
   MetricsSample,
@@ -134,6 +135,7 @@ let startedAtMs: number | null = null;
 let players: PlayerView[] = [];
 let nextLogId = 1;
 const recentLogs: LogLine[] = [];
+const backups: BackupInfo[] = [];
 let pendingLogs: LogLine[] = [];
 const recentMetrics: MetricsSample[] = [];
 let cpu = 0.4;
@@ -426,6 +428,21 @@ function command(name: string, payload: unknown): unknown {
       return [...recentMetrics];
     case "list_plugins":
       return pluginsView(pluginsDir, running, generation, numberParam("plugins", -1));
+    case "list_backups":
+      return [...backups];
+    case "create_backup": {
+      if (running) throw "请先停止服务器再备份世界。";
+      const createdAtMs = Date.now();
+      const entry = {
+        name: `bamboo-${createdAtMs}-preview.zip`,
+        world: settings.levelName,
+        size: 132 * MIB,
+        createdAtMs,
+      };
+      backups.unshift(entry);
+      if (backups.length > 50) backups.pop();
+      return entry;
+    }
     case "change_plugins_dir": {
       const chosen = args.reset ? defaultPluginsDir : window.prompt("选择插件目录", pluginsDir);
       if (!chosen) return false;

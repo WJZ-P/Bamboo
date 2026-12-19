@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +67,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const stream = await fetch(url + "events", { method: "POST", headers });
   assert.ok(stream.ok);
   const settings = await rpc("load_settings");
+  assert.deepEqual(await rpc("list_backups"), []);
   const plugins = join(settings.serverDirectory, "plugins");
   // A manifest alone is enough to identify the scanned directory without loading native code.
   const probe = join(dir, "plugins", "panel_probe");
@@ -79,6 +80,9 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   await rpc("save_settings", { settings });
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   assert.equal((await rpc("start_server", { settings })).running, true);
+  const busy = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method: "create_backup" }) });
+  assert.equal(busy.status, 400);
+  assert.deepEqual(await rpc("list_backups"), []);
   const waitForSample = async (matches) => {
     for (let i = 0; i < 100; ++i) {
       const sample = (await rpc("recent_metrics")).at(-1);
@@ -118,6 +122,15 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal((await rpc("stop_server")).running, false);
   assert.equal((await rpc("get_snapshot")).running, false);
   await waitForSample(t => t === null);
+  const original = await readFile(join(dir, "world", "level.dat"));
+  const backup = await rpc("create_backup");
+  assert.equal(backup.world, "world");
+  assert.match(backup.name, /^bamboo-[0-9]+-[\da-f-]+\.zip$/i);
+  assert.equal(backup.size, (await stat(join(dir, "backups", backup.name))).size);
+  assert.ok(backup.size > 0);
+  assert.deepEqual(await rpc("list_backups"), [backup]);
+  assert.deepEqual(await readFile(join(dir, "world", "level.dat")), original);
+  assert.equal((await fetch(url + "backups/" + backup.name)).status, 404);
   const stopped = await rpc("list_plugins");
   assert.equal(stopped.directory, custom);
   assert.deepEqual(stopped.plugins, []);

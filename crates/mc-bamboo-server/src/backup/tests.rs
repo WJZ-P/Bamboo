@@ -1,0 +1,274 @@
+use super::*;
+use std::{collections::BTreeMap, fs, path::PathBuf};
+use tempfile::{TempDir, tempdir};
+use zip::ZipArchive;
+
+fn fixture(name: &str) -> (TempDir, PathBuf) {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("server.properties"),
+        format!("level-name={name}\n"),
+    )
+    .unwrap();
+    let world = dir.path().join(name);
+    fs::create_dir(&world).unwrap();
+    fs::write(world.join("level.dat"), b"level bytes").unwrap();
+    fs::write(world.join("session.lock"), b"unchanged lock").unwrap();
+    (dir, world)
+}
+
+fn read_zip(path: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut zip = ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    let mut files = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        assert!(file.enclosed_name().is_some());
+        if !file.is_dir() {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert!(files.insert(file.name().to_owned(), bytes).is_none());
+        }
+    }
+    files
+}
+
+#[test]
+fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
+    let (dir, world) = fixture("我的世界 1");
+    let root = dir.path();
+    assert!(list(root).unwrap().is_empty());
+    assert!(!root.join(BACKUPS).exists());
+    let data = (0..512_000).map(|n| (n % 239) as u8).collect::<Vec<_>>();
+    let mut expected = BTreeMap::from([("我的世界 1/level.dat".into(), b"level bytes".to_vec())]);
+    for entry in [
+        "level.dat_old",
+        "icon.png",
+        "resources.zip",
+        "data/minecraft/game_rules.dat",
+        "players/data/saved.dat",
+        "players/stats/player.json",
+        "players/advancements/user.json",
+        "dimensions/minecraft/the_nether/region/r.-4.1.mca",
+        "datapacks/竹子/data/pack/function/start.mcfunction",
+    ] {
+        let path = world.join(entry);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &data).unwrap();
+        expected.insert(format!("我的世界 1/{entry}"), data.clone());
+    }
+    fs::write(root.join("bamboo.toml"), "# test\n").unwrap();
+    fs::create_dir(root.join("world")).unwrap();
+    fs::write(root.join("world/level.dat"), "different world").unwrap();
+    for entry in [
+        "logs/latest.log",
+        "plugins/one/config.toml",
+        "notes.txt",
+        "backups/old.zip",
+        "data/secret.key",
+        "data/logs/recent.txt",
+        "data/session.lock",
+        "dimensions/server.properties",
+    ] {
+        let path = world.join(entry);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "do not copy").unwrap();
+    }
+    let paths = ["level.dat", "session.lock"].map(|f| world.join(f));
+    let snapshot = || {
+        paths.each_ref().map(|p| {
+            (
+                fs::read(p).unwrap(),
+                fs::metadata(p).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = snapshot();
+    let backup = create(root).unwrap();
+    assert_eq!(before, snapshot());
+    assert_eq!(backup.world, "我的世界 1");
+    let path = root.join(BACKUPS).join(&backup.name);
+    assert_eq!(fs::metadata(&path).unwrap().len(), backup.size);
+    assert_eq!(read_zip(&path), expected);
+    assert_eq!(list(root).unwrap(), [backup.clone()]);
+    let json = serde_json::to_value(&backup).unwrap();
+    assert_eq!(json["createdAtMs"], backup.created_at_ms);
+    let second = create(root).unwrap();
+    assert_ne!(second.name, backup.name);
+    assert_eq!(list(root).unwrap().len(), 2);
+    assert_eq!(read_zip(&path), expected);
+}
+
+#[test]
+fn refuses_missing_or_locked_world_and_retries_after_shutdown() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let world = root.join("world");
+    assert!(create(root).is_err());
+    assert!(!world.exists());
+    fs::create_dir(&world).unwrap();
+    let lock = world.join("session.lock");
+    fs::write(world.join("level.dat"), b"level").unwrap();
+    assert!(create(root).is_err());
+    assert!(!lock.exists());
+    fs::write(&lock, b"keep").unwrap();
+    let running = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    running.try_lock().unwrap();
+    assert_eq!(create(root).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(list(root).unwrap().is_empty());
+    drop(running);
+    fs::remove_file(world.join("level.dat")).unwrap();
+    assert!(create(root).is_err());
+    assert!(!root.join(BACKUPS).exists());
+    fs::write(world.join("level.dat"), b"level").unwrap();
+    create(root).unwrap();
+    assert_eq!(fs::read(lock).unwrap(), b"keep");
+}
+
+#[test]
+fn rejects_unsafe_and_ambiguous_level_names() {
+    for name in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "/world",
+        "C:world",
+        "X:\\world",
+        "world.",
+        "x ",
+        "x\n",
+        "NUL",
+        "nul.dat",
+        "COM1",
+        "lpt².txt",
+        "x:stream",
+    ] {
+        assert!(!safe_name(name), "{name:?}");
+    }
+    let dir = tempdir().unwrap();
+    for name in [
+        "..",
+        "region/world",
+        "C:world",
+        "Backups",
+        "backups",
+        "logs",
+        "plugins",
+    ] {
+        fs::write(
+            dir.path().join("server.properties"),
+            format!("level-name={name}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            create(dir.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "{name}"
+        );
+    }
+    assert!(!dir.path().join(BACKUPS).exists());
+}
+
+#[test]
+fn a_hard_link_aborts_the_entire_archive_and_keeps_only_previous_backups() {
+    let (dir, world) = fixture("world");
+    let original = create(dir.path()).unwrap();
+    fs::create_dir(world.join("data")).unwrap();
+    let link = world.join("data/other.dat");
+    fs::hard_link(dir.path().join("server.properties"), &link).unwrap();
+    assert!(create(dir.path()).is_err());
+    let entries = fs::read_dir(dir.path().join(BACKUPS))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].file_name().to_str(),
+        Some(original.name.as_str())
+    );
+    fs::remove_file(link).unwrap();
+    assert!(create(dir.path()).is_ok());
+}
+
+#[test]
+fn failed_writes_and_publication_collisions_leave_no_partial_files() {
+    let temp = tempdir().unwrap();
+    let dir = root(temp.path()).unwrap();
+    let result = publish(&dir, "new.zip", |zip| {
+        zip.start_file("world/level.dat", SimpleFileOptions::default())?;
+        zip.write_all(b"incomplete")?;
+        Err(io::Error::from(io::ErrorKind::StorageFull))
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+    assert_eq!(dir.entries().unwrap().count(), 0);
+    fs::write(temp.path().join("keep.zip"), b"keep").unwrap();
+    assert!(publish(&dir, "keep.zip", |_| Ok(())).is_err());
+    assert_eq!(dir.entries().unwrap().count(), 1);
+    assert_eq!(fs::read(temp.path().join("keep.zip")).unwrap(), b"keep");
+}
+
+#[test]
+fn lists_only_finished_archives_newest_first_across_worlds() {
+    let (dir, _) = fixture("old");
+    let original = create(dir.path()).unwrap();
+    let out = dir.path().join(BACKUPS);
+    let path = out.join(&original.name);
+    let file = |i: u64| {
+        out.join(format!(
+            "bamboo-{}-{}.zip",
+            original.created_at_ms + i,
+            Uuid::new_v4().simple()
+        ))
+    };
+    for i in 1..=53 {
+        fs::copy(&path, file(i)).unwrap();
+    }
+    fs::write(file(54), b"PK\x05\x06").unwrap();
+    fs::write(file(55), b"broken").unwrap();
+    fs::copy(&path, out.join("manual.zip")).unwrap();
+    fs::copy(&path, out.join("unfinished.part")).unwrap();
+    fs::write(dir.path().join("server.properties"), "level-name=new\n").unwrap();
+    let listed = list(dir.path()).unwrap();
+    assert_eq!(listed.len(), 50);
+    for (index, info) in listed.iter().enumerate() {
+        assert_eq!(info.world, "old");
+        assert_eq!(
+            info.created_at_ms,
+            original.created_at_ms + 53 - index as u64
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn never_follows_links_or_reads_special_files() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    let (dir, world) = fixture("world");
+    let root = dir.path();
+    fs::create_dir(world.join("data")).unwrap();
+    // Check the output path first: a later failed traversal can leave an empty backups/.
+    for name in ["backups", "world/data/link", "world/players"] {
+        symlink(root, root.join(name)).unwrap();
+        assert!(create(root).is_err());
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    let socket = world.join("data/socket");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    assert!(create(root).is_err());
+    fs::remove_file(socket).unwrap();
+    for name in ["level.dat", "session.lock"] {
+        fs::rename(world.join(name), root.join(name)).unwrap();
+        symlink(root.join(name), world.join(name)).unwrap();
+        assert!(create(root).is_err());
+        fs::remove_file(world.join(name)).unwrap();
+        fs::rename(root.join(name), world.join(name)).unwrap();
+    }
+    symlink(&world, root.join("alias")).unwrap();
+    fs::write(root.join("server.properties"), "level-name=alias\n").unwrap();
+    assert!(create(root).is_err());
+}

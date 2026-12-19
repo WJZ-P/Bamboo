@@ -2453,6 +2453,8 @@ version = "0.0.0"
 dependencies = [
  "base64 0.21.7",
  "bytes",
+ "cap-fs-ext",
+ "cap-std",
  "chrono",
  "flate2",
  "hmac",
@@ -2475,6 +2477,7 @@ dependencies = [
  "sha2",
  "subtle",
  "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-native-tls",
@@ -2483,6 +2486,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zip",
 ]
 
 [[package]]

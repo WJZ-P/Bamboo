@@ -31,12 +31,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!(
             "Bamboo · Minecraft Java {GAME_VERSION}\n\
              Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
+             Offline backup: bamboo --backup [--server-dir DIR]\n\
              DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
              Type stop to save and exit. For browser controls, run bamboo-panel instead."
         );
         return Ok(());
     }
-    let (directory, address_override) = parse_args(args)?;
+    let (directory, address_override, backup) = parse_args(args)?;
+    if backup {
+        let info = mc_bamboo_server::backup::create(&directory)?;
+        println!(
+            "World backup: {} ({} bytes)",
+            directory.join("backups").join(info.name).display(),
+            info.size
+        );
+        return Ok(());
+    }
     // 先只读看一眼日志级别，把订阅者装起来；随后 load_or_create 再读一次并写回，
     // 那一次的配置告警这时能被日志收下。
     // Peek at the log config read-only to install the subscriber; load_or_create
@@ -99,15 +109,22 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
     Ok(())
 }
 
-/// 解析命令行。只有 `--server-dir=<目录>` / `--server-dir <目录>` 和一个可选的
-/// `host:port` 位置参数；多余参数直接报错，不猜用户想干什么。
+/// A backup never opens the listener and must not silently accept an address.
 fn parse_args(
     args: impl IntoIterator<Item = OsString>,
-) -> Result<(PathBuf, Option<String>), String> {
+) -> Result<(PathBuf, Option<String>, bool), String> {
     let mut directory = PathBuf::from(".");
     let mut address = None;
+    let mut backup = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if arg == "--backup" {
+            if backup {
+                return Err("只能给一个 --backup".into());
+            }
+            backup = true;
+            continue;
+        }
         let value = if arg == "--server-dir" {
             args.next().ok_or("--server-dir 后面要有目录路径")?
         } else if let Some(bytes) = arg.as_encoded_bytes().strip_prefix(b"--server-dir=") {
@@ -129,7 +146,10 @@ fn parse_args(
         }
         directory = PathBuf::from(value);
     }
-    Ok((directory, address))
+    if backup && address.is_some() {
+        return Err("离线备份不需要监听地址。".into());
+    }
+    Ok((directory, address, backup))
 }
 
 async fn shutdown_signal() {
@@ -167,16 +187,17 @@ mod tests {
 
     #[test]
     fn the_default_directory_is_the_current_one() {
-        let (directory, address) = parse_args([]).unwrap();
+        let (directory, address, backup) = parse_args([]).unwrap();
+        assert!(!backup);
         assert_eq!(directory, PathBuf::from("."));
         assert_eq!(address, None);
     }
 
     #[test]
     fn the_server_dir_can_be_given_in_both_forms() {
-        let (directory, _) = parse_args(strings(&["--server-dir", "/tmp/bamboo"])).unwrap();
+        let (directory, _, _) = parse_args(strings(&["--server-dir", "/tmp/bamboo"])).unwrap();
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
-        let (directory, _) = parse_args(strings(&["--server-dir=/tmp/bamboo"])).unwrap();
+        let (directory, _, _) = parse_args(strings(&["--server-dir=/tmp/bamboo"])).unwrap();
         assert_eq!(directory, PathBuf::from("/tmp/bamboo"));
     }
 
@@ -197,9 +218,25 @@ mod tests {
 
     #[test]
     fn a_position_argument_overrides_the_listening_address() {
-        let (directory, address) = parse_args(strings(&["127.0.0.1:25566"])).unwrap();
+        let (directory, address, backup) = parse_args(strings(&["127.0.0.1:25566"])).unwrap();
+        assert!(!backup);
         assert_eq!(directory, PathBuf::from("."));
         assert_eq!(address.as_deref(), Some("127.0.0.1:25566"));
+    }
+
+    #[test]
+    fn offline_backup_is_explicit_and_has_no_listener() {
+        for args in [
+            strings(&["--backup", "--server-dir", "my world"]),
+            strings(&["--server-dir=my world", "--backup"]),
+        ] {
+            assert_eq!(
+                parse_args(args).unwrap(),
+                (PathBuf::from("my world"), None, true)
+            );
+        }
+        assert!(parse_args(strings(&["--backup", "127.0.0.1:25566"])).is_err());
+        assert!(parse_args(strings(&["--backup", "--backup"])).is_err());
     }
 
     #[test]

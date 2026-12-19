@@ -6,6 +6,7 @@ import { wordmark } from "../art/wordmark";
 import { PixelChart } from "../components/console/charts";
 import { LogLineRow } from "../components/console/LogLineRow";
 import { TickHealth } from "../components/overview/TickHealth";
+import { WorldBackups } from "../components/overview/WorldBackups";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
 import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
@@ -528,6 +529,7 @@ export function OverviewPage() {
       <Lower>
         <Panel>
           <PanelHeader title={showStop ? "下次启动" : "启动配置"} icon="sign">
+            <WorldBackups />
             <LinkButton type="button" onClick={() => go("settings")}>
               修改设置 <Glyph name="chevronRight" />
             </LinkButton>

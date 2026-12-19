@@ -191,6 +191,16 @@ export const stopServer = () => invoke<ServerSnapshot>("stop_server");
 export const sendCommand = (command: string) => invoke<void>("send_command", { command });
 /** 插件列表：运行时是装载结果，没运行时只读扫描 `plugins/`。 */
 export const listPlugins = () => invoke<PluginsView>("list_plugins");
+export interface BackupInfo {
+  name: string;
+  world: string;
+  size: number;
+  createdAtMs: number;
+}
+
+/** The host selects the world from saved settings. The browser supplies no file paths. */
+export const listBackups = () => invoke<BackupInfo[]>("list_backups");
+export const createBackup = () => invoke<BackupInfo>("create_backup");
 /**
  * 插件开发重启：存世界、插件存状态、关服、重新装插件、交回状态，和控制台的
  * `plugins dev-restart` 同一条路。只限开发用。
