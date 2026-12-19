@@ -28,22 +28,41 @@ const Tools = styled.div`
   gap: var(--gap);
   margin-bottom: var(--gap);
   color: ${({ theme }) => theme.color.textDim};
+  @media (max-width: 600px) {
+    flex-wrap: wrap;
+    flex: none;
+    & > label { flex: 1; min-width: 0; }
+  }
 `;
 
 const Scan = styled.span`
   ${truncate}
   margin-right: auto;
+  @media (max-width: 600px) {
+    flex-basis: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    max-height: 44px;
+    line-height: 21px;
+    font-size: 14px;
+  }
 `;
 
 const TroubleFilter = styled(Button)`
   height: var(--header);
-  color: ${({ theme }) => theme.color.gold};
+  color: ${({ theme, $variant = "stone" }) => theme.light ? theme.color[$variant].text : theme.color.gold};
 `;
 
 const Columns = styled.div`
   display: grid;
   flex: 1;
   grid-template-columns: clamp(260px, 30%, 380px) minmax(0, 1fr);
+  @media (max-width: 680px) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(110px, 28%) minmax(0, 1fr);
+    min-height: 270px;
+  }
   gap: var(--gap);
   min-height: 0;
 `;
@@ -210,6 +229,10 @@ const Timing = styled.table`
   tr > :first-child {
     padding-left: 0;
     text-align: left;
+  }
+  @media (max-width: 600px) {
+    font-size: 14px;
+    th, td { padding-inline: 4px; }
   }
 `;
 

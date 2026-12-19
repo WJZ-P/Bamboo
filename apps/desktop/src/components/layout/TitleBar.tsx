@@ -18,6 +18,12 @@ const Bar = styled.header`
   align-items: center;
   gap: 10px;
   height: ${({ theme }) => theme.layout.titleBar}px;
+  @media (max-width: 700px) {
+    gap: 4px;
+    padding-right: 4px;
+    height: 46px;
+    & > button { width: 34px; height: 34px; flex: none; }
+  }
   padding-left: 6px;
   border-bottom: 2px solid ${({ theme }) => theme.color.ink};
   background-color: ${({ theme }) => (theme.light ? "#e6e8d9" : "#26262b")};
@@ -34,11 +40,21 @@ const Brand = styled.div`
   align-items: center;
   gap: 8px;
   pointer-events: none;
+  @media (max-width: 700px) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    min-width: 0;
+    gap: 0 4px;
+    line-height: 18px;
+    & > svg { grid-row: 1 / 3; }
+    & > span { ${truncate} }
+  }
   ${textShadow()}
 `;
 
 const Sub = styled.span`
   color: ${({ theme }) => theme.color.textFaint};
+  @media (max-width: 700px) { font-size: 12px; }
 `;
 
 const Grow = styled.div`
@@ -60,10 +76,17 @@ const Status = styled.div`
   color: ${({ theme }) => theme.color.textDim};
   min-width: 0;
   white-space: nowrap;
+  @media (max-width: 520px) {
+    flex: none;
+    gap: 6px;
+    padding-inline: 8px;
+  }
 `;
 
 const Address = styled.span`
   ${truncate}
+  /* 完整地址和复制操作始终在总览页。 */
+  @media (max-width: 520px) { display: none; }
 `;
 
 const Strong = styled.span`
@@ -109,6 +132,7 @@ const WindowButton = styled.button<{ $danger?: boolean }>`
   align-items: center;
   justify-content: center;
   width: 46px;
+  @media (max-width: 700px) { width: 30px; }
   padding: 0;
   border: 0;
   border-left: 2px solid rgba(0, 0, 0, 0.55);

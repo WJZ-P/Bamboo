@@ -29,6 +29,12 @@ const Hero = styled.div`
   @media (max-height: 640px) {
     img { width: auto; height: 48px; }
   }
+  @media (max-width: 899px) {
+    flex: 0 0 auto;
+    padding-top: 8px;
+    overflow-wrap: anywhere;
+    img { width: auto; height: 48px; }
+  }
   ${enter(0)}
 `;
 
@@ -83,6 +89,12 @@ const Actions = styled.div`
   align-items: center;
   gap: var(--gap);
   margin-top: 16px;
+  @media (max-width: 560px) {
+    flex-direction: column;
+    align-items: stretch;
+    & > * { height: 52px; }
+    & > div { justify-content: space-between; }
+  }
 `;
 
 const PowerButton = styled(Button)`
@@ -132,6 +144,7 @@ const Tiles = styled.div`
   flex: none;
   container-type: inline-size;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  @media (max-width: 740px) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   gap: var(--gap);
   ${enter(1)}
 `;
@@ -189,6 +202,7 @@ const TileValue = styled.div<{ $color?: string }>`
   text-overflow: ellipsis;
   ${textShadow()}
   white-space: nowrap;
+  @media (max-width: 420px) { font-size: 19px; }
 `;
 
 /** 数据格底下垫着的小曲线。 */
@@ -233,6 +247,11 @@ const Lower = styled.div`
 
   @media (max-height: 640px) {
     height: 192px;
+  }
+  @media (max-width: 740px) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: 192px;
+    height: auto;
   }
 `;
 

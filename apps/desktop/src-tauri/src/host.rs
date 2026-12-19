@@ -1,6 +1,9 @@
 //! Native paths and event dispatch. The headless binary supplies its own host.
 use crate::settings::OLD_SETTINGS_FILE;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 pub use tauri::{AppHandle, async_runtime::spawn};
 use tauri::{Emitter, Manager};
 const SERVER_SUBDIRECTORY: &str = "server";
@@ -34,6 +37,12 @@ pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join(SERVER_SUBDIRECTORY);
     fs::create_dir_all(&directory).map_err(|error| format!("创建服务器目录失败：{error}"))?;
     Ok(directory)
+}
+
+/// 桌面端随程序放插件，不放在用户配置目录。
+pub fn default_plugins_directory(_: &Path) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("定位 Bamboo 失败：{e}"))?;
+    Ok(exe.with_file_name("plugins"))
 }
 
 pub fn old_settings_path(app: &AppHandle) -> Result<Option<PathBuf>, String> {

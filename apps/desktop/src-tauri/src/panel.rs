@@ -40,6 +40,10 @@ mod host {
     pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
         Ok(app.root.clone())
     }
+    // 和命令行服一样，共用一个可执行文件的不同实例各用自己的插件目录。
+    pub fn default_plugins_directory(server: &std::path::Path) -> Result<PathBuf, String> {
+        Ok(server.join("plugins"))
+    }
     pub fn old_settings_path(_: &AppHandle) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
@@ -276,6 +280,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_plugins_follow_the_server_directory() {
+        let root = env::temp_dir().join(format!("panel-default-{}", std::process::id()));
+        for name in ["one", "two"] {
+            let server = root.join(name);
+            assert_eq!(plugins::directory(&server).unwrap(), server.join("plugins"));
+        }
+    }
+
     #[test]
     fn panel_checks_host_origin_and_bearer() {
         let mut h = HeaderMap::new();

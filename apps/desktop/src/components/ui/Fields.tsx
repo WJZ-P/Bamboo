@@ -17,9 +17,9 @@ const fieldBase = css`
     color: ${({ theme }) => theme.color.textFaint};
   }
 
-  /* 照游戏里的文本框：聚焦时整圈边框变白。 */
+  /* 浅色模式的输入框是白底，聚焦时用竹绿描边。 */
   &:focus {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
   }
 
   &[aria-invalid="true"] {
@@ -32,7 +32,7 @@ const fieldBase = css`
   }
 `;
 
-/** 文本框：黑底、灰细边，聚焦变白边。 */
+/** 文本框：聚焦时高亮整圈边框。 */
 export const TextInput = styled.input`
   ${fieldBase}
   height: 40px;
@@ -88,7 +88,7 @@ const ClearButton = styled.button`
   ${focusRing}
 
   &:hover {
-    color: #ffffff;
+    color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
   }
 `;
 
@@ -215,6 +215,10 @@ const SegmentRow = styled.div`
   display: inline-flex;
   flex: none;
   border: 2px solid ${({ theme }) => theme.color.ink};
+  @media (max-width: 440px) {
+    width: 100%;
+    & > button { flex: 1 1 auto; min-width: 0; font-size: 14px; padding-inline: 4px; }
+  }
 `;
 
 const SegmentButton = styled.button<{ $on: boolean }>`
@@ -228,7 +232,7 @@ const SegmentButton = styled.button<{ $on: boolean }>`
     $on
       ? "inset 2px 4px 0 0 rgba(0, 0, 0, 0.4), inset -2px -2px 0 0 rgba(255, 255, 255, 0.22)"
       : "inset 2px 2px 0 0 rgba(255, 255, 255, 0.34), inset -2px -4px 0 0 rgba(0, 0, 0, 0.42)"};
-  color: ${({ theme, $on }) => ($on ? "#ffffff" : theme.color.text)};
+  color: ${({ theme, $on }) => ($on ? theme.color.bamboo.text : theme.color.stone.text)};
   line-height: 1;
   ${textShadow("rgba(0, 0, 0, 0.6)")}
   white-space: nowrap;

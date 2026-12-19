@@ -70,7 +70,7 @@ const Field = styled.label<{ $disabled: boolean }>`
   cursor: text;
 
   &:focus-within {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
   }
 `;
 
@@ -96,11 +96,12 @@ const Suggestions = styled.ul`
   bottom: 44px;
   left: 0;
   z-index: 5;
-  min-width: 360px;
+  min-width: min(360px, 100%);
+  max-width: 100%;
   margin: 0;
   padding: 2px;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background: rgba(8, 9, 14, 0.96);
+  background: ${({ theme }) => theme.light ? theme.color.screenSolid : "rgba(8, 9, 14, 0.96)"};
   box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.45);
   list-style: none;
 `;
@@ -112,8 +113,16 @@ const Suggestion = styled.li<{ $active: boolean }>`
   height: 28px;
   padding: 0 8px;
   background: ${({ theme, $active }) => ($active ? theme.color.bamboo.face : "transparent")};
+  color: ${({ theme, $active }) => ($active ? theme.color.bamboo.text : theme.color.text)};
   line-height: 28px;
   white-space: nowrap;
+  @media (max-width: 460px) {
+    gap: 6px;
+    height: auto;
+    min-height: 34px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   cursor: pointer;
 `;
 

@@ -33,9 +33,9 @@ import { Button, Well } from "../ui";
  */
 const ROW = theme.layout.row;
 const OVERSCAN = 6;
-const TIME_WIDTH = 76;
-const LEVEL_WIDTH = 56;
-const PADDING = theme.layout.gap;
+// 虚拟折行和视觉列宽须使用同一份参数。
+const WIDE = { time: 76, level: 56, padding: theme.layout.gap };
+const NARROW = { time: 58, level: 43, padding: 6 };
 const SCROLLBAR = 12;
 const FONT = `${theme.font.body} ${theme.font.family}`;
 const JOINER = "⁠";
@@ -105,7 +105,11 @@ function wrap(message: string, maxWidth: number): Rows {
 
 // ---------------------------------------------------------------- 样式
 
-const Frame = styled(Well)`
+const Frame = styled(Well)<{ $columns: typeof WIDE }>`
+  --time-width: ${({ $columns }) => $columns.time}px;
+  --level-width: ${({ $columns }) => $columns.level}px;
+  --log-padding: ${({ $columns }) => $columns.padding}px;
+  --log-label: ${({ $columns, theme }) => $columns === NARROW ? theme.font.tiny : theme.font.body};
   position: relative;
   display: flex;
   flex: 1;
@@ -147,7 +151,7 @@ const TINT: Partial<Record<LogLevel, string>> = {
 
 const Row = styled.div`
   height: ${ROW}px;
-  padding: 0 ${PADDING}px;
+  padding: 0 var(--log-padding);
   line-height: ${ROW}px;
   white-space: pre;
   tab-size: 4;
@@ -155,13 +159,15 @@ const Row = styled.div`
 
 const Time = styled.span`
   display: inline-block;
-  width: ${TIME_WIDTH}px;
+  width: var(--time-width);
+  font-size: var(--log-label);
   color: ${({ theme }) => theme.color.textFaint};
 `;
 
 const Level = styled.span`
   display: inline-block;
-  width: ${LEVEL_WIDTH}px;
+  width: var(--level-width);
+  font-size: var(--log-label);
 `;
 
 const Mark = styled.mark`
@@ -334,7 +340,8 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
     };
   }, []);
 
-  const messageWidth = viewport.width - PADDING * 2 - TIME_WIDTH - LEVEL_WIDTH;
+  const columns = viewport.width < 440 ? NARROW : WIDE;
+  const messageWidth = viewport.width - columns.padding * 2 - columns.time - columns.level;
 
   const { offsets, total } = useMemo(() => {
     if (messageWidth <= 0 || !fontReady) {
@@ -473,7 +480,7 @@ export function LogView({ lines, query, follow, onFollowChange, empty }: LogView
 
   const unseen = pausedAt === null ? 0 : lines.length - firstAfter(lines, pausedAt);
   return (
-    <Frame>
+    <Frame $columns={columns}>
       <Scroller
         ref={scrollerRef}
         role="log"

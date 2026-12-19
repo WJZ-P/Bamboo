@@ -18,12 +18,22 @@ const Nav = styled.nav`
   align-items: center;
   width: ${({ theme }) => theme.layout.hotbar}px;
   padding: 22px 0 12px;
+  @media (max-width: 899px) {
+    width: 100%;
+    padding: 8px 4px 4px;
+    background: ${({ theme }) => theme.color.screen};
+    border-bottom: 2px solid ${({ theme }) => theme.color.ink};
+  }
 `;
 
 const Track = styled.div`
   position: relative;
   display: flex;
   flex-direction: column;
+  @media (max-width: 899px) {
+    width: 100%;
+    flex-direction: row;
+  }
 `;
 
 /** 选中框：比格子大一圈的白色粗框，在格子之间滑动（只动 `transform`）。 */
@@ -40,7 +50,7 @@ const Selector = styled.div`
     inset 0 0 0 2px ${({ theme }) => theme.color.ink};
   pointer-events: none;
   transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
-
+  @media (max-width: 899px) { display: none; }
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
@@ -54,6 +64,11 @@ const Entry = styled.button`
   align-items: center;
   width: ${({ theme }) => theme.layout.hotbar}px;
   height: ${STEP}px;
+  @media (max-width: 899px) {
+    flex: 1;
+    height: auto;
+    gap: 4px;
+  }
   padding: 0;
   border: 0;
   background: none;
@@ -77,6 +92,12 @@ const Cell = styled.span`
   justify-content: center;
   width: ${SLOT}px;
   height: ${SLOT}px;
+  @media (max-width: 899px) {
+    width: 40px;
+    height: 40px;
+    & > svg { width: 32px; height: 32px; }
+    ${Entry}[aria-current] & { outline: 2px solid ${({ theme }) => theme.color.green}; }
+  }
   border: 2px solid ${({ theme }) => theme.color.ink};
   background: rgba(8, 9, 14, 0.62);
   box-shadow:
@@ -143,11 +164,13 @@ const Key = styled.span`
   font-size: ${({ theme }) => theme.font.tiny};
   line-height: 1;
   text-shadow: none;
+  @media (max-width: 899px) { padding: 1px 2px; }
 `;
 
 const Label = styled.span`
   margin-top: 8px;
   line-height: 20px;
+  @media (max-width: 899px) { margin-top: 0; }
 `;
 
 const ICONS: Record<PageId, ItemName | "head" | "grass"> = {

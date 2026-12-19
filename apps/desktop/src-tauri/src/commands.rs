@@ -73,7 +73,7 @@ pub async fn change_plugins_dir(
         None
     } else {
         let mut dialog = rfd::AsyncFileDialog::new().set_title("选择插件目录");
-        if let Ok(path) = plugins::directory(&settings::server_directory(&app)?)
+        if let Ok(path) = controller.plugins_directory(&app).await
             && path.is_dir()
         {
             dialog = dialog.set_directory(path);
@@ -89,8 +89,11 @@ pub async fn change_plugins_dir(
 
 /// 用系统的文件管理器打开当前插件目录。
 #[tauri::command]
-pub fn open_plugins_dir(app: AppHandle) -> Result<(), String> {
-    plugins::open_directory(&plugins::directory(&settings::server_directory(&app)?)?)
+pub async fn open_plugins_dir(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+) -> Result<(), String> {
+    plugins::open_directory(&controller.plugins_directory(&app).await?)
 }
 
 #[tauri::command]

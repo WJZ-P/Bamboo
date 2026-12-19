@@ -28,6 +28,8 @@ const PLAYERS_EVENT: &str = "bamboo://players";
 
 struct RunningServer {
     address: SocketAddr,
+    /// 启动时选定的目录，整个运行期间（包括开发重启）保持不变。
+    plugins_directory: PathBuf,
     started_at_ms: u64,
     max_players: u32,
     /// 现在这一代服务端的句柄；插件开发重启在进程内换一代时更新。
@@ -131,7 +133,7 @@ impl ServerController {
         let (stop, stopped) = oneshot::channel::<()>();
         let exit_app = app.clone();
         let rebuild = Rebuild {
-            plugins,
+            plugins: plugins.clone(),
             settings: settings.clone(),
             directory,
         };
@@ -145,6 +147,7 @@ impl ServerController {
         info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
         *running = Some(RunningServer {
             address,
+            plugins_directory: plugins,
             started_at_ms: now_ms(),
             max_players: settings.max_players,
             handle,
@@ -214,25 +217,34 @@ impl ServerController {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    pub async fn plugins_directory(&self, app: &AppHandle) -> Result<PathBuf, String> {
+        if let Some(server) = alive(&*self.running.lock().await) {
+            return Ok(server.plugins_directory.clone());
+        }
+        crate::plugins::directory(&crate::settings::server_directory(app)?)
+    }
+
     /// 插件页的内容：运行时是服务端发现和装载的结果，没运行时只读扫描 `plugins/`。
     ///
     /// The plugin page: the server's discovery and load result while running, otherwise a
     /// read-only scan of `plugins/`.
     pub async fn plugins(&self, app: &AppHandle) -> Result<PluginsView, String> {
         let running = self.running.lock().await;
-        let directory = crate::plugins::directory(&crate::settings::server_directory(app)?)?;
         Ok(match alive(&running) {
             Some(server) => {
                 let handle = server.handle.borrow().clone();
                 PluginsView::new(
                     true,
                     handle.dev_restart_available(),
-                    &directory,
+                    &server.plugins_directory,
                     handle.plugins(),
                 )
             }
             None => {
                 drop(running);
+                let directory =
+                    crate::plugins::directory(&crate::settings::server_directory(app)?)?;
                 let scanned = task::spawn_blocking({
                     let directory = directory.clone();
                     move || mc_bamboo_server::scan_plugins(&directory)
@@ -423,6 +435,7 @@ mod tests {
         let server = Server::new(listener, ServerConfig::default()).unwrap();
         RunningServer {
             address,
+            plugins_directory: PathBuf::from("plugins"),
             started_at_ms: 0,
             max_players: 20,
             handle: watch::channel(server.handle()).1,

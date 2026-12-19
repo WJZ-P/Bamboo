@@ -26,6 +26,7 @@ const Header = styled.header`
   gap: var(--gap);
   min-height: var(--header);
   margin-bottom: var(--gap);
+  @media (max-width: 600px) { flex-wrap: wrap; }
 `;
 
 const Title = styled.h2`
@@ -41,6 +42,11 @@ const Aside = styled.div`
   gap: 8px;
   min-width: 0;
   margin-left: auto;
+  @media (max-width: 600px) {
+    display: contents;
+    & > :first-child { margin-left: auto; }
+    & > label { width: 100%; }
+  }
 `;
 
 interface PanelHeaderProps {

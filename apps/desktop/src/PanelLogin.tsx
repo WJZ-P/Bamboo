@@ -20,7 +20,10 @@ export function PanelLogin({ start, lost = false }: { start: () => void; lost?: 
           height: "100%",
           display: "grid",
           placeItems: "center",
-          background: "var(--tex-deepslate)",
+          gridTemplateRows: "minmax(max-content, 1fr)",
+          overflow: "auto",
+          paddingBlock: 12,
+          background: palette.light ? palette.color.void : "var(--tex-deepslate)",
           backgroundSize: 32,
         }}
       >

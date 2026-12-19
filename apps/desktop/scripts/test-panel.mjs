@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,7 +54,12 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     return result.json();
   };
   const html = await (await fetch(url)).text();
-  assert.match(html, /src="\/assets\/.*\.js"/);
+  const script = html.match(/src="\/(assets\/[^"]+\.js)"/)?.[1];
+  assert.ok(script);
+  const bundle = await fetch(url + script);
+  assert.equal(bundle.status, 200);
+  // Avoid passing the test with a stale, desktop-only dist/ in the binary.
+  assert.match(await bundle.text(), /\/events/, "rebuild apps/desktop before compiling the panel");
   assert.equal((await fetch(url + "server.properties")).status, 404);
   for (const endpoint of ["api", "events"]) {
     assert.equal((await fetch(url + endpoint, { method: "POST" })).status, 401);
@@ -62,11 +67,26 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const stream = await fetch(url + "events", { method: "POST", headers });
   assert.ok(stream.ok);
   const settings = await rpc("load_settings");
+  const plugins = join(settings.serverDirectory, "plugins");
+  // A manifest alone is enough to identify the scanned directory without loading native code.
+  const probe = join(dir, "plugins", "panel_probe");
+  await mkdir(probe, { recursive: true });
+  await writeFile(join(probe, "plugin.toml"), 'id = "panel_probe"\nname = "Probe"\nversion = "1.0.0"\nabi = 1\n');
+  const preview = await rpc("list_plugins");
+  assert.equal(preview.directory, plugins);
+  assert.deepEqual(preview.plugins.map(p => p.id), ["panel_probe"]);
   settings.motd = "Panel test";
   await rpc("save_settings", { settings });
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   assert.equal((await rpc("start_server", { settings })).running, true);
-  assert.equal((await rpc("list_plugins")).running, true);
+  // A directory change on disk only applies after a full stop, not to the running generation.
+  const custom = join(dir, "custom plugins");
+  await mkdir(custom);
+  await writeFile(join(dir, "desktop-plugins.json"), JSON.stringify(custom));
+  const active = await rpc("list_plugins");
+  assert.equal(active.running, true);
+  assert.equal(active.directory, plugins);
+  assert.deepEqual(active.plugins.map(p => p.id), ["panel_probe"]);
   await rpc("send_command", { command: "list" });
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   let messages = "";
@@ -81,6 +101,12 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   }
   assert.equal((await rpc("stop_server")).running, false);
   assert.equal((await rpc("get_snapshot")).running, false);
+  const stopped = await rpc("list_plugins");
+  assert.equal(stopped.directory, custom);
+  assert.deepEqual(stopped.plugins, []);
   child.kill("SIGTERM");
-  assert.equal((await exit)[0], 0);
+  const [code, signal] = await exit;
+  // Node terminates Windows processes directly. Unix runs the panel's SIGTERM handler.
+  if (process.platform === "win32") assert.equal(signal, "SIGTERM");
+  else assert.equal(code, 0);
 });

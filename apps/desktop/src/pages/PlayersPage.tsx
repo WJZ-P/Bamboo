@@ -35,7 +35,7 @@ const Scroll = styled.div`
 
 const Grid = styled.ul`
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
   gap: var(--gap);
   margin: 0;
   padding: 0;
@@ -85,6 +85,12 @@ const PlayerName = styled.div`
   ${truncate}
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
+  @media (max-width: 460px) {
+    font-size: 18px;
+    line-height: 24px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   ${textShadow()}
 `;
 
@@ -115,6 +121,7 @@ const Uuid = styled.button`
 
 const KickButton = styled(Button)`
   width: 92px;
+  @media (max-width: 460px) { width: 80px; padding-inline: 4px; height: 38px; }
 
   span { ${appear} }
 `;

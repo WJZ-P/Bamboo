@@ -24,8 +24,7 @@ pub fn directory(server: &Path) -> Result<PathBuf, String> {
             Ok(path)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let exe = std::env::current_exe().map_err(|e| format!("定位 Bamboo 失败：{e}"))?;
-            Ok(exe.with_file_name("plugins"))
+            crate::host::default_plugins_directory(server)
         }
         Err(e) => Err(format!("读取插件目录设置失败：{e}")),
     }
@@ -218,7 +217,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let custom = root.join("我的 plugins");
         fs::create_dir(&custom).unwrap();
-        let default = std::env::current_exe().unwrap().with_file_name("plugins");
+        let default = crate::host::default_plugins_directory(&root).unwrap();
         assert_eq!(directory(&root).unwrap(), default);
         save_directory(&root, Some(&custom)).unwrap();
         assert!(save_directory(&root, Some(Path::new("relative"))).is_err());

@@ -52,6 +52,9 @@ const Vignette = styled.div`
   ${({theme})=>theme.light && css`
     background: linear-gradient(105deg, rgba(249,251,230,.94), rgba(241,249,227,.56) 48%, transparent 80%);
   `}
+  @media (max-width: 560px) {
+    background: linear-gradient(${({ theme }) => theme.light ? "#f7ffe9b5" : "#030610ad"} 270px, transparent 500px);
+  }
   pointer-events: none;
 `;
 
@@ -60,6 +63,7 @@ const Body = styled.div`
   display: flex;
   flex: 1;
   min-height: 0;
+  @media (max-width: 899px) { flex-direction: column; }
 `;
 
 const exit = keyframes`
@@ -77,6 +81,10 @@ const Stage = styled.main<{ $leaving: boolean }>`
   min-width: 0;
   min-height: 0;
   padding: var(--inset) var(--inset) var(--inset) 4px;
+  @media (max-width: 899px) {
+    padding: var(--gap);
+    overflow-y: auto;
+  }
   ${({ $leaving }) =>
     $leaving &&
     css`

@@ -22,14 +22,24 @@ export const GlobalStyle = createGlobalStyle`
     --header: ${({ theme }) => theme.layout.header}px;
   }
 
-  @media (max-width: 899px), (max-height: 579px) {
-    html { overflow: auto; }
-    body:has(#root > div) { min-width: 900px; min-height: 580px; }
-  }
-
   html, body, #root {
     height: 100%;
     margin: 0;
+  }
+
+  @media (max-width: 899px) {
+    :root {
+      --gap: 8px;
+      --inset: 10px;
+      --header: 36px;
+    }
+    body { height: 100dvh; }
+  }
+
+  /* 横屏或弹出键盘时可上下滚动，登录页保留自己的紧凑布局。 */
+  @media (max-height: 579px) {
+    html { overflow: auto; }
+    body:has(#root > div) { height: 580px; }
   }
 
   body {

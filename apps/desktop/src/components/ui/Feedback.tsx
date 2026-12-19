@@ -165,6 +165,11 @@ const ToastStack = styled.div<{ $overview: boolean }>`
   top: ${({ theme }) => theme.layout.titleBar + 12}px;
   right: ${({ $overview }) => ($overview ? "var(--inset)" : "calc(50% - 172px)")};
   max-height: calc(100% - 80px);
+  @media (max-width: 899px) {
+    top: 128px;
+    right: var(--inset);
+    max-height: calc(100% - 144px);
+  }
   overflow-x: hidden;
   overflow-y: auto;
   padding: 0 4px 4px 0;
@@ -183,7 +188,7 @@ const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
   align-items: center;
   flex: none;
   gap: var(--gap);
-  width: 340px;
+  width: min(340px, 100vw - 32px);
   padding: 10px 12px;
   border: 2px solid ${({ theme }) => theme.color.ink};
   background-color: ${({theme})=>theme.light ? theme.color.screenSolid : "#1c1c22"};

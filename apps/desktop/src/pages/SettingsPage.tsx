@@ -45,6 +45,10 @@ const Columns = styled.div`
   display: grid;
   flex: 1;
   grid-template-columns: clamp(236px, 22%, 292px) minmax(0, 1fr);
+  @media (max-width: 720px) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
   gap: var(--gap);
   min-height: 0;
 `;
@@ -52,12 +56,32 @@ const Columns = styled.div`
 const Catalog = styled(Panel)`
   padding: var(--gap);
   overflow-y: auto;
+  @media (max-width: 720px) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(120px, 36%);
+    gap: var(--gap);
+    & > div:not(:first-child) { display: none; }
+  }
   ${enter(0)}
+`;
+
+const CompactGroups = styled.select`
+  display: none;
+  @media (max-width: 720px) {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    font: inherit;
+    color: ${({ theme }) => theme.color.text};
+    background: ${({ theme }) => theme.color.field};
+    border: 2px solid ${({ theme }) => theme.color.fieldBorder};
+  }
 `;
 
 const SearchSlot = styled.div`
   flex: none;
   margin-bottom: 8px;
+  @media (max-width: 720px) { margin-bottom: 0; }
 `;
 
 const SectionName = styled.div`
@@ -155,6 +179,12 @@ const Directory = styled.button`
   &:hover {
     color: ${({ theme }) => theme.color.gold};
   }
+  @media (max-width: 720px) {
+    grid-column: 1 / -1;
+    padding-top: 4px;
+    span { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+    code { min-width: 0; }
+  }
 `;
 
 const Sheet = styled(Panel)`
@@ -217,6 +247,7 @@ const Lead = styled.p`
 const Row = styled.div<{ $stack: boolean; $disabled: boolean }>`
   display: grid;
   grid-template-columns: ${({ $stack }) => ($stack ? "minmax(0, 1fr)" : "minmax(0, 1fr) 260px")};
+  @media (max-width: 899px) { grid-template-columns: minmax(0, 1fr); }
   gap: ${({ $stack }) => ($stack ? "8px" : "8px 20px")};
   align-items: start;
   padding: 10px 0;
@@ -254,20 +285,21 @@ const Revert = styled.button`
   height: 24px;
   padding: 0;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background: #34343e;
-  box-shadow: inset 0 2px #52525c, inset 0 -2px #20202a;
+  background: ${({ theme }) => theme.light ? theme.color.wellSolid : "#34343e"};
+  box-shadow: inset 0 2px ${({ theme }) => theme.light ? theme.color.screenLight : "#52525c"},
+    inset 0 -2px ${({ theme }) => theme.light ? theme.color.screenShade : "#20202a"};
   color: ${({ theme }) => theme.color.gold};
   ${focusRing}
 
   &:hover {
-    color: #fff;
+    color: ${({ theme }) => theme.light ? theme.color.gold : "#fff"};
     border-color: currentColor;
-    background: #51515e;
+    background: ${({ theme }) => theme.light ? theme.color.field : "#51515e"};
   }
 
   &:active {
     padding-top: 2px;
-    box-shadow: inset 0 2px #20202a;
+    box-shadow: inset 0 2px ${({ theme }) => theme.light ? theme.color.screenShade : "#20202a"};
   }
 `;
 
@@ -333,6 +365,12 @@ const SaveBar = styled(Panel)`
   align-items: center;
   gap: var(--gap);
   padding: var(--gap) var(--inset);
+  @media (max-width: 650px) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    & > div { grid-column: 1 / -1; }
+    & > button { gap: 3px; padding-inline: 2px; font-size: 14px; }
+  }
   ${enter(2)}
 `;
 
@@ -426,6 +464,11 @@ export function SettingsPage() {
   }
 
   const dirtyKeys = new Set(FIELDS.filter((field) => !sameValue(draft[field.key], settings[field.key])).map((field) => field.key));
+  const chooseGroup = (id: GroupId) => {
+    setGroup(id);
+    setMessage(null);
+    setSearch("");
+  };
   const changed = dirtyKeys.size > 0;
   const running = snapshot?.running ?? false;
 
@@ -661,6 +704,20 @@ export function SettingsPage() {
           <SearchSlot>
             <SearchBox value={search} label="搜索设置" placeholder="搜索设置项" onChange={setSearch} />
           </SearchSlot>
+          <CompactGroups aria-label="选择设置分类" value={query ? "" : group}
+            onChange={event => chooseGroup(event.currentTarget.value as GroupId)}>
+            {query && <option disabled value="">搜索结果</option>}
+            {SECTIONS.map(section => (
+              <optgroup key={section.id} label={section.title}>
+                {GROUPS.filter(item => item.section === section.id).map(item => {
+                  const fields = FIELDS.filter(field => field.group === item.id);
+                  const bad = fields.some(field => errors.has(field.key));
+                  const dirty = fields.some(field => dirtyKeys.has(field.key));
+                  return <option key={item.id} value={item.id}>{item.title}{bad ? " !" : dirty ? " *" : ""}</option>;
+                })}
+              </optgroup>
+            ))}
+          </CompactGroups>
           {SECTIONS.map((section) => (
             <div key={section.id}>
               <SectionName title={section.hint}>
@@ -676,11 +733,7 @@ export function SettingsPage() {
                     key={item.id}
                     type="button"
                     aria-current={!query && item.id === group ? "true" : undefined}
-                    onClick={() => {
-                      setGroup(item.id);
-                      setMessage(null);
-                      setSearch("");
-                    }}
+                    onClick={() => chooseGroup(item.id)}
                   >
                     <Item name={GROUP_ICONS[item.id]} />
                     <GroupLabel>{item.title}</GroupLabel>

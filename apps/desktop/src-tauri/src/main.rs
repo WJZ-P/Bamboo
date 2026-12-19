@@ -84,6 +84,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_plugins_stay_next_to_the_executable() {
+        let directory = host::default_plugins_directory(&std::env::temp_dir()).unwrap();
+        assert_eq!(
+            directory,
+            std::env::current_exe().unwrap().with_file_name("plugins")
+        );
+    }
+
+    #[test]
     fn startup_logging_filters_before_the_application_handle_exists() {
         if std::env::var_os("BAMBOO_TEST_DESKTOP_LOG").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())

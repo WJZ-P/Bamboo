@@ -62,9 +62,14 @@ const Strip = styled.div`
 `;
 
 const Card = styled(Panel)`
+  container-type: inline-size;
   gap: 8px;
   padding-bottom: var(--gap);
   overflow: hidden;
+  @media (max-width: 670px) {
+    gap: 4px;
+    padding: 6px;
+  }
 `;
 
 const CardHeader = styled.div`
@@ -72,6 +77,16 @@ const CardHeader = styled.div`
   flex: none;
   align-items: center;
   gap: var(--gap);
+  @media (max-width: 670px) {
+    gap: 6px;
+    & > svg { width: 16px; height: 16px; }
+    & > span { font-size: 16px; line-height: 22px; white-space: nowrap; }
+    & > span:nth-child(3) { font-size: 12px; }
+  }
+  @media (max-width: 435px) {
+    & > svg { width: 0; margin-right: -6px; }
+    & > span { font-size: 14px; }
+  }
 `;
 
 const CardName = styled.span`
@@ -98,6 +113,15 @@ const AxisRow = styled.div`
   color: ${({ theme }) => theme.color.textDim};
   line-height: 20px;
   white-space: nowrap;
+  @container (max-width: 390px) {
+    font-size: 14px;
+  }
+  @media (max-width: 670px) {
+    display: block;
+    line-height: 16px;
+    font-size: 12px;
+    & > span, & > span > span { display: block; margin: 0; }
+  }
 `;
 
 const Legend = styled.span`
@@ -118,6 +142,7 @@ const Swatch = styled.span<{ $color: string }>`
 const LegendItem = styled.span`
   & + & {
     margin-left: 12px;
+    @media (max-width: 670px) { margin-left: 0; }
   }
 `;
 
@@ -257,12 +282,24 @@ const Toolbar = styled.div`
     height: var(--header);
     padding: 0;
   }
+  @media (max-width: 735px) {
+    flex-wrap: wrap;
+    & > button[aria-label] { height: var(--header); }
+  }
 `;
 
 const Filters = styled.div`
   ${wellSurface}
   display: flex;
   flex: none;
+  @media (max-width: 735px) {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  @media (min-width: 640px) and (max-width: 735px) {
+    grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));
+  }
 `;
 
 const Filter = styled.button`
@@ -276,7 +313,7 @@ const Filter = styled.button`
 
   &:hover {
     background: ${({ theme }) => theme.color.hover};
-    color: white;
+    color: ${({ theme }) => theme.color.text};
   }
 
   &[aria-pressed="true"] {
@@ -290,6 +327,11 @@ const Filter = styled.button`
 
   @container (max-width: 880px) {
     padding: 0 4px;
+  }
+
+  /* DEBUG 和 TRACE 都出现时，给旁边的搜索框留出输入空间。 */
+  @container (max-width: 800px) {
+    ${Filters}:has(> :nth-child(6)) & { font-size: 14px; }
   }
 `;
 
