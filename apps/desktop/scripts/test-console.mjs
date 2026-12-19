@@ -2,9 +2,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { logReader, logText, protectLog } from "../src/components/console/logSelection.ts";
-import { bootstrapLogs } from "../src/state/logBootstrap.ts";
+import { bootstrapLogs, logBuffer } from "../src/state/logBootstrap.ts";
 
 const line = (id, message = "loaded", level = "INFO") => ({ id, timestampMs: 1000, level, target: "internal", message });
+
+test("catch-up batches respect clear, deduplicate live overlap and stay bounded", () => {
+  const logs = logBuffer(3);
+  logs.append([line(0), line(1), line(2)]);
+  const paused = logs.read();
+  logs.clear();
+  assert.equal(logs.append([line(0), line(2)]), false);
+  assert.deepEqual(logs.read(), []);
+  assert.equal(logs.append([line(1), line(2), line(4)]), true);
+  assert.deepEqual(logs.read(), [line(4)]);
+  logs.append([line(4), line(5), line(6), line(7)]);
+  assert.deepEqual(logs.read(), [line(5), line(6), line(7)]);
+  assert.deepEqual(paused, [line(0), line(1), line(2)]);
+});
 
 test("a live batch racing the history request preserves the prefix and deduplicates overlap", async () => {
   const batches = [];

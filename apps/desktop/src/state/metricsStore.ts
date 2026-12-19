@@ -1,4 +1,6 @@
 import { type MetricsSample, onMetrics, recentMetrics } from "../api/bamboo";
+import { isPanel, subscribe } from "../api/panel";
+import { toastStore } from "./toastStore";
 
 /** 曲线显示最近 60 秒，每秒一个采样。 */
 export const HISTORY_LENGTH = 60;
@@ -32,6 +34,17 @@ export const metricsStore = {
 
 /** 应用启动时调用一次：先接上实时采样，再补齐历史采样。 */
 export async function startMetricsStream() {
+  if (isPanel) {
+    await subscribe<MetricsSample[]>("bamboo://catchup", ({ payload }) => {
+      append(payload);
+      toastStore.push({
+        kind: "info",
+        title: "已同步最新状态",
+        body: "刚才面板接收较慢，部分日志可能缺失。完整记录请查看 logs/latest.log。",
+        icon: "scroll",
+      });
+    });
+  }
   await onMetrics((sample) => append([sample]));
   append(await recentMetrics());
 }

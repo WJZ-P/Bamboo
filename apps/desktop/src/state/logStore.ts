@@ -1,22 +1,14 @@
 import { type LogLine, onLogBatch, recentLogs } from "../api/bamboo";
-import { bootstrapLogs } from "./logBootstrap";
+import { bootstrapLogs, logBuffer } from "./logBootstrap";
 
 /** 界面最多留这么多行；列表是虚拟滚动的，行数多不影响渲染。 */
 export const MAX_LINES = 10_000;
 
-let lines: LogLine[] = [];
+const lines = logBuffer(MAX_LINES);
 const listeners = new Set<() => void>();
 
 function append(batch: LogLine[]) {
-  // 历史日志和实时日志可能重叠，靠递增的 id 去重。
-  const lastId = lines.at(-1)?.id ?? -1;
-  const fresh = batch.filter((line) => line.id > lastId);
-  if (fresh.length === 0) {
-    return;
-  }
-  const next = lines.concat(fresh);
-  lines = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
-  listeners.forEach((listener) => listener());
+  if (lines.append(batch)) listeners.forEach((listener) => listener());
 }
 
 /**
@@ -30,9 +22,9 @@ export const logStore = {
       listeners.delete(listener);
     };
   },
-  getSnapshot: () => lines,
+  getSnapshot: lines.read,
   clear() {
-    lines = [];
+    lines.clear();
     listeners.forEach((listener) => listener());
   },
 };

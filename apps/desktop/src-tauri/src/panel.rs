@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, broadcast, watch};
-use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use controller::ServerController;
 use log_bridge::LogHub;
@@ -129,16 +128,54 @@ async fn assets(req: Request) -> Response {
     (headers, file.contents()).into_response()
 }
 
-// A slow client reconnects and fetches a fresh snapshot instead of buffering unbounded logs.
+impl Panel {
+    /// A lagging tab gets one bounded replacement snapshot on its own stream.
+    /// Other tabs continue to see only the normal live frames.
+    async fn catch_up(&self) -> Result<Bytes, serde_json::Error> {
+        let mut frames = Vec::new();
+        serde_json::to_writer(
+            &mut frames,
+            &("bamboo://state", self.server.snapshot().await),
+        )?;
+        frames.push(b'\n');
+        serde_json::to_writer(&mut frames, &("bamboo://log", self.logs.recent()))?;
+        frames.push(b'\n');
+        serde_json::to_writer(&mut frames, &("bamboo://catchup", self.metrics.recent()))?;
+        frames.push(b'\n');
+        Ok(frames.into())
+    }
+}
+
 async fn events(State(panel): State<Arc<Panel>>) -> Response {
     let closing = panel.closing.subscribe();
     let events = panel.host.events.subscribe();
     if *closing.borrow() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let stream = BroadcastStream::new(events)
-        .take_while(move |line| !*closing.borrow() && line.is_ok())
-        .map(|line| Ok::<_, std::convert::Infallible>(line.unwrap()));
+    // Pull from the broadcast ring only when the HTTP body is being read.
+    // On overrun, skip the stale tail *before* reading the latest snapshot
+    // so concurrent changes are still queued after it. No task per tab.
+    let stream = futures_util::stream::unfold(
+        (panel, events, closing),
+        |(panel, mut events, closing)| async move {
+            if *closing.borrow() {
+                return None;
+            }
+            let event = events.recv().await;
+            if *closing.borrow() {
+                return None;
+            }
+            let data = match event {
+                Ok(bytes) => Ok(bytes),
+                Err(broadcast::error::RecvError::Closed) => return None,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    events = events.resubscribe();
+                    panel.catch_up().await
+                }
+            };
+            Some((data, (panel, events, closing)))
+        },
+    );
     (
         [(header::CONTENT_TYPE, "application/x-ndjson")],
         Body::from_stream(stream),
@@ -309,6 +346,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
+
+    fn test_panel() -> Arc<Panel> {
+        Arc::new(Panel {
+            host: host::AppHandle {
+                root: env::temp_dir(),
+                events: broadcast::channel(2).0,
+            },
+            server: ServerController::default(),
+            logs: Arc::new(LogHub::default()),
+            metrics: Arc::new(MetricsHub::default()),
+            token: String::new(),
+            action: Mutex::new(()),
+            closing: watch::channel(false).0,
+        })
+    }
+
+    #[tokio::test]
+    async fn slow_tab_catches_up_without_disconnecting_or_replaying_obsolete_state() {
+        let panel = test_panel();
+        let mut slow = events(State(panel.clone()))
+            .await
+            .into_body()
+            .into_data_stream();
+        let mut fast = events(State(panel.clone()))
+            .await
+            .into_body()
+            .into_data_stream();
+        for i in 0..8 {
+            host::emit(&panel.host, "old", i).unwrap();
+            let data = fast.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&data).unwrap(),
+                json!(["old", i])
+            );
+        }
+        let bytes = slow
+            .next()
+            .await
+            .expect("a slow tab lost its stream")
+            .unwrap();
+        let frames = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(frames[0][0], "bamboo://state");
+        assert_eq!(frames[0][1]["running"], false);
+        assert_eq!(frames[1], json!(["bamboo://log", []]));
+        assert_eq!(frames[2], json!(["bamboo://catchup", []]));
+        host::emit(&panel.host, "new", 42).unwrap();
+        for stream in [&mut slow, &mut fast] {
+            let data = stream.next().await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&data).unwrap(),
+                json!(["new", 42])
+            );
+        }
+        panel.closing.send_replace(true);
+        let _ = panel.host.events.send(Bytes::new());
+        assert!(slow.next().await.is_none());
+        assert_eq!(
+            events(State(panel)).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 
     #[test]
     fn panel_plugins_follow_the_server_directory() {
