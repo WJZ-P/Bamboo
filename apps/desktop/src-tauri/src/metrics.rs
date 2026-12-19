@@ -61,6 +61,8 @@ impl MetricsHub {
 struct Sampler {
     system: System,
     pid: Pid,
+    #[cfg(target_os = "linux")]
+    previous: Option<(std::time::Instant, u64)>,
 }
 
 impl Sampler {
@@ -69,9 +71,11 @@ impl Sampler {
         let mut sampler = Self {
             system: System::new()?,
             pid,
+            #[cfg(target_os = "linux")]
+            previous: None,
         };
         // 先读一次打底，第一次真正的采样才有差值可算。
-        sampler.refresh();
+        let _ = sampler.sample();
         Ok(sampler)
     }
 
@@ -89,12 +93,28 @@ impl Sampler {
         self.refresh();
         let cpu_count = self.system.cpus().len().max(1);
         let process = self.system.process(self.pid);
+        // Linux sysinfo skips the first interval if both initial CPU counters were zero.
+        // Zero is a valid baseline immediately after exec. Keep it distinct from no sample.
+        #[cfg(target_os = "linux")]
+        let process_cpu = {
+            let current = process.map(|p| (std::time::Instant::now(), p.accumulated_cpu_time()));
+            let previous = std::mem::replace(&mut self.previous, current);
+            match (previous, current) {
+                (Some((start, old)), Some((end, new))) => cpu_share(
+                    new.saturating_sub(old),
+                    end.duration_since(start),
+                    cpu_count,
+                ),
+                _ => 0.0,
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let process_cpu = process.map_or(0.0, |p| p.cpu_usage() / cpu_count as f32);
         MetricsSample {
             timestamp_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis() as u64),
-            // sysinfo 的进程 CPU 以单核为 100%，换成占整机的比例，和任务管理器的进程页一样。
-            process_cpu: process.map_or(0.0, |process| process.cpu_usage() / cpu_count as f32),
+            process_cpu,
             system_cpu: self.system.global_cpu_usage(),
             process_memory: process.map_or(0, |process| process.memory()),
             system_memory_used: self.system.used_memory(),
@@ -102,6 +122,14 @@ impl Sampler {
             cpu_count,
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn cpu_share(cpu_ms: u64, wall: Duration, cpus: usize) -> f32 {
+    if wall.is_zero() {
+        return 0.0;
+    }
+    (cpu_ms as f64 / (wall.as_secs_f64() * 1000.0 * cpus as f64) * 100.0).min(100.0) as f32
 }
 
 /// 启动采样线程。读不了系统信息时只记一条警告，界面上的面板保持空白。
@@ -136,6 +164,13 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn cpu_time_is_a_fraction_of_all_cores_over_the_actual_interval() {
+        assert_eq!(cpu_share(400, Duration::from_millis(400), 4), 25.0);
+        assert_eq!(cpu_share(0, Duration::from_secs(1), 4), 0.0);
+        assert_eq!(cpu_share(4500, Duration::from_secs(1), 4), 100.0);
+    }
 
     #[test]
     fn a_sample_reads_this_process_and_the_machine() {
