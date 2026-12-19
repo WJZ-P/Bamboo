@@ -22,7 +22,7 @@ pub use mc_bamboo_game::dev_restart::COMMAND;
 /// 子进程继承到的旧变量不会被误用。
 /// The listening socket handed to the re-executed process as `<fd>:<pid>`. exec keeps
 /// the pid, so only a matching pid is trusted and a child inheriting the variable ignores it.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 const LISTENER_ENV: &str = "BAMBOO_DEV_RESTART_LISTENER";
 
 /// 这个进程的监听套接字来自 [`inherited_or_bind`]，即命令行版：开发重启时可以重新执行自身。

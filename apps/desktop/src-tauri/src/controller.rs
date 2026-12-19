@@ -3,7 +3,7 @@
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +16,7 @@ use serde::Serialize;
 use tokio::task::{self, JoinHandle};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, broadcast::error::RecvError, oneshot, watch},
+    sync::{Mutex, broadcast::error::RecvError, oneshot},
 };
 use tracing::{info, warn};
 
@@ -33,12 +33,10 @@ struct RunningServer {
     plugins_directory: PathBuf,
     started_at_ms: u64,
     max_players: u32,
-    /// 现在这一代服务端的句柄；插件开发重启在进程内换一代时更新。
-    /// The current server generation's handle, replaced by an in-process dev restart.
-    handle: watch::Receiver<ServerHandle>,
+    /// 和 started_at_ms 一起在 running 锁内更新。 / Replaced with the timestamp under one lock.
+    handle: ServerHandle,
     stop: oneshot::Sender<()>,
     server_task: JoinHandle<()>,
-    watcher_task: JoinHandle<()>,
 }
 
 /// 真正还在运行的服务端。世界线程崩溃时服务端会自己结束，这时还没有人调用 `stop`，
@@ -99,7 +97,7 @@ impl ServerController {
         move || {
             let source = source.upgrade()?;
             let running = source.try_lock().ok()?;
-            alive(&running)?.handle.borrow().tick_metrics()
+            alive(&running)?.handle.tick_metrics()
         }
     }
 
@@ -122,9 +120,7 @@ impl ServerController {
         if alive(&running).is_some() {
             return Err("服务器已经在运行了".to_owned());
         }
-        if let Some(ended) = running.take() {
-            ended.watcher_task.abort();
-        }
+        running.take();
         // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
         settings.validate()?;
 
@@ -154,21 +150,30 @@ impl ServerController {
         let mut server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
         server.enable_tick_metrics();
-        let (handles, handle) = watch::channel(server.handle());
+        let handle = server.handle();
 
         let (stop, stopped) = oneshot::channel::<()>();
-        let exit_app = app.clone();
+        let host = app.clone();
+        let slot = Arc::downgrade(&self.running);
         let rebuild = Rebuild {
             plugins: plugins.clone(),
             settings: settings.clone(),
             directory,
         };
         let server_task = task::spawn(async move {
-            serve(server, stopped, handles, rebuild).await;
-            // 服务端自己结束时没有人调用 `stop`，界面只能从这里知道。
-            emit_state(&exit_app, &snapshot_of(None));
+            serve(server, stopped, &slot, &host, rebuild).await;
+            // An explicit stop already took the entry and publishes its own final state.
+            if let Some(slot) = slot.upgrade() {
+                let mut running = slot.lock().await;
+                if running
+                    .as_ref()
+                    .is_some_and(|s| s.server_task.id() == task::id())
+                {
+                    running.take();
+                    emit_state(&host, &snapshot_of(None));
+                }
+            }
         });
-        let watcher_task = task::spawn(watch_events(app.clone(), handle.clone()));
 
         info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
         *running = Some(RunningServer {
@@ -179,7 +184,6 @@ impl ServerController {
             handle,
             stop,
             server_task,
-            watcher_task,
         });
 
         let snapshot = snapshot_of(alive(&running));
@@ -193,21 +197,20 @@ impl ServerController {
         // Take the running entry and drop the lock before awaiting, so a second
         // stop press can get in and force quit while the first one waits.
         let mut slot = self.running.lock().await;
-        let running = slot.take();
-        if let Some(server) = running {
+        if let Some(server) = slot.take() {
             // 优雅停止期间留着句柄，供第二次按停止强制退出。
-            let handle = server.handle.borrow().clone();
-            *self.force_handle.lock().await = Some(handle);
+            *self.force_handle.lock().await = Some(server.handle);
             drop(slot);
-            server.watcher_task.abort();
             // 接收端已经结束时发送会失败，那也正是我们要的结果。
             let _ = server.stop.send(());
             if let Err(error) = server.server_task.await {
                 warn!(%error, "server task ended abnormally");
             }
+            // Keep the stop notification ordered before a subsequent start.
+            slot = self.running.lock().await;
             *self.force_handle.lock().await = None;
             info!("Bamboo stopped");
-        } else if let Some(handle) = self.force_handle.lock().await.take() {
+        } else if let Some(handle) = self.force_handle.lock().await.as_ref() {
             // 第二次按停止：不再等存盘，强制退出。
             handle.force_stop();
             warn!("forcing the server to quit before the world finished saving");
@@ -215,6 +218,7 @@ impl ServerController {
 
         let snapshot = snapshot_of(None);
         emit_state(app, &snapshot);
+        drop(slot);
         snapshot
     }
 
@@ -295,7 +299,7 @@ impl ServerController {
             return Err("服务器没有在运行，命令发不出去".to_owned());
         };
         info!("> {command}");
-        if server.handle.borrow().console_command(command) {
+        if server.handle.console_command(command) {
             Ok(())
         } else {
             Err("服务器正在停止，命令没有送到".to_owned())
@@ -318,7 +322,7 @@ impl ServerController {
         let running = self.running.lock().await;
         Ok(match alive(&running) {
             Some(server) => {
-                let handle = server.handle.borrow().clone();
+                let handle = &server.handle;
                 PluginsView::new(
                     true,
                     handle.dev_restart_available(),
@@ -364,7 +368,7 @@ impl ServerController {
         let Some(server) = alive(&running) else {
             return Err("服务器没有在运行".to_owned());
         };
-        let handle = server.handle.borrow().clone();
+        let handle = &server.handle;
         if !handle.dev_restart_available() {
             return Err("没有装上的插件，不需要开发重启".to_owned());
         }
@@ -393,15 +397,12 @@ struct Rebuild {
 async fn serve(
     mut server: Server,
     mut stopped: oneshot::Receiver<()>,
-    handles: watch::Sender<ServerHandle>,
+    slot: &Weak<Mutex<Option<RunningServer>>>,
+    app: &AppHandle,
     rebuild: Rebuild,
 ) {
     loop {
-        let outcome = server
-            .run_until_stopped(async {
-                let _ = (&mut stopped).await;
-            })
-            .await;
+        let outcome = run_generation(server, &mut stopped, app).await;
         let Stopped::DevRestart(restart) = outcome else {
             return;
         };
@@ -419,8 +420,19 @@ async fn serve(
         match restart.into_server(config) {
             Ok(mut next) => {
                 next.enable_tick_metrics();
+                let Some(slot) = slot.upgrade() else { return };
+                let mut running = slot.lock().await;
+                let Some(current) = running
+                    .as_mut()
+                    .filter(|s| s.server_task.id() == task::id())
+                else {
+                    // A stop took the server while this generation was being assembled.
+                    return;
+                };
+                current.handle = next.handle();
+                current.started_at_ms = next_start(current.started_at_ms, now_ms());
+                emit_state(app, &snapshot_of(Some(current)));
                 info!("plugin dev restart: the server restarted in this process");
-                handles.send_replace(next.handle());
                 server = next;
             }
             Err(error) => {
@@ -439,7 +451,7 @@ fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
         max_players: running.map(|server| server.max_players),
         players: running
             .map(|server| {
-                let mut players = server.handle.borrow().online_players();
+                let mut players = server.handle.online_players();
                 players.sort_by(|left, right| left.name.cmp(&right.name));
                 players.into_iter().map(PlayerView::from).collect()
             })
@@ -449,41 +461,32 @@ fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
     }
 }
 
-/// 玩家进出时通知界面。界面自己持有快照，这里只推送变化后的玩家列表。插件开发重启换了一代
-/// 服务端时改订新的那一代。
-///
-/// Tell the UI when players come and go; the UI keeps its own snapshot, so only the new
-/// player list is pushed. A dev restart's new server generation is subscribed to in turn.
-async fn watch_events(app: AppHandle, mut handles: watch::Receiver<ServerHandle>) {
+// Scope the subscription to one run: an old player event cannot overtake the next snapshot.
+async fn run_generation(
+    server: Server,
+    stopped: &mut oneshot::Receiver<()>,
+    app: &AppHandle,
+) -> Stopped {
+    let handle = server.handle();
+    let mut events = handle.subscribe();
+    let serving = server.run_until_stopped(async {
+        let _ = stopped.await;
+    });
+    tokio::pin!(serving);
     loop {
-        let mut events = handles.borrow_and_update().subscribe();
-        loop {
-            tokio::select! {
-                changed = handles.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                    emit_players(&app, &handles.borrow());
-                    break;
-                }
-                event = events.recv() => match event {
-                    Ok(ServerEvent::PlayerJoined(_) | ServerEvent::PlayerLeft(_)) => {}
-                    // 落后时直接重新读取完整列表，不需要补齐漏掉的事件。
-                    Err(RecvError::Lagged(_)) => {}
-                    // 这一代结束了：等下一代，或者服务端任务结束。
-                    // This generation ended: wait for the next one or for the server task.
-                    Err(RecvError::Closed) => {
-                        if handles.changed().await.is_err() {
-                            return;
-                        }
-                        emit_players(&app, &handles.borrow());
-                        break;
-                    }
-                },
-            }
-            emit_players(&app, &handles.borrow());
+        tokio::select! {
+            outcome = &mut serving => return outcome,
+            event = events.recv() => match event {
+                Ok(ServerEvent::PlayerJoined(_) | ServerEvent::PlayerLeft(_)) | Err(RecvError::Lagged(_)) => emit_players(app, &handle),
+                Err(RecvError::Closed) => return serving.await,
+            },
         }
     }
+}
+
+// The web UI uses this as a generation ID as well as the uptime origin.
+fn next_start(previous: u64, now: u64) -> u64 {
+    now.max(previous.saturating_add(1))
 }
 
 fn emit_players(app: &AppHandle, handle: &ServerHandle) {
@@ -524,11 +527,17 @@ mod tests {
             plugins_directory: PathBuf::from("plugins"),
             started_at_ms: 0,
             max_players: 20,
-            handle: watch::channel(server.handle()).1,
+            handle: server.handle(),
             stop: oneshot::channel().0,
             server_task,
-            watcher_task: task::spawn(async {}),
         }
+    }
+
+    #[test]
+    fn restart_timestamp_advances_even_if_the_clock_stalls_or_moves_backwards() {
+        assert_eq!(next_start(123, 123), 124);
+        assert_eq!(next_start(123, 120), 124);
+        assert_eq!(next_start(123, 456), 456);
     }
 
     #[tokio::test]
