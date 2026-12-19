@@ -1,62 +1,10 @@
 import { existsSync } from "node:fs";
 import MarkdownIt from "markdown-it";
+import { labels, validateCatalog } from "./catalog-check.mjs";
+
+export { validateCatalog };
 
 const escape = new MarkdownIt().utils.escapeHtml;
-const labels = {
-  protection: ["领地保护", "Protection", "shield"],
-  travel: ["传送", "Travel", "sapling"],
-  administration: ["管理", "Administration", "gear"],
-  gameplay: ["玩法", "Gameplay", "gem"],
-  tools: ["工具", "Tools", "terminal"],
-  other: ["其他", "Other", "plugin"],
-};
-
-function check(ok, key) {
-  if (!ok) throw new Error(`plugins/catalog.json: invalid or missing ${key}`);
-}
-
-function text(value) {
-  return typeof value === "string" && value.trim() === value && value.length > 0 && !/[\u0000-\u001f]/.test(value);
-}
-
-function https(value) {
-  if (!text(value) || !/^https:\/\//.test(value) || /[\s<>"\\]/.test(value) || !URL.canParse(value)) return false;
-  const url = new URL(value);
-  return !url.username && !url.password && url.hostname !== "";
-}
-
-// Only read the catalog. A community link never causes a network request or a plugin build.
-export function validateCatalog(entries) {
-  check(Array.isArray(entries), "plugin list");
-  const ids = new Set(["content", "sky"]); // Reserved IDs in the shared page shell.
-  const names = new Set();
-  for (const [i, entry] of entries.entries()) {
-    check(entry && typeof entry === "object", `[${i}]`);
-    for (const key of ["id", "name", "author", "version", "abi", "language", "source"]) {
-      check(text(entry[key]), `[${i}].${key}`);
-    }
-    const { id, name, version, abi, category, runtime, description, source, release, commands } = entry;
-    check(/^[a-z0-9_]+$/.test(id) && !ids.has(id), `id (duplicate or reserved): ${id}`);
-    ids.add(id);
-    check(!names.has(name.toLowerCase()), `${id}.name (duplicate)`);
-    names.add(name.toLowerCase());
-    check(/^\d+\.\d+\.\d+(?:[-+][0-9a-zA-Z.+-]+)?$/.test(version), `${id}.version`);
-    check(/^\d+\.\d+$/.test(abi), `${id}.abi`);
-    check(typeof category === "string" && Object.hasOwn(labels, category), `${id}.category`);
-    check(runtime === "native" || runtime === "wasm", `${id}.runtime`);
-    check(text(description?.zh) && text(description?.en), `${id}.description`);
-    check(Array.isArray(commands) && commands.every(c => text(c) && /^\/\S/.test(c))
-      && new Set(commands).size === commands.length, `${id}.commands`);
-    if (source.startsWith("plugins/")) {
-      check(/^plugins\/[a-z0-9_-]+$/.test(source) &&
-        existsSync(new URL(`../../${source}/plugin.toml`, import.meta.url)), `${id}.source`);
-    } else {
-      check(https(source), `${id}.source`);
-    }
-    if (release !== undefined) check(https(release), `${id}.release`);
-  }
-  return entries;
-}
 
 function t(zh, en) {
   return `<span lang="zh-CN">${escape(zh)}</span><span lang="en">${escape(en)}</span>`;

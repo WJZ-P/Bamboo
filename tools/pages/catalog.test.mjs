@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { catalog, validateCatalog } from "./catalog.mjs";
+import { parseCatalog } from "./catalog-check.mjs";
 
 const entries = JSON.parse(readFileSync(new URL("../../plugins/catalog.json", import.meta.url), "utf8"));
 const example = {
@@ -33,6 +34,29 @@ test("metadata is mandatory, IDs and names are unique", () => {
   ]) assert.throws(() => validateCatalog([{ ...example, ...bad }]));
   assert.throws(() => validateCatalog([example, { ...example, name: "Other" }]), /duplicate/);
   assert.throws(() => validateCatalog([example, { ...example, id: "other", name: "example" }]), /duplicate/);
+});
+
+test("preflight pinpoints the offending title, field and duplicate source", () => {
+  const second = { ...example, id: "example_2", name: "Second" };
+  for (const [change, diagnostic] of [
+    [{ name: "EXAMPLE" }, /name: duplicate of entry \[0\] \(test_plugin\)/],
+    [{ description: { zh: "少一行" } }, /description\.en:/],
+    [{ commands: ["/ok", "missing"] }, /commands\[1\]: start with \//],
+    [{ commands: ["/ok", "/ok"] }, /commands\[1\]: duplicate of commands\[0\]/],
+    [{ category: "none" }, /category: choose/],
+    [{ author: " " }, /author: expected/],
+    [{ abi: "1" }, /abi: use a quoted/],
+  ]) {
+    assert.throws(() => parseCatalog(JSON.stringify([example, { ...second, ...change }])), error => {
+      assert.match(error.message, /catalog\.json\[1\] \(example_2\)/);
+      assert.match(error.message, diagnostic);
+      return true;
+    });
+  }
+  assert.throws(() => validateCatalog([example, example]), /\[1\] \(test_plugin\) id: duplicate of entry \[0\]/);
+  assert.throws(() => validateCatalog([{ ...example, id: "sky" }]), /id: reserved/);
+  assert.throws(() => parseCatalog('[\n  {}\n{}]'), /catalog\.json:3:1: invalid JSON/);
+  assert.throws(() => parseCatalog('[\n  {},\n]', () => ":3:1"), /catalog\.json:3:1: invalid JSON/);
 });
 
 test("both source and optional release links are checked", () => {

@@ -27,7 +27,7 @@ python3 tools/merge-plugins.py --windows path/to/windows-build --linux path/to/l
 
 1. 把下面的示例放在 JSON 数组末尾，记得和前一条之间加逗号。换成你自己的插件信息、命令和源码链接。更新已有插件时，按原来的 `id` 修改同一条。
 2. 检查 `plugin.toml` 中的名称、版本和 ID。在源码仓库写清适用的服务端版本、所需权限、如何构建和安装。
-3. 提交 Pull Request，说明测试过的平台、版本和基本用法。维护者会核对条目和链接。目录收录不代表代码经过安全审计。
+3. 在仓库根目录运行下方自检，再提交 Pull Request，说明测试过的平台、版本和基本用法。维护者会核对条目和链接。目录收录不代表代码经过安全审计。
 
 ```json
 {
@@ -57,9 +57,27 @@ python3 tools/merge-plugins.py --windows path/to/windows-build --linux path/to/l
 - `description.zh` 和 `description.en` 都填纯文本，说明玩家怎么用、有什么限制。`commands` 是斜杠开头的命令数组，没有命令就填 `[]`。
 - `source` 填公开可访问的 HTTPS 源码地址。只有本仓库维护的插件才使用 `plugins/目录名`。如果已经发布，可以另加 `release` 字段指向 HTTPS 发布页；未发布就省略。请勿使用短链、临时签名链接或需要登录的页面。
 
+## 提交前自检
+
+只改目录时，准备 Node.js 24 和 Python 3.11+，不需要安装 npm 依赖或 Rust：
+
+```sh
+npm --prefix tools/pages run check:catalog
+```
+
+命令会检查 JSON、目录条目和仓库自带插件的清单。若找不到 Python，可把环境变量 `PYTHON` 设为解释器的完整路径。
+报错里的数组下标从 0 开始。例如：
+
+- `catalog.json[3] (example_greeter) description.en`：第 4 条记录缺少英文说明，或内容为空。
+- `commands[1]: duplicate of commands[0]`：第二条命令与第一条重复，删掉一条即可。
+- `catalog.json:18:3: invalid JSON`：检查第 18 行第 3 列附近的引号、逗号或括号。
+
+提交后查看 PR 里的 **Plugin catalog check**。它使用目标分支的校验脚本，只读取拟合并的目录和自带插件清单，
+不会访问社区链接、编译或加载插件，也不会部署网页。链接能否访问、版本是否可用仍需人工确认。
+
 ## 本地预览
 
-在仓库根目录运行以下命令（Node.js 24 和 Python 3）。构建会校验条目和站内链接。
+想看看卡片和搜索效果，再在仓库根目录运行以下命令。构建会校验条目和站内链接。
 
 ```bash
 npm --prefix tools/pages ci --ignore-scripts
@@ -73,5 +91,7 @@ python3 -m http.server --bind 127.0.0.1 --directory target/pages 8080
 ## Contributing a plugin
 
 Open a pull request adding one entry to [catalog.json](catalog.json), following the example above. Use the manifest ID, a unique name, both descriptions and a public HTTPS source URL. List commands with their leading slash or use `[]`. Add `release` only if a release page exists. For updates, edit the existing entry instead of creating another one.
+
+Run `npm --prefix tools/pages run check:catalog` with Node.js 24 and Python 3.11+ before submitting. It uses zero-based array indexes in errors. The PR check reads metadata only: it does not build plugins, fetch linked repositories or deploy the website.
 
 Document the build, installation, permissions and supported platforms in your repository. Include the platforms and server versions you tested in the pull request. The catalog publishes metadata only; keep binaries in your own releases.

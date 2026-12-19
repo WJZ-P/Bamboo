@@ -1,0 +1,52 @@
+name: Plugin catalog check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "plugins/catalog.json"
+      - "plugins/bamboo-*/plugin.toml"
+      - "plugins/bamboo-*/Cargo.toml"
+      - "crates/bamboo-plugin/Cargo.toml"
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Do not run commands or dependency installation from the submitted tree.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: checker
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/pages/catalog-check.mjs
+            /tools/package-plugins.py
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /plugins/catalog.json
+            /plugins/bamboo-*/plugin.toml
+            /plugins/bamboo-*/Cargo.toml
+            /crates/bamboo-plugin/Cargo.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check proposed metadata with the base branch validators
+        shell: bash
+        run: |
+          # Read only the expected data blobs, without following working-tree symlinks.
+          for file in plugins/catalog.json crates/bamboo-plugin/Cargo.toml \
+              plugins/bamboo-{lands,essentials,welcome}/{Cargo,plugin}.toml; do
+            mkdir -p "checker/$(dirname "$file")"
+            git -C candidate cat-file blob "HEAD:$file" > "checker/$file"
+          done
+          node checker/tools/pages/catalog-check.mjs
