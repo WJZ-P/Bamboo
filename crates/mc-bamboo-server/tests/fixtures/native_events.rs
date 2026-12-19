@@ -211,6 +211,17 @@ impl Plugin for Guard {
         match event.data {
             EventData::PlayerMove(e) if e.to.x != 8.625 => return Ok(()),
             EventData::EntityPotionEffect(e) if e.proposed.duration != 160 => return Ok(()),
+            EventData::PlayerVelocity(e) => {
+                // The spear lunge is horizontal. Check every velocity veto,
+                // but don't let a later, allowed impulse overwrite its sample.
+                let horizontal = e.y == 0. && (e.x != 0. || e.z != 0.);
+                if event.cancelled() != horizontal {
+                    return Err(Status::INVALID);
+                }
+                if !horizontal {
+                    return Ok(());
+                }
+            }
             _ => {}
         }
         if event.cancelled() {

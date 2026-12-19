@@ -51,6 +51,7 @@ jobs:
           cargo test --locked -p bamboo-lands -p bamboo-essentials -p bamboo-welcome
           cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
           cargo test --locked -p mc-bamboo-server --test plugin_welcome -- --ignored
+          cargo test --locked -p mc-bamboo-server --test plugin_world_events -- --ignored
       - name: Package and verify a user installation
         env:
           BAMBOO_PLUGIN_DIR: ${{ github.workspace }}/target/plugin-packages

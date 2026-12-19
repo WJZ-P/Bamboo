@@ -67,7 +67,9 @@ bamboo-plugin={{path={:?}}}
     .unwrap();
     fs::copy(sdk.join("../../Cargo.lock"), build.join("Cargo.lock")).unwrap();
     let output = Command::new(env!("CARGO"))
-        .args(["build", "--offline"])
+        // Match the path used below even if the outer build uses a shared
+        // CARGO_TARGET_DIR, and isolate parallel runs of the native fixture.
+        .args(["build", "--offline", "--target-dir", "target"])
         .current_dir(&build)
         .output()
         .unwrap();
@@ -304,12 +306,27 @@ async fn exercise(server: &TestServer, guarded: bool) {
         .into_iter()
         .find(|f| f.id == clientbound::OPEN_SCREEN)
         .expect("lectern menu");
+    let menu = Reader::new(&screen.body).varint().unwrap();
     let mut take = Vec::new();
     write_varint(&mut take, serverbound::CONTAINER_BUTTON_CLICK);
-    write_varint(&mut take, Reader::new(&screen.body).varint().unwrap());
+    write_varint(&mut take, menu);
     write_varint(&mut take, 3);
+    let mark = player.mark();
     player.send(&frame(&take)).await;
-    player.settle().await;
+    // A command barrier can precede the end-of-tick block broadcast.
+    // Wait for the actual lectern update or the veto's inventory correction.
+    player
+        .wait_until("the lectern take result", |frames| {
+            if guarded {
+                frames[mark..].iter().any(|f| {
+                    f.id == clientbound::CONTAINER_SET_CONTENT
+                        && Reader::new(&f.body).varint().unwrap() == menu
+                })
+            } else {
+                common::wire::replay_block(frames, lectern).is_some_and(|state| state != with_book)
+            }
+        })
+        .await;
     assert_eq!(player.block_at(lectern) == Some(with_book), guarded);
 
     // 到期前留十刻让跟踪器发出生成包，取走延迟排除玩家拾取。
@@ -333,7 +350,7 @@ async fn exercise(server: &TestServer, guarded: bool) {
     assert_eq!(player.tracked(item.id).is_some(), guarded);
     let mut close = Vec::new();
     write_varint(&mut close, serverbound::CONTAINER_CLOSE);
-    write_varint(&mut close, Reader::new(&screen.body).varint().unwrap());
+    write_varint(&mut close, menu);
     player.send(&frame(&close)).await;
     active_events(&mut player, guarded).await;
     if guarded {
@@ -358,7 +375,7 @@ async fn native_world_callbacks_and_cancellations() {
         ),
     )
     .unwrap();
-    for (port, guarded) in [(39387, false), (39388, true)] {
+    for guarded in [false, true] {
         if guarded {
             install(root);
         }
@@ -368,12 +385,15 @@ async fn native_world_callbacks_and_cancellations() {
             view_distance: 2,
             ..ServerConfig::default()
         };
-        let mut server = TestServer::start_on_port(Some(0), config, port).await;
+        let mut server = TestServer::start(config).await;
         let plugins = server.handle.plugins();
         assert_eq!(plugins.len(), usize::from(guarded), "{plugins:?}");
         if guarded {
             assert_eq!(plugins[0].state, PluginState::Enabled);
-            assert_eq!(plugins[0].abi, "1.2");
+            assert_eq!(
+                plugins[0].abi,
+                format!("{}.{}", abi::ABI_MAJOR, abi::ABI_MINOR)
+            );
         }
         exercise(&server, guarded).await;
         let final_plugins = server.handle.plugins();
