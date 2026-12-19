@@ -255,11 +255,11 @@ Running, packaging and logs: [running.md](docs/running.md); every config item: [
 
 The code is licensed under [AGPL-3.0-only](LICENSE). Not covered by the AGPL:
 
-- The gold-jointed bamboo mark takes inspiration from the Minecraft bamboo item texture. The original texture is © Mojang.
+- The previous single-stalk logo drew inspiration from the Minecraft bamboo item texture. The original texture is © Mojang.
 - The data in `crates/mc-bamboo-data/src/generated/` comes from the official server; the related rights belong to Mojang.
 - `apps/desktop/src/assets/fonts/` is [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font); licenses are in `licenses/` next to it.
 - `tools/readme-charts/glyphs.json.gz` and `site/fonts/` are exported from Fusion Pixel Font under the same licenses, see `licenses/` in each directory.
 
-The desktop app, website and README share [one 32×32 bamboo sprite](apps/desktop/src/art/pixels.ts). Run `node apps/desktop/scripts/make-icon.mjs` to regenerate the app icons and `python3 tools/readme-charts/charts.py` to update the SVGs.
+The desktop app, website and README share [a pixel-art B made of bamboo](apps/desktop/src/art/pixels.ts). After editing the 32×32 sprite in `ITEMS.bamboo`, run `node apps/desktop/scripts/make-icon.mjs` to regenerate the app icons and `python3 tools/readme-charts/charts.py` to update the SVGs.
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
