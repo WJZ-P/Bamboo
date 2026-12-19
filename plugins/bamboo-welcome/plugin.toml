@@ -1,0 +1,6 @@
+id = "bamboo_welcome"
+name = "Bamboo Welcome"
+authors = ["Bamboo Contributors"]
+version = "0.1.0"
+abi = 1
+description = "进服时给玩家发一条专属欢迎语。用 /welcome 重看，/rules 查看本服规则。"

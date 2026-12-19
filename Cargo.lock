@@ -157,6 +157,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bamboo-essentials"
+version = "0.1.0"
+dependencies = [
+ "bamboo-plugin",
+ "bamboo-plugin-test",
+]
+
+[[package]]
+name = "bamboo-lands"
+version = "0.1.0"
+dependencies = [
+ "bamboo-plugin",
+ "bamboo-plugin-test",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "bamboo-plugin"
 version = "1.3.0"
 dependencies = [
@@ -188,6 +208,18 @@ dependencies = [
  "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "bamboo-welcome"
+version = "0.1.0"
+dependencies = [
+ "bamboo-plugin",
+ "bamboo-plugin-test",
+ "serde",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
 ]
 
 [[package]]

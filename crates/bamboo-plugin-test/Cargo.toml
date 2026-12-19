@@ -18,3 +18,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 bamboo-plugin = { path = "../bamboo-plugin" }
+tempfile = "3"

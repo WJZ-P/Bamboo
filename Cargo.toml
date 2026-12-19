@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri", "tools/*"]
-# 这些工具由 Python 或 Node.js 运行。 / Python and Node.js tools, not crates.
-exclude = ["tools/bench-vs", "tools/readme-charts", "tools/pages"]
+members = ["crates/*", "apps/desktop/src-tauri", "tools/*", "plugins/bamboo-*"]
+# 独立脚本，不是 Rust 包。 / Standalone scripts, not crates.
+exclude = ["tools/bench-vs", "tools/readme-charts", "tools/pages", "tools/linux"]
 # 默认只编译服务端，桌面端的 WebView 依赖要显式用 -p 选中。
 default-members = ["crates/*"]
 

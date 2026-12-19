@@ -14,10 +14,10 @@ def host_target():
     return next(line.removeprefix("host: ") for line in version.splitlines() if line.startswith("host: "))
 
 
-def build_library(manifest, target):
+def build_library(manifest, target, *, offline=True):
     build = subprocess.run(
         [
-            "cargo", "build", "--locked", "--offline", "--release",
+            "cargo", "build", "--locked", *(["--offline"] if offline else []), "--release",
             "--manifest-path", str(manifest), "--target", target,
             "--message-format=json-render-diagnostics",
         ],
@@ -43,14 +43,14 @@ def build_library(manifest, target):
     raise ValueError(f"Cargo did not produce a native plugin library for {target}")
 
 
-def package(source, targets, output_dir):
+def package(source, targets, output_dir, *, offline=True):
     manifest = source / "Cargo.toml"
     libraries = {}
     plugin_id = None
     for target in targets:
         if not re.fullmatch(r"[a-z0-9_]+(?:-[a-z0-9_]+)+", target):
             raise ValueError(f"invalid Rust target triple: {target}")
-        built_id, libraries[target] = build_library(manifest, target)
+        built_id, libraries[target] = build_library(manifest, target, offline=offline)
         if plugin_id is not None and built_id != plugin_id:
             raise ValueError(f"library name changed for {target}: {built_id}")
         if not re.fullmatch(r"[a-z0-9_]+", built_id):
