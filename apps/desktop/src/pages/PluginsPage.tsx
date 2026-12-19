@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styled from "styled-components";
 
 import { isPanel } from "../api/panel";
 import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
 import { Glyph } from "../art/Pix";
+import { PluginRelations } from "../components/plugins/PluginRelations";
 import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
 import { copyText } from "../lib/format";
 import {
@@ -106,7 +107,7 @@ const Columns = styled.div`
   @media (max-width: 680px) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(110px, 28%) minmax(0, 1fr);
-    &:has(ul > li:only-child) { grid-template-rows: auto minmax(0, 1fr); }
+    &:has(> ul > li:only-child) { grid-template-rows: auto minmax(0, 1fr); }
   }
   gap: var(--gap);
 `;
@@ -424,7 +425,12 @@ function ActivityDetails({ plugin, recent }: { plugin: PluginView; recent?: Plug
   );
 }
 
-function PluginDetail({ plugin, running, recent }: { plugin: PluginView; running: boolean; recent?: PluginActivity }) {
+function PluginDetail({ plugin, running, recent, children }: {
+  plugin: PluginView;
+  running: boolean;
+  recent?: PluginActivity;
+  children: ReactNode;
+}) {
   const problemTone = plugin.state === "disabled" ? "red" : "gold";
   const loaded = plugin.state === "enabled" || plugin.state === "disabled";
   return (
@@ -443,6 +449,7 @@ function PluginDetail({ plugin, running, recent }: { plugin: PluginView; running
           {plugin.detail && <ProblemDetail>{plugin.detail}</ProblemDetail>}
         </Problem>
       )}
+      {children}
       {running && loaded && <ActivityDetails plugin={plugin} recent={recent} />}
       {plugin.description && <p>{plugin.description}</p>}
       <Fields>
@@ -472,6 +479,8 @@ function PluginDetail({ plugin, running, recent }: { plugin: PluginView; running
 
 const pluginKey = (plugin: PluginView) => plugin.source.path;
 
+type PreviousFilter = { search: string; filter: PluginFilter; id: string; path: string };
+
 export function PluginsPage() {
   const { snapshot, phase } = useServer();
   const running = snapshot?.running ?? false;
@@ -489,6 +498,8 @@ export function PluginsPage() {
   const listRef = useRef<HTMLUListElement>(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<PluginFilter>("all");
+  const [previousFilter, setPreviousFilter] = useState<PreviousFilter | null>(null);
+  const jumping = useRef(false);
 
   const refresh = () => {
     setView(null);
@@ -496,6 +507,10 @@ export function PluginsPage() {
   };
 
   useEffect(() => {
+    // A rescan or a new server generation can refer to an entirely different set of files.
+    setView(null);
+    setPreviousFilter(null);
+    setSelected(null);
     setRecent(null);
     if (restarting) return;
     let disposed = false;
@@ -555,20 +570,53 @@ export function PluginsPage() {
   );
   useEffect(() => {
     if (filter !== active) setFilter(active);
-    listRef.current?.scrollTo({ top: 0 });
-    setSelected(null);
-  }, [query, filter, active]);
+  }, [filter, active]);
+  useLayoutEffect(() => {
+    if (jumping.current) {
+      jumping.current = false;
+      const row = listRef.current?.querySelector<HTMLButtonElement>('button[aria-current="true"]');
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    } else if (!selected) {
+      listRef.current?.scrollTo({ top: 0 });
+    }
+  }, [query, active, selected]);
 
   const current = visible.find((plugin) => pluginKey(plugin) === selected) ?? visible[0];
   const canRestart = phase === "running" && view?.devRestart && !error;
+
+  const applyFilter = (text: string, state: PluginFilter) => {
+    setSearch(text);
+    setFilter(state);
+    setSelected(null);
+    setPreviousFilter(null);
+  };
+
+  const navigate = (target: PluginView) => {
+    if (!visible.includes(target)) {
+      setPreviousFilter({ search, filter: active, id: current.id, path: pluginKey(current) });
+      setSearch("");
+      setFilter("all");
+    }
+    jumping.current = true;
+    setSelected(pluginKey(target));
+  };
+
+  const restoreFilter = () => {
+    if (!previousFilter) return;
+    const { search, filter, id, path } = previousFilter;
+    applyFilter(search, filter);
+    if (view?.plugins.some(plugin => plugin.id === id && pluginKey(plugin) === path)) {
+      jumping.current = true;
+      setSelected(path);
+    }
+  };
 
   const changeDirectory = async (reset: boolean) => {
     setChoosing(true);
     try {
       if (await changePluginsDir(reset)) {
-        setSearch("");
-        setFilter("all");
-        setSelected(null);
+        applyFilter("", "all");
         refresh();
       }
     } catch (error) {
@@ -659,7 +707,7 @@ export function PluginsPage() {
               label="搜索插件"
               placeholder={view.running ? "名称、ID、作者、版本、命令或权限" : "名称、ID、作者或版本"}
               value={search}
-              onChange={setSearch}
+              onChange={text => applyFilter(text, active)}
             />
             <StateBar role="group" aria-label="按插件状态筛选">
               {filters.map(state => (
@@ -668,7 +716,7 @@ export function PluginsPage() {
                   type="button"
                   aria-pressed={state === active}
                   title={state === "troubled" ? "只看已禁用或已跳过的插件" : FILTER_LABELS[state]}
-                  onClick={() => setFilter(active === state ? "all" : state)}
+                  onClick={() => applyFilter(search, active === state ? "all" : state)}
                 >
                   {FILTER_LABELS[state]} <span>{counts[state]}</span>
                 </StateButton>
@@ -700,14 +748,18 @@ export function PluginsPage() {
                   );
                 })}
               </List>
-              <PluginDetail key={pluginKey(current)} plugin={current} running={view.running} recent={recent?.get(pluginKey(current))} />
+              <PluginDetail key={pluginKey(current)} plugin={current} running={view.running} recent={recent?.get(pluginKey(current))}>
+                {previousFilter && (
+                  <Button type="button" $size="small" onClick={restoreFilter}>
+                    <Glyph name="undo" />恢复先前筛选
+                  </Button>
+                )}
+                <PluginRelations plugins={view.plugins} current={current} visible={visible} navigate={navigate} />
+              </PluginDetail>
             </Columns>
           ) : (
             <StateMessage icon="plugin" title="没有匹配的插件">
-              <Button type="button" onClick={() => {
-                setSearch("");
-                setFilter("all");
-              }}>清除筛选</Button>
+              <Button type="button" onClick={() => applyFilter("", "all")}>清除筛选</Button>
             </StateMessage>
           )}
         </>

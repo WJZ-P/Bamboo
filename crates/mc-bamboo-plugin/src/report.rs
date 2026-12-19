@@ -69,6 +69,16 @@ pub enum PluginState {
     Ready,
 }
 
+/// A declared requirement, including optional plugins not installed on this host.
+/// The resolver, rather than the UI, decides ordering and compatibility.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PluginDependency {
+    pub id: String,
+    /// Normalized semver requirement; this is not the installed version.
+    pub requirement: String,
+    pub optional: bool,
+}
+
 /// 一个插件的快照。 / One plugin's snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginInfo {
@@ -82,6 +92,8 @@ pub struct PluginInfo {
     pub description: String,
     /// 作者。 / Authors.
     pub authors: Vec<String>,
+    /// Required first, then optional, in plugin ID order within each group.
+    pub dependencies: Vec<PluginDependency>,
     /// 装上的插件是描述符的「主.小」，否则是清单的主版本；未知时为空。
     /// `major.minor` from the descriptor when loaded, else the manifest major, or empty.
     pub abi: String,
@@ -128,6 +140,7 @@ impl PluginInfo {
             version: manifest.map_or_else(String::new, |m| m.version.to_string()),
             description: manifest.map_or_else(String::new, |m| m.description.clone()),
             authors: manifest.map_or_else(Vec::new, |m| m.authors.clone()),
+            dependencies: manifest.map_or_else(Vec::new, Manifest::declared_dependencies),
             abi: manifest.map_or_else(String::new, |m| m.abi.to_string()),
             source,
             state,

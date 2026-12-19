@@ -14,7 +14,7 @@ pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
 };
-pub use report::{PluginInfo, PluginSource, PluginState, Report, SkipReason};
+pub use report::{PluginDependency, PluginInfo, PluginSource, PluginState, Report, SkipReason};
 pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
 mod dev;
 mod permissions;

@@ -37,7 +37,7 @@ pub use management::ManagementConfig;
 pub use management::ManagementStartError;
 #[cfg(feature = "oracle-samples")]
 pub use management::management_sample;
-pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};
+pub use mc_bamboo_plugin::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle, StartError};
 pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};

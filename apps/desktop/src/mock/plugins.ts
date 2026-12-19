@@ -17,6 +17,7 @@ const base = (directory: string, id: string, overrides: Partial<PluginView>): Pl
   version: "1.0.0",
   description: "",
   authors: [],
+  dependencies: [],
   abi: "1",
   source: { kind: "directory", path: `${directory}/${id}`, target: null },
   state: "ready",
@@ -81,6 +82,11 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       version: "0.4.0",
       description: "箱子商店，依赖 economy 记账。",
       authors: ["Miner_Wu"],
+      dependencies: [
+        { id: "economy", requirement: "^3.0", optional: false },
+        { id: "greeter", requirement: "^0.1", optional: true },
+        { id: "mail", requirement: "*", optional: true },
+      ],
       commands: ["shop"],
       permissions: ["shops.create"],
       ...(running
@@ -91,12 +97,14 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
       name: "Quests",
       version: "2.0.0",
       description: "每日任务，奖励金币。",
+      dependencies: [{ id: "economy", requirement: ">=4", optional: false }],
       state: "skipped",
       reason: "dependency",
       detail: "requires economy >=4",
     }),
     base(directory, "chat-format", {
       name: "Chat Format",
+      dependencies: [{ id: "teams", requirement: "^1", optional: false }],
       state: "skipped",
       reason: "cycle",
       detail: "cyclic plugin dependency",
@@ -111,6 +119,7 @@ function plugins(directory: string, running: boolean, generation: number): Plugi
     }),
     base(directory, "teams", {
       name: "Teams",
+      dependencies: [{ id: "chat-format", requirement: "^1", optional: false }],
       state: "skipped",
       reason: "cycle",
       detail: "cyclic plugin dependency",

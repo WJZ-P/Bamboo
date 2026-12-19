@@ -64,6 +64,8 @@ jobs:
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.target }}'
       - name: Test bundled plugins
         run: cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome
+      - name: Test manifest resolution and native plugin reporting
+        run: cargo test --locked -p mc-bamboo-plugin --lib
       - name: Build the three native ZIPs
         run: python tools/package-plugins.py --target ${{ matrix.target }}
       - name: Exercise the actual ZIPs through the native loader

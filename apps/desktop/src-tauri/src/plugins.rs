@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mc_bamboo_server::{PluginInfo, PluginSource, PluginState, SkipReason};
+use mc_bamboo_server::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
 use serde::Serialize;
 
 const LOCATION: &str = "desktop-plugins.json";
@@ -69,6 +69,7 @@ pub struct PluginView {
     version: String,
     description: String,
     authors: Vec<String>,
+    dependencies: Vec<PluginDependency>,
     abi: String,
     source: SourceView,
     /// `enabled`、`disabled`、`skipped` 或 `ready`（没运行时扫描到、启动时会装）。
@@ -164,6 +165,7 @@ impl From<PluginInfo> for PluginView {
             version: info.version,
             description: info.description,
             authors: info.authors,
+            dependencies: info.dependencies,
             abi: info.abi,
             source,
             state,
@@ -235,6 +237,11 @@ mod tests {
             version: "1.2.0".into(),
             description: String::new(),
             authors: vec!["A".into()],
+            dependencies: vec![PluginDependency {
+                id: "common".into(),
+                requirement: ">=1".into(),
+                optional: true,
+            }],
             abi: "1.1".into(),
             source,
             state,
@@ -271,6 +278,12 @@ mod tests {
         assert_eq!(view["source"]["target"], "x86_64-unknown-linux-gnu");
         assert_eq!(view["callbackNanos"], 1_500);
         assert_eq!(view["channels"][0], "demo:sync");
+        assert_eq!(
+            view["dependencies"][0],
+            serde_json::json!({
+                "id": "common", "requirement": ">=1", "optional": true
+            })
+        );
         assert_eq!(view["datapack"], "plugin/demo");
         assert_eq!(view["asyncNanos"], 64_000);
         assert_eq!(view["asyncCalls"], 2);

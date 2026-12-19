@@ -50,6 +50,48 @@ fn missing_required_dependency_skips_transitive_dependants() {
 }
 
 #[test]
+fn reports_declared_dependencies_even_if_resolution_skips_the_package() {
+    let p = Packages::new();
+    p.add("a", "");
+    p.add("b", "");
+    p.add(
+        "bridge",
+        "[dependencies]\nb='*'\na='>=1'\n[optional-dependencies]\naddon='^2.3'",
+    );
+    p.add("needs", "[dependencies]\nmissing='>=2'");
+    let infos = crate::scan(p.0.path());
+    let plugin = |name: &str| infos.iter().find(|info| info.id == name).unwrap();
+    assert_eq!(plugin("bridge").state, PluginState::Ready);
+    assert_eq!(
+        plugin("bridge")
+            .dependencies
+            .iter()
+            .map(|d| (d.id.as_str(), d.requirement.as_str(), d.optional))
+            .collect::<Vec<_>>(),
+        [
+            ("a", ">=1", false),
+            ("b", "*", false),
+            ("addon", "^2.3", true)
+        ]
+    );
+    assert!(plugin("a").dependencies.is_empty());
+    assert!(matches!(
+        plugin("needs").state,
+        PluginState::Skipped {
+            reason: SkipReason::Dependency,
+            ..
+        }
+    ));
+    let skipped = &plugin("needs").dependencies;
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].id, "missing");
+    let live = crate::discover_all(p.0.path()).report.unwrap().snapshot();
+    for info in live {
+        assert_eq!(info.dependencies, plugin(info.id.as_str()).dependencies);
+    }
+}
+
+#[test]
 fn incompatible_required_version_is_missing() {
     let p = Packages::new();
     p.add("a", "[dependencies]\nb='>=2'");
@@ -184,9 +226,15 @@ fn archive_selects_the_exact_target_and_reuses_its_cache() {
         Some(p.0.path().join(package::CACHE_DIR).as_path())
     );
     assert_eq!(fs::read(&first.library).unwrap(), b"right");
-    let file = fs::File::open(&first.library).unwrap();
     let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    file.set_modified(timestamp).unwrap();
+    // Setting timestamps on Windows requires a writable handle. Close it
+    // before the cache is replaced later in this test.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&first.library)
+        .unwrap()
+        .set_modified(timestamp)
+        .unwrap();
 
     let [again]: [Candidate; 1] = discover(&plugins).try_into().ok().unwrap();
     assert_eq!(again.library, first.library);
@@ -324,7 +372,8 @@ fn every_skipped_package_is_reported_with_its_reason() {
     let target = crate::TARGET;
     let nolib =
         p.0.path()
-            .join("nolib/lib")
+            .join("nolib")
+            .join("lib")
             .join(target)
             .join(libloading::library_filename("nolib"));
     assert_eq!(states[0].0, "empty");

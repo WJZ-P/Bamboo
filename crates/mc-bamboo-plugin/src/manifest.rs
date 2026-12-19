@@ -29,6 +29,28 @@ pub(crate) struct Manifest {
     optional_dependencies: BTreeMap<String, VersionReq>,
 }
 
+impl Manifest {
+    pub(crate) fn declared_dependencies(&self) -> Vec<crate::PluginDependency> {
+        let mut entries =
+            Vec::with_capacity(self.dependencies.len() + self.optional_dependencies.len());
+        for (optional, group) in [
+            (false, &self.dependencies),
+            (true, &self.optional_dependencies),
+        ] {
+            entries.extend(
+                group
+                    .iter()
+                    .map(|(id, requirement)| crate::PluginDependency {
+                        id: id.clone(),
+                        requirement: requirement.to_string(),
+                        optional,
+                    }),
+            );
+        }
+        entries
+    }
+}
+
 pub(crate) struct Candidate {
     pub manifest: Manifest,
     pub dir: PathBuf,
@@ -127,7 +149,7 @@ impl Source {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn candidate(source: Source, manifest: Manifest) -> Result<Candidate, String> {
     candidate_in(source, manifest, false).map_err(|refused| refused.1)
 }

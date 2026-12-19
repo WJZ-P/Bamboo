@@ -77,10 +77,18 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   // A manifest alone is enough to identify the scanned directory without loading native code.
   const probe = join(dir, "plugins", "panel_probe");
   await mkdir(probe, { recursive: true });
-  await writeFile(join(probe, "plugin.toml"), 'id = "panel_probe"\nname = "Probe"\nversion = "1.0.0"\nabi = 1\n');
+  await writeFile(join(probe, "plugin.toml"), [
+    'id = "panel_probe"', 'name = "Probe"', 'version = "1.0.0"', 'abi = 1',
+    '[dependencies]', 'library = ">=1"', '[optional-dependencies]', 'other = "*"',
+  ].join("\n"));
+  const dependencies = [
+    { id: "library", requirement: ">=1", optional: false },
+    { id: "other", requirement: "*", optional: true },
+  ];
   const preview = await rpc("list_plugins");
   assert.equal(preview.directory, plugins);
   assert.deepEqual(preview.plugins.map(p => p.id), ["panel_probe"]);
+  assert.deepEqual(preview.plugins[0].dependencies, dependencies);
   const expected = { ...settings };
   settings.motd = "Panel test";
   const saved = await rpc("save_settings", { settings, expected });
@@ -126,6 +134,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal(active.running, true);
   assert.equal(active.directory, plugins);
   assert.deepEqual(active.plugins.map(p => p.id), ["panel_probe"]);
+  assert.deepEqual(active.plugins[0].dependencies, dependencies);
   await rpc("send_command", { command: "list" });
   const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
   let messages = "";

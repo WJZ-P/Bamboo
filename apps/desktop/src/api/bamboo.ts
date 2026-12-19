@@ -157,6 +157,8 @@ export interface PluginView {
   version: string;
   description: string;
   authors: string[];
+  /** 清单声明的版本范围，不代表当前已装版本匹配。 */
+  dependencies: { id: string; requirement: string; optional: boolean }[];
   /** 装上的插件是「主.小」，否则是清单写的主版本；读不出来时为空。 */
   abi: string;
   source: PluginSourceView;
