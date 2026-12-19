@@ -362,9 +362,18 @@ function runCommand(line: string) {
       case "say":
         log("INFO", "mc_bamboo_server::chat", `[Server] ${argument}`);
         break;
+      case "msg":
+      case "tell":
+      case "w":
+        if (rest.length < 2) {
+          log("ERROR", "mc_bamboo_command", "Usage: msg <player> <message>");
+        } else if (!players.some(player => player.name === rest[0])) {
+          log("ERROR", "mc_bamboo_command", "No player was found");
+        }
+        break;
       case "kick":
         if (players.some((player) => player.name === rest[0])) {
-          log("INFO", "mc_bamboo_command", `Kicked ${rest[0]}: Kicked by an operator`);
+          log("INFO", "mc_bamboo_command", `Kicked ${rest[0]}: ${rest.slice(1).join(" ") || "Kicked by an operator"}`);
           leave(rest[0]);
         } else {
           log("ERROR", "mc_bamboo_command", "No player was found");

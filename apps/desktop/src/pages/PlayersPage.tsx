@@ -4,8 +4,10 @@ import styled, { css, keyframes } from "styled-components";
 import type { PlayerView } from "../api/bamboo";
 import { avatarOf } from "../art/avatar";
 import { Glyph } from "../art/Pix";
+import { PlayerActionDialog } from "../components/players/PlayerActionDialog";
 import { Button, Panel, PanelHeader, SearchBox, Slot, StateMessage } from "../components/ui";
 import { copyText, localAddress } from "../lib/format";
+import type { PlayerAction } from "../lib/playerActions";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { toastStore } from "../state/toastStore";
@@ -52,6 +54,7 @@ const popOut = keyframes`
 const Card = styled.li<{ $leaving: boolean; $joining: boolean }>`
   ${wellSurface}
   display: flex;
+  container-type: inline-size;
   align-items: center;
   gap: var(--gap);
   min-width: 0;
@@ -81,32 +84,19 @@ const Text = styled.div`
   min-width: 0;
 `;
 
-const PlayerName = styled.div`
-  ${truncate}
-  font-size: ${({ theme }) => theme.font.title};
-  line-height: 32px;
-  @media (max-width: 460px) {
-    font-size: 18px;
-    line-height: 24px;
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-  ${textShadow()}
-`;
-
-/** UUID 整条是个按钮，点一下复制。 */
-const Uuid = styled.button`
+const CopyValue = styled.button`
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: 100%;
   padding: 0;
-  overflow: hidden;
   border: 0;
   background: none;
   color: ${({ theme }) => theme.color.textDim};
   font-size: ${({ theme }) => theme.font.tiny};
-  line-height: 20px;
+  line-height: 24px;
+  text-align: left;
+  cursor: copy;
 
   span { ${truncate} }
 
@@ -119,11 +109,20 @@ const Uuid = styled.button`
   }
 `;
 
-const KickButton = styled(Button)`
-  width: 92px;
-  @media (max-width: 460px) { width: 80px; padding-inline: 4px; height: 38px; }
+const PlayerName = styled(CopyValue)`
+  line-height: 30px;
+  font-size: ${({ theme }) => theme.font.title};
+  color: ${({ theme }) => theme.color.text};
+  ${textShadow()}
+  @container (max-width: 360px) { font-size: 18px; line-height: 24px; }
+  span { white-space: normal; overflow-wrap: anywhere; }
+`;
 
-  span { ${appear} }
+const Actions = styled.div`
+  display: grid;
+  gap: 6px;
+  button { min-width: 64px; }
+  @media (max-width: 600px) { button { height: 38px; } }
 `;
 
 type Entry = { player: PlayerView; leaving?: boolean; joining?: boolean };
@@ -156,32 +155,17 @@ function usePresence(players: PlayerView[]) {
   return shown;
 }
 
-function PlayerCard({ player, leaving, joining }: Entry) {
-  const { phase, runCommand } = useServer();
-  const [confirming, setConfirming] = useState(false);
-  const timer = useRef(0);
-
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  const copy = async () => {
-    const copied = await copyText(player.uuid);
+function PlayerCard({ player, leaving, joining, open }: Entry & { open: (action: PlayerAction) => void }) {
+  const { phase, snapshot } = useServer();
+  const disabled = leaving || phase !== "running";
+  const choose = (kind: PlayerAction["kind"]) => open({ kind, player, startedAtMs: snapshot?.startedAtMs ?? null });
+  const copy = async (field: "name" | "uuid") => {
+    const copied = await copyText(player[field]);
     toastStore.push(
       copied
-        ? { kind: "success", title: "UUID 已复制", body: player.name, avatar: player.uuid }
+        ? { kind: "success", title: field === "name" ? "玩家名已复制" : "UUID 已复制", body: player.name, avatar: player.uuid }
         : { kind: "error", title: "复制失败", body: "系统没有让应用写剪贴板", icon: "warning" },
     );
-  };
-
-  // 踢人要点两下：第一下按钮变成「确认踢出」，三秒内不点就变回去。
-  const kick = () => {
-    window.clearTimeout(timer.current);
-    if (!confirming) {
-      setConfirming(true);
-      timer.current = window.setTimeout(() => setConfirming(false), 3000);
-      return;
-    }
-    setConfirming(false);
-    void runCommand(`kick ${player.name}`);
   };
 
   return (
@@ -190,23 +174,21 @@ function PlayerCard({ player, leaving, joining }: Entry) {
         <Face src={avatarOf(player.uuid)} alt="" />
       </Slot>
       <Text>
-        <PlayerName title={player.name}>{player.name}</PlayerName>
-        <Uuid type="button" title={`复制 UUID · ${player.uuid}`} onClick={() => void copy()}>
+        <PlayerName type="button" title="复制玩家名" aria-label={`复制玩家名 ${player.name}`} onClick={() => void copy("name")}>
+          <span>{player.name}</span>
+          <Glyph name="copy" scale={1} />
+        </PlayerName>
+        <CopyValue type="button" title={`复制 UUID · ${player.uuid}`} aria-label={`复制 UUID ${player.name}`} onClick={() => void copy("uuid")}>
           <Glyph name="copy" scale={1} />
           <span>{player.uuid}</span>
-        </Uuid>
+        </CopyValue>
       </Text>
-      <KickButton
-        type="button"
-        $size="small"
-        $variant={confirming ? "redstone" : "stone"}
-        disabled={leaving || phase !== "running"}
-        aria-label={`${confirming ? "确认踢出" : "踢出"} ${player.name}`}
-        title={confirming ? "3 秒内再次点击确认" : `踢出 ${player.name}`}
-        onClick={kick}
-      >
-        <span key={String(confirming)}>{confirming ? "确认踢出" : "踢出"}</span>
-      </KickButton>
+      <Actions>
+        <Button type="button" $size="small" disabled={disabled} aria-haspopup="dialog"
+          aria-label={`私信 ${player.name}`} onClick={() => choose("message")}>私信</Button>
+        <Button type="button" $size="small" disabled={disabled} aria-haspopup="dialog"
+          aria-label={`踢出 ${player.name}`} onClick={() => choose("kick")}>踢出</Button>
+      </Actions>
     </Card>
   );
 }
@@ -215,6 +197,7 @@ export function PlayersPage() {
   const { snapshot, settings, phase } = useServer();
   const { go } = useNav();
   const [search, setSearch] = useState("");
+  const [action, setAction] = useState<PlayerAction | null>(null);
   const players = useMemo(() => snapshot?.players ?? [], [snapshot]);
   const shown = usePresence(players);
   const query = search.trim().toLowerCase();
@@ -263,11 +246,12 @@ export function PlayersPage() {
         <Scroll>
           <Grid>
             {visible.map((entry) => (
-              <PlayerCard key={entry.player.uuid} {...entry} />
+              <PlayerCard key={entry.player.uuid} {...entry} open={setAction} />
             ))}
           </Grid>
         </Scroll>
       )}
+      {action && <PlayerActionDialog action={action} onClose={() => setAction(null)} />}
     </Page>
   );
 }
