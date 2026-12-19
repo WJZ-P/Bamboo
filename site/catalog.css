@@ -147,3 +147,14 @@ html .catalog-grid .catalog-card:target { border-color: var(--green); }
   .catalog-controls .btn { padding-inline: 8px; font-size: 14px; }
   .catalog-controls .catalog-share { grid-area: 3 / 3; }
 }
+@media (max-width: 360px) {
+  .catalog .quick-links .btn {
+    padding-inline: 8px;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .catalog-controls { gap: 6px; }
+  .catalog-controls :is(.catalog-share, .btn, select) { font-size: 13px; }
+  #catalog-search { font-size: 14px; padding-inline: 6px; }
+}

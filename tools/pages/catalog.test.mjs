@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { createContext, runInContext } from "node:vm";
 import { catalog, validateCatalog } from "./catalog.mjs";
 import { parseCatalog } from "./catalog-check.mjs";
 
@@ -46,6 +47,36 @@ test("filter and per-plugin sharing use stable IDs, not untrusted titles", () =>
   assert.ok(page.includes('data-share="test_plugin"'));
   assert.ok(page.includes('href="#test_plugin"'));
   assert.ok(!page.includes("<i>Plugin</i>"));
+});
+
+test("catalog history relocalizes filters without persisting an explicit URL language", () => {
+  const location = new URL("https://example.org/Bamboo/catalog.html?lang=en#bamboo_lands");
+  const events = new EventTarget();
+  const fields = new Map(["lang-toggle", "catalog-search", "catalog-platform", "catalog-kind",
+    "catalog-count", "catalog-reset", "catalog-empty"].map(id => [id, new EventTarget()]));
+  const option = { tagName: "OPTION", dataset: { zh: "全部类型", en: "All types" } };
+  const document = {
+    documentElement: { lang: "en" },
+    getElementById: id => fields.get(id),
+    querySelector: key => fields.get(key.slice(1)),
+    querySelectorAll: key => key === "[data-zh]" ? [option] : [],
+  };
+  let writes = 0;
+  const context = createContext({
+    location, document, URLSearchParams, addEventListener: events.addEventListener.bind(events),
+    localStorage: { setItem: () => writes++ },
+  });
+  for (const file of ["reference.js", "catalog.js"]) {
+    runInContext(readFileSync(new URL(`../../site/${file}`, import.meta.url), "utf8"), context);
+  }
+  for (const [lang, expected, label] of [["zh", "zh-CN", "全部类型"], ["en", "en", "All types"]]) {
+    location.search = `?lang=${lang}&q=领地`;
+    events.dispatchEvent(new Event("popstate"));
+    assert.equal(document.documentElement.lang, expected);
+    assert.equal(option.textContent, label);
+    assert.equal(fields.get("catalog-search").value, "领地");
+  }
+  assert.equal(writes, 0);
 });
 
 test("metadata is mandatory, IDs and names are unique", () => {

@@ -53,6 +53,16 @@
 
   function restore() {
     const params = new URLSearchParams(location.search);
+    // Back/forward within this document skips language.js. Apply an explicit language
+    // from the history entry without changing the user's saved site preference.
+    const requested = params.get("lang");
+    if (requested && /^(zh|en)/i.test(requested)) {
+      const next = /^zh/i.test(requested) ? "zh-CN" : "en";
+      if (next !== document.documentElement.lang) {
+        document.documentElement.lang = next;
+        localize(); // Shared labels and select options from reference.js.
+      }
+    }
     for (const [key, input] of Object.entries(fields)) {
       input.value = params.get(key) ?? "";
       if (input.selectedIndex === -1) input.value = "";
