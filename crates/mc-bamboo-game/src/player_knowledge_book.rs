@@ -57,9 +57,7 @@ pub(crate) fn use_book(region: &mut Region, id: PlayerId, hand: Hand) -> Option<
     crate::recipe_book::add_recipes(region, id, recipes);
     crate::item_use_stats::award(region, id, items::KNOWLEDGE_BOOK);
     // `ItemStack.use` 成功后 `applyAfterUseComponentSideEffects` 挂上 `use_cooldown`。
-    if let Some(packet) = crate::ender_pearl::apply_cooldown(region, id, &stack) {
-        region.links.send(id, &packet);
-    }
+    crate::ender_pearl::apply_and_send_cooldown(region, id, &stack);
     Some(InteractionResult::Success)
 }
 

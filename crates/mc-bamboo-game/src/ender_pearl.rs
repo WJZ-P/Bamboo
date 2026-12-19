@@ -51,6 +51,9 @@ pub(crate) fn use_cooldown(stack: &ItemStack) -> (i32, Option<String>) {
 
 /// `ServerPlayerGameMode.useItem` 开头的 `getCooldowns().isOnCooldown(stack)`。
 pub(crate) fn on_cooldown(player: &crate::player::Player, stack: &ItemStack) -> bool {
+    if player.cooldowns.is_empty() {
+        return false;
+    }
     let (_, group) = use_cooldown(stack);
     player
         .cooldowns
@@ -62,6 +65,7 @@ pub(crate) fn on_cooldown(player: &crate::player::Player, stack: &ItemStack) -> 
 ///
 /// `UseCooldown.apply` after a successful `ItemStack.use`. Returns the packet
 /// `ServerItemCooldowns.onCooldownStarted` sends.
+#[must_use = "send the returned cooldown to the client or call apply_and_send_cooldown"]
 pub(crate) fn apply_cooldown(
     region: &mut Region,
     id: PlayerId,
@@ -81,6 +85,14 @@ pub(crate) fn apply_cooldown(
         group,
         ticks,
     ))
+}
+
+/// Keep the local timer and the client's cooldown indicator in sync. A veto
+/// can return a zero-duration correction that must also reach the client.
+pub(crate) fn apply_and_send_cooldown(region: &mut Region, id: PlayerId, stack: &ItemStack) {
+    if let Some(packet) = apply_cooldown(region, id, stack) {
+        region.links.send(id, &packet);
+    }
 }
 
 /// 三种入口共用同一组键。拒绝时回发旧的剩余时间以修正客户端预测。

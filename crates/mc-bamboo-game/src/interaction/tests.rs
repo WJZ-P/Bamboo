@@ -4183,6 +4183,9 @@ fn riding_a_minecart_is_server_authoritative_and_applies_player_input() {
 #[path = "egg_tests.rs"]
 mod egg_tests;
 
+#[path = "cooldown_tests.rs"]
+mod cooldown_tests;
+
 #[path = "firework_tests.rs"]
 mod firework_tests;
 

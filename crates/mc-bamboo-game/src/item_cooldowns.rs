@@ -21,6 +21,16 @@ pub enum CooldownKey {
 }
 
 impl CooldownKey {
+    /// Explicit groups use the same resource keys as default item groups. Keep
+    /// known keys as numeric IDs internally; arbitrary custom groups stay strings.
+    fn resolve(item: i32, group: Option<&str>) -> Self {
+        match group {
+            None => Self::Item(item),
+            Some(name) => mc_bamboo_data::item_id_by_name(name)
+                .map_or_else(|| Self::Group(name.to_owned()), Self::Item),
+        }
+    }
+
     /// `ClientboundCooldownPacket` 里的冷却组名：显式组原样，否则是物品的注册名。
     ///
     /// The group name in `ClientboundCooldownPacket`: an explicit group as is, else the
@@ -47,6 +57,10 @@ pub struct ItemCooldowns {
 }
 
 impl ItemCooldowns {
+    pub fn is_empty(&self) -> bool {
+        self.cooldowns.is_empty()
+    }
+
     /// `isOnCooldown(stack)`：`getCooldownPercent(stack, 0) > 0`。
     pub fn is_on_cooldown(&self, item: i32, group: Option<&str>) -> bool {
         self.end_time(item, group)
@@ -55,9 +69,7 @@ impl ItemCooldowns {
 
     /// `addCooldown(stack, ticks)`：`endTime = tickCount + ticks`。
     pub fn add(&mut self, item: i32, group: Option<&str>, ticks: i32) {
-        let key = group.map_or(CooldownKey::Item(item), |name| {
-            CooldownKey::Group(name.to_owned())
-        });
+        let key = CooldownKey::resolve(item, group);
         self.cooldowns
             .insert(key, self.tick_count.saturating_add(ticks));
     }
@@ -89,10 +101,7 @@ impl ItemCooldowns {
     }
 
     fn end_time(&self, item: i32, group: Option<&str>) -> Option<i32> {
-        let key = match group {
-            Some(name) => CooldownKey::Group(name.to_owned()),
-            None => CooldownKey::Item(item),
-        };
+        let key = CooldownKey::resolve(item, group);
         self.cooldowns.get(&key).copied()
     }
 }
@@ -100,6 +109,21 @@ impl ItemCooldowns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_registry_names_and_default_item_groups_share_a_timer() {
+        use mc_bamboo_data::items;
+        let mut cooldowns = ItemCooldowns::default();
+        let group = Some("minecraft:wind_charge");
+        cooldowns.add(items::WIND_CHARGE, None, 10);
+        assert_eq!(cooldowns.remaining(items::SNOWBALL, group), 10);
+        cooldowns.add(items::SNOWBALL, group, 2);
+        assert_eq!(cooldowns.remaining(items::WIND_CHARGE, None), 2);
+        assert!(!cooldowns.is_on_cooldown(items::SNOWBALL, None));
+        assert!(cooldowns.tick().is_empty());
+        assert_eq!(cooldowns.tick(), [CooldownKey::Item(items::WIND_CHARGE)]);
+        assert!(cooldowns.is_empty());
+    }
 
     #[test]
     fn a_twenty_tick_cooldown_expires_on_the_twentieth_tick() {

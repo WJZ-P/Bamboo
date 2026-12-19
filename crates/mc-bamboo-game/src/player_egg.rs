@@ -51,7 +51,7 @@ pub(crate) fn throw(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     };
     // `ServerPlayerGameMode.useItem` 开头先问 `isOnCooldown(stack)`；在冷却中直接
     // `PASS`，连投掷声都不发。珍珠的 `use_cooldown` 组件是 1 秒（20 刻）。
-    if projectile == ThrowableKind::EnderPearl && crate::ender_pearl::on_cooldown(player, &stack) {
+    if crate::ender_pearl::on_cooldown(player, &stack) {
         return false;
     }
     let item = stack.item;
@@ -102,9 +102,7 @@ pub(crate) fn throw(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     crate::item_use_stats::award(region, id, item);
     consume_one(region, id, hand);
     // `ItemStack.use` 成功后 `UseCooldown.apply` 挂冷却；`setOwner` 时注册到玩家。
-    if let Some(packet) = crate::ender_pearl::apply_cooldown(region, id, &stack) {
-        region.links.send(id, &packet);
-    }
+    crate::ender_pearl::apply_and_send_cooldown(region, id, &stack);
     if projectile == ThrowableKind::EnderPearl {
         crate::ender_pearl::register(region, id, pearl_id);
     }

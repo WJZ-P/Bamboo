@@ -2767,9 +2767,7 @@ fn use_held_item(
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
-        if let Some(cooldown) = crate::ender_pearl::apply_cooldown(region, id, &held) {
-            region.links.send(id, &cooldown);
-        }
+        crate::ender_pearl::apply_and_send_cooldown(region, id, &held);
     }
     award_item_used(region, id, &outcome, held.item);
 
@@ -2792,7 +2790,7 @@ fn use_held_item(
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
             crate::item_use_stats::award(region, id, held.item);
-            crate::ender_pearl::apply_cooldown(region, id, &held);
+            crate::ender_pearl::apply_and_send_cooldown(region, id, &held);
         }
     }
 
@@ -3028,6 +3026,11 @@ pub(crate) fn on_use_item_with_maps(
     } else {
         player
     };
+    // ServerPlayerGameMode.useItem checks the actual stack after the interaction hook.
+    // Keep rotation and sequence acknowledgement, but never begin a use while cooling down.
+    if crate::ender_pearl::on_cooldown(player, player.inventory.held(hand)) {
+        return;
+    }
     // 鱼桶要从这一堆上的组件还原鱼，先抄下来。
     // A fish bucket restores its fish from this stack's components, so copy it first.
     let held = player.inventory.held(hand).clone();

@@ -138,6 +138,13 @@
 | `iron_spear` | `player_attack_spear_stab_lunge` | 手持矛刺击 |
 | `golden_dandelion` | `player_event_hands_off_golden_dandelion_baby_chicken` | 副手使用 |
 
+### 物品冷却（Rust 回归，不计入上表的逐刻对拍）
+
+`cargo test -p mc-bamboo-game --lib cooldown` 覆盖对空使用物品时的冷却判断和客户端冷却包：
+
+- 风弹同刻连点只消耗一枚，开始时返回 10 刻冷却，到期时返回 0 刻。紫颂果吃完后冷却 20 刻，期间再次右键仍确认交互序号，但不会开始吃下一颗。
+- 鸡蛋和雪球加上同一个 `minecraft:use_cooldown` 组后，主副手共享计时。普通雪球仍可连扔。显式组名与另一物品的默认注册名相同时，共用一份计时。
+
 ## 物品对方块使用
 
 前 22 行按注册物品的 `useOn` 声明类去重。后面列出 `Item.useOn` 从 `block_transformer` 组件分派的动作和其他常用交互。
