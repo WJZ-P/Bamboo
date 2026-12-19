@@ -99,7 +99,21 @@ export interface TickMetrics {
   phase: "running" | "emptyPaused" | "frozen" | "sprinting";
   targetTps: number;
   stale: boolean;
-  window: { ticks: number; tps: number; meanMspt: number; peakMspt: number } | null;
+  window: {
+    ticks: number;
+    tps: number;
+    meanMspt: number;
+    peakMspt: number;
+    overBudget: number | null;
+    islands: {
+      hybrid: boolean;
+      total: number;
+      occupied: number;
+      inFlight: number;
+      behind: number;
+      maxDebt: number;
+    };
+  } | null;
 }
 
 /** 一次性能采样，每秒一次。CPU 都按整机算，0 到 100；内存是字节。 */

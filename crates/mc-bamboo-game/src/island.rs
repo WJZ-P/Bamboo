@@ -720,6 +720,19 @@ pub(crate) struct Islands {
     pub(crate) borrow_break: BorrowBreak,
 }
 
+/// A point-in-time view of the scheduler, not a count of worker threads or
+/// a time average. Includes empty home slots. No entity or chunk traversal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandActivity {
+    pub hybrid: bool,
+    pub total: usize,
+    pub occupied: usize,
+    pub in_flight: usize,
+    pub behind: usize,
+    pub max_debt: u32,
+}
+
 impl Islands {
     pub(crate) fn new(home: Box<Island>) -> Self {
         debug_assert_eq!(home.id, HOME_REGION);
@@ -889,6 +902,28 @@ impl Islands {
     /// 岛的个数（含空的家岛）。
     pub(crate) fn len(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Only the master owns this ledger. Never dereference a dispatched slot.
+    pub(crate) fn activity(&self, hybrid: bool) -> IslandActivity {
+        let mut activity = IslandActivity {
+            hybrid,
+            total: self.slots.len(),
+            ..IslandActivity::default()
+        };
+        for slot in self.slots.values() {
+            let occupied = match slot.parked() {
+                Some(island) => !island.region.players.is_empty(),
+                None => {
+                    activity.in_flight += 1;
+                    !slot.away_players.is_empty()
+                }
+            };
+            activity.occupied += usize::from(occupied);
+            activity.behind += usize::from(slot.debt != 0);
+            activity.max_debt = activity.max_debt.max(slot.debt);
+        }
+        activity
     }
 
     /// 不止一个岛：主控的帧和全局改动要扇出到别的岛。

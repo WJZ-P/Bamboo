@@ -304,6 +304,15 @@ function sample(timestampMs: number): MetricsSample {
         tps: 20,
         meanMspt: 3 + cpu * 0.2,
         peakMspt: 5 + cpu * 0.5,
+        overBudget: cpu > 90 ? 1 : 0,
+        islands: {
+          hybrid: true,
+          total: Math.max(1, Math.ceil(players.length / 4)),
+          occupied: Math.ceil(players.length / 4),
+          inFlight: players.length > 20 ? 1 : 0,
+          behind: players.length > 20 ? 1 : 0,
+          maxDebt: players.length > 20 ? 3 : 0,
+        },
       },
     } : null,
   };

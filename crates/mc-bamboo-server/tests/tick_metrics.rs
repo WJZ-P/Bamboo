@@ -45,6 +45,10 @@ async fn samples_are_opt_in_and_follow_rate_and_freeze() {
     .await;
     assert_eq!(active.target_tps, 20.0);
     let window = active.window.unwrap();
+    assert!(window.over_budget.is_some_and(|n| n <= window.ticks));
+    assert!(window.islands.total >= 1);
+    assert_eq!(window.islands.occupied, 0);
+    assert!(window.islands.in_flight <= window.islands.total);
     assert!(window.ticks > 0 && window.tps > 0.0);
     assert!(window.mean_mspt > 0.0 && window.peak_mspt >= window.mean_mspt);
 
@@ -58,6 +62,7 @@ async fn samples_are_opt_in_and_follow_rate_and_freeze() {
     })
     .await;
     assert!(!changed.stale);
+    assert!(changed.window.unwrap().over_budget.is_some());
     stop.send(()).unwrap();
     timeout(Duration::from_secs(10), task)
         .await

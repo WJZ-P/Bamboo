@@ -1058,13 +1058,13 @@ impl Server {
                     if let Some(latest) = ticks {
                         let mut reporter = crate::tick_metrics::Reporter::new(latest);
                         let mut samples = samples;
-                        world.run_observed(
+                        world.run_observed_with_islands(
                             move || {
                                 if let Some(samples) = &mut samples {
                                     samples.tick();
                                 }
                             },
-                            move |tick| reporter.record(tick),
+                            move |tick, islands| reporter.record_with_islands(tick, islands),
                         );
                     } else if let Some(mut samples) = samples {
                         world.run_with_tick_hook(move || samples.tick());

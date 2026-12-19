@@ -24,3 +24,16 @@ test("distinguish startup, idle pause, freeze, sprint and lost samples", () => {
   assert.equal(tickHealth({ ...sample, phase: "sprinting" }).label, "正在快进");
   assert.equal(tickHealth({ ...sample, stale: true }).label, "采样延迟");
 });
+
+test("islands can lag behind a healthy master; in-flight work alone is normal", () => {
+  const islands = { hybrid: true, total: 5, occupied: 4, inFlight: 2, behind: 0, maxDebt: 0 };
+  const metrics = { ...sample, window: { ...sample.window, islands } };
+  assert.equal(tickHealth(metrics).tone, "green");
+  islands.behind = 1;
+  islands.maxDebt = 3;
+  assert.equal(tickHealth(metrics).tone, "gold");
+  assert.match(tickHealth(metrics).note, /1 个岛.*3 刻/);
+  assert.equal(tickHealth({ ...metrics, targetTps: 20 }).tone, "red");
+  assert.doesNotMatch(tickHealth({ ...metrics, stale: true }).note, /3 刻/);
+  assert.doesNotMatch(tickHealth({ ...metrics, phase: "sprinting" }).note, /3 刻/);
+});

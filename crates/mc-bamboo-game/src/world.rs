@@ -483,13 +483,13 @@ pub struct MasterTick {
     pub sprinting: bool,
 }
 
-/// 所有游戏状态的唯一所有者：主控一份，岛一份（现在只有一个岛）。
+/// 所有游戏状态的唯一所有者：主控一份，每个岛一份。
 ///
 /// 第 1 步把字段按以后的归属分开（`docs/island-implementation-plan.md` 第 2 节、第 6 节
 /// 第 1 步）；第 7 步起岛放在 [`IslandSlot`] 里，分离驱动下每刻整个交给 tick 线程跑完再交回。
 ///
-/// The sole owner of all game state: one master and one island (only one
-/// island for now). Step 1 regrouped the fields by owner; since step 7 the
+/// The sole owner of all game state: one master and its islands.
+/// Step 1 regrouped the fields by owner; since step 7 the
 /// island lives in an [`IslandSlot`] and, under the detached drive, is handed
 /// whole to a tick thread every tick and handed back.
 pub struct World {
@@ -1814,10 +1814,16 @@ impl World {
 
     /// Observe completed ticks without enabling the detailed profiler. The observer
     /// runs on the master thread and must not block or perform I/O.
-    pub fn run_observed(
+    pub fn run_observed(self, tick_connections: impl FnMut(), mut observe: impl FnMut(MasterTick)) {
+        self.run_observed_with_islands(tick_connections, |tick, _| observe(tick));
+    }
+
+    /// Like `run_observed`, with a lazy view of the island ledger. Only sample
+    /// it at publication boundaries, not every tick, especially during sprint.
+    pub fn run_observed_with_islands(
         mut self,
         mut tick_connections: impl FnMut(),
-        mut observe: impl FnMut(MasterTick),
+        mut observe: impl FnMut(MasterTick, &dyn Fn() -> crate::IslandActivity),
     ) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
         // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提高（见
@@ -1879,14 +1885,15 @@ impl World {
             tick_connections();
             let now = self.profiler().now();
             last_end = now;
-            observe(MasterTick {
+            let completed = MasterTick {
                 started: actual,
                 finished: now,
                 target_rate,
                 paused: self.master.paused,
                 frozen: !self.master.global.tick_rate.snapshot.runs_normally,
                 sprinting: self.master.sprinting_this_tick,
-            });
+            };
+            observe(completed, &|| self.islands.activity(hybrid));
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;

@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_game::MasterTick;
+use mc_bamboo_game::{IslandActivity, MasterTick};
 use serde::Serialize;
 
 const WINDOW: Duration = Duration::from_secs(1);
@@ -43,6 +43,10 @@ pub struct TickWindow {
     pub tps: f64,
     pub mean_mspt: f64,
     pub peak_mspt: f64,
+    /// Completed ticks whose work exceeded the target period. No budget in sprint.
+    pub over_budget: Option<u64>,
+    /// The state at the end of this window, not a per-island TPS measurement.
+    pub islands: IslandActivity,
 }
 
 #[derive(Default)]
@@ -68,6 +72,7 @@ struct Totals {
     count: u64,
     work: Duration,
     peak: Duration,
+    over_budget: u64,
 }
 
 pub(crate) struct Reporter {
@@ -104,7 +109,16 @@ impl Reporter {
         }
     }
 
-    pub(crate) fn record(&mut self, tick: MasterTick) {
+    #[cfg(test)]
+    fn record(&mut self, tick: MasterTick) {
+        self.record_with_islands(tick, &IslandActivity::default);
+    }
+
+    pub(crate) fn record_with_islands(
+        &mut self,
+        tick: MasterTick,
+        islands: &dyn Fn() -> IslandActivity,
+    ) {
         let phase = if tick.paused {
             TickPhase::EmptyPaused
         } else if tick.sprinting {
@@ -132,6 +146,9 @@ impl Reporter {
         self.totals.count += 1;
         self.totals.work += work;
         self.totals.peak = self.totals.peak.max(work);
+        if phase == TickPhase::Running && work.as_secs_f64() * f64::from(tick.target_rate) > 1.0 {
+            self.totals.over_budget += 1;
+        }
         if elapsed < WINDOW {
             return;
         }
@@ -142,6 +159,8 @@ impl Reporter {
                 tps: n / elapsed.as_secs_f64(),
                 mean_mspt: self.totals.work.as_secs_f64() * 1000.0 / n,
                 peak_mspt: self.totals.peak.as_secs_f64() * 1000.0,
+                over_budget: (phase == TickPhase::Running).then_some(self.totals.over_budget),
+                islands: islands(),
             });
         if self.publish(tick, phase, window) {
             self.since = Some(tick.finished);
@@ -182,6 +201,51 @@ mod tests {
         assert_eq!(window.peak_mspt, 25.0);
         let stale = r.latest.at(now + Duration::from_secs(4)).unwrap();
         assert!(stale.stale && stale.window.is_none());
+    }
+
+    #[test]
+    fn samples_islands_only_at_window_end_and_uses_the_actual_budget() {
+        let now = Instant::now();
+        let mut r = Reporter::new(Arc::default());
+        let calls = std::cell::Cell::new(0);
+        let activity = IslandActivity {
+            hybrid: true,
+            total: 5,
+            occupied: 3,
+            in_flight: 2,
+            behind: 1,
+            max_debt: 4,
+        };
+        let islands = || {
+            calls.set(calls.get() + 1);
+            activity
+        };
+        for n in 0..=10 {
+            let mut tick = sample(now, 100 + n * 100, if n == 2 { 101 } else { 100 });
+            tick.target_rate = 10.0;
+            r.record_with_islands(tick, &islands);
+        }
+        let window = r
+            .latest
+            .at(now + Duration::from_millis(1100))
+            .unwrap()
+            .window
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(window.islands, activity);
+        assert_eq!(window.over_budget, Some(1));
+        assert_eq!(
+            serde_json::to_value(window).unwrap()["islands"]["maxDebt"],
+            4
+        );
+        for ms in [1200, 2200] {
+            let mut tick = sample(now, ms, 150);
+            tick.sprinting = true;
+            r.record_with_islands(tick, &islands);
+        }
+        assert_eq!(calls.get(), 2);
+        let sprint = r.latest.at(now + Duration::from_millis(2200)).unwrap();
+        assert_eq!(sprint.window.unwrap().over_budget, None);
     }
 
     #[test]

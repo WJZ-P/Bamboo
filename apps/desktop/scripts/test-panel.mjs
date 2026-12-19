@@ -109,6 +109,11 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal(tick.targetTps, 20);
   assert.ok(tick.window.tps > 0 && tick.window.ticks > 0);
   assert.ok(tick.window.peakMspt >= tick.window.meanMspt);
+  assert.ok(tick.window.overBudget >= 0 && tick.window.overBudget <= tick.window.ticks);
+  const islands = tick.window.islands;
+  assert.ok(islands.total > 0 && islands.inFlight <= islands.total && islands.behind <= islands.total);
+  assert.equal(islands.occupied, 0);
+  assert.equal(typeof islands.hybrid, "boolean");
   await rpc("send_command", { command: "tick freeze" });
   const frozen = await waitForSample(t => t?.phase === "frozen");
   assert.equal(frozen.window, null);

@@ -6,6 +6,8 @@ on:
       - "apps/desktop/**"
       - "crates/mc-bamboo/**"
       - "crates/mc-bamboo-server/**"
+      - "crates/mc-bamboo-game/src/island.rs"
+      - "crates/mc-bamboo-game/src/world/island_hybrid_tests.rs"
       - ".github/workflows/panel.yml"
   workflow_dispatch:
 permissions:
@@ -35,6 +37,6 @@ jobs:
           cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
           cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
           cargo test --locked -p mc-bamboo-server --test tick_metrics
-          cargo test --locked -p mc-bamboo-server --lib backup::
+          cargo test --locked -p mc-bamboo-server --lib -- tick_metrics:: backup::
           cargo test --locked -p mc-bamboo --bin bamboo
           node --test apps/desktop/scripts/test-panel.mjs

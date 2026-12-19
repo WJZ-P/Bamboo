@@ -2779,6 +2779,39 @@ fn deliveries_taken_by_a_late_island_are_counted() {
 }
 
 #[test]
+fn scheduler_activity_counts_a_dispatched_group_until_it_catches_up() {
+    bounded(|| {
+        let mut scene = scene(54, 4);
+        prepare(&mut scene);
+        let victim = island_of_group(&mut scene, 1);
+        let world = &mut scene.server.world;
+        assert!(world.hybrid());
+        let before = world.islands.activity(true);
+        assert!(before.occupied > 1 && before.occupied <= before.total);
+        assert_eq!(
+            (before.in_flight, before.behind, before.max_debt),
+            (0, 0, 0)
+        );
+        world.stall_island(victim, 1, 5);
+        scene.server.tick();
+        let dispatched = scene.server.world.islands.activity(true);
+        assert_eq!(dispatched.in_flight, 1);
+        assert_eq!(dispatched.behind, 0);
+        assert_eq!(dispatched.occupied, before.occupied);
+        for _ in 0..3 {
+            scene.server.tick();
+        }
+        let busy = scene.server.world.islands.activity(true);
+        assert_eq!((busy.in_flight, busy.behind, busy.max_debt), (1, 1, 3));
+        assert_eq!(busy.occupied, before.occupied);
+        for _ in 0..5 {
+            scene.server.tick();
+        }
+        assert_eq!(scene.server.world.islands.activity(true), before);
+    });
+}
+
+#[test]
 fn island_debt_replays_the_five_steps_even_after_the_master_refreezes() {
     bounded(|| {
         let mut scene = scene(54, 4);
