@@ -67,6 +67,8 @@ python3 tools/package-plugins.py --output-dir target/plugin-packages
 
 将与服务端平台匹配的 `target/plugin-packages/bamboo_lands.zip` 放入[插件目录](../../docs/plugin-guide.md)，启动服务端，运行 `plugins` 确认已启用。已有同名散装插件时请勿同时放入 zip。
 
+告示牌回归测试在内存世界里让玩家空手右键打开已有告示牌，再提交文字。领主和获授权的朋友能改字；未授权玩家提交后，测试会核对整份方块实体 NBT 与修改前一致。未取得编辑权的提交不会触发插件事件。
+
 ## 存档与限制
 
 - 领主和建造者身份以服务端提供的 UUID 为准。请使用可信的玩家认证，切换认证模式可能改变 UUID。

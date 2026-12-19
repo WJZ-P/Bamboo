@@ -1,5 +1,5 @@
 use super::*;
-use bamboo_plugin_test::{Click, Face, Output, Player, World};
+use bamboo_plugin_test::{Click, Face, Output, Player, SignSide, World};
 use std::{fs, path::Path};
 use tempfile::tempdir;
 
@@ -187,6 +187,7 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
 // through a separate test-only plugin, without adding a backdoor to the shipped command.
 mod kit {
     use super::*;
+    pub static SIGN_NBT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     struct Kit(Api);
     impl Plugin for Kit {
         fn on_load(reg: &Registrar) -> Result<Self, Status> {
@@ -201,6 +202,12 @@ mod kit {
         }
         fn on_command(&self, p: abi::Handle, args: &str, _: u64) -> Result<(), Status> {
             let (name, count) = match args.trim() {
+                "snapshot" => {
+                    let [x, y, z] = SIGN;
+                    let bytes = self.0.read_block_entity(0, abi::BlockPos { x, y, z })?;
+                    *SIGN_NBT.lock().unwrap() = bytes;
+                    return Ok(());
+                }
                 "water" => ("minecraft:water_bucket", 1),
                 "empty" => ("minecraft:bucket", 1),
                 "snow" => ("minecraft:powder_snow_bucket", 1),
@@ -211,6 +218,78 @@ mod kit {
         }
     }
     export_plugin!(Kit, static_when = test);
+}
+
+const SIGN: Point = [9, -60, 8];
+
+fn sign_nbt(w: &mut World, player: Player) -> Vec<u8> {
+    // Use the actual saved block-entity codec, not a second model of sign state.
+    assert!(w.command(player, "kit snapshot"));
+    w.tick(2);
+    let bytes = std::mem::take(&mut *kit::SIGN_NBT.lock().unwrap());
+    assert!(!bytes.is_empty());
+    bytes
+}
+
+#[test]
+fn sign_updates_use_the_real_editor_and_do_not_overwrite_denied_text() {
+    let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir().unwrap();
+    Store::open(dir.path(), Limits::default())
+        .unwrap()
+        .create(Claim {
+            min: SIGN,
+            max: SIGN,
+            ..example()
+        })
+        .unwrap()
+        .unwrap();
+    let mut w = world(dir.path());
+    let owner = w.join("Owner").unwrap();
+    let stranger = w.join("Visitor").unwrap();
+    let friend = w.join("Friend").unwrap();
+    command(&mut w, owner, "/res trust house Friend", "已授权");
+    assert!(w.set_block(SIGN, "minecraft:oak_sign"));
+    let snapshot = sign_nbt(&mut w, owner);
+    w.take_events();
+    // Even the owner needs to open the editor through a normal block interaction.
+    assert!(w.submit_sign(owner, SIGN, SignSide::Front, ["no editor"; 4]));
+    w.tick(2);
+    assert!(
+        !w.take_events()
+            .iter()
+            .any(|event| event.kind == abi::SIGN_EDIT)
+    );
+    assert_eq!(sign_nbt(&mut w, owner), snapshot);
+
+    let mut previous = snapshot;
+    for (actor, side, text, deny) in [
+        (owner, SignSide::Front, "Welcome", false),
+        (stranger, SignSide::Front, "Spoiled", true),
+        (friend, SignSide::Back, "Posted", false),
+        (stranger, SignSide::Back, "Removed", true),
+    ] {
+        assert!(w.click_block(actor, SIGN, Face::Up, Click::Right));
+        w.tick(2);
+        w.take_events();
+        assert!(w.submit_sign(actor, SIGN, side, [text, "", "", ""]));
+        w.tick(2);
+        let events = w.take_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == abi::SIGN_EDIT && e.cancelled == deny),
+            "{text}: {events:?}"
+        );
+        let updated = sign_nbt(&mut w, owner);
+        if deny {
+            assert_eq!(updated, previous);
+        } else {
+            assert!(updated.windows(text.len()).any(|s| s == text.as_bytes()));
+        }
+        assert!(updated.windows(7).any(|s| s == b"Welcome"));
+        previous = updated;
+    }
 }
 
 // One static descriptor can only be registered by one test world at a time.

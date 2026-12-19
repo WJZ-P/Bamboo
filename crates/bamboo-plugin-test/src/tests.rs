@@ -136,6 +136,7 @@ fn drives_inputs_and_observes_the_owners_output() {
         assert!(!world.chat(first, "stale"));
         assert!(!world.command(first, "/reward"));
         assert!(!world.click_block(first, [8, -61, 8], Face::Up, Click::Left));
+        assert!(!world.submit_sign(first, [8, -60, 8], SignSide::Front, [""; 4]));
         world.tick(2);
         assert_eq!(
             world.take_events(),
@@ -151,4 +152,19 @@ fn drives_inputs_and_observes_the_owners_output() {
         assert!(world.island(first).is_none());
         assert!(!World::builder().build().unwrap().leave(second));
     }
+}
+
+#[test]
+fn sign_inputs_obey_packet_position_and_utf16_limits() {
+    let mut world = World::builder().build().unwrap();
+    let player = world.join("Writer").unwrap();
+    let at = [9, -60, 8];
+    let max = "竹".repeat(MAX_LINE_CHARS);
+    let too_long = "🌱".repeat(MAX_LINE_CHARS / 2 + 1);
+    assert!(world.submit_sign(player, at, SignSide::Front, [&max; 4]));
+    assert!(!world.submit_sign(player, at, SignSide::Back, ["", "", "", &too_long]));
+    assert!(!world.submit_sign(player, [0, 2048, 0], SignSide::Front, [""; 4]));
+    assert!(!world.submit_sign(player, [-33_554_433, 0, 0], SignSide::Front, [""; 4]));
+    let other = World::builder().build().unwrap();
+    assert!(!other.submit_sign(player, at, SignSide::Front, [""; 4]));
 }

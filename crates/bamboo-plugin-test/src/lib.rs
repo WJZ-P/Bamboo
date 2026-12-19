@@ -9,7 +9,11 @@ use std::{
     },
 };
 
-use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+pub use mc_bamboo_core::sign::SignTextSlot as SignSide;
+use mc_bamboo_core::{
+    BlockPos, Direction, Hand, Vec3,
+    sign::{LINES, MAX_LINE_CHARS},
+};
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_game::plugin_test::{PluginHarness, TestClient};
 use mc_bamboo_plugin::{Loader, abi};
@@ -371,13 +375,7 @@ impl World {
     }
 
     /// 排队在指定方块面的中心点击。 / Queue a click at the centre of the specified face.
-    pub fn click_block(
-        &mut self,
-        player: Player,
-        [x, y, z]: [i32; 3],
-        face: Face,
-        click: Click,
-    ) -> bool {
+    pub fn click_block(&mut self, player: Player, at: [i32; 3], face: Face, click: Click) -> bool {
         if player.world != self.id {
             return false;
         }
@@ -387,13 +385,9 @@ impl World {
         let Some(client) = connected.client.as_ref() else {
             return false;
         };
-        if !(-33_554_432..33_554_432).contains(&x)
-            || !(-2048..2048).contains(&y)
-            || !(-33_554_432..33_554_432).contains(&z)
-        {
+        let Some(pos) = packet_pos(at) else {
             return false;
-        }
-        let pos = BlockPos::new(x, y, z);
+        };
         let (face, cursor) = face.hit();
         let sequence = connected.sequence.saturating_add(1);
         let request = match click {
@@ -418,6 +412,35 @@ impl World {
         }
         connected.sequence = sequence;
         true
+    }
+
+    /// 排队提交告示牌的四行文字，不会自动取得编辑权。先用空手右键打开，
+    /// 再推进一刻。返回 true 只表示入队成功；玩家资格与插件否决由游戏处理。
+    /// Queue four sign lines without granting edit access. Right-click the sign
+    /// with an empty hand and tick first. A queued update can still be refused.
+    pub fn submit_sign(
+        &self,
+        player: Player,
+        at: [i32; 3],
+        slot: SignSide,
+        lines: [&str; LINES],
+    ) -> bool {
+        let Some(pos) = packet_pos(at) else {
+            return false;
+        };
+        if lines.iter().any(|line| {
+            line.len() > MAX_LINE_CHARS * 3 || line.encode_utf16().count() > MAX_LINE_CHARS
+        }) {
+            return false;
+        }
+        self.request(
+            player,
+            PlayRequest::SignUpdate {
+                pos,
+                lines: lines.map(str::to_owned),
+                slot,
+            },
+        )
     }
 
     /// 同步推进指定刻数，收集玩家输出，确认区块批次和传送。
@@ -574,6 +597,14 @@ impl World {
     pub fn take_events(&mut self) -> Vec<EventOutcome> {
         std::mem::take(&mut *self.events.lock().unwrap())
     }
+}
+
+/// 与网络包中的方块坐标范围一致。 / Coordinates representable by the packed protocol position.
+fn packet_pos([x, y, z]: [i32; 3]) -> Option<BlockPos> {
+    ((-33_554_432..33_554_432).contains(&x)
+        && (-2048..2048).contains(&y)
+        && (-33_554_432..33_554_432).contains(&z))
+    .then(|| BlockPos::new(x, y, z))
 }
 
 /// 世界边界和主世界建筑高度以内的格。 / A cell inside the border and overworld build height.
