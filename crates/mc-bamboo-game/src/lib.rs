@@ -291,8 +291,8 @@ pub use secure_chat::ServiceProfileKeys;
 pub use world::{
     DirectorMode, JoinServerData, MAX_CHUNK_WORKER_THREADS, MAX_DEFAULT_ENTITY_THREADS,
     MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MAIL_BUDGET, MAX_MOB_DISTANCE,
-    MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL, World, WorldConfig,
-    recommended_entity_threads,
+    MAX_MOB_WAKEUPS_SCALE, MAX_PATHFINDING_BUDGET, MAX_VILLAGER_BRAIN_INTERVAL, MasterTick, World,
+    WorldConfig, recommended_entity_threads,
 };
 pub use world_options::WorldGenConfig;
 pub use world_state::Difficulty;

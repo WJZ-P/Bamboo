@@ -24,6 +24,7 @@ mod query;
 mod rate;
 mod rcon;
 mod server;
+mod tick_metrics;
 
 pub use code_of_conduct::CodeOfConductError;
 pub use config::{
@@ -38,6 +39,7 @@ pub use management::management_sample;
 pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle, StartError};
+pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};
 
 /// 只读扫描 `plugins/` 目录，不装载、不解压、不写文件；服务器没在运行时给界面看。
 /// Read-only scan of a `plugins/` directory without loading, extracting or writing; for

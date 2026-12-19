@@ -44,7 +44,11 @@ fn main() {
             };
             app.manage(guard);
             log_bridge::spawn_forwarder(app.handle().clone(), app.state::<Arc<LogHub>>().inner());
-            metrics::spawn_sampler(app.handle().clone(), app.state::<Arc<MetricsHub>>().inner());
+            metrics::spawn_sampler(
+                app.handle().clone(),
+                app.state::<Arc<MetricsHub>>().inner(),
+                app.state::<ServerController>().tick_reader(),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

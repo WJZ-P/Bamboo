@@ -79,6 +79,22 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   await rpc("save_settings", { settings });
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   assert.equal((await rpc("start_server", { settings })).running, true);
+  const waitForSample = async (matches) => {
+    for (let i = 0; i < 100; ++i) {
+      const sample = (await rpc("recent_metrics")).at(-1);
+      if (sample && matches(sample.tick)) return sample.tick;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    assert.fail("expected tick telemetry to change");
+  };
+  const tick = await waitForSample(t => t?.phase === "running" && t.window);
+  assert.equal(tick.targetTps, 20);
+  assert.ok(tick.window.tps > 0 && tick.window.ticks > 0);
+  assert.ok(tick.window.peakMspt >= tick.window.meanMspt);
+  await rpc("send_command", { command: "tick freeze" });
+  const frozen = await waitForSample(t => t?.phase === "frozen");
+  assert.equal(frozen.window, null);
+  await rpc("send_command", { command: "tick unfreeze" });
   // A directory change on disk only applies after a full stop, not to the running generation.
   const custom = join(dir, "custom plugins");
   await mkdir(custom);
@@ -101,6 +117,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   }
   assert.equal((await rpc("stop_server")).running, false);
   assert.equal((await rpc("get_snapshot")).running, false);
+  await waitForSample(t => t === null);
   const stopped = await rpc("list_plugins");
   assert.equal(stopped.directory, custom);
   assert.deepEqual(stopped.plugins, []);

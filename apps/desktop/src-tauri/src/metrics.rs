@@ -33,6 +33,8 @@ pub struct MetricsSample {
     system_memory_total: u64,
     /// 逻辑处理器个数。
     cpu_count: usize,
+    /// 运行中的主控刻采样。没有开服或世界尚未完成首刻时为空。
+    tick: Option<mc_bamboo_server::TickMetrics>,
 }
 
 /// 采样线程和命令共用的最近采样。
@@ -120,6 +122,7 @@ impl Sampler {
             system_memory_used: self.system.used_memory(),
             system_memory_total: self.system.total_memory(),
             cpu_count,
+            tick: None,
         }
     }
 }
@@ -133,7 +136,11 @@ fn cpu_share(cpu_ms: u64, wall: Duration, cpus: usize) -> f32 {
 }
 
 /// 启动采样线程。读不了系统信息时只记一条警告，界面上的面板保持空白。
-pub fn spawn_sampler(app: AppHandle, hub: &Arc<MetricsHub>) {
+pub fn spawn_sampler(
+    app: AppHandle,
+    hub: &Arc<MetricsHub>,
+    read_tick: impl Fn() -> Option<mc_bamboo_server::TickMetrics> + Send + 'static,
+) {
     let hub = Arc::clone(hub);
     let mut sampler = match Sampler::new() {
         Ok(sampler) => sampler,
@@ -148,7 +155,8 @@ pub fn spawn_sampler(app: AppHandle, hub: &Arc<MetricsHub>) {
         .spawn(move || {
             loop {
                 thread::sleep(INTERVAL);
-                let sample = sampler.sample();
+                let mut sample = sampler.sample();
+                sample.tick = read_tick();
                 hub.push(sample.clone());
                 // 这里出错也不写日志：每秒一次，界面关着时会刷满日志。
                 let _ = emit(&app, METRICS_EVENT, sample);
@@ -210,6 +218,7 @@ mod tests {
                 system_memory_used: 0,
                 system_memory_total: 0,
                 cpu_count: 1,
+                tick: None,
             });
         }
         let recent = hub.recent();

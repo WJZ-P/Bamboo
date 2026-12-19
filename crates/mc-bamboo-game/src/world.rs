@@ -471,6 +471,18 @@ impl DirectorMode {
     }
 }
 
+/// One completed master tick, measured on the scheduler's monotonic clock.
+/// Includes connection processing and island waits, but not the pacer's sleep.
+#[derive(Clone, Copy, Debug)]
+pub struct MasterTick {
+    pub started: Instant,
+    pub finished: Instant,
+    pub target_rate: f32,
+    pub paused: bool,
+    pub frozen: bool,
+    pub sprinting: bool,
+}
+
 /// 所有游戏状态的唯一所有者：主控一份，岛一份（现在只有一个岛）。
 ///
 /// 第 1 步把字段按以后的归属分开（`docs/island-implementation-plan.md` 第 2 节、第 6 节
@@ -1796,7 +1808,17 @@ impl World {
 
     /// 各维度推进后执行连接刻；空服暂停时仍然执行。
     /// Tick connections after the levels, including on paused master ticks.
-    pub fn run_with_tick_hook(mut self, mut tick_connections: impl FnMut()) {
+    pub fn run_with_tick_hook(self, tick_connections: impl FnMut()) {
+        self.run_observed(tick_connections, |_| {});
+    }
+
+    /// Observe completed ticks without enabling the detailed profiler. The observer
+    /// runs on the master thread and must not block or perform I/O.
+    pub fn run_observed(
+        mut self,
+        mut tick_connections: impl FnMut(),
+        mut observe: impl FnMut(MasterTick),
+    ) {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
         // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提高（见
         // `thread_priority`）。
@@ -1829,6 +1851,7 @@ impl World {
         loop {
             let expected = schedule.expected_start();
             schedule.interval = self.master.global.tick_rate.interval;
+            let target_rate = self.master.global.tick_rate.snapshot.state.rate;
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
@@ -1856,6 +1879,14 @@ impl World {
             tick_connections();
             let now = self.profiler().now();
             last_end = now;
+            observe(MasterTick {
+                started: actual,
+                finished: now,
+                target_rate,
+                paused: self.master.paused,
+                frozen: !self.master.global.tick_rate.snapshot.runs_normally,
+                sprinting: self.master.sprinting_this_tick,
+            });
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;

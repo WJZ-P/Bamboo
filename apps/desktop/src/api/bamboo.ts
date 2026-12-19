@@ -94,6 +94,14 @@ export interface LogLine {
   message: string;
 }
 
+/** 主控实际开刻速率和每刻耗时；不等于每个岛独立的推进速度。 */
+export interface TickMetrics {
+  phase: "running" | "emptyPaused" | "frozen" | "sprinting";
+  targetTps: number;
+  stale: boolean;
+  window: { ticks: number; tps: number; meanMspt: number; peakMspt: number } | null;
+}
+
 /** 一次性能采样，每秒一次。CPU 都按整机算，0 到 100；内存是字节。 */
 export interface MetricsSample {
   timestampMs: number;
@@ -105,6 +113,7 @@ export interface MetricsSample {
   systemMemoryTotal: number;
   /** 逻辑处理器个数。 */
   cpuCount: number;
+  tick: TickMetrics | null;
 }
 
 /** 插件状态：已启用、因回调出错被禁用、被跳过，或者没运行时扫描到的「启动时会装」。 */

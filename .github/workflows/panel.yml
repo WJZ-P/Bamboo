@@ -26,9 +26,10 @@ jobs:
         run: |
           npx --yes pnpm@12.23.0 install --frozen-lockfile --ignore-scripts
           npm run build
-          node --test scripts/test-console.mjs
+          node --test scripts/test-console.mjs scripts/test-tick-health.mjs
       - name: Build and exercise the panel without a display
         run: |
           cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
           cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
+          cargo test --locked -p mc-bamboo-server --test tick_metrics
           node --test apps/desktop/scripts/test-panel.mjs

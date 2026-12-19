@@ -293,6 +293,17 @@ function sample(timestampMs: number): MetricsSample {
     systemMemoryUsed: 20.4 * GIB + memory,
     systemMemoryTotal: 32 * GIB,
     cpuCount: CPU_COUNT,
+    tick: running ? {
+      phase: "running",
+      targetTps: 20,
+      stale: false,
+      window: {
+        ticks: 20,
+        tps: 20,
+        meanMspt: 3 + cpu * 0.2,
+        peakMspt: 5 + cpu * 0.5,
+      },
+    } : null,
   };
 }
 

@@ -3,6 +3,7 @@
 use std::{
     net::SocketAddr,
     path::PathBuf,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -82,11 +83,24 @@ pub struct ServerSnapshot {
 /// `force_handle` 在第一次优雅停止期间留着句柄，让第二次按停止能强制退出。
 #[derive(Default)]
 pub struct ServerController {
-    running: Mutex<Option<RunningServer>>,
+    running: Arc<Mutex<Option<RunningServer>>>,
     force_handle: Mutex<Option<ServerHandle>>,
 }
 
 impl ServerController {
+    /// Sample the active generation without keeping a server alive or
+    /// waiting for startup/shutdown. The metrics thread only holds a weak ref.
+    pub fn tick_reader(
+        &self,
+    ) -> impl Fn() -> Option<mc_bamboo_server::TickMetrics> + Send + 'static {
+        let source = Arc::downgrade(&self.running);
+        move || {
+            let source = source.upgrade()?;
+            let running = source.try_lock().ok()?;
+            alive(&running)?.handle.borrow().tick_metrics()
+        }
+    }
+
     pub async fn snapshot(&self) -> ServerSnapshot {
         snapshot_of(alive(&*self.running.lock().await))
     }
@@ -126,8 +140,9 @@ impl ServerController {
         let plugins = crate::plugins::directory(&directory)?;
         let mut config = settings.to_server_config(&files, &directory);
         config.plugins_directory = Some(plugins.clone());
-        let server =
+        let mut server =
             Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
+        server.enable_tick_metrics();
         let (handles, handle) = watch::channel(server.handle());
 
         let (stop, stopped) = oneshot::channel::<()>();
@@ -332,7 +347,8 @@ async fn serve(
             .to_server_config(&files, &rebuild.directory);
         config.plugins_directory = Some(rebuild.plugins.clone());
         match restart.into_server(config) {
-            Ok(next) => {
+            Ok(mut next) => {
+                next.enable_tick_metrics();
                 info!("plugin dev restart: the server restarted in this process");
                 handles.send_replace(next.handle());
                 server = next;

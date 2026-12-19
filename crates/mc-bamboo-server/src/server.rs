@@ -411,6 +411,7 @@ pub(crate) struct Shared {
     favicon: Option<String>,
     players: Mutex<HashMap<Uuid, OnlinePlayer>>,
     events: broadcast::Sender<ServerEvent>,
+    tick_metrics: OnceLock<Arc<crate::tick_metrics::Latest>>,
     /// 第二次 Ctrl+C / 桌面端再按一次停止时取消：强制退出，不等存盘。
     /// Cancelled by a second Ctrl+C / a second desktop stop press: force quit.
     pub(crate) force_stop: CancellationToken,
@@ -617,6 +618,11 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    /// Last completed master-tick window, or None before observation starts.
+    pub fn tick_metrics(&self) -> Option<crate::TickMetrics> {
+        self.shared.tick_metrics.get()?.snapshot()
+    }
+
     /// 返回当前在线的玩家。
     pub fn online_players(&self) -> Vec<PlayerInfo> {
         let players = self.shared.players.lock().expect("玩家表的锁不应该中毒");
@@ -853,6 +859,7 @@ impl Server {
             favicon,
             players: Mutex::new(HashMap::new()),
             events,
+            tick_metrics: OnceLock::new(),
             force_stop: CancellationToken::new(),
             plugins: report,
             dev_restart: std::sync::atomic::AtomicBool::new(false),
@@ -893,6 +900,11 @@ impl Server {
         ServerHandle {
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// Opt in before running the server. No sampler or UI thread runs in the CLI.
+    pub fn enable_tick_metrics(&mut self) {
+        self.shared.tick_metrics.get_or_init(Arc::default);
     }
 
     /// 持续接受连接，直到 `shutdown` 完成，然后关闭所有连接再返回。
@@ -1007,6 +1019,7 @@ impl Server {
                 .clone()
         });
         let samples = self.rate_samples.take();
+        let ticks = self.shared.tick_metrics.get().cloned();
         let management = self.shared.management.clone();
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
         // 按真插件定好，不随它打开。
@@ -1042,7 +1055,18 @@ impl Server {
                     {
                         ready.cancel();
                     }
-                    if let Some(mut samples) = samples {
+                    if let Some(latest) = ticks {
+                        let mut reporter = crate::tick_metrics::Reporter::new(latest);
+                        let mut samples = samples;
+                        world.run_observed(
+                            move || {
+                                if let Some(samples) = &mut samples {
+                                    samples.tick();
+                                }
+                            },
+                            move |tick| reporter.record(tick),
+                        );
+                    } else if let Some(mut samples) = samples {
                         world.run_with_tick_hook(move || samples.tick());
                     } else {
                         world.run();

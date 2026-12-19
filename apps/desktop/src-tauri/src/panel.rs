@@ -249,10 +249,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let metrics = Arc::new(MetricsHub::default());
     log_bridge::spawn_forwarder(host.clone(), &logs);
-    metrics::spawn_sampler(host.clone(), &metrics);
+    let server = ServerController::default();
+    metrics::spawn_sampler(host.clone(), &metrics, server.tick_reader());
     let panel = Arc::new(Panel {
         host,
-        server: ServerController::default(),
+        server,
         logs,
         metrics,
         token,

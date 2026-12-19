@@ -5,6 +5,7 @@ import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
 import { PixelChart } from "../components/console/charts";
 import { LogLineRow } from "../components/console/LogLineRow";
+import { TickHealth } from "../components/overview/TickHealth";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
 import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
@@ -65,11 +66,18 @@ const Splash = styled.div`
   pointer-events: none;
 `;
 
+const StatusLine = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: var(--inset);
+`;
+
 const StatusRow = styled.h1`
   display: flex;
   align-items: center;
   gap: var(--gap);
-  margin-top: var(--inset);
   padding-left: 4px;
   ${appear}
   font-size: ${({ theme }) => theme.font.title};
@@ -457,13 +465,16 @@ export function OverviewPage() {
           <Mark src={mark.url} width={mark.width * 2} height={mark.height * 2} alt="Bamboo" />
           <Splash>MC {snapshot?.gameVersion}</Splash>
         </MarkRow>
-        <StatusRow key={phase} aria-live="polite">
-          <StatusLamp
-            $size={16}
-            $state={phase === "running" ? "on" : phase === "stopped" ? "off" : "busy"}
-          />
-          {STATUS_TEXT[phase]}
-        </StatusRow>
+        <StatusLine>
+          <StatusRow key={phase} aria-live="polite">
+            <StatusLamp
+              $size={16}
+              $state={phase === "running" ? "on" : phase === "stopped" ? "off" : "busy"}
+            />
+            {STATUS_TEXT[phase]}
+          </StatusRow>
+          {phase === "running" && snapshot?.startedAtMs != null && <TickHealth startedAtMs={snapshot.startedAtMs} />}
+        </StatusLine>
         <ConnectionHint>
           {isPanel ? "连接游戏时请使用服务器的实际 IP 或域名。" : address !== listener
             ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家请填写这台电脑的局域网 IP`
