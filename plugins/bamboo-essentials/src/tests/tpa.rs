@@ -167,6 +167,102 @@ mod constraints {
     }
 }
 
+mod preference {
+    use super::*;
+
+    // Preload markers before the real Join callback, including values the
+    // current plugin must preserve instead of treating them as "not set".
+    struct Fixture(Essentials);
+    const FLAG: PersistentKey<i8> = PersistentKey::new("tpa_receiving");
+    const TEXT: PersistentKey<String> = PersistentKey::new("tpa_receiving");
+
+    impl Plugin for Fixture {
+        fn on_load(reg: &Registrar) -> Result<Self, Status> {
+            reg.command("savedflag", 0, 101)?;
+            Ok(Self(Essentials::on_load(reg)?))
+        }
+        fn on_enable(&self) -> Status {
+            self.0.on_enable()
+        }
+        fn on_disable(&self) -> Status {
+            self.0.on_disable()
+        }
+        fn on_event(&self, event: &mut Event<'_>, user: u64) -> Result<(), Status> {
+            let api = self.0.api;
+            let target = DataTarget::player(event.player);
+            if matches!(event.data, bamboo_plugin::EventData::Join) {
+                match api.player_name(event.player)?.as_str() {
+                    "Host" => FLAG.set(api, target, &0)?,
+                    "Future" => FLAG.set(api, target, &9)?,
+                    "Bad" => TEXT.set(api, target, &"keep".to_owned())?,
+                    _ => {}
+                }
+            }
+            self.0.on_event(event, user)
+        }
+        fn on_command(&self, player: Handle, args: &str, user: u64) -> Result<(), Status> {
+            if user != 101 {
+                return self.0.on_command(player, args, user);
+            }
+            let api = self.0.api;
+            let target = DataTarget::player(player);
+            let flag = match FLAG.get(api, target) {
+                Ok(Some(value)) => value.to_string(),
+                Ok(None) => "missing".into(),
+                Err(_) => TEXT.get(api, target)?.unwrap(),
+            };
+            api.message(player, &format!("saved={flag}"))
+        }
+    }
+    export_plugin!(Fixture, static_when = test);
+
+    #[test]
+    fn preference_is_private_preserves_unknown_values_and_only_cancels_inbound_requests() {
+        for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
+            let mut builder = World::builder().mode(mode);
+            register(&mut builder, bamboo_plugin_v1);
+            let mut w = builder.build().unwrap();
+            let guest = w.join("Guest").unwrap();
+            let host = w.join("Host").unwrap();
+            if mode != Mode::Lockstep {
+                assert_ne!(w.island(guest), w.island(host));
+            }
+            run(&mut w, guest, "/tpatoggle", "已开启接收");
+            run(&mut w, guest, "/savedflag", "saved=missing");
+            run(&mut w, host, "/tpatoggle", "已关闭接收");
+            run(&mut w, host, "/tpatoggle on Guest", "用法");
+            for _ in 0..2 {
+                run(&mut w, guest, "/tpa Host", "对方已关闭");
+                assert!(w.take_output(host).is_empty());
+            }
+            run(
+                &mut w,
+                host,
+                "/bamboo_essentials:tpatoggle on",
+                "已开启接收",
+            );
+            run(&mut w, host, "/savedflag", "saved=1");
+            run(&mut w, guest, "/tpa Host", "申请已发送");
+            expect(&mut w, host, "/tpa", "Guest 想传送");
+            run(&mut w, host, "/tpatoggle off", "已关闭接收");
+            expect(&mut w, guest, "/tpatoggle off", "申请已取消");
+            run(&mut w, host, "/savedflag", "saved=0");
+            run(&mut w, host, "/tpaccept Guest", "没有匹配");
+            run(&mut w, guest, "/tpacancel", "没有匹配");
+            run(&mut w, host, "/tpa Guest", "申请已发送");
+            run(&mut w, host, "/tpatoggle off", "已关闭接收");
+            run(&mut w, guest, "/tpdeny Host", "已拒绝");
+            for (name, expected) in [("Future", "saved=9"), ("Bad", "saved=keep")] {
+                let p = w.join(name).unwrap();
+                run(&mut w, p, "/tpatoggle on", "原数据未修改");
+                run(&mut w, p, "/savedflag", expected);
+                run(&mut w, guest, &format!("/tpa {name}"), "对方已关闭");
+                assert!(w.take_output(p).is_empty());
+            }
+        }
+    }
+}
+
 mod veto {
     use super::*;
     export_plugin!(Essentials, static_when = test);

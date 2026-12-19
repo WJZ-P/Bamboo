@@ -12,7 +12,7 @@ use bamboo_plugin::{
 };
 
 use homes::{BACK, Homes};
-use requests::{ACCEPT, ASK, CANCEL, DENY, Requests, Visit};
+use requests::{ACCEPT, ASK, CANCEL, DENY, Requests, TOGGLE, Visit};
 const SET_HOME: u64 = 1;
 const GO_HOME: u64 = 2;
 const DEL_HOME: u64 = 3;
@@ -302,6 +302,7 @@ impl Plugin for Essentials {
             ("tpaccept", ACCEPT),
             ("tpdeny", DENY),
             ("tpacancel", CANCEL),
+            ("tpatoggle", TOGGLE),
         ] {
             reg.command(name, 0, id)?;
         }
@@ -324,7 +325,15 @@ impl Plugin for Essentials {
         match event.data {
             bamboo_plugin::EventData::Join => {
                 if let (Ok(name), Ok(info)) = (self.api.player_name(who), self.api.player(who)) {
-                    self.requests.lock().unwrap().join(who, name, info);
+                    // Only the owning island reads this player's persistent data.
+                    let receiving = requests::receiving(self.api, who);
+                    self.requests
+                        .lock()
+                        .unwrap()
+                        .join(who, name, info, receiving.unwrap_or(false));
+                    if receiving.is_err() {
+                        let _ = self.api.message(who, requests::INVALID_PREFERENCE);
+                    }
                 }
             }
             bamboo_plugin::EventData::Quit => {
@@ -358,6 +367,9 @@ impl Plugin for Essentials {
             return Ok(());
         }
         let name = args.trim();
+        if action == TOGGLE {
+            return self.toggle_requests(who, name);
+        }
         if matches!(action, ASK | ACCEPT | DENY | CANCEL) {
             return self.tpa(action, who, name);
         }

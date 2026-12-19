@@ -55,8 +55,8 @@ mkdir -p "$HOME/bamboo-server/plugins"
 cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/plugins/"
 ```
 
-- `bamboo_lands.zip`：`/res pos1`、`/res pos2` 选角，`/res create 家园` 圈地，`/res trust 家园 Bob` 邀请朋友。0.2 起还保护桶的目标格与告示牌文字；不含容器、爆炸等。
-- `bamboo_essentials.zip`：`/sethome`、`/home`、`/back` 和 `/delhome`。0.2 起可给家取名，例如 `/sethome 矿洞`，用 `/homes` 查看。
+- `bamboo_lands.zip`：`/res pos1`、`/res pos2` 选角，`/res create 家园` 圈地，`/res trust 家园 Bob` 邀请朋友。可用 `/res interact 家园 deny` 禁止访客直接右键领地内的方块，默认允许。这不是完整的容器保护，边界见[领地说明](https://wjz-p.github.io/Bamboo/docs/bamboo-lands.html)。
+- `bamboo_essentials.zip`：`/sethome 矿洞`、`/home 矿洞` 设置和返回命名家，`/back` 返回上次出发点，`/tpa Bob` 向朋友发出拜访申请。用 `/tpatoggle off` 暂停接收他人的申请，`/tpatoggle on` 恢复。
 - `bamboo_welcome.zip`：进服欢迎语、新人提示和分页服规。第一次启动后可编辑 `bamboo_welcome/config.toml`。
 
 拷贝后可以先运行 `"$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server" --check-plugins`。

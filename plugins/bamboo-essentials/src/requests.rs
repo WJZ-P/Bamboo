@@ -1,6 +1,6 @@
-//! TPA state is per connection, never persisted. Commands run on the master,
-//! but joins, leaves and game-mode changes can arrive from another island.
-use super::{Essentials, Handle, Place, Status, abi};
+//! Pending visits are per connection. Keep a local copy of the player's
+//! saved preference so a request never reads data from a different island.
+use super::{Api, DataTarget, Essentials, Handle, PersistentKey, Place, Status, abi};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -10,11 +10,22 @@ pub const ASK: u64 = 6;
 pub const ACCEPT: u64 = 7;
 pub const DENY: u64 = 8;
 pub const CANCEL: u64 = 9;
+pub const TOGGLE: u64 = 10;
+const RECEIVING: PersistentKey<i8> = PersistentKey::new("tpa_receiving");
+pub const INVALID_PREFERENCE: &str = "传送接收设置读取异常，已暂停接收，原数据未修改。请联系服主。";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const COOLDOWN: Duration = Duration::from_secs(5);
 const EXPIRED: &str = "没有匹配的传送申请，可能已过期或取消。";
 const UNAVAILABLE: &str = "玩家不在线、已死亡或正在旁观。";
 const NAME: &str = "请填写一位在线玩家的完整名字，不支持选择器。";
+
+pub fn receiving(api: Api, who: Handle) -> Result<bool, Status> {
+    match RECEIVING.get(api, DataTarget::player(who))? {
+        None | Some(1) => Ok(true),
+        Some(0) => Ok(false),
+        Some(_) => Err(Status::INVALID),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
@@ -41,6 +52,7 @@ struct Session {
     name: String,
     dead: bool,
     spectator: bool,
+    receiving: bool,
     last_request: Option<Instant>,
     last_prompt: Option<Instant>,
 }
@@ -66,7 +78,7 @@ pub struct Requests {
 }
 
 impl Requests {
-    pub fn join(&mut self, handle: Handle, name: String, info: abi::PlayerInfo) {
+    pub fn join(&mut self, handle: Handle, name: String, info: abi::PlayerInfo, receiving: bool) {
         self.leave(handle);
         self.generation += 1;
         self.online.insert(
@@ -80,6 +92,7 @@ impl Requests {
                 },
                 dead: false,
                 spectator: info.game_mode == 3,
+                receiving,
                 last_request: None,
                 last_prompt: None,
             },
@@ -89,6 +102,18 @@ impl Requests {
     pub fn leave(&mut self, who: Handle) {
         self.online.remove(&who);
         self.waiting.retain(|r| !r.involves(who));
+    }
+
+    fn set_receiving(&mut self, who: Handle, enabled: bool) -> Option<Handle> {
+        self.online.get_mut(&who)?.receiving = enabled;
+        if enabled {
+            return None;
+        }
+        // Only pending *incoming* visits. Do not cancel a trip the player
+        // requested, or one that the host has already accepted.
+        let index = self.waiting.iter().position(|r| r.host.handle == who)?;
+        let request = self.waiting.swap_remove(index);
+        (request.created.elapsed() < TIMEOUT).then_some(request.guest.handle)
     }
 
     pub fn status(&mut self, who: Handle, dead: Option<bool>, spectator: Option<bool>) {
@@ -173,6 +198,9 @@ impl Requests {
                 .ok_or(EXPIRED)?;
             return Ok(self.waiting.swap_remove(index));
         }
+        if !self.online[&other.handle].receiving {
+            return Err("对方已关闭传送申请。");
+        }
         if self
             .waiting
             .iter()
@@ -201,6 +229,39 @@ impl Requests {
 }
 
 impl Essentials {
+    pub fn toggle_requests(&self, who: Handle, arg: &str) -> Result<(), Status> {
+        let api = self.api;
+        let Ok(current) = receiving(api, who) else {
+            self.requests.lock().unwrap().set_receiving(who, false);
+            return api.message(who, INVALID_PREFERENCE);
+        };
+        let enabled = match arg {
+            "" => current,
+            "on" => true,
+            "off" => false,
+            _ => return api.message(who, "用法：/tpatoggle [on|off]"),
+        };
+        if enabled != current
+            && RECEIVING
+                .set(api, DataTarget::player(who), &i8::from(enabled))
+                .is_err()
+        {
+            return api.message(who, "未能保存传送接收设置，当前状态不变。");
+        }
+        let cancelled = self.requests.lock().unwrap().set_receiving(who, enabled);
+        if let Some(guest) = cancelled {
+            let _ = api.message(guest, "对方已关闭传送申请，你的申请已取消。");
+        }
+        api.message(
+            who,
+            if enabled {
+                "已开启接收传送申请。输入 /tpatoggle off 关闭。"
+            } else {
+                "已关闭接收传送申请。输入 /tpatoggle on 开启。"
+            },
+        )
+    }
+
     fn eligible(&self, who: Handle) -> Option<abi::PlayerInfo> {
         self.api
             .player(who)
@@ -286,9 +347,9 @@ mod tests {
     #[test]
     fn identity_cooldown_timeout_and_session_reuse() {
         let mut r = Requests::default();
-        r.join(1, "Ada".into(), user(1));
-        r.join(2, "Bob".into(), user(2));
-        r.join(3, "Chris".into(), user(3));
+        r.join(1, "Ada".into(), user(1), true);
+        r.join(2, "Bob".into(), user(2), true);
+        r.join(3, "Chris".into(), user(3), true);
         let t = Instant::now();
         for label in ["", "B", "@a", "@p", "Ada", "Bob Chris", "Bob 10 10 10"] {
             assert!(r.command(ASK, 1, label, t).is_err());
@@ -311,7 +372,7 @@ mod tests {
         let t = t + TIMEOUT;
         r.command(ASK, 1, "Bob", t).unwrap();
         r.leave(1);
-        r.join(1, "Ada".into(), user(1));
+        r.join(1, "Ada".into(), user(1), true);
         assert!(r.command(ACCEPT, 2, "Ada", t).is_err());
         let t = t + COOLDOWN;
         r.command(ASK, 1, "Bob", t).unwrap();
@@ -319,9 +380,9 @@ mod tests {
         assert!(r.valid(accepted));
         assert!(r.command(ACCEPT, 2, "Ada", t).is_err());
         r.leave(2);
-        r.join(2, "Bob".into(), user(2));
+        r.join(2, "Bob".into(), user(2), true);
         assert!(!r.valid(accepted));
-        r.join(3, "BOB".into(), user(3));
+        r.join(3, "BOB".into(), user(3), true);
         assert!(r.command(ASK, 1, "Bob", t + COOLDOWN).is_err());
     }
 }
