@@ -70,6 +70,10 @@ C ABI 1.3 开发版支持区域快照、可取消任务和背包多格原子更�
 
 ## 性能
 
+[打开交互压测现场](https://wjz-p.github.io/Bamboo/#performance) · [测试方法与原始记录](docs/benchmarks.md)
+
+拖动查看 [5,000 只僵尸的围栏](https://wjz-p.github.io/Bamboo/?scene=crowd#performance)、[15×15 红石阵列](https://wjz-p.github.io/Bamboo/?scene=arrays#performance)和 [12 格直线时钟](https://wjz-p.github.io/Bamboo/?scene=clocks#performance)。切换负载和采样轮次，可对照三个服务端的 TPS、进程 CPU 和峰值 RSS。动画按实测 TPS 推进，实体动作和脉冲为示意。
+
 Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中位数。区块工作线程均为 13 条，Bamboo 岛线程和 Folia 区域线程均为 7 条。Java 堆初始 1 GB，上限 10 GB。20 TPS 是满速，每刻预算 50 毫秒。
 
 <!-- readme-charts:vs:start -->
@@ -94,6 +98,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 开启缓存后，Bamboo 在 1,600 台直线时钟下的平均 CPU 占用从 0.76 核降至 0.26 核，在 128 台阵列下从 1.01 核降至 0.24 核。
 
 **8,000 台直线时钟**同时工作时，Bamboo 开缓存以平均 **0.77 核**维持 20.00 TPS。Paper 和 Folia 开启 Alternate Current 后分别使用 2.39 核和 2.49 核。
+三轮峰值 RSS 的中位数为 Bamboo **668 MiB**、Paper 1,680 MiB、Folia 1,420 MiB。
 
 **15×15 红石阵列**每档每家测 3 轮，每轮 60 秒，逐台检查末端更新。三轮均达到 19.90 TPS 的最高实测档为 **Bamboo 2,304 台、Paper 960 台、Folia 960 台**。
 
@@ -102,6 +107,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 | 1,024 | **20.00** | 18.55 | 18.55 |
 | 1,536 | **20.00** | 12.70 | 13.16 |
 | 2,048 | **20.00** | 10.04 | 10.24 |
+| 2,304 | **20.00** | 8.98 | 9.03 |
 | 2,560 | **19.54** | 8.02 | 8.02 |
 | 3,072 | **16.33** | 6.50 | 6.53 |
 
@@ -159,6 +165,10 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 [功能详解](docs/features.md) · [存档与迁移](docs/saves.md) · [生物活动与性能设置](docs/running.md#缺省是性能优先)
 
 ## 桌面控制台
+
+标题栏可切换深浅配色。[查看浅色模式](assets/readme/app-light.webp) · [Linux 无桌面服务器的 Web 面板](docs/running.md#web-panel)
+
+用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。
 
 桌面版默认从 Bamboo 可执行文件旁的 `plugins/` 加载插件。停服后，在「插件」页点「选择目录」
 可指定其他文件夹，选择会保留到下次启动。「恢复默认」只重置路径，不移动文件。

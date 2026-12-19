@@ -1,6 +1,8 @@
+import { writeTiles } from "./tiles.mjs";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { posix as path } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildSync } from "esbuild";
 import GithubSlugger from "github-slugger";
 import MarkdownIt from "markdown-it";
 import { plugins } from "./events.mjs";
@@ -21,6 +23,20 @@ mkdirSync(out, { recursive: true });
 for (const name of readdirSync("site")) {
   if (!["data", "gen"].includes(name)) cpSync("site/" + name, out + "/" + name, { recursive: true });
 }
+// Keep WebGL and its dependencies out of the first page load.
+buildSync({
+  absWorkingDir: process.cwd(),
+  entryPoints: ["tools/pages/scene.js"],
+  outfile: out + "/scene.js",
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  minify: true,
+  target: "es2022",
+  legalComments: "eof",
+});
+cpSync("tools/pages/node_modules/three/LICENSE", out + "/three-LICENSE.txt");
+writeTiles(out + "/tiles");
 cpSync("assets/readme", out + "/gen", { recursive: true });
 mkdirSync(out + "/data", { recursive: true });
 for (const file of readdirSync("docs/bench")) {

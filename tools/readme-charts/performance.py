@@ -85,6 +85,13 @@ def highlights(results, groups, lang):
                  if zh else f'With **8,000 wire clocks**, Bamboo sustained {rate:.2f} TPS using **{mean["bamboo"]:.2f} cores** '
                  f'with caching. Paper and Folia used {mean["paper"]:.2f} and {mean["folia"]:.2f} cores with Alternate Current.'),
             ]
+            rss = [statistics.median(r["rss_mib_peak"] for r in clock[s]["runs"]) for s in SERVERS]
+            if round(rss[0]) < min(map(round, rss[1:])):
+                table.append(
+                    f"三轮峰值 RSS 的中位数为 Bamboo **{rss[0]:,.0f} MiB**、Paper {rss[1]:,.0f} MiB、Folia {rss[2]:,.0f} MiB。"
+                    if zh else f"Median peak RSS was **{rss[0]:,.0f} MiB** for Bamboo, {rss[1]:,.0f} MiB for Paper "
+                    f"and {rss[2]:,.0f} MiB for Folia."
+                )
     if results.get("array_limits"):
         base = next(g for g in groups if g["kind"] == "arrays" and g["count"] == 128)
         loads = {
@@ -108,7 +115,7 @@ def highlights(results, groups, lang):
             "|---:|---:|---:|---:|",
         ]
         for n, group in sorted(loads.items()):
-            if n % 512 == 0 or n == max(loads):
+            if n % 512 == 0 or n in (stable["bamboo"], max(loads)):
                 comparison(f"{n:,}", [group[s]["median_tps"] for s in SERVERS])
     table += [
         "",

@@ -11,6 +11,7 @@ on:
       - "docs/**"
       - "tools/pages/**"
       - "tools/bench-vs/README.md"
+      - "tools/bench-vs/stress.py"
       - "crates/mc-bamboo-plugin-abi/src/**"
       - "crates/mc-bamboo-plugin-abi/include/**"
       - "crates/bamboo-plugin/src/**"
@@ -45,6 +46,7 @@ jobs:
         working-directory: tools/pages
         run: |
           npm ci --ignore-scripts
+          npm test
           npm run build
 
       - uses: actions/configure-pages@v5

@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import statistics
 import sys
 import tempfile
 import unittest
@@ -181,7 +182,6 @@ class ChartsTest(unittest.TestCase):
         if not results or not groups:
             self.skipTest("no benchmark records")
         results["stress"] = groups
-        import statistics
         crowd = next(g for g in groups if g["kind"] == "crowd" and g["count"] == 5000)
         case = next(c for c in crowd["cases"] if c["server"] == "bamboo")
         cores = statistics.median(r["cpu_cores"] for r in case["runs"])
@@ -212,6 +212,20 @@ class ChartsTest(unittest.TestCase):
             stable = max(g["count"] for g in loads if min(r["tps"] for r in g["cases"][0]["runs"]) >= 19.9)
             self.assertIn(f"Bamboo {stable:,}" if lang == "zh" else f"{stable:,} arrays for Bamboo", text)
             self.assertIn("docs/bench/array-limits.svg", text)
+
+    def test_clock_memory_highlight_uses_median_peak_rss(self):
+        results = charts.load_json(charts.BENCH / "results.json")
+        groups = charts.load_json(charts.BENCH / "stress.json")
+        clocks = charts.load_json(charts.BENCH / "clock-pressure.json")
+        if not (results and groups and clocks):
+            self.skipTest("no measured clocks")
+        results.update(stress=groups, clock_pressure=clocks)
+        group = next(g for g in clocks if g["count"] == 8000)
+        for lang in charts.LANGS:
+            text = charts.vs_section(results, lang, [])
+            for case in group["cases"]:
+                peak = statistics.median(r["rss_mib_peak"] for r in case["runs"])
+                self.assertIn(f"{peak:,.0f} MiB", text)
 
     def test_real_readmes_have_markers(self):
         for name in ("README.md", "README.en.md"):

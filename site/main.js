@@ -1,4 +1,4 @@
-// Bamboo 项目网页的脚本：切语言、导航、渐显，以及读 data/ 下的 JSON 画两张性能图。
+// 语言、导航、性能数据和控制台预览。lab.js 与此处共用测量记录。
 // 没有脚本时页面照样能读：中文正文、静态的 SVG 图。
 "use strict";
 
@@ -12,7 +12,7 @@ const I18N = {
   "zh-CN": {
     title: "Bamboo · 用 Rust 从零写的 Minecraft Java 26.3 服务端",
     description:
-      "Bamboo 是用 Rust 从零写的 Minecraft Java 26.3 服务端：按岛多线程，和官方代码逐位对拍，支持原生和 WASM 插件，附像素风桌面控制台。",
+      "Bamboo 是用 Rust 从零写的 Minecraft Java 26.3 服务端：按岛多线程，和官方代码逐位对拍，支持原生和 WASM 插件，提供桌面和 Web 控制台。",
     higher: "越高越好",
     lower: "越低越好",
     notMeasured: "未测",
@@ -49,7 +49,7 @@ const I18N = {
   en: {
     title: "Bamboo · A Minecraft Java 26.3 server written from scratch in Rust",
     description:
-      "Bamboo is a Minecraft Java 26.3 server written from scratch in Rust: island-parallel ticking, bit-for-bit checks against vanilla code, native and WASM plugins, and a pixel-art desktop console.",
+      "Bamboo is a Minecraft Java 26.3 server written from scratch in Rust: island-parallel ticking, bit-for-bit checks against vanilla code, native and WASM plugins, and desktop and web consoles.",
     higher: "higher is better",
     lower: "lower is better",
     notMeasured: "not measured",
@@ -353,11 +353,28 @@ function renderPlugin() {
       el("span", { class: "bar-value", text: `${bar.value.toFixed(2)} ms` }),
     ]),
   );
+  const detail = el("p", { class: "vs-readout", "aria-live": "polite" });
+  rows.forEach((row, i) => {
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    const pick = () => {
+      const selected = plugin.bars[i];
+      const diff = selected.value - plugin.bars[0].value;
+      detail.textContent = selected[`label_${s}`] + " · " + selected.value.toFixed(4) + " ms · " +
+        (s === "zh" ? "相对无插件 " : "vs. no plugin ") + (diff > 0 ? "+" : "") + diff.toFixed(4) + " ms";
+      rows.forEach(r => r.setAttribute("aria-pressed",String(row === r)));
+    };
+    row.addEventListener("click",pick);
+    row.addEventListener("keydown", e => {
+      if (e.key === " " || e.key === "Enter") { e.preventDefault(); pick(); }
+    });
+  });
+  rows.at(-1)?.click();
   pluginChart.classList.add("rendered");
   pluginChart.replaceChildren(
     el("h4", { text: plugin[`title_${s}`] }),
     el("p", { class: "panel-note", text: `${plugin[`metric_${s}`]} · ${plugin[`detail_${s}`]}` }),
-    ...rows,
+    ...rows, detail,
   );
 }
 
@@ -474,17 +491,31 @@ function renderVs() {
         {
           class: "series",
           tabindex: "0",
-          role: "group",
+          role: "button",
           "aria-label": summary,
           style: `--c:${server.color};--c-text:${server.text}`,
         },
         [el("span", { class: "series-name", text: server.name }), track, el("span", { class: "series-value", text: shown })],
       );
       const show = () => {
+        for(const other of $$(".series.selected",vsBody))other.classList.remove("selected");
+        row.classList.add("selected");
         readout.textContent = `${metric[`title_${s}`] || metric.id} · ${summary}`;
       };
       row.addEventListener("mouseenter", show);
       row.addEventListener("focus", show);
+      row.addEventListener("click", () => {
+        show();
+        const existing=$(".trial",row);
+        if(existing)existing.remove();
+        else row.append(el("span",{class:"trial",text:summary}));
+      });
+      row.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          row.click();
+        }
+      });
       return row;
     });
     const chips = el(
@@ -551,7 +582,7 @@ function comparisonHighlights(data, stress, arrays, clocks) {
     id: "arrays", source: "array-limits.json", title_zh: "15×15 红石阵列", title_en: "15×15 redstone arrays",
     notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。每轮采样 60 秒。",
     notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. Each run samples 60 seconds.",
-    metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0), " 台阵列"),
+    metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0 || g.count === 2304), " 台阵列"),
   });
   const group = clocks?.find(g => g.count === 8000);
   if (group) {
@@ -577,7 +608,8 @@ function comparisonHighlights(data, stress, arrays, clocks) {
 }
 
 renderers.push(renderVs);
-Promise.all(["results", "stress", "array-limits", "clock-pressure"].map(name => loadJson(`data/${name}.json`)))
+const measurements = Promise.all(["results", "stress", "array-limits", "clock-pressure"].map(name => loadJson(`data/${name}.json`)));
+measurements
   .then(([data, stress, arrays, clocks]) => {
     if (!Array.isArray(data?.scenarios)) return;
     const scenarios = comparisonHighlights(data, stress, arrays, clocks);
