@@ -1014,6 +1014,12 @@ pub(crate) fn on_player_action(
         PlayerActionKind::DropItem => crate::drops::drop_held(region, id, false),
         PlayerActionKind::SwapItemWithOffhand => inventory::swap_hands(region, id),
         PlayerActionKind::ReleaseUseItem => {
+            // A lethal hit and release can arrive before the next use tick. Cancel a
+            // retained bow or trident without firing it or spending ammunition.
+            if region.players.get(&id).is_some_and(|player| player.dead) {
+                crate::player_consume::stop_using_item(region, id);
+                return;
+            }
             crate::player_consume::release(region, id);
             crate::player_weapon::release(region, id);
         }
@@ -2567,8 +2573,9 @@ pub(crate) fn on_use_item_on_with_maps(
     // `sendBuildLimitMessage(true, maxY)` branch as a position outside the border.
     if player.teleport.is_awaiting() {
         send_build_limit(&mut region.links, id, TOO_HIGH, height.max_y());
-    } else if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_BLOCK) == 0
-        || !crate::plugin::use_block(region, id, &packet)
+    } else if !player.dead
+        && (region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_BLOCK) == 0
+            || !crate::plugin::use_block(region, id, &packet))
     {
         use_held_item(region, maps, id, &packet);
     }
@@ -2699,6 +2706,10 @@ fn use_held_item(
     let Some(player) = region.players.get(&id) else {
         return;
     };
+    // The block-use callback may itself have killed the player.
+    if player.dead {
+        return;
+    }
     // 官方 `ServerPlayerGameMode.useItemOn` 在功能开关之后、物品 `useOn` 之前单独处理旁观者。
     // 能打开的容器打开，传送门走目的地（这里没有别的维度和折跃出口，一律提示），其余直接放过，
     // 不会因为 `can_place_on` 走到放置。
@@ -3000,7 +3011,7 @@ pub(crate) fn on_use_item_with_maps(
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    if player.inventory.held(hand).is_empty() {
+    if player.dead || player.inventory.held(hand).is_empty() {
         return;
     }
     // 视线找水面用的是包里的朝向，不是上一次移动包的。
@@ -3014,7 +3025,10 @@ pub(crate) fn on_use_item_with_maps(
             return;
         }
         let player = region.players.get_mut(&id).unwrap();
-        if player.game_mode == GameMode::Spectator || player.inventory.held(hand).is_empty() {
+        if player.dead
+            || player.game_mode == GameMode::Spectator
+            || player.inventory.held(hand).is_empty()
+        {
             return;
         }
         player

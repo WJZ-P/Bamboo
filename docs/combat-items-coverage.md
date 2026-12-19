@@ -149,11 +149,13 @@
 
 用 `cargo test -p mc-bamboo-game --lib -- interaction::tests::cooldown_tests world::plugin::bucket_tests` 检查以上交互和启用桶事件监听器时的处理顺序。
 
-### 死亡与拾取（Rust 回归）
+### 死亡、拾取和物品使用（Rust 回归）
 
 玩家还在死亡界面时，脚边的物品和经验球留在世界里，不向该玩家结算拾取，不抽取经验球，也不启动经验拾取冷却。附近的活玩家仍能捡走它们。重生后回到原处，尚未被捡走的物品和经验球可以正常拾取。
 
 `cargo test -p mc-bamboo-game --lib world::entity_player_tests` 覆盖死亡、重生和两人同位置的拾取归属，并检查拾取包中的实体编号、接收者和数量。
+
+开启保留物品栏时，死亡会中断正在进行的吃喝或武器蓄力。死亡画面里到达的放置、投掷和松弓请求不再消耗物品。重生后可重新开始使用。回归用例见 `world::player_death_tests`。
 
 ### 用剪刀剪生物（Rust 回归）
 

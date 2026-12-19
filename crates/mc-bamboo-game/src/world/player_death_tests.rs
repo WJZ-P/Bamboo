@@ -229,6 +229,183 @@ fn keep_inventory_and_immediate_respawn_wait_for_the_client_packet() {
     assert!(!server.region().players[&client.id].dead, "还在存活状态");
 }
 
+fn survival_with_kept_inventory() -> (Harness, Client) {
+    let mut server = Harness::new(2);
+    rule(&mut server, gamerules::KEEP_INVENTORY, "true");
+    let client = server.join_and_settle("Kitten");
+    let player = server.region().players.get_mut(&client.id).unwrap();
+    player.permission_level = 4;
+    player.game_mode = GameMode::Survival;
+    (server, client)
+}
+
+#[test]
+fn death_interrupts_the_last_bite_even_when_inventory_is_kept() {
+    use mc_bamboo_core::Hand;
+    let (mut server, client) = survival_with_kept_inventory();
+    let player = server.region().players.get_mut(&client.id).unwrap();
+    player.health.food.food_level = 10;
+    player.inventory.slots[36] = ItemStack::new(items::BREAD, 2);
+    let eat = |sequence| PlayRequest::UseItem {
+        hand: Hand::Main,
+        sequence,
+        yaw: 0.,
+        pitch: 0.,
+    };
+    let completed = |frames: &[super::tests::Frame]| {
+        frames
+            .iter()
+            .any(|f| f.id == clientbound::ENTITY_EVENT && f.body.len() == 5 && f.body[4] == 9)
+    };
+    server.request(&client, eat(1));
+    for _ in 0..31 {
+        server.tick();
+    }
+    assert_eq!(
+        server.player(&client).use_item.as_ref().unwrap().remaining,
+        1
+    );
+    client.take_frames();
+    server.request(&client, PlayRequest::unsigned_command("kill @s"));
+    server.tick();
+    let player = server.player(&client);
+    assert!(player.dead && player.awaiting_respawn);
+    assert!(player.use_item.is_none());
+    assert_eq!(player.inventory.slots[36].count, 2);
+    assert_eq!(player.health.food.food_level, 10);
+    assert!(!completed(&client.take_frames()));
+
+    server.request(&client, eat(2));
+    server.tick();
+    assert!(server.player(&client).use_item.is_none());
+    assert!(
+        client
+            .take_frames()
+            .iter()
+            .any(|f| f.id == clientbound::BLOCK_CHANGED_ACK && f.body == [2])
+    );
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::PerformRespawn,
+        },
+    );
+    server.tick();
+    assert!(!server.player(&client).dead);
+    server
+        .region()
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .health
+        .food
+        .food_level = 10;
+    server.request(&client, eat(3));
+    for _ in 0..32 {
+        server.tick();
+    }
+    assert_eq!(server.player(&client).inventory.slots[36].count, 1);
+    assert_eq!(server.player(&client).health.food.food_level, 15);
+    assert!(completed(&client.take_frames()));
+}
+
+#[test]
+fn late_use_packets_do_not_spend_kept_items_on_the_death_screen() {
+    use mc_bamboo_core::{Direction, Hand};
+    use mc_bamboo_data::blocks;
+    let (mut server, client) = survival_with_kept_inventory();
+    let player = server.region().players.get_mut(&client.id).unwrap();
+    player.inventory.slots[36] = ItemStack::new(items::STONE, 2);
+    let off = player.inventory.hand_slot(Hand::Off);
+    player.inventory.slots[off] = ItemStack::new(items::EGG, 2);
+    let ground = BlockPos::containing(player.position()).offset(1, -1, 0);
+    server.request(&client, PlayRequest::unsigned_command("kill @s"));
+    server.tick();
+    assert!(server.player(&client).dead);
+    client.take_frames();
+    server.request(
+        &client,
+        PlayRequest::UseItemOn {
+            hand: Hand::Main,
+            pos: ground,
+            face: Direction::Up,
+            cursor: (0.5, 1., 0.5),
+            inside: false,
+            world_border_hit: false,
+            sequence: 1,
+        },
+    );
+    server.request(
+        &client,
+        PlayRequest::UseItem {
+            hand: Hand::Off,
+            sequence: 2,
+            yaw: 0.,
+            pitch: 0.,
+        },
+    );
+    server.tick();
+    let player = server.player(&client);
+    assert_eq!(
+        (
+            player.inventory.slots[36].count,
+            player.inventory.slots[off].count
+        ),
+        (2, 2)
+    );
+    assert_eq!(
+        server.region().chunks.block(ground.above()),
+        Some(blocks::AIR)
+    );
+    let frames = client.take_frames();
+    assert_eq!(frames_with_id(&frames, clientbound::BLOCK_UPDATE).len(), 2);
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.id == clientbound::BLOCK_CHANGED_ACK && f.body == [2])
+    );
+}
+
+#[test]
+fn a_bow_release_queued_after_lethal_damage_does_not_fire() {
+    use mc_bamboo_core::{Direction, Hand};
+    use mc_bamboo_protocol::packet::play::PlayerActionKind;
+    let (mut server, client) = survival_with_kept_inventory();
+    let player = server.region().players.get_mut(&client.id).unwrap();
+    player.inventory.slots[36] = ItemStack::new(items::BOW, 1);
+    player.inventory.slots[37] = ItemStack::new(items::ARROW, 5);
+    server.request(
+        &client,
+        PlayRequest::UseItem {
+            hand: Hand::Main,
+            sequence: 1,
+            yaw: 0.,
+            pitch: 0.,
+        },
+    );
+    for _ in 0..20 {
+        server.tick();
+    }
+    assert!(server.player(&client).weapon_use.is_some());
+    // Both requests run before the next updateUsingItem tick.
+    server.request(&client, PlayRequest::unsigned_command("kill @s"));
+    server.request(
+        &client,
+        PlayRequest::PlayerAction {
+            action: PlayerActionKind::ReleaseUseItem,
+            pos: BlockPos::new(0, 0, 0),
+            face: Direction::Down,
+            sequence: 0,
+        },
+    );
+    server.tick();
+    let player = server.player(&client);
+    assert!(player.dead);
+    assert!(player.weapon_use.is_none());
+    assert_eq!(player.inventory.slots[37].count, 5);
+    assert_eq!(player.inventory.slots[36], ItemStack::new(items::BOW, 1));
+}
+
 #[test]
 fn perform_respawn_sends_the_official_sequence_in_order() {
     let mut server = Harness::new(2);

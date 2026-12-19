@@ -435,6 +435,14 @@ pub(crate) fn tick(region: &mut Region) {
         let Some(player) = region.players.get_mut(&id) else {
             continue;
         };
+        // keepInventory 保留手中物品，不保留正在进行的吃喝或武器蓄力。
+        // Cancel before completion or the weapon tick, even if the stack is unchanged.
+        if player.dead {
+            if player.use_item.is_some() || player.weapon_use.is_some() {
+                stop_using_item(region, id);
+            }
+            continue;
+        }
         let Some(using) = player.use_item.as_mut() else {
             continue;
         };
