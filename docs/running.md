@@ -101,7 +101,7 @@ ABI 不符、缺当前平台的库、缺依赖、依赖成环、装载失败）�
 下次启动仍用你选的目录。「恢复默认」只重置路径，原来的文件留在原处。插件不卸载，所以页面上没有启用 / 停用开关；
 改了插件要重启服务器，开发时可以按「开发重启」（点两下确认，见 `docs/plugin-guide.md`「开发时少重启」）。
 
-在 `apps/desktop` 下运行 `node scripts/make-icon.mjs`，即可从标题栏的 32×32 竹节 B 标志生成 PNG、ICO 和 ICNS 图标。
+在 `apps/desktop` 下运行 `node scripts/make-icon.mjs`，即可从标题栏的 16×16 金节竹像素图生成 PNG、ICO 和 ICNS 图标。
 
 ## 日志和崩溃报告
 

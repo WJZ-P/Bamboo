@@ -183,7 +183,7 @@ export function TitleBar() {
   return (
     <Bar data-tauri-drag-region>
       <Brand>
-        <Item name="bamboo" scale={1} />
+        <Item name="bamboo" />
         <span>Bamboo</span>
         {snapshot && <Sub>{page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}</Sub>}
       </Brand>

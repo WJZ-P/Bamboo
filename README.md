@@ -259,11 +259,11 @@ pnpm start
 
 代码使用 [AGPL-3.0-only](LICENSE) 许可。以下内容不在 AGPL 许可范围内：
 
-- 旧版单支竹子标志参考了 Minecraft 的竹子物品贴图，原贴图版权归 Mojang 所有。
+- 早期的 32×32 单支竹子标志参考了 Minecraft 的竹子物品贴图，原贴图版权归 Mojang 所有。
 - `crates/mc-bamboo-data/src/generated/` 里的数据来自官方服务端，相关权利归 Mojang 所有。
 - `apps/desktop/src/assets/fonts/` 是 [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)，许可证见同目录的 `licenses/`。
 - `tools/readme-charts/glyphs.json.gz` 和 `site/fonts/` 由 Fusion Pixel Font 导出，许可证同上，见各自目录的 `licenses/`。
 
-桌面端、网站和 README 的标志都是[由竹节拼成的像素字母 B](apps/desktop/src/art/pixels.ts)。修改 `ITEMS.bamboo` 的 32×32 像素图后，运行 `node apps/desktop/scripts/make-icon.mjs` 生成各尺寸应用图标，运行 `python3 tools/readme-charts/charts.py` 更新网站和 README 的 SVG。
+桌面端、网站和 README 共用一张 [16×16 的金节竹像素图](apps/desktop/src/art/pixels.ts)。修改 `ITEMS.bamboo` 后，运行 `node apps/desktop/scripts/make-icon.mjs` 生成各尺寸应用图标，运行 `python3 tools/readme-charts/charts.py` 更新网站和 README 的 SVG。
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
