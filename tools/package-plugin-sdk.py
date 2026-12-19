@@ -54,7 +54,7 @@ def native_manifest(source, sources):
 def package(out):
     version, sources = workspace_sources()
     name = f"bamboo-plugin-sdk-{version}"
-    paths = [*sources, "plugins/wasm-host", "Cargo.toml", "Cargo.lock", "LICENSE"]
+    paths = [*sources, "plugins/wasm-host", "tools/new-plugin.py", "Cargo.toml", "Cargo.lock", "LICENSE"]
     files = subprocess.check_output(["git", "ls-files", "-z", "--", *paths], cwd=ROOT)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as temp:

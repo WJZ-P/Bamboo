@@ -20,10 +20,20 @@ python3 tools/plugin-template/package.py
 在游戏里输入 `/hello_plugin:hello Bamboo`，应收到 `Hello, Bamboo!`。**不要把整个 SDK 压缩包当插件安装。**
 部署到另一平台时，需要按目标平台构建动态库。
 
-要改成自己的插件，按[复制模板](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)将
-`tools/plugin-template` 复制为 `tools/my-greeter`，同步修改包名、库名和清单。增加工作区成员后，
-先执行一次 `cargo test --offline -p my-greeter`，让 Cargo 把新项目记入这份开发包的锁文件，
-然后执行 `python3 tools/my-greeter/package.py`，得到 `target/plugin-packages/my_greeter.zip`。
+### 创建自己的插件
+
+用 Python 3.11+ 在解压目录根部运行：
+
+```sh
+python3 tools/new-plugin.py my_greeter --name "My Greeter" --author "Alex"
+cargo test --offline -p my-greeter
+python3 tools/my-greeter/package.py
+```
+
+打开 `tools/my-greeter/src/lib.rs` 修改命令和监听器。安装生成的
+`target/plugin-packages/my_greeter.zip` 后，试试 `/my_greeter:hello Bamboo`。
+脚手架只创建项目，不覆盖已有目录，也不修改根目录的 Cargo 文件。首次测试新项目时不要加
+`--locked`，让 Cargo 把它记入本地锁文件。[ID 与目录规则](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)
 
 - Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
 - `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试。普通插件无需链接游戏实现。

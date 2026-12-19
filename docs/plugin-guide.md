@@ -38,31 +38,26 @@
 
 首次使用时先在解压目录根部执行 `cargo fetch --locked` 预取依赖，再运行
 `cargo test --locked --offline -p bamboo-plugin-template`。模板打包默认离线；遇到缺包提示，请先联网预取。
-复制并改名后，第一次测试新项目时不要加 `--locked`，让 Cargo 将新的本地成员写进锁文件。
+生成新插件后，第一次测试新项目时不要加 `--locked`，让 Cargo 将新的本地成员写进锁文件。
 
 维护者可在 Git 仓库根目录运行 `python3 tools/check-plugin-sdk.py`（需 Python 3.11+）。
-它会导出并解压开发包，测试 SDK 和模板，再从副本构建 `my_greeter.zip`，通过进程内装载器运行
+它会导出并解压开发包，测试 SDK 和模板，再用下面的命令生成项目、构建 `my_greeter.zip`，通过进程内装载器运行
 `/my_greeter:hello Bamboo`。验证通过的源码包和校验文件在 `target/plugin-sdk/`。
 
 ## 复制模板
 
-```bash
-cp -R tools/plugin-template tools/my-greeter
-python3 - <<'PY'
-from pathlib import Path
+在仓库或解压后的 SDK 根目录，用 Python 3.11+ 运行一条命令：
 
-root = Path("tools/my-greeter")
-for name in ("Cargo.toml", "plugin.toml"):
-    path = root / name
-    text = path.read_text(encoding="utf-8")
-    path.write_text(
-        text.replace("bamboo-plugin-template", "my-greeter")
-            .replace("hello_plugin", "my_greeter")
-            .replace("Hello Plugin", "My Greeter"),
-        encoding="utf-8",
-    )
-PY
+```bash
+python3 tools/new-plugin.py my_greeter --name "My Greeter" --author "Alex"
 ```
+
+脚手架从 `tools/plugin-template` 生成 `tools/my-greeter/`，只复制源码、清单和打包脚本。
+已有的同名目录或文件不会被覆盖，根目录的 Cargo 文件也不会被改写。项目通过相对路径使用当前工作区的 SDK，请不要单独移走它。
+
+ID 须以小写英文字母开头，最长 64 个字符，可用小写英文字母、数字和分隔单词的单个下划线。
+避开 Rust 关键字、系统保留名以及工作区中已有的包名和插件名。`--name`、`--author` 都可省略，
+默认根据 ID 生成显示名。不填作者时请在提交社区目录前补全 `plugin.toml` 的 `authors` 字段。
 
 `Cargo.toml` 里的包名是 `my-greeter`，用于选择要构建的包。`[lib].name` 和 `plugin.toml` 的 `id` 都是 `my_greeter`，决定库名、zip 名和命令前缀。`plugin.toml` 的 `abi` 沿用模板值，对应这份源码的 SDK。升级 SDK 时用模板测试核对清单版本。
 

@@ -28,7 +28,7 @@ def extract_sdk(archive, temp):
             prefix, _, path = name.partition("/")
             if (prefix != archive.stem or "\\" in path or ":" in path
                     or any(part in ("", ".", "..", ".git", "target") for part in path.split("/"))
-                    or not (path in ("README.md", "LICENSE", "Cargo.toml", "Cargo.lock")
+                    or not (path in ("README.md", "LICENSE", "Cargo.toml", "Cargo.lock", "tools/new-plugin.py")
                             or path.startswith(("crates/", "plugins/wasm-host/", "tools/plugin-template/",
                                                 "tools/mc-bamboo-plugin-example/")))):
                 raise ValueError(f"unexpected SDK entry: {name}")
@@ -36,7 +36,7 @@ def extract_sdk(archive, temp):
     sdk = temp / archive.stem
     version = tomllib.loads((sdk / "crates/bamboo-plugin/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     for name in ("crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h", "crates/bamboo-plugin-test/src/lib.rs",
-                 "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
+                 "tools/new-plugin.py", "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
                  "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{version}/plugin.wit"):
         if not (sdk / name).is_file():
             raise ValueError(f"missing SDK file: {name}")
@@ -61,12 +61,7 @@ def smoke_test(sdk, offline):
 
     # Follow the public guide. The new package needs one local lockfile update.
     starter = sdk / "tools/my-greeter"
-    shutil.copytree(sdk / "tools/plugin-template", starter)
-    for name in ("Cargo.toml", "plugin.toml"):
-        path = starter / name
-        text = path.read_text(encoding="utf-8").replace("bamboo-plugin-template", "my-greeter")
-        path.write_text(text.replace("hello_plugin", "my_greeter").replace("Hello Plugin", "My Greeter"),
-                        encoding="utf-8")
+    run(sys.executable, "tools/new-plugin.py", "my_greeter", "--name", "My Greeter", "--author", "Alex")
     run("cargo", "test", "--offline", "--lib", "-p", "my-greeter")
     run(sys.executable, "tools/my-greeter/package.py", "--output-dir", "target/plugins")
     # The only input to the native loader is the ZIP we just built in this fresh workspace.
