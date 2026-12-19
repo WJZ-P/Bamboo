@@ -256,13 +256,20 @@ pub(crate) fn discover(plugins: &Path) -> Vec<Candidate> {
 /// 扫描 `plugins/` 并排序；`scan` 为真时只读，不解压 zip。
 /// Scan `plugins/` and order the result; with `scan` nothing is extracted.
 pub(crate) fn find(plugins: &Path, scan: bool) -> Found {
+    try_find(plugins, scan).unwrap_or_else(|e| {
+        error!(path = %plugins.display(), %e, "cannot discover plugins");
+        Found::default()
+    })
+}
+
+/// Explicit preflight must distinguish an empty folder from a failed read.
+pub(crate) fn try_find(plugins: &Path, scan: bool) -> io::Result<Found> {
     let entries = match fs::read_dir(plugins) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Found::default(),
-        Err(e) => {
-            error!(path = %plugins.display(), %e, "cannot discover plugins");
-            return Found::default();
+        Err(e) if e.kind() == io::ErrorKind::NotFound && plugins.symlink_metadata().is_err() => {
+            return Ok(Found::default());
         }
+        Err(e) => return Err(e),
     };
     let mut found = BTreeMap::<String, Vec<_>>::new();
     let mut skipped = Vec::new();
@@ -270,13 +277,14 @@ pub(crate) fn find(plugins: &Path, scan: bool) -> Found {
         let mut seen = None;
         let parsed = entry.and_then(|e| {
             let path = e.path();
-            if path.is_dir() {
+            let meta = fs::metadata(&path)?;
+            if meta.is_dir() {
                 seen = Some((Source::Directory(path.clone()).report(), path.clone()));
                 return read(&path)
                     .map(|manifest| manifest.map(|m| (Source::Directory(path.clone()), m)))
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())));
             }
-            if path.extension().is_some_and(|ext| ext == "zip") && path.is_file() {
+            if path.extension().is_some_and(|ext| ext == "zip") && meta.is_file() {
                 seen = Some((
                     PluginSource::Archive {
                         path: std::path::absolute(&path).unwrap_or_else(|_| path.clone()),
@@ -312,6 +320,8 @@ pub(crate) fn find(plugins: &Path, scan: bool) -> Found {
                         reason: SkipReason::Manifest,
                         detail: e.to_string(),
                     });
+                } else if scan {
+                    return Err(e);
                 }
             }
         }
@@ -351,10 +361,10 @@ pub(crate) fn find(plugins: &Path, scan: bool) -> Found {
         }
     }
     let candidates = order(candidates, &mut skipped);
-    Found {
+    Ok(Found {
         candidates,
         skipped,
-    }
+    })
 }
 
 type Candidates = BTreeMap<String, Candidate>;

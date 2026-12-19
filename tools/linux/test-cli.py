@@ -18,6 +18,13 @@ def check(binary, directory, plugins):
         (directory / "plugins").mkdir()
         for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome"):
             shutil.copyfile(plugins / f"{name}.zip", directory / "plugins" / f"{name}.zip")
+    before = set(directory.rglob("*"))
+    preflight = subprocess.check_output(
+        [binary, "--server-dir", directory, "--check-plugins"], text=True, timeout=20,
+    )
+    assert f"{3 if plugins else 0} ready, 0 skipped. No libraries loaded." in preflight, preflight
+    assert before == set(directory.rglob("*")), "offline preflight created files"
+    print(preflight.strip())
     (directory / "server.properties").write_text(
         "server-ip=127.0.0.1\nserver-port=0\nlevel-type=minecraft:flat\n"
         "level-seed=0\nview-distance=3\nsimulation-distance=3\nonline-mode=false\n"

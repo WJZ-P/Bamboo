@@ -39,4 +39,5 @@ jobs:
           cargo test --locked -p mc-bamboo-server --test tick_metrics
           cargo test --locked -p mc-bamboo-server --lib -- tick_metrics:: backup::
           cargo test --locked -p mc-bamboo --bin bamboo
+          cargo test --locked -p mc-bamboo --test check_plugins
           node --test apps/desktop/scripts/test-panel.mjs

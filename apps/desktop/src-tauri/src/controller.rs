@@ -336,9 +336,10 @@ impl ServerController {
                     crate::plugins::directory(&crate::settings::server_directory(app)?)?;
                 let scanned = task::spawn_blocking({
                     let directory = directory.clone();
-                    move || mc_bamboo_server::scan_plugins(&directory)
+                    move || mc_bamboo_server::try_scan_plugins(&directory)
                 })
                 .await
+                .map_err(|error| format!("扫描插件任务中断：{error}"))?
                 .map_err(|error| format!("扫描插件目录失败：{error}"))?;
                 PluginsView::new(false, false, &directory, scanned)
             }

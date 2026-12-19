@@ -19,6 +19,8 @@ use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 use tracing_subscriber::prelude::*;
 
+mod check_plugins;
+
 const DEFAULT_HOST: &str = "0.0.0.0";
 
 #[tokio::main]
@@ -33,6 +35,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
              Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
              Offline backup: bamboo --backup [--server-dir DIR]\n\
              Check archive: bamboo --verify-backup NAME [--server-dir DIR] (filename inside backups/)\n\
+             Check plugins: bamboo --check-plugins [--server-dir DIR] (read only; no loading)\n\
              DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
              Type stop to save and exit. For browser controls, run bamboo-panel instead."
         );
@@ -41,6 +44,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let (directory, action) = parse_args(args)?;
     let address_override = match action {
         Action::Serve(address) => address,
+        Action::CheckPlugins => {
+            check_plugins::run(&directory)?;
+            return Ok(());
+        }
         Action::Backup => {
             let info = mc_bamboo_server::backup::create(&directory)?;
             println!(
@@ -126,21 +133,24 @@ enum Action {
     Serve(Option<String>),
     Backup,
     Verify(String),
+    CheckPlugins,
 }
 
-/// Backup actions never open the listener or silently accept an address.
+/// Offline actions never open the listener or silently accept an address.
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Action), String> {
     let mut directory = PathBuf::from(".");
     let mut address = None;
     let mut action = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "--backup" || arg == "--verify-backup" {
+        if arg == "--backup" || arg == "--verify-backup" || arg == "--check-plugins" {
             if action.is_some() {
-                return Err("只能选择一项备份操作。".into());
+                return Err("只能选择一项离线操作。".into());
             }
             action = Some(if arg == "--backup" {
                 Action::Backup
+            } else if arg == "--check-plugins" {
+                Action::CheckPlugins
             } else {
                 let name = args
                     .next()
@@ -175,7 +185,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Acti
         directory = PathBuf::from(value);
     }
     if action.is_some() && address.is_some() {
-        return Err("离线备份不需要监听地址。".into());
+        return Err("离线操作不需要监听地址。".into());
     }
     Ok((directory, action.unwrap_or(Action::Serve(address))))
 }
@@ -283,6 +293,23 @@ mod tests {
             &["--server-dir", "--verify-backup", "a"],
         ] {
             assert!(parse_args(strings(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_preflight_cannot_be_combined_with_other_actions() {
+        assert_eq!(
+            parse_args(strings(&["--server-dir=world", "--check-plugins"])).unwrap(),
+            (PathBuf::from("world"), Action::CheckPlugins)
+        );
+        for bad in [
+            &["--check-plugins", "--backup"][..],
+            &["--verify-backup", "test.zip", "--check-plugins"],
+            &["--check-plugins", "--check-plugins"],
+            &["localhost:0", "--check-plugins"],
+            &["--server-dir", "--check-plugins"],
+        ] {
+            assert!(parse_args(strings(bad)).is_err());
         }
     }
 

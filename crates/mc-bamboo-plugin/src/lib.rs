@@ -869,10 +869,20 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
 /// Read-only scan of `plugins/`: parse manifests, check dependencies and libraries without
 /// loading, extracting or writing anything. For the desktop while the server is stopped.
 pub fn scan(directory: &Path) -> Vec<PluginInfo> {
+    scan_info(manifest::find(directory, true))
+}
+
+/// Like `scan`, but report directory enumeration errors separately from
+/// skipped packages so a preflight never reports an unreadable folder as empty.
+pub fn try_scan(directory: &Path) -> std::io::Result<Vec<PluginInfo>> {
+    manifest::try_find(directory, true).map(scan_info)
+}
+
+fn scan_info(found: manifest::Found) -> Vec<PluginInfo> {
     let manifest::Found {
         candidates,
         skipped,
-    } = manifest::find(directory, true);
+    } = found;
     let mut infos: Vec<_> = candidates
         .into_iter()
         .map(|c| {

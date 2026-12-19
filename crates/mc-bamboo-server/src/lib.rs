@@ -48,3 +48,8 @@ pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};
 pub fn scan_plugins(directory: &std::path::Path) -> Vec<PluginInfo> {
     mc_bamboo_plugin::scan(directory)
 }
+
+/// Read-only preflight, propagating directory access failures.
+pub fn try_scan_plugins(directory: &std::path::Path) -> std::io::Result<Vec<PluginInfo>> {
+    mc_bamboo_plugin::try_scan(directory)
+}
