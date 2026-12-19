@@ -60,10 +60,7 @@ jobs:
           }
           $env:PANEL_BIN = Join-Path $bundle 'bin/bamboo-panel.exe'
           $env:BAMBOO_BUILT_PLUGINS = Join-Path $bundle 'optional-plugins'
-          $server = Join-Path $dir 'sample server'
-          New-Item -ItemType Directory -Path $server | Out-Null
-          Copy-Item -LiteralPath $env:BAMBOO_BUILT_PLUGINS -Destination "$server/plugins" -Recurse
-          & "$bundle/bin/bamboo.exe" --server-dir $server --check-plugins
+          python tools/test-installed-cli.py "$bundle/bin/bamboo.exe" --plugins $env:BAMBOO_BUILT_PLUGINS
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test apps/desktop/scripts/test-panel.mjs apps/desktop/scripts/test-panel-restart.mjs
       - uses: actions/upload-artifact@v4

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an installed Linux CLI against a private, disposable flat world."""
+"""Exercise an installed Windows or Linux CLI against a private disposable flat world."""
 import argparse
 import os
 from pathlib import Path
@@ -32,12 +32,21 @@ def check(binary, directory, plugins):
     args = [binary, "--server-dir", directory, "127.0.0.1:0"]
     env = dict(os.environ, RUST_LOG="info")
     stream = directory / "output.txt"
-    for stop in ("signal", "command"):
+    # TerminateProcess on Windows would bypass a graceful shutdown entirely.
+    first_stop = "command" if os.name == "nt" else "signal"
+    marker = "bamboo_saved_before_restart"
+    for run, stop in enumerate((first_stop, "command")):
         with stream.open("w") as output, subprocess.Popen(
             args, env=env, stdin=subprocess.PIPE, stdout=output, stderr=output,
         ) as child:
             try:
-                child.stdin.write(b"plugins\nlist\n" if plugins else b"list\n")
+                if plugins:
+                    child.stdin.write(b"plugins\n")
+                if run == 0:
+                    child.stdin.write(f'data modify storage bamboo:install check set value "{marker}"\n'.encode())
+                else:
+                    child.stdin.write(b"data get storage bamboo:install check\n")
+                child.stdin.write(b"list\n")
                 child.stdin.flush()
                 deadline = time.monotonic() + 60
                 while "There are 0 of a max" not in stream.read_text(errors="replace"):
@@ -56,6 +65,8 @@ def check(binary, directory, plugins):
                     child.wait()
         report = stream.read_text(errors="replace")
         assert "Bamboo stopped" in report
+        if run:
+            assert marker in report, f"world data did not survive restart:\n{report}"
         if plugins:
             assert "bamboo_essentials, bamboo_lands, bamboo_welcome" in report, report
             assert (directory / "plugins/bamboo_welcome/config.toml").is_file()
@@ -78,7 +89,7 @@ def check(binary, directory, plugins):
     assert expected in result, result
     print(result.strip())
     with archive.open("r+b") as dst:
-        dst.truncate(archive.stat().st_size // 2)
+        dst.truncate(os.fstat(dst.fileno()).st_size // 2)
     bad = subprocess.run(verify, capture_output=True, timeout=60)
     assert bad.returncode != 0 and b"Verified" not in bad.stdout
     assert (directory / "world/session.lock").read_bytes() == marker

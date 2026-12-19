@@ -70,7 +70,7 @@ jobs:
             cmp "target/dist/$program" "$work/prefix/bin/$program"
           done
           "$work/prefix/bin/bamboo-panel" --help
-          python3 tools/linux/test-cli.py "$work/prefix/bin/bamboo" --plugins "$work/bamboo-linux-x86_64/optional-plugins"
+          python3 tools/test-installed-cli.py "$work/prefix/bin/bamboo" --plugins "$work/bamboo-linux-x86_64/optional-plugins"
           PANEL_BIN="$work/prefix/bin/bamboo-panel" node --test apps/desktop/scripts/test-panel.mjs
           PANEL_BIN="$work/prefix/bin/bamboo-panel" BAMBOO_BUILT_PLUGINS="$work/bamboo-linux-x86_64/optional-plugins" \
             node --test apps/desktop/scripts/test-panel-restart.mjs
