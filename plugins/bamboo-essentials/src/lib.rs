@@ -1,6 +1,7 @@
 //! Personal homes and return trips for Bamboo.
 
 mod homes;
+mod requests;
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -11,6 +12,7 @@ use bamboo_plugin::{
 };
 
 use homes::{BACK, Homes};
+use requests::{ACCEPT, ASK, CANCEL, DENY, Requests, Visit};
 const SET_HOME: u64 = 1;
 const GO_HOME: u64 = 2;
 const DEL_HOME: u64 = 3;
@@ -181,6 +183,7 @@ enum Stage {
 #[derive(Clone, Copy)]
 struct Trip {
     owner: abi::Uuid,
+    visit: Option<Visit>,
     to: Place,
     ticket: Handle,
     stage: Stage,
@@ -188,12 +191,38 @@ struct Trip {
 
 struct Essentials {
     api: Api,
+    requests: Mutex<Requests>,
     // Only one live operation per connection. The host calls either on_task
     // or on_retired, never both. Never hold this lock while calling the host.
     trips: Mutex<HashMap<Handle, Trip>>,
 }
 
 impl Essentials {
+    fn start_trip(
+        &self,
+        who: Handle,
+        owner: abi::Uuid,
+        to: Place,
+        visit: Option<Visit>,
+    ) -> Result<(), Status> {
+        let Ok(ticket) = self
+            .api
+            .acquire_chunk_ticket(to.dimension, to.x >> 4, to.z >> 4)
+        else {
+            return self.api.message(who, "暂时无法加载目的地。");
+        };
+        self.schedule(
+            who,
+            Trip {
+                owner,
+                visit,
+                to,
+                ticket,
+                stage: Stage::Check { tries: 0 },
+            },
+        )
+    }
+
     fn release(&self, who: Handle) -> Result<(), Status> {
         let trip = self.trips.lock().unwrap().remove(&who);
         if let Some(trip) = trip {
@@ -222,19 +251,28 @@ impl Essentials {
                 return Ok(());
             }
         }
+        // request_teleport transfers control to the host. A TPA is revocable
+        // up to this hand-off, not after the host has committed the movement.
+        if let Some(visit) = trip.visit
+            && !self.requests.lock().unwrap().valid(visit)
+        {
+            return self.finish(who, "玩家已离线或状态改变，传送已取消。");
+        }
         let to = trip.to;
-        let result = match trip.stage {
-            Stage::Check { tries } => self.api.run_at(
+        let result = match (trip.stage, trip.visit) {
+            (Stage::Check { .. }, Some(visit)) => self.api.run_on_player(visit.host.uuid(), 1, who),
+            (Stage::Check { tries }, None) => self.api.run_at(
                 to.dimension,
                 to.x >> 4,
                 to.z >> 4,
                 if tries == 0 { 1 } else { 5 },
                 who,
             ),
-            Stage::Depart => self.api.run_on_player(trip.owner, 1, who),
-            Stage::Arrive { .. } => self
-                .api
-                .request_teleport(who, to.destination(), 0.0, 0.0, who),
+            (Stage::Depart, _) => self.api.run_on_player(trip.owner, 1, who),
+            (Stage::Arrive { .. }, _) => {
+                self.api
+                    .request_teleport(who, to.destination(), 0.0, 0.0, who)
+            }
         };
         if result.is_err() {
             return self.finish(who, "传送请求未被接受，请稍后再试。");
@@ -245,19 +283,32 @@ impl Essentials {
 
 impl Plugin for Essentials {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
-        reg.event(abi::PLAYER_QUIT, abi::NORMAL, false, 0)?;
+        for kind in [
+            abi::PLAYER_JOIN,
+            abi::PLAYER_QUIT,
+            abi::PLAYER_DEATH,
+            abi::PLAYER_RESPAWN,
+        ] {
+            reg.event(kind, abi::NORMAL, false, 0)?;
+        }
+        reg.monitor(abi::CHANGE_GAME_MODE, true, 0)?;
         for (name, id) in [
             ("sethome", SET_HOME),
             ("home", GO_HOME),
             ("delhome", DEL_HOME),
             ("back", GO_BACK),
             ("homes", LIST_HOMES),
+            ("tpa", ASK),
+            ("tpaccept", ACCEPT),
+            ("tpdeny", DENY),
+            ("tpacancel", CANCEL),
         ] {
             reg.command(name, 0, id)?;
         }
         Ok(Self {
             api: reg.api(),
             trips: Mutex::default(),
+            requests: Mutex::default(),
         })
     }
 
@@ -269,7 +320,36 @@ impl Plugin for Essentials {
     }
 
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
-        self.release(event.player)
+        let who = event.player;
+        match event.data {
+            bamboo_plugin::EventData::Join => {
+                if let (Ok(name), Ok(info)) = (self.api.player_name(who), self.api.player(who)) {
+                    self.requests.lock().unwrap().join(who, name, info);
+                }
+            }
+            bamboo_plugin::EventData::Quit => {
+                self.requests.lock().unwrap().leave(who);
+                self.release(who)?;
+            }
+            bamboo_plugin::EventData::PlayerDeath(_) => {
+                self.requests.lock().unwrap().status(who, Some(true), None)
+            }
+            bamboo_plugin::EventData::PlayerRespawn(_) => {
+                self.requests.lock().unwrap().status(who, Some(false), None)
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn on_monitor(&self, event: &Event<'_>, _: u64) -> Result<(), Status> {
+        if let bamboo_plugin::EventData::ChangeGameMode(change) = event.data {
+            self.requests
+                .lock()
+                .unwrap()
+                .status(event.player, None, Some(change.proposed == 3));
+        }
+        Ok(())
     }
 
     fn on_command(&self, who: Handle, args: &str, action: u64) -> Result<(), Status> {
@@ -278,6 +358,9 @@ impl Plugin for Essentials {
             return Ok(());
         }
         let name = args.trim();
+        if matches!(action, ASK | ACCEPT | DENY | CANCEL) {
+            return self.tpa(action, who, name);
+        }
         if !name.is_empty() {
             if matches!(action, LIST_HOMES | GO_BACK) {
                 return api.message(who, "这条命令不接受参数，只能操作自己的位置。");
@@ -350,18 +433,7 @@ impl Plugin for Essentials {
             },
             _ => return Ok(()),
         };
-        let Ok(ticket) = api.acquire_chunk_ticket(to.dimension, to.x >> 4, to.z >> 4) else {
-            return api.message(who, "暂时无法加载目的地。");
-        };
-        self.schedule(
-            who,
-            Trip {
-                owner: player.uuid,
-                to,
-                ticket,
-                stage: Stage::Check { tries: 0 },
-            },
-        )
+        self.start_trip(who, player.uuid, to, None)
     }
 
     fn on_task(&self, player: Handle, who: u64) -> Result<(), Status> {
@@ -370,6 +442,11 @@ impl Plugin for Essentials {
         };
         match trip.stage {
             Stage::Check { .. } => {
+                if let Some(visit) = trip.visit
+                    && !self.host_ready(visit, player, trip.to)
+                {
+                    return self.finish(who, "对方已移动或状态改变，传送已取消。");
+                }
                 match trip.to.clear(self.api) {
                     Ok(true) => (),
                     Err(Status::NOT_OWNED) => return self.on_retired(who),
@@ -389,6 +466,7 @@ impl Plugin for Essentials {
                 };
                 if player != who
                     || info.game_mode == 3
+                    || !self.api.health(player).is_ok_and(|h| h > 0.0)
                     || (info.uuid.high, info.uuid.low) != (trip.owner.high, trip.owner.low)
                 {
                     return self.finish(who, "传送已取消。");
@@ -430,7 +508,8 @@ impl Plugin for Essentials {
         let Some(trip) = self.trips.lock().unwrap().get(&who).copied() else {
             return Ok(());
         };
-        if let Stage::Check { tries } = trip.stage
+        if trip.visit.is_none()
+            && let Stage::Check { tries } = trip.stage
             && tries < 20
         {
             return self.schedule(

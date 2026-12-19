@@ -19,16 +19,16 @@
     "id": "bamboo_essentials",
     "name": "Bamboo Essentials",
     "author": "Bamboo Contributors",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "abi": "1.3",
     "runtime": "native",
     "language": "Rust",
     "category": "travel",
     "description": {
-      "zh": "除了默认的家，还能给矿洞、农场等 8 个地点起名。用 /homes 查看自己的家，/home 矿洞 直接过去，/back 返回上次保存的出发点。",
-      "en": "Keep your default home and name up to eight more. List them with /homes, visit one with /home mine, and use /back to return to your last saved departure point."
+      "zh": "用 /tpa 向在线朋友申请传送，对方同意后才能过去。每人还有一个默认家和 8 个命名家，/back 返回上次保存的出发点。",
+      "en": "Ask to visit an online friend with /tpa. They choose whether to accept. Keep one default home and eight named homes, and use /back to return to your last saved departure point."
     },
-    "commands": ["/sethome [name]", "/home [name]", "/delhome [name]", "/homes", "/back"],
+    "commands": ["/sethome [name]", "/home [name]", "/delhome [name]", "/homes", "/back", "/tpa <player>", "/tpaccept <requester>", "/tpdeny <requester>", "/tpacancel"],
     "source": "plugins/bamboo-essentials"
   },
   {

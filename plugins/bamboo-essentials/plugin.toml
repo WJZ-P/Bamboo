@@ -1,6 +1,6 @@
 id = "bamboo_essentials"
 name = "Bamboo Essentials"
-version = "0.2.0"
+version = "0.3.0"
 abi = 1
 authors = ["Bamboo Contributors"]
-description = "Save a default home and eight named homes per player, list them and return after a safe trip."
+description = "Save a default home and eight named homes, return after a trip or ask to visit another player."

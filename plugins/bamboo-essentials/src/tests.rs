@@ -1,5 +1,6 @@
 use super::*;
 use bamboo_plugin_test::{Mode, Output, Player, World};
+mod tpa;
 
 #[test]
 fn only_persist_dimension_keys_and_valid_block_positions() {
@@ -252,6 +253,7 @@ mod legacy_and_timeout {
                         who,
                         Trip {
                             owner: player.uuid,
+                            visit: None,
                             ticket,
                             to: Place { x: 800000, ..here },
                             stage: Stage::Check { tries: 0 },
@@ -343,7 +345,7 @@ mod cancelled {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct DenyOnce(AtomicBool);
+    pub(super) struct DenyOnce(AtomicBool);
     impl Plugin for DenyOnce {
         fn on_load(reg: &Registrar) -> Result<Self, Status> {
             reg.event(abi::PLAYER_TELEPORT, abi::NORMAL, false, 0)?;
