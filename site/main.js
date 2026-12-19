@@ -3,9 +3,9 @@
 "use strict";
 
 const SERVERS = [
-  { id: "bamboo", name: "Bamboo", color: "#3f8f27", text: "#84d455" },
-  { id: "paper", name: "Paper", color: "#3b6fc4", text: "#82acef" },
-  { id: "folia", name: "Folia", color: "#c8901c", text: "#ffd83d" },
+  { id: "bamboo", name: "Bamboo", color: "var(--green-face)", text: "var(--green)" },
+  { id: "paper", name: "Paper", color: "var(--paper-face)", text: "var(--paper)" },
+  { id: "folia", name: "Folia", color: "var(--folia-face)", text: "var(--folia)" },
 ];
 
 const I18N = {
@@ -19,14 +19,14 @@ const I18N = {
     coresPE: "{n} 核（{p}P+{e}E）",
     setup: "线程数对齐，Java 堆初始 1 GB、上限 10 GB、不预触，每个场景 3 轮取中位数",
     appendix: "附录：开箱线程数",
-    memoryNote: "常驻内存三家同一方法量。Java 两家的堆初始 1 GB、上限 10 GB、不预触：G1 会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统；堆上限设小一点，Java 的常驻内存会更小，这次没有量。",
-    heapNote: "只有 Java 有：GC 后还在用的堆，看 Java 两家的常驻内存里有多少是实际要用的。",
+    memoryNote: "三家都量进程常驻内存（RSS）。留意 Java 的堆设置：从 1 GB 起步，最多 10 GB，不预触。G1 回收了对象，内存仍可能留在进程里。换个堆上限，数字也可能变，这次没测。",
+    heapNote: "再看一眼回收之后：这是 Paper 和 Folia 在 GC 后还在使用的 Java 堆，不是整个进程的内存。",
     noHeap: "没有 Java 堆",
     against: "对 {name}",
     median: "中位数",
     runs: "{n} 轮：{list}",
     noRuns: "没有逐轮数字",
-    readoutHint: "把指针移到横条上，或用 Tab 键选中，看中位数和每一轮的数字。",
+    readoutHint: "横条表示中位数，细线标出三轮读数。点一下横条，或按 Tab 选中，就能看到具体数字。",
     cores: "{n} 核",
     memory: "{n} GiB 内存",
     measured: "测于 {date}",
@@ -56,14 +56,14 @@ const I18N = {
     coresPE: "{n} cores ({p}P+{e}E)",
     setup: "threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched, median of 3 runs per scenario",
     appendix: "Appendix: default thread counts",
-    memoryNote: "Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow, collects garbage in batches and is slow to hand freed memory back; a lower cap would shrink Java's footprint, which was not measured.",
-    heapNote: "Java only: heap still in use after GC, showing how much of the Java footprint is actually needed.",
+    memoryNote: "All three bars show resident memory (RSS). The Java heap started at 1 GB with a 10 GB cap and no pre-touch. G1 can hold on to memory after collecting objects. A different cap might change the results; we didn’t test that here.",
+    heapNote: "This is the Java heap still in use after garbage collection on Paper and Folia, not total process memory.",
     noHeap: "no Java heap",
     against: "vs {name}",
     median: "median",
     runs: "{n} runs: {list}",
     noRuns: "no per-run numbers",
-    readoutHint: "Point at a bar or select it with Tab to see the median and every run.",
+    readoutHint: "The bar shows the median. Thin lines mark individual runs. Click a bar or press Tab to see the numbers.",
     cores: "{n} cores",
     memory: "{n} GiB",
     measured: "measured {date}",
@@ -580,8 +580,8 @@ function comparisonHighlights(data, stress, arrays, clocks) {
     metrics: tpsMetrics((stress || []).filter(g => g.kind === "crowd"), " 只僵尸"),
   }, {
     id: "arrays", source: "array-limits.json", title_zh: "15×15 红石阵列", title_en: "15×15 redstone arrays",
-    notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。每轮采样 60 秒。",
-    notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. Each run samples 60 seconds.",
+    notes_zh: "先看 2,304 台，再看 3,072 台。每轮都跑 60 秒，Bamboo 开缓存，Paper 和 Folia 用 Alternate Current。",
+    notes_en: "Compare 2,304 arrays with 3,072. Each run lasted 60 seconds. Bamboo used caching; Paper and Folia used Alternate Current.",
     metrics: tpsMetrics((arrays || []).filter(g => g.count % 512 === 0 || g.count === 2304), " 台阵列"),
   });
   const group = clocks?.find(g => g.count === 8000);
@@ -594,8 +594,8 @@ function comparisonHighlights(data, stress, arrays, clocks) {
     }
     scenarios.push({
       id: "clocks", source: "clock-pressure.json", title_zh: "8,000 台时钟", title_en: "8,000 wire clocks",
-      notes_zh: "Bamboo 开启缓存，Paper 和 Folia 使用 Alternate Current。1 核等于占满一个 CPU 核心。",
-      notes_en: "Bamboo cache on. Paper and Folia use Alternate Current. One unit is one fully occupied CPU core.",
+      notes_zh: "8,000 台时钟一起跑，三家都接近 20 TPS。这次看 CPU：占满一个逻辑核心算 1 核。Bamboo 开缓存，Paper 和 Folia 用 Alternate Current。",
+      notes_en: "With 8,000 clocks ticking, all three servers ran close to 20 TPS. Compare CPU use instead: one core means one fully occupied logical core. Bamboo used caching; Paper and Folia used Alternate Current.",
       metrics: [{id: "cores", title_zh: "服务端平均 CPU 占用（核）", title_en: "Mean server CPU use (cores)", better: "lower", runs, median}],
     });
   }

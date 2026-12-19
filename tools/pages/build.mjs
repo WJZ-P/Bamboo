@@ -6,6 +6,7 @@ import { buildSync } from "esbuild";
 import GithubSlugger from "github-slugger";
 import MarkdownIt from "markdown-it";
 import { plugins } from "./events.mjs";
+import { catalog, guideFor } from "./catalog.mjs";
 import { apiReference } from "./api.mjs";
 import { checkLinks } from "./check.mjs";
 
@@ -52,6 +53,14 @@ function documents(dir) {
 }
 documents("docs");
 pages.set("tools/bench-vs/README.md", "docs/bench-vs.html");
+pages.set("tools/linux/README.md", "docs/linux.html");
+pages.set("plugins/README.md", "docs/plugin-catalog.html");
+const entries = JSON.parse(read("plugins/catalog.json"));
+const catalogBody = catalog(entries);
+for (const { source } of entries) {
+  const guide = guideFor(source);
+  if (guide) pages.set(`${source}/README.md`, guide);
+}
 
 function localLink(source, href, image = false) {
   const explicit = repo + "/blob/main/";
@@ -60,6 +69,7 @@ function localLink(source, href, image = false) {
   const [name, rest = ""] = href.split(/(?=[?#])/u, 2);
   const file = path.normalize(decodeURIComponent(name.startsWith(explicit)
     ? name.slice(explicit.length) : path.join(path.dirname(source), name)));
+  if (file === "plugins/catalog.json") return path.relative(path.dirname(pages.get(source)), "data/catalog.json");
   const target = pages.get(file) || (file.startsWith("docs/bench/") && /\.(json|svg)$/.test(file)
     ? file.replace("docs/bench/", "data/") : file.startsWith("assets/readme/") ? file.replace("assets/readme/", "gen/") : null);
   if (target) return path.relative(path.dirname(pages.get(source)), target) + rest;
@@ -118,19 +128,24 @@ function write(file, title, content) {
 <meta name="theme-color" content="#0a0b10">
 <title>${esc(title)} · Bamboo</title>
 <link rel="icon" href="${root}/gen/logo.svg" type="image/svg+xml">
+<script src="${root}/theme.js"></script>
 <link rel="stylesheet" href="${root}/style.css">
 <link rel="stylesheet" href="${root}/reference.css">
+<link rel="stylesheet" href="${root}/theme.css">
 <script src="${root}/language.js"></script>
 <script src="${root}/reference.js" defer></script>
+${file === "catalog.html" ? '<link rel="stylesheet" href="catalog.css"><script src="catalog.js" defer></script>' : ""}
 </head>
 <body>
 <a class="skip" href="#content"><span lang="zh-CN">跳到正文</span><span lang="en">Skip to content</span></a>
 <header class="nav scrolled">
   <div class="nav-inner ref-nav">
     <a class="brand" href="${root}/index.html" aria-label="Bamboo"><img src="${root}/gen/logo.svg" width="32" height="32" alt=""><span>BAMBOO</span></a>
-    <a href="${root}/${index}" ${file === index ? 'aria-current="page"' : ""}><span lang="zh-CN">文档索引</span><span lang="en">Docs</span></a>
-    <a href="${root}/plugins.html" ${file === "plugins.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">插件开发</span><span lang="en">Plugins</span></a>
+    <a href="${root}/${index}" ${file === index ? 'aria-current="page"' : ""}><span lang="zh-CN">文档</span><span lang="en">Docs</span></a>
+    <a href="${root}/catalog.html" ${file === "catalog.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">插件目录</span><span lang="en">Catalog</span></a>
+    <a href="${root}/plugins.html" ${file === "plugins.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">事件</span><span lang="en">Events</span></a>
     <a href="${root}/docs/plugin-reference.html" ${file === "docs/plugin-reference.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">接口</span><span lang="en">API</span></a>
+    <button type="button" class="sky-toggle" id="sky" aria-label="深色模式" data-zh="深色模式" data-en="Dark mode" aria-pressed="false"><span></span></button>
     <button type="button" class="btn btn-small" id="lang-toggle"><span lang="zh-CN">EN</span><span lang="en">中文</span></button>
   </div>
 </header>
@@ -172,5 +187,7 @@ for (const [source, file] of pages) {
   </main>`);
 }
 write("plugins.html", "插件开发 / Plugin development", plugins());
+write("catalog.html", "插件目录 / Plugin catalog", catalogBody);
+cpSync("plugins/catalog.json", out + "/data/catalog.json");
 console.log(`Built ${docs.size} documents in ${out}`);
-checkLinks(out, ["index.html", "plugins.html", ...pages.values()]);
+checkLinks(out, ["index.html", "plugins.html", "catalog.html", ...pages.values()]);

@@ -168,7 +168,7 @@ how it differs from Folia: [folia.md](docs/folia.md); crate layout: [architectur
 
 Switch themes from the title bar. [Light mode](assets/readme/app-light.webp) · [Web panel for headless Linux hosts](docs/running.md#web-panel)
 
-Start the server with `bamboo-panel` to manage its lifecycle, logs, players, plugins and settings through an SSH tunnel in your browser.
+Start the server with `bamboo-panel` to manage its lifecycle, logs, players, plugins and settings through an SSH tunnel in your browser. [Linux x86_64 installation and packaging](tools/linux/README.md) · [Linux builds](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
 <img src="assets/readme/app-overview.webp" alt="Desktop console overview: a pixel-art block world, start and stop, players online, uptime, CPU and memory" width="100%" />
 
@@ -187,6 +187,10 @@ Screenshots come from the browser preview with the development mock backend (`pn
 The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in code; no game assets are used.
 
 ## Plugins
+
+[Browse the catalog](https://wjz-p.github.io/Bamboo/catalog.html) · [Submit a community plugin](plugins/README.md)
+
+The repository includes three optional Rust plugins: [Bamboo Lands](plugins/bamboo-lands/README.md) for building claims and trusted players, [Bamboo Essentials](plugins/bamboo-essentials/README.md) for homes and return trips, and [Bamboo Welcome](plugins/bamboo-welcome/README.md) for greetings and rules. Run `python3 tools/package-plugins.py` with Python 3.11+, copy the desired ZIPs from `target/plugin-packages/` into the server’s plugin directory and restart.
 
 [Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
 
@@ -266,6 +270,7 @@ Running, packaging and logs: [running.md](docs/running.md); every config item: [
 The code is licensed under [AGPL-3.0-only](LICENSE). Not covered by the AGPL:
 
 - The earlier 32×32 single-stalk logo drew inspiration from the Minecraft bamboo item texture. The original texture is © Mojang.
+- The benchmark scene's character, block and item textures (`tools/pages/textures.generated.json`) come from the Minecraft Java 26.3 client. Original textures © Mojang.
 - The data in `crates/mc-bamboo-data/src/generated/` comes from the official server; the related rights belong to Mojang.
 - `apps/desktop/src/assets/fonts/` is [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font); licenses are in `licenses/` next to it.
 - `tools/readme-charts/glyphs.json.gz` and `site/fonts/` are exported from Fusion Pixel Font under the same licenses, see `licenses/` in each directory.

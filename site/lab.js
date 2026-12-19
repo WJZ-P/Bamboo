@@ -2,8 +2,6 @@
 
 // main.js owns the shared JSON request, language and server color palette.
 (() => {
-  const sky = $("#sky");
-  sky.onclick = () => sky.setAttribute("aria-pressed", String($("#top").classList.toggle("night-sky")));
   const lab = $("#lab");
   const canvas = $("#world");
   const tr = (zh, en) => (short() === "zh" ? zh : en);
@@ -11,8 +9,8 @@
   const title = (kind) =>
     ({
       crowd: tr("单区块僵尸", "Zombie crowd"),
-      arrays: tr("红石阵列", "Dust arrays"),
-      clocks: tr("侦测器时钟", "Wire clocks"),
+      arrays: tr("红石阵列", "Redstone arrays"),
+      clocks: tr("侦测器时钟", "Observer clocks"),
     })[kind];
   const rows = Object.create(null);
   let kind = "crowd",
@@ -167,7 +165,7 @@
           ? tr("回到围栏", "Enclosure")
           : tr("查看单机", "One machine")
         : crowd
-          ? tr("展开点数", "Spread out")
+          ? tr("排开数数", "Spread out")
           : tr("查看全场", "All machines"),
       () => {
         wide = !wide;
@@ -187,8 +185,8 @@
     );
     const basic = view?.diagram;
     const mode = el("span", {
-      text: basic ? tr("平面图", "Diagram") : split ? tr("同一时刻", "In sync") : SERVERS[server].name,
-      style: "color:" + (split ? "white" : SERVERS[server].text),
+      text: basic ? tr("平面图", "Diagram") : split ? tr("同步计时", "Same timer") : SERVERS[server].name,
+      style: "color:" + (split ? "var(--text)" : SERVERS[server].text),
     });
     if (!basic && !split) {
       mode.append(el("span", { class: "scene-rate", text: " · " + samples[server].tps.toFixed(2) + " TPS" }));
@@ -309,7 +307,7 @@
           render();
         },
         !split && i === server,
-        name + " · " + values[metric] + " · " + detail + " · " + tr("三轮 TPS ", "All TPS ") + m.runs,
+        name + " · " + values[metric] + " · " + detail + " · " + tr("三轮 TPS：", "TPS by run: ") + m.runs,
       );
       item.dataset.server = id;
       const label = el("b"),
@@ -326,8 +324,8 @@
     });
     $(".ranking", lab).replaceChildren(...cards);
     $(".lab-progress", lab).textContent = tr(
-      "点击服务端切换演示 · 核数按进程计",
-      "Select server · CPU in process cores",
+      "点服务端看演示 · CPU 只算服务端进程",
+      "Pick a server · CPU counts the server process only",
     );
     clock = el("output");
     scrub = el("input", {
@@ -368,29 +366,29 @@
     $(".lab-controls", lab).replaceChildren(play, scrub, clock, rate);
     const sceneLabel =
       basic && (wide || crowd)
-        ? tr("当前浏览器使用数量示意图，每格代表一个。", "Count diagram, one cell per object.")
+        ? tr("数一数这些小格子，每格代表一只僵尸或一台机器。", "Each square stands for one zombie or one machine.")
         : crowd
           ? wide
-            ? tr("每排 100 只，展开仅用于点数。", "100 per row, spread out for counting.")
+            ? tr("这下看清了！每排 100 只。实测时它们可都挤在一个区块里。", "There they are! A hundred per row. In the test, they all shared one chunk.")
             : tr(
-                "16×16 玻璃围栏，内部 14×14 格。僵尸在生存玩家脚下重叠生成。",
-                "A 16×16 glass pen. Zombies overlap in a 14×14 interior below one survival player.",
+                "围栏正中间，生存模式的玩家站在高台上。16×16 的玻璃围栏，扣掉四面墙，留给僵尸的只有 14×14 格！",
+                "One player stands on the platform in survival mode. Take away the walls of the 16×16 glass pen and the zombies have just 14×14 blocks to share!",
               )
           : wide
-            ? tr("每块代表一台机器，按脚本中的坐标排列。", "One tile per machine at its scripted position.")
+            ? tr("拉远看，每块都是一台独立的机器。它们摆的位置和压测脚本里一样。", "Each tile marks one machine, right where the test script built it.")
             : array
               ? tr(
-                  "两台相向的侦测器驱动一个中继器、224 格红石粉和一盏灯。",
-                  "Two facing observers drive one repeater, 224 dust and a lamp.",
+                  "看那两台面对面的侦测器！信号穿过中继器，在 224 格红石粉上铺开，最后点亮末端的灯。",
+                  "Watch the two observers facing each other. Their pulse passes through a repeater, fans out across 224 blocks of redstone dust and lights the lamp.",
                 )
               : tr(
-                  "两台相向的侦测器驱动 12 格红石线，末端接一盏灯。",
-                  "Two facing observers feed a 12-block wire ending in a lamp.",
+                  "两台侦测器面对面，接上 12 格红石线和一盏灯。看不出灯闪得有多快？比比三个服的「平均 CPU」。",
+                  "Two observers face each other, with 12 blocks of wire leading to a lamp. If the lamps blink at about the same pace, compare mean CPU use.",
                 );
-    const hint = basic ? "" : tr("拖动旋转", "Drag to orbit");
+    const hint = basic ? "" : tr("拖动画面换个角度。", "Drag to look around.");
     const note = tr(
-      "动画按实测 TPS 匀速推进，动作和脉冲为示意。刻数按播放时间与显示 TPS 的乘积取整。",
-      "Illustrative movement and pulses. Tick counts use playback time × measured TPS, rounded down.",
+      "3D 场景使用 Minecraft Java 26.3 的贴图，按实测 TPS 匀速播放。动作和脉冲只是示意，不是录像。刻数 = 播放秒数 × 显示的 TPS，向下取整。",
+      "The 3D scenes use Minecraft Java 26.3 textures and run at the measured TPS. Movements and pulses are illustrations, not recordings. Tick counts are elapsed seconds × displayed TPS, rounded down.",
     );
     const detail = el("details");
     detail.open = Boolean(expanded);
@@ -440,7 +438,7 @@
     }
     const source = g.source;
     detail.append(
-      el("summary", { text: tr("逐轮数据与来源", "All trials and source") }),
+      el("summary", { text: tr("展开看三轮实测和原始数据", "See all three runs and the raw data") }),
       el("div", { class: "trial-scroll" }, table),
       ...(!crowd
         ? [
@@ -475,11 +473,11 @@
             el("p", {}, [
               el("a", {
                 href: "docs/benchmarks.html#5000-只时每只僵尸还在执行-ai-吗",
-                text: tr("独立 AI 观测", "Separate AI probe"),
+                text: tr("挤在墙角的僵尸还在追人吗？", "Are the zombies in the corners still trying to reach the player?"),
               }),
               tr(
-                " · 5,000 只僵尸各完成 1,200 次全速 AI 步骤。",
-                " · All 5,000 zombies completed 1,200 full-rate AI steps each.",
+                " 我们在 Bamboo 上单独追踪了 1,200 刻。32 只挤在墙角，没能往前挪一步，却一直盯着玩家！5,000 只僵尸每只都跑满了 1,200 次 AI 更新。",
+                " In a separate Bamboo test, 32 were stuck in the corners but kept targeting the player for all 1,200 ticks! Each of the 5,000 zombies ran 1,200 full-rate AI steps.",
               ),
             ]),
           ]
@@ -489,7 +487,7 @@
           note +
           " " +
           (crowd
-            ? tr("三家均用默认实体设置。", "Default entity settings.")
+            ? tr("三个服都用各自的默认实体设置。", "Each server used its default entity settings.")
             : tr(
                 "Bamboo 开缓存，Paper / Folia 启用 Alternate Current。",
                 "Bamboo cache on, Paper / Folia Alternate Current.",
@@ -559,7 +557,7 @@
               }
             }
         }
-        ctx.fillStyle = "white";
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text").trim();
         ctx.font = "16px monospace";
         ctx.textAlign = "center";
         ctx.fillText(
@@ -571,6 +569,7 @@
         );
       },
     };
+    new MutationObserver(invalidate).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     render();
     rebuild();
   }

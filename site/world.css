@@ -1,9 +1,11 @@
 /* From the overworld into the test world. All inventory art lives in tools/pages/tiles.mjs. */
-body {
+:root:not([data-theme="light"]) {
   --panel: #1b1e22;
   --panel-hi: #45474b;
   --panel-lo: #0e0e10;
   --well: #101216;
+}
+body {
   --wrap: 1152px;
 }
 .hero {
@@ -33,7 +35,7 @@ body {
   transition: opacity 650ms;
   z-index: 1;
 }
-.night-sky .hero-bg:before {
+html[data-theme="dark"] .hero-bg:before {
   opacity: 1;
 }
 .hero-bg:after {
@@ -89,48 +91,6 @@ body {
     linear-gradient(#15181dc9, #15181de8),
     url("tiles/slate.svg") 0 0/64px;
   border-bottom: 2px solid #050607;
-}
-.sky-toggle {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  background: #10131aa8;
-  border: 2px solid #080909;
-  box-shadow:
-    inset 2px 2px #ffffff40,
-    inset -2px -2px #0009;
-  cursor: pointer;
-}
-.sky-toggle:hover {
-  border-color: white;
-}
-.sky-toggle span {
-  position: relative;
-  display: block;
-  width: 12px;
-  height: 12px;
-  background: #ffe889;
-  box-shadow:
-    0 0 0 2px #edb546,
-    0 -10px 0 -4px #f1c45d,
-    0 10px 0 -4px #f1c45d,
-    -10px 0 0 -4px #f1c45d,
-    10px 0 0 -4px #f1c45d;
-}
-.sky-toggle[aria-pressed="true"] span {
-  background: #cfeefc;
-  box-shadow:
-    -3px 0 #d6ecff,
-    0 3px #d6ecff,
-    0 -3px #d6ecff,
-    3px 0 #d6ecff;
-}
-.sky-toggle[aria-pressed="true"] span:after {
-  content: "";
-  position: absolute;
-  inset: -3px -3px 4px 4px;
-  background: #20232f;
 }
 .item {
   display: inline-block;
@@ -288,6 +248,13 @@ body {
     linear-gradient(#18273985, #0a141a9c),
     url("img/night-wide.webp") center/cover;
   overflow: hidden;
+}
+html[data-theme="light"] .viewport {
+  background:
+    linear-gradient(#badcf37a, #f2fbeb9c),
+    url("img/hero-wide.webp") center/cover;
+  border-color: #61766a;
+  box-shadow: 0 2px #fff;
 }
 .viewport canvas {
   position: absolute;
@@ -680,10 +647,6 @@ body {
   .nav-tools {
     gap: 4px;
   }
-  .sky-toggle {
-    width: 32px;
-    height: 34px;
-  }
 }
 .lab-top > span {
   margin-right: auto;
@@ -883,4 +846,57 @@ body {
   .scene-rate {
     display: none;
   }
+}
+
+/* 现场控制台。图表、场景说明和排名卡复用当前主题下的队伍色。 */
+html[data-theme="light"] #lab {
+  background: #dce5d4;
+  border-color: #657459;
+  box-shadow: inset 3px 3px #f8fff2, inset -3px -3px #b3c2a7, 0 5px #3351281f;
+}
+html[data-theme="light"] #lab :is(button, select) {
+  color: var(--text);
+  border-color: var(--rim);
+  background: var(--panel);
+  box-shadow: var(--bevel);
+}
+html[data-theme="light"] #lab :is(button:hover, button:focus-visible, select:focus-visible) {
+  outline-color: var(--green);
+}
+html[data-theme="light"] #lab :is(.lab-tabs, .metrics-toggle) button[aria-pressed="true"] {
+  color: white;
+  background: var(--green-face);
+  border-color: var(--green-dark);
+  box-shadow: inset 2px 2px #82bb62, inset -2px -3px var(--green-dark);
+}
+html[data-theme="light"] #lab .ranking button[aria-pressed="true"] {
+  border-color: var(--team);
+  background: color-mix(in srgb, var(--team) 8%, var(--panel));
+  box-shadow: inset 4px 0 var(--team);
+}
+html[data-theme="light"] .tick-track { background: var(--grid); }
+html[data-theme="light"] .tick-track::after {
+  background: repeating-linear-gradient(90deg, #ffffffa1 0 2px, transparent 2px 5%);
+}
+html[data-theme="light"] :is(.lab-top > span, .lab-controls) { background: #fafdf4f2; }
+html[data-theme="light"] .lab-controls input { background: var(--panel-lo); }
+html[data-theme="light"] .split-labels { text-shadow: none; }
+html[data-theme="light"] .split-labels span {
+  border-color: #3749326b;
+  background: linear-gradient(#f8fbf4f2 48px, transparent 48px);
+}
+html[data-theme="light"] .split.stacked .split-labels span {
+  background: linear-gradient(#f8fbf4f2 24px, transparent 24px);
+}
+html[data-theme="light"] :is(.selectors label, .ranking small, .lab-progress,
+  .lab-summary small, .lab-summary p + p, .series .trial) { color: var(--dim); }
+html[data-theme="light"] .lab-summary {
+  background: var(--panel);
+  box-shadow: var(--bevel);
+}
+html[data-theme="light"] .lab-summary :is(b, summary) { color: var(--green); }
+html[data-theme="light"] .lab-summary :is(th, td) { border-color: var(--panel-lo); }
+html[data-theme="light"] :is(.series.selected, .bar-row[role="button"]:hover, .bar-row[aria-pressed="true"]) {
+  background: var(--pressed);
+  outline-color: var(--green-face);
 }

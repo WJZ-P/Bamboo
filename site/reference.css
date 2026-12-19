@@ -291,3 +291,16 @@ html:not(.js) .intro + .reading-grid { display: block; }
   .api-content { padding: 12px; }
   .ref-nav { gap: 10px; }
 }
+
+html[data-theme="light"] :is(.prose, .directory, .api-content) { color: var(--dim); }
+html[data-theme="light"] .reference tr:nth-child(even) td { background: #f4f7f0; }
+html[data-theme="light"] :is(.event[open], .api-entry[open]) > summary,
+html[data-theme="light"] #categories [aria-pressed="true"] { background: var(--pressed); }
+html[data-theme="light"] :is(.event, .api-entry) { border-color: var(--panel-lo); }
+html[data-theme="light"] :is(.event, .api-entry)[open] { border-color: var(--green); }
+html[data-theme="light"] .ref-nav a[aria-current] { background: linear-gradient(currentColor, currentColor) left bottom / 100% 2px no-repeat; }
+
+@media (max-width: 400px) {
+  .ref-nav { gap: 6px; width: calc(100% - 16px); font-size: 14px; }
+  .ref-nav .btn { padding-inline: 6px; }
+}

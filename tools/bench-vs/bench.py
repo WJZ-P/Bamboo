@@ -215,7 +215,10 @@ LOAD_WAIT_MAX = float(os.environ.get("BENCH_LOAD_WAIT_MAX", "14400"))
 NOISE_LIMIT = float(os.environ.get("BENCH_NOISE_LIMIT", "20"))
 MAX_ATTEMPTS = int(os.environ.get("BENCH_MAX_ATTEMPTS", "10"))
 STOP_TIMEOUT = 300
-CORES = int(subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1)
+# The Pages layout tests also import the command builders on Windows, without sysctl.
+CORES = (os.cpu_count() or 1) if os.name == "nt" else int(
+    subprocess.run(["sysctl", "-n", "hw.ncpu"], capture_output=True, text=True).stdout or 1
+)
 
 
 # ---------------------------------------------------------------- 准备 / prepare

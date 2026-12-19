@@ -12,6 +12,15 @@ on:
       - "tools/pages/**"
       - "tools/bench-vs/README.md"
       - "tools/bench-vs/stress.py"
+      - "tools/bench-vs/bench.py"
+      - "tools/linux/README.md"
+      - "plugins/catalog.json"
+      - "plugins/README.md"
+      - "plugins/*/plugin.toml"
+      - "plugins/bamboo-*/Cargo.toml"
+      - "crates/bamboo-plugin/Cargo.toml"
+      - "tools/package-plugins.py"
+      - "plugins/bamboo-*/README.md"
       - "crates/mc-bamboo-plugin-abi/src/**"
       - "crates/mc-bamboo-plugin-abi/include/**"
       - "crates/bamboo-plugin/src/**"
@@ -41,6 +50,9 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: tools/pages/package-lock.json
+
+      - name: Check bundled plugin versions and authors
+        run: python3 tools/package-plugins.py --check
 
       - name: Build site and check links
         working-directory: tools/pages

@@ -1,0 +1,164 @@
+/* 共用的昼夜按钮：图标表示当前配色。 */
+html:not(.js) .sky-toggle { display: none; }
+/* Switch the header at the same time as its text, without a dark flash. */
+html[data-theme] .nav { transition: none; }
+.sky-toggle {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  background: #10131aa8;
+  border: 2px solid #080909;
+  box-shadow:
+    inset 2px 2px #ffffff40,
+    inset -2px -2px #0009;
+  cursor: pointer;
+}
+.sky-toggle:hover {
+  border-color: white;
+}
+.sky-toggle span {
+  position: relative;
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: #ffe889;
+  box-shadow:
+    0 0 0 2px #edb546,
+    0 -10px 0 -4px #f1c45d,
+    0 10px 0 -4px #f1c45d,
+    -10px 0 0 -4px #f1c45d,
+    10px 0 0 -4px #f1c45d;
+}
+html[data-theme="dark"] .sky-toggle span {
+  background: #cfeefc;
+  box-shadow:
+    -3px 0 #d6ecff,
+    0 3px #d6ecff,
+    0 -3px #d6ecff,
+    3px 0 #d6ecff;
+}
+html[data-theme="dark"] .sky-toggle span:after {
+  content: "";
+  position: absolute;
+  inset: -3px -3px 4px 4px;
+  background: #20232f;
+}
+@media (max-width: 640px) {
+  .sky-toggle { width: 32px; height: 34px; }
+}
+
+/* 浅色沿用桌面控制台的竹青底色与像素斜面。保留暗色主题原来的材质。 */
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #edf2e8;
+  --panel: #fcfdf8;
+  --panel-hi: #d1dac9;
+  --panel-lo: #c3cebb;
+  --well: #e5ecde;
+  --row: #eaf3e3;
+  --grid: #d2dccb;
+  --axis: #788771;
+  --text: #202c1f;
+  --dim: #394a38;
+  --faint: #50614c;
+  --green: #276919;
+  --green-face: #367823;
+  --paper: #22549d;
+  --folia: #865306;
+  --red: #a63022;
+  --diamond: #006677;
+  --rim: #88977f;
+  --bevel: inset 2px 2px #fff, inset -2px -3px var(--panel-lo);
+  --pressed: #d8ebce;
+  background-color: var(--bg);
+}
+
+html[data-theme="light"] body {
+  /* 让石纹轻轻透出，不能把深色像素直接铺在浅色底上。 */
+  background-blend-mode: screen;
+}
+
+html[data-theme="light"] :is(a, button):focus-visible { outline-color: var(--green); }
+html[data-theme="light"] a:hover:not(.btn) { color: #134d10; }
+html[data-theme="light"] .nav {
+  background: #f8fbf4;
+  border-bottom: 2px solid #b7c5ad;
+  box-shadow: 0 3px #28441318;
+}
+html[data-theme="light"] :is(.brand, .nav-links a, .eyebrow, .section-head h2, .panel-title,
+  .card h3, .slot b, .metric-head h4, .row-ratio, .series-name, .pending-title, .arch-list h3,
+  .plugin-card h3, .plugin-bars h4, .tabs button, .compare thead th, .step h3, .doc b,
+  .footer-brand p, .intro h1, .quick-worlds a, .lab-tabs button, .lab-top > span) {
+  text-shadow: none;
+}
+html[data-theme="light"] :is(.nav-links a:hover, .card h3, .tabs button:hover, .slot b, .doc:hover, .ref:hover) {
+  color: var(--text);
+}
+html[data-theme="light"] :is(.nav-links a[aria-current], .ref-nav a[aria-current]) { color: var(--green); }
+html[data-theme="light"] :is(.btn:not(.btn-primary), .sky-toggle) {
+  color: var(--text);
+  background: #eff3e8;
+  border-color: #62705a;
+  box-shadow: var(--bevel);
+  text-shadow: none;
+}
+html[data-theme="light"] :is(.btn:not(.btn-primary), .sky-toggle):hover {
+  background: var(--pressed);
+  border-color: var(--green);
+}
+html[data-theme="light"] :is(.btn-primary, .vs-tabs button[aria-selected="true"], .copy.done) {
+  color: white;
+  background: var(--green-face);
+  border-color: #1d4517;
+  box-shadow: inset 2px 2px #94cd62, inset -2px -3px var(--green-dark);
+}
+html[data-theme="light"] .btn-primary:hover { background: #428731; }
+html[data-theme="light"] .sky-toggle span {
+  background: #ffe264;
+  box-shadow: 0 0 0 2px #b47213, 0 -10px 0 -4px #b47213, 0 10px 0 -4px #b47213,
+    -10px 0 0 -4px #b47213, 10px 0 0 -4px #b47213;
+}
+
+/* 白天的风景图仍需要亮色文字；其下的统计、卡片和页脚随网站一起切换。 */
+html[data-theme="light"] .hero-bg::after {
+  background: radial-gradient(ellipse 58% 43% at 50% 59%, #0b1e2380, transparent 90%),
+    linear-gradient(transparent 28%, #10291326 70%, #10291359);
+}
+html[data-theme="light"] .hero-inner { color: #fff; }
+html[data-theme="light"] .hero-note { color: #f4f6f1; }
+html[data-theme="light"] .hero-note a { color: #c7ffa0; }
+html[data-theme="light"] .hero-note a:hover { color: #fff; }
+html[data-theme="light"] :is(.quick-worlds, .hotbar) {
+  background: #d2ddc7;
+  border-color: #56664e;
+  box-shadow: inset 3px 3px #f9fff5, inset -3px -3px #9ca993;
+}
+html[data-theme="light"] :is(.quick-worlds a, .slot) {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 2px 2px var(--panel-lo), inset -2px -2px #fff;
+}
+html[data-theme="light"] .quick-worlds small { color: var(--dim); }
+html[data-theme="light"] .quick-worlds a:is(:hover, :focus-visible) {
+  background: var(--pressed);
+  outline-color: var(--green);
+}
+html[data-theme="light"] :is(.panel, .cards .card, .arch-list li, .doc, .screen,
+  .plugin-bars.rendered, .tabs button, .vs-points li, .chip, .track, .code pre, .pending,
+  .step-no, .nav-links) { border-color: var(--rim); }
+html[data-theme="light"] :is(.panel, .cards .card, .doc, .screen, .plugin-bars.rendered) {
+  background: var(--panel);
+  box-shadow: var(--bevel);
+}
+html[data-theme="light"] :is(.card, .doc):hover {
+  border-color: var(--green);
+  box-shadow: inset 2px 2px #c9eab5, inset -2px -3px #9ac289;
+}
+html[data-theme="light"] :is(.arch-list li, .vs-points li) { border-left-color: var(--green-face); }
+html[data-theme="light"] .vs-points li.caveat { border-left-color: var(--red); }
+html[data-theme="light"] :is(.track, .code pre, .step-no, .pending) { box-shadow: inset 2px 2px #c8d5bf; }
+html[data-theme="light"] .tabs button:not([aria-selected="true"]) { background: var(--well); }
+html[data-theme="light"] :is(.code pre, .reference pre code) { color: #214b1b; }
+html[data-theme="light"] .night { background-image: url("img/hero-wide.webp"); }
+html[data-theme="light"] .night::after { background: linear-gradient(var(--bg), #edf2e82b 32%, var(--bg) 72%); }

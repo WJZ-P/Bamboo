@@ -168,7 +168,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 标题栏可切换深浅配色。[查看浅色模式](assets/readme/app-light.webp) · [Linux 无桌面服务器的 Web 面板](docs/running.md#web-panel)
 
-用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。
+用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
 桌面版默认从 Bamboo 可执行文件旁的 `plugins/` 加载插件。停服后，在「插件」页点「选择目录」
 可指定其他文件夹，选择会保留到下次启动。「恢复默认」只重置路径，不移动文件。
@@ -191,6 +191,11 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 贴图、图标、字标和头像都是代码里画的，没有用游戏素材。
 
 ## 插件
+
+[浏览插件目录](https://wjz-p.github.io/Bamboo/catalog.html) · [提交社区插件](plugins/README.md)
+
+仓库自带三个可选的 Rust 原生插件：用 [Bamboo Lands](plugins/bamboo-lands/README.md) 圈地、邀请朋友施工，用 [Bamboo Essentials](plugins/bamboo-essentials/README.md) 设置家和返回点，用 [Bamboo Welcome](plugins/bamboo-welcome/README.md) 配置进服提示与服规。
+用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，将 `target/plugin-packages/` 下需要的 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。
 
 [接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [导出插件 SDK 源码包](docs/plugin-guide.md#导出源码开发包) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
 
@@ -216,7 +221,7 @@ WASM 宿主源码：[`plugins/wasm-host`](plugins/wasm-host)。
 
 ## 快速开始
 
-需要 Rust 1.96 或更新版本。目前从源码构建：
+拿到 Linux x86_64 包后可按[安装说明](tools/linux/README.md)直接安装。自己编译需要 Rust 1.96 或更新版本：
 
 ```bash
 git clone https://github.com/WJZ-P/Bamboo.git
@@ -270,6 +275,7 @@ pnpm start
 代码使用 [AGPL-3.0-only](LICENSE) 许可。以下内容不在 AGPL 许可范围内：
 
 - 早期的 32×32 单支竹子标志参考了 Minecraft 的竹子物品贴图，原贴图版权归 Mojang 所有。
+- 网页压测演示的角色、方块和物品贴图数据（`tools/pages/textures.generated.json`）来自 Minecraft Java 26.3 客户端，原贴图版权归 Mojang 所有。
 - `crates/mc-bamboo-data/src/generated/` 里的数据来自官方服务端，相关权利归 Mojang 所有。
 - `apps/desktop/src/assets/fonts/` 是 [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font)，许可证见同目录的 `licenses/`。
 - `tools/readme-charts/glyphs.json.gz` 和 `site/fonts/` 由 Fusion Pixel Font 导出，许可证同上，见各自目录的 `licenses/`。

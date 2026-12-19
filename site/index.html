@@ -13,8 +13,10 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="gen/logo.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/bamboo-pixel.woff2" as="font" type="font/woff2" crossorigin>
+<script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="world.css">
+<link rel="stylesheet" href="theme.css">
 <script src="language.js"></script>
 <script src="main.js" defer></script>
 <script src="lab.js" defer></script>
@@ -32,13 +34,13 @@
       <a href="#performance"><span lang="zh-CN">性能</span><span lang="en">Performance</span></a>
       <a href="#highlights"><span lang="zh-CN">亮点</span><span lang="en">Highlights</span></a>
       <a href="#architecture"><span lang="zh-CN">架构</span><span lang="en">Architecture</span></a>
-      <a href="#plugins"><span lang="zh-CN">插件</span><span lang="en">Plugins</span></a>
+      <a href="catalog.html"><span lang="zh-CN">插件目录</span><span lang="en">Plugins</span></a>
       <a href="#console"><span lang="zh-CN">控制台</span><span lang="en">Console</span></a>
       <a href="#start"><span lang="zh-CN">开始</span><span lang="en">Get started</span></a>
       <a href="#docs"><span lang="zh-CN">文档</span><span lang="en">Docs</span></a>
     </nav>
     <div class="nav-tools">
-      <button class="sky-toggle" id="sky" aria-label="切换昼夜" data-aria-zh="切换昼夜" data-aria-en="Toggle night" aria-pressed="false"><span></span></button>
+      <button type="button" class="sky-toggle" id="sky" aria-label="深色模式" data-aria-zh="深色模式" data-aria-en="Dark mode" aria-pressed="false"><span></span></button>
       <button class="btn btn-small lang-toggle" type="button" id="lang-toggle" data-aria-zh="Switch to English" data-aria-en="切换到中文" aria-label="Switch to English">
         <span lang="zh-CN">EN</span><span lang="en">中文</span>
       </button>
@@ -66,8 +68,8 @@
       <span lang="en">A Minecraft Java 26.3 server written from scratch in Rust</span>
     </p>
     <p class="hero-sub">
-      <span lang="zh-CN">你在主世界盖房子，朋友在下界跑图。两边可以各跑各的，用上不同的 CPU 核心。</span>
-      <span lang="en">Build a house in the Overworld while a friend explores the Nether. Bamboo can run the two areas on separate CPU cores.</span>
+      <span lang="zh-CN">你站在高台上，低头一看，脚下挤着整整 5,000 只僵尸！全在一个区块里，服务器还能跑满 20 TPS 吗？</span>
+      <span lang="en">Look down from your platform. That’s 5,000 zombies below you, all in one chunk! Can the server keep up at 20 ticks per second?</span>
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#performance"><img src="gen/icons/bolt.svg" width="24" height="24" alt=""><span lang="zh-CN">进入压测现场</span><span lang="en">Explore benchmarks</span></a>
@@ -80,8 +82,8 @@
   </div>
   <div class="quick-worlds" id="quick-worlds">
     <a href="#performance" data-kind="crowd"><i class="item crowd"></i><span><b>5,000</b><small lang="zh-CN">单区块僵尸</small><small lang="en">Zombies</small></span></a>
-    <a href="#performance" data-kind="arrays"><i class="item arrays"></i><span><b>3,072</b><small lang="zh-CN">红石阵列</small><small lang="en">Wire arrays</small></span></a>
-    <a href="#performance" data-kind="clocks"><i class="item clocks"></i><span><b>8,000</b><small lang="zh-CN">侦测器时钟</small><small lang="en">Wire clocks</small></span></a>
+    <a href="#performance" data-kind="arrays"><i class="item arrays"></i><span><b>3,072</b><small lang="zh-CN">红石阵列</small><small lang="en">Redstone arrays</small></span></a>
+    <a href="#performance" data-kind="clocks"><i class="item clocks"></i><span><b>8,000</b><small lang="zh-CN">侦测器时钟</small><small lang="en">Observer clocks</small></span></a>
   </div>
 </section>
 
@@ -89,9 +91,9 @@
   <div class="wrap">
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/signal.svg" width="24" height="24" alt=""><span lang="zh-CN">性能</span><span lang="en">Performance</span></p>
-      <h2><span lang="zh-CN">压测现场</span><span lang="en">Benchmark playground</span></h2>
-      <p class="lead" lang="zh-CN">切换场景、负载和轮次，点选服务端比较推进速度。<a href="docs/benchmarks.html">完整报告</a>包含各场景的测试条件和逐轮数据。</p>
-      <p class="lead" lang="en">Choose a workload, trial and server to compare tick rates. See the <a href="docs/benchmarks.html">full report</a> for workloads, test conditions and individual runs.</p>
+      <h2><span lang="zh-CN">压测现场：同样的十秒，跑了多少刻？</span><span lang="en">Ten seconds on the clock. How many ticks?</span></h2>
+      <p class="lead" lang="zh-CN">满速时，十秒能跑 200 刻。打开「三端同屏」，把进度条拖到 10 秒，看三个计数器停在哪儿。换个场景、负载或轮次再试试。<a href="docs/benchmarks.html">查看测试条件和逐轮数据</a></p>
+      <p class="lead" lang="en">At full speed, that’s 200 ticks. Choose “Compare” and drag the timer to 10 seconds. Where did each counter stop? Try a different scene, load or run. <a href="docs/benchmarks.html">See the setup and all runs</a></p>
     </header>
 
     <article id="lab" aria-label="Benchmark playback" hidden>
@@ -115,23 +117,23 @@
       <div class="lab-summary"></div>
     </article>
     <article class="panel reveal" id="vs">
-      <h3 class="panel-title"><span lang="zh-CN">同机实测亮点</span><span lang="en">Same-machine highlights</span></h3>
-      <p class="vs-setup" lang="zh-CN">Apple M4 Pro（14 核：10 个性能核 + 4 个能效核）、48 GB 内存、macOS 27.2。线程数对齐：Paper / Folia 的区块工作线程 13 条、Folia 的 tick 线程 7 条，和 Bamboo 缺省一样；Java 堆初始 1 GB、上限 10 GB、不预触。每个场景 3 轮取中位数，假玩家和服务端在同一台机器上。<a href="docs/benchmarks.html">测试方法、每轮数据和对比时要注意的地方</a>。</p>
-      <p class="vs-setup" lang="en">Apple M4 Pro (14 cores: 10 performance + 4 efficiency), 48 GB, macOS 27.2. Threads matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, Bamboo's defaults; Java heap 1 GB initial, 10 GB cap, not pre-touched. Median of 3 runs per scenario, bots on the same machine. See the <a href="docs/benchmarks.html">test setup, individual runs and caveats</a>.</p>
-      <p lang="zh-CN">以下选取 Bamboo 领先的指标。点击横条可查看三轮读数。</p>
-      <p lang="en">Selected metrics where Bamboo led both servers. Select a bar to see the three trials.</p>
+      <h3 class="panel-title"><span lang="zh-CN">同一台 Mac，从空服跑到满地红石</span><span lang="en">One Mac, from an empty world to a sea of redstone</span></h3>
+      <p class="vs-setup" lang="zh-CN">我们让三个服轮流跑在一台 Apple M4 Pro 上（10 个性能核、4 个能效核，48 GB 内存，macOS 27.2）。假玩家也在这台机器上。按 Bamboo 的默认配置，Paper 和 Folia 各开 13 条区块工作线程，Folia 开 7 条 tick 线程。Java 堆初始 1 GB、上限 10 GB，不预触。每个场景跑三轮，取中位数。<a href="docs/benchmarks.html">测试方法与对比限制</a></p>
+      <p class="vs-setup" lang="en">We ran the servers one at a time on an Apple M4 Pro (10 performance and 4 efficiency cores, 48 GB RAM, macOS 27.2). The bots ran on the same Mac. To match Bamboo’s defaults, we set Paper and Folia to 13 chunk workers each and Folia to 7 tick threads. The Java heap started at 1 GB with a 10 GB cap and no pre-touch. We report medians of three runs per scenario. <a href="docs/benchmarks.html">Method and caveats</a></p>
+      <p lang="zh-CN">这里挑的是 Bamboo 领先的几项。点开横条看三轮读数，其他结果都在<a href="docs/benchmarks.html">完整报告</a>里。</p>
+      <p lang="en">These are the tests where Bamboo came out ahead. Click a bar for all three runs, or read the <a href="docs/benchmarks.html">full report</a> for the rest.</p>
       <ul class="vs-points">
         <li>
-          <p lang="zh-CN"><b>冷启动 1.48 秒</b>即可进服。空载 60 秒时，Bamboo 的常驻内存为 413 MiB，Paper 为 1,438 MiB，Folia 为 1,247 MiB。</p>
-          <p lang="en"><b>Ready to join in 1.48 seconds.</b> After 60 seconds idle, Bamboo used 413 MiB of resident memory, Paper 1,438 MiB and Folia 1,247 MiB.</p>
+          <p lang="zh-CN"><b>先开个空服。</b>从冷启动到能进服，Bamboo 用了 1.48 秒。再让服务器空跑一分钟，看看常驻内存：Bamboo 413 MiB，Paper 1,438 MiB，Folia 1,247 MiB。</p>
+          <p lang="en"><b>First, an empty server.</b> Bamboo was ready to join 1.48 seconds after a cold start. After a minute idle, Bamboo used 413 MiB of resident memory, Paper 1,438 MiB and Folia 1,247 MiB.</p>
         </li>
         <li>
-          <p lang="zh-CN"><b>单区块 5,000 只僵尸</b>时，Bamboo 以平均 2.29 核维持 20 TPS，Paper 为 3.70 TPS，Folia 为 3.56 TPS。</p>
-          <p lang="en"><b>5,000 zombies in one chunk.</b> Bamboo sustained 20 TPS using 2.29 CPU cores on average. Paper ran at 3.70 TPS and Folia at 3.56 TPS.</p>
+          <p lang="zh-CN"><b>再把僵尸放进同一个区块。</b>1,000 只，三家都跑满 20 TPS。加到 5,000 只，Bamboo 平均用了 2.29 核，仍是 20 TPS！Paper 和 Folia 分别跑到 3.70 和 3.56 TPS。</p>
+          <p lang="en"><b>Now pack the zombies into one chunk.</b> At 1,000, all three servers hit 20 TPS. At 5,000, Bamboo held 20 TPS using 2.29 cores on average. Paper ran at 3.70 TPS and Folia at 3.56.</p>
         </li>
         <li>
-          <p lang="zh-CN"><a href="docs/benchmarks.html#红石阵列的负载上限"><b>15×15 红石阵列</b></a>在三轮都达到 19.90 TPS 的最高实测档为 Bamboo 开缓存 2,304 台，Paper 和 Folia 使用 Alternate Current 各 960 台。</p>
-          <p lang="en"><a href="docs/benchmarks.html#红石阵列的负载上限"><b>15×15 redstone arrays.</b></a> The highest loads to reach 19.90 TPS in all three runs were 2,304 arrays for Bamboo with caching and 960 each for Paper and Folia with Alternate Current.</p>
+          <p lang="zh-CN"><b>换成<a href="docs/benchmarks.html#红石阵列的负载上限">15×15 红石阵列</a>，一层层往上搭。</b>这次划条线：三轮都得跑到 19.90 TPS。实测达标的最高一档，Bamboo 开缓存是 2,304 台，Paper 和 Folia 用 Alternate Current 各是 960 台。加到 3,072 台，三家都掉到了线下。</p>
+          <p lang="en"><b>Stack up the <a href="docs/benchmarks.html#红石阵列的负载上限">15×15 redstone arrays</a>.</b> The highest tested load to hold at least 19.90 TPS in all three runs was 2,304 arrays for Bamboo with caching, and 960 each for Paper and Folia with Alternate Current. At 3,072, all three fell below the line.</p>
         </li>
       </ul>
       <p class="panel-foot" id="vs-pending"><a href="docs/benchmarks.html"><span lang="zh-CN">查看完整数据</span><span lang="en">View the full measurements</span></a></p>
@@ -140,8 +142,8 @@
 
     <article class="panel reveal" id="internal">
       <h3 class="panel-title"><span lang="zh-CN">改了代码之后，快了多少？</span><span lang="en">Before and after each optimization</span></h3>
-      <p class="panel-note" lang="zh-CN">release 构建，同一台 Apple M4 Pro（10 个性能核加 4 个能效核），改前和改后在同一时间段交替测量。</p>
-      <p class="panel-note" lang="en">Release builds on one Apple M4 Pro (10 performance + 4 efficiency cores); before and after measured alternately in the same time window.</p>
+      <p class="panel-note" lang="zh-CN">这次让 Bamboo 跟自己比。改动前后各编一个 release 版，在同一台 Apple M4 Pro（10 个性能核、4 个能效核）上交替跑。</p>
+      <p class="panel-note" lang="en">This time Bamboo goes up against its earlier builds. We alternated between the two release builds on the same Apple M4 Pro (10 performance and 4 efficiency cores).</p>
       <div class="speedups" id="internal-chart">
         <div class="fallback-chart">
           <img lang="zh-CN" src="gen/internal-zh-dark.svg" alt="Bamboo 自己的优化前后对比" loading="lazy">
@@ -184,8 +186,8 @@
       <article class="card reveal">
         <img src="gen/icons/relay.svg" width="48" height="48" alt="">
         <h3><span lang="zh-CN">按岛并行</span><span lang="en">Island parallelism</span></h3>
-        <p lang="zh-CN">玩家离得远，服务器就把他们所在的区域分成几个「岛」，同时跑。大家挤在一起时，岛里的实体也能分批算。测试里，3000 个掉落物用 8 个线程处理，速度是原来的 4 倍。</p>
-        <p lang="en">Bamboo splits distant groups of players into separate “islands” that tick in parallel. Even on one island, it can split entity work across threads. In a test with 3,000 dropped items, eight threads ran 4× as fast.</p>
+        <p lang="zh-CN">你在家盖房，朋友跑到几千格外探险。两地可以各成一座「岛」，分头跑。哪怕挤在同一座岛上，实体也能分批算。把 3,000 个掉落物和 300 个下落方块放在一起测，8 线程的速度是单线程的 4 倍。</p>
+        <p lang="en">You’re building a house. Your friend is exploring thousands of blocks away. Bamboo can tick those areas as separate “islands”. Even within one island it can split the work: with 3,000 dropped items and 300 falling blocks, eight threads ran 4× as fast as one.</p>
         <p class="links">
           <a href="docs/design.html"><span lang="zh-CN">设计</span><span lang="en">Design</span></a>
           <a href="docs/performance-optimizations.html#5-实体并行驱动8-线程从快-18-倍到快-40-倍"><span lang="zh-CN">实测</span><span lang="en">Numbers</span></a>
@@ -194,8 +196,8 @@
       <article class="card reveal">
         <img src="gen/icons/gem.svg" width="48" height="48" alt="">
         <h3><span lang="zh-CN">与原版对照验证</span><span lang="en">Checking against vanilla</span></h3>
-        <p lang="zh-CN">用相同的世界种子检查地形生成，逐刻对照生物移动，再核对光照、方块更新和战利品。维护者可以用仓库里的 85 条对拍命令复现这些检查。</p>
-        <p lang="en">The test tools compare terrain from the same seed, mob movement tick by tick, lighting, block updates and loot against the official server. The repository includes 85 commands for these checks.</p>
+        <p lang="zh-CN">输入同一颗种子，两边的山长得一样吗？再看一只怪，每过一刻，它走到哪儿了？仓库里有 85 条对拍命令，把这些结果和原版逐项比，还能核对光照、方块更新和战利品。</p>
+        <p lang="en">Give both servers the same seed. Does the same mountain rise in the same place? Follow a mob and compare its position tick by tick. The repository includes 85 commands to check these results, lighting, block updates and loot against vanilla.</p>
         <p class="links">
           <a href="docs/upgrading.html"><span lang="zh-CN">对拍工具</span><span lang="en">Oracle tools</span></a>
           <a href="data/project-stats.json"><span lang="zh-CN">怎么数的</span><span lang="en">How it's counted</span></a>
@@ -204,7 +206,7 @@
       <article class="card reveal">
         <img src="gen/icons/shield.svg" width="48" height="48" alt="">
         <h3><span lang="zh-CN">用 Rust 写服务端</span><span lang="en">Why Rust?</span></h3>
-        <p lang="zh-CN">同一片区域在同一时刻只交给一个线程改。比如放一块石头，网络线程只收消息，真正放方块的活交给那片区域。Rust 的所有权检查能帮忙发现写错线程的地方，也省去了垃圾回收带来的停顿。</p>
+        <p lang="zh-CN">拿放石头来说。网络线程收到消息，把请求交给石头所在的岛。只有拿到这座岛的线程才能动手。Rust 在编译时就能帮忙检查所有权，运行时也没有垃圾回收带来的停顿。</p>
         <p lang="en">When you place a block, the network task passes the request to the island that owns it. Rust’s ownership checks help catch accidental sharing at compile time, and the server runs without garbage collection pauses.</p>
         <p class="links">
           <a href="docs/folia.html#0-结论"><span lang="zh-CN">为什么这样设计</span><span lang="en">Why</span></a>
@@ -213,8 +215,8 @@
       <article class="card reveal">
         <img src="gen/icons/bolt.svg" width="48" height="48" alt="">
         <h3><span lang="zh-CN">按需调整性能</span><span lang="en">Tune the server for your world</span></h3>
-        <p lang="zh-CN">Bamboo 按 CPU 核数分配线程。服主可以在 <code>bamboo.toml</code> 里调整生物活动距离、实体线程数和推挤上限。</p>
-        <p lang="en">Bamboo sizes worker pools for your CPU. Tune mob activity distances, entity threads and push limits in <code>bamboo.toml</code>.</p>
+        <p lang="zh-CN">站在刷怪塔旁边一切正常，走远了却收不到多少掉落物？远处的怪默认会少跑几次 AI。先看 <code>bamboo.toml</code> 里的生物活动距离，实体线程数和推挤上限也在这里调。</p>
+        <p lang="en">Does your mob farm slow down when you walk away? Distant mobs run their AI less often by default. Check the activity distances in <code>bamboo.toml</code>. You can adjust entity threads and push limits there too.</p>
         <p class="links">
           <a href="docs/running.html#缺省是性能优先"><span lang="zh-CN">查看配置说明</span><span lang="en">See the defaults</span></a>
         </p>
@@ -225,6 +227,7 @@
         <p lang="zh-CN">写原生插件可以直接从 Rust 模板开始。想把插件和服务端隔开，可以用 WASM。某个 WASM 插件超时或出错时，服务端只停用这一个。</p>
         <p lang="en">Start with the Rust template for native plugins, or use WASM to run plugins in a sandbox. If a WASM plugin times out or traps, the server disables just that plugin.</p>
         <p class="links">
+          <a href="catalog.html"><span lang="zh-CN">插件目录</span><span lang="en">Catalog</span></a>
           <a href="plugins.html"><span lang="zh-CN">事件速查</span><span lang="en">Event reference</span></a>
           <a href="docs/plugin-guide.html"><span lang="zh-CN">插件教程</span><span lang="en">Plugin guide</span></a>
         </p>
@@ -257,23 +260,23 @@
       <ul class="arch-list">
         <li class="reveal">
           <h3><span lang="zh-CN">连接任务</span><span lang="en">Connection tasks</span></h3>
-          <p lang="zh-CN">跑在 tokio 上，只管协议、编解码和心跳，世界状态一概不碰。</p>
-          <p lang="en">Run on tokio and only handle protocol, codecs and keep-alive; they never touch world state.</p>
+          <p lang="zh-CN">你点一下鼠标，客户端发来一个包。Tokio 上的连接任务负责收发、编解码和心跳，不直接改动世界。</p>
+          <p lang="en">You click, your client sends a packet. Connection tasks on Tokio handle that traffic, encoding, decoding and keep-alives without touching world state.</p>
         </li>
         <li class="reveal">
-          <h3><span lang="zh-CN">主控</span><span lang="en">The master</span></h3>
-          <p lang="zh-CN">持有全局状态，每刻把岛派给岛线程，到点收回；岛线程数缺省是逻辑核数的一半，限制在 2 到 8。</p>
-          <p lang="en">Owns global state, dispatches islands to island threads each tick and takes them back at the deadline. By default there are half as many island threads as logical cores, clamped to 2–8.</p>
+          <h3><span lang="zh-CN">主控</span><span lang="en">Coordinator</span></h3>
+          <p lang="zh-CN">每刻开始，主控把岛分给工作线程，到点再收回。全局状态留在主控手里。岛线程数默认取逻辑核数的一半，最少 2 条，最多 8 条。</p>
+          <p lang="en">The coordinator owns global state. Each tick, it hands islands to workers and takes them back at the deadline. By default, the worker count is half the logical core count, between 2 and 8.</p>
         </li>
         <li class="reveal">
           <h3><span lang="zh-CN">岛</span><span lang="en">Islands</span></h3>
-          <p lang="zh-CN">持有自己那片区块里的方块、玩家、实体、光照和随机源；跨岛的事只发消息，不共享可变状态。</p>
-          <p lang="en">Own the blocks, players, entities, light and randomness of their chunks; anything across islands goes by message, never by shared mutable state.</p>
+          <p lang="zh-CN">方块放下去了！负责这片区块的岛也管这里的玩家、实体、光照和随机源。要找另一座岛办事，就发一条消息过去。</p>
+          <p lang="en">The block is in place! The island also owns its chunks’ players, entities, lighting and random sources. To reach another island it sends a message rather than sharing mutable state.</p>
         </li>
         <li class="reveal">
           <h3>Director</h3>
-          <p lang="zh-CN">每个维度一个，管区块票和加载流水线；生成、解析、编码交给计算池，磁盘读写交给文件线程。</p>
-          <p lang="en">One per dimension, runs chunk tickets and the load pipeline; generation, parsing and encoding go to the compute pool, disk I/O to the file thread.</p>
+          <p lang="zh-CN">再往前走，新的区块该加载了。每个维度都有一个 Director 管区块票和加载顺序。计算池负责生成、解析和编码，文件线程负责读写磁盘。</p>
+          <p lang="en">Walk a little farther and new chunks come into view. Each dimension’s Director manages chunk tickets and loading. The compute pool generates, parses and encodes chunks. The file thread handles disk I/O.</p>
         </li>
       </ul>
     </div>
@@ -288,10 +291,11 @@
   <div class="wrap">
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/plugin.svg" width="24" height="24" alt=""><span lang="zh-CN">插件</span><span lang="en">Plugins</span></p>
-      <h2><span lang="zh-CN">想写个插件？</span><span lang="en">Writing a plugin?</span></h2>
-      <p class="lead" lang="zh-CN">原生和 WASM 插件可以同时运行。需要完整事件接口时用原生插件。想跨平台分发同一个文件时，安装 <code>wasm_host</code> 加载 WASM 组件。</p>
-      <p class="lead" lang="en">Native and WASM plugins can run together. Use native plugins for full event access, or install <code>wasm_host</code> to load the same WASM component across platforms.</p>
+      <h2><span lang="zh-CN">朋友上线了，一起盖个家吧！</span><span lang="en">A friend just joined. Time to build a base!</span></h2>
+      <p class="lead" lang="zh-CN">用 <a href="catalog.html#bamboo_welcome">Welcome</a> 告诉新人怎么走，到地方后用 <a href="catalog.html#bamboo_lands">Lands</a> 圈地，输入 <code>/res trust 湖边小屋 Bob</code>，Bob 就能一起盖房了。出门挖矿忘了带镐？装上 <a href="catalog.html#bamboo_essentials">Essentials</a>，出发前先 <code>/sethome</code>，再用 <code>/home</code> 回家取！</p>
+      <p class="lead" lang="en">Give newcomers directions with <a href="catalog.html#bamboo_welcome">Welcome</a>. Claim your plot with <a href="catalog.html#bamboo_lands">Lands</a> and invite Bob to build with <code>/res trust Lakeside Bob</code>. Forgot your pickaxe? With <a href="catalog.html#bamboo_essentials">Essentials</a>, use <code>/sethome</code> before you leave and <code>/home</code> to go back for it!</p>
       <div class="plugin-links">
+        <a class="btn btn-small" href="catalog.html"><span lang="zh-CN">逛插件目录</span><span lang="en">Browse plugins</span></a>
         <a class="btn btn-primary" href="plugins.html"><span lang="zh-CN">查插件事件</span><span lang="en">Browse events</span></a>
         <a class="btn btn-small" href="docs/plugin-reference.html"><span lang="zh-CN">查插件接口</span><span lang="en">Browse API</span></a>
         <a href="plugins.html#PlayerJoin">PlayerJoin</a>
@@ -368,8 +372,8 @@
         <li data-caption="app-light" hidden><span lang="zh-CN">标题栏的太阳按钮可切换浅色模式，偏好保存在本机。</span><span lang="en">Switch themes from the title bar. Your choice is saved locally.</span></li>
         <li data-caption="app-settings" hidden><span lang="zh-CN">设置：官方设置和 Bamboo 的优化项分开列，每项写明用途和默认值。</span><span lang="en">Settings: vanilla settings and Bamboo's own options listed apart, each with its purpose and default.</span></li>
       </ul>
-      <p class="fine" lang="zh-CN">截图来自浏览器预览，数据由开发用的假后端生成。界面是中文的；贴图、图标、字标和头像都是代码里画的，没有用游戏素材。</p>
-      <p class="fine" lang="en">Screenshots come from the browser preview with the development mock backend. The UI is in Chinese; textures, icons, the wordmark and avatars are all drawn in code, no game assets are used.</p>
+      <p class="fine" lang="zh-CN">以上是控制台的浏览器预览截图，界面为中文。在线人数、日志和资源曲线用的是演示数据，与上面的压测结果无关。</p>
+      <p class="fine" lang="en">These screenshots show the Chinese console in browser preview. Player counts, logs and graphs use mock data, separate from the benchmarks above.</p>
     </div>
   </div>
 </section>
@@ -429,8 +433,8 @@
     <header class="section-head reveal">
       <p class="eyebrow"><img src="gen/icons/sapling.svg" width="24" height="24" alt=""><span lang="zh-CN">快速开始</span><span lang="en">Quick start</span></p>
       <h2><span lang="zh-CN">先在本机开个服</span><span lang="en">Start a local server</span></h2>
-      <p class="lead" lang="zh-CN">目前从源码构建，需要 Rust 1.96 或更新版本。</p>
-      <p class="lead" lang="en">Build from source for now; Rust 1.96 or newer is required.</p>
+      <p class="lead" lang="zh-CN">手里有台 Linux 服务器？<a href="docs/linux.html">装好 Linux 版</a>，在浏览器里就能开服！想自己编译的话，先装 Rust 1.96 或更新版本。</p>
+      <p class="lead" lang="en">Got a Linux server? <a href="docs/linux.html">Install the Linux package</a> and run your world from a browser. To build from source, start with Rust 1.96 or newer.</p>
     </header>
     <ol class="steps">
       <li class="panel step reveal">
@@ -508,6 +512,8 @@ pnpm start</code></pre>
     <div class="footer-text">
       <p lang="zh-CN">代码使用 <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a> 许可。网页的像素字体是 <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a> 的子集，许可证见 <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>。首屏和这里的风景由桌面控制台的背景渲染器画出。</p>
       <p lang="en">The code is licensed under <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a>. The pixel font on this page is a subset of <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a>; licenses are in <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>. The landscapes at the top and here are drawn by the desktop console's backdrop renderer.</p>
+      <p lang="zh-CN">压测场景中僵尸、玩家和方块的默认贴图来自 Minecraft Java 26.3 客户端。画面按实测刻率绘制，动作和红石脉冲仅作示意。</p>
+      <p lang="en">The benchmark scenes use default zombie, player and block textures from the Minecraft Java 26.3 client. The tick rates were measured; movements and redstone pulses are illustrative.</p>
       <p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
     </div>
   </div>

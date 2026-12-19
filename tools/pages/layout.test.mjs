@@ -7,7 +7,7 @@ import { circuit, machine, spawnCell } from "./layout.mjs";
 function setup(kind, count) {
   const source = "import json,stress,sys\nprint(json.dumps(stress.BUILDERS[sys.argv[1]](int(sys.argv[2]))))";
   return JSON.parse(
-    execFileSync("python3", ["-c", source, kind, String(count)], {
+    execFileSync(process.env.PYTHON || "python3", ["-B", "-c", source, kind, String(count)], {
       cwd: new URL("../bench-vs/", import.meta.url),
       maxBuffer: 8 * 1024 * 1024,
       encoding: "utf8",
