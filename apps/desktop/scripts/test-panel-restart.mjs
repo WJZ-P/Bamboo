@@ -13,7 +13,8 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const plugins = process.env.BAMBOO_BUILT_PLUGINS;
-test("dev restart publishes a full new generation to every panel tab", {
+const expectedIds = ["bamboo_essentials", "bamboo_lands", "bamboo_welcome"];
+test("every tab sees each restart, all bundled plugins reload and the world still saves", {
   skip: !plugins && "set BAMBOO_BUILT_PLUGINS to the local build output",
   timeout: 90000,
 }, async (t) => {
@@ -28,7 +29,9 @@ test("dev restart publishes a full new generation to every panel tab", {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
   await mkdir(join(dir, "plugins"));
-  await copyFile(join(plugins, "bamboo_welcome.zip"), join(dir, "plugins", "bamboo_welcome.zip"));
+  for (const id of expectedIds) {
+    await copyFile(join(plugins, id + ".zip"), join(dir, "plugins", id + ".zip"));
+  }
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -81,12 +84,17 @@ test("dev restart publishes a full new generation to every panel tab", {
     return a;
   };
   const ready = async () => {
+    let last;
     for (let i = 0; i < 250; i++) {
       const snapshot = await rpc("list_plugins");
-      if (snapshot.devRestart && snapshot.plugins.some(p => p.id === "bamboo_welcome" && p.state === "enabled")) return;
+      last = snapshot.plugins.map(({ id, state, detail }) => ({ id, state, detail }));
+      if (snapshot.devRestart && last.length === expectedIds.length && last.every(p => p.state === "enabled")) {
+        assert.deepEqual(last.map(p => p.id).sort(), expectedIds);
+        return;
+      }
       await delay(100);
     }
-    assert.fail("the native plugin was not enabled");
+    assert.fail("not all bundled plugins reloaded: " + JSON.stringify(last));
   };
   const settings = await rpc("load_settings");
   const initial = await rpc("start_server", { settings });
@@ -94,13 +102,22 @@ test("dev restart publishes a full new generation to every panel tab", {
   assert.ok(initial.running && initial.startedAtMs > 0);
   assert.equal(initial.maxPlayers, 27);
   await ready();
-  await rpc("dev_restart");
-  const restarted = await state();
-  assert.ok(restarted.startedAtMs > initial.startedAtMs);
-  assert.deepEqual(restarted, { ...initial, startedAtMs: restarted.startedAtMs });
-  await ready();
+  // A single transition misses leaked locks or a listener tied to the first
+  // generation. Each restart must still load Lands and reacquire its lock.
+  let previous = initial.startedAtMs;
+  for (let round = 0; round < 4; ++round) {
+    await rpc("dev_restart");
+    const restarted = await state();
+    assert.ok(restarted.startedAtMs > previous);
+    assert.deepEqual(restarted, { ...initial, startedAtMs: restarted.startedAtMs });
+    previous = restarted.startedAtMs;
+    await ready();
+  }
   const stopped = await rpc("stop_server");
   assert.deepEqual(await state(), stopped);
   assert.equal(stopped.running, false);
   assert.equal(stopped.startedAtMs, null);
+  const archive = await rpc("create_backup", { world: settings.levelName });
+  const check = await rpc("verify_backup", { name: archive.name });
+  assert.ok(check.files > 0 && check.uncompressedBytes > 0);
 });
