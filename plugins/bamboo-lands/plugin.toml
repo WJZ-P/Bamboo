@@ -1,6 +1,6 @@
 id = "bamboo_lands"
 name = "Bamboo Lands"
-version = "0.2.0"
+version = "0.3.0"
 abi = 1
 authors = ["Bamboo Contributors"]
-description = "用 /res 划分领地，授权朋友建造、用桶和修改告示牌。服主可以设置领地数量和尺寸上限。"
+description = "用 /res 划分领地，授权朋友建造、用桶和修改告示牌。领主可按领地限制访客右键方块，服主可设置领地数量和尺寸上限。"

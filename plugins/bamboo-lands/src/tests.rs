@@ -10,6 +10,7 @@ fn example() -> Claim {
         owner: [0, 1],
         owner_name: "A".into(),
         trusted: Vec::new(),
+        deny_guest_interaction: false,
         min: [-2, -1, -2],
         max: [1, 3, 1],
     }
@@ -80,6 +81,62 @@ fn inclusive_three_dimensional_claims_and_dimension_names_survive_reload() {
 }
 
 #[test]
+fn legacy_claims_allow_clicks_and_invalid_interaction_settings_do_not_overwrite_the_file() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("lands.json");
+    let original = r#"{"version":1,"claims":[{"name":"House","dimension":"minecraft:overworld","min":[-2,-1,-2],"max":[1,3,1],"owner":[0,1],"owner_name":"A","trusted":[{"uuid":[0,2],"name":"Friend"}]}]}"#;
+    fs::write(&file, original).unwrap();
+    let store = Store::open(dir.path(), Limits::default()).unwrap();
+    let click = |dimension| {
+        EventData::UseBlock(abi::UseBlock {
+            dimension,
+            pos: abi::BlockPos { x: 1, y: 3, z: 1 },
+            ..Default::default()
+        })
+    };
+    let old = store.read(|claims| {
+        assert!(!denied(claims, &click(0), Some([0, 3])));
+        assert!(!denied(claims, &click(0), None));
+        claims[0].clone()
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    store
+        .create(Claim {
+            dimension: Dimension::End,
+            ..old.clone()
+        })
+        .unwrap()
+        .unwrap();
+    store
+        .edit_owned(
+            old.owner,
+            old.dimension,
+            "house",
+            ClaimEdit::DenyGuestInteraction(true),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(store.remove(&old).unwrap().is_err());
+    drop(store);
+    Store::open(dir.path(), Limits::default())
+        .unwrap()
+        .read(|claims| {
+            assert!(denied(claims, &click(0), Some([0, 3])));
+            assert!(denied(claims, &click(0), None));
+            assert!(!denied(claims, &click(0), Some([0, 1])));
+            assert!(!denied(claims, &click(0), Some([0, 2])));
+            assert!(!denied(claims, &click(2), Some([0, 3])));
+            assert!(!denied(claims, &click(99), Some([0, 3])));
+        });
+    let mut invalid: serde_json::Value = serde_json::from_str(original).unwrap();
+    invalid["claims"][0]["deny_guest_interaction"] = "false".into();
+    let bytes = serde_json::to_vec(&invalid).unwrap();
+    fs::write(&file, &bytes).unwrap();
+    assert!(Store::open(dir.path(), Limits::default()).is_err());
+    assert_eq!(fs::read(file).unwrap(), bytes);
+}
+
+#[test]
 fn corrupt_data_and_failed_replacements_do_not_reset_the_registry() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("lands.json");
@@ -119,18 +176,18 @@ fn competing_creates_can_only_claim_once() {
 }
 
 #[test]
-fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
+fn concurrent_grants_and_interaction_edits_do_not_overwrite_each_other_or_allow_stale_deletion() {
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path(), Limits::default()).unwrap();
     let c = example();
     store.create(c.clone()).unwrap().unwrap();
     let grant = |n| {
         store
-            .membership(
+            .edit_owned(
                 c.owner,
                 c.dimension,
                 "HOUSE",
-                Membership::Trust(Builder {
+                ClaimEdit::Trust(Builder {
                     uuid: [1, n],
                     name: format!("Builder{n}"),
                 }),
@@ -138,6 +195,17 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
             .unwrap()
     };
     std::thread::scope(|scope| {
+        scope.spawn(|| {
+            store
+                .edit_owned(
+                    c.owner,
+                    c.dimension,
+                    "house",
+                    ClaimEdit::DenyGuestInteraction(true),
+                )
+                .unwrap()
+                .unwrap()
+        });
         for n in 0..16 {
             let grant = &grant;
             scope.spawn(move || grant(n).unwrap());
@@ -147,18 +215,18 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
     assert!(store.remove(&c).unwrap().is_err());
     assert!(
         store
-            .membership(
+            .edit_owned(
                 c.owner,
                 Dimension::Nether,
                 "house",
-                Membership::Revoke("Builder0")
+                ClaimEdit::Revoke("Builder0")
             )
             .unwrap()
             .is_err()
     );
     assert!(
         store
-            .membership([1, 0], c.dimension, "house", Membership::Revoke("Builder0"))
+            .edit_owned([1, 0], c.dimension, "house", ClaimEdit::Revoke("Builder0"))
             .unwrap()
             .is_err()
     );
@@ -166,15 +234,11 @@ fn concurrent_grants_do_not_overwrite_each_other_or_allow_stale_deletion() {
     let restored = Store::open(dir.path(), Limits::default()).unwrap();
     restored.read(|claims| {
         assert_eq!(claims[0].trusted.len(), 16);
+        assert!(claims[0].deny_guest_interaction);
         assert!((0..16).all(|n| claims[0].allows([1, n])));
     });
     restored
-        .membership(
-            c.owner,
-            c.dimension,
-            "house",
-            Membership::Revoke("builder0"),
-        )
+        .edit_owned(c.owner, c.dimension, "house", ClaimEdit::Revoke("builder0"))
         .unwrap()
         .unwrap();
     drop(restored);
@@ -192,6 +256,7 @@ mod kit {
     impl Plugin for Kit {
         fn on_load(reg: &Registrar) -> Result<Self, Status> {
             reg.command("kit", 0, 0)?;
+            reg.monitor(abi::CONTAINER_OPEN, false, 0)?;
             Ok(Self(reg.api()))
         }
         fn on_enable(&self) -> Status {
@@ -429,6 +494,75 @@ fn real_commands_block_strangers_and_require_owner_confirmation() {
 }
 
 #[test]
+fn only_the_owner_can_toggle_visitor_clicks_on_the_target_claim() {
+    let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempdir().unwrap();
+    let base = [9, -61, 8];
+    let other = [9, -61, 9];
+    let mut w = world(dir.path());
+    let owner = w.join("Owner").unwrap();
+    let visitor = w.join("Visitor").unwrap();
+    let friend = w.join("Friend").unwrap();
+    for (name, pos) in [("Base", base), ("Other", other)] {
+        assert!(w.move_player(owner, [9.5, -60.0, f64::from(pos[2]) + 0.5], true));
+        w.tick(2);
+        command(&mut w, owner, "/res pos1", "已选第 1 点");
+        command(&mut w, owner, "/res pos2", "已选第 2 点");
+        command(&mut w, owner, &format!("/res create {name}"), "已创建领地");
+    }
+    command(&mut w, visitor, "/res info Base", "访客右键：允许");
+    command(&mut w, visitor, "/res interact Base deny", "没有属于你的");
+    command(&mut w, owner, "/res interact Base on", "deny|allow");
+    command(&mut w, owner, "/res trust Base Friend", "已授权");
+    let click = |w: &mut World, p, pos, cancel| {
+        w.take_events();
+        assert!(w.click_block(p, pos, Face::Up, Click::Right));
+        w.tick(2);
+        let events = w.take_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.kind == abi::USE_BLOCK && e.cancelled == cancel),
+            "{p:?}, {pos:?}: {events:?}"
+        );
+        events
+            .iter()
+            .any(|e| e.kind == abi::CONTAINER_OPEN && !e.cancelled)
+    };
+    let toggle = |w: &mut World, p, pos, block, cancel| {
+        assert!(w.set_block(pos, block));
+        let before = w.block(pos).unwrap();
+        click(w, p, pos, cancel);
+        let after = w.block(pos).unwrap();
+        assert_eq!(after.name, before.name);
+        assert_eq!(after == before, cancel, "{block} by {p:?}");
+    };
+    toggle(&mut w, visitor, base, "minecraft:stone_button", false);
+    command(&mut w, owner, "/res interact bASe deny", "访客右键：禁止");
+    command(&mut w, friend, "/res interact Base allow", "没有属于你的");
+    command(&mut w, visitor, "/res info Base", "访客右键：禁止");
+    command(&mut w, visitor, "/res info Other", "访客右键：允许");
+    toggle(&mut w, visitor, other, "minecraft:stone_button", false);
+    for block in ["minecraft:stone_button", "minecraft:oak_door"] {
+        toggle(&mut w, visitor, base, block, true);
+        toggle(&mut w, owner, base, block, false);
+        toggle(&mut w, friend, base, block, false);
+    }
+    assert!(w.set_block(base, "minecraft:chest"));
+    assert!(!click(&mut w, visitor, base, true));
+    assert!(click(&mut w, friend, base, false));
+    drop(w);
+    let mut w = world(dir.path());
+    let owner = w.join("Owner").unwrap();
+    let visitor = w.join("Visitor").unwrap();
+    command(&mut w, owner, "/res info Base", "访客右键：禁止");
+    assert!(w.set_block(base, "minecraft:chest"));
+    assert!(!click(&mut w, visitor, base, true));
+    command(&mut w, owner, "/res interact Base allow", "访客右键：允许");
+    assert!(click(&mut w, visitor, base, false));
+}
+
+#[test]
 fn players_can_only_use_buckets_in_their_own_or_trusted_claims() {
     let _fixture = WORLD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempdir().unwrap();
@@ -496,6 +630,21 @@ fn players_can_only_use_buckets_in_their_own_or_trusted_claims() {
     assert!(w.set_block(pos, "minecraft:stone"));
     assert!(w.command(guest, "kit snow"));
     w.tick(2);
+    let before = w.inventory_slot(guest, 0).unwrap();
+    command(&mut w, owner, "/res interact Base deny", "访客右键：禁止");
+    w.take_events();
+    assert!(w.click_block(guest, pos, Face::Up, Click::Right));
+    w.tick(2);
+    let events = w.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == abi::USE_BLOCK && e.cancelled)
+    );
+    assert!(!events.iter().any(|e| e.kind == abi::BUCKET_EMPTY));
+    assert_eq!(w.inventory_slot(guest, 0), Some(before));
+    assert_eq!(w.block([9, -60, 8]).unwrap().name, "minecraft:air");
+    command(&mut w, owner, "/res interact Base allow", "访客右键：允许");
     assert!(w.click_block(guest, pos, Face::Up, Click::Right));
     w.tick(2);
     assert_eq!(w.block([9, -60, 8]).unwrap().name, "minecraft:powder_snow");
@@ -518,15 +667,13 @@ fn sign_text_checks_both_sides_at_the_actual_position_and_dimension() {
     for side in [0, 1] {
         for dimension in [0, 1, 2] {
             let data = EventData::SignEdit(dimension, pos, side, ["line", "", "", ""]);
-            let (dim, point) = protected_cell(&data).unwrap();
-            assert_eq!(denied(&claims, dim, point, Some([0, 3])), dimension == 0);
-            assert!(!denied(&claims, dim, point, Some([0, 1])));
-            assert!(!denied(&claims, dim, point, Some([0, 2])));
+            assert_eq!(denied(&claims, &data, Some([0, 3])), dimension == 0);
+            assert!(!denied(&claims, &data, Some([0, 1])));
+            assert!(!denied(&claims, &data, Some([0, 2])));
         }
     }
     let adjacent = EventData::SignEdit(0, abi::BlockPos { y: 4, ..pos }, 0, ["", "", "", ""]);
-    let (dim, point) = protected_cell(&adjacent).unwrap();
-    assert!(!denied(&claims, dim, point, Some([0, 3])));
+    assert!(!denied(&claims, &adjacent, Some([0, 3])));
     assert!(protected_cell(&EventData::ContainerOpen(abi::ContainerOpen::default())).is_none());
 }
 

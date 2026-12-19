@@ -21,9 +21,10 @@ pub struct Builder {
     pub name: String,
 }
 
-pub enum Membership<'a> {
+pub enum ClaimEdit<'a> {
     Trust(Builder),
     Revoke(&'a str),
+    DenyGuestInteraction(bool),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +69,9 @@ pub struct Claim {
     pub owner_name: String,
     #[serde(default)]
     pub trusted: Vec<Builder>,
+    // Version 1 snapshots written before 0.3 allow direct right clicks.
+    #[serde(default)]
+    pub deny_guest_interaction: bool,
 }
 
 impl Claim {
@@ -233,12 +237,12 @@ impl Store {
     }
 
     // Verify ownership and update the most recent record within the same writer lock.
-    pub fn membership(
+    pub fn edit_owned(
         &self,
         actor: PlayerUuid,
         dimension: Dimension,
         name: &str,
-        change: Membership<'_>,
+        change: ClaimEdit<'_>,
     ) -> io::Result<Result<(), &'static str>> {
         self.change(move |claims| {
             let claim = claims
@@ -250,11 +254,11 @@ impl Store {
                 })
                 .ok_or("本维度没有属于你的这块领地。")?;
             match change {
-                Membership::Trust(builder) => {
+                ClaimEdit::Trust(builder) => {
                     claim.check_trust(&builder, &claim.trusted)?;
                     claim.trusted.push(builder);
                 }
-                Membership::Revoke(label) => {
+                ClaimEdit::Revoke(label) => {
                     let index = claim
                         .trusted
                         .iter()
@@ -262,6 +266,7 @@ impl Store {
                         .ok_or("找不到这条授权，用 /res info 查看授权时的名字。")?;
                     claim.trusted.remove(index);
                 }
+                ClaimEdit::DenyGuestInteraction(deny) => claim.deny_guest_interaction = deny,
             }
             Ok(())
         })

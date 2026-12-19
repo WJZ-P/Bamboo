@@ -97,6 +97,12 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
     world.tick(2);
     command(&mut world, owner, "/res pos2", "已选第 2 点");
     command(&mut world, owner, "/res create Orchard", "已创建领地");
+    command(
+        &mut world,
+        owner,
+        "/res interact Orchard deny",
+        "访客右键：禁止",
+    );
     command(&mut world, owner, "/home", "已到达");
     assert_eq!(world.position(owner), Some(home));
     command(&mut world, owner, "/back", "已到达");
@@ -107,11 +113,24 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
     let owner = world.join("Ada").unwrap();
     let visitor = world.join("Max").unwrap();
     command(&mut world, owner, "/res list", "Orchard");
+    command(&mut world, visitor, "/res info Orchard", "访客右键：禁止");
     let target = [
         home[0].floor() as i32 + 1,
         home[1].floor() as i32 - 1,
         home[2].floor() as i32,
     ];
+    assert!(world.set_block(target, "minecraft:stone_button"));
+    let unpressed = world.block(target).unwrap();
+    world.take_events();
+    assert!(world.click_block(visitor, target, Face::Up, Click::Right));
+    world.tick(2);
+    assert!(
+        world
+            .take_events()
+            .iter()
+            .any(|e| e.kind == abi::USE_BLOCK && e.cancelled)
+    );
+    assert_eq!(world.block(target), Some(unpressed));
     assert!(world.set_block(target, "minecraft:stone"));
     world.take_events();
     assert!(world.click_block(visitor, target, Face::Up, Click::Left));

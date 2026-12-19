@@ -10,9 +10,9 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use store::{Builder, Claim, Dimension, Membership, PlayerUuid, Point, Store};
+use store::{Builder, Claim, ClaimEdit, Dimension, PlayerUuid, Point, Store};
 
-const HELP: &str = "/res pos1 | pos2：选脚下方块；create <名字>：创建；info [名字]：查看；list：我的领地；trust | untrust <领地名> <玩家名>：授权或撤销建造；remove <名字> 后 confirm：删除。";
+const HELP: &str = "/res pos1 | pos2：选脚下方块；create <名字>：创建；info [名字]：查看；list：我的领地；trust | untrust <领地名> <玩家名>：授权或撤销建造；interact <名字> deny|allow：禁止或允许访客右键方块；remove <名字> 后 confirm：删除。";
 
 #[derive(Default)]
 struct Selection {
@@ -49,12 +49,14 @@ fn bounds(a: Point, b: Point) -> (Point, Point) {
     )
 }
 
-// Always use the host's final cell, never the clicked neighbour or the player's position.
+// UseBlock reports the clicked cell before item use. The other checks use the
+// final affected cell independently, not the click or the player's position.
 fn protected_cell(data: &EventData<'_>) -> Option<(Dimension, Point)> {
     let (dim, pos) = match data {
         EventData::Break(dim, pos, _)
         | EventData::Place(dim, pos, _, _)
         | EventData::SignEdit(dim, pos, _, _) => (*dim, *pos),
+        EventData::UseBlock(e) => (e.dimension, e.pos),
         EventData::BucketFill(e) => (e.dimension, e.pos),
         EventData::BucketEmpty(e) => (e.dimension, e.pos),
         _ => return None,
@@ -62,11 +64,25 @@ fn protected_cell(data: &EventData<'_>) -> Option<(Dimension, Point)> {
     Some((Dimension::from_handle(dim)?, [pos.x, pos.y, pos.z]))
 }
 
-fn denied(claims: &[Claim], dim: Dimension, point: Point, actor: Option<PlayerUuid>) -> bool {
+fn denied(claims: &[Claim], data: &EventData<'_>, actor: Option<PlayerUuid>) -> bool {
+    let Some((dim, point)) = protected_cell(data) else {
+        return false;
+    };
     claims
         .iter()
         .find(|c| c.contains(dim, point))
-        .is_some_and(|c| !actor.is_some_and(|id| c.allows(id)))
+        .is_some_and(|c| {
+            (!matches!(data, EventData::UseBlock(_)) || c.deny_guest_interaction)
+                && !actor.is_some_and(|id| c.allows(id))
+        })
+}
+
+fn interaction_label(deny: bool) -> &'static str {
+    if deny {
+        "访客右键：禁止"
+    } else {
+        "访客右键：允许"
+    }
 }
 
 impl Lands {
@@ -113,6 +129,7 @@ impl Lands {
                     owner: id,
                     owner_name,
                     trusted: Vec::new(),
+                    deny_guest_interaction: false,
                     min,
                     max,
                 };
@@ -136,12 +153,13 @@ impl Lands {
                         || "没有找到领地。".into(),
                         |c| {
                             let mut info = format!(
-                                "{} · {} · 领主 {} · {:?} 至 {:?} · 保护放置、挖掘、用桶和告示牌文字",
+                                "{} · {} · 领主 {} · {:?} 至 {:?} · 保护放置、挖掘、用桶和告示牌文字 · {}",
                                 c.name,
                                 dim.label(),
                                 c.owner_name,
                                 c.min,
-                                c.max
+                                c.max,
+                                interaction_label(c.deny_guest_interaction)
                             );
                             if c.owner == id {
                                 let names = c
@@ -161,8 +179,18 @@ impl Lands {
                         },
                     )
             }),
-            [action @ ("trust" | "untrust"), name, target] => {
-                let (change, reply) = if *action == "trust" {
+            [action @ ("trust" | "untrust" | "interact"), name, target] => {
+                let (change, reply) = if *action == "interact" {
+                    let deny = match *target {
+                        "deny" => true,
+                        "allow" => false,
+                        _ => return "用法：/res interact <名字> deny|allow".into(),
+                    };
+                    (
+                        ClaimEdit::DenyGuestInteraction(deny),
+                        format!("{name} · {}。", interaction_label(deny)),
+                    )
+                } else if *action == "trust" {
                     let online = self.online.lock().unwrap();
                     let mut matches = online
                         .values()
@@ -174,16 +202,16 @@ impl Lands {
                         return "有多个同名玩家，未授权。".into();
                     }
                     (
-                        Membership::Trust(builder.clone()),
-                        format!("已授权 {} 在 {name} 建造、用桶和修改告示牌文字。", builder.name),
+                        ClaimEdit::Trust(builder.clone()),
+                        format!("已授权 {} 在 {name} 建造、用桶、修改告示牌文字和右键方块。", builder.name),
                     )
                 } else {
                     (
-                        Membership::Revoke(target),
+                        ClaimEdit::Revoke(target),
                         format!("已撤销 {target} 在 {name} 的建造权限。"),
                     )
                 };
-                match self.store.membership(id, dim, name, change) {
+                match self.store.edit_owned(id, dim, name, change) {
                     Ok(Ok(())) => reply,
                     Ok(Err(reason)) => reason.into(),
                     Err(e) => self.write_error(e),
@@ -270,6 +298,7 @@ impl Plugin for Lands {
         for kind in [
             abi::BLOCK_BREAK,
             abi::BLOCK_PLACE,
+            abi::USE_BLOCK,
             abi::BUCKET_FILL,
             abi::BUCKET_EMPTY,
             abi::SIGN_EDIT,
@@ -326,18 +355,17 @@ impl Plugin for Lands {
             }
             _ => {}
         }
-        let Some((dim, point)) = protected_cell(&event.data) else {
-            return Ok(());
-        };
         let actor = self.api.player(event.player).ok().map(uuid);
-        if self.store.read(|claims| denied(claims, dim, point, actor)) {
+        if self.store.read(|claims| denied(claims, &event.data, actor)) {
             event.set_cancelled(true);
             // The SDK copies the cancellation bit back only if this callback succeeds.
             if event.player != 0 {
-                let _ = self.api.message(
-                    event.player,
-                    "这里是其他玩家的领地，请先向领主申请建造权限。",
-                );
+                let message = if matches!(event.data, EventData::UseBlock(_)) {
+                    "领主已禁止访客右键这块领地内的方块。"
+                } else {
+                    "这里是其他玩家的领地，请先向领主申请建造权限。"
+                };
+                let _ = self.api.message(event.player, message);
             }
         }
         Ok(())
