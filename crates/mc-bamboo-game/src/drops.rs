@@ -446,7 +446,11 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.game_mode == GameMode::Spectator {
+    // Player.aiStep 只让活着的非旁观玩家触碰实体。死亡画面期间连接仍在，
+    // 但不能捡走地上的物品，也不应抽取经验球或触发拾取回调。
+    // The connection survives the death screen; the player must not touch
+    // nearby entities or roll an orb until alive again.
+    if player.game_mode == GameMode::Spectator || player.health.is_dead_or_dying() {
         return;
     }
     let owner = *player.uuid.as_bytes();

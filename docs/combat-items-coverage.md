@@ -149,6 +149,12 @@
 
 用 `cargo test -p mc-bamboo-game --lib -- interaction::tests::cooldown_tests world::plugin::bucket_tests` 检查以上交互和启用桶事件监听器时的处理顺序。
 
+### 死亡与拾取（Rust 回归）
+
+玩家还在死亡界面时，脚边的物品和经验球留在世界里，不向该玩家结算拾取，不抽取经验球，也不启动经验拾取冷却。附近的活玩家仍能捡走它们。重生后回到原处，尚未被捡走的物品和经验球可以正常拾取。
+
+`cargo test -p mc-bamboo-game --lib world::entity_player_tests` 覆盖死亡、重生和两人同位置的拾取归属，并检查拾取包中的实体编号、接收者和数量。
+
 ### 用剪刀剪生物（Rust 回归）
 
 羊、哞菇、沼骸、雪傀儡分别走手剪和发射器两条路径。玩家剪成功时，在生物位置依次发出 `SHEAR` 和 `ENTITY_INTERACT`，来源是玩家；发射器在前方格子中心发出没有玩家来源的 `SHEAR`。两种路径的剪毛声都挂在原生物上，音源分别是 `PLAYERS`、`BLOCKS`。监听器拒绝剪毛时不发出这些事件、剪毛声或转换粒子。

@@ -285,6 +285,112 @@ fn pickup_sees_an_orb_enter_reach_during_entity_movement() {
 }
 
 #[test]
+fn death_screen_leaves_drops_and_experience_for_the_respawned_player() {
+    use mc_bamboo_protocol::packet::play::{ClientCommandKind, GameMode, PlayRequest};
+
+    let mut server = Harness::new(2);
+    let client = server.join_and_settle("Fisher");
+    ensure_ticking(&mut server);
+    let p = server.region().players.get_mut(&client.id).unwrap();
+    p.game_mode = GameMode::Survival;
+    p.permission_level = 4;
+    p.is_op = true;
+    p.health.invulnerable_time = 0;
+    server.request(&client, PlayRequest::unsigned_command("kill Fisher"));
+    server.tick();
+    assert!(server.player(&client).dead);
+
+    let at = server.player(&client).position();
+    let fish = server.spawn_entity(Entity::ground_item_with_delta(
+        at,
+        ItemStack::new(items::COD, 2),
+        Vec3::default(),
+    ));
+    let orb = server.spawn_entity(Entity::experience_orb(at, 7));
+    // Pair both before the pickup pass so a spurious pickup packet is observable too.
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    let added = client.take_frames();
+    for uid in [fish, orb] {
+        assert!(frame_index(&added, ADD_ENTITY, uid).is_some());
+    }
+    server.tick();
+    let player = server.player(&client);
+    assert!(player.dead);
+    assert_eq!(
+        (
+            player.inventory.held(Hand::Main).count,
+            player.experience.total,
+            player.take_xp_delay
+        ),
+        (0, 0, 0)
+    );
+    let frames = client.take_frames();
+    for uid in [fish, orb] {
+        assert!(server.region().entities.get(uid).is_some());
+        assert!(frame_index(&frames, TAKE_ITEM_ENTITY, uid).is_none());
+    }
+
+    server.request(
+        &client,
+        PlayRequest::ClientCommand {
+            action: ClientCommandKind::PerformRespawn,
+        },
+    );
+    server.tick();
+    assert!(!server.player(&client).dead);
+    // A respawn may choose another position in the spawn radius. Return to the drops.
+    crate::player_move::place_player(server.region(), client.id, at);
+    server.tick();
+    let player = server.player(&client);
+    assert_eq!(
+        player.inventory.held(Hand::Main),
+        &ItemStack::new(items::COD, 2)
+    );
+    assert_eq!(player.experience.total, 7);
+    for uid in [fish, orb] {
+        assert!(server.region().entities.get(uid).is_none());
+    }
+}
+
+#[test]
+fn a_dead_player_does_not_take_the_living_neighbors_drops() {
+    for threads in [0, 2] {
+        let mut server = Harness::new(2);
+        let fallen = server.join_and_settle("Fallen");
+        let neighbor = server.join_and_settle("Neighbor");
+        ensure_ticking(&mut server);
+        let at = Vec3::new(12.5, SPAWN_Y, 8.5);
+        place_player(&mut server, fallen.id, at, 0);
+        place_player(&mut server, neighbor.id, at, 0);
+        let p = server.region().players.get_mut(&fallen.id).unwrap();
+        p.health.health = 0.0;
+        let seed = p.random.state();
+        let fish = server.spawn_entity(Entity::ground_item_with_delta(
+            at,
+            ItemStack::new(items::COD, 2),
+            Vec3::default(),
+        ));
+        let orb = server.spawn_entity(Entity::experience_orb(at, 7));
+        crate::entity_tracking::sync(server.region());
+        crate::interaction::run_entity_ticks(threads, server.region(), None);
+        let player = server.player(&neighbor);
+        assert_eq!(
+            player.inventory.held(Hand::Main),
+            &ItemStack::new(items::COD, 2)
+        );
+        assert_eq!(player.experience.total, 7);
+        assert_eq!(server.player(&fallen).random.state(), seed);
+        server.region().links.flush();
+        let frames = neighbor.take_frames();
+        for (uid, count) in [(fish, 2), (orb, 1)] {
+            let taken = frame_index(&frames, TAKE_ITEM_ENTITY, uid).unwrap();
+            assert_eq!(take_fields(&frames[taken]), (uid, neighbor.id.0, count));
+        }
+    }
+}
+
+#[test]
 fn an_orb_on_the_player_grants_experience_and_disappears() {
     let mut server = Harness::new(2);
     let client = server.join("Collector");
