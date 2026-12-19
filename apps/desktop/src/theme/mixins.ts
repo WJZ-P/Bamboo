@@ -8,15 +8,15 @@ export const tiled = (name: string) => css`
 `;
 
 /** 文字的硬投影，没有模糊。 */
-export const textShadow = (color = "rgba(0, 0, 0, 0.75)") => css`
-  text-shadow: 2px 2px 0 ${color};
+export const textShadow = (color?: string) => css`
+  text-shadow: ${color ? `2px 2px 0 ${color}` : "var(--shadow)"};
 `;
 
 /** 「屏幕」面板：黑描边、内侧上亮下暗的斜面、半透明深色底加一层颗粒。 */
 export const screenSurface = css`
   border: 2px solid ${({ theme }) => theme.color.ink};
   background-color: ${({ theme }) => theme.color.screen};
-  background-image: var(--tex-grain);
+  background-image: ${({theme})=>theme.light ? "none" : "var(--tex-grain)"};
   background-size: 32px 32px;
   box-shadow:
     inset 2px 2px 0 0 ${({ theme }) => theme.color.screenLight},
@@ -93,13 +93,13 @@ export const selection = css`
 
   &:hover {
     background: ${({ theme }) => theme.color.hover};
-    color: #ffffff;
+    color: ${({theme})=>theme.color.text};
   }
 
   &[aria-current="true"] {
     border-color: ${({ theme }) => theme.color.greenDeep};
     background: rgba(86, 166, 47, 0.2);
     box-shadow: inset 4px 0 0 ${({ theme }) => theme.color.green};
-    color: #ffffff;
+    color: ${({theme})=>theme.color.text};
   }
 `;

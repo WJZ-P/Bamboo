@@ -289,8 +289,8 @@ const Track = styled.div`
   width: 100%;
   height: 40px;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background-color: #2a2a30;
-  background-image: var(--tex-deepslate);
+  background-color: ${({theme})=>theme.light ? theme.color.wellSolid : "#2a2a30"};
+  background-image: ${({theme})=>theme.light ? "none" : "var(--tex-deepslate)"};
   background-size: 32px 32px;
   box-shadow:
     inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),

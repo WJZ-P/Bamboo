@@ -20,12 +20,18 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::host::{AppHandle, emit, spawn};
+use mc_bamboo_server::{
+    config_files::read,
+    logging::{self, LogGuard, LogSetup},
+};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, async_runtime};
+use std::path::Path;
 use tracing::{
     Event, Subscriber,
     field::{Field, Visit},
 };
+use tracing_subscriber::{EnvFilter, prelude::*};
 use tracing_subscriber::{Layer, layer::Context};
 
 const LOG_EVENT: &str = "bamboo://log";
@@ -190,17 +196,40 @@ impl Visit for MessageVisitor {
     }
 }
 
+/// 装好三层订阅者：控制台、logs/latest.log、送到界面的 LogLayer；界面那一层和控制台
+/// 同一份级别，文件可以单独设。和命令行版共用 `mc-bamboo-server::logging`。
+///
+/// Install the three layers: console, logs/latest.log, and the LogLayer feeding
+/// the UI. The UI layer shares the console level; the file may have its own.
+/// Everything comes from `mc-bamboo-server::logging`, shared with the CLI.
+pub fn setup_logging(directory: &Path, hub: &Arc<LogHub>) -> LogGuard {
+    let files = read(directory).unwrap_or_default();
+    let LogSetup {
+        console_writer,
+        file_writer,
+        console_directive,
+        file_directive,
+        guard,
+    } = logging::setup(directory, &files.bamboo);
+    tracing_subscriber::registry()
+        .with(logging::console_layer(console_writer, &console_directive))
+        .with(logging::file_layer(file_writer, &file_directive))
+        .with(LogLayer::new(Arc::clone(hub)).with_filter(EnvFilter::new(&console_directive)))
+        .init();
+    guard
+}
+
 /// 启动定时批量发送日志的后台任务。
 pub fn spawn_forwarder(app: AppHandle, hub: &Arc<LogHub>) {
     let hub = Arc::clone(hub);
-    async_runtime::spawn(async move {
+    spawn(async move {
         let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
         loop {
             ticker.tick().await;
             let lines = hub.take_pending();
             // 这里出错也不能再写日志，否则失败本身又会产生新的日志。
             if !lines.is_empty() {
-                let _ = app.emit(LOG_EVENT, lines);
+                let _ = emit(&app, LOG_EVENT, lines);
             }
         }
     });

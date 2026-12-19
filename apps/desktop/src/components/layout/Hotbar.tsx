@@ -58,7 +58,7 @@ const Entry = styled.button`
   border: 0;
   background: none;
   color: ${({ theme }) => theme.color.textDim};
-  ${textShadow("rgba(0, 0, 0, 0.9)")}
+  ${textShadow()}
 
   &[aria-current="page"] {
     color: ${({ theme }) => theme.color.green};

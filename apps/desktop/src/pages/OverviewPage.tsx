@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import styled, { css } from "styled-components";
+import styled, { css, useTheme } from "styled-components";
 
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
@@ -13,6 +13,7 @@ import { useNav } from "../state/nav";
 import { type ServerPhase, useServer } from "../state/ServerContext";
 import { toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, textShadow, truncate, wellSurface } from "../theme/mixins";
+import { isPanel } from "../api/panel";
 import { theme } from "../theme/theme";
 
 /** 上半截不放面板，世界直接露出来；字标、状态和启动按钮浮在天空上。 */
@@ -67,7 +68,7 @@ const StatusRow = styled.h1`
   ${appear}
   font-size: ${({ theme }) => theme.font.title};
   line-height: 32px;
-  ${textShadow("rgba(0, 0, 0, 0.85)")}
+  ${textShadow()}
 `;
 
 const ConnectionHint = styled.p`
@@ -107,7 +108,7 @@ const AddressChip = styled.div`
   min-width: 0;
   height: 60px;
   padding: 0 10px 0 16px;
-  background: rgba(8, 9, 14, 0.72);
+  background: ${({theme})=>theme.light ? theme.color.screen : "rgba(8,9,14,.72)"};
 `;
 
 const AddressLabel = styled.div`
@@ -154,7 +155,7 @@ const Tile = styled.div`
     height: 64px;
   }
   overflow: hidden;
-  background: rgba(8, 9, 14, 0.78);
+  background: ${({theme})=>theme.light ? theme.color.screen : "rgba(8,9,14,.78)"};
 
   /* 图标要压在垫底的小曲线上面。 */
   & > svg {
@@ -330,13 +331,14 @@ function StatTile(props: {
 
 /** CPU 和内存两格。单独订阅采样，每秒只刷新这两格。 */
 function MetricTiles() {
+  const theme = useTheme();
   const samples = useSyncExternalStore(metricsStore.subscribe, metricsStore.getSnapshot);
   const latest = samples.at(-1);
   const cpu = useMemo(() => samples.map((sample) => sample.processCpu), [samples]);
   const memory = useMemo(() => samples.map((sample) => sample.processMemory), [samples]);
   // 垫在数字底下的小图只画面积、不描线，免得一条亮线从数字中间穿过去。
-  const cpuSeries = useMemo(() => [{ values: cpu, fill: theme.chart.cpu }], [cpu]);
-  const memorySeries = useMemo(() => [{ values: memory, fill: theme.chart.memory }], [memory]);
+  const cpuSeries = useMemo(() => [{ values: cpu, fill: theme.chart.cpu }], [cpu,theme]);
+  const memorySeries = useMemo(() => [{ values: memory, fill: theme.chart.memory }], [memory,theme]);
   // 小图不按 100% 画，不然平时 CPU 只有几个百分点，曲线贴在底上看不出起伏。
   const cpuMax = Math.max(10, ...cpu) * 1.5;
 
@@ -394,14 +396,14 @@ export function OverviewPage() {
   const mark = useMemo(() => wordmark(), []);
   const [canForce, setCanForce] = useState(false);
   const listener = snapshot?.address ?? (settings ? `${settings.host.trim()}:${settings.port}` : "");
-  const address = localAddress(listener);
+  const address = isPanel ? listener : localAddress(listener);
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;
 
   // 优雅停止要等世界存完盘；等了三秒还没完，才把按钮换成「强制停止」。
   useEffect(() => {
     setCanForce(false);
-    if (phase !== "stopping") {
+    if (isPanel || phase !== "stopping") {
       return;
     }
     const timer = window.setTimeout(() => setCanForce(true), 3000);
@@ -444,7 +446,7 @@ export function OverviewPage() {
           {STATUS_TEXT[phase]}
         </StatusRow>
         <ConnectionHint>
-          {address !== listener
+          {isPanel ? "连接游戏时请使用服务器的实际 IP 或域名。" : address !== listener
             ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家请填写这台电脑的局域网 IP`
             : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
         </ConnectionHint>
@@ -464,7 +466,7 @@ export function OverviewPage() {
           </PowerButton>
           <AddressChip>
             <div style={{ minWidth: 0 }}>
-              <AddressLabel>{snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
+              <AddressLabel>{isPanel ? "服务端监听地址" : snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
               <AddressText title={address}>{address}</AddressText>
             </div>
             <Button type="button" $square aria-label="复制地址" title="复制地址" onClick={() => void copyAddress()}>

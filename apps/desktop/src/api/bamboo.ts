@@ -1,5 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { invoke as nativeInvoke } from "@tauri-apps/api/core";
+import { listen as nativeListen, type UnlistenFn } from "@tauri-apps/api/event";
+
+import { isPanel, request, subscribe } from "./panel";
+
+const invoke = isPanel ? request : nativeInvoke;
+const listen = isPanel ? subscribe : nativeListen;
 
 /** 这些类型和 Rust 侧 `src-tauri` 里序列化的结构一一对应。 */
 export interface PlayerView {

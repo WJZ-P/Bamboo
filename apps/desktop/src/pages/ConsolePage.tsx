@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 
 import type { LogLevel, MetricsSample } from "../api/bamboo";
 import { Glyph, Item, type ItemName } from "../art/Pix";
@@ -13,7 +13,7 @@ import { useServer } from "../state/ServerContext";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { enter, focusRing, textShadow, wellSurface } from "../theme/mixins";
-import { theme } from "../theme/theme";
+
 
 type LevelFilter = "ALL" | "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR";
 
@@ -140,6 +140,7 @@ function MetricCard(props: {
   series: Series[];
   max: number;
 }) {
+  const theme = useTheme();
   return (
     <Card role="group" aria-label={`${props.name}：${props.value}`}>
       <CardHeader>
@@ -161,6 +162,7 @@ function MetricCard(props: {
 
 /** 控制台顶部的 CPU 和内存监控。数据来自 Rust 每秒一次的采样，只算 Bamboo 所在的这个进程。 */
 function PerformanceStrip() {
+  const theme = useTheme();
   const samples = useSyncExternalStore(metricsStore.subscribe, metricsStore.getSnapshot);
   const latest: MetricsSample | undefined = samples.at(-1);
   const charts = useMemo(() => {
@@ -184,7 +186,7 @@ function PerformanceStrip() {
         { values: processMemory, stroke: theme.chart.memory, fill: theme.chart.memoryFill },
       ] satisfies Series[],
     };
-  }, [samples]);
+  }, [samples, theme]);
 
   return (
     <Strip>

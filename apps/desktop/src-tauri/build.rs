@@ -1,4 +1,9 @@
 fn main() {
-    println!("cargo:rerun-if-changed=icons");
-    tauri_build::build()
+    #[cfg(feature = "desktop")]
+    {
+        println!("cargo:rerun-if-changed=icons");
+        tauri_build::build();
+    }
+    #[cfg(feature = "panel")]
+    println!("cargo:rerun-if-changed=../dist");
 }

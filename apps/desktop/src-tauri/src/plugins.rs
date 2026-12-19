@@ -31,6 +31,7 @@ pub fn directory(server: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub fn save_directory(server: &Path, selected: Option<&Path>) -> Result<(), String> {
     let file = server.join(LOCATION);
     if let Some(path) = selected {
@@ -183,6 +184,7 @@ impl From<PluginInfo> for PluginView {
 
 /// 用系统的文件管理器打开目录，不存在就先建好。
 /// Open a directory in the system file manager, creating it first.
+#[cfg(feature = "desktop")]
 pub fn open_directory(path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|error| format!("创建插件目录失败：{error}"))?;
     let program = if cfg!(target_os = "macos") {

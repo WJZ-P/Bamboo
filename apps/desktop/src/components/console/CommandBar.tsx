@@ -65,7 +65,7 @@ const Field = styled.label<{ $disabled: boolean }>`
   height: 40px;
   padding: 0 10px;
   border: 2px solid ${({ theme }) => theme.color.fieldBorder};
-  background: rgba(0, 0, 0, 0.72);
+  background: ${({theme})=>theme.light ? theme.color.field : "rgba(0,0,0,.72)"};
   color: ${({ theme, $disabled }) => ($disabled ? theme.color.textFaint : theme.color.green)};
   cursor: text;
 

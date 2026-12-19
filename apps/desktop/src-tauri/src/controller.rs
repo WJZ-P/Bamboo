@@ -6,15 +6,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::host::{AppHandle, emit};
 use mc_bamboo_server::{
     GAME_VERSION, PROTOCOL_VERSION, PlayerInfo, Server, ServerEvent, ServerHandle,
     dev_restart::Stopped,
 };
 use serde::Serialize;
-use tauri::{
-    AppHandle, Emitter,
-    async_runtime::{self, JoinHandle},
-};
+use tokio::task::{self, JoinHandle};
 use tokio::{
     net::TcpListener,
     sync::{Mutex, broadcast::error::RecvError, oneshot, watch},
@@ -45,7 +43,7 @@ struct RunningServer {
 fn alive(running: &Option<RunningServer>) -> Option<&RunningServer> {
     running
         .as_ref()
-        .filter(|server| !server.server_task.inner().is_finished())
+        .filter(|server| !server.server_task.is_finished())
 }
 
 /// 界面显示用的玩家信息。
@@ -137,12 +135,12 @@ impl ServerController {
             settings: settings.clone(),
             directory,
         };
-        let server_task = async_runtime::spawn(async move {
+        let server_task = task::spawn(async move {
             serve(server, stopped, handles, rebuild).await;
             // 服务端自己结束时没有人调用 `stop`，界面只能从这里知道。
             emit_state(&exit_app, &snapshot_of(None));
         });
-        let watcher_task = async_runtime::spawn(watch_events(app.clone(), handle.clone()));
+        let watcher_task = task::spawn(watch_events(app.clone(), handle.clone()));
 
         info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
         *running = Some(RunningServer {
@@ -235,7 +233,7 @@ impl ServerController {
             }
             None => {
                 drop(running);
-                let scanned = async_runtime::spawn_blocking({
+                let scanned = task::spawn_blocking({
                     let directory = directory.clone();
                     move || mc_bamboo_server::scan_plugins(&directory)
                 })
@@ -246,6 +244,7 @@ impl ServerController {
         })
     }
 
+    #[cfg(feature = "desktop")]
     pub async fn set_plugins_directory(
         &self,
         app: &AppHandle,
@@ -393,13 +392,13 @@ fn emit_players(app: &AppHandle, handle: &ServerHandle) {
     let mut players = handle.online_players();
     players.sort_by(|left, right| left.name.cmp(&right.name));
     let players: Vec<PlayerView> = players.into_iter().map(PlayerView::from).collect();
-    if let Err(error) = app.emit(PLAYERS_EVENT, players) {
+    if let Err(error) = emit(app, PLAYERS_EVENT, players) {
         warn!(%error, "failed to send the player list to the window");
     }
 }
 
 fn emit_state(app: &AppHandle, snapshot: &ServerSnapshot) {
-    if let Err(error) = app.emit(STATE_EVENT, snapshot) {
+    if let Err(error) = emit(app, STATE_EVENT, snapshot) {
         warn!(%error, "failed to send the server state to the window");
     }
 }
@@ -429,55 +428,51 @@ mod tests {
             handle: watch::channel(server.handle()).1,
             stop: oneshot::channel().0,
             server_task,
-            watcher_task: async_runtime::spawn(async {}),
+            watcher_task: task::spawn(async {}),
         }
     }
 
-    #[test]
-    fn commands_are_refused_without_a_running_server() {
-        async_runtime::block_on(async {
-            let controller = ServerController::default();
-            assert!(controller.send_command("list").await.is_err());
-            assert!(controller.send_command("   ").await.is_err());
+    #[tokio::test]
+    async fn commands_are_refused_without_a_running_server() {
+        let controller = ServerController::default();
+        assert!(controller.send_command("list").await.is_err());
+        assert!(controller.send_command("   ").await.is_err());
 
-            // 自己结束了的服务端也不算运行，命令同样发不出去。
-            let ended = async_runtime::spawn(async {});
-            while !ended.inner().is_finished() {
-                yield_now().await;
-            }
-            *controller.running.lock().await = Some(entry(ended).await);
-            assert!(controller.send_command("list").await.is_err());
+        // 自己结束了的服务端也不算运行，命令同样发不出去。
+        let ended = task::spawn(async {});
+        while !ended.is_finished() {
+            yield_now().await;
+        }
+        *controller.running.lock().await = Some(entry(ended).await);
+        assert!(controller.send_command("list").await.is_err());
 
-            // 多行输入不收：控制台一次只执行一行。
-            let (_keep_running, wait) = oneshot::channel::<()>();
-            *controller.running.lock().await = Some(
-                entry(async_runtime::spawn(async {
-                    let _ = wait.await;
-                }))
-                .await,
-            );
-            assert!(controller.send_command("say a\nstop").await.is_err());
-        });
+        // 多行输入不收：控制台一次只执行一行。
+        let (_keep_running, wait) = oneshot::channel::<()>();
+        *controller.running.lock().await = Some(
+            entry(task::spawn(async {
+                let _ = wait.await;
+            }))
+            .await,
+        );
+        assert!(controller.send_command("say a\nstop").await.is_err());
     }
 
-    #[test]
-    fn server_that_ended_on_its_own_does_not_count_as_running() {
-        async_runtime::block_on(async {
-            let (_keep_running, wait) = oneshot::channel::<()>();
-            let running = Some(
-                entry(async_runtime::spawn(async {
-                    let _ = wait.await;
-                }))
-                .await,
-            );
-            assert!(snapshot_of(alive(&running)).running);
+    #[tokio::test]
+    async fn server_that_ended_on_its_own_does_not_count_as_running() {
+        let (_keep_running, wait) = oneshot::channel::<()>();
+        let running = Some(
+            entry(task::spawn(async {
+                let _ = wait.await;
+            }))
+            .await,
+        );
+        assert!(snapshot_of(alive(&running)).running);
 
-            let ended = async_runtime::spawn(async {});
-            while !ended.inner().is_finished() {
-                yield_now().await;
-            }
-            let running = Some(entry(ended).await);
-            assert!(!snapshot_of(alive(&running)).running);
-        });
+        let ended = task::spawn(async {});
+        while !ended.is_finished() {
+            yield_now().await;
+        }
+        let running = Some(entry(ended).await);
+        assert!(!snapshot_of(alive(&running)).running);
     }
 }

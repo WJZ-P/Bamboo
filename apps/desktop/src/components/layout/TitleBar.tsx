@@ -1,10 +1,11 @@
+import { isPanel } from "../../api/panel";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import styled from "styled-components";
 
 import { Glyph, type GlyphName, Item } from "../../art/Pix";
 import { useNav } from "../../state/nav";
-import { usePref } from "../../state/prefs";
+import { useColorMode, usePref } from "../../state/prefs";
 import { type ServerPhase, useServer } from "../../state/ServerContext";
 import { appear, textShadow, truncate } from "../../theme/mixins";
 import { StatusLamp } from "../ui";
@@ -19,8 +20,8 @@ const Bar = styled.header`
   height: ${({ theme }) => theme.layout.titleBar}px;
   padding-left: 6px;
   border-bottom: 2px solid ${({ theme }) => theme.color.ink};
-  background-color: #26262b;
-  background-image: var(--tex-deepslate);
+  background-color: ${({ theme }) => (theme.light ? "#e6e8d9" : "#26262b")};
+  background-image: ${({ theme }) => (theme.light ? "var(--tex-grain)" : "var(--tex-deepslate)")};
   background-size: 32px 32px;
   box-shadow:
     inset 0 2px 0 0 rgba(255, 255, 255, 0.12),
@@ -52,7 +53,7 @@ const Status = styled.div`
   height: 28px;
   padding: 0 10px 0 12px;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background: rgba(0, 0, 0, 0.42);
+  background: ${({ theme }) => theme.color.well};
   box-shadow:
     inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.08);
@@ -79,7 +80,7 @@ const BackdropButton = styled.button`
   height: 28px;
   padding: 0;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background: rgba(0, 0, 0, 0.42);
+  background: ${({ theme }) => theme.color.well};
   box-shadow:
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.12),
     inset -2px -2px 0 0 rgba(0, 0, 0, 0.5);
@@ -87,7 +88,7 @@ const BackdropButton = styled.button`
 
   &:hover {
     border-color: #ffffff;
-    color: #ffffff;
+    color: ${({ theme }) => theme.color.text};
   }
 
   &:focus-visible {
@@ -143,18 +144,19 @@ const PHASE_TEXT: Record<ServerPhase, string> = {
   stopping: "停止中",
 };
 
-const lampOf = (phase: ServerPhase) =>
-  phase === "running" ? "on" : phase === "stopped" ? "off" : "busy";
+const lampOf = (phase: ServerPhase) => (phase === "running" ? "on" : phase === "stopped" ? "off" : "busy");
 
 /** 自绘标题栏。`data-tauri-drag-region` 让这块区域可以拖动窗口。 */
 export function TitleBar() {
   const { page } = useNav();
   const { snapshot, phase } = useServer();
+  const [mode, setMode] = useColorMode();
   const [maximized, setMaximized] = useState(false);
   const [backdrop, setBackdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
 
   // 窗口对象要在组件里取：模块顶层调用会早于浏览器预览的假后端装好。
   useEffect(() => {
+    if (isPanel) return;
     const appWindow = getCurrentWindow();
     let disposed = false;
     const refresh = () =>
@@ -184,10 +186,23 @@ export function TitleBar() {
     <Bar data-tauri-drag-region>
       <Brand>
         <Item name="bamboo" />
-        <span>Bamboo</span>
-        {snapshot && <Sub>{page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}</Sub>}
+        <span>Bamboo{isPanel ? " · Web" : ""}</span>
+        {snapshot && (
+          <Sub>
+            {page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}
+          </Sub>
+        )}
       </Brand>
       <Grow data-tauri-drag-region />
+      <BackdropButton
+        type="button"
+        title={mode === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+        aria-label="浅色模式"
+        aria-pressed={mode === "light"}
+        onClick={() => setMode(mode === "dark" ? "light" : "dark")}
+      >
+        <Glyph name={mode === "dark" ? "sun" : "moon"} />
+      </BackdropButton>
       <BackdropButton
         type="button"
         aria-pressed={backdrop === "live"}
@@ -206,13 +221,19 @@ export function TitleBar() {
           )}
         </Status>
       )}
-      <WindowControls>
-        {buttons.map(({ label, glyph, danger, run }) => (
-          <WindowButton key={glyph} type="button" aria-label={label} title={label} $danger={danger} onClick={run}>
-            <Glyph name={glyph} />
-          </WindowButton>
-        ))}
-      </WindowControls>
+      {isPanel ? (
+        <BackdropButton type="button" title="退出面板" aria-label="退出面板" onClick={() => location.reload()}>
+          <Glyph name="close" />
+        </BackdropButton>
+      ) : (
+        <WindowControls>
+          {buttons.map(({ label, glyph, danger, run }) => (
+            <WindowButton key={glyph} type="button" aria-label={label} title={label} $danger={danger} onClick={run}>
+              <Glyph name={glyph} />
+            </WindowButton>
+          ))}
+        </WindowControls>
+      )}
     </Bar>
   );
 }

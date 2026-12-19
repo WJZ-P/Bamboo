@@ -14,10 +14,17 @@ export const GlobalStyle = createGlobalStyle`
   }
 
   :root {
+    color-scheme: ${({ theme }) => theme.light ? "light" : "dark"};
+    --shadow: ${({theme})=>theme.light ? "none" : "2px 2px 0 rgba(0,0,0,0.75)"};
     --gap: ${({ theme }) => theme.layout.gap}px;
     --inset: ${({ theme }) => theme.layout.inset}px;
     --row: ${({ theme }) => theme.layout.row}px;
     --header: ${({ theme }) => theme.layout.header}px;
+  }
+
+  @media (max-width: 899px), (max-height: 579px) {
+    html { overflow: auto; }
+    body:has(#root > div) { min-width: 900px; min-height: 580px; }
   }
 
   html, body, #root {

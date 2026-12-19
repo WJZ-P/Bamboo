@@ -7,12 +7,10 @@
 //! 老版本把设置存在 APP 配置目录的 `server-settings.json` 里：第一次启动时
 //! 如果服务器目录里两个新文件都不存在，就导入一次并写成新文件，之后不再读它。
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, path::Path, time::Duration};
 
+pub use crate::host::server_directory;
+use crate::host::{AppHandle, old_settings_path};
 use mc_bamboo_game::world_options::{FlatSettings, LevelType};
 use mc_bamboo_game::{
     MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MOB_DISTANCE,
@@ -24,12 +22,10 @@ use mc_bamboo_server::{
     },
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 use tracing::{info, warn};
 
-const OLD_SETTINGS_FILE: &str = "server-settings.json";
-/// 服务器目录固定放在 APP 自己的数据目录下。
-const SERVER_SUBDIRECTORY: &str = "server";
+#[cfg(any(feature = "desktop", test))]
+pub(crate) const OLD_SETTINGS_FILE: &str = "server-settings.json";
 
 /// 进入游戏之前的停留时限上限，纯粹是界面上的护栏，服务端本身不限制。
 const MAX_PRE_PLAY_TIMEOUT_SECONDS: u64 = 3600;
@@ -453,47 +449,17 @@ impl ServerSettings {
     }
 }
 
-/// 启动前按桌面默认路径找服务器目录。自定义应用目录仍交给运行时解析。
-/// Resolve the default desktop path before startup. Let the runtime handle directory overrides.
-pub(crate) fn early_server_directory(
-    config: &tauri::Config,
-    data: Option<PathBuf>,
-) -> Option<PathBuf> {
-    if config.app.app_directories_override.is_some() {
-        return None;
-    }
-    Some(data?.join(&config.identifier).join(SERVER_SUBDIRECTORY))
-}
-
-/// APP 自己的数据目录下面的 `server/`，命令行版用 `--server-dir` 指到这里即可共用。
-pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("找不到应用数据目录：{error}"))?
-        .join(SERVER_SUBDIRECTORY);
-    fs::create_dir_all(&directory).map_err(|error| format!("创建服务器目录失败：{error}"))?;
-    Ok(directory)
-}
-
-fn old_settings_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let directory = app
-        .path()
-        .app_config_dir()
-        .map_err(|error| format!("找不到配置目录：{error}"))?;
-    Ok(directory.join(OLD_SETTINGS_FILE))
-}
-
 /// 读取设置。两个新文件都不存在且老 `server-settings.json` 存在时导入一次，
 /// 之后只读新文件。导入后老文件保留，但不再读它。
 pub fn load(app: &AppHandle) -> Result<ServerSettings, String> {
     let directory = server_directory(app)?;
     let new_properties = directory.join(PROPERTIES_FILE);
     let new_bamboo = directory.join(BAMBOO_FILE);
-    let old_path = old_settings_path(app)?;
-    let needs_import =
-        !new_properties.exists() && !new_bamboo.exists() && fs::read_to_string(&old_path).is_ok();
-    if needs_import {
+    if !new_properties.exists()
+        && !new_bamboo.exists()
+        && let Some(old_path) = old_settings_path(app)?
+        && old_path.is_file()
+    {
         import_old_settings(&directory, &old_path)?;
     }
     let files =
@@ -546,7 +512,7 @@ fn import_old_settings(directory: &Path, old_path: &Path) -> Result<(), String> 
 pub fn save(app: &AppHandle, settings: &ServerSettings) -> Result<(), String> {
     settings.validate()?;
     let directory = server_directory(app)?;
-    let existing = read(&directory).unwrap_or_default();
+    let existing = read(&directory).map_err(|e| format!("读取已有配置失败：{e}"))?;
     write(&directory, &settings.as_files(&existing))
         .map_err(|error| format!("保存设置失败：{error}"))
 }
@@ -563,6 +529,7 @@ pub fn defaults(app: &AppHandle) -> Result<ServerSettings, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);

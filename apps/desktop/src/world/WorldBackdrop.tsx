@@ -1,3 +1,4 @@
+import { isPanel } from "../api/panel";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import styled from "styled-components";
@@ -93,7 +94,7 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
     );
     observer.observe(frame);
     // 有的窗口最小化时文档仍是 visible。 / Some minimized windows stay visible to the document.
-    const appWindow = getCurrentWindow();
+    const appWindow = isPanel ? null : getCurrentWindow();
     let check = 0;
     const onVisibility = async () => {
       const current = ++check;
@@ -101,10 +102,10 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
         renderer.setHidden(true);
         return;
       }
-      const minimized = await appWindow.isMinimized().catch(() => false);
+      const minimized = await appWindow?.isMinimized().catch(() => false);
       if (current === check) renderer.setHidden(Boolean(minimized));
     };
-    const unlisten = [appWindow.onResized(onVisibility), appWindow.onFocusChanged(onVisibility)];
+    const unlisten = appWindow ? [appWindow.onResized(onVisibility), appWindow.onFocusChanged(onVisibility)] : [];
     void onVisibility();
     const onFocus = () => renderer.setFocused(true);
     const onBlur = () => renderer.setFocused(false);

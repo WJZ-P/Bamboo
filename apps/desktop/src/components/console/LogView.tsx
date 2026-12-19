@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import styled from "styled-components";
+import styled, { useTheme } from "styled-components";
 
 import type { LogLevel, LogLine } from "../../api/bamboo";
 import { Glyph } from "../../art/Pix";
@@ -237,8 +237,9 @@ function highlight(message: string, start: number, end: number, query: string): 
 }
 
 const VisualRow = memo(function VisualRow({ line, start, end, first, query }: VisualRowProps) {
+  const theme = useTheme();
   return (
-    <Row style={{ background: TINT[line.level], color: MESSAGE_COLOR[line.level] }}>
+    <Row style={{ background: TINT[line.level], color: theme.light ? theme.color.text : MESSAGE_COLOR[line.level] }}>
       {first ? (
         <>
           <Time>{formatClock(line.timestampMs)} </Time>

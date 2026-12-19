@@ -10,11 +10,11 @@ import { PlayersPage } from "./pages/PlayersPage";
 import { PluginsPage } from "./pages/PluginsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { NavContext, PAGES, type PageId } from "./state/nav";
-import { usePref } from "./state/prefs";
+import { useColorMode, usePref } from "./state/prefs";
 import { ServerProvider, useServer } from "./state/ServerContext";
 import { SettingsDraftProvider } from "./state/SettingsDraft";
 import { GlobalStyle } from "./theme/GlobalStyle";
-import { theme } from "./theme/theme";
+import { lightTheme, theme } from "./theme/theme";
 import { WorldBackdrop } from "./world/WorldBackdrop";
 
 const Shell = styled.div`
@@ -30,7 +30,7 @@ const Shell = styled.div`
 const Dim = styled.div<{ $strong: boolean }>`
   position: absolute;
   inset: 0;
-  background: rgba(5, 6, 12, 0.62);
+  background: ${({theme})=>theme.light ? "rgba(216,232,216,.39)" : "rgba(5,6,12,.62)"};
   opacity: ${({ $strong }) => ($strong ? 1 : 0)};
   pointer-events: none;
   transition: opacity ${({ theme }) => theme.motion.slow}ms ${({ theme }) => theme.motion.ease};
@@ -49,6 +49,9 @@ const Vignette = styled.div`
     radial-gradient(ellipse 600px 300px at 16% 32%, rgba(4, 9, 12, 0.48), transparent),
     linear-gradient(180deg, rgba(0, 0, 0, 0.34) 40px, rgba(0, 0, 0, 0) 130px),
     radial-gradient(ellipse at 55% 40%, rgba(0, 0, 0, 0) 45%, rgba(0, 0, 0, 0.4) 100%);
+  ${({theme})=>theme.light && css`
+    background: linear-gradient(105deg, rgba(249,251,230,.94), rgba(241,249,227,.56) 48%, transparent 80%);
+  `}
   pointer-events: none;
 `;
 
@@ -144,7 +147,8 @@ function Workspace() {
   const PageView = PAGE_VIEWS[shown];
   const loading = !snapshot || (shown === "overview" && !settings && !snapshot.running)
     || (shown === "settings" && (!settings || !defaults));
-  const day = phase === "running" || phase === "starting" ? 1 : 0;
+  const [mode] = useColorMode();
+  const day = mode === "light" || phase === "running" || phase === "starting" ? 1 : 0;
 
   return (
     <NavContext.Provider value={nav}>
@@ -176,8 +180,9 @@ function Workspace() {
 }
 
 export function App() {
+  const [mode] = useColorMode();
   return (
-    <ThemeProvider theme={theme}>
+    <ThemeProvider theme={mode === "light" ? lightTheme : theme}>
       <GlobalStyle />
       <ServerProvider>
         <SettingsDraftProvider>

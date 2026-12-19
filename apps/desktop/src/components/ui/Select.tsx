@@ -79,7 +79,7 @@ const Option = styled.li<{ $active: boolean }>`
   height: 36px;
   padding: 0 10px;
   background: ${({ theme, $active }) => ($active ? theme.color.bamboo.face : "transparent")};
-  color: ${({ theme }) => theme.color.text};
+  color: ${({ theme, $active }) => $active ? theme.color.bamboo.text : theme.color.text};
   white-space: nowrap;
   cursor: pointer;
 `;

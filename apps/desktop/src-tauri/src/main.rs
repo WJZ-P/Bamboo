@@ -8,30 +8,26 @@
 
 mod commands;
 mod controller;
+mod host;
 mod log_bridge;
 mod metrics;
 mod plugins;
 mod settings;
 
-use std::{path::Path, sync::Arc};
-
-use mc_bamboo_server::{
-    config_files::read,
-    logging::{self, LogGuard, LogSetup},
-};
+use mc_bamboo_server::logging::LogGuard;
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, RunEvent};
-use tracing_subscriber::{EnvFilter, prelude::*};
 
 use crate::{
     controller::ServerController,
-    log_bridge::{LogHub, LogLayer},
+    log_bridge::{LogHub, setup_logging},
     metrics::MetricsHub,
 };
 
 fn main() {
     let logs = Arc::new(LogHub::default());
     let context = tauri::generate_context!();
-    let early_guard = settings::early_server_directory(context.config(), dirs::data_dir())
+    let early_guard = host::early_server_directory(context.config(), dirs::data_dir())
         .map(|directory| setup_logging(&directory, &logs));
     tauri::Builder::default()
         .manage(ServerController::default())
@@ -71,29 +67,6 @@ fn main() {
         .run(flush_logs_on_exit);
 }
 
-/// 装好三层订阅者：控制台、logs/latest.log、送到界面的 LogLayer；界面那一层和控制台
-/// 同一份级别，文件可以单独设。和命令行版共用 `mc-bamboo-server::logging`。
-///
-/// Install the three layers: console, logs/latest.log, and the LogLayer feeding
-/// the UI. The UI layer shares the console level; the file may have its own.
-/// Everything comes from `mc-bamboo-server::logging`, shared with the CLI.
-fn setup_logging(directory: &Path, hub: &Arc<LogHub>) -> LogGuard {
-    let files = read(directory).unwrap_or_default();
-    let LogSetup {
-        console_writer,
-        file_writer,
-        console_directive,
-        file_directive,
-        guard,
-    } = logging::setup(directory, &files.bamboo);
-    tracing_subscriber::registry()
-        .with(logging::console_layer(console_writer, &console_directive))
-        .with(logging::file_layer(file_writer, &file_directive))
-        .with(LogLayer::new(Arc::clone(hub)).with_filter(EnvFilter::new(&console_directive)))
-        .init();
-    guard
-}
-
 /// 应用退出前把还排着队的日志行刷到磁盘：Tauri 退出时走 `std::process::exit`，不跑析构。
 ///
 /// Flush queued log lines before the app exits: Tauri exits through
@@ -128,7 +101,7 @@ mod tests {
             identifier: "sample".to_owned(),
             ..Default::default()
         };
-        let directory = settings::early_server_directory(&config, Some(root.clone())).unwrap();
+        let directory = host::early_server_directory(&config, Some(root.clone())).unwrap();
         assert_eq!(directory, root.join("sample/server"));
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(

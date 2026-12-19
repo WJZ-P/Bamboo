@@ -186,8 +186,8 @@ const ToastCard = styled.div<{ $leaving?: boolean; $kind: Toast["kind"] }>`
   width: 340px;
   padding: 10px 12px;
   border: 2px solid ${({ theme }) => theme.color.ink};
-  background-color: #1c1c22;
-  background-image: var(--tex-deepslate);
+  background-color: ${({theme})=>theme.light ? theme.color.screenSolid : "#1c1c22"};
+  background-image: ${({theme})=>theme.light ? "none" : "var(--tex-deepslate)"};
   background-size: 32px 32px;
   box-shadow:
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.16),
@@ -212,7 +212,7 @@ const ToastText = styled.div`
 
 const ToastTitle = styled.div<{ $kind: Toast["kind"] }>`
   ${truncate}
-  color: ${({ $kind }) => TOAST_TITLE[$kind]};
+  color: ${({theme,$kind})=>theme.light ? ($kind === "error" ? theme.color.red : theme.color.green) : TOAST_TITLE[$kind]};
   line-height: 24px;
   ${textShadow()}
 `;

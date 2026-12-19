@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
+import { isPanel } from "../api/panel";
 import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
 import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
 import { averageAsync, averageCallback, formatNanos, isTroubled, SKIP_REASONS, STATE_LABELS, stateSummary } from "../lib/plugins";
@@ -432,9 +433,9 @@ export function PluginsPage() {
         {phase === "stopped" && !error && (
           <Button type="button" $size="small" disabled={!view} onClick={refresh}>重新扫描</Button>
         )}
-        <Button type="button" $size="small" onClick={() => void openDirectory()} title={view?.directory}>
+        {!isPanel && <Button type="button" $size="small" onClick={() => void openDirectory()} title={view?.directory}>
           打开插件目录
-        </Button>
+        </Button>}
         {canRestart && (
           <Button type="button" $size="small" $variant="bamboo" disabled={restarting} onClick={() => setConfirming(true)}>
             {restarting ? "正在重启…" : "开发重启"}
@@ -443,7 +444,7 @@ export function PluginsPage() {
       </PanelHeader>
       <Tools>
         <Scan title={view?.directory}>插件目录：{view?.directory ?? "—"}</Scan>
-        {phase === "stopped" ? (
+        {isPanel ? null : phase === "stopped" ? (
           <>
             <Button type="button" $size="small" disabled={choosing} onClick={() => void changeDirectory(false)}>
               选择目录

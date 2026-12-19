@@ -7,24 +7,40 @@ license.workspace = true
 repository.workspace = true
 description = "Desktop control panel of the Bamboo Minecraft server."
 publish = false
+default-run = "bamboo-desktop"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:dirs"]
+panel = ["dep:axum", "dep:include_dir", "dep:subtle", "dep:tokio-stream"]
 
 [[bin]]
 name = "bamboo-desktop"
 path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "bamboo-panel"
+path = "src/panel.rs"
+required-features = ["panel"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true }
 
 [dependencies]
-dirs = "7"
+dirs = { version = "7", optional = true }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio", "json"] }
+include_dir = { version = "0.7", optional = true }
+subtle = { version = "2", optional = true }
+tokio-stream = { version = "0.1", optional = true, features = ["sync"] }
 mc-bamboo-game.workspace = true
 mc-bamboo-server.workspace = true
-rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.15", default-features = false, features = ["gtk3"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 # 只要 CPU 和内存，关掉磁盘、网络、显卡等默认功能。
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", optional = true }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

@@ -58,7 +58,7 @@ export const Button = styled.button<ButtonProps>`
   box-shadow:
     inset 2px 2px 0 0 rgba(255, 255, 255, 0.34),
     inset -2px -4px 0 0 rgba(0, 0, 0, 0.42);
-  color: ${({ theme }) => theme.color.text};
+  color: ${({ theme, $variant = "stone" }) => theme.color[$variant].text};
   line-height: 1;
   text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.6);
   white-space: nowrap;

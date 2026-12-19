@@ -9,6 +9,7 @@
  * multiples of 2 and tiles and icons scale by whole numbers.
  */
 export const theme = {
+  light: false,
   unit: 2,
   color: {
     ink: "#000000",
@@ -106,6 +107,46 @@ export const theme = {
     titleBar: 40,
     hotbar: 92,
   },
-} as const;
+};
 
 export type ThemeType = typeof theme;
+
+export const lightTheme: ThemeType = {
+  ...theme,
+  light: true,
+  color: {
+    ...theme.color,
+    ink: "#42463a",
+    void: "#e0e6d8",
+    text: "#232720",
+    textDim: "#374437",
+    textFaint: "#485747",
+    textShadow: "transparent",
+    screen: "rgba(243,245,230,.96)",
+    screenSolid: "#f5f6eb",
+    screenLight: "#ffffff",
+    screenShade: "#9ea78e",
+    well: "rgba(216,225,204,.9)",
+    wellSolid: "#e4ebda",
+    rule: "rgba(45,65,31,.23)",
+    hover: "rgba(65,106,42,.15)",
+    field: "#ffffff",
+    fieldBorder: "#717965",
+    green: "#276919",
+    greenDeep: "#367823",
+    red: "#aa251a",
+    gold: "#855006",
+    diamond: "#006677",
+    violet: "#63368c",
+    offline: "#596254",
+  },
+  chart: {
+    grid: "#c0c9b9",
+    cpu: "#306f1a",
+    cpuFill: "#94c77c",
+    system: "#9d5603",
+    memory: "#046375",
+    memoryFill: "#99cfd0",
+  },
+  log: { ERROR: "#ab251c", WARN: "#914a00", INFO: "#256421", DEBUG: "#006171", TRACE: "#525553" },
+};

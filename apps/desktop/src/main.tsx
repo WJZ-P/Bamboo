@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { PanelLogin } from "./PanelLogin";
+import { isPanel } from "./api/panel";
 import { App } from "./App";
 import { startLogStream } from "./state/logStore";
 import { startMetricsStream } from "./state/metricsStore";
@@ -17,16 +19,23 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 }
 
 installTextures();
-void startLogStream();
-void startMetricsStream();
 
 const root = document.getElementById("root");
 if (!root) {
   throw new Error("index.html 里缺少 #root 节点");
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const view = createRoot(root);
+function start() {
+  void startLogStream();
+  void startMetricsStream();
+  view.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}
+if (isPanel) {
+  window.addEventListener("panel-disconnected", () => view.render(<PanelLogin lost start={start} />));
+  view.render(<PanelLogin start={start} />);
+} else start();

@@ -1,0 +1,33 @@
+name: Headless panel
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/desktop/**"
+      - "crates/mc-bamboo-server/**"
+      - ".github/workflows/panel.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build console
+        working-directory: apps/desktop
+        run: |
+          npx --yes pnpm@12.23.0 install --frozen-lockfile --ignore-scripts
+          npm run build
+      - name: Build and exercise the panel without a display
+        run: |
+          cargo build --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
+          cargo test --locked -p mc-bamboo-desktop --bin bamboo-panel --no-default-features --features panel
+          node --test apps/desktop/scripts/test-panel.mjs

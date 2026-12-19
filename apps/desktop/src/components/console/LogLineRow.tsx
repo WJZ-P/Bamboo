@@ -28,7 +28,7 @@ const Message = styled.span<{ $level: LogLevel }>`
   min-width: 0;
   overflow: hidden;
   color: ${({ theme, $level }) =>
-    $level === "ERROR" ? "#ffb4ae" : $level === "WARN" ? "#ffe0a3" : theme.color.text};
+    theme.light ? theme.color.text : $level === "ERROR" ? "#ffb4ae" : $level === "WARN" ? "#ffe0a3" : theme.color.text};
   text-overflow: ellipsis;
 `;
 

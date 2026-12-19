@@ -1,0 +1,293 @@
+//! Headless control panel. Only the static UI is public. Keep game data outside the UI bundle.
+mod controller;
+mod log_bridge;
+mod metrics;
+mod plugins;
+mod settings;
+
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use include_dir::{Dir, include_dir};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf, sync::Arc};
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, broadcast, watch};
+use tokio_stream::{StreamExt, wrappers::BroadcastStream};
+
+use controller::ServerController;
+use log_bridge::LogHub;
+use metrics::MetricsHub;
+use settings::ServerSettings;
+
+static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
+
+mod host {
+    use super::*;
+    pub use tokio::spawn;
+    #[derive(Clone)]
+    pub struct AppHandle {
+        pub root: PathBuf,
+        pub events: broadcast::Sender<Bytes>,
+    }
+    pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
+        Ok(app.root.clone())
+    }
+    pub fn old_settings_path(_: &AppHandle) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
+    pub fn emit(
+        app: &AppHandle,
+        name: &str,
+        value: impl serde::Serialize,
+    ) -> Result<(), serde_json::Error> {
+        if app.events.receiver_count() > 0 {
+            let mut line = serde_json::to_vec(&(name, value))?;
+            line.push(b'\n');
+            let _ = app.events.send(line.into());
+        }
+        Ok(())
+    }
+}
+
+struct Panel {
+    host: host::AppHandle,
+    server: ServerController,
+    logs: Arc<LogHub>,
+    metrics: Arc<MetricsHub>,
+    token: String,
+    // Keep state-changing calls ordered across tabs, including during a graceful shutdown.
+    action: Mutex<()>,
+    closing: watch::Sender<bool>,
+}
+
+fn authorized(headers: &HeaderMap, token: &str) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|s| s.to_str().ok()) else {
+        return false;
+    };
+    let name = host.split(':').next().unwrap_or_default();
+    if !matches!(name, "127.0.0.1" | "localhost") {
+        return false;
+    }
+    if let Some(origin) = headers.get(header::ORIGIN)
+        && origin.as_bytes() != format!("http://{host}").as_bytes()
+    {
+        return false;
+    }
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|s| s.as_bytes().strip_prefix(b"Bearer "))
+        .is_some_and(|s| bool::from(s.ct_eq(token.as_bytes())))
+}
+
+async fn guard_api(State(panel): State<Arc<Panel>>, req: Request, next: Next) -> Response {
+    if !authorized(req.headers(), &panel.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+}
+
+async fn assets(req: Request) -> Response {
+    let name = req.uri().path().trim_start_matches('/');
+    let name = if name.is_empty() { "index.html" } else { name };
+    let mime = match name {
+        "index.html" => "text/html; charset=utf-8",
+        p if p.starts_with("assets/") && p.ends_with(".js") => "text/javascript",
+        p if p.starts_with("assets/") && p.ends_with(".woff2") => "font/woff2",
+        p if p.starts_with("assets/") && p.ends_with(".png") => "image/png",
+        p if p.starts_with("assets/") && p.ends_with(".css") => "text/css",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let Some(file) = UI.get_file(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let policy = concat!(
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; ",
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+    let headers = [
+        (header::CONTENT_TYPE, mime),
+        (header::CACHE_CONTROL, "no-cache"),
+        (header::CONTENT_SECURITY_POLICY, policy),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, file.contents()).into_response()
+}
+
+// A slow client reconnects and fetches a fresh snapshot instead of buffering unbounded logs.
+async fn events(State(panel): State<Arc<Panel>>) -> Response {
+    let closing = panel.closing.subscribe();
+    let events = panel.host.events.subscribe();
+    if *closing.borrow() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let stream = BroadcastStream::new(events)
+        .take_while(move |line| !*closing.borrow() && line.is_ok())
+        .map(|line| Ok::<_, std::convert::Infallible>(line.unwrap()));
+    (
+        [(header::CONTENT_TYPE, "application/x-ndjson")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "method", content = "args")]
+enum Command {
+    GetSnapshot,
+    RecentLogs,
+    RecentMetrics,
+    ListPlugins,
+    LoadSettings,
+    DefaultSettings,
+    StartServer { settings: Box<ServerSettings> },
+    StopServer,
+    SendCommand { command: String },
+    SaveSettings { settings: Box<ServerSettings> },
+    DevRestart,
+}
+
+async fn run(panel: Arc<Panel>, cmd: Command) -> Result<Value, String> {
+    let host = &panel.host;
+    let server = &panel.server;
+    use Command::*;
+    match cmd {
+        GetSnapshot => return Ok(json!(server.snapshot().await)),
+        RecentLogs => return Ok(json!(panel.logs.recent())),
+        RecentMetrics => return Ok(json!(panel.metrics.recent())),
+        ListPlugins => return Ok(json!(server.plugins(host).await?)),
+        DefaultSettings => return Ok(json!(settings::defaults(host)?)),
+        _ => {}
+    }
+    let _guard = panel.action.lock().await;
+    if *panel.closing.borrow() {
+        return Err("面板正在退出".into());
+    }
+    match cmd {
+        LoadSettings => return Ok(json!(settings::load(host)?)),
+        StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
+        StopServer => return Ok(json!(server.stop(host).await)),
+        SendCommand { command } => server.send_command(&command).await?,
+        SaveSettings { settings } => settings::save(host, &settings)?,
+        DevRestart => server.dev_restart().await?,
+        _ => unreachable!(),
+    }
+    Ok(Value::Null)
+}
+
+async fn rpc(State(panel): State<Arc<Panel>>, Json(cmd): Json<Command>) -> Response {
+    // A tab closing in the middle of a stop must not interrupt world saving.
+    match tokio::spawn(run(panel, cmd)).await {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn shutdown(panel: Arc<Panel>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! { _=term.recv()=>{}, _=tokio::signal::ctrl_c()=>{} }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    panel.closing.send_replace(true);
+    let _ = panel.host.events.send(Bytes::new());
+    let _guard = panel.action.lock().await;
+    panel.server.stop(&panel.host).await;
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut root = env::current_dir()?;
+    let mut port = 8765u16;
+    let mut start = false;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--server-dir" => root = PathBuf::from(args.next().ok_or("missing directory")?),
+            "--port" => port = args.next().ok_or("missing port")?.parse()?,
+            "--start" => start = true,
+            "--help" => {
+                println!(
+                    "bamboo-panel [--server-dir DIR] [--port 8765] [--start]\nSet BAMBOO_PANEL_TOKEN to at least 32 printable ASCII characters."
+                );
+                return Ok(());
+            }
+            _ => return Err(format!("unknown argument {arg}").into()),
+        }
+    }
+    let token = env::var("BAMBOO_PANEL_TOKEN").unwrap_or_default();
+    if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Set BAMBOO_PANEL_TOKEN to 32–256 printable non-space ASCII characters".into());
+    }
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    fs::create_dir_all(&root)?;
+    let root = root.canonicalize()?;
+    let logs = Arc::new(LogHub::default());
+    let guard = log_bridge::setup_logging(&root, &logs);
+    let host = host::AppHandle {
+        root,
+        events: broadcast::channel(64).0,
+    };
+    let metrics = Arc::new(MetricsHub::default());
+    log_bridge::spawn_forwarder(host.clone(), &logs);
+    metrics::spawn_sampler(host.clone(), &metrics);
+    let panel = Arc::new(Panel {
+        host,
+        server: ServerController::default(),
+        logs,
+        metrics,
+        token,
+        action: Mutex::new(()),
+        closing: watch::channel(false).0,
+    });
+    if start {
+        let config = settings::load(&panel.host)?;
+        panel.server.start(&panel.host, &config).await?;
+    }
+    let api = Router::new()
+        .route("/api", post(rpc))
+        .route("/events", post(events))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .route_layer(middleware::from_fn_with_state(panel.clone(), guard_api));
+    let app = api.fallback(assets).with_state(panel.clone());
+    println!("Bamboo panel http://{}/", listener.local_addr()?);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown(panel))
+        .await?;
+    guard.flush();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn panel_checks_host_origin_and_bearer() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "localhost:8765".parse().unwrap());
+        assert!(!authorized(&h, "test"));
+        h.insert(header::AUTHORIZATION, "Bearer test".parse().unwrap());
+        assert!(authorized(&h, "test"));
+        assert!(!authorized(&h, "other"));
+        h.insert(header::ORIGIN, "http://other.test".parse().unwrap());
+        assert!(!authorized(&h, "test"));
+        h.remove(header::ORIGIN);
+        h.insert(header::HOST, "other.test:8765".parse().unwrap());
+        assert!(!authorized(&h, "test"));
+    }
+}

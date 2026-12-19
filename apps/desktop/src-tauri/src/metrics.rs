@@ -10,9 +10,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use crate::host::{AppHandle, emit};
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-use tauri::{AppHandle, Emitter};
 
 const METRICS_EVENT: &str = "bamboo://metrics";
 /// 采样间隔，和任务管理器默认的更新速度一样。
@@ -123,7 +123,7 @@ pub fn spawn_sampler(app: AppHandle, hub: &Arc<MetricsHub>) {
                 let sample = sampler.sample();
                 hub.push(sample.clone());
                 // 这里出错也不写日志：每秒一次，界面关着时会刷满日志。
-                let _ = app.emit(METRICS_EVENT, sample);
+                let _ = emit(&app, METRICS_EVENT, sample);
             }
         });
     if let Err(error) = spawned {
