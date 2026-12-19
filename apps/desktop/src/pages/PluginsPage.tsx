@@ -7,6 +7,9 @@ import { Glyph } from "../art/Pix";
 import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
 import { copyText } from "../lib/format";
 import {
+  MAX_POLL_GAP_MS, PLUGIN_POLL_MS, pluginActivity, type ActivityDelta, type PluginActivity, type PluginPoll,
+} from "../lib/pluginActivity";
+import {
   averageAsync, averageCallback, commandText, FILTER_LABELS, formatNanos, isTroubled,
   type PluginFilter, pluginResults, SKIP_REASONS, STATE_LABELS, stateSummary,
 } from "../lib/plugins";
@@ -14,8 +17,6 @@ import { useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, selection, textShadow, truncate, wellSurface } from "../theme/mixins";
 
-/** 运行时每隔这么久重读一次，回调耗时和禁用状态跟着变。 */
-const REFRESH_MS = 2000;
 const LIVE_FILTERS: PluginFilter[] = ["all", "enabled", "disabled", "skipped", "troubled"];
 const SCAN_FILTERS: PluginFilter[] = ["all", "ready", "skipped"];
 
@@ -276,7 +277,21 @@ const Faint = styled.span`
   color: ${({ theme }) => theme.color.textFaint};
 `;
 
+const Activity = styled.details`
+  font-size: 14px;
+  line-height: 21px;
+  summary {
+    cursor: pointer;
+    color: ${({ theme }) => theme.color.green};
+    padding: 5px 0;
+    ${focusRing}
+  }
+  summary span, p { color: ${({ theme }) => theme.color.textDim}; }
+  p { margin-top: 6px; }
+`;
+
 const Timing = styled.table`
+  margin: 6px 0;
   width: 100%;
   border-spacing: 0;
   text-align: right;
@@ -351,7 +366,65 @@ function TagList({ label, items, copy = false }: { label: string; items: string[
   );
 }
 
-function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolean }) {
+function RecentRow({ label, delta, seconds }: { label: string; delta: ActivityDelta; seconds: number }) {
+  return (
+    <tr>
+      <th scope="row">{label}</th>
+      <td>{delta.calls}</td>
+      <td>{(delta.calls / seconds).toFixed(1)}</td>
+      <td>{delta.estimatedNanos === null ? "—" : formatNanos(delta.estimatedNanos)}</td>
+    </tr>
+  );
+}
+
+function ActivityDetails({ plugin, recent }: { plugin: PluginView; recent?: PluginActivity }) {
+  const disabled = plugin.state === "disabled";
+  const period = recent ? `${recent.seconds.toFixed(1)} 秒` : "";
+  const summary = !recent ? "等待下一次读取"
+    : recent.callbacks.calls + recent.background.calls === 0 ? `${period}内无新增调用`
+    : `${period}内回调 ${recent.callbacks.calls} 次，后台 ${recent.background.calls} 次`;
+  return (
+    <Activity>
+      <summary>{disabled ? "查看累计活动" : <>最近活动 <span>· {summary}</span></>}</summary>
+      {recent && (
+        <Timing aria-label="最近活动">
+          <thead>
+            <tr><th>近 {period}</th><th>新增次数</th><th>次/秒</th><th>耗时（估）</th></tr>
+          </thead>
+          <tbody>
+            <RecentRow label="同步回调" delta={recent.callbacks} seconds={recent.seconds} />
+            <RecentRow label="后台任务" delta={recent.background} seconds={recent.seconds} />
+          </tbody>
+        </Timing>
+      )}
+      <Timing aria-label="本次装载累计活动">
+        <thead>
+          <tr><th>装载至今</th><th>总次数</th><th>总耗时（估）</th><th>平均（估）</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">同步回调</th>
+            <td>{plugin.callbackCalls}</td>
+            <td>{plugin.callbackNanos > 0 ? formatNanos(plugin.callbackNanos) : "—"}</td>
+            <td>{plugin.callbackNanos > 0 ? averageCallback(plugin) : "—"}</td>
+          </tr>
+          <tr>
+            <th scope="row">后台任务</th>
+            <td>{plugin.asyncCalls}</td>
+            <td>{plugin.asyncNanos > 0 ? formatNanos(plugin.asyncNanos) : "—"}</td>
+            <td>{plugin.asyncNanos > 0 ? averageAsync(plugin) : "—"}</td>
+          </tr>
+        </tbody>
+      </Timing>
+      <p>
+        {!disabled && "最近活动取相邻两次读取的差值。"}
+        每类调用每 32 次抽一次计时，耗时为估算值。“—”表示没有对应的计时。后台任务单独统计，耗时不代表服务器掉刻。
+      </p>
+    </Activity>
+  );
+}
+
+function PluginDetail({ plugin, running, recent }: { plugin: PluginView; running: boolean; recent?: PluginActivity }) {
   const problemTone = plugin.state === "disabled" ? "red" : "gold";
   const loaded = plugin.state === "enabled" || plugin.state === "disabled";
   return (
@@ -370,6 +443,7 @@ function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolea
           {plugin.detail && <ProblemDetail>{plugin.detail}</ProblemDetail>}
         </Problem>
       )}
+      {running && loaded && <ActivityDetails plugin={plugin} recent={recent} />}
       {plugin.description && <p>{plugin.description}</p>}
       <Fields>
         <dt>ID</dt><dd><CopyTag label="插件 ID" value={plugin.id} /></dd>
@@ -392,29 +466,6 @@ function PluginDetail({ plugin, running }: { plugin: PluginView; running: boolea
         )}
       </Fields>
       <Faint>{running ? "修改插件后需重启服务器。" : "当前仅扫描清单。启动后可查看已注册的命令、权限节点和消息通道。"}</Faint>
-      {loaded && (
-        <Timing title="次数为实测值，耗时按每 32 次抽样一次估算">
-          <thead>
-            <tr><th>性能采样</th><th>次数</th><th>总耗时（估算）</th><th>平均耗时（估算）</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>回调</td>
-              <td>{plugin.callbackCalls}</td>
-              <td>{formatNanos(plugin.callbackNanos)}</td>
-              <td>{averageCallback(plugin)}</td>
-            </tr>
-            {plugin.asyncCalls > 0 && (
-              <tr>
-                <td>异步任务</td>
-                <td>{plugin.asyncCalls}</td>
-                <td>{formatNanos(plugin.asyncNanos)}</td>
-                <td>{averageAsync(plugin)}</td>
-              </tr>
-            )}
-          </tbody>
-        </Timing>
-      )}
     </Detail>
   );
 }
@@ -424,7 +475,9 @@ const pluginKey = (plugin: PluginView) => plugin.source.path;
 export function PluginsPage() {
   const { snapshot, phase } = useServer();
   const running = snapshot?.running ?? false;
+  const startedAtMs = phase === "running" ? snapshot?.startedAtMs ?? null : null;
   const [view, setView] = useState<PluginsView | null>(null);
+  const [recent, setRecent] = useState<Map<string, PluginActivity> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -443,17 +496,38 @@ export function PluginsPage() {
   };
 
   useEffect(() => {
+    setRecent(null);
+    if (restarting) return;
     let disposed = false;
     let poll = 0;
+    let stale = 0;
+    let previous: PluginPoll | null = null;
+    const clearWindow = () => {
+      previous = null;
+      setRecent(null);
+    };
     const load = async () => {
+      const requestedAt = performance.now();
       try {
         const result = await listPlugins();
         if (disposed) return;
+        window.clearTimeout(stale);
+        const next = { startedAtMs, receivedAt: performance.now(), view: result };
+        if (result.running && startedAtMs !== null && next.receivedAt - requestedAt < MAX_POLL_GAP_MS) {
+          setRecent(pluginActivity(previous, next));
+          previous = next;
+          // A hanging request or a suspended tab must not leave a stale rate on screen.
+          stale = window.setTimeout(clearWindow, MAX_POLL_GAP_MS);
+        } else {
+          clearWindow();
+        }
         setView(result);
         setError(null);
-        if (running) poll = window.setTimeout(load, REFRESH_MS);
+        if (running) poll = window.setTimeout(load, PLUGIN_POLL_MS);
       } catch (reason) {
         if (!disposed) {
+          window.clearTimeout(stale);
+          clearWindow();
           setError(errorText(reason));
           setConfirming(false);
         }
@@ -465,8 +539,9 @@ export function PluginsPage() {
     return () => {
       disposed = true;
       window.clearTimeout(poll);
+      window.clearTimeout(stale);
     };
-  }, [attempt, running]);
+  }, [attempt, running, startedAtMs, restarting]);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
@@ -625,7 +700,7 @@ export function PluginsPage() {
                   );
                 })}
               </List>
-              <PluginDetail key={pluginKey(current)} plugin={current} running={view.running} />
+              <PluginDetail key={pluginKey(current)} plugin={current} running={view.running} recent={recent?.get(pluginKey(current))} />
             </Columns>
           ) : (
             <StateMessage icon="plugin" title="没有匹配的插件">
