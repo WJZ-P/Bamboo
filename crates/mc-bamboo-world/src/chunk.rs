@@ -1098,7 +1098,10 @@ impl Chunk {
         }
         // 官方 `LevelChunk.setBlockState`：区块段先写，再用新状态更新每一张高度图。
         let min_y = self.height.min_y();
-        for (kind, heightmap) in HeightmapKind::ALL.into_iter().zip(&mut self.heightmaps) {
+        for (kind, heightmap) in HeightmapKind::ALL
+            .into_iter()
+            .zip(self.heightmaps.iter_mut())
+        {
             heightmap.update(kind, &self.sections, min_y, x, y, z, state);
         }
 

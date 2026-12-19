@@ -23,7 +23,20 @@ const DEFAULT_HOST: &str = "0.0.0.0";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let (directory, address_override) = parse_args(std::env::args_os().skip(1))?;
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!(
+            "Bamboo · Minecraft Java {GAME_VERSION}\n\
+             Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
+             DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
+             Type stop to save and exit. For browser controls, run bamboo-panel instead."
+        );
+        return Ok(());
+    }
+    let (directory, address_override) = parse_args(args)?;
     // 先只读看一眼日志级别，把订阅者装起来；随后 load_or_create 再读一次并写回，
     // 那一次的配置告警这时能被日志收下。
     // Peek at the log config read-only to install the subscriber; load_or_create
@@ -120,6 +133,24 @@ fn parse_args(
 }
 
 async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = ctrl_c() => {}
+                }
+                return;
+            }
+            Err(error) => warn!(%error, "cannot listen for SIGTERM"),
+        }
+    }
+    ctrl_c().await;
+}
+
+async fn ctrl_c() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         warn!(%error, "cannot listen for Ctrl+C");
         future::pending::<()>().await;

@@ -1824,13 +1824,13 @@ impl Profiler {
     /// before a report under the hybrid drive, and a merge folds the absorbed
     /// island's into the absorber's.
     pub(crate) fn merge(&mut self, other: &Self) {
-        for (histogram, source) in self.phases.iter_mut().zip(&other.phases) {
+        for (histogram, source) in self.phases.iter_mut().zip(other.phases.iter()) {
             histogram.merge(source);
         }
-        for (histogram, source) in self.metrics.iter_mut().zip(&other.metrics) {
+        for (histogram, source) in self.metrics.iter_mut().zip(other.metrics.iter()) {
             histogram.merge(source);
         }
-        for (histogram, source) in self.sub_phases.iter_mut().zip(&other.sub_phases) {
+        for (histogram, source) in self.sub_phases.iter_mut().zip(other.sub_phases.iter()) {
             histogram.merge(source);
         }
         let other_timing = other.chunk_timing.borrow();
@@ -1864,13 +1864,13 @@ impl Profiler {
 
     /// 打印之后清零，只清样本，不动环境变量和报告时刻。
     pub(crate) fn reset_samples(&mut self) {
-        for histogram in &mut self.phases {
+        for histogram in self.phases.iter_mut() {
             histogram.reset();
         }
-        for histogram in &mut self.metrics {
+        for histogram in self.metrics.iter_mut() {
             histogram.reset();
         }
-        for histogram in &mut self.sub_phases {
+        for histogram in self.sub_phases.iter_mut() {
             histogram.reset();
         }
         self.sub_totals = [0; SubPhase::ALL.len()];
