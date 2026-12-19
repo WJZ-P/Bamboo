@@ -20,6 +20,7 @@ import {
   sendCommand,
   type ServerSettings,
   type ServerSnapshot,
+  type SettingsResult,
   startServer,
   stopServer,
 } from "../api/bamboo";
@@ -42,7 +43,8 @@ interface ServerContextValue {
   forceStop: () => Promise<void>;
   /** 向服务器控制台发一行命令，成功返回 true；失败会弹提示。 */
   runCommand: (command: string) => Promise<boolean>;
-  updateSettings: (settings: ServerSettings) => Promise<void>;
+  updateSettings: (settings: ServerSettings) => Promise<SettingsResult>;
+  adoptSettings: (settings: ServerSettings) => void;
 }
 
 const ServerContext = createContext<ServerContextValue | null>(null);
@@ -195,9 +197,11 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateSettings = useCallback(async (next: ServerSettings) => {
-    await saveSettings(next);
-    setSettings(next);
-  }, []);
+    if (!settings) throw new Error("请先读取服务器设置。");
+    const result = await saveSettings(next, settings);
+    if (result.saved) setSettings(result.settings);
+    return result;
+  }, [settings]);
 
   const running = snapshot?.running ?? false;
   const phase: ServerPhase =
@@ -216,6 +220,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       forceStop,
       runCommand,
       updateSettings,
+      adoptSettings: setSettings,
     }),
     [snapshot, settings, defaults, phase, loadError, retry, start, stop, forceStop, runCommand, updateSettings],
   );

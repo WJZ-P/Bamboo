@@ -1,7 +1,9 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import styled, { keyframes } from "styled-components";
 
-import type { ServerSettings } from "../api/bamboo";
+import { loadSettings, type ServerSettings } from "../api/bamboo";
+import { ReviewChanges } from "../components/settings/ReviewChanges";
+import { compareSettings } from "../settings/merge";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import {
   Button,
@@ -221,6 +223,7 @@ const GroupHeader = styled.header`
   display: flex;
   align-items: center;
   gap: var(--gap);
+  > button { margin-left: auto; }
 `;
 
 const GroupTitle = styled.h2`
@@ -423,8 +426,10 @@ const stacked = (field: SettingField) =>
   (field.control === "text" && (field.wide === true || field.multiline === true));
 
 export function SettingsPage() {
-  const { settings, defaults, snapshot, updateSettings } = useServer();
-  const { draft, editing, setValue, setNumberText, replace, patch, settle } = useSettingsDraft();
+  const { settings, defaults, snapshot, updateSettings, adoptSettings } = useServer();
+  const { draft, editing, setValue, setNumberText, replace, patch } = useSettingsDraft();
+  const [incoming, setIncoming] = useState<ServerSettings | null>(null);
+  const [checking, setChecking] = useState(false);
   const [group, setGroup] = useState<GroupId>("basic");
   const [search, setSearch] = useState("");
   const [revealSecret, setRevealSecret] = useState(false);
@@ -487,15 +492,40 @@ export function SettingsPage() {
     setMessage("已放弃修改");
   };
 
+  const reload = async () => {
+    setChecking(true);
+    try {
+      const latest = await loadSettings();
+      if (!compareSettings(settings, draft, latest).changed.length) {
+        toastStore.push({ kind: "success", title: "设置已经是最新的了", body: "保留当前草稿。", icon: "gear" });
+      } else if (changed) {
+        setIncoming(latest);
+      } else {
+        adoptSettings(latest);
+        replace(latest);
+        setMessage("已读取最新设置");
+      }
+    } catch (reason) {
+      toastStore.push({ kind: "error", title: "读取失败", body: String(reason), icon: "warning" });
+    } finally {
+      setChecking(false);
+    }
+  };
+  const reloadButton = <Button type="button" $size="small" onClick={() => void reload()}>重新读取</Button>;
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || !changed || errors.size > 0) {
+    if (saving || checking || !changed || errors.size > 0) {
       return;
     }
     setSaving(true);
     try {
-      await updateSettings(draft);
-      settle();
+      const result = await updateSettings(draft);
+      if (!result.saved) {
+        setIncoming(result.settings);
+        return;
+      }
+      replace(result.settings);
       setMessage(`已保存 · ${dirtyKeys.has("logLevel") ? "重启应用后生效" : "下次启动服务器时生效"}`);
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
@@ -699,7 +729,7 @@ export function SettingsPage() {
 
   return (
     <Form onSubmit={(event) => void handleSubmit(event)}>
-      <Columns inert={saving}>
+      <Columns inert={saving || checking}>
         <Catalog as="nav" aria-label="设置分类">
           <SearchSlot>
             <SearchBox value={search} label="搜索设置" placeholder="搜索设置项" onChange={setSearch} />
@@ -757,6 +787,7 @@ export function SettingsPage() {
                 <GroupHeader>
                   <GroupTitle title={search.trim()}>搜索「{search.trim()}」</GroupTitle>
                   <GroupSection>{results.length} 项</GroupSection>
+                  {reloadButton}
                 </GroupHeader>
                 <Rule />
                 {results.length === 0 ? (
@@ -777,6 +808,7 @@ export function SettingsPage() {
                 <GroupHeader>
                   <Item name={GROUP_ICONS[activeGroup.id]} />
                   <GroupTitle>{activeGroup.title}</GroupTitle>
+                  {reloadButton}
                 </GroupHeader>
                 {activeGroup.id !== "basic" && <Lead>{activeGroup.hint}</Lead>}
                 <Rule />
@@ -787,7 +819,7 @@ export function SettingsPage() {
         </Sheet>
       </Columns>
 
-      <SaveBar as="div">
+      <SaveBar as="div" inert={checking}>
         <SaveStatus $tone={tone} role="status">
           {tone === "dirty" && <DirtyDot />}
           {tone === "done" && <Glyph name="check" />}
@@ -818,7 +850,20 @@ export function SettingsPage() {
           保存设置
         </Button>
       </SaveBar>
-
+      {incoming && (
+        <ReviewChanges
+          base={settings}
+          mine={draft}
+          current={incoming}
+          cancel={() => setIncoming(null)}
+          apply={values => {
+            adoptSettings(incoming);
+            patch(values);
+            setIncoming(null);
+            setMessage("已同步服务器设置");
+          }}
+        />
+      )}
     </Form>
   );
 }

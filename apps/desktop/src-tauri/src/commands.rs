@@ -118,8 +118,12 @@ pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, settings: ServerSettings) -> Result<(), String> {
-    settings::save(&app, &settings)
+pub fn save_settings(
+    app: AppHandle,
+    settings: ServerSettings,
+    expected: ServerSettings,
+) -> Result<settings::SaveResult, String> {
+    settings::save(&app, &settings, &expected)
 }
 
 /// 出厂设置。界面用它显示每一项的默认值，也用来恢复默认。

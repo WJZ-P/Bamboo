@@ -127,13 +127,6 @@ impl ServerController {
         // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
         settings.validate()?;
 
-        let target = format!("{}:{}", settings.host.trim(), settings.port);
-        let listener = TcpListener::bind(&target)
-            .await
-            .map_err(|error| format!("无法监听 {target}：{error}"))?;
-        let address = listener
-            .local_addr()
-            .map_err(|error| format!("读取监听地址失败：{error}"))?;
         // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
         let directory = crate::settings::server_directory(app)?;
         // 以服务器目录里的两份文件为底：界面上没有的官方项（难度、默认游戏模式、出生点
@@ -144,6 +137,16 @@ impl ServerController {
         // rules; the UI values go on top.
         let files = mc_bamboo_server::config_files::read(&directory)
             .map_err(|error| format!("读取配置文件失败：{error}"))?;
+        if &ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
+            return Err("服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。".into());
+        }
+        let target = format!("{}:{}", settings.host.trim(), settings.port);
+        let listener = TcpListener::bind(&target)
+            .await
+            .map_err(|error| format!("无法监听 {target}：{error}"))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| format!("读取监听地址失败：{error}"))?;
         let plugins = crate::plugins::directory(&directory)?;
         let mut config = settings.to_server_config(&files, &directory);
         config.plugins_directory = Some(plugins.clone());

@@ -210,8 +210,13 @@ export const devRestart = () => invoke<void>("dev_restart");
 export const openPluginsDir = () => invoke<void>("open_plugins_dir");
 export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
-export const saveSettings = (settings: ServerSettings) =>
-  invoke<void>("save_settings", { settings });
+export interface SettingsResult {
+  saved: boolean;
+  settings: ServerSettings;
+}
+
+export const saveSettings = (settings: ServerSettings, expected: ServerSettings) =>
+  invoke<SettingsResult>("save_settings", { settings, expected });
 export const defaultSettings = () => invoke<ServerSettings>("default_settings");
 export const recentLogs = () => invoke<LogLine[]>("recent_logs");
 export const recentMetrics = () => invoke<MetricsSample[]>("recent_metrics");

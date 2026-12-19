@@ -424,9 +424,12 @@ function command(name: string, payload: unknown): unknown {
       return stop();
     case "load_settings":
       return { ...settings };
-    case "save_settings":
-      settings = { ...(args.settings as ServerSettings) };
-      return null;
+    case "save_settings": {
+      const expected = args.expected as ServerSettings;
+      const saved = (Object.keys(settings) as (keyof ServerSettings)[]).every(key => expected[key] === settings[key]);
+      if (saved) settings = { ...(args.settings as ServerSettings) };
+      return { saved, settings: { ...settings } };
+    }
     case "default_settings":
       return { ...DEFAULTS };
     case "send_command":

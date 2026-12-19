@@ -28,8 +28,6 @@ interface SettingsDraftValue {
   replace: (next: ServerSettings) => void;
   /** 只盖掉其中几项（一键预设），别的未保存修改留着。 */
   patch: (values: Partial<ServerSettings>) => void;
-  /** 保存成功后清掉输入框原文。 */
-  settle: () => void;
 }
 
 const SettingsDraftContext = createContext<SettingsDraftValue | null>(null);
@@ -74,16 +72,14 @@ export function SettingsDraftProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const settle = useCallback(() => setEditing({}), []);
-
   const unsaved = useMemo(
     () => (draft && settings ? FIELDS.filter((field) => draft[field.key] !== settings[field.key]).length : 0),
     [draft, settings],
   );
 
   const value = useMemo(
-    () => ({ draft, editing, unsaved, setValue, setNumberText, replace, patch, settle }),
-    [draft, editing, unsaved, setValue, setNumberText, replace, patch, settle],
+    () => ({ draft, editing, unsaved, setValue, setNumberText, replace, patch }),
+    [draft, editing, unsaved, setValue, setNumberText, replace, patch],
   );
   return <SettingsDraftContext.Provider value={value}>{children}</SettingsDraftContext.Provider>;
 }

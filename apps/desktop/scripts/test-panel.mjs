@@ -76,8 +76,18 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const preview = await rpc("list_plugins");
   assert.equal(preview.directory, plugins);
   assert.deepEqual(preview.plugins.map(p => p.id), ["panel_probe"]);
+  const expected = { ...settings };
   settings.motd = "Panel test";
-  await rpc("save_settings", { settings });
+  const saved = await rpc("save_settings", { settings, expected });
+  assert.equal(saved.saved, true);
+  const conflict = await rpc("save_settings", { settings: { ...expected, maxPlayers: 123 }, expected });
+  assert.equal(conflict.saved, false);
+  assert.deepEqual(conflict.settings, saved.settings);
+  const staleStart = await fetch(url + "api", {
+    method: "POST", headers, body: JSON.stringify({ method: "start_server", args: { settings: expected } }),
+  });
+  assert.equal(staleStart.status, 400);
+  assert.equal((await rpc("get_snapshot")).running, false);
   assert.equal((await rpc("load_settings")).motd, settings.motd);
   assert.equal((await rpc("start_server", { settings })).running, true);
   const busy = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method: "create_backup" }) });

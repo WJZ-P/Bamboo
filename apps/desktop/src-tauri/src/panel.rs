@@ -157,10 +157,17 @@ enum Command {
     CreateBackup,
     LoadSettings,
     DefaultSettings,
-    StartServer { settings: Box<ServerSettings> },
+    StartServer {
+        settings: Box<ServerSettings>,
+    },
     StopServer,
-    SendCommand { command: String },
-    SaveSettings { settings: Box<ServerSettings> },
+    SendCommand {
+        command: String,
+    },
+    SaveSettings {
+        settings: Box<ServerSettings>,
+        expected: Box<ServerSettings>,
+    },
     DevRestart,
 }
 
@@ -196,7 +203,9 @@ async fn run(panel: Arc<Panel>, cmd: Command) -> Result<Value, String> {
         StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
         StopServer => return Ok(json!(server.stop(host).await)),
         SendCommand { command } => server.send_command(&command).await?,
-        SaveSettings { settings } => settings::save(host, &settings)?,
+        SaveSettings { settings, expected } => {
+            return Ok(json!(settings::save(host, &settings, &expected)?));
+        }
         DevRestart => server.dev_restart().await?,
         _ => unreachable!(),
     }

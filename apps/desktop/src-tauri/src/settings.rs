@@ -162,7 +162,7 @@ fn default_log_level() -> String {
 /// Bamboo groups. The Bamboo group holds only the few keys a server owner
 /// understands (the ones a first start writes to `bamboo.toml`); the advanced
 /// keys are not in the UI and saving keeps whatever the file has.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ServerSettings {
     /// 服务器目录（只读展示），APP 和命令行版共用这里的两个文件。
@@ -259,7 +259,7 @@ impl Default for ServerSettings {
 
 impl ServerSettings {
     /// 从两份配置文件组装界面用的设置。`server_directory` 只是展示，不参与保存。
-    fn from_files(files: &ConfigFiles, directory: &str) -> Self {
+    pub(crate) fn from_files(files: &ConfigFiles, directory: &str) -> Self {
         let official = &files.official;
         let bamboo = &files.bamboo;
         Self {
@@ -509,12 +509,47 @@ fn import_old_settings(directory: &Path, old_path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-pub fn save(app: &AppHandle, settings: &ServerSettings) -> Result<(), String> {
+#[derive(Serialize)]
+pub struct SaveResult {
+    pub saved: bool,
+    pub settings: ServerSettings,
+}
+
+pub fn save(
+    app: &AppHandle,
+    settings: &ServerSettings,
+    expected: &ServerSettings,
+) -> Result<SaveResult, String> {
+    save_checked(&server_directory(app)?, settings, expected)
+}
+
+fn save_checked(
+    directory: &Path,
+    settings: &ServerSettings,
+    expected: &ServerSettings,
+) -> Result<SaveResult, String> {
+    // The web host also serializes mutations across tabs. Protect the native
+    // command's read-compare-write sequence from concurrent invocations too.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .map_err(|_| "上次保存设置时发生异常，请重启面板。")?;
     settings.validate()?;
-    let directory = server_directory(app)?;
-    let existing = read(&directory).map_err(|e| format!("读取已有配置失败：{e}"))?;
-    write(&directory, &settings.as_files(&existing))
-        .map_err(|error| format!("保存设置失败：{error}"))
+    let existing = read(directory).map_err(|e| format!("读取已有配置失败：{e}"))?;
+    let label = directory.display().to_string();
+    let current = ServerSettings::from_files(&existing, &label);
+    if &current != expected {
+        return Ok(SaveResult {
+            saved: false,
+            settings: current,
+        });
+    }
+    let next = settings.as_files(&existing);
+    write(directory, &next).map_err(|error| format!("保存设置失败：{error}"))?;
+    Ok(SaveResult {
+        saved: true,
+        settings: ServerSettings::from_files(&next, &label),
+    })
 }
 
 /// 出厂设置。界面用它显示每一项的默认值，也用来恢复默认。
@@ -550,6 +585,33 @@ mod tests {
         fn new() -> Self {
             Self(temp_dir())
         }
+    }
+
+    #[test]
+    fn stale_save_is_rejected_before_either_file_changes() {
+        let dir = Temp::new();
+        let original = load_or_create(&dir.0, true).unwrap();
+        let first = ServerSettings::from_files(&original, &dir.0.display().to_string());
+        let mut a = first.clone();
+        a.max_players = 48;
+        a.mob_throttle_distance = 22;
+        let saved = save_checked(&dir.0, &a, &first).unwrap();
+        assert!(saved.saved);
+        let snapshot =
+            || [PROPERTIES_FILE, BAMBOO_FILE].map(|file| fs::read(dir.0.join(file)).unwrap());
+        let bytes = snapshot();
+        let mut b = first.clone();
+        b.max_players = 200;
+        let rejected = save_checked(&dir.0, &b, &first).unwrap();
+        assert!(!rejected.saved);
+        assert_eq!(rejected.settings, saved.settings);
+        assert_eq!(snapshot(), bytes);
+        let mut merged = rejected.settings.clone();
+        merged.max_players = b.max_players;
+        let retried = save_checked(&dir.0, &merged, &rejected.settings).unwrap();
+        assert!(retried.saved);
+        assert_eq!(retried.settings.mob_throttle_distance, 22);
+        assert_eq!(retried.settings.max_players, 200);
     }
 
     impl Drop for Temp {
