@@ -1,0 +1,53 @@
+name: Plugin SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/plugin-sdk.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "plugins/wasm-host/**"
+      - "tools/mc-bamboo-plugin-example/**"
+      - "tools/plugin-template/**"
+      - "tools/package-plugin-sdk.py"
+      - "tools/check-plugin-sdk.py"
+      - "tools/plugin-sdk-smoke.rs"
+      - "tools/plugin-sdk.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sdk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Test the extracted SDK and load a native plugin built from it
+        run: |
+          python tools/check-plugin-sdk.py
+          (cd target/plugin-sdk && sha256sum -c *.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bamboo-plugin-sdk
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            target/plugin-sdk/bamboo-plugin-sdk-*.zip
+            target/plugin-sdk/bamboo-plugin-sdk-*.zip.sha256

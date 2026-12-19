@@ -1,6 +1,7 @@
 # 编写、测试和分发第一个插件
 
-从与服务端版本对应的 Bamboo 源码目录开始。本例在源码工作区里编译，模板通过本地路径依赖 SDK 和测试工具。打包脚本使用 Python 3.9 或更新版本。
+从与服务端版本对应的 Bamboo 源码目录或解压后的插件开发包开始。模板通过本地路径依赖 SDK 和测试工具。
+准备 Rust 1.96 或更新版本、对应平台的链接器和 Python 3（建议 3.11 或更新版本）。
 
 [在线接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [离线调用表](plugin-reference.md) · [事件速查](https://wjz-p.github.io/Bamboo/plugins.html)
 
@@ -25,10 +26,23 @@
 
 ### 导出源码开发包
 
-在仓库根目录执行 `python3 tools/package-plugin-sdk.py`，生成 `target/plugin-packages/bamboo-plugin-sdk-<版本>.zip`。
+可在 [Plugin SDK 工作流](https://github.com/WJZ-P/Bamboo/actions/workflows/plugin-sdk.yml) 的成功运行中下载
+`bamboo-plugin-sdk` 构件。先解开 Actions 的外层压缩包，再解开里面的 `bamboo-plugin-sdk-<版本>.zip`。
+同目录的 `.zip.sha256` 用于核对内层压缩包。
+
+也可以从 Git 检出的仓库根目录执行 `python3 tools/package-plugin-sdk.py`，生成
+`target/plugin-packages/bamboo-plugin-sdk-<版本>.zip`。有完整的本地依赖缓存时可加 `--offline`。
 解压后按包内的 `README.md` 构建。包中有两套 SDK、WIT 与 C 头文件、原生模板、WASM 宿主及示例源码，
 也包含进程内测试所需的游戏模块。构建工具和 Cargo 外部依赖需另行准备。
 这个源码包用于开发。服务器的插件目录只接收构建出的原生插件包或宿主下的组件文件。
+
+首次使用时先在解压目录根部执行 `cargo fetch --locked` 预取依赖，再运行
+`cargo test --locked --offline -p bamboo-plugin-template`。模板打包默认离线；遇到缺包提示，请先联网预取。
+复制并改名后，第一次测试新项目时不要加 `--locked`，让 Cargo 将新的本地成员写进锁文件。
+
+维护者可在 Git 仓库根目录运行 `python3 tools/check-plugin-sdk.py`（需 Python 3.11+）。
+它会导出并解压开发包，测试 SDK 和模板，再从副本构建 `my_greeter.zip`，通过进程内装载器运行
+`/my_greeter:hello Bamboo`。验证通过的源码包和校验文件在 `target/plugin-sdk/`。
 
 ## 复制模板
 
@@ -84,6 +98,24 @@ cargo test --offline -p my-greeter
 
 模拟断线时先调用 `world.leave(player)`，再用 `world.tick(2)` 处理离服事件。旧句柄立即失效，
 但之前已收到的消息仍能用 `take_output` 读取。即使用同一个名字重新加入，也要使用新返回的句柄。
+
+测试告示牌时，先让空手玩家在交互范围内右键已有的告示牌，推进一刻后再提交四行文字。用
+`SignSide::Front` 或 `SignSide::Back` 选择正反面。每行最多 384 个 UTF-16 码元。
+
+```rust
+use bamboo_plugin_test::{Click, Face, SignSide};
+
+let sign = [9, -60, 8];
+assert!(world.set_block(sign, "minecraft:oak_sign"));
+assert!(world.click_block(player, sign, Face::Up, Click::Right));
+world.tick(1);
+assert!(world.submit_sign(player, sign, SignSide::Front, ["竹林", "欢迎光临", "", ""]));
+world.tick(1);
+```
+
+`submit_sign` 返回 `true` 只表示请求已入队，不会替玩家取得编辑权。未获编辑权或已上蜡时游戏不会分发
+`SignEdit`；监听器取消提交时不会改字。可用 `take_events()` 核对事件，或像
+[Bamboo Lands 的测试](../plugins/bamboo-lands/src/tests.rs) 那样在插件回调中读取方块实体 NBT。
 
 测试世界方块事件时，`random_tick` 对一格强制跑一次随机刻（方块的和流体的），可以触发生长、蔓延、树叶消失、耕地湿度和岩浆点火；`explode` 在指定位置按给定强度引爆一次没有来源实体的方块爆炸，触发 `BlockExplode`；`power` 在一格放上或拿掉红石块，旁边的活塞在下一刻的方块事件阶段移动，触发 `PistonMove`。`set_block` 只写方块、不通知邻格，适合摆场景。示例插件的 `tests/claims.rs` 用这三个方法测试领地保护。同一个静态描述符同一时间只能属于一个世界，并行运行的测试要轮流建世界。
 

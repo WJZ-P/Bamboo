@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Export an SDK, then build and load our own starter plugin from a clean extraction.
+
+Requires Python 3.11+, Cargo and the native toolchain. --offline forbids downloads.
+"""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def extract_sdk(archive, temp):
+    with ZipFile(archive) as bundle:
+        files = bundle.namelist()
+        if len(files) != len(set(files)):
+            raise ValueError("duplicate SDK entry")
+        for name in files:
+            prefix, _, path = name.partition("/")
+            if (prefix != archive.stem or "\\" in path or ":" in path
+                    or any(part in ("", ".", "..", ".git", "target") for part in path.split("/"))
+                    or not (path in ("README.md", "LICENSE", "Cargo.toml", "Cargo.lock")
+                            or path.startswith(("crates/", "plugins/wasm-host/", "tools/plugin-template/",
+                                                "tools/mc-bamboo-plugin-example/")))):
+                raise ValueError(f"unexpected SDK entry: {name}")
+        bundle.extractall(temp)
+    sdk = temp / archive.stem
+    version = tomllib.loads((sdk / "crates/bamboo-plugin/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    for name in ("crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h", "crates/bamboo-plugin-test/src/lib.rs",
+                 "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
+                 "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{version}/plugin.wit"):
+        if not (sdk / name).is_file():
+            raise ValueError(f"missing SDK file: {name}")
+    workspace = tomllib.loads((sdk / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    for dep in workspace["dependencies"].values():
+        if isinstance(dep, dict) and "path" in dep and not (sdk / dep["path"] / "Cargo.toml").is_file():
+            raise ValueError(f"nonexistent workspace dependency: {dep['path']}")
+    print(f"Verified {len(files)} files in {archive.name}", flush=True)
+    return sdk
+
+
+def smoke_test(sdk, offline):
+    def run(*args):
+        subprocess.run(args, cwd=sdk, check=True)
+
+    if not offline:
+        host = next(line.split()[1] for line in subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+                    if line.startswith("host: "))
+        run("cargo", "fetch", "--target", host, "--locked")
+    os.environ["CARGO_NET_OFFLINE"] = "true"
+    run("cargo", "test", "--locked", "--lib", "-p", "bamboo-plugin-test", "-p", "bamboo-plugin-template")
+
+    # Follow the public guide. The new package needs one local lockfile update.
+    starter = sdk / "tools/my-greeter"
+    shutil.copytree(sdk / "tools/plugin-template", starter)
+    for name in ("Cargo.toml", "plugin.toml"):
+        path = starter / name
+        text = path.read_text(encoding="utf-8").replace("bamboo-plugin-template", "my-greeter")
+        path.write_text(text.replace("hello_plugin", "my_greeter").replace("Hello Plugin", "My Greeter"),
+                        encoding="utf-8")
+    run("cargo", "test", "--offline", "--lib", "-p", "my-greeter")
+    run(sys.executable, "tools/my-greeter/package.py", "--output-dir", "target/plugins")
+    # The only input to the native loader is the ZIP we just built in this fresh workspace.
+    tests = starter / "tests"
+    tests.mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "tools/plugin-sdk-smoke.rs", tests / "install.rs")
+    run("cargo", "test", "--locked", "--offline", "-p", "my-greeter", "--test", "install")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "target/plugin-sdk")
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    out = args.output_dir.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if args.offline:
+        os.environ["CARGO_NET_OFFLINE"] = "true"
+    os.environ.setdefault("CARGO_TARGET_DIR", str(out / "cargo"))
+    os.environ["CARGO_TARGET_DIR"] = str(Path(os.environ["CARGO_TARGET_DIR"]).resolve())
+    os.environ.setdefault("CARGO_PROFILE_TEST_DEBUG", "0")
+    with tempfile.TemporaryDirectory(dir=out) as folder:
+        temp = Path(folder)
+        archive = runpy.run_path(str(ROOT / "tools/package-plugin-sdk.py"))["package"](temp)
+        smoke_test(extract_sdk(archive, temp), args.offline)
+        with archive.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        archive.replace(out / archive.name)
+        (out / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
+        print("Verified SDK:", out / archive.name)
+
+
+if __name__ == "__main__":
+    main()

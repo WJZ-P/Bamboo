@@ -1,20 +1,29 @@
 # Bamboo 插件开发包 {{version}}
 
 这是源码包，包含 Rust 原生 SDK、C ABI 头文件、WASM 宿主与 SDK、示例和进程内测试工具。
-准备 Rust 1.96 或更新版本。从解压后的根目录执行命令，首次构建由 Cargo 获取依赖。
+准备 Rust 1.96 或更新版本、对应平台的链接器和 Python 3（建议 3.11 或更新版本）。以下命令在解压后的
+`bamboo-plugin-sdk-{{version}}` 根目录执行。开发包不包含外部 Cargo 依赖，首次使用需要联网预取。
 
 ## 原生插件
 
 ```sh
-cargo build --locked --release -p bamboo-plugin-template
-cargo test --locked -p bamboo-plugin-template
 cargo fetch --locked
+cargo test --locked --offline -p bamboo-plugin-template
 python3 tools/plugin-template/package.py
 ```
 
-示例位于 `tools/plugin-template`，注册了聊天监听器和 `/hello` 命令。
-打包脚本使用 Python 3.9 或更新版本。
-把生成的插件 ZIP 放入服务器的插件目录，重启后加载。可按平台分别打包。
+模板在 `tools/plugin-template`，注册了聊天监听器和 `/hello` 命令。打包脚本默认以
+`--locked --offline` 构建本机 release 动态库。只要预取过依赖，后两步就不需要联网。
+如果 Cargo 提示缓存缺包，先联网重跑 `cargo fetch --locked`，不要删除随包提供的锁文件。
+
+停服后把 `target/plugin-packages/hello_plugin.zip` 原样放入服务器插件目录，重新启动。
+在游戏里输入 `/hello_plugin:hello Bamboo`，应收到 `Hello, Bamboo!`。**不要把整个 SDK 压缩包当插件安装。**
+部署到另一平台时，需要按目标平台构建动态库。
+
+要改成自己的插件，按[复制模板](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)将
+`tools/plugin-template` 复制为 `tools/my-greeter`，同步修改包名、库名和清单。增加工作区成员后，
+先执行一次 `cargo test --offline -p my-greeter`，让 Cargo 把新项目记入这份开发包的锁文件，
+然后执行 `python3 tools/my-greeter/package.py`，得到 `target/plugin-packages/my_greeter.zip`。
 
 - Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
 - `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试。普通插件无需链接游戏实现。
