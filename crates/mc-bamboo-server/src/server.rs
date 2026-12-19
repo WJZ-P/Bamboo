@@ -1235,7 +1235,7 @@ impl Server {
     }
 }
 
-/// 第二次 Ctrl+C：注册一个新的监听者（第一次关服信号已经消费掉了）。
+/// 命令行版第二次 Ctrl+C：注册一个新的监听者（第一次关服信号已经消费掉了）。
 /// 注册失败就永不就绪，不会因为一次注册错误误判成「用户按了第二次」。
 /// A second Ctrl+C: register a fresh listener (the first signal was consumed).
 /// If registration fails this future never resolves, so an error is not mistaken
@@ -1243,7 +1243,7 @@ impl Server {
 #[cfg(not(test))]
 async fn second_ctrl_c() {
     if tokio::signal::ctrl_c().await.is_err() {
-        warn!("cannot listen for a second Ctrl+C; the desktop stop button can still force quit");
+        warn!("cannot listen for a second Ctrl+C; waiting for the save to finish");
         std::future::pending::<()>().await;
     }
 }
@@ -1271,13 +1271,19 @@ async fn wait_for_world_to_finish_saving(shared: &Arc<Shared>, world_stopped: &C
                 mc_bamboo_game::diagnostics::flush_log();
                 std::process::exit(1);
             }
-            _ = &mut second => {
+            // Only the CLI owns terminal signals. A first Ctrl+C sent to an
+            // embedded host while it is saving must never count as a second stop.
+            _ = &mut second, if shared.config.console_enabled => {
                 error!("a second Ctrl+C forced quit; unsaved changes will be lost");
                 mc_bamboo_game::diagnostics::flush_log();
                 std::process::exit(1);
             }
             _ = log_interval.tick() => {
-                warn!("the world is still saving; press Ctrl+C again (or stop again) to force quit");
+                if shared.config.console_enabled {
+                    warn!("the world is still saving; press Ctrl+C again to force quit");
+                } else {
+                    warn!("the world is still saving; waiting before host exit");
+                }
             }
         }
     }

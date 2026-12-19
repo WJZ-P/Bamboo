@@ -3,7 +3,10 @@
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -83,6 +86,10 @@ pub struct ServerSnapshot {
 pub struct ServerController {
     running: Arc<Mutex<Option<RunningServer>>>,
     force_handle: Mutex<Option<ServerHandle>>,
+    exiting: AtomicBool,
+    // Held until an explicit stop has finished saving, even though the
+    // running slot is already empty during the save.
+    saving: Mutex<()>,
     backup: Arc<Mutex<()>>,
     verification: Arc<Mutex<()>>,
 }
@@ -111,6 +118,9 @@ impl ServerController {
         settings: &ServerSettings,
     ) -> Result<ServerSnapshot, String> {
         let mut running = self.running.lock().await;
+        if self.exiting.load(Ordering::Acquire) {
+            return Err("应用正在退出".into());
+        }
         if self.backup.try_lock().is_err() {
             return Err("世界正在备份，请等待备份完成再开服。".into());
         }
@@ -198,19 +208,19 @@ impl ServerController {
         // stop press can get in and force quit while the first one waits.
         let mut slot = self.running.lock().await;
         if let Some(server) = slot.take() {
+            let _saving = self.saving.lock().await;
             // 优雅停止期间留着句柄，供第二次按停止强制退出。
             *self.force_handle.lock().await = Some(server.handle);
             drop(slot);
             // 接收端已经结束时发送会失败，那也正是我们要的结果。
-            let _ = server.stop.send(());
-            if let Err(error) = server.server_task.await {
-                warn!(%error, "server task ended abnormally");
-            }
+            finish_server(server.stop, server.server_task).await;
             // Keep the stop notification ordered before a subsequent start.
             slot = self.running.lock().await;
             *self.force_handle.lock().await = None;
             info!("Bamboo stopped");
-        } else if let Some(handle) = self.force_handle.lock().await.as_ref() {
+        } else if !self.exiting.load(Ordering::Acquire)
+            && let Some(handle) = self.force_handle.lock().await.as_ref()
+        {
             // 第二次按停止：不再等存盘，强制退出。
             handle.force_stop();
             warn!("forcing the server to quit before the world finished saving");
@@ -220,6 +230,20 @@ impl ServerController {
         emit_state(app, &snapshot);
         drop(slot);
         snapshot
+    }
+
+    /// Closing the host is never the second press of “stop”. Wait for a
+    /// pending save or archive and do not hold the running lock across join:
+    /// the finishing task also takes it to retire its generation.
+    pub async fn shutdown(&self) {
+        self.exiting.store(true, Ordering::Release);
+        let _backup = self.backup.lock().await;
+        let running = self.running.lock().await.take();
+        let _saving = self.saving.lock().await;
+        if let Some(server) = running {
+            finish_server(server.stop, server.server_task).await;
+            info!("Bamboo stopped before host exit");
+        }
     }
 
     /// Only back up the configured world. Transfer the exclusion guard to the
@@ -232,6 +256,9 @@ impl ServerController {
         let guard = Arc::clone(&self.backup)
             .try_lock_owned()
             .map_err(|_| "已有备份任务在运行，请稍后刷新列表。")?;
+        if self.exiting.load(Ordering::Acquire) {
+            return Err("应用正在退出".into());
+        }
         {
             let running = self.running.lock().await;
             if alive(&running).is_some() || self.force_handle.lock().await.is_some() {
@@ -444,6 +471,13 @@ async fn serve(
     }
 }
 
+async fn finish_server(stop: oneshot::Sender<()>, task: JoinHandle<()>) {
+    let _ = stop.send(());
+    if let Err(error) = task.await {
+        warn!(%error, "server task ended abnormally");
+    }
+}
+
 fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
     ServerSnapshot {
         running: running.is_some(),
@@ -539,6 +573,59 @@ mod tests {
         assert_eq!(next_start(123, 123), 124);
         assert_eq!(next_start(123, 120), 124);
         assert_eq!(next_start(123, 456), 456);
+    }
+
+    #[tokio::test]
+    async fn host_exit_waits_for_the_save_and_allows_the_task_to_retire() {
+        let controller = Arc::new(ServerController::default());
+        let running = controller.running.clone();
+        let (stop, signal) = oneshot::channel();
+        let (saving, started) = oneshot::channel();
+        let (saved, finish) = oneshot::channel();
+        let task = task::spawn(async move {
+            signal.await.unwrap();
+            saving.send(()).unwrap();
+            finish.await.unwrap();
+            // The real task checks the generation under this lock on return.
+            assert!(running.lock().await.is_none());
+        });
+        let mut instance = entry(task).await;
+        instance.stop = stop;
+        *controller.running.lock().await = Some(instance);
+        let exiting = controller.clone();
+        let exit = task::spawn(async move { exiting.shutdown().await });
+        started.await.unwrap();
+        assert!(!exit.is_finished());
+        assert!(controller.exiting.load(Ordering::Acquire));
+        saved.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), exit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!controller.snapshot().await.running);
+        controller.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn host_exit_waits_for_an_archive_or_an_already_started_save() {
+        for backup in [true, false] {
+            let controller = ServerController::default();
+            let lock = if backup {
+                &*controller.backup
+            } else {
+                &controller.saving
+            };
+            let in_progress = lock.lock().await;
+            let exit = controller.shutdown();
+            tokio::pin!(exit);
+            tokio::select! {
+                biased;
+                _ = &mut exit => panic!("exited during pending save"),
+                _ = yield_now() => {}
+            }
+            drop(in_progress);
+            exit.await;
+        }
     }
 
     #[tokio::test]

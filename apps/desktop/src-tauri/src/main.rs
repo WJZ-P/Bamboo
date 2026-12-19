@@ -15,7 +15,10 @@ mod plugins;
 mod settings;
 
 use mc_bamboo_server::logging::LogGuard;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::{
@@ -71,7 +74,33 @@ fn main() {
         ])
         .build(context)
         .expect("Tauri 应用启动失败")
-        .run(flush_logs_on_exit);
+        .run(exit_handler());
+}
+
+/// Keep the runtime alive while the world saves. Waiting synchronously on
+/// Tauri's event loop would block the worker tasks that notify the window.
+fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
+    let mut requested = false;
+    let drained = Arc::new(AtomicBool::new(false));
+    move |handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if !drained.load(Ordering::Acquire) {
+                api.prevent_exit();
+                if !requested {
+                    requested = true;
+                    let app = handle.clone();
+                    let ready = Arc::clone(&drained);
+                    tauri::async_runtime::spawn(async move {
+                        app.state::<ServerController>().shutdown().await;
+                        ready.store(true, Ordering::Release);
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
+        } else {
+            flush_logs_on_exit(handle, event);
+        }
+    }
 }
 
 /// 应用退出前把还排着队的日志行刷到磁盘：Tauri 退出时走 `std::process::exit`，不跑析构。

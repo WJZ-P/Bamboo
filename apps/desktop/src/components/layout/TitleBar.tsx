@@ -9,6 +9,7 @@ import { useColorMode, usePref } from "../../state/prefs";
 import { type ServerPhase, useServer } from "../../state/ServerContext";
 import { appear, textShadow, truncate } from "../../theme/mixins";
 import { StatusLamp } from "../ui";
+import { useExitGuard } from "./useExitGuard";
 
 const Bar = styled.header`
   position: relative;
@@ -174,6 +175,7 @@ const lampOf = (phase: ServerPhase) => (phase === "running" ? "on" : phase === "
 export function TitleBar() {
   const { page } = useNav();
   const { snapshot, phase } = useServer();
+  const { requestExit, confirmation } = useExitGuard(phase);
   const [mode, setMode] = useColorMode();
   const [maximized, setMaximized] = useState(false);
   const [backdrop, setBackdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
@@ -203,7 +205,7 @@ export function TitleBar() {
       glyph: maximized ? "restore" : "maximize",
       run: () => void getCurrentWindow().toggleMaximize(),
     },
-    { label: "关闭", glyph: "close", danger: true, run: () => void getCurrentWindow().close() },
+    { label: "关闭", glyph: "close", danger: true, run: requestExit },
   ];
 
   return (
@@ -246,7 +248,7 @@ export function TitleBar() {
         </Status>
       )}
       {isPanel ? (
-        <BackdropButton type="button" title="退出面板" aria-label="退出面板" onClick={() => location.reload()}>
+        <BackdropButton type="button" title="退出面板" aria-label="退出面板" onClick={requestExit}>
           <Glyph name="close" />
         </BackdropButton>
       ) : (
@@ -258,6 +260,7 @@ export function TitleBar() {
           ))}
         </WindowControls>
       )}
+      {confirmation}
     </Bar>
   );
 }

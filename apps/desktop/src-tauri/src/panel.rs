@@ -276,7 +276,7 @@ async fn shutdown(panel: Arc<Panel>) {
     panel.closing.send_replace(true);
     let _ = panel.host.events.send(Bytes::new());
     let _guard = panel.action.lock().await;
-    panel.server.stop(&panel.host).await;
+    panel.server.shutdown().await;
 }
 
 #[tokio::main]

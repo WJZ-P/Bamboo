@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 
 test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "bamboo-panel-"));
@@ -176,9 +177,27 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const stopped = await rpc("list_plugins");
   assert.equal(stopped.directory, custom);
   assert.deepEqual(stopped.plugins, []);
+  // Exercise shutdown while the server has an unsaved change. Check the
+  // actual world data, not just a zero exit status or an existing level.dat.
+  const storage = join(dir, "world", "data", "bamboo", "command_storage.dat");
+  const marker = "saved_on_host_exit";
+  assert.equal((await rpc("start_server", { settings: await rpc("load_settings") })).running, true);
+  await waitForSample(t => t?.phase === "running" && t.window);
+  await rpc("send_command", { command: `data modify storage bamboo:shutdown test set value "${marker}"` });
+  await rpc("send_command", { command: "data get storage bamboo:shutdown test" });
+  let seen = false;
+  for (let i = 0; i < 100 && !seen; i++) {
+    const entries = await rpc("recent_logs");
+    seen = entries.some(line => line.message.includes(marker) && !line.message.includes("data modify"));
+    if (!seen) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(seen, "the world did not confirm the storage change");
+  // Windows kills the process directly, so exercise explicit stop there.
+  if (process.platform === "win32") await rpc("stop_server");
   child.kill("SIGTERM");
   const [code, signal] = await exit;
   // Node terminates Windows processes directly. Unix runs the panel's SIGTERM handler.
   if (process.platform === "win32") assert.equal(signal, "SIGTERM");
   else assert.equal(code, 0);
+  assert.ok(gunzipSync(await readFile(storage)).includes(marker), "world not saved on exit");
 });
