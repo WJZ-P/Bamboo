@@ -4,6 +4,7 @@ import styled, { keyframes } from "styled-components";
 import { loadSettings, type ServerSettings } from "../api/bamboo";
 import { ReviewChanges } from "../components/settings/ReviewChanges";
 import { compareSettings } from "../settings/merge";
+import { settingsSearch } from "../settings/settingsSearch";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import {
   Button,
@@ -84,6 +85,31 @@ const SearchSlot = styled.div`
   flex: none;
   margin-bottom: 8px;
   @media (max-width: 720px) { margin-bottom: 0; }
+`;
+
+const ChangesOnly = styled.button`
+  ${focusRing}
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 2px solid ${({ theme }) => theme.color.rule};
+  background: none;
+  color: ${({ theme }) => theme.color.textDim};
+
+  &:hover { background: ${({ theme }) => theme.color.hover}; }
+  &[aria-pressed="true"] {
+    background: rgba(86, 166, 47, 0.2);
+    border-color: ${({ theme }) => theme.color.greenDeep};
+    color: ${({ theme }) => theme.color.green};
+  }
+  @media (max-width: 720px) {
+    grid-area: 2 / 2;
+    padding: 0 6px;
+  }
 `;
 
 const SectionName = styled.div`
@@ -182,7 +208,7 @@ const Directory = styled.button`
     color: ${({ theme }) => theme.color.gold};
   }
   @media (max-width: 720px) {
-    grid-column: 1 / -1;
+    grid-area: 2 / 1;
     padding-top: 4px;
     span { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
     code { min-width: 0; }
@@ -269,6 +295,7 @@ const Row = styled.div<{ $stack: boolean; $disabled: boolean }>`
 
 const Info = styled.div`
   min-width: 0;
+  container-type: inline-size;
 `;
 
 const FieldLabel = styled.div`
@@ -277,6 +304,12 @@ const FieldLabel = styled.div`
   gap: 8px;
   line-height: var(--row);
   ${textShadow()}
+
+  @container (max-width: 360px) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    & > button:first-of-type { margin-left: auto; }
+  }
 `;
 
 const Revert = styled.button`
@@ -286,6 +319,7 @@ const Revert = styled.button`
   place-items: center;
   width: 24px;
   height: 24px;
+  @media (max-width: 720px) { width: 32px; height: 32px; }
   padding: 0;
   border: 2px solid ${({ theme }) => theme.color.ink};
   background: ${({ theme }) => theme.light ? theme.color.wellSolid : "#34343e"};
@@ -321,6 +355,25 @@ const Meta = styled.span`
   line-height: 16px;
   text-shadow: none;
   user-select: text;
+  @container (max-width: 360px) {
+    order: 1;
+    flex-basis: 100%;
+  }
+`;
+
+const FieldDefault = styled.button`
+  ${focusRing}
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: ${({ theme }) => theme.color.green};
+  font-size: 14px;
+  line-height: 24px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  &:hover { background: ${({ theme }) => theme.color.hover}; }
+  @media (max-width: 720px) { line-height: 32px; }
 `;
 
 const ErrorText = styled.p`
@@ -416,9 +469,6 @@ const SECTION_FILES = { official: "server.properties", bamboo: "bamboo.toml" } a
 /** 输入框里显示的数字。NaN 表示正在编辑或者填了非数字，显示成空。 */
 const numberText = (value: number) => (Number.isNaN(value) ? "" : String(value));
 
-/** 两个值算不算一样。NaN（输入框清空了）和任何值都不一样。 */
-const sameValue = (left: unknown, right: unknown) => left === right;
-
 /** 控件放在说明下面占一整行的那些：长文本、多行文本、密钥和三选一。 */
 const stacked = (field: SettingField) =>
   field.control === "choice" ||
@@ -432,16 +482,19 @@ export function SettingsPage() {
   const [checking, setChecking] = useState(false);
   const [group, setGroup] = useState<GroupId>("basic");
   const [search, setSearch] = useState("");
+  const [changesOnly, setChangesOnly] = useState(false);
+  const [editingKey, setEditingKey] = useState<keyof ServerSettings | null>(null);
   const [revealSecret, setRevealSecret] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [locate, setLocate] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
+  const filtering = query !== "" || changesOnly;
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
-  }, [group, query]);
+  }, [group, query, changesOnly]);
 
   useEffect(() => {
     if (!locate) return;
@@ -468,11 +521,13 @@ export function SettingsPage() {
     return <StateMessage icon="clock" title="正在读取设置" />;
   }
 
-  const dirtyKeys = new Set(FIELDS.filter((field) => !sameValue(draft[field.key], settings[field.key])).map((field) => field.key));
+  const { dirtyKeys, results } = settingsSearch(FIELDS, settings, draft, query, changesOnly, editingKey);
   const chooseGroup = (id: GroupId) => {
     setGroup(id);
     setMessage(null);
     setSearch("");
+    setChangesOnly(false);
+    setEditingKey(null);
   };
   const changed = dirtyKeys.size > 0;
   const running = snapshot?.running ?? false;
@@ -665,7 +720,17 @@ export function SettingsPage() {
   const fieldRow = (field: SettingField) => {
     const dirty = dirtyKeys.has(field.key);
     const stack = stacked(field);
-    const meta = `${field.fileKey} · 默认 ${describeDefault(field, defaults)}`;
+    const canReset = draft[field.key] !== defaults[field.key];
+    const defaultLabel = field.control === "password"
+      ? (defaults[field.key] ? "已设置" : "留空")
+      : describeDefault(field, defaults);
+    const meta = `${field.fileKey} · 默认 ${defaultLabel}`;
+    const restore = (source: ServerSettings) => {
+      patch({ [field.key]: source[field.key] });
+      if (field.control === "password") setRevealSecret(false);
+      setMessage(null);
+      setEditingKey(null);
+    };
     // 控件在右边时错误写在说明下面；控件独占一行时写在控件下面，紧挨着出错的地方。
     const error = errors.has(field.key) && <ErrorText role="alert">{errors.get(field.key)}</ErrorText>;
     return (
@@ -674,20 +739,34 @@ export function SettingsPage() {
       // Not a wrapping <label>: clicking the hints would send focus back to the
       // input, so clicking elsewhere in the cell could never blur it. Inputs carry
       // their own aria-label.
-      <Row data-field={field.key} key={field.key} $stack={stack} $disabled={field.disabled?.(draft) ?? false}>
+      <Row data-field={field.key} key={field.key} $stack={stack} $disabled={field.disabled?.(draft) ?? false}
+        onFocus={event => {
+          if (changesOnly && event.target.matches('input, textarea, [role="slider"]')) setEditingKey(field.key);
+        }}
+        onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setEditingKey(null);
+        }}
+      >
         <Info>
           <FieldLabel>
             {field.label}
             <Meta title={meta}>{meta}</Meta>
+            {canReset && (
+              <FieldDefault
+                type="button"
+                aria-label={`将${field.label}恢复为默认值`}
+                title={`将「${field.label}」恢复为默认值：${defaultLabel}（只修改草稿）`}
+                onClick={() => restore(defaults)}
+              >
+                恢复默认
+              </FieldDefault>
+            )}
             {dirty && (
               <Revert
                 type="button"
                 aria-label={`撤销对${field.label}的修改`}
                 title={`将「${field.label}」恢复到已保存的值`}
-                onClick={() => {
-                  patch({ [field.key]: settings[field.key] });
-                  setMessage(null);
-                }}
+                onClick={() => restore(settings)}
               >
                 <Glyph name="undo" />
               </Revert>
@@ -702,14 +781,9 @@ export function SettingsPage() {
   };
 
   const activeGroup = GROUPS.find(({ id }) => id === group) ?? GROUPS[0];
-  const results = query
-    ? FIELDS.filter((field) =>
-        [field.label, field.hint, field.fileKey, field.key].some((text) => text.toLowerCase().includes(query)),
-      )
-    : [];
   const firstInvalid = FIELDS.find((field) => errors.has(field.key));
 
-  const effect = dirtyKeys.has("logLevel") || (!changed && !query && group === "logging")
+  const effect = dirtyKeys.has("logLevel") || (!changed && !filtering && group === "logging")
     ? "日志级别需重启应用后生效"
     : running ? "保存后重启服务器生效" : "下次启动服务器时生效";
   let tone: "idle" | "dirty" | "error" | "done" = "idle";
@@ -731,12 +805,14 @@ export function SettingsPage() {
     <Form onSubmit={(event) => void handleSubmit(event)}>
       <Columns inert={saving || checking}>
         <Catalog as="nav" aria-label="设置分类">
-          <SearchSlot>
+          <SearchSlot onKeyDown={event => {
+            if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+          }}>
             <SearchBox value={search} label="搜索设置" placeholder="搜索设置项" onChange={setSearch} />
           </SearchSlot>
-          <CompactGroups aria-label="选择设置分类" value={query ? "" : group}
+          <CompactGroups aria-label="选择设置分类" value={filtering ? "" : group}
             onChange={event => chooseGroup(event.currentTarget.value as GroupId)}>
-            {query && <option disabled value="">搜索结果</option>}
+            {filtering && <option disabled value="">{changesOnly ? "已修改项" : "搜索结果"}</option>}
             {SECTIONS.map(section => (
               <optgroup key={section.id} label={section.title}>
                 {GROUPS.filter(item => item.section === section.id).map(item => {
@@ -748,6 +824,11 @@ export function SettingsPage() {
               </optgroup>
             ))}
           </CompactGroups>
+          <ChangesOnly type="button" aria-pressed={changesOnly} aria-label="只看修改"
+            title="只列出与已保存设置不同的项，可继续输入关键词"
+            onClick={() => setChangesOnly(!changesOnly)}>
+            只看修改 <span>{dirtyKeys.size}</span>
+          </ChangesOnly>
           {SECTIONS.map((section) => (
             <div key={section.id}>
               <SectionName title={section.hint}>
@@ -762,7 +843,7 @@ export function SettingsPage() {
                   <GroupButton
                     key={item.id}
                     type="button"
-                    aria-current={!query && item.id === group ? "true" : undefined}
+                    aria-current={!filtering && item.id === group ? "true" : undefined}
                     onClick={() => chooseGroup(item.id)}
                   >
                     <Item name={GROUP_ICONS[item.id]} />
@@ -781,18 +862,21 @@ export function SettingsPage() {
         </Catalog>
 
         <Sheet>
-          <SheetScroll ref={scrollRef} key={query ? "search" : group}>
-            {query ? (
+          <SheetScroll ref={scrollRef} key={filtering ? "search" : group}>
+            {filtering ? (
               <>
                 <GroupHeader>
-                  <GroupTitle title={search.trim()}>搜索「{search.trim()}」</GroupTitle>
-                  <GroupSection>{results.length} 项</GroupSection>
+                  <GroupTitle title={search.trim()}>{query ? `搜索「${search.trim()}」` : "未保存的修改"}</GroupTitle>
+                  <GroupSection>{changesOnly ? results.filter(f => dirtyKeys.has(f.key)).length : results.length} 项</GroupSection>
                   {reloadButton}
                 </GroupHeader>
                 <Rule />
                 {results.length === 0 ? (
-                  <StateMessage icon="gear" title="没有匹配的设置" hint="可按名称、说明或配置键搜索。">
-                    <Button type="button" onClick={() => setSearch("")}>清除搜索</Button>
+                  <StateMessage icon="gear" title={changesOnly && !changed ? "没有未保存的修改" : "没有匹配的设置"}
+                    hint={changesOnly ? "这里只显示与已保存值不同的设置。" : "可按名称、说明或配置键搜索。"}>
+                    {query && (!changesOnly || changed)
+                      ? <Button type="button" onClick={() => setSearch("")}>清除搜索</Button>
+                      : <Button type="button" onClick={() => chooseGroup(group)}>返回设置</Button>}
                   </StateMessage>
                 ) : (
                   GROUPS.filter((item) => results.some((field) => field.group === item.id)).map((item) => (
@@ -829,8 +913,7 @@ export function SettingsPage() {
               type="button"
               $size="small"
               onClick={() => {
-                setSearch("");
-                setGroup(firstInvalid.group);
+                chooseGroup(firstInvalid.group);
                 setLocate(firstInvalid.key);
               }}
             >
@@ -842,7 +925,7 @@ export function SettingsPage() {
           <Glyph name="undo" />
           放弃修改
         </Button>
-        <Button type="button" disabled={saving} onClick={restoreDefaults}>
+        <Button type="button" disabled={saving} title="将全部设置恢复为默认值（只修改草稿）" onClick={restoreDefaults}>
           恢复默认值
         </Button>
         <Button type="submit" $variant="bamboo" disabled={saving || !changed || errors.size > 0}>
