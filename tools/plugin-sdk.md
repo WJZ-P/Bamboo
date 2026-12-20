@@ -38,6 +38,10 @@ python3 tools/my-greeter/package.py
 - Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
 - `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试。普通插件无需链接游戏实现。
 
+### 普通僵尸选敌示例
+
+在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test mob_hooks`。测试插件 `crates/bamboo-plugin-test/tests/mob_hooks/targets.rs` 用 `entity_target` 读取当前目标，用 `set_entity_target` 按目标 UUID 改换目标，用 `clear_entity_target` 清空。三者都要求持有僵尸所在岛。此版 64 位宿主表需要 984 字节，请使用配套服务端。WASM 可通过 `TargetChange` 否决变更，这三个主动调用只在原生 SDK 提供。
+
 ## WASM 组件
 
 ```sh

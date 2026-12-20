@@ -55,6 +55,7 @@ export function pluginFiles(api, catalog, template, guest) {
 
 - [插件指南](${raw}docs/plugin-guide.md)
 - [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
+- [普通僵尸改换目标和独立插件否决](${raw}crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)
 - [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
@@ -110,6 +111,18 @@ ${template.trim()}
     api.set_entity_ai(entity, false)?;
 
 恢复 AI 用 true。若只想禁止攻击某人，保持 AI 开启，在 TargetChange 中检查主体与拟定目标，按需取消。
+
+原生独有，普通僵尸的目标。下面是独立示例，entity 和 player 是当前持有的僵尸和生存玩家句柄：
+
+    let target_uuid = api.player(player)?.uuid;
+    api.set_entity_target(entity, target_uuid)?;
+    if let Some(target) = api.entity_target(entity)? {
+        if target.kind == abi::ATTACK_TARGET_PLAYER && target.entity == player {
+            api.clear_entity_target(entity)?;
+        }
+    }
+
+重复设置不触发 TargetChange。清除也允许否决，REFUSED 保留原目标。不要在事件 45 里直接调用这三个接口，该回调只有主体快照。跨岛返回 NOT_OWNED，目标不存在或死亡返回 NOT_FOUND。WASM 1.3.0 可监听和否决选敌，不能主动读写目标。
 
 ## WASM Rust
 

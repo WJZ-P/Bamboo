@@ -291,6 +291,29 @@ impl Api {
         let f = self.0.set_entity_ai.ok_or(Status::TOO_OLD)?;
         result(unsafe { f(entity, enabled.into()) })
     }
+    /// 普通僵尸当前可攻击的玩家或生物，无有效目标时返回 None。
+    /// Read the live target. Check `kind` against `abi::ATTACK_TARGET_PLAYER` or `abi::ATTACK_TARGET_MOB`.
+    pub fn entity_target(self, entity: Handle) -> Result<Option<abi::AttackTarget>, Status> {
+        let f = self.0.entity_target.ok_or(Status::TOO_OLD)?;
+        let target: abi::AttackTarget = read(|out| unsafe { f(entity, out) })?;
+        match target.kind {
+            abi::ATTACK_TARGET_NONE => Ok(None),
+            abi::ATTACK_TARGET_PLAYER | abi::ATTACK_TARGET_MOB => Ok(Some(target)),
+            _ => Err(Status::INVALID),
+        }
+    }
+    /// 请求普通僵尸改换目标，目标 UUID 在执行时重新解析。其他插件可以否决。
+    /// Request a live target by UUID. This does not pin it against subsequent AI decisions.
+    pub fn set_entity_target(self, entity: Handle, target: abi::Uuid) -> Result<(), Status> {
+        let f = self.0.set_entity_target.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, target) })
+    }
+    /// 请求清除普通僵尸当前目标，之后仍可重新选敌。
+    /// Clear the target through TargetChange. An already empty target is a no-op.
+    pub fn clear_entity_target(self, entity: Handle) -> Result<(), Status> {
+        let f = self.0.clear_entity_target.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity) })
+    }
     /// 设置活体生命值 / Set a living entity's health.
     pub fn set_entity_health(self, entity: Handle, value: f32) -> Result<(), Status> {
         let f = self.0.set_entity_health.ok_or(Status::TOO_OLD)?;

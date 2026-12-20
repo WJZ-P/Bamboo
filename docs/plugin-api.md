@@ -15,7 +15,7 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 19 个入口，以 `finish_chest` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 22 个入口，以 `clear_entity_target` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -146,7 +146,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 42 | `EntityTame` | 玩家岛的喂食互动、实体岛的马科 AI 刻。驯服抽签成功、写入主人前分发 | 沿用抽签失败的行为 |
 | 43 | `EntityBreed` | 幼体即将入表时在所属岛分发，给出幼体和双亲句柄。龟蛋、蛙卵、嗅探兽蛋及投掷鸡蛋孵化时双亲为零 | 拒绝幼体加入，保留已经结算的亲本冷却和蛋的孵化状态 |
 | 44 | `ProjectileHit` | 弹射物所在岛在确定碰撞目标后、处理命中前分发。实体命中时给出目标句柄、面为 -1，方块命中时给出格和面 | 跳过本次伤害、方块反应、附着、偏转和命中引发的爆炸或消失。箭继续检查同批剩余候选，独立的移动碰撞和寿命逻辑照常执行 |
-| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
+| 45 | `TargetChange` | 拥有生物的岛在普通目标选择器、脑的攻击目标记忆和末影龙扫射目标写入前分发。原生插件[为普通僵尸指定或清除目标](plugin-api-1.3.md#普通僵尸的攻击目标)也走此事件。给出主体、原目标、拟定目标，零表示无目标 | 保留原目标 |
 | 46 | `EntityRide` | 玩家请求在玩家岛，生物 AI、载具接客和离场在实体岛。给出乘客、载具、上车标志、`RIDE_*` 原因及 `can_cancel` | 主动上、下车可拒绝，两端关系保留。乘客或载具移除（含死亡）、维度移交及其它强制操作只读 |
 | 109 | `EntityPickupItem` | 生物在自己的实体刻里看中脚边一个掉落物、要捡起来之前（Paper 的 `EntityPickupItemEvent` 的生物那一半）：通用的装备拾取（僵尸、骷髅、劫掠兽一类，海豚、硫磺方块怪）、熊猫、狐狸、村民、猪灵和悦灵。`item` 是地上的掉落物，`item_id`、`count` 是地上那一堆。通用拾取在「想要」判断之后、比较能不能换上装备之前问，所以有些放行的拾取最后不会真的换上。并行驱动在算阶段按刻初快照里的那一堆同步询问，几只生物可能同时问到同一堆，落地时按地上实际剩余结算，先落地的拿走，后落地的拿不到的部分从手里或背包里退回 | 这一堆这一刻不捡，接着看下一堆 |
 | 110 | `EntityTeleport` | 非玩家实体在自己的实体刻里找好落点、要传送过去之前（Paper 的 `EntityTeleportEvent`）：末影人、潜影贝、吃紫颂果的生物（狐狸）、跟丢主人的宠物（狼、猫、鹦鹉一类）、猫。`subject` 的位置是出发点，`to` 是落点。命令传送实体和传送门不经过本事件（传送门是 104） | 当成这次没找到落点：末影人和潜影贝这次传送失败，吃紫颂果的接着试下一个随机点，宠物接着试下一格 |
@@ -191,7 +191,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- | --- |
 | `entity_subject`、`entity_by_id`、`entity_by_uuid` | 仅当前主体的快照或句柄，其他目标含攻击者为 `UNAVAILABLE` | 同左，读取调用点副本 |
 | `event_amount`、`set_event_amount`、`event_blocks`、`set_event_blocks`、`event_items`、`set_event_items` | `UNAVAILABLE`。29 的浮点伤害量只读，只可按监听规则修改取消位。30 只读 | 同左，29 的拒绝立即返回原调用点 |
-| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
+| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
 | `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE`，效果接口针对玩家 | 同左，不能从伤害来源取得玩家访问权 |
 | `read_block`、`write_block`、`read_block_entity`、`write_block_entity`、`container_slot`、`set_container_slot`、`biome`、`heightmap`、`item_from_slot`、`item_to_slot` | `UNAVAILABLE` | 同左，不读取共享区块 |
 | `persistent_get`、`persistent_set`、`persistent_remove`、`persistent_has`、`persistent_keys` | 世界对象不可用，回调内的物品副本可用 | 同左，副本当场生效 |

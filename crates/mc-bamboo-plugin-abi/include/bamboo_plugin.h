@@ -712,6 +712,17 @@ typedef BambooStatus (*BambooSetEntityAiFn)(BambooHandle entity, uint8_t enabled
 typedef BambooStatus (*BambooOpenChestFn)(BambooHandle player, BambooStr title, const BambooHandle * slots, uint32_t count, uint64_t user, int32_t * out);
 typedef BambooStatus (*BambooChestUserFn)(BambooHandle player, int32_t container, uint64_t * out);
 typedef BambooStatus (*BambooFinishChestFn)(BambooHandle player, int32_t container, BambooStr command);
+#define BAMBOO_ATTACK_TARGET_NONE ((uint8_t)0)
+#define BAMBOO_ATTACK_TARGET_PLAYER ((uint8_t)1)
+#define BAMBOO_ATTACK_TARGET_MOB ((uint8_t)2)
+typedef struct BambooAttackTarget {
+    BambooHandle entity;
+    BambooUuid uuid;
+    uint8_t kind;
+} BambooAttackTarget;
+typedef BambooStatus (*BambooEntityTargetFn)(BambooHandle entity, BambooAttackTarget * out);
+typedef BambooStatus (*BambooSetEntityTargetFn)(BambooHandle entity, BambooUuid target);
+typedef BambooStatus (*BambooClearEntityTargetFn)(BambooHandle entity);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -834,6 +845,9 @@ typedef struct BambooHostTable {
     BambooOpenChestFn open_chest;
     BambooChestUserFn chest_user;
     BambooFinishChestFn finish_chest;
+    BambooEntityTargetFn entity_target;
+    BambooSetEntityTargetFn set_entity_target;
+    BambooClearEntityTargetFn clear_entity_target;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

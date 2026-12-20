@@ -2,9 +2,9 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-本版新增 19 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
-64 位 `BambooHostTable` 共 119 个函数指针，大小 960 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
-开发版表尾的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user` 和 `finish_chest` 暂仅原生可用。
+本版新增 22 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
+64 位 `BambooHostTable` 共 122 个函数指针，大小 984 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
+开发版表尾的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target` 和 `clear_entity_target` 仅原生可用。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
@@ -24,6 +24,30 @@
 例如 `min=(-1, 64, 0)`、`max=(1, 65, 1)` 包含两格，跨过两个区块。
 C 端批量读取时传入输出数组、元素容量和非空的计数指针。容量不足会写回所需总数并返回 `TOO_OLD`，不写半份结果。
 复制的状态可带出回调，后续执行修改前需要重查，快照不含区块交付代、岛代或原生指针。
+
+### 普通僵尸的攻击目标
+
+仅原生插件可调用以下三个入口。第一个参数是本次回调中普通僵尸的运行时句柄。跨刻请保存僵尸的 UUID，用 `run_on_entity` 跟随它，任务退役时清理插件状态。读取和变更都要求持有主体所在的岛。目标必须在主体所在维度且同属当前回调。宿主不会为此加载区块、借用远端实体或等待另一个岛。
+
+| 原生 Rust 调用 | 结果 |
+|---|---|
+| `api.entity_target(zombie)?` | 返回 `Option<abi::AttackTarget>`。有目标时，`kind` 为 `ATTACK_TARGET_PLAYER` 或 `ATTACK_TARGET_MOB`，`entity` 是对应句柄，`uuid` 是持久身份。C 调用方检查 `BAMBOO_ATTACK_TARGET_NONE` 和零句柄。 |
+| `api.set_entity_target(zombie, target_uuid)?` | 在执行时重新解析目标 UUID。玩家用 `api.player(player)?.uuid`，非玩家生物用 `api.entity_subject(mob)?.uuid`。不传网络 ID。 |
+| `api.clear_entity_target(zombie)?` | 请求清除当前目标。无需传入特殊 UUID。原版 AI 下次仍可选敌。 |
+
+目标变更前同步分发事件 45 `TargetChange`。监听器从 `subject.entity` 识别僵尸，`previous` 和 `proposed` 是句柄，零表示空。取消后原目标不变。重复指定同一个有效目标、重复清空已空字段均成功且不再触发事件。事件回调只有主体快照，不能嵌套读写攻击目标。WASM 1.3.0 可监听和否决同一事件，WIT 没有这三个宿主导入。
+
+读操作不改变 AI。目标已死、离线、不再可见或失去可攻击资格时返回 `None`。如果原版 AI 仍保留失效的原句柄，显式清空仍会对这个旧值发出一次可取消的变更。指定目标不修改 NoAI，不保证有路可走，也不锁定后续选择。需要持续保护某个目标时，由插件在事件中实施规则。
+
+| 状态 | 处理方式 |
+|---|---|
+| `NOT_OWNED` | 回调没有主体的归属权或无法定位其句柄，或目标 UUID 仍在其他岛、维度或移交中。等下次持有时再查。 |
+| `NOT_FOUND` | 主体已死亡，或请求的目标 UUID 已失效、离线或死亡。停止使用该目标。 |
+| `UNAVAILABLE` | 主体不是普通僵尸（包括使用脑记忆的生物），或回调只有受限视图。 |
+| `INVALID` | 不能攻击自己、队友、非活体、无敌生物、盔甲架、假人、创造或旁观玩家。和平难度也不能指定玩家。 |
+| `REFUSED` | 监听器否决了此次变更。读取现有目标再决定下一步。 |
+
+[可运行的双僵尸示例](../crates/bamboo-plugin-test/tests/mob_hooks/targets.rs) · [事件与回调权限](plugin-api.md#并行实体事件回调中的宿主权限)
 
 ### 注册表与方块属性
 

@@ -464,6 +464,18 @@ impl Context for Call<'_, '_> {
             Ok(())
         })
     }
+    fn entity_target(&mut self, entity: Handle) -> Result<abi::AttackTarget, Status> {
+        let (region, id) = self.entity_owner(entity)?;
+        entity_api::current_target(region, id)
+    }
+    fn change_entity_target(
+        &mut self,
+        entity: Handle,
+        target: Option<abi::Uuid>,
+    ) -> Result<(), Status> {
+        let (region, id) = self.entity_owner(entity)?;
+        entity_api::change_target(region, id, target)
+    }
     fn entity_health(&mut self, entity: Handle) -> Result<f32, Status> {
         self.entity_snapshot(entity)?
             .kind

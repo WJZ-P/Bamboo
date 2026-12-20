@@ -752,3 +752,76 @@ fn entity_rules_reward_the_killer_and_count_on_the_victims_island() {
         reopened.shut_down();
     }
 }
+
+#[test]
+fn zombie_targets_without_target_listeners_stay_in_dimension_and_do_not_load_chunks() {
+    use crate::world::tests::Harness;
+    use mc_bamboo_blocks::entity::{Entity, EntityStore, mob::MobType};
+    use mc_bamboo_core::{DimId, Vec3};
+    use mc_bamboo_plugin::{Context, abi, abi::Status};
+
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    let hooks = mc_bamboo_plugin::parallel_noop();
+    assert!(!hooks.listens(abi::TARGET_CHANGE));
+    h.world.install_plugins(hooks, false);
+    let guest = h.join_and_settle("Guest");
+    let pos = h.player(&guest).position();
+    let mut nether = EntityStore::with_ids(h.world.master.entity_ids.clone());
+    nether.set_dimension(DimId::Nether);
+    let mut remote = nether.prepare(Entity::cow(pos));
+    remote.uuid = [42; 16];
+    assert!(nether.add(remote) >= 0);
+    let target = |bytes| {
+        let (high, low) = uuid::Uuid::from_bytes(bytes).as_u64_pair();
+        abi::Uuid { high, low }
+    };
+    let r = h.player_region(&guest);
+    let mut spawn = |mob: MobType, n: u8| {
+        let mut row = r
+            .entities
+            .prepare(Entity::by_mob_type(mob, pos.add(Vec3::new(1., 0., 0.))));
+        row.uuid = [n; 16];
+        let id = r.entities.add(row);
+        assert!(id >= 0);
+        crate::plugin::handle(crate::inbound::PlayerId(id))
+    };
+    let actor = spawn(MobType::Zombie, 13);
+    let cow = spawn(MobType::Cow, 14);
+    let piglin = spawn(MobType::Piglin, 15);
+    let chunks = r.chunks.loaded_positions().len();
+    crate::plugin::scoped(r, |_, api, _| {
+        assert_eq!(api.entity_target(piglin).unwrap_err(), Status::UNAVAILABLE);
+        assert_eq!(
+            api.change_entity_target(piglin, Some(target([14; 16]))),
+            Err(Status::UNAVAILABLE)
+        );
+        assert_eq!(
+            api.change_entity_target(actor, Some(target([42; 16]))),
+            Err(Status::NOT_OWNED)
+        );
+        assert_eq!(
+            api.change_entity_target(actor, Some(target([43; 16]))),
+            Err(Status::NOT_FOUND)
+        );
+        api.change_entity_target(actor, Some(target([14; 16])))
+            .unwrap();
+        let selected = api.entity_target(actor).unwrap();
+        assert_eq!(
+            (selected.kind, selected.entity),
+            (abi::ATTACK_TARGET_MOB, cow)
+        );
+        api.change_entity_target(actor, None).unwrap();
+        assert_eq!(
+            api.entity_target(actor).unwrap().kind,
+            abi::ATTACK_TARGET_NONE
+        );
+        api.set_entity_health(actor, 0.).unwrap();
+        assert_eq!(api.entity_target(actor).unwrap_err(), Status::NOT_FOUND);
+        assert_eq!(
+            api.change_entity_target(actor, None),
+            Err(Status::NOT_FOUND)
+        );
+    })
+    .unwrap();
+    assert_eq!(r.chunks.loaded_positions().len(), chunks);
+}

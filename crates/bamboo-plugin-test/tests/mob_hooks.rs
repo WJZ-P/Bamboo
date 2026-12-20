@@ -107,3 +107,6 @@ fn ai_and_equipment_follow_only_the_selected_mob() {
     assert!(decisions.iter().any(|d| d.cancelled), "{decisions:?}");
     assert!(decisions.iter().any(|d| !d.cancelled), "{decisions:?}");
 }
+
+#[path = "mob_hooks/targets.rs"]
+mod targets;

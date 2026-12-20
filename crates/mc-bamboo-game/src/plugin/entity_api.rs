@@ -1,6 +1,7 @@
 use super::*;
-use mc_bamboo_blocks::entity::{Entity, EntityPublic, hooks::Subject};
+use mc_bamboo_blocks::entity::{Entity, EntityPublic, KindPublic, hooks::Subject, mob::MobType};
 use mc_bamboo_core::Vec3;
+use mc_bamboo_protocol::packet::play::GameMode;
 
 pub(super) fn valid_position(
     r: &Region,
@@ -103,4 +104,126 @@ pub(super) fn block_world<T>(r: &mut Region, work: impl FnOnce(&mut BlockWorld<'
     let effects = world.into_effects();
     crate::interaction::send_effects(r, None, &effects);
     value
+}
+
+// Ordinary zombies use Mob.target. Other species may store an attack target in
+// brain memory or have side effects on retargeting. Do not claim to support those.
+fn zombie(r: &Region, id: i32) -> Result<(&EntityPublic, Option<i32>), Status> {
+    let actor = owned(r, id)?;
+    let KindPublic::Mob(mob) = &actor.kind else {
+        return Err(Status::UNAVAILABLE);
+    };
+    if mob.mob_type != MobType::Zombie {
+        return Err(Status::UNAVAILABLE);
+    }
+    if !mob.is_alive() {
+        return Err(Status::NOT_FOUND);
+    }
+    Ok((actor, mob.target))
+}
+
+fn live_target(r: &Region, actor: &EntityPublic, id: i32) -> Result<abi::AttackTarget, Status> {
+    if actor.uid == id {
+        return Err(Status::INVALID);
+    }
+    let board = &r.global.scoreboard;
+    let team = board.entity_team_index(&actor.uuid);
+    let (kind, uuid) = if let Some(player) = r.players.get(&PlayerId(id)) {
+        if r.plugins
+            .as_ref()
+            .and_then(|p| p.owner.as_ref())
+            .is_some_and(|o| !o.players.contains(&player.id))
+            || !owns(r, BlockPos::containing(player.position()))
+        {
+            return Err(Status::NOT_OWNED);
+        }
+        if !r.links.is_open(player.id) || player.dead || player.health.is_dead_or_dying() {
+            return Err(Status::NOT_FOUND);
+        }
+        if r.global.difficulty as i32 == 0
+            || matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
+            || team.is_some_and(|t| board.team_index_of(&player.name) == Some(t))
+        {
+            return Err(Status::INVALID);
+        }
+        (abi::ATTACK_TARGET_PLAYER, player.uuid)
+    } else {
+        let row = owned(r, id)?;
+        let KindPublic::Mob(mob) = &row.kind else {
+            return Err(Status::INVALID);
+        };
+        if !mob.is_alive() {
+            return Err(Status::NOT_FOUND);
+        }
+        if mob.invulnerable
+            || matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin)
+            || team.is_some_and(|t| board.entity_team_index(&row.uuid) == Some(t))
+        {
+            return Err(Status::INVALID);
+        }
+        (abi::ATTACK_TARGET_MOB, uuid::Uuid::from_bytes(row.uuid))
+    };
+    let (high, low) = uuid.as_u64_pair();
+    Ok(abi::AttackTarget {
+        entity: handle(PlayerId(id)),
+        uuid: abi::Uuid { high, low },
+        kind,
+    })
+}
+
+pub(super) fn current_target(r: &Region, id: i32) -> Result<abi::AttackTarget, Status> {
+    let (actor, Some(target)) = zombie(r, id)? else {
+        return Ok(abi::AttackTarget::default());
+    };
+    // A goal can retain a stale UID until its next AI tick. Never return a
+    // handle to an absent/dead target, nor edit AI from this read-only query.
+    if !r.players.contains_key(&PlayerId(target)) && r.entities.public_at(target).is_none() {
+        return Ok(abi::AttackTarget::default());
+    }
+    match live_target(r, actor, target) {
+        Err(Status::INVALID | Status::NOT_FOUND) => Ok(abi::AttackTarget::default()),
+        result => result,
+    }
+}
+
+pub(super) fn change_target(
+    r: &mut Region,
+    id: i32,
+    next: Option<abi::Uuid>,
+) -> Result<(), Status> {
+    let (actor, previous) = zombie(r, id)?;
+    let proposed = if let Some(request) = next {
+        let uuid = uuid::Uuid::from_u64_pair(request.high, request.low);
+        let uid = r.entities.registered_uid(uuid.as_bytes()).ok_or_else(|| {
+            if r.entities.registered_elsewhere(uuid.as_bytes()) {
+                Status::NOT_OWNED
+            } else {
+                Status::NOT_FOUND
+            }
+        })?;
+        let target = live_target(r, actor, uid)?;
+        if (target.uuid.high, target.uuid.low) != (request.high, request.low) {
+            return Err(Status::NOT_OWNED);
+        }
+        Some(uid)
+    } else {
+        None
+    };
+    if previous == proposed {
+        return Ok(());
+    }
+    // EntityStore::edit installs the actor and TARGET mask. A nested listener
+    // receives Access::Entity (snapshot only), never the borrowed island.
+    r.entities
+        .with_mut(id, |entity| {
+            let mob = entity.kind.mob_mut().ok_or(Status::UNAVAILABLE)?;
+            if mob.dead || mob.is_dead_or_dying() {
+                return Err(Status::NOT_FOUND);
+            }
+            if !mob.set_attack_target(proposed) {
+                return Err(Status::REFUSED);
+            }
+            Ok(())
+        })
+        .ok_or(Status::NOT_OWNED)?
 }

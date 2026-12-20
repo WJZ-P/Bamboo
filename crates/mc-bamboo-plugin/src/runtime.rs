@@ -337,6 +337,14 @@ pub trait Context {
     fn entity_ai(&mut self, _: Handle) -> Result<bool, Status> {
         Err(Status::NOT_OWNED)
     }
+    /// A snapshot only. The all-zero record represents no current target.
+    fn entity_target(&mut self, _: Handle) -> Result<abi::AttackTarget, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// Resolve in the actor's current dimension. None explicitly clears the target.
+    fn change_entity_target(&mut self, _: Handle, _: Option<abi::Uuid>) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
     /// 切换单个生物的原版 AI / Toggle vanilla AI on one mob.
     fn set_entity_ai(&mut self, _: Handle, _: bool) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
@@ -1967,6 +1975,24 @@ pub(super) unsafe extern "C" fn set_entity_ai(entity: Handle, enabled: u8) -> St
             return Status::INVALID;
         }
         c.set_entity_ai(entity, enabled == 1)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn entity_target(
+    entity: Handle,
+    out: *mut abi::AttackTarget,
+) -> Status {
+    context(|c, _| unsafe { output(out, c.entity_target(entity)) })
+}
+pub(super) unsafe extern "C" fn set_entity_target(entity: Handle, target: abi::Uuid) -> Status {
+    context(|c, _| {
+        c.change_entity_target(entity, Some(target))
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn clear_entity_target(entity: Handle) -> Status {
+    context(|c, _| {
+        c.change_entity_target(entity, None)
             .map_or_else(|s| s, |()| Status::OK)
     })
 }

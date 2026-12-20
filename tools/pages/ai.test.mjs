@@ -43,3 +43,16 @@ test("AI references preserve native signatures and only advertise verified WASM 
     if (event.callback) assert.ok(text.includes(event.callback));
   }
 });
+
+test("zombie target controls are native, TargetChange remains cancellable in both runtimes", () => {
+  for (const name of ["entity_target", "set_entity_target", "clear_entity_target"]) {
+    const method = api.methods.find(entry => entry.name === name);
+    assert.ok(method?.native.includes("fn " + name + "("), name);
+    assert.ok(!method.wit);
+    assert.ok(files["ai/api.txt"].includes("## " + name + " — " + method.description + " [Native only]"));
+    assert.ok(files["ai/examples.txt"].includes("api." + name + "("));
+  }
+  const change = catalog.events.find(event => event.key === "TARGET_CHANGE");
+  assert.ok(change.cancel);
+  assert.match(change.callback, /on-target-change/);
+});

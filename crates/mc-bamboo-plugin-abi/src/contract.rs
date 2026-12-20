@@ -1318,6 +1318,27 @@ macro_rules! records {
             ChestUserFn(player: Handle, container: i32, out: *mut u64) -> Status);
         callback!(/// 响应虚拟箱点击，空命令只关闭 / Complete a chest click; an empty command just closes.
             FinishChestFn(player: Handle, container: i32, command: Str) -> Status);
+        number!(/// 没有有效目标 / No live target.
+            ATTACK_TARGET_NONE: u8 = 0);
+        number!(/// 玩家目标 / Player target.
+            ATTACK_TARGET_PLAYER: u8 = 1);
+        number!(/// 非玩家生物目标 / Non-player mob target.
+            ATTACK_TARGET_MOB: u8 = 2);
+        record!(/// 当前攻击目标的副本 / Snapshot of a live attack target.
+            AttackTarget {
+                /// 本次运行的句柄，无目标时为零 / Runtime handle or zero for no target.
+                entity: Handle,
+                /// 目标的持久身份 / Persistent identity of the target.
+                uuid: Uuid,
+                /// ATTACK_TARGET_NONE、ATTACK_TARGET_PLAYER 或 ATTACK_TARGET_MOB / One of ATTACK_TARGET_NONE, ATTACK_TARGET_PLAYER, ATTACK_TARGET_MOB.
+                kind: u8,
+            });
+        callback!(/// 读取普通僵尸的攻击目标 / Read a regular zombie's current target.
+            EntityTargetFn(entity: Handle, out: *mut AttackTarget) -> Status);
+        callback!(/// 按 UUID 请求变更目标，允许否决 / Request a cancellable target change by UUID.
+            SetEntityTargetFn(entity: Handle, target: Uuid) -> Status);
+        callback!(/// 请求清除目标，允许否决 / Request a cancellable clear.
+            ClearEntityTargetFn(entity: Handle) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1562,6 +1583,12 @@ macro_rules! records {
                 chest_user: Option<ChestUserFn>,
                 /// 完成虚拟箱点击 / Complete a chest click.
                 finish_chest: Option<FinishChestFn>,
+                /// 查询当前攻击目标 / Read the current attack target.
+                entity_target: Option<EntityTargetFn>,
+                /// 请求指定攻击目标 / Request a new attack target.
+                set_entity_target: Option<SetEntityTargetFn>,
+                /// 请求清除攻击目标 / Request clearing the attack target.
+                clear_entity_target: Option<ClearEntityTargetFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

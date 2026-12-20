@@ -4766,7 +4766,9 @@ impl MobEvent {
 }
 
 impl Mob {
-    pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
+    /// Change the goal selector's target. External callers must use EntityStore::with_mut
+    /// on the owning island so the acting entity and veto hooks are bound for this call.
+    pub fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
         if !crate::entity::hooks::active(crate::entity::hooks::TARGET)
             || !crate::entity::hooks::rejects_target(self.target, proposed)
         {

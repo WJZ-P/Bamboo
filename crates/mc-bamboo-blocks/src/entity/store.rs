@@ -3594,6 +3594,14 @@ impl EntityStore {
         self.ids.registered_uid(self.dimension, uuid)
     }
 
+    /// Only consult shared identity claims. Never follow a remote row or load its chunk.
+    pub fn registered_elsewhere(&self, uuid: &[u8; 16]) -> bool {
+        DimId::ALL
+            .into_iter()
+            .any(|dim| dim != self.dimension && self.ids.registered_uid(dim, uuid).is_some())
+            || self.ids.entity_in_handoff(uuid)
+    }
+
     /// 为加入此维度的实体登记 UUID。
     /// Claim a UUID for an entity entering this dimension.
     pub fn claim_uuid(&self, uuid: [u8; 16], uid: EntityUid) -> bool {

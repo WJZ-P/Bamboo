@@ -505,6 +505,9 @@ static HOST: abi::HostTable = abi::HostTable {
     open_chest: Some(runtime::items::open_chest),
     chest_user: Some(runtime::chest_user),
     finish_chest: Some(runtime::finish_chest),
+    entity_target: Some(runtime::entity_target),
+    set_entity_target: Some(runtime::set_entity_target),
+    clear_entity_target: Some(runtime::clear_entity_target),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。
