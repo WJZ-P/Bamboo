@@ -74,18 +74,8 @@ html[data-theme="light"] {
   background-color: var(--bg);
 }
 
-html[data-theme="light"] body {
-  /* 让石纹轻轻透出，不能把深色像素直接铺在浅色底上。 */
-  background-blend-mode: screen;
-}
-
 html[data-theme="light"] :is(a, button):focus-visible { outline-color: var(--green); }
 html[data-theme="light"] a:hover:not(.btn) { color: #134d10; }
-html[data-theme="light"] .nav {
-  background: #f8fbf4;
-  border-bottom: 2px solid #b7c5ad;
-  box-shadow: 0 3px #28441318;
-}
 html[data-theme="light"] :is(.brand, .nav-links a, .eyebrow, .section-head h2, .panel-title,
   .card h3, .slot b, .metric-head h4, .row-ratio, .series-name, .pending-title, .arch-list h3,
   .plugin-card h3, .plugin-bars h4, .tabs button, .compare thead th, .step h3, .doc b,
@@ -161,4 +151,142 @@ html[data-theme="light"] :is(.track, .code pre, .step-no, .pending) { box-shadow
 html[data-theme="light"] .tabs button:not([aria-selected="true"]) { background: var(--well); }
 html[data-theme="light"] :is(.code pre, .reference pre code) { color: #214b1b; }
 html[data-theme="light"] .night { background-image: url("img/hero-wide.webp"); }
-html[data-theme="light"] .night::after { background: linear-gradient(var(--bg), #edf2e82b 32%, var(--bg) 72%); }
+
+/* Two planes: a continuous block world, then raised, opaque work surfaces.
+   Keep the artwork on its own layer so only the 16px blocks get nearest-neighbour scaling. */
+:root {
+  --block: 64px;
+  --gutter: clamp(48px, 5.5vw, 88px);
+  --inset: 28px;
+  --break: 48px;
+  --frame: #090b0e;
+  --shadow: #03050988;
+  --face: #191d22;
+  --lip: #51565e;
+  --base: #101317;
+  --header-material: url("tiles/deepslate.png");
+  --header-wash: #12151adb;
+}
+html[data-theme="light"] {
+  --frame: #314125;
+  --shadow: #21301477;
+  --face: #eef1df;
+  --lip: #fffff6;
+  --base: #b3bda3;
+  --header-material: url("tiles/birch_planks.png");
+  --header-wash: #fff7dabc;
+}
+body {
+  position: relative;
+  isolation: isolate;
+  padding: calc(64px + var(--break)) 0 var(--break);
+  min-height: 100svh;
+}
+body::before {
+  content: "";
+  position: absolute;
+  inset: 64px 0 0;
+  z-index: -1;
+  pointer-events: none;
+  image-rendering: pixelated;
+  /* The quarry ends on the same deepslate row that the lower tile repeats from. */
+  background:
+    linear-gradient(90deg, #070e1a54, #0d142134 18%, #0d142134 82%, #070e1a54),
+    url("tiles/bedrock.png") center bottom / var(--block) repeat-x,
+    url("tiles/quarry.png") center top / calc(var(--block) * 24) auto repeat-x,
+    url("tiles/depths.png") center top / calc(var(--block) * 24) auto repeat;
+}
+html[data-theme="light"] body::before {
+  background:
+    linear-gradient(90deg, #163d1738, #f5ffbd12 18%, #f5ffbd12 82%, #163d1738),
+    url("tiles/meadow.png") center top / calc(var(--block) * 24) auto repeat;
+}
+
+/* Plank / stone toolbar and inset selection slots. */
+.nav, .nav.scrolled {
+  background: var(--face);
+  border-bottom: 3px solid var(--frame);
+  box-shadow: 0 4px var(--shadow);
+}
+.nav::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(var(--header-wash), var(--header-wash)),
+    var(--header-material) center / 64px;
+  image-rendering: pixelated;
+  box-shadow: inset 0 3px var(--lip), inset 0 -4px var(--shadow);
+}
+.nav-links a[aria-current="true"],
+.ref-nav a[aria-current] {
+  background-image: none;
+  background-color: var(--well);
+  box-shadow: inset 2px 2px var(--shadow), inset -2px -2px var(--lip);
+}
+.ref-nav a[aria-current] { padding: 5px 8px; }
+
+/* Each chapter floats on the same inventory frame. The gutters remain visible
+   even when a wide chart fills the content area. */
+.hero, .section > .wrap, main.reference, .footer {
+  width: min(calc(var(--wrap) + 2 * var(--inset) + 6px), 100% - 2 * var(--gutter));
+  margin-inline: auto;
+  border: 3px solid var(--frame);
+  background-color: var(--face);
+  box-shadow: inset 4px 4px var(--lip), inset -4px -4px var(--base), 0 6px var(--shadow);
+}
+.section { padding: var(--break) 0 0; }
+.section > .wrap, main.reference { padding: var(--inset); }
+.section-head, .reference .intro { margin-bottom: 24px; }
+.reference.reading-grid { gap: var(--inset); }
+.footer { margin-top: var(--break); padding: 0 0 var(--inset); }
+.footer-inner { width: auto; margin-inline: var(--inset); }
+.night { top: 4px; inset-inline: 4px; }
+.night::after { background: linear-gradient(transparent 20%, var(--face) 64%); }
+
+/* The landscape sits behind a recessed lip. Keep controls above the art. */
+.hero {
+  border-width: 4px;
+  outline: 4px solid var(--base);
+  outline-offset: -7px;
+  scroll-margin-top: var(--break);
+}
+.hero::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  border: 4px solid;
+  border-color: #ffffff80 #0006 #0007 #ffffff65;
+  box-shadow: inset 0 0 0 3px var(--frame);
+}
+.hero .hero-sub { text-wrap: balance; }
+.hero .quick-worlds {
+  border-color: var(--frame);
+  box-shadow: inset 3px 3px #ffffffe0, inset -3px -3px #0004, 0 5px #05080394;
+}
+.quick-worlds > a { border: 2px solid transparent; }
+.quick-worlds > a:is(:hover, :focus-visible) { border-color: var(--green); }
+.section-head .eyebrow img, .intro .eyebrow img {
+  box-sizing: content-box;
+  padding: 5px;
+  background-color: var(--well);
+  box-shadow: inset 2px 2px var(--shadow), inset -2px -2px var(--lip);
+}
+
+@media (max-width: 1199px) {
+  :root { --block: 48px; --inset: 20px; --gutter: 32px; --break: 36px; }
+}
+@media (max-width: 960px) {
+  :root { --gutter: 22px; --inset: 16px; }
+}
+@media (max-width: 720px) {
+  :root { --block: 32px; --gutter: 12px; --inset: 12px; --break: 28px; }
+  .ref-nav a[aria-current] { padding: 0; box-shadow: none; background: none; }
+  .hero, .section > .wrap, main.reference, .footer { border-width: 2px; }
+  .section > .wrap, main.reference { padding-block: 20px; }
+}
+@media (max-width: 420px) {
+  :root { --gutter: 12px; --inset: 9px; }
+  .hero .hero-inner { width: calc(100% - 8px); }
+}

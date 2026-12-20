@@ -9,21 +9,10 @@ body {
   --wrap: 1152px;
 }
 .hero {
-  padding-block: 95px 68px;
-  min-height: max(718px, 100svh);
+  padding-block: 44px 36px;
+  min-height: clamp(620px, 100svh - 166px, 780px);
   justify-content: center;
   gap: 32px;
-}
-.hero::after {
-  position: absolute;
-  content: "";
-  inset: auto 0 0;
-  height: 36px;
-  background: url("tiles/grass.svg") 0 0/48px;
-  image-rendering: pixelated;
-  box-shadow:
-    inset 0 -6px #120d0a80,
-    0 -3px #10180cc7;
 }
 .hero-bg:before {
   content: "";
@@ -86,12 +75,6 @@ html[data-theme="dark"] .hero-bg:before {
 .lab-tabs button:hover {
   background-image: linear-gradient(#718fc77a, #42589590), url("tiles/stone.svg");
 }
-.nav.scrolled {
-  background:
-    linear-gradient(#15181dc9, #15181de8),
-    url("tiles/slate.svg") 0 0/64px;
-  border-bottom: 2px solid #050607;
-}
 .item {
   display: inline-block;
   flex: none;
@@ -111,7 +94,7 @@ html[data-theme="dark"] .hero-bg:before {
   background-image: url("tiles/clocks.svg");
 }
 .quick-worlds {
-  width: min(632px, 94vw);
+  width: min(632px, 100%);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
@@ -165,9 +148,6 @@ html[data-theme="dark"] .hero-bg:before {
 .hotbar {
   margin: 0 auto 26px;
   width: 100%;
-}
-#performance {
-  padding-top: 56px;
 }
 #performance .section-head {
   margin-bottom: 24px;
@@ -475,13 +455,6 @@ html[data-theme="light"] .viewport {
   background: #4b63334a;
   outline: 2px solid #b4ef7a;
 }
-.section-head .eyebrow:before {
-  content: "";
-  width: 5px;
-  height: 24px;
-  background: #92d95d;
-  box-shadow: 3px 3px #244518;
-}
 .cards .card,
 .panel {
   background: linear-gradient(#22272df2, #16191def), url("tiles/slate.svg");
@@ -519,8 +492,8 @@ html[data-theme="light"] .viewport {
 }
 @media (max-width: 640px) {
   .hero {
-    min-height: max(650px, 100svh);
-    padding: 86px 12px 54px;
+    min-height: clamp(560px, 100svh - 142px, 710px);
+    padding: 32px 12px 22px;
     gap: 20px;
   }
   .hero-inner {
@@ -569,9 +542,6 @@ html[data-theme="light"] .viewport {
   }
   #lab {
     padding: 8px;
-  }
-  #performance {
-    padding-top: 28px;
   }
   .lab-tabs {
     gap: 4px;

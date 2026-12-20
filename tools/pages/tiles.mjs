@@ -1,6 +1,7 @@
 // Inventory icons share the scene's textures. Background tiles are generated separately.
 import { writeFileSync, mkdirSync } from "node:fs";
 import { pixels } from "./texture-data.mjs";
+import { writeTerrain } from "./terrain.mjs";
 
 function sprite(texture, left = 0, top = 0, size = 16) {
   const { width, data } = pixels(texture);
@@ -16,6 +17,7 @@ function sprite(texture, left = 0, top = 0, size = 16) {
 
 export function writeTiles(dir) {
   mkdirSync(dir, { recursive: true });
+  writeTerrain(dir);
   function save(name, rows, palette) {
     const paths = {};
     rows.forEach((row, y) =>
@@ -40,22 +42,10 @@ export function writeTiles(dir) {
   let seed = 141;
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const grid = (fn) => Array.from({ length: 16 }, (_, y) => Array.from({ length: 16 }, (_, x) => fn(x, y)));
-  save(
-    "stone",
-    grid((x, y) => Math.floor(random() * 4)),
-    ["#646664", "#70716e", "#696c69", "#626563"],
-  );
+  save("stone", sprite("stone"));
   save(
     "slate",
     grid((x, y) => (y % 4 === 0 ? (random() < 0.82 ? 0 : 1) : Math.floor(random() * 3) + 1)),
     ["#171a20", "#20242a", "#262a2f", "#24262b"],
-  );
-  const depth = Array.from({ length: 16 }, () => 3 + Math.floor(random() * 4));
-  save(
-    "grass",
-    grid((x, y) =>
-      y === 0 ? 0 : y < depth[x] ? Math.floor(random() * 3) + 1 : y === depth[x] ? 4 : Math.floor(random() * 4) + 5,
-    ),
-    ["#9fce62", "#518633", "#6aa143", "#477731", "#443525", "#664230", "#755038", "#5a392e", "#865f40"],
   );
 }

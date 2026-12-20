@@ -17,6 +17,7 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 OUTPUT = HERE / "textures.generated.json"
+TERRAIN_OUTPUT = HERE / "terrain.generated.json"
 SOURCES = {
     "zombie": "entity/zombie/zombie",
     "player": "entity/player/wide/steve",
@@ -30,6 +31,16 @@ for block in (
     "redstone_dust_line1", "redstone_dust_overlay",
 ):
     SOURCES[block] = "block/" + block
+
+# Keep the page backdrop out of the lazily loaded benchmark's WebGL bundle.
+TERRAIN = {name: "block/" + name for name in (
+    "grass_block_top", "grass_block_side", "grass_block_side_overlay", "dirt",
+    "dirt_path_top", "coarse_dirt", "moss_block", "mossy_cobblestone",
+    "short_grass", "poppy", "oxeye_daisy", "dandelion", "cornflower",
+    "birch_planks", "andesite", "granite", "tuff", "deepslate", "bedrock",
+    "coal_ore", "iron_ore", "copper_ore", "emerald_ore",
+    "deepslate_gold_ore", "deepslate_lapis_ore", "deepslate_redstone_ore", "deepslate_diamond_ore",
+)}
 
 
 def encode(image):
@@ -52,8 +63,9 @@ def check(images):
     # Exercise the exact decoder used by both the site builder and the WebGL scene.
     script = """
         import { pixels } from "./texture-data.mjs";
+        import terrain from "./terrain.generated.json" with { type: "json" };
         for (const name of process.argv.slice(1)) {
-            const { width, height, data } = pixels(name);
+            const { width, height, data } = pixels(name, Object.hasOwn(terrain, name) ? terrain : undefined);
             console.log(JSON.stringify([name, width, height, Buffer.from(data).toString("hex")]));
         }
     """
@@ -76,14 +88,15 @@ def main():
     args = parser.parse_args()
     images = {}
     with ZipFile(args.client) as jar:
-        for name, source in SOURCES.items():
+        for name, source in (SOURCES | TERRAIN).items():
             with jar.open(f"assets/minecraft/textures/{source}.png") as stream, Image.open(stream) as image:
                 images[name] = image.convert("RGBA")
     if args.check:
         check(images)
     else:
-        textures = {name: encode(image) for name, image in images.items()}
-        OUTPUT.write_text(json.dumps(textures, indent=2) + "\n", encoding="utf-8", newline="\n")
+        for output, group in ((OUTPUT, SOURCES), (TERRAIN_OUTPUT, TERRAIN)):
+            textures = {name: encode(images[name]) for name in group}
+            output.write_text(json.dumps(textures, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

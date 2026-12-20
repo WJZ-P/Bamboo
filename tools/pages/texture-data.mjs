@@ -2,9 +2,9 @@
 // The first row is the top of the image. Keep RGB even where alpha is zero.
 import textures from "./textures.generated.json" with { type: "json" };
 
-export function pixels(name) {
-  if (!Object.hasOwn(textures, name)) throw new Error(`Unknown texture: ${name}`);
-  const { palette, rows } = textures[name];
+export function pixels(name, atlas = textures) {
+  if (!Object.hasOwn(atlas, name)) throw new Error(`Unknown texture: ${name}`);
+  const { palette, rows } = atlas[name];
   const width = rows[0].length, height = rows.length;
   const colors = palette.map(hex => Number.parseInt(hex, 16));
   const data = new Uint8Array(width * height * 4);
