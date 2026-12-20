@@ -41,11 +41,13 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+          rustup target add wasm32-wasip2
+          rustup component add rustfmt
       - name: Check plugin scaffolding
         run: python tools/test_new_plugin.py -v
-      - name: Test the extracted SDK and load a native plugin built from it
+      - name: Load the native starter and WASM examples from the extracted SDK
         run: |
-          python tools/check-plugin-sdk.py
+          python tools/check-plugin-sdk.py --with-wasm
           (cd target/plugin-sdk && sha256sum -c *.zip.sha256)
       - uses: actions/upload-artifact@v4
         with:

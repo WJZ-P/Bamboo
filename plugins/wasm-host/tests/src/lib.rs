@@ -29,7 +29,7 @@ fn library_name(id: &str) -> String {
 fn build(directory: &Path, arguments: &[&str]) -> Vec<PathBuf> {
     let output = Command::new(env!("CARGO"))
         .current_dir(directory)
-        .arg("build")
+        .args(["build", "--locked"])
         .args(arguments)
         .arg("--message-format=json")
         // 嵌套的构建用自己的目标平台和参数。 / The nested build picks its own target and flags.
@@ -99,7 +99,7 @@ pub fn native_guard() -> &'static Path {
     static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
     LIBRARY.get_or_init(|| {
         let example = workspace().join("../../tools/mc-bamboo-plugin-example");
-        let files = build(&example, &["--locked"]);
+        let files = build(&example, &[]);
         named(&files, &library_name("guard"))
     })
 }

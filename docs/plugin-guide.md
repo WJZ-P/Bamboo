@@ -43,6 +43,9 @@
 维护者可在 Git 仓库根目录运行 `python3 tools/check-plugin-sdk.py`（需 Python 3.11+）。
 它会导出并解压开发包，测试 SDK 和模板，再用下面的命令生成项目、构建 `my_greeter.zip`，通过进程内装载器运行
 `/my_greeter:hello Bamboo`。验证通过的源码包和校验文件在 `target/plugin-sdk/`。
+要按 CI 的方式一并检查 WASM，先安装 `rustfmt` 和 `wasm32-wasip2` 目标，再运行
+`python3 tools/check-plugin-sdk.py --with-wasm`。它会从解压目录核对 WIT 契约，用独立锁文件构建宿主，
+并在测试世界里装载五个 Rust 组件示例。离线复查时须同时备好两个工作区的依赖缓存。
 
 ## 复制模板
 
