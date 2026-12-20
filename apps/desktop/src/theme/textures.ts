@@ -1,14 +1,8 @@
-/**
- * 界面用的材质瓦片，全部用固定种子的随机数现画，写进 CSS 变量。
- *
- * 每张 16×16，用的时候按 2 倍平铺（`background-size: 32px`），所以一个纹素正好是一个
- * 美术像素。图案是自己设计的：石头是灰底加几块暗斑，深板岩带横向的层理，竹块是竖条加
- * 竹节，红石块是红底加亮晶粒，木板是横木纹加板缝，颗粒是给半透明面板用的一层淡噪点。
- *
- * UI tile textures, drawn from seeded noise at startup and exposed as CSS variables.
- * Every pattern is original; nothing is copied from game assets.
- */
+import { deepslate } from "../../../../tools/pages/terrain.generated.json";
+import { stone } from "../../../../tools/pages/textures.generated.json";
+import { blockTexture } from "../art/blockTexture";
 
+// 石头和深板岩使用原版纹理，其余界面材质用固定种子生成，统一以 32px 平铺。
 const SIZE = 16;
 
 function createRandom(seed: number) {
@@ -43,35 +37,19 @@ function tile(seed: number, paint: Painter) {
 const pick = (random: () => number, shades: readonly string[]) =>
   shades[Math.floor(random() * shades.length)];
 
-/** 几块随机的暗斑：每个纹素归到离它最近的斑点，返回是不是在斑里。 */
-function blotches(seed: number, count: number, radius: number) {
-  const random = createRandom(seed);
-  const spots = Array.from({ length: count }, () => [random() * SIZE, random() * SIZE] as const);
-  return (x: number, y: number) =>
-    spots.some(([spotX, spotY]) => {
-      const dx = Math.min(Math.abs(x - spotX), SIZE - Math.abs(x - spotX));
-      const dy = Math.min(Math.abs(y - spotY), SIZE - Math.abs(y - spotY));
-      return dx * 0.7 + dy * 1.3 < radius;
-    });
+/** 保留原版纹理，压低亮度，给按钮和标题栏上的白字留出对比度。 */
+function block(face: typeof stone, light: number) {
+  const pixel = blockTexture(face);
+  return tile(0, (x, y) => {
+    const rgba = pixel(x, y);
+    return `rgb(${(rgba >>> 24) * light} ${((rgba >>> 16) & 255) * light} ${((rgba >>> 8) & 255) * light})`;
+  });
 }
 
 export function installTextures() {
-  const stoneSpots = blotches(3, 5, 2.4);
   const textures: Record<string, string> = {
-    stone: tile(26, (x, y, random) =>
-      stoneSpots(x, y)
-        ? pick(random, ["#5f5f5f", "#646464", "#5a5a5a"])
-        : pick(random, ["#707070", "#767676", "#6b6b6b", "#7b7b7b"]),
-    ),
-    deepslate: tile(41, (_x, y, random) => {
-      const layer = [0, 1, 0, 0, 2, 0, 1, 0, 0, 0, 2, 1, 0, 0, 1, 0][y];
-      const shades = [
-        ["#2b2b30", "#2f2f35", "#28282d"],
-        ["#232327", "#26262b", "#202024"],
-        ["#34343a", "#37373e", "#313137"],
-      ][layer];
-      return random() < 0.08 ? "#1c1c20" : pick(random, shades);
-    }),
+    stone: block(stone, 0.86),
+    deepslate: block(deepslate, 0.53),
     bamboo: tile(57, (x, y, random) => {
       const stalk = x % 4;
       if (y % 8 === 3) {

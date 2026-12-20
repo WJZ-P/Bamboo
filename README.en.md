@@ -130,7 +130,7 @@ Sources:
 [path cache](docs/performance-optimizations.md#47-生物热路径寻路缓存推挤查询并行发布掉落物合并寻邻2026-12-04分支-perf-mobs) ·
 [surface and carvers](docs/performance-optimizations.md#10-地表和雕刻器122-ms--17-ms--区块) ·
 [exploring on a busy CPU](docs/performance-optimizations.md#59-单人跑图的-cant-keep-up刻里的活不重是每刻要等的线程排不上2026-12-06分支-explore-lag) ·
-[plugin verdicts](docs/plugin-api.md#生产实现的交替测量) ·
+[plugin benchmarks](docs/plugin-api.md#生产实现的交替测量) ·
 [new terrain](docs/performance-optimizations.md#48-新地图探索生成流水线拆开计分和逐项优化2026-12-04分支-perf-worldgen) ·
 [terrain cache](docs/performance-optimizations.md#14-地形缓存改成全进程共用一份按字节封顶8-线程-rss-4882--2042-mb).
 All optimizations and how to reproduce them: [performance-optimizations.md](docs/performance-optimizations.md); measurement tools: [profiling.md](docs/profiling.md).
@@ -192,13 +192,14 @@ The UI is in Chinese. Textures, icons, the wordmark and avatars are all drawn in
 
 [Browse the catalog](https://wjz-p.github.io/Bamboo/catalog.html) · [Submit a community plugin](plugins/README.md)
 
-Three native Rust plugins are available separately:
+Four native Rust plugins are available separately:
 
 | Plugin | Features | Try |
 |---|---|---|
 | [Bamboo Lands](plugins/bamboo-lands/README.md) | Claim land and invite friends to build | `/res`, `/res info` |
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | Save named homes, return to your last location or ask to visit a player | `/sethome mine`, `/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | Send private first-visit tips and show paginated server rules | `/welcome first`, `/rules` |
+| [Bamboo Menus](plugins/bamboo-menus/README.md) | Read-only chest menus, vanilla dialogs, right-click actions, submenus and permissions | `/menu`, `/menu shortcuts` |
 
 Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml). Unpack the outer artifact, copy the desired plugin ZIPs intact into the server’s plugin directory and restart. To build for your own platform, run `python3 tools/package-plugins.py` with Python 3.11+ and use the ZIPs in `target/plugin-packages/`.
 
@@ -214,11 +215,11 @@ Native and WASM plugins can run together. Native plugins load directly and suit 
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |
 | Events | 181 | 178. Pre-login, server list queries and plugin messages use the native API. |
 
-When a plugin listens to entity events such as hurt and death, its callbacks run on the island thread in entity order as synchronous verdicts, and the entity phase stays parallel:
+With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/plugin-en-dark.svg">
-  <img src="assets/readme/plugin-en-light.svg" alt="Entity phase time with a plugin listening to entity events: 1.61 ms without plugins, 7.18 ms before, 1.62 ms with synchronous verdicts" width="100%">
+  <img src="assets/readme/plugin-en-light.svg" alt="Herd update time per tick: 1.61 ms without a plugin. Tracking damage and deaths took 7.18 ms before optimization and 1.62 ms after." width="100%">
 </picture>
 
 First plugin from the template: [plugin-guide.md](docs/plugin-guide.md); API reference: [plugin-api.md](docs/plugin-api.md);

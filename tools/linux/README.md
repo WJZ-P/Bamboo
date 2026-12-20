@@ -48,7 +48,7 @@ mkdir -p "$HOME/bamboo-server"
 
 ## 安装可选插件
 
-发行包的 `optional-plugins/` 中有三个独立 ZIP，安装脚本不会自动启用。停服后，把需要的 ZIP 原样放入插件目录，不要改名或者解压。例如只装领地插件：
+发行包的 `optional-plugins/` 中有四个独立 ZIP，安装脚本不会自动启用。停服后，把需要的 ZIP 原样放入插件目录，不要改名或者解压。例如只装领地插件：
 
 ```bash
 mkdir -p "$HOME/bamboo-server/plugins"
@@ -58,6 +58,7 @@ cp bamboo-linux-x86_64/optional-plugins/bamboo_lands.zip "$HOME/bamboo-server/pl
 - `bamboo_lands.zip`：`/res pos1`、`/res pos2` 选角，`/res create 家园` 圈地，`/res trust 家园 Bob` 邀请朋友。可用 `/res interact 家园 deny` 禁止访客直接右键领地内的方块，默认允许。这不是完整的容器保护，边界见[领地说明](https://wjz-p.github.io/Bamboo/docs/bamboo-lands.html)。
 - `bamboo_essentials.zip`：`/sethome 矿洞`、`/home 矿洞` 设置和返回命名家，`/back` 返回上次出发点，`/tpa Bob` 向朋友发出拜访申请。用 `/tpatoggle off` 暂停接收他人的申请，`/tpatoggle on` 恢复。
 - `bamboo_welcome.zip`：进服欢迎语、新人提示和分页服规。第一次启动后可编辑 `bamboo_welcome/config.toml`。
+- `bamboo_menus.zip`：`/menu` 打开菜单，编辑 `bamboo_menus/config.toml` 设置按钮。
 
 拷贝后可以先运行 `"$HOME/.local/bin/bamboo" --server-dir "$HOME/bamboo-server" --check-plugins`。
 这会检查清单、依赖和平台库是否存在，不解压或加载插件。出现跳过的包会返回非零状态，修好后再启动。

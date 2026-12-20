@@ -91,6 +91,42 @@ fn valid_item(item: &ItemStack) -> Result<()> {
     }
     validate_stack(item).map_err(|_| Status::INVALID)
 }
+pub(crate) unsafe extern "C" fn open_chest(
+    player: Handle,
+    title: abi::Str,
+    slots: *const Handle,
+    count: u32,
+    user: u64,
+    out: *mut i32,
+) -> Status {
+    if out.is_null() || slots.is_null() || !(9..=54).contains(&count) || !count.is_multiple_of(9) {
+        return Status::INVALID;
+    }
+    let Some(title) = (unsafe { title.as_str() }) else {
+        return Status::INVALID;
+    };
+    let handles = unsafe { std::slice::from_raw_parts(slots, count as usize) };
+    let result = access(|frame, ctx, items| {
+        let mut icons = Vec::with_capacity(handles.len());
+        let mut encoded = Vec::new();
+        for &handle in handles {
+            if handle == 0 {
+                icons.push(ItemStack::empty());
+                continue;
+            }
+            let item = items.item(handle)?;
+            valid_item(item)?;
+            item.write(&mut encoded);
+            if encoded.len() > 256 * 1024 {
+                return Err(Status::INVALID);
+            }
+            icons.push(item.clone());
+        }
+        ctx.open_chest(frame.index, player, title, icons, user)
+    });
+    unsafe { output(out, result) }
+}
+
 pub(crate) unsafe extern "C" fn item_from_slot(
     target: DataTarget,
     slot: i32,

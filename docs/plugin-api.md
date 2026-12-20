@@ -15,7 +15,7 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 13 个入口，以 `cancel_task` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 19 个入口，以 `finish_chest` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -91,7 +91,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- |
 | `InventoryClick` | 玩家岛通过菜单编号和槽位校验后，处理点击前分发。取消后重发菜单内容及光标，保留各槽位。 |
 | `ContainerOpen` | 玩家岛实际打开菜单之前分发，载荷为菜单类型，坐骑物品栏为 -1。取消后保留原菜单。 |
-| `ContainerClose` | 玩家岛关闭菜单时只读通知，包括关闭自己的物品栏。官方 `handleContainerClose` 无条件关闭，关闭继续归还光标和输入格。 |
+| `ContainerClose` | 玩家岛关闭菜单时只读通知，包括关闭自己的物品栏。原版容器按原有规则归还光标和输入格。虚拟箱只接受当前窗口的关闭请求，忽略旧窗口号。 |
 | `ItemDrop` | 玩家岛收到手持丢弃、创造拖出、菜单丢出或收纳袋倒出的实际物品和数量。取消保留物品；同一次点击产生多堆时，任何一次拒绝都阻止整次点击。 |
 | `ItemPickup` | 玩家岛拾取地面物品或可回收的箭之前通知，提供实体编号、物品和尝试拾取的数量。取消保留地上实体和背包。 |
 | 106 · `PlayerSwapHands` | 玩家按交换主副手键、两只手的物品不一样时，交换之前报告两只手的物品和数量（Paper 的 `PlayerSwapHandItemsEvent`，这里不能改物品）。旁观者和两手相同时不触发。取消后两只手不动，并把两格发回去。 |
@@ -191,7 +191,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- | --- |
 | `entity_subject`、`entity_by_id`、`entity_by_uuid` | 仅当前主体的快照或句柄，其他目标含攻击者为 `UNAVAILABLE` | 同左，读取调用点副本 |
 | `event_amount`、`set_event_amount`、`event_blocks`、`set_event_blocks`、`event_items`、`set_event_items` | `UNAVAILABLE`。29 的浮点伤害量只读，只可按监听规则修改取消位。30 只读 | 同左，29 的拒绝立即返回原调用点 |
-| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
+| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
 | `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE`，效果接口针对玩家 | 同左，不能从伤害来源取得玩家访问权 |
 | `read_block`、`write_block`、`read_block_entity`、`write_block_entity`、`container_slot`、`set_container_slot`、`biome`、`heightmap`、`item_from_slot`、`item_to_slot` | `UNAVAILABLE` | 同左，不读取共享区块 |
 | `persistent_get`、`persistent_set`、`persistent_remove`、`persistent_has`、`persistent_keys` | 世界对象不可用，回调内的物品副本可用 | 同左，副本当场生效 |
@@ -199,7 +199,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `game_tick`、`find_block`、`block_name`、`log`、`island_random`、`island_value`、`set_island_value` | 当前刻、静态表、日志、插件独立的岛随机流与槽 | 同左，岛线程当场执行，后续回调能读到已写入的槽 |
 | `has_permission`、`scoreboard_read`、`boss_bar_read` | 读全局快照 | 同左，本轮尚未提交的写入不可见 |
 | `message`、`kick`、`scoreboard_write`、`tab_header_footer`、`tab_display_name`、`boss_bar_write`、`acquire_chunk_ticket`、`release_chunk_ticket` | 记录全局作用 | 同左，按本岛回调顺序追加，在原全局阶段落地 |
-| `title`、`action_bar`、`sound`、`particles`、`send_payload`、`player_channel`、`chat_replace`、`chat_decorate`、`chat_decorate_inline` | `UNAVAILABLE` | 同左，不直接触碰连接或聊天 |
+| `open_chest`、`chest_user`、`finish_chest`、`title`、`action_bar`、`show_dialog`、`sound`、`particles`、`send_payload`、`player_channel`、`chat_replace`、`chat_decorate`、`chat_decorate_inline` | `UNAVAILABLE` | 同左，不直接触碰连接或聊天 |
 | `run_global`、`run_at`、`run_on_player`、`run_on_entity`、`run_exclusive` | 记录任务，最早下一刻执行 | 同左，按本岛回调顺序入队，到期按任务目标分派 |
 | `run_async` | 提交后台任务 | 同左，当场提交，无世界访问权，不保证异步完成顺序 |
 | `world_stats` | `NOT_OWNED`，需要独占任务 | 同左 |
@@ -978,6 +978,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 ### 完整物品和组件
 
+生物装备使用 `DataTarget::entity(entity)`。主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。通过 `copy_slot` 读取、`write_slot` 写入，按原版命令的装备规则校验。实体装备不在 `commit_slots` 的原子交易范围内。见[双僵尸示例](plugin-ecosystem.md)。
+
 `api.copy_slot(target, slot)` 返回由宿主持有的完整 `ItemCopy`，包含组件补丁、移除标记和收纳袋当前选中格。目标可用 `DataTarget::player(player)` 指向背包，或用 `DataTarget::block_entity(dimension, pos)` 指向方块容器。容器使用该方块实体的零起算格号。也可用 `new_item(id, count)` 新建副本。组件编辑和数量修改只作用于副本。`write_slot(target, slot, item)` 在写入时重新校验岛归属、格号、物品、组件组合和堆叠数上限，校验通过才整格覆盖。容器格由现有菜单同步把变化发送给观看者，每个变化的格子发一次。即使原格在取出之后已被替换，写回仍覆盖此刻的格子。背包和容器可以互为来源和目标。
 
 句柄有效期为创建它的那一次监听器、命令或任务回调。嵌套回调、下一位监听器、其它线程、已经撤销的岛、回调返回后使用旧句柄，均返回 `NO_CONTEXT`。宿主在回调结束时释放副本。跨回调可用 `item.encode(api)` 和 `api.decode_item(bytes)`，字节为官方 `ItemStack.CODEC` 对应的无名根 NBT，可存入字节数组持久键。空堆没有该 codec 的编码。`creative_slot_lock`、`additional_trade_cost`、`map_post_processing` 只有网络 codec，存档编码会丢弃这些临时组件；收纳袋选中格也是运行时状态。
@@ -1273,5 +1275,5 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 - 单岛关服超时而岛未归还时，跳过插件停用并保留现有存盘时限。混合模式按派工票据撤销新回调和上下文权限，已进入的原生回调自行返回。关服时还有回调未归还的插件保留资源，日志记下插件和回调，其余插件照常逆序停用。
 - 方块放置使用一处通用放置检查，在实际位置和拟放状态确定之后、首次方块写入之前。它覆盖脚手架延伸与双格植物的上格清理，方块层只接收调用方的检查函数。
 - 桶在最终作用格加独立的中性写入前检查，缺省走原有逻辑。
-- 容器事件约定为打开可取消、关闭只读。26.3 的 `handleContainerClose` 无条件执行 `doCloseContainer`，清理菜单并切回玩家背包。
+- 容器事件约定为打开可取消、关闭只读。原版容器沿用 26.3 的关闭流程；虚拟箱检查窗口号，避免上一页的关闭包误关新页面。
 - 全局写的下一刻上限适用于按时交回的岛。慢岛与判死岛沿用现有的全局效果交回规则。

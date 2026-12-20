@@ -12,8 +12,10 @@
 <meta property="og:image" content="https://wjz-p.github.io/Bamboo/img/og.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="gen/logo.svg" type="image/svg+xml">
+<link rel="alternate" type="text/plain" title="Bamboo plugin development for AI" href="llms.txt">
 <link rel="preload" href="fonts/bamboo-pixel.woff2" as="font" type="font/woff2" crossorigin>
 <script src="theme.js"></script>
+<script type="module" src="terrain.js"></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="world.css">
 <link rel="stylesheet" href="theme.css">
@@ -56,8 +58,8 @@
 <section class="hero" id="top">
   <div class="hero-bg" id="hero-bg" aria-hidden="true">
     <picture>
-      <source media="(max-aspect-ratio: 3/4)" srcset="img/hero-tall.webp" width="195" height="422">
-      <img src="img/hero-wide.webp" width="534" height="300" alt="" fetchpriority="high">
+      <source media="(max-width: 720px)" srcset="img/hero-tall.webp" width="1280" height="720">
+      <img src="img/hero-wide.webp" width="1920" height="1080" alt="" fetchpriority="high">
     </picture>
   </div>
   <div class="hero-inner">
@@ -301,6 +303,7 @@
         <a href="plugins.html#PlayerJoin">PlayerJoin</a>
         <a href="plugins.html#BlockBreak">BlockBreak</a>
         <a href="docs/plugin-guide.html"><span lang="zh-CN">写第一个插件</span><span lang="en">Write your first plugin</span></a>
+        <a href="llms.txt"><span lang="zh-CN">给 AI 的插件文档</span><span lang="en">Plugin docs for AI</span></a>
       </div>
     </header>
     <div class="plugin-grid">
@@ -337,12 +340,12 @@
     </div>
     <figure class="plugin-chart reveal">
       <div class="plugin-bars" id="plugin-chart">
-        <img lang="zh-CN" src="gen/plugin-zh-dark.svg" width="880" height="446" alt="插件监听实体事件时实体阶段的耗时：不装插件 1.61 ms，原来 7.18 ms，同步裁决 1.62 ms" loading="lazy">
-        <img lang="en" src="gen/plugin-en-dark.svg" width="880" height="446" alt="Entity phase time with a plugin listening to entity events: 1.61 ms without plugins, 7.18 ms before, 1.62 ms with synchronous verdicts" loading="lazy">
+        <img lang="zh-CN" src="gen/plugin-zh-dark.svg" width="880" height="446" alt="每刻更新牛群的耗时：不装插件 1.61 毫秒，监听受伤和死亡时优化前 7.18 毫秒，优化后 1.62 毫秒" loading="lazy">
+        <img lang="en" src="gen/plugin-en-dark.svg" width="880" height="446" alt="Herd update time per tick: 1.61 ms without a plugin. Tracking damage and deaths took 7.18 ms before optimization and 1.62 ms after." loading="lazy">
       </div>
       <figcaption>
-        <span lang="zh-CN">插件监听实体受伤、死亡时，回调在岛线程上按实体顺序同步裁决，实体阶段仍然并行。出处：<a href="docs/plugin-api.html#生产实现的交替测量">插件性能实测</a></span>
-        <span lang="en">When a plugin listens to entity hurt and death events, its callbacks run on the island thread in entity order as synchronous verdicts and the entity phase stays parallel. Source: <a href="docs/plugin-api.html#生产实现的交替测量">Plugin benchmarks</a></span>
+        <span lang="zh-CN">这次测试中，优化后即使插件监听受伤和死亡，每刻更新牛群也只比不装插件多用约 0.01 毫秒。<a href="docs/plugin-api.html#生产实现的交替测量">查看测试方法</a></span>
+        <span lang="en">In this test, tracking damage and deaths after optimization added just 0.01 ms per tick compared with no plugin. <a href="docs/plugin-api.html#生产实现的交替测量">How we tested</a></span>
       </figcaption>
     </figure>
   </div>
@@ -510,8 +513,8 @@ pnpm start</code></pre>
       <a class="btn btn-primary" href="https://github.com/WJZ-P/Bamboo">GitHub</a>
     </div>
     <div class="footer-text">
-      <p lang="zh-CN">代码使用 <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a> 许可。网页的像素字体是 <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a> 的子集，许可证见 <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>。首屏和这里的风景由桌面控制台的背景渲染器画出。</p>
-      <p lang="en">The code is licensed under <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a>. The pixel font on this page is a subset of <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a>; licenses are in <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>. The landscapes at the top and here are drawn by the desktop console's backdrop renderer.</p>
+      <p lang="zh-CN">代码使用 <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a> 许可。网页的像素字体是 <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a> 的子集，许可证见 <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>。</p>
+      <p lang="en">The code is licensed under <a href="https://github.com/WJZ-P/Bamboo/blob/main/LICENSE">AGPL-3.0-only</a>. The pixel font on this page is a subset of <a href="https://github.com/TakWolf/fusion-pixel-font">Fusion Pixel Font</a>; licenses are in <a href="fonts/licenses/fusion-pixel-OFL.txt">fonts/licenses</a>.</p>
       <p lang="zh-CN">背景方块和压测场景中的默认贴图来自 Minecraft Java 26.3 客户端。画面按实测刻率绘制，动作和红石脉冲仅作示意。</p>
       <p lang="en">The background blocks and benchmark scenes use default textures from the Minecraft Java 26.3 client. The tick rates were measured; movements and redstone pulses are illustrative.</p>
       <p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>

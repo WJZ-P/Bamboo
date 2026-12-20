@@ -32,6 +32,22 @@
     "source": "plugins/bamboo-essentials"
   },
   {
+    "id": "bamboo_menus",
+    "name": "Bamboo Menus",
+    "author": "Bamboo Contributors",
+    "version": "0.2.0",
+    "abi": "1.3",
+    "runtime": "native",
+    "language": "Rust",
+    "category": "tools",
+    "description": {
+      "zh": "输入 /menu 打开只读箱子菜单。支持物品图标、左右键、子菜单、权限和原版对话框。按钮以玩家身份执行或预填命令。",
+      "en": "Open a read-only chest with /menu. Configure item icons, left and right clicks, submenus, permissions and vanilla dialogs."
+    },
+    "commands": ["/menu [page]"],
+    "source": "plugins/bamboo-menus"
+  },
+  {
     "id": "bamboo_welcome",
     "name": "Bamboo Welcome",
     "author": "Bamboo Contributors",

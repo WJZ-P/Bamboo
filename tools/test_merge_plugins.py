@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 merge = runpy.run_path(str(ROOT / "tools/merge-plugins.py"))["merge"]
-IDS = ("bamboo_essentials", "bamboo_lands", "bamboo_welcome")
+IDS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome")
 WIN_BUILD = ROOT / "target/win-plugins"
 LINUX_BUILD = ROOT / "target/linux-build/linux-plugins"
 
@@ -109,7 +109,7 @@ class MergeTests(unittest.TestCase):
                 merge(self.win, self.linux, self.out)
             self.assertEqual(before, {p.name: p.read_bytes() for p in self.out.iterdir()})
 
-    def test_only_the_three_bundled_plugins(self):
+    def test_only_bundled_plugins(self):
         with self.assertRaises(ValueError):
             merge(self.win, self.linux, self.win)
         fixture(self.win, "other", True)

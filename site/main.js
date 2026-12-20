@@ -360,8 +360,12 @@ function renderPlugin() {
     const pick = () => {
       const selected = plugin.bars[i];
       const diff = selected.value - plugin.bars[0].value;
-      detail.textContent = selected[`label_${s}`] + " · " + selected.value.toFixed(4) + " ms · " +
-        (s === "zh" ? "相对无插件 " : "vs. no plugin ") + (diff > 0 ? "+" : "") + diff.toFixed(4) + " ms";
+      const delta = Math.abs(diff).toFixed(2);
+      const comparison = s === "zh"
+        ? `比不装插件${diff > 0 ? "多" : "少"}用 ${delta} 毫秒`
+        : `${delta} ms ${diff > 0 ? "more" : "less"} than without a plugin`;
+      detail.textContent = selected[`label_${s}`] + " · " + selected.value.toFixed(2) + " ms" +
+        (diff ? " · " + comparison : "");
       rows.forEach(r => r.setAttribute("aria-pressed",String(row === r)));
     };
     row.addEventListener("click",pick);

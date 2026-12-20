@@ -706,6 +706,12 @@ typedef struct BambooTaskPlan {
 } BambooTaskPlan;
 typedef BambooStatus (*BambooScheduleFn)(BambooTaskPlan plan, BambooTask task, BambooHandle * out);
 typedef BambooStatus (*BambooCancelTaskFn)(BambooHandle id, uint8_t * cancelled);
+typedef BambooStatus (*BambooShowDialogFn)(BambooHandle player, BambooStr json);
+typedef BambooStatus (*BambooEntityAiFn)(BambooHandle entity, uint8_t * enabled);
+typedef BambooStatus (*BambooSetEntityAiFn)(BambooHandle entity, uint8_t enabled);
+typedef BambooStatus (*BambooOpenChestFn)(BambooHandle player, BambooStr title, const BambooHandle * slots, uint32_t count, uint64_t user, int32_t * out);
+typedef BambooStatus (*BambooChestUserFn)(BambooHandle player, int32_t container, uint64_t * out);
+typedef BambooStatus (*BambooFinishChestFn)(BambooHandle player, int32_t container, BambooStr command);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -822,6 +828,12 @@ typedef struct BambooHostTable {
     BambooCommitSlotsFn commit_slots;
     BambooScheduleFn schedule;
     BambooCancelTaskFn cancel_task;
+    BambooShowDialogFn show_dialog;
+    BambooEntityAiFn entity_ai;
+    BambooSetEntityAiFn set_entity_ai;
+    BambooOpenChestFn open_chest;
+    BambooChestUserFn chest_user;
+    BambooFinishChestFn finish_chest;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

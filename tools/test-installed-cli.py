@@ -32,13 +32,13 @@ def check(binary, directory, plugins):
     assert "--server-dir" in help_text and not any(directory.iterdir())
     if plugins:
         (directory / "plugins").mkdir()
-        for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome"):
+        for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome", "bamboo_menus"):
             shutil.copyfile(plugins / f"{name}.zip", directory / "plugins" / f"{name}.zip")
     before = set(directory.rglob("*"))
     preflight = subprocess.check_output(
         [binary, "--server-dir", directory, "--check-plugins"], text=True, timeout=20,
     )
-    assert f"{3 if plugins else 0} ready, 0 skipped. No libraries loaded." in preflight, preflight
+    assert f"{4 if plugins else 0} ready, 0 skipped. No libraries loaded." in preflight, preflight
     assert before == set(directory.rglob("*")), "offline preflight created files"
     print(preflight.strip())
     (directory / "server.properties").write_text(
@@ -84,7 +84,8 @@ def check(binary, directory, plugins):
         if run:
             assert marker in report, f"world data did not survive restart:\n{report}"
         if plugins:
-            assert "bamboo_essentials, bamboo_lands, bamboo_welcome" in report, report
+            assert "bamboo_essentials, bamboo_lands, bamboo_menus, bamboo_welcome" in report, report
+            assert (directory / "plugins/bamboo_menus/config.toml").is_file()
             assert (directory / "plugins/bamboo_welcome/config.toml").is_file()
         assert (directory / "bamboo.toml").is_file()
         assert (directory / "world/level.dat").stat().st_size > 0
@@ -116,7 +117,7 @@ def check(binary, directory, plugins):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--plugins", type=Path, help="test the three trusted ZIPs built from this checkout")
+    parser.add_argument("--plugins", type=Path, help="test the bundled ZIPs built from this checkout")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="bamboo legacy ") as scratch:
         check_legacy(args.binary.resolve(strict=True), Path(scratch))

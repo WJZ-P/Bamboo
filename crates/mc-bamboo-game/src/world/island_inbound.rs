@@ -99,6 +99,7 @@ pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequ
             .is_some_and(|p| p.inventory.held(*hand).item == mc_bamboo_data::items::MAP),
         PlayRequest::ContainerClick { container_id, .. } => {
             menu::is_map_menu_open(region, player, *container_id)
+                || menu::virtual_chest::active(region, player)
         }
         _ => false,
     }
@@ -368,6 +369,9 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
             inventory::on_set_carried_item(region, player, slot);
         }
         PlayRequest::SetCreativeModeSlot { slot, stack } => {
+            if menu::virtual_chest::active(region, player) {
+                return;
+            }
             inventory::on_set_creative_mode_slot(region, player, slot, stack);
         }
         PlayRequest::PickItemFromBlock { pos, include_data } => {
@@ -449,7 +453,10 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         PlayRequest::SetBeacon { primary, secondary } => {
             menu::on_set_beacon(region, player, primary, secondary);
         }
-        PlayRequest::ContainerClose { .. } => {
+        PlayRequest::ContainerClose { container_id } => {
+            if menu::virtual_chest::stale_close(region, player, container_id) {
+                return;
+            }
             menu::on_close_request(region, player);
             lectern::on_player_close(region, player);
         }

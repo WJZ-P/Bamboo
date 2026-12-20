@@ -443,6 +443,27 @@ impl Context for Call<'_, '_> {
         crate::entity_tracking::remove_tracked(r, id);
         Ok(())
     }
+    fn entity_ai(&mut self, entity: Handle) -> Result<bool, Status> {
+        self.entity_snapshot(entity)?
+            .kind
+            .mob()
+            .map(|mob| !mob.no_ai)
+            .ok_or(Status::REFUSED)
+    }
+    fn set_entity_ai(&mut self, entity: Handle, enabled: bool) -> Result<(), Status> {
+        use mc_bamboo_blocks::entity::mob::MobType;
+        self.mutate_entity(entity, |e| {
+            let mob = e.kind.mob_mut().ok_or(Status::REFUSED)?;
+            if mob.dead
+                || mob.is_dead_or_dying()
+                || matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin)
+            {
+                return Err(Status::REFUSED);
+            }
+            mob.no_ai = !enabled;
+            Ok(())
+        })
+    }
     fn entity_health(&mut self, entity: Handle) -> Result<f32, Status> {
         self.entity_snapshot(entity)?
             .kind
@@ -778,6 +799,43 @@ impl Context for Call<'_, '_> {
         });
         Ok(())
     }
+    fn open_chest(
+        &mut self,
+        owner: usize,
+        player: Handle,
+        title: &str,
+        slots: Vec<mc_bamboo_protocol::item::ItemStack>,
+        user: u64,
+    ) -> Result<i32, Status> {
+        let (r, id) = self.owned_region(player)?;
+        crate::menu::virtual_chest::open(r, id, owner, title, slots, user)
+    }
+    fn chest_user(&mut self, owner: usize, player: Handle, container: i32) -> Result<u64, Status> {
+        let (r, id) = self.owned_region(player)?;
+        crate::menu::virtual_chest::user(r, id, owner, container)
+    }
+    fn finish_chest(
+        &mut self,
+        owner: usize,
+        player: Handle,
+        container: i32,
+        command: &str,
+    ) -> Result<(), Status> {
+        let (r, id) = self.owned_region(player)?;
+        crate::menu::virtual_chest::finish(r, id, owner, container, command)
+    }
+    fn show_dialog(&mut self, player: Handle, json: &str) -> Result<(), Status> {
+        use mc_bamboo_protocol::packet::dialog::{ShowDialog, inline_definition};
+        if player == 0 || json.len() > 65_535 {
+            return Err(Status::INVALID);
+        }
+        let (r, id) = self.owned_region(player)?;
+        let value = serde_json::from_str(json).map_err(|_| Status::INVALID)?;
+        let dialog = inline_definition(&mc_bamboo_nbt::json::json_to_tag(&value))
+            .map_err(|_| Status::INVALID)?;
+        r.links.send(id, &ShowDialog::Inline(&dialog));
+        Ok(())
+    }
     fn title(&mut self, player: Handle, title: &str, subtitle: &str) -> Result<(), Status> {
         use mc_bamboo_protocol::packet::play::{SetSubtitleText, SetTitleText};
         let (r, id) = self.owned_region(player)?;
@@ -883,6 +941,12 @@ impl Context for Call<'_, '_> {
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.copy_container_slot(target.owner, target.pos, slot);
         }
+        if target.kind == abi::DATA_ENTITY {
+            let slot = crate::command::slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
+            let entity = self.entity_snapshot(target.owner)?;
+            let mob = entity.kind.mob().ok_or(Status::REFUSED)?;
+            return Ok(mob.equipment.get(slot).clone());
+        }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);
         }
@@ -902,6 +966,22 @@ impl Context for Call<'_, '_> {
     ) -> Result<(), Status> {
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.write_container_slot(target.owner, target.pos, slot, item);
+        }
+        if target.kind == abi::DATA_ENTITY {
+            use crate::command::{select::Target, slots};
+            // Only equipment, not arbitrary entity containers or loot tables.
+            slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
+            let (r, uid) = self.entity_owner(target.owner)?;
+            let chunk = r
+                .entities
+                .public_at(uid)
+                .ok_or(Status::NOT_OWNED)?
+                .chunk_position();
+            if !slots::set_entity_slot(r, Target::World(uid), slot, item.clone()) {
+                return Err(Status::REFUSED);
+            }
+            r.dirty.mark_entities(chunk);
+            return Ok(());
         }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);

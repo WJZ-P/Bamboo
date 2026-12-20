@@ -310,6 +310,37 @@ pub trait Context {
     fn set_entity_type(&mut self, _: Handle, _: i32) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
     }
+    /// 打开只读虚拟箱。 / Open a read-only chest for one player.
+    fn open_chest(
+        &mut self,
+        _: usize,
+        _: Handle,
+        _: &str,
+        _: Vec<mc_bamboo_protocol::item::ItemStack>,
+        _: u64,
+    ) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取本插件窗口标记。 / Identify an owned window.
+    fn chest_user(&mut self, _: usize, _: Handle, _: i32) -> Result<u64, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 完成本插件窗口的一次点击。 / Resolve one owned chest click.
+    fn finish_chest(&mut self, _: usize, _: Handle, _: i32, _: &str) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 给本岛玩家显示内联对话框 / Show an inline dialog to one owned player.
+    fn show_dialog(&mut self, _: Handle, _: &str) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 生物是否启用原版 AI / Whether vanilla AI is enabled.
+    fn entity_ai(&mut self, _: Handle) -> Result<bool, Status> {
+        Err(Status::NOT_OWNED)
+    }
+    /// 切换单个生物的原版 AI / Toggle vanilla AI on one mob.
+    fn set_entity_ai(&mut self, _: Handle, _: bool) -> Result<(), Status> {
+        Err(Status::NOT_OWNED)
+    }
     /// 读取活体生命值 / Read a living entity's health.
     fn entity_health(&mut self, _: Handle) -> Result<f32, Status> {
         Err(Status::NOT_OWNED)
@@ -1895,6 +1926,47 @@ pub(super) unsafe extern "C" fn set_entity_position(
 pub(super) unsafe extern "C" fn set_entity_type(entity: Handle, kind: i32) -> Status {
     context(|c, _| {
         c.set_entity_type(entity, kind)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn chest_user(
+    player: Handle,
+    container: i32,
+    out: *mut u64,
+) -> Status {
+    context(|c, index| unsafe { output(out, c.chest_user(index, player, container)) })
+}
+pub(super) unsafe extern "C" fn finish_chest(
+    player: Handle,
+    container: i32,
+    command: abi::Str,
+) -> Status {
+    context(|c, index| {
+        let Some(cmd) = (unsafe { command.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.finish_chest(index, player, container, cmd)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn show_dialog(player: Handle, json: abi::Str) -> Status {
+    context(|c, _| {
+        let Some(json) = (unsafe { json.as_str() }) else {
+            return Status::INVALID;
+        };
+        c.show_dialog(player, json)
+            .map_or_else(|s| s, |()| Status::OK)
+    })
+}
+pub(super) unsafe extern "C" fn entity_ai(entity: Handle, enabled: *mut u8) -> Status {
+    context(|c, _| unsafe { output(enabled, c.entity_ai(entity).map(u8::from)) })
+}
+pub(super) unsafe extern "C" fn set_entity_ai(entity: Handle, enabled: u8) -> Status {
+    context(|c, _| {
+        if enabled > 1 {
+            return Status::INVALID;
+        }
+        c.set_entity_ai(entity, enabled == 1)
             .map_or_else(|s| s, |()| Status::OK)
     })
 }

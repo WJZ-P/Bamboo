@@ -6,6 +6,8 @@
 
 ## 获取仓库自带的插件
 
+[Bamboo Menus](bamboo-menus/README.md) 用 `/menu` 打开可配置的只读箱子菜单，支持左右键和原版对话框，可连接回家、传送和服规等命令。
+
 [Bamboo Welcome](bamboo-welcome/README.md) 可以在插件首次记录玩家时私发新人说明，输入 `/welcome first` 重看，`/rules 2` 查看第二页服规。
 
 登录 GitHub 后，打开 [Native plugin ZIPs 构建记录](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，选择对应提交的成功构建，
@@ -20,7 +22,7 @@ python3 tools/package-plugins.py
 python3 tools/merge-plugins.py --windows path/to/windows-build --linux path/to/linux-build --output-dir target/native-plugins
 ```
 
-合并只接收本仓库维护的三款插件，不接受额外文件。合并器会比对两边的清单、目标平台、动态库头和文件名。
+合并只接收本仓库维护的四款插件，不接受额外文件。合并器会比对两边的清单、目标平台、动态库头和文件名。
 社区插件请到对应作者的发布页下载。
 
 ## 提交或更新

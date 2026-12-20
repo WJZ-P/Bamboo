@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import MarkdownIt from "markdown-it";
+import { pluginFiles } from "./ai.mjs";
+import { apiReference } from "./api.mjs";
+import { plugins } from "./events.mjs";
+
+process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
+const md = new MarkdownIt();
+const api = apiReference(md.parse(readFileSync("docs/plugin-reference.md", "utf8"), {}), md);
+const catalog = plugins("");
+const files = pluginFiles(api, catalog, "native sample", "guest sample");
+
+test("the AI index only links to generated Pages files and full text includes each part", () => {
+  const links = [...files["llms.txt"].matchAll(/https:\/\/wjz-p\.github\.io\/Bamboo\/([\w./-]+)/g)];
+  assert.equal(links.length, 4);
+  for (const [, name] of links) {
+    assert.ok(files[name], name);
+    assert.ok(files["llms-full.txt"].includes(files[name]));
+  }
+  assert.throws(() => pluginFiles(api, { ...catalog, abi: "other" }, "", "example"), /ABI/);
+});
+
+test("AI references preserve native signatures and only advertise verified WASM bindings", () => {
+  const methods = files["ai/api.txt"].split("\n## ").slice(1);
+  const events = files["ai/events.txt"].split("\n## ").slice(1);
+  assert.equal(methods.length, api.methods.length);
+  assert.equal(events.length, catalog.events.length);
+  for (const [i, text] of methods.entries()) {
+    const method = api.methods[i];
+    assert.ok(text.startsWith(method.name + " — "));
+    assert.ok(text.includes(method.native));
+    assert.equal(text.includes("WASM Rust:"), Boolean(method.wit));
+    if (method.wit) assert.ok(text.includes(method.wit));
+  }
+  for (const [i, text] of events.entries()) {
+    const event = catalog.events[i];
+    assert.ok(text.includes("abi::" + event.key + ","));
+    assert.ok(text.includes("cancellable=" + event.cancel));
+    assert.equal(text.includes("WASM Rust:"), Boolean(event.callback));
+    if (event.callback) assert.ok(text.includes(event.callback));
+  }
+});

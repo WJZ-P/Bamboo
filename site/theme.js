@@ -1,9 +1,60 @@
 // Set the palette before loading CSS. The home page and generated pages share this preference.
 (() => {
   const root = document.documentElement;
+  const base = new URL(".", document.currentScript.src);
   const key = "bamboo-theme";
   const meta = document.querySelector('meta[name="theme-color"]');
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const images = new Map();
+  let switching = false;
+  let animation;
+  let requested;
   let button;
+
+  function preload(src) {
+    const url = new URL(src, base).href;
+    if (images.has(url)) return;
+    const image = new Image();
+    image.fetchPriority = "low";
+    image.src = url;
+    images.set(url, image);
+    image.decode().catch(() => images.delete(url));
+  }
+
+  function prepareThemes() {
+    for (const name of ["deepslate", "birch_planks", "grass_block_top"]) preload("tiles/" + name + ".png");
+    if (!document.getElementById("hero-bg")) return;
+    preload("tiles/stone.svg");
+    preload("tiles/slate.svg");
+    // The light hero is a responsive <picture>, already fetched by the browser.
+    for (const name of ["night-wide", "sky", "stars", "flowers", "sunset"]) preload("img/" + name + ".webp");
+    for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
+      const src = chart.getAttribute("src");
+      if (!/-(dark|light)\.svg$/.test(src)) continue;
+      for (const mode of ["light", "dark"]) preload(src.replace(/-(dark|light)\.svg$/, "-" + mode + ".svg"));
+    }
+  }
+
+  // One stepped outline on the viewport snapshot. A column can lag behind
+  // its neighbours, but once a block is revealed it never changes back.
+  function erosion() {
+    const size = parseInt(getComputedStyle(root).getPropertyValue("--block"), 10) || 48;
+    const columns = Math.ceil(innerWidth / size);
+    const rows = Math.ceil(innerHeight / size);
+    const heights = Array(columns).fill(0);
+    const frames = [];
+    for (let step = 0; step <= rows * 2 + 5; step++) {
+      const points = ["0 0", "100% 0"];
+      for (let x = columns - 1; x >= 0; x--) {
+        const lead = Math.floor((step - Math.random() * 5) / 2);
+        heights[x] = Math.max(heights[x], Math.min(rows, lead));
+        const y = heights[x] * size + "px";
+        points.push(`${(x + 1) * size}px ${y}`, `${x * size}px ${y}`);
+      }
+      frames.push({ clipPath: `polygon(${points.join(",")})`, easing: "step-end" });
+    }
+    return frames;
+  }
 
   function apply(value) {
     const dark = value === "dark";
@@ -21,16 +72,48 @@
 
   function restore() {
     try { apply(localStorage.getItem(key)); } catch { apply("light"); }
+    requested = root.dataset.theme;
+  }
+
+  function update() {
+    apply(requested);
+    try { localStorage.setItem(key, requested); } catch {}
+  }
+
+  async function toggle() {
+    requested = requested === "dark" ? "light" : "dark";
+    // A second click finishes the existing snapshot rather than nesting
+    // transitions. Commit the latest request once that snapshot is gone.
+    if (switching) return animation?.finish();
+    if (reduced.matches || !document.startViewTransition) return update();
+    switching = true;
+    const transition = document.startViewTransition(update);
+    try {
+      await transition.ready;
+      animation = root.animate(erosion(), {
+        duration: 640,
+        pseudoElement: "::view-transition-new(root)",
+      });
+    } catch {
+      // A background tab or a viewport change can skip the snapshots.
+      transition.skipTransition();
+    }
+    await transition.finished;
+    animation = null;
+    switching = false;
+    if (root.dataset.theme !== requested) update();
   }
 
   restore();
   document.addEventListener("DOMContentLoaded", () => {
     button = document.getElementById("sky");
     apply(root.dataset.theme);
-    button.addEventListener("click", () => {
-      apply(root.dataset.theme === "dark" ? "light" : "dark");
-      try { localStorage.setItem(key, root.dataset.theme); } catch {}
-    });
+    prepareThemes();
+    button.addEventListener("click", toggle);
   });
+  const finish = () => animation?.finish();
+  addEventListener("resize", finish);
+  addEventListener("scroll", finish, { passive: true });
+  reduced.addEventListener("change", finish);
   addEventListener("pageshow", event => { if (event.persisted) restore(); });
 })();

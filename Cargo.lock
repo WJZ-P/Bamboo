@@ -177,6 +177,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bamboo-menus"
+version = "0.2.0"
+dependencies = [
+ "bamboo-plugin",
+ "bamboo-plugin-test",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "bamboo-plugin"
 version = "1.3.0"
 dependencies = [

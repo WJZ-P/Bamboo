@@ -248,7 +248,8 @@ export function mount(canvas) {
   });
   canvas.addEventListener("pointermove", (e) => {
     if (!drag || !canvas.hasPointerCapture(e.pointerId)) return;
-    yaw = drag[2] + (e.clientX - drag[0]) * 0.012;
+    // Orbit opposite the horizontal drag so the near side follows the pointer.
+    yaw = drag[2] - (e.clientX - drag[0]) * 0.012;
     pitch = Math.max(0.07, Math.min(1.55, drag[3] + (e.clientY - drag[1]) * 0.009));
     config.invalidate();
   });
@@ -285,7 +286,7 @@ export function mount(canvas) {
       }
       if (action === "in" || action === "out")
         zoom = Math.min(6, Math.max(0.5, zoom * (action === "in" ? 1.25 : 0.8)));
-      if (action === "left" || action === "right") yaw += action === "left" ? -0.24 : 0.24;
+      if (action === "left" || action === "right") yaw += action === "left" ? 0.24 : -0.24;
       if (action === "top") {
         reset();
         pitch = 1.54;

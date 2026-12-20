@@ -1,0 +1,6 @@
+id = "bamboo_menus"
+name = "Bamboo Menus"
+authors = ["Bamboo Contributors"]
+version = "0.2.0"
+abi = 1
+description = "输入 /menu 打开只读箱子菜单，支持物品图标、左右键、子菜单、权限和原版对话框。"

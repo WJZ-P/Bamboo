@@ -10,11 +10,11 @@ use std::{
 
 fn start(plugins: &Path) -> World {
     let mut builder = World::builder();
-    // SAFETY: The caller explicitly opts into loading the three locally built SDK plugins.
+    // SAFETY: The caller explicitly opts into loading the locally built SDK plugins.
     unsafe { builder.plugin_directory(plugins) };
     let world = builder.build().unwrap();
     let report = world.plugins();
-    assert_eq!(report.len(), 3, "{report:?}");
+    assert_eq!(report.len(), 4, "{report:?}");
     let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/catalog.json");
     let entries: Vec<serde_json::Value> =
         serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
@@ -78,7 +78,12 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
     let server = tempfile::tempdir().unwrap();
     let plugins = server.path().join("plugins");
     fs::create_dir(&plugins).unwrap();
-    for id in ["bamboo_essentials", "bamboo_lands", "bamboo_welcome"] {
+    for id in [
+        "bamboo_essentials",
+        "bamboo_lands",
+        "bamboo_menus",
+        "bamboo_welcome",
+    ] {
         let file = format!("{id}.zip");
         fs::copy(source.join(&file), plugins.join(file)).unwrap();
     }
@@ -87,6 +92,55 @@ fn shipped_archives_coexist_and_claims_survive_restart() {
     let owner = world.join("Ada").unwrap();
     let visitor = world.join("Max").unwrap();
     expect(&mut world, owner, "Ada");
+    assert!(world.command(owner, "/menu"));
+    world.tick(2);
+    let packets = world.take_output(owner);
+    assert!(
+        packets
+            .iter()
+            .any(|p| matches!(p, Output::OpenScreen{title,..} if title.json().contains("Ada")))
+    );
+    let (window, state) = packets
+        .iter()
+        .find_map(|p| match p {
+            Output::MenuContent {
+                container,
+                state,
+                slots,
+                ..
+            } if slots.len() == 63 => Some((*container, *state)),
+            _ => None,
+        })
+        .expect("three rows and player inventory");
+    assert!(world.click_slot(
+        owner,
+        window,
+        state,
+        14,
+        0,
+        bamboo_plugin_test::ContainerInput::Pickup
+    ));
+    world.tick(2);
+    let packets = world.take_output(owner);
+    let (window, state) = packets
+        .iter()
+        .find_map(|p| match p {
+            Output::MenuContent {
+                container, state, ..
+            } if *container != window => Some((*container, *state)),
+            _ => None,
+        })
+        .expect("shortcuts");
+    assert!(world.click_slot(
+        owner,
+        window,
+        state,
+        14,
+        0,
+        bamboo_plugin_test::ContainerInput::Pickup
+    ));
+    world.tick(2);
+    expect(&mut world, owner, "公共资源");
     command(&mut world, visitor, "/rules", "公共资源");
     command(&mut world, visitor, "/welcome first", "新人提示");
     command(&mut world, visitor, "/tpatoggle off", "已关闭接收");

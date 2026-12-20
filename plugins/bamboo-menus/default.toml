@@ -1,0 +1,35 @@
+# /menu 打开 main。按钮用玩家自己的权限执行命令。
+[permissions]
+"menus.admin" = 2
+
+[menus.main]
+title = "{player} 的服务器菜单"
+rows = 3
+buttons = [
+  { slot=10, icon="minecraft:player_head", label="在线玩家", command="/list" },
+  { slot=12, icon="minecraft:book", label="命令帮助", command="/help" },
+  { slot=14, icon="minecraft:compass", label="常用命令", open="shortcuts", lore=["回家、传送和服规", "需要 Essentials 和 Welcome"] },
+  { slot=16, icon="minecraft:redstone", label="服务器管理", open="admin" },
+  { slot=22, icon="minecraft:barrier", label="关闭", close=true },
+]
+
+# 以下示例配合 Bamboo Essentials 和 Bamboo Welcome 使用。
+[menus.shortcuts]
+title = "常用命令"
+rows = 3
+buttons = [
+  { slot=10, icon="minecraft:red_bed", label="我的家", command="/home", right_command="/homes", lore=["左键：回家", "右键：列出所有家"] },
+  { slot=12, icon="minecraft:ender_pearl", label="传送到玩家", suggest="/tpa " },
+  { slot=14, icon="minecraft:writable_book", label="查看服规", command="/rules" },
+  { slot=16, icon="minecraft:clock", label="返回上一地点", command="/back" },
+  { slot=22, icon="minecraft:arrow", label="返回主菜单", open="main" },
+]
+
+[menus.admin]
+title = "服务器管理"
+permission = "menus.admin"
+columns = 1
+buttons = [
+  { label = "插件列表", command = "/plugins" },
+  { label = "返回主菜单", open = "main" },
+]

@@ -12,7 +12,7 @@ import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-BUNDLED = ("bamboo-lands", "bamboo-essentials", "bamboo-welcome")
+BUNDLED = ("bamboo-lands", "bamboo-essentials", "bamboo-welcome", "bamboo-menus")
 
 
 def manifest(path):

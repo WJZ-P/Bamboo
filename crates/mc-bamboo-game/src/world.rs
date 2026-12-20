@@ -5354,6 +5354,12 @@ impl World {
                     changed_slots,
                     carried,
                 };
+                if menu::virtual_chest::active(region, player) {
+                    if let Some(command) = menu::virtual_chest::click(region, player, &packet) {
+                        self.on_request(player, PlayRequest::unsigned_command(command));
+                    }
+                    return;
+                }
                 crate::advancement_rewards::with_maps(
                     &mut self.master.global,
                     region,

@@ -17,6 +17,7 @@ use mc_bamboo_core::{
 use mc_bamboo_data::packets::play::serverbound;
 use mc_bamboo_game::plugin_test::{PluginHarness, TestClient};
 use mc_bamboo_plugin::{Loader, abi};
+pub use mc_bamboo_protocol::packet::play::ContainerInput;
 use mc_bamboo_protocol::packet::play::{PlayRequest, PlayerActionKind};
 
 mod output;
@@ -359,6 +360,36 @@ impl World {
             player,
             PlayRequest::unsigned_command(command.strip_prefix('/').unwrap_or(command)),
         )
+    }
+
+    /// 发送真实窗口点击请求，可显式指定旧版本测试拒绝路径。
+    /// Submit a container click, including stale IDs for resync tests.
+    pub fn click_slot(
+        &self,
+        player: Player,
+        container_id: i32,
+        state_id: i32,
+        slot: i16,
+        button: i8,
+        input: ContainerInput,
+    ) -> bool {
+        self.request(
+            player,
+            PlayRequest::ContainerClick {
+                container_id,
+                state_id,
+                slot,
+                button,
+                input,
+                changed_slots: Default::default(),
+                carried: mc_bamboo_protocol::packet::play::HashedStack::Empty,
+            },
+        )
+    }
+
+    /// 模拟客户端关闭菜单。 / Simulate a client closing its menu.
+    pub fn close_menu(&self, player: Player, container_id: i32) -> bool {
+        self.request(player, PlayRequest::ContainerClose { container_id })
     }
 
     /// 排队发送绝对坐标移动包，按游戏规则验证。 / Queue an absolute move subject to gameplay checks.

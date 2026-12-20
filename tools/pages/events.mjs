@@ -107,18 +107,18 @@ function readEvents(src, abi) {
 function renderEvent({ id, key, name, group, label, doc, fields, callback, cancel }) {
   const code = `registrar.event(abi::${key}, abi::NORMAL, false, 0)?;`;
   return `<details class="event" id="${name}" data-id="${id}" data-key="${key}" data-group="${group}"
-      data-runtime="${callback ? "wasm" : "native"}" data-cancel="${cancel}">
+      data-runtime="${callback ? "both" : "native"}" data-cancel="${cancel}">
     <summary>
       <span class="event-id">#${id}</span>
       <span class="event-name"><strong>${name}</strong>${bilingual(label, name.replace(/([a-z])([A-Z])/g, "$1 $2"))}</span>
-      <span class="event-runtime">${callback ? "WASM" : bilingual("仅原生", "Native only")}</span>
+      <span class="event-runtime">${callback ? bilingual("原生 + WASM", "Native + WASM") : bilingual("原生独有", "Native only")}</span>
       <span class="event-status">${cancel ? bilingual("可取消", "Cancellable") : bilingual("不可取消", "No veto")}</span>
     </summary>
     <div class="event-body">
       <p>${comment(doc)}</p>
-      <h3>${bilingual("注册监听器", "Register a listener")} · Rust SDK</h3>
+      <h3>${bilingual("原生插件注册监听器", "Register a native listener")} · Rust SDK</h3>
       <pre><code>${code}</code></pre>
-      ${callback ? `<p>WASM · <code>${callback}</code></p>` : ""}
+      ${callback ? `<p>${bilingual("WASM 回调", "WASM callback")} · <code>${callback}</code></p>` : ""}
       ${fields.length ? `<h3>${bilingual("事件字段（不含公共头）", "Event fields, excluding the common header")} · C ABI</h3>
       <div class="table-wrap"><table><tbody>${fields.map(([, note, field, type]) =>
         `<tr><th scope="row"><code>${field}</code></th><td><code>${esc(type)}</code></td><td>${comment(note)}</td></tr>`).join("")}
@@ -131,7 +131,7 @@ function renderEvent({ id, key, name, group, label, doc, fields, callback, cance
   </details>`;
 }
 
-export function plugins() {
+export function plugins(notice) {
   const src = readFileSync("crates/mc-bamboo-plugin-abi/src/contract.rs", "utf8").replaceAll("\r", "");
   const major = src.match(/ABI_MAJOR: u16 = (\d+)/)?.[1];
   const minor = src.match(/ABI_MINOR: u16 = (\d+)/)?.[1];
@@ -142,27 +142,28 @@ export function plugins() {
   const shared = events.filter(e => e.callback).length;
   const t = bilingual;
   console.log(`Events: ${total} native, ${shared} WASM, ${events.filter(e => e.cancel).length} cancellable`);
-  return `<main class="wrap reference" id="content">
-    <header class="intro">
+  const body = `<main class="wrap reference" id="content">
+    <header class="intro event-intro">
       <p class="eyebrow"><img src="gen/icons/plugin.svg" alt="" width="24" height="24">Bamboo / C ABI ${abi}</p>
       <h1>${t("插件开发", "Plugin development")}</h1>
       <p>${t("第一次写？从聊天事件入手，试着拦下一条消息。", "New to Bamboo? Try filtering a chat message.")}</p>
+      <a class="btn btn-primary" href="docs/plugin-guide.html">${t("写第一个插件", "Write your first plugin")}</a>
       <div class="quick-links">
         <a href="catalog.html">${t("插件目录", "Plugin catalog")}</a>
         <a href="docs/plugin-reference.html">${t("查宿主接口", "Host API reference")}</a>
-        <a class="btn btn-small btn-primary" href="docs/plugin-guide.html">${t("写第一个插件", "Write your first plugin")}</a>
         <a href="docs/plugin-api.html">${t("API 手册", "API reference")}</a>
         <a href="docs/plugin-guide.html#写一个-wasm-组件插件">WASM ${t("教程", "guide")}</a>
         <a href="docs/plugin-api.html#参数命令和补全">${t("命令与补全", "Commands")}</a>
         <a href="docs/plugin-api.html#上下文与调度">${t("上下文与调度", "Scheduling")}</a>
       </div>
     </header>
+    ${notice}
     <div class="reading-grid">
       <aside class="side panel filters">
         <h2>${t("事件分类", "Categories")}</h2>
         <div id="categories">${Object.entries({ all: ["全部事件", "All events"], ...groups }).map(([key, [zh, en]]) =>
           `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${t(zh, en)}<small>${events.filter(e => key === "all" || e.group === key).length}</small></button>`).join("")}</div>
-        <p>${t(`原生插件能监听全部 ${total} 种事件。WASM 支持其中 ${shared} 种，登录、服务器列表查询和插件消息只开放给原生插件。`,
+        <p>${t(`原生插件能监听全部 ${total} 种事件。WASM 也支持其中 ${shared} 种。预登录、服务器列表查询和插件消息为原生独有。`,
           `Native plugins can listen to all ${total} events. WASM supports ${shared}, excluding pre-login, server list queries and plugin messages.`)}</p>
       </aside>
       <section class="events">
@@ -170,9 +171,9 @@ export function plugins() {
         <div class="event-search">
           <input type="search" id="find-event" data-zh="搜名称或编号，如 聊天、BlockBreak、#4" data-en="Name or ID, e.g. BlockBreak or #4">
           <select id="runtime" data-zh="插件类型" data-en="Plugin type">
-            <option value="" data-zh="原生（全部）" data-en="Native (all)"></option>
-            <option value="wasm" data-zh="WASM 支持" data-en="WASM"></option>
-            <option value="native" data-zh="仅原生" data-en="Native only"></option>
+            <option value="" data-zh="原生可用 (${total})" data-en="Native (${total})"></option>
+            <option value="both" data-zh="WASM 可用 (${shared})" data-en="WASM (${shared})"></option>
+            <option value="native" data-zh="原生独有 (${total - shared})" data-en="Native only (${total - shared})"></option>
           </select>
           <select id="cancel" data-zh="取消规则" data-en="Cancellation">
             <option value="" data-zh="取消规则" data-en="Any veto"></option>
@@ -187,4 +188,5 @@ export function plugins() {
       </section>
     </div>
   </main>`;
+  return { body, abi, events };
 }

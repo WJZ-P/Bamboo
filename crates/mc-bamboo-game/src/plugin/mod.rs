@@ -66,6 +66,8 @@ pub(crate) struct IslandPlugins {
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
     pub chunk_events: Vec<world_events::ChunkNotice>,
+    // Guard against a ContainerOpen listener opening a second chest recursively.
+    pub opening_chest: bool,
     /// 当前慢回调统计窗已经过的刻数。 / Ticks into the current slow callback window.
     window: u32,
 }
@@ -78,6 +80,7 @@ impl IslandPlugins {
             owner: None,
             due: Vec::new(),
             chunk_events: Vec::new(),
+            opening_chest: false,
             window: 0,
         })
     }

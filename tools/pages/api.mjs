@@ -31,8 +31,10 @@ function interfaces() {
   const wit = "plugins/wasm-host/wit/" + abi + ".0/plugin.wit";
   const imports = new Map([...read(wit).matchAll(/import ([\w-]+): func([^;]*);/g)]
     .map(([declaration, name]) => [name, clean(declaration)]));
-  if (!fields.size || !imports.delete("add-suggestion")) throw Error("Missing HostTable or suggestion import");
-  return { abi, fields, imports, wit };
+  const suggestion = imports.get("add-suggestion");
+  if (!fields.size || !suggestion) throw Error("Missing HostTable or suggestion import");
+  imports.delete("add-suggestion");
+  return { abi, fields, imports, wit, suggestion };
 }
 
 // Resolve the documented call against the public Rust wrapper, including
@@ -80,27 +82,30 @@ function cards(tokens, md, entries) {
     const [field, description, example, notes] = cells.slice(i, i + 4);
     const name = field.children[0].content;
     const call = example.children[0].content;
-    if (!entries.fields.has(name) || entries.seen.has(name)) throw Error("Unknown or duplicate API: " + name);
-    entries.seen.add(name);
+    if (!entries.fields.has(name) || entries.methods.has(name)) throw Error("Unknown or duplicate API: " + name);
     const match = /^(api|registrar|logger|key|item)\.(\w+)\(/.exec(call);
     if (!match) throw Error("Check Rust example for " + name);
     const [, receiver, method] = match;
     const nativeSig = binding(receiver, method, false);
     const witName = name === "entity_subject" ? "entity-subject-of" : name.replaceAll("_", "-");
     const wit = entries.imports.get(witName);
+    const wasmSig = wit && binding(receiver, method, true);
     let wasm = "";
     if (wit) {
       entries.imports.delete(witName);
-      const sig = binding(receiver, method, true);
-      const sample = sig.call + (sig.code.includes("-> Result") ? "?" : "");
-      wasm = sdk(sig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
+      const sample = wasmSig.call + (wasmSig.code.includes("-> Result") ? "?" : "");
+      wasm = sdk(wasmSig, sample, "WASM Rust") + '<h4>WIT ' + link(entries.wit, "定义 ↗") + '</h4>' + block(wit);
     }
     const args = entries.fields.get(name);
+    entries.methods.set(name, {
+      name, description: description.content, notes: notes.content, call, args,
+      native: nativeSig.code, wasm: wasmSig?.code, wit,
+    });
     const names = args === "void" ? "" : args.split(",").map(arg => arg.trim().split(/\s+/).at(-1)).join(", ");
     const c = "BambooStatus (*" + name + ")(" + args + ");\nBambooStatus status = host->" + name + "(" + names + ");";
     rows.push(`<details class="api-entry" id="${name}" data-runtime="${wit ? "both" : "native"}">
       <summary><code>${name}</code><span>${html(description)}</span>
-        <small>${wit ? "原生 + WASM" : "仅原生"}</small></summary>
+        <small>${wit ? "原生 + WASM" : "原生独有"}</small></summary>
       <div class="api-content">
         <p>${html(notes)} <a class="api-anchor" href="#${name}">#${name}</a></p>
         ${sdk(nativeSig, call, "原生 Rust")}
@@ -113,7 +118,7 @@ function cards(tokens, md, entries) {
 }
 
 export function apiReference(tokens, md) {
-  const entries = { ...interfaces(), seen: new Set() };
+  const entries = { ...interfaces(), methods: new Map() };
   const total = entries.fields.size;
   const shared = entries.imports.size;
   const render = list => md.renderer.render(list, md.options, {});
@@ -126,18 +131,23 @@ export function apiReference(tokens, md) {
     return '<section class="api-group">' + render(part.slice(0, table)) +
       cards(part.slice(table, end + 1), md, entries) + render(part.slice(end + 1)) + '</section>';
   });
-  const missing = [...entries.fields.keys()].filter(key => !entries.seen.has(key));
+  const missing = [...entries.fields.keys()].filter(key => !entries.methods.has(key));
   if (missing.length || entries.imports.size)
     throw Error("Undocumented API: " + [...missing, ...entries.imports.keys()].join(", "));
   console.log(`API ${entries.abi}: ${total} native, ${shared} shared, 1 suggestion helper`);
   const heading = render(tokens.slice(0, 3));
-  return heading + `<p class="api-meta">C ABI ${entries.abi} · ${total} 个宿主接口 · ${shared} 个同时提供 WASM 导入</p>
+  const body = heading + `<p class="api-meta">C ABI ${entries.abi} · ${total} 个宿主接口 · ${shared} 个同时提供 WASM 导入</p>
     <div class="api-tools" hidden>
       <input type="search" id="api-query" placeholder="搜索用途或函数名，例如传送、背包、run_on_player" aria-label="搜索接口">
-      <select id="api-runtime" aria-label="接口类型"><option value="">全部接口</option><option value="both">支持 WASM</option><option value="native">仅原生</option></select>
+      <select id="api-runtime" aria-label="接口类型">
+        <option value="">原生可用 (${total})</option>
+        <option value="both">WASM 可用 (${shared})</option>
+        <option value="native">原生独有 (${total - shared})</option>
+      </select>
       <button type="button" class="btn btn-small" id="api-clear">清空</button>
       <output id="api-total" aria-live="polite">${total} / ${total}</output>
     </div>
     <p id="api-empty" hidden>没有匹配的接口。清空筛选条件，或试试“方块”“消息”“任务”。</p>` +
     '<div class="api-explain">' + render(tokens.slice(3, sections[0])) + '</div>' + groups.join("\n");
+  return { body, abi: entries.abi, methods: [...entries.methods.values()], suggestion: entries.suggestion };
 }

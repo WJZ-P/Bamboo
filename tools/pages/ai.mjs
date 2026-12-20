@@ -1,0 +1,138 @@
+// Plain text for assistants that do not run the reference page's JavaScript.
+// Use the same checked ABI, WIT and SDK declarations as the interactive cards.
+const base = "https://wjz-p.github.io/Bamboo/";
+const raw = "https://raw.githubusercontent.com/WJZ-P/Bamboo/main/";
+
+function methodText({ name, description, notes, native, call, args, wasm, wit }) {
+  return [
+    `## ${name} — ${description} [${wasm ? "Native + WASM" : "Native only"}]`,
+    notes,
+    "Native Rust: " + native,
+    "Native example: " + call,
+    "C ABI: BambooStatus (*" + name + ")(" + args + ");",
+    ...(wasm ? ["WASM Rust: " + wasm, "WIT: " + wit] : []),
+  ].join("\n");
+}
+
+function eventText({ id, name, key, label, doc, cancel, fields, callback }) {
+  return [
+    `## #${id} ${name} / ${key} — ${label} [${callback ? "Native + WASM" : "Native only"}; cancellable=${cancel}]`,
+    doc.trim().replace(/^\s*\/\/\/\s*/gm, ""),
+    `Native Rust: registrar.event(abi::${key}, abi::NORMAL, false, 0)?;`,
+    ...(callback ? [`WASM Rust: registrar.event(kind::${key}, priority::NORMAL, false, 0)?;`, "WIT export: " + callback] : []),
+    ...fields.map(([, note, field, type]) => `- ${field}: ${type} — ${note}`),
+  ].join("\n");
+}
+
+export function pluginFiles(api, catalog, template, guest) {
+  const { abi, methods, suggestion } = api;
+  const { events } = catalog;
+  if (abi !== catalog.abi || !guest) throw Error("Check plugin ABI and WASM guide example");
+  const shared = methods.filter(m => m.wasm).length;
+  const supported = events.filter(e => e.callback).length;
+  const exclusive = events.filter(e => !e.callback).map(e => e.name).join(", ");
+  const index = `# Bamboo — Minecraft Java 服务端插件开发 / Plugin development
+
+> C ABI ${abi} · WASM WIT ${abi}.0。与本次 Pages 构建使用同一套源码。已有项目以目标服务器及其配套 SDK 为准。
+
+## 开始前
+
+- 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
+- 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 使用 bamboo_plugin，在 on_load 注册，保存 registrar.api()。
+- WASM 组件支持其中 ${shared} 个宿主接口、${supported} 个事件。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。另有补全辅助导入 add-suggestion。
+- Native + WASM 表示两者都支持。Native only 表示原生独有；原生独有事件：${exclusive}。需要独有能力时先说明限制，不要虚构 WASM 接口。
+- 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
+- 交付时说明依赖、文件位置、构建和测试步骤，区分实际运行的结果与尚未验证的步骤。
+
+## 按任务读取 / Read only what you need
+
+- [原生模板与 WASM 示例](${base}ai/examples.txt)：从零创建、编译、安装。
+- [宿主接口](${base}ai/api.txt)：按函数名查用途、参数、Rust 签名、C ABI、WIT 和限制。
+- [事件](${base}ai/events.txt)：按名称或编号查注册、字段、取消规则和 WASM 支持。
+- [完整参考](${base}llms-full.txt)：以上内容合并为一份纯文本，适合离线阅读。
+
+## 深入查阅 / Source references
+
+- [插件指南](${raw}docs/plugin-guide.md)
+- [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
+- [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
+- [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
+- [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
+- [WIT](${raw}plugins/wasm-host/wit/${abi}.0/plugin.wit)`;
+
+  const examples = `# Bamboo ${abi} — 插件示例 / Examples
+
+## Native Rust
+
+在仓库或配套 SDK 根目录执行（示例 ID: my_greeter；包名: my-greeter）：
+
+    cargo fetch --locked
+    python3 tools/new-plugin.py my_greeter --name "My Greeter"
+    cargo test --offline -p my-greeter
+    python3 tools/my-greeter/package.py --output-dir target/plugin-packages
+
+编辑 tools/my-greeter/src/lib.rs，保留脚手架生成的 Cargo.toml 和 plugin.toml。把 my_greeter.zip 整包放进服务端 plugins/，启动后用 plugins 命令检查加载结果。
+以下是 tools/plugin-template/src/lib.rs，含进程内测试：
+
+\`\`\`rust
+${template.trim()}
+\`\`\`
+
+## Native Rust — 菜单与单个生物
+
+只读箱子：在 on_load 注册 registrar.event(abi::INVENTORY_CLICK, abi::HIGHEST, true, 0)?。
+在玩家命令中创建独立物品副本，不能把 ItemCopy 留到下次回调：
+
+    let mut slots = vec![None; 27];
+    slots[13] = Some(api.new_item(api.registry_id(abi::REGISTRY_ITEM, "minecraft:book")?, 1)?);
+    api.open_chest(player, "指南", &slots, 42)?;
+
+在 on_event 中只处理本插件窗口，并在执行时再次检查所需权限。其他窗口的 NOT_FOUND 应直接跳过：
+
+    if let EventData::InventoryClick(c) = event.data
+        && api.chest_user(event.player, c.container) == Ok(42)
+        && c.slot == 13 && c.button == 0 {
+        api.finish_chest(event.player, c.container, "/help")?;
+    }
+
+给本岛玩家打开原版按钮对话框（serde_json）。不要借用真实箱子或修改玩家背包来模拟按钮：
+
+    let dialog = serde_json::json!({
+        "type": "minecraft:multi_action", "title": "菜单", "pause": false,
+        "actions": [{"label":"帮助","action":{"type":"minecraft:run_command","command":"/help"}}]
+    });
+    api.show_dialog(player, &dialog.to_string())?;
+
+实体事件只有主体快照时先用 run_on_entity 按 UUID 调度。下面的 entity 是任务回调传回的当前句柄：
+
+    let helmet = api.new_item(api.registry_id(abi::REGISTRY_ITEM, "minecraft:iron_helmet")?, 1)?;
+    api.write_slot(abi::DataTarget::entity(entity), 103, helmet)?;
+    api.set_entity_ai(entity, false)?;
+
+恢复 AI 用 true。若只想禁止攻击某人，保持 AI 开启，在 TargetChange 中检查主体与拟定目标，按需取消。
+
+## WASM Rust
+
+先安装 wasm_host。新建 Rust 库 greeter，设置 [lib] crate-type = ["cdylib"]，依赖 bamboo-wasm 指向 plugins/wasm-host/sdk。
+执行 rustup target add wasm32-wasip2 和 cargo build --release --target wasm32-wasip2。
+把 greeter.wasm 放入服务端 plugins/wasm_host/plugins/，文件名与 MANIFEST 的 ID 一致。以下示例来自 docs/plugin-guide.md：
+
+\`\`\`rust
+${guest.trim()}
+\`\`\``;
+  const host = `# Bamboo ${abi} — 宿主接口 / Host API
+
+按 BambooHostTable 字段名索引。示例是原生 Rust 调用片段。WASM 只使用明确列出的 WASM 签名与 WIT 导入。
+补全辅助导入不计入宿主接口：${suggestion}
+
+${methods.map(methodText).join("\n\n")}`;
+  const eventList = `# Bamboo ${abi} — 事件 / Events
+
+字段为原生 C ABI，省略公共 EventHeader。不要将它们直接当成 Rust EventData 或 WIT 字段。Rust SDK 在 on_event 中分派事件。
+
+${events.map(eventText).join("\n\n")}`;
+  return {
+    "llms.txt": index, "ai/examples.txt": examples, "ai/api.txt": host, "ai/events.txt": eventList,
+    "llms-full.txt": [index, examples, host, eventList].join("\n\n"),
+  };
+}

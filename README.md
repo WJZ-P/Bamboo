@@ -130,7 +130,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 [寻路缓存](docs/performance-optimizations.md#47-生物热路径寻路缓存推挤查询并行发布掉落物合并寻邻2026-12-04分支-perf-mobs) ·
 [地表和雕刻器](docs/performance-optimizations.md#10-地表和雕刻器122-ms--17-ms--区块) ·
 [抢 CPU 时跑图](docs/performance-optimizations.md#59-单人跑图的-cant-keep-up刻里的活不重是每刻要等的线程排不上2026-12-06分支-explore-lag) ·
-[插件同步裁决](docs/plugin-api.md#生产实现的交替测量) ·
+[插件性能实测](docs/plugin-api.md#生产实现的交替测量) ·
 [跑新地图](docs/performance-optimizations.md#48-新地图探索生成流水线拆开计分和逐项优化2026-12-04分支-perf-worldgen) ·
 [地形缓存](docs/performance-optimizations.md#14-地形缓存改成全进程共用一份按字节封顶8-线程-rss-4882--2042-mb)。
 全部优化和复现方法见 [performance-optimizations.md](docs/performance-optimizations.md)，测量工具见 [profiling.md](docs/profiling.md)。
@@ -196,13 +196,14 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 [浏览插件目录](https://wjz-p.github.io/Bamboo/catalog.html) · [提交社区插件](plugins/README.md)
 
-仓库自带三个可选的 Rust 原生插件：
+仓库自带四个可选的 Rust 原生插件：
 
 | 插件 | 可以做什么 | 试一试 |
 |---|---|---|
 | [Bamboo Lands](plugins/bamboo-lands/README.md) | 圈地保护建筑，授权朋友一起施工 | `/res`、`/res info` |
 | [Bamboo Essentials](plugins/bamboo-essentials/README.md) | 设置多个家、原路返回、征得同意后拜访玩家 | `/sethome 矿洞`、`/tpa Alex` |
 | [Bamboo Welcome](plugins/bamboo-welcome/README.md) | 私发新人提示、重看入门指引、分页读服规 | `/welcome first`、`/rules` |
+| [Bamboo Menus](plugins/bamboo-menus/README.md) | 箱子物品菜单、原版对话框、左右键、子菜单和权限 | `/menu`、`/menu shortcuts` |
 
 下载 [Windows 和 Linux x86_64 合包](https://github.com/WJZ-P/Bamboo/actions/workflows/native-plugins.yml)，解开外层压缩包后，把需要的插件 ZIP 原样放入[插件目录](docs/plugin-guide.md#安装到服务端)，重启后生效。也可用 Python 3.11+ 在仓库根目录运行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 取本机版本。
 
@@ -218,11 +219,11 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 | 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |
 | 事件 | 181 种 | 178 种。登录前、服务器列表查询和插件消息使用原生接口 |
 
-插件监听实体受伤、死亡这类事件时，回调在岛线程上按实体顺序同步裁决，实体阶段仍然并行：
+在牛群测试中，插件监听受伤和死亡时，每刻更新牛群的耗时从 7.18 毫秒降到 1.62 毫秒，和不装插件时的 1.61 毫秒接近：
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/plugin-zh-dark.svg">
-  <img src="assets/readme/plugin-zh-light.svg" alt="插件监听实体事件时实体阶段的耗时：不装插件 1.61 ms，原来 7.18 ms，同步裁决 1.62 ms" width="100%">
+  <img src="assets/readme/plugin-zh-light.svg" alt="每刻更新牛群的耗时：不装插件 1.61 毫秒，监听受伤和死亡时优化前 7.18 毫秒，优化后 1.62 毫秒" width="100%">
 </picture>
 
 从模板写第一个插件：[plugin-guide.md](docs/plugin-guide.md)；接口说明：[plugin-api.md](docs/plugin-api.md)；

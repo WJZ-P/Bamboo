@@ -142,18 +142,60 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
 #[derive(Clone, Copy)]
 pub struct ItemCopy(abi::Handle);
 impl Api {
+    /// 打开 1–6 行只读箱子。物品在返回前复制，None 留空。返回窗口号。
+    /// Open 1–6 read-only rows. Icons are copied before returning the window ID.
+    pub fn open_chest(
+        self,
+        player: abi::Handle,
+        title: &str,
+        slots: &[Option<ItemCopy>],
+        user: u64,
+    ) -> Result<i32, Status> {
+        let f = self.0.open_chest.ok_or(Status::TOO_OLD)?;
+        if slots.len() > 54 {
+            return Err(Status::INVALID);
+        }
+        let handles: Vec<_> = slots.iter().map(|item| item.map_or(0, |i| i.0)).collect();
+        read(|out| unsafe {
+            f(
+                player,
+                abi::Str::borrowed(title),
+                handles.as_ptr(),
+                handles.len() as u32,
+                user,
+                out,
+            )
+        })
+    }
+    /// 仅本插件的当前窗口返回 user。 / Get the token of this plugin's current window.
+    pub fn chest_user(self, player: abi::Handle, container: i32) -> Result<u64, Status> {
+        let f = self.0.chest_user.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(player, container, out) })
+    }
+    /// 在本窗口 InventoryClick 内请求关闭，可选一条玩家命令。事件被取消时不执行。
+    /// Resolve a click with an optional player command, unless the event is vetoed.
+    pub fn finish_chest(
+        self,
+        player: abi::Handle,
+        container: i32,
+        command: &str,
+    ) -> Result<(), Status> {
+        let f = self.0.finish_chest.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, container, abi::Str::borrowed(command)) })
+    }
     /// 按名字排序列出本插件的全名键。 / List this plugin's qualified keys in name order.
     pub fn persistent_keys(self, target: abi::DataTarget) -> Result<Vec<String>, Status> {
         let f = self.0.persistent_keys.ok_or(Status::TOO_OLD)?;
         serde_json::from_slice(&bytes(|out| unsafe { f(target, out) })?)
             .map_err(|_| Status::INVALID)
     }
-    /// 从玩家背包或方块容器取得独立的物品副本。 / Take a detached copy of a player or block container slot.
+    /// 从背包、容器或生物装备槽取得副本。 / Copy inventory, container or mob equipment.
+    /// Mob slots: hands 98–99, feet to head 100–103, body 105, saddle 106.
     pub fn copy_slot(self, target: abi::DataTarget, slot: i32) -> Result<ItemCopy, Status> {
         let f = self.0.item_from_slot.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(target, slot, out) }).map(ItemCopy)
     }
-    /// 用完整副本覆盖玩家背包格或方块容器格。 / Overwrite a player or block container slot with a complete copy.
+    /// 覆盖背包、容器或生物装备槽。 / Replace inventory, container or mob equipment.
     pub fn write_slot(
         self,
         target: abi::DataTarget,

@@ -499,6 +499,12 @@ static HOST: abi::HostTable = abi::HostTable {
     commit_slots: Some(runtime::items::commit_slots),
     schedule: Some(runtime::timers::schedule),
     cancel_task: Some(runtime::timers::cancel),
+    show_dialog: Some(runtime::show_dialog),
+    entity_ai: Some(runtime::entity_ai),
+    set_entity_ai: Some(runtime::set_entity_ai),
+    open_chest: Some(runtime::items::open_chest),
+    chest_user: Some(runtime::chest_user),
+    finish_chest: Some(runtime::finish_chest),
 };
 
 /// 在世界打开前暂存登记，供动态装载和进程内测试共用。

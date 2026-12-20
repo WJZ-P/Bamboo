@@ -281,6 +281,16 @@ impl Api {
         let f = self.0.entity_health.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(entity, out) })
     }
+    /// 查询单个生物是否启用原版 AI。 / Read the inverse of NoAI.
+    pub fn entity_ai(self, entity: Handle) -> Result<bool, Status> {
+        let f = self.0.entity_ai.ok_or(Status::TOO_OLD)?;
+        read(|out| unsafe { f(entity, out) }).map(|enabled| enabled == 1)
+    }
+    /// 只切换该生物的原版 AI，不冻结物理。 / Toggle AI, not physics.
+    pub fn set_entity_ai(self, entity: Handle, enabled: bool) -> Result<(), Status> {
+        let f = self.0.set_entity_ai.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(entity, enabled.into()) })
+    }
     /// 设置活体生命值 / Set a living entity's health.
     pub fn set_entity_health(self, entity: Handle, value: f32) -> Result<(), Status> {
         let f = self.0.set_entity_health.ok_or(Status::TOO_OLD)?;
@@ -451,6 +461,11 @@ impl Api {
     pub fn player_name(self, p: Handle) -> Result<String, Status> {
         let f = self.0.player_name.ok_or(Status::TOO_OLD)?;
         name(|out| unsafe { f(p, out) })
+    }
+    /// 给本岛玩家打开原版内联对话框。 / Open a vanilla inline dialog for one local player.
+    pub fn show_dialog(self, player: Handle, json: &str) -> Result<(), Status> {
+        let f = self.0.show_dialog.ok_or(Status::TOO_OLD)?;
+        result(unsafe { f(player, abi::Str::borrowed(json)) })
     }
     /// 发纯文本。零句柄广播。 / Send plain text; zero broadcasts.
     pub fn message(self, p: Handle, s: &str) -> Result<(), Status> {

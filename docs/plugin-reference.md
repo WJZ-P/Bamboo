@@ -75,6 +75,10 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
 | `message` | 发送系统消息 | `api.message(player, "欢迎加入")?` | 玩家句柄为 0 时广播。纯文本用 `message`，JSON 文本组件用 `message_json`。 |
+| `show_dialog` | 打开原版对话框 | `api.show_dialog(player, &dialog.to_string())?` | 仅本岛或世界上下文的单个玩家，禁止广播。传入原版内联对话框 JSON（最多 65535 字节），例如 type 为 minecraft:multi_action，带 title 和非空 actions。命令以玩家身份执行。 |
+| `open_chest` | 打开只读虚拟箱 | `api.open_chest(player, "菜单", &slots, page)?` | slots 为 9–54 格的整行 Option<ItemCopy>，None 留空，显示副本不会写入背包。标题是纯文本，page 是插件自定义 u64 标记。返回 i32 窗口号，不替换其他插件或真实容器。 |
+| `chest_user` | 识别自己打开的窗口 | `api.chest_user(player, click.container)?` | 返回 open_chest 时的标记。非本插件窗口、旧窗口及其他容器返回 NOT_FOUND；监听 InventoryClick 时应跳过而不是传播该错误。 |
+| `finish_chest` | 完成一次虚拟箱点击 | `api.finish_chest(player, click.container, "/help")?` | 仅限自己窗口的有效 InventoryClick，每次最多接受一次。空串只关闭，否则须为带斜杠的玩家命令，最长 256 字节。事件未取消且插件仍启用才关窗并进入正常玩家命令流程。 |
 | `title` | 在屏幕中央显示标题 | `api.title(player, "准备", "倒计时 3 秒")?` | 依次传玩家、主标题和副标题。 |
 | `action_bar` | 在快捷栏上方显示提示 | `api.action_bar(player, "已进入保护区")?` | 传玩家和短文本，适合临时状态提示。 |
 | `sound` | 在玩家位置播放声音 | `api.sound(player, sound_id, 1.0, 1.0)?` | 使用声音注册编号、音量和音高。后两项须为有限非负数。 |
@@ -100,6 +104,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_entity_type` | 转换实体类型 | `api.set_entity_type(entity, type_id)?` | 传实体类型注册编号，保留运行时编号和 UUID。存在骑乘关系或涉及末影龙分体时可能被拒绝。 |
 | `entity_health` | 读取活体生命值 | `api.entity_health(entity)?` | 只适用于活体，返回 `f32`。玩家用 `health`。 |
 | `set_entity_health` | 设置活体生命值 | `api.set_entity_health(entity, 8.0)?` | 传入目标生命值，写 0 走致死伤害流程。 |
+| `entity_ai` | 查询单个生物是否启用 AI | `api.entity_ai(entity)?` | 返回 NoAI 的反值。需要持有该实体所在岛，非生物返回 REFUSED。 |
+| `set_entity_ai` | 开关单个生物的原版 AI | `api.set_entity_ai(entity, false)?` | true 恢复原版 AI，false 设置 NoAI。不是自定义寻路，也不会冻结物理。实体事件只有快照时，先按 UUID 用 run_on_entity 调度。拒绝死亡生物、盔甲架和假人。 |
 | `entity_name` | 读取自定义名称 | `api.entity_name(entity)?` | 返回文本组件的 JSON 表示。 |
 | `set_entity_name` | 设置或清除名称 | `api.set_entity_name(entity, name_json)?` | 传 JSON 文本组件。空字符串用于清除。 |
 | `entity_tags` | 列出实体标签 | `api.entity_tags(entity)?` | 返回 JSON 字符串数组的文本。这里查询实体自身的标签。 |
@@ -134,12 +140,12 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 物品副本与原子写入
 
-`target` 可用 `DataTarget::player(player)` 或 `DataTarget::block_entity(dim, pos)` 构造。`ItemCopy` 是宿主维护的临时副本，必须在创建它的同一次回调中使用。只修改副本不会更新实际背包。详见[完整物品和组件](plugin-api.md#完整物品和组件)。
+`target` 可用 `DataTarget::player(player)`、`DataTarget::block_entity(dim, pos)` 或 `DataTarget::entity(entity)` 构造。`ItemCopy` 是宿主维护的临时副本，必须在创建它的同一次回调中使用。只修改副本不会更新实际背包。详见[完整物品和组件](plugin-api.md#完整物品和组件)。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `item_from_slot` | 复制一个格子的完整物品 | `api.copy_slot(target, 0)?` | 返回 `ItemCopy`，保留组件补丁、移除标记和收纳袋选择状态。 |
-| `item_to_slot` | 将副本写入目标格 | `api.write_slot(target, 1, item)?` | 覆盖指定格。复制后写入不会自动清空来源格。转移物品建议用 `commit_slots`。 |
+| `item_from_slot` | 复制一个格子的完整物品 | `api.copy_slot(target, 0)?` | 保留物品组件。生物装备用 DataTarget::entity(entity)，槽号按原版命令：主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。 |
+| `item_to_slot` | 将副本写入目标格 | `api.write_slot(target, 1, item)?` | 覆盖指定格，不清空来源。生物装备按 item_from_slot 的槽号，例 api.write_slot(DataTarget::entity(entity), 103, helmet)?。按原版命令规则验证、触发装备更新。commit_slots 不支持生物装备。 |
 | `item_new` | 创建新物品副本 | `api.new_item(item_id, 1)?` | 传物品注册编号和数量。返回临时副本，尚未放入背包。 |
 | `item_info` | 读取副本的种类和数量 | `item.info(api)?` | 返回 `Item`。要读取附魔或名称等组件，继续用副本接口。 |
 | `item_count` | 修改副本数量 | `item.set_count(api, 3)?` | 传新数量，写回格子前再检查堆叠限制。 |

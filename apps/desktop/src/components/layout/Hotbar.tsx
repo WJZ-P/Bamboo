@@ -95,7 +95,7 @@ const Cell = styled.span`
   @media (max-width: 899px) {
     width: 40px;
     height: 40px;
-    & > svg { width: 32px; height: 32px; }
+    & > :is(svg, img) { width: 32px; height: 32px; }
     ${Entry}[aria-current] & { outline: 2px solid ${({ theme }) => theme.color.green}; }
   }
   border: 2px solid ${({ theme }) => theme.color.ink};
@@ -105,12 +105,12 @@ const Cell = styled.span`
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.1),
     inset 4px 4px 0 0 rgba(0, 0, 0, 0.35);
   @media (prefers-reduced-motion: no-preference) {
-    & > svg {
+    & > :is(svg, img) {
       transition: transform ${({ theme }) => theme.motion.quick}ms ${({ theme }) => theme.motion.ease};
     }
 
-    ${Entry}:hover & > svg { transform: translateY(-2px); }
-    ${Entry}:active & > svg { transform: translateY(2px); }
+    ${Entry}:hover & > :is(svg, img) { transform: translateY(-2px); }
+    ${Entry}:active & > :is(svg, img) { transform: translateY(2px); }
   }
 
   ${Entry}:hover & {

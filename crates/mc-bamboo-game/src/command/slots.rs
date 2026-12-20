@@ -492,7 +492,7 @@ pub(super) const fn wire_slot_of_registry(id: i32) -> WireSlot {
 /// `LivingEntity.getEquipmentSlot(int)` 的反查。
 ///
 /// The inverse of `LivingEntity.getEquipmentSlot(int)`.
-const fn equipment_slot_of_id(id: i32) -> Option<WireSlot> {
+pub(crate) const fn equipment_slot_of_id(id: i32) -> Option<WireSlot> {
     Some(match id {
         98 => WireSlot::MainHand,
         99 => WireSlot::OffHand,

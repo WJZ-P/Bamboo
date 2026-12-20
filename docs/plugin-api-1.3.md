@@ -2,8 +2,10 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-本版新增 13 个原生入口，均有 Rust SDK 和 WASM 对应方法。另将 8 个已有入口开放给组件。
-64 位 `BambooHostTable` 共 113 个函数指针，大小 912 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
+本版新增 19 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
+64 位 `BambooHostTable` 共 119 个函数指针，大小 960 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
+开发版表尾的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user` 和 `finish_chest` 暂仅原生可用。
+用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
 - [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [Rust API](../crates/bamboo-plugin/src/context.rs) · [物品操作](../crates/bamboo-plugin/src/persistent.rs)

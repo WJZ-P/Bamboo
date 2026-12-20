@@ -47,7 +47,7 @@ fi
 # Deliberately opt-in, and never bundle arbitrary local or community ZIPs.
 if [[ -n ${BAMBOO_PLUGIN_DIR:-} ]]; then
   mkdir "$stage/optional-plugins"
-  for id in bamboo_lands bamboo_essentials bamboo_welcome; do
+  for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus; do
     install -m 0644 -- "$BAMBOO_PLUGIN_DIR/$id.zip" "$stage/optional-plugins/"
   done
 fi

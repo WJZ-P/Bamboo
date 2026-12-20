@@ -16,7 +16,7 @@ fixture = runpy.run_path(str(ROOT / "tools/test_merge_plugins.py"))["fixture"]
 # Keep the release allowlist independent of the packager's discovery logic.
 NAME = "bamboo-windows-x86_64"
 PROGRAMS = ("bamboo.exe", "bamboo-panel.exe", "bamboo-desktop.exe")
-PLUGINS = ("bamboo_essentials", "bamboo_lands", "bamboo_welcome")
+PLUGINS = ("bamboo_essentials", "bamboo_lands", "bamboo_menus", "bamboo_welcome")
 LICENSES = ("ark-pixel-OFL.txt", "cubic-11-OFL.txt", "fusion-pixel-OFL.txt", "galmuri-LICENSE.txt")
 COMMIT = "0123456789" * 4
 

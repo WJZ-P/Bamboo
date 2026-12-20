@@ -47,7 +47,7 @@ jobs:
           BAMBOO_BUILT_PLUGINS: ${{ github.workspace }}/target/plugin-packages
         run: |
           python3 tools/package-plugins.py
-          cargo test --locked -p bamboo-lands -p bamboo-essentials -p bamboo-welcome
+          cargo test --locked -p bamboo-lands -p bamboo-essentials -p bamboo-welcome -p bamboo-menus
           cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
           cargo test --locked -p mc-bamboo-server --test plugin_welcome -- --ignored
           cargo test --locked -p mc-bamboo-server --test plugin_world_events -- --ignored
@@ -61,7 +61,7 @@ jobs:
           work=$(mktemp -d "$RUNNER_TEMP/bamboo-install.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           tar -xzf target/linux/bamboo-linux-x86_64.tar.gz -C "$work"
-          for id in bamboo_lands bamboo_essentials bamboo_welcome; do
+          for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus; do
             cmp "target/plugin-packages/$id.zip" "$work/bamboo-linux-x86_64/optional-plugins/$id.zip"
           done
           bash "$work/bamboo-linux-x86_64/install.sh" --prefix "$work/prefix"

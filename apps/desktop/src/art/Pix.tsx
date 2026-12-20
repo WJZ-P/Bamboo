@@ -1,5 +1,6 @@
 import { memo } from "react";
 
+import { grassBlockIcon } from "./blockIcon";
 import { GLYPHS, type GlyphName, HEAD, ITEMS, type ItemName, PALETTE } from "./pixels";
 
 /** 一段横着连在一起的同色像素：[x, y, 宽, 颜色]。 */
@@ -75,50 +76,24 @@ interface ItemProps {
   className?: string;
 }
 
-/** 草方块是等轴测的小立方体，三面的纹理按规则算出来，不用手画。 */
-function grassRows() {
-  const rows: string[] = [];
-  for (let y = 0; y < 16; y += 1) {
-    let row = "";
-    for (let x = 0; x < 16; x += 1) {
-      const edge = x < 8 ? x : 15 - x;
-      const top = 3 - Math.floor(edge / 2);
-      const bottom = 4 + Math.floor(edge / 2);
-      if (y < top || y > bottom + 8) {
-        row += ".";
-      } else if (y <= bottom) {
-        // 顶面：亮绿，零星几点深绿和高光。
-        const speck = (x * 7 + y * 13) % 11;
-        row += speck === 0 ? "H" : speck === 4 ? "g" : "h";
-      } else {
-        const depth = y - bottom - 1;
-        const left = x < 8;
-        const fringe = 1 + ((edge * 5) % 3 === 0 ? 1 : 0);
-        if (depth < fringe) {
-          row += left ? "g" : "G";
-        } else {
-          const pebble = (x * 5 + y * 3) % 9 === 0;
-          row += left ? (pebble ? "e" : "d") : pebble ? "d" : "D";
-        }
-      }
-    }
-    rows.push(row);
-  }
-  return rows;
-}
-
 /** 一个彩色的物品图标。 */
 export const Item = memo(function Item({ name, scale = 2, className }: ItemProps) {
   if (name === "head") {
     return <Svg sprite={spriteOf("head", HEAD)} scale={scale * 2} className={className} />;
   }
   if (name === "grass") {
-    let sprite = cache.get("grass");
-    if (!sprite) {
-      sprite = toSprite(grassRows(), "grass");
-      cache.set("grass", sprite);
-    }
-    return <Svg sprite={sprite} scale={scale} className={className} />;
+    const size = 16 * scale;
+    return (
+      <img
+        className={className}
+        src={grassBlockIcon(size)}
+        width={size}
+        height={size}
+        alt=""
+        draggable={false}
+        style={{ flex: "none", display: "block", imageRendering: "pixelated" }}
+      />
+    );
   }
   return <Svg sprite={spriteOf(`item:${name}`, ITEMS[name])} scale={scale} className={className} />;
 });

@@ -17,6 +17,28 @@ $("#lang-toggle").addEventListener("click", () => {
 });
 localize();
 
+const copyAI = $("#copy-ai");
+if (copyAI) {
+  const url = $(".ai-notice a").href;
+  const label = copyAI.innerHTML;
+  let timer;
+  copyAI.hidden = false;
+  copyAI.addEventListener("click", async () => {
+    const en = root.lang === "en";
+    const prompt = en
+      ? `Help me write a Bamboo plugin. Read ${url} first. Confirm the server version and native or WASM target. Check the listed SDK signatures, events and callback restrictions before writing code. Include build and test steps. My requirements: `
+      : `请帮我写一个 Bamboo 插件。先读 ${url} ，确认服务端版本和插件类型（原生或 WASM），按需查阅其中的接口签名、事件字段和回调限制，再给出实现、构建和测试步骤。我的需求是：`;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      copyAI.textContent = en ? "Copied" : "已复制";
+      clearTimeout(timer);
+      timer = setTimeout(() => { copyAI.innerHTML = label; }, 1800);
+    } catch {
+      window.prompt(en ? "Copy this prompt" : "请手动复制提示词", prompt);
+    }
+  });
+}
+
 const outline = $("#outline");
 if (outline) {
   const narrow = matchMedia("(max-width: 860px)");

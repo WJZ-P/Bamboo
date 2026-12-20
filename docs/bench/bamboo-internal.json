@@ -103,18 +103,18 @@
     }
   ],
   "plugin": {
-    "title_zh": "插件监听实体事件的开销",
-    "title_en": "Cost of a plugin listening to entity events",
-    "metric_zh": "实体阶段 p50（毫秒，越低越好）",
-    "metric_en": "Entity phase p50 (ms, lower is better)",
-    "detail_zh": "单岛牛群，7 条岛线程、7 条实体线程，预热 80 刻、采样 300 刻，A/B/A/B 交替取平均。",
-    "detail_en": "Single-island cow herd, 7 island and 7 entity threads, 80 warm-up and 300 sampled ticks, A/B/A/B alternation averaged.",
+    "title_zh": "装了插件，服务器会变慢吗？",
+    "title_en": "Do plugins slow down the server?",
+    "metric_zh": "每刻更新牛群的耗时（毫秒，越低越好）",
+    "metric_en": "Time to update the herd per tick (ms, lower is better)",
+    "detail_zh": "同一群牛，四种情况",
+    "detail_en": "The same herd of cows in four test cases",
     "source": "docs/plugin-api.md#生产实现的交替测量",
     "bars": [
       { "id": "none", "label_zh": "不装插件", "label_en": "No plugin", "value": 1.61375, "kind": "baseline" },
-      { "id": "noop", "label_zh": "装了插件，不监听实体事件", "label_en": "Plugin not listening", "value": 1.65725, "kind": "baseline" },
-      { "id": "exact", "label_zh": "监听受伤和死亡：原来切回精确驱动", "label_en": "Listening, old: falls back to exact driver", "value": 7.18445, "kind": "before" },
-      { "id": "verdict", "label_zh": "监听受伤和死亡：同步裁决", "label_en": "Listening, now: synchronous verdicts", "value": 1.62385, "kind": "after" }
+      { "id": "noop", "label_zh": "装了插件，不监听受伤和死亡", "label_en": "Plugin installed, not tracking damage or deaths", "value": 1.65725, "kind": "baseline" },
+      { "id": "exact", "label_zh": "监听受伤和死亡（优化前）", "label_en": "Tracking damage and deaths (before)", "value": 7.18445, "kind": "before" },
+      { "id": "verdict", "label_zh": "监听受伤和死亡（优化后）", "label_en": "Tracking damage and deaths (after)", "value": 1.62385, "kind": "after" }
     ]
   }
 }

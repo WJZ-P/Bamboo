@@ -64,10 +64,12 @@ jobs:
           rustup default stable
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.target }}'
       - name: Test bundled plugins
-        run: cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome
+        run: |
+          cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome -p bamboo-menus
+          cargo test --locked -p bamboo-plugin-test --test mob_hooks
       - name: Test manifest resolution and native plugin reporting
         run: cargo test --locked -p mc-bamboo-plugin --lib
-      - name: Build the three native ZIPs
+      - name: Build the bundled native ZIPs
         run: python tools/package-plugins.py --target ${{ matrix.target }}
       - name: Exercise the actual ZIPs through the native loader
         run: cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored

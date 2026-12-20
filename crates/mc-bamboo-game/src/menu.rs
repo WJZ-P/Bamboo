@@ -15,6 +15,7 @@ pub(crate) mod grindstone;
 mod item_patch;
 mod loom;
 pub(crate) mod station;
+pub(crate) mod virtual_chest;
 
 use mc_bamboo_blocks::{BlockState, World, hopper::set_changed};
 use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3};
@@ -71,6 +72,8 @@ pub(crate) enum Target {
     ///
     /// A chest boat / container cart entity id; its inventory lives on the entity.
     ContainerEntity(i32),
+    /// Owned display copies only. No backing block, storage or loot table.
+    Virtual(Box<virtual_chest::Chest>),
 }
 
 impl Target {
@@ -78,7 +81,7 @@ impl Target {
     pub(crate) fn positions(&self) -> Vec<BlockPos> {
         match *self {
             Self::Single(pos) | Self::EnderChest(pos) => vec![pos],
-            Self::Villager(_) | Self::ContainerEntity(_) => Vec::new(),
+            Self::Villager(_) | Self::ContainerEntity(_) | Self::Virtual(_) => Vec::new(),
             Self::Double { first, second } => vec![first, second],
         }
     }
@@ -1634,6 +1637,9 @@ pub(crate) fn on_close_request(region: &mut Region, id: PlayerId) {
 /// menu cannot be kept. As when the server closes an out-of-reach menu, the stacks go
 /// back into the inventory and only what does not fit is dropped.
 pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
+    if virtual_chest::active(region, id) {
+        close_menu(region, id);
+    }
     if let Some(mut menu) = region.menus.remove(&id) {
         finish_menu(region, id, &mut menu, GiveBack::Inventory);
     }
@@ -1783,6 +1789,9 @@ pub(crate) fn on_place_recipe(
 }
 
 pub(crate) fn on_select_bundle_item(region: &mut Region, id: PlayerId, slot: i32, index: i32) {
+    if virtual_chest::active(region, id) {
+        return;
+    }
     let Ok(slot) = usize::try_from(slot) else {
         return;
     };
@@ -2118,6 +2127,7 @@ fn still_valid(region: &Region, id: PlayerId, menu: &Menu) -> bool {
         return crate::merchant::still_valid(region, id, menu);
     }
     match menu.target {
+        Target::Virtual(ref chest) => chest.valid(region, id),
         Target::Villager(_) => false,
         Target::ContainerEntity(entity_id) => {
             let Some(public) = region.entities.public_at(entity_id) else {
@@ -2194,6 +2204,11 @@ pub(crate) fn on_click_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
+    // Virtual clicks run on the master so their optional command can enter
+    // the normal player command pipeline after the listener stack unwinds.
+    if virtual_chest::active(region, id) {
+        return;
+    }
     if region.hook_mask
         & ((1 << mc_bamboo_plugin::abi::INVENTORY_CLICK)
             | (1 << mc_bamboo_plugin::abi::INVENTORY_DRAG))
@@ -2276,6 +2291,9 @@ fn on_click_default_with_maps(
     id: PlayerId,
     packet: ClickPacket,
 ) {
+    if virtual_chest::active(region, id) {
+        return;
+    }
     if packet.container_id == 0 {
         // 方块菜单开着时，容器 ID 0 不是当前菜单。
         // Container id 0 is not the open menu while a block menu is up.
@@ -2512,6 +2530,31 @@ const RESULT_SLOT_FOR_MENU: usize = 2;
 
 /// 官方 `broadcastChanges`：只发和远程槽不一致的格，光标单独发。
 fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
+    if matches!(menu.target, Target::Virtual(_)) {
+        // The icons never mutate. Check only real inventory slots, without
+        // cloning a full menu (including potentially large lore) every tick.
+        if let Some(player) = region.players.get(&id) {
+            for (i, stack) in player.inventory.slots[INVENTORY_MENU_START..OFF_HAND]
+                .iter()
+                .enumerate()
+            {
+                let index = menu.container_size + i;
+                if !menu.remote_slots[index].matches(stack) {
+                    menu.remote_slots[index].force(stack);
+                    region.links.send(
+                        id,
+                        &ContainerSetSlot {
+                            container_id: menu.container_id,
+                            state_id: menu.next_state_id(),
+                            slot: index as i16,
+                            stack,
+                        },
+                    );
+                }
+            }
+        }
+        return;
+    }
     let current = network_slots(region, id, menu);
     for (state_id, index, stack) in menu.take_slot_changes(&current) {
         region.links.send(
@@ -2570,6 +2613,9 @@ fn display(region: &Region, id: PlayerId, menu: &Menu) -> Vec<ItemStack> {
 ///
 /// The container's own slots. An ender chest's contents live on the player.
 fn raw_container_slots(region: &Region, id: PlayerId, menu: &Menu) -> Vec<ItemStack> {
+    if let Target::Virtual(chest) = &menu.target {
+        return chest.icons.clone();
+    }
     if let Some(state) = &menu.merchant {
         return vec![
             state.payment[0].clone(),

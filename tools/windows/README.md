@@ -70,6 +70,7 @@ try {
 | `bamboo_lands.zip` | 用 `/res pos1`、`/res pos2` 选角，`/res create 家园` 圈地 |
 | `bamboo_essentials.zip` | `/sethome` 设置家，`/home` 回家，`/tpa 玩家名` 申请拜访 |
 | `bamboo_welcome.zip` | 进服欢迎语，`/welcome first` 回看新人说明，`/rules` 查看服规 |
+| `bamboo_menus.zip` | `/menu` 打开菜单，编辑 `bamboo_menus/config.toml` 设置按钮 |
 
 桌面版用「插件」页显示的目录。命令行版用 `$ServerDir\plugins`。Web 面板默认与命令行版相同，但会沿用服务器目录中 `desktop-plugins.json` 记录的自选路径，实际位置以面板为准。
 
@@ -109,4 +110,4 @@ python -B tools/windows/test_package.py
 python -B tools/windows/package.py
 ```
 
-生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、三个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。
+生成的 ZIP 和校验文件都在 `target/windows/`。打包脚本只取指定的三个程序、四个可选插件 ZIP、说明、许可证和版本记录，不会把正在用的世界或配置放进压缩包。

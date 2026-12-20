@@ -1,4 +1,10 @@
 /* 共用的昼夜按钮：图标表示当前配色。 */
+/* Leave the old viewport intact behind the new theme's block-shaped clip. */
+::view-transition-old(root), ::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition { pointer-events: none; }
 html:not(.js) .sky-toggle { display: none; }
 /* Switch the header at the same time as its text, without a dark flash. */
 html[data-theme] .nav { transition: none; }
@@ -76,6 +82,7 @@ html[data-theme="light"] {
 
 html[data-theme="light"] :is(a, button):focus-visible { outline-color: var(--green); }
 html[data-theme="light"] a:hover:not(.btn) { color: #134d10; }
+html[data-theme="light"] .nav .brand { color: #194e13; }
 html[data-theme="light"] :is(.brand, .nav-links a, .eyebrow, .section-head h2, .panel-title,
   .card h3, .slot b, .metric-head h4, .row-ratio, .series-name, .pending-title, .arch-list h3,
   .plugin-card h3, .plugin-bars h4, .tabs button, .compare thead th, .step h3, .doc b,
@@ -112,8 +119,8 @@ html[data-theme="light"] .sky-toggle span {
 
 /* 白天的风景图仍需要亮色文字；其下的统计、卡片和页脚随网站一起切换。 */
 html[data-theme="light"] .hero-bg::after {
-  background: radial-gradient(ellipse 58% 43% at 50% 59%, #0b1e2380, transparent 90%),
-    linear-gradient(transparent 28%, #10291326 70%, #10291359);
+  background: radial-gradient(ellipse 54% 43% at 50% 52%, #0a1727a8, transparent 94%),
+    linear-gradient(transparent 16%, #101e3726 48%, #0e251f55);
 }
 html[data-theme="light"] .hero-inner { color: #fff; }
 html[data-theme="light"] .hero-note { color: #f4f6f1; }
@@ -150,7 +157,10 @@ html[data-theme="light"] .vs-points li.caveat { border-left-color: var(--red); }
 html[data-theme="light"] :is(.track, .code pre, .step-no, .pending) { box-shadow: inset 2px 2px #c8d5bf; }
 html[data-theme="light"] .tabs button:not([aria-selected="true"]) { background: var(--well); }
 html[data-theme="light"] :is(.code pre, .reference pre code) { color: #214b1b; }
-html[data-theme="light"] .night { background-image: url("img/hero-wide.webp"); }
+html[data-theme="light"] .night {
+  background-image: url("img/flowers.webp");
+  background-position: center 52%;
+}
 
 /* Two planes: a continuous block world, then raised, opaque work surfaces.
    Keep the artwork on its own layer so only the 16px blocks get nearest-neighbour scaling. */
@@ -181,25 +191,43 @@ body {
   isolation: isolate;
   padding: calc(64px + var(--break)) 0 var(--break);
   min-height: 100svh;
+  background-image: url("tiles/deepslate.png");
+  background-size: var(--block);
+}
+html[data-theme="light"] body {
+  background-image: url("tiles/grass_block_top.png");
+}
+body::before, .terrain {
+  position: absolute;
+  inset: 64px 0 0;
+  pointer-events: none;
 }
 body::before {
   content: "";
-  position: absolute;
-  inset: 64px 0 0;
   z-index: -1;
-  pointer-events: none;
-  image-rendering: pixelated;
-  /* The quarry ends on the same deepslate row that the lower tile repeats from. */
-  background:
-    linear-gradient(90deg, #070e1a54, #0d142134 18%, #0d142134 82%, #070e1a54),
-    url("tiles/bedrock.png") center bottom / var(--block) repeat-x,
-    url("tiles/quarry.png") center top / calc(var(--block) * 24) auto repeat-x,
-    url("tiles/depths.png") center top / calc(var(--block) * 24) auto repeat;
+  background: linear-gradient(90deg, #070e1a54, #0d142134 18%, #0d142134 82%, #070e1a54);
 }
 html[data-theme="light"] body::before {
-  background:
-    linear-gradient(90deg, #163d1738, #f5ffbd12 18%, #f5ffbd12 82%, #163d1738),
-    url("tiles/meadow.png") center top / calc(var(--block) * 24) auto repeat;
+  background: linear-gradient(90deg, #163d1738, #f5ffbd12 18%, #f5ffbd12 82%, #163d1738);
+}
+.terrain {
+  z-index: -2;
+  overflow: clip;
+}
+.terrain-grid {
+  margin: calc(-1 * var(--block));
+  transition: transform 200ms ease-out;
+}
+.terrain-grid canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+html[data-theme="light"] .terrain-grid [data-surface="dark"],
+html[data-theme="dark"] .terrain-grid [data-surface="light"] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .terrain-grid { transition: none; }
 }
 
 /* Plank / stone toolbar and inset selection slots. */
@@ -242,7 +270,7 @@ html[data-theme="light"] body::before {
 .footer { margin-top: var(--break); padding: 0 0 var(--inset); }
 .footer-inner { width: auto; margin-inline: var(--inset); }
 .night { top: 4px; inset-inline: 4px; }
-.night::after { background: linear-gradient(transparent 20%, var(--face) 64%); }
+.night::after { background: linear-gradient(transparent 48%, var(--face)); }
 
 /* The landscape sits behind a recessed lip. Keep controls above the art. */
 .hero {

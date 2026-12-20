@@ -19,9 +19,7 @@ body {
   position: absolute;
   inset: 0;
   background: url("img/night-wide.webp") center/cover;
-  image-rendering: pixelated;
   opacity: 0;
-  transition: opacity 650ms;
   z-index: 1;
 }
 html[data-theme="dark"] .hero-bg:before {
@@ -30,8 +28,8 @@ html[data-theme="dark"] .hero-bg:before {
 .hero-bg:after {
   z-index: 2;
   background:
-    linear-gradient(180deg, #0b0d17ad, transparent 25%, #080e1440 48%, #060b13aa 90%),
-    radial-gradient(ellipse at 50% 51%, #14171580, transparent 62%);
+    linear-gradient(180deg, #0b0d1733, transparent 25%, #060b133d 90%),
+    radial-gradient(ellipse at 50% 51%, #10142266, transparent 62%);
 }
 .hero-inner {
   margin: auto 0;
@@ -226,13 +224,13 @@ html[data-theme="dark"] .hero-bg:before {
   background:
     radial-gradient(ellipse at 45% 30%, #42587970, #08111cef 100%),
     linear-gradient(#18273985, #0a141a9c),
-    url("img/night-wide.webp") center/cover;
+    url("img/stars.webp") center/cover;
   overflow: hidden;
 }
 html[data-theme="light"] .viewport {
   background:
     linear-gradient(#badcf37a, #f2fbeb9c),
-    url("img/hero-wide.webp") center/cover;
+    url("img/sky.webp") center/cover;
   border-color: #61766a;
   box-shadow: 0 2px #fff;
 }
@@ -705,8 +703,7 @@ html[data-theme="light"] .viewport {
   transition: transform 0.22s steps(12);
 }
 @media (prefers-reduced-motion: reduce) {
-  .tick-track i,
-  .hero-bg:before {
+  .tick-track i {
     transition: none;
   }
 }

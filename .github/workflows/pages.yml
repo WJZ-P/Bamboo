@@ -10,6 +10,7 @@ on:
       - "site/**"
       - "docs/**"
       - "tools/pages/**"
+      - "tools/plugin-template/src/lib.rs"
       - "tools/readme-charts/site_font.py"
       - "tools/readme-charts/test_charts.py"
       - "tools/bench-vs/README.md"

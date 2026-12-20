@@ -807,9 +807,9 @@ macro_rules! records {
                 /// 对象种类 / Target kind.
                 kind: u8,
             });
-        callback!(/// 复制玩家背包格或方块容器格 / Copy a player or block container slot.
+        callback!(/// 复制玩家背包格、方块容器格或生物装备槽 / Copy an inventory, container or mob equipment slot.
             ItemFromSlotFn(target: DataTarget, slot: i32, out: *mut Handle) -> Status);
-        callback!(/// 用副本覆盖玩家背包格或方块容器格 / Overwrite a player or block container slot.
+        callback!(/// 用副本覆盖玩家背包格、方块容器格或生物装备槽 / Overwrite an inventory, container or mob equipment slot.
             ItemToSlotFn(target: DataTarget, slot: i32, item: Handle) -> Status);
         callback!(/// 创建物品副本 / Create a stack.
             ItemNewFn(value: Item, out: *mut Handle) -> Status);
@@ -1306,6 +1306,18 @@ macro_rules! records {
             ScheduleFn(plan: TaskPlan, task: Task, out: *mut Handle) -> Status);
         callback!(/// 取消未来执行，不打断当前回调 / Stop future calls without interrupting a running callback.
             CancelTaskFn(id: Handle, cancelled: *mut u8) -> Status);
+        callback!(/// 给本岛玩家显示内联对话框 / Show an inline dialog to one owned player.
+            ShowDialogFn(player: Handle, json: Str) -> Status);
+        callback!(/// 生物是否启用原版 AI / Whether vanilla AI is enabled.
+            EntityAiFn(entity: Handle, enabled: *mut u8) -> Status);
+        callback!(/// 切换单个生物的原版 AI / Toggle vanilla AI on one mob.
+            SetEntityAiFn(entity: Handle, enabled: u8) -> Status);
+        callback!(/// 打开只读虚拟箱，0 为空格 / Open a read-only chest with zero for empty slots.
+            OpenChestFn(player: Handle, title: Str, slots: *const Handle, count: u32, user: u64, out: *mut i32) -> Status);
+        callback!(/// 查询本插件虚拟箱的标记 / Look up the caller's chest token.
+            ChestUserFn(player: Handle, container: i32, out: *mut u64) -> Status);
+        callback!(/// 响应虚拟箱点击，空命令只关闭 / Complete a chest click; an empty command just closes.
+            FinishChestFn(player: Handle, container: i32, command: Str) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1538,6 +1550,18 @@ macro_rules! records {
                 schedule: Option<ScheduleFn>,
                 /// 取消自己的任务 / Cancel an owned task.
                 cancel_task: Option<CancelTaskFn>,
+                /// 给本岛玩家显示内联对话框 / Show an inline dialog to one owned player.
+                show_dialog: Option<ShowDialogFn>,
+                /// 生物是否启用原版 AI / Whether vanilla AI is enabled.
+                entity_ai: Option<EntityAiFn>,
+                /// 切换单个生物的原版 AI / Toggle vanilla AI on one mob.
+                set_entity_ai: Option<SetEntityAiFn>,
+                /// 打开只读虚拟箱 / Open a read-only chest.
+                open_chest: Option<OpenChestFn>,
+                /// 查询本插件虚拟箱的标记 / Look up the caller's chest token.
+                chest_user: Option<ChestUserFn>,
+                /// 完成虚拟箱点击 / Complete a chest click.
+                finish_chest: Option<FinishChestFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

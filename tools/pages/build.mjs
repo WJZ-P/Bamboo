@@ -8,6 +8,7 @@ import MarkdownIt from "markdown-it";
 import { plugins } from "./events.mjs";
 import { catalog, guideFor } from "./catalog.mjs";
 import { apiReference } from "./api.mjs";
+import { pluginFiles } from "./ai.mjs";
 import { checkLinks } from "./check.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
@@ -109,13 +110,24 @@ function renderDoc(source) {
     }
   }
   if (source === "docs/plugin-reference.md") {
-    return { title: headings[0].title, headings, body: apiReference(tokens, md) };
+    return { title: headings[0].title, headings, ...apiReference(tokens, md) };
   }
   // 只放行实测文档的折叠表，不开启任意 HTML。
   const body = md.renderer.render(tokens, md.options, {})
     .replace(/^<p>&lt;details&gt;&lt;summary&gt;([^<>]+)&lt;\/summary&gt;<\/p>$/gm, "<details><summary>$1</summary>")
     .replace(/^<p>&lt;\/details&gt;<\/p>$/gm, "</details>");
   return { title: headings[0]?.title || path.basename(source), headings, body };
+}
+
+function aiNotice(root) {
+  return `<aside class="ai-notice">
+    <span><span lang="zh-CN">用 AI 写插件？请让 AI 先读</span><span lang="en">Building a plugin with AI? Start with</span>
+      <a href="${root}/llms.txt">llms.txt</a></span>
+    <a href="${root}/llms-full.txt"><span lang="zh-CN">完整参考</span><span lang="en">Full reference</span></a>
+    <button type="button" class="btn btn-small" id="copy-ai" hidden aria-live="polite">
+      <span lang="zh-CN">复制提示词</span><span lang="en">Copy prompt</span>
+    </button>
+  </aside>`;
 }
 
 function write(file, title, content) {
@@ -129,7 +141,9 @@ function write(file, title, content) {
 <meta name="theme-color" content="#0a0b10">
 <title>${esc(title)} · Bamboo</title>
 <link rel="icon" href="${root}/gen/logo.svg" type="image/svg+xml">
+<link rel="alternate" type="text/plain" title="Bamboo plugin development for AI" href="${root}/llms.txt">
 <script src="${root}/theme.js"></script>
+<script type="module" src="${root}/terrain.js"></script>
 <link rel="stylesheet" href="${root}/style.css">
 <link rel="stylesheet" href="${root}/reference.css">
 <link rel="stylesheet" href="${root}/theme.css">
@@ -156,6 +170,13 @@ ${content}
 }
 
 const docs = new Map([...pages.keys()].map(source => [source, renderDoc(source)]));
+const pluginPage = plugins(aiNotice("."));
+const guest = md.parse(read("docs/plugin-guide.md"), {}).find(token =>
+  token.type === "fence" && token.info === "rust" && token.content.includes("bamboo_wasm::export!"));
+const files = pluginFiles(docs.get("docs/plugin-reference.md"), pluginPage,
+  read("tools/plugin-template/src/lib.rs").replaceAll("\r", ""), guest?.content);
+mkdirSync(out + "/ai", { recursive: true });
+for (const [name, text] of Object.entries(files)) writeFileSync(out + "/" + name, text + "\n");
 for (const [source, file] of pages) {
   const { title, headings, body } = docs.get(source);
   const root = path.relative(path.dirname(file), ".");
@@ -181,13 +202,14 @@ for (const [source, file] of pages) {
       <div class="crumbs"><a href="${root}/${index}">docs</a> / ${esc(path.basename(source))}
       <a href="${repo}/blob/main/${source}">GitHub ↗</a></div>
       ${directory ? '<input id="doc-search" type="search" data-zh="按标题或文件名找文档" data-en="Search titles or file names">' : ""}
+      ${/^docs\/plugin-(guide|api|reference)\.md$/.test(source) ? aiNotice(root) : ""}
       <article class="prose">${body}</article>
       ${directory}
       <p hidden id="empty"><span lang="zh-CN">没找到这份文档，换个关键词试试。</span><span lang="en">No matching documents.</span></p>
     </div>
   </main>`);
 }
-write("plugins.html", "插件开发 / Plugin development", plugins());
+write("plugins.html", "插件开发 / Plugin development", pluginPage.body);
 write("catalog.html", "插件目录 / Plugin catalog", catalogBody);
 cpSync("plugins/catalog.json", out + "/data/catalog.json");
 console.log(`Built ${docs.size} documents in ${out}`);
