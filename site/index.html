@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="world.css">
 <link rel="stylesheet" href="theme.css">
 <script src="language.js"></script>
+<script src="rank.js" defer></script>
 <script src="main.js" defer></script>
 <script src="lab.js" defer></script>
 </head>
@@ -96,6 +97,13 @@
       <h2><span lang="zh-CN">压测现场：同样的十秒，跑了多少刻？</span><span lang="en">Ten seconds on the clock. How many ticks?</span></h2>
       <p class="lead" lang="zh-CN">满速时，十秒能跑 200 刻。打开「三端同屏」，把进度条拖到 10 秒，看三个计数器停在哪儿。换个场景、负载或轮次再试试。<a href="docs/benchmarks.html">查看测试条件和逐轮数据</a></p>
       <p class="lead" lang="en">At full speed, that’s 200 ticks. Choose “Compare” and drag the timer to 10 seconds. Where did each counter stop? Try a different scene, load or run. <a href="docs/benchmarks.html">See the setup and all runs</a></p>
+      <div class="rank-key">
+        <span data-rank="1"><span lang="zh-CN">第一</span><span lang="en">First</span></span>
+        <span data-rank="2"><span lang="zh-CN">第二</span><span lang="en">Second</span></span>
+        <span data-rank="3"><span lang="zh-CN">第三</span><span lang="en">Third</span></span>
+        <small lang="zh-CN">按当前指标排名，显示值相同则并列。</small>
+        <small lang="en">Ranked by the selected metric. Equal displayed values tie.</small>
+      </div>
     </header>
 
     <article id="lab" aria-label="Benchmark playback" hidden>

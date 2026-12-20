@@ -367,9 +367,9 @@ html[data-theme="light"] .viewport {
     0 2px #65696b;
 }
 #lab .ranking button[aria-pressed="true"] {
-  border-color: var(--team);
-  background: color-mix(in srgb, var(--team) 12%, #11141a);
-  box-shadow: inset 4px 0 var(--team);
+  border-color: var(--score);
+  background: color-mix(in srgb, var(--score) 12%, #11141a);
+  box-shadow: inset 4px 0 var(--score);
 }
 .ranking strong,
 .ranking small {
@@ -380,7 +380,7 @@ html[data-theme="light"] .viewport {
   width: 100%;
 }
 .ranking strong {
-  color: var(--team);
+  color: var(--score);
   font-size: 21px;
   line-height: 26px;
 }
@@ -402,7 +402,7 @@ html[data-theme="light"] .viewport {
 .tick-track i {
   display: block;
   height: 100%;
-  background: var(--team);
+  background: var(--score-bar);
   transform-origin: left;
   transform: scaleX(0);
   box-shadow: inset 0 -3px #0004;
@@ -597,7 +597,7 @@ html[data-theme="light"] .viewport {
     font-size: 14px;
   }
   .ranking small span {
-    color: var(--team);
+    color: var(--score);
   }
   .lab-summary {
     padding: 10px;
@@ -837,9 +837,9 @@ html[data-theme="light"] #lab :is(.lab-tabs, .metrics-toggle) button[aria-presse
   box-shadow: inset 2px 2px #82bb62, inset -2px -3px var(--green-dark);
 }
 html[data-theme="light"] #lab .ranking button[aria-pressed="true"] {
-  border-color: var(--team);
-  background: color-mix(in srgb, var(--team) 8%, var(--panel));
-  box-shadow: inset 4px 0 var(--team);
+  border-color: var(--score);
+  background: color-mix(in srgb, var(--score) 8%, var(--panel));
+  box-shadow: inset 4px 0 var(--score);
 }
 html[data-theme="light"] .tick-track { background: var(--grid); }
 html[data-theme="light"] .tick-track::after {
@@ -866,4 +866,17 @@ html[data-theme="light"] .lab-summary :is(th, td) { border-color: var(--panel-lo
 html[data-theme="light"] :is(.series.selected, .bar-row[role="button"]:hover, .bar-row[aria-pressed="true"]) {
   background: var(--pressed);
   outline-color: var(--green-face);
+}
+
+/* Rank, never brand identity, determines the score color. Only the foreground
+   shade changes with the theme so labels retain contrast on light stone. */
+[data-rank] { --score-bar: #ef6256; --score: var(--red); }
+[data-rank="1"] { --score-bar: #74c84a; --score: var(--green); }
+[data-rank="2"] { --score-bar: #ffcf32; --score: var(--folia); }
+.rank-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 16px; }
+.rank-key > span { display: inline-flex; align-items: center; gap: 7px; }
+.rank-key > span::before { content: ""; width: 12px; height: 12px; background: var(--score-bar); box-shadow: inset 0 -3px #0003; }
+.rank-key small { color: var(--dim); font-size: 14px; }
+.lab-top > [data-rank], .split-labels [data-rank], .trial-scroll td[data-rank], .bar-row .bar-value {
+  color: var(--score);
 }

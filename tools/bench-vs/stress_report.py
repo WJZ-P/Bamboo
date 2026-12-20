@@ -126,11 +126,11 @@ def collect(root, servers=("bamboo", "paper", "folia"), *, optimized=False, coun
     return result
 
 
-def tps_bar(svg, x, right, top, case):
+def tps_bar(svg, x, right, top, case, color):
     def at(tps):
         return x + (right - x) * min(20, tps) / 20
     value = case["median_tps"]
-    svg.block(x, top, at(value) - x, 18, case["server"])
+    svg.block(x, top, at(value) - x, 18, color)
     points = [at(r["tps"]) for r in case["runs"]]
     svg.hline(min(points), max(points), top + 9, svg.colors["text"], 2)
     for point in (min(points), max(points)):
@@ -158,12 +158,13 @@ def draw(groups):
         svg.text(left, top, title, 2)
         desc.append(title)
         top += 38
-        for case in group["cases"]:
+        ranks = charts.rank_series([round(c["median_tps"], 2) for c in group["cases"]])
+        for case, color in zip(group["cases"], ranks):
             server = case["server"]
             label = (charts.SERVER_NAMES[server] + " " + MODES[case["mode"]]).strip()
             value = case["median_tps"]
             svg.text(left, top + 3, label, 1)
-            tps_bar(svg, x, right, top, case)
+            tps_bar(svg, x, right, top, case, color)
             desc.append(f"{label} {value:.2f}")
             top += 27
         top += 16
@@ -194,9 +195,10 @@ def write_charts(out, groups, limits):
         for group in [baseline, *limits]:
             svg.text(left, top + 3, str(group["count"]), 1)
             cases = {c["server"]: c for c in group["cases"] if c["mode"] in ("cache", "ac")}
-            for x, server in zip(columns, servers):
+            ranks = charts.rank_series([round(cases[s]["median_tps"], 2) for s in servers])
+            for x, server, color in zip(columns, servers, ranks):
                 case = cases[server]
-                tps_bar(svg, x, x + 165, top, case)
+                tps_bar(svg, x, x + 165, top, case, color)
                 desc.append(f'{group["count"]} {server} {case["median_tps"]:.2f}')
             top += 34
         (out / "array-limits.svg").write_text(render_panel(svg, top, desc))

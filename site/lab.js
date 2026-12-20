@@ -1,6 +1,6 @@
 "use strict";
 
-// main.js owns the shared JSON request, language and server color palette.
+// main.js owns the shared JSON request, language and server order.
 (() => {
   const lab = $("#lab");
   const canvas = $("#world");
@@ -71,18 +71,30 @@
     return el("label", {}, [el("span", { text: label }), node]);
   }
   const current = () => rows[kind][index];
+  const fields = {
+    tps: { key: "tps", better: "higher", format: (value) => value.toFixed(2), unit: () => "TPS" },
+    cpu: { key: "cpu_cores", better: "lower", format: (value) => value.toFixed(2), unit: () => tr("核", "cores") },
+    rss: { key: "rss_mib_peak", better: "lower", format: (value) => num(Math.round(value)), unit: () => "MiB" },
+  };
+  function series(group, id) {
+    return group.cases.find((c) => c.server === id && ["default", "ac", "cache"].includes(c.mode)).runs;
+  }
+  function score(value, key) {
+    const field = fields[key];
+    return field.format(value) + " " + field.unit();
+  }
   function measure(group) {
     return SERVERS.map(({ id }) => {
-      const entry = group.cases.find((c) => c.server === id && ["default", "ac", "cache"].includes(c.mode));
+      const runs = series(group, id);
       const read = (field) => {
-        const values = entry.runs.map((r) => r[field]);
+        const values = runs.map((r) => r[field]);
         return round ? values[round - 1] : values.sort((a, b) => a - b)[1];
       };
       return {
         tps: Number(read("tps").toFixed(2)),
         cpu: read("cpu_cores"),
         rss: read("rss_mib_peak"),
-        runs: entry.runs.map((r) => r.tps.toFixed(2)).join(" / "),
+        runs: runs.map((r) => r.tps.toFixed(2)).join(" / "),
       };
     });
   }
@@ -144,6 +156,12 @@
     const expanded = $("details", lab)?.open;
     const g = current();
     samples = measure(g);
+    const field = fields[metric];
+    const ranks = performanceRanks(
+      samples.map((m) => m[metric]),
+      field.better,
+      field.format,
+    );
     const url = new URL(location.href);
     url.searchParams.set("scene", kind);
     url.searchParams.set("count", g.count);
@@ -186,18 +204,18 @@
     const basic = view?.diagram;
     const mode = el("span", {
       text: basic ? tr("平面图", "Diagram") : split ? tr("同步计时", "Same timer") : SERVERS[server].name,
-      style: "color:" + (split ? "var(--text)" : SERVERS[server].text),
+      "data-rank": split || basic ? null : ranks[server],
     });
     if (!basic && !split) {
-      mode.append(el("span", { class: "scene-rate", text: " · " + samples[server].tps.toFixed(2) + " TPS" }));
+      mode.append(el("span", { class: "scene-rate", text: " · " + score(samples[server][metric], metric) }));
     }
     if (basic && crowd) switchView.hidden = true;
     toolbar.replaceChildren(mode, ...(basic ? [] : [compare]), switchView);
     $(".viewport", lab).classList.toggle("split", split);
     $(".split-labels", lab).replaceChildren(
       ...(split
-        ? SERVERS.map(({ name, text }, i) =>
-            el("span", { style: "color:" + text }, [name, " ", samples[i].tps.toFixed(2)]),
+        ? SERVERS.map(({ name }, i) =>
+            el("span", { "data-rank": ranks[i] }, [name, " ", score(samples[i][metric], metric)]),
           )
         : []),
     );
@@ -288,13 +306,9 @@
     );
     const maximum = Math.max(metric === "tps" ? 20 : 0, ...samples.map((m) => m[metric]));
     counters = [];
-    const cards = SERVERS.map(({ name, text: color, id }, i) => {
+    const cards = SERVERS.map(({ name, id }, i) => {
       const m = samples[i];
-      const values = {
-        tps: m.tps.toFixed(2) + " TPS",
-        cpu: m.cpu.toFixed(2) + " " + tr("核", "cores"),
-        rss: num(Math.round(m.rss)) + " MiB",
-      };
+      const values = Object.fromEntries(Object.keys(fields).map((key) => [key, score(m[key], key)]));
       const detail = Object.keys(values)
         .filter((k) => k !== metric)
         .map((k) => values[k])
@@ -307,14 +321,23 @@
           render();
         },
         !split && i === server,
-        name + " · " + values[metric] + " · " + detail + " · " + tr("三轮 TPS：", "TPS by run: ") + m.runs,
+        name +
+          " #" +
+          ranks[i] +
+          " · " +
+          values[metric] +
+          " · " +
+          detail +
+          " · " +
+          tr("三轮 TPS：", "TPS by run: ") +
+          m.runs,
       );
       item.dataset.server = id;
       const label = el("b"),
         track = el("i");
       counters.push(label);
       track.style.transform = "scaleX(" + m[metric] / maximum + ")";
-      item.style.setProperty("--team", color);
+      item.dataset.rank = ranks[i];
       item.replaceChildren(
         el("strong", {}, [name, el("b", { text: values[metric] })]),
         el("span", { class: "tick-track" }, track),
@@ -369,13 +392,19 @@
         ? tr("数一数这些小格子，每格代表一只僵尸或一台机器。", "Each square stands for one zombie or one machine.")
         : crowd
           ? wide
-            ? tr("这下看清了！每排 100 只。实测时它们可都挤在一个区块里。", "There they are! A hundred per row. In the test, they all shared one chunk.")
+            ? tr(
+                "这下看清了！每排 100 只。实测时它们可都挤在一个区块里。",
+                "There they are! A hundred per row. In the test, they all shared one chunk.",
+              )
             : tr(
                 "围栏正中间，生存模式的玩家站在高台上。16×16 的玻璃围栏，扣掉四面墙，留给僵尸的只有 14×14 格！",
                 "One player stands on the platform in survival mode. Take away the walls of the 16×16 glass pen and the zombies have just 14×14 blocks to share!",
               )
           : wide
-            ? tr("拉远看，每块都是一台独立的机器。它们摆的位置和压测脚本里一样。", "Each tile marks one machine, right where the test script built it.")
+            ? tr(
+                "拉远看，每块都是一台独立的机器。它们摆的位置和压测脚本里一样。",
+                "Each tile marks one machine, right where the test script built it.",
+              )
             : array
               ? tr(
                   "看那两台面对面的侦测器！信号穿过中继器，在 224 格红石粉上铺开，最后点亮末端的灯。",
@@ -392,6 +421,19 @@
     );
     const detail = el("details");
     detail.open = Boolean(expanded);
+    // Rank each reading against the same trial on the other servers.
+    const trials = SERVERS.map(({ id }) => series(g, id));
+    const headers = [tr("服务端", "Server"), "TPS", tr("平均核数", "CPU cores"), "MiB"];
+    if (!crowd) headers.push(tr("活跃台数", "Active"), tr("更新/台", "Updates"));
+    const byRound = trials[0].map((_, run) =>
+      Object.values(fields).map(({ key, better, format }) =>
+        performanceRanks(
+          trials.map((server) => server[run][key]),
+          better,
+          format,
+        ),
+      ),
+    );
     const table = el("table", {}, [
       el(
         "thead",
@@ -399,43 +441,25 @@
         el(
           "tr",
           {},
-          [tr("服务端", "Server"), "TPS", tr("平均核数", "CPU cores"), "MiB"].map((text) => el("th", { text })),
+          headers.map((text) => el("th", { text })),
         ),
       ),
       el(
         "tbody",
         {},
-        SERVERS.flatMap(({ name, id }) =>
-          g.cases
-            .find((c) => c.server === id && ["default", "cache", "ac"].includes(c.mode))
-            .runs.map((r, i) =>
-              el(
-                "tr",
-                {},
-                [
-                  name + " #" + (i + 1),
-                  r.tps.toFixed(2),
-                  r.cpu_cores.toFixed(2),
-                  num(Math.round(r.rss_mib_peak)),
-                ].map((text) => el("td", { text })),
+        trials.flatMap((runs, i) =>
+          runs.map((run, j) =>
+            el("tr", {}, [
+              el("td", { text: SERVERS[i].name + " #" + (j + 1) }),
+              ...Object.values(fields).map(({ key, format }, k) =>
+                el("td", { text: format(run[key]), "data-rank": byRound[j][k][i] }),
               ),
-            ),
+              ...(!crowd ? [el("td", { text: num(run.active) }), el("td", { text: num(run.updates_median) })] : []),
+            ]),
+          ),
         ),
       ),
     ]);
-    if (!crowd) {
-      const headers = [tr("活跃台数", "Active"), tr("更新/台", "Updates")];
-      for (const title of headers) table.tHead.rows[0].append(el("th", { text: title }));
-      let i = 0;
-      for (const run of SERVERS.flatMap(
-        ({ id }) => g.cases.find((c) => c.server === id && ["cache", "ac"].includes(c.mode)).runs,
-      )) {
-        table.tBodies[0].rows[i++].append(
-          el("td", { text: num(run.active) }),
-          el("td", { text: num(run.updates_median) }),
-        );
-      }
-    }
     const source = g.source;
     detail.append(
       el("summary", { text: tr("展开看三轮实测和原始数据", "See all three runs and the raw data") }),
@@ -473,7 +497,10 @@
             el("p", {}, [
               el("a", {
                 href: "docs/benchmarks.html#5000-只时每只僵尸还在执行-ai-吗",
-                text: tr("挤在墙角的僵尸还在追人吗？", "Are the zombies in the corners still trying to reach the player?"),
+                text: tr(
+                  "挤在墙角的僵尸还在追人吗？",
+                  "Are the zombies in the corners still trying to reach the player?",
+                ),
               }),
               tr(
                 " 我们在 Bamboo 上单独追踪了 1,200 刻。32 只挤在墙角，没能往前挪一步，却一直盯着玩家！5,000 只僵尸每只都跑满了 1,200 次 AI 更新。",
@@ -569,7 +596,10 @@
         );
       },
     };
-    new MutationObserver(invalidate).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    new MutationObserver(invalidate).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
     render();
     rebuild();
   }

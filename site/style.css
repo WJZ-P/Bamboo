@@ -1,6 +1,6 @@
 /*
  * Bamboo 项目网页。配色取自桌面 APP 和 README 图的深色主题：墨色打底，竹子绿是主色，
- * Paper 蓝、Folia 金只在对比里出现。像素字体的原生点阵是 12px，标题用 24 / 36 / 48，
+ * 性能对比按名次使用绿、黄、红。像素字体的原生点阵是 12px，标题用 24 / 36 / 48，
  * 正文和 APP 一样取 16px。
  */
 
@@ -828,7 +828,7 @@ h3 {
 .series .fill {
   background:
     linear-gradient(rgba(255, 255, 255, 0.35) 0 4px, transparent 4px 14px, rgba(0, 0, 0, 0.3) 14px),
-    var(--c);
+    var(--score-bar);
 }
 
 .series .run {
@@ -847,12 +847,12 @@ h3 {
 }
 
 .series-name {
-  color: var(--c-text);
+  color: var(--score, var(--faint));
   text-shadow: 1px 1px 0 #000;
 }
 
 .series-value {
-  color: var(--dim);
+  color: var(--score, var(--dim));
 }
 
 .chips {
@@ -1027,7 +1027,7 @@ h3 {
 .bar-row .fill {
   background:
     linear-gradient(rgba(255, 255, 255, 0.3) 0 4px, transparent 4px 14px, rgba(0, 0, 0, 0.3) 14px),
-    var(--c);
+    var(--score-bar);
 }
 
 .bar-row .bar-value {

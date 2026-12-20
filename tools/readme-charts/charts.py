@@ -110,6 +110,9 @@ PALETTE = {
 
 # (面色, 亮边, 暗边)
 SERIES = {
+    "rank_first": ("#74c84a", "#9ce777", "#438429"),
+    "rank_second": ("#ffcf32", "#ffe77c", "#b58512"),
+    "rank_third": ("#ef6256", "#ff9589", "#aa3328"),
     "bamboo": ("#3f8f27", "#84d455", "#1d4f12"),
     "paper": ("#3b6fc4", "#82acef", "#1f3f78"),
     "folia": ("#c8901c", "#ffd83d", "#7a5410"),
@@ -710,6 +713,18 @@ def chart_internal(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
     return svg.render(t["internal_title"], description)
 
 
+def rank_series(scores, better="higher"):
+    """Competition ranks for rounded display values, matching site/rank.js."""
+    colors = ("rank_first", "rank_second", "rank_third")
+    def rank(value):
+        if value is None:
+            return None
+        ahead = sum((other < value if better == "lower" else other > value)
+                    for other in scores if other is not None)
+        return colors[min(ahead, 2)]
+    return [rank(value) for value in scores]
+
+
 def chart_plugin(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
     t = TEXT[lang]
     plugin = data["plugin"]
@@ -721,16 +736,16 @@ def chart_plugin(glyphs: Glyphs, data: dict, lang: str, theme: str) -> str:
     scale_top = math.ceil(maximum)
     left = PAD + 12
     right = W - PAD - 110
-    series = {"baseline": "stone", "before": "redstone", "after": "bamboo"}
+    series = rank_series([round(bar["value"], 2) for bar in plugin["bars"]], "lower")
     plot_top = top
     for value in range(0, scale_top + 1):
         x = left + (right - left) * value / scale_top
         svg.vline(round(x / 2) * 2, plot_top, plot_top + 62 * len(plugin["bars"]), svg.colors["grid"], 2, 4)
-    for bar in plugin["bars"]:
+    for bar, color in zip(plugin["bars"], series):
         svg.text(left, top, bar[f"label_{lang}"], 2)
         top += svg.line_height(2) + 2
         width = max(round((right - left) * bar["value"] / scale_top / 2) * 2, 4)
-        svg.block(left, top, width, 18, series[bar["kind"]])
+        svg.block(left, top, width, 18, color)
         svg.text(left + width + 10, top + 2, f"{bar['value']:.2f} ms", 1)
         top += 34
     svg.hline(left, right + 2, top, svg.colors["axis"])
@@ -955,7 +970,8 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
         runs = {s: metric_runs(metric, s) for s in SERVER_ORDER}
         maximum = max([v for v in values if v is not None] + [x for r in runs.values() for x in r] + [0])
         maximum = maximum * 1.08 if maximum > 0 else 1
-        for server, value in zip(SERVER_ORDER, values):
+        scores = [float(format_number(v).replace(",", "")) if v is not None else None for v in values]
+        for server, value, color in zip(SERVER_ORDER, values, rank_series(scores, metric.get("better"))):
             svg.text(left, top + 2, SERVER_NAMES[server], 2, c["text"])
             if value is None:
                 missing = t["no_heap"] if is_heap(metric) and server == "bamboo" else t["missing"]
@@ -963,7 +979,7 @@ def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, the
                 description.append(f"{title} {SERVER_NAMES[server]}: {missing}")
             else:
                 width = max(round((bar_right - bar_left) * max(value, 0) / maximum / 2) * 2, 2)
-                svg.block(bar_left, top + 2, width, 20, server)
+                svg.block(bar_left, top + 2, width, 20, color)
                 run_values = runs[server]
                 if len(run_values) > 1:
                     low = bar_left + (bar_right - bar_left) * min(run_values) / maximum

@@ -3,9 +3,9 @@
 "use strict";
 
 const SERVERS = [
-  { id: "bamboo", name: "Bamboo", color: "var(--green-face)", text: "var(--green)" },
-  { id: "paper", name: "Paper", color: "var(--paper-face)", text: "var(--paper)" },
-  { id: "folia", name: "Folia", color: "var(--folia-face)", text: "var(--folia)" },
+  { id: "bamboo", name: "Bamboo" },
+  { id: "paper", name: "Paper" },
+  { id: "folia", name: "Folia" },
 ];
 
 const I18N = {
@@ -337,15 +337,15 @@ function renderInternal() {
 
 // 插件监听实体事件的开销：同一份 JSON 里的 plugin 一节，画成横条。
 const pluginChart = $("#plugin-chart");
-const BAR_COLORS = { baseline: "#6f6f6f", before: "#b3271d", after: "#3f8f27" };
 
 function renderPlugin() {
   const plugin = internalData && internalData.plugin;
   if (!plugin || !Array.isArray(plugin.bars)) return;
   const s = short();
   const maximum = Math.max(...plugin.bars.map((bar) => bar.value));
-  const rows = plugin.bars.map((bar) =>
-    el("div", { class: "bar-row", style: `--c:${BAR_COLORS[bar.kind] || BAR_COLORS.baseline}` }, [
+  const ranks = performanceRanks(plugin.bars.map(bar => bar.value), "lower", value => value.toFixed(2));
+  const rows = plugin.bars.map((bar, i) =>
+    el("div", { class: "bar-row", "data-rank": ranks[i] }, [
       el("span", { class: "bar-label", text: bar[`label_${s}`] }),
       el("span", { class: "track", "aria-hidden": "true" }, [
         el("span", { class: "fill", style: `--w:${(bar.value / maximum).toFixed(4)}` }),
@@ -468,7 +468,8 @@ function renderVs() {
     // Keep the same full-speed reference across redstone and entity loads.
     const maximum = Math.max(metric.id === "tps" ? 20 : 0, ...values.filter(value => value !== null)) || 1;
     const showNumber = metric.id === "tps" ? value => value.toFixed(2) : formatNumber;
-    const series = SERVERS.map((server) => {
+    const ranks = performanceRanks(SERVERS.map(server => metricValue(metric, server.id)), metric.better, showNumber);
+    const series = SERVERS.map((server, index) => {
       const value = metricValue(metric, server.id);
       const runs = metricRuns(metric, server.id);
       const none = heap && server.id === "bamboo" ? text("noHeap") : text("notMeasured");
@@ -497,7 +498,7 @@ function renderVs() {
           tabindex: "0",
           role: "button",
           "aria-label": summary,
-          style: `--c:${server.color};--c-text:${server.text}`,
+          "data-rank": ranks[index],
         },
         [el("span", { class: "series-name", text: server.name }), track, el("span", { class: "series-value", text: shown })],
       );

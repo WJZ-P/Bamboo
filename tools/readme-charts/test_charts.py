@@ -213,6 +213,12 @@ class ChartsTest(unittest.TestCase):
             self.assertIn(f"Bamboo {stable:,}" if lang == "zh" else f"{stable:,} arrays for Bamboo", text)
             self.assertIn("docs/bench/array-limits.svg", text)
 
+    def test_rank_colors_follow_metric_direction_and_ties(self):
+        self.assertEqual(charts.rank_series([20, 3.7, 3.56]), ["rank_first", "rank_second", "rank_third"])
+        self.assertEqual(charts.rank_series([2.29, 1.12, 1.13], "lower"), ["rank_third", "rank_first", "rank_second"])
+        self.assertEqual(charts.rank_series([20, 20, 19.85]), ["rank_first", "rank_first", "rank_third"])
+        self.assertEqual(charts.rank_series([None, 5, 6], "lower"), [None, "rank_first", "rank_second"])
+
     def test_clock_memory_highlight_uses_median_peak_rss(self):
         results = charts.load_json(charts.BENCH / "results.json")
         groups = charts.load_json(charts.BENCH / "stress.json")
