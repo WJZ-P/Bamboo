@@ -740,6 +740,9 @@ pub struct Server {
 /// 服务端起不来的原因。 / Why the server cannot start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    /// Reject incompatible save layouts before loading plugins or reporting readiness.
+    #[error("{0}")]
+    WorldLayout(std::io::Error),
     /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -773,6 +776,10 @@ impl Server {
         fresh_libraries: bool,
     ) -> Result<Self, StartError> {
         let mut config = config.normalized();
+        if let Some(root) = config.world_dir.as_deref() {
+            mc_bamboo_game::save_session::check_world_layout(root)
+                .map_err(StartError::WorldLayout)?;
+        }
         let management = config
             .management
             .as_deref()

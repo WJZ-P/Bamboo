@@ -98,4 +98,4 @@ python3 tools/package-plugins.py
 BAMBOO_PLUGIN_DIR=target/plugin-packages bash tools/linux/package.sh
 ```
 
-默认从 `target/dist/` 打包到 `target/linux/`。可用 `BAMBOO_BIN_DIR` 和 `BAMBOO_OUT_DIR` 覆盖。GitHub Actions 的 **Linux binaries** 可以手动构建测试包；推送 `v*` 标签时才自动创建 Release。源代码出处见包内 `SOURCE`，许可见 `LICENSE` 和 `licenses/`。
+默认从 `target/dist/` 打包到 `target/linux/`。可用 `BAMBOO_BIN_DIR` 和 `BAMBOO_OUT_DIR` 覆盖。GitHub Actions 的 **Linux binaries** 可以手动构建测试包；**Release candidate** 统一验收四个包，推送匹配版本的 `v*` 标签时才创建待审核的 Release 草稿。源代码出处见包内 `SOURCE`，许可见 `LICENSE` 和 `licenses/`。

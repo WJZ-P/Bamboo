@@ -10,6 +10,22 @@ import time
 from zipfile import ZipFile
 
 
+def check_legacy(binary, root):
+    for marker in ("region", "DIM-1", "DIM1"):
+        server = root / marker
+        world = server / "world"
+        (world / marker).mkdir(parents=True)
+        (server / "server.properties").write_text("level-name=world\nonline-mode=false\n")
+        (world / "level.dat").write_bytes(b"do not replace")
+        (world / marker / "keep").write_bytes(b"old chunks")
+        before = {p: p.read_bytes() if p.is_file() else None for p in world.rglob("*")}
+        run = subprocess.run([binary, "--server-dir", server, "127.0.0.1:0"],
+                             input=b"stop\n", capture_output=True, timeout=30)
+        assert run.returncode != 0 and "旧版世界布局".encode() in run.stdout + run.stderr, run
+        assert {p: p.read_bytes() if p.is_file() else None for p in world.rglob("*")} == before
+    print("CLI rejected all three legacy layouts without changing their contents")
+
+
 def check(binary, directory, plugins):
     # Even a help request should be side-effect free on an empty server.
     help_text = subprocess.check_output([binary, "--help"], cwd=directory, text=True, timeout=10)
@@ -102,5 +118,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--plugins", type=Path, help="test the three trusted ZIPs built from this checkout")
     args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="bamboo legacy ") as scratch:
+        check_legacy(args.binary.resolve(strict=True), Path(scratch))
     with tempfile.TemporaryDirectory(prefix="bamboo CLI ") as scratch:
         check(args.binary.resolve(strict=True), Path(scratch), args.plugins)

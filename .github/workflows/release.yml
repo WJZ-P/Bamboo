@@ -1,0 +1,59 @@
+name: Release candidate
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+  linux:
+    uses: ./.github/workflows/linux.yml
+  plugins:
+    uses: ./.github/workflows/native-plugins.yml
+  sdk:
+    uses: ./.github/workflows/plugin-sdk.yml
+  assemble:
+    needs: [windows, linux, plugins, sdk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bamboo-*
+          path: artifacts
+      - name: Verify all four archives and source revisions
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 tools/prepare-release.py --input artifacts --output release --revision "$GITHUB_SHA" --tag "$TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+      - name: Create one draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${flags[@]}" \
+            --title "Bamboo $GITHUB_REF_NAME" --notes-file RELEASE.md *.zip *.tar.gz *.sha256 SHA256SUMS

@@ -262,10 +262,9 @@ impl WorldDir {
         Ok(())
     }
 
-    /// 老布局（1.x 把 `region/` / `DIM-1` 放在世界根）当成空世界（Q3）。
+    /// 识别老布局，供启动流程在写入世界前拒绝打开。
     /// 判据只看根目录：26.3 的 `create_layout` 从不在世界根建这些目录。
-    /// Legacy layout (1.x kept `region/` / `DIM-1` at the world root) is treated
-    /// as empty (Q3). The 26.3 layout never creates these under the root.
+    /// The 26.3 layout never creates these under the root.
     pub fn has_legacy_layout(&self) -> bool {
         self.root.join("region").is_dir()
             || self.root.join("DIM-1").is_dir()
@@ -497,7 +496,7 @@ pub enum LevelSource {
     Primary,
     /// `level.dat` 坏了或读不到，退回 `level.dat_old`。
     Fallback,
-    /// 读到了老布局，按官方只支持 26.3 新布局的决定当空世界。
+    /// 老布局，返回的占位数据不能作为新世界保存。
     Legacy,
     /// 两个文件都没有，是全新世界。
     Fresh,
@@ -516,7 +515,7 @@ fn read_level_file(path: &Path) -> Result<LevelData, String> {
 }
 
 /// 启动读 `level.dat`：正常文件优先，坏文件退回 `level.dat_old`（官方
-/// `LevelStorageAccess.getUnfixedDataTagWithFallback`），老布局或全缺时按空世界。
+/// `LevelStorageAccess.getUnfixedDataTagWithFallback`）。老布局单独标记，交给存档会话拒绝。
 pub fn load_level_data(dir: &WorldDir) -> LoadedLevel {
     if dir.has_legacy_layout() {
         return LoadedLevel {
@@ -981,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_layout_is_reported_as_empty() {
+    fn legacy_layout_is_distinct_from_a_fresh_world() {
         let tmp = TempDir::new("legacy");
         let dir = WorldDir::new(&tmp.0);
         fs::create_dir_all(tmp.0.join("region")).unwrap();

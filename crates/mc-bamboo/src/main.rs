@@ -28,16 +28,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args
         .peek()
+        .is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        println!(
+            "Bamboo {} · Minecraft Java {GAME_VERSION}",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+    if args
+        .peek()
         .is_some_and(|arg| arg == "--help" || arg == "-h")
     {
         println!(
-            "Bamboo · Minecraft Java {GAME_VERSION}\n\
+            "Bamboo {} · Minecraft Java {GAME_VERSION}\n\
              Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
              Offline backup: bamboo --backup [--server-dir DIR]\n\
              Check archive: bamboo --verify-backup NAME [--server-dir DIR] (filename inside backups/)\n\
              Check plugins: bamboo --check-plugins [--server-dir DIR] (read only; no loading)\n\
              DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
-             Type stop to save and exit. For browser controls, run bamboo-panel instead."
+             Type stop to save and exit. For browser controls, run bamboo-panel instead.",
+            env!("CARGO_PKG_VERSION")
         );
         return Ok(());
     }
@@ -117,13 +128,15 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
     };
     let listener: TcpListener = mc_bamboo_server::dev_restart::inherited_or_bind(&address).await?;
     let config = files.to_server_config(directory);
+    let local = listener.local_addr()?;
+    let server = Server::new(listener, config).map_err(|e| e.to_string())?;
     info!(
         "Bamboo is listening on {} for Minecraft {GAME_VERSION}; world directory {}",
-        listener.local_addr()?,
+        local,
         world_dir(directory, &files).display()
     );
 
-    Server::new(listener, config)?.run(shutdown_signal()).await;
+    server.run(shutdown_signal()).await;
     info!("Bamboo stopped");
     Ok(())
 }

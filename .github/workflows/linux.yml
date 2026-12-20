@@ -1,9 +1,8 @@
 name: Linux binaries
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -83,21 +82,3 @@ jobs:
           path: |
             target/linux/bamboo-linux-x86_64.tar.gz
             target/linux/bamboo-linux-x86_64.tar.gz.sha256
-
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: bamboo-linux-x86_64
-      - name: Publish the verified pair on GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha256sum -c bamboo-linux-x86_64.tar.gz.sha256
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            bamboo-linux-x86_64.tar.gz bamboo-linux-x86_64.tar.gz.sha256

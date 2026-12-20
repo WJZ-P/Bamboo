@@ -290,6 +290,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--server-dir" => root = PathBuf::from(args.next().ok_or("missing directory")?),
             "--port" => port = args.next().ok_or("missing port")?.parse()?,
             "--start" => start = true,
+            "--version" | "-V" => {
+                println!("Bamboo Panel {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "--help" => {
                 println!(
                     "bamboo-panel [--server-dir DIR] [--port 8765] [--start]\nSet BAMBOO_PANEL_TOKEN to at least 32 printable ASCII characters."

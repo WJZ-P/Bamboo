@@ -20,6 +20,7 @@ on:
       - "tools/merge-plugins.py"
       - "tools/test_merge_plugins.py"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

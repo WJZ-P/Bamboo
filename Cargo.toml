@@ -7,31 +7,31 @@ exclude = ["tools/bench-vs", "tools/readme-charts", "tools/pages", "tools/linux"
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 rust-version = "1.96"
 license = "AGPL-3.0-only"
 repository = "https://github.com/WJZ-P/Bamboo"
 
 [workspace.dependencies]
-mc-bamboo-plugin = { path = "crates/mc-bamboo-plugin", version = "0.0.0" }
+mc-bamboo-plugin = { path = "crates/mc-bamboo-plugin", version = "0.1.0-beta.1" }
 mc-bamboo-plugin-abi = { path = "crates/mc-bamboo-plugin-abi", version = "1.3.0" }
-mc-bamboo-advancements = { path = "crates/mc-bamboo-advancements", version = "0.0.0" }
-mc-bamboo-auth = { path = "crates/mc-bamboo-auth", version = "0.0.0" }
-mc-bamboo-blocks = { path = "crates/mc-bamboo-blocks", version = "0.0.0" }
-mc-bamboo-command = { path = "crates/mc-bamboo-command", version = "0.0.0" }
-mc-bamboo-core = { path = "crates/mc-bamboo-core", version = "0.0.0" }
-mc-bamboo-datapack = { path = "crates/mc-bamboo-datapack", version = "0.0.0" }
-mc-bamboo-data = { path = "crates/mc-bamboo-data", version = "0.0.0" }
-mc-bamboo-game = { path = "crates/mc-bamboo-game", version = "0.0.0" }
-mc-bamboo-loot = { path = "crates/mc-bamboo-loot", version = "0.0.0" }
-mc-bamboo-nbt = { path = "crates/mc-bamboo-nbt", version = "0.0.0" }
-mc-bamboo-protocol = { path = "crates/mc-bamboo-protocol", version = "0.0.0" }
-mc-bamboo-recipes = { path = "crates/mc-bamboo-recipes", version = "0.0.0" }
-mc-bamboo-server = { path = "crates/mc-bamboo-server", version = "0.0.0" }
-mc-bamboo-storage = { path = "crates/mc-bamboo-storage", version = "0.0.0" }
-mc-bamboo-world = { path = "crates/mc-bamboo-world", version = "0.0.0" }
-mc-bamboo-worldgen = { path = "crates/mc-bamboo-worldgen", version = "0.0.0" }
+mc-bamboo-advancements = { path = "crates/mc-bamboo-advancements", version = "0.1.0-beta.1" }
+mc-bamboo-auth = { path = "crates/mc-bamboo-auth", version = "0.1.0-beta.1" }
+mc-bamboo-blocks = { path = "crates/mc-bamboo-blocks", version = "0.1.0-beta.1" }
+mc-bamboo-command = { path = "crates/mc-bamboo-command", version = "0.1.0-beta.1" }
+mc-bamboo-core = { path = "crates/mc-bamboo-core", version = "0.1.0-beta.1" }
+mc-bamboo-datapack = { path = "crates/mc-bamboo-datapack", version = "0.1.0-beta.1" }
+mc-bamboo-data = { path = "crates/mc-bamboo-data", version = "0.1.0-beta.1" }
+mc-bamboo-game = { path = "crates/mc-bamboo-game", version = "0.1.0-beta.1" }
+mc-bamboo-loot = { path = "crates/mc-bamboo-loot", version = "0.1.0-beta.1" }
+mc-bamboo-nbt = { path = "crates/mc-bamboo-nbt", version = "0.1.0-beta.1" }
+mc-bamboo-protocol = { path = "crates/mc-bamboo-protocol", version = "0.1.0-beta.1" }
+mc-bamboo-recipes = { path = "crates/mc-bamboo-recipes", version = "0.1.0-beta.1" }
+mc-bamboo-server = { path = "crates/mc-bamboo-server", version = "0.1.0-beta.1" }
+mc-bamboo-storage = { path = "crates/mc-bamboo-storage", version = "0.1.0-beta.1" }
+mc-bamboo-world = { path = "crates/mc-bamboo-world", version = "0.1.0-beta.1" }
+mc-bamboo-worldgen = { path = "crates/mc-bamboo-worldgen", version = "0.1.0-beta.1" }
 
 aes = "0.8"
 cap-std = "4.0.2"

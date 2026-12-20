@@ -174,6 +174,25 @@ fn read_maps(dir: &WorldDir) -> crate::map::MapStore {
     store
 }
 
+fn legacy_layout_error(dir: &WorldDir) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "检测到旧版世界布局（根目录含 region、DIM-1 或 DIM1）：{}。已停止启动，请先备份，并在副本上转换至 26.3 布局。",
+            dir.root().display()
+        ),
+    )
+}
+
+/// Fail early in embedding hosts. The save session checks again before any writes.
+pub fn check_world_layout(root: &std::path::Path) -> io::Result<()> {
+    let dir = WorldDir::new(root);
+    if dir.has_legacy_layout() {
+        return Err(legacy_layout_error(&dir));
+    }
+    Ok(())
+}
+
 impl SaveSession {
     /// 建目录、拿独占锁、读关卡数据、写出默认的 `data/` 文件。
     /// 拿不到锁时返回错误，调用方应拒绝启动。
@@ -199,6 +218,9 @@ impl SaveSession {
         let dir = WorldDir::new(root);
         let (lock, (loaded, validated)) = SessionLock::acquire_validated(&dir, || {
             let loaded = load_level_data(&dir);
+            if loaded.source == LevelSource::Legacy {
+                return Err(legacy_layout_error(&dir));
+            }
             let expected = mc_bamboo_data::version::DATA_VERSION;
             if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
                 && loaded.data.data_version != expected
@@ -252,10 +274,9 @@ impl SaveSession {
             dir.create_dimension_layout(dim)?;
         }
         match loaded.source {
-            LevelSource::Legacy => warn!(
-                path = %dir.root().display(),
-                "legacy world layout found; treating it as an empty 26.3 world"
-            ),
+            LevelSource::Legacy => {
+                unreachable!("legacy layout rejected before acquiring the session")
+            }
             LevelSource::Fallback => warn!(
                 path = %dir.level_dat().display(),
                 "level.dat failed to load; restored from level.dat_old"
@@ -1610,6 +1631,31 @@ mod missing_enabled_pack {
         world_dir::{WorldDir, save_level_data},
     };
     use std::fs;
+
+    #[test]
+    fn legacy_world_is_rejected_before_writing_a_lock_or_modern_layout() {
+        for legacy in ["region", "DIM-1", "DIM1"] {
+            for existing in [false, true] {
+                let tmp = D6TempDir::new("legacy-layout");
+                let root = &tmp.0;
+                fs::create_dir_all(root.join(legacy)).unwrap();
+                fs::write(root.join("level.dat"), b"old level").unwrap();
+                let lock = root.join("session.lock");
+                if existing {
+                    fs::write(&lock, b"original").unwrap();
+                }
+                assert!(super::check_world_layout(root).is_err());
+                let err = super::SaveSession::open(root).err().unwrap();
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+                assert!(!root.join("dimensions").exists());
+                assert_eq!(fs::read(root.join("level.dat")).unwrap(), b"old level");
+                assert_eq!(lock.exists(), existing);
+                if existing {
+                    assert_eq!(fs::read(lock).unwrap(), b"original");
+                }
+            }
+        }
+    }
 
     #[test]
     fn saved_pack_selection_fails_before_the_world_writes() {

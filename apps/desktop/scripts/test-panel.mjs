@@ -74,6 +74,14 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.ok(stream.ok);
   const settings = await rpc("load_settings");
   assert.deepEqual(await rpc("list_backups"), []);
+  const legacy = join(dir, "world", "region");
+  await mkdir(legacy, { recursive: true });
+  await writeFile(join(legacy, "old.mca"), "preserve");
+  assert.match(await rejected("start_server", { settings }), /旧版世界布局/);
+  assert.equal((await rpc("get_snapshot")).running, false);
+  assert.equal(await readFile(join(legacy, "old.mca"), "utf8"), "preserve");
+  await assert.rejects(stat(join(dir, "world", "session.lock")), { code: "ENOENT" });
+  await rm(legacy, { recursive: true });
   const plugins = join(settings.serverDirectory, "plugins");
   // A manifest alone is enough to identify the scanned directory without loading native code.
   const probe = join(dir, "plugins", "panel_probe");
