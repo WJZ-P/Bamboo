@@ -15,7 +15,7 @@
 
 ## 契约与生命周期
 
-当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 22 个入口，以 `clear_entity_target` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
+当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
 | 回调 | 可用操作 |
 | --- | --- |
@@ -181,6 +181,10 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 仅登记上表第二行的事件时，空监听保持无插件的并行驱动结果，详见[同步裁决如何工作](#同步裁决如何工作)。带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
 
+#### 范围与视线
+
+原生插件可用 [`entities_in` 和 `raycast_entity`](plugin-api-1.3.md#范围查询与射线) 在已持有的区块中查找目标。前者按位置和类型筛选非玩家实体，后者按碰撞箱和方块遮挡查找首个命中。两者都不会加载区块。当前 WASM 仍可用 `players_in` 查询玩家。
+
 #### 并行实体事件回调中的宿主权限
 
 下表适用于 27–30、42–45、浮漂刻里的 100、103、109–114、143、144、145、146、148、157–161、165、170–173 的实体上下文。27 提供准备入表的行，可拒绝。28 提供离场快照，只读。44 的主体是弹射物，111 是将被点燃的实体。103 在实体刻里以爆炸源为主体，串行世界的方块上下文另见爆炸事件说明。114 没有保护物品时初始取消，监听器可以解除。144 仅提供变化前后的效果层，145 提供拟施加的速度，146 提供物品编号和数量。109 提供掉落物句柄和刻初快照里那一堆的物品与数量，112 提供到期那一堆，113 提供接收方句柄和落地时双方的数量。45 提供原目标和拟定目标，110 提供落点。100 以浮漂为主体，提供主人、拿竿的手和状态。157、158 提供投掷者和基础药水，159 提供目标和当前半径。160 提供抽出的经验值，161 提供烟花的主人，165 提供原尺寸和子代数。42 提供驯服者和主人 UUID，43 提供双亲，143 提供原牵引者和原因，148 提供将要切换到的状态。170 提供回报堆数，171 提供前后职业，172、173 提供报价的首项支付物、结果和使用次数。载荷只读，取消权限依各事件定义。
@@ -191,7 +195,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | --- | --- | --- |
 | `entity_subject`、`entity_by_id`、`entity_by_uuid` | 仅当前主体的快照或句柄，其他目标含攻击者为 `UNAVAILABLE` | 同左，读取调用点副本 |
 | `event_amount`、`set_event_amount`、`event_blocks`、`set_event_blocks`、`event_items`、`set_event_items` | `UNAVAILABLE`。29 的浮点伤害量只读，只可按监听规则修改取消位。30 只读 | 同左，29 的拒绝立即返回原调用点 |
-| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
+| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_ai`、`set_entity_ai`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in`、`raycast_entity`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
 | `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE`，效果接口针对玩家 | 同左，不能从伤害来源取得玩家访问权 |
 | `read_block`、`write_block`、`read_block_entity`、`write_block_entity`、`container_slot`、`set_container_slot`、`biome`、`heightmap`、`item_from_slot`、`item_to_slot` | `UNAVAILABLE` | 同左，不读取共享区块 |
 | `persistent_get`、`persistent_set`、`persistent_remove`、`persistent_has`、`persistent_keys` | 世界对象不可用，回调内的物品副本可用 | 同左，副本当场生效 |

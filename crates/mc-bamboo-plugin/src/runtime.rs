@@ -120,6 +120,23 @@ pub trait Context {
     fn players_in(&mut self, _: abi::Area) -> Result<Vec<Handle>, Status> {
         Err(Status::UNAVAILABLE)
     }
+    /// 已持有的选区内非玩家实体。 / Snapshot non-player entities in a bounded box.
+    fn entities_in(
+        &mut self,
+        _: abi::Area,
+        _: Option<i32>,
+    ) -> Result<Vec<abi::EntitySubject>, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// Geometry only. Never load or borrow another island to resolve a hit.
+    fn raycast_entity(
+        &mut self,
+        _: abi::Location,
+        _: abi::Location,
+        _: Handle,
+    ) -> Result<abi::EntityHit, Status> {
+        Err(Status::UNAVAILABLE)
+    }
     /// 解析完整方块状态。 / Parse block state properties.
     fn parse_state(&self, _: &str) -> Result<Handle, Status> {
         Err(Status::UNAVAILABLE)

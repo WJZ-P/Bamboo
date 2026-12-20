@@ -825,3 +825,175 @@ fn zombie_targets_without_target_listeners_stay_in_dimension_and_do_not_load_chu
     .unwrap();
     assert_eq!(r.chunks.loaded_positions().len(), chunks);
 }
+
+#[test]
+fn entity_queries_are_bounded_sorted_and_return_owned_copies() {
+    use crate::world::tests::Harness;
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_core::{ChunkPos, Vec3};
+    use mc_bamboo_data::registries::entity_type::{COW, ZOMBIE};
+    use mc_bamboo_plugin::{
+        Context,
+        abi::{self, Status},
+    };
+    let mut h = Harness::new_with_island_threads(2, true, 0);
+    h.world
+        .install_plugins(mc_bamboo_plugin::parallel_noop(), false);
+    h.ensure_loaded(&[ChunkPos::new(-1, 0), ChunkPos::new(0, 0)]);
+    let r = h.region();
+    let area = abi::Area {
+        dimension: 0,
+        min: abi::BlockPos { x: -1, y: 2, z: 0 },
+        max: abi::BlockPos { x: 16, y: 3, z: 16 },
+    };
+    let first = r.entities.spawn(Entity::cow(Vec3::new(15.9, 2.9, 15.9)));
+    let second = r.entities.spawn(Entity::cow(Vec3::new(-1., 2., 0.)));
+    for pos in [
+        Vec3::new(-1.01, 2., 0.),
+        Vec3::new(1., 3., 2.),
+        Vec3::new(3., 2., 16.),
+    ] {
+        r.entities.spawn(Entity::cow(pos));
+    }
+    let chunks = r.chunks.loaded_positions().len();
+    crate::plugin::scoped(r, |_, api, _| {
+        let rows = api.entities_in(area, Some(COW)).unwrap();
+        assert_eq!(
+            rows.iter().map(|e| e.entity).collect::<Vec<_>>(),
+            [first as u64 + 1, second as u64 + 1]
+        );
+        assert!(
+            rows.iter()
+                .all(|s| s.entity_type == COW && s.location.dimension == 0)
+        );
+        assert_eq!(api.entity_by_uuid(rows[0].uuid).unwrap(), rows[0].entity);
+        api.remove_entity(rows[0].entity).unwrap();
+        assert_eq!(rows[0].location.x, 15.9);
+        assert_eq!(api.entities_in(area, None).unwrap().len(), 1);
+        assert!(api.entities_in(area, Some(ZOMBIE)).unwrap().is_empty());
+        let mut missing = area;
+        missing.max.x = 16 * 14;
+        assert_eq!(
+            api.entities_in(missing, None).unwrap_err(),
+            Status::NOT_OWNED
+        );
+    })
+    .unwrap();
+    assert_eq!(r.chunks.loaded_positions().len(), chunks);
+    let here = abi::Area {
+        min: abi::BlockPos { x: 0, y: 2, z: 0 },
+        ..area
+    };
+    // Two residents in this column are above or outside the query box.
+    let start = r.entities.chunk_members(ChunkPos::new(0, 0)).count();
+    for i in 1..=4097 - start {
+        r.entities
+            .spawn(Entity::experience_orb(Vec3::new(6., 2., 6.), 1));
+        if [256, 257, 4096 - start, 4097 - start].contains(&i) {
+            crate::plugin::scoped(r, |_, api, _| match i {
+                256 => assert_eq!(api.entities_in(here, None).unwrap().len(), 256),
+                257 => assert_eq!(api.entities_in(here, None).unwrap_err(), Status::REFUSED),
+                n if n + start == 4096 => {
+                    assert!(api.entities_in(here, Some(ZOMBIE)).unwrap().is_empty())
+                }
+                _ => assert_eq!(
+                    api.entities_in(here, Some(ZOMBIE)).unwrap_err(),
+                    Status::REFUSED
+                ),
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn entity_rays_stop_at_colliders_and_validate_the_entire_segment() {
+    use crate::world::tests::Harness;
+    use mc_bamboo_blocks::entity::Entity;
+    use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+    use mc_bamboo_data::blocks;
+    use mc_bamboo_plugin::{
+        Context,
+        abi::{self, Status},
+    };
+    let mut h = Harness::new_with_island_threads(2, true, 0);
+    h.world
+        .install_plugins(mc_bamboo_plugin::parallel_noop(), false);
+    h.ensure_loaded(&[ChunkPos::new(0, 0)]);
+    let r = h.region();
+    let start = abi::Location {
+        dimension: 0,
+        x: 1.5,
+        y: 2.5,
+        z: 8.5,
+    };
+    let end = abi::Location { x: 14.5, ..start };
+    let spawn = |r: &mut crate::region::Region, x: f64| {
+        let id = r.entities.spawn(Entity::cow(Vec3::new(x, 2., 8.5)));
+        crate::plugin::handle(crate::inbound::PlayerId(id))
+    };
+    let far = spawn(r, 11.5);
+    let near = spawn(r, 5.5);
+    let tied = spawn(r, 5.5);
+    let chunks = r.chunks.loaded_positions();
+    crate::plugin::scoped(r, |_, api, _| {
+        let hit = api.raycast_entity(start, end, 0).unwrap();
+        assert_eq!(hit.subject.entity, near);
+        assert!((hit.distance - 3.55).abs() < 0.001);
+        assert_eq!(hit.point.x, start.x + hit.distance);
+        assert_eq!(
+            api.raycast_entity(start, end, near).unwrap().subject.entity,
+            tied
+        );
+        assert_eq!(
+            api.raycast_entity(end, start, 0).unwrap().subject.entity,
+            far
+        );
+        assert_eq!(
+            api.raycast_entity(start, abi::Location { x: 4.9, ..end }, 0)
+                .unwrap()
+                .subject
+                .entity,
+            0
+        );
+        assert_eq!(
+            api.raycast_entity(start, start, 0).unwrap_err(),
+            Status::INVALID
+        );
+        assert_eq!(
+            api.raycast_entity(start, abi::Location { x: f64::NAN, ..end }, 0)
+                .unwrap_err(),
+            Status::INVALID
+        );
+        assert_eq!(
+            api.raycast_entity(
+                start,
+                abi::Location {
+                    dimension: 1,
+                    ..end
+                },
+                0
+            )
+            .unwrap_err(),
+            Status::INVALID
+        );
+        assert_eq!(
+            api.raycast_entity(start, abi::Location { x: 65.51, ..end }, 0)
+                .unwrap_err(),
+            Status::REFUSED
+        );
+    })
+    .unwrap();
+    r.chunks.set_block(BlockPos::new(3, 2, 8), blocks::STONE);
+    crate::plugin::scoped(r, |_, api, _| {
+        assert_eq!(api.raycast_entity(start, end, 0).unwrap().subject.entity, 0);
+        // A wall does not turn an out-of-scope query into a misleading miss.
+        assert_eq!(
+            api.raycast_entity(start, abi::Location { x: 65.5, ..end }, 0)
+                .unwrap_err(),
+            Status::NOT_OWNED
+        );
+    })
+    .unwrap();
+    assert_eq!(r.chunks.loaded_positions(), chunks);
+}

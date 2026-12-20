@@ -723,6 +723,14 @@ typedef struct BambooAttackTarget {
 typedef BambooStatus (*BambooEntityTargetFn)(BambooHandle entity, BambooAttackTarget * out);
 typedef BambooStatus (*BambooSetEntityTargetFn)(BambooHandle entity, BambooUuid target);
 typedef BambooStatus (*BambooClearEntityTargetFn)(BambooHandle entity);
+#define BAMBOO_ENTITY_TYPE_ANY ((int32_t)-1)
+typedef BambooStatus (*BambooEntitiesInFn)(BambooArea area, int32_t entity_type, BambooEntitySubject * out, uint32_t capacity, uint32_t * count);
+typedef struct BambooEntityHit {
+    BambooEntitySubject subject;
+    BambooLocation point;
+    double distance;
+} BambooEntityHit;
+typedef BambooStatus (*BambooRaycastEntityFn)(BambooLocation from, BambooLocation to, BambooHandle exclude, BambooEntityHit * out);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -848,6 +856,8 @@ typedef struct BambooHostTable {
     BambooEntityTargetFn entity_target;
     BambooSetEntityTargetFn set_entity_target;
     BambooClearEntityTargetFn clear_entity_target;
+    BambooEntitiesInFn entities_in;
+    BambooRaycastEntityFn raycast_entity;
 } BambooHostTable;
 typedef struct BambooLoadInfo {
     uint32_t size;

@@ -1339,6 +1339,21 @@ macro_rules! records {
             SetEntityTargetFn(entity: Handle, target: Uuid) -> Status);
         callback!(/// 请求清除目标，允许否决 / Request a cancellable clear.
             ClearEntityTargetFn(entity: Handle) -> Status);
+        number!(/// 匹配全部非玩家实体 / Match all non-player entity types.
+            ENTITY_TYPE_ANY: i32 = -1);
+        callback!(/// 复制选区内非玩家实体，按句柄升序 / Copy non-player subjects in handle order. Use ENTITY_TYPE_ANY or an entity registry ID.
+            EntitiesInFn(area: Area, entity_type: i32, out: *mut EntitySubject, capacity: u32, count: *mut u32) -> Status);
+        record!(/// 线段上的首次可见实体命中 / First unobstructed entity intersection on a segment.
+            EntityHit {
+                /// 未命中时 entity 为零 / Zero subject handle on a miss.
+                subject: EntitySubject,
+                /// 世界坐标系中的交点 / Intersection point in world coordinates.
+                point: Location,
+                /// 起点到交点的距离，单位格 / Distance from the origin in blocks.
+                distance: f64,
+            });
+        callback!(/// 查询最长 64 格的可见实体命中，exclude 为零时不排除 / Trace at most 64 blocks, excluding one handle or zero for none.
+            RaycastEntityFn(from: Location, to: Location, exclude: Handle, out: *mut EntityHit) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1589,6 +1604,10 @@ macro_rules! records {
                 set_entity_target: Option<SetEntityTargetFn>,
                 /// 请求清除攻击目标 / Request clearing the attack target.
                 clear_entity_target: Option<ClearEntityTargetFn>,
+                /// 查询本岛选区内非玩家实体 / Snapshot non-player entities inside an owned box.
+                entities_in: Option<EntitiesInFn>,
+                /// 查询首个未被方块遮挡的实体 / Trace the first unobstructed entity.
+                raycast_entity: Option<RaycastEntityFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

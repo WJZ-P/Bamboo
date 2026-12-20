@@ -1151,6 +1151,21 @@ impl Context for Call<'_, '_> {
     fn players_in(&mut self, area: abi::Area) -> Result<Vec<Handle>, Status> {
         self.nearby_players(area)
     }
+    fn entities_in(
+        &mut self,
+        area: abi::Area,
+        kind: Option<i32>,
+    ) -> Result<Vec<abi::EntitySubject>, Status> {
+        self.nearby_entities(area, kind)
+    }
+    fn raycast_entity(
+        &mut self,
+        from: abi::Location,
+        to: abi::Location,
+        exclude: Handle,
+    ) -> Result<abi::EntityHit, Status> {
+        self.trace_entity(from, to, exclude)
+    }
     fn parse_state(&self, input: &str) -> Result<Handle, Status> {
         queries::parse(input)
     }

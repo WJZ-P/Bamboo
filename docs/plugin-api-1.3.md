@@ -2,9 +2,9 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-本版新增 22 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
-64 位 `BambooHostTable` 共 122 个函数指针，大小 984 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
-开发版表尾的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target` 和 `clear_entity_target` 仅原生可用。
+本版新增 24 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
+64 位 `BambooHostTable` 共 124 个函数指针，大小 1,000 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
+开发版表尾的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in` 和 `raycast_entity` 仅原生可用。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
@@ -24,6 +24,32 @@
 例如 `min=(-1, 64, 0)`、`max=(1, 65, 1)` 包含两格，跨过两个区块。
 C 端批量读取时传入输出数组、元素容量和非空的计数指针。容量不足会写回所需总数并返回 `TOO_OLD`，不写半份结果。
 复制的状态可带出回调，后续执行修改前需要重查，快照不含区块交付代、岛代或原生指针。
+
+### 范围查询与射线
+
+这两个原生接口只在调用时读取数据，不加载区块，也不向其他岛请求数据。请在持有目标区域的岛回调或独占世界任务中使用。只有事件快照时可先用 `run_on_entity` 或 `run_at` 调度。需要跨刻跟随的实体请保存 UUID。
+
+| 调用 | 结果 |
+|---|---|
+| `api.entities_in(area, None)?` | 复制非玩家实体的 `EntitySubject`，包含运行时句柄、UUID、实体类型和位置。按句柄升序。同一实体只返回一次。玩家另用 `players_in`。 |
+| `api.entities_in(area, Some(type_id))?` | 只匹配指定注册编号。用 `registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:zombie")` 解析。负数、无效编号或玩家编号返回 `INVALID`。 |
+| `api.raycast_entity(from, to, exclude)?` | 返回第一个没有被方块挡住的玩家或非玩家实体。命中时读取 `hit.subject`、交点 `hit.point` 和以格为单位的 `hit.distance`。未命中时返回 `None`。传入发起者句柄可跳过自己，0 表示不排除。 |
+
+范围按实体位置判断，三个轴都包含最小值、排除最大值。所有覆盖的区块列都必须已加载且归当前回调持有，最多 16 列。先按区块索引检查至多 4,096 个候选，再按位置和类型筛选，最多返回 256 条。任一上限被超过都返回 `REFUSED`，调用方可以拆小选区，不会拿到截断结果。C 端用 `BAMBOO_ENTITY_TYPE_ANY` 表示全部类型，`capacity` 按记录条数算。缓冲区不足时返回 `TOO_OLD` 并写回需要的条数。
+
+射线沿同一维度内的有限线段检测，最长 64 格。异维度、零长度或非法坐标返回 `INVALID`。沿途经过的区块即使在墙后也必须已加载且归当前回调持有，否则返回 `NOT_OWNED`。超过长度限制或 4,096 个候选预算返回 `REFUSED`。预算包括经过的空间索引段中的行和附近玩家，跨段实体可能占用多个候选。起点已在碰撞箱内的实体和仅触及终点的实体不计入射命中。方块使用实际碰撞形状，忽略流体，等距时优先方块，实体间优先较小句柄。C 端未命中时 `subject.entity` 为零。命中是几何判断，能否攻击仍由选敌接口另行检查。
+
+```rust
+// area、from、to 和 entity 由本次回调提供。
+let zombie = api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:zombie")?;
+let nearby = api.entities_in(area, Some(zombie))?;
+if let Some(hit) = api.raycast_entity(from, to, entity)?
+    && nearby.iter().any(|s| s.entity == hit.subject.entity)
+{
+    let target = api.entity_target(hit.subject.entity)?;
+    // 由插件决定是否需要更换目标。
+}
+```
 
 ### 普通僵尸的攻击目标
 
@@ -117,4 +143,4 @@ fn move_to_empty_slot(api: Api, player: u64) -> Result<Option<i32>, Status> {
 每个组件回调的空间批量查询和权限查询共用 64 次额度。组件任务只接受自己的令牌。
 物品归档字节的直接导入导出仍限原生插件。
 
-[完整提案](plugin-api-1.3-proposal.md)中的全服分页、非玩家范围检索、岛拆合事件、带代际的快照和虚拟菜单仍在设计中。
+[完整提案](plugin-api-1.3-proposal.md)中的全服分页、岛拆合事件、带代际的快照和虚拟菜单仍在设计中。

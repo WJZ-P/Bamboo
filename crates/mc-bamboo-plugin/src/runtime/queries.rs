@@ -152,11 +152,11 @@ fn snapshot(ctx: &dyn Context, area: abi::Area) -> Result<Vec<Handle>, Status> {
     Ok(states)
 }
 
-unsafe fn handles(
-    out: *mut Handle,
+unsafe fn copy_rows<T: Copy>(
+    out: *mut T,
     capacity: u32,
     count: *mut u32,
-    values: Result<Vec<Handle>, Status>,
+    values: Result<Vec<T>, Status>,
 ) -> Status {
     if count.is_null() {
         return Status::INVALID;
@@ -183,7 +183,7 @@ pub(crate) unsafe extern "C" fn snapshot_blocks(
     capacity: u32,
     count: *mut u32,
 ) -> Status {
-    context(|ctx, _| unsafe { handles(out, capacity, count, snapshot(ctx, area)) })
+    context(|ctx, _| unsafe { copy_rows(out, capacity, count, snapshot(ctx, area)) })
 }
 pub(crate) unsafe extern "C" fn players_in(
     area: abi::Area,
@@ -192,13 +192,46 @@ pub(crate) unsafe extern "C" fn players_in(
     count: *mut u32,
 ) -> Status {
     context(|ctx, _| unsafe {
-        handles(
+        copy_rows(
             out,
             capacity,
             count,
             volume(area).and_then(|_| ctx.players_in(area)),
         )
     })
+}
+
+fn entity_filter(id: i32) -> Result<Option<i32>, Status> {
+    match id {
+        abi::ENTITY_TYPE_ANY => Ok(None),
+        registries::entity_type::PLAYER => Err(Status::INVALID),
+        _ if registries::entity_type::name_of(id).is_some() => Ok(Some(id)),
+        _ => Err(Status::INVALID),
+    }
+}
+
+pub(crate) unsafe extern "C" fn entities_in(
+    area: abi::Area,
+    entity_type: i32,
+    out: *mut abi::EntitySubject,
+    capacity: u32,
+    count: *mut u32,
+) -> Status {
+    context(|ctx, _| {
+        let rows = volume(area)
+            .and_then(|_| entity_filter(entity_type))
+            .and_then(|kind| ctx.entities_in(area, kind));
+        unsafe { copy_rows(out, capacity, count, rows) }
+    })
+}
+
+pub(crate) unsafe extern "C" fn raycast_entity(
+    from: abi::Location,
+    to: abi::Location,
+    exclude: Handle,
+    out: *mut abi::EntityHit,
+) -> Status {
+    context(|ctx, _| unsafe { output(out, ctx.raycast_entity(from, to, exclude)) })
 }
 
 #[cfg(test)]
@@ -230,6 +263,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn entity_types_and_snapshot_buffer_contract() {
+        let _binding = data::world_data::bind_built_in();
+        let kind = registries::entity_type::ZOMBIE;
+        assert_eq!(entity_filter(kind), Ok(Some(kind)));
+        assert_eq!(entity_filter(abi::ENTITY_TYPE_ANY), Ok(None));
+        for invalid in [-2, i32::MAX, registries::entity_type::PLAYER] {
+            assert_eq!(entity_filter(invalid), Err(Status::INVALID));
+        }
+        let row = abi::EntitySubject {
+            entity: 17,
+            ..Default::default()
+        };
+        let mut out = abi::EntitySubject::default();
+        let mut count = 0;
+        assert_eq!(
+            unsafe { copy_rows(&mut out, 1, &mut count, Ok(vec![row; 2])) },
+            Status::TOO_OLD
+        );
+        assert_eq!((count, out.entity), (2, 0));
+        assert_eq!(
+            unsafe { copy_rows(&mut out, 1, &mut count, Ok(vec![row])) },
+            Status::OK
+        );
+        assert_eq!((count, out.entity), (1, 17));
+        assert_eq!(
+            unsafe { copy_rows(std::ptr::null_mut(), 1, &mut count, Ok(vec![row])) },
+            Status::INVALID
+        );
+    }
+
     struct Local;
     impl Context for Local {
         fn context_kind(&self) -> Result<u8, Status> {
@@ -257,7 +321,7 @@ mod tests {
         let mut out = 123;
         let mut n = 0;
         assert_eq!(
-            unsafe { handles(&mut out, 1, &mut n, Ok(cells)) },
+            unsafe { copy_rows(&mut out, 1, &mut n, Ok(cells)) },
             Status::TOO_OLD
         );
         assert_eq!((out, n), (123, 8));

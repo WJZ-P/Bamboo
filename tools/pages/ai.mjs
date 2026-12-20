@@ -112,6 +112,14 @@ ${template.trim()}
 
 恢复 AI 用 true。若只想禁止攻击某人，保持 AI 开启，在 TargetChange 中检查主体与拟定目标，按需取消。
 
+原生独有。area 为已持有的半开选区，from 和 to 是同维度的 abi::Location。超出预算要处理 REFUSED，缺少区块要处理 NOT_OWNED。
+
+    let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:zombie")?;
+    let nearby = api.entities_in(area, Some(kind))?;
+    if let Some(hit) = api.raycast_entity(from, to, entity)? {
+        let in_area = nearby.iter().any(|row| row.entity == hit.subject.entity);
+    }
+
 原生独有，普通僵尸的目标。下面是独立示例，entity 和 player 是当前持有的僵尸和生存玩家句柄：
 
     let target_uuid = api.player(player)?.uuid;

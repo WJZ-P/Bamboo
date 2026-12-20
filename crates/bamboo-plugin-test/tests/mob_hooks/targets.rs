@@ -12,6 +12,18 @@ static KEEP: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<Vec<(u64, u64, u64, bool)>> = Mutex::new(Vec::new());
 static RETIRED: AtomicBool = AtomicBool::new(false);
 
+fn pen() -> abi::Area {
+    abi::Area {
+        dimension: 0,
+        min: abi::BlockPos { x: 0, y: -64, z: 0 },
+        max: abi::BlockPos {
+            x: 16,
+            y: 64,
+            z: 16,
+        },
+    }
+}
+
 mod policy {
     use super::*;
     struct Policy(Api);
@@ -32,10 +44,28 @@ mod policy {
                 // The subject snapshot is visible, the live row is not reborrowable.
                 assert_eq!(self.0.entity_subject(who)?.entity, who);
                 assert_eq!(self.0.entity_target(who).unwrap_err(), Status::UNAVAILABLE);
+                assert_eq!(
+                    self.0.entities_in(pen(), None).unwrap_err(),
+                    Status::UNAVAILABLE
+                );
                 assert_eq!(self.0.clear_entity_target(who), Err(Status::UNAVAILABLE));
                 assert_eq!(
                     self.0.set_entity_target(who, change.subject.uuid),
                     Err(Status::UNAVAILABLE)
+                );
+                let from = change.subject.location;
+                assert_eq!(
+                    self.0
+                        .raycast_entity(
+                            from,
+                            abi::Location {
+                                x: from.x + 1.,
+                                ..from
+                            },
+                            who
+                        )
+                        .unwrap_err(),
+                    Status::UNAVAILABLE
                 );
                 let keep = KEEP.load(SeqCst);
                 let cancel = who == ACTOR.load(SeqCst)
@@ -127,7 +157,79 @@ impl Plugin for Controller {
             let control = spawn(api, p, "minecraft:zombie", -1.05)?;
             let cow = spawn(api, p, "minecraft:cow", 5.25)?;
             api.set_entity_ai(cow, false)?;
-            let victim = api.entity_subject(cow)?.uuid;
+            let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:cow")?;
+            let victims = api.entities_in(pen(), Some(kind))?;
+            assert_eq!(victims.len(), 1);
+            assert_eq!(victims[0].entity, cow);
+            let eye = api.player(p)?;
+            let start = abi::Location {
+                dimension: eye.dimension,
+                x: eye.x,
+                y: eye.y + 0.75,
+                z: eye.z,
+            };
+            let end = abi::Location {
+                x: start.x + 7.,
+                ..start
+            };
+            let first = api
+                .raycast_entity(start, end, p)?
+                .expect("the zombie is in front");
+            assert_eq!(first.subject.entity, zombie);
+            assert_eq!(
+                api.raycast_entity(start, end, zombie)?
+                    .unwrap()
+                    .subject
+                    .entity,
+                cow
+            );
+            assert!(
+                api.raycast_entity(
+                    start,
+                    abi::Location {
+                        x: start.x + 2.,
+                        ..end
+                    },
+                    p
+                )?
+                .is_none()
+            );
+            if self.remote.get().is_some() {
+                let back = api
+                    .raycast_entity(
+                        abi::Location {
+                            x: start.x + 2.,
+                            ..start
+                        },
+                        abi::Location {
+                            x: start.x - 0.75,
+                            ..start
+                        },
+                        0,
+                    )?
+                    .unwrap();
+                assert_eq!(back.subject.entity, p);
+                assert_eq!(
+                    back.subject.entity_type,
+                    api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:player")?
+                );
+            }
+            let victim = victims[0].uuid;
+            let actors = api.entities_in(pen(), None)?;
+            assert_eq!(
+                actors.iter().map(|s| s.entity).collect::<Vec<_>>(),
+                [zombie, control, cow]
+            );
+            assert_eq!(
+                api.entities_in(pen(), Some(-1)).unwrap_err(),
+                Status::INVALID
+            );
+            let mut too_large = pen();
+            too_large.max.x = 257;
+            assert_eq!(
+                api.entities_in(too_large, None).unwrap_err(),
+                Status::REFUSED
+            );
             let actor = api.entity_subject(zombie)?.uuid;
             ACTOR.store(zombie, SeqCst);
             assert!(
@@ -227,6 +329,18 @@ impl Plugin for Controller {
                     assert!(api.entity_ai(control)?);
                 }
                 "foreign" => {
+                    let a = abi::Location {
+                        dimension: 0,
+                        x: 8.5,
+                        y: -59.5,
+                        z: 8.5,
+                    };
+                    assert_eq!(
+                        api.raycast_entity(a, abi::Location { x: 14.5, ..a }, 0)
+                            .unwrap_err(),
+                        Status::NOT_OWNED
+                    );
+                    assert_eq!(api.entities_in(pen(), None).unwrap_err(), Status::NOT_OWNED);
                     assert_eq!(api.entity_target(zombie).unwrap_err(), Status::NOT_OWNED);
                     assert_eq!(api.clear_entity_target(zombie), Err(Status::NOT_OWNED));
                 }

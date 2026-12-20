@@ -250,6 +250,7 @@ pub(crate) mod context;
 mod entity_api;
 mod island_state;
 mod queries;
+mod ray;
 pub(crate) mod suggestions;
 mod world_api;
 pub(crate) mod world_events;

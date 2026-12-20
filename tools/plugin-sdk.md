@@ -40,7 +40,7 @@ python3 tools/my-greeter/package.py
 
 ### 普通僵尸选敌示例
 
-在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test mob_hooks`。测试插件 `crates/bamboo-plugin-test/tests/mob_hooks/targets.rs` 用 `entity_target` 读取当前目标，用 `set_entity_target` 按目标 UUID 改换目标，用 `clear_entity_target` 清空。三者都要求持有僵尸所在岛。此版 64 位宿主表需要 984 字节，请使用配套服务端。WASM 可通过 `TargetChange` 否决变更，这三个主动调用只在原生 SDK 提供。
+在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test mob_hooks`。测试插件 `crates/bamboo-plugin-test/tests/mob_hooks/targets.rs` 用 `entity_target` 读取当前目标，用 `set_entity_target` 按目标 UUID 改换目标，用 `clear_entity_target` 清空。三者都要求持有僵尸所在岛。示例还会用 `entities_in` 按类型筛选区域中的非玩家实体，用 `raycast_entity` 检查遮挡和距离。此版 64 位宿主表需要 1,000 字节，请使用配套服务端。WASM 可通过 `TargetChange` 否决变更，上述五个主动调用只在原生 SDK 提供。
 
 ## WASM 组件
 

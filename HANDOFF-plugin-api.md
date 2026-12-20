@@ -1,6 +1,6 @@
 # Bamboo 插件 API 接手文档
 
-**下一步：先让插件能为一只僵尸读取、指定和清除攻击目标，并用两只僵尸验证隔离。** 菜单、网站和 API 盘点已经完成，不需要从头重写。先读第 2–4 节，按第 5 节验证。
+**第一批「选敌与感知」已完成。** 普通僵尸目标的读取、指定、清除，以及有界非玩家查询、可见实体射线命中均已接入原生 API。WASM 仍可否决 `TargetChange`，没有这五个主动调用。下一批建议按[能力对照](docs/plugin-api-comparison.md#按插件交付顺序补能力)推进属性、伤害和装备事件。
 
 ## 1. 换机后从 main 直接接手
 
@@ -8,7 +8,7 @@
 
 ```sh
 git pull --ff-only origin main
-git switch -c codex/plugin-entity-targets
+git switch -c codex/plugin-combat
 ```
 
 若已有本地修改、分支分叉或正在处理其他任务，保留原工作区，先核实当前进度。需要独立接手时，可执行 `git fetch origin`，再用 `git worktree add -b codex/plugin-entity-targets ../Bamboo-plugin-targets origin/main` 创建新工作区；选择未占用的分支名和目录。不要强制重置或清理已有文件。若新版本已实现某项，先跑对应测试，再接着做剩下的部分。
@@ -26,18 +26,18 @@ git switch -c codex/plugin-entity-targets
 
 | 部分 | 当前事实 | 从哪里开始看 |
 |---|---|---|
-| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。119 个宿主函数，64 位表长 960 字节，181 个原生事件。WASM 对应 66 个宿主入口、178 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
-| 生物 | 能开关单个生物的 NoAI、读写装备副本、拒绝选敌。不能直接指定攻击目标，尚无插件导航或自定义行为树 | [双僵尸测试](crates/bamboo-plugin-test/tests/mob_hooks.rs) · [能力边界](docs/plugin-ecosystem.md) |
+| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。124 个宿主函数，64 位表长 1,000 字节，181 个原生事件。WASM 对应 66 个宿主入口、178 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
+| 生物 | 能开关单个生物的 NoAI、读写装备副本、拒绝选敌。普通僵尸可指定目标。支持查找附近实体和射线命中，尚无插件导航或自定义行为树 | [双僵尸测试](crates/bamboo-plugin-test/tests/mob_hooks.rs) · [能力边界](docs/plugin-ecosystem.md) |
 | 菜单 | Menus 0.2.0：1–6 行只读虚拟箱、图标、左右键、权限、跳页和原版对话框。不是交易容器。旧配置只含 columns 时仍显示对话框 | [默认配置](plugins/bamboo-menus/default.toml) · [插件实现](plugins/bamboo-menus/src/lib.rs) · [窗口实现](crates/mc-bamboo-game/src/menu/virtual_chest.rs) |
 | 成品插件 | Lands、Essentials、Welcome、Menus。已在 Windows 用合并后的 ZIP 跑通菜单跳页调用 Welcome 服规 | [插件目录](plugins/catalog.json) · [联合装载测试](crates/bamboo-plugin-test/tests/bundled.rs) |
-| API 对照 | 26.3 版本静态统计：Bamboo Rust SDK 183 项；Spigot 5,441、Paper 8,216 个类型内方法名。与宿主函数是不同口径，不是覆盖率 | [对照报告及复查步骤](docs/plugin-api-comparison.md) · [统计工具](tools/audit-plugin-api.java) |
-| Pages 与桌面 | 事件和接口分类已区分原生可用、WASM 可用和原生独有。AI 文档由源码生成。网站主题、图片、压测交互、桌面材质也是本批未提交成果 | [站点构建](tools/pages/build.mjs) · [AI 文档生成](tools/pages/ai.mjs) |
+| API 对照 | 26.3 版本静态统计：Bamboo Rust SDK 188 项；Spigot 5,441、Paper 8,216 个类型内方法名。与宿主函数是不同口径，不是覆盖率 | [对照报告及复查步骤](docs/plugin-api-comparison.md) · [统计工具](tools/audit-plugin-api.java) |
+| Pages 与桌面 | 事件和接口分类已区分原生可用、WASM 可用和原生独有。AI 文档由源码生成。接口卡片和 AI 参考由源码、契约与接口表相互校验 | [站点构建](tools/pages/build.mjs) · [AI 文档生成](tools/pages/ai.mjs) |
 
 新 SDK 依赖扩展后的表长。**旧服务端即使也写着 1.3，仍可能装不下新插件**。服务端、SDK 和插件要取自同一份源码。不要把旧的 [1.3 提案](docs/plugin-api-1.3-proposal.md) 当成当前实现，也不要把本地构建当作已上线。
 
-## 4. 第一批推荐任务：选敌与感知
+## 4. 第一批验收范围：选敌与感知
 
-以下是交接建议，不是已存在的接口或已经冻结的签名。先做第一项闭环，再扩大范围。
+当前签名与限制见[原生接口](docs/plugin-api-1.3.md#范围查询与射线)。[双僵尸测试](crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)用两个独立插件验证取消和实际战斗，[游戏侧测试](crates/mc-bamboo-game/src/world/plugin/entity_tests.rs)覆盖目标失效、选区上限、遮挡和归属。
 
 1. **读、设、清除当前目标。** 从普通僵尸开始，明确目标是玩家、生物或无目标。区分“不存在”“不归当前岛”“不支持”“被插件否决”。确认是否适用于使用脑记忆的生物；不支持时明确返回，不要假成功。
 2. **复用原有 `TargetChange` 路径。** 查清普通行为选择器、脑记忆和并行提交的差异。变更前提供旧目标和拟定目标，允许其他插件取消。不要裸写目标字段，也不要绕过事件。定义重复设置、回调重入和目标失效时的行为。
@@ -95,8 +95,8 @@ cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
 
 网站输出在 `target/pages/`，复查 `llms.txt`、`llms-full.txt`、`ai/api.txt` 和 `ai/events.txt`。生成物不作为维护源。改了页面中文时可用 `python -B tools/readme-charts/site_font.py` 更新字体子集。API 数量复查另需 JDK 25 和指定版本的两个 API JAR，详见对照报告，不影响普通开发。
 
-**交接时的验证记录**：87 项插件与接口测试通过，135 项菜单及物品栏回归通过，另有 3 项手动计时测试跳过；独立 ZIP 联合装载通过；Pages 23 项测试及图表 14 项测试通过。双平台插件包已构建，联合装载是在 Windows 的进程内测试世界完成的。没有真人客户端验收、Linux 真服验收或线上部署记录。换机后请重新验证，勿直接沿用旧结论。
+**初次交接时的历史验证记录**：87 项插件与接口测试通过，135 项菜单及物品栏回归通过，另有 3 项手动计时测试跳过；独立 ZIP 联合装载通过；Pages 23 项测试及图表 14 项测试通过。双平台插件包已构建，联合装载是在 Windows 的进程内测试世界完成的。没有真人客户端验收、Linux 真服验收或线上部署记录。换机后请重新验证，勿直接沿用旧结论。
 
-## 6. 给接手 Codex 的任务
+## 6. 当前验证记录
 
-> 先读仓库根目录 HANDOFF-plugin-api.md 和 docs/plugin-api-comparison.md，核对工作区是否已有 119 个宿主入口、Menus 0.2.0 和双僵尸测试。如果缺失先报告，别在旧基线上重做。保留现有未提交工作。接下来专注第一批的第一项：针对普通僵尸实现插件读取、指定、清除攻击目标，沿用 TargetChange 否决和多岛归属机制。先读真实选敌路径，再写代码并运行双僵尸与跨岛测试。宿主只提供可复用接口，守卫策略放测试插件。同步更新契约、布局、C 头文件、SDK、文档、Pages 和 AI 参考，明确原生与 WASM 支持边界。最后报告改动、实测结果和未验证项；不要自行推送、发布或删除玩家数据。
+目标与感知接口已在本机用进程内世界测试。原生 SDK、C 头文件、WASM 独立工作区、四个本机构建的插件 ZIP 联合装载和重启、Pages 构建均通过。没有用真人客户端验收。生成 SDK 前，记得确认新增的源码也在 `git ls-files` 的清单内，打包程序按这个清单收集文件。

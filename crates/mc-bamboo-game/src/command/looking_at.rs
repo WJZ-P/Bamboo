@@ -171,19 +171,30 @@ fn sees(region: &Scene<'_>, from: Vec3, to: Vec3, context: CollisionContext) -> 
         return false;
     }
     mc_bamboo_blocks::world::traverse_blocks(from, to, |pos| {
-        let state = region.chunks.block(pos).map_or(BlockState::AIR, BlockState);
-        let piston = region
-            .block_entities
-            .get::<PistonMoving>(pos)
-            .map(PistonMoving::collision_shape);
-        let shulker = region
-            .block_entities
-            .get::<ShulkerBoxEntity>(pos)
-            .map(|entity| entity.bounding_box(state));
-        let boxes = shape::block_collision_boxes(state, pos, context, piston.as_deref(), shulker);
-        shape::clip(&boxes, from, to, pos)
+        clip_at(region, from, to, pos, context)
     })
     .is_none()
+}
+
+/// Shared block-shape test. The caller must check visibility before reading the block.
+pub(crate) fn clip_at(
+    region: &Scene<'_>,
+    from: Vec3,
+    to: Vec3,
+    pos: mc_bamboo_core::BlockPos,
+    context: CollisionContext,
+) -> Option<mc_bamboo_blocks::BlockHit> {
+    let state = region.chunks.block(pos).map_or(BlockState::AIR, BlockState);
+    let piston = region
+        .block_entities
+        .get::<PistonMoving>(pos)
+        .map(PistonMoving::collision_shape);
+    let shulker = region
+        .block_entities
+        .get::<ShulkerBoxEntity>(pos)
+        .map(|entity| entity.bounding_box(state));
+    let boxes = shape::block_collision_boxes(state, pos, context, piston.as_deref(), shulker);
+    shape::clip(&boxes, from, to, pos)
 }
 
 #[cfg(test)]

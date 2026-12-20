@@ -1779,24 +1779,58 @@ impl Api {
     /// Up to 256 players in a fully owned half-open box, sorted by handle.
     pub fn players_in(self, area: abi::Area) -> Result<Vec<Handle>, Status> {
         let f = self.0.players_in.ok_or(Status::TOO_OLD)?;
-        query_handles(256, |out, n, count| unsafe { f(area, out, n, count) })
+        query_rows(256, |out, n, count| unsafe { f(area, out, n, count) })
+    }
+    /// 按实体位置查询半开选区，None 代表全部非玩家类型。按句柄升序返回快照。
+    /// Up to 256 owned non-player snapshots, sorted by handle. The entire box
+    /// must be loaded and owned. An over-budget query never returns partial data.
+    pub fn entities_in(
+        self,
+        area: abi::Area,
+        entity_type: Option<i32>,
+    ) -> Result<Vec<abi::EntitySubject>, Status> {
+        let f = self.0.entities_in.ok_or(Status::TOO_OLD)?;
+        if entity_type.is_some_and(|id| id < 0) {
+            return Err(Status::INVALID);
+        }
+        query_rows(256, |out, n, count| unsafe {
+            f(
+                area,
+                entity_type.unwrap_or(abi::ENTITY_TYPE_ANY),
+                out,
+                n,
+                count,
+            )
+        })
+    }
+    /// 返回线段上未被方块挡住的第一个实体。exclude 为零时不排除任何实体。
+    /// First visible player or non-player hit within 64 blocks. Zero excludes nobody.
+    pub fn raycast_entity(
+        self,
+        from: abi::Location,
+        to: abi::Location,
+        exclude: Handle,
+    ) -> Result<Option<abi::EntityHit>, Status> {
+        let f = self.0.raycast_entity.ok_or(Status::TOO_OLD)?;
+        let hit: abi::EntityHit = read(|out| unsafe { f(from, to, exclude, out) })?;
+        Ok((hit.subject.entity != 0).then_some(hit))
     }
     /// Owned copy in y,z,x order (x fastest). None means unavailable, never air.
     pub fn snapshot_blocks(self, area: abi::Area) -> Result<Vec<Option<Handle>>, Status> {
         let f = self.0.snapshot_blocks.ok_or(Status::TOO_OLD)?;
         Ok(
-            query_handles(4096, |out, n, count| unsafe { f(area, out, n, count) })?
+            query_rows(4096, |out, n, count| unsafe { f(area, out, n, count) })?
                 .into_iter()
                 .map(|v| (v != Handle::MAX).then_some(v))
                 .collect(),
         )
     }
 }
-fn query_handles(
+fn query_rows<T: Default + Copy>(
     limit: u32,
-    f: impl FnOnce(*mut Handle, u32, *mut u32) -> Status,
-) -> Result<Vec<Handle>, Status> {
-    let mut out = vec![0; limit as usize];
+    f: impl FnOnce(*mut T, u32, *mut u32) -> Status,
+) -> Result<Vec<T>, Status> {
+    let mut out = vec![T::default(); limit as usize];
     let mut n = 0;
     result(f(out.as_mut_ptr(), limit, &mut n))?;
     if n > limit {

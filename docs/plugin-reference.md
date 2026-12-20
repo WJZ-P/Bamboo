@@ -106,6 +106,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_entity_health` | 设置活体生命值 | `api.set_entity_health(entity, 8.0)?` | 传入目标生命值，写 0 走致死伤害流程。 |
 | `entity_ai` | 查询单个生物是否启用 AI | `api.entity_ai(entity)?` | 返回 NoAI 的反值。需要持有该实体所在岛，非生物返回 REFUSED。 |
 | `set_entity_ai` | 开关单个生物的原版 AI | `api.set_entity_ai(entity, false)?` | true 恢复原版 AI，false 设置 NoAI。不是自定义寻路，也不会冻结物理。实体事件只有快照时，先按 UUID 用 run_on_entity 调度。拒绝死亡生物、盔甲架和假人。 |
+| `entities_in` | 按范围和类型查非玩家实体 | `api.entities_in(area, Some(type_id))?` | `None` 匹配全部非玩家类型。按位置筛选，返回按句柄升序的 `EntitySubject` 快照。选区需完全持有，最多 16 个区块列、4,096 个候选、256 条结果，超限返回 `REFUSED`。 |
+| `raycast_entity` | 检测未被方块遮挡的首个实体 | `api.raycast_entity(from, to, entity)?` | 同维度线段，最长 64 格。末参数排除一个句柄，0 表示不排除。返回 `Option<abi::EntityHit>`，含主体、交点、距离。越过未持有区块返回 `NOT_OWNED`。[规则与示例](plugin-api-1.3.md#范围查询与射线) |
 | `entity_target` | 读取普通僵尸的攻击目标 | `api.entity_target(zombie)?` | 返回 `Option<abi::AttackTarget>`。检查 `kind` 区分 `ATTACK_TARGET_PLAYER` 和 `ATTACK_TARGET_MOB`，`entity` 是当前句柄，`uuid` 可跨刻保存。无有效目标返回 `None`。仅持岛时可用。 |
 | `set_entity_target` | 按 UUID 指定攻击目标 | `api.set_entity_target(zombie, target_uuid)?` | 目标玩家或生物必须与普通僵尸同维度且归当前回调持有。跨岛 NOT_OWNED，目标不存在或死亡 NOT_FOUND，无效目标 INVALID，不支持的主体或受限回调 UNAVAILABLE，TargetChange 否决 REFUSED。重复指定不重发。 |
 | `clear_entity_target` | 清除普通僵尸当前目标 | `api.clear_entity_target(zombie)?` | 可由 TargetChange 否决。已空则成功，不阻止 AI 以后重新选敌。[行为和示例](plugin-api-1.3.md#普通僵尸的攻击目标) |
