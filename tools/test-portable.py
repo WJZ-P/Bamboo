@@ -1,5 +1,6 @@
 """Launch the unpacked programs from an unrelated cwd, move their folder, and reopen it."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -70,6 +71,28 @@ def panel(root, cwd, env):
             proc.wait(timeout=30)
 
 
+def retry_file_locks(action):
+    # WebView2 may still have an open LevelDB file after the last window closes.
+    # Wait for actual release, fail on persistent locks or unrelated errors.
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            return action()
+        except OSError as e:
+            if getattr(e, "winerror", None) not in (5, 32, 33, 145) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
+@contextmanager
+def workspace():
+    temp = tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP"))
+    try:
+        yield Path(temp.name).resolve()
+    finally:
+        retry_file_locks(temp.cleanup)
+
+
 def desktop(root, cwd, env):
     # Only open the console. No world is running when the test process is closed.
     proc = subprocess.Popen([root / "Bamboo.exe"], cwd=cwd, env=env)
@@ -83,20 +106,23 @@ def desktop(root, cwd, env):
         assert proc.poll() is None, "desktop exited during startup"
         assert not (Path(env["APPDATA"])/"com.wjz.bamboo/server").exists()
         assert not (Path(env["LOCALAPPDATA"])/"com.wjz.bamboo").exists()
+        assert any((root/".bamboo-webview").iterdir()), "WebView2 profile is missing"
+        # Close only the window we just started, letting Tauri drain and release WebView2.
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        f"$app = Get-Process -Id {proc.pid}; if (!$app.CloseMainWindow()) {{ exit 1 }}"],
+                       check=True, timeout=20)
+        assert proc.wait(timeout=30) == 0, "desktop did not close cleanly"
     finally:
         if proc.poll() is None:
-            proc.terminate()
-        proc.wait(timeout=15)
-        # Let WebView2 release the temporary profile before Windows removes the tree.
-        time.sleep(2)
+            proc.kill()
+            proc.wait(timeout=15)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp:
-        here = Path(tmp).resolve()
+    with workspace() as here:
         cwd = here/"foreign working directory"
         cwd.mkdir()
         root = here/"first copy"
@@ -116,7 +142,9 @@ def main():
         shutil.copyfile(root/"optional-plugins/bamboo_welcome.zip",custom/"bamboo_welcome.zip")
         (root/"desktop-plugins.json").write_text(json.dumps(custom.name))
         cli(root,cwd,env,False)
-        shutil.move(root,moved)
+        if os.name == "nt":
+            desktop(root,cwd,env)
+        retry_file_locks(lambda: root.rename(moved))
         cli(moved,cwd,env,True)
         panel(moved,cwd,env)
         if os.name == "nt":
