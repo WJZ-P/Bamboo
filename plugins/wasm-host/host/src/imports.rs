@@ -1,8 +1,7 @@
 //! guest 的导入：逐个转到原生宿主的函数表，中间按 guest 隔离共享的原生身份。
-//! Guest imports, each forwarded to the native host table with the shared native identity
-//! split per guest.
+//! Guest imports, each forwarded to the native host table within a separate native registration frame per component.
 use crate::{
-    clock, host, limits,
+    clock, convert, host, limits,
     state::{Phase, State},
     wit,
 };
@@ -114,7 +113,7 @@ fn list<T: Default + Clone>(read: impl Fn(*mut T, u32, *mut u32) -> Status) -> D
 
 fn guest_keys(bytes: &[u8], guest: &str) -> Done<Vec<String>> {
     let keys: Vec<String> = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    let prefix = format!("wasm_host:{guest}/");
+    let prefix = format!("wasm.{guest}:");
     Ok(keys
         .iter()
         .filter_map(|key| key.strip_prefix(&prefix).map(str::to_owned))
@@ -166,20 +165,23 @@ impl State {
         result
     }
 
-    /// guest 的键放在 `<guest>/` 下面，别的 guest 碰不到。
-    /// A guest's keys live under `<guest>/`, out of reach of other guests.
+    /// The native owner supplies the namespace. Accept the guest ID as a local shorthand.
     fn key(&self, key: &str) -> Done<String> {
         short(key.len())?;
         let id = &self.shared.id;
         let path = match key.split_once(':') {
-            Some((namespace, path)) if namespace == id => path,
+            Some((namespace, path))
+                if namespace == id || namespace.strip_prefix("wasm.") == Some(id.as_str()) =>
+            {
+                path
+            }
             Some(_) => return Err(INVALID),
             None => key,
         };
         if path.is_empty() {
             return Err(INVALID);
         }
-        Ok(format!("{id}/{path}"))
+        Ok(path.to_owned())
     }
 
     fn task(&mut self, user: u64, schedule: impl FnOnce(abi::Task) -> Status) -> Done {
@@ -200,13 +202,6 @@ impl State {
         }
         done(status)
     }
-
-    fn slot(&self, slot: u64) -> Done<u64> {
-        if slot >= limits::ISLAND_SLOTS {
-            return Err(INVALID);
-        }
-        Ok(((u64::from(self.shared.index) + 1) << 48) | slot)
-    }
 }
 
 macro_rules! entry {
@@ -215,7 +210,132 @@ macro_rules! entry {
     };
 }
 
+// ByteBuffer and TextBuffer have distinct ABI types, even though both carry bytes.
+fn block_buffer(read: impl Fn(*mut abi::ByteBuffer) -> Status) -> Done<Vec<u8>> {
+    buffer(|out| {
+        let dst = unsafe { &mut *out };
+        let mut b = abi::ByteBuffer {
+            ptr: dst.ptr,
+            capacity: dst.capacity,
+            len: 0,
+        };
+        let code = read(&mut b);
+        dst.len = b.len;
+        code
+    })
+}
+
+impl State {
+    fn register(&self, call: impl FnOnce() -> Done) -> Done {
+        match self.phase {
+            Phase::Load => call(),
+            Phase::Replay => Ok(()),
+            _ => Err(NO_CONTEXT),
+        }
+    }
+}
+
+include!("forward.rs");
+
 impl wit::PluginImports for State {
+    forward_imports!();
+
+    fn register_channel(&mut self, channel: String) -> Done {
+        short(channel.len())?;
+        self.register(|| {
+            host::declaration(
+                &self.shared,
+                host::table().and_then(|t| t.register_channel),
+                &channel,
+            )
+        })
+    }
+    fn permission_node(&mut self, node: String, level: u8) -> Done {
+        short(node.len())?;
+        self.register(|| host::permission_node(&self.shared, &node, level))
+    }
+    fn permission_provider(&mut self, user: u64) -> Done {
+        self.register(|| host::permission_provider(&self.shared, user))
+    }
+    fn permission_tree(
+        &mut self,
+        scope: u8,
+        nodes: Vec<wit::CommandTreeNode>,
+        names: Vec<String>,
+    ) -> Done {
+        if nodes.len() != names.len() {
+            return Err(INVALID);
+        }
+        short(
+            nodes
+                .iter()
+                .zip(&names)
+                .map(|(node, s)| node.name.len() + s.len() + 64)
+                .sum(),
+        )?;
+        self.register(|| host::command_tree(&self.shared, scope, &nodes, Some(&names)))
+    }
+    fn network_reply(&mut self, content: String) -> Done {
+        self.run()?;
+        let reply = self.reply.ok_or(Status::UNAVAILABLE.0)?;
+        let content = text(&content)?;
+        done(self.native(|| unsafe { reply(content) }))
+    }
+    fn run_async(&mut self, user: u64) -> Done {
+        let submit = entry!(self.run()?, run_async);
+        self.task(user, |task| unsafe { submit(task) })
+    }
+    fn add_goal(&mut self, entity: u64, priority: u8, interval: u32, user: u64) -> Done {
+        let f = entry!(self.run()?, add_goal);
+        let task = abi::Task {
+            call: Some(host::goal),
+            retired: None,
+            user,
+        };
+        done(self.native(|| unsafe { f(entity, priority, interval, task) }))
+    }
+    fn open_chest(&mut self, player: u64, title: String, slots: Vec<u64>, user: u64) -> Done<i32> {
+        let f = entry!(self.run()?, open_chest);
+        if slots.len() > 54 {
+            return Err(INVALID);
+        }
+        let title = text(&title)?;
+        let mut out = 0;
+        done(self.native(|| unsafe {
+            f(
+                player,
+                title,
+                slots.as_ptr(),
+                slots.len() as u32,
+                user,
+                &mut out,
+            )
+        }))?;
+        Ok(out)
+    }
+    fn entities_in(&mut self, area: wit::Area, entity_type: i32) -> Done<Vec<wit::EntitySubject>> {
+        let f = entry!(self.run()?, entities_in);
+        self.charge_query()?;
+        let bounds = abi::Area {
+            dimension: area.dimension,
+            min: pos(area.min),
+            max: pos(area.max),
+        };
+        let mut rows = vec![abi::EntitySubject::default(); 256];
+        let mut count = 0;
+        done(
+            self.native(|| unsafe { f(bounds, entity_type, rows.as_mut_ptr(), 256, &mut count) }),
+        )?;
+        if count > 256 {
+            return Err(INVALID);
+        }
+        Ok(rows
+            .into_iter()
+            .take(count as usize)
+            .map(convert::subject)
+            .collect())
+    }
+
     fn listen(&mut self, kind: u16, priority: u8, flags: u8, user: u64) -> Done {
         match self.phase {
             Phase::Load => host::listen(&self.shared, kind, priority, flags, user),
@@ -239,7 +359,7 @@ impl wit::PluginImports for State {
         match self.phase {
             Phase::Load => {
                 short(nodes.iter().map(|node| node.name.len() + 64).sum())?;
-                host::command_tree(&self.shared, scope, &nodes)
+                host::command_tree(&self.shared, scope, &nodes, None)
             }
             Phase::Replay => Ok(()),
             _ => Err(NO_CONTEXT),
@@ -637,14 +757,12 @@ impl wit::PluginImports for State {
 
     fn island_value(&mut self, slot: u64) -> Done<String> {
         let read = entry!(self.run()?, island_value);
-        let slot = self.slot(slot)?;
         let bytes = self.native(|| buffer(|out| unsafe { read(slot, out) }))?;
         String::from_utf8(bytes).map_err(|_| INVALID)
     }
 
     fn set_island_value(&mut self, slot: u64, value: String) -> Done {
         let write = entry!(self.run()?, set_island_value);
-        let slot = self.slot(slot)?;
         let value = text(&value)?;
         done(self.native(|| unsafe { write(slot, value) }))
     }
@@ -856,7 +974,7 @@ impl wit::PluginImports for State {
 mod key_tests {
     #[test]
     fn keys_are_relative_to_one_guest_only() {
-        let keys = br#"["wasm_host:shop/a","wasm_host:shop/b","wasm_host:shop2/c","other:shop/d"]"#;
+        let keys = br#"["wasm.shop:a","wasm.shop:b","wasm.shop2:c","other:shop/d"]"#;
         assert_eq!(super::guest_keys(keys, "shop").unwrap(), ["a", "b"]);
         assert!(super::guest_keys(keys, "empty").unwrap().is_empty());
     }

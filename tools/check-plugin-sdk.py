@@ -66,7 +66,7 @@ def smoke_test(sdk, offline, with_wasm):
         # before the native starter updates the outer workspace's local members.
         run(sys.executable, "plugins/wasm-host/wit/generate.py", "--check")
         run("cargo", "test", "--locked", "--manifest-path", wasm_manifest,
-            "-p", "bamboo-wasm-host-tests", "--test", "examples", "--test", "claims")
+            "-p", "bamboo-wasm-host-tests", "--test", "examples", "--test", "claims", "--test", "parity")
     run("cargo", "test", "--locked", "--lib", "-p", "bamboo-plugin-test", "-p", "bamboo-plugin-template")
 
     run("cargo", "test", "--locked", "-p", "bamboo-plugin-test", "--test", "combat",
@@ -89,7 +89,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/plugin-sdk")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--with-wasm", action="store_true",
-                        help="also build the component host and test all five Rust guests (requires wasm32-wasip2)")
+                        help="build the component host and test example guests, parity and isolation (requires wasm32-wasip2)")
     args = parser.parse_args()
     out = args.output_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)

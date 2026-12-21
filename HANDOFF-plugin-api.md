@@ -1,6 +1,6 @@
 # Bamboo 插件 API 接手文档
 
-**原生已接入寻路、定时 AI 目标、世界控制、逐玩家隐藏、跨插件服务与经济账本。** [导航示例](docs/plugin-api-1.3.md#导航与行为)与[服务、账本示例](docs/plugin-api-1.3.md#跨插件服务协议)覆盖本批能力。WIT 1.3.0 保留现有 178 个事件，组件依然共享 66 个宿主调用。
+**原生与 WASM 已覆盖同一套 224 个宿主接口、205 个事件。** 组件有独立的服务端身份 `wasm.<id>`。启动时更新服务端、`wasm_host` 和全部组件，无旧 WIT 导出兼容层。[组件权限及生命周期](docs/plugin-api.md#wasm-组件插件) · [端到端测试](plugins/wasm-host/tests/tests/parity.rs)。
 
 ## 1. 换机后从 main 直接接手
 
@@ -26,12 +26,12 @@ git switch -c codex/plugin-combat
 
 | 部分 | 当前事实 | 从哪里开始看 |
 |---|---|---|
-| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。224 个宿主函数，64 位表长 1,800 字节，205 个原生事件。WASM 对应 66 个宿主入口、178 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
+| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。224 个宿主函数，64 位表长 1,800 字节，205 个原生事件。WASM 对应 224 个宿主入口、205 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
 | 生物 | 能开关单个生物的 NoAI、读写装备副本、拒绝选敌。普通僵尸可指定目标。支持查找附近实体和射线命中，支持按生物设置巡逻、返航和插件目标优先级，未开放 Brain 记忆树替换 | [双僵尸测试](crates/bamboo-plugin-test/tests/mob_hooks.rs) · [能力边界](docs/plugin-ecosystem.md) |
 | 菜单 | Menus 0.2.0：1–6 行只读虚拟箱、图标、左右键、权限、跳页和原版对话框。不是交易容器。旧配置只含 columns 时仍显示对话框 | [默认配置](plugins/bamboo-menus/default.toml) · [插件实现](plugins/bamboo-menus/src/lib.rs) · [窗口实现](crates/mc-bamboo-game/src/menu/virtual_chest.rs) |
 | 成品插件 | Lands、Essentials、Welcome、Menus。已在 Windows 用合并后的 ZIP 跑通菜单跳页调用 Welcome 服规 | [插件目录](plugins/catalog.json) · [联合装载测试](crates/bamboo-plugin-test/tests/bundled.rs) |
 | API 对照 | 26.3 版本静态统计：Bamboo Rust SDK 288 项；Spigot 5,441、Paper 8,216 个类型内方法名。与宿主函数是不同口径，不是覆盖率 | [对照报告及复查步骤](docs/plugin-api-comparison.md) · [统计工具](tools/audit-plugin-api.java) |
-| Pages 与桌面 | 事件和接口分类已区分原生可用、WASM 可用和原生独有。AI 文档由源码生成。接口卡片和 AI 参考由源码、契约与接口表相互校验 | [站点构建](tools/pages/build.mjs) · [AI 文档生成](tools/pages/ai.mjs) |
+| Pages 与桌面 | 事件和接口支持切换原生、WASM 和双 SDK 示例。AI 文档由源码生成。接口卡片和 AI 参考由源码、契约与接口表相互校验 | [站点构建](tools/pages/build.mjs) · [AI 文档生成](tools/pages/ai.mjs) |
 
 新 SDK 依赖扩展后的表长。**旧服务端即使也写着 1.3，仍可能装不下新插件**。服务端、SDK 和插件要取自同一份源码。不要把旧的 [1.3 提案](docs/plugin-api-1.3-proposal.md) 当成当前实现，也不要把本地构建当作已上线。
 

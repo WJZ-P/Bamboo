@@ -50,6 +50,9 @@ events! {
     45, TARGET_CHANGE, TargetChange, on_target_change, player;
     46, ENTITY_RIDE, EntityRide, on_entity_ride, player;
     47, CONSOLE_COMMAND, ConsoleCommand, on_console_command, none;
+    48, PRE_LOGIN, PreLogin, on_pre_login, none;
+    49, SERVER_LIST_PING, ServerListPing, on_server_list_ping, none;
+    50, PLUGIN_MESSAGE, PluginMessage, on_plugin_message, player;
     51, BLOCK_EXPLODE, BlockExplode, on_block_explode, none;
     52, PISTON_MOVE, PistonMove, on_piston_move, none;
     53, FLUID_FLOW, FluidFlow, on_fluid_flow, none;
@@ -180,4 +183,28 @@ events! {
     178, PLAYER_READY_ARROW, PlayerReadyArrow, on_player_ready_arrow, player;
     179, PLAYER_VELOCITY, PlayerVelocity, on_player_velocity, player;
     180, PLAYER_FLOWER_POT_MANIPULATE, PlayerFlowerPotManipulate, on_player_flower_pot_manipulate, player;
+    181, PLAYER_HEALTH_CHANGE, PlayerHealthChange, on_player_health_change, player;
+    182, PLAYER_ABSORPTION_CHANGE, PlayerAbsorptionChange, on_player_absorption_change, player;
+    183, PLAYER_AIR_CHANGE, PlayerAirChange, on_player_air_change, player;
+    184, PLAYER_FREEZE_CHANGE, PlayerFreezeChange, on_player_freeze_change, player;
+    185, PLAYER_BURNING_CHANGE, PlayerBurningChange, on_player_burning_change, player;
+    186, PLAYER_LEVEL_CHANGE, PlayerLevelChange, on_player_level_change, player;
+    187, PLAYER_SATURATION_CHANGE, PlayerSaturationChange, on_player_saturation_change, player;
+    188, PLAYER_EXHAUSTION_CHANGE, PlayerExhaustionChange, on_player_exhaustion_change, player;
+    189, PLAYER_GROUND_CHANGE, PlayerGroundChange, on_player_ground_change, player;
+    190, PLAYER_HAND_CHANGE, PlayerHandChange, on_player_hand_change, player;
+    191, PLAYER_ATTRIBUTE_CHANGE, PlayerAttributeChange, on_player_attribute_change, player;
+    192, ENTITY_HEALTH_CHANGE, EntityHealthChange, on_entity_health_change, none;
+    193, ENTITY_AIR_CHANGE, EntityAirChange, on_entity_air_change, none;
+    194, ENTITY_FREEZE_CHANGE, EntityFreezeChange, on_entity_freeze_change, none;
+    195, ENTITY_BURNING_CHANGE, EntityBurningChange, on_entity_burning_change, none;
+    196, ENTITY_GROUND_CHANGE, EntityGroundChange, on_entity_ground_change, none;
+    197, ENTITY_AGGRESSION_CHANGE, EntityAggressionChange, on_entity_aggression_change, none;
+    198, ENTITY_BABY_CHANGE, EntityBabyChange, on_entity_baby_change, none;
+    199, ENTITY_WATER_CHANGE, EntityWaterChange, on_entity_water_change, none;
+    200, ENTITY_ARROW_COUNT_CHANGE, EntityArrowCountChange, on_entity_arrow_count_change, none;
+    201, ENTITY_STINGER_COUNT_CHANGE, EntityStingerCountChange, on_entity_stinger_count_change, none;
+    202, ENTITY_FLAGS_CHANGE, EntityFlagsChange, on_entity_flags_change, none;
+    203, ENTITY_EQUIPMENT_CHANGE, EntityEquipmentChange, on_entity_equipment_change, none;
+    204, ENTITY_ATTRIBUTE_CHANGE, EntityAttributeChange, on_entity_attribute_change, none;
 }

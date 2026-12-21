@@ -79,9 +79,27 @@ if (docs) {
   find();
 }
 
+// Both SDKs cover the whole catalog. The selector changes the displayed code,
+// leaving results, category counts and deep links intact.
+function configureExamples(select) {
+  const mode = new URLSearchParams(location.search).get("sdk");
+  if (mode === "native" || mode === "wasm") select.value = mode;
+  function apply() {
+    root.dataset.examples = select.value;
+  }
+  select.addEventListener("change", () => {
+    apply();
+    const url = new URL(location.href);
+    if (select.value) url.searchParams.set("sdk", select.value);
+    else url.searchParams.delete("sdk");
+    history.replaceState(null, "", url);
+  });
+  apply();
+}
+
 const input = $("#find-event");
 if (input) {
-  const runtime = $("#runtime");
+  configureExamples($("#runtime"));
   const cancel = $("#cancel");
   const categories = document.querySelectorAll("[data-filter]");
   const rows = [...document.querySelectorAll(".event")];
@@ -97,7 +115,6 @@ if (input) {
     rows.forEach((row, i) => {
       const data = row.dataset;
       row.hidden = (group !== "all" && data.group !== group)
-        || (runtime.value && data.runtime !== runtime.value)
         || (cancel.value && data.cancel !== cancel.value)
         || !(id ? data.id === id[1] : names[i].includes(query) || data.key.toLowerCase().includes(query));
       if (!row.hidden) count++;
@@ -107,7 +124,7 @@ if (input) {
   }
 
   function reset() {
-    input.value = runtime.value = cancel.value = "";
+    input.value = cancel.value = "";
     group = "all";
     filter();
   }
@@ -128,7 +145,6 @@ if (input) {
     });
   }
   input.addEventListener("input", filter);
-  runtime.addEventListener("change", filter);
   cancel.addEventListener("change", filter);
   $("#reset").addEventListener("click", () => {
     reset();
@@ -163,7 +179,7 @@ for (const block of document.querySelectorAll("pre > code")) {
 // and fragment links still reveal an entry hidden by a previous search.
 const apiQuery = $("#api-query");
 if (apiQuery) {
-  const runtime = $("#api-runtime");
+  configureExamples($("#api-runtime"));
   const norm = value => value.toLowerCase().replace(/[\s_.:#-]/g, "");
   const entries = [...document.querySelectorAll(".api-entry")].map(row => ({
     row,
@@ -174,12 +190,11 @@ if (apiQuery) {
   const help = [...document.querySelectorAll(".api-help, .api-explain")];
   function update() {
     const value = norm(apiQuery.value);
-    const filtered = Boolean(value || runtime.value);
+    const filtered = Boolean(value);
     let found = 0;
     for (const entry of entries) {
       const { row, text } = entry;
-      row.hidden = (runtime.value !== "" && row.dataset.runtime !== runtime.value)
-        || !text.includes(value);
+      row.hidden = !text.includes(value);
       if (!row.hidden) found++;
     }
     for (const group of groups) group.hidden = !group.querySelector(".api-entry:not([hidden])");
@@ -189,7 +204,6 @@ if (apiQuery) {
   }
   function clearSearch() {
     apiQuery.value = "";
-    runtime.value = "";
     update();
   }
   function jump() {
@@ -214,7 +228,6 @@ if (apiQuery) {
       }
     }
   });
-  runtime.addEventListener("change", update);
   $("#api-clear").addEventListener("click", () => {
     clearSearch();
     for (const { row } of entries) row.open = false;

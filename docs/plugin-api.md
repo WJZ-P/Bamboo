@@ -185,7 +185,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 #### 范围与视线
 
-原生插件可用 [`entities_in` 和 `raycast_entity`](plugin-api-1.3.md#范围查询与射线) 在已持有的区块中查找目标。前者按位置和类型筛选非玩家实体，后者按碰撞箱和方块遮挡查找首个命中。两者都不会加载区块。当前 WASM 仍可用 `players_in` 查询玩家。
+原生和 WASM 插件可用 [`entities_in` 和 `raycast_entity`](plugin-api-1.3.md#范围查询与射线) 在已持有的区块中查找目标。前者按位置和类型筛选非玩家实体，后者按碰撞箱和方块遮挡查找首个命中。两者都不会加载区块。两套 SDK 都可用 `players_in` 查询玩家。
 
 #### 并行实体事件回调中的宿主权限
 
@@ -804,7 +804,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 ### 状态变化通知
 
-以下 24 个事件是原生只读通知。在岛的玩家更新阶段末尾，宿主比较相邻两次采样。首次看到、换岛或句柄对应的 UUID 变化时建立基线。对象离开时丢弃基线。同一刻多次写只报告最终差异，改回原值不报告。对象在采样前离开时没有末次变化通知。拦截命中请用 `PlayerHurt` 或 `EntityHurt`，死亡判定请用对应的死亡事件。
+以下 24 个事件是两套 SDK 共享的只读通知。在岛的玩家更新阶段末尾，宿主比较相邻两次采样。首次看到、换岛或句柄对应的 UUID 变化时建立基线。对象离开时丢弃基线。同一刻多次写只报告最终差异，改回原值不报告。对象在采样前离开时没有末次变化通知。拦截命中请用 `PlayerHurt` 或 `EntityHurt`，死亡判定请用对应的死亡事件。
 
 ```rust
 registrar.event(abi::PLAYER_HEALTH_CHANGE, abi::NORMAL, false, 0)?;
@@ -1177,7 +1177,18 @@ plugins/wasm_host/
 
 契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.3 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
 
-组件不含登录前、服务器列表、Play 插件消息和 181–204 的 24 种状态变化事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、普通和可取消任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
+原生与 WASM 都提供 **224 个宿主接口、205 个事件**。另外两个 WIT 导入 `add-suggestion` 和 `network-reply` 服务于回调，不重复计数。普通事件、命令、任务和权限的调用方式见[组件开发示例](plugin-guide.md#使用组件版接口)。
+
+| 场景 | WASM Rust 用法 | 执行边界 |
+|---|---|---|
+| 预登录 | 在 `PreLogin` 中执行 `event.deny_login("维护中")?` | 拒绝原因由宿主验证，只在本次可写监听期间有效 |
+| 服务器列表 | 从 `ServerListPing` 读取 `listing`，调用 `event.set_server_list(json)?` | 传入服务端列表示例同结构的 JSON。网络事件不能直接访问世界 |
+| Play 消息 | `registrar.channel("demo:ui")?`，另登记 `kind::PLUGIN_MESSAGE` | 仅分发给登记该通道的组件，载荷复制为字节列表 |
+| 权限 | `registrar.permission_node("gate.enter", 3)?`，提供者登记 `registrar.permission_provider(17)?` | 在 `on_permission` 读取玩家快照和节点，全服只登记一个提供者。回调不能直接借用世界 |
+| 异步任务 | `api::run_async(user)?` 进入 `on_task(0, user)` | 异步回调不能读写世界。可用 `api::run_global`、`api::run_at` 或 `api::run_on_player` 回到对应上下文 |
+| 状态变化 | `registrar.event(kind::PLAYER_HEALTH_CHANGE, priority::NORMAL, false, 0)?` | 181–204 与原生共享刻末采样和只读语义，详见[状态变化通知](#状态变化通知) |
+
+网络回复只传字符串。原生记录中的函数指针留在宿主，WIT 事件字段见[组件事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。本开发版与旧组件导出集合不兼容，升级时须同步重编宿主和组件。
 
 ### 清单和生命周期
 
@@ -1190,7 +1201,7 @@ abi = "1.3"             # 主版本必须是 1，次版本不高于宿主的 3
 instances = "pooled"    # 或 "single"，缺省是 pooled
 ```
 
-`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志；它已经登记的回调变成空操作。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
+`wasm_host` 装载时按文件名顺序处理 `plugins/*.wasm`：编译、实例化、调用 `manifest()` 和 `load(config)`。监听器、命令和命令树只能在 `load` 里登记。`load` 返回非 0、清单不合格或组件用到了被拒绝的能力时，只有这个 guest 不装载，原因写进日志；本次装载登记的命令、通道、权限和监听器全部丢弃。`enable` 和 `disable` 各调用一次，各在一个实例上执行；实例池里的其他实例不会收到，所以不要在 `enable` 里准备别的回调要用的内存状态。
 
 ### 实例池
 
@@ -1219,8 +1230,8 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 
 以下情况停用这个 guest，并把原因写进日志和快照：超出预算被打断、trap（包括 Rust 的 panic、越界访问、栈溢出、调用了被拒绝的能力）、回调返回了错误状态或未定义的标志位、新实例初始化失败。停用只影响这一个 guest：
 
-- 原生回调照常返回成功，`wasm_host` 和其他 guest 不受影响；
-- 出故障的这次事件回调里设置的取消位被丢弃，`set-event-blocks`、`set-event-amount` 和 `set-event-items` 的改动被撤回；
+- 对应组件的宿主身份被标记为停用，`wasm_host` 和其他组件继续运行。
+- 出故障的这次事件回调里设置的取消位被丢弃，本次监听器暂存的方块列表、数量、物品、伤害和网络回复不会提交。
 - **已经发生的世界写入、消息、任务登记和持久数据写入不回滚**；
 - 停用后它的监听器、命令和任务都不再被调用，已排队的任务到期时只做清理，它持有的加载票被释放。重新启用要重启服务端。
 
@@ -1252,12 +1263,14 @@ instances = "pooled"    # 或 "single"，缺省是 pooled
 
 ### 和其他 guest 的隔离
 
-所有 guest 共用 `wasm_host` 的原生身份，宿主在这层身份之内再按 guest 分开：
+服务端为每个成功装载的组件分配独立身份 `wasm.<清单 ID>`。例如 `shop.wasm` 的 `MANIFEST` 使用 `shop`，服务提供者、请求发送者和服务器侧查询使用 `wasm.shop`。不同组件可使用相同的私有键、目标编号、Boss 栏 ID 和菜单编号。服务名、货币名和计分板仍是全局资源。
 
-- 持久数据：guest 写的键 `kills` 存成 `wasm_host:<guest>/kills`；带别的名字空间的键被拒绝，读不到别的 guest 的数据。
-- 岛内值：槽号必须小于 2^48，每个 guest 有自己的槽空间。
+- 组件 `shop` 写入的持久键 `kills` 存成 `wasm.shop:kills`。读取键列表时只返回本组件的相对路径。不会导入旧的共享身份数据。
+- 岛内值：每个组件拥有独立的完整 `u64` 槽号空间。
 - 任务令牌和加载票：只能由登记它的 guest 使用和释放。
-- 命令：原生限定名是 `wasm_host:<命令>`。两个 guest 登记同名命令时，先装载（文件名靠前）的得到它，后一个的登记返回 `REFUSED` 并写一条 `warn` 日志。
+- 命令使用 `wasm.<id>:<命令>` 限定。两个组件登记同名命令时，先成功装载的组件取得该名字，后一个返回 `REFUSED`。
+- 服务请求以独立身份校验发送者。货币账本仅允许提供者写入，宿主保存到 `plugins/wasm_host/components/<id>/ledger/wasm.<id>/`。详见[账本约束](plugin-api-1.3.md#经济账本)。
+- 开发重启时，宿主调用 `disable` 后用 `save_dev_state` 取回最多 1 MiB 的字节，写到 `plugins/.dev-state/wasm.<id>.bin`。下一次装载的初始实例在 `load` 后、`enable` 前收到 `restore_dev_state`。成功装载后删除文件。普通关服不写。需要跨回调共享内存时选择 `single`。
 
 ### 统计
 

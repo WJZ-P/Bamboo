@@ -75,3 +75,18 @@ crate-type = ["cdylib"]
 name = "quiet"
 path = "fixtures/quiet.rs"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "parity"
+path = "fixtures/parity.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "peer"
+path = "fixtures/peer.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gateway"
+path = "fixtures/gateway.rs"
+crate-type = ["cdylib"]

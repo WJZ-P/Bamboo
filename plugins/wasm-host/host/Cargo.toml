@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Runs sandboxed component plugins inside Bamboo as one native plugin."
+description = "Runs sandboxed components with independent plugin identities inside Bamboo."
 
 [lib]
 name = "wasm_host"

@@ -1,17 +1,7 @@
-//! 把沙箱里的组件插件当作一个原生插件跑在 Bamboo 里。
-//!
-//! 本库以 `wasm_host` 这个 id 被原生宿主装载，再从自己的 `plugins/` 目录装载每个 `.wasm`
-//! 组件（下称 guest）。guest 的监听器、命令和任务都登记在 `wasm_host` 名下，由本库转到
-//! 对应的 guest 实例。任何一个 guest 出错只停用它自己：原生回调总是返回成功，`wasm_host`
-//! 和其余 guest 照常工作。
-//!
-//! Runs sandboxed component plugins inside Bamboo as one native plugin.
-//!
-//! The native host loads this library under the id `wasm_host`; it then loads every `.wasm`
-//! component (a guest) from its own `plugins/` directory. Guest listeners, commands and
-//! tasks are registered under `wasm_host` and routed here to the right guest instance. A
-//! failing guest disables only itself: native callbacks always report success, so
-//! `wasm_host` and the other guests keep working.
+//! 组件适配器。服务端给每个加载成功的组件分配独立的 `wasm.<id>` 身份。
+//! Each successful component registration has a distinct server identity. Listeners,
+//! commands, tasks, permission checks and lifecycle callbacks execute under its owner.
+//! A fault disables that component while leaving the adapter and its peers running.
 
 mod clock;
 mod convert;
@@ -19,6 +9,7 @@ mod guest;
 mod host;
 mod imports;
 mod limits;
+mod restart;
 mod state;
 mod stats;
 mod wasi;

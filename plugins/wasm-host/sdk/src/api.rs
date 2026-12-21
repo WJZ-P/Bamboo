@@ -126,8 +126,8 @@ pub fn acquire_chunk_ticket(dimension: u64, chunk_x: i32, chunk_z: i32) -> Resul
 pub fn release_chunk_ticket(ticket: u64) -> Result<(), Status> {
     ok(bindings::release_chunk_ticket(ticket))
 }
-/// 读本岛的插件槽，没写过时为 `None`。槽号必须小于 2 的 48 次方。
-/// Read this island's plugin slot, `None` when unset. Slots must be below 2^48.
+/// 读本岛的插件槽，没写过时为 `None`。
+/// Read this island's plugin slot, `None` when unset.
 pub fn island_value(slot: u64) -> Result<Option<String>, Status> {
     match bindings::island_value(slot) {
         Ok(value) => Ok(Some(value)),
@@ -299,3 +299,58 @@ pub fn schedule(plan: crate::TaskPlan, user: u64) -> Result<u64, Status> {
 pub fn cancel_task(id: u64) -> Result<bool, Status> {
     ok(bindings::cancel_task(id))
 }
+
+include!("extended.rs");
+
+/// Decode an independent item copy from NBT for the current callback.
+pub fn decode_item(bytes: &[u8]) -> Result<ItemCopy, Status> {
+    ok(bindings::item_decode(bytes)).map(ItemCopy)
+}
+/// Open a read-only chest menu, with zero handles for empty slots.
+pub fn open_chest(
+    player: u64,
+    title: &str,
+    slots: &[Option<ItemCopy>],
+    user: u64,
+) -> Result<i32, Status> {
+    if slots.len() > 54 {
+        return Err(Status::INVALID);
+    }
+    let ids: Vec<_> = slots.iter().map(|item| item.map_or(0, |v| v.0)).collect();
+    ok(bindings::open_chest(player, title, &ids, user))
+}
+/// Owned snapshot of non-player entities in the area.
+pub fn entities_in(
+    area: crate::Area,
+    entity_type: Option<i32>,
+) -> Result<Vec<crate::EntitySubject>, Status> {
+    if entity_type.is_some_and(|v| v < 0) {
+        return Err(Status::INVALID);
+    }
+    ok(bindings::entities_in(area, entity_type.unwrap_or(-1)))
+}
+/// Query the first unobstructed entity on a ray.
+pub fn raycast_entity(
+    from: Location,
+    to: Location,
+    exclude: u64,
+) -> Result<Option<bindings::EntityHit>, Status> {
+    let hit = ok(bindings::raycast_entity(from, to, exclude))?;
+    Ok((hit.subject.entity != 0).then_some(hit))
+}
+/// The mob's current attack target, if any.
+pub fn entity_target(entity: u64) -> Result<Option<bindings::AttackTarget>, Status> {
+    let t = ok(bindings::entity_target(entity))?;
+    Ok((t.kind != 0).then_some(t))
+}
+/// Run an off-thread task. Only the native async-safe subset is available in on_task.
+pub fn run_async(user: u64) -> Result<(), Status> {
+    ok(bindings::run_async(user))
+}
+/// Install a periodic AI goal. Its on_task callback receives the mob handle and user ID.
+pub fn add_goal(entity: u64, priority: u8, interval: u32, user: u64) -> Result<(), Status> {
+    ok(bindings::add_goal(entity, priority, interval, user))
+}
+
+mod display;
+pub use display::*;

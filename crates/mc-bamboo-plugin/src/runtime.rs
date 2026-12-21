@@ -984,6 +984,20 @@ fn frame<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
 fn active<R>(f: impl FnOnce(Option<&Active<'_>>) -> R) -> R {
     frame(|s| f(s.filter(|s| s.world)))
 }
+pub(super) extern "C" fn current_component() -> u32 {
+    frame(|f| {
+        f.and_then(|v| v.plugin.component)
+            .map_or(u32::MAX, |c| c.index)
+    })
+}
+
+fn component_status(plugin: &Plugin, status: Status) -> Status {
+    if status == Status::OK && plugin.component.is_some_and(|c| (c.failed)(c.index) != 0) {
+        Status::REFUSED
+    } else {
+        status
+    }
+}
 struct Restore(*const Active<'static>);
 impl Drop for Restore {
     fn drop(&mut self) {
@@ -1393,6 +1407,7 @@ impl HookTable {
                 });
             }
         }
+        let result = component_status(plugin, result);
         plugin.result(NAMES[kind], result);
         result
     }
@@ -1569,7 +1584,7 @@ impl HookTable {
             if let Some(start) = start {
                 slot.sample(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
             }
-            plugin.result(NAMES[SUGGESTION], status);
+            plugin.result(NAMES[SUGGESTION], component_status(plugin, status));
             if status != Status::OK {
                 values.clear();
             }
@@ -1691,7 +1706,13 @@ impl HookTable {
             if enable { ENABLE } else { DISABLE },
             ctx,
             None,
-            || unsafe { call() },
+            || unsafe {
+                if let Some(c) = self.frozen.plugins[index].component {
+                    (c.lifecycle)(c.index, u8::from(enable))
+                } else {
+                    call()
+                }
+            },
         );
     }
 }

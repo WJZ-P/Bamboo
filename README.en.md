@@ -205,9 +205,11 @@ Download a successful [Windows and Linux x86_64 build](https://github.com/WJZ-P/
 
 [Host API reference](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html) · [Build the SDK source bundle](docs/plugin-guide.md#导出源码开发包) · [Event reference](https://wjz-p.github.io/Bamboo/plugins.html)
 
+[WASM API examples](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm) · [WASM event registration](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm) · [Building components](docs/plugin-guide.md#写一个-wasm-组件插件)
+
 [Patrol and return](docs/plugin-api-1.3.md#导航与行为) · [World controls and visibility](docs/plugin-api-1.3.md#世界与观察者) · [Plugin services](docs/plugin-api-1.3.md#跨插件服务协议) · [Economy ledger](docs/plugin-api-1.3.md#经济账本)
 
-Native and WASM plugins can run together. Native plugins load directly and suit frequent callbacks or full API access. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
+Native and WASM plugins can run together. Both SDKs expose all 224 host functions and 205 events. Native plugins load directly and suit frequent callbacks. Install the optional [`wasm_host`](docs/plugin-guide.md#装上宿主) to distribute one WASM component across platforms. Bukkit and Paper plugins need porting to Bamboo’s API.
 
 | | Native plugins | WASM component plugins |
 |---|---|---|
@@ -215,8 +217,8 @@ Native and WASM plugins can run together. Native plugins load directly and suit 
 | Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |
-| Host functions | 224, including navigation, AI goals, world controls, visibility, services and ledgers | 66 plus a command suggestion helper |
-| Events | 205 | 178. Pre-login, server list queries, plugin messages and 24 end-of-tick state notifications are native only. |
+| Host functions | 224, including navigation, AI goals, world controls, visibility, services and ledgers | 224 plus suggestion and network reply helpers |
+| Events | 205 | 205, including login, server list queries, plugin messages and state changes |
 
 With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 

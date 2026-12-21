@@ -263,6 +263,7 @@ pub(crate) struct State {
     pub phase: Phase,
     pub suggest: Option<SuggestOut>,
     pub edits: Edits,
+    pub reply: Option<abi::NetworkReplyFn>,
     pub meter: Meter,
     pub queries_left: u16,
     pub limits: StoreLimits,
@@ -275,6 +276,7 @@ impl State {
             phase,
             suggest: None,
             edits: Edits::default(),
+            reply: None,
             meter: Meter::default(),
             queries_left: 0,
             limits: StoreLimitsBuilder::new()

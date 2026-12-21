@@ -2,9 +2,9 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-相对 1.2 新增 124 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
+原生和 WASM 共用 224 个宿主入口和 205 个事件。所有操作都受调用阶段、目标归属和对应资源的权限检查。
 64 位 `BambooHostTable` 共 224 个函数指针，大小 1,800 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
-开发版的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in`、`raycast_entity`、34 个战斗与状态入口，以及[导航](#导航与行为)、[世界与观察者](#世界与观察者)、[服务](#跨插件服务协议)和[经济](#经济账本)的 66 个入口仅原生可用。
+[导航](#导航与行为)、[世界控制](#世界与观察者)、[服务](#跨插件服务协议)和[经济系统](#经济账本)同时支持两套 SDK。可直接切换到[组件调用示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
@@ -27,7 +27,7 @@ C 端批量读取时传入输出数组、元素容量和非空的计数指针。
 
 ### 范围查询与射线
 
-这两个原生接口只在调用时读取数据，不加载区块，也不向其他岛请求数据。请在持有目标区域的岛回调或独占世界任务中使用。只有事件快照时可先用 `run_on_entity` 或 `run_at` 调度。需要跨刻跟随的实体请保存 UUID。
+这两个接口只在调用时读取数据，不加载区块，也不向其他岛请求数据。请在持有目标区域的岛回调或独占世界任务中使用。只有事件快照时可先用 `run_on_entity` 或 `run_at` 调度。需要跨刻跟随的实体请保存 UUID。
 
 | 调用 | 结果 |
 |---|---|
@@ -53,7 +53,7 @@ if let Some(hit) = api.raycast_entity(from, to, entity)?
 
 ### 普通僵尸的攻击目标
 
-仅原生插件可调用以下三个入口。第一个参数是本次回调中普通僵尸的运行时句柄。跨刻请保存僵尸的 UUID，用 `run_on_entity` 跟随它，任务退役时清理插件状态。读取和变更都要求持有主体所在的岛。目标必须在主体所在维度且同属当前回调。宿主不会为此加载区块、借用远端实体或等待另一个岛。
+原生和 WASM 插件均可调用以下三个入口。第一个参数是本次回调中普通僵尸的运行时句柄。跨刻请保存僵尸的 UUID，用 `run_on_entity` 跟随它，任务退役时清理插件状态。读取和变更都要求持有主体所在的岛。目标必须在主体所在维度且同属当前回调。宿主不会为此加载区块、借用远端实体或等待另一个岛。
 
 | 原生 Rust 调用 | 结果 |
 |---|---|
@@ -61,7 +61,7 @@ if let Some(hit) = api.raycast_entity(from, to, entity)?
 | `api.set_entity_target(zombie, target_uuid)?` | 在执行时重新解析目标 UUID。玩家用 `api.player(player)?.uuid`，非玩家生物用 `api.entity_subject(mob)?.uuid`。不传网络 ID。 |
 | `api.clear_entity_target(zombie)?` | 请求清除当前目标。无需传入特殊 UUID。原版 AI 下次仍可选敌。 |
 
-目标变更前同步分发事件 45 `TargetChange`。监听器从 `subject.entity` 识别僵尸，`previous` 和 `proposed` 是句柄，零表示空。取消后原目标不变。重复指定同一个有效目标、重复清空已空字段均成功且不再触发事件。事件回调只有主体快照，不能嵌套读写攻击目标。WASM 1.3.0 可监听和否决同一事件，WIT 没有这三个宿主导入。
+目标变更前同步分发事件 45 `TargetChange`。监听器从 `subject.entity` 识别僵尸，`previous` 和 `proposed` 是句柄，零表示空。取消后原目标不变。重复指定同一个有效目标、重复清空已空字段均成功且不再触发事件。事件回调只有主体快照，不能嵌套读写攻击目标。WASM 也可监听和否决同一事件，并使用 `api::entity_target`、`api::set_entity_target`、`api::clear_entity_target`。
 
 读操作不改变 AI。目标已死、离线、不再可见或失去可攻击资格时返回 `None`。如果原版 AI 仍保留失效的原句柄，显式清空仍会对这个旧值发出一次可取消的变更。指定目标不修改 NoAI，不保证有路可走，也不锁定后续选择。需要持续保护某个目标时，由插件在事件中实施规则。
 
@@ -77,7 +77,7 @@ if let Some(hit) = api.raycast_entity(from, to, entity)?
 
 ### 属性与战斗
 
-适用范围为原生 Rust 和 C 插件。[34 个接口逐项速查](plugin-reference.md#属性装备与战斗)包含参数、返回值和数值边界。[可运行示例](../crates/bamboo-plugin-test/tests/combat.rs)在两个独立插件中演示装备、加成叠加和伤害结算。
+原生和 WASM 插件都可以使用。[34 个接口逐项速查](plugin-reference.md#属性装备与战斗)包含参数、返回值和数值边界。[可运行示例](../crates/bamboo-plugin-test/tests/combat.rs)在两个独立插件中演示装备、加成叠加和伤害结算。
 
 #### 给精英怪增加 12 点生命上限
 
@@ -127,7 +127,7 @@ fn reduce_burning(api: Api) -> Result<(), Status> {
 
 ### 导航与行为
 
-原生插件可以给一只生物指定目的地，也可以按固定间隔让自己的 Rust 代码选择目标。下面的巡逻插件把当前位置记为家，每五刻查看一次状态。第一次先走向岗哨，到达后返航。完整的绕墙测试见 [navigation.rs](../crates/bamboo-plugin-test/tests/navigation.rs)。
+两套 SDK 都可以给一只生物指定目的地，也可以按固定间隔让自己的 Rust 代码选择目标。下面的巡逻插件把当前位置记为家，每五刻查看一次状态。第一次先走向岗哨，到达后返航。完整的绕墙测试见 [navigation.rs](../crates/bamboo-plugin-test/tests/navigation.rs)。
 
 ```rust
 use bamboo_plugin::{abi, Api, Status};
@@ -238,7 +238,7 @@ match api.service_response(request) {
 
 ### 经济账本
 
-原生插件可通过 `open_currency` 管理一份持久化账本。首个打开名称的插件是本次运行的提供者。所有插件可读，写入和按请求号查交易仅限提供者。部署时给每种货币固定一个提供者，避免换成另一个插件目录而打开新账本。每个宿主同时最多打开 64 种货币。
+两套 SDK 均可通过 `open_currency` 管理一份持久化账本。首个打开名称的插件是本次运行的提供者。所有插件可读，写入和按请求号查交易仅限提供者。部署时给每种货币固定一个提供者，避免换成另一个插件目录而打开新账本。每个宿主同时最多打开 64 种货币。
 
 ```rust
 api.open_currency("coins", 2)?;
@@ -292,7 +292,7 @@ fn follow(api: Api, player: u64) -> Result<u64, Status> {
 每次按目标重新找归属，目标退役后停止重复。`cancel_task(id)` 允许从任务内部调用，只阻止后续执行；
 过期、已取消或其他插件的编号不会取消任何任务。取消不触发退役通知。
 新式任务每个原生插件上限 4096 项。为防止反复提交和取消撑大延迟队列，已取消的排队项到期出队时才归还原生名额。
-组件还受每 guest 4096 个等待任务和共享原生宿主总额度限制。
+每个组件有独立的定时器名额和最多 4,096 个待派发的组件任务。
 
 ### 原子改动多格物品
 
@@ -316,11 +316,11 @@ fn move_to_empty_slot(api: Api, player: u64) -> Result<Option<i32>, Status> {
 
 读取后需要编辑数量时，另取副本作为新值，保留原副本做比较。以上保证只覆盖一个目标。跨背包、余额或数据库的结算仍要由插件处理幂等和补偿。
 
-### WASM 组件额外入口
+### WASM 调用约定
 
 `food`、`experience`、`entity_by_uuid`、`entity_subject_of`、`biome`、`heightmap`、`persistent_keys` 和
 `has_permission` 复用原生宿主的归属和权限检查。只列出当前 guest 自己的相对持久键。
 每个组件回调的空间批量查询和权限查询共用 64 次额度。组件任务只接受自己的令牌。
-物品归档字节的直接导入导出仍限原生插件。
+物品副本用 `item.encode()?` 导出存档 NBT，使用 `api::decode_item(&bytes)?` 在当前回调内重新创建副本。
 
-[完整提案](plugin-api-1.3-proposal.md)中的全服分页、岛拆合事件、带代际的快照和虚拟菜单仍在设计中。
+[完整提案](plugin-api-1.3-proposal.md)中的全服分页、岛拆合事件、带代际的快照仍在设计中。两套 SDK 现均可用 `open_chest` 打开只读虚拟菜单。

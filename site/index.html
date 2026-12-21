@@ -327,7 +327,10 @@
           <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
           <dd><span lang="zh-CN">和服务端同一进程</span><span lang="en">Same process as the server</span></dd>
           <dt><span lang="zh-CN">能力</span><span lang="en">Reach</span></dt>
-          <dd><span lang="zh-CN">全部接口</span><span lang="en">The full API</span></dd>
+          <dd>
+            <span lang="zh-CN"><a href="docs/plugin-reference.html?sdk=native"><span data-plugin-count="calls">224</span> 个接口</a> · <a href="plugins.html?sdk=native"><span data-plugin-count="events">205</span> 种事件</a></span>
+            <span lang="en"><a href="docs/plugin-reference.html?sdk=native"><span data-plugin-count="calls">224</span> functions</a> · <a href="plugins.html?sdk=native"><span data-plugin-count="events">205</span> events</a></span>
+          </dd>
         </dl>
       </article>
       <article class="panel plugin-card reveal">
@@ -340,9 +343,12 @@
           <dt><span lang="zh-CN">分发</span><span lang="en">Shipping</span></dt>
           <dd><span lang="zh-CN">一份 <code>.wasm</code> 到处用</span><span lang="en">One <code>.wasm</code> everywhere</span></dd>
           <dt><span lang="zh-CN">隔离</span><span lang="en">Isolation</span></dt>
-          <dd><span lang="zh-CN">沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个</span><span lang="en">Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest</span></dd>
+          <dd><span lang="zh-CN">沙箱内运行，事件回调有 5 ms CPU 预算。组件超时或出错时单独停用。</span><span lang="en">Sandboxed with a 5 ms CPU budget for event callbacks. A timeout or trap disables only that component.</span></dd>
           <dt><span lang="zh-CN">能力</span><span lang="en">Reach</span></dt>
-          <dd><span lang="zh-CN">178 种事件、命令、任务、持久数据等；不含网络、计分板等几组</span><span lang="en">178 events, commands, tasks, persistent data and more; not networking, scoreboards and a few other groups</span></dd>
+          <dd>
+            <span lang="zh-CN"><a href="docs/plugin-reference.html?sdk=wasm"><span data-plugin-count="calls">224</span> 个接口</a> · <a href="plugins.html?sdk=wasm"><span data-plugin-count="events">205</span> 种事件</a></span>
+            <span lang="en"><a href="docs/plugin-reference.html?sdk=wasm"><span data-plugin-count="calls">224</span> functions</a> · <a href="plugins.html?sdk=wasm"><span data-plugin-count="events">205</span> events</a></span>
+          </dd>
         </dl>
       </article>
     </div>

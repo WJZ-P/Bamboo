@@ -79,6 +79,36 @@ fn done(result: Result<(), i32>) -> Result<(), Status> {
 }
 
 impl Registrar {
+    /// Register a namespaced play channel for this component.
+    pub fn channel(&self, name: &str) -> Result<(), Status> {
+        done(bindings::register_channel(name))
+    }
+    /// Declare the default operator level for a permission.
+    pub fn permission_node(&self, node: &str, level: u8) -> Result<(), Status> {
+        done(bindings::permission_node(node, level))
+    }
+    /// Answer permission queries via Plugin::on_permission.
+    pub fn permission_provider(&self, user: u64) -> Result<(), Status> {
+        done(bindings::permission_provider(user))
+    }
+    /// Register a command tree with one optional permission per node.
+    pub fn command_tree_with_permissions(
+        &self,
+        scope: CommandScope,
+        nodes: &[CommandNode<'_>],
+        permissions: &[Option<&str>],
+    ) -> Result<(), Status> {
+        if nodes.len() != permissions.len() {
+            return Err(Status::INVALID);
+        }
+        let nodes: Vec<_> = nodes.iter().map(|node| node.to_wit()).collect();
+        let names: Vec<_> = permissions
+            .iter()
+            .map(|v| v.unwrap_or_default().to_owned())
+            .collect();
+        done(bindings::permission_tree(scope as u8, &nodes, &names))
+    }
+
     /// 登记普通监听器。`user` 原样传回 [`Plugin::on_event`]。
     /// Register a listener; `user` comes back in [`Plugin::on_event`].
     pub fn event(
@@ -128,6 +158,23 @@ impl Registrar {
 pub trait Plugin: Sized + 'static {
     /// 清单。 / The manifest.
     const MANIFEST: Manifest;
+
+    /// Called after disable on a development restart only. At most 1 MiB per component.
+    fn save_dev_state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Runs once on the initial instance, after load and before enable.
+    fn restore_dev_state(&mut self, _state: &[u8]) {}
+
+    /// A permission provider must answer from local state. No world access is available.
+    fn on_permission(
+        &mut self,
+        _player: &bindings::PermissionSubject,
+        _node: &str,
+        _user: u64,
+    ) -> Result<bool, Status> {
+        Ok(false)
+    }
 
     /// 读配置并登记监听器和命令。`config` 是 `plugins/wasm_host/plugins/<id>.toml` 的原文，
     /// 没有这个文件时为空。每个实例都会跑一次，登记的内容必须每次相同。这里只能登记和写日志。
@@ -213,6 +260,33 @@ fn with<P: Plugin>(call: impl FnOnce(&mut P) -> Result<(), Status>) -> Result<()
 pub struct Adapter<P>(PhantomData<P>);
 
 impl<P: Plugin> Adapter<P> {
+    pub fn save_state() -> Vec<u8> {
+        let mut state = Vec::new();
+        let _ = with::<P>(|p| {
+            state = p.save_dev_state();
+            Ok(())
+        });
+        state
+    }
+    pub fn restore_state(data: &[u8]) -> i32 {
+        code(with::<P>(|p| {
+            p.restore_dev_state(data);
+            Ok(())
+        }))
+    }
+    pub fn permission(subject: &bindings::PermissionSubject, node: &str, user: u64) -> i32 {
+        let mut answer = false;
+        let result = with::<P>(|plugin| {
+            answer = plugin.on_permission(subject, node, user)?;
+            Ok(())
+        });
+        if result.is_ok() {
+            i32::from(answer)
+        } else {
+            -code(result).saturating_abs()
+        }
+    }
+
     #[doc(hidden)]
     pub fn manifest() -> String {
         P::MANIFEST.render()

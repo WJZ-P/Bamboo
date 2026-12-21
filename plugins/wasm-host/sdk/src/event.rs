@@ -49,6 +49,11 @@ macro_rules! events {
         }
 
         impl<P: Plugin> bindings::Guest for Adapter<P> {
+            fn permission_check(subject:bindings::PermissionSubject,node:String,user:u64)->i32{
+                Self::permission(&subject,&node,user)
+            }
+            fn save_dev_state()->Vec<u8>{ Self::save_state() }
+            fn restore_dev_state(data:Vec<u8>)->i32{Self::restore_state(&data)}
             fn manifest() -> String {
                 Self::manifest()
             }
@@ -102,6 +107,23 @@ pub struct Event {
 }
 
 impl Event {
+    /// Supply the pre-login refusal reason and set the cancellation flag.
+    pub fn deny_login(&mut self, reason: &str) -> Result<(), crate::Status> {
+        if !matches!(self.data, EventData::PreLogin(_)) {
+            return Err(crate::Status::INVALID);
+        }
+        bindings::network_reply(reason).map_err(crate::Status)?;
+        self.set_cancelled(true);
+        Ok(())
+    }
+    /// Replace the server-list response with validated JSON during a writable ping.
+    pub fn set_server_list(&self, json: &str) -> Result<(), crate::Status> {
+        if !matches!(self.data, EventData::ServerListPing(_)) {
+            return Err(crate::Status::INVALID);
+        }
+        bindings::network_reply(json).map_err(crate::Status)
+    }
+
     pub(crate) fn new(data: EventData, flags: u16) -> Self {
         Self {
             player: data.player(),

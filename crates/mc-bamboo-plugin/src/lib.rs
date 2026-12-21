@@ -57,6 +57,7 @@ pub struct Registration {
 
 /// 成功完成装载的插件。 / A plugin that completed load.
 pub struct Plugin {
+    component: Option<abi::component::Instance>,
     pack_folder: std::path::PathBuf,
     extracted_pack: Option<Arc<tempfile::TempDir>>,
     id: String,
@@ -269,6 +270,7 @@ impl Plugin {
 }
 
 struct Frame {
+    children: Vec<Frame>,
     channels: Vec<String>,
     plugin: Arc<Plugin>,
     index: usize,
@@ -299,6 +301,99 @@ fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Fra
         .expect("回调上下文 / active callback");
     completed.plugin.result(completed.callback, status);
     (status, completed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_frame(
+    id: &str,
+    dir: &str,
+    minor: u16,
+    enable: abi::LifecycleFn,
+    disable: abi::LifecycleFn,
+    extracted_pack: Option<Arc<tempfile::TempDir>>,
+    index: usize,
+    provider_taken: bool,
+    component: Option<abi::component::Instance>,
+) -> Frame {
+    let plugin = Arc::new(Plugin {
+        component,
+        id: id.to_owned(),
+        pack_folder: Path::new(dir).join("datapack"),
+        extracted_pack,
+        logs: logging::LogSites::for_id(id),
+        disabled: AtomicBool::new(false),
+        failure: OnceLock::new(),
+        timers: Default::default(),
+        next_ticket: std::sync::atomic::AtomicU64::new(0),
+        slots: std::array::from_fn(|_| Slot::default()),
+        abi_minor: minor,
+        enable,
+        disable,
+        slow: slow::SlowLog::default(),
+        stats: OnceLock::new(),
+    });
+    Frame {
+        children: Vec::new(),
+        channels: Vec::new(),
+        plugin,
+        index,
+        callback: "on_load",
+        registrations: Some(Vec::new()),
+        commands: Vec::new(),
+        trees: Vec::new(),
+        permissions: Default::default(),
+        providing: None,
+        provider_taken,
+    }
+}
+
+// Child registration runs synchronously inside the adapter's load callback. Each child
+// gets a separate frame, and only a successful load contributes commands and listeners.
+unsafe extern "C" fn register_component(
+    name: abi::Str,
+    instance: abi::component::Instance,
+    context: *mut core::ffi::c_void,
+) -> abi::Status {
+    let Some(name) = (unsafe { name.as_str() }).filter(|s| manifest::valid_id(s)) else {
+        return abi::Status::INVALID;
+    };
+    // A dot cannot occur in a native plugin ID.
+    let id = format!("wasm.{name}");
+    let child = CURRENT.with_borrow(|f| {
+        let parent = f.as_ref()?;
+        if parent.plugin.id() != "wasm_host" || parent.children.iter().any(|c| c.plugin.id() == id)
+        {
+            return None;
+        }
+        let provider_taken = parent.provider_taken
+            || parent.providing.is_some()
+            || parent.children.iter().any(|c| c.providing.is_some());
+        let dir = parent
+            .plugin
+            .pack_folder
+            .parent()?
+            .join("components")
+            .join(name);
+        Some(load_frame(
+            &id,
+            dir.to_str()?,
+            parent.plugin.abi_minor,
+            parent.plugin.enable,
+            parent.plugin.disable,
+            None,
+            parent.index + 1 + parent.children.len(),
+            provider_taken,
+            Some(instance),
+        ))
+    });
+    let Some(child) = child else {
+        return abi::Status::REFUSED;
+    };
+    let (status, child) = invoke(child, || unsafe { (instance.load)(context) });
+    if status == abi::Status::OK {
+        CURRENT.with_borrow_mut(|f| f.as_mut().unwrap().children.push(child));
+    }
+    status
 }
 
 unsafe extern "C" fn log(level: u8, text: abi::Str) -> abi::Status {
@@ -713,43 +808,36 @@ impl Loader {
         let load = unsafe { (*ptr).on_load }.ok_or("missing on_load")?;
         let enable = unsafe { (*ptr).on_enable }.ok_or("missing on_enable")?;
         let disable = unsafe { (*ptr).on_disable }.ok_or("missing on_disable")?;
-        let plugin = Arc::new(Plugin {
-            id: id.to_owned(),
-            pack_folder: Path::new(dir).join("datapack"),
-            extracted_pack,
-            logs: logging::LogSites::for_id(id),
-            disabled: AtomicBool::new(false),
-            failure: OnceLock::new(),
-            timers: Default::default(),
-            next_ticket: std::sync::atomic::AtomicU64::new(0),
-            slots: std::array::from_fn(|_| Slot::default()),
-            abi_minor: minor,
+        let info = abi::component::Bridge {
+            base: abi::LoadInfo {
+                size: if id == "wasm_host" {
+                    size_of::<abi::component::Bridge>() as u32
+                } else {
+                    size_of::<abi::LoadInfo>() as u32
+                },
+                plugin_dir: abi::Str::borrowed(dir),
+            },
+            register: register_component,
+            current: runtime::current_component,
+        };
+        let frame = load_frame(
+            id,
+            dir,
+            minor,
             enable,
             disable,
-            slow: slow::SlowLog::default(),
-            stats: OnceLock::new(),
-        });
-        let info = abi::LoadInfo {
-            size: size_of::<abi::LoadInfo>() as u32,
-            plugin_dir: abi::Str::borrowed(dir),
-        };
-        let frame = Frame {
-            channels: Vec::new(),
-            plugin,
-            index: self.plugins.len(),
-            callback: "on_load",
-            registrations: Some(Vec::new()),
-            commands: Vec::new(),
-            trees: Vec::new(),
-            permissions: Default::default(),
-            providing: None,
-            provider_taken: self.provider.is_some(),
-        };
-        let (status, frame) = invoke(frame, || unsafe { load(&HOST, &info) });
+            extracted_pack,
+            self.plugins.len(),
+            self.provider.is_some(),
+            None,
+        );
+        let (status, mut frame) =
+            invoke(frame, || unsafe { load(&HOST, (&raw const info).cast()) });
         if status != abi::Status::OK {
             return Err(format!("on_load returned {}", status.0).into());
         }
-        let registered = Registered {
+        let children = std::mem::take(&mut frame.children);
+        let mut registered = Registered {
             commands: frame
                 .commands
                 .iter()
@@ -759,6 +847,26 @@ impl Loader {
             permissions: frame.permissions.keys().cloned().collect(),
             channels: frame.channels.clone(),
         };
+        self.install_frame(frame);
+        for child in children {
+            registered
+                .commands
+                .extend(child.commands.iter().map(|c| c.name.clone()));
+            registered
+                .commands
+                .extend(child.trees.iter().map(|t| t.nodes[0].name.clone()));
+            registered
+                .permissions
+                .extend(child.permissions.keys().cloned());
+            registered.channels.extend(child.channels.iter().cloned());
+            self.install_frame(child);
+        }
+        Ok(registered)
+    }
+
+    fn install_frame(&mut self, frame: Frame) {
+        debug_assert_eq!(frame.index, self.plugins.len());
+        let id = frame.plugin.id();
         self.channels.install(frame.index, frame.channels);
         for (node, level) in frame.permissions {
             match self.permissions.entry(node) {
@@ -781,7 +889,6 @@ impl Loader {
         self.trees.extend(frame.trees);
         self.plugins.push(frame.plugin);
         self.listeners.extend(frame.registrations.unwrap());
-        Ok(registered)
     }
 
     fn open(
@@ -805,7 +912,10 @@ impl Loader {
             )
         }?;
         if let Ok(stats) = unsafe { lib.get::<StatsFn>(b"bamboo_plugin_stats_v1\0") }
-            && let Some(plugin) = self.plugins.last()
+            && let Some(plugin) = self
+                .plugins
+                .iter()
+                .find(|p| p.id() == candidate.manifest.id)
         {
             let _ = plugin.stats.set(*stats);
         }
@@ -943,12 +1053,21 @@ fn discover_with(directory: &Path, fresh: bool) -> Discovery {
         };
         let live = match loaded {
             Ok(registered) => {
-                let plugin = loader.plugins.last().expect("刚装上的插件");
+                let plugin = loader
+                    .plugins
+                    .iter()
+                    .find(|p| p.id() == id)
+                    .expect("刚装上的插件");
                 info.abi = format!("{}.{}", abi::ABI_MAJOR, plugin.abi_minor);
                 info.commands = registered.commands;
                 info.permissions = registered.permissions;
                 info.channels = registered.channels;
                 carried.consumed(id);
+                if id == "wasm_host" {
+                    for guest in loader.plugins.iter().filter(|p| p.component.is_some()) {
+                        carried.consumed(guest.id());
+                    }
+                }
                 Some(Arc::clone(plugin))
             }
             Err((reason, detail)) => {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""从冻结的 C ABI 1.3 生成组件契约、事件表和宿主侧的事件转换。
+"""从 C ABI 1.3 生成组件契约、事件表和宿主侧的事件转换。
 
 Generate the component contract, the event table and the host event conversions
-from the frozen C ABI 1.3.
+from the C ABI 1.3.
 
     python3 plugins/wasm-host/wit/generate.py          # 重新生成 / regenerate
     python3 plugins/wasm-host/wit/generate.py --check  # 只核对 / verify only
@@ -13,14 +13,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+import parity
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CONTRACT = ROOT / "crates/mc-bamboo-plugin-abi/src/contract.rs"
 VERSION = "1.3.0"
-
-# 登录、列表和插件消息属于网络阶段，这一版不开放。
-# Login, listing and plugin messages belong to the network phase and stay closed.
-EXCLUDED = {"PRE_LOGIN", "SERVER_LIST_PING", "PLUGIN_MESSAGE"}
 
 KEYWORDS = {
     "use", "type", "func", "resource", "own", "borrow", "record", "flags", "variant", "enum",
@@ -38,10 +37,13 @@ SHARED = {
     "BlockPos": ("block-pos", "pos"), "Location": ("location", "location"),
     "Uuid": ("uuid", "uuid"), "EntitySubject": ("entity-subject", "subject"),
     "MobEffect": ("mob-effect", "effect"),
+    "Item": ("item", "item"),
 }
 
 # 借用数组在组件里写成列表。 / Borrowed arrays become lists in the component.
 SPECIAL_FIELDS = {
+    ("PreLogin", "reply"): None,
+    ("ServerListPing", "reply"): None,
     ("PistonMove", "moved"): "list<block-pos>",
     ("PistonMove", "destroyed"): "list<block-pos>",
     ("BookEdit", "pages"): "list<string>",
@@ -88,10 +90,7 @@ def parse():
     for constant, number in sorted(numbers.items(), key=lambda item: item[1]):
         name = camel(constant)
         fields = records.get(name)
-        # Do not add required exports to the frozen 1.3.0 component world.
-        if number > numbers["PLAYER_FLOWER_POT_MANIPULATE"]:
-            continue
-        if not fields or fields[0][0] != "header" or constant in EXCLUDED:
+        if not fields or fields[0][0] != "header":
             continue
         events.append((number, constant, name, fields[1:]))
     return events
@@ -135,8 +134,7 @@ HEADER = """\
 //   是 `result` 的错误值，数值和 C ABI 的 `Status` 相同；
 // - 句柄是 `u64`，借用的文本是 `string`，借用的字节和数组是 `list`，都在跨界时复制；
 // - 监听器、命令和任务的函数指针由宿主提供，guest 只给出自己的 `user`；
-// - 类型和函数共用一个名字空间，所以 `PlayerInfo`、`WorldStats` 两个记录改叫
-//   `player-details`、`world-counts`。
+// - 网络回复与命令补全各有一个辅助导入。权限检查与开发重启使用专门的导出。
 //
 // Mapping to the C ABI 1.3:
 // - every `on-*` export is one event; its record keeps the C field names (underscores
@@ -148,8 +146,8 @@ HEADER = """\
 //   all copied at the boundary;
 // - the host supplies the listener, command and task function pointers; a guest only
 //   passes its own `user`;
-// - types and functions share one namespace, so the `PlayerInfo` and `WorldStats`
-//   records are named `player-details` and `world-counts`.
+// - network replies and command suggestions use helper imports; permission checks and
+//   development restart state use dedicated exports.
 """
 
 STATIC = """\
@@ -260,17 +258,23 @@ STATIC = """\
     import set-event-items: func(items: list<item>) -> result<_, s32>;
     // 只在 `on-suggestion` 里可用。 / Available during `on-suggestion` only.
     import add-suggestion: func(text: string) -> result<_, s32>;
+    // Only callable while handling a writable pre-login or server-list event.
+    import network-reply: func(text: string) -> result<_, s32>;
+    export permission-check: func(subject: permission-subject, node: string, user: u64) -> s32;
 
     /// 清单，TOML 文本：`id`、`version`、`abi = "1.3"`，可选 `instances = "single"`。
     /// The manifest as TOML: `id`, `version`, `abi = "1.3"` and optionally
     /// `instances = "single"`.
     export manifest: func() -> string;
-    /// 下面八个导出返回状态码，0 是成功，其余值让宿主停用这个 guest。
-    /// The next eight exports return a status; 0 is success and anything else disables
+    /// 生命周期与命令回调中的 s32 返回状态码，0 是成功，其余值让宿主停用这个 guest。
+    /// Lifecycle and command callbacks returning s32 report status; 0 is success and anything else disables
     /// this guest.
     export load: func(config: string) -> s32;
     export enable: func() -> s32;
     export disable: func() -> s32;
+    // A development restart carries a bounded byte string, once per component.
+    export save-dev-state: func() -> list<u8>;
+    export restore-dev-state: func(data: list<u8>) -> s32;
     export on-command: func(sender: u64, arguments: string, user: u64) -> s32;
     export on-parsed-command: func(sender: u64, arguments: list<command-argument>, user: u64) -> s32;
     export on-suggestion: func(request: suggestion-request, user: u64) -> s32;
@@ -292,8 +296,8 @@ def snake(name):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
-def render_wit(events):
-    lines = [HEADER, f"package bamboo:plugin@{VERSION};", "", "world plugin {", STATIC]
+def render_wit(events, extra):
+    lines = [HEADER, f"package bamboo:plugin@{VERSION};", "", "world plugin {", STATIC, extra, ""]
     for _, _, name, fields in events:
         parts = []
         for field, ty in fields:
@@ -326,6 +330,8 @@ def render_table(events):
 
 
 SPECIAL_CONVERT = {
+    ("PreLogin", "reply"): None,
+    ("ServerListPing", "reply"): None,
     ("PistonMove", "moved"): "cells(e.moved)",
     ("PistonMove", "destroyed"): "cells(e.destroyed)",
     ("BookEdit", "pages"): "texts(e.pages, e.count)",
@@ -339,20 +345,20 @@ PRELUDE = """\
 use crate::wit;
 use mc_bamboo_plugin_abi as abi;
 
-fn pos(p: abi::BlockPos) -> wit::BlockPos {
+pub(crate) fn pos(p: abi::BlockPos) -> wit::BlockPos {
     wit::BlockPos {
         x: p.x,
         y: p.y,
         z: p.z,
     }
 }
-fn uuid(u: abi::Uuid) -> wit::Uuid {
+pub(crate) fn uuid(u: abi::Uuid) -> wit::Uuid {
     wit::Uuid {
         high: u.high,
         low: u.low,
     }
 }
-fn location(l: abi::Location) -> wit::Location {
+pub(crate) fn location(l: abi::Location) -> wit::Location {
     wit::Location {
         dimension: l.dimension,
         x: l.x,
@@ -368,7 +374,7 @@ pub(crate) fn subject(s: abi::EntitySubject) -> wit::EntitySubject {
         location: location(s.location),
     }
 }
-fn effect(e: abi::MobEffect) -> wit::MobEffect {
+pub(crate) fn effect(e: abi::MobEffect) -> wit::MobEffect {
     wit::MobEffect {
         id: e.id,
         duration: e.duration,
@@ -377,6 +383,9 @@ fn effect(e: abi::MobEffect) -> wit::MobEffect {
         particles: e.particles,
         icon: e.icon,
     }
+}
+fn item(i: abi::Item) -> wit::Item {
+    wit::Item { id: i.id, count: i.count }
 }
 // 下面的视图都由宿主在本次回调内借出。 / The host lends these views for this callback.
 fn text(s: abi::Str) -> String {
@@ -472,10 +481,30 @@ def render_convert(events):
     return "\n".join(lines) + "\n"
 
 
+def render_constants():
+    lines = ["// Generated by wit/generate.py. Use kind:: for event IDs.",
+             "pub type Handle = u64;",
+             "pub use crate::{AccountInfo, Area, AttackTarget, AttributeInfo, AttributeModifier,",
+             "    BlockPos, BorderInfo, ClockInfo, DamageInfo, DataTarget, EntityBounds, EntityHit,",
+             "    EntitySubject, FoodView as Food, GoalInfo, Item, Location, MobEffect, NavigationInfo,",
+             "    PermissionSubject, Uuid, Velocity, WeatherInfo, XpView as Experience};"]
+    for name, ty, value in re.findall(
+        r"number!\((?:\s*///[^\n]*\n)*\s*([A-Z0-9_]+): (\w+) = ([^)]*)\);",
+        CONTRACT.read_text(encoding="utf-8"),
+    ):
+        if ty != "u16" or name in ("ABI_MAJOR", "ABI_MINOR", "CANCELLED"):
+            lines.append(f"pub const {name}: {ty} = {value};")
+    return "\n".join(lines)
+
+
 def main():
     events = parse()
+    extra, forwards, sdk = parity.generate(CONTRACT.read_text(encoding="utf-8"), STATIC, wit_name)
     outputs = {
-        HERE / VERSION / "plugin.wit": render_wit(events),
+        HERE.parent / "sdk/src/abi.rs": render_constants(),
+        HERE.parent / "host/src/forward.rs": forwards,
+        HERE.parent / "sdk/src/extended.rs": sdk,
+        HERE / VERSION / "plugin.wit": render_wit(events, extra),
         HERE / VERSION / "events.rs": render_table(events),
         HERE.parent / "host/src/convert.rs": render_convert(events),
     }
@@ -488,6 +517,11 @@ def main():
                 text=True,
                 check=True,
             ).stdout
+    # Rust include! cannot expand associated items directly. Wrap formatted methods
+    # in one macro so the hand-written adapters stay in the same trait impl.
+    methods = HERE.parent / "host/src/forward.rs"
+    header, body = outputs[methods].split("\n", 1)
+    outputs[methods] = header + "\nmacro_rules! forward_imports { () => {\n" + body + "} }\n"
     check = "--check" in sys.argv[1:]
     stale = []
     for path, text in outputs.items():

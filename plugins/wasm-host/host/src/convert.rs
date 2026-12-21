@@ -4,20 +4,20 @@
 use crate::wit;
 use mc_bamboo_plugin_abi as abi;
 
-fn pos(p: abi::BlockPos) -> wit::BlockPos {
+pub(crate) fn pos(p: abi::BlockPos) -> wit::BlockPos {
     wit::BlockPos {
         x: p.x,
         y: p.y,
         z: p.z,
     }
 }
-fn uuid(u: abi::Uuid) -> wit::Uuid {
+pub(crate) fn uuid(u: abi::Uuid) -> wit::Uuid {
     wit::Uuid {
         high: u.high,
         low: u.low,
     }
 }
-fn location(l: abi::Location) -> wit::Location {
+pub(crate) fn location(l: abi::Location) -> wit::Location {
     wit::Location {
         dimension: l.dimension,
         x: l.x,
@@ -33,7 +33,7 @@ pub(crate) fn subject(s: abi::EntitySubject) -> wit::EntitySubject {
         location: location(s.location),
     }
 }
-fn effect(e: abi::MobEffect) -> wit::MobEffect {
+pub(crate) fn effect(e: abi::MobEffect) -> wit::MobEffect {
     wit::MobEffect {
         id: e.id,
         duration: e.duration,
@@ -41,6 +41,12 @@ fn effect(e: abi::MobEffect) -> wit::MobEffect {
         ambient: e.ambient,
         particles: e.particles,
         icon: e.icon,
+    }
+}
+fn item(i: abi::Item) -> wit::Item {
+    wit::Item {
+        id: i.id,
+        count: i.count,
     }
 }
 // 下面的视图都由宿主在本次回调内借出。 / The host lends these views for this callback.
@@ -566,6 +572,32 @@ pub(crate) unsafe fn call<T: 'static>(
             let e = record!(abi::ConsoleCommand);
             let event = wit::ConsoleCommand { text: text(e.text) };
             exports.call_on_console_command(store, &event, flags, user)
+        }
+        abi::PRE_LOGIN => {
+            let e = record!(abi::PreLogin);
+            let event = wit::PreLogin {
+                uuid: uuid(e.uuid),
+                name: text(e.name),
+                address: text(e.address),
+                reason: text(e.reason),
+            };
+            exports.call_on_pre_login(store, &event, flags, user)
+        }
+        abi::SERVER_LIST_PING => {
+            let e = record!(abi::ServerListPing);
+            let event = wit::ServerListPing {
+                listing: text(e.listing),
+            };
+            exports.call_on_server_list_ping(store, &event, flags, user)
+        }
+        abi::PLUGIN_MESSAGE => {
+            let e = record!(abi::PluginMessage);
+            let event = wit::PluginMessage {
+                player: e.player,
+                channel: text(e.channel),
+                data: bytes(e.data),
+            };
+            exports.call_on_plugin_message(store, &event, flags, user)
         }
         abi::BLOCK_EXPLODE => {
             let e = record!(abi::BlockExplode);
@@ -1927,6 +1959,230 @@ pub(crate) unsafe fn call<T: 'static>(
             };
             exports.call_on_player_flower_pot_manipulate(store, event, flags, user)
         }
+        abi::PLAYER_HEALTH_CHANGE => {
+            let e = record!(abi::PlayerHealthChange);
+            let event = wit::PlayerHealthChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_health_change(store, event, flags, user)
+        }
+        abi::PLAYER_ABSORPTION_CHANGE => {
+            let e = record!(abi::PlayerAbsorptionChange);
+            let event = wit::PlayerAbsorptionChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_absorption_change(store, event, flags, user)
+        }
+        abi::PLAYER_AIR_CHANGE => {
+            let e = record!(abi::PlayerAirChange);
+            let event = wit::PlayerAirChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_air_change(store, event, flags, user)
+        }
+        abi::PLAYER_FREEZE_CHANGE => {
+            let e = record!(abi::PlayerFreezeChange);
+            let event = wit::PlayerFreezeChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_freeze_change(store, event, flags, user)
+        }
+        abi::PLAYER_BURNING_CHANGE => {
+            let e = record!(abi::PlayerBurningChange);
+            let event = wit::PlayerBurningChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_burning_change(store, event, flags, user)
+        }
+        abi::PLAYER_LEVEL_CHANGE => {
+            let e = record!(abi::PlayerLevelChange);
+            let event = wit::PlayerLevelChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_level_change(store, event, flags, user)
+        }
+        abi::PLAYER_SATURATION_CHANGE => {
+            let e = record!(abi::PlayerSaturationChange);
+            let event = wit::PlayerSaturationChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_saturation_change(store, event, flags, user)
+        }
+        abi::PLAYER_EXHAUSTION_CHANGE => {
+            let e = record!(abi::PlayerExhaustionChange);
+            let event = wit::PlayerExhaustionChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_exhaustion_change(store, event, flags, user)
+        }
+        abi::PLAYER_GROUND_CHANGE => {
+            let e = record!(abi::PlayerGroundChange);
+            let event = wit::PlayerGroundChange {
+                player: e.player,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_ground_change(store, event, flags, user)
+        }
+        abi::PLAYER_HAND_CHANGE => {
+            let e = record!(abi::PlayerHandChange);
+            let event = wit::PlayerHandChange {
+                player: e.player,
+                slot: e.slot,
+                previous: item(e.previous),
+                current: item(e.current),
+            };
+            exports.call_on_player_hand_change(store, event, flags, user)
+        }
+        abi::PLAYER_ATTRIBUTE_CHANGE => {
+            let e = record!(abi::PlayerAttributeChange);
+            let event = wit::PlayerAttributeChange {
+                player: e.player,
+                attribute: e.attribute,
+                old_base: e.old_base,
+                base: e.base,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_player_attribute_change(store, event, flags, user)
+        }
+        abi::ENTITY_HEALTH_CHANGE => {
+            let e = record!(abi::EntityHealthChange);
+            let event = wit::EntityHealthChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_health_change(store, event, flags, user)
+        }
+        abi::ENTITY_AIR_CHANGE => {
+            let e = record!(abi::EntityAirChange);
+            let event = wit::EntityAirChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_air_change(store, event, flags, user)
+        }
+        abi::ENTITY_FREEZE_CHANGE => {
+            let e = record!(abi::EntityFreezeChange);
+            let event = wit::EntityFreezeChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_freeze_change(store, event, flags, user)
+        }
+        abi::ENTITY_BURNING_CHANGE => {
+            let e = record!(abi::EntityBurningChange);
+            let event = wit::EntityBurningChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_burning_change(store, event, flags, user)
+        }
+        abi::ENTITY_GROUND_CHANGE => {
+            let e = record!(abi::EntityGroundChange);
+            let event = wit::EntityGroundChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_ground_change(store, event, flags, user)
+        }
+        abi::ENTITY_AGGRESSION_CHANGE => {
+            let e = record!(abi::EntityAggressionChange);
+            let event = wit::EntityAggressionChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_aggression_change(store, event, flags, user)
+        }
+        abi::ENTITY_BABY_CHANGE => {
+            let e = record!(abi::EntityBabyChange);
+            let event = wit::EntityBabyChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_baby_change(store, event, flags, user)
+        }
+        abi::ENTITY_WATER_CHANGE => {
+            let e = record!(abi::EntityWaterChange);
+            let event = wit::EntityWaterChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_water_change(store, event, flags, user)
+        }
+        abi::ENTITY_ARROW_COUNT_CHANGE => {
+            let e = record!(abi::EntityArrowCountChange);
+            let event = wit::EntityArrowCountChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_arrow_count_change(store, event, flags, user)
+        }
+        abi::ENTITY_STINGER_COUNT_CHANGE => {
+            let e = record!(abi::EntityStingerCountChange);
+            let event = wit::EntityStingerCountChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_stinger_count_change(store, event, flags, user)
+        }
+        abi::ENTITY_FLAGS_CHANGE => {
+            let e = record!(abi::EntityFlagsChange);
+            let event = wit::EntityFlagsChange {
+                subject: subject(e.subject),
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_flags_change(store, event, flags, user)
+        }
+        abi::ENTITY_EQUIPMENT_CHANGE => {
+            let e = record!(abi::EntityEquipmentChange);
+            let event = wit::EntityEquipmentChange {
+                subject: subject(e.subject),
+                slot: e.slot,
+                previous: item(e.previous),
+                current: item(e.current),
+            };
+            exports.call_on_entity_equipment_change(store, event, flags, user)
+        }
+        abi::ENTITY_ATTRIBUTE_CHANGE => {
+            let e = record!(abi::EntityAttributeChange);
+            let event = wit::EntityAttributeChange {
+                subject: subject(e.subject),
+                attribute: e.attribute,
+                old_base: e.old_base,
+                base: e.base,
+                previous: e.previous,
+                current: e.current,
+            };
+            exports.call_on_entity_attribute_change(store, event, flags, user)
+        }
         _ => return None,
     })
 }
@@ -1983,6 +2239,9 @@ pub(crate) fn supported(kind: u16) -> bool {
             | abi::TARGET_CHANGE
             | abi::ENTITY_RIDE
             | abi::CONSOLE_COMMAND
+            | abi::PRE_LOGIN
+            | abi::SERVER_LIST_PING
+            | abi::PLUGIN_MESSAGE
             | abi::BLOCK_EXPLODE
             | abi::PISTON_MOVE
             | abi::FLUID_FLOW
@@ -2113,5 +2372,29 @@ pub(crate) fn supported(kind: u16) -> bool {
             | abi::PLAYER_READY_ARROW
             | abi::PLAYER_VELOCITY
             | abi::PLAYER_FLOWER_POT_MANIPULATE
+            | abi::PLAYER_HEALTH_CHANGE
+            | abi::PLAYER_ABSORPTION_CHANGE
+            | abi::PLAYER_AIR_CHANGE
+            | abi::PLAYER_FREEZE_CHANGE
+            | abi::PLAYER_BURNING_CHANGE
+            | abi::PLAYER_LEVEL_CHANGE
+            | abi::PLAYER_SATURATION_CHANGE
+            | abi::PLAYER_EXHAUSTION_CHANGE
+            | abi::PLAYER_GROUND_CHANGE
+            | abi::PLAYER_HAND_CHANGE
+            | abi::PLAYER_ATTRIBUTE_CHANGE
+            | abi::ENTITY_HEALTH_CHANGE
+            | abi::ENTITY_AIR_CHANGE
+            | abi::ENTITY_FREEZE_CHANGE
+            | abi::ENTITY_BURNING_CHANGE
+            | abi::ENTITY_GROUND_CHANGE
+            | abi::ENTITY_AGGRESSION_CHANGE
+            | abi::ENTITY_BABY_CHANGE
+            | abi::ENTITY_WATER_CHANGE
+            | abi::ENTITY_ARROW_COUNT_CHANGE
+            | abi::ENTITY_STINGER_COUNT_CHANGE
+            | abi::ENTITY_FLAGS_CHANGE
+            | abi::ENTITY_EQUIPMENT_CHANGE
+            | abi::ENTITY_ATTRIBUTE_CHANGE
     )
 }

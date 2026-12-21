@@ -91,7 +91,11 @@ function readEvents(src, abi) {
       assert.equal(guest.name, name);
       assert.ok(wit.includes(`export ${guest.method.replaceAll("_", "-")}: func(`), name);
     }
+    const recordName = guest?.method.slice(3).replaceAll("_", "-");
+    const record = wit.split("\n").find(line => line.trim().startsWith("record " + recordName + " {"))?.trim();
+    assert.ok(record, "Missing WIT record for " + name);
     events.push({
+      record,
       id, key, name, doc, fields: fields.slice(1), group: groupFor(id),
       label: worldLabels[name] || (id < 6 ? doc.trim().slice(4).split(" / ")[0] : label.replace(/，可取消|，只读/g, "")),
       callback: guest?.method.replaceAll("_", "-"), cancel: !fixed.has(key),
@@ -102,30 +106,38 @@ function readEvents(src, abi) {
   events.forEach(({ id }, index) => assert.equal(id, index, "ABI event IDs must be contiguous"));
   assert.equal(events.filter(e => !e.cancel).length, fixed.size);
   assert.equal(events.filter(e => e.callback).length, exports.size);
-  assert.deepEqual(events.filter(e => e.id <= 180 && !e.callback).map(e => e.key), ["PRE_LOGIN", "SERVER_LIST_PING", "PLUGIN_MESSAGE"]);
-  assert.ok(events.filter(e => e.id >= 181 && e.id <= 204).every(e => !e.callback && !e.cancel), "State changes must be native and read-only");
+  assert.ok(events.every(e => e.callback), "Every native event must have a component export");
+  assert.ok(events.filter(e => e.id >= 181 && e.id <= 204).every(e => !e.cancel), "State changes are read-only");
   return events;
 }
 
-function renderEvent({ id, key, name, group, label, doc, fields, callback, cancel }) {
+function renderEvent({ id, key, name, group, label, doc, fields, callback, record, cancel }) {
   const code = `registrar.event(abi::${key}, abi::NORMAL, false, 0)?;`;
   return `<details class="event" id="${name}" data-id="${id}" data-key="${key}" data-group="${group}"
-      data-runtime="${callback ? "both" : "native"}" data-cancel="${cancel}">
+      data-runtime="both" data-cancel="${cancel}">
     <summary>
       <span class="event-id">#${id}</span>
       <span class="event-name"><strong>${name}</strong>${bilingual(label, name.replace(/([a-z])([A-Z])/g, "$1 $2"))}</span>
-      <span class="event-runtime">${callback ? bilingual("原生 + WASM", "Native + WASM") : bilingual("原生独有", "Native only")}</span>
+      <span class="event-runtime">${bilingual("原生 + WASM", "Native + WASM")}</span>
       <span class="event-status">${cancel ? bilingual("可取消", "Cancellable") : bilingual("不可取消", "No veto")}</span>
     </summary>
     <div class="event-body">
       <p>${comment(doc)}</p>
-      <h3>${bilingual("原生插件注册监听器", "Register a native listener")} · Rust SDK</h3>
+      <div data-sdk="native"><h3>${bilingual("原生插件注册监听器", "Register a native listener")} · Rust SDK</h3>
       <pre><code>${code}</code></pre>
-      ${callback ? `<p>${bilingual("WASM 回调", "WASM callback")} · <code>${callback}</code></p>` : ""}
       ${fields.length ? `<h3>${bilingual("事件字段（不含公共头）", "Event fields, excluding the common header")} · C ABI</h3>
       <div class="table-wrap"><table><tbody>${fields.map(([, note, field, type]) =>
         `<tr><th scope="row"><code>${field}</code></th><td><code>${esc(type)}</code></td><td>${comment(note)}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
+      </div>
+      <div data-sdk="wasm">
+        <h3>WASM Rust · ${callback}</h3>
+        <pre><code>registrar.event(kind::${key}, priority::NORMAL, false, 0)?;</code></pre>
+        <h3>WIT · ${name}</h3>
+        <pre><code>${esc(record)}</code></pre>
+        ${key === "PRE_LOGIN" ? '<p><code>event.deny_login("Closed")?</code></p>' : ""}
+        ${key === "SERVER_LIST_PING" ? '<p><code>event.set_server_list(json)?</code></p>' : ""}
+      </div>
       <div class="event-links">
         <a href="docs/plugin-api.html#${sectionFor(id, group)}">${bilingual("查看相关 API", "Related API docs")}</a>
         <a href="#${name}">${bilingual("本条链接", "Permalink")} #${id}</a>
@@ -166,17 +178,17 @@ export function plugins(notice) {
         <h2>${t("事件分类", "Categories")}</h2>
         <div id="categories">${Object.entries({ all: ["全部事件", "All events"], ...groups }).map(([key, [zh, en]]) =>
           `<button type="button" data-filter="${key}" aria-pressed="${key === "all"}">${t(zh, en)}<small>${events.filter(e => key === "all" || e.group === key).length}</small></button>`).join("")}</div>
-        <p>${t(`原生插件能监听全部 ${total} 种事件。WASM 也支持其中 ${shared} 种。预登录、服务器列表查询和插件消息为原生独有。`,
-          `Native plugins can listen to all ${total} events. WASM supports ${shared}, excluding pre-login, server list queries and plugin messages.`)}</p>
+        <p>${t(`原生和 WASM 都可监听全部 ${total} 种事件。选择 SDK 查看对应的注册代码和字段。`,
+          `Both SDKs support all ${total} events. Choose an SDK to see registration code and fields.`)}</p>
       </aside>
       <section class="events">
         <h2>${t("事件速查", "Event reference")} <output id="event-count" aria-live="polite">${total} / ${total}</output></h2>
         <div class="event-search">
           <input type="search" id="find-event" data-zh="搜名称或编号，如 聊天、BlockBreak、#4" data-en="Name or ID, e.g. BlockBreak or #4">
-          <select id="runtime" data-zh="插件类型" data-en="Plugin type">
-            <option value="" data-zh="原生可用 (${total})" data-en="Native (${total})"></option>
-            <option value="both" data-zh="WASM 可用 (${shared})" data-en="WASM (${shared})"></option>
-            <option value="native" data-zh="原生独有 (${total - shared})" data-en="Native only (${total - shared})"></option>
+          <select id="runtime" data-zh="显示调用示例" data-en="Show examples">
+            <option value="" data-zh="两套示例" data-en="Both SDKs"></option>
+            <option value="native" data-zh="原生 Rust / C" data-en="Native Rust / C"></option>
+            <option value="wasm" data-zh="WASM Rust / WIT" data-en="WASM Rust / WIT"></option>
           </select>
           <select id="cancel" data-zh="取消规则" data-en="Cancellation">
             <option value="" data-zh="取消规则" data-en="Any veto"></option>

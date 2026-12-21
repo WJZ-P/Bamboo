@@ -17,10 +17,10 @@
 | 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 宿主接口 | 224 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本 | 66 个，另有命令补全辅助函数 |
-| 事件 | 205 种 | 178 种。登录前、服务器列表查询、插件消息和 24 种刻末状态通知仅原生可用 |
+| 宿主接口 | 224 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本 | 224 个，另有补全和网络回复两个辅助导入 |
+| 事件 | 205 种 | 205 种，含登录、服务器列表、插件消息和状态变化 |
 
-第一次开发建议从 Rust 入手。高频实体回调、计分板或网络接口可选原生。
+第一次开发建议从 Rust 入手。两套 SDK 都能处理计分板和游戏网络事件。对高频实体回调，可先按实际负载测量 CPU 和延迟。
 聊天过滤、入服提示和常规命令适合 WASM。用其他语言需要生成匹配 `bamboo:plugin@1.3.0` 的
 `plugin` 世界的组件，并确认运行时依赖符合[宿主的资源与能力限制](plugin-api.md#资源上限)。
 普通核心 Wasm 模块不能直接作为 Bamboo 组件使用。
@@ -212,7 +212,9 @@ mv "$plugin/lib/aarch64-apple-darwin/.incoming" "$plugin/lib/aarch64-apple-darwi
 
 ## 写一个 WASM 组件插件
 
-组件插件不用为每个平台各编一份，也碰不到服务端进程的内存、文件和网络。代价是每次回调多一层开销，能用的接口比原生插件少（见[接口文档的 WASM 一节](plugin-api.md#wasm-组件插件)）。它们由原生插件 `wasm_host` 装载，源码和 SDK 在 [`plugins/wasm-host`](../plugins/wasm-host)。
+原生与 WASM 支持同一套 224 个宿主接口和 205 个事件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+
+**请同时更新服务器和 wasm_host，并用配套 SDK 重新构建每个组件。** 开发版沿用 `bamboo:plugin@1.3.0` 包名，WIT 导出集合已变化。旧的二进制可能因缺少导出而无法装载。持久数据的插件命名空间变为 `wasm.<id>`，旧键不会自动迁移。
 
 ### 装上宿主
 
@@ -301,6 +303,37 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 
 [`examples/c`](../plugins/wasm-host/examples/c) 是一个最小的 C 示例：装载时订阅聊天，拦下带 `spam` 的消息并提示发送者。`build.sh` 用 `wit-bindgen c` 从 WIT 生成绑定，用 `stubs.py` 给其余导出生成弱符号的缺省实现，再用 wasi-sdk 的 clang 编成组件；装法和 Rust 的一样，把 `chat_filter.wasm` 放进 `plugins/wasm_host/plugins/`。别的语言照同一份 WIT 生成绑定即可。
 
+
+### 使用组件版接口
+
+在[接口速查](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)和[事件速查](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)选择 **WASM Rust / WIT**。组件通过 `bamboo_wasm::api` 调用宿主，常量和结构体可从 `bamboo_wasm::abi` 取得。事件编号使用 `kind`，监听优先级使用 `priority`。
+
+以下代码在持有生物的回调中记录返航点，登记每五刻执行一次的自定义目标。
+
+```rust
+use bamboo_wasm::{api, Status};
+
+fn start_patrol(entity: u64) -> Result<(), Status> {
+    let here = api::entity_subject_of(entity)?.location;
+    api::set_home(entity, here)?;
+    api::add_goal(entity, 2, 5, 42)
+}
+```
+
+在 `on_task(&mut self, entity, user)` 里按 `user == 42` 分流，用 `api::navigation(entity)?` 查询路线，按需要调用 `api::navigate_to` 或 `api::return_home`。任务和目标使用同一个回调，请给不同用途分配不同编号。不要在每次执行时重新规划已在行进的路径。
+
+| 示例源码 | 可以验证的行为 |
+|---|---|
+| [parity.rs](../plugins/wasm-host/examples/fixtures/parity.rs) | 绕墙导航、装备 NBT、战斗、状态通知、世界控制、计分板与 Boss 栏 |
+| [peer.rs](../plugins/wasm-host/examples/fixtures/peer.rs) | 跨组件服务和账本权限、同名属性隔离、异步回到主控、虚拟箱子 |
+| [gateway.rs](../plugins/wasm-host/examples/fixtures/gateway.rs) | 预登录、服务器列表、消息通道、权限提供者和开发重启状态 |
+
+在仓库或 SDK 根目录执行以下测试。测试会构建真实的动态库和组件，并在临时目录中装载。示例包含刻意返回错误以验证隔离的命令，仅用于测试。
+
+```sh
+cd plugins/wasm-host
+cargo test --locked -p bamboo-wasm-host-tests --test parity
+```
 
 ### 评估 WASM 调用成本
 

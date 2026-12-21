@@ -193,6 +193,11 @@ impl<'a, T: PersistentValue> PersistentKey<'a, T> {
 pub struct ItemCopy(pub(crate) u64);
 
 impl ItemCopy {
+    /// Encode this callback-scoped stack as an owned NBT payload.
+    pub fn encode(self) -> Result<Vec<u8>, Status> {
+        bindings::item_encode(self.0).map_err(Status)
+    }
+
     /// 这份物品的持久数据目标。 / Persistent data target of this stack.
     pub fn target(self) -> DataTarget {
         target(DATA_ITEM, self.0, ORIGIN)
@@ -240,8 +245,8 @@ pub struct IslandLocal<T> {
 }
 
 impl<T> IslandLocal<T> {
-    /// 绑定本插件里的一个槽号，必须小于 2 的 48 次方。
-    /// Bind a slot of this plugin, below 2^48.
+    /// 绑定本插件里的一个槽号。
+    /// Bind a slot of this plugin.
     pub const fn new(slot: u64) -> Self {
         Self {
             slot,

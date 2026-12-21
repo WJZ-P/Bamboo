@@ -247,3 +247,6 @@ pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (SHEEP_DYE_WOOL - 128))
     | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))
     | (1 << (BAT_TOGGLE_SLEEP - 128))
     | (1 << (ENTITY_SPELL_CAST - 128));
+
+#[doc(hidden)]
+pub mod component;

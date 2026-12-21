@@ -31,8 +31,6 @@ pub(crate) const PENDING_TASKS: usize = 4096;
 pub(crate) const CHUNK_TICKETS: usize = 256;
 /// 每个 guest 最多登记多少个监听器、命令和命令节点回调。 / Listeners, commands and node callbacks per guest.
 pub(crate) const REGISTRATIONS: usize = 4096;
-/// 岛槽号必须小于这个值。 / Island slots must be below this.
-pub(crate) const ISLAND_SLOTS: u64 = 1 << 48;
 /// 最多装多少个 guest。 / Most guests loaded at once.
 pub(crate) const GUESTS: usize = 1024;
 /// 同一线程上 guest 调用最多嵌套几层。 / Deepest guest nesting on one thread.

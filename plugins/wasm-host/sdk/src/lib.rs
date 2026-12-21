@@ -23,15 +23,21 @@ pub mod bindings {
     });
 }
 
+/// Shared numeric constants and record names, derived from the C contract.
+pub mod abi;
 pub mod api;
+pub use api::{BossBar, BossBarEdit, Objective, ScoreboardEdit, Team};
 mod command;
 mod event;
 mod guest;
 mod persistent;
 
 pub use bindings::{
-    Area, BlockPos, CommandArgument, CommandTarget, DataTarget, EntitySubject, FoodView, Item,
-    Location, MobEffect, PlayerDetails, SuggestionRequest, TaskPlan, Uuid, WorldCounts, XpView,
+    AccountInfo, Area, AttackTarget, AttributeInfo, BlockPos, BorderInfo, ClockInfo,
+    CollisionBounds as EntityBounds, CommandArgument, CommandTarget, DamageInfo, DataTarget,
+    EntityHit, EntitySubject, FoodView, GoalInfo, Item, Location, MobEffect,
+    ModifierValue as AttributeModifier, NavigationInfo, PermissionSubject, PlayerDetails,
+    SuggestionRequest, TaskPlan, Uuid, Velocity, WeatherInfo, WorldCounts, XpView,
 };
 pub use command::{ArgumentKind, Arguments, CommandNode, CommandScope, Suggestions};
 pub use event::{Event, EventData, kind};

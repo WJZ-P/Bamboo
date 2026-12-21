@@ -18,7 +18,11 @@ for line in open(header, encoding="utf-8"):
     if not found or found.group(2) in required:
         continue
     result, name, parameters = found.groups()
-    if result == "void":
+    if name == "exports_plugin_save_dev_state":
+        # The default callback has no state. Initialize both fields of the out list.
+        out = parameters.split("*")[-1].strip()
+        body = f"{out}->ptr = 0; {out}->len = 0;"
+    elif result == "void":
         body = ""
     elif "uint16_t flags" in parameters:
         # 没处理的事件保持原样。 / An unhandled event is left as it was.

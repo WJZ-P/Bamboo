@@ -47,6 +47,7 @@ struct Loading {
 }
 
 static TABLE: OnceLock<abi::HostTable> = OnceLock::new();
+static CURRENT_COMPONENT: OnceLock<extern "C" fn() -> u32> = OnceLock::new();
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static HOST: AtomicPtr<Host> = AtomicPtr::new(std::ptr::null_mut());
 static LOADING: Mutex<Option<Loading>> = Mutex::new(None);
@@ -138,7 +139,7 @@ pub(crate) unsafe extern "C" fn on_load(
     }
     // 先读尺寸前缀，够大才借完整的记录。 / Read the size prefix before borrowing the record.
     if unsafe { table.cast::<u32>().read() } < size_of::<abi::HostTable>() as u32
-        || unsafe { info.cast::<u32>().read() } < size_of::<abi::LoadInfo>() as u32
+        || unsafe { info.cast::<u32>().read() } < size_of::<abi::component::Bridge>() as u32
     {
         return Status::TOO_OLD;
     }
@@ -150,10 +151,41 @@ pub(crate) unsafe extern "C" fn on_load(
         return Status::INVALID;
     };
     let directory = Path::new(directory).join("plugins");
-    catch_unwind(AssertUnwindSafe(|| load(&directory))).unwrap_or(Status::PANICKED)
+    let bridge = unsafe { &*info.cast::<abi::component::Bridge>() };
+    CURRENT_COMPONENT.get_or_init(|| bridge.current);
+    catch_unwind(AssertUnwindSafe(|| load(&directory, bridge))).unwrap_or(Status::PANICKED)
 }
 
-fn load(directory: &Path) -> Status {
+struct Pending<'a> {
+    engine: &'a Engine,
+    path: &'a Path,
+    index: u32,
+    result: Option<Result<Guest, String>>,
+}
+
+/// Called synchronously in the component's private registration frame.
+unsafe extern "C" fn load_instance(data: *mut core::ffi::c_void) -> Status {
+    let pending = unsafe { &mut *data.cast::<Pending<'_>>() };
+    let loaded = catch_unwind(AssertUnwindSafe(|| {
+        Guest::load(pending.engine, pending.index, pending.path)
+    }))
+    .unwrap_or_else(|_| Err("component load panicked".into()));
+    let ok = loaded.is_ok();
+    pending.result = Some(loaded);
+    if ok { Status::OK } else { Status::REFUSED }
+}
+
+fn instance(index: u32) -> Option<&'static Guest> {
+    current()?.guests.get(index as usize)?.as_ref()
+}
+
+extern "C" fn failed(index: u32) -> u8 {
+    instance(index)
+        .is_some_and(|guest| guest.shared.disabled())
+        .into()
+}
+
+fn load(directory: &Path, bridge: &abi::component::Bridge) -> Status {
     if current().is_some() {
         log(abi::LOG_ERROR, "already loaded in this process");
         return Status::INVALID;
@@ -196,7 +228,28 @@ fn load(directory: &Path) -> Status {
             loading.current = 0;
             loading.bindings.len()
         };
-        match Guest::load(engine, index as u32, file) {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let mut pending = Pending {
+            engine,
+            path: file,
+            index: index as u32,
+            result: None,
+        };
+        let spec = abi::component::Instance {
+            index: index as u32,
+            load: load_instance,
+            lifecycle,
+            failed,
+        };
+        let status =
+            unsafe { (bridge.register)(abi::Str::borrowed(stem), spec, (&raw mut pending).cast()) };
+        match pending
+            .result
+            .unwrap_or_else(|| Err(format!("component registration refused ({})", status.0)))
+        {
             Ok(guest) => {
                 log(
                     abi::LOG_INFO,
@@ -205,12 +258,10 @@ fn load(directory: &Path) -> Status {
                 guests.push(Some(guest));
             }
             Err(reason) => {
-                // 原生宿主那边的登记撤不回来，让它们指向一个不存在的 guest。
-                // Native registrations cannot be undone; point them at no guest.
                 let mut loading = LOADING.lock();
-                for binding in &mut loading.as_mut().expect("loading").bindings[kept..] {
-                    binding.guest = u32::MAX;
-                }
+                let loading = loading.as_mut().expect("loading");
+                loading.bindings.truncate(kept);
+                loading.commands.retain(|_, owner| owner != stem);
                 log(
                     abi::LOG_ERROR,
                     &format!("cannot load guest {}: {reason}", file.display()),
@@ -325,6 +376,7 @@ pub(crate) fn command_tree(
     shared: &Shared,
     scope: u8,
     nodes: &[wit::CommandTreeNode],
+    permissions: Option<&[String]>,
 ) -> Result<(), i32> {
     let register = table()
         .and_then(|table| table.command_tree)
@@ -363,7 +415,16 @@ pub(crate) fn command_tree(
                 suggest_user: bind(node.suggest),
             })
             .collect();
-        if let Err(code) = status(unsafe { register(scope, native.as_ptr(), native.len()) }) {
+        let result = if let Some(permissions) = permissions {
+            let register = table()
+                .and_then(|t| t.permission_tree)
+                .ok_or(Status::TOO_OLD.0)?;
+            let names: Vec<_> = permissions.iter().map(|s| abi::Str::borrowed(s)).collect();
+            unsafe { register(scope, native.as_ptr(), names.as_ptr(), native.len()) }
+        } else {
+            unsafe { register(scope, native.as_ptr(), native.len()) }
+        };
+        if let Err(code) = status(result) {
             loading.bindings.truncate(kept);
             return Err(code);
         }
@@ -473,25 +534,21 @@ fn bound(user: u64) -> Option<(&'static Guest, u64)> {
     Some((guest, binding.user))
 }
 
-/// 在一个实例上各跑一次 `enable`。 / Run `enable` once, on one instance.
 pub(crate) unsafe extern "C" fn on_enable() -> Status {
-    guarded("on_enable", || {
-        for guest in guests() {
+    Status::OK
+}
+
+unsafe extern "C" fn lifecycle(index: u32, enabled: u8) -> Status {
+    guarded("component lifecycle", || {
+        let Some(guest) = instance(index) else { return };
+        if enabled != 0 {
             run(
                 guest,
                 "enable",
                 limits::LIFECYCLE_BUDGET_MS,
                 |exports, store| exports.call_enable(store),
             );
-        }
-    })
-}
-
-/// 在一个实例上各跑一次 `disable`，然后丢掉全部实例。
-/// Run `disable` once, on one instance, then drop every instance.
-pub(crate) unsafe extern "C" fn on_disable() -> Status {
-    guarded("on_disable", || {
-        for guest in guests() {
+        } else {
             run(
                 guest,
                 "disable",
@@ -499,7 +556,27 @@ pub(crate) unsafe extern "C" fn on_disable() -> Status {
                 |exports, store| exports.call_disable(store),
             );
             release_tickets(guest);
+            if crate::restart::requested(&guest.state_path)
+                && let Some(mut guard) = lease(guest)
+            {
+                let instance = guard.instance();
+                instance.store.data_mut().phase = crate::state::Phase::Manifest;
+                let result =
+                    guest::call(instance, limits::LIFECYCLE_BUDGET_MS, |exports, store| {
+                        exports.call_save_dev_state(store)
+                    })
+                    .and_then(|bytes| crate::restart::write(&guest.state_path, &bytes));
+                instance.store.data_mut().phase = crate::state::Phase::Run;
+                if let Err(reason) = result {
+                    log(abi::LOG_WARN, &format!("{}: {reason}", guest.shared.id));
+                }
+            }
         }
+    })
+}
+
+pub(crate) unsafe extern "C" fn on_disable() -> Status {
+    guarded("on_disable", || {
         let host = HOST.swap(std::ptr::null_mut(), Ordering::AcqRel);
         // 结构本身留着不释放：别的线程上晚到的回调可能还拿着它。
         // The record itself stays allocated: a late callback elsewhere may still hold it.
@@ -511,12 +588,7 @@ pub(crate) unsafe extern "C" fn on_disable() -> Status {
     })
 }
 
-/// 事件监听器。成功时采用 guest 返回的取消位并提交它的事件修改；出错时两样都丢掉，原生
-/// 宿主那边看到的是一个什么都没做、成功返回的监听器。
-///
-/// The event listener. On success the guest's cancelled bit is applied and its edits are
-/// committed; on failure both are dropped and the native host sees a listener that did
-/// nothing and succeeded.
+/// The native dispatcher observes a failed child's status and drops its staged edits.
 unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status {
     guarded("an event listener", || {
         let Some((guest, user)) = bound(user) else {
@@ -531,10 +603,22 @@ unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status
         let (kind, flags) = unsafe { ((*event).kind, (*event).flags) };
         let instance = lease.instance();
         instance.store.data_mut().edits = Edits::default();
+        // The reply writer is a host-only capability scoped to this invocation.
+        let size = unsafe { (*event).size } as usize;
+        instance.store.data_mut().reply = match kind {
+            abi::PRE_LOGIN if size >= size_of::<abi::PreLogin>() => unsafe {
+                (*event.cast::<abi::PreLogin>()).reply
+            },
+            abi::SERVER_LIST_PING if size >= size_of::<abi::ServerListPing>() => unsafe {
+                (*event.cast::<abi::ServerListPing>()).reply
+            },
+            _ => None,
+        };
         let result = guest::call(instance, limits::CALL_BUDGET_MS, |exports, store| {
             unsafe { convert::call(exports, store, event, user) }
                 .unwrap_or(Ok(i32::from(flags & abi::CANCELLED)))
         });
+        instance.store.data_mut().reply = None;
         let edits = std::mem::take(&mut instance.store.data_mut().edits);
         let failure = match result {
             Ok(code) if code == 0 || code == i32::from(abi::CANCELLED) => {
@@ -727,5 +811,93 @@ pub(crate) unsafe extern "C" fn retired(_: abi::Handle, token: u64) -> Status {
                 |exports, store| exports.call_on_retired(store, user),
             );
         }
+    })
+}
+
+// Goal user IDs are part of the public goal key, not one-shot task tokens.
+// Resolve the component from the active native callback, never from guest-provided data.
+pub(crate) unsafe extern "C" fn goal(entity: u64, user: u64) -> Status {
+    guarded("AI goal", || {
+        if let Some(guest) = CURRENT_COMPONENT.get().and_then(|read| instance(read())) {
+            run(
+                guest,
+                "on-task",
+                limits::CALL_BUDGET_MS,
+                |exports, store| exports.call_on_task(store, entity, user),
+            );
+        }
+    })
+}
+
+pub(crate) fn permission_provider(shared: &Shared, user: u64) -> Result<(), i32> {
+    let register = table()
+        .and_then(|t| t.permission_provider)
+        .ok_or(Status::TOO_OLD.0)?;
+    registering(shared, 1, |loading| {
+        let index = loading.bindings.len() as u64;
+        status(unsafe { register(Some(permission), index) })?;
+        loading.bindings.push(Binding {
+            guest: shared.index,
+            user,
+        });
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn permission(
+    subject: *const abi::PermissionSubject,
+    node: abi::Str,
+    user: u64,
+    out: *mut u8,
+) -> Status {
+    if subject.is_null() || out.is_null() {
+        return Status::INVALID;
+    }
+    // Deny if the provider cannot be entered. Never reuse an earlier result.
+    unsafe { out.write(0) };
+    guarded("permission check", || {
+        let Some((guest, user)) = bound(user) else {
+            return;
+        };
+        let Some(mut lease) = lease(guest) else {
+            return;
+        };
+        let subject = unsafe { &*subject };
+        let query = wit::PermissionSubject {
+            player: subject.player,
+            uuid: convert::uuid(subject.uuid),
+            name: text(subject.name),
+            level: subject.level,
+        };
+        let node = text(node);
+        match guest::call(
+            lease.instance(),
+            limits::CALL_BUDGET_MS,
+            |exports, store| exports.call_permission_check(store, &query, &node, user),
+        ) {
+            Ok(value @ 0..=1) => unsafe { out.write(value as u8) },
+            Ok(value) => fail(guest, &format!("permission-check returned {value}")),
+            Err(reason) => fail(guest, &format!("permission-check {reason}")),
+        }
+    })
+}
+
+pub(crate) fn declaration(
+    shared: &Shared,
+    entry: Option<unsafe extern "C" fn(abi::Str) -> Status>,
+    name: &str,
+) -> Result<(), i32> {
+    let register = entry.ok_or(Status::TOO_OLD.0)?;
+    registering(shared, 1, |_| {
+        status(unsafe { register(abi::Str::borrowed(name)) })
+    })
+}
+
+pub(crate) fn permission_node(shared: &Shared, node: &str, level: u8) -> Result<(), i32> {
+    let register = table()
+        .and_then(|t| t.permission_node)
+        .ok_or(Status::TOO_OLD.0)?;
+    registering(shared, 1, |_| {
+        status(unsafe { register(abi::Str::borrowed(node), level) })
     })
 }

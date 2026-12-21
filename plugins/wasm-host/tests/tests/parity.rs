@@ -1,0 +1,127 @@
+//! These tests use release components and the real wasm_host dynamic library.
+use bamboo_plugin::abi;
+use bamboo_plugin_test::Mode;
+use bamboo_wasm_host_tests::{Plugins, guest_stats, messages, one_world};
+use mc_bamboo_plugin::Lease;
+
+#[test]
+fn network_replies_channels_and_permissions_are_component_specific() {
+    let _turn = one_world();
+    let plugins = Plugins::new();
+    plugins.guest("gateway", None);
+    let hooks = mc_bamboo_plugin::discover(&plugins.path()).expect("plugins");
+    hooks.enable();
+    assert!(hooks.plugins().iter().any(|p| p.id() == "wasm.gateway"));
+    assert!(hooks.tracks_channel("bamboo", "gate"));
+    let uuid = abi::Uuid { high: 1, low: 2 };
+    let lease = Lease::default();
+    assert_eq!(hooks.pre_login(uuid, "Alice", "localhost", &lease), None);
+    assert_eq!(
+        hooks
+            .pre_login(uuid, "Blocked", "localhost", &lease)
+            .as_deref(),
+        Some("Denied by gateway")
+    );
+    let ping = || {
+        hooks.server_list(
+            "{}".to_owned(),
+            |s| serde_json::from_str::<serde_json::Value>(s).is_ok(),
+            &lease,
+        )
+    };
+    assert_eq!(ping().as_deref(), Some(r#"{"motd":"ready"}"#));
+    hooks.plugin_message(10, "bamboo:other", &[0, 255, 1], &mut (), None);
+    assert_eq!(ping().as_deref(), Some(r#"{"motd":"ready"}"#));
+    hooks.plugin_message(10, "bamboo:gate", &[0, 255, 1], &mut (), None);
+    assert_eq!(ping().as_deref(), Some(r#"{"motd":"message"}"#));
+    assert_eq!(hooks.permission_level("gate.enter"), Some(3));
+    assert!(hooks.allows(10, uuid, "Alice", 0, "gate.enter"));
+    assert!(!hooks.allows(10, uuid, "Bob", 4, "gate.enter"));
+    assert!(hooks.prepare_dev_restart().unwrap());
+    hooks.disable();
+    drop(hooks);
+    let state = plugins.path().join(".dev-state/wasm.gateway.bin");
+    assert_eq!(std::fs::read(&state).unwrap(), [1]);
+    let hooks = mc_bamboo_plugin::discover(&plugins.path()).unwrap();
+    hooks.enable();
+    assert!(!state.exists());
+    assert_eq!(
+        hooks.server_list("{}".into(), |_| true, &lease).as_deref(),
+        Some(r#"{"motd":"message"}"#)
+    );
+    hooks.disable();
+    assert!(!state.exists());
+}
+
+#[test]
+fn two_components_have_separate_accounts_services_and_entity_controls() {
+    let _turn = one_world();
+    for mode in [Mode::Lockstep, Mode::ParallelIslands(2)] {
+        let plugins = Plugins::new();
+        plugins.guest("parity", None).guest("peer", None);
+        let mut w = plugins.world(mode);
+        let p = w.join("Alex").unwrap();
+        let _other = w.join("Other").unwrap();
+        w.move_player(p, [8.5, -60., 4.5], true);
+        for z in 7..=9 {
+            for y in -60..=-59 {
+                assert!(w.set_block([8, y, z], "minecraft:stone"));
+            }
+        }
+        for cmd in [
+            "parity spawn",
+            "parity equip",
+            "peer order",
+            "parity reply",
+            "peer receipt",
+            "parity fire",
+            "parity result",
+        ] {
+            if cmd == "parity fire" {
+                w.tick(130)
+            }
+            assert!(w.command(p, cmd));
+            w.tick(3);
+            let expected = cmd.split_once(' ').unwrap().1;
+            let output = messages(&mut w, p);
+            assert!(
+                output.iter().any(|m| m == expected),
+                "{mode:?}: {cmd} got {output:?}, parity {}, peer {}",
+                guest_stats(&w, "parity"),
+                guest_stats(&w, "peer")
+            );
+        }
+        assert!(w.command(p, "peer async"));
+        let mut delivered = false;
+        for _ in 0..100 {
+            w.tick(1);
+            if messages(&mut w, p).iter().any(|m| m == "async-complete") {
+                delivered = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            delivered,
+            "async result did not reach main: {}",
+            guest_stats(&w, "peer")
+        );
+        assert!(w.command(p, "peer menu"));
+        w.tick(3);
+        assert!(
+            messages(&mut w, p).iter().any(|m| m == "menu"),
+            "{}",
+            guest_stats(&w, "peer")
+        );
+        assert!(w.command(p, "peer fail"));
+        w.tick(3);
+        assert_eq!(guest_stats(&w, "peer")["state"], "disabled");
+        assert!(w.command(p, "parity cleanup"));
+        w.tick(3);
+        assert!(
+            messages(&mut w, p).iter().any(|m| m == "cleanup"),
+            "{}",
+            guest_stats(&w, "parity")
+        );
+    }
+}

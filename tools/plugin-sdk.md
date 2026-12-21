@@ -52,6 +52,10 @@ python3 tools/my-greeter/package.py
 
 ## WASM 组件
 
+原生和 WASM 均提供 224 个宿主入口、205 个事件。开发版契约已更新，请同步重编服务端、宿主和组件。文件名为 `shop.wasm` 时，清单 ID 为 `shop`，服务端身份为 `wasm.shop`。查阅[组件接口示例](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html?sdk=wasm)和[组件事件字段](https://wjz-p.github.io/Bamboo/plugins.html?sdk=wasm)。
+
+在 `plugins/wasm-host` 目录执行 `cargo test --locked -p bamboo-wasm-host-tests --test parity`，验证导航、战斗、世界控制、服务、交易、权限、开发重启和网络回复。示例位于 `examples/fixtures/{parity,peer,gateway}.rs`，仅供测试。
+
 ```sh
 rustup target add wasm32-wasip2
 cd plugins/wasm-host

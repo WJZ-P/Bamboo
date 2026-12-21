@@ -171,6 +171,13 @@ ${content}
 
 const docs = new Map([...pages.keys()].map(source => [source, renderDoc(source)]));
 const pluginPage = plugins(aiNotice("."));
+// The homepage cards share the same verified catalog as the two references.
+const totals = { calls: docs.get("docs/plugin-reference.md").methods.length, events: pluginPage.events.length };
+const landing = readFileSync(out + "/index.html", "utf8").replace(
+  /(<span data-plugin-count="(calls|events)">)\d+(<\/span>)/g,
+  (_, open, field, close) => open + totals[field] + close,
+);
+writeFileSync(out + "/index.html", landing);
 const guest = md.parse(read("docs/plugin-guide.md"), {}).find(token =>
   token.type === "fence" && token.info === "rust" && token.content.includes("bamboo_wasm::export!"));
 const files = pluginFiles(docs.get("docs/plugin-reference.md"), pluginPage,

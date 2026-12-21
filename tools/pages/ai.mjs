@@ -3,34 +3,33 @@
 const base = "https://wjz-p.github.io/Bamboo/";
 const raw = "https://raw.githubusercontent.com/WJZ-P/Bamboo/main/";
 
-function methodText({ name, description, notes, native, call, args, wasm, wit }) {
+function methodText({ name, description, notes, native, call, args, wasm, wasmCall, wit }) {
   return [
     `## ${name} — ${description} [${wasm ? "Native + WASM" : "Native only"}]`,
     notes,
     "Native Rust: " + native,
     "Native example: " + call,
     "C ABI: BambooStatus (*" + name + ")(" + args + ");",
-    ...(wasm ? ["WASM Rust: " + wasm, "WIT: " + wit] : []),
+    ...(wasm ? ["WASM Rust: " + wasm, "WASM example: " + wasmCall, "WIT: " + wit] : []),
   ].join("\n");
 }
 
-function eventText({ id, name, key, label, doc, cancel, fields, callback }) {
+function eventText({ id, name, key, label, doc, cancel, fields, callback, record }) {
   return [
     `## #${id} ${name} / ${key} — ${label} [${callback ? "Native + WASM" : "Native only"}; cancellable=${cancel}]`,
     doc.trim().replace(/^\s*\/\/\/\s*/gm, ""),
     `Native Rust: registrar.event(abi::${key}, abi::NORMAL, false, 0)?;`,
-    ...(callback ? [`WASM Rust: registrar.event(kind::${key}, priority::NORMAL, false, 0)?;`, "WIT export: " + callback] : []),
+    ...(callback ? [`WASM Rust: registrar.event(kind::${key}, priority::NORMAL, false, 0)?;`, "WIT export: " + callback, "WIT payload: " + record] : []),
     ...fields.map(([, note, field, type]) => `- ${field}: ${type} — ${note}`),
   ].join("\n");
 }
 
 export function pluginFiles(api, catalog, template, guest) {
-  const { abi, methods, suggestion } = api;
+  const { abi, methods, suggestion, reply } = api;
   const { events } = catalog;
   if (abi !== catalog.abi || !guest) throw Error("Check plugin ABI and WASM guide example");
   const shared = methods.filter(m => m.wasm).length;
   const supported = events.filter(e => e.callback).length;
-  const exclusive = events.filter(e => !e.callback).map(e => e.name).join(", ");
   const index = `# Bamboo — Minecraft Java 服务端插件开发 / Plugin development
 
 > C ABI ${abi} · WASM WIT ${abi}.0。与本次 Pages 构建使用同一套源码。已有项目以目标服务器及其配套 SDK 为准。
@@ -39,8 +38,8 @@ export function pluginFiles(api, catalog, template, guest) {
 
 - 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
 - 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 使用 bamboo_plugin，在 on_load 注册，保存 registrar.api()。
-- WASM 组件支持其中 ${shared} 个宿主接口、${supported} 个事件。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。另有补全辅助导入 add-suggestion。
-- Native + WASM 表示两者都支持。Native only 表示原生独有；原生独有事件：${exclusive}。需要独有能力时先说明限制，不要虚构 WASM 接口。
+- WASM 组件支持全部 ${shared} 个接口和 ${supported} 个事件。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。
+- 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。更换契约后重新编译组件与宿主。
 - 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
 - 交付时说明依赖、文件位置、构建和测试步骤，区分实际运行的结果与尚未验证的步骤。
 
@@ -61,6 +60,8 @@ export function pluginFiles(api, catalog, template, guest) {
 - [世界控制、可见性、商店和银行示例](${raw}crates/bamboo-plugin-test/tests/services.rs)
 - [双插件属性、装备和受伤结算](${raw}crates/bamboo-plugin-test/tests/combat.rs)
 - [数值范围与调用条件](${raw}docs/plugin-api-1.3.md)
+- [WASM 导航与战斗](${raw}plugins/wasm-host/examples/fixtures/parity.rs)
+- [WASM 网络与权限](${raw}plugins/wasm-host/examples/fixtures/gateway.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
 - [WIT](${raw}plugins/wasm-host/wit/${abi}.0/plugin.wit)`;
@@ -116,7 +117,7 @@ ${template.trim()}
 
 恢复 AI 用 true。若只想禁止攻击某人，保持 AI 开启，在 TargetChange 中检查主体与拟定目标，按需取消。
 
-原生独有。area 为已持有的半开选区，from 和 to 是同维度的 abi::Location。超出预算要处理 REFUSED，缺少区块要处理 NOT_OWNED。
+两套 SDK 均可用。area 为已持有的半开选区，from 和 to 是同维度的 abi::Location。超出预算要处理 REFUSED，缺少区块要处理 NOT_OWNED。
 
     let kind = api.registry_id(abi::REGISTRY_ENTITY_TYPE, "minecraft:zombie")?;
     let nearby = api.entities_in(area, Some(kind))?;
@@ -124,7 +125,7 @@ ${template.trim()}
         let in_area = nearby.iter().any(|row| row.entity == hit.subject.entity);
     }
 
-原生独有，普通僵尸的目标。下面是独立示例，entity 和 player 是当前持有的僵尸和生存玩家句柄：
+普通僵尸的目标。下面是独立示例，entity 和 player 是当前持有的僵尸和生存玩家句柄：
 
     let target_uuid = api.player(player)?.uuid;
     api.set_entity_target(entity, target_uuid)?;
@@ -134,7 +135,7 @@ ${template.trim()}
         }
     }
 
-重复设置不触发 TargetChange。清除也允许否决，REFUSED 保留原目标。不要在事件 45 里直接调用这三个接口，该回调只有主体快照。跨岛返回 NOT_OWNED，目标不存在或死亡返回 NOT_FOUND。WASM 1.3.0 可监听和否决选敌，不能主动读写目标。
+重复设置不触发 TargetChange。清除也允许否决，REFUSED 保留原目标。不要在事件 45 里直接调用这三个接口，该回调只有主体快照。跨岛返回 NOT_OWNED，目标不存在或死亡返回 NOT_FOUND。WASM 和原生都可监听、否决和主动读写目标。
 
 ## Native Rust — 属性与伤害
 
@@ -153,7 +154,7 @@ ${template.trim()}
         api.set_event_damage(api.event_damage()? * 0.5)?;
     }
 
-181–204 是原生只读通知，只报告相邻两次刻末采样的差异。首次观察建立基线。装备和手持物只比较种类、数量。用 run_on_entity 或 run_on_player 调度写操作。运行 cargo test --locked -p bamboo-plugin-test --test combat 验证示例。
+181–204 是两套 SDK 共享的只读通知，只报告相邻两次刻末采样的差异。首次观察建立基线。装备和手持物只比较种类、数量。用 run_on_entity 或 run_on_player 调度写操作。运行 cargo test --locked -p bamboo-plugin-test --test combat 验证示例。
 
 ## Native Rust — 巡逻、世界与跨插件服务
 
@@ -181,12 +182,14 @@ ${guest.trim()}
   const host = `# Bamboo ${abi} — 宿主接口 / Host API
 
 按 BambooHostTable 字段名索引。示例是原生 Rust 调用片段。WASM 只使用明确列出的 WASM 签名与 WIT 导入。
-补全辅助导入不计入宿主接口：${suggestion}
+以下两个导入只用于回调，不单独计入宿主接口。
+${suggestion}
+${reply}
 
 ${methods.map(methodText).join("\n\n")}`;
   const eventList = `# Bamboo ${abi} — 事件 / Events
 
-字段为原生 C ABI，省略公共 EventHeader。不要将它们直接当成 Rust EventData 或 WIT 字段。Rust SDK 在 on_event 中分派事件。
+每条事件分别列出组件 WIT 记录与原生 C ABI 字段。组件用 event.deny_login(reason) 和 event.set_server_list(json) 回复网络请求，不能直接访问 C 指针。
 
 ${events.map(eventText).join("\n\n")}`;
   return {

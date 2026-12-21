@@ -43,7 +43,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `world_stats` | 读取全服统计 | `api.world_stats()?` | 在世界命令或独占任务中读取玩家、非玩家实体和已交付区块的计数。 |
 | `island_random` | 取得岛内伪随机数 | `api.island_random()?` | 返回 `u64`。不同插件和岛各用独立游标，不推进游戏的随机源。 |
 | `island_value` | 读取岛内临时值 | `api.island_value(7)?` | 按插件和槽号区分。Rust 可用 `IslandLocal<T>` 封装。数据仅在当前实例运行期间有效。 |
-| `set_island_value` | 写入岛内临时值 | `api.set_island_value(7, "ready")?` | 写入槽号和文本。WASM 槽号须小于 2 的 48 次方。需要跨重启保留时使用持久键。 |
+| `set_island_value` | 写入岛内临时值 | `api.set_island_value(7, "ready")?` | 写入槽号和文本。两套 SDK 均接受完整 `u64` 槽号。需要跨重启保留时使用持久键。 |
 
 ## 玩家状态与背包
 
@@ -121,7 +121,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 属性、装备与战斗
 
-下表均为原生接口。`target` 使用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)`。`id` 是 `REGISTRY_ATTRIBUTE` 的注册编号。事件专用入口只在受伤回调可用，其余要求持有目标所在岛。见[数值、权限和完整示例](plugin-api-1.3.md#属性与战斗)。
+以下入口同时支持原生和 WASM。`target` 使用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)`。`id` 是 `REGISTRY_ATTRIBUTE` 的注册编号。事件专用入口只在受伤回调可用，其余要求持有目标所在岛。见[数值、权限和完整示例](plugin-api-1.3.md#属性与战斗)。
 
 | 接口 | 作用 | 原生 Rust 示例 | 约束 |
 |---|---|---|---|
@@ -190,7 +190,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 世界时钟、天气与边界
 
-[世界写入与快照时序](plugin-api-1.3.md#世界与观察者)适用于下列原生接口。
+[世界写入与快照时序](plugin-api-1.3.md#世界与观察者)适用于两套 SDK 的以下接口。
 
 | 接口 | 作用 | 原生 Rust 示例 | 约束 |
 |---|---|---|---|
@@ -328,7 +328,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 插件消息
 
-以下接口为原生插件提供，配合 `PluginMessage` 事件收发 Play 阶段的自定义载荷。详见[插件消息协议](plugin-api.md#play-插件消息)。
+以下接口供原生和 WASM 插件调用，配合 `PluginMessage` 事件收发 Play 阶段的自定义载荷。详见[插件消息协议](plugin-api.md#play-插件消息)。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
@@ -393,8 +393,8 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 | 命令 | `on_command`、`on_parsed_command` | 同名 | 前者接收参数文本，后者使用 `Arguments` 读取类型化参数。 |
 | 补全 | `on_suggestion` | `on_suggestion` | 在当前补全请求中调用 `suggestions.add("home")?`。WASM 另有专用导入 `add-suggestion`。 |
 | 任务 | `on_task`、`on_retired` | 同名 | 任务到期或目标退役。用调度时的 `user` 找到对应状态。 |
-| 权限 | `on_permission` | 无 | 已登记的权限提供者返回是否允许。 |
-| 开发重启 | `save_dev_state`、`restore_dev_state` | 无 | 原生插件可选的开发状态搬运，详见[开发重启](plugin-guide.md#开发时少重启)。 |
+| 权限 | `on_permission` | `on_permission` | 已登记的权限提供者返回是否允许。 |
+| 开发重启 | `save_dev_state`、`restore_dev_state` | 同名 | 开发重启时可选保存和恢复状态，组件最多 1 MiB。详见[开发重启](plugin-guide.md#开发时少重启)。 |
 
 ## 返回值与错误处理
 

@@ -152,6 +152,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
 /// 一个装好的 guest。 / A loaded guest.
 pub(crate) struct Guest {
     pub shared: Arc<Shared>,
+    pub state_path: std::path::PathBuf,
     pub version: String,
     pub instances: Instances,
     config: String,
@@ -214,6 +215,15 @@ impl Guest {
             Err(error) => return Err(error.to_string()),
         };
 
+        // Fixed path under the same restart marker as native plugins. No guest-supplied
+        // pathname or directory handle crosses the component boundary.
+        let state_path = path
+            .ancestors()
+            .nth(3)
+            .ok_or("missing plugin root")?
+            .join(".dev-state")
+            .join(format!("wasm.{stem}.bin"));
+        let state = crate::restart::read(&state_path)?;
         let shared = Arc::new(Shared::new(index, stem.to_owned()));
         BUSY.fetch_add(1, Ordering::SeqCst);
         clock::entering();
@@ -234,6 +244,17 @@ impl Guest {
             if status != 0 {
                 return Err(format!("load returned {status}"));
             }
+            if let Some(bytes) = &state {
+                instance.store.data_mut().phase = Phase::Manifest;
+                let status = call(
+                    &mut instance,
+                    limits::LIFECYCLE_BUDGET_MS,
+                    |exports, store| exports.call_restore_dev_state(store, bytes),
+                )?;
+                if status != 0 {
+                    return Err(format!("restore-dev-state returned {status}"));
+                }
+            }
             instance.store.data_mut().phase = Phase::Run;
             Ok((manifest, instance))
         })();
@@ -249,6 +270,7 @@ impl Guest {
         *slots[home() % count].instance.lock() = Some(instance);
         Ok(Self {
             shared,
+            state_path,
             version: manifest.version,
             instances: manifest.instances,
             config,

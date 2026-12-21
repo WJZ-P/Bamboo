@@ -8,8 +8,7 @@
 //   是 `result` 的错误值，数值和 C ABI 的 `Status` 相同；
 // - 句柄是 `u64`，借用的文本是 `string`，借用的字节和数组是 `list`，都在跨界时复制；
 // - 监听器、命令和任务的函数指针由宿主提供，guest 只给出自己的 `user`；
-// - 类型和函数共用一个名字空间，所以 `PlayerInfo`、`WorldStats` 两个记录改叫
-//   `player-details`、`world-counts`。
+// - 网络回复与命令补全各有一个辅助导入。权限检查与开发重启使用专门的导出。
 //
 // Mapping to the C ABI 1.3:
 // - every `on-*` export is one event; its record keeps the C field names (underscores
@@ -21,8 +20,8 @@
 //   all copied at the boundary;
 // - the host supplies the listener, command and task function pointers; a guest only
 //   passes its own `user`;
-// - types and functions share one namespace, so the `PlayerInfo` and `WorldStats`
-//   records are named `player-details` and `world-counts`.
+// - network replies and command suggestions use helper imports; permission checks and
+//   development restart state use dedicated exports.
 
 package bamboo:plugin@1.3.0;
 
@@ -134,17 +133,23 @@ world plugin {
     import set-event-items: func(items: list<item>) -> result<_, s32>;
     // 只在 `on-suggestion` 里可用。 / Available during `on-suggestion` only.
     import add-suggestion: func(text: string) -> result<_, s32>;
+    // Only callable while handling a writable pre-login or server-list event.
+    import network-reply: func(text: string) -> result<_, s32>;
+    export permission-check: func(subject: permission-subject, node: string, user: u64) -> s32;
 
     /// 清单，TOML 文本：`id`、`version`、`abi = "1.3"`，可选 `instances = "single"`。
     /// The manifest as TOML: `id`, `version`, `abi = "1.3"` and optionally
     /// `instances = "single"`.
     export manifest: func() -> string;
-    /// 下面八个导出返回状态码，0 是成功，其余值让宿主停用这个 guest。
-    /// The next eight exports return a status; 0 is success and anything else disables
+    /// 生命周期与命令回调中的 s32 返回状态码，0 是成功，其余值让宿主停用这个 guest。
+    /// Lifecycle and command callbacks returning s32 report status; 0 is success and anything else disables
     /// this guest.
     export load: func(config: string) -> s32;
     export enable: func() -> s32;
     export disable: func() -> s32;
+    // A development restart carries a bounded byte string, once per component.
+    export save-dev-state: func() -> list<u8>;
+    export restore-dev-state: func(data: list<u8>) -> s32;
     export on-command: func(sender: u64, arguments: string, user: u64) -> s32;
     export on-parsed-command: func(sender: u64, arguments: list<command-argument>, user: u64) -> s32;
     export on-suggestion: func(request: suggestion-request, user: u64) -> s32;
@@ -155,6 +160,179 @@ world plugin {
     // 负数和带未定义位的值都让宿主停用这个 guest。
     // Event exports return the new event flags (only bit 0, cancelled, is defined) or a
     // negated status. A negative value or undefined bits disable this guest.
+
+    record velocity { x: f64, y: f64, z: f64 }
+    record attack-target { entity: u64, uuid: uuid, kind: u8 }
+    record entity-hit { subject: entity-subject, point: location, distance: f64 }
+    record attribute-info { base: f64, value: f64, default-base: f64, min: f64, max: f64, modifiers: u32 }
+    record modifier-value { amount: f64, operation: u8 }
+    record collision-bounds { min-x: f64, min-y: f64, min-z: f64, max-x: f64, max-y: f64, max-z: f64 }
+    record damage-info { damage-type: s32, attacker: u64, direct: u64, attacker-uuid: uuid, original: f32, attacker-is-player: u8, editable: u8 }
+    record navigation-info { target: location, speed: f64, nodes: u32, next: u32, remaining: u32, reach: s32, state: u8 }
+    record goal-info { user: u64, interval: u32, priority: u8, enabled: u8, running: u8 }
+    record clock-info { ticks: s64, fraction: f32, rate: f32, paused: u8 }
+    record weather-info { rain-time: s32, thunder-time: s32, clear-time: s32, rain-level: f32, thunder-level: f32, kind: u8 }
+    record border-info { x: f64, z: f64, size: f64, target: f64, remaining: s64, damage: f64, buffer: f64, warning-blocks: s32, warning-seconds: s32 }
+    record account-info { balance: s64, revision: u64 }
+    record permission-subject { player: u64, uuid: uuid, name: string, level: u8 }
+    import set-health: func(player: u64, value: f32) -> result<_, s32>;
+    import set-food: func(player: u64, value: food-view) -> result<_, s32>;
+    import set-experience: func(player: u64, value: xp-view) -> result<_, s32>;
+    import set-game-mode: func(player: u64, mode: u8) -> result<_, s32>;
+    import effect: func(player: u64, effect: s32) -> result<mob-effect, s32>;
+    import add-effect: func(player: u64, value: mob-effect) -> result<_, s32>;
+    import remove-effect: func(player: u64, effect: s32) -> result<_, s32>;
+    import kick: func(player: u64, reason: string) -> result<_, s32>;
+    import sound: func(player: u64, sound: s32, volume: f32, pitch: f32) -> result<_, s32>;
+    import particles: func(player: u64, options: string, count: s32) -> result<_, s32>;
+    import entity-by-id: func(id: s32) -> result<u64, s32>;
+    import entity-velocity: func(entity: u64) -> result<velocity, s32>;
+    import set-entity-velocity: func(entity: u64, value: velocity) -> result<_, s32>;
+    import set-entity-position: func(entity: u64, location: location) -> result<_, s32>;
+    import set-entity-type: func(entity: u64, kind: s32) -> result<_, s32>;
+    import entity-health: func(entity: u64) -> result<f32, s32>;
+    import set-entity-health: func(entity: u64, value: f32) -> result<_, s32>;
+    import entity-name: func(entity: u64) -> result<string, s32>;
+    import set-entity-name: func(entity: u64, value: string) -> result<_, s32>;
+    import entity-tags: func(entity: u64) -> result<string, s32>;
+    import set-entity-tag: func(entity: u64, name: string, present: u8) -> result<_, s32>;
+    import spawn-entity: func(kind: s32, location: location) -> result<u64, s32>;
+    import remove-entity: func(entity: u64) -> result<_, s32>;
+    import ride-entity: func(entity: u64, vehicle: u64) -> result<_, s32>;
+    import island-random: func() -> result<u64, s32>;
+    import item-encode: func(item: u64) -> result<list<u8>, s32>;
+    import item-decode: func(bytes: list<u8>) -> result<u64, s32>;
+    import read-block-entity: func(dim: u64, pos: block-pos) -> result<list<u8>, s32>;
+    import write-block-entity: func(dim: u64, pos: block-pos, value: list<u8>) -> result<_, s32>;
+    import container-slot: func(dim: u64, pos: block-pos, slot: s32) -> result<item, s32>;
+    import set-container-slot: func(dim: u64, pos: block-pos, slot: s32, value: item) -> result<_, s32>;
+    import chat-replace: func(content: string, json: bool) -> result<_, s32>;
+    import chat-decorate: func(chat-type: string, sender-json: string, target-json: string) -> result<_, s32>;
+    import scoreboard-read: func(query: u8, id: string, argument: string, slot: u8) -> result<string, s32>;
+    import scoreboard-write: func(operation: u8, id: string, argument: string, number: s32, component: string) -> result<_, s32>;
+    import tab-header-footer: func(player: u64, header: string, footer: string) -> result<_, s32>;
+    import tab-display-name: func(player: u64, name: string) -> result<_, s32>;
+    import boss-bar-read: func(id: string) -> result<string, s32>;
+    import boss-bar-write: func(operation: u8, id: string, value: u32, player: u64, title: string) -> result<_, s32>;
+    import chat-decorate-inline: func(definition: string, sender: string, target: string) -> result<_, s32>;
+    import permission-node: func(node: string, level: u8) -> result<_, s32>;
+    import permission-provider: func(user: u64) -> result<_, s32>;
+    import permission-tree: func(scope: u8, nodes: list<command-tree-node>, names: list<string>) -> result<_, s32>;
+    import run-async: func(user: u64) -> result<_, s32>;
+    import register-channel: func(channel: string) -> result<_, s32>;
+    import send-payload: func(player: u64, channel: string, data: list<u8>) -> result<_, s32>;
+    import player-channel: func(player: u64, channel: string) -> result<bool, s32>;
+    import show-dialog: func(player: u64, json: string) -> result<_, s32>;
+    import entity-ai: func(entity: u64) -> result<bool, s32>;
+    import set-entity-ai: func(entity: u64, enabled: bool) -> result<_, s32>;
+    import open-chest: func(player: u64, title: string, slots: list<u64>, user: u64) -> result<s32, s32>;
+    import chest-user: func(player: u64, container: s32) -> result<u64, s32>;
+    import finish-chest: func(player: u64, container: s32, command: string) -> result<_, s32>;
+    import entity-target: func(entity: u64) -> result<attack-target, s32>;
+    import set-entity-target: func(entity: u64, target: uuid) -> result<_, s32>;
+    import clear-entity-target: func(entity: u64) -> result<_, s32>;
+    import entities-in: func(area: area, entity-type: s32) -> result<list<entity-subject>, s32>;
+    import raycast-entity: func(%from: location, to: location, exclude: u64) -> result<entity-hit, s32>;
+    import attribute: func(target: data-target, attribute: s32) -> result<attribute-info, s32>;
+    import set-attribute-base: func(target: data-target, attribute: s32, base: f64) -> result<_, s32>;
+    import reset-attribute-base: func(target: data-target, attribute: s32) -> result<_, s32>;
+    import attribute-modifier: func(target: data-target, attribute: s32, key: string) -> result<modifier-value, s32>;
+    import set-attribute-modifier: func(target: data-target, attribute: s32, key: string, modifier: modifier-value) -> result<_, s32>;
+    import remove-attribute-modifier: func(target: data-target, attribute: s32, key: string) -> result<_, s32>;
+    import clear-attribute-modifiers: func(target: data-target, attribute: s32) -> result<u32, s32>;
+    import equipment-drop-chance: func(entity: u64, slot: s32) -> result<f32, s32>;
+    import set-equipment-drop-chance: func(entity: u64, slot: s32, chance: f32) -> result<_, s32>;
+    import reset-equipment-drop-chance: func(entity: u64, slot: s32) -> result<_, s32>;
+    import mob-flags: func(entity: u64) -> result<u32, s32>;
+    import set-mob-flag: func(entity: u64, flag: u32, enabled: bool) -> result<_, s32>;
+    import air-supply: func(target: data-target) -> result<s32, s32>;
+    import set-air-supply: func(target: data-target, value: s32) -> result<_, s32>;
+    import freeze-ticks: func(target: data-target) -> result<s32, s32>;
+    import set-freeze-ticks: func(target: data-target, value: s32) -> result<_, s32>;
+    import fire-ticks: func(target: data-target) -> result<s32, s32>;
+    import set-fire-ticks: func(target: data-target, value: s32) -> result<_, s32>;
+    import damage-cooldown: func(target: data-target) -> result<s32, s32>;
+    import set-damage-cooldown: func(target: data-target, value: s32) -> result<_, s32>;
+    import absorption: func(target: data-target) -> result<f32, s32>;
+    import set-absorption: func(target: data-target, value: f32) -> result<_, s32>;
+    import fall-distance: func(target: data-target) -> result<f64, s32>;
+    import set-fall-distance: func(target: data-target, value: f64) -> result<_, s32>;
+    import is-grounded: func(target: data-target) -> result<bool, s32>;
+    import hurt-ticks: func(target: data-target) -> result<s32, s32>;
+    import last-damage: func(target: data-target) -> result<f32, s32>;
+    import eye-location: func(target: data-target) -> result<location, s32>;
+    import entity-bounds: func(target: data-target) -> result<collision-bounds, s32>;
+    import player-exhaustion: func(player: u64) -> result<f32, s32>;
+    import set-player-exhaustion: func(player: u64, value: f32) -> result<_, s32>;
+    import event-damage: func() -> result<f32, s32>;
+    import set-event-damage: func(value: f32) -> result<_, s32>;
+    import damage-source: func() -> result<damage-info, s32>;
+    import can-navigate-to: func(entity: u64, point: location, reach: s32) -> result<bool, s32>;
+    import navigate-to: func(entity: u64, point: location, speed: f64, reach: s32, timeout: u32) -> result<u32, s32>;
+    import navigation: func(entity: u64) -> result<navigation-info, s32>;
+    import navigation-node: func(entity: u64, index: u32) -> result<block-pos, s32>;
+    import stop-navigation: func(entity: u64) -> result<_, s32>;
+    import pause-navigation: func(entity: u64) -> result<_, s32>;
+    import resume-navigation: func(entity: u64) -> result<_, s32>;
+    import set-navigation-speed: func(entity: u64, speed: f64) -> result<_, s32>;
+    import set-home: func(entity: u64, point: location) -> result<_, s32>;
+    import home: func(entity: u64) -> result<location, s32>;
+    import clear-home: func(entity: u64) -> result<_, s32>;
+    import return-home: func(entity: u64, speed: f64, reach: s32, timeout: u32) -> result<u32, s32>;
+    import look-at: func(entity: u64, point: location) -> result<_, s32>;
+    import mob-jump: func(entity: u64) -> result<_, s32>;
+    import add-goal: func(entity: u64, priority: u8, interval: u32, user: u64) -> result<_, s32>;
+    import goal: func(entity: u64, user: u64) -> result<goal-info, s32>;
+    import set-goal-enabled: func(entity: u64, user: u64, enabled: bool) -> result<_, s32>;
+    import set-goal-priority: func(entity: u64, user: u64, priority: u8) -> result<_, s32>;
+    import remove-goal: func(entity: u64, user: u64) -> result<_, s32>;
+    import goal-count: func(entity: u64) -> result<u32, s32>;
+    import clear-goals: func(entity: u64) -> result<u32, s32>;
+    import world-clock: func(dim: u64) -> result<clock-info, s32>;
+    import set-world-time: func(dim: u64, ticks: s64) -> result<_, s32>;
+    import add-world-time: func(dim: u64, ticks: s64) -> result<_, s32>;
+    import set-clock-rate: func(dim: u64, rate: f32) -> result<_, s32>;
+    import set-clock-paused: func(dim: u64, paused: bool) -> result<_, s32>;
+    import world-weather: func(dim: u64) -> result<weather-info, s32>;
+    import set-weather: func(dim: u64, kind: u8, duration: s32) -> result<_, s32>;
+    import world-border: func(dim: u64) -> result<border-info, s32>;
+    import set-border-center: func(dim: u64, x: f64, z: f64) -> result<_, s32>;
+    import set-border-size: func(dim: u64, size: f64, ticks: s32) -> result<_, s32>;
+    import set-border-damage: func(dim: u64, damage: f64, buffer: f64) -> result<_, s32>;
+    import set-border-warning: func(dim: u64, blocks: s32, seconds: s32) -> result<_, s32>;
+    import hide-from: func(viewer: u64, target: data-target) -> result<_, s32>;
+    import show-to: func(viewer: u64, target: data-target) -> result<_, s32>;
+    import is-hidden-from: func(viewer: u64, target: data-target) -> result<bool, s32>;
+    import is-hidden-by-me: func(viewer: u64, target: data-target) -> result<bool, s32>;
+    import hidden-count: func(viewer: u64) -> result<u32, s32>;
+    import clear-hidden: func(viewer: u64) -> result<u32, s32>;
+    import plugin-count: func() -> result<u32, s32>;
+    import plugin-id: func(index: u32) -> result<string, s32>;
+    import plugin-enabled: func(plugin: string) -> result<bool, s32>;
+    import register-service: func(name: string, version: u32) -> result<_, s32>;
+    import unregister-service: func(name: string) -> result<_, s32>;
+    import service-provider: func(name: string) -> result<string, s32>;
+    import service-version: func(name: string) -> result<u32, s32>;
+    import service-request: func(name: string, version: u32, data: string, ttl: u32) -> result<u64, s32>;
+    import service-next: func(name: string) -> result<u64, s32>;
+    import service-sender: func(request: u64) -> result<string, s32>;
+    import service-payload: func(request: u64) -> result<string, s32>;
+    import service-reply: func(request: u64, data: string) -> result<_, s32>;
+    import service-response: func(request: u64) -> result<string, s32>;
+    import service-cancel: func(request: u64) -> result<_, s32>;
+    import service-pending: func(name: string) -> result<u32, s32>;
+    import open-currency: func(name: string, decimals: u8) -> result<_, s32>;
+    import currency-provider: func(name: string) -> result<string, s32>;
+    import currency-decimals: func(name: string) -> result<u8, s32>;
+    import account: func(name: string, player: uuid) -> result<account-info, s32>;
+    import balance: func(name: string, player: uuid) -> result<s64, s32>;
+    import can-afford: func(name: string, player: uuid, amount: s64) -> result<bool, s32>;
+    import deposit: func(name: string, player: uuid, amount: s64, reference: u64) -> result<u64, s32>;
+    import withdraw: func(name: string, player: uuid, amount: s64, reference: u64) -> result<u64, s32>;
+    import transfer: func(name: string, %from: uuid, to: uuid, amount: s64, reference: u64) -> result<u64, s32>;
+    import transaction-id: func(name: string, reference: u64) -> result<u64, s32>;
+    import currency-accounts: func(name: string) -> result<u32, s32>;
+    import currency-supply: func(name: string) -> result<s64, s32>;
 
     record player-join { player: u64 }
     record player-quit { player: u64 }
@@ -204,6 +382,9 @@ world plugin {
     record target-change { player: u64, subject: entity-subject, previous: u64, proposed: u64 }
     record entity-ride { player: u64, rider: u64, vehicle: u64, mounting: u8, can-cancel: u8, reason: u8 }
     record console-command { text: string }
+    record pre-login { uuid: uuid, name: string, address: string, reason: string }
+    record server-list-ping { listing: string }
+    record plugin-message { player: u64, channel: string, data: list<u8> }
     record block-explode { location: location, power: f32, source-type: s32, source: u64 }
     record piston-move { dimension: u64, pos: block-pos, direction: u8, extending: u8, moved: list<block-pos>, destroyed: list<block-pos> }
     record fluid-flow { dimension: u64, %from: block-pos, to: block-pos, direction: u8, previous: u64, proposed: u64 }
@@ -334,6 +515,30 @@ world plugin {
     record player-ready-arrow { player: u64, hand: u8, weapon: s32, ammo: s32, count: s32 }
     record player-velocity { player: u64, x: f64, y: f64, z: f64 }
     record player-flower-pot-manipulate { player: u64, dimension: u64, pos: block-pos, previous: u64, current: u64, planting: u8 }
+    record player-health-change { player: u64, previous: f32, current: f32 }
+    record player-absorption-change { player: u64, previous: f32, current: f32 }
+    record player-air-change { player: u64, previous: s32, current: s32 }
+    record player-freeze-change { player: u64, previous: s32, current: s32 }
+    record player-burning-change { player: u64, previous: u8, current: u8 }
+    record player-level-change { player: u64, previous: s32, current: s32 }
+    record player-saturation-change { player: u64, previous: f32, current: f32 }
+    record player-exhaustion-change { player: u64, previous: f32, current: f32 }
+    record player-ground-change { player: u64, previous: u8, current: u8 }
+    record player-hand-change { player: u64, slot: s32, previous: item, current: item }
+    record player-attribute-change { player: u64, attribute: s32, old-base: f64, base: f64, previous: f64, current: f64 }
+    record entity-health-change { subject: entity-subject, previous: f32, current: f32 }
+    record entity-air-change { subject: entity-subject, previous: s32, current: s32 }
+    record entity-freeze-change { subject: entity-subject, previous: s32, current: s32 }
+    record entity-burning-change { subject: entity-subject, previous: u8, current: u8 }
+    record entity-ground-change { subject: entity-subject, previous: u8, current: u8 }
+    record entity-aggression-change { subject: entity-subject, previous: u8, current: u8 }
+    record entity-baby-change { subject: entity-subject, previous: u8, current: u8 }
+    record entity-water-change { subject: entity-subject, previous: u8, current: u8 }
+    record entity-arrow-count-change { subject: entity-subject, previous: s32, current: s32 }
+    record entity-stinger-count-change { subject: entity-subject, previous: s32, current: s32 }
+    record entity-flags-change { subject: entity-subject, previous: u32, current: u32 }
+    record entity-equipment-change { subject: entity-subject, slot: s32, previous: item, current: item }
+    record entity-attribute-change { subject: entity-subject, attribute: s32, old-base: f64, base: f64, previous: f64, current: f64 }
 
     /// 0
     export on-player-join: func(event: player-join, %flags: u16, user: u64) -> s32;
@@ -431,6 +636,12 @@ world plugin {
     export on-entity-ride: func(event: entity-ride, %flags: u16, user: u64) -> s32;
     /// 47
     export on-console-command: func(event: console-command, %flags: u16, user: u64) -> s32;
+    /// 48
+    export on-pre-login: func(event: pre-login, %flags: u16, user: u64) -> s32;
+    /// 49
+    export on-server-list-ping: func(event: server-list-ping, %flags: u16, user: u64) -> s32;
+    /// 50
+    export on-plugin-message: func(event: plugin-message, %flags: u16, user: u64) -> s32;
     /// 51
     export on-block-explode: func(event: block-explode, %flags: u16, user: u64) -> s32;
     /// 52
@@ -691,4 +902,52 @@ world plugin {
     export on-player-velocity: func(event: player-velocity, %flags: u16, user: u64) -> s32;
     /// 180
     export on-player-flower-pot-manipulate: func(event: player-flower-pot-manipulate, %flags: u16, user: u64) -> s32;
+    /// 181
+    export on-player-health-change: func(event: player-health-change, %flags: u16, user: u64) -> s32;
+    /// 182
+    export on-player-absorption-change: func(event: player-absorption-change, %flags: u16, user: u64) -> s32;
+    /// 183
+    export on-player-air-change: func(event: player-air-change, %flags: u16, user: u64) -> s32;
+    /// 184
+    export on-player-freeze-change: func(event: player-freeze-change, %flags: u16, user: u64) -> s32;
+    /// 185
+    export on-player-burning-change: func(event: player-burning-change, %flags: u16, user: u64) -> s32;
+    /// 186
+    export on-player-level-change: func(event: player-level-change, %flags: u16, user: u64) -> s32;
+    /// 187
+    export on-player-saturation-change: func(event: player-saturation-change, %flags: u16, user: u64) -> s32;
+    /// 188
+    export on-player-exhaustion-change: func(event: player-exhaustion-change, %flags: u16, user: u64) -> s32;
+    /// 189
+    export on-player-ground-change: func(event: player-ground-change, %flags: u16, user: u64) -> s32;
+    /// 190
+    export on-player-hand-change: func(event: player-hand-change, %flags: u16, user: u64) -> s32;
+    /// 191
+    export on-player-attribute-change: func(event: player-attribute-change, %flags: u16, user: u64) -> s32;
+    /// 192
+    export on-entity-health-change: func(event: entity-health-change, %flags: u16, user: u64) -> s32;
+    /// 193
+    export on-entity-air-change: func(event: entity-air-change, %flags: u16, user: u64) -> s32;
+    /// 194
+    export on-entity-freeze-change: func(event: entity-freeze-change, %flags: u16, user: u64) -> s32;
+    /// 195
+    export on-entity-burning-change: func(event: entity-burning-change, %flags: u16, user: u64) -> s32;
+    /// 196
+    export on-entity-ground-change: func(event: entity-ground-change, %flags: u16, user: u64) -> s32;
+    /// 197
+    export on-entity-aggression-change: func(event: entity-aggression-change, %flags: u16, user: u64) -> s32;
+    /// 198
+    export on-entity-baby-change: func(event: entity-baby-change, %flags: u16, user: u64) -> s32;
+    /// 199
+    export on-entity-water-change: func(event: entity-water-change, %flags: u16, user: u64) -> s32;
+    /// 200
+    export on-entity-arrow-count-change: func(event: entity-arrow-count-change, %flags: u16, user: u64) -> s32;
+    /// 201
+    export on-entity-stinger-count-change: func(event: entity-stinger-count-change, %flags: u16, user: u64) -> s32;
+    /// 202
+    export on-entity-flags-change: func(event: entity-flags-change, %flags: u16, user: u64) -> s32;
+    /// 203
+    export on-entity-equipment-change: func(event: entity-equipment-change, %flags: u16, user: u64) -> s32;
+    /// 204
+    export on-entity-attribute-change: func(event: entity-attribute-change, %flags: u16, user: u64) -> s32;
 }

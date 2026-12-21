@@ -223,7 +223,9 @@
 .event-id, .event-status { color: var(--faint); }
 .event-id { font-family: var(--mono); }
 .event-runtime { color: var(--diamond); }
-.event[data-runtime="native"] .event-runtime { color: var(--folia); }
+html[data-examples="wasm"] [data-sdk="native"],
+html[data-examples="native"] [data-sdk="wasm"] { display: none; }
+.event-body [data-sdk="wasm"] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .event[data-cancel="true"] .event-status { color: var(--green); }
 .event-body { padding: 20px; font: 15px/1.7 var(--body); }
 .event-body h3 { font-size: 14px; color: var(--dim); }
