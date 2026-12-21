@@ -533,7 +533,7 @@ impl Api {
         result(unsafe { run(self.task(user)) })
     }
 
-    fn task(self, user: u64) -> abi::Task {
+    pub(crate) fn task(self, user: u64) -> abi::Task {
         abi::Task {
             call: Some(self.1.task),
             retired: Some(self.1.retired),

@@ -11,8 +11,8 @@ Spigot 项目仅作为功能参考，不能把 Bukkit 插件 JAR 直接放入 Ba
 | 玩家命令：[EssentialsX](https://www.spigotmc.org/resources/essentialsx.9089/) | [Essentials](../plugins/bamboo-essentials/README.md) 支持家、返回、玩家传送；[Welcome](../plugins/bamboo-welcome/README.md) 支持入服提示和服规 | 出生点、公共传送点、冷却与跨服主配置 |
 | 权限：[LuckPerms](https://www.spigotmc.org/resources/luckperms.28140/) | 可以声明权限节点、查询权限并注册一个全服权限提供者 | 优先写权限组插件：UUID 成员、继承环检查、显式拒绝、持久化，查询时只读快照 |
 | 变量：[PlaceholderAPI](https://www.spigotmc.org/resources/placeholderapi.6245/) | Menus 和 Welcome 可在各自文本中替换玩家名 | 先共享展示变量，再开放有命名空间、长度限制和只读上下文的跨插件变量；变量不拼接进可执行命令 |
-| 经济服务：[Vault](https://www.spigotmc.org/resources/vault.34315/) | SDK 有权限提供者与物品原子写入，但没有通用经济提供者 | 先定义余额、转账、交易号去重、失败补偿，再接商店。不能用一次扣钱加一次写背包假装跨服务原子交易 |
-| 自定义怪物：[MythicMobs](https://www.spigotmc.org/resources/⚔-mythicmobs-free-version-►the-1-custom-mob-creator◄.5702/) | 按实体读取和开关原版 AI、装备、标签、生命值、速度；原生可读写普通僵尸目标，原生和 WASM 均可取消选敌、监听受伤与死亡 | 缺少可替换的目标选择器、导航目标、技能冷却、通用换装前后事件。关闭 AI 不等于自定义完整行为树 |
+| 经济服务：[Vault](https://www.spigotmc.org/resources/vault.34315/) | 原生支持[持久化货币、余额、转账、请求号去重](plugin-api-1.3.md#经济账本)，可通过服务信箱授权其他插件请求支付 | 还需由商店记录订单、补发和退款。账本提交与背包写入分别执行。 |
+| 自定义怪物：[MythicMobs](https://www.spigotmc.org/resources/⚔-mythicmobs-free-version-►the-1-custom-mob-creator◄.5702/) | 原生可调属性、装备掉率、普通僵尸选敌、[导航和目标优先级](plugin-api-1.3.md#导航与行为)，原生与 WASM 均能否决选敌和监听受伤 | 插件管理巡逻与技能逻辑，暂不替换 Brain 记忆树。 |
 
 ## 其他插件怎样复用虚拟窗口
 

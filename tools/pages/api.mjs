@@ -55,7 +55,7 @@ function binding(receiver, name, wasm) {
     if (name === "entity_subject") name = "entity_subject_of";
   } else {
     files = receiver === "registrar" || receiver === "logger" ? ["lib"] :
-      receiver === "api" ? ["context", "combat", "world_events", "persistent", "boss_bar", "scoreboard"] : ["persistent"];
+      receiver === "api" ? ["context", "combat", "extensions", "world_events", "persistent", "boss_bar", "scoreboard"] : ["persistent"];
   }
   for (const module of files) {
     const sig = signature((wasm ? guest : native) + module + ".rs", name);

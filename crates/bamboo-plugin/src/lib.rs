@@ -5,6 +5,7 @@ mod boss_bar;
 mod combat;
 mod context;
 mod dev_state;
+mod extensions;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};
 mod island_local;
 mod persistent;

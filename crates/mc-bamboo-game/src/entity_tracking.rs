@@ -4922,6 +4922,7 @@ const BAND_MARGIN: f64 = 1.0 / 64.0;
 /// changed, or more than [`VIEWER_SKIN`] from the anchor).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ViewerKey {
+    visibility: u64,
     x: u64,
     z: u64,
     range: i32,
@@ -4986,6 +4987,7 @@ fn changed_viewers(region: &mut Region) -> Vec<ViewerChange> {
         for player in region.players.values() {
             let position = player.position();
             let mut key = ViewerKey {
+                visibility: player.hidden.epoch(),
                 x: position.x.to_bits(),
                 z: position.z.to_bits(),
                 range: player.view_distance(view_distance) * BLOCKS_PER_CHUNK,
@@ -5002,7 +5004,11 @@ fn changed_viewers(region: &mut Region) -> Vec<ViewerChange> {
                 .next_if(|(id, _)| *id == player.id)
                 .map(|(_, key)| key);
             match before {
-                Some(before) if before.range == key.range && before.chunks == key.chunks => {
+                Some(before)
+                    if before.range == key.range
+                        && before.chunks == key.chunks
+                        && before.visibility == key.visibility =>
+                {
                     let (ax, az) = before.anchor;
                     let (dx, dz) = (position.x - ax, position.z - az);
                     if dx * dx + dz * dz <= VIEWER_SKIN * VIEWER_SKIN {
@@ -5043,7 +5049,12 @@ fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) 
     let range = f64::from(entity_range.min(viewer.range));
     let dx = viewer.x - snapshot.position.x;
     let dz = viewer.z - snapshot.position.z;
-    dx * dx + dz * dz <= range * range && viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
+    dx * dx + dz * dz <= range * range
+        && viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
+        && !viewer
+            .player
+            .hidden
+            .has(mc_bamboo_plugin::abi::DATA_ENTITY, snapshot.uuid)
 }
 
 /// 单元测试与对拍重放用的无端口入口：用 `region.global.maps` 建临时 `Global` 当场执行。
@@ -5090,7 +5101,11 @@ fn is_visible(player: &Player, snapshot: &Snapshot, view_distance: i32, entity_r
     let dx = player.position().x - snapshot.position.x;
     let dz = player.position().z - snapshot.position.z;
     // 区块还没发到时不配对：`add_entity` 到达时区块要已经加载了。
-    dx * dx + dz * dz <= range * range && player.chunks.is_chunk_tracked(snapshot.chunk)
+    dx * dx + dz * dz <= range * range
+        && player.chunks.is_chunk_tracked(snapshot.chunk)
+        && !player
+            .hidden
+            .has(mc_bamboo_plugin::abi::DATA_ENTITY, snapshot.uuid)
 }
 
 /// 乘客也要随载具可见；骑乘链可能来自存档。

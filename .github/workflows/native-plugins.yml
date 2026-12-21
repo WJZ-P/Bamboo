@@ -66,7 +66,7 @@ jobs:
       - name: Test bundled plugins
         run: |
           cargo test --locked -p bamboo-essentials -p bamboo-lands -p bamboo-welcome -p bamboo-menus
-          cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat
+          cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat --test navigation --test services
       - name: Test manifest resolution and native plugin reporting
         run: cargo test --locked -p mc-bamboo-plugin --lib
       - name: Build the bundled native ZIPs

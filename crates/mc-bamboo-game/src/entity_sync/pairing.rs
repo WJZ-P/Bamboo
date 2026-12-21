@@ -454,7 +454,12 @@ fn find_seat<'s, 'p>(
 /// `is_visible`) and whether the pair is unsettled (its anchored distance is
 /// within [`MARGIN`] of the range, so it must be judged again next tick).
 fn judge(viewer: &Seat<'_>, target: &Seat<'_>) -> (bool, bool) {
-    if viewer.id == target.id {
+    if viewer.id == target.id
+        || viewer.player.hidden.has(
+            mc_bamboo_plugin::abi::DATA_PLAYER,
+            target.player.uuid.as_bytes(),
+        )
+    {
         return (false, false);
     }
     // 旁观：官方 `ServerPlayer.broadcastToPlayer`。

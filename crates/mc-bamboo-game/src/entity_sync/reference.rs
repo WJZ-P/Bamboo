@@ -70,7 +70,11 @@ fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
 ///
 /// The old visibility test, bit-identical to the one in [`super::pairing`].
 pub(crate) fn is_visible(viewer: &Player, target: &Player, region: &Region) -> bool {
-    if viewer.id == target.id {
+    if viewer.id == target.id
+        || viewer
+            .hidden
+            .has(mc_bamboo_plugin::abi::DATA_PLAYER, target.uuid.as_bytes())
+    {
         return false;
     }
     if viewer.game_mode == GameMode::Spectator {

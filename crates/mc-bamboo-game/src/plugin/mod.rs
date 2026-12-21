@@ -25,7 +25,7 @@ use std::{
 pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
 
 pub(crate) struct Session {
-    pub modifiers_used: std::sync::atomic::AtomicBool,
+    pub controls_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Commands>,
     pub names: Option<Names>,
@@ -74,6 +74,7 @@ pub(crate) struct IslandPlugins {
     pub opening_chest: bool,
     changes: Option<Box<changes::Changes>>,
     cleaned: Vec<usize>,
+    searches: (i64, u32),
     /// 当前慢回调统计窗已经过的刻数。 / Ticks into the current slow callback window.
     window: u32,
 }
@@ -82,6 +83,7 @@ impl IslandPlugins {
         Box::new(Self {
             changes: changes::Changes::new(&session.hooks),
             cleaned: Vec::new(),
+            searches: Default::default(),
             bridge: Arc::new(EntityBridge::new(session.clone())),
             session,
             lease: None,
@@ -259,6 +261,11 @@ pub(crate) fn with_world(
 
 pub(crate) mod context;
 mod entity_api;
+mod environment;
+mod navigation;
+mod visibility;
+pub(crate) use environment::WorldChange;
+pub(crate) use visibility::Hidden;
 mod island_state;
 mod queries;
 mod ray;

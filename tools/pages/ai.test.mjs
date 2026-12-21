@@ -67,3 +67,19 @@ test("combat calls and end-of-tick observations are native only", () => {
   assert.ok(changes.every(e => !e.callback && !e.cancel && e.group === (e.id < 192 ? "player" : "entity")));
   assert.match(files["ai/examples.txt"], /api\.set_event_damage\(api\.event_damage\(\)\? \* 0\.5\)/);
 });
+
+test("native navigation, world controls, services and ledger keep their examples and platform labels", () => {
+  const start = api.methods.findIndex(m => m.name === "can_navigate_to");
+  const end = api.methods.findIndex(m => m.name === "currency_supply");
+  assert.equal(end - start + 1, 66);
+  const group = api.methods.slice(start, end + 1);
+  for (const m of group) {
+    assert.ok(!m.wasm && !m.wit);
+    assert.ok(m.call.startsWith("api." + m.name + "("), m.name);
+    assert.ok(files["ai/api.txt"].includes(m.native));
+  }
+  assert.match(files["ai/examples.txt"], /api\.add_goal\(entity, 2, 5, 42\)/);
+  for (const sample of ["navigation", "services"]) {
+    assert.ok(files["llms.txt"].includes("bamboo-plugin-test/tests/" + sample + ".rs"));
+  }
+});

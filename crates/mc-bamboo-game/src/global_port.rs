@@ -30,6 +30,7 @@ use crate::{
 ///
 /// One change to global state the island hands to the master.
 pub(crate) enum GlobalEffect {
+    PluginWorld(mc_bamboo_core::DimId, crate::plugin::WorldChange),
     PluginMessage {
         target: Option<PlayerId>,
         content: mc_bamboo_protocol::text::Component,
@@ -507,6 +508,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             crate::plugin::deliver(region, target, &content)
         }
         GlobalEffect::PluginKick { target, reason } => region.links.kick(target, &reason),
+        GlobalEffect::PluginWorld(dim, change) => change.apply(global, region, dim),
         GlobalEffect::PluginTask { at, task } => global.plugin_timers.insert(at, task),
         GlobalEffect::PluginTicket(change) => global.plugin_ticket_changes.push(change),
         GlobalEffect::PluginTabHeader {

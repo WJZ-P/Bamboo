@@ -17,7 +17,7 @@ impl Timers {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<Handle, Option<u32>>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
-    fn reserve(&self, period: u32) -> Result<Handle, Status> {
+    pub(super) fn reserve(&self, period: u32) -> Result<Handle, Status> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut slots = self.lock();
         if slots.len() >= 4096 {
@@ -83,6 +83,7 @@ pub(crate) unsafe extern "C" fn schedule(
                 Err(s) => return s,
             };
             let status = ctx.schedule(Scheduled {
+                goal: false,
                 plugin,
                 target,
                 delay,

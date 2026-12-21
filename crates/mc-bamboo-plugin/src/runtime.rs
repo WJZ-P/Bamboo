@@ -58,6 +58,7 @@ pub enum Target {
 #[derive(Clone, Copy, Debug)]
 pub struct Scheduled {
     timer: Handle,
+    goal: bool,
     /// 插件装载序 / Plugin index.
     pub(super) plugin: usize,
     /// 到期目标 / Target at execution.
@@ -108,6 +109,11 @@ pub struct SlotChange {
 
 /// 游戏层为一次回调实际持有的资源。 / Resources borrowed by one game callback.
 pub trait Context {
+    /// None retires a removed goal. False skips this turn without dropping the timer.
+    fn goal_due(&mut self, _: usize, _: Handle, _: Handle) -> Option<bool> {
+        None
+    }
+
     /// 当前借用的资源类别。 / Actual borrow kind.
     fn context_kind(&self) -> Result<u8, Status> {
         Err(Status::UNAVAILABLE)
@@ -135,6 +141,211 @@ pub trait Context {
         _: abi::Location,
         _: Handle,
     ) -> Result<abi::EntityHit, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 测试可达性.
+    fn can_navigate_to(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: abi::Location,
+        _: i32,
+    ) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 开始寻路.
+    fn navigate_to(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: abi::Location,
+        _: f64,
+        _: i32,
+        _: u32,
+    ) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查看导航进度.
+    fn navigation(&mut self, _: usize, _: abi::Handle) -> Result<abi::NavigationInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取路径节点.
+    fn navigation_node(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: u32,
+    ) -> Result<abi::BlockPos, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 停止插件导航.
+    fn stop_navigation(&mut self, _: usize, _: abi::Handle) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 暂停插件导航.
+    fn pause_navigation(&mut self, _: usize, _: abi::Handle) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 恢复插件导航.
+    fn resume_navigation(&mut self, _: usize, _: abi::Handle) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 调整行进速度.
+    fn set_navigation_speed(&mut self, _: usize, _: abi::Handle, _: f64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置返航点.
+    fn set_home(&mut self, _: usize, _: abi::Handle, _: abi::Location) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取返航点.
+    fn home(&mut self, _: usize, _: abi::Handle) -> Result<abi::Location, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 删除返航点.
+    fn clear_home(&mut self, _: usize, _: abi::Handle) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 发起返航.
+    fn return_home(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: f64,
+        _: i32,
+        _: u32,
+    ) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 朝向坐标.
+    fn look_at(&mut self, _: usize, _: abi::Handle, _: abi::Location) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 请求跳跃.
+    fn mob_jump(&mut self, _: usize, _: abi::Handle) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 注册自定义 AI 目标.
+    fn add_goal(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: u8,
+        _: u32,
+        _: abi::Task,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取自定义目标.
+    fn goal(&mut self, _: usize, _: abi::Handle, _: u64) -> Result<abi::GoalInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 启停自定义目标.
+    fn set_goal_enabled(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: u64,
+        _: bool,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 调整目标优先级.
+    fn set_goal_priority(&mut self, _: usize, _: abi::Handle, _: u64, _: u8) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 移除自定义目标.
+    fn remove_goal(&mut self, _: usize, _: abi::Handle, _: u64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 统计本插件目标.
+    fn goal_count(&mut self, _: usize, _: abi::Handle) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 清除本插件的目标.
+    fn clear_goals(&mut self, _: usize, _: abi::Handle) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取世界时钟.
+    fn world_clock(&mut self, _: abi::Handle) -> Result<abi::ClockInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置绝对时间.
+    fn set_world_time(&mut self, _: abi::Handle, _: i64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 增减世界时间.
+    fn add_world_time(&mut self, _: abi::Handle, _: i64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置时间流速.
+    fn set_clock_rate(&mut self, _: abi::Handle, _: f32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 暂停或恢复时钟.
+    fn set_clock_paused(&mut self, _: abi::Handle, _: bool) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取主世界天气.
+    fn world_weather(&mut self, _: abi::Handle) -> Result<abi::WeatherInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 修改天气.
+    fn set_weather(&mut self, _: abi::Handle, _: u8, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取世界边界.
+    fn world_border(&mut self, _: abi::Handle) -> Result<abi::BorderInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 移动边界中心.
+    fn set_border_center(&mut self, _: abi::Handle, _: f64, _: f64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 调整边界直径.
+    fn set_border_size(&mut self, _: abi::Handle, _: f64, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置越界伤害.
+    fn set_border_damage(&mut self, _: abi::Handle, _: f64, _: f64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置边界警告.
+    fn set_border_warning(&mut self, _: abi::Handle, _: i32, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 对单名玩家隐藏目标.
+    fn hide_from(&mut self, _: usize, _: abi::Handle, _: abi::DataTarget) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 撤销本插件的隐藏.
+    fn show_to(&mut self, _: usize, _: abi::Handle, _: abi::DataTarget) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询合并的隐藏状态.
+    fn is_hidden_from(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: abi::DataTarget,
+    ) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询自身隐藏标记.
+    fn is_hidden_by_me(
+        &mut self,
+        _: usize,
+        _: abi::Handle,
+        _: abi::DataTarget,
+    ) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 统计本插件隐藏目标.
+    fn hidden_count(&mut self, _: usize, _: abi::Handle) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 还原本插件隐藏的目标.
+    fn clear_hidden(&mut self, _: usize, _: abi::Handle) -> Result<u32, Status> {
         Err(Status::UNAVAILABLE)
     }
     /// 读取基础值和生效值 / Read base, effective value, default, bounds and modifier count.
@@ -726,7 +937,9 @@ pub trait Context {
 impl Context for () {}
 
 pub(super) mod combat;
+pub(super) mod extensions;
 pub(super) mod items;
+pub(super) mod platform;
 pub(super) mod queries;
 pub(super) mod timers;
 
@@ -1364,6 +1577,46 @@ impl HookTable {
         count.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// Allocate a bounded entity timer. The opaque token also distinguishes a
+    /// removed goal from a later registration with the same user ID.
+    pub fn goal_timer(
+        &self,
+        plugin: usize,
+        uuid: abi::Uuid,
+        interval: u32,
+        mut task: abi::Task,
+    ) -> Result<(Scheduled, u64), Status> {
+        if !(1..=1200).contains(&interval) || task.call.is_none() {
+            return Err(Status::INVALID);
+        }
+        let timer = self
+            .frozen
+            .plugins
+            .get(plugin)
+            .ok_or(Status::INVALID)?
+            .timers
+            .reserve(interval)?;
+        task.retired = None;
+        Ok((
+            Scheduled {
+                timer,
+                plugin,
+                goal: true,
+                target: Target::Entity(uuid),
+                delay: 1,
+                task,
+            },
+            timer,
+        ))
+    }
+    /// Release a reservation if the goal could not be attached.
+    pub fn discard_goal_timer(&self, task: Scheduled) {
+        if task.goal
+            && let Some(plugin) = self.frozen.plugins.get(task.plugin)
+        {
+            plugin.timers.remove(task.timer)
+        }
+    }
     /// 调用任务或目标消失回调。 / Run a task or its retired callback.
     pub fn task(
         &self,
@@ -1390,13 +1643,26 @@ impl HookTable {
             task.task.call
         };
         let Some(call) = call else { return };
-        let result = self.callback(
-            task.plugin,
-            if retired { RETIRED } else { TASK },
-            ctx,
-            lease,
-            || unsafe { call(player, task.task.user) },
-        );
+        let run = if task.goal {
+            let Some(winner) = ctx.goal_due(task.plugin, player, task.timer) else {
+                plugin.timers.remove(task.timer);
+                return;
+            };
+            winner
+        } else {
+            true
+        };
+        let result = if run {
+            self.callback(
+                task.plugin,
+                if retired { RETIRED } else { TASK },
+                ctx,
+                lease,
+                || unsafe { call(player, task.task.user) },
+            )
+        } else {
+            Status::OK
+        };
         if period != 0 {
             let valid = result == Status::OK
                 && !plugin.disabled()
@@ -1765,6 +2031,7 @@ fn schedule(target: Target, delay: u32, task: abi::Task) -> Status {
         }
         let pending = Scheduled {
             timer: 0,
+            goal: false,
             plugin: f.index,
             target,
             delay: delay.max(1),
@@ -1975,6 +2242,7 @@ pub(super) extern "C" fn request_teleport(
             pitch,
             Scheduled {
                 timer: 0,
+                goal: false,
                 plugin,
                 target: Target::Arrival(uuid, player),
                 delay: 1,

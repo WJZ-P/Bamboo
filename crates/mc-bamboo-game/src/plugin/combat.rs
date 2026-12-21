@@ -272,22 +272,59 @@ pub(crate) fn cleanup(r: &mut Region, shutdown: bool) {
     };
     if !local
         .session
-        .modifiers_used
+        .controls_used
         .load(std::sync::atomic::Ordering::Acquire)
     {
         return;
     }
     let mut prefixes = Vec::new();
+    let mut inactive = Vec::new();
     for (i, p) in local.session.hooks.plugins().iter().enumerate() {
         if shutdown || (p.disabled() && !local.cleaned.contains(&i)) {
             if !shutdown {
                 local.cleaned.push(i);
             }
+            inactive.push(i);
             prefixes.push(format!("{PREFIX}{}/", p.id()));
         }
     }
     if prefixes.is_empty() {
         return;
+    }
+    for p in r.players.values_mut() {
+        for &owner in &inactive {
+            if p.hidden.clear(owner) > 0 {
+                p.sync.invalidate_pairing()
+            }
+        }
+    }
+    let controlled: Vec<_> = r
+        .entities
+        .iter_public()
+        .filter_map(|row| {
+            let (_, m) = mob_row(r, row.uid).ok()?;
+            m.plugin_control.as_ref().map(|_| row.uid)
+        })
+        .collect();
+    for id in controlled {
+        r.entities.with_mut(id, |e| {
+            if let Some(m) = e.kind.mob_mut()
+                && let Some(c) = m.plugin_control.as_mut()
+            {
+                c.goals.retain(|g| !inactive.contains(&g.owner));
+                c.homes.retain(|h| !inactive.contains(&h.0));
+                if c.journey
+                    .as_ref()
+                    .is_some_and(|j| inactive.contains(&j.owner))
+                {
+                    c.journey = None
+                }
+                c.reconcile();
+                if c.goals.is_empty() && c.homes.is_empty() && c.journey.is_none() {
+                    m.plugin_control = None
+                }
+            }
+        });
     }
     let affected = |m: &attributes::Modifier| {
         !m.permanent && prefixes.iter().any(|prefix| m.id.starts_with(prefix))

@@ -2,9 +2,9 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-相对 1.2 新增 58 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
-64 位 `BambooHostTable` 共 158 个函数指针，大小 1,272 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
-开发版的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in`、`raycast_entity` 及下文的 34 个战斗与状态入口仅原生可用。
+相对 1.2 新增 124 个原生入口，其中 13 个有 WASM 对应方法。另将 8 个已有入口开放给组件。
+64 位 `BambooHostTable` 共 224 个函数指针，大小 1,800 字节。旧的 1.0–1.2 表前缀和事件编号保持不变。
+开发版的 `show_dialog`、`entity_ai`、`set_entity_ai`、`open_chest`、`chest_user`、`finish_chest`、`entity_target`、`set_entity_target`、`clear_entity_target`、`entities_in`、`raycast_entity`、34 个战斗与状态入口，以及[导航](#导航与行为)、[世界与观察者](#世界与观察者)、[服务](#跨插件服务协议)和[经济](#经济账本)的 66 个入口仅原生可用。
 用这份 SDK 构建的插件需要同步更新服务端，旧的 1.3 开发构建表长不足。见[菜单与生物示例](plugin-ecosystem.md)。
 使用新 SDK 编译的插件需要 1.3 宿主。原生清单仍填 `abi = 1`，组件清单填 `abi = "1.3"`。
 
@@ -124,6 +124,136 @@ fn reduce_burning(api: Api) -> Result<(), Status> {
 事件的 `amount` 和 `damage_source()?.original` 始终保留原始量。攻击者为 `attacker`，直接命中者为 `direct`，例如射手和箭。缺失时句柄为 0。`attacker_is_player` 区分玩家与其他实体，`attacker_uuid` 可能为空。
 
 `event_damage` 返回本监听器暂存的值或前序监听器最后提交的值。只有普通监听器成功返回时提交，失败和 `MONITOR` 写入会丢弃。最终取消或将非零伤害改到 0 会拒绝这次命中。对可编辑的命中，修改在难度、格挡、护甲和吸收结算前生效。绕过无敌的来源和非生物受伤路径只能查询，尝试修改返回 `REFUSED`。在受伤事件之外调用这三个入口返回 `UNAVAILABLE`。观察最终血量请订阅[状态变化通知](plugin-api.md#状态变化通知)。
+
+### 导航与行为
+
+原生插件可以给一只生物指定目的地，也可以按固定间隔让自己的 Rust 代码选择目标。下面的巡逻插件把当前位置记为家，每五刻查看一次状态。第一次先走向岗哨，到达后返航。完整的绕墙测试见 [navigation.rs](../crates/bamboo-plugin-test/tests/navigation.rs)。
+
+```rust
+use bamboo_plugin::{abi, Api, Status};
+
+fn patrol(api: Api, mob: u64, outpost: abi::Location) -> Result<(), Status> {
+    let here = api.entity_subject(mob)?.location;
+    api.set_home(mob, here)?;
+    api.add_goal(mob, 2, 5, 42)?;
+    api.navigate_to(mob, outpost, 1.1, 0, 220)?;
+    Ok(())
+}
+```
+
+在插件的 `on_task` 中按 `user` 分流。目标回调收到的第一个参数是生物句柄。下面在返航前移除巡逻目标，避免到家后再次规划。
+
+```rust
+fn on_task(&self, mob: u64, user: u64) -> Result<(), Status> {
+    if user != 42 { return Ok(()); }
+    let route = self.api.navigation(mob)?;
+    match route.state {
+        abi::NAV_ARRIVED => {
+            self.api.remove_goal(mob, user)?;
+            self.api.return_home(mob, 1.0, 1, 220)?;
+        }
+        abi::NAV_STUCK | abi::NAV_TIMEOUT | abi::NAV_STOPPED => {
+            self.api.remove_goal(mob, user)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+**目标调度**
+
+- 同一生物最多 16 个插件目标。一个插件在该生物上的 `user` 值必须唯一。间隔为 1–1,200 刻，首次调用最早在下一刻发生。目标与可取消任务共用每个插件 4,096 个定时器的预算。移除后旧定时器到期时回收，不会误触发同号的新目标。
+- 所有启用的插件目标先按优先级数字升序，再按插件装载顺序、`user` 升序选出一个。胜出者按自己的间隔进入 `on_task`，落选者不执行。调整优先级、停用或删除目标会重新选举。失去控制权时，绑定该目标的路线停止。原版 NoAI 关闭决策时，目标回调也会跳过。
+- 调度按实体 UUID 重新查找所在岛。返航点、目标、路线都是临时状态，生物卸载或服务器重启后需重建。宿主会在插件失败停用后清理它的控制状态。目标回调没有单独的 `on_retired` 通知。
+- 登记目标本身不会停掉原版 AI。插件路线运行或暂停时，移动控制器接收插件指令，原版目标选择和导航暂让。停止或完成后原版行为恢复，生物可能自行移动。插件可以在回调中组合选敌、朝向、跳跃、寻路和世界查询。这里提供的是定时决策与移动控制，未开放原版 Brain 记忆树替换。
+
+**路线与预算**
+
+使用持有生物的岛回调或独占世界任务。只读主体快照不能发起规划。目标为脚下位置，按方块规划，地面生物沿用原版地表修正。适用于启用 AI 的普通目标型生物。骑乘者、使用 Brain 的生物、凋灵和末影龙不接受插件路径，盔甲架和假人也不支持。可在路径开始前检查 `can_navigate_to`，若只执行一次移动，直接调用 `navigate_to` 可省一次搜索。
+
+| 项目 | 行为 |
+|---|---|
+| 预算 | 每岛每游戏刻最多 16 次规划，预检和返航共享预算。每次最多访问 1,024 个节点，目的地直线距离至多 64 格。实际可达距离还受生物跟随范围、尺寸、地面和避障能力限制。 |
+| 参数 | `speed` 为 0.05–4 的倍率。允许抵达距离 `reach` 为 0–8 格。超时 `timeout` 为 1–12,000 个生物 AI 更新刻。暂停不消耗剩余刻数。 |
+| 查询 | `navigation` 返回自己的状态及节点进度。无路线为 `NAV_IDLE`。运行和暂停为 `NAV_MOVING`、`NAV_PAUSED`。终态为到达、受阻、停止或超时。用 `navigation_node` 查询零起始的节点，当前位置以 `entity_subject` 为准。 |
+| 失败 | 找不到完整路径时，预检返回 false，移动返回 `NOT_FOUND`。越过已交付区块或目标不归当前岛时可能返回 `NOT_OWNED`。预算用完或另一插件持有移动控制权时返回 `REFUSED`。原来的路线保留。不要在同一刻内循环重试。 |
+
+### 世界与观察者
+
+[世界控制接口](plugin-reference.md#世界时钟天气与边界)读当前岛发布的维度快照。可在该维度的岛回调或独占世界任务中使用。写操作进入主控队列，通过既有时钟、天气、边界同步路径通知玩家。提交成功表示主控已排队，读取结果请安排在后续刻。
+
+```rust
+api.set_clock_paused(dim, true)?;
+api.set_world_time(dim, 6000)?;
+api.set_weather(dim, abi::WEATHER_CLEAR, 12000)?;
+api.set_border_center(dim, 0.0, 0.0)?;
+api.set_border_size(dim, 256.0, 200)?;
+```
+
+时间使用维度默认时钟。没有默认时钟时返回 `UNAVAILABLE`。时钟范围为 0 到 `i64::MAX / 2`，加减操作在此范围内截断。暂停时钟不会暂停调度。天气只在主世界可用，持续时间为正整数刻。边界直径 1–59,999,968 格，过渡刻数非负。越界伤害为 0–1,000,000，安全缓冲为 0–29,999,984 格，警告距离和秒数均非负。禁止非有限数。
+
+[可见性接口](plugin-reference.md#逐玩家可见性)需要持有观察者和目标，不能隐藏自己。下例让一名观察者看不到另一名玩家，其他玩家的追踪列表不受影响。
+
+```rust
+let target = abi::DataTarget::player(other);
+api.hide_from(viewer, target)?;
+assert!(api.is_hidden_by_me(viewer, target)?);
+api.show_to(viewer, target)?;
+```
+
+用 `abi::DataTarget::entity(mob)` 处理非玩家实体。每个插件对每名观察者最多保留 1,024 个目标 UUID，观察者离线后规则清除。任一插件仍要求隐藏时目标保持隐藏。最终显示还受距离、区块和旁观限制。变化会在下一次追踪同步发出移除或生成包，双方都不需要移动。仅控制世界里的实体显示，Tab、聊天、碰撞、交互权限和服务端选敌另行处理。
+
+### 跨插件服务协议
+
+服务在当前宿主实例中共享。插件可在 `on_enable` 登记，在命令、事件或定时任务中提交和处理请求。宿主不会在调用方栈上直接执行另一个插件。请求号由宿主生成，服务提供者通过 `service_sender` 确认调用方插件 ID，仍需自行做业务授权。
+
+```rust
+// 提供者启动时注册。
+api.register_service("bank.payment", 2)?;
+
+// 调用方提交请求，记下编号，稍后再读取。
+let request = api.service_request("bank.payment", 2, "order-914", 100)?;
+
+// 提供者在周期任务中领取。空队列是正常情况。
+if let Ok(id) = api.service_next("bank.payment") {
+    let sender = api.service_sender(id)?;
+    let order = api.service_payload(id)?;
+    let reply = if sender == "shop" && order == "order-914" { "accepted" } else { "denied" };
+    api.service_reply(id, reply)?;
+}
+
+// 调用方在后续刻查询。成功读取后释放。
+match api.service_response(request) {
+    Ok(reply) => { api.service_cancel(request)?; /* 使用 reply */ }
+    Err(abi::Status::UNAVAILABLE) => {} // 下次再查
+    Err(abi::Status::NOT_FOUND) => {}   // 到期、注销或插件已停用
+    Err(other) => return Err(other),
+}
+```
+
+- 服务和货币名由 1–64 个 ASCII 字节组成，以小写字母开头，后续可含小写字母、数字、点、下划线和短横线。每插件最多发布 32 个服务，版本必须大于零，调用版本不匹配返回 `TOO_OLD`。
+- 单条请求和答复各限 4,096 个 UTF-8 字节。每个调用方最多保留 256 条，全服最多 4,096 条。等待、处理中、已答复但未释放的请求都占用名额。有效期 1–12,000 游戏刻，到期后下次访问时清理。
+- 同一服务按请求号领取，每条只能领取一次、答复一次。仅提供者可读请求与调用者身份。仅调用方可读答复、撤销和释放。撤销不能回滚对方已经执行的交易。服务注销、停用或宿主重启后不保留信箱。
+
+### 经济账本
+
+原生插件可通过 `open_currency` 管理一份持久化账本。首个打开名称的插件是本次运行的提供者。所有插件可读，写入和按请求号查交易仅限提供者。部署时给每种货币固定一个提供者，避免换成另一个插件目录而打开新账本。每个宿主同时最多打开 64 种货币。
+
+```rust
+api.open_currency("coins", 2)?;
+let first = api.deposit("coins", alice, 500, 101)?;
+let paid = api.transfer("coins", alice, bob, 120, 102)?;
+assert_eq!(api.transfer("coins", alice, bob, 120, 102)?, paid);
+assert_eq!(api.transaction_id("coins", 101)?, first);
+```
+
+- 玩家按非零 UUID 记账，离线也可操作。精度为 0–9。金额用正整数 `i64` 表示，精度 2 时 500 表示 5.00。余额和总额不能溢出，转账不可转给自己。未开户余额为零。账户版本为最近一次交易序号。
+- 每笔写操作都需要非零、在该货币内唯一的业务请求号。重试同一操作、金额与双方 UUID 时返回原交易序号。重复编号但参数不同会被拒绝。余额不足不记账。跨插件信箱会在重启时重新编号，不应直接用信箱编号代替持久化订单号。
+- 文件位于插件数据目录下的 `ledger/<插件 ID>/<货币名>.jsonl`。打开时独占锁定并重放日志，精度冲突、重复交易、残缺行或无效记录会拒绝打开。备份前请正常停服。每笔交易在同一条日志内记录双方，写入并同步成功后才更新内存。写盘失败会暂停该账本，需检查磁盘、重启并用原业务请求号核对。
+- 当前是同步文件写入，争用时返回 `UNAVAILABLE`。服务提供者应控制处理批次，避免在移动或 AI 等高频回调中逐次写盘。历史交易会保留用于去重，当前没有自动压缩。扣款和背包发货是两个操作，商店仍需保存订单并处理补发或退款。
+
+完整双插件例子见 [services.rs](../crates/bamboo-plugin-test/tests/services.rs)。在仓库或 SDK 根目录运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services`。
 
 ### 注册表与方块属性
 

@@ -96,6 +96,7 @@ pub mod pig;
 pub mod piglin;
 pub mod piglin_ai;
 pub mod pillager;
+pub mod plugin_control;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -4119,6 +4120,7 @@ pub struct Mob {
     pub jump: JumpControl,
     pub body: BodyRotationControl,
     pub navigation: Navigation,
+    pub plugin_control: Option<Box<plugin_control::Control>>,
     /// 骑手借载具导航时的临时状态：自己的导航暂存，`navigation` 字段是载具的。
     /// 只在乘客 tick 期间非空，tick 边界上总是 `None`。
     ///
@@ -5253,6 +5255,7 @@ impl Mob {
             jump: JumpControl::default(),
             body: BodyRotationControl::default(),
             navigation,
+            plugin_control: None,
             borrowed_own_navigation: None,
             borrowed_nav_mob: None,
             borrowed_move_control: None,

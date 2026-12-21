@@ -1,4 +1,5 @@
 use super::*;
+use mc_bamboo_blocks::entity::mob::plugin_control::Motion;
 
 pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status> {
     if !json {
@@ -12,6 +13,367 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn goal_due(&mut self, owner: usize, entity: Handle, timer: u64) -> Option<bool> {
+        let (r, id) = self.entity_owner(entity).ok()?;
+        let (_, m) = combat::mob_row(r, id).ok()?;
+        let c = m.plugin_control.as_deref()?;
+        c.goals
+            .iter()
+            .find(|g| g.owner == owner && g.timer == timer)?;
+        Some(!m.no_ai && c.winner().is_some_and(|g| g.timer == timer))
+    }
+    fn can_navigate_to(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        point: abi::Location,
+        reach: i32,
+    ) -> Result<bool, Status> {
+        Ok(self
+            .plan_route(owner, entity, point, 1., reach, 200)?
+            .is_some())
+    }
+    fn navigate_to(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        point: abi::Location,
+        speed: f64,
+        reach: i32,
+        timeout: u32,
+    ) -> Result<u32, Status> {
+        let j = self
+            .plan_route(owner, entity, point, speed, reach, timeout)?
+            .ok_or(Status::NOT_FOUND)?;
+        let count = navigation::info(&j).nodes;
+        self.edit_control(entity, |c| {
+            c.journey = Some(j);
+            Ok(count)
+        })
+    }
+    fn navigation(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+    ) -> Result<abi::NavigationInfo, Status> {
+        let j = self
+            .control(entity)?
+            .and_then(|c| c.journey.as_ref())
+            .filter(|j| j.owner == owner);
+        Ok(j.map(navigation::info).unwrap_or_default())
+    }
+    fn navigation_node(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        index: u32,
+    ) -> Result<abi::BlockPos, Status> {
+        let n = self
+            .control(entity)?
+            .and_then(|c| c.journey.as_ref())
+            .filter(|j| j.owner == owner)
+            .and_then(|j| j.route.path.as_ref())
+            .and_then(|p| p.nodes.get(index as usize))
+            .ok_or(Status::NOT_FOUND)?;
+        Ok(abi::BlockPos {
+            x: n.x,
+            y: n.y,
+            z: n.z,
+        })
+    }
+    fn stop_navigation(&mut self, owner: usize, entity: abi::Handle) -> Result<(), Status> {
+        self.route_change(owner, entity, |j| {
+            j.state = Motion::Stopped;
+            Ok(())
+        })
+    }
+    fn pause_navigation(&mut self, owner: usize, entity: abi::Handle) -> Result<(), Status> {
+        self.route_change(owner, entity, |j| {
+            j.state = Motion::Paused;
+            Ok(())
+        })
+    }
+    fn resume_navigation(&mut self, owner: usize, entity: abi::Handle) -> Result<(), Status> {
+        self.route_change(owner, entity, |j| {
+            j.state = Motion::Moving;
+            Ok(())
+        })
+    }
+    fn set_navigation_speed(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        speed: f64,
+    ) -> Result<(), Status> {
+        navigation::speed(speed)?;
+        self.route_change(owner, entity, |j| {
+            j.route.speed_modifier = speed;
+            Ok(())
+        })
+    }
+    fn set_home(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        point: abi::Location,
+    ) -> Result<(), Status> {
+        let pos = self.point_for(entity, point)?;
+        self.edit_control(entity, |c| {
+            c.homes.retain(|h| h.0 != owner);
+            c.homes.push((owner, point.dimension, pos));
+            Ok(())
+        })
+    }
+    fn home(&mut self, owner: usize, entity: abi::Handle) -> Result<abi::Location, Status> {
+        let (_, dimension, v) = self
+            .control(entity)?
+            .and_then(|c| c.homes.iter().find(|h| h.0 == owner))
+            .copied()
+            .ok_or(Status::NOT_FOUND)?;
+        Ok(abi::Location {
+            dimension,
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        })
+    }
+    fn clear_home(&mut self, owner: usize, entity: abi::Handle) -> Result<(), Status> {
+        self.edit_control(entity, |c| {
+            let n = c.homes.len();
+            c.homes.retain(|h| h.0 != owner);
+            (c.homes.len() < n).then_some(()).ok_or(Status::NOT_FOUND)
+        })
+    }
+    fn return_home(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        speed: f64,
+        reach: i32,
+        timeout: u32,
+    ) -> Result<u32, Status> {
+        let point = self.home(owner, entity)?;
+        self.navigate_to(owner, entity, point, speed, reach, timeout)
+    }
+    fn look_at(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        point: abi::Location,
+    ) -> Result<(), Status> {
+        let v = self.point_for(entity, point)?;
+        self.mutate_entity(entity, |e| {
+            let m = combat::live_mob(e)?;
+            navigation::authorize(m, owner)?;
+            m.look.set_look_at_default(v.x, v.y, v.z);
+            Ok(())
+        })
+    }
+    fn mob_jump(&mut self, owner: usize, entity: abi::Handle) -> Result<(), Status> {
+        self.mutate_entity(entity, |e| {
+            let m = combat::live_mob(e)?;
+            navigation::authorize(m, owner)?;
+            m.jump.jump = true;
+            Ok(())
+        })
+    }
+    fn add_goal(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        priority: u8,
+        interval: u32,
+        task: abi::Task,
+    ) -> Result<(), Status> {
+        self.attach_goal(owner, entity, priority, interval, task)
+    }
+    fn goal(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        user: u64,
+    ) -> Result<abi::GoalInfo, Status> {
+        let c = self.control(entity)?.ok_or(Status::NOT_FOUND)?;
+        let g = c
+            .goals
+            .iter()
+            .find(|g| g.owner == owner && g.user == user)
+            .ok_or(Status::NOT_FOUND)?;
+        Ok(abi::GoalInfo {
+            user,
+            interval: g.interval,
+            priority: g.priority,
+            enabled: g.enabled.into(),
+            running: c.winner().is_some_and(|w| w.timer == g.timer).into(),
+        })
+    }
+    fn set_goal_enabled(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        user: u64,
+        enabled: bool,
+    ) -> Result<(), Status> {
+        self.edit_control(entity, |c| {
+            navigation::goal_mut(c, owner, user)?.enabled = enabled;
+            Ok(())
+        })
+    }
+    fn set_goal_priority(
+        &mut self,
+        owner: usize,
+        entity: abi::Handle,
+        user: u64,
+        priority: u8,
+    ) -> Result<(), Status> {
+        self.edit_control(entity, |c| {
+            navigation::goal_mut(c, owner, user)?.priority = priority;
+            Ok(())
+        })
+    }
+    fn remove_goal(&mut self, owner: usize, entity: abi::Handle, user: u64) -> Result<(), Status> {
+        self.edit_control(entity, |c| {
+            let n = c.goals.len();
+            c.goals.retain(|g| g.owner != owner || g.user != user);
+            (c.goals.len() < n).then_some(()).ok_or(Status::NOT_FOUND)
+        })
+    }
+    fn goal_count(&mut self, owner: usize, entity: abi::Handle) -> Result<u32, Status> {
+        Ok(self.control(entity)?.map_or(0, |c| {
+            c.goals.iter().filter(|g| g.owner == owner).count() as u32
+        }))
+    }
+    fn clear_goals(&mut self, owner: usize, entity: abi::Handle) -> Result<u32, Status> {
+        self.edit_control(entity, |c| {
+            let n = c.goals.len();
+            c.goals.retain(|g| g.owner != owner);
+            Ok((n - c.goals.len()) as u32)
+        })
+    }
+    fn world_clock(&mut self, dim: abi::Handle) -> Result<abi::ClockInfo, Status> {
+        let r = self.dimension_region(dim)?;
+        environment::clock(r.dim)?;
+        let c = if r.dim == DimId::End {
+            r.global.end_clock
+        } else {
+            r.global.clock
+        };
+        Ok(abi::ClockInfo {
+            ticks: c.total_ticks,
+            fraction: c.partial_tick,
+            rate: c.rate,
+            paused: c.paused.into(),
+        })
+    }
+    fn set_world_time(&mut self, dim: abi::Handle, ticks: i64) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Time(ticks))
+    }
+    fn add_world_time(&mut self, dim: abi::Handle, ticks: i64) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Add(ticks))
+    }
+    fn set_clock_rate(&mut self, dim: abi::Handle, rate: f32) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Rate(rate))
+    }
+    fn set_clock_paused(&mut self, dim: abi::Handle, paused: bool) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Pause(paused))
+    }
+    fn world_weather(&mut self, dim: abi::Handle) -> Result<abi::WeatherInfo, Status> {
+        let r = self.dimension_region(dim)?;
+        if r.dim != DimId::Overworld {
+            return Err(Status::UNAVAILABLE);
+        }
+        let w = r.global.weather;
+        Ok(abi::WeatherInfo {
+            kind: world_events::weather_kind(w),
+            rain_time: w.rain_time,
+            thunder_time: w.thunder_time,
+            clear_time: w.clear_time,
+            rain_level: w.rain_level,
+            thunder_level: w.thunder_level,
+        })
+    }
+    fn set_weather(&mut self, dim: abi::Handle, kind: u8, duration: i32) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Weather(kind, duration))
+    }
+    fn world_border(&mut self, dim: abi::Handle) -> Result<abi::BorderInfo, Status> {
+        let b = &self.dimension_region(dim)?.global.world_border;
+        Ok(abi::BorderInfo {
+            x: b.center_x(),
+            z: b.center_z(),
+            size: b.size(),
+            target: b.lerp_target(),
+            remaining: b.lerp_time(),
+            damage: b.damage_per_block(),
+            buffer: b.safe_zone(),
+            warning_blocks: b.warning_blocks(),
+            warning_seconds: b.warning_time(),
+        })
+    }
+    fn set_border_center(&mut self, dim: abi::Handle, x: f64, z: f64) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Center(x, z))
+    }
+    fn set_border_size(&mut self, dim: abi::Handle, size: f64, ticks: i32) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Size(size, ticks))
+    }
+    fn set_border_damage(
+        &mut self,
+        dim: abi::Handle,
+        damage: f64,
+        buffer: f64,
+    ) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Damage(damage, buffer))
+    }
+    fn set_border_warning(
+        &mut self,
+        dim: abi::Handle,
+        blocks: i32,
+        seconds: i32,
+    ) -> Result<(), Status> {
+        self.change_world(dim, WorldChange::Warning(blocks, seconds))
+    }
+    fn hide_from(
+        &mut self,
+        owner: usize,
+        viewer: abi::Handle,
+        target: abi::DataTarget,
+    ) -> Result<(), Status> {
+        self.hide(owner, viewer, target, true)
+    }
+    fn show_to(
+        &mut self,
+        owner: usize,
+        viewer: abi::Handle,
+        target: abi::DataTarget,
+    ) -> Result<(), Status> {
+        self.hide(owner, viewer, target, false)
+    }
+    fn is_hidden_from(
+        &mut self,
+        _owner: usize,
+        viewer: abi::Handle,
+        target: abi::DataTarget,
+    ) -> Result<bool, Status> {
+        self.is_hidden(None, viewer, target)
+    }
+    fn is_hidden_by_me(
+        &mut self,
+        owner: usize,
+        viewer: abi::Handle,
+        target: abi::DataTarget,
+    ) -> Result<bool, Status> {
+        self.is_hidden(Some(owner), viewer, target)
+    }
+    fn hidden_count(&mut self, owner: usize, viewer: abi::Handle) -> Result<u32, Status> {
+        Ok(self.hidden_player(viewer)?.hidden.count(owner))
+    }
+    fn clear_hidden(&mut self, owner: usize, viewer: abi::Handle) -> Result<u32, Status> {
+        let p = self.hidden_player(viewer)?;
+        let count = p.hidden.clear(owner);
+        if count > 0 {
+            p.sync.invalidate_pairing()
+        }
+        Ok(count)
+    }
     fn attribute(&mut self, t: abi::DataTarget, id: i32) -> Result<abi::AttributeInfo, Status> {
         self.inspect_attribute(t, id, |a, default_base| {
             let (min, max) = combat::range(id);
@@ -106,7 +468,7 @@ impl Context for Call<'_, '_> {
         if let Some(bridge) = self.local {
             bridge
                 .session()
-                .modifiers_used
+                .controls_used
                 .store(true, std::sync::atomic::Ordering::Release);
         }
         Ok(())

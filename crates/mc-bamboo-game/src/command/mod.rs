@@ -131,7 +131,7 @@ pub(crate) mod time;
 mod title;
 mod trigger;
 mod weather;
-mod world_border;
+pub(crate) mod world_border;
 #[cfg(feature = "oracle-samples")]
 mod worldgen_replay;
 #[cfg(feature = "oracle-samples")]

@@ -160,6 +160,107 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_event_damage` | 修改当前伤害 | `api.set_event_damage(3.5)?` | 仅采纳成功的普通监听器修改。0 到 1,000,000，拒绝非有限数。 |
 | `damage_source` | 查询此次伤害的来源 | `api.damage_source()?` | 区分直接命中者和造成者，可查询原始伤害与可编辑标志。 |
 
+## 生物寻路与自定义 AI
+
+[导航策略、执行时机与示例](plugin-api-1.3.md#导航与行为)
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `can_navigate_to` | 测试可达性 | `api.can_navigate_to(entity, point, 0)?` | 在当前岛执行有预算的路径搜索，不改变已有路线。 |
+| `navigate_to` | 开始寻路 | `api.navigate_to(entity, point, 1.0, 0, 200)?` | 返回节点数。失败保留旧路线，速度为移动速度倍率。 |
+| `navigation` | 查看导航进度 | `api.navigation(entity)?` | 包含状态、终点、节点数、下一个节点、剩余刻数和速度。 |
+| `navigation_node` | 读取路径节点 | `api.navigation_node(entity, 0)?` | 零起始下标，越界返回 NOT_FOUND。 |
+| `stop_navigation` | 停止插件导航 | `api.stop_navigation(entity)?` | 放弃自己的路线，恢复原版决策。 |
+| `pause_navigation` | 暂停插件导航 | `api.pause_navigation(entity)?` | 保留节点，暂停计时和移动指令。 |
+| `resume_navigation` | 恢复插件导航 | `api.resume_navigation(entity)?` | 从自己的暂停位置继续。 |
+| `set_navigation_speed` | 调整行进速度 | `api.set_navigation_speed(entity, 1.25)?` | 无需重新规划。范围 0.05 到 4。 |
+| `set_home` | 设置返航点 | `api.set_home(entity, point)?` | 按插件隔离，仅接受所属岛已加载的位置。 |
+| `home` | 读取返航点 | `api.home(entity)?` | 未设置返回 NOT_FOUND。 |
+| `clear_home` | 删除返航点 | `api.clear_home(entity)?` | 不会取消已经出发的路线。 |
+| `return_home` | 发起返航 | `api.return_home(entity, 1.0, 1, 200)?` | 和 navigate_to 共用规划预算，返回节点数。 |
+| `look_at` | 朝向坐标 | `api.look_at(entity, point)?` | 交给原版视线控制器，按转头速度旋转。 |
+| `mob_jump` | 请求跳跃 | `api.mob_jump(entity)?` | 交给跳跃控制器，受地面、液体及物理状态影响。 |
+| `add_goal` | 注册自定义 AI 目标 | `api.add_goal(entity, 2, 5, 42)?` | 最后一项是插件的 user 编号。获选时在 on_task 收到实体句柄和编号。 |
+| `goal` | 读取自定义目标 | `api.goal(entity, 42)?` | running 表示此刻在所有已启用目标中胜出。 |
+| `set_goal_enabled` | 启停自定义目标 | `api.set_goal_enabled(entity, 42, false)?` | 停用会让出优先权，保留登记。 |
+| `set_goal_priority` | 调整目标优先级 | `api.set_goal_priority(entity, 42, 1)?` | 数字越小越优先，同级按插件装载序和编号决定。 |
+| `remove_goal` | 移除自定义目标 | `api.remove_goal(entity, 42)?` | 只移除本插件的目标，旧调度不会唤醒同号的新目标。 |
+| `goal_count` | 统计本插件目标 | `api.goal_count(entity)?` | 包括已暂停的目标。 |
+| `clear_goals` | 清除本插件的目标 | `api.clear_goals(entity)?` | 返回移除数，不影响其他插件的目标。 |
+
+## 世界时钟、天气与边界
+
+[世界写入与快照时序](plugin-api-1.3.md#世界与观察者)适用于下列原生接口。
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `world_clock` | 读取世界时钟 | `api.world_clock(dim)?` | 读取该维度默认时钟，时间和服务器游戏刻独立。 |
+| `set_world_time` | 设置绝对时间 | `api.set_world_time(dim, 6000)?` | 由主控按提交顺序应用，发生跳变时发送 TimeJump。 |
+| `add_world_time` | 增减世界时间 | `api.add_world_time(dim, 1200)?` | 在主控当前时间上累加，最低为 0。 |
+| `set_clock_rate` | 设置时间流速 | `api.set_clock_rate(dim, 0.5)?` | 每游戏刻推进 0 到 100 个时间刻。 |
+| `set_clock_paused` | 暂停或恢复时钟 | `api.set_clock_paused(dim, true)?` | 仅影响对应时钟，生物和玩家继续更新。 |
+| `world_weather` | 读取主世界天气 | `api.world_weather(dim)?` | 包含天气类型、剩余刻数和雨雷强度。 |
+| `set_weather` | 修改天气 | `api.set_weather(dim, abi::WEATHER_RAIN, 1200)?` | 主世界有效，使用 WEATHER_CLEAR、WEATHER_RAIN 或 WEATHER_THUNDER。 |
+| `world_border` | 读取世界边界 | `api.world_border(dim)?` | 读取中心、大小、过渡、伤害和警告参数。 |
+| `set_border_center` | 移动边界中心 | `api.set_border_center(dim, 0.0, 0.0)?` | 两轴绝对值最大 29999984。 |
+| `set_border_size` | 调整边界直径 | `api.set_border_size(dim, 128.0, 200)?` | 过渡时间以刻计，0 立即完成。 |
+| `set_border_damage` | 设置越界伤害 | `api.set_border_damage(dim, 0.2, 5.0)?` | 分别为每格伤害与安全缓冲距离。 |
+| `set_border_warning` | 设置边界警告 | `api.set_border_warning(dim, 5, 15)?` | 分别为距离和预警时间。 |
+
+## 逐玩家可见性
+
+[观察者规则](plugin-api-1.3.md#世界与观察者)只控制追踪和生成包。目标使用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)`。
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `hide_from` | 对单名玩家隐藏目标 | `api.hide_from(viewer, target)?` | 目标为玩家或非玩家实体，下一次追踪同步时移除。 |
+| `show_to` | 撤销本插件的隐藏 | `api.show_to(viewer, target)?` | 仅撤销自己的标记，保持其他插件的隐藏规则。 |
+| `is_hidden_from` | 查询合并的隐藏状态 | `api.is_hidden_from(viewer, target)?` | 只查插件规则，距离、旁观和区块条件仍由游戏决定。 |
+| `is_hidden_by_me` | 查询自身隐藏标记 | `api.is_hidden_by_me(viewer, target)?` | 只查询本插件对该观察者的规则。 |
+| `hidden_count` | 统计本插件隐藏目标 | `api.hidden_count(viewer)?` | 包含暂时离开观察范围的 UUID。 |
+| `clear_hidden` | 还原本插件隐藏的目标 | `api.clear_hidden(viewer)?` | 返回清除的规则数。 |
+
+## 跨插件服务
+
+[服务协议与容量](plugin-api-1.3.md#跨插件服务协议)
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `plugin_count` | 查询启用插件数 | `api.plugin_count()?` | 按当前宿主实例计数。 |
+| `plugin_id` | 按序读取插件标识 | `api.plugin_id(0)?` | 从 0 开始，只列出启用的插件。 |
+| `plugin_enabled` | 检查插件在线状态 | `api.plugin_enabled("guard")?` | 不含已停用的插件。 |
+| `register_service` | 发布版本化服务 | `api.register_service("guard.check", 1)?` | 服务名全局唯一，版本必须大于 0。 |
+| `unregister_service` | 注销服务 | `api.unregister_service("guard.check")?` | 仅提供者可操作，清理未完成请求。 |
+| `service_provider` | 发现服务提供者 | `api.service_provider("guard.check")?` | 返回启用中的插件 ID。 |
+| `service_version` | 读取服务版本 | `api.service_version("guard.check")?` | 可用于发送请求前的能力协商。 |
+| `service_request` | 发送异步请求 | `api.service_request("guard.check", 1, "gate", 100)?` | 版本必须匹配，返回请求号。ttl 单位为游戏刻。 |
+| `service_next` | 读取下一条待处理编号 | `api.service_next("guard.check")?` | 提供者按序领取，空队列返回 NOT_FOUND。 |
+| `service_sender` | 查询调用方 | `api.service_sender(request)?` | 仅提供者可读，身份由宿主确定。 |
+| `service_payload` | 读取请求内容 | `api.service_payload(request)?` | 仅提供者可读，消息为 UTF-8。 |
+| `service_reply` | 提交答复 | `api.service_reply(request, "allow")?` | 同一请求仅可答复一次。 |
+| `service_response` | 读取答复 | `api.service_response(request)?` | 仅调用方可读，未完成返回 UNAVAILABLE，读完后用 service_cancel 释放。 |
+| `service_cancel` | 取消或释放请求 | `api.service_cancel(request)?` | 只有调用方可以删除，超时后自动清理。 |
+| `service_pending` | 查询排队数 | `api.service_pending("guard.check")?` | 提供者可查未领取请求数。 |
+
+## 经济账户与交易
+
+[持久化与交易规则](plugin-api-1.3.md#经济账本)
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `open_currency` | 打开或创建货币 | `api.open_currency("coins", 2)?` | 提供者独占写权限，恢复已提交交易。精度为 0 到 9。 |
+| `currency_provider` | 查询货币提供者 | `api.currency_provider("coins")?` | 返回管理该货币的插件 ID。 |
+| `currency_decimals` | 读取货币精度 | `api.currency_decimals("coins")?` | 所有金额均以最小整数单位表示。 |
+| `account` | 查询账户 | `api.account("coins", uuid)?` | 只读，未开户返回零余额和版本 0。 |
+| `balance` | 查询余额 | `api.balance("coins", uuid)?` | 离线玩家也可按 UUID 查询。 |
+| `can_afford` | 检查余额 | `api.can_afford("coins", uuid, 250)?` | 只作提示，扣款仍在提交时检查。 |
+| `deposit` | 入账 | `api.deposit("coins", uuid, 500, 1)?` | 返回交易序号，重复使用相同请求号和参数不会重复入账。 |
+| `withdraw` | 扣款 | `api.withdraw("coins", uuid, 200, 2)?` | 余额不足拒绝，失败不占用请求号。 |
+| `transfer` | 转账 | `api.transfer("coins", alice, bob, 100, 3)?` | 单笔同时修改双方，拒绝自转、负余额和溢出。 |
+| `transaction_id` | 按请求号核对交易 | `api.transaction_id("coins", 3)?` | 仅提供者可读，返回已提交的交易序号。 |
+| `currency_accounts` | 统计账户数 | `api.currency_accounts("coins")?` | 统计该货币发生过交易的 UUID 数。 |
+| `currency_supply` | 读取流通总额 | `api.currency_supply("coins")?` | 返回所有账户余额之和，转账不会改变总额。 |
+
 ## 方块、区域与注册表
 
 `BlockPos` 使用方块坐标。`Area` 只覆盖一个维度，下界包含、上界不包含，最多横跨 16 个区块列。区块没有交付或不归当前回调持有时，优先处理 `NOT_OWNED`，不要在回调里等待加载。详见[区域接口](plugin-api-1.3.md#回调与空间)。

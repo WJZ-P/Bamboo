@@ -46,6 +46,10 @@ python3 tools/my-greeter/package.py
 
 在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test combat`。打开 `crates/bamboo-plugin-test/tests/combat.rs`，可查看两份插件如何给同一目标叠加属性、设置装备和掉率、修改玩家伤害、读取刻末状态。测试分别运行单线程和双岛模式，并检查插件停用后加成是否清理。
 
+### 测试导航、世界控制和跨插件交易
+
+运行 `cargo test --locked -p bamboo-plugin-test --test navigation --test services`。在 `crates/bamboo-plugin-test/tests/navigation.rs` 里看生物如何绕墙和返航，在 `services.rs` 里看商店如何向银行发请求、查询结果并处理重试。两个文件也演示了观察者隐藏与恢复、时间、天气和边界修改。详见[原生开发手册](https://wjz-p.github.io/Bamboo/docs/plugin-api-1.3.html)。
+
 ## WASM 组件
 
 ```sh

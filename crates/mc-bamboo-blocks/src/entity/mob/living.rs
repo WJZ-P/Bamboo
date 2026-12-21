@@ -2841,7 +2841,9 @@ pub(crate) fn breed_with(
 fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: ThrottlePlan) {
     mob.no_action_time += 1;
     mob.seen.clear();
-    if plan.decisions_run {
+    let directed =
+        mob.plugin_control.is_some() && super::plugin_control::advance(me, mob, ctx.blocks());
+    if plan.decisions_run && !directed {
         timing::span!(Goals);
         // 官方 `Mob.serverAiStep`：两个选择器共用同一个隔刻判断，先 target 后 goal。
         // `tickCount` 是实体自己的 tick 数；`id` 用网络实体 ID。
@@ -2901,7 +2903,8 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Bee$1.tick`：授粉期间跳过飞行导航 tick。
     // `Bee$1.tick`: skip flying navigation tick while pollinating.
     let skip_nav = mob.mob_type == super::MobType::Bee && mob.bee.pollinating;
-    if !skip_nav
+    if !directed
+        && !skip_nav
         && let Some((wanted, speed)) = mob
             .navigation
             .tick(ctx.blocks(), nav.with_random(&mut me.random))
@@ -2922,7 +2925,7 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // 大脑和目标同属「决策」，降频时一起跳过；导航沿已有路径仍每刻照跑。
     // Vanilla order: `customServerAiStep`, where brain mobs run their brain, comes after
     // `navigation.tick`. Brains are decisions and skip with the goals when throttled.
-    if plan.decisions_run {
+    if plan.decisions_run && !directed {
         tick_brains(me, mob, ctx, plan.decision_gap);
     }
     // `AbstractPiglin.customServerAiStep` 的转化计时：大脑之后，每刻都走（不是决策）。

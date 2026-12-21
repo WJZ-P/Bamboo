@@ -1514,6 +1514,236 @@ macro_rules! records {
             SetEventDamageFn(value: f32) -> Status);
         callback!(/// 查询此次伤害的来源 / Read the current damage source.
             DamageSourceFn(out: *mut DamageInfo) -> Status);
+        number!(/// 导航状态 / Navigation state idle.
+            NAV_IDLE: u8 = 0);
+        number!(/// 导航状态 / Navigation state moving.
+            NAV_MOVING: u8 = 1);
+        number!(/// 导航状态 / Navigation state arrived.
+            NAV_ARRIVED: u8 = 2);
+        number!(/// 导航状态 / Navigation state stuck.
+            NAV_STUCK: u8 = 3);
+        number!(/// 导航状态 / Navigation state stopped.
+            NAV_STOPPED: u8 = 4);
+        number!(/// 导航状态 / Navigation state timeout.
+            NAV_TIMEOUT: u8 = 5);
+        number!(/// 导航状态 / Navigation state paused.
+            NAV_PAUSED: u8 = 6);
+        record!(/// 插件路径状态 / Plugin navigation status.
+            NavigationInfo {
+                /// Target.
+                target: Location,
+                /// Speed.
+                speed: f64,
+                /// Nodes.
+                nodes: u32,
+                /// Next.
+                next: u32,
+                /// Remaining.
+                remaining: u32,
+                /// Reach.
+                reach: i32,
+                /// State.
+                state: u8,
+            });
+        record!(/// 自定义 AI 目标 / Custom goal.
+            GoalInfo {
+                /// User.
+                user: u64,
+                /// Interval.
+                interval: u32,
+                /// Priority.
+                priority: u8,
+                /// Enabled.
+                enabled: u8,
+                /// Running.
+                running: u8,
+            });
+        record!(/// 世界时钟 / Dimension clock.
+            ClockInfo {
+                /// Ticks.
+                ticks: i64,
+                /// Fraction.
+                fraction: f32,
+                /// Rate.
+                rate: f32,
+                /// Paused.
+                paused: u8,
+            });
+        record!(/// 天气 / Weather snapshot.
+            WeatherInfo {
+                /// Rain time.
+                rain_time: i32,
+                /// Thunder time.
+                thunder_time: i32,
+                /// Clear time.
+                clear_time: i32,
+                /// Rain level.
+                rain_level: f32,
+                /// Thunder level.
+                thunder_level: f32,
+                /// Kind.
+                kind: u8,
+            });
+        record!(/// 边界 / World border.
+            BorderInfo {
+                /// X.
+                x: f64,
+                /// Z.
+                z: f64,
+                /// Size.
+                size: f64,
+                /// Target.
+                target: f64,
+                /// Remaining.
+                remaining: i64,
+                /// Damage.
+                damage: f64,
+                /// Buffer.
+                buffer: f64,
+                /// Warning blocks.
+                warning_blocks: i32,
+                /// Warning seconds.
+                warning_seconds: i32,
+            });
+        record!(/// 余额和最后变更序号 / Balance and last change sequence.
+            AccountInfo {
+                /// Balance.
+                balance: i64,
+                /// Revision.
+                revision: u64,
+            });
+        callback!(/// 测试可达性 / Can navigate to.
+            CanNavigateToFn(entity: Handle, point: Location, reach: i32, out: *mut u8) -> Status);
+        callback!(/// 开始寻路 / Navigate to.
+            NavigateToFn(entity: Handle, point: Location, speed: f64, reach: i32, timeout: u32, out: *mut u32) -> Status);
+        callback!(/// 查看导航进度 / Navigation.
+            NavigationFn(entity: Handle, out: *mut NavigationInfo) -> Status);
+        callback!(/// 读取路径节点 / Navigation node.
+            NavigationNodeFn(entity: Handle, index: u32, out: *mut BlockPos) -> Status);
+        callback!(/// 停止插件导航 / Stop navigation.
+            StopNavigationFn(entity: Handle) -> Status);
+        callback!(/// 暂停插件导航 / Pause navigation.
+            PauseNavigationFn(entity: Handle) -> Status);
+        callback!(/// 恢复插件导航 / Resume navigation.
+            ResumeNavigationFn(entity: Handle) -> Status);
+        callback!(/// 调整行进速度 / Set navigation speed.
+            SetNavigationSpeedFn(entity: Handle, speed: f64) -> Status);
+        callback!(/// 设置返航点 / Set home.
+            SetHomeFn(entity: Handle, point: Location) -> Status);
+        callback!(/// 读取返航点 / Home.
+            HomeFn(entity: Handle, out: *mut Location) -> Status);
+        callback!(/// 删除返航点 / Clear home.
+            ClearHomeFn(entity: Handle) -> Status);
+        callback!(/// 发起返航 / Return home.
+            ReturnHomeFn(entity: Handle, speed: f64, reach: i32, timeout: u32, out: *mut u32) -> Status);
+        callback!(/// 朝向坐标 / Look at.
+            LookAtFn(entity: Handle, point: Location) -> Status);
+        callback!(/// 请求跳跃 / Mob jump.
+            MobJumpFn(entity: Handle) -> Status);
+        callback!(/// 注册自定义 AI 目标 / Add goal.
+            AddGoalFn(entity: Handle, priority: u8, interval: u32, task: Task) -> Status);
+        callback!(/// 读取自定义目标 / Goal.
+            GoalFn(entity: Handle, user: u64, out: *mut GoalInfo) -> Status);
+        callback!(/// 启停自定义目标 / Set goal enabled.
+            SetGoalEnabledFn(entity: Handle, user: u64, enabled: u8) -> Status);
+        callback!(/// 调整目标优先级 / Set goal priority.
+            SetGoalPriorityFn(entity: Handle, user: u64, priority: u8) -> Status);
+        callback!(/// 移除自定义目标 / Remove goal.
+            RemoveGoalFn(entity: Handle, user: u64) -> Status);
+        callback!(/// 统计本插件目标 / Goal count.
+            GoalCountFn(entity: Handle, out: *mut u32) -> Status);
+        callback!(/// 清除本插件的目标 / Clear goals.
+            ClearGoalsFn(entity: Handle, out: *mut u32) -> Status);
+        callback!(/// 读取世界时钟 / World clock.
+            WorldClockFn(dim: Handle, out: *mut ClockInfo) -> Status);
+        callback!(/// 设置绝对时间 / Set world time.
+            SetWorldTimeFn(dim: Handle, ticks: i64) -> Status);
+        callback!(/// 增减世界时间 / Add world time.
+            AddWorldTimeFn(dim: Handle, ticks: i64) -> Status);
+        callback!(/// 设置时间流速 / Set clock rate.
+            SetClockRateFn(dim: Handle, rate: f32) -> Status);
+        callback!(/// 暂停或恢复时钟 / Set clock paused.
+            SetClockPausedFn(dim: Handle, paused: u8) -> Status);
+        callback!(/// 读取主世界天气 / World weather.
+            WorldWeatherFn(dim: Handle, out: *mut WeatherInfo) -> Status);
+        callback!(/// 修改天气 / Set weather.
+            SetWeatherFn(dim: Handle, kind: u8, duration: i32) -> Status);
+        callback!(/// 读取世界边界 / World border.
+            WorldBorderFn(dim: Handle, out: *mut BorderInfo) -> Status);
+        callback!(/// 移动边界中心 / Set border center.
+            SetBorderCenterFn(dim: Handle, x: f64, z: f64) -> Status);
+        callback!(/// 调整边界直径 / Set border size.
+            SetBorderSizeFn(dim: Handle, size: f64, ticks: i32) -> Status);
+        callback!(/// 设置越界伤害 / Set border damage.
+            SetBorderDamageFn(dim: Handle, damage: f64, buffer: f64) -> Status);
+        callback!(/// 设置边界警告 / Set border warning.
+            SetBorderWarningFn(dim: Handle, blocks: i32, seconds: i32) -> Status);
+        callback!(/// 对单名玩家隐藏目标 / Hide from.
+            HideFromFn(viewer: Handle, target: DataTarget) -> Status);
+        callback!(/// 撤销本插件的隐藏 / Show to.
+            ShowToFn(viewer: Handle, target: DataTarget) -> Status);
+        callback!(/// 查询合并的隐藏状态 / Is hidden from.
+            IsHiddenFromFn(viewer: Handle, target: DataTarget, out: *mut u8) -> Status);
+        callback!(/// 查询自身隐藏标记 / Is hidden by me.
+            IsHiddenByMeFn(viewer: Handle, target: DataTarget, out: *mut u8) -> Status);
+        callback!(/// 统计本插件隐藏目标 / Hidden count.
+            HiddenCountFn(viewer: Handle, out: *mut u32) -> Status);
+        callback!(/// 还原本插件隐藏的目标 / Clear hidden.
+            ClearHiddenFn(viewer: Handle, out: *mut u32) -> Status);
+        callback!(/// 查询启用插件数 / Plugin count.
+            PluginCountFn(out: *mut u32) -> Status);
+        callback!(/// 按序读取插件标识 / Plugin id.
+            PluginIdFn(index: u32, out: *mut TextBuffer) -> Status);
+        callback!(/// 检查插件在线状态 / Plugin enabled.
+            PluginEnabledFn(plugin: Str, out: *mut u8) -> Status);
+        callback!(/// 发布版本化服务 / Register service.
+            RegisterServiceFn(name: Str, version: u32) -> Status);
+        callback!(/// 注销服务 / Unregister service.
+            UnregisterServiceFn(name: Str) -> Status);
+        callback!(/// 发现服务提供者 / Service provider.
+            ServiceProviderFn(name: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 读取服务版本 / Service version.
+            ServiceVersionFn(name: Str, out: *mut u32) -> Status);
+        callback!(/// 发送异步请求 / Service request.
+            ServiceRequestFn(name: Str, version: u32, data: Str, ttl: u32, out: *mut u64) -> Status);
+        callback!(/// 读取下一条待处理编号 / Service next.
+            ServiceNextFn(name: Str, out: *mut u64) -> Status);
+        callback!(/// 查询调用方 / Service sender.
+            ServiceSenderFn(request: u64, out: *mut TextBuffer) -> Status);
+        callback!(/// 读取请求内容 / Service payload.
+            ServicePayloadFn(request: u64, out: *mut TextBuffer) -> Status);
+        callback!(/// 提交答复 / Service reply.
+            ServiceReplyFn(request: u64, data: Str) -> Status);
+        callback!(/// 读取答复 / Service response.
+            ServiceResponseFn(request: u64, out: *mut TextBuffer) -> Status);
+        callback!(/// 取消或释放请求 / Service cancel.
+            ServiceCancelFn(request: u64) -> Status);
+        callback!(/// 查询排队数 / Service pending.
+            ServicePendingFn(name: Str, out: *mut u32) -> Status);
+        callback!(/// 打开或创建货币 / Open currency.
+            OpenCurrencyFn(name: Str, decimals: u8) -> Status);
+        callback!(/// 查询货币提供者 / Currency provider.
+            CurrencyProviderFn(name: Str, out: *mut TextBuffer) -> Status);
+        callback!(/// 读取货币精度 / Currency decimals.
+            CurrencyDecimalsFn(name: Str, out: *mut u8) -> Status);
+        callback!(/// 查询账户 / Account.
+            AccountFn(name: Str, player: Uuid, out: *mut AccountInfo) -> Status);
+        callback!(/// 查询余额 / Balance.
+            BalanceFn(name: Str, player: Uuid, out: *mut i64) -> Status);
+        callback!(/// 检查余额 / Can afford.
+            CanAffordFn(name: Str, player: Uuid, amount: i64, out: *mut u8) -> Status);
+        callback!(/// 入账 / Deposit.
+            DepositFn(name: Str, player: Uuid, amount: i64, reference: u64, out: *mut u64) -> Status);
+        callback!(/// 扣款 / Withdraw.
+            WithdrawFn(name: Str, player: Uuid, amount: i64, reference: u64, out: *mut u64) -> Status);
+        callback!(/// 转账 / Transfer.
+            TransferFn(name: Str, from: Uuid, to: Uuid, amount: i64, reference: u64, out: *mut u64) -> Status);
+        callback!(/// 按请求号核对交易 / Transaction id.
+            TransactionIdFn(name: Str, reference: u64, out: *mut u64) -> Status);
+        callback!(/// 统计账户数 / Currency accounts.
+            CurrencyAccountsFn(name: Str, out: *mut u32) -> Status);
+        callback!(/// 读取流通总额 / Currency supply.
+            CurrencySupplyFn(name: Str, out: *mut i64) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1836,6 +2066,138 @@ macro_rules! records {
                 set_event_damage: Option<SetEventDamageFn>,
                 /// 查询此次伤害的来源 / Read the current damage source.
                 damage_source: Option<DamageSourceFn>,
+                /// 测试可达性 / Can navigate to.
+                can_navigate_to: Option<CanNavigateToFn>,
+                /// 开始寻路 / Navigate to.
+                navigate_to: Option<NavigateToFn>,
+                /// 查看导航进度 / Navigation.
+                navigation: Option<NavigationFn>,
+                /// 读取路径节点 / Navigation node.
+                navigation_node: Option<NavigationNodeFn>,
+                /// 停止插件导航 / Stop navigation.
+                stop_navigation: Option<StopNavigationFn>,
+                /// 暂停插件导航 / Pause navigation.
+                pause_navigation: Option<PauseNavigationFn>,
+                /// 恢复插件导航 / Resume navigation.
+                resume_navigation: Option<ResumeNavigationFn>,
+                /// 调整行进速度 / Set navigation speed.
+                set_navigation_speed: Option<SetNavigationSpeedFn>,
+                /// 设置返航点 / Set home.
+                set_home: Option<SetHomeFn>,
+                /// 读取返航点 / Home.
+                home: Option<HomeFn>,
+                /// 删除返航点 / Clear home.
+                clear_home: Option<ClearHomeFn>,
+                /// 发起返航 / Return home.
+                return_home: Option<ReturnHomeFn>,
+                /// 朝向坐标 / Look at.
+                look_at: Option<LookAtFn>,
+                /// 请求跳跃 / Mob jump.
+                mob_jump: Option<MobJumpFn>,
+                /// 注册自定义 AI 目标 / Add goal.
+                add_goal: Option<AddGoalFn>,
+                /// 读取自定义目标 / Goal.
+                goal: Option<GoalFn>,
+                /// 启停自定义目标 / Set goal enabled.
+                set_goal_enabled: Option<SetGoalEnabledFn>,
+                /// 调整目标优先级 / Set goal priority.
+                set_goal_priority: Option<SetGoalPriorityFn>,
+                /// 移除自定义目标 / Remove goal.
+                remove_goal: Option<RemoveGoalFn>,
+                /// 统计本插件目标 / Goal count.
+                goal_count: Option<GoalCountFn>,
+                /// 清除本插件的目标 / Clear goals.
+                clear_goals: Option<ClearGoalsFn>,
+                /// 读取世界时钟 / World clock.
+                world_clock: Option<WorldClockFn>,
+                /// 设置绝对时间 / Set world time.
+                set_world_time: Option<SetWorldTimeFn>,
+                /// 增减世界时间 / Add world time.
+                add_world_time: Option<AddWorldTimeFn>,
+                /// 设置时间流速 / Set clock rate.
+                set_clock_rate: Option<SetClockRateFn>,
+                /// 暂停或恢复时钟 / Set clock paused.
+                set_clock_paused: Option<SetClockPausedFn>,
+                /// 读取主世界天气 / World weather.
+                world_weather: Option<WorldWeatherFn>,
+                /// 修改天气 / Set weather.
+                set_weather: Option<SetWeatherFn>,
+                /// 读取世界边界 / World border.
+                world_border: Option<WorldBorderFn>,
+                /// 移动边界中心 / Set border center.
+                set_border_center: Option<SetBorderCenterFn>,
+                /// 调整边界直径 / Set border size.
+                set_border_size: Option<SetBorderSizeFn>,
+                /// 设置越界伤害 / Set border damage.
+                set_border_damage: Option<SetBorderDamageFn>,
+                /// 设置边界警告 / Set border warning.
+                set_border_warning: Option<SetBorderWarningFn>,
+                /// 对单名玩家隐藏目标 / Hide from.
+                hide_from: Option<HideFromFn>,
+                /// 撤销本插件的隐藏 / Show to.
+                show_to: Option<ShowToFn>,
+                /// 查询合并的隐藏状态 / Is hidden from.
+                is_hidden_from: Option<IsHiddenFromFn>,
+                /// 查询自身隐藏标记 / Is hidden by me.
+                is_hidden_by_me: Option<IsHiddenByMeFn>,
+                /// 统计本插件隐藏目标 / Hidden count.
+                hidden_count: Option<HiddenCountFn>,
+                /// 还原本插件隐藏的目标 / Clear hidden.
+                clear_hidden: Option<ClearHiddenFn>,
+                /// 查询启用插件数 / Plugin count.
+                plugin_count: Option<PluginCountFn>,
+                /// 按序读取插件标识 / Plugin id.
+                plugin_id: Option<PluginIdFn>,
+                /// 检查插件在线状态 / Plugin enabled.
+                plugin_enabled: Option<PluginEnabledFn>,
+                /// 发布版本化服务 / Register service.
+                register_service: Option<RegisterServiceFn>,
+                /// 注销服务 / Unregister service.
+                unregister_service: Option<UnregisterServiceFn>,
+                /// 发现服务提供者 / Service provider.
+                service_provider: Option<ServiceProviderFn>,
+                /// 读取服务版本 / Service version.
+                service_version: Option<ServiceVersionFn>,
+                /// 发送异步请求 / Service request.
+                service_request: Option<ServiceRequestFn>,
+                /// 读取下一条待处理编号 / Service next.
+                service_next: Option<ServiceNextFn>,
+                /// 查询调用方 / Service sender.
+                service_sender: Option<ServiceSenderFn>,
+                /// 读取请求内容 / Service payload.
+                service_payload: Option<ServicePayloadFn>,
+                /// 提交答复 / Service reply.
+                service_reply: Option<ServiceReplyFn>,
+                /// 读取答复 / Service response.
+                service_response: Option<ServiceResponseFn>,
+                /// 取消或释放请求 / Service cancel.
+                service_cancel: Option<ServiceCancelFn>,
+                /// 查询排队数 / Service pending.
+                service_pending: Option<ServicePendingFn>,
+                /// 打开或创建货币 / Open currency.
+                open_currency: Option<OpenCurrencyFn>,
+                /// 查询货币提供者 / Currency provider.
+                currency_provider: Option<CurrencyProviderFn>,
+                /// 读取货币精度 / Currency decimals.
+                currency_decimals: Option<CurrencyDecimalsFn>,
+                /// 查询账户 / Account.
+                account: Option<AccountFn>,
+                /// 查询余额 / Balance.
+                balance: Option<BalanceFn>,
+                /// 检查余额 / Can afford.
+                can_afford: Option<CanAffordFn>,
+                /// 入账 / Deposit.
+                deposit: Option<DepositFn>,
+                /// 扣款 / Withdraw.
+                withdraw: Option<WithdrawFn>,
+                /// 转账 / Transfer.
+                transfer: Option<TransferFn>,
+                /// 按请求号核对交易 / Transaction id.
+                transaction_id: Option<TransactionIdFn>,
+                /// 统计账户数 / Currency accounts.
+                currency_accounts: Option<CurrencyAccountsFn>,
+                /// 读取流通总额 / Currency supply.
+                currency_supply: Option<CurrencySupplyFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {

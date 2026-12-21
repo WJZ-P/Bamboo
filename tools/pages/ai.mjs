@@ -57,6 +57,8 @@ export function pluginFiles(api, catalog, template, guest) {
 - [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
 - [普通僵尸改换目标和独立插件否决](${raw}crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)
 - [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
+- [生物导航、优先级与返航](${raw}crates/bamboo-plugin-test/tests/navigation.rs)
+- [世界控制、可见性、商店和银行示例](${raw}crates/bamboo-plugin-test/tests/services.rs)
 - [双插件属性、装备和受伤结算](${raw}crates/bamboo-plugin-test/tests/combat.rs)
 - [数值范围与调用条件](${raw}docs/plugin-api-1.3.md)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
@@ -152,6 +154,20 @@ ${template.trim()}
     }
 
 181–204 是原生只读通知，只报告相邻两次刻末采样的差异。首次观察建立基线。装备和手持物只比较种类、数量。用 run_on_entity 或 run_on_player 调度写操作。运行 cargo test --locked -p bamboo-plugin-test --test combat 验证示例。
+
+## Native Rust — 巡逻、世界与跨插件服务
+
+在目标岛上设置返航点并登记一个间隔 5 刻的目标。on_task 的首参为生物句柄，按 user 区分目标和其他任务。优先级数字越小越优先，只有获选目标进入回调。
+
+    api.set_home(entity, api.entity_subject(entity)?.location)?;
+    api.add_goal(entity, 2, 5, 42)?;
+    api.navigate_to(entity, point, 1.1, 0, 220)?;
+
+读取 navigation 的 state、next、nodes 判断进度。每岛每刻最多 16 次搜索。时间、天气和边界由主控排队应用，下一刻再读。hide_from 和 show_to 只改指定观察者的实体追踪规则，多个插件各自撤销自己的隐藏标记。
+
+服务在 on_enable 注册。service_request 返回请求号，提供者在后续任务中 service_next 领取、校验 service_sender、处理 service_payload 后 service_reply。调用方用 service_response 查询，service_cancel 释放。未答复是 UNAVAILABLE，过期是 NOT_FOUND。
+
+经济操作使用最小整数单位和非零 UUID。只允许提供者写。重复提交必须使用同一业务请求号和完全相同的参数。信箱请求号不跨重启，不能作为持久订单号。转账和物品发放要分别核对。运行 cargo test --locked -p bamboo-plugin-test --test navigation --test services 验证这两组示例。
 
 ## WASM Rust
 

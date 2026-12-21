@@ -136,7 +136,7 @@ pub(crate) fn console_command(global: &mut Global, line: &str) -> bool {
     })
 }
 
-fn weather_kind(weather: Weather) -> u8 {
+pub(super) fn weather_kind(weather: Weather) -> u8 {
     if !weather.raining {
         abi::WEATHER_CLEAR
     } else if weather.thundering {

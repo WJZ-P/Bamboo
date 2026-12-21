@@ -16,7 +16,7 @@ impl World {
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
         let session = Arc::new(Session {
-            modifiers_used: Default::default(),
+            controls_used: Default::default(),
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
                 .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
@@ -121,7 +121,8 @@ impl World {
                 GlobalEffect::PluginTicket(change) => {
                     self.master.global.plugin_ticket_changes.push(change)
                 }
-                GlobalEffect::PluginScoreboard(_)
+                GlobalEffect::PluginWorld(..)
+                | GlobalEffect::PluginScoreboard(_)
                 | GlobalEffect::PluginBoss { .. }
                 | GlobalEffect::PluginTabHeader { .. }
                 | GlobalEffect::PluginTabName { .. } => {
@@ -664,3 +665,7 @@ fn install_fixture(
 #[cfg(test)]
 #[path = "plugin/change_tests.rs"]
 mod change_tests;
+
+#[cfg(test)]
+#[path = "plugin/visibility_tests.rs"]
+mod visibility_tests;

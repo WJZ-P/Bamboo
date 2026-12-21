@@ -390,7 +390,7 @@ pub(crate) fn format_fixed(value: f64, digits: usize) -> String {
 ///
 /// After a border change: publish the snapshot, then broadcast the packet that
 /// `BorderChangeListener` would send.
-fn apply(global: &mut Global, region: &mut CommandWorld<'_>, event: BorderEvent) {
+pub(crate) fn apply(global: &mut Global, region: &mut CommandWorld<'_>, event: BorderEvent) {
     let dim = region.current();
     global.publish(region);
     let border = global.world_border_of(dim);
