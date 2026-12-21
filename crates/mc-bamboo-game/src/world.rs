@@ -5820,6 +5820,9 @@ impl World {
             );
             self.drain_plugin_world_events();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            for island in self.islands.parked_mut() {
+                crate::plugin::combat::cleanup(&mut island.region, true);
+            }
             self.consume_plugin_tickets(true);
             self.purge_plugin_boss_bars(true);
         }
@@ -6374,6 +6377,8 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // 官方 `ServerPlayer.doTick`：进度触发器、首包/增量包都在玩家 tick 末尾 flush。
     crate::advancements::tick(region);
     crate::command::admin::tick_idle(region);
+    crate::plugin::combat::cleanup(region, false);
+    crate::plugin::observe(region);
     deferred_food
 }
 

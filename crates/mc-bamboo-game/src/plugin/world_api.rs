@@ -376,6 +376,7 @@ mod slot_tests {
                 access: Access::Island(r),
                 now: 0,
                 chat: None,
+                damage: None,
                 effects: Vec::new(),
             }
             .compare_and_set(target, edits)

@@ -30,7 +30,7 @@ pub(crate) mod advancement;
 mod advancement_replay;
 #[cfg(feature = "oracle-samples")]
 pub use advancement_replay::replay_advancement_command;
-mod attribute;
+pub(crate) mod attribute;
 mod blocks;
 pub(crate) mod borrow;
 mod bossbar;

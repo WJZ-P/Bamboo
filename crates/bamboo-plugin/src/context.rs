@@ -992,6 +992,54 @@ pub enum EventData<'a> {
     PlayerVelocity(abi::PlayerVelocity),
     /// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
     PlayerFlowerPotManipulate(abi::PlayerFlowerPotManipulate),
+    /// 玩家生命值变化，只读 / Health changed on a player, read only.
+    PlayerHealthChange(abi::PlayerHealthChange),
+    /// 玩家吸收生命值变化，只读 / Absorption changed on a player, read only.
+    PlayerAbsorptionChange(abi::PlayerAbsorptionChange),
+    /// 玩家氧气值变化，只读 / Air supply changed on a player, read only.
+    PlayerAirChange(abi::PlayerAirChange),
+    /// 玩家冻结刻数变化，只读 / Frozen ticks changed on a player, read only.
+    PlayerFreezeChange(abi::PlayerFreezeChange),
+    /// 玩家着火状态变化，只读 / Burning state changed on a player, read only.
+    PlayerBurningChange(abi::PlayerBurningChange),
+    /// 玩家经验等级变化，只读 / Experience level changed on a player, read only.
+    PlayerLevelChange(abi::PlayerLevelChange),
+    /// 玩家饱和度变化，只读 / Saturation changed on a player, read only.
+    PlayerSaturationChange(abi::PlayerSaturationChange),
+    /// 玩家消耗度变化，只读 / Exhaustion changed on a player, read only.
+    PlayerExhaustionChange(abi::PlayerExhaustionChange),
+    /// 玩家着地状态变化，只读 / Grounded state changed on a player, read only.
+    PlayerGroundChange(abi::PlayerGroundChange),
+    /// 玩家持物变化，只读 / Held stack changed, read only.
+    PlayerHandChange(abi::PlayerHandChange),
+    /// 玩家属性变化，只读 / Player attribute changed, read only.
+    PlayerAttributeChange(abi::PlayerAttributeChange),
+    /// 生物生命值变化，只读 / Health changed on a mob, read only.
+    EntityHealthChange(abi::EntityHealthChange),
+    /// 生物氧气值变化，只读 / Air supply changed on a mob, read only.
+    EntityAirChange(abi::EntityAirChange),
+    /// 生物冻结刻数变化，只读 / Frozen ticks changed on a mob, read only.
+    EntityFreezeChange(abi::EntityFreezeChange),
+    /// 生物着火状态变化，只读 / Burning state changed on a mob, read only.
+    EntityBurningChange(abi::EntityBurningChange),
+    /// 生物着地状态变化，只读 / Grounded state changed on a mob, read only.
+    EntityGroundChange(abi::EntityGroundChange),
+    /// 生物攻击姿态变化，只读 / Aggressive stance changed on a mob, read only.
+    EntityAggressionChange(abi::EntityAggressionChange),
+    /// 生物幼年状态变化，只读 / Baby state changed on a mob, read only.
+    EntityBabyChange(abi::EntityBabyChange),
+    /// 生物入水状态变化，只读 / Water contact changed on a mob, read only.
+    EntityWaterChange(abi::EntityWaterChange),
+    /// 生物身上箭矢数量变化，只读 / Embedded arrows changed on a mob, read only.
+    EntityArrowCountChange(abi::EntityArrowCountChange),
+    /// 生物身上蜂针数量变化，只读 / Embedded stingers changed on a mob, read only.
+    EntityStingerCountChange(abi::EntityStingerCountChange),
+    /// 生物行为标志变化，只读 / Mob flags changed on a mob, read only.
+    EntityFlagsChange(abi::EntityFlagsChange),
+    /// 生物装备变化，只读 / Mob equipment changed, read only.
+    EntityEquipmentChange(abi::EntityEquipmentChange),
+    /// 生物属性变化，只读 / Mob attribute changed, read only.
+    EntityAttributeChange(abi::EntityAttributeChange),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1714,6 +1762,102 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_VELOCITY => {
             let e = record!(abi::PlayerVelocity);
             (e.player, EventData::PlayerVelocity(e))
+        }
+        abi::PLAYER_HEALTH_CHANGE => {
+            let e = record!(abi::PlayerHealthChange);
+            (e.player, EventData::PlayerHealthChange(e))
+        }
+        abi::PLAYER_ABSORPTION_CHANGE => {
+            let e = record!(abi::PlayerAbsorptionChange);
+            (e.player, EventData::PlayerAbsorptionChange(e))
+        }
+        abi::PLAYER_AIR_CHANGE => {
+            let e = record!(abi::PlayerAirChange);
+            (e.player, EventData::PlayerAirChange(e))
+        }
+        abi::PLAYER_FREEZE_CHANGE => {
+            let e = record!(abi::PlayerFreezeChange);
+            (e.player, EventData::PlayerFreezeChange(e))
+        }
+        abi::PLAYER_BURNING_CHANGE => {
+            let e = record!(abi::PlayerBurningChange);
+            (e.player, EventData::PlayerBurningChange(e))
+        }
+        abi::PLAYER_LEVEL_CHANGE => {
+            let e = record!(abi::PlayerLevelChange);
+            (e.player, EventData::PlayerLevelChange(e))
+        }
+        abi::PLAYER_SATURATION_CHANGE => {
+            let e = record!(abi::PlayerSaturationChange);
+            (e.player, EventData::PlayerSaturationChange(e))
+        }
+        abi::PLAYER_EXHAUSTION_CHANGE => {
+            let e = record!(abi::PlayerExhaustionChange);
+            (e.player, EventData::PlayerExhaustionChange(e))
+        }
+        abi::PLAYER_GROUND_CHANGE => {
+            let e = record!(abi::PlayerGroundChange);
+            (e.player, EventData::PlayerGroundChange(e))
+        }
+        abi::PLAYER_HAND_CHANGE => {
+            let e = record!(abi::PlayerHandChange);
+            (e.player, EventData::PlayerHandChange(e))
+        }
+        abi::PLAYER_ATTRIBUTE_CHANGE => {
+            let e = record!(abi::PlayerAttributeChange);
+            (e.player, EventData::PlayerAttributeChange(e))
+        }
+        abi::ENTITY_HEALTH_CHANGE => {
+            let e = record!(abi::EntityHealthChange);
+            (0, EventData::EntityHealthChange(e))
+        }
+        abi::ENTITY_AIR_CHANGE => {
+            let e = record!(abi::EntityAirChange);
+            (0, EventData::EntityAirChange(e))
+        }
+        abi::ENTITY_FREEZE_CHANGE => {
+            let e = record!(abi::EntityFreezeChange);
+            (0, EventData::EntityFreezeChange(e))
+        }
+        abi::ENTITY_BURNING_CHANGE => {
+            let e = record!(abi::EntityBurningChange);
+            (0, EventData::EntityBurningChange(e))
+        }
+        abi::ENTITY_GROUND_CHANGE => {
+            let e = record!(abi::EntityGroundChange);
+            (0, EventData::EntityGroundChange(e))
+        }
+        abi::ENTITY_AGGRESSION_CHANGE => {
+            let e = record!(abi::EntityAggressionChange);
+            (0, EventData::EntityAggressionChange(e))
+        }
+        abi::ENTITY_BABY_CHANGE => {
+            let e = record!(abi::EntityBabyChange);
+            (0, EventData::EntityBabyChange(e))
+        }
+        abi::ENTITY_WATER_CHANGE => {
+            let e = record!(abi::EntityWaterChange);
+            (0, EventData::EntityWaterChange(e))
+        }
+        abi::ENTITY_ARROW_COUNT_CHANGE => {
+            let e = record!(abi::EntityArrowCountChange);
+            (0, EventData::EntityArrowCountChange(e))
+        }
+        abi::ENTITY_STINGER_COUNT_CHANGE => {
+            let e = record!(abi::EntityStingerCountChange);
+            (0, EventData::EntityStingerCountChange(e))
+        }
+        abi::ENTITY_FLAGS_CHANGE => {
+            let e = record!(abi::EntityFlagsChange);
+            (0, EventData::EntityFlagsChange(e))
+        }
+        abi::ENTITY_EQUIPMENT_CHANGE => {
+            let e = record!(abi::EntityEquipmentChange);
+            (0, EventData::EntityEquipmentChange(e))
+        }
+        abi::ENTITY_ATTRIBUTE_CHANGE => {
+            let e = record!(abi::EntityAttributeChange);
+            (0, EventData::EntityAttributeChange(e))
         }
         abi::PLAYER_FLOWER_POT_MANIPULATE => {
             let e = record!(abi::PlayerFlowerPotManipulate);

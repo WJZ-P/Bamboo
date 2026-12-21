@@ -3,7 +3,7 @@
 //! 官方 `LivingEntity` 把属性存在 `AttributeMap` 里，装备变化（`collectEquipmentChanges`）、
 //! 药水效果（`MobEffect.addAttributeModifiers`）、创造模式触及距离、疾跑 / 细雪都以
 //! `addTransientModifier` / `addPermanentModifier` 挂上去。这里不逐事件增删，而是每刻按
-//! 当前状态把「临时修饰符」整体重建一遍：基础值和存档里的永久修饰符保留，其余清掉后
+//! 当前状态把「临时修饰符」整体重建一遍：基础值、存档里的永久修饰符和插件加成保留，其余清掉后
 //! 从装备（六槽，含附魔 `minecraft:attributes`）、效果、游戏模式重新算。结果永远一致，
 //! 也方便每刻的脏属性同步比对。
 //!
@@ -12,8 +12,8 @@
 //! 在实体 tick 里跑的一样有一刻延迟。
 //!
 //! Player attribute map. Rather than mirroring each add/remove event, Bamboo rebuilds
-//! all transient modifiers each tick from the current equipment, effects and game mode,
-//! keeping base values and saved permanent modifiers. This runs before mining, attack,
+//! game-provided transient modifiers each tick from the current equipment, effects and game mode,
+//! keeping bases, saved permanent modifiers and plugin bonuses. This runs before mining, attack,
 //! effects and sync; inbound packets are handled before it, matching the one-tick lag of
 //! vanilla `detectEquipmentUpdates`.
 
@@ -227,20 +227,20 @@ fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, M
     mods
 }
 
-/// 重建单名玩家的全部临时修饰符，保留基础值和存档永久修饰符。
+/// 重建玩家的原版临时修饰符，保留基础值、永久修饰符和插件加成。
 ///
-/// Rebuilds one player's transient modifiers, keeping base values and saved
-/// permanent modifiers.
+/// Rebuilds vanilla transient modifiers while keeping bases, permanent and plugin modifiers.
 pub(crate) fn rebuild_player(player: &mut Player, on_solid_for_frost: bool) {
     // 先算成拥有所有权的 Vec，避免和下面 &mut player.attributes 撞借用。
     // Compute into an owned Vec first, so the immutable borrows end before
     // the mutable borrow of `player.attributes` below.
     let mods = transient_modifiers(player, on_solid_for_frost);
     let attributes: &mut Attributes = &mut player.attributes;
-    // 存档里的永久修饰符保留，上一刻的临时修饰符整体清掉。
-    // Keep saved permanent modifiers, drop all transient ones from last tick.
+    // 只重建游戏生成的临时修饰符。 / Keep saved and plugin-owned modifiers.
     for entry in &mut attributes.entries {
-        entry.modifiers.retain(|modifier| modifier.permanent);
+        entry
+            .modifiers
+            .retain(|m| m.permanent || crate::plugin::combat::is_plugin_id(&m.id));
     }
     // `addTransientModifier`：同 id 的替换（官方用按 id 的集合）。
     // `addTransientModifier` replaces by id.

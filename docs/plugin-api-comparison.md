@@ -7,16 +7,16 @@
 
 | 项目 | 公开方法签名 | 按声明类型合并同名重载 | 事件 |
 |---|---:|---:|---:|
-| Bamboo 1.3 开发版原生 Rust SDK | 188 | 188 | 181 条 ABI 事件记录 |
+| Bamboo 1.3 开发版原生 Rust SDK | 222 | 222 | 205 条 ABI 事件记录 |
 | Spigot API 26.3-R0.1-20261208.093510-12 | 5,998 | 5,441 | 259 个具体事件类 |
 | Paper API 26.3.build.277-stable | 9,207 | 8,216 | 418 个具体事件类 |
 
 三个数字不能相加。Paper 已包含 Bukkit。在 Spigot、Paper 两列统计中，仅看 `org.bukkit` 包分别为 5,433 和 5,964 个类型内方法名。
 Java 的子类事件可以共用父事件，一条 Bamboo 事件也可能用原因字段涵盖多个场景。事件类数量不保证每条运行路径都触发。
 
-Bamboo 的 **124** 是 `HostTable` 中的函数指针数。原生 Rust SDK 的 188 项则包括 `Api` 的 114 项、`ItemCopy` 的 17 项、`Registrar` 的 12 项、其他类型的 29 项，以及 16 个 trait 方法（含插件回调）。WASM 另有 66 个对应宿主入口、178 个事件。它们大多映射同一底层能力，不能重复计数。
+Bamboo 的 **158** 是 `HostTable` 中的函数指针数。原生 Rust SDK 的 222 项则包括 `Api` 的 148 项、`ItemCopy` 的 17 项、`Registrar` 的 12 项、其他类型的 29 项，以及 16 个 trait 方法（含插件回调）。WASM 另有 66 个对应宿主入口、178 个事件。它们大多映射同一底层能力，不能重复计数。
 
-例如 Spigot 的 `EntityEquipment` 有 30 个类型内方法名，Bamboo 用物品副本加槽号读写多种装备。两者都能给僵尸戴头盔，但 Bamboo 没有对应的逐槽掉落概率接口。**不能用方法数相除得到覆盖率。**
+例如 Spigot 的 `EntityEquipment` 有 30 个类型内方法名，Bamboo 用物品副本加槽号读写多种装备。两者都能给僵尸戴头盔。Bamboo 的 `set_equipment_drop_chance` 通过槽号设置每件装备的基础掉率。**不能用方法数相除得到覆盖率。**
 
 ## 从一个守卫生物看缺口
 
@@ -25,11 +25,11 @@ Bamboo 的 **124** 是 `HostTable` 中的函数指针数。原生 Rust SDK 的 1
 | 步骤 | Spigot / Paper 参照 | Bamboo 当前边界 |
 |---|---|---|
 | 生成、识别、跨刻跟随 | Entity、PersistentDataContainer | 可生成、读 UUID、加标签、写持久键、按 UUID 调度。跨岛后需重新确认归属。 |
-| 装备和战利品 | EntityEquipment、EntityDeathEvent | 可读写完整装备副本；实体掉落可逐堆拦截。还缺按槽掉率、装备变化通知、死亡掉落列表整体编辑。 |
+| 装备和战利品 | EntityEquipment、EntityDeathEvent | 可读写装备、设置逐槽掉率、观察槽位物品种类和数量的变化。可逐堆拦截掉落，尚不能整体编辑死亡掉落列表。 |
 | 选敌 | [Mob](https://jd.papermc.io/paper/26.3/org/bukkit/entity/Mob.html) | 原生插件可[读、指定、清除普通僵尸的目标](plugin-api-1.3.md#普通僵尸的攻击目标)。原生和 WASM 都能用 `TargetChange` 否决。脑记忆生物暂不支持主动改换目标。 |
 | 感知 | [World](https://jd.papermc.io/paper/26.3/org/bukkit/World.html) | `players_in` 查玩家。原生插件还可用 [`entities_in` 和 `raycast_entity`](plugin-api-1.3.md#范围查询与射线) 读取本岛非玩家快照或未被方块遮挡的首个命中。暂不支持跨岛查询。 |
 | 巡逻和返航 | Paper [Pathfinder](https://jd.papermc.io/paper/26.3/com/destroystokyo/paper/entity/Pathfinder.html)、[MobGoals](https://jd.papermc.io/paper/26.3/com/destroystokyo/paper/entity/ai/MobGoals.html) | `set_entity_ai` 控制原版 NoAI。改位置或速度不等于有导航、目标优先级和任务抢占。 |
-| 属性和伤害 | AttributeInstance、[EntityDamageEvent](https://jd.papermc.io/paper/26.3/org/bukkit/event/entity/EntityDamageEvent.html) | 可以读写生命值、取消受伤；缺少属性修饰器和安全改写此次浮点伤害的能力。直接写生命值不能替代伤害结算。 |
+| 属性和伤害 | AttributeInstance、[EntityDamageEvent](https://jd.papermc.io/paper/26.3/org/bukkit/event/entity/EntityDamageEvent.html) | 可读写基础属性、管理本插件的临时修饰符、取消受伤、查询伤害来源并在结算前[调整伤害](plugin-api-1.3.md#属性与战斗)。不提供逐个减伤步骤的覆盖。 |
 | 僵尸专有行为 | [Zombie](https://jd.papermc.io/paper/26.3/org/bukkit/entity/Zombie.html) | 暂无破门开关、转化计时与白天燃烧策略的专用读写。 |
 
 已有[两只僵尸的实测](../crates/bamboo-plugin-test/tests/mob_hooks.rs)覆盖开关 AI、头盔读写、错误槽位和选敌取消。

@@ -17,7 +17,8 @@
 | 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.3.0](../plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 事件 | 181 种 | 178 种。登录前、服务器列表查询、Play 插件消息需要原生插件 |
+| 宿主接口 | 158 个，含属性修饰符、伤害编辑和装备掉率 | 66 个，另有命令补全辅助函数 |
+| 事件 | 205 种 | 178 种。登录前、服务器列表查询、插件消息和 24 种刻末状态通知仅原生可用 |
 
 第一次开发建议从 Rust 入手。高频实体回调、计分板或网络接口可选原生。
 聊天过滤、入服提示和常规命令适合 WASM。用其他语言需要生成匹配 `bamboo:plugin@1.3.0` 的

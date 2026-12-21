@@ -119,6 +119,47 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `remove_entity` | 永久移除实体 | `api.remove_entity(entity)?` | 删除后停止使用这个句柄。若需要死亡结算，先核对活体伤害接口的语义。 |
 | `ride_entity` | 上下坐骑 | `api.ride_entity(entity, vehicle)?` | 第一个句柄为乘客，第二个为坐骑。传 0 表示下坐骑。 |
 
+## 属性、装备与战斗
+
+下表均为原生接口。`target` 使用 `abi::DataTarget::player(player)` 或 `abi::DataTarget::entity(entity)`。`id` 是 `REGISTRY_ATTRIBUTE` 的注册编号。事件专用入口只在受伤回调可用，其余要求持有目标所在岛。见[数值、权限和完整示例](plugin-api-1.3.md#属性与战斗)。
+
+| 接口 | 作用 | 原生 Rust 示例 | 约束 |
+|---|---|---|---|
+| `attribute` | 读取基础值和生效值 | `api.attribute(target, id)?` | 返回 base、value、default_base、min、max 和 modifiers。类型不具备该属性时返回 NOT_FOUND。 |
+| `set_attribute_base` | 设置基础值 | `api.set_attribute_base(target, id, 32.0)?` | 只收属性范围内的有限数。更新同步标记，保留现有修饰符。 |
+| `reset_attribute_base` | 还原基础值 | `api.reset_attribute_base(target, id)?` | 按玩家或当前生物种类的默认值还原。 |
+| `attribute_modifier` | 读取自己的临时修饰符 | `api.attribute_modifier(target, id, "elite")?` | 不存在返回 NOT_FOUND。 |
+| `set_attribute_modifier` | 添加或替换自己的临时修饰符 | `api.set_attribute_modifier(target, id, "elite", bonus)?` | 同名覆盖，跨刻生效，不写入存档。每个插件每项属性最多 32 条。 |
+| `remove_attribute_modifier` | 移除自己的临时修饰符 | `api.remove_attribute_modifier(target, id, "elite")?` | 只影响本插件命名空间。不存在返回 NOT_FOUND。 |
+| `clear_attribute_modifiers` | 清除自己在一项属性上的加成 | `api.clear_attribute_modifiers(target, id)?` | 返回移除条数，保留其他插件、装备和原版加成。 |
+| `equipment_drop_chance` | 查询生物装备槽掉率 | `api.equipment_drop_chance(entity, abi::EQUIP_HEAD)?` | 返回未经附魔和死亡条件调整的槽位基础值。 |
+| `set_equipment_drop_chance` | 设置生物装备槽掉率 | `api.set_equipment_drop_chance(entity, abi::EQUIP_HEAD, 0.25)?` | 0 至 1 为基础概率，2 为原版保证掉落标记，实际掉落仍受死亡条件等规则影响。 |
+| `reset_equipment_drop_chance` | 重置生物装备槽掉率 | `api.reset_equipment_drop_chance(entity, abi::EQUIP_HEAD)?` | 恢复原版默认 0.085。 |
+| `mob_flags` | 读取生物行为标志 | `api.mob_flags(entity)?` | 按位检查持久化、捡取、静音、无重力、无敌和发光标志。 |
+| `set_mob_flag` | 切换一项生物行为 | `api.set_mob_flag(entity, abi::MOB_GLOWING, true)?` | 一次只允许一个 MOB_* 位。 |
+| `air_supply` | 读取氧气值 | `api.air_supply(target)?` | 允许 -20 到 32,767。 |
+| `set_air_supply` | 设置氧气值 | `api.set_air_supply(target, 200)?` | 允许 -20 到 32,767。 |
+| `freeze_ticks` | 读取冻结刻数 | `api.freeze_ticks(target)?` | 允许 0 到 140。原版环境仍会继续更新。 |
+| `set_freeze_ticks` | 设置冻结刻数 | `api.set_freeze_ticks(target, 80)?` | 允许 0 到 140。原版环境仍会继续更新。 |
+| `fire_ticks` | 读取剩余燃烧刻数 | `api.fire_ticks(target)?` | 写入 0 到 32,767，0 熄火。读取保留原版负数免火计时。 |
+| `set_fire_ticks` | 设置剩余燃烧刻数 | `api.set_fire_ticks(target, 60)?` | 写入 0 到 32,767，0 熄火。读取保留原版负数免火计时。 |
+| `damage_cooldown` | 读取伤害冷却 | `api.damage_cooldown(target)?` | 允许 0 到 1,200 刻。 |
+| `set_damage_cooldown` | 设置伤害冷却 | `api.set_damage_cooldown(target, 10)?` | 允许 0 到 1,200 刻。 |
+| `absorption` | 读取吸收生命值 | `api.absorption(target)?` | 写入范围由当前 max_absorption 限制。 |
+| `set_absorption` | 设置吸收生命值 | `api.set_absorption(target, 2.0)?` | 写入范围由当前 max_absorption 限制。 |
+| `fall_distance` | 读取累计摔落距离 | `api.fall_distance(target)?` | 写入 0 到 20,000,000 的有限距离。 |
+| `set_fall_distance` | 设置累计摔落距离 | `api.set_fall_distance(target, 0.0)?` | 写入 0 到 20,000,000 的有限距离。 |
+| `is_grounded` | 查询是否着地 | `api.is_grounded(target)?` | 读取当前物理状态。 |
+| `hurt_ticks` | 读取受伤动画剩余刻数 | `api.hurt_ticks(target)?` | 和伤害冷却分开计算。 |
+| `last_damage` | 读取上次伤害比较值 | `api.last_damage(target)?` | 用于伤害冷却比较，可能和实际扣血不同。 |
+| `eye_location` | 读取眼睛位置 | `api.eye_location(target)?` | 返回带维度的坐标，可作为射线起点。 |
+| `entity_bounds` | 读取世界坐标碰撞箱 | `api.entity_bounds(target)?` | 返回各轴最小和最大坐标。 |
+| `player_exhaustion` | 查询饥饿消耗度 | `api.player_exhaustion(player)?` | 读取食物系统累积的消耗度。 |
+| `set_player_exhaustion` | 设置饥饿消耗度 | `api.set_player_exhaustion(player, 3.0)?` | 范围 0 到 40，后续由食物系统结算。 |
+| `event_damage` | 读取当前伤害 | `api.event_damage()?` | 只在支持的受伤回调有效，包含前序监听器提交的改动。 |
+| `set_event_damage` | 修改当前伤害 | `api.set_event_damage(3.5)?` | 仅采纳成功的普通监听器修改。0 到 1,000,000，拒绝非有限数。 |
+| `damage_source` | 查询此次伤害的来源 | `api.damage_source()?` | 区分直接命中者和造成者，可查询原始伤害与可编辑标志。 |
+
 ## 方块、区域与注册表
 
 `BlockPos` 使用方块坐标。`Area` 只覆盖一个维度，下界包含、上界不包含，最多横跨 16 个区块列。区块没有交付或不归当前回调持有时，优先处理 `NOT_OWNED`，不要在回调里等待加载。详见[区域接口](plugin-api-1.3.md#回调与空间)。
@@ -139,7 +180,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_container_slot` | 写入容器格摘要 | `api.set_container_slot(dim, pos, 0, value)?` | 使用 `Item`。越界或超过堆叠上限返回 `INVALID`，某些特殊容器会拒绝写入。 |
 | `biome` | 查询位置所在群系 | `api.biome(dim, pos)?` | 返回插值后的群系注册编号。如果选中邻列，也需要持有该列。 |
 | `heightmap` | 查询一列的高度 | `api.heightmap(dim, x, z, abi::HEIGHT_WORLD_SURFACE)?` | 参数为方块 X/Z 和高度图种类。返回最高匹配方块上方一格的 Y，空列返回世界底部。 |
-| `registry_id` | 把注册名转为编号 | `api.registry_id(abi::REGISTRY_ITEM, "minecraft:apple")?` | 传注册表种类和完整键。支持物品、方块、实体类型、效果、声音和群系。方块编号不能当作状态句柄使用。 |
+| `registry_id` | 把注册名转为编号 | `api.registry_id(abi::REGISTRY_ITEM, "minecraft:apple")?` | 传注册表种类和完整键。支持物品、方块、实体类型、效果、声音、群系、属性和伤害类型。方块编号不能当作状态句柄使用。 |
 | `registry_key` | 把注册编号转为键 | `api.registry_key(abi::REGISTRY_ITEM, item_id)?` | 返回带命名空间的注册名。跨版本保存时优先存键，重载后重新查询。 |
 | `in_tag` | 检查注册项所属标签 | `api.in_tag(abi::REGISTRY_BLOCK, block_id, "minecraft:logs")?` | 标签名不加井号。返回布尔值。没有可用的世界标签表时返回 `UNAVAILABLE`。 |
 

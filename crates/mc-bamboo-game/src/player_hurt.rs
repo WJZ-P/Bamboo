@@ -470,7 +470,7 @@ pub(crate) fn hurt_player_with_health_sync(
         random,
         |parts, accepted, random| {
             parts.defer_health |= defer_health;
-            settle_hit(parts, id, source, amount, accepted, random)
+            settle_hit(parts, id, source, accepted, random)
         },
     )
 }
@@ -489,7 +489,7 @@ pub(crate) fn land_mob_hit(
         source,
         amount,
         &mut None,
-        |parts, accepted, _| settle_mob_hit(parts, id, source, amount, accepted),
+        |parts, accepted, _| settle_mob_hit(parts, id, source, accepted),
     )
 }
 
@@ -591,7 +591,7 @@ pub(crate) fn hurt_player_by_mob(
         {
             (player.motion.delta, player.on_ground) = motion;
         }
-        settle_mob_hit(parts, id, source, amount, accepted)
+        settle_mob_hit(parts, id, source, accepted)
     })
 }
 
@@ -601,12 +601,11 @@ pub(crate) fn settle_mob_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
-    amount: f32,
     accepted: AcceptedHit,
 ) -> PlayerHurtNow {
     let mut random = parts.players.get(&id).map(|player| player.random);
     let defer = std::mem::replace(&mut parts.defer_health, true);
-    let outcome = settle_hit(parts, id, source, amount, accepted, &mut random);
+    let outcome = settle_hit(parts, id, source, accepted, &mut random);
     parts.defer_health = defer;
     // 举盾完全挡下时 `hurtServer` 返回假，但不死图腾这类效果也可能取过数，副本总要写回。
     // A fully blocked hit returns false, yet the copy may have been drawn from, so it is
@@ -808,11 +807,13 @@ pub(crate) fn start_hit(
     } else {
         None
     };
-    let Some((dealt, bed)) = accept_hit(parts, id, source, amount) else {
+    let mut raw = amount;
+    let Some((dealt, bed)) = accept_hit(parts, id, source, &mut raw) else {
         restore_fire(parts, id, previous_fire);
         return PlayerHit::Resolved(PlayerHurtNow::default());
     };
     let accepted = AcceptedHit {
+        raw,
         dealt,
         previous_fire,
     };
@@ -842,7 +843,7 @@ fn accept_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
-    amount: f32,
+    amount: &mut f32,
 ) -> Option<(f32, Option<(mc_bamboo_core::BlockPos, f32)>)> {
     if invulnerable_to(parts, id, &source) {
         return None;
@@ -901,7 +902,7 @@ fn accept_hit(
     {
         return None;
     }
-    let dealt = dealt_amount(player, &source, difficulty, amount)?;
+    let dealt = dealt_amount(player, &source, difficulty, *amount)?;
     let bed = if player.sleep.is_some() {
         crate::sleep::begin_wake(player, parts.links, true).map(|pos| (pos, player.yaw))
     } else {
@@ -915,11 +916,11 @@ pub(crate) fn settle_hit(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     source: DamageSource,
-    amount: f32,
     accepted: AcceptedHit,
     random: &mut Option<JavaRandom>,
 ) -> PlayerHurtNow {
-    let (hurt, death_drops) = hurt_player_damage(parts, id, source, amount, accepted.dealt, random);
+    let (hurt, death_drops) =
+        hurt_player_damage(parts, id, source, accepted.raw, accepted.dealt, random);
     if !hurt {
         restore_fire(parts, id, accepted.previous_fire);
     }

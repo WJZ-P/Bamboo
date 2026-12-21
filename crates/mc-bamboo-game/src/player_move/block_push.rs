@@ -226,9 +226,7 @@ impl PushPlayers for RegionLevel<'_> {
                 let source = DamageSource::environment(kind);
                 self.with_hurt_parts(None, false, |parts| {
                     crate::player_hurt::start_hit(parts, id, source, amount, |parts, accepted| {
-                        crate::player_hurt::settle_hit(
-                            parts, id, source, amount, accepted, &mut None,
-                        )
+                        crate::player_hurt::settle_hit(parts, id, source, accepted, &mut None)
                     })
                 })
                 .map_or(PlayerContact::Done, |hit| PlayerContact::Hurt(kind, hit))
@@ -341,7 +339,6 @@ impl PushPlayers for RegionLevel<'_> {
                 parts,
                 id,
                 DamageSource::environment(kind),
-                1.0,
                 accepted,
                 &mut None,
             )

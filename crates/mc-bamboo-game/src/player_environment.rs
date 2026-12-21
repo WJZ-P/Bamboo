@@ -342,7 +342,7 @@ pub(crate) fn finish_block_effects(
     }
 }
 
-fn set_ticks_frozen(player: &mut Player, ticks: i32) {
+pub(crate) fn set_ticks_frozen(player: &mut Player, ticks: i32) {
     if player.environment.ticks_frozen != ticks {
         player.environment.ticks_frozen = ticks;
         player.sync.mark_frozen_ticks_dirty();

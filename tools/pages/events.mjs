@@ -15,6 +15,7 @@ const groups = {
 };
 
 function groupFor(id) {
+  if (id >= 192 && id <= 204) return "entity";
   if (id === 3 || (id >= 47 && id <= 50)) return "network";
   if (id >= 32 && id <= 37) return "world";
   if ((id >= 4 && id <= 8) || id === 11 || (id >= 51 && id <= 93) ||
@@ -28,6 +29,7 @@ function groupFor(id) {
 }
 
 function sectionFor(id, group) {
+  if (id >= 181 && id <= 204) return "状态变化通知";
   if (id === 2) return "聊天格式";
   if (id === 31) return "实体事件和岛线程";
   if (id === 48 || id === 49) return "登录前和服务器列表";
@@ -100,7 +102,8 @@ function readEvents(src, abi) {
   events.forEach(({ id }, index) => assert.equal(id, index, "ABI event IDs must be contiguous"));
   assert.equal(events.filter(e => !e.cancel).length, fixed.size);
   assert.equal(events.filter(e => e.callback).length, exports.size);
-  assert.deepEqual(events.filter(e => !e.callback).map(e => e.key), ["PRE_LOGIN", "SERVER_LIST_PING", "PLUGIN_MESSAGE"]);
+  assert.deepEqual(events.filter(e => e.id <= 180 && !e.callback).map(e => e.key), ["PRE_LOGIN", "SERVER_LIST_PING", "PLUGIN_MESSAGE"]);
+  assert.ok(events.filter(e => e.id >= 181 && e.id <= 204).every(e => !e.callback && !e.cancel), "State changes must be native and read-only");
   return events;
 }
 

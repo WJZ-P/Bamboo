@@ -12,6 +12,360 @@ pub(crate) fn text_component(text: &str, json: bool) -> Result<Component, Status
 }
 
 impl Context for Call<'_, '_> {
+    fn attribute(&mut self, t: abi::DataTarget, id: i32) -> Result<abi::AttributeInfo, Status> {
+        self.inspect_attribute(t, id, |a, default_base| {
+            let (min, max) = combat::range(id);
+            Ok(abi::AttributeInfo {
+                base: a.base,
+                value: a.value(),
+                default_base,
+                min,
+                max,
+                modifiers: a.modifiers.len() as u32,
+            })
+        })
+    }
+    fn set_attribute_base(&mut self, t: abi::DataTarget, id: i32, base: f64) -> Result<(), Status> {
+        let (min, max) = combat::range(id);
+        if !(min..=max).contains(&base) || !base.is_finite() {
+            return Err(Status::INVALID);
+        }
+        self.edit_attribute(t, id, |a, _| {
+            a.base = base;
+            Ok(())
+        })
+    }
+    fn reset_attribute_base(&mut self, t: abi::DataTarget, id: i32) -> Result<(), Status> {
+        self.edit_attribute(t, id, |a, default| {
+            a.base = default;
+            Ok(())
+        })
+    }
+    fn attribute_modifier(
+        &mut self,
+        owner: usize,
+        t: abi::DataTarget,
+        id: i32,
+        name: &str,
+    ) -> Result<abi::AttributeModifier, Status> {
+        use combat::Operation;
+        let key = combat::key(&self.namespace(owner)?, name)?;
+        self.inspect_attribute(t, id, |a, _| {
+            let m = a
+                .modifier(&key)
+                .filter(|m| !m.permanent)
+                .ok_or(Status::NOT_FOUND)?;
+            Ok(abi::AttributeModifier {
+                amount: m.amount,
+                operation: match m.operation {
+                    Operation::AddValue => abi::MODIFIER_ADD,
+                    Operation::AddMultipliedBase => abi::MODIFIER_MULTIPLY_BASE,
+                    Operation::AddMultipliedTotal => abi::MODIFIER_MULTIPLY_TOTAL,
+                },
+            })
+        })
+    }
+    fn set_attribute_modifier(
+        &mut self,
+        owner: usize,
+        t: abi::DataTarget,
+        id: i32,
+        name: &str,
+        value: abi::AttributeModifier,
+    ) -> Result<(), Status> {
+        use mc_bamboo_blocks::entity::mob::attributes::Modifier;
+        let operation = combat::operation(value.operation)?;
+        if !(-1_000_000.0..=1_000_000.0).contains(&value.amount) {
+            return Err(Status::INVALID);
+        }
+        let prefix = self.namespace(owner)?;
+        let key = combat::key(&prefix, name)?;
+        self.edit_attribute(t, id, |a, _| {
+            if let Some(m) = a.modifier(&key) {
+                if m.permanent {
+                    return Err(Status::REFUSED);
+                }
+                a.remove_modifier(&key);
+            } else if a
+                .modifiers
+                .iter()
+                .filter(|m| !m.permanent && m.id.starts_with(&prefix))
+                .count()
+                >= 32
+            {
+                return Err(Status::REFUSED);
+            }
+            a.modifiers.push(Modifier {
+                id: key,
+                amount: value.amount,
+                operation,
+                permanent: false,
+            });
+            Ok(())
+        })?;
+        if let Some(bridge) = self.local {
+            bridge
+                .session()
+                .modifiers_used
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+    fn remove_attribute_modifier(
+        &mut self,
+        owner: usize,
+        t: abi::DataTarget,
+        id: i32,
+        name: &str,
+    ) -> Result<(), Status> {
+        let key = combat::key(&self.namespace(owner)?, name)?;
+        self.edit_attribute(t, id, |a, _| {
+            if !a.modifier(&key).is_some_and(|m| !m.permanent) {
+                return Err(Status::NOT_FOUND);
+            }
+            a.remove_modifier(&key);
+            Ok(())
+        })
+    }
+    fn clear_attribute_modifiers(
+        &mut self,
+        owner: usize,
+        t: abi::DataTarget,
+        id: i32,
+    ) -> Result<u32, Status> {
+        let prefix = self.namespace(owner)?;
+        self.edit_attribute(t, id, |a, _| {
+            let before = a.modifiers.len();
+            a.modifiers
+                .retain(|m| m.permanent || !m.id.starts_with(&prefix));
+            Ok((before - a.modifiers.len()) as u32)
+        })
+    }
+    fn equipment_drop_chance(&mut self, h: Handle, slot: i32) -> Result<f32, Status> {
+        let slot = combat::equipment_slot(slot)?;
+        let (r, uid) = self.entity_owner(h)?;
+        let (_, m) = combat::mob_row(r, uid)?;
+        combat::require_ai(m.mob_type)?;
+        Ok(m.equipment.drop_chance(slot))
+    }
+    fn set_equipment_drop_chance(
+        &mut self,
+        h: Handle,
+        slot: i32,
+        chance: f32,
+    ) -> Result<(), Status> {
+        let slot = combat::equipment_slot(slot)?;
+        if !(0.0..=1.0).contains(&chance) && chance != 2.0 {
+            return Err(Status::INVALID);
+        }
+        self.mutate_entity(h, |e| {
+            let m = combat::live_mob(e)?;
+            combat::require_ai(m.mob_type)?;
+            m.equipment.set_drop_chance(slot, chance);
+            Ok(())
+        })
+    }
+    fn reset_equipment_drop_chance(&mut self, h: Handle, slot: i32) -> Result<(), Status> {
+        self.set_equipment_drop_chance(
+            h,
+            slot,
+            mc_bamboo_blocks::entity::mob::equipment::DEFAULT_DROP_CHANCE,
+        )
+    }
+    fn mob_flags(&mut self, h: Handle) -> Result<u32, Status> {
+        let (r, uid) = self.entity_owner(h)?;
+        let m = combat::public_mob(r, uid)?;
+        combat::require_ai(m.mob_type)?;
+        Ok(combat::flags(m))
+    }
+    fn set_mob_flag(&mut self, h: Handle, flag: u32, value: bool) -> Result<(), Status> {
+        self.mutate_entity(h, |e| {
+            let m = combat::live_mob(e)?;
+            combat::require_ai(m.mob_type)?;
+            match flag {
+                abi::MOB_PERSISTENT => m.persistence_required = value,
+                abi::MOB_CAN_PICK_UP_LOOT => m.can_pick_up_loot = value,
+                abi::MOB_SILENT => m.silent = value,
+                abi::MOB_NO_GRAVITY => m.no_gravity = value,
+                abi::MOB_INVULNERABLE => m.invulnerable = value,
+                abi::MOB_GLOWING => m.glowing = value,
+                _ => return Err(Status::INVALID),
+            }
+            Ok(())
+        })
+    }
+    fn air_supply(&mut self, t: abi::DataTarget) -> Result<i32, Status> {
+        self.read_living(t, |p| p.environment.air_supply, |_, m| m.air_supply)
+    }
+    fn set_air_supply(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
+        if !(-20..=32767).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        self.write_living(
+            t,
+            |p| {
+                p.environment.air_supply = value;
+                Ok(())
+            },
+            |e| {
+                let m = combat::live_mob(e)?;
+                m.air_supply = value;
+                Ok(())
+            },
+        )
+    }
+    fn freeze_ticks(&mut self, t: abi::DataTarget) -> Result<i32, Status> {
+        self.read_living(t, |p| p.environment.ticks_frozen, |_, m| m.ticks_frozen)
+    }
+    fn set_freeze_ticks(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
+        if !(0..=140).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        self.write_living(
+            t,
+            |p| {
+                crate::player_environment::set_ticks_frozen(p, value);
+                Ok(())
+            },
+            |e| {
+                let m = combat::live_mob(e)?;
+                m.ticks_frozen = value;
+                Ok(())
+            },
+        )
+    }
+    fn fire_ticks(&mut self, t: abi::DataTarget) -> Result<i32, Status> {
+        self.read_living(
+            t,
+            |p| p.environment.remaining_fire_ticks,
+            |e, _| e.state.remaining_fire_ticks,
+        )
+    }
+    fn set_fire_ticks(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
+        if !(0..=32767).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        self.write_living(
+            t,
+            |p| {
+                crate::player_environment::set_player_fire_ticks(p, value);
+                Ok(())
+            },
+            |e| {
+                e.remaining_fire_ticks = value;
+                Ok(())
+            },
+        )
+    }
+    fn damage_cooldown(&mut self, t: abi::DataTarget) -> Result<i32, Status> {
+        self.read_living(t, |p| p.health.damage_cooldown, |_, m| m.damage_cooldown)
+    }
+    fn set_damage_cooldown(&mut self, t: abi::DataTarget, value: i32) -> Result<(), Status> {
+        if !(0..=1200).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        self.write_living(
+            t,
+            |p| {
+                p.health.damage_cooldown = value;
+                Ok(())
+            },
+            |e| {
+                let m = combat::live_mob(e)?;
+                m.damage_cooldown = value;
+                Ok(())
+            },
+        )
+    }
+    fn absorption(&mut self, t: abi::DataTarget) -> Result<f32, Status> {
+        self.read_living(t, |p| p.health.absorption, |_, m| m.absorption)
+    }
+    fn set_absorption(&mut self, t: abi::DataTarget, value: f32) -> Result<(), Status> {
+        self.write_living(
+            t,
+            |p| {
+                combat::check_absorption(&p.attributes, value)?;
+                p.health.absorption = value;
+                Ok(())
+            },
+            |e| {
+                let m = combat::live_mob(e)?;
+                combat::check_absorption(&m.attributes, value)?;
+                m.absorption = value;
+                Ok(())
+            },
+        )
+    }
+    fn fall_distance(&mut self, t: abi::DataTarget) -> Result<f64, Status> {
+        self.read_living(t, |p| p.motion.fall_distance, |e, _| e.state.fall_distance)
+    }
+    fn set_fall_distance(&mut self, t: abi::DataTarget, value: f64) -> Result<(), Status> {
+        if !(0.0..=20_000_000.0).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        self.write_living(
+            t,
+            |p| {
+                p.motion.fall_distance = value;
+                Ok(())
+            },
+            |e| {
+                e.fall_distance = value;
+                Ok(())
+            },
+        )
+    }
+    fn is_grounded(&mut self, t: abi::DataTarget) -> Result<bool, Status> {
+        self.read_living(t, |p| p.on_ground, |e, _| e.public.on_ground)
+    }
+    fn hurt_ticks(&mut self, t: abi::DataTarget) -> Result<i32, Status> {
+        self.read_living(t, |p| p.health.hurt_time, |_, m| m.hurt_time)
+    }
+    fn last_damage(&mut self, t: abi::DataTarget) -> Result<f32, Status> {
+        self.read_living(t, |p| p.health.last_hurt, |_, m| m.last_hurt)
+    }
+    fn eye_location(&mut self, t: abi::DataTarget) -> Result<abi::Location, Status> {
+        let (r, target) = self.living(t)?;
+        let (pos, height) = match target {
+            crate::command::select::Target::Player(id) => {
+                let p = combat::live_player(r, id)?;
+                (p.position(), p.eye_height())
+            }
+            crate::command::select::Target::World(id) => {
+                let (row, m) = combat::mob_row(r, id)?;
+                (row.public.position, f64::from(m.eye_height))
+            }
+        };
+        Ok(abi::Location {
+            dimension: r.dim.index() as u64,
+            x: pos.x,
+            y: pos.y + height,
+            z: pos.z,
+        })
+    }
+    fn entity_bounds(&mut self, t: abi::DataTarget) -> Result<abi::EntityBounds, Status> {
+        let a = self.read_living(t, |p| p.bounding_box(), |e, _| e.public.bounding_box())?;
+        Ok(abi::EntityBounds {
+            min_x: a.min_x,
+            min_y: a.min_y,
+            min_z: a.min_z,
+            max_x: a.max_x,
+            max_y: a.max_y,
+            max_z: a.max_z,
+        })
+    }
+    fn player_exhaustion(&mut self, h: Handle) -> Result<f32, Status> {
+        let (r, id) = self.owned_region(h)?;
+        Ok(combat::live_player(r, id)?.health.food.exhaustion)
+    }
+    fn set_player_exhaustion(&mut self, h: Handle, value: f32) -> Result<(), Status> {
+        if !(0.0..=40.0).contains(&value) {
+            return Err(Status::INVALID);
+        }
+        let (r, id) = self.owned_region(h)?;
+        combat::live_player(r, id)?.health.food.exhaustion = value;
+        Ok(())
+    }
     fn has_permission(&self, player: Handle, key: &str) -> Result<bool, Status> {
         use super::permissions::{View, allows};
         let id = player_id(player).ok_or(Status::INVALID)?;
@@ -262,6 +616,23 @@ impl Context for Call<'_, '_> {
         }
     }
 
+    fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
+        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.info)
+    }
+    fn event_damage(&mut self) -> Result<f32, Status> {
+        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.value())
+    }
+    fn set_event_damage(&mut self, value: f32) -> Result<(), Status> {
+        self.damage
+            .as_mut()
+            .ok_or(Status::UNAVAILABLE)?
+            .stage(value)
+    }
+    fn finish_damage_listener(&mut self, accept: bool) {
+        if let Some(d) = self.damage.as_mut() {
+            d.finish(accept)
+        }
+    }
     fn finish_block_listener(&mut self, accept: bool) {
         match &mut self.access {
             Access::Blocks(b) => b.finish_listener(accept),

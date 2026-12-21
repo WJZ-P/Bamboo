@@ -1494,6 +1494,7 @@ impl EntityBridge {
             }),
             now: owner.now(),
             chat: None,
+            damage: None,
             effects: Vec::new(),
         };
         let flags = dispatch(&self.session().hooks, &mut ctx, lease.as_deref());

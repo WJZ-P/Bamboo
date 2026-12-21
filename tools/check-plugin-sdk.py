@@ -69,6 +69,8 @@ def smoke_test(sdk, offline, with_wasm):
             "-p", "bamboo-wasm-host-tests", "--test", "examples", "--test", "claims")
     run("cargo", "test", "--locked", "--lib", "-p", "bamboo-plugin-test", "-p", "bamboo-plugin-template")
 
+    run("cargo", "test", "--locked", "-p", "bamboo-plugin-test", "--test", "combat")
+
     # Follow the public guide. The new package needs one local lockfile update.
     starter = sdk / "tools/my-greeter"
     run(sys.executable, "tools/new-plugin.py", "my_greeter", "--name", "My Greeter", "--author", "Alex")

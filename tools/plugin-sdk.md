@@ -42,6 +42,10 @@ python3 tools/my-greeter/package.py
 
 在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test mob_hooks`。测试插件 `crates/bamboo-plugin-test/tests/mob_hooks/targets.rs` 用 `entity_target` 读取当前目标，用 `set_entity_target` 按目标 UUID 改换目标，用 `clear_entity_target` 清空。三者都要求持有僵尸所在岛。示例还会用 `entities_in` 按类型筛选区域中的非玩家实体，用 `raycast_entity` 检查遮挡和距离。此版 64 位宿主表需要 1,000 字节，请使用配套服务端。WASM 可通过 `TargetChange` 否决变更，上述五个主动调用只在原生 SDK 提供。
 
+### 测试属性、装备和伤害编辑
+
+在开发包根目录运行 `cargo test --locked -p bamboo-plugin-test --test combat`。打开 `crates/bamboo-plugin-test/tests/combat.rs`，可查看两份插件如何给同一目标叠加属性、设置装备和掉率、修改玩家伤害、读取刻末状态。测试分别运行单线程和双岛模式，并检查插件停用后加成是否清理。
+
 ## WASM 组件
 
 ```sh

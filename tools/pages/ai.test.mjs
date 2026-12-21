@@ -56,3 +56,14 @@ test("perception and zombie target controls are native, TargetChange remains can
   assert.ok(change.cancel);
   assert.match(change.callback, /on-target-change/);
 });
+
+test("combat calls and end-of-tick observations are native only", () => {
+  const methods = api.methods.slice(api.methods.findIndex(m => m.name === "attribute"),
+    api.methods.findIndex(m => m.name === "damage_source") + 1);
+  assert.equal(methods.length, 34);
+  assert.ok(methods.every(m => !m.wasm && !m.wit));
+  const changes = catalog.events.filter(e => e.id >= 181 && e.id <= 204);
+  assert.equal(changes.length, 24);
+  assert.ok(changes.every(e => !e.callback && !e.cancel && e.group === (e.id < 192 ? "player" : "entity")));
+  assert.match(files["ai/examples.txt"], /api\.set_event_damage\(api\.event_damage\(\)\? \* 0\.5\)/);
+});

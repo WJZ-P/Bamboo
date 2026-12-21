@@ -2,6 +2,7 @@
 //! 只有骑乘 46、生物状态 163、164、166–169 和施法 176 的监听让持岛线程按实体线程数 0 执行整个实体阶段，各岛仍可并行；此时即使监听器只读，世界随机序列、随后方块随机刻和实体存档值也跟随精确驱动。其余实体事件保留配置的实体并行度，在原检查点或命令落地处同步询问持岛线程，空监听与无插件结果一致。
 //! Only rides 46, mob state events 163, 164 and 166–169 and spell casts 176 select precise island-thread entity ticks, including their world random stream; islands can still run concurrently. Other entity events keep the configured entity parallelism and ask the island thread at the original check or where commands land, so an empty listener matches no plugin.
 mod boss_bar;
+mod combat;
 mod context;
 mod dev_state;
 pub use dev_state::{DEV_STATE_DIR, DEV_STATE_MARKER};

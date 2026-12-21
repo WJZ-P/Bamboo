@@ -117,6 +117,8 @@ pub mod registry {
     pub const EFFECT: u8 = 4;
     pub const SOUND: u8 = 5;
     pub const BIOME: u8 = 6;
+    pub const ATTRIBUTE: u8 = 7;
+    pub const DAMAGE_TYPE: u8 = 8;
 }
 /// Callback scopes returned by api::context_kind.
 pub mod scope {

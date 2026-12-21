@@ -16,6 +16,7 @@ impl World {
         self.master.entity_ids.track_entity_handoffs();
         let _bound = self.bind_data();
         let session = Arc::new(Session {
+            modifiers_used: Default::default(),
             names: (hooks.hook_mask() & crate::plugin::USE_CHECKS != 0)
                 .then(|| self.master.global.share_plugin_names()),
             commands: public_commands.then(|| crate::command::plugin_commands(&hooks)),
@@ -659,3 +660,7 @@ fn install_fixture(
     }
     h.world.install_plugins(loader.freeze().unwrap(), false);
 }
+
+#[cfg(test)]
+#[path = "plugin/change_tests.rs"]
+mod change_tests;

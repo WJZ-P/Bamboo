@@ -21,6 +21,7 @@ impl BlockHooks for Decisions {
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
         assert_eq!(thread::current().id(), self.owner);
         let amount = match event {
+            EntityEvent::LivingHurt(_, amount) => Some(amount.get().to_bits()),
             EntityEvent::Hurt(_, amount) => Some(amount.to_bits()),
             EntityEvent::Death(_) => None,
             _ => unreachable!(),

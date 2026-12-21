@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 enum Mode {
     Check,
     Veto,
+    Edit,
     Disable,
     Expired,
     Revoke,
@@ -105,7 +106,16 @@ impl Plugin for Access {
         };
         let mode = *MODE.lock().unwrap();
         match mode {
+            Mode::Edit => {
+                assert!(!death);
+                let info = self.0.damage_source()?;
+                assert_eq!((info.original, info.editable), (1., 1));
+                assert_eq!(self.0.event_damage()?, 1.);
+                self.0.set_event_damage(0.25)?;
+                assert_eq!(self.0.event_damage()?, 0.25);
+            }
             Mode::Fail => {
+                self.0.set_event_damage(0.25)?;
                 CALLS.lock().unwrap().push((s.entity, death));
                 e.set_cancelled(true);
                 panic!("listener failure");
@@ -137,6 +147,8 @@ fn ordered_damage_permissions_and_callback_failure() {
         (0, Check),
         (4, Check),
         (4, Veto),
+        (0, Edit),
+        (4, Edit),
         (4, Disable),
         (4, Expired),
         (4, Revoke),
@@ -175,7 +187,7 @@ fn ordered_damage_permissions_and_callback_failure() {
             victim.delta.y = -1.;
             let id = region.entities.spawn(victim) as u64 + 1;
             expected.push((id, false));
-            if mode != Veto {
+            if !matches!(mode, Veto | Edit) {
                 expected.push((id, true));
             }
         }
@@ -185,7 +197,7 @@ fn ordered_damage_permissions_and_callback_failure() {
         if mode == Check {
             assert_eq!(actual, expected);
             assert_eq!(bridge.take().len(), 4 * expected.len());
-        } else if mode == Veto {
+        } else if matches!(mode, Veto | Edit) {
             assert_eq!(actual, expected);
         } else if mode == Revoke {
             assert_eq!(actual, &expected[..1]);
@@ -206,7 +218,11 @@ fn ordered_damage_permissions_and_callback_failure() {
                     .mob()
                     .unwrap()
                     .health,
-                if mode == Veto { 1. } else { 0. }
+                match mode {
+                    Veto => 1.,
+                    Edit => 0.75,
+                    _ => 0.,
+                }
             );
         }
         h.shut_down();

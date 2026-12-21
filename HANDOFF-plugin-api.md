@@ -1,6 +1,6 @@
 # Bamboo 插件 API 接手文档
 
-**第一批「选敌与感知」已完成。** 普通僵尸目标的读取、指定、清除，以及有界非玩家查询、可见实体射线命中均已接入原生 API。WASM 仍可否决 `TargetChange`，没有这五个主动调用。下一批建议按[能力对照](docs/plugin-api-comparison.md#按插件交付顺序补能力)推进属性、伤害和装备事件。
+**选敌与感知、属性与战斗两批已完成。** 原生插件可读写属性、调整伤害、配置装备掉率并订阅刻末状态变化。[下一批](docs/plugin-api-comparison.md#按插件交付顺序补能力)建议补导航、停止与返航。WIT 1.3.0 保留现有 178 个回调，新增必需导出需单独升级组件契约。
 
 ## 1. 换机后从 main 直接接手
 
@@ -26,11 +26,11 @@ git switch -c codex/plugin-combat
 
 | 部分 | 当前事实 | 从哪里开始看 |
 |---|---|---|
-| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。124 个宿主函数，64 位表长 1,000 字节，181 个原生事件。WASM 对应 66 个宿主入口、178 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
+| ABI 与 SDK | Minecraft Java 26.3，C ABI 1.3 开发版。158 个宿主函数，64 位表长 1,272 字节，205 个原生事件。WASM 对应 66 个宿主入口、178 个事件 | [接口速查](docs/plugin-reference.md) · [版本说明](docs/plugin-api-1.3.md) |
 | 生物 | 能开关单个生物的 NoAI、读写装备副本、拒绝选敌。普通僵尸可指定目标。支持查找附近实体和射线命中，尚无插件导航或自定义行为树 | [双僵尸测试](crates/bamboo-plugin-test/tests/mob_hooks.rs) · [能力边界](docs/plugin-ecosystem.md) |
 | 菜单 | Menus 0.2.0：1–6 行只读虚拟箱、图标、左右键、权限、跳页和原版对话框。不是交易容器。旧配置只含 columns 时仍显示对话框 | [默认配置](plugins/bamboo-menus/default.toml) · [插件实现](plugins/bamboo-menus/src/lib.rs) · [窗口实现](crates/mc-bamboo-game/src/menu/virtual_chest.rs) |
 | 成品插件 | Lands、Essentials、Welcome、Menus。已在 Windows 用合并后的 ZIP 跑通菜单跳页调用 Welcome 服规 | [插件目录](plugins/catalog.json) · [联合装载测试](crates/bamboo-plugin-test/tests/bundled.rs) |
-| API 对照 | 26.3 版本静态统计：Bamboo Rust SDK 188 项；Spigot 5,441、Paper 8,216 个类型内方法名。与宿主函数是不同口径，不是覆盖率 | [对照报告及复查步骤](docs/plugin-api-comparison.md) · [统计工具](tools/audit-plugin-api.java) |
+| API 对照 | 26.3 版本静态统计：Bamboo Rust SDK 222 项；Spigot 5,441、Paper 8,216 个类型内方法名。与宿主函数是不同口径，不是覆盖率 | [对照报告及复查步骤](docs/plugin-api-comparison.md) · [统计工具](tools/audit-plugin-api.java) |
 | Pages 与桌面 | 事件和接口分类已区分原生可用、WASM 可用和原生独有。AI 文档由源码生成。接口卡片和 AI 参考由源码、契约与接口表相互校验 | [站点构建](tools/pages/build.mjs) · [AI 文档生成](tools/pages/ai.mjs) |
 
 新 SDK 依赖扩展后的表长。**旧服务端即使也写着 1.3，仍可能装不下新插件**。服务端、SDK 和插件要取自同一份源码。不要把旧的 [1.3 提案](docs/plugin-api-1.3-proposal.md) 当成当前实现，也不要把本地构建当作已上线。
@@ -55,7 +55,11 @@ git switch -c codex/plugin-combat
 | 测试 | `crates/bamboo-plugin-test/tests/mob_hooks.rs`、`crates/mc-bamboo-game/src/world/plugin/{entity_tests,entity_action_tests,ordered_events}.rs` |
 | 文档与发布 | `docs/plugin-reference.md`、`docs/plugin-api.md`、`tools/pages/{api,events,ai}.mjs`。站点构建会检查接口、SDK、WIT 是否一致 |
 
-后续顺序建议：属性修饰器与伤害编辑 → 装备变化和逐槽掉率 → 寻路、停止、返航、行为优先级 → 跨插件服务发现与异步交互。先把通用接口和测试打通，再做守卫、权限组、变量、经济与商店插件。
+### 第二批验收范围
+
+[双插件集成测试](crates/bamboo-plugin-test/tests/combat.rs)覆盖同名修饰符、装备、生命值、伤害监听顺序、跨岛隔离和失败清理。串行和四线程伤害结算见[游戏测试](crates/mc-bamboo-game/src/world/plugin/ordered_damage.rs)。[接口说明](docs/plugin-api-1.3.md#属性与战斗)与[通知时序](docs/plugin-api.md#状态变化通知)列出读写范围。
+
+后续建议先做寻路、停止、返航、行为优先级 → 跨插件服务发现与异步交互。先把通用接口和测试打通，再做守卫、权限组、变量、经济与商店插件。
 
 ## 5. 复现和验收
 
@@ -63,7 +67,8 @@ git switch -c codex/plugin-combat
 
 ```powershell
 $env:PYTHONUTF8 = '1'
-cargo test --locked -p bamboo-plugin-test --test mob_hooks
+cargo test --locked -p bamboo-plugin-test --test mob_hooks --test combat
+cargo test --locked -p mc-bamboo-game --lib -- world::plugin::change_tests:: world::plugin::ordered_damage::
 cargo test --locked -p mc-bamboo-plugin-abi -p bamboo-plugin -p mc-bamboo-plugin -p bamboo-plugin-test -p bamboo-menus -p bamboo-essentials -p bamboo-lands -p bamboo-welcome
 cargo test --locked -p mc-bamboo-game --lib -- world::plugin::entity
 cargo test --locked -p mc-bamboo-game --lib -- menu:: world::plugin::inventory_tests
@@ -99,4 +104,10 @@ cargo test --locked -p bamboo-plugin-test --test bundled -- --ignored
 
 ## 6. 当前验证记录
 
-目标与感知接口已在本机用进程内世界测试。原生 SDK、C 头文件、WASM 独立工作区、四个本机构建的插件 ZIP 联合装载和重启、Pages 构建均通过。没有用真人客户端验收。生成 SDK 前，记得确认新增的源码也在 `git ls-files` 的清单内，打包程序按这个清单收集文件。
+选敌与感知、属性与战斗已通过进程内世界测试。24 个刻末事件均验证了变化触发一次、下一次采样无重复、同刻还原不触发。原生 SDK、C 头文件、WASM 独立工作区、四个本机构建的插件 ZIP 联合装载和重启、Pages 构建均通过。没有用真人客户端验收。生成 SDK 前，记得确认新增的源码也在 `git ls-files` 的清单内，打包程序按这个清单收集文件。
+
+### 状态采样开销
+
+运行 `cargo test --locked --release -p mc-bamboo-game --lib measure_state_notifications -- --ignored --nocapture`。测试只计一个岛上 5,000 只牛的状态采样，排除生成、AI、物理和用户回调执行。每组预热 10 次，随后在状态不变时采样 101 次，最后修改一只牛的生命并检查通知次数。
+
+本机 7 轮中，各轮 p50 的中位数为仅订阅生命变化 0.101 ms、订阅全部 13 种生物变化 0.623 ms。各轮 p95 的中位数分别为 0.109 ms、0.995 ms。无订阅直接返回，p50 小于计时器分辨率。这组耗时不能用来推算整服 TPS 或每刻大量回调的耗时。

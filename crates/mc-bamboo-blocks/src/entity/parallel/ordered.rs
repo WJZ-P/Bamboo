@@ -23,6 +23,7 @@ struct Request {
 
 enum Decision {
     Hurt(DamageSource, f32),
+    LivingHurt(DamageSource, std::cell::Cell<f32>),
     Death(DamageSource),
     Resurrect(Option<(Hand, i32)>),
     Knockback(f64, Vec3),
@@ -57,6 +58,7 @@ impl Decision {
             EffectInstance { hidden: None, ..*e }
         }
         match event {
+            EntityEvent::LivingHurt(source, n) => Self::LivingHurt(*source, n.clone()),
             EntityEvent::Hurt(source, n) => Self::Hurt(*source, n),
             EntityEvent::Death(source) => Self::Death(*source),
             EntityEvent::Resurrect(item) => Self::Resurrect(item),
@@ -88,6 +90,7 @@ impl Decision {
 
     fn event(&self) -> EntityEvent<'_> {
         match self {
+            Self::LivingHurt(source, n) => EntityEvent::LivingHurt(source, n),
             Self::Hurt(source, n) => EntityEvent::Hurt(source, *n),
             Self::Death(source) => EntityEvent::Death(source),
             Self::Resurrect(item) => EntityEvent::Resurrect(*item),
@@ -119,7 +122,7 @@ impl Decision {
 enum Phase {
     #[default]
     Running,
-    Answer(bool),
+    Answer(bool, Option<f32>),
     Done,
     Stopped,
 }
@@ -138,6 +141,11 @@ struct Slot {
 
 impl BlockHooks for Slot {
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+        // Only the scalar reply crosses threads. The borrowed cell stays on the worker.
+        let reply = match &event {
+            EntityEvent::LivingHurt(_, value) => Some(*value),
+            _ => None,
+        };
         let decision = Decision::capture(event);
         let mut state = self.state.lock();
         if matches!(state.phase, Phase::Stopped) {
@@ -148,7 +156,10 @@ impl BlockHooks for Slot {
         loop {
             self.changed.wait(&mut state);
             match state.phase {
-                Phase::Answer(veto) => {
+                Phase::Answer(veto, damage) => {
+                    if let Some((dst, value)) = reply.zip(damage) {
+                        dst.set(value)
+                    }
                     state.phase = Phase::Running;
                     return veto;
                 }
@@ -173,7 +184,11 @@ impl Slot {
             drop(state);
             let veto = hooks.notify(request.subject, request.decision.event());
             state = self.state.lock();
-            state.phase = Phase::Answer(veto);
+            let damage = match &request.decision {
+                Decision::LivingHurt(_, n) => Some(n.get()),
+                _ => None,
+            };
+            state.phase = Phase::Answer(veto, damage);
             self.changed.notify_one();
         }
     }

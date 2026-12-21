@@ -1354,6 +1354,166 @@ macro_rules! records {
             });
         callback!(/// 查询最长 64 格的可见实体命中，exclude 为零时不排除 / Trace at most 64 blocks, excluding one handle or zero for none.
             RaycastEntityFn(from: Location, to: Location, exclude: Handle, out: *mut EntityHit) -> Status);
+        number!(/// 属性 / Attributes.
+            REGISTRY_ATTRIBUTE: u8 = 7);
+        number!(/// 伤害类型 / Damage types.
+            REGISTRY_DAMAGE_TYPE: u8 = 8);
+        number!(/// Flat addition.
+            MODIFIER_ADD: u8 = 0);
+        number!(/// Add a fraction of the base.
+            MODIFIER_MULTIPLY_BASE: u8 = 1);
+        number!(/// Multiply the total by one plus the amount.
+            MODIFIER_MULTIPLY_TOTAL: u8 = 2);
+        number!(/// 生物行为标志 / Mob flag persistent.
+            MOB_PERSISTENT: u32 = 1);
+        number!(/// 生物行为标志 / Mob flag can_pick_up_loot.
+            MOB_CAN_PICK_UP_LOOT: u32 = 2);
+        number!(/// 生物行为标志 / Mob flag silent.
+            MOB_SILENT: u32 = 4);
+        number!(/// 生物行为标志 / Mob flag no_gravity.
+            MOB_NO_GRAVITY: u32 = 8);
+        number!(/// 生物行为标志 / Mob flag invulnerable.
+            MOB_INVULNERABLE: u32 = 16);
+        number!(/// 生物行为标志 / Mob flag glowing.
+            MOB_GLOWING: u32 = 32);
+        number!(/// 装备槽 / Equipment slot main_hand.
+            EQUIP_MAIN_HAND: i32 = 98);
+        number!(/// 装备槽 / Equipment slot off_hand.
+            EQUIP_OFF_HAND: i32 = 99);
+        number!(/// 装备槽 / Equipment slot feet.
+            EQUIP_FEET: i32 = 100);
+        number!(/// 装备槽 / Equipment slot legs.
+            EQUIP_LEGS: i32 = 101);
+        number!(/// 装备槽 / Equipment slot chest.
+            EQUIP_CHEST: i32 = 102);
+        number!(/// 装备槽 / Equipment slot head.
+            EQUIP_HEAD: i32 = 103);
+        number!(/// 装备槽 / Equipment slot body.
+            EQUIP_BODY: i32 = 105);
+        number!(/// 装备槽 / Equipment slot saddle.
+            EQUIP_SADDLE: i32 = 106);
+        record!(/// 活体的属性快照 / Living attribute snapshot.
+            AttributeInfo {
+                /// 当前基础值 / Base.
+                base: f64,
+                /// 实际生效值 / Effective value.
+                value: f64,
+                /// 该类型的默认基础值 / Default base.
+                default_base: f64,
+                /// 最小生效值 / Minimum.
+                min: f64,
+                /// 最大生效值 / Maximum.
+                max: f64,
+                /// 生效修饰符总数 / Modifier count.
+                modifiers: u32,
+            });
+        record!(/// 属性修饰符 / Attribute modifier.
+            AttributeModifier {
+                /// 加数或比例 / Amount or factor.
+                amount: f64,
+                /// 运算类型 / Operation.
+                operation: u8,
+            });
+        record!(/// 当前世界坐标碰撞箱 / Current bounding box in world coordinates.
+            EntityBounds {
+                /// min x / min x.
+                min_x: f64,
+                /// min y / min y.
+                min_y: f64,
+                /// min z / min z.
+                min_z: f64,
+                /// max x / max x.
+                max_x: f64,
+                /// max y / max y.
+                max_y: f64,
+                /// max z / max z.
+                max_z: f64,
+            });
+        record!(/// 受伤回调的来源信息 / Damage source for the active hurt callback.
+            DamageInfo {
+                /// 伤害类型编号 / Damage type ID.
+                damage_type: i32,
+                /// 造成者或零 / Causing entity or zero.
+                attacker: Handle,
+                /// 直接命中者或零 / Direct entity or zero.
+                direct: Handle,
+                /// 造成者的 UUID，未知时为零 / Causing UUID or zero.
+                attacker_uuid: Uuid,
+                /// 原始伤害 / Original amount.
+                original: f32,
+                /// 造成者是否为玩家 / Caused by a player.
+                attacker_is_player: u8,
+                /// 本次伤害能否调整 / Editable damage path.
+                editable: u8,
+            });
+        callback!(/// 读取基础值和生效值 / Read base, effective value, default, bounds and modifier count.
+            AttributeFn(target: DataTarget, attribute: i32, out: *mut AttributeInfo) -> Status);
+        callback!(/// 设置基础值 / Set the persistent base value.
+            SetAttributeBaseFn(target: DataTarget, attribute: i32, base: f64) -> Status);
+        callback!(/// 还原基础值 / Restore the default base without removing modifiers.
+            ResetAttributeBaseFn(target: DataTarget, attribute: i32) -> Status);
+        callback!(/// 读取自己的临时修饰符 / Read a temporary modifier owned by this plugin.
+            AttributeModifierFn(target: DataTarget, attribute: i32, key: Str, out: *mut AttributeModifier) -> Status);
+        callback!(/// 添加或替换自己的临时修饰符 / Upsert an owned transient modifier.
+            SetAttributeModifierFn(target: DataTarget, attribute: i32, key: Str, modifier: AttributeModifier) -> Status);
+        callback!(/// 移除自己的临时修饰符 / Remove one owned transient modifier.
+            RemoveAttributeModifierFn(target: DataTarget, attribute: i32, key: Str) -> Status);
+        callback!(/// 清除自己在一项属性上的加成 / Clear owned modifiers on one attribute and return the count.
+            ClearAttributeModifiersFn(target: DataTarget, attribute: i32, out: *mut u32) -> Status);
+        callback!(/// 查询生物装备槽掉率 / Read a mob equipment drop chance.
+            EquipmentDropChanceFn(entity: Handle, slot: i32, out: *mut f32) -> Status);
+        callback!(/// 设置生物装备槽掉率 / Set a mob equipment drop chance.
+            SetEquipmentDropChanceFn(entity: Handle, slot: i32, chance: f32) -> Status);
+        callback!(/// 重置生物装备槽掉率 / Reset the slot to the vanilla default.
+            ResetEquipmentDropChanceFn(entity: Handle, slot: i32) -> Status);
+        callback!(/// 读取生物行为标志 / Read the mob behavior bit mask.
+            MobFlagsFn(entity: Handle, out: *mut u32) -> Status);
+        callback!(/// 切换一项生物行为 / Set one mob behavior flag.
+            SetMobFlagFn(entity: Handle, flag: u32, enabled: u8) -> Status);
+        callback!(/// 读取氧气值 / Read air supply.
+            AirSupplyFn(target: DataTarget, out: *mut i32) -> Status);
+        callback!(/// 设置氧气值 / Set air supply.
+            SetAirSupplyFn(target: DataTarget, value: i32) -> Status);
+        callback!(/// 读取冻结刻数 / Read frozen ticks.
+            FreezeTicksFn(target: DataTarget, out: *mut i32) -> Status);
+        callback!(/// 设置冻结刻数 / Set frozen ticks.
+            SetFreezeTicksFn(target: DataTarget, value: i32) -> Status);
+        callback!(/// 读取剩余燃烧刻数 / Read fire ticks.
+            FireTicksFn(target: DataTarget, out: *mut i32) -> Status);
+        callback!(/// 设置剩余燃烧刻数 / Set fire ticks.
+            SetFireTicksFn(target: DataTarget, value: i32) -> Status);
+        callback!(/// 读取伤害冷却 / Read damage cooldown.
+            DamageCooldownFn(target: DataTarget, out: *mut i32) -> Status);
+        callback!(/// 设置伤害冷却 / Set damage cooldown.
+            SetDamageCooldownFn(target: DataTarget, value: i32) -> Status);
+        callback!(/// 读取吸收生命值 / Read absorption.
+            AbsorptionFn(target: DataTarget, out: *mut f32) -> Status);
+        callback!(/// 设置吸收生命值 / Set absorption.
+            SetAbsorptionFn(target: DataTarget, value: f32) -> Status);
+        callback!(/// 读取累计摔落距离 / Read fall distance.
+            FallDistanceFn(target: DataTarget, out: *mut f64) -> Status);
+        callback!(/// 设置累计摔落距离 / Set fall distance.
+            SetFallDistanceFn(target: DataTarget, value: f64) -> Status);
+        callback!(/// 查询是否着地 / Check whether the target is grounded.
+            IsGroundedFn(target: DataTarget, out: *mut u8) -> Status);
+        callback!(/// 读取受伤动画剩余刻数 / Read remaining hurt animation ticks.
+            HurtTicksFn(target: DataTarget, out: *mut i32) -> Status);
+        callback!(/// 读取上次伤害比较值 / Read the last damage used by the cooldown check.
+            LastDamageFn(target: DataTarget, out: *mut f32) -> Status);
+        callback!(/// 读取眼睛位置 / Read eye coordinates.
+            EyeLocationFn(target: DataTarget, out: *mut Location) -> Status);
+        callback!(/// 读取世界坐标碰撞箱 / Read world-space bounds.
+            EntityBoundsFn(target: DataTarget, out: *mut EntityBounds) -> Status);
+        callback!(/// 查询饥饿消耗度 / Read player food exhaustion.
+            PlayerExhaustionFn(player: Handle, out: *mut f32) -> Status);
+        callback!(/// 设置饥饿消耗度 / Set player food exhaustion.
+            SetPlayerExhaustionFn(player: Handle, value: f32) -> Status);
+        callback!(/// 读取当前伤害 / Read current damage before mitigation.
+            EventDamageFn(out: *mut f32) -> Status);
+        callback!(/// 修改当前伤害 / Stage damage before mitigation.
+            SetEventDamageFn(value: f32) -> Status);
+        callback!(/// 查询此次伤害的来源 / Read the current damage source.
+            DamageSourceFn(out: *mut DamageInfo) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1608,6 +1768,74 @@ macro_rules! records {
                 entities_in: Option<EntitiesInFn>,
                 /// 查询首个未被方块遮挡的实体 / Trace the first unobstructed entity.
                 raycast_entity: Option<RaycastEntityFn>,
+                /// 读取基础值和生效值 / Read base, effective value, default, bounds and modifier count.
+                attribute: Option<AttributeFn>,
+                /// 设置基础值 / Set the persistent base value.
+                set_attribute_base: Option<SetAttributeBaseFn>,
+                /// 还原基础值 / Restore the default base without removing modifiers.
+                reset_attribute_base: Option<ResetAttributeBaseFn>,
+                /// 读取自己的临时修饰符 / Read a temporary modifier owned by this plugin.
+                attribute_modifier: Option<AttributeModifierFn>,
+                /// 添加或替换自己的临时修饰符 / Upsert an owned transient modifier.
+                set_attribute_modifier: Option<SetAttributeModifierFn>,
+                /// 移除自己的临时修饰符 / Remove one owned transient modifier.
+                remove_attribute_modifier: Option<RemoveAttributeModifierFn>,
+                /// 清除自己在一项属性上的加成 / Clear owned modifiers on one attribute and return the count.
+                clear_attribute_modifiers: Option<ClearAttributeModifiersFn>,
+                /// 查询生物装备槽掉率 / Read a mob equipment drop chance.
+                equipment_drop_chance: Option<EquipmentDropChanceFn>,
+                /// 设置生物装备槽掉率 / Set a mob equipment drop chance.
+                set_equipment_drop_chance: Option<SetEquipmentDropChanceFn>,
+                /// 重置生物装备槽掉率 / Reset the slot to the vanilla default.
+                reset_equipment_drop_chance: Option<ResetEquipmentDropChanceFn>,
+                /// 读取生物行为标志 / Read the mob behavior bit mask.
+                mob_flags: Option<MobFlagsFn>,
+                /// 切换一项生物行为 / Set one mob behavior flag.
+                set_mob_flag: Option<SetMobFlagFn>,
+                /// 读取氧气值 / Read air supply.
+                air_supply: Option<AirSupplyFn>,
+                /// 设置氧气值 / Set air supply.
+                set_air_supply: Option<SetAirSupplyFn>,
+                /// 读取冻结刻数 / Read frozen ticks.
+                freeze_ticks: Option<FreezeTicksFn>,
+                /// 设置冻结刻数 / Set frozen ticks.
+                set_freeze_ticks: Option<SetFreezeTicksFn>,
+                /// 读取剩余燃烧刻数 / Read fire ticks.
+                fire_ticks: Option<FireTicksFn>,
+                /// 设置剩余燃烧刻数 / Set fire ticks.
+                set_fire_ticks: Option<SetFireTicksFn>,
+                /// 读取伤害冷却 / Read damage cooldown.
+                damage_cooldown: Option<DamageCooldownFn>,
+                /// 设置伤害冷却 / Set damage cooldown.
+                set_damage_cooldown: Option<SetDamageCooldownFn>,
+                /// 读取吸收生命值 / Read absorption.
+                absorption: Option<AbsorptionFn>,
+                /// 设置吸收生命值 / Set absorption.
+                set_absorption: Option<SetAbsorptionFn>,
+                /// 读取累计摔落距离 / Read fall distance.
+                fall_distance: Option<FallDistanceFn>,
+                /// 设置累计摔落距离 / Set fall distance.
+                set_fall_distance: Option<SetFallDistanceFn>,
+                /// 查询是否着地 / Check whether the target is grounded.
+                is_grounded: Option<IsGroundedFn>,
+                /// 读取受伤动画剩余刻数 / Read remaining hurt animation ticks.
+                hurt_ticks: Option<HurtTicksFn>,
+                /// 读取上次伤害比较值 / Read the last damage used by the cooldown check.
+                last_damage: Option<LastDamageFn>,
+                /// 读取眼睛位置 / Read eye coordinates.
+                eye_location: Option<EyeLocationFn>,
+                /// 读取世界坐标碰撞箱 / Read world-space bounds.
+                entity_bounds: Option<EntityBoundsFn>,
+                /// 查询饥饿消耗度 / Read player food exhaustion.
+                player_exhaustion: Option<PlayerExhaustionFn>,
+                /// 设置饥饿消耗度 / Set player food exhaustion.
+                set_player_exhaustion: Option<SetPlayerExhaustionFn>,
+                /// 读取当前伤害 / Read current damage before mitigation.
+                event_damage: Option<EventDamageFn>,
+                /// 修改当前伤害 / Stage damage before mitigation.
+                set_event_damage: Option<SetEventDamageFn>,
+                /// 查询此次伤害的来源 / Read the current damage source.
+                damage_source: Option<DamageSourceFn>,
             });
         record!(/// 装载期间借用的元数据 / Metadata borrowed during on_load.
             LoadInfo {
@@ -4098,6 +4326,334 @@ macro_rules! records {
                 current: Handle,
                 /// 种入 1，取出 0 / Plant 1, take 0.
                 planting: u8,
+            });
+        number!(/// 玩家生命值变化，只读 / Health changed on a player.
+            PLAYER_HEALTH_CHANGE: u16 = 181);
+        record!(/// 玩家生命值变化，只读 / Health changed on a player, read only.
+            PlayerHealthChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: f32,
+                /// 当前值 / Current value.
+                current: f32,
+            });
+        number!(/// 玩家吸收生命值变化，只读 / Absorption changed on a player.
+            PLAYER_ABSORPTION_CHANGE: u16 = 182);
+        record!(/// 玩家吸收生命值变化，只读 / Absorption changed on a player, read only.
+            PlayerAbsorptionChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: f32,
+                /// 当前值 / Current value.
+                current: f32,
+            });
+        number!(/// 玩家氧气值变化，只读 / Air supply changed on a player.
+            PLAYER_AIR_CHANGE: u16 = 183);
+        record!(/// 玩家氧气值变化，只读 / Air supply changed on a player, read only.
+            PlayerAirChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 玩家冻结刻数变化，只读 / Frozen ticks changed on a player.
+            PLAYER_FREEZE_CHANGE: u16 = 184);
+        record!(/// 玩家冻结刻数变化，只读 / Frozen ticks changed on a player, read only.
+            PlayerFreezeChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 玩家着火状态变化，只读 / Burning state changed on a player.
+            PLAYER_BURNING_CHANGE: u16 = 185);
+        record!(/// 玩家着火状态变化，只读 / Burning state changed on a player, read only.
+            PlayerBurningChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 玩家经验等级变化，只读 / Experience level changed on a player.
+            PLAYER_LEVEL_CHANGE: u16 = 186);
+        record!(/// 玩家经验等级变化，只读 / Experience level changed on a player, read only.
+            PlayerLevelChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 玩家饱和度变化，只读 / Saturation changed on a player.
+            PLAYER_SATURATION_CHANGE: u16 = 187);
+        record!(/// 玩家饱和度变化，只读 / Saturation changed on a player, read only.
+            PlayerSaturationChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: f32,
+                /// 当前值 / Current value.
+                current: f32,
+            });
+        number!(/// 玩家消耗度变化，只读 / Exhaustion changed on a player.
+            PLAYER_EXHAUSTION_CHANGE: u16 = 188);
+        record!(/// 玩家消耗度变化，只读 / Exhaustion changed on a player, read only.
+            PlayerExhaustionChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: f32,
+                /// 当前值 / Current value.
+                current: f32,
+            });
+        number!(/// 玩家着地状态变化，只读 / Grounded state changed on a player.
+            PLAYER_GROUND_CHANGE: u16 = 189);
+        record!(/// 玩家着地状态变化，只读 / Grounded state changed on a player, read only.
+            PlayerGroundChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 玩家持物变化，只读 / Held stack changed.
+            PLAYER_HAND_CHANGE: u16 = 190);
+        record!(/// 玩家持物变化，只读 / Held stack changed, read only.
+            PlayerHandChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 槽号 / Equipment slot ID.
+                slot: i32,
+                /// 原物品 / Previous item.
+                previous: Item,
+                /// 当前物品 / Current item.
+                current: Item,
+            });
+        number!(/// 玩家属性变化，只读 / Player attribute changed.
+            PLAYER_ATTRIBUTE_CHANGE: u16 = 191);
+        record!(/// 玩家属性变化，只读 / Player attribute changed, read only.
+            PlayerAttributeChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 属性注册编号 / Attribute registry ID.
+                attribute: i32,
+                /// 原基础值 / Previous base.
+                old_base: f64,
+                /// 当前基础值 / Current base.
+                base: f64,
+                /// 上次生效值 / Previous effective value.
+                previous: f64,
+                /// 当前生效值 / Current effective value.
+                current: f64,
+            });
+        number!(/// 生物生命值变化，只读 / Health changed on a mob.
+            ENTITY_HEALTH_CHANGE: u16 = 192);
+        record!(/// 生物生命值变化，只读 / Health changed on a mob, read only.
+            EntityHealthChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: f32,
+                /// 当前值 / Current value.
+                current: f32,
+            });
+        number!(/// 生物氧气值变化，只读 / Air supply changed on a mob.
+            ENTITY_AIR_CHANGE: u16 = 193);
+        record!(/// 生物氧气值变化，只读 / Air supply changed on a mob, read only.
+            EntityAirChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 生物冻结刻数变化，只读 / Frozen ticks changed on a mob.
+            ENTITY_FREEZE_CHANGE: u16 = 194);
+        record!(/// 生物冻结刻数变化，只读 / Frozen ticks changed on a mob, read only.
+            EntityFreezeChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 生物着火状态变化，只读 / Burning state changed on a mob.
+            ENTITY_BURNING_CHANGE: u16 = 195);
+        record!(/// 生物着火状态变化，只读 / Burning state changed on a mob, read only.
+            EntityBurningChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 生物着地状态变化，只读 / Grounded state changed on a mob.
+            ENTITY_GROUND_CHANGE: u16 = 196);
+        record!(/// 生物着地状态变化，只读 / Grounded state changed on a mob, read only.
+            EntityGroundChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 生物攻击姿态变化，只读 / Aggressive stance changed on a mob.
+            ENTITY_AGGRESSION_CHANGE: u16 = 197);
+        record!(/// 生物攻击姿态变化，只读 / Aggressive stance changed on a mob, read only.
+            EntityAggressionChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 生物幼年状态变化，只读 / Baby state changed on a mob.
+            ENTITY_BABY_CHANGE: u16 = 198);
+        record!(/// 生物幼年状态变化，只读 / Baby state changed on a mob, read only.
+            EntityBabyChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 生物入水状态变化，只读 / Water contact changed on a mob.
+            ENTITY_WATER_CHANGE: u16 = 199);
+        record!(/// 生物入水状态变化，只读 / Water contact changed on a mob, read only.
+            EntityWaterChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u8,
+                /// 当前值 / Current value.
+                current: u8,
+            });
+        number!(/// 生物身上箭矢数量变化，只读 / Embedded arrows changed on a mob.
+            ENTITY_ARROW_COUNT_CHANGE: u16 = 200);
+        record!(/// 生物身上箭矢数量变化，只读 / Embedded arrows changed on a mob, read only.
+            EntityArrowCountChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 生物身上蜂针数量变化，只读 / Embedded stingers changed on a mob.
+            ENTITY_STINGER_COUNT_CHANGE: u16 = 201);
+        record!(/// 生物身上蜂针数量变化，只读 / Embedded stingers changed on a mob, read only.
+            EntityStingerCountChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: i32,
+                /// 当前值 / Current value.
+                current: i32,
+            });
+        number!(/// 生物行为标志变化，只读 / Mob flags changed on a mob.
+            ENTITY_FLAGS_CHANGE: u16 = 202);
+        record!(/// 生物行为标志变化，只读 / Mob flags changed on a mob, read only.
+            EntityFlagsChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 上次值 / Previous value.
+                previous: u32,
+                /// 当前值 / Current value.
+                current: u32,
+            });
+        number!(/// 生物装备变化，只读 / Mob equipment changed.
+            ENTITY_EQUIPMENT_CHANGE: u16 = 203);
+        record!(/// 生物装备变化，只读 / Mob equipment changed, read only.
+            EntityEquipmentChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 槽号 / Equipment slot ID.
+                slot: i32,
+                /// 原物品 / Previous item.
+                previous: Item,
+                /// 当前物品 / Current item.
+                current: Item,
+            });
+        number!(/// 生物属性变化，只读 / Mob attribute changed.
+            ENTITY_ATTRIBUTE_CHANGE: u16 = 204);
+        record!(/// 生物属性变化，只读 / Mob attribute changed, read only.
+            EntityAttributeChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 变化主体 / Changed mob.
+                subject: EntitySubject,
+                /// 属性注册编号 / Attribute registry ID.
+                attribute: i32,
+                /// 原基础值 / Previous base.
+                old_base: f64,
+                /// 当前基础值 / Current base.
+                base: f64,
+                /// 上次生效值 / Previous effective value.
+                previous: f64,
+                /// 当前生效值 / Current effective value.
+                current: f64,
             });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);

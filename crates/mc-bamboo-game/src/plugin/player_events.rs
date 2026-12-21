@@ -110,12 +110,22 @@ pub(super) fn subject_event<E: Event>(
     dispatch_subject(local, now, player, event, None)
 }
 
-fn dispatch_subject<E: Event>(
+pub(super) fn dispatch_subject<E: Event>(
+    local: &IslandPlugins,
+    now: i64,
+    player: &Player,
+    event: E,
+    amount: Option<block_events::Amount<'_>>,
+) -> bool {
+    dispatch_player(local, now, player, event, amount, None)
+}
+fn dispatch_player<E: Event>(
     local: &IslandPlugins,
     now: i64,
     player: &Player,
     mut event: E,
     amount: Option<block_events::Amount<'_>>,
+    damage: Option<&mut combat::DamageEdit>,
 ) -> bool {
     let listed = amount.is_some();
     let mut call = Call {
@@ -123,6 +133,7 @@ fn dispatch_subject<E: Event>(
         access: Access::Subject(player, amount),
         now,
         chat: None,
+        damage,
         effects: Vec::new(),
     };
     unsafe {
@@ -219,22 +230,25 @@ pub(crate) fn hurt(
     parts: &mut crate::player_hurt::HurtParts<'_>,
     id: PlayerId,
     source: &mc_bamboo_blocks::entity::mob::DamageSource,
-    amount: f32,
+    amount: &mut f32,
 ) -> bool {
-    let Some(p) = parts.players.get(&id) else {
+    let Some((p, local)) = parts.players.get(&id).zip(parts.plugins.as_deref()) else {
         return false;
     };
-    subject_event(
-        parts.plugins,
+    let mut damage = combat::DamageEdit::new(source, *amount, true);
+    dispatch_player(
+        local,
         *parts.now,
         p,
         abi::PlayerHurt {
             header: header::<abi::PlayerHurt>(),
             player: handle(id),
-            damage_type: source.kind.registry_id().unwrap_or(0),
-            amount,
+            damage_type: damage.info.damage_type,
+            amount: *amount,
         },
-    )
+        None,
+        Some(&mut damage),
+    ) || damage.apply(amount)
 }
 
 #[cold]

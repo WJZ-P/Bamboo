@@ -15,6 +15,11 @@ fn resolve(kind: u8, key: &str) -> Result<i32, Status> {
             .iter()
             .position(|v| v.name == key)
             .map(|i| i as i32),
+        abi::REGISTRY_ATTRIBUTE => registries::attribute::by_name(key),
+        abi::REGISTRY_DAMAGE_TYPE if data::world_data::bound() => {
+            world_registries::id_of("minecraft:damage_type", key).map(|i| i as i32)
+        }
+        abi::REGISTRY_DAMAGE_TYPE => return Err(Status::UNAVAILABLE),
         abi::REGISTRY_BIOME if data::world_data::bound() => {
             world_registries::id_of(BIOMES, key).map(|i| i as i32)
         }
@@ -32,6 +37,11 @@ fn key(kind: u8, id: i32) -> Result<Cow<'static, str>, Status> {
         abi::REGISTRY_ENTITY_TYPE => registries::entity_type::name_of(id),
         abi::REGISTRY_EFFECT => registries::mob_effect::name_of(id),
         abi::REGISTRY_SOUND => data::SOUND_EVENTS.get(index).map(|v| v.name),
+        abi::REGISTRY_ATTRIBUTE => registries::attribute::name_of(id),
+        abi::REGISTRY_DAMAGE_TYPE if data::world_data::bound() => {
+            return world_registries::key("minecraft:damage_type", index).ok_or(Status::NOT_FOUND);
+        }
+        abi::REGISTRY_DAMAGE_TYPE => return Err(Status::UNAVAILABLE),
         abi::REGISTRY_BIOME if data::world_data::bound() => {
             return world_registries::key(BIOMES, index).ok_or(Status::NOT_FOUND);
         }
@@ -49,6 +59,8 @@ fn tagged(kind: u8, id: i32, tag: &str) -> Result<bool, Status> {
         abi::REGISTRY_ENTITY_TYPE => "minecraft:entity_type",
         abi::REGISTRY_EFFECT => "minecraft:mob_effect",
         abi::REGISTRY_SOUND => "minecraft:sound_event",
+        abi::REGISTRY_ATTRIBUTE => "minecraft:attribute",
+        abi::REGISTRY_DAMAGE_TYPE => "minecraft:damage_type",
         abi::REGISTRY_BIOME => BIOMES,
         _ => return Err(Status::INVALID),
     };
@@ -248,6 +260,8 @@ mod tests {
             (abi::REGISTRY_EFFECT, "minecraft:speed"),
             (abi::REGISTRY_SOUND, "minecraft:entity.zombie.ambient"),
             (abi::REGISTRY_BIOME, "minecraft:plains"),
+            (abi::REGISTRY_ATTRIBUTE, "minecraft:max_health"),
+            (abi::REGISTRY_DAMAGE_TYPE, "minecraft:fall"),
         ] {
             let id = resolve(kind, name).unwrap();
             assert_eq!(key(kind, id).unwrap(), name);

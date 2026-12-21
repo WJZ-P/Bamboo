@@ -213,7 +213,8 @@ Native and WASM plugins can run together. Native plugins load directly and suit 
 | Developer tools | [Rust SDK](crates/bamboo-plugin), [template](tools/plugin-template), [test kit](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk), [C example](plugins/wasm-host/examples/c), [WIT contract](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | Shipping | One dynamic library per platform | One `.wasm` everywhere |
 | Isolation | Same process as the server | Sandbox: no process memory, files or network; 5 ms CPU budget per callback, a timeout or trap disables only that guest |
-| Events | 181 | 178. Pre-login, server list queries and plugin messages use the native API. |
+| Host functions | 158, including attribute modifiers, damage editing and equipment drop chances | 66 plus a command suggestion helper |
+| Events | 205 | 178. Pre-login, server list queries, plugin messages and 24 end-of-tick state notifications are native only. |
 
 With a plugin tracking damage and deaths, updating the herd took 1.62 ms per tick after optimization, down from 7.18 ms. Without a plugin it took 1.61 ms:
 

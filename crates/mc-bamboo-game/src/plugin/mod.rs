@@ -25,6 +25,7 @@ use std::{
 pub(crate) type Names = Arc<RwLock<Arc<BTreeMap<PlayerId, String>>>>;
 
 pub(crate) struct Session {
+    pub modifiers_used: std::sync::atomic::AtomicBool,
     pub hooks: HookTable,
     pub commands: Option<Commands>,
     pub names: Option<Names>,
@@ -53,6 +54,9 @@ impl Ownership {
     }
 }
 mod block_events;
+mod changes;
+pub(crate) use changes::observe;
+pub(crate) mod combat;
 mod entity_events;
 mod persistent;
 pub(crate) use entity_events::{
@@ -68,12 +72,16 @@ pub(crate) struct IslandPlugins {
     pub chunk_events: Vec<world_events::ChunkNotice>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
+    changes: Option<Box<changes::Changes>>,
+    cleaned: Vec<usize>,
     /// 当前慢回调统计窗已经过的刻数。 / Ticks into the current slow callback window.
     window: u32,
 }
 impl IslandPlugins {
     pub fn new(session: Arc<Session>) -> Box<Self> {
         Box::new(Self {
+            changes: changes::Changes::new(&session.hooks),
+            cleaned: Vec::new(),
             bridge: Arc::new(EntityBridge::new(session.clone())),
             session,
             lease: None,
@@ -167,6 +175,7 @@ pub(crate) struct Call<'a, 'w> {
     access: Access<'a, 'w>,
     now: i64,
     chat: Option<&'a mut chat_format::Changes>,
+    damage: Option<&'a mut combat::DamageEdit>,
     pub effects: Vec<GlobalEffect>,
 }
 impl Call<'_, '_> {
@@ -176,6 +185,7 @@ impl Call<'_, '_> {
             access: Access::Global(snapshot),
             now,
             chat: None,
+            damage: None,
             effects: Vec::new(),
         }
     }
@@ -240,6 +250,7 @@ pub(crate) fn with_world(
         now: world.global.time.0,
         access: Access::World(world),
         chat: None,
+        damage: None,
         effects: Vec::new(),
     };
     work(&mut ctx);
@@ -288,6 +299,7 @@ fn scoped_with_chat<R>(
         now: region.global.time.0,
         access: Access::Island(region),
         chat,
+        damage: None,
         effects: Vec::new(),
     };
     let result = f(&session, &mut call, lease.as_deref());
@@ -475,6 +487,7 @@ impl BlockUseDispatch<'_> {
             access: Access::Placing(world, self.dim, &names),
             now: self.now,
             chat: None,
+            damage: None,
             effects: Vec::new(),
         };
         unsafe {

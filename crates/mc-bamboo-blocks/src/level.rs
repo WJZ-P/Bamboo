@@ -3988,6 +3988,8 @@ impl BedProblem {
 /// State carried from hit acceptance through blocking and damage settlement.
 #[derive(Debug, Clone, Copy)]
 pub struct AcceptedHit {
+    /// 插件调整后、难度缩放前的伤害。 / Damage after plugins, before difficulty scaling.
+    pub raw: f32,
     /// 难度缩放后的伤害。 / Difficulty-scaled damage.
     pub dealt: f32,
     /// 火矢命中前的着火刻数，伤害被拒绝时还原。 / Fire timer to restore if the arrow fails.

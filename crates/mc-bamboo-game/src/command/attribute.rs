@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 
+use mc_bamboo_blocks::entity::KindPublic;
 use mc_bamboo_blocks::entity::mob::{
     Mob,
     attributes::{Attribute, Attributes, Modifier, Operation},
@@ -64,31 +65,29 @@ fn display(region: &Region, target: Target) -> Component {
 /// 目标的属性表；不是活体（玩家或生物）时是 `None`。
 ///
 /// The target's attribute table; `None` when it is not living (a player or a mob).
-fn attributes_of(region: &Region, target: Target) -> Option<Attributes> {
+pub(crate) fn attributes_of(region: &Region, target: Target) -> Option<Attributes> {
     match target {
         Target::Player(id) => region
             .players
             .get(&id)
             .map(|player| player.attributes.clone()),
-        Target::World(uid) => region
-            .entities
-            .get(uid)
-            .and_then(|entity| entity.kind.mob().map(|mob| mob.attributes.clone())),
+        Target::World(uid) => match &region.entities.public_at(uid)?.kind {
+            KindPublic::Mob(mob) => Some(mob.attributes.clone()),
+            _ => None,
+        },
     }
 }
 
 /// 这种实体的 `AttributeSupplier`（基础值的缺省值）。
 ///
 /// This entity type's `AttributeSupplier` (the default bases).
-fn supplier_of(region: &Region, target: Target) -> Option<Attributes> {
+pub(crate) fn supplier_of(region: &Region, target: Target) -> Option<Attributes> {
     match target {
         Target::Player(_) => Some(Attributes::player()),
-        Target::World(uid) => region.entities.get(uid).and_then(|entity| {
-            entity
-                .kind
-                .mob()
-                .map(|mob| Mob::default_attributes(mob.mob_type))
-        }),
+        Target::World(uid) => match &region.entities.public_at(uid)?.kind {
+            KindPublic::Mob(mob) => Some(Mob::default_attributes(mob.mob_type)),
+            _ => None,
+        },
     }
 }
 
@@ -97,7 +96,7 @@ fn supplier_of(region: &Region, target: Target) -> Option<Attributes> {
 ///
 /// Write a changed attribute table back to the target. A player also clamps health and
 /// absorption like official `refreshDirtyAttributes` (mobs clamp on their own tick).
-fn store(region: &mut Region, target: Target, attribute: i32, attributes: Attributes) {
+pub(crate) fn store(region: &mut Region, target: Target, attribute: i32, attributes: Attributes) {
     match target {
         Target::Player(id) => {
             if let Some(player) = region.players.get_mut(&id) {

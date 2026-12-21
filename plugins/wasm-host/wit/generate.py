@@ -88,6 +88,9 @@ def parse():
     for constant, number in sorted(numbers.items(), key=lambda item: item[1]):
         name = camel(constant)
         fields = records.get(name)
+        # Do not add required exports to the frozen 1.3.0 component world.
+        if number > numbers["PLAYER_FLOWER_POT_MANIPULATE"]:
+            continue
         if not fields or fields[0][0] != "header" or constant in EXCLUDED:
             continue
         events.append((number, constant, name, fields[1:]))

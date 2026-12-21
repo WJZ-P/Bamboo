@@ -80,7 +80,7 @@ pub struct Attribute {
 ///
 /// The ranges of all 40 registry attributes, read from `RangedAttribute`. An
 /// unknown id is left unclamped; it can only come from a bad save and never panics.
-fn range(id: i32) -> (f64, f64) {
+pub fn range(id: i32) -> (f64, f64) {
     match id {
         attribute::AIR_DRAG_MODIFIER
         | attribute::FRICTION_MODIFIER

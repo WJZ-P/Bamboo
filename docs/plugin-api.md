@@ -7,7 +7,7 @@
 每个散装插件放在插件目录下的 `<id>/` 里，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
 从模板开始编写、测试、打包和安装插件，请参见[插件作者入门教程](plugin-guide.md)。
 
-[1.3 开发版接口与示例](plugin-api-1.3.md)覆盖区域查询、完整方块状态、可取消任务和原子交易。[提案](plugin-api-1.3-proposal.md)另列尚未实现的能力。
+[1.3 开发版接口与示例](plugin-api-1.3.md)覆盖区域查询、完整方块状态、可取消任务、原子交易和[属性与战斗](plugin-api-1.3.md#属性与战斗)。[提案](plugin-api-1.3-proposal.md)另列尚未实现的能力。
 
 ## 变更说明
 
@@ -800,6 +800,28 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（红石电流强度变化）这里不提供。两者都在最热的串行路径上：一次活塞推动或红石线变化会触发成百上千次邻格更新，红石线还有自己的快速路径和红石缓存。即使没人监听时只多一次位测试，有人监听时也要对每次更新构造载荷、进出插件，而且该岛必须关掉红石缓存和红石线的批量传播，玩家建的红石机器会明显变慢。需要这类控制的插件可以在 52 `PistonMove`、61 `EntityChangeBlock`、76 `NotePlay` 等结果事件上拦，或者在 `run_at` 任务里按格检查。
 
+### 状态变化通知
+
+以下 24 个事件是原生只读通知。在岛的玩家更新阶段末尾，宿主比较相邻两次采样。首次看到、换岛或句柄对应的 UUID 变化时建立基线。对象离开时丢弃基线。同一刻多次写只报告最终差异，改回原值不报告。对象在采样前离开时没有末次变化通知。拦截命中请用 `PlayerHurt` 或 `EntityHurt`，死亡判定请用对应的死亡事件。
+
+```rust
+registrar.event(abi::PLAYER_HEALTH_CHANGE, abi::NORMAL, false, 0)?;
+registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
+```
+
+| 编号 | 事件名 | 数据 |
+|---|---|---|
+| 181–185 | `PlayerHealthChange`、`PlayerAbsorptionChange`、`PlayerAirChange`、`PlayerFreezeChange`、`PlayerBurningChange` | 生命值、吸收值、氧气、冻结刻数、是否燃烧 |
+| 186–189 | `PlayerLevelChange`、`PlayerSaturationChange`、`PlayerExhaustionChange`、`PlayerGroundChange` | 经验等级、饱和度、饥饿消耗度、是否着地 |
+| 190–191 | `PlayerHandChange`、`PlayerAttributeChange` | 主副手物品、基础属性和生效值 |
+| 192–196 | `EntityHealthChange`、`EntityAirChange`、`EntityFreezeChange`、`EntityBurningChange`、`EntityGroundChange` | 生物生命值、氧气、冻结刻数、是否燃烧、是否着地 |
+| 197–202 | `EntityAggressionChange`、`EntityBabyChange`、`EntityWaterChange`、`EntityArrowCountChange`、`EntityStingerCountChange`、`EntityFlagsChange` | 攻击姿态、幼年状态、接触水、体表箭矢数、蜂针数、行为位掩码 |
+| 203–204 | `EntityEquipmentChange`、`EntityAttributeChange` | 生物装备、基础属性和生效值 |
+
+玩家记录带 `player`，生物记录带 `subject`。`previous` 和 `current` 表示上次与本次采样，布尔字段用 0 或 1。物品事件按变化的 `slot` 各发一条，只比较种类和数量，单独改变耐久、附魔或名称不会触发。属性事件按变化的 `attribute` 各发一条，额外提供 `old_base` 和 `base`。只改变修饰符列表且基础值、生效值均不变时不会触发。
+
+这些回调只借用主体视图，不能取消。需要改动时通过 `run_on_player` 或 `run_on_entity` 调度并重新确认状态。未订阅生物变化时不会为这些通知额外遍历生物。仅订阅玩家变化无需采集生物信息。字段类型和监听代码见[事件速查](https://wjz-p.github.io/Bamboo/plugins.html)。
+
 ### 玩家状态事件
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
@@ -840,7 +862,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 `PlayerTeleport` 和 `ChangeDimension` 分别携带出发及目的维度和坐标。在实际处理传送的线程上借主体玩家触发。跨维度先发传送事件，放行后再发换维度事件。两者都可取消，玩家保留原位置。位置校正包和重生定位有各自的流程。
 
-`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前只读通知。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
+`PlayerHurt` 在玩家岛受伤判定时提供伤害类型和原始量，原生插件可[读取来源和调整本次伤害](plugin-api-1.3.md#属性与战斗)，取消走现有拒绝路径。`PlayerDeath` 在确认死亡、发出死亡消息前只读通知。两个回调都只借到受伤链路中的玩家资料，可通过 `run_on_player` 安排需要完整玩家岛的操作。并行实体近战已经排出的附带效果（如中毒、额外击退）目前可能在伤害被取消后仍然生效。并行近战拒绝路径的修复正在进行。
 
 监听器按优先级、插件装载序、插件内登记序执行。普通登记使用 `Registrar::event`。参数 `ignore_cancelled = true` 时跳过已经取消的事件。最后的 `Registrar::monitor` 在 SDK 层只收到只读事件。宿主给每个监听器一份独立的事件记录。只有可取消事件才采纳成功返回的普通监听器写回的取消位。另有三组[可编辑数据](#可编辑的事件数据)通过宿主入口提交。嵌套最多八层。
 
@@ -1153,7 +1175,7 @@ plugins/wasm_host/
 
 契约是 WIT 包 `bamboo:plugin@1.3.0` 的 `plugin` 世界，文件在 [`plugins/wasm-host/wit/1.3.0/plugin.wit`](../plugins/wasm-host/wit/1.3.0/plugin.wit)。它由 `wit/generate.py` 从 C ABI 1.3 的契约生成：导入函数和 `HostTable` 里同名入口的参数顺序一致，失败时返回 `Status` 的数值；每种事件有自己的记录和导出函数 `on-<事件>(event, flags, user) -> s32`，事件编号只用于 `listen` 登记。1.2.0 目录保留旧版契约。1.3 的任务调用用 user 标识替代原生回调指针，物品交易的冲突槽和快照的缺失格用 option 表示。
 
-组件不含登录前、服务器列表和 Play 插件消息三种事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、普通和可取消任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
+组件不含登录前、服务器列表、Play 插件消息和 181–204 的 24 种状态变化事件，也不含异步任务、权限提供者、计分板、Boss 栏、Tab 列表和网络接口；组件里没有对应的导入。178 种事件、原文和树形命令、普通和可取消任务、传送回执、加载票、岛内值、完整物品、持久数据和三组事件编辑都可用。
 
 ### 清单和生命周期
 

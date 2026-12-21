@@ -57,6 +57,8 @@ export function pluginFiles(api, catalog, template, guest) {
 - [只读箱子、原版对话框与按钮配置](${raw}plugins/bamboo-menus/README.md)
 - [普通僵尸改换目标和独立插件否决](${raw}crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)
 - [生物 AI、装备与选敌示例](${raw}crates/bamboo-plugin-test/tests/mob_hooks.rs)
+- [双插件属性、装备和受伤结算](${raw}crates/bamboo-plugin-test/tests/combat.rs)
+- [数值范围与调用条件](${raw}docs/plugin-api-1.3.md)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
 - [WIT](${raw}plugins/wasm-host/wit/${abi}.0/plugin.wit)`;
@@ -131,6 +133,25 @@ ${template.trim()}
     }
 
 重复设置不触发 TargetChange。清除也允许否决，REFUSED 保留原目标。不要在事件 45 里直接调用这三个接口，该回调只有主体快照。跨岛返回 NOT_OWNED，目标不存在或死亡返回 NOT_FOUND。WASM 1.3.0 可监听和否决选敌，不能主动读写目标。
+
+## Native Rust — 属性与伤害
+
+持有目标岛的回调中，给生物加 12 点生命上限并设置头盔基础掉率。临时加成以插件和键区分，重复调用更新原加成。
+
+    let target = abi::DataTarget::entity(entity);
+    let id = api.registry_id(abi::REGISTRY_ATTRIBUTE, "minecraft:max_health")?;
+    let bonus = abi::AttributeModifier { amount: 12.0, operation: abi::MODIFIER_ADD };
+    api.set_attribute_modifier(target, id, "elite", bonus)?;
+    api.set_equipment_drop_chance(entity, abi::EQUIP_HEAD, 0.25)?;
+
+在 PLAYER_HURT 或 ENTITY_HURT 普通监听器中对可编辑伤害减半。event_damage 包含前序监听器提交的改动，事件里的 amount 保留原始量。
+
+    let source = api.damage_source()?;
+    if source.editable != 0 {
+        api.set_event_damage(api.event_damage()? * 0.5)?;
+    }
+
+181–204 是原生只读通知，只报告相邻两次刻末采样的差异。首次观察建立基线。装备和手持物只比较种类、数量。用 run_on_entity 或 run_on_player 调度写操作。运行 cargo test --locked -p bamboo-plugin-test --test combat 验证示例。
 
 ## WASM Rust
 

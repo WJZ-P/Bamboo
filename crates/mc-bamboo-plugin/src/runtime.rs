@@ -137,6 +137,166 @@ pub trait Context {
     ) -> Result<abi::EntityHit, Status> {
         Err(Status::UNAVAILABLE)
     }
+    /// 读取基础值和生效值 / Read base, effective value, default, bounds and modifier count.
+    fn attribute(&mut self, _: abi::DataTarget, _: i32) -> Result<abi::AttributeInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置基础值 / Set the persistent base value.
+    fn set_attribute_base(&mut self, _: abi::DataTarget, _: i32, _: f64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 还原基础值 / Restore the default base without removing modifiers.
+    fn reset_attribute_base(&mut self, _: abi::DataTarget, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取自己的临时修饰符 / Read a temporary modifier owned by this plugin.
+    fn attribute_modifier(
+        &mut self,
+        _: usize,
+        _: abi::DataTarget,
+        _: i32,
+        _: &str,
+    ) -> Result<abi::AttributeModifier, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 添加或替换自己的临时修饰符 / Upsert an owned transient modifier.
+    fn set_attribute_modifier(
+        &mut self,
+        _: usize,
+        _: abi::DataTarget,
+        _: i32,
+        _: &str,
+        _: abi::AttributeModifier,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 移除自己的临时修饰符 / Remove one owned transient modifier.
+    fn remove_attribute_modifier(
+        &mut self,
+        _: usize,
+        _: abi::DataTarget,
+        _: i32,
+        _: &str,
+    ) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 清除自己在一项属性上的加成 / Clear owned modifiers on one attribute and return the count.
+    fn clear_attribute_modifiers(
+        &mut self,
+        _: usize,
+        _: abi::DataTarget,
+        _: i32,
+    ) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询生物装备槽掉率 / Read a mob equipment drop chance.
+    fn equipment_drop_chance(&mut self, _: Handle, _: i32) -> Result<f32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置生物装备槽掉率 / Set a mob equipment drop chance.
+    fn set_equipment_drop_chance(&mut self, _: Handle, _: i32, _: f32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 重置生物装备槽掉率 / Reset the slot to the vanilla default.
+    fn reset_equipment_drop_chance(&mut self, _: Handle, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取生物行为标志 / Read the mob behavior bit mask.
+    fn mob_flags(&mut self, _: Handle) -> Result<u32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 切换一项生物行为 / Set one mob behavior flag.
+    fn set_mob_flag(&mut self, _: Handle, _: u32, _: bool) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取氧气值 / Read air supply.
+    fn air_supply(&mut self, _: abi::DataTarget) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置氧气值 / Set air supply.
+    fn set_air_supply(&mut self, _: abi::DataTarget, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取冻结刻数 / Read frozen ticks.
+    fn freeze_ticks(&mut self, _: abi::DataTarget) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置冻结刻数 / Set frozen ticks.
+    fn set_freeze_ticks(&mut self, _: abi::DataTarget, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取剩余燃烧刻数 / Read fire ticks.
+    fn fire_ticks(&mut self, _: abi::DataTarget) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置剩余燃烧刻数 / Set fire ticks.
+    fn set_fire_ticks(&mut self, _: abi::DataTarget, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取伤害冷却 / Read damage cooldown.
+    fn damage_cooldown(&mut self, _: abi::DataTarget) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置伤害冷却 / Set damage cooldown.
+    fn set_damage_cooldown(&mut self, _: abi::DataTarget, _: i32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取吸收生命值 / Read absorption.
+    fn absorption(&mut self, _: abi::DataTarget) -> Result<f32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置吸收生命值 / Set absorption.
+    fn set_absorption(&mut self, _: abi::DataTarget, _: f32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取累计摔落距离 / Read fall distance.
+    fn fall_distance(&mut self, _: abi::DataTarget) -> Result<f64, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置累计摔落距离 / Set fall distance.
+    fn set_fall_distance(&mut self, _: abi::DataTarget, _: f64) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询是否着地 / Check whether the target is grounded.
+    fn is_grounded(&mut self, _: abi::DataTarget) -> Result<bool, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取受伤动画剩余刻数 / Read remaining hurt animation ticks.
+    fn hurt_ticks(&mut self, _: abi::DataTarget) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取上次伤害比较值 / Read the last damage used by the cooldown check.
+    fn last_damage(&mut self, _: abi::DataTarget) -> Result<f32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取眼睛位置 / Read eye coordinates.
+    fn eye_location(&mut self, _: abi::DataTarget) -> Result<abi::Location, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取世界坐标碰撞箱 / Read world-space bounds.
+    fn entity_bounds(&mut self, _: abi::DataTarget) -> Result<abi::EntityBounds, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询饥饿消耗度 / Read player food exhaustion.
+    fn player_exhaustion(&mut self, _: Handle) -> Result<f32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 设置饥饿消耗度 / Set player food exhaustion.
+    fn set_player_exhaustion(&mut self, _: Handle, _: f32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 读取当前伤害 / Read current damage before mitigation.
+    fn event_damage(&mut self) -> Result<f32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 修改当前伤害 / Stage damage before mitigation.
+    fn set_event_damage(&mut self, _: f32) -> Result<(), Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 查询此次伤害的来源 / Read the current damage source.
+    fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
+        Err(Status::UNAVAILABLE)
+    }
     /// 解析完整方块状态。 / Parse block state properties.
     fn parse_state(&self, _: &str) -> Result<Handle, Status> {
         Err(Status::UNAVAILABLE)
@@ -246,6 +406,7 @@ pub trait Context {
     }
     /// 在当前监听器返回后提交或撤销格列表和数值修改。 / Commit or discard list and amount edits.
     fn finish_block_listener(&mut self, _: bool) {}
+    fn finish_damage_listener(&mut self, _: bool) {}
 
     /// 发送给持有的玩家 / Send to an owned player.
     fn send_payload(&mut self, _: Handle, _: &str, _: &[u8]) -> Result<(), Status> {
@@ -564,6 +725,7 @@ pub trait Context {
 }
 impl Context for () {}
 
+pub(super) mod combat;
 pub(super) mod items;
 pub(super) mod queries;
 pub(super) mod timers;
@@ -851,6 +1013,30 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerReadyArrow",
     "PlayerVelocity",
     "PlayerFlowerPotManipulate",
+    "PlayerHealthChange",
+    "PlayerAbsorptionChange",
+    "PlayerAirChange",
+    "PlayerFreezeChange",
+    "PlayerBurningChange",
+    "PlayerLevelChange",
+    "PlayerSaturationChange",
+    "PlayerExhaustionChange",
+    "PlayerGroundChange",
+    "PlayerHandChange",
+    "PlayerAttributeChange",
+    "EntityHealthChange",
+    "EntityAirChange",
+    "EntityFreezeChange",
+    "EntityBurningChange",
+    "EntityGroundChange",
+    "EntityAggressionChange",
+    "EntityBabyChange",
+    "EntityWaterChange",
+    "EntityArrowCountChange",
+    "EntityStingerCountChange",
+    "EntityFlagsChange",
+    "EntityEquipmentChange",
+    "EntityAttributeChange",
     "command",
     "suggestion",
     "task",
@@ -1083,6 +1269,9 @@ impl HookTable {
             let accept = status == Status::OK && listener.priority != abi::MONITOR;
             if accept && event.can_cancel() {
                 flags = copy.header().flags & abi::CANCELLED;
+            }
+            if matches!(kind, abi::PLAYER_HURT | abi::ENTITY_HURT) {
+                ctx.finish_damage_listener(accept);
             }
             finish(ctx, accept, &mut flags);
         }
@@ -1451,7 +1640,31 @@ EntitySpellCast:ENTITY_SPELL_CAST,
 PlayerChangedMainHand:PLAYER_CHANGED_MAIN_HAND,
 PlayerReadyArrow:PLAYER_READY_ARROW,
 PlayerVelocity:PLAYER_VELOCITY,
-PlayerFlowerPotManipulate:PLAYER_FLOWER_POT_MANIPULATE);
+PlayerFlowerPotManipulate:PLAYER_FLOWER_POT_MANIPULATE,
+PlayerHealthChange:PLAYER_HEALTH_CHANGE,
+PlayerAbsorptionChange:PLAYER_ABSORPTION_CHANGE,
+PlayerAirChange:PLAYER_AIR_CHANGE,
+PlayerFreezeChange:PLAYER_FREEZE_CHANGE,
+PlayerBurningChange:PLAYER_BURNING_CHANGE,
+PlayerLevelChange:PLAYER_LEVEL_CHANGE,
+PlayerSaturationChange:PLAYER_SATURATION_CHANGE,
+PlayerExhaustionChange:PLAYER_EXHAUSTION_CHANGE,
+PlayerGroundChange:PLAYER_GROUND_CHANGE,
+PlayerHandChange:PLAYER_HAND_CHANGE,
+PlayerAttributeChange:PLAYER_ATTRIBUTE_CHANGE,
+EntityHealthChange:ENTITY_HEALTH_CHANGE,
+EntityAirChange:ENTITY_AIR_CHANGE,
+EntityFreezeChange:ENTITY_FREEZE_CHANGE,
+EntityBurningChange:ENTITY_BURNING_CHANGE,
+EntityGroundChange:ENTITY_GROUND_CHANGE,
+EntityAggressionChange:ENTITY_AGGRESSION_CHANGE,
+EntityBabyChange:ENTITY_BABY_CHANGE,
+EntityWaterChange:ENTITY_WATER_CHANGE,
+EntityArrowCountChange:ENTITY_ARROW_COUNT_CHANGE,
+EntityStingerCountChange:ENTITY_STINGER_COUNT_CHANGE,
+EntityFlagsChange:ENTITY_FLAGS_CHANGE,
+EntityEquipmentChange:ENTITY_EQUIPMENT_CHANGE,
+EntityAttributeChange:ENTITY_ATTRIBUTE_CHANGE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

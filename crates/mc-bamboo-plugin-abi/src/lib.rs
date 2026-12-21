@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLAYER_FLOWER_POT_MANIPULATE as usize + 1;
+pub const EVENT_COUNT: usize = ENTITY_ATTRIBUTE_CHANGE as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -166,6 +166,30 @@ pub const fn cancellable(kind: u16) -> bool {
                 | PLAYER_ARMOR_CHANGE
                 | PLAYER_CHANGED_MAIN_HAND
                 | PLAYER_STOP_USING_ITEM
+                | PLAYER_HEALTH_CHANGE
+                | PLAYER_ABSORPTION_CHANGE
+                | PLAYER_AIR_CHANGE
+                | PLAYER_FREEZE_CHANGE
+                | PLAYER_BURNING_CHANGE
+                | PLAYER_LEVEL_CHANGE
+                | PLAYER_SATURATION_CHANGE
+                | PLAYER_EXHAUSTION_CHANGE
+                | PLAYER_GROUND_CHANGE
+                | PLAYER_HAND_CHANGE
+                | PLAYER_ATTRIBUTE_CHANGE
+                | ENTITY_HEALTH_CHANGE
+                | ENTITY_AIR_CHANGE
+                | ENTITY_FREEZE_CHANGE
+                | ENTITY_BURNING_CHANGE
+                | ENTITY_GROUND_CHANGE
+                | ENTITY_AGGRESSION_CHANGE
+                | ENTITY_BABY_CHANGE
+                | ENTITY_WATER_CHANGE
+                | ENTITY_ARROW_COUNT_CHANGE
+                | ENTITY_STINGER_COUNT_CHANGE
+                | ENTITY_FLAGS_CHANGE
+                | ENTITY_EQUIPMENT_CHANGE
+                | ENTITY_ATTRIBUTE_CHANGE
         )
 }
 

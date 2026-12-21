@@ -9030,6 +9030,7 @@ mod tests {
                 bed: BlockPos::new(0, 64, 0),
                 yaw: 0.0,
                 accepted: AcceptedHit {
+                    raw: 3.0,
                     dealt: 3.0,
                     previous_fire: None,
                 },

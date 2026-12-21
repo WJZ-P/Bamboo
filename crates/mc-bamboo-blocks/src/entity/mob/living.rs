@@ -4657,14 +4657,18 @@ pub(crate) fn hurt_server_with_actor(
     actor: Option<(&Entity, &Mob)>,
 ) -> bool {
     use crate::entity::hooks::{self, EntityEvent, Subject};
-    if hooks::active(hooks::HURT)
-        && hooks::detached(
+    let amount = if hooks::active(hooks::HURT) {
+        let edited = std::cell::Cell::new(amount);
+        if hooks::detached(
             Subject::of(me, mob.mob_type.entity_type()),
-            EntityEvent::Hurt(&source, amount),
-        )
-    {
-        return false;
-    }
+            EntityEvent::LivingHurt(&source, &edited),
+        ) {
+            return false;
+        }
+        edited.get()
+    } else {
+        amount
+    };
     // `EnderDragon.hurtServer` = `hurt(level, body, source, damage)`。
     if mob.mob_type == super::MobType::EnderDragon {
         return super::ender_dragon::hurt(me, mob, ctx, super::ender_dragon::BODY, source, amount);

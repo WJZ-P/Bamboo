@@ -217,7 +217,8 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 | 开发工具 | [Rust SDK](crates/bamboo-plugin)、[模板](tools/plugin-template)、[测试工具](crates/bamboo-plugin-test) | [Rust SDK](plugins/wasm-host/sdk)、[C 示例](plugins/wasm-host/examples/c)、[WIT 定义](plugins/wasm-host/wit/1.3.0/plugin.wit) |
 | 分发 | 每个平台一份动态库 | 一份 `.wasm` 到处用 |
 | 隔离 | 和服务端同一进程 | 沙箱：碰不到进程内存、文件和网络；回调 5 ms CPU 预算，超时或 trap 只停用这一个 |
-| 事件 | 181 种 | 178 种。登录前、服务器列表查询和插件消息使用原生接口 |
+| 宿主接口 | 158 个，含属性修饰符、伤害编辑和装备掉率 | 66 个，另有命令补全辅助函数 |
+| 事件 | 205 种 | 178 种。登录前、服务器列表查询、插件消息和 24 种刻末状态通知仅原生可用 |
 
 在牛群测试中，插件监听受伤和死亡时，每刻更新牛群的耗时从 7.18 毫秒降到 1.62 毫秒，和不装插件时的 1.61 毫秒接近：
 

@@ -112,6 +112,8 @@ pub enum EntityEvent<'a> {
     Remove(RemoveReason),
     /// 结算伤害之前 / Before settling damage.
     Hurt(&'a DamageSource, f32),
+    /// 生物结算前可调伤害。 / Editable damage before living hit resolution.
+    LivingHurt(&'a DamageSource, &'a std::cell::Cell<f32>),
     /// 驯服成功前 / Before assigning ownership.
     Tame(Option<EntityUid>, [u8; 16]),
     /// 准备好的幼体入表前 / Before admitting offspring.
@@ -767,7 +769,7 @@ pub(crate) mod testing {
             let name = match event {
                 EntityEvent::Spawn(_) => "spawn",
                 EntityEvent::Remove(_) => "remove",
-                EntityEvent::Hurt(..) => "hurt",
+                EntityEvent::Hurt(..) | EntityEvent::LivingHurt(..) => "hurt",
                 EntityEvent::Tame(..) => "tame",
                 EntityEvent::Breed(_) => "breed",
                 EntityEvent::ProjectileHit(..) => "projectile_hit",

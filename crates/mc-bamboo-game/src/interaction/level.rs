@@ -1988,7 +1988,7 @@ impl Level for RegionLevel<'_> {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         source: mc_bamboo_blocks::entity::mob::DamageSource,
-        amount: f32,
+        _amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
         accepted: mc_bamboo_blocks::level::AcceptedHit,
         spot: Option<mc_bamboo_blocks::respawn::RespawnSpot>,
@@ -1996,7 +1996,7 @@ impl Level for RegionLevel<'_> {
         let id = PlayerId(target);
         self.dismount_after_hit(id, spot);
         self.with_hurt_parts(attacker, true, |parts| {
-            crate::player_hurt::settle_mob_hit(parts, id, source, amount, accepted)
+            crate::player_hurt::settle_mob_hit(parts, id, source, accepted)
         })
         .unwrap_or_default()
     }

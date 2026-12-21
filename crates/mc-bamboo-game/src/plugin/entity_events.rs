@@ -144,11 +144,56 @@ impl EntityBridge {
             },
         )
     }
-    fn dispatch<E: Event>(
+    pub(super) fn dispatch<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        subject: abi::EntitySubject,
+        event: E,
+    ) -> bool {
+        self.dispatch_with_damage(owner, subject, event, None)
+    }
+    fn hurt(
+        &self,
+        owner: &EntityBridge,
+        subject: abi::EntitySubject,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        mut amount: f32,
+        reply: Option<&std::cell::Cell<f32>>,
+    ) -> bool {
+        let mut edit = combat::DamageEdit::new(source, amount, reply.is_some());
+        let info = edit.info;
+        let veto = self.dispatch_with_damage(
+            owner,
+            subject,
+            abi::EntityHurt {
+                header: header::<abi::EntityHurt>(),
+                player: if source.attacker_is_player {
+                    info.attacker
+                } else {
+                    0
+                },
+                subject,
+                attacker: info.attacker,
+                attacker_uuid: info.attacker_uuid,
+                amount,
+                damage_type: info.damage_type,
+            },
+            Some(&mut edit),
+        );
+        if veto || edit.apply(&mut amount) {
+            return true;
+        }
+        if let Some(reply) = reply {
+            reply.set(amount)
+        }
+        false
+    }
+    fn dispatch_with_damage<E: Event>(
         &self,
         owner: &EntityBridge,
         subject: abi::EntitySubject,
         mut e: E,
+        damage: Option<&mut combat::DamageEdit>,
     ) -> bool {
         let lease = owner.lease();
         let mut ctx = Call {
@@ -156,6 +201,7 @@ impl EntityBridge {
             access: Access::Entity(subject),
             now: owner.now.load(Ordering::Relaxed),
             chat: None,
+            damage,
             effects: Vec::new(),
         };
         unsafe {
@@ -351,7 +397,7 @@ pub(super) fn mob_effect(
         icon: e.show_icon.into(),
     }
 }
-fn attacker_uuid(id: Option<[u8; 16]>) -> abi::Uuid {
+pub(super) fn attacker_uuid(id: Option<[u8; 16]>) -> abi::Uuid {
     let (high, low) = uuid::Uuid::from_bytes(id.unwrap_or_default()).as_u64_pair();
     abi::Uuid { high, low }
 }
@@ -484,21 +530,9 @@ impl BlockHooks for Bound {
                     },
                 },
             ),
-            EntityEvent::Hurt(s, amount) => {
-                let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
-                hooks.dispatch(
-                    owner,
-                    subject,
-                    abi::EntityHurt {
-                        header: header::<abi::EntityHurt>(),
-                        player: if s.attacker_is_player { attacker } else { 0 },
-                        subject,
-                        attacker,
-                        attacker_uuid: attacker_uuid(s.attacker_uuid),
-                        amount,
-                        damage_type: s.kind.registry_id().unwrap_or(0),
-                    },
-                )
+            EntityEvent::Hurt(s, amount) => hooks.hurt(owner, subject, s, amount, None),
+            EntityEvent::LivingHurt(s, amount) => {
+                hooks.hurt(owner, subject, s, amount.get(), Some(amount))
             }
             EntityEvent::ExplosionPrime(power, fire) => hooks.dispatch(
                 owner,
@@ -991,6 +1025,7 @@ mod label_tests {
     #[test]
     fn bridge_first_lease_read_and_replacement_do_not_allocate() {
         let bridge = EntityBridge::new(Arc::new(Session {
+            modifiers_used: Default::default(),
             hooks: mc_bamboo_plugin::noop(),
             commands: None,
             names: None,
