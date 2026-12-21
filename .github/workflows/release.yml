@@ -9,13 +9,19 @@ permissions:
   contents: read
 
 jobs:
+  # A replacement tag points at a candidate already built via workflow_dispatch.
+  # Only first-time tag pushes should build a new draft.
   windows:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     uses: ./.github/workflows/windows.yml
   linux:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     uses: ./.github/workflows/linux.yml
   plugins:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     uses: ./.github/workflows/native-plugins.yml
   sdk:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
     uses: ./.github/workflows/plugin-sdk.yml
   assemble:
     needs: [windows, linux, plugins, sdk]

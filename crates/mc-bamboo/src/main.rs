@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
              Offline backup: bamboo --backup [--server-dir DIR]\n\
              Check archive: bamboo --verify-backup NAME [--server-dir DIR] (filename inside backups/)\n\
              Check plugins: bamboo --check-plugins [--server-dir DIR] (read only; no loading)\n\
-             DIR defaults to the current directory. HOST:PORT overrides the configured address for this run.\n\
+             DIR defaults to the portable bundle root or the current directory for installed programs. HOST:PORT overrides the configured address for this run.\n\
              Type stop to save and exit. For browser controls, run bamboo-panel instead.",
             env!("CARGO_PKG_VERSION")
         );
@@ -127,7 +127,8 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
         }
     };
     let listener: TcpListener = mc_bamboo_server::dev_restart::inherited_or_bind(&address).await?;
-    let config = files.to_server_config(directory);
+    let mut config = files.to_server_config(directory);
+    config.plugins_directory = Some(mc_bamboo_server::portable::plugins(directory)?);
     let local = listener.local_addr()?;
     let server = Server::new(listener, config).map_err(|e| e.to_string())?;
     info!(
@@ -151,7 +152,9 @@ enum Action {
 
 /// Offline actions never open the listener or silently accept an address.
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Action), String> {
-    let mut directory = PathBuf::from(".");
+    let mut directory = mc_bamboo_server::portable::root()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut address = None;
     let mut action = None;
     let mut args = args.into_iter();

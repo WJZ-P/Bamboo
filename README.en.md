@@ -168,7 +168,7 @@ how it differs from Folia: [folia.md](docs/folia.md); crate layout: [architectur
 
 Switch themes from the title bar. [Light mode](assets/readme/app-light.webp) · [Web panel for headless Linux hosts](docs/running.md#web-panel)
 
-[Windows x86_64 portable guide](tools/windows/README.md) · [Manual Windows ZIP build](https://github.com/WJZ-P/Bamboo/actions/workflows/windows.yml). The archive includes the desktop, web and CLI programs. Choose one to run your server.
+[Download the Windows x64 portable ZIP](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.1/bamboo-windows-x86_64.zip) · [Portable guide and migration](tools/windows/README.md). Extract everything and run `Bamboo.exe` at the root. Stop the server and close the app before copying the entire folder to move your world, settings, plugins, logs and backups. Older builds kept desktop worlds in `%APPDATA%\com.wjz.bamboo\server`. Copy that data and the old plugins into the new folder before starting it.
 
 Start the server with `bamboo-panel` to manage its lifecycle, logs, players, plugins and settings through an SSH tunnel in your browser. [Linux x86_64 installation and packaging](tools/linux/README.md) · [Linux builds](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 

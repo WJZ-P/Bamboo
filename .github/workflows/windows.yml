@@ -55,10 +55,13 @@ jobs:
           Expand-Archive -LiteralPath $file -DestinationPath $dir
           $bundle = Join-Path $dir 'bamboo-windows-x86_64'
           foreach ($name in 'bamboo.exe', 'bamboo-panel.exe', 'bamboo-desktop.exe') {
-            if ((Get-FileHash "$bundle/bin/$name").Hash -ne (Get-FileHash "target/release/$name").Hash) {
+            $path = if ($name -eq 'bamboo-desktop.exe') { "$bundle/Bamboo.exe" } else { "$bundle/bin/$name" }
+            if ((Get-FileHash $path).Hash -ne (Get-FileHash "target/release/$name").Hash) {
               throw "Unexpected binary: $name"
             }
           }
+          python tools/test-portable.py "$bundle"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:PANEL_BIN = Join-Path $bundle 'bin/bamboo-panel.exe'
           $env:BAMBOO_BUILT_PLUGINS = Join-Path $bundle 'optional-plugins'
           python tools/test-installed-cli.py "$bundle/bin/bamboo.exe" --plugins $env:BAMBOO_BUILT_PLUGINS

@@ -2,7 +2,7 @@
 
 [按用途查接口和调用示例](plugin-reference.md) · [在线搜索接口](https://wjz-p.github.io/Bamboo/docs/plugin-reference.html)
 
-命令行版和 [Web 面板](running.md#web-panel)默认从服务器目录（`--server-dir`，缺省为工作目录）下的 `plugins/` 加载插件。桌面版默认用程序旁的 `plugins/`，也可以在「插件」页选择其他目录。桌面版和 Web 面板优先使用服务器目录中 `desktop-plugins.json` 保存的绝对路径，命令行版不读这份设置。开发重启沿用启动时的目录。
+便携版三个入口共用解压目录里的 `plugins/`，并读取 `desktop-plugins.json` 中相对于便携根目录的自选路径。单独安装的命令行或 [Web 面板](running.md#web-panel) 默认从服务器目录（`--server-dir`，缺省为工作目录）下的 `plugins/` 加载插件。
 
 每个散装插件放在插件目录下的 `<id>/` 里，重启后生效。目录名和清单 `plugin.toml` 的 `id` 相同。动态库放在 `lib/<目标三元组>/`，例如 macOS 的 `lib/aarch64-apple-darwin/libguard.dylib`。必需依赖先装载，同一层按标识符字节序装载。目录为空时使用原有命令树。
 从模板开始编写、测试、打包和安装插件，请参见[插件作者入门教程](plugin-guide.md)。

@@ -168,13 +168,11 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 标题栏可切换深浅配色。[查看浅色模式](assets/readme/app-light.webp) · [Linux 无桌面服务器的 Web 面板](docs/running.md#web-panel)
 
-[Windows x86_64 免安装版指南](tools/windows/README.md) · [手动构建 Windows ZIP](https://github.com/WJZ-P/Bamboo/actions/workflows/windows.yml)。解压后可选桌面控制台、Web 面板或命令行，三个入口任选一个开服。
+[下载 Windows x64 便携版](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.1/bamboo-windows-x86_64.zip) · [开服和旧存档迁移](tools/windows/README.md)。完整解压后双击根目录的 `Bamboo.exe`。世界、设置、插件、日志和备份默认随包保存，停服退出后复制整个文件夹即可换盘或换电脑。
 
 用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
-桌面版默认从 Bamboo 可执行文件旁的 `plugins/` 加载插件。停服后，在「插件」页点「选择目录」
-可指定其他文件夹，选择会保留到下次启动。「恢复默认」只重置路径，不移动文件。
-旧版用户可直接选回原来的 `server/plugins/`，或自行将插件移到新目录。
+便携版三个入口默认共用根目录的 `plugins/`。自选插件目录请放在便携目录内，路径按相对位置保存。旧版用户请先[迁移世界和插件](tools/windows/README.md#换盘和换电脑)。
 
 <img src="assets/readme/app-overview.webp" alt="桌面控制台总览页：像素风的方块世界背景、启停按钮、在线人数、运行时长、CPU 和内存" width="100%" />
 

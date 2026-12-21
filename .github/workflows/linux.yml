@@ -64,6 +64,7 @@ jobs:
           for id in bamboo_lands bamboo_essentials bamboo_welcome bamboo_menus; do
             cmp "target/plugin-packages/$id.zip" "$work/bamboo-linux-x86_64/optional-plugins/$id.zip"
           done
+          python3 tools/test-portable.py "$work/bamboo-linux-x86_64"
           bash "$work/bamboo-linux-x86_64/install.sh" --prefix "$work/prefix"
           for program in bamboo bamboo-panel; do
             test -x "$work/prefix/bin/$program"

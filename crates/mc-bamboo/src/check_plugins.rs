@@ -17,7 +17,7 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
             "Expected an existing server directory",
         ));
     }
-    let directory = root.join("plugins");
+    let directory = mc_bamboo_server::portable::plugins(root)?;
     let plugins = try_scan_plugins(&directory)?;
     println!(
         "Plugin preflight: {}",

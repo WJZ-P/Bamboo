@@ -28,8 +28,36 @@ pub(crate) fn early_server_directory(
     Some(data?.join(&config.identifier).join(SERVER_SUBDIRECTORY))
 }
 
-/// APP 自己的数据目录下面的 `server/`，命令行版用 `--server-dir` 指到这里即可共用。
+/// Resolve once, before both logging and window construction. Never import
+/// AppData settings into a portable server or fall back there on a write error.
+pub(crate) struct Portable(pub Option<PathBuf>);
+
+pub(crate) fn portable_root() -> std::io::Result<Option<PathBuf>> {
+    let root = if cfg!(windows) {
+        Some(
+            std::env::current_exe()?
+                .parent()
+                .ok_or_else(|| std::io::Error::other("找不到程序目录"))?
+                .to_path_buf(),
+        )
+    } else {
+        mc_bamboo_server::portable::root()?
+    };
+    if let Some(path) = &root {
+        for dir in ["plugins", "backups", "logs"] {
+            fs::create_dir_all(mc_bamboo_server::portable::local_path(
+                path,
+                Path::new(dir),
+            )?)?;
+        }
+    }
+    Ok(root)
+}
+
 pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Some(path) = &app.state::<Portable>().0 {
+        return Ok(path.clone());
+    }
     let directory = app
         .path()
         .app_data_dir()
@@ -46,6 +74,9 @@ pub fn default_plugins_directory(_: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn old_settings_path(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    if app.state::<Portable>().0.is_some() {
+        return Ok(None);
+    }
     let directory = app
         .path()
         .app_config_dir()

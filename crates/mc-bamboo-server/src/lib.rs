@@ -21,6 +21,7 @@ pub mod logging;
 mod management;
 mod ops;
 mod players;
+pub mod portable;
 mod query;
 mod rate;
 mod rcon;

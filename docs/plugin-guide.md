@@ -135,9 +135,9 @@ zip 根目录为 `plugin.toml`，每份动态库放在 `lib/<目标三元组>/`�
 
 想先装一个现成的试试？[领地](../plugins/bamboo-lands/README.md)、[回家与返回](../plugins/bamboo-essentials/README.md)、[欢迎语与服规](../plugins/bamboo-welcome/README.md)、[菜单](../plugins/bamboo-menus/README.md) 都可以单独装。Linux 发行包的 `optional-plugins/` 里有对应 ZIP；自行构建可以在仓库根目录用 Python 3.11+ 执行 `python3 tools/package-plugins.py`，从 `target/plugin-packages/` 里选。社区插件的提交方式见[收录说明](../plugins/README.md)。
 
-桌面版先打开「插件」页，点「打开插件目录」，把 zip 放进去。默认目录是 Bamboo 程序旁边的 `plugins/`；停服后可以点「选择目录」换个位置。
+桌面版先打开「插件」页，点「打开插件目录」，把 zip 放进去。默认目录是 Bamboo 程序旁边的 `plugins/`；停服后可以点「选择目录」换个位置。便携版只允许选择解压目录内的子目录，三个入口共用这份相对路径。
 
-[Web 面板](running.md#web-panel)默认用服务器目录里的 `plugins/`。例如用 `bamboo-panel --server-dir /srv/bamboo` 启动，插件就放在 `/srv/bamboo/plugins/`；没传 `--server-dir` 则以工作目录为准。若服务器目录已有 `desktop-plugins.json`，面板沿用其中的绝对路径。以「插件」页显示的目录为准，操作文件要在服务器上进行。换目录前先停服；开发重启仍用本次启动时的目录。
+[Web 面板](running.md#web-panel)默认用服务器目录里的 `plugins/`。例如用 `bamboo-panel --server-dir /srv/bamboo` 启动，插件就放在 `/srv/bamboo/plugins/`；没传 `--server-dir` 时，便携包使用解压目录，单独安装的程序使用工作目录。便携包的 `desktop-plugins.json` 保存相对路径，非便携服务器仍使用原有绝对路径。以「插件」页显示的目录为准，操作文件要在服务器上进行。换目录前先停服；开发重启仍用本次启动时的目录。
 
 命令行版把 zip 放在服务端目录的 `plugins/`。下面在本机开一个只监听环回地址的超平坦服，列出插件后执行 `stop`，确认插件能正常加载。
 

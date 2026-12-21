@@ -1,57 +1,57 @@
-# Bamboo · Windows x86_64 免安装版
+# Bamboo · Windows x86_64 便携版
 
-维护者可在 [Windows portable](https://github.com/WJZ-P/Bamboo/actions/workflows/windows.yml) 手动启动构建。下载成功记录的 `bamboo-windows-x86_64` 构件后，先解开 GitHub 提供的外层压缩包。
-在装有内层 ZIP 和 `.sha256` 的目录中核对文件完整性：
+从 [GitHub Releases](https://github.com/WJZ-P/Bamboo/releases) 下载 `bamboo-windows-x86_64.zip`，完整解压到可写目录，例如 `D:\Games\Bamboo`。**双击根目录的 `Bamboo.exe`**，在「设置」确认端口和世界名，再到「总览」启动服务器。同机 Minecraft Java 26.3 默认连接 `127.0.0.1:25565`。
 
-```powershell
-$File = 'bamboo-windows-x86_64.zip'
-$Expected = ((Get-Content "$File.sha256" -Raw) -split '\s+')[0]
-if ((Get-FileHash -Algorithm SHA256 $File).Hash -ne $Expected) { throw '文件校验失败，请重新下载' }
+如果已使用旧版，先按下文迁移旧世界，再开服。桌面、命令行和 Web 面板共用一份数据，请一次只选一个入口。
+
+## 文件夹布局
+
+```text
+Bamboo.exe                 桌面控制台
+bamboo.portable            便携标记，移动或升级时一起保留
+bin\bamboo.exe             命令行服务端
+bin\bamboo-panel.exe       Web 管理面板
+optional-plugins\          可选插件安装包
+server.properties          首次启动后生成的游戏配置
+bamboo.toml                Bamboo 配置
+world\                     默认世界，含玩家数据
+plugins\                   默认插件及插件数据
+backups\                   世界备份
+logs\                      运行日志
+.bamboo-webview\           桌面界面偏好和 WebView2 本地数据
 ```
 
-把 `bamboo-windows-x86_64.zip` 解压到自己有写入权限的位置，打开里面的 `bamboo-windows-x86_64` 文件夹。能看到 `bin`、`optional-plugins` 和这份说明就对了。
+便携版以解压目录为服务器根目录。桌面端启动日志和内嵌 WebView2 的数据也随目录移动。Windows 自身、浏览器和第三方插件可能另有系统缓存。想避免把服务器数据放在系统盘，请解压到其他盘。不要直接在压缩包里运行，也不要把程序放到只读目录。
 
-**三个程序任选一个**，每个都能独立开服。不要同时打开同一个世界。第一次用建议直接双击 `bin\bamboo-desktop.exe`。
+## 换盘和换电脑
 
-## 1. 桌面控制台
+1. 停服，等存盘结束，退出桌面控制台、面板和命令行程序。
+2. 将整个目录连同隐藏的文件一起压缩或复制，解压到新位置。不要只复制 `Bamboo.exe`。转移给自己时注意保护配置和玩家数据，不要把整服压缩包公开分享。
+3. 双击新位置的 `Bamboo.exe`。在「设置 → 复制服务器目录」确认路径，再启动服务器，核对地图、玩家和插件。确认无误前保留旧目录。
 
-先到「设置」确认世界名字和游戏端口，保存后回「总览」点「启动服务器」。等显示「运行中」，在同一台电脑上打开 Minecraft Java 版 26.3，进入「多人游戏」，连接 `127.0.0.1:25565`。如果改过端口，用你设置的数字。
+**从旧版迁移**：旧桌面版的服务器目录通常为 `%APPDATA%\com.wjz.bamboo\server`，旧命令行或面板以原来的服务器目录为准。停服、备份后，将旧服务器目录里的世界、配置、名单、备份等内容复制到新解压目录，与 `Bamboo.exe` 同级。将旧版 `bin\plugins` 或原自选插件目录里的全部内容复制到新 `plugins`。不要复制旧的 `desktop-plugins.json` 绝对路径配置。新程序不会自动移动或删除旧数据。
 
-- **服务器目录**默认在 `%APPDATA%\com.wjz.bamboo\server`，不在解压目录里。「设置 → 复制服务器目录」可取得实际路径。首次开服会生成 `server.properties` 和 `bamboo.toml`，世界默认放在 `world`。
-- **插件目录**默认在程序旁边的 `bin\plugins`。点「插件 → 打开插件目录」查看，停服后可用「选择目录」换位置。更换路径不会搬动文件。
-- **停服**点「停止服务器」，等存盘结束再关窗口。运行中直接关闭也会先询问；确认后即使窗口已经消失，应用仍会等存盘完成再退出。不要用任务管理器结束进程。
+## 命令行与预检查
 
-## 2. 只用 PowerShell
-
-在有 `bin` 文件夹的目录打开 PowerShell。以下命令把数据放在用户目录下的 `Bamboo Server`，升级程序时不用挪世界：
+在含有 `Bamboo.exe` 的目录打开 PowerShell。按需分别执行以下命令。
 
 ```powershell
-$ServerDir = Join-Path $HOME 'Bamboo Server'
-& '.\bin\bamboo.exe' --server-dir $ServerDir
+& '.\bin\bamboo.exe' --check-plugins
+& '.\bin\bamboo.exe'
 ```
 
-首次启动会自动创建目录和配置。在控制台输入 `stop` 并回车，等待存盘结束、返回 PowerShell 提示符。不要直接关闭终端。
+在控制台输入 `stop` 存盘退出。便携包的命令行和 Web 面板即使从其他工作目录启动，也会查找解压目录的 `bamboo.portable`。显式指定 `--server-dir` 时使用指定位置，外部目录不会跟着压缩包迁移。
 
-命令行版和 Web 面板都用 `--server-dir` 指定服务器目录，省略时用**当前工作目录**。想接着玩桌面版的世界，先退出桌面版，再将 `$ServerDir` 设为「设置」里复制的路径，例如：
-
-```powershell
-$ServerDir = Join-Path $env:APPDATA 'com.wjz.bamboo\server'
-```
-
-## 3. 用浏览器管理
-
-在同一目录打开 PowerShell。先从上一节选一个 `$ServerDir`：新服可以用 `$HOME\Bamboo Server`，续玩已有世界则用原来的服务器目录（里面放的是 `server.properties`，不是 `level.dat`）。下面的命令保留你的选择。
+## 用浏览器管理
 
 先用密码管理器生成并保存一串 **32–256 位、不含空格的随机可打印 ASCII 字符**作为面板令牌。在提示处粘贴，不要把令牌写进命令、网址或发给玩家。
 
 ```powershell
-if ([string]::IsNullOrWhiteSpace($ServerDir)) { throw '请先按上一节选择服务器目录' }
-Write-Host "即将管理：$ServerDir"
 $previousToken = $env:BAMBOO_PANEL_TOKEN
 try {
     $secret = Read-Host '面板令牌' -AsSecureString
     $env:BAMBOO_PANEL_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
-    & '.\bin\bamboo-panel.exe' --server-dir $ServerDir --port 8765
+    & '.\bin\bamboo-panel.exe' --port 8765
 } finally {
     $env:BAMBOO_PANEL_TOKEN = $previousToken
 }
@@ -72,30 +72,19 @@ try {
 | `bamboo_welcome.zip` | 进服欢迎语，`/welcome first` 回看新人说明，`/rules` 查看服规 |
 | `bamboo_menus.zip` | `/menu` 打开菜单，编辑 `bamboo_menus/config.toml` 设置按钮 |
 
-桌面版用「插件」页显示的目录。命令行版用 `$ServerDir\plugins`。Web 面板默认与命令行版相同，但会沿用服务器目录中 `desktop-plugins.json` 记录的自选路径，实际位置以面板为准。
-
-免安装包里的插件 ZIP 只带 Windows 库。跨系统迁移时，先单独备份插件目录和数据，再换用目标系统发行包里的插件 ZIP 或 Windows/Linux 双平台合包里的内层 ZIP。不要把同一插件的两份 ZIP 一起放进目录。
-
-命令行版可以在开服前检查插件。沿用上面设置的 `$ServerDir`：
-
-```powershell
-& '.\bin\bamboo.exe' --server-dir $ServerDir --check-plugins
-```
-
-它只检查服务器目录下的 `plugins`，不读取桌面自选路径，也不加载插件。出现 `skipped` 时先按提示处理。开服后在控制台输入 `plugins` 核对实际装载结果。
+便携包的三个入口默认都从 `plugins\` 加载。可在桌面端停服后改选解压目录下的其他子目录，选择会按相对路径保存在 `desktop-plugins.json` 中。更换目录不会搬动已有文件。跨系统迁移时更换目标平台的插件库，并保留插件配置和数据。
 
 ## 备份和更新
 
-1. 停服并等待存盘结束。核对服务器目录和 `server.properties` 的 `level-name`。在桌面或网页「总览 → 备份」创建并校验世界备份。也可以在 PowerShell 中确认 `$ServerDir` 指向要备份的服务器目录后运行：
+停服后，在「总览 → 备份」创建和校验世界备份，或者使用以下命令。
 
-   ```powershell
-   & '.\bin\bamboo.exe' --server-dir $ServerDir --backup
-   $ZipName = Read-Host '输入上一步生成的备份文件名（含 .zip，不含路径）'
-   & '.\bin\bamboo.exe' --server-dir $ServerDir --verify-backup $ZipName
-   ```
+```powershell
+& '.\bin\bamboo.exe' --backup
+$ZipName = Read-Host '输入备份文件名（含 .zip，不含路径）'
+& '.\bin\bamboo.exe' --verify-backup $ZipName
+```
 
-2. 世界 ZIP 保存在服务器目录的 `backups` 下。**另行备份配置、名单、插件目录及其数据**，尤其是 `bamboo_lands\lands.json`。建议把备份再复制到另一块磁盘。
-3. 把新版解压到新文件夹，保留旧目录。命令行和 Web 面板继续指定原来的 `$ServerDir`；桌面版核对服务器目录。原先用 `bin\plugins` 的，记得把整个插件目录复制到新版对应位置，或重新选定旧目录。确认世界和插件正常后再清理旧程序。
+世界备份不含服务器配置、名单和插件数据。请另存完整目录备份，再更新发行包里的程序和说明，勿覆盖自己的世界和配置。
 
 ## 从源码生成相同布局的 ZIP
 

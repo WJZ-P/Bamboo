@@ -2385,6 +2385,7 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
     let mut files = ConfigFiles::default();
     let official_path = directory.join(PROPERTIES_FILE);
     files.official = read_official(&official_path)?;
+    validate_portable_world(directory, &files.official.level_name)?;
     load_code_of_conduct(directory, &mut files.official)?;
     let bamboo_path = directory.join(BAMBOO_FILE);
     files.bamboo = read_bamboo(&bamboo_path)?;
@@ -2397,6 +2398,7 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
 /// 只读两份文件，不创建也不写回；文件不存在时用默认值。
 pub fn read(directory: &Path) -> io::Result<ConfigFiles> {
     let mut official = read_official(&directory.join(PROPERTIES_FILE))?;
+    validate_portable_world(directory, &official.level_name)?;
     load_code_of_conduct(directory, &mut official)?;
     Ok(ConfigFiles {
         official,
@@ -2518,6 +2520,7 @@ fn read_bamboo(path: &Path) -> io::Result<BambooConfig> {
 
 /// 把两份文件写到服务器目录。写之前先建目录，写失败只返回错误、不崩。
 pub fn write(directory: &Path, files: &ConfigFiles) -> io::Result<()> {
+    validate_portable_world(directory, &files.official.level_name)?;
     fs::create_dir_all(directory)?;
     fs::write(
         directory.join(PROPERTIES_FILE),
@@ -2604,6 +2607,13 @@ pub fn log_startup(directory: &Path, files: &ConfigFiles) {
     if !extra.is_empty() {
         info!(keys = %extra.join(", "), "unknown bamboo.toml keys are ignored");
     }
+}
+
+fn validate_portable_world(directory: &Path, name: &str) -> io::Result<()> {
+    if crate::portable::marked(directory)? {
+        crate::portable::local_path(directory, Path::new(name))?;
+    }
+    Ok(())
 }
 
 /// 服务器目录 + `level-name` = 世界目录。存档接进来之后由调用方把它放进

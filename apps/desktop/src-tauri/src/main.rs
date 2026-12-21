@@ -29,10 +29,20 @@ use crate::{
 
 fn main() {
     let logs = Arc::new(LogHub::default());
-    let context = tauri::generate_context!();
-    let early_guard = host::early_server_directory(context.config(), dirs::data_dir())
+    let mut context = tauri::generate_context!();
+    let portable = host::portable_root().expect("无法打开便携目录，请解压到可写的文件夹");
+    let early_guard = portable
+        .clone()
+        .or_else(|| host::early_server_directory(context.config(), dirs::data_dir()))
         .map(|directory| setup_logging(&directory, &logs));
+    // Tauri otherwise creates WebView2 in LocalAppData before setup runs.
+    let window = portable.as_ref().map(|root| {
+        let config = &mut context.config_mut().app.windows[0];
+        config.create = false;
+        (config.clone(), root.join(".bamboo-webview"))
+    });
     tauri::Builder::default()
+        .manage(host::Portable(portable))
         .manage(ServerController::default())
         .manage(Arc::clone(&logs))
         .manage(Arc::new(MetricsHub::default()))
@@ -46,6 +56,11 @@ fn main() {
                 }
             };
             app.manage(guard);
+            if let Some((config, data)) = window {
+                tauri::WebviewWindowBuilder::from_config(app, &config)?
+                    .data_directory(data)
+                    .build()?;
+            }
             log_bridge::spawn_forwarder(app.handle().clone(), app.state::<Arc<LogHub>>().inner());
             metrics::spawn_sampler(
                 app.handle().clone(),

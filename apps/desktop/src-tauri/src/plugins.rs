@@ -11,9 +11,12 @@ use std::{
 use mc_bamboo_server::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
 use serde::Serialize;
 
-const LOCATION: &str = "desktop-plugins.json";
+use mc_bamboo_server::portable::{self, PLUGIN_LOCATION as LOCATION};
 
 pub fn directory(server: &Path) -> Result<PathBuf, String> {
+    if portable::marked(server).map_err(|e| e.to_string())? {
+        return portable::plugins(server).map_err(|e| e.to_string());
+    }
     match fs::read(server.join(LOCATION)) {
         Ok(bytes) => {
             let path: PathBuf =
@@ -37,7 +40,12 @@ pub fn save_directory(server: &Path, selected: Option<&Path>) -> Result<(), Stri
         if !path.is_absolute() || !path.is_dir() {
             return Err("请选择已存在的文件夹".into());
         }
-        let bytes = serde_json::to_vec(path).map_err(|e| format!("保存插件路径失败：{e}"))?;
+        let stored = if portable::marked(server).map_err(|e| e.to_string())? {
+            portable::relative_plugins(server, path).map_err(|e| e.to_string())?
+        } else {
+            path.to_owned()
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(|e| format!("保存插件路径失败：{e}"))?;
         let tmp = file.with_extension("json.tmp");
         fs::write(&tmp, bytes).and_then(|()| fs::rename(tmp, file))
     } else {

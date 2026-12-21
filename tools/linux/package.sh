@@ -34,6 +34,7 @@ work=$(mktemp -d "$out/.bamboo-package.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 stage=$work/$name
 mkdir -p "$stage/bin" "$stage/licenses"
+printf 'Bamboo portable server root\n' > "$stage/bamboo.portable"
 install -m 0755 -- "$bin/bamboo" "$bin/bamboo-panel" "$stage/bin/"
 install -m 0755 -- "$root/tools/linux/install.sh" "$stage/"
 install -m 0644 -- "$root/tools/linux/README.md" "$root/LICENSE" "$stage/"

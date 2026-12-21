@@ -61,7 +61,8 @@ class WindowsPackageTests(unittest.TestCase):
         expected = {
             "README.md": ROOT / "tools/windows/README.md",
             "LICENSE": ROOT / "LICENSE",
-            **{f"bin/{name}": self.bin / name for name in PROGRAMS},
+            "Bamboo.exe": self.bin / "bamboo-desktop.exe",
+            **{f"bin/{name}": self.bin / name for name in ("bamboo.exe", "bamboo-panel.exe")},
             **{f"licenses/{name}": ROOT / "apps/desktop/src/assets/fonts/licenses" / name
                for name in LICENSES},
             **{f"optional-plugins/{key}.zip": self.plugins / f"{key}.zip" for key in PLUGINS},
@@ -70,7 +71,7 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertEqual(archive, self.out / f"{NAME}.zip")
         with ZipFile(archive) as bundle:
             self.assertIsNone(bundle.testzip())
-            self.assertCountEqual(bundle.namelist(), [f"{NAME}/{p}" for p in [*expected, "SOURCE"]])
+            self.assertCountEqual(bundle.namelist(), [f"{NAME}/{p}" for p in [*expected, "SOURCE", "bamboo.portable"]])
             for name, path in expected.items():
                 entry = bundle.getinfo(f"{NAME}/{name}")
                 self.assertEqual(bundle.read(entry), path.read_bytes(), name)

@@ -281,7 +281,7 @@ async fn shutdown(panel: Arc<Panel>) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut root = env::current_dir()?;
+    let mut root = mc_bamboo_server::portable::root()?.map_or_else(env::current_dir, Ok)?;
     let mut port = 8765u16;
     let mut start = false;
     let mut args = env::args().skip(1);

@@ -33,7 +33,7 @@ def inputs(binary_dir, plugins):
     files = {"README.md": ROOT / "tools/windows/README.md", "LICENSE": ROOT / "LICENSE"}
     for program in PROGRAMS:
         binary = regular(binary_dir / f"{program}.exe")
-        files[f"bin/{binary.name}"] = binary
+        files["Bamboo.exe" if program == "bamboo-desktop" else f"bin/{binary.name}"] = binary
     for name in LICENSES:
         files[f"licenses/{name}"] = ROOT / "apps/desktop/src/assets/fonts/licenses" / name
     # Use the same architecture, size, layout and archive checks as the CI merger.
@@ -61,6 +61,7 @@ def package(binary_dir, plugins, output):
         path = Path(scratch) / f"{NAME}.zip"
         with ZipFile(path, "w", compression=ZIP_DEFLATED) as bundle:
             bundle.writestr(f"{NAME}/SOURCE", source)
+            bundle.writestr(f"{NAME}/bamboo.portable", "Bamboo portable server root\n")
             for name, file in sorted(files.items()):
                 method = ZIP_STORED if name.endswith(".zip") else ZIP_DEFLATED
                 bundle.write(regular(file), f"{NAME}/{name}", compress_type=method)
