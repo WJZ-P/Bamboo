@@ -730,6 +730,8 @@ pub struct Server {
     rate_samples: Option<crate::rate::Samples>,
     /// 每跑完一刻加一，见 [`Self::count_ticks`]。
     tick_count: Option<tokio::sync::watch::Sender<u64>>,
+    /// 见 [`WorldConfig::chunks_checked`]。 / See [`WorldConfig::chunks_checked`].
+    chunks_checked: bool,
     admin: AdminInit,
     /// 世界线程发布名单变更的接收端，由 `run` 里的写盘任务消费。
     message_receiver: Receiver<AdminMessage>,
@@ -743,9 +745,12 @@ pub struct Server {
 /// 服务端起不来的原因。 / Why the server cannot start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    /// Reject incompatible save layouts before loading plugins or reporting readiness.
+    /// 存档不是这个版本能打开的，在加载插件、报告就绪之前就拒绝。
+    ///
+    /// The save is not one this version can open, refused before loading plugins or reporting
+    /// readiness.
     #[error("{0}")]
-    WorldLayout(std::io::Error),
+    World(std::io::Error),
     /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -779,10 +784,12 @@ impl Server {
         fresh_libraries: bool,
     ) -> Result<Self, StartError> {
         let mut config = config.normalized();
-        if let Some(root) = config.world_dir.as_deref() {
-            mc_bamboo_game::save_session::check_world_layout(root)
-                .map_err(StartError::WorldLayout)?;
-        }
+        let chunks_checked = match config.world_dir.as_deref() {
+            Some(root) => {
+                mc_bamboo_game::save_session::check_world(root).map_err(StartError::World)?
+            }
+            None => false,
+        };
         let management = config
             .management
             .as_deref()
@@ -883,6 +890,7 @@ impl Server {
             inbox,
             rate_samples,
             tick_count: None,
+            chunks_checked,
             admin: AdminInit {
                 snapshot,
                 user_cache,
@@ -985,6 +993,7 @@ impl Server {
         mc_bamboo_game::worldgen_cache::set_memory(usable_memory());
         raise_open_file_limit();
         let mut config = world_config(&self.shared.config, self.shared.server_icon.clone());
+        config.chunks_checked = self.chunks_checked;
         // 只有装上了插件才接开发重启；没装插件时这里什么都不建。
         // Only loaded plugins enable the dev restart; nothing is built without them.
         let dev = self
@@ -1166,6 +1175,7 @@ impl Server {
             inbox,
             rate_samples: _,
             tick_count: _,
+            chunks_checked: _,
             plugins: _,
             admin: _,
             message_receiver,
@@ -1571,6 +1581,7 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
         islands: config.islands,
         island_dead_timeout: config.island_dead_timeout,
         world_dir: config.world_dir.clone(),
+        chunks_checked: false,
         world_gen: config.world_gen.clone(),
         initial_data_packs: config.initial_data_packs.clone(),
         world_preset: config.world_preset.clone(),

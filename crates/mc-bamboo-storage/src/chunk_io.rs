@@ -46,7 +46,7 @@ use crate::{
 };
 
 /// 一次区域文件读的配额上限，和 NBT 解压上限一致。
-const READ_LIMIT: usize = 1 << 24;
+pub(crate) const READ_LIMIT: usize = 1 << 24;
 /// 打开的区域文件缓存上限，满了就关掉最久没用的一批。
 /// Open region files kept; when full, the least recently used batch is closed.
 const CACHE_LIMIT: usize = 256;
@@ -1018,26 +1018,13 @@ fn scan_existing_chunks(region_dir: &Path) -> HashSet<ChunkPos> {
         return out;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(inner) = name.strip_prefix("r.").and_then(|s| s.strip_suffix(".mca")) else {
-            continue;
-        };
-        let mut parts = inner.split('.');
-        let (Some(x), Some(z)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let (Ok(rx), Ok(rz)) = (x.parse::<i32>(), z.parse::<i32>()) else {
+        let Some(at) = RegionPos::from_file_name(&entry.file_name().to_string_lossy()) else {
             continue;
         };
         let Ok(region) = RegionFile::open(entry.path(), region_dir, RegionCompression::Zlib) else {
             continue;
         };
-        for index in 0..1024_i32 {
-            let pos = ChunkPos::new(rx * 32 + index % 32, rz * 32 + index / 32);
-            if region.has_chunk(pos) {
-                out.insert(pos);
-            }
-        }
+        out.extend(region.chunks(at));
     }
     out
 }

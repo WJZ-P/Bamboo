@@ -52,6 +52,11 @@ pub(crate) struct CompressedCell {
 }
 
 impl CompressedCell {
+    /// 压缩方式和压着的字节。 / The compression and the bytes still under it.
+    pub(crate) fn parts(&self) -> (RegionCompression, &[u8]) {
+        (self.compression, &self.bytes[self.start..])
+    }
+
     /// 对内联和外置流应用相同的解压上限。 / Apply the same limit to inline and external streams.
     pub(crate) fn decompress(self, limit: usize) -> Result<Vec<u8>, AnvilError> {
         self.compression
@@ -273,6 +278,28 @@ impl RegionPos {
     pub fn file_name(self) -> String {
         format!("r.{}.{}.mca", self.x, self.z)
     }
+
+    /// [`Self::file_name`] 反过来；别的文件名是 `None`。
+    ///
+    /// The inverse of [`Self::file_name`]; `None` for any other name.
+    pub(crate) fn from_file_name(name: &str) -> Option<Self> {
+        let (x, z) = name
+            .strip_prefix("r.")?
+            .strip_suffix(".mca")?
+            .split_once('.')?;
+        Some(Self {
+            x: x.parse().ok()?,
+            z: z.parse().ok()?,
+        })
+    }
+
+    /// 头里第 `index` 项是哪个区块。 / The chunk of header entry `index`.
+    fn chunk(self, index: usize) -> ChunkPos {
+        ChunkPos::new(
+            self.x.wrapping_mul(32) + (index % 32) as i32,
+            self.z.wrapping_mul(32) + (index / 32) as i32,
+        )
+    }
 }
 
 /// 存档查询只读已有的区域文件，不创建文件、不回写修复后的头。
@@ -293,6 +320,24 @@ impl RegionReader {
             false,
         )
         .map(Self)
+    }
+
+    /// 有表项的区块，按数据在文件里的先后；要全读一遍时这样最快。`at` 是这个文件的坐标。
+    ///
+    /// The chunks with a header entry in the order of their data, the fastest way to read them
+    /// all. `at` is this file's position.
+    pub(crate) fn chunks_in_file_order(&self, at: RegionPos) -> Vec<ChunkPos> {
+        let offsets = &self.0.offsets;
+        let mut found: Vec<usize> = (0..ENTRIES).filter(|&index| offsets[index] != 0).collect();
+        found.sort_unstable_by_key(|&index| sector_number(offsets[index]));
+        found.into_iter().map(|index| at.chunk(index)).collect()
+    }
+
+    pub(crate) fn read_compressed(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Result<Option<CompressedCell>, AnvilError> {
+        self.0.read_compressed(pos)
     }
 
     /// 读取一列，按解压后的字节数限长。 / Read a column with an uncompressed byte limit.
@@ -394,6 +439,13 @@ impl RegionFile {
     /// 这个区块在区域文件里有没有表项。
     pub fn has_chunk(&self, pos: ChunkPos) -> bool {
         offset_index(pos).is_ok_and(|index| self.offsets[index] != 0)
+    }
+
+    /// 有表项的区块。`at` 是这个文件的坐标。 / The chunks with a header entry; `at` is this file's position.
+    pub(crate) fn chunks(&self, at: RegionPos) -> impl Iterator<Item = ChunkPos> {
+        (0..ENTRIES)
+            .filter(|&index| self.offsets[index] != 0)
+            .map(move |index| at.chunk(index))
     }
 
     /// 读一个区块的**未压缩** NBT 字节，区块不存在时返回 `None`。

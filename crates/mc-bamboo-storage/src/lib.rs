@@ -9,6 +9,7 @@ mod bench;
 pub mod chunk_content;
 pub mod chunk_io;
 pub mod chunk_nbt;
+pub mod data_versions;
 pub mod level_dat;
 pub mod player_data;
 pub mod poi_nbt;

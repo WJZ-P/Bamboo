@@ -17,12 +17,14 @@
 
 use std::{io, path::PathBuf};
 
+use mc_bamboo_data::version::DATA_VERSION;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::{
+    data_versions::{self, Checked, Chunks},
     level_dat::LevelData,
     world_dir::{
-        LevelSource, SessionLock, WorldDir, encode_level_data, encode_saved_data, load_level_data,
-        read_saved_data, read_saved_data_at,
+        LevelSource, LoadedLevel, SessionLock, WorldDir, encode_level_data, encode_saved_data,
+        load_level_data, read_saved_data, read_saved_data_at,
     },
 };
 use tracing::{info, warn};
@@ -214,11 +216,11 @@ fn read_maps(dir: &WorldDir) -> crate::map::MapStore {
 }
 
 /// 旧存档怎么搬过来。必须带 `--forceUpgrade`：官方只打开一次的话，没加载过的区块还是旧格式，
-/// 到了 Bamboo 这里读不出来，会按种子重新生成。
+/// Bamboo 读不出来，也不会打开这样的存档。
 ///
 /// How to bring an older world over. `--forceUpgrade` is required: merely opening the world
-/// once in vanilla leaves unvisited chunks in the old format, which Bamboo cannot read and
-/// would regenerate from the seed.
+/// once in vanilla leaves unvisited chunks in the old format, which Bamboo cannot read, so it
+/// does not open such a save either.
 const UPGRADE_STEPS: &str = "Bamboo 只能打开 26.3 的存档，服务器没有启动，存档没有改动。请先备份整个世界文件夹，\
      再把副本放进官方 26.3 服务端的目录，用 java -jar server.jar --forceUpgrade nogui 启动一次，\
      等所有区块升级完、开服完成后输入 stop，最后把升级好的世界搬过来。\
@@ -255,83 +257,173 @@ fn other_version_error(dir: &WorldDir, saved: i32, expected: i32) -> io::Error {
     )
 }
 
-/// Fail early in embedding hosts. The save session checks again before any writes.
-pub fn check_world_layout(root: &std::path::Path) -> io::Result<()> {
+/// 存档本身是 26.3 的，里面却有别的版本存的区块，或者用了读不了的压缩方式。
+///
+/// The save itself is 26.3 but holds chunks of another version, or in a compression that cannot
+/// be read.
+fn other_version_chunks_error(dir: &WorldDir, checked: &Checked) -> io::Error {
+    let root = dir.root().display();
+    let text = if checked.newer.total() > 0 {
+        format!(
+            "这个存档里有{}是比 26.3 更新的 Minecraft 存的：{root}。\
+             区块不能降级，服务器没有启动，存档没有改动。请换回升级之前的备份，或者等支持那个版本的 Bamboo",
+            describe(&checked.newer)
+        )
+    } else if checked.unreadable.total() > 0 {
+        format!(
+            "这个存档里有{}用了 Bamboo 读不了的压缩方式（多半是官方服务端开过 region-file-compression=lz4）：{root}。\
+             服务器没有启动，存档没有改动。请先备份整个世界文件夹，再把副本放进官方 26.3 服务端的目录，\
+             把那里 server.properties 的 region-file-compression 改成 deflate，\
+             用 java -jar server.jar --forceUpgrade --recreateRegionFiles nogui 启动一次，\
+             等所有区块处理完、开服完成后输入 stop，最后把处理好的世界搬过来",
+            describe(&checked.unreadable)
+        )
+    } else {
+        format!(
+            "这个存档里还有{}是旧版 Minecraft 存的，没有升级（多半是用官方 26.3 打开过，但没加 --forceUpgrade）：{root}。{UPGRADE_STEPS}",
+            describe(&checked.older)
+        )
+    };
+    io::Error::new(io::ErrorKind::InvalidData, text)
+}
+
+/// 「 12 个区块（主世界 10 个、下界 2 个，例如主世界 [3, -2]）」。区块坐标，不是方块坐标。
+///
+/// The number of chunks in all and per dimension, with a few chunk (not block) positions.
+fn describe(chunks: &Chunks) -> String {
+    let name = |dim| match dim {
+        DimId::Overworld => "主世界",
+        DimId::Nether => "下界",
+        DimId::End => "末地",
+    };
+    let counts: Vec<_> = DimId::ALL
+        .into_iter()
+        .filter(|dim| chunks.count[dim.index()] > 0)
+        .map(|dim| format!("{} {} 个", name(dim), chunks.count[dim.index()]))
+        .collect();
+    let examples: Vec<_> = chunks
+        .examples
+        .iter()
+        .map(|&(dim, pos)| format!("{} [{}, {}]", name(dim), pos.x, pos.z))
+        .collect();
+    format!(
+        " {} 个区块（{}；区块坐标例如{}）",
+        chunks.total(),
+        counts.join("、"),
+        examples.join("、")
+    )
+}
+
+/// `level.dat` 根部的记号，值是 [`DATA_VERSION`]：每个区块都查过是这个版本存的，以后开服不用
+/// 再查。官方存 `level.dat` 只写 `Data`，存档拿去官方服务端开过，记号就没了，下次再查一遍。
+///
+/// A mark in the root of `level.dat` holding [`DATA_VERSION`]: every chunk was checked to be
+/// from this version, so later starts skip the check. Vanilla writes nothing but `Data` there, so
+/// opening the save in vanilla drops the mark and the next start checks again.
+const CHUNKS_CHECKED: &str = "BambooChunksChecked";
+
+/// 能不能打开这个存档：目录布局、`level.dat` 的版本，还有每个区块是哪个版本存的（查过一遍就
+/// 记在 `level.dat` 里）。只读，不拿锁。返回区块是不是都查过了，交给 [`WorldConfig::chunks_checked`]，
+/// 同一次开服不用查两遍。
+///
+/// Whether this save can be opened: its layout, the version of `level.dat`, and the version that
+/// saved each chunk (checked once, then noted in `level.dat`). Read-only and without the lock.
+/// Returns whether every chunk has been checked, for [`WorldConfig::chunks_checked`], so that one
+/// start does not check twice.
+///
+/// [`WorldConfig::chunks_checked`]: crate::WorldConfig::chunks_checked
+pub fn check_world(root: &std::path::Path) -> io::Result<bool> {
     let dir = WorldDir::new(root);
-    if dir.has_legacy_layout() {
-        return Err(legacy_layout_error(&dir));
+    check_loaded(&dir, &load_level_data(&dir), false)
+}
+
+fn check_loaded(dir: &WorldDir, loaded: &LoadedLevel, chunks_checked: bool) -> io::Result<bool> {
+    match loaded.source {
+        LevelSource::Legacy => return Err(legacy_layout_error(dir)),
+        LevelSource::Primary | LevelSource::Fallback
+            if loaded.data.data_version != DATA_VERSION =>
+        {
+            return Err(other_version_error(
+                dir,
+                loaded.data.data_version,
+                DATA_VERSION,
+            ));
+        }
+        LevelSource::Primary | LevelSource::Fallback | LevelSource::Fresh => {}
     }
-    Ok(())
+    let mark = (CHUNKS_CHECKED.to_owned(), Tag::Int(DATA_VERSION));
+    if chunks_checked || loaded.data.root_preserved.contains(&mark) {
+        return Ok(true);
+    }
+    let checked = data_versions::check(dir);
+    if checked.all_current() {
+        Ok(!checked.incomplete)
+    } else {
+        Err(other_version_chunks_error(dir, &checked))
+    }
 }
 
 impl SaveSession {
     /// 建目录、拿独占锁、读关卡数据、写出默认的 `data/` 文件。
     /// 拿不到锁时返回错误，调用方应拒绝启动。
     pub fn open(root: &std::path::Path) -> io::Result<(Self, LevelSource)> {
-        Self::open_checked(root, |_, loaded| Ok(loaded.source), |_| None)
+        Self::open_checked(root, false, |_, loaded| Ok(loaded.source), |_| None)
     }
 
+    /// `chunks_checked` 见 [`check_world`]。 / See [`check_world`] for `chunks_checked`.
     pub(crate) fn open_with(
         root: &std::path::Path,
-        validate: impl FnMut(
-            &WorldDir,
-            &mc_bamboo_storage::world_dir::LoadedLevel,
-        ) -> io::Result<crate::datapack::PackState>,
+        chunks_checked: bool,
+        validate: impl FnMut(&WorldDir, &LoadedLevel) -> io::Result<crate::datapack::PackState>,
     ) -> io::Result<(Self, crate::datapack::PackState)> {
-        Self::open_checked(root, validate, |packs| packs.data.generation.as_deref())
+        Self::open_checked(root, chunks_checked, validate, |packs| {
+            packs.data.generation.as_deref()
+        })
     }
 
     fn open_checked<T>(
         root: &std::path::Path,
-        mut validate: impl FnMut(&WorldDir, &mc_bamboo_storage::world_dir::LoadedLevel) -> io::Result<T>,
+        chunks_checked: bool,
+        mut validate: impl FnMut(&WorldDir, &LoadedLevel) -> io::Result<T>,
         generation: impl Fn(&T) -> Option<&crate::worldgen::GenerationContext>,
     ) -> io::Result<(Self, T)> {
         let dir = WorldDir::new(root);
-        let (lock, (loaded, validated)) = SessionLock::acquire_validated(&dir, || {
-            let loaded = load_level_data(&dir);
-            if loaded.source == LevelSource::Legacy {
-                return Err(legacy_layout_error(&dir));
-            }
-            let expected = mc_bamboo_data::version::DATA_VERSION;
-            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
-                && loaded.data.data_version != expected
-            {
-                return Err(other_version_error(
-                    &dir,
-                    loaded.data.data_version,
-                    expected,
-                ));
-            }
-            let validated = validate(&dir, &loaded)?;
-            // 旧档的生成设置引用了本次解不开的键（多半是缺了当初的数据包）：报出文件和键，
-            // 不建目录、不写任何文件。官方个别情况会退回新的随机设置，这里有意不那样做。
-            // Saved generation settings referencing keys this run cannot resolve (usually a pack
-            // from back then is missing): report the file and keys without creating directories or
-            // writing anything. The official server falls back to fresh settings in some cases;
-            // this deliberately does not.
-            if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback) {
-                let path = dir.saved_data("minecraft:world_gen_settings");
-                let missing = read_saved_data_at(&path)
-                    .map(|data| {
-                        crate::world_gen_settings::unresolved_references(
-                            &data,
-                            generation(&validated),
-                        )
-                    })
-                    .unwrap_or_default();
-                if !missing.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "{}: unresolved registry references: {}; the world was not opened and the save is unchanged",
-                            path.display(),
-                            missing.join(", ")
-                        ),
-                    ));
+        let (lock, (loaded, chunks_checked, validated)) = SessionLock::acquire_validated(
+            &dir,
+            || {
+                let loaded = load_level_data(&dir);
+                let chunks_checked = check_loaded(&dir, &loaded, chunks_checked)?;
+                let validated = validate(&dir, &loaded)?;
+                // 旧档的生成设置引用了本次解不开的键（多半是缺了当初的数据包）：报出文件和键，
+                // 不建目录、不写任何文件。官方个别情况会退回新的随机设置，这里有意不那样做。
+                // Saved generation settings referencing keys this run cannot resolve (usually a pack
+                // from back then is missing): report the file and keys without creating directories or
+                // writing anything. The official server falls back to fresh settings in some cases;
+                // this deliberately does not.
+                if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback) {
+                    let path = dir.saved_data("minecraft:world_gen_settings");
+                    let missing = read_saved_data_at(&path)
+                        .map(|data| {
+                            crate::world_gen_settings::unresolved_references(
+                                &data,
+                                generation(&validated),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if !missing.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "{}: unresolved registry references: {}; the world was not opened and the save is unchanged",
+                                path.display(),
+                                missing.join(", ")
+                            ),
+                        ));
+                    }
                 }
-            }
-            Ok((loaded, validated))
-        })?;
+                Ok((loaded, chunks_checked, validated))
+            },
+        )?;
         dir.create_layout()?;
         // 三个维度一直存在（多维度设计稿第 14 节）：官方每个 `ServerLevel` 开服就建自己的
         // 维度目录和 `data/`，下界和末地也一样。
@@ -431,6 +523,14 @@ impl SaveSession {
             if let Some(name) = dir.root().file_name().and_then(|name| name.to_str()) {
                 level.level_name = name.to_owned();
             }
+        }
+        level
+            .root_preserved
+            .retain(|(key, _)| key != CHUNKS_CHECKED);
+        if chunks_checked {
+            level
+                .root_preserved
+                .push((CHUNKS_CHECKED.to_owned(), Tag::Int(DATA_VERSION)));
         }
         Ok((
             Self {
@@ -1064,6 +1164,127 @@ mod tests {
             save_level_data(&dir, &LevelData::default()).unwrap();
             assert!(SaveSession::open(&tmp.0).is_ok());
         }
+    }
+
+    /// 主世界一个好区块，下界 `pos` 一个 `saved` 版本存的。
+    ///
+    /// One good chunk in the overworld, one saved by version `saved` at `pos` in the nether.
+    fn put_chunks(dir: &WorldDir, pos: mc_bamboo_core::ChunkPos, saved: i32) {
+        use mc_bamboo_storage::anvil::{RegionCompression, RegionPos, open_region};
+
+        for (dim, pos, version) in [
+            (
+                DimId::Overworld,
+                mc_bamboo_core::ChunkPos::new(0, 0),
+                DATA_VERSION,
+            ),
+            (DimId::Nether, pos, saved),
+        ] {
+            let mut bytes = Vec::new();
+            mc_bamboo_nbt::write_named(
+                "",
+                &Tag::Compound(vec![("DataVersion".to_owned(), Tag::Int(version))]),
+                &mut bytes,
+            );
+            open_region(
+                dir.region_dir(dim),
+                RegionPos::of(pos),
+                RegionCompression::Zlib,
+            )
+            .unwrap()
+            .write(pos, Some(&bytes), 1)
+            .unwrap();
+        }
+    }
+
+    /// `level.dat` 是 26.3 的、里面还有别的版本存的区块，也不许打开：说清有几个、在哪个维度、
+    /// 怎么办，一个文件都不写。
+    ///
+    /// A 26.3 `level.dat` with chunks of another version inside is refused too: how many, in which
+    /// dimension and what to do, without writing any file.
+    #[test]
+    fn chunks_of_another_version_are_refused_before_anything_is_written() {
+        use mc_bamboo_core::ChunkPos;
+        use mc_bamboo_storage::world_dir::save_level_data;
+
+        let old = [
+            " 1 个区块（下界 1 个",
+            "下界 [3, -40]",
+            "旧版",
+            "备份",
+            "--forceUpgrade",
+            "stop",
+        ];
+        let new = [
+            " 1 个区块（下界 1 个",
+            "下界 [3, -40]",
+            "更新",
+            "不能降级",
+            "备份",
+        ];
+        let lz4 = [
+            " 1 个区块（下界 1 个",
+            "下界 [3, -40]",
+            "备份",
+            "region-file-compression 改成 deflate",
+            "--forceUpgrade --recreateRegionFiles",
+        ];
+        for (name, saved, parts) in [
+            ("old", 3465, &old[..]),
+            ("new", DATA_VERSION + 1, &new[..]),
+            ("lz4", DATA_VERSION, &lz4[..]),
+        ] {
+            let tmp = TempDir::new(&format!("chunk-version-{name}"));
+            let dir = WorldDir::new(&tmp.0);
+            save_level_data(&dir, &LevelData::default()).unwrap();
+            put_chunks(&dir, ChunkPos::new(3, -40), saved);
+            let file = dir.region_dir(DimId::Nether).join("r.0.-2.mca");
+            if name == "lz4" {
+                let mut bytes = std::fs::read(&file).unwrap();
+                bytes[8192 + 4] = 4;
+                std::fs::write(&file, bytes).unwrap();
+            }
+            let before = std::fs::read(&file).unwrap();
+            for error in [
+                check_world(&tmp.0).unwrap_err(),
+                SaveSession::open(&tmp.0).unwrap_err(),
+            ] {
+                let error = error.to_string();
+                for part in parts.iter().chain(&[&*tmp.0.display().to_string()]) {
+                    assert!(error.contains(part), "{part} / {error}");
+                }
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert!(!tmp.0.join("session.lock").exists());
+            assert!(!dir.entities_dir(DimId::Overworld).exists());
+        }
+    }
+
+    /// 每个存档只查一次：查过的记在 `level.dat` 里。官方服务端重写 `level.dat` 会让下一次开服重查。
+    ///
+    /// A save is checked once and `level.dat` remembers it. A `level.dat` rewritten by vanilla
+    /// makes the next start check again.
+    #[test]
+    fn the_chunks_of_a_save_are_checked_once() {
+        use mc_bamboo_core::ChunkPos;
+        use mc_bamboo_storage::world_dir::save_level_data;
+
+        let tmp = TempDir::new("chunks-checked");
+        let dir = WorldDir::new(&tmp.0);
+        put_chunks(&dir, ChunkPos::new(1, 1), DATA_VERSION);
+        assert!(check_world(&tmp.0).unwrap());
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        session.save_all(&Global::default(), 1).unwrap();
+        session.close();
+
+        // 查过之后才放进来的旧区块，用来看有没有重查。
+        // Old chunks put in after the check show whether it ran again.
+        put_chunks(&dir, ChunkPos::new(1, 1), 3465);
+        assert!(check_world(&tmp.0).unwrap());
+        let mut level = load_level_data(&dir).data;
+        level.root_preserved.clear();
+        save_level_data(&dir, &level).unwrap();
+        assert!(check_world(&tmp.0).is_err());
     }
 
     #[test]
@@ -1738,7 +1959,7 @@ mod missing_enabled_pack {
                 if existing {
                     fs::write(&lock, b"original").unwrap();
                 }
-                assert!(super::check_world_layout(root).is_err());
+                assert!(super::check_world(root).is_err());
                 let err = super::SaveSession::open(root).err().unwrap();
                 assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
                 let shown = err.to_string();
@@ -1792,7 +2013,7 @@ mod missing_enabled_pack {
             } else {
                 dir.level_dat()
             };
-            let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+            let outcome = super::SaveSession::open_with(dir.root(), false, |dir, level| {
                 crate::datapack::PackState::open_world(
                     dir,
                     level,
@@ -1871,7 +2092,7 @@ mod missing_enabled_pack {
         let before = fs::read(&file).unwrap();
         let level_before = fs::read(dir.level_dat()).unwrap();
 
-        let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let outcome = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -1911,7 +2132,7 @@ mod missing_enabled_pack {
         assert!(!dir.session_lock().exists());
 
         write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
-        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let opened = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -1988,7 +2209,7 @@ mod missing_enabled_pack {
             "file/a",
         );
         let open = |dir: &WorldDir| {
-            super::SaveSession::open_with(dir.root(), |dir, level| {
+            super::SaveSession::open_with(dir.root(), false, |dir, level| {
                 crate::datapack::PackState::open_world(
                     dir,
                     level,
@@ -2092,7 +2313,7 @@ mod missing_enabled_pack {
             )],
         );
         let before = snapshot(dir.root());
-        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let opened = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -2171,7 +2392,7 @@ mod missing_enabled_pack {
         assert_eq!(saved(), original);
         write_pack(&dir, "frost", &[]);
         let before = snapshot(dir.root());
-        let error = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let error = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -2213,7 +2434,7 @@ mod missing_enabled_pack {
         )
         .unwrap();
         write_pack(&dir, "frost", &[(entry, plains)]);
-        let (session, _) = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let (session, _) = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -2264,7 +2485,7 @@ mod missing_enabled_pack {
         )
         .unwrap();
         let open = || {
-            super::SaveSession::open_with(dir.root(), |dir, level| {
+            super::SaveSession::open_with(dir.root(), false, |dir, level| {
                 crate::datapack::PackState::open_world(
                     dir,
                     level,
@@ -2337,7 +2558,7 @@ mod missing_enabled_pack {
             "filter":{"block":[{"namespace":"minecraft","path":"worldgen/material_rule/overworld_caves.json"}]}
         }"#).unwrap();
         let before = snapshot(dir.root());
-        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+        let opened = super::SaveSession::open_with(dir.root(), false, |dir, level| {
             crate::datapack::PackState::open_world(
                 dir,
                 level,
@@ -2373,7 +2594,7 @@ mod missing_enabled_pack {
             ..Default::default()
         };
         let open = |dir: &WorldDir| {
-            super::SaveSession::open_with(dir.root(), |dir, level| {
+            super::SaveSession::open_with(dir.root(), false, |dir, level| {
                 crate::datapack::PackState::open_world(
                     dir,
                     level,

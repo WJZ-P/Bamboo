@@ -292,6 +292,14 @@ pub struct WorldConfig {
     ///
     /// The world directory. `None` disables saving (tests, oracle, load tests).
     pub world_dir: Option<PathBuf>,
+    /// 这次开服已经查过 `world_dir` 里每个区块是哪个版本存的（[`check_world`] 的返回值）。
+    /// `false` 时打开存档自己会查。
+    ///
+    /// Every chunk in `world_dir` was already checked for the version that saved it during this
+    /// start (what [`check_world`] returned). When `false`, opening the save does the check.
+    ///
+    /// [`check_world`]: crate::save_session::check_world
+    pub chunks_checked: bool,
     /// 启动时给世界规则表里的一条整数规则定值（只用 `respawn_radius`）。
     /// `None` 用官方缺省；需要固定出生点的嵌入式测试显式设成 0。
     /// An optional initial integer game rule value for the world (only
@@ -430,6 +438,7 @@ impl Default for WorldConfig {
             spawn_radius: None,
             broadcast_console_to_ops: true,
             properties: crate::server_properties::ServerProperties::default(),
+            chunks_checked: false,
             bench: None,
             server_data: None,
             dev_restart: None,
@@ -916,28 +925,30 @@ impl World {
         // read level.dat. On failure, refuse to start instead of running unlocked.
         let mut global = Global::default();
         let (mut save, startup_error) = match (&config.world_dir, infinite_flat) {
-            (Some(root), false) => match SaveSession::open_with(root, |dir, loaded| {
-                crate::datapack::PackState::open_world(
-                    dir,
-                    loaded,
-                    config.properties.function_permission_level,
-                    &config.world_gen,
-                    &config.initial_data_packs,
-                    config.world_preset.as_ref(),
-                    plugins.as_ref(),
-                )
-            }) {
-                Ok((mut session, packs)) => {
-                    global.packs = packs;
-                    session.set_region_compression(config.properties.region_compression);
-                    (Some(session), None)
+            (Some(root), false) => {
+                match SaveSession::open_with(root, config.chunks_checked, |dir, loaded| {
+                    crate::datapack::PackState::open_world(
+                        dir,
+                        loaded,
+                        config.properties.function_permission_level,
+                        &config.world_gen,
+                        &config.initial_data_packs,
+                        config.world_preset.as_ref(),
+                        plugins.as_ref(),
+                    )
+                }) {
+                    Ok((mut session, packs)) => {
+                        global.packs = packs;
+                        session.set_region_compression(config.properties.region_compression);
+                        (Some(session), None)
+                    }
+                    Err(error) => {
+                        let message = format!("could not open the world directory: {error}");
+                        error!(%message, "refusing to start");
+                        (None, Some(message))
+                    }
                 }
-                Err(error) => {
-                    let message = format!("could not open the world directory: {error}");
-                    error!(%message, "refusing to start");
-                    (None, Some(message))
-                }
-            },
+            }
             _ if plugins.is_some() => match crate::datapack::PackState::open_with_plugins(
                 None,
                 &Default::default(),

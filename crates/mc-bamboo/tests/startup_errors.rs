@@ -87,3 +87,51 @@ fn a_port_in_use_says_which_and_where_to_change_it() {
     let line = failure(folder.path(), Some(&format!("127.0.0.1:{port}")));
     assert!(line.contains("命令行"), "{line}");
 }
+
+/// 存档里夹着旧版本的区块：不启动，最后一行说清有几个、在哪、怎么升级，存档一个字节都不动。
+///
+/// A save with a chunk of an older version does not start; the last line says how many, where and
+/// how to upgrade, and the save keeps every byte.
+#[test]
+fn chunks_of_an_older_version_stop_the_start() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(
+        folder.path().join("server.properties"),
+        "server-ip=127.0.0.1\nserver-port=26411\n",
+    )
+    .unwrap();
+    let region = folder
+        .path()
+        .join("world/dimensions/minecraft/the_nether/region");
+    fs::create_dir_all(&region).unwrap();
+    // 不压缩（3）的一个区块 [2, 0]，只有 1.20.1 的 `DataVersion`。
+    // One uncompressed (3) chunk at [2, 0] holding just the `DataVersion` of 1.20.1.
+    let nbt = [
+        &[10, 0, 0, 3, 0, 11][..],
+        b"DataVersion",
+        &3465_i32.to_be_bytes(),
+        &[0],
+    ]
+    .concat();
+    let mut bytes = vec![0; 8192];
+    bytes[8..12].copy_from_slice(&(2 << 8 | 1_i32).to_be_bytes());
+    bytes.extend((nbt.len() as i32 + 1).to_be_bytes());
+    bytes.push(3);
+    bytes.extend(nbt);
+    bytes.resize(3 * 4096, 0);
+    let file = region.join("r.0.0.mca");
+    fs::write(&file, &bytes).unwrap();
+    let line = failure(folder.path(), None);
+    for part in [
+        "1 个区块（下界 1 个；区块坐标例如下界 [2, 0]）",
+        "旧版",
+        "存档没有改动",
+        "--forceUpgrade",
+        folder.path().join("world").to_str().unwrap(),
+    ] {
+        assert!(line.contains(part), "{part} / {line}");
+    }
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert!(!folder.path().join("world/session.lock").exists());
+    assert!(!folder.path().join("world/level.dat").exists());
+}
