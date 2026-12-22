@@ -67,11 +67,35 @@ const SURFACE_OFFSETS: [[i32; 2]; 13] = [
     [1, 1],
 ];
 
+/// 一个点周围的 12 个含水层格子，按 x、y、z 顺序。分量分开放，求距离时一次算一排。
+/// The 12 aquifer cells around a point in x, y, z order, split by component so the distances are
+/// computed a row at a time.
 #[derive(Clone, Copy, Default)]
-struct Candidate {
-    index: usize,
-    height: i32,
-    horizontal_squared: i32,
+struct Candidates {
+    index: [usize; 12],
+    height: [i32; 12],
+    horizontal_squared: [i32; 12],
+}
+
+/// 12 个候选到同一点的距离平方，低 4 位放倒过来的次序：等距时后来的候选排在前面。
+/// Squared distances from one point to the 12 candidates, with the reversed position in the low
+/// four bits: later candidates win ties.
+#[derive(Clone, Copy)]
+struct Distances([i32; 12]);
+
+impl Distances {
+    /// 比 `key` 远的里面最近的一个。 / The nearest one farther than `key`.
+    fn after(&self, key: i32) -> i32 {
+        self.0.iter().fold(i32::MAX, |nearest, &other| {
+            nearest.min(if other > key { other } else { i32::MAX })
+        })
+    }
+}
+
+/// [`Distances`] 里一个键的距离平方和候选下标。
+/// The squared distance and candidate position of a [`Distances`] key.
+fn split_key(key: i32) -> (i32, usize) {
+    (key >> 4, 11 - (key & 15) as usize)
 }
 
 /// `Aquifer.NoiseBasedAquifer` 的区块级状态。
@@ -97,7 +121,7 @@ pub struct Aquifer<'a> {
     status: Vec<Option<FluidStatus>>,
     locations: Vec<i64>,
     candidate_key: Option<(i32, i32, i32)>,
-    candidates: [Candidate; 12],
+    candidates: Candidates,
     /// `surfaceLevel` 的 (x, z) → 高度，按 quart 格缓存。
     surface_levels: HashMap<i64, i32>,
     /// 高于这个 y 就不采样含水层，直接用全局流体规则。
@@ -150,7 +174,7 @@ impl<'a> Aquifer<'a> {
             status: vec![None; cells],
             locations: vec![LOCATION_EMPTY; cells],
             candidate_key: None,
-            candidates: [Candidate::default(); 12],
+            candidates: Candidates::default(),
             surface_levels: HashMap::new(),
             skip_sampling_above_y: 0,
             should_schedule_fluid_update: false,
@@ -196,7 +220,7 @@ impl<'a> Aquifer<'a> {
             status: Vec::new(),
             locations: Vec::new(),
             candidate_key: None,
-            candidates: [Candidate::default(); 12],
+            candidates: Candidates::default(),
             surface_levels: HashMap::new(),
             skip_sampling_above_y: 0,
             should_schedule_fluid_update: false,
@@ -287,42 +311,26 @@ impl<'a> Aquifer<'a> {
                         )
                     };
                     let (ox, oz) = (px - x, pz - z);
-                    self.candidates[slot] = Candidate {
-                        index,
-                        height: py,
-                        horizontal_squared: ox * ox + oz * oz,
-                    };
+                    self.candidates.index[slot] = index;
+                    self.candidates.height[slot] = py;
+                    self.candidates.horizontal_squared[slot] = ox * ox + oz * oz;
                     slot += 1;
                 }
             }
         }
     }
 
-    fn nearest(&mut self, x: i32, y: i32, z: i32) -> ([usize; 4], [i32; 4]) {
+    fn distances(&mut self, x: i32, y: i32, z: i32) -> Distances {
         let grid_y = grid_y(y + 1);
         if self.candidate_key != Some((x, grid_y, z)) {
             self.prepare_candidates(x, grid_y, z);
         }
-        let mut distances = [i32::MAX; 4];
-        let mut indices = [0usize; 4];
-        // 按 x、y、z 顺序访问，等距时后来的候选排在前面。
-        // Visit in x, y, z order. Later candidates win ties.
-        for candidate in &self.candidates {
-            let oy = candidate.height - y;
-            let distance = candidate.horizontal_squared + oy * oy;
-            let index = candidate.index;
-            if distance <= distances[0] {
-                shift4(&mut indices, &mut distances, 0, index, distance);
-            } else if distance <= distances[1] {
-                shift4(&mut indices, &mut distances, 1, index, distance);
-            } else if distance <= distances[2] {
-                shift4(&mut indices, &mut distances, 2, index, distance);
-            } else if distance <= distances[3] {
-                indices[3] = index;
-                distances[3] = distance;
-            }
-        }
-        (indices, distances)
+        let candidates = &self.candidates;
+        Distances(std::array::from_fn(|slot| {
+            let oy = candidates.height[slot] - y;
+            let distance = candidates.horizontal_squared[slot] + oy * oy;
+            (distance << 4) | (11 - slot as i32)
+        }))
     }
 
     fn sample_grid(
@@ -333,13 +341,17 @@ impl<'a> Aquifer<'a> {
         z: i32,
         density: f64,
     ) -> Option<u32> {
-        let (indices, distances) = self.nearest(x, y, z);
-        let first = self.status(context, indices[0]);
-        let nearest = similarity(distances[0], distances[1]);
+        let distances = self.distances(x, y, z);
+        let first_key = distances.after(i32::MIN);
+        let second_key = distances.after(first_key);
+        let (first_distance, first_slot) = split_key(first_key);
+        let (second_distance, second_slot) = split_key(second_key);
+        let first = self.status(context, self.candidates.index[first_slot]);
+        let nearest = similarity(first_distance, second_distance);
         let fluid = first.at(y);
         self.should_schedule_fluid_update = if nearest <= 0.0 {
             if nearest >= flowing_update_similarity() {
-                self.status(context, indices[1]) != first
+                self.status(context, self.candidates.index[second_slot]) != first
             } else {
                 false
             }
@@ -358,7 +370,7 @@ impl<'a> Aquifer<'a> {
                 return Some(fluid);
             }
             let mut barrier = f64::NAN;
-            let second = self.status(context, indices[1]);
+            let second = self.status(context, self.candidates.index[second_slot]);
             let raw_pressure =
                 self.calculate_pressure(context, x, y, z, &mut barrier, first, second);
             let pressure = nearest * raw_pressure;
@@ -366,8 +378,10 @@ impl<'a> Aquifer<'a> {
                 self.should_schedule_fluid_update = false;
                 return None;
             }
-            let third = self.status(context, indices[2]);
-            let second_similarity = similarity(distances[0], distances[2]);
+            let third_key = distances.after(second_key);
+            let (third_distance, third_slot) = split_key(third_key);
+            let third = self.status(context, self.candidates.index[third_slot]);
+            let second_similarity = similarity(first_distance, third_distance);
             if second_similarity > 0.0 {
                 let extra = nearest
                     * second_similarity
@@ -377,7 +391,7 @@ impl<'a> Aquifer<'a> {
                     return None;
                 }
             }
-            let third_similarity = similarity(distances[1], distances[2]);
+            let third_similarity = similarity(second_distance, third_distance);
             if third_similarity > 0.0 {
                 let extra = nearest
                     * third_similarity
@@ -394,11 +408,10 @@ impl<'a> Aquifer<'a> {
             let may_flow_13 = second_similarity >= flowing_update_similarity() && first != third;
             if may_flow_12 || may_flow_23 || may_flow_13 {
                 true
-            } else if second_similarity >= flowing_update_similarity()
-                && similarity(distances[0], distances[3]) >= flowing_update_similarity()
-            {
-                let fourth = self.status(context, indices[3]);
-                first != fourth
+            } else if second_similarity >= flowing_update_similarity() {
+                let (fourth_distance, fourth_slot) = split_key(distances.after(third_key));
+                similarity(first_distance, fourth_distance) >= flowing_update_similarity()
+                    && first != self.status(context, self.candidates.index[fourth_slot])
             } else {
                 false
             }
@@ -806,21 +819,6 @@ fn is_air(state: u32) -> bool {
     state == 0
 }
 
-fn shift4(
-    indices: &mut [usize; 4],
-    distances: &mut [i32; 4],
-    at: usize,
-    index: usize,
-    distance: i32,
-) {
-    for slot in (at + 1..4).rev() {
-        indices[slot] = indices[slot - 1];
-        distances[slot] = distances[slot - 1];
-    }
-    indices[at] = index;
-    distances[at] = distance;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,7 +871,7 @@ mod tests {
             aquifer.candidate_key = None;
             for (x, z) in [(-12, -12), (4, 4), (5, 4), (5, 5), (6, 5), (6, 6)] {
                 for y in (-16..=16).rev() {
-                    let (indices, distances) = aquifer.nearest(x, y, z);
+                    let distances = aquifer.distances(x, y, z);
                     let mut all = Vec::new();
                     for dx in 0..2 {
                         for dy in -1..=1 {
@@ -894,8 +892,11 @@ mod tests {
                     }
                     all.reverse();
                     all.sort_by_key(|&(distance, _)| distance);
-                    for i in 0..4 {
-                        assert_eq!((distances[i], indices[i]), all[i]);
+                    let mut key = i32::MIN;
+                    for expected in &all[..4] {
+                        key = distances.after(key);
+                        let (distance, slot) = split_key(key);
+                        assert_eq!((distance, aquifer.candidates.index[slot]), *expected);
                     }
                 }
             }
