@@ -6,14 +6,14 @@
 use std::{
     error::Error,
     ffi::{OsStr, OsString},
-    future,
+    fmt, future, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use mc_bamboo_server::{
     GAME_VERSION, Server,
-    config_files::{ConfigFiles, load_or_create, log_startup, read, world_dir},
+    config_files::{ConfigFiles, PROPERTIES_FILE, load_or_create, log_startup, read, world_dir},
     dev_restart::Stopped,
     logging::{self, LogSetup},
 };
@@ -112,8 +112,29 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     if let Err(error) = &result {
         error!(%error, "Bamboo stopped with an error");
     }
-    result
+    result.map_err(|error| Plain(error.to_string()).into())
 }
+
+/// `main` 返回的错误由标准库按 `Debug` 打印，`io::Error` 会变成一串 `Custom { kind: … }`。
+/// 包上这一层，终端最后一行就是说给人看的那句话。
+///
+/// The standard library prints the error `main` returns with `Debug`, which turns an `io::Error`
+/// into `Custom { kind: … }`. This wrapper makes the last line on the terminal the readable text.
+struct Plain(String);
+
+impl fmt::Debug for Plain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for Plain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for Plain {}
 
 async fn run(
     directory: &Path,
@@ -122,6 +143,7 @@ async fn run(
     let files: ConfigFiles = load_or_create(directory, true)?;
     log_startup(directory, &files);
 
+    let from_command_line = address_override.is_some();
     let address = match address_override {
         Some(address) => {
             info!(
@@ -139,7 +161,9 @@ async fn run(
             format!("{host}:{}", files.official.server_port)
         }
     };
-    let listener: TcpListener = mc_bamboo_server::dev_restart::inherited_or_bind(&address).await?;
+    let listener: TcpListener = mc_bamboo_server::dev_restart::inherited_or_bind(&address)
+        .await
+        .map_err(|error| bind_failure(&error, &address, from_command_line, directory))?;
     let mut config = files.to_server_config(directory);
     config.plugins_directory = Some(mc_bamboo_server::portable::plugins(directory)?);
     let local = listener.local_addr()?;
@@ -162,6 +186,45 @@ async fn run(
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// 监听不了时说清楚是哪个端口、多半为什么、去哪里改。
+///
+/// Says which port could not be listened on, the likely reason and where to change it.
+fn bind_failure(
+    error: &io::Error,
+    address: &str,
+    from_command_line: bool,
+    directory: &Path,
+) -> String {
+    let port = address.rsplit_once(':').map_or(address, |(_, port)| port);
+    let file = directory.join(PROPERTIES_FILE);
+    let file = std::path::absolute(&file).unwrap_or(file);
+    let (port_setting, host_setting) = if from_command_line {
+        let setting = "命令行最后的监听地址".to_owned();
+        (setting.clone(), setting)
+    } else {
+        (
+            format!(" {} 里的 server-port ", file.display()),
+            format!(" {} 里的 server-ip ", file.display()),
+        )
+    };
+    let advice = match error.kind() {
+        io::ErrorKind::AddrInUse => format!(
+            "端口 {port} 已经被占用，多半是另一个 Bamboo 或 Minecraft 服务端还开着。先把它关掉；\
+             要两个一起开，就把{port_setting}改成别的端口"
+        ),
+        io::ErrorKind::PermissionDenied => format!(
+            "系统不让用端口 {port}：1024 以下的端口一般要管理员权限，Windows 也会保留一些端口。\
+             请把{port_setting}改成别的端口"
+        ),
+        io::ErrorKind::AddrNotAvailable => format!(
+            "监听地址 {address} 不是这台电脑的地址。请修改{host_setting}，一般留空，\
+             监听这台电脑的全部地址"
+        ),
+        _ => format!("监听不了 {address}。请检查{host_setting}和端口，地址一般留空"),
+    };
+    format!("{advice}。服务器没有启动（系统原文：{error}，监听地址 {address}）")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -266,6 +329,48 @@ mod tests {
         let (directory, action) = parse_args([]).unwrap();
         assert_eq!(directory, PathBuf::from("."));
         assert_eq!(action, Action::Serve(None));
+    }
+
+    /// 监听不了的每种原因都说清端口或地址、去哪里改；命令行给的地址不能叫人去改文件。
+    ///
+    /// Every reason for not listening names the port or address and where to change it; an
+    /// address from the command line must not send anyone to the file.
+    #[test]
+    fn a_failure_to_listen_says_what_to_change() {
+        let directory = Path::new("/srv/bamboo");
+        let file = std::path::absolute(directory.join(PROPERTIES_FILE)).unwrap();
+        let file = file.to_str().unwrap();
+        for (kind, address, parts) in [
+            (
+                io::ErrorKind::AddrInUse,
+                "0.0.0.0:26410",
+                ["端口 26410 已经被占用", "server-port"],
+            ),
+            (
+                io::ErrorKind::PermissionDenied,
+                "0.0.0.0:80",
+                ["不让用端口 80", "server-port"],
+            ),
+            (
+                io::ErrorKind::AddrNotAvailable,
+                "192.0.2.1:25565",
+                ["192.0.2.1:25565 不是这台电脑的地址", "server-ip"],
+            ),
+            (
+                io::ErrorKind::Other,
+                "nowhere:25565",
+                ["监听不了 nowhere:25565", "server-ip"],
+            ),
+        ] {
+            let error = io::Error::new(kind, "original");
+            let text = bind_failure(&error, address, false, directory);
+            for part in parts.into_iter().chain([file, "original", "没有启动"]) {
+                assert!(text.contains(part), "{part} / {text}");
+            }
+            let text = bind_failure(&error, address, true, directory);
+            assert!(text.contains(parts[0]) && text.contains("命令行"), "{text}");
+            assert!(!text.contains(file), "{text}");
+        }
     }
 
     #[test]
