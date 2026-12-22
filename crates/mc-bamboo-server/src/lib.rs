@@ -26,6 +26,8 @@ mod query;
 mod rate;
 mod rcon;
 mod server;
+#[cfg(test)]
+mod test_log;
 mod tick_metrics;
 
 pub use code_of_conduct::CodeOfConductError;

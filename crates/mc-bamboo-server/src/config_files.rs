@@ -8,6 +8,8 @@
 //! `server.properties` 不会丢东西。`ServerConfig::default()` 是「不读配置文件」的
 //! 嵌入用法（测试、oracle、压测）的默认值，和这里写出来的官方默认值不同。
 
+mod source;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -27,6 +29,7 @@ use mc_bamboo_game::{
     worldgen_cache::WorldgenCacheSettings,
 };
 use mc_bamboo_protocol::packet::play::GameMode;
+use mc_bamboo_storage::world_dir::replace_user_file;
 use toml::{Table, Value};
 use tracing::{error, info, warn};
 
@@ -355,6 +358,23 @@ impl PartialEq for WrittenAdvanced {
 
 impl Eq for WrittenAdvanced {}
 
+/// `bamboo.toml` 里不认识的项，多半是键名写错了。不起作用，但写回时原样留着：写错名字的
+/// 转发密钥不能因为启动一次就没了。和 [`WrittenAdvanced`] 一样只是记账，比较时不看。
+///
+/// Entries of `bamboo.toml` Bamboo does not know, usually misspelt keys. They have no effect
+/// but are written back: a secret under a misspelt key must survive a start. Bookkeeping like
+/// [`WrittenAdvanced`], ignored when comparing.
+#[derive(Debug, Clone, Default)]
+pub struct UnknownEntries(Table);
+
+impl PartialEq for UnknownEntries {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for UnknownEntries {}
+
 /// Bamboo 自己的配置项，按 `bamboo.toml` 里的写法存（`entity_threads = 0` 是「自动」）。
 /// 变成运行时的 [`ServerConfig`] 见 [`BambooConfig::apply_to`]。
 ///
@@ -484,6 +504,8 @@ pub struct BambooConfig {
     ///
     /// The advanced keys the file sets by hand, kept on write-back.
     pub written_advanced: WrittenAdvanced,
+    /// 文件里不认识的项，写回时保留。 / Entries the file has that Bamboo does not know, kept.
+    pub unknown: UnknownEntries,
 }
 
 impl Default for BambooConfig {
@@ -538,6 +560,7 @@ impl Default for BambooConfig {
             log_file_level: String::new(),
             log_filter: String::new(),
             written_advanced: WrittenAdvanced::default(),
+            unknown: UnknownEntries::default(),
         }
     }
 }
@@ -826,6 +849,17 @@ impl BambooConfig {
                 out.push_str(&format!("{key} = {text}\n"));
             }
         }
+        // 排在最后：里面可能有 `[表]`，它后面的键都算那张表的。
+        // Last, because a `[table]` in here would swallow every key after it.
+        if !self.unknown.0.is_empty() {
+            out.push_str(concat!(
+                "\n",
+                "# ---- 不认识的项 ----\n",
+                "\n",
+                "# Bamboo 不认识下面的项，它们没有起作用：键名多半写错了，改对名字，或者删掉。\n",
+            ));
+            out.push_str(&self.unknown.0.to_string());
+        }
         out
     }
 
@@ -853,6 +887,15 @@ impl BambooConfig {
                 defaults.director_mode
             })
         };
+        let unknown = UnknownEntries(
+            table
+                .iter()
+                .filter(|(key, _)| {
+                    !VISIBLE_KEYS.contains(&key.as_str()) && !ADVANCED_KEYS.contains(&key.as_str())
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
         let written_advanced = WrittenAdvanced(
             ADVANCED_KEYS
                 .iter()
@@ -1043,6 +1086,7 @@ impl BambooConfig {
             log_file_level: read_log_level(table, "log_file_level", file, ""),
             log_filter: string(table, "log_filter", file, ""),
             written_advanced,
+            unknown,
         }
     }
 }
@@ -1171,7 +1215,12 @@ fn string(table: &Table, key: &str, file: &Path, default: &str) -> String {
         None => default.to_owned(),
         Some(Value::String(value)) => value.clone(),
         Some(value) => {
-            warn!(key, original = %value, file = %file.display(), used = default, "invalid Bamboo config value, using default");
+            let original = if source::is_secret(key) {
+                "(hidden)".to_owned()
+            } else {
+                value.to_string()
+            };
+            warn!(key, original, file = %file.display(), used = default, "invalid Bamboo config value, using default");
             default.to_owned()
         }
     }
@@ -1501,6 +1550,7 @@ impl Default for OfficialConfig {
             defaults.insert(key, value);
         }
         let get = |key: &str| defaults.get(key).copied().unwrap_or("");
+        let flag = |key: &str| get(key) == "true";
         let passthrough = OFFICIAL_DEFAULTS
             .iter()
             .filter(|(key, _)| !IMPLEMENTED.contains(key))
@@ -1510,35 +1560,35 @@ impl Default for OfficialConfig {
             motd: get("motd").to_owned(),
             max_players: get("max-players").parse().unwrap_or(20),
             view_distance: get("view-distance").parse().unwrap_or(10),
-            online_mode: parse_bool(get("online-mode")),
-            prevent_proxy_connections: parse_bool(get("prevent-proxy-connections")),
-            enforce_secure_profile: parse_bool(get("enforce-secure-profile")),
+            online_mode: flag("online-mode"),
+            prevent_proxy_connections: flag("prevent-proxy-connections"),
+            enforce_secure_profile: flag("enforce-secure-profile"),
             compression_threshold: get("network-compression-threshold").parse().unwrap_or(256),
-            broadcast_console_to_ops: parse_bool(get("broadcast-console-to-ops")),
+            broadcast_console_to_ops: flag("broadcast-console-to-ops"),
             server_ip: String::new(),
             server_port: get("server-port").parse().unwrap_or(25565),
             level_name: get("level-name").to_owned(),
             level_seed: get("level-seed").to_owned(),
             level_type: get("level-type").to_owned(),
             generator_settings: get("generator-settings").to_owned(),
-            generate_structures: parse_bool(get("generate-structures")),
+            generate_structures: flag("generate-structures"),
             difficulty: DEFAULT_DIFFICULTY,
             game_mode: GameMode::Survival,
-            force_game_mode: parse_bool(get("force-gamemode")),
-            hardcore: parse_bool(get("hardcore")),
+            force_game_mode: flag("force-gamemode"),
+            hardcore: flag("hardcore"),
             spawn_protection: get("spawn-protection").parse().unwrap_or(16),
-            allow_flight: parse_bool(get("allow-flight")),
+            allow_flight: flag("allow-flight"),
             pause_when_empty_seconds: get("pause-when-empty-seconds").parse().unwrap_or(60),
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
-            enforce_whitelist: parse_bool(get("enforce-whitelist")),
-            white_list: parse_bool(get("white-list")),
+            enforce_whitelist: flag("enforce-whitelist"),
+            white_list: flag("white-list"),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
             max_tick_time: 60_000,
             broadcast_rcon_to_ops: true,
             function_permission_level: 2,
             entity_broadcast_range_percentage: 100,
             simulation_distance: 10,
-            enable_status: parse_bool(get("enable-status")),
+            enable_status: flag("enable-status"),
             rate_limit: 0,
             rcon_password: String::new(),
             rcon_port: 25575,
@@ -1547,8 +1597,8 @@ impl Default for OfficialConfig {
             enable_query: false,
             management_enabled: false,
             management: crate::ManagementConfig::default(),
-            log_ips: parse_bool(get("log-ips")),
-            accepts_transfers: parse_bool(get("accepts-transfers")),
+            log_ips: flag("log-ips"),
+            accepts_transfers: flag("accepts-transfers"),
             chat_spam_threshold_seconds: get("chat-spam-threshold-seconds").parse().unwrap_or(10),
             command_spam_threshold_seconds: get("command-spam-threshold-seconds")
                 .parse()
@@ -1560,13 +1610,13 @@ impl Default for OfficialConfig {
             initial_enabled_packs: get("initial-enabled-packs").to_owned(),
             initial_disabled_packs: get("initial-disabled-packs").to_owned(),
             region_file_compression: get("region-file-compression").to_owned(),
-            require_resource_pack: parse_bool(get("require-resource-pack")),
+            require_resource_pack: flag("require-resource-pack"),
             resource_pack: get("resource-pack").to_owned(),
             resource_pack_id: get("resource-pack-id").to_owned(),
             resource_pack_prompt: get("resource-pack-prompt").to_owned(),
             resource_pack_sha1: get("resource-pack-sha1").to_owned(),
-            hide_online_players: parse_bool(get("hide-online-players")),
-            enable_code_of_conduct: parse_bool(get("enable-code-of-conduct")),
+            hide_online_players: flag("hide-online-players"),
+            enable_code_of_conduct: flag("enable-code-of-conduct"),
             code_of_conduct: Vec::new(),
             bug_report_link: get("bug-report-link").to_owned(),
             passthrough,
@@ -1669,67 +1719,74 @@ impl OfficialConfig {
 
     /// 官方逐键读 `Properties`：坏的整型用默认值并写回默认值，坏的布尔按
     /// `Boolean.valueOf` 一律当 false，字符串原样用。
-    fn from_properties(text: &str, file: &Path) -> Self {
+    fn from_entries(entries: Vec<(String, String)>, file: &Path) -> Self {
         let mut config = Self::default();
         let mut passthrough = Vec::new();
         let mut seen = BTreeSet::new();
-        for line in text.lines() {
-            let line = line.trim_end_matches('\r');
-            if line.starts_with('#') || line.starts_with('!') || line.trim().is_empty() {
-                continue;
-            }
-            let (key, value) = split_property(line);
-            if key.is_empty() || seen.contains(&key) {
-                continue;
-            }
+        for (key, value) in entries {
             seen.insert(key.clone());
             if !IMPLEMENTED.contains(&key.as_str()) {
-                // 存的是解码后的原值：写回时统一转义一次，避免反复写回把反斜杠越堆越多。
-                passthrough.push((key, unescape(&value)));
+                passthrough.push((key, value));
                 continue;
             }
             match key.as_str() {
                 "motd" => config.motd = value,
-                "max-players" => config.max_players = parse_u32(&value, "max-players", file, 20),
+                "max-players" => config.max_players = parse_number(&value, "max-players", file, 20),
                 "view-distance" => {
-                    config.view_distance = parse_u8(&value, "view-distance", file, 10)
+                    config.view_distance = parse_number(&value, "view-distance", file, 10)
                 }
-                "online-mode" => config.online_mode = parse_bool(&value),
+                "online-mode" => config.online_mode = parse_bool(&value, "online-mode", file),
                 "prevent-proxy-connections" => {
-                    config.prevent_proxy_connections = parse_bool(&value)
+                    config.prevent_proxy_connections =
+                        parse_bool(&value, "prevent-proxy-connections", file)
                 }
-                "enforce-secure-profile" => config.enforce_secure_profile = parse_bool(&value),
+                "enforce-secure-profile" => {
+                    config.enforce_secure_profile =
+                        parse_bool(&value, "enforce-secure-profile", file)
+                }
                 "network-compression-threshold" => {
                     config.compression_threshold =
-                        parse_i32(&value, "network-compression-threshold", file, 256);
+                        parse_number(&value, "network-compression-threshold", file, 256);
                 }
-                "broadcast-console-to-ops" => config.broadcast_console_to_ops = parse_bool(&value),
+                "broadcast-console-to-ops" => {
+                    config.broadcast_console_to_ops =
+                        parse_bool(&value, "broadcast-console-to-ops", file)
+                }
                 "server-ip" => config.server_ip = value,
-                "server-port" => config.server_port = parse_u16(&value, "server-port", file, 25565),
+                "server-port" => {
+                    config.server_port = parse_number(&value, "server-port", file, 25565)
+                }
                 "level-name" => config.level_name = value,
                 "level-seed" => config.level_seed = value,
                 "level-type" => config.level_type = value,
                 "generator-settings" => config.generator_settings = value,
-                "generate-structures" => config.generate_structures = parse_bool(&value),
+                "generate-structures" => {
+                    config.generate_structures = parse_bool(&value, "generate-structures", file)
+                }
                 "difficulty" => config.difficulty = parse_difficulty(&value, file),
                 // 官方 `GameType.byName(name)` 不认识的名字就是生存模式，不算坏值。
                 // Official `GameType.byName(name)` maps an unknown name to survival.
                 "gamemode" => config.game_mode = server_properties::parse_game_mode(&value),
-                "force-gamemode" => config.force_game_mode = parse_bool(&value),
-                "hardcore" => config.hardcore = parse_bool(&value),
-                "spawn-protection" => {
-                    config.spawn_protection = parse_i32(&value, "spawn-protection", file, 16);
+                "force-gamemode" => {
+                    config.force_game_mode = parse_bool(&value, "force-gamemode", file)
                 }
-                "allow-flight" => config.allow_flight = parse_bool(&value),
+                "hardcore" => config.hardcore = parse_bool(&value, "hardcore", file),
+                "spawn-protection" => {
+                    config.spawn_protection = parse_number(&value, "spawn-protection", file, 16);
+                }
+                "allow-flight" => config.allow_flight = parse_bool(&value, "allow-flight", file),
                 "pause-when-empty-seconds" => {
                     config.pause_when_empty_seconds =
-                        parse_i32(&value, "pause-when-empty-seconds", file, 60)
+                        parse_number(&value, "pause-when-empty-seconds", file, 60)
                 }
                 "player-idle-timeout" => {
-                    config.player_idle_timeout = parse_i32(&value, "player-idle-timeout", file, 0);
+                    config.player_idle_timeout =
+                        parse_number(&value, "player-idle-timeout", file, 0);
                 }
-                "enforce-whitelist" => config.enforce_whitelist = parse_bool(&value),
-                "white-list" => config.white_list = parse_bool(&value),
+                "enforce-whitelist" => {
+                    config.enforce_whitelist = parse_bool(&value, "enforce-whitelist", file)
+                }
+                "white-list" => config.white_list = parse_bool(&value, "white-list", file),
                 "op-permission-level" => {
                     config.op_permission_level = parse_permission_level(
                         &value,
@@ -1738,22 +1795,30 @@ impl OfficialConfig {
                         DEFAULT_OP_PERMISSION_LEVEL,
                     );
                 }
-                "enable-status" => config.enable_status = parse_bool(&value),
-                "max-tick-time" => config.max_tick_time = value.parse().unwrap_or(60_000),
-                "rate-limit" => config.rate_limit = value.parse().unwrap_or(0),
-                "broadcast-rcon-to-ops" => config.broadcast_rcon_to_ops = parse_bool(&value),
+                "enable-status" => config.enable_status = parse_bool(&value, "enable-status", file),
+                "max-tick-time" => {
+                    config.max_tick_time = parse_number(&value, "max-tick-time", file, 60_000)
+                }
+                "rate-limit" => config.rate_limit = parse_number(&value, "rate-limit", file, 0),
+                "broadcast-rcon-to-ops" => {
+                    config.broadcast_rcon_to_ops = parse_bool(&value, "broadcast-rcon-to-ops", file)
+                }
                 "rcon.password" => config.rcon_password = value,
-                "rcon.port" => config.rcon_port = parse_i32(&value, "rcon.port", file, 25575),
-                "enable-rcon" => config.enable_rcon = parse_bool(&value),
-                "management-server-enabled" => config.management_enabled = parse_bool(&value),
+                "rcon.port" => config.rcon_port = parse_number(&value, "rcon.port", file, 25575),
+                "enable-rcon" => config.enable_rcon = parse_bool(&value, "enable-rcon", file),
+                "management-server-enabled" => {
+                    config.management_enabled =
+                        parse_bool(&value, "management-server-enabled", file)
+                }
                 "management-server-host" => config.management.host = value,
                 "management-server-port" => {
-                    config.management.port = parse_i32(&value, "management-server-port", file, 0)
+                    config.management.port = parse_number(&value, "management-server-port", file, 0)
                 }
                 "management-server-secret" => config.management.secret = value,
                 "management-server-allowed-origins" => config.management.allowed_origins = value,
                 "management-server-tls-enabled" => {
-                    config.management.tls_enabled = parse_bool(&value)
+                    config.management.tls_enabled =
+                        parse_bool(&value, "management-server-tls-enabled", file)
                 }
                 "management-server-tls-keystore" => config.management.keystore = value,
                 "management-server-tls-keystore-password" => {
@@ -1761,42 +1826,45 @@ impl OfficialConfig {
                 }
                 "status-heartbeat-interval" => {
                     config.management.heartbeat =
-                        parse_i32(&value, "status-heartbeat-interval", file, 0)
+                        parse_number(&value, "status-heartbeat-interval", file, 0)
                 }
-                "query.port" => config.query_port = parse_i32(&value, "query.port", file, 25565),
-                "enable-query" => config.enable_query = parse_bool(&value),
+                "query.port" => config.query_port = parse_number(&value, "query.port", file, 25565),
+                "enable-query" => config.enable_query = parse_bool(&value, "enable-query", file),
                 "function-permission-level" => {
                     config.function_permission_level =
                         parse_permission_level(&value, file, "function-permission-level", 2)
                 }
                 "entity-broadcast-range-percentage" => {
                     config.entity_broadcast_range_percentage =
-                        parse_i32(&value, "entity-broadcast-range-percentage", file, 100)
+                        parse_number(&value, "entity-broadcast-range-percentage", file, 100)
                             .clamp(10, 1000)
                 }
                 "simulation-distance" => {
-                    config.simulation_distance = parse_i32(&value, "simulation-distance", file, 10)
+                    config.simulation_distance =
+                        parse_number(&value, "simulation-distance", file, 10)
                 }
-                "log-ips" => config.log_ips = parse_bool(&value),
-                "accepts-transfers" => config.accepts_transfers = parse_bool(&value),
+                "log-ips" => config.log_ips = parse_bool(&value, "log-ips", file),
+                "accepts-transfers" => {
+                    config.accepts_transfers = parse_bool(&value, "accepts-transfers", file)
+                }
                 "chat-spam-threshold-seconds" => {
                     config.chat_spam_threshold_seconds =
-                        parse_i32(&value, "chat-spam-threshold-seconds", file, 10);
+                        parse_number(&value, "chat-spam-threshold-seconds", file, 10);
                 }
                 "command-spam-threshold-seconds" => {
                     config.command_spam_threshold_seconds =
-                        parse_i32(&value, "command-spam-threshold-seconds", file, 10);
+                        parse_number(&value, "command-spam-threshold-seconds", file, 10);
                 }
                 // `get("max-world-size", v -> Mth.clamp(v, 1, 29999984), 29999984)`：坏值用默认，
                 // 读到的值夹进范围。
                 // A bad value takes the default; a read value is clamped into range.
                 "max-world-size" => {
                     config.max_world_size =
-                        parse_i32(&value, "max-world-size", file, MAX_WORLD_SIZE)
+                        parse_number(&value, "max-world-size", file, MAX_WORLD_SIZE)
                             .clamp(1, MAX_WORLD_SIZE);
                 }
                 "max-chained-neighbor-updates" => {
-                    config.max_chained_neighbor_updates = parse_i32(
+                    config.max_chained_neighbor_updates = parse_number(
                         &value,
                         "max-chained-neighbor-updates",
                         file,
@@ -1806,13 +1874,20 @@ impl OfficialConfig {
                 "initial-enabled-packs" => config.initial_enabled_packs = value,
                 "initial-disabled-packs" => config.initial_disabled_packs = value,
                 "region-file-compression" => config.region_file_compression = value,
-                "require-resource-pack" => config.require_resource_pack = parse_bool(&value),
+                "require-resource-pack" => {
+                    config.require_resource_pack = parse_bool(&value, "require-resource-pack", file)
+                }
                 "resource-pack" => config.resource_pack = value,
                 "resource-pack-id" => config.resource_pack_id = value,
                 "resource-pack-prompt" => config.resource_pack_prompt = value,
                 "resource-pack-sha1" => config.resource_pack_sha1 = value,
-                "hide-online-players" => config.hide_online_players = parse_bool(&value),
-                "enable-code-of-conduct" => config.enable_code_of_conduct = parse_bool(&value),
+                "hide-online-players" => {
+                    config.hide_online_players = parse_bool(&value, "hide-online-players", file)
+                }
+                "enable-code-of-conduct" => {
+                    config.enable_code_of_conduct =
+                        parse_bool(&value, "enable-code-of-conduct", file)
+                }
                 "bug-report-link" => config.bug_report_link = value,
                 _ => unreachable!("IMPLEMENTED 和 match 必须同步"),
             }
@@ -2112,7 +2187,7 @@ pub fn stored_settings(directory: &Path) -> io::Result<std::collections::BTreeMa
     let text = fs::read_to_string(directory.join(PROPERTIES_FILE))?;
     Ok(text
         .lines()
-        .map(split_property)
+        .filter_map(split_property)
         .filter(|(k, _)| MUTABLE_PROPERTIES.contains(&k.as_str()))
         .collect())
 }
@@ -2127,18 +2202,15 @@ pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()
     // 已在管理接口校验过。用启动配置的无符号类型再解析会丢掉负数和超范围的视距。
     // Management already validated this value. Startup's unsigned fields would lose
     // negative numbers and large view distances when writing an unrelated setting.
-    let old = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            OfficialConfig::default().to_properties()
-        }
-        Err(error) => return Err(error),
+    let old = match source::read(&path)? {
+        Some(bytes) => source::properties_text(&path, bytes)?.0,
+        None => OfficialConfig::default().to_properties(),
     };
     let entry = format!("{key}={}\n", escape_value(value));
     let mut text = String::with_capacity(old.len() + entry.len());
     let mut found = false;
     for line in old.lines() {
-        if split_property(line).0 == key {
+        if split_property(line).is_some_and(|(found, _)| found == key) {
             if !found {
                 text.push_str(&entry);
                 found = true;
@@ -2151,85 +2223,39 @@ pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()
     if !found {
         text.push_str(&entry);
     }
-    fs::write(path, text)
+    replace_user_file(&path, text.as_bytes())
 }
 
-fn parse_bool(value: &str) -> bool {
-    value.eq_ignore_ascii_case("true")
-}
-
-fn parse_u32(value: &str, key: &str, file: &Path, default: u32) -> u32 {
-    value.parse().unwrap_or_else(|_| {
-        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
-        default
-    })
-}
-
-fn parse_u8(value: &str, key: &str, file: &Path, default: u8) -> u8 {
-    value.parse().unwrap_or_else(|_| {
-        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
-        default
-    })
-}
-
-fn parse_i32(value: &str, key: &str, file: &Path, default: i32) -> i32 {
-    value.parse().unwrap_or_else(|_| {
-        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
-        default
-    })
-}
-
-fn parse_u16(value: &str, key: &str, file: &Path, default: u16) -> u16 {
-    value.parse().unwrap_or_else(|_| {
-        warn!(key, original = value, file = %file.display(), used = default, "invalid server.properties value, using default");
-        default
-    })
-}
-
-/// Java `Properties.load` 的一行：键和值用第一个未转义的 `=`、`:` 或空白分开。
-fn split_property(line: &str) -> (String, String) {
-    let mut escaped = false;
-    let mut separator = None;
-    for (index, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-        } else if ch == '=' || ch == ':' || ch.is_whitespace() {
-            separator = Some((index, ch.len_utf8()));
-            break;
-        }
+/// 官方 `Boolean.valueOf`：只有 `true`（不分大小写）是真，其余全是假。`yes`、`on`、`1` 和后面
+/// 多了空格的 `true` 也就都是假，写了这些的多半不是这个意思，说一声。
+///
+/// Vanilla `Boolean.valueOf`: only `true` in any case is true. That makes `yes`, `on`, `1` and
+/// a `true` followed by a space false, which is rarely what was meant, so it is reported.
+fn parse_bool(value: &str, key: &str, file: &Path) -> bool {
+    let on = value.eq_ignore_ascii_case("true");
+    if !on && !value.eq_ignore_ascii_case("false") {
+        warn!(key, original = value, file = %file.display(), used = false, "server.properties switches only understand true and false; anything else counts as false, like the official server");
     }
-    let Some((at, width)) = separator else {
-        return (unescape(line), String::new());
-    };
-    let key = unescape(&line[..at]);
-    let rest = &line[at + width..];
-    let rest = rest.trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
-    (key, unescape(rest))
+    on
 }
 
-/// Java 属性文件里 `\=` `\:` `\ ` `\\` `\n` 这些转义还原成原字符。
-fn unescape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('f') => out.push('\u{c}'),
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    out
+fn parse_number<T: std::str::FromStr + std::fmt::Display>(
+    value: &str,
+    key: &str,
+    file: &Path,
+    default: T,
+) -> T {
+    value.parse().unwrap_or_else(|_| {
+        warn!(key, original = value, file = %file.display(), used = %default, "invalid server.properties value, using default");
+        default
+    })
+}
+
+/// 文件里的一行键值；注释、空行和写坏的行是 `None`。
+///
+/// One line's entry; `None` for comments, blank lines and malformed lines.
+fn split_property(line: &str) -> Option<(String, String)> {
+    source::java_properties(line).ok()?.into_iter().next()
 }
 
 /// 写回时值里的 `=`、`:`、`#`、`!` 和反斜杠要转义，和 `Properties.store` 一致；
@@ -2573,50 +2599,49 @@ pub(crate) fn strip_color(text: &str) -> String {
 }
 
 fn read_official(path: &Path) -> io::Result<OfficialConfig> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(OfficialConfig::from_properties(&text, path)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(OfficialConfig::default()),
-        Err(error) => {
-            warn!(file = %path.display(), %error, "cannot read server.properties, using official defaults");
-            Ok(OfficialConfig::default())
-        }
-    }
+    Ok(match source::read(path)? {
+        Some(bytes) => OfficialConfig::from_entries(source::properties(path, bytes)?, path),
+        None => OfficialConfig::default(),
+    })
 }
 
 fn read_bamboo(path: &Path) -> io::Result<BambooConfig> {
-    match fs::read_to_string(path) {
-        Ok(text) => match text.parse::<Table>() {
-            Ok(mut table) => {
-                if text.lines().next() == Some(OLD_HEADER) {
-                    let dropped = forget_old_defaults(&mut table);
-                    if !dropped.is_empty() {
-                        info!(file = %path.display(), keys = %dropped.join(", "), "bamboo.toml was written by an older version; values equal to its old defaults now take the performance defaults");
-                    }
-                }
-                Ok(BambooConfig::from_table(&table, path))
-            }
-            Err(error) => {
-                warn!(file = %path.display(), %error, "cannot parse bamboo.toml, using all defaults");
-                Ok(BambooConfig::default())
-            }
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BambooConfig::default()),
-        Err(error) => {
-            warn!(file = %path.display(), %error, "cannot read bamboo.toml, using all defaults");
-            Ok(BambooConfig::default())
+    let Some(bytes) = source::read(path)? else {
+        return Ok(BambooConfig::default());
+    };
+    let (text, mut table) = source::toml(path, bytes)?;
+    if text.lines().next() == Some(OLD_HEADER) {
+        let dropped = forget_old_defaults(&mut table);
+        if !dropped.is_empty() {
+            info!(file = %path.display(), keys = %dropped.join(", "), "bamboo.toml was written by an older version; values equal to its old defaults now take the performance defaults");
         }
     }
+    Ok(BambooConfig::from_table(&table, path))
 }
 
-/// 把两份文件写到服务器目录。写之前先建目录，写失败只返回错误、不崩。
+/// 把两份文件写到服务器目录，每份都是写好临时文件再换上去，中途断电不会留半份。
+/// 写之前先建目录，写失败只返回错误、不崩。
+///
+/// Write both files into the server directory. Each is replaced by a finished temporary file,
+/// so a power cut never leaves half of one.
 pub fn write(directory: &Path, files: &ConfigFiles) -> io::Result<()> {
     validate_portable_world(directory, &files.official.level_name)?;
     fs::create_dir_all(directory)?;
-    fs::write(
-        directory.join(PROPERTIES_FILE),
-        files.official.to_properties(),
-    )?;
-    fs::write(directory.join(BAMBOO_FILE), files.bamboo.to_toml())?;
+    for (name, text) in [
+        (PROPERTIES_FILE, files.official.to_properties()),
+        (BAMBOO_FILE, files.bamboo.to_toml()),
+    ] {
+        let path = directory.join(name);
+        replace_user_file(&path, text.as_bytes()).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "写不进 {}：{error}。请检查运行服务器的用户有没有写入权限、磁盘是不是满了",
+                    source::shown(&path)
+                ),
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -2686,21 +2711,9 @@ pub fn log_startup(directory: &Path, files: &ConfigFiles) {
             "entity_threads = 0 picks the entity thread count for this machine"
         );
     }
-    let known: BTreeSet<&str> = VISIBLE_KEYS.iter().chain(ADVANCED_KEYS).copied().collect();
-    // TOML 里的额外表/键在解析阶段就被忽略，这里补一条提示，免得用户以为生效了。
-    let extra: Vec<String> = fs::read_to_string(canonical.join(BAMBOO_FILE))
-        .ok()
-        .and_then(|text| text.parse::<Table>().ok())
-        .map(|table| {
-            table
-                .keys()
-                .filter(|key| !known.contains(key.as_str()))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    if !extra.is_empty() {
-        info!(keys = %extra.join(", "), "unknown bamboo.toml keys are ignored");
+    let ignored: Vec<&str> = files.bamboo.unknown.0.keys().map(String::as_str).collect();
+    if !ignored.is_empty() {
+        warn!(keys = %ignored.join(", "), file = %bamboo.display(), "Bamboo does not know these bamboo.toml keys and ignores them; check the spelling");
     }
 }
 
@@ -2720,6 +2733,7 @@ pub fn world_dir(directory: &Path, files: &ConfigFiles) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_log::captured;
     use uuid::Uuid;
 
     /// 每个测试用独立的临时目录，不碰仓库里的文件。
@@ -3220,12 +3234,231 @@ mod tests {
         assert!(bad.bamboo.log_filter.is_empty());
     }
 
+    /// 读不懂的 `bamboo.toml` 不许启动，两份文件都原样留着；报错说清哪个文件、第几行第几列、
+    /// 那一行写了什么、怎么办。
+    ///
+    /// An unreadable `bamboo.toml` refuses the start and leaves both files alone; the error names
+    /// the file, line and column, what the line says and what to do.
     #[test]
-    fn a_broken_toml_uses_all_defaults() {
+    fn a_broken_toml_stops_the_start_and_keeps_both_files() {
+        let properties = "level-name=my world\nwhite-list=true\n";
+        for (toml, place, line) in [
+            (
+                "# mine\nforwarding_secret = \"abc\"\nforwarding = modern\n".as_bytes(),
+                "第 3 行第 14 列",
+                "forwarding = modern",
+            ),
+            (
+                b"redstone_cache = yes\n",
+                "第 1 行第 18 列",
+                "redstone_cache = yes",
+            ),
+            (
+                b"island_threads = 4\nforwarding off\n",
+                "第 2 行第 12 列",
+                "forwarding off",
+            ),
+            (
+                b"island_threads = 4\nlog_filter = \"\xc4\xe3\"\n",
+                "第 2 行第 15 列",
+                "log_filter",
+            ),
+        ] {
+            let dir = Temp::new();
+            fs::write(dir.path().join(PROPERTIES_FILE), properties).unwrap();
+            let file = dir.path().join(BAMBOO_FILE);
+            fs::write(&file, toml).unwrap();
+            let error = load_or_create(dir.path(), true).unwrap_err().to_string();
+            for part in [
+                file.to_str().unwrap(),
+                place,
+                line,
+                "服务器没有启动，文件没有改动",
+                "启动",
+            ] {
+                assert!(error.contains(part), "{part} / {error}");
+            }
+            assert_eq!(read(dir.path()).unwrap_err().to_string(), error);
+            assert_eq!(fs::read(&file).unwrap(), toml);
+            assert_eq!(
+                fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap(),
+                properties
+            );
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    /// 坏在 `server.properties` 时一样：`\\u` 写坏（官方也起不来）、存成 UTF-16。
+    ///
+    /// The same for `server.properties`: a malformed `\\u` (vanilla does not start either) and a
+    /// file saved as UTF-16.
+    #[test]
+    fn broken_properties_stop_the_start_and_keep_both_files() {
+        let utf16: Vec<u8> = "\u{feff}motd=hi\r\nlevel-name=mine\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (bytes, place, reason) in [
+            (
+                &b"level-name=mine\nresource-pack=C:\\users\\pack.zip\n"[..],
+                "第 2 行第 17 列",
+                "\\u 后面要跟四位十六进制数",
+            ),
+            (&utf16, "第 1 行第 4 列", "UTF-16"),
+        ] {
+            let dir = Temp::new();
+            let file = dir.path().join(PROPERTIES_FILE);
+            fs::write(&file, bytes).unwrap();
+            fs::write(dir.path().join(BAMBOO_FILE), "island_threads = 3\n").unwrap();
+            let error = load_or_create(dir.path(), true).unwrap_err().to_string();
+            for part in [file.to_str().unwrap(), place, reason, "文件没有改动"] {
+                assert!(error.contains(part), "{part} / {error}");
+            }
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+            assert_eq!(
+                fs::read(dir.path().join(BAMBOO_FILE)).unwrap(),
+                b"island_threads = 3\n"
+            );
+        }
+    }
+
+    /// 读不了的文件（没有权限、是个文件夹、链接断了）也不许当成没有。
+    ///
+    /// A file that cannot be read (no permission, a folder, a dangling link) is not a missing one.
+    #[test]
+    fn a_file_that_cannot_be_read_stops_the_start() {
+        for name in [PROPERTIES_FILE, BAMBOO_FILE] {
+            let dir = Temp::new();
+            let file = dir.path().join(name);
+            fs::create_dir(&file).unwrap();
+            let error = load_or_create(dir.path(), true).unwrap_err().to_string();
+            assert!(error.contains(file.to_str().unwrap()), "{error}");
+            assert!(error.contains("文件没有改动"), "{error}");
+            fs::remove_dir(&file).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{PermissionsExt, symlink};
+                symlink(dir.path().join("gone"), &file).unwrap();
+                load_or_create(dir.path(), true).unwrap_err();
+                assert!(!dir.path().join("gone").exists());
+                fs::remove_file(&file).unwrap();
+                fs::write(&file, "secret = 1\n").unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
+                // root 不受权限限制。 / Permissions do not bind root.
+                if fs::read(&file).is_err() {
+                    let error = load_or_create(dir.path(), true).unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+                    assert_eq!(fs::read(&file).unwrap(), b"secret = 1\n");
+                }
+            }
+        }
+    }
+
+    /// 官方 `Settings.loadFromFile`：UTF-8 解不开就整份按 ISO-8859-1 读。中文会变成乱码，
+    /// 所以要说出是哪几个键。
+    ///
+    /// Vanilla `Settings.loadFromFile`: a file that is not UTF-8 is read as ISO-8859-1. That
+    /// garbles anything but Western European text, so the affected keys are named.
+    #[test]
+    fn properties_that_are_not_utf8_are_read_as_latin1_like_vanilla() {
         let dir = Temp::new();
-        fs::write(dir.path().join(BAMBOO_FILE), "entity_threads = [1,\n").unwrap();
-        let loaded = read(dir.path()).unwrap();
-        assert_eq!(loaded.bamboo, BambooConfig::default());
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            b"motd=caf\xe9\nlevel-name=mine\n",
+        )
+        .unwrap();
+        let (files, log) = captured(|| load_or_create(dir.path(), true).unwrap());
+        assert_eq!(files.official.motd, "café");
+        assert_eq!(files.official.level_name, "mine");
+        assert!(
+            log.contains("ISO-8859-1") && log.contains("keys=motd"),
+            "{log}"
+        );
+        assert!(
+            fs::read_to_string(dir.path().join(PROPERTIES_FILE))
+                .unwrap()
+                .contains("motd=café\n")
+        );
+    }
+
+    /// 键名写错的项（最怕是转发密钥）没有起作用，但启动不能把它删掉，还要说出来。
+    ///
+    /// Misspelt keys (a forwarding secret above all) have no effect, but a start must not delete
+    /// them, and must say so.
+    #[test]
+    fn unknown_toml_keys_survive_a_start_and_are_reported() {
+        let dir = Temp::new();
+        let text = "forwarding-secret = \"kept\"\nisland_threads = 3\n\n[old]\nname = \"x\"\n";
+        fs::write(dir.path().join(BAMBOO_FILE), text).unwrap();
+        for _ in 0..2 {
+            let (files, log) = captured(|| {
+                let files = load_or_create(dir.path(), true).unwrap();
+                log_startup(dir.path(), &files);
+                files
+            });
+            assert_eq!(files.bamboo.island_threads, 3);
+            assert!(
+                log.contains("WARN") && log.contains("keys=forwarding-secret, old"),
+                "{log}"
+            );
+            assert!(!log.contains("kept"), "{log}");
+            let saved = fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap();
+            assert!(saved.contains("forwarding-secret = \"kept\"\n"), "{saved}");
+            assert!(saved.contains("[old]\nname = \"x\"\n"), "{saved}");
+        }
+    }
+
+    /// 官方的开关只认 `true`，别的都当关；写了 `yes`、`on` 的要告诉他没打开。
+    ///
+    /// Official switches only know `true`; whoever wrote `yes` or `on` is told it stayed off.
+    #[test]
+    fn switches_that_are_neither_true_nor_false_are_reported() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "white-list=yes\nhardcore=TRUE\nallow-flight=False\nenable-query=true \nmax-tick-time=1m\nrate-limit=ten\n",
+        )
+        .unwrap();
+        let (files, log) = captured(|| load_or_create(dir.path(), true).unwrap());
+        assert!(!files.official.white_list);
+        assert!(files.official.hardcore);
+        assert!(!files.official.enable_query);
+        for (key, original) in [
+            ("white-list", "yes"),
+            ("enable-query", "true "),
+            ("max-tick-time", "1m"),
+            ("rate-limit", "ten"),
+        ] {
+            assert!(
+                log.contains(&format!("key=\"{key}\" original=\"{original}\"")),
+                "{key}: {log}"
+            );
+        }
+        for key in ["hardcore", "allow-flight"] {
+            assert!(!log.contains(&format!("\"{key}\"")), "{log}");
+        }
+    }
+
+    /// 写回不改权限：这两份文件里有密钥。
+    ///
+    /// Writing back keeps the permissions: both files hold secrets.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_keeps_the_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Temp::new();
+        for name in [PROPERTIES_FILE, BAMBOO_FILE] {
+            let file = dir.path().join(name);
+            fs::write(&file, "").unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        load_or_create(dir.path(), true).unwrap();
+        for name in [PROPERTIES_FILE, BAMBOO_FILE] {
+            let metadata = fs::metadata(dir.path().join(name)).unwrap();
+            assert!(metadata.len() > 0);
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "{name}");
+        }
     }
 
     #[test]
@@ -3438,7 +3671,7 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("motd="))
             .unwrap();
-        assert_eq!(split_property(line).1, motd);
+        assert_eq!(split_property(line).unwrap().1, motd);
     }
 
     #[test]

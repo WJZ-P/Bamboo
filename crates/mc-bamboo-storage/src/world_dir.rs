@@ -469,6 +469,96 @@ pub fn safe_replace(target: &Path, bytes: &[u8], backup: Option<&Path>) -> io::R
     Ok(())
 }
 
+/// 换掉服主自己也会改的文件（配置、名单）：写临时文件并刷盘，再一次改名盖上去，中途断电
+/// 留下的不是旧的一份就是新的一份。内容没变就不碰。
+///
+/// `path` 是符号链接时换链接指向的文件，链接留着；原文件的权限和属主跟着新文件走（里面有
+/// 密钥，600 不能变成 644）。目录里建不了文件、属主留不住、或者改不了名（容器里单独挂进来的
+/// 一个文件）时原地覆盖，那几种情况只有这一个办法。磁盘写满、文件设成了只读时报错，原文件
+/// 不动。
+///
+/// Replace a file the server owner also edits (settings, admin lists): write and sync a
+/// temporary file, then rename it over the target, so a power cut leaves either the old or the
+/// new content. Unchanged content is not written.
+///
+/// A symbolic link stays and the file it points to is replaced; the new file takes the old
+/// one's permissions and owner (these files hold secrets, so 600 must not become 644). When the
+/// folder takes no new files, the owner cannot be kept, or the rename is refused (a single file
+/// mounted into a container) the file is overwritten in place, the only way left there. A full
+/// disk or a read-only file is an error and leaves the original alone.
+pub fn replace_user_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if fs::read(&target).is_ok_and(|old| old == bytes) {
+        return Ok(());
+    }
+    let existing = fs::metadata(&target).ok();
+    // 改名会绕过只读，直接写才会照规矩被拒。
+    // A rename would get around read-only; a plain write is refused as it should be.
+    if existing
+        .as_ref()
+        .is_some_and(|existing| existing.permissions().readonly())
+    {
+        return fs::write(&target, bytes);
+    }
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let (tmp, mut file) = match temp_file(dir, "config") {
+        Ok(created) => created,
+        Err(error)
+            if existing.is_some()
+                && matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+        {
+            return fs::write(&target, bytes);
+        }
+        Err(error) => return Err(error),
+    };
+    // 先定权限再写内容：临时文件里也有密钥。
+    // Permissions before content: the temporary file holds the secrets too.
+    if let Some(existing) = existing
+        && keep_owner_and_mode(&file, &existing).is_err()
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return fs::write(&target, bytes);
+    }
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if run_with_retries(|| fs::rename(&tmp, &target).is_ok()) {
+        return Ok(());
+    }
+    let overwritten = fs::write(&target, bytes);
+    let _ = fs::remove_file(&tmp);
+    overwritten
+}
+
+/// 让 `file` 的属主、属组和权限位与 `existing` 相同。Windows 上新文件跟目录的权限走。
+///
+/// Give `file` the owner, group and mode of `existing`. On Windows a new file takes the
+/// folder's permissions.
+#[cfg(unix)]
+fn keep_owner_and_mode(file: &File, existing: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, fchown};
+    let created = file.metadata()?;
+    if (created.uid(), created.gid()) != (existing.uid(), existing.gid()) {
+        fchown(file, Some(existing.uid()), Some(existing.gid()))?;
+    }
+    file.set_permissions(existing.permissions())
+}
+
+#[cfg(not(unix))]
+fn keep_owner_and_mode(_: &File, _: &fs::Metadata) -> io::Result<()> {
+    Ok(())
+}
+
 /// 官方 rollback 那一步：`rename(backup → target)` 也最多重试 10 次。
 fn restore_backup(bk: &Path, target: &Path) -> bool {
     run_with_retries(|| {
@@ -861,6 +951,80 @@ mod tests {
             .filter(|name| name != "game_rules.dat")
             .collect();
         assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    }
+
+    /// 换掉用户的文件：写到一半读不到半份，不留临时文件，内容没变就不碰。
+    ///
+    /// Replacing a user's file: no half-written content, no leftovers, and unchanged content
+    /// is not written.
+    #[test]
+    fn a_user_file_is_replaced_whole_and_left_alone_when_unchanged() {
+        let tmp = TempDir::new("user-file");
+        fs::create_dir_all(&tmp.0).unwrap();
+        let path = tmp.0.join("bamboo.toml");
+        replace_user_file(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        replace_user_file(&path, b"new").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+
+        let [short, long] = [vec![b'a'; 10], vec![b'b'; 200_000]];
+        replace_user_file(&path, &short).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let seen = fs::read(&path).unwrap();
+                    assert!(seen == short || seen == long, "{} bytes", seen.len());
+                }
+            });
+            for round in 0..200 {
+                let next = if round % 2 == 0 { &long } else { &short };
+                let result = replace_user_file(&path, next);
+                if result.is_err() {
+                    done.store(true, Ordering::Relaxed);
+                }
+                result.unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+    }
+
+    /// 符号链接留着，权限照旧；目录里建不了文件时原地写。
+    ///
+    /// The symbolic link stays, the mode stays, and a folder that takes no new files gets the
+    /// content written in place.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_file_keeps_its_link_mode_and_works_in_a_closed_folder() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let tmp = TempDir::new("user-file-unix");
+        let shared = tmp.0.join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        let real = shared.join("real.toml");
+        fs::write(&real, b"old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = tmp.0.join("bamboo.toml");
+        symlink(&real, &link).unwrap();
+
+        replace_user_file(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(fs::metadata(&real).unwrap().mode() & 0o777, 0o600);
+
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o555)).unwrap();
+        let closed = File::create(shared.join("probe")).is_err();
+        let written = replace_user_file(&link, b"in place");
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        written.unwrap();
+        assert_eq!(fs::read(&real).unwrap(), b"in place");
+        assert_eq!(fs::metadata(&real).unwrap().mode() & 0o777, 0o600);
+        // root 不受目录权限限制。 / Root ignores folder permissions.
+        if closed {
+            assert_eq!(fs::read_dir(&shared).unwrap().count(), 1);
+        }
     }
 
     #[test]

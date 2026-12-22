@@ -27,6 +27,7 @@ mc-bamboo-game.workspace = true
 mc-bamboo-loot.workspace = true
 mc-bamboo-plugin.workspace = true
 mc-bamboo-protocol.workspace = true
+mc-bamboo-storage.workspace = true
 md-5.workspace = true
 native-tls.workspace = true
 subtle = "2"
