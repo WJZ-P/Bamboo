@@ -89,7 +89,7 @@ fn snapshots_the_selected_world_only_and_never_rewrites_the_source() {
     let path = root.join(BACKUPS).join(&backup.name);
     assert_eq!(fs::metadata(&path).unwrap().len(), backup.size);
     assert_eq!(read_zip(&path), expected);
-    assert_eq!(list(root).unwrap(), [backup.clone()]);
+    assert_eq!(list(root).unwrap(), std::slice::from_ref(&backup));
     let check = verify(root, &backup.name).unwrap();
     assert_eq!(check.files, expected.len());
     assert_eq!(
@@ -137,7 +137,7 @@ fn verification_reads_even_the_last_entry_and_leaves_the_world_alone() {
     // Break only the CRC, not the payload or the footer read by list().
     bytes[offset + 16] ^= 1;
     fs::write(&path, &bytes).unwrap();
-    assert_eq!(list(root).unwrap(), [backup.clone()]);
+    assert_eq!(list(root).unwrap(), std::slice::from_ref(&backup));
     assert!(
         verify(root, &backup.name)
             .unwrap_err()

@@ -1,0 +1,58 @@
+# 核心测试：每次推送和 PR 都跑。各组互不依赖，同时跑。
+# Core tests on every push and pull request; the groups run side by side.
+name: Core tests
+on:
+  push:
+    paths-ignore: ["docs/**", "site/**", "media/**", "assets/readme/**", "**.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "site/**", "media/**", "assets/readme/**", "**.md"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
+      - run: cargo fmt --all --check
+      # 桌面端要系统的 WebView 库，由面板那条流程编译。
+      # The desktop needs system WebView libraries; the panel workflow builds it.
+      - run: cargo clippy --locked --workspace --exclude mc-bamboo-desktop --all-targets -- -D warnings
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: game, os: ubuntu-latest, args: "-p mc-bamboo-game" }
+          - { name: game (loaded), os: ubuntu-latest, args: "-p mc-bamboo-game", loaded: "1" }
+          - { name: blocks, os: ubuntu-latest, args: "-p mc-bamboo-blocks" }
+          - { name: worldgen, os: ubuntu-latest, args: "-p mc-bamboo-worldgen -p mc-bamboo-world -p mc-bamboo-data" }
+          - { name: server, os: ubuntu-latest, args: "-p mc-bamboo-server -p mc-bamboo -p mc-bamboo-storage -p mc-bamboo-auth -p mc-bamboo-protocol" }
+          - { name: rest, os: ubuntu-latest, args: "--workspace --exclude mc-bamboo-desktop --exclude mc-bamboo-game --exclude mc-bamboo-blocks --exclude mc-bamboo-worldgen --exclude mc-bamboo-world --exclude mc-bamboo-data --exclude mc-bamboo-server --exclude mc-bamboo --exclude mc-bamboo-storage --exclude mc-bamboo-auth --exclude mc-bamboo-protocol" }
+          # 存档、备份和配置里有 Windows 专用的分支。
+          # Storage, backups and configuration have Windows-only code.
+          - { name: server (Windows), os: windows-latest, args: "-p mc-bamboo-server -p mc-bamboo-storage" }
+    env:
+      BAMBOO_TEST_LOADED: ${{ matrix.loaded }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        shell: bash
+      - run: cargo test --locked --no-fail-fast ${{ matrix.args }}
