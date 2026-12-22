@@ -1,5 +1,7 @@
 //! 光照引擎在超平坦世界里的行为。逐格和官方比较的检查在 `mc-bamboo-vanilla light` 里。
 
+use std::collections::BTreeMap;
+
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 use mc_bamboo_data::blocks;
 
@@ -387,12 +389,66 @@ fn the_light_view_remembers_its_last_chunk_per_view() {
     assert_eq!(with_past.state(at), blocks::GLOWSTONE);
 }
 
+/// 一次改很多方块：光照摊到几刻里，每刻的工作量有上限，积压几刻内清掉，
+/// 结果和一口气算完的一样。
+///
+/// One huge edit: its light is spread over ticks of bounded work, clears
+/// within a few ticks, and ends up the same as when finished at once.
+#[test]
+fn a_huge_edit_is_spread_over_bounded_ticks() {
+    const BUDGET: usize = 240_000;
+    let mut eager = ChunkStore::flat();
+    let mut paced = ChunkStore::flat();
+    for store in [&mut eager, &mut paced] {
+        for x in 0..32 {
+            for y in 20..52 {
+                for z in 0..32 {
+                    let state = if (x + y + z) % 2 == 0 {
+                        blocks::GLOWSTONE
+                    } else {
+                        blocks::STONE
+                    };
+                    store.set_block(BlockPos::new(x, y, z), state);
+                }
+            }
+        }
+    }
+    let mut eager_changes = BTreeMap::new();
+    eager.finish_light_updates();
+    merge(&mut eager_changes, eager.take_light_changes());
+    let mut paced_changes = BTreeMap::new();
+    let mut ticks = Vec::new();
+    while paced.has_pending_light_updates() {
+        ticks.push(paced.run_tick_light_updates(BUDGET));
+        merge(&mut paced_changes, paced.take_light_changes());
+    }
+    assert!((4..=20).contains(&ticks.len()), "{ticks:?}");
+    assert!(
+        ticks.iter().all(|&work| work <= BUDGET * 3 / 2),
+        "{ticks:?}"
+    );
+    assert_eq!(paced_changes, eager_changes);
+    let bounds = ((-16, 4, -16), (48, 68, 48));
+    assert_eq!(
+        snapshot(&paced, bounds.0, bounds.1),
+        snapshot(&eager, bounds.0, bounds.1)
+    );
+}
+
+fn merge(all: &mut BTreeMap<ChunkPos, LightChanges>, more: BTreeMap<ChunkPos, LightChanges>) {
+    for (pos, change) in more {
+        let entry = all.entry(pos).or_default();
+        entry.sky |= change.sky;
+        entry.block |= change.block;
+    }
+}
+
 #[test]
 fn a_stream_of_light_changes_catches_up_without_skipping_rounds() {
     let mut eager = ChunkStore::flat();
     let mut paced = ChunkStore::flat();
     let mut caught_up = false;
-    for tick in 0..20 {
+    for tick in 0..100 {
         let state = if tick % 2 == 0 {
             blocks::GLOWSTONE
         } else {
@@ -409,7 +465,10 @@ fn a_stream_of_light_changes_catches_up_without_skipping_rounds() {
             assert!(work <= 64);
         }
         caught_up |= work > 64;
-        assert!(!paced.light().needs_catch_up());
+        // 一刻一轮地来，预算远远不够，积压也停在每刻新来的 16 倍以内。
+        // One round arrives per tick on far too small a budget, yet no more
+        // than sixteen ticks' worth ever waits.
+        assert!(paced.light().waiting_rounds() <= 16);
     }
     assert!(caught_up);
     paced.finish_light_updates();

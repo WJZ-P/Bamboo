@@ -96,20 +96,25 @@ impl TaskQueue {
         self.rounds.push_back(mem::take(&mut self.forming));
     }
 
-    /// Bound both the number of batches and the edit history needed to
-    /// reconstruct them. A long stream of non-light-changing writes can fill
-    /// the history without adding a single light task.
-    pub(super) fn needs_catch_up(&self) -> bool {
-        const MAX_WAITING: usize = 4;
+    /// 排好了还没开始算的轮数。
+    ///
+    /// How many scheduled rounds have not started yet.
+    pub(super) fn waiting_rounds(&self) -> usize {
+        self.rounds.len()
+    }
+
+    /// Whether the edit history needed to reconstruct the waiting rounds has
+    /// outgrown its budget. A long stream of non-light-changing writes can
+    /// fill it without adding a single light task.
+    pub(super) fn history_is_full(&self) -> bool {
         const MAX_EDITS: usize = 4 * 1024 * 1024 / size_of::<(BlockPos, u32)>();
-        self.rounds.len() > MAX_WAITING
-            || self.forming.blocks.len()
-                + self
-                    .rounds
-                    .iter()
-                    .map(|round| round.blocks.len())
-                    .sum::<usize>()
-                > MAX_EDITS
+        self.forming.blocks.len()
+            + self
+                .rounds
+                .iter()
+                .map(|round| round.blocks.len())
+                .sum::<usize>()
+            > MAX_EDITS
     }
 
     /// 还有没算完的任务：算到一半的、排好的和正在攒的都算。
@@ -250,17 +255,17 @@ mod tests {
     }
 
     #[test]
-    fn edit_history_alone_can_require_catching_up() {
+    fn edit_history_alone_can_fill_up() {
         let mut queue = TaskQueue::default();
         queue.push(check(0));
         queue.schedule();
         queue.start_round().unwrap();
-        assert!(!queue.needs_catch_up());
+        assert!(!queue.history_is_full());
         // Non-light-changing edits do not produce new light tasks.
         queue.forming.blocks.resize(262_145, (POS, blocks::STONE));
-        assert!(queue.needs_catch_up());
+        assert!(queue.history_is_full());
         queue.finish_round();
-        assert!(!queue.needs_catch_up());
+        assert!(!queue.history_is_full());
         assert!(!queue.has_work());
     }
 

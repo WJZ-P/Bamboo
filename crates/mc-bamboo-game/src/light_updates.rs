@@ -18,16 +18,16 @@ use crate::{
 };
 
 /// 每 tick 给光照的工作量：任务数加上传播的步数。官方在光照线程上算，主线程从不等它；
-/// 这里在世界线程上算，做不完的留到下一 tick：积压持续增长时由当前 tick 多算几轮，避免无限保留旧区块和每一次写入。
-/// release 构建每毫秒大约做 8000 步，8 万步约 10 ms。按步数而不是按时间算，同样的输入每次结果都一样。
-const LIGHT_BUDGET: usize = 80_000;
+/// 这里在世界线程上算，做不完的留到下一 tick，一直跟不上时才多算，见 [`ChunkStore::run_tick_light_updates`]。
+/// 开发机的 release 构建每毫秒约 3 万步，24 万步约 8 ms。按步数而不是按时间算，同样的输入每次结果都一样。
+const LIGHT_BUDGET: usize = 240_000;
 
 /// tick 第 1 阶段之后：算排着的光照，记下变了的段等广播阶段发出去。
 ///
 /// 官方在两个 tick 之间处理完玩家的包以后才排光照，所以这一 tick 处理过的请求在这里排成一轮；
 /// 计划刻改的方块要等到下一 tick 开头才排，和官方一样晚一 tick 发光照。
 ///
-/// 通常执行一份 [`LIGHT_BUDGET`]，积压过多时追加预算。一轮可以停在半路。一轮算完才换上新的光照，
+/// 通常执行一份 [`LIGHT_BUDGET`]，一直跟不上时追加。一轮可以停在半路。一轮算完才换上新的光照，
 /// 方块规则读到的总是上一轮算完的结果。一轮读的是它排好那一刻的方块，那些方块最晚在那一 tick 广播出去，
 /// 所以发给客户端的光照不会比它手上的方块新。
 pub(crate) fn run_light_updates(region: &mut Region) {
@@ -58,10 +58,14 @@ pub(crate) fn broadcast_chunk_light(region: &mut Region, pos: ChunkPos, changes:
         .iter()
         .copied()
         .filter(|id| {
-            region
-                .players
-                .get(id)
-                .is_some_and(|player| player.chunks.is_chunk_on_tracked_border(pos))
+            let Some(player) = region.players.get_mut(id) else {
+                return false;
+            };
+            let on_border = player.chunks.is_chunk_on_tracked_border(pos);
+            if !on_border {
+                player.chunks.sender.add_early_light(pos, changes);
+            }
+            on_border
         })
         .collect();
     if receivers.is_empty() {
@@ -74,7 +78,11 @@ pub(crate) fn broadcast_chunk_light(region: &mut Region, pos: ChunkPos, changes:
 }
 
 /// `ClientboundLightUpdatePacket`：只带变了的段，读的是现在的光照。
-fn encode_light_update(store: &ChunkStore, pos: ChunkPos, changes: LightChanges) -> Vec<u8> {
+pub(crate) fn encode_light_update(
+    store: &ChunkStore,
+    pos: ChunkPos,
+    changes: LightChanges,
+) -> Vec<u8> {
     let light = store.light();
     let sky = LightSections::collect(light, LightLayer::Sky, pos, changes.sky);
     let block = LightSections::collect(light, LightLayer::Block, pos, changes.block);
@@ -207,6 +215,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 光照积压着的时候进来的玩家，收到的区块带着改过的方块和旧的光照。它不会自己重算，
+    /// 算完以后要补一个 `light_update`，里面的区块也一样；一直在场的玩家不用。
+    ///
+    /// A player who arrives during a light backlog gets the new blocks with
+    /// the old light and never relights them, so the light has to follow, for
+    /// inner chunks too. Players who were there all along need nothing.
+    #[test]
+    fn chunks_sent_during_a_backlog_get_their_light_afterwards() {
+        let (mut server, client) = settled();
+        let late = server.join("Late");
+        for x in -8..24 {
+            for y in -50..-18 {
+                for z in -8..24 {
+                    let glow = (x + y + z) % 2 == 0;
+                    let state = if glow {
+                        blocks::GLOWSTONE
+                    } else {
+                        blocks::STONE
+                    };
+                    change_block(&mut server, BlockPos::new(x, y, z), state);
+                }
+            }
+        }
+        let inner = ChunkPos::new(0, 0);
+        let mut sent_early = false;
+        let mut updates = Vec::new();
+        for _ in 0..60 {
+            server.tick();
+            for frame in late.take_frames() {
+                if frame.id == clientbound::CHUNK_BATCH_FINISHED {
+                    server.acknowledge_batch(&late, 64.0);
+                } else if frame.id == clientbound::LEVEL_CHUNK_WITH_LIGHT {
+                    let x = i32::from_be_bytes(frame.body[0..4].try_into().unwrap());
+                    let z = i32::from_be_bytes(frame.body[4..8].try_into().unwrap());
+                    sent_early |= ChunkPos::new(x, z) == inner
+                        && server.region().chunks.has_pending_light_updates();
+                } else if frame.id == clientbound::LIGHT_UPDATE
+                    && light_update_chunk(&frame) == inner
+                {
+                    updates.push(server.region().chunks.has_pending_light_updates());
+                }
+            }
+        }
+        assert!(sent_early, "区块要在积压期间发出去，这个测试才有意义");
+        // 算完以后补一次就够。
+        assert_eq!(updates, [false]);
+        assert!(!client.take_frames().iter().any(|frame| {
+            frame.id == clientbound::LIGHT_UPDATE && light_update_chunk(frame) == inner
+        }));
     }
 
     #[test]

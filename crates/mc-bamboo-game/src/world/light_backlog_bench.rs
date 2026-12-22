@@ -4,14 +4,16 @@
 //!
 //! `BENCH_SCENE` 选场景（`fill-stone`、`fill-glow`、`fill-deep-air`、`fill-deep-glow`、
 //! `fill-checker`、`roof`、`tnt`、`clocks`），`BENCH_REPEAT` 连着做几次，`BENCH_COUNT` 是时钟
-//! 台数，`BENCH_TICKS` 是时钟场景量的刻数，`BENCH_CACHE=1` 打开红石缓存。
+//! 台数，`BENCH_TICKS` 是时钟场景量的刻数，`BENCH_CACHE=1` 打开红石缓存。`BENCH_FLY` 让玩家
+//! 每刻飞这么多格，一直有区块进出；`BENCH_EAGER=1` 改完当场把光照全部算完，用来对校验值。
 //!
 //! `cargo test -p mc-bamboo-game --release --lib light_backlog_load -- --ignored --nocapture --test-threads 1`
 //!
 //! Light backlog after a large edit: `/fill` of 32,768 blocks, 200 TNT, a
 //! block-by-block plugin edit, and eight thousand blinking clock lamps. Prints
 //! each tick's time, the light share, how many ticks the light needs to catch
-//! up, and a checksum of the final light.
+//! up, and a checksum of the final light. `BENCH_FLY` keeps chunks coming and
+//! going; `BENCH_EAGER=1` finishes all light on the spot, for the checksum.
 
 use std::time::Instant;
 
@@ -47,12 +49,20 @@ struct Scene {
     server: Harness,
     client: Client,
     light_bytes: usize,
+    /// 每刻往南飞几格（`BENCH_FLY`），让每刻都有区块进出。
+    ///
+    /// Blocks flown south per tick (`BENCH_FLY`), so chunks come and go.
+    fly: f64,
 }
 
 struct Sample {
     tick: u64,
     light: u64,
     pending: bool,
+    /// 这一刻进出的区块。
+    ///
+    /// Chunks that came or went this tick.
+    chunks: usize,
 }
 
 impl Scene {
@@ -89,6 +99,7 @@ impl Scene {
             server,
             client,
             light_bytes: 0,
+            fly: 0.0,
         };
         let mut quiet = 0;
         while quiet < 10 {
@@ -125,20 +136,24 @@ impl Scene {
     }
 
     fn tick(&mut self) -> Sample {
+        if self.fly > 0.0 {
+            let id = self.client.id;
+            let mut at = self.server.region().players[&id].position();
+            at.z += self.fly;
+            crate::player_move::place_player(self.server.region(), id, at);
+        }
         let light = self.light_ns();
         let started = Instant::now();
         self.server.tick();
         let tick = started.elapsed().as_nanos() as u64;
         self.receive();
+        let (delivered, reclaimed) = self.server.world.islands.mailbox.counters_this_tick();
         Sample {
             tick,
+            chunks: delivered + reclaimed,
             light: (self.light_ns() - light) as u64,
             pending: self.server.region().chunks.has_pending_light_updates(),
         }
-    }
-
-    fn settle(&mut self) {
-        while self.tick().pending {}
     }
 
     fn checksum(&mut self) -> u64 {
@@ -204,6 +219,12 @@ fn light_backlog_load() {
     if name.starts_with("fill-deep") || name == "tnt" {
         hill(&mut scene);
     }
+    scene.fly = number_from_env("BENCH_FLY", 0) as f64;
+    if scene.fly > 0.0 {
+        for _ in 0..20 {
+            scene.tick();
+        }
+    }
     let mut samples = Vec::new();
     scene.server.world.reset_phase_totals_unpaced();
     let event = |scene: &mut Scene, round: usize| match name.as_str() {
@@ -242,13 +263,18 @@ fn light_backlog_load() {
     for round in 0..repeat {
         let started = Instant::now();
         event(&mut scene, round);
+        if number_from_env("BENCH_EAGER", 0) == 1 {
+            scene.server.region().chunks.finish_light_updates();
+        }
         let edit = started.elapsed().as_secs_f64() * 1e3;
         let before = process_counters();
         let mut settled = None;
         // 爆炸和掉落的方块过几刻才出现，安静几刻才算完。
         // Explosions come a few ticks later, so wait for some quiet ticks.
         let mut quiet = 0;
-        while quiet < 8 {
+        // 飞的时候跑满固定刻数，停在同一处，校验值才能比。
+        // While flying, a fixed number of ticks ends at the same place.
+        while quiet < 8 || scene.fly > 0.0 && samples.len() < 40 {
             let sample = scene.tick();
             let busy = sample.pending;
             samples.push(sample);
@@ -272,7 +298,11 @@ fn light_backlog_load() {
                     "{:.1}/{:.1}{}",
                     s.tick as f64 / 1e6,
                     s.light as f64 / 1e6,
-                    if s.pending { "*" } else { "" }
+                    match (s.pending, s.chunks) {
+                        (false, 0) => String::new(),
+                        (true, 0) => "*".to_owned(),
+                        (pending, chunks) => format!("{}+{chunks}", if pending { "*" } else { "" }),
+                    }
                 ))
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -296,6 +326,12 @@ fn light_backlog_load() {
             rss_mib()
         );
         samples.clear();
+    }
+    if scene.fly > 0.0 {
+        scene.fly = 0.0;
+        for _ in 0..200 {
+            scene.tick();
+        }
     }
     println!(
         "light-backlog scene={name} checksum={:016x} light_update_bytes={}",

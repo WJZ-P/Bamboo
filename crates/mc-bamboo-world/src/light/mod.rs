@@ -338,8 +338,15 @@ impl LevelLight {
         work
     }
 
-    pub(crate) fn needs_catch_up(&self) -> bool {
-        self.queue.needs_catch_up()
+    pub(crate) fn waiting_rounds(&self) -> usize {
+        self.queue.waiting_rounds()
+    }
+
+    /// 等着的轮次要用的方块改动记录是不是攒得太多了，见 `TaskQueue::history_is_full`。
+    ///
+    /// See `TaskQueue::history_is_full`.
+    pub(crate) fn history_is_full(&self) -> bool {
+        self.queue.history_is_full()
     }
 
     /// 还有没算完的光照。

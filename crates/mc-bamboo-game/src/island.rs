@@ -2594,6 +2594,13 @@ enum EntityReadDelivery {
     Wait,
 }
 
+/// 信为积压的光照最多连着等 10 刻；等一刻花 [`LIGHT_WAIT_COST`]，不等的一刻攒回 1。
+///
+/// Mail waits at most ten ticks in a row for backed-up light: a tick of
+/// waiting costs [`LIGHT_WAIT_COST`], any other tick refills one.
+const LIGHT_PATIENCE: u32 = 10 * LIGHT_WAIT_COST;
+const LIGHT_WAIT_COST: u32 = 20;
+
 /// 岛的区块信箱：收下的、还没交付的盒子和还没收回的位置，以及每刻的预算。
 ///
 /// The island's chunk mailbox: boxes taken but not yet delivered, positions
@@ -2610,6 +2617,15 @@ pub(crate) struct ChunkMailbox {
     /// 这一刻已经从 region 取回了多少个区块。收回的上限会随积压放宽，
     /// 所以不能用「剩余额度」记，要记花掉的个数。
     reclaims_spent: usize,
+    /// 还能为积压的光照攒着信等多久，见 [`Self::waits_for_light`]。
+    ///
+    /// How much longer mail may wait for backed-up light; see
+    /// [`Self::waits_for_light`].
+    light_patience: u32,
+    /// 这一刻等过光照。
+    ///
+    /// Mail waited for light this tick.
+    waited_for_light: bool,
     /// 统计：本刻交付 / 收回的区块数，给剖析器用。
     delivered: usize,
     reclaimed: usize,
@@ -2623,6 +2639,8 @@ impl ChunkMailbox {
             budget,
             budget_left: budget,
             reclaims_spent: 0,
+            light_patience: LIGHT_PATIENCE,
+            waited_for_light: false,
             delivered: 0,
             reclaimed: 0,
         }
@@ -2634,6 +2652,45 @@ impl ChunkMailbox {
         self.reclaims_spent = 0;
         self.delivered = 0;
         self.reclaimed = 0;
+        self.light_patience = if std::mem::take(&mut self.waited_for_light) {
+            self.light_patience.saturating_sub(LIGHT_WAIT_COST)
+        } else {
+            (self.light_patience + 1).min(LIGHT_PATIENCE)
+        };
+    }
+
+    /// 大批改方块之后光照还积压着，这一刻先不收信。
+    ///
+    /// 收信要先把光照全部算完，有玩家在走动时几乎每刻都有信，积压就又挤回一刻里。等的时间
+    /// 有上限（[`LIGHT_PATIENCE`]），用完要过一阵才攒回来，灯一直在闪的地方照样按时加载区块。
+    /// 玩家脚下 3×3 的区块不等，关服（不设预算）也不等。
+    ///
+    /// Whether mail sits out this tick because a huge edit's light is still
+    /// backed up. Taking mail finishes all light first, and with players on
+    /// the move there is mail nearly every tick. The wait is bounded and its
+    /// allowance refills slowly, so places with endless light changes still
+    /// load chunks on time. Chunks under a player and shutdown never wait.
+    fn waits_for_light(&mut self, region: &Region) -> bool {
+        if self.light_patience < LIGHT_WAIT_COST
+            || self.budget.deliveries == 0
+            || !region.chunks.has_large_light_backlog()
+        {
+            return false;
+        }
+        let centers: Vec<ChunkPos> = region
+            .players
+            .values()
+            .map(|player| player.chunk_pos())
+            .collect();
+        if self
+            .deliveries
+            .keys()
+            .any(|&pos| is_under_a_player(pos, &centers))
+        {
+            return false;
+        }
+        self.waited_for_light = true;
+        true
     }
 
     /// 关服不设每刻预算，一次收完全部区块。
@@ -2858,7 +2915,12 @@ impl ChunkMailbox {
         self.return_pending_deliveries(&mut report.events);
         drop(return_scope);
         region.profiler.end_sub();
-        if self.deliveries.is_empty() && self.reclaims.is_empty() {
+        // `save-off` 和背压期间收回请求只是攒着，不值得为它们算完光照。
+        // Reclaims merely queue up under save-off or backpressure.
+        if self.deliveries.is_empty() && (self.reclaims.is_empty() || order.skip_reclaims) {
+            return pending;
+        }
+        if self.waits_for_light(region) {
             return pending;
         }
         // 只有信箱里真有要交付/收回的东西时才把光照算完：这个函数每刻都调，

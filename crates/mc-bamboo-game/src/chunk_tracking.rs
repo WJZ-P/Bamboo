@@ -15,7 +15,7 @@ use mc_bamboo_protocol::{
     packet::play::{ChunkBatchFinished, ChunkBatchStart, ForgetLevelChunk, SetChunkCacheCenter},
     text::Component,
 };
-use mc_bamboo_world::{store::ChunkStore, ticket::ChunkHasherBuilder};
+use mc_bamboo_world::{light::LightChanges, store::ChunkStore, ticket::ChunkHasherBuilder};
 use tracing::warn;
 
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
         ChunkCache, ChunkFrameError, chunk_frame, chunk_frame_with_body, encode_chunk,
     },
     inbound::PlayerId,
+    light_updates::encode_light_update,
     links::{Links, PACKET_ERROR},
     player::Player,
     profiler::{Profiler, SubPhase},
@@ -43,6 +44,10 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 /// [`MAX_CHUNKS_PER_TICK`] plus a few put back, so it normally fits. A view
 /// change overflows it, and pairing re-judges everything then anyway.
 const TRACKED_LOG_CAP: usize = 128;
+/// 带着没算完的光照发出去的区块最多等这么多刻，之后不管算没算完都补发一次。
+///
+/// The longest a chunk sent with unfinished light waits for its light to follow.
+const EARLY_LIGHT_TICKS: u8 = 40;
 /// 第一次确认之前和闲下来以后，每刻发几个。官方是 9，正好是脚下 3×3；画得出脚下 3×3 要周围
 /// 一圈也到，所以这里是 5×5。约 150 KB，慢到 2 Mbps 的链路也只占半秒多。
 ///
@@ -172,6 +177,12 @@ pub(crate) struct PlayerChunkSender {
     /// clear, only `tracked_log_full` is kept.
     tracked_log: Vec<ChunkPos>,
     tracked_log_full: bool,
+    /// 发出时光照还没算完的区块：还要等几刻，和发出以后光照变了的段。
+    /// 见 [`Self::take_settled_light`]。
+    ///
+    /// Chunks sent before their light was done: ticks left to wait and the
+    /// sections whose light changed since. See [`Self::take_settled_light`].
+    early_light: BTreeMap<ChunkPos, (u8, LightChanges)>,
     now: Instant,
     desired_chunks_per_tick: f32,
     batch_quota: f32,
@@ -196,6 +207,7 @@ impl Default for PlayerChunkSender {
             changes: 0,
             tracked_log: Vec::new(),
             tracked_log_full: false,
+            early_light: BTreeMap::new(),
             now: Instant::now(),
             desired_chunks_per_tick: START_CHUNKS_PER_TICK,
             batch_quota: 0.0,
@@ -223,7 +235,47 @@ impl PlayerChunkSender {
         self.changes += 1;
         self.log_tracked(pos);
         self.ordered_for = None;
+        self.early_light.remove(&pos);
         self.pending.remove(&pos).is_none()
+    }
+
+    /// 发出一个区块时前面还有没算完的光照。包里已经是改过的方块，客户端不会为它们重算光照，
+    /// 而里面的区块平时又不发 `light_update`，要记下来等算完补发一次。
+    ///
+    /// A chunk went out while light was still pending. It already carries the
+    /// edited blocks, so the client never relights them, and inner chunks get
+    /// no `light_update`; remember it so the result can follow.
+    fn note_early_light(&mut self, pos: ChunkPos) {
+        self.early_light
+            .insert(pos, (EARLY_LIGHT_TICKS, LightChanges::default()));
+    }
+
+    /// 这个区块的光照变了而这名玩家不在它边上：是带着旧光照发出去的就记下来。
+    ///
+    /// Light changed in an inner chunk: keep it if the chunk went out early.
+    pub(crate) fn add_early_light(&mut self, pos: ChunkPos, changes: LightChanges) {
+        if let Some((_, missed)) = self.early_light.get_mut(&pos) {
+            missed.sky |= changes.sky;
+            missed.block |= changes.block;
+        }
+    }
+
+    /// 取出该补发光照的区块：光照全部算完，或者等满了 [`EARLY_LIGHT_TICKS`]（一直有灯在闪的
+    /// 地方光照没有算完的时候）。每刻调一次。
+    ///
+    /// Takes the chunks whose light can follow now: all light is done, or the
+    /// wait is over where light never settles. Called once a tick.
+    fn take_settled_light(&mut self, settled: bool) -> Vec<(ChunkPos, LightChanges)> {
+        let mut ready = Vec::new();
+        self.early_light.retain(|&pos, (ticks, missed)| {
+            *ticks -= 1;
+            let keep = !settled && *ticks > 0;
+            if !keep && *missed != LightChanges::default() {
+                ready.push((pos, *missed));
+            }
+            keep
+        });
+        ready
     }
 
     /// 清空待发区块。
@@ -234,6 +286,7 @@ impl PlayerChunkSender {
         self.tracked_log_full = true;
         self.tracked_log.clear();
         self.pending.clear();
+        self.early_light.clear();
         self.ordered_for = None;
         self.ordered = Vec::new();
     }
@@ -858,10 +911,15 @@ pub(crate) fn send_chunks_with_pool(
     region
         .chunk_cache
         .expire(region.tick.game_time().unsigned_abs());
+    let light_settled = !region.chunks.has_pending_light_updates();
     let mut batches: Vec<(PlayerId, Vec<ChunkPos>)> = Vec::new();
     for (&id, player) in &mut region.players {
         if !region.links.is_open(id) {
             continue;
+        }
+        for (pos, changes) in player.chunks.sender.take_settled_light(light_settled) {
+            let frames = encode_light_update(&region.chunks, pos, changes);
+            region.links.send_frames(id, &frames);
         }
         player.chunks.sender.set_now(now);
         let chunks = &region.chunks;
@@ -929,6 +987,9 @@ pub(crate) fn send_chunks_with_pool(
                 }
             };
             region.links.send_shared(id, frames);
+            if !light_settled {
+                player.chunks.sender.note_early_light(pos);
+            }
         }
         if region.links.is_open(id) {
             let batch_size = (batch.len() - skipped) as i32;

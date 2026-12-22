@@ -5006,7 +5006,8 @@ pub(crate) fn split_plan(islands: &[&mut Island], plan: SavePlan) -> Vec<SavePla
 #[cfg(test)]
 mod tests {
     use mc_bamboo_blocks::entity::{Entity, EntityKind, PrimedTnt};
-    use mc_bamboo_core::{ChunkPos, Vec3};
+    use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
+    use mc_bamboo_data::blocks;
 
     use mc_bamboo_world::director::{Desired, HOME_REGION};
 
@@ -5163,6 +5164,79 @@ mod tests {
             0,
             "不占交付额度"
         );
+    }
+
+    /// 大批改方块之后光照还积压着：远处的区块最多等 10 刻，等的几刻里光照照常分摊、不一次
+    /// 算完；玩家脚下的不等；一直积压时等够了照收，要过一阵才肯再等。
+    ///
+    /// With a huge edit's light backed up, far chunks wait at most ten ticks
+    /// while the light stays spread out; chunks under a player never wait; and
+    /// under a lasting backlog the allowance runs out and refills only slowly.
+    #[test]
+    fn mail_waits_for_backed_up_light_but_not_for_long() {
+        fn edit(island: &mut Island) {
+            for index in 0..8_000 {
+                let pos = BlockPos::new(index & 15, 100 + (index >> 8), (index >> 4) & 15);
+                let state = if island.region.chunks.block(pos) == Some(blocks::GLOWSTONE) {
+                    blocks::STONE
+                } else {
+                    blocks::GLOWSTONE
+                };
+                island.region.chunks.set_block(pos, state);
+            }
+        }
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let mut server = Harness::new_loaded(2);
+        let client = server.join_and_settle("Kitten");
+        let far = ChunkPos::new(20, 20);
+        let queue = |island: &mut Island, pos| {
+            island.mailbox.queue_delivery(
+                pos,
+                1,
+                Desired::UNLOADED,
+                Box::new(RegionColumn::from_template()),
+            );
+        };
+
+        let island = server.island();
+        edit(island);
+        assert!(island.region.chunks.has_large_light_backlog());
+        queue(island, far);
+        let mut waited = 0;
+        while !island.region.chunks.is_loaded(far) {
+            island.mailbox.begin_tick();
+            host.flush_region_mail(island);
+            waited += usize::from(!island.region.chunks.is_loaded(far));
+        }
+        assert_eq!(waited, 10, "光照一直不动，等满就收");
+        assert!(!island.region.chunks.has_pending_light_updates());
+
+        // 等的份额用完了：再来一次积压不等。
+        // The allowance is spent, so another backlog does not hold mail.
+        edit(island);
+        let next = ChunkPos::new(21, 20);
+        queue(island, next);
+        island.mailbox.begin_tick();
+        host.flush_region_mail(island);
+        assert!(island.region.chunks.is_loaded(next));
+
+        // 攒回份额之后，玩家脚下的区块照样不等。
+        // With the allowance back, a chunk under a player still does not wait.
+        for _ in 0..400 {
+            island.mailbox.begin_tick();
+        }
+        edit(island);
+        let center = island.region.players[&client.id].chunk_pos();
+        let under = ChunkPos::new(center.x + 1, center.z);
+        let last = ChunkPos::new(22, 20);
+        queue(island, last);
+        island.mailbox.begin_tick();
+        host.flush_region_mail(island);
+        assert!(!island.region.chunks.is_loaded(last), "远处的先等着");
+        queue(island, under);
+        host.flush_region_mail(island);
+        assert!(!island.region.chunks.has_pending_light_updates());
+        assert!(island.region.chunks.is_loaded(last));
     }
 
     /// 交付因为前提不满足失败时，盒子一定原样回到信箱，且 region 里

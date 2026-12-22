@@ -27,6 +27,12 @@ mod borrowed;
 
 pub use borrowed::{ChunkStoreMut, ChunkStoreRef};
 
+/// 一刻至少算掉等着的轮次的几分之一，也就是光照最多大约晚几刻。
+///
+/// A tick clears at least one in this many of the waiting rounds, which is
+/// also roughly the most ticks light can lag behind.
+const LIGHT_CATCH_UP_TICKS: usize = 16;
+
 /// 世界里的全部区块。
 ///
 /// 改过的区块一直留在内存里，直到服务端关闭。现在没有存档，卸载就等于丢掉玩家的改动。
@@ -777,20 +783,37 @@ impl ChunkStore {
         )
     }
 
-    /// Spend the normal light budget first. If producers outpace it, do
-    /// additional complete slices before the next tick can append more work.
-    /// Keep the low-level budgeted API exact for callers that manage their
-    /// own scheduling. No edits or intermediate rounds are discarded.
+    /// 一刻算的光照：先算一份 `budget`，一次大批改方块的光照因此摊到几刻里，不挤在一刻。
+    ///
+    /// 产生得比这还快时积压不能一直涨：一刻至少算掉等着的轮次的 1/[`LIGHT_CATCH_UP_TICKS`]，
+    /// 所以积压停在每刻新来的那么多倍上，等得最久的一轮也只晚这么多刻左右。方块改动的记录
+    /// 攒得太多时不限量，一直算到放得下为止。只改每刻算多少，不丢也不换轮次的先后，
+    /// 算完的光照和一口气算完的逐位相同。
+    ///
+    /// One tick of light: one `budget`, so a huge edit is spread over a few
+    /// ticks. When producers outpace that, a tick still clears at least one in
+    /// [`LIGHT_CATCH_UP_TICKS`] of the waiting rounds, which bounds both the
+    /// backlog and the delay; an overgrown edit history lifts the limit. Rounds
+    /// are never dropped or reordered, so the final light is bit-identical.
     pub fn run_tick_light_updates(&mut self, budget: usize) -> usize {
+        let waiting = self.light.waiting_rounds();
+        let enough = waiting - waiting.div_ceil(LIGHT_CATCH_UP_TICKS);
         let mut work = self.run_light_updates(budget);
-        while self.light.needs_catch_up() {
-            let extra = self.run_light_updates(budget);
+        while self.light.history_is_full() || self.light.waiting_rounds() > enough {
+            let extra = self.run_light_updates(budget / 4);
             if extra == 0 {
                 break;
             }
             work += extra;
         }
         work
+    }
+
+    /// 等着的光照多到一次算完会拖长这一刻。
+    ///
+    /// Enough light waits that finishing it all at once would stretch the tick.
+    pub fn has_large_light_backlog(&self) -> bool {
+        self.light.waiting_rounds() > 4
     }
 
     /// 光照引擎读方块时的视图，带已加载集合。
