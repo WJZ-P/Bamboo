@@ -3342,6 +3342,9 @@ impl World {
         // lifting the borrowed islands; lifted slots look away too, so taking
         // it later would post an extra fan-out copy.
         let away = self.islands.away_ids();
+        if matches!(borrow, Borrow::Nobody) {
+            return self.on_master_alone(into, &away, work);
+        }
         let mut absent = self.islands.away_players();
         if has_credits {
             absent.extend(self.master.dim_transits.credits.player_ids());
@@ -3440,7 +3443,9 @@ impl World {
         let (away, fan_out_credits) = match borrow {
             Borrow::All => (away, has_credits),
             Borrow::PlayersOf(_) => (Vec::new(), false),
-            Borrow::World(_) | Borrow::Islands(..) => unreachable!("上面已经返回"),
+            Borrow::World(_) | Borrow::Islands(..) | Borrow::Nobody => {
+                unreachable!("上面已经返回")
+            }
         };
         let collect = !away.is_empty() || fan_out_credits;
         let gather = scope("on_master.gather");
@@ -3469,6 +3474,35 @@ impl World {
         if !away.is_empty() {
             self.post_fan_out(&away, fan_out);
         }
+        out
+    }
+
+    /// [`Self::on_master`] 的 [`Borrow::Nobody`]：别的岛一个玩家都不动，给他们的投递收集下来，
+    /// 停放着的岛当场发，`away`（不在主控手里的岛）排进出站队列，片尾照旧。
+    ///
+    /// [`Borrow::Nobody`] of [`Self::on_master`]: no player of another island moves. What is
+    /// for them is collected; parked islands get it at once, `away` ones through their outbound
+    /// queue, the credits as before.
+    fn on_master_alone<R>(
+        &mut self,
+        into: mc_bamboo_world::director::RegionId,
+        away: &[mc_bamboo_world::director::RegionId],
+        work: impl FnOnce(&mut Global, &mut Region) -> R,
+    ) -> R {
+        let _scope = scope("on_master.alone");
+        let region = &mut self.islands.get_mut(into).expect("岛在表里").region;
+        region.links.begin_fan_out_elsewhere();
+        let out = work(&mut self.master.global, region);
+        let items = region.links.end_fan_out();
+        self.publish_global();
+        if !items.is_empty() {
+            for island in self.islands.parked_mut().filter(|island| island.id != into) {
+                crate::links::deliver(&mut island.region, &items);
+            }
+        }
+        self.move_stray_entities(into);
+        self.master.dim_transits.credits.apply_fan_out(&items);
+        self.post_fan_out(away, items);
         out
     }
 
@@ -4365,16 +4399,16 @@ impl World {
         let now = region.now_millis();
         region.last_action_millis.insert(id, now);
 
-        // Tab 名单、进服消息、计分板和 Boss 栏是主控的帧：别的岛上的玩家借过来一起收。
+        // Tab 名单、进服消息、计分板和 Boss 栏是主控的帧：别的岛上的玩家只收帧，不用借来。
         // 当场执行：这些帧和后面的 `start_loading_chunks` 写同一条缓冲，先后是进服序列的一部分。
         // 混合驱动下不在主控手里的岛上的玩家晚一点收到名单和进服消息（延后投递）。
         // The tab list, join message, scoreboard and boss bars are master
-        // frames: players on other islands are borrowed to receive them too.
+        // frames: players on other islands only receive them and need not be borrowed.
         // Runs at once: these frames and `start_loading_chunks` below share one
         // buffer, and their order is part of the join sequence. Under the
         // hybrid drive players on islands that are away get the list entry and
         // the join message later (deferred delivery).
-        self.on_master(target, Borrow::All, |global, region| {
+        self.on_master(target, Borrow::Nobody, |global, region| {
             if let Some(frames) = global.tab_list() {
                 region.links.send_frames(id, &frames);
             }
@@ -5074,7 +5108,7 @@ impl World {
         // "Left the game" and the tab list are global; they go to the master
         // through the port (island plan 4.1), with several islands through the
         // borrowing entry, at once and in the single-island order.
-        self.with_players(island, Borrow::All, |port, region| {
+        self.with_players(island, Borrow::Nobody, |port, region| {
             port.submit(region, GlobalEffect::LeaveMessage { player: id });
             crate::stats::on_leave(port, region, id);
         });
@@ -5115,7 +5149,7 @@ impl World {
             // Merges only join parked islands, so the absorber is parked; home if it is.
             self.islands.template().unwrap_or(HOME_REGION)
         };
-        self.with_players(island, Borrow::All, |port, region| {
+        self.with_players(island, Borrow::Nobody, |port, region| {
             port.submit(region, GlobalEffect::Left { player: id });
         });
     }
@@ -5195,7 +5229,7 @@ impl World {
                 // 当场执行：新会话决定这名玩家后面的聊天怎么验签。
                 // Runs at once: the new session decides how this player's later
                 // chat is verified.
-                self.with_players(island, Borrow::All, |port, region| {
+                self.with_players(island, Borrow::Nobody, |port, region| {
                     if let Some(update) = secure_chat::on_session(region, player, session) {
                         port.submit(region, GlobalEffect::ChatSession { player, update });
                     }
@@ -5563,7 +5597,7 @@ impl World {
         player.client = information;
 
         let show = player.shows_hat();
-        self.with_players(island, Borrow::All, |port, region| {
+        self.with_players(island, Borrow::Nobody, |port, region| {
             port.submit(region, GlobalEffect::Hat { player: id, show });
         });
     }

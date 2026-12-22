@@ -239,10 +239,25 @@ impl FanOut {
     }
 }
 
+/// 在一个停放着的岛上按先后做完这些投递。
+///
+/// Run these deliveries on a parked island, in order.
+pub(crate) fn deliver(region: &mut crate::region::Region, items: &[FanOut]) {
+    for item in items {
+        match item {
+            FanOut::Run(task) => task(region),
+            other => region.links.apply_fan_out(other),
+        }
+    }
+}
+
 /// 主控当场做一件事时对「不在主控手里的岛」的收集（计划 5.5.3）。
 struct Absent {
-    /// 那些岛上的玩家。
-    ids: std::collections::BTreeSet<PlayerId>,
+    /// 那些岛上的玩家。`None` 是所有不在这个岛上的人（[`Links::begin_fan_out_elsewhere`]）。
+    ///
+    /// The players on those islands; `None` is everyone not on this island
+    /// ([`Links::begin_fan_out_elsewhere`]).
+    ids: Option<std::collections::BTreeSet<PlayerId>>,
     /// 按发生的先后记下的投递。
     out: Vec<FanOut>,
 }
@@ -322,6 +337,19 @@ impl Links {
     /// Start collecting deliveries for islands that are away; `ids` are the
     /// players on them (plan 5.5.3).
     pub(crate) fn begin_fan_out(&mut self, ids: std::collections::BTreeSet<PlayerId>) {
+        self.collect_for(Some(ids));
+    }
+
+    /// 同 [`Self::begin_fan_out`]，但凡是这个岛上没有链路的玩家都算不在场：别的岛上的人一个
+    /// 都没借时用，不必先列出他们。
+    ///
+    /// Like [`Self::begin_fan_out`], but every player without a link here counts as away: for
+    /// work that borrows nobody from the other islands and need not list them first.
+    pub(crate) fn begin_fan_out_elsewhere(&mut self) {
+        self.collect_for(None);
+    }
+
+    fn collect_for(&mut self, ids: Option<std::collections::BTreeSet<PlayerId>>) {
         debug_assert!(self.absent.is_none(), "收集已经开着");
         self.absent = Some(Absent {
             ids,
@@ -395,10 +423,13 @@ impl Links {
     fn is_absent(&self, id: PlayerId) -> bool {
         self.absent
             .as_ref()
-            .is_some_and(|absent| absent.ids.contains(&id))
+            .is_some_and(|absent| match &absent.ids {
+                Some(ids) => ids.contains(&id),
+                None => !self.links.contains_key(&id),
+            })
     }
 
-    /// 岛落地时照着做一条延后的投递（[`FanOut::Run`] 由调用方在整个岛上执行）。
+    /// 岛落地时照着做一条延后的投递（[`FanOut::Run`] 由调用方在整个岛上执行，见 [`deliver`]）。
     ///
     /// Apply one deferred delivery when the island lands ([`FanOut::Run`] is
     /// run by the caller on the whole island).

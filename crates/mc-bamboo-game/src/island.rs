@@ -1458,6 +1458,7 @@ impl Islands {
                 ids.dedup();
                 ids
             }
+            Borrow::Nobody => return gathered,
         };
         for id in others {
             let lent = {
@@ -1800,6 +1801,16 @@ pub(crate) enum Borrow {
     ///
     /// Only the islands these players are on.
     PlayersOf(Vec<crate::inbound::PlayerId>),
+    /// 谁都不借：这件事只读写发起人的岛和全局状态，对别的岛上的玩家只发包，不看他们。别的岛
+    /// 停放着也当成不在主控手里：给它们的帧和逐个接收者判断的投递按先后记下，做完当场发，
+    /// 每名玩家收到的字节和先后与 [`Self::All`] 一样。
+    ///
+    /// Nobody: the work reads and writes only the sender's island and global state, and only
+    /// sends to other islands' players without looking at them. Other islands count as away
+    /// even when parked: frames and per-receiver deliveries for them are collected in order and
+    /// delivered right afterwards, so every player gets the same bytes in the same order as
+    /// with [`Self::All`].
+    Nobody,
 }
 
 /// [`Islands::unify`] 并进发起人的岛的全部岛，等着 [`Islands::divide`] 拆回去。

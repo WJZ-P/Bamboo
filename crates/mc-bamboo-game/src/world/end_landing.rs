@@ -167,13 +167,7 @@ impl EndCredits {
             return;
         }
         for entry in self.players.values_mut() {
-            let region = &mut entry.carrier.region;
-            for item in items {
-                match item {
-                    FanOut::Run(task) => task(region),
-                    other => region.links.apply_fan_out(other),
-                }
-            }
+            crate::links::deliver(&mut entry.carrier.region, items);
         }
     }
 

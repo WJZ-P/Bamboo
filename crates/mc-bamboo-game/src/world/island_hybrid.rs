@@ -797,12 +797,7 @@ impl World {
                 items.reverse();
             }
             let region = &mut self.islands.get_mut(id).expect("停放着").region;
-            for item in &items {
-                match item {
-                    FanOut::Run(task) => task(region),
-                    other => region.links.apply_fan_out(other),
-                }
-            }
+            crate::links::deliver(region, &items);
         }
         if let Some(plan) = self.master.hybrid.plans.remove(&id) {
             self.islands
