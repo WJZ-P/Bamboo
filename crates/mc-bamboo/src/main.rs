@@ -8,11 +8,13 @@ use std::{
     ffi::{OsStr, OsString},
     future,
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 use mc_bamboo_server::{
     GAME_VERSION, Server,
     config_files::{ConfigFiles, load_or_create, log_startup, read, world_dir},
+    dev_restart::Stopped,
     logging::{self, LogSetup},
 };
 use tokio::net::TcpListener;
@@ -23,8 +25,16 @@ mod check_plugins;
 
 const DEFAULT_HOST: &str = "0.0.0.0";
 
+/// 停下了，但有东西没存进盘里：和崩溃、启动失败的 1 分开，自动重启的脚本能只重启后者。
+/// 数值取 BSD `sysexits.h` 的 `EX_IOERR`，systemd 的日志里显示成 `IOERR`。
+///
+/// Stopped, but something was not saved. Kept apart from the 1 of a crash or a failed start
+/// so a supervisor can restart only those. The value is `EX_IOERR` from BSD `sysexits.h`,
+/// which systemd prints as `IOERR`.
+const EXIT_UNSAVED: u8 = 74;
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args
         .peek()
@@ -34,7 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "Bamboo {} · Minecraft Java {GAME_VERSION}",
             env!("CARGO_PKG_VERSION")
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     if args
         .peek()
@@ -50,14 +60,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
              Type stop to save and exit. For browser controls, run bamboo-panel instead.",
             env!("CARGO_PKG_VERSION")
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let (directory, action) = parse_args(args)?;
     let address_override = match action {
         Action::Serve(address) => address,
         Action::CheckPlugins => {
             check_plugins::run(&directory)?;
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         Action::Backup => {
             let info = mc_bamboo_server::backup::create(&directory)?;
@@ -66,7 +76,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 directory.join("backups").join(info.name).display(),
                 info.size
             );
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         Action::Verify(name) => {
             let check = mc_bamboo_server::backup::verify(&directory, &name)?;
@@ -74,7 +84,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 "Verified {name}: {} files, {} bytes uncompressed",
                 check.files, check.uncompressed_bytes
             );
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
     };
     // 先只读看一眼日志级别，把订阅者装起来；随后 load_or_create 再读一次并写回，
@@ -105,7 +115,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     result
 }
 
-async fn run(directory: &Path, address_override: Option<String>) -> Result<(), Box<dyn Error>> {
+async fn run(
+    directory: &Path,
+    address_override: Option<String>,
+) -> Result<ExitCode, Box<dyn Error>> {
     let files: ConfigFiles = load_or_create(directory, true)?;
     log_startup(directory, &files);
 
@@ -137,9 +150,18 @@ async fn run(directory: &Path, address_override: Option<String>) -> Result<(), B
         world_dir(directory, &files).display()
     );
 
-    server.run(shutdown_signal()).await;
-    info!("Bamboo stopped");
-    Ok(())
+    match server.run(shutdown_signal()).await {
+        Stopped::Unsaved => Ok(ExitCode::from(EXIT_UNSAVED)),
+        // `run` 自己处理了重新执行，这里收到的只会是没成的。
+        // `run` re-executes by itself, so a restart seen here never happened.
+        Stopped::Failed | Stopped::DevRestart(_) => {
+            Err("the server stopped because of a failure, see the errors above".into())
+        }
+        Stopped::Normal => {
+            info!("Bamboo stopped");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

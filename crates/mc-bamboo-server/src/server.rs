@@ -19,7 +19,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use mc_bamboo_auth::{ProfileKeySchedule, ProfileLookup, ServerKeyPair, Timeouts};
 use mc_bamboo_data::{registries, world_registries};
 use mc_bamboo_game::{
-    Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig,
+    Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig, WorldStop,
     admin::{AdminInit, AdminMessage, AdminSnapshot, LoginRefusal, WhitelistReload},
 };
 use mc_bamboo_protocol::{
@@ -937,12 +937,21 @@ impl Server {
     /// With plugins loaded and the listener from
     /// [`crate::dev_restart::inherited_or_bind`] (the CLI), the console dev restart command
     /// shuts down and re-executes this process, handing the listener to the new image.
-    pub async fn run(self, shutdown: impl Future<Output = ()>) {
+    ///
+    /// 返回停下来的结果（重新执行失败时是 [`Stopped::Failed`]），命令行入口照它定退出码。
+    ///
+    /// Returns how it ended ([`Stopped::Failed`] when the re-execution fails); the CLI
+    /// turns it into the exit status.
+    ///
+    /// [`Stopped::Failed`]: crate::dev_restart::Stopped::Failed
+    pub async fn run(self, shutdown: impl Future<Output = ()>) -> crate::dev_restart::Stopped {
         let restartable = crate::dev_restart::can_reexec();
-        if let crate::dev_restart::Stopped::DevRestart(restart) =
-            self.serve(shutdown, restartable).await
-        {
-            restart.reexec();
+        match self.serve(shutdown, restartable).await {
+            crate::dev_restart::Stopped::DevRestart(restart) => {
+                restart.reexec();
+                crate::dev_restart::Stopped::Failed
+            }
+            stopped => stopped,
         }
     }
 
@@ -1061,9 +1070,12 @@ impl Server {
             });
             (net.hooks.clone(), net.ready.clone())
         });
-        let kept = self
+        let stopping = CancellationToken::new();
+        let announce = stopping.clone();
+        let (kept, stop) = self
             .serve_world(
                 move |mut inbox| {
+                    inbox.on_stopping(move || announce.cancel());
                     if let Some(ready) = ready {
                         inbox.on_initial_tags(move || ready.cancel());
                     }
@@ -1092,20 +1104,26 @@ impl Server {
                         let mut reporter = crate::tick_metrics::Reporter::new(latest);
                         world.run_observed_with_islands(after_tick, move |tick, islands| {
                             reporter.record_with_islands(tick, islands);
-                        });
+                        })
                     } else {
-                        world.run_with_tick_hook(after_tick);
+                        world.run_with_tick_hook(after_tick)
                     }
                 },
                 shutdown,
+                stopping,
                 dev,
             )
             .await;
-        match (kept, link) {
-            (Some(listener), Some(link)) if link.requested() => {
+        if stop == WorldStop::Unsaved {
+            error!("the server stopped, but not everything was saved; see the errors above");
+        }
+        match (kept, link, stop) {
+            (Some(listener), Some(link), _) if link.requested() => {
                 crate::dev_restart::Stopped::DevRestart(crate::dev_restart::DevRestart { listener })
             }
-            _ => crate::dev_restart::Stopped::Normal,
+            (.., WorldStop::Saved) => crate::dev_restart::Stopped::Normal,
+            (.., WorldStop::Unsaved) => crate::dev_restart::Stopped::Unsaved,
+            (.., WorldStop::Failed) => crate::dev_restart::Stopped::Failed,
         }
     }
 
@@ -1115,22 +1133,31 @@ impl Server {
         self,
         world: impl FnOnce(InboundReceiver) + Send + 'static,
         shutdown: impl Future<Output = ()>,
-    ) {
-        self.serve_world(world, shutdown, None).await;
+    ) -> WorldStop {
+        let world = |inbox| {
+            world(inbox);
+            WorldStop::Saved
+        };
+        let stopping = CancellationToken::new();
+        self.serve_world(world, shutdown, stopping, None).await.1
     }
 
-    /// 接受连接直到停止。`dev_restart` 被取消（世界线程开始开发重启）时马上停止接受，
-    /// 并把监听套接字留着返回；其余情况和原来一样先放开端口。
+    /// 接受连接直到停止。世界线程开始关服时取消 `stopping`，照官方 `stopServer` 先停止接受
+    /// 再存盘。`dev_restart` 被取消（世界线程开始开发重启）时马上停止接受，并把监听套接字
+    /// 留着返回；其余情况先放开端口。第二项是世界停下来的结果。
     ///
-    /// Accept until stopped. When `dev_restart` is cancelled (the world thread began a dev
-    /// restart) stop accepting at once and return the listener still open; otherwise
-    /// release the port first as before.
+    /// Accept until stopped. The world thread cancels `stopping` when it begins to shut
+    /// down: like vanilla `stopServer`, stop accepting before saving. When `dev_restart` is
+    /// cancelled (the world thread began a dev restart) stop accepting at once and return
+    /// the listener still open; otherwise release the port first. The second item is how
+    /// the world stopped.
     async fn serve_world(
         self,
-        world: impl FnOnce(InboundReceiver) + Send + 'static,
+        world: impl FnOnce(InboundReceiver) -> WorldStop + Send + 'static,
         shutdown: impl Future<Output = ()>,
+        stopping: CancellationToken,
         dev_restart: Option<CancellationToken>,
-    ) -> Option<TcpListener> {
+    ) -> (Option<TcpListener>, WorldStop) {
         let Self {
             listener,
             shared,
@@ -1152,7 +1179,7 @@ impl Server {
             && let Err(error) = crate::management::start(&shared, &tasks, cancel.clone()).await
         {
             error!(%error,"failed to start management server");
-            return None;
+            return (None, WorldStop::Failed);
         }
         spawn_admin_writer(Arc::clone(&shared), message_receiver, inbox_sender);
         if shared.config.enable_rcon
@@ -1168,7 +1195,8 @@ impl Server {
         let world_stopped = CancellationToken::new();
         tokio::pin!(shutdown);
 
-        if let Err(error) = spawn_world(world, inbox, world_stopped.clone()) {
+        let outcome = Arc::new(OnceLock::new());
+        if let Err(error) = spawn_world(world, inbox, world_stopped.clone(), outcome.clone()) {
             error!(%error, "failed to start the world thread");
             world_stopped.cancel();
         }
@@ -1193,10 +1221,15 @@ impl Server {
         };
         tokio::pin!(restarting);
         let mut keep_listener = false;
+        let mut asked = false;
         loop {
             let (stream, peer) = tokio::select! {
-                () = &mut shutdown => break,
+                () = &mut shutdown => {
+                    asked = true;
+                    break;
+                }
                 () = world_stopped.cancelled() => break,
+                () = stopping.cancelled() => break,
                 () = &mut restarting => {
                     keep_listener = true;
                     break;
@@ -1258,15 +1291,21 @@ impl Server {
         {
             error!("the world thread did not stop in time, leaving it behind");
         }
+        #[cfg(test)]
+        let _ = asked;
         #[cfg(not(test))]
-        wait_for_world_to_finish_saving(&shared, &world_stopped).await;
+        wait_for_world_to_finish_saving(&shared, &world_stopped, (!asked).then_some(shutdown))
+            .await;
 
         // 世界线程已经把关闭的原因写进了每个连接的出站队列，这里只是让连接任务不再等客户端。
         // 它写不了的时候，连接任务发现取消之后自己补发。
         cancel.cancel();
         tasks.close();
         tasks.wait().await;
-        kept
+        // 没填就是世界线程没起来，或者（测试里）没等到它停。
+        // Unset: the world thread never started or, in tests, was left behind.
+        let stop = outcome.get().copied().unwrap_or(WorldStop::Failed);
+        (kept, stop)
     }
 }
 
@@ -1312,16 +1351,27 @@ async fn second_ctrl_c() {
 }
 
 /// 正常构建：一直等世界线程存完（官方 `stopServer` 没有外部超时把它砍断），
-/// 每 5 秒打一条进度日志；第二次 Ctrl+C 或桌面端再次停止才强制退出。
+/// 每 5 秒打一条进度日志；第二次 Ctrl+C 或桌面端再次停止才强制退出。`first` 是还没用掉的
+/// 关服信号（用 `/stop` 关服时）：先等到它，之后的才算第二次。
 /// Release build: wait as long as saving needs (official `stopServer` has no
 /// external timeout), log progress every 5s, and force quit only on a second
-/// Ctrl+C or a second desktop stop press.
+/// Ctrl+C or a second desktop stop press. `first` is the stop signal if it has
+/// not been used yet (a `/stop`): it is awaited before counting a second one.
 #[cfg(not(test))]
-async fn wait_for_world_to_finish_saving(shared: &Arc<Shared>, world_stopped: &CancellationToken) {
+async fn wait_for_world_to_finish_saving(
+    shared: &Arc<Shared>,
+    world_stopped: &CancellationToken,
+    first: Option<impl Future<Output = ()>>,
+) {
     if world_stopped.is_cancelled() {
         return;
     }
-    let second = second_ctrl_c();
+    let second = async {
+        if let Some(first) = first {
+            first.await;
+        }
+        second_ctrl_c().await;
+    };
     tokio::pin!(second);
     let mut log_interval = tokio::time::interval(WORLD_SAVE_LOG_INTERVAL);
     log_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1583,13 +1633,18 @@ fn store_property(config: &ServerConfig, key: &str, value: &str) {
     }
 }
 
-/// 在专门的线程上运行世界。线程因为任何原因结束时 `stopped` 都会被取消。
+/// 在专门的线程上运行世界。线程因为任何原因结束时 `stopped` 都会被取消，取消之前
+/// 停下来的结果已经写进 `outcome`。
 ///
 /// 世界线程 panic 之后状态可能已经不一致，所以不重启，走关闭流程。
+///
+/// Run the world on its own thread. `stopped` is cancelled however the thread ends, after
+/// `outcome` has been set. A panicked world is not restarted: its state may be inconsistent.
 fn spawn_world(
-    world: impl FnOnce(InboundReceiver) + Send + 'static,
+    world: impl FnOnce(InboundReceiver) -> WorldStop + Send + 'static,
     inbox: InboundReceiver,
     stopped: CancellationToken,
+    outcome: Arc<OnceLock<WorldStop>>,
 ) -> io::Result<()> {
     // 世界线程自己绑：`World::build` 开完档就绑上这个世界的标签和启动表，`World::run`
     // 一直绑到关服。
@@ -1600,12 +1655,14 @@ fn spawn_world(
         .stack_size(mc_bamboo_game::WORLD_THREAD_STACK)
         .spawn(move || {
             let _stopped = stopped.drop_guard();
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| world(inbox))) {
+            let stop = catch_unwind(AssertUnwindSafe(|| world(inbox))).unwrap_or_else(|panic| {
                 error!(
                     reason = panic_message(panic.as_ref()),
                     "the world thread panicked, shutting down"
                 );
-            }
+                WorldStop::Failed
+            });
+            let _ = outcome.set(stop);
         })?;
     Ok(())
 }
@@ -1889,22 +1946,33 @@ mod tests {
     async fn stopped_token_fires_after_a_panic_and_after_a_normal_end() {
         let (_sender, inbox) = mc_bamboo_game::inbound_channel();
         let stopped = CancellationToken::new();
+        let outcome = Arc::new(OnceLock::new());
         spawn_world(
             |_inbox| panic!("世界线程的测试 panic"),
             inbox,
             stopped.clone(),
+            outcome.clone(),
         )
         .unwrap();
         timeout(DEADLINE, stopped.cancelled())
             .await
             .expect("线程 panic 后要通知服务端");
+        assert_eq!(outcome.get(), Some(&WorldStop::Failed));
 
         let (_sender, inbox) = mc_bamboo_game::inbound_channel();
         let stopped = CancellationToken::new();
-        spawn_world(|_inbox| {}, inbox, stopped.clone()).unwrap();
+        let outcome = Arc::new(OnceLock::new());
+        spawn_world(
+            |_inbox| WorldStop::Unsaved,
+            inbox,
+            stopped.clone(),
+            outcome.clone(),
+        )
+        .unwrap();
         timeout(DEADLINE, stopped.cancelled())
             .await
             .expect("线程结束后要通知服务端");
+        assert_eq!(outcome.get(), Some(&WorldStop::Unsaved));
     }
 
     #[test]
@@ -1923,13 +1991,14 @@ mod tests {
     async fn accept_loop_stops_when_the_world_thread_ends() {
         let (server, address) = test_server().await;
 
-        timeout(
+        let stop = timeout(
             DEADLINE,
             server.run_with_world(|_inbox| panic!("世界线程的测试 panic"), pending()),
         )
         .await
         .expect("世界线程结束后服务端要停下来");
 
+        assert_eq!(stop, WorldStop::Failed);
         assert!(TcpStream::connect(address).await.is_err());
     }
 

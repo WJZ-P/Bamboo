@@ -76,10 +76,18 @@ pub struct DevRestart {
     pub(crate) listener: TcpListener,
 }
 
-/// [`Server::run_until_stopped`] 的结果。 / How [`Server::run_until_stopped`] ended.
+/// [`Server::run`] 和 [`Server::run_until_stopped`] 的结果。
+/// How [`Server::run`] and [`Server::run_until_stopped`] ended.
 pub enum Stopped {
-    /// 正常停止。 / A normal stop.
+    /// 正常停止，该存的都落了盘。 / A normal stop with everything on disk.
     Normal,
+    /// 停下了，但有东西没存进盘里，或者存档里有读不了的区块（日志里有 ERROR）。
+    /// Stopped, but something was not saved or the save holds an unreadable chunk (logged
+    /// as ERROR).
+    Unsaved,
+    /// 世界没启动成，或者因为崩溃、内部线程意外退出而停下。
+    /// The world never started, or stopped because of a crash or a dead internal thread.
+    Failed,
     /// 控制台要求了插件开发重启。 / The console asked for a plugin dev restart.
     DevRestart(DevRestart),
 }

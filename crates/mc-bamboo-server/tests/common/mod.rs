@@ -16,7 +16,7 @@ use mc_bamboo_protocol::{
     frame::{MAX_FRAME_LEN, find_frame},
     text::Component,
 };
-use mc_bamboo_server::{Server, ServerConfig, ServerHandle};
+use mc_bamboo_server::{Server, ServerConfig, ServerHandle, dev_restart::Stopped};
 use player::{Answers, Player};
 use serde_json::Value;
 use tokio::{
@@ -52,7 +52,7 @@ pub struct TestServer {
     /// 世界跑完了几刻，交给每个连进来的客户端（[`Player::settle`] 用）。
     ticks: watch::Receiver<u64>,
     stop: Option<oneshot::Sender<()>>,
-    task: JoinHandle<()>,
+    task: JoinHandle<Stopped>,
 }
 
 impl TestServer {
@@ -221,10 +221,14 @@ impl TestServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        timeout(deadline, &mut self.task)
+        let stopped = timeout(deadline, &mut self.task)
             .await
             .expect("server kept running after shutdown")
             .unwrap();
+        assert!(
+            matches!(stopped, Stopped::Normal),
+            "the server must stop normally with everything saved"
+        );
     }
 }
 

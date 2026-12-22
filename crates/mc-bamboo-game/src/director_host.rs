@@ -7,6 +7,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque},
+    io::ErrorKind,
     ops::Bound::{Excluded, Unbounded},
     sync::{
         Arc,
@@ -128,14 +129,16 @@ const IO_WRITE_WINDOW: usize = 2048;
 /// Guard against a truly non-convergent `pump`. A large world must never panic
 /// here: on exceeding the cap, log and stop the pump instead of asserting.
 pub(crate) const PUMP_ROUND_LIMIT: usize = 20_000_000;
-/// 关服排空计算池的墙钟上限。正常关服远小于这个值；它只防止任务被无限重派
-/// 时世界线程卡死，超时后明确记下没存下来的区块、继续关服，绝不无限等。
+/// 关服排空计算池时，在途任务数这么久没有再变少就不等了：防止任务被无限重派或者池子
+/// 卡住时世界线程跟着卡死。看的是有没有进展，不是总时长：区块多、机器慢时存得久一些，
+/// 不能到点就把没编完的丢掉。
 ///
-/// Wall-clock bound for draining the compute pool at shutdown. Normal shutdown
-/// is far shorter; it only stops the world thread from hanging if tasks keep
-/// being resubmitted forever. On timeout, log the unsaved chunks and continue
-/// shutting down instead of waiting forever.
-pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Draining the compute pool at shutdown gives up once the number of tasks in
+/// flight has not dropped for this long, so endlessly resubmitted tasks or a
+/// stuck pool cannot hang the world thread. It watches progress, not total
+/// time: a big world on a slow machine takes longer and must not lose the
+/// chunks still being encoded.
+pub(crate) const SHUTDOWN_STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// 计算池里每条线程最多同时放几个任务，其余留在宿主的待办里。
 /// 留在宿主手里的任务还能按玩家的新位置重排、撤票时直接丢掉，
 /// 不会在池子里排一长串过期的远处任务。
@@ -504,6 +507,10 @@ pub(crate) struct DirectorHost {
     /// 关服中：F6 背压必须让路，保证所有区块都被收回并保存。
     /// Shutting down: F6 backpressure must stand aside so every chunk is saved.
     shutting_down: bool,
+    /// 关服存盘时有东西没存下来（逐条已经记进日志），进程的退出码要反映它。
+    /// Something was not saved at shutdown (logged item by item); the process
+    /// exit status reflects it.
+    unsaved: bool,
     /// 官方 `ServerLevel.noSave` 的反面：`/save-off` 时为假，停掉匀速保存
     /// 和卸载写盘；玩家离开的写、`/save-all`（force）和关服不受它管。
     /// Inverse of official `ServerLevel.noSave`: false during `/save-off`,
@@ -667,6 +674,7 @@ impl DirectorHost {
             topology: VecDeque::new(),
             held_islands: BTreeSet::new(),
             shutting_down: false,
+            unsaved: false,
             saves_enabled: true,
             spawn_mobs: true,
             spawn_monsters: true,
@@ -1130,14 +1138,20 @@ impl DirectorHost {
         }
     }
 
-    /// 关服排空：等此前所有写落盘并 `sync_all`。失败要报出来，不能当成功。
+    /// 关服排空：等此前所有写落盘并 `sync_all`。失败要报出来，不能当成功。IO 线程走到了
+    /// 栅栏就返回真，哪些写没成看回执；卡住或者已经退出时返回假，不会再有回执。
+    ///
     /// Drain at shutdown: wait for all writes to land and `sync_all`. A failure
-    /// is logged, never silently treated as success.
-    pub(crate) fn flush_io(&self) {
+    /// is logged, never silently treated as success. True when the IO thread
+    /// reached the barrier (the acks tell which writes failed); false when it is
+    /// stuck or gone and no more acks will come.
+    pub(crate) fn flush_io(&self) -> bool {
         self.assert_real_host();
-        if let Some(Err(error)) = self.io.as_ref().map(|io| io.flush()) {
-            tracing::error!(%error, "chunk IO flush failed");
-        }
+        let Some(Err(error)) = self.io.as_ref().map(|io| io.flush()) else {
+            return true;
+        };
+        tracing::error!(%error, "chunk IO flush failed");
+        !matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::TimedOut)
     }
 
     /// IO 线程是不是已经退出（panic / 通道断开）。世界线程据此当成致命错误走关服。
@@ -2708,6 +2722,7 @@ impl DirectorHost {
                 "these islands did not hand back before shutdown; changes to their chunks \
                  after the last save are lost"
             );
+            self.unsaved = true;
         }
         for island in islands.parked_mut().filter(|island| mine(island.id)) {
             island.mailbox.lift_budget();
@@ -2727,7 +2742,7 @@ impl DirectorHost {
     /// Chunks still loaded on parked islands when shutdown has finished: they
     /// were never reclaimed and so never saved, and are listed in the log.
     /// Empty on a normal shutdown; such chunks must not vanish silently.
-    fn report_unreclaimed(&self, islands: &crate::island::Islands) {
+    fn report_unreclaimed(&mut self, islands: &crate::island::Islands) {
         let mut left: Vec<ChunkPos> = islands
             .parked()
             .filter(|island| crate::island::dim_of(island.id) == self.dim)
@@ -2737,6 +2752,7 @@ impl DirectorHost {
             return;
         }
         left.sort_unstable();
+        self.unsaved = true;
         tracing::error!(
             count = left.len(),
             ?left,
@@ -2767,6 +2783,7 @@ impl DirectorHost {
                 ?lost,
                 "these chunks were on the stuck island; changes after their last save are lost"
             );
+            self.unsaved = true;
         }
     }
 
@@ -2851,48 +2868,77 @@ impl DirectorHost {
         self.pump(access, events);
         // 等计算池里的解析/生成/序列化都回来：存盘的盒子要回到世界线程才能
         // 排进写盘队列，收到的结果可能又派出新任务，所以循环到池子空为止。
-        self.drain_compute(access);
-        // 写盘失败后还没写成功的盒子：用同一条编码路径重新提交（致命 2）。
-        // Re-encode every parked box whose write never succeeded, using the
-        // same codec as unload saves (fatal 2).
-        let failed_boxes = self.parking.take_all();
-        for (pos, column) in failed_boxes {
-            let seq = self.director.allocate_save_seq();
-            match encode_column(pos, &column) {
-                Ok(packed) => {
-                    let _ = self.enqueue_snapshot(PendingWrite {
-                        pos,
-                        seq,
-                        chunk: packed.chunk,
-                        entities: packed.entities,
-                        poi: packed.poi,
-                        entities_only: false,
-                    });
-                }
-                Err(error) => {
-                    tracing::error!(%error, ?pos, "could not encode a parked chunk at shutdown")
-                }
-            }
-            // 没写成功的盒子留在内存里，关服日志明确列出。
-            self.parking.park(pos, column);
-        }
-        // 关服不等 D6 匀速：把还没提交的快照一次性全部交给 IO 线程。
-        // Shutdown does not pace: hand every remaining snapshot to the IO thread.
-        let mut unsaved = Vec::new();
-        if let Some(io) = &self.io {
-            for pending in self.save_queue.take_all() {
-                unsaved.push(pending.pos);
-                pending.submit(io, &mut self.write_counters);
-            }
+        if !self.drain_compute(access) {
+            self.unsaved = true;
+            let mut lost: Vec<ChunkPos> = self
+                .director
+                .owner_records()
+                .into_iter()
+                .filter(|record| matches!(record.owner, Owner::Saving))
+                .map(|record| record.pos)
+                .collect();
+            lost.sort_unstable();
+            tracing::error!(
+                count = lost.len(),
+                ?lost,
+                "these chunks were not encoded before shutdown gave up; changes after their \
+                 last save are lost"
+            );
         }
         self.posts.clear();
-        self.flush_io();
-        // 磁盘到关服还在失败时，明确列出没存下来的区块，再照常退出。
-        if self.io_failures > 0 && !unsaved.is_empty() {
-            tracing::error!(
-                ?unsaved,
-                "these chunks still had writes pending at shutdown; IO failures were logged"
-            );
+        if self.io.is_none() {
+            return;
+        }
+        // 关服不等 D6 匀速：还没提交的快照一次性全部交给 IO 线程，等它们落盘，再按回执看
+        // 有没有没写成的；有就再试一遍（临时的文件占用、刚腾出来的磁盘空间）。
+        // Shutdown does not pace: hand every remaining snapshot to the IO
+        // thread, wait for the disk, then check the acks; anything that failed
+        // gets one more try (a briefly locked file, disk space just freed).
+        self.encode_unwritten_boxes();
+        self.submit_all_saves();
+        // 区块都收回来重新存了，以前欠的账不算；从这里起记下的都是关服这几次写的失败。
+        // Every chunk was reclaimed and saved again, so earlier debts are void;
+        // from here on this records the failures of the shutdown writes.
+        self.retry_dirty.clear();
+        let mut flushed = self.flush_io();
+        self.absorb_shutdown_replies();
+        if flushed && self.has_unwritten() {
+            tracing::warn!("some writes failed during shutdown; trying them once more");
+            // 栅栏之前的写都有了结果，还停放着的盒子就是没写成的。
+            // Every write before the barrier has settled; the boxes still
+            // parked are the ones not written.
+            self.pending_writes.clear();
+            self.encode_unwritten_boxes();
+            self.submit_all_saves();
+            self.resubmit_player_files();
+            flushed = self.flush_io();
+            self.absorb_shutdown_replies();
+        }
+        self.unsaved |= !flushed;
+        self.report_unwritten();
+    }
+
+    /// 停放着、又没有写在排队或在途的盒子（写盘失败过的，或者编码失败留下的）：用和卸载
+    /// 同一条编码路径再编一份排进队列。盒子留在内存里，写成功的回执才释放它。
+    ///
+    /// Parked boxes with no write queued or in flight (a failed write or
+    /// encode): encode them again through the unload path and queue them. The
+    /// box stays in memory until its write is acknowledged.
+    fn encode_unwritten_boxes(&mut self) {
+        let boxes = self.parking.take_all();
+        for (pos, column) in boxes {
+            if !self.pending_writes.contains_key(&pos) {
+                match encode_column(pos, &column) {
+                    Ok(packed) => {
+                        let seq = self.director.allocate_save_seq();
+                        self.queue_unload_write(pos, seq, &column, packed);
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, ?pos, "could not encode a parked chunk at shutdown")
+                    }
+                }
+            }
+            self.parking.park(pos, column);
         }
     }
 
@@ -2906,9 +2952,97 @@ impl DirectorHost {
         }
     }
 
+    /// 写盘失败、内存里还留着的玩家存档和统计 / 进度再交一次。只在关服刷盘之后调：那时还
+    /// 没收到写完回执的都是失败的。
+    ///
+    /// Resubmit the player saves and statistics / advancements whose writes
+    /// failed. Only called after the shutdown flush, when whatever is still
+    /// unacknowledged has failed.
+    fn resubmit_player_files(&mut self) {
+        for (uuid, (_, bytes)) in std::mem::take(&mut self.pending_players) {
+            self.submit_player_write(&uuid, bytes);
+        }
+        for (uuid, slots) in std::mem::take(&mut self.pending_player_texts) {
+            for file in PlayerTextFile::ALL {
+                if let Some((_, text)) = &slots[file.slot()] {
+                    let _ = self.submit_player_text(&uuid, file, Arc::clone(text));
+                }
+            }
+        }
+    }
+
+    /// 关服刷盘之后收下全部写盘回执；读盘结果已经没人要了。
+    /// Take every write ack after the shutdown flush; nobody wants the reads any more.
+    fn absorb_shutdown_replies(&mut self) {
+        let mut replies = std::mem::take(&mut self.io_replies);
+        // `level.dat`、`data/` 和刷盘的失败没有别的记账，失败就是没存下。玩家存档的失败
+        // 后面跟着自己的 `PlayerWritten`，还会再试，成败看 `pending_players`。
+        // Failed syncs and writes of `level.dat`, `data/` and the like have no
+        // other bookkeeping: a failure means they were not saved. A failed
+        // player save is followed by its `PlayerWritten` and tried again, so
+        // `pending_players` tells how it ended.
+        let mut failed_files = 0_usize;
+        while let Some(reply) = self.io.as_ref().and_then(ChunkIo::try_recv) {
+            match reply {
+                Reply::WriteFailed { pos: None, .. } => failed_files += 1,
+                Reply::PlayerWritten { ok: false, .. } => {
+                    failed_files = failed_files.saturating_sub(1);
+                }
+                _ => {}
+            }
+            replies.push(reply);
+        }
+        self.unsaved |= failed_files > 0;
+        self.done_scratch = self.absorb_io_replies(&mut replies);
+        self.done_scratch.clear();
+        self.io_replies = replies;
+    }
+
+    /// 刷盘之后还有没写成的东西吗。 / Is anything still unwritten after the flush?
+    fn has_unwritten(&self) -> bool {
+        !self.parking.is_empty()
+            || !self.retry_dirty.is_empty()
+            || !self.pending_players.is_empty()
+            || !self.pending_player_texts.is_empty()
+    }
+
+    /// 到关服还没写成的，明确列出来，再照常停下。
+    /// List what could not be written by the end of shutdown, then stop as usual.
+    fn report_unwritten(&mut self) {
+        if !self.has_unwritten() {
+            return;
+        }
+        self.unsaved = true;
+        let chunks: BTreeSet<ChunkPos> = self
+            .parking
+            .positions()
+            .chain(self.retry_dirty.iter().copied())
+            .collect();
+        let players: BTreeSet<&String> = self
+            .pending_players
+            .keys()
+            .chain(self.pending_player_texts.keys())
+            .collect();
+        tracing::error!(
+            count = chunks.len(),
+            ?chunks,
+            ?players,
+            "these chunks and players could not be written before shutdown; changes after \
+             their last save are lost"
+        );
+    }
+
+    /// 关服存盘之后：有没有东西没存下来（都已经记进日志）。
+    /// After the shutdown save: was anything not saved (all of it logged already)?
+    pub(crate) fn unsaved(&self) -> bool {
+        self.assert_real_host();
+        self.unsaved
+    }
+
     /// `pump` 达到收敛上限：不 panic，关服时明确列出没收回、没存下来的区块。
     /// On a non-convergent pump, log the chunks that were never reclaimed/saved.
-    fn report_unconverged_pump(&self, rounds: usize) {
+    fn report_unconverged_pump(&mut self, rounds: usize) {
+        self.unsaved |= self.shutting_down;
         let mut left: Vec<ChunkPos> = self.island_chunks.iter().copied().collect();
         left.sort_unstable();
         tracing::error!(
@@ -4060,23 +4194,34 @@ impl DirectorHost {
         }
     }
 
-    /// 关服用：阻塞等计算池把在途任务全部做完，结果照常喂给 Director。
-    /// 池子线程意外全退、或任务被无限重派时都不会无限等：没有进展或超过
-    /// 墙钟上限就记错误退出，把还没存下来的区块列出来。
+    /// 关服用：阻塞等计算池把在途任务全部做完，结果照常喂给 Director；编好的快照随到随
+    /// 交给 IO 线程，压缩和写盘不用等全部编完。池子线程意外全退、或任务被无限重派时都
+    /// 不会无限等：没有进展就记错误退出，返回假。
     ///
-    /// Drain the compute pool at shutdown, feeding results to the Director. A
-    /// dead pool or endlessly resubmitted tasks must never hang the world thread:
-    /// no progress or a wall-clock timeout logs the unsaved chunks and returns.
-    fn drain_compute(&mut self, island: &mut IslandAccess<'_>) {
-        let started = Instant::now();
+    /// Drain the compute pool at shutdown, feeding results to the Director;
+    /// encoded snapshots go to the IO thread as they come, so compression and
+    /// writing overlap with the encoding. A dead pool or endlessly resubmitted
+    /// tasks never hang the world thread: without progress it logs and returns
+    /// false.
+    fn drain_compute(&mut self, island: &mut IslandAccess<'_>) -> bool {
+        let mut fewest = usize::MAX;
+        let mut progress = Instant::now();
         let mut idle_rounds = 0;
-        while self.compute_in_flight() > 0 {
-            if started.elapsed() >= SHUTDOWN_DRAIN_TIMEOUT {
+        loop {
+            let left = self.compute_in_flight();
+            if left == 0 {
+                return true;
+            }
+            if left < fewest {
+                fewest = left;
+                progress = Instant::now();
+            } else if progress.elapsed() >= SHUTDOWN_STALL_TIMEOUT {
                 tracing::error!(
-                    left = self.compute_in_flight(),
-                    "chunk compute pool did not drain before the shutdown deadline; some chunks are not saved"
+                    left,
+                    "the chunk compute pool stopped making progress at shutdown; some chunks are \
+                     not saved"
                 );
-                return;
+                return false;
             }
             self.submit_compute();
             let events = self.collect_compute(Some(Duration::from_millis(100)));
@@ -4084,15 +4229,16 @@ impl DirectorHost {
                 idle_rounds += 1;
                 if self.compute_failed() && idle_rounds > 50 {
                     tracing::error!(
-                        left = self.compute_in_flight(),
+                        left,
                         "chunk compute pool stopped with jobs in flight; their chunks are not saved"
                     );
-                    return;
+                    return false;
                 }
                 continue;
             }
             idle_rounds = 0;
             self.pump(island, events);
+            self.submit_all_saves();
         }
     }
 
@@ -5112,27 +5258,6 @@ mod tests {
     fn save_off_stops_unload_writes_and_save_all_is_a_force() {
         use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
 
-        struct Tmp(std::path::PathBuf);
-        impl Tmp {
-            fn new() -> Self {
-                let path = std::env::temp_dir().join(format!(
-                    "bamboo-f7-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
-                ));
-                let _ = std::fs::remove_dir_all(&path);
-                Self(path)
-            }
-        }
-        impl Drop for Tmp {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
         let tmp = Tmp::new();
         let dir = WorldDir::new(&tmp.0);
         dir.create_layout().unwrap();
@@ -5309,6 +5434,62 @@ mod tests {
         });
         assert!(!host.loaded_save_tick.contains_key(&pos));
         assert!(!host.saved_revisions.contains_key(&pos));
+    }
+
+    /// 测试用的临时目录，离开时删掉。 / A temporary directory, removed on drop.
+    struct Tmp(std::path::PathBuf);
+    impl Tmp {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "bamboo-f7-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 关服：没有写在途的停放盒子和写失败过的玩家存档会再写一次；写得下去就没有东西
+    /// 没存下，写不下去就如实报出来（进程的退出码看它）。
+    /// Shutdown writes parked boxes without a write in flight and player saves
+    /// whose write failed once more: nothing is unsaved when that works, and the
+    /// failure is reported (for the exit status) when it does not.
+    #[test]
+    fn shutdown_writes_what_is_left_and_reports_what_it_cannot() {
+        use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+        for broken in [false, true] {
+            let tmp = Tmp::new();
+            let dir = WorldDir::new(&tmp.0);
+            dir.create_layout().unwrap();
+            let io = ChunkIo::open(&dir).unwrap();
+            let region = dir.region_dir(mc_bamboo_core::DimId::Overworld);
+            if broken {
+                std::fs::remove_dir(&region).unwrap();
+                std::fs::write(&region, b"not a directory").unwrap();
+            }
+            let pos = ChunkPos::new(4, -2);
+            let player = "00000000-0000-0000-0000-000000000001";
+            let mut host = DirectorHost::new(DirectorConfig::default());
+            host.set_io(io);
+            host.parking
+                .park(pos, Box::new(RegionColumn::from_template()));
+            host.pending_players.insert(player.into(), (0, vec![1, 2]));
+            host.shutdown(&mut crate::island::Islands::new(Box::new(bare_island())));
+            assert_eq!(host.unsaved(), broken);
+            assert_eq!(host.parking.contains(pos), broken);
+            assert_eq!(host.io().unwrap().has_chunk(pos), !broken);
+            assert_eq!(std::fs::read(dir.player_dat(player)).unwrap(), [1, 2]);
+        }
     }
 
     /// F1：写盘失败不回 `Written`，世界线程保留 parking 盒子、记 error、

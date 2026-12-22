@@ -47,7 +47,7 @@ use mc_bamboo_storage::player_data::PlayerData;
 use mc_bamboo_world::director::{HOME_REGION, Owner, RegionId, TicketOp};
 use tracing::{error, warn};
 
-use super::{ISLAND_SLOW_REPORT, ISLAND_WAIT_SLICE, World};
+use super::{ISLAND_SLOW_REPORT, ISLAND_WAIT_SLICE, World, WorldStop};
 use crate::{
     inbound::{Inbound, JoinRequest, PlayerId, Sequenced},
     island::{Borrow, IslandAccess, IslandDrive, SavePlan, SaveReport},
@@ -1050,6 +1050,7 @@ impl World {
                 timeout_secs = self.master.island_stop_timeout.as_secs_f64(),
                 "islands did not hand back after the shutdown request; declaring them dead"
             );
+            self.stopping_as(WorldStop::Unsaved);
         }
         for id in away {
             self.bury(id, super::island_death::DeathCause::Shutdown);

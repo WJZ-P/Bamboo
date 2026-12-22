@@ -483,6 +483,26 @@ pub struct MasterTick {
     pub sprinting: bool,
 }
 
+/// 世界停下来的结果，[`World::run`] 返回；几样都占时取最后那个。
+///
+/// How the world stopped, returned by [`World::run`]; the later variant wins
+/// when several apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorldStop {
+    /// 照常停下，该存的都落了盘。
+    /// Stopped normally with everything on disk.
+    #[default]
+    Saved,
+    /// 停下了，但有东西没存进盘里，或者存档里有这一局读不了的区块。日志里逐条列着。
+    /// Stopped, but something could not be saved, or the save holds a chunk
+    /// this run cannot read. The log lists it.
+    Unsaved,
+    /// 世界没启动成，或者因为内部线程意外退出自己停下。
+    /// The world never started, or stopped by itself because an internal
+    /// thread died.
+    Failed,
+}
+
 /// 所有游戏状态的唯一所有者：主控一份，每个岛一份。
 ///
 /// 第 1 步把字段按以后的归属分开（`docs/island-implementation-plan.md` 第 2 节、第 6 节
@@ -644,6 +664,8 @@ pub(crate) struct Master {
     save: Option<SaveSession>,
     /// 启动阶段打开存档失败的原因；非空时 `run` 直接拒绝启动。
     startup_error: Option<String>,
+    /// 停下来的结果，只往更坏的方向改。 / How the world stops; only ever gets worse.
+    stop: WorldStop,
     /// 等着某道 IO 栅栏回执再发成功消息的 `save-all flush`：`(栅栏序号, 玩家)`。
     /// `save-all flush` success messages waiting on an IO barrier: `(seq, player)`.
     ///
@@ -1167,6 +1189,7 @@ impl World {
                 paused: false,
                 save,
                 startup_error,
+                stop: WorldStop::default(),
                 pending_save_success: Vec::new(),
                 bench_hooks: config.bench,
                 bench_ready: false,
@@ -1802,20 +1825,24 @@ impl World {
 
     /// 按计划运行主控刻，直到关服。
     /// Run scheduled master ticks until shutdown.
-    pub fn run(self) {
-        self.run_with_tick_hook(|| {});
+    pub fn run(self) -> WorldStop {
+        self.run_with_tick_hook(|| {})
     }
 
     /// 各维度推进后执行连接刻；空服暂停时仍然执行。
     /// Tick connections after the levels, including on paused master ticks.
-    pub fn run_with_tick_hook(self, tick_connections: impl FnMut()) {
-        self.run_observed(tick_connections, |_| {});
+    pub fn run_with_tick_hook(self, tick_connections: impl FnMut()) -> WorldStop {
+        self.run_observed(tick_connections, |_| {})
     }
 
     /// Observe completed ticks without enabling the detailed profiler. The observer
     /// runs on the master thread and must not block or perform I/O.
-    pub fn run_observed(self, tick_connections: impl FnMut(), mut observe: impl FnMut(MasterTick)) {
-        self.run_observed_with_islands(tick_connections, |tick, _| observe(tick));
+    pub fn run_observed(
+        self,
+        tick_connections: impl FnMut(),
+        mut observe: impl FnMut(MasterTick),
+    ) -> WorldStop {
+        self.run_observed_with_islands(tick_connections, |tick, _| observe(tick))
     }
 
     /// Like `run_observed`, with a lazy view of the island ledger. Only sample
@@ -1824,7 +1851,7 @@ impl World {
         mut self,
         mut tick_connections: impl FnMut(),
         mut observe: impl FnMut(MasterTick, &dyn Fn() -> crate::IslandActivity),
-    ) {
+    ) -> WorldStop {
         mc_bamboo_core::scope_profile::set_thread_prefix(Some("M:"));
         // 世界（主控）线程按节拍开每一刻，和官方提服务端主线程的优先级一样提高（见
         // `thread_priority`）。
@@ -1838,7 +1865,7 @@ impl World {
         if let Some(message) = self.master.startup_error.clone() {
             error!(%message, "world startup failed; not running");
             self.stop_director();
-            return;
+            return WorldStop::Failed;
         }
         let mut timing = WallTiming::for_this_thread();
         let mut schedule = Schedule::starting_at(self.profiler().now());
@@ -1909,6 +1936,7 @@ impl World {
         // Every exit recalls and stops the Director thread; the existing
         // shutdown flow runs afterwards unchanged.
         self.stop_director();
+        self.master.stop
     }
 
     /// 测量脚手架用：不睡节拍器地推进一 tick，返回这一刻交付的区块数。
@@ -2888,14 +2916,17 @@ impl World {
             .iter()
             .any(DirectorHost::has_protected_chunks)
         {
+            self.stopping_as(WorldStop::Unsaved);
             return self.shut_down();
         }
         if self.master.host.iter().any(DirectorHost::io_failed) {
             error!("chunk IO thread stopped unexpectedly; shutting down to avoid silent data loss");
+            self.stopping_as(WorldStop::Failed);
             return self.shut_down();
         }
         if self.master.host.iter().any(DirectorHost::compute_failed) {
             error!("chunk compute thread stopped unexpectedly; shutting down");
+            self.stopping_as(WorldStop::Failed);
             return self.shut_down();
         }
         // Director 线程 panic：`compute_failed` 同一处按 R12 走关服，绝不挂死。
@@ -2903,6 +2934,7 @@ impl World {
         // `compute_failed`, never hanging.
         if self.director_failed() {
             error!("Director thread stopped unexpectedly; shutting down");
+            self.stopping_as(WorldStop::Failed);
             return self.shut_down();
         }
         ControlFlow::Continue(())
@@ -5794,15 +5826,27 @@ impl World {
         }
     }
 
-    /// 按官方 `stopServer` 顺序关服：先存玩家、再存区块（后续步骤接入 IO 线程后补），
-    /// 然后写 `level.dat` / `data/` / `chunk_tickets.dat`，最后释放锁、踢人。
-    /// 任何一步出错都只记日志，不让关服挂死。
+    /// 记下停下来的结果；已经更坏的不改回去。
+    /// Record how the world stops; a worse outcome already recorded stays.
+    fn stopping_as(&mut self, stop: WorldStop) {
+        self.master.stop = self.master.stop.max(stop);
+    }
+
+    /// 按官方 `stopServer` 顺序关服：不再接受连接，存玩家、踢人，再存区块和 `level.dat` /
+    /// `data/` / `chunk_tickets.dat`，最后释放锁。任何一步出错都只记日志，不让关服挂死；
+    /// 有没有东西没存下来记在 [`WorldStop`] 里。
     ///
-    /// Shut down in the official `stopServer` order: save players, then chunks
-    /// (added with the IO thread in a later step), then write `level.dat`, `data/`
-    /// and `chunk_tickets.dat`, release the lock, and finally kick everyone.
-    /// Every step only logs on error so shutdown can never hang.
+    /// Shut down in the official `stopServer` order: stop accepting, save the
+    /// players and kick them, then save the chunks, `level.dat`, `data/` and
+    /// `chunk_tickets.dat`, and release the lock. Every step only logs on error
+    /// so shutdown can never hang; [`WorldStop`] records whether anything was
+    /// left unsaved.
     fn shut_down(&mut self) -> ControlFlow<()> {
+        // 开发重启由连接层自己先停止接受，监听套接字要留着。
+        // A dev restart stops accepting on its own and keeps the listener.
+        if !self.master.dev_restarting {
+            self.master.inbox.announce_stopping();
+        }
         if let Some(service) = &self.master.global.management {
             service.notify("server/stopping", None);
         }
@@ -5881,22 +5925,19 @@ impl World {
             host.set_saves_enabled(true);
         }
         self.save_all_players();
-        let raid_tables = self.raid_tables();
-        self.stage_dragon_fight_save();
-        let master = &mut self.master;
-        let files = master.save.as_mut().map(|save| {
-            save.encode_saves(
-                &master.global,
-                &raid_tables,
-                crate::admin::now_millis(),
-                Some((&master.host, true)),
-            )
-        });
-        match files {
-            Some(Ok(files)) => self.master.host.submit_file_writes(files),
-            Some(Err(error)) => warn!(%error, "could not encode level data on shutdown"),
-            None => {}
+        // 官方 `playerList.saveAll()` 之后就 `removeAll()`：区块多的世界存盘要好几秒，不让
+        // 玩家对着停住的画面等。开发重启要等存完才能转服。
+        // Vanilla calls `removeAll()` right after `playerList.saveAll()`: saving a
+        // big world takes seconds and players should not stare at a frozen game.
+        // A dev restart can only transfer them once everything is saved.
+        if !dev_restart {
+            let reason = Component::translate(SERVER_SHUTDOWN, []);
+            for island in self.islands.parked_mut() {
+                island.region.links.kick_all(&reason);
+            }
+            self.master.dim_transits.credits.kick_all(&reason);
         }
+        self.submit_final_level_data();
         // 收回全部已加载区块、提交全部积压写，然后排空 IO 线程并 sync_all：
         // 这是唯一允许世界线程阻塞等 IO 的地方。每个维度的宿主各收各的岛（主世界在前）。
         // Reclaim every loaded chunk, hand over every queued write, then drain
@@ -5905,6 +5946,7 @@ impl World {
         for host in self.master.host.iter_mut() {
             host.shutdown(&mut self.islands);
         }
+        self.note_unsaved();
         if let Some(save) = &mut self.master.save {
             save.close();
         }
@@ -5920,14 +5962,41 @@ impl World {
         );
         if dev_restart {
             self.leave_for_dev_restart();
-            return ControlFlow::Break(());
         }
-        let reason = Component::translate(SERVER_SHUTDOWN, []);
-        for island in self.islands.parked_mut() {
-            island.region.links.kick_all(&reason);
-        }
-        self.master.dim_transits.credits.kick_all(&reason);
         ControlFlow::Break(())
+    }
+
+    /// 关服时最后一次编码 `level.dat` / `data/`，交给 IO 线程；关服的阻塞栅栏等它们落盘。
+    /// Encode `level.dat` / `data/` for the last time and hand them to the IO
+    /// thread; the shutdown's blocking barrier waits for them.
+    fn submit_final_level_data(&mut self) {
+        let raid_tables = self.raid_tables();
+        self.stage_dragon_fight_save();
+        let master = &mut self.master;
+        let files = master.save.as_mut().map(|save| {
+            save.encode_saves(
+                &master.global,
+                &raid_tables,
+                crate::admin::now_millis(),
+                Some((&master.host, true)),
+            )
+        });
+        match files {
+            Some(Ok(files)) => self.master.host.submit_file_writes(files),
+            Some(Err(error)) => {
+                error!(%error, "could not encode level data on shutdown");
+                self.stopping_as(WorldStop::Unsaved);
+            }
+            None => {}
+        }
+    }
+
+    /// 各维度存完之后：有东西没存下来就记进停下来的结果（逐条已经在日志里）。
+    /// After every dimension has saved: record anything left unsaved (already logged).
+    fn note_unsaved(&mut self) {
+        if self.master.host.iter().any(DirectorHost::unsaved) {
+            self.stopping_as(WorldStop::Unsaved);
+        }
     }
 
     /// 控制台要求开发重启：照常走关服流程，只是插件存状态、玩家转服或附提示踢出。
@@ -5982,6 +6051,7 @@ impl World {
     /// changes since the last save; the connection layer tells the players once
     /// the world thread has ended.
     fn shut_down_without_island(&mut self) -> ControlFlow<()> {
+        self.master.inbox.announce_stopping();
         if let Some(session) = &self.plugins {
             session.hooks.stop_async();
         }
@@ -6008,25 +6078,12 @@ impl World {
         for host in self.master.host.iter_mut() {
             host.set_saves_enabled(true);
         }
-        let raid_tables = self.raid_tables();
-        self.stage_dragon_fight_save();
-        let master = &mut self.master;
-        let files = master.save.as_mut().map(|save| {
-            save.encode_saves(
-                &master.global,
-                &raid_tables,
-                crate::admin::now_millis(),
-                Some((&master.host, true)),
-            )
-        });
-        match files {
-            Some(Ok(files)) => self.master.host.submit_file_writes(files),
-            Some(Err(error)) => warn!(%error, "could not encode level data on shutdown"),
-            None => {}
-        }
+        self.submit_final_level_data();
         for host in self.master.host.iter_mut() {
             host.shutdown_without_island();
         }
+        // 岛上的玩家也没存。 / The players on the island were not saved either.
+        self.stopping_as(WorldStop::Unsaved);
         if let Some(save) = &mut self.master.save {
             save.close();
         }

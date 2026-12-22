@@ -327,6 +327,7 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
             world_data,
             bell,
             tags_ready: None,
+            stopping: None,
         },
     )
 }
@@ -457,6 +458,7 @@ pub struct InboundReceiver {
     world_data: Arc<mc_bamboo_data::world_data::Shared>,
     bell: Arc<Bell>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
+    stopping: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone)]
@@ -493,6 +495,19 @@ impl InboundReceiver {
     /// The bell these queues share; the world thread sleeps on it between ticks.
     pub(crate) fn bell(&self) -> &Arc<Bell> {
         &self.bell
+    }
+
+    /// 世界开始关服（还没存盘）时通知一次，连接层据此不再接受新连接。
+    /// Notify once when the world begins to shut down, before saving, so the
+    /// connection layer stops accepting.
+    pub fn on_stopping(&mut self, stopping: impl FnOnce() + Send + 'static) {
+        self.stopping = Some(Box::new(stopping));
+    }
+
+    pub(crate) fn announce_stopping(&mut self) {
+        if let Some(stopping) = self.stopping.take() {
+            stopping();
+        }
     }
 
     /// 本世界「现在这一代」的单元格：世界开档后发布第一代，以后每次换代再发布。

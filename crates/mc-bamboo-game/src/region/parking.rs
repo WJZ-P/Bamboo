@@ -38,6 +38,11 @@ impl Parking {
         self.columns.contains_key(&pos)
     }
 
+    /// 停放着的位置，坐标升序。 / The parked positions, in coordinate order.
+    pub(crate) fn positions(&self) -> impl Iterator<Item = ChunkPos> {
+        self.columns.keys().copied()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.columns.len()
     }
