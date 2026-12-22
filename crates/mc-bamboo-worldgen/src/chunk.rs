@@ -118,6 +118,12 @@ pub struct Generator {
     /// `MossyCarpetBlock.placeAt` read it instead of the feature's own `random`.
     region_random: crate::random::PositionalFactory,
     cache_count: usize,
+    /// 最终密度只求到可能为正的最高一行，之后的求值读不出区别，见
+    /// [`Sampler::height_is_free`]。
+    ///
+    /// The final density is sampled only up to the highest row that may be positive; nothing
+    /// evaluated later can tell, see [`Sampler::height_is_free`].
+    trim_density: bool,
     material: MaterialRules,
     carvers: Carvers,
     carver_climate: crate::biome_manager::CarverClimate,
@@ -142,6 +148,19 @@ pub struct AquiferFunctions {
     pub lava: Sampler,
     pub exclusion: Sampler,
     pub surface_level: Sampler,
+}
+
+impl AquiferFunctions {
+    fn samplers(&self) -> [&Sampler; 6] {
+        [
+            &self.barrier,
+            &self.fluid_level_floodedness,
+            &self.fluid_level_spread,
+            &self.lava,
+            &self.exclusion,
+            &self.surface_level,
+        ]
+    }
 }
 
 impl Generator {
@@ -278,7 +297,7 @@ impl Generator {
         let material_rule = raw
             .get("material_rule")
             .ok_or("noise settings has no material_rule")?;
-        let material = MaterialRules::compile_holder(
+        let mut material = MaterialRules::compile_holder(
             worldgen.raw(),
             raw_functions,
             worldgen.noises(),
@@ -290,9 +309,26 @@ impl Generator {
         .map_err(|error| format!("material rules: {error}"))?;
         let carvers = Carvers::compile_with_biomes(worldgen.raw(), worldgen.biome_registry())
             .map_err(|error| format!("carvers: {error}"))?;
+        // 地形这一趟里，最终密度之后还会用同一个上下文求值的全部采样器。
+        // Every other sampler evaluated in the terrain pass's context after the final density.
+        let shared = [
+            &router.temperature,
+            &router.vegetation,
+            &router.continents,
+            &router.erosion,
+            &router.depth,
+            &router.ridges,
+            &router.chunk_surface_level,
+        ];
+        let shared = shared
+            .into_iter()
+            .chain(aquifer.iter().flat_map(AquiferFunctions::samplers));
+        material.isolate_veins(shared.clone().chain([&router.final_density]));
+        let trim_density = router
+            .final_density
+            .height_is_free(shared.chain(material.samplers()));
         let cache_count = compiler.cache_count();
         let positional = compiler.positional_factory();
-        let mut material = material;
         material.prepare(worldgen.noises(), positional, settings)?;
         let default_block = block_state(raw.get("default_block"))?;
         let default_fluid = block_state(raw.get("default_fluid"))?;
@@ -311,6 +347,7 @@ impl Generator {
             aquifer_random,
             region_random,
             cache_count,
+            trim_density,
             material,
             carvers,
             carver_climate: Default::default(),
@@ -774,7 +811,6 @@ impl Generator {
         if let Some(beardifier) = beardifier {
             context.set_beardifier(std::sync::Arc::new(beardifier.clone()));
         }
-        let mut density = context.acquire(volume.len());
         let lava = lava_state()?;
         crate::perf::note_density_floor(density_min_y);
         crate::perf::mark(crate::perf::Phase::AquiferInit);
@@ -785,9 +821,28 @@ impl Generator {
         let mut aquifer = self.make_aquifer(&mut context, &volume, lava)?;
         crate::perf::note_skip_above(aquifer.skip_sampling_above_y());
         crate::perf::mark(crate::perf::Phase::NoiseDensity);
-        self.router
-            .final_density
-            .sample_volume(&mut context, &mut density, &volume);
+        // 高处密度必定不为正、又不经过含水层的行全是空气，不求值，也不填。
+        // Rows high up where the density cannot be positive and the aquifer has no say are air: they
+        // are neither sampled nor filled.
+        let substance_rows = aquifer.substance_rows(density_min_y, density_height);
+        let density_rows = if self.trim_density {
+            self.router
+                .final_density
+                .positive_rows(&mut context, &volume)
+                .max(substance_rows as i32)
+        } else {
+            density_height
+        };
+        let volume = Volume {
+            size_y: density_rows,
+            ..volume
+        };
+        let mut density = context.acquire(volume.len());
+        if density_rows > 0 {
+            self.router
+                .final_density
+                .sample_volume(&mut context, &mut density, &volume);
+        }
 
         crate::perf::mark(crate::perf::Phase::Substance);
         let mut layers = vec![vec![self.empty; 256]; height as usize];
@@ -798,13 +853,12 @@ impl Generator {
         // (surface rules, carvers, features, light) treat that volume as empty, matching
         // "the deep part has not been generated yet". That is the cost the measurement
         // experiment is after.
-        let substance_rows = aquifer.substance_rows(density_min_y, density_height);
         for z in 0..16 {
             let block_z = chunk_z * 16 + z;
             for x in 0..16 {
                 let block_x = chunk_x * 16 + x;
                 let start = volume.index(x, 0, z);
-                let column = &density[start..start + density_height as usize];
+                let column = &density[start..start + density_rows as usize];
                 let slot = (x * 16 + z) as usize;
                 let rows = &mut layers[(density_min_y - min_y) as usize..];
                 // 上部无流体更新，非正密度保留初始化的空气。
@@ -1599,6 +1653,48 @@ mod tests {
                 .and_then(Value::as_object)
                 .expect("settings in the document");
             assert_eq!(&fast, fresh, "{id} 的 noise_settings 不一致");
+        }
+    }
+
+    /// 只求可能为正的行、矿脉只求用得到的部分，和官方那样整块求值逐格相同，流体更新位置也相同。
+    /// 三个维度的函数都要真的走到省略的那条路。
+    ///
+    /// Sampling only the rows that may be positive and only the used parts of the veins gives the
+    /// same blocks and fluid updates as evaluating everything like vanilla. The functions of all
+    /// three dimensions must actually qualify for the shortcut.
+    #[test]
+    fn trimmed_sampling_matches_the_full_volume() {
+        let data = Worldgen::shared().unwrap();
+        for (dimension, chunks) in [
+            (Dimension::Overworld, 12),
+            (Dimension::Nether, 3),
+            (Dimension::End, 6),
+        ] {
+            for seed in [20_261_116, -7] {
+                let trimmed = Generator::for_dimension(data, dimension, seed).unwrap();
+                let mut full = Generator::for_dimension(data, dimension, seed).unwrap();
+                assert!(trimmed.trim_density && trimmed.material.veins_are_isolated());
+                full.trim_density = false;
+                full.material.share_veins();
+                for step in 0..chunks {
+                    let (x, z) = (step * 37 - 200, step * step * 11 - 90);
+                    let sample = |generator: &Generator| {
+                        let region = generator.biome_region(x, z).unwrap();
+                        generator
+                            .terrain_with_region_and_post_processing(
+                                x,
+                                z,
+                                Stage::Carvers,
+                                None,
+                                &region,
+                            )
+                            .unwrap()
+                    };
+                    let (a, b) = (sample(&trimmed), sample(&full));
+                    assert!(a.blocks == b.blocks, "{dimension:?} {seed} {x} {z}");
+                    assert_eq!(a.post_processing, b.post_processing);
+                }
+            }
         }
     }
 

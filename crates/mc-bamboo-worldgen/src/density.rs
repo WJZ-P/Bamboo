@@ -715,7 +715,7 @@ impl Kind {
 }
 
 /// `UnaryFunction.range()`。
-fn unary_range(op: UnaryOp, input: Interval) -> Interval {
+pub(crate) fn unary_range(op: UnaryOp, input: Interval) -> Interval {
     match op {
         UnaryOp::Abs => Interval::abs(input),
         UnaryOp::Square => Interval::square_of(input),

@@ -68,12 +68,65 @@ struct Vein {
     density: Sampler,
     richness: Sampler,
     filler_gap: Sampler,
+    /// `density` 和 `richness` 的 `cache` 格子没有别的采样器会读，可以只求用得到的部分。
+    /// No other sampler reads the `cache` cells of `density` and `richness`, so only the parts
+    /// that are used need evaluating.
+    isolated: bool,
 }
 
-/// 一个区块里两条矿脉缓冲的求值状态。
+/// 一条矿脉在规则体积里的密度和富集度。只有 `first..first + rows` 这些行有缓冲，其余行的
+/// 密度不大于 0；密度没有一处为正时不求富集度，`rows` 是 0。
+///
+/// A vein's density and richness over the rule volume. Only rows `first..first + rows` are
+/// buffered, the density elsewhere is not positive. With no positive density anywhere the richness
+/// is not evaluated and `rows` is 0.
 struct VeinBuffers {
+    first: usize,
+    rows: usize,
     density: Vec<f32>,
     richness: Vec<f32>,
+}
+
+impl VeinBuffers {
+    /// 按官方 `MaterialRule.compile` 的顺序求一条矿脉。
+    fn sample(vein: &Vein, context: &mut Context, expected: &Volume) -> Self {
+        let window = if vein.isolated {
+            vein.density.positive_window(context, expected)
+        } else {
+            0..expected.size_y
+        };
+        let volume = Volume {
+            size_y: window.end - window.start,
+            min_y: expected.block_y(window.start),
+            ..*expected
+        };
+        let mut density = context.acquire(volume.len());
+        let mut richness = context.acquire(volume.len());
+        let mut rows = volume.size_y as usize;
+        if rows > 0 {
+            context.skip_unused_branches(vein.isolated, |context| {
+                vein.density.sample_volume(context, &mut density, &volume);
+                if vein.isolated && !density.iter().any(|&value| value > 0.0) {
+                    rows = 0;
+                } else {
+                    vein.richness.sample_volume(context, &mut richness, &volume);
+                }
+            });
+        }
+        Self {
+            first: window.start as usize,
+            rows,
+            density,
+            richness,
+        }
+    }
+
+    /// 第 `column` 列从底往上第 `dy` 行在缓冲里的下标，没有缓冲的行是 `None`。
+    /// Buffer index of row `dy` in the given column, `None` for rows without a buffer.
+    fn index(&self, column: usize, dy: usize) -> Option<usize> {
+        let row = dy.wrapping_sub(self.first);
+        (row < self.rows).then(|| column * self.rows + row)
+    }
 }
 
 /// 条件节点。官方的 `LazyYCondition` / `LazyXZCondition` 每个编译实例只在同一格上被问一次，
@@ -391,6 +444,41 @@ impl MaterialRules {
         })
     }
 
+    /// 规则里用到的全部密度采样器。 / Every density sampler the rules use.
+    pub(crate) fn samplers(&self) -> impl Iterator<Item = &Sampler> {
+        self.veins
+            .iter()
+            .flat_map(|vein| [&vein.density, &vein.richness, &vein.filler_gap])
+    }
+
+    /// 矿脉的 `cache` 格子除了矿脉自己还有没有人读。`others` 是同一个上下文里别的采样器。
+    /// Whether anything but the veins reads their `cache` cells; `others` are the remaining
+    /// samplers sharing the context.
+    pub(crate) fn isolate_veins<'a>(&mut self, others: impl IntoIterator<Item = &'a Sampler>) {
+        let mut read: HashSet<usize> = others.into_iter().flat_map(Sampler::cache_ids).collect();
+        read.extend(
+            self.veins
+                .iter()
+                .flat_map(|vein| vein.filler_gap.cache_ids()),
+        );
+        for vein in &mut self.veins {
+            vein.isolated = [&vein.density, &vein.richness]
+                .into_iter()
+                .flat_map(Sampler::cache_ids)
+                .all(|id| !read.contains(&id));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn veins_are_isolated(&self) -> bool {
+        self.veins.iter().all(|vein| vein.isolated)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn share_veins(&mut self) {
+        self.veins.iter_mut().for_each(|vein| vein.isolated = false);
+    }
+
     /// 按种子造一次九条内置噪声、条件噪声和陶土色带。
     pub fn prepare(
         &mut self,
@@ -489,19 +577,24 @@ impl MaterialRules {
         } else {
             &[]
         };
-        // 同一高度的各列共用规则入口。超过内置高度的部分从头求值。
-        // All columns share an entry at each height. Taller custom levels start at step zero above the table.
-        let mut entries = [0; 384];
-        for (dy, entry) in entries
+        // 同一高度的各列共用规则入口和深处的结果。超过内置高度的部分从头求值。
+        // All columns share an entry and a deep result at each height. Taller custom levels start at
+        // step zero above the table.
+        let mut entries = [(0, None); 384];
+        for (dy, (entry, deep)) in entries
             .iter_mut()
             .take(settings.height as usize)
             .enumerate()
         {
-            *entry = height_entry(
+            let y = settings.min_y.wrapping_add(dy as i32);
+            *entry = height_entry(&self.steps, settings.min_y, settings.height, y);
+            *deep = deep_state(
                 &self.steps,
+                next_step,
+                *entry,
                 settings.min_y,
                 settings.height,
-                settings.min_y.wrapping_add(dy as i32),
+                y,
             );
         }
         let mut scan = Scan::new(
@@ -573,14 +666,21 @@ impl MaterialRules {
                         SurfaceLayer::Stone(bottom) => min_y_stone = bottom,
                     }
                     stone_depth_above = stone_depth_above.wrapping_add(1);
-                    let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
-                    scan.update_y(stone_depth_above, stone_depth_below, water_height, y);
                     if y >= settings.min_y && y < settings.min_y + settings.height {
-                        let entry = entries
-                            .get((y - settings.min_y) as usize)
-                            .copied()
-                            .unwrap_or(0);
-                        let state = self.apply(&mut scan, context, entry);
+                        let dy = (y - settings.min_y) as usize;
+                        let (entry, deep) = entries.get(dy).copied().unwrap_or((0, None));
+                        // 初步地面以下、又不在矿脉里的石头，结果只由高度决定。
+                        // Stone below the preliminary surface and outside veins depends on height only.
+                        let state = if let Some(state) = deep
+                            && scan.min_surface_level.is_some_and(|level| y < level)
+                            && !scan.vein_at(dy)
+                        {
+                            state
+                        } else {
+                            let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
+                            scan.update_y(stone_depth_above, stone_depth_below, water_height, y);
+                            self.apply(&mut scan, context, entry)
+                        };
                         if state != NO_STATE {
                             layer_set(layers, settings.min_y, x, y, z, state);
                             // 扫描只替换非空方块，仅移除原列顶时可能改变高度。
@@ -722,9 +822,19 @@ impl MaterialRules {
                 RuleStep::Vein(index) => {
                     let vein = &self.veins[*index];
                     let buffers = &scan.veins[*index];
-                    let position = vein_index(&scan.expected, scan.vein_column, y);
-                    let density =
-                        density_get(context, &vein.density, &buffers.density, position, x, y, z);
+                    // `MaterialRules.DensityGetter`：落在 expectedVolume 的格点就读成批缓冲，
+                    // 否则单点求值。
+                    let position = match vein_row(&scan.expected, scan.vein_column, y) {
+                        Some((column, dy)) => match buffers.index(column, dy) {
+                            Some(position) => Some(position),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let density = match position {
+                        Some(position) => buffers.density[position],
+                        None => vein.density.sample_value(context, x, y, z),
+                    };
                     if density <= 0.0 {
                         continue;
                     }
@@ -732,15 +842,10 @@ impl MaterialRules {
                     if random.next_float() > density {
                         continue;
                     }
-                    let richness = density_get(
-                        context,
-                        &vein.richness,
-                        &buffers.richness,
-                        position,
-                        x,
-                        y,
-                        z,
-                    );
+                    let richness = match position {
+                        Some(position) => buffers.richness[position],
+                        None => vein.richness.sample_value(context, x, y, z),
+                    };
                     if random.next_float() < richness
                         && vein.filler_gap.sample_value(context, x, y, z) < 0.0
                     {
@@ -891,15 +996,11 @@ impl<'a> Scan<'a> {
         let expected = Volume::blocks(expected_size, expected_min);
         // 官方 `MaterialRule.compile` 的顺序：两条矿脉各对 density/richness 成批求值，
         // fillerGap 不求值（编译时只是 `getDensitiesInChunk(fn, false)`）。
-        let mut vein_buffers = Vec::with_capacity(rules.veins.len());
-        for vein in &rules.veins {
-            let mut density = context.acquire(expected.len());
-            vein.density.sample_volume(context, &mut density, &expected);
-            let mut richness = context.acquire(expected.len());
-            vein.richness
-                .sample_volume(context, &mut richness, &expected);
-            vein_buffers.push(VeinBuffers { density, richness });
-        }
+        let vein_buffers = rules
+            .veins
+            .iter()
+            .map(|vein| VeinBuffers::sample(vein, context, &expected))
+            .collect();
         let preliminary = Volume::blocks(preliminary_size, preliminary_min);
         Ok(Scan {
             surface_noise: &system.surface,
@@ -949,7 +1050,10 @@ impl Scan<'_> {
         self.update_y = self.update_y.wrapping_add(1);
         self.block_x = x;
         self.block_z = z;
-        self.vein_column = self.expected.index_of_block(x, self.expected.min_y, z);
+        self.vein_column = self
+            .expected
+            .index_of_block(x, self.expected.min_y, z)
+            .map(|index| index / self.expected.size_y as usize);
         self.surface_gradient_x = gradient_x;
         self.surface_gradient_z = gradient_z;
         self.surface_depth = surface_depth(self.surface_noise, self.positional, x, z);
@@ -966,6 +1070,21 @@ impl Scan<'_> {
         self.water_height = water;
         self.stone_depth_below = below;
         self.stone_depth_above = above;
+    }
+
+    /// 当前列第 `dy` 行是否可能在某条矿脉里；没有缓冲可查的行算可能。
+    /// Whether row `dy` of the current column may be in a vein; rows outside the volume may be.
+    fn vein_at(&self, dy: usize) -> bool {
+        let Some(column) = self
+            .vein_column
+            .filter(|_| dy < self.expected.size_y as usize)
+        else {
+            return true;
+        };
+        self.veins.iter().any(|vein| {
+            vein.index(column, dy)
+                .is_some_and(|index| vein.density[index] > 0.0)
+        })
     }
 
     fn get_biome(&mut self) -> u32 {
@@ -1115,6 +1234,32 @@ impl System {
     }
 }
 
+/// 只由高度决定的条件在 `y` 的结果，其余是 `None`。
+/// The result at `y` of a condition that depends on height alone, `None` for the rest.
+fn height_condition(node: &CondNode, min_y: i32, height: i32, y: i32) -> Option<bool> {
+    match node {
+        CondNode::VerticalGradient {
+            true_at_and_below,
+            false_at_and_above,
+            ..
+        } => {
+            if y <= true_at_and_below.resolve(min_y, height) {
+                Some(true)
+            } else if y >= false_at_and_above.resolve(min_y, height) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        CondNode::YAbove {
+            anchor,
+            add_stone_depth: false,
+            surface_depth_multiplier: 0,
+        } => Some(y >= anchor.resolve(min_y, height)),
+        _ => None,
+    }
+}
+
 // 只跳过由高度决定的前缀。随机过渡带和依赖列状态的条件必须留在原位。
 // Stop at the first random transition or condition that depends on column state.
 fn height_entry(steps: &[RuleStep], min_y: i32, height: i32, y: i32) -> usize {
@@ -1125,26 +1270,8 @@ fn height_entry(steps: &[RuleStep], min_y: i32, height: i32, y: i32) -> usize {
         skip_to,
     }) = steps.get(pc)
     {
-        let result = match node {
-            CondNode::VerticalGradient {
-                true_at_and_below,
-                false_at_and_above,
-                ..
-            } => {
-                if y <= true_at_and_below.resolve(min_y, height) {
-                    true
-                } else if y >= false_at_and_above.resolve(min_y, height) {
-                    false
-                } else {
-                    break;
-                }
-            }
-            CondNode::YAbove {
-                anchor,
-                add_stone_depth: false,
-                surface_depth_multiplier: 0,
-            } => y >= anchor.resolve(min_y, height),
-            _ => break,
+        let Some(result) = height_condition(node, min_y, height, y) else {
+            break;
         };
         pc = if result == *inverted {
             *skip_to
@@ -1153,6 +1280,48 @@ fn height_entry(steps: &[RuleStep], min_y: i32, height: i32, y: i32) -> usize {
         };
     }
     pc
+}
+
+// 初步地面以下的石头不看列状态就能定下的结果，说不准时是 `None`。经过的矿脉由调用方另外查，
+// 走过的条件都不取随机数，也不查群系。
+// The result for stone below the preliminary surface when it does not depend on the column, `None`
+// when it might. Veins on the way are left to the caller; the conditions passed draw no random
+// numbers and look up no biome.
+fn deep_state(
+    steps: &[RuleStep],
+    next_step: &[usize],
+    mut pc: usize,
+    min_y: i32,
+    height: i32,
+    y: i32,
+) -> Option<u32> {
+    loop {
+        if let Some(&next) = next_step.get(pc) {
+            pc = next;
+        }
+        let Some(step) = steps.get(pc) else {
+            return Some(NO_STATE);
+        };
+        pc += 1;
+        match step {
+            RuleStep::Block(state) => return Some(*state),
+            RuleStep::Bandlands => return None,
+            RuleStep::Vein(_) => {}
+            RuleStep::Condition {
+                node,
+                inverted,
+                skip_to,
+            } => {
+                let result = match node {
+                    CondNode::AbovePreliminarySurface => false,
+                    _ => height_condition(node, min_y, height, y)?,
+                };
+                if result == *inverted {
+                    pc = *skip_to;
+                }
+            }
+        }
+    }
 }
 
 // 官方 `BiomeCondition.compile` 先判无交集。常量条件不能查群系，否则会推进 R 树的 lastResult。
@@ -1335,6 +1504,7 @@ fn parse_rule(
                 density,
                 richness,
                 filler_gap,
+                isolated: false,
             });
             steps.push(RuleStep::Vein(index));
         }
@@ -1472,28 +1642,12 @@ fn surface_depth(noise: &NoiseInstance, positional: PositionalFactory, x: i32, z
 
 // 地表和单点规则都用步长为 1 的体积，列内的高度连续。扩展高出体积时仍须单点求值。
 // Both surface and point rules have unit strides. Extensions above the volume still sample points.
-fn vein_index(volume: &Volume, column: Option<usize>, y: i32) -> Option<usize> {
+fn vein_row(volume: &Volume, column: Option<usize>, y: i32) -> Option<(usize, usize)> {
     let dy = y.wrapping_sub(volume.min_y) as usize;
     if dy < volume.size_y as usize {
-        Some(column? + dy)
+        Some((column?, dy))
     } else {
         None
-    }
-}
-
-/// `MaterialRules.DensityGetter`：落在 expectedVolume 的格点就读成批缓冲，否则单点求值。
-fn density_get(
-    context: &mut Context,
-    sampler: &Sampler,
-    buffer: &[f32],
-    position: Option<usize>,
-    x: i32,
-    y: i32,
-    z: i32,
-) -> f32 {
-    match position {
-        Some(index) => buffer[index],
-        None => sampler.sample_value(context, x, y, z),
     }
 }
 
@@ -1918,9 +2072,15 @@ mod tests {
         ] {
             for x in -17..=0 {
                 for z in 31..=48 {
-                    let base = volume.index_of_block(x, volume.min_y, z);
+                    let rows = volume.size_y as usize;
+                    let column = volume
+                        .index_of_block(x, volume.min_y, z)
+                        .map(|index| index / rows);
                     for y in -65..=81 {
-                        assert_eq!(vein_index(&volume, base, y), volume.index_of_block(x, y, z));
+                        assert_eq!(
+                            vein_row(&volume, column, y).map(|(column, dy)| column * rows + dy),
+                            volume.index_of_block(x, y, z)
+                        );
                     }
                 }
             }

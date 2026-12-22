@@ -770,6 +770,32 @@ impl Noise {
         }
     }
 
+    /// 值的绝对值不会超过它。比 [`Self::range`] 紧：那是官方编译时用的宽松范围。
+    ///
+    /// 梯度噪声是八个角上点积的加权平均，点积是到角三个分量里两个之和，每个不超过 1。
+    /// 除去 y（抹平会挪动它）最多加上 x、z 里较大的那个，它的加权平均不超过
+    /// `sqrt(E[x²] + E[z²]) <= sqrt(1/4 + 1/4)`，合计不到 1.708。
+    ///
+    /// An upper bound on the absolute value, tighter than [`Self::range`], the loose interval vanilla
+    /// compiles with. Gradient noise is a weighted mean over eight corners of the sum of two of the
+    /// three offsets, each at most 1. One of them counts as 1 (smearing moves y) and the larger of x
+    /// and z averages at most `sqrt(E[x²] + E[z²]) <= sqrt(1/4 + 1/4)`, under 1.708 in all.
+    pub(crate) fn magnitude(&self) -> f32 {
+        match self {
+            Self::Perlin(_) => 1.708,
+            Self::Smeared(noise) if noise.fudge_y_scale > 0.0 => 1.708,
+            Self::Smeared(_) | Self::Simplex(_) => self.range().max(),
+            Self::Stack(stack) => {
+                stack
+                    .layers
+                    .iter()
+                    .map(|layer| layer.noise.magnitude() * layer.amplitude.abs())
+                    .sum::<f32>()
+                    * 1.000_01
+            }
+        }
+    }
+
     /// `Noise.get(x, y, z)`。
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         match self {

@@ -12,6 +12,8 @@
 //! 编译的决定（`min`/`max` 的短路阈值、常量边的特化、`pow` 的特例）和官方
 //! `BinaryFunction.compileSampler` 这些地方逐条对应，因为它们会改变结果。
 
+mod ceiling;
+
 use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
@@ -85,6 +87,8 @@ pub struct Context {
     /// The official `SamplerContext` user field (`Beardifier.CONTEXT_KEY`); `None` equals
     /// `Beardifier.EMPTY`: no structure affects density, always 0.
     beardifier: Option<Arc<Beardifier>>,
+    /// 正在 [`Context::skip_unused_branches`] 里。 / Inside [`Context::skip_unused_branches`].
+    skip_unused: bool,
 }
 
 thread_local! {
@@ -125,6 +129,7 @@ impl Context {
             cells: vec![CacheCell::empty(); cache_count],
             pool: Vec::new(),
             beardifier: None,
+            skip_unused: false,
         }
     }
 
@@ -160,6 +165,29 @@ impl Context {
             Some(b) => b.sample_volume(out, volume),
             None => out.fill(0.0_f32),
         }
+    }
+
+    /// 跑 `sample`。`on` 时成批的 `range_choice` 先算输入，整块都用不到的那一支不求值。
+    ///
+    /// 官方两支都求。值一样，但没求的那支里的 `cache` 格子记住的体积不同，所以只能用在格子
+    /// 没有别人读的函数上。
+    ///
+    /// Run `sample`; when `on`, a volume `range_choice` evaluates its input first and skips a
+    /// branch no point uses. Vanilla evaluates both: the values are the same, but `cache` cells in
+    /// the skipped branch remember another volume, so nothing else may read them.
+    pub(crate) fn skip_unused_branches(&mut self, on: bool, sample: impl FnOnce(&mut Self)) {
+        self.skip_unused = on;
+        sample(self);
+        self.skip_unused = false;
+    }
+
+    /// 这块体积整个在 Beardifier 影响范围之外，值恒 0。
+    /// Whether the volume lies wholly outside the Beardifier's reach, where it is always 0.
+    fn beardifier_misses(&self, volume: &Volume) -> bool {
+        self.beardifier
+            .as_ref()
+            .and_then(|beardifier| beardifier.affected_box())
+            .is_none_or(|affected| !affected.intersects_volume(volume))
     }
 
     /// `SamplerContext.getCacheCell`：格子不够就长出来，没开缓存时没有格子。
@@ -962,13 +990,14 @@ impl Sampler {
                     }
                 }
                 Axis::Y => {
-                    for y in 0..volume.size_y {
-                        let value = self.gradient(volume.block_y(y));
-                        for z in 0..volume.size_z {
-                            for x in 0..volume.size_x {
-                                out[volume.index(x, y, z)] = value;
-                            }
-                        }
+                    // 每列都一样，算一列再整列复制，不跨列跳着写。
+                    // Every column is the same: compute one and copy it instead of striding.
+                    let (first, rest) = out.split_at_mut(volume.size_y as usize);
+                    for (y, value) in first.iter_mut().enumerate() {
+                        *value = self.gradient(volume.block_y(y as i32));
+                    }
+                    for column in rest.chunks_exact_mut(first.len()) {
+                        column.copy_from_slice(first);
                     }
                 }
                 Axis::Z => {
@@ -1224,9 +1253,37 @@ impl Sampler {
                 when_in_range,
                 when_out_of_range,
             } => {
-                // 官方先把「在范围里」那一支整块算进输出，再算输入和另一支。
-                when_in_range.sample_volume(context, out, volume);
-                let inputs = self.child_volume(context, input, volume);
+                let inputs;
+                if context.skip_unused {
+                    inputs = self.child_volume(context, input, volume);
+                    let inside = inputs
+                        .iter()
+                        .filter(|value| **value >= *min_inclusive && **value < *max_exclusive)
+                        .count();
+                    if inside == 0 || inside == inputs.len() {
+                        context.release(inputs);
+                        let used = if inside == 0 {
+                            when_out_of_range
+                        } else {
+                            when_in_range
+                        };
+                        return used.sample_volume(context, out, volume);
+                    }
+                    when_in_range.sample_volume(context, out, volume);
+                } else {
+                    // 官方先把「在范围里」那一支整块算进输出，再算输入和另一支。
+                    when_in_range.sample_volume(context, out, volume);
+                    inputs = self.child_volume(context, input, volume);
+                }
+                if let Self::Constant(outside) = **when_out_of_range {
+                    for (value, input) in out.iter_mut().zip(&inputs) {
+                        if !(*input >= *min_inclusive && *input < *max_exclusive) {
+                            *value = outside;
+                        }
+                    }
+                    context.release(inputs);
+                    return;
+                }
                 let outside = self.child_volume(context, when_out_of_range, volume);
                 for ((value, input), outside) in out.iter_mut().zip(&inputs).zip(&outside) {
                     if !(*input >= *min_inclusive && *input < *max_exclusive) {
@@ -1290,13 +1347,11 @@ impl Sampler {
                     (volume.step_x, volume.step_y, volume.step_z),
                 );
                 let values = self.child_volume(context, input, &slice);
-                let mut index = 0;
-                for z in 0..volume.size_z {
-                    for _ in 0..volume.size_x {
-                        for y in 0..volume.size_y {
-                            out[index] = values[slice.index(0, y, z)];
-                            index += 1;
-                        }
+                let height = volume.size_y as usize;
+                let layer = height * volume.size_x as usize;
+                for (row, column) in out.chunks_exact_mut(layer).zip(values.chunks_exact(height)) {
+                    for target in row.chunks_exact_mut(height) {
+                        target.copy_from_slice(column);
                     }
                 }
                 context.release(values);
@@ -1305,11 +1360,7 @@ impl Sampler {
                 if volume.size_y == 1 && volume.min_y == *fixed {
                     return input.sample_volume(context, out, volume);
                 }
-                let slice = Volume::new(
-                    (volume.size_x, 1, volume.size_z),
-                    (volume.min_x, *fixed, volume.min_z),
-                    (volume.step_x, volume.step_y, volume.step_z),
-                );
+                let slice = slice_y_volume(volume, *fixed);
                 let values = self.child_volume(context, input, &slice);
                 for z in 0..volume.size_z {
                     for x in 0..volume.size_x {
@@ -1328,14 +1379,8 @@ impl Sampler {
                     (volume.step_x, volume.step_y, volume.step_z),
                 );
                 let values = self.child_volume(context, input, &slice);
-                let mut index = 0;
-                for _ in 0..volume.size_z {
-                    for x in 0..volume.size_x {
-                        for y in 0..volume.size_y {
-                            out[index] = values[slice.index(x, y, 0)];
-                            index += 1;
-                        }
-                    }
+                for layer in out.chunks_exact_mut(values.len()) {
+                    layer.copy_from_slice(&values);
                 }
                 context.release(values);
             }
@@ -1357,15 +1402,8 @@ impl Sampler {
                     (volume.step_x, volume.step_y, volume.step_z),
                 );
                 let values = self.child_volume(context, input, &slice);
-                for y in 0..volume.size_y {
-                    let value = values[slice.index(0, y, 0)];
-                    let mut index = volume.index(0, y, 0);
-                    for _ in 0..volume.size_z {
-                        for _ in 0..volume.size_x {
-                            out[index] = value;
-                            index += volume.size_y as usize;
-                        }
-                    }
+                for column in out.chunks_exact_mut(values.len()) {
+                    column.copy_from_slice(&values);
                 }
                 context.release(values);
             }
@@ -1558,6 +1596,35 @@ fn sample_interpolated(
     sample_interpolated_blocks(context, input, cell_xz, cell_y, out, volume);
 }
 
+/// 插值这块步长为 1 的体积要用到的格角。上边界正好在格角上时不多取一层。
+/// The cell corners needed to interpolate a unit-step volume; no extra layer when it ends exactly on
+/// a corner.
+fn corner_volume(volume: &Volume, cell_xz: i32, cell_y: i32) -> Volume {
+    let axis = |min: i32, max: i32, cell: i32| {
+        let first = java_floor_div(min, cell);
+        let count = java_floor_div(max, cell) - first + 1;
+        let extra = i32::from(java_floor_mod(max, cell) != 0);
+        (first.wrapping_mul(cell), count + extra)
+    };
+    let (min_x, size_x) = axis(volume.min_x, volume.max_x(), cell_xz);
+    let (min_y, size_y) = axis(volume.min_y, volume.max_y(), cell_y);
+    let (min_z, size_z) = axis(volume.min_z, volume.max_z(), cell_xz);
+    Volume::new(
+        (size_x, size_y, size_z),
+        (min_x, min_y, min_z),
+        (cell_xz, cell_y, cell_xz),
+    )
+}
+
+/// `SliceY` 把体积压成 `y` 这一层。 / The single layer at `y` that `SliceY` samples.
+fn slice_y_volume(volume: &Volume, y: i32) -> Volume {
+    Volume::new(
+        (volume.size_x, 1, volume.size_z),
+        (volume.min_x, y, volume.min_z),
+        (volume.step_x, volume.step_y, volume.step_z),
+    )
+}
+
 /// `InterpolatedFunction.Sampler.sampleWithBlockStep`：输入在格角上成批求，格子里插值。
 ///
 /// xz 方向用 `Mth.lerp`，y 方向是起点加上逐格累加的增量，浮点顺序和官方一样，
@@ -1570,32 +1637,12 @@ fn sample_interpolated_blocks(
     out: &mut [f32],
     volume: &Volume,
 ) {
-    let cell_min_x = java_floor_div(volume.min_x, cell_xz);
-    let cell_min_y = java_floor_div(volume.min_y, cell_y);
-    let cell_min_z = java_floor_div(volume.min_z, cell_xz);
-    let count_x = java_floor_div(volume.max_x(), cell_xz) - cell_min_x + 1;
-    let count_y = java_floor_div(volume.max_y(), cell_y) - cell_min_y + 1;
-    let count_z = java_floor_div(volume.max_z(), cell_xz) - cell_min_z + 1;
-    let corner_count = |count: i32, max: i32, cell: i32| {
-        if java_floor_mod(max, cell) != 0 {
-            count + 1
-        } else {
-            count
-        }
-    };
-    let corners = Volume::new(
-        (
-            corner_count(count_x, volume.max_x(), cell_xz),
-            corner_count(count_y, volume.max_y(), cell_y),
-            corner_count(count_z, volume.max_z(), cell_xz),
-        ),
-        (
-            cell_min_x.wrapping_mul(cell_xz),
-            cell_min_y.wrapping_mul(cell_y),
-            cell_min_z.wrapping_mul(cell_xz),
-        ),
-        (cell_xz, cell_y, cell_xz),
-    );
+    let corners = corner_volume(volume, cell_xz, cell_y);
+    let cells =
+        |min: i32, max: i32, cell: i32| java_floor_div(max, cell) - java_floor_div(min, cell) + 1;
+    let count_x = cells(volume.min_x, volume.max_x(), cell_xz);
+    let count_y = cells(volume.min_y, volume.max_y(), cell_y);
+    let count_z = cells(volume.min_z, volume.max_z(), cell_xz);
     let mut values = context.acquire(corners.len());
     input.sample_volume(context, &mut values, &corners);
     let inverse_xz = 1.0 / cell_xz as f32;
