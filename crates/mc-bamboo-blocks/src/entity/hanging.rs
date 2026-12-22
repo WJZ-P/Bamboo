@@ -53,11 +53,6 @@ pub const HANGING_ENTITY_TYPES: [i32; 3] = [
     entity_type::GLOW_ITEM_FRAME,
 ];
 
-/// 物品展示框实体的注册表 ID（普通与荧光），用于比较器查找。
-///
-/// Registry ids of item frame types for comparator lookups.
-pub const ITEM_FRAME_TYPES: [i32; 2] = [entity_type::ITEM_FRAME, entity_type::GLOW_ITEM_FRAME];
-
 /// 画实体，对应官方 `Painting`。
 ///
 /// Painting entity, vanilla `Painting`.
@@ -265,10 +260,6 @@ impl ItemFrame {
 
     pub fn add_item_sound(&self) -> u16 {
         item_frame_sound(self.glowing, FrameSound::AddItem)
-    }
-
-    pub fn remove_item_sound(&self) -> u16 {
-        item_frame_sound(self.glowing, FrameSound::RemoveItem)
     }
 
     pub fn rotate_item_sound(&self) -> u16 {

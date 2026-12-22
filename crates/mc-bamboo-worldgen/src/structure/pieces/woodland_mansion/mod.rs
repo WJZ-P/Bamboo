@@ -219,18 +219,6 @@ pub fn rotation_of(rot: Rot) -> crate::structure::state_transform::Rotation {
     }
 }
 
-/// `Mir` → `state_transform::Mirror`。
-///
-/// `Mir` → `state_transform::Mirror`.
-pub fn mirror_of(mir: Mir) -> crate::structure::state_transform::Mirror {
-    use crate::structure::state_transform::Mirror;
-    match mir {
-        Mir::None => Mirror::None,
-        Mir::LeftRight => Mirror::LeftRight,
-        Mir::FrontBack => Mirror::FrontBack,
-    }
-}
-
 /// `BlockPos.relative(direction, n)`。
 pub fn relative(p: Pos, dir: Dir, n: i32) -> Pos {
     let (sx, sy, sz) = dir.step();

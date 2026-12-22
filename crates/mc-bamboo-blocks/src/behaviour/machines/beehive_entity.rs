@@ -258,22 +258,6 @@ impl BeehiveEntity {
         self.bees.push(occupant);
     }
 
-    /// `addOccupant(Bee)`：把一只真的蜜蜂收进巢，返回成功后调用方可以丢弃它。
-    pub fn add_bee(&mut self, row: &EntityRow, keep_flower: bool) -> bool {
-        if !self.can_accept_bee() {
-            return false;
-        }
-        let Some(occupant) = Occupant::of(row) else {
-            return false;
-        };
-        let flower = tag::int_array(&occupant.entity_data, "flower_pos");
-        if flower.len() == 3 && (self.flower_pos.is_none() || keep_flower) {
-            self.flower_pos = Some(BlockPos::new(flower[0], flower[1], flower[2]));
-        }
-        self.store(occupant);
-        true
-    }
-
     pub fn is_empty(&self) -> bool {
         self.bees.is_empty()
     }

@@ -63,15 +63,6 @@ impl AngerLevel {
         }
     }
 
-    /// `getMinimumAnger()`。
-    pub const fn minimum_anger(self) -> i32 {
-        match self {
-            Self::Calm => 0,
-            Self::Agitated => Self::AGITATED_MINIMUM,
-            Self::Angry => Self::ANGRY_MINIMUM,
-        }
-    }
-
     /// `isAngry()`。
     pub const fn is_angry(self) -> bool {
         matches!(self, Self::Angry)

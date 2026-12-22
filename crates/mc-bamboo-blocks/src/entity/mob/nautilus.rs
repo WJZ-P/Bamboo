@@ -229,22 +229,6 @@ pub fn ridden_speed(mob: &Mob, in_water: bool) -> f32 {
     scale * mob.attributes.value(attribute::MOVEMENT_SPEED) as f32
 }
 
-/// `AbstractNautilus.executeRidersJump`：朝玩家视线方向加速，40 刻冷却、置 DASH。
-///
-/// `AbstractNautilus.executeRidersJump`: accelerate along the player's look vector,
-/// start the 40-tick cooldown and set DASH.
-pub fn execute_riders_jump(me: &mut Entity, mob: &mut Mob, scale: f32, pitch: f32, yaw: f32) {
-    let strength = (if me.in_water { 1.2 } else { 0.5 })
-        * scale
-        * mob.attributes.value(attribute::MOVEMENT_SPEED) as f32;
-    let look = Vec3::view_vector(yaw, pitch);
-    me.delta = me.delta.add(look.scale(f64::from(strength)));
-    mob.nautilus.dash_cooldown = 40;
-    mob.nautilus.dashing = true;
-    mob.needs_sync = true;
-    living::play_sound(me, mob, dash_sound(mob.mob_type, me.in_water), 1.0, 1.0);
-}
-
 /// `applyEffects` 给骑手的鹦鹉螺之息：3 秒、0 级、环境效果、显示粒子和图标。
 ///
 /// The breath of the nautilus `applyEffects` gives the rider: 3 seconds, amplifier 0,
@@ -546,18 +530,6 @@ pub fn check_restriction(me: &Entity, mob: &mut Mob) {
 /// An empty inventory: `getInventoryColumns()` is zero for nautiluses.
 pub fn inventory_columns(_mob: &Mob) -> i32 {
     0
-}
-
-/// `NautilusInventoryMenu` 的两格只收鞍和能穿在身上的鹦鹉螺铠甲。
-///
-/// The two slots of `NautilusInventoryMenu` accept a saddle or body armor.
-pub fn inventory_accepts(mob: &Mob, slot: EquipmentSlot, stack: &ItemStack) -> bool {
-    inventory_accepts_with_flag(
-        mob.mob_type,
-        can_use_slot(mob, EquipmentSlot::Saddle),
-        slot,
-        stack,
-    )
 }
 
 /// 游戏层菜单已经缓存了 `canUseSlot(SADDLE)`，用这份缓存判两格。

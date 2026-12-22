@@ -1192,50 +1192,6 @@ impl MapItemSavedData {
             self.dirty = true;
         }
     }
-
-    /// 去掉已加载区块内不再存在的展示框标记（框被移除，或框内不再是这张地图）。
-    /// 未加载区块里的展示框标记照官方保留。
-    ///
-    /// Drop frame markers in loaded chunks whose entity is no longer framing this
-    /// map, preserving markers in unloaded chunks as vanilla does.
-    pub fn reconcile_frame_markers(&mut self, live: &BTreeSet<i32>, chunks: &ChunkStore) {
-        let stale: Vec<(BlockPos, i32)> = self
-            .frame_markers
-            .values()
-            .filter(|f| {
-                chunks.is_loaded(ChunkPos::new(f.pos.x >> 4, f.pos.z >> 4))
-                    && !live.contains(&f.entity_id)
-            })
-            .map(|f| (f.pos, f.entity_id))
-            .collect();
-        for (pos, entity_id) in stale {
-            self.removed_from_frame(pos, entity_id);
-        }
-    }
-
-    /// 清掉不再持有 / 观察这张地图的玩家，顺带去掉他们的玩家标记。
-    ///
-    /// Drop holders that no longer carry or view this map, removing their markers.
-    pub fn retain_carried_by(
-        &mut self,
-        keep: &BTreeSet<PlayerId>,
-        name_of: &BTreeMap<PlayerId, String>,
-    ) {
-        let mut removed = Vec::new();
-        self.carried_by.retain(|holder| {
-            if keep.contains(&holder.player) {
-                true
-            } else {
-                removed.push(holder.player);
-                false
-            }
-        });
-        for player in removed {
-            if let Some(name) = name_of.get(&player) {
-                self.remove_decoration(name);
-            }
-        }
-    }
 }
 
 fn is_inside_map(dx: f32, dz: f32) -> bool {

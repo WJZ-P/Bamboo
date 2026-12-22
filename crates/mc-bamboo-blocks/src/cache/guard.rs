@@ -80,14 +80,6 @@ impl GuardRead {
     }
 }
 
-/// 段哈希守卫：存储层按段给一个 128 位值，录制时和重放前都要相等。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SectionGuard {
-    pub chunk: mc_bamboo_core::ChunkPos,
-    pub section_y: i32,
-    pub hash: u128,
-}
-
 /// 触发点的方块状态读，录制时从 `Trigger` 拿到位置。
 pub fn trigger_pos(trigger: Trigger) -> BlockPos {
     match trigger {

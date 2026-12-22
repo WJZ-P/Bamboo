@@ -10,7 +10,7 @@
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{
-    blocks, items,
+    blocks,
     registries::{attribute, data_component_type as kinds, entity_type as ids},
     tags::item_tags,
 };
@@ -35,11 +35,6 @@ use crate::{
     },
     state::item_is_tagged,
 };
-
-/// `Allay` 构造时连续定义的两个布尔元数据。`PathfinderMob` 的最后一个是
-/// `DATA_MOB_FLAGS_ID`(15)，所以这两个是 16 / 17（已在字节码的类初始化里核对）。
-pub const DATA_DANCING: u8 = 16;
-pub const DATA_CAN_DUPLICATE: u8 = 17;
 
 /// `DEFAULT_DUPLICATION_COOLDOWN` / `DUPLICATION_COOLDOWN_TICKS`：复制后两只各 6000 刻。
 pub const DUPLICATION_COOLDOWN: i64 = 6000;
@@ -676,12 +671,11 @@ pub(super) fn throw_command(
 
 /// `EntityTypes.ALLAY` 的 id，供注册与对拍断言用。
 pub const ENTITY_TYPE: i32 = ids::ALLAY;
-/// 音符盒的物品 ID，供递物场景用。
-pub const NOTE_BLOCK_ITEM: i32 = items::NOTE_BLOCK;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mc_bamboo_data::items;
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
 
     /// 官方构造事实和元数据缺省值。

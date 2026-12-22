@@ -185,17 +185,6 @@ pub(super) fn can_enchant(id: i32, item: i32) -> bool {
     with(|table| table.can_enchant(id, item))
 }
 
-#[allow(dead_code)]
-/// 物品默认组件里的 `enchantable.value`，不在补丁里时来自静态表。
-pub(super) fn enchantability(item: i32) -> Option<i32> {
-    use mc_bamboo_data::registries::data_component_type as kinds;
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-    match defaults::of_item(item).get(kinds::ENCHANTABLE) {
-        Some(ComponentValue::Enchantable(value)) => Some(*value),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use mc_bamboo_data::{items, registries};
@@ -221,13 +210,6 @@ mod tests {
         assert_eq!(sharpness.min_at(3), 23);
         assert!(!compatible(id, id));
         assert!(can_enchant(id, items::DIAMOND_SWORD));
-    }
-
-    #[test]
-    fn an_enchantable_item_has_its_default_value() {
-        assert_eq!(enchantability(items::DIAMOND_SWORD), Some(10));
-        assert_eq!(enchantability(items::BOOK), Some(1));
-        assert_eq!(enchantability(items::STONE), None);
     }
 
     /// 附魔台和铁砧用的定义按当前线程绑定的那份标签展开：绑了改过标签的一代就跟着变，

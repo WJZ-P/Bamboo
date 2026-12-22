@@ -59,11 +59,6 @@ impl FullChunkStatus {
             Self::EntityTicking => ENTITY_TICKING_LEVEL,
         }
     }
-
-    /// `FullChunkStatus.isOrAfter`。
-    pub const fn is_or_after(self, other: Self) -> bool {
-        (self as i32) >= (other as i32)
-    }
 }
 
 /// 26.3 的生成阶段（`ChunkStatus`），按 `ChunkStatus.getStatusList()` 的顺序编号。
@@ -377,8 +372,6 @@ mod tests {
         assert_eq!(full_status(33), FullChunkStatus::Full);
         assert_eq!(full_status(34), FullChunkStatus::Inaccessible);
         assert_eq!(FullChunkStatus::Inaccessible.level(), 45);
-        assert!(FullChunkStatus::EntityTicking.is_or_after(FullChunkStatus::Full));
-        assert!(!FullChunkStatus::Full.is_or_after(FullChunkStatus::BlockTicking));
 
         assert!(is_loaded(44));
         assert!(!is_loaded(45));

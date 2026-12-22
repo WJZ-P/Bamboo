@@ -712,28 +712,6 @@ impl MarkerContext<'_, '_, '_> {
         write(self.world, pos, state, self.writes)
     }
 
-    /// `RandomizableContainer.setBlockEntityLootTable(level, random, pos, table)` 的取数：
-    /// `pos` 上是 `RandomizableContainer` 的方块实体时取一次 `random.nextLong()`。
-    ///
-    /// The draw of `RandomizableContainer.setBlockEntityLootTable(level, random, pos,
-    /// table)`: one `random.nextLong()` when `pos` holds a `RandomizableContainer`.
-    pub fn seed_loot_table(&mut self, pos: (i32, i32, i32)) {
-        if is_randomizable_container(self.world.get_block(pos.0, pos.1, pos.2)) {
-            self.random.next_long();
-        }
-    }
-
-    /// `if (level.getBlockEntity(pos) instanceof ChestBlockEntity chest)
-    /// chest.setLootTable(table, random.nextLong())` 的取数。
-    ///
-    /// The draw of `if (level.getBlockEntity(pos) instanceof ChestBlockEntity chest)
-    /// chest.setLootTable(table, random.nextLong())`.
-    pub fn seed_chest_loot_table(&mut self, pos: (i32, i32, i32)) {
-        if is_chest(self.world.get_block(pos.0, pos.1, pos.2)) {
-            self.random.next_long();
-        }
-    }
-
     /// `ChestBlockEntity.setLootTable(table, random.nextLong())`：把表和种子写进
     /// 该位置的方块实体 nbt；不是箱子时只按官方取一次数（调用方保证）。
     ///

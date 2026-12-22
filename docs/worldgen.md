@@ -1566,7 +1566,6 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
 `finalizeSpawn` 在游戏层（`mc-bamboo-game` 的 `worldgen_finalize.rs`，见 README「生成期生物的 `finalizeSpawn`」）。
 生成期刷怪（`gen_spawn.rs`）：末地关掉；下界只有炽足兽，这里算落点和朝向，`finalizeSpawn(CHUNK_GENERATION)`
 （骑手、鞍、幼年）同样在游戏层。
-结构刷怪覆盖：`StructureWorld::spawn_override_at`、`is_in_fortress_bounds`、`fortress_enemies`。
 
 对拍命令（主世界旧题不变，缺省 `--dimension overworld`）：
 

@@ -270,13 +270,6 @@ impl GameEventListeners {
             .map(|record| record.registered)
     }
 
-    /// 区块卸载：丢掉这一列的全部区段。
-    pub fn remove_chunk(&mut self, chunk: ChunkPos) {
-        self.sections.retain(|(c, _), _| *c != chunk);
-        self.entity_sections
-            .retain(|_, record| record.registered.0 != chunk);
-    }
-
     /// 一批区块卸载：丢掉这些列的全部区段。官方卸载时整个 `LevelChunk` 连同它的区段
     /// 登记表一起丢掉，实体监听者随实体离开（`onTrackingEnd`）注销。表空时什么也不做。
     ///
@@ -436,7 +429,7 @@ mod tests {
         joined.remove_entity(7);
         assert_eq!(joined.entity_section(7), None);
         assert!(joined.section(a, 5).is_empty());
-        joined.remove_chunk(b);
+        joined.remove_chunks(&BTreeSet::from([b]));
         assert_eq!(joined.entity_section(9), None);
         assert!(joined.is_empty());
     }

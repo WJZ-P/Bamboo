@@ -227,22 +227,6 @@ impl LootStack {
         self.clone()
     }
 
-    /// 按最大堆叠数拆成若干份，对应 `createStackSplitter` 的循环。
-    pub fn split_by_max_stack(&self) -> Vec<Self> {
-        let max = self.max_stack_size();
-        if self.count < max {
-            return vec![self.copy()];
-        }
-        let mut parts = Vec::new();
-        let mut left = self.count;
-        while left > 0 {
-            let part = self.copy_with_count(max.min(left));
-            left -= part.count;
-            parts.push(part);
-        }
-        parts
-    }
-
     pub fn component(&self, name: &str) -> Option<&Value> {
         self.components.get(name)
     }
@@ -610,22 +594,6 @@ impl EnchantmentLevels for NoEnchantments {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splitting_uses_the_max_stack_size() {
-        let stack = LootStack::new(items::STONE, 130);
-        let parts = stack.split_by_max_stack();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0].count, 64);
-        assert_eq!(parts[1].count, 64);
-        assert_eq!(parts[2].count, 2);
-    }
-
-    #[test]
-    fn small_counts_are_not_split() {
-        let stack = LootStack::new(items::STONE, 64);
-        assert_eq!(stack.split_by_max_stack(), vec![stack]);
-    }
 
     #[test]
     fn enchantment_levels_come_from_the_component() {

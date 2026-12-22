@@ -853,17 +853,6 @@ impl World {
         Self::build(config, inbox, keys, None, false, None)
     }
 
-    /// 连接层把启动时读到的名单和发布变更的通道交给世界线程。
-    /// 名单变更作为 owned 消息发给连接层，世界线程不会等它。
-    pub fn with_admin(
-        config: WorldConfig,
-        inbox: InboundReceiver,
-        keys: Arc<ServiceProfileKeys>,
-        admin: crate::admin::AdminInit,
-    ) -> Self {
-        Self::build(config, inbox, keys, Some(admin), false, None)
-    }
-
     /// 世界线程打开存档后，在第一刻前接过冻结的插件表。
     /// Install the frozen table on the world thread after open and before the first tick.
     pub fn with_admin_and_plugins(
@@ -1417,7 +1406,7 @@ impl World {
 
     /// **测试和 oracle 专用**：创建一个「无限超平坦」世界，每个区块位置都隐式存在。
     ///
-    /// 正式入口（[`new`](Self::new)、[`with_admin`](Self::with_admin)）一律用已加载模式，
+    /// 正式入口（[`new`](Self::new) 等）一律用已加载模式，
     /// 区块由 Director 按 ticket 交付。这个退化实现只给不需要加载语义的单元测试、
     /// 集成测试和 oracle 用；不要在生产代码里调用。
     pub fn new_infinite_flat_for_tests(config: WorldConfig, inbox: InboundReceiver) -> Self {

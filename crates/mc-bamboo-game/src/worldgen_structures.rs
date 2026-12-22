@@ -1900,13 +1900,6 @@ pub fn set_structures_tag(column: &mut crate::region::RegionColumn, tag: &Tag) {
     column.set_structures(tag.clone());
 }
 
-/// 从读盘盒子里取 `structures` 标签（没有就 `None`）。
-///
-/// Read the `structures` tag from a decoded column (`None` when absent).
-pub fn structures_tag_of(column: &crate::region::RegionColumn) -> Option<Tag> {
-    column.structures()
-}
-
 /// 给 `NoiseBasedChunkGenerator.createNoiseChunk` 造本区块的 Beardifier。
 ///
 /// 官方从中心区块的 `References` 反查每个起点区块的 `StructureStart`，只留

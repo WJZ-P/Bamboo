@@ -6,7 +6,7 @@
 //! 只保留存档态、没有行为的四种类型在 [`super::passive`]。
 
 use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{BlockAncestor, blocks, registries, registries::block_entity_type as kinds};
+use mc_bamboo_data::registries;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::archive::slots::{self, DecodedItems, SlottedItem},
@@ -325,35 +325,4 @@ pub fn crafter_disabled_slots(mask: u16) -> Tag {
 /// 官方 `Direction.LEGACY_ID_CODEC`，0..5 与 `Direction` 的判别值一致。
 pub fn legacy_direction(tag: &Tag) -> Direction {
     Direction::from_id(i32::from(tag::byte_or(tag, "facing", 0)))
-}
-
-/// `id` 必须是 `minecraft:block_entity_type` 里的合法名字。
-pub fn valid_block_entity_id(name: &str) -> bool {
-    registries::block_entity_type::by_name(name).is_some()
-}
-
-/// `state` 是否属于 `kind` 允许的方块，读盘时用来决定要不要丢掉原样保留的条目。
-pub fn state_matches(state: BlockState, id: &str) -> bool {
-    let Some(kind) = registries::block_entity_type::by_name(id) else {
-        return false;
-    };
-    match kind {
-        kinds::FURNACE | kinds::BLAST_FURNACE | kinds::SMOKER => {
-            state.is(blocks::FURNACE) || state.is(blocks::BLAST_FURNACE) || state.is(blocks::SMOKER)
-        }
-        kinds::BREWING_STAND => state.is(blocks::BREWING_STAND),
-        kinds::HOPPER => state.is(blocks::HOPPER),
-        kinds::SHULKER_BOX => state
-            .class()
-            .ancestors()
-            .contains(&BlockAncestor::ShulkerBoxBlock),
-        kinds::CAMPFIRE => state.is(blocks::CAMPFIRE) || state.is(blocks::SOUL_CAMPFIRE),
-        kinds::PISTON => state.is(blocks::MOVING_PISTON),
-        kinds::BEEHIVE => state.is(blocks::BEEHIVE) || state.is(blocks::BEE_NEST),
-        kinds::CREAKING_HEART => state.is(blocks::CREAKING_HEART),
-        kinds::MOB_SPAWNER => state.is(blocks::SPAWNER),
-        kinds::BEACON => state.is(blocks::BEACON),
-        kinds::CONDUIT => state.is(blocks::CONDUIT),
-        _ => true,
-    }
 }

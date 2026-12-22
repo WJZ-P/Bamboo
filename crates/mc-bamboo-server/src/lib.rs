@@ -43,13 +43,6 @@ pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle, StartError};
 pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};
 
-/// 只读扫描 `plugins/` 目录，不装载、不解压、不写文件；服务器没在运行时给界面看。
-/// Read-only scan of a `plugins/` directory without loading, extracting or writing; for
-/// a UI while the server is stopped.
-pub fn scan_plugins(directory: &std::path::Path) -> Vec<PluginInfo> {
-    mc_bamboo_plugin::scan(directory)
-}
-
 /// Read-only preflight, propagating directory access failures.
 pub fn try_scan_plugins(directory: &std::path::Path) -> std::io::Result<Vec<PluginInfo>> {
     mc_bamboo_plugin::try_scan(directory)

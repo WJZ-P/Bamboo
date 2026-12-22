@@ -958,41 +958,6 @@ impl Generator {
         Ok(bands)
     }
 
-    /// 按 8 格高度带给出「这一格整格是实心」的掩码，供测量「跳过整格空气」的对照。
-    ///
-    /// 返回 `(bands, solid)`：`bands` 是每个高度带里 256 列的 `density > 0` 掩码。
-    ///
-    /// Per-band solid mask at 8-block granularity, for the "skip all-air cells"
-    /// experiment. Returns each band's 256-column `density > 0` mask.
-    #[cfg(feature = "perf")]
-    pub fn density_solid_mask(
-        &self,
-        chunk_x: i32,
-        chunk_z: i32,
-    ) -> Result<Vec<[bool; 256]>, String> {
-        let min_y = self.settings.min_y;
-        let height = self.settings.height;
-        let volume = Volume::blocks((16, height, 16), (chunk_x * 16, min_y, chunk_z * 16));
-        let mut context = Context::new(self.cache_count);
-        let mut density = context.acquire(volume.len());
-        self.router
-            .final_density
-            .sample_volume(&mut context, &mut density, &volume);
-        let mut bands = vec![[false; 256]; (height / 8) as usize];
-        for local_y in 0..height {
-            let band = &mut bands[(local_y / 8) as usize];
-            for z in 0..16 {
-                for x in 0..16 {
-                    if density[volume.index(x, local_y, z)] > 0.0 {
-                        band[x as usize * 16 + z as usize] = true;
-                    }
-                }
-            }
-        }
-        context.release(density);
-        Ok(bands)
-    }
-
     /// 结构布局用的常数列高度，照 `FlatLevelSource.getBaseHeight`：从地层里反扫第一个
     /// MOTION_BLOCKING 不透明的层，`OceanFloorWg` 版本的谓词单独算一次。
     ///

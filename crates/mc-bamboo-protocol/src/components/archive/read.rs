@@ -53,14 +53,6 @@ pub fn required<'a>(entries: &'a [(String, Tag)], name: &str) -> Result<&'a Tag>
     field(entries, name).ok_or_else(|| Error::new(format!("missing field {name}")))
 }
 
-/// 一个必填的复合字段。
-pub fn required_compound<'a>(
-    entries: &'a [(String, Tag)],
-    name: &str,
-) -> Result<&'a [(String, Tag)]> {
-    compound(required(entries, name)?)
-}
-
 /// 官方 `Codec.STRING`。文案照 `NbtOps.getStringValue` 的 `Not a string`：命令里的组件解析
 /// 失败时它会原样进 `arguments.item.component.malformed` 发给玩家。
 ///

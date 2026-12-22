@@ -605,20 +605,6 @@ pub fn is_bundle_item(item: i32) -> bool {
     mc_bamboo_data::item_tag("minecraft:bundles").is_some_and(|ids| ids.contains(&item))
 }
 
-/// 把物品堆的 `bundle_contents` 替换成空列表，官方 `onDestroyed` 的第一半。
-pub fn clear_contents(stack: &mut ItemStack) {
-    set_contents(stack, Vec::new());
-    stack.bundle_selected = None;
-}
-
-/// 官方 `BundleItem.onDestroyed`：把内容物一件一件原样掉在原地。
-/// 调用方负责把这些物品生成实体。
-pub fn destroyed_contents(stack: &mut ItemStack) -> Vec<ItemStack> {
-    let items = item_copies(stack);
-    clear_contents(stack);
-    items
-}
-
 /// 官方 `BundleContents.getWeight` 对一件物品的份额，供测试和容量显示用。
 pub fn weight_of(stack: &ItemStack) -> Option<Fraction> {
     stack_weight(stack)
@@ -752,15 +738,6 @@ mod tests {
         assert_eq!(bag.bundle_selected, Some(0));
         toggle_selected(&mut bag, 0);
         assert_eq!(bag.bundle_selected, None);
-    }
-
-    #[test]
-    fn destroyed_contents_are_dropped_and_the_bag_is_emptied() {
-        let mut bag = bundle(&[(items::STONE, 3), (items::DIRT, 2)]);
-        let dropped = destroyed_contents(&mut bag);
-        assert_eq!(dropped.len(), 2);
-        assert_eq!(dropped[0].item, items::STONE);
-        assert!(contents(&bag).unwrap().is_empty());
     }
 
     #[test]

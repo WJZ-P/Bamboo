@@ -47,15 +47,6 @@ impl BlockPos {
         Self::new(self.x + dx, self.y + dy, self.z + dz)
     }
 
-    /// 平移并夹到 `i32` 范围内，给客户端传来的超大偏移用；不触发溢出 panic。
-    pub const fn offset_saturating(self, dx: i32, dy: i32, dz: i32) -> Self {
-        Self::new(
-            self.x.saturating_add(dx),
-            self.y.saturating_add(dy),
-            self.z.saturating_add(dz),
-        )
-    }
-
     pub const fn above(self) -> Self {
         self.relative(Direction::Up)
     }
@@ -380,32 +371,6 @@ impl Direction {
         }
     }
 
-    /// 绕 `axis` 顺时针转 90 度。这根轴上的两个面不动。
-    pub const fn clockwise_around(self, axis: Axis) -> Self {
-        match (axis, self) {
-            (Axis::X, Self::West | Self::East)
-            | (Axis::Y, Self::Up | Self::Down)
-            | (Axis::Z, Self::North | Self::South) => self,
-            (Axis::Y, _) => self.clockwise(),
-            (Axis::X, Self::Down) => Self::South,
-            (Axis::X, Self::Up) => Self::North,
-            (Axis::X, Self::North) => Self::Down,
-            (Axis::X, Self::South) => Self::Up,
-            (Axis::Z, Self::Down) => Self::West,
-            (Axis::Z, Self::Up) => Self::East,
-            (Axis::Z, Self::West) => Self::Up,
-            (Axis::Z, Self::East) => Self::Down,
-        }
-    }
-
-    /// 绕 `axis` 逆时针转 90 度。这根轴上的两个面不动。
-    pub const fn counter_clockwise_around(self, axis: Axis) -> Self {
-        // 顺时针转三次就是逆时针转一次。
-        self.clockwise_around(axis)
-            .clockwise_around(axis)
-            .clockwise_around(axis)
-    }
-
     /// `Direction.fromYRot`：这个朝向最接近的水平面。
     pub fn from_yaw(yaw: f64) -> Self {
         let quarter = mth::floor(yaw / 90.0 + 0.5) & 3;
@@ -622,14 +587,6 @@ mod tests {
             assert_eq!(direction.clockwise().clockwise(), direction.opposite());
         }
         assert_eq!(Direction::North.clockwise(), Direction::East);
-        for axis in [Axis::X, Axis::Y, Axis::Z] {
-            for direction in Direction::ALL {
-                let once = direction.clockwise_around(axis);
-                assert_eq!(once.counter_clockwise_around(axis), direction);
-            }
-        }
-        assert_eq!(Direction::Up.clockwise_around(Axis::X), Direction::North);
-        assert_eq!(Direction::Up.clockwise_around(Axis::Z), Direction::East);
     }
 
     #[test]

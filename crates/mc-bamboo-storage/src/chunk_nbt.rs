@@ -1209,17 +1209,6 @@ fn parts_archive_meta(
     }
 }
 
-/// 把方块实体原始条目按位置整理成编码接口的附加片段，供上层使用。
-pub fn block_entity_extras(decoded: &DecodedChunk) -> Vec<(i32, i32, i32, Tag)> {
-    let mut out = Vec::new();
-    for (tag, raw) in decoded.block_entities.iter().zip(&decoded.block_entity_raw) {
-        if let Some((x, y, z)) = tag_position(tag) {
-            out.push((x, y, z, compound(raw.clone())));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use mc_bamboo_core::{

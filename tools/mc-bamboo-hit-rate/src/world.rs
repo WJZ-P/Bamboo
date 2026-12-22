@@ -394,11 +394,6 @@ impl Machine {
         world.set_block_entity(Box::new(HopperEntity::new(pos)));
     }
 
-    /// 这一刻的外部输入（如果有）。
-    pub fn apply_input_public(&mut self, now: i64) {
-        self.apply_input(now);
-    }
-
     fn apply_input(&mut self, now: i64) {
         use mc_bamboo_blocks::{World, world::UPDATE_CLIENTS};
         // 官方 `ServerLevel.tick` 开头先推进边界，再跑计划刻和方块实体。

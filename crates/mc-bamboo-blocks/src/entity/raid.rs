@@ -43,12 +43,6 @@ pub const HERO_OF_THE_VILLAGE_DURATION: i32 = 48000;
 pub const VALID_RAID_RADIUS_SQR: i32 = 9216;
 /// `Raid.RAID_REMOVAL_THRESHOLD_SQR`：`updateRaiders` 里移除离队袭击者的距离平方。
 pub const RAID_REMOVAL_THRESHOLD_SQR: f64 = 12544.0;
-/// `Raid.MAX_NO_ACTION_TIME`：`Raids.canJoinRaid` / `updateRaiders` 的阈值。
-pub const MAX_NO_ACTION_TIME: i32 = 2400;
-/// `Raid.OUTSIDE_RAID_BOUNDS_TIMEOUT`：离村外的容忍刻数。
-pub const OUTSIDE_RAID_BOUNDS_TIMEOUT: i32 = 30;
-/// `Raids.tick` 里强制 `setDirty` 的周期。
-pub const RAID_SAVE_INTERVAL: i32 = 200;
 
 /// `ServerLevel.getRaidAt(pos)` 在本刻开始时的袭击快照，给村民大脑和袭击者目标读。
 ///

@@ -19,10 +19,10 @@ use crate::condition::LootCondition;
 use crate::context::{LevelView, LootContext, LootParams, Position};
 use crate::function::LootFunction;
 use crate::json::{field, i32_value, object, opt_bool, opt_string, required};
-use crate::names::{Registry, item_id, item_name};
+use crate::names::{Registry, item_id};
 use crate::number::{FloatProvider, IntProvider, parse_float_provider, parse_int_provider};
 use crate::random_sequence::RandomSequences;
-use crate::stack::{ADDITIONAL_TRADE_COST, Components, LootStack, STORED_ENCHANTMENTS};
+use crate::stack::{ADDITIONAL_TRADE_COST, LootStack, STORED_ENCHANTMENTS};
 use crate::{LootError, Result};
 
 /// 一张交易求值出来的价格项：物品、数量、必须精确相等的组件（官方 `ItemCost`）。
@@ -468,27 +468,6 @@ fn trade_loot_params<'w>(params: &TradeParams, level: Option<&'w dyn LevelView>)
         additional_cost_component_allowed: Some(true),
         ..LootParams::default()
     }
-}
-
-/// 给对拍和存档用的可读名字：解析失败时回退成注册表 ID。
-pub fn price_name(price: &TradePrice) -> String {
-    item_name(price.item).unwrap_or("?").to_owned()
-}
-
-/// 把组件 JSON 表转成 `loot_stack` 要的补丁形态。
-pub fn components_of(components: &BTreeMap<String, Value>) -> Components {
-    components.clone()
-}
-
-/// 解析并求值一条交易的测试入口：随机源由调用方给，方便逐条对拍。
-pub fn evaluate_trade(
-    name: &str,
-    params: &TradeParams,
-    source: &dyn mc_bamboo_blocks::random::RandomSource,
-) -> Result<Option<GeneratedOffer>> {
-    let loot_params = trade_loot_params(params, None);
-    let context = LootContext::new(&loot_params, source);
-    trade(name)?.get_offer(&context)
 }
 
 #[cfg(test)]

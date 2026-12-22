@@ -937,7 +937,7 @@ impl RedstoneCache {
     }
 }
 
-/// 守卫：逐项重算 `GuardRead` 的哈希。段哈希由 [`guard::SectionGuard`] 单独复核。
+/// 守卫：逐项重算 `GuardRead` 的哈希。段哈希单独复核。
 fn guard_matches(entry: &Entry, guard: &mut dyn FnMut(&GuardRead) -> Option<u64>) -> bool {
     entry.parts.reads.iter().all(|read| match guard(read) {
         Some(value) => value == read.value,

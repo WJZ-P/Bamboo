@@ -322,10 +322,6 @@ impl ComponentMatchers {
         Ok(PartialComponent::Present { name, kind })
     }
 
-    pub fn matches_stack(&self, stack: &LootStack) -> Result<bool> {
-        self.matches_source(&item_parts::StackSource(stack))
-    }
-
     /// 对一张没有默认组件的 JSON 组件表求值（实体、方块实体的组件）。
     ///
     /// Evaluates against a bare JSON component map (entity or block-entity components).

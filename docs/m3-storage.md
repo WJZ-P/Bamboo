@@ -142,7 +142,7 @@ S1（`ChunkStorage` trait）、S2（Linear 可选项）、S4 的两线程方案�
     直接建 `PalettedContainer`，按调色板下标统计段计数，高度图缺了才从方块重算。
     所有输入都当成不可信数据，越界和长度不对返回 `Err`。
   - `palette` 模块公开 `disk_bits` / `disk_data_len` / `packed_capacity` /
-    `read_disk_index` / `write_disk_index`，`PalettedContainer::packed_for_disk`，
+    `write_disk_index`，`PalettedContainer::packed_for_disk`，
     磁盘位数和网络位数分开算。
   - `mc-bamboo-blocks` 的 `BlockTicks::take_chunks` / `insert_chunk` main 上已经有了，
     不用补；这次也没碰 `mc-bamboo-blocks` 和 `mc-bamboo-game`。
@@ -852,7 +852,6 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
   单区块 10 秒冷却。`ChunkStore::revision` 认方块 / 光照的改动，上层内容（容器、
   物品组件、命令方块、讲台、方块实体、计划刻、实体、红石记忆）在写路径把区块放进
   `Region::dirty` 集合；每刻的开销只和改动集合大小有关，不和已加载区块数成正比。
-  `content_fingerprints` 留作 `cfg(test)` 的校验器。
 - 只读快照 `BorrowedParts` 从 `&Region` 克隆各张表和「已发布」的光照层，**不取出/放回盒子、
   不卸载、不算完待算光照、不动区块包缓存**；不改版本号、不重排计划刻 / 方块实体 / 实体、不发任何包。
   `Region::encode_loaded_column` 和卸载存盘共用 `chunk_content::encode_parts`，写出的 NBT 与卸载逐字节一致。

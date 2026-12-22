@@ -1559,10 +1559,6 @@ impl Value {
         }
     }
 
-    pub fn as_component_tag(&self) -> Option<&Tag> {
-        self.as_component()
-    }
-
     pub fn as_nbt(&self) -> Option<&mc_bamboo_nbt::Tag> {
         match self {
             Self::Nbt(value) => Some(value),

@@ -8,10 +8,7 @@
 //! hardness and loot table live in the generated data.
 
 use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::{
-    BlockAncestor, FieldValue, blocks, damage_type_id, entity_types, in_tag,
-    registries::entity_type,
-};
+use mc_bamboo_data::{BlockAncestor, FieldValue, blocks, entity_types, in_tag};
 use mc_bamboo_protocol::{components::ComponentValue, item::ItemStack};
 
 use crate::{
@@ -118,11 +115,6 @@ pub fn spawn_after_break(
     }
 }
 
-/// `spawnInfestation` 用的实体类型，给方块 oracle 的出生实体表核对。
-///
-/// The entity type spawned by `spawnInfestation`, for the block oracle's spawn check.
-pub const SPAWNED_TYPE: i32 = entity_type::SILVERFISH;
-
 /// 蠹虫 / 末影螨共用的尺寸：`EntityTypes` 里的 0.4×0.3，眼高由生成器导出。
 ///
 /// Dimensions shared by silverfish and endermites: 0.4×0.3 from `EntityTypes`,
@@ -135,20 +127,6 @@ pub const fn dimensions(kind: MobType) -> (f32, f32, f32) {
         entity_types::ENDERMITE_EYE_HEIGHT
     };
     (facts.width, facts.height, eye)
-}
-
-/// `DamageTypeTags.ALWAYS_TRIGGERS_SILVERFISH` 的 ID 列表（生成器导出的标签表）。
-///
-/// The damage types in `DamageTypeTags.ALWAYS_TRIGGERS_SILVERFISH`.
-pub fn damage_always_triggers_silverfish(kind_name: &str) -> bool {
-    let Some(id) = damage_type_id(kind_name) else {
-        return false;
-    };
-    in_tag(
-        "minecraft:damage_type",
-        "minecraft:always_triggers_silverfish",
-        id,
-    )
 }
 
 /// `EnchantmentTags.PREVENTS_INFESTED_SPAWNS` 里有没有这个附魔 ID。

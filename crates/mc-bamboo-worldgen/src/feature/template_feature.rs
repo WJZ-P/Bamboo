@@ -23,7 +23,7 @@
 //! Other processor kinds parse to unsupported so the whole placed feature is skipped
 //! rather than silently mis-ported.
 
-use mc_bamboo_data::{block_by_name, facts, state_facts};
+use mc_bamboo_data::block_by_name;
 use serde_json::Value;
 
 use crate::{
@@ -438,14 +438,6 @@ fn palette_state(entry: &super::super::structure::template::PaletteEntry) -> Opt
         state = apply_property(state, key, value)?;
     }
     Some(state)
-}
-
-/// 判断一个状态是否是空气（`append_loot` 之类的修饰器会跳过空气）。
-///
-/// Whether a state is air (modifiers such as `append_loot` skip air).
-#[allow(dead_code)]
-fn is_air(state: u32) -> bool {
-    state_facts(state) & facts::AIR != 0
 }
 
 #[cfg(test)]

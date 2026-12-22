@@ -439,16 +439,6 @@ impl Builder {
         self.pieces.iter().any(|p| intersects(&p.bb, box_))
     }
 
-    /// `findCollisionPiece(box)` 返回第一个相交结构件的包围盒（FillerCorridor 用）。
-    ///
-    /// `findCollisionPiece(box)` returning the first intersecting piece's box.
-    pub fn find_collision(&self, box_: &Box) -> Option<Box> {
-        self.pieces
-            .iter()
-            .find(|p| intersects(&p.bb, box_))
-            .map(|p| p.bb)
-    }
-
     /// `getBoundingBox()`：所有结构件包围盒的并集。
     pub fn bounding_box(&self) -> Box {
         let boxes: Vec<Box> = self.pieces.iter().map(|p| p.bb).collect();

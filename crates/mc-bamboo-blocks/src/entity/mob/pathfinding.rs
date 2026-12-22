@@ -116,12 +116,7 @@ pub enum Action {
     Discard,
 }
 
-impl Action {
-    /// 这条动作的结果要不要在下一刻开头就装进导航、开始走。
-    pub const fn installs_path(self) -> bool {
-        matches!(self, Self::MoveTo { .. } | Self::MoveToEntity { .. })
-    }
-}
+impl Action {}
 
 /// 检查结果要送到哪个目标字段 / 后续动作（4.1 的表逐处登记）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

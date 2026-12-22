@@ -193,11 +193,6 @@ impl FishingHook {
             sync_velocity: self.sync_velocity,
         }
     }
-
-    /// `FishingHook.isOpenWaterFishing()`。
-    pub const fn is_open_water_fishing(&self) -> bool {
-        self.open_water
-    }
 }
 
 /// 同步层和外部只读查询看到的那一半。

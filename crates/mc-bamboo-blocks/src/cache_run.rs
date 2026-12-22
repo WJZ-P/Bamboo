@@ -13,7 +13,7 @@ use mc_bamboo_core::BlockPos;
 use crate::{
     Level,
     cache::{
-        RedstoneCache, ReplayEffect, RuntimeRecord,
+        RedstoneCache, ReplayEffect,
         effects::{Action, Effects},
         guard::GuardRead,
         guard::ReadMethod,
@@ -401,23 +401,6 @@ pub const fn cacheable_trigger(trigger: Trigger) -> bool {
                 | Trigger::BlockEvent { .. }
                 | Trigger::BlockEntityTick { .. }
         )
-}
-
-/// 守卫用的探针记录，供缓存的 `try_replay` 之外做诊断。
-pub fn probe_record(trigger: Trigger) -> RuntimeRecord {
-    RuntimeRecord {
-        trigger,
-        tick: 0,
-        nanos: 0,
-        interpreted_items: 0,
-        written_items: 0,
-        reads: Vec::new(),
-        effects: Vec::new(),
-        sections: Vec::new(),
-        uncacheable: Vec::new(),
-        boundary_writes: false,
-        rejected: false,
-    }
 }
 
 #[cfg(test)]

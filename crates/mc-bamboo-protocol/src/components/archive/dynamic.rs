@@ -10,7 +10,6 @@ use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
 /// 官方 `HashOps` 的标签字节。
-const TAG_EMPTY: u8 = 1;
 const TAG_MAP_START: u8 = 2;
 const TAG_MAP_END: u8 = 3;
 const TAG_LIST_START: u8 = 4;
@@ -381,11 +380,6 @@ fn hash_of(value: &Dyn) -> u32 {
     value.hash()
 }
 
-/// 官方 `HashOps.empty()`。
-pub fn empty_hash() -> u32 {
-    crc32c(&[TAG_EMPTY])
-}
-
 /// CRC-32C（Castagnoli），参数和 Guava 的 `Hashing.crc32c()` 一致。
 fn crc32c(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
@@ -422,15 +416,6 @@ mod tests {
 
     fn hex(value: u32) -> String {
         format!("{value:08x}")
-    }
-
-    /// 空值的 `HashCode.asInt()`。`asBytes()` 是这四个字节的小端序。
-    ///
-    /// `HashCode.asInt()` of the empty value. `asBytes()` is those four bytes
-    /// in little-endian order.
-    #[test]
-    fn the_empty_value_matches_the_official_probe() {
-        assert_eq!(hex(empty_hash()), "a016d052");
     }
 
     /// 这些向量是 Guava `Hashing.crc32c()` 的 `HashCode.asInt()`，写入方式和

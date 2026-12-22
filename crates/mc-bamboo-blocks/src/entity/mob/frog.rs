@@ -121,19 +121,7 @@ pub enum Pose {
     UsingTongue,
 }
 
-impl Pose {
-    /// `Pose` 的网络 ID。
-    ///
-    /// The network id of the `Pose`.
-    pub const fn network_id(self) -> i32 {
-        match self {
-            Self::Standing => 0,
-            Self::LongJumping => 6,
-            Self::Croaking => 8,
-            Self::UsingTongue => 9,
-        }
-    }
-}
+impl Pose {}
 
 /// 青蛙自己的字段：品种、姿势、`DATA_TONGUE_TARGET_ID`。
 ///

@@ -38,8 +38,6 @@ pub const MIN_KILL_SIZE: usize = 42;
 pub const KILL_RANGE: f64 = 8.0;
 /// 官方 `updateAndAttackTarget` 里 `damageSources().magic()` 的伤害量。
 const ATTACK_DAMAGE: f32 = 4.0;
-/// 官方 `getActiveRotation` 的旋转速度；客户端自己算，这里只留常量备查。
-pub const ROTATION_SPEED: f32 = -0.0375;
 
 const ACTIVATE: &str = "minecraft:block.conduit.activate";
 const DEACTIVATE: &str = "minecraft:block.conduit.deactivate";
@@ -212,12 +210,6 @@ impl ConduitBlockEntity {
                 play_block_sound(world, self.pos, AMBIENT_SHORT);
             }
         }
-    }
-
-    /// 官方 `getActiveRotation(partialTick)`：客户端按 `activeRotation` 自算，
-    /// 这里给只读查询用（服务端不保存旋转量，恒按 0 计）。
-    pub const fn active_rotation(&self, partial_tick: f32) -> f32 {
-        partial_tick * ROTATION_SPEED
     }
 }
 

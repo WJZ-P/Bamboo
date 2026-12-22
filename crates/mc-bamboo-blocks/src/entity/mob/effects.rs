@@ -553,35 +553,6 @@ pub fn is_instantaneous(effect: i32) -> bool {
     )
 }
 
-/// 效果是不是有害的（官方 `MobEffectCategory.HARMFUL`），牛奶只清有害效果。
-///
-/// Whether the effect is harmful (`MobEffectCategory.HARMFUL`); milk only
-/// removes harmful effects.
-pub fn is_beneficial(effect: i32) -> bool {
-    matches!(
-        effect,
-        mob_effect::SPEED
-            | mob_effect::HASTE
-            | mob_effect::STRENGTH
-            | mob_effect::INSTANT_HEALTH
-            | mob_effect::JUMP_BOOST
-            | mob_effect::REGENERATION
-            | mob_effect::RESISTANCE
-            | mob_effect::FIRE_RESISTANCE
-            | mob_effect::WATER_BREATHING
-            | mob_effect::INVISIBILITY
-            | mob_effect::NIGHT_VISION
-            | mob_effect::HEALTH_BOOST
-            | mob_effect::ABSORPTION
-            | mob_effect::SATURATION
-            | mob_effect::LUCK
-            | mob_effect::SLOW_FALLING
-            | mob_effect::CONDUIT_POWER
-            | mob_effect::DOLPHINS_GRACE
-            | mob_effect::HERO_OF_THE_VILLAGE
-    )
-}
-
 /// `minecraft:mob_effect` 注册表里的颜色，实体数据的效果粒子列表用它。
 /// 表来自 `MobEffects` 静态初始化的 `(category, color)`。
 ///
@@ -828,36 +799,6 @@ impl EffectMap {
     /// packet sequence is deterministic.
     pub fn remove_all(&mut self) -> EffectEvents {
         let ids: Vec<i32> = self.entries.keys().copied().collect();
-        let mut events = EffectEvents::default();
-        for id in ids {
-            if hooks::active(hooks::POTION)
-                && let Some(old) = self.entries.get(&id)
-                && hooks::rejects_potion(PotionChange::Clear(old))
-            {
-                continue;
-            }
-            if self.entries.remove(&id).is_some() {
-                events.changes.push(EffectChange::Removed(id));
-            }
-        }
-        if !events.changes.is_empty() {
-            self.generation.bump();
-            events.attributes_changed = true;
-            events.metadata_dirty = true;
-        }
-        events
-    }
-
-    /// `ClearAllStatusEffectsConsumeEffect` 的牛奶分支：只清有害效果。
-    ///
-    /// Milk's `ClearAllStatusEffectsConsumeEffect`: harmful effects only.
-    pub fn remove_harmful(&mut self) -> EffectEvents {
-        let ids: Vec<i32> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|&id| !is_beneficial(id))
-            .collect();
         let mut events = EffectEvents::default();
         for id in ids {
             if hooks::active(hooks::POTION)
@@ -1298,20 +1239,6 @@ mod tests {
             attributes.value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED),
             f64::from(0.2_f32)
         );
-    }
-
-    #[test]
-    fn milk_only_removes_harmful_effects() {
-        let mut map = EffectMap::new();
-        let _ = give(&mut map, mob_effect::SPEED, 100, 0);
-        let _ = give(&mut map, mob_effect::POISON, 100, 0);
-        let events = map.remove_harmful();
-        assert_eq!(
-            events.changes,
-            vec![EffectChange::Removed(mob_effect::POISON)]
-        );
-        assert!(map.has(mob_effect::SPEED));
-        assert!(!map.has(mob_effect::POISON));
     }
 
     #[test]

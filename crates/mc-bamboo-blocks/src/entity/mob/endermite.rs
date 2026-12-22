@@ -127,13 +127,4 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob) {
 /// 逐刻对拍用的状态行。
 ///
 /// A description for the tick-by-tick oracle.
-impl Mob {
-    pub fn describe_endermite(&self) -> String {
-        format!("life={}", self.endermite.life)
-    }
-}
-
-/// 客户端 `PORTAL` 粒子的注册表 ID；服务端不发包，用在这里只是让对拍能确认粒子种类。
-///
-/// The `PORTAL` particle type id; no packet is sent server-side.
-pub const PORTAL_PARTICLE: i32 = mc_bamboo_data::registries::particle_type::PORTAL;
+impl Mob {}

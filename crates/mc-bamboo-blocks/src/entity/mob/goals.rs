@@ -1664,11 +1664,6 @@ impl GoalSelector {
         });
     }
 
-    /// `setCanBreakDoors(false)` 时官方 `removeGoal(BreakDoorGoal)`。
-    pub fn remove_break_door(&mut self) {
-        self.remove_goals(|goal| matches!(goal, Goal::BreakDoor));
-    }
-
     /// `GoalSelector.removeAllGoals`：删掉匹配的目标，并同步清掉或平移 `locked` 下标。
     ///
     /// `GoalSelector.removeAllGoals`: drop matching goals and update `locked` indices.

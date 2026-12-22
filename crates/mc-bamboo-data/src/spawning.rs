@@ -252,25 +252,6 @@ pub fn structure_spawn_override_row(
         .find(|row| row.structure == structure && row.category == category)
 }
 
-/// 这个类别有没有任何结构覆盖。没有时查询方可以省掉整条结构链。
-///
-/// Whether any structure overrides this category; if not, the caller can skip the
-/// whole structure lookup.
-#[inline]
-pub fn has_structure_spawn_override(category: MobCategory) -> bool {
-    const PRESENT: [bool; MobCategory::ALL.len()] = {
-        let rows = crate::generated::mob_spawns::STRUCTURE_SPAWN_OVERRIDES;
-        let mut present = [false; MobCategory::ALL.len()];
-        let mut i = 0;
-        while i < rows.len() {
-            present[rows[i].category as usize] = true;
-            i += 1;
-        }
-        present
-    };
-    PRESENT[category.index()]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,19 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn override_categories_include_empty_replacement_lists() {
-        for category in MobCategory::ALL {
-            assert_eq!(
-                has_structure_spawn_override(category),
-                STRUCTURE_SPAWN_OVERRIDES
-                    .iter()
-                    .any(|row| row.category == category),
-                "{category:?}",
-            );
-        }
-    }
-
-    #[test]
     fn unknown_biomes_get_the_empty_table() {
         assert_eq!(for_biome_id(-1).name, "");
         assert!(for_biome_id(-1).categories.is_empty());
@@ -428,7 +396,6 @@ mod tests {
             .expect("fortress monster override");
         assert_eq!(fortress.bounding, SpawnOverrideBox::Piece);
         assert_eq!(fortress.spawns.len(), 5);
-        assert!(has_structure_spawn_override(MobCategory::Creature));
         assert_eq!(STRUCTURE_SPAWN_OVERRIDES.len(), 23);
     }
 }

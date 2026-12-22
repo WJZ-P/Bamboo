@@ -17,7 +17,6 @@ use mc_bamboo_loot::{
 };
 use mc_bamboo_protocol::{
     components::{
-        ComponentPatch, ComponentValue, PatchEntry,
         archive::{components, read},
         cursor::Registry,
     },
@@ -1132,16 +1131,6 @@ pub(crate) fn send_offers(region: &mut Region, player: PlayerId, menu: &Menu) {
             can_restock: !trader,
         },
     );
-}
-
-/// 组件补丁构造（对拍和存档转换用）。
-#[allow(dead_code)]
-fn patch_of(components: &[(i32, ComponentValue)]) -> ComponentPatch {
-    let mut patch = ComponentPatch::new();
-    for (kind, value) in components {
-        patch.put(*kind, PatchEntry::Set(value.clone()));
-    }
-    patch
 }
 
 #[cfg(test)]

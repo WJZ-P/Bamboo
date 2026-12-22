@@ -229,16 +229,16 @@ pub struct SelectedStart {
 /// 用 `StartPlan`（放置门 + 加权尝试序列）加上基线判定，复刻 `createStructures` 的
 /// 「按结构集顺序、每个结构按加权顺序试，第一个有效就返回」。
 ///
-/// `plans` 由调用方从 `StructureState::start_plans` 得到（含 existingStart 短路和
-/// isStructureChunk 命中过滤）；这里只做纯组合，不碰世界状态。
+/// `plans` 由调用方给：每个命中结构集一条，existingStart 短路和 isStructureChunk 过滤
+/// 都已经做过；这里只做纯组合，不碰世界状态。
 ///
 /// 这里只有基线的 `findValidGenerationPoint`，真正的 `findGenerationPoint`（结构件生成）
 /// 属于下一步，所以「有效」是通用判定，不是 `Structure.generate` 的最终有效。
 ///
 /// Combines `StartPlan` (placement gate + weighted attempt sequence) with the baseline gate
 /// to reproduce `createStructures`: iterate sets in order, try each structure in weighted
-/// order, return the first valid one. The caller supplies plans from
-/// `StructureState::start_plans` (with existingStart short-circuit and hit filtering); this is
+/// order, return the first valid one. The caller supplies one
+/// plan per hit set, after the existingStart short-circuit and hit filtering; this is
 /// pure composition over already-decided data. Only the baseline `findValidGenerationPoint`
 /// is used here; real piece generation is a later milestone, so "valid" is the generic gate,
 /// not `Structure.generate`'s final validity.

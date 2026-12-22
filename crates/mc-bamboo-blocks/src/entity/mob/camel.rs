@@ -326,16 +326,6 @@ pub(super) fn stand_up_in(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
     reset_last_pose_change_tick(mob, time);
 }
 
-/// `standUpInstantly()`：不发声，直接站直并把姿势计时推到满（`CamelPanic.start`、
-/// `actuallyHurt`、坐在水里时调用）。
-///
-/// `standUpInstantly()`: no sound, stand up at once and backdate the pose change to a full
-/// stand (`CamelPanic.start`, `actuallyHurt`, sitting in water).
-pub fn stand_up_instantly(mob: &mut Mob, time: i64) {
-    set_pose(mob, Pose::Standing);
-    reset_last_pose_change_tick_to_full_stand(mob, time);
-}
-
 /// `standUpInstantly()` 并发出 `ENTITY_ACTION`。
 ///
 /// `standUpInstantly()` together with its `ENTITY_ACTION` game event.
@@ -738,18 +728,6 @@ mod tests {
         assert!(!is_camel_sitting(&mob));
         assert!(is_in_pose_transition(&mob, 100 + 51));
         assert!(!is_in_pose_transition(&mob, 100 + 52));
-    }
-
-    /// `standUpInstantly` 把姿势计时推到满站，符号为正。
-    /// `standUpInstantly` backdates to a full stand, with a positive sign.
-    #[test]
-    fn stand_up_instantly_reaches_full_stand() {
-        let mut mob = Mob::new(MobType::Camel);
-        reset_last_pose_change_tick(&mut mob, -200);
-        stand_up_instantly(&mut mob, 300);
-        assert_eq!(mob.camel.pose, Pose::Standing);
-        assert!(!refuse_to_move(&mob, 300));
-        assert_eq!(pose_time(&mob, 300), FULL_STAND_BACKDATE);
     }
 
     /// `START_RIDING_JUMP`：上鞍的骆驼只有不坐着、不在换姿势时才冲刺（`canJump` 的

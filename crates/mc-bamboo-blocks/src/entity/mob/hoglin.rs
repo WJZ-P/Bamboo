@@ -33,13 +33,6 @@ pub const CONVERSION_TIME: i32 = 300;
 /// `HoglinBase.ATTACK_ANIMATION_DURATION`.
 pub const ATTACK_ANIMATION_DURATION: i32 = 10;
 
-/// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` 的元数据下标：`Animal` 的 `DATA_BABY_ID`(16)、
-/// `AGE_LOCKED`(17) 之后的第一项。
-///
-/// The metadata index of `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION`: the first item after the
-/// `Animal`'s `DATA_BABY_ID` (16) and `AGE_LOCKED` (17).
-pub const IMMUNE_TO_ZOMBIFICATION_INDEX: u8 = 18;
-
 /// 疣猪兽 / 僵尸疣猪兽的运行时状态；别的生物是缺省值。
 ///
 /// Hoglin / zoglin runtime state; the default for every other mob.

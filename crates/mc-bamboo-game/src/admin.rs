@@ -779,7 +779,7 @@ pub struct WhitelistReload {
     pub entries: Vec<NameAndId>,
 }
 
-/// `World::with_admin` 的启动参数。`/whitelist reload` 的读盘结果走
+/// 名单和用户缓存的启动参数。`/whitelist reload` 的读盘结果走
 /// `Inbound::WhitelistReload`，和别的世界消息同一条队列。
 #[derive(Debug)]
 pub struct AdminInit {

@@ -315,13 +315,3 @@ pub fn resolve_feature<'a>(
         _ => None,
     }
 }
-
-/// 过渡期诊断：step 6 里所有配置类型都是 `minecraft:ore` 时返回 true。
-pub fn step_is_ore_only(registry: &Registry, step: usize) -> bool {
-    registry.steps()[step].iter().all(|&id| {
-        registry
-            .placed(id)
-            .and_then(|p| resolve_feature(registry, &p.feature))
-            .is_some_and(|(kind, _)| kind == "minecraft:ore")
-    })
-}

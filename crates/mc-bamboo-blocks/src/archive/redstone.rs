@@ -155,18 +155,6 @@ pub fn read_redstone(pos: BlockPos, id: &str, tag: &Tag) -> Vec<RedstoneEntry> {
     out
 }
 
-/// `id` 是这五种有红石记忆的官方方块实体之一。
-pub fn has_redstone(id: &str) -> bool {
-    matches!(
-        id,
-        "minecraft:comparator"
-            | "minecraft:chiseled_bookshelf"
-            | "minecraft:jukebox"
-            | "minecraft:crafter"
-            | "minecraft:lectern"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use mc_bamboo_data::items;

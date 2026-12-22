@@ -3014,15 +3014,6 @@ impl<'a> World<'a> {
         self.level.take_counted_reads()
     }
 
-    /// 缓存守卫/重放期间关掉录制记账。
-    pub fn set_capture(&self, capture: bool) {
-        self.set_record_mode(if capture {
-            crate::level::RecordMode::Full
-        } else {
-            crate::level::RecordMode::Off
-        });
-    }
-
     /// 一条到期的方块计划刻的边界。
     pub fn begin_scheduled_trigger(&self, pos: BlockPos, kind: usize) {
         self.begin_trigger(Trigger::ScheduledTick { pos, kind });
@@ -4804,7 +4795,7 @@ impl<'a> World<'a> {
         self.ticks.schedule(pos, id, delay, priority);
     }
 
-    /// 缓存守卫用的计划刻队列，见 `guard_tick_query`。
+    /// 缓存守卫用的计划刻队列。
     pub fn ticks_ref(&self) -> &BlockTicks {
         self.ticks
     }
@@ -4976,15 +4967,6 @@ impl<'a> World<'a> {
             except_initiator: effect.except_initiator,
             seed: None,
         });
-    }
-
-    /// 缓存守卫：重查计划刻队列（`Level` 包装看不见它）。
-    pub fn guard_tick_query(&self, pos: BlockPos, block: usize, will_tick_this_tick: bool) -> bool {
-        if will_tick_this_tick {
-            self.ticks.will_tick_this_tick(pos, block)
-        } else {
-            self.ticks.has_scheduled_tick(pos, block)
-        }
     }
 
     /// `getBlockTicks().hasScheduledTick`。
@@ -6156,13 +6138,6 @@ impl<'a> World<'a> {
         id
     }
 
-    /// `TntBlock.wasExploded`：被爆炸点着的 TNT 引信比默认的短一截。
-    ///
-    /// `TntBlock.wasExploded`: TNT lit by an explosion gets a shorter fuse.
-    pub fn spawn_short_fuse_tnt(&mut self, pos: BlockPos) -> i32 {
-        self.spawn_short_fuse_tnt_with_owner(pos, None)
-    }
-
     /// `TntBlock.wasExploded`：连锁点燃的短引信 TNT 以 `explosion.getIndirectSourceEntity()`
     /// 为点燃者。这里只接玩家：生物来源（苦力怕、凋灵、火球的主人）照旧不记。
     ///
@@ -7009,59 +6984,6 @@ impl<'a> World<'a> {
         for (event, pos, data) in &outcome.level_events {
             self.level_event(*event, *pos, *data);
         }
-        outcome
-    }
-
-    /// 只跑 `mobInteract`，跳过 `Entity.interact` 的拴绳分支。快乐恶魂对拍夹具用：
-    /// 官方那一边直接调 `HappyGhast.mobInteract`，不走 `Entity.interact` 的剪装备路径。
-    ///
-    /// Runs only `mobInteract`, skipping the leash branches of `Entity.interact`.
-    /// The happy ghast oracle calls vanilla `HappyGhast.mobInteract` directly, so its
-    /// replay must use the same entry point.
-    pub fn interact_mob_only(
-        &mut self,
-        id: i32,
-        request: &crate::entity::mob::interact::MobInteractRequest,
-    ) -> crate::entity::mob::interact::MobInteraction {
-        let Some(mut entity) = self.level.take_entity(id) else {
-            return crate::entity::mob::interact::MobInteraction::pass();
-        };
-        let thundering = self.is_thundering();
-        let now = self.game_time();
-        let outcome = entity
-            .with_mob(|me, mob| {
-                let outcome = crate::entity::mob::interact::interact(
-                    me,
-                    mob,
-                    request,
-                    now,
-                    thundering,
-                    &mut || self.random().next_float(),
-                );
-                for &(event, source_is_player) in &outcome.game_events {
-                    let context = if source_is_player {
-                        crate::game_event::dispatch::EventContext {
-                            sneaking: request.sneaking,
-                            spectator: request.spectator,
-                            source_player: Some(request.player_uid),
-                            source_entity: Some(request.player_uid),
-                            ..Default::default()
-                        }
-                    } else {
-                        crate::game_event::dispatch::EventContext {
-                            source_entity: Some(me.id),
-                            ..Default::default()
-                        }
-                    };
-                    self.game_event(event, me.position, context);
-                }
-                outcome
-            })
-            .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);
-        if let Some(stack) = outcome.drop_stack.clone() {
-            self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
-        }
-        self.level.put_entity(entity);
         outcome
     }
 

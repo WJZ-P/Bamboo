@@ -519,11 +519,6 @@ impl AdvancementTree {
         }
         Ok(())
     }
-
-    /// 所有节点（含没显示的），按 id 排序。
-    pub fn all_ids(&self) -> impl Iterator<Item = &str> + '_ {
-        self.by_id.keys().map(AsRef::as_ref)
-    }
 }
 
 fn find_static_name(static_json: &'static str, name: &str) -> Option<&'static str> {

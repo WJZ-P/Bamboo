@@ -868,12 +868,6 @@ impl DragonFight {
         }
     }
 
-    /// `removeAllGateways()`。
-    pub fn remove_all_gateways(&mut self) {
-        self.gateways.clear();
-        self.dirty = true;
-    }
-
     /// `spawnNewGateway()`：从 `gateways` 尾巴取一个序号，放在半径 96 的圆上、`y = 75`。
     pub fn spawn_new_gateway(&mut self, level: &mut dyn FightLevel) {
         let Some(index) = self.gateways.pop() else {
@@ -1129,11 +1123,6 @@ impl DragonFight {
     /// `aliveCrystals()`。
     pub const fn alive_crystals(&self) -> i32 {
         self.alive_crystals
-    }
-
-    /// `hasPreviouslyKilledDragon()`。
-    pub const fn has_previously_killed_dragon(&self) -> bool {
-        self.previously_killed
     }
 
     /// 给龙看的快照（方块层的 [`FightView`](mc_bamboo_blocks::entity::mob::ender_dragon::FightView)）。

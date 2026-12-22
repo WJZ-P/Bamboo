@@ -13,7 +13,6 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{
     entity_types, items,
     registries::{attribute, entity_type},
-    tags::block_tags,
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
@@ -301,9 +300,6 @@ pub(super) fn read_nbt(mob: &mut Mob, tag: &Tag) {
 pub(super) const fn attack_radius() -> f64 {
     ATTACK_RADIUS
 }
-
-/// `SNOW_GOLEM_IMMUNE_TO` 标签：热群系靠环境属性判断，这里保留标签常量给方块层。
-pub const MELT_IMMUNE_BLOCKS: mc_bamboo_data::BlockTag = block_tags::SNOW_GOLEM_IMMUNE_TO;
 
 #[cfg(test)]
 mod tests {

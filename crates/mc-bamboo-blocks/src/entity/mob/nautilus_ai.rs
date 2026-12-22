@@ -836,20 +836,6 @@ pub fn ridden_rotation(me: &mut Entity, mob: &mut Mob, yaw: f32, pitch: f32) {
     mob.y_rot_o = y_rot;
 }
 
-/// `getRiddenInput`：前后输入变成竖直速度、左右输入是横向速度。
-///
-/// `getRiddenInput`: forward input becomes vertical speed, strafing the horizontal.
-pub fn ridden_input(xxa: f32, zza: f32, pitch: f32) -> Vec3 {
-    let radians = pitch * 0.017_453_292;
-    let mut forward = mc_bamboo_core::mth::cos(f64::from(radians)) as f32;
-    let mut vertical = -mc_bamboo_core::mth::sin(f64::from(radians)) as f32;
-    if zza < 0.0 {
-        forward *= -0.5;
-        vertical *= -0.5;
-    }
-    Vec3::new(f64::from(xxa), f64::from(vertical), f64::from(forward))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

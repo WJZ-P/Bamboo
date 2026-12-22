@@ -406,16 +406,6 @@ impl<'a> Recording<'a> {
         inner.boundary_writes = false;
     }
 
-    /// 切换记账模式。守卫和重放阶段必须是 `Off`：它们产生的读写不是解释执行的结果，
-    /// 不能进读集合或效果序列。实验驱动不调用这个方法，行为不变。
-    pub fn set_capture(&self, capture: bool) {
-        self.set_record_mode(if capture {
-            crate::level::RecordMode::Full
-        } else {
-            crate::level::RecordMode::Off
-        });
-    }
-
     /// 按 [`crate::level::RecordMode`] 切换。计数由 `take_counted_reads` 单独取走。
     pub fn set_record_mode(&self, mode: crate::level::RecordMode) {
         self.mode.set(mode);
@@ -4350,12 +4340,7 @@ pub struct HitRates {
     pub pure_optimistic: Hits,
 }
 
-impl HitRates {
-    /// 按「触发数」列检查点，四条曲线对齐。
-    pub fn growth_points(&self) -> Vec<(usize, usize, usize)> {
-        self.exact_strict.growth.clone()
-    }
-}
+impl HitRates {}
 
 /// 离线算命中率。`growth_step` 是记录数曲线的采样间隔。
 ///

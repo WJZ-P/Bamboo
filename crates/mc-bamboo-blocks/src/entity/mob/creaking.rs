@@ -461,12 +461,4 @@ pub(crate) fn death_effects(
 }
 
 /// 逐刻对拍用的状态行。
-impl Mob {
-    pub fn describe_creaking(&self) -> String {
-        let state = &self.creaking;
-        format!(
-            "can_move={} active={} tearing_down={} home={:?}",
-            state.can_move, state.active, state.tearing_down, state.home_pos
-        )
-    }
-}
+impl Mob {}

@@ -209,17 +209,6 @@ impl<'a> Reader<'a> {
         self.any_tag()?.ok_or(DecodeError::EndTag)
     }
 
-    /// `NbtIo.readUnnamedTag`：跳过根节点的名字，只读回标签本身。
-    /// 类型 0 时没有名字，返回 `None`。
-    pub fn named_root(&mut self) -> Result<Option<Tag>, DecodeError> {
-        let kind = self.u8()?;
-        if kind == 0 {
-            return Ok(None);
-        }
-        self.modified_utf8()?;
-        Ok(Some(self.payload(kind)?))
-    }
-
     /// 看一眼根节点的类型字节，不移动游标。
     pub fn peek_root_type(&self) -> Result<u8, DecodeError> {
         self.input

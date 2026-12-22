@@ -96,22 +96,6 @@ impl AdvancementProgress {
         self.criteria.get(name).is_some_and(Option::is_some)
     }
 
-    /// 官方 `getFirstProgressDate`：完成时刻里最早的一个。
-    pub fn first_progress_date(&self) -> Option<DateTime<Local>> {
-        self.criteria.values().filter_map(|&date| date).min()
-    }
-
-    /// 官方 `AdvancementProgress.compareTo`（`Data.forEach` 按它排读入顺序）。
-    pub fn official_compare(&self, other: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match (self.first_progress_date(), other.first_progress_date()) {
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (None, None) => Ordering::Equal,
-            (Some(a), Some(b)) => a.cmp(&b),
-        }
-    }
-
     /// 线上格式 `AdvancementProgress.STREAM_CODEC`：判据的映射（名字 → 可选 Instant）。
     pub fn write_network(&self, out: &mut Vec<u8>) {
         use mc_bamboo_protocol::codec::{write_bool, write_i64, write_string, write_varint};

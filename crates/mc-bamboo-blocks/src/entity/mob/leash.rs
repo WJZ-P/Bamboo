@@ -208,16 +208,6 @@ pub fn leash_holder(mob: &(impl Leashable + ?Sized)) -> Option<EntityUid> {
     mob.leash().as_ref().and_then(|data| data.holder)
 }
 
-/// `leashSnapDistance()`。
-pub const fn leash_snap_distance() -> f64 {
-    LEASH_TOO_FAR_DIST
-}
-
-/// `leashElasticDistance()`。
-pub const fn leash_elastic_distance() -> f64 {
-    LEASH_ELASTIC_DIST
-}
-
 /// `Leashable` 的两个距离覆写：`HappyGhast.leashElasticDistance()=10`、
 /// `leashSnapDistance()=16`，其余沿用缺省的 6 / 12。
 ///
@@ -240,12 +230,6 @@ pub fn snap_distance_of(kind: MobType) -> f64 {
     } else {
         LEASH_TOO_FAR_DIST
     }
-}
-
-/// `Leashable.leashableInArea` 的 32×32×32 区域判定：实体的碰撞盒和
-/// `AABB.ofSize(center, 32, 32, 32)` 相交。
-pub fn in_leashable_area(bounds: Aabb, center: Vec3) -> bool {
-    bounds.intersects(leashable_area(center))
 }
 
 /// `AABB.ofSize(center, 32, 32, 32)`：`Leashable.leashableInArea` 扫的盒子。

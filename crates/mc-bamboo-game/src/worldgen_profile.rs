@@ -218,34 +218,6 @@ impl Drop for Timer {
     }
 }
 
-/// 让测量脚手架能按名字取到指标原子量（测试用，正式路径不查字符串）。
-/// Expose the metric atomics by name for the benchmark and tests.
-pub const METRICS: &[(&str, &AtomicU64)] = &[
-    ("terrain_ns", &TERRAIN_NS),
-    ("features_ns", &FEATURES_NS),
-    ("light_ns", &LIGHT_NS),
-    ("terrain_calls", &TERRAIN_CALLS),
-    ("features_calls", &FEATURES_CALLS),
-    ("light_calls", &LIGHT_CALLS),
-    ("build_view_ns", &BUILD_VIEW_NS),
-    ("run_features_ns", &RUN_FEATURES_NS),
-    ("view_resolve_ns", &VIEW_RESOLVE_NS),
-    ("view_cells", &VIEW_CELLS),
-    ("snapshot_some", &SNAPSHOT_SOME),
-    ("snapshot_none", &SNAPSHOT_NONE),
-    ("terrain_lookups", &TERRAIN_LOOKUPS),
-    ("terrain_hits", &TERRAIN_HITS),
-    ("terrain_misses", &TERRAIN_MISSES),
-    ("view_terrain_misses", &VIEW_TERRAIN_MISSES),
-    ("build_view_terrain_misses", &BUILD_VIEW_TERRAIN_MISSES),
-    ("feature_run_calls", &FEATURE_RUN_CALLS),
-    ("feature_run_hits", &FEATURE_RUN_HITS),
-    ("feature_run_misses", &FEATURE_RUN_MISSES),
-    ("build_view_calls", &BUILD_VIEW_CALLS),
-    ("build_view_cells", &BUILD_VIEW_CELLS),
-    ("run_features_calls", &RUN_FEATURES_CALLS),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;

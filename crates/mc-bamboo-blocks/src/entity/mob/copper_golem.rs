@@ -285,14 +285,6 @@ pub const fn step_sound(weather: WeatherState) -> &'static str {
     }
 }
 
-pub const fn spin_sound(weather: WeatherState) -> &'static str {
-    match weather {
-        WeatherState::Unaffected | WeatherState::Exposed => "minecraft:entity.copper_golem.spin",
-        WeatherState::Weathered => "minecraft:entity.copper_golem_weathered.spin",
-        WeatherState::Oxidized => "minecraft:entity.copper_golem_oxidized.spin",
-    }
-}
-
 /// `CopperGolem.BRAIN_PROVIDER`：两个传感器、核心与闲逛两个活动。
 ///
 /// `CopperGolem.BRAIN_PROVIDER`: two sensors and the core / idle activities.

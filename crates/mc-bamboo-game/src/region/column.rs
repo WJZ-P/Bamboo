@@ -778,13 +778,6 @@ impl RegionColumn {
         self.column.chunk_mut().set_archive(archive);
     }
 
-    /// 读盘带回来的 `structures` 顶层标签（`None` 表示没有）。
-    ///
-    /// The on-disk `structures` tag (`None` when absent).
-    pub(crate) fn structures(&self) -> Option<mc_bamboo_nbt::Tag> {
-        self.column.chunk().archive().structures.clone()
-    }
-
     /// 这个区块里的方块和光照，给测试和以后组装区块包用。
     #[cfg(test)]
     pub(crate) fn column(&self) -> &ChunkColumn {

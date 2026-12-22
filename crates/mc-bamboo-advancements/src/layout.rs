@@ -8,7 +8,7 @@
 //! indices into the tree's node vector; invisible nodes are skipped by walking
 //! down to their displayed descendants, exactly like `addChild` does.
 
-use crate::{AdvancementTree, Node};
+use crate::AdvancementTree;
 
 /// 排版里的一棵「有显示」的树。下标是 [`Tree`] 的 `positions` 下标。
 struct Position {
@@ -276,9 +276,4 @@ pub fn position(source: &AdvancementTree, root: usize) -> Vec<(usize, (f32, f32)
         .iter()
         .map(|position| (position.node, (position.x as f32, position.y)))
         .collect()
-}
-
-/// 给测试的公开入口：检查一个节点是不是显示节点。
-pub fn is_displayed(node: &Node) -> bool {
-    node.advancement.display.is_some()
 }

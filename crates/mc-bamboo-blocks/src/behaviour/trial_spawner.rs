@@ -279,16 +279,6 @@ impl Config {
         out
     }
 
-    /// `TrialSpawnerConfig.withSpawning(type)`：其余字段照旧，刷怪表换成只有一条
-    /// `{entity: {id}}`、权重 1。结果是内联配置，存档时按 `DIRECT_CODEC` 写出。
-    ///
-    /// `TrialSpawnerConfig.withSpawning(type)`: every other field stays, and the spawn list
-    /// becomes the single entry `{entity: {id}}` with weight 1. The result is an inline config,
-    /// written with `DIRECT_CODEC`.
-    pub fn with_spawning(&self, entity_id: &str) -> Self {
-        self.with_spawning_data(entity_id, None)
-    }
-
     fn with_spawning_data(&self, entity_id: &str, patch: Option<&Tag>) -> Self {
         let mut entity = Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]);
         if let Some(patch) = patch {
@@ -547,10 +537,6 @@ impl FullConfig {
     /// `FullConfig.overrideEntity(type)`：两份配置都换成 `withSpawning(type)` 的内联配置。
     ///
     /// `FullConfig.overrideEntity(type)`: both configs become inline `withSpawning(type)` ones.
-    pub fn override_entity(&mut self, entity_id: &str) {
-        self.override_entity_data(entity_id, None);
-    }
-
     fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
         self.normal = self.normal.with_spawning_data(entity_id, patch);
         self.ominous = self.ominous.with_spawning_data(entity_id, patch);
@@ -1219,15 +1205,6 @@ impl TrialSpawnerBlockEntity {
         &self.spawner
     }
 
-    /// `TrialSpawner.overrideEntityToSpawn(type)`（刷怪蛋点它）：清掉这一轮的数据，两份配置都只刷
-    /// `entity_id`。状态换成 `inactive` 由调用方写方块。
-    ///
-    /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
-    /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
-    pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
-        self.override_entity_data(entity_id, None);
-    }
-
     /// 两套配置都从空的 `SpawnData` 写入刷怪蛋数据。
     ///
     /// Both configurations load the egg into fresh `SpawnData`.
@@ -1887,7 +1864,7 @@ mod tests {
             );
         }
         let mut config = FullConfig::read(&saved);
-        config.override_entity("minecraft:cow");
+        config.override_entity_data("minecraft:cow", None);
         let saved = Tag::Compound(config.write());
         assert!(matches!(
             field(&saved, "normal_config"),

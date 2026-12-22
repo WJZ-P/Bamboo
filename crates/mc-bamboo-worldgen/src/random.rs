@@ -601,15 +601,6 @@ impl WorldgenRandom {
     }
 }
 
-/// `WorldgenRandom.seedSlimeChunk` 用的种子。官方 `x * x * 4987142` 这几项是 int 乘法，会溢出。
-pub fn slime_chunk_seed(x: i32, z: i32, seed: i64, salt: i64) -> i64 {
-    seed.wrapping_add(i64::from(x.wrapping_mul(x).wrapping_mul(4_987_142)))
-        .wrapping_add(i64::from(x.wrapping_mul(5_947_611)))
-        .wrapping_add(i64::from(z.wrapping_mul(z)).wrapping_mul(4_392_871))
-        .wrapping_add(i64::from(z.wrapping_mul(389_711)))
-        ^ salt
-}
-
 /// 让方块与实体代码通过 `mc-bamboo-blocks` 的接口取数，比如生成期刷怪的
 /// `WorldGenRegion.random`。每个方法都转发给官方同名实现。
 ///
@@ -781,13 +772,6 @@ mod tests {
         let salted = random();
         salted.set_large_feature_with_salt(1234, 7, -9, 11);
         assert_eq!(salted.next_long(), 3_195_103_775_342_378_780);
-    }
-
-    /// `WorldgenRandom.seedSlimeChunk` 给的是种子，官方拿它造一个旧算法的随机源。
-    #[test]
-    fn slime_chunk_seed_matches_official() {
-        let seed = slime_chunk_seed(7, -9, 1234, 987_654_321);
-        assert_eq!(LegacyRandom::new(seed).next_int(10), 2);
     }
 
     /// `WorldgenRandom` 包着 xoroshiro 时，`nextLong` 是两次 `next(32)`，不是内层的 `nextLong`。

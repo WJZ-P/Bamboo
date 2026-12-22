@@ -35,7 +35,6 @@ use crate::entity::Entity;
 /// `SulfurCube.MIN_SIZE` / `MAX_SIZE` / `SPLIT_COUNT` / `PICKUP_TIMER_DURATION`。
 pub const MIN_SIZE: i32 = 1;
 pub const MAX_SIZE: i32 = 2;
-pub const SPLIT_COUNT: i32 = 2;
 pub const PICKUP_TIMER_DURATION: i32 = 100;
 
 /// 核心表的十二种原型。包改表时用本世界注册号查定义。
@@ -970,15 +969,6 @@ pub const EJECT_SOUND: &str = "minecraft:entity.sulfur_cube.eject";
 pub const fn is_primed(state: &SulfurCubeState) -> bool {
     state.fuse >= 0
 }
-
-/// `sulfur_cube_hot` 是 HOT 原型接触伤害用的伤害类型。
-pub const SULFUR_CUBE_HOT: &str = "minecraft:sulfur_cube_hot";
-
-/// `SulfurCubeContent` 组件的名字（`minecraft:sulfur_cube_content`）。
-pub const CONTENT_COMPONENT: &str = "minecraft:sulfur_cube_content";
-
-/// 推挤距离阈值，`SulfurCube.PUSH_DISTANCE_THRESHOLD`。
-pub const PUSH_DISTANCE_THRESHOLD: f64 = 1.2999999523162842;
 
 /// `SulfurCube.finalizeSpawn`：`AgeableMob` 那一层用 `AgeableMobGroupData(true)`
 /// （组里第二只起按 0.05 概率成为幼崽），`Mob.finalizeSpawn` 给跟随距离加成

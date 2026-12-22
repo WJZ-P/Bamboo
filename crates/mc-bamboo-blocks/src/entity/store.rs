@@ -3205,31 +3205,6 @@ impl EntityStore {
         }
     }
 
-    /// 空间索引：和 `area` 相交、类型在 `types` 里（`None` 不限）的实体整行借读，按 uid 升序。
-    ///
-    /// Spatial query borrowing full rows that meet `area` and `types` (`None` for any),
-    /// in ascending uid order.
-    pub fn for_each_row_in(
-        &self,
-        area: Aabb,
-        types: Option<&[i32]>,
-        visit: &mut dyn FnMut(&EntityRow),
-    ) {
-        let (first, last) = section_range(&area);
-        if first.0 > last.0 || first.1 > last.1 || first.2 > last.2 {
-            return;
-        }
-        with_query_scratch(|scratch| {
-            self.collect_matches(first, last, area, types, &mut scratch.found);
-            visit_in_uid_order(&mut scratch.found, usize::MAX, |row| {
-                if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
-                    visit(entry);
-                }
-                true
-            });
-        });
-    }
-
     /// 空间索引：和 `area` 相交的实体公开数据，按 uid 升序。
     pub fn for_each_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {
         self.for_each_in_limited(area, usize::MAX, &mut |public| {
@@ -4271,13 +4246,6 @@ impl EntityStore {
         if !self.departed_vehicles.is_empty() {
             self.departed_vehicles.clear();
         }
-    }
-
-    /// 待下车的玩家乘客，只读（拆合核对用）。
-    ///
-    /// Pending player dismounts, for the split/merge ownership check.
-    pub fn ejected_players(&self) -> &BTreeSet<EntityUid> {
-        &self.ejected_player_passengers
     }
 
     /// 岛之间搬一整棵骑乘树：按 uid 取出完整一行并保留 uid 与两半状态。
@@ -5450,12 +5418,6 @@ impl EntityStore {
                 }
             });
         }
-    }
-
-    /// 恢复玩家的载具树，返回此次成功加入的成员。
-    /// Restore a player's saved riding tree and return the members actually admitted.
-    pub fn spawn_saved_tree(&mut self, rows: Vec<EntityRow>) -> Vec<EntityUid> {
-        self.spawn_saved_tree_with_data(rows, EntityPersistentData::new())
     }
 
     /// 恢复玩家载具树及每个乘客的持久复合标签。 / Restore a vehicle tree and its compounds.

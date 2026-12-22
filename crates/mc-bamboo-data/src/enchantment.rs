@@ -101,12 +101,6 @@ impl Enchantment {
     pub fn max_cost_at(&self, level: i32) -> i32 {
         self.max_cost.at(level)
     }
-
-    /// `Enchantment.matchingSlot` 用到的槽位组。
-    /// The slot groups `Enchantment.matchingSlot` reads.
-    pub fn has_slot_group(&self, group: SlotGroup) -> bool {
-        self.slots.contains(&group)
-    }
 }
 
 /// 官方 `Enchantment.Cost`。

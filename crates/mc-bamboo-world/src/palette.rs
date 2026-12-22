@@ -69,14 +69,6 @@ pub fn disk_data_len(entries: usize, bits: u8) -> usize {
     }
 }
 
-/// 从磁盘位数里读出一个下标。调用方保证 `bits > 0`、`data` 长度和 `index` 范围都合法。
-pub fn read_disk_index(data: &[u64], bits: u8, index: usize) -> u32 {
-    let per_word = 64 / bits as usize;
-    let shift = (index % per_word) * bits as usize;
-    let mask = (1u64 << bits) - 1;
-    ((data[index / per_word] >> shift) & mask) as u32
-}
-
 /// 把下标按磁盘位数写进 long 数组。调用方保证长度和范围合法。
 pub fn write_disk_index(data: &mut [u64], bits: u8, index: usize, value: u32) {
     write_packed(data, bits, index, value);

@@ -120,17 +120,6 @@ impl Shulker {
         self.peek == 0
     }
 
-    /// `getColor()`：16 或大于 15 是没染色。
-    ///
-    /// `getColor()`: 16 or anything above 15 is undyed.
-    pub const fn dye_color(&self) -> Option<i8> {
-        if self.color == NO_COLOR || self.color > 15 {
-            None
-        } else {
-            Some(self.color)
-        }
-    }
-
     /// 碰撞箱的覆盖：张开的方向（贴面的反方向）和 `getPhysicalPeek(currentPeekAmount)`。
     ///
     /// The bounding-box override: the opening direction (opposite the attached face)

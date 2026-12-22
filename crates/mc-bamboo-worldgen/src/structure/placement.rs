@@ -318,60 +318,6 @@ impl ConcentricRings {
             preferred_biomes,
         })
     }
-
-    /// `ChunkGeneratorStructureState.generateRingPositions` 里的确定性几何：算出每个
-    /// 环位置的初始 `(chunkX, chunkZ)`。
-    ///
-    /// **这不是最终的要塞起点**：官方还要用 `BiomeSource.findBiomeHorizontal` 把每个点
-    /// 吸附到 `preferred_biomes`，那一步依赖 uncached 气候采样器，本轮没移植。因此本
-    /// 函数的返回值只能当作几何草稿，不能用来判定 `isStructureChunk`，要塞起点属于
-    /// 已知限制。
-    ///
-    /// The deterministic geometry of `ChunkGeneratorStructureState.generateRingPositions`:
-    /// the initial `(chunkX, chunkZ)` of each ring position.
-    ///
-    /// **These are not final stronghold starts**: vanilla further snaps each point to
-    /// `preferred_biomes` via `BiomeSource.findBiomeHorizontal`, which needs the uncached
-    /// climate sampler and is not ported this round. Treat the result as a geometry draft,
-    /// never as `isStructureChunk` input; stronghold starts are a known limitation.
-    pub fn ring_positions_geometry(&self, seed: i64) -> Vec<(i32, i32)> {
-        // `RandomSource.create().setSeed(concentricRingsSeed)`：普通世界里
-        // concentricRingsSeed == levelSeed，且 create() 返回的是 LegacyRandomSource。
-        // `RandomSource.create().setSeed(concentricRingsSeed)`: for normal worlds
-        // concentricRingsSeed == levelSeed and create() returns a LegacyRandomSource.
-        let random = LegacyRandom::new(0);
-        random.set_seed(seed);
-        let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
-        let mut positions = Vec::with_capacity(self.count.max(0) as usize);
-        let mut circle = 0_i32;
-        let mut position_in_circle = 0_i32;
-        let mut spread = self.spread.max(1);
-        for i in 0..self.count {
-            let dist = 4.0 * f64::from(self.distance)
-                + f64::from(self.distance * circle) * 6.0
-                + (random.next_double() - 0.5) * f64::from(self.distance) * 2.5;
-            // `Math.round(double)` = `floor(a + 0.5)`，不是 Rust 的「远离零取整」。
-            // `Math.round(double)` = `floor(a + 0.5)`, not Rust's round-half-away-from-zero.
-            let initial_x = (angle.cos() * dist + 0.5).floor() as i32;
-            let initial_z = (angle.sin() * dist + 0.5).floor() as i32;
-            positions.push((initial_x, initial_z));
-            // `random.fork()` 消费一次 nextLong() 当作 findBiomeHorizontal 的搜索种子。
-            // 即便本轮不跑吸附，这一步也推进了 random 的状态，后面的角度/距离都依赖它。
-            // `random.fork()` consumes one nextLong() as the findBiomeHorizontal seed.
-            // Even without snapping this advances `random`, so later angles/distances depend on it.
-            let _biome_search_seed = random.next_long();
-            angle += (std::f64::consts::PI * 2.0) / f64::from(spread);
-            position_in_circle += 1;
-            if position_in_circle == spread {
-                circle += 1;
-                position_in_circle = 0;
-                spread += 2 * spread / (circle + 1);
-                spread = spread.min(self.count - i);
-                angle += random.next_double() * std::f64::consts::PI * 2.0;
-            }
-        }
-        positions
-    }
 }
 
 /// 官方 `StructurePlacement` 分发的子集：`random_spread` 与 `concentric_rings`。
@@ -490,18 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn concentric_rings_geometry_is_deterministic() {
+    fn concentric_rings_never_pass_the_random_spread_check() {
         let p = parse(json!({
             "type":"minecraft:concentric_rings","salt":0,"distance":32,
             "spread":3,"count":128,"preferred_biomes":"#minecraft:stronghold_biased_to"
         }));
         match p {
             Placement::ConcentricRings(p) => {
-                assert_eq!(
-                    p.ring_positions_geometry(12345),
-                    p.ring_positions_geometry(12345)
-                );
-                assert_eq!(p.ring_positions_geometry(12345).len(), 128);
                 // 吸附没做，这一轮 concentric_rings 不参与 isPlacementChunk。
                 assert!(!Placement::ConcentricRings(p).is_placement_chunk(12345, 0, 0));
             }

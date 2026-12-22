@@ -421,15 +421,6 @@ pub(super) fn load(mob: &mut Mob, tag: &mc_bamboo_nbt::Tag) {
     };
 }
 
-/// `SpawnPlacements` 给恶魂登记的放置方式：`ON_GROUND`，高度图 `MOTION_BLOCKING_NO_LEAVES`。
-///
-/// The `SpawnPlacements` registration for ghasts: `ON_GROUND` on the
-/// `MOTION_BLOCKING_NO_LEAVES` heightmap.
-pub const SPAWN_PLACEMENT: super::natural::SpawnPlacement = super::natural::SpawnPlacement {
-    on_ground: true,
-    heightmap: super::natural::SpawnHeightmap::MotionBlockingNoLeaves,
-};
-
 /// `Ghast.checkGhastSpawnRules`：非和平，`random.nextInt(20) == 0`，再 `Mob.checkMobSpawnRules`
 /// （刷怪笼或者脚下方块 `isValidSpawn`）。和平难度不取随机数，抽不中也不看脚下。
 ///
@@ -480,13 +471,6 @@ mod tests {
             false,
             || true
         ));
-        assert_eq!(
-            SPAWN_PLACEMENT,
-            super::super::natural::SpawnPlacement {
-                on_ground: true,
-                heightmap: super::super::natural::SpawnHeightmap::MotionBlockingNoLeaves,
-            }
-        );
     }
 
     #[test]

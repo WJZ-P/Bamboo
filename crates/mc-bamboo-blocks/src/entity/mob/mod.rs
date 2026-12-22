@@ -3392,13 +3392,6 @@ impl DamageKind {
         self.in_tag("minecraft:no_anger")
     }
 
-    /// `#panic_environmental_causes`。
-    ///
-    /// `#panic_environmental_causes`.
-    pub fn panic_environmental_causes(self) -> bool {
-        self.in_tag("minecraft:panic_environmental_causes")
-    }
-
     /// `#panic_causes`。
     ///
     /// `#panic_causes`.
@@ -7151,10 +7144,6 @@ mod tests {
 
         assert!(D::MobAttackNoAggro.no_anger());
         assert!(!D::MobAttack.no_anger());
-
-        assert!(D::Cactus.panic_environmental_causes());
-        assert!(D::SulfurCubeHot.panic_environmental_causes());
-        assert!(!D::MobAttack.panic_environmental_causes());
 
         assert!(D::Trident.panic_causes());
         assert!(D::MobAttack.panic_causes());

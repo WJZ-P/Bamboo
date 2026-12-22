@@ -1148,13 +1148,6 @@ pub fn state_properties(state: u32) -> Vec<String> {
     out
 }
 
-/// 这个状态是不是「可含水」的那种（`waterlogged` 属性存在）。
-///
-/// Whether the state is waterloggable (it has a `waterlogged` property).
-pub fn is_waterloggable_state(state: u32) -> bool {
-    is_liquid_container(state)
-}
-
 /// `SinglePoolElement.getSettings` 里组装 processor 链的那部分。
 ///
 /// 官方顺序（`SinglePoolElement.getSettings`）：

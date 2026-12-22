@@ -17,8 +17,8 @@ use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{BlockAncestor, RecipeType};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_recipes::{
-    CraftingContext, CraftingInput, MapScaleLookup, NoMapLookup, RecipeInput, RecipeSource,
-    assemble, remaining_items,
+    CraftingContext, CraftingInput, MapScaleLookup, RecipeInput, RecipeSource, assemble,
+    remaining_items,
 };
 
 use crate::{
@@ -49,12 +49,6 @@ const SOUND_CRAFTER_CRAFT: i32 = 1049;
 ///
 /// The data is the facing's `get3DDataValue`.
 const PARTICLES_SHOOT: i32 = 2010;
-/// 九格现在能做出的产物。空输入或没有配方时是空物品。
-///
-/// The result the nine slots would craft. Empty when the input or the recipe is empty.
-pub fn potential_result(slots: &[ItemStack]) -> ItemStack {
-    potential_result_with(&RecipeSource::CORE, slots, NoMapLookup)
-}
 
 /// 当前世界的九格合成器预览；放大地图的配方按存档里的地图比例判断。
 /// Preview a crafter grid against this world's recipes, using saved map scales for

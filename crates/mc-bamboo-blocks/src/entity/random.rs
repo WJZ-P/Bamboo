@@ -59,11 +59,6 @@ impl JavaRandom {
         }
     }
 
-    /// 有没有缓存着的第二个高斯数，官方的 `haveNextNextGaussian`。
-    pub const fn has_cached_gaussian(&self) -> bool {
-        self.next_gaussian.is_some()
-    }
-
     /// `nextBoolean()`：`next(1) != 0`。
     pub fn next_boolean(&mut self) -> bool {
         self.next(1) != 0

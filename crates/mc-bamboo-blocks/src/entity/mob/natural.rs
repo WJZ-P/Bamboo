@@ -37,28 +37,6 @@ use crate::{
     world::World,
 };
 
-/// `SpawnPlacements.register` 的放置方式和高度图，给按类型登记的规则用。
-///
-/// The placement type and heightmap of one `SpawnPlacements.register` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpawnPlacement {
-    /// `SpawnPlacementTypes.ON_GROUND`（否则是别的放置方式）。
-    ///
-    /// `SpawnPlacementTypes.ON_GROUND` (otherwise another placement type).
-    pub on_ground: bool,
-    pub heightmap: SpawnHeightmap,
-}
-
-/// `SpawnPlacements` 登记用到的高度图。
-///
-/// The heightmaps `SpawnPlacements` registrations use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpawnHeightmap {
-    MotionBlocking,
-    MotionBlockingNoLeaves,
-    OceanFloor,
-}
-
 /// `NaturalSpawner.MIN_SPAWN_DISTANCE` 的平方：离玩家 24 格以内不刷。
 pub const MIN_SPAWN_DISTANCE_SQR: f64 = 576.0;
 

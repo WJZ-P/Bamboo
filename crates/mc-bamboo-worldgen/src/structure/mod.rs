@@ -7,7 +7,7 @@
 //! `placeInChunk` 仍是后续里程碑，见 `docs/worldgen-structures-plan.md`。
 //!
 //! 对接流水线的接口按该文档第 8 节：`structure_starts` 阶段拿本模块的
-//! `start_candidates`，再对命中结构跑 `Structure.generate` 得到 `StructureStart`；
+//! `is_structure_chunk`，再对命中结构跑 `Structure.generate` 得到 `StructureStart`；
 //! `structure_references` 阶段用 `createReferences` 的 17×17 邻域和包围盒相交写引用。
 //! 两个阶段的完整签名等结构件移植时补齐。
 //!
@@ -75,20 +75,6 @@ pub use validity::{
 /// sets exclude each other. Vanilla 26.3 only has `pillager_outposts` excluding `villages`
 /// (depth 1).
 const MAX_EXCLUSION_DEPTH: u32 = 8;
-
-/// `createStructures` 的放置门命中结果：结构集名字和它的加权结构表。
-///
-/// 具体选哪个结构还要 `setLargeFeatureSeed` 加权 + `Structure.generate`（结构件里程碑），
-/// 本轮只到「结构集」这一层。
-///
-/// A hit from the `createStructures` placement gate: the set name and its weighted structure
-/// list. Picking the concrete structure still needs weighted selection + `Structure.generate`
-/// (structure-piece milestone); this round stops at the set level.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartCandidate {
-    pub set: String,
-    pub structures: Vec<SelectionEntry>,
-}
 
 /// `ChunkGeneratorStructureState` 的纯数据等价物：结构集放置规则的集合。
 ///
@@ -225,52 +211,6 @@ impl StructureState {
         }
         false
     }
-
-    /// `createStructures` 的放置门：对每个结构集判 `isStructureChunk`，返回命中的结构集。
-    /// 结果按结构集名字排序（注册表顺序），与官方 `possibleStructureSets()` 的遍历序一致。
-    ///
-    /// The `createStructures` placement gate: returns the sets whose `isStructureChunk` is
-    /// true, sorted by name (registry order, matching `possibleStructureSets()` iteration).
-    pub fn start_candidates(&self, seed: i64, x: i32, z: i32) -> Vec<StartCandidate> {
-        self.sets
-            .iter()
-            .filter(|set| self.is_structure_chunk(&set.name, seed, x, z))
-            .map(|set| StartCandidate {
-                set: set.name.clone(),
-                structures: set.structures.clone(),
-            })
-            .collect()
-    }
-
-    /// `createStructures` 的放置门 + `existingStart` 短路 + 加权选择序列。
-    ///
-    /// 官方对每个结构集先检查 `getStartForStructure(...)` 有没有已经有效的起点，
-    /// 有就跳过整个结构集；否则 `isStructureChunk` 通过才做加权选择。这里产出
-    /// 每个命中结构集的 `StartPlan`（尝试序列），不含 `Structure.generate` 的有效性
-    /// 判定，所以没有「最终选中哪个结构」。
-    ///
-    /// The `createStructures` gate + `existingStart` short-circuit + weighted selection.
-    /// Vanilla first checks `getStartForStructure(...)` for an already-valid start and
-    /// skips the whole set; otherwise it only selects when `isStructureChunk` passes.
-    /// This yields a `StartPlan` (attempt sequence) per hit; without `Structure.generate`
-    /// validity there is no "finally selected structure".
-    pub fn start_plans(
-        &self,
-        seed: i64,
-        x: i32,
-        z: i32,
-        existing: &StructureStarts,
-    ) -> Vec<StartPlan> {
-        self.sets
-            .iter()
-            .filter(|set| !existing.has_valid_for_set(&set.structures))
-            .filter(|set| self.is_structure_chunk(&set.name, seed, x, z))
-            .map(|set| StartPlan {
-                set: set.name.clone(),
-                attempts: start::selection_sequence(&set.structures, seed, x, z),
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -293,15 +233,6 @@ mod tests {
         }))
         .unwrap();
         StructureState::new(sets)
-    }
-
-    #[test]
-    fn start_candidates_is_deterministic() {
-        let state = state();
-        assert_eq!(
-            state.start_candidates(42, 0, 0),
-            state.start_candidates(42, 0, 0)
-        );
     }
 
     #[test]

@@ -41,7 +41,7 @@
 * 放置纯函数（步 3）：`structure/placement.rs` 移植 `random_spread` 的
   `getPotentialStructureChunk`、两种 `spread_type`、四种 `FrequencyReductionMethod`、
   `ExclusionZone`，以及 `concentric_rings` 的确定性环几何（群系吸附待办）；
-  `structure::StructureState` 组合出 `isStructureChunk` 和 `start_candidates`。
+  `structure::StructureState` 组合出 `isStructureChunk`。
 * 对拍（步 3）：`cargo run -p mc-bamboo-vanilla -- structures <java>` 用官方
   `RandomSpreadStructurePlacement` 对 20 个 random_spread 结构集、464 个 (种子, 区块) 查询
   逐格比潜在起点和频率判定，9280 个比较 0 不一致（其中 1296 条频率判定为 false，确认
@@ -1208,12 +1208,7 @@ impl StructureState {
     /// 官方 StructurePlacement.isStructureChunk(state, x, z)：
     /// isPlacementChunk && applyAdditionalChunkRestrictions && applyInteractionsWithOtherStructures。
     pub fn is_structure_chunk(&self, set_name: &str, seed: i64, x: i32, z: i32) -> bool;
-    /// createStructures 的放置门：返回命中结构集（按名字排序），只到「结构集」这一层。
-    pub fn start_candidates(&self, seed: i64, x: i32, z: i32) -> Vec<StartCandidate>;
-    /// 放置门 + existingStart 短路 + 加权选择序列（structure/start.rs）。
-    pub fn start_plans(&self, seed: i64, x: i32, z: i32, existing: &StructureStarts) -> Vec<StartPlan>;
 }
-pub struct StartCandidate { pub set: String, pub structures: Vec<SelectionEntry> }
 pub struct StartPlan { pub set: String, pub attempts: Vec<String> }
 // 数据与辅助函数（structure/start.rs）
 pub struct StructureStart { /* structure, chunk_x/z, references, pieces, terrain_adaptation */ }
@@ -1233,8 +1228,8 @@ pub fn find_biome_horizontal(/* ... */) -> Option<(i32, i32, String)>;
 
 注意与官方的差别，合并时别当成已完成：
 
-* `start_candidates` / `start_plans` 只给「哪个结构集把 (x,z) 判为起点」和
-  「按什么顺序尝试结构」，**不含** `Structure.generate`（`findValidGenerationPoint`
+* 本轮的 `start_plans`（后来改走 `structure/pipeline.rs`，这个入口已删）只给「哪个
+  结构集把 (x,z) 判为起点」和「按什么顺序尝试结构」，**不含** `Structure.generate`（`findValidGenerationPoint`
   的群系 + 高度检查 + 结构件生成）。所以没有「起点是否有效 / 最终选中哪个结构」，
   `StructureStarts` 目前只是数据类型，没有生产它的实现。
 * `concentric_rings` 的 `is_structure_chunk` 必须先调 `set_ring_positions` 注入
@@ -1551,8 +1546,7 @@ structures (Compound)
    `nextDouble()` 的角度/距离推进、`fork()` 消费 `nextLong()`、`Math.round`、
    `findBiomeHorizontal` 的搜索顺序与蓄水池抽样；6 种子 768 个环位置与官方
    `getRingPositionsFor` 全一致。故意丢掉 `fork()` 的 `nextLong()` 会立刻全错。
-   旧的 `placement.rs::ring_positions_geometry`（未吸附的几何草稿）保留但不再用于
-   `isStructureChunk`，实际判定走 `rings::ring_positions` 注入的结果。
+   `isStructureChunk` 的判定走 `rings::ring_positions` 注入的结果。
 9. **`findValidGenerationPoint` 通用判定已做，各结构 `findGenerationPoint` 没做**：
    `couldValidBiomeExistOnTopOfChunkCenter`（整列 quart 群系扫描，走
    `createResolverForChunk` 的成批 `sampleVolume`）、`getLowestY` /

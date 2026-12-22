@@ -397,16 +397,6 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &dyn En
     }
 }
 
-/// `SpawnPlacements` 给烈焰人登记的放置方式：`ON_GROUND`，高度图
-/// `MOTION_BLOCKING_NO_LEAVES`。
-///
-/// The `SpawnPlacements` registration for blazes: `ON_GROUND` on the
-/// `MOTION_BLOCKING_NO_LEAVES` heightmap.
-pub const SPAWN_PLACEMENT: super::natural::SpawnPlacement = super::natural::SpawnPlacement {
-    on_ground: true,
-    heightmap: super::natural::SpawnHeightmap::MotionBlockingNoLeaves,
-};
-
 /// `Monster.checkAnyLightMonsterSpawnRules`：非和平，并且是刷怪笼或者脚下方块
 /// `isValidSpawn`（`Mob.checkMobSpawnRules`）。不看亮度。`valid_below` 只在需要时才调用。
 ///
@@ -472,13 +462,6 @@ mod tests {
         assert!(!check_spawn_rules(0, true, || panic!(
             "peaceful returns first"
         )));
-        assert_eq!(
-            SPAWN_PLACEMENT,
-            super::super::natural::SpawnPlacement {
-                on_ground: true,
-                heightmap: super::super::natural::SpawnHeightmap::MotionBlockingNoLeaves,
-            }
-        );
     }
 
     /// 防火：着火刻数在 `baseTick` 里直接清掉、不掉血；岩浆和火的伤害一律无效。

@@ -16,7 +16,7 @@ use crate::{
     biome_temperature::BiomeClimate,
     climate::{Sampler, TargetPoint},
     math::{java_floor_div, quart_to_block},
-    sampler::{Context, Sampler as DensitySampler},
+    sampler::Context,
 };
 
 /// `BiomeManager.obfuscateSeed(seed)`：SHA-256 摘要的前八字节按小端读成 long。
@@ -259,26 +259,6 @@ impl<'a> BiomeManager<'a> {
         self.multi_id(source, target)
     }
 
-    /// `getNoiseBiome(quartX, quartY, quartZ)` 的带缓存版本。
-    pub fn noise_biome_cached(
-        &self,
-        samplers: &crate::settings::Samplers,
-        context: &mut Context,
-        quart_x: i32,
-        quart_y: i32,
-        quart_z: i32,
-        cache: &mut ClimateCache,
-    ) -> u32 {
-        let source = match self.source {
-            BiomeSource::MultiNoise(source) => source,
-            BiomeSource::TheEnd(_) => {
-                return self.noise_biome(samplers, context, quart_x, quart_y, quart_z);
-            }
-        };
-        let target = cache.climate(samplers, context, quart_x, quart_y, quart_z);
-        self.multi_id(source, target)
-    }
-
     /// `getBiome(x, y, z)`：返回群系注册表 ID。
     ///
     /// 官方的 `BiomeResolver` 在这里是 `createUncachedResolver`，对应一个空的、
@@ -448,18 +428,6 @@ fn lcg_next(state: i64, salt: i64) -> i64 {
 fn fiddle(value: i64) -> f64 {
     let shifted = ((value as u64) >> 24) as i64;
     ((shifted.rem_euclid(1024) as f64) / 1024.0 - 0.5) * 0.9
-}
-
-/// `Climate.Sampler.sample` 的名字重导出，省得调用方再列六个采样器。
-pub fn climate_sampler<'a>(samplers: &'a crate::settings::Samplers) -> Sampler<'a> {
-    Sampler {
-        temperature: &samplers.temperature,
-        humidity: &samplers.vegetation,
-        continentalness: &samplers.continents,
-        erosion: &samplers.erosion,
-        depth: &samplers.depth,
-        weirdness: &samplers.ridges,
-    }
 }
 
 #[cfg(test)]
@@ -637,10 +605,6 @@ impl CornerCache {
         )
     }
 }
-
-/// 让 `DensitySampler` 在这个模块里可见，方便上面的类型别名。
-#[allow(dead_code)]
-type _DensitySampler = DensitySampler;
 
 #[cfg(test)]
 mod tests {

@@ -183,11 +183,6 @@ impl BlockState {
         self.fact(1 << (support.first_bit() + face.id() as u32))
     }
 
-    /// `canOcclude`。
-    pub fn can_occlude(self) -> bool {
-        self.fact(facts::CAN_OCCLUDE)
-    }
-
     /// `isSolid`，官方标了 `@Deprecated` 的那个粗略判定。
     pub fn is_solid(self) -> bool {
         self.fact(facts::SOLID)
@@ -818,11 +813,6 @@ impl NoteBlockInstrument {
     /// `worksAboveNoteBlock()`：不是基础乐器时，它放在音符盒上方也能决定乐器。
     pub fn works_above_note_block(self) -> bool {
         !self.is_tunable()
-    }
-
-    /// `hasCustomSound()`：自定义头颅的声音由方块实体决定。
-    pub fn has_custom_sound(self) -> bool {
-        self.definition().custom_sound
     }
 
     fn definition(self) -> &'static mc_bamboo_data::NoteBlockInstrumentDef {

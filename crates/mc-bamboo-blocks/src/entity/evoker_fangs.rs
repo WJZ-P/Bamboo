@@ -18,9 +18,7 @@ use super::{Entity, EntityUid};
 use crate::World;
 use crate::entity::ctx::EntityCtx;
 
-/// `EvokerFangs.ATTACK_DURATION`：尖牙的总寿命。
-pub const ATTACK_DURATION: i32 = 20;
-/// 构造时 `lifeTicks` 的初值（`ATTACK_DURATION` + 2）。
+/// 构造时 `lifeTicks` 的初值（`EvokerFangs.ATTACK_DURATION` + 2）。
 const LIFE_TICKS: i32 = 22;
 
 /// 尖牙自己的状态。
@@ -248,6 +246,5 @@ mod tests {
     fn life_ticks_starts_at_twenty_two() {
         let fangs = EvokerFangs::new(0, None, None);
         assert_eq!(fangs.life_ticks, 22);
-        assert_eq!(ATTACK_DURATION, 20);
     }
 }

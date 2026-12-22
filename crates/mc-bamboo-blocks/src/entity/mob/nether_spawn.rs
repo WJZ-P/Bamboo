@@ -1,63 +1,13 @@
-//! 下界生物的 `SpawnPlacements` 登记和各自的 `checkXxxSpawnRules`，写成不读世界的纯函数。
+//! 下界生物各自的 `checkXxxSpawnRules`，写成不读世界的纯函数。
 //!
 //! 自然刷怪和刷怪笼经由 [`super::natural`] 调用这里的规则。光照判断使用当前维度的
 //! `MonsterSettings`（[`MonsterSpawnLight`]）。
 //!
-//! Pure spawn placements and predicates for Nether mobs. Natural spawning and spawners
+//! Pure spawn predicates for Nether mobs. Natural spawning and spawners
 //! call these through [`super::natural`]. The light test uses the current dimension's
 //! `MonsterSettings` ([`MonsterSpawnLight`]).
 
-use super::MobType;
 use crate::random::RandomSource;
-
-/// `SpawnPlacementTypes` 里用到的那一种。
-///
-/// The `SpawnPlacementTypes` value in use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlacementType {
-    /// `SpawnPlacementTypes.ON_GROUND`：脚下能落脚，脚和头两格是可生成的空格。
-    ///
-    /// `SpawnPlacementTypes.ON_GROUND`: valid footing below, and the feet and head cells
-    /// are valid empty spawn blocks.
-    OnGround,
-}
-
-/// 登记时给的 `Heightmap.Types`。
-///
-/// The `Heightmap.Types` given at registration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlacementHeightmap {
-    /// `Heightmap.Types.MOTION_BLOCKING_NO_LEAVES`。
-    MotionBlockingNoLeaves,
-}
-
-/// `SpawnPlacements.register(type, placement, heightmap, predicate)` 的前两项。
-///
-/// The placement and heightmap of `SpawnPlacements.register(type, placement, heightmap,
-/// predicate)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpawnPlacement {
-    pub placement: PlacementType,
-    pub heightmap: PlacementHeightmap,
-}
-
-/// 这几种下界生物在 `SpawnPlacements` 里的登记；不归这里管的种类返回 `None`。
-///
-/// The `SpawnPlacements` registration of these nether mobs; `None` for other kinds.
-pub const fn spawn_placement(kind: MobType) -> Option<SpawnPlacement> {
-    match kind {
-        // 猪灵蛮兵没有登记（只在堡垒遗迹里随结构生成）。
-        // Piglin brutes are not registered (they only come with bastion remnants).
-        MobType::MagmaCube
-        | MobType::WitherSkeleton
-        | MobType::ZombifiedPiglin
-        | MobType::Piglin => Some(SpawnPlacement {
-            placement: PlacementType::OnGround,
-            heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
-        }),
-        _ => None,
-    }
-}
 
 /// `MagmaCube.checkMagmaCubeSpawnRules`：只看难度，和平难度不刷，别的什么都不查、不取随机数。
 ///
@@ -190,42 +140,10 @@ mod tests {
         for difficulty in 1..=3 {
             assert!(check_magma_cube_spawn_rules(difficulty));
         }
-        assert_eq!(
-            spawn_placement(MobType::MagmaCube),
-            Some(SpawnPlacement {
-                placement: PlacementType::OnGround,
-                heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
-            })
-        );
-        assert_eq!(spawn_placement(MobType::Slime), None);
-    }
-
-    /// 凋灵骷髅：`ON_GROUND` 加怪物规则；刷怪笼不看脚下，光照不够时连脚下都不看。
-    ///
-    /// Wither skeletons: `ON_GROUND` plus the monster rules; spawners skip the footing,
-    /// and a failed light test skips it too.
-    /// 猪灵和别的下界生物一样站地上、按 `MOTION_BLOCKING_NO_LEAVES`；蛮兵没登记。
-    ///
-    /// Piglins stand on the ground with `MOTION_BLOCKING_NO_LEAVES` like the other nether
-    /// mobs; brutes are not registered.
-    #[test]
-    fn piglins_are_registered_but_brutes_are_not() {
-        assert_eq!(
-            spawn_placement(MobType::Piglin),
-            Some(SpawnPlacement {
-                placement: PlacementType::OnGround,
-                heightmap: PlacementHeightmap::MotionBlockingNoLeaves,
-            })
-        );
-        assert_eq!(spawn_placement(MobType::PiglinBrute), None);
     }
 
     #[test]
     fn wither_skeletons_use_the_monster_rules() {
-        assert_eq!(
-            spawn_placement(MobType::WitherSkeleton),
-            spawn_placement(MobType::MagmaCube)
-        );
         assert!(check_monster_spawn_rules(false, false, || true, || true));
         assert!(!check_monster_spawn_rules(false, false, || true, || false));
         assert!(check_monster_spawn_rules(false, true, || true, || false));

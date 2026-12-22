@@ -136,13 +136,7 @@ impl BooleanOp {
     }
 }
 
-/// `BlockState.getOffset`：这个位置上的渲染偏移，没有偏移的方块是零。
-pub fn render_offset(block: &Block, pos: BlockPos) -> Vec3 {
-    block
-        .offset
-        .map_or(Vec3::default(), |offset| offset_at(offset, pos))
-}
-
+/// `BlockState.getOffset`：这个位置上的偏移。
 fn offset_at(offset: BlockOffset, pos: BlockPos) -> Vec3 {
     let seed = mth::seed(pos.x, 0, pos.z);
     let limit = f64::from(offset.max_horizontal);
@@ -1039,12 +1033,10 @@ mod tests {
     #[test]
     fn render_offset_is_limited_by_the_block() {
         let bamboo = BlockState(blocks::BAMBOO).block();
-        let offset = render_offset(bamboo, BlockPos::new(0, 0, 0));
-        assert_eq!(offset, Vec3::new(-0.25, 0.0, -0.25));
-        let stone = BlockState(blocks::STONE).block();
-        assert_eq!(
-            render_offset(stone, BlockPos::new(9, 9, 9)),
-            Vec3::default()
+        let offset = offset_at(
+            bamboo.offset.expect("bamboo is offset"),
+            BlockPos::new(0, 0, 0),
         );
+        assert_eq!(offset, Vec3::new(-0.25, 0.0, -0.25));
     }
 }

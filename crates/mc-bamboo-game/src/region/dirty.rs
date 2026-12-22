@@ -14,12 +14,13 @@
 //!   写出。这里同样只在自动保存那一刻开一轮、按匀速把这一轮的区块只编实体那一份；
 //!   区块整柱存盘（卸载、方块变了）照旧三份一起写。
 //!
-//! `content_fingerprints` 留作 `cfg(test)` 的校验器：判定「没改过」时用快照编码
-//! 和上次保存的字节复核，证明改动标记没有漏。
+//! `verify_clean` 是 `cfg(test)` 的校验器：判定「没改过」时用快照编码和上次保存的字节
+//! 复核，证明改动标记没有漏。还没有测试用 `note_bytes` 喂上次的字节，所以它现在不起作用。
 //!
 //! Vanilla-style per-chunk dirty marks. Only the dirty set is scanned each tick;
-//! never the whole loaded-chunk table. The content fingerprint is a test-only
-//! verifier that re-encodes clean chunks and compares with the last saved bytes.
+//! never the whole loaded-chunk table. `verify_clean` is a test-only verifier that
+//! re-encodes clean chunks and compares them with the last saved bytes; no test feeds
+//! it through `note_bytes` yet, so it checks nothing today.
 
 use std::collections::BTreeSet;
 

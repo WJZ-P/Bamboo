@@ -419,15 +419,6 @@ pub fn next_damage_will_break(stack: &ItemStack) -> bool {
         && damage_value(stack.item, &patch) >= max_damage(stack.item, &patch).saturating_sub(1)
 }
 
-/// `ItemStack.hurtWithoutBreaking(amount, player)`：耐久附魔照常取数，但把损耗封顶在
-/// `maxDamage - 1`，物品永远不会坏（三叉戟松手时用它）。
-///
-/// `ItemStack.hurtWithoutBreaking(amount, player)`: durability enchantments still
-/// draw, but the damage is clamped to `maxDamage - 1` so the item never breaks.
-pub fn hurt_without_breaking(stack: &mut ItemStack, amount: i32, random: &LegacyRandom) {
-    hurt_capped(stack, amount, random, |_| false);
-}
-
 fn hurt_capped(
     stack: &mut ItemStack,
     amount: i32,
@@ -532,44 +523,6 @@ pub fn equipment_damage(amount: f32) -> Option<i32> {
         return None;
     }
     Some(mc_bamboo_core::mth::java_max_f32(1.0, amount / 4.0) as i32)
-}
-
-/// `LivingEntity.doHurtEquipment` 里的一件：带 `equippable` 且 `damage_on_hurt`、能损耗、
-/// `canBeHurtBy(source)` 时 `hurtAndBreak(damage, owner, slot)`。玩家穿着时创造模式在附魔
-/// 取数之前返回（`processDurabilityChange` 的 `hasInfiniteMaterials`），耐久附魔从 `random`
-/// （`level.random`）取数。没扣时返回 `None`。
-///
-/// One piece in `LivingEntity.doHurtEquipment`: with `equippable` and `damage_on_hurt`, a
-/// damageable stack and `canBeHurtBy(source)`, `hurtAndBreak(damage, owner, slot)`. On a
-/// player, creative returns before the enchantment draws (`hasInfiniteMaterials` in
-/// `processDurabilityChange`); durability enchantments draw from `random` (`level.random`).
-/// Returns `None` when nothing was spent.
-pub fn hurt_equipment_on_damage(
-    stack: &mut ItemStack,
-    damage: i32,
-    kind: crate::entity::mob::DamageKind,
-    random: &LegacyRandom,
-    infinite_materials: bool,
-) -> Option<EquipmentDamage> {
-    equipment_wear(stack, damage, Some(kind), random, infinite_materials)?.apply(stack)
-}
-
-/// `ItemStack.hurtAndBreak(amount, level, player, onBreak)` 本身，不带 `doHurtEquipment` 的
-/// 装备条件：附魔效果 `change_item_damage` 用它。玩家拿着时创造模式在附魔取数之前返回，
-/// 耐久附魔从 `random`（`level.random`）取数；不能损耗的物品不扣。没扣时返回 `None`。
-///
-/// `ItemStack.hurtAndBreak(amount, level, player, onBreak)` itself, without
-/// `doHurtEquipment`'s equipment checks: the `change_item_damage` enchantment effect uses it.
-/// Held by a player, creative returns before the enchantment draws; durability enchantments
-/// draw from `random` (`level.random`); undamageable items take nothing. Returns `None` when
-/// nothing was spent.
-pub fn hurt_and_break_tracked(
-    stack: &mut ItemStack,
-    amount: i32,
-    random: &LegacyRandom,
-    infinite_materials: bool,
-) -> Option<EquipmentDamage> {
-    equipment_wear(stack, amount, None, random, infinite_materials)?.apply(stack)
 }
 
 /// 已结算耐久附魔，尚未写回的装备损耗。 / Equipment wear after enchantments, before writing.

@@ -26,11 +26,6 @@ pub fn quantize(coord: f32) -> i64 {
     (coord * QUANTIZATION_FACTOR) as i64
 }
 
-/// `Climate.unquantizeCoord(coord)`。
-pub fn unquantize(coord: i64) -> f32 {
-    coord as f32 / QUANTIZATION_FACTOR
-}
-
 /// `Climate.Parameter`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parameter {
@@ -306,20 +301,6 @@ impl<T> ParameterList<T> {
             }
             slots[self.id] = leaf;
         });
-    }
-
-    /// `Climate.ParameterList.findValueBruteForce(target)`，用来校验 R 树。
-    pub fn find_value_brute_force(&self, target: TargetPoint) -> &T {
-        let mut best = 0;
-        let mut best_fitness = self.points[0].fitness(target);
-        for (index, point) in self.points.iter().enumerate().skip(1) {
-            let fitness = point.fitness(target);
-            if fitness < best_fitness {
-                best_fitness = fitness;
-                best = index;
-            }
-        }
-        &self.values[best]
     }
 
     /// 清掉当前线程中这张表的「上一次的结果」，从确定的起点重新开始。
@@ -689,7 +670,6 @@ mod tests {
         assert_eq!(quantize(0.4), 4000);
         assert_eq!(quantize(-0.4), -4000);
         assert_eq!(quantize(1.0), 10_000);
-        assert_eq!(unquantize(3750), 0.375);
     }
 
     #[test]

@@ -17,7 +17,6 @@ use mc_bamboo_core::{ChunkPos, LightLayer};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::chunk_nbt::{self, ChunkEncodeExtra};
 use mc_bamboo_world::{
-    chunk::ChunkArchiveMeta,
     light::{DataLayer, SectionPos},
     ticket::ChunkStatus,
 };
@@ -515,10 +514,4 @@ fn snapshot_resumed(
 /// 清掉续跑对拍装进线程本地缓存的读盘结构覆盖。
 pub fn clear_resume_overrides() {
     crate::worldgen_structures::clear_disk_structures();
-}
-
-/// `ChunkArchiveMeta` 用来确认读盘元数据带进了交付盒子。
-#[allow(dead_code)]
-fn _archive_is_send(archive: &ChunkArchiveMeta) -> &ChunkArchiveMeta {
-    archive
 }

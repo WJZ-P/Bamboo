@@ -307,35 +307,6 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     changed
 }
 
-/// 只清有害效果。牛奶的 `ClearAllStatusEffectsConsumeEffect` 在 26.3 是
-/// `removeAllEffects()`、全部都清，走的是 [`clear`]；这一支目前只有单测在用。
-///
-/// Removes harmful effects only. Milk's `ClearAllStatusEffectsConsumeEffect` is
-/// `removeAllEffects()` in 26.3 and goes through [`clear`]; only tests use this one.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn clear_harmful(region: &mut Region, id: PlayerId) -> bool {
-    let Some(player) = region.players.get_mut(&id) else {
-        return false;
-    };
-    let events = change(&region.entities.hooks, player, |player| {
-        player.effects.remove_harmful()
-    });
-    let changed = !events.changes.is_empty();
-    send_changes(region, id, &events.changes);
-    if events.metadata_dirty {
-        mark_metadata_dirty(region, id);
-    }
-    if events.attributes_changed {
-        refresh_limits(region, id);
-    }
-    if changed {
-        // 官方 `onEffectsRemoved` 也触发 `EffectsChangedTrigger`。
-        // Vanilla `onEffectsRemoved` fires `EffectsChangedTrigger` too.
-        record_effects_changed(region, id);
-    }
-    changed
-}
-
 /// `MobEffect.applyInstantaneousEffect`：药水 / consume_effects 的瞬间效果当场结算。
 ///
 /// `MobEffect.applyInstantaneousEffect` for potions and consume effects.
@@ -823,25 +794,17 @@ mod tests {
     }
 
     #[test]
-    fn milk_only_clears_harmful_effects_and_instant_effects_apply_at_once() {
+    fn instant_effects_apply_at_once() {
         let (mut region, id) = region_with_player();
         give(
             &mut region,
             id,
             EffectInstance::with_amplifier(mob_effect::SPEED, 100, 0),
         );
-        give(
-            &mut region,
-            id,
-            EffectInstance::with_amplifier(mob_effect::POISON, 100, 0),
-        );
-        assert!(clear_harmful(&mut region, id));
-        assert!(region.players[&id].effects.has(mob_effect::SPEED));
-        assert!(!region.players[&id].effects.has(mob_effect::POISON));
         let hp = region.players[&id].health.health;
         apply_instantaneous(&mut region, id, mob_effect::INSTANT_DAMAGE, 0);
         assert_eq!(region.players[&id].health.health, hp - 6.0);
-        // 瞬间效果不进表，只有牛奶留下的有益效果还在。
+        // 瞬间效果不进表，原来的效果还在。
         assert_eq!(region.players[&id].effects.len(), 1);
         assert!(region.players[&id].effects.has(mob_effect::SPEED));
     }

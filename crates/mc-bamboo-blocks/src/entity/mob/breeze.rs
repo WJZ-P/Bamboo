@@ -19,7 +19,7 @@ use super::{
     attributes::Attributes,
     brain::{
         Activity, ActivityData, Brain, BrainTemplate, Cx, TemplateCache,
-        behavior::{Class, Gate, Kind, MoveToTargetSink, Speed},
+        behavior::{Class, Gate, Kind, MoveToTargetSink},
         memory::{
             MemoryStatus::{self, Registered, ValueAbsent, ValuePresent},
             MemoryType::{self, *},
@@ -826,10 +826,6 @@ pub fn brain() -> Brain {
         .with_default_activity(Activity::Fight)
     })
 }
-
-/// `MoveToTargetSink` 在 IDLE 里的速度字段（保留导入给结构表用）。
-#[allow(dead_code)]
-fn _unused(_: MoveToTargetSink, _: Speed) {}
 
 #[cfg(test)]
 mod tests {

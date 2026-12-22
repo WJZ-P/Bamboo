@@ -852,43 +852,6 @@ pub fn controls(mob: &Mob, first: Option<EntityUid>) -> bool {
         && first.is_some_and(|uid| uid < crate::entity::FIRST_ENTITY_ID)
 }
 
-/// `HappyGhast.getRiddenInput(player, input)` 的飞行向量：
-/// `Vec3(xxa, y, z).scale(3.9000000953674316 * FLYING_SPEED)`。
-///
-/// `HappyGhast.getRiddenInput(player, input)`'s flight vector:
-/// `Vec3(xxa, y, z).scale(3.9000000953674316 * FLYING_SPEED)`.
-pub fn ridden_input(input: RiddenInput, flying_speed: f64) -> Vec3 {
-    let mut y = 0.0_f32;
-    let mut z = 0.0_f32;
-    if input.forward != 0.0 {
-        let radians = f64::from(input.pitch * 0.017_453_292_f32);
-        let mut cos_x = mth::cos(radians) as f32;
-        let mut sin_x = -mth::sin(radians) as f32;
-        if input.forward < 0.0 {
-            cos_x *= -0.5;
-            sin_x *= -0.5;
-        }
-        y = sin_x;
-        z = cos_x;
-    }
-    if input.jumping {
-        y += 0.5;
-    }
-    Vec3::new(f64::from(input.strafe), f64::from(y), f64::from(z))
-        .scale(3.900_000_095_367_431_6 * flying_speed)
-}
-
-/// 服务端算骑乘输入时用到的玩家按键 / 朝向快照。
-///
-/// The player's keys / facing snapshot used to compute the ridden input.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RiddenInput {
-    pub strafe: f32,
-    pub forward: f32,
-    pub pitch: f32,
-    pub jumping: bool,
-}
-
 /// `HappyGhast.getRiddenRotation(player)`：`(xRot * 0.5, yRot)`。
 ///
 /// `HappyGhast.getRiddenRotation(player)`: `(xRot * 0.5, yRot)`.
@@ -1176,60 +1139,19 @@ pub const fn tempt_item_tag(harnessed: bool) -> mc_bamboo_data::ItemTag {
     }
 }
 
-/// `HappyGhast.canFallInLove()` 恒假：不繁殖、不求爱。
-///
-/// `HappyGhast.canFallInLove()` is always false: no breeding, no love mode.
-pub const CAN_FALL_IN_LOVE: bool = false;
-
 /// `HappyGhast.getMaxSpawnClusterSize()`。
 pub const MAX_SPAWN_CLUSTER_SIZE: i32 = 1;
-
-/// `HappyGhast.getAgeScale()`：幼年 0.2375（不是通常的 0.5）。
-///
-/// `HappyGhast.getAgeScale()`: 0.2375 for babies (not the usual 0.5).
-pub const fn age_scale(baby: bool) -> f32 {
-    if baby { 0.2375 } else { 1.0 }
-}
 
 /// 存档键 `still_timeout`。
 ///
 /// The `still_timeout` save key.
 pub const STILL_TIMEOUT_KEY: &str = "still_timeout";
 
-/// `HappyGhast.supportQuadLeashAsHolder()` 恒真；
-/// `Leashable.supportQuadLeash()` 默认假（快乐恶魂没有覆盖）。
-///
-/// `HappyGhast.supportQuadLeashAsHolder()` is true; `Leashable.supportQuadLeash()`
-/// stays false (happy ghasts do not override it).
-pub const SUPPORTS_QUAD_AS_HOLDER: bool = true;
-pub const SUPPORTS_QUAD_AS_LEASHED: bool = false;
-
-/// `HappyGhast.getLeashOffset()` = Vec3.ZERO。
-///
-/// `HappyGhast.getLeashOffset()` = Vec3.ZERO.
-pub const LEASH_OFFSET: Vec3 = Vec3::new(0.0, 0.0, 0.0);
-
 /// `HappyGhast.getDismountLocationForPassenger` = `(x, bb.maxY, z)`。
 ///
 /// `HappyGhast.getDismountLocationForPassenger` = `(x, bb.maxY, z)`.
 pub fn dismount_location(position: Vec3, height: f32) -> Vec3 {
     Vec3::new(position.x, position.y + f64::from(height), position.z)
-}
-
-/// `HappyGhast.isFlyingVehicle()` = `!isBaby`。
-///
-/// `HappyGhast.isFlyingVehicle()` = `!isBaby`.
-pub const fn is_flying_vehicle(baby: bool) -> bool {
-    !baby
-}
-
-/// 幼年的 BODY 槽不能穿挽具，交互里直接跳过；这里只保留事件包装。
-///
-/// Babies cannot wear a harness, so interactions skip it; this keeps the event wrapper.
-pub fn push_goggle_event(mob: &mut Mob, down: bool) {
-    mob.events.push(MobEvent::EntityEvent {
-        event: u8::from(down),
-    });
 }
 
 /// 把新的 `HappyGhastState` 挂到 `Mob` 上时用的缺省值（`Mob::new` 里调）。
@@ -1313,7 +1235,6 @@ mod tests {
     fn baby_dimensions_are_the_adult_scaled() {
         assert_eq!(dimensions(false), (4.0, 4.0, 2.6));
         assert_eq!(dimensions(true), (0.95, 0.95, 0.46875));
-        assert_eq!(age_scale(true), 0.2375);
     }
 
     #[test]
@@ -1325,31 +1246,6 @@ mod tests {
         assert_eq!(points[1], Vec3::new(-1.875, 0.125, -1.875));
         assert_eq!(points[2], Vec3::new(1.875, 0.125, -1.875));
         assert_eq!(points[3], Vec3::new(1.875, 0.125, 1.625));
-    }
-
-    #[test]
-    fn ridden_input_uses_the_pitch_formula() {
-        let flat = ridden_input(
-            RiddenInput {
-                strafe: 1.0,
-                forward: 1.0,
-                pitch: 0.0,
-                jumping: false,
-            },
-            0.05,
-        );
-        assert!((flat.z - 3.900_000_095_367_431_6 * 0.05).abs() < 1e-12);
-        assert_eq!(flat.y, 0.0);
-        let jump = ridden_input(
-            RiddenInput {
-                strafe: 0.0,
-                forward: 0.0,
-                pitch: 0.0,
-                jumping: true,
-            },
-            0.05,
-        );
-        assert!((jump.y - 0.5 * 3.900_000_095_367_431_6 * 0.05).abs() < 1e-12);
     }
 
     /// 属性覆盖值和四项乘客点都照官方字节码。

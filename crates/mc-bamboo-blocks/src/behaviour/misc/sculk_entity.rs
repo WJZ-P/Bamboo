@@ -99,11 +99,6 @@ impl SculkSensorEntity {
         self.last_vibration_frequency
     }
 
-    /// 振动到达后要激活的红石强度；测试用它观察一次到达。
-    pub fn last_activation(&self) -> Option<(i32, i32)> {
-        self.activation.map(|a| (a.frequency, a.power))
-    }
-
     /// 完成本次到达后的方块动作，清掉一次性记账。
     fn take_activation(&mut self) -> Option<Activation> {
         self.activation.take()

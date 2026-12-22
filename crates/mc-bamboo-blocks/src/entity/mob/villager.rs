@@ -1241,15 +1241,6 @@ impl Villager {
         level >= facts::MIN_VILLAGER_LEVEL && level < facts::MAX_VILLAGER_LEVEL
     }
 
-    /// `VillagerData.getMinXpPerLevel(level)`。
-    pub fn min_xp_per_level(level: i32) -> i32 {
-        if Self::can_level_up(level) {
-            facts::NEXT_LEVEL_XP_THRESHOLDS[(level - 1) as usize]
-        } else {
-            0
-        }
-    }
-
     /// `VillagerData.getMaxXpPerLevel(level)`。
     pub fn max_xp_per_level(level: i32) -> i32 {
         if Self::can_level_up(level) {
@@ -1500,12 +1491,6 @@ impl Villager {
         self.food_level = level as i8;
     }
 
-    /// `VillagerData` 的完整默认值。
-    pub fn is_default_data(&self) -> bool {
-        self.kind == facts::type_id(facts::DEFAULT_TYPE).unwrap_or(0)
-            && self.profession == facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0)
-            && self.level == 1
-    }
     /// `VillagerData.CODEC`：`type` / `profession` 是注册表名字串，`level` 是整数。
     ///
     /// `VillagerData.CODEC`: the type and profession are registry name strings and
