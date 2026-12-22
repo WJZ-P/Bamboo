@@ -178,42 +178,80 @@ impl Links {
         if frames.is_empty() {
             return;
         }
-        // 收件人只占一小部分时也逐个写：补齐时每条链路都要翻过每一条多播。
-        // A small share of the links is written one by one too: every link steps over every
-        // entry when it catches up.
-        if to.len() < LEAST_RECEIVERS
-            || to.len() * 4 < self.links.len()
-            || self.posting()
-            || self.absent.is_some()
-        {
+        if !self.worth_a_cast(to.len()) {
             self.send_frames_to_each(&to.ids, frames);
             return;
         }
+        if to.roster != self.multicasts.roster {
+            to.mask.clear();
+            self.mask_of(&to.ids, &mut to.mask);
+            to.roster = self.multicasts.roster;
+        }
+        self.record(frames);
+        self.multicasts.masks.extend_from_slice(&to.mask);
+    }
+
+    /// 同 [`Self::multicast`]，发给一份临时的名单（编号升序、不重复）。
+    ///
+    /// As [`Self::multicast`], to a list made for this once (ids ascending, no duplicates).
+    pub(crate) fn multicast_to(&mut self, to: &[PlayerId], frames: &[u8]) {
+        debug_assert!(to.is_sorted_by(|a, b| a < b));
+        if !self.worth_a_cast(to.len()) {
+            for &id in to {
+                self.send_frames(id, frames);
+            }
+            return;
+        }
+        self.record(frames);
+        let mut masks = std::mem::take(&mut self.multicasts.masks);
+        self.mask_of(to, &mut masks);
+        self.multicasts.masks = masks;
+    }
+
+    /// 这么多收件人值得记成一条多播。只占一小部分时也逐个写：补齐时每条链路都要翻过每一条
+    /// 多播。
+    ///
+    /// Whether this many receivers are worth a multicast entry. A small share of the links is
+    /// written one by one too: every link steps over every entry when it catches up.
+    fn worth_a_cast(&self, receivers: usize) -> bool {
+        receivers >= LEAST_RECEIVERS
+            && receivers * 4 >= self.links.len()
+            && !self.posting()
+            && self.absent.is_none()
+    }
+
+    /// 这些玩家（编号升序）的位图，接在 `masks` 后面。
+    ///
+    /// Append the bitmap of these players (ids ascending) to `masks`.
+    fn mask_of<'i>(&self, ids: impl IntoIterator<Item = &'i PlayerId>, masks: &mut Vec<u64>) {
+        let first = masks.len();
+        masks.resize(first + self.multicasts.slots.div_ceil(64), 0);
+        let mask = &mut masks[first..];
+        let mut links = self.links.iter().peekable();
+        for &id in ids {
+            while links.next_if(|(linked, _)| **linked < id).is_some() {}
+            if let Some((_, link)) = links.next_if(|(linked, _)| **linked == id) {
+                mask[link.reader.slot / 64] |= 1 << (link.reader.slot % 64);
+            }
+        }
+    }
+
+    /// 记下一条多播的字节；它的位图由调用方紧接着写进 [`Multicasts::masks`]。
+    ///
+    /// Record a multicast's bytes; the caller writes its bitmap to [`Multicasts::masks`] next.
+    fn record(&mut self, frames: &[u8]) {
         if self.multicasts.bytes.len() >= ARENA_LIMIT {
             self.settle_here();
         }
         let multicasts = &mut self.multicasts;
-        if to.roster != multicasts.roster {
-            to.mask.clear();
-            to.mask.resize(multicasts.slots.div_ceil(64), 0);
-            let mut links = self.links.iter().peekable();
-            for &id in &to.ids {
-                while links.next_if(|(linked, _)| **linked < id).is_some() {}
-                if let Some((_, link)) = links.next_if(|(linked, _)| **linked == id) {
-                    to.mask[link.reader.slot / 64] |= 1 << (link.reader.slot % 64);
-                }
-            }
-            to.roster = multicasts.roster;
-        }
         let start = multicasts.bytes.len();
         multicasts.bytes.extend_from_slice(frames);
         multicasts.casts.push(Cast {
             start,
             end: multicasts.bytes.len(),
             mask: multicasts.masks.len(),
-            words: to.mask.len(),
+            words: multicasts.slots.div_ceil(64),
         });
-        multicasts.masks.extend_from_slice(&to.mask);
     }
 
     /// 让每条链路都补齐，清空攒下的多播。链路多时分给 `workers`。
@@ -325,7 +363,12 @@ mod tests {
                         for &viewer in crowd.iter() {
                             direct.send_frames(viewer, &frames);
                         }
-                        cast.multicast(crowd, &frames);
+                        if below(4) == 0 {
+                            let list: Vec<PlayerId> = crowd.iter().copied().collect();
+                            cast.multicast_to(&list, &frames);
+                        } else {
+                            cast.multicast(crowd, &frames);
+                        }
                         gathered = gathered.max(cast.multicasts.casts.len());
                     }
                     55..=69 => {

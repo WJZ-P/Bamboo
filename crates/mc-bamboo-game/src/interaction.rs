@@ -2281,7 +2281,7 @@ fn send_nearby(
     packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
     if range <= CLOSE_SOUND_RADIUS && region.player_grid.crowded(origin.x, origin.z, range) {
-        let mut frames = None;
+        let mut listeners = Vec::new();
         region.player_grid.within(origin, range, |id| {
             debug_assert!(
                 region.players.get(&id).is_some_and(|player| {
@@ -2290,10 +2290,15 @@ fn send_nearby(
                 "player grid is out of sync with player positions"
             );
             if Some(id) != except {
-                let frames = frames.get_or_insert_with(|| encode_frames(packet));
-                region.links.send_frames(id, frames);
+                listeners.push(id);
             }
         });
+        if !listeners.is_empty() {
+            listeners.sort_unstable();
+            region
+                .links
+                .multicast_to(&listeners, &encode_frames(packet));
+        }
     } else if range <= LEVEL_EVENT_RADIUS {
         let nearby = region
             .player_grid
