@@ -252,7 +252,15 @@ pub fn generate_column(
     let terrain = generate_terrain_stage(config, x, z)?;
     let center = terrain.terrain;
     black_box(terrain.column);
-    black_box(generate_features_stage(config, x, z, center.clone(), &[])?);
+    let time = Default::default();
+    black_box(generate_features_stage(
+        config,
+        x,
+        z,
+        center.clone(),
+        &[],
+        time,
+    )?);
     black_box(crate::worldgen_light::generate_light_stage(
         config,
         x,
@@ -307,6 +315,7 @@ impl FlightReplay {
                     z,
                     Some(center.clone()),
                     &[],
+                    Default::default(),
                 )?);
             }
             ChunkStatus::Light => {
@@ -344,14 +353,14 @@ pub fn assembled_column(
 
     let (x, z) = (pos.x, pos.z);
     let center = generate_terrain_stage(config, x, z)?.terrain;
-    let mut features = generate_features_stage(config, x, z, center.clone(), &[])?;
+    let mut features =
+        generate_features_stage(config, x, z, center.clone(), &[], Default::default())?;
     let light = generate_light_stage(config, x, z, center.clone(), &[])?;
     let (target, groups) = features.deltas.pop().ok_or("缺少地物写入")?;
     assert_eq!(target, pos);
     assert!(features.deltas.is_empty());
-    Ok(assemble(AssembleInputs {
+    let inputs = AssembleInputs {
         pos,
-        column: features.column,
         carvers: center,
         feature_deltas: Some(groups),
         disk_saved_after_features: false,
@@ -362,7 +371,9 @@ pub fn assembled_column(
         world_gen_config: config.clone(),
         spawn_mobs: false,
         spawn_monsters: false,
-    }))
+        generation_time: Default::default(),
+    };
+    Ok(assemble(features.column, inputs))
 }
 
 /// 只接收生成结果，不接受玩家或推进世界刻。
