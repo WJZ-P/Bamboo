@@ -18,7 +18,7 @@ use mc_bamboo_blocks::{
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::components::ComponentPatch;
-use mc_bamboo_world::column::ChunkColumn;
+use mc_bamboo_world::{column::ChunkColumn, store::ChunkStore};
 
 use super::{Region, chunk_content::EncodeParts, column::PackedContainer};
 use crate::{
@@ -29,6 +29,16 @@ use crate::{
 /// Owned read-only save parts for one loaded column; independent of `&Region`'s lifetime.
 pub(crate) struct BorrowedParts {
     column: ChunkColumn,
+    upper: UpperParts,
+}
+
+/// 方块和光照以外的部件，从 region 的各张表取。这些表只能在它自己的线程上读，方块和光照
+/// （拷贝大头）则可以由别的线程从 [`ChunkStore`] 克隆。
+///
+/// Everything but the blocks and light, taken from the region's tables. Those
+/// can only be read on its own thread, while the blocks and light (most of the
+/// copying) may be cloned from the [`ChunkStore`] on another one.
+pub(crate) struct UpperParts {
     ticks: Option<ChunkTicks>,
     live_additional: BTreeMap<BlockPos, Vec<(String, Tag)>>,
     redstone: ChunkRedstone,
@@ -51,7 +61,13 @@ impl BorrowedParts {
     /// cost does not grow with the island; `ticks` were snapshot for the whole
     /// batch at once.
     pub(crate) fn build(region: &Region, pos: ChunkPos, ticks: &TickSnapshot) -> Option<Self> {
-        let column = region.chunks.column_clone(pos)?;
+        UpperParts::build(region, pos, ticks)?.with_column(&region.chunks, pos)
+    }
+}
+
+impl UpperParts {
+    /// 见 [`BorrowedParts::build`]。 / See [`BorrowedParts::build`].
+    pub(crate) fn build(region: &Region, pos: ChunkPos, ticks: &TickSnapshot) -> Option<Self> {
         let ticks = ticks.of(pos);
         let entities = region.entities.snapshot_chunk(pos)?;
 
@@ -77,7 +93,6 @@ impl BorrowedParts {
         let poi = region.poi.column_snapshot(pos);
 
         Some(Self {
-            column,
             ticks,
             live_additional,
             redstone,
@@ -87,6 +102,15 @@ impl BorrowedParts {
             books,
             entities,
             poi,
+        })
+    }
+
+    /// 补上这一柱的方块和光照；没加载时返回 `None`。
+    /// Add the column's blocks and light; `None` when it is not loaded.
+    pub(crate) fn with_column(self, chunks: &ChunkStore, pos: ChunkPos) -> Option<BorrowedParts> {
+        Some(BorrowedParts {
+            column: chunks.column_clone(pos)?,
+            upper: self,
         })
     }
 }
@@ -124,38 +148,38 @@ impl EncodeParts for BorrowedParts {
     }
 
     fn ticks(&self) -> Option<&ChunkTicks> {
-        self.ticks.as_ref()
+        self.upper.ticks.as_ref()
     }
 
     fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
-        self.live_additional.get(&pos).cloned().map(Ok)
+        self.upper.live_additional.get(&pos).cloned().map(Ok)
     }
 
     fn redstone(&self) -> &ChunkRedstone {
-        &self.redstone
+        &self.upper.redstone
     }
 
     fn container(&self, pos: BlockPos) -> Option<&ContainerEntry> {
-        self.containers.get(&pos).map(|packed| packed.entry())
+        self.upper.containers.get(&pos).map(|packed| packed.entry())
     }
 
     fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch> {
-        self.block_items.get(&pos)
+        self.upper.block_items.get(&pos)
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData> {
-        self.command_blocks.get(&pos)
+        self.upper.command_blocks.get(&pos)
     }
 
     fn book(&self, pos: BlockPos) -> Option<&Book> {
-        self.books.get(&pos)
+        self.upper.books.get(&pos)
     }
 
     fn entities(&self) -> &ChunkEntities {
-        &self.entities
+        &self.upper.entities
     }
 
     fn poi(&self) -> Option<&mc_bamboo_world::poi::PoiColumn> {
-        Some(&self.poi)
+        Some(&self.upper.poi)
     }
 }
