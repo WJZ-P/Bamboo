@@ -146,7 +146,7 @@ impl ServerController {
         let mut config = settings.to_server_config(&files, &directory);
         config.plugins_directory = Some(plugins.clone());
         let mut server =
-            Server::new(listener, config).map_err(|error| format!("服务器配置无效：{error}"))?;
+            Server::new(listener, config).map_err(|error| format!("服务器没能启动：{error}"))?;
         server.enable_tick_metrics();
         let handle = server.handle();
 
