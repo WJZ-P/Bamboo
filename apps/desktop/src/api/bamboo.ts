@@ -309,6 +309,10 @@ export const openServerDir = () => invoke<void>("open_server_dir");
 export const openConnectHelp = () => invoke<void>("open_connect_help");
 export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
+/** 内容写坏、读不了的配置文件的名字；没坏时是空的。 */
+export const damagedSettings = () => invoke<string[]>("damaged_settings");
+/** 把写坏的配置文件改名留底，写出默认的，返回留底的文件名。 */
+export const resetSettings = () => invoke<string[]>("reset_settings");
 /** 只读地看一眼配置文件现在的内容，不写回、不打启动日志。 */
 export const currentSettings = () => invoke<ServerSettings>("current_settings");
 export interface SettingsResult {

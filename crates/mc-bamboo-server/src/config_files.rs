@@ -8,7 +8,10 @@
 //! `server.properties` 不会丢东西。`ServerConfig::default()` 是「不读配置文件」的
 //! 嵌入用法（测试、oracle、压测）的默认值，和这里写出来的官方默认值不同。
 
+mod repair;
 mod source;
+
+pub use repair::{damaged, reset_damaged};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

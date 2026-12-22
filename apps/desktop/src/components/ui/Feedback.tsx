@@ -261,7 +261,7 @@ export function Toasts() {
           <ToastText>
             <ToastTitle $kind={toast.kind} title={toast.title}>{toast.title}</ToastTitle>
             {toast.body && <ToastBody>{toast.body}</ToastBody>}
-            {toast.kind === "error" && (
+            {(toast.kind === "error" || toast.sticky) && (
               <ToastActions>
                 {toast.action && (
                   <Button

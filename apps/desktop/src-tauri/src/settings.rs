@@ -633,6 +633,12 @@ pub fn current(app: &AppHandle) -> Result<ServerSettings, String> {
     ))
 }
 
+/// 内容写坏、读不了的配置文件。 / Settings files whose content cannot be read.
+pub fn damaged(app: &AppHandle) -> Result<Vec<&'static str>, String> {
+    mc_bamboo_server::config_files::damaged(&server_directory(app)?)
+        .map_err(|error| error.to_string())
+}
+
 /// 把老 JSON 映射到两份新文件，缺的字段取老版本默认值。
 fn import_old_settings(directory: &Path, old_path: &Path) -> Result<(), String> {
     let text = fs::read_to_string(old_path).map_err(|error| format!("读取旧设置失败：{error}"))?;

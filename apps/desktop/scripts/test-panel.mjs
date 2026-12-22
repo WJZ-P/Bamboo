@@ -401,6 +401,19 @@ test("admin lists and damaged settings can be handled from the page", { timeout:
   const after = await rpc("rosters", { change: { list: "operators", add: false, id: op.id } });
   assert.deepEqual([after.operators, after.whitelistOn], [[], true]);
   await settled("ops.json", list => list.length === 0);
+  await rejected("reset_settings");
   await rpc("stop_server");
   assert.deepEqual((await rpc("rosters", {})).bans, banned.bans);
+
+  // A damaged file is kept under another name; the healthy one keeps its settings.
+  assert.deepEqual(await rpc("damaged_settings"), []);
+  await rejected("reset_settings");
+  const broken = 'forwarding = "modern\n';
+  await writeFile(join(dir, "bamboo.toml"), broken);
+  assert.match(await rejected("load_settings"), /bamboo\.toml 第 1 行/);
+  assert.deepEqual(await rpc("damaged_settings"), ["bamboo.toml"]);
+  assert.deepEqual(await rpc("reset_settings"), ["bamboo.toml.broken"]);
+  assert.equal(await readFile(join(dir, "bamboo.toml.broken"), "utf8"), broken);
+  const fresh = await rpc("load_settings");
+  assert.deepEqual([fresh.port, fresh.forwarding, fresh.whiteList], [settings.port, "off", true]);
 });

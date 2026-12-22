@@ -21,6 +21,8 @@ export interface Toast {
   /** 玩家进出。控制台和玩家页自己就看得到，在那两页不弹。 */
   roster?: boolean;
   action?: { page: PageId; label: string };
+  /** 不自己消失，等用户点「知道了」。错误本来就这样。 */
+  sticky?: boolean;
   /** 正在退场，播完动画再真正移除。 */
   leaving?: boolean;
 }
@@ -56,11 +58,11 @@ function push(toast: Omit<Toast, "id" | "leaving">) {
   let next = [...toasts, { ...toast, id }];
   // 太多时先挤掉最早的、会自己消失的那些。
   while (next.length > VISIBLE) {
-    const victim = next.find((item) => item.kind !== "error") ?? next[0];
+    const victim = next.find((item) => item.kind !== "error" && !item.sticky) ?? next[0];
     next = next.filter((item) => item !== victim);
   }
   publish(next);
-  if (toast.kind !== "error") {
+  if (toast.kind !== "error" && !toast.sticky) {
     window.setTimeout(() => dismiss(id), LIFETIME_MS);
   }
 }

@@ -76,6 +76,8 @@ fn main() {
             commands::verify_backup,
             commands::restore_backup,
             commands::rosters,
+            commands::damaged_settings,
+            commands::reset_settings,
             commands::start_server,
             commands::restart_server,
             commands::stop_server,

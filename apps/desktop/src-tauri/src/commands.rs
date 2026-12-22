@@ -60,6 +60,22 @@ pub async fn rosters(
     controller.rosters(&app, change).await
 }
 
+/// 写坏的配置文件的名字，没坏时是空的。 / The names of damaged settings files.
+#[tauri::command]
+pub fn damaged_settings(app: AppHandle) -> Result<Vec<&'static str>, String> {
+    settings::damaged(&app)
+}
+
+/// 坏的配置文件改名留底，写出默认的，返回留底的文件名。
+/// Keep the damaged settings files, write defaults and return the kept names.
+#[tauri::command]
+pub async fn reset_settings(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+) -> Result<Vec<String>, String> {
+    controller.reset_settings(&app).await
+}
+
 #[tauri::command]
 pub async fn get_snapshot(
     controller: State<'_, ServerController>,

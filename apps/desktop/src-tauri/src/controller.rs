@@ -466,6 +466,24 @@ impl ServerController {
         }
     }
 
+    /// 配置文件写坏时的出路：坏的改名留底，写一份默认的。只在停着时做。
+    ///
+    /// The way out of damaged settings files: keep them under another name and write defaults.
+    /// Only while stopped.
+    pub async fn reset_settings(&self, app: &AppHandle) -> Result<Vec<String>, String> {
+        let _guard = self
+            .claim_stopped_world("请先停止服务器，再重新生成配置文件。")
+            .await?;
+        let root = crate::settings::server_directory(app)?;
+        let kept = mc_bamboo_server::config_files::reset_damaged(&root)
+            .map_err(|error| error.to_string())?;
+        warn!(
+            ?kept,
+            "damaged settings files were kept and replaced with defaults"
+        );
+        Ok(kept)
+    }
+
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。
     /// 先在日志里回显一行 `> 命令`，界面和 `logs/latest.log` 里都看得到发过什么；
     /// 命令自己的输出由世界线程打进日志。

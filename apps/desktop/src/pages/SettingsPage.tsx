@@ -2,6 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } 
 import styled, { keyframes } from "styled-components";
 
 import { currentSettings, loadSettings, type ServerSettings } from "../api/bamboo";
+import { useSettingsRepair } from "../components/settings/RepairSettings";
 import { ReviewChanges } from "../components/settings/ReviewChanges";
 import { compareSettings, incomingPatch } from "../settings/merge";
 import { settingsSearch } from "../settings/settingsSearch";
@@ -517,8 +518,10 @@ export function SettingsPage() {
 
   // 控制台和游戏里的命令（whitelist on、setidletimeout）也会改配置文件。每次进这一页对一遍，
   // 手上有没保存的修改时不动，保存时会列出冲突。
-  const known = useRef({ settings, draft });
-  known.current = { settings, draft };
+  const running = snapshot?.running ?? false;
+  const known = useRef({ settings, draft, running });
+  known.current = { settings, draft, running };
+  const { ask: askRepair, dialog: repairDialog } = useSettingsRepair(() => void reload());
   useEffect(() => {
     let left = false;
     currentSettings()
@@ -531,12 +534,14 @@ export function SettingsPage() {
         }
       })
       .catch((reason) => {
-        if (!left) toastStore.push({ kind: "error", title: "读取失败", body: errorText(reason), icon: "warning" });
+        if (left) return;
+        toastStore.push({ kind: "error", title: "读取失败", body: errorText(reason), icon: "warning" });
+        if (!known.current.running) void askRepair();
       });
     return () => {
       left = true;
     };
-  }, [adoptSettings, patch]);
+  }, [adoptSettings, patch, askRepair]);
 
   // Ctrl / ⌘ + S 保存，和「保存设置」是同一条路。
   useEffect(() => {
@@ -583,7 +588,6 @@ export function SettingsPage() {
     setEditingKey(null);
   };
   const changed = dirtyKeys.size > 0;
-  const running = snapshot?.running ?? false;
 
   const change = <K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) => {
     setValue(key, value);
@@ -615,6 +619,7 @@ export function SettingsPage() {
       }
     } catch (reason) {
       toastStore.push({ kind: "error", title: "读取失败", body: errorText(reason), icon: "warning" });
+      if (!running) await askRepair();
     } finally {
       setChecking(false);
     }
@@ -1010,6 +1015,7 @@ export function SettingsPage() {
         </Button>
       </SaveBar>
       {restart.dialog}
+      {repairDialog}
       {incoming && (
         <ReviewChanges
           base={settings}

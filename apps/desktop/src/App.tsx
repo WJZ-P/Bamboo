@@ -5,7 +5,9 @@ import { Hotbar } from "./components/layout/Hotbar";
 import { LinkBanner } from "./components/layout/LinkBanner";
 import { TitleBar } from "./components/layout/TitleBar";
 import { Button, Panel, StateMessage, Toasts } from "./components/ui";
+import { damagedSettings } from "./api/bamboo";
 import { isPanel } from "./api/panel";
+import { useSettingsRepair } from "./components/settings/RepairSettings";
 import { openServerDirectory } from "./lib/openDirectory";
 import { ConsolePage } from "./pages/ConsolePage";
 import { OverviewPage } from "./pages/OverviewPage";
@@ -170,6 +172,17 @@ function Workspace() {
   const PageView = PAGE_VIEWS[shown];
   const loading = !snapshot || (shown === "overview" && !settings && !snapshot.running)
     || (shown === "settings" && (!settings || !defaults));
+  const { ask: askRepair, dialog: repairDialog } = useSettingsRepair(retry);
+  const [repairable, setRepairable] = useState(false);
+  useEffect(() => {
+    if (!loadError) return;
+    let left = false;
+    damagedSettings().then((files) => { if (!left) setRepairable(files.length > 0); }, () => {});
+    return () => {
+      left = true;
+      setRepairable(false);
+    };
+  }, [loadError]);
   const [mode] = useColorMode();
   const day = mode === "light" || phase === "running" || phase === "starting" ? 1 : 0;
 
@@ -190,6 +203,7 @@ function Workspace() {
                   <StateMessage icon="warning" title="读取服务器信息失败" hint={loadError}>
                     <Button type="button" onClick={retry}>重新读取</Button>
                     {!isPanel && <Button type="button" onClick={() => void openServerDirectory()}>打开服务器目录</Button>}
+                    {repairable && <Button type="button" onClick={() => void askRepair()}>用默认设置重新生成…</Button>}
                   </StateMessage>
                 ) : (
                   <StateMessage icon="clock" title="正在读取服务器信息" hint="读取完成后将自动显示。" />
@@ -198,6 +212,7 @@ function Workspace() {
             ) : <PageView />}
           </Stage>
         </Body>
+        {repairDialog}
         <Toasts />
       </Shell>
     </NavContext.Provider>

@@ -11,6 +11,7 @@
  * - `loglevel=trace`：开场的日志级别，带上 DEBUG / TRACE 行；
  * - `fail=1`：点启动会失败，用来看错误提示；
  * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定；
+ * - `broken=1`：配置文件写坏了，读不了设置；`problem=failed|unsaved`：上次停得不正常；
  * - `plugins=0`：`plugins/` 目录是空的，`plugins=50` 补到 50 个。
  *
  * A fake backend for previewing in a plain browser. `main.tsx` loads it only in
@@ -163,6 +164,9 @@ let generation = 0;
 
 /** 上次停得不正常：`problem=failed`、`problem=unsaved` 一开场就带着。 */
 let problem = (params.get("problem") as ServerSnapshot["problem"]) ?? null;
+/** `broken=1`：两份配置文件都写坏了，读不了设置。 */
+let broken = params.has("broken") ? ["server.properties", "bamboo.toml"] : [];
+
 const who = (name: string) => ({ id: uuidFor(name), name });
 const rosters: Rosters = {
   whitelistOn: false,
@@ -501,8 +505,18 @@ function command(name: string, payload: unknown): unknown {
       return stop();
     case "rosters":
       return changeRoster(args.change as RosterChange | null);
+    case "damaged_settings":
+      return [...broken];
+    case "reset_settings": {
+      const kept = broken.map(name => `${name}.broken`);
+      broken = [];
+      return kept;
+    }
     case "load_settings":
     case "current_settings":
+      if (broken.length > 0) {
+        throw "读取配置失败：/Users/steve/server/bamboo.toml 第 12 行第 14 列：字符串少了右边的引号。这一行是「forwarding = \"modern」。服务器没有启动，文件没有改动。改好再启动";
+      }
       return { ...settings };
     case "save_settings": {
       const expected = args.expected as ServerSettings;
