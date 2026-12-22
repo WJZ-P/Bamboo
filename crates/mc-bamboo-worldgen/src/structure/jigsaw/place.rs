@@ -44,8 +44,8 @@ pub fn template_blocks(
 ) -> Result<Vec<(ProcessBlock, bool)>, String> {
     let mut blocks = Vec::with_capacity(template.blocks.len());
     for block in &template.blocks {
-        let entry = palette
-            .get(block.state)
+        let entry = block
+            .entry(palette)
             .ok_or_else(|| format!("palette index {palette_index} has no state {}", block.state))?;
         let local = transform(block.pos);
         blocks.push((
@@ -57,7 +57,7 @@ pub fn template_blocks(
                     local.2 + piece_position.2,
                 ),
                 state: BlockStateSpec::from_palette_entry(entry),
-                nbt: block.nbt.clone(),
+                nbt: block.nbt.as_deref().cloned(),
             },
             // `blockInfo.nbt != null`：官方在写这个方块前先放一个 `BARRIER`。
             // `blockInfo.nbt != null`: vanilla writes a `BARRIER` first.

@@ -2445,7 +2445,9 @@ fn run_water_piece(mut command: Command, work_dir: &Path) -> Result<(), String> 
         // matter how big the template is, and always covers candles / campfires / slabs.
         let mut targets: Vec<(i32, i32, i32)> = Vec::new();
         for block in &template.blocks {
-            let entry = &template.palettes[0][block.state];
+            let Some(entry) = block.entry(&template.palettes[0]) else {
+                continue;
+            };
             let Ok(state) = state_id_of(&BlockStateSpec {
                 name: entry.name.clone(),
                 properties: entry.properties.clone(),
@@ -2525,11 +2527,11 @@ fn run_water_piece(mut command: Command, work_dir: &Path) -> Result<(), String> 
 /// Templates for `waterpiece`, picked by waterloggable block kind so that the
 /// `SlabBlock` / `CandleBlock` / `CampfireBlock` overrides are all exercised by real
 /// templates.
-fn water_piece_templates() -> Vec<(String, StructureTemplate)> {
+fn water_piece_templates() -> Vec<(String, std::sync::Arc<StructureTemplate>)> {
     use mc_bamboo_worldgen::structure::jigsaw::place::state_id_of;
     use mc_bamboo_worldgen::structure::processor::BlockStateSpec;
 
-    let mut candidates: Vec<(String, StructureTemplate)> = Vec::new();
+    let mut candidates = Vec::new();
     let mut names: Vec<String> = blob::ENTRIES
         .iter()
         .map(|(name, _, _)| (*name).to_owned())
@@ -2601,7 +2603,7 @@ fn water_piece_templates() -> Vec<(String, StructureTemplate)> {
     // Kinds: slabs, campfires, templates with a **lit** fire block (the only real templates
     // where the `lit` clearing branch is reachable — the candles in `ancient_city/barracks`
     // and `trial_chambers/ominous_vault` are lit), then other waterloggable blocks.
-    let mut picked: Vec<(String, StructureTemplate)> = Vec::new();
+    let mut picked = Vec::new();
     let mut picked_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for wanted in 0..4 {
         let limit = if wanted == 3 { 12 } else { 6 };

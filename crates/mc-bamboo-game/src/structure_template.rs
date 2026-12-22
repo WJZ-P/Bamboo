@@ -14,7 +14,6 @@ use mc_bamboo_worldgen::structure::template::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -176,7 +175,7 @@ fn portable(segment: &str) -> bool {
 
 pub(crate) enum TemplateRef {
     Shared(Arc<StructureTemplate>, String),
-    Builtin(Rc<StructureTemplate>),
+    Builtin(Arc<StructureTemplate>),
 }
 
 impl TemplateRef {
@@ -305,9 +304,7 @@ impl Templates {
         }
         drop(state);
         ENTRIES.binary_search_by_key(&id, |entry| entry.0).ok()?;
-        StructureTemplate::load_cached(id)
-            .ok()
-            .map(TemplateRef::Builtin)
+        StructureTemplate::load(id).ok().map(TemplateRef::Builtin)
     }
 
     pub(crate) fn remove(&self, id: &str) {
@@ -588,7 +585,7 @@ fn fill_from_world_skipping(
     let mut blocks = Vec::with_capacity(full.len() + other.len() + entities_list.len());
     for (pos, state, nbt) in full.into_iter().chain(other).chain(entities_list) {
         let state = *indices.entry(state).or_insert_with(|| {
-            let index = palette.len();
+            let index = palette.len() as u32;
             let block = BlockState(state).block();
             palette.push(PaletteEntry {
                 name: block.name.into(),
@@ -598,7 +595,11 @@ fn fill_from_world_skipping(
             });
             index
         });
-        blocks.push(BlockEntry { pos, state, nbt });
+        blocks.push(BlockEntry {
+            pos,
+            state,
+            nbt: nbt.map(Box::new),
+        });
     }
     let entities = if with_entities {
         entity_infos(region, origin, min, max)
@@ -625,7 +626,7 @@ fn template_tag(template: &StructureTemplate) -> Tag {
                 ("state".into(), Tag::Int(block.state as i32)),
             ];
             if let Some(nbt) = &block.nbt {
-                fields.push(("nbt".into(), nbt.clone()));
+                fields.push(("nbt".into(), (**nbt).clone()));
             }
             Tag::Compound(fields)
         })

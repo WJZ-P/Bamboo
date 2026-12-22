@@ -468,8 +468,7 @@ pub fn place_piece_with_entities(
         .get("Template")
         .map(|value| value.token())
         .ok_or("mansion piece has no Template")?;
-    let template =
-        StructureTemplate::load_cached(&format!("minecraft:woodland_mansion/{template_name}"))?;
+    let template = StructureTemplate::load(&format!("minecraft:woodland_mansion/{template_name}"))?;
     let position = (
         int_extra(piece, "TPX"),
         int_extra(piece, "TPY"),

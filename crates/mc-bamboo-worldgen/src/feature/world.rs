@@ -1324,7 +1324,7 @@ mod block_writer_tests {
 
         // 挑一个带方块实体 nbt 的模板。
         // Pick a template whose palette blocks carry block-entity nbt.
-        let mut chosen: Option<(String, StructureTemplate)> = None;
+        let mut chosen: Option<(String, std::sync::Arc<StructureTemplate>)> = None;
         for &(name, _, _) in mc_bamboo_data::structures::ENTRIES {
             let Ok(template) = StructureTemplate::load(name) else {
                 continue;

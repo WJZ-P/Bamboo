@@ -16,38 +16,36 @@
 //! parsed, never rewritten.
 
 use std::{
-    cell::RefCell,
     collections::HashMap,
-    rc::Rc,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
 use mc_bamboo_blocks::LegacyRandom;
 use mc_bamboo_data::structures as blob;
 use mc_bamboo_nbt::{Accounter, Compression, Tag, read_compressed};
 
-thread_local! {
-    /// 已解析模板的缓存，对应官方 `StructureTemplateManager.getOrCreate` 的
-    /// `structureRepository`。模板不可变，同一个 id 只解析一次。
-    ///
-    /// Cache of parsed templates, the counterpart of vanilla
-    /// `StructureTemplateManager.getOrCreate`'s `structureRepository`. Templates are
-    /// immutable, so each id is parsed once.
-    ///
-    /// 和官方不同的是这里有上限：只有真正要摆方块的模板才进来，攒到
-    /// [`CACHE_BLOCK_BUDGET`] 个方块项就整个清空。模板可以随时重新解析，清空不影响结果。
-    ///
-    /// Unlike vanilla this cache is bounded: only templates whose blocks are
-    /// actually placed land here, and it is emptied once it holds
-    /// [`CACHE_BLOCK_BUDGET`] block entries. Templates can be re-parsed at any
-    /// time, so emptying never changes results.
-    static CACHE: RefCell<TemplateCache> = RefCell::new(TemplateCache::default());
-}
-
-/// 一条线程的模板缓存最多留多少个方块项（每项约 56 字节）。
+/// 已解析模板的缓存，对应官方 `StructureTemplateManager.getOrCreate` 的
+/// `structureRepository`。模板不可变，全进程共用一份：每条计算线程各留一份的话，
+/// 核多的机器上光这些重复的模板就有一两百 MB。
 ///
-/// Block entries the template cache of one thread may hold (about 56 bytes each).
-const CACHE_BLOCK_BUDGET: usize = 400_000;
+/// 和官方不同的是这里有上限：只有真正要摆方块的模板才进来，攒到
+/// [`CACHE_BLOCK_BUDGET`] 个方块项就整个清空。模板可以随时重新解析，清空不影响结果。
+///
+/// Cache of parsed templates, the counterpart of vanilla
+/// `StructureTemplateManager.getOrCreate`'s `structureRepository`. Templates are
+/// immutable, so the process shares one copy: with one cache per compute thread,
+/// the duplicates alone took one to two hundred MB on a machine with many cores.
+///
+/// Unlike vanilla this cache is bounded: only templates whose blocks are
+/// actually placed land here, and it is emptied once it holds
+/// [`CACHE_BLOCK_BUDGET`] block entries. Templates can be re-parsed at any
+/// time, so emptying never changes results.
+static CACHE: LazyLock<Mutex<TemplateCache>> = LazyLock::new(Mutex::default);
+
+/// 模板缓存最多留多少个方块项（每项 24 字节，见 [`BlockEntry`]）。
+///
+/// Block entries the template cache may hold (24 bytes each, see [`BlockEntry`]).
+const CACHE_BLOCK_BUDGET: usize = 1_000_000;
 
 /// 全进程共用的模板「外形」：尺寸和拼图方块。拼装阶段只看这些，全部 1500 多个模板的
 /// 外形加起来只有几 MB，所以一直留着；整份模板（每格一项）则按需解析。
@@ -60,12 +58,17 @@ static SHAPES: LazyLock<Mutex<HashMap<String, Arc<TemplateShape>>>> =
 
 #[derive(Default)]
 struct TemplateCache {
-    templates: HashMap<String, Rc<StructureTemplate>>,
+    templates: HashMap<String, Arc<StructureTemplate>>,
     blocks: usize,
 }
 
 impl TemplateCache {
-    fn insert(&mut self, name: &str, template: Rc<StructureTemplate>) {
+    fn insert(&mut self, name: &str, template: Arc<StructureTemplate>) {
+        // 两条线程可能同时解析了同一个模板，后到的不再计数。
+        // Two threads may have parsed the same template; count it once.
+        if self.templates.contains_key(name) {
+            return;
+        }
         if self.blocks + template.blocks.len() > CACHE_BLOCK_BUDGET {
             self.templates.clear();
             self.blocks = 0;
@@ -200,14 +203,25 @@ impl PaletteEntry {
     }
 }
 
-/// `blocks` 里的一项。
+/// `blocks` 里的一项。模板动辄几千项，绝大多数没有 nbt，所以把它装箱。
 ///
-/// One entry of `blocks`.
+/// One entry of `blocks`. A template easily has thousands of them and almost
+/// none carries nbt, hence the box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockEntry {
     pub pos: (i32, i32, i32),
-    pub state: usize,
-    pub nbt: Option<Tag>,
+    /// 调色板下标。 / Palette index.
+    pub state: u32,
+    pub nbt: Option<Box<Tag>>,
+}
+
+impl BlockEntry {
+    /// 这一格在 `palette` 里的条目。
+    ///
+    /// This block's entry in `palette`.
+    pub fn entry<'a>(&self, palette: &'a [PaletteEntry]) -> Option<&'a PaletteEntry> {
+        palette.get(self.state as usize)
+    }
 }
 
 /// `entities` 里的一项。
@@ -342,28 +356,23 @@ pub struct StructureTemplate {
 }
 
 impl StructureTemplate {
-    /// 按注册名（`minecraft:...`）加载模板。
+    /// 按注册名（`minecraft:...`）取模板，解析过的直接给共享句柄。
     ///
     /// 官方 `StructureTemplateManager.getOrCreate(id)` 对数据包里找不到的模板返回一个
     /// 空 `StructureTemplate`（size 0、无 palette），不是错误；这里照做。
     ///
-    /// Load a template by its id (`minecraft:...`). Vanilla `getOrCreate(id)`
-    /// returns an empty `StructureTemplate` for a missing id instead of an error.
-    pub fn load(name: &str) -> Result<Self, String> {
-        Self::load_cached(name).map(|template| (*template).clone())
-    }
-
-    /// 同上，但返回共享句柄；内部热路径（`getBoundingBox` / `getJigsaws`）用它，
-    /// 避免每个结构件都重新解析一次 NBT。
-    ///
-    /// Same lookup but returning a shared handle; the hot paths
-    /// (`getBoundingBox` / `getJigsaws`) use it to avoid re-parsing NBT per piece.
-    pub fn load_cached(name: &str) -> Result<Rc<Self>, String> {
-        if let Some(template) = CACHE.with(|cache| cache.borrow().templates.get(name).cloned()) {
-            return Ok(template);
+    /// Look a template up by its id (`minecraft:...`), returning the shared handle
+    /// of an already parsed one. Vanilla `getOrCreate(id)` returns an empty
+    /// `StructureTemplate` for a missing id instead of an error.
+    pub fn load(name: &str) -> Result<Arc<Self>, String> {
+        let cache = || CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(template) = cache().templates.get(name) {
+            return Ok(Arc::clone(template));
         }
-        let template = Rc::new(Self::parse_named(name)?);
-        CACHE.with(|cache| cache.borrow_mut().insert(name, template.clone()));
+        // 解析在锁外做，别的线程照样能取已经解析好的模板。
+        // Parse outside the lock so other threads can still fetch parsed templates.
+        let template = Arc::new(Self::parse_named(name)?);
+        cache().insert(name, Arc::clone(&template));
         Ok(template)
     }
 
@@ -513,8 +522,8 @@ fn parse_blocks(root: &Compound) -> Result<Vec<BlockEntry>, String> {
             let state = field(compound, "state").and_then(as_int).unwrap_or(0);
             Ok(BlockEntry {
                 pos,
-                state: usize::try_from(state).unwrap_or(0),
-                nbt: field(compound, "nbt").cloned(),
+                state: u32::try_from(state).unwrap_or(0),
+                nbt: field(compound, "nbt").cloned().map(Box::new),
             })
         })
         .collect()
@@ -551,8 +560,8 @@ fn parse_jigsaws(
     for palette in palettes {
         let mut jigsaws = Vec::new();
         for block in blocks {
-            let state = palette
-                .get(block.state)
+            let state = block
+                .entry(palette)
                 .ok_or("block state index out of palette")?;
             if state.name != "minecraft:jigsaw" {
                 continue;
@@ -561,7 +570,7 @@ fn parse_jigsaws(
             // `JigsawBlockInfo.parse` requires the jigsaw block to have nbt.
             let nbt = block
                 .nbt
-                .as_ref()
+                .as_deref()
                 .and_then(as_compound)
                 .ok_or("jigsaw block has no nbt")?;
             let orientation = state.property("orientation").unwrap_or("north_up");
@@ -705,7 +714,7 @@ mod tests {
             jigsaw_blocks += template.palette_jigsaws.iter().map(Vec::len).sum::<usize>();
             for block in &template.blocks {
                 assert!(
-                    block.state < template.palettes[0].len(),
+                    block.entry(&template.palettes[0]).is_some(),
                     "{name}: state {} out of palette",
                     block.state
                 );

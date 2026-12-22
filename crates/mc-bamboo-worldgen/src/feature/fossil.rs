@@ -138,7 +138,7 @@ impl FossilFeature {
         self.fossil_structures
             .iter()
             .chain(self.overlay_structures.iter())
-            .all(|id| StructureTemplate::load_cached(id).is_ok())
+            .all(|id| StructureTemplate::load(id).is_ok())
     }
 
     fn chain(value: &Value) -> Option<Chain> {
@@ -192,11 +192,10 @@ impl FossilFeature {
         let rotation = ALL_ROTATIONS[random.next_int(4) as usize];
         // `random.nextInt(this.fossilStructures().size())`。
         let index = random.next_int(self.fossil_structures.len() as i32) as usize;
-        let Ok(fossil_base) = StructureTemplate::load_cached(&self.fossil_structures[index]) else {
+        let Ok(fossil_base) = StructureTemplate::load(&self.fossil_structures[index]) else {
             return false;
         };
-        let Ok(fossil_overlay) = StructureTemplate::load_cached(&self.overlay_structures[index])
-        else {
+        let Ok(fossil_overlay) = StructureTemplate::load(&self.overlay_structures[index]) else {
             return false;
         };
 
@@ -391,7 +390,7 @@ fn place_in_world(
     // also the order of `block_rot`'s `nextFloat` draws.
     for index in crate::structure::template_place::ordered_blocks(template, palette_index) {
         let block = &template.blocks[index];
-        let Some(entry) = palette.get(block.state) else {
+        let Some(entry) = block.entry(palette) else {
             continue;
         };
         let Some(mut state) = palette_state(entry) else {
@@ -690,8 +689,7 @@ mod tests {
                 rottable: None,
             }],
         };
-        let template =
-            StructureTemplate::load_cached("minecraft:fossil/spine_1").expect("template loads");
+        let template = StructureTemplate::load("minecraft:fossil/spine_1").expect("template loads");
         let input = solid_world();
         let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
         let random =

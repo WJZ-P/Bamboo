@@ -254,7 +254,7 @@ pub fn ordered_blocks(template: &StructureTemplate, palette: usize) -> Vec<usize
             with_nbt.push(index);
             continue;
         }
-        let Some(entry) = template.palettes[palette].get(block.state) else {
+        let Some(entry) = block.entry(&template.palettes[palette]) else {
             continue;
         };
         let Some(state) = state_of(entry) else {
@@ -354,13 +354,13 @@ pub fn place_in_world(
         {
             continue;
         }
-        let Some(entry) = template.palettes[palette].get(block.state) else {
+        let Some(entry) = block.entry(&template.palettes[palette]) else {
             continue;
         };
         let Some(state) = state_of(entry) else {
             continue;
         };
-        let mut nbt = block.nbt.clone();
+        let mut nbt = block.nbt.as_deref().cloned();
         let mut current = state;
         let mut keep = true;
         for processor in &settings.processors {
@@ -930,7 +930,7 @@ fn filter_blocks<'a>(
     let mut out = Vec::new();
     for index in ordered_blocks(template, palette) {
         let entry = &template.blocks[index];
-        let Some(palette_entry) = template.palettes[palette].get(entry.state) else {
+        let Some(palette_entry) = entry.entry(&template.palettes[palette]) else {
             continue;
         };
         if palette_entry.name != block {
@@ -947,7 +947,7 @@ fn filter_blocks<'a>(
         {
             continue;
         }
-        out.push((pos, entry.nbt.as_ref()));
+        out.push((pos, entry.nbt.as_deref()));
     }
     out
 }

@@ -341,7 +341,7 @@ pub fn place(
     // `placeInWorld` walks `Palette.blocks()` in `buildInfoList` order.
     for index in crate::structure::template_place::ordered_blocks(&template, palette_index) {
         let block = &template.blocks[index];
-        let Some(entry) = palette.get(block.state) else {
+        let Some(entry) = block.entry(palette) else {
             continue;
         };
         let Some(mut state) = palette_state(entry) else {

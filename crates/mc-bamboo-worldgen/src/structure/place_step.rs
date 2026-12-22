@@ -734,7 +734,7 @@ fn place_single_pool_element(
     let Some(location) = element.location() else {
         return Ok(());
     };
-    let template = StructureTemplate::load_cached(location)?;
+    let template = StructureTemplate::load(location)?;
     let configured = match element {
         jigsaw::PoolElement::Single { processors, .. } => match processors {
             // `processor_list` 注册表键带 `minecraft:` 前缀，解析器保留原名；
