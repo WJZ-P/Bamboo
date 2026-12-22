@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import styled, { css, useTheme } from "styled-components";
+import styled, { useTheme } from "styled-components";
 
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import { wordmark } from "../art/wordmark";
@@ -7,6 +7,7 @@ import { PixelChart } from "../components/console/charts";
 import { LogLineRow } from "../components/console/LogLineRow";
 import { TickHealth } from "../components/overview/TickHealth";
 import { WorldBackups } from "../components/overview/WorldBackups";
+import { PowerControls } from "../components/server/PowerControls";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
 import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
@@ -99,26 +100,10 @@ const Actions = styled.div`
   gap: var(--gap);
   margin-top: 16px;
   @media (max-width: 560px) {
-    flex-direction: column;
-    align-items: stretch;
+    flex-wrap: wrap;
     & > * { height: 52px; }
-    & > div { justify-content: space-between; }
+    & > div { flex: 1 0 100%; justify-content: space-between; }
   }
-`;
-
-const PowerButton = styled(Button)`
-  min-width: 248px;
-  ${({ $variant }) => $variant === "bamboo" && css`
-    background-image: none;
-    &:hover:not(:disabled) { background-color: #469d2b; }
-  `}
-`;
-
-const ActionLabel = styled.span`
-  display: flex;
-  align-items: center;
-  gap: var(--gap);
-  ${appear}
 `;
 
 const AddressChip = styled.div`
@@ -419,24 +404,13 @@ function RecentLogs() {
 }
 
 export function OverviewPage() {
-  const { snapshot, settings, phase, start, stop, forceStop } = useServer();
+  const { snapshot, settings, phase } = useServer();
   const { go } = useNav();
   const mark = useMemo(() => wordmark(), []);
-  const [canForce, setCanForce] = useState(false);
   const listener = snapshot?.address ?? (settings ? `${settings.host.trim()}:${settings.port}` : "");
   const address = isPanel ? listener : localAddress(listener);
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;
-
-  // 优雅停止要等世界存完盘；等了三秒还没完，才把按钮换成「强制停止」。
-  useEffect(() => {
-    setCanForce(false);
-    if (isPanel || phase !== "stopping") {
-      return;
-    }
-    const timer = window.setTimeout(() => setCanForce(true), 3000);
-    return () => window.clearTimeout(timer);
-  }, [phase]);
 
   const copyAddress = async () => {
     const copied = await copyText(address);
@@ -448,12 +422,6 @@ export function OverviewPage() {
   };
 
   const showStop = phase === "running" || phase === "stopping";
-  const label = {
-    starting: "正在启动…",
-    running: "停止服务器",
-    stopping: canForce ? "强制停止" : "正在存盘…",
-    stopped: "启动服务器",
-  }[phase];
   const auth = settings?.forwarding === "modern"
     ? "现代转发"
     : settings?.forwarding === "legacy"
@@ -482,19 +450,7 @@ export function OverviewPage() {
             : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
         </ConnectionHint>
         <Actions>
-          <PowerButton
-            type="button"
-            $variant={showStop ? "redstone" : "bamboo"}
-            disabled={showStop ? phase === "stopping" && !canForce : phase === "starting" || !settings}
-            $size="large"
-            title={canForce ? "不等世界存盘，直接结束" : undefined}
-            onClick={() => void (phase === "stopping" ? forceStop() : showStop ? stop() : start())}
-          >
-            <ActionLabel key={label}>
-              <Glyph name={showStop ? "stop" : "play"} scale={3} />
-              {label}
-            </ActionLabel>
-          </PowerButton>
+          <PowerControls />
           <AddressChip>
             <div style={{ minWidth: 0 }}>
               <AddressLabel>{isPanel ? "服务端监听地址" : snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>

@@ -39,6 +39,10 @@ interface ServerContextValue {
   retry: () => void;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  /** 运行期间保存过设置，要重启服务器才用得上。 */
+  outdated: boolean;
+  /** 优雅停止再启动。停服失败时不接着启动。 */
+  restart: () => Promise<void>;
   /** 优雅停止还没结束时再停一次：不等存盘，强制退出。 */
   forceStop: () => Promise<void>;
   /** 向服务器控制台发一行命令，成功返回 true；失败会弹提示。 */
@@ -72,6 +76,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [defaults, setDefaults] = useState<ServerSettings | null>(null);
   const [pending, setPending] = useState<"start" | "stop" | null>(null);
+  const [outdated, setOutdated] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => {
@@ -93,6 +98,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     if (before === null || before === value.running) {
       return;
     }
+    setOutdated(false);
     toastStore.push(
       value.running
         ? {
@@ -145,12 +151,11 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     };
   }, [accept, attempt]);
 
-  const start = useCallback(async () => {
+  const launch = useCallback(async () => {
     if (!settings) {
       return;
     }
     setPending("start");
-    toastStore.clearErrors();
     try {
       accept(await startServer(settings));
     } catch (reason) {
@@ -166,17 +171,32 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     }
   }, [settings, accept]);
 
-  const stop = useCallback(async () => {
+  const start = useCallback(() => {
+    toastStore.clearErrors();
+    return launch();
+  }, [launch]);
+
+  const halt = useCallback(async () => {
     setPending("stop");
     toastStore.clearErrors();
     try {
       accept(await stopServer());
+      return true;
     } catch (reason) {
       reportError("停止失败")(reason);
-    } finally {
-      setPending(null);
+      return false;
     }
   }, [accept]);
+
+  const stop = useCallback(async () => {
+    await halt();
+    setPending(null);
+  }, [halt]);
+
+  const restart = useCallback(async () => {
+    if (await halt()) await launch();
+    else setPending(null);
+  }, [halt, launch]);
 
   const forceStop = useCallback(async () => {
     try {
@@ -199,7 +219,13 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const updateSettings = useCallback(async (next: ServerSettings) => {
     if (!settings) throw new Error("请先读取服务器设置。");
     const result = await saveSettings(next, settings);
-    if (result.saved) setSettings(result.settings);
+    if (result.saved) {
+      setSettings(result.settings);
+      // 日志级别跟着整个应用走，重启服务器不会换。
+      const { logLevel: _, ...after } = result.settings;
+      const { logLevel: __, ...before } = settings;
+      if (runningRef.current && JSON.stringify(after) !== JSON.stringify(before)) setOutdated(true);
+    }
     return result;
   }, [settings]);
 
@@ -217,12 +243,14 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       retry,
       start,
       stop,
+      outdated,
+      restart,
       forceStop,
       runCommand,
       updateSettings,
       adoptSettings: setSettings,
     }),
-    [snapshot, settings, defaults, phase, loadError, retry, start, stop, forceStop, runCommand, updateSettings],
+    [snapshot, settings, defaults, phase, loadError, retry, start, stop, outdated, restart, forceStop, runCommand, updateSettings],
   );
 
   return <ServerContext.Provider value={value}>{children}</ServerContext.Provider>;

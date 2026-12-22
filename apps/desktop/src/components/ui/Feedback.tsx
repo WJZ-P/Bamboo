@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useId, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import styled, { keyframes } from "styled-components";
 
@@ -377,5 +377,45 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
       </Dialog>
     </Overlay>,
     document.body,
+  );
+}
+
+const Confirmation = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: var(--inset);
+  overflow-y: auto;
+
+  h2 { font-size: ${({ theme }) => theme.font.title}; }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--gap);
+  }
+`;
+
+/** 危险操作前多问一句。焦点先落在「取消」上，误按回车不会真的执行。 */
+export function ConfirmDialog({ title, confirm, cancel = "取消", onConfirm, onCancel, children }: {
+  title: string;
+  confirm: string;
+  cancel?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <Modal labelledBy={id} onClose={onCancel}>
+      <Confirmation>
+        <h2 id={id}>{title}</h2>
+        {children}
+        <footer>
+          <Button type="button" onClick={onCancel}>{cancel}</Button>
+          <Button type="button" $variant="redstone" onClick={onConfirm}>{confirm}</Button>
+        </footer>
+      </Confirmation>
+    </Modal>
   );
 }

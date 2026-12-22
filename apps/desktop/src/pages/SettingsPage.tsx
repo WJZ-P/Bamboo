@@ -19,6 +19,7 @@ import {
   TextInput,
   StateMessage,
 } from "../components/ui";
+import { useRestart } from "../components/server/PowerControls";
 import { copyText } from "../lib/format";
 import {
   describeDefault,
@@ -477,7 +478,8 @@ const stacked = (field: SettingField) =>
   (field.control === "text" && (field.wide === true || field.multiline === true));
 
 export function SettingsPage() {
-  const { settings, defaults, snapshot, updateSettings, adoptSettings } = useServer();
+  const { settings, defaults, snapshot, phase, outdated, updateSettings, adoptSettings } = useServer();
+  const restart = useRestart();
   const { draft, editing, setValue, setNumberText, replace, patch } = useSettingsDraft();
   const [incoming, setIncoming] = useState<ServerSettings | null>(null);
   const [checking, setChecking] = useState(false);
@@ -582,7 +584,8 @@ export function SettingsPage() {
         return;
       }
       replace(result.settings);
-      setMessage(`已保存 · ${dirtyKeys.has("logLevel") ? "重启应用后生效" : "下次启动服务器时生效"}`);
+      setMessage(`已保存 · ${
+        dirtyKeys.has("logLevel") ? "重启应用后生效" : running ? "重启服务器后生效" : "下次启动服务器时生效"}`);
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
     } finally {
@@ -800,6 +803,8 @@ export function SettingsPage() {
   } else if (message) {
     tone = "done";
     status = message;
+  } else if (outdated) {
+    status = "保存过的修改要重启服务器才生效";
   }
 
   return (
@@ -921,6 +926,12 @@ export function SettingsPage() {
               定位错误
             </Button>
           )}
+          {outdated && phase === "running" && !changed && errors.size === 0 && (
+            <Button type="button" $size="small" onClick={restart.request}>
+              <Glyph name="restart" />
+              重启服务器
+            </Button>
+          )}
         </SaveStatus>
         <Button type="button" disabled={saving || !changed} onClick={discard}>
           <Glyph name="undo" />
@@ -934,6 +945,7 @@ export function SettingsPage() {
           保存设置
         </Button>
       </SaveBar>
+      {restart.dialog}
       {incoming && (
         <ReviewChanges
           base={settings}
