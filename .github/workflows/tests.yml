@@ -25,7 +25,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
+      # 固定版本：新版 clippy 会加检查，不该让没改动的代码变红。升级时一起改。
+      # Pinned: newer clippy adds checks and must not turn unchanged code red.
+      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --no-self-update && rustup default 1.99.1
       - run: cargo fmt --all --check
       # 桌面端要系统的 WebView 库，由面板那条流程编译。
       # The desktop needs system WebView libraries; the panel workflow builds it.
@@ -38,12 +40,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 两条 --skip 的用例要读官方 jar，仓库里没有，只在本机完整验证里跑。
+          # The two skipped tests read the official jars, which are not in the repository.
           - { name: game, os: ubuntu-latest, args: "-p mc-bamboo-game" }
           - { name: game (loaded), os: ubuntu-latest, args: "-p mc-bamboo-game", loaded: "1" }
           - { name: blocks, os: ubuntu-latest, args: "-p mc-bamboo-blocks" }
           - { name: worldgen, os: ubuntu-latest, args: "-p mc-bamboo-worldgen -p mc-bamboo-world -p mc-bamboo-data" }
-          - { name: server, os: ubuntu-latest, args: "-p mc-bamboo-server -p mc-bamboo -p mc-bamboo-storage -p mc-bamboo-auth -p mc-bamboo-protocol" }
-          - { name: rest, os: ubuntu-latest, args: "--workspace --exclude mc-bamboo-desktop --exclude mc-bamboo-game --exclude mc-bamboo-blocks --exclude mc-bamboo-worldgen --exclude mc-bamboo-world --exclude mc-bamboo-data --exclude mc-bamboo-server --exclude mc-bamboo --exclude mc-bamboo-storage --exclude mc-bamboo-auth --exclude mc-bamboo-protocol" }
+          - { name: server, os: ubuntu-latest, args: "-p mc-bamboo-server -p mc-bamboo -p mc-bamboo-storage -p mc-bamboo-auth -p mc-bamboo-protocol -- --skip bamboo_urls_are_a_subset_of_the_official_ones" }
+          - { name: rest, os: ubuntu-latest, args: "--workspace --exclude mc-bamboo-desktop --exclude mc-bamboo-game --exclude mc-bamboo-blocks --exclude mc-bamboo-worldgen --exclude mc-bamboo-world --exclude mc-bamboo-data --exclude mc-bamboo-server --exclude mc-bamboo --exclude mc-bamboo-storage --exclude mc-bamboo-auth --exclude mc-bamboo-protocol -- --skip behavior_matrix_names_match_registered_scenes" }
           # 存档、备份和配置里有 Windows 专用的分支。
           # Storage, backups and configuration have Windows-only code.
           - { name: server (Windows), os: windows-latest, args: "-p mc-bamboo-server -p mc-bamboo-storage" }

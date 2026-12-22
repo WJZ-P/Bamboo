@@ -294,7 +294,8 @@ fn free_space(path: &Path) -> Option<u64> {
     {
         let text = path.to_string_lossy();
         let plain = Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).to_path_buf();
-        sysinfo::Disks::new_with_refreshed_list()
+        let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+        disks
             .iter()
             .filter(|disk| plain.starts_with(disk.mount_point()))
             .max_by_key(|disk| disk.mount_point().as_os_str().len())

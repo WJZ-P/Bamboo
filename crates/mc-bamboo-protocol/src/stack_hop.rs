@@ -212,7 +212,9 @@ mod tests {
     fn the_remaining_stack_is_measured() {
         let remaining = on_thread(4 * 1024 * 1024, remaining_stack);
         assert!(remaining > RED_ZONE, "{remaining}");
-        assert!(remaining < 5 * 1024 * 1024, "{remaining}");
+        // glibc 可能把退出线程留下的更大的栈（换栈用的那种）给新线程用。
+        // glibc may hand the new thread a larger cached stack left by a hop thread.
+        assert!(remaining < HOP_STACK.max(5 * 1024 * 1024), "{remaining}");
     }
 
     /// 查得到栈底的平台：浅层调用不换线程。
