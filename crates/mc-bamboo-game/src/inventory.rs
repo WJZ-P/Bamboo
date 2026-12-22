@@ -42,11 +42,92 @@ const PLAYER_CONTAINER: i32 = 0;
 /// `state_id` 回绕的掩码。
 const STATE_ID_MASK: i32 = 32767;
 
+/// 46 格物品，按可变引用借过就记下来。每刻只有借过的玩家才要逐格看变了没有
+/// （[`crate::inventory_triggers`]），改物品栏的地方有几百处，不用各自去报。
+///
+/// The 46 stacks, remembering that they were borrowed mutably. Only players whose slots were
+/// borrowed need comparing slot by slot each tick ([`crate::inventory_triggers`]); the hundreds
+/// of places that change an inventory need not report it.
+#[derive(Debug)]
+pub(crate) struct Slots {
+    stacks: Vec<ItemStack>,
+    touched: bool,
+    #[cfg(test)]
+    pub(crate) borrows: usize,
+}
+
+impl Slots {
+    /// 上次问过以后有没有按可变引用借过。
+    ///
+    /// Whether they were borrowed mutably since the last call.
+    #[inline]
+    pub(crate) fn take_touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
+    }
+}
+
+impl From<Vec<ItemStack>> for Slots {
+    fn from(stacks: Vec<ItemStack>) -> Self {
+        Self {
+            stacks,
+            touched: true,
+            #[cfg(test)]
+            borrows: 0,
+        }
+    }
+}
+
+/// 抄出来的一份随时可能换回玩家身上，当作动过。
+///
+/// A copy may be put back on the player at any time, so it counts as touched.
+impl Clone for Slots {
+    fn clone(&self) -> Self {
+        self.stacks.clone().into()
+    }
+}
+
+impl std::ops::Deref for Slots {
+    type Target = Vec<ItemStack>;
+
+    #[inline]
+    fn deref(&self) -> &Vec<ItemStack> {
+        &self.stacks
+    }
+}
+
+impl std::ops::DerefMut for Slots {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Vec<ItemStack> {
+        self.touched = true;
+        #[cfg(test)]
+        {
+            self.borrows += 1;
+        }
+        &mut self.stacks
+    }
+}
+
+impl<'a> IntoIterator for &'a Slots {
+    type Item = &'a ItemStack;
+    type IntoIter = std::slice::Iter<'a, ItemStack>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.stacks.iter()
+    }
+}
+
+#[cfg(test)]
+impl PartialEq for Slots {
+    fn eq(&self, other: &Self) -> bool {
+        self.stacks == other.stacks
+    }
+}
+
 /// 一名玩家的物品栏。`blocks-inventory.md` 8.3。
 #[derive(Debug, Clone)]
 pub(crate) struct Inventory {
     /// 下标是菜单槽位，`blocks-inventory.md` 8.1。
-    pub(crate) slots: Vec<ItemStack>,
+    pub(crate) slots: Slots,
     /// 无菜单格的两件装备。Equipment outside the player menu.
     pub(crate) body: ItemStack,
     pub(crate) saddle: ItemStack,
@@ -59,7 +140,7 @@ pub(crate) struct Inventory {
 impl Default for Inventory {
     fn default() -> Self {
         Self {
-            slots: vec![ItemStack::empty(); MENU_SLOTS],
+            slots: vec![ItemStack::empty(); MENU_SLOTS].into(),
             body: ItemStack::empty(),
             saddle: ItemStack::empty(),
             selected: 0,
@@ -717,8 +798,6 @@ pub(crate) fn give_or_drop(region: &mut Region, id: PlayerId, stack: ItemStack) 
     if !leftover.is_empty() {
         crate::drops::spawn_throw(region, id, leftover);
     }
-    // 官方 `Inventory` 变化时触发 `inventory_changed`（items 判据）。
-    crate::advancement_triggers::inventory_changed(region, id);
 }
 
 /// 炼药锅记下的物品交换。创造模式就是官方的 `hasInfiniteMaterials`。
@@ -815,7 +894,7 @@ pub fn receive_like_player(
         return incoming;
     }
     let mut inventory = Inventory {
-        slots: slots.to_vec(),
+        slots: slots.to_vec().into(),
         body: ItemStack::empty(),
         saddle: ItemStack::empty(),
         selected,

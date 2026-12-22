@@ -7060,6 +7060,8 @@ pub(crate) use island_split_tests::with_stack;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;
 #[cfg(test)]
+mod inventory_trigger_tests;
+#[cfg(test)]
 mod join_inventory_tests;
 #[cfg(test)]
 #[path = "world/tests/legacy_palette.rs"]

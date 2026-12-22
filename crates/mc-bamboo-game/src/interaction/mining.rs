@@ -807,6 +807,7 @@ mod tests {
     fn settled() -> (Harness, Client) {
         let mut server = Harness::new(8);
         let client = server.join_and_settle("Kitten");
+        server.finish_inventory_criteria(&client);
         client.take_frames();
         (server, client)
     }

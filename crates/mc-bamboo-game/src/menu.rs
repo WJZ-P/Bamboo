@@ -2223,9 +2223,14 @@ pub(crate) fn on_click_with_maps(
         .is_some_and(|menu| menu.merchant.is_some())
     {
         let _ = crate::merchant::on_click(region, id, packet);
-        return;
+    } else {
+        on_click_default_with_maps(region, maps, id, packet);
     }
-    on_click_default_with_maps(region, maps, id, packet);
+    // 官方 `handleContainerClick` 最后当场广播：卡顿时一刻里挤进来好几次点击，放进又拿走的
+    // 也算见过。
+    // Vanilla `handleContainerClick` ends by broadcasting at once: when a lagging tick takes
+    // several clicks, an item put in and taken out again still counts as seen.
+    crate::inventory_triggers::broadcast(region, id);
 }
 
 #[cold]

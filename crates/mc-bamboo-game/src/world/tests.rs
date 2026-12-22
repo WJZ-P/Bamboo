@@ -553,6 +553,32 @@ impl Harness {
         client
     }
 
+    /// 看物品栏的判据全当已经完成，拿到东西不再解锁配方。逐包比的测试用。
+    ///
+    /// Count every criterion about the inventory as done, so that getting an item unlocks no
+    /// recipe. For tests that compare packet by packet.
+    pub(crate) fn finish_inventory_criteria(&mut self, client: &Client) {
+        use mc_bamboo_advancements::{AdvancementTree, progress_file::AdvancementProgress};
+        let now = chrono::Local::now();
+        let player = self
+            .player_region(client)
+            .players
+            .get_mut(&client.id)
+            .expect("the player");
+        for (index, node) in AdvancementTree::global().nodes.iter().enumerate() {
+            for (name, criterion) in &node.advancement.criteria {
+                if criterion.trigger == "minecraft:inventory_changed" {
+                    player
+                        .advancements
+                        .progress
+                        .entry(index)
+                        .or_insert_with(|| AdvancementProgress::start(&node.advancement))
+                        .grant(name, now);
+                }
+            }
+        }
+    }
+
     /// 测试专用：只读票表。
     pub(crate) fn tickets(&self) -> &mc_bamboo_world::ticket::TicketTable {
         self.world.tickets()

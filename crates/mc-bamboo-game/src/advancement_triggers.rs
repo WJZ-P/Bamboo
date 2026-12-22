@@ -93,6 +93,10 @@ pub(crate) struct TriggerTracking {
     ///
     /// `currentExplosionImpactPos` / `currentExplosionCause` (only the entity type name).
     pub(crate) explosion: Option<(mc_bamboo_core::Vec3, Option<&'static str>)>,
+    /// 物品栏上次触发 `inventory_changed` 时的样子。
+    ///
+    /// The inventory as of the last `inventory_changed`.
+    pub(crate) inventory: crate::inventory_triggers::SeenInventory,
 }
 
 /// 这名玩家还有没有在听这个触发器（每刻触发的事件先看一眼，省得拼事件原文）。
@@ -616,44 +620,6 @@ pub(crate) fn drain(region: &mut Region) {
     }
 }
 
-/// 官方 `InventoryChangedTrigger`：条件里的 `items` 是一组物品谓词，玩家物品栏里
-/// 每堆都要能匹配其中一条。Bamboo 的物品堆没有战利品上下文，组件匹配按注册表 ID。
-fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
-    let Some(items) = conditions.get("items").and_then(Value::as_array) else {
-        return true;
-    };
-    for value in items {
-        let ids = match value.get("items") {
-            Some(Value::String(name)) => vec![name.as_str()],
-            Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
-        };
-        // 标签用 `#minecraft:...`，单个物品用完整名字。
-        let matches = |stack: &ItemStack| -> bool {
-            for name in &ids {
-                if let Some(tag) = name.strip_prefix('#')
-                    && let Some(ids) = mc_bamboo_data::item_tag(tag)
-                {
-                    if ids.contains(&stack.item) {
-                        return true;
-                    }
-                } else if mc_bamboo_data::item_id_by_name(name) == Some(stack.item) {
-                    return true;
-                }
-            }
-            false
-        };
-        if stacks
-            .iter()
-            .any(|stack| !stack.is_empty() && matches(stack))
-        {
-            continue;
-        }
-        return false;
-    }
-    true
-}
-
 /// 按触发器名字给一名玩家送出一次事件。`payload` 是事件原文，判定用它。
 ///
 /// 判据里的 `player` 谓词在真实世界上求值（[`player_condition_holds`]），其余条件照
@@ -744,6 +710,52 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
             .map(|(index, criterion, _)| (index, criterion))
             .collect()
     };
+    award_each(region, id, tree, matched);
+}
+
+/// 触发器自己的条件已经满足的判据，再判 `player` 谓词，过了的授予。
+///
+/// Of criteria whose own trigger conditions hold, grant those whose `player` predicate holds too.
+pub(crate) fn award_matched(
+    region: &mut Region,
+    id: PlayerId,
+    source: &crate::datapack::advancements::AdvancementSource,
+    matched: Vec<crate::advancements::Listener>,
+) {
+    let tree = source.tree();
+    let mut view = None;
+    let matched = matched
+        .into_iter()
+        .filter_map(|listener| {
+            let (criterion, definition) = listener.criterion(tree);
+            let index = listener.advancement();
+            if definition.conditions.get("player").is_some() {
+                let cached = source.conditions().get(index, criterion);
+                // 少有判据带 `player` 谓词，要视线的更少；要的那条自己建一份带视线的。
+                // Few criteria carry a `player` predicate and fewer need the gaze; one that does
+                // builds its own view with it.
+                let looking_at = cached.is_some_and(|cached| cached.looking_at);
+                if view.is_none() || looking_at {
+                    view = crate::command::predicate_view::advancement_player_view(
+                        region, id, looking_at,
+                    );
+                }
+                if !player_condition_holds(region, id, &mut view, cached) {
+                    return None;
+                }
+            }
+            Some((index, criterion.as_str()))
+        })
+        .collect();
+    award_each(region, id, tree, matched);
+}
+
+fn award_each(
+    region: &mut Region,
+    id: PlayerId,
+    tree: &AdvancementTree,
+    matched: Vec<(usize, &str)>,
+) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -808,11 +820,15 @@ pub(crate) struct PlayerConditions {
     /// and comparing all of their conditions per recipe learnt is slow; a new player learns
     /// one in the very tick of joining.
     unlocked: std::collections::HashMap<String, Vec<crate::advancements::Listener>>,
+    inventory: crate::inventory_triggers::InventoryCriteria,
 }
 
 impl PlayerConditions {
     pub(crate) fn compile(tree: &AdvancementTree) -> Self {
-        let mut map = Self::default();
+        let mut map = Self {
+            inventory: crate::inventory_triggers::InventoryCriteria::compile(tree),
+            ..Self::default()
+        };
         for (index, node) in tree.nodes.iter().enumerate() {
             for (position, (name, value)) in node.advancement.criteria.iter().enumerate() {
                 if value.trigger == RECIPE_UNLOCKED {
@@ -858,7 +874,17 @@ impl PlayerConditions {
 
     pub(crate) fn core() -> &'static Self {
         static CORE: std::sync::OnceLock<PlayerConditions> = std::sync::OnceLock::new();
-        CORE.get_or_init(|| Self::compile(AdvancementTree::global()))
+        CORE.get_or_init(|| {
+            // 内置进度里的标签照内置的展开，不看第一个用到它的线程正绑着哪个世界。
+            // Tags in the built-in advancements expand to the built-in ones, whichever world the
+            // first thread to get here has bound.
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            Self::compile(AdvancementTree::global())
+        })
+    }
+
+    pub(crate) fn inventory(&self) -> &crate::inventory_triggers::InventoryCriteria {
+        &self.inventory
     }
 
     /// 这个事件要看哪些判据：`None` 是要看全部，`Some` 之外的一定不匹配。
@@ -1051,7 +1077,12 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
             known_conditions(&["recipes", "ingredients"])
                 && recipe_crafted_matches(fields, payload, event_key)
         }
-        "minecraft:inventory_changed" => oracle_inventory_changed(conditions, payload),
+        // 游戏里不走这里，见 [`crate::inventory_triggers`]。
+        // Not used in game, see [`crate::inventory_triggers`].
+        #[cfg(any(test, feature = "oracle-samples"))]
+        crate::inventory_triggers::INVENTORY_CHANGED => {
+            crate::inventory_triggers::matches_event(conditions, payload)
+        }
         "minecraft:location" => location_matches(conditions, payload),
         // `PlayerKilledEntityTrigger`：被杀实体的实体谓词，加上 `killing_blow` 的
         // `DamageSourcePredicate`（标签、直接实体、造成者、`is_direct`）。
@@ -1562,27 +1593,6 @@ fn matches_item_field(conditions: &Value, payload: &Value) -> bool {
         }
     }
     true
-}
-
-/// 对拍的事件输入只有一件物品，照官方 `InventoryChangeTrigger.matches` 的
-/// 单谓词快速路径判定：每条 `ItemPredicate` 都要命中这一堆。
-fn oracle_inventory_changed(conditions: &Value, payload: &Value) -> bool {
-    if fields_contain(conditions, "slots") {
-        return false;
-    }
-    let Some(event_item) = payload.get("items").and_then(|items| items.get(0)) else {
-        return false;
-    };
-    let Some(predicates) = conditions.get("items").and_then(Value::as_array) else {
-        return true;
-    };
-    predicates
-        .iter()
-        .all(|predicate| item_predicate_matches(predicate, Some(event_item)))
-}
-
-fn fields_contain(value: &Value, key: &str) -> bool {
-    value.as_object().is_some_and(|map| map.contains_key(key))
 }
 
 /// `MinMaxBounds.Doubles` 的 `{"min": ...}` / `{"max": ...}`。
@@ -2566,60 +2576,6 @@ pub(crate) fn track_lava_vehicle(region: &mut Region, id: PlayerId) {
     }
 }
 
-/// 玩家物品栏变化后调用，照官方 `InventoryChangedTrigger.trigger`。
-pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
-    crate::advancements::catch_up(region, id);
-    let Some(player) = region.players.get(&id) else {
-        return;
-    };
-    let stacks = player.inventory.slots.clone();
-    let source = region.global.data.advancements.clone();
-    let tree = source.tree();
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
-    let listeners = player
-        .advancements
-        .listeners
-        .by_trigger
-        .get("minecraft:inventory_changed")
-        .cloned()
-        .unwrap_or_default();
-    let mut completed = Vec::new();
-    for listener in listeners {
-        let index = listener.advancement();
-        let (criterion, definition) = listener.criterion(tree);
-        if item_predicates_match(&definition.conditions, &stacks) {
-            let was_done = player
-                .advancements
-                .progress
-                .get(&index)
-                .is_some_and(|p| p.is_done());
-            crate::advancements::award_criterion(
-                &region.extended_hooks,
-                &mut region.plugins,
-                region.global.time.0,
-                player,
-                tree,
-                index,
-                criterion,
-            );
-            if !was_done
-                && player
-                    .advancements
-                    .progress
-                    .get(&index)
-                    .is_some_and(|p| p.is_done())
-            {
-                completed.push(index);
-            }
-        }
-    }
-    for index in completed {
-        crate::advancement_rewards::grant(region, id, index);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2722,21 +2678,6 @@ mod tests {
             &event(14, 31.0),
             &conditions
         ));
-    }
-
-    #[test]
-    fn item_predicate_matches_a_tag_or_an_item() {
-        let conditions = serde_json::json!({"items": [{"items": "#minecraft:oak_logs"}]});
-        let mut stack = ItemStack::new(
-            mc_bamboo_data::items::ITEMS
-                .iter()
-                .position(|item| item.name == "minecraft:oak_log")
-                .unwrap() as i32,
-            1,
-        );
-        assert!(item_predicates_match(&conditions, &[stack.clone()]));
-        stack.item = mc_bamboo_data::items::STONE;
-        assert!(!item_predicates_match(&conditions, &[stack]));
     }
 
     /// `recipe_crafted`：配方 ID 要相同，`ingredients` 每条谓词各吃掉一件不同的物品。

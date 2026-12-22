@@ -1647,7 +1647,6 @@ pub(crate) fn use_empty_map(
             player.inventory.slots[slot] = filled;
             crate::player_weapon::sync_slots(region, id, [slot]);
         }
-        crate::advancement_triggers::inventory_changed(region, id);
     } else {
         // 先同步手里因消耗减少的槽位（生存多于 1 张时）。
         if !creative

@@ -202,8 +202,9 @@ fn status_path_allocations() {
         .unwrap();
     r.players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::new(items::CRAFTING_TABLE, 1);
     let (_, grants) = allocations(|| {
-        for _ in 0..N {
-            crate::advancement_triggers::inventory_changed(r, id);
+        for count in 0..N as i32 {
+            r.players.get_mut(&id).unwrap().inventory.slots[36].count = 1 + count % 2;
+            crate::inventory_triggers::broadcast(r, id);
             assert!(r.players.get_mut(&id).unwrap().advancements.revoke(
                 r.global.data.advancements.tree(),
                 index,

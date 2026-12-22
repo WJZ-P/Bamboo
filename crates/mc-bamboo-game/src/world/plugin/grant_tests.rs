@@ -63,9 +63,10 @@ fn criterion_veto_keeps_listener_and_completion_only_notifies_on_transition() {
     let p = h.region().players.get_mut(&id).unwrap();
     p.permission_level = 2;
     p.inventory.slots[36] = ItemStack::new(mc_bamboo_data::items::CRAFTING_TABLE, 1);
-    crate::advancement_triggers::inventory_changed(h.region(), id);
+    crate::inventory_triggers::broadcast(h.region(), id);
     assert!(!done(&h));
-    crate::advancement_triggers::inventory_changed(h.region(), id);
+    h.region().players.get_mut(&id).unwrap().inventory.slots[36].count = 2;
+    crate::inventory_triggers::broadcast(h.region(), id);
     assert!(done(&h));
     h.region().players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::empty();
     for action in ["grant", "revoke", "grant", "grant"] {

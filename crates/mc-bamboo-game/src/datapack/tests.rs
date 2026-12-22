@@ -2239,7 +2239,7 @@ fn a_player_that_missed_a_reload_moves_to_the_current_advancements() {
             "minecraft:recipe_crafted",
             &serde_json::json!({"recipe_id": "minecraft:stick", "ingredients": []}),
         );
-        crate::advancement_triggers::inventory_changed(region, id);
+        crate::inventory_triggers::broadcast(region, id);
         region.players.get_mut(&id).unwrap().entity_ticks = 20;
         crate::advancements::tick(region);
         crate::advancements::encode_save(&region.players[&id])

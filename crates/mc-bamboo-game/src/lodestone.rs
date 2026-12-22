@@ -79,7 +79,6 @@ pub(crate) fn bind(
         if in_place {
             player.inventory.slots[slot] = bound;
             inventory::send_slot(player, &mut region.links, slot);
-            crate::advancement_triggers::inventory_changed(region, id);
             return true;
         }
         if !creative {
@@ -216,44 +215,45 @@ impl View<'_> {
         self.facts.get(&pos).copied().flatten()
     }
 
-    fn tick_stack(&self, stack: &mut ItemStack, requested: &mut BTreeSet<BlockPos>) -> bool {
+    /// 指着的磁石没了时换上的组件字节；没变是 `None`。
+    ///
+    /// The component bytes to put in when the lodestone pointed at is gone; `None` when nothing
+    /// changes.
+    fn tick_stack(&self, stack: &ItemStack, requested: &mut BTreeSet<BlockPos>) -> Option<Vec<u8>> {
         if stack.item != items::COMPASS || stack.is_empty() {
-            return false;
+            return None;
         }
-        let Some((_, bytes)) = stack
+        let (_, bytes) = stack
             .added
-            .iter_mut()
-            .find(|(kind, _)| *kind == LODESTONE_TRACKER)
-        else {
-            return false;
-        };
+            .iter()
+            .find(|(kind, _)| *kind == LODESTONE_TRACKER)?;
         let mut cursor = mc_bamboo_protocol::components::cursor::Cursor::new(bytes);
         let Ok(ComponentValue::LodestoneTracker {
             target: Some(target),
             tracked: true,
         }) = ComponentValue::read(&mut cursor, LODESTONE_TRACKER)
         else {
-            return false;
+            return None;
         };
         if DimId::from_key(&target.dimension) != Some(self.dim) {
-            return false;
+            return None;
         }
         match self.exists(target.pos) {
             Some(false) => {
-                bytes.clear();
+                let mut lost = Vec::new();
                 ComponentValue::LodestoneTracker {
                     target: None,
                     tracked: true,
                 }
-                .write(bytes);
-                true
+                .write(&mut lost);
+                Some(lost)
             }
-            Some(true) => false,
+            Some(true) => None,
             None => {
                 if !self.facts.contains_key(&target.pos) {
                     requested.insert(target.pos);
                 }
-                false
+                None
             }
         }
     }
@@ -274,9 +274,18 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
     };
     for player in region.players.values_mut() {
         for slot in inventory::ARMOR_START..player.inventory.slots.len() {
-            if view.tick_stack(&mut player.inventory.slots[slot], &mut changes.requested) {
-                inventory::send_slot(player, &mut region.links, slot);
+            let Some(lost) = view.tick_stack(&player.inventory.slots[slot], &mut changes.requested)
+            else {
+                continue;
+            };
+            if let Some((_, bytes)) = player.inventory.slots[slot]
+                .added
+                .iter_mut()
+                .find(|(kind, _)| *kind == LODESTONE_TRACKER)
+            {
+                *bytes = lost;
             }
+            inventory::send_slot(player, &mut region.links, slot);
         }
     }
     if !changes.changed.is_empty() || !changes.requested.is_empty() {

@@ -199,6 +199,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
         levitation: levitating.then(|| (0, player.position())),
         starting_to_fall: None,
         explosion: player.trigger_tracking.explosion,
+        inventory: Default::default(),
     };
     player.environment = crate::player_environment::Environment::default();
     player.arrows = Default::default();

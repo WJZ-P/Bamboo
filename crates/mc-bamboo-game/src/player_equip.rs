@@ -184,7 +184,6 @@ pub(crate) fn try_swap(region: &mut Region, id: PlayerId, hand: Hand) -> Option<
         }
     }
 
-    crate::advancement_triggers::inventory_changed(region, id);
     Some(InteractionResult::Success)
 }
 

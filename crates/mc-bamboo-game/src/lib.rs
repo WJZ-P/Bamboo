@@ -95,6 +95,7 @@ mod hosts;
 mod inbound;
 mod interaction;
 mod inventory;
+mod inventory_triggers;
 mod island;
 mod island_beacon;
 mod island_partition;

@@ -112,6 +112,17 @@ public final class AdvancementTriggerOracle {
         "minecraft:any_block_use|{\"block\":\"minecraft:lever\",\"item\":\"minecraft:bread\"}",
         "minecraft:inventory_changed|{\"items\":[\"minecraft:oak_log\"]}",
         "minecraft:inventory_changed|{\"items\":[\"minecraft:stone\"]}",
+        // 物品栏里有几堆、其中第 `changed` 堆刚变：几条谓词看整个物品栏，一条只看变的那堆，
+        // 格子数按官方 `trigger` 的数法。
+        // Several stacks of which the one at `changed` just changed: several predicates look at
+        // the whole inventory, a single one only at the changed stack, and slots are counted as
+        // vanilla's `trigger` does.
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:ochre_froglight\",\"count\":1},{\"id\":\"minecraft:pearlescent_froglight\",\"count\":1},{\"id\":\"minecraft:verdant_froglight\",\"count\":64}],\"changed\":2}",
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:ochre_froglight\",\"count\":1},{\"id\":\"minecraft:pearlescent_froglight\",\"count\":1},{\"id\":\"minecraft:dirt\",\"count\":1}],\"changed\":0}",
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:netherite_helmet\",\"count\":1},{\"id\":\"minecraft:netherite_chestplate\",\"count\":1},{\"id\":\"minecraft:netherite_leggings\",\"count\":1},{\"id\":\"minecraft:netherite_boots\",\"count\":1}],\"changed\":3}",
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:cobblestone\",\"count\":64},{\"id\":\"minecraft:oak_log\",\"count\":3}],\"changed\":1}",
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:oak_log\",\"count\":64},{\"id\":\"minecraft:cobblestone\",\"count\":64},{\"id\":\"minecraft:ender_pearl\",\"count\":16},{\"id\":\"minecraft:iron_sword\",\"count\":1}],\"changed\":3}",
+        "minecraft:inventory_changed|{\"items\":[{\"id\":\"minecraft:dirt\",\"count\":2},{\"id\":\"minecraft:sand\",\"count\":2},{\"id\":\"minecraft:gravel\",\"count\":2},{\"id\":\"minecraft:stick\",\"count\":2},{\"id\":\"minecraft:torch\",\"count\":2},{\"id\":\"minecraft:wheat\",\"count\":2},{\"id\":\"minecraft:bread\",\"count\":2},{\"id\":\"minecraft:coal\",\"count\":2},{\"id\":\"minecraft:string\",\"count\":2},{\"id\":\"minecraft:bone\",\"count\":2}],\"changed\":9}",
         // 新接入的触发器：每种 2~3 组事件，覆盖命中 / 不命中以及有条件的判据。
         "minecraft:default_block_use|{\"block\":\"minecraft:crafting_table\"}",
         "minecraft:default_block_use|{\"block\":\"minecraft:water\"}",
@@ -358,6 +369,12 @@ public final class AdvancementTriggerOracle {
         "minecraft:nether_travel|{\"distance\":{\"absolute\":{\"max\":6000.0}}}",
         "minecraft:nether_travel|{\"distance\":{\"x\":{\"min\":5000.0}}}",
         "minecraft:recipe_unlocked|{\"recipes\":[\"minecraft:stone_bricks\",\"minecraft:torch\"]}",
+        "minecraft:inventory_changed|{}",
+        "minecraft:inventory_changed|{\"slots\":{\"full\":{\"min\":3},\"empty\":{\"max\":39}}}",
+        "minecraft:inventory_changed|{\"slots\":{\"occupied\":10},\"items\":[{\"items\":\"minecraft:bone\"}]}",
+        "minecraft:inventory_changed|{\"items\":[{\"items\":\"#minecraft:logs\",\"count\":{\"min\":2,\"max\":10}}]}",
+        "minecraft:inventory_changed|{\"items\":[{\"items\":\"#minecraft:logs\"},{\"items\":\"minecraft:cobblestone\",\"count\":64}]}",
+        "minecraft:inventory_changed|{\"items\":[{\"count\":64}]}",
     };
 
     /** 事件里用到的实体类型名字 → 官方假世界里的空实体。 */
@@ -927,25 +944,49 @@ public final class AdvancementTriggerOracle {
         return true;
     }
 
-    /** 官方 `InventoryChangeTrigger$TriggerInstance.matches` 的完整签名：
-     *  物品栏里只有事件给出的那一堆，其余是空格。 */
+    /** 官方 `InventoryChangeTrigger$TriggerInstance.matches`：物品栏里是事件给出的几堆，其余是空格；
+     *  满、空、有东西的格子数照 `InventoryChangeTrigger.trigger` 数。
+     *
+     *  The official `InventoryChangeTrigger$TriggerInstance.matches` with the event's stacks in the
+     *  inventory and the rest empty; full, empty and occupied slots are counted as
+     *  `InventoryChangeTrigger.trigger` does. */
     private static boolean inventoryChanged(Object instance, JsonObject event) throws Exception {
-        String wanted = event.getAsJsonArray("items").get(0).getAsString();
-        // 用 Unsafe 造一个只有事件里那一堆的物品栏：`matches` 的第二、三、四个
-        // 参数是 occupied / full / empty 槽数，其它字段都是物品谓词谓词要用的。
         var inventory = (net.minecraft.world.entity.player.Inventory)
                 UNSAFE.allocateInstance(net.minecraft.world.entity.player.Inventory.class);
         set(net.minecraft.world.entity.player.Inventory.class, inventory, "player", PLAYER);
         set(net.minecraft.world.entity.player.Inventory.class, inventory, "equipment",
                 new net.minecraft.world.entity.EntityEquipment());
-        var slots = net.minecraft.core.NonNullList.withSize(41, ItemStack.EMPTY);
+        var slots = net.minecraft.core.NonNullList.withSize(
+                net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE, ItemStack.EMPTY);
         set(net.minecraft.world.entity.player.Inventory.class, inventory, "items", slots);
-        inventory.setItem(0, new ItemStack(item(wanted)));
+        int at = 0;
+        for (JsonElement stack : event.getAsJsonArray("items")) {
+            inventory.setItem(at++, stack.isJsonObject()
+                    ? new ItemStack(item(stack.getAsJsonObject().get("id").getAsString()),
+                            stack.getAsJsonObject().get("count").getAsInt())
+                    : stack(stack.getAsString()));
+        }
+        int full = 0;
+        int empty = 0;
+        int occupied = 0;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.isEmpty()) {
+                empty++;
+                continue;
+            }
+            occupied++;
+            if (stack.getCount() >= stack.getMaxStackSize()) {
+                full++;
+            }
+        }
+        int changed = event.has("changed") ? event.get("changed").getAsInt() : 0;
         Method matches = instance.getClass().getMethod("matches",
                 net.minecraft.world.entity.player.Inventory.class, ItemStack.class,
                 int.class, int.class, int.class);
         matches.setAccessible(true);
-        return (boolean) matches.invoke(instance, inventory, stack(wanted), 40, 0, 1);
+        return (boolean) matches.invoke(
+                instance, inventory, inventory.getItem(changed), full, empty, occupied);
     }
 
     /** `LocationTrigger$TriggerInstance`：条件里的 `biomes` 是 HolderSet。 */

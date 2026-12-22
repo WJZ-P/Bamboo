@@ -46,6 +46,7 @@ const TOP_CENTER: (f32, f32, f32) = (0.5, 1.0, 0.5);
 pub(super) fn settled() -> (Harness, Client) {
     let mut server = Harness::new(8);
     let client = server.join_and_settle("Kitten");
+    server.finish_inventory_criteria(&client);
     client.take_frames();
     (server, client)
 }
@@ -55,6 +56,8 @@ fn two_players() -> (Harness, Client, Client) {
     let mut server = Harness::new(8);
     let first = server.join_and_settle("Alice");
     let second = server.join_and_settle("Bob");
+    server.finish_inventory_criteria(&first);
+    server.finish_inventory_criteria(&second);
     first.take_frames();
     second.take_frames();
     (server, first, second)
@@ -1286,6 +1289,7 @@ fn clicks_before_the_teleport_is_confirmed_change_nothing() {
     // 分离驱动下区块晚一刻交付（岛的实施计划第 6 节第 6 步）。
     // Under the detached drive chunks arrive one tick late (island plan step 6).
     server.deliver_posted();
+    server.finish_inventory_criteria(&client);
     client.take_frames();
     hold(&server, &client, items::STONE);
 

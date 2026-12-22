@@ -286,6 +286,18 @@ impl PlayerAdvancements {
             .or_insert_with(|| AdvancementProgress::start(&tree.nodes[index].advancement))
     }
 
+    /// 这条判据还在不在听：它和它的进度都没完成，和 [`Self::listeners`] 里有没有它是一回事。
+    ///
+    /// Whether this criterion is still listened to: neither it nor its advancement is done, the
+    /// same as being in [`Self::listeners`].
+    pub(crate) fn listens_to(&self, tree: &AdvancementTree, listener: Listener) -> bool {
+        self.progress
+            .get(&listener.advancement())
+            .is_none_or(|progress| {
+                !progress.is_done() && !progress.is_criterion_done(&listener.criterion(tree).0)
+            })
+    }
+
     /// 官方 `award`。返回是否发生变化；完成时由调用方发奖励和公告。
     pub(crate) fn award(&mut self, tree: &AdvancementTree, index: usize, criterion: &str) -> bool {
         let was_done = self.get_or_start(tree, index).is_done();
@@ -625,6 +637,9 @@ pub(crate) fn tick(region: &mut Region) {
         for index in automatic {
             crate::advancement_rewards::grant(region, id, index);
         }
+        // 官方 `ServerPlayer.tick` 开头的 `containerMenu.broadcastChanges()`。
+        // `containerMenu.broadcastChanges()` at the start of vanilla `ServerPlayer.tick`.
+        crate::inventory_triggers::broadcast(region, id);
         // 官方 `ServerPlayer.tick`：TICK、LEVITATION、`trackStartFallingPosition`、
         // `trackEnteredOrExitedLavaOnVehicle`，按这个顺序。
         // Vanilla `ServerPlayer.tick`: TICK, LEVITATION, `trackStartFallingPosition`,
@@ -668,7 +683,9 @@ pub fn warm_up_in_background() {
             // The embedded tree is shared by every world of the process and parsed against
             // the built-in tags.
             let _bound = mc_bamboo_data::world_data::bind_built_in();
-            crate::datapack::advancements::AdvancementSource::default().listeners();
+            let source = crate::datapack::advancements::AdvancementSource::default();
+            source.listeners();
+            source.conditions();
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start the advancement warm-up thread");

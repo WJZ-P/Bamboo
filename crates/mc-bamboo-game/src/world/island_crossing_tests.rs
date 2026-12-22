@@ -228,9 +228,12 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         // and island random sources and entity seeds differ from the control's by design
         // (plan 3.3), so it cannot be compared byte for byte. `island_command_tests` and
         // `command_dims_tests` cover `/give` across islands.
+        // 给的东西不完成会公告的进度：公告跨岛晚一刻到，只有一个岛时当刻到。
+        // What is given completes no announced advancement: an announcement reaches the other
+        // islands a tick later, but arrives at once with a single island.
         (
             2,
-            Act::Command(1, "loot give @a loot minecraft:blocks/cobblestone"),
+            Act::Command(1, "loot give @a loot minecraft:blocks/granite"),
         ),
         (3, Act::Command(2, "tellraw @a {\"text\":\"hi\"}")),
         (4, Act::Chat(2, "hello everyone")),
@@ -244,7 +247,7 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
             Act::Console("loot give {g2} loot minecraft:blocks/dirt"),
         ),
         (11, Act::Join("late")),
-        (13, Act::Command(1, "clear @a minecraft:cobblestone")),
+        (13, Act::Command(1, "clear @a minecraft:granite")),
         (15, Act::Leave(2)),
         (16, Act::Chat(0, "bye")),
         (18, Act::Command(0, "list")),
@@ -260,7 +263,7 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         ),
         (
             21,
-            Act::Command(1, "loot give @a loot minecraft:blocks/diamond_ore"),
+            Act::Command(1, "loot give @a loot minecraft:blocks/gravel"),
         ),
         // `@e` 现在也看非玩家实体；`/tp` 与 `/kill` 的范围要按 `SCOPES` 拼整个世界。
         // 没有非玩家实体时选择器照样走同一条路径，反馈在两个世界里逐位相同。

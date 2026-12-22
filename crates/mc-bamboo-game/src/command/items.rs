@@ -401,6 +401,11 @@ fn send_slots(region: &mut Region, id: PlayerId) {
     if let Some(player) = players.get_mut(&id) {
         inventory::send_all_slots(player, links);
     }
+    // 官方 `GiveCommand` / `ClearInventoryCommands` 改完当场 `broadcastChanges`：函数里给了又
+    // 清掉的也算有过。
+    // Vanilla `GiveCommand` / `ClearInventoryCommands` call `broadcastChanges` at once: what a
+    // function gives and then clears still counts as having been held.
+    crate::inventory_triggers::broadcast(region, id);
 }
 
 #[cfg(test)]
