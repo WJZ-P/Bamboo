@@ -230,6 +230,7 @@ mod wandering_trader_spawn;
 mod waypoints;
 mod weather;
 mod wither_boss;
+mod workers;
 mod world;
 mod world_gen_settings;
 pub mod world_options;

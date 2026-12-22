@@ -49,8 +49,13 @@ use mc_bamboo_protocol::packet::play::{
 use uuid::Uuid;
 
 use crate::{
-    chunk_tracking::ChunkView, inbound::PlayerId, links::Links, player::Player, region::Region,
+    chunk_tracking::ChunkView,
+    inbound::PlayerId,
+    links::{Links, Outlet},
+    player::Player,
+    region::Region,
     scoreboard::Scoreboard,
+    workers::Workers,
 };
 
 /// 官方 `WaypointTransmitter.REALLY_FAR_DISTANCE`：超过这么远（`distanceTo`，f32）只发方位角。
@@ -867,9 +872,9 @@ impl WaypointState {
     ///
     /// Disconnect every connection of this receiver with one UNTRACK each (a
     /// row of vanilla `breakAllConnections` / `removePlayer`).
-    fn disconnect_all(&mut self, links: &mut Links, id: PlayerId) {
+    fn disconnect_all(&mut self, exit: &mut Exit<'_>, id: PlayerId) {
         for (_, connection) in std::mem::take(&mut self.connections) {
-            links.send(id, &TrackedWaypoint::untrack(connection.uuid));
+            exit.send(id, &TrackedWaypoint::untrack(connection.uuid));
         }
     }
 
@@ -880,7 +885,7 @@ impl WaypointState {
     /// every own connection is dropped; the master takes the transmitter off the
     /// board, so on return it is reported again and every transmitter re-evaluated.
     pub(crate) fn leave(&mut self, links: &mut Links, id: PlayerId) {
-        self.disconnect_all(links, id);
+        self.disconnect_all(&mut Exit::Table(links), id);
         self.reported = None;
         self.ranges = None;
         self.registered = false;
@@ -1223,6 +1228,32 @@ pub(crate) fn modify(
     true
 }
 
+/// 定位栏的包写去哪里。 / Where the locator bar's packets go.
+enum Exit<'a> {
+    Table(&'a mut Links),
+    /// 并行更新时这条线程正在处理的那名接收方自己的出口；没有链路时是 `None`。
+    /// The outlet of the receiver this thread is updating; `None` without a link.
+    Own(Option<Outlet<'a>>),
+}
+
+impl Exit<'_> {
+    fn send(&mut self, to: PlayerId, packet: &TrackedWaypoint<'_>) {
+        match self {
+            Self::Table(links) => links.send(to, packet),
+            Self::Own(Some(outlet)) if outlet.id() == to => outlet.send(packet),
+            Self::Own(_) => {}
+        }
+    }
+
+    fn send_encoded(&mut self, to: PlayerId, frames: &[u8]) {
+        match self {
+            Self::Table(links) => links.send_encoded(to, frames),
+            Self::Own(Some(outlet)) if outlet.id() == to => outlet.send_encoded(frames),
+            Self::Own(_) => {}
+        }
+    }
+}
+
 /// 定位栏的发包出口。方块、区块两种连接的 TRACK / UPDATE 和 UNTRACK 只由发射方决定，
 /// 一刻里同一个发射方动了，许多接收方收到的是同一个包：第一次编码成完整的帧记下来，之后
 /// 原样照抄这些字节（投递规则和 [`Links::send`] 相同）。方位角的包每名接收方各不相同，
@@ -1235,7 +1266,7 @@ pub(crate) fn modify(
 /// rules of [`Links::send`]). Azimuth packets differ per receiver and are
 /// encoded directly. Lives for one tick (or one command).
 pub(crate) struct Out<'a> {
-    links: &'a mut Links,
+    exit: Exit<'a>,
     frames: Vec<u8>,
     /// 按 UUID 升序。 / Sorted by UUID.
     memo: Vec<Encoded>,
@@ -1259,8 +1290,12 @@ struct Encoded {
 
 impl<'a> Out<'a> {
     pub(crate) fn new(links: &'a mut Links) -> Self {
+        Self::with_exit(Exit::Table(links))
+    }
+
+    fn with_exit(exit: Exit<'a>) -> Self {
         Self {
-            links,
+            exit,
             frames: Vec::new(),
             memo: Vec::new(),
             pending: Vec::new(),
@@ -1273,9 +1308,16 @@ impl<'a> Out<'a> {
         if let Some(to) = self.pending_to.take()
             && !self.pending.is_empty()
         {
-            self.links.send_encoded(to, &self.pending);
+            self.exit.send_encoded(to, &self.pending);
         }
         self.pending.clear();
+    }
+
+    /// 接下来的接收方用自己的出口；前一名的先交出去。
+    /// Switch to the next receiver's own outlet, handing over the previous one's frames.
+    fn switch(&mut self, outlet: Option<Outlet<'a>>) {
+        self.flush();
+        self.exit = Exit::Own(outlet);
     }
 
     /// 接下来写给 `to`：换人时先交出前一名接收方的。 / Next frames go to `to`.
@@ -1292,7 +1334,7 @@ impl<'a> Out<'a> {
     /// kicks the player), after the frames gathered before it.
     fn send_directly(&mut self, to: PlayerId, packet: &TrackedWaypoint<'_>) {
         self.flush();
-        self.links.send(to, packet);
+        self.exit.send(to, packet);
     }
 
     fn connection(&mut self, to: PlayerId, connection: &Connection, operation: WaypointOperation) {
@@ -1481,7 +1523,11 @@ fn evaluate_entry(
 /// transmitter's change reaches receivers next tick whether or not they share an
 /// island, so several islands send exactly the bytes one island would (a tick
 /// nobody can notice).
-pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
+///
+/// 接收方多时分给 `workers`：每名接收方只读板，只改自己的连接、只写自己的缓冲。
+/// With many receivers they are shared among `workers`: each only reads the board, changes its
+/// own connections and writes its own buffer.
+pub(crate) fn tick_with(region: &mut Region, reports: &mut Vec<Report>, workers: Workers<'_>) {
     if !region.mob_waypoints.is_empty() {
         region.mob_waypoints.retain(|&uid, previous| {
             let label = if previous.foreign {
@@ -1592,65 +1638,188 @@ pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     };
     // 第二遍：每名接收方。
     // Second pass: every receiver.
+    if players.len() >= SHARED_RECEIVERS
+        && let Some(outlets) = links.outlets()
+    {
+        let mut outlets = outlets.peekable();
+        let mut receivers: Vec<(&mut Player, Option<Outlet<'_>>)> = players
+            .values_mut()
+            .map(|player| {
+                while outlets.next_if(|outlet| outlet.id() < player.id).is_some() {}
+                let own = outlets.next_if(|outlet| outlet.id() == player.id);
+                (player.as_mut(), own)
+            })
+            .collect();
+        workers.share(&mut receivers, SHARED_RECEIVERS, |receivers| {
+            let mut out = Out::with_exit(Exit::Own(None));
+            for (player, outlet) in receivers {
+                out.switch(outlet.take());
+                receive(player, &mut out, board, enabled, &changed);
+            }
+        });
+        return;
+    }
     let mut out = Out::new(links);
     for player in players.values_mut() {
-        let receiver = Receiver::with_range(
-            player,
-            player.waypoints.ranges.map_or(0.0, |(_, rx)| rx.value),
-        );
-        let state = &mut player.waypoints;
-        if !enabled {
-            state.respawned = false;
-            // 官方 `breakAllConnections`：规则关掉的那一刻全部断开。
-            // Vanilla `breakAllConnections`: everything disconnects when the rule goes off.
-            if state.enabled {
-                out.flush();
-                state.disconnect_all(out.links, receiver.id);
-                state.enabled = false;
-            }
-            state.seen = board.stamp;
-            continue;
-        }
-        let key = receiver.key();
-        if std::mem::take(&mut state.respawned) {
+        receive(player, &mut out, board, enabled, &changed);
+    }
+}
+
+/// 接收方有这么多才分给工作池：一名接收方要看板上每一个发射方，人少时总共也只有几微秒。
+///
+/// How many receivers make sharing worthwhile: each looks at every transmitter on the board,
+/// which with few players is only microseconds in total.
+const SHARED_RECEIVERS: usize = 64;
+
+/// 更新一名接收方的连接。`changed` 是板上有响亮变化、最落后的接收方还没看过的条目。
+///
+/// Update one receiver's connections. `changed` holds the entries with a loud change the
+/// furthest-behind receiver has not seen.
+fn receive(
+    player: &mut Player,
+    out: &mut Out<'_>,
+    board: &WaypointBoard,
+    enabled: bool,
+    changed: &[&Entry],
+) {
+    let receiver = Receiver::with_range(
+        player,
+        player.waypoints.ranges.map_or(0.0, |(_, rx)| rx.value),
+    );
+    let state = &mut player.waypoints;
+    if !enabled {
+        state.respawned = false;
+        // 官方 `breakAllConnections`：规则关掉的那一刻全部断开。
+        // Vanilla `breakAllConnections`: everything disconnects when the rule goes off.
+        if state.enabled {
             out.flush();
-            state.disconnect_all(out.links, receiver.id);
-            state.last = None;
+            state.disconnect_all(&mut out.exit, receiver.id);
+            state.enabled = false;
         }
-        // 规则刚打开（官方对每名玩家 `updatePlayer`）、刚重生（`addPlayer`）或者自己动了：
-        // 和全部发射方重算。
-        // The rule just came on (vanilla runs `updatePlayer` for everyone), the
-        // receiver respawned (`addPlayer`) or moved: re-evaluate every transmitter.
-        let refresh_receiver = std::mem::take(&mut state.refresh_receiver);
-        let full = refresh_receiver || !state.enabled || state.last != Some(key);
-        state.enabled = true;
-        state.last = Some(key);
-        if full {
+        state.seen = board.stamp;
+        return;
+    }
+    let key = receiver.key();
+    if std::mem::take(&mut state.respawned) {
+        out.flush();
+        state.disconnect_all(&mut out.exit, receiver.id);
+        state.last = None;
+    }
+    // 规则刚打开（官方对每名玩家 `updatePlayer`）、刚重生（`addPlayer`）或者自己动了：
+    // 和全部发射方重算。
+    // The rule just came on (vanilla runs `updatePlayer` for everyone), the
+    // receiver respawned (`addPlayer`) or moved: re-evaluate every transmitter.
+    let refresh_receiver = std::mem::take(&mut state.refresh_receiver);
+    let full = refresh_receiver || !state.enabled || state.last != Some(key);
+    state.enabled = true;
+    state.last = Some(key);
+    if full {
+        if board.foreign.is_none() && !refresh_receiver {
+            full_pass_alongside(&mut state.connections, out, &receiver, board, state.seen);
+        } else {
             full_pass(
                 &mut state.connections,
-                &mut out,
+                out,
                 &receiver,
                 board,
                 state.seen,
                 refresh_receiver,
             );
+        }
+    } else {
+        for entry in changed {
+            if entry.version > state.seen {
+                evaluate_entry(
+                    &mut state.connections,
+                    out,
+                    &receiver,
+                    entry,
+                    board,
+                    state.seen,
+                    false,
+                );
+            }
+        }
+    }
+    state.seen = board.stamp;
+}
+
+/// 没有别处登记的发射方时的 [`full_pass`]：连接和板上的条目都按编号升序，并排走一遍，连着的
+/// 就地更新，不为每个发射方各查一遍连接表。结果和发包先后跟 [`full_pass`] 完全一样。
+///
+/// [`full_pass`] without foreign registrations: connections and board entries are both sorted by
+/// id, so walk them side by side and update connections in place instead of searching the
+/// connection table for every transmitter. Outcome and packet order equal [`full_pass`].
+fn full_pass_alongside(
+    connections: &mut BTreeMap<i32, Connection>,
+    out: &mut Out<'_>,
+    receiver: &Receiver,
+    board: &WaypointBoard,
+    seen: u64,
+) {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    // 连着、板上却没有的发射方最后才断开，和 `full_pass` 的先后一致。
+    // Connected transmitters missing from the board disconnect last, as in `full_pass`.
+    let mut stale = Vec::new();
+    let mut connected = connections.iter_mut().peekable();
+    for entry in &board.entries {
+        while let Some((&id, _)) = connected.next_if(|(id, _)| **id < entry.id) {
+            stale.push(id);
+        }
+        let existing = connected
+            .next_if(|(id, _)| **id == entry.id)
+            .map(|(_, connection)| connection);
+        if entry.id == receiver.id.0 {
+            continue;
+        }
+        let source = entry.beacon.as_ref();
+        let decided = if entry.refreshed > seen {
+            match step(None, source, receiver) {
+                Step::Track(connection) => Step::Track(connection),
+                _ => Step::Untrack,
+            }
         } else {
-            for entry in &changed {
-                if entry.version > state.seen {
-                    evaluate_entry(
-                        &mut state.connections,
-                        &mut out,
-                        &receiver,
-                        entry,
-                        board,
-                        state.seen,
-                        false,
-                    );
+            step(existing.as_deref(), source, receiver)
+        };
+        match decided {
+            Step::Keep => {}
+            Step::Track(connection) => {
+                out.connection(receiver.id, &connection, WaypointOperation::Track);
+                match existing {
+                    Some(existing) => *existing = connection,
+                    None => added.push((entry.id, connection)),
+                }
+            }
+            Step::Update(connection) => {
+                out.connection(receiver.id, &connection, WaypointOperation::Update);
+                match existing {
+                    Some(existing) => *existing = connection,
+                    None => added.push((entry.id, connection)),
+                }
+            }
+            Step::Untrack => {
+                if let Some(existing) = existing {
+                    out.untrack(receiver.id, existing.uuid);
+                    removed.push(entry.id);
                 }
             }
         }
-        state.seen = board.stamp;
     }
+    stale.extend(connected.map(|(&id, _)| id));
+    for id in removed {
+        connections.remove(&id);
+    }
+    connections.extend(added);
+    for id in stale {
+        evaluate(connections, out, receiver, id, None);
+    }
+}
+
+/// 只用当前线程的 [`tick_with`]。 / [`tick_with`] on the current thread only.
+#[cfg(test)]
+pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
+    tick_with(region, reports, Workers::NONE);
 }
 
 /// 官方 `updatePlayer`：接收方和板上全部发射方重算一遍；连着、板上却已经没有的发射方（墓碑
@@ -1852,11 +2021,11 @@ mod tests {
                         match (connection, memoized) {
                             (Some(connection), true) => out.connection(to, connection, *operation),
                             (Some(connection), false) => {
-                                out.links.send(to, &connection.packet(*operation));
+                                out.exit.send(to, &connection.packet(*operation));
                             }
                             (None, true) => out.untrack(to, Uuid::from_u128(*uuid)),
                             (None, false) => out
-                                .links
+                                .exit
                                 .send(to, &TrackedWaypoint::untrack(Uuid::from_u128(*uuid))),
                         }
                     }
@@ -2265,9 +2434,173 @@ mod tests {
         fn close(&mut self) {}
     }
 
+    /// 接收方分给几条线程、连接和板并排走，跟在一条线程上逐个查连接表相比，每名玩家收到的
+    /// 字节和留下的连接完全一样。走动、瞬移、旁观、重生、换图标、进出、断线、规则开关都有；
+    /// 板上还有别的维度的发射方。对照的那份板带一张空的别处登记表，走的就是逐个查的老路。
+    ///
+    /// Sharing receivers among threads and walking connections beside the board gives every
+    /// player the same bytes and leaves the same connections as looking each connection up on
+    /// one thread. Covers walking, teleports, spectators, respawns, icon changes, joining,
+    /// leaving, dead links and the rule toggling, with transmitters of another dimension on the
+    /// board. The reference board carries an empty foreign table, which selects the lookup path.
+    #[test]
+    fn shared_receivers_match_one_lookup_at_a_time() {
+        struct Side {
+            region: Region,
+            board: WaypointBoard,
+            sinks: BTreeMap<PlayerId, Recording>,
+        }
+        fn join(side: &mut Side, id: PlayerId, at: Vec3) {
+            let mut player = Player::new(
+                id,
+                Uuid::from_u128(id.0 as u128 * 7919 % 1009),
+                format!("P{}", id.0),
+                GameMode::Creative,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                at,
+            );
+            player.entity_ticks = 1;
+            side.region.insert_player(player);
+            // 有几名玩家没有链路。 / A few players have no link.
+            if id.0 % 31 != 0 {
+                let sink = Recording::default();
+                side.region.links.add(id, Box::new(sink.clone()));
+                side.sinks.insert(id, sink);
+            }
+        }
+        let new_side = || Side {
+            region: Region::new(8, 200, false),
+            board: WaypointBoard::default(),
+            sinks: BTreeMap::new(),
+        };
+        let mut sides = [new_side(), new_side()];
+        sides[0].board.foreign = Some(Arc::new(BTreeMap::new()));
+        let pool = mc_bamboo_blocks::entity::parallel::WorkerPool::new("waypoints", 4).unwrap();
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(26_1222);
+        let spot = |spread: f64| {
+            Vec3::new(
+                (random.next_double() - 0.5) * spread,
+                64.0 + random.next_double() * 4.0,
+                (random.next_double() - 0.5) * spread,
+            )
+        };
+        for id in (1..=100).map(PlayerId) {
+            let at = spot(if id.0 % 9 == 0 { 2000.0 } else { 60.0 });
+            for side in &mut sides {
+                join(side, id, at);
+            }
+        }
+        let mut packets = 0;
+        for now in 1..=160_u64 {
+            for id in (1..=130).map(PlayerId) {
+                let present = sides[0].region.players.contains_key(&id);
+                let dice = random.next_int(400);
+                let at = spot(if dice % 2 == 0 { 40.0 } else { 1500.0 });
+                let step = spot(1.2);
+                for side in &mut sides {
+                    if !present {
+                        if dice < 12 {
+                            join(side, id, at);
+                        }
+                        continue;
+                    }
+                    if dice == 0 {
+                        side.region.remove_player(id);
+                        side.region.links.remove(id);
+                        side.board.remove(id.0, now);
+                        continue;
+                    }
+                    if dice == 1 && now > 40 {
+                        side.region
+                            .links
+                            .kick(id, &mc_bamboo_protocol::text::Component::text("bye"));
+                    }
+                    let Region {
+                        players,
+                        player_grid,
+                        ..
+                    } = &mut side.region;
+                    let player = players.get_mut(&id).unwrap();
+                    player.entity_ticks = player.entity_ticks.saturating_add(1);
+                    if now == 150 && id.0 == 50 {
+                        // 编码不出来的图标：该收到它的人被踢。
+                        // An icon that cannot be encoded kicks everyone due to receive it.
+                        player.waypoints.icon.style = Some("x".repeat(9 << 20).into());
+                    }
+                    match dice {
+                        2..=4 => player.set_position(player_grid, at),
+                        5 => {
+                            player.game_mode = if player.game_mode == GameMode::Spectator {
+                                GameMode::Creative
+                            } else {
+                                GameMode::Spectator
+                            }
+                        }
+                        6 => player.entity_ticks = 0,
+                        7..=9 => player.waypoints.icon.color = Some(dice),
+                        10..=99 => {}
+                        _ => {
+                            let from = player.position();
+                            player.set_position(
+                                player_grid,
+                                Vec3::new(from.x + step.x, step.y, from.z + step.z),
+                            );
+                        }
+                    }
+                }
+            }
+            for (index, side) in sides.iter_mut().enumerate() {
+                if now % 37 == 0 {
+                    let rules = Arc::make_mut(&mut side.region.global.rules);
+                    let on = rules.bool(gamerules::LOCATOR_BAR);
+                    rules.set_saved(gamerules::LOCATOR_BAR, crate::gamerules::Stored::Bool(!on));
+                }
+                crate::chunk_tracking::update_views(&mut side.region);
+                side.region.global.waypoints = Arc::new(side.board.clone());
+                let mut reports = Vec::new();
+                let workers = Workers::new((index == 1).then_some(&pool), 0);
+                tick_with(&mut side.region, &mut reports, workers);
+                if now % 5 == 0 {
+                    let mut away = beacon(now as f64, 64.0, 0.0);
+                    away.dim = DimId::Nether;
+                    away.uuid = Uuid::from_u128(5000);
+                    reports.push(Report {
+                        id: 60 + (now % 90) as i32 * 1000,
+                        beacon: Some(away),
+                        loud: true,
+                        registration: Some(true),
+                        label: None,
+                    });
+                }
+                side.board.apply(reports, now);
+                side.region.links.flush();
+            }
+            let [lookup, shared] = &sides;
+            for (id, sink) in &lookup.sinks {
+                let expected = std::mem::take(&mut *sink.0.lock().unwrap());
+                let actual = std::mem::take(&mut *shared.sinks[id].0.lock().unwrap());
+                packets += usize::from(!expected.is_empty());
+                assert!(
+                    expected == actual,
+                    "tick {now}: player {} got other bytes",
+                    id.0
+                );
+            }
+            for (id, player) in &lookup.region.players {
+                let other = &shared.region.players[id].waypoints;
+                assert_eq!(player.waypoints.connections, other.connections);
+                assert_eq!(
+                    lookup.region.links.is_open(*id),
+                    shared.region.links.is_open(*id)
+                );
+            }
+        }
+        assert!(packets > 5_000, "only {packets} batches");
+    }
+
     /// 定位栏的计时：`BENCH_PLAYERS` 名玩家（缺省 80）在 (8.5, 8.5) 半径 8 格里游走（和压测
     /// wander 一样每刻 0.215 格、方向慢慢偏），每刻照正式顺序跑一次 `tick`，报告并进板、换上
-    /// 新的快照。`BENCH_ROUNDS` 轮（缺省 3）× `BENCH_TICKS` 刻（缺省 400），打印每刻 `tick` 的
+    /// 新的快照。`BENCH_ENTITY_THREADS` 条线程（缺省 0，只用当前线程）；`BENCH_ROUNDS` 轮（缺省 3）× `BENCH_TICKS` 刻（缺省 400），打印每刻 `tick` 的
     /// 平均耗时和发出的字节（改前改后应当相同）。
     ///
     /// Locator bar timing: players wander like the load test's wander pattern;
@@ -2286,6 +2619,7 @@ mod tests {
         let players = number("BENCH_PLAYERS", 80);
         let rounds = number("BENCH_ROUNDS", 3);
         let ticks = number("BENCH_TICKS", 400);
+        let threads = number("BENCH_ENTITY_THREADS", 0);
         let mut region = Region::new(8, 100, false);
         let bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut angles = Vec::new();
@@ -2342,7 +2676,7 @@ mod tests {
                 region.global.waypoints = Arc::new(board.clone());
                 let mut reports = Vec::new();
                 let start = std::time::Instant::now();
-                tick(&mut region, &mut reports);
+                tick_with(&mut region, &mut reports, Workers::new(None, threads));
                 nanos += start.elapsed().as_nanos();
                 board.apply(reports, now);
                 region.links.flush();

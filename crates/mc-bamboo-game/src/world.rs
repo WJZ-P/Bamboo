@@ -6574,9 +6574,10 @@ fn run_island_players(
     // The locator bar (official `ServerWaypointManager`): positions, views and
     // attributes are settled for this tick.
     island.region.profiler.start_sub(SubPhase::Waypoints);
-    crate::waypoints::tick(&mut island.region, &mut island.waypoints);
-    island.region.profiler.end_sub();
     let entity_threads = island.entity_threads;
+    let workers = crate::workers::Workers::new(entity_pool, entity_threads);
+    crate::waypoints::tick_with(&mut island.region, &mut island.waypoints, workers);
+    island.region.profiler.end_sub();
     let region = &mut island.region;
     entity_sync::send_equipment_changes(region);
     interaction::send_block_changed_acks(region);

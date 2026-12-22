@@ -101,6 +101,75 @@ impl Link {
         self.buffer = Outgoing::default();
         self.sink.close();
     }
+
+    /// 见 [`Links::send_with`]；`to` 只用在日志里。
+    /// See [`Links::send_with`]; `to` is only for the log.
+    fn send_with(
+        &mut self,
+        to: PlayerId,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), mc_bamboo_protocol::frame::FrameError>,
+    ) {
+        if !self.open {
+            return;
+        }
+        if let Err(error) = encode(self.buffer.raw_buffer()) {
+            warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
+            self.kick(to, &Component::translate(PACKET_ERROR, []));
+        }
+    }
+
+    /// 见 [`Links::kick`]。 / See [`Links::kick`].
+    fn kick(&mut self, to: PlayerId, reason: &Component) {
+        if !self.open {
+            return;
+        }
+        let out = self.buffer.raw_buffer();
+        let start = out.len();
+        if let Err(error) = append_frame(out, &Disconnect { reason }) {
+            warn!(%error, player = to.0, "cannot encode the disconnect reason");
+        } else if let Some(body) = &mut self.kick_reason {
+            // 跳过帧长与包号，复用刚写完的组件，避免再次编码。
+            // Skip the frame length and packet id to reuse the encoded component.
+            let mut reader = mc_bamboo_protocol::codec::Reader::new(&out[start..]);
+            if reader.varint().is_ok() && reader.varint().is_ok() {
+                *body = reader.rest().into();
+            }
+        }
+        let _ = self.flush();
+        if self.open {
+            self.close();
+        }
+    }
+}
+
+/// 一名玩家自己的出口，从 [`Links::outlets`] 借来：每名接收方各写各的缓冲时，不同线程可以
+/// 各拿几名玩家的。写法和经 [`Links`] 写给他完全一样。
+///
+/// One player's own outlet, borrowed through [`Links::outlets`]: when every receiver only
+/// writes their own buffer, different threads can each take a few players'. Writing here is
+/// exactly writing to that player through [`Links`].
+pub(crate) struct Outlet<'a> {
+    id: PlayerId,
+    link: &'a mut Link,
+}
+
+impl Outlet<'_> {
+    pub(crate) fn id(&self) -> PlayerId {
+        self.id
+    }
+
+    /// 见 [`Links::send`]。 / See [`Links::send`].
+    pub(crate) fn send<P: ClientboundPacket>(&mut self, packet: &P) {
+        self.link
+            .send_with(self.id, |frames| append_frame(frames, packet));
+    }
+
+    /// 见 [`Links::send_encoded`]。 / See [`Links::send_encoded`].
+    pub(crate) fn send_encoded(&mut self, frames: &[u8]) {
+        if self.link.open {
+            self.link.buffer.push_raw(frames);
+        }
+    }
 }
 
 /// 主控投给这个岛的一个出站包（岛的实施计划第 2 节第 28 行：只有玩家所在的岛写他的
@@ -454,13 +523,22 @@ impl Links {
             }
             return;
         }
-        let Some(link) = self.open_link(to) else {
-            return;
-        };
-        if let Err(error) = encode(link.buffer.raw_buffer()) {
-            warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
-            self.kick(to, &Component::translate(PACKET_ERROR, []));
+        if let Some(link) = self.links.get_mut(&to) {
+            link.send_with(to, encode);
         }
+    }
+
+    /// 所有玩家各自的出口，按编号升序。主控正在这个岛上执行、或者有玩家不在场时给不出来：
+    /// 那时的包要按先后进信箱，不能各写各的。
+    ///
+    /// Everyone's own outlet, ascending by id. None while the master is running something on
+    /// this island or with players away: packets then go to the mailbox in order and cannot be
+    /// written side by side.
+    pub(crate) fn outlets(&mut self) -> Option<impl Iterator<Item = Outlet<'_>>> {
+        if self.posting() || self.absent.is_some() {
+            return None;
+        }
+        Some(self.links.iter_mut().map(|(&id, link)| Outlet { id, link }))
     }
 
     /// `broadcastEntityEvent`：先按编号顺序投给观察者，再投给玩家本人。
@@ -636,24 +714,8 @@ impl Links {
             }
             return;
         }
-        let Some(link) = self.open_link(to) else {
-            return;
-        };
-        let out = link.buffer.raw_buffer();
-        let start = out.len();
-        if let Err(error) = append_frame(out, &Disconnect { reason }) {
-            warn!(%error, player = to.0, "cannot encode the disconnect reason");
-        } else if let Some(body) = &mut link.kick_reason {
-            // 跳过帧长与包号，复用刚写完的组件，避免再次编码。
-            // Skip the frame length and packet id to reuse the encoded component.
-            let mut reader = mc_bamboo_protocol::codec::Reader::new(&out[start..]);
-            if reader.varint().is_ok() && reader.varint().is_ok() {
-                *body = reader.rest().into();
-            }
-        }
-        let _ = link.flush();
-        if link.open {
-            link.close();
+        if let Some(link) = self.links.get_mut(&to) {
+            link.kick(to, reason);
         }
     }
 
