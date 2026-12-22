@@ -48,6 +48,8 @@ use crate::{
     server_properties::ServerProperties,
 };
 
+mod tnt;
+
 /// 服务端和假玩家的视距。
 const VIEW: i32 = 8;
 /// 地面上第一层空气。
