@@ -61,7 +61,7 @@ fn is_plumbing(name: &str) -> bool {
         "core::",
         "std::",
         "hashbrown::",
-        "mc_bamboo_memprof::tracker",
+        "bamboo_memprof::tracker",
         "__rust",
         "__rustc",
         "serde::",

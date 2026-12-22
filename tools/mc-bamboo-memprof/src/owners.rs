@@ -11,6 +11,17 @@
 ///
 /// `(owner, patterns)`.
 const RULES: &[(&str, &[&str])] = &[
+    // 完工组装走的函数也在 `worldgen` / `worldgen_features` 模块里，要排在生成规则之前。
+    // Final assembly runs through functions of the worldgen modules too, so
+    // these come before the generation rules.
+    (
+        "chunk packets: bodies pre-encoded for sending",
+        &["preencode_body"],
+    ),
+    (
+        "loaded chunks: blocks, biomes, heightmaps, columns",
+        &["build_region_column", "chunk_assemble::assemble"],
+    ),
     (
         "worldgen: structure templates (parsed NBT)",
         &["structure::template::"],
@@ -54,6 +65,10 @@ const RULES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "worldgen cache: light sections of terrain",
+        &["light_base::"],
+    ),
+    (
         "worldgen cache: feature writes",
         &[
             "worldgen_features::center_writes",
@@ -62,6 +77,12 @@ const RULES: &[(&str, &[&str])] = &[
             "run_features_filtered",
             "worldgen_features::",
         ],
+    ),
+    (
+        "loaded chunks: light",
+        // 生成时算出的光照数组直接交给已加载的区块，不再复制。
+        // Light arrays computed by generation go to the loaded chunk uncopied.
+        &["light::generate::light_of"],
     ),
     (
         "worldgen: other (in-flight generation, small tables)",
@@ -99,6 +120,10 @@ const RULES: &[(&str, &[&str])] = &[
         "item component defaults",
         &["mc_bamboo_protocol::components::"],
     ),
+    (
+        "players: advancement and recipe progress",
+        &["mc_bamboo_advancements::", "mc_bamboo_game::advancements::"],
+    ),
     ("command graph", &["mc_bamboo_command::"]),
     ("loot tables", &["mc_bamboo_loot::"]),
     ("recipes", &["mc_bamboo_recipes::"]),
@@ -117,11 +142,18 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     (
         "logging and profiler bookkeeping",
-        &["tracing", "mc_bamboo_memprof::"],
+        &["tracing", "bamboo_memprof::"],
     ),
 ];
 
 pub fn owner_of(names: &[String]) -> &'static str {
+    // v0 修饰名把方法写成 `<模块::类型>::方法`，规则里不带尖括号。
+    // v0 names spell a method `<module::Type>::method`; the rules leave the
+    // brackets out.
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| name.replace(['<', '>'], ""))
+        .collect();
     for (owner, patterns) in RULES {
         let hit = patterns
             .iter()

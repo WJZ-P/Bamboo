@@ -1,10 +1,15 @@
 //! 和操作系统打交道的部分：抓调用栈、进程内存读数、遍历堆和地址空间、符号解析。
 //!
-//! 只在 Windows 上有真实实现；别的平台编得过，但读数全是 0。
+//! Windows 和 macOS 有真实实现（macOS 不走地址空间，那部分用 `vmmap -summary` 看）；
+//! 别的平台编得过，但读数全是 0。
 //!
 //! Everything that talks to the OS: stack capture, process memory counters,
-//! heap and address-space walks, symbol lookup. Only Windows has a real
-//! implementation; other platforms compile and report zeros.
+//! heap and address-space walks, symbol lookup. Implemented on Windows and
+//! macOS (no address-space walk there, use `vmmap -summary`); other platforms
+//! compile and report zeros.
+
+#[cfg(not(target_os = "macos"))]
+use std::collections::BTreeSet;
 
 /// 进程级的内存读数，单位字节。
 ///
@@ -63,7 +68,147 @@ pub struct AddressSpace {
     pub profiler_resident: usize,
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::{collections::BTreeSet, ffi::c_void, process::Command};
+
+    use super::{AddressSpace, HeapTotals, ProcessMemory};
+
+    const RUSAGE_INFO_V4: i32 = 4;
+    /// `rusage_info_v4` 是 16 字节 UUID 加 35 个 `u64`，多留几个。
+    const RUSAGE_WORDS: usize = 48;
+    /// `ri_resident_size`、`ri_phys_footprint`、`ri_lifetime_max_phys_footprint` 的下标。
+    const RESIDENT: usize = 2 + 6;
+    const FOOTPRINT: usize = 2 + 7;
+    const MAX_FOOTPRINT: usize = 2 + 28;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallocStatistics {
+        blocks_in_use: u32,
+        size_in_use: usize,
+        max_size_in_use: usize,
+        size_allocated: usize,
+    }
+
+    unsafe extern "C" {
+        fn backtrace(frames: *mut *mut c_void, size: i32) -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+        fn malloc_zone_statistics(zone: *mut c_void, stats: *mut MallocStatistics);
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+        fn _dyld_get_image_header(index: u32) -> *const c_void;
+    }
+
+    pub fn reserve_zeroed(bytes: usize) -> *mut u8 {
+        let layout = std::alloc::Layout::from_size_align(bytes, 4096).expect("valid table layout");
+        unsafe { std::alloc::GlobalAlloc::alloc_zeroed(&std::alloc::System, layout) }
+    }
+
+    pub fn capture_stack(frames: &mut [usize]) -> usize {
+        // 沿帧指针走，不分配；Apple 平台的 Rust 代码都留着帧指针。
+        // Walks frame pointers without allocating; Rust keeps them on Apple targets.
+        let depth = unsafe { backtrace(frames.as_mut_ptr().cast(), frames.len() as i32) };
+        depth.max(0) as usize
+    }
+
+    pub fn process_memory() -> ProcessMemory {
+        let mut words = [0u64; RUSAGE_WORDS];
+        let failed = unsafe {
+            proc_pid_rusage(
+                std::process::id() as i32,
+                RUSAGE_INFO_V4,
+                words.as_mut_ptr().cast(),
+            )
+        };
+        if failed != 0 {
+            return ProcessMemory::default();
+        }
+        ProcessMemory {
+            working_set: words[RESIDENT] as usize,
+            peak_working_set: words[MAX_FOOTPRINT] as usize,
+            private_commit: words[FOOTPRINT] as usize,
+        }
+    }
+
+    pub fn walk_heaps() -> HeapTotals {
+        let mut stats = MallocStatistics::default();
+        // 空指针表示全部区加总。 / A null zone sums every zone.
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+        HeapTotals {
+            busy_bytes: stats.size_in_use,
+            busy_blocks: stats.blocks_in_use as usize,
+            free_bytes: stats.size_allocated.saturating_sub(stats.size_in_use),
+            ..HeapTotals::default()
+        }
+    }
+
+    pub fn address_space(_profiler: (usize, usize)) -> AddressSpace {
+        AddressSpace::default()
+    }
+
+    /// 一次交给 `atos`，内联进来的函数在前。要调试信息：`CARGO_PROFILE_RELEASE_DEBUG=1`。
+    ///
+    /// Everything goes through one `atos` run, inlined callees first. Needs
+    /// debug info: `CARGO_PROFILE_RELEASE_DEBUG=1`.
+    pub fn symbolize_all(addresses: &BTreeSet<usize>) -> Vec<(usize, Vec<String>)> {
+        let program = std::env::current_exe().unwrap_or_default();
+        let list = std::env::temp_dir().join(format!("memprof-{}.txt", std::process::id()));
+        // 栈里存的是返回地址，减 1 才落在调用指令上。
+        // The stack holds return addresses; minus one lands on the call.
+        let text: String = addresses
+            .iter()
+            .map(|address| format!("{:#x}\n", address.saturating_sub(1)))
+            .collect();
+        if std::fs::write(&list, text).is_err() {
+            return Vec::new();
+        }
+        let base = unsafe { _dyld_get_image_header(0) } as usize;
+        let output = Command::new("atos")
+            .arg("-i")
+            .arg("-o")
+            .arg(program)
+            .arg("-l")
+            .arg(format!("{base:#x}"))
+            .arg("-f")
+            .arg(&list)
+            .output();
+        // `atos` 不认 Rust 的 v0 修饰名，再过一遍 `c++filt`。
+        // `atos` leaves Rust v0 names mangled; `c++filt` knows them.
+        let output = output
+            .and_then(|raw| std::fs::write(&list, raw.stdout))
+            .and_then(|()| std::fs::File::open(&list))
+            .and_then(|names| Command::new("c++filt").stdin(names).output());
+        let _ = std::fs::remove_file(&list);
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        // 每个地址一组行，组之间空一行。 / One group of lines per address, blank-separated.
+        String::from_utf8_lossy(&output.stdout)
+            .split("\n\n")
+            .zip(addresses)
+            .map(|(group, &address)| {
+                let names = group
+                    .lines()
+                    .map(|line| line.split(" (in ").next().unwrap_or(line).to_owned())
+                    .collect();
+                (address, names)
+            })
+            .collect()
+    }
+
+    pub fn symbolize(address: usize) -> Vec<String> {
+        symbolize_all(&BTreeSet::from([address]))
+            .pop()
+            .map(|(_, names)| names)
+            .unwrap_or_default()
+    }
+
+    pub fn compact_heaps() {
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::{AddressSpace, HeapTotals, ProcessMemory};
 
@@ -513,7 +658,20 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use imp::symbolize_all;
 pub use imp::{
     address_space, capture_stack, compact_heaps, process_memory, reserve_zeroed, symbolize,
     walk_heaps,
 };
+
+/// 每个地址对应的函数名，内联进来的在前。
+///
+/// Function names of each address, inlined callees first.
+#[cfg(not(target_os = "macos"))]
+pub fn symbolize_all(addresses: &BTreeSet<usize>) -> Vec<(usize, Vec<String>)> {
+    addresses
+        .iter()
+        .map(|&address| (address, symbolize(address)))
+        .collect()
+}

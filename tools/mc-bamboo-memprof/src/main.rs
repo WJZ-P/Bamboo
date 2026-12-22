@@ -11,17 +11,18 @@
 //!     按归属汇总一份快照；--owner 只看某一类里最大的分配点。
 //! ```
 //!
-//! 符号解析要 PDB：用 `CARGO_PROFILE_RELEASE_DEBUG=1 cargo build --release -p mc-bamboo-memprof`。
+//! 符号解析要调试信息（Windows 上是 PDB，macOS 上走 `atos`）：
+//! 用 `CARGO_PROFILE_RELEASE_DEBUG=1 cargo build --release -p mc-bamboo-memprof`。
 //! 记账本身有开销（每块多 8 字节以上的头、一张分配点表），所以进程级读数会比真实
 //! 服务端偏大；真实读数用不带分析器的 `bamboo` 另测，这里只用来看比例和归属。
 //!
 //! Heap profiler for the Bamboo server. `serve` runs the server exactly like
 //! the CLI binary but with an accounting global allocator, and takes
 //! snapshots on request through a control file; `report` groups a snapshot by
-//! owner. Symbol lookup needs a PDB, so build with
-//! `CARGO_PROFILE_RELEASE_DEBUG=1`. Accounting has its own cost (a header per
-//! block and the site table), so process-level numbers read higher than the
-//! real server; measure those with the plain `bamboo` binary.
+//! owner. Symbol lookup needs debug info (a PDB on Windows, `atos` on macOS),
+//! so build with `CARGO_PROFILE_RELEASE_DEBUG=1`. Accounting has its own cost
+//! (a header per block and the site table), so process-level numbers read
+//! higher than the real server; measure those with the plain `bamboo` binary.
 
 mod os;
 mod owners;
@@ -206,8 +207,8 @@ fn write_symbols(path: &Path) -> io::Result<()> {
         addresses.insert(address);
     });
     let mut out = BufWriter::new(File::create(path)?);
-    for address in addresses {
-        writeln!(out, "{address:x}\t{}", os::symbolize(address).join(" | "))?;
+    for (address, names) in os::symbolize_all(&addresses) {
+        writeln!(out, "{address:x}\t{}", names.join(" | "))?;
     }
     out.flush()
 }

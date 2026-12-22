@@ -2424,6 +2424,11 @@ release 构建，机器负载 89–185（另有子代理在编译），绝对值
 符号解析要 PDB：`CARGO_PROFILE_RELEASE_DEBUG=1 cargo build --release -p mc-bamboo-memprof`。
 完整用法见 `src/main.rs` 开头和 `run.sh`。
 
+macOS 上（2026-12-22 起）调用栈用 `backtrace` 抓，进程读数来自 `proc_pid_rusage`（工作集一栏是
+RSS，私有提交一栏是物理占用），忙块和空闲块来自 `malloc_zone_statistics`，`compact` 调
+`malloc_zone_pressure_relief`；符号在 `quit` 时交给系统自带的 `atos` 和 `c++filt`，编译时同样要
+`CARGO_PROFILE_RELEASE_DEBUG=1`。地址空间分段和线程栈没有实现，用 `vmmap -summary` 看。
+
 `run.sh <结果目录> [端口] [profile|plain]` 固定种子 20261121、视距 8，一名 `bamboo-loadtest`
 假玩家在线 90 s，在「起服后空载 / 在线 / 玩家离开 120 s 后」各取一份读数；`plain` 用不带
 分析器的 `bamboo`、只从外面读工作集，是真实进程级读数，`profile` 才做归属细分。记账本身
@@ -2444,7 +2449,7 @@ release 构建，机器负载 89–185（另有子代理在编译），绝对值
 
 **口径限制**：归属是按函数名匹配的启发式，改函数命名或编译内联会把分配串到别的类；站点表
 满到 3/4 后新调用栈都记进 0 号「溢出」分配点；递归解析只保留最里 10 层和最外 22 层；
-只在 Windows 上有 PDB 与 `HeapCompact` 实现。
+Windows 和 macOS 以外的平台编得过，但读数全是 0。
 
 ### 20.1 续：地物注册表全进程共享（2026-11-22）
 
