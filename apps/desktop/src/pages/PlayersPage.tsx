@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import styled, { css, keyframes } from "styled-components";
 
 import type { PlayerView } from "../api/bamboo";
@@ -59,6 +59,9 @@ const Card = styled.li<{ $leaving: boolean; $joining: boolean }>`
   gap: var(--gap);
   min-width: 0;
   padding: 10px var(--gap);
+  /* 几百人时，屏幕外的卡片不排版也不画。 / Off-screen cards cost nothing. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 82px;
 
   &:hover, &:focus-within {
     background: ${({ theme }) => theme.color.hover};
@@ -155,10 +158,20 @@ function usePresence(players: PlayerView[]) {
   return shown;
 }
 
-function PlayerCard({ player, leaving, joining, open }: Entry & { open: (action: PlayerAction) => void }) {
-  const { phase, snapshot } = useServer();
-  const disabled = leaving || phase !== "running";
-  const choose = (kind: PlayerAction["kind"]) => open({ kind, player, startedAtMs: snapshot?.startedAtMs ?? null });
+interface PlayerCardProps extends Entry {
+  running: boolean;
+  startedAtMs: number | null;
+  open: (action: PlayerAction) => void;
+}
+
+/** 名单每次整份推过来，里面的对象都是新的；按名字和 UUID 比，一个人进出不用重画所有卡片。 */
+const samePlayer = ({ player: a, ...before }: PlayerCardProps, { player: b, ...after }: PlayerCardProps) =>
+  a.uuid === b.uuid && a.name === b.name && !before.leaving === !after.leaving && !before.joining === !after.joining &&
+  before.running === after.running && before.startedAtMs === after.startedAtMs && before.open === after.open;
+
+const PlayerCard = memo(function PlayerCard({ player, leaving, joining, running, startedAtMs, open }: PlayerCardProps) {
+  const disabled = leaving || !running;
+  const choose = (kind: PlayerAction["kind"]) => open({ kind, player, startedAtMs });
   const copy = async (field: "name" | "uuid") => {
     const copied = await copyText(player[field]);
     toastStore.push(
@@ -191,7 +204,7 @@ function PlayerCard({ player, leaving, joining, open }: Entry & { open: (action:
       </Actions>
     </Card>
   );
-}
+}, samePlayer);
 
 export function PlayersPage() {
   const { snapshot, settings, phase } = useServer();
@@ -246,7 +259,13 @@ export function PlayersPage() {
         <Scroll>
           <Grid>
             {visible.map((entry) => (
-              <PlayerCard key={entry.player.uuid} {...entry} open={setAction} />
+              <PlayerCard
+                key={entry.player.uuid}
+                {...entry}
+                running={phase === "running"}
+                startedAtMs={snapshot?.startedAtMs ?? null}
+                open={setAction}
+              />
             ))}
           </Grid>
         </Scroll>

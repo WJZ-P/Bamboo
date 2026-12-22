@@ -5,7 +5,7 @@ import { isPanel } from "../api/panel";
 import { changePluginsDir, devRestart, listPlugins, openPluginsDir, type PluginView, type PluginsView } from "../api/bamboo";
 import { Glyph } from "../art/Pix";
 import { PluginRelations } from "../components/plugins/PluginRelations";
-import { Button, Modal, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
+import { Button, ConfirmDialog, Panel, PanelHeader, SearchBox, StateMessage } from "../components/ui";
 import { copyText } from "../lib/format";
 import {
   MAX_POLL_GAP_MS, PLUGIN_POLL_MS, pluginActivity, type ActivityDelta, type PluginActivity, type PluginPoll,
@@ -14,6 +14,7 @@ import {
   averageAsync, averageCallback, commandText, FILTER_LABELS, formatNanos, isTroubled,
   type PluginFilter, pluginResults, SKIP_REASONS, STATE_LABELS, stateSummary,
 } from "../lib/plugins";
+import { attention } from "../state/attention";
 import { useServer } from "../state/ServerContext";
 import { errorText, toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, selection, textShadow, truncate, wellSurface } from "../theme/mixins";
@@ -24,11 +25,6 @@ const SCAN_FILTERS: PluginFilter[] = ["all", "ready", "skipped"];
 const Page = styled(Panel)`
   flex: 1;
   ${enter(0)}
-`;
-
-const Count = styled.span`
-  color: ${({ theme }) => theme.color.textDim};
-  white-space: nowrap;
 `;
 
 const Tools = styled.div`
@@ -318,20 +314,6 @@ const Timing = styled.table`
   }
 `;
 
-const Confirmation = styled.div`
-  display: flex;
-  flex-direction: column;
-  gap: var(--inset);
-
-  h2 { font-size: ${({ theme }) => theme.font.title}; }
-
-  footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--gap);
-  }
-`;
-
 const Path = styled.code`
   color: ${({ theme }) => theme.color.textFaint};
   font-family: inherit;
@@ -439,6 +421,7 @@ function PluginDetail({ plugin, running, recent, children }: {
         <Name title={plugin.name || plugin.id}>{plugin.name || plugin.id}</Name>
         {plugin.version && <Version title={plugin.version}>v{plugin.version}</Version>}
       </DetailTitle>
+      {plugin.description && <p>{plugin.description}</p>}
       {isTroubled(plugin) && (
         <Problem $tone={problemTone} role="alert">
           <ProblemTitle $tone={problemTone}>
@@ -451,7 +434,6 @@ function PluginDetail({ plugin, running, recent, children }: {
       )}
       {children}
       {running && loaded && <ActivityDetails plugin={plugin} recent={recent} />}
-      {plugin.description && <p>{plugin.description}</p>}
       <Fields>
         <dt>ID</dt><dd><CopyTag label="插件 ID" value={plugin.id} /></dd>
         {loaded && <TagList label="命令" items={plugin.commands.map(commandText)} copy />}
@@ -516,6 +498,7 @@ export function PluginsPage() {
     let disposed = false;
     let poll = 0;
     let stale = 0;
+    let waiting = false;
     let previous: PluginPoll | null = null;
     const clearWindow = () => {
       previous = null;
@@ -538,7 +521,7 @@ export function PluginsPage() {
         }
         setView(result);
         setError(null);
-        if (running) poll = window.setTimeout(load, PLUGIN_POLL_MS);
+        if (running) poll = window.setTimeout(pollAgain, PLUGIN_POLL_MS);
       } catch (reason) {
         if (!disposed) {
           window.clearTimeout(stale);
@@ -548,11 +531,20 @@ export function PluginsPage() {
         }
       }
     };
+    // 窗口看不见时停下来，回到前台马上读一次。 / Stop polling while out of sight.
+    const pollAgain = () => {
+      waiting = !attention.getSnapshot().visible;
+      if (!waiting) void load();
+    };
+    const unwatch = attention.subscribe(() => {
+      if (waiting) pollAgain();
+    });
     setConfirming(false);
     setError(null);
     void load();
     return () => {
       disposed = true;
+      unwatch();
       window.clearTimeout(poll);
       window.clearTimeout(stale);
     };
@@ -659,9 +651,6 @@ export function PluginsPage() {
   return (
     <Page>
       <PanelHeader title="插件" icon="plugin">
-        {view && !error && total > 0 && (
-          <Count>{query || active !== "all" ? `匹配 ${visible.length} / ${total} 个` : `共 ${total} 个`}</Count>
-        )}
         {phase === "stopped" && !error && (
           <Button type="button" $size="small" disabled={!view} onClick={refresh}>重新扫描</Button>
         )}
@@ -669,7 +658,7 @@ export function PluginsPage() {
           打开插件目录
         </Button>}
         {canRestart && (
-          <Button type="button" $size="small" $variant="bamboo" disabled={restarting} onClick={() => setConfirming(true)}>
+          <Button type="button" $size="small" title="重新装载插件，会断开所有玩家" disabled={restarting} onClick={() => setConfirming(true)}>
             {restarting ? "正在重启…" : "开发重启"}
           </Button>
         )}
@@ -765,17 +754,11 @@ export function PluginsPage() {
         </>
       )}
       {confirming && canRestart && (
-        <Modal labelledBy="restart-title" onClose={() => setConfirming(false)}>
-          <Confirmation>
-            <h2 id="restart-title">确认开发重启？</h2>
-            <p>将保存世界、重启服务器并重新装载插件。当前在线 {snapshot?.players.length} 人，连接会中断。</p>
-            <p>仅限开发使用。支持恢复的插件会取回状态，旧库占用的内存要等退出应用才会释放。</p>
-            <footer>
-              <Button type="button" onClick={() => setConfirming(false)}>取消</Button>
-              <Button type="button" $variant="redstone" onClick={() => void restart()}>确认重启</Button>
-            </footer>
-          </Confirmation>
-        </Modal>
+        <ConfirmDialog title="确认开发重启？" confirm="确认重启"
+          onConfirm={() => void restart()} onCancel={() => setConfirming(false)}>
+          <p>将保存世界、重启服务器并重新装载插件。当前在线 {snapshot?.players.length} 人，连接会中断。</p>
+          <p>仅限开发使用。支持恢复的插件会取回状态，旧库占用的内存要等退出应用才会释放。</p>
+        </ConfirmDialog>
       )}
     </Page>
   );

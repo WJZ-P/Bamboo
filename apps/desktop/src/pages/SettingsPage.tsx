@@ -142,7 +142,7 @@ const GroupButton = styled.button`
   align-items: center;
   gap: var(--gap);
   width: 100%;
-  height: 40px;
+  height: 36px;
   padding: 0 10px;
   color: ${({ theme }) => theme.color.textDim};
   text-align: left;
@@ -492,12 +492,24 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [locate, setLocate] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const query = search.trim().toLowerCase();
   const filtering = query !== "" || changesOnly;
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [group, query, changesOnly]);
+
+  // Ctrl / ⌘ + S 保存，和「保存设置」是同一条路。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+      event.preventDefault();
+      if (!event.repeat && !document.querySelector('[role="dialog"]')) formRef.current?.requestSubmit();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (!locate) return;
@@ -585,7 +597,7 @@ export function SettingsPage() {
       }
       replace(result.settings);
       setMessage(`已保存 · ${
-        dirtyKeys.has("logLevel") ? "重启应用后生效" : running ? "重启服务器后生效" : "下次启动服务器时生效"}`);
+        dirtyKeys.has("logLevel") ? "重启应用后生效" : running ? "重启后生效" : "下次启动服务器时生效"}`);
     } catch (reason) {
       toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
     } finally {
@@ -808,7 +820,7 @@ export function SettingsPage() {
   }
 
   return (
-    <Form onSubmit={(event) => void handleSubmit(event)}>
+    <Form ref={formRef} onSubmit={(event) => void handleSubmit(event)}>
       <Columns inert={saving || checking}>
         <Catalog as="nav" aria-label="设置分类">
           <SearchSlot onKeyDown={event => {
@@ -940,7 +952,7 @@ export function SettingsPage() {
         <Button type="button" disabled={saving} title="将全部设置恢复为默认值（只修改草稿）" onClick={restoreDefaults}>
           恢复默认值
         </Button>
-        <Button type="submit" $variant="bamboo" disabled={saving || !changed || errors.size > 0}>
+        <Button type="submit" $variant="bamboo" title="保存设置（Ctrl / ⌘ + S）" disabled={saving || !changed || errors.size > 0}>
           <Glyph name="save" />
           保存设置
         </Button>
