@@ -84,7 +84,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const legacy = join(dir, "world", "region");
   await mkdir(legacy, { recursive: true });
   await writeFile(join(legacy, "old.mca"), "preserve");
-  assert.match(await rejected("start_server", { settings }), /旧版世界布局/);
+  assert.match(await rejected("start_server", { settings }), /旧版 Minecraft 的存档/);
   assert.equal((await rpc("get_snapshot")).running, false);
   assert.equal(await readFile(join(legacy, "old.mca"), "utf8"), "preserve");
   await assert.rejects(stat(join(dir, "world", "session.lock")), { code: "ENOENT" });
