@@ -9,6 +9,7 @@
 //! bamboo-loadtest serve --addr 127.0.0.1:25565 [--max-players 500] [--view-distance 8]
 //!                       [--world-dir <目录>] [--chunk-worker-threads <N>]
 //!                       [--scenario <名字>] [--dim-bots 12,6,2] [--director-mode tick|thread]
+//!                       [--session-server <本机假会话服务的地址>]
 //!                       [--server-defaults]
 //!     用放开人数上限的 Bamboo 服务端起服，供基线脚本使用。缺省是嵌入用法的
 //!     `ServerConfig::default()`（生物和实体按官方逐位一致的精确配置）；加
@@ -106,6 +107,7 @@ Client options
 Server options
   --max-players <count>  --view-distance <chunks>  --world-dir <path>
   --chunk-worker-threads <count>  --director-mode tick|thread  --server-defaults
+  --session-server <url>
 
   -h, --help  Print this help and exit.",
             name = env!("CARGO_BIN_NAME")
@@ -339,6 +341,13 @@ async fn serve(args: &[String]) -> Result<(), Box<dyn Error>> {
     }
     config.chunk_worker_threads = chunk_worker_threads;
     config.director_mode = director_mode;
+    // 正版登录（含加密），向给的地址核对；只该指到本机的假会话服务。
+    // Online-mode login, encryption included, checked against this address; meant for a local
+    // stand-in only.
+    if let Some(url) = option(args, "--session-server")? {
+        config.online_mode = true;
+        config.session_server_url = url;
+    }
     let island_threads = config.island_threads;
     let islands = config.islands;
     let listener = tokio::net::TcpListener::bind(&addr).await?;

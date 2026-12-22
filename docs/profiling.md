@@ -231,8 +231,7 @@ Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `
 ### 量进服和传送：`join-bench`
 
 上面的假玩家每批都要「每刻 64 个区块」，量不出真客户端进服要多久。`join-bench` 照抄客户端的限速
-（`ChunkBatchSizeCalculator`），并在自己这一侧模拟链路。服务端开着 `online-mode` 时照正版登录加密，这时
-`bamboo.toml` 的 `session_server_url` 要指向一个对谁都放行的假会话服务：
+（`ChunkBatchSizeCalculator`），并在自己这一侧模拟链路：
 
 ```bash
 ./target/release/bamboo-loadtest join-bench --addr 127.0.0.1:25977 \
@@ -243,6 +242,9 @@ Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `
 - `--bots`、`--ramp`：人数，和多少秒内陆续连上（缺省 0，一起涌入）。
 - `--teleport x,z`：铺满视距后用 `/tp` 传送过去再量一遍，假玩家要先是管理员；`--teleport-spacing` 让每人落点隔开。
 - `--settle`：铺满以后再停几秒，量闲下来的往返。
+- 要量加密，用 `serve --session-server http://127.0.0.1:<端口>/session/minecraft/hasJoined` 起服，假玩家会照正版
+  登录加密。那个地址要自己起一个对谁都回档案的小服务。不要拿 `bamboo` 开着 `online-mode` 来量：它会把假玩家的
+  名字拿去问 Mojang。
 
 打印一份 JSON，时间都是毫秒。`join` 从开始连接算起：`login_finished`、`configured`、`play` 是各阶段走完；
 `terrain` 里 `position` 是收到自己的位置，`near3` 是脚下 3×3 到齐（能站住、能走），`near5` 是 5×5 到齐
