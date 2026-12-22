@@ -1958,7 +1958,11 @@ pub trait Level: LevelSideState + LevelEntities {
         0
     }
 
-    /// `Container.startOpen/stopOpen`：开箱者人数增减 `delta`。
+    /// `Container.startOpen/stopOpen`：生物开合箱子，人数增减 `delta`，从零变成有人时排上定期
+    /// 复核。声音、开盖和通知由调用方做。
+    ///
+    /// A mob opening or closing a chest: change the count by `delta` and schedule the periodic
+    /// recheck when it leaves zero. The caller does the sound, the lid and the notifications.
     fn change_container_open_count(&mut self, _pos: BlockPos, _delta: i32) {}
 
     /// 唤醒当前关注这一格或相连容器的方块实体。通知本身不读取电路输入。

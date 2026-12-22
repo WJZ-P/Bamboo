@@ -2596,8 +2596,11 @@ pub enum Command {
         /// 主手在发出命令那一刻的物品堆（落地时箱子可能已被别的傀儡改过）。
         held: mc_bamboo_protocol::item::ItemStack,
     },
-    /// `Container.startOpen/stopOpen`：铜傀儡开箱 / 关箱时改箱子的打开者人数。
-    /// `open` 为真 +1、为假 -1；落地阶段串行应用，别的铜傀儡下一刻就能读到。
+    /// `Container.startOpen/stopOpen`：铜傀儡开箱 / 关箱，人数、声音、开盖和陷阱箱的信号
+    /// 都在落地阶段串行应用，别的铜傀儡下一刻就能读到。
+    ///
+    /// A copper golem opening or closing a chest. Count, sound, lid and the trapped chest
+    /// signal are applied serially at the landing phase.
     CopperGolemChestOpen {
         pos: mc_bamboo_core::BlockPos,
         open: bool,
@@ -4665,9 +4668,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::copper_golem::apply_put_down(world, me, pos, &held);
         }
         Command::CopperGolemChestOpen { pos, open } => {
-            let _ = me;
-            let delta = if open { 1 } else { -1 };
-            world.change_container_open_count(pos, delta);
+            super::mob::copper_golem::apply_chest_open(world, me, pos, open);
         }
         Command::LayTurtleEgg {
             pos,

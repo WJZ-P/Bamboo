@@ -5,14 +5,17 @@
 
 use mc_bamboo_blocks::{
     BlockState, World,
-    entity::mob::{DamageKind, DamageSource},
+    entity::{
+        Entity,
+        mob::{DamageKind, DamageSource, MobType},
+    },
     state::{CHEST_TYPE, ChestType, HORIZONTAL_FACING, LIT, OPEN, POWER},
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_data::{blocks, items};
+use mc_bamboo_data::{blocks, items, packets::play::clientbound};
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{GameMode, PlayRequest},
+    packet::play::{EquipmentSlot, GameMode, PlayRequest},
 };
 
 use super::{ContainerKind, entry_at};
@@ -20,7 +23,7 @@ use crate::{
     inbound::Inbound,
     menu,
     region::Region,
-    world::tests::{Client, Harness},
+    world::tests::{Client, Harness, frames_with_id},
 };
 
 /// 一格陷阱箱和看得到它信号的东西：侧面一根线，上面一扇铁活板门，下面的石头侧面一根线。
@@ -230,12 +233,9 @@ fn the_recheck_notices_openers_that_vanished() {
     assert_eq!(scene.readings(), OFF);
 }
 
-/// 双箱两半各数各的人，两半都发信号。
-#[test]
-fn both_halves_of_a_double_chest_give_a_signal() {
-    let mut server = Harness::new(8);
-    let client = server.join_and_settle("Kitten");
-    let feet = BlockPos::containing(server.player(&client).position());
+/// 在玩家旁边放一对双箱，先右半后左半。
+fn double_chest(server: &mut Harness, client: &Client) -> [Site; 2] {
+    let feet = BlockPos::containing(server.player(client).position());
     let half = |half| {
         BlockState(blocks::TRAPPED_CHEST)
             .with(HORIZONTAL_FACING, Direction::North)
@@ -243,11 +243,19 @@ fn both_halves_of_a_double_chest_give_a_signal() {
     };
     let right = feet.offset(3, 1, 0);
     let region = server.region();
-    let halves = [
+    [
         Site::build(region, right, Direction::East, half(ChestType::Right)),
         Site::build(region, right.west(), Direction::West, half(ChestType::Left)),
-    ];
-    click(&mut server, &client, right.west());
+    ]
+}
+
+/// 双箱两半各数各的人，两半都发信号。
+#[test]
+fn both_halves_of_a_double_chest_give_a_signal() {
+    let mut server = Harness::new(8);
+    let client = server.join_and_settle("Kitten");
+    let halves = double_chest(&mut server, &client);
+    click(&mut server, &client, halves[1].chest);
     for site in halves {
         assert_eq!(site.readings(server.region()), (1, true, 1), "{site:?}");
     }
@@ -340,6 +348,113 @@ fn a_cloned_chest_is_not_open() {
     let entry = &scene.server.region().containers[&copy];
     assert_eq!(entry.slots[0], ItemStack::new(items::STONE, 5));
     assert_eq!((entry.open_count, entry.recheck_at), (0, None));
+}
+
+/// 放一只手里拿着三块石头的铜傀儡。
+fn spawn_golem(server: &mut Harness, feet: BlockPos) -> i32 {
+    let mut golem = Entity::by_mob_type(
+        MobType::CopperGolem,
+        Vec3::new(
+            f64::from(feet.x) + 0.5,
+            f64::from(feet.y),
+            f64::from(feet.z) + 0.5,
+        ),
+    );
+    golem.with_mob(|_, mob| {
+        mob.equipment
+            .set(EquipmentSlot::MainHand, ItemStack::new(items::STONE, 3));
+    });
+    server.spawn_entity(golem)
+}
+
+/// 铜傀儡往陷阱箱里放东西：开盖、出声、发信号，60 刻后合上；中途没了的由复核收尾。
+///
+/// A copper golem putting items into a trapped chest opens the lid, plays the sound and trips
+/// it for 60 ticks. One that disappears halfway is cleaned up by the recheck.
+#[test]
+fn a_copper_golem_trips_it_while_it_puts_items_in() {
+    for threads in [1, 2] {
+        for vanish in [false, true] {
+            let mut scene = Scene::new();
+            scene.server.set_entity_threads(threads);
+            let chest = scene.site.chest;
+            entry_at(scene.server.region(), chest, ContainerKind::Chest).slots[0] =
+                ItemStack::new(items::STONE, 5);
+            let golem = spawn_golem(&mut scene.server, chest.below().offset(0, 0, -3));
+
+            let mut waited = 0;
+            while scene.readings() == OFF {
+                scene.client.take_frames();
+                scene.server.tick();
+                waited += 1;
+                assert!(waited < 400, "铜傀儡一直没有打开箱子");
+            }
+            assert_eq!(scene.readings(), (1, true, 1));
+            scene.server.tick();
+            let frames = scene.client.take_frames();
+            assert_eq!(frames_with_id(&frames, clientbound::BLOCK_EVENT).len(), 1);
+            assert!(!frames_with_id(&frames, clientbound::SOUND).is_empty());
+
+            let mut open_for = 1;
+            if vanish {
+                scene.ticks(20);
+                assert_eq!(scene.readings(), (1, true, 1), "复核要数得到铜傀儡");
+                scene
+                    .server
+                    .region()
+                    .entities
+                    .with_mut(golem, Entity::discard);
+                scene.ticks(5);
+            } else {
+                while scene.readings() != OFF {
+                    scene.server.tick();
+                    open_for += 1;
+                    assert!(open_for < 100, "箱子一直开着");
+                }
+                assert_eq!(open_for, 59);
+                let slots = &scene.server.region().containers[&chest].slots;
+                assert_eq!(slots[0], ItemStack::new(items::STONE, 8));
+            }
+            assert_eq!(scene.readings(), OFF);
+            scene.ticks(5);
+            assert_eq!(scene.readings(), OFF);
+            let entry = &scene.server.region().containers[&chest];
+            assert_eq!((entry.open_count, entry.recheck_at), (0, None));
+        }
+    }
+}
+
+/// 铜傀儡开双箱时两半一起亮。官方 60 刻到了不关，等它转身去别处才合上。
+///
+/// A copper golem trips both halves of a double chest. Vanilla does not close it when the 60
+/// ticks are up, only once the golem has moved on.
+#[test]
+fn a_copper_golem_trips_both_halves_of_a_double_chest() {
+    let mut server = Harness::new(8);
+    let client = server.join_and_settle("Kitten");
+    let halves = double_chest(&mut server, &client);
+    let right = halves[0].chest;
+    entry_at(server.region(), right, ContainerKind::Chest).slots[0] =
+        ItemStack::new(items::STONE, 5);
+    spawn_golem(&mut server, right.below().offset(0, 0, -3));
+
+    let lit = |server: &mut Harness| halves.map(|half| half.readings(server.region()));
+    let mut waited = 0;
+    while lit(&mut server) == [OFF; 2] {
+        server.tick();
+        waited += 1;
+        assert!(waited < 400, "铜傀儡一直没有打开箱子");
+    }
+    for _ in 0..60 {
+        assert_eq!(lit(&mut server), [(1, true, 1); 2]);
+        server.tick();
+    }
+    let slots = &server.region().containers[&right].slots;
+    assert_eq!(slots[0], ItemStack::new(items::STONE, 8));
+    for _ in 0..200 {
+        server.tick();
+    }
+    assert_eq!(lit(&mut server), [OFF; 2]);
 }
 
 /// 红石缓存开着时，中继器每次都读到当时的人数。

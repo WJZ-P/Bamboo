@@ -71,8 +71,8 @@ mod testing;
 
 pub use behaviour::Behaviour;
 pub use behaviour::machines::{
-    CampfireEntity, PistonMoving, ShulkerBoxEntity, ShulkerStatus, open_lid_box, reset_lectern,
-    signal_lectern_page, signal_open_count,
+    CampfireEntity, PistonMoving, ShulkerBoxEntity, ShulkerStatus, open_lid_box, play_lid_sound,
+    reset_lectern, signal_lectern_page, signal_open_count,
 };
 /// 命令方块里不碰命令的那一半，游戏层跑 `CommandBlock.tick` 时用。
 ///

@@ -79,6 +79,7 @@ fn recording_preserves_live_region_queries_and_writes() {
     region.poi.add(ABOVE, meeting);
     let mut chest = crate::container::ContainerEntry::new(crate::container::ContainerKind::Chest);
     chest.open_count = 2;
+    region.chunks.set_block(TWO_ABOVE, blocks::CHEST);
     region.containers.insert(TWO_ABOVE, chest);
     let (mut level, _) = region.block_level();
     let mut recording = Recording::new(&mut level);

@@ -34,11 +34,15 @@ mod transport;
 
 use crate::{
     InteractionResult,
+    behaviour::machines::chest,
     entity::{
         Entity,
         ctx::{Command, EntityCtx},
     },
-    state::{BlockState, COPPER_GOLEM_POSE, CopperGolemPose, HORIZONTAL_FACING, item_is_tagged},
+    state::{
+        BlockState, CHEST_TYPE, COPPER_GOLEM_POSE, ChestType, CopperGolemPose, HORIZONTAL_FACING,
+        item_is_tagged,
+    },
 };
 
 /// `WeatheringCopper.WeatherState`：四个氧化等级，存档名和网络 id 都是这个顺序。
@@ -581,6 +585,34 @@ fn clear_transport_memories(mob: &mut Mob) {
             .memories
             .erase(MemoryType::UnreachableTransportBlockPositions);
     }
+}
+
+/// `Container.startOpen/stopOpen` 的落地。双箱是 `CompoundContainer`，两半依次开合。
+///
+/// Lands `Container.startOpen/stopOpen`. A double chest is a `CompoundContainer`, which opens
+/// and closes its halves in turn.
+pub(crate) fn apply_chest_open(
+    world: &mut crate::world::World,
+    me: &Entity,
+    pos: BlockPos,
+    open: bool,
+) {
+    for half in world.container_positions(pos) {
+        chest::change_openers(world, half, me.id, open);
+    }
+}
+
+/// `CopperGolem.hasContainerOpen`：正开着的是不是 `pos` 这一格。`opened` 是双箱的一半时，
+/// 另一半也算。
+///
+/// Whether `opened` means the container at `pos` is open. The other half of a double chest
+/// counts as well.
+pub fn has_container_open(opened: BlockPos, opened_state: BlockState, pos: BlockPos) -> bool {
+    opened == pos
+        || opened_state
+            .try_get(CHEST_TYPE)
+            .is_some_and(|half| half != ChestType::Single)
+            && opened.relative(chest::connected_direction(opened_state)) == pos
 }
 
 /// `TransportItemsBetweenContainers.pickUpItems` 的落地：从箱子取最多 16 个进主手。

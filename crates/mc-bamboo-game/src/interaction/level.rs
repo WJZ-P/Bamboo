@@ -146,6 +146,10 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) world_border: &'a WorldBorder,
     pub(crate) command_blocks:
         &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
+    /// 岛的时钟，排开合人数的定期复核用。
+    ///
+    /// The island clock, used to schedule container opener rechecks.
+    pub(crate) tick: crate::region::RegionTick,
     /// 这一刻哪些区块参与各阶段。无限超平坦模式下恒为真。
     pub(crate) tick_levels: &'a TickLevels,
     /// 「改过没存」的标记，方块逻辑的每一次写都在这里登记。
@@ -2463,8 +2467,8 @@ impl Level for RegionLevel<'_> {
     fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
-        if let Some(entry) = self.containers.get_mut(&pos) {
-            entry.open_count = (entry.open_count + delta).max(0);
+        if crate::container::kind_in(&self.chunks, pos) == Some(ContainerKind::Chest) {
+            crate::container::change_openers_by_mob(self.containers, pos, delta, self.tick);
         }
     }
 

@@ -1,10 +1,14 @@
 //! `ChestBlock`、`TrappedChestBlock`、`CopperChestBlock`、`WeatheringCopperChestBlock`、
 //! `EnderChestBlock`。
 //!
-//! 箱子物品和开合人数都在方块实体里，这里只有放置、合并成大箱子和陷阱箱的信号。
+//! 箱子物品和开合人数都在方块实体里，这里只有放置、合并成大箱子、开合声和陷阱箱的信号。
 
-use mc_bamboo_core::{BlockPos, Direction};
-use mc_bamboo_data::{Block, BlockAncestor, block_maps, blocks, tags::block_tags};
+use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_data::{
+    Block, BlockAncestor, block_maps, blocks,
+    sounds::{self, sound_event},
+    tags::block_tags,
+};
 
 use crate::behaviour::weathering::change_over_time;
 use crate::{
@@ -16,6 +20,8 @@ use crate::{
         },
     },
     context::{PlaceContext, UseContext},
+    entity::EntityUid,
+    game_event::GameEvent,
     interact::InteractionResult,
     state::{BlockState, CHEST_TYPE, ChestType, HORIZONTAL_FACING, WATERLOGGED},
     world::World,
@@ -45,6 +51,35 @@ const COPPER_TO_CHEST: [(u32, u32); 8] = [
 /// `ChestBlock`、`TrappedChestBlock`，后者只多了信号。
 pub(super) struct Chest;
 
+/// `ChestBlockEntity.startOpen`、`stopOpen`：生物打开或合上这一格，人数、声音、游戏事件和通知
+/// 一次做完。双箱由调用方两半各调一次。玩家的开合在 `mc-bamboo-game` 的 `container` 里，和
+/// 这里共用 [`play_lid_sound`] 和 [`signal_open_count`]；定期复核也在那边。
+///
+/// A mob opening or closing this cell: count, sound, game event and notifications in one go.
+/// The caller does both halves of a double chest. Players go through `container` in
+/// `mc-bamboo-game`, which shares [`play_lid_sound`] and [`signal_open_count`] and also does
+/// the periodic recheck.
+pub(crate) fn change_openers(world: &mut World, pos: BlockPos, user: EntityUid, open: bool) {
+    let state = world.block_state(pos);
+    if !state.is_a(BlockAncestor::ChestBlock) {
+        return;
+    }
+    let previous = world.container_open_count(pos);
+    world.change_container_open_count(pos, if open { 1 } else { -1 });
+    let current = world.container_open_count(pos);
+    let turned = if open { previous } else { current } == 0;
+    if turned && previous != current {
+        play_lid_sound(world, pos, open);
+        let event = if open {
+            GameEvent::ContainerOpen
+        } else {
+            GameEvent::ContainerClose
+        };
+        world.game_event_at_block(event, pos, Some(user), None);
+    }
+    signal_open_count(world, pos, previous, current);
+}
+
 /// `ChestBlockEntity.signalOpenCount`：把人数排进方块事件，客户端靠它开盖子。人数真的变了时，
 /// 陷阱箱（`TrappedChestBlockEntity`）再通知自己和下面一格周围的方块。
 ///
@@ -57,6 +92,56 @@ pub fn signal_open_count(world: &mut World, pos: BlockPos, previous: i32, curren
         world.update_neighbors_at(pos, state.block());
         world.update_neighbors_at(pos.below(), state.block());
     }
+}
+
+/// `ChestBlockEntity.playSound`。左半个箱子不响，也不取随机数；右半个在两半中间响。
+///
+/// The left half stays silent and draws no random; the right half sounds between the two.
+pub fn play_lid_sound(world: &mut World, pos: BlockPos, open: bool) {
+    let state = world.block_state(pos);
+    if state
+        .try_get(CHEST_TYPE)
+        .is_none_or(|half| half == ChestType::Left)
+    {
+        return;
+    }
+    let mut position = Vec3 {
+        x: f64::from(pos.x) + 0.5,
+        y: f64::from(pos.y) + 0.5,
+        z: f64::from(pos.z) + 0.5,
+    };
+    if state.get(CHEST_TYPE) == ChestType::Right {
+        let (step_x, _, step_z) = connected_direction(state).normal();
+        position.x += f64::from(step_x) * 0.5;
+        position.z += f64::from(step_z) * 0.5;
+    }
+    // 分开乘加，对齐 Java `nextFloat() * 0.1F + 0.9F`。
+    let pitch = world.random().next_float() * 0.1 + 0.9;
+    let sound = sound_event(lid_sound(state, open));
+    world.play_sound(position, sound, sounds::BLOCKS, 0.5, pitch, false);
+}
+
+/// `ChestBlock.getOpenChestSound`、`getCloseChestSound`：铜箱子按氧化程度分三种。
+fn lid_sound(state: BlockState, open: bool) -> &'static str {
+    let (opening, closing) = if !state.is_a(BlockAncestor::CopperChestBlock) {
+        ("minecraft:block.chest.open", "minecraft:block.chest.close")
+    } else {
+        match weather_age(state) {
+            2 => (
+                "minecraft:block.copper_chest_weathered.open",
+                "minecraft:block.copper_chest_weathered.close",
+            ),
+            3 => (
+                "minecraft:block.copper_chest_oxidized.open",
+                "minecraft:block.copper_chest_oxidized.close",
+            ),
+            _ => (
+                "minecraft:block.copper_chest.open",
+                "minecraft:block.copper_chest.close",
+            ),
+        }
+    };
+    if open { opening } else { closing }
 }
 
 /// `getConnectedDirection`：另一半在哪个方向。单个的箱子也有结果，官方靠它判定邻居变化。
@@ -453,9 +538,10 @@ impl Behaviour for EnderChest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BlockTicks, testing::TestLevel};
+    use crate::{BlockTicks, level::Effect, testing::TestLevel};
 
     const POS: BlockPos = BlockPos::new(0, 64, 0);
+    const MOB: EntityUid = 7;
 
     fn trapped() -> BlockState {
         BlockState(blocks::TRAPPED_CHEST)
@@ -487,5 +573,55 @@ mod tests {
                 assert_eq!(world.direct_signal(POS, direction), strong, "{direction:?}");
             }
         }
+    }
+
+    /// 生物开合一次：从没人到有人、从有人到没人各响一声，中间只报人数。
+    #[test]
+    fn the_lid_sounds_only_when_the_first_opens_and_the_last_closes() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.set(POS, trapped());
+        let mut run = |open: bool| {
+            let mut world = World::new(&mut level, &mut ticks);
+            change_openers(&mut world, POS, MOB, open);
+            let count = world.container_open_count(POS);
+            let sounds = world.into_effects();
+            let sounds = sounds
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Sound { .. }))
+                .count();
+            (count, sounds)
+        };
+        assert_eq!(run(true), (1, 1));
+        assert_eq!(run(true), (2, 0));
+        assert_eq!(run(false), (1, 0));
+        assert_eq!(run(false), (0, 1));
+    }
+
+    /// 左半个箱子不出声，右半个在两半中间出声。
+    #[test]
+    fn a_double_chest_sounds_once_between_its_halves() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let half = |half| {
+            trapped()
+                .with(HORIZONTAL_FACING, Direction::North)
+                .with(CHEST_TYPE, half)
+        };
+        level.set(POS, half(ChestType::Right));
+        level.set(POS.west(), half(ChestType::Left));
+        let mut world = World::new(&mut level, &mut ticks);
+        for pos in [POS, POS.west()] {
+            change_openers(&mut world, pos, MOB, true);
+        }
+        let effects = world.into_effects();
+        let xs: Vec<f64> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Sound { x, .. } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs, [0.0]);
     }
 }

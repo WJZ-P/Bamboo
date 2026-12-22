@@ -302,9 +302,6 @@ impl Transport {
             let (state, sound) = interaction.animation();
             match self.interaction_tick {
                 1 => {
-                    // `ChestBlockEntity.startOpen` → `signalOpenCount` → `playSound`：
-                    // 世界随机源取一次 `nextFloat()` 算开盖音高；打开者人数 +1。
-                    let _ = cx.ctx.blocks().level_random_float();
                     cx.mob.copper_golem.opened_chest_pos = Some(target.pos);
                     cx.mob.copper_golem.state = state;
                     cx.ctx.emit(
@@ -316,9 +313,13 @@ impl Transport {
                     );
                 }
                 9 => living::play_sound(cx.me, cx.mob, sound, 1.0, 1.0),
-                60 => {
-                    // `stopOpen` 同样取一次世界随机数算关盖音高；打开者人数 -1。
-                    let _ = cx.ctx.blocks().level_random_float();
+                // 双箱的 `CompoundContainer.getEntitiesWithContainerOpen` 总是空表，官方这时
+                // 不关：傀儡转身去下一处时才清掉位置，箱子由定期复核合上。
+                //
+                // `CompoundContainer.getEntitiesWithContainerOpen` is always empty, so vanilla
+                // does not close a double chest here: the golem forgets it when it moves on
+                // and the periodic recheck closes the lid.
+                60 if !is_double_chest(cx.ctx.blocks(), target.pos) => {
                     cx.mob.copper_golem.opened_chest_pos = None;
                     cx.ctx.emit(
                         Command::CopperGolemChestOpen {
@@ -577,6 +578,14 @@ fn reached_interaction(cx: &Cx, pos: BlockPos) -> Interaction {
 /// `ContainerOpenersCounter.openCount` 就是那张表的计数（玩家和铜傀儡共用）。
 fn another_mob_interacting(cx: &Cx, pos: BlockPos) -> bool {
     cx.ctx.blocks().container_open_count(pos) > 0
+}
+
+/// 这一格是不是大箱子的一半。
+fn is_double_chest(blocks: &dyn BlockView, pos: BlockPos) -> bool {
+    blocks
+        .block_state(pos)
+        .try_get(CHEST_TYPE)
+        .is_some_and(|half| half != ChestType::Single)
 }
 
 /// `isWantedBlock`：空手找铜箱子（源），拿着物品找普通 / 陷阱箱子（目标）。

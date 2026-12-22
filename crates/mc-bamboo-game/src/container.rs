@@ -14,13 +14,15 @@ pub(crate) use table::Containers;
 use std::collections::BTreeSet;
 
 use mc_bamboo_blocks::{
-    BlockState, ShulkerBoxEntity, World, open_lid_box, signal_open_count,
-    state::{CHEST_TYPE, ChestType, FACING, HORIZONTAL_FACING, OPEN},
+    BlockState, ShulkerBoxEntity, World,
+    entity::mob::copper_golem,
+    open_lid_box, play_lid_sound, signal_open_count,
+    state::{CHEST_TYPE, ChestType, FACING, OPEN},
 };
 use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3};
 use mc_bamboo_data::{
-    BlockAncestor, blocks,
-    registries::menu,
+    BlockAncestor,
+    registries::{entity_type, menu},
     sounds::{self, sound_event},
     tags::block_tags,
 };
@@ -38,6 +40,8 @@ use crate::{
 const RECHECK_DELAY: u64 = 5;
 /// 官方 `stillValidBlockEntity` 和开合计数重查多给的格数。
 pub(crate) const CONTAINER_BUFFER: f64 = 4.0;
+/// `CopperGolem.getContainerInteractionRange`。
+const COPPER_GOLEM_RANGE: f64 = 3.0;
 
 /// 有物品栏的方块。种类决定槽位数、菜单类型和标题。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +525,29 @@ fn decrement_openers(region: &mut Region, id: PlayerId, pos: BlockPos, kind: Con
     opener_count_changed(region, pos, kind, previous);
 }
 
+/// 铜傀儡开合一格箱子时的计数，`incrementOpeners` / `decrementOpeners`。声音和通知由方块层做。
+///
+/// The count when a copper golem opens or closes one chest cell. The block layer does the
+/// sound and the notifications.
+pub(crate) fn change_openers_by_mob(
+    containers: &mut Containers,
+    pos: BlockPos,
+    delta: i32,
+    now: RegionTick,
+) {
+    let entry = entry_in(containers, pos, ContainerKind::Chest);
+    let previous = entry.open_count;
+    entry.open_count = (previous + delta).max(0);
+    if entry.open_count == 0 {
+        entry.max_range = 0.0;
+        return;
+    }
+    if previous == 0 {
+        entry.recheck_at.get_or_insert(now.plus(RECHECK_DELAY));
+    }
+    entry.max_range = entry.max_range.max(COPPER_GOLEM_RANGE);
+}
+
 /// 官方 `LevelChunk.setBlockState`：换成别的方块时旧的方块实体就没了，开合人数也跟着没了。
 /// 铜箱子氧化、打蜡时方块实体留着，人数也留着。
 ///
@@ -606,55 +633,15 @@ fn on_close(region: &mut Region, pos: BlockPos, kind: ContainerKind) {
     }
 }
 
-/// `ChestBlockEntity.playSound`。左半个箱子不响，也不取随机数。
+/// `ChestBlockEntity.playSound`，和铜傀儡开箱同一份，见 [`play_lid_sound`]。
 fn play_chest(region: &mut Region, pos: BlockPos, open: bool) {
-    let Some(state) = region.chunks.block(pos).map(BlockState) else {
-        return;
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        play_lid_sound(&mut world, pos, open);
+        world.into_effects()
     };
-    if !state.has(CHEST_TYPE) || state.get(CHEST_TYPE) == ChestType::Left {
-        return;
-    }
-    let (mut x, y, mut z) = block_center(pos);
-    if state.get(CHEST_TYPE) == ChestType::Right {
-        // `getConnectedDirection`：右半边是朝向的逆时针。
-        let (step_x, _, step_z) = state.get(HORIZONTAL_FACING).counter_clockwise().normal();
-        x += f64::from(step_x) * 0.5;
-        z += f64::from(step_z) * 0.5;
-    }
-    play_hinge(region, x, y, z, sound_event(chest_sound_name(state, open)));
-}
-
-fn chest_sound_name(state: BlockState, open: bool) -> &'static str {
-    let weathered = state.is_same_block(BlockState(blocks::WEATHERED_COPPER_CHEST))
-        || state.is_same_block(BlockState(blocks::WAXED_WEATHERED_COPPER_CHEST));
-    let oxidized = state.is_same_block(BlockState(blocks::OXIDIZED_COPPER_CHEST))
-        || state.is_same_block(BlockState(blocks::WAXED_OXIDIZED_COPPER_CHEST));
-    if weathered {
-        return if open {
-            "minecraft:block.copper_chest_weathered.open"
-        } else {
-            "minecraft:block.copper_chest_weathered.close"
-        };
-    }
-    if oxidized {
-        return if open {
-            "minecraft:block.copper_chest_oxidized.open"
-        } else {
-            "minecraft:block.copper_chest_oxidized.close"
-        };
-    }
-    if state.is_a(BlockAncestor::CopperChestBlock) {
-        return if open {
-            "minecraft:block.copper_chest.open"
-        } else {
-            "minecraft:block.copper_chest.close"
-        };
-    }
-    if open {
-        "minecraft:block.chest.open"
-    } else {
-        "minecraft:block.chest.close"
-    }
+    interaction::send_effects(region, None, &effects);
 }
 
 fn ender_chest_sound(open: bool) -> u16 {
@@ -838,7 +825,7 @@ fn run_rechecks(region: &mut Region) {
     }
 }
 
-/// 重新数一遍附近还开着这个容器的玩家。官方 `ContainerOpenersCounter.recheckOpeners`。
+/// 重新数一遍附近还开着这个容器的玩家和铜傀儡。官方 `ContainerOpenersCounter.recheckOpeners`。
 fn recheck_openers(region: &mut Region, pos: BlockPos) {
     let Some(kind) = kind_at(region, pos) else {
         return;
@@ -871,6 +858,7 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
         })
         .map(|player| player.id)
         .collect();
+    let golems = golems_with_container_open(region, pos, search);
 
     region.touch(pos);
     if let Some(entry) = region.containers.get_mut(&pos) {
@@ -878,7 +866,8 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
     }
     // 官方取每个打开者自己的 `getContainerInteractionRange`（即 `BLOCK_INTERACTION_RANGE`）最大值。
     // Vanilla takes the max `getContainerInteractionRange` (`BLOCK_INTERACTION_RANGE`) across openers.
-    let range = users.iter().fold(0.0_f64, |best, uid| {
+    let golem_range = if golems == 0 { 0.0 } else { COPPER_GOLEM_RANGE };
+    let range = users.iter().fold(golem_range, |best, uid| {
         region.players.get(uid).map_or(best, |player| {
             best.max(
                 player
@@ -892,7 +881,7 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
         .containers
         .get(&pos)
         .map_or(0, |entry| entry.open_count);
-    let current = users.len() as i32;
+    let current = (users.len() + golems) as i32;
     if previous != current {
         if current != 0 && previous == 0 {
             on_open(region, pos, kind);
@@ -926,6 +915,25 @@ fn recheck_openers(region: &mut Region, pos: BlockPos) {
             entry.recheck_at = Some(region.tick.plus(RECHECK_DELAY));
         }
     }
+}
+
+/// 附近有几只铜傀儡正开着这个位置上的箱子。
+fn golems_with_container_open(region: &Region, pos: BlockPos, search: Aabb) -> usize {
+    let entities = &region.entities;
+    entities
+        .uids_of_type(entity_type::COPPER_GOLEM)
+        .filter(|&uid| {
+            entities
+                .public_at(uid)
+                .is_some_and(|golem| !golem.removed && search.intersects(golem.bounding_box()))
+        })
+        .filter_map(|uid| entities.get(uid)?.kind.mob()?.copper_golem.opened_chest_pos)
+        .filter(|&opened| {
+            region.chunks.block(opened).is_some_and(|state| {
+                copper_golem::has_container_open(opened, BlockState(state), pos)
+            })
+        })
+        .count()
 }
 
 /// 玩家是不是正开着这个位置上的容器。

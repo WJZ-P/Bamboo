@@ -1168,6 +1168,7 @@ impl Region {
             difficulty: self.global.difficulty,
             world_border: &self.global.world_border,
             command_blocks: &mut self.command_blocks,
+            tick: self.tick,
             tick_levels: &self.tick_levels,
             dirty: &mut self.dirty,
             chunk_profiler: self
