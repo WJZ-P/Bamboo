@@ -28,9 +28,14 @@ if (!root) {
 }
 
 const view = createRoot(root);
+let streaming = false;
 function start() {
-  void startLogStream();
-  void startMetricsStream();
+  // 令牌失效后重新登录会再走一遍，订阅只接一次。
+  if (!streaming) {
+    streaming = true;
+    void startLogStream();
+    void startMetricsStream();
+  }
   view.render(
     <StrictMode>
       <App />
@@ -38,6 +43,7 @@ function start() {
   );
 }
 if (isPanel) {
-  window.addEventListener("panel-disconnected", () => view.render(<PanelLogin lost start={start} />));
-  view.render(<PanelLogin start={start} />);
+  const login = (expired: boolean) =>
+    view.render(<PanelLogin key={String(expired)} expired={expired} start={start} onExpired={() => login(true)} />);
+  login(false);
 } else start();

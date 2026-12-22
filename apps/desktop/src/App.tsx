@@ -2,6 +2,7 @@ import { type CSSProperties, useCallback, useEffect, useMemo, useState } from "r
 import styled, { css, keyframes, ThemeProvider } from "styled-components";
 
 import { Hotbar } from "./components/layout/Hotbar";
+import { LinkBanner } from "./components/layout/LinkBanner";
 import { TitleBar } from "./components/layout/TitleBar";
 import { Button, Panel, StateMessage, Toasts } from "./components/ui";
 import { ConsolePage } from "./pages/ConsolePage";
@@ -175,6 +176,7 @@ function Workspace() {
         <Vignette />
         <Dim $strong={page !== "overview"} />
         <TitleBar />
+        <LinkBanner />
         <Body style={{ "--enter-direction": direction } as CSSProperties}>
           <Hotbar />
           <Stage key={shown} $leaving={page !== shown}>

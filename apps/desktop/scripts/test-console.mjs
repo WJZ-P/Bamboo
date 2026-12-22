@@ -20,6 +20,30 @@ test("catch-up batches respect clear, deduplicate live overlap and stay bounded"
   assert.deepEqual(paused, [line(0), line(1), line(2)]);
 });
 
+test("a reconnect continues after a panel restart, an ordinary drop and a cleared list", () => {
+  const at = (id, timestampMs) => ({ ...line(id, `at ${timestampMs}`), timestampMs });
+  const logs = logBuffer(10);
+  logs.append([at(0, 100), at(1, 110)]);
+  // The same process: overlap is dropped, the gap is filled.
+  assert.equal(logs.resume([at(0, 100), at(1, 110), at(2, 120)]), true);
+  assert.deepEqual(logs.read().map(l => l.timestampMs), [100, 110, 120]);
+  assert.equal(logs.resume([at(1, 110), at(2, 120)]), false);
+  // A new process that has printed fewer lines, then its live lines.
+  assert.equal(logs.resume([at(0, 500)]), true);
+  logs.append([at(1, 510)]);
+  assert.deepEqual(logs.read().map(l => l.timestampMs), [100, 110, 120, 500, 510]);
+  // A new process that has already printed past the old number, after clearing the list.
+  logs.clear();
+  logs.resume([at(0, 900), at(1, 910), at(2, 920), at(3, 930), at(4, 940)]);
+  assert.deepEqual(logs.read().map(l => l.timestampMs), [900, 910, 920, 930, 940]);
+  const ids = logs.read().map(l => l.id);
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+  // A new process that has not logged anything yet still starts from zero later.
+  logs.resume([]);
+  logs.append([at(0, 2000)]);
+  assert.equal(logs.read().at(-1).timestampMs, 2000);
+});
+
 test("a live batch racing the history request preserves the prefix and deduplicates overlap", async () => {
   const batches = [];
   let receive;

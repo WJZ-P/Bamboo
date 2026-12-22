@@ -1,4 +1,5 @@
 import { type LogLine, onLogBatch, recentLogs } from "../api/bamboo";
+import { isPanel, type Resync, subscribe } from "../api/panel";
 import { throttled } from "./attention";
 import { bootstrapLogs, logBuffer } from "./logBootstrap";
 
@@ -40,5 +41,10 @@ export const logStore = {
 
 /** 应用启动时调用一次：先接上实时日志，再补齐历史日志。 */
 export async function startLogStream() {
+  if (isPanel) {
+    await subscribe<Resync>("bamboo://resync", ({ payload }) => {
+      if (lines.resume(payload.logs)) publish();
+    });
+  }
   await bootstrapLogs(onLogBatch, recentLogs, append, MAX_LINES);
 }

@@ -1,5 +1,5 @@
 import { type MetricsSample, onMetrics, recentMetrics } from "../api/bamboo";
-import { isPanel, subscribe } from "../api/panel";
+import { isPanel, type Resync, subscribe } from "../api/panel";
 import { throttled } from "./attention";
 import { toastStore } from "./toastStore";
 
@@ -37,6 +37,7 @@ export const metricsStore = {
 /** 应用启动时调用一次：先接上实时采样，再补齐历史采样。 */
 export async function startMetricsStream() {
   if (isPanel) {
+    await subscribe<Resync>("bamboo://resync", ({ payload }) => append(payload.metrics));
     await subscribe<MetricsSample[]>("bamboo://catchup", ({ payload }) => {
       append(payload);
       toastStore.push({

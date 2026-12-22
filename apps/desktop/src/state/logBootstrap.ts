@@ -4,17 +4,34 @@ import type { LogLine } from "../api/bamboo";
  * visible list should never reset the last ID seen in this panel process. */
 export function logBuffer(limit: number) {
   let lastId = -1;
+  let lastTime = 0;
+  /** 面板进程重启后序号从头数，加上这个偏移，界面里的序号才一直往上走。 */
+  let offset = 0;
   let lines: LogLine[] = [];
+  const append = (batch: LogLine[]) => {
+    const fresh = batch
+      .map(line => (offset ? { ...line, id: line.id + offset } : line))
+      .filter(line => line.id > lastId);
+    if (!fresh.length) return false;
+    const last = fresh[fresh.length - 1];
+    lastId = last.id;
+    lastTime = last.timestampMs;
+    const next = lines.concat(fresh);
+    lines = next.length > limit ? next.slice(-limit) : next;
+    return true;
+  };
   return {
     read: () => lines,
     clear() { lines = []; },
-    append(batch: LogLine[]) {
-      const fresh = batch.filter(line => line.id > lastId);
-      if (!fresh.length) return false;
-      lastId = fresh[fresh.length - 1].id;
-      const next = lines.concat(fresh);
-      lines = next.length > limit ? next.slice(-limit) : next;
-      return true;
+    append,
+    /** History fetched after a reconnect. The panel process may have restarted meanwhile and
+     * numbers its lines from zero again, which the monotone append path would drop. */
+    resume(history: LogLine[]) {
+      const known = history.find(line => line.id + offset === lastId);
+      const newest = history.at(-1);
+      const restarted = known ? known.timestampMs !== lastTime : !newest || newest.id + offset < lastId;
+      if (restarted) offset = lastId + 1;
+      return append(history);
     },
   };
 }
