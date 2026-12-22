@@ -3,6 +3,11 @@
 //! 一 tick 里写给同一名玩家的包都攒在它的缓冲区里，tick 末尾交给连接层一次。
 //! 世界线程只和缓冲区打交道，不会等 socket。
 
+mod multicast;
+
+pub(crate) use multicast::Viewers;
+use multicast::{Multicasts, Reader};
+
 use std::{collections::BTreeMap, mem, sync::Arc};
 
 use mc_bamboo_protocol::{
@@ -63,6 +68,7 @@ struct Link {
     /// 有监听时空切片表示等待踢出，写包后保存原始文本组件至离服回调。
     /// For subscribed players an empty slice waits for a kick, then retains its component until leave.
     kick_reason: Option<Box<[u8]>>,
+    reader: Reader,
 }
 
 impl Link {
@@ -151,6 +157,7 @@ impl Link {
 pub(crate) struct Outlet<'a> {
     id: PlayerId,
     link: &'a mut Link,
+    multicasts: &'a Multicasts,
 }
 
 impl Outlet<'_> {
@@ -160,12 +167,14 @@ impl Outlet<'_> {
 
     /// 见 [`Links::send`]。 / See [`Links::send`].
     pub(crate) fn send<P: ClientboundPacket>(&mut self, packet: &P) {
+        self.link.catch_up(self.multicasts);
         self.link
             .send_with(self.id, |frames| append_frame(frames, packet));
     }
 
     /// 见 [`Links::send_encoded`]。 / See [`Links::send_encoded`].
     pub(crate) fn send_encoded(&mut self, frames: &[u8]) {
+        self.link.catch_up(self.multicasts);
         if self.link.open {
             self.link.buffer.push_raw(frames);
         }
@@ -265,6 +274,7 @@ pub(crate) struct Links {
     /// links, so one per island), taken from the first sink that offers one.
     /// Without it the flushing thread wakes on the spot.
     waking: Option<Box<dyn Waking>>,
+    multicasts: Multicasts,
 }
 
 impl Links {
@@ -406,9 +416,12 @@ impl Links {
     /// the island is parked, when the outbound mailbox is closed and empty.
     pub(crate) fn split_off(&mut self, players: &std::collections::BTreeSet<PlayerId>) -> Self {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
+        self.settle_here();
         let mut out = Self::default();
         for id in players {
-            if let Some(link) = self.links.remove(id) {
+            if let Some(mut link) = self.links.remove(id) {
+                self.multicasts.leave(link.reader);
+                link.reader = out.multicasts.join();
                 out.links.insert(*id, link);
             }
         }
@@ -419,10 +432,12 @@ impl Links {
     /// 岛合并：另一份的链路并进来。
     ///
     /// Island merge: take the other side's links.
-    pub(crate) fn absorb(&mut self, other: Self) {
+    pub(crate) fn absorb(&mut self, mut other: Self) {
         debug_assert!(self.depth == 0 && self.mail.is_empty(), "出站信箱还开着");
         debug_assert!(other.depth == 0 && other.mail.is_empty(), "出站信箱还开着");
-        for (id, link) in other.links {
+        other.settle_here();
+        for (id, mut link) in other.links {
+            link.reader = self.multicasts.join();
             let previous = self.links.insert(id, link);
             debug_assert!(previous.is_none(), "玩家在两个岛上");
         }
@@ -446,8 +461,11 @@ impl Links {
             buffer: Outgoing::default(),
             open: true,
             kick_reason: None,
+            reader: self.multicasts.join(),
         };
-        self.links.insert(id, link);
+        if let Some(previous) = self.links.insert(id, link) {
+            self.multicasts.leave(previous.reader);
+        }
     }
 
     pub(crate) fn watch_kick(&mut self, id: PlayerId) {
@@ -466,7 +484,9 @@ impl Links {
 
     /// 连接已经结束，丢掉这名玩家的链路和还没发出去的包。
     pub(crate) fn remove(&mut self, id: PlayerId) {
-        self.links.remove(&id);
+        if let Some(link) = self.links.remove(&id) {
+            self.multicasts.leave(link.reader);
+        }
     }
 
     /// 这名玩家还能收包。没有这名玩家，或者它已经被踢时是 `false`。
@@ -474,8 +494,13 @@ impl Links {
         self.links.get(&id).is_some_and(|link| link.open)
     }
 
+    /// 这名玩家开着的链路，之前发给他的都已经在缓冲里。
+    ///
+    /// This player's open link, with everything sent to them so far in its buffer.
     fn open_link(&mut self, id: PlayerId) -> Option<&mut Link> {
-        self.links.get_mut(&id).filter(|link| link.open)
+        let link = self.links.get_mut(&id).filter(|link| link.open)?;
+        link.catch_up(&self.multicasts);
+        Some(link)
     }
 
     /// 发一个包。包太大编码不出来时踢掉这名玩家，别的玩家不受影响。
@@ -523,7 +548,7 @@ impl Links {
             }
             return;
         }
-        if let Some(link) = self.links.get_mut(&to) {
+        if let Some(link) = self.open_link(to) {
             link.send_with(to, encode);
         }
     }
@@ -538,7 +563,12 @@ impl Links {
         if self.posting() || self.absent.is_some() {
             return None;
         }
-        Some(self.links.iter_mut().map(|(&id, link)| Outlet { id, link }))
+        let multicasts = &self.multicasts;
+        Some(self.links.iter_mut().map(move |(&id, link)| Outlet {
+            id,
+            link,
+            multicasts,
+        }))
     }
 
     /// `broadcastEntityEvent`：先按编号顺序投给观察者，再投给玩家本人。
@@ -599,6 +629,9 @@ impl Links {
 
     /// 发已经编码好的帧。
     pub(crate) fn send_frames(&mut self, to: PlayerId, frames: &[u8]) {
+        if frames.is_empty() {
+            return;
+        }
         if self.posting() {
             self.mail.push(FrameMail::To(to, frames.to_vec()));
             return;
@@ -648,6 +681,7 @@ impl Links {
             if let Some((_, link)) = links.next_if(|(linked, _)| **linked == id)
                 && link.open
             {
+                link.catch_up(&self.multicasts);
                 link.buffer.push_raw(frames);
             }
         }
@@ -671,6 +705,7 @@ impl Links {
             return;
         }
         for link in self.links.values_mut().filter(|link| link.open) {
+            link.catch_up(&self.multicasts);
             link.buffer.push_raw(frames);
         }
         if let Some(absent) = &mut self.absent {
@@ -696,6 +731,7 @@ impl Links {
             .iter_mut()
             .filter(|(id, link)| **id != except && link.open)
         {
+            link.catch_up(&self.multicasts);
             link.buffer.push_raw(frames);
         }
     }
@@ -714,7 +750,7 @@ impl Links {
             }
             return;
         }
-        if let Some(link) = self.links.get_mut(&to) {
+        if let Some(link) = self.open_link(to) {
             link.kick(to, reason);
         }
     }
@@ -726,6 +762,7 @@ impl Links {
     /// that address. Used only at shutdown with every island parked.
     pub(crate) fn transfer_all(&mut self, host: &str, port: u16) {
         debug_assert!(!self.posting() && self.absent.is_none());
+        self.settle_here();
         let packet = mc_bamboo_protocol::packet::play::Transfer {
             host,
             port: port.into(),
@@ -767,6 +804,7 @@ impl Links {
     /// pays a cross-thread wake per connection.
     pub(crate) fn flush(&mut self) -> u64 {
         debug_assert!(!self.posting(), "出站信箱还开着就刷出");
+        self.settle_here();
         let Some(waking) = &mut self.waking else {
             return self
                 .links

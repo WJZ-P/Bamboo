@@ -643,7 +643,7 @@ fn pairing_changes(
     let mut out = Vec::new();
     for (&id, tracked) in after {
         let was = before.get(&id).cloned().unwrap_or_default();
-        for &player in &tracked.seen_by {
+        for &player in tracked.seen_by.iter() {
             if !was.contains(&player) {
                 out.push((id, player, true));
             }

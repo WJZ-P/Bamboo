@@ -6593,6 +6593,7 @@ fn run_island_players(
         crate::debug_subscriptions::synchronize(region);
     }
     crate::player_hurt::finish_food_after_freeze(region, deferred_food);
+    region.links.settle(workers);
     region.profiler.lap(Phase::ChunkSending);
 }
 

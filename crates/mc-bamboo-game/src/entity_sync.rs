@@ -21,7 +21,7 @@ use mc_bamboo_protocol::{
 
 use crate::{
     inbound::PlayerId,
-    links::{Links, encode_frames},
+    links::{Links, Viewers, encode_frames},
     player::Player,
     region::Region,
 };
@@ -204,7 +204,7 @@ pub(crate) struct EntitySync {
     /// until the first sync after joining / respawning.
     pub(crate) sent_attributes: Vec<crate::player_attributes::AttributeState>,
     /// 看得见这名玩家的人。它们的客户端里有这个实体。
-    seen_by: BTreeSet<PlayerId>,
+    seen_by: Viewers,
     /// 配对以外改过 `seen_by`（离开、换维度）或者进了岛的次数：变了的话这名玩家的配对下一刻
     /// 整个重判（[`pairing`]）。
     ///
@@ -269,7 +269,7 @@ impl EntitySync {
             },
             sent_equipment: [const { NO_EQUIPMENT }; EQUIPMENT_SLOTS.len()],
             sent_attributes: Vec::new(),
-            seen_by: BTreeSet::new(),
+            seen_by: Viewers::default(),
             pairing_epoch: 0,
         }
     }
@@ -335,8 +335,8 @@ impl EntitySync {
     }
 
     /// 把同一份字节发给每个观察者。
-    pub(crate) fn send_to_viewers(&self, links: &mut Links, frames: &[u8]) {
-        links.send_frames_to_each(&self.seen_by, frames);
+    pub(crate) fn send_to_viewers(&mut self, links: &mut Links, frames: &[u8]) {
+        links.multicast(&mut self.seen_by, frames);
     }
 }
 
@@ -741,7 +741,7 @@ pub(crate) fn send_equipment_changes(region: &mut Region) {
 /// 开始使用物品时立即把这只手发给观察者，不改常规装备差量的基准。
 /// Send the active hand immediately without changing the regular equipment baseline.
 pub(crate) fn send_using_hand(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
-    let Some(player) = region.players.get(&id) else {
+    let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     if player.sync.seen_by.is_empty() {

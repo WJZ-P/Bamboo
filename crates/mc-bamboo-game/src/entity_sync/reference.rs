@@ -40,7 +40,7 @@ pub(crate) fn update_pairings(region: &mut Region) {
 fn viewer_changes(region: &Region, target: &Player) -> Option<ViewerChanges> {
     let mut gained = Vec::new();
     let mut lost = Vec::new();
-    for &viewer_id in &target.sync.seen_by {
+    for &viewer_id in target.sync.seen_by.iter() {
         let visible = region
             .players
             .get(&viewer_id)

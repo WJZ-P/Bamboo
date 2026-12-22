@@ -37,7 +37,7 @@ use uuid::Uuid;
 
 use crate::{
     inbound::PlayerId,
-    links::{Links, append_frames, encode_frames},
+    links::{Links, Viewers, append_frames, encode_frames},
     player::Player,
     region::Region,
 };
@@ -423,7 +423,7 @@ pub struct TrackedEntity {
     /// How things stood when pairing was last judged; `None` before the first time.
     paired: Option<Paired>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
-    seen_by: BTreeSet<PlayerId>,
+    seen_by: Viewers,
     /// 装饰实体上一次算元数据时的那份数据。指针没变就是数据没变（实体表拆合只复制引用，
     /// 改动都写时复制），这一刻不用重算非缺省值；拿着一份引用也保证地址不会被别的数据复用。
     ///
@@ -536,7 +536,7 @@ impl TrackedEntity {
             was_riding: false,
             last_passengers: Vec::new(),
             paired: None,
-            seen_by: BTreeSet::new(),
+            seen_by: Viewers::default(),
             last_decor,
             last_outside: snapshot.outside_sync,
         }
@@ -584,8 +584,8 @@ impl TrackedEntity {
         }
     }
 
-    fn send_to_viewers(&self, links: &mut Links, frames: &[u8]) {
-        links.send_frames_to_each(&self.seen_by, frames);
+    fn send_to_viewers(&mut self, links: &mut Links, frames: &[u8]) {
+        links.multicast(&mut self.seen_by, frames);
     }
 
     /// 官方 `ServerEntity.sendPairingData` 的包序列，按 bundle 里的顺序。
@@ -4350,7 +4350,7 @@ pub(crate) fn send_mob_events(
                         continue;
                     };
                     let frames = frame_from_body(&body);
-                    for &player in &tracked.seen_by {
+                    for &player in tracked.seen_by.iter() {
                         region.links.send_frames(player, &frames);
                     }
                 }
@@ -4849,7 +4849,7 @@ impl EntityTracking {
         links: &mut Links,
         landing: Option<BlockUpdate>,
     ) {
-        if let Some(tracked) = self.tracked.remove(&id)
+        if let Some(mut tracked) = self.tracked.remove(&id)
             && !tracked.seen_by.is_empty()
         {
             self.frames.clear();
@@ -4906,7 +4906,7 @@ fn update_pairings(
     let mut cursor = 0;
     match only {
         None => {
-            for &id in &tracked.seen_by {
+            for &id in tracked.seen_by.iter() {
                 if !visible(find_viewer(viewers, &mut cursor, id)) {
                     lost.push(id);
                 }
@@ -5270,7 +5270,7 @@ fn send_changes(
             vehicle: snapshot.id,
             passengers: snapshot.passengers,
         });
-        for &viewer in &tracked.seen_by {
+        for &viewer in tracked.seen_by.iter() {
             links.send_frames(viewer, &passengers);
         }
         tracked.last_passengers.clear();
@@ -5356,7 +5356,7 @@ pub(crate) fn broadcast_take(region: &mut Region, item_id: i32, player: PlayerId
         player_id: player.0,
         amount,
     });
-    for &viewer in &tracked.seen_by {
+    for &viewer in tracked.seen_by.iter() {
         region.links.send_frames(viewer, &frames);
     }
 }

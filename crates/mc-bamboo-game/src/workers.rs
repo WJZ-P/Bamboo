@@ -26,7 +26,6 @@ pub(crate) struct Workers<'p> {
 
 impl<'p> Workers<'p> {
     /// 只用当前线程。 / The current thread only.
-    #[cfg(test)]
     pub(crate) const NONE: Self = Self {
         pool: None,
         threads: 0,

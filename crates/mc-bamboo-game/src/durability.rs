@@ -284,7 +284,7 @@ pub(crate) fn award_broken(region: &mut Region, id: PlayerId, item: i32) {
 fn broadcast_break(region: &mut Region, id: PlayerId, entity_id: i32, event: u8) {
     let frames = encode_frames(&EntityEvent { entity_id, event });
     region.links.send_frames(id, &frames);
-    if let Some(player) = region.players.get(&id) {
+    if let Some(player) = region.players.get_mut(&id) {
         player.sync.send_to_viewers(&mut region.links, &frames);
     }
 }

@@ -98,7 +98,7 @@ fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut
             continue;
         };
         let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
-        for viewer in tracked.seen_by {
+        for &viewer in tracked.seen_by.iter() {
             region.links.send_frames(viewer, &frames);
         }
     }
@@ -173,7 +173,7 @@ fn send_changes_reference(snapshot: &Snapshot<'_>, tracked: &mut TrackedEntity, 
             passengers: snapshot.passengers,
         });
         let frames = frame_from_body(&body);
-        for &viewer in &tracked.seen_by {
+        for &viewer in tracked.seen_by.iter() {
             links.send_frames(viewer, &frames);
         }
         tracked.last_passengers = snapshot.passengers.to_vec();

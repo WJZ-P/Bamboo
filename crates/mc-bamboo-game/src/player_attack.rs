@@ -703,7 +703,7 @@ fn send_animate(region: &mut Region, attacker: PlayerId, target: i32, action: u8
         entity_id: target,
         action,
     });
-    if let Some(player) = region.players.get(&attacker) {
+    if let Some(player) = region.players.get_mut(&attacker) {
         player.sync.send_to_viewers(&mut region.links, &frames);
     }
     region.links.send_frames(attacker, &frames);
