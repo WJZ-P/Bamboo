@@ -351,7 +351,8 @@ export function Modal({ labelledBy, onClose, children }: ModalProps) {
     const previous = document.activeElement as HTMLElement | null;
     const root = document.getElementById("root");
     if (root) root.inert = true;
-    dialogRef.current?.querySelector<HTMLElement>("button")?.focus();
+    // 小屏上长弹窗的按钮在最底下，聚焦时别把开头滚走。
+    dialogRef.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         closeRef.current();
