@@ -40,6 +40,7 @@ SAVE_ALL_LIMIT = 60
 # footprint includes fragmentation, hence the wider limit.
 LIVE_LIMIT = 4
 FOOTPRINT_LIMIT = 25
+REGION_FILE_CACHE = 256  # 服务端每个维度缓存的区域文件上限 / region files cached per dimension
 SAME_GROUND = 2000
 # 跑新图时平均每个新区块留下多少 KiB 算没放掉（区块本身是几十 KiB）。
 # Memory kept per newly generated chunk that counts as a leak; a chunk takes tens of KiB.
@@ -855,16 +856,16 @@ def distance(position):
 
 
 def valley_steps(cycles, key):
-    """同一次开服里相邻两轮谷值之差：[(差, 这一轮的新区块数)]，去掉第一轮（热身）。
+    """同一次开服里相邻两轮谷值之差：[(差, 这一轮的新区块数, 上一轮的新区块数)]，去掉第一轮（热身）。
 
     还剩一大片区块没卸掉的轮不算：那是「空服回收」的事，混进来就看不出别的在不在涨。
 
-    Valley-to-valley steps within a session with that cycle's new chunks. The first cycle
+    Valley-to-valley steps within a session with the new chunks of both cycles. The first cycle
     is warm-up: tables are built lazily and the allocator fills up. Cycles that never finished
     unloading are left out; the unloading check reports those.
     """
     cycles = [c for c in cycles if (c["loaded_left"] or 0) <= LEFT_PARKED]
-    return [(b[key] - a[key], b["new_chunks"]) for a, b in zip(cycles, cycles[1:])
+    return [(b[key] - a[key], b["new_chunks"], a["new_chunks"]) for a, b in zip(cycles, cycles[1:])
             if b["session"] == a["session"] and a.get(key) is not None and b.get(key) is not None]
 
 
@@ -880,11 +881,16 @@ def judge_memory(cycles):
         steps = valley_steps(done, key)
         # 按实际生成了多少新区块分，不按这轮的名字：老地方头一回飞也会补出一些。
         # Split by chunks really generated; the first "old ground" flight still adds some.
-        old = [d for d, new in steps if new < SAME_GROUND]
-        new = [(d, n) for d, n in steps if n >= SAME_GROUND]
+        # 跑完新图头一回飞老地方算热身：那时才第一次从磁盘读回这些区块，各种缓存要填。真漏的话，
+        # 接着再飞一轮老地方照样涨。
+        # The first old-ground flight after new ground is warm-up: it is the first to read those
+        # chunks back from disk and fills caches. A real leak keeps growing on the next one too.
+        old = [d for d, new, before in steps if new < SAME_GROUND and before < SAME_GROUND]
+        warm = [d for d, new, before in steps if new < SAME_GROUND <= before]
+        new = [(d, n) for d, n, _ in steps if n >= SAME_GROUND]
         if len(old) < 3:
             if steps:
-                texts.append(f"{name}：没跑新图的轮数太少，看不出走势")
+                texts.append(f"{name}：连着飞老地方的轮数太少，看不出走势")
         else:
             limit = max(limit, statistics.median(c[key] for c in done if c.get(key)) * 0.01)
             mean, rising = statistics.mean(old), sum(d > 0 for d in old) / len(old)
@@ -892,8 +898,11 @@ def judge_memory(cycles):
             passed &= not bad
             numbers[f"{key}_old_ground"] = {"steps_mib": [round(d, 1) for d in old],
                                             "mean_mib": round(mean, 1), "limit_mib": round(limit, 1)}
-            texts.append(f"{name}：没跑新图的 {len(old)} 轮平均每轮 {mean:+.1f} MiB，{rising:.0%} 的轮在涨"
+            texts.append(f"{name}：连着飞老地方的 {len(old)} 轮平均每轮 {mean:+.1f} MiB，{rising:.0%} 的轮在涨"
                          f"（门槛 {limit:.0f} MiB 且 70%）{'，持续上涨' if bad else ''}")
+        if warm:
+            numbers[f"{key}_warm_up"] = {"steps_mib": [round(d, 1) for d in warm]}
+            texts.append(f"{name}：跑完新图头一回飞老地方的 {len(warm)} 轮平均 {statistics.mean(warm):+.1f} MiB（热身，不判）")
         if new:
             chunks = sum(n for _, n in new)
             each = sum(d for d, _ in new) * 1024 / chunks
@@ -961,6 +970,11 @@ def judge(soak, extra):
         rows = [c for c in cycles if c["session"] == session["session"]][1:]
         for key, name, limit in (("threads", "线程", 10), ("open_files", "文件描述符", 20)):
             values = [c[key] for c in rows if c.get(key)]
+            # 区域文件缓存填满 256 个之前本来就会涨；超过它加上其余句柄还涨才算漏。
+            # The region-file cache fills up to 256 by design; only growth past that
+            # plus the other descriptors is a leak.
+            if key == "open_files" and values and values[-1] <= REGION_FILE_CACHE + 64:
+                continue
             if len(values) >= 2 and values[-1] - values[0] > limit:
                 leaks.append(f"第 {session['session']} 次开服{name} {values[0]} → {values[-1]}")
     most = max((c.get("open_files_playing") or 0 for c in cycles), default=0)
