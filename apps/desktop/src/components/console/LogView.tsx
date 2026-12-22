@@ -34,8 +34,9 @@ import { protectLog } from "./logSelection";
 const ROW = theme.layout.row;
 const OVERSCAN = 6;
 // 虚拟折行和视觉列宽须使用同一份参数。
-const WIDE = { time: 76, level: 56, padding: theme.layout.gap };
-const NARROW = { time: 58, level: 43, padding: 6 };
+const WIDE = { time: 76, level: 56, padding: theme.layout.gap, indent: 76 + 56 };
+/** 窄屏上续行只缩进一点，不对齐消息列，不然一行放不下几个字。 / Phones cannot afford a hanging column. */
+const NARROW = { time: 58, level: 43, padding: 6, indent: 12 };
 const FONT = `${theme.font.body} ${theme.font.family}`;
 const JOINER = "⁠";
 
@@ -63,7 +64,8 @@ function charWidth(char: string) {
 /** 一条日志折成的视觉行：每行在消息里的 [起, 止) 下标。 */
 type Rows = readonly (readonly [start: number, end: number])[];
 
-function wrap(message: string, maxWidth: number): Rows {
+/** 首行和续行能用的宽度可以不一样。 / The first row and the ones after it may differ in width. */
+function wrap(message: string, firstWidth: number, restWidth: number): Rows {
   const rows: [number, number][] = [];
   let start = 0;
   let width = 0;
@@ -81,7 +83,7 @@ function wrap(message: string, maxWidth: number): Rows {
       continue;
     }
     const step = charWidth(char);
-    if (width + step > maxWidth && index > start) {
+    if (width + step > (rows.length === 0 ? firstWidth : restWidth) && index > start) {
       // 最近二十几个字符里有空格就在空格后面断，没有就硬断。
       const cut = lastSpace > start && index - lastSpace < 28 ? lastSpace + 1 : index;
       rows.push([start, cut]);
@@ -108,6 +110,7 @@ const Frame = styled(Well)<{ $columns: typeof WIDE }>`
   --time-width: ${({ $columns }) => $columns.time}px;
   --level-width: ${({ $columns }) => $columns.level}px;
   --log-padding: ${({ $columns }) => $columns.padding}px;
+  --log-indent: ${({ $columns }) => $columns.indent}px;
   --log-label: ${({ $columns, theme }) => $columns === NARROW ? theme.font.tiny : theme.font.body};
   position: relative;
   display: flex;
@@ -167,6 +170,11 @@ const Level = styled.span`
   display: inline-block;
   width: var(--level-width);
   font-size: var(--log-label);
+`;
+
+const Indent = styled.span`
+  display: inline-block;
+  width: var(--log-indent);
 `;
 
 const Mark = styled.mark`
@@ -246,8 +254,7 @@ const VisualRow = memo(function VisualRow({ line, start, end, first, query }: Vi
       ) : (
         <>
           {JOINER}
-          <Time />
-          <Level />
+          <Indent />
         </>
       )}
       {highlight(line.message, start, end, query)}
@@ -265,12 +272,21 @@ interface LogViewProps {
   onFollowChange: (follow: boolean) => void;
   containsPrivateValue: (message: string) => boolean;
   empty: ReactNode;
+  /** 浮在日志底部的按钮，不占一行，出现和消失都不会顶动日志。 */
+  overlay?: ReactNode;
 }
+
+const Overlay = styled.div`
+  position: absolute;
+  right: 24px;
+  bottom: 10px;
+  z-index: 1;
+`;
 
 // 同一窗口切回控制台时复用折行，淘汰的日志随对象回收。 / Reuse wrapping across page switches.
 const cachedRows = new WeakMap<LogLine, { width: number; rows: Rows }>();
 
-export function LogView({ lines, query, follow, onFollowChange, containsPrivateValue, empty }: LogViewProps) {
+export function LogView({ lines, query, follow, onFollowChange, containsPrivateValue, empty, overlay }: LogViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
@@ -317,10 +333,12 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
   }, []);
 
   const columns = viewport.width < 440 ? NARROW : WIDE;
-  const messageWidth = viewport.width - columns.padding * 2 - columns.time - columns.level;
+  const rowWidth = viewport.width - columns.padding * 2;
+  const firstWidth = rowWidth - columns.time - columns.level;
+  const restWidth = rowWidth - columns.indent;
 
   const { offsets, total } = useMemo(() => {
-    if (messageWidth <= 0 || !fontReady) {
+    if (firstWidth <= 0 || !fontReady) {
       return { offsets: new Int32Array(1), total: 0 };
     }
     const result = new Int32Array(lines.length + 1);
@@ -328,15 +346,15 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       let cached = cachedRows.get(line);
-      if (cached?.width !== messageWidth) {
-        cached = { width: messageWidth, rows: wrap(line.message, messageWidth) };
+      if (cached?.width !== viewport.width) {
+        cached = { width: viewport.width, rows: wrap(line.message, firstWidth, restWidth) };
         cachedRows.set(line, cached);
       }
       sum += cached.rows.length;
       result[index + 1] = sum;
     }
     return { offsets: result, total: sum };
-  }, [lines, messageWidth, fontReady]);
+  }, [lines, viewport.width, firstWidth, restWidth, fontReady]);
 
   // 暂停时父组件保留原始日志，实时缓存淘汰旧行也不会移走正在阅读的内容。
   useLayoutEffect(() => {
@@ -446,7 +464,7 @@ export function LogView({ lines, query, follow, onFollowChange, containsPrivateV
           <Window style={{ transform: `translate3d(0, ${firstRow * ROW}px, 0)` }}>{rows}</Window>
         </Spacer>
       </Scroller>
-      {lines.length === 0 && <Empty>{empty}</Empty>}
+      {lines.length === 0 ? <Empty>{empty}</Empty> : overlay && <Overlay>{overlay}</Overlay>}
     </Frame>
   );
 }

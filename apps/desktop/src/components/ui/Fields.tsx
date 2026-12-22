@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, useRef } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useRef } from "react";
 import styled, { css } from "styled-components";
 
 import { Glyph } from "../../art/Pix";
@@ -108,6 +108,7 @@ export function SearchBox({ value, label, placeholder, width, onChange }: Search
       <Glyph name="search" />
       <SearchInput
         type="text"
+        data-search
         value={value}
         spellCheck={false}
         autoComplete="off"
@@ -190,7 +191,7 @@ const Knob = styled.span<{ $on: boolean }>`
 
 interface SwitchProps {
   checked: boolean;
-  label?: string;
+  label?: ReactNode;
   "aria-label"?: string;
   "aria-invalid"?: boolean;
   disabled?: boolean;

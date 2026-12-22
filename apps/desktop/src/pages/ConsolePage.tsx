@@ -272,38 +272,43 @@ const LogPanel = styled(Panel)`
   ${enter(1)}
 `;
 
+/** 筛选、搜索、跟随和导出排一行，把高度留给日志；手机上才折成两行。 */
 const Toolbar = styled.div`
-  display: flex;
   flex: none;
-  align-items: center;
-  gap: var(--gap);
   margin-bottom: var(--gap);
   container-type: inline-size;
-
-  @media (max-width: 440px) {
-    gap: 5px;
-    & > button[role="switch"] { gap: 4px; font-size: 14px; }
-  }
 `;
 
-const Filters = styled.div`
+const Tools = styled.div`
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  white-space: nowrap;
+  @container (max-width: 640px) { flex-wrap: wrap; }
+`;
+
+/** 筛选档多出来的时候，更早换成下拉框。 / More tiers switch to the dropdown sooner. */
+const compactBelow = ({ $many }: { $many: boolean }) => ($many ? 1080 : 760);
+
+const Filters = styled.div<{ $many: boolean }>`
   ${wellSurface}
   display: flex;
   flex: none;
-  @media (max-width: 735px) { display: none; }
+  @container (max-width: ${compactBelow}px) { display: none; }
 `;
 
-const CompactFilters = styled.select`
+const CompactFilters = styled.select<{ $many: boolean }>`
   display: none;
-  @media (max-width: 735px) {
+  @container (max-width: ${compactBelow}px) {
     display: block;
-    width: 96px;
+    flex: none;
+    width: 118px;
     height: 36px;
     font: inherit;
-    font-size: 14px;
     color: ${({ theme }) => theme.color.text};
     background: ${({ theme }) => theme.color.field};
     border: 2px solid ${({ theme }) => theme.color.fieldBorder};
+    ${focusRing}
   }
 `;
 
@@ -313,7 +318,6 @@ const Filter = styled.button`
   border: 0;
   background: none;
   color: ${({ theme }) => theme.color.textDim};
-  white-space: nowrap;
   ${focusRing}
 
   &:hover {
@@ -329,53 +333,39 @@ const Filter = styled.button`
     color: white;
     ${textShadow()}
   }
-
-  @container (max-width: 880px) {
-    padding: 0 4px;
-  }
-
-  /* DEBUG 和 TRACE 都出现时，给旁边的搜索框留出输入空间。 */
-  @container (max-width: 800px) {
-    ${Filters}:has(> :nth-child(6)) & { font-size: 14px; }
-  }
 `;
 
 const SearchSlot = styled.div`
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
-  max-width: 280px;
-  margin-right: auto;
-  @media (max-width: 440px) {
-    input:placeholder-shown { padding-right: 4px; text-overflow: ellipsis; }
-  }
-`;
-
-const Actions = styled.div`
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 6px;
-  margin-bottom: var(--gap);
-  white-space: nowrap;
-  @media (max-width: 600px) {
-    gap: 4px;
-    button { padding-inline: 6px; font-size: 14px; }
-    button span { display: none; }
+  max-width: 320px;
+  @container (max-width: 640px) {
+    flex-basis: calc(100% - 140px);
+    max-width: none;
   }
 `;
 
 const Count = styled.span`
   color: ${({ theme }) => theme.color.textDim};
   margin-right: auto;
-  white-space: normal;
-  @media (max-width: 440px) { font-size: 12px; line-height: 16px; }
+`;
+
+const Exports = styled.div`
+  display: flex;
+  gap: 6px;
+  @container (max-width: 900px) {
+    button { width: 36px; padding-inline: 0; }
+    button > span { display: none; }
+  }
+`;
+
+/** 手机上「跟随最新」只留前两个字。 */
+const Optional = styled.span`
+  @container (max-width: 400px) { display: none; }
 `;
 
 const Jump = styled(Button)`
   background-image: none;
-  @media (max-width: 360px) {
-    svg { width: 12px; height: 12px; }
-  }
 `;
 
 function downloadLogs(text: string) {
@@ -443,64 +433,67 @@ function LogConsole() {
   return (
     <LogPanel>
       <Toolbar>
-        <CompactFilters aria-label="日志级别" value={filter} onChange={event => setFilter(event.target.value as LevelFilter)}>
-          {shownFilters.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-        </CompactFilters>
-        <Filters role="group" aria-label="日志级别">
-          {shownFilters.map(({ id, label }) => (
-            <Filter key={id} type="button" aria-pressed={id === filter} onClick={() => setFilter(id)}>
-              {label}
-            </Filter>
-          ))}
-        </Filters>
-        <SearchSlot>
-          <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
-        </SearchSlot>
-        <Switch checked={followTail} label={followTail ? "跟随最新" : "已暂停"} aria-label="跟随最新" onChange={setFollowTail} />
+        <Tools>
+          <CompactFilters $many={shownFilters.length > 3} aria-label="日志级别" value={filter}
+            onChange={event => setFilter(event.target.value as LevelFilter)}>
+            {shownFilters.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </CompactFilters>
+          <Filters $many={shownFilters.length > 3} role="group" aria-label="日志级别">
+            {shownFilters.map(({ id, label }) => (
+              <Filter key={id} type="button" aria-pressed={id === filter} onClick={() => setFilter(id)}>
+                {label}
+              </Filter>
+            ))}
+          </Filters>
+          <SearchSlot>
+            <SearchBox value={search} label="搜索日志" placeholder="搜索日志" onChange={setSearch} />
+          </SearchSlot>
+          <Count title={filtered ? "命中条数 / 当前日志条数" : "当前日志条数"}>
+            {filtered ? `${visibleLines.length} / ${lines.length} 条` : `${lines.length} 条`}
+          </Count>
+          <Switch checked={followTail} aria-label="跟随最新" onChange={setFollowTail}
+            label={followTail ? <span>跟随<Optional>最新</Optional></span> : "已暂停"} />
+          <Exports>
+            <Button type="button" $size="small" aria-label="复制筛选日志" title="复制所有匹配的日志，含未滚动到的内容"
+              disabled={!visibleLines.length} onClick={() => void exportLogs(false)}>
+              <Glyph name="copy" /><span>复制</span>
+            </Button>
+            {isPanel && (
+              <Button type="button" $size="small" aria-label="保存筛选日志为 TXT" title="将所有匹配的日志保存为 TXT"
+                disabled={!visibleLines.length} onClick={() => void exportLogs(true)}>
+                <Glyph name="save" /><span>保存</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              $size="small"
+              aria-label="清空日志"
+              title="只清空界面，保留磁盘日志"
+              disabled={!lines.length}
+              onClick={() => {
+                logStore.clear();
+                resetFilters();
+                setFollowTail(true);
+              }}
+            >
+              <Glyph name="trash" /><span>清空</span>
+            </Button>
+          </Exports>
+        </Tools>
       </Toolbar>
-      <Actions>
-        <Count title={filtered ? "命中条数 / 当前日志条数" : "当前日志条数"}>
-          {filtered ? `${visibleLines.length} / ${lines.length} 条` : `${lines.length} 条`}
-        </Count>
-        {!followTail && (
-          <Jump type="button" $size="small" $variant="bamboo" title="回到最新并恢复跟随"
-            aria-label={`回到最新，${unread} 条未读`} onClick={() => setFollowTail(true)}>
-            <Glyph name="toBottom" />
-            {unread > 0 ? `未读 ${unread > 9999 ? "9999+" : unread}` : "回到最新"}
-          </Jump>
-        )}
-        <Button type="button" $size="small" aria-label="复制筛选日志" title="复制所有匹配的日志，含未滚动到的内容"
-          disabled={!visibleLines.length} onClick={() => void exportLogs(false)}>
-          <Glyph name="copy" /><span>复制日志</span>
-        </Button>
-        {isPanel && (
-          <Button type="button" $size="small" aria-label="保存筛选日志为 TXT" title="将所有匹配的日志保存为 TXT"
-            disabled={!visibleLines.length} onClick={() => void exportLogs(true)}>
-            <Glyph name="save" /><span>保存 TXT</span>
-          </Button>
-        )}
-        <Button
-          type="button"
-          $square
-          $size="small"
-          aria-label="清空日志"
-          title="只清空界面，保留磁盘日志"
-          disabled={!lines.length}
-          onClick={() => {
-            logStore.clear();
-            resetFilters();
-            setFollowTail(true);
-          }}
-        >
-          <Glyph name="trash" />
-        </Button>
-      </Actions>
       <LogView
         lines={visibleLines}
         query={query}
         follow={followTail}
         onFollowChange={setFollowTail}
         containsPrivateValue={containsPrivateValue}
+        overlay={!followTail && (
+          <Jump type="button" $size="small" $variant="bamboo" title="回到最新并恢复跟随"
+            aria-label={`回到最新，${unread} 条未读`} onClick={() => setFollowTail(true)}>
+            <Glyph name="toBottom" />
+            回到最新{unread > 0 && ` · ${unread > 9999 ? "9999+" : unread} 条未读`}
+          </Jump>
+        )}
         empty={
           filtered ? (
             <>

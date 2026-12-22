@@ -90,6 +90,8 @@ const Input = styled.input`
   &::placeholder {
     color: ${({ theme }) => theme.color.textFaint};
   }
+
+  &:placeholder-shown { text-overflow: ellipsis; }
 `;
 
 const Popup = styled.div`
@@ -194,6 +196,24 @@ export function CommandBar() {
       window.clearTimeout(timer);
     };
   }, [editingRoot, snapshot?.startedAtMs]);
+
+  // 和游戏里一样，按 / 就开始打命令。 / Slash starts a command, as it does in the game.
+  useEffect(() => {
+    if (!running) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey ||
+        document.querySelector('[role="dialog"]') ||
+        target?.closest("input, textarea, select, [contenteditable]")
+      ) return;
+      event.preventDefault();
+      setText((current) => current || "/");
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [running]);
 
   const matches = useMemo(() => matchingCommands(text, COMMANDS, editingRoot ? plugins : []), [text, editingRoot, plugins]);
   const showMatches = focused && running && !composing && cursor < 0 && matches.length > 0;
@@ -304,7 +324,7 @@ export function CommandBar() {
           aria-controls={showMatches ? listId : undefined}
           aria-activedescendant={showMatches ? `${listId}-${activeIndex}` : undefined}
           aria-describedby={showMatches && hasPlugin ? `${listId}-note` : undefined}
-          placeholder={running ? "输入命令，回车发送；Tab 补全，上下键翻历史" : "服务器启动后才能发命令"}
+          placeholder={running ? "输入命令，按 / 直接开始；Tab 补全，上下键翻历史" : "服务器启动后才能发命令"}
           onChange={(event) => {
             setText(event.target.value);
             setCursor(-1);

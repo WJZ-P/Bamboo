@@ -129,10 +129,20 @@ function Workspace() {
     return () => window.clearTimeout(timer);
   }, [page, shown]);
 
-  // 数字键 1–5 切页；正在输入框里打字时不响应。
+  // 数字键 1–5 切页，正在输入框里打字时不响应；Ctrl / ⌘ + F 跳到这一页的搜索框，
+  // 浏览器自带的查找搜不到虚拟列表里没画出来的日志。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+        const search = document.querySelector<HTMLInputElement>("#root:not([inert]) input[data-search]");
+        if (search) {
+          event.preventDefault();
+          search.focus();
+          search.select();
+        }
+        return;
+      }
       if (
         event.ctrlKey ||
         event.metaKey ||
