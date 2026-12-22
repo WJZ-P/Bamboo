@@ -658,7 +658,10 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
         if distance >= best_distance {
             continue;
         }
-        if !is_wanted_block(blocks, cx.mob, pos) {
+        // `isContainerLocked` 只看这一格：大箱子锁了一半，另一半照样是目标。
+        // `isContainerLocked` looks at this cell alone: with one half of a double chest locked
+        // the other is still a target.
+        if !is_wanted_block(blocks, cx.mob, pos) || blocks.container_locked(pos) {
             continue;
         }
         // 大箱子是一个目标：去过哪一半都算去过（`getConnectedTargets`），压住哪一半都开不了

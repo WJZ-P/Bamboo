@@ -3651,6 +3651,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        let value = self.level.container_locked(pos);
+        self.fact(Some(pos), 50, value);
+        value
+    }
+
     fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
         self.fact_write(pos, 12, delta);
         self.level.change_container_open_count(pos, delta);

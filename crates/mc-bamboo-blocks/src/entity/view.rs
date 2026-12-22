@@ -300,6 +300,11 @@ pub trait BlockSource {
         Vec::new()
     }
 
+    /// 这一格上没上锁，见 [`super::ctx::BlockView::container_locked`]。
+    fn container_locked(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// 箱子的开盖人数，见 [`super::ctx::BlockView::container_open_count`]。
     fn container_open_count(&self, _pos: BlockPos) -> i32 {
         0
@@ -928,6 +933,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.0.container_open_count(pos)
+    }
+
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        self.0.container_locked(pos)
     }
 
     fn container_slots(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {

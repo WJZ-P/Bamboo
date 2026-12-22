@@ -1958,6 +1958,14 @@ pub trait Level: LevelSideState + LevelEntities {
         0
     }
 
+    /// `BaseContainerBlockEntity.isLocked`，只看这一格；没有容器表时都没上锁。
+    ///
+    /// `BaseContainerBlockEntity.isLocked` for this cell alone. Worlds without a container table
+    /// have no locks.
+    fn container_locked(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `Container.startOpen/stopOpen`：生物开合箱子，人数增减 `delta`，从零变成有人时排上定期
     /// 复核。声音、开盖和通知由调用方做。
     ///

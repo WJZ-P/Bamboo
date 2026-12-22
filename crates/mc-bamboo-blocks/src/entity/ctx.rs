@@ -284,6 +284,14 @@ pub trait BlockView {
         Vec::new()
     }
 
+    /// `BaseContainerBlockEntity.isLocked`：只看这一格，不看大箱子的另一半。
+    ///
+    /// `BaseContainerBlockEntity.isLocked` for this cell alone, not the other half of a double
+    /// chest.
+    fn container_locked(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// `ChestBlockEntity.getEntitiesWithContainerOpen()` 是否有打开者，
     /// 铜傀儡排队和猫找箱子坐时用。
     fn container_open_count(&self, _pos: BlockPos) -> i32 {
@@ -1176,6 +1184,10 @@ impl BlockView for World<'_> {
 
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.level().container_open_count(pos)
+    }
+
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        self.level().container_locked(pos)
     }
 
     fn container_slots(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {

@@ -888,6 +888,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.container_open_count(pos)
     }
 
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        self.inner.container_locked(pos)
+    }
+
     fn container_slots(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.inner.container_slots(pos)
     }

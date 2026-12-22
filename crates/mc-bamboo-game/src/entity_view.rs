@@ -78,6 +78,12 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// borrowed table is the start of the tick. The precise driver reads the live table, so the
     /// drivers can differ when two golems reach one chest in the same tick.
     pub(crate) containers: &'a crate::container::Containers,
+    /// 方块实体从物品带来的组件，箱子的锁在这里。算阶段同样不改它。
+    ///
+    /// Components block entities took from their items, chest locks among them. The compute
+    /// phase does not change these either.
+    pub(crate) block_items:
+        &'a crate::pos_map::PosMap<mc_bamboo_protocol::components::ComponentPatch>,
     /// 这一维度的世界边界快照，实体的碰撞要读它。
     ///
     /// This dimension's world-border snapshot; entity collisions read it.
@@ -393,6 +399,10 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         crate::container::open_count(self.containers, pos)
     }
 
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        crate::block_items::is_locked(self.block_items, pos)
+    }
+
     fn container_slots(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.containers
             .get(&pos)
@@ -632,6 +642,7 @@ mod tests {
             moving_piston_shapes: BTreeMap::new(),
             shulker_box_shapes: BTreeMap::new(),
             containers: &region.containers,
+            block_items: &region.block_items,
             world_border: region.global.world_border.clone(),
             players: Vec::new(),
             climbing_players: Vec::new(),

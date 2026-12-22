@@ -1,8 +1,8 @@
 //! 空箱子不留条目，但它还是个箱子：铜傀儡、比较器读到的都要和有条目时一样。铜傀儡搬东西的其他
-//! 规则（大箱子、放不下的、死掉时带着的）也在这里测。
+//! 规则（大箱子、上锁的、放不下的、死掉时带着的）也在这里测。
 //!
 //! A chest with nothing in it has no table entry, yet it is still a chest: copper golems and
-//! comparators must see it like any other. The golem's other hauling rules (double chests,
+//! comparators must see it like any other. The golem's other hauling rules (double chests, locks,
 //! leftovers, what it carries when it dies) are tested here too.
 
 use mc_bamboo_blocks::{
@@ -586,4 +586,105 @@ fn a_dying_copper_golem_drops_what_it_took() {
         }
     }
     assert!(lost.is_empty(), "没有原样掉出来：{lost:?}");
+}
+
+/// 给一格箱子上锁：要拿着绊线钩才开得了。 / Lock a chest: only a tripwire hook opens it.
+fn lock(server: &mut Harness, pos: BlockPos) {
+    let BlockPos { x, y, z } = pos;
+    command(
+        server,
+        &format!("data merge block {x} {y} {z} {{lock:{{items:\"minecraft:tripwire_hook\"}}}}"),
+    );
+    assert!(crate::block_items::lock_tag(server.region(), pos).is_some());
+}
+
+/// 上锁的箱子不是目标（`isContainerLocked`）：拿着东西的绕过它去更远的没锁的那个，空手的不去
+/// 上锁的铜箱子里拿。
+///
+/// A locked chest is no target (`isContainerLocked`): a golem carrying something passes it by for
+/// one further away, and an empty-handed one leaves a locked copper chest alone.
+#[test]
+fn a_copper_golem_leaves_locked_chests_alone() {
+    let mut wrong = Vec::new();
+    for threads in DRIVERS {
+        for block in [blocks::CHEST, blocks::TRAPPED_CHEST, blocks::COPPER_CHEST] {
+            let mut server = Harness::new(8);
+            let client = server.join_and_settle("Kitten");
+            let feet = BlockPos::containing(server.player(&client).position());
+            let locked = feet.offset(3, 0, 0);
+            let open = locked.offset(5, 0, 0);
+            let region = server.region();
+            for pos in [locked, open] {
+                assert!(region.chunks.set_block(pos, block));
+            }
+            let takes = block == blocks::COPPER_CHEST;
+            if takes {
+                for pos in [locked, open] {
+                    entry_at(region, pos, ContainerKind::Chest).slots[0] =
+                        ItemStack::new(items::STONE, 16);
+                }
+            }
+            lock(&mut server, locked);
+            server.set_entity_threads(threads);
+            let carried = if takes { 0 } else { 3 };
+            let golem = spawn_golem(&mut server, locked.offset(0, 0, -4), carried);
+            for _ in 0..400 {
+                client.take_frames();
+                server.tick();
+            }
+            let region = server.region();
+            let now = [
+                stones(region, locked),
+                stones(region, open),
+                held(region, golem),
+            ];
+            if now != if takes { [16, 0, 16] } else { [0, 3, 0] } {
+                wrong.push(format!("{block}，{threads} 条线程：{now:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// 大箱子只看走去的那一格锁没锁：锁了一半就从另一半开，里面还是那 54 格；两半都锁了才不去。
+///
+/// Only the cell walked to counts for a double chest: with one half locked the golem opens the
+/// other one, which is still the same 54 slots. It stays away once both are locked.
+#[test]
+fn a_half_locked_double_chest_is_opened_from_the_other_half() {
+    let mut wrong = Vec::new();
+    for threads in DRIVERS {
+        for (lock_right, lock_left) in [(true, false), (false, true), (true, true)] {
+            let mut scene = Double::new(threads, blocks::CHEST);
+            let (right, left) = (scene.right, scene.left);
+            if lock_right {
+                lock(&mut scene.server, right);
+            }
+            if lock_left {
+                lock(&mut scene.server, left);
+            }
+            // 站在上锁的那一半跟前，不看锁就会挑它。
+            // Next to the locked half, which would be the pick if locks did not count.
+            let near = if lock_right { right } else { left };
+            let golem = spawn_golem(&mut scene.server, near.offset(0, 0, -4), 3);
+            let mut first = None;
+            for _ in 0..400 {
+                scene.tick();
+                first = first.or(opened(scene.server.region(), golem));
+            }
+            let region = scene.server.region();
+            let now = (first, stones(region, right), held(region, golem));
+            let expected = match (lock_right, lock_left) {
+                (true, true) => (None, 0, 3),
+                (true, false) => (Some(left), 3, 0),
+                _ => (Some(right), 3, 0),
+            };
+            if now != expected {
+                wrong.push(format!(
+                    "锁右 {lock_right}，锁左 {lock_left}，{threads} 条线程：{now:?}，应为 {expected:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -35,6 +35,7 @@ use uuid::Uuid;
 use crate::{
     container, container_loot,
     inbound::PlayerId,
+    pos_map::PosMap,
     region::{Region, block_entity_cell},
 };
 use mc_bamboo_blocks::behaviour::machines::{
@@ -392,10 +393,19 @@ pub(crate) fn collect_components_at(
 ///
 /// This block's lock. An empty predicate is the same as no lock, so it returns `None`.
 pub(crate) fn lock_tag(region: &Region, pos: BlockPos) -> Option<Tag> {
-    match region.block_items.get(&pos)?.get(kinds::LOCK) {
-        Some(ComponentValue::Lock(tag)) if !matches!(tag, Tag::Compound(entries) if entries.is_empty()) => {
-            Some(tag.clone())
-        }
+    lock_in(&region.block_items, pos).cloned()
+}
+
+/// 官方 `BaseContainerBlockEntity.isLocked`。
+///
+/// `BaseContainerBlockEntity.isLocked`.
+pub(crate) fn is_locked(block_items: &PosMap<ComponentPatch>, pos: BlockPos) -> bool {
+    lock_in(block_items, pos).is_some()
+}
+
+fn lock_in(block_items: &PosMap<ComponentPatch>, pos: BlockPos) -> Option<&Tag> {
+    match block_items.get(&pos)?.get(kinds::LOCK) {
+        Some(value @ ComponentValue::Lock(tag)) if !is_no_lock(kinds::LOCK, value) => Some(tag),
         _ => None,
     }
 }

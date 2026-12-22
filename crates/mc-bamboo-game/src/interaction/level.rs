@@ -2460,6 +2460,10 @@ impl Level for RegionLevel<'_> {
         crate::container::open_count(self.containers, pos)
     }
 
+    fn container_locked(&self, pos: BlockPos) -> bool {
+        crate::block_items::is_locked(self.block_items, pos)
+    }
+
     fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
         self.dirty.mark(pos.chunk());
         self.notify_container(pos);
