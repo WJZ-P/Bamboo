@@ -696,6 +696,18 @@ pub(crate) struct Islands {
     /// 测试专用：借玩家时一个都不借（改坏确认）。
     #[cfg(test)]
     pub(crate) lend_nothing: bool,
+    /// 测试专用：[`Borrow::Nobody`] 当成 [`Borrow::All`]，没有目标在用的计分改动也照样提交给
+    /// 主控（等价性对照的另一半）。
+    ///
+    /// Test only: [`Borrow::Nobody`] acts as [`Borrow::All`] and score changes no objective
+    /// uses still reach the master (the other half of the equivalence comparison).
+    #[cfg(test)]
+    pub(crate) always_borrow: bool,
+    /// 测试专用：主控借过几次全服玩家。
+    ///
+    /// Test only: how many times the master borrowed every player.
+    #[cfg(test)]
+    pub(crate) borrowed_everyone: usize,
     /// 测试专用：借玩家时不按时钟差平移（改坏确认）。
     #[cfg(test)]
     pub(crate) lend_unshifted: bool,
@@ -744,6 +756,10 @@ impl Islands {
             function_region: None,
             #[cfg(test)]
             lend_nothing: false,
+            #[cfg(test)]
+            always_borrow: false,
+            #[cfg(test)]
+            borrowed_everyone: 0,
             #[cfg(test)]
             lend_unshifted: false,
             #[cfg(test)]

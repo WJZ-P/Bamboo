@@ -11,15 +11,19 @@
 
 use std::collections::BTreeSet;
 
-use mc_bamboo_command::{Coordinates, EntitySelector, ParsedCommand, Value, permission};
+use mc_bamboo_command::{
+    Coordinates, EntitySelector, ParsedCommand, ScoreHolderSpec, SelectorFilter, Value, permission,
+};
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::director::RegionId;
 
 use crate::{
     command::{class, commands, select, source},
+    datapack::exec::Bound,
     inbound::PlayerId,
     island::{Borrow, BorrowClass, Islands},
+    region::Region,
 };
 
 #[cfg(test)]
@@ -158,6 +162,90 @@ pub(crate) fn plan_borrow(islands: &Islands, into: RegionId, id: PlayerId, line:
     #[cfg(not(test))]
     let set = planner.set;
     Borrow::Islands(set, class)
+}
+
+/// 函数（或 `/execute` 链）排给主控的这条命令落地时不用看别的岛上的玩家：来源静默（没有
+/// 反馈要发给 OP），只写计分板的分数、命令存储或者计划事件队列，持有者和实体参数只有写出来
+/// 的名字、`*` 和 `@s`，而且 `@s` 是这个岛上的人。改分数要通知客户端，广播编好的帧就够。
+/// 名单之外的一律返回假。
+///
+/// Whether landing this command, queued for the master by a function (or an `/execute`
+/// chain), never looks at players of other islands: a silent source (no feedback for ops), a
+/// write to scores, command storage or the schedule only, holder and entity arguments that
+/// are typed names, `*` or `@s`, and an `@s` that is on this island. Score changes notify
+/// clients by broadcasting encoded frames. Anything not listed returns false.
+pub(crate) fn stays_on_island(region: &Region, bound: &Bound, parsed: &ParsedCommand) -> bool {
+    if !parsed.chain.is_empty() || !source_stays(region, bound) {
+        return false;
+    }
+    let words = super::data::literal_words(parsed);
+    let mut words = words.iter().map(String::as_str);
+    let listed = match (words.next(), words.next(), words.next()) {
+        (
+            Some("scoreboard"),
+            Some("players"),
+            Some("set" | "add" | "remove" | "reset" | "enable" | "operation" | "get"),
+        ) => true,
+        // `compute` 求值的数字提供器可以带任意条件。
+        // The number provider of `compute` may carry any condition.
+        (Some("data"), ..) => super::data::targets_storage(parsed) && words.all(|w| w != "compute"),
+        (Some("schedule"), ..) => true,
+        _ => false,
+    };
+    listed
+        && parsed
+            .arguments
+            .iter()
+            .all(|(_, value)| value_stays(region, bound, value))
+}
+
+/// [`stays_on_island`] 的 `/execute store` 版：写回分数或者命令存储。
+///
+/// [`stays_on_island`] for an `/execute store` write-back to a score or command storage.
+pub(crate) fn store_stays_on_island(
+    region: &Region,
+    bound: &Bound,
+    parsed: &ParsedCommand,
+    step: u32,
+) -> bool {
+    let Some(step) = parsed.chain.get(step as usize) else {
+        return false;
+    };
+    let layer = |kind: &str| super::execute::has_literal(parsed, kind, step.level);
+    source_stays(region, bound)
+        && (layer("score") || layer("storage"))
+        && step
+            .arguments
+            .iter()
+            .all(|(_, value)| value_stays(region, bound, value))
+}
+
+fn source_stays(region: &Region, bound: &Bound) -> bool {
+    bound.silent && !bound.traced && bound.source.dim.is_none_or(|dim| dim == region.dim)
+}
+
+fn value_stays(region: &Region, bound: &Bound, value: &Value) -> bool {
+    let selector = match value {
+        Value::Entity(selector) => selector,
+        Value::ScoreHolder(ScoreHolderSpec::Selector(selector)) => selector,
+        Value::Component(_) | Value::Message(_) => return false,
+        _ => return true,
+    };
+    // 选择器的权限看来源；`@s` 换了岛就要去别的岛上找他。条件里只有 `predicate` 能看到
+    // 他以外的东西。
+    // A selector's permission comes from the source, and an `@s` who changed islands must be
+    // looked up there. Among the filters only `predicate` can see anything beyond him.
+    let here = |id: PlayerId| region.players.contains_key(&id);
+    selector.current_entity
+        && !selector
+            .filters
+            .iter()
+            .any(|filter| matches!(filter, SelectorFilter::Predicate(..)))
+        && (bound.permission.is_some() || super::console::is_console(bound.id) || here(bound.id))
+        && match bound.source.entity {
+            Some(source::Entity::Player(id)) => here(id),
+            Some(source::Entity::World(_)) | None => true,
+        }
 }
 
 /// 剖析样本按顶层字面量归类（`/execute` 不论链尾是什么都算一类）。

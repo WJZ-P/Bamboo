@@ -38,10 +38,7 @@
 use mc_bamboo_world::director::{HOME_REGION, RegionId};
 
 use super::World;
-use crate::{
-    global_port::{FunctionWrite, GlobalEffect, HeldKey, HeldWrite},
-    island::Borrow,
-};
+use crate::global_port::{FunctionWrite, GlobalEffect, HeldKey, HeldWrite};
 
 impl World {
     /// 混合驱动下岛 `id` 交回：它这一刻的函数写排进它的槽位（[`HeldKey`] 的刻号是这次派出跑
@@ -124,7 +121,7 @@ impl World {
                 .drain(..count)
                 .map(|write| write.write.into_effect())
                 .collect();
-            self.land_effects(owner, Borrow::All, effects);
+            self.land_effects(owner, effects);
         }
     }
 

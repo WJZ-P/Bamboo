@@ -128,7 +128,7 @@ impl World {
                 | GlobalEffect::PluginTabName { .. } => {
                     self.run_or_hold(Box::new(move |world| {
                         if let Some(home) = world.islands.template() {
-                            world.land_effects(home, Borrow::All, vec![effect]);
+                            world.land_effects(home, vec![effect]);
                         }
                     }));
                 }

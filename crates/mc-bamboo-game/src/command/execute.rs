@@ -2034,7 +2034,7 @@ fn is_data_or_store_target(parsed: &ParsedCommand, level: usize) -> bool {
     })
 }
 
-fn has_literal(parsed: &ParsedCommand, name: &str, level: usize) -> bool {
+pub(super) fn has_literal(parsed: &ParsedCommand, name: &str, level: usize) -> bool {
     parsed
         .chain
         .iter()

@@ -34,7 +34,7 @@ use super::World;
 use crate::{
     command::CommandWorld,
     global::Global,
-    global_port::{GlobalEffect, GlobalPort},
+    global_port::{GlobalEffect, GlobalPort, Reach},
     inbound::PlayerId,
     island::{Borrow, BorrowClass, dim_of},
 };
@@ -151,12 +151,7 @@ impl World {
     /// for another dimension (`/execute in … run …` reaching a dimension the island thread
     /// did not have), they land on a world lending every dimension; otherwise only players
     /// are lent, as before.
-    pub(super) fn land_effects(
-        &mut self,
-        id: RegionId,
-        borrow: Borrow,
-        effects: Vec<GlobalEffect>,
-    ) {
+    pub(super) fn land_effects(&mut self, id: RegionId, effects: Vec<GlobalEffect>) {
         if self.plugins.is_some()
             && self.hybrid()
             && !self.islands.all_parked()
@@ -165,7 +160,7 @@ impl World {
             self.run_or_hold(Box::new(move |world| {
                 let Some(home) = world.islands.template() else { return };
                 let id = if world.islands.is_parked(id) { id } else { home };
-                world.land_effects(id, borrow, effects);
+                world.land_effects(id, effects);
             }));
             return;
         }
@@ -186,6 +181,10 @@ impl World {
             });
             return;
         }
+        let borrow = match self.islands.get(id) {
+            Some(island) => borrow_for(&effects, &island.region),
+            None => Borrow::All,
+        };
         self.on_master(id, borrow, |global, region| {
             crate::global_port::apply_all(global, &mut CommandWorld::single(region), effects);
         });
@@ -211,6 +210,18 @@ impl World {
             let mut port = GlobalPort::Direct(global);
             work(&mut port, world);
         });
+    }
+}
+
+/// 这批改动落地时要借谁：只要有一条要看别的岛上的玩家就全借。
+///
+/// Whom landing this batch borrows: everyone as soon as one change looks at players of
+/// other islands.
+fn borrow_for(effects: &[GlobalEffect], region: &crate::region::Region) -> Borrow {
+    match effects.iter().map(|effect| effect.reach(region)).max() {
+        Some(Reach::Players) => Borrow::All,
+        Some(Reach::Links) => Borrow::Nobody,
+        Some(Reach::Island) | None => Borrow::PlayersOf(Vec::new()),
     }
 }
 

@@ -3336,6 +3336,13 @@ impl World {
         {
             borrow = Borrow::World(*class);
         }
+        #[cfg(test)]
+        {
+            if self.islands.always_borrow && matches!(borrow, Borrow::Nobody) {
+                borrow = Borrow::All;
+            }
+            self.islands.borrowed_everyone += usize::from(matches!(borrow, Borrow::All));
+        }
         // 按需借（计划 4.5.1）：先取「不在主控手里」的岛名单，再 lift 借进来的岛；
         // lift 过的槽位看起来也不在，晚取会多投一份 fan-out 帧。
         // On-demand borrowing (plan 4.5.1): take the away-island list before
@@ -5801,13 +5808,17 @@ impl World {
         // Under the hybrid drive function global writes are held and land in a fixed
         // order (`world/held_writes.rs`).
         let effects = self.hold_function_writes(id, effects);
+        #[cfg(test)]
+        let skip = !self.islands.always_borrow;
+        #[cfg(not(test))]
+        let skip = true;
+        let effects = if skip {
+            crate::global_port::skip_unused_scores(effects, self.master.global.scoreboard())
+        } else {
+            effects
+        };
         if !effects.is_empty() {
-            let borrow = if effects.iter().any(GlobalEffect::needs_other_players) {
-                Borrow::All
-            } else {
-                Borrow::PlayersOf(Vec::new())
-            };
-            self.land_effects(id, borrow, effects);
+            self.land_effects(id, effects);
         }
         if self.hybrid() {
             self.flush_held_writes(false);
@@ -6909,6 +6920,9 @@ mod between_ticks;
 #[cfg(test)]
 #[path = "world/between_ticks_tests.rs"]
 mod between_ticks_tests;
+#[cfg(test)]
+#[path = "world/borrow_nobody_tests.rs"]
+mod borrow_nobody_tests;
 #[path = "world/command_dims.rs"]
 mod command_dims;
 #[cfg(test)]

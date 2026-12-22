@@ -19,7 +19,11 @@ use mc_bamboo_command::ParsedCommand;
 use mc_bamboo_protocol::packet::play::GameMode;
 
 use crate::{
-    command::{CommandFn, CommandWorld, apply_global_action, feedback},
+    command::{
+        CommandFn, CommandWorld, apply_global_action,
+        borrow::{stays_on_island, store_stays_on_island},
+        feedback,
+    },
     global::Global,
     inbound::PlayerId,
     region::Region,
@@ -205,13 +209,74 @@ pub(crate) enum GlobalEffect {
     ExplorationTrades(Vec<crate::exploration_map::trade::OpenTrade>),
 }
 
-impl GlobalEffect {
-    /// 这条效果在主控应用时是否需要借来别的岛上的玩家（`Borrow::All`）。
-    /// 地图同步与流浪商人计时只写 `Global` 并向本岛玩家发包，不需要跨岛借人。
+/// 主控应用一条改动时碰得到多远的玩家。
+///
+/// How far the master reaches for players when it applies a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Reach {
+    /// 只写 `Global`、只给本岛玩家发包。
     ///
-    /// Whether applying this effect on the master needs players borrowed from
-    /// other islands (`Borrow::All`).
-    pub(crate) fn needs_other_players(&self) -> bool {
+    /// Writes `Global` and sends to this island's players only.
+    Island,
+    /// 给别的岛上的玩家也发包，但不看他们：[`Borrow::Nobody`](crate::island::Borrow::Nobody)。
+    ///
+    /// Also sends to players of other islands but never looks at them:
+    /// [`Borrow::Nobody`](crate::island::Borrow::Nobody).
+    Links,
+    /// 要看别的岛上的玩家（选择器、按名字找人、给 OP 的反馈）：
+    /// [`Borrow::All`](crate::island::Borrow::All)。拿不准的归这里。
+    ///
+    /// Looks at players of other islands (selectors, lookups by name, feedback to ops):
+    /// [`Borrow::All`](crate::island::Borrow::All). When in doubt, this one.
+    Players,
+}
+
+impl GlobalEffect {
+    /// 见 [`Reach`]。`region` 是交出这条改动的岛。
+    ///
+    /// See [`Reach`]; `region` is the island that handed the change over.
+    pub(crate) fn reach(&self, region: &Region) -> Reach {
+        match self {
+            Self::PluginTask { .. }
+            | Self::PluginTicket(_)
+            | Self::WanderingTraderData(_)
+            | Self::InsertMaps(_)
+            | Self::MapTick(_)
+            | Self::FramedMapTick(_)
+            | Self::Lodestones(_)
+            | Self::ExplorationChests(_)
+            | Self::ExplorationTrades(_) => Reach::Island,
+            // 分数和 Tab 名单的改动只广播编好的帧。
+            // Score and tab-list changes only broadcast encoded frames.
+            Self::Criteria { .. }
+            | Self::ScoreAwards { .. }
+            | Self::TeamKillVictim { .. }
+            | Self::RemoveEntityScores(_)
+            | Self::GameMode { .. }
+            | Self::Hat { .. }
+            | Self::ChatSession { .. }
+            | Self::PluginTabName { .. } => Reach::Links,
+            Self::Deferred {
+                bound,
+                command,
+                receiver: None,
+                ..
+            } if stays_on_island(region, bound, command.parsed()) => Reach::Links,
+            Self::Store {
+                bound,
+                command,
+                step,
+                ..
+            } if store_stays_on_island(region, bound, command.parsed(), *step) => Reach::Links,
+            _ => Reach::Players,
+        }
+    }
+
+    /// 应用这条改动会不会动到计分板（目标、队伍或分数）。拿不准的算会。
+    ///
+    /// Whether applying this change may touch the scoreboard (objectives, teams or scores).
+    /// When in doubt, yes.
+    fn may_change_scoreboard(&self) -> bool {
         !matches!(
             self,
             Self::PluginTask { .. }
@@ -223,8 +288,45 @@ impl GlobalEffect {
                 | Self::Lodestones(_)
                 | Self::ExplorationChests(_)
                 | Self::ExplorationTrades(_)
+                | Self::GameMode { .. }
+                | Self::Hat { .. }
+                | Self::ChatSession { .. }
         )
     }
+}
+
+/// 去掉应用时什么都不会做的计分改动：没有目标在用的准则和统计，计分板上没有的实体。`board`
+/// 是主控的权威副本，岛上的快照可能晚。前面留下了一条可能改计分板的改动（同一刻新建目标的
+/// 函数命令）时，后面的都原样留着，由应用时按当时的计分板判断。
+///
+/// Drop score changes that applying would ignore: criteria and stats no objective uses, and
+/// entities the scoreboard does not hold. `board` is the master's authoritative copy; an
+/// island's snapshot may lag. After a kept change that may touch the scoreboard (a function
+/// command creating an objective in the same tick) everything stays, and applying decides by
+/// the scoreboard at that point.
+pub(crate) fn skip_unused_scores(
+    mut effects: Vec<GlobalEffect>,
+    board: &crate::scoreboard::Scoreboard,
+) -> Vec<GlobalEffect> {
+    let mut settled = true;
+    effects.retain(|effect| {
+        if !settled {
+            return true;
+        }
+        let keep = match effect {
+            GlobalEffect::Criteria { changes, .. } => board.tracks_criteria(changes),
+            GlobalEffect::ScoreAwards { changes, .. } => !board.used_awards(changes).is_empty(),
+            GlobalEffect::RemoveEntityScores(uuids) => uuids.iter().any(|uuid| {
+                let mut buf = uuid::Uuid::encode_buffer();
+                let id = uuid::Uuid::from_bytes(*uuid);
+                board.has_holder(id.hyphenated().encode_lower(&mut buf))
+            }),
+            _ => true,
+        };
+        settled = !(keep && effect.may_change_scoreboard());
+        keep
+    });
+    effects
 }
 
 /// 混合驱动下一条排着、还没落到权威副本上的函数写的先后：先按它是哪一刻的（主控的刻号），

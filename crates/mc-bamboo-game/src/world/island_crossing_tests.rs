@@ -218,9 +218,6 @@ fn borrowing_nobody_is_caught() {
 /// [`cross_island_commands_and_chat_match_one_island`] 的一次运行；`lend_nothing` 为真时
 /// 多岛那份借玩家时一个都不借。
 fn run_cross_island(seed: u64, lend_nothing: bool) {
-    use super::island_runtime_tests::{
-        align, assert_in_place, assert_no_draws, print_control, print_islands, random_states,
-    };
     let script: Vec<(u64, Act)> = vec![
         (1, Act::Command(0, "gamemode creative @a")),
         // 放东西用 `/loot give`（官方只 `Inventory.add`）：`/give` 照官方每堆从岛的音效种子源取数、
@@ -272,6 +269,97 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         (23, Act::Command(1, "damage @e[type=minecraft:item] 1")),
         (24, Act::Console("setblock 8 -60 8 minecraft:stone")),
     ];
+    run_script(seed, lend_nothing, &script, None, Packets::InOrder);
+}
+
+/// 主控不借玩家就落地的计分改动、进出服和函数写，齐步驱动下多岛和一个岛结果相同：每刻的
+/// 计分板、每组的内容、每名玩家收到的包一样。目标在进行中建立、显示和删除。分数包在同一刻里
+/// 的位置本来就不同（一个岛时当场发，多岛时等岛交回），所以每刻的包排了序再比。另一遍有每刻
+/// 写分数的函数，有一次在同一刻里删除又新建目标；函数阶段和同一刻的命令、进出服谁先也本来
+/// 就不同，这一遍没有人进出，也不比包（多岛之间逐字节的比较在 `borrow_nobody_tests`）。
+///
+/// Score changes, joins, leaves and function writes the master lands without borrowing players
+/// end the same with several islands (lockstep) as with one: the scoreboard, every group's
+/// content and the packets each player gets, every tick. Objectives appear, are displayed and go
+/// away midway. Score packets sit elsewhere within the tick by design (sent at once with one
+/// island, at hand-back with several), so each tick's packets are sorted before comparing. The
+/// other pass has a function writing scores every tick, once removing and recreating an
+/// objective within the tick; whether functions run before the same tick's commands, joins
+/// and leaves also differs by design, so in that pass nobody comes or goes and the packets are
+/// skipped (`borrow_nobody_tests` compares several islands byte for byte).
+#[test]
+fn score_changes_match_one_island() {
+    let mut script = vec![
+        (1, Act::Console("xp add @a 7 points")),
+        (2, Act::Console("scoreboard objectives add lvl level")),
+        (2, Act::Console("scoreboard objectives setdisplay list lvl")),
+        (2, Act::Console("scoreboard objectives add x dummy")),
+        (2, Act::Console("scoreboard objectives add y dummy")),
+        (
+            2,
+            Act::Console("scoreboard objectives setdisplay sidebar x"),
+        ),
+        (3, Act::Console("xp add {g1} 3 levels")),
+        (
+            5,
+            Act::Console("scoreboard objectives add played minecraft.custom:minecraft.play_time"),
+        ),
+        (9, Act::Console("xp add {g0} 2 levels")),
+        (10, Act::Console("xp add @a 1 levels")),
+        (13, Act::Console("xp add @a 1 levels")),
+        (15, Act::Console("scoreboard objectives remove lvl")),
+        (17, Act::Console("xp add @a 1 levels")),
+    ];
+    let functions = "execute as @a run scoreboard players add @s y 1\n\
+         execute as @a store result score @s y run data get entity @s foodLevel\n\
+         scoreboard players add #t x 1\n\
+         scoreboard players add g1p0 x 2\n\
+         execute if score #t x matches 8 run scoreboard objectives add fresh level\n\
+         execute if score #t x matches 8 run scoreboard objectives setdisplay below_name fresh\n\
+         execute if score #t x matches 11 run scoreboard objectives remove fresh\n\
+         execute if score #t x matches 11 run scoreboard objectives add fresh level\n";
+    with_stack(move || {
+        for seed in [31_u64, 32] {
+            let functions = Some((3, functions));
+            run_script(seed, false, &script, functions, Packets::Ignored);
+        }
+        script.extend([
+            (4, Act::Join("late")),
+            (7, Act::Leave(2)),
+            (19, Act::Join("later")),
+        ]);
+        for seed in [31_u64, 32] {
+            run_script(seed, false, &script, None, Packets::AnyOrder);
+        }
+    });
+}
+
+/// [`run_script`] 怎么比每刻收到的包。
+///
+/// How [`run_script`] compares the packets of each tick.
+#[derive(Clone, Copy)]
+enum Packets {
+    InOrder,
+    AnyOrder,
+    Ignored,
+}
+
+/// 多岛（齐步）和一个岛各跑一遍 `script`，逐刻比每组的内容、时钟、计分板和每名玩家收到的字节。
+/// `functions` 是第几刻换上哪一份 `#tick` 函数。
+///
+/// Run `script` with several islands (lockstep) and with one, comparing every group's content,
+/// the clocks, the scoreboard and every player's bytes each tick. `functions` is the tick at
+/// which a `#tick` function is installed.
+fn run_script(
+    seed: u64,
+    lend_nothing: bool,
+    script: &[(u64, Act)],
+    functions: Option<(u64, &str)>,
+    packets: Packets,
+) {
+    use super::island_runtime_tests::{
+        align, assert_in_place, assert_no_draws, print_control, print_islands, random_states,
+    };
     let mut multi = set_up(seed, Harness::new_islands(2, 0));
     let mut control = set_up(
         seed,
@@ -297,6 +385,10 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         }
     }
     for tick in 0..30_u64 {
+        if let Some((_, source)) = functions.filter(|(at, _)| *at == tick) {
+            super::borrow_nobody_tests::load(&mut multi, source);
+            super::borrow_nobody_tests::load(&mut control, source);
+        }
         for (_, step) in script.iter().filter(|(at, _)| *at == tick) {
             act(&mut multi, step);
             act(&mut control, step);
@@ -316,13 +408,20 @@ fn run_cross_island(seed: u64, lend_nothing: bool) {
         let clock = control.server.world.islands.region.tick.game_time();
         assert_eq!(clocks, std::collections::BTreeSet::from([clock]), "{what}");
         for ((_, mine), (_, theirs)) in multi.clients.iter().zip(&control.clients) {
-            assert_eq!(
-                mine.take_frames(),
-                theirs.take_frames(),
-                "{what}：玩家 {:?} 收到的字节",
-                mine.id
-            );
+            let (mut left, mut right) = (mine.take_frames(), theirs.take_frames());
+            match packets {
+                Packets::InOrder => {}
+                Packets::AnyOrder => {
+                    for frames in [&mut left, &mut right] {
+                        frames.sort_by(|a, b| (a.id, &a.body).cmp(&(b.id, &b.body)));
+                    }
+                }
+                Packets::Ignored => continue,
+            }
+            assert_eq!(left, right, "{what}：玩家 {:?} 收到的字节", mine.id);
         }
+        let board = |scene: &Scene| format!("{:?}", scene.server.global().scoreboard());
+        assert_eq!(board(&multi), board(&control), "{what}：计分板");
         multi.server.world.assert_island_invariants();
     }
     assert!(
