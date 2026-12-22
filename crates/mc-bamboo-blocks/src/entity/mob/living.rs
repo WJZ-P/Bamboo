@@ -6727,6 +6727,20 @@ fn animal_death_drops(
             super::skeleton_drops::drop_worn_stack(me, ctx, stack);
         }
     }
+    // `CopperGolem.dropEquipment` 最后调 `dropPreservedEquipment`：必掉的东西上面没掉走的（关了
+    // `mob_drops`、带消失诅咒）也掉出来。
+    // `CopperGolem.dropEquipment` ends in `dropPreservedEquipment`: a guaranteed stack the roll
+    // above left behind (`mob_drops` off, vanishing curse) drops as well.
+    if mob.mob_type == super::MobType::CopperGolem {
+        for slot in super::equipment::SLOTS {
+            let stack = mob.equipment.get(slot).clone();
+            if !stack.is_empty() && mob.equipment.is_preserved(slot) {
+                mob.equipment
+                    .set(slot, mc_bamboo_protocol::item::ItemStack::empty());
+                super::skeleton_drops::drop_worn_stack(me, ctx, stack);
+            }
+        }
+    }
     if experience {
         let (base, roll) = experience_formula(mob);
         ctx.emit(

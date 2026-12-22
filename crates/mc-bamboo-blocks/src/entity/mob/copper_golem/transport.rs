@@ -29,6 +29,7 @@ use crate::{
                 Cx,
                 memory::{MemoryType, MemoryValue, PositionTracker, WalkTarget},
             },
+            equipment::GUARANTEED_DROP_CHANCE,
             living,
         },
     },
@@ -351,6 +352,11 @@ impl Transport {
                         let mut capped = taken.clone();
                         capped.count = capped.count.min(TRANSPORTED_ITEM_MAX_STACK_SIZE);
                         cx.mob.equipment.set(EquipmentSlot::MainHand, capped);
+                        // `setGuaranteedDrop`：死的时候原样掉出来，几率跟着存盘。
+                        // `setGuaranteedDrop`: death gives it back; the chance is saved.
+                        cx.mob
+                            .equipment
+                            .set_drop_chance(EquipmentSlot::MainHand, GUARANTEED_DROP_CHANCE);
                         cx.ctx
                             .emit(Command::CopperGolemPickUp { pos: target.pos }, cx.me);
                         self.clear_memories_after_match(cx);

@@ -1,11 +1,13 @@
-//! 空箱子不留条目，但它还是个箱子：铜傀儡、比较器读到的都要和有条目时一样。
+//! 空箱子不留条目，但它还是个箱子：铜傀儡、比较器读到的都要和有条目时一样。铜傀儡搬东西的其他
+//! 规则（大箱子、放不下的、死掉时带着的）也在这里测。
 //!
 //! A chest with nothing in it has no table entry, yet it is still a chest: copper golems and
-//! comparators must see it like any other.
+//! comparators must see it like any other. The golem's other hauling rules (double chests,
+//! leftovers, what it carries when it dies) are tested here too.
 
 use mc_bamboo_blocks::{
     BlockState, World,
-    entity::{Entity, ctx::BlockView, mob::MobType},
+    entity::{Entity, EntityKind, ctx::BlockView, mob::MobType},
     state::{CHEST_TYPE, ChestType, HORIZONTAL_FACING},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, Vec3};
@@ -495,4 +497,93 @@ fn an_untouched_half_still_counts_for_the_comparator() {
             );
         }
     }
+}
+
+/// 地上的石头，不算铜傀儡自己掉的铜锭。 / Stones on the ground, leaving out the golem's own ingots.
+fn stones_on_the_ground(region: &Region) -> Vec<ItemStack> {
+    region
+        .entities
+        .iter()
+        .filter_map(|entity| match &entity.kind {
+            EntityKind::Item(ground) if ground.stack.item == items::STONE => {
+                Some(ground.stack.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 铜傀儡带着东西死掉时的情形。 / What is special about the golem's death.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Death {
+    Plain,
+    AfterReload,
+    WithoutMobDrops,
+    CursedItem,
+}
+
+/// 从箱子里取来的东西必掉（`setGuaranteedDrop`、`dropPreservedEquipment`）：不是玩家打死的、存过
+/// 盘、关了 `mob_drops`、东西带消失诅咒都一样，一块不少。
+///
+/// What a golem took from a chest always drops (`setGuaranteedDrop`, `dropPreservedEquipment`):
+/// without a player's kill, after a reload, with `mob_drops` off and with a vanishing curse on it.
+#[test]
+fn a_dying_copper_golem_drops_what_it_took() {
+    let mut lost = Vec::new();
+    for threads in DRIVERS {
+        for death in [
+            Death::Plain,
+            Death::AfterReload,
+            Death::WithoutMobDrops,
+            Death::CursedItem,
+        ] {
+            let dir = D6TempDir::new(&format!("golem-death-{threads}-{death:?}"));
+            std::fs::create_dir_all(&dir.0).unwrap();
+            mc_bamboo_storage::world_dir::WorldDir::new(&dir.0)
+                .create_layout()
+                .unwrap();
+            let mut server = Harness::new_loaded_with_save(2, &dir.0);
+            server.ensure_loaded(&[CHUNK]);
+            let mut client = server.join_and_settle("Kitten");
+            let curse = if death == Death::CursedItem {
+                r#",components:{"minecraft:enchantments":{"minecraft:vanishing_curse":1}}"#
+            } else {
+                ""
+            };
+            command(
+                &mut server,
+                &format!(
+                    "setblock 10 -60 10 minecraft:copper_chest{{Items:[{{Slot:0b,id:\"minecraft:stone\",count:16{curse}}}]}}"
+                ),
+            );
+            if death == Death::WithoutMobDrops {
+                command(&mut server, "gamerule minecraft:mob_drops false");
+            }
+            server.set_entity_threads(threads);
+            let golem = spawn_golem(&mut server, CHEST.offset(0, 0, -4), 0);
+            let what = format!("{death:?}，{threads} 条线程");
+            for _ in 0..300 {
+                client.take_frames();
+                server.tick();
+            }
+            let taken = hand(server.region(), golem);
+            assert_eq!((taken.item, taken.count), (items::STONE, 16), "{what}");
+            assert_eq!(stones(server.region(), CHEST), 0, "{what}");
+            if death == Death::AfterReload {
+                server.shut_down();
+                server = Harness::new_loaded_with_save(2, &dir.0);
+                server.ensure_loaded(&[CHUNK]);
+                client = server.join_and_settle("Kitten");
+                server.set_entity_threads(threads);
+            }
+            command(&mut server, "kill @e[type=minecraft:copper_golem]");
+            client.take_frames();
+            server.tick();
+            if stones_on_the_ground(server.region()) != [taken] {
+                lost.push(what);
+            }
+            server.shut_down();
+        }
+    }
+    assert!(lost.is_empty(), "没有原样掉出来：{lost:?}");
 }
