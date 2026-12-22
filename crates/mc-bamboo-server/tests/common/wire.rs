@@ -681,16 +681,19 @@ impl Packet for AddEntity {
         let (x, y, z) = (double(reader), double(reader), double(reader));
         // 速度是官方 `ServerEntity.lastSentMovement`：站着的生物第一个同步周期就发过
         // (0, -0.0784, 0)，之后才看到它的玩家拿到的就是这个值。玩家自己不走这条路，
-        // 不在滑翔时配对包里没有速度。
+        // 不在滑翔、也没被推过时配对包里没有速度。
         // The velocity is vanilla's `ServerEntity.lastSentMovement`: a standing mob has sent
         // (0, -0.0784, 0) in its first sync cycle, so a player who sees it later gets that.
-        // Players do not go through that path and are paired with no velocity unless gliding.
+        // Players do not go through that path and are paired with no velocity unless gliding or
+        // pushed.
         let movement = reader.lp_vec3().expect("movement");
         if kind == mc_bamboo_data::registries::entity_type::PLAYER {
-            assert_eq!(
-                movement,
-                Default::default(),
-                "a player that is not gliding is paired with no movement"
+            // 测试世界会自然刷出生物，走路时被它们撞一下就发过那一点速度。
+            // The test world spawns mobs naturally; one bumping into a walking player leaves
+            // the small velocity it was sent.
+            assert!(
+                movement.length_sqr() < 0.25,
+                "a player that is not gliding is paired with at most a nudge: {movement:?}"
             );
         }
         Self {
