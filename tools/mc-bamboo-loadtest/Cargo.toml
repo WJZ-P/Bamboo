@@ -26,7 +26,6 @@ mc-bamboo-hit-rate = { path = "../mc-bamboo-hit-rate" }
 mc-bamboo-nbt.workspace = true
 mc-bamboo-protocol.workspace = true
 mc-bamboo-server.workspace = true
-mc-bamboo-world.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -46,5 +45,4 @@ libc.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [dev-dependencies]
-mc-bamboo-core.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

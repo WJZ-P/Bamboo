@@ -57,7 +57,6 @@ uuid.workspace = true
 bamboo-plugin = { path = "../bamboo-plugin" }
 mc-bamboo-plugin-example = { path = "../../tools/mc-bamboo-plugin-example", features = ["static-registration"] }
 rand_core.workspace = true
-serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -969,7 +969,6 @@ version = "0.1.0-beta.2"
 dependencies = [
  "chrono",
  "mc-bamboo-data",
- "mc-bamboo-loot",
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "serde_json",

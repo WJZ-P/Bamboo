@@ -12,7 +12,6 @@ categories = ["games"]
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 mc-bamboo-data.workspace = true
-mc-bamboo-loot.workspace = true
 mc-bamboo-nbt.workspace = true
 mc-bamboo-protocol.workspace = true
 serde_json.workspace = true

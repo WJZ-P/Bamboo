@@ -2179,7 +2179,6 @@ version = "0.1.0-beta.2"
 dependencies = [
  "chrono",
  "mc-bamboo-data",
- "mc-bamboo-loot",
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "serde_json",
@@ -2338,7 +2337,6 @@ dependencies = [
  "mc-bamboo-core",
  "mc-bamboo-data",
  "mc-bamboo-protocol",
- "mc-bamboo-recipes",
 ]
 
 [[package]]
@@ -2354,7 +2352,6 @@ dependencies = [
  "mc-bamboo-nbt",
  "mc-bamboo-protocol",
  "mc-bamboo-server",
- "mc-bamboo-world",
  "serde_json",
  "tokio",
  "tracing",
@@ -2474,7 +2471,6 @@ dependencies = [
  "hmac",
  "libc",
  "mc-bamboo-auth",
- "mc-bamboo-core",
  "mc-bamboo-data",
  "mc-bamboo-game",
  "mc-bamboo-loot",
