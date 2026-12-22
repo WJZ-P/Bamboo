@@ -6,8 +6,6 @@
 }
 ::view-transition { pointer-events: none; }
 html:not(.js) .sky-toggle { display: none; }
-/* Switch the header at the same time as its text, without a dark flash. */
-html[data-theme] .nav { transition: none; }
 .sky-toggle {
   width: 38px;
   height: 38px;
@@ -83,9 +81,9 @@ html[data-theme="light"] {
 html[data-theme="light"] :is(a, button):focus-visible { outline-color: var(--green); }
 html[data-theme="light"] a:hover:not(.btn) { color: #134d10; }
 html[data-theme="light"] .nav .brand { color: #194e13; }
-html[data-theme="light"] :is(.brand, .nav-links a, .eyebrow, .section-head h2, .panel-title,
-  .card h3, .slot b, .metric-head h4, .row-ratio, .series-name, .pending-title, .arch-list h3,
-  .plugin-card h3, .plugin-bars h4, .tabs button, .compare thead th, .step h3, .doc b,
+html[data-theme="light"] :is(.brand, .nav-links a, .eyebrow, .section-head h2, .panel-title, .vs-points h4,
+  .card h3, .slot b, .metric-head h4, .row-ratio, .series-name, .arch-list h3,
+  .plugin-card h3, .plugin-bars h4, .tabs button, .compare thead th, .download h3, .doc b,
   .footer-brand p, .intro h1, .quick-worlds a, .lab-tabs button, .lab-top > span) {
   text-shadow: none;
 }
@@ -104,7 +102,7 @@ html[data-theme="light"] :is(.btn:not(.btn-primary), .sky-toggle):hover {
   background: var(--pressed);
   border-color: var(--green);
 }
-html[data-theme="light"] :is(.btn-primary, .vs-tabs button[aria-selected="true"], .copy.done) {
+html[data-theme="light"] :is(.btn-primary, .vs-tabs button[aria-pressed="true"], .copy.done) {
   color: white;
   background: var(--green-face);
   border-color: #1d4517;
@@ -142,25 +140,22 @@ html[data-theme="light"] .quick-worlds a:is(:hover, :focus-visible) {
   outline-color: var(--green);
 }
 html[data-theme="light"] :is(.panel, .cards .card, .arch-list li, .doc, .screen,
-  .plugin-bars.rendered, .tabs button, .vs-points li, .chip, .track, .code pre, .pending,
-  .step-no, .nav-links) { border-color: var(--rim); }
+  .plugin-bars.rendered, .tabs button, .vs-points li, .chip, .track, .code pre, .nav-links) { border-color: var(--rim); }
 html[data-theme="light"] :is(.panel, .cards .card, .doc, .screen, .plugin-bars.rendered) {
   background: var(--panel);
   box-shadow: var(--bevel);
 }
-html[data-theme="light"] :is(.card, .doc):hover {
+html[data-theme="light"] .doc:hover {
   border-color: var(--green);
   box-shadow: inset 2px 2px #c9eab5, inset -2px -3px #9ac289;
 }
-html[data-theme="light"] :is(.arch-list li, .vs-points li) { border-left-color: var(--green-face); }
-html[data-theme="light"] .vs-points li.caveat { border-left-color: var(--red); }
-html[data-theme="light"] :is(.track, .code pre, .step-no, .pending) { box-shadow: inset 2px 2px #c8d5bf; }
+html[data-theme="light"] :is(.track, .code pre) { box-shadow: inset 2px 2px #c8d5bf; }
 html[data-theme="light"] .tabs button:not([aria-selected="true"]) { background: var(--well); }
 html[data-theme="light"] :is(.code pre, .reference pre code) { color: #214b1b; }
-html[data-theme="light"] .night {
-  background-image: url("img/flowers.webp");
-  background-position: center 52%;
-}
+/* 两张页脚风景都是 loading="lazy"：不显示的那张不会下载。 */
+html:not([data-theme="light"]) .by-day,
+html[data-theme="light"] .by-night { display: none; }
+.night .by-day { object-position: center 52%; }
 
 /* Two planes: a continuous block world, then raised, opaque work surfaces.
    Keep the artwork on its own layer so only the 16px blocks get nearest-neighbour scaling. */
@@ -231,7 +226,7 @@ html[data-theme="dark"] .terrain-grid [data-surface="light"] { display: none; }
 }
 
 /* Plank / stone toolbar and inset selection slots. */
-.nav, .nav.scrolled {
+.nav {
   background: var(--face);
   border-bottom: 3px solid var(--frame);
   box-shadow: 0 4px var(--shadow);
@@ -310,9 +305,14 @@ html[data-theme="dark"] .terrain-grid [data-surface="light"] { display: none; }
 }
 @media (max-width: 720px) {
   :root { --block: 32px; --gutter: 12px; --inset: 12px; --break: 28px; }
-  .ref-nav a[aria-current] { padding: 0; box-shadow: none; background: none; }
+  .ref-nav a[aria-current] { padding: 0 7px; box-shadow: none; background: none; }
   .hero, .section > .wrap, main.reference, .footer { border-width: 2px; }
   .section > .wrap, main.reference { padding-block: 20px; }
+}
+@media (max-width: 640px) {
+  html[data-theme="light"] .hero-bg::after {
+    background: linear-gradient(#0a172700 12%, #0a172799 40%, #0e251f66 75%, #0e251f33);
+  }
 }
 @media (max-width: 420px) {
   :root { --gutter: 12px; --inset: 9px; }

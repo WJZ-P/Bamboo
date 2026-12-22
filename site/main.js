@@ -13,6 +13,7 @@ const I18N = {
     title: "Bamboo · 用 Rust 从零写的 Minecraft Java 26.3 服务端",
     description:
       "Bamboo 是用 Rust 从零写的 Minecraft Java 26.3 服务端：按岛多线程，和官方代码逐位对拍，支持原生和 WASM 插件，提供桌面和 Web 控制台。",
+    scenario: "测试场景",
     higher: "越高越好",
     lower: "越低越好",
     notMeasured: "未测",
@@ -39,17 +40,12 @@ const I18N = {
     copyFailed: "复制失败",
     colon: "：",
     semicolon: "；",
-    stat: {
-      tests: (n) => String(n),
-      oracle_subcommands: (n) => String(n),
-      rust_lines: (n) => (n >= 10000 ? `${Math.round(n / 10000)} 万` : String(n)),
-      crates: (n) => String(n),
-    },
   },
   en: {
     title: "Bamboo · A Minecraft Java 26.3 server written from scratch in Rust",
     description:
       "Bamboo is a Minecraft Java 26.3 server written from scratch in Rust: island-parallel ticking, bit-for-bit checks against vanilla code, native and WASM plugins, and desktop and web consoles.",
+    scenario: "Test scenario",
     higher: "higher is better",
     lower: "lower is better",
     notMeasured: "not measured",
@@ -76,12 +72,6 @@ const I18N = {
     copyFailed: "Copy failed",
     colon: ": ",
     semicolon: "; ",
-    stat: {
-      tests: (n) => n.toLocaleString("en"),
-      oracle_subcommands: (n) => String(n),
-      rust_lines: (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n.toLocaleString("en")),
-      crates: (n) => String(n),
-    },
   },
 };
 
@@ -108,6 +98,30 @@ function el(tag, attrs = {}, children = []) {
   }
   return node;
 }
+
+/** 元素离视口不到 margin 时兑现一次。页面下半部分的数据和图片都等它。 */
+function whenNear(node, margin) {
+  return new Promise((resolve) => {
+    new IntersectionObserver(
+      (entries, observer) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        resolve();
+      },
+      { rootMargin: `${margin}px 0px` },
+    ).observe(node);
+  });
+}
+
+/** 首屏加载完、浏览器空下来以后兑现。 */
+const whenIdle = new Promise((resolve) => {
+  const idle = () => {
+    if (window.requestIdleCallback) requestIdleCallback(resolve, { timeout: 2000 });
+    else setTimeout(resolve, 200);
+  };
+  if (document.readyState === "complete") idle();
+  else window.addEventListener("load", idle, { once: true });
+});
 
 async function loadJson(path) {
   try {
@@ -170,7 +184,8 @@ document.addEventListener("click", (event) => {
   if (!nav.contains(event.target)) setMenu(false);
 });
 
-const sectionLinks = new Map($$("a", menu).map((link) => [link.hash.slice(1), link]));
+// 首屏也算一节：回到顶部时把上一节的高亮去掉。
+const sectionLinks = new Map($$('a[href^="#"]', menu).map((link) => [link.hash.slice(1), link]));
 const sectionObserver = new IntersectionObserver(
   (entries) => {
     for (const entry of entries) {
@@ -183,18 +198,17 @@ const sectionObserver = new IntersectionObserver(
   },
   { rootMargin: "-45% 0px -50% 0px" },
 );
-for (const id of sectionLinks.keys()) {
+for (const id of ["top", ...sectionLinks.keys()]) {
   const section = document.getElementById(id);
   if (section) sectionObserver.observe(section);
 }
 
-// 首屏的风景随滚动慢一点走，导航条离开首屏后加底色。
+// 首屏的风景随滚动慢一点走。
 const heroBg = $("#hero-bg");
 let scrollQueued = false;
 function onScroll() {
   scrollQueued = false;
   const y = window.scrollY;
-  nav.classList.toggle("scrolled", y > 24);
   if (!reducedMotion.matches && y < window.innerHeight * 1.2) {
     heroBg.style.transform = `translate3d(0, ${Math.round(y * 0.3)}px, 0)`;
   }
@@ -210,63 +224,6 @@ window.addEventListener(
   { passive: true },
 );
 onScroll();
-
-// ------------------------------------------------------------------ 渐显
-
-const revealObserver = new IntersectionObserver(
-  (entries) => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) {
-        entry.target.classList.add("in");
-        revealObserver.unobserve(entry.target);
-      }
-    }
-  },
-  { rootMargin: "0px 0px -8% 0px" },
-);
-for (const node of $$(".reveal")) revealObserver.observe(node);
-
-// ------------------------------------------------------------------ 仓库统计
-
-const statNodes = $$("[data-stat]");
-let statsCounted = false;
-
-function renderStats(progress = 1) {
-  const format = I18N[lang()].stat;
-  for (const node of statNodes) {
-    const value = Number(node.dataset.value);
-    const shown = progress >= 1 ? value : Math.round(value * progress);
-    node.textContent = format[node.dataset.stat](shown);
-  }
-}
-
-function countStats() {
-  if (statsCounted) return;
-  statsCounted = true;
-  if (reducedMotion.matches) {
-    renderStats();
-    return;
-  }
-  const start = performance.now() + 1100;
-  const step = (now) => {
-    const t = Math.min(1, Math.max(0, (now - start) / 1000));
-    renderStats(1 - (1 - t) ** 3);
-    if (t < 1) requestAnimationFrame(step);
-  };
-  renderStats(0);
-  requestAnimationFrame(step);
-}
-
-renderers.push(() => renderStats());
-loadJson("data/project-stats.json").then((stats) => {
-  if (stats) {
-    for (const node of statNodes) {
-      const value = stats[node.dataset.stat];
-      if (Number.isFinite(value)) node.dataset.value = String(value);
-    }
-  }
-  countStats();
-});
 
 // ------------------------------------------------------------------ Bamboo 自己的优化
 
@@ -383,7 +340,9 @@ function renderPlugin() {
 }
 
 renderers.push(renderInternal, renderPlugin);
-loadJson("data/bamboo-internal.json").then((data) => {
+// 这几份数据只画首屏以下的图：快滚到了就取，没滚也等首屏加载完再取。
+const chartsWanted = Promise.race([whenIdle, whenNear($("#performance"), 600)]);
+chartsWanted.then(() => loadJson("data/bamboo-internal.json")).then((data) => {
   if (data && Array.isArray(data.items) && data.items.length) {
     internalData = data;
     renderInternal();
@@ -432,7 +391,7 @@ function renderVs() {
     return version ? `${server.name} ${version}` : server.name;
   });
   const meta = el("p", { class: "vs-meta" }, [
-    [machineParts.join(" · "), text("setup"), versions.join(" · "), !scenario.source && vsData.generated ? text("measured", { date: vsData.generated }) : ""]
+    [machineParts.join(" · "), text("setup"), versions.join(" · "), !scenario.source && vsData.generated ? text("measured", { date: vsData.generated.slice(0, 10) }) : ""]
       .filter(Boolean)
       .join(" | "),
   ]);
@@ -441,18 +400,18 @@ function renderVs() {
     scenarios.length > 1
       ? el(
           "div",
-          { class: "vs-tabs", role: "tablist" },
+          { class: "vs-tabs", role: "group", "aria-label": text("scenario") },
           scenarios.map((item, index) => {
             const button = el("button", {
               class: "btn btn-small",
               type: "button",
-              role: "tab",
-              "aria-selected": String(item === scenario),
+              "aria-pressed": String(item === scenario),
               text: item[`title_${s}`] || item.id,
             });
             button.addEventListener("click", () => {
               vsScenario = index;
               renderVs();
+              $$(".vs-tabs button", vsBody)[index].focus({ preventScroll: true });
             });
             return button;
           }),
@@ -613,7 +572,9 @@ function comparisonHighlights(data, stress, arrays, clocks) {
 }
 
 renderers.push(renderVs);
-const measurements = Promise.all(["results", "stress", "array-limits", "clock-pressure"].map(name => loadJson(`data/${name}.json`)));
+const measurements = chartsWanted.then(() =>
+  Promise.all(["results", "stress", "array-limits", "clock-pressure"].map((name) => loadJson(`data/${name}.json`))),
+);
 measurements
   .then(([data, stress, arrays, clocks]) => {
     if (!Array.isArray(data?.scenarios)) return;
@@ -668,16 +629,13 @@ for (const tab of tabs) {
 }
 renderers.push(() => selectShot(tabs.find((tab) => tab.getAttribute("aria-selected") === "true") || tabs[0], false));
 
-// 截图区快到视口时把另外三张也取回来，切页不用等。
-new IntersectionObserver(
-  (entries, observer) => {
-    if (entries.some((entry) => entry.isIntersecting)) {
-      for (const tab of tabs) new Image().src = `gen/${tab.dataset.shot}.webp`;
-      observer.disconnect();
-    }
-  },
-  { rootMargin: "400px 0px" },
-).observe(shot);
+// 每张截图约 200 KB：指到或选中某一页时才取那一张。
+for (const tab of tabs) {
+  const fetchShot = () => {
+    new Image().src = `gen/${tab.dataset.shot}.webp`;
+  };
+  for (const type of ["pointerenter", "focus"]) tab.addEventListener(type, fetchShot, { once: true });
+}
 
 // ------------------------------------------------------------------ 复制命令
 

@@ -1,6 +1,7 @@
 /* The catalog is rendered at build time; only filters need JavaScript. */
 html:not(.js) :is(.catalog-controls, .catalog-share) { display: none; }
 .catalog .quick-links { margin-top: 14px; }
+.catalog .lead { max-width: 46em; margin: 4px 0 14px; font: 16px/1.7 var(--body); }
 .catalog .intro .hint { max-width: 82ch; }
 .catalog-controls {
   display: grid;
@@ -155,6 +156,6 @@ html .catalog-grid .catalog-card:target { border-color: var(--green); }
     white-space: nowrap;
   }
   .catalog-controls { gap: 6px; }
-  .catalog-controls :is(.catalog-share, .btn, select) { font-size: 13px; }
-  #catalog-search { font-size: 14px; padding-inline: 6px; }
+  .catalog-controls :is(.catalog-share, .btn) { font-size: 13px; }
+  #catalog-search { padding-inline: 6px; }
 }

@@ -55,13 +55,12 @@ function renderEntry(entry) {
     <div class="catalog-foot">
       <details>
         <summary>${t("安装说明", "Installation")}</summary>
-        ${local ? `<p>${t("登录 GitHub，打开对应提交的成功运行记录，在 Artifacts 中下载：", "Sign in to GitHub, open the successful run for your commit and select this artifact:")} <code>bamboo-native-plugins-windows-linux-x86_64</code></p>
-          <p>${t("只解压外层压缩包。停服后，将里面的", "Unpack only the outer archive. Stop the server and place the inner")} <code>${id}.zip</code> ${t("原样放进插件目录，再开服。", "unchanged in the plugins directory, then restart.")}</p>
-          <p><a href="docs/plugin-catalog.html#获取仓库自带的插件">${t("核对平台和校验和", "Verify checksums and platforms")}</a></p>
+        ${local ? `<p>${t("Windows 和 Linux 发行包的", "The Windows and Linux packages already include")} <code>optional-plugins</code> ${t("里已经有", "with")} <code>${id}.zip</code>${t("。停服，把它原样复制到插件目录，再开服。", ". Stop the server, copy it unchanged into the plugins directory, then restart.")}</p>
+          <p>${t("想试最新的开发构建：登录 GitHub，打开成功的", "For the latest development build, sign in to GitHub, open a successful")} <a href="${nativeBuild}">${t("构建记录", "run")} ↗</a>${t("，在 Artifacts 里下载", " and download")} <code>bamboo-native-plugins-windows-linux-x86_64</code>${t("，只解压外层。", " under Artifacts. Unpack only the outer archive.")}
+          <a href="docs/plugin-catalog.html#获取仓库自带的插件">${t("核对平台和校验和", "Verify checksums and platforms")}</a></p>
           <p>${t("或者在 Bamboo 仓库根目录打包（Python 3.11+ 和 Rust）：", "Or build from the repository root with Python 3.11+ and Rust:")}</p>
           <pre><code>python3 tools/package-plugins.py --output-dir target/plugin-packages</code></pre>
-          <p>${t(`停服后，把 target/plugin-packages/${id}.zip 复制到插件目录，重新启动服务器。`,
-              `Stop the server, copy target/plugin-packages/${id}.zip into the plugin directory, then start the server again.`)}</p>`
+          <p>${t(`打好的包是 target/plugin-packages/${id}.zip。`, `The package is target/plugin-packages/${id}.zip.`)}</p>`
           : `<p>${t("请按作者的说明构建或安装。", "Follow the author’s build or installation instructions.")}</p>`}
         ${runtime === "native"
           ? t("动态库要和服务器的系统、架构匹配。", "Match the library to your server’s OS and architecture.")
@@ -69,7 +68,6 @@ function renderEntry(entry) {
         <a href="docs/plugin-guide.html#安装到服务端">${t("插件放在哪？", "Where do plugins go?")}</a>
       </details>
       <div>
-        ${local ? `<a href="${nativeBuild}">${t("获取构建", "Get build")} ↗</a>` : ""}
         ${guide ? `<a href="${guide}">${t("使用说明", "Guide")}</a>` : ""}
         <a href="${escape(url)}">${t("源码", "Source")} ↗</a>
         ${release ? `<a href="${escape(release)}">${t("发布页", "Releases")} ↗</a>` : ""}
@@ -86,17 +84,14 @@ export function catalog(entries) {
     <header class="intro">
       <p class="eyebrow"><img src="gen/icons/plugin.svg" width="24" height="24" alt="">Bamboo / Plugins</p>
       <h1>${t("插件目录", "Plugin catalog")}</h1>
+      ${bundled ? `<p class="lead">${t("Windows 和 Linux 发行包已经带上这些插件，都在", "The Windows and Linux packages already include these plugins, in the")} <code>optional-plugins</code> ${t("文件夹里。停服后，把要用的 ZIP 原样复制到", "folder. Stop the server, copy the ZIPs you want into")} <code>plugins</code>${t("，再开服就能用。", " as they are, then start it again.")}</p>` : ""}
       <div class="quick-links">
-        ${bundled ? `<a class="btn btn-small btn-primary" href="${nativeBuild}">${t("获取构建", "Get builds")} · Windows / Linux x86_64 ↗</a>` : ""}
-        <a href="${sdkBuild}">${t("SDK 开发包", "Plugin SDK")} ↗</a>
-        <a href="docs/plugin-catalog.html">${t("提交插件", "Submit a plugin")}</a>
+        <a class="btn btn-small btn-primary" href="index.html#start">${t("下载 Bamboo", "Download Bamboo")}</a>
         <a href="docs/plugin-guide.html#安装到服务端">${t("安装指南", "Installation guide")}</a>
+        <a href="docs/plugin-catalog.html">${t("提交插件", "Submit a plugin")}</a>
         <a href="plugins.html">${t("插件开发", "Plugin development")}</a>
       </div>
-      <p class="hint">${t("下载需登录 GitHub。打开成功的构建记录，在 Artifacts 中选择文件。", "Sign in to GitHub, open a successful run and choose a file under Artifacts.")}
-        ${bundled ? t("安装插件只解压外层，里面的插件 ZIP 保持原样。", "For plugins, unzip only the outer archive. Keep each plugin ZIP intact.") : ""}
-        ${t("开发请选", "For development, choose")} <code>bamboo-plugin-sdk</code>${t("，解开内层源码包。", " and extract the inner source ZIP.")}
-        <a href="docs/plugin-guide.html#导出源码开发包">${t("SDK 用法", "SDK guide")}</a>
+      <p class="hint">${bundled ? `${t("想试更新的开发构建，登录 GitHub 后下载", "For newer development builds, sign in to GitHub and get the ")}<a href="${nativeBuild}">${t("插件构建", "plugin builds")} ↗</a>${t("，只解压外层，里面的 ZIP 保持原样。", ". Unzip only the outer archive. Keep each plugin ZIP intact. ")}` : ""}${t("写插件用", "To write plugins, get the ")}<a href="${sdkBuild}">${t("SDK 开发包", "plugin SDK")} ↗</a>${t("，选", ", choose")} <code>bamboo-plugin-sdk</code>${t("，再解开内层源码包。", " and extract the inner source ZIP. ")}<a href="docs/plugin-guide.html#导出源码开发包">${t("SDK 用法", "SDK guide")}</a>
       </p>
     </header>
     <div class="catalog-controls">

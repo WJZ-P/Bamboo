@@ -8,22 +8,50 @@
 body {
   --wrap: 1152px;
 }
+
+/* 成段的文字用系统字体，和文档页一致。像素字体的点阵是 12px，放到 16px
+   笔画粗细不匀，适合标题、按钮和读数，不适合长段落。 */
+.hero-sub, .hero-note, .lead, .section-foot, .panel > p, .panel-foot, .download :is(p, li), .vs-points p,
+.vs-meta, .vs-note, .vs-readout, .row-values, .row-detail, .card p, .arch-list p, .plugin-card dl,
+.plugin-bars p, figcaption, .shot-captions, .fine, .compare :is(td, tbody th), .doc > span,
+.lab-summary, .rank-key small, .footer-text {
+  font-family: var(--body);
+  line-height: 1.7;
+  -webkit-font-smoothing: auto;
+}
+code {
+  font: 0.92em var(--mono);
+}
+.lead {
+  max-width: 44em;
+  text-wrap: pretty;
+}
+.panel > p:not(.panel-foot, .panel-note, .vs-setup) {
+  max-width: 62em;
+}
+.panel-note, .panel-foot, .vs-note, .vs-setup, .fine, .row-values, .footer-text, .rank-key small {
+  font-size: 14px;
+}
+.vs-meta {
+  font-size: 13px;
+}
+.vs-points p, .card p, .arch-list p, .download :is(p, li), .lab-summary {
+  font-size: 15px;
+}
 .hero {
   padding-block: 44px 36px;
   min-height: clamp(620px, 100svh - 166px, 780px);
   justify-content: center;
   gap: 32px;
 }
-.hero-bg:before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: url("img/night-wide.webp") center/cover;
-  opacity: 0;
-  z-index: 1;
+html:not([data-theme="light"]) .hero-bg {
+  background-image: url("img/night-wide.webp");
+  background-position: 50% 50%;
 }
-html[data-theme="dark"] .hero-bg:before {
-  opacity: 1;
+@media (max-width: 720px) {
+  html:not([data-theme="light"]) .hero-bg {
+    background-image: url("img/night-tall.webp");
+  }
 }
 .hero-bg:after {
   z-index: 2;
@@ -45,14 +73,19 @@ html[data-theme="dark"] .hero-bg:before {
   width: min(560px, 81vw);
 }
 .hero-tagline {
-  font-size: clamp(22px, 2.1vw, 32px);
-  line-height: 1.48;
+  /* 12px 点阵的整数倍，笔画才齐。 */
+  font-size: 36px;
+  line-height: 48px;
   text-wrap: balance;
 }
 .hero-sub {
-  max-width: 660px;
+  max-width: 36em;
+  font-size: 17px;
   color: #fff;
-  text-shadow: 2px 2px #101010;
+  text-shadow: 0 1px 2px #000c, 0 0 12px #000a;
+}
+.hero-actions svg {
+  shape-rendering: crispEdges;
 }
 .hero-actions .btn {
   justify-content: center;
@@ -62,6 +95,15 @@ html[data-theme="dark"] .hero-bg:before {
 }
 .hero-note {
   margin: 18px 0 0;
+  font-size: 14px;
+  color: #fff;
+  text-shadow: 0 1px 2px #000c, 0 0 12px #000a;
+}
+.hero-note a {
+  display: inline-block;
+}
+.hero a:focus-visible {
+  outline-color: #fff;
 }
 .btn:not(.btn-primary),
 .lab-tabs button {
@@ -92,7 +134,7 @@ html[data-theme="dark"] .hero-bg:before {
   background-image: url("tiles/clocks.svg");
 }
 .quick-worlds {
-  width: min(632px, 100%);
+  width: min(680px, 100%);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
@@ -134,6 +176,11 @@ html[data-theme="dark"] .hero-bg:before {
   line-height: 18px;
   color: #d7ded1;
 }
+.quick-worlds em {
+  font-style: normal;
+  color: var(--green);
+  white-space: nowrap;
+}
 .quick-worlds a:hover,
 .quick-worlds a:focus-visible {
   outline: 3px solid white;
@@ -142,6 +189,9 @@ html[data-theme="dark"] .hero-bg:before {
 }
 .quick-worlds a:hover .item {
   transform: translateY(-4px);
+}
+#start .section-head {
+  max-width: none;
 }
 .hotbar {
   margin: 0 auto 26px;
@@ -308,21 +358,45 @@ html[data-theme="light"] .viewport {
   min-width: 40px;
   cursor: pointer;
   appearance: none;
-  background: #081008;
-  height: 14px;
-  border: 2px solid #607061;
-  border-radius: 0;
+  height: 28px;
+  background: none;
   margin: 0;
+}
+/* 轨道看着细，能点的高度是整条 28px。 */
+.lab-controls input::-webkit-slider-runnable-track {
+  height: 14px;
+  background: var(--track, #081008);
+  border: 2px solid #607061;
+}
+.lab-controls input::-moz-range-track {
+  height: 10px;
+  background: var(--track, #081008);
+  border: 2px solid #607061;
 }
 .lab-controls input::-webkit-slider-thumb {
   appearance: none;
   background: #a5e373;
-  width: 12px;
+  width: 14px;
   height: 24px;
+  margin-top: -7px;
   border: 2px solid #17271b;
   box-shadow:
     inset 2px 2px #efffcb,
     inset -2px -2px #459126;
+}
+.lab-controls input::-moz-range-thumb {
+  background: #a5e373;
+  width: 10px;
+  height: 20px;
+  border: 2px solid #17271b;
+  border-radius: 0;
+}
+.viewport canvas:focus-visible {
+  outline: 3px solid #ecf6dc;
+  outline-offset: -3px;
+}
+html[data-theme="light"] .viewport canvas:focus-visible {
+  outline-color: var(--green);
 }
 .measurements {
   display: flex;
@@ -460,11 +534,6 @@ html[data-theme="light"] .viewport {
     inset 3px 3px #555c61,
     inset -3px -3px #0a0b0d;
 }
-.cards .card:hover {
-  box-shadow:
-    inset 2px 2px #9acf6d,
-    inset -2px -2px #3d872a;
-}
 @media (max-width: 920px) {
   .lab-grid {
     grid-template-columns: 1fr;
@@ -487,6 +556,11 @@ html[data-theme="light"] .viewport {
     justify-content: center;
     min-width: 0;
   }
+  .hero-tagline {
+    font-size: 24px;
+    line-height: 36px;
+    text-shadow: 2px 2px #000;
+  }
 }
 @media (max-width: 640px) {
   .hero {
@@ -505,6 +579,9 @@ html[data-theme="light"] .viewport {
     font-size: 15px;
     margin-bottom: 20px;
   }
+  .hero-note {
+    font-size: 13px;
+  }
   .hero-actions {
     flex-direction: row;
     gap: 8px;
@@ -517,8 +594,11 @@ html[data-theme="light"] .viewport {
     width: auto;
     min-height: 46px;
   }
-  .hero-actions img {
+  .hero-actions svg {
     display: none;
+  }
+  .quick-worlds em {
+    display: block;
   }
   .quick-worlds a {
     flex-direction: column;
@@ -792,6 +872,10 @@ html[data-theme="light"] .viewport {
 .trial-scroll table {
   white-space: nowrap;
 }
+.lab-summary small {
+  display: block;
+  margin-bottom: 8px;
+}
 .lab-summary details {
   display: inline-block;
   max-width: 100%;
@@ -802,10 +886,12 @@ html[data-theme="light"] .viewport {
   margin-right: 0;
 }
 .lab-link {
+  display: inline-block;
+  padding-block: 4px;
   font-size: 14px;
 }
 .lab-summary p + p {
-  font-size: 14px;
+  font-size: 15px;
   color: #d5dfcf;
 }
 
@@ -846,7 +932,7 @@ html[data-theme="light"] .tick-track::after {
   background: repeating-linear-gradient(90deg, #ffffffa1 0 2px, transparent 2px 5%);
 }
 html[data-theme="light"] :is(.lab-top > span, .lab-controls) { background: #fafdf4f2; }
-html[data-theme="light"] .lab-controls input { background: var(--panel-lo); }
+html[data-theme="light"] .lab-controls input { --track: var(--panel-lo); }
 html[data-theme="light"] .split-labels { text-shadow: none; }
 html[data-theme="light"] .split-labels span {
   border-color: #3749326b;

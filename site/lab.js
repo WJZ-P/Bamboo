@@ -17,7 +17,7 @@
     index = 0,
     round = 0,
     server = 0,
-    pendingKind;
+    requested;
   let split = false,
     wide = false,
     playing = !reducedMotion.matches,
@@ -135,14 +135,15 @@
     view?.rebuild({ kind, count: current().count, wide, invalidate });
     invalidate();
   }
-  function choose(which) {
+  function choose(which, count) {
     if (!rows[which]) {
-      pendingKind = which;
+      requested = [which, count];
       return;
     }
     kind = which;
     metric = kind === "clocks" ? "cpu" : "tps";
-    index = rows[kind].length - 1;
+    index = rows[kind].findIndex((g) => g.count === count);
+    if (index === -1) index = rows[kind].length - 1;
     wide = false;
     elapsed = 0;
     round = 0;
@@ -150,7 +151,7 @@
     render();
     rebuild();
   }
-  $$("#quick-worlds a").forEach((a) => a.addEventListener("click", () => choose(a.dataset.kind)));
+  $$("#quick-worlds a").forEach((a) => a.addEventListener("click", () => choose(a.dataset.kind, Number(a.dataset.count))));
   function render() {
     const focused = [...lab.querySelectorAll("button,select")].indexOf(document.activeElement);
     const expanded = $("details", lab)?.open;
@@ -633,23 +634,14 @@
     lab.hidden = false;
     const query = new URLSearchParams(location.search);
     const scene = query.get("scene");
-    const initial = pendingKind || (rows[scene] ? scene : "crowd");
-    choose(initial);
-    if (!pendingKind && scene === initial) {
-      const desired = rows[scene].findIndex((g) => g.count === Number(query.get("count")));
-      if (desired !== -1) {
-        index = desired;
-        render();
-      }
-    }
+    choose(...(requested || (rows[scene] ? [scene, Number(query.get("count"))] : ["crowd"])));
     renderers.push(render);
     new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       last = 0;
-      if (visible) {
-        loadView();
-        invalidate();
-      }
+      if (visible) invalidate();
     }).observe($(".viewport", lab));
+    // three.js 压缩后约 145 KB：离画面还有半屏左右时开始取，滚到时已经能画。
+    whenNear($(".viewport", lab), 400).then(loadView);
   });
 })();

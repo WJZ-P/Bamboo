@@ -13,27 +13,31 @@
 
   function preload(src) {
     const url = new URL(src, base).href;
-    if (images.has(url)) return;
-    const image = new Image();
-    image.fetchPriority = "low";
-    image.src = url;
-    images.set(url, image);
-    image.decode().catch(() => images.delete(url));
+    if (!images.has(url)) {
+      const image = new Image();
+      image.src = url;
+      images.set(url, image.decode().catch(() => images.delete(url)));
+    }
+    return images.get(url);
   }
 
-  function prepareThemes() {
-    for (const name of ["deepslate", "birch_planks", "grass_block_top"]) preload("tiles/" + name + ".png");
-    if (!document.getElementById("hero-bg")) return;
-    preload("tiles/stone.svg");
-    preload("tiles/slate.svg");
-    // The light hero is a responsive <picture>, already fetched by the browser.
-    for (const name of ["night-wide", "sky", "stars", "flowers", "sunset"]) preload("img/" + name + ".webp");
-    for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
-      const src = chart.getAttribute("src");
-      if (!/-(dark|light)\.svg$/.test(src)) continue;
-      for (const mode of ["light", "dark"]) preload(src.replace(/-(dark|light)\.svg$/, "-" + mode + ".svg"));
+  // Fetch the other palette's art only when someone reaches for the switch.
+  // Charts further down stay lazy: the browser fetches those on scroll.
+  function prepare(theme) {
+    const files = theme === "dark" ? ["tiles/deepslate.png"] : ["tiles/birch_planks.png", "tiles/grass_block_top.png"];
+    if (document.getElementById("hero-bg")) {
+      const size = matchMedia("(max-width: 720px)").matches ? "tall" : "wide";
+      files.push(`img/${theme === "dark" ? "night" : "hero"}-${size}.webp`, `img/${theme === "dark" ? "stars" : "sky"}.webp`);
+      for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
+        const { top, bottom } = chart.getBoundingClientRect();
+        const src = chart.getAttribute("src");
+        if (chart.offsetWidth && bottom > 0 && top < innerHeight && /-(dark|light)\.svg$/.test(src)) files.push(themed(src, theme));
+      }
     }
+    return Promise.all(files.map(preload));
   }
+
+  const themed = (src, theme) => src.replace(/-(dark|light)\.svg$/, "-" + theme + ".svg");
 
   // One stepped outline on the viewport snapshot. A column can lag behind
   // its neighbours, but once a block is revealed it never changes back.
@@ -65,13 +69,16 @@
     button.setAttribute("aria-pressed", String(dark));
     for (const chart of document.querySelectorAll('img[src^="gen/"][src$=".svg"]')) {
       const src = chart.getAttribute("src");
-      const next = src.replace(/-(dark|light)\.svg$/, "-" + theme + ".svg");
+      const next = themed(src, theme);
       if (src !== next) chart.src = next;
     }
   }
 
   function restore() {
-    try { apply(localStorage.getItem(key)); } catch { apply("light"); }
+    let saved = null;
+    try { saved = localStorage.getItem(key); } catch {}
+    // First visit: follow the system until the reader picks a palette here.
+    apply(saved ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
     requested = root.dataset.theme;
   }
 
@@ -87,6 +94,8 @@
     if (switching) return animation?.finish();
     if (reduced.matches || !document.startViewTransition) return update();
     switching = true;
+    // Slow connections switch anyway rather than leaving the button dead.
+    await Promise.race([prepare(requested), new Promise(resolve => setTimeout(resolve, 500))]);
     const transition = document.startViewTransition(update);
     try {
       await transition.ready;
@@ -108,7 +117,8 @@
   document.addEventListener("DOMContentLoaded", () => {
     button = document.getElementById("sky");
     apply(root.dataset.theme);
-    prepareThemes();
+    const reach = () => prepare(root.dataset.theme === "dark" ? "light" : "dark");
+    for (const type of ["pointerenter", "pointerdown", "focus"]) button.addEventListener(type, reach);
     button.addEventListener("click", toggle);
   });
   const finish = () => animation?.finish();
