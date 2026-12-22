@@ -85,8 +85,10 @@ start() {
     local port=$1 log=$2
     (cd "$PROBE_RUN" && exec "$BAMBOO" "127.0.0.1:$port") >"$log" 2>&1 &
     local pid=$!
-    pids+=("$pid")
-    wait_ready "$port" "$pid" || return 1
+    if ! wait_ready "$port" "$pid"; then
+        kill -9 "$pid" >/dev/null 2>&1
+        return 1
+    fi
     echo "$pid"
 }
 
@@ -106,6 +108,9 @@ read_marker() {
 echo "== crash test: fresh world =="
 rm -rf "$PROBE_RUN/world"
 PID1=$(start "$PORT1" "$LOG_DIR/first.log") || exit 1
+# start 在子 shell 里跑，登记要在这里做，中途退出才杀得掉。
+# start runs in a subshell; register here so an early exit can kill the server.
+pids+=("$PID1")
 echo "first server pid=$PID1"
 
 # 探针全部检查跑完之后会用官方客户端发这条 /setblock：主脚本会清掉它自己放的
@@ -115,7 +120,9 @@ MARKER_COMMAND="setblock $MARKER_X $MARKER_Y $MARKER_Z $MARKER_BLOCK"
 vanilla probe 127.0.0.1 "$PORT1" "$JAVA" "$MARKER_BLOCK" "$MARKER_COMMAND" \
     >"$LOG_DIR/probe1.log" 2>&1 || true
 grep -E "PROBE RESULT|PROBE FAIL|marker:" "$LOG_DIR/probe1.log" || true
-grep -q "PROBE RESULT 7[0-9][0-9]/7[0-9][0-9] checks passed" "$LOG_DIR/probe1.log" || {
+# 检查的条数随探针增加，只看是不是全过。 / The number of checks grows; only require all.
+checks=$(sed -nE 's/.*PROBE RESULT ([0-9]+\/[0-9]+) checks passed.*/\1/p' "$LOG_DIR/probe1.log" | tail -1)
+[ -n "$checks" ] && [ "${checks%/*}" = "${checks#*/}" ] || {
     echo "the first probe did not pass all of its checks" >&2
     tail -20 "$LOG_DIR/probe1.log" >&2
     exit 1
@@ -156,6 +163,7 @@ grep -F "WORLD-BLOCK RESULT" "$LOG_DIR/marker-before-restart.log" >/dev/null || 
 
 echo "== restart: official client can log in and read the saved world =="
 PID2=$(start "$PORT2" "$LOG_DIR/second.log") || exit 1
+pids+=("$PID2")
 echo "second server pid=$PID2"
 # 带存档重启后，探针里按「全新世界」校准的断言会失败（交接文档已知限制：
 # 盘上的区块走异步读、晚一刻交付，远处的区块可能先到）。这里只要求官方
