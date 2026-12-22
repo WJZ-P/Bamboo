@@ -240,7 +240,8 @@ const ToastActions = styled.div`
 /** 总览让开字标，其余页面让开右上角的操作栏。 / Keep controls and the wordmark clear. */
 export function Toasts() {
   const { page, go } = useNav();
-  const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
+  const all = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
+  const toasts = page === "console" || page === "players" ? all.filter((toast) => !toast.roster) : all;
   return (
     <ToastStack $overview={page === "overview"}>
       {toasts.map((toast) => (

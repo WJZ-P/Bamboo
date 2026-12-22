@@ -64,10 +64,10 @@ function announce(before: PlayerView[], after: PlayerView[]) {
     return;
   }
   for (const player of joined) {
-    toastStore.push({ kind: "success", title: `${player.name} 加入了游戏`, avatar: player.uuid });
+    toastStore.push({ kind: "success", title: `${player.name} 加入了游戏`, avatar: player.uuid, roster: true });
   }
   for (const player of left) {
-    toastStore.push({ kind: "info", title: `${player.name} 退出了游戏`, avatar: player.uuid });
+    toastStore.push({ kind: "info", title: `${player.name} 退出了游戏`, avatar: player.uuid, roster: true });
   }
 }
 

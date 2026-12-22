@@ -18,6 +18,8 @@ export interface Toast {
   /** 左边物品格里的图标；玩家进出时给 `avatar`（UUID）画头像。 */
   icon?: ItemName | "head" | "grass";
   avatar?: string;
+  /** 玩家进出。控制台和玩家页自己就看得到，在那两页不弹。 */
+  roster?: boolean;
   action?: { page: PageId; label: string };
   /** 正在退场，播完动画再真正移除。 */
   leaving?: boolean;
