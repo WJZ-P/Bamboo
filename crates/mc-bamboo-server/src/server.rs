@@ -672,6 +672,21 @@ impl ServerHandle {
         self.shared.world_failure.get().cloned()
     }
 
+    /// 四份管理名单（管理员、封禁、白名单、IP 封禁）现在的内容；给了 `change` 就先改这一条。
+    /// 由世界线程执行，和 `/op`、`/ban` 改的是同一份，存盘也走同一条路。
+    ///
+    /// The four admin lists as they are now, after applying `change` if there is one. The world
+    /// thread does it on the lists `/op` and `/ban` use, and they are saved the same way.
+    pub async fn rosters(
+        &self,
+        change: Option<crate::RosterChange>,
+    ) -> Result<serde_json::Value, String> {
+        let proxied = self.shared.config.forwarding != ForwardingMode::Off;
+        let argument = change.map_or(serde_json::Value::Null, |change| change.argument(proxied));
+        let method = mc_bamboo_game::management::roster::METHOD;
+        crate::management::invoke(&self.shared, method, argument).await
+    }
+
     /// 第二次按停止 / 再按一次 Ctrl+C：强制退出，不再等世界线程存盘。
     /// 第一次停止是优雅关服，会一直等到存档写完。
     /// A second stop request: force quit instead of waiting for the save.

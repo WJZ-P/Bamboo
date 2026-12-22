@@ -2,6 +2,7 @@
 //! Authenticated management calls run on the master with all players borrowed.
 
 pub(crate) mod lists;
+pub mod roster;
 #[cfg(any(test, feature = "oracle-samples"))]
 mod sample;
 mod settings;
@@ -371,6 +372,7 @@ pub(crate) fn call(
         _ if method.starts_with("serversettings/") => {
             settings::call(global, region, &method[15..], arg)
         }
+        roster::METHOD => roster::call(global, region, arg),
         _ => lists::call(global, region, method, arg),
     }
 }

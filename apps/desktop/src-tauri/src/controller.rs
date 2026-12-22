@@ -12,7 +12,7 @@ use std::{
 
 use crate::host::{AppHandle, emit};
 use mc_bamboo_server::{
-    GAME_VERSION, PROTOCOL_VERSION, PlayerInfo, Server, ServerEvent, ServerHandle,
+    GAME_VERSION, PROTOCOL_VERSION, PlayerInfo, RosterChange, Server, ServerEvent, ServerHandle,
     dev_restart::Stopped,
 };
 use serde::Serialize;
@@ -33,6 +33,10 @@ const PLAYERS_EVENT: &str = "bamboo://players";
 /// 启动时最多等世界打开这么久，过了就先显示运行中。
 /// The longest a start waits for the world to open before it shows as running.
 const WORLD_OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 改名单最多等世界线程这么久：正版服查一个没见过的名字要联网。
+/// How long a list change waits for the world thread; looking up a new name goes online.
+const ROSTER_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
 struct RunningServer {
     address: SocketAddr,
@@ -423,6 +427,43 @@ impl ServerController {
         .await
         .map_err(|e| format!("校验任务中断：{e}"))?
         .map_err(|e| e.to_string())
+    }
+
+    /// 四份管理名单。运行时问世界线程，先改 `change` 这一条；停着时只读看文件，改不了。
+    ///
+    /// The four admin lists. A running server applies `change` first; a stopped one only shows
+    /// what the files hold.
+    pub async fn rosters(
+        &self,
+        app: &AppHandle,
+        change: Option<RosterChange>,
+    ) -> Result<serde_json::Value, String> {
+        let handle = alive(&*self.running.lock().await).map(|server| server.handle.clone());
+        let Some(handle) = handle else {
+            if change.is_some() {
+                return Err("服务器没有在运行，启动之后才能改名单。".into());
+            }
+            let root = crate::settings::server_directory(app)?;
+            return task::spawn_blocking(move || {
+                let files = mc_bamboo_server::config_files::read(&root)
+                    .map_err(|error| format!("读取配置文件失败：{error}"))?;
+                Ok(mc_bamboo_server::saved_rosters(&root, &files))
+            })
+            .await
+            .map_err(|error| format!("读取名单中断：{error}"))?;
+        };
+        if let Some(change) = &change {
+            info!(?change, "changing an admin list from the panel");
+        }
+        match tokio::time::timeout(ROSTER_WAIT, handle.rosters(change)).await {
+            Ok(Err(error)) if error == "Server stopped" => {
+                Err("服务器正在停止，名单没有改。".into())
+            }
+            Ok(result) => result,
+            Err(_) => {
+                Err("服务器太忙，还没有回应。过一会儿重新打开这一页，看看改好了没有。".into())
+            }
+        }
     }
 
     /// 把界面上输入的一行命令交给运行中的服务端，当成控制台输入执行。

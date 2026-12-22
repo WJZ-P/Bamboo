@@ -222,6 +222,35 @@ export interface PluginsView {
   plugins: PluginView[];
 }
 
+/** 四份管理名单。名单里的人不一定在线。 */
+export interface Rosters {
+  whitelistOn: boolean;
+  operators: { id: string; name: string; level: number }[];
+  whitelist: { id: string; name: string }[];
+  bans: ({ id: string; name: string } & BanDetail)[];
+  ipBans: ({ ip: string } & BanDetail)[];
+}
+
+export interface BanDetail {
+  reason: string | null;
+  /** 空的是永久封禁。 */
+  expiresAtMs: number | null;
+  source: string;
+}
+
+/** 加人给 `id`（在线的）或 `name`；移除给 `id`，IP 封禁给 `ip`。 */
+export interface RosterChange {
+  list: "operators" | "whitelist" | "bans" | "ipBans";
+  add: boolean;
+  id?: string;
+  name?: string;
+  ip?: string;
+  reason?: string;
+}
+
+/** 看名单；给了 `change` 就先改这一条。服务器停着时只能看。 */
+export const getRosters = (change?: RosterChange) => invoke<Rosters>("rosters", { change: change ?? null });
+
 export const getSnapshot = () => invoke<ServerSnapshot>("get_snapshot");
 export const startServer = (settings: ServerSettings) =>
   invoke<ServerSnapshot>("start_server", { settings });

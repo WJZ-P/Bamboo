@@ -67,7 +67,16 @@ fn change_permission(global: &mut Global, region: &mut Region, id: Uuid, level: 
     region.admin_changes.ops = true;
 }
 
-fn remove(global: &mut Global, region: &mut Region, list: &str, entry: &Value) {
+/// 名单条目里写着玩家的那一段。 / The part of a list entry that names the player.
+pub(super) fn player_of<'a>(list: &str, entry: &'a Value) -> &'a Value {
+    if list == "allowlist" {
+        entry
+    } else {
+        &entry["player"]
+    }
+}
+
+pub(super) fn remove(global: &mut Global, region: &mut Region, list: &str, entry: &Value) {
     let state = &mut global.admin;
     let arg = match list {
         "ip_bans" => {
@@ -81,11 +90,7 @@ fn remove(global: &mut Global, region: &mut Region, list: &str, entry: &Value) {
             json!(ip)
         }
         _ => {
-            let dto = if list == "allowlist" {
-                entry
-            } else {
-                &entry["player"]
-            };
+            let dto = player_of(list, entry);
             let Some(id) = dto["id"].as_str().and_then(|v| v.parse().ok()) else {
                 return;
             };
@@ -111,7 +116,7 @@ fn remove(global: &mut Global, region: &mut Region, list: &str, entry: &Value) {
     }
 }
 
-enum Addition {
+pub(super) enum Addition {
     Allowed(NameAndId),
     Operator(NameAndId, OpEntry),
     Banned(Option<Uuid>, BanListEntry),
@@ -221,15 +226,22 @@ fn parse(
             parse_ban(region, v, name.into())?,
         )));
     }
-    let Some(p) = profile(
-        global,
-        region,
-        if list == "allowlist" { v } else { &v["player"] },
-    )?
-    else {
+    let Some(p) = profile(global, region, player_of(list, v))? else {
         return Ok(None);
     };
-    Ok(Some(match list {
+    addition(global, region, list, p, v).map(Some)
+}
+
+/// 把已经认出来的玩家和条目里的其余内容拼成一项。
+/// Combine a resolved player with the rest of the entry.
+pub(super) fn addition(
+    global: &Global,
+    region: &Region,
+    list: &str,
+    p: NameAndId,
+    v: &Value,
+) -> Result<Addition, String> {
+    Ok(match list {
         "allowlist" => Addition::Allowed(p),
         "operators" => {
             let previous = global.admin.op(p.uuid);
@@ -254,7 +266,16 @@ fn parse(
         }
         "bans" => Addition::Banned(Some(p.uuid), parse_ban(region, v, p.name)?),
         _ => return Err("Unknown list".into()),
-    }))
+    })
+}
+
+/// 改名单并通知管理端口。 / Change the list and notify the management port.
+pub(super) fn add(global: &mut Global, region: &mut Region, list: &str, change: Addition) {
+    let value = change.value();
+    change.apply(global, region);
+    if let Some(service) = &global.management {
+        service.notify(&format!("{list}/added"), Some(value));
+    }
 }
 
 pub(super) fn call(
@@ -284,14 +305,7 @@ pub(super) fn call(
                     targets.push(json!({"ip":value.as_str().ok_or("Expected ip")?}));
                 } else if let Some(p) = profile(global, region, value)? {
                     let key = p.uuid.to_string();
-                    if let Some(entry) = existing.iter().find(|e| {
-                        let player = if list == "allowlist" {
-                            *e
-                        } else {
-                            &e["player"]
-                        };
-                        player["id"] == key
-                    }) {
+                    if let Some(entry) = existing.iter().find(|e| player_of(list, e)["id"] == key) {
                         targets.push(entry.clone());
                     }
                 }
@@ -318,10 +332,7 @@ pub(super) fn call(
                 if action == "set" && existing.contains(&value) {
                     continue;
                 }
-                change.apply(global, region);
-                if let Some(service) = &global.management {
-                    service.notify(&format!("{list}/added"), Some(value));
-                }
+                add(global, region, list, change);
             }
         }
         _ => return Err("Unknown list action".into()),

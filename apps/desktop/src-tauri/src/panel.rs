@@ -258,6 +258,9 @@ enum PanelRequest {
         name: String,
         world: String,
     },
+    Rosters {
+        change: Option<mc_bamboo_server::RosterChange>,
+    },
     LoadSettings,
     CurrentSettings,
     DefaultSettings,
@@ -289,6 +292,7 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
         ListPlugins => return Ok(json!(server.plugins(host).await?)),
         ListBackups => return Ok(json!(server.list_backups(host).await?)),
         VerifyBackup { name } => return Ok(json!(server.verify_backup(host, name).await?)),
+        Rosters { change } => return Ok(json!(server.rosters(host, change).await?)),
         CurrentSettings => return Ok(json!(settings::current(host)?)),
         DefaultSettings => return Ok(json!(settings::defaults(host)?)),
         _ => {}

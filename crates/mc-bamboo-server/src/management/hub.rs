@@ -157,7 +157,7 @@ fn heartbeat(seconds: i32) -> Option<Instant> {
     (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds as u64))
 }
 
-pub(super) async fn invoke(shared: &Shared, method: &'static str, argument: Value) -> Response {
+pub(crate) async fn invoke(shared: &Shared, method: &'static str, argument: Value) -> Response {
     let (tx, rx) = oneshot::channel();
     let request = Request {
         method,

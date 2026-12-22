@@ -355,3 +355,52 @@ test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async
   await other.exit;
   assert.equal((await rpc("stop_server")).problem, null);
 });
+
+test("admin lists and damaged settings can be handled from the page", { timeout: 90000 }, async (t) => {
+  const { dir, rpc, rejected } = await startPanel(t, ["white-list=false"]);
+  const json = async (name) => JSON.parse(await readFile(join(dir, name), "utf8"));
+  const settled = async (name, matches) => {
+    for (let i = 0; i < 100; ++i) {
+      if (matches(await json(name).catch(() => []))) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(name + " was not saved");
+  };
+  const gone = "11111111-2222-4333-8444-555555555555";
+  await writeFile(join(dir, "banned-ips.json"), JSON.stringify([
+    { ip: "192.0.2.7", created: "2026-01-01 00:00:00 +0000", source: "Server", expires: "forever", reason: "bots" },
+  ]));
+  await writeFile(join(dir, "whitelist.json"), JSON.stringify([{ uuid: gone, name: "Gone" }]));
+  const settings = await rpc("load_settings");
+
+  // Stopped: look, but do not touch.
+  const saved = await rpc("rosters", { change: null });
+  assert.deepEqual(saved.whitelist, [{ id: gone, name: "Gone" }]);
+  assert.equal(saved.ipBans[0].ip, "192.0.2.7");
+  assert.equal(saved.whitelistOn, false);
+  const unban = { list: "ipBans", add: false, ip: "192.0.2.7" };
+  assert.match(await rejected("rosters", { change: unban }), /没有在运行/);
+
+  await rpc("start_server", { settings });
+  assert.deepEqual(await rpc("rosters", { change: null }), saved);
+  assert.deepEqual((await rpc("rosters", { change: unban })).ipBans, []);
+  assert.deepEqual((await rpc("rosters", { change: { list: "whitelist", add: false, id: gone } })).whitelist, []);
+  // Nobody is online. A name with command syntax stays a name.
+  const name = "@a[x=1]";
+  const banned = await rpc("rosters", { change: { list: "bans", add: true, name, reason: " 拆家\n@e " } });
+  assert.equal(banned.bans.length, 1);
+  assert.deepEqual([banned.bans[0].name, banned.bans[0].reason], [name, "拆家\n@e"]);
+  const helper = { list: "operators", add: true, name: "a.b" };
+  const [op] = (await rpc("rosters", { change: helper })).operators;
+  assert.deepEqual([op.name, op.level], ["a.b", 4]);
+  assert.match(await rejected("rosters", { change: { ...helper, name: "two words" } }), /1–16/);
+  await settled("ops.json", list => list[0]?.uuid === op.id);
+  await settled("banned-players.json", list => list[0]?.name === name && list[0].reason === "拆家\n@e");
+  await settled("banned-ips.json", list => list.length === 0);
+  await rpc("send_command", { command: "whitelist on" });
+  const after = await rpc("rosters", { change: { list: "operators", add: false, id: op.id } });
+  assert.deepEqual([after.operators, after.whitelistOn], [[], true]);
+  await settled("ops.json", list => list.length === 0);
+  await rpc("stop_server");
+  assert.deepEqual((await rpc("rosters", {})).bans, banned.bans);
+});

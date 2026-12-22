@@ -50,6 +50,16 @@ pub async fn restore_backup(
     controller.restore_backup(&app, name, world).await
 }
 
+/// 管理名单，给了 `change` 就先改这一条。 / The admin lists, after applying `change`.
+#[tauri::command]
+pub async fn rosters(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+    change: Option<mc_bamboo_server::RosterChange>,
+) -> Result<serde_json::Value, String> {
+    controller.rosters(&app, change).await
+}
+
 #[tauri::command]
 pub async fn get_snapshot(
     controller: State<'_, ServerController>,

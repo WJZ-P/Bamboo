@@ -462,3 +462,163 @@ fn results_encode_in_the_codec_field_order() {
         r#"{"jsonrpc":"2.0","method":"minecraft:notification/server/saving"}"#
     );
 }
+
+fn roster(scene: &mut Scene, argument: Value) -> Response {
+    invoke(scene, roster::METHOD, argument)
+}
+
+fn names(view: &Value, list: &str) -> Vec<String> {
+    let entries = view[list].as_array().unwrap();
+    let name = |entry: &Value| entry["name"].as_str().unwrap().to_owned();
+    entries.iter().map(name).collect()
+}
+
+/// 四份名单一次看全；加、删各走一遍，存盘标记和踢人都跟上。
+///
+/// One view of all four lists; adding and removing marks the file and kicks.
+#[test]
+fn the_players_page_changes_one_entry_and_gets_every_list_back() {
+    let mut scene = scene(&[("Alex", 0), ("Steve", 0)]);
+    let steve = scene.region.players[&scene.id(1)].uuid.to_string();
+
+    let view = roster(
+        &mut scene,
+        json!({"list":"operators","action":"add","id":steve}),
+    )
+    .unwrap();
+    assert_eq!(view["operators"][0]["name"], "Steve");
+    assert_eq!(view["operators"][0]["level"], 4);
+    assert!(scene.region.admin_changes.ops);
+
+    let ban = json!({"list":"bans","action":"add","name":"alex","reason":"偷东西 @a"});
+    let view = roster(&mut scene, ban).unwrap();
+    assert_eq!(names(&view, "bans"), ["Alex"]);
+    assert_eq!(view["bans"][0]["reason"], "偷东西 @a");
+    assert_eq!(view["bans"][0]["source"], "Server");
+    assert_eq!(
+        kicked_with(&scene, 0).as_deref(),
+        Some("multiplayer.disconnect.banned")
+    );
+
+    let add = json!({"list":"allowlist","action":"add","name":"Notch"});
+    let view = roster(&mut scene, add).unwrap();
+    let notch = crate::command::admin::offline_uuid("Notch");
+    assert_eq!(view["whitelist"][0]["id"], json!(notch.to_string()));
+    assert_eq!(view["whitelistOn"], false);
+    assert_eq!(names(&view, "operators"), ["Steve"]);
+
+    let remove = json!({"list":"operators","action":"remove","id":steve});
+    assert_eq!(roster(&mut scene, remove).unwrap()["operators"], json!([]));
+    assert!(scene.global.admin.ops.is_empty());
+}
+
+/// 正版服上很久没来、档案缓存里已经没有的人：管理端口照官方删不掉，这里按 UUID 删得掉。
+///
+/// Someone the profile cache of an online-mode server forgot: the management port follows
+/// vanilla and removes nothing, this removes by UUID.
+#[test]
+fn a_forgotten_player_can_still_be_removed_from_every_list() {
+    let mut scene = scene(&[("Alex", 0)]);
+    scene.region.online_mode = true;
+    let gone = NameAndId {
+        uuid: Uuid::from_u128(7),
+        name: "Gone".into(),
+    };
+    scene.global.admin.whitelist_player(gone.clone());
+    scene.global.admin.op_player(gone.clone(), 2);
+    let ban = crate::admin::BanListEntry {
+        name: gone.name.clone(),
+        entry: crate::admin::BanEntry {
+            created: String::new(),
+            source: "Server".into(),
+            expires: None,
+            expires_millis: None,
+            reason: None,
+        },
+    };
+    scene.global.admin.ban_player(gone.uuid, ban.clone());
+    scene.global.admin.ban_ip("192.0.2.7".into(), ban);
+
+    let left = invoke(
+        &mut scene,
+        "bans/remove",
+        json!([{"id":gone.uuid.to_string()}]),
+    )
+    .unwrap();
+    assert_eq!(left.as_array().unwrap().len(), 1, "vanilla keeps it");
+
+    for list in ["allowlist", "operators", "bans"] {
+        roster(
+            &mut scene,
+            json!({"list":list,"action":"remove","id":gone.uuid.to_string()}),
+        )
+        .unwrap();
+    }
+    let view = roster(
+        &mut scene,
+        json!({"list":"ip_bans","action":"remove","ip":"192.0.2.7"}),
+    )
+    .unwrap();
+    for list in ["whitelist", "operators", "bans", "ipBans"] {
+        assert_eq!(view[list], json!([]), "{list}");
+    }
+    let changes = scene.region.admin_changes;
+    assert!(changes.ops && changes.whitelist && changes.player_bans && changes.ip_bans);
+}
+
+/// 加不了的人要说出来，名单不动；已有的管理员不改等级；过期的封禁不列。
+///
+/// Someone who cannot be added is an error and changes nothing, an existing operator keeps the
+/// level, and expired bans are not listed.
+#[test]
+fn unknown_names_are_errors_and_existing_operators_keep_their_level() {
+    let mut scene = scene(&[("Alex", 0)]);
+    let alex = scene.region.players[&scene.id(0)].uuid;
+    let add = |list: &str, name: &str, proxied: bool| json!({"list":list,"action":"add","name":name,"proxied":proxied});
+    for name in ["", "two words", "line\nbreak", "名字", "seventeen_letters"] {
+        let error = roster(&mut scene, add("bans", name, false)).unwrap_err();
+        assert!(error.contains("1–16"), "{name}: {error}");
+    }
+    let error = roster(&mut scene, add("allowlist", "Notch", true)).unwrap_err();
+    assert!(error.contains("代理转发"), "{error}");
+    scene.region.online_mode = true;
+    let error = roster(&mut scene, add("operators", "Notch", false)).unwrap_err();
+    assert!(error.contains("找不到叫「Notch」"), "{error}");
+    assert!(
+        roster(
+            &mut scene,
+            json!({"list":"ops","action":"add","name":"Alex"})
+        )
+        .is_err()
+    );
+    assert_eq!(scene.region.admin_changes, Default::default());
+
+    let known = NameAndId {
+        uuid: Uuid::from_u128(9),
+        name: "Known".into(),
+    };
+    scene.global.admin.remember_player(&known);
+    let view = roster(&mut scene, add("allowlist", "known", true)).unwrap();
+    assert_eq!(names(&view, "whitelist"), ["Known"]);
+
+    let helper = NameAndId {
+        uuid: alex,
+        name: "Alex".into(),
+    };
+    scene.global.admin.op_player(helper, 2);
+    let view = roster(&mut scene, add("operators", "Alex", false)).unwrap();
+    assert_eq!(view["operators"][0]["level"], 2);
+
+    let expired = crate::admin::BanListEntry {
+        name: "Late".into(),
+        entry: crate::admin::BanEntry {
+            created: String::new(),
+            source: "Server".into(),
+            expires: Some(String::new()),
+            expires_millis: Some(1),
+            reason: None,
+        },
+    };
+    scene.global.admin.ban_player(Uuid::from_u128(3), expired);
+    assert_eq!(roster(&mut scene, Value::Null).unwrap()["bans"], json!([]));
+}

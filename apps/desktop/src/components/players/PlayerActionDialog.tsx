@@ -1,5 +1,4 @@
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import styled from "styled-components";
 
 import { getSnapshot } from "../../api/bamboo";
 import { avatarOf } from "../../art/avatar";
@@ -7,26 +6,7 @@ import { MAX_PLAYER_TEXT, playerCommand, playerTargetError, playerTextError, typ
 import { useServer } from "../../state/ServerContext";
 import { toastStore } from "../../state/toastStore";
 import { Button, Modal, TextArea } from "../ui";
-
-const Form = styled.form`
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  line-height: 1.5;
-
-  header, footer, label { display: flex; gap: 10px; align-items: center; }
-  h2 { display: flex; flex-wrap: wrap; column-gap: 10px; font-size: 22px; }
-  bdi { color: #214b1c; }
-  code { display: block; font-family: inherit; font-size: 14px; user-select: text; }
-  @media (max-width: 460px) { code { font-size: 12px; } }
-  label { justify-content: space-between; margin-bottom: 4px; }
-  textarea { display: block; min-height: 80px; }
-  footer { justify-content: flex-end; flex-wrap: wrap; }
-  [role="alert"] { color: #8a170d; }
-`;
+import { DialogForm } from "./DialogForm";
 
 interface Props {
   action: PlayerAction;
@@ -103,7 +83,7 @@ export function PlayerActionDialog({ action, onClose }: Props) {
 
   return (
     <Modal labelledBy={id} onClose={() => { if (!pending.current) onClose(); }}>
-      <Form onSubmit={submit}>
+      <DialogForm onSubmit={submit}>
         <header>
           <img src={avatarOf(player.uuid)} alt="" width={40} height={40} />
           <div>
@@ -151,7 +131,7 @@ export function PlayerActionDialog({ action, onClose }: Props) {
             {busy ? "提交中…" : kicking ? "确认踢出" : "发送私信"}
           </Button>
         </footer>
-      </Form>
+      </DialogForm>
     </Modal>
   );
 }

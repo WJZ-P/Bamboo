@@ -25,6 +25,7 @@ pub mod portable;
 mod query;
 mod rate;
 mod rcon;
+mod roster;
 mod server;
 #[cfg(test)]
 mod test_log;
@@ -42,6 +43,7 @@ pub use management::ManagementStartError;
 pub use management::management_sample;
 pub use mc_bamboo_plugin::{PluginDependency, PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
+pub use roster::{Roster, RosterChange, saved_rosters};
 pub use server::{Server, ServerHandle, StartError};
 pub use tick_metrics::{TickMetrics, TickPhase, TickWindow};
 

@@ -24,6 +24,8 @@ import type {
   BackupInfo,
   LogLevel,
   LogLine,
+  RosterChange,
+  Rosters,
   MetricsSample,
   PlayerView,
   ServerSettings,
@@ -161,6 +163,44 @@ let generation = 0;
 
 /** 上次停得不正常：`problem=failed`、`problem=unsaved` 一开场就带着。 */
 let problem = (params.get("problem") as ServerSnapshot["problem"]) ?? null;
+const who = (name: string) => ({ id: uuidFor(name), name });
+const rosters: Rosters = {
+  whitelistOn: false,
+  operators: [{ ...who("Steve"), level: 4 }, { ...who("Helper"), level: 2 }],
+  whitelist: ["Steve", "Alex", "Old_Friend"].map(who),
+  bans: [
+    { ...who("Griefer99"), reason: "拆别人的房子", expiresAtMs: null, source: "Server" },
+    { ...who("Spammer"), reason: null, expiresAtMs: Date.now() + 86_400_000 * 3, source: "Steve" },
+  ],
+  ipBans: [{ ip: "203.0.113.7", reason: "机器人", expiresAtMs: null, source: "Server" }],
+};
+
+async function changeRoster(change: RosterChange | null): Promise<Rosters> {
+  await new Promise((resolve) => window.setTimeout(resolve, 120));
+  if (!change) return structuredClone(rosters);
+  if (!running) throw "服务器没有在运行，启动之后才能改名单。";
+  if (change.name === "Nobody") {
+    throw "找不到叫「Nobody」的正版玩家。请检查拼写；拼写没错的话，可能是现在连不上 Mojang。";
+  }
+  if (change.list === "ipBans") {
+    rosters.ipBans = rosters.ipBans.filter((ban) => ban.ip !== change.ip);
+    return structuredClone(rosters);
+  }
+  const name = change.name ?? players.find((player) => player.uuid === change.id)?.name ?? "";
+  const entry = { id: change.id ?? uuidFor(name), name };
+  const others = <T extends { id: string }>(list: T[]) => list.filter((old) => old.id !== entry.id);
+  if (change.list === "operators") {
+    rosters.operators = [...others(rosters.operators), ...(change.add ? [{ ...entry, level: 4 }] : [])];
+  } else if (change.list === "whitelist") {
+    rosters.whitelist = [...others(rosters.whitelist), ...(change.add ? [entry] : [])];
+  } else {
+    const ban = { ...entry, reason: change.reason ?? null, expiresAtMs: null, source: "Server" };
+    rosters.bans = [...others(rosters.bans), ...(change.add ? [ban] : [])];
+    if (change.add && players.some((player) => player.uuid === entry.id)) leave(name);
+  }
+  return structuredClone(rosters);
+}
+
 const snapshot = (): ServerSnapshot => ({
   running,
   address: running ? `${settings.host.trim()}:${settings.port}` : null,
@@ -389,6 +429,11 @@ function runCommand(line: string) {
           `There are ${players.length} of a max of ${settings.maxPlayers} players online: ${players.map((player) => player.name).join(", ")}`,
         );
         break;
+      case "whitelist":
+        rosters.whitelistOn = argument === "on";
+        settings.whiteList = rosters.whitelistOn;
+        log("INFO", "mc_bamboo_command", `Whitelist is now turned ${argument}`);
+        break;
       case "say":
         log("INFO", "mc_bamboo_server::chat", `[Server] ${argument}`);
         break;
@@ -454,6 +499,8 @@ function command(name: string, payload: unknown): unknown {
       return Promise.resolve(stop()).then(() => start(args.settings as ServerSettings));
     case "stop_server":
       return stop();
+    case "rosters":
+      return changeRoster(args.change as RosterChange | null);
     case "load_settings":
     case "current_settings":
       return { ...settings };

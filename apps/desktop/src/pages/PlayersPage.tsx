@@ -4,13 +4,16 @@ import styled, { css, keyframes } from "styled-components";
 import type { PlayerView } from "../api/bamboo";
 import { avatarOf } from "../art/avatar";
 import { Glyph } from "../art/Pix";
+import { ManagePlayerDialog } from "../components/players/ManagePlayerDialog";
 import { PlayerActionDialog } from "../components/players/PlayerActionDialog";
-import { Button, Panel, PanelHeader, SearchBox, Slot, StateMessage } from "../components/ui";
+import { RosterList, type RosterTab } from "../components/players/RosterList";
+import { Button, Panel, PanelHeader, SearchBox, Segmented, Slot, StateMessage } from "../components/ui";
 import { copyText, localAddress } from "../lib/format";
 import type { PlayerAction } from "../lib/playerActions";
 import { useNav } from "../state/nav";
 import { useServer } from "../state/ServerContext";
 import { toastStore } from "../state/toastStore";
+import { useRosters } from "../state/useRosters";
 import { appear, enter, textShadow, truncate, wellSurface } from "../theme/mixins";
 import { theme } from "../theme/theme";
 
@@ -33,6 +36,10 @@ const Scroll = styled.div`
   margin-right: -8px;
   padding-right: 8px;
   overflow-y: auto;
+`;
+
+const Tabs = styled.div`
+  margin-bottom: var(--gap);
 `;
 
 const Grid = styled.ul`
@@ -123,9 +130,10 @@ const PlayerName = styled(CopyValue)`
 
 const Actions = styled.div`
   display: grid;
-  gap: 6px;
+  gap: 4px;
   button { min-width: 64px; }
-  @media (max-width: 600px) { button { height: 38px; } }
+  @container (min-width: 470px) { grid-auto-flow: column; }
+  @media (max-width: 600px) { button { height: 36px; } }
 `;
 
 type Entry = { player: PlayerView; leaving?: boolean; joining?: boolean };
@@ -162,14 +170,15 @@ interface PlayerCardProps extends Entry {
   running: boolean;
   startedAtMs: number | null;
   open: (action: PlayerAction) => void;
+  manage: (player: PlayerView) => void;
 }
 
 /** 名单每次整份推过来，里面的对象都是新的；按名字和 UUID 比，一个人进出不用重画所有卡片。 */
 const samePlayer = ({ player: a, ...before }: PlayerCardProps, { player: b, ...after }: PlayerCardProps) =>
   a.uuid === b.uuid && a.name === b.name && !before.leaving === !after.leaving && !before.joining === !after.joining &&
-  before.running === after.running && before.startedAtMs === after.startedAtMs && before.open === after.open;
+  before.running === after.running && before.startedAtMs === after.startedAtMs && before.open === after.open && before.manage === after.manage;
 
-const PlayerCard = memo(function PlayerCard({ player, leaving, joining, running, startedAtMs, open }: PlayerCardProps) {
+const PlayerCard = memo(function PlayerCard({ player, leaving, joining, running, startedAtMs, open, manage }: PlayerCardProps) {
   const disabled = leaving || !running;
   const choose = (kind: PlayerAction["kind"]) => open({ kind, player, startedAtMs });
   const copy = async (field: "name" | "uuid") => {
@@ -201,16 +210,30 @@ const PlayerCard = memo(function PlayerCard({ player, leaving, joining, running,
           aria-label={`私信 ${player.name}`} onClick={() => choose("message")}>私信</Button>
         <Button type="button" $size="small" disabled={disabled} aria-haspopup="dialog"
           aria-label={`踢出 ${player.name}`} onClick={() => choose("kick")}>踢出</Button>
+        <Button type="button" $size="small" disabled={disabled} aria-haspopup="dialog"
+          aria-label={`管理 ${player.name}`} onClick={() => manage(player)}>管理</Button>
       </Actions>
     </Card>
   );
 }, samePlayer);
+
+type Tab = "online" | RosterTab;
+
+const TABS = [
+  { value: "online", label: "在线" },
+  { value: "whitelist", label: "白名单" },
+  { value: "operators", label: "管理员" },
+  { value: "bans", label: "封禁" },
+] as const satisfies { value: Tab; label: string }[];
 
 export function PlayersPage() {
   const { snapshot, settings, phase } = useServer();
   const { go } = useNav();
   const [search, setSearch] = useState("");
   const [action, setAction] = useState<PlayerAction | null>(null);
+  const [managed, setManaged] = useState<PlayerView | null>(null);
+  const [tab, setTab] = useState<Tab>("online");
+  const rosters = useRosters(tab !== "online" || managed !== null);
   const players = useMemo(() => snapshot?.players ?? [], [snapshot]);
   const shown = usePresence(players);
   const query = search.trim().toLowerCase();
@@ -230,12 +253,12 @@ export function PlayersPage() {
 
   return (
     <Page>
-      <PanelHeader title="在线玩家" icon="head">
+      <PanelHeader title="玩家" icon="head">
         <Capacity key={players.length}>
-          {query && `匹配 ${visible.filter((item) => !item.leaving).length} 人 · `}
-          {players.length} / {maxPlayers} 人
+          {tab === "online" && query && `匹配 ${visible.filter((item) => !item.leaving).length} 人 · `}
+          {players.length} / {maxPlayers} 人在线
         </Capacity>
-        {(shown.length > 0 || search) && (
+        {(tab !== "online" || shown.length > 0 || search) && (
           <SearchBox
             value={search}
             label="搜索玩家"
@@ -245,7 +268,10 @@ export function PlayersPage() {
           />
         )}
       </PanelHeader>
-      {shown.length === 0 ? (
+      <Tabs><Segmented value={tab} options={TABS} label="玩家名单" onChange={setTab} /></Tabs>
+      {tab !== "online" ? (
+        <RosterList key={tab} tab={tab} query={query} control={rosters} />
+      ) : shown.length === 0 ? (
         <StateMessage icon="head" title="暂无在线玩家" hint={empty[phase]}>
           <Button type="button" onClick={() => go(phase === "stopped" ? "overview" : "console")}>
             {phase === "stopped" ? "去总览页启动" : "查看控制台"}
@@ -265,11 +291,13 @@ export function PlayersPage() {
                 running={phase === "running"}
                 startedAtMs={snapshot?.startedAtMs ?? null}
                 open={setAction}
+                manage={setManaged}
               />
             ))}
           </Grid>
         </Scroll>
       )}
+      {managed && <ManagePlayerDialog player={managed} control={rosters} onClose={() => setManaged(null)} />}
       {action && <PlayerActionDialog action={action} onClose={() => setAction(null)} />}
     </Page>
   );
