@@ -55,14 +55,17 @@ const Mark = styled.img`
 const Splash = styled.div`
   position: absolute;
   right: -64px;
-  bottom: -6px;
+  bottom: -12px;
   max-width: 220px;
   ${truncate}
-  color: ${({ theme }) => theme.color.gold};
+  /* 一半压在字标上、一半在天空上，两种配色都用游戏里的亮黄，浅色时再描一圈深边。 */
+  color: #ffd83d;
   font-size: ${({ theme }) => theme.font.title};
-  line-height: 1;
+  line-height: 1.5;
   text-align: center;
-  ${textShadow("#3f3600")}
+  text-shadow: ${({ theme }) => theme.light
+    ? "2px 0 #3f3600, -2px 0 #3f3600, 0 2px #3f3600, 0 -2px #3f3600, 4px 4px #3f360066"
+    : "2px 2px 0 #3f3600"};
   white-space: nowrap;
   transform: rotate(-9deg);
   pointer-events: none;
