@@ -849,6 +849,19 @@ pub trait LevelEntities {
     /// callback marks it removed it leaves the table at once, see
     /// [`EntityStore::with_mut`].
     fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool;
+    /// 不取出整行就推一下，见 [`EntityStore::push_in_place`]。返回 `false` 时什么都没做，
+    /// 调用方走 [`Self::with_entity_mut`]。
+    ///
+    /// Push without taking the row out, see [`EntityStore::push_in_place`]. `false` means
+    /// nothing was done and the caller goes through [`Self::with_entity_mut`].
+    fn push_entity_in_place(
+        &mut self,
+        _uid: EntityUid,
+        _push: Option<mc_bamboo_core::Vec3>,
+        _hurt_sync: bool,
+    ) -> bool {
+        false
+    }
     /// 实体这一拍被丢弃时，把它身上攒下的生物事件留给同步层。
     /// 默认什么都不做，按实体表建模的世界覆盖。
     ///
@@ -1046,6 +1059,16 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
     fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
         self.entities_table().has_mob_uuid(uuid)
+    }
+
+    fn push_entity_in_place(
+        &mut self,
+        uid: EntityUid,
+        push: Option<mc_bamboo_core::Vec3>,
+        hurt_sync: bool,
+    ) -> bool {
+        self.entities_table_mut()
+            .push_in_place(uid, push, hurt_sync)
     }
 
     fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {

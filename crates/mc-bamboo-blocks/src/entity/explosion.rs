@@ -2002,6 +2002,13 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
             } else {
                 None
             };
+            let push = (pushable && finite).then_some(knock);
+            if world
+                .entities_mut()
+                .push_entity_in_place(uid, push, hurt_sync)
+            {
+                return;
+            }
             world.with_entity_mut(uid, &mut |entity| {
                 if entity.removed {
                     return;
@@ -2009,8 +2016,8 @@ fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
                 if hurt_sync {
                     entity.mark_hurt_sync();
                 }
-                if pushable && finite {
-                    entity.delta = entity.delta.add(knock);
+                if let Some(push) = push {
+                    entity.delta = entity.delta.add(push);
                     entity.mark_pushed();
                     // 生物另记 `hurt_marked`，逐刻对拍用它对应官方这一刻的同步。
                     // Mobs also keep `hurt_marked`, which the oracles read for this tick's sync.

@@ -3397,6 +3397,47 @@ impl EntityStore {
         }
     }
 
+    /// 爆炸推一下点燃的 TNT 或下落的方块：只改速度和两个外来同步计数，这两种实体的公开数据、
+    /// 碰撞箱和各张索引都不看它们，所以不用把整行取出来再放回去。别的种类返回 `false`，
+    /// 什么都不做。
+    ///
+    /// A blast pushing primed TNT or a falling block: only the velocity and the
+    /// two outside sync counters change, and for these kinds no public data, box
+    /// or index depends on them, so the row stays in place. Returns `false` and
+    /// does nothing for any other kind.
+    pub(crate) fn push_in_place(
+        &mut self,
+        uid: EntityUid,
+        push: Option<Vec3>,
+        hurt_sync: bool,
+    ) -> bool {
+        let Some(entry) = self
+            .index
+            .get(&uid)
+            .and_then(|&row| self.slots[row].as_mut())
+        else {
+            return false;
+        };
+        let public = &mut entry.public;
+        if public.removed
+            || !matches!(
+                public.kind,
+                KindPublic::Tnt { .. } | KindPublic::FallingBlock { .. }
+            )
+        {
+            return false;
+        }
+        let sync = &mut public.outside_sync;
+        if hurt_sync {
+            sync.hurt = sync.hurt.wrapping_add(1);
+        }
+        if let Some(push) = push {
+            public.delta = public.delta.add(push);
+            sync.pushed = sync.pushed.wrapping_add(1);
+        }
+        true
+    }
+
     /// 发布算阶段得到的公开和私有数据：只动位置变了的行，不重建整张表。
     ///
     /// `rows` 是算阶段那一份 uid 升序名单对应的行号；`commands` 之外的移除由调用方用

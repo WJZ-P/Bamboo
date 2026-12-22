@@ -2241,6 +2241,18 @@ impl LevelEntities for Recording<'_> {
         value
     }
 
+    /// 录制时一律走 [`Self::with_entity_mut`]，记下来的读和原来一样。
+    /// While recording every push goes through [`Self::with_entity_mut`], so the recorded
+    /// reads stay as they were.
+    fn push_entity_in_place(
+        &mut self,
+        _uid: EntityUid,
+        _push: Option<mc_bamboo_core::Vec3>,
+        _hurt_sync: bool,
+    ) -> bool {
+        false
+    }
+
     fn with_entity_mut(&mut self, uid: EntityUid, f: &mut dyn FnMut(&mut Entity)) -> bool {
         self.note_entities(6);
         let value = self.level.with_entity_mut(uid, f);
