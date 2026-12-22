@@ -134,10 +134,10 @@ impl ServerController {
         }
         running.take();
         let (directory, files, settings) = launch_files(app, settings)?;
-        let target = format!("{}:{}", settings.host.trim(), settings.port);
-        let listener = TcpListener::bind(&target)
+        let host = settings.host.trim();
+        let listener = TcpListener::bind(format!("{host}:{}", settings.port))
             .await
-            .map_err(|error| format!("无法监听 {target}：{error}"))?;
+            .map_err(|error| listen_error(host, settings.port, &error))?;
         let address = listener
             .local_addr()
             .map_err(|error| format!("读取监听地址失败：{error}"))?;
@@ -512,6 +512,29 @@ async fn serve(
     }
 }
 
+/// 游戏端口监听不了时，说清是哪个端口、多半是什么原因、去哪改；其余情况留系统原文。
+///
+/// Why the game port cannot be opened and where to change it; anything else keeps the system's
+/// own wording.
+fn listen_error(host: &str, port: u16, error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::AddrInUse => format!(
+            "端口 {port} 已被占用，可能另一个 Bamboo 或 Minecraft 服务端还开着。\
+             先关掉它，或者到「设置 → 基本」换一个端口。"
+        ),
+        ErrorKind::AddrNotAvailable => format!(
+            "这台机器没有 {host} 这个地址。请到「设置 → 基本」把监听地址改成 0.0.0.0，\
+             公网 IP 和域名不用填在这里。"
+        ),
+        ErrorKind::PermissionDenied => format!(
+            "系统不让使用端口 {port}：它可能被系统保留，1024 以下的端口还要管理员权限。\
+             请到「设置 → 基本」换一个端口。"
+        ),
+        _ => format!("无法监听 {host}:{port}：{error}"),
+    }
+}
+
 async fn finish_server(stop: oneshot::Sender<()>, task: JoinHandle<()>) {
     let _ = stop.send(());
     if let Err(error) = task.await {
@@ -710,6 +733,31 @@ mod tests {
             .await,
         );
         assert!(controller.send_command("say a\nstop").await.is_err());
+    }
+
+    /// 端口真的被占时，提示里要有端口号、可能的原因和去哪改，而不是系统原文。
+    ///
+    /// A port that is really taken names the port, the likely cause and where to change it.
+    #[tokio::test]
+    async fn a_taken_port_says_which_one_and_where_to_change_it() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let error = TcpListener::bind(("127.0.0.1", port)).await.unwrap_err();
+        let text = listen_error("127.0.0.1", port, &error);
+        assert!(text.contains(&format!("端口 {port} 已被占用")), "{text}");
+        assert!(
+            text.contains("另一个 Bamboo") && text.contains("设置 → 基本"),
+            "{text}"
+        );
+        assert!(!text.contains("os error"), "{text}");
+
+        // 把公网 IP 填进监听地址：192.0.2.0/24 是文档保留网段，哪台机器都没有。
+        let error = TcpListener::bind(("192.0.2.1", 0)).await.unwrap_err();
+        let text = listen_error("192.0.2.1", 25565, &error);
+        assert!(
+            text.contains("192.0.2.1") && text.contains("0.0.0.0"),
+            "{text}"
+        );
     }
 
     #[test]

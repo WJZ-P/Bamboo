@@ -57,6 +57,16 @@ const ServerContext = createContext<ServerContextValue | null>(null);
 const reportError = (title: string) => (reason: unknown) =>
   toastStore.push({ kind: "error", title, body: errorText(reason), icon: "warning" });
 
+/** 开不了服多半要改设置，提示里带上去设置页的按钮。 */
+const reportLaunchError = (title: string, reason: unknown) =>
+  toastStore.push({
+    kind: "error",
+    title,
+    body: errorText(reason),
+    icon: "warning",
+    action: { page: "settings", label: "检查设置" },
+  });
+
 /** 玩家名单变了：进来的、离开的各弹一条提示。一次变太多（比如刚连上）就不弹。 */
 function announce(before: PlayerView[], after: PlayerView[]) {
   const joined = after.filter((player) => before.every((old) => old.uuid !== player.uuid));
@@ -166,13 +176,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     try {
       accept(await startServer(settings));
     } catch (reason) {
-      toastStore.push({
-        kind: "error",
-        title: "启动失败",
-        body: errorText(reason),
-        icon: "warning",
-        action: { page: "settings", label: "检查设置" },
-      });
+      reportLaunchError("启动失败", reason);
     } finally {
       setPending(null);
     }
@@ -204,7 +208,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     try {
       accept(await restartServer(settings));
     } catch (reason) {
-      reportError("重启失败")(reason);
+      reportLaunchError("重启失败", reason);
     } finally {
       restartingRef.current = false;
       setPending(null);

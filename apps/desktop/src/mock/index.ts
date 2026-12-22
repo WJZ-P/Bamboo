@@ -257,7 +257,7 @@ async function start(next: ServerSettings): Promise<ServerSnapshot> {
   await new Promise((resolve) => window.setTimeout(resolve, 900));
   if (params.has("fail") || next.port === 1) {
     log("ERROR", "bamboo_desktop::controller", `failed to bind ${next.host}:${next.port}`);
-    throw `监听 ${next.host}:${next.port} 失败：Address already in use (os error 48)`;
+    throw `端口 ${next.port} 已被占用，可能另一个 Bamboo 或 Minecraft 服务端还开着。先关掉它，或者到「设置 → 基本」换一个端口。`;
   }
   running = true;
   startedAtMs = Date.now();

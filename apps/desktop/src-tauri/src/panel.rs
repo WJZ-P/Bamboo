@@ -347,6 +347,39 @@ async fn shutdown(panel: Arc<Panel>) {
     panel.server.shutdown().await;
 }
 
+/// `main` 返回的错误用 `Debug` 打印，字符串会带引号和转义；这里照原文打。
+/// `main` prints its error with `Debug`, which quotes strings; this one prints as written.
+struct Plain(String);
+
+impl std::fmt::Debug for Plain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::fmt::Display for Plain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Plain {}
+
+/// 面板自己的端口打不开。和游戏端口是两回事，要用 `--port` 改。
+/// The panel's own port, changed with `--port` and unrelated to the game port.
+fn panel_port_error(port: u16, error: &std::io::Error) -> Plain {
+    Plain(if error.kind() == std::io::ErrorKind::AddrInUse {
+        format!(
+            "面板端口 {port} 已被占用，可能另一个 bamboo-panel 还开着。先关掉它，或者用 --port 换一个面板端口。\n\
+             Panel port {port} is already in use, perhaps by another bamboo-panel. Stop it or pick another port with --port."
+        )
+    } else {
+        format!(
+            "面板打不开端口 {port}，可以用 --port 换一个。 / Cannot open panel port {port}: {error}"
+        )
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut root = mc_bamboo_server::portable::root()?.map_or_else(env::current_dir, Ok)?;
@@ -375,7 +408,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(32..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Set BAMBOO_PANEL_TOKEN to 32–256 printable non-space ASCII characters".into());
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| panel_port_error(port, &error))?;
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let logs = Arc::new(LogHub::default());
@@ -398,8 +433,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         closing: watch::channel(false).0,
     });
     if start {
-        let config = settings::load(&panel.host)?;
-        panel.server.start(&panel.host, &config).await?;
+        // 网页还没开，提示里的「到设置页改」要先去掉 --start 才做得到。
+        let started = match settings::load(&panel.host) {
+            Ok(config) => panel.server.start(&panel.host, &config).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        started.map_err(|error| {
+            Plain(format!(
+                "{error}\n去掉 --start 可以只打开面板，在网页里改设置。 / Without --start the panel opens so you can fix the settings."
+            ))
+        })?;
     }
     let api = Router::new()
         .route("/api", post(rpc))

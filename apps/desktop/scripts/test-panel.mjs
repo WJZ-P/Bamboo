@@ -118,6 +118,21 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal(staleStart.status, 400);
   assert.equal((await rpc("get_snapshot")).running, false);
   assert.equal((await rpc("load_settings")).motd, settings.motd);
+  // Taken ports name the port and where to change it, for the game and for the panel itself.
+  const squatter = createServer().listen(port, "127.0.0.1");
+  await once(squatter, "listening");
+  const taken = await rejected("start_server", { settings });
+  assert.ok(taken.includes(`端口 ${port} 已被占用`) && taken.includes("设置 → 基本"), taken);
+  squatter.close();
+  await once(squatter, "close");
+  const panelPort = new URL(url).port;
+  const second = spawn(process.env.PANEL_BIN || "target/debug/bamboo-panel", ["--server-dir", dir, "--port", panelPort], {
+    env: { ...process.env, BAMBOO_PANEL_TOKEN: token }, stdio: ["ignore", "ignore", "pipe"],
+  });
+  let complaint = "";
+  second.stderr.setEncoding("utf8").on("data", text => complaint += text);
+  assert.equal((await once(second, "close"))[0], 1);
+  assert.ok(complaint.includes(`面板端口 ${panelPort} 已被占用`) && complaint.includes("--port"), complaint);
   assert.equal((await rpc("start_server", { settings })).running, true);
   await rejected("create_backup", { world: settings.levelName });
   assert.deepEqual(await rpc("list_backups"), []);
