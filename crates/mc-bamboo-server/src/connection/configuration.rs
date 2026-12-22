@@ -130,7 +130,7 @@ pub(super) async fn serve(
                 };
                 connection.write_wire(registries).await?;
                 let tags = shared.inbox.configuration_tags();
-                connection.write(tags.configuration()).await?;
+                connection.write_shared(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
                 // 官方 `addOptionalTasks`：行为准则在资源包之前，玩家同意了才往下走。
                 // Vanilla `addOptionalTasks`: the code of conduct comes before the pack and

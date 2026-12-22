@@ -655,6 +655,19 @@ impl Connection {
             .await
     }
 
+    /// 写一批很多连接都要发的帧，压缩结果共用。
+    ///
+    /// Write frames many connections send, sharing the compressed bytes.
+    async fn write_shared(
+        &mut self,
+        frames: &mc_bamboo_game::SharedFrames,
+    ) -> Result<(), ConnectionError> {
+        match self.compression {
+            Some(threshold) => self.write_wire(&frames.compressed(threshold)?).await,
+            None => self.write(frames.raw()).await,
+        }
+    }
+
     async fn write_wire(&mut self, payload: &[u8]) -> Result<(), ConnectionError> {
         match &mut self.encryption {
             Some(encryption) => {

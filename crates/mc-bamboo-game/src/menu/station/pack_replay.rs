@@ -458,7 +458,7 @@ fn lifecycle(
         switches.push(json!({"definition":index.is_some(),"done":done,"known":player.recipe_book.contains("probe:prize"),"sync":sync}));
     }
     let sent = connection.configuration_tags();
-    let mut joining = sync_packets(sent.configuration(), true)?;
+    let mut joining = sync_packets(sent.configuration().raw(), true)?;
     joining.extend(join(region, PlayerId(4), sent)?);
     let repaired = join(
         region,
