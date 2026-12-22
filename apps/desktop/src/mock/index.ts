@@ -496,6 +496,9 @@ function command(name: string, payload: unknown): unknown {
     case "open_plugins_dir":
       console.info(`[假后端] 打开 ${pluginsDir}`);
       return null;
+    case "open_connect_help":
+      console.info("[假后端] 打开「朋友连不上怎么办」");
+      return null;
     case "open_server_dir":
       console.info(`[假后端] 打开 ${settings.serverDirectory}`);
       return null;

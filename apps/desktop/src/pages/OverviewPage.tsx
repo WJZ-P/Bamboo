@@ -9,12 +9,14 @@ import { TickHealth } from "../components/overview/TickHealth";
 import { WorldBackups } from "../components/overview/WorldBackups";
 import { PowerControls } from "../components/server/PowerControls";
 import { Button, LinkButton, Odometer, Panel, PanelHeader, StatusLamp, Well } from "../components/ui";
+import { openConnectHelp } from "../api/bamboo";
+import { CONNECT_HELP_URL } from "../lib/links";
 import { copyText, formatBytes, formatDuration, formatPercent, localAddress, memoryScale } from "../lib/format";
 import { logStore } from "../state/logStore";
 import { metricsStore } from "../state/metricsStore";
 import { useNav } from "../state/nav";
 import { type ServerPhase, useServer } from "../state/ServerContext";
-import { toastStore } from "../state/toastStore";
+import { errorText, toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, textShadow, truncate, wellSurface } from "../theme/mixins";
 import { isPanel } from "../api/panel";
 import { theme } from "../theme/theme";
@@ -96,6 +98,30 @@ const ConnectionHint = styled.p`
   line-height: var(--row);
   ${textShadow()}
 `;
+
+/** 窗口窄时这一行会伸到树林上，浅色下深字看不清，垫一层底。 */
+const HelpLink = styled(LinkButton)`
+  padding: 0 4px;
+  background: ${({ theme }) => theme.light ? "rgba(243, 245, 230, 0.8)" : "none"};
+  color: inherit;
+  line-height: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  ${textShadow()}
+`;
+
+/** 连不上时的排查步骤在网站上。面板用普通链接，桌面窗口交给系统浏览器。 */
+function ConnectHelp() {
+  const text = "朋友连不上怎么办？";
+  const title = "打开网页上的排查步骤";
+  if (isPanel) {
+    return <HelpLink as="a" href={CONNECT_HELP_URL} target="_blank" rel="noreferrer" title={title}>{text}</HelpLink>;
+  }
+  const open = () =>
+    openConnectHelp().catch((reason) =>
+      toastStore.push({ kind: "error", title: "打不开网页", body: `${errorText(reason)}。地址：${CONNECT_HELP_URL}`, icon: "link" }));
+  return <HelpLink type="button" title={title} onClick={() => void open()}>{text}</HelpLink>;
+}
 
 const Actions = styled.div`
   display: flex;
@@ -452,6 +478,7 @@ export function OverviewPage() {
           {isPanel ? "局域网外的玩家请使用服务器的公网 IP 或域名。" : address !== listener
             ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家填 ${lan ?? "这台电脑的局域网 IP"}`
             : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
+          <ConnectHelp />
         </ConnectionHint>
         <Actions>
           <PowerControls />

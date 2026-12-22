@@ -196,19 +196,42 @@ impl From<PluginInfo> for PluginView {
 #[cfg(feature = "desktop")]
 pub fn open_directory(path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|error| format!("创建目录失败：{error}"))?;
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(windows) {
-        "explorer"
+    let program: &[&str] = if cfg!(windows) {
+        &["explorer"]
     } else {
-        "xdg-open"
+        SYSTEM_OPEN
     };
-    let mut child = std::process::Command::new(program)
-        .arg(path)
-        .spawn()
-        .map_err(|error| format!("打不开目录：{error}"))?;
-    // 文件管理器自己会退出，收一下它的退出状态，不留僵尸进程。
-    // The file manager exits on its own; reap it so no zombie is left.
+    open_with(program, path.as_os_str()).map_err(|error| format!("打不开目录：{error}"))
+}
+
+/// 用系统的缺省浏览器打开网址。只传写死的地址，不接收界面给的。
+/// Open a web page in the default browser. Only for fixed addresses, never one from the UI.
+#[cfg(feature = "desktop")]
+pub fn open_url(url: &str) -> Result<(), String> {
+    // explorer 对带 `#` 的网址不可靠，Windows 上走系统的协议处理。
+    let program: &[&str] = if cfg!(windows) {
+        &["rundll32", "url.dll,FileProtocolHandler"]
+    } else {
+        SYSTEM_OPEN
+    };
+    open_with(program, url.as_ref()).map_err(|error| format!("打不开浏览器：{error}"))
+}
+
+#[cfg(feature = "desktop")]
+const SYSTEM_OPEN: &[&str] = if cfg!(target_os = "macos") {
+    &["open"]
+} else {
+    &["xdg-open"]
+};
+
+#[cfg(feature = "desktop")]
+fn open_with(program: &[&str], target: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut child = std::process::Command::new(program[0])
+        .args(&program[1..])
+        .arg(target)
+        .spawn()?;
+    // 打开的程序自己会退出，收一下它的退出状态，不留僵尸进程。
+    // The opener exits on its own; reap it so no zombie is left.
     std::thread::spawn(move || {
         let _ = child.wait();
     });

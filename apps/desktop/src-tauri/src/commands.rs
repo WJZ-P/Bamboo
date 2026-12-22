@@ -138,6 +138,15 @@ pub async fn open_server_dir(app: AppHandle) -> Result<(), String> {
     plugins::open_directory(&settings::server_directory(&app)?)
 }
 
+/// 网站上的「朋友连不上怎么办」，和 `src/lib/links.ts` 里是同一个地址。
+const CONNECT_HELP_URL: &str = "https://wjz-p.github.io/Bamboo/docs/running.html#%E6%9C%8B%E5%8F%8B%E8%BF%9E%E4%B8%8D%E4%B8%8A%E6%80%8E%E4%B9%88%E5%8A%9E";
+
+/// 在系统浏览器里打开连不上时的排查步骤。桌面窗口自己不跳转到外部网页。
+#[tauri::command]
+pub fn open_connect_help() -> Result<(), String> {
+    plugins::open_url(CONNECT_HELP_URL)
+}
+
 #[tauri::command]
 pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
     settings::load(&app)
