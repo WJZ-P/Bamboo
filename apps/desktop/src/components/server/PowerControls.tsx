@@ -50,7 +50,6 @@ export function useRestart() {
         onCancel={() => setAsking(false)}
       >
         <p>现在有 {online} 名玩家在线，重启时会断开连接。世界会先存盘，再用已保存的设置开服。</p>
-        {isPanel && <p>重启完成前请不要关掉这个页面，否则服务器会停在关闭状态。</p>}
       </ConfirmDialog>
     ),
   };

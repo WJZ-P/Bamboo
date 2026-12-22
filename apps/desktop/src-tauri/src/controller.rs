@@ -73,6 +73,8 @@ impl From<PlayerInfo> for PlayerView {
 pub struct ServerSnapshot {
     running: bool,
     address: Option<String>,
+    /// 监听所有网卡时，这台机器的局域网地址（带端口）。 / LAN address when bound to every interface.
+    lan_address: Option<String>,
     started_at_ms: Option<u64>,
     max_players: Option<u32>,
     players: Vec<PlayerView>,
@@ -131,22 +133,7 @@ impl ServerController {
             return Err("服务器已经在运行了".to_owned());
         }
         running.take();
-        // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
-        settings.validate()?;
-
-        // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
-        let directory = crate::settings::server_directory(app)?;
-        // 以服务器目录里的两份文件为底：界面上没有的官方项（难度、默认游戏模式、出生点
-        // 保护等）和 `bamboo.toml` 的高级项都从文件来，和命令行版同一套规则；再盖上界面的值。
-        // The two files in the server directory are the base: official keys
-        // without UI (difficulty, default game mode, spawn protection and so
-        // on) and the advanced `bamboo.toml` keys come from there, by the CLI's
-        // rules; the UI values go on top.
-        let files = mc_bamboo_server::config_files::read(&directory)
-            .map_err(|error| format!("读取配置文件失败：{error}"))?;
-        if &ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
-            return Err("服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。".into());
-        }
+        let (directory, files) = launch_files(app, settings)?;
         let target = format!("{}:{}", settings.host.trim(), settings.port);
         let listener = TcpListener::bind(&target)
             .await
@@ -230,6 +217,24 @@ impl ServerController {
         emit_state(app, &snapshot);
         drop(slot);
         snapshot
+    }
+
+    /// 停服存盘，再按这份设置开服。整个过程在后端做完，发起的页面中途关掉也会开回来。
+    /// 设置有问题时先报错，不会停下正在跑的服务器。
+    ///
+    /// Stop, save and start again without relying on the requesting page. Settings that could
+    /// not start are refused before the running server is touched.
+    pub async fn restart(
+        &self,
+        app: &AppHandle,
+        settings: &ServerSettings,
+    ) -> Result<ServerSnapshot, String> {
+        launch_files(app, settings)?;
+        if alive(&*self.running.lock().await).is_none() {
+            return Err("服务器没有在运行".into());
+        }
+        self.stop(app).await;
+        self.start(app, settings).await
     }
 
     /// Closing the host is never the second press of “stop”. Wait for a
@@ -409,6 +414,30 @@ impl ServerController {
     }
 }
 
+/// 开服前核对界面给的设置，返回服务器目录和里面的两份配置文件。
+///
+/// 以这两份文件为底：界面上没有的官方项（难度、默认游戏模式、出生点保护等）和 `bamboo.toml`
+/// 的高级项都从文件来，和命令行版同一套规则；再盖上界面的值。
+///
+/// Check the settings before a launch and return the server directory with its two files. The
+/// files are the base: official keys without UI and the advanced `bamboo.toml` keys come from
+/// there, by the CLI's rules; the UI values go on top.
+fn launch_files(
+    app: &AppHandle,
+    settings: &ServerSettings,
+) -> Result<(PathBuf, mc_bamboo_server::config_files::ConfigFiles), String> {
+    // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
+    settings.validate()?;
+    // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
+    let directory = crate::settings::server_directory(app)?;
+    let files = mc_bamboo_server::config_files::read(&directory)
+        .map_err(|error| format!("读取配置文件失败：{error}"))?;
+    if &ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
+        return Err("服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。".into());
+    }
+    Ok((directory, files))
+}
+
 /// 进程内重起时重新组装配置要用的东西。 / What an in-process restart rebuilds the config from.
 struct Rebuild {
     plugins: PathBuf,
@@ -478,10 +507,28 @@ async fn finish_server(stop: oneshot::Sender<()>, task: JoinHandle<()>) {
     }
 }
 
+/// 问系统出门走哪块网卡。UDP 的 connect 只选路由，不发包；公网或虚拟网段的地址不给出，免得误导。
+/// Ask the OS which interface routes outward; connecting a UDP socket sends nothing.
+fn lan_address(listening: SocketAddr) -> Option<String> {
+    if !listening.ip().is_unspecified() {
+        return None;
+    }
+    let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    // 192.0.2.0/24 是文档保留网段。
+    socket.connect(("192.0.2.1", 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(own) if own.ip().is_private() => {
+            Some(format!("{}:{}", own.ip(), listening.port()))
+        }
+        _ => None,
+    }
+}
+
 fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
     ServerSnapshot {
         running: running.is_some(),
         address: running.map(|server| server.address.to_string()),
+        lan_address: running.and_then(|server| lan_address(server.address)),
         started_at_ms: running.map(|server| server.started_at_ms),
         max_players: running.map(|server| server.max_players),
         players: running
@@ -651,6 +698,15 @@ mod tests {
             .await,
         );
         assert!(controller.send_command("say a\nstop").await.is_err());
+    }
+
+    #[test]
+    fn lan_address_is_only_offered_when_every_interface_listens() {
+        assert_eq!(lan_address("127.0.0.1:25565".parse().unwrap()), None);
+        assert_eq!(lan_address("192.168.1.5:25565".parse().unwrap()), None);
+        if let Some(address) = lan_address("0.0.0.0:25565".parse().unwrap()) {
+            assert!(address.ends_with(":25565") && !address.starts_with("0.0.0.0"));
+        }
     }
 
     #[tokio::test]

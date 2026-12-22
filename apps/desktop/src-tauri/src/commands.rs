@@ -64,6 +64,16 @@ pub async fn stop_server(
     Ok(controller.stop(&app).await)
 }
 
+/// 停服存盘后按给定设置重新开服。
+#[tauri::command]
+pub async fn restart_server(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+    settings: ServerSettings,
+) -> Result<ServerSnapshot, String> {
+    controller.restart(&app, &settings).await
+}
+
 /// 把一行命令交给服务器控制台执行，权限和命令行版的终端一样；输出走日志。
 #[tauri::command]
 pub async fn send_command(

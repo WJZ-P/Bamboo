@@ -66,6 +66,10 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   assert.equal(bundle.status, 200);
   // Avoid passing the test with a stale, desktop-only dist/ in the binary.
   assert.match(await bundle.text(), /\/events/, "rebuild apps/desktop before compiling the panel");
+  // Hashed files stay cached; the page naming them is checked every time.
+  assert.equal(bundle.headers.get("content-encoding"), "gzip");
+  assert.match(bundle.headers.get("cache-control"), /immutable/);
+  assert.equal((await fetch(url)).headers.get("cache-control"), "no-cache");
   assert.equal((await fetch(url + "server.properties")).status, 404);
   for (const endpoint of ["api", "events"]) {
     assert.equal((await fetch(url + endpoint, { method: "POST" })).status, 401);
@@ -135,6 +139,23 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const frozen = await waitForSample(t => t?.phase === "frozen");
   assert.equal(frozen.window, null);
   await rpc("send_command", { command: "tick unfreeze" });
+  // A restart must finish even when the page that asked for it is gone.
+  const before = await rpc("get_snapshot");
+  assert.equal(before.lanAddress, null);
+  assert.match(await rejected("restart_server", { settings: expected }), /服务器配置已有更新/);
+  assert.equal((await rpc("get_snapshot")).startedAtMs, before.startedAtMs, "a refused restart left the server alone");
+  const page = new AbortController();
+  const restart = fetch(url + "api", {
+    method: "POST", headers, signal: page.signal, body: JSON.stringify({ method: "restart_server", args: { settings } }),
+  });
+  setTimeout(() => page.abort(), 5);
+  await restart.then(response => response.body?.cancel(), () => {});
+  let after = before;
+  for (let i = 0; i < 100 && !(after.running && after.startedAtMs > before.startedAtMs); i++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    after = await rpc("get_snapshot");
+  }
+  assert.ok(after.running && after.startedAtMs > before.startedAtMs, "the server did not come back");
   // A directory change on disk only applies after a full stop, not to the running generation.
   const custom = join(dir, "custom plugins");
   await mkdir(custom);

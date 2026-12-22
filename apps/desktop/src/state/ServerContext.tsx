@@ -22,6 +22,7 @@ import {
   type ServerSnapshot,
   type SettingsResult,
   startServer,
+  restartServer,
   stopServer,
 } from "../api/bamboo";
 import { errorText, toastStore } from "./toastStore";
@@ -85,6 +86,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, []);
   const playersRef = useRef<PlayerView[] | null>(null);
   const runningRef = useRef<boolean | null>(null);
+  const restartingRef = useRef(false);
 
   /**
    * 收下一份新状态。启动、停止的返回值和后端推来的事件都走这里，谁先到谁弹提示，
@@ -99,6 +101,11 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       return;
     }
     setOutdated(false);
+    // 重启中途停下的那一刻不算“已停止”，接着就开服。
+    if (restartingRef.current && !value.running) {
+      setPending("start");
+      return;
+    }
     toastStore.push(
       value.running
         ? {
@@ -176,29 +183,33 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     return launch();
   }, [launch]);
 
-  const halt = useCallback(async () => {
+  const stop = useCallback(async () => {
     setPending("stop");
     toastStore.clearErrors();
     try {
       accept(await stopServer());
-      return true;
     } catch (reason) {
       reportError("停止失败")(reason);
-      return false;
+    } finally {
+      setPending(null);
     }
   }, [accept]);
-
-  const stop = useCallback(async () => {
-    await halt();
-    setPending(null);
-  }, [halt]);
 
   const restart = useCallback(async () => {
     // 没读到设置就开不回来，别先把它停了。
     if (!settings) return;
-    if (await halt()) await launch();
-    else setPending(null);
-  }, [settings, halt, launch]);
+    toastStore.clearErrors();
+    restartingRef.current = true;
+    setPending("stop");
+    try {
+      accept(await restartServer(settings));
+    } catch (reason) {
+      reportError("重启失败")(reason);
+    } finally {
+      restartingRef.current = false;
+      setPending(null);
+    }
+  }, [settings, accept]);
 
   const forceStop = useCallback(async () => {
     try {

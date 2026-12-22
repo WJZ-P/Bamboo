@@ -111,6 +111,8 @@ function Workspace() {
   /** 真正画着的那一页：切页时旧页先退场，再换成新页。 */
   const [shown, setShown] = useState<PageId>("overview");
   const [direction, setDirection] = useState(1);
+  const [staticSky, setStaticSky] = useState(false);
+  const showStaticSky = useCallback(() => setStaticSky(true), []);
   const [backdrop] = usePref("bamboo.backdrop", ["live", "still"] as const);
   const go = useCallback((next: PageId) => {
     const from = PAGES.findIndex(({ id }) => id === shown);
@@ -172,10 +174,10 @@ function Workspace() {
   return (
     <NavContext.Provider value={nav}>
       <Shell>
-        <WorldBackdrop day={day} front={page === "overview"} still={backdrop === "still"} />
+        <WorldBackdrop day={day} front={page === "overview"} still={backdrop === "still"} onStatic={showStaticSky} />
         <Vignette />
         <Dim $strong={page !== "overview"} />
-        <TitleBar />
+        <TitleBar staticSky={staticSky} />
         <LinkBanner />
         <Body style={{ "--enter-direction": direction } as CSSProperties}>
           <Hotbar />

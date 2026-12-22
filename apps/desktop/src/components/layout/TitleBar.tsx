@@ -175,7 +175,7 @@ const PHASE_TEXT: Record<ServerPhase, string> = {
 const lampOf = (phase: ServerPhase) => (phase === "running" ? "on" : phase === "stopped" ? "off" : "busy");
 
 /** 自绘标题栏。`data-tauri-drag-region` 让这块区域可以拖动窗口。 */
-export function TitleBar() {
+export function TitleBar({ staticSky }: { staticSky: boolean }) {
   const { page } = useNav();
   const { snapshot, phase } = useServer();
   const { requestExit, confirmation } = useExitGuard(phase);
@@ -230,8 +230,8 @@ export function TitleBar() {
       >
         <Glyph name={mode === "dark" ? "sun" : "moon"} />
       </BackdropButton>
-      {/* 只有总览页的世界会动，其他页面不用放这个按钮。 */}
-      {page === "overview" && (
+      {/* 只有总览页的世界会动；没有显卡时画的是静态天空，也用不上这个按钮。 */}
+      {page === "overview" && !staticSky && (
         <BackdropButton
           type="button"
           aria-pressed={backdrop === "live"}

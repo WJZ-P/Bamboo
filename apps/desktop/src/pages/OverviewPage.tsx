@@ -411,7 +411,8 @@ export function OverviewPage() {
   const { go } = useNav();
   const mark = useMemo(() => wordmark(), []);
   const listener = snapshot?.address ?? (settings ? `${settings.host.trim()}:${settings.port}` : "");
-  const address = isPanel ? listener : localAddress(listener);
+  const lan = snapshot?.lanAddress;
+  const address = isPanel ? lan ?? listener : localAddress(listener);
   const maxPlayers = snapshot?.maxPlayers ?? settings?.maxPlayers ?? 0;
   const online = snapshot?.players.length ?? 0;
 
@@ -448,15 +449,15 @@ export function OverviewPage() {
           {phase === "running" && snapshot?.startedAtMs != null && <TickHealth startedAtMs={snapshot.startedAtMs} />}
         </StatusLine>
         <ConnectionHint>
-          {isPanel ? "连接游戏时请使用服务器的实际 IP 或域名。" : address !== listener
-            ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家请填写这台电脑的局域网 IP`
+          {isPanel ? "局域网外的玩家请使用服务器的公网 IP 或域名。" : address !== listener
+            ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家填 ${lan ?? "这台电脑的局域网 IP"}`
             : "在游戏的「多人游戏」中添加服务器，填入下方地址。"}
         </ConnectionHint>
         <Actions>
           <PowerControls />
           <AddressChip>
             <div style={{ minWidth: 0 }}>
-              <AddressLabel>{isPanel ? "服务端监听地址" : snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
+              <AddressLabel>{isPanel ? (lan ? "局域网连接地址" : "服务端监听地址") : snapshot?.running ? "本机连接地址" : "启动后本机连接"}</AddressLabel>
               <AddressText title={address}>{address}</AddressText>
             </div>
             <Button type="button" $square aria-label="复制地址" title="复制地址" onClick={() => void copyAddress()}>

@@ -2274,6 +2274,7 @@ version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "dirs",
+ "flate2",
  "futures-util",
  "include_dir",
  "mc-bamboo-game",

@@ -14,10 +14,17 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use flate2::{Compression, write::GzEncoder};
 use include_dir::{Dir, include_dir};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{env, fs, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, broadcast, watch};
 
@@ -101,6 +108,44 @@ async fn guard_api(State(panel): State<Arc<Panel>>, req: Request, next: Next) ->
     response
 }
 
+/// 脚本和页面压缩一次，留着给以后每次打开用。字体和图片本来就是压缩格式。
+/// Text assets are compressed once; fonts and images are already compressed.
+fn gzipped(name: &str) -> Option<Bytes> {
+    static FILES: OnceLock<HashMap<&'static str, Bytes>> = OnceLock::new();
+    FILES
+        .get_or_init(|| {
+            let text = |name: &str| {
+                [".html", ".js", ".css"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
+            };
+            let roots = UI.files().chain(UI.dirs().flat_map(Dir::files));
+            roots
+                .filter_map(|file| {
+                    let name = file.path().to_str().filter(|name| text(name))?;
+                    let mut out = GzEncoder::new(Vec::new(), Compression::best());
+                    out.write_all(file.contents()).ok()?;
+                    Some((name, out.finish().ok()?.into()))
+                })
+                .collect()
+        })
+        .get(name)
+        .cloned()
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|item| {
+                let mut parts = item.split(';').map(str::trim);
+                parts.next() == Some("gzip")
+                    && !parts.any(|q| matches!(q, "q=0" | "q=0.0" | "q=0.00" | "q=0.000"))
+            })
+        })
+}
+
 async fn assets(req: Request) -> Response {
     let name = req.uri().path().trim_start_matches('/');
     let name = if name.is_empty() { "index.html" } else { name };
@@ -121,11 +166,23 @@ async fn assets(req: Request) -> Response {
     );
     let headers = [
         (header::CONTENT_TYPE, mime),
-        (header::CACHE_CONTROL, "no-cache"),
+        // assets/ 里的文件名带内容哈希，内容变了名字就变。
+        (
+            header::CACHE_CONTROL,
+            if name.starts_with("assets/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            },
+        ),
+        (header::VARY, "Accept-Encoding"),
         (header::CONTENT_SECURITY_POLICY, policy),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
-    (headers, file.contents()).into_response()
+    match gzipped(name).filter(|_| accepts_gzip(req.headers())) {
+        Some(body) => (headers, [(header::CONTENT_ENCODING, "gzip")], body).into_response(),
+        None => (headers, file.contents()).into_response(),
+    }
 }
 
 impl Panel {
@@ -203,6 +260,9 @@ enum PanelRequest {
         settings: Box<ServerSettings>,
     },
     StopServer,
+    RestartServer {
+        settings: Box<ServerSettings>,
+    },
     SendCommand {
         command: String,
     },
@@ -229,7 +289,10 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
     }
     // Never queue another backup or start behind a long-running archive:
     // the requesting browser may be gone by the time the first job finishes.
-    let _guard = if matches!(cmd, CreateBackup { .. } | StartServer { .. }) {
+    let _guard = if matches!(
+        cmd,
+        CreateBackup { .. } | StartServer { .. } | RestartServer { .. }
+    ) {
         panel
             .action
             .try_lock()
@@ -244,6 +307,9 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
         LoadSettings => return Ok(json!(settings::load(host)?)),
         CreateBackup { world } => return Ok(json!(server.create_backup(host, world).await?)),
         StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
+        RestartServer { settings } => {
+            return Ok(json!(server.restart(host, &settings).await?));
+        }
         StopServer => return Ok(json!(server.stop(host).await)),
         SendCommand { command } => server.send_command(&command).await?,
         SaveSettings { settings, expected } => {
@@ -424,6 +490,39 @@ mod tests {
             let server = root.join(name);
             assert_eq!(plugins::directory(&server).unwrap(), server.join("plugins"));
         }
+    }
+
+    #[tokio::test]
+    async fn text_assets_are_compressed_only_for_clients_that_accept_it() {
+        let get = |encoding: &str| {
+            assets(
+                axum::http::Request::get("/")
+                    .header(header::ACCEPT_ENCODING, encoding)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let page = UI.get_file("index.html").unwrap().contents();
+        for encoding in ["", "br", "gzip;q=0"] {
+            let plain = get(encoding).await;
+            assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
+            assert_eq!(
+                axum::body::to_bytes(plain.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+                page
+            );
+        }
+        let small = get("br, gzip").await;
+        assert_eq!(small.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(small.headers()[header::CACHE_CONTROL], "no-cache");
+        let body = axum::body::to_bytes(small.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&body[..]), &mut text)
+            .unwrap();
+        assert_eq!(text, page);
     }
 
     #[test]

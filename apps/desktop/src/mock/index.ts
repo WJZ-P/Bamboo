@@ -148,6 +148,7 @@ let generation = 0;
 const snapshot = (): ServerSnapshot => ({
   running,
   address: running ? `${settings.host.trim()}:${settings.port}` : null,
+  lanAddress: running && settings.host.trim() === "0.0.0.0" ? `192.168.1.20:${settings.port}` : null,
   startedAtMs,
   maxPlayers: running ? settings.maxPlayers : null,
   players,
@@ -431,6 +432,8 @@ function command(name: string, payload: unknown): unknown {
       return snapshot();
     case "start_server":
       return start(args.settings as ServerSettings);
+    case "restart_server":
+      return Promise.resolve(stop()).then(() => start(args.settings as ServerSettings));
     case "stop_server":
       return stop();
     case "load_settings":

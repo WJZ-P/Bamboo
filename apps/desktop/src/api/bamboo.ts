@@ -15,6 +15,8 @@ export interface PlayerView {
 export interface ServerSnapshot {
   running: boolean;
   address: string | null;
+  /** 监听所有网卡时，这台机器的局域网地址（带端口）。 */
+  lanAddress: string | null;
   startedAtMs: number | null;
   maxPlayers: number | null;
   players: PlayerView[];
@@ -200,6 +202,9 @@ export interface PluginsView {
 export const getSnapshot = () => invoke<ServerSnapshot>("get_snapshot");
 export const startServer = (settings: ServerSettings) =>
   invoke<ServerSnapshot>("start_server", { settings });
+/** 停服存盘再开服，全程在后端做完，页面中途关掉也会开回来。 */
+export const restartServer = (settings: ServerSettings) =>
+  invoke<ServerSnapshot>("restart_server", { settings });
 export const stopServer = () => invoke<ServerSnapshot>("stop_server");
 /**
  * 把一行命令交给服务器控制台执行，权限和命令行版的终端一样（4 级）。开头的 `/` 可有可无。

@@ -12,7 +12,7 @@ default-run = "bamboo-desktop"
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:rfd", "dep:dirs"]
-panel = ["dep:axum", "dep:futures-util", "dep:include_dir", "dep:subtle"]
+panel = ["dep:axum", "dep:futures-util", "dep:include_dir", "dep:subtle", "dep:flate2"]
 
 [[bin]]
 name = "bamboo-desktop"
@@ -30,6 +30,7 @@ tauri-build = { version = "2", optional = true }
 [dependencies]
 dirs = { version = "7", optional = true }
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio", "json"] }
+flate2 = { workspace = true, optional = true }
 include_dir = { version = "0.7", optional = true }
 subtle = { version = "2", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }

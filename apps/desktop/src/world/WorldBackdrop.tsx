@@ -47,9 +47,11 @@ interface WorldBackdropProps {
   front: boolean;
   /** 用户在标题栏关掉了动画。 */
   still: boolean;
+  /** 没有显卡、改画静态天空时调用。 */
+  onStatic: () => void;
 }
 
-export function WorldBackdrop({ day, front, still: paused }: WorldBackdropProps) {
+export function WorldBackdrop({ day, front, still: paused, onStatic }: WorldBackdropProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackRef = useRef<HTMLCanvasElement>(null);
@@ -77,6 +79,7 @@ export function WorldBackdrop({ day, front, still: paused }: WorldBackdropProps)
     const fail = (reason: unknown) => {
       console.warn("背景世界退回静态画面：", reason);
       setFallback(true);
+      onStatic();
     };
     let renderer: WorldRenderer;
     try {
@@ -99,7 +102,7 @@ export function WorldBackdrop({ day, front, still: paused }: WorldBackdropProps)
       renderer.dispose();
       rendererRef.current = null;
     };
-  }, []);
+  }, [onStatic]);
 
   useEffect(() => {
     const apply = () => {
