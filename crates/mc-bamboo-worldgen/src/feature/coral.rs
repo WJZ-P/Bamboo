@@ -66,21 +66,19 @@ fn random_horizontal(random: &WorldgenRandom) -> Direction {
 /// `OverlayFeature`：依次放置 `features` 里的每个子 `PlacedFeature`。
 ///
 /// `OverlayFeature`: place every child `PlacedFeature` in order.
-pub struct OverlayFeature {
-    /// `features` 原样保留；`Child` 借用配置，所以放置时才解析。
-    ///
-    /// `features` kept verbatim; `Child` borrows the config, so it is parsed at place time.
-    features: Vec<Value>,
+pub struct OverlayFeature<'a> {
+    /// `features` 原样借用，放置时才解析成 `Child`。
+    /// `features` borrowed verbatim; each becomes a `Child` at place time.
+    features: &'a [Value],
 }
 
-impl OverlayFeature {
+impl<'a> OverlayFeature<'a> {
     /// 解析：`features` 是 `HolderSet<PlacedFeature>`（数组或单个条目）。
     /// Parse: `features` is a `HolderSet<PlacedFeature>` (array or single entry).
-    pub fn parse(config: &Value) -> Option<Self> {
-        let object = config.as_object()?;
-        let features = match object.get("features")? {
-            Value::Array(items) => items.clone(),
-            other => vec![other.clone()],
+    pub fn parse(config: &'a Value) -> Option<Self> {
+        let features = match config.as_object()?.get("features")? {
+            Value::Array(items) => items,
+            other => std::slice::from_ref(other),
         };
         Some(Self { features })
     }
@@ -99,7 +97,7 @@ impl OverlayFeature {
             supported: true,
             placed: false,
         };
-        for feature in &self.features {
+        for feature in self.features {
             let outcome = place_child_value(feature, registry, world, env, random, origin);
             total.supported &= outcome.supported;
             total.placed |= outcome.placed;
@@ -111,16 +109,16 @@ impl OverlayFeature {
 /// `CoralTreeFeature`：先立一根 1..3 高的树干，再从顶部向 2..4 个水平方向长分枝。
 ///
 /// `CoralTreeFeature`: grow a 1..3 tall trunk, then 2..4 horizontal branches from the top.
-pub struct CoralTree {
-    feature: Value,
+pub struct CoralTree<'a> {
+    feature: &'a Value,
 }
 
-impl CoralTree {
+impl<'a> CoralTree<'a> {
     /// 解析：只有一个 `feature` 字段（子 `PlacedFeature`）。
     /// Parse: a single `feature` field (the child `PlacedFeature`).
-    pub fn parse(config: &Value) -> Option<Self> {
+    pub fn parse(config: &'a Value) -> Option<Self> {
         Some(Self {
-            feature: config.as_object()?.get("feature")?.clone(),
+            feature: config.as_object()?.get("feature")?,
         })
     }
 
@@ -138,7 +136,7 @@ impl CoralTree {
         let mut pos = origin;
         let trunk_height = random.next_int(3) + 1;
         for _ in 0..trunk_height {
-            let outcome = place_child_value(&self.feature, registry, world, env, random, pos);
+            let outcome = place_child_value(self.feature, registry, world, env, random, pos);
             supported &= outcome.supported;
             if !outcome.placed {
                 // 官方在子地物放不下时直接 return true。
@@ -160,7 +158,7 @@ impl CoralTree {
             let branch_height = random.next_int(5) + 2;
             let mut segment_length = 0;
             for j in 0..branch_height {
-                let outcome = place_child_value(&self.feature, registry, world, env, random, pos);
+                let outcome = place_child_value(self.feature, registry, world, env, random, pos);
                 supported &= outcome.supported;
                 if !outcome.placed {
                     break;
@@ -184,16 +182,16 @@ impl CoralTree {
 ///
 /// `CoralClawFeature`: place at the origin, then grow claws toward `clawDirection` and
 /// its two sides.
-pub struct CoralClaw {
-    feature: Value,
+pub struct CoralClaw<'a> {
+    feature: &'a Value,
 }
 
-impl CoralClaw {
+impl<'a> CoralClaw<'a> {
     /// 解析：只有一个 `feature` 字段。
     /// Parse: a single `feature` field.
-    pub fn parse(config: &Value) -> Option<Self> {
+    pub fn parse(config: &'a Value) -> Option<Self> {
         Some(Self {
-            feature: config.as_object()?.get("feature")?.clone(),
+            feature: config.as_object()?.get("feature")?,
         })
     }
 
@@ -207,7 +205,7 @@ impl CoralClaw {
         random: &WorldgenRandom,
         origin: Pos,
     ) -> PlaceOutcome {
-        let first = place_child_value(&self.feature, registry, world, env, random, origin);
+        let first = place_child_value(self.feature, registry, world, env, random, origin);
         if !first.placed {
             return PlaceOutcome {
                 supported: first.supported,
@@ -234,7 +232,7 @@ impl CoralClaw {
             };
 
             for _ in 0..sideway_length {
-                let outcome = place_child_value(&self.feature, registry, world, env, random, pos);
+                let outcome = place_child_value(self.feature, registry, world, env, random, pos);
                 supported &= outcome.supported;
                 if !outcome.placed {
                     break;
@@ -250,7 +248,7 @@ impl CoralClaw {
             for _ in 0..inway_length {
                 let (cx, _, cz) = offset(claw);
                 pos = (pos.0 + cx, pos.1, pos.2 + cz);
-                let outcome = place_child_value(&self.feature, registry, world, env, random, pos);
+                let outcome = place_child_value(self.feature, registry, world, env, random, pos);
                 supported &= outcome.supported;
                 if !outcome.placed {
                     break;
