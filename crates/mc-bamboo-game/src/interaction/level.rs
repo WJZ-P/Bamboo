@@ -2584,9 +2584,10 @@ impl Level for RegionLevel<'_> {
 
     fn unpack_loot_table(&mut self, pos: BlockPos) {
         self.dirty.mark(pos.chunk());
-        if self.loot_table_pending(pos) {
-            self.notify_container(pos);
+        if !self.loot_table_pending(pos) {
+            return;
         }
+        self.notify_container(pos);
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
                 entities: self.entities,

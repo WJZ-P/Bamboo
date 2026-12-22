@@ -26,7 +26,8 @@ const MAX_TICKS_PER_TICK: usize = 65_536;
 /// 见 [`BlockTicks::split_off`] 和设计稿 4.7。
 const UNIT_SHIFT: u32 = 40;
 
-/// 区块坐标的便宜哈希：计数表就在排刻热路径上，SipHash 太贵。录制层按区块段记的表也用它。
+/// 坐标的便宜哈希：计数表就在排刻热路径上，SipHash 太贵。录制层按区块段记的表和
+/// 方块实体按格子记的表也用它。
 #[derive(Default)]
 pub(crate) struct ChunkHasher(u64);
 

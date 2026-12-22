@@ -25,9 +25,9 @@ pub struct Watch {
 /// 关注表：格子 → 关注者，16³ 段 → (关注者, 盒子)，再加关注者 → 登记内容的反查。
 #[derive(Debug, Default)]
 pub(crate) struct Watchers {
-    cells: HashMap<BlockPos, Vec<BlockPos>>,
+    cells: super::CellMap<Vec<BlockPos>>,
     sections: HashMap<(i32, i32, i32), Vec<(BlockPos, Aabb)>>,
-    by_watcher: HashMap<BlockPos, Watch>,
+    by_watcher: super::CellMap<Watch>,
     /// 段集合有过变化，实体表那份要重新同步。
     sections_changed: bool,
 }

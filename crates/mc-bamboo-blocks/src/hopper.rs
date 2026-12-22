@@ -23,7 +23,7 @@ use crate::{
     },
     entity::{Entity, EntityKind, KindPublic},
     shape::Aabb,
-    state::{ENABLED, FACING_HOPPER},
+    state::{BlockState, ENABLED, FACING_HOPPER},
     world::{DeferredRead, World},
 };
 
@@ -384,11 +384,12 @@ fn try_move_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -
     }
 
     let mut changed = false;
-    if !container_is_empty(world, pos) {
-        changed = eject_items(world, pos, entity);
+    let mut own = own_slots(world, pos);
+    if !own.iter().all(ItemStack::is_empty) {
+        changed = eject_items(world, pos, entity, &mut own);
     }
-    if !inventory_full(world, pos) {
-        changed |= suck_in_items(world, pos, entity);
+    if !inventory_full(&own) {
+        changed |= suck_in_items(world, pos, entity, &own);
     }
     if changed {
         entity.set_cooldown(MOVE_ITEM_SPEED);
@@ -397,20 +398,32 @@ fn try_move_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -
     changed
 }
 
-/// 漏斗自己的物品栏是不是空的。
-fn container_is_empty(world: &mut World, pos: BlockPos) -> bool {
-    query(world, pos, &mut |container| container.is_empty()).unwrap_or(true)
+/// 漏斗自己的五格。
+type OwnSlots = [ItemStack; HOPPER_CONTAINER_SIZE];
+
+/// 抄一份漏斗自己的物品栏。搬运期间只有这个漏斗自己动它，每动一格都同步改这一份，
+/// 所以一次搬运只抄一次。这一格不是容器时当成空的。
+///
+/// Copies the hopper's own slots. Only the hopper itself touches them during a transfer and
+/// every such edit is mirrored here, so one copy lasts a whole transfer. No container counts
+/// as empty.
+fn own_slots(world: &mut World, pos: BlockPos) -> OwnSlots {
+    query(world, pos, &mut |container| {
+        std::array::from_fn(|slot| {
+            if slot < container.size() {
+                container.get(slot)
+            } else {
+                ItemStack::empty()
+            }
+        })
+    })
+    .unwrap_or_default()
 }
 
 /// `inventoryFull`：每一格都有东西，而且数量都到物品自己的堆叠上限。
-fn inventory_full(world: &mut World, pos: BlockPos) -> bool {
-    query(world, pos, &mut |container| {
-        (0..container.size()).all(|slot| {
-            let stack = container.get(slot);
-            !stack.is_empty() && stack.count == item_max(&stack)
-        })
-    })
-    .unwrap_or(false)
+fn inventory_full(own: &OwnSlots) -> bool {
+    own.iter()
+        .all(|stack| !stack.is_empty() && stack.count == item_max(stack))
 }
 
 #[derive(Clone, Copy)]
@@ -452,8 +465,15 @@ pub(crate) fn deny_search(
     })
 }
 
-/// `ejectItems`：把朝向那一格的容器塞满一个物品。
-fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> bool {
+/// `ejectItems`：把朝向那一格的容器塞满一个物品。`own` 是 [`own_slots`]，送走的从里面扣掉。
+///
+/// `ejectItems`. `own` is [`own_slots`]; what leaves is taken out of it too.
+fn eject_items(
+    world: &mut World,
+    pos: BlockPos,
+    entity: &mut HopperEntity,
+    own: &mut OwnSlots,
+) -> bool {
     let facing = world.block_state(pos).get(FACING_HOPPER);
     let destination = pos.relative(facing);
     let direction = facing.opposite();
@@ -504,13 +524,11 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
         }
     };
 
-    for slot in 0..HOPPER_CONTAINER_SIZE {
-        let Some(item) = query(world, pos, &mut |container| container.get(slot)) else {
-            continue;
-        };
-        if item.is_empty() {
+    for (slot, kept) in own.iter_mut().enumerate() {
+        if kept.is_empty() {
             continue;
         }
+        let item = kept.clone();
         // 世界方块事件（Paper 的 `InventoryMoveItemEvent`）：拒绝时这次不送，冷却 8 刻再试。
         // A vetoed push gives up this tick and cools down for eight ticks, as Paper does.
         if world.vetoes_move(|| ItemMove {
@@ -562,6 +580,12 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
                     apply_hopper_cooldown(world, destination, Some(entity.ticked_game_time()));
                 }
                 set_changed(world, destination);
+            }
+            // `removeItem(1)` 取走的那一个。
+            // The one `removeItem(1)` took.
+            kept.count -= 1;
+            if kept.count <= 0 {
+                *kept = ItemStack::empty();
             }
             return true;
         }
@@ -685,16 +709,23 @@ pub(crate) fn suck_touching_item(world: &mut World, item: &mut Entity) {
 ///
 /// When the block above is not a container, items sitting in and above the hopper are pulled in
 /// instead. See [`suck_touching_item`].
-fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> bool {
+///
+/// `own` 是 [`own_slots`]：`canTakeItem(into, slot, stack)` 看的是目标漏斗此刻的整张槽位表，
+/// 不是即将取出的那一个。成功拿走一件就返回，失败又原样放回，所以这一份一直够用。
+///
+/// `own` is [`own_slots`]: `canTakeItem(into, slot, stack)` looks at the destination hopper's
+/// whole slot list, not the single item about to be removed. The first success returns and a
+/// failure restores everything, so the copy stays valid.
+fn suck_in_items(
+    world: &mut World,
+    pos: BlockPos,
+    entity: &mut HopperEntity,
+    own: &OwnSlots,
+) -> bool {
     let above = pos.above();
     // 只读探测：上方没有方块容器时先找实体容器（运输船），最后才吸物品实体。
     // 官方 `getSourceContainer` 只读，不该把上面那个漏斗叫醒。
-    let Some(slots) = world.peek_container(above, |container| {
-        container.slots_for_face(Direction::Down).map_or_else(
-            || (0..container.size()).collect::<Vec<_>>(),
-            <[usize]>::to_vec,
-        )
-    }) else {
+    let Some(mut offered) = next_offer(world, above, 0, own) else {
         return suck_from_entity_container(world, pos, entity)
             .unwrap_or_else(|| suck_ground_items(world, pos, entity));
     };
@@ -710,40 +741,7 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
             from_ticked_game_time = Some(hopper.ticked_game_time());
         });
     }
-    // `canTakeItem(into, slot, stack)` 看的是目标漏斗此刻的整张槽位表，不是即将取出的那一个。
-    // 成功拿走一件就返回，所以这一份快照够用。
-    //
-    // `canTakeItem(into, slot, stack)` looks at the destination hopper's whole slot list, not the
-    // single item about to be removed. The first success returns, so this snapshot stays valid.
-    let (into_max, into_slots) = query(world, pos, &mut |container| {
-        let slots = (0..container.size())
-            .map(|slot| container.get(slot))
-            .collect::<Vec<_>>();
-        (container.max_stack_size(), slots)
-    })
-    .unwrap_or((CONTAINER_STACK_LIMIT, Vec::new()));
-
-    for slot in slots {
-        let Some(item) = query(world, above, &mut |container| container.get(slot)) else {
-            continue;
-        };
-        if item.is_empty() {
-            continue;
-        }
-        let can_take = query(world, above, &mut |container| {
-            can_take_item_from_container(
-                container,
-                &item,
-                slot,
-                Direction::Down,
-                &into_slots,
-                into_max,
-            )
-        })
-        .unwrap_or(false);
-        if !can_take {
-            continue;
-        }
+    while let Some(Offer { index, slot, item }) = offered {
         // 世界方块事件：拒绝时这次不吸，冷却 8 刻再试。
         // A vetoed pull gives up this tick and cools down for eight ticks.
         if world.vetoes_move(|| ItemMove {
@@ -765,6 +763,7 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
             taken = remove_item(container, slot, 1);
         });
         if taken_ok.is_none() {
+            offered = next_offer(world, above, index + 1, own).flatten();
             continue;
         }
         let mut inserted = None;
@@ -773,6 +772,7 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         });
         let Some(inserted) = inserted.filter(|_| into_written.is_some()) else {
             world.silent_container(above, &mut |container| container.set(slot, item.clone()));
+            offered = next_offer(world, above, index + 1, own).flatten();
             continue;
         };
 
@@ -810,8 +810,49 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
         world.silent_container(above, &mut |container| container.set(slot, item.clone()));
         crate::composter::source_changed_again(world, above, source_state);
+        offered = next_offer(world, above, index + 1, own).flatten();
     }
     false
+}
+
+/// 上面的容器愿意给的一堆，见 [`next_offer`]。
+struct Offer {
+    /// 在 `getSlotsForFace(DOWN)` 里排第几。
+    index: usize,
+    slot: usize,
+    item: ItemStack,
+}
+
+/// `suckInItems` 从上面那个容器里挑东西：从它朝下的第 `from` 个槽起，第一个有东西、又肯放进
+/// `into` 的（`canTakeItemFromContainer`）。外层 `None` 是那一格没有容器。
+///
+/// How `suckInItems` picks from the container above: starting at the `from`-th slot of its
+/// down face, the first non-empty one that may go into `into` (`canTakeItemFromContainer`).
+/// The outer `None` means there is no container.
+fn next_offer(
+    world: &mut World,
+    above: BlockPos,
+    from: usize,
+    into: &[ItemStack],
+) -> Option<Option<Offer>> {
+    query(world, above, &mut |container| {
+        let listed = container.slots_for_face(Direction::Down);
+        let count = listed.map_or_else(|| container.size(), <[usize]>::len);
+        (from..count).find_map(|index| {
+            let slot = listed.map_or(index, |slots| slots[index]);
+            let item = container.get(slot);
+            let offered = !item.is_empty()
+                && can_take_item_from_container(
+                    container,
+                    &item,
+                    slot,
+                    Direction::Down,
+                    into,
+                    CONTAINER_STACK_LIMIT,
+                );
+            offered.then_some(Offer { index, slot, item })
+        })
+    })
 }
 
 /// `getContainerAt` 的后半段：`pos` 那一格没有方块容器时，在那一格里随机挑一个容器实体
@@ -1105,12 +1146,7 @@ fn suck_minecart_from_above(
 ) -> bool {
     let above_y = pos.y + 1.5;
     let above = BlockPos::containing(mc_bamboo_core::Vec3::new(pos.x, above_y, pos.z));
-    if let Some(slots) = world.peek_container(above, |container| {
-        container.slots_for_face(Direction::Down).map_or_else(
-            || (0..container.size()).collect::<Vec<_>>(),
-            <[usize]>::to_vec,
-        )
-    }) {
+    if let Some(mut offered) = next_offer(world, above, 0, cart_items) {
         if world.watches(SEARCH)
             && deny_search(
                 world,
@@ -1122,28 +1158,7 @@ fn suck_minecart_from_above(
         {
             return false;
         }
-        let into_slots = cart_items.to_vec();
-        for slot in slots {
-            let Some(item) = query(world, above, &mut |container| container.get(slot)) else {
-                continue;
-            };
-            if item.is_empty() {
-                continue;
-            }
-            let can_take = query(world, above, &mut |container| {
-                can_take_item_from_container(
-                    container,
-                    &item,
-                    slot,
-                    Direction::Down,
-                    &into_slots,
-                    CONTAINER_STACK_LIMIT,
-                )
-            })
-            .unwrap_or(false);
-            if !can_take {
-                continue;
-            }
+        while let Some(Offer { index, slot, item }) = offered {
             // 世界方块事件拒绝时这一刻不吸。 / A veto skips this tick's pull.
             if world.vetoes_move(|| ItemMove {
                 from: above,
@@ -1164,6 +1179,7 @@ fn suck_minecart_from_above(
                 })
                 .is_none()
             {
+                offered = next_offer(world, above, index + 1, cart_items).flatten();
                 continue;
             }
             let inserted = add_item(&mut Slots::new(cart_items), taken, None);
@@ -1176,6 +1192,7 @@ fn suck_minecart_from_above(
             // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
             world.silent_container(above, &mut |container| container.set(slot, item.clone()));
             crate::composter::source_changed_again(world, above, source_state);
+            offered = next_offer(world, above, index + 1, cart_items).flatten();
         }
         return false;
     }
@@ -1423,10 +1440,11 @@ fn try_move_touching(
         return;
     }
     let mut changed = false;
-    if !container_is_empty(world, pos) {
-        changed = eject_items(world, pos, hopper);
+    let mut own = own_slots(world, pos);
+    if !own.iter().all(ItemStack::is_empty) {
+        changed = eject_items(world, pos, hopper, &mut own);
     }
-    if !inventory_full(world, pos) && !item.removed && intersects_suck_box(item, pos) {
+    if !inventory_full(&own) && !item.removed && intersects_suck_box(item, pos) {
         let stack = item
             .ground()
             .map(|ground| ground.stack.clone())
@@ -1518,23 +1536,31 @@ fn insert_into_hopper(
 
 /// `getSlots` 加 `isFullContainer`：这些槽都有东西并且都到了堆叠上限。
 fn is_full_container(container: &dyn Container, direction: Option<Direction>) -> bool {
-    let slots = slots_for_face(container, direction);
-    slots.iter().all(|&slot| {
-        let stack = container.get(slot);
+    (0..face_slot_count(container, direction)).all(|index| {
+        let stack = container.get(face_slot(container, direction, index));
         stack.count >= item_max(&stack)
     })
 }
 
-/// `getSlots`：`WorldlyContainer` 按面取，否则整张表。
-fn slots_for_face(container: &dyn Container, direction: Option<Direction>) -> Vec<usize> {
-    if container.is_worldly()
-        && let Some(direction) = direction
-    {
-        container
+/// `getSlots` 有几个：`WorldlyContainer` 按面取，否则整张表。
+fn face_slot_count(container: &dyn Container, direction: Option<Direction>) -> usize {
+    match direction {
+        Some(direction) if container.is_worldly() => container
             .slots_for_face(direction)
-            .map_or_else(Vec::new, <[usize]>::to_vec)
-    } else {
-        (0..container.size()).collect()
+            .map_or(0, <[usize]>::len),
+        _ => container.size(),
+    }
+}
+
+/// `getSlots` 的第 `index` 个。每种容器一个面有哪些槽是固定的，不随内容变。
+///
+/// The `index`-th of `getSlots`. The slots a face exposes never depend on the contents.
+fn face_slot(container: &dyn Container, direction: Option<Direction>, index: usize) -> usize {
+    match direction {
+        Some(direction) if container.is_worldly() => container
+            .slots_for_face(direction)
+            .map_or(index, |slots| slots[index]),
+        _ => index,
     }
 }
 
@@ -1588,13 +1614,13 @@ pub fn add_item(
     stack: ItemStack,
     direction: Option<Direction>,
 ) -> Added {
-    let slots = slots_for_face(container, direction);
     let mut remaining = stack;
     let mut was_empty = false;
-    for slot in slots {
+    for index in 0..face_slot_count(container, direction) {
         if remaining.is_empty() {
             break;
         }
+        let slot = face_slot(container, direction, index);
         let inserted = try_move_in_item(container, remaining, slot, direction);
         was_empty |= inserted.was_empty && inserted.success;
         remaining = inserted.remaining;
@@ -1654,34 +1680,44 @@ fn try_move_in_item(
 /// 按合并后的容器给出；每一半用自己那一格的状态，和官方一样。
 ///
 pub fn set_changed(world: &mut World, pos: BlockPos) {
-    for changed in world.container_positions(pos) {
-        let state = world.block_state(changed);
-        if state.is_air() {
-            continue;
+    let state = world.block_state(pos);
+    if state.is_a(BlockAncestor::ChestBlock) {
+        for changed in world.container_positions(pos) {
+            let state = world.block_state(changed);
+            half_changed(world, changed, state);
         }
-        // 堆肥桶的容器不是方块实体：官方 `InputContainer` / `OutputContainer` 的 `setChanged`
-        // 只加层或清空，不通知比较器，等级变化引起的通知走的是 `setBlock`。漏斗取骨粉后的
-        // 第二次 `setChanged` 见 [`crate::composter::source_changed_again`]。
-        // A composter's container is not a block entity: vanilla `InputContainer` /
-        // `OutputContainer.setChanged` only adds a layer or empties it and notifies no
-        // comparator; level changes reach comparators through `setBlock`. The second
-        // `setChanged` after a hopper takes the bone meal is
-        // [`crate::composter::source_changed_again`].
-        if state.is_a(BlockAncestor::ComposterBlock) {
-            continue;
-        }
-        // `ShelfBlockEntity.setChanged()` 发无源的 `BLOCK_ACTIVATE`，受影响状态是架子本身。
-        // `ShelfBlockEntity.setChanged()` emits sourceless `BLOCK_ACTIVATE` with the shelf state.
-        if state.is_a(BlockAncestor::ShelfBlock) {
-            world.game_event_at_block(
-                crate::game_event::GameEvent::BlockActivate,
-                changed,
-                None,
-                Some(state),
-            );
-        }
-        world.update_neighbour_for_output_signal(changed, state.block());
+    } else {
+        half_changed(world, pos, state);
     }
+}
+
+/// [`set_changed`] 的其中一格。
+fn half_changed(world: &mut World, changed: BlockPos, state: BlockState) {
+    if state.is_air() {
+        return;
+    }
+    // 堆肥桶的容器不是方块实体：官方 `InputContainer` / `OutputContainer` 的 `setChanged`
+    // 只加层或清空，不通知比较器，等级变化引起的通知走的是 `setBlock`。漏斗取骨粉后的
+    // 第二次 `setChanged` 见 [`crate::composter::source_changed_again`]。
+    // A composter's container is not a block entity: vanilla `InputContainer` /
+    // `OutputContainer.setChanged` only adds a layer or empties it and notifies no
+    // comparator; level changes reach comparators through `setBlock`. The second
+    // `setChanged` after a hopper takes the bone meal is
+    // [`crate::composter::source_changed_again`].
+    if state.is_a(BlockAncestor::ComposterBlock) {
+        return;
+    }
+    // `ShelfBlockEntity.setChanged()` 发无源的 `BLOCK_ACTIVATE`，受影响状态是架子本身。
+    // `ShelfBlockEntity.setChanged()` emits sourceless `BLOCK_ACTIVATE` with the shelf state.
+    if state.is_a(BlockAncestor::ShelfBlock) {
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockActivate,
+            changed,
+            None,
+            Some(state),
+        );
+    }
+    world.update_neighbour_for_output_signal(changed, state.block());
 }
 
 /// 物品没变的安静刻通知。只给证明测试用：那个开关能省掉这次通知，
@@ -1995,6 +2031,203 @@ mod tests {
                 .block_state(POS)
                 .analog_output_signal(&world, POS, Direction::Up),
             3
+        );
+    }
+
+    /// 照官方 `HopperBlockEntity` 字面写的一份搬运，只认漏斗和箱子：和真正的实现比对用。
+    ///
+    /// Vanilla's `HopperBlockEntity` transfer to the letter for hoppers and chests only; the
+    /// reference the real implementation is compared against.
+    struct Model {
+        cells: Vec<ModelCell>,
+    }
+
+    struct ModelCell {
+        pos: BlockPos,
+        /// 漏斗的朝向，箱子是 `None`。
+        facing: Option<Direction>,
+        slots: Vec<ItemStack>,
+        cooldown: i32,
+        ticked: i64,
+    }
+
+    impl Model {
+        fn at(&self, pos: BlockPos) -> Option<usize> {
+            self.cells.iter().position(|cell| cell.pos == pos)
+        }
+
+        fn tick(&mut self, now: i64) {
+            for index in 0..self.cells.len() {
+                let Some(facing) = self.cells[index].facing else {
+                    continue;
+                };
+                self.cells[index].cooldown -= 1;
+                self.cells[index].ticked = now;
+                if self.cells[index].cooldown > 0 {
+                    continue;
+                }
+                self.cells[index].cooldown = 0;
+                let mut changed = false;
+                if !self.cells[index].slots.iter().all(ItemStack::is_empty) {
+                    let to = self.at(self.cells[index].pos.relative(facing));
+                    changed = to.is_some_and(|to| self.move_one(index, to));
+                }
+                let full = self.cells[index]
+                    .slots
+                    .iter()
+                    .all(|stack| !stack.is_empty() && stack.count == item_max(stack));
+                if !full && let Some(above) = self.at(self.cells[index].pos.above()) {
+                    changed |= self.move_one(above, index);
+                }
+                if changed {
+                    self.cells[index].cooldown = 8;
+                }
+            }
+        }
+
+        /// 从 `from` 的第一格起，找到第一个放得进 `to` 的，搬一个。
+        fn move_one(&mut self, from: usize, to: usize) -> bool {
+            for slot in 0..self.cells[from].slots.len() {
+                let mut one = self.cells[from].slots[slot].clone();
+                if one.is_empty() {
+                    continue;
+                }
+                one.count = 1;
+                let was_empty = self.cells[to].slots.iter().all(ItemStack::is_empty);
+                let target = &mut self.cells[to].slots;
+                let Some(into) = (0..target.len()).find(|&into| {
+                    target[into].is_empty()
+                        || same_item_same_components(&target[into], &one)
+                            && target[into].count < item_max(&one)
+                }) else {
+                    continue;
+                };
+                if target[into].is_empty() {
+                    target[into] = one;
+                } else {
+                    target[into].count += 1;
+                }
+                let left = &mut self.cells[from].slots[slot];
+                left.count -= 1;
+                if left.count == 0 {
+                    *left = ItemStack::empty();
+                }
+                if was_empty && self.cells[to].facing.is_some() && self.cells[to].cooldown <= 8 {
+                    let later = self.cells[from].facing.is_some()
+                        && self.cells[to].ticked >= self.cells[from].ticked;
+                    self.cells[to].cooldown = 8 - i32::from(later);
+                }
+                return true;
+            }
+            false
+        }
+    }
+
+    /// 随机搭的漏斗和箱子一起跑，每一刻每一格都和照官方写的 [`Model`] 一样。一次搬运只抄一次
+    /// 自己的五格、一次访问挑出要拿的那格，都不能改变先送后吸、挑哪一格和冷却。
+    ///
+    /// Random hoppers and chests match [`Model`] slot by slot every tick: copying the five
+    /// slots once per transfer and picking the offer in one visit must not change the
+    /// push-then-pull order, the chosen slot or the cooldowns.
+    #[test]
+    fn random_hopper_networks_match_vanillas_transfer() {
+        use crate::random::LegacyRandom;
+
+        let random = LegacyRandom::new(20_261_222);
+        let kinds = [items::DIRT, items::STONE, items::ENDER_PEARL, items::BUCKET];
+        let (mut moved, mut full_hoppers) = (0, 0);
+        for round in 0..200 {
+            let mut level = TestLevel::new();
+            let mut cells = Vec::new();
+            // 三种装法：零星几格、半满、塞满只差一点。
+            // Three fills: sparse, half full and packed to the brim.
+            let fill = [15, 55, 92][round % 3];
+            for at in 0..27 {
+                let pos = BlockPos::new(at % 3, 64 + at / 9, at / 3 % 3);
+                let roll = random.next_int(100);
+                if roll >= 85 {
+                    continue;
+                }
+                let (facing, size) = if roll < 65 {
+                    let facings = [
+                        Direction::Down,
+                        Direction::North,
+                        Direction::South,
+                        Direction::West,
+                        Direction::East,
+                    ];
+                    (Some(facings[random.next_int(5) as usize]), 5)
+                } else {
+                    (None, 27)
+                };
+                let slots: Vec<ItemStack> = (0..size)
+                    .map(|_| {
+                        if random.next_int(100) >= fill {
+                            return ItemStack::empty();
+                        }
+                        let mut stack =
+                            ItemStack::new(kinds[random.next_int(kinds.len() as i32) as usize], 1);
+                        let max = item_max(&stack);
+                        stack.count = if random.next_int(3) == 0 {
+                            1 + random.next_int(max)
+                        } else {
+                            max
+                        };
+                        stack
+                    })
+                    .collect();
+                level.set(
+                    pos,
+                    match facing {
+                        Some(facing) => BlockState(blocks::HOPPER)
+                            .with(ENABLED, true)
+                            .with(FACING_HOPPER, facing),
+                        None => BlockState(blocks::CHEST),
+                    },
+                );
+                level.set_container(pos, slots.clone());
+                cells.push(ModelCell {
+                    pos,
+                    facing,
+                    slots,
+                    cooldown: -1,
+                    ticked: 0,
+                });
+            }
+            let mut model = Model { cells };
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            for cell in &model.cells {
+                if cell.facing.is_some() {
+                    world.set_block_entity(Box::new(HopperEntity::new(cell.pos)));
+                }
+            }
+            for now in 1..=60 {
+                world.ticks_mut().set_time(now);
+                world.tick_block_entities();
+                let before: Vec<_> = model.cells.iter().map(|cell| cell.slots.clone()).collect();
+                model.tick(now);
+                for (cell, before) in model.cells.iter().zip(before) {
+                    let slots = query(&mut world, cell.pos, &mut |container| {
+                        (0..container.size())
+                            .map(|slot| container.get(slot))
+                            .collect::<Vec<_>>()
+                    })
+                    .expect("这一格应该是容器");
+                    assert_eq!(slots, cell.slots, "round {round} tick {now} {:?}", cell.pos);
+                    moved += usize::from(cell.slots != before);
+                    full_hoppers += usize::from(
+                        cell.facing.is_some()
+                            && slots.iter().all(|stack| stack.count == item_max(stack)),
+                    );
+                }
+            }
+        }
+        // 真的搬了东西，也真的遇到过装满的漏斗，比对才有意义。
+        // Items did move and full hoppers did occur, or the comparison means nothing.
+        assert!(
+            moved > 5_000 && full_hoppers > 1_000,
+            "{moved} {full_hoppers}"
         );
     }
 }

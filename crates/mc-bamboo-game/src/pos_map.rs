@@ -20,7 +20,7 @@
 //! index matches before splits and merges.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
     ops::Deref,
 };
 
@@ -121,10 +121,13 @@ impl<V> PosMap<V> {
 
     /// 这一格的条目，没有时用 `make` 新建一个放进去（`entry(pos).or_insert_with(make)`）。
     pub(crate) fn get_or_insert_with(&mut self, pos: BlockPos, make: impl FnOnce() -> V) -> &mut V {
-        if !self.map.contains_key(&pos) {
-            self.by_chunk.entry(pos.chunk()).or_default().insert(pos);
+        match self.map.entry(pos) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.by_chunk.entry(pos.chunk()).or_default().insert(pos);
+                entry.insert(make())
+            }
         }
-        self.map.entry(pos).or_insert_with(make)
     }
 
     #[cfg(test)]

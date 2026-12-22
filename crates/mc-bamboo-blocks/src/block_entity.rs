@@ -15,6 +15,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
+    hash::BuildHasherDefault,
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
@@ -200,6 +201,12 @@ pub fn block_entity_clock() -> i64 {
     SLEEP_CLOCK.with(|clock| clock.get())
 }
 
+/// 按格子记的表。漏斗搬一件要查十几次，用便宜的哈希；遍历次序本来就不能依赖。
+///
+/// A table keyed by cell. One hopper transfer looks a dozen cells up, so the hash is a cheap
+/// one; iteration order was never something to rely on.
+pub(crate) type CellMap<V> = HashMap<BlockPos, V, BuildHasherDefault<crate::ticks::ChunkHasher>>;
+
 /// 单元编号占 ordinal 的高位；一个单元内不会用到这么多 ordinal。
 const UNIT_SHIFT: u32 = 40;
 
@@ -213,7 +220,7 @@ const UNIT_SHIFT: u32 = 40;
 /// - 被删掉的槽位不再运行，下一刻开头回收。
 pub struct BlockEntities {
     recipes: mc_bamboo_recipes::RecipeSource,
-    entities: HashMap<BlockPos, Stored>,
+    entities: CellMap<Stored>,
     /// 形状可能变过的次数（方块实体增删、取出 tick、放回、叫醒）。守卫者的激光视线
     /// 缓存拿它当岛级版本戳的一部分：移动活塞 / 潜影盒的碰撞形状必须即时失效。
     ///
@@ -221,7 +228,7 @@ pub struct BlockEntities {
     /// island-level stamp used by the guardian laser sight cache.
     shape_stamp: std::cell::Cell<u64>,
     /// 正在 tick、已经从表里拿出来的实体，值是它的编号。
-    taken: HashMap<BlockPos, u64>,
+    taken: CellMap<u64>,
     /// tick 里被删掉的编号，放回去的时候直接扔掉。
     removed_while_taken: HashSet<u64>,
     /// 空出来的槽位，见 [`BlockEntities::begin_tick`]。
@@ -232,7 +239,7 @@ pub struct BlockEntities {
     pending: Vec<usize>,
     free: Vec<usize>,
     /// 每一格现在的槽位，官方 `tickersInLevel`。
-    positions: HashMap<BlockPos, usize>,
+    positions: CellMap<usize>,
     /// 每个区块里可能有方块实体的位置，语义是超集：删掉的格子可以不从里面去掉。
     /// 按区块取出时只走这个集合，不扫整张表。
     by_chunk: HashMap<ChunkPos, HashSet<BlockPos>>,
@@ -281,15 +288,15 @@ impl Default for BlockEntities {
     fn default() -> Self {
         Self {
             recipes: Default::default(),
-            entities: HashMap::new(),
+            entities: CellMap::default(),
             shape_stamp: std::cell::Cell::new(0),
-            taken: HashMap::new(),
+            taken: CellMap::default(),
             removed_while_taken: HashSet::new(),
             slots: Vec::new(),
             order: Vec::new(),
             pending: Vec::new(),
             free: Vec::new(),
-            positions: HashMap::new(),
+            positions: CellMap::default(),
             by_chunk: HashMap::new(),
             unloaded_slots: HashMap::new(),
             awake: BTreeSet::new(),
@@ -316,8 +323,8 @@ impl Default for BlockEntities {
 /// 实体计算期间借用的两张只读表。休眠时钟和调度状态留给岛线程。
 /// The two maps borrowed during entity computation. The sleep clock and scheduler stay on the island thread.
 pub struct BlockEntityLookup<'a> {
-    entities: &'a HashMap<BlockPos, Stored>,
-    taken: &'a HashMap<BlockPos, u64>,
+    entities: &'a CellMap<Stored>,
+    taken: &'a CellMap<u64>,
 }
 
 impl<'a> BlockEntityLookup<'a> {
@@ -1108,7 +1115,7 @@ impl BlockEntities {
         let (out_taken, taken) = self.taken.drain().partition(|(pos, _)| inside(*pos));
         self.taken = taken;
         out.taken = out_taken;
-        let (out_positions, positions): (HashMap<_, _>, HashMap<_, _>) =
+        let (out_positions, positions): (CellMap<_>, CellMap<_>) =
             self.positions.drain().partition(|(pos, _)| inside(*pos));
         self.positions = positions;
         let (out_by_chunk, by_chunk) = self

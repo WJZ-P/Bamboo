@@ -33,6 +33,11 @@ pub fn same_item_same_components(a: &ItemStack, b: &ItemStack) -> bool {
 
 /// 官方 `DataComponentPatch` 的相等。补丁按类型排序后比较，值按字节比较。
 pub fn same_components(a: &ItemStack, b: &ItemStack) -> bool {
+    // 绝大多数物品没有补丁，不必为比较两张空表分配。
+    // Most stacks carry no patch; two empty ones need no sorting.
+    if a.added.is_empty() && b.added.is_empty() && a.removed.is_empty() && b.removed.is_empty() {
+        return true;
+    }
     let mut added_a: Vec<(i32, &[u8])> = a.added.iter().map(|(k, v)| (*k, v.as_slice())).collect();
     let mut added_b: Vec<(i32, &[u8])> = b.added.iter().map(|(k, v)| (*k, v.as_slice())).collect();
     added_a.sort_unstable();
@@ -186,6 +191,138 @@ pub trait Container {
     ) -> bool {
         true
     }
+
+    /// `set` 和 `remove_item` 只会改到传进去的那一格。这样的容器要知道改没改，
+    /// 只比动过的格子就够，见 [`Tracked`]。
+    ///
+    /// `set` and `remove_item` touch no slot but the given one, so comparing the touched
+    /// slots is enough to tell whether anything changed. See [`Tracked`].
+    fn edits_one_slot(&self) -> bool {
+        false
+    }
+}
+
+/// 套在 [`Container::edits_one_slot`] 的容器外面，记住每一格第一次被改之前的内容。
+///
+/// Wraps a container whose edits stay within one slot and keeps what each touched slot held.
+pub(crate) struct Tracked<'a> {
+    inner: &'a mut dyn Container,
+    before: Option<(usize, ItemStack)>,
+    /// 第二格起动过的，漏斗一次只动一格，用不到。
+    more: Vec<(usize, ItemStack)>,
+}
+
+impl<'a> Tracked<'a> {
+    pub(crate) fn new(inner: &'a mut dyn Container) -> Self {
+        debug_assert!(inner.edits_one_slot());
+        Self {
+            inner,
+            before: None,
+            more: Vec::new(),
+        }
+    }
+
+    fn touch(&mut self, slot: usize) {
+        match &self.before {
+            None => self.before = Some((slot, self.inner.get(slot))),
+            Some((known, _)) if *known == slot => {}
+            Some(_) => {
+                if !self.more.iter().any(|(known, _)| *known == slot) {
+                    self.more.push((slot, self.inner.get(slot)));
+                }
+            }
+        }
+    }
+
+    /// 有没有哪一格和原来不一样。
+    pub(crate) fn changed(&self) -> bool {
+        self.before
+            .iter()
+            .chain(&self.more)
+            .any(|(slot, before)| self.inner.get(*slot) != *before)
+    }
+}
+
+impl Container for Tracked<'_> {
+    fn size(&self) -> usize {
+        self.inner.size()
+    }
+
+    fn get(&self, slot: usize) -> ItemStack {
+        self.inner.get(slot)
+    }
+
+    fn set(&mut self, slot: usize, stack: ItemStack) {
+        self.touch(slot);
+        self.inner.set(slot, stack);
+    }
+
+    fn remove_item(&mut self, slot: usize, count: i32) -> ItemStack {
+        self.touch(slot);
+        self.inner.remove_item(slot, count)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    fn is_worldly(&self) -> bool {
+        self.inner.is_worldly()
+    }
+
+    fn max_stack_size(&self) -> i32 {
+        self.inner.max_stack_size()
+    }
+
+    fn max_stack_size_of(&self, stack: &ItemStack) -> i32 {
+        self.inner.max_stack_size_of(stack)
+    }
+
+    fn can_place_item(&self, slot: usize, stack: &ItemStack) -> bool {
+        self.inner.can_place_item(slot, stack)
+    }
+
+    fn can_take_item(&self, slot: usize, stack: &ItemStack) -> bool {
+        self.inner.can_take_item(slot, stack)
+    }
+
+    fn can_take_item_into(
+        &self,
+        slot: usize,
+        stack: &ItemStack,
+        into: &[ItemStack],
+        into_max: i32,
+    ) -> bool {
+        self.inner.can_take_item_into(slot, stack, into, into_max)
+    }
+
+    fn slots_for_face(&self, direction: Direction) -> Option<&[usize]> {
+        self.inner.slots_for_face(direction)
+    }
+
+    fn can_place_item_through_face(
+        &self,
+        slot: usize,
+        stack: &ItemStack,
+        direction: Option<Direction>,
+    ) -> bool {
+        self.inner
+            .can_place_item_through_face(slot, stack, direction)
+    }
+
+    fn can_take_item_through_face(
+        &self,
+        slot: usize,
+        stack: &ItemStack,
+        direction: Direction,
+    ) -> bool {
+        self.inner
+            .can_take_item_through_face(slot, stack, direction)
+    }
+
+    fn edits_one_slot(&self) -> bool {
+        true
+    }
 }
 
 /// 一个方块实体的槽位表，按官方默认的 `BaseContainerBlockEntity` 行为。
@@ -210,6 +347,14 @@ impl Container for Slots<'_> {
 
     fn set(&mut self, slot: usize, stack: ItemStack) {
         self.slots[slot] = stack;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.slots.iter().all(ItemStack::is_empty)
+    }
+
+    fn edits_one_slot(&self) -> bool {
+        true
     }
 }
 
@@ -243,6 +388,14 @@ impl Container for ShulkerSlots<'_> {
 
     fn set(&mut self, slot: usize, stack: ItemStack) {
         self.slots[slot] = stack;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.slots.iter().all(ItemStack::is_empty)
+    }
+
+    fn edits_one_slot(&self) -> bool {
+        true
     }
 
     fn is_worldly(&self) -> bool {
@@ -308,6 +461,10 @@ impl Container for Combined<'_> {
     fn is_empty(&self) -> bool {
         self.first.iter().all(ItemStack::is_empty) && self.second.iter().all(ItemStack::is_empty)
     }
+
+    fn edits_one_slot(&self) -> bool {
+        true
+    }
 }
 
 /// `AbstractContainerMenu.getRedstoneSignalFromContainer`。
@@ -336,6 +493,45 @@ mod tests {
 
     fn slots(count: usize) -> Vec<ItemStack> {
         vec![ItemStack::empty(); count]
+    }
+
+    /// [`Tracked`] 说的“改没改”和整张表前后比较一样，转发的内容也一样。
+    ///
+    /// [`Tracked`] reports a change exactly when a full before/after comparison does, and
+    /// passes every edit through.
+    #[test]
+    fn tracked_edits_agree_with_comparing_the_whole_list() {
+        let random = crate::random::LegacyRandom::new(20_261_222);
+        let mut seen = [0_usize; 2];
+        for _ in 0..4_000 {
+            let mut plain: Vec<ItemStack> = (0..5)
+                .map(|_| match random.next_int(3) {
+                    0 => ItemStack::empty(),
+                    count => ItemStack::new(items::STONE, count),
+                })
+                .collect();
+            let before = plain.clone();
+            let mut watched = plain.clone();
+            let mut watched = Slots::new(&mut watched);
+            let mut tracked = Tracked::new(&mut watched);
+            let mut plain = Slots::new(&mut plain);
+            for _ in 0..random.next_int(4) {
+                let slot = random.next_int(5) as usize;
+                if random.next_int(2) == 0 {
+                    let stack = ItemStack::new(items::STONE, 1 + random.next_int(2));
+                    tracked.set(slot, stack.clone());
+                    plain.set(slot, stack);
+                } else {
+                    assert_eq!(tracked.remove_item(slot, 1), plain.remove_item(slot, 1));
+                }
+            }
+            let after: Vec<ItemStack> = (0..5).map(|slot| plain.get(slot)).collect();
+            let passed: Vec<ItemStack> = (0..5).map(|slot| tracked.get(slot)).collect();
+            assert_eq!(passed, after);
+            assert_eq!(tracked.changed(), before != after);
+            seen[usize::from(tracked.changed())] += 1;
+        }
+        assert!(seen.iter().all(|&count| count > 500), "{seen:?}");
     }
 
     #[test]

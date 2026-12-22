@@ -59,6 +59,12 @@ pub(crate) enum EntitySaves {
 #[derive(Debug, Default)]
 pub(crate) struct Dirty {
     pending: BTreeSet<ChunkPos>,
+    /// 最近一次记进 [`Self::pending`] 的区块，还在集合里。漏斗搬一件要记十几次，
+    /// 几乎都是同一个区块。
+    ///
+    /// The chunk most recently marked in [`Self::pending`], still in the set. One hopper
+    /// transfer marks a dozen times, nearly always the same chunk.
+    last_mark: Option<ChunkPos>,
     /// 实体改过（进出、tick 过、生成、移除）的区块，等下一轮实体存盘。
     /// Chunks whose entities changed (moved in or out, ticked, spawned,
     /// removed), waiting for the next entity-save round.
@@ -107,6 +113,7 @@ impl Dirty {
             self.last_bytes = kept;
             moved
         };
+        self.last_mark = None;
         let split = |set: &mut BTreeSet<ChunkPos>| {
             let (moved, kept) = std::mem::take(set)
                 .into_iter()
@@ -119,6 +126,7 @@ impl Dirty {
         let entity_round = split(&mut self.entity_round);
         Self {
             pending: moved,
+            last_mark: None,
             entities,
             last_entity_mark: None,
             entity_round,
@@ -147,7 +155,10 @@ impl Dirty {
     }
 
     pub(crate) fn mark(&mut self, pos: ChunkPos) {
-        self.pending.insert(pos);
+        if self.last_mark != Some(pos) {
+            self.pending.insert(pos);
+            self.last_mark = Some(pos);
+        }
     }
 
     /// 这一刻有上层内容改动的区块。
@@ -156,6 +167,7 @@ impl Dirty {
     }
 
     pub(crate) fn take(&mut self) -> BTreeSet<ChunkPos> {
+        self.last_mark = None;
         std::mem::take(&mut self.pending)
     }
 

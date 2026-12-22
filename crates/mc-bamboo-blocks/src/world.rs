@@ -2687,6 +2687,14 @@ impl<'a> World<'a> {
         let present = self.with_container_inner(
             pos,
             &mut |container| {
+                if container.edits_one_slot() {
+                    // 普通槽位表只比动过的格子，不用抄一份整张表。
+                    // A plain slot list compares only the touched slots instead of a copy.
+                    let mut tracked = crate::container::Tracked::new(container);
+                    result = Some(f(&mut tracked));
+                    changed = tracked.changed();
+                    return;
+                }
                 let before = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
@@ -2736,24 +2744,38 @@ impl<'a> World<'a> {
             self.notify_changed_always(pos);
         }
         self.level.unpack_loot_table(pos);
-        for other in self.level.container_positions(pos) {
-            if other != pos {
-                self.level.unpack_loot_table(other);
-            }
+        let state = self.block_state(pos);
+        for other in self.other_halves(pos, state) {
+            self.level.unpack_loot_table(other);
         }
-        if self
-            .block_state(pos)
-            .is_a(mc_bamboo_data::BlockAncestor::ComposterBlock)
-        {
+        if state.is_a(BlockAncestor::ComposterBlock) {
             return crate::composter::with_container(self, pos, f);
         }
-        if crate::block_container::is_block_container(self.block_state(pos)) {
+        if crate::block_container::is_block_container(state) {
             return crate::block_container::with_container(self, pos, f);
         }
         if let Some(found) = crate::machine_container::try_with_container(self, pos, f) {
             return found;
         }
         self.level.with_container(pos, f)
+    }
+
+    /// `pos` 这个容器在别的格子上的另一半。只有箱子会成双，别的方块不用问，
+    /// 见 [`Level::container_positions`]。
+    ///
+    /// The cells of the container at `pos` other than `pos`. Only chests pair up, so other
+    /// blocks need no lookup.
+    fn other_halves(
+        &self,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> impl Iterator<Item = BlockPos> + use<> {
+        let cells = if state.is_a(BlockAncestor::ChestBlock) {
+            self.level.container_positions(pos)
+        } else {
+            Vec::new()
+        };
+        cells.into_iter().filter(move |&other| other != pos)
     }
 
     /// 这四种方块容器的槽位表，见 [`Level::with_slots`]。
