@@ -576,13 +576,14 @@ impl ChunkStore {
 
     /// 这个 16³ 段里有没有任何可能产生碰撞形状的方块状态。
     ///
-    /// `section_y` 是 `pos.y >> 4`；区块没加载时按「可能有」处理。
+    /// `section_y` 是 `pos.y >> 4`；没加载的区块逐格读到的是 `void_air`，没有形状。
     ///
     /// Whether a 16³ section has any state that can produce a collision shape.
-    /// `section_y` is `pos.y >> 4`; unloaded chunks are treated conservatively.
+    /// `section_y` is `pos.y >> 4`; cells of unloaded chunks read as `void_air`
+    /// and have none.
     pub fn section_has_any_collision(&self, pos: ChunkPos, section_y: i32) -> bool {
         if !self.is_loaded(pos) {
-            return true;
+            return false;
         }
         self.edited
             .get(&pos)

@@ -837,16 +837,17 @@ impl Chunk {
     ///
     /// 调色板里全是 `CollisionShapeKind::Empty`，或者整段都是同一种这种状态时，
     /// 每一格都是空气形状，扫描盒覆盖到的整段可以一次跳过。全局 ID 形式没有
-    /// 调色板，保守返回 `true`。
+    /// 调色板，保守返回 `true`。世界高度之外读到的是 `void_air`，没有形状。
     ///
     /// Whether a 16³ section can produce any collision shape. A palette made
     /// entirely of `CollisionShapeKind::Empty` states lets a whole covered
     /// section be skipped. The global-ID form has no palette and conservatively
-    /// returns `true`.
+    /// returns `true`. Outside the build height every cell reads as `void_air`,
+    /// which has no shape.
     pub fn section_has_any_collision(&self, section_y: i32) -> bool {
         let index = self.height.section_index(section_y);
         let Some(section) = index.and_then(|index| self.sections.get(index)) else {
-            return true;
+            return false;
         };
         section.maybe_has(|state| {
             mc_bamboo_data::collision_shape_kind(state) != mc_bamboo_data::CollisionShapeKind::Empty

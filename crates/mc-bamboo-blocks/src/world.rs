@@ -842,14 +842,34 @@ fn visit_block_collisions_impl<B, P, S>(
         BlockPos::new(x_min, y_min, z_min),
         BlockPos::new(x_max, y_max, z_max),
     ));
+    let section_x_start = (x_min + inset).div_euclid(16);
+    let section_x_end = (x_max - inset).div_euclid(16);
+    // 扫描盒很大（被许多颗 TNT 一起推飞的实体，一刻要扫几百格见方）时，每个竖排的段先问一遍，
+    // 没有碰撞的段连同盒子边上只盖到一部分的都跳过。
+    // A huge box (an entity flung by many TNT sweeps hundreds of blocks in one tick) asks every
+    // section up front and skips those without collision, the partly covered ones at its
+    // faces included.
+    let mut open = (lava_floor.is_none())
+        .then(|| OpenSections::new((x_min, x_max), (y_min, y_max), (z_min, z_max)))
+        .flatten();
     for z in z_min + inset..=z_max - inset {
-        for y in y_min + inset..=y_max - inset {
+        if let Some(open) = &mut open {
+            open.enter(z.div_euclid(16), &mut has_collision);
+        }
+        let mut next_y = i64::from(y_min + inset);
+        while next_y <= i64::from(y_max - inset) {
+            let y = next_y as i32;
+            if let Some(open) = &open
+                && !open.any(y.div_euclid(16))
+            {
+                next_y = (next_y.div_euclid(16) + 1) * 16;
+                continue;
+            }
+            next_y += 1;
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
             // 只在这个段完全被覆盖时跳过，逐格访问的顺序不变。
             // When the scan box covers a whole 16³ section, ask once whether
             // any state there can produce a collision shape.
-            let section_x_start = (x_min + inset).div_euclid(16);
-            let section_x_end = (x_max - inset).div_euclid(16);
             for section_x in section_x_start..=section_x_end {
                 // 只在扫描盒把这一整段 16³ 都盖住时问一次段表；省掉逐格读。
                 // Only ask once when the scan box covers the whole 16³ section.
@@ -858,7 +878,11 @@ fn visit_block_collisions_impl<B, P, S>(
                 let from_y = section_y * 16;
                 let from_z = section_z * 16;
                 let from_x = section_x * 16;
-                if x_min <= from_x
+                if let Some(open) = &open {
+                    if !open.at(section_x, section_y) {
+                        continue;
+                    }
+                } else if x_min <= from_x
                     && from_x + 15 <= x_max
                     && y_min <= from_y
                     && from_y + 15 <= y_max
@@ -989,6 +1013,78 @@ fn visit_block_collisions_impl<B, P, S>(
                 }
             }
         }
+    }
+}
+
+/// [`visit_block_collisions_impl`] 扫很大的盒子时，当前 z 段那一层里哪些段可能有碰撞。
+///
+/// Which sections of the current z layer may collide while
+/// [`visit_block_collisions_impl`] scans a huge box.
+struct OpenSections {
+    low: (i32, i32),
+    wide: usize,
+    section_z: Option<i32>,
+    /// 按 y、x 排的段。 / Sections ordered by y, then x.
+    may_collide: Vec<bool>,
+    /// 每个 y 段里有没有要看的。 / Whether anything in each y row is worth a look.
+    rows: Vec<bool>,
+}
+
+impl OpenSections {
+    /// 盒子小于一段那么多格时逐格更快；大得离谱的也不建表，照原来逐段问。
+    ///
+    /// Boxes with fewer cells than one section are quicker cell by cell; absurdly large
+    /// ones get no table and ask section by section as before.
+    fn new(x: (i32, i32), y: (i32, i32), z: (i32, i32)) -> Option<Self> {
+        let cells = [x, y, z]
+            .iter()
+            .map(|&(min, max)| f64::from(max) - f64::from(min) + 1.0)
+            .product::<f64>();
+        let sections = |(min, max): (i32, i32)| {
+            (i64::from(max.div_euclid(16)) - i64::from(min.div_euclid(16)) + 1) as usize
+        };
+        if cells <= 4096.0 || sections(x).saturating_mul(sections(y)) > 1 << 16 {
+            return None;
+        }
+        Some(Self {
+            low: (x.0.div_euclid(16), y.0.div_euclid(16)),
+            wide: sections(x),
+            section_z: None,
+            may_collide: vec![false; sections(x) * sections(y)],
+            rows: vec![false; sections(y)],
+        })
+    }
+
+    fn enter(&mut self, section_z: i32, has_collision: &mut impl FnMut(i32, i32, i32) -> bool) {
+        if self.section_z == Some(section_z) {
+            return;
+        }
+        self.section_z = Some(section_z);
+        for (row, (cells, any)) in self
+            .may_collide
+            .chunks_exact_mut(self.wide)
+            .zip(&mut self.rows)
+            .enumerate()
+        {
+            *any = false;
+            for (column, cell) in cells.iter_mut().enumerate() {
+                *cell = has_collision(
+                    self.low.0 + column as i32,
+                    self.low.1 + row as i32,
+                    section_z,
+                );
+                *any |= *cell;
+            }
+        }
+    }
+
+    fn any(&self, section_y: i32) -> bool {
+        self.rows[(section_y - self.low.1) as usize]
+    }
+
+    fn at(&self, section_x: i32, section_y: i32) -> bool {
+        self.may_collide
+            [(section_y - self.low.1) as usize * self.wide + (section_x - self.low.0) as usize]
     }
 }
 
@@ -10052,6 +10148,79 @@ mod tests {
             );
             assert_eq!(actual, [(pos, expected)]);
         }
+    }
+
+    /// 很大的扫描盒跳过没有碰撞的段以后，碰到的方块和先后跟逐格看的一样，负坐标、只盖到一角的段
+    /// 都在内；没碰撞的段一格也不读。
+    ///
+    /// Scanning a huge box while skipping sections without collision meets the
+    /// same blocks in the same order as looking at every cell, negative
+    /// coordinates and corner-clipped sections included, and reads nothing in
+    /// a skipped section.
+    #[test]
+    fn huge_scans_skip_empty_sections_without_changing_the_contacts() {
+        let dice = crate::LegacyRandom::new(4242);
+        let mut met = 0;
+        for round in 0..40 {
+            let salt = dice.next_int(1 << 20);
+            let solid = move |x: i32, y: i32, z: i32| {
+                (x.wrapping_mul(31) ^ y.wrapping_mul(17) ^ z.wrapping_mul(7) ^ salt)
+                    .rem_euclid(if round % 4 == 0 { 1 << 20 } else { 5 })
+                    == 0
+            };
+            let state = move |x: i32, y: i32, z: i32| {
+                if !solid(x.div_euclid(16), y.div_euclid(16), z.div_euclid(16)) {
+                    return blocks::AIR;
+                }
+                match (x ^ (y * 3) ^ (z * 5)).rem_euclid(23) {
+                    0 => blocks::STONE,
+                    1 => blocks::OAK_SLAB,
+                    2 => blocks::WATER,
+                    _ => blocks::AIR,
+                }
+            };
+            let edge = |least: f64| {
+                let from = dice.next_double() * 80.0 - 40.0;
+                (from, from + least + dice.next_double() * 60.0)
+            };
+            let (x, y, z) = (edge(20.0), edge(12.0), edge(18.0));
+            let bounds = shape::Aabb::new(x.0, y.0, z.0, x.1, y.1, z.1);
+            let mut expected = Vec::new();
+            for cz in mth::floor(z.0) - 1..=mth::floor(z.1) + 1 {
+                for cy in mth::floor(y.0) - 1..=mth::floor(y.1) + 1 {
+                    for cx in mth::floor(x.0) - 1..=mth::floor(x.1) + 1 {
+                        let pos = BlockPos::new(cx, cy, cz);
+                        let boxes = shape::collision_boxes(
+                            BlockState(state(cx, cy, cz)),
+                            pos,
+                            CollisionContext::Empty,
+                        );
+                        let boxes =
+                            shape::moved(&boxes, f64::from(cx), f64::from(cy), f64::from(cz));
+                        if boxes.iter().any(|found| found.intersects(bounds)) {
+                            expected.push((pos, boxes));
+                        }
+                    }
+                }
+            }
+            let actual = collect_block_collisions_impl(
+                bounds,
+                CollisionContext::Empty,
+                CollisionBlocks {
+                    block_at: |at: BlockPos| {
+                        assert!(solid(at.x >> 4, at.y >> 4, at.z >> 4), "read {at:?}");
+                        BlockState(state(at.x, at.y, at.z))
+                    },
+                    piston_at: |_| None,
+                    shulker_at: |_| None,
+                },
+                solid,
+                mc_bamboo_data::collision_shape_kind,
+            );
+            assert_eq!(actual, expected, "round {round}");
+            met += actual.len();
+        }
+        assert!(met > 10_000, "{met}");
     }
 
     /// 每一种方块状态、每一种上下文下，射线的一格都和照形状表逐个算的一样，包括贴着格线和
