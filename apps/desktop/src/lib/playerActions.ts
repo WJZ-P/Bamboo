@@ -8,9 +8,19 @@ export type PlayerAction = {
 
 export const MAX_PLAYER_TEXT = 256;
 
+/** 能进服的名字：1–16 个可见 ASCII 字符，和服务端登录时的检查一样（`is_valid_player_name`）。 */
+export const isPlayerName = (name: string) => /^[!-~]{1,16}$/.test(name);
+
+/**
+ * 命令里的玩家名。不带引号的只能用这些字符，其余的（`#`、`@`、引号……）整个加引号、转义，
+ * 名字就只是一个参数：空格进不来，`@a` 在引号里也只是名字，不是选择器。
+ */
+const nameArgument = (name: string) =>
+  /^[A-Za-z0-9_.+-]+$/.test(name) ? name : `"${name.replace(/["\\]/g, "\\$&")}"`;
+
 export function playerTargetError(action: PlayerAction, snapshot: ServerSnapshot | null) {
   const { name, uuid } = action.player;
-  if (!/^[A-Za-z0-9_]{1,16}$/.test(name) || !uuid) {
+  if (!isPlayerName(name) || !uuid) {
     return "这个玩家的名字或身份信息无效，请检查在线名单。";
   }
   if (!snapshot?.running || snapshot.startedAtMs === null || action.startedAtMs !== snapshot.startedAtMs) {
@@ -39,7 +49,7 @@ export function playerCommand(action: PlayerAction, snapshot: ServerSnapshot, in
   const error = playerTargetError(action, snapshot) ?? playerTextError(action.kind, input);
   if (error) return { error };
   const text = input.trim();
-  const { name } = action.player;
+  const name = nameArgument(action.player.name);
   if (action.kind === "message") return { command: `msg ${name} ${text}` };
   if (action.kind === "kick") return { command: text ? `kick ${name} ${text}` : `kick ${name}` };
   return { error: "未知玩家操作。" };

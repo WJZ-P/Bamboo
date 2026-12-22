@@ -15,13 +15,27 @@ test("player operations accept only a single literal name and fixed console verb
   assert.deepEqual(playerCommand(kick, snapshot, "  "), { command: "kick Panda_17" });
   assert.ok(playerCommand(message, snapshot, "  ").error);
   assert.ok(playerCommand({ ...message, kind: "say" }, snapshot, "test").error);
-  for (const name of ["", "@a", "@p", "Someone else", "x\n", "a-b", "a.b", "a".repeat(17), "玩家", player.uuid]) {
+  for (const name of ["", "Someone else", "x\n", "a\tb", "a b", "é", "\u007f", "a".repeat(17), "玩家", player.uuid]) {
     const target = { ...player, name };
     for (const action of [kick, message]) {
       const result = playerCommand({ ...action, player: target }, { ...snapshot, players: [target] }, "test");
       assert.ok(result.error, name);
       assert.equal(result.command, undefined);
     }
+  }
+});
+
+test("every name that can log in stays one literal argument", () => {
+  const names = {
+    "a.b": "a.b", "a-b": "a-b", "+x+": "+x+", ".Bedrock_7": ".Bedrock_7",
+    "*Steve": '"*Steve"', "@a": '"@a"', "@e[limit=1]": '"@e[limit=1]"', "#1": '"#1"',
+    'say"hi': '"say\\"hi"', "back\\": '"back\\\\"', "it's": '"it\'s"',
+  };
+  for (const [name, argument] of Object.entries(names)) {
+    const target = { ...player, name };
+    const online = { ...snapshot, players: [target] };
+    assert.deepEqual(playerCommand({ ...message, player: target }, online, "hi"), { command: `msg ${argument} hi` });
+    assert.deepEqual(playerCommand({ ...kick, player: target }, online, ""), { command: `kick ${argument}` });
   }
 });
 

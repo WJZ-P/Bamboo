@@ -780,6 +780,23 @@ mod tests {
         }
     }
 
+    /// 引号里的整个是名字，`@` 开头也不当选择器。面板给名字里有这些字符的玩家发命令靠它。
+    ///
+    /// Everything inside quotes is a name, never a selector. The panel relies on this for
+    /// players whose names hold such characters.
+    #[test]
+    fn a_quoted_target_is_a_name_even_when_it_looks_like_a_selector() {
+        for (input, name) in [
+            (r#""@e[limit=1]""#, "@e[limit=1]"),
+            (r#""say\"hi""#, "say\"hi"),
+            (r#""back\\""#, "back\\"),
+            ("a.b", "a.b"),
+        ] {
+            let selector = entity_with(input, true, true);
+            assert_eq!(selector.player_name.as_deref(), Some(name), "{input}");
+        }
+    }
+
     #[test]
     fn names_and_uuids_become_single_results() {
         let selector = entity("Steve");
