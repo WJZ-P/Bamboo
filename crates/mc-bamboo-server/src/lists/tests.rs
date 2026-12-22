@@ -1,6 +1,7 @@
 //! 名单文件的读写格式，全部落在临时目录里。
 
 use super::*;
+use crate::test_log::captured;
 use mc_bamboo_game::admin::{AdminChanges, ban_date};
 use uuid::Uuid;
 
@@ -325,4 +326,131 @@ fn ban_dates_follow_local_winter_and_summer_offsets() {
     let data: Value = serde_json::from_slice(&fs::read(dir.join(IP_BANS_FILE)).unwrap()).unwrap();
     assert_eq!(data[0]["created"], "2025-12-31 20:02:03 -0500");
     assert_eq!(data[0]["expires"], "2026-09-15 07:20:48 -0400");
+}
+
+/// 名单写坏后第一次改动会重写整份：先把坏的那份留成副本，并说清。
+///
+/// The first change after a list is damaged rewrites the whole file: the damaged one is kept as
+/// a copy first, and the log says so.
+#[test]
+fn a_damaged_list_is_copied_before_it_is_rewritten() {
+    let all = AdminChanges {
+        ops: true,
+        player_bans: true,
+        ip_bans: true,
+        whitelist: true,
+        ..AdminChanges::default()
+    };
+    let steve = format!(r#"{{"uuid":"{STEVE}","name":"Steve"}}"#);
+    for (name, text, problem) in [
+        (OPS_FILE, format!("[{steve},]"), "line 1 column"),
+        (
+            OPS_FILE,
+            format!(r#"[{{"uuid":"{STEVE}","name":"Steve","level":"four"}}]"#),
+            "level",
+        ),
+        (PLAYER_BANS_FILE, format!("[{steve}"), "line 1 column"),
+        (
+            IP_BANS_FILE,
+            r#"[{"ip":"1.2.3.4"},{"address":"5.6.7.8"}]"#.to_owned(),
+            "entry 2 does not have an ip",
+        ),
+        (
+            WHITELIST_FILE,
+            format!(r#"[{steve},{{"name":"Alex"}}]"#),
+            "entry 2 does not have a valid uuid",
+        ),
+    ] {
+        let dir = temp_dir();
+        let _cleanup = Cleanup(dir.clone());
+        let file = dir.join(name);
+        fs::write(&file, &text).unwrap();
+        let lists = ListDirectory::at(&dir);
+        let (snapshot, log) = captured(|| lists.load());
+        assert!(
+            log.contains(problem) && log.contains(file.to_str().unwrap()),
+            "{log}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "读不改文件");
+
+        let ((), log) = captured(|| lists.save(&snapshot, all));
+        let copy = dir.join(format!("{name}.broken"));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+        assert!(log.contains(copy.to_str().unwrap()), "{log}");
+        assert!(serde_json::from_str::<Vec<Value>>(&fs::read_to_string(&file).unwrap()).is_ok());
+
+        // 改好的文件不再留副本；再坏一次、内容不同的另存一份。
+        // A good file leaves no copy; a different damaged one gets its own.
+        let ((), log) = captured(|| lists.save(&snapshot, all));
+        assert!(log.is_empty(), "{log}");
+        fs::write(&file, "[oops").unwrap();
+        lists.save(&snapshot, all);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{name}.broken-2"))).unwrap(),
+            "[oops"
+        );
+    }
+}
+
+/// 读不出来的名单不能盖掉。 / A list that cannot be read must not be overwritten.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_list_is_not_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir();
+    let _cleanup = Cleanup(dir.clone());
+    let file = dir.join(WHITELIST_FILE);
+    let text = format!(r#"[{{"uuid":"{STEVE}","name":"Steve"}}]"#);
+    fs::write(&file, &text).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
+    // root 不受权限限制。 / Permissions do not bind root.
+    if fs::read(&file).is_ok() {
+        return;
+    }
+    let lists = ListDirectory::at(&dir);
+    assert!(!whitelist_is_empty(&dir));
+    let ((), log) = captured(|| {
+        let snapshot = lists.load();
+        lists.save(
+            &snapshot,
+            AdminChanges {
+                whitelist: true,
+                ..AdminChanges::default()
+            },
+        );
+    });
+    assert!(log.contains("ERROR") && log.contains("not saved"), "{log}");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+/// 记事本存的开头带 BOM，官方（Gson）读得进去。 / Notepad's leading BOM is fine for Gson.
+#[test]
+fn a_byte_order_mark_does_not_damage_a_list() {
+    let dir = temp_dir();
+    let _cleanup = Cleanup(dir.clone());
+    let text = format!("\u{feff}[{{\"uuid\":\"{STEVE}\",\"name\":\"Steve\"}}]");
+    fs::write(dir.join(WHITELIST_FILE), text).unwrap();
+    let (snapshot, log) = captured(|| ListDirectory::at(&dir).load());
+    assert_eq!(snapshot.whitelist.len(), 1);
+    assert!(log.is_empty(), "{log}");
+}
+
+/// 老目录里空白名单会让 `white-list` 自动关掉一次；写坏的白名单不算空，不能把人都放进来。
+///
+/// An empty whitelist switches `white-list` off once in old directories. A damaged one is not
+/// empty and must not let everyone in.
+#[test]
+fn a_damaged_whitelist_does_not_switch_the_whitelist_off() {
+    use crate::config_files::{BAMBOO_FILE, PROPERTIES_FILE, load_or_create};
+    for (whitelist, on) in [("[]", false), ("[{", true)] {
+        let dir = temp_dir();
+        let _cleanup = Cleanup(dir.clone());
+        fs::write(dir.join(PROPERTIES_FILE), "white-list=true\n").unwrap();
+        fs::write(dir.join(BAMBOO_FILE), "").unwrap();
+        fs::write(dir.join(WHITELIST_FILE), whitelist).unwrap();
+        let files = load_or_create(&dir, true).unwrap();
+        assert_eq!(files.official.white_list, on, "{whitelist}");
+    }
 }

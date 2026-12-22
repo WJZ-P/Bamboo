@@ -449,6 +449,10 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
   只从同源的 `/publickeys` 取公钥，按需从同源的 `/minecraft/client` 发现名字查询地址。
 - 四份管理名单（`ops.json`、`banned-players.json`、`banned-ips.json`、
   `whitelist.json`）和档案缓存 `usercache.json` 固定在服务器目录里，不单独配置。
+  名单写坏了照官方当成空名单（只坏一条就跳过那一条），启动时的警告说明是哪个文件、坏在哪里。
+  之后用命令改这份名单会重写整个文件，重写之前先把坏的那份复制成 `<文件名>.broken`（已经有了就
+  `.broken-2`……），日志写明位置，把缺的人从里面抄回来。文件读不出来（例如没有权限）时不重写，
+  这次改动只在本次运行有效，日志记一条 ERROR。写坏的 `whitelist.json` 不会让白名单自动关掉。
 - `BAMBOO_PROFILE=<秒>`（剖析器）和 `BAMBOO_TEST_LOADED=1`（测试走已加载模式）
   是调试用的环境变量，保持环境变量，不进配置文件。`log_level` / `log_file_level` /
   `log_filter` 是 `bamboo.toml` 里的项（见上面表格和「日志和崩溃报告」）；`RUST_LOG`

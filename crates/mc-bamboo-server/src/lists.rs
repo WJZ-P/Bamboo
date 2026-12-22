@@ -6,8 +6,15 @@
 //! 文件格式照官方 `StoredUserList.save`：pretty-printed JSON 数组，字段顺序和
 //! 官方 `serialize` 一致。写盘先写临时文件再 rename，同一个文件按顺序写。
 //!
+//! 文件写坏了照官方当成空名单（或跳过坏的那几条），下一次改名单会按内存里的重写整份，手写的
+//! 内容就没了；所以重写之前先把读不全的文件另存一份 `<文件名>.broken`。
+//!
 //! The four admin lists in the working directory. They are read once at startup and
 //! written back from the connection side whenever the world thread publishes a change.
+//!
+//! A damaged file counts as an empty list (or loses the bad entries), like vanilla, and the next
+//! change rewrites it from memory. So a file that could not be read in full is first copied to
+//! `<name>.broken`.
 
 use std::{
     collections::BTreeMap,
@@ -20,8 +27,9 @@ use mc_bamboo_game::admin::{
     AdminChanges, AdminSnapshot, BanEntry, BanListEntry, HashOrder, ListOrder, NameAndId,
     OpListEntry, UserCacheEntry, ban_date, parse_ban_date,
 };
+use mc_bamboo_storage::world_dir::replace_user_file;
 use serde_json::{Map, Value};
-use tracing::warn;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 pub(crate) use crate::ops::OPS_FILE;
@@ -60,11 +68,11 @@ impl ListDirectory {
     /// and is empty. Vanilla `load` puts the entries into a fresh `HashMap` in file order, and
     /// that order is recorded too ([`HashOrder`]).
     pub(crate) fn load(&self) -> AdminSnapshot {
-        let (ops, ops_order) = parse_ops(&read_text(&self.file(OPS_FILE)));
+        let (ops, ops_order) = parse_ops(&self.read_list(OPS_FILE));
         let (player_bans, player_bans_order) =
-            parse_player_bans(&read_array(&self.file(PLAYER_BANS_FILE)));
-        let (ip_bans, ip_bans_order) = parse_ip_bans(&read_array(&self.file(IP_BANS_FILE)));
-        let whitelist = parse_whitelist(&read_array(&self.file(WHITELIST_FILE)));
+            parse_player_bans(&array(&self.read_list(PLAYER_BANS_FILE)));
+        let (ip_bans, ip_bans_order) = parse_ip_bans(&array(&self.read_list(IP_BANS_FILE)));
+        let whitelist = self.load_whitelist();
         let whitelist_order = HashOrder::loaded(
             whitelist
                 .iter()
@@ -95,7 +103,25 @@ impl ListDirectory {
     ///
     /// Reread only the whitelist for `/whitelist reload`, in file order.
     pub(crate) fn load_whitelist(&self) -> Vec<NameAndId> {
-        parse_whitelist(&read_array(&self.file(WHITELIST_FILE)))
+        parse_whitelist(&array(&self.read_list(WHITELIST_FILE)))
+    }
+
+    /// 一份名单的文本，读不全时说清哪里坏了、会怎样。
+    ///
+    /// The text of one list; when not all of it can be used, say what is wrong and what follows.
+    fn read_list(&self, name: &str) -> String {
+        let path = self.file(name);
+        let text = match read_text(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                warn!(%error, path = %path.display(), "could not read this list, so it counts as empty and changes to it are not saved. Fix the file or its permissions and restart");
+                return String::new();
+            }
+        };
+        if let Some(problem) = damage(name, &text) {
+            warn!(problem, path = %path.display(), "this list is damaged: the server ignores the part it cannot read. The file has not been changed; fix it and restart. If the list is changed first, the damaged file is kept as a .broken copy");
+        }
+        text
     }
 
     /// 官方 `CachedUserNameToIdResolver.load`：不是 JSON 数组就整份当空；条目要是带
@@ -108,7 +134,12 @@ impl ListDirectory {
         if !self.keeps_user_cache() {
             return Vec::new();
         }
-        read_array(&self.file(USER_CACHE_FILE))
+        let path = self.file(USER_CACHE_FILE);
+        let text = read_text(&path).unwrap_or_else(|error| {
+            warn!(%error, path = %path.display(), "could not read the profile cache");
+            String::new()
+        });
+        array(&text)
             .iter()
             .filter_map(|value| {
                 let object = value.as_object()?;
@@ -164,48 +195,134 @@ impl ListDirectory {
     /// 把变了的文件写回。每个文件独立：一次改名失败不影响别的文件。
     pub(crate) fn save(&self, snapshot: &AdminSnapshot, changes: AdminChanges) {
         if changes.ops {
-            write_pretty(&self.file(OPS_FILE), &ops_json(snapshot));
+            self.save_list(OPS_FILE, &ops_json(snapshot));
         }
         if changes.player_bans {
-            write_pretty(&self.file(PLAYER_BANS_FILE), &player_bans_json(snapshot));
+            self.save_list(PLAYER_BANS_FILE, &player_bans_json(snapshot));
         }
         if changes.ip_bans {
-            write_pretty(&self.file(IP_BANS_FILE), &ip_bans_json(snapshot));
+            self.save_list(IP_BANS_FILE, &ip_bans_json(snapshot));
         }
         if changes.whitelist {
-            write_pretty(&self.file(WHITELIST_FILE), &whitelist_json(snapshot));
+            self.save_list(WHITELIST_FILE, &whitelist_json(snapshot));
         }
+    }
+
+    /// 重写一份名单。原来的文件读不全时先留一份副本；留不下来就不写。
+    ///
+    /// Rewrite one list. A file that could not be read in full is copied first; when the copy
+    /// fails nothing is written.
+    fn save_list(&self, name: &str, value: &Value) {
+        let path = self.file(name);
+        match keep_damaged(&path, name) {
+            Ok(None) => {}
+            Ok(Some((copy, problem))) => {
+                warn!(problem, path = %path.display(), copy = %copy.display(), "this list was damaged and is now rewritten; the damaged file is kept as a copy, add the missing entries back from there");
+            }
+            Err(error) => {
+                error!(%error, path = %path.display(), "this change is not saved: the file on disk cannot be read or copied, and overwriting it would lose what it holds. Fix the file or its permissions");
+                return;
+            }
+        }
+        write_pretty(&path, value);
     }
 }
 
-/// 目录里的白名单是不是一个人都没有（含没有文件）。
+/// 目录里的白名单是不是一个人都没有（含没有文件）。写坏的、读不了的不算空：老目录里空白名单
+/// 会让 `white-list` 自动关掉，文件坏了不能放所有人进来。
 ///
-/// Whether the directory's whitelist has no entries (or no file).
+/// Whether the directory's whitelist has no entries (or no file). A damaged or unreadable file
+/// is not empty: an empty one switches `white-list` off in old directories, and a damaged file
+/// must not let everyone in.
 pub(crate) fn whitelist_is_empty(directory: &Path) -> bool {
-    parse_whitelist(&read_array(&directory.join(WHITELIST_FILE))).is_empty()
+    read_text(&directory.join(WHITELIST_FILE)).is_ok_and(|text| {
+        damage(WHITELIST_FILE, &text).is_none() && parse_whitelist(&array(&text)).is_empty()
+    })
 }
 
-fn read_text(path: &Path) -> String {
+/// 文件的文本，没有文件时是空的。开头的 BOM 去掉，和 Gson 的 `JsonReader` 一样。
+///
+/// The text of a file, empty when there is none. A leading byte order mark is dropped like
+/// Gson's `JsonReader` does.
+fn read_text(path: &Path) -> io::Result<String> {
     match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            warn!(%error, path = %path.display(), "could not read an admin list");
-            String::new()
-        }
+        Ok(text) => Ok(match text.strip_prefix('\u{feff}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error),
     }
 }
 
-fn read_array(path: &Path) -> Vec<Value> {
-    let text = read_text(path);
-    if text.is_empty() {
-        return Vec::new();
+fn array(text: &str) -> Vec<Value> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// 名单里服务器读不进去的第一处；全读得进去时是 `None`。
+///
+/// The first thing in a list the server cannot read; `None` when it can use all of it.
+fn damage(name: &str, text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
     }
-    match serde_json::from_str::<Vec<Value>>(&text) {
+    let entries: Vec<Value> = match serde_json::from_str(text) {
         Ok(entries) => entries,
-        Err(error) => {
-            warn!(%error, path = %path.display(), "an admin list is not a JSON array");
-            Vec::new()
+        Err(error) => return Some(error.to_string()),
+    };
+    let known = |entry: &Value| {
+        entry.as_object().is_some_and(|object| {
+            if name == IP_BANS_FILE {
+                object.get("ip").is_some_and(Value::is_string)
+            } else {
+                name_and_id(object).is_some()
+            }
+        })
+    };
+    if let Some(index) = entries.iter().position(|entry| !known(entry)) {
+        let needs = if name == IP_BANS_FILE {
+            "an ip"
+        } else {
+            "a valid uuid and a name"
+        };
+        return Some(format!("entry {} does not have {needs}", index + 1));
+    }
+    (name == OPS_FILE && crate::ops::Ops::parse(text).is_none())
+        .then(|| "an entry has a level that is not a number".to_owned())
+}
+
+/// 磁盘上的名单读不全时复制成 `<文件名>.broken`（有了就 `.broken-2`、`.broken-3`），返回副本
+/// 的位置和坏在哪里。同样内容的副本已经有了就用那一份。
+///
+/// Copy the list on disk to `<name>.broken` (then `.broken-2`, `.broken-3`) when not all of it
+/// can be read, returning the copy and the problem. An identical earlier copy is reused.
+fn keep_damaged(path: &Path, name: &str) -> io::Result<Option<(PathBuf, String)>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let problem = match std::str::from_utf8(&bytes) {
+        Ok(text) => damage(name, text.strip_prefix('\u{feff}').unwrap_or(text)),
+        Err(error) => Some(error.to_string()),
+    };
+    let Some(problem) = problem else {
+        return Ok(None);
+    };
+    let mut number = 1;
+    loop {
+        let copy = path.with_file_name(match number {
+            1 => format!("{name}.broken"),
+            _ => format!("{name}.broken-{number}"),
+        });
+        match fs::read(&copy) {
+            Ok(earlier) if earlier == bytes => return Ok(Some((copy, problem))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::copy(path, &copy)?;
+                return Ok(Some((copy, problem)));
+            }
+            Ok(_) => number += 1,
+            Err(error) => return Err(error),
         }
     }
 }
@@ -447,7 +564,6 @@ fn whitelist_json(snapshot: &AdminSnapshot) -> Value {
 
 /// 官方 `StoredUserList.save` 用 Gson 的 pretty printing：两个空格缩进，`toJson` 写完不加换行。
 /// `serde_json::Map` 默认按键排序，这里自己按插入顺序写，字段顺序才和官方一致。
-/// 先写临时文件再 rename，避免断电留下半个文件。
 fn write_pretty(path: &Path, value: &Value) {
     let text = match pretty_gson(value, 0) {
         Ok(text) => text,
@@ -459,18 +575,9 @@ fn write_pretty(path: &Path, value: &Value) {
     replace_file(path, &text);
 }
 
-/// 先写临时文件再改名。
-///
-/// Write a temporary file, then rename it over the target.
 fn replace_file(path: &Path, text: &str) {
-    let temp = path.with_extension("json.tmp");
-    if let Err(error) = fs::write(&temp, text) {
-        warn!(%error, path = %path.display(), "could not write an admin list");
-        return;
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        warn!(%error, path = %path.display(), "could not replace an admin list");
-        let _ = fs::remove_file(&temp);
+    if let Err(error) = replace_user_file(path, text.as_bytes()) {
+        warn!(%error, path = %path.display(), "could not write this list");
     }
 }
 
