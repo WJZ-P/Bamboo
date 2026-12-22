@@ -42,6 +42,10 @@ impl Hasher for ChunkHasher {
         }
     }
 
+    fn write_usize(&mut self, value: usize) {
+        self.write_i32(value as i32);
+    }
+
     fn write_i32(&mut self, value: i32) {
         let mixed = (value as u32 as u64)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -50,6 +54,9 @@ impl Hasher for ChunkHasher {
         self.0 ^= self.0 >> 33;
     }
 }
+
+/// 一条队列里的（位置，种类）集合。
+type TickSet<T> = HashSet<(BlockPos, T), BuildHasherDefault<ChunkHasher>>;
 
 type ChunkMarks = HashMap<ChunkPos, ChunkMark, BuildHasherDefault<ChunkHasher>>;
 
@@ -277,9 +284,16 @@ struct TickQueue<T> {
     queue: BTreeMap<TickOrder, (BlockPos, T)>,
     /// 同一格同一种排队时只留第一个，`LevelChunkTicks.ticksPerPosition`。
     /// 搁置的刻也留在里面：官方 `sortContainersToTick` 不放行时条目仍在区块容器里。
-    scheduled: HashSet<(BlockPos, T)>,
-    /// 这一刻已经取出、还没有执行的计划刻，`willTickThisTick` 看的就是它们。
+    scheduled: TickSet<T>,
+    /// 这一刻已经取出、还没有执行的计划刻。
     running: VecDeque<(BlockPos, T)>,
+    /// `running` 里有哪些，`willTickThisTick` 看的就是它（官方 `toRunThisTickSet`）。中继器、
+    /// 比较器和火把每次被通知都要问，同一刻到期几千条时逐条找会按平方变贵。
+    ///
+    /// The members of `running`, which `willTickThisTick` asks about (vanilla
+    /// `toRunThisTickSet`). Every notified repeater, comparator and torch asks, so scanning
+    /// the list grows quadratically once thousands are due in one tick.
+    running_set: TickSet<T>,
     /// 到期时所在区块不能 tick 的刻，按区块分组，每条都留着完整的排序键。
     ///
     /// 恢复时整组放回 `queue`，和别的刻按（时刻，优先级，子序号，位置）合在一起执行；
@@ -291,8 +305,9 @@ impl<T> Default for TickQueue<T> {
     fn default() -> Self {
         Self {
             queue: BTreeMap::new(),
-            scheduled: HashSet::new(),
+            scheduled: TickSet::default(),
             running: VecDeque::new(),
+            running_set: TickSet::default(),
             deferred: BTreeMap::new(),
         }
     }
@@ -407,6 +422,7 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
         }
         // 在途清单按 tick 边界的前提一定为空，但保险起见并到末尾。
         self.running.append(&mut other.running);
+        self.running_set.extend(other.running_set);
     }
 
     /// 全部到期时刻平移 `delta`。所有键同加一个数，排序不变，所以主队列按原顺序
@@ -436,7 +452,7 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
     }
 
     fn will_tick_this_tick(&self, pos: BlockPos, kind: T) -> bool {
-        self.running.contains(&(pos, kind))
+        self.running_set.contains(&(pos, kind))
     }
 
     /// 全部排着的刻，按执行顺序：主队列和搁置表里都算，按完整排序键归并。
@@ -496,6 +512,7 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
             if can_tick(pos.chunk()) {
                 self.scheduled.remove(&(pos, kind));
                 self.running.push_back((pos, kind));
+                self.running_set.insert((pos, kind));
             } else {
                 // 条目只移一次：从此不再经过主队列，直到区块恢复。
                 self.deferred
@@ -507,7 +524,9 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
     }
 
     fn next_due(&mut self) -> Option<(BlockPos, T)> {
-        self.running.pop_front()
+        let next = self.running.pop_front()?;
+        self.running_set.remove(&next);
+        Some(next)
     }
 }
 
@@ -1516,6 +1535,44 @@ mod tests {
         let boxed = ticks.take_chunk(CHUNK_A).unwrap();
         ticks.insert_chunk(boxed);
         assert!(ticks.ready_to_move_chunks());
+    }
+
+    /// 每执行一条，`willTickThisTick` 都只认还没轮到的那些；这一刻里重新排的要等下一刻。
+    ///
+    /// After each executed tick `willTickThisTick` knows exactly the ones still to run; a tick
+    /// scheduled again meanwhile waits for the next round.
+    #[test]
+    fn will_tick_this_tick_tracks_what_is_left_to_run() {
+        let mut ticks = BlockTicks::new();
+        let cells: Vec<(BlockPos, usize)> = (0..300)
+            .map(|at| {
+                (
+                    BlockPos::new(at % 17 - 8, 64, at / 17 - 8),
+                    1 + at as usize % 3,
+                )
+            })
+            .collect();
+        for &(pos, block) in &cells {
+            ticks.schedule(pos, block, 1, TickPriority::Normal);
+            assert!(!ticks.will_tick_this_tick(pos, block));
+        }
+        ticks.collect_due(1, &all_chunks_tick);
+        for done in 0..cells.len() {
+            let ran = ticks.next_due().unwrap();
+            assert_eq!(ran, cells[done]);
+            ticks.schedule(ran.0, ran.1, 1, TickPriority::Normal);
+            for (at, &(pos, block)) in cells.iter().enumerate() {
+                assert_eq!(ticks.will_tick_this_tick(pos, block), at > done);
+                assert!(!ticks.will_tick_this_tick(pos, block + 3));
+            }
+        }
+        assert_eq!(ticks.next_due(), None);
+        ticks.collect_due(2, &all_chunks_tick);
+        assert!(
+            cells
+                .iter()
+                .all(|&(pos, block)| ticks.will_tick_this_tick(pos, block))
+        );
     }
 
     #[test]
