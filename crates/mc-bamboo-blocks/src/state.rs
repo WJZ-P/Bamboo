@@ -22,6 +22,31 @@ use mc_bamboo_data::{
 /// `getLightDampeningInto` 里形状完全挡住光时的值，比最大的 15 还大。
 const BLOCKED_LIGHT: i32 = 16;
 
+/// 放得下 [`BlockAncestor`] 每一项一位。官方多出一批类时下面的展开会越界，编译失败。
+const ANCESTOR_WORDS: usize = 5;
+
+/// 每个方块（按注册表 ID）的 `BlockClass::ancestors`，一项一位，编译期展开。`instanceof`
+/// 每刻要判几十万次，查一个字比先取方块表再逐项比便宜。
+///
+/// `BlockClass::ancestors` of each block by registry id, one bit per name, expanded at compile
+/// time. `instanceof` runs hundreds of thousands of times a tick; one word beats loading the
+/// block and scanning its list. More names than fit fail to compile.
+static BLOCK_ANCESTORS: [[u64; ANCESTOR_WORDS]; blocks::BLOCKS.len()] = {
+    let mut table = [[0; ANCESTOR_WORDS]; blocks::BLOCKS.len()];
+    let mut block = 0;
+    while block < table.len() {
+        let ancestors = blocks::BLOCKS[block].class.ancestors();
+        let mut at = 0;
+        while at < ancestors.len() {
+            let bit = ancestors[at] as usize;
+            table[block][bit / 64] |= 1 << (bit % 64);
+            at += 1;
+        }
+        block += 1;
+    }
+    table
+};
+
 /// 一个方块状态，内容是全局状态 ID。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BlockState(pub u32);
@@ -52,7 +77,8 @@ impl BlockState {
 
     /// `instanceof`。
     pub fn is_a(self, ancestor: BlockAncestor) -> bool {
-        self.class().ancestors().contains(&ancestor)
+        let bit = ancestor as usize;
+        BLOCK_ANCESTORS[self.block_id()][bit / 64] >> (bit % 64) & 1 != 0
     }
 
     /// 和 `default_state_of_block` 是同一个方块。参数是 `blocks::STONE` 这样的常量。
