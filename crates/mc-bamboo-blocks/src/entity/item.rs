@@ -1417,55 +1417,6 @@ pub(crate) fn hurt_and_push(
     true
 }
 
-/// [`seen_percent_of`]：从盒子里取样，看有几条线没被方块挡住（`ServerExplosion.getSeenPercent`）。
-///
-/// `ServerExplosion.getSeenPercent`: sample a box and count rays that miss blocks.
-pub(crate) fn seen_percent_of(
-    world: &dyn BlockView,
-    center: Vec3,
-    bounds: Aabb,
-    context: crate::shape::CollisionContext,
-) -> f32 {
-    let span_x = bounds.max_x - bounds.min_x;
-    let span_y = bounds.max_y - bounds.min_y;
-    let span_z = bounds.max_z - bounds.min_z;
-    let xs = 1.0 / (span_x * 2.0 + 1.0);
-    let ys = 1.0 / (span_y * 2.0 + 1.0);
-    let zs = 1.0 / (span_z * 2.0 + 1.0);
-    if xs < 0.0 || ys < 0.0 || zs < 0.0 {
-        return 0.0;
-    }
-    let x_offset = (1.0 - (1.0 / xs).floor() * xs) / 2.0;
-    let z_offset = (1.0 - (1.0 / zs).floor() * zs) / 2.0;
-    let mut hits = 0;
-    let mut count = 0;
-    let mut xx = 0.0;
-    while xx <= 1.0 {
-        let mut yy = 0.0;
-        while yy <= 1.0 {
-            let mut zz = 0.0;
-            while zz <= 1.0 {
-                let x = mth::lerp(xx, bounds.min_x, bounds.max_x);
-                let y = mth::lerp(yy, bounds.min_y, bounds.max_y);
-                let z = mth::lerp(zz, bounds.min_z, bounds.max_z);
-                let from = Vec3::new(x + x_offset, y, z + z_offset);
-                if world.clip_collider(from, center, context).is_none() {
-                    hits += 1;
-                }
-                count += 1;
-                zz += zs;
-            }
-            yy += ys;
-        }
-        xx += xs;
-    }
-    if count == 0 {
-        0.0
-    } else {
-        hits as f32 / count as f32
-    }
-}
-
 fn split_stack(stack: &mut ItemStack, amount: i32) -> ItemStack {
     let taken = amount.min(stack.count).max(0);
     let mut piece = stack.clone();

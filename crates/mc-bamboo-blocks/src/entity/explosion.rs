@@ -35,6 +35,9 @@ use crate::{
 };
 
 mod rays;
+mod sight;
+
+use sight::Sight;
 
 /// 方块抗性之外再加的抗性，官方的 `0.3F`。
 const RESISTANCE_BONUS: f32 = 0.3;
@@ -1565,11 +1568,13 @@ fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(Entit
     });
     targets.sort_unstable_by_key(|(key, _)| *key);
     let mut hit_players = Vec::new();
+    let mut sight = Sight::new(blast.center, double_radius);
     for (_, target) in targets {
         match target {
-            BlastEntry::Entity(target) => blast_entity(world, &facts, target),
+            BlastEntry::Entity(target) => blast_entity(world, &facts, &mut sight, target),
             BlastEntry::Player(player) => {
-                let Some(knock) = blast_player(world, &facts, blast.source, &player) else {
+                let Some(knock) = blast_player(world, &facts, &mut sight, blast.source, &player)
+                else {
                     continue;
                 };
                 // 创造且飞行中的玩家照官方不进 `getHitPlayers`（伤害和 push 照给）。
@@ -1581,7 +1586,7 @@ fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(Entit
             }
         }
     }
-    blast_dragon_parts(world, &facts, blast.source_uid);
+    blast_dragon_parts(world, &facts, &mut sight, blast.source_uid);
     hit_players
 }
 
@@ -1860,12 +1865,12 @@ fn blast_target_kind(
 ///
 /// One listed entity takes the blast: exposure, `hurtServer`, knockback and `push`, and the
 /// owner change of a redirectable projectile.
-fn blast_entity(world: &mut World, facts: &BlastFacts, target: BlastTarget) {
+fn blast_entity(world: &mut World, facts: &BlastFacts, sight: &mut Sight, target: BlastTarget) {
     let BlastTarget {
         uid, dist, kind, ..
     } = target;
     let seen = if facts.damages || facts.knockback != 0.0 {
-        crate::entity::item::seen_percent_of(world, facts.center, target.bounds, target.context)
+        sight.seen_percent(world, facts.center, target.bounds, target.context)
     } else {
         0.0
     };
@@ -2073,7 +2078,12 @@ fn blast_owner(world: &World, damage: DamageSource) -> (Option<EntityUid>, Optio
 ///
 /// The dragon parts `Level.getEntities` lists last: each part in range takes
 /// its own hit, dispatched by the dragon per part. Their push does nothing.
-fn blast_dragon_parts(world: &mut World, facts: &BlastFacts, source_uid: Option<EntityUid>) {
+fn blast_dragon_parts(
+    world: &mut World,
+    facts: &BlastFacts,
+    sight: &mut Sight,
+    source_uid: Option<EntityUid>,
+) {
     if !facts.damages {
         return;
     }
@@ -2110,7 +2120,7 @@ fn blast_dragon_parts(world: &mut World, facts: &BlastFacts, source_uid: Option<
         if dist > 1.0 {
             continue;
         }
-        let exposure = crate::entity::item::seen_percent_of(world, facts.center, bounds, context);
+        let exposure = sight.seen_percent(world, facts.center, bounds, context);
         // 分体没有队伍：`doTeamsAllowDamage` 看来源有没有队伍。
         if world.teams_allow_damage(facts.source_team, None) {
             world.hurt_mob(
@@ -2130,6 +2140,7 @@ fn blast_dragon_parts(world: &mut World, facts: &BlastFacts, source_uid: Option<
 fn blast_player(
     world: &mut World,
     facts: &BlastFacts,
+    sight: &mut Sight,
     source: Option<&EntityPublic>,
     player: &PlayerView,
 ) -> Option<Vec3> {
@@ -2150,7 +2161,7 @@ fn blast_player(
         facts.knockback
     };
     let seen = if facts.damages || knockback != 0.0 {
-        crate::entity::item::seen_percent_of(world, facts.center, bounds, CollisionContext::Empty)
+        sight.seen_percent(world, facts.center, bounds, CollisionContext::Empty)
     } else {
         0.0
     };

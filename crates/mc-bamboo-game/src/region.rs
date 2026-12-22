@@ -764,7 +764,8 @@ impl Region {
             redstone_cache: mc_bamboo_blocks::cache::RedstoneCache::new(
                 mc_bamboo_blocks::cache::CacheConfig::default(),
             ),
-            block_change_stamp: Cell::new(0),
+            // 0 表示没有版本戳。 / 0 stands for having no stamp.
+            block_change_stamp: Cell::new(1),
             structure_spawn_index: RefCell::default(),
             due_functions: Vec::new(),
             spawn_per_player_cap: true,
