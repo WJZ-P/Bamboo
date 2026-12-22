@@ -71,15 +71,13 @@ pub(crate) struct ReadOnlyWorld<'a> {
     /// 潜影盒按开盖进度算出的碰撞形状。`collect_block_collisions` 用它让两种驱动
     /// 读到同一份方块实体事实。
     pub(crate) shulker_box_shapes: BTreeMap<BlockPos, Aabb>,
-    /// 算阶段开始时拷下来的容器槽位快照（位置升序）。铜傀儡的只读查询读这一份；
-    /// 精确驱动读当前容器表，两种驱动在「同一刻两只傀儡碰同一个箱子」时可能不同。
-    /// 只有铜傀儡读它，岛上没有铜傀儡时不拷（空表）。
+    /// 容器的内容和开盖人数。算阶段不改容器，所以借原表就是这一刻开头的样子；精确驱动读到
+    /// 的是当下的表，两种驱动在「同一刻两只傀儡碰同一个箱子」时可能不同。
     ///
-    /// Start-of-tick container snapshot for the copper golem's read-only
-    /// queries; only copper golems read it, so it stays empty without one.
-    pub(crate) container_snapshot: Vec<(BlockPos, Vec<mc_bamboo_protocol::item::ItemStack>)>,
-    /// 算阶段开始时拷下来的箱子开盖人数快照（位置升序），和槽位快照同序。
-    pub(crate) container_open_counts: Vec<(BlockPos, i32)>,
+    /// Container contents and opener counts. The compute phase changes no container, so the
+    /// borrowed table is the start of the tick. The precise driver reads the live table, so the
+    /// drivers can differ when two golems reach one chest in the same tick.
+    pub(crate) containers: &'a crate::container::Containers,
     /// 这一维度的世界边界快照，实体的碰撞要读它。
     ///
     /// This dimension's world-border snapshot; entity collisions read it.
@@ -392,19 +390,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     }
 
     fn container_open_count(&self, pos: BlockPos) -> i32 {
-        self.container_open_counts
-            .binary_search_by_key(&pos, |(at, _)| *at)
-            .ok()
-            .and_then(|index| self.container_open_counts.get(index))
-            .map_or(0, |(_, count)| *count)
+        crate::container::open_count(self.containers, pos)
     }
 
     fn container_slots(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.container_snapshot
-            .binary_search_by_key(&pos, |(at, _)| *at)
-            .ok()
-            .and_then(|index| self.container_snapshot.get(index))
-            .map(|(_, slots)| slots.clone())
+        self.containers
+            .get(&pos)
+            .map(|entry| entry.slots.clone())
             .unwrap_or_default()
     }
 
@@ -414,9 +406,9 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
-        self.container_snapshot
-            .iter()
-            .map(|(pos, _)| *pos)
+        self.containers
+            .keys()
+            .copied()
             .filter(|pos| {
                 (pos.x - center.x).abs() <= horizontal
                     && (pos.y - center.y).abs() <= vertical
@@ -625,9 +617,9 @@ mod tests {
 
     use super::*;
 
-    /// 借着 `region` 的只读世界：没有玩家、容器和方块实体形状，别的字段照算阶段开头那样填。
+    /// 借着 `region` 的只读世界：没有玩家和方块实体形状，别的字段照算阶段开头那样填。
     ///
-    /// A read-only world over `region` without players, containers or block
+    /// A read-only world over `region` without players or block
     /// entity shapes; the other fields as at the start of the compute phase.
     fn read_only_world(
         region: &crate::region::Region,
@@ -647,8 +639,7 @@ mod tests {
             open_shulker_boxes: BTreeSet::new(),
             moving_piston_shapes: BTreeMap::new(),
             shulker_box_shapes: BTreeMap::new(),
-            container_snapshot: Vec::new(),
-            container_open_counts: Vec::new(),
+            containers: &region.containers,
             world_border: region.global.world_border.clone(),
             players: Vec::new(),
             climbing_players: Vec::new(),

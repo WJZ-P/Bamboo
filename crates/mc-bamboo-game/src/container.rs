@@ -403,6 +403,16 @@ fn neighbour_combines(chunks: &ChunkStore, pos: BlockPos, state: BlockState) -> 
         && other_facing == state.get(FACING)
 }
 
+/// 这一格的开盖人数。方块已经没了的条目不算。
+///
+/// How many have this cell open. An entry whose block is gone does not count.
+pub(crate) fn open_count(containers: &Containers, pos: BlockPos) -> i32 {
+    containers
+        .get(&pos)
+        .filter(|entry| !entry.dead)
+        .map_or(0, |entry| entry.open_count)
+}
+
 /// 菜单构造时调用的 `Container.startOpen`。观察者不计数，由调用方筛掉。
 pub(crate) fn start_open(region: &mut Region, id: PlayerId, pos: BlockPos, kind: ContainerKind) {
     match kind {
@@ -1036,6 +1046,8 @@ fn no_collision(world: &World, box_: Aabb) -> bool {
     true
 }
 
+#[cfg(test)]
+mod empty_chest_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

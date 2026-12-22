@@ -656,7 +656,7 @@ fn sample_cube_signals(region: &mut Region) {
     region.cube_signals = signals;
 }
 
-fn with_entity_view<R>(
+pub(crate) fn with_entity_view<R>(
     region: &mut Region,
     run: impl FnOnce(
         &crate::entity_view::EntityBlockView<'_, '_>,
@@ -692,22 +692,6 @@ fn with_entity_view<R>(
         .collect();
     let player_sleeps = crate::player::player_sleeps(players);
     let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
-    // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
-    // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
-    // The start-of-tick container snapshot for the copper golem's queries;
-    // only golems read it, so without one the table is not copied.
-    let golems = entities
-        .uids_of_type(mc_bamboo_data::registries::entity_type::COPPER_GOLEM)
-        .next()
-        .is_some();
-    let (container_snapshot, container_open_counts): (Vec<_>, Vec<_>) = if golems {
-        containers
-            .iter()
-            .map(|(pos, entry)| ((*pos, entry.slots.clone()), (*pos, entry.open_count)))
-            .unzip()
-    } else {
-        (Vec::new(), Vec::new())
-    };
     // `getRaidAt` 的快照：队长还在不在按算阶段开头的实体表判断，和精确驱动
     // `RegionLevel::raid_at` 同一套字段。
     // The `getRaidAt` snapshot: whether a leader is still there follows the entity
@@ -754,8 +738,7 @@ fn with_entity_view<R>(
         open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
         moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
         shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
-        container_snapshot,
-        container_open_counts,
+        containers,
         block_change_stamp: block_change_stamp.get(),
         world_border: global.world_border.clone(),
         players: player_views,

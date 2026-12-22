@@ -373,7 +373,7 @@ fn spawn_golem(server: &mut Harness, feet: BlockPos) -> i32 {
 /// it for 60 ticks. One that disappears halfway is cleaned up by the recheck.
 #[test]
 fn a_copper_golem_trips_it_while_it_puts_items_in() {
-    for threads in [1, 2] {
+    for threads in [0, 2] {
         for vanish in [false, true] {
             let mut scene = Scene::new();
             scene.server.set_entity_threads(threads);

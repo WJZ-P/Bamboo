@@ -283,7 +283,7 @@ pub trait BlockView {
     }
 
     /// `ChestBlockEntity.getEntitiesWithContainerOpen()` 是否有打开者，
-    /// 铜傀儡排队判定用；精确驱动读当前容器表、并行驱动读本刻开始的快照。
+    /// 铜傀儡排队和猫找箱子坐时用。
     fn container_open_count(&self, _pos: BlockPos) -> i32 {
         0
     }
