@@ -364,6 +364,7 @@ impl Transport {
                 Interaction::PlaceItem => {
                     let held = cx.mob.equipment.get(EquipmentSlot::MainHand).clone();
                     let remaining = simulate_put_down(&slots, &held);
+                    let emptied = remaining.is_empty();
                     cx.mob.equipment.set(EquipmentSlot::MainHand, remaining);
                     cx.ctx.emit(
                         Command::CopperGolemPutDown {
@@ -372,7 +373,14 @@ impl Transport {
                         },
                         cx.me,
                     );
-                    self.clear_memories_after_match(cx);
+                    // 没放完就留着访问记录，剩下的才会拿去别的箱子（`putDownItem`）。
+                    // Keep the visited positions while something is left, or the golem would
+                    // come back to the same full chest (`putDownItem`).
+                    if emptied {
+                        self.clear_memories_after_match(cx);
+                    } else {
+                        self.stop_targeting_current_target(cx);
+                    }
                 }
             }
             self.on_start_travelling(cx);

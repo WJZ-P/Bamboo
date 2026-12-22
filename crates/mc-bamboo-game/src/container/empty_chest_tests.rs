@@ -422,3 +422,34 @@ fn looking_up_chests_matches_a_scan_of_the_blocks() {
     }
     assert!(region.containers.is_empty(), "找一遍不会留下条目");
 }
+
+/// 箱子只装得下一部分时，手里剩的拿去下一个箱子，不会守着满箱子不走。
+///
+/// When a chest takes only part of the stack, the rest goes on to the next chest instead of the
+/// golem staying with the full one.
+#[test]
+fn a_copper_golem_takes_the_rest_to_another_chest() {
+    for threads in DRIVERS {
+        let mut server = Harness::new(8);
+        let client = server.join_and_settle("Kitten");
+        let feet = BlockPos::containing(server.player(&client).position());
+        let full = feet.offset(3, 0, 0);
+        let next = full.offset(5, 0, 0);
+        let region = server.region();
+        assert!(region.chunks.set_block(full, blocks::CHEST));
+        assert!(region.chunks.set_block(next, blocks::CHEST));
+        let slots = &mut entry_at(region, full, ContainerKind::Chest).slots;
+        slots.fill(ItemStack::new(items::COBBLESTONE, 64));
+        slots[4] = ItemStack::new(items::STONE, 63);
+        server.set_entity_threads(threads);
+        let golem = spawn_golem(&mut server, full.offset(0, 0, -4), 3);
+        for _ in 0..500 {
+            client.take_frames();
+            server.tick();
+        }
+        let region = server.region();
+        assert_eq!(stones(region, full), 64, "{threads} 条线程");
+        assert_eq!(stones(region, next), 2, "{threads} 条线程");
+        assert_eq!(held(region, golem), 0, "{threads} 条线程");
+    }
+}
