@@ -56,6 +56,11 @@ const REACH_BUFFER: f64 = 1.0;
 const CURSOR_LIMIT: f64 = 1.000_000_1;
 /// `level_event` 能传多远，比较的是方块的整数坐标和玩家的位置。
 const LEVEL_EVENT_RADIUS: f64 = 64.0;
+/// 音量不超过 1 的音效的听距。人多时按小格找这个范围里的人，再远就要翻太多小格。
+///
+/// The range of a sound no louder than 1. In a crowd its hearers are found through the small
+/// grid cells; a longer range would cover too many of them.
+const CLOSE_SOUND_RADIUS: f64 = 16.0;
 
 const NO_SEQUENCE: i32 = -1;
 
@@ -2275,7 +2280,21 @@ fn send_nearby(
     range: f64,
     packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
-    if range <= LEVEL_EVENT_RADIUS {
+    if range <= CLOSE_SOUND_RADIUS && region.player_grid.crowded(origin.x, origin.z, range) {
+        let mut frames = None;
+        region.player_grid.within(origin, range, |id| {
+            debug_assert!(
+                region.players.get(&id).is_some_and(|player| {
+                    player.position().distance_to_sqr(origin) < range * range
+                }),
+                "player grid is out of sync with player positions"
+            );
+            if Some(id) != except {
+                let frames = frames.get_or_insert_with(|| encode_frames(packet));
+                region.links.send_frames(id, frames);
+            }
+        });
+    } else if range <= LEVEL_EVENT_RADIUS {
         let nearby = region
             .player_grid
             .near(origin.x, origin.z, range)

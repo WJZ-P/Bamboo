@@ -31,6 +31,19 @@ use crate::inbound::PlayerId;
 /// looks at no more than 3×3 cells.
 const CELL_SIZE: f64 = 64.0;
 
+/// 近处查询（推挤、音效）用的小格边长。必须整除 [`CELL_SIZE`]，小格才能反推出它所在的大格。
+///
+/// Cell edge length for close-range queries (pushes, sounds). It must divide [`CELL_SIZE`] so
+/// that a small cell tells which large cell it lies in.
+const CONTACT_SIZE: f64 = 4.0;
+
+/// 附近大格里有这么多人才按小格查。
+///
+/// How many players the large cells nearby must hold before small cells are used.
+const CROWD: usize = 48;
+
+const CONTACTS_PER_CELL: i64 = (CELL_SIZE / CONTACT_SIZE) as i64;
+
 type Cell = (i64, i64);
 
 /// 一个坐标落在第几格。移动包已经把坐标限制在 ±3×10⁷ 以内，转成 `i64` 不会溢出。
@@ -41,8 +54,38 @@ fn cell_index(coordinate: f64) -> i64 {
     (coordinate / CELL_SIZE).floor() as i64
 }
 
+fn contact_index(coordinate: f64) -> i64 {
+    (coordinate / CONTACT_SIZE).floor() as i64
+}
+
+fn contact_at(position: Vec3) -> Cell {
+    (contact_index(position.x), contact_index(position.z))
+}
+
 fn cell_at(position: Vec3) -> Cell {
-    (cell_index(position.x), cell_index(position.z))
+    cell_of(contact_at(position))
+}
+
+fn cell_of((x, z): Cell) -> Cell {
+    (
+        x.div_euclid(CONTACTS_PER_CELL),
+        z.div_euclid(CONTACTS_PER_CELL),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Placed {
+    contact: Cell,
+    order: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
+    id: PlayerId,
+    /// 进入所在大格的先后，和 [`PlayerGrid::cells`] 里的先后相同。
+    /// When it entered its large cell: the same order as in [`PlayerGrid::cells`].
+    order: u64,
+    position: Vec3,
 }
 
 /// 每名玩家在哪一格。
@@ -51,33 +94,80 @@ fn cell_at(position: Vec3) -> Cell {
 #[derive(Default)]
 pub(crate) struct PlayerGrid {
     cells: HashMap<Cell, Vec<PlayerId>>,
-    placed: HashMap<PlayerId, Cell>,
+    /// 同一批玩家连同位置再按小格分一遍：人扎堆时近处的查询只看身边几格，不用逐个去玩家表里
+    /// 取大格里那几百人的位置。
+    /// The same players again in small cells, with their positions: in a crowd a close-range
+    /// query looks at the cells around it instead of fetching the positions of the hundreds
+    /// sharing a large cell from the player table.
+    contacts: HashMap<Cell, Vec<Contact>>,
+    placed: HashMap<PlayerId, Placed>,
+    entered: u64,
 }
 
 impl PlayerGrid {
-    /// 记下玩家现在的位置。还在同一格时什么也不做。
+    /// 记下玩家现在的位置。
     ///
-    /// Records the player's current position. Does nothing while it stays in the same cell.
+    /// Records the player's current position.
     pub(crate) fn place(&mut self, id: PlayerId, position: Vec3) {
-        let cell = cell_at(position);
-        match self.placed.insert(id, cell) {
-            Some(old) if old == cell => return,
-            Some(old) => self.take_out(id, old),
-            None => {}
-        }
-        self.cells.entry(cell).or_default().push(id);
+        let contact = contact_at(position);
+        let cell = cell_of(contact);
+        let order = match self.placed.get(&id) {
+            Some(old) if old.contact == contact => {
+                let placed = self.contacts.get_mut(&contact).into_iter().flatten();
+                for there in placed.filter(|there| there.id == id) {
+                    there.position = position;
+                }
+                return;
+            }
+            Some(&old) => {
+                self.take_from_contact(id, old.contact);
+                if cell_of(old.contact) == cell {
+                    old.order
+                } else {
+                    self.take_from_cell(id, cell_of(old.contact));
+                    self.enter_cell(id, cell)
+                }
+            }
+            None => self.enter_cell(id, cell),
+        };
+        self.enter_contact(id, order, position);
     }
 
     /// 玩家离开世界。
     ///
     /// The player leaves the world.
     pub(crate) fn remove(&mut self, id: PlayerId) {
-        if let Some(cell) = self.placed.remove(&id) {
-            self.take_out(id, cell);
-        }
+        self.take_out(id);
     }
 
-    fn take_out(&mut self, id: PlayerId, cell: Cell) {
+    fn take_out(&mut self, id: PlayerId) -> Option<Vec3> {
+        let old = self.placed.remove(&id)?;
+        self.take_from_cell(id, cell_of(old.contact));
+        self.take_from_contact(id, old.contact)
+    }
+
+    fn enter(&mut self, id: PlayerId, position: Vec3) {
+        let order = self.enter_cell(id, cell_at(position));
+        self.enter_contact(id, order, position);
+    }
+
+    fn enter_contact(&mut self, id: PlayerId, order: u64, position: Vec3) {
+        let contact = contact_at(position);
+        self.contacts.entry(contact).or_default().push(Contact {
+            id,
+            order,
+            position,
+        });
+        self.placed.insert(id, Placed { contact, order });
+    }
+
+    fn enter_cell(&mut self, id: PlayerId, cell: Cell) -> u64 {
+        self.cells.entry(cell).or_default().push(id);
+        self.entered += 1;
+        self.entered
+    }
+
+    fn take_from_cell(&mut self, id: PlayerId, cell: Cell) {
         if let Some(ids) = self.cells.get_mut(&cell) {
             ids.retain(|&other| other != id);
             if ids.is_empty() {
@@ -86,16 +176,24 @@ impl PlayerGrid {
         }
     }
 
+    fn take_from_contact(&mut self, id: PlayerId, contact: Cell) -> Option<Vec3> {
+        let there = self.contacts.get_mut(&contact)?;
+        let at = there.iter().position(|other| other.id == id)?;
+        let position = there.swap_remove(at).position;
+        if there.is_empty() {
+            self.contacts.remove(&contact);
+        }
+        Some(position)
+    }
+
     /// 岛拆分：把 `players` 的格子登记搬进一份新网格。格子里的先后不影响任何人收到的包。
     ///
     /// Island split: move the cells of `players` into a new grid.
     pub(crate) fn split_off(&mut self, players: &std::collections::BTreeSet<PlayerId>) -> Self {
         let mut out = Self::default();
         for &id in players {
-            if let Some(cell) = self.placed.remove(&id) {
-                self.take_out(id, cell);
-                out.placed.insert(id, cell);
-                out.cells.entry(cell).or_default().push(id);
+            if let Some(position) = self.take_out(id) {
+                out.enter(id, position);
             }
         }
         out
@@ -105,12 +203,11 @@ impl PlayerGrid {
     ///
     /// Island merge: add the other grid's players in id order.
     pub(crate) fn absorb(&mut self, other: Self) {
-        let mut placed: Vec<(PlayerId, Cell)> = other.placed.into_iter().collect();
-        placed.sort_unstable();
-        for (id, cell) in placed {
-            debug_assert!(!self.placed.contains_key(&id), "玩家在两个岛上");
-            self.placed.insert(id, cell);
-            self.cells.entry(cell).or_default().push(id);
+        let mut there: Vec<Contact> = other.contacts.into_values().flatten().collect();
+        there.sort_unstable_by_key(|player| player.id);
+        for player in there {
+            debug_assert!(!self.placed.contains_key(&player.id), "玩家在两个岛上");
+            self.enter(player.id, player.position);
         }
     }
 
@@ -136,6 +233,77 @@ impl PlayerGrid {
             .filter_map(|cell| self.cells.get(&cell))
             .flatten()
             .copied()
+    }
+
+    /// 水平方向上 x、z 各自离得不到 `radius` 的玩家，不多不少，先后和 [`Self::near`] 给出他们
+    /// 的先后相同。只看小格，给很小的 `radius` 用。
+    ///
+    /// Exactly the players whose x and z are each less than `radius` away, in the order
+    /// [`Self::near`] gives them. Looks at small cells, so it is meant for a small `radius`.
+    pub(crate) fn touching(&self, x: f64, z: f64, radius: f64) -> Vec<PlayerId> {
+        let mut found: Vec<(Cell, u64, PlayerId)> = Vec::new();
+        self.contacts_around(x, z, radius, |contact, there| {
+            let cell = cell_of(contact);
+            found.extend(
+                there
+                    .iter()
+                    .filter(|other| {
+                        (other.position.x - x).abs() < radius
+                            && (other.position.z - z).abs() < radius
+                    })
+                    .map(|other| (cell, other.order, other.id)),
+            );
+        });
+        found.sort_unstable();
+        found.into_iter().map(|(_, _, id)| id).collect()
+    }
+
+    /// 附近的大格里人多得值得改走 [`Self::within`]：人少时大格里只有几个候选，翻几十个小格
+    /// 反而慢。
+    ///
+    /// Whether the large cells nearby hold enough players for [`Self::within`]: with few
+    /// players they give a handful of candidates and walking dozens of small cells is slower.
+    pub(crate) fn crowded(&self, x: f64, z: f64, radius: f64) -> bool {
+        let (min_x, max_x) = (cell_index(x - radius), cell_index(x + radius));
+        let (min_z, max_z) = (cell_index(z - radius), cell_index(z + radius));
+        (min_x..=max_x)
+            .flat_map(|cell_x| (min_z..=max_z).map(move |cell_z| (cell_x, cell_z)))
+            .filter_map(|cell| self.cells.get(&cell))
+            .map(Vec::len)
+            .sum::<usize>()
+            >= CROWD
+    }
+
+    /// 离 `origin` 不到 `radius` 的玩家，不多不少，先后不定。
+    ///
+    /// Exactly the players less than `radius` from `origin`, in no particular order.
+    pub(crate) fn within(&self, origin: Vec3, radius: f64, mut visit: impl FnMut(PlayerId)) {
+        self.contacts_around(origin.x, origin.z, radius, |_, there| {
+            for other in there {
+                if other.position.distance_to_sqr(origin) < radius * radius {
+                    visit(other.id);
+                }
+            }
+        });
+    }
+
+    fn contacts_around(
+        &self,
+        x: f64,
+        z: f64,
+        radius: f64,
+        mut visit: impl FnMut(Cell, &[Contact]),
+    ) {
+        let (min_x, max_x) = (contact_index(x - radius), contact_index(x + radius));
+        let (min_z, max_z) = (contact_index(z - radius), contact_index(z + radius));
+        for contact_x in min_x..=max_x {
+            for contact_z in min_z..=max_z {
+                let contact = (contact_x, contact_z);
+                if let Some(there) = self.contacts.get(&contact) {
+                    visit(contact, there);
+                }
+            }
+        }
     }
 
     /// 水平距离不超过 `radius` 的玩家，按 uid 升序；距离用玩家表里的真实位置算，
@@ -235,7 +403,91 @@ mod tests {
         grid.remove(PlayerId(1));
         assert!(near_ids(&grid, 1000.0, 0.0).is_empty());
         assert!(grid.cells.is_empty());
+        assert!(grid.contacts.is_empty());
     }
+
+    /// 走动、跨大格、离开、拆分、合并之后，小格查询给出的人和先后都和大格查询一样：推挤按
+    /// 这个先后累加速度，换了先后结果就不同。
+    ///
+    /// After walking, changing large cells, leaving, splitting and merging, the small cells give
+    /// the same players in the same order as the large ones: pushes add up in this order, so
+    /// another order would give another velocity.
+    #[test]
+    fn small_cells_give_the_same_players_in_the_same_order() {
+        fn check(grid: &PlayerGrid, at: &HashMap<PlayerId, Vec3>) -> usize {
+            let mut total = 0;
+            for &center in at.values() {
+                for radius in [0.5, 1.0, 6.0] {
+                    let expected: Vec<PlayerId> = grid
+                        .near(center.x, center.z, radius)
+                        .filter(|id| {
+                            let other = at[id];
+                            (other.x - center.x).abs() < radius
+                                && (other.z - center.z).abs() < radius
+                        })
+                        .collect();
+                    let found = grid.touching(center.x, center.z, radius);
+                    assert_eq!(found, expected, "around {center:?} within {radius}");
+                    total += found.len();
+
+                    let mut heard = Vec::new();
+                    grid.within(center, radius, |id| heard.push(id));
+                    heard.sort_unstable();
+                    let mut expected: Vec<PlayerId> = expected
+                        .into_iter()
+                        .filter(|id| at[id].distance_to_sqr(center) < radius * radius)
+                        .collect();
+                    expected.sort_unstable();
+                    assert_eq!(heard, expected, "heard from {center:?} within {radius}");
+                }
+            }
+            total
+        }
+
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(20_261_222);
+        let spot = |spread: f64| {
+            Vec3::new(
+                random.next_double() * spread - spread / 2.0,
+                64.0 + random.next_double() * 3.0,
+                random.next_double() * spread - spread / 2.0,
+            )
+        };
+        let mut grid = PlayerGrid::default();
+        let mut at = HashMap::new();
+        for id in (1..=160).map(PlayerId) {
+            at.insert(id, spot(24.0));
+            grid.place(id, at[&id]);
+        }
+        let mut met = 0;
+        for round in 0..40 {
+            for id in (1..=160).map(PlayerId) {
+                if id.0 % 41 == round {
+                    grid.remove(id);
+                    at.remove(&id);
+                    continue;
+                }
+                let Some(old) = at.get(&id) else { continue };
+                let step = spot(if id.0 % 13 == 0 { 150.0 } else { 3.0 });
+                let to = Vec3::new(old.x + step.x, step.y, old.z + step.z);
+                at.insert(id, to);
+                grid.place(id, to);
+            }
+            met += check(&grid, &at);
+            if round % 9 == 4 {
+                let away = at.keys().copied().filter(|id| id.0 % 3 == 0).collect();
+                let other = grid.split_off(&away);
+                let (there, here): (HashMap<_, _>, HashMap<_, _>) = at
+                    .iter()
+                    .map(|(&id, &pos)| (id, pos))
+                    .partition(|(id, _)| away.contains(id));
+                met += check(&grid, &here) + check(&other, &there);
+                grid.absorb(other);
+                met += check(&grid, &at);
+            }
+        }
+        assert!(met > 20_000, "only {met} meetings");
+    }
+
     /// 「某个区块若干格内有哪些玩家、最近的玩家多远」的查询接口：
     /// 网格给候选，玩家表给真实坐标，结果按 uid 升序。
     #[test]

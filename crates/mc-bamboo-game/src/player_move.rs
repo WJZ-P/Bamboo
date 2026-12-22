@@ -717,7 +717,9 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
         return;
     }
     let bounds = box_at(player, end);
-    for other in region.player_grid.near(end.x, end.z, 1.0) {
+    // 两人的半宽加起来是 0.6，取 1 格一个不漏。
+    // The two half widths add up to 0.6, so 1 block misses nobody.
+    for other in region.player_grid.touching(end.x, end.z, 1.0) {
         if id == other {
             continue;
         }
