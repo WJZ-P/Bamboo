@@ -7,15 +7,18 @@ use std::{
     collections::VecDeque,
     future::poll_fn,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
 };
 
 use mc_bamboo_game::{Outgoing, PlayerSink, Waking};
+use mc_bamboo_protocol::text::Component;
 use tokio::{runtime::Handle, sync::mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
+
+use super::{ConnectionError, report::english};
 
 /// 队列里还没写进 socket 的字节上限。未确认的区块批次最多约 35 MB，这里要容得下这个峰值。
 pub(crate) const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
@@ -38,6 +41,10 @@ struct Queue {
     /// 放进来、还没写进 socket 的未压缩字节数。
     queued_bytes: AtomicUsize,
     hidden_chat: AtomicBool,
+    /// 世界线程踢人的原因。翻成日志里的英文留给连接任务做。
+    ///
+    /// Why the world thread kicked this player; the connection task puts it into English.
+    kicked: OnceLock<Component>,
 }
 
 struct State {
@@ -100,6 +107,7 @@ pub(super) fn channel(limit: usize) -> (Outbound, OutboundQueue) {
         }),
         queued_bytes: AtomicUsize::new(0),
         hidden_chat: AtomicBool::new(false),
+        kicked: OnceLock::new(),
     });
     let outbound = Outbound {
         queue: Arc::clone(&queue),
@@ -198,6 +206,14 @@ impl Outbound {
         }
     }
 
+    /// 世界线程踢了这名玩家时是 [`ConnectionError::Kicked`]。
+    ///
+    /// [`ConnectionError::Kicked`] when the world thread kicked this player.
+    pub(super) fn kick_reason(&self) -> Option<ConnectionError> {
+        let reason = self.queue.kicked.get()?.clone();
+        Some(ConnectionError::Kicked(english(reason.into_tag())))
+    }
+
     /// 积压超过上限时完成，这时要立刻中止连接。
     pub(super) fn overflowed(&self) -> WaitForCancellationFuture<'_> {
         self.overflow.cancelled()
@@ -211,6 +227,10 @@ impl PlayerSink for Outbound {
 
     fn close(&mut self) {
         self.finish();
+    }
+
+    fn kicked(&mut self, reason: &Component) {
+        let _ = self.queue.kicked.set(reason.clone());
     }
 
     /// 同一条队列的另一个写入端：`Close` 之后排进来的帧连接任务不再写。

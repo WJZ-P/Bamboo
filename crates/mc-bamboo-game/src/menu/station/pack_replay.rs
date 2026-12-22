@@ -401,6 +401,7 @@ fn join(
         permission_level: 0,
         is_op: false,
         peer_ip: String::new(),
+        address: String::new(),
         online_at_login: 0,
         player_data: None,
         player_advancements: None,

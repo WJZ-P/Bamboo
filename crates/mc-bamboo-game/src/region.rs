@@ -24,6 +24,7 @@ use mc_bamboo_protocol::packet::play::{
     SetDefaultSpawnPosition, SetEntityData, SetHeldSlot, SetTime,
 };
 use mc_bamboo_world::{flat, light::LightChanges, poi::PoiStore, store::ChunkStore};
+use tracing::info;
 
 use crate::{
     chunk_encoding::{ChunkCache, encode_template},
@@ -1214,6 +1215,7 @@ impl Region {
             permission_level: _,
             is_op: _,
             peer_ip,
+            address,
             transferred: _,
             online_at_login: _,
             player_data: _,
@@ -1333,6 +1335,13 @@ impl Region {
                 Err(finder) => (temporary_position(self), Some(finder)),
             }
         };
+        // 官方 `PlayerList.placeNewPlayer` 的那一行。新世界的出生点还没定好时是临时位置。
+        // The line from vanilla `PlayerList.placeNewPlayer`; a provisional position while the
+        // landing in a new world is still being searched.
+        info!(
+            "{name}[{address}] logged in with entity id {} at ({:?}, {:?}, {:?})",
+            id.0, position.x, position.y, position.z
+        );
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;
         player.profile_properties = properties;

@@ -652,15 +652,41 @@ async fn a_connection_that_never_handshakes_is_dropped_silently() {
     client.assert_closed().await;
 }
 
+/// 官方把异常写进断开原因（`Connection.exceptionCaught`），玩家看得到为什么进不来。
+///
+/// Vanilla puts the exception into the disconnect reason (`Connection.exceptionCaught`), so the
+/// player sees why they cannot join.
 #[tokio::test]
-async fn invalid_name_closes_the_connection() {
+async fn invalid_names_are_refused_with_the_vanilla_reason() {
     let server = TestServer::start(small_world()).await;
-    let mut client = server.connect().await;
-
-    client.send(&handshake(LOGIN_INTENT)).await;
-    client.send(&hello("has space")).await;
-
-    client.assert_closed().await;
+    for (name, exception) in [
+        (
+            "has space",
+            "java.lang.IllegalStateException: Invalid characters in username",
+        ),
+        (
+            "竹子",
+            "java.lang.IllegalStateException: Invalid characters in username",
+        ),
+        (
+            "seventeen_chars_x",
+            "io.netty.handler.codec.DecoderException: Failed to decode packet 'serverbound/minecraft:hello'",
+        ),
+    ] {
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&hello(name)).await;
+        let (id, reason) = json_packet(&client.read_frame().await);
+        assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+        assert_eq!(
+            reason,
+            serde_json::json!({
+                "translate": "disconnect.genericReason",
+                "with": [format!("Internal Exception: {exception}")],
+            })
+        );
+        client.assert_closed().await;
+    }
     assert!(server.handle.online_players().is_empty());
 }
 

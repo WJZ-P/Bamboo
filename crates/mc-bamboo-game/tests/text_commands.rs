@@ -81,6 +81,7 @@ impl Harness {
             is_op: level > 0,
             transferred: false,
             peer_ip: "127.0.0.1".to_owned(),
+            address: "/127.0.0.1:50000".to_owned(),
             online_at_login: 0,
             player_data: None,
             player_advancements: None,

@@ -63,7 +63,7 @@ Windows 桌面版的服务器目录为 `Bamboo.exe` 所在目录，设置页顶�
 | `bug-report-link` | URI | 空 | 配置阶段发送暂停菜单里的问题报告链接 |
 | `hide-online-players` | bool | `false` | 隐藏服务器列表悬停样本；仍显示在线人数。公开样本最多 12 人，关闭列名的玩家显示为匿名 |
 | `accepts-transfers` | bool | `false` | 接受转移握手时仍经过正常登录验证，进入游戏时跳过 `server_data` |
-| `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden` |
+| `log-ips` | bool | `true` | 关闭时连接日志把对端地址显示为 `IP hidden`（见「日志和崩溃报告」里的「谁没进来」） |
 | `max-tick-time` | 长整数 | `60000` | 主控超过下一刻的计划时间达此毫秒数后写崩溃报告并以状态 1 结束进程。非正值关闭；主控仍在推进时，单个岛的卡死由岛检测单独处理 |
 | `rate-limit` | 整数 | `0` | 每条连接在第一刻及之后每 20 刻统计入站包；平滑速率严格大于上限时断开，非正值关闭 |
 | `enable-query` / `query.port` | bool / 整数 | `false` / `25565` | 提供 GameSpy4 UDP 查询。完整状态缓存 5 秒，玩家段按进服顺序列出玩家，和官方一样独立于 `hide-online-players` |
@@ -511,6 +511,23 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 保持清爽，文件里多出岛的拆分 / 合并、每批区块交付和收回、提交给 IO 线程的读写批次、存档
 栅栏落盘。`trace` 再多出每个岛每刻每个阶段、每次派出和交回、每个区块的交付 / Director
 回执 / 读写完成，量很大，只在短时间排查时用。
+
+**谁没进来、谁掉了线、为什么**，每次一行 INFO，写法照官方；原因是玩家看到的那句话的英文：
+
+```text
+Disconnecting /203.0.113.7:51234: Incompatible client! Please use 26.3 (client protocol 775, server 26.3 protocol 777)
+Disconnecting Alex (/203.0.113.7:51234): You are not white-listed on this server!
+Alex (/203.0.113.7:51234) lost connection: Disconnected
+Steve[/203.0.113.8:50112] logged in with entity id 12 at (8.5, 65.0, 8.5)
+Steve joined the game
+Steve lost connection: Timed out
+Steve left the game
+```
+
+服务器列表的 ping 和连上就走的端口探测不记。公网端口天天有扫描器来敲门，所以进游戏之前的这些行
+有限额：每个来源（IPv6 按 /64）五分钟 20 行，全部来源加起来五分钟 100 行，用完的那一行会注明后面
+不记了；要看全部就把日志级别开到 `debug`。经代理或内网穿透进来的连接都算同一个来源，直到代理转发
+告诉了玩家的地址。进了游戏之后的行不限。`log-ips=false` 时地址写成 `IP hidden`。
 
 什么时候把排队的日志刷到磁盘：命令行版 `main` 返回时、桌面 APP 的退出事件里、第二次
 Ctrl+C（或第二次停止）强制退出之前、panic 钩子里。每次最多等 3 秒，磁盘卡死不会把退出也

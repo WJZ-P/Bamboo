@@ -53,6 +53,7 @@ pub(crate) fn append_frames<P: ClientboundPacket>(out: &mut Vec<u8>, packet: &P)
 /// with its reason, then close. Used when the master declares a stuck island
 /// dead (island plan 5.6.2); those players' links are inside the dead island.
 pub(crate) fn kick_through(sink: &mut dyn PlayerSink, reason: &Component) {
+    sink.kicked(reason);
     let frames = encode_frames(&Disconnect { reason });
     if !frames.is_empty() {
         let _ = sink.send(Outgoing::from_raw(frames));
@@ -141,6 +142,7 @@ impl Link {
                 *body = reader.rest().into();
             }
         }
+        self.sink.kicked(reason);
         let _ = self.flush();
         if self.open {
             self.close();

@@ -6,9 +6,12 @@ use std::sync::{
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
-use mc_bamboo_protocol::packet::{
-    play::{ClientInformation, PlayRequest, PlayerCommandKind},
-    profile::ProfileProperty,
+use mc_bamboo_protocol::{
+    packet::{
+        play::{ClientInformation, PlayRequest, PlayerCommandKind},
+        profile::ProfileProperty,
+    },
+    text::Component,
 };
 use uuid::Uuid;
 
@@ -28,6 +31,16 @@ pub trait PlayerSink: Send {
 
     /// 已经交出的帧都写完之后关闭连接。
     fn close(&mut self);
+
+    /// 踢人时调一次，把给玩家看的原因也告诉连接层，它要写进日志。排在断开包前面：客户端收到
+    /// 包就会关连接，那时连接层已经要用这个原因了。
+    ///
+    /// Called once on a kick, telling the connection layer the reason the player sees so it can
+    /// log it. It comes before the disconnect packet: the client closes on receiving that, and
+    /// the connection layer needs the reason by then.
+    fn kicked(&mut self, reason: &Component) {
+        let _ = reason;
+    }
 
     /// 指向同一条连接的第二个出口。世界平时只经玩家所在的岛写他的出口；岛的 tick 线程
     /// 卡死、岛被判死时（`docs/island-implementation-plan.md` 5.6），主控够不着那个出口，
@@ -114,6 +127,10 @@ pub struct JoinRequest {
     pub is_op: bool,
     /// 连接层的对端 IP 文本（不含端口），供世界线程复查 IP 封禁。
     pub peer_ip: String,
+    /// 进服日志里写的地址，`log-ips` 关着时是 `IP hidden`。
+    ///
+    /// The address for the join log line, `IP hidden` with `log-ips` off.
+    pub address: String,
     /// 连接层判断满员时那一刻的在线人数，供世界线程按权威名单复查。
     pub online_at_login: usize,
     /// 连接层从 `players/data/<uuid>.dat` 读到的原始 gzip 字节。

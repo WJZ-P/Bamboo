@@ -10,12 +10,14 @@ use std::sync::Arc;
 
 use mc_bamboo_auth::{AuthError, Profile, ServerKeyPair, random_challenge, server_id_hash};
 use mc_bamboo_protocol::{
+    codec::DecodeError,
     frame::append_frame,
     packet::login::{
         LoginCompression, LoginFinished, LoginHello, LoginRequest, MAX_PLAYER_NAME_CHARS,
     },
 };
 use md5::{Digest, Md5};
+use serde_json::json;
 use tracing::{error, info, warn};
 use uuid::{Builder, Uuid};
 
@@ -30,6 +32,13 @@ const UNVERIFIED_USERNAME: &str = "multiplayer.disconnect.unverified_username";
 const AUTHSERVERS_DOWN: &str = "multiplayer.disconnect.authservers_down";
 /// 官方 `ServerLoginPacketListenerImpl.tick` 在 600 刻（30 秒）时说的那句话。
 pub(super) const SLOW_LOGIN: &str = "multiplayer.disconnect.slow_login";
+
+/// 官方 `handleHello` 里 `Validate.validState` 的异常。 / Vanilla `handleHello`'s exception.
+const INVALID_CHARACTERS: &str = "java.lang.IllegalStateException: Invalid characters in username";
+/// 名字超过 16 个字符，官方 `IdDispatchCodec.decode` 包上的异常。
+///
+/// A name over 16 characters: the exception vanilla `IdDispatchCodec.decode` wraps it in.
+const NAME_NOT_DECODED: &str = "io.netty.handler.codec.DecoderException: Failed to decode packet 'serverbound/minecraft:hello'";
 
 pub(super) fn unexpected(request: LoginRequest<'_>) -> ConnectionError {
     match request {
@@ -50,12 +59,26 @@ pub(super) async fn admit(
     let Some(payload) = connection.next_frame().await? else {
         return Ok(None);
     };
-    let request = LoginRequest::decode(&payload)?;
+    // 名字不合规时官方抛异常，`Connection.exceptionCaught` 把异常写进断开原因：太长的在解码时、
+    // 有非法字符的在 `handleHello` 里。离线模式的玩家可以随便取名，不说一声他不知道为什么进不来。
+    // Vanilla throws for a bad name and `Connection.exceptionCaught` puts the exception into the
+    // disconnect reason: a long name while decoding, invalid characters in `handleHello`.
+    // Offline players pick any name and would not know why they cannot join.
+    let request = match LoginRequest::decode(&payload) {
+        Ok(request) => request,
+        Err(error @ DecodeError::StringTooLong { .. }) => {
+            refuse_name(connection, NAME_NOT_DECODED, &format!(" ({error})")).await?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    };
     let LoginRequest::Hello { name, .. } = request else {
         return Err(unexpected(request));
     };
+    connection.visitor.named(name);
     if !is_valid_player_name(name) {
-        return Err(ConnectionError::InvalidPlayerName);
+        refuse_name(connection, INVALID_CHARACTERS, "").await?;
+        return Ok(None);
     }
     // 后面还要再读包，名字不能继续借着这一帧。
     let name = name.to_owned();
@@ -85,6 +108,7 @@ pub(super) async fn admit(
                 return Ok(None);
             };
             connection.adopt_forwarded_address(profile.address);
+            connection.visitor.named(&profile.name);
             // 和官方一样，代理给的名字直接采用，不再按本地玩家名规则检查。
             Profile {
                 uuid: profile.uuid,
@@ -136,6 +160,21 @@ pub(super) async fn admit(
             Ok(None)
         }
     }
+}
+
+/// 名字不合规：把官方的异常文字发给玩家。
+///
+/// A bad name: send the player vanilla's exception text.
+async fn refuse_name(
+    connection: &mut Connection,
+    exception: &str,
+    detail: &str,
+) -> Result<(), ConnectionError> {
+    let reason = json!({
+        "translate": "disconnect.genericReason",
+        "with": [format!("Internal Exception: {exception}")],
+    });
+    connection.send_login_disconnect(&reason, detail).await
 }
 
 /// 官方 `handleKey` 加上它起的那条验证线程：加密连接，然后问 session server。

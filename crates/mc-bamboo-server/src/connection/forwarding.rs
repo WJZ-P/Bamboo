@@ -18,6 +18,7 @@ use mc_bamboo_protocol::{
     },
 };
 use serde::Deserialize;
+use serde_json::json;
 use sha2::Sha256;
 use uuid::Uuid;
 
@@ -122,7 +123,12 @@ pub(super) async fn authenticate(
     match parse_modern(&data, &shared.config.forwarding_secret) {
         Ok(profile) => Ok(Some(profile)),
         Err(ModernError::MissingSignature | ModernError::BadSignature) => {
-            connection.refuse_login(BAD_SIGNATURE).await?;
+            connection
+                .send_login_disconnect(
+                    &json!({ "text": BAD_SIGNATURE }),
+                    " (forwarding_secret in bamboo.toml does not match the proxy's secret)",
+                )
+                .await?;
             Ok(None)
         }
         Err(error) => Err(ConnectionError::InvalidForwarding(error.to_string())),

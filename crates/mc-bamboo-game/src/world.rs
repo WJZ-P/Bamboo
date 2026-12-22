@@ -4349,6 +4349,9 @@ impl World {
             region.send_own_entity_data(id);
 
             if let Some(frames) = global.joined_message(id) {
+                if let Some(name) = global.roster_name(id) {
+                    info!("{name} joined the game");
+                }
                 // 官方 `PlayerList.broadcastSystemMessage` 逐玩家看可见性；进服消息跳过本人。
                 //
                 // Official `PlayerList.broadcastSystemMessage` checks visibility per player;

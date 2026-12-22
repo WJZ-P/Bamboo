@@ -43,7 +43,7 @@ use tokio::{
     sync::{Semaphore, broadcast, watch},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -377,6 +377,7 @@ pub(crate) struct Shared {
     pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
+    pub(crate) report_limit: Arc<connection::ReportLimit>,
     pub(crate) config: ServerConfig,
     pub(crate) responses: PreEncodedResponses,
     /// 世界线程发布出来的管理名单快照，登录准入只读这一份。
@@ -852,6 +853,7 @@ impl Server {
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,
+            report_limit: Arc::default(),
             config,
             responses,
             admin: RwLock::new(Arc::new(snapshot.clone())),
@@ -1246,8 +1248,7 @@ impl Server {
             };
 
             let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
-                let peer = connection::loggable_address(peer, shared.config.log_ips);
-                debug!(%peer, "too many connections, dropping this one");
+                connection::turned_away(peer, &shared);
                 continue;
             };
             let shared = Arc::clone(&shared);

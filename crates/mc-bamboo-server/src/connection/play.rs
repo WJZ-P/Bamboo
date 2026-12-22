@@ -32,9 +32,10 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 use tokio_util::sync::CancellationToken;
+use tracing::info;
 
 use super::{
-    Connection, ConnectionError, finish,
+    Connection, ConnectionError, DISCONNECTED, finish,
     outbound::{self, MAX_QUEUED_BYTES, Outbound, OutboundQueue},
     read_frame,
 };
@@ -69,10 +70,11 @@ pub(super) async fn serve(
         encryption,
         // 进了 Play 就没有进服时限了，阶段这时用不到。
         phase: _,
-        peer_ip: _,
+        peer_ip,
+        visitor,
+        report_limit: _,
     } = connection;
     let player = PlayerId(session.entity_id);
-    let peer_ip = connection.peer_ip.clone();
     // 这名玩家自己的入站队列：请求和离开走它，收端随 `Join` 交给世界线程。
     // This player's own inbound queue: requests and the leave go through it,
     // and the receiver travels to the world thread with `Join`.
@@ -96,6 +98,7 @@ pub(super) async fn serve(
         max_frame_len,
         compression,
         peer_ip,
+        address: visitor.address().to_string(),
         uuid: session.uuid,
     };
     let (outcome, flushed) = exchange(
@@ -109,6 +112,13 @@ pub(super) async fn serve(
     )
     .await;
 
+    // 官方 `ServerGamePacketListenerImpl.onDisconnect`，在玩家离开世界之前。
+    // Vanilla `ServerGamePacketListenerImpl.onDisconnect`, before the player leaves the world.
+    let reason = match &outcome {
+        Ok(()) => DISCONNECTED.to_owned(),
+        Err(error) => error.log_reason(),
+    };
+    info!("{} lost connection: {reason}", session.name);
     // 不用等下面的 linger，其他玩家可以马上看到这名玩家离开。
     drop(leave);
     if flushed {
@@ -178,7 +188,7 @@ async fn exchange(
         // 世界线程关闭了队列：它踢了这名玩家，原因已经写出去了。
         written = &mut writer => {
             let flushed = written.is_ok();
-            return (written, flushed);
+            return (outbound.kick_reason().map_or(written, Err), flushed);
         }
         () = crate::rate::Counter::exceeded(rate.as_ref()) => Err(ConnectionError::TooManyRequests),
         () = session.kicked() => Err(ConnectionError::DuplicateLogin),
@@ -201,7 +211,10 @@ async fn exchange(
         // 客户端自己走了，或者连接已经坏了。
         None => outcome.is_ok(),
     };
-    (outcome, flushed)
+    // 被踢的客户端收到原因就关连接，可能比写出端结束得早，原因仍是被踢。
+    // A kicked client closes on receiving the reason, possibly before the writer ends; it was
+    // still a kick.
+    (outbound.kick_reason().map_or(outcome, Err), flushed)
 }
 
 fn raw_frames(segment: &Segment) -> &[u8] {
@@ -360,6 +373,8 @@ struct RequestReader<'a> {
     compression: Option<i32>,
     /// 对端 IP 文本，交给世界线程复查 IP 封禁。
     peer_ip: String,
+    /// 日志里的地址。 / The address for the log.
+    address: String,
     uuid: uuid::Uuid,
 }
 
@@ -399,6 +414,7 @@ impl RequestReader<'_> {
             is_op: op.is_some(),
             transferred: session.transferred,
             peer_ip: self.peer_ip.clone(),
+            address: self.address.clone(),
             online_at_login: session.online_at_login,
             // 连接层做这一次文件 IO：读回玩家存档，世界线程再解析。
             // The connection task does this file IO; the world thread parses it.

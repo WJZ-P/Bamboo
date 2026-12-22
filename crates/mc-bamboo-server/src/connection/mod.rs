@@ -8,6 +8,7 @@ mod forwarding;
 mod login;
 mod outbound;
 mod play;
+mod report;
 mod status;
 
 fn custom_click_action(action: mc_bamboo_protocol::packet::dialog::CustomClickAction) {
@@ -50,6 +51,8 @@ use crate::{config::ForwardingMode, players::PlayerSession, server::Shared};
 
 #[cfg(test)]
 pub(crate) use outbound::MAX_QUEUED_BYTES;
+use report::Visitor;
+pub(crate) use report::{ReportLimit, turned_away};
 
 /// 登录之前的帧都很小：最大的合法握手包只有 780 字节。
 /// 把上限压到远低于协议允许的 2 MiB，未认证的连接就占不了多少内存。
@@ -67,12 +70,20 @@ const GOODBYE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 连接走到哪个阶段了。时限到点时用它决定要不要告别，以及说什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// 握手、Status，或者刚进 Login 还没读到 hello。
+    /// 等握手包。 / Waiting for the handshake.
     Handshake,
+    /// Status 状态：服务器列表在问，出什么错都不值得记。
+    ///
+    /// Status: a server list is asking, and nothing that goes wrong is worth logging.
+    Status,
     /// Login 状态，对应官方的 `ServerLoginPacketListenerImpl`。
     Login,
     /// Configuration 状态。官方在这个阶段没有登录时限。
     Configuration,
+    /// 断开原因已经发出并记了日志，等客户端关连接。
+    ///
+    /// The disconnect reason is sent and logged; waiting for the client to close.
+    Refused,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,8 +106,6 @@ enum ConnectionError {
     ClosedBeforeJoining,
     #[error("client requested the status twice")]
     RepeatedStatusRequest,
-    #[error("invalid player name")]
-    InvalidPlayerName,
     #[error("packet is not allowed at this point")]
     UnexpectedPacket,
     #[error("unsolicited query response")]
@@ -119,6 +128,11 @@ enum ConnectionError {
     ServerStopped,
     #[error("client declined the required resource pack")]
     ResourcePackDeclined,
+    /// 世界线程踢了这名玩家，带着给他看的原因。
+    ///
+    /// The world thread kicked this player for the reason it showed them.
+    #[error("{0}")]
+    Kicked(String),
 }
 
 /// 官方拒绝必需资源包时的断开原因。
@@ -148,7 +162,26 @@ impl ConnectionError {
         };
         Some(Component::translate(key, []))
     }
+
+    /// 日志里的断开原因：玩家看得到原因的用同一句英文，客户端自己断开的照官方写
+    /// `Disconnected`。
+    ///
+    /// The reason for the log: the English form of what the player sees, or vanilla's
+    /// `Disconnected` when the client went away by itself.
+    fn log_reason(&self) -> String {
+        if let Some(reason) = self.disconnect_reason() {
+            return report::english(reason.into_tag());
+        }
+        match self {
+            Self::ClosedBeforeJoining | Self::TruncatedFrame => DISCONNECTED.to_owned(),
+            Self::Io(error) => format!("{DISCONNECTED} ({error})"),
+            error => error.to_string(),
+        }
+    }
 }
+
+/// `multiplayer.disconnect.generic` 的英文。 / The English of `multiplayer.disconnect.generic`.
+const DISCONNECTED: &str = "Disconnected";
 
 /// 等待已知包回应、行为准则或资源包时，心跳接管进服时限。
 /// Heartbeats replace the pre-play deadline during long configuration waits.
@@ -233,19 +266,6 @@ struct Joined {
     client: ClientInformation,
 }
 
-/// 连接日志中的地址。握手原文可能带有代理转发的玩家 IP。
-///
-/// The peer address for connection logs. Raw handshakes may contain a forwarded player IP.
-pub(crate) fn loggable_address(peer: SocketAddr, log_ips: bool) -> impl std::fmt::Display {
-    std::fmt::from_fn(move |f| {
-        if log_ips {
-            write!(f, "{peer}")
-        } else {
-            f.write_str("IP hidden")
-        }
-    })
-}
-
 /// 运行一条连接直到结束。
 ///
 /// 进入游戏之前的时限覆盖整个过程，而不是每次读取，
@@ -259,12 +279,17 @@ pub(crate) async fn handle(
     slot: OwnedSemaphorePermit,
     cancel: CancellationToken,
 ) {
-    let peer = loggable_address(peer, shared.config.log_ips);
+    let visitor = Visitor::new(peer, shared.config.log_ips);
     if let Err(error) = stream.set_nodelay(true) {
-        debug!(%peer, %error, "failed to disable Nagle's algorithm");
+        debug!(peer = %visitor, %error, "failed to disable Nagle's algorithm");
     }
 
-    let mut connection = Connection::new(stream, pre_login_frame_len(shared.config.forwarding));
+    let mut connection = Connection::new(
+        stream,
+        pre_login_frame_len(shared.config.forwarding),
+        visitor,
+        Arc::clone(&shared.report_limit),
+    );
     connection.rate = shared
         .rate_registrations
         .as_ref()
@@ -275,7 +300,7 @@ pub(crate) async fn handle(
         let pre_play = clock.limit(pre_play(&mut connection, &shared, &clock));
         tokio::select! {
             () = cancel.cancelled() => {
-                debug!(%peer, "connection closed by shutdown");
+                debug!(peer = %connection.visitor, "connection closed by shutdown");
                 return;
             }
             () = crate::rate::Counter::exceeded(rate.as_ref()) => Ok(Err(ConnectionError::TooManyRequests)),
@@ -284,42 +309,33 @@ pub(crate) async fn handle(
     };
     let joined = match outcome {
         Ok(Ok(joined)) => joined,
-        Ok(Err(ConnectionError::UnexpectedQuery)) => {
-            match connection.phase {
-                Phase::Login => {
-                    let _ = timeout(
-                        GOODBYE_TIMEOUT,
-                        connection.refuse_login_translated(UNEXPECTED_QUERY),
-                    )
-                    .await;
-                }
-                Phase::Configuration => {
-                    let _ = timeout(
-                        GOODBYE_TIMEOUT,
-                        configuration::disconnect(&mut connection, UNEXPECTED_QUERY),
-                    )
-                    .await;
-                }
-                Phase::Handshake => {}
-            }
-            return;
-        }
-        Ok(Err(ConnectionError::TooManyRequests)) => {
-            if connection.phase == Phase::Configuration {
-                let _ = timeout(
-                    GOODBYE_TIMEOUT,
-                    configuration::disconnect(&mut connection, "disconnect.exceeded_packet_rate"),
-                )
-                .await;
-            }
-            return;
-        }
         Ok(Err(error)) => {
-            debug!(%peer, %error, "dropping connection");
+            let reason = match error {
+                ConnectionError::UnexpectedQuery => UNEXPECTED_QUERY,
+                ConnectionError::TooManyRequests => "disconnect.exceeded_packet_rate",
+                _ => "",
+            };
+            match connection.phase {
+                Phase::Login if matches!(error, ConnectionError::UnexpectedQuery) => {
+                    let goodbye = connection.refuse_login_translated(reason);
+                    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
+                }
+                Phase::Configuration if !reason.is_empty() => {
+                    connection.log_loss(&error.log_reason());
+                    let goodbye = configuration::disconnect(&mut connection, reason);
+                    let _ = timeout(GOODBYE_TIMEOUT, goodbye).await;
+                }
+                _ => connection.log_loss(&error.log_reason()),
+            }
             return;
         }
-        Err(_) => {
-            debug!(%peer, "connection timed out");
+        Err(TimedOut) => {
+            if connection.phase != Phase::Login {
+                connection.log_loss(&format!(
+                    "did not finish joining within {} seconds (pre_play_timeout_seconds in bamboo.toml)",
+                    shared.config.pre_play_timeout.as_secs()
+                ));
+            }
             say_goodbye_to_a_slow_login(&mut connection).await;
             return;
         }
@@ -327,14 +343,17 @@ pub(crate) async fn handle(
 
     // 名额只限制进入游戏之前的连接，玩家数量由玩家表限制。
     drop(slot);
-    let Some(Joined { session, client }) = joined else {
-        debug!(%peer, "connection finished");
+    let Some(Joined {
+        mut session,
+        client,
+    }) = joined
+    else {
+        connection.log_loss(DISCONNECTED);
         return;
     };
 
-    if let Err(error) = play::serve(connection, &session, client, &shared, cancel).await {
-        debug!(%peer, %error, "player connection ended");
-    }
+    session.entered = true;
+    let _ = play::serve(connection, &session, client, &shared, cancel).await;
 }
 
 /// 时限到点时告别。只有 Login 阶段有话要说，和官方 `ServerLoginPacketListenerImpl.tick` 一样。
@@ -357,6 +376,10 @@ async fn pre_play(
     let Some(payload) = connection.next_frame().await? else {
         return Ok(None);
     };
+    // 官方的 600 刻从建立 Login 监听器开始算，就是这里：握手包一到就分得出去向。
+    // Vanilla counts its 600 ticks from the login listener, which is here: the first packet
+    // already says where the connection goes.
+    connection.phase = Phase::Login;
     // Spigot 为了让 legacy 转发把皮肤塞进地址，把握手的地址上限提高到了 32767。
     let max_address_chars = match shared.config.forwarding {
         ForwardingMode::Legacy => MAX_LEGACY_SERVER_ADDRESS_CHARS,
@@ -371,10 +394,12 @@ async fn pre_play(
         // Official `ServerHandshakePacketListenerImpl`: with `enable-status` off the
         // connection is closed; the status protocol has no disconnect packet.
         Intent::Status if !shared.current(|c| c.enable_status) => {
+            connection.phase = Phase::Status;
             connection.finish().await?;
             Ok(None)
         }
         Intent::Status => {
+            connection.phase = Phase::Status;
             status::serve(connection, shared).await?;
             connection.finish().await?;
             Ok(None)
@@ -392,14 +417,14 @@ async fn pre_play(
                 "multiplayer.disconnect.incompatible"
             };
             let reason = json!({ "translate": key, "with": [GAME_VERSION] });
-            connection
-                .send_login_disconnect(&reason.to_string())
-                .await?;
+            let versions = format!(
+                " (client protocol {}, server {GAME_VERSION} protocol {PROTOCOL_VERSION})",
+                handshake.protocol_version
+            );
+            connection.send_login_disconnect(&reason, &versions).await?;
             Ok(None)
         }
         Intent::Login | Intent::Transfer => {
-            // 官方的 600 刻从建立 Login 监听器开始算，就是这里。
-            connection.phase = Phase::Login;
             let identity =
                 match forwarding::identity(shared.config.forwarding, handshake.server_address) {
                     Ok(identity) => identity,
@@ -510,6 +535,9 @@ struct Connection {
     max_frame_len: usize,
     /// 对端 IP 文本（不含端口），进 Play 时交给世界线程。
     peer_ip: String,
+    /// 日志里怎么称呼这条连接。 / What the log calls this connection.
+    visitor: Visitor,
+    report_limit: Arc<ReportLimit>,
     /// 压缩启用后是服务端声明的阈值，两个方向都换成压缩帧。
     compression: Option<i32>,
     /// 正版验证交换出密钥之后两个方向的 AES 流。
@@ -519,7 +547,12 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(stream: TcpStream, max_frame_len: usize) -> Self {
+    fn new(
+        stream: TcpStream,
+        max_frame_len: usize,
+        visitor: Visitor,
+        report_limit: Arc<ReportLimit>,
+    ) -> Self {
         let peer_ip = stream
             .peer_addr()
             .map(|peer| peer.ip().to_string())
@@ -530,6 +563,8 @@ impl Connection {
             configuration_tags: None,
             max_frame_len,
             peer_ip,
+            visitor,
+            report_limit,
             compression: None,
             encryption: None,
             phase: Phase::Handshake,
@@ -547,6 +582,26 @@ impl Connection {
     /// replace the connection's remote address with the forwarded one at this point too.
     fn adopt_forwarded_address(&mut self, address: IpAddr) {
         self.peer_ip = address.to_string();
+        self.visitor.forwarded_from(address);
+    }
+
+    /// 进游戏之前断开了，记一行。服务器列表的 ping、没说话就走的端口探测和已经记过原因的拒绝
+    /// 不记；旧式 ping（1.6 以前的客户端和一些列表网站）是单独一个 `0xFE` 开头。
+    ///
+    /// Log a connection lost before play. Server list pings, port probes that leave without a
+    /// word and refusals whose reason is already logged stay out; the legacy ping (clients
+    /// before 1.6 and some list sites) starts with a lone `0xFE`.
+    fn log_loss(&self, reason: &str) {
+        let quiet = match self.phase {
+            Phase::Status | Phase::Refused => true,
+            Phase::Handshake => self.read_buffer.first().is_none_or(|byte| *byte == 0xFE),
+            Phase::Login | Phase::Configuration => false,
+        };
+        if quiet {
+            debug!(peer = %self.visitor, reason, "connection finished");
+        } else {
+            self.visitor.lost(&self.report_limit, reason);
+        }
     }
 
     /// 客户端的地址，拿不到时返回 `None`。开了 `prevent-proxy-connections` 要把它告诉 Mojang。
@@ -614,13 +669,13 @@ impl Connection {
 
     /// 发送登录阶段的断开消息并关闭连接。
     async fn refuse_login(&mut self, reason: &str) -> Result<(), ConnectionError> {
-        self.send_login_disconnect(&json!({ "text": reason }).to_string())
+        self.send_login_disconnect(&json!({ "text": reason }), "")
             .await
     }
 
     /// 用客户端语言文件里的翻译键拒绝登录。Login 阶段的断开原因还是 JSON，不是 NBT。
     async fn refuse_login_translated(&mut self, key: &str) -> Result<(), ConnectionError> {
-        self.send_login_disconnect(&json!({ "translate": key }).to_string())
+        self.send_login_disconnect(&json!({ "translate": key }), "")
             .await
     }
 
@@ -642,12 +697,27 @@ impl Connection {
         if let Some((key, expires)) = &text.expiration {
             reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
         }
-        self.send_login_disconnect(&reason.to_string()).await
+        self.send_login_disconnect(&reason, "").await
     }
 
-    async fn send_login_disconnect(&mut self, reason_json: &str) -> Result<(), ConnectionError> {
+    /// 发出断开原因、记日志、等客户端关闭。`detail` 只进日志，玩家看不到。
+    ///
+    /// Send the reason, log it and wait for the client to close. `detail` is for the log only.
+    async fn send_login_disconnect(
+        &mut self,
+        reason: &serde_json::Value,
+        detail: &str,
+    ) -> Result<(), ConnectionError> {
+        self.phase = Phase::Refused;
+        let text = report::english(mc_bamboo_loot::json_to_tag(reason));
+        self.visitor.refused(&self.report_limit, &text, detail);
         let mut frame = Vec::new();
-        append_frame(&mut frame, &LoginDisconnect { reason_json })?;
+        append_frame(
+            &mut frame,
+            &LoginDisconnect {
+                reason_json: &reason.to_string(),
+            },
+        )?;
         self.write(&frame).await?;
         self.finish().await?;
         Ok(())
@@ -655,19 +725,5 @@ impl Connection {
 
     async fn finish(&mut self) -> io::Result<()> {
         finish(&mut self.stream).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loggable_address_respects_log_ips() {
-        for address in ["192.0.2.1:34251", "[2001:db8::1]:34251"] {
-            let peer = address.parse().unwrap();
-            assert_eq!(loggable_address(peer, true).to_string(), address);
-            assert_eq!(loggable_address(peer, false).to_string(), "IP hidden");
-        }
     }
 }
