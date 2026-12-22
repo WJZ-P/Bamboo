@@ -418,13 +418,10 @@ pub struct TrackedEntity {
     ///
     /// The passenger list last sent, vanilla `ServerEntity.lastPassengers`.
     last_passengers: Vec<i32>,
-    /// 上次判定配对时实体的位置（x、z 的位）和区块；`None` 是还没判定过。和这一刻相同、
-    /// 玩家也没变时，配对的结果不会变，不用再判。
+    /// 上次判定配对时的样子；`None` 是还没判定过。
     ///
-    /// Where the entity was (x, z bits and chunk) when pairing was last judged;
-    /// `None` before the first time. When it is unchanged and so are the
-    /// players, the pairing cannot change and is not judged again.
-    paired_at: Option<(u64, u64, ChunkPos, i32)>,
+    /// How things stood when pairing was last judged; `None` before the first time.
+    paired: Option<Paired>,
     /// 看得见这个实体的玩家。它们的客户端里有这个实体。
     seen_by: BTreeSet<PlayerId>,
     /// 装饰实体上一次算元数据时的那份数据。指针没变就是数据没变（实体表拆合只复制引用，
@@ -439,6 +436,47 @@ pub struct TrackedEntity {
     ///
     /// The [`Snapshot::outside_sync`] seen last tick.
     last_outside: mc_bamboo_blocks::entity::OutsideSync,
+}
+
+/// 判定配对时实体的样子，和它离「谁的结果会翻转」还有多远。
+///
+/// 实体常常只是在人群里走动，离所有人的可见边界都很远。记下上次和全部玩家判定时最近的那条
+/// 边界有多远，在走完这段余量之前，它动了也不用重新和每个人判定。
+///
+/// How the entity stood when pairing was judged, and how far it is from flipping anybody's
+/// result. An entity mostly wanders inside a crowd, far from everyone's visible edge; knowing
+/// how far the nearest edge was at the last judgement against everybody, it need not be judged
+/// against each player again until it has used that distance up.
+#[derive(Debug, Clone, Copy)]
+struct Paired {
+    /// 上一刻的水平位置（x、z 的位）。 / Last tick's horizontal position, as bits.
+    at: (u64, u64),
+    chunk: ChunkPos,
+    range: i32,
+    /// 上次和全部玩家判定时的水平位置。
+    /// The horizontal position at the last judgement against everybody.
+    anchor: (f64, f64),
+    /// 从那时到现在，每名收到了这个区块的玩家当时离自己的可见边界至少这么远（格）。
+    /// Everyone who has this chunk was at least this far (blocks) from their visible edge when
+    /// they were judged.
+    clear: f64,
+}
+
+impl Paired {
+    fn drift(&self, position: Vec3) -> f64 {
+        let (dx, dz) = (position.x - self.anchor.0, position.z - self.anchor.1);
+        (dx * dx + dz * dz).sqrt()
+    }
+
+    /// 只有「硬变」的玩家可能翻转：小挪的玩家判定时和现在都离锚点不到 [`VIEWER_SKIN`]，
+    /// 两头加起来也用不完余量。
+    ///
+    /// Only hard-changed players can flip: a soft mover was within [`VIEWER_SKIN`] of the
+    /// anchor both when judged and now, and the two together with the entity's own drift do
+    /// not use up the clearance.
+    fn holds(&self, position: Vec3) -> bool {
+        self.drift(position) + 2.0 * VIEWER_SKIN + BAND_MARGIN <= self.clear
+    }
 }
 
 impl TrackedEntity {
@@ -497,7 +535,7 @@ impl TrackedEntity {
             was_on_ground: snapshot.on_ground,
             was_riding: false,
             last_passengers: Vec::new(),
-            paired_at: None,
+            paired: None,
             seen_by: BTreeSet::new(),
             last_decor,
             last_outside: snapshot.outside_sync,
@@ -4514,12 +4552,17 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
     // borrow the table's public data; pairing looks up `chunk_observers`.
     prepare_sync(port, region);
     let changed = changed_viewers(region);
+    let hard: Vec<PlayerId> = changed
+        .iter()
+        .filter(|change| change.soft.is_none())
+        .map(|change| change.id)
+        .collect();
     let mut judged = Vec::new();
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
     // A framed-map broadcast needs the whole `Region`: stop, hand it to the
     // port, then resume from the next entity.
-    while let Some((uid, effect)) = sync_entities(region, after, &changed, &mut judged) {
+    while let Some((uid, effect)) = sync_entities(region, after, (&changed, &hard), &mut judged) {
         port.submit(
             region,
             crate::global_port::GlobalEffect::FramedMapTick(effect),
@@ -4546,7 +4589,7 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
 fn sync_entities(
     region: &mut Region,
     after: Option<i32>,
-    changed: &[ViewerChange],
+    (changed, hard): (&[ViewerChange], &[PlayerId]),
     judged: &mut Vec<PlayerId>,
 ) -> Option<(i32, crate::map::FramedMapTickEffect)> {
     let view_distance = region.view_distance;
@@ -4577,41 +4620,45 @@ fn sync_entities(
         {
             continue;
         }
-        // 实体没动、玩家也都没变：配对结果和上次判定时相同，只和变了的玩家重判。
-        // Entity unmoved and players unchanged: the pairing equals the last
-        // judgement, so only the changed players are judged again.
         let range = region
             .global
             .properties
             .scaled_tracking_range(passenger_tracking_range(&snapshot, entities));
-        let at = (
-            public.position.x.to_bits(),
-            public.position.z.to_bits(),
-            snapshot.chunk,
-            range,
-        );
-        let moved = tracked.paired_at != Some(at);
-        tracked.paired_at = Some(at);
-        // 实体没动时只有「硬变」的玩家和锚点落在可见边界附近的「小挪」玩家可能翻转
-        // （[`ViewerChange::may_flip`]），其余玩家和它的结果都和上次判定时相同。
-        // With the entity unmoved only hard-changed players and softly moved
-        // ones whose anchor lies near the visible edge can flip
-        // ([`ViewerChange::may_flip`]); everybody else's result equals the
-        // last judgement.
+        // 能只和变了的玩家重判就不和全部玩家判：离所有人的可见边界都还远时，只有「硬变」的
+        // 玩家可能翻转（[`Paired::holds`]）；实体没动时再加上锚点落在可见边界附近的「小挪」
+        // 玩家（[`ViewerChange::may_flip`]）。其余玩家的结果都和上次判定时相同。
+        // Judge only the changed players when possible: far from everybody's visible edge only
+        // hard-changed ones can flip ([`Paired::holds`]); with the entity unmoved, softly moved
+        // ones whose anchor lies near the edge can too ([`ViewerChange::may_flip`]). Everybody
+        // else's result equals the last judgement.
+        let position = snapshot.position;
+        let at = (position.x.to_bits(), position.z.to_bits());
+        let before = tracked
+            .paired
+            .filter(|paired| paired.chunk == snapshot.chunk && paired.range == range);
         judged.clear();
-        if !moved {
-            judged.extend(
-                changed
-                    .iter()
-                    .filter(|change| change.may_flip(snapshot.position, range))
-                    .map(|change| change.id),
-            );
-        }
-        if moved || !judged.is_empty() {
+        let partial = match &before {
+            Some(paired) if paired.holds(position) => {
+                judged.extend_from_slice(hard);
+                true
+            }
+            Some(paired) if paired.at == at => {
+                judged.extend(
+                    changed
+                        .iter()
+                        .filter(|change| change.may_flip(position, range))
+                        .map(|change| change.id),
+                );
+                true
+            }
+            _ => false,
+        };
+        let mut paired = before;
+        if !partial || !judged.is_empty() {
             let nearby = observers.viewers(snapshot.chunk);
-            let only = (!moved && judged.len() * 4 < tracked.seen_by.len() + nearby.len())
+            let only = (partial && judged.len() * 4 < tracked.seen_by.len() + nearby.len())
                 .then_some(judged.as_slice());
-            update_pairings(
+            let clear = update_pairings(
                 &viewers,
                 nearby,
                 only,
@@ -4620,7 +4667,25 @@ fn sync_entities(
                 tracked,
                 entities,
             );
+            match &mut paired {
+                // 刚判过的这几个是按现在的位置量的，换算回锚点要减去漂移。
+                // The ones just judged were measured from here; subtract the drift to express
+                // it from the anchor.
+                Some(paired) if only.is_some() => {
+                    paired.clear = paired.clear.min(clear - paired.drift(position));
+                }
+                _ => {
+                    paired = Some(Paired {
+                        at,
+                        chunk: snapshot.chunk,
+                        range,
+                        anchor: (position.x, position.z),
+                        clear,
+                    });
+                }
+            }
         }
+        tracked.paired = paired.map(|paired| Paired { at, ..paired });
         // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
         // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
         // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
@@ -4811,6 +4876,10 @@ impl EntityTracking {
 /// Start-tracking walks `chunk_observers`: `is_visible` requires the chunk to
 /// be inside the viewer's view. Both lists and the player table ascend by
 /// `PlayerId` and are walked side by side; the common tick allocates nothing.
+///
+/// 返回判过的玩家里离自己的可见边界最近的那个有多远（格），见 [`Paired::clear`]。
+/// Returns how far (blocks) the judged player closest to their visible edge is from it, see
+/// [`Paired::clear`].
 fn update_pairings(
     viewers: &[Viewer<'_>],
     nearby: &[PlayerId],
@@ -4819,9 +4888,14 @@ fn update_pairings(
     (snapshot, entity_range): (&Snapshot<'_>, i32),
     tracked: &mut TrackedEntity,
     entities: &mc_bamboo_blocks::entity::EntityStore,
-) {
-    let visible = |viewer: Option<&Viewer<'_>>| {
-        viewer.is_some_and(|viewer| viewer_sees(viewer, entity_range, snapshot))
+) -> f64 {
+    let mut clear = f64::INFINITY;
+    let mut visible = |viewer: Option<&Viewer<'_>>| {
+        viewer.is_some_and(|viewer| {
+            let (sees, margin) = viewer_sees(viewer, entity_range, snapshot);
+            clear = clear.min(margin);
+            sees
+        })
     };
     // `only` 是这一刻变了的玩家（升序）：实体没动时别的玩家的结果不会变，只判这些，
     // 名单和顺序与把全部玩家走一遍相同。
@@ -4898,6 +4972,7 @@ fn update_pairings(
             links.send_frames(viewer, &frames);
         }
     }
+    clear
 }
 
 /// 玩家只在锚点这么近的范围里挪动（格）时算「小挪」：没动的实体只需和锚点落在可见边界
@@ -5042,19 +5117,26 @@ fn changed_viewers(region: &mut Region) -> Vec<ViewerChange> {
     changed
 }
 
-/// `is_visible` 的同一个判定，玩家那一侧的数据预先取好。
+/// `is_visible` 的同一个判定，玩家那一侧的数据预先取好；连同他离可见边界多远（格）。区块
+/// 没发给他、或者对他隐藏时，只有「硬变」能改变结果，算无限远。
 ///
-/// The same test as [`is_visible`], with the player's side precomputed.
-fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) -> bool {
-    let range = f64::from(entity_range.min(viewer.range));
-    let dx = viewer.x - snapshot.position.x;
-    let dz = viewer.z - snapshot.position.z;
-    dx * dx + dz * dz <= range * range
-        && viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
-        && !viewer
+/// The same test as [`is_visible`], with the player's side precomputed, plus how far (blocks)
+/// they are from the visible edge: infinitely when the chunk was not sent to them or the entity
+/// is hidden from them, as only a hard change can then alter the result.
+fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) -> (bool, f64) {
+    if !viewer.player.chunks.is_chunk_tracked(snapshot.chunk)
+        || viewer
             .player
             .hidden
             .has(mc_bamboo_plugin::abi::DATA_ENTITY, snapshot.uuid)
+    {
+        return (false, f64::INFINITY);
+    }
+    let range = f64::from(entity_range.min(viewer.range));
+    let dx = viewer.x - snapshot.position.x;
+    let dz = viewer.z - snapshot.position.z;
+    let distance = dx * dx + dz * dz;
+    (distance <= range * range, (distance.sqrt() - range).abs())
 }
 
 /// 单元测试与对拍重放用的无端口入口：用 `region.global.maps` 建临时 `Global` 当场执行。

@@ -1297,6 +1297,98 @@ fn unmoved_entities_rejudge_only_players_that_may_cross_the_edge() {
     }
 }
 
+/// 走动的实体离所有人的可见边界还远时只和「硬变」的玩家重判，走完余量才和全部玩家重判。
+/// 一群掉落物挤在十来名玩家中间（离边界几十格），另一些沿 60–102 格那圈来回跨边；都每刻
+/// 挪一点，偶尔瞬移、停住几刻。玩家小步挪、偶尔跳远、改视距、进区块。每刻每人收到的字节和
+/// 观察者集合都要和全量重判的老写法相同，中间那群要确实省下了重判。
+///
+/// Wandering entities far from everybody's visible edge are judged only against hard-changed
+/// players, and against everyone again once their clearance is used up. Some drops crowd among
+/// a dozen players, dozens of blocks from any edge; others keep crossing the edges along the
+/// 60-102 block ring. All shift a little each tick, sometimes teleporting or resting. Players
+/// step, sometimes jump, change view distance and cross chunks. Bytes and viewer sets must
+/// match the full re-judging reference every tick, and the crowd must really skip judgements.
+#[test]
+fn wandering_entities_rejudge_everyone_only_after_using_their_clearance() {
+    for seed in [3_u64, 41] {
+        let mut rng = Rng(seed);
+        let mut players: Vec<(i32, f64, f64, i8)> = (1..=12)
+            .map(|id| {
+                let (x, z) = (rng.below(24) as f64 - 12.0, rng.below(24) as f64 - 12.0);
+                (id, x + 0.5, z + 0.5, 8)
+            })
+            .collect();
+        let mut pair = Pair::new(8, &players);
+        pair.settle_chunks();
+        let mut drops: Vec<(i32, f64, f64)> = (0..80)
+            .map(|index| {
+                let angle = f64::from(index) * std::f64::consts::TAU / 80.0;
+                let distance = if index % 2 == 0 {
+                    f64::from(index % 20)
+                } else {
+                    60.0 + f64::from(index % 8) * 6.0
+                };
+                let (x, z) = (distance * angle.cos(), distance * angle.sin());
+                (pair.spawn(0, x, z), x, z)
+            })
+            .collect();
+        let (mut flips, mut skipped) = (0, 0);
+        let mut last: Vec<(i32, Vec<PlayerId>)> = Vec::new();
+        for _ in 0..240 {
+            for (id, x, z, _) in &mut players {
+                let far = rng.below(60) == 0;
+                let spread = if far { 60.0 } else { 0.8 };
+                *x += (rng.below(1001) as f64 / 1000.0 - 0.5) * spread;
+                *z += (rng.below(1001) as f64 / 1000.0 - 0.5) * spread;
+                pair.move_player(PlayerId(*id), *x, *z);
+            }
+            if rng.below(40) == 0 {
+                let id = PlayerId(1 + rng.below(12) as i32);
+                pair.set_client_view(id, 4 + rng.below(9) as i8);
+            }
+            for (uid, x, z) in &mut drops {
+                let spread = match rng.below(100) {
+                    0 => 40.0,
+                    1..=30 => continue,
+                    _ => 0.6,
+                };
+                *x += (rng.below(1001) as f64 / 1000.0 - 0.5) * spread;
+                *z += (rng.below(1001) as f64 / 1000.0 - 0.5) * spread;
+                let (x, z) = (*x, *z);
+                pair.edit(*uid, |entity| {
+                    entity.position = Vec3::new(x, entity.position.y, z);
+                });
+            }
+            for region in [&mut pair.old, &mut pair.new] {
+                crate::chunk_tracking::update_views(region);
+                crate::chunk_tracking::send_chunks(region);
+                for player in region.players.values_mut() {
+                    player.chunks.sender.fill_quota_for_test();
+                }
+            }
+            let (_, seen) = pair.step();
+            flips += seen
+                .iter()
+                .zip(last.iter().chain(std::iter::repeat(&(0, Vec::new()))))
+                .filter(|(now, before)| now.1 != before.1)
+                .count();
+            last = seen;
+            skipped += pair
+                .new
+                .entity_tracking
+                .tracked
+                .values()
+                .filter_map(|tracked| tracked.paired)
+                .filter(|paired| {
+                    paired.at != (paired.anchor.0.to_bits(), paired.anchor.1.to_bits())
+                })
+                .count();
+        }
+        assert!(flips > 100, "种子 {seed} 进出太少：{flips}");
+        assert!(skipped > 2000, "种子 {seed} 几乎没省下重判：{skipped}");
+    }
+}
+
 /// 手工跑的微基准：N 组相距 1024 格的物品和玩家，同一份世界里交替量
 /// 全表扫描和空间索引两版 `sync`。用法：
 /// `cargo test -p mc-bamboo-game --release --lib entity_tracking::tests::stress -- --ignored --nocapture`。
