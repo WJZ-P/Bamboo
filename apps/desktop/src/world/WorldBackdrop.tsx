@@ -131,7 +131,10 @@ export function WorldBackdrop({ day, front, still: paused }: WorldBackdropProps)
 
   return (
     <Frame ref={frameRef} aria-hidden>
-      {fallback ? <Canvas ref={fallbackRef} $ready /> : <Canvas ref={canvasRef} $ready={ready} />}
+      {/* 要两张不同的画布：拿过 WebGL 上下文的画布再也拿不到 2D 上下文，静态天空会画不出来。 */}
+      {fallback
+        ? <Canvas key="still" ref={fallbackRef} $ready />
+        : <Canvas key="world" ref={canvasRef} $ready={ready} />}
     </Frame>
   );
 }

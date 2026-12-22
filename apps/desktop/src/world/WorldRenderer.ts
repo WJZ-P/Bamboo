@@ -84,6 +84,19 @@ function createShader(gl: WebGL2RenderingContext, type: number, source: string) 
   return shader;
 }
 
+/**
+ * 没有显卡的机器（远程桌面、云主机）会用 CPU 模拟 WebGL，光线步进能吃掉六个核，帧率却还跟得上，
+ * 只看帧率发现不了。浏览器也不一定当它是「性能太差」，所以再看一眼渲染器的名字。
+ *
+ * Without a GPU the browser emulates WebGL on the CPU. Ray marching then takes six cores
+ * at a perfectly good frame rate, and `failIfMajorPerformanceCaveat` does not always catch it.
+ */
+function isSoftware(gl: WebGL2RenderingContext) {
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  return /swiftshader|llvmpipe|softpipe|lavapipe|software|basic render/i.test(name);
+}
+
 interface WorldEvents {
   /** 着色器编译好、第一帧画出来了。 */
   onReady: () => void;
@@ -149,13 +162,9 @@ export class WorldRenderer {
       stencil: false,
       powerPreference: "low-power",
       preserveDrawingBuffer: false,
-      // 没有显卡的机器（远程桌面、云主机）会用 CPU 模拟 WebGL，光线步进能吃满好几个核。
-      // 这种情况宁可拿不到上下文，退回静态天空。
-      // Without a GPU the browser emulates WebGL on the CPU and ray marching would eat
-      // several cores; refuse that context and fall back to the static sky.
       failIfMajorPerformanceCaveat: true,
     });
-    if (!gl) {
+    if (!gl || isSoftware(gl)) {
       throw new Error("这台设备没有可用的显卡加速");
     }
     this.canvas = canvas;
