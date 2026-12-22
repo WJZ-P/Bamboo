@@ -2365,6 +2365,25 @@ fn bucketed_commit_matches_serial_apply_bit_for_bit() {
                         delta: Vec3::new(0.05, 0.0, -0.03),
                     });
                 }
+                if i == 8 {
+                    // 打死后面还要被推的一头：之后来的推挤得看到它已经推不动，不能用屏障前查的行。
+                    // Kill a cow still due pushes: the ones after this barrier must see it
+                    // unpushable, not the row looked up before.
+                    buf.push(Command::HurtMob {
+                        target: uids[33],
+                        source: crate::entity::mob::DamageSource::environment(
+                            crate::entity::mob::DamageKind::GenericKill,
+                        ),
+                        amount: 1000.0,
+                        on_hit: None,
+                    });
+                }
+                if i == 10 {
+                    // 骑到别的牛身上：自己换了位置，载具有了乘客，之后的推挤两头都要重查。
+                    // Mount another cow: this one moves and the vehicle gains a passenger, so
+                    // later pushes must look both rows up again.
+                    buf.push(Command::MobStartRiding { vehicle: uids[6] });
+                }
                 if i == 15 {
                     // 插入一条改变世界的屏障命令（会写目标血量/击退），验证屏障前后不乱序。
                     buf.push(Command::HurtMob {
@@ -2460,6 +2479,10 @@ fn bucketed_commit_matches_serial_apply_bit_for_bit() {
         world.live_entities()
     };
 
+    assert!(
+        serial.iter().any(|entity| !entity.passengers.is_empty()),
+        "the mount must take"
+    );
     assert_eq!(format!("{bucketed:?}"), format!("{serial:?}"));
 }
 

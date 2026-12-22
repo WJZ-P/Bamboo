@@ -2142,6 +2142,44 @@ struct EntityCommitMeta {
     kind: Option<PushKind>,
 }
 
+impl EntityCommitMeta {
+    const ABSENT: Self = Self {
+        row: usize::MAX,
+        position: Vec3::new(0.0, 0.0, 0.0),
+        kind: Some(PushKind::Skip),
+    };
+
+    fn of(uid: EntityUid, world: &World) -> Self {
+        let store = world.level().entities_table();
+        let Some((row, entry)) = store
+            .row_of(uid)
+            .and_then(|row| store.row_at(row).map(|entry| (row, entry)))
+        else {
+            return Self::ABSENT;
+        };
+        let kind = match &entry.state.kind {
+            KindState::Minecart(_) => Some(PushKind::Minecart),
+            KindState::Mob(mob) if living::is_sleeping_for_push(mob) => Some(PushKind::Skip),
+            KindState::Mob(mob)
+                if !entry.public.removed
+                    && entry.public.passengers.is_empty()
+                    && mob.mob_type != crate::entity::mob::MobType::Shulker =>
+            {
+                None
+            }
+            KindState::Boat(_) if !entry.public.removed && entry.public.passengers.is_empty() => {
+                Some(PushKind::Pushable)
+            }
+            _ => Some(PushKind::NonPushable),
+        };
+        Self {
+            row,
+            position: entry.public.position,
+            kind,
+        }
+    }
+}
+
 /// 8 字节紧凑单目标操作：同目标桶内天然按（来源 uid，命令序号）升序。
 ///
 /// Compact 8-byte single-target op; within each target bucket entries are
@@ -2210,8 +2248,12 @@ impl CompactOp {
 /// velocity and sync flags in parallel across buckets in exact `(source_uid,
 /// serial)` order, then writes back to the store.
 struct TargetBatch {
+    /// 用到哪一行才查哪一行；`epochs` 里的号和 `epoch` 相同的才有效。
+    /// Filled one row at a time; an entry counts only while its number in
+    /// `epochs` equals `epoch`.
     meta: Vec<EntityCommitMeta>,
-    meta_valid: bool,
+    epochs: Vec<u32>,
+    epoch: u32,
     buckets: Vec<Vec<CompactOp>>,
     touched: Vec<usize>,
     aux_deltas: Vec<Vec3>,
@@ -2221,8 +2263,9 @@ struct TargetBatch {
 impl TargetBatch {
     fn new(count: usize) -> Self {
         Self {
-            meta: Vec::new(),
-            meta_valid: false,
+            meta: vec![EntityCommitMeta::ABSENT; count],
+            epochs: vec![0; count],
+            epoch: 1,
             buckets: (0..count).map(|_| Vec::new()).collect(),
             touched: Vec::new(),
             aux_deltas: Vec::new(),
@@ -2230,52 +2273,30 @@ impl TargetBatch {
         }
     }
 
-    fn ensure_meta(&mut self, uids: &[EntityUid], world: &World) {
-        let store = world.level().entities_table();
-        if self.meta_valid {
-            return;
+    /// 栅栏命令改过世界，之前查到的行都作废。每刻的栅栏命令能有上百条（音效、吃草、
+    /// 下蛋……），所以作废只换一个号，下一条推挤只重查它自己用到的两行，不重建整张表。
+    ///
+    /// A barrier command changed the world: every looked-up row is stale. A
+    /// tick can hold hundreds of barriers (sounds, grazing, laying eggs), so
+    /// this only bumps a number and the next push looks up just the two rows
+    /// it uses instead of rebuilding the whole table.
+    fn invalidate(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// 这一行现在的样子。两次 [`Self::invalidate`] 之间实体表不变，所以晚查和
+    /// 一次查完整张表看到的相同。
+    ///
+    /// The row as it is now. The store does not change between two
+    /// [`Self::invalidate`] calls, so looking it up late sees what one pass
+    /// over the whole table would have.
+    #[inline]
+    fn meta(&mut self, dense: usize, uids: &[EntityUid], world: &World) -> &mut EntityCommitMeta {
+        if self.epochs[dense] != self.epoch {
+            self.epochs[dense] = self.epoch;
+            self.meta[dense] = EntityCommitMeta::of(uids[dense], world);
         }
-        self.meta.clear();
-        self.meta.reserve(uids.len());
-        for &uid in uids {
-            let entry = store
-                .row_of(uid)
-                .and_then(|row| store.row_at(row).map(|entry| (row, entry)));
-            match entry {
-                Some((row, entry)) => {
-                    let kind = match &entry.state.kind {
-                        KindState::Minecart(_) => Some(PushKind::Minecart),
-                        KindState::Mob(mob) if living::is_sleeping_for_push(mob) => {
-                            Some(PushKind::Skip)
-                        }
-                        KindState::Mob(mob)
-                            if !entry.public.removed
-                                && entry.public.passengers.is_empty()
-                                && mob.mob_type != crate::entity::mob::MobType::Shulker =>
-                        {
-                            None
-                        }
-                        KindState::Boat(_)
-                            if !entry.public.removed && entry.public.passengers.is_empty() =>
-                        {
-                            Some(PushKind::Pushable)
-                        }
-                        _ => Some(PushKind::NonPushable),
-                    };
-                    self.meta.push(EntityCommitMeta {
-                        row,
-                        position: entry.public.position,
-                        kind,
-                    });
-                }
-                None => self.meta.push(EntityCommitMeta {
-                    row: usize::MAX,
-                    position: Vec3::default(),
-                    kind: Some(PushKind::Skip),
-                }),
-            }
-        }
-        self.meta_valid = true;
+        &mut self.meta[dense]
     }
 
     #[inline]
@@ -2607,7 +2628,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 batch.flush(world, executor);
                 flush_game_events(&mut pending_game_events, world);
                 unreported.report_before(source_dense, &removed_entities, world);
-                batch.meta_valid = false;
+                batch.invalidate();
             }
             if result.removed {
                 batch.flush(world, executor);
@@ -2618,7 +2639,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 {
                     commit_departed(me, &mut result.commands, world);
                 }
-                batch.meta_valid = false;
+                batch.invalidate();
                 continue;
             }
             let mut commands = std::mem::take(&mut result.commands.commands).into_iter();
@@ -2629,8 +2650,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         from,
                         self_pushable,
                     } => {
-                        batch.ensure_meta(&uids, world);
-                        if batch.meta[source_dense].row == usize::MAX {
+                        if batch.meta(source_dense, &uids, world).row == usize::MAX {
                             // 已被前面命令移除：与串行 `take_entity` 返回 `None` 整批跳过一致。
                             break;
                         }
@@ -2639,7 +2659,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         } else if let Some(other_dense) = uid_lookup.get(other) {
                             // 只在该行第一次收到推动时查询环境，别的命令也会建这张表。
                             // Resolve the environment on the first push to this row; other commands build metadata too.
-                            let target = &mut batch.meta[other_dense];
+                            let target = batch.meta(other_dense, &uids, world);
                             let kind = *target.kind.get_or_insert_with(|| {
                                 if world
                                     .level()
@@ -2689,13 +2709,12 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         }
                     }
                     Command::LiftMob { target, lift } => {
-                        batch.ensure_meta(&uids, world);
-                        if batch.meta[source_dense].row == usize::MAX {
+                        if batch.meta(source_dense, &uids, world).row == usize::MAX {
                             break;
                         }
                         if target != uid
                             && let Some(target_dense) = uid_lookup.get(target)
-                            && batch.meta[target_dense].row != usize::MAX
+                            && batch.meta(target_dense, &uids, world).row != usize::MAX
                         {
                             let aux_index = batch.aux_deltas.len();
                             batch.aux_deltas.push(Vec3::new(0.0, lift, 0.0));
@@ -2704,13 +2723,12 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         None
                     }
                     Command::AddMobDelta { target, delta } => {
-                        batch.ensure_meta(&uids, world);
-                        if batch.meta[source_dense].row == usize::MAX {
+                        if batch.meta(source_dense, &uids, world).row == usize::MAX {
                             break;
                         }
                         if target != uid
                             && let Some(target_dense) = uid_lookup.get(target)
-                            && batch.meta[target_dense].row != usize::MAX
+                            && batch.meta(target_dense, &uids, world).row != usize::MAX
                         {
                             let aux_index = batch.aux_deltas.len();
                             batch.aux_deltas.push(delta);
@@ -2719,13 +2737,12 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         None
                     }
                     Command::SetMobDelta { target, delta } => {
-                        batch.ensure_meta(&uids, world);
-                        if batch.meta[source_dense].row == usize::MAX {
+                        if batch.meta(source_dense, &uids, world).row == usize::MAX {
                             break;
                         }
                         if target != uid
                             && let Some(target_dense) = uid_lookup.get(target)
-                            && batch.meta[target_dense].row != usize::MAX
+                            && batch.meta(target_dense, &uids, world).row != usize::MAX
                         {
                             let aux_index = batch.aux_deltas.len();
                             batch.aux_deltas.push(delta);
@@ -2739,8 +2756,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                         context,
                     } => {
                         if has_listeners {
-                            batch.ensure_meta(&uids, world);
-                            if batch.meta[source_dense].row == usize::MAX {
+                            if batch.meta(source_dense, &uids, world).row == usize::MAX {
                                 break;
                             }
                             pending_game_events.push((event, position, context));
@@ -2769,7 +2785,7 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                             world.entities_mut().put_entity(me);
                         }
                     }
-                    batch.meta_valid = false;
+                    batch.invalidate();
                     break;
                 }
             }
