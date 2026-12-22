@@ -19,7 +19,7 @@ use crate::{
     command::{
         CommandWorld,
         command_world::Dims,
-        feedback::{self, CommandFail, fail},
+        feedback::{self, CommandFail},
         select::{self, Target},
         source,
     },
@@ -64,13 +64,13 @@ pub(crate) fn kill(
             .map(|value| value.random)
             .unwrap_or_default();
         let source = DamageSource::environment(DamageKind::GenericKill);
-        let hurt =
+        // 官方不看这一击有没有打中：已经死了或免伤的玩家不影响其余目标和反馈。
+        // Vanilla ignores whether the hit landed: a dead or immune player affects neither
+        // the other targets nor the feedback.
+        let _ =
             crate::player_hurt::hurt_player(region, *player, source, f32::MAX, &mut Some(random));
         if let Some(player) = region.players.get_mut(player) {
             player.random = random;
-        }
-        if !hurt {
-            return Err(fail("command.failed"));
         }
     }
     // 名称和种类要在借用方块世界之前读出来。

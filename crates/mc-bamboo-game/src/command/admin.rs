@@ -8,9 +8,7 @@
 //! `Global`. Changes are recorded on `Region.admin_changes` and published for disk writes
 //! at the end of the tick; the world thread never does IO.
 
-use mc_bamboo_command::{
-    EntitySelector, GameProfileInput, Message, ParsedCommand, Value, permission,
-};
+use mc_bamboo_command::{EntitySelector, GameProfileInput, Message, ParsedCommand, Value};
 use mc_bamboo_protocol::{
     packet::play::PlayRequest,
     text::{Component, TranslateArg},
@@ -256,18 +254,7 @@ pub(crate) fn apply_online_permission(region: &mut Region, uuid: Uuid, level: u8
 }
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
-    if let Some(level) = crate::command::source::bound_permission(id) {
-        return level;
-    }
-    if crate::command::console::is_console(id) {
-        return crate::command::console::PERMISSION;
-    }
-    region
-        .holder(crate::command::select::Target::Player(id))
-        .players
-        .get(&id)
-        .map(|player| player.permission_level)
-        .unwrap_or(permission::ALL)
+    crate::command::source::level(region, id)
 }
 
 fn player_name(region: &Region, id: PlayerId) -> String {

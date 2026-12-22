@@ -191,6 +191,51 @@ mod tests {
         assert!(global.admin.stop_requested);
     }
 
+    /// 带选择器、写明目标的命令从控制台都能用：权限按 4 级算，也不要求来源是实体。
+    ///
+    /// Commands with explicit selector targets all work from the console: permission 4,
+    /// and no entity source needed.
+    #[test]
+    fn selectors_with_explicit_targets_work_from_the_console() {
+        for line in [
+            "give @a minecraft:oak_log 3",
+            "clear @a minecraft:dirt",
+            "tp @a 1 100 1",
+            "tp @a 1 100 1 90 0",
+            "teleport @a @r",
+            "tellraw @a {\"text\":\"hi\"}",
+            "title @a title {\"text\":\"hi\"}",
+            "msg @a hi",
+            "ride @r dismount",
+            "enchant @a minecraft:sharpness",
+            "effect give @a minecraft:speed",
+            "gamemode creative @a",
+            "xp add @a 1",
+            "item replace entity @a weapon.mainhand with minecraft:stone",
+            "loot give @a loot minecraft:blocks/stone",
+            "playsound minecraft:block.note_block.harp master @a",
+            "stopsound @a",
+            "particle minecraft:flame 0 100 0 0 0 0 0 1 force @a",
+            "spawnpoint @a 0 100 0",
+            "spectate @r @r",
+            "recipe give @a *",
+            "advancement grant @a everything",
+            "tag @a add x",
+            "damage @r 1",
+            "swing @a",
+            "kick @a",
+            "kill @a",
+        ] {
+            let (mut global, mut region, _sink) = world_with_op();
+            let out = on_rcon_command_in(&mut global, &mut CommandWorld::single(&mut region), line);
+            assert!(
+                !out.contains("Selector not allowed") && !out.contains("entity is required"),
+                "{line}: {out}"
+            );
+            println!("{line} => {out}");
+        }
+    }
+
     #[test]
     fn a_leading_slash_is_optional() {
         let (mut global, mut region, _sink) = world_with_op();

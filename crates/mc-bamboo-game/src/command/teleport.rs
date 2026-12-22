@@ -38,11 +38,12 @@ pub(crate) fn teleport(
     let _ = port;
     let level = level_of(region, id);
     let command_source = source::of(region, id);
-    let self_target = source::entity_or_exception(command_source)?;
     let targets = if let Some(selector) = entity_arg(parsed, "targets") {
         select::targets(region, id, level, selector)?
     } else {
-        vec![self_target]
+        // 只有不写目标的形式才要求来源是实体；控制台照样能传送别人。
+        // Only the form without targets needs an entity source; the console may move others.
+        vec![source::entity_or_exception(command_source)?]
     };
     if let Some(selector) = entity_arg(parsed, "destination") {
         let destination = select::one_target(region, id, level, selector)?;
@@ -1233,15 +1234,7 @@ fn entity_arg<'a>(
 }
 
 fn level_of(region: &impl Dims, id: PlayerId) -> u8 {
-    if let Some(level) = crate::command::source::bound_permission(id) {
-        return level;
-    }
-    region
-        .holder(Target::Player(id))
-        .players
-        .get(&id)
-        .map(|player| player.permission_level)
-        .unwrap_or(0)
+    crate::command::source::level(region, id)
 }
 
 /// 官方反馈里的目标名：`Entity.getDisplayName()`。

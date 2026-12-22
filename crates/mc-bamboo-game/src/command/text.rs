@@ -14,7 +14,7 @@
 
 pub(crate) mod display;
 
-use mc_bamboo_command::{ParsedCommand, Value, argument::entity::parse_entity, permission};
+use mc_bamboo_command::{ParsedCommand, Value, argument::entity::parse_entity};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_nbt::{NbtPath, Tag};
 use mc_bamboo_protocol::{components::text::checked_component, text::Component};
@@ -759,15 +759,7 @@ pub(crate) fn tellraw(
 
 /// 供其他命令读取目标的权限等级。
 pub(crate) fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
-    if let Some(level) = crate::command::source::bound_permission(id) {
-        return level;
-    }
-    region
-        .holder(crate::command::select::Target::Player(id))
-        .players
-        .get(&id)
-        .map(|player| player.permission_level)
-        .unwrap_or(permission::ALL)
+    crate::command::source::level(region, id)
 }
 
 #[cfg(test)]
