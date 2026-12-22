@@ -123,6 +123,36 @@ fn catch_up_recalls_the_director_before_landing_each_owed_tick() {
     }
 }
 
+/// 刻间由 Director 线程做好的区块，下一刻就交付到岛上，不多等一刻。
+///
+/// A chunk the Director thread finishes between ticks is on its island at the
+/// very next tick, not one later.
+#[test]
+fn a_chunk_finished_between_ticks_is_delivered_at_the_next_tick() {
+    let tmp = TempWorld::new("ledger-first");
+    let mut server = Harness::new_islands_hybrid_with_save(2, &tmp.0, 1, 1, true);
+    server.tick();
+    let pos = ChunkPos::new(0, 0);
+    force(&mut server, &[pos], true);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !server.world.master.host.ledger_delivers(pos) {
+        assert!(Instant::now() < deadline, "the chunk was never finished");
+        server.world.lend_director();
+        std::thread::sleep(Duration::from_millis(1));
+        server.world.recall_director();
+    }
+
+    server.tick();
+
+    assert!(
+        server
+            .world
+            .islands
+            .parked()
+            .any(|island| island.region.chunks.is_loaded(pos))
+    );
+}
+
 /// 多岛 + 混合驱动 + 计算池的排空：等池子空、各岛邮筒都投完。`settle` 只看家岛
 /// 的信箱计数器，多岛下交付会投到别的岛的 `posts`，必须一起看。
 ///

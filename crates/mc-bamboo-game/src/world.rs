@@ -2678,6 +2678,14 @@ impl World {
         let detached = self.master.drive == IslandDrive::Detached;
         if detached {
             let _scope = scope("tick.start_islands");
+            // Director 线程在刻间做好的信还在外发簿里：先重放进邮筒，岛这一刻就收得到。留给
+            // 后面 `poll_io` 重放的话，读好的区块要白等整整一刻才交付。
+            // What the Director thread finished between ticks still sits in its ledger: replay
+            // it first so the islands get it this tick. Left to `poll_io` further down, chunks
+            // already read would wait a whole extra tick to be delivered.
+            for host in self.master.host.iter_mut() {
+                host.replay_ledger();
+            }
             self.start_island_ticks();
         }
         self.inbound_phase()?;

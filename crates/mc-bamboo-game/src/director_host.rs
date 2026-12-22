@@ -809,6 +809,16 @@ impl DirectorHost {
         self.replay_outbound();
     }
 
+    /// 测试专用：`pos` 的交付信还在外发簿里、没重放。
+    /// Test only: whether the delivery of `pos` still waits in the ledger.
+    #[cfg(test)]
+    pub(crate) fn ledger_delivers(&self, pos: ChunkPos) -> bool {
+        self.assert_real_host();
+        self.outbound.iter().any(
+            |record| matches!(record.message, RegionMessage::Deliver { pos: at, .. } if at == pos),
+        )
+    }
+
     /// 外发簿里还没重放的 `Deliver` 条数达到背压上限：Director 线程停止
     /// `async_pump`，归还宿主等世界线程重放。
     ///
