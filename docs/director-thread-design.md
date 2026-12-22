@@ -132,7 +132,7 @@ D4 改成两边共用一个原子计数器：同一个区块任一时刻要么�
 | 完工组装、生成期刷怪 | 工作线程（`ChunkStatus.SPAWN` 是生成任务的一步） | 世界线程内联 | 计算池（D1） |
 | 区块进入世界（可 tick、可发送） | 主线程任务，刻内或 `waitUntilNextTick` 期间 | 岛在自己一刻开头收信，有每刻预算 | **不变**：仍只在刻边界经信箱进岛 |
 | 发给玩家 | `PlayerChunkSender.sendNextChunks`，每刻 | `PlayerChunkSender` 的移植，每刻 | 不变 |
-| 运行中存盘 | `ChunkMap.saveChunksEagerly` 每刻 ≤ 20、`autoSave` 6000 刻 | 同节奏，由 `Event::Tick` 推 | 不变：节拍仍是世界线程发来的 `Tick` |
+| 运行中存盘 | `ChunkMap.saveChunksEagerly` 每刻 ≤ 20、`autoSave` 6000 刻一次存完 | 由 `Event::Tick` 推：每刻 20 个，积压多时按 6000 刻存完一圈加量，不在一刻里全存 | 节拍仍是世界线程发来的 `Tick` |
 | 卸载 | `ChunkMap.processUnloads`，看 `haveTime`，本来就不确定 | 收回延迟到期 → `Reclaim` → 岛在刻边界交回 → 序列化 → 写盘 | 决定收回的时刻不变（由 `Tick` 推）；交回之后的序列化 / 写盘不再等刻 |
 | 读盘 | `ChunkMap.scheduleChunkLoad`，异步 | IO 回执下一刻开头收，解析完再等一刻 | IO 回执即解析、即续跑；已存区块的加载少等 1–2 个刻边界 |
 

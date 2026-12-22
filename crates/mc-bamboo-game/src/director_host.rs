@@ -7,6 +7,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque},
+    ops::Bound::{Excluded, Unbounded},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -44,6 +45,7 @@ use crate::{
     island_partition::{ChunkDelta, IslandPartition, SectionPos, TopologyOp},
     profiler::{Profiler, SubPhase},
     region::{RegionColumn, dirty::EntitySaves, parking::Parking},
+    save_queue::{PendingWrite, SaveQueue},
     worldgen::GeneratedChunk,
     worldgen_features::{FeatureWrites, GenerateOutput},
 };
@@ -95,6 +97,14 @@ pub(crate) const EAGER_SAVES_PER_TICK: usize = 20;
 /// 单区块 10 秒（200 刻）冷却，照原版 `nextChunkSaveTime`。
 /// Per-chunk 10 second (200 tick) cooldown, like vanilla `nextChunkSaveTime`.
 pub(crate) const SAVE_COOLDOWN_TICKS: u64 = 200;
+/// 脏区块最多隔这么多刻轮到一次保存，和官方自动保存的周期一样长。官方到点一次存完；
+/// 这里摊到每一刻，积压超过 `EAGER_SAVES_PER_TICK * SAVE_SWEEP_TICKS` 才需要每刻多存。
+///
+/// A dirty chunk waits at most this many ticks for its save, as long as
+/// vanilla's autosave period. Vanilla saves everything at once when it is due;
+/// here it is spread over the ticks, and only a backlog beyond
+/// `EAGER_SAVES_PER_TICK * SAVE_SWEEP_TICKS` needs more per tick.
+const SAVE_SWEEP_TICKS: usize = 6000;
 /// 写盘连续失败时的退避：从 1 刻起翻倍，封顶 200 刻。失败绝不永久暂停，
 /// 磁盘恢复后下一次到点就重试（复查报告「致命 2」）。
 /// Backoff after consecutive write failures: 1,2,4,... capped at 200 ticks.
@@ -130,29 +140,6 @@ pub(crate) const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 /// 留在宿主手里的任务还能按玩家的新位置重排、撤票时直接丢掉，
 /// 不会在池子里排一长串过期的远处任务。
 pub(crate) const POOL_JOBS_PER_THREAD: usize = 4;
-
-/// 一次待落盘的区块快照。`entities_only` 时只写实体那一份，`chunk` / `poi` 不用，
-/// 盘上的方块和 POI 保持不动。
-/// A chunk snapshot waiting to be written. With `entities_only` only the
-/// entity file is written; `chunk` / `poi` are unused and stay as on disk.
-#[cfg(test)]
-pub(crate) struct PendingWrite {
-    pub(crate) pos: ChunkPos,
-    pub(crate) seq: SaveSeq,
-    pub(crate) chunk: Option<Vec<u8>>,
-    pub(crate) entities: Option<Vec<u8>>,
-    pub(crate) poi: Option<Vec<u8>>,
-    pub(crate) entities_only: bool,
-}
-#[cfg(not(test))]
-struct PendingWrite {
-    pos: ChunkPos,
-    seq: SaveSeq,
-    chunk: Option<Vec<u8>>,
-    entities: Option<Vec<u8>>,
-    poi: Option<Vec<u8>>,
-    entities_only: bool,
-}
 
 impl PendingWrite {
     /// 交给 IO 线程；顺手记下写请求数和未压缩字节数。
@@ -403,16 +390,14 @@ pub(crate) struct DirectorHost {
     pending_writes: HashMap<ChunkPos, SaveSeq>,
     /// D6：还没提交给 IO 线程的快照，每刻匀速出队。
     #[cfg(test)]
-    pub(crate) save_queue: VecDeque<PendingWrite>,
+    pub(crate) save_queue: SaveQueue,
     #[cfg(not(test))]
-    save_queue: VecDeque<PendingWrite>,
+    save_queue: SaveQueue,
     /// 测试用：按住每刻交给 IO 线程的写盘，卸载的盒子就一直留在停放表里。
     /// Test only: hold the per-tick hand-over of writes to the IO thread so
     /// unloaded boxes stay parked.
     #[cfg(test)]
     paced_writes_held: bool,
-    /// 每个区块上次提交写的刻数，用于 10 秒冷却。
-    save_cooldown: HashMap<ChunkPos, u64>,
     /// 排进队列、还没收到回执的只写实体的写（按序号）。它们的回执不清方块那一侧的
     /// 判脏记账（`retry_dirty` 之类）。
     /// Entity-only writes queued or in flight, by seq. Their acks leave the
@@ -472,14 +457,18 @@ pub(crate) struct DirectorHost {
     /// 写盘失败或快照被推迟、还欠一次保存的区块（复查「致命 2」「中 6」）。
     /// Chunks whose write failed or whose snapshot was deferred.
     retry_dirty: HashSet<ChunkPos>,
-    /// 版本/上层内容已判脏、但这一刻还没轮到拍快照的区块，按坐标排着：每刻从头挑
-    /// （[`Self::choose_snapshots`]），不用每刻把积着的上万个重新排一遍。
+    /// 版本/上层内容已判脏、但这一刻还没轮到拍快照的区块，按坐标排着：每刻按坐标轮转着
+    /// 挑（[`Self::choose_snapshots`]），不用每刻把积着的上万个重新排一遍。
     ///
     /// Chunks judged dirty whose snapshot has not come up yet, kept in
-    /// coordinate order: each tick picks from the front
+    /// coordinate order: each tick picks the next few in that order
     /// ([`Self::choose_snapshots`]) instead of re-sorting a backlog of
     /// thousands.
     dirty_pending: BTreeSet<ChunkPos>,
+    /// 上一刻挑到的最后一个位置，下一刻从它后面接着挑（[`Self::choose_snapshots`]）。
+    /// The last position picked; the next tick resumes after it
+    /// ([`Self::choose_snapshots`]).
+    save_cursor: ChunkPos,
     /// `/save-all` 请求还剩哪些快照没提交给 IO 线程。全部提交完才排自己的栅栏，
     /// 所以「保存真正完成」包含这次请求的全部写（复查报告「中 8 / 中 9」）。
     /// Pending save-all requests and the snapshot seqs they still owe IO. A
@@ -648,10 +637,9 @@ impl DirectorHost {
             #[cfg(test)]
             generation_break: None,
             pending_writes: HashMap::new(),
-            save_queue: VecDeque::new(),
+            save_queue: SaveQueue::default(),
             #[cfg(test)]
             paced_writes_held: false,
-            save_cooldown: HashMap::new(),
             write_counters: WriteCounters::default(),
             entity_only_seqs: HashSet::new(),
             pending_players: HashMap::new(),
@@ -666,6 +654,7 @@ impl DirectorHost {
             save_retry_after: 0,
             retry_dirty: HashSet::new(),
             dirty_pending: BTreeSet::new(),
+            save_cursor: ChunkPos::new(0, 0),
             save_all_requests: VecDeque::new(),
             ready_save_barriers: Vec::new(),
             last_tick: 0,
@@ -1235,11 +1224,7 @@ impl DirectorHost {
         // 和退避影响。成功消息仍等自己那道栅栏（中 8 / 中 9）。
         // Force: hand this request's snapshots to IO at once. Success still
         // waits for its own barrier (review 8/9).
-        for pending in self.save_queue.drain(..) {
-            if let Some(io) = &self.io {
-                pending.submit(io, &mut self.write_counters);
-            }
-        }
+        self.submit_all_saves();
         self.save_all_requests.push_back((source, seqs));
         // 立刻排栅栏：这次请求的写已经全部在 FIFO 信箱里，栅栏在它们之后。
         if let Some(seq) = self.submit_flush_barrier() {
@@ -2145,11 +2130,7 @@ impl DirectorHost {
     /// Returns the seq of the write this snapshot ended up in (callers key
     /// their ack bookkeeping on it); `None` when a newer snapshot supersedes it.
     fn enqueue_snapshot(&mut self, mut pending: PendingWrite) -> Option<SaveSeq> {
-        let Some(index) = self
-            .save_queue
-            .iter()
-            .position(|other| other.pos == pending.pos)
-        else {
+        let Some(queued) = self.save_queue.get_mut(pending.pos) else {
             if pending.entities_only {
                 self.entity_only_seqs.insert(pending.seq);
             }
@@ -2157,7 +2138,6 @@ impl DirectorHost {
             self.save_queue.push_back(pending);
             return Some(seq);
         };
-        let queued = &mut self.save_queue[index];
         if queued.seq > pending.seq {
             // 迟到的旧快照：只有它补得上较新快照缺的方块和 POI 时才并进去。
             // A late older snapshot only counts if it fills in the newer one's
@@ -2172,7 +2152,7 @@ impl DirectorHost {
             }
             return None;
         }
-        let older = self.save_queue.remove(index).expect("刚找到");
+        let older = self.save_queue.remove(pending.pos).expect("刚找到");
         if pending.entities_only && !older.entities_only {
             pending.chunk = older.chunk;
             pending.poi = older.poi;
@@ -2216,12 +2196,7 @@ impl DirectorHost {
     }
 
     /// D6：每刻按积压量（[`save_batch_size`]）把快照提交给 IO 线程。
-    /// 单区块 10 秒冷却只在「队列里还有同区块更新的快照」时跳过旧快照，
-    /// 保证冷却不会丢掉一个孤立的快照。
-    ///
-    /// D6: submit snapshots in proportion to the backlog ([`save_batch_size`]). The
-    /// per-chunk cooldown only skips a stale snapshot when a newer one for the
-    /// same chunk is still queued, so an isolated snapshot is never dropped.
+    /// D6: submit snapshots in proportion to the backlog ([`save_batch_size`]).
     fn pace_saves(&mut self, now_tick: u64) {
         // `save-off` 照官方 `ChunkMap.tick`：noSave 时不 processUnloads，
         // 也就是不把卸载快照交给 IO 线程（F7）。`/save-all` / 关服不走这里。
@@ -2246,15 +2221,6 @@ impl DirectorHost {
             let Some(pending) = self.save_queue.pop_front() else {
                 break;
             };
-            let last = self.save_cooldown.get(&pending.pos).copied().unwrap_or(0);
-            let has_newer = self
-                .save_queue
-                .iter()
-                .any(|other| other.pos == pending.pos && other.seq > pending.seq);
-            if now_tick.saturating_sub(last) < SAVE_COOLDOWN_TICKS && has_newer {
-                continue;
-            }
-            self.save_cooldown.insert(pending.pos, now_tick);
             to_write.push(pending);
         }
         if !to_write.is_empty() {
@@ -2357,42 +2323,36 @@ impl DirectorHost {
         self.loaded_save_tick.retain(|pos, _| loaded.contains(pos));
     }
 
-    /// 从脏区块里挑这一刻要拍快照的：6000 刻那一次全量，其余每刻最多 20 个，
-    /// 单区块 10 秒冷却（失败重试的不受冷却限制）；没轮到的留到下一刻。
+    /// 从脏区块里挑这一刻要拍快照的：缺省 20 个，积压太大时按 [`SAVE_SWEEP_TICKS`] 加；
+    /// 单区块 10 秒冷却（失败重试的不受冷却限制）；没轮到的留到下一刻。挑选按坐标轮转，
+    /// 从上一刻停下的地方接着走：每个脏区块都在一圈之内轮到，靠后的坐标不会一直排不上。
+    /// 自动保存那一刻不再另外全量存一次——积着上万个时，全编在一刻里要卡住岛一秒左右。
     /// 返回（要拍的，判脏候选数）。
     ///
-    /// Pick this tick's snapshots from the dirty chunks: everything on the
-    /// 6000-tick pass, otherwise at most 20 with a per-chunk cooldown; the rest
-    /// waits. Returns (chosen, candidate count).
-    fn choose_snapshots(
-        &mut self,
-        dirty: Vec<ChunkPos>,
-        now_tick: u64,
-        full: bool,
-    ) -> (Vec<ChunkPos>, u64) {
-        // 上一刻没轮到的脏区块留在集合里，不会因为改动标记被取走而丢掉。这一刻新判出来的并
-        // 进去，再按坐标从头挑；挑够了就停，后面的原样留着。和「全部倒出来排序、挑前面的、
-        // 剩下的放回去」挑出来的是同一批，只是积着上万个时不用每刻都排一遍、放一遍。
-        // Chunks that did not come up last tick stay in the set. This tick's
-        // are merged in, then picked from the front in coordinate order,
-        // stopping once enough are chosen and leaving the rest in place: the
-        // same choice as draining, sorting, picking and putting the rest back,
-        // without sorting and re-inserting a backlog of thousands every tick.
+    /// Pick this tick's snapshots from the dirty chunks: 20, more when the
+    /// backlog calls for it ([`SAVE_SWEEP_TICKS`]), with a per-chunk cooldown;
+    /// the rest waits. The pick goes round in coordinate order, resuming where
+    /// the last tick stopped, so every dirty chunk comes up within one round
+    /// and high coordinates never starve. The autosave tick makes no extra full
+    /// pass: encoding a backlog of ten thousand in one tick froze the island
+    /// for about a second. Returns (chosen, candidate count).
+    fn choose_snapshots(&mut self, dirty: Vec<ChunkPos>, now_tick: u64) -> (Vec<ChunkPos>, u64) {
         debug_assert!(dirty.is_sorted(), "判脏给出的名单是排好序的");
         self.dirty_pending.extend(dirty.iter().copied());
-        let count = if full {
-            usize::MAX
-        } else {
-            EAGER_SAVES_PER_TICK
-        };
-        let candidates = self.dirty_pending.len() as u64;
+        let candidates = self.dirty_pending.len();
+        let count = EAGER_SAVES_PER_TICK.max(candidates.div_ceil(SAVE_SWEEP_TICKS));
         let mut eligible = Vec::new();
         // note_report 在卸载时撤掉待存标记。另有直接来自岛的变更，
         // 这一刻仍应处理，即使回执尚未更新 island_chunks。
         // note_report removes pending marks on unload. Still accept fresh
         // changes from islands whose delivery has not yet been reported.
         let mut gone = Vec::new();
-        for &pos in &self.dirty_pending {
+        let start = self.save_cursor;
+        let round = self
+            .dirty_pending
+            .range((Excluded(start), Unbounded))
+            .chain(self.dirty_pending.range(..=start));
+        for &pos in round {
             if eligible.len() >= count {
                 break;
             }
@@ -2414,28 +2374,32 @@ impl DirectorHost {
             }
             eligible.push(pos);
         }
+        if let Some(&last) = eligible.last() {
+            self.save_cursor = last;
+        }
         for pos in gone.iter().chain(&eligible) {
             self.dirty_pending.remove(pos);
         }
-        (eligible, candidates)
+        // 岛按名单的先后编码和回报，名单照旧按坐标排好。
+        // The island encodes and reports in list order; keep the list sorted.
+        eligible.sort_unstable();
+        (eligible, candidates as u64)
     }
 
-    /// 照官方 `ChunkMap.saveChunksEagerly`：每刻最多 20 个交给 IO 线程。
+    /// 照官方 `ChunkMap.saveChunksEagerly`：每刻 20 个交给 IO 线程；这一刻收下的快照
+    /// （`taken` 份，含实体存盘轮的）更多时照这个数交，不在队列里越积越多。
     /// 仍走同一个有上限的队列，`pace_saves` 只负责卸载快照的匀速部分。
-    /// Official `saveChunksEagerly`: at most 20 per tick, through the same
-    /// bounded queue; `pace_saves` only paces unload snapshots.
     ///
-    /// 实体存盘轮这一刻编的快照也走这条队列，`extra` 是它们的个数，一并交出去，
-    /// 不在队列里越积越多。
-    /// The entity-save round's snapshots of this tick use the same queue;
-    /// `extra` counts them so they are handed over too instead of piling up.
-    fn submit_eager_saves(&mut self, extra: usize) {
+    /// Official `saveChunksEagerly`: 20 per tick, or as many as were taken this
+    /// tick (`taken`, entity-save round included) so they do not pile up.
+    /// Through the same bounded queue; `pace_saves` only paces unload snapshots.
+    fn submit_eager_saves(&mut self, taken: usize) {
         #[cfg(test)]
         if self.paced_writes_held {
             return;
         }
         if let Some(io) = &self.io {
-            for _ in 0..EAGER_SAVES_PER_TICK + extra {
+            for _ in 0..EAGER_SAVES_PER_TICK.max(taken) {
                 let Some(pending) = self.save_queue.pop_front() else {
                     break;
                 };
@@ -2444,13 +2408,13 @@ impl DirectorHost {
         }
     }
 
-    /// D6：每刻给 `ceil(已加载脏区块数 / 6000)`（至少 1）个仍加载的脏区块拍快照
-    /// 交给 IO 线程，单区块 10 秒冷却；`enabled=false`（`save-off`）时整个停掉。
+    /// D6：每刻给一批仍加载的脏区块拍快照交给 IO 线程（见 [`Self::choose_snapshots`]）；
+    /// `enabled=false`（`save-off`）时整个停掉。`full` 是自动保存那一刻，开一轮实体存盘。
     /// 主控出名单、岛编码交回（齐步：岛借给这次调用，当场做完，和以前逐位相同）。
     ///
-    /// D6: each tick snapshot `ceil(dirty/6000)` (at least 1) still-loaded dirty
-    /// chunks to the IO thread with a per-chunk 10s cooldown; fully disabled
-    /// during save-off. The master picks the list and the island encodes it
+    /// D6: each tick snapshot some still-loaded dirty chunks to the IO thread
+    /// (see [`Self::choose_snapshots`]); fully disabled during save-off. `full`
+    /// marks the autosave tick, which opens an entity-save round. The master picks the list and the island encodes it
     /// (lockstep: the island is lent and it all happens on the spot).
     pub(crate) fn save_loaded_dirty(
         &mut self,
@@ -2466,7 +2430,7 @@ impl DirectorHost {
         self.prune_saved();
         let changes = drain_all_save_changes(islands);
         let judged = self.judge_dirty(changes, false);
-        let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick, full);
+        let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick);
         let encoded = follow_all(
             islands,
             SavePlan {
@@ -2479,8 +2443,8 @@ impl DirectorHost {
                 verify: judged.verify,
             },
         );
-        let entity_snapshots = self.accept_snapshots(encoded, now_tick);
-        self.submit_eager_saves(entity_snapshots);
+        let taken = self.accept_snapshots(encoded, now_tick);
+        self.submit_eager_saves(taken);
     }
 
     /// 分离驱动的交回：收下岛照上一份名单编好的快照，用它交回的改动判脏，给出下一份
@@ -2498,7 +2462,7 @@ impl DirectorHost {
         full: bool,
     ) -> SavePlan {
         self.assert_real_host();
-        let entity_snapshots = self.accept_snapshots(report.encoded, now_tick);
+        let taken = self.accept_snapshots(report.encoded, now_tick);
         let saving = enabled && self.io.is_some();
         let mut plan = SavePlan {
             drain: saving,
@@ -2513,7 +2477,7 @@ impl DirectorHost {
                 plan.verify = judged.verify;
             }
             if saving {
-                let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick, full);
+                let (eligible, candidates) = self.choose_snapshots(judged.dirty, now_tick);
                 plan.metrics = Some((candidates, eligible.len() as u64));
                 plan.encode = eligible;
                 plan.entities = EntitySaves::Paced { start_round: full };
@@ -2522,7 +2486,7 @@ impl DirectorHost {
             }
         }
         if saving {
-            self.submit_eager_saves(entity_snapshots);
+            self.submit_eager_saves(taken);
         }
         plan
     }
@@ -2589,11 +2553,7 @@ impl DirectorHost {
         // `saveEverything` 同步存所有已经改过的区块）。仍走同一个有上限的队列。
         // Force: hand the fresh snapshots to IO immediately (official
         // `saveEverything`), still through the bounded queue.
-        if let Some(io) = &self.io {
-            for pending in self.save_queue.drain(..) {
-                pending.submit(io, &mut self.write_counters);
-            }
-        }
+        self.submit_all_saves();
     }
 
     /// 收下岛编好的快照：排进写盘队列，记下落定后的版本号和这一刻。
@@ -2604,14 +2564,14 @@ impl DirectorHost {
     ///
     /// 只写实体的快照（实体存盘轮）不碰方块的判脏记账；盘上还没有这个区块时改成
     /// 整柱保存（只写实体文件，读盘时没有区块会整柱重新生成，实体那一份白写）。
-    /// 返回收下的只写实体快照数。
+    /// 返回收下的快照数。
     ///
     /// Entity-only snapshots (entity-save round) leave the block bookkeeping
     /// alone; when the chunk is not on disk yet the chunk is saved whole
     /// instead (an entity file alone is useless: a read without the chunk
-    /// regenerates it). Returns the number of entity-only snapshots taken.
+    /// regenerates it). Returns the number of snapshots taken.
     fn accept_snapshots(&mut self, encoded: Vec<Encoded>, now_tick: u64) -> usize {
-        let mut entity_snapshots = 0;
+        let mut taken = 0;
         for Encoded {
             pos,
             revision,
@@ -2630,8 +2590,8 @@ impl DirectorHost {
                 let on_disk = self.io.as_ref().is_some_and(|io| io.has_chunk(pos))
                     || self
                         .save_queue
-                        .iter()
-                        .any(|queued| queued.pos == pos && !queued.entities_only);
+                        .get(pos)
+                        .is_some_and(|queued| !queued.entities_only);
                 if !on_disk {
                     self.dirty_pending.insert(pos);
                     continue;
@@ -2645,7 +2605,7 @@ impl DirectorHost {
                     poi: None,
                     entities_only: true,
                 });
-                entity_snapshots += 1;
+                taken += 1;
                 continue;
             }
             let Some(result) = result else {
@@ -2687,6 +2647,7 @@ impl DirectorHost {
                         // at enqueue time makes a failed write never dirty again.
                         self.acked_revisions.insert(seq, (pos, revision, 0));
                     }
+                    taken += 1;
                     self.loaded_save_tick.insert(pos, now_tick);
                     self.dirty_pending.remove(&pos);
                     // 已经重新拍成新快照了：不再每刻重复重拍，等 Written 回执再彻底清。
@@ -2697,7 +2658,7 @@ impl DirectorHost {
                 }
             }
         }
-        entity_snapshots
+        taken
     }
 
     /// 关服：收回全部已加载区块、把脏快照交给 IO 线程写盘，再排空 IO 线程。
@@ -2919,7 +2880,7 @@ impl DirectorHost {
         // Shutdown does not pace: hand every remaining snapshot to the IO thread.
         let mut unsaved = Vec::new();
         if let Some(io) = &self.io {
-            for pending in self.save_queue.drain(..) {
+            for pending in self.save_queue.take_all() {
                 unsaved.push(pending.pos);
                 pending.submit(io, &mut self.write_counters);
             }
@@ -2932,6 +2893,16 @@ impl DirectorHost {
                 ?unsaved,
                 "these chunks still had writes pending at shutdown; IO failures were logged"
             );
+        }
+    }
+
+    /// 把排队的快照全部交给 IO 线程，不看匀速。
+    /// Hand every queued snapshot to the IO thread, ignoring the pacing.
+    fn submit_all_saves(&mut self) {
+        if let Some(io) = &self.io {
+            for pending in self.save_queue.take_all() {
+                pending.submit(io, &mut self.write_counters);
+            }
         }
     }
 
@@ -4275,7 +4246,6 @@ impl DirectorHost {
                     self.retry_dirty.remove(&pos);
                     self.consecutive_io_failures = 0;
                     self.save_retry_after = 0;
-                    self.save_cooldown.remove(&pos);
                     for (_, remaining) in &mut self.save_all_requests {
                         remaining.remove(&seq);
                     }
@@ -4374,7 +4344,6 @@ impl DirectorHost {
                         self.retry_dirty.insert(pos);
                     } else if let Some(pos) = pos {
                         dropped_inflight.push((pos, seq));
-                        self.save_cooldown.remove(&pos);
                         self.pending_writes.remove(&pos);
                         self.saved_revisions.remove(&pos);
                         self.retry_dirty.insert(pos);
@@ -4473,7 +4442,6 @@ impl DirectorHost {
                 // F6：区块被遗忘时清掉各处的每区块记账，避免长局无界增长。
                 // F6: clear per-chunk bookkeeping when a chunk is forgotten.
                 for &pos in &positions {
-                    self.save_cooldown.remove(&pos);
                     self.saved_revisions.remove(&pos);
                     self.loaded_save_tick.remove(&pos);
                     // 生成期的半成品快照、累计增量和光照也在这里清掉。
@@ -4875,7 +4843,8 @@ mod tests {
         host.loaded_save_tick.insert(positions[1], 10);
         host.retry_dirty.insert(positions[1]);
         host.dirty_pending.extend(positions.iter().rev().copied());
-        let (first, count) = host.choose_snapshots(positions.clone(), 11, false);
+        host.save_cursor = ChunkPos::new(-1, 0);
+        let (first, count) = host.choose_snapshots(positions.clone(), 11);
         assert_eq!(count, positions.len() as u64);
         assert_eq!(first, positions[1..=EAGER_SAVES_PER_TICK]);
 
@@ -4883,15 +4852,50 @@ mod tests {
         let mut report = MailReport::default();
         report.moves.extend([(last, false), (last, true)]);
         host.note_report(&mut report, &mut Vec::new());
-        let (next, count) = host.choose_snapshots(Vec::new(), 12, true);
+        let (next, count) = host.choose_snapshots(Vec::new(), 12);
         assert_eq!(count, 3);
         assert_eq!(
             next,
             positions[EAGER_SAVES_PER_TICK + 1..positions.len() - 1]
         );
-        let (cooled, _) = host.choose_snapshots(Vec::new(), 10 + SAVE_COOLDOWN_TICKS, false);
+        let (cooled, _) = host.choose_snapshots(Vec::new(), 10 + SAVE_COOLDOWN_TICKS);
         assert_eq!(cooled, [positions[0]]);
         assert!(host.dirty_pending.is_empty());
+    }
+
+    /// 积压很大、全部区块一直在变脏时：每刻只拍 [`EAGER_SAVES_PER_TICK`] 份（积压超过
+    /// 一圈存得完的量才加），而且一圈之内每个区块都轮到一次。
+    /// With a large backlog that keeps getting dirty again, a tick takes only
+    /// [`EAGER_SAVES_PER_TICK`] snapshots (more only beyond what one sweep can
+    /// save) and one round reaches every chunk once.
+    #[test]
+    fn a_large_backlog_is_saved_round_robin_without_a_burst() {
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        let positions: BTreeSet<_> = (0..60)
+            .flat_map(|x| (0..100).map(move |z| ChunkPos::new(x - 30, z - 50)))
+            .collect();
+        host.island_chunks.extend(positions.iter().copied());
+        let dirty: Vec<_> = positions.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        let ticks = positions.len().div_ceil(EAGER_SAVES_PER_TICK) as u64;
+        assert!(ticks > SAVE_COOLDOWN_TICKS);
+        for tick in 1..=ticks {
+            let (chosen, count) = host.choose_snapshots(dirty.clone(), tick);
+            assert_eq!(count, positions.len() as u64);
+            assert_eq!(chosen.len(), EAGER_SAVES_PER_TICK);
+            for pos in chosen {
+                host.loaded_save_tick.insert(pos, tick);
+                assert!(seen.insert(pos), "{pos:?} came up twice in one round");
+            }
+        }
+        assert_eq!(seen, positions);
+        let side = 400;
+        let many = (0..side).flat_map(|x| (0..side).map(move |z| ChunkPos::new(x, z)));
+        host.dirty_pending = many.clone().collect();
+        host.island_chunks.extend(many);
+        let (chosen, count) = host.choose_snapshots(Vec::new(), 10_000);
+        assert_eq!(chosen.len() as u64, count.div_ceil(SAVE_SWEEP_TICKS as u64));
+        assert!(chosen.len() > EAGER_SAVES_PER_TICK);
     }
 
     /// 造一个「收回失败」的前提：实体表里有一行被借出去还没放回，
@@ -5224,7 +5228,7 @@ mod tests {
             .insert(1, (pos, ChunkRevision::default(), 0));
         assert_eq!(host.enqueue_snapshot(entities_only(2)), Some(2));
         assert_eq!(host.save_queue.len(), 1);
-        let merged = &host.save_queue[0];
+        let merged = host.save_queue.iter().next().unwrap();
         assert_eq!(merged.seq, 2);
         assert!(!merged.entities_only, "合并后是整柱写");
         assert_eq!(merged.chunk, Some(vec![1]));
@@ -5239,7 +5243,7 @@ mod tests {
         assert_eq!(host.enqueue_snapshot(entities_only(5)), Some(5));
         assert!(host.entity_only_seqs.contains(&5));
         assert_eq!(host.enqueue_snapshot(whole(4)), Some(5));
-        let merged = &host.save_queue[0];
+        let merged = host.save_queue.iter().next().unwrap();
         assert!(!merged.entities_only);
         assert_eq!(merged.chunk, Some(vec![4]));
         assert_eq!(merged.entities, Some(vec![105]), "实体取较新的");
@@ -5249,11 +5253,14 @@ mod tests {
         host.enqueue_snapshot(entities_only(7));
         assert_eq!(host.enqueue_snapshot(whole(8)), Some(8));
         assert_eq!(host.save_queue.len(), 1);
-        assert!(!host.save_queue[0].entities_only);
+        assert!(!host.save_queue.iter().next().unwrap().entities_only);
         assert!(host.entity_only_seqs.is_empty());
         // 迟到的较旧只写实体快照被较新的整柱快照整条顶掉。
         assert_eq!(host.enqueue_snapshot(entities_only(6)), None);
-        assert_eq!(host.save_queue[0].entities, Some(vec![108]));
+        assert_eq!(
+            host.save_queue.iter().next().unwrap().entities,
+            Some(vec![108])
+        );
     }
 
     /// F6：积压到上限触发背压，收回请求整批留到下一刻。
@@ -5294,14 +5301,12 @@ mod tests {
         let mut host = DirectorHost::new(DirectorConfig::default());
         let region = Region::new(2, 20, false);
         let pos = ChunkPos::new(5, 5);
-        host.save_cooldown.insert(pos, 10);
         host.loaded_save_tick.insert(pos, 20);
         host.saved_revisions
             .insert(pos, (region.chunks.revision(pos), 0));
         host.region_message(RegionMessage::Forgot {
             positions: vec![pos],
         });
-        assert!(!host.save_cooldown.contains_key(&pos));
         assert!(!host.loaded_save_tick.contains_key(&pos));
         assert!(!host.saved_revisions.contains_key(&pos));
     }
@@ -5403,6 +5408,16 @@ mod tests {
             host.save_retry_after > 0,
             "consecutive failures must back off"
         );
+        // 同一区块在队列里只有一份，最后再排一份等重试。
+        // The queue keeps one entry per chunk; queue one more to be retried.
+        host.save_queue.push_back(PendingWrite {
+            pos,
+            seq: 200,
+            chunk: Some(vec![3]),
+            entities: None,
+            poi: None,
+            entities_only: false,
+        });
         let before = host.save_queue.len();
         host.pace_saves(1);
         assert_eq!(
@@ -6691,7 +6706,7 @@ mod tests {
         assert!(host.live_islands, "live islands are on");
         host.island_deltas
             .insert(pos, ChunkDelta::new(pos, Some(true), Some(true)));
-        host.save_cooldown.insert(pos, 10);
+        host.loaded_save_tick.insert(pos, 10);
         let owner_before = host
             .islands
             .as_ref()
@@ -6724,7 +6739,7 @@ mod tests {
             "the partitioner's owner for pos is unchanged"
         );
         assert!(
-            !host.save_cooldown.contains_key(&pos),
+            !host.loaded_save_tick.contains_key(&pos),
             "the Forgot was still processed (per-chunk bookkeeping cleared)"
         );
     }

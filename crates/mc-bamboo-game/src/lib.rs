@@ -206,6 +206,7 @@ pub use replay_players::{ReplayPlayerSetup, ReplayPlayers};
 #[doc(hidden)]
 pub mod resume_replay;
 pub mod save_data;
+mod save_queue;
 pub mod save_session;
 mod scoreboard;
 mod secure_chat;
