@@ -38,7 +38,7 @@ use mc_bamboo_protocol::{
         play::{ClientInformation, ENTITY_FLAG_SPRINTING, EquipmentSlot, GameMode, PlayerPosition},
     },
 };
-use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_world::store::{ChunkStore, ChunkStoreRef};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -940,6 +940,7 @@ pub(crate) fn melee_motion(chunks: &ChunkStore, player: &Player) -> (Vec3, bool)
 }
 
 fn supported(chunks: &ChunkStore, player: &Player) -> bool {
+    let chunks = &ChunkStoreRef::new(chunks);
     let at = player.position();
     if at.y.fract() == 0.0
         && block_state(chunks, BlockPos::containing(at).below()).is_collision_shape_full_block()
@@ -1193,6 +1194,7 @@ fn inside_visits(
     pending: &[TravelSegment],
     debug: Option<&mut mc_bamboo_blocks::game_event::registry::DebugEvents>,
 ) -> Vec<entity::InsideVisit> {
+    let chunks = &ChunkStoreRef::new(chunks);
     let template = movement_box(player);
     let origin = player.position();
     let standing = [TravelSegment {
@@ -1329,7 +1331,7 @@ fn apply_inside_cells(region: &mut Region, id: PlayerId, visits: Vec<entity::Ins
                 }
                 Cell::Bubble(down) => {
                     let above = entity::bubble_column::open_above_state(
-                        block_state(&region.chunks, pos.above()),
+                        block_state(&ChunkStoreRef::new(&region.chunks), pos.above()),
                         pos,
                     );
                     if let Some(player) = region.players.get_mut(&id)
@@ -1411,7 +1413,9 @@ fn powder_snow(
     pos: BlockPos,
 ) -> Option<entity::powder_snow::Snowflake> {
     let feet = BlockPos::containing(player.position());
-    if !block_state(chunks, feet).is_a(mc_bamboo_data::BlockAncestor::PowderSnowBlock) {
+    if !block_state(&ChunkStoreRef::new(chunks), feet)
+        .is_a(mc_bamboo_data::BlockAncestor::PowderSnowBlock)
+    {
         return None;
     }
     make_stuck_in_block(
@@ -1977,7 +1981,7 @@ fn apply_change<const CONFIRM: bool>(
         && !player.motion.no_physics
         && player.motion.tick_count > 0
         && (player.motion.supporting_block.is_none()
-            || (crossed && !supported(blocks.chunks, player)))
+            || (crossed && !supported(&blocks.chunks, player)))
     {
         if player.motion.delta == Vec3::default() {
             player.motion.delta = riding_travel_delta(player);
@@ -2043,7 +2047,7 @@ fn send_support_blocks(
                 },
             );
             if let Some(data) = crate::chunk_broadcast::block_entity_data_frames(
-                blocks.chunks,
+                &blocks.chunks,
                 blocks.entities,
                 pos,
                 state,
@@ -2540,7 +2544,7 @@ fn update_swimming(
         && !player.riding.is_passenger()
         // 气泡柱在移动后单独施加速度。 / Bubble columns apply their own velocity after travel.
         && !blocks.state(BlockPos::containing(player.position())).is(blocks::BUBBLE_COLUMN)
-        && !supported(blocks.chunks, player)
+        && !supported(&blocks.chunks, player)
     {
         player.motion.travel_active = true;
     }
@@ -2711,7 +2715,7 @@ fn clamp_position(position: Vec3) -> Vec3 {
     )
 }
 
-fn block_state(chunks: &ChunkStore, pos: BlockPos) -> BlockState {
+fn block_state(chunks: &ChunkStoreRef<'_>, pos: BlockPos) -> BlockState {
     BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR))
 }
 
@@ -2721,18 +2725,27 @@ fn block_state(chunks: &ChunkStore, pos: BlockPos) -> BlockState {
 /// The read-only block view for player movement checks. Besides the chunk store it
 /// carries the block-entity table: `moving_piston` is a dynamic shape whose collision
 /// shape comes from the [`PistonMoving`] at that cell.
+///
+/// 读方块经 [`ChunkStoreRef`]：一次移动读的几十格大多在同一个区块里，记住它就不用每格都查
+/// 区块表。
+///
+/// Blocks are read through a [`ChunkStoreRef`]: the dozens of cells one move reads are mostly in
+/// the same chunk, and remembering it saves looking the chunk up for each.
 pub(crate) struct PlayerBlocks<'a> {
-    chunks: &'a ChunkStore,
+    chunks: ChunkStoreRef<'a>,
     entities: &'a BlockEntities,
 }
 
 impl PlayerBlocks<'_> {
     pub(crate) fn new<'a>(chunks: &'a ChunkStore, entities: &'a BlockEntities) -> PlayerBlocks<'a> {
-        PlayerBlocks { chunks, entities }
+        PlayerBlocks {
+            chunks: ChunkStoreRef::new(chunks),
+            entities,
+        }
     }
 
     pub(crate) fn state(&self, pos: BlockPos) -> BlockState {
-        block_state(self.chunks, pos)
+        block_state(&self.chunks, pos)
     }
 
     pub(crate) fn piston(&self, pos: BlockPos) -> Option<Vec<Aabb>> {

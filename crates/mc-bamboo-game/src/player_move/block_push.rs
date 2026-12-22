@@ -233,7 +233,7 @@ impl PushPlayers for RegionLevel<'_> {
             }
             Cell::Bubble(down) => {
                 let above = entity::bubble_column::open_above_state(
-                    block_state(&self.chunks, pos.above()),
+                    block_state(&ChunkStoreRef::new(&self.chunks), pos.above()),
                     pos,
                 );
                 let particles = self
