@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "bamboo-plugin-test"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "bamboo-plugin",
  "mc-bamboo-core",
@@ -2156,7 +2156,7 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "mc-bamboo"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-auth",
  "mc-bamboo-data",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-advancements"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "chrono",
  "mc-bamboo-data",
@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-auth"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "aes",
  "cfb8",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-blocks"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "foldhash",
  "mc-bamboo-core",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-command"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-blocks",
  "mc-bamboo-core",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "libc",
  "mc-bamboo-nbt",
@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-data"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "foldhash",
  "mc-bamboo-core",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-datapack"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-desktop"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "axum",
  "dirs",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-game"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "bamboo-plugin",
  "chrono",
@@ -2331,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-hit-rate"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-blocks",
  "mc-bamboo-core",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-loadtest"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "libc",
  "mc-bamboo-blocks",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-loot"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-blocks",
  "mc-bamboo-core",
@@ -2379,7 +2379,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-memprof"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-server",
  "tokio",
@@ -2389,7 +2389,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-nbt"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "flate2",
  "serde_json",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-plugin"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "bamboo-plugin",
  "crc32fast",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-protocol"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "flate2",
  "libc",
@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-recipes"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "bumpalo-herd",
  "mc-bamboo-data",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-server"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "base64 0.21.7",
  "bytes",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-storage"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "chrono",
  "flate2",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-vanilla"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "flate2",
  "mc-bamboo-advancements",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-world"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-core",
  "mc-bamboo-data",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "mc-bamboo-worldgen"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 dependencies = [
  "mc-bamboo-blocks",
  "mc-bamboo-core",
