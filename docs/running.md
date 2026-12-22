@@ -19,6 +19,29 @@
 `bamboo --server-dir /srv/bamboo` 可以指定服务器目录，`bamboo 127.0.0.1:25566`
 可以临时覆盖这一次的监听地址而不写回文件。完整说明见 `docs/configuration.md`。
 
+### 退出码
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 照常停下，全部内容都存进了盘里 |
+| 1 | 没启动成（端口被占、世界正被别的进程打开、配置错误等），或者运行中崩溃；存盘时第二次按 Ctrl+C 强行退出也是 1 |
+| 74 | 停下了，但有区块、玩家或世界数据没能存进盘里（磁盘满、没有写权限、磁盘故障），或者存档里有这一局读不了的区块。日志的 `ERROR` 里逐条列着 |
+
+写盘失败的区块会在关服时再写一遍，仍然写不下去才算没存下。盘上原来的内容不会被写坏，重新开服读到的是
+它们上一次存下的样子。
+
+用 systemd 托管时，可以让崩溃后自动重启，但 74 不重启：先看日志、处理好磁盘再开服。
+
+```ini
+[Service]
+ExecStart=/opt/bamboo/bamboo --server-dir /srv/bamboo
+TimeoutStopSec=600
+Restart=on-failure
+RestartPreventExitStatus=74
+```
+
+存盘要多久看世界大小和磁盘速度，`TimeoutStopSec` 要给够，到点 systemd 会强杀，没写完的就丢了。
+
 ### 缺省是性能优先
 
 `bamboo.toml` 默认使用性能模式。常用设置包括实体并行线程数（缺省自动，

@@ -98,7 +98,7 @@ Linear、转换工具、POI、结构、DataFixerUpper、多维度仍按上表不
 | S8 | 坏区块 | 当成“这个区块不存在”，日志 `warn`，继续跑。不 panic，不删文件 | 对应 `ChunkMap` 读失败后重新生成的行为 |
 | S9 | 红石记忆 | `RedstoneMemory` 按位置切片存进区块 NBT 的 `block_entities`，火把抖动表不存 | 官方把它们放在方块实体里；火把表是 `RedstoneTorchBlock.RECENT_TOGGLES` 这个 static `WeakHashMap`，官方也不存 |
 | S10 | 玩家数据 | `players/data/<uuid>.dat`，字段名照官方；Bamboo 真的有的状态照官方写，没有的用官方默认值补上（表见 9.1），不认识的键原样保留（D9） | 官方读的时候缺字段都有默认值；两种写法读出来的结果等价 |
-| S11 | 保存节奏 | 关服一次全量；运行中每 6000 刻一次全量（`MinecraftServer.autoSave`）+ 每刻最多 20 个改过的区块（`ChunkMap.saveChunksEagerly`），单区块 10 秒内不重复写 | 官方字节码：`MinecraftServer` 的 `ticksUntilAutosave`、`ChunkMap.saveChunksEagerly` 的 20 个上限和 `nextChunkSaveTime = now + 10000` |
+| S11 | 保存节奏 | 关服一次全量；运行中每刻 20 个改过的区块（`ChunkMap.saveChunksEagerly`），单区块 10 秒内不重复写，按坐标轮转；官方每 6000 刻的全量（`MinecraftServer.autoSave`）摊到这 6000 刻里 | 官方字节码：`MinecraftServer` 的 `ticksUntilAutosave`、`ChunkMap.saveChunksEagerly` 的 20 个上限和 `nextChunkSaveTime = now + 10000` |
 | S12 | `sync-chunk-writes` | 不实现，不开 `DSYNC` | 官方默认 `true`，Bamboo 先按 `false` 的行为做，见第 13 节 Q4 |
 
 S4 / S11 的实现口径以第 12、14 节和第 13 节末尾的「与官方字节码不一致、已按官方修正」为准；
@@ -840,7 +840,9 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
 **实施时与官方字节码不一致、已按官方修正的地方**：设计稿 D6 原来要求「每刻
 `ceil(脏/6000)`、至少 1 个」把待写快照摊到 6000 刻。字节码核对后改成
 `MinecraftServer` 每 6000 刻一次全量 + `ChunkMap.saveChunksEagerly` 每刻最多
-20 个，单区块 10 秒冷却；改动集合只由写路径置位，不每刻扫全表。
+20 个，单区块 10 秒冷却；改动集合只由写路径置位，不每刻扫全表。2026-12-22 起全量也摊开：
+积着上万个改过的区块时，一刻里全编完要卡住岛约 1 秒。现在每刻 20 个按坐标轮转，积压超过
+12 万个才每刻多编几个，6000 刻之内每个都轮到一次，崩溃最多丢的内容不比原来多。
 
 ## 14. 实施现状（2026-11-13，M3 存档分支收尾）
 
@@ -848,8 +850,7 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
 全部修掉，回归测试在 `crates/mc-bamboo-storage/tests/review_probe.rs` 和
 `crates/mc-bamboo-game/src/world/tests/review_probe.rs`。
 
-- 运行中的保存照官方字节码：每 6000 刻一次全量（只写改过的），每刻最多 20 个，
-  单区块 10 秒冷却。`ChunkStore::revision` 认方块 / 光照的改动，上层内容（容器、
+- 运行中的保存：每刻 20 个改过的区块，单区块 10 秒冷却，6000 刻之内每个都轮到（见 S11）。`ChunkStore::revision` 认方块 / 光照的改动，上层内容（容器、
   物品组件、命令方块、讲台、方块实体、计划刻、实体、红石记忆）在写路径把区块放进
   `Region::dirty` 集合；每刻的开销只和改动集合大小有关，不和已加载区块数成正比。
 - 只读快照 `BorrowedParts` 从 `&Region` 克隆各张表和「已发布」的光照层，**不取出/放回盒子、
@@ -863,7 +864,7 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
   `crates/mc-bamboo-game/src/chunk_codec.rs` 的 `encode_parts`；合并提交 `be36ac3`、`1828b8c`）
 - 写盘回执按 `(pos, seq)` 记账；「已保存」只在 `Written` 到达时记。`WriteFailed`
   把区块重新标脏、按连续次数有上限地退避重试，绝不永久暂停；盒子写成功才释放，
-  关服把没写成功的停放盒子全部重新编码提交，磁盘仍在失败就 `error!` 列出未存区块。
+  关服把没写成功的停放盒子和玩家存档再写一遍，仍然失败就 `error!` 列出来，退出码 74。
   每次 `/save-all` 等自己那道栅栏的回执才发成功 / 失败消息。
 - `level.dat` 写回运行时出生点、默认游戏模式、难度和游戏时间（`Time`，开服从这里
   恢复）；`data/minecraft/game_rules.dat` 用 `GameRuleMap.CODEC`，
@@ -902,9 +903,9 @@ convert <输入目录> <输出目录> --from anvil|linear --to anvil|linear
   所有区块收回都卡在 "not ready"、每 50ms 打一条 warn，玩家全离开后关服（会等
   世界存完盘）因此挂死。修法是 `EntityStore::end_tick` 在 tick 边界把这些残留的
   `taken` 行摘掉、槽位放回 `free`，和并行驱动 `remove_entity` 的清理一致。
-  另外把关服路径上的等待都加上界：`DirectorHost::drain_compute` 有墙钟上限
-  （`SHUTDOWN_DRAIN_TIMEOUT`），`ChunkIo::flush` 用 `recv_timeout`
-  （`FLUSH_TIMEOUT`），IO 线程卡住时也会记错误并退出，绝不无限等。
+  另外把关服路径上的等待都加上界：`DirectorHost::drain_compute`
+  （`SHUTDOWN_STALL_TIMEOUT`）和 `ChunkIo::flush`（`FLUSH_STALL_TIMEOUT`）太久没有进展
+  就记错误并退出，绝不无限等；只要还在往前走就等到存完，不按总时长砍。
   回归测试 `entity::store::tests::discarded_entities_do_not_leave_borrowed_rows_at_tick_end`
   和 `world::tests::review_probe::all_chunks_reclaim_and_shutdown_completes_after_every_player_leaves`。
 - **全新世界进服区块顺序**：`05d8fa1`（经合并 `1a0dee9` 进 main）让所有区块都走
