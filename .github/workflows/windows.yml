@@ -37,7 +37,7 @@ jobs:
           npm run build
       - name: Build embedded desktop, web and CLI programs without an installer
         run: >-
-          cargo build --release --locked -p mc-bamboo -p mc-bamboo-desktop
+          cargo build --profile dist --locked -p mc-bamboo -p mc-bamboo-desktop
           --features mc-bamboo-desktop/panel,tauri/custom-protocol
           --bin bamboo --bin bamboo-desktop --bin bamboo-panel
       - name: Build the optional plugins
@@ -56,7 +56,7 @@ jobs:
           $bundle = Join-Path $dir 'bamboo-windows-x86_64'
           foreach ($name in 'bamboo.exe', 'bamboo-panel.exe', 'bamboo-desktop.exe') {
             $path = if ($name -eq 'bamboo-desktop.exe') { "$bundle/Bamboo.exe" } else { "$bundle/bin/$name" }
-            if ((Get-FileHash $path).Hash -ne (Get-FileHash "target/release/$name").Hash) {
+            if ((Get-FileHash $path).Hash -ne (Get-FileHash "target/dist/$name").Hash) {
               throw "Unexpected binary: $name"
             }
           }

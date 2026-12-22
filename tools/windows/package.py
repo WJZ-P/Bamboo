@@ -80,7 +80,7 @@ def package(binary_dir, plugins, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--bin-dir", type=Path, default=ROOT / "target/dist")
     parser.add_argument("--plugins", type=Path, default=ROOT / "target/plugin-packages")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "target/windows")
     args = parser.parse_args()
