@@ -35,14 +35,22 @@ pub struct AdvancementProgress {
 impl AdvancementProgress {
     /// 官方 `update(requirements)`：丢掉不在 requirements 里的判据，补齐缺的。
     pub fn update(&mut self, requirements: &Arc<[Vec<String>]>) {
-        let names: std::collections::BTreeSet<&str> = requirements
-            .iter()
-            .flat_map(|group| group.iter().map(String::as_str))
-            .collect();
-        self.criteria
-            .retain(|name, _| names.contains(name.as_str()));
-        for name in names {
-            self.criteria.entry(name.to_owned()).or_insert(None);
+        for name in requirements.iter().flatten() {
+            if !self.criteria.contains_key(name) {
+                self.criteria.insert(name.clone(), None);
+            }
+        }
+        // 绝大多数进度只有两三个名字，直接逐个比，不为它建一个集合。
+        // Nearly every advancement has two or three names: compare them one by one instead of
+        // building a set.
+        if requirements.iter().map(Vec::len).sum::<usize>() <= 16 {
+            self.criteria
+                .retain(|name, _| requirements.iter().flatten().any(|kept| kept == name));
+        } else {
+            let names: std::collections::BTreeSet<&str> =
+                requirements.iter().flatten().map(String::as_str).collect();
+            self.criteria
+                .retain(|name, _| names.contains(name.as_str()));
         }
         self.requirements = Arc::clone(requirements);
     }
@@ -111,13 +119,6 @@ impl AdvancementProgress {
                 write_i64(out, date.timestamp_millis());
             }
         }
-    }
-
-    /// [`Self::write_network`] 的便捷入口。
-    pub fn write_network_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.write_network(&mut out);
-        out
     }
 
     /// 官方 `AdvancementProgress.CODEC` 写出的 JSON 对象。
@@ -252,6 +253,25 @@ mod tests {
             format!("{}", parsed.format(OBTAINED_TIME_FORMAT))
         );
         assert!(parse_obtained_time("not a time").is_none());
+    }
+
+    /// 判据补齐缺的、丢掉不认识的，完成的时刻留着；名字多少、有没有重复都一样。
+    ///
+    /// Missing criteria are filled in, unknown ones dropped and finished ones keep their time,
+    /// however many names there are and whether or not they repeat.
+    #[test]
+    fn updating_keeps_exactly_the_required_criteria() {
+        for count in [2, 16, 40] {
+            let names: Vec<String> = (0..count).map(|i| format!("c{i:02}")).collect();
+            let mut progress = AdvancementProgress::default();
+            progress.criteria.insert("c01".to_owned(), Some(date()));
+            progress.criteria.insert("gone".to_owned(), Some(date()));
+            progress.update(&Arc::from([names.clone(), vec!["c01".to_owned()]]));
+            assert!(progress.criteria.keys().eq(names.iter()));
+            for (name, done) in &progress.criteria {
+                assert_eq!(done.is_some(), name == "c01", "{name}");
+            }
+        }
     }
 
     #[test]

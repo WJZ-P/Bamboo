@@ -7,7 +7,10 @@
 //! Per-player advancement state, listener registration, visibility and packets.
 //! The shared tree is read-only; all mutable state moves with the player.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 #[cfg(test)]
 use chrono::TimeZone;
@@ -475,53 +478,54 @@ impl PlayerAdvancements {
             self.evaluate_visibility(tree, root, &mut stack, &mut added, &mut removed);
         }
         let changed = std::mem::take(&mut self.progress_changed);
-        let mut definitions = Vec::with_capacity(added.len());
-        let positioned: Vec<mc_bamboo_protocol::packet::play::PositionedAdvancement<'_>> = added
+        // 全部定义和进度各写进一块缓冲再切开，不逐条分配：老玩家的首包有上千条。
+        // Definitions and progress each go into one buffer that is then cut up, instead of one
+        // allocation per entry: a returning player's first packet has over a thousand.
+        let mut definitions = Vec::new();
+        let positioned: Vec<(usize, Range<usize>)> = added
             .iter()
             .map(|&index| {
-                definitions.push(tree.nodes[index].advancement.write_network_bytes());
-                mc_bamboo_protocol::packet::play::PositionedAdvancement {
-                    id: &tree.nodes[index].id,
-                    definition: &[],
-                    x: tree.nodes[index].x,
-                    y: tree.nodes[index].y,
-                }
+                let start = definitions.len();
+                tree.nodes[index]
+                    .advancement
+                    .write_network(&mut definitions);
+                (index, start..definitions.len())
             })
             .collect();
         let positioned: Vec<_> = positioned
             .into_iter()
-            .enumerate()
-            .map(|(i, mut item)| {
-                item.definition = &definitions[i];
-                item
-            })
+            .map(
+                |(index, bytes)| mc_bamboo_protocol::packet::play::PositionedAdvancement {
+                    id: &tree.nodes[index].id,
+                    definition: &definitions[bytes],
+                    x: tree.nodes[index].x,
+                    y: tree.nodes[index].y,
+                },
+            )
             .collect();
         let removed_ids: Vec<&str> = removed
             .iter()
             .map(|&index| tree.nodes[index].id.as_ref())
             .collect();
-        let mut progress_bytes = Vec::with_capacity(changed.len());
-        let progress_entries: Vec<ProgressEntry<'_>> = changed
+        let mut progress_bytes = Vec::new();
+        let progress_entries: Vec<(usize, Range<usize>)> = changed
             .iter()
             .filter(|&&index| self.visible.contains(&index))
             .map(|&index| {
-                progress_bytes.push(match self.progress.get(&index) {
-                    Some(progress) => progress.write_network_bytes(),
+                let start = progress_bytes.len();
+                match self.progress.get(&index) {
+                    Some(progress) => progress.write_network(&mut progress_bytes),
                     None => AdvancementProgress::start(&tree.nodes[index].advancement)
-                        .write_network_bytes(),
-                });
-                ProgressEntry {
-                    id: &tree.nodes[index].id,
-                    progress: &[],
+                        .write_network(&mut progress_bytes),
                 }
+                (index, start..progress_bytes.len())
             })
             .collect();
         let progress_entries: Vec<_> = progress_entries
             .into_iter()
-            .enumerate()
-            .map(|(i, mut entry)| {
-                entry.progress = &progress_bytes[i];
-                entry
+            .map(|(index, bytes)| ProgressEntry {
+                id: &tree.nodes[index].id,
+                progress: &progress_bytes[bytes],
             })
             .collect();
         if positioned.is_empty() && removed_ids.is_empty() && progress_entries.is_empty() {
