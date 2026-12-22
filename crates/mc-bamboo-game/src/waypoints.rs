@@ -2507,7 +2507,14 @@ mod tests {
                     if dice == 0 {
                         side.region.remove_player(id);
                         side.region.links.remove(id);
-                        side.board.remove(id.0, now);
+                        if id.0 % 2 == 0 {
+                            side.board.remove(id.0, now);
+                        } else {
+                            // 墓碑也已经清掉：还连着的人只能靠对照板上的条目断开。
+                            // The tombstone is gone as well: those still connected can only
+                            // tell from the entries on the board.
+                            side.board.entries.retain(|entry| entry.id != id.0);
+                        }
                         continue;
                     }
                     if dice == 1 && now > 40 {
