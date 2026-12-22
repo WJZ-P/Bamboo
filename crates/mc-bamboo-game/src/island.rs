@@ -2285,12 +2285,13 @@ impl Island {
                 .record(Metric::StorageCandidates, candidates);
             region.profiler.record(Metric::StorageSnapshots, snapshots);
         }
+        region.profiler.start_sub(SubPhase::StorageEncode);
+        let results = region.encode_loaded_columns(&encode);
+        region.profiler.end_sub();
         let mut out: Vec<Encoded> = encode
             .into_iter()
-            .map(|pos| {
-                region.profiler.start_sub(SubPhase::StorageEncode);
-                let result = region.encode_loaded_column(pos);
-                region.profiler.end_sub();
+            .zip(results)
+            .map(|(pos, result)| {
                 let portals = if matches!(result, Some(Ok(_))) {
                     // 整柱快照里已经有实体那一份，这一轮不用再单编。
                     region.dirty.entity_round_done(pos);

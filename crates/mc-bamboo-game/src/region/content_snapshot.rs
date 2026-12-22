@@ -21,7 +21,9 @@ use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_world::column::ChunkColumn;
 
 use super::{Region, chunk_content::EncodeParts, column::PackedContainer};
-use crate::{command_block::CommandBlockData, container::ContainerEntry, lectern::Book};
+use crate::{
+    command_block::CommandBlockData, container::ContainerEntry, lectern::Book, pos_map::PosMap,
+};
 
 /// 一柱已加载区块的只读存档部件。全部是拥有值，生命周期和 region 无关。
 /// Owned read-only save parts for one loaded column; independent of `&Region`'s lifetime.
@@ -41,20 +43,22 @@ pub(crate) struct BorrowedParts {
 impl BorrowedParts {
     /// 只读地组装一柱。任何表在 tick 中途（有在途刻/实体）就返回 `None`，
     /// 调用方下一刻重试；绝不改 region、绝不提前算完光照、绝不动区块包缓存。
+    /// 每张表只看这一个区块，耗时和岛有多大无关；`ticks` 是这一批区块一起拍好的计划刻。
+    ///
     /// Assemble a column read-only. If any table is mid-tick, return `None`
     /// (retry next tick). Never mutates the region, settles light or touches
-    /// the chunk-packet cache.
-    pub(crate) fn build(region: &Region, pos: ChunkPos) -> Option<Self> {
+    /// the chunk-packet cache. Each table is only read for this chunk, so the
+    /// cost does not grow with the island; `ticks` were snapshot for the whole
+    /// batch at once.
+    pub(crate) fn build(region: &Region, pos: ChunkPos, ticks: &TickSnapshot) -> Option<Self> {
         let column = region.chunks.column_clone(pos)?;
-        let ticks = region.block_ticks.snapshot_chunk(pos);
+        let ticks = ticks.of(pos);
         let entities = region.entities.snapshot_chunk(pos)?;
 
         // 活方块实体的 `saveAdditional` 键，按世界坐标收集；不拥有 Box<dyn>。
         let mut live_additional = BTreeMap::new();
-        region.block_entities.visit(|at, entity| {
-            if at.chunk() == pos
-                && let Ok(fields) = write_block_entity_additional(entity)
-            {
+        region.block_entities.visit_chunk(pos, |at, entity| {
+            if let Ok(fields) = write_block_entity_additional(entity) {
                 live_additional.insert(at, fields);
             }
         });
@@ -62,12 +66,10 @@ impl BorrowedParts {
         let redstone = region
             .redstone
             .snapshot_chunk(pos, region.block_ticks.now());
-        let in_chunk = |at: &BlockPos| at.chunk() == pos;
         let containers = region
             .containers
-            .iter()
-            .filter(|(at, _)| in_chunk(at))
-            .map(|(&at, entry)| (at, PackedContainer::new(entry.clone())))
+            .in_chunk(pos)
+            .map(|(at, entry)| (at, PackedContainer::new(entry.clone())))
             .collect();
         let block_items = clone_in_chunk(&region.block_items, pos);
         let command_blocks = clone_in_chunk(&region.command_blocks, pos);
@@ -89,12 +91,31 @@ impl BorrowedParts {
     }
 }
 
-fn clone_in_chunk<T: Clone>(table: &BTreeMap<BlockPos, T>, pos: ChunkPos) -> BTreeMap<BlockPos, T> {
+fn clone_in_chunk<T: Clone>(table: &PosMap<T>, pos: ChunkPos) -> BTreeMap<BlockPos, T> {
     table
-        .iter()
-        .filter(|(at, _)| at.chunk() == pos)
-        .map(|(&at, value)| (at, value.clone()))
+        .in_chunk(pos)
+        .map(|(at, value)| (at, value.clone()))
         .collect()
+}
+
+/// 一批要存盘的区块的计划刻，扫一遍队列一起拍下。tick 中途是空的。
+/// The scheduled ticks of one batch of chunks to save, taken in one scan of
+/// the queues. Empty mid-tick.
+pub(crate) struct TickSnapshot(Option<BTreeMap<ChunkPos, ChunkTicks>>);
+
+impl TickSnapshot {
+    pub(crate) fn of_chunks(region: &Region, chunks: &[ChunkPos]) -> Self {
+        Self(
+            region
+                .block_ticks
+                .snapshot_chunks(&chunks.iter().copied().collect()),
+        )
+    }
+
+    fn of(&self, pos: ChunkPos) -> Option<ChunkTicks> {
+        let boxes = self.0.as_ref()?;
+        Some(boxes.get(&pos).cloned().unwrap_or_default())
+    }
 }
 
 impl EncodeParts for BorrowedParts {

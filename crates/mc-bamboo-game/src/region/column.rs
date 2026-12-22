@@ -24,6 +24,7 @@ use mc_bamboo_world::{
     column::ChunkColumn, director::ChunkBundle, light::generate::GeneratedLight, poi::PoiColumn,
 };
 
+use super::content_snapshot::{BorrowedParts, TickSnapshot};
 use crate::{
     chunk_codec::PackedChunk, command_block::CommandBlockData, container::ContainerEntry,
     lectern::Book, profiler::SubPhase, region::Region,
@@ -1244,12 +1245,85 @@ impl Region {
         &self,
         pos: ChunkPos,
     ) -> Option<Result<PackedChunk, String>> {
+        self.encode_loaded_columns(&[pos]).pop()?
+    }
+
+    /// 给一批仍加载的区块拍快照（见 [`Self::encode_loaded_column`]），结果和 `positions`
+    /// 一一对应。一批里的计划刻只扫一遍队列。批很大时（`/save-all`、在线备份：世界停着
+    /// 等它）这条线程只取部件，编码分给几条临时线程，编出的字节和逐个编一样。
+    ///
+    /// Snapshot a batch of still-loaded chunks (see
+    /// [`Self::encode_loaded_column`]); results match `positions` one to one.
+    /// The batch scans the tick queues once. For a large batch (`/save-all`, an
+    /// online backup: the world stands still for it) this thread only gathers
+    /// the parts and a few temporary threads encode them, with the same bytes
+    /// as one by one.
+    pub(crate) fn encode_loaded_columns(
+        &self,
+        positions: &[ChunkPos],
+    ) -> Vec<Option<Result<PackedChunk, String>>> {
+        /// 每条编码线程至少分到这么多区块才值得起。
+        const CHUNKS_PER_THREAD: usize = 32;
+        if positions.is_empty() {
+            return Vec::new();
+        }
         // 只读快照从「已发布」的光照层克隆，和卸载存盘用的是同一份；哪怕
         // 引擎里还有在算的轮次，字节也和卸载一致，不必推迟快照（复查「中 6」）。
         // Read-only snapshots clone the published light layers, the same bytes
         // an unload save writes, so pending work never changes the snapshot.
-        let parts = super::content_snapshot::BorrowedParts::build(self, pos)?;
-        Some(crate::chunk_codec::encode_parts(pos, &parts))
+        let ticks = TickSnapshot::of_chunks(self, positions);
+        let threads = (positions.len() / CHUNKS_PER_THREAD)
+            .min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
+        if threads <= 1 {
+            return positions
+                .iter()
+                .map(|&pos| {
+                    let parts = BorrowedParts::build(self, pos, &ticks)?;
+                    Some(crate::chunk_codec::encode_parts(pos, &parts))
+                })
+                .collect();
+        }
+        let mut results = Vec::new();
+        results.resize_with(positions.len(), || None);
+        let world = mc_bamboo_data::world_data::carry();
+        // 部件是一柱的完整拷贝，排队的个数有上限，不会把整批都堆在内存里。
+        // The parts copy a whole column, so the queue is bounded instead of
+        // holding the entire batch in memory.
+        let (jobs, queue) = std::sync::mpsc::sync_channel::<(usize, BorrowedParts)>(threads * 2);
+        let queue = std::sync::Mutex::new(queue);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let _bound = world.bind();
+                        let mut done = Vec::new();
+                        loop {
+                            let job = queue.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                            let Ok((index, parts)) = job else {
+                                break done;
+                            };
+                            let pos = positions[index];
+                            done.push((index, crate::chunk_codec::encode_parts(pos, &parts)));
+                        }
+                    })
+                })
+                .collect();
+            for (index, &pos) in positions.iter().enumerate() {
+                if let Some(parts) = BorrowedParts::build(self, pos, &ticks) {
+                    jobs.send((index, parts)).expect("编码线程还在收");
+                }
+            }
+            drop(jobs);
+            for worker in workers {
+                let done = worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                for (index, result) in done {
+                    results[index] = Some(result);
+                }
+            }
+        });
+        results
     }
 
     /// 只给一个仍加载的区块的实体那一份拍快照（实体存盘轮），不碰方块、不改状态。

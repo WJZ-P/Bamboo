@@ -1847,8 +1847,11 @@ fn beacon_lock_custom_name_and_chunk_archive_round_trip() {
 
     // 整块区块存档往返（encode_parts -> decode -> encode）。
     let chunk_pos = pos.chunk();
-    let parts = crate::region::content_snapshot::BorrowedParts::build(&fixture.region, chunk_pos)
-        .expect("snapshot chunk");
+    let ticks =
+        crate::region::content_snapshot::TickSnapshot::of_chunks(&fixture.region, &[chunk_pos]);
+    let parts =
+        crate::region::content_snapshot::BorrowedParts::build(&fixture.region, chunk_pos, &ticks)
+            .expect("snapshot chunk");
     let encoded = crate::region::chunk_content::encode_parts(&parts, chunk_pos).expect("encode");
     let decoded =
         crate::region::chunk_content::decode(chunk_pos, &encoded.chunk, encoded.entities.as_ref())

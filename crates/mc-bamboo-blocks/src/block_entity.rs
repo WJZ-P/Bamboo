@@ -596,6 +596,25 @@ impl BlockEntities {
         }
     }
 
+    /// 只看 `chunk` 里的 [`Self::visit`]，按位置升序；不扫整张表。
+    ///
+    /// [`Self::visit`] for one chunk, by ascending position, without scanning
+    /// the whole table.
+    pub fn visit_chunk(&self, chunk: ChunkPos, mut visit: impl FnMut(BlockPos, &dyn BlockEntity)) {
+        let Some(positions) = self.by_chunk.get(&chunk) else {
+            return;
+        };
+        set_block_entity_clock(self.now);
+        let mut positions: Vec<BlockPos> = positions.iter().copied().collect();
+        positions.sort_unstable();
+        for pos in positions {
+            // 索引是超集，已经删掉的位置跳过。
+            if let Some(stored) = self.entities.get(&pos) {
+                visit(pos, stored.entity.as_ref());
+            }
+        }
+    }
+
     /// `Level.tickBlockEntities` 的开头：并进上一刻新登记的，回收已经删掉的槽位，
     /// 再取出这一刻到期的条目。`now` 是官方的 `getGameTime()`。
     ///

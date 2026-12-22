@@ -135,6 +135,18 @@ impl<V> PosMap<V> {
         self.map.values_mut()
     }
 
+    /// 位置落在 `chunk` 里的条目，按位置升序。只碰这个区块。
+    ///
+    /// The entries positioned in `chunk`, by ascending position, touching only
+    /// that chunk.
+    pub(crate) fn in_chunk(&self, chunk: ChunkPos) -> impl Iterator<Item = (BlockPos, &V)> {
+        self.by_chunk
+            .get(&chunk)
+            .into_iter()
+            .flatten()
+            .filter_map(|&pos| Some((pos, self.map.get(&pos)?)))
+    }
+
     fn unindex(&mut self, pos: BlockPos) {
         let chunk = pos.chunk();
         if let Some(positions) = self.by_chunk.get_mut(&chunk) {

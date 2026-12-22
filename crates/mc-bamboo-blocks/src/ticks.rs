@@ -881,13 +881,31 @@ impl BlockTicks {
         }))
     }
 
-    /// 只读快照：在一份克隆上走 `take_chunk`，原表分毫不动。给已加载区块的
-    /// 只读存档编码用（补 11）。tick 中途（有在途刻）时返回 `None`，调用方稍后重试。
-    /// Read-only snapshot: run `take_chunk` on a clone, leaving the original
-    /// untouched. Returns `None` mid-tick (there are running ticks); the caller
-    /// retries later. Used by the loaded-chunk read-only encoder (item 11).
-    pub fn snapshot_chunk(&self, chunk: ChunkPos) -> Option<ChunkTicks> {
-        self.clone().take_chunk(chunk).ok()
+    /// 只读快照：内容和 [`Self::take_chunks`] 相同，原表分毫不动，也不复制整张表。给已
+    /// 加载区块的只读存档编码用（补 11）。和它一样是一次全队列扫描，一次要拍多个区块时
+    /// 一起传进来。没有刻的区块不给键；tick 中途（有在途刻）时返回 `None`，调用方稍后
+    /// 重试。
+    ///
+    /// Read-only snapshot with the contents of [`Self::take_chunks`], leaving
+    /// the table untouched and without copying it. Used by the loaded-chunk
+    /// read-only encoder (item 11). One scan of the whole queue like the other,
+    /// so pass every chunk wanted at once. Chunks without ticks get no key;
+    /// `None` mid-tick (there are running ticks), the caller retries later.
+    pub fn snapshot_chunks(
+        &self,
+        chunks: &BTreeSet<ChunkPos>,
+    ) -> Option<BTreeMap<ChunkPos, ChunkTicks>> {
+        if !self.ready_to_move_chunks() {
+            return None;
+        }
+        let mut boxes: BTreeMap<ChunkPos, ChunkTicks> = BTreeMap::new();
+        self.blocks.copy_chunks(chunks, self.now, |chunk, tick| {
+            boxes.entry(chunk).or_default().blocks.push(tick);
+        });
+        self.fluids.copy_chunks(chunks, self.now, |chunk, tick| {
+            boxes.entry(chunk).or_default().fluids.push(tick);
+        });
+        Some(boxes)
     }
 
     /// 把盒子里的计划刻放回表里。只在 tick 边界调用。
@@ -1168,6 +1186,39 @@ impl<T: Copy + Eq + Hash> TickQueue<T> {
             });
         }
         boxes
+    }
+
+    /// 按 [`Self::take_chunks`] 装盒的顺序把 `chunks` 里的刻逐条复制给 `emit`，队列不动。
+    /// Copy the ticks of `chunks` to `emit` in the order [`Self::take_chunks`]
+    /// boxes them, leaving the queue alone.
+    fn copy_chunks(
+        &self,
+        chunks: &BTreeSet<ChunkPos>,
+        now: i64,
+        mut emit: impl FnMut(ChunkPos, SavedTick<T>),
+    ) {
+        let saved = |order: TickOrder, pos, kind| SavedTick {
+            pos,
+            kind,
+            priority: order.priority,
+            delay: order.trigger_tick.saturating_sub(now),
+        };
+        for (&chunk, entries) in &self.deferred {
+            if !chunks.contains(&chunk) {
+                continue;
+            }
+            let mut entries: Vec<&(TickOrder, BlockPos, T)> = entries.iter().collect();
+            entries.sort_unstable_by_key(|(order, _, _)| *order);
+            for &&(order, pos, kind) in &entries {
+                emit(chunk, saved(order, pos, kind));
+            }
+        }
+        for (&order, &(pos, kind)) in &self.queue {
+            let chunk = pos.chunk();
+            if chunks.contains(&chunk) {
+                emit(chunk, saved(order, pos, kind));
+            }
+        }
     }
 
     /// `LevelChunkTicks.unpack`：子序号从 `-条目数` 开始递增的负数。
@@ -1511,6 +1562,48 @@ mod tests {
 
         // 空集合一次扫描都不做。
         assert!(ticks.take_chunks(&BTreeSet::new()).unwrap().is_empty());
+    }
+
+    /// 只读快照和在克隆上搬走的内容、顺序都一样（搁置的刻也在），原表不动；tick 中途不给。
+    ///
+    /// The read-only snapshot equals taking from a clone, contents and order
+    /// (deferred ticks included), and leaves the table alone; none mid-tick.
+    #[test]
+    fn snapshot_chunks_equals_taking_from_a_clone() {
+        let mut ticks = BlockTicks::new();
+        ticks.schedule(POS, 1, 9, TickPriority::Low);
+        ticks.schedule(OTHER, 2, 2, TickPriority::Normal);
+        ticks.schedule(POS, 3, 2, TickPriority::High);
+        ticks.schedule(AWAY, 3, 2, TickPriority::Low);
+        ticks.schedule_fluid(POS, 5, 2, TickPriority::Normal);
+        ticks.schedule_fluid(AWAY, 6, 7, TickPriority::Normal);
+        for (trigger_tick, kind) in [(-1, 8), (-5, 7)] {
+            let order = TickOrder {
+                trigger_tick,
+                priority: TickPriority::Normal,
+                sub_tick_order: 0,
+                pos: POS,
+            };
+            ticks
+                .blocks
+                .deferred
+                .entry(CHUNK_A)
+                .or_default()
+                .push((order, POS, kind));
+        }
+        let wanted: BTreeSet<ChunkPos> = [CHUNK_A, ChunkPos::new(1, 0), ChunkPos::new(9, 9)]
+            .into_iter()
+            .collect();
+        let before = format!("{ticks:?}");
+        let copied = ticks.snapshot_chunks(&wanted).unwrap();
+        assert_eq!(format!("{ticks:?}"), before);
+        assert_eq!(copied.len(), 2);
+        assert_eq!(copied[&CHUNK_A].blocks[0].kind, 7, "搁置的刻排在最前");
+        let taken = ticks.clone().take_chunks(&wanted).unwrap();
+        assert_eq!(format!("{copied:?}"), format!("{taken:?}"));
+
+        ticks.blocks.running.push_back((POS, 1));
+        assert!(ticks.snapshot_chunks(&wanted).is_none());
     }
 
     /// 只读查询和 `take_chunks` 用的是同一个前提，tick 中途问一次就能整批不动。
