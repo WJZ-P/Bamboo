@@ -13,6 +13,9 @@
 //! - 帧只留有人跟踪（包括还没发的 `pending`）的区块，最后一个观察者离开时连同包体一起丢掉；
 //!   每个岛只保留最近做出的两批帧（见 [`FRAME_WINDOW`]），避免长期保留整个视野的原始帧和压缩副本。
 //!   区块卸载、重新交付、拆岛搬走时两样也都丢掉；
+//! - 帧和包体放进来 [`KEEP_TICKS`] 刻以后丢掉。走在一起的玩家前后几秒内就收到同一个
+//!   区块，往前走的玩家十几秒内走到外圈的区块；没人往前走时，外圈的包体和最后一批帧
+//!   原来会一直留着，每个岛二十多 MB。过后真要发时照旧现编；
 //! - 包体条目加起来不超过 [`MAX_BYTES`]。交付时放进来的预编码包体放不下就按放入的先后
 //!   淘汰最早的（飞行时最早交付的不是已经发过，就是落在航线两侧、不会再发）；现场编码的
 //!   包体放不下就不存，照旧现编。
@@ -21,7 +24,11 @@
 //! bytes), so it is dropped once the frame is built. What stays in the body
 //! cache is mostly pre-encoded bodies of chunks nobody has been sent yet
 //! (delivered in the ring outside every view); their first send builds the
-//! frame from them. Frames exist only for tracked chunks; bodies are capped at
+//! frame from them. Both are dropped [`KEEP_TICKS`] after they were stored:
+//! players walking together receive a chunk within seconds of each other and a
+//! moving player reaches the outer ring soon, while a settled group would
+//! otherwise hold over 20 MB per island for chunks nobody asks for again.
+//! Frames exist only for tracked chunks; bodies are capped at
 //! [`MAX_BYTES`], pre-encoded ones evicting the oldest insertions and bodies
 //! encoded on demand simply not being stored when there is no room.
 
@@ -49,13 +56,18 @@ const MAX_BYTES: usize = 64 << 20;
 /// players without retaining a whole view of raw and compressed frames per island.
 const FRAME_WINDOW: usize = 128;
 
+/// 帧和预编码的包体放进来以后留这么多刻（15 秒）。
+///
+/// Frames and pre-encoded bodies are kept this many ticks (15 seconds).
+const KEEP_TICKS: u64 = 300;
+
 /// 区块的编码结果，世界线程独占，不用锁。
 #[derive(Debug)]
 pub(crate) struct ChunkCache {
     bodies: HashMap<ChunkPos, CachedBody, ChunkHasherBuilder>,
     /// 按坐标缓存的完整帧，包头里有坐标，所以每个位置的帧都不同。
     frames: HashMap<ChunkPos, CachedFrame, ChunkHasherBuilder>,
-    frame_order: VecDeque<(ChunkPos, u64)>,
+    frame_order: VecDeque<Stored>,
     /// 所有包体条目的字节数。
     bytes: usize,
     max_bytes: usize,
@@ -65,8 +77,18 @@ pub(crate) struct ChunkCache {
     /// Insertion order of the bodies, for eviction. Records of entries removed
     /// some other way stay behind, are recognised by `stamp` and skipped, and
     /// are compacted once they pile up.
-    order: VecDeque<(ChunkPos, u64)>,
+    order: VecDeque<Stored>,
     next_stamp: u64,
+    /// 现在是第几刻，由 [`Self::expire`] 更新。
+    now: u64,
+}
+
+/// 一次放入：位置、序号和那时是第几刻。
+#[derive(Debug, Clone, Copy)]
+struct Stored {
+    pos: ChunkPos,
+    stamp: u64,
+    tick: u64,
 }
 
 #[derive(Debug)]
@@ -101,6 +123,56 @@ impl ChunkCache {
             max_bytes,
             order: VecDeque::new(),
             next_stamp: 0,
+            now: 0,
+        }
+    }
+
+    /// 每刻调用一次，丢掉放进来超过 [`KEEP_TICKS`] 刻的帧和包体。只看队首，没有到期的
+    /// 就什么也不做。
+    ///
+    /// Called once per tick: drop frames and bodies stored more than
+    /// [`KEEP_TICKS`] ago. Looks at the queue heads only.
+    pub(crate) fn expire(&mut self, now: u64) {
+        self.now = now;
+        let due = |entry: &mut Stored| now.saturating_sub(entry.tick) > KEEP_TICKS;
+        while let Some(old) = self.frame_order.pop_front_if(due) {
+            self.drop_frame(old);
+        }
+        while let Some(old) = self.order.pop_front_if(due) {
+            self.drop_body(old);
+        }
+    }
+
+    /// 丢掉这一次放入的帧。坐标上已经是另一次放入的帧时不动。
+    fn drop_frame(&mut self, old: Stored) {
+        if self
+            .frames
+            .get(&old.pos)
+            .is_some_and(|frame| frame.stamp == old.stamp)
+        {
+            self.frames.remove(&old.pos);
+        }
+    }
+
+    /// 丢掉这一次放入的包体，规则同 [`Self::drop_frame`]。
+    fn drop_body(&mut self, old: Stored) {
+        if self
+            .bodies
+            .get(&old.pos)
+            .is_some_and(|entry| entry.stamp == old.stamp)
+        {
+            self.remove(old.pos);
+        }
+    }
+
+    /// 给一次放入领序号。
+    fn stored(&mut self, pos: ChunkPos) -> Stored {
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        Stored {
+            pos,
+            stamp,
+            tick: self.now,
         }
     }
 
@@ -156,21 +228,16 @@ impl ChunkCache {
         // 旧帧可能提前失效。同一坐标已有新帧时，过期记录不淘汰新帧。
         // Earlier removal or replacement can leave a stale queue entry.
         if self.frame_order.len() == FRAME_WINDOW
-            && let Some((old, stamp)) = self.frame_order.pop_front()
-            && self
-                .frames
-                .get(&old)
-                .is_some_and(|frame| frame.stamp == stamp)
+            && let Some(old) = self.frame_order.pop_front()
         {
-            self.frames.remove(&old);
+            self.drop_frame(old);
         }
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
-        self.frame_order.push_back((pos, stamp));
+        let stored = self.stored(pos);
+        self.frame_order.push_back(stored);
         self.frames.insert(
             pos,
             CachedFrame {
-                stamp,
+                stamp: stored.stamp,
                 revision: store.revision(pos),
                 frames: Arc::clone(&frames),
             },
@@ -215,16 +282,10 @@ impl ChunkCache {
             return Err(body);
         }
         while self.bytes + body.len() > self.max_bytes {
-            let Some((oldest, stamp)) = self.order.pop_front() else {
+            let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if self
-                .bodies
-                .get(&oldest)
-                .is_some_and(|entry| entry.stamp == stamp)
-            {
-                self.remove(oldest);
-            }
+            self.drop_body(oldest);
         }
         self.store(pos, revision, body);
         Ok(())
@@ -289,19 +350,21 @@ impl ChunkCache {
         // the entry count.
         if self.order.len() > 2 * self.bodies.len() + 64 {
             let bodies = &self.bodies;
-            self.order
-                .retain(|(pos, stamp)| bodies.get(pos).is_some_and(|entry| entry.stamp == *stamp));
+            self.order.retain(|old| {
+                bodies
+                    .get(&old.pos)
+                    .is_some_and(|entry| entry.stamp == old.stamp)
+            });
         }
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
+        let stored = self.stored(pos);
         self.bytes += body.len();
-        self.order.push_back((pos, stamp));
+        self.order.push_back(stored);
         self.bodies.insert(
             pos,
             CachedBody {
                 revision,
                 body,
-                stamp,
+                stamp: stored.stamp,
             },
         );
     }
@@ -382,5 +445,28 @@ mod frame_tests {
         assert!(cache.frame(&store, pos).is_none());
         assert_eq!(cache.frame_count(), FRAME_WINDOW);
         assert_eq!(replacement.raw(), &[2]);
+    }
+
+    #[test]
+    fn frames_and_bodies_expire_after_a_while_unless_stored_again() {
+        let mut cache = ChunkCache::default();
+        let store = ChunkStore::flat();
+        let [early, renewed, body] = [0, 1, 2].map(|x| ChunkPos::new(x, 0));
+        cache.expire(100);
+        cache.insert_frame(&store, early, vec![1]);
+        cache.insert_frame(&store, renewed, vec![2]);
+        cache
+            .insert_body(body, store.revision(body), vec![3].into())
+            .unwrap();
+        cache.expire(200);
+        cache.insert_frame(&store, renewed, vec![4]);
+        cache.expire(100 + KEEP_TICKS);
+        assert_eq!(cache.frame_count(), 2, "刚好到期限时还留着");
+        assert!(cache.has_fresh_body(&store, body));
+        cache.expire(101 + KEEP_TICKS);
+        assert!(cache.frame(&store, early).is_none());
+        assert_eq!(cache.frame(&store, renewed).unwrap().raw(), &[4]);
+        assert!(!cache.has_fresh_body(&store, body));
+        assert_eq!(cache.bytes, 0);
     }
 }

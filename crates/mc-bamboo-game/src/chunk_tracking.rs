@@ -832,6 +832,9 @@ pub(crate) fn send_chunks_with_pool(
     entity_threads: usize,
 ) {
     let now = region.profiler.now();
+    region
+        .chunk_cache
+        .expire(region.tick.game_time().unsigned_abs());
     let mut batches: Vec<(PlayerId, Vec<ChunkPos>)> = Vec::new();
     for (&id, player) in &mut region.players {
         if !region.links.is_open(id) {
