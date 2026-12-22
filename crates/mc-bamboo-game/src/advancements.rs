@@ -60,6 +60,74 @@ pub(crate) struct Listeners {
     pub by_trigger: BTreeMap<String, Vec<Listener>>,
 }
 
+impl Listeners {
+    /// 一条判据都没完成的玩家的监听表，官方对每个进度各跑一次 `registerListeners` 的结果。
+    /// 每棵进度树只建一次，见 [`AdvancementSource::listeners`]。
+    ///
+    /// What a player with nothing done listens to: vanilla's `registerListeners` over every
+    /// advancement. Built once per tree, see [`AdvancementSource::listeners`].
+    ///
+    /// [`AdvancementSource::listeners`]: crate::datapack::advancements::AdvancementSource::listeners
+    pub(crate) fn of(tree: &AdvancementTree) -> Self {
+        let mut by_trigger: BTreeMap<String, Vec<Listener>> = BTreeMap::new();
+        // 对所有节点都要跑，不只显示的。
+        // Every node counts, not only those with a display.
+        for (index, node) in tree.nodes.iter().enumerate() {
+            for (position, (_, criterion)) in node.advancement.criteria.iter().enumerate() {
+                let listener = Listener::new(index, position);
+                match by_trigger.get_mut(&criterion.trigger) {
+                    Some(listeners) => listeners.push(listener),
+                    None => {
+                        by_trigger.insert(criterion.trigger.clone(), vec![listener]);
+                    }
+                }
+            }
+        }
+        for listeners in by_trigger.values_mut() {
+            listeners.shrink_to_fit();
+        }
+        Self { by_trigger }
+    }
+
+    /// 去掉 `progress` 里已经完成的，其余的先后不变。
+    ///
+    /// Without what `progress` has already done; the rest keeps its order.
+    fn without_done(
+        &self,
+        tree: &AdvancementTree,
+        progress: &BTreeMap<usize, AdvancementProgress>,
+    ) -> Self {
+        if progress.is_empty() {
+            return self.clone();
+        }
+        // 有条目的进度：整个完成了没有。没有条目的（多数）只查这张表。
+        // Advancements with an entry: whether the whole of it is done. Those without one,
+        // which are most, cost only this lookup.
+        let mut started: Vec<Option<bool>> = vec![None; tree.nodes.len()];
+        for (&index, progress) in progress {
+            started[index] = Some(progress.is_done());
+        }
+        let open = |listener: Listener| match started[listener.advancement()] {
+            None => true,
+            Some(true) => false,
+            Some(false) => {
+                !progress[&listener.advancement()].is_criterion_done(&listener.criterion(tree).0)
+            }
+        };
+        let by_trigger = self
+            .by_trigger
+            .iter()
+            .filter_map(|(trigger, listeners)| {
+                let mut left: Vec<Listener> =
+                    listeners.iter().copied().filter(|&l| open(l)).collect();
+                left.shrink_to_fit();
+                (!left.is_empty()).then(|| (trigger.clone(), left))
+            })
+            .collect();
+        Self { by_trigger }
+    }
+}
+
 /// 一条还没完成的判据：进度下标和它在这个进度的 `criteria` 里的下标。
 ///
 /// One criterion not done yet: the advancement's index and the criterion's index in
@@ -153,11 +221,14 @@ impl Default for PlayerAdvancements {
 
 impl PlayerAdvancements {
     /// 从官方格式的进度档案构造。未知进度、未知判据照官方忽略 / 按定义补齐。
-    pub(crate) fn from_file(tree: &AdvancementTree, text: Option<&str>) -> Self {
+    pub(crate) fn from_file(
+        source: &crate::datapack::advancements::AdvancementSource,
+        text: Option<&str>,
+    ) -> Self {
         let file = text
             .and_then(|text| ProgressFile::decode(text).ok())
             .unwrap_or_default();
-        Self::from_progress(tree, file)
+        Self::from_progress(source, file)
     }
 
     /// 按 id 把进度搬到另一棵进度树上，新树里没有的丢掉。
@@ -165,12 +236,18 @@ impl PlayerAdvancements {
     /// Carry the progress over to another advancement tree by id, dropping what it lacks.
     fn move_to(&mut self, source: &crate::datapack::advancements::AdvancementSource) {
         let file = self.progress_file(self.source.tree());
-        *self = Self::from_progress(source.tree(), file);
-        self.source = source.clone();
+        *self = Self::from_progress(source, file);
     }
 
-    fn from_progress(tree: &AdvancementTree, file: ProgressFile) -> Self {
-        let mut state = Self::default();
+    fn from_progress(
+        source: &crate::datapack::advancements::AdvancementSource,
+        file: ProgressFile,
+    ) -> Self {
+        let tree = source.tree();
+        let mut state = Self {
+            source: source.clone(),
+            ..Self::default()
+        };
         for (id, mut progress) in file.progress {
             let Some(index) = tree.index(id.as_str()) else {
                 // 官方打一条 warn 后跳过，这里同样略过。
@@ -181,7 +258,7 @@ impl PlayerAdvancements {
             state.progress_changed.insert(index);
             state.roots_to_update.insert(tree.root_of(index));
         }
-        state.rebuild_listeners(tree);
+        state.listeners = source.listeners().without_done(tree, &state.progress);
         // 首次包的可见性由 flush 里的 evaluateVisibility 从每个根算起。
         for &root in &tree.roots {
             state.roots_to_update.insert(root);
@@ -292,16 +369,13 @@ impl PlayerAdvancements {
         self.listeners.by_trigger.retain(|_, list| !list.is_empty());
     }
 
-    /// 官方 `reload` 之后和读档之后重建整张监听表。
+    /// 照这棵树和现在的进度重建整张监听表（测试直接改了进度或者没走进服时用）。
+    ///
+    /// Rebuild the listeners from this tree and the current progress, for tests that change
+    /// progress directly or skip the join.
+    #[cfg(test)]
     pub(crate) fn rebuild_listeners(&mut self, tree: &AdvancementTree) {
-        self.listeners = Listeners::default();
-        // `registerListeners` 对所有节点都要跑，不只显示的。
-        for index in 0..tree.nodes.len() {
-            self.register_listeners(tree, index);
-        }
-        for listeners in self.listeners.by_trigger.values_mut() {
-            listeners.shrink_to_fit();
-        }
+        self.listeners = Listeners::of(tree).without_done(tree, &self.progress);
     }
 
     /// 官方 `checkForAutomaticTriggers`：没有判据的进度自动完成并给奖励。
@@ -597,7 +671,7 @@ pub fn warm_up_in_background() {
             // The embedded tree is shared by every world of the process and parsed against
             // the built-in tags.
             let _bound = mc_bamboo_data::world_data::bind_built_in();
-            AdvancementTree::global();
+            crate::datapack::advancements::AdvancementSource::default().listeners();
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start the advancement warm-up thread");
@@ -609,9 +683,7 @@ pub(crate) fn join_state(
     source: crate::datapack::advancements::AdvancementSource,
     text: Option<&str>,
 ) -> PlayerAdvancements {
-    let mut state = PlayerAdvancements::from_file(source.tree(), text);
-    state.source = source;
-    state
+    PlayerAdvancements::from_file(&source, text)
 }
 
 /// 数据包重载后把岛上每名玩家的进度搬到新的进度树上，下一包重发整份。
@@ -713,4 +785,55 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
     let frames = chat::system_frames(&content);
     chat::broadcast_system_message(region, &frames, None);
     let _ = Frame::Task;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::datapack::advancements::AdvancementSource;
+
+    /// 从共用的监听表抄出来的，和官方那样逐个进度登记的逐条相同：没有进度的新玩家、
+    /// 有的进度整个完成有的只完成几条的老玩家、存档里没见过的进度，都一样。
+    ///
+    /// Copying the shared listeners gives, entry for entry, what registering advancement by
+    /// advancement gives: for a new player, for one with advancements done and half done, and
+    /// for a save naming unknown advancements.
+    #[test]
+    fn joining_copies_the_listeners_that_registering_would_build() {
+        let source = AdvancementSource::default();
+        let tree = source.tree();
+        let mut file = ProgressFile::new();
+        for (position, node) in tree.nodes.iter().enumerate() {
+            let mut progress = AdvancementProgress::start(&node.advancement);
+            let criteria = &node.advancement.criteria;
+            // 三个里一个全做完、一个只做第一条、一个没动。
+            // Of every three: one all done, one with its first criterion, one untouched.
+            let done = match position % 3 {
+                0 => criteria.len(),
+                1 => 1,
+                _ => continue,
+            };
+            for (name, _) in criteria.iter().take(done) {
+                assert!(progress.grant(name, now()));
+            }
+            file.progress.insert(node.id.to_string(), progress);
+        }
+        file.progress.insert(
+            "example:gone".to_owned(),
+            AdvancementProgress::start(&tree.nodes[0].advancement),
+        );
+        for text in [None, Some(file.encode())] {
+            let state = join_state(source.clone(), text.as_deref());
+            assert_eq!(state.progress.is_empty(), text.is_none());
+            let mut registered = PlayerAdvancements {
+                progress: state.progress.clone(),
+                ..PlayerAdvancements::default()
+            };
+            for index in 0..tree.nodes.len() {
+                registered.register_listeners(tree, index);
+            }
+            assert!(!registered.listeners.by_trigger.is_empty());
+            assert_eq!(state.listeners.by_trigger, registered.listeners.by_trigger);
+        }
+    }
 }

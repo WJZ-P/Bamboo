@@ -14,12 +14,13 @@ use mc_bamboo_protocol::components::cursor::parse_identifier;
 use mc_bamboo_recipes::RecipeSource;
 use serde_json::Value;
 
-use crate::advancement_triggers::PlayerConditions;
+use crate::{advancement_triggers::PlayerConditions, advancements::Listeners};
 
 #[derive(Debug)]
 pub(crate) struct LoadedAdvancements {
     pub tree: AdvancementTree,
     pub conditions: PlayerConditions,
+    pub listeners: Listeners,
     pub has_reward_functions: bool,
 }
 
@@ -30,6 +31,7 @@ impl AdvancementSource {
     /// 建立进度树对应的判据缓存。 / Compile the criterion cache for this advancement tree.
     pub(crate) fn from_tree(tree: AdvancementTree) -> Self {
         let conditions = PlayerConditions::compile(&tree);
+        let listeners = Listeners::of(&tree);
         Self(Some(Arc::new(LoadedAdvancements {
             has_reward_functions: tree
                 .nodes
@@ -37,6 +39,7 @@ impl AdvancementSource {
                 .any(|node| node.advancement.rewards.function.is_some()),
             tree,
             conditions,
+            listeners,
         })))
     }
 
@@ -68,6 +71,18 @@ impl AdvancementSource {
         match &self.0 {
             Some(loaded) => &loaded.conditions,
             None => PlayerConditions::core(),
+        }
+    }
+
+    /// 一条判据都没完成的玩家的监听表：每人进服时照抄一份再去掉已经完成的，不逐条判据重建。
+    ///
+    /// The listeners of a player with nothing done. Each join copies them and drops what is
+    /// done, instead of rebuilding them criterion by criterion.
+    pub(crate) fn listeners(&self) -> &Listeners {
+        static CORE: std::sync::OnceLock<Listeners> = std::sync::OnceLock::new();
+        match &self.0 {
+            Some(loaded) => &loaded.listeners,
+            None => CORE.get_or_init(|| Listeners::of(AdvancementTree::global())),
         }
     }
 }
