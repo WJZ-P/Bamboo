@@ -285,6 +285,18 @@ pub(super) fn toml(path: &Path, bytes: Vec<u8>) -> io::Result<(String, Table)> {
     }
 }
 
+/// 某个键的值读得懂、但不能照着启动。指到那个键的值，没写这个键时指到文件开头。
+///
+/// A value that parses but must not be started with. Points at the value of that key, or at the
+/// start of the file when the key is absent.
+pub(super) fn bad_value(path: &Path, text: &str, key: &str, reason: &str, fix: &str) -> io::Error {
+    let at = toml::de::DeTable::parse(text)
+        .ok()
+        .and_then(|table| Some(table.get_ref().get(key)?.span().start))
+        .unwrap_or(0);
+    mistake(path, text, at, reason, fix)
+}
+
 /// 文件里有一处读不懂：哪个文件、第几行第几列、那一行写了什么、怎么办。`at` 是字节位置。
 ///
 /// One place in a file cannot be read: which file, line and column, what the line says and what

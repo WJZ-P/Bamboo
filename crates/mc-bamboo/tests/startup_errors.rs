@@ -88,6 +88,33 @@ fn a_port_in_use_says_which_and_where_to_change_it() {
     assert!(line.contains("命令行"), "{line}");
 }
 
+/// 代理转发写错不能当成没开：离线模式的后端会让人直接冒名进来。
+///
+/// A mistake in proxy forwarding must not count as off: an offline-mode backend would let anyone
+/// in under any name.
+#[test]
+fn a_mistake_in_proxy_forwarding_stops_the_start() {
+    for (toml, says) in [
+        ("forwarding = \"velocity\"\n", "只能写"),
+        ("forwarding = \"modern\"\n", "forwarding_secret 没有填"),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(
+            folder.path().join("server.properties"),
+            "server-port=26410\nonline-mode=false\n",
+        )
+        .unwrap();
+        let file = folder.path().join("bamboo.toml");
+        fs::write(&file, toml).unwrap();
+        let line = failure(folder.path(), None);
+        for part in [file.to_str().unwrap(), "第 1 行", says, "文件没有改动"] {
+            assert!(line.contains(part), "{part} / {line}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), toml);
+        assert!(!folder.path().join("world").exists());
+    }
+}
+
 /// 存档里夹着旧版本的区块：不启动，最后一行说清有几个、在哪、怎么升级，存档一个字节都不动。
 ///
 /// A save with a chunk of an older version does not start; the last line says how many, where and

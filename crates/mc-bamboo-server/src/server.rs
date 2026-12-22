@@ -47,7 +47,7 @@ use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::{
-    config::ServerConfig,
+    config::{ForwardingMode, ServerConfig},
     connection,
     event::{PlayerInfo, ServerEvent},
     lists::ListDirectory,
@@ -751,6 +751,15 @@ pub enum StartError {
     /// readiness.
     #[error("{0}")]
     World(std::io::Error),
+    /// 现代转发没有密钥。不能当成没开转发：代理后面的离线模式服务器会让人直接冒名进来。
+    ///
+    /// Modern forwarding has no secret. It cannot count as no forwarding: an offline-mode server
+    /// behind a proxy would then let anyone in under any name.
+    #[error(
+        "代理转发是 modern，但没有填密钥（bamboo.toml 的 forwarding_secret）。服务器没有启动。\
+         请填上 Velocity 目录里 forwarding.secret 文件的内容；不用代理就把 forwarding 改成 \"off\""
+    )]
+    ForwardingSecret,
     /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -784,6 +793,9 @@ impl Server {
         fresh_libraries: bool,
     ) -> Result<Self, StartError> {
         let mut config = config.normalized();
+        if config.forwarding == ForwardingMode::Modern && config.forwarding_secret.is_empty() {
+            return Err(StartError::ForwardingSecret);
+        }
         let chunks_checked = match config.world_dir.as_deref() {
             Some(root) => {
                 mc_bamboo_game::save_session::check_world(root).map_err(StartError::World)?

@@ -148,8 +148,8 @@ pub struct ServerConfig {
     pub forwarding: ForwardingMode,
     /// Velocity 现代转发用的签名密钥，和代理的 `forwarding.secret` 文件内容相同。
     ///
-    /// 只有 [`ForwardingMode::Modern`] 会用到。留空时启动会退回 [`ForwardingMode::Off`]，
-    /// 因为没有密钥就无法验证代理的回应。
+    /// 只有 [`ForwardingMode::Modern`] 会用到。没有密钥就无法验证代理的回应，这时留空会拒绝启动
+    /// （[`StartError::ForwardingSecret`](crate::StartError::ForwardingSecret)）。
     pub forwarding_secret: String,
     /// 四份管理名单文件所在的目录。空路径表示工作目录，和官方一样。
     /// 测试把这个字段指到临时目录，不在仓库里留文件。
@@ -455,13 +455,6 @@ impl ServerConfig {
         // 所有负数都表示关闭压缩，统一成 -1，后面只比较这一个值。
         self.compression_threshold = self.compression_threshold.max(-1);
 
-        // 没有密钥就验不了签名，与其让每个代理都连不上，不如退回关闭模式。
-        if self.forwarding == ForwardingMode::Modern && self.forwarding_secret.is_empty() {
-            warn!("modern forwarding needs a secret, forwarding is disabled");
-            self.forwarding = ForwardingMode::Off;
-        }
-
-        // 上面那一步可能把转发关掉，所以互斥判断放在它后面。
         if self.online_mode && self.uses_proxy_forwarding() {
             warn!("online mode cannot be used together with proxy forwarding, turning it off");
             self.online_mode = false;
@@ -506,15 +499,6 @@ mod tests {
         config.normalized().compression_threshold
     }
 
-    fn with_forwarding(forwarding: ForwardingMode, secret: &str) -> ForwardingMode {
-        let config = ServerConfig {
-            forwarding,
-            forwarding_secret: secret.to_owned(),
-            ..ServerConfig::default()
-        };
-        config.normalized().forwarding
-    }
-
     #[test]
     fn view_distance_is_clamped_like_the_official_server() {
         assert_eq!(with_view_distance(0), 2);
@@ -550,11 +534,10 @@ mod tests {
         );
     }
 
-    fn with_online_mode(forwarding: ForwardingMode, secret: &str) -> bool {
+    fn with_online_mode(forwarding: ForwardingMode) -> bool {
         let config = ServerConfig {
             online_mode: true,
             forwarding,
-            forwarding_secret: secret.to_owned(),
             ..ServerConfig::default()
         };
         config.normalized().online_mode
@@ -572,20 +555,14 @@ mod tests {
 
     #[test]
     fn online_mode_stays_on_while_nothing_forwards() {
-        assert!(with_online_mode(ForwardingMode::Off, ""));
+        assert!(with_online_mode(ForwardingMode::Off));
     }
 
     /// 代理已经替服务端验过身份了，再自己问一次 Mojang 必然失败，所以转发赢。
     #[test]
     fn forwarding_turns_online_mode_off() {
-        assert!(!with_online_mode(ForwardingMode::Legacy, ""));
-        assert!(!with_online_mode(ForwardingMode::Modern, "secret"));
-    }
-
-    /// 没有密钥的现代转发会先退回关闭，这时正版验证留着。
-    #[test]
-    fn modern_forwarding_without_a_secret_leaves_online_mode_alone() {
-        assert!(with_online_mode(ForwardingMode::Modern, ""));
+        assert!(!with_online_mode(ForwardingMode::Legacy));
+        assert!(!with_online_mode(ForwardingMode::Modern));
     }
 
     #[test]
@@ -609,29 +586,5 @@ mod tests {
     fn forwarding_is_off_by_default() {
         assert_eq!(ServerConfig::default().forwarding, ForwardingMode::Off);
         assert!(ServerConfig::default().forwarding_secret.is_empty());
-    }
-
-    #[test]
-    fn modern_forwarding_without_a_secret_falls_back_to_off() {
-        assert_eq!(
-            with_forwarding(ForwardingMode::Modern, ""),
-            ForwardingMode::Off
-        );
-        assert_eq!(
-            with_forwarding(ForwardingMode::Modern, "secret"),
-            ForwardingMode::Modern
-        );
-    }
-
-    #[test]
-    fn legacy_forwarding_needs_no_secret() {
-        assert_eq!(
-            with_forwarding(ForwardingMode::Legacy, ""),
-            ForwardingMode::Legacy
-        );
-        assert_eq!(
-            with_forwarding(ForwardingMode::Legacy, "unused"),
-            ForwardingMode::Legacy
-        );
     }
 }

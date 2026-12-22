@@ -43,6 +43,21 @@ fn forwarding(mode: ForwardingMode, secret: &str) -> ServerConfig {
     }
 }
 
+/// 没有密钥的现代转发不许开服，不能当成没开转发放人直接进来。
+///
+/// Modern forwarding without a secret refuses to start instead of running with forwarding off.
+#[tokio::test]
+async fn modern_forwarding_without_a_secret_refuses_to_start() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let error = mc_bamboo_server::Server::new(listener, forwarding(ForwardingMode::Modern, ""))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, mc_bamboo_server::StartError::ForwardingSecret),
+        "{error}"
+    );
+}
+
 fn textures(value: &str) -> ProfileProperty {
     ProfileProperty {
         name: "textures".to_owned(),

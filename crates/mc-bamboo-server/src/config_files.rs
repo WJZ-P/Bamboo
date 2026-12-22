@@ -863,21 +863,16 @@ impl BambooConfig {
         out
     }
 
-    /// 从解析好的 TOML 表格逐键取值。语法已经检查过，坏的单个键只回落自己。
-    fn from_table(table: &Table, file: &Path) -> Self {
+    /// 从解析好的 TOML 表格逐键取值。语法已经检查过，坏的单个键只回落自己；代理转发不能
+    /// 这样回落，已经由 [`read_forwarding`] 单独读好。
+    ///
+    /// Read each key from the parsed table. The syntax is already checked and a bad key falls
+    /// back alone, except proxy forwarding, which [`read_forwarding`] has read beforehand.
+    fn from_table(table: &Table, file: &Path, forwarding: ForwardingMode) -> Self {
         let defaults = Self::default();
         let seconds = |key: &str, default: Duration| -> Duration {
             let used = integer(table, key, file, default.as_secs() as usize, 1, 3600);
             Duration::from_secs(used as u64)
-        };
-        let forwarding = match string(table, "forwarding", file, "off").as_str() {
-            "legacy" => ForwardingMode::Legacy,
-            "modern" => ForwardingMode::Modern,
-            "off" => ForwardingMode::Off,
-            other => {
-                warn!(%other, file = %file.display(), key = "forwarding", used = "off", "invalid Bamboo config value, using default");
-                ForwardingMode::Off
-            }
         };
         let director_default = defaults.director_mode.name();
         let director_mode = {
@@ -2616,7 +2611,46 @@ fn read_bamboo(path: &Path) -> io::Result<BambooConfig> {
             info!(file = %path.display(), keys = %dropped.join(", "), "bamboo.toml was written by an older version; values equal to its old defaults now take the performance defaults");
         }
     }
-    Ok(BambooConfig::from_table(&table, path))
+    let forwarding = read_forwarding(path, &text, &table)?;
+    Ok(BambooConfig::from_table(&table, path, forwarding))
+}
+
+/// 代理转发写错了不能退回 `off`：代理后面的服务器是离线模式，关掉转发就谁都能直接连进来，
+/// 冒用任何人的名字。
+///
+/// A mistake in proxy forwarding must not fall back to `off`: a server behind a proxy runs in
+/// offline mode, and without forwarding anyone can connect directly under any name.
+fn read_forwarding(path: &Path, text: &str, table: &Table) -> io::Result<ForwardingMode> {
+    match table.get("forwarding").map(Value::as_str) {
+        None | Some(Some("off")) => return Ok(ForwardingMode::Off),
+        Some(Some("legacy")) => return Ok(ForwardingMode::Legacy),
+        Some(Some("modern")) => {}
+        Some(_) => {
+            return Err(source::bad_value(
+                path,
+                text,
+                "forwarding",
+                "forwarding 只能写 \"off\"、\"legacy\" 或 \"modern\"，要小写、加英文双引号",
+                "代理是 Velocity 就写 \"modern\"，是 BungeeCord 就写 \"legacy\"，不用代理就写 \"off\"，改好再启动",
+            ));
+        }
+    }
+    let secret = table.get("forwarding_secret");
+    if secret
+        .and_then(Value::as_str)
+        .is_some_and(|secret| !secret.is_empty())
+    {
+        return Ok(ForwardingMode::Modern);
+    }
+    let key = secret.map_or("forwarding", |_| "forwarding_secret");
+    Err(source::bad_value(
+        path,
+        text,
+        key,
+        "forwarding 是 \"modern\"，但 forwarding_secret 没有填，或者没加英文双引号",
+        "把 Velocity 目录里 forwarding.secret 文件的内容填进 forwarding_secret（加英文双引号）再启动；\
+         不用代理就把 forwarding 改成 \"off\"",
+    ))
 }
 
 /// 把两份文件写到服务器目录，每份都是写好临时文件再换上去，中途断电不会留半份。
@@ -3110,7 +3144,7 @@ mod tests {
         let dir = Temp::new();
         fs::write(
             dir.path().join(BAMBOO_FILE),
-            "entity_threads = -1\nmax_entity_collisions = -3\nmob_throttle_distance = -9\nmob_sleep_distance = \"far\"\nmob_wakeups_scale = 99\nmob_pathfinding_phase = \"yes\"\nmob_pathfinding_budget = -1\nmob_pathfinding_fail_cooldown = 3\ndeliveries_per_tick = \"many\"\nkeep_alive_seconds = 99\nforwarding = \"other\"\ndirector_mode = \"subtick\"\nreclaims_per_tick = 16\nisland_threads = -2\nislands = \"false\"\n",
+            "entity_threads = -1\nmax_entity_collisions = -3\nmob_throttle_distance = -9\nmob_sleep_distance = \"far\"\nmob_wakeups_scale = 99\nmob_pathfinding_phase = \"yes\"\nmob_pathfinding_budget = -1\nmob_pathfinding_fail_cooldown = 3\ndeliveries_per_tick = \"many\"\nkeep_alive_seconds = 99\ndirector_mode = \"subtick\"\nreclaims_per_tick = 16\nisland_threads = -2\nislands = \"false\"\n",
         )
         .unwrap();
         let loaded = read(dir.path()).unwrap();
@@ -3124,7 +3158,6 @@ mod tests {
         assert!(loaded.bamboo.mob_pathfinding_fail_cooldown);
         assert_eq!(loaded.bamboo.deliveries_per_tick, 64);
         assert_eq!(loaded.bamboo.keep_alive_interval, Duration::from_secs(15));
-        assert_eq!(loaded.bamboo.forwarding, ForwardingMode::Off);
         assert_eq!(
             loaded.bamboo.director_mode,
             DirectorMode::Thread,
@@ -3232,6 +3265,64 @@ mod tests {
         assert_eq!(bad.bamboo.log_level, "info");
         assert!(bad.bamboo.log_file_level.is_empty());
         assert!(bad.bamboo.log_filter.is_empty());
+    }
+
+    /// 代理转发写错了不许启动（退回 `off` 会让离线模式的后端被人冒名直连），文件原样留着；
+    /// 报错指到写错的那一行，不带出密钥。没用现代转发时不要求密钥。
+    ///
+    /// A mistake in proxy forwarding refuses the start (falling back to `off` would let anyone
+    /// join an offline-mode backend under any name) and leaves the file alone; the error points at
+    /// the line and never shows the secret. Only modern forwarding needs one.
+    #[test]
+    fn a_mistake_in_proxy_forwarding_stops_the_start() {
+        for (toml, place, says) in [
+            (
+                "island_threads = 2\nforwarding = \"Modern\"\n",
+                "第 2 行第 14 列",
+                "只能写",
+            ),
+            ("forwarding = true\n", "第 1 行第 14 列", "只能写"),
+            ("forwarding = \"modern\"\n", "第 1 行第 14 列", "没有填"),
+            (
+                "forwarding_secret = \"\"\nforwarding = \"modern\"\n",
+                "第 1 行第 21 列",
+                "没有填",
+            ),
+            (
+                "forwarding = \"modern\"\n\nforwarding_secret = 12345\n",
+                "第 3 行第 21 列",
+                "没有填",
+            ),
+        ] {
+            let dir = Temp::new();
+            let file = dir.path().join(BAMBOO_FILE);
+            fs::write(&file, toml).unwrap();
+            let error = load_or_create(dir.path(), true).unwrap_err().to_string();
+            for part in [
+                file.to_str().unwrap(),
+                place,
+                says,
+                "forwarding",
+                "服务器没有启动，文件没有改动",
+            ] {
+                assert!(error.contains(part), "{part} / {error}");
+            }
+            assert!(!error.contains("12345"), "{error}");
+            assert_eq!(read(dir.path()).unwrap_err().to_string(), error);
+            assert_eq!(fs::read_to_string(&file).unwrap(), toml);
+        }
+        for (toml, mode) in [
+            ("forwarding = \"legacy\"\n", ForwardingMode::Legacy),
+            ("forwarding = \"off\"\n", ForwardingMode::Off),
+            (
+                "forwarding = \"modern\"\nforwarding_secret = \"abc\"\n",
+                ForwardingMode::Modern,
+            ),
+        ] {
+            let dir = Temp::new();
+            fs::write(dir.path().join(BAMBOO_FILE), toml).unwrap();
+            assert_eq!(read(dir.path()).unwrap().bamboo.forwarding, mode);
+        }
     }
 
     /// 读不懂的 `bamboo.toml` 不许启动，两份文件都原样留着；报错说清哪个文件、第几行第几列、
