@@ -7,6 +7,7 @@ mod configuration;
 mod forwarding;
 mod login;
 mod outbound;
+mod pacing;
 mod play;
 mod report;
 mod status;
@@ -544,6 +545,11 @@ struct Connection {
     encryption: Option<Encryption>,
     /// 连接走到哪个阶段了。时限到点时要看它。
     phase: Phase,
+    /// 登录成功包到客户端确认之间的往返，客户端在网络线程上立刻回。
+    ///
+    /// From login success to its acknowledgement, which the client sends at once from its
+    /// network thread.
+    round_trip: Option<Duration>,
 }
 
 impl Connection {
@@ -568,6 +574,7 @@ impl Connection {
             compression: None,
             encryption: None,
             phase: Phase::Handshake,
+            round_trip: None,
             rate: None,
         }
     }

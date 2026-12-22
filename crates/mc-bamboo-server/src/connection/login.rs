@@ -289,12 +289,14 @@ pub(super) async fn finish(
         },
     )?;
     connection.write(&frame).await?;
+    let written = tokio::time::Instant::now();
 
     let Some(payload) = connection.next_frame().await? else {
         return Err(ConnectionError::ClosedBeforeJoining);
     };
     match LoginRequest::decode(&payload)? {
         LoginRequest::Acknowledged => {
+            connection.round_trip = Some(written.elapsed());
             connection.allow_full_size_frames();
             Ok(())
         }

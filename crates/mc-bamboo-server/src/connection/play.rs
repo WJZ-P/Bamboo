@@ -37,6 +37,7 @@ use tracing::info;
 use super::{
     Connection, ConnectionError, DISCONNECTED, finish,
     outbound::{self, MAX_QUEUED_BYTES, Outbound, OutboundQueue},
+    pacing::ChunkPacer,
     read_frame,
 };
 use crate::{players::PlayerSession, server::Shared};
@@ -73,6 +74,7 @@ pub(super) async fn serve(
         peer_ip,
         visitor,
         report_limit: _,
+        round_trip,
     } = connection;
     let player = PlayerId(session.entity_id);
     // 这名玩家自己的入站队列：请求和离开走它，收端随 `Join` 交给世界线程。
@@ -84,7 +86,9 @@ pub(super) async fn serve(
         player,
     };
 
+    let pacer = ChunkPacer::new(round_trip);
     let reader = RequestReader {
+        pacer: &pacer,
         report_packs: shared
             .network_plugins
             .get()
@@ -164,6 +168,7 @@ async fn exchange(
     let (outbound, queue) = outbound::channel(MAX_QUEUED_BYTES);
     let (mut read_half, mut write_half) = stream.split();
     let compression = reader.compression;
+    let pacer = reader.pacer;
     // 读和写在下面两个并发的任务里，各自拿走自己那个方向的 AES 流。
     let (encrypt, decrypt) = match encryption {
         Some(encryption) => {
@@ -173,7 +178,14 @@ async fn exchange(
         None => (None, None),
     };
 
-    let writer = write_queue(&mut write_half, queue, WRITE_TIMEOUT, compression, encrypt);
+    let writer = write_queue(
+        &mut write_half,
+        queue,
+        WRITE_TIMEOUT,
+        compression,
+        encrypt,
+        pacer,
+    );
     let rate = reader.rate.clone();
     let requests = async {
         reader.join(session, client, &outbound)?;
@@ -317,8 +329,10 @@ async fn write_queue<W: AsyncWrite + Unpin>(
     time_limit: Duration,
     compression: Option<i32>,
     mut encrypt: Option<EncryptHalf>,
+    pacer: &ChunkPacer,
 ) -> Result<(), ConnectionError> {
     while let Some(batch) = queue.next().await {
+        pacer.sending(Instant::now(), batch.segments());
         let uncompressed_len = batch.len_bytes();
         if compression.is_none() && encrypt.is_none() {
             // 各段本来就是完整的帧：逐段写，省掉一次整批拼接。一批仍共用一个写时限。
@@ -360,6 +374,7 @@ async fn write_queue<W: AsyncWrite + Unpin>(
 
 /// 读帧、解码，并决定每个请求由谁处理。
 struct RequestReader<'a> {
+    pacer: &'a ChunkPacer,
     report_packs: bool,
     configuration_tags: Option<Arc<mc_bamboo_game::NetworkTags>>,
     rate: Option<Arc<crate::rate::Counter>>,
@@ -603,6 +618,22 @@ impl RequestReader<'_> {
                 super::custom_click_action(action);
                 Ok(())
             }
+            PlayRequest::ChunkBatchReceived {
+                desired_chunks_per_tick,
+            } => {
+                let desired_chunks_per_tick = self
+                    .pacer
+                    .acknowledged(Instant::now(), desired_chunks_per_tick);
+                let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
+                    .ok_or(ConnectionError::TooManyRequests)?;
+                self.send_request(Inbound::Request {
+                    player: self.player,
+                    request: PlayRequest::ChunkBatchReceived {
+                        desired_chunks_per_tick,
+                    },
+                    in_flight,
+                })
+            }
             PlayRequest::Other(serverbound::COOKIE_RESPONSE) => {
                 Err(ConnectionError::UnexpectedQuery)
             }
@@ -792,6 +823,7 @@ mod tests {
                 Duration::from_secs(1),
                 compression,
                 None,
+                &ChunkPacer::new(None),
             )
             .await;
             if initial != 0 {
@@ -851,6 +883,7 @@ mod tests {
             Duration::from_secs(1),
             None,
             Some(encrypt),
+            &ChunkPacer::new(None),
         )
         .await
         .unwrap();
@@ -864,7 +897,15 @@ mod tests {
         let (mut near, _far) = duplex(4);
 
         outbound.push(vec![0; 16]);
-        let result = write_queue(&mut near, queue, Duration::from_millis(20), None, None).await;
+        let result = write_queue(
+            &mut near,
+            queue,
+            Duration::from_millis(20),
+            None,
+            None,
+            &ChunkPacer::new(None),
+        )
+        .await;
 
         assert!(matches!(result, Err(ConnectionError::WriteTimeout)));
     }
@@ -878,9 +919,16 @@ mod tests {
         outbound.push(vec![3]);
         outbound.finish();
         outbound.push(vec![4]);
-        write_queue(&mut near, queue, Duration::from_secs(1), None, None)
-            .await
-            .unwrap();
+        write_queue(
+            &mut near,
+            queue,
+            Duration::from_secs(1),
+            None,
+            None,
+            &ChunkPacer::new(None),
+        )
+        .await
+        .unwrap();
         drop(near);
 
         let mut written = Vec::new();
@@ -908,6 +956,7 @@ mod tests {
             Duration::from_secs(1),
             None,
             Some(encrypt),
+            &ChunkPacer::new(None),
         )
         .await
         .unwrap();
@@ -929,9 +978,16 @@ mod tests {
         outbound.push(batch.clone());
         outbound.finish();
 
-        write_queue(&mut near, queue, Duration::from_secs(1), Some(0), None)
-            .await
-            .unwrap();
+        write_queue(
+            &mut near,
+            queue,
+            Duration::from_secs(1),
+            Some(0),
+            None,
+            &ChunkPacer::new(None),
+        )
+        .await
+        .unwrap();
         drop(near);
 
         let mut written = Vec::new();
@@ -1007,6 +1063,7 @@ mod tests {
                     Duration::from_secs(30),
                     threshold,
                     encrypt,
+                    &ChunkPacer::new(None),
                 )
                 .await;
                 drop(near);
@@ -1083,6 +1140,7 @@ mod tests {
                 Duration::from_secs(1),
                 compression_threshold,
                 encrypt,
+                &ChunkPacer::new(None),
             )
             .await
             .unwrap();
@@ -1113,9 +1171,16 @@ mod tests {
         }
         outbound.finish();
         let (mut near, mut far) = duplex(64 * 1024);
-        write_queue(&mut near, queue, Duration::from_secs(1), Some(0), None)
-            .await
-            .unwrap();
+        write_queue(
+            &mut near,
+            queue,
+            Duration::from_secs(1),
+            Some(0),
+            None,
+            &ChunkPacer::new(None),
+        )
+        .await
+        .unwrap();
         drop(near);
 
         let mut written = Vec::new();

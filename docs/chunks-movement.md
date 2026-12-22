@@ -26,7 +26,7 @@
 2. **客户端收到 `player_position` 后只回 `accept_teleportation`，没有额外的移动包。** 官方服务端把确认包里的位置当作一次移动来处理。
 3. **跟踪范围既不是方形，也不是 `view_distance` 圈。** 它是集合 `T(vd)`：沿坐标轴半径 `vd + 1`，四角是圆的。`vd = 8` 时有 329 个区块。M1 的 `chunks_around` 发 289 个，和 `T(8)` 相比缺 44 个、多 4 个。
 4. **客户端只编译 8 个相邻区块列都到齐、且光照已启用的非空 section。** `T(vd)` 正好等于渲染范围 `R(vd)` 向外扩一圈。按 M1 的方形发送，`vd = 8` 时渲染范围内 257 个区块有 36 个永远编译不出来。
-5. **加载画面要等摄像机所在的 section 编译完才关闭，所以出生点周围 3×3 必须最先到。** 第一批的配额是 9 个、最近优先，`pending` 里至少有 9 个区块时正好是 3×3（见 7.4）。
+5. **加载画面要等摄像机所在的 section 编译完才关闭，所以出生点周围 3×3 必须最先到。** 最近的先发：官方第一批的配额是 9 个，正好是 3×3；Bamboo 是 25 个，前 9 个也是它们（见 7.4）。
 6. **客户端没有“等区块”的保护。** `ClientLevel.hasChunk` 恒为 `true`，走进还没收到的区块时没有碰撞，重力照常，玩家会掉下去。
 7. **`set_chunk_cache_center` 必须先于新区块发送。** 超出客户端范围的区块会被丢弃，只打一行 WARN，服务端不会知道，这个区块也不会被重新请求。
 8. **三个包的区块坐标编码不一样：** `set_chunk_cache_center` 是两个 VarInt，x 在前。`level_chunk_with_light` 是两个 Int，x 在前。`forget_level_chunk` 是一个 Long，**线上 z 在前**。
@@ -694,17 +694,17 @@ o 旧中心，n 新中心，# 不变，- 离开，+ 进入
 
 背景：TCP 的发送端如果比接收端快，数据会堆在 socket 缓冲区和进程内的队列里，内存和延迟都会涨。让接收方反过来限制发送方的机制叫背压（backpressure）。批次确认就是这里的背压。
 
-来源：`PlayerChunkSender`（常量已用 `javap -constants` 核对）。
+来源：`PlayerChunkSender`（常量已用 `javap -constants` 核对）。Bamboo 有三处和官方不同，都只影响快慢，包和次序不变：起始值和第一次确认之前的限制（7.1、7.4），闲下来以后收回起始值（7.2），确认里的数由连接层换成实测值（7.6）。
 
 ### 7.1 每名玩家的状态
 
-| 字段 | 初值 |
-|---|---|
-| `pending` | 空集合 |
-| `desired_chunks_per_tick` | 9.0 |
-| `batch_quota` | 0.0 |
-| `unacknowledged_batches` | 0 |
-| `max_unacknowledged_batches` | 1 |
+| 字段 | 官方初值 | Bamboo 初值 |
+|---|---|---|
+| `pending` | 空集合 | 空集合 |
+| `desired_chunks_per_tick` | 9.0 | 25.0（`START_CHUNKS_PER_TICK`） |
+| `batch_quota` | 0.0 | 0.0 |
+| `unacknowledged_batches` | 0 | 0 |
+| 第一次确认之前 | `max_unacknowledged_batches = 1`，只许一批 | `opening = true`，只发 5×5 里的，可以分几批 |
 
 常量：`MIN_CHUNKS_PER_TICK = 0.01`，`MAX_CHUNKS_PER_TICK = 64.0`，确认后的未确认批次上限 10。官方的 `desired_chunks_per_tick` 和 `batch_quota` 都是 `float`，Bamboo 用 `f32`。
 
@@ -713,13 +713,13 @@ o 旧中心，n 新中心，# 不变，- 离开，+ 进入
 每个玩家每 tick 最多一批，在 tick 的最后。
 
 ```text
-if unacked >= max_unacked: 结束
+if unacked >= 10: 结束
 cap   = max(1.0, desired)
 quota = min(quota + desired, cap)     // pending 为空时这一步也会执行
 if quota < 1.0: 结束
-if pending 为空: 结束
+if pending 为空: desired = min(desired, 25)，结束   // 官方没有这一步
 n = floor(quota)
-chunks = pending 里离玩家最近的 n 个，按 dx*dx + dz*dz 升序
+chunks = pending 里离玩家最近的 n 个，按 dx*dx + dz*dz 升序；opening 时只取 5×5 里的
 pending -= chunks
 unacked += 1
 发 chunk_batch_start
@@ -740,24 +740,24 @@ quota -= chunks.len
 unacked = max(0, unacked - 1)
 desired = value 是 NaN ? 0.01 : clamp(value, 0.01, 64.0)
 if unacked == 0: quota = 1.0
-max_unacked = 10
+opening = false                      // 官方是 max_unacked = 10
 ```
 
 ### 7.4 推论
 
-- **第一批最多 9 个。** 官方的 `pending` 只收已经准备好的区块（`ChunkMap.markChunkPendingToSend`），所以可能更少。Bamboo 的 `pending` 进世界时至少有 49 个，第一批一定是 9 个。距离平方是 0、1、1、1、1、2、2、2、2，正好是 3×3。这正是客户端关闭加载画面需要的（见 8.3）。
-- **第一批之后一定要等确认。** 第一次确认之前 `max_unacked` 是 1。
+- **第一次确认之前只发脚下 5×5。** 官方是 9 个，正好 3×3，也就是客户端关闭加载画面需要的（见 8.3）。可是画出脚下 3×3 要周围一圈也到齐（8 邻居规则），官方的第二批要等一个往返。5×5 约 150 KB，2 Mbps 的链路上也就占半秒多，近的在前，脚下 3×3 到的时刻不变。
+- **第一次确认之前可以分几批。** 区块往往分几刻才读好；官方这时只许一批，先读好一个就先发一个，后面的全等一个往返。
 - **确认之后最多有 10 批在路上。** 每批最多 64 个，所以未确认的区块上限是 640 个。
 - **收不到确认：** 发送停止，区块留在 `pending`。官方没有超时，也不断开，连接存活只靠 keep-alive。`forget_level_chunk` 和 `set_chunk_cache_center` 不受影响。
 - **速率：** `desired >= 1` 时每 tick 发 `floor(desired)` 个，配额被 `cap` 截断，小数部分不累积（3.5 就是每 tick 3 个）。`desired < 1` 时攒够 1.0 才发一个，比如 0.5 是每 2 tick 一个。
 - **发送不看 `hasClientLoaded`。** 加载期间照常发。
 
-推演：`pending` 足够多，第 3 tick 之前收到一次 `3.5` 的确认。
+推演：`pending` 足够多，第 3 tick 之前收到一次 `3.5` 的确认（`3.5` 指 7.6 换过之后的数）。
 
 | tick | 动作 | 发出 | 之后 quota | unacked |
 |---|---|---|---|---|
-| 1 | quota 0 → 9 | 9 | 0 | 1 |
-| 2 | 1 ≥ 1，停 | 0 | 0 | 1 |
+| 1 | quota 0 → 25 | 25 | 0 | 1 |
+| 2 | 5×5 发完了，等确认 | 0 | 25 | 1 |
 | 3 | 确认后 quota = 1，再 → 3.5 | 3 | 0.5 | 1 |
 | 4 | quota → 3.5 | 3 | 0.5 | 2 |
 | 12 | 一直没有新确认 | 3 | 0.5 | 10 |
@@ -777,11 +777,31 @@ finished(n)，n > 0 时：
 desired = (float)(7_000_000 / agg)
 ```
 
-- 初始值对应 3.5，不是服务端的起始值 9.0。
+- 初始值对应 3.5，不是官方服务端的起始值 9.0。
 - 单次**样本**被限制在 `agg` 的 1/3 到 3 倍之间，再和旧值加权平均，所以变化是渐进的。第一次确认时 `w = 1`，`agg` 最多变成 2 倍或 2/3。在很快的连接上，前几次确认大约是 5.25、6.75、8.10、9.35、10.51、11.62。最慢的第一次是 1.75。
 - `n = 0` 时不更新估算，但仍然发确认。
 - 这两个 handler **没有** `ensureRunningOnSameThread`，直接在网络线程执行（`Connection.channelRead0` → `packet.handle`，`handleChunkBatchFinished` 的字节码开头就是计算）。所以样本只反映从收到 start 到收到 finished 的时间，也就是网络和解码，不包含主线程处理区块的时间。确认也不会等主线程，加载画面期间照样很快回来。
 - 客户端对批次没有其他要求：`handleLevelChunkWithLight` 不检查是否在批次内。批次纯粹是限速协议。`batchSize` 写错只会让估算变差。
+- 所以照它发，**区块最多用上链路的 7/50**：它按「每刻只拿 7 ms 收区块」算，10 Mbps 的玩家铺满视距 10 要十几秒，其实两三秒就传得完。
+
+### 7.6 连接层按实测换掉确认里的数
+
+服务端自己知道每一批什么时候写出去、什么时候被确认，所以 `connection/pacing.rs` 的 `ChunkPacer` 在确认转给世界线程之前，把里面的数换成实测值，7.2 和 7.3 照旧用它：
+
+```text
+写一批帧之前，里面有 n 个区块：记 (现在, n)
+收到确认：取出最早的一条 (sent, n)
+    往返   = 最近 10～20 秒里最小的 (现在 - sent)，登录成功包到确认的往返也算一个样本
+    占用   = 现在 - max(上一次确认的时刻, sent + 往返)，至少每个区块 50 µs
+    两个和各减半再加上：占用、n
+    实测   = 0.75 × 50 ms × Σn / Σ占用
+    新的数 = min(实测, 上次的 2 倍, desired × 50/7)，不低于 desired
+```
+
+- 只用链路的四分之三，剩下的给移动、方块这些包，区块不会在路上越排越长。
+- `desired × 50/7` 是客户端自己量到的整条链路（含解码），快到它收不下时照它的来。
+- 每批的确认只减去传播时延，不减去传输时间，所以往返长的玩家也用得满链路。
+- 确认数对不上（多发了确认）时原样交给世界线程，和官方一样处理。
 
 ---
 
@@ -961,7 +981,7 @@ C→S  player_loaded, move_player_pos, client_tick_end, ...
 | `chunk_encoding.rs` `encode_chunk` | `block_mask`、`empty_block_mask` 写死为 0，重发的区块不带方块光。`readSectionList` 跳过两个掩码都没置位的 section，`replaceWithPacketData` 和 `enableChunkLight` 不调用 `propagateLightSources`，forget 时 `queueLightRemoval` 又清掉了旧数据。所以玩家放过发光方块的区块，走远再回来后没有方块光，直到附近再触发 `checkBlock`。平坦世界本身没有发光方块，M2 可以接受（第 12 节）。`fluid_count` 和方块实体写死为 0 的问题见 `blocks-inventory.md` 第 11 节 |
 | `config.rs` | `view_distance` 没有任何校验，`tests/join.rs` 用的是 1。官方 clamp 到 2..=32（`ChunkMap.setServerViewDistance`）。必须先处理配置，再算 `vd`：`server_view_distance` 小于 2 时，Rust 的 `clamp(2, server)` 因为 min 大于 max 而 panic |
 | `tests/join.rs` | `VIEW_DISTANCE = 1`、`CHUNKS = 9` 不再成立：`T(2)` 是 49 个 |
-| `tests/common/mod.rs` `read_chunks` | 必须回 `chunk_batch_received`，否则读完第一批 9 个就会一直等下去 |
+| `tests/common/mod.rs` `read_chunks` | 必须回 `chunk_batch_received`，否则读完第一次确认之前的 25 个就会一直等下去 |
 | 世界线程的出站队列 | 同一连接的包必须保持顺序，center 不能被区块超过。不能在世界线程上阻塞写 socket，否则一个慢客户端会拖慢所有人。队列大小和写超时见 `coverage.md` 第 5 节 |
 
 ---
