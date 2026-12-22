@@ -89,10 +89,9 @@ pub fn restore(server_dir: &Path, name: &str, expected: Option<&str>) -> io::Res
     // Windows cannot rename a directory with an open file inside, so let go first. If a server
     // opened the world at this moment the rename fails and nothing changes.
     #[cfg(windows)]
-    let current = {
-        drop(current);
-    };
+    drop(current);
     staged.replace(&world, kept.as_deref())?;
+    #[cfg(not(windows))]
     drop(current);
     tracing::warn!(
         backup = name,
