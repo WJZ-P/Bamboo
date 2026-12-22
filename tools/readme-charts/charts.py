@@ -10,9 +10,9 @@
 2. 画架构图 `assets/readme/architecture-*.svg`，以及标志、字标和几枚像素图标
    （都取自桌面 APP 自绘的像素画 `apps/desktop/src/art/`）。
 3. 数一遍仓库：测试函数、对拍子命令、手写 Rust 行数，写 `docs/bench/project-stats.json`。
-4. `docs/bench/results.json`（和 Paper、Folia 的同机实测）存在时，画 `assets/readme/vs-*.svg`，
-   并把图和中位数表写进 README.md / README.en.md 里 `readme-charts:vs` 标记之间；
-   不存在时那里只写一句「还在测」，不画任何图、不放任何数字。
+4. `docs/bench/results.json` 和 `stress.json`（和 Paper、Folia 的同机实测）都在时，把 `performance.py`
+   挑出来的性能亮点表写进 README.md / README.en.md 里 `readme-charts:vs` 标记之间；
+   缺一份时那里只写一句「还在测」，不放任何数字。
 5. 把 `docs/bench/*.json` 和 `assets/readme/` 拷进 `site/data/`、`site/gen/` 供本地预览网页
    （这两个目录不提交，部署时由 `.github/workflows/pages.yml` 同样拷贝）。
 
@@ -65,7 +65,6 @@ ASSETS = ROOT / "assets/readme"
 BENCH = ROOT / "docs/bench"
 PIXELS = ROOT / "apps/desktop/src/art/pixels.ts"
 WORDMARK = ROOT / "apps/desktop/src/art/wordmark.ts"
-REPO = "https://github.com/WJZ-P/Bamboo"
 
 LANGS = ("zh", "en")
 THEMES = ("light", "dark")
@@ -122,7 +121,6 @@ SERIES = {
     "violet": ("#6a3fc0", "#b48cff", "#3a2070"),
 }
 SERVER_NAMES = {"bamboo": "Bamboo", "paper": "Paper", "folia": "Folia"}
-SERVER_ORDER = ("bamboo", "paper", "folia")
 
 # --------------------------------------------------------------------------------------
 # 点阵字
@@ -497,138 +495,21 @@ TEXT = {
     "zh": {
         "internal_title": "Bamboo 自己的优化：改前 → 改后",
         "internal_axis": "改后是改前的几倍好（对数刻度，范围取下限）",
-        "plugin_title": "插件监听实体事件，不再拖慢实体阶段",
         "source": "出处",
-        "data": "数据",
         "arch_title": "按岛并行：每份可变状态同一时刻只有一个所有者",
-        "vs_overview_title": "Bamboo 对 Paper、Folia：每项指标差几倍",
-        "vs_overview_axis": "← Bamboo 落后|Bamboo 领先 →",
-        "vs_against": "对 {name}",
-        "higher": "越高越好",
-        "lower": "越低越好",
-        "missing": "未测",
-        "runs_note": "竖线是各轮的最小到最大，柱长是中位数",
-        "machine": "机器",
-        "median": "中位数",
         "pending": "和 Paper、Folia 的同机对比还在测量，结果落地后由 `python3 tools/readme-charts/charts.py` 生成到这里，测量方法和每轮原始数字随结果一起写在 `docs/benchmarks.md`。",
-        "table_scenario": "场景",
-        "table_metric": "指标",
-        "details": "每个场景的详细图",
-        "bench_setup": "线程数对齐：Paper / Folia 的区块工作线程 13 条、Folia 的 tick 线程 7 条，和 Bamboo 缺省一样；Java 堆初始 1 GB、上限 10 GB、不预触；每个场景 3 轮取中位数；假玩家和服务端在同一台机器上",
-        "memory_note": "常驻内存三家用同一方法量。Java 两家的堆初始 1 GB、上限 10 GB、不预触：G1 会让堆长大、攒一批垃圾再回收，空出来的内存也不急着还给系统；堆上限设小一点，Java 的常驻内存会更小，GC 更频繁，这次没有量",
-        "heap_note": "只有 Java 有：GC 后还在用的堆，用来看 Java 两家的常驻内存里有多少是实际要用的",
-        "no_heap": "没有 Java 堆",
-        "overview_memory": "常驻内存三家同一方法量；Java 两家 GC 后在用的堆：200 人时 6.6–6.9 GB，比 Bamboo 的常驻 5,571 MiB 还多，3000 只家畜时约 0.5 GB",
-        "all_medians": "全部指标的中位数",
-        "main_table": "线程数对齐、Java 堆初始 1 GB 上限 10 GB 不预触，每个场景 3 轮取中位数。「—」表示没有这一项：Bamboo 没有 Java 堆。",
-        "appendix_summary": "附录：开箱线程数下的旧结果",
-        "machine_line": "{cpu}，{cores} 核（{p} 个性能核 + {e} 个能效核），{mem} GB 内存，{os}",
     },
     "en": {
         "internal_title": "Bamboo's own optimizations: before → after",
         "internal_axis": "Times better after than before (log scale, lower bound of ranges)",
-        "plugin_title": "Plugins listening to entity events no longer slow the entity phase",
         "source": "Source",
-        "data": "Data",
         "arch_title": "Island parallelism: every piece of mutable state has one owner at a time",
-        "vs_overview_title": "Bamboo vs Paper and Folia: ratio per metric",
-        "vs_overview_axis": "← Bamboo behind|Bamboo ahead →",
-        "vs_against": "vs {name}",
-        "higher": "higher is better",
-        "lower": "lower is better",
-        "missing": "not measured",
-        "runs_note": "Whiskers span the runs (min to max); bars are medians",
-        "machine": "Machine",
-        "median": "median",
         "pending": "The same-machine comparison with Paper and Folia is still being measured. Once the results land, `python3 tools/readme-charts/charts.py` renders the charts here; the method and the raw numbers of every run land with them in `docs/benchmarks.md`.",
-        "table_scenario": "Scenario",
-        "table_metric": "Metric",
-        "details": "Detailed chart per scenario",
-        "bench_setup": "Threads matched: Paper / Folia run 13 chunk workers and Folia 7 tick threads, Bamboo's defaults; Java heap starts at 1 GB, capped at 10 GB, not pre-touched; median of 3 runs per scenario; bots on the same machine",
-        "memory_note": "Resident memory is measured the same way for all three. The Java heap starts at 1 GB, capped at 10 GB, not pre-touched: G1 lets it grow and collects garbage in batches, and is slow to hand freed memory back; a lower cap would shrink Java's footprint and collect more often, which was not measured",
-        "heap_note": "Java only: heap still in use after GC, showing how much of the Java footprint is actually needed",
-        "no_heap": "no Java heap",
-        "overview_memory": "Resident memory is measured the same way for all three; Java heap in use after GC: 6.6–6.9 GB at 200 players, more than Bamboo's 5,571 MiB footprint, about 0.5 GB with 3000 animals",
-        "all_medians": "Medians of every metric",
-        "main_table": "Threads matched, Java heap 1 GB initial, 10 GB cap, not pre-touched; median of 3 runs per scenario. \"—\" means the metric does not apply: Bamboo has no Java heap.",
-        "appendix_summary": "Appendix: older results with out-of-the-box thread counts",
-        "machine_line": "{cpu}, {cores} cores ({p} performance + {e} efficiency), {mem} GB, {os}",
     },
 }
 
 W = 880
 PAD = 28
-
-# 总览图挑的指标：(场景 id, 指标 id, 中文标签, 英文标签)。领先的几项和落后的几项都放：
-# 跑图 TPS 旁边就是跑图送区块，200 人 TPS 旁边就是命令往返。
-OVERVIEW_PICKS = [
-    ("startup-idle", "join_secs", "冷启动到能进服", "Cold start until joinable"),
-    ("startup-idle", "idle_cpu", "空载 CPU", "Idle CPU"),
-    ("startup-idle", "idle_memory", "空载常驻内存", "Idle resident memory"),
-    ("explore-20", "tps", "20 人跑图：TPS", "20 exploring: TPS"),
-    ("explore-20", "chunks_per_sec", "20 人跑图：每秒送达区块", "20 exploring: chunks/s"),
-    ("spread-100", "tps", "100 人分散：TPS", "100 spread out: TPS"),
-    ("spread-200", "tps", "200 人分散：TPS", "200 spread out: TPS"),
-    ("spread-200", "command_rtt_p99", "200 人分散：命令往返 p99", "200 spread out: command p99"),
-    ("spread-200", "memory", "200 人分散：常驻内存", "200 spread out: resident memory"),
-    ("spread-50", "cpu", "50 人分散：CPU", "50 spread out: CPU"),
-    ("spread-100", "cpu", "100 人分散：CPU", "100 spread out: CPU"),
-    ("entities-1000", "command_rtt_p99", "1000 只家畜：命令往返 p99", "1000 farm animals: command p99"),
-    ("entities-3000", "memory", "3000 只家畜：常驻内存", "3000 farm animals: resident memory"),
-]
-
-# 常驻内存：三家同一方法量。GC 后的堆：只有 Java 有，Bamboo 一栏是 null。
-RESIDENT_MEMORY_METRICS = {"memory", "memory_at_join", "idle_memory"}
-HEAP_METRICS = {"heap_after_gc", "idle_heap_after_gc"}
-
-
-UNITS_ZH = {"% of one core": "% 单核"}
-
-
-def unit_text(unit: str, lang: str) -> str:
-    return UNITS_ZH.get(unit, unit) if lang == "zh" else unit
-
-
-def appendix_scenarios(results: dict) -> list[dict]:
-    return list((results.get("appendix_out_of_box") or {}).get("scenarios", []))
-
-
-def is_resident_memory(metric: dict) -> bool:
-    return metric.get("id") in RESIDENT_MEMORY_METRICS
-
-
-def is_heap(metric: dict) -> bool:
-    return metric.get("id") in HEAP_METRICS
-
-
-def machine_text(results: dict, lang: str) -> str:
-    machine = results.get("machine", {})
-    if machine.get("performance_cores") and machine.get("efficiency_cores") and machine.get("cpu"):
-        return TEXT[lang]["machine_line"].format(
-            cpu=machine["cpu"],
-            cores=machine.get("cores", ""),
-            p=machine["performance_cores"],
-            e=machine["efficiency_cores"],
-            mem=machine.get("memory_gib", "?"),
-            os=machine.get("os", ""),
-        )
-    line = ", ".join(str(machine[k]) for k in ("model", "cpu", "os") if machine.get(k))
-    if machine.get("cores"):
-        line += f", {machine['cores']} cores" if lang == "en" else f"，{machine['cores']} 核"
-    if machine.get("memory_gib"):
-        line += f", {machine['memory_gib']} GiB" if lang == "en" else f"，{machine['memory_gib']} GiB 内存"
-    return line
-
-
-def bench_footer(results: dict, lang: str, extra: list[str]) -> list[str]:
-    t = TEXT[lang]
-    machine_line = machine_text(results, lang)
-    versions = ", ".join(
-        f"{SERVER_NAMES[s]} {results.get('servers', {}).get(s, {}).get('version', '')}".strip() for s in SERVER_ORDER
-    )
-    lines = [f"{t['machine']}: {machine_line}" if machine_line else "", t["bench_setup"], *extra, versions]
-    lines.append(f"{t['data']}: docs/bench/results.json · docs/benchmarks.md")
-    return [line for line in lines if line]
 
 
 def header(svg: Svg, title: str, subtitle: str | None = None) -> float:
@@ -910,184 +791,6 @@ def chart_architecture(glyphs: Glyphs, lang: str, theme: str) -> str:
 
 
 # --------------------------------------------------------------------------------------
-# 图：和 Paper、Folia 的同机实测
-# --------------------------------------------------------------------------------------
-
-
-def metric_value(metric: dict, server: str) -> float | None:
-    value = (metric.get("median") or {}).get(server)
-    if value is None or not isinstance(value, (int, float)) or isinstance(value, bool) or math.isnan(value):
-        return None
-    return float(value)
-
-
-def metric_runs(metric: dict, server: str) -> list[float]:
-    runs = (metric.get("runs") or {}).get(server) or []
-    return [float(v) for v in runs if isinstance(v, (int, float)) and not isinstance(v, bool)]
-
-
-def format_number(value: float) -> str:
-    magnitude = abs(value)
-    if magnitude >= 1000:
-        return f"{value:,.0f}"
-    if magnitude >= 100:
-        return f"{value:.0f}"
-    if magnitude >= 10:
-        return f"{value:.1f}"
-    return f"{value:.2f}"
-
-
-def advantage(metric: dict, server: str) -> float | None:
-    """Bamboo 比对方好几倍（大于 1 是 Bamboo 好）。"""
-    ours = metric_value(metric, "bamboo")
-    theirs = metric_value(metric, server)
-    if ours is None or theirs is None or ours <= 0 or theirs <= 0:
-        return None
-    return ours / theirs if metric.get("better", "higher") == "higher" else theirs / ours
-
-
-def chart_scenario(glyphs: Glyphs, results: dict, scenario: dict, lang: str, theme: str) -> str:
-    t = TEXT[lang]
-    svg = Svg(glyphs, W, theme)
-    c = svg.colors
-    top = header(svg, scenario.get(f"title_{lang}") or scenario["id"], scenario.get(f"notes_{lang}"))
-    left = PAD + 12
-    name_width = max(svg.text_width(n, 2) for n in SERVER_NAMES.values()) + 16
-    bar_left = left + name_width
-    bar_right = W - PAD - 150
-    description = []
-    for metric in scenario.get("metrics", []):
-        title = metric.get(f"title_{lang}") or metric["id"]
-        unit = unit_text(metric.get("unit", ""), lang)
-        better = t["higher"] if metric.get("better", "higher") == "higher" else t["lower"]
-        svg.text(left, top, title, 2)
-        svg.text(left + svg.text_width(title, 2) + 12, top + 10, f"{unit} · {better}" if unit else better, 1, c["dim"])
-        top += svg.line_height(2) + 6
-        note = t["memory_note"] if is_resident_memory(metric) else t["heap_note"] if is_heap(metric) else None
-        if note:
-            top = svg.paragraph(left, top, note, W - PAD - 12 - left, 1, c["dim"]) + 6
-        values = [metric_value(metric, s) for s in SERVER_ORDER]
-        runs = {s: metric_runs(metric, s) for s in SERVER_ORDER}
-        maximum = max([v for v in values if v is not None] + [x for r in runs.values() for x in r] + [0])
-        maximum = maximum * 1.08 if maximum > 0 else 1
-        scores = [float(format_number(v).replace(",", "")) if v is not None else None for v in values]
-        for server, value, color in zip(SERVER_ORDER, values, rank_series(scores, metric.get("better"))):
-            svg.text(left, top + 2, SERVER_NAMES[server], 2, c["text"])
-            if value is None:
-                missing = t["no_heap"] if is_heap(metric) and server == "bamboo" else t["missing"]
-                svg.text(bar_left, top + 6, missing, 1, c["faint"])
-                description.append(f"{title} {SERVER_NAMES[server]}: {missing}")
-            else:
-                width = max(round((bar_right - bar_left) * max(value, 0) / maximum / 2) * 2, 2)
-                svg.block(bar_left, top + 2, width, 20, color)
-                run_values = runs[server]
-                if len(run_values) > 1:
-                    low = bar_left + (bar_right - bar_left) * min(run_values) / maximum
-                    high = bar_left + (bar_right - bar_left) * max(run_values) / maximum
-                    svg.hline(round(low / 2) * 2, max(round(high / 2) * 2, round(low / 2) * 2 + 2), top + 11, c["text"], 2)
-                    svg.vline(round(low / 2) * 2, top + 5, top + 19, c["text"])
-                    svg.vline(round(high / 2) * 2, top + 5, top + 19, c["text"])
-                end = max(bar_left + width, bar_left + (bar_right - bar_left) * max(run_values or [0]) / maximum)
-                svg.text(end + 12, top + 6, f"{format_number(value)} {unit}".strip(), 1)
-                description.append(f"{title} {SERVER_NAMES[server]}: {format_number(value)} {unit}")
-            top += 30
-        top += 14
-    top = footer(svg, top, [t["runs_note"], *bench_footer(results, lang, [])])
-    svg.height = top + PAD
-    panel = Svg(glyphs, W, theme)
-    panel.panel(0, 0, W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    return svg.render(scenario.get(f"title_{lang}") or scenario["id"], "; ".join(description))
-
-
-def chart_overview(glyphs: Glyphs, results: dict, lang: str, theme: str) -> str | None:
-    t = TEXT[lang]
-    picked = []
-    by_id = {scenario["id"]: scenario for scenario in results.get("scenarios", [])}
-    for scenario_id, metric_id, label_zh, label_en in OVERVIEW_PICKS:
-        metric = next((m for m in by_id.get(scenario_id, {}).get("metrics", []) if m.get("id") == metric_id), None)
-        if metric is not None:
-            picked.append((label_zh if lang == "zh" else label_en, metric))
-    if not picked:  # 数据里没有挑好的指标（例如测试数据），就放主结果里除 Java 堆以外的全部指标
-        for scenario in results.get("scenarios", []):
-            for metric in scenario.get("metrics", []):
-                if not is_heap(metric):
-                    title = f"{scenario.get(f'title_{lang}') or scenario['id']} · {metric.get(f'title_{lang}') or metric['id']}"
-                    picked.append((title, metric))
-    rows = []
-    for label, metric in picked:
-        ratios = {s: advantage(metric, s) for s in ("paper", "folia")}
-        if any(r is not None for r in ratios.values()):
-            rows.append((label, metric, ratios))
-    if not rows:
-        return None
-    svg = Svg(glyphs, W, theme)
-    c = svg.colors
-    top = header(svg, t["vs_overview_title"])
-    left = PAD + 12
-    label_width = 330
-    against_width = max(svg.text_width(t["vs_against"].format(name=n), 1) for n in ("Paper", "Folia")) + 12
-    bar_left = left + label_width + against_width
-    bar_right = W - PAD - 70
-    center = round((bar_left + bar_right) / 4) * 2
-    span = 3.0  # 1/8× 到 8×
-
-    def x_of(ratio: float) -> float:
-        value = max(-span, min(span, math.log2(ratio)))
-        return center + (bar_right - center) * value / span
-
-    plot_top = top
-    row_height = 58
-    plot_bottom = plot_top + row_height * len(rows)
-    for power in range(-int(span), int(span) + 1):
-        x = round(x_of(2.0**power) / 2) * 2
-        svg.vline(x, plot_top - 4, plot_bottom, c["axis"] if power == 0 else c["grid"], 2, 0 if power == 0 else 4)
-    description = []
-    for row_label, metric, ratios in rows:
-        scenario_title, metric_title = row_label, ""
-        lines = wrap(glyphs, row_label, label_width // 1)
-        line_top = top + 4
-        for line in lines[:3]:
-            svg.text(left, line_top, line, 1)
-            line_top += svg.line_height(1)
-        for index, server in enumerate(("paper", "folia")):
-            y = top + 4 + index * 24
-            svg.text(left + label_width, y + 2, t["vs_against"].format(name=SERVER_NAMES[server]), 1, c["dim"])
-            ratio = ratios[server]
-            if ratio is None:
-                svg.text(center + 10, y + 2, t["missing"], 1, c["faint"])
-                description.append(f"{scenario_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {t['missing']}")
-                continue
-            x = x_of(ratio)
-            start, end = (center, x) if x >= center else (x, center)
-            width = max(round((end - start) / 2) * 2, 2)
-            svg.block(round(start / 2) * 2, y, width, 14, "bamboo" if ratio >= 1 else "redstone")
-            label = f"{ratio:.2f}×" if ratio < 10 else f"{ratio:.0f}×"
-            if ratio >= 1:
-                svg.text(round(start / 2) * 2 + width + 8, y + 2, label, 1)
-            elif round(start / 2) * 2 - 8 - svg.text_width(label, 1) < bar_left:
-                svg.text(center + 8, y + 2, label, 1)  # 左边放不下就写在 1× 线右边
-            else:
-                svg.text(round(start / 2) * 2 - 8, y + 2, label, 1, c["text"], "end")
-            description.append(f"{scenario_title} {t['vs_against'].format(name=SERVER_NAMES[server])}: {label}")
-        top += row_height
-    svg.hline(bar_left - 4, bar_right + 2, plot_bottom, c["axis"])
-    for power in range(-int(span), int(span) + 1):
-        svg.text(x_of(2.0**power), plot_bottom + 8, tick_label(2.0**power), 1, c["faint"], "middle")
-    top = plot_bottom + 28
-    behind, ahead = t["vs_overview_axis"].split("|")
-    svg.text(center - 12, top, behind, 1, c["dim"], "end")
-    svg.text(center + 12, top, ahead, 1, c["dim"])
-    top += svg.line_height(1) + 12
-    top = footer(svg, top, bench_footer(results, lang, [t["overview_memory"]]))
-    svg.height = top + PAD
-    panel = Svg(glyphs, W, theme)
-    panel.panel(0, 0, W, svg.height)
-    svg.parts = panel.parts + svg.parts
-    return svg.render(t["vs_overview_title"], "; ".join(description))
-
-
-# --------------------------------------------------------------------------------------
 # 徽章
 # --------------------------------------------------------------------------------------
 
@@ -1125,74 +828,22 @@ def badges(stats: dict) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------------------
-# README 里的对比图位
+# README 里的性能亮点表
 # --------------------------------------------------------------------------------------
 
 MARK_START = "<!-- readme-charts:vs:start -->"
 MARK_END = "<!-- readme-charts:vs:end -->"
 
 
-def picture(name: str, lang: str, alt: str) -> str:
-    return (
-        "<picture>\n"
-        f'  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/{name}-{lang}-dark.svg">\n'
-        f'  <img src="assets/readme/{name}-{lang}-light.svg" alt="{escape(alt)}" width="100%">\n'
-        "</picture>"
-    )
+def vs_section(results: dict | None, lang: str) -> str:
+    if results is None or "stress" not in results:
+        return TEXT[lang]["pending"]
+    from performance import highlights
+
+    return highlights(results, results["stress"], lang)
 
 
-def vs_section(results: dict | None, lang: str, chart_names: list[str]) -> str:
-    t = TEXT[lang]
-    if results is None:
-        return t["pending"]
-    blocks = []
-    if "stress" in results:
-        from performance import highlights
-        return highlights(results, results["stress"], lang)
-    if "vs-overview" in chart_names:
-        blocks.append(picture("vs-overview", lang, t["vs_overview_title"]))
-
-    def median_table(scenarios: list[dict]) -> str:
-        header_cells = [t["table_scenario"], t["table_metric"]] + [SERVER_NAMES[s] for s in SERVER_ORDER]
-        table = ["| " + " | ".join(header_cells) + " |", "|" + "---|" * 2 + "---:|" * 3]
-        for scenario in scenarios:
-            for metric in scenario.get("metrics", []):
-                table.append(median_row(scenario, metric))
-        return "\n".join(table)
-
-    def median_row(scenario: dict, metric: dict) -> str:
-        unit = unit_text(metric.get("unit", ""), lang)
-        better = "↑" if metric.get("better", "higher") == "higher" else "↓"
-        cells = [scenario.get(f"title_{lang}") or scenario["id"], f"{metric.get(f'title_{lang}') or metric['id']}（{unit} {better}）" if lang == "zh" else f"{metric.get(f'title_{lang}') or metric['id']} ({unit} {better})"]
-        values = {s: metric_value(metric, s) for s in SERVER_ORDER}
-        present = [v for v in values.values() if v is not None]
-        best = (max(present) if metric.get("better", "higher") == "higher" else min(present)) if present else None
-        shown = {format_number(v) for v in present}
-        # 显示出来一样的不加粗（20.0 对 20.0）；GC 后的堆只有 Java 两家，不评高下
-        bold = best is not None and len(shown) > 1 and not is_heap(metric)
-        for server in SERVER_ORDER:
-            value = values[server]
-            if value is None:
-                cells.append("—")
-            else:
-                text = format_number(value)
-                cells.append(f"**{text}**" if bold and text == format_number(best) else text)
-        return "| " + " | ".join(cells) + " |"
-
-    medians = [f"<details>\n<summary>{t['all_medians']}</summary>\n", t["main_table"], "", median_table(results.get("scenarios", [])), ""]
-    medians += [t["memory_note"] + ("。" if lang == "zh" else "."), "", "</details>"]
-    blocks.append("\n".join(medians))
-    details = [f"<details>\n<summary>{t['details']}</summary>\n"]
-    for scenario in results.get("scenarios", []):
-        name = f"vs-{scenario['id']}"
-        if name in chart_names:
-            details.append(picture(name, lang, scenario.get(f"title_{lang}") or scenario["id"]) + "\n")
-    details.append("</details>")
-    blocks.append("\n".join(details))
-    return "\n\n".join(blocks)
-
-
-def update_readme(path: Path, lang: str, results: dict | None, chart_names: list[str]) -> bool:
+def update_readme(path: Path, lang: str, results: dict | None) -> bool:
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
@@ -1201,7 +852,7 @@ def update_readme(path: Path, lang: str, results: dict | None, chart_names: list
         return False
     before, rest = text.split(MARK_START, 1)
     _, after = rest.split(MARK_END, 1)
-    new = before + MARK_START + "\n\n" + vs_section(results, lang, chart_names) + "\n\n" + MARK_END + after
+    new = before + MARK_START + "\n\n" + vs_section(results, lang) + "\n\n" + MARK_END + after
     if new != text:
         path.write_text(new, encoding="utf-8")
         return True
@@ -1255,7 +906,7 @@ def project_stats() -> dict:
 # 入口
 # --------------------------------------------------------------------------------------
 
-ICONS = ("bamboo", "relay", "bolt", "shield", "chip", "plugin", "gem", "terminal", "sapling", "clock", "scroll", "gear", "signal", "memory", "folder", "link")
+ICONS = ("bamboo", "relay", "bolt", "shield", "chip", "plugin", "gem", "terminal", "sapling", "scroll", "gear", "signal", "folder", "link")
 
 
 def write(path: Path, content: str, written: list[Path]) -> None:
@@ -1271,33 +922,18 @@ def load_json(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def generate(out: Path, results: dict | None, internal: dict, glyphs: Glyphs) -> tuple[list[Path], list[str]]:
+def generate(out: Path, internal: dict, glyphs: Glyphs) -> list[Path]:
     written: list[Path] = []
     write(out / "logo.svg", icon_svg("bamboo", 128 // len(pixel_items()["bamboo"])), written)
     write(out / "wordmark.svg", wordmark_svg(), written)
     for name in ICONS:
         write(out / "icons" / f"{name}.svg", icon_svg(name, 64 // len(pixel_items()[name])), written)
-    chart_names: list[str] = []
     for lang in LANGS:
         for theme in THEMES:
             write(out / f"internal-{lang}-{theme}.svg", chart_internal(glyphs, internal, lang, theme), written)
             write(out / f"plugin-{lang}-{theme}.svg", chart_plugin(glyphs, internal, lang, theme), written)
             write(out / f"architecture-{lang}-{theme}.svg", chart_architecture(glyphs, lang, theme), written)
-            if results is not None:
-                overview = chart_overview(glyphs, results, lang, theme)
-                if overview:
-                    write(out / f"vs-overview-{lang}-{theme}.svg", overview, written)
-                    chart_names.append("vs-overview")
-                for scenario in results.get("scenarios", []):
-                    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", scenario["id"]):
-                        raise SystemExit(f"场景 id 只能用小写字母、数字和连字符：{scenario['id']!r}")
-                    write(out / f"vs-{scenario['id']}-{lang}-{theme}.svg", chart_scenario(glyphs, results, scenario, lang, theme), written)
-                    chart_names.append(f"vs-{scenario['id']}")
-    # 上一次生成、这次不再生成的对比图删掉，免得 README 指向过期的图。
-    for stale in out.glob("vs-*.svg"):
-        if stale not in written:
-            stale.unlink()
-    return written, sorted(set(chart_names))
+    return written
 
 
 def sync_site() -> None:
@@ -1339,7 +975,7 @@ def main(argv: list[str] | None = None) -> int:
     if internal is None:
         raise SystemExit(f"找不到 {args.internal}")
     out = args.out or ASSETS
-    written, chart_names = generate(out, results, internal, glyphs)
+    written = generate(out, internal, glyphs)
     print(f"写了 {len(written)} 个文件到 {out}")
     if args.out is None:
         stats = project_stats()
@@ -1349,12 +985,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"仓库统计：{stats['tests']} 个测试，{stats['oracle_subcommands']} 个对拍子命令，{stats['rust_lines']} 行 Rust")
         if not args.no_readme:
             for name, lang in (("README.md", "zh"), ("README.en.md", "en")):
-                if update_readme(ROOT / name, lang, results, chart_names):
-                    print(f"更新了 {name} 的对比图位")
+                if update_readme(ROOT / name, lang, results):
+                    print(f"更新了 {name} 的性能亮点表")
         if not args.no_site:
             sync_site()
     if results is None:
-        print(f"没有 {args.results}：跳过和 Paper、Folia 的对比图")
+        print(f"没有 {args.results}：README 的性能亮点表写成「还在测」")
     if glyphs.missing:
         print("警告：字形表里没有这些字，用系统字体代替：" + "".join(sorted(glyphs.missing)), file=sys.stderr)
         print("  可以运行 python3 tools/readme-charts/build_glyphs.py --add '<这些字>' 补进字形表", file=sys.stderr)
