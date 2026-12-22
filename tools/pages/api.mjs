@@ -139,7 +139,7 @@ export function apiReference(tokens, md) {
   console.log(`API ${entries.abi}: ${total} native, ${shared} shared, 2 guest helpers`);
   const heading = render(tokens.slice(0, 3));
   const body = heading + `<p class="api-meta">C ABI ${entries.abi} · 原生和 WASM 共享 ${total} 个接口</p>
-    <div class="api-tools" hidden>
+    <div class="api-tools">
       <input type="search" id="api-query" placeholder="搜索用途或函数名，例如传送、背包、run_on_player" aria-label="搜索接口">
       <select id="api-runtime" aria-label="显示调用示例">
         <option value="">两套示例</option>

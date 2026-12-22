@@ -87,7 +87,9 @@ function renderDoc(source) {
   const slugger = new GithubSlugger();
   const headings = [];
   const tokens = md.parse(read(source), {});
+  let inCell = false;
   for (const [i, token] of tokens.entries()) {
+    if (/^t[dh]_/.test(token.type)) inCell = token.nesting > 0;
     if (token.type === "heading_open") {
       const title = tokens[i + 1].children.map(t => t.content).join("").trim();
       const id = slugger.slug(title);
@@ -101,6 +103,8 @@ function renderDoc(source) {
         inLink = true;
         child.attrSet("href", localLink(source, child.attrGet("href")));
       } else if (child.type === "link_close") inLink = false;
+      // 表格里只有哈希、长路径这类才许从中间断开，见 reference.css。
+      else if (inCell && child.type === "code_inline" && child.content.length > 32) child.attrSet("class", "long");
       else if (child.type === "image") child.attrSet("src", localLink(source, child.attrGet("src"), true));
       // 文档索引有些文件名只标了行内代码，也让它们可以点开。
       else if (source === "docs/README.md" && !inLink && child.type === "code_inline" && pages.has("docs/" + child.content)) {
@@ -124,7 +128,7 @@ function aiNotice(root) {
     <span><span lang="zh-CN">用 AI 写插件？请让 AI 先读</span><span lang="en">Building a plugin with AI? Start with</span>
       <a href="${root}/llms.txt">llms.txt</a></span>
     <a href="${root}/llms-full.txt"><span lang="zh-CN">完整参考</span><span lang="en">Full reference</span></a>
-    <button type="button" class="btn btn-small" id="copy-ai" hidden aria-live="polite">
+    <button type="button" class="btn btn-small" id="copy-ai" aria-live="polite">
       <span lang="zh-CN">复制提示词</span><span lang="en">Copy prompt</span>
     </button>
   </aside>`;
@@ -153,9 +157,10 @@ ${file === "catalog.html" ? '<link rel="stylesheet" href="catalog.css"><script s
 </head>
 <body>
 <a class="skip" href="#content"><span lang="zh-CN">跳到正文</span><span lang="en">Skip to content</span></a>
-<header class="nav scrolled">
+<header class="nav">
   <div class="nav-inner ref-nav">
     <a class="brand" href="${root}/index.html" aria-label="Bamboo"><img src="${root}/gen/logo.svg" width="32" height="32" alt=""><span>BAMBOO</span></a>
+    <a class="get" href="${root}/index.html#start"><span lang="zh-CN">下载</span><span lang="en">Download</span></a>
     <a href="${root}/${index}" ${file === index ? 'aria-current="page"' : ""}><span lang="zh-CN">文档</span><span lang="en">Docs</span></a>
     <a href="${root}/catalog.html" ${file === "catalog.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">插件目录</span><span lang="en">Catalog</span></a>
     <a href="${root}/plugins.html" ${file === "plugins.html" ? 'aria-current="page"' : ""}><span lang="zh-CN">事件</span><span lang="en">Events</span></a>
@@ -173,10 +178,12 @@ const docs = new Map([...pages.keys()].map(source => [source, renderDoc(source)]
 const pluginPage = plugins(aiNotice("."));
 // The homepage cards share the same verified catalog as the two references.
 const totals = { calls: docs.get("docs/plugin-reference.md").methods.length, events: pluginPage.events.length };
-const landing = readFileSync(out + "/index.html", "utf8").replace(
-  /(<span data-plugin-count="(calls|events)">)\d+(<\/span>)/g,
-  (_, open, field, close) => open + totals[field] + close,
-);
+const facts = JSON.parse(read("docs/bench/project-stats.json"));
+const shown = Object.fromEntries(["tests", "oracle_subcommands", "crates"].map(key => [key, facts[key].toLocaleString("en")]));
+shown.rust_lines = `<span lang="zh-CN">${Math.round(facts.rust_lines / 1e4)} 万</span><span lang="en">${(facts.rust_lines / 1e6).toFixed(2)}M</span>`;
+const landing = readFileSync(out + "/index.html", "utf8")
+  .replace(/(<span data-plugin-count="(calls|events)">)\d+(<\/span>)/g, (_, open, field, close) => open + totals[field] + close)
+  .replace(/(<b data-stat="(\w+)">).*?(<\/b>)/g, (_, open, field, close) => open + shown[field] + close);
 writeFileSync(out + "/index.html", landing);
 const guest = md.parse(read("docs/plugin-guide.md"), {}).find(token =>
   token.type === "fence" && token.info === "rust" && token.content.includes("bamboo_wasm::export!"));
@@ -195,15 +202,16 @@ for (const [source, file] of pages) {
       `<li><a href="${path.relative("docs", target)}">${esc(docs.get(src).title)} <small>${esc(src)}</small></a></li>`).join("")}</ul>
   </section>` : "";
   write(file, title, `<main class="wrap reference reading-grid" id="content">
-    <aside class="panel side">
+    <aside class="panel side${source === "docs/plugin-reference.md" ? "" : " toc"}">
       <details open id="outline">
-        <summary><span lang="zh-CN">本页目录</span><span lang="en">On this page</span></summary>
+        <summary><span lang="zh-CN">本页目录</span><span lang="en">On this page</span> <span id="outline-now"></span></summary>
         <nav>
           <a href="#content">${esc(title)}</a>
           ${directory ? '<a href="#all-docs"><span lang="zh-CN">全部文档</span><span lang="en">All documents</span></a>' : ""}
           ${toc}
         </nav>
       </details>
+      <script>if (matchMedia("(max-width: 860px)").matches) document.getElementById("outline").open = false;</script>
     </aside>
     <div class="reader">
       <div class="crumbs"><a href="${root}/${index}">docs</a> / ${esc(path.basename(source))}

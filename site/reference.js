@@ -22,7 +22,6 @@ if (copyAI) {
   const url = $(".ai-notice a").href;
   const label = copyAI.innerHTML;
   let timer;
-  copyAI.hidden = false;
   copyAI.addEventListener("click", async () => {
     const en = root.lang === "en";
     const prompt = en
@@ -48,16 +47,39 @@ if (outline) {
   outline.addEventListener("click", e => {
     if (narrow.matches && e.target.closest("a")) outline.open = false;
   });
-  const active = () => {
-    const current = [...outline.querySelectorAll("a")].find(a => a.hash === location.hash);
-    outline.querySelector("[aria-current]")?.removeAttribute("aria-current");
-    if (current) {
-      current.setAttribute("aria-current", "location");
-      if (outline.open) current.parentElement.scrollTop = current.offsetTop - 80;
+  // 目录跟着正文走：最后一个越过导航条的标题就是正在读的一节。
+  const nav = outline.querySelector("nav");
+  const links = new Map([...nav.querySelectorAll("a")].map(a => [decodeURIComponent(a.hash.slice(1)), a]));
+  const heads = [...document.querySelectorAll(".prose :is(h2, h3, h4)[id]")].filter(h => links.has(h.id));
+  const now = $("#outline-now");
+  let current;
+  function follow() {
+    if (!heads.length || !heads[0].getClientRects().length) return;
+    const line = parseFloat(getComputedStyle(root).scrollPaddingTop) + 12;
+    let low = 0, high = heads.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (heads[middle].getBoundingClientRect().top <= line) low = middle + 1;
+      else high = middle;
     }
-  };
-  active();
-  addEventListener("hashchange", active);
+    const link = low ? links.get(heads[low - 1].id) : nav.querySelector("a");
+    if (link === current) return;
+    current?.removeAttribute("aria-current");
+    current = link;
+    link.setAttribute("aria-current", "location");
+    if (now) now.textContent = low ? link.textContent : "";
+    if (outline.open && (link.offsetTop < nav.scrollTop || link.offsetTop > nav.scrollTop + nav.clientHeight - 60)) {
+      nav.scrollTop = link.offsetTop - nav.clientHeight / 3;
+    }
+  }
+  let queued = false;
+  addEventListener("scroll", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; follow(); });
+  }, { passive: true });
+  follow();
+  addEventListener("hashchange", follow);
 }
 
 const docs = $("#doc-search");
@@ -213,7 +235,6 @@ if (apiQuery) {
     target.open = true;
     target.scrollIntoView({ block: "start", behavior: "instant" });
   }
-  $(".api-tools").hidden = false;
   apiQuery.addEventListener("input", update);
   apiQuery.addEventListener("keydown", e => {
     if (e.key === "Escape") clearSearch();

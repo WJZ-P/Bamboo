@@ -3,8 +3,6 @@
 .ref-nav a:not(.brand) { background: none; color: var(--dim); }
 .ref-nav a:hover, .ref-nav a[aria-current] { color: var(--green); }
 .reference {
-  --body: system-ui, "Microsoft YaHei UI", sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
   padding: 100px 0 80px;
   overflow-wrap: anywhere;
   -webkit-font-smoothing: auto;
@@ -26,6 +24,9 @@
   color: var(--green);
 }
 .reference summary { cursor: pointer; }
+#outline-now { font: 14px/1.5 var(--body); color: var(--dim); }
+.toc [open] #outline-now { visibility: hidden; }
+@media (min-width: 861px) { #outline-now { display: none; } }
 #outline nav {
   position: relative;
   margin-top: 12px;
@@ -67,6 +68,8 @@
   color: var(--text);
   margin: 1.65em 0 0.7em;
 }
+/* 每行约 46 个汉字；表格和代码仍可用满整栏。 */
+.prose > :is(p, ul, ol, blockquote) { max-width: 46em; }
 .prose h1 { font-size: 30px; margin-top: 0; }
 .prose h2, .directory h2 { font-size: 23px; border-bottom: 2px solid var(--grid); padding-bottom: 8px; }
 .prose h3 { font-size: 20px; }
@@ -99,6 +102,7 @@
 .reference td { background: var(--panel); }
 .reference tr:nth-child(even) td { background: #161822; }
 .reference code { font: 0.92em/1.65 var(--mono); }
+.reference td code:not(.long) { overflow-wrap: normal; }
 .reference pre {
   overflow-x: auto;
   background: var(--well);
@@ -106,7 +110,8 @@
   margin: 12px 0 18px;
   border: 1px solid var(--panel-hi);
 }
-.reference pre code { color: #d1ecba; }
+/* 整段当一个盒子：放得下就和复制按钮并排，放不下就整段落到按钮下面，不会压字。 */
+.reference pre code { display: flow-root; width: max-content; color: #d1ecba; }
 .copy-code {
   float: right;
   margin-left: 8px;
@@ -187,7 +192,7 @@
 #event-count { margin-left: 8px; color: var(--green); font-size: 16px; }
 .event-search {
   display: grid;
-  grid-template-columns: 1fr auto auto auto;
+  grid-template-columns: minmax(0, 1fr) 160px 126px auto;
   gap: 8px;
   margin-top: 14px;
 }
@@ -226,16 +231,28 @@
 html[data-examples="wasm"] [data-sdk="native"],
 html[data-examples="native"] [data-sdk="wasm"] { display: none; }
 .event-body [data-sdk="wasm"] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+:is(.event-body [data-sdk="wasm"], .api-content) pre code { display: inline; }
 .event[data-cancel="true"] .event-status { color: var(--green); }
 .event-body { padding: 20px; font: 15px/1.7 var(--body); }
 .event-body h3 { font-size: 14px; color: var(--dim); }
 .event-links { justify-content: space-between; }
-html:not(.js) :is(.event-search,.filters,#doc-search,#lang-toggle) { display: none; }
+html:not(.js) :is(.event-search,.filters,#doc-search,#lang-toggle,#copy-ai) { display: none; }
 html:not(.js) .event-intro ~ .reading-grid { display: block; }
 
 @media (max-width: 860px) {
   .reading-grid { grid-template-columns: minmax(0,1fr); gap: 20px; }
   .reference .side { position: static; padding: 14px; }
+  /* 小于 16px 的输入框在 iOS 上一点就会放大整页。 */
+  .reference :is(input, select), .event-search select { font-size: 16px; }
+  /* 长文档：目录收成一条，跟在导航下面，写着读到哪一节。 */
+  html:has(.toc) { scroll-padding-top: 134px; }
+  .reference .toc { position: sticky; top: 72px; z-index: 3; padding: 0; }
+  .toc summary { display: flex; align-items: baseline; gap: 10px; padding: 9px 14px 11px; font-size: 16px; white-space: nowrap; }
+  .toc summary::before { content: ""; flex: none; width: 8px; height: 8px; border: solid; border-width: 0 2px 2px 0; transform: translateY(-3px) rotate(45deg); }
+  .toc [open] summary::before { transform: translateY(1px) rotate(225deg); }
+  .toc #outline-now { overflow: hidden; text-overflow: ellipsis; }
+  .toc #outline nav { margin: 0; padding: 0 14px 14px; max-height: calc(100dvh - 220px); overscroll-behavior: contain; }
+  .toc #outline a { padding-block: 9px; }
   #categories { display: flex; flex-wrap: wrap; gap: 6px; }
   #categories button { padding: 5px 8px; background: var(--row); gap: 6px; }
   #outline nav { max-height: 42vh; }
@@ -243,7 +260,9 @@ html:not(.js) .event-intro ~ .reading-grid { display: block; }
 }
 @media (max-width: 640px) {
   .reference { padding: 84px 0 40px; }
-  .ref-nav { gap: 14px; }
+  .ref-nav { gap: 4px; }
+  .ref-nav a:not(.brand) { display: flex; align-items: center; min-height: 44px; padding: 0 7px; }
+  .ref-nav a.get { display: none; }
   .ref-nav .brand span { display: none; }
   .intro h1 { font-size: 28px; line-height: 36px; }
   .event-intro { grid-template-columns: minmax(0, 1fr); }
@@ -253,7 +272,7 @@ html:not(.js) .event-intro ~ .reading-grid { display: block; }
   .prose :is(ul,ol) { padding-left: 22px; }
   .event-search { grid-template-columns: 1.3fr 1fr auto; }
   #find-event { grid-column: 1 / -1; }
-  .event-search select { padding: 8px 3px; font-size: 14px; }
+  .event-search select { padding: 8px 3px; }
   .event summary { grid-template-columns: auto 1fr auto 12px; gap: 6px 12px; padding: 12px; font-size: 13px; }
   .event-name { grid-row: 1; grid-column: 1 / 4; }
   .event-name strong { font-size: 15px; }
@@ -275,12 +294,12 @@ html:not(.js) .event-intro ~ .reading-grid { display: block; }
   grid-template-columns: minmax(0, 1fr) 144px auto auto;
   gap: 10px;
   align-items: center;
-  background: var(--bg, #101118);
+  background: var(--face);
   border-bottom: 1px solid var(--panel-hi);
   padding: 12px 0;
   margin-bottom: 16px;
 }
-.api-tools[hidden], .api-entry[hidden], .api-group[hidden], .api-help[hidden] { display: none; }
+html:not(.js) .api-tools, .api-entry[hidden], .api-group[hidden], .api-help[hidden] { display: none; }
 .api-tools output { font: 14px var(--mono); color: var(--green); }
 .api-entry, .api-group h2, .api-help h2 { scroll-margin-top: 85px; }
 .api-entry { background: var(--panel); border: 1px solid var(--panel-hi); margin: 7px 0; }
@@ -317,7 +336,6 @@ html:not(.js) .event-intro ~ .reading-grid { display: block; }
   .api-entry > summary span { grid-column: 1 / -1; grid-row: 2; }
   .api-entry, .api-group h2, .api-help h2 { scroll-margin-top: 120px; }
   .api-content { padding: 12px; }
-  .ref-nav { gap: 10px; }
 }
 
 html[data-theme="light"] :is(.prose, .directory, .api-content) { color: var(--dim); }
@@ -329,6 +347,7 @@ html[data-theme="light"] :is(.event, .api-entry)[open] { border-color: var(--gre
 html[data-theme="light"] .ref-nav a[aria-current] { background: linear-gradient(currentColor, currentColor) left bottom / 100% 2px no-repeat; }
 
 @media (max-width: 400px) {
-  .ref-nav { gap: 6px; width: calc(100% - 16px); font-size: 14px; }
+  .ref-nav { gap: 2px; width: calc(100% - 16px); font-size: 14px; }
   .ref-nav .btn { padding-inline: 6px; }
+  .ref-nav :is(.sky-toggle, .btn) { margin-left: 4px; }
 }
