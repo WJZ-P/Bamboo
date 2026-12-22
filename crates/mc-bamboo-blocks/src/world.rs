@@ -2891,16 +2891,24 @@ impl<'a> World<'a> {
         self.level.with_slots(pos, len, f)
     }
 
-    /// 这一格容器现在的槽位，见 [`Level::slots_at`]。
+    /// 几个人开着这一格，见 [`Level::container_open_count`]。
     ///
-    /// The container slots at this position. See [`Level::slots_at`].
-    /// `ContainerOpenersCounter.incrementOpeners/decrementOpeners` 的落地。
+    /// How many have this cell open. See [`Level::container_open_count`].
+    pub(crate) fn container_open_count(&self, pos: BlockPos) -> i32 {
+        self.note_access(pos, false);
+        self.level.container_open_count(pos)
+    }
+
+    /// `ContainerOpenersCounter.incrementOpeners/decrementOpeners` 里的计数。
     pub(crate) fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
         self.note_access(pos, true);
         self.level.change_container_open_count(pos, delta);
         self.notify_changed(pos);
     }
 
+    /// 这一格容器现在的槽位，见 [`Level::slots_at`]。
+    ///
+    /// The container slots at this position. See [`Level::slots_at`].
     pub(crate) fn slots_at(&self, pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         self.note_access(pos, false);
         self.level.slots_at(pos)

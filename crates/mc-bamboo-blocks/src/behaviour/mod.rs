@@ -889,6 +889,8 @@ impl BlockState {
 
 #[cfg(test)]
 mod drop_resources_tests;
+#[cfg(test)]
+mod signal_source_tests;
 
 #[cfg(test)]
 mod tests {

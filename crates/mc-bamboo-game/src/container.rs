@@ -14,7 +14,7 @@ pub(crate) use table::Containers;
 use std::collections::BTreeSet;
 
 use mc_bamboo_blocks::{
-    BlockState, ShulkerBoxEntity, World, open_lid_box,
+    BlockState, ShulkerBoxEntity, World, open_lid_box, signal_open_count,
     state::{CHEST_TYPE, ChestType, FACING, HORIZONTAL_FACING, OPEN},
 };
 use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3};
@@ -689,18 +689,27 @@ fn set_open(region: &mut Region, pos: BlockPos, open: bool) {
     interaction::send_effects(region, None, &effects);
 }
 
-/// `openerCountChanged`：箱子和末影箱把人数排进方块事件队列，客户端靠它开盖子。
+/// `openerCountChanged`：箱子和末影箱把人数排进方块事件队列，客户端靠它开盖子；人数变了的
+/// 陷阱箱再通知周围的红石，见 [`signal_open_count`]。
 ///
 /// 官方不管人数有没有变都排，队列里重复的事件由集合去掉。
-fn opener_count_changed(region: &mut Region, pos: BlockPos, kind: ContainerKind, _previous: i32) {
-    if !matches!(kind, ContainerKind::Chest | ContainerKind::EnderChest) {
+fn opener_count_changed(region: &mut Region, pos: BlockPos, kind: ContainerKind, previous: i32) {
+    if !matches!(kind, ContainerKind::Chest | ContainerKind::EnderChest)
+        || region.chunks.block(pos).is_none()
+    {
         return;
     }
     let current = region
         .containers
         .get(&pos)
         .map_or(0, |entry| entry.open_count);
-    queue_block_event(region, pos, 1, current);
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        signal_open_count(&mut world, pos, previous, current);
+        world.into_effects()
+    };
+    interaction::send_effects(region, None, &effects);
 }
 
 /// 潜影盒的 `startOpen`：不重查人数，直接加一并立刻排事件。
@@ -977,3 +986,5 @@ fn no_collision(world: &World, box_: Aabb) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trapped_chest_tests;

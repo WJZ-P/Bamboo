@@ -1,7 +1,7 @@
 //! `ChestBlock`、`TrappedChestBlock`、`CopperChestBlock`、`WeatheringCopperChestBlock`、
 //! `EnderChestBlock`。
 //!
-//! 箱子物品和开合动画都在方块实体里，这里只有放置和合并成大箱子。
+//! 箱子物品和开合人数都在方块实体里，这里只有放置、合并成大箱子和陷阱箱的信号。
 
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{Block, BlockAncestor, block_maps, blocks, tags::block_tags};
@@ -44,6 +44,20 @@ const COPPER_TO_CHEST: [(u32, u32); 8] = [
 
 /// `ChestBlock`、`TrappedChestBlock`，后者只多了信号。
 pub(super) struct Chest;
+
+/// `ChestBlockEntity.signalOpenCount`：把人数排进方块事件，客户端靠它开盖子。人数真的变了时，
+/// 陷阱箱（`TrappedChestBlockEntity`）再通知自己和下面一格周围的方块。
+///
+/// Queue the count as a block event, which moves the lid on clients. A trapped chest whose
+/// count did change also updates the neighbours of its own cell and of the cell below.
+pub fn signal_open_count(world: &mut World, pos: BlockPos, previous: i32, current: i32) {
+    let state = world.block_state(pos);
+    world.block_event(pos, state.block(), 1, current);
+    if previous != current && state.is(blocks::TRAPPED_CHEST) {
+        world.update_neighbors_at(pos, state.block());
+        world.update_neighbors_at(pos.below(), state.block());
+    }
+}
 
 /// `getConnectedDirection`：另一半在哪个方向。单个的箱子也有结果，官方靠它判定邻居变化。
 pub(crate) fn connected_direction(state: BlockState) -> Direction {
@@ -200,6 +214,34 @@ impl Behaviour for Chest {
         _ctx: &UseContext,
     ) -> InteractionResult {
         InteractionResult::Success
+    }
+
+    /// `TrappedChestBlock.ownSignal`：有几个人开着这一格就是几，最多 15。双箱两半各数各的。
+    ///
+    /// How many have this cell open, up to 15. Each half of a double chest has its own count.
+    fn own_signal(&self, state: BlockState, world: &World, pos: BlockPos) -> i32 {
+        if state.is(blocks::TRAPPED_CHEST) {
+            world.container_open_count(pos).clamp(0, 15)
+        } else {
+            0
+        }
+    }
+
+    /// `TrappedChestBlock.getDirectSignal`：只强充能下面那一格。
+    ///
+    /// Only the block below is strongly powered.
+    fn direct_signal(
+        &self,
+        state: BlockState,
+        world: &World,
+        pos: BlockPos,
+        direction: Direction,
+    ) -> i32 {
+        if direction == Direction::Up {
+            state.signal(world, pos, direction)
+        } else {
+            0
+        }
     }
 
     /// `ChestBlock.getAnalogOutputSignal`：`getContainer(..., false)`，压住时读不到，
@@ -405,5 +447,45 @@ impl Behaviour for EnderChest {
         _ctx: &UseContext,
     ) -> InteractionResult {
         InteractionResult::Success
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockTicks, testing::TestLevel};
+
+    const POS: BlockPos = BlockPos::new(0, 64, 0);
+
+    fn trapped() -> BlockState {
+        BlockState(blocks::TRAPPED_CHEST)
+    }
+
+    /// 信号是人数，夹在 0 到 15；强充能只给下面那一格。普通箱子开着也没有信号。
+    #[test]
+    fn only_a_trapped_chest_gives_a_signal_and_only_the_block_below_is_strongly_powered() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        for (state, count, expected) in [
+            (trapped(), 0, 0),
+            (trapped(), 2, 2),
+            (trapped(), 40, 15),
+            (trapped(), -1, 0),
+            (BlockState(blocks::CHEST), 3, 0),
+            (BlockState(blocks::COPPER_CHEST), 3, 0),
+        ] {
+            level.set(POS, state);
+            level.open_counts.insert(POS, count);
+            let world = World::new(&mut level, &mut ticks);
+            for direction in Direction::ALL {
+                assert_eq!(world.signal(POS, direction), expected, "{direction:?}");
+                let strong = if direction == Direction::Up {
+                    expected
+                } else {
+                    0
+                };
+                assert_eq!(world.direct_signal(POS, direction), strong, "{direction:?}");
+            }
+        }
     }
 }

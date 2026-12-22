@@ -50,6 +50,8 @@ pub(crate) struct TestLevel {
     pub(crate) note_block_sounds: HashMap<BlockPos, String>,
     /// 铜傀儡雕像组件表里的自定义名文本标签（`createStatue` / `removeStatue` 单测用）。
     pub(crate) statue_names: HashMap<BlockPos, mc_bamboo_nbt::Tag>,
+    /// 几个人开着这一格箱子。
+    pub(crate) open_counts: HashMap<BlockPos, i32>,
     /// 按写入顺序记下每一格写过什么，测试连锁顺序时用。
     pub(crate) writes: Vec<(BlockPos, BlockState)>,
     /// 假装有实体挡在任何有碰撞的方块上。
@@ -142,6 +144,7 @@ impl TestLevel {
             signs: HashMap::new(),
             note_block_sounds: HashMap::new(),
             statue_names: HashMap::new(),
+            open_counts: HashMap::new(),
             writes: Vec::new(),
             obstructed: false,
             random: LevelRandom::new(0),
@@ -702,11 +705,13 @@ impl Level for TestLevel {
         self.containers.get(&pos).cloned().unwrap_or_default()
     }
 
-    fn container_open_count(&self, _pos: BlockPos) -> i32 {
-        0
+    fn container_open_count(&self, pos: BlockPos) -> i32 {
+        self.open_counts.get(&pos).copied().unwrap_or(0)
     }
 
-    fn change_container_open_count(&mut self, _pos: BlockPos, _delta: i32) {}
+    fn change_container_open_count(&mut self, pos: BlockPos, delta: i32) {
+        *self.open_counts.entry(pos).or_insert(0) += delta;
+    }
 
     fn container_positions_in(
         &self,

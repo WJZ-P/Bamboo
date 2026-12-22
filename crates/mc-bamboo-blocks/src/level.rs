@@ -1950,10 +1950,10 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// `ChestBlockEntity.openersCounter.openCount`：这一刻有几个 `ContainerUser`
-    /// 开着这个箱子。铜傀儡排队判定读它；没有容器表时返回 0。
+    /// 开着这个箱子。陷阱箱的信号和铜傀儡的排队判定读它；没有容器表时返回 0。
     ///
-    /// The chest's `ContainerOpenersCounter.openCount`; read by the copper golem's
-    /// queue check. Worlds without a container table report zero.
+    /// The chest's `ContainerOpenersCounter.openCount`; read by the trapped chest's signal and
+    /// the copper golem's queue check. Worlds without a container table report zero.
     fn container_open_count(&self, _pos: BlockPos) -> i32 {
         0
     }
