@@ -11,7 +11,7 @@ use multicast::{Multicasts, Reader};
 use std::{collections::BTreeMap, mem, sync::Arc};
 
 use mc_bamboo_protocol::{
-    frame::append_frame,
+    frame::{FrameError, append_frame},
     packet::{ClientboundPacket, play::Disconnect},
     text::Component,
 };
@@ -114,7 +114,7 @@ impl Link {
     fn send_with(
         &mut self,
         to: PlayerId,
-        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), mc_bamboo_protocol::frame::FrameError>,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), FrameError>,
     ) {
         if !self.open {
             return;
@@ -546,7 +546,7 @@ impl Links {
     pub(crate) fn send_with(
         &mut self,
         to: PlayerId,
-        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), mc_bamboo_protocol::frame::FrameError>,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), FrameError>,
     ) {
         if self.posting() {
             // 不在场的玩家（混合驱动下他的岛不在主控手里）照样投：信箱应用时会记成给他
@@ -560,10 +560,7 @@ impl Links {
             let mut frames = Vec::new();
             match encode(&mut frames) {
                 Ok(()) => self.mail.push(FrameMail::To(to, frames)),
-                Err(error) => {
-                    warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
-                    self.kick(to, &Component::translate(PACKET_ERROR, []));
-                }
+                Err(error) => self.kick_unencodable(to, &error),
             }
             return;
         }
@@ -584,6 +581,14 @@ impl Links {
         if let Some(link) = self.open_link(to) {
             link.send_with(to, encode);
         }
+    }
+
+    /// 要发给他的包编码不出来：断开。
+    ///
+    /// A packet meant for this player cannot be encoded: disconnect them.
+    pub(crate) fn kick_unencodable(&mut self, to: PlayerId, error: &FrameError) {
+        warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
+        self.kick(to, &Component::translate(PACKET_ERROR, []));
     }
 
     /// 所有玩家各自的出口，按编号升序。主控正在这个岛上执行、或者有玩家不在场时给不出来：
@@ -657,6 +662,18 @@ impl Links {
         }
         if let Some(link) = self.open_link(to) {
             link.buffer.push_raw(frame);
+        }
+    }
+
+    /// 发一份和别人共用的帧，投递规则和 [`Links::send`] 逐条相同；连接层只压一次。
+    ///
+    /// Send frames shared with other players, with exactly the delivery rules of
+    /// [`Links::send`]; the connection layer compresses them once.
+    pub(crate) fn send_common(&mut self, to: PlayerId, frames: &Arc<SharedFrames>) {
+        if self.posting() || self.is_absent(to) {
+            self.send_encoded(to, frames.raw());
+        } else if let Some(link) = self.open_link(to) {
+            link.buffer.push_shared(Arc::clone(frames));
         }
     }
 

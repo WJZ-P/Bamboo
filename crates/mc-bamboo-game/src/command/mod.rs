@@ -143,14 +143,20 @@ mod parse_fuzz;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) mod test_support;
 
-use std::sync::OnceLock;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use mc_bamboo_command::{
     ArgumentType, CommandGraph, NodeKind, ParsedCommand, StringKind, permission,
 };
-use mc_bamboo_protocol::packet::play::{
-    ArgumentNode, ArgumentProperties, CommandNode, CommandNodeKind, CommandSuggestions,
-    CommandTree, EntityEvent, PERMISSION_LEVEL_ALL, SignedCommand, StringProperty, Suggestion,
+use mc_bamboo_protocol::{
+    frame::{FrameError, append_frame},
+    packet::play::{
+        ArgumentNode, ArgumentProperties, CommandNode, CommandNodeKind, CommandSuggestions,
+        CommandTree, EntityEvent, PERMISSION_LEVEL_ALL, SignedCommand, StringProperty, Suggestion,
+    },
 };
 use tracing::error;
 
@@ -160,6 +166,7 @@ use crate::{
     global::Global,
     global_port::{GlobalEffect, GlobalPort},
     inbound::PlayerId,
+    outgoing::SharedFrames,
     region::Region,
     secure_chat,
 };
@@ -205,6 +212,47 @@ pub(crate) struct Commands {
     pub(crate) rules: Vec<Option<u16>>,
     plugin_roots: std::collections::BTreeMap<String, bool>,
     node_permissions: std::collections::BTreeMap<usize, String>,
+    trees: TreeFrames,
+}
+
+/// 编好的命令树包，权限相同的人共用一份。包的内容只由这棵树、权限等级和插件逐节点的决定
+/// 算出来；树建好以后不再改（装插件时整棵重建，这份缓存跟着旧树一起丢），后两样就是键，
+/// 所以不会过期。
+///
+/// Encoded command tree packets, one per distinct set of permissions. A packet depends only on
+/// this tree, the permission level and the plugins' per-node decisions. The tree never changes
+/// once built (installing plugins builds a new one, dropping this cache with the old), and the
+/// other two are the key, so an entry cannot go stale.
+#[derive(Default)]
+struct TreeFrames(Mutex<HashMap<TreeKey, Arc<SharedFrames>>>);
+
+/// 权限等级，和按节点先后排的插件决定（没有时是空的）。
+///
+/// The permission level and the plugins' decisions in node order (empty without any).
+type TreeKey = (u8, Vec<bool>);
+
+impl TreeFrames {
+    /// 每种插件决定各占一份，最多留这么多。
+    ///
+    /// Every distinct set of plugin decisions takes an entry; keep at most this many.
+    const KEPT: usize = 16;
+
+    fn get_or_encode(
+        &self,
+        key: TreeKey,
+        encode: impl FnOnce() -> Result<Vec<u8>, FrameError>,
+    ) -> Result<Arc<SharedFrames>, FrameError> {
+        let mut kept = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(frames) = kept.get(&key) {
+            return Ok(Arc::clone(frames));
+        }
+        let frames = Arc::new(SharedFrames::new(encode()?));
+        if kept.len() >= Self::KEPT {
+            kept.clear();
+        }
+        kept.insert(key, Arc::clone(&frames));
+        Ok(frames)
+    }
 }
 
 fn reject_unsigned_signable(region: &mut Region, id: PlayerId, command: &str) {
@@ -262,13 +310,28 @@ fn permission_graph<'a>(
     identity: Option<(uuid::Uuid, &str)>,
 ) -> std::borrow::Cow<'a, CommandGraph> {
     use std::borrow::Cow;
+    let graph = &region_commands(region).graph;
+    match permission_decisions(region, id, level, identity) {
+        Some(decisions) => Cow::Owned(graph.with_permissions(decisions)),
+        None => Cow::Borrowed(graph),
+    }
+}
+
+/// 有权限名的节点这名玩家各能不能用。没有这种节点、或者认不出是谁时是 `None`，全看等级。
+///
+/// Whether this player may use each node that names a permission. `None` without such nodes or
+/// without an identity: the level alone decides.
+fn permission_decisions(
+    region: &Region,
+    id: PlayerId,
+    level: u8,
+    identity: Option<(uuid::Uuid, &str)>,
+) -> Option<std::collections::BTreeMap<usize, bool>> {
     let commands = region_commands(region);
     if commands.node_permissions.is_empty() {
-        return Cow::Borrowed(&commands.graph);
+        return None;
     }
-    let Some(((uuid, name), local)) = identity.zip(region.plugins.as_ref()) else {
-        return Cow::Borrowed(&commands.graph);
-    };
+    let ((uuid, name), local) = identity.zip(region.plugins.as_ref())?;
     let hooks = &local.session.hooks;
     let mut checked = std::collections::BTreeMap::new();
     let decisions = commands
@@ -281,7 +344,7 @@ fn permission_graph<'a>(
             (node, *answer)
         })
         .collect();
-    Cow::Owned(commands.graph.with_permissions(decisions))
+    Some(decisions)
 }
 
 /// 集成测试用：另建一棵树，不经过 `OnceLock`，方便对比官方的命令树报告。
@@ -345,15 +408,45 @@ fn send_session_tree(
             event: PERMISSION_LEVEL_ALL + level,
         },
     );
-    let owned = filter_tree(&permission_graph(region, id, level, identity), level);
+    let decisions = permission_decisions(region, id, level, identity);
+    let commands = region_commands(region);
+    let key = decisions
+        .iter()
+        .flat_map(|decisions| decisions.values().copied())
+        .collect();
+    let frames = commands.trees.get_or_encode((level, key), || {
+        let mut frames = Vec::new();
+        match decisions {
+            Some(decisions) => {
+                encode_tree(
+                    &mut frames,
+                    &commands.graph.with_permissions(decisions),
+                    level,
+                )?;
+            }
+            None => encode_tree(&mut frames, &commands.graph, level)?,
+        }
+        Ok(frames)
+    });
+    match frames {
+        Ok(frames) => region.links.send_common(id, &frames),
+        Err(error) => region.links.kick_unencodable(id, &error),
+    }
+}
+
+/// 把 `level` 用得了的那部分命令树编成一个完整的包。
+///
+/// Encode the part of the tree `level` can use as one complete packet.
+fn encode_tree(out: &mut Vec<u8>, graph: &CommandGraph, level: u8) -> Result<(), FrameError> {
+    let owned = filter_tree(graph, level);
     let nodes: Vec<CommandNode<'_>> = owned.iter().map(view_node).collect();
-    region.links.send(
-        id,
+    append_frame(
+        out,
         &CommandTree {
             nodes: &nodes,
             root_index: 0,
         },
-    );
+    )
 }
 
 /// 官方 `chat_command` / `chat_command_signed`。
@@ -1383,6 +1476,34 @@ pub(crate) mod tests {
         player.motion.mark_loaded();
         region.insert_player(player);
         (Global::default(), region, id)
+    }
+
+    /// 权限相同的人拿到同一份编好的树，内容和当场编的逐字节相同；等级不同各是各的。
+    ///
+    /// Players with the same permissions get one encoded tree, byte for byte what encoding on
+    /// the spot gives; other levels get their own.
+    #[test]
+    fn the_tree_packet_is_shared_only_within_a_level() {
+        let commands = catalog::build();
+        let get = |level| {
+            commands
+                .trees
+                .get_or_encode((level, Vec::new()), || {
+                    let mut out = Vec::new();
+                    encode_tree(&mut out, &commands.graph, level).map(|()| out)
+                })
+                .expect("encodes")
+        };
+        let mut lengths = std::collections::BTreeSet::new();
+        for level in 0..=permission::OWNERS {
+            let frames = get(level);
+            let mut fresh = Vec::new();
+            encode_tree(&mut fresh, &commands.graph, level).expect("encodes");
+            assert_eq!(frames.raw(), fresh, "level {level}");
+            assert!(Arc::ptr_eq(&frames, &get(level)));
+            lengths.insert(fresh.len());
+        }
+        assert!(lengths.len() > 2, "levels see different trees: {lengths:?}");
     }
 
     /// 一段源码里最里面那个还没闭合的 `(` 前面的标识符：`global` 是传给谁的。

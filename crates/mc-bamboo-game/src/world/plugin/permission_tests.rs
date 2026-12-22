@@ -182,6 +182,11 @@ fn named_permissions_gate_queries_and_command_trees_in_both_drivers() {
             let alice = h.join("Alice");
             h.tick();
             assert_eq!(frames_mention_command(&alice, "gate:gated"), provider);
+            // 等级相同、插件给的决定不同：不能拿到 Alice 那一份。
+            // Same level, different decisions: must not get Alice's copy.
+            let carol = h.join("Carol");
+            h.tick();
+            assert!(!frames_mention_command(&carol, "gate:gated"));
             h.confirm_teleport(&alice);
             h.load_player(&alice);
             h.receive_all_chunks(&alice);
