@@ -38,10 +38,10 @@ async fn wait_until_empty(server: &TestServer) {
 
 #[tokio::test]
 async fn login_reports_the_configured_simulation_distance_independently() {
-    for (simulation_distance, port) in [(3, 34287), (10, 34288)] {
+    for simulation_distance in [3, 10] {
         let mut config = small_world();
         config.properties.simulation_distance = simulation_distance;
-        let server = TestServer::start_on_port(Some(0), config, port).await;
+        let server = TestServer::start(config).await;
         let mut client = server.join("Kitten").await;
         let packet = client.read_frame().await;
         let mut body = Reader::new(&packet);
@@ -730,14 +730,10 @@ async fn transfer_intent_is_refused() {
 
 #[tokio::test]
 async fn accepted_transfer_enters_play_without_server_data() {
-    let server = TestServer::start_on_port(
-        Some(0),
-        ServerConfig {
-            accepts_transfers: true,
-            ..small_world()
-        },
-        34289,
-    )
+    let server = TestServer::start(ServerConfig {
+        accepts_transfers: true,
+        ..small_world()
+    })
     .await;
     let mut client = server.connect().await;
     client.send(&handshake(3)).await;
@@ -759,24 +755,15 @@ async fn accepted_transfer_enters_play_without_server_data() {
 
 #[tokio::test]
 async fn transfer_checks_protocol_after_checking_acceptance() {
-    for (accepts_transfers, protocol, reason, port) in [
-        (
-            false,
-            753,
-            "multiplayer.disconnect.transfers_disabled",
-            34290,
-        ),
-        (true, 753, "multiplayer.disconnect.outdated_client", 34291),
-        (true, 754, "multiplayer.disconnect.incompatible", 34292),
+    for (accepts_transfers, protocol, reason) in [
+        (false, 753, "multiplayer.disconnect.transfers_disabled"),
+        (true, 753, "multiplayer.disconnect.outdated_client"),
+        (true, 754, "multiplayer.disconnect.incompatible"),
     ] {
-        let server = TestServer::start_on_port(
-            Some(0),
-            ServerConfig {
-                accepts_transfers,
-                ..small_world()
-            },
-            port,
-        )
+        let server = TestServer::start(ServerConfig {
+            accepts_transfers,
+            ..small_world()
+        })
         .await;
         let mut client = server.connect().await;
         client.send(&handshake_with_protocol(protocol, 3)).await;

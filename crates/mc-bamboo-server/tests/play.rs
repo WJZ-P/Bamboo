@@ -503,14 +503,10 @@ async fn login_sends_the_first_advancements_packet_with_reset() {
 
 #[tokio::test]
 async fn positive_rate_limit_disconnects_with_the_translated_reason() {
-    let server = TestServer::start_on_port(
-        Some(0),
-        ServerConfig {
-            rate_limit: 10,
-            ..small_world()
-        },
-        34286,
-    )
+    let server = TestServer::start(ServerConfig {
+        rate_limit: 10,
+        ..small_world()
+    })
     .await;
     let mut client = server.join("Kitten").await;
     client.read_until(play::clientbound::LOGIN).await;

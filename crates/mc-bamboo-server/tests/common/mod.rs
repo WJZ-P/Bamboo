@@ -593,6 +593,18 @@ pub fn pong_value(payload: &[u8]) -> i64 {
     value
 }
 
+/// 现在没人用的端口。写死端口的话，两个工作树同时跑测试会撞上。
+/// A port nobody uses right now; fixed ports collide when two checkouts run the tests at once.
+pub fn free_tcp_port() -> u16 {
+    let socket = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    socket.local_addr().unwrap().port()
+}
+
+pub fn free_udp_port() -> u16 {
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    socket.local_addr().unwrap().port()
+}
+
 /// 在独立进程内调用官方编码器，临时文件留在工作树内。
 ///
 /// Invoke the reference encoder in a separate process inside the worktree.

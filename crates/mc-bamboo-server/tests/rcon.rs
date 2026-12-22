@@ -10,19 +10,15 @@ use tokio::{
     time::{Duration, sleep, timeout},
 };
 
-async fn start(game: u16, remote: u16, password: &str) -> TestServer {
-    TestServer::start_on_port(
-        Some(0),
-        ServerConfig {
-            enable_rcon: true,
-            rcon_port: remote.into(),
-            rcon_password: password.into(),
-            view_distance: 2,
-            max_players: 20,
-            ..Default::default()
-        },
-        game,
-    )
+async fn start(remote: u16, password: &str) -> TestServer {
+    TestServer::start(ServerConfig {
+        enable_rcon: true,
+        rcon_port: remote.into(),
+        rcon_password: password.into(),
+        view_distance: 2,
+        max_players: 20,
+        ..Default::default()
+    })
     .await
 }
 
@@ -66,8 +62,9 @@ async fn reply(socket: &mut TcpStream, id: i32, kind: i32) -> String {
 
 #[tokio::test]
 async fn authentication_commands_and_fragmented_output() {
-    let mut server = start(34280, 34281, "sesame").await;
-    let (mut first, mut second) = tokio::join!(connect(34281), connect(34281));
+    let port = common::free_tcp_port();
+    let mut server = start(port, "sesame").await;
+    let (mut first, mut second) = tokio::join!(connect(port), connect(port));
     for (kind, text) in [(2, "list"), (3, "wrong")] {
         request(&mut first, 1, kind, text).await;
         assert_eq!(reply(&mut first, -1, 2).await, "");
@@ -109,9 +106,10 @@ async fn authentication_commands_and_fragmented_output() {
 
 #[tokio::test]
 async fn blank_password_leaves_the_port_unused() {
-    let server = start(34282, 34283, "").await;
+    let port = common::free_tcp_port();
+    let server = start(port, "").await;
     server.join("Kitten").await;
-    let _free = tokio::net::TcpListener::bind(("127.0.0.1", 34283))
+    let _free = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .unwrap();
 }
@@ -119,6 +117,7 @@ async fn blank_password_leaves_the_port_unused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the extracted 26.3 server jar"]
 async fn frames_match_the_official_writer() {
-    let _server = start(34284, 34285, "sesame").await;
-    common::run_ops_oracle("RconBytes", 34284, 34285);
+    let port = common::free_tcp_port();
+    let server = start(port, "sesame").await;
+    common::run_ops_oracle("RconBytes", server.address.port(), port);
 }
