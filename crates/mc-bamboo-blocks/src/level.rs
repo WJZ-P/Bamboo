@@ -1,7 +1,7 @@
 //! 这个 crate 和世界存储的边界。
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt,
 };
 
@@ -14,7 +14,7 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    block_entity::{BlockEntities, BlockEntity, BlockEvent, BlockEvents},
+    block_entity::{BlockEntities, BlockEntity, BlockEvent, BlockEvents, CellMap},
     container::Container,
     entity::{Entity, EntityPublic, EntityStore, EntityUid, mob::DamageSource},
     gamerules::BlockGameRules,
@@ -3132,8 +3132,7 @@ pub struct RedstoneMemory {
     /// `CrafterBlockEntity.craftingTicksRemaining`, positive values only. Stored as remaining
     /// ticks because the vanilla ticker pauses in frozen chunks and outside the world border.
     crafter_crafting: BTreeMap<BlockPos, i32>,
-    /// `RedstoneTorchBlock.RECENT_TOGGLES` 里属于这个世界的那一项，按时间排好。
-    torch_toggles: Vec<(BlockPos, i64)>,
+    torch_toggles: TorchToggles,
     /// `LecternBlockEntity` 的页码。比较器只读得了这三项，书本身在游戏层。
     ///
     /// Page, page count, and whether the book has writable or written content.
@@ -3147,10 +3146,94 @@ pub struct RedstoneMemory {
     /// 每个区块里**可能**有红石记忆的位置，是超集：一张表里删掉的格子可不去掉。
     /// 只在某张表新增键时登记，按区块取出时只走这个集合。
     by_chunk: HashMap<ChunkPos, HashSet<BlockPos>>,
-    /// 火把开关记录的全局入队序号。`absorb` 靠它把拆出去的那份按原来的
-    /// （时刻、先后）顺序插回，和从没拆过逐条相同。
-    toggle_order: Vec<u64>,
-    next_toggle_order: u64,
+}
+
+/// `RedstoneTorchBlock.RECENT_TOGGLES` 里属于这个世界的那一项，按时刻升序。
+///
+/// 每根火把的计划刻都要扔掉过期的，再数自己那一格还有几次。火把塔成片工作时最近 60 刻的
+/// 记录有几万条，所以每一格的次数另外记着，不逐条数。
+///
+/// This world's entry of `RedstoneTorchBlock.RECENT_TOGGLES`, in time order. Every torch tick
+/// drops the expired records and counts those of its own cell. A field of torch towers keeps
+/// tens of thousands of records from the last 60 ticks, so the count per cell is kept rather
+/// than taken by scanning.
+#[derive(Debug, Default)]
+struct TorchToggles {
+    /// （位置，时刻，入队序号）。[`Self::absorb`] 靠序号把拆出去的那份按原来的（时刻、先后）
+    /// 顺序插回，和从没拆过逐条相同。
+    ///
+    /// Position, instant and sequence number. The number lets [`Self::absorb`] put a split
+    /// part back in its original order.
+    records: VecDeque<(BlockPos, i64, u64)>,
+    /// `records` 里每一格有几条，没有的格子不在表里。
+    counts: CellMap<usize>,
+    next_order: u64,
+}
+
+impl TorchToggles {
+    fn push(&mut self, pos: BlockPos, when: i64) {
+        self.push_ordered(pos, when, self.next_order);
+        self.next_order += 1;
+    }
+
+    fn push_ordered(&mut self, pos: BlockPos, when: i64, order: u64) {
+        self.records.push_back((pos, when, order));
+        *self.counts.entry(pos).or_default() += 1;
+    }
+
+    fn forget_before(&mut self, when: i64) {
+        while let Some(&(pos, toggled_at, _)) = self.records.front()
+            && toggled_at < when
+        {
+            self.records.pop_front();
+            if let Some(left) = self.counts.get_mut(&pos) {
+                *left -= 1;
+                if *left == 0 {
+                    self.counts.remove(&pos);
+                }
+            }
+        }
+    }
+
+    fn count(&self, pos: BlockPos) -> usize {
+        self.counts.get(&pos).copied().unwrap_or(0)
+    }
+
+    /// 按时刻升序的（位置，时刻）。
+    fn rows(&self) -> impl Iterator<Item = (BlockPos, i64)> + '_ {
+        self.records.iter().map(|&(pos, when, _)| (pos, when))
+    }
+
+    /// 拆出 `moves` 点中的区块的记录，两边都保持原来的先后。
+    fn split_off(&mut self, moves: impl Fn(ChunkPos) -> bool) -> Self {
+        let (mut kept, mut out) = (Self::default(), Self::default());
+        if !self.records.iter().any(|(pos, ..)| moves(pos.chunk())) {
+            out.next_order = self.next_order;
+            return out;
+        }
+        for &(pos, when, order) in &self.records {
+            let side = if moves(pos.chunk()) {
+                &mut out
+            } else {
+                &mut kept
+            };
+            side.push_ordered(pos, when, order);
+        }
+        kept.next_order = self.next_order;
+        out.next_order = self.next_order;
+        *self = kept;
+        out
+    }
+
+    fn absorb(&mut self, other: Self) {
+        for (pos, when, order) in other.records {
+            self.push_ordered(pos, when, order);
+        }
+        self.records
+            .make_contiguous()
+            .sort_by_key(|&(_, when, order)| (when, order));
+        self.next_order = self.next_order.max(other.next_order);
+    }
 }
 
 /// 把拆出去的条目并回一张表。
@@ -3486,19 +3569,12 @@ impl RedstoneMemory {
 
     /// 清空开关记录。存档往返用：官方不存 `RECENT_TOGGLES`，读回后是空的。
     pub fn clear_torch_toggles(&mut self) {
-        self.torch_toggles.clear();
-        self.toggle_order.clear();
+        self.torch_toggles = TorchToggles::default();
     }
 
     /// 扔掉 `when` 之前的开关记录，官方在红石火把的计划刻开头做这件事。
     pub fn forget_torch_toggles_before(&mut self, when: i64) {
-        let keep = self
-            .torch_toggles
-            .iter()
-            .position(|&(_, toggled_at)| toggled_at >= when)
-            .unwrap_or(self.torch_toggles.len());
-        self.torch_toggles.drain(..keep);
-        self.toggle_order.drain(..keep);
+        self.torch_toggles.forget_before(when);
     }
 
     /// 岛合并前把火把开关记录的时刻平移 `delta`。只平移不重排：所有记录同加一个数，
@@ -3508,24 +3584,19 @@ impl RedstoneMemory {
     /// entry moves by the same amount, so their order and sequence numbers are
     /// unchanged. The other tables hold no instants.
     pub fn rebase(&mut self, delta: i64) {
-        for (_, when) in &mut self.torch_toggles {
+        for (_, when, _) in &mut self.torch_toggles.records {
             *when = when.saturating_add(delta);
         }
     }
 
     /// 记下一次开关。
     pub fn record_torch_toggle(&mut self, pos: BlockPos, when: i64) {
-        self.torch_toggles.push((pos, when));
-        self.toggle_order.push(self.next_toggle_order);
-        self.next_toggle_order += 1;
+        self.torch_toggles.push(pos, when);
     }
 
     /// 这一格还留着几次开关记录。
     pub fn torch_toggle_count(&self, pos: BlockPos) -> usize {
-        self.torch_toggles
-            .iter()
-            .filter(|&&(toggled, _)| toggled == pos)
-            .count()
+        self.torch_toggles.count(pos)
     }
 
     /// 拆出 `chunks` 这些区块的红石记忆，造出另一个单元的表。
@@ -3584,23 +3655,9 @@ impl RedstoneMemory {
             }
             out.by_chunk.insert(chunk, positions);
         }
-        let mut kept = Vec::with_capacity(self.torch_toggles.len());
-        for (index, &(pos, when)) in self.torch_toggles.iter().enumerate() {
-            let seq = self
-                .toggle_order
-                .get(index)
-                .copied()
-                .unwrap_or(index as u64);
-            if chunks.contains(&pos.chunk()) {
-                out.torch_toggles.push((pos, when));
-                out.toggle_order.push(seq);
-            } else {
-                kept.push(((pos, when), seq));
-            }
-        }
-        self.torch_toggles = kept.iter().map(|(entry, _)| *entry).collect();
-        self.toggle_order = kept.iter().map(|(_, seq)| *seq).collect();
-        out.next_toggle_order = self.next_toggle_order;
+        out.torch_toggles = self
+            .torch_toggles
+            .split_off(|chunk| chunks.contains(&chunk));
         out
     }
 
@@ -3619,7 +3676,7 @@ impl RedstoneMemory {
             .chain(self.crafter_crafting.keys())
             .chain(self.lecterns.keys())
             .copied()
-            .chain(self.torch_toggles.iter().map(|(pos, _)| *pos))
+            .chain(self.torch_toggles.rows().map(|(pos, _)| pos))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -3647,7 +3704,7 @@ impl RedstoneMemory {
             sorted(self.crafter_disabled.iter()),
             self.crafter_crafting,
             sorted(self.lecterns.iter()),
-            self.torch_toggles,
+            self.torch_toggles.rows().collect::<Vec<_>>(),
             self.pending_lectern,
         )
     }
@@ -3666,24 +3723,7 @@ impl RedstoneMemory {
         for (chunk, positions) in std::mem::take(&mut other.by_chunk) {
             self.by_chunk.entry(chunk).or_default().extend(positions);
         }
-        let mut toggles: Vec<(i64, u64, BlockPos)> = self
-            .torch_toggles
-            .drain(..)
-            .zip(self.toggle_order.drain(..))
-            .map(|((pos, when), seq)| (when, seq, pos))
-            .collect();
-        for (index, &(pos, when)) in other.torch_toggles.iter().enumerate() {
-            let seq = other
-                .toggle_order
-                .get(index)
-                .copied()
-                .unwrap_or(index as u64);
-            toggles.push((when, seq, pos));
-        }
-        toggles.sort_by_key(|&(when, seq, _)| (when, seq));
-        self.torch_toggles = toggles.iter().map(|&(when, _, pos)| (pos, when)).collect();
-        self.toggle_order = toggles.iter().map(|&(_, seq, _)| seq).collect();
-        self.next_toggle_order = self.next_toggle_order.max(other.next_toggle_order);
+        self.torch_toggles.absorb(other.torch_toggles);
     }
 
     /// 把 `chunk` 里的红石记忆装进盒子搬走。只在 tick 边界调用。
@@ -3729,28 +3769,13 @@ impl RedstoneMemory {
                 }
             }
         }
-        // 火把记录不进位置索引，得单独取；它只保留最近 60 刻，很短，允许整表扫。
+        // 火把记录不进位置索引，得单独取；它只保留最近 60 刻，允许整表扫。
         memory.torch_toggles = self
             .torch_toggles
-            .iter()
-            .filter(|&&(pos, _)| pos.chunk() == chunk)
-            .map(|&(pos, toggled_at)| (pos, now.saturating_sub(toggled_at)))
+            .split_off(|moved| moved == chunk)
+            .rows()
+            .map(|(pos, toggled_at)| (pos, now.saturating_sub(toggled_at)))
             .collect();
-        let mut kept_toggles = Vec::with_capacity(self.torch_toggles.len());
-        let mut kept_orders = Vec::with_capacity(self.toggle_order.len());
-        for (index, &entry) in self.torch_toggles.iter().enumerate() {
-            if entry.0.chunk() != chunk {
-                kept_toggles.push(entry);
-                kept_orders.push(
-                    self.toggle_order
-                        .get(index)
-                        .copied()
-                        .unwrap_or(index as u64),
-                );
-            }
-        }
-        self.torch_toggles = kept_toggles;
-        self.toggle_order = kept_orders;
         memory
     }
 
@@ -3791,9 +3816,9 @@ impl RedstoneMemory {
         }
         memory.torch_toggles = self
             .torch_toggles
-            .iter()
-            .filter(|&&(pos, _)| pos.chunk() == chunk)
-            .map(|&(pos, toggled_at)| (pos, now.saturating_sub(toggled_at)))
+            .rows()
+            .filter(|&(pos, _)| pos.chunk() == chunk)
+            .map(|(pos, toggled_at)| (pos, now.saturating_sub(toggled_at)))
             .collect();
         memory
     }
@@ -3826,13 +3851,13 @@ impl RedstoneMemory {
             self.set_lectern(pos, facts);
         }
         for (pos, age) in memory.torch_toggles {
-            self.torch_toggles.push((pos, now.saturating_sub(age)));
-            self.toggle_order.push(self.next_toggle_order);
-            self.next_toggle_order += 1;
+            self.torch_toggles.push(pos, now.saturating_sub(age));
         }
         // 稳定排序：原有条目在前，放入的在后，整体仍按时刻升序。
         self.torch_toggles
-            .sort_by_key(|&(_, toggled_at)| toggled_at);
+            .records
+            .make_contiguous()
+            .sort_by_key(|&(_, toggled_at, _)| toggled_at);
     }
 }
 
@@ -5278,7 +5303,7 @@ mod tests {
         }
         // `forget_torch_toggles_before` 也依赖时间顺序，搬完以后它仍要按时刻工作。
         memory.forget_torch_toggles_before(now);
-        out.push(format!("toggles:{}", memory.torch_toggles.len()));
+        out.push(format!("toggles:{}", memory.torch_toggles.rows().count()));
         out
     }
 
@@ -5315,18 +5340,58 @@ mod tests {
         expected.record_torch_toggle(B1, 101);
         expected.record_torch_toggle(A1, 101);
         // 官方的开关表按时刻升序；同一时刻的先后按入队顺序（稳定排序）。
-        expected.torch_toggles.sort_by_key(|&(_, when)| when);
+        let mut expected: Vec<_> = expected.torch_toggles.rows().collect();
+        expected.sort_by_key(|&(_, when)| when);
         let mut full = RedstoneMemory::default();
         fill(&mut full);
         full.record_torch_toggle(B1, 101);
         full.record_torch_toggle(A1, 101);
         let unit = full.split_off(&wanted);
         full.absorb(unit);
-        assert_eq!(full.torch_toggles, expected.torch_toggles);
+        let full: Vec<_> = full.torch_toggles.rows().collect();
+        assert_eq!(full, expected);
         // 对照组：按区块再按位置排出来的顺序确实不同。
-        let mut chunked = expected.torch_toggles.clone();
+        let mut chunked = expected.clone();
         chunked.sort_by_key(|(pos, when)| (pos.chunk(), *pos, *when));
-        assert_ne!(full.torch_toggles, chunked);
+        assert_ne!(full, chunked);
+    }
+
+    /// 每一格记着的次数和逐条数出来的一样：随机地记、忘、拆、并、搬走放回之后都是。
+    ///
+    /// The kept counts equal counting the records, through random recording, forgetting,
+    /// splitting, merging and moving chunks out and back.
+    #[test]
+    fn torch_toggle_counts_agree_with_the_records() {
+        let random = crate::random::LegacyRandom::new(20_261_222);
+        let cells = [A1, A2, B1];
+        let mut memory = RedstoneMemory::default();
+        let mut most = 0;
+        for now in 0..3_000 {
+            for _ in 0..random.next_int(3) {
+                memory.record_torch_toggle(cells[random.next_int(3) as usize], now);
+            }
+            match random.next_int(20) {
+                0 => {
+                    let mut unit = memory.split_off(&[CHUNK_A].into_iter().collect());
+                    unit.record_torch_toggle(A2, now);
+                    memory.absorb(unit);
+                }
+                1 => {
+                    let boxed = memory.take_chunk(CHUNK_A, now);
+                    assert_eq!(memory.torch_toggle_count(A1), 0);
+                    memory.insert_chunk(boxed, now);
+                }
+                _ => memory.forget_torch_toggles_before(now - 60),
+            }
+            let rows: Vec<_> = memory.torch_toggles.rows().collect();
+            assert!(rows.is_sorted_by_key(|&(_, when)| when));
+            for pos in cells {
+                let counted = rows.iter().filter(|&&(at, _)| at == pos).count();
+                assert_eq!(memory.torch_toggle_count(pos), counted);
+                most = most.max(counted);
+            }
+        }
+        assert!(most > 20, "{most}");
     }
 
     #[test]
