@@ -16,12 +16,12 @@ use std::collections::BTreeSet;
 use mc_bamboo_blocks::{
     BlockState, ShulkerBoxEntity, World,
     entity::mob::copper_golem,
-    open_lid_box, play_lid_sound, signal_open_count,
+    open_lid_box, other_chest_half, play_lid_sound, signal_open_count,
     state::{CHEST_TYPE, ChestType, FACING, OPEN},
 };
-use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{
-    BlockAncestor,
+    BlockAncestor, blocks,
     registries::{block_entity_type, entity_type, menu},
     sounds::{self, sound_event},
     tags::block_tags,
@@ -303,16 +303,6 @@ pub(crate) fn cat_sitting_on(entities: &mc_bamboo_blocks::entity::Entities, pos:
     found
 }
 
-/// 双箱里另一半的方向，官方 `ChestBlock.getConnectedDirection`。
-pub(crate) fn connected_direction(state: BlockState) -> Direction {
-    let facing = state.get(FACING);
-    if state.get(CHEST_TYPE) == ChestType::Left {
-        facing.clockwise()
-    } else {
-        facing.counter_clockwise()
-    }
-}
-
 /// 一个双箱的两半和标题。`first` 是主箱，官方 `DoubleBlockCombiner` 的 FIRST（`RIGHT` 那一半）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DoubleChest {
@@ -356,51 +346,19 @@ fn chest_shape_by(
     let Some(state) = chunks.block(pos).map(BlockState) else {
         return Ok(None);
     };
-    let chest_type = state.get(CHEST_TYPE);
-    if chest_type == ChestType::Single {
+    let read = |at| BlockState(chunks.block(at).unwrap_or(blocks::VOID_AIR));
+    let Some(neighbour) = other_chest_half(read, pos, state) else {
         return Ok(None);
-    }
-
-    let first_is_here = chest_type == ChestType::Right;
-    let neighbour = pos.relative(connected_direction(state));
-    if !neighbour_combines(chunks, neighbour, state) {
-        return Ok(None);
-    }
+    };
     if blocked(neighbour) {
         return Err(());
     }
-    let (first, second) = if first_is_here {
+    let (first, second) = if state.get(CHEST_TYPE) == ChestType::Right {
         (pos, neighbour)
     } else {
         (neighbour, pos)
     };
     Ok(Some(DoubleChest { first, second }))
-}
-
-/// `chestCanConnectTo`：普通箱子只和同一种箱子合并，铜箱子不管氧化程度和涂蜡。
-fn can_connect_to(state: BlockState, other: BlockState) -> bool {
-    if state.is_a(BlockAncestor::CopperChestBlock) {
-        other.is_tagged(block_tags::COPPER_CHESTS) && other.has(CHEST_TYPE)
-    } else {
-        other.is_same_block(state)
-    }
-}
-
-/// `DoubleBlockCombiner` 对邻居的全部要求：能合并、不是单箱、类型不同、朝向相同。
-fn neighbour_combines(chunks: &ChunkStore, pos: BlockPos, state: BlockState) -> bool {
-    let Some(other) = chunks.block(pos).map(BlockState) else {
-        return false;
-    };
-    if !can_connect_to(state, other) {
-        return false;
-    }
-    let (Some(other_type), Some(other_facing)) = (other.try_get(CHEST_TYPE), other.try_get(FACING))
-    else {
-        return false;
-    };
-    other_type != ChestType::Single
-        && other_type != state.get(CHEST_TYPE)
-        && other_facing == state.get(FACING)
 }
 
 /// 以 `center` 为中心、横向 `horizontal` 格、上下 `vertical` 格以内的全部箱子，顺序照

@@ -37,7 +37,7 @@ mod workstations;
 
 pub use self::brewing::BrewingStandEntity;
 pub use self::campfire_entity::CampfireEntity;
-pub use self::chest::{play_lid_sound, signal_open_count};
+pub use self::chest::{other_chest_half, play_lid_sound, signal_open_count};
 pub use self::command_block::{
     CommandMode, command_mode, is_command_block, is_conditional, mark_condition_met,
     schedule_command_tick, set_powered_and_update,

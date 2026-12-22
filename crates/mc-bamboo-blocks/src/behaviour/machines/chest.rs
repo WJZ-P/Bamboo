@@ -172,6 +172,26 @@ fn can_connect_to(chest: BlockState, other: BlockState) -> bool {
     }
 }
 
+/// `DoubleBlockCombiner`：和这一格合成大箱子的另一半。单箱，或者旁边那格配不上，都是 `None`。
+///
+/// `DoubleBlockCombiner`: the cell that forms a double chest with this one, or `None` for a
+/// single chest and for a neighbour that does not match.
+pub fn other_chest_half(
+    read: impl Fn(BlockPos) -> BlockState,
+    pos: BlockPos,
+    chest: BlockState,
+) -> Option<BlockPos> {
+    let half = chest
+        .try_get(CHEST_TYPE)
+        .filter(|half| *half != ChestType::Single)?;
+    let beside = pos.relative(connected_direction(chest));
+    let other = read(beside);
+    (can_connect_to(chest, other)
+        && other.get(CHEST_TYPE) == opposite_type(half)
+        && other.get(HORIZONTAL_FACING) == chest.get(HORIZONTAL_FACING))
+    .then_some(beside)
+}
+
 /// `candidatePartnerFacing`：这个方向上有还没合并的箱子时，返回它的朝向。
 fn candidate_partner_facing(
     chest: BlockState,
@@ -545,6 +565,45 @@ mod tests {
 
     fn trapped() -> BlockState {
         BlockState(blocks::TRAPPED_CHEST)
+    }
+
+    /// 两半互相指着对方；朝向、种类或左右对不上的邻居不算另一半，铜箱子不管氧化程度。
+    ///
+    /// The halves point at each other. A neighbour with another facing, block or side is not
+    /// the other half; copper chests pair up whatever their oxidation.
+    #[test]
+    fn only_a_matching_neighbour_is_the_other_half() {
+        let half = |block: u32, side: ChestType, facing: Direction| {
+            BlockState(block)
+                .with(HORIZONTAL_FACING, facing)
+                .with(CHEST_TYPE, side)
+        };
+        let right = half(blocks::CHEST, ChestType::Right, Direction::North);
+        let left = half(blocks::CHEST, ChestType::Left, Direction::North);
+        let beside = |own: BlockState, other: BlockState| other_chest_half(|_| other, POS, own);
+        assert_eq!(beside(right, left), Some(POS.west()));
+        assert_eq!(beside(left, right), Some(POS.east()));
+        assert_eq!(beside(BlockState(blocks::CHEST), left), None);
+        for wrong in [
+            right,
+            BlockState::AIR,
+            BlockState(blocks::CHEST),
+            half(blocks::CHEST, ChestType::Left, Direction::South),
+            half(blocks::TRAPPED_CHEST, ChestType::Left, Direction::North),
+        ] {
+            assert_eq!(beside(right, wrong), None);
+        }
+        assert_eq!(
+            beside(
+                half(blocks::COPPER_CHEST, ChestType::Right, Direction::North),
+                half(
+                    blocks::WAXED_OXIDIZED_COPPER_CHEST,
+                    ChestType::Left,
+                    Direction::North
+                ),
+            ),
+            Some(POS.west())
+        );
     }
 
     /// 信号是人数，夹在 0 到 15；强充能只给下面那一格。普通箱子开着也没有信号。

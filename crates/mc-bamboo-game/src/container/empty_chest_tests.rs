@@ -160,6 +160,159 @@ fn half(block: u32, side: ChestType) -> u32 {
         .0
 }
 
+/// 铜傀儡正开着哪一格。 / Which cell the golem has open.
+fn opened(region: &Region, golem: i32) -> Option<BlockPos> {
+    let golem = region.entities.get(golem).expect("铜傀儡还在");
+    golem.kind.mob().unwrap().copper_golem.opened_chest_pos
+}
+
+/// 朝北的大箱子（右半在东）和离它几格远的一只铜傀儡。
+///
+/// A double chest facing north, its right half to the east, and a golem a few blocks away.
+struct Double {
+    server: Harness,
+    client: Client,
+    right: BlockPos,
+    left: BlockPos,
+}
+
+impl Double {
+    fn new(threads: usize, block: u32) -> Self {
+        let mut server = Harness::new(8);
+        let client = server.join_and_settle("Kitten");
+        let feet = BlockPos::containing(server.player(&client).position());
+        let right = feet.offset(3, 0, 0);
+        let left = right.west();
+        for (pos, side) in [(right, ChestType::Right), (left, ChestType::Left)] {
+            assert!(server.region().chunks.set_block(pos, half(block, side)));
+        }
+        server.set_entity_threads(threads);
+        Self {
+            server,
+            client,
+            right,
+            left,
+        }
+    }
+
+    fn fill(&mut self, pos: BlockPos, item: i32) {
+        entry_at(self.server.region(), pos, ContainerKind::Chest)
+            .slots
+            .fill(ItemStack::new(item, 64));
+    }
+
+    fn tick(&mut self) {
+        self.client.take_frames();
+        self.server.tick();
+    }
+
+    /// 等到 `done`，最多 400 刻。 / Wait for `done`, 400 ticks at most.
+    fn wait(&mut self, what: &str, done: impl Fn(&Region) -> bool) {
+        for _ in 0..400 {
+            if done(self.server.region()) {
+                return;
+            }
+            self.tick();
+        }
+        panic!("{what}：等不到");
+    }
+}
+
+/// 右半装满、左半从没放过东西：东西放进左半，一块不多一块不少。
+///
+/// The right half is full and the left never held anything: the stones go into the left half,
+/// none lost and none doubled.
+#[test]
+fn a_copper_golem_uses_both_halves_of_a_double_chest() {
+    for threads in DRIVERS {
+        let mut scene = Double::new(threads, blocks::CHEST);
+        let (right, left) = (scene.right, scene.left);
+        scene.fill(right, items::STONE);
+        let golem = spawn_golem(&mut scene.server, right.offset(0, 0, -4), 3);
+        let what = format!("{threads} 条线程");
+        scene.wait(&what, |region| stones(region, left) > 0);
+        for _ in 0..200 {
+            scene.tick();
+        }
+        let region = scene.server.region();
+        assert_eq!(held(region, golem), 0, "{what}");
+        assert_eq!(stones(region, left), 3, "{what}");
+        assert_eq!(stones(region, right), 27 * 64, "{what}");
+    }
+}
+
+/// 空手的铜傀儡从大铜箱子里拿的是右半的第一格，不管它走到哪一半跟前；手里多出来的正是箱子
+/// 少掉的。
+///
+/// An empty-handed golem takes from the first slot of the right half whichever half it walks up
+/// to, and what it holds is what the chest lost.
+#[test]
+fn a_copper_golem_takes_what_the_double_chest_loses() {
+    for threads in DRIVERS {
+        for near_right in [true, false] {
+            let mut scene = Double::new(threads, blocks::COPPER_CHEST);
+            let (right, left) = (scene.right, scene.left);
+            scene.fill(right, items::STONE);
+            scene.fill(left, items::COBBLESTONE);
+            let near = if near_right { right } else { left };
+            let golem = spawn_golem(&mut scene.server, near.offset(0, 0, -4), 0);
+            let what = format!("{threads} 条线程，near_right = {near_right}");
+            scene.wait(&what, |region| held(region, golem) > 0);
+            scene.tick();
+            let region = scene.server.region();
+            let taken = hand(region, golem);
+            assert_eq!(taken, ItemStack::new(items::STONE, 16), "{what}");
+            assert_eq!(stones(region, right), 27 * 64 - 16, "{what}");
+            let cobble = &region.containers.get(&left).expect("左半还有东西").slots;
+            assert!(
+                cobble
+                    .iter()
+                    .all(|stack| *stack == ItemStack::new(items::COBBLESTONE, 64)),
+                "{what}"
+            );
+        }
+    }
+}
+
+/// 大箱子是一个目标：放不进去就算两半都去过了，不会转头再开另一半；压住哪一半都打不开。
+///
+/// A double chest is one target: once it turned out not to take the item, neither half is tried
+/// again. A block on either half keeps the golem away.
+#[test]
+fn a_double_chest_is_one_target() {
+    for threads in DRIVERS {
+        let mut scene = Double::new(threads, blocks::CHEST);
+        let (right, left) = (scene.right, scene.left);
+        scene.fill(right, items::COBBLESTONE);
+        scene.fill(left, items::COBBLESTONE);
+        let golem = spawn_golem(&mut scene.server, right.offset(0, 0, -4), 3);
+        let what = format!("{threads} 条线程");
+        scene.wait(&what, |region| opened(region, golem).is_some());
+        let first = opened(scene.server.region(), golem);
+        for _ in 0..130 {
+            scene.tick();
+            let now = opened(scene.server.region(), golem);
+            assert!(
+                now.is_none() || now == first,
+                "{what}：{first:?} 之后又开了 {now:?}"
+            );
+        }
+        assert_eq!(held(scene.server.region(), golem), 3, "{what}");
+
+        for blocked in [right, left] {
+            let mut scene = Double::new(threads, blocks::CHEST);
+            let region = scene.server.region();
+            assert!(region.chunks.set_block(blocked.above(), blocks::STONE));
+            let golem = spawn_golem(&mut scene.server, right.offset(0, 0, -4), 3);
+            for _ in 0..200 {
+                scene.tick();
+                let now = opened(scene.server.region(), golem);
+                assert_eq!(now, None, "{what}：压住的是 {blocked:?}");
+            }
+        }
+    }
+}
+
 /// 没开过的战利品箱不是空箱子：官方走到跟前先生成内容再看，里面没有同种物品就不放。
 ///
 /// An unopened loot chest is not an empty one: vanilla fills it on arrival and then looks, and

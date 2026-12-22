@@ -19,6 +19,7 @@ use super::{
     VISITED_POSITIONS_MEMORY_TIME,
 };
 use crate::{
+    behaviour::machines::chest,
     container,
     entity::{
         ctx::{BlockView, Command},
@@ -322,7 +323,7 @@ impl Transport {
                 // `CompoundContainer.getEntitiesWithContainerOpen` is always empty, so vanilla
                 // does not close a double chest here: the golem forgets it when it moves on
                 // and the periodic recheck closes the lid.
-                60 if !is_double_chest(cx.ctx.blocks(), target.pos) => {
+                60 if other_half(cx.ctx.blocks(), target.pos).is_none() => {
                     cx.mob.copper_golem.opened_chest_pos = None;
                     cx.ctx.emit(
                         Command::CopperGolemChestOpen {
@@ -579,14 +580,6 @@ fn another_mob_interacting(cx: &Cx, pos: BlockPos) -> bool {
     cx.ctx.blocks().container_open_count(pos) > 0
 }
 
-/// 这一格是不是大箱子的一半。
-fn is_double_chest(blocks: &dyn BlockView, pos: BlockPos) -> bool {
-    blocks
-        .block_state(pos)
-        .try_get(CHEST_TYPE)
-        .is_some_and(|half| half != ChestType::Single)
-}
-
 /// `isWantedBlock`：空手找铜箱子（源），拿着物品找普通 / 陷阱箱子（目标）。
 fn is_wanted_block(blocks: &dyn BlockView, mob: &crate::entity::mob::Mob, pos: BlockPos) -> bool {
     let state = blocks.block_state(pos);
@@ -635,8 +628,8 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
     };
     let vertical = if passenger { 1 } else { VERTICAL_SEARCH_RADIUS };
     let origin = cx.me.block_position();
-    let visited = visited_positions(cx);
-    let unreachable = unreachable_positions(cx);
+    let mut seen = visited_positions(cx);
+    seen.append(&mut unreachable_positions(cx));
     let mut best: Option<Target> = None;
     let mut best_distance = f64::MAX;
     // 范围就是 `AABB(blockPosition).inflate(horizontal, vertical, horizontal)` 里的格子。
@@ -654,16 +647,16 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
         if !is_wanted_block(blocks, cx.mob, pos) {
             continue;
         }
-        let connected = connected_chest_positions(blocks, pos);
-        if connected.iter().any(|at| {
-            visited
-                .iter()
-                .chain(unreachable.iter())
-                .any(|entry| entry.pos == *at)
-        }) {
-            continue;
-        }
-        if is_target_blocked(cx, pos) {
+        // 大箱子是一个目标：去过哪一半都算去过（`getConnectedTargets`），压住哪一半都开不了
+        // （`ChestBlock.combine`）。
+        // A double chest is one target: having been at either half counts (`getConnectedTargets`)
+        // and either half being blocked keeps it shut (`ChestBlock.combine`).
+        let halves = [Some(pos), other_half(blocks, pos)];
+        if halves
+            .into_iter()
+            .flatten()
+            .any(|half| seen.iter().any(|entry| entry.pos == half) || is_target_blocked(cx, half))
+        {
             continue;
         }
         best = Some(Target { pos });
@@ -672,28 +665,36 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
     best
 }
 
-/// `getConnectedTargets`：大箱子的两半（单箱子只有自己）。
-fn connected_chest_positions(blocks: &dyn BlockView, pos: BlockPos) -> Vec<BlockPos> {
-    let state = blocks.block_state(pos);
-    if !state.has(CHEST_TYPE) || state.get(CHEST_TYPE) == ChestType::Single {
-        return vec![pos];
-    }
-    let direction = crate::behaviour::machines::chest::connected_direction(state);
-    let other = pos.relative(direction);
-    if blocks.has_block_entity(other) {
-        vec![pos, other]
-    } else {
-        vec![pos]
-    }
+/// 大箱子的另一半在哪。单箱是 `None`。
+///
+/// The other half of a double chest, or `None` for a single one.
+fn other_half(blocks: &dyn BlockView, pos: BlockPos) -> Option<BlockPos> {
+    chest::other_chest_half(|at| blocks.block_state(at), pos, blocks.block_state(pos))
 }
 
-/// 这一格箱子的 27 格。没放过东西的箱子读到的是空表，按空格子补齐。
+/// `TransportItemTarget.getBlockEntityContainer`：单箱 27 格；大箱子是 `CompoundContainer`，右半
+/// 在前，一共 54 格。没放过东西的一半读到的是空表，按空格子补齐。
 ///
-/// The 27 slots of this chest block. One that never held anything reads as an empty list and is
+/// `TransportItemTarget.getBlockEntityContainer`: 27 slots, or the 54 of a `CompoundContainer`
+/// with the right half first. A half that never held anything reads as an empty list and is
 /// filled up with empty slots.
 fn chest_slots(blocks: &dyn BlockView, pos: BlockPos) -> Vec<ItemStack> {
-    let mut slots = blocks.container_slots(pos);
-    slots.resize(SLOTS_PER_CHEST, ItemStack::empty());
+    let own = |at| {
+        let mut slots = blocks.container_slots(at);
+        slots.resize(SLOTS_PER_CHEST, ItemStack::empty());
+        slots
+    };
+    let Some(other) = other_half(blocks, pos) else {
+        return own(pos);
+    };
+    let right_first = blocks.block_state(pos).get(CHEST_TYPE) == ChestType::Right;
+    let (first, second) = if right_first {
+        (pos, other)
+    } else {
+        (other, pos)
+    };
+    let mut slots = own(first);
+    slots.append(&mut own(second));
     slots
 }
 
@@ -719,4 +720,50 @@ fn simulate_put_down(slots: &[ItemStack], held: &ItemStack) -> ItemStack {
         }
     }
     rest
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::items;
+
+    use super::*;
+    use crate::{
+        BlockState, level::Level, state::HORIZONTAL_FACING, testing::TestLevel, ticks::BlockTicks,
+        world::World,
+    };
+
+    /// 没放过东西的箱子也是 27 个空格子；大箱子从哪一半读都是右半在前的 54 格。
+    ///
+    /// A chest that never held anything still has 27 empty slots. A double chest reads as 54,
+    /// right half first, from either half.
+    #[test]
+    fn a_chest_without_an_entry_still_has_its_slots() {
+        let single = BlockPos::new(8, 64, 8);
+        let right = BlockPos::new(2, 64, 3);
+        let left = right.west();
+        let half = |side: ChestType| {
+            BlockState(blocks::CHEST)
+                .with(HORIZONTAL_FACING, Direction::North)
+                .with(CHEST_TYPE, side)
+        };
+        let mut level = TestLevel::new();
+        level.write_block(single, BlockState(blocks::CHEST), 0);
+        level.write_block(right, half(ChestType::Right), 0);
+        level.write_block(left, half(ChestType::Left), 0);
+        let cobble = ItemStack::new(items::COBBLESTONE, 5);
+        let mut filled = vec![ItemStack::empty(); SLOTS_PER_CHEST];
+        filled[3] = cobble.clone();
+        level.set_container(left, filled);
+        let mut ticks = BlockTicks::new();
+        let world = World::new(&mut level, &mut ticks);
+
+        assert_eq!(chest_slots(&world, single), vec![ItemStack::empty(); 27]);
+        for from in [right, left] {
+            let slots = chest_slots(&world, from);
+            assert_eq!(slots.len(), 54);
+            let taken: Vec<_> = (0..54).filter(|&slot| !slots[slot].is_empty()).collect();
+            assert_eq!(taken, [27 + 3], "从 {from:?} 读");
+            assert_eq!(slots[27 + 3], cobble);
+        }
+    }
 }

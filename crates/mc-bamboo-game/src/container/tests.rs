@@ -63,19 +63,6 @@ fn kinds_carry_the_official_sizes_and_menu_types() {
 }
 
 #[test]
-fn chest_halves_point_at_each_other_the_official_way() {
-    let right = BlockState(blocks::CHEST)
-        .with(HORIZONTAL_FACING, Direction::North)
-        .with(CHEST_TYPE, ChestType::Right);
-    let left = BlockState(blocks::CHEST)
-        .with(HORIZONTAL_FACING, Direction::North)
-        .with(CHEST_TYPE, ChestType::Left);
-
-    assert_eq!(connected_direction(right), Direction::West);
-    assert_eq!(connected_direction(left), Direction::East);
-}
-
-#[test]
 fn the_lid_box_of_an_upright_shulker_is_the_half_block_above_it() {
     let pos = BlockPos::new(3, 64, -2);
     let lid = open_lid_box(pos, Direction::Up);
