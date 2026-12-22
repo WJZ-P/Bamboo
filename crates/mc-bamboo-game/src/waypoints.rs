@@ -1817,7 +1817,7 @@ fn full_pass_alongside(
 }
 
 /// 只用当前线程的 [`tick_with`]。 / [`tick_with`] on the current thread only.
-#[cfg(test)]
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn tick(region: &mut Region, reports: &mut Vec<Report>) {
     tick_with(region, reports, Workers::NONE);
 }
