@@ -39,6 +39,13 @@ pub struct PackedChunk {
 }
 
 impl PackedChunk {
+    /// 有一份是别的版本存的时，是哪个目录里的、哪个版本。
+    ///
+    /// When another version saved one of the parts, the folder it is in and that version.
+    pub(crate) fn other_version(&self) -> Option<(&'static str, i32)> {
+        PackedView::from(self).other_version()
+    }
+
     /// 装进一个自描述的字节容器，交给 `Director` 搬运。
     pub fn pack(&self) -> Vec<u8> {
         let payload: usize = [&self.chunk, &self.entities, &self.poi]
@@ -84,6 +91,21 @@ impl<'a> From<&'a PackedChunk> for PackedView<'a> {
 }
 
 impl<'a> PackedView<'a> {
+    fn other_version(&self) -> Option<(&'static str, i32)> {
+        [
+            ("region", self.chunk),
+            ("entities", self.entities),
+            ("poi", self.poi),
+        ]
+        .into_iter()
+        .find_map(|(folder, bytes)| {
+            Some((
+                folder,
+                mc_bamboo_storage::data_versions::other_version(bytes?)?,
+            ))
+        })
+    }
+
     fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         if bytes.first() != Some(&MAGIC) {
             return Err("bad chunk container magic".to_owned());
@@ -257,6 +279,14 @@ fn decode_packed(
     height: LevelHeight,
     has_skylight: bool,
 ) -> Result<DecodedColumn, chunk_content::Error> {
+    // 先看三份都是哪个版本存的：有一份不是，整个区块就不能动。实体和 POI 读不了时本来会当成
+    // 空的，下次存盘就把旧的盖掉。
+    // First see which version saved each of the three parts: if any differs, the whole chunk is
+    // left alone. Unreadable entities and POI would otherwise count as empty, and the next save
+    // would replace the old ones.
+    if let Some((folder, saved)) = packed.other_version() {
+        return Err(chunk_content::Error::OtherVersion { folder, saved });
+    }
     let chunk_bytes = packed
         .chunk
         .ok_or_else(|| chunk_content::Error::Decode("missing chunk NBT".to_owned()))?;
@@ -483,21 +513,39 @@ mod tests {
         let section = &back.column.poi().sections[&-4];
         assert_eq!(section.get(at).unwrap().kind, home);
         assert_eq!(section.get(at).unwrap().free_tickets, 0, "扣掉的票要带回");
+    }
 
-        // 旧版本：读回来照样有记录，并标记要按新版本重写。
-        let mut old = PackedChunk::unpack(&wire).unwrap();
-        let mut tag = parse_named(old.poi.as_deref().unwrap()).unwrap();
-        if let Tag::Compound(entries) = &mut tag {
-            for (name, value) in entries {
-                if name == "DataVersion" {
-                    *value = Tag::Int(mc_bamboo_data::version::DATA_VERSION - 1);
-                }
+    /// 三份里有一份是别的版本存的，整个区块都读不出来，说清是哪一份、哪个版本；不能把那一份当成
+    /// 空的，下次存盘会盖掉它。
+    ///
+    /// When another version saved one of the three parts, the chunk as a whole fails to decode and
+    /// says which part and version. Taking that part as empty would let the next save replace it.
+    #[test]
+    fn a_part_of_another_version_fails_the_whole_chunk() {
+        use mc_bamboo_data::version::DATA_VERSION;
+
+        let pos = ChunkPos::new(0, 0);
+        let good = InlineCodec
+            .encode(pos, &RegionColumn::from_template())
+            .unwrap();
+        for saved in [3465, DATA_VERSION - 1, DATA_VERSION + 1] {
+            let other = Some(named_bytes(&Tag::Compound(vec![(
+                "DataVersion".to_owned(),
+                Tag::Int(saved),
+            )])));
+            for (at, name) in ["region", "entities", "poi"].into_iter().enumerate() {
+                let mut packed = good.clone();
+                *[&mut packed.chunk, &mut packed.entities, &mut packed.poi][at] = other.clone();
+                let error = DimensionCodec(&mc_bamboo_data::dimension::OVERWORLD)
+                    .decode_for_load(pos, &packed.pack())
+                    .map(|_| ())
+                    .unwrap_err();
+                assert!(
+                    matches!(error, chunk_content::Error::OtherVersion { folder, saved: found } if folder == name && found == saved),
+                    "{name} {saved}: {error}"
+                );
             }
         }
-        old.poi = Some(named_bytes(&tag));
-        let back = codec.decode(pos, &old).unwrap();
-        assert!(back.column.poi_version_changed());
-        assert!(back.column.poi().sections[&-4].get(at).is_some());
     }
 
     /// 官方把实体（`EntityStorage`）和 POI（`SectionStorage`）分开读：读坏了只
@@ -519,22 +567,9 @@ mod tests {
             .chunk_mut()
             .set_block(4, -60, 7, blocks::DIAMOND_BLOCK);
         let good = InlineCodec.encode(pos, &column).unwrap();
-        let wrong_version = named_bytes(&Tag::Compound(vec![
-            (
-                "DataVersion".to_owned(),
-                Tag::Int(mc_bamboo_data::version::DATA_VERSION - 1),
-            ),
-            ("Position".to_owned(), Tag::IntArray(vec![0, 0])),
-            ("Entities".to_owned(), Tag::List(Vec::new())),
-        ]));
         type Blob = Option<Vec<u8>>;
-        let cases: [(&str, Blob, Blob); 3] = [
+        let cases: [(&str, Blob, Blob); 2] = [
             ("garbage entity bytes", Some(vec![0xff; 16]), None),
-            (
-                "entity file from another version",
-                Some(wrong_version),
-                None,
-            ),
             ("garbage POI bytes", None, Some(vec![0xff; 16])),
         ];
         for (name, entities, poi) in cases {

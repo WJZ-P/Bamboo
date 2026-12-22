@@ -1172,8 +1172,10 @@ impl DirectorHost {
         self.io.as_ref().is_some_and(|io| io.worker_stopped())
     }
 
-    /// 发现盘上缺少定义的区块后，世界走正常关服流程。
-    /// Shut down normally after a saved chunk reports a missing definition.
+    /// 盘上有这一局读不了、但没坏的区块（缺少定义，或者别的版本存的），世界走正常关服流程。
+    ///
+    /// The save holds an intact chunk this run cannot read (a missing definition, or another
+    /// version's format); the world shuts down normally.
     pub(crate) fn has_protected_chunks(&self) -> bool {
         self.assert_real_host();
         !self.protected_chunks.is_empty()
@@ -1186,27 +1188,51 @@ impl DirectorHost {
         error: crate::region::chunk_content::Error,
         cancelled: bool,
     ) -> TaskResult<Box<RegionColumn>> {
+        use crate::region::chunk_content::Error;
+
         self.check_disk_space();
-        if let crate::region::chunk_content::Error::Column(
-            mc_bamboo_storage::chunk_nbt::ChunkNbtError::MissingKey { registry, key },
-        ) = error
-        {
-            if self.protected_chunks.insert(pos)
-                && let Some(io) = &self.io
-            {
-                let path = io.protect_chunk(pos);
-                tracing::error!(region = %path.display(), x = pos.x, z = pos.z, registry, key, "missing registry key in saved chunk; protecting it and shutting down");
+        match error {
+            Error::Column(mc_bamboo_storage::chunk_nbt::ChunkNbtError::MissingKey {
+                registry,
+                key,
+            }) => {
+                if let Some(path) = self.protect_chunk(pos) {
+                    tracing::error!(region = %path.display(), x = pos.x, z = pos.z, registry, key, "missing registry key in saved chunk; protecting it and shutting down");
+                }
+                TaskResult::Cancelled
             }
-            TaskResult::Cancelled
-        } else if cancelled {
-            TaskResult::Cancelled
-        } else {
-            let error = error.to_string();
-            if let Some(io) = &self.io {
-                crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
+            Error::OtherVersion { saved, .. } => {
+                if let Some(path) = self.protect_chunk(pos) {
+                    let advice = if saved < mc_bamboo_data::version::DATA_VERSION {
+                        "this chunk is still in the format of an older Minecraft version, which Bamboo cannot read. It is left untouched and the server shuts down. Back up the world, start the official 26.3 server once on the copy with --forceUpgrade, then move the upgraded world back"
+                    } else {
+                        "this chunk is from a newer Minecraft version, which Bamboo cannot read. It is left untouched and the server shuts down. Chunks cannot be downgraded: go back to a backup from before the newer version"
+                    };
+                    tracing::error!(region = %path.display(), x = pos.x, z = pos.z, %error, "{advice}");
+                }
+                TaskResult::Cancelled
             }
-            TaskResult::DecodeFailed { error }
+            _ if cancelled => TaskResult::Cancelled,
+            error => {
+                let error = error.to_string();
+                if let Some(io) = &self.io {
+                    crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
+                }
+                TaskResult::DecodeFailed { error }
+            }
         }
+    }
+
+    /// 盘上的这个区块没坏、只是这一局读不了：拦住以后的写入，世界随后正常关服。第一次拦住时
+    /// 返回它的区域文件。
+    ///
+    /// The chunk on disk is intact but this run cannot read it: block every later write to it,
+    /// and the world then shuts down normally. Returns its region file the first time.
+    fn protect_chunk(&mut self, pos: ChunkPos) -> Option<std::path::PathBuf> {
+        if !self.protected_chunks.insert(pos) {
+            return None;
+        }
+        self.io.as_ref().map(|io| io.protect_chunk(pos))
     }
 
     /// 本次运行累计的写盘失败次数，关服时记进日志。
@@ -4331,6 +4357,11 @@ impl DirectorHost {
                         failed = error.is_some(),
                         "chunk read finished"
                     );
+                    let packed = PackedChunk {
+                        chunk,
+                        entities,
+                        poi,
+                    };
                     let bytes = match error {
                         Some(message) => {
                             self.check_disk_space();
@@ -4342,21 +4373,26 @@ impl DirectorHost {
                             }
                             None
                         }
-                        None if chunk.is_none() => None,
-                        None => Some(
-                            PackedChunk {
-                                chunk,
-                                entities,
-                                poi,
-                            }
-                            .pack(),
+                        None if packed.chunk.is_none() => None,
+                        None => Some(packed.pack()),
+                    };
+                    // 主体没有或者读坏了会重新生成，旁边那两份要是别的版本存的，就会跟着被盖掉。
+                    // A missing or unreadable chunk is generated anew, which would also replace
+                    // the other two parts when another version saved them.
+                    let endangered = bytes.is_none().then(|| packed.other_version()).flatten();
+                    let result = match endangered {
+                        Some((folder, saved)) => self.decode_failure(
+                            pos,
+                            crate::region::chunk_content::Error::OtherVersion { folder, saved },
+                            false,
                         ),
+                        None => TaskResult::Read { bytes },
                     };
                     done.push(Event::TaskDone {
                         id: task_id,
                         pos,
                         generation,
-                        result: TaskResult::Read { bytes },
+                        result,
                     });
                 }
                 Reply::Protected { pos, seq } => {

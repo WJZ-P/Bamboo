@@ -39,6 +39,7 @@ use std::{
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
+use mc_bamboo_data::version::DATA_VERSION;
 
 use crate::{
     anvil::{RegionCompression, RegionFile, RegionPos, open_region, sync_batch},
@@ -1979,6 +1980,15 @@ fn claim_saved_structure(
     use mc_bamboo_world::ticket::ChunkStatus;
 
     let current = read_structure_chunk(cache, dir, pos)?;
+    // 别的版本存的区块一个字节都不改。 / Never touch a chunk another version saved.
+    if let Some((_, fields)) = &current
+        && !matches!(
+            named_field(fields, "DataVersion"),
+            Some(Tag::Int(DATA_VERSION))
+        )
+    {
+        return Err("the chunk was saved by another Minecraft version".to_owned());
+    }
     let decode_initial = |bytes| {
         mc_bamboo_nbt::read_named(bytes, mc_bamboo_nbt::Accounter::uncompressed_quota())
             .map_err(|error| error.to_string())
@@ -3321,7 +3331,7 @@ mod tests {
         let pos = ChunkPos::new(1, -2);
         let tag = |references| {
             parse_snbt_prefix(&format!(
-                r#"{{Other:42L,structures:{{starts:{{"minecraft:trial_chambers":{{id:"minecraft:trial_chambers",ChunkX:1,ChunkZ:-2,references:{references},Children:[{{id:"minecraft:jigsaw"}}]}}}},References:{{}}}}}}"#,
+                r#"{{DataVersion:{DATA_VERSION},Other:42L,structures:{{starts:{{"minecraft:trial_chambers":{{id:"minecraft:trial_chambers",ChunkX:1,ChunkZ:-2,references:{references},Children:[{{id:"minecraft:jigsaw"}}]}}}},References:{{}}}}}}"#,
             ))
             .unwrap()
             .0
@@ -3375,7 +3385,7 @@ mod tests {
         dir.create_layout().unwrap();
         let mut io = ChunkIo::open(&dir).unwrap();
         let pos = ChunkPos::new(0, 0);
-        let pack = |text| {
+        let pack = |text: &str| {
             let mut bytes = Vec::new();
             mc_bamboo_nbt::write_named("", &parse_snbt_prefix(text).unwrap().0, &mut bytes);
             bytes
@@ -3383,7 +3393,9 @@ mod tests {
         io.submit_write(
             pos,
             1,
-            Some(pack(r#"{Status:"minecraft:empty",Other:42L}"#)),
+            Some(pack(&format!(
+                r#"{{DataVersion:{DATA_VERSION},Status:"minecraft:empty",Other:42L}}"#
+            ))),
             None,
         );
         assert_eq!(
@@ -3423,6 +3435,47 @@ mod tests {
             crate::chunk_nbt::field(start, "references"),
             Some(&Tag::Int(1))
         );
+        io.close();
+    }
+
+    /// 旧版本、更新的版本、没写版本的区块都不许认领：认领会改写它。
+    ///
+    /// Chunks of an older, a newer or no known version cannot be claimed, since that rewrites them.
+    #[test]
+    fn a_claim_never_touches_a_chunk_of_another_version() {
+        let temp = TempDir::new("structure-claim-version");
+        let dir = WorldDir::new(&temp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        for (x, version) in ["DataVersion:3465,", "DataVersion:9999,", ""]
+            .into_iter()
+            .enumerate()
+        {
+            let pos = ChunkPos::new(x as i32, 0);
+            let mut chunk = Vec::new();
+            mc_bamboo_nbt::write_named(
+                "",
+                &mc_bamboo_nbt::parse_snbt_prefix(&format!(
+                    r#"{{{version}structures:{{starts:{{"minecraft:trial_chambers":{{id:"minecraft:trial_chambers",references:0}}}}}}}}"#
+                ))
+                .unwrap()
+                .0,
+                &mut chunk,
+            );
+            io.submit_write(pos, 1, Some(chunk), None);
+            io.flush().unwrap();
+            let file = dir.region_dir(DimId::Overworld).join("r.0.0.mca");
+            let before = fs::read(&file).unwrap();
+            assert!(
+                io.claim_saved_structure(pos, "minecraft:trial_chambers".into())
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .is_err(),
+                "{version}"
+            );
+            io.flush().unwrap();
+            assert_eq!(fs::read(&file).unwrap(), before);
+        }
         io.close();
     }
 

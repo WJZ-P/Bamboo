@@ -52,6 +52,12 @@ pub enum Error {
     /// The chunk envelope or its decode job failed.
     #[error("{0}")]
     Decode(String),
+    /// `folder` 里的那一份是别的版本存的。数据没坏，只是读不了，不能盖掉。
+    ///
+    /// The part in `folder` was saved by another version: intact but not readable, so it must
+    /// not be overwritten.
+    #[error("its {folder} data was saved by another Minecraft version (DataVersion {saved})")]
+    OtherVersion { folder: &'static str, saved: i32 },
     #[error("chunk NBT: {0}")]
     Column(#[from] chunk_nbt::ChunkNbtError),
     #[error("blocks archive: {0}")]

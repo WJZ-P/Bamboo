@@ -2948,6 +2948,9 @@ impl World {
             .iter()
             .any(DirectorHost::has_protected_chunks)
         {
+            if let Some(save) = &mut self.master.save {
+                save.check_chunks_again();
+            }
             self.stopping_as(WorldStop::Unsaved);
             return self.shut_down();
         }
@@ -6978,6 +6981,8 @@ mod island_split_bench;
 mod island_split_tests;
 #[cfg(test)]
 mod machine_bench;
+#[cfg(test)]
+mod other_version_tests;
 #[path = "world/plugin.rs"]
 mod plugin;
 #[cfg(test)]

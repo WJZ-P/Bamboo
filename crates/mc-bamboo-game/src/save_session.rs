@@ -552,6 +552,16 @@ impl SaveSession {
         ))
     }
 
+    /// 运行中碰到了读不了的区块：去掉「查过了」的记号，下次开服重查一遍，把这样的区块一次说全。
+    ///
+    /// The run met a chunk it cannot read: drop the mark, so the next start checks again and
+    /// names all such chunks at once.
+    pub(crate) fn check_chunks_again(&mut self) {
+        self.level
+            .root_preserved
+            .retain(|(key, _)| key != CHUNKS_CHECKED);
+    }
+
     /// 开服时读到的 `ender_dragon_fight.dat` 的 `data`（没有或读坏了是 `None`）。
     ///
     /// The `data` of `ender_dragon_fight.dat` read at start-up.
@@ -1260,10 +1270,11 @@ mod tests {
         }
     }
 
-    /// 每个存档只查一次：查过的记在 `level.dat` 里。官方服务端重写 `level.dat` 会让下一次开服重查。
+    /// 每个存档只查一次：查过的记在 `level.dat` 里。官方服务端重写 `level.dat`、运行中碰到读不了
+    /// 的区块，都会让下一次开服重查。
     ///
-    /// A save is checked once and `level.dat` remembers it. A `level.dat` rewritten by vanilla
-    /// makes the next start check again.
+    /// A save is checked once and `level.dat` remembers it. A `level.dat` rewritten by vanilla, or
+    /// a chunk that could not be read at run time, makes the next start check again.
     #[test]
     fn the_chunks_of_a_save_are_checked_once() {
         use mc_bamboo_core::ChunkPos;
@@ -1277,8 +1288,22 @@ mod tests {
         session.save_all(&Global::default(), 1).unwrap();
         session.close();
 
-        // 查过之后才放进来的旧区块，用来看有没有重查。
-        // Old chunks put in after the check show whether it ran again.
+        // 查过之后放进来的旧区块要靠运行时的保护，这里用来看有没有重查。
+        // Old chunks put in after the check are left to the run-time protection; here they show
+        // whether the check ran again.
+        put_chunks(&dir, ChunkPos::new(1, 1), 3465);
+        assert!(check_world(&tmp.0).unwrap());
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        session.check_chunks_again();
+        session.save_all(&Global::default(), 2).unwrap();
+        session.close();
+        assert!(check_world(&tmp.0).is_err());
+        assert!(SaveSession::open(&tmp.0).is_err());
+
+        put_chunks(&dir, ChunkPos::new(1, 1), DATA_VERSION);
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        session.save_all(&Global::default(), 3).unwrap();
+        session.close();
         put_chunks(&dir, ChunkPos::new(1, 1), 3465);
         assert!(check_world(&tmp.0).unwrap());
         let mut level = load_level_data(&dir).data;
