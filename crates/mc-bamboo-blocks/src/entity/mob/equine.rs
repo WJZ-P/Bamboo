@@ -592,7 +592,7 @@ mod tests {
             Effect::BredAnimals {
                 father: "minecraft:horse",
                 mother: "minecraft:donkey",
-                child: "minecraft:mule",
+                child: Some("minecraft:mule"),
                 ..
             }
         )));

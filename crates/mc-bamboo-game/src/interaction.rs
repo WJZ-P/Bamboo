@@ -1949,15 +1949,18 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                             mc_bamboo_data::registries::custom_stat::ANIMALS_BRED,
                             1,
                         );
+                        let mut payload = serde_json::json!({
+                            "parent": {"type": father},
+                            "partner": {"type": mother},
+                        });
+                        if let Some(child) = child {
+                            payload["child"] = serde_json::json!({"type": child});
+                        }
                         crate::advancement_triggers::record(
                             region,
                             id,
                             "minecraft:bred_animals",
-                            serde_json::json!({
-                                "parent": {"type": father},
-                                "partner": {"type": mother},
-                                "child": {"type": child},
-                            }),
+                            payload,
                         );
                     }
                 }

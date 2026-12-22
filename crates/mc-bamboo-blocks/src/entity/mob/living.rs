@@ -6790,6 +6790,27 @@ pub(crate) fn apply_breed(
         return;
     }
     world.note_breeding(me.id, partner);
+    // `getLoveCause()`：自己没有喂食者时算伴侣的。
+    // `getLoveCause()`: the partner's feeder when this parent has none.
+    let lover = parent.love.or_else(|| {
+        world
+            .entity(partner)
+            .and_then(|mate| mate.kind.mob().and_then(|mob| mob.love_cause))
+    });
+    // 这三种不当场产幼崽，但喂食者照样拿到 `BRED_ANIMALS`，`child` 是 `null`。
+    // These three have no calf now, yet their feeder still gets `BRED_ANIMALS`, with a
+    // `null` child.
+    if super::turtle::is_turtle(kind)
+        || matches!(kind, super::MobType::Frog | super::MobType::Sniffer)
+    {
+        world.push_effect(crate::level::Effect::BredAnimals {
+            father: kind.name(),
+            mother: kind.name(),
+            child: None,
+            lover,
+            position,
+        });
+    }
     // `Turtle.TurtleBreedGoal`：不生成幼崽，给母亲挂一颗蛋。
     // `Turtle.TurtleBreedGoal`: the mother gets an egg instead of a calf.
     if super::turtle::is_turtle(kind) {
@@ -7080,8 +7101,8 @@ pub(crate) fn apply_breed(
     world.push_effect(crate::level::Effect::BredAnimals {
         father: kind.name(),
         mother: mate_kind.name(),
-        child: child_kind.name(),
-        lover: parent.love,
+        child: Some(child_kind.name()),
+        lover,
         position,
     });
     if mob_drops {

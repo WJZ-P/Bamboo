@@ -67,6 +67,66 @@ fn taming_a_wolf_awards_the_best_friend_advancement() {
     );
 }
 
+/// 海龟、青蛙和嗅探兽繁殖不当场产幼崽，喂食者照样拿到「成双成对」里那一条、`breed_an_animal`
+/// 和 `Stats.ANIMALS_BRED`。
+///
+/// Turtles, frogs and sniffers breed without a calf; their feeder still gets that criterion of
+/// Two by Two, `breed_an_animal` and `Stats.ANIMALS_BRED`.
+#[test]
+fn breeding_animals_that_lay_eggs_credits_the_feeder() {
+    for (kind, food, criterion) in [
+        (MobType::Turtle, items::SEAGRASS, "minecraft:turtle"),
+        (MobType::Frog, items::SLIME_BALL, "minecraft:frog"),
+        (
+            MobType::Sniffer,
+            items::TORCHFLOWER_SEEDS,
+            "minecraft:sniffer",
+        ),
+    ] {
+        let (mut server, client) = settled();
+        for x in [11.5, 13.0] {
+            let position = Vec3::new(x, -59.0, 8.5);
+            let uid = server
+                .region()
+                .entities
+                .spawn(Entity::by_mob_type(kind, position));
+            hold(&server, &client, food);
+            server.tick();
+            interact(&mut server, &client, uid, position);
+        }
+        let two_by_two = AdvancementTree::global()
+            .index("minecraft:husbandry/bred_all_animals")
+            .expect("bred_all_animals");
+        let bred = |server: &Harness| {
+            server
+                .player(&client)
+                .advancements
+                .progress
+                .get(&two_by_two)
+                .is_some_and(|progress| progress.is_criterion_done(criterion))
+        };
+        for _ in 0..600 {
+            if bred(&server) {
+                break;
+            }
+            drain(&mut server);
+        }
+        assert!(bred(&server), "{criterion}");
+        assert!(done(
+            &server,
+            &client,
+            "minecraft:husbandry/breed_an_animal"
+        ));
+        assert_eq!(
+            server
+                .player(&client)
+                .item_use_stats
+                .custom(mc_bamboo_data::registries::custom_stat::ANIMALS_BRED),
+            1
+        );
+    }
+}
+
 /// 两头牛各喂一次小麦：求爱者拿到「繁殖动物」。`BRED_ANIMALS` 在幼崽
 /// 落地那一刻由 `Effect::BredAnimals` 交给游戏层。
 #[test]

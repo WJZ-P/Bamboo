@@ -4508,14 +4508,16 @@ pub enum Effect {
     },
     /// `levelEvent(1502, pos, 0)`：红石火把开关得太频繁，烧坏时冒的那股烟。
     TorchBurnout { pos: BlockPos },
-    /// 一次繁殖落地了幼崽。游戏层按 `lover` 找出求爱者，触发 `BRED_ANIMALS`。
+    /// 一次繁殖落地。游戏层按 `lover` 找出求爱者，触发 `BRED_ANIMALS`。海龟、青蛙和嗅探兽
+    /// 不当场产幼崽，`child` 是 `None`（官方传 `null`）。
     ///
-    /// A breeding produced offspring. The game layer credits the `lover` player's
-    /// `BRED_ANIMALS` trigger.
+    /// A breeding landed. The game layer credits the `lover` player's `BRED_ANIMALS`
+    /// trigger. Turtles, frogs and sniffers have no calf at this point: their `child` is
+    /// `None`, vanilla's `null`.
     BredAnimals {
         father: &'static str,
         mother: &'static str,
-        child: &'static str,
+        child: Option<&'static str>,
         lover: Option<[u8; 16]>,
         position: mc_bamboo_core::Vec3,
     },
