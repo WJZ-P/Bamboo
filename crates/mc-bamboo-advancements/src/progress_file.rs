@@ -7,7 +7,7 @@
 //!
 //! Per-player progress and the official JSON file codec. IO lives in the storage crate.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Local, TimeZone};
 use mc_bamboo_data::version;
@@ -26,13 +26,15 @@ pub type CriterionProgress = Option<DateTime<Local>>;
 pub struct AdvancementProgress {
     /// 判据名 → 完成时刻。按判据名排序，发包和写档都稳定。
     pub criteria: BTreeMap<String, CriterionProgress>,
-    /// 与 / 或的要求，来自进度定义，不存档。
-    pub requirements: Vec<Vec<String>>,
+    /// 与 / 或的要求，和进度定义共用一份，不存档。
+    ///
+    /// The and/or requirements, shared with the definition and never saved.
+    pub requirements: Arc<[Vec<String>]>,
 }
 
 impl AdvancementProgress {
     /// 官方 `update(requirements)`：丢掉不在 requirements 里的判据，补齐缺的。
-    pub fn update(&mut self, requirements: &[Vec<String>]) {
+    pub fn update(&mut self, requirements: &Arc<[Vec<String>]>) {
         let names: std::collections::BTreeSet<&str> = requirements
             .iter()
             .flat_map(|group| group.iter().map(String::as_str))
@@ -42,7 +44,7 @@ impl AdvancementProgress {
         for name in names {
             self.criteria.entry(name.to_owned()).or_insert(None);
         }
-        self.requirements = requirements.to_vec();
+        self.requirements = Arc::clone(requirements);
     }
 
     /// 按定义初始化。
@@ -155,7 +157,7 @@ impl AdvancementProgress {
         }
         Ok(Self {
             criteria,
-            requirements: Vec::new(),
+            requirements: Arc::default(),
         })
     }
 }
@@ -255,7 +257,10 @@ mod tests {
     #[test]
     fn progress_requires_every_group() {
         let mut progress = AdvancementProgress::default();
-        progress.update(&[vec!["a".to_owned(), "b".to_owned()], vec!["c".to_owned()]]);
+        progress.update(&Arc::from([
+            vec!["a".to_owned(), "b".to_owned()],
+            vec!["c".to_owned()],
+        ]));
         assert!(!progress.is_done());
         assert!(!progress.has_progress());
         assert!(progress.grant("b", date()));
@@ -282,7 +287,7 @@ mod tests {
                     conditions: Value::Null,
                 },
             )],
-            requirements: vec![vec!["a".to_owned()]],
+            requirements: Arc::new([vec!["a".to_owned()]]),
             sends_telemetry_event: false,
         });
         assert!(progress.grant("a", date()));

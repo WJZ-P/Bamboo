@@ -690,8 +690,9 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     let tool = block_use_tool(trigger);
     let candidates: Vec<_> = listeners
         .iter()
-        .filter_map(|(index, criterion)| {
-            let conditions = criterion_conditions(tree, *index, criterion)?;
+        .filter_map(|listener| {
+            let (criterion, definition) = listener.criterion(tree);
+            let conditions = &definition.conditions;
             matches_event(trigger, payload, conditions).then(|| {
                 // 方块交互类的 `location` 在真实世界上判（`needs.1`）。
                 // A block use's `location` is judged on the real world (`needs.1`).
@@ -699,7 +700,7 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
                     conditions.get("player").is_some(),
                     tool.is_some() && conditions.get("location").is_some(),
                 );
-                (*index, criterion.clone(), needs)
+                (listener.advancement(), criterion.as_str(), needs)
             })
         })
         .collect();
@@ -718,7 +719,7 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
         .any(|(_, _, needs)| needs.0 || needs.1)
         .then(|| crate::command::predicate_view::advancement_player_view(region, id, looking_at))
         .flatten();
-    let matched: Vec<(usize, String)> = {
+    let matched: Vec<(usize, &str)> = {
         let region: &Region = region;
         candidates
             .into_iter()
@@ -761,7 +762,7 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
             player,
             tree,
             index,
-            &criterion,
+            criterion,
         );
         if !was_done
             && player
@@ -776,19 +777,6 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     for index in completed {
         crate::advancement_rewards::grant(region, id, index);
     }
-}
-
-fn criterion_conditions<'t>(
-    tree: &'t AdvancementTree,
-    index: usize,
-    criterion: &str,
-) -> Option<&'t Value> {
-    tree.nodes[index]
-        .advancement
-        .criteria
-        .iter()
-        .find(|(name, _)| *name == criterion)
-        .map(|(_, value)| &value.conditions)
 }
 
 /// 一条判据的 `player` 谓词，按 `mc-bamboo-loot` 的 `LootItemCondition` 解析好，整棵进度树
@@ -2542,7 +2530,7 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    let listeners: Vec<(usize, String)> = player
+    let listeners = player
         .advancements
         .listeners
         .by_trigger
@@ -2550,14 +2538,10 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
         .cloned()
         .unwrap_or_default();
     let mut completed = Vec::new();
-    for (index, criterion) in listeners {
-        let conditions = tree.nodes[index]
-            .advancement
-            .criteria
-            .iter()
-            .find(|(name, _)| *name == criterion)
-            .map(|(_, value)| &value.conditions);
-        if conditions.is_some_and(|conditions| item_predicates_match(conditions, &stacks)) {
+    for listener in listeners {
+        let index = listener.advancement();
+        let (criterion, definition) = listener.criterion(tree);
+        if item_predicates_match(&definition.conditions, &stacks) {
             let was_done = player
                 .advancements
                 .progress
@@ -2570,7 +2554,7 @@ pub(crate) fn inventory_changed(region: &mut Region, id: PlayerId) {
                 player,
                 tree,
                 index,
-                &criterion,
+                criterion,
             );
             if !was_done
                 && player

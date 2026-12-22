@@ -143,8 +143,11 @@ pub struct Advancement {
     pub rewards: Rewards,
     /// 判据按数据包键序保存。
     pub criteria: Vec<(String, Criterion)>,
-    /// 与 / 或：外层必须全部满足，内层任意一个满足即可。
-    pub requirements: Vec<Vec<String>>,
+    /// 与 / 或：外层必须全部满足，内层任意一个满足即可。每名玩家的进度共用这一份。
+    ///
+    /// And of ors: every outer group needs any one of its names. Shared with every
+    /// player's progress.
+    pub requirements: Arc<[Vec<String>]>,
     pub sends_telemetry_event: bool,
 }
 
@@ -175,7 +178,7 @@ impl Advancement {
             display.write(out);
         }
         write_varint(out, self.requirements.len() as i32);
-        for group in &self.requirements {
+        for group in self.requirements.iter() {
             write_varint(out, group.len() as i32);
             for name in group {
                 write_string(out, name);
@@ -585,7 +588,7 @@ fn parse_advancement(
             ));
         }
     }
-    let requirements = match field(object, "requirements") {
+    let requirements: Vec<Vec<String>> = match field(object, "requirements") {
         Some(value) => {
             let groups = value
                 .as_array()
@@ -613,7 +616,7 @@ fn parse_advancement(
         display,
         rewards,
         criteria,
-        requirements,
+        requirements: requirements.into(),
         sends_telemetry_event,
     })
 }

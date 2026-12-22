@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::TimeZone;
 
 use mc_bamboo_advancements::{
-    AdvancementTree, Frame,
+    AdvancementTree, Criterion, Frame,
     progress_file::{AdvancementProgress, ProgressFile},
 };
 use mc_bamboo_protocol::packet::play::{
@@ -48,18 +48,60 @@ pub(crate) fn award_criterion(
     player.advancements.award(tree, index, name)
 }
 
-/// 触发器类型 → `(进度下标, 判据名, 条件)` 的监听表。
-/// 和官方 `activeTriggers` 一样只留还没完成的判据。
+/// 触发器类型 → 还没完成的判据，和官方 `activeTriggers` 一样。每名新玩家要听全部四千多条
+/// 判据，所以只记下标，名字和条件到进度树里取。
+///
+/// Trigger type → criteria not done yet, as vanilla `activeTriggers`. A new player
+/// listens to all four thousand odd criteria, so only indices are kept; names and
+/// conditions are read from the tree.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listeners {
     /// 键是 `minecraft:trigger_type` 注册表里的完整名字。
-    pub by_trigger: BTreeMap<String, Vec<(usize, String)>>,
+    pub by_trigger: BTreeMap<String, Vec<Listener>>,
+}
+
+/// 一条还没完成的判据：进度下标和它在这个进度的 `criteria` 里的下标。
+///
+/// One criterion not done yet: the advancement's index and the criterion's index in
+/// that advancement's `criteria`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Listener {
+    advancement: u32,
+    criterion: u32,
+}
+
+impl Listener {
+    fn new(advancement: usize, criterion: usize) -> Self {
+        Self {
+            advancement: advancement as u32,
+            criterion: criterion as u32,
+        }
+    }
+
+    /// 进度下标。 / The advancement's index.
+    pub(crate) fn advancement(self) -> usize {
+        self.advancement as usize
+    }
+
+    /// 判据的名字和定义。
+    ///
+    /// The criterion's name and definition.
+    pub(crate) fn criterion(self, tree: &AdvancementTree) -> &(String, Criterion) {
+        &tree.nodes[self.advancement()].advancement.criteria[self.criterion as usize]
+    }
 }
 
 /// 一名玩家的进度状态。官方 `PlayerAdvancements` 的可变部分。
 #[derive(Debug, Clone)]
 pub(crate) struct PlayerAdvancements {
     /// 进度下标 → 进度状态。官方是 LinkedHashMap，这里按 id 排序保证三种岛模式一致。
+    ///
+    /// 官方进服时给每个进度都建一份空的；这里没有条目就是一条判据都没完成（同一回事），
+    /// 不然每名玩家光空进度就有一 MB 多。
+    ///
+    /// Vanilla creates an empty entry per advancement at join; here a missing entry
+    /// means that no criterion is done, which is the same thing. The empty entries
+    /// alone would take over a MB per player.
     pub progress: BTreeMap<usize, AdvancementProgress>,
     source: crate::datapack::advancements::AdvancementSource,
     /// 当前客户端能看见的进度下标。
@@ -180,8 +222,13 @@ impl PlayerAdvancements {
 
     /// 官方 `revoke`。返回是否发生变化。
     pub(crate) fn revoke(&mut self, tree: &AdvancementTree, index: usize, criterion: &str) -> bool {
-        let was_done = self.get_or_start(tree, index).is_done();
-        let changed = self.get_or_start(tree, index).revoke(criterion);
+        // 没有条目就没有完成的判据可撤。
+        // Without an entry there is no done criterion to revoke.
+        let Some(progress) = self.progress.get_mut(&index) else {
+            return false;
+        };
+        let was_done = progress.is_done();
+        let changed = progress.revoke(criterion);
         if changed {
             let done = self.progress[&index].is_done();
             self.register_listeners(tree, index);
@@ -195,38 +242,42 @@ impl PlayerAdvancements {
 
     /// 官方 `registerListeners`：已完成的进度不再监听，只留没完成的判据。
     fn register_listeners(&mut self, tree: &AdvancementTree, index: usize) {
-        let progress = self.get_or_start(tree, index);
-        let done = progress.is_done();
-        let pending: Vec<(String, String)> = tree.nodes[index]
-            .advancement
-            .criteria
-            .iter()
-            .filter(|(name, _)| !done && !progress.is_criterion_done(name))
-            .map(|(name, criterion)| (criterion.trigger.clone(), name.clone()))
-            .collect();
-        for (trigger, name) in pending {
-            self.listeners
-                .by_trigger
-                .entry(trigger)
-                .or_default()
-                .push((index, name));
+        let progress = self.progress.get(&index);
+        if progress.is_some_and(AdvancementProgress::is_done) {
+            return;
+        }
+        let by_trigger = &mut self.listeners.by_trigger;
+        for (position, (name, criterion)) in
+            tree.nodes[index].advancement.criteria.iter().enumerate()
+        {
+            if progress.is_some_and(|progress| progress.is_criterion_done(name)) {
+                continue;
+            }
+            let listener = Listener::new(index, position);
+            match by_trigger.get_mut(&criterion.trigger) {
+                Some(listeners) => listeners.push(listener),
+                None => {
+                    by_trigger.insert(criterion.trigger.clone(), vec![listener]);
+                }
+            }
         }
     }
 
     /// 官方 `unregisterListeners`：删掉这个进度下已完成判据（或整个进度已完成）的监听。
     fn unregister_listeners(&mut self, tree: &AdvancementTree, index: usize) {
-        let progress = self.get_or_start(tree, index);
+        let Some(progress) = self.progress.get(&index) else {
+            return;
+        };
         let done = progress.is_done();
-        let finished: Vec<(String, String)> = tree.nodes[index]
-            .advancement
-            .criteria
-            .iter()
-            .filter(|(name, _)| done || progress.is_criterion_done(name))
-            .map(|(name, criterion)| (criterion.trigger.clone(), name.clone()))
-            .collect();
-        for (trigger, name) in finished {
-            if let Some(list) = self.listeners.by_trigger.get_mut(&trigger) {
-                list.retain(|(other, criterion_name)| *other != index || criterion_name != &name);
+        for (position, (name, criterion)) in
+            tree.nodes[index].advancement.criteria.iter().enumerate()
+        {
+            if !done && !progress.is_criterion_done(name) {
+                continue;
+            }
+            if let Some(list) = self.listeners.by_trigger.get_mut(&criterion.trigger) {
+                let finished = Listener::new(index, position);
+                list.retain(|&listener| listener != finished);
             }
         }
         self.listeners.by_trigger.retain(|_, list| !list.is_empty());
@@ -238,6 +289,9 @@ impl PlayerAdvancements {
         // `registerListeners` 对所有节点都要跑，不只显示的。
         for index in 0..tree.nodes.len() {
             self.register_listeners(tree, index);
+        }
+        for listeners in self.listeners.by_trigger.values_mut() {
+            listeners.shrink_to_fit();
         }
     }
 
@@ -307,9 +361,7 @@ impl PlayerAdvancements {
                     if visible {
                         if self.visible.insert(node) {
                             added.insert(node);
-                            if self.progress.contains_key(&node) {
-                                self.progress_changed.insert(node);
-                            }
+                            self.progress_changed.insert(node);
                         }
                     } else if self.visible.remove(&node) {
                         removed.insert(node);
@@ -377,7 +429,11 @@ impl PlayerAdvancements {
             .iter()
             .filter(|&&index| self.visible.contains(&index))
             .map(|&index| {
-                progress_bytes.push(self.progress[&index].write_network_bytes());
+                progress_bytes.push(match self.progress.get(&index) {
+                    Some(progress) => progress.write_network_bytes(),
+                    None => AdvancementProgress::start(&tree.nodes[index].advancement)
+                        .write_network_bytes(),
+                });
                 ProgressEntry {
                     id: &tree.nodes[index].id,
                     progress: &[],

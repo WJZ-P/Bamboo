@@ -690,10 +690,11 @@ fn compare_save(lines: &[Value], report: &mut Report, break_self_test: bool) -> 
         }
         let mut ours_progress = AdvancementProgress {
             criteria: map,
-            requirements: Vec::new(),
+            requirements: std::sync::Arc::default(),
         };
         // done: false 时官方读档会补齐 requirements 名，这里只比较写回的 criteria。
-        ours_progress.requirements = vec![ours_progress.criteria.keys().cloned().collect()];
+        ours_progress.requirements =
+            std::sync::Arc::new([ours_progress.criteria.keys().cloned().collect()]);
         ours.insert(id.clone(), ours_progress.to_json());
     }
     ours.insert(
