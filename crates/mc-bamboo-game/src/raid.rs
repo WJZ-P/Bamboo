@@ -381,6 +381,16 @@ pub(crate) fn create_or_extend_raid(
                 mc_bamboo_data::registries::custom_stat::RAID_TRIGGER,
                 1,
             );
+            // 同一处 `CriteriaTriggers.RAID_OMEN.trigger(player)`，触发器名是
+            // `voluntary_exile`。核心进度不用它，只有数据包碰得到。
+            // `CriteriaTriggers.RAID_OMEN.trigger(player)` at the same spot, registered as
+            // `voluntary_exile`. No core advancement uses it, only packs.
+            crate::advancement_triggers::record(
+                region,
+                id,
+                "minecraft:voluntary_exile",
+                serde_json::json!({}),
+            );
         }
     }
     Some(raid_id)
@@ -1854,6 +1864,12 @@ mod tests {
                 .item_use_stats
                 .custom(mc_bamboo_data::registries::custom_stat::RAID_TRIGGER),
             1
+        );
+        assert!(
+            region
+                .pending_triggers
+                .iter()
+                .any(|event| event.trigger == "minecraft:voluntary_exile")
         );
     }
 }

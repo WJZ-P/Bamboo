@@ -61,6 +61,7 @@ pub const CONNECTED_TRIGGERS: &[&str] = &[
     "minecraft:brewed_potion",
     "minecraft:player_generates_container_loot",
     "minecraft:hero_of_the_village",
+    "minecraft:voluntary_exile",
     "minecraft:levitation",
     "minecraft:slide_down_block",
     "minecraft:bee_nest_destroyed",
@@ -2628,7 +2629,7 @@ mod tests {
         let tree = AdvancementTree::global();
         let set: std::collections::BTreeSet<&str> = CONNECTED_TRIGGERS.iter().copied().collect();
         assert_eq!(set.len(), CONNECTED_TRIGGERS.len());
-        assert_eq!(CONNECTED_TRIGGERS.len(), 56);
+        assert_eq!(CONNECTED_TRIGGERS.len(), 57);
         for trigger in CONNECTED_TRIGGERS {
             assert!(tree.triggers.contains(trigger), "{trigger} 不在注册表里");
         }
