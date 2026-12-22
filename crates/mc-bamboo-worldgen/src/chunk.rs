@@ -1438,14 +1438,20 @@ impl Generator {
         ),
         String,
     > {
-        self.run_decoration(
+        self.decorate(
             input,
-            input.blocks.clone(),
+            input.blocks.each_ref(),
             steps_mask,
             allowed_kinds,
             structures,
             None,
         )
+        .map(|(mut result, layers, stats)| {
+            result.blocks = layers
+                .each_ref()
+                .map(crate::feature::ChunkLayers::to_blocks);
+            (result, stats)
+        })
     }
 
     pub fn features_flat(
@@ -1462,23 +1468,33 @@ impl Generator {
         ),
         String,
     > {
-        self.run_decoration(
+        self.decorate(
             input,
-            input.blocks.clone(),
+            input.blocks.each_ref(),
             steps_mask,
             allowed_kinds,
             structures,
             Some(flat),
         )
+        .map(|(mut result, layers, stats)| {
+            result.blocks = layers
+                .each_ref()
+                .map(crate::feature::ChunkLayers::to_blocks);
+            (result, stats)
+        })
     }
 
-    /// 地物任务已从共享快照复制了可写方块。把它们直接移交给放置过程，
-    /// 结构放置只从输入读坐标、世界高度和群系，方块读写都经过地物世界。
-    /// Transfer the task's writable copy of the snapshots. Structure placement
-    /// reads coordinates, bounds and biomes from the input and blocks from the world.
-    pub fn decorate_owned(
-        &self,
-        mut input: crate::feature::FeatureChunks,
+    /// 跑一遍 `applyBiomeDecoration`，方块从 `blocks` 读（`input.blocks` 不看）。写过的层
+    /// 以 [`ChunkLayers`](crate::feature::ChunkLayers) 交出，结果里的 `blocks` 留空，
+    /// 这样共享的地形快照不用整份复制。
+    ///
+    /// Run `applyBiomeDecoration` reading blocks from `blocks` (`input.blocks` is ignored).
+    /// Written layers come back as [`ChunkLayers`](crate::feature::ChunkLayers) and the
+    /// result's own `blocks` stay empty, so shared terrain snapshots need no full copy.
+    pub fn decorate<'a>(
+        &'a self,
+        input: &'a crate::feature::FeatureChunks,
+        blocks: [&'a crate::feature::ChunkBlocks; 9],
         steps_mask: i32,
         allowed_kinds: Option<&[String]>,
         structures: Option<&crate::structure::place_step::StructurePlacement<'_>>,
@@ -1486,25 +1502,7 @@ impl Generator {
     ) -> Result<
         (
             crate::feature::FeatureResult,
-            Option<crate::structure::place_step::PlaceStats>,
-        ),
-        String,
-    > {
-        let blocks = std::mem::take(&mut input.blocks);
-        self.run_decoration(&input, blocks, steps_mask, allowed_kinds, structures, flat)
-    }
-
-    fn run_decoration(
-        &self,
-        input: &crate::feature::FeatureChunks,
-        blocks: [crate::feature::ChunkBlocks; 9],
-        steps_mask: i32,
-        allowed_kinds: Option<&[String]>,
-        structures: Option<&crate::structure::place_step::StructurePlacement<'_>>,
-        flat: Option<&crate::feature::flat::FlatDecoration<'_>>,
-    ) -> Result<
-        (
-            crate::feature::FeatureResult,
+            [crate::feature::ChunkLayers<'a>; 9],
             Option<crate::structure::place_step::PlaceStats>,
         ),
         String,
@@ -1544,9 +1542,9 @@ impl Generator {
             region_random: &region_random,
             structures,
         };
-        let result = crate::feature::run::features_with_blocks(input, blocks, &context)?;
+        let (result, layers) = crate::feature::run::features_with_blocks(input, blocks, &context)?;
         let stats = structures.map(|placement| placement.total_stats());
-        Ok((result, stats))
+        Ok((result, layers, stats))
     }
 
     /// 地物注册表，对拍报告统计用。

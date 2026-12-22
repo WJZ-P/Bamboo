@@ -21,7 +21,6 @@
 
 use std::{
     borrow::Cow,
-    cell::Cell,
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
@@ -31,8 +30,8 @@ use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
     feature::{
-        CENTER, ChunkBlocks, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps,
-        world::prime_heightmaps,
+        CENTER, ChunkBlocks, ChunkLayers, DECORATION_STEPS, FeatureChunks, FeatureResult,
+        Heightmaps, world::prime_heightmaps,
     },
     structure::{
         place_step::{StartInput, StartPieces as PlacePieces, StepStructure, StructurePlacement},
@@ -154,116 +153,80 @@ pub fn merge_feature_writes(
     groups: impl IntoIterator<Item = FeatureWrites>,
 ) {
     let _scope = mc_bamboo_core::scope_profile::scope("assemble.merge_writes");
-    // 先按来源收敛：同一来源对同一格的多次写留下最后一条，作为该中心的最终状态。
-    // First collapse each source: its last write to a cell is its final state.
-    let mut per_slot: std::collections::BTreeMap<
-        u8,
-        std::collections::HashMap<(i32, i32, i32), u32>,
-    > = std::collections::BTreeMap::new();
-    let mut marks: std::collections::BTreeMap<u8, Vec<MarkPos>> = std::collections::BTreeMap::new();
-    let mut entities: std::collections::BTreeMap<
-        u8,
-        std::collections::HashMap<(i32, i32, i32), Tag>,
-    > = std::collections::BTreeMap::new();
-    let mut generated_entities: std::collections::BTreeMap<
-        u8,
-        Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
-    > = std::collections::BTreeMap::new();
-    let mut entity_tags: std::collections::BTreeMap<u8, Vec<Tag>> =
-        std::collections::BTreeMap::new();
-    let height = chunk.level_height();
+    // 稳定排序：同一来源的多组保持传入先后。
+    // A stable sort keeps several groups of one source in the order they came.
+    let mut groups: Vec<FeatureWrites> = groups.into_iter().collect();
+    groups.sort_by_key(|group| feature_source_order(group.slot));
+    // 从优先级最低的来源往前覆盖，先写的来源最后落下；同一来源内按先后落，最后一写留下。
+    // 不需要按格查重。
+    // Apply sources from the lowest priority up so the first writer lands last; within one
+    // source writes land in order and its last one stays. No per-cell lookup is needed.
+    for source in groups.chunk_by(|a, b| a.slot == b.slot).rev() {
+        for group in source {
+            apply_deltas(chunk, &group.deltas);
+        }
+    }
+    merge_block_entities(chunk, &mut groups);
+    // 后处理标记和结构实体按来源先后追加，组内保持调用顺序。
+    // Post-processing marks and structure entities are appended in source order with call
+    // order preserved inside each source.
     for group in groups {
-        if !group.entity_tags.is_empty() {
-            entity_tags
-                .entry(group.slot)
-                .or_default()
-                .extend(group.entity_tags);
-        }
-        if !group.entities.is_empty() {
-            generated_entities
-                .entry(group.slot)
-                .or_default()
-                .extend(group.entities);
-        }
-        if !group.block_entities.is_empty() {
-            entities
-                .entry(group.slot)
-                .or_default()
-                .extend(group.block_entities);
-        }
-        let writes = per_slot.entry(group.slot).or_default();
-        for &(x, y, z, state) in &group.deltas {
-            if height.contains(y) {
-                writes.insert((x, y, z), state);
-            }
-        }
-        if !group.marks.is_empty() {
-            marks.entry(group.slot).or_default().extend(group.marks);
-        }
+        chunk.post_processing.extend(group.marks);
+        chunk.entities.extend(group.entities);
+        chunk.entity_tags.extend(group.entity_tags);
     }
-    let source_order = |&slot: &u8| feature_source_order(slot);
-    let mut mark_order: Vec<(u8, Vec<MarkPos>)> = marks.into_iter().collect();
-    mark_order.sort_by_key(|(slot, _)| source_order(slot));
-    for (_, group) in mark_order {
-        chunk.post_processing.extend(group);
+}
+
+/// 方块实体跟着赢得这一格方块的来源走：官方共享 `ProtoChunk` 里后写的方块先丢掉旧方块
+/// 实体，赢家的写也带走它自己的方块实体。没有任何来源改过方块的格子，取先后顺序里第一个
+/// 写了方块实体的来源。`groups` 已按来源先后排好。
+///
+/// A block entity follows the source that won the cell's block: in vanilla's shared
+/// `ProtoChunk` a later block write drops the old block entity. Cells no source changed take
+/// the first source, in order, that wrote one. `groups` is already in source order.
+fn merge_block_entities(chunk: &mut GeneratedChunk, groups: &mut [FeatureWrites]) {
+    if groups.iter().all(|group| group.block_entities.is_empty()) {
+        return;
     }
-    // 固定先后：中心自己最先，其余按 slot 升序。从后往前覆盖，先写的留下。
-    // Fixed order: the center first, then ascending slots. Walk backwards so
-    // earlier sources overwrite later ones and the first writer survives.
-    let mut order: Vec<u8> = per_slot.keys().copied().collect();
-    order.sort_by_key(source_order);
-    let mut winners: std::collections::HashMap<(i32, i32, i32), (u8, u32)> =
-        std::collections::HashMap::new();
-    for &slot in order.iter().rev() {
-        for ((x, y, z), state) in per_slot.remove(&slot).unwrap_or_default() {
-            winners.insert((x, y, z), (slot, state));
-        }
-    }
-    // 方块实体跟着赢得这一格方块的来源走：官方共享 `ProtoChunk` 里后写的方块
-    // 先丢掉旧方块实体，赢家的写也带走它自己的方块实体。没有任何来源改过方块的
-    // 格子，取先后顺序里第一个写了方块实体的来源。
-    // A block entity follows the source that won the cell's block: in vanilla's
-    // shared `ProtoChunk` a later block write drops the old block entity. Cells no
-    // source changed take the first source, in order, that wrote one.
-    let mut entity_order: Vec<u8> = entities.keys().copied().collect();
-    entity_order.sort_by_key(source_order);
-    let mut placed: std::collections::BTreeMap<(i32, i32, i32), Tag> =
-        std::collections::BTreeMap::new();
-    for slot in entity_order {
-        for (at, tag) in entities.remove(&slot).unwrap_or_default() {
-            let owns = winners.get(&at).is_none_or(|&(winner, _)| winner == slot);
-            if owns && !placed.contains_key(&at) {
-                placed.insert(at, tag);
-            }
-        }
-    }
-    if !placed.is_empty() {
-        let changed: std::collections::BTreeSet<(i32, i32, i32)> = placed.keys().copied().collect();
-        chunk.block_entities.retain(|(at, _)| !changed.contains(at));
-        chunk.block_entities.extend(placed);
-    }
-    // 结构实体按同一份来源先后追加（中心先、slot 升序），组内保持调用顺序。
-    // Structure entities follow the same source order (center first, then
-    // ascending slots) with call order preserved inside each source.
-    let mut entity_order: Vec<(u8, Vec<mc_bamboo_worldgen::feature::GeneratedEntity>)> =
-        generated_entities.into_iter().collect();
-    entity_order.sort_by_key(|(slot, _)| source_order(slot));
-    for (_, rows) in entity_order {
-        chunk.entities.extend(rows);
-    }
-    let mut tag_order: Vec<(u8, Vec<Tag>)> = entity_tags.into_iter().collect();
-    tag_order.sort_by_key(|(slot, _)| source_order(slot));
-    for (_, tags) in tag_order {
-        chunk.entity_tags.extend(tags);
-    }
-    let mut out: Vec<BlockDelta> = winners
-        .into_iter()
-        .map(|((x, y, z), (_, state))| (x, y, z, state))
+    let height = chunk.level_height();
+    let mut placed: std::collections::BTreeMap<(i32, i32, i32), Tag> = Default::default();
+    let mut wanted: std::collections::BTreeMap<(i32, i32, i32), Option<u8>> = groups
+        .iter()
+        .flat_map(|group| group.block_entities.iter().map(|(at, _)| (*at, None)))
         .collect();
-    // 每格只留一条，排序只为让落盘顺序也确定，与哈希表迭代次序无关。
-    // One entry per cell; sorted so even the apply order is deterministic.
-    out.sort_unstable();
-    apply_deltas(chunk, &out);
+    // 写很多、方块实体很少：先用列位图筛掉不相干的写。
+    // Writes are many and block entities few: a column bitmap rejects unrelated writes.
+    let mut columns = [0_u16; 16];
+    for &(x, _, z) in wanted.keys() {
+        columns[(x & 15) as usize] |= 1 << (z & 15);
+    }
+    for group in groups.iter() {
+        for &(x, y, z, _) in &group.deltas {
+            if columns[(x & 15) as usize] & (1 << (z & 15)) != 0
+                && height.contains(y)
+                && let Some(winner) = wanted.get_mut(&(x, y, z))
+            {
+                winner.get_or_insert(group.slot);
+            }
+        }
+    }
+    for source in groups.chunk_by_mut(|a, b| a.slot == b.slot) {
+        let slot = source[0].slot;
+        // 同一来源对同一格的多份留最后一份。 / One source's last entry for a cell stays.
+        let mut own: std::collections::BTreeMap<(i32, i32, i32), Tag> = Default::default();
+        for group in source {
+            own.extend(std::mem::take(&mut group.block_entities));
+        }
+        for (at, tag) in own {
+            if wanted[&at].is_none_or(|winner| winner == slot) {
+                placed.entry(at).or_insert(tag);
+            }
+        }
+    }
+    chunk
+        .block_entities
+        .retain(|(at, _)| !placed.contains_key(at));
+    chunk.block_entities.extend(placed);
 }
 
 /// 一个生成阶段的产物。
@@ -318,29 +281,27 @@ impl GenerateOutput {
 /// Beardifier), otherwise snapshot presence (scheduling) changes the result.
 pub(crate) type SnapshotView<'a> = &'a [(ChunkPos, Option<Arc<GeneratedChunk>>)];
 
-/// `ChunkGenerator.applyBiomeDecoration`，纯函数：只依赖配置、坐标和 3×3 视图。
-/// 视图是只读的 `Arc`；函数内部为了给地物一份可写方块层才复制一次。
+/// `ChunkGenerator.applyBiomeDecoration`，纯函数：只依赖配置、坐标和 3×3 视图。视图只读，
+/// 地物写到的层才复制。返回结果和中心自己的写（见 [`center_writes`]），结果里的 `blocks`
+/// 留空。
 ///
-/// `ChunkGenerator.applyBiomeDecoration` as a pure function of config, position
-/// and the 3×3 view.
+/// `ChunkGenerator.applyBiomeDecoration` as a pure function of config, position and the 3×3
+/// view. The view is read-only and only layers features write are copied. Returns the result
+/// with empty `blocks`, plus the center's own writes (see [`center_writes`]).
 pub(crate) fn run_features(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
-    view: [Arc<GeneratedChunk>; 9],
-) -> Result<FeatureResult, String> {
+    view: &[Arc<GeneratedChunk>; 9],
+) -> Result<(FeatureResult, Vec<BlockDelta>), String> {
     let _profile_timer = crate::worldgen_profile::timer(&RUN_FEATURES_NS);
     crate::worldgen_profile::count(&RUN_FEATURES_CALLS);
-    run_features_filtered(
-        config,
-        cx,
-        cz,
-        view,
-        None,
-        (1 << DECORATION_STEPS) - 1,
-        None,
-    )
-    .map(|(result, _)| result)
+    let steps = (1 << DECORATION_STEPS) - 1;
+    run_features_filtered(config, cx, cz, view, None, steps, None, |layers| {
+        let _scope = mc_bamboo_core::scope_profile::scope("features.center_writes");
+        center_writes(cx, cz, &view[CENTER], &layers[CENTER])
+    })
+    .map(|(result, _, own)| (result, own))
 }
 
 /// 处理器列表与生成表同时冻结，每个世界只解析一次。
@@ -406,29 +367,6 @@ fn primed_heights(
     })
 }
 
-thread_local! {
-    // 一个工作线程只保留上次的九份方块层。取出后逐层覆盖，跨维度也同步层数。
-    // Keep just the last nine columns per worker. Overwrite every layer and match
-    // the source height even when the next job is for another dimension.
-    static FEATURE_BLOCKS: Cell<[ChunkBlocks; 9]> = const { Cell::new([const { Vec::new() }; 9]) };
-}
-
-/// 基准在任务全部结束后按工作区计量释放的字节。
-/// The benchmark measures bytes released per workspace after all jobs finish.
-#[cfg(feature = "pipeline-bench")]
-#[doc(hidden)]
-pub fn release_feature_workspace() {
-    FEATURE_BLOCKS.take();
-}
-
-fn copy_feature_blocks(view: &[Arc<GeneratedChunk>; 9]) -> [ChunkBlocks; 9] {
-    let mut blocks = FEATURE_BLOCKS.take();
-    for (dst, src) in blocks.iter_mut().zip(view) {
-        dst.clone_from(&src.blocks);
-    }
-    blocks
-}
-
 // 地物只读取群系并集和按高度夹取的格子。顶段每个水平位置的四层全等于下段
 // 顶层时，复用下段顶层既保留首次出现顺序，也保留所有高度的查询结果。
 // Decoration only collects distinct biomes and clamps quart reads. A top section
@@ -450,22 +388,27 @@ fn feature_biomes(mut sections: &[Vec<u32>]) -> Vec<Vec<u32>> {
     sections.to_vec()
 }
 
-/// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
+/// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。`read` 从跑完的
+/// 9 份方块视图里取调用方要的东西，结果里的 `blocks` 留空。
 ///
 /// [`run_features`] with a feature allow list; the game always passes `None`,
-/// only the oracle tool narrows it.
-fn run_features_filtered(
+/// only the oracle tool narrows it. `read` takes what the caller needs out of the nine
+/// finished block views; the result's own `blocks` stay empty.
+#[allow(clippy::too_many_arguments)]
+fn run_features_filtered<T>(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
-    view: [Arc<GeneratedChunk>; 9],
+    view: &[Arc<GeneratedChunk>; 9],
     allowed_kinds: Option<&[String]>,
     steps_mask: i32,
     skip_structure: Option<&str>,
+    read: impl FnOnce(&[ChunkLayers<'_>; 9]) -> T,
 ) -> Result<
     (
         FeatureResult,
         Option<mc_bamboo_worldgen::structure::place_step::PlaceStats>,
+        T,
     ),
     String,
 > {
@@ -481,7 +424,6 @@ fn run_features_filtered(
     }
     let level = config.level_height();
     let clone_scope = mc_bamboo_core::scope_profile::scope("features.clone_view");
-    let blocks = copy_feature_blocks(&view);
     let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| feature_biomes(&chunk.biomes));
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
@@ -498,7 +440,9 @@ fn run_features_filtered(
         center_z: cz,
         min_y: level.min_y(),
         height: level.height(),
-        blocks,
+        // 方块直接从共享视图读，见 `Generator::decorate`。
+        // Blocks are read from the shared view, see `Generator::decorate`.
+        blocks: Default::default(),
         biomes,
         heights,
         post_processing,
@@ -587,14 +531,22 @@ fn run_features_filtered(
                     lakes: flat.lakes,
                     layers: &flat.layers,
                 });
-        generator.decorate_owned(
-            input,
+        let (result, layers, stats) = generator.decorate(
+            &input,
+            view.each_ref().map(|chunk| &chunk.blocks),
             steps_mask,
             allowed_kinds,
             placement.as_ref(),
             decoration.as_ref(),
-        )
+        )?;
+        Ok((result, stats, read(&layers)))
     })
+}
+
+/// 9 个区块跑完 `features` 之后的完整方块，只有对拍工具和测试要。
+/// All nine chunks' full blocks after `features`; only oracle tools and tests need them.
+fn full_blocks(layers: &[ChunkLayers<'_>; 9]) -> [ChunkBlocks; 9] {
+    layers.each_ref().map(ChunkLayers::to_blocks)
 }
 
 /// `gen-world --through features` 对拍入口：只用配置和坐标，把 3×3 CARVERS
@@ -650,12 +602,16 @@ pub fn game_features_with_mask_skipping(
         config,
         cx,
         cz,
-        view,
+        &view,
         allowed_kinds,
         steps_mask,
         skip_structure,
+        full_blocks,
     )
-    .map(|(result, _)| result)
+    .map(|(mut result, _, blocks)| {
+        result.blocks = blocks;
+        result
+    })
 }
 
 /// [`game_features_with_mask_skipping`] 连同结构放置的统计（每种结构放了几个结构件、写了多少
@@ -683,12 +639,16 @@ pub fn game_features_with_stats(
         config,
         cx,
         cz,
-        view,
+        &view,
         allowed_kinds,
         steps_mask,
         skip_structure,
+        full_blocks,
     )
-    .map(|(result, stats)| (result, stats.unwrap_or_default()))
+    .map(|(mut result, stats, blocks)| {
+        result.blocks = blocks;
+        (result, stats.unwrap_or_default())
+    })
 }
 
 /// 一次「游戏里的完整生成流水线」结果，给 `gen-world --through structures` 对拍用。
@@ -760,15 +720,8 @@ pub fn game_pipeline(
             entity_tags: Vec::new(),
         })
     });
-    let (_result, stats) = run_features_filtered(
-        config,
-        cx,
-        cz,
-        view,
-        None,
-        (1 << DECORATION_STEPS) - 1,
-        None,
-    )?;
+    let steps = (1 << DECORATION_STEPS) - 1;
+    let (_, stats, ()) = run_features_filtered(config, cx, cz, &view, None, steps, None, |_| ())?;
     let mut final_blocks = blocks;
     // 4. Director 完工时的合并规则：中心自己的写 + 8 个邻居中心溢进来的写，
     //    按中心固定先后合、同格先写的赢（和正式组装路径用同一个函数）。
@@ -1418,12 +1371,8 @@ fn compute_feature_run(
     let view = build_view(config, cx, cz)?;
     let terrain = Arc::clone(&view[CENTER]);
     let input_marks: usize = view.iter().map(|chunk| chunk.post_processing.len()).sum();
-    let result = run_features(config, cx, cz, view)?;
-    let own = {
-        let _scope = mc_bamboo_core::scope_profile::scope("features.center_writes");
-        center_writes(cx, cz, &terrain, &result)
-    };
-    FEATURE_BLOCKS.set(result.blocks);
+    let (result, own) = run_features(config, cx, cz, &view)?;
+    drop(view);
     let mut deltas = result.deltas;
     let center = PackedCenter::pack(cx, cz, terrain.level_height().min_y(), &own);
     deltas[CENTER] = if center.is_some() { Vec::new() } else { own };
@@ -1590,28 +1539,24 @@ impl FeatureRun {
     }
 }
 
-/// 中心「自己的地物」写增量：`blocks[CENTER]` 相对 CARVERS 地形变了的格子。
+/// 中心「自己的地物」写增量：跑完后相对 CARVERS 地形变了的格子。
 ///
 /// 官方 `applyBiomeDecoration` 把中心自己的地物写进中心 ProtoChunk；把它表示成
 /// 增量，好和邻居溢出的增量一起按来源中心的固定先后合并（设计稿 5.3.1、
 /// `performance-optimizations.md` 18.10）。
 ///
-/// The center's own feature writes: cells where `blocks[CENTER]` differs from
-/// the clean CARVERS terrain. Expressed as deltas so they merge with neighbor
+/// The center's own feature writes: cells that differ from the clean CARVERS
+/// terrain afterwards. Expressed as deltas so they merge with neighbor
 /// overflow in fixed source-center order (design 5.3.1, section 18.10).
 fn center_writes(
     cx: i32,
     cz: i32,
     terrain: &GeneratedChunk,
-    result: &FeatureResult,
+    after: &ChunkLayers<'_>,
 ) -> Vec<BlockDelta> {
-    let after = &result.blocks[CENTER];
     let mut out = Vec::new();
-    for (y, layer) in after.iter().enumerate() {
+    for (y, layer) in after.written() {
         let before = &terrain.blocks[y];
-        if layer == before {
-            continue;
-        }
         let world_y = terrain.level_height().min_y() + y as i32;
         // 只展开改动行，仍按 y、x、z 的顺序输出增量。
         // Expand changed rows only, preserving y, x, z order.
@@ -2125,38 +2070,6 @@ mod tests {
         assert!(terrain_heights(&chunk).is_none());
     }
 
-    #[test]
-    fn feature_layers_reuse_storage_and_replace_every_cell() {
-        let mut layers = std::array::from_fn(|_| vec![vec![u32::MAX; 256]; 384]);
-        let first = layers.each_ref().map(|chunk| chunk[0].as_ptr());
-        for height in [256, 384, 384] {
-            let view = std::array::from_fn(|slot| {
-                Arc::new(GeneratedChunk {
-                    dimension: if height == 256 {
-                        mc_bamboo_core::DimId::Nether
-                    } else {
-                        mc_bamboo_core::DimId::Overworld
-                    },
-                    blocks: vec![vec![slot as u32; 256]; height],
-                    biomes: Vec::new(),
-                    heightmaps: Default::default(),
-                    post_processing: Vec::new(),
-                    block_entities: Vec::new(),
-                    entities: Vec::new(),
-                    entity_tags: Vec::new(),
-                })
-            });
-            FEATURE_BLOCKS.set(layers);
-            layers = copy_feature_blocks(&view);
-            for (i, layer) in layers.iter_mut().enumerate() {
-                assert_eq!(*layer, view[i].blocks);
-                assert_eq!(layer[0].as_ptr(), first[i]);
-                layer[0][0] = u32::MAX;
-                assert_eq!(view[i].blocks[0][0], i as u32);
-            }
-        }
-    }
-
     /// 同一输入跑两遍 features，输出逐字节一致（随机源只从种子和坐标派生）。
     /// Two runs of `features` on the same input are byte-identical.
     #[test]
@@ -2167,9 +2080,9 @@ mod tests {
             let dx = i as i32 % 3 - 1;
             cached_generate_chunk(&config, dx, dz).unwrap()
         });
-        let a = run_features(&config, 0, 0, view.clone()).unwrap();
-        let b = run_features(&config, 0, 0, view).unwrap();
-        assert_eq!(a.blocks, b.blocks);
+        let (a, a_own) = run_features(&config, 0, 0, &view).unwrap();
+        let (b, b_own) = run_features(&config, 0, 0, &view).unwrap();
+        assert_eq!(a_own, b_own);
         assert_eq!(a.deltas, b.deltas);
     }
 
@@ -2321,8 +2234,8 @@ mod tests {
                 entity_tags: Vec::new(),
             })
         });
-        let a = run_features(&config, cx, cz, view_empty).unwrap();
-        let b = run_features(&config, cx, cz, view_real).unwrap();
+        let (a, _) = run_features(&config, cx, cz, &view_empty).unwrap();
+        let (b, _) = run_features(&config, cx, cz, &view_real).unwrap();
         assert_ne!(
             a.deltas, b.deltas,
             "different terrain snapshots must produce different neighbor deltas"
@@ -2337,7 +2250,8 @@ mod tests {
     fn feature_cache_hit_equals_a_fresh_run() {
         let config = normal(0x0fea_7c0c);
         let (cx, cz) = (5, -3);
-        let fresh = run_features(&config, cx, cz, build_view(&config, cx, cz).unwrap()).unwrap();
+        let view = build_view(&config, cx, cz).unwrap();
+        let (fresh, own) = run_features(&config, cx, cz, &view).unwrap();
         let first = cached_feature_run(&config, cx, cz).unwrap();
         let again = cached_feature_run(&config, cx, cz).unwrap();
         for index in 0..9 {
@@ -2349,8 +2263,16 @@ mod tests {
         }
         // 中心格是中心自己的地物写，等于对干净地形逐格比出来的那份。
         // The center cell holds the center's own writes against clean terrain.
-        let terrain = cached_generate_chunk_with_structures(&config, cx, cz).unwrap();
-        let own = center_writes(cx, cz, &terrain, &fresh);
+        let full = game_features(&config, cx, cz, None).unwrap().blocks;
+        let mut expected = Vec::new();
+        for (y, (before, after)) in view[CENTER].blocks.iter().zip(&full[CENTER]).enumerate() {
+            for column in (0..256).filter(|&column| before[column] != after[column]) {
+                let (x, z) = (column as i32 / 16, column as i32 % 16);
+                let y = MIN_Y + y as i32;
+                expected.push((cx * 16 + x, y, cz * 16 + z, after[column]));
+            }
+        }
+        assert_eq!(own, expected);
         assert!(!own.is_empty(), "the test center must write into itself");
         assert_eq!(first.center_writes(), own);
         assert_eq!(again.center_writes(), own);
@@ -2480,9 +2402,7 @@ mod tests {
     fn features_stage_places_blocks() {
         let config = normal(2026);
         let view = build_view(&config, 0, 0).unwrap();
-        let terrain = Arc::clone(&view[CENTER]);
-        let result = run_features(&config, 0, 0, view).unwrap();
-        let writes = center_writes(0, 0, &terrain, &result);
+        let (result, writes) = run_features(&config, 0, 0, &view).unwrap();
         assert!(
             !writes.is_empty(),
             "ores should change some center blocks (unsupported={})",
@@ -2496,9 +2416,9 @@ mod tests {
         let (cx, cz) = (-2, 5);
         let view = build_view(&config, cx, cz).unwrap();
         let terrain = Arc::clone(&view[CENTER]);
-        let mut result = run_features(&config, cx, cz, view).unwrap();
-        result.blocks[CENTER].clone_from(&terrain.blocks);
-        assert!(center_writes(cx, cz, &terrain, &result).is_empty());
+        let mut layers = ChunkLayers::new(&terrain.blocks);
+        layers.set(7, 9, terrain.blocks[7][9]);
+        assert!(center_writes(cx, cz, &terrain, &layers).is_empty());
         let top = terrain.blocks.len() - 1;
         let mut expected = Vec::new();
         for y in [0, 3, top] {
@@ -2507,7 +2427,7 @@ mod tests {
                     continue;
                 }
                 let state = terrain.blocks[y][column] ^ 1;
-                result.blocks[CENTER][y][column] = state;
+                layers.set(y, column, state);
                 expected.push((
                     cx * 16 + (column / 16) as i32,
                     terrain.level_height().min_y() + y as i32,
@@ -2516,7 +2436,7 @@ mod tests {
                 ));
             }
         }
-        assert_eq!(center_writes(cx, cz, &terrain, &result), expected);
+        assert_eq!(center_writes(cx, cz, &terrain, &layers), expected);
     }
 
     /// 同一格多次写按来源中心的固定先后、先写的赢：中心自己最先，邻居按
@@ -2647,6 +2567,99 @@ mod tests {
         let mut again = (*terrain).clone();
         merge_feature_writes(&mut again, reversed);
         assert_eq!(again.blocks, expected.blocks);
+    }
+
+    /// 方块和方块实体的归属和逐格定义一致：每格取排在最前的来源的最后一次写，方块实体
+    /// 只留赢家的；没人改过方块的格子取排在最前的方块实体。含同一来源分几组、重复写、越界
+    /// 的 y 和原有的方块实体。
+    ///
+    /// Blocks and block entities follow the per-cell definition: each cell takes the last write
+    /// of the first source in order and keeps only the winner's block entity; cells without a
+    /// block write take the first block entity in order. Covers several groups per source,
+    /// repeated writes, out-of-range y and block entities already present.
+    #[test]
+    fn merge_feature_writes_matches_the_per_cell_definition() {
+        let mut state = 0x9E37_79B9_u64;
+        let mut next = |bound: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % bound
+        };
+        for _ in 0..200 {
+            let cell = |next: &mut dyn FnMut(u64) -> u64| {
+                (
+                    next(3) as i32 - 16,
+                    MIN_Y - 1 + next(4) as i32,
+                    next(3) as i32 + 32,
+                )
+            };
+            let groups: Vec<FeatureWrites> = (0..12)
+                .map(|_| FeatureWrites {
+                    slot: next(9) as u8,
+                    deltas: (0..next(8))
+                        .map(|_| {
+                            let (x, y, z) = cell(&mut next);
+                            (x, y, z, next(1000) as u32 + 1)
+                        })
+                        .collect(),
+                    marks: Vec::new(),
+                    block_entities: (0..next(3))
+                        .map(|_| (cell(&mut next), Tag::Int(next(1000) as i32)))
+                        .collect(),
+                    entities: Vec::new(),
+                    entity_tags: Vec::new(),
+                })
+                .collect();
+            let kept = (cell(&mut next), Tag::Int(-1));
+            let mut chunk = GeneratedChunk {
+                blocks: vec![vec![0_u32; 256]; WORLD_HEIGHT as usize],
+                biomes: Vec::new(),
+                heightmaps: Default::default(),
+                post_processing: Vec::new(),
+                block_entities: vec![kept.clone()],
+                entities: Vec::new(),
+                dimension: mc_bamboo_core::DimId::Overworld,
+                entity_tags: Vec::new(),
+            };
+            merge_feature_writes(&mut chunk, groups.iter().cloned());
+
+            let mut entities = std::collections::BTreeMap::from([kept]);
+            for x in -16..-13 {
+                for y in MIN_Y - 1..MIN_Y + 3 {
+                    for z in 32..35 {
+                        let at = (x, y, z);
+                        let order = std::iter::once(CENTER as u8).chain((0..9).filter(|&s| s != 4));
+                        let writes = |slot: u8| {
+                            let mine = groups.iter().filter(move |group| group.slot == slot);
+                            mine.flat_map(|group| &group.deltas)
+                                .rfind(|write| y >= MIN_Y && (write.0, write.1, write.2) == at)
+                        };
+                        let entity = |slot: u8| {
+                            let mine = groups.iter().filter(move |group| group.slot == slot);
+                            mine.flat_map(|group| &group.block_entities)
+                                .rfind(|(pos, _)| *pos == at)
+                        };
+                        let winner = order.clone().find(|&slot| writes(slot).is_some());
+                        if y >= MIN_Y {
+                            let state = winner.map_or(0, |slot| writes(slot).unwrap().3);
+                            let layer = &chunk.blocks[(y - MIN_Y) as usize];
+                            assert_eq!(layer[((x & 15) * 16 + (z & 15)) as usize], state);
+                        }
+                        let placed = match winner {
+                            Some(slot) => entity(slot),
+                            None => order.clone().find_map(entity),
+                        };
+                        if let Some((_, tag)) = placed {
+                            entities.insert(at, tag.clone());
+                        }
+                    }
+                }
+            }
+            let mut result = chunk.block_entities;
+            result.sort_by_key(|(at, _)| *at);
+            assert_eq!(result, entities.into_iter().collect::<Vec<_>>());
+        }
     }
 
     /// `PostProcessing` 合并：已有的表在前，来源按「中心先、slot 升序」追加，

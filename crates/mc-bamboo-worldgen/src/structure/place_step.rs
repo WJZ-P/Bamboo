@@ -1333,7 +1333,7 @@ fn view_index(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> Option<(usize,
 
 fn view_get_block(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> u32 {
     view_index(view, x, y, z)
-        .map(|(chunk, index)| view.blocks[chunk][index / 256][index % 256])
+        .map(|(chunk, index)| view.blocks[chunk].get(index / 256, index % 256))
         .unwrap_or(mc_bamboo_data::blocks::AIR)
 }
 
@@ -1422,7 +1422,7 @@ mod tests {
         input.blocks[0] = vec![vec![blocks::AIR; 256]];
         input.heights[0].world_surface_wg[15] = 12;
         let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
-        world.blocks[0][0][15] = blocks::STONE;
+        world.blocks[0].set(0, 15, blocks::STONE);
         let level = FeatureProcessorLevel { view: &world };
         assert_eq!(level.block_state((-32, -64, 31)).name, "minecraft:stone");
         assert_eq!(level.block_state((-33, -64, 31)).name, "minecraft:air");

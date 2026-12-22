@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use mc_bamboo_data::{facts, state_facts};
 
 use super::{
-    CENTER, ChunkBlocks, FeatureChunks, FeatureResult, Heightmaps, heightmap::is_opaque,
-    live::LiveLevel,
+    CENTER, ChunkBlocks, ChunkLayers, FeatureChunks, FeatureResult, Heightmaps,
+    heightmap::is_opaque, live::LiveLevel,
 };
 
 /// `(世界坐标, 方块实体 nbt)` 列表，结构放置和 `FeatureResult` 共用。
@@ -58,8 +58,8 @@ pub struct FeatureWorld<'a> {
     ///
     /// `level.getSeed()`: the world seed, needed by fixed-parameter noises such as the geode.
     pub seed: i64,
-    /// 9 个区块的可变方块；中心在 [`CENTER`]。
-    pub blocks: [ChunkBlocks; 9],
+    /// 9 个区块的可写方块；中心在 [`CENTER`]。
+    pub blocks: [ChunkLayers<'a>; 9],
     /// 只读的 quart 群系格。
     pub biomes: &'a [Vec<Vec<u32>>; 9],
     /// primed 高度图（terrain 阶段算好的）；`set_block_with_heightmaps` 会按
@@ -130,12 +130,12 @@ static NO_BIOMES: [Vec<Vec<u32>>; 9] = [const { Vec::new() }; 9];
 
 impl<'a> FeatureWorld<'a> {
     pub fn new(input: &'a FeatureChunks, sea_level: i32, seed: i64) -> Result<Self, String> {
-        Self::with_blocks(input, input.blocks.clone(), sea_level, seed)
+        Self::with_blocks(input, input.blocks.each_ref(), sea_level, seed)
     }
 
     pub(super) fn with_blocks(
         input: &'a FeatureChunks,
-        blocks: [ChunkBlocks; 9],
+        blocks: [&'a ChunkBlocks; 9],
         sea_level: i32,
         seed: i64,
     ) -> Result<Self, String> {
@@ -150,7 +150,7 @@ impl<'a> FeatureWorld<'a> {
             height: input.height,
             sea_level,
             seed,
-            blocks,
+            blocks: blocks.map(ChunkLayers::new),
             biomes: &input.biomes,
             heights: input.heights,
             height_fallback: None,
@@ -229,7 +229,7 @@ impl<'a> FeatureWorld<'a> {
             height,
             sea_level,
             seed,
-            blocks: std::array::from_fn(|_| Vec::new()),
+            blocks: std::array::from_fn(|_| ChunkLayers::new(const { &Vec::new() })),
             biomes: &NO_BIOMES,
             heights: [Heightmaps::new(min_y); 9],
             height_fallback: None,
@@ -293,8 +293,16 @@ impl<'a> FeatureWorld<'a> {
     /// several centres' deltas and applies them in a fixed center order, which cannot
     /// tell earlier from later within one center, so the collapse has to happen here.
     pub fn finish(self, unsupported: bool) -> FeatureResult {
-        FeatureResult {
-            blocks: self.blocks,
+        let (mut result, blocks) = self.finish_layers(unsupported);
+        result.blocks = blocks.each_ref().map(ChunkLayers::to_blocks);
+        result
+    }
+
+    /// [`Self::finish`]，但方块视图原样交出、不复制，结果里的 `blocks` 留空。
+    /// [`Self::finish`] handing the block views over uncopied and leaving `blocks` empty.
+    pub(super) fn finish_layers(self, unsupported: bool) -> (FeatureResult, [ChunkLayers<'a>; 9]) {
+        let result = FeatureResult {
+            blocks: Default::default(),
             deltas: self.deltas.map(last_writes),
             block_entities: self.block_entities,
             post_processing: self.post_processing,
@@ -307,7 +315,8 @@ impl<'a> FeatureWorld<'a> {
                 .map(|((x, z, y), state)| (x, y, z, state))
                 .collect(),
             unsupported,
-        }
+        };
+        (result, self.blocks)
     }
 
     /// `LevelWriter.setBlockEntity` / `ChunkAccess.setBlockEntityNbt`：记下该位置的方块实体
@@ -403,7 +412,7 @@ impl<'a> FeatureWorld<'a> {
             return live.block(x, y, z);
         }
         self.block_index(x, y, z)
-            .map(|(chunk, index)| self.blocks[chunk][index / 256][index % 256])
+            .map(|(chunk, index)| self.blocks[chunk].get(index / 256, index % 256))
             .or_else(|| self.extra_blocks.get(&(x, z, y)).copied())
             .or_else(|| self.block_fallback.and_then(|block| block(x, y, z)))
             .unwrap_or(mc_bamboo_data::blocks::AIR)
@@ -441,7 +450,7 @@ impl<'a> FeatureWorld<'a> {
             return self.set_extra_block(x, y, z, state);
         };
         self.drop_block_entity_if_replaced(x, y, z, chunk, index, state);
-        self.blocks[chunk][index / 256][index % 256] = state;
+        self.blocks[chunk].set(index / 256, index % 256, state);
         self.write_count += 1;
         if chunk != CENTER {
             self.deltas[chunk].push((x, y, z, state));
@@ -491,7 +500,7 @@ impl<'a> FeatureWorld<'a> {
         let has_block_entity = |state: u32| {
             mc_bamboo_data::block_of_state(state).is_some_and(|b| b.block_entity_type.is_some())
         };
-        let old = self.blocks[chunk][index / 256][index % 256];
+        let old = self.blocks[chunk].get(index / 256, index % 256);
         if !has_block_entity(state) && has_block_entity(old) {
             self.block_entities.retain(|(pos, _)| *pos != (x, y, z));
         }
@@ -1148,17 +1157,25 @@ mod block_writer_tests {
     }
 
     #[test]
-    fn decoration_uses_the_transferred_layers_in_place() {
-        let mut input = water_chunks();
-        let blocks = std::mem::take(&mut input.blocks);
-        let layer = blocks[crate::feature::CENTER][128].as_ptr();
-        let mut world = FeatureWorld::with_blocks(&input, blocks, 63, 0).unwrap();
+    fn decoration_copies_only_the_layers_it_writes() {
+        use crate::feature::CENTER;
+        let input = water_chunks();
+        let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
         assert_eq!(world.fluid_state(0, 64, 0), (true, true));
         world.set_block(0, 64, 0, mc_bamboo_data::blocks::STONE);
-        let result = world.finish(false);
-        let edited = &result.blocks[crate::feature::CENTER][128];
-        assert_eq!(edited.as_ptr(), layer);
-        assert_eq!(edited[0], mc_bamboo_data::blocks::STONE);
+        assert_eq!(
+            world.get_block(0, 64, 0),
+            mc_bamboo_data::blocks::STONE,
+            "a write is visible to later reads"
+        );
+        let (_, layers) = world.finish_layers(false);
+        let mut expected = input.blocks[CENTER].clone();
+        expected[128][0] = mc_bamboo_data::blocks::STONE;
+        assert_eq!(layers[CENTER].to_blocks(), expected);
+        for (chunk, layers) in layers.iter().enumerate() {
+            let written: Vec<usize> = layers.written().map(|(y, _)| y).collect();
+            assert_eq!(written, if chunk == CENTER { vec![128] } else { vec![] });
+        }
     }
 
     /// `fluid_at` 从状态表读出「是水 / 是否源」，`block_state` 读真实状态。

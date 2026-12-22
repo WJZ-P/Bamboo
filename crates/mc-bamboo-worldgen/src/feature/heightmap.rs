@@ -14,7 +14,7 @@
 
 use mc_bamboo_data::{facts, registries, state_facts, state_fluid};
 
-use super::{ChunkBlocks, Heightmaps, world::HeightmapKind};
+use super::{ChunkLayers, Heightmaps, world::HeightmapKind};
 
 /// features 阶段要增量更新的四种高度图，顺序照 `ChunkStatus.FINAL_HEIGHTMAPS`。
 ///
@@ -62,15 +62,15 @@ fn slot(heights: &mut Heightmaps, kind: HeightmapKind, column: usize) -> &mut i3
     }
 }
 
-/// 读一个区块在 `(x, y, z)` 的方块；`blocks` 是 `height` 层、每层 `x*16+z`。
+/// 读一个区块在 `(x, y, z)` 的方块。
 ///
-/// Read one block from a chunk; `blocks` is `height` layers of `x*16+z`.
-fn block_at(blocks: &ChunkBlocks, min_y: i32, x: i32, y: i32, z: i32) -> u32 {
+/// Read one block from a chunk.
+fn block_at(blocks: &ChunkLayers<'_>, min_y: i32, x: i32, y: i32, z: i32) -> u32 {
     let local_y = y - min_y;
-    if local_y < 0 || local_y as usize >= blocks.len() {
+    if local_y < 0 || local_y as usize >= blocks.height() {
         return mc_bamboo_data::blocks::AIR;
     }
-    blocks[local_y as usize][(x & 15) as usize * 16 + (z & 15) as usize]
+    blocks.get(local_y as usize, (x & 15) as usize * 16 + (z & 15) as usize)
 }
 
 /// 一次 `Heightmap.update`，对四种 FINAL 高度图分别执行。
@@ -88,7 +88,7 @@ fn block_at(blocks: &ChunkBlocks, min_y: i32, x: i32, y: i32, z: i32) -> u32 {
 /// top opaque block is replaced by a non-opaque one.
 pub fn update(
     heights: &mut Heightmaps,
-    blocks: &ChunkBlocks,
+    blocks: &ChunkLayers<'_>,
     min_y: i32,
     x: i32,
     y: i32,
@@ -127,6 +127,7 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feature::ChunkBlocks;
     use mc_bamboo_data::blocks;
 
     fn empty(min_y: i32) -> Heightmaps {
@@ -141,7 +142,15 @@ mod tests {
         // 一列全空气。
         // A column of all air.
         let blocks: ChunkBlocks = vec![vec![blocks::AIR; 256]; 8];
-        update(&mut heights, &blocks, min_y, 3, min_y, 5, blocks::STONE);
+        update(
+            &mut heights,
+            &ChunkLayers::new(&blocks),
+            min_y,
+            3,
+            min_y,
+            5,
+            blocks::STONE,
+        );
         for kind in FINAL_KINDS {
             assert_eq!(*slot(&mut heights, kind, column), min_y, "{kind:?}");
         }
@@ -161,7 +170,15 @@ mod tests {
         // 把最高那格换成空气，应回落到下面那块石头。
         // Replace the top block with air; the map should fall back to the stone below.
         blocks[1][column] = blocks::AIR;
-        update(&mut heights, &blocks, min_y, 0, min_y + 1, 0, blocks::AIR);
+        update(
+            &mut heights,
+            &ChunkLayers::new(&blocks),
+            min_y,
+            0,
+            min_y + 1,
+            0,
+            blocks::AIR,
+        );
         for kind in FINAL_KINDS {
             assert_eq!(*slot(&mut heights, kind, column), min_y, "{kind:?}");
         }
@@ -195,7 +212,15 @@ mod tests {
         ];
         for &(y, state) in &writes {
             blocks[(y - min_y) as usize][column] = state;
-            update(&mut heights, &blocks, min_y, x, y, z, state);
+            update(
+                &mut heights,
+                &ChunkLayers::new(&blocks),
+                min_y,
+                x,
+                y,
+                z,
+                state,
+            );
         }
         let mut fresh = super::super::world::prime_heightmaps(&blocks, min_y, 16);
         for kind in FINAL_KINDS {

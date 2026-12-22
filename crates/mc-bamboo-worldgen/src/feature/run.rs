@@ -14,8 +14,9 @@ use crate::{
 };
 
 use super::{
-    DECORATION_STEPS, FeatureChunks, FeatureResult, composition, placement::PlacementEnv,
-    provider::WorldGenerationContext, registry::Registry, world::FeatureWorld,
+    ChunkBlocks, ChunkLayers, DECORATION_STEPS, FeatureChunks, FeatureResult, composition,
+    placement::PlacementEnv, provider::WorldGenerationContext, registry::Registry,
+    world::FeatureWorld,
 };
 
 /// 一次 `features` 调用需要的、按种子建一次的东西。
@@ -57,14 +58,21 @@ pub struct FeatureContext<'a> {
 
 /// `ChunkGenerator.applyBiomeDecoration`，纯函数。
 pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<FeatureResult, String> {
-    features_with_blocks(input, input.blocks.clone(), ctx)
+    let (mut result, layers) = features_with_blocks(input, input.blocks.each_ref(), ctx)?;
+    result.blocks = layers.each_ref().map(ChunkLayers::to_blocks);
+    Ok(result)
 }
 
-pub(crate) fn features_with_blocks(
-    input: &FeatureChunks,
-    blocks: [super::ChunkBlocks; 9],
+/// [`features`]，方块从 `blocks` 读而不是 `input.blocks`；写过的层随结果交出，结果里的
+/// `blocks` 留空。
+///
+/// [`features`] reading blocks from `blocks` instead of `input.blocks`; written layers come
+/// back beside the result, whose own `blocks` stay empty.
+pub(crate) fn features_with_blocks<'a>(
+    input: &'a FeatureChunks,
+    blocks: [&'a ChunkBlocks; 9],
     ctx: &FeatureContext<'_>,
-) -> Result<FeatureResult, String> {
+) -> Result<(FeatureResult, [ChunkLayers<'a>; 9]), String> {
     let _scope = mc_bamboo_core::scope_profile::scope("features.loop");
     let mut unsupported = false;
 
@@ -290,7 +298,7 @@ pub(crate) fn features_with_blocks(
     }
 
     let _scope = mc_bamboo_core::scope_profile::scope("features.finish");
-    Ok(world.finish(unsupported))
+    Ok(world.finish_layers(unsupported))
 }
 
 /// 解析 `PlacedFeature.feature`：注册表引用（字符串）或内联配置（对象）。

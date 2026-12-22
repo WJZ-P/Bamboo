@@ -121,10 +121,9 @@ fn rss(label: &str) {
     println!("{label} peak=NA rss=NA");
 }
 
-fn workspaces() -> [isize; 4] {
+fn workspaces() -> [isize; 3] {
     [
         released(mc_bamboo_world::light::generate::release_light_workspace),
-        released(worldgen_features::release_feature_workspace),
         released(mc_bamboo_worldgen::sampler::release_density_workspace),
         released(mc_bamboo_worldgen::feature::ores::release_ore_workspace),
     ]
@@ -194,18 +193,18 @@ fn main() {
     let mut workspace_sum = 0;
     let mut worker_sum = 0;
     for (id, (send, receive, handle)) in workers.into_iter().enumerate() {
-        let mut values = [0; 4];
+        let mut values = [0; 3];
         let total = released(|| {
             drop(send);
             values = handle.join().unwrap();
             drop(receive);
         });
-        let [light, features, density, ore] = values;
+        let [light, density, ore] = values;
         let sum = values.iter().sum::<isize>();
         workspace_sum += sum;
         worker_sum += total;
         println!(
-            "worker={id} light={light} features={features} density={density} ore={ore} scratch={sum} total={total}"
+            "worker={id} light={light} density={density} ore={ore} scratch={sum} total={total}"
         );
     }
     println!("scratch={workspace_sum} workers={worker_sum}");
