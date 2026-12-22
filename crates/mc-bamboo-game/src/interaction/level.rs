@@ -2516,7 +2516,7 @@ impl Level for RegionLevel<'_> {
     }
 
     /// `ChestBlock.getAnalogOutputSignal` 比较器读信号时不忽略压住箱子的方块，
-    /// 双箱按合并后的 54 格算。
+    /// 双箱按合并后的 54 格算：没放过东西的一半没有条目，也占 27 格。
     fn container_signal(&self, pos: BlockPos) -> i32 {
         let kind = crate::container::kind_in(&self.chunks, pos);
         if kind == Some(ContainerKind::Chest) {
@@ -2534,7 +2534,7 @@ impl Level for RegionLevel<'_> {
                         .map_or(&[][..], |entry| entry.slots.as_slice());
                     return redstone_signal(
                         first.iter().chain(second.iter()),
-                        first.len() + second.len(),
+                        2 * ContainerKind::Chest.slots(),
                     );
                 }
             }

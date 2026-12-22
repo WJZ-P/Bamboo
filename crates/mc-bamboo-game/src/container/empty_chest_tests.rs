@@ -1,10 +1,10 @@
-//! 空箱子不留条目，但它还是个箱子：铜傀儡读到的要和有条目时一样。
+//! 空箱子不留条目，但它还是个箱子：铜傀儡、比较器读到的都要和有条目时一样。
 //!
-//! A chest with nothing in it has no table entry, yet it is still a chest: copper golems must
-//! see it like any other.
+//! A chest with nothing in it has no table entry, yet it is still a chest: copper golems and
+//! comparators must see it like any other.
 
 use mc_bamboo_blocks::{
-    BlockState,
+    BlockState, World,
     entity::{Entity, ctx::BlockView, mob::MobType},
     state::{CHEST_TYPE, ChestType, HORIZONTAL_FACING},
 };
@@ -451,5 +451,48 @@ fn a_copper_golem_takes_the_rest_to_another_chest() {
         assert_eq!(stones(region, full), 64, "{threads} 条线程");
         assert_eq!(stones(region, next), 2, "{threads} 条线程");
         assert_eq!(held(region, golem), 0, "{threads} 条线程");
+    }
+}
+
+/// 比较器读双箱按 54 格算，没放过东西的那一半也占 27 格。
+///
+/// A comparator reads a double chest as 54 slots; the half that never held anything is 27 of
+/// them.
+#[test]
+fn an_untouched_half_still_counts_for_the_comparator() {
+    let mut server = Harness::new(8);
+    let client = server.join_and_settle("Kitten");
+    let feet = BlockPos::containing(server.player(&client).position());
+    let right = feet.offset(3, 0, 0);
+    let left = right.west();
+    let region = server.region();
+    assert!(
+        region
+            .chunks
+            .set_block(right, half(blocks::CHEST, ChestType::Right))
+    );
+    assert!(
+        region
+            .chunks
+            .set_block(left, half(blocks::CHEST, ChestType::Left))
+    );
+    for filled in [right, left] {
+        let region = server.region();
+        region.containers.remove(&right);
+        region.containers.remove(&left);
+        entry_at(region, filled, ContainerKind::Chest)
+            .slots
+            .fill(ItemStack::new(items::STONE, 64));
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        let state = world.block_state(right);
+        for pos in [right, left] {
+            // 27 / 54 格装满：`1 + floor(0.5 * 14)`。
+            assert_eq!(
+                state.analog_output_signal(&world, pos, Direction::North),
+                8,
+                "装满 {filled:?}，读 {pos:?}"
+            );
+        }
     }
 }
