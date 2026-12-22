@@ -30,6 +30,7 @@ use crate::{
     shape::{self, CollisionContext},
     state::{BlockState, FACING, FluidState, POWER, SupportType, WATERLOGGED},
     ticks::{BlockTicks, TickPriority},
+    wire_memo::{WireInputs, WireMemo},
 };
 
 /// 缓存重放用的一组 `PistonMoving` 字段，避免重放入口带七八个参数。
@@ -593,6 +594,10 @@ pub struct World<'a> {
     gained: Option<mc_bamboo_protocol::item::ItemStack>,
     /// `RedstoneWireBlock.shouldSignal`，见 [`World::wire_block_signal`]。
     wire_should_signal: bool,
+    /// 这一串邻居更新里算过的红石线输入，见 [`crate::wire_memo`]。
+    ///
+    /// Redstone wire inputs already worked out in this run of neighbour updates.
+    wire_memo: WireMemo,
     /// `ServerLevel.isHandlingTick`：这次操作在世界刻里。
     handling_tick: bool,
     /// 方块实体被拿出去时排进来的比较器读取和潜影盒邻居更新。一层对应一次拿出。
@@ -1058,6 +1063,7 @@ impl<'a> World<'a> {
             starts_using_item: false,
             gained: None,
             wire_should_signal: true,
+            wire_memo: WireMemo::default(),
             handling_tick: false,
             held_reads: Vec::new(),
             quiet: 0,
@@ -4601,6 +4607,39 @@ impl<'a> World<'a> {
         signal
     }
 
+    /// `pos` 这根线该有的功率（`calculateTargetStrength`），这一串邻居更新里算过、还作数就直接
+    /// 给。没有记过输入时关掉导线的信号，用 `read` 算一次记下来，再用 `strength` 得出功率。
+    /// 不能记的格子每次都是 `None`，由调用方照常算。
+    ///
+    /// The power the wire at `pos` should have (`calculateTargetStrength`), reused within this
+    /// run of neighbour updates while it still holds. Unknown inputs are worked out by `read`
+    /// with wire signals off, and `strength` turns inputs into power. A cell that cannot be
+    /// kept always gives `None` and the caller evaluates it the usual way.
+    pub(crate) fn wire_strength(
+        &mut self,
+        pos: BlockPos,
+        read: impl FnOnce(&World, BlockPos) -> Option<WireInputs>,
+        strength: impl FnOnce(&World, BlockPos, WireInputs) -> i32,
+    ) -> Option<i32> {
+        #[cfg(test)]
+        if crate::wire_memo::OFF.get() {
+            return None;
+        }
+        if let Some(known) = self.wire_memo.strength(pos) {
+            return Some(known);
+        }
+        let inputs = self.wire_memo.get(pos).unwrap_or_else(|| {
+            self.wire_should_signal = false;
+            let inputs = read(self, pos);
+            self.wire_should_signal = true;
+            self.wire_memo.put(pos, inputs);
+            inputs
+        })?;
+        let power = strength(self, pos, inputs);
+        self.wire_memo.keep_strength(pos, power);
+        Some(power)
+    }
+
     /// 红石线此刻算不算信号源，见 [`World::wire_block_signal`]。
     pub const fn wire_should_signal(&self) -> bool {
         self.wire_should_signal
@@ -4824,6 +4863,7 @@ impl<'a> World<'a> {
     /// `flags` 照旧登记广播和光照，见 [`Level::write_block`]。
     pub fn replay_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) {
         self.note_access(pos, true);
+        self.wire_memo.forget();
         let _ = self.level.write_block(pos, state, flags);
         // Wakeups are replayed at their original point, before the write.
     }
@@ -5141,6 +5181,7 @@ impl<'a> World<'a> {
         if !self.level.write_block(pos, state, flags) {
             return None;
         }
+        self.wire_memo.note_write(pos, old, state);
 
         // 换了方块，官方把方块实体一起删掉：先跑 remove 之前的副作用，再 remove。
         // 新状态自己声明要留下实体时（铜箱子这些）两步都跳过。
@@ -5561,6 +5602,7 @@ impl<'a> World<'a> {
     fn add_and_run(&mut self, pos: BlockPos, update: NeighborUpdate) {
         let running_already = self.updates.count > 0;
         if !running_already {
+            self.wire_memo.forget();
             self.updates.limit = self.level.max_chained_neighbor_updates();
         }
         // 官方 `maxChainedNeighborUpdates >= 0 && count >= maxChainedNeighborUpdates`。

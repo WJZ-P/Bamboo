@@ -16,6 +16,7 @@ use crate::{
         BlockState, EAST_REDSTONE, FACING, HORIZONTAL_FACING, NORTH_REDSTONE, POWER, Property,
         RedstoneSide, SOUTH_REDSTONE, SupportType, WEST_REDSTONE,
     },
+    wire_memo::{WireInputs, wire_candidate},
     world::{UPDATE_CLIENTS, World},
 };
 
@@ -223,6 +224,87 @@ fn target_strength(world: &mut World, pos: BlockPos) -> i32 {
     }
 }
 
+/// [`target_strength`] 里不随线的功率变的部分，要在导线的信号关着时调用。
+///
+/// 线待不住，或者看到的信号存在方块实体里（比较器、唱片机这些，不写方块也会变）时不能记，
+/// 返回 `None`。
+///
+/// The part of [`target_strength`] that does not follow wire power, called with wire signals
+/// off. `None` when the wire does not survive here or a signal it reads lives in a block
+/// entity (comparators, jukeboxes and the like), which can change without a block write.
+fn read_wire_inputs(world: &World, pos: BlockPos) -> Option<WireInputs> {
+    if !can_survive_on(world, pos.below()) {
+        return None;
+    }
+    let hidden = |state: BlockState| state.is_signal_source() && state.has_block_entity();
+    let mut block_signal = 0;
+    'sides: for direction in Direction::ALL {
+        let beside_pos = pos.relative(direction);
+        let beside = world.block_state(beside_pos);
+        if hidden(beside) {
+            return None;
+        }
+        block_signal = block_signal.max(beside.signal(world, beside_pos, direction));
+        if beside.is_redstone_conductor() {
+            for through in Direction::ALL {
+                let source_pos = beside_pos.relative(through);
+                let source = world.block_state(source_pos);
+                if hidden(source) {
+                    return None;
+                }
+                block_signal = block_signal.max(source.direct_signal(world, source_pos, through));
+                if block_signal >= 15 {
+                    break 'sides;
+                }
+            }
+        }
+        if block_signal >= 15 {
+            break;
+        }
+    }
+    let mut wires = 0;
+    if block_signal < 15 {
+        let is_wire = |index: usize| {
+            world
+                .block_state(wire_candidate(pos, index))
+                .is(blocks::REDSTONE_WIRE)
+        };
+        let above_conducts = world.block_state(pos.above()).is_redstone_conductor();
+        for (side, direction) in Direction::HORIZONTAL.into_iter().enumerate() {
+            let conducts = world
+                .block_state(pos.relative(direction))
+                .is_redstone_conductor();
+            for (row, looked_at) in [true, conducts && !above_conducts, !conducts]
+                .into_iter()
+                .enumerate()
+            {
+                let index = row * 4 + side;
+                if looked_at && is_wire(index) {
+                    wires |= 1 << index;
+                }
+            }
+        }
+    }
+    Some(WireInputs {
+        block_signal: block_signal.min(15) as u8,
+        wires,
+    })
+}
+
+/// 用记下的输入算 [`target_strength`]：只剩那几根线的功率要读。
+///
+/// [`target_strength`] from known inputs: only the power of those wires is left to read.
+fn strength_from(world: &World, pos: BlockPos, inputs: WireInputs) -> i32 {
+    let mut strongest = 0;
+    let mut wires = inputs.wires;
+    while wires != 0 {
+        let at = wire_candidate(pos, wires.trailing_zeros() as usize);
+        wires &= wires - 1;
+        strongest = strongest.max(world.block_state(at).get(POWER));
+    }
+    i32::from(inputs.block_signal).max(strongest - 1)
+}
+
 /// `new HashSet<BlockPos>` 的遍历顺序，官方按它更新七格的邻居。
 ///
 /// 七项放得下默认的 16 个桶，不会扩容。同一个桶里是加入的顺序，所以用稳定排序。
@@ -240,6 +322,11 @@ fn java_hash_order(positions: &mut [BlockPos]) {
 /// `DefaultRedstoneWireEvaluator.updatePowerStrength`。
 fn update_power_strength(state: BlockState, world: &mut World, pos: BlockPos) {
     let target = target_strength(world, pos);
+    set_power_strength(state, world, pos, target);
+}
+
+/// [`update_power_strength`] 算出 `target` 之后的部分。
+fn set_power_strength(state: BlockState, world: &mut World, pos: BlockPos, target: i32) {
     if state.get(POWER) == target {
         return;
     }
@@ -397,7 +484,12 @@ impl Behaviour for RedstoneWire {
         pos: BlockPos,
         _source: &'static Block,
     ) {
-        if state.can_survive(world, pos) {
+        if let Some(target) = world.wire_strength(pos, read_wire_inputs, strength_from) {
+            // 记下输入的格子线都待得住，见 [`read_wire_inputs`]。
+            // Inputs exist only where the wire survives.
+            debug_assert_eq!(target, target_strength(world, pos));
+            set_power_strength(state, world, pos, target);
+        } else if state.can_survive(world, pos) {
             update_power_strength(state, world, pos);
         } else {
             // 官方先 `dropResources` 再 `removeBlock`。
@@ -462,5 +554,134 @@ impl Behaviour for RedstoneWire {
         } else {
             0
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_data::blocks;
+
+    use super::*;
+    use crate::{BlockTicks, random::LegacyRandom, run_scheduled_ticks, testing::TestLevel};
+
+    const SIDE: i32 = 9;
+    const HEIGHT: i32 = 5;
+
+    /// 线、信号源、导体和不导电的方块各占几成；带方块实体的信号源也在里面。
+    ///
+    /// Wires, signal sources, conductors and non-conductors, including sources whose signal
+    /// lives in a block entity.
+    const PARTS: [u32; 24] = [
+        blocks::REDSTONE_WIRE,
+        blocks::REDSTONE_WIRE,
+        blocks::REDSTONE_WIRE,
+        blocks::REDSTONE_WIRE,
+        blocks::REDSTONE_WIRE,
+        blocks::REDSTONE_WIRE,
+        blocks::STONE,
+        blocks::STONE,
+        blocks::STONE,
+        blocks::GLASS,
+        blocks::OAK_SLAB,
+        blocks::REDSTONE_LAMP,
+        blocks::REDSTONE_TORCH,
+        blocks::REDSTONE_WALL_TORCH,
+        blocks::REPEATER,
+        blocks::REPEATER,
+        blocks::COMPARATOR,
+        blocks::OBSERVER,
+        blocks::LEVER,
+        blocks::REDSTONE_BLOCK,
+        blocks::HOPPER,
+        blocks::PISTON,
+        blocks::STICKY_PISTON,
+        blocks::IRON_TRAPDOOR,
+    ];
+
+    fn random_part(random: &LegacyRandom) -> BlockState {
+        let block = BlockState(PARTS[random.next_int(PARTS.len() as i32) as usize]).block();
+        let next = mc_bamboo_data::blocks::BLOCKS
+            .iter()
+            .map(|other| other.first_state)
+            .filter(|&first| first > block.first_state)
+            .min()
+            .expect("后面还有方块");
+        let states = (next - block.first_state) as i32;
+        BlockState(block.first_state + random.next_int(states) as u32)
+    }
+
+    fn random_cell(random: &LegacyRandom) -> BlockPos {
+        BlockPos::new(
+            random.next_int(SIDE) - SIDE / 2,
+            64 + random.next_int(HEIGHT),
+            random.next_int(SIDE) - SIDE / 2,
+        )
+    }
+
+    /// 随便搭一堆红石，再随便放、拆几十次并跑计划刻，返回写方块的完整次序和随机种子。
+    ///
+    /// Random redstone, poked at random and ticked. Returns every block write in order and
+    /// the final random seed.
+    fn run(seed: i64) -> (Vec<(BlockPos, BlockState)>, i64, usize) {
+        let random = LegacyRandom::new(seed);
+        let mut level = TestLevel::new();
+        for x in -SIDE..=SIDE {
+            for z in -SIDE..=SIDE {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        // 先铺一层满是线的地面，线才连得起来、来回传得远。
+        // A floor full of wires, so signals travel and ripple.
+        for x in -SIDE / 2..=SIDE / 2 {
+            for z in -SIDE / 2..=SIDE / 2 {
+                if random.next_int(3) != 0 {
+                    let wire = BlockState(blocks::REDSTONE_WIRE);
+                    level.set(BlockPos::new(x, 64, z), wire);
+                }
+            }
+        }
+        for _ in 0..random.next_int(160) {
+            level.set(random_cell(&random), random_part(&random));
+        }
+        let mut ticks = BlockTicks::new();
+        let mut powers = 0;
+        for now in 1..=40 {
+            let at = random_cell(&random);
+            let state = match random.next_int(3) {
+                0 => BlockState::AIR,
+                1 => BlockState(blocks::REDSTONE_BLOCK),
+                _ => random_part(&random),
+            };
+            World::new(&mut level, &mut ticks).set_block_and_update(at, state);
+            run_scheduled_ticks(&mut level, &mut ticks, now);
+        }
+        for &(_, state) in &level.writes {
+            powers += usize::from(state.is(blocks::REDSTONE_WIRE));
+        }
+        (
+            std::mem::take(&mut level.writes),
+            level.random.source().seed(),
+            powers,
+        )
+    }
+
+    /// 随机搭的红石里，记下输入和每次重算写出同一串方块。
+    ///
+    /// Random redstone writes the same blocks in the same order with and without the memo.
+    #[test]
+    fn remembered_inputs_change_no_write() {
+        let mut powers = 0;
+        for seed in 0..120 {
+            crate::wire_memo::OFF.set(true);
+            let expected = run(seed);
+            crate::wire_memo::OFF.set(false);
+            let actual = run(seed);
+            assert_eq!(actual.0, expected.0, "seed {seed}");
+            assert_eq!(actual.1, expected.1, "seed {seed}");
+            powers += actual.2;
+        }
+        // 线真的在来回变，比对才有意义。
+        // The comparison only means something when wires really change.
+        assert!(powers > 20_000, "{powers}");
     }
 }

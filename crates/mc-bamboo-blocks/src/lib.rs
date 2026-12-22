@@ -57,6 +57,7 @@ pub mod state;
 pub mod ticks;
 pub mod timeline;
 pub mod weather;
+pub(crate) mod wire_memo;
 pub mod world;
 pub mod world_border;
 
