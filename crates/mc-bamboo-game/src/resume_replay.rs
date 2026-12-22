@@ -47,7 +47,7 @@ pub struct ResumeCase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumedChunk {
     /// 逐层方块状态 ID，维度高度 × 256，层内 `x*16+z`。
-    pub blocks: Vec<Vec<u32>>,
+    pub blocks: Vec<Vec<u16>>,
     /// 每段 64 个 quart 群系，顺序 `x → y → z`。
     pub biomes: Vec<Vec<u32>>,
     /// 四张 FINAL 高度图，每张 256 列的世界高度（`getFirstAvailable`）。
@@ -371,10 +371,10 @@ fn rebuild_final_heightmaps(
     let height = chunk.height();
     let mut blocks = Vec::with_capacity(height.height() as usize);
     for y in height.min_y()..height.top_y() {
-        let mut layer = vec![0_u32; 256];
+        let mut layer = vec![0_u16; 256];
         for x in 0..16 {
             for z in 0..16 {
-                layer[x * 16 + z] = chunk.block(x, y, z);
+                layer[x * 16 + z] = mc_bamboo_data::state_cell(chunk.block(x, y, z));
             }
         }
         blocks.push(layer);
@@ -426,10 +426,10 @@ fn snapshot_resumed(
     let height = chunk.height();
     let mut blocks = Vec::with_capacity(height.height() as usize);
     for y in height.min_y()..height.top_y() {
-        let mut layer = vec![0_u32; 256];
+        let mut layer = vec![0_u16; 256];
         for x in 0..16 {
             for z in 0..16 {
-                layer[x * 16 + z] = chunk.block(x, y, z);
+                layer[x * 16 + z] = mc_bamboo_data::state_cell(chunk.block(x, y, z));
             }
         }
         blocks.push(layer);

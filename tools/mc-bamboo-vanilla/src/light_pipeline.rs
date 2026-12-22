@@ -420,7 +420,7 @@ impl Report<'_> {
         }
 
         // 1. 同一批方块喂给光引擎（和 gen-light 同样的路径）。
-        let columns: Vec<(ChunkPos, &[Vec<u32>])> = built
+        let columns: Vec<(ChunkPos, &[Vec<u16>])> = built
             .iter()
             .map(|(pos, generated)| (*pos, generated.blocks.as_slice()))
             .collect();
@@ -545,7 +545,7 @@ impl Report<'_> {
             return Err(format!("seed {seed} ({x},{z}): sky/block length mismatch"));
         }
         let mut emitters = 0_u64;
-        let mut official: Vec<Vec<Vec<u32>>> = Vec::with_capacity(9);
+        let mut official: Vec<Vec<Vec<u16>>> = Vec::with_capacity(9);
         for (grid, chunk) in chunks.iter().enumerate() {
             let dz = grid as i32 / 3 - 1;
             let dx = grid as i32 % 3 - 1;
@@ -560,7 +560,7 @@ impl Report<'_> {
                     "seed {seed} ({x},{z}) grid {grid}: bad block count"
                 ));
             }
-            let mut layers = vec![vec![0_u32; 256]; kind.height as usize];
+            let mut layers = vec![vec![0_u16; 256]; kind.height as usize];
             for (cell, &id) in indices.iter().enumerate() {
                 let state = *palette
                     .get(id as usize)
@@ -568,7 +568,7 @@ impl Report<'_> {
                 if mc_bamboo_data::light_emission(state) > 0 {
                     emitters += 1;
                 }
-                layers[cell / 256][cell % 256] = state;
+                layers[cell / 256][cell % 256] = mc_bamboo_data::state_cell(state);
             }
             official.push(layers);
         }
@@ -764,7 +764,7 @@ fn generated_chunk(
             if mc_bamboo_data::light_emission(state) > 0 {
                 *emitters += 1;
             }
-            layer.push(state);
+            layer.push(mc_bamboo_data::state_cell(state));
         }
         blocks.push(layer);
     }

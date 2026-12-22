@@ -123,11 +123,11 @@ static FEATURE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_FEATURE_CACHE_MB * 
 const PLAYERS_PER_BUDGET: usize = 5;
 /// 最多放大几倍。 / Largest scale-up.
 const MAX_SCALE: usize = 8;
-/// 没压缩的热层最多放大几倍，再多的预算只加给冷层。热层一条约 405 KiB，放大 8 倍就是
+/// 没压缩的热层最多放大几倍，再多的预算只加给冷层。热层一条约 213 KiB，放大 8 倍就是
 /// 768 MiB；从冷层取回一条只要几十微秒，50 人和 20 人的实测里热层再大也不更快。
 ///
 /// Largest scale-up of the uncompacted hot tier; budget beyond it only grows the cold
-/// tier. A hot entry takes about 405 KiB, so 8x would be 768 MiB, while taking one back
+/// tier. A hot entry takes about 213 KiB, so 8x would be 768 MiB, while taking one back
 /// from the cold tier costs tens of microseconds; with 20 and 50 players a larger hot
 /// tier measured no faster.
 const MAX_HOT_SCALE: usize = 2;

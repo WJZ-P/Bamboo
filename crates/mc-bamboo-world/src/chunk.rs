@@ -727,17 +727,18 @@ impl Chunk {
     /// sections use the empty section. Heightmaps, block entities and biomes are
     /// left empty (the light engine does not read them), so this chunk must
     /// never reach the world or disk.
-    pub(crate) fn for_light(height: LevelHeight, layers: &[Vec<u32>]) -> Result<Self, String> {
+    pub(crate) fn for_light(height: LevelHeight, layers: &[Vec<u16>]) -> Result<Self, String> {
         if layers.len() != height.height() as usize || layers.iter().any(|layer| layer.len() != 256)
         {
             return Err("generated chunk has the wrong number of layers or cells".to_owned());
         }
+        const AIR_CELL: u16 = mc_bamboo_data::state_cell(blocks::AIR);
         let mut sections = Vec::with_capacity(height.section_count());
         let mut values = [blocks::AIR; 4096];
         for section_layers in layers.as_chunks::<{ SECTION_SIZE as usize }>().0 {
             if section_layers
                 .iter()
-                .all(|layer| layer.iter().all(|&state| state == blocks::AIR))
+                .all(|layer| layer.iter().all(|&state| state == AIR_CELL))
             {
                 sections.push(Section::empty(0));
                 continue;
@@ -745,7 +746,7 @@ impl Chunk {
             for (y, layer) in section_layers.iter().enumerate() {
                 for x in 0..16 {
                     for z in 0..16 {
-                        values[Section::block_index(x, y, z)] = layer[x * 16 + z];
+                        values[Section::block_index(x, y, z)] = u32::from(layer[x * 16 + z]);
                     }
                 }
             }
@@ -1584,12 +1585,13 @@ mod tests {
             );
         }
         // 一整段全是危险方块，另一整段全是安全方块，覆盖两种调色板形式。
-        let mut layers = vec![vec![blocks::AIR; 256]; WORLD_HEIGHT as usize];
+        let mut layers =
+            vec![vec![mc_bamboo_data::state_cell(blocks::AIR); 256]; WORLD_HEIGHT as usize];
         for layer in layers.iter_mut().take(16) {
-            layer.fill(blocks::CACTUS);
+            layer.fill(mc_bamboo_data::state_cell(blocks::CACTUS));
         }
         for layer in layers.iter_mut().skip(16).take(16) {
-            layer.fill(blocks::STONE);
+            layer.fill(mc_bamboo_data::state_cell(blocks::STONE));
         }
         let light = Chunk::for_light(LevelHeight::OVERWORLD, &layers).expect("生成期光照区块");
         assert_eq!(light.sections()[0].dangerous_path_neighbor_count(), 4096);

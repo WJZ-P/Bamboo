@@ -727,7 +727,7 @@ fn on_terrain(value: &Value, options: &Options, stats: &mut Stats) -> Result<(),
                         ),
                     );
                 }
-                let state = layer[x * 16 + z];
+                let state = u32::from(layer[x * 16 + z]);
                 let name = mc_bamboo_data::block_of_state(state)
                     .map(|b| b.name)
                     .unwrap_or("minecraft:air");

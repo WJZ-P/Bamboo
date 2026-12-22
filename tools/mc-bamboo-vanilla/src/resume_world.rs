@@ -199,7 +199,7 @@ pub fn run(options: &[&str], java: &str) -> Result<(), String> {
         // matching official `Heightmap.update` (equals primeHeightmaps).
         let state_ids = final_states_from_view(&full.view[4]);
         let generated = mc_bamboo_game::worldgen::GeneratedChunk {
-            blocks: state_ids.chunks(256).map(<[u32]>::to_vec).collect(),
+            blocks: crate::dimension_gen::block_layers(&state_ids),
             biomes: vec![vec![0_u32; 64]; mc_bamboo_world::SECTION_COUNT],
             heightmaps: Default::default(),
             post_processing: Vec::new(),
@@ -691,7 +691,7 @@ fn official_merged_blocks(java: &str, options: &Options) -> Result<BlockBaseline
             });
         }
         let mut chunk = mc_bamboo_game::worldgen::GeneratedChunk {
-            blocks: terrain.chunks(256).map(<[u32]>::to_vec).collect(),
+            blocks: crate::dimension_gen::block_layers(&terrain),
             biomes: Vec::new(),
             heightmaps: Default::default(),
             post_processing: Vec::new(),
@@ -706,7 +706,7 @@ fn official_merged_blocks(java: &str, options: &Options) -> Result<BlockBaseline
         out.insert(
             (seed, x, z),
             Baseline {
-                blocks: chunk.blocks.into_iter().flatten().collect(),
+                blocks: chunk.blocks.into_iter().flatten().map(u32::from).collect(),
                 post_processing,
             },
         );
@@ -1416,7 +1416,7 @@ fn compare_blocks(
                 .push(format!("{label}: palette index {id} out of range"));
             continue;
         };
-        let game = clean.blocks[index / 256][index % 256];
+        let game = u32::from(clean.blocks[index / 256][index % 256]);
         stats.blocks += 1;
         if official != game {
             stats.mismatches.push(format!(

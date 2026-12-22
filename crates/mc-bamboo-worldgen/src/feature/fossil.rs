@@ -620,7 +620,12 @@ mod tests {
         let chunk_blocks = || {
             let mut blocks = Vec::with_capacity(height);
             for _ in 0..height {
-                blocks.push(vec![mc_bamboo_data::blocks::STONE; 256]);
+                blocks.push(vec![
+                    mc_bamboo_data::state_cell(
+                        mc_bamboo_data::blocks::STONE
+                    );
+                    256
+                ]);
             }
             blocks
         };

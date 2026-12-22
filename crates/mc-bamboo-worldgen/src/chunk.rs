@@ -17,7 +17,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use mc_bamboo_data::{block_by_name, blocks};
+use mc_bamboo_data::{block_by_name, blocks, state_cell};
 use serde_json::Value;
 
 use crate::{
@@ -56,7 +56,7 @@ pub enum Stage {
 /// `markPosForPostProcessing` (aquifer cells that schedule a fluid update).
 #[derive(Debug, Clone)]
 pub struct TerrainOutput {
-    pub blocks: Vec<Vec<u32>>,
+    pub blocks: Vec<Vec<u16>>,
     pub post_processing: Vec<(i32, i32, i32)>,
 }
 
@@ -671,7 +671,7 @@ impl Generator {
     }
 
     /// `NoiseBasedChunkGenerator.doFill`：生成到 NOISE 阶段的方块。
-    pub fn noise(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u32>>, String> {
+    pub fn noise(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u16>>, String> {
         self.terrain(chunk_x, chunk_z, Stage::Noise)
     }
 
@@ -685,7 +685,7 @@ impl Generator {
         chunk_x: i32,
         chunk_z: i32,
         stage: Stage,
-    ) -> Result<Vec<Vec<u32>>, String> {
+    ) -> Result<Vec<Vec<u16>>, String> {
         self.terrain_with_beardifier(chunk_x, chunk_z, stage, None)
     }
 
@@ -703,7 +703,7 @@ impl Generator {
         chunk_z: i32,
         stage: Stage,
         beardifier: Option<&Beardifier>,
-    ) -> Result<Vec<Vec<u32>>, String> {
+    ) -> Result<Vec<Vec<u16>>, String> {
         self.terrain_inner(chunk_x, chunk_z, stage, beardifier, None)
             .map(|out| out.blocks)
     }
@@ -765,7 +765,7 @@ impl Generator {
         stage: Stage,
         beardifier: Option<&Beardifier>,
         region: &RegionBiomes,
-    ) -> Result<Vec<Vec<u32>>, String> {
+    ) -> Result<Vec<Vec<u16>>, String> {
         self.terrain_inner(chunk_x, chunk_z, stage, beardifier, Some(region))
             .map(|out| out.blocks)
     }
@@ -845,7 +845,9 @@ impl Generator {
         }
 
         crate::perf::mark(crate::perf::Phase::Substance);
-        let mut layers = vec![vec![self.empty; 256]; height as usize];
+        let empty = state_cell(self.empty);
+        let default_block = state_cell(self.default_block);
+        let mut layers = vec![vec![empty; 256]; height as usize];
         let mut post_processing = Vec::new();
         // 切割线以下不生成：留成空气。下游阶段（地表规则、雕刻器、地物、光照）都按"这里
         // 什么都没有"处理，和"深层还没生成"的语义一致；这也是测量对照实验想要的成本。
@@ -867,7 +869,7 @@ impl Generator {
                 let (rows, upper) = rows.split_at_mut(substance_rows);
                 for (&value, row) in dry.iter().zip(upper).rev() {
                     if value > 0.0 {
-                        row[slot] = self.default_block;
+                        row[slot] = default_block;
                     }
                 }
                 for (local_y, (&value, row)) in column.iter().zip(rows).enumerate().rev() {
@@ -877,7 +879,7 @@ impl Generator {
                         .compute_substance(&mut context, block_x, block_y, block_z, value)
                         .unwrap_or(self.default_block);
                     if state != self.empty {
-                        row[slot] = state;
+                        row[slot] = state_cell(state);
                         // `NoiseBasedChunkGenerator.doFill`：含水层要求流体更新、
                         // 且该状态确有流体时记进 PostProcessing。
                         // `NoiseBasedChunkGenerator.doFill`: mark the cell when the
@@ -951,9 +953,9 @@ impl Generator {
             layers
         } else {
             let mut padded = Vec::with_capacity(self.level_height as usize);
-            padded.extend(std::iter::repeat_with(|| vec![self.empty; 256]).take(below));
+            padded.extend(std::iter::repeat_with(|| vec![empty; 256]).take(below));
             padded.extend(layers);
-            padded.extend(std::iter::repeat_with(|| vec![self.empty; 256]).take(above));
+            padded.extend(std::iter::repeat_with(|| vec![empty; 256]).take(above));
             padded
         };
         Ok(TerrainOutput {
@@ -1945,7 +1947,11 @@ mod tests {
             .min_y;
         let local_y = (-54 - min_y) as usize;
         for z in 1..=3 {
-            assert_eq!(layers[local_y][14 * 16 + z], water, "y=-54 x=14 z={z}");
+            assert_eq!(
+                layers[local_y][14 * 16 + z],
+                state_cell(water),
+                "y=-54 x=14 z={z}"
+            );
         }
     }
 }

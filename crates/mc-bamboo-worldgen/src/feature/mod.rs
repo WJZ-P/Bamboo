@@ -82,27 +82,27 @@ pub const DECORATION_STEPS: usize = 11;
 pub const CENTER: usize = 4;
 
 /// 一个区块到 `features` 之前的方块，按 `height` 层、每层 `x*16 + z` 排列。
-pub type ChunkBlocks = Vec<Vec<u32>>;
+pub type ChunkBlocks = Vec<Vec<u16>>;
 
 /// 一个区块的可写方块视图：没改过的层直接读输入，第一次写某层时才复制那一层。
 ///
-/// 一次 `features` 只改 3×3 里很少几层，整份复制 9 个区块（约 3.5 MB）大多是白做。
+/// 一次 `features` 只改 3×3 里很少几层，整份复制 9 个区块（约 1.8 MB）大多是白做。
 ///
 /// A writable view of one chunk's blocks: untouched layers read the input directly and a
 /// layer is copied on its first write. One `features` run changes only a few layers of its
-/// 3×3, so copying all nine chunks (about 3.5 MB) was mostly wasted.
+/// 3×3, so copying all nine chunks (about 1.8 MB) was mostly wasted.
 #[derive(Debug)]
 pub struct ChunkLayers<'a>(Vec<Layer<'a>>);
 
 #[derive(Debug)]
 enum Layer<'a> {
-    Input(&'a [u32; 256]),
-    Own(Box<[u32; 256]>),
+    Input(&'a [u16; 256]),
+    Own(Box<[u16; 256]>),
 }
 
 impl Layer<'_> {
     #[inline]
-    fn cells(&self) -> &[u32; 256] {
+    fn cells(&self) -> &[u16; 256] {
         match self {
             Self::Input(cells) => cells,
             Self::Own(cells) => cells,
@@ -114,7 +114,7 @@ impl<'a> ChunkLayers<'a> {
     /// 从一份方块开始，什么都不复制。 / Start from a chunk's blocks without copying.
     pub fn new(blocks: &'a ChunkBlocks) -> Self {
         let layer =
-            |layer: &'a Vec<u32>| Layer::Input(layer.as_slice().try_into().expect("一层 256 格"));
+            |layer: &'a Vec<u16>| Layer::Input(layer.as_slice().try_into().expect("一层 256 格"));
         Self(blocks.iter().map(layer).collect())
     }
 
@@ -127,7 +127,7 @@ impl<'a> ChunkLayers<'a> {
     /// The block at `x*16 + z` in layer `y`, counted from 0.
     #[inline]
     pub fn get(&self, y: usize, column: usize) -> u32 {
-        self.0[y].cells()[column]
+        u32::from(self.0[y].cells()[column])
     }
 
     pub fn set(&mut self, y: usize, column: usize, state: u32) {
@@ -136,13 +136,13 @@ impl<'a> ChunkLayers<'a> {
             *layer = Layer::Own(Box::new(**cells));
         }
         if let Layer::Own(cells) = layer {
-            cells[column] = state;
+            cells[column] = mc_bamboo_data::state_cell(state);
         }
     }
 
     /// 写过的层，从低到高；写的可能和原来一样。
     /// Layers that were written, bottom up; the written states may equal the old ones.
-    pub fn written(&self) -> impl Iterator<Item = (usize, &[u32; 256])> {
+    pub fn written(&self) -> impl Iterator<Item = (usize, &[u16; 256])> {
         self.0
             .iter()
             .enumerate()

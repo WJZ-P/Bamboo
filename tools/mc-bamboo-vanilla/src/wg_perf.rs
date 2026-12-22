@@ -987,7 +987,7 @@ fn measure_features(
 ///
 /// The game's `light` stage input now: each 3x3 chunk's position and block
 /// layers, borrowed rather than copied.
-fn light_columns(cx: i32, cz: i32, view: &[TerrainView; 9]) -> Vec<(ChunkPos, &[Vec<u32>])> {
+fn light_columns(cx: i32, cz: i32, view: &[TerrainView; 9]) -> Vec<(ChunkPos, &[Vec<u16>])> {
     view.iter()
         .enumerate()
         .map(|(index, chunk)| {
@@ -1106,7 +1106,7 @@ fn measure_light_compare(
 /// A chunk's CARVERS blocks and biomes; both `features` and `light` need a 3x3.
 #[derive(Clone, Debug)]
 struct TerrainView {
-    blocks: Vec<Vec<u32>>,
+    blocks: Vec<Vec<u16>>,
     biomes: Vec<Vec<u32>>,
 }
 
@@ -1133,7 +1133,7 @@ fn feature_input(
     cz: i32,
     min_y: i32,
 ) -> mc_bamboo_worldgen::feature::FeatureChunks {
-    let blocks: [Vec<Vec<u32>>; 9] = std::array::from_fn(|index| view[index].blocks.clone());
+    let blocks: [Vec<Vec<u16>>; 9] = std::array::from_fn(|index| view[index].blocks.clone());
     let biomes: [Vec<Vec<u32>>; 9] = std::array::from_fn(|index| view[index].biomes.clone());
     let heights = blocks
         .each_ref()
@@ -1161,12 +1161,15 @@ fn ocean_floor_min(generator: &Generator, target: Target) -> Result<i32, String>
     Ok(ocean_floor_min_of(&blocks))
 }
 
-fn ocean_floor_min_of(blocks: &[Vec<u32>]) -> i32 {
+fn ocean_floor_min_of(blocks: &[Vec<u16>]) -> i32 {
     let mut min = i32::MAX;
     for column in 0..256 {
         let mut height = MIN_Y;
         for local_y in (0..blocks.len()).rev() {
-            if state_facts(blocks[local_y][column]) & mc_bamboo_data::facts::MOTION_BLOCKING != 0 {
+            if state_facts(u32::from(blocks[local_y][column]))
+                & mc_bamboo_data::facts::MOTION_BLOCKING
+                != 0
+            {
                 height = MIN_Y + local_y as i32 + 1;
                 break;
             }

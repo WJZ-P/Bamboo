@@ -662,7 +662,7 @@ pub fn game_features_with_stats(
 #[derive(Debug, Clone)]
 pub struct GamePipelineResult {
     /// 9 宫格最终方块（每格「维度高度 × 256」）。
-    pub blocks: [Vec<Vec<u32>>; 9],
+    pub blocks: [Vec<Vec<u16>>; 9],
     /// 中心区块的 `structures` 标签（`starts` + `References`）。
     pub structures: mc_bamboo_nbt::Tag,
     /// 中心区块引用里的 `(结构名, 起点 packed 键)` 列表，对拍逐项比。
@@ -692,7 +692,7 @@ pub fn game_pipeline(
     // 1. `STRUCTURE_STARTS` / `STRUCTURE_REFERENCES`（纯函数重算 + 缓存）。
     let data = crate::worldgen_structures::structure_data(config, cx, cz)?;
     // 2. `BIOMES` / `TERRAIN`：3×3 每个区块都按自己的 references 注入 Beardifier。
-    let mut blocks: [Vec<Vec<u32>>; 9] = std::array::from_fn(|_| Vec::new());
+    let mut blocks: [Vec<Vec<u16>>; 9] = std::array::from_fn(|_| Vec::new());
     let mut biomes: [Vec<Vec<u32>>; 9] = std::array::from_fn(|_| Vec::new());
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -1301,10 +1301,10 @@ pub(crate) fn light_write_order(sources: [&[BlockDelta]; 9]) -> [&[BlockDelta]; 
 /// implementation tests compare against.
 #[cfg(test)]
 pub(crate) fn fold_light_blocks(
-    terrain: &[Vec<u32>],
+    terrain: &[Vec<u16>],
     min_y: i32,
     sources: [&[BlockDelta]; 9],
-) -> Vec<Vec<u32>> {
+) -> Vec<Vec<u16>> {
     let mut blocks = terrain.to_vec();
     for group in light_write_order(sources) {
         apply_block_deltas(&mut blocks, min_y, group);
@@ -1448,7 +1448,7 @@ pub(crate) fn pure_feature_blocks_for_test(
     config: &WorldGenConfig,
     cx: i32,
     cz: i32,
-) -> Result<Vec<Vec<u32>>, String> {
+) -> Result<Vec<Vec<u16>>, String> {
     let terrain = cached_generate_chunk_with_structures(config, cx, cz)?;
     let mut chunk = (*terrain).clone();
     merge_feature_writes(&mut chunk, feature_writes_into(config, cx, cz)?);
@@ -1577,6 +1577,7 @@ fn center_writes(
             }
             for (z, (&old, &state)) in old.iter().zip(new).enumerate() {
                 if old != state {
+                    let state = u32::from(state);
                     out.push((cx * 16 + x as i32, world_y, cz * 16 + z as i32, state));
                 }
             }
@@ -1879,7 +1880,7 @@ pub(crate) fn apply_deltas(chunk: &mut GeneratedChunk, deltas: &[BlockDelta]) {
 /// `blocks` 的第 0 层是 `min_y`；落在层外的写忽略。
 ///
 /// Layer 0 of `blocks` is `min_y`; writes outside the layers are ignored.
-fn apply_block_deltas(blocks: &mut [Vec<u32>], min_y: i32, deltas: &[BlockDelta]) {
+fn apply_block_deltas(blocks: &mut [Vec<u16>], min_y: i32, deltas: &[BlockDelta]) {
     for &(x, y, z, state) in deltas {
         let Some(layer) = usize::try_from(y - min_y)
             .ok()
@@ -1888,7 +1889,7 @@ fn apply_block_deltas(blocks: &mut [Vec<u32>], min_y: i32, deltas: &[BlockDelta]
             continue;
         };
         let column = (x & 15) as usize * 16 + (z & 15) as usize;
-        layer[column] = state;
+        layer[column] = mc_bamboo_data::state_cell(state);
     }
 }
 
@@ -2041,12 +2042,12 @@ mod tests {
     fn converted_terrain_heights_match_a_fresh_scan() {
         let mut chunk = crate::worldgen::generate_chunk(&normal(42), 2, -3).unwrap();
         for row in &mut chunk.blocks {
-            row.fill(mc_bamboo_data::blocks::AIR);
+            row.fill(mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR));
         }
         for i in 1..256 {
-            chunk.blocks[i][i] = mc_bamboo_data::blocks::STONE;
-            chunk.blocks[i + 1][i] = mc_bamboo_data::blocks::OAK_LEAVES;
-            chunk.blocks[i + 2][i] = mc_bamboo_data::blocks::WATER;
+            chunk.blocks[i][i] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
+            chunk.blocks[i + 1][i] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::OAK_LEAVES);
+            chunk.blocks[i + 2][i] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::WATER);
         }
         for (name, map) in &mut chunk.heightmaps {
             let top = match *name {
@@ -2147,7 +2148,10 @@ mod tests {
             }
             for entities in by_chunk.values() {
                 let column = crate::worldgen::build_region_column(&GeneratedChunk {
-                    blocks: vec![vec![mc_bamboo_data::blocks::AIR; 256]; WORLD_HEIGHT as usize],
+                    blocks: vec![
+                        vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR); 256];
+                        WORLD_HEIGHT as usize
+                    ],
                     biomes: vec![vec![0; 64]; mc_bamboo_world::SECTION_COUNT],
                     heightmaps: Default::default(),
                     post_processing: Vec::new(),
@@ -2274,7 +2278,7 @@ mod tests {
             for column in (0..256).filter(|&column| before[column] != after[column]) {
                 let (x, z) = (column as i32 / 16, column as i32 % 16);
                 let y = MIN_Y + y as i32;
-                expected.push((cx * 16 + x, y, cz * 16 + z, after[column]));
+                expected.push((cx * 16 + x, y, cz * 16 + z, u32::from(after[column])));
             }
         }
         assert_eq!(own, expected);
@@ -2422,7 +2426,7 @@ mod tests {
         let view = build_view(&config, cx, cz).unwrap();
         let terrain = Arc::clone(&view[CENTER]);
         let mut layers = ChunkLayers::new(&terrain.blocks);
-        layers.set(7, 9, terrain.blocks[7][9]);
+        layers.set(7, 9, u32::from(terrain.blocks[7][9]));
         assert!(center_writes(cx, cz, &terrain, &layers).is_empty());
         let top = terrain.blocks.len() - 1;
         let mut expected = Vec::new();
@@ -2431,7 +2435,7 @@ mod tests {
                 if y != 3 && ![0, 15, 16, 247, 255].contains(&column) {
                     continue;
                 }
-                let state = terrain.blocks[y][column] ^ 1;
+                let state = u32::from(terrain.blocks[y][column]) ^ 1;
                 layers.set(y, column, state);
                 expected.push((
                     cx * 16 + (column / 16) as i32,
@@ -2618,7 +2622,7 @@ mod tests {
                 .collect();
             let kept = (cell(&mut next), Tag::Int(-1));
             let mut chunk = GeneratedChunk {
-                blocks: vec![vec![0_u32; 256]; WORLD_HEIGHT as usize],
+                blocks: vec![vec![0_u16; 256]; WORLD_HEIGHT as usize],
                 biomes: Vec::new(),
                 heightmaps: Default::default(),
                 post_processing: Vec::new(),
@@ -2649,7 +2653,10 @@ mod tests {
                         if y >= MIN_Y {
                             let state = winner.map_or(0, |slot| writes(slot).unwrap().3);
                             let layer = &chunk.blocks[(y - MIN_Y) as usize];
-                            assert_eq!(layer[((x & 15) * 16 + (z & 15)) as usize], state);
+                            assert_eq!(
+                                u32::from(layer[((x & 15) * 16 + (z & 15)) as usize]),
+                                state
+                            );
                         }
                         let placed = match winner {
                             Some(slot) => entity(slot),
@@ -2675,7 +2682,7 @@ mod tests {
     #[test]
     fn merge_feature_writes_appends_marks_in_source_order() {
         let base = GeneratedChunk {
-            blocks: vec![vec![0_u32; 256]; WORLD_HEIGHT as usize],
+            blocks: vec![vec![0_u16; 256]; WORLD_HEIGHT as usize],
             biomes: Vec::new(),
             heightmaps: Default::default(),
             post_processing: vec![(0, 1, 0)],

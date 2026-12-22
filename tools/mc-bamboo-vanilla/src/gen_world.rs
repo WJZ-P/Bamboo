@@ -801,8 +801,8 @@ impl Report {
             // Self-test: corrupt one block, one heightmap column, and one high block
             // (so the FINAL words recomputed from blocks change too); all three
             // comparators must then report mismatches.
-            generated.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
-            generated.blocks[200][0] = mc_bamboo_data::blocks::STONE;
+            generated.blocks[0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
+            generated.blocks[200][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE);
             if let Some(first) = generated.heightmaps.values_mut().next() {
                 first[0] = first[0].wrapping_add(1);
             }
@@ -918,7 +918,7 @@ impl Report {
         if self.break_self_test && !self.structure_mobs {
             // 自检：把九宫格第一格的第一个方块改成岩浆，确认下面会报不一致。
             // Self-test: corrupt one block so the comparison must report a mismatch.
-            result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
+            result.blocks[0][0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
         }
         if let Some(kind) = &self.break_type {
             // 改坏确认：单独跑这个类型，和「一个地物都不跑」的 CARVERS 基线比，
@@ -948,7 +948,7 @@ impl Report {
                 self.steps,
             )
             .map_err(|error| format!("bare run failed for seed {seed} ({x},{z}): {error}"))?;
-            let marker = mc_bamboo_data::blocks::LAVA;
+            let marker = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
             'outer: for (chunk, (after, before)) in
                 target.blocks.iter().zip(bare.blocks.iter()).enumerate()
             {
@@ -1078,7 +1078,7 @@ impl Report {
         let mut generated = mc_bamboo_game::worldgen::generate_chunk(&config, x, z)
             .map_err(|error| format!("{} seed {seed} ({x},{z}): {error}", dimension.name()))?;
         if self.break_self_test {
-            generated.blocks[0][0] = mc_bamboo_data::blocks::LAVA;
+            generated.blocks[0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
             if let Some(surface) = generated.heightmaps.get_mut("WORLD_SURFACE") {
                 surface[0] += 1;
             }
@@ -1191,7 +1191,7 @@ impl Report {
             )?;
         }
         if break_self_test && !self.structure_mobs {
-            result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
+            result.blocks[0][0][0] = mc_bamboo_data::state_cell(mc_bamboo_data::blocks::LAVA);
         }
         // 这一中心 FEATURES 放下的模板实体，经游戏同一份代码跑完 `finalizeSpawn(STRUCTURE)`。
         // The template entities this centre's FEATURES placed, after the game's own
@@ -2346,7 +2346,7 @@ fn compare_gen_spawn(
     (official, official_random): (&Value, i64),
     (generator, config): (&Generator, &WorldGenConfig),
     dimension: Dimension,
-    blocks: &[Vec<u32>],
+    blocks: &[Vec<u16>],
 ) -> Result<(), String> {
     use mc_bamboo_worldgen::gen_spawn;
     let rows = official.as_array().ok_or("genSpawn is not an array")?;
@@ -2619,7 +2619,7 @@ fn compare_indices(
             ));
             continue;
         };
-        let bamboo = generated.blocks[index / 256][index % 256];
+        let bamboo = u32::from(generated.blocks[index / 256][index % 256]);
         stats.blocks += 1;
         if official != bamboo {
             stats.mismatches.push(format!(
@@ -2737,7 +2737,7 @@ mod tests {
     #[test]
     fn block_comparator_detects_a_single_wrong_block() {
         let generated = GeneratedChunk {
-            blocks: vec![vec![mc_bamboo_data::blocks::STONE; 256]; 1],
+            blocks: vec![vec![mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE); 256]; 1],
             biomes: vec![],
             heightmaps: Default::default(),
             post_processing: Vec::new(),

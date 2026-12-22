@@ -570,9 +570,11 @@ impl DimensionReport {
         // merge indexes the overworld `-64..320` frame, so pad the chunk into it.
         let merged = |groups: Vec<FeatureWrites>| -> Vec<u32> {
             let below = (min_y - mc_bamboo_world::MIN_Y) as usize;
-            let mut layers = vec![vec![0_u32; 256]; mc_bamboo_world::WORLD_HEIGHT as usize];
+            let mut layers = vec![vec![0_u16; 256]; mc_bamboo_world::WORLD_HEIGHT as usize];
             for (layer, cells) in baseline.chunks(256).enumerate() {
-                layers[below + layer].copy_from_slice(cells);
+                for (cell, &state) in layers[below + layer].iter_mut().zip(cells) {
+                    *cell = mc_bamboo_data::state_cell(state);
+                }
             }
             let mut chunk = GeneratedChunk {
                 blocks: layers,
@@ -588,7 +590,7 @@ impl DimensionReport {
             chunk.blocks[below..below + kind.height as usize]
                 .iter()
                 .flatten()
-                .copied()
+                .map(|&cell| u32::from(cell))
                 .collect()
         };
         let official = merged(official_groups);
@@ -978,10 +980,7 @@ impl Report<'_> {
         // merge function. Only `blocks` is read/written, so biomes and
         // heightmaps can stay empty.
         let mut merged = GeneratedChunk {
-            blocks: baseline
-                .chunks(256)
-                .map(<[u32]>::to_vec)
-                .collect::<Vec<Vec<u32>>>(),
+            blocks: crate::dimension_gen::block_layers(&baseline),
             biomes: Vec::new(),
             heightmaps: Default::default(),
             post_processing: Vec::new(),
@@ -992,7 +991,12 @@ impl Report<'_> {
         };
         merge_feature_writes(&mut merged, groups);
         self.compare_block_entities(seed, x, z, &merged.block_entities)?;
-        let merged = merged.blocks.into_iter().flatten().collect::<Vec<u32>>();
+        let merged = merged
+            .blocks
+            .into_iter()
+            .flatten()
+            .map(u32::from)
+            .collect::<Vec<u32>>();
         self.compare_post_processing(seed, x, z, value)?;
         let note = if source_diffs.is_empty() {
             "per-source writes identical".to_owned()

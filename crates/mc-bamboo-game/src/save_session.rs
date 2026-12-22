@@ -2409,8 +2409,14 @@ mod missing_enabled_pack {
         assert_eq!(runtime.level_type, LevelType::Flat);
         assert_eq!(runtime.flat.layers, [(mc_bamboo_data::blocks::STONE, 7)]);
         let chunk = crate::worldgen::generate_biomes(runtime, 0, 0).unwrap();
-        assert_eq!(chunk.blocks[6][0], mc_bamboo_data::blocks::STONE);
-        assert_eq!(chunk.blocks[7][0], mc_bamboo_data::blocks::AIR);
+        assert_eq!(
+            chunk.blocks[6][0],
+            mc_bamboo_data::state_cell(mc_bamboo_data::blocks::STONE)
+        );
+        assert_eq!(
+            chunk.blocks[7][0],
+            mc_bamboo_data::state_cell(mc_bamboo_data::blocks::AIR)
+        );
         world.run();
         let saved = || read_saved_data_at(&dir.saved_data("minecraft:world_gen_settings")).unwrap();
         let original = saved();

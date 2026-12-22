@@ -424,11 +424,13 @@ impl RegionColumn {
     ) -> Self {
         debug_assert_ne!(dim, mc_bamboo_core::DimId::Overworld, "主世界用超平坦模板");
         let column = cache[dim.index().saturating_sub(1).min(1)].get_or_init(|| {
+            use mc_bamboo_data::state_cell;
             let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
             let height = mc_bamboo_world::LevelHeight::of(facts);
-            let mut blocks = vec![vec![mc_bamboo_data::blocks::AIR; 256]; height.height() as usize];
+            let mut blocks =
+                vec![vec![state_cell(mc_bamboo_data::blocks::AIR); 256]; height.height() as usize];
             for (layer, &state) in blocks.iter_mut().zip(layers) {
-                layer.fill(state);
+                layer.fill(state_cell(state));
             }
             let chunk = crate::worldgen::GeneratedChunk {
                 dimension: dim,
