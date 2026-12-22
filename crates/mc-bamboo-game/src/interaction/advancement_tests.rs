@@ -67,6 +67,36 @@ fn taming_a_wolf_awards_the_best_friend_advancement() {
     );
 }
 
+/// 驯服鹦鹉和驯服狼一样触发 `TAME_ANIMAL`（`Parrot.mobInteract` 里的 `tame`），十分之一成功。
+///
+/// Taming a parrot fires `TAME_ANIMAL` like a wolf does (`tame` in `Parrot.mobInteract`), one
+/// try in ten.
+#[test]
+fn taming_a_parrot_awards_the_best_friend_advancement() {
+    let (mut server, client) = settled();
+    let position = Vec3::new(11.5, -59.0, 8.5);
+    let uid = server
+        .region()
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Parrot, position));
+    move_player(&mut server, &client, 11.5, -59.0, 8.5);
+    let tamed = |server: &mut Harness| {
+        let entity = server.region().entities.get(uid).expect("the parrot");
+        entity.kind.mob().expect("a mob").tame.is_tame()
+    };
+    for _ in 0..200 {
+        hold(&server, &client, items::WHEAT_SEEDS);
+        server.tick();
+        crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
+        if tamed(&mut server) {
+            break;
+        }
+    }
+    assert!(tamed(&mut server));
+    drain(&mut server);
+    assert!(done(&server, &client, "minecraft:husbandry/tame_an_animal"));
+}
+
 /// 海龟、青蛙和嗅探兽繁殖不当场产幼崽，喂食者照样拿到「成双成对」里那一条、`breed_an_animal`
 /// 和 `Stats.ANIMALS_BRED`。
 ///

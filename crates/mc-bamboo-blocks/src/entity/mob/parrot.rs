@@ -953,6 +953,10 @@ pub(super) fn interact(
         {
             tame::tame(mob, req.player_uuid);
             mob.events.push(MobEvent::EntityEvent { event: 7 });
+            return MobInteraction {
+                tamed: true,
+                ..outcome(InteractionResult::Success, consume)
+            };
         } else {
             mob.events.push(MobEvent::EntityEvent { event: 6 });
         }
