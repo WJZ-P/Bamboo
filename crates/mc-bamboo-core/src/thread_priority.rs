@@ -1,11 +1,11 @@
-//! 每刻都要等的线程的调度优先级。
+//! 每刻都要等的线程和后台计算线程的调度优先级。
 //!
 //! 官方 `MinecraftServer.spin` 在 `Runtime.availableProcessors() > 4` 时把服务端主线程设成
 //! Java 优先级 8（Windows 上的 JVM 映射成 `THREAD_PRIORITY_ABOVE_NORMAL`；Linux 上的 JVM
 //! 缺省不理会线程优先级），区块生成用的后台线程池保持普通优先级。Bamboo 一刻的活分在
 //! 世界（主控）线程、岛的 tick 线程、Director 线程和实体工作池几条线程上，主控每刻都要等
 //! 它们，所以这几条一起提高；区块计算池、存盘 IO 和网络线程保持普通优先级，和官方的
-//! 后台线程一样。
+//! 后台线程一样（Linux 上反过来，见下）。
 //!
 //! 只改调度的先后，不改谁做什么、做多少：CPU 闲着时没有任何区别；CPU 被同机的客户端、
 //! 别的程序或者自己的区块生成占满时，这几条线程醒来能先排上，开始时刻不再被拖后几十毫秒。
@@ -16,9 +16,13 @@
 //!   生成线程占满 CPU 的情况下开刻晚到的 p95 是 2–5 ms；和生成线程隔开两档后是 1 ms 以内，生成吞吐
 //!   不变（`docs/unified-scheduling-design.md` 第 5 节的同轮交替对比）。把生成线程降一档也能隔开
 //!   两档，但同机别的普通优先级程序占满 CPU 时生成会被饿住，所以选提这一边。
-//! - 其它平台（Linux 等）：不改，和官方 JVM 的缺省一样（普通用户也没法调高）。
+//! - Linux：普通用户没法调高，反过来把区块计算池的线程调低（[`lower_background_thread`]，nice 加
+//!   5）。内核按权重分 CPU：同时想跑时一条生成线程拿到的大约是
+//!   别的线程的三分之一，不会饿死，所以等它手里锁的线程也只是多等一会儿。2 到 4 核的机器上生成
+//!   线程占满 CPU 时，每刻要等的线程和网络线程先排上。没有在 Linux 上实测过。
+//! - 其它平台：不改。
 //!
-//! Scheduling priority for the threads every tick waits on.
+//! Scheduling priority for the threads every tick waits on and for background compute threads.
 //!
 //! The official `MinecraftServer.spin` sets the server thread to Java priority 8 when
 //! `Runtime.availableProcessors() > 4` (the JVM maps that to `THREAD_PRIORITY_ABOVE_NORMAL`
@@ -27,7 +31,7 @@
 //! (master) thread, the island tick threads, the Director thread and the entity worker pool,
 //! and the master waits for all of them every tick, so they are raised together; the chunk
 //! compute pool, storage IO and network threads stay at normal priority like the official
-//! background threads.
+//! background threads (the other way round on Linux, see below).
 //!
 //! Only the scheduling order changes, not who does what or how much: with idle CPUs nothing
 //! differs; with the CPUs saturated by a client on the same machine, other programs or our
@@ -43,8 +47,13 @@
 //!   `docs/unified-scheduling-design.md` section 5). Lowering the generation threads one step
 //!   gives the same gap, but then other normal-priority programs on the machine starve
 //!   generation when they saturate the CPUs, so this side is raised instead.
-//! - Other platforms (Linux and the rest): unchanged, like the official JVM's default (an
-//!   unprivileged user could not raise it anyway).
+//! - Linux: an unprivileged user cannot raise a thread, so the chunk compute pool's threads are
+//!   lowered instead ([`lower_background_thread`], nice plus 5). The kernel shares the CPU
+//!   by weight: a generation thread gets about a third of what another thread does while both
+//!   want to run. It is never starved, so a thread waiting for a lock it holds only waits a
+//!   little longer. On 2 to 4 cores saturated by generation, the threads every
+//!   tick waits on and the network threads get scheduled first. Not measured on Linux.
+//! - Other platforms: unchanged.
 
 use std::sync::OnceLock;
 
@@ -98,6 +107,30 @@ fn raise_current() -> bool {
     false
 }
 
+/// 后台计算线程在 Linux 上比进程的 nice 高多少。
+/// How far above the process's nice value background compute threads sit on Linux.
+#[cfg(target_os = "linux")]
+const BACKGROUND_NICE: libc::c_int = 5;
+
+/// 把当前线程标成后台计算线程，CPU 不够时让别的线程先跑。在这条线程自己开头调一次；系统
+/// 拒绝就照常跑。只在 Linux 上有动作：别的平台靠提高每刻要等的线程拉开差距，见模块注释。
+///
+/// Mark the current thread as background compute, letting others run first when the CPU is
+/// short. Call once at the start of the thread itself; if the system refuses, it runs as usual.
+/// Acts on Linux only: elsewhere the gap comes from raising the threads every tick waits on,
+/// see the module docs.
+pub fn lower_background_thread() {
+    // Linux 的 nice 是每条线程各自的，不影响进程里别的线程；别的 Unix 上是整个进程的，不能调。
+    // On Linux the nice value belongs to the calling thread alone; on other Unixes it is the
+    // whole process's and must not be touched.
+    // SAFETY: 只改调用线程自己的 nice，不碰任何内存。
+    // SAFETY: changes only the calling thread's own nice value; touches no memory.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(BACKGROUND_NICE);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +145,23 @@ mod tests {
             .expect("thread runs");
         let supported = cfg!(any(target_vendor = "apple", windows));
         assert_eq!(raised, supported && wanted());
+    }
+
+    /// 调低只落在那一条线程上，起它的线程和进程不受影响。
+    /// Lowering touches that one thread only, not its spawner or the process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lowering_a_thread_leaves_the_others_alone() {
+        // SAFETY: 只读调用线程的 nice。 / SAFETY: only reads the calling thread's nice value.
+        let nice = || unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let before = nice();
+        let lowered = std::thread::spawn(move || {
+            lower_background_thread();
+            nice()
+        })
+        .join()
+        .expect("thread runs");
+        assert_eq!(lowered, (before + BACKGROUND_NICE).min(19));
+        assert_eq!(nice(), before);
     }
 }

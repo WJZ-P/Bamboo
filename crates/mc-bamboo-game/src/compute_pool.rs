@@ -476,6 +476,10 @@ impl<J: PoolJob> Drop for ComputePool<J> {
 
 /// 工作线程的主循环：取一个任务，跑完把回执寄给它的提交方；收到停止信号就退出。
 fn worker<J: PoolJob>(shared: &Arc<Shared<J>>, world: &mc_bamboo_data::world_data::Shared) {
+    // 没有哪一刻等着这里的结果（只有关服等它排空），CPU 不够时让每刻要等的线程和网络线程先跑。
+    // No tick waits for results from here (only shutdown drains it), so when the CPU is short
+    // the threads ticks wait on and the network threads go first.
+    mc_bamboo_core::thread_priority::lower_background_thread();
     loop {
         let (id, job, cancelled, client) = {
             let mut queue = shared.lock();

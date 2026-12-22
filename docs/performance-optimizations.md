@@ -9256,7 +9256,8 @@ PROBE_ISLANDS=default PROBE_ISLAND_THREADS=default 36210    PROBE RESULT 973/973
    144 / 213 ms 在官方服上不会报。改不改门槛是行为选择（报得早有助于发现问题，但和官方日志不一致），留待
    决定。
 2. **Linux 上第 1 项不起作用。** 和官方 JVM 一样不改优先级（普通用户也调不高 nice）；Linux 上抢 CPU 时只有
-   第 2、3 项，效果接近第 3 组（整刻 p99 中位 29.38 → 16.19 ms）。
+   第 2、3 项，效果接近第 3 组（整刻 p99 中位 29.38 → 16.19 ms）。2026-12-23 起 Linux 上反过来把计算池的
+   线程 nice 加 5（`unified-scheduling-design.md` 第 7 节第 4 条），没有在 Linux 上量过。
 3. **macOS 上第 1 项要进程本身不被压 QoS 上限才生效。** 本机由后台进程拉起的服务端被压在 default（见
    `profiling.md` 第 36.1 节）；玩家从终端、启动器或 App 起服是不是也被压，没有在玩家的机器上看过。
    看法：起服后 `ps -M <pid>`，岛线程、主控、Director、实体池那几条应是 46（被压时是 31）。
