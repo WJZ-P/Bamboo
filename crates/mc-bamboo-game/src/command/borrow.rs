@@ -488,7 +488,7 @@ impl Planner<'_> {
     }
 
     fn teleport(&mut self, parsed: &ParsedCommand, source: source::Source) {
-        let may_move_entity = has_entity_target(parsed)
+        let may_move_entity = has_entity_target(parsed, source)
             || (parsed.get("targets").is_none()
                 && matches!(source.entity, Some(select::Target::World(_))));
         for (name, value) in &parsed.arguments {
@@ -1056,15 +1056,23 @@ fn known_step(kind: &str) -> bool {
     )
 }
 
-/// `/tp` 里有没有可能选中非玩家实体的目标（决定要不要借实体岛和目的地盒）。
-fn has_entity_target(parsed: &ParsedCommand) -> bool {
+/// `/tp` 里有没有可能选中非玩家实体的目标（决定要不要借实体岛和目的地盒）。来源是玩家时
+/// `@s` 就是他，和写出名字一样。
+///
+/// Whether `/tp` may select a non-player entity (decides whether to borrow entity islands and
+/// the destination box). With a player as the source `@s` is that player, as if named.
+fn has_entity_target(parsed: &ParsedCommand, source: source::Source) -> bool {
+    let sender_is_player = matches!(source.entity, Some(select::Target::Player(_)));
     ["targets", "destination", "facingEntity"]
         .iter()
         .any(|name| {
             parsed
                 .get(name)
                 .and_then(Value::as_entity)
-                .is_some_and(select::may_include_non_players)
+                .is_some_and(|selector| {
+                    select::may_include_non_players(selector)
+                        && !(selector.current_entity && sender_is_player)
+                })
         })
 }
 

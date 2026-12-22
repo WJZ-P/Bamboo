@@ -881,23 +881,41 @@ fn giving_borrows_the_target_players_island() {
     });
 }
 
-/// `tp <玩家> <坐标>` 一个岛都不拼（用户问的头号场景），但仍和全拼逐字节相同。
+/// `tp <玩家> <坐标>` 一个岛都不拼（用户问的头号场景），但仍和全拼逐字节相同。玩家发的
+/// `tp @s <坐标>` 也一样：`@s` 就是他，别的岛上有没有生物不相干。
+///
+/// `tp <player> <coordinates>` joins no island and still matches a full join byte for byte.
+/// So does a player's `tp @s <coordinates>`: `@s` is that player, whatever entities the other
+/// islands hold.
 #[test]
 fn teleporting_a_player_to_coordinates_joins_no_island() {
     with_stack(|| {
         let mut on_demand = Side::new(51, false);
+        furnish_entities(&mut on_demand, false);
+        assert!(
+            on_demand
+                .scene
+                .server
+                .world
+                .islands
+                .iter()
+                .all(|island| island.region.entities.iter_public().next().is_some()),
+            "每个岛上都有实体"
+        );
         let target = first_of(&on_demand.scene, 1);
         let name = name_of(&mut on_demand.scene, &target);
         let pos = spot(&on_demand.scene.centers, 2, 8, 1, 8);
-        on_demand.scene.server.world.islands.unified = 0;
-        on_demand.scene.server.request(
-            &first_of(&on_demand.scene, 0),
-            PlayRequest::unsigned_command(format!("tp {name} {pos}")),
-        );
-        on_demand.scene.server.tick();
-        assert_eq!(
-            on_demand.scene.server.world.islands.unified, 0,
-            "传送玩家到坐标不该拼任何岛"
-        );
+        for line in ["tp @s ~ ~ ~".to_owned(), format!("tp {name} {pos}")] {
+            on_demand.scene.server.world.islands.unified = 0;
+            on_demand.scene.server.request(
+                &first_of(&on_demand.scene, 0),
+                PlayRequest::unsigned_command(line.clone()),
+            );
+            on_demand.scene.server.tick();
+            assert_eq!(
+                on_demand.scene.server.world.islands.unified, 0,
+                "`{line}` 不该拼任何岛"
+            );
+        }
     });
 }
