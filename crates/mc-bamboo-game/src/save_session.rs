@@ -213,13 +213,45 @@ fn read_maps(dir: &WorldDir) -> crate::map::MapStore {
     store
 }
 
+/// 旧存档怎么搬过来。必须带 `--forceUpgrade`：官方只打开一次的话，没加载过的区块还是旧格式，
+/// 到了 Bamboo 这里读不出来，会按种子重新生成。
+///
+/// How to bring an older world over. `--forceUpgrade` is required: merely opening the world
+/// once in vanilla leaves unvisited chunks in the old format, which Bamboo cannot read and
+/// would regenerate from the seed.
+const UPGRADE_STEPS: &str = "Bamboo 只能打开 26.3 的存档，服务器没有启动，存档没有改动。请先备份整个世界文件夹，\
+     再把副本放进官方 26.3 服务端的目录，用 java -jar server.jar --forceUpgrade nogui 启动一次，\
+     等所有区块升级完、开服完成后输入 stop，最后把升级好的世界搬过来。\
+     别省掉 --forceUpgrade，否则没去过的区块还是旧格式";
+
 fn legacy_layout_error(dir: &WorldDir) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!(
-            "检测到旧版世界布局（根目录含 region、DIM-1 或 DIM1）：{}。已停止启动，请先备份，并在副本上转换至 26.3 布局。",
+            "这是旧版 Minecraft 的存档（世界文件夹里直接有 region、DIM-1 或 DIM1）：{}。{UPGRADE_STEPS}",
             dir.root().display()
         ),
+    )
+}
+
+/// 存档是别的版本存的。旧的给出升级步骤；新的退不回来。
+///
+/// The world was saved by another version: an older one gets the upgrade steps, a newer one
+/// cannot be taken back.
+fn other_version_error(dir: &WorldDir, saved: i32, expected: i32) -> io::Error {
+    let root = dir.root().display();
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        if saved < expected {
+            format!(
+                "这个存档是旧版 Minecraft 存的（DataVersion {saved}，26.3 是 {expected}）：{root}。{UPGRADE_STEPS}"
+            )
+        } else {
+            format!(
+                "这个存档是比 26.3 更新的 Minecraft 存的（DataVersion {saved}，26.3 是 {expected}）：{root}。\
+                 存档不能降级，服务器没有启动，存档没有改动。请换回升级之前的备份，或者等支持那个版本的 Bamboo"
+            )
+        },
     )
 }
 
@@ -264,13 +296,10 @@ impl SaveSession {
             if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback)
                 && loaded.data.data_version != expected
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "the world was saved with DataVersion {}, but only {expected} is supported; \
-                     opening it would regenerate and overwrite its chunks",
-                        loaded.data.data_version
-                    ),
+                return Err(other_version_error(
+                    &dir,
+                    loaded.data.data_version,
+                    expected,
                 ));
             }
             let validated = validate(&dir, &loaded)?;
@@ -1017,6 +1046,17 @@ mod tests {
             let error = SaveSession::open(&tmp.0)
                 .expect_err("a world from another version must not be opened");
             assert!(error.to_string().contains(&other.to_string()), "{error}");
+            let shown = error.to_string();
+            let steps = ["备份", "副本", "--forceUpgrade", "stop"];
+            assert!(shown.contains(&tmp.0.display().to_string()), "{shown}");
+            // 旧的说清怎么升级；新的升级帮不上忙，不能给错的办法。
+            // An older world gets the upgrade steps; they would not help a newer one.
+            assert_eq!(
+                steps.iter().all(|step| shown.contains(step)),
+                other < DATA_VERSION,
+                "{shown}"
+            );
+            assert_eq!(shown.contains("不能降级"), other > DATA_VERSION, "{shown}");
             assert_eq!(std::fs::read(dir.level_dat()).unwrap(), before);
 
             // 拒绝之后锁已经放开：同版本的世界照常能开。
@@ -1701,6 +1741,16 @@ mod missing_enabled_pack {
                 assert!(super::check_world_layout(root).is_err());
                 let err = super::SaveSession::open(root).err().unwrap();
                 assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+                let shown = err.to_string();
+                for part in [
+                    &*root.display().to_string(),
+                    "备份",
+                    "副本",
+                    "--forceUpgrade",
+                    "stop",
+                ] {
+                    assert!(shown.contains(part), "{part}: {shown}");
+                }
                 assert!(!root.join("dimensions").exists());
                 assert_eq!(fs::read(root.join("level.dat")).unwrap(), b"old level");
                 assert_eq!(lock.exists(), existing);
