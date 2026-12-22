@@ -2,13 +2,15 @@
 
 包里有两个独立程序。只想在终端里开服，用 `bamboo`。想在浏览器里看日志、改设置、管理玩家，用 `bamboo-panel`；它自带网页和服务端，不用再运行 `bamboo`。同一份世界一次只开一个进程。
 
+目标是 x86_64 GNU/Linux，运行时需要 glibc 2.35 或更新版本、OpenSSL 3 和系统根证书，无需 Java、Node.js、GTK 或图形桌面。用普通用户操作。
+
 ## 解压直接运行
 
 将包解压到可写目录，保留 `bamboo.portable`。在解压目录运行 `./bin/bamboo`，或按下文设置令牌后运行 `./bin/bamboo-panel --port 8765`。两者默认使用解压目录里的配置、世界、插件、日志和备份。停服后可将整个目录复制到另一台同平台机器。显式传入 `--server-dir` 时以该参数为准。
 
-## 可选安装
+## 安装到固定位置
 
-目标是 x86_64 GNU/Linux，运行时需要 glibc 2.35 或更新版本、OpenSSL 3 和系统根证书，无需 Java、Node.js、GTK 或图形桌面。用普通用户操作。先把压缩包和同名 `.sha256` 文件放在一起：
+不想每次进解压目录，可以把两个程序装到 `~/.local/bin`，下文的命令都按这种装法写。先把压缩包和同名 `.sha256` 文件放在一起：
 
 ```bash
 sha256sum -c bamboo-linux-x86_64.tar.gz.sha256 &&
@@ -16,7 +18,7 @@ tar -xzf bamboo-linux-x86_64.tar.gz &&
 bash bamboo-linux-x86_64/install.sh
 ```
 
-默认安装到 `~/.local/bin`。可传 `--prefix /absolute/path` 安装到指定目录的 `bin/` 下。也可以不安装，直接用解压目录中 `bin/` 下的程序。安装不会自动启动服务、修改 PATH、写入世界或设置登录令牌。
+传 `--prefix /absolute/path` 可以改装到指定目录的 `bin/` 下。安装不会自动启动服务、修改 PATH、写入世界或设置登录令牌。
 
 ## 用浏览器开服
 
@@ -50,11 +52,34 @@ mkdir -p "$HOME/bamboo-server"
 
 在控制台输入 `stop` 存盘并退出。Linux 版也会处理 Ctrl+C 和 SIGTERM，让服务管理器停服时能保存世界。CLI 和 Web 面板默认使用服务器目录下的 `plugins/`；面板也会读取该目录里已有的 `desktop-plugins.json` 自定义路径。
 
-## 解压直接运行
+## 用容器运行
 
-将包解压到可写目录，保留 `bamboo.portable`。在解压目录运行 `./bin/bamboo`，或按下文设置令牌后运行 `./bin/bamboo-panel --port 8765`。两者默认使用解压目录里的配置、世界、插件、日志和备份。停服后可将整个目录复制到另一台同平台机器。显式传入 `--server-dir` 时以该参数为准。
+包里没有现成的镜像。把下面的内容存成解压目录里的 `Dockerfile`，就能自己做一个只含命令行服务端的：
 
-## 可选安装可选插件
+```dockerfile
+FROM debian:12-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY bin/bamboo /usr/local/bin/bamboo
+ENTRYPOINT ["bamboo", "--server-dir", "/data"]
+```
+
+在解压目录里构建并开服。世界、配置和插件都在宿主机的 `~/bamboo-server`，删掉容器也还在：
+
+```bash
+docker build -t bamboo .
+mkdir -p "$HOME/bamboo-server"
+docker run -dit --init --name bamboo --restart unless-stopped --stop-timeout 600 \
+  --user "$(id -u):$(id -g)" -p 25565:25565 -v "$HOME/bamboo-server:/data" bamboo
+```
+
+- **停服用 `docker stop bamboo`**，它会让服务端先存盘再退出。`--stop-timeout 600` 是最多等多少秒，Docker 缺省只等 10 秒，到点就强杀，世界大时没存完的会丢。用 Compose 时对应 `stop_grace_period: 10m`。不要用 `docker kill` 或 `docker rm -f`。
+- `docker logs -f bamboo` 看日志。`docker attach bamboo` 进控制台输入命令，按 Ctrl+P 再按 Ctrl+Q 离开；按 Ctrl+C 会停服。在控制台输入 `stop` 也会存盘退出，但 `--restart unless-stopped` 会接着把它开回来。
+- 再次开服用 `docker start bamboo`。改了 `server.properties` 里的 `server-port`，`-p` 也要跟着改。
+- 网页面板只监听 `127.0.0.1`，用 `-p` 映射不出来。要用面板，请直接在宿主机上运行 `bamboo-panel`。
+
+## 可选插件
 
 发行包的 `optional-plugins/` 中有四个独立 ZIP，安装脚本不会自动启用。停服后，把需要的 ZIP 原样放入插件目录，不要改名或者解压。例如只装领地插件：
 
