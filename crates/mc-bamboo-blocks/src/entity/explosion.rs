@@ -14,8 +14,6 @@
 //! Which blocks break, and in which order, matches vanilla because that order decides
 //! how `level.random` is consumed and therefore which fuse a chained TNT gets.
 
-use std::collections::HashSet;
-
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{BlockAncestor, blocks};
 use mc_bamboo_protocol::item::ItemStack;
@@ -36,12 +34,8 @@ use crate::{
     world::World,
 };
 
-/// `ServerExplosion.calculateExplodedPositions` 的网格边长，只有最外面一层格子发出射线。
-const RAY_GRID: i32 = 16;
-/// 射线每走一格消耗的爆炸强度，官方写的是 `0.22500001F`。
-const POWER_PER_STEP: f32 = 0.225_000_01;
-/// 射线每一步走多远，官方的 `0.3F`。
-const STEP: f32 = 0.3;
+mod rays;
+
 /// 方块抗性之外再加的抗性，官方的 `0.3F`。
 const RESISTANCE_BONUS: f32 = 0.3;
 /// 每点抗性消耗多少爆炸强度，官方的 `0.3F`。
@@ -402,7 +396,7 @@ impl World<'_> {
         // NONE 的计算器拒绝所有格，仍为 16³ 立方体外壳的每条射线取一次随机数。
         // NONE rejects every cell, but each ray on the 16³ cube's surface still draws once.
         let mut broken = if interaction == BlockInteraction::None {
-            for _ in 0..RAY_GRID.pow(3) - (RAY_GRID - 2).pow(3) {
+            for _ in 0..rays::RAYS {
                 self.random().next_float();
             }
             Vec::new()
@@ -487,50 +481,15 @@ impl World<'_> {
         radius: f32,
         immune: impl Fn(BlockState) -> bool,
     ) -> Vec<BlockPos> {
-        let mut blown = PositionSet::default();
-        for xx in 0..RAY_GRID {
-            for yy in 0..RAY_GRID {
-                for zz in 0..RAY_GRID {
-                    if xx != 0
-                        && xx != RAY_GRID - 1
-                        && yy != 0
-                        && yy != RAY_GRID - 1
-                        && zz != 0
-                        && zz != RAY_GRID - 1
-                    {
-                        continue;
-                    }
-                    let xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
-                    let yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
-                    let zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
-                    let length = (xd * xd + yd * yd + zd * zd).sqrt();
-                    let (xd, yd, zd) = (xd / length, yd / length, zd / length);
-                    let mut remaining = radius * (0.7 + self.random().next_float() * 0.6);
-                    let (mut xp, mut yp, mut zp) = (center.x, center.y, center.z);
-                    while remaining > 0.0 {
-                        let pos = BlockPos::new(mth::floor(xp), mth::floor(yp), mth::floor(zp));
-                        if !self.is_in_world_bounds(pos) {
-                            break;
-                        }
-                        let state = self.block_state(pos);
-                        // 给出免疫集合时，未命中的方块和流体没有抗性。
-                        // An explicit immunity set removes resistance from all nonmembers.
-                        if immune(state) {
-                            let resistance = 3_600_000.0_f32;
-                            remaining -= (resistance + RESISTANCE_BONUS) * RESISTANCE_COST;
-                        }
-                        if remaining > 0.0 {
-                            blown.insert(pos);
-                        }
-                        xp += xd * f64::from(STEP);
-                        yp += yd * f64::from(STEP);
-                        zp += zd * f64::from(STEP);
-                        remaining -= POWER_PER_STEP;
-                    }
-                }
+        rays::exploded_positions(self, center, radius, &|_, state| {
+            // 给出免疫集合时，未命中的方块和流体没有抗性。
+            // An explicit immunity set removes resistance from all nonmembers.
+            if immune(state) {
+                (3_600_000.0 + RESISTANCE_BONUS) * RESISTANCE_COST
+            } else {
+                0.0
             }
-        }
-        blown.into_java_order()
+        })
     }
 
     /// `BlockBehaviour.onExplosionHit` 在 `TRIGGER_BLOCK` 下的全部分支：蜂巢无条件激怒附近
@@ -1226,70 +1185,35 @@ impl World<'_> {
         resistance_cap: Option<f32>,
         ignore_portals: bool,
     ) -> Vec<BlockPos> {
-        let mut blown = PositionSet::default();
-        for xx in 0..RAY_GRID {
-            for yy in 0..RAY_GRID {
-                for zz in 0..RAY_GRID {
-                    if xx != 0
-                        && xx != RAY_GRID - 1
-                        && yy != 0
-                        && yy != RAY_GRID - 1
-                        && zz != 0
-                        && zz != RAY_GRID - 1
-                    {
-                        continue;
-                    }
-                    // 官方的坐标和长度都是 `float` 算完才变成 `double`。
-                    let xd = f64::from(xx as f32 / 15.0 * 2.0 - 1.0);
-                    let yd = f64::from(yy as f32 / 15.0 * 2.0 - 1.0);
-                    let zd = f64::from(zz as f32 / 15.0 * 2.0 - 1.0);
-                    let length = (xd * xd + yd * yd + zd * zd).sqrt();
-                    let (xd, yd, zd) = (xd / length, yd / length, zd / length);
-                    let mut remaining = radius * (0.7 + self.random().next_float() * 0.6);
-                    let (mut xp, mut yp, mut zp) = (center.x, center.y, center.z);
-                    while remaining > 0.0 {
-                        let pos = BlockPos::new(mth::floor(xp), mth::floor(yp), mth::floor(zp));
-                        let state = self.block_state(pos);
-                        let fluid = state.fluid();
-                        if !self.is_in_world_bounds(pos) {
-                            break;
-                        }
-                        let overridden = water_resistance
-                            .filter(|(anchor, _)| *anchor == pos)
-                            .map(|(_, resistance)| resistance);
-                        let ignored = ignore_portals && state.is(blocks::NETHER_PORTAL);
-                        if !ignored
-                            && (overridden.is_some() || !(state.is_air() && fluid.is_empty()))
-                        {
-                            let mut resistance = overridden.unwrap_or_else(|| {
-                                let resistance = state.block().explosion_resistance;
-                                resistance.max(fluid_resistance(fluid))
-                            });
-                            // `WitherSkull.getBlockExplosionResistance`：蓝色危险头把
-                            // `WitherBoss.canDestroy` 的方块抗性压到 0.8。
-                            //
-                            // `WitherSkull.getBlockExplosionResistance`: a dangerous
-                            // skull caps `WitherBoss.canDestroy` blocks' resistance at 0.8.
-                            if let Some(cap) = resistance_cap
-                                && super::mob::wither::can_destroy(state)
-                            {
-                                resistance = resistance.min(cap);
-                            }
-                            remaining -= (resistance + RESISTANCE_BONUS) * RESISTANCE_COST;
-                        }
-                        if !ignored && remaining > 0.0 {
-                            blown.insert(pos);
-                        }
-                        let step = f64::from(STEP);
-                        xp += xd * step;
-                        yp += yd * step;
-                        zp += zd * step;
-                        remaining -= POWER_PER_STEP;
-                    }
-                }
+        rays::exploded_positions(self, center, radius, &|pos, state| {
+            if ignore_portals && state.is(blocks::NETHER_PORTAL) {
+                return rays::SKIP;
             }
-        }
-        blown.into_java_order()
+            let overridden = water_resistance
+                .filter(|(anchor, _)| *anchor == pos)
+                .map(|(_, resistance)| resistance);
+            let fluid = state.fluid();
+            if overridden.is_none() && state.is_air() && fluid.is_empty() {
+                return 0.0;
+            }
+            let mut resistance = overridden.unwrap_or_else(|| {
+                state
+                    .block()
+                    .explosion_resistance
+                    .max(fluid_resistance(fluid))
+            });
+            // `WitherSkull.getBlockExplosionResistance`：蓝色危险头把
+            // `WitherBoss.canDestroy` 的方块抗性压到 0.8。
+            //
+            // `WitherSkull.getBlockExplosionResistance`: a dangerous
+            // skull caps `WitherBoss.canDestroy` blocks' resistance at 0.8.
+            if let Some(cap) = resistance_cap
+                && super::mob::wither::can_destroy(state)
+            {
+                resistance = resistance.min(cap);
+            }
+            (resistance + RESISTANCE_BONUS) * RESISTANCE_COST
+        })
     }
 }
 
@@ -2274,56 +2198,6 @@ fn wind_charge_can_open(state: BlockState) -> bool {
         }
     }
     false
-}
-
-/// 爆炸破坏的方块表，官方的 `HashSet<BlockPos>`。
-///
-/// 遍历顺序是官方 `HashMap` 的桶顺序：桶数从 16 开始翻倍到装得下为止，按桶下标升序，
-/// 同一个桶里按加入顺序。桶里的元素多到 8 个又会树化，那时顺序就不一样了；TNT 的半径
-/// 只有 4，一组爆炸远到不了那一步。
-#[derive(Debug, Default)]
-struct PositionSet {
-    positions: Vec<BlockPos>,
-    seen: HashSet<BlockPos>,
-}
-
-impl PositionSet {
-    /// `HashSet.add`。
-    fn insert(&mut self, pos: BlockPos) {
-        if self.seen.insert(pos) {
-            self.positions.push(pos);
-        }
-    }
-
-    /// `new ObjectArrayList(set)`：按哈希表的遍历顺序排好。
-    fn into_java_order(self) -> Vec<BlockPos> {
-        let capacity = table_capacity(self.positions.len());
-        let mut buckets = vec![Vec::new(); capacity];
-        for pos in self.positions {
-            buckets[block_pos_bucket(pos, capacity)].push(pos);
-        }
-        buckets.into_iter().flatten().collect()
-    }
-}
-
-/// `HashMap` 装下这么多个元素后的桶数。
-fn table_capacity(len: usize) -> usize {
-    let mut capacity = 16;
-    while len > capacity / 4 * 3 {
-        capacity *= 2;
-    }
-    capacity
-}
-
-/// `BlockPos` 落在哪个桶里：`Vec3i.hashCode()`，再按 `HashMap.hash` 和桶数取下标。
-fn block_pos_bucket(pos: BlockPos, capacity: usize) -> usize {
-    let hash = pos
-        .y
-        .wrapping_add(pos.z.wrapping_mul(31))
-        .wrapping_mul(31)
-        .wrapping_add(pos.x);
-    let spread = hash ^ ((hash as u32) >> 16) as i32;
-    (spread as u32 & (capacity as u32 - 1)) as usize
 }
 
 /// 测试用：基类计算器、方块类实体照常挨炸、带来源实体的一次 `hurtEntities`。
