@@ -259,6 +259,8 @@ export const verifyBackup = (name: string) => invoke<BackupCheck>("verify_backup
 export const devRestart = () => invoke<void>("dev_restart");
 /** 用系统的文件管理器打开 `plugins/`，不存在就先建。 */
 export const openPluginsDir = () => invoke<void>("open_plugins_dir");
+/** 用系统的文件管理器打开服务器目录。只有桌面端有，面板的服务器不在浏览器这台电脑上。 */
+export const openServerDir = () => invoke<void>("open_server_dir");
 export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
 /** 只读地看一眼配置文件现在的内容，不写回、不打启动日志。 */

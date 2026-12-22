@@ -132,6 +132,12 @@ pub async fn open_plugins_dir(
     plugins::open_directory(&controller.plugins_directory(&app).await?)
 }
 
+/// 用系统的文件管理器打开服务器目录：配置、世界、日志和备份都在里面。
+#[tauri::command]
+pub async fn open_server_dir(app: AppHandle) -> Result<(), String> {
+    plugins::open_directory(&settings::server_directory(&app)?)
+}
+
 #[tauri::command]
 pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
     settings::load(&app)

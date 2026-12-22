@@ -81,6 +81,7 @@ fn main() {
             commands::list_plugins,
             commands::dev_restart,
             commands::open_plugins_dir,
+            commands::open_server_dir,
             commands::change_plugins_dir,
             commands::load_settings,
             commands::current_settings,

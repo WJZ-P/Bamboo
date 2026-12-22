@@ -496,6 +496,9 @@ function command(name: string, payload: unknown): unknown {
     case "open_plugins_dir":
       console.info(`[假后端] 打开 ${pluginsDir}`);
       return null;
+    case "open_server_dir":
+      console.info(`[假后端] 打开 ${settings.serverDirectory}`);
+      return null;
     default:
       // 窗口最小化、关闭这类命令在浏览器里没有意义，记一笔就算了。
       console.info(`[假后端] 忽略命令 ${name}`, payload);

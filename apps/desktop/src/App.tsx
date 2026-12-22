@@ -5,6 +5,8 @@ import { Hotbar } from "./components/layout/Hotbar";
 import { LinkBanner } from "./components/layout/LinkBanner";
 import { TitleBar } from "./components/layout/TitleBar";
 import { Button, Panel, StateMessage, Toasts } from "./components/ui";
+import { isPanel } from "./api/panel";
+import { openServerDirectory } from "./lib/openDirectory";
 import { ConsolePage } from "./pages/ConsolePage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlayersPage } from "./pages/PlayersPage";
@@ -187,6 +189,7 @@ function Workspace() {
                 {loadError ? (
                   <StateMessage icon="warning" title="读取服务器信息失败" hint={loadError}>
                     <Button type="button" onClick={retry}>重新读取</Button>
+                    {!isPanel && <Button type="button" onClick={() => void openServerDirectory()}>打开服务器目录</Button>}
                   </StateMessage>
                 ) : (
                   <StateMessage icon="clock" title="正在读取服务器信息" hint="读取完成后将自动显示。" />

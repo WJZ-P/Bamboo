@@ -195,7 +195,7 @@ impl From<PluginInfo> for PluginView {
 /// Open a directory in the system file manager, creating it first.
 #[cfg(feature = "desktop")]
 pub fn open_directory(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|error| format!("创建插件目录失败：{error}"))?;
+    std::fs::create_dir_all(path).map_err(|error| format!("创建目录失败：{error}"))?;
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -206,7 +206,7 @@ pub fn open_directory(path: &Path) -> Result<(), String> {
     let mut child = std::process::Command::new(program)
         .arg(path)
         .spawn()
-        .map_err(|error| format!("打不开插件目录：{error}"))?;
+        .map_err(|error| format!("打不开目录：{error}"))?;
     // 文件管理器自己会退出，收一下它的退出状态，不留僵尸进程。
     // The file manager exits on its own; reap it so no zombie is left.
     std::thread::spawn(move || {

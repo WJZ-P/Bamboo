@@ -20,7 +20,9 @@ import {
   StateMessage,
 } from "../components/ui";
 import { useRestart } from "../components/server/PowerControls";
+import { isPanel } from "../api/panel";
 import { copyText } from "../lib/format";
+import { openServerDirectory } from "../lib/openDirectory";
 import {
   describeDefault,
   FIELDS,
@@ -179,15 +181,29 @@ const DirtyDot = styled.span`
   box-shadow: 2px 2px 0 0 rgba(0, 0, 0, 0.6);
 `;
 
-const Directory = styled.button`
+const DirectoryRow = styled.footer`
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--gap);
+  gap: 4px;
   margin-top: auto;
-  padding: 8px 4px 0;
-  border: none;
+  padding-top: 8px;
   border-top: 2px solid ${({ theme }) => theme.color.rule};
+  @media (max-width: 720px) {
+    grid-area: 2 / 1;
+    min-width: 0;
+    padding-top: 4px;
+  }
+`;
+
+const Directory = styled.button`
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--gap);
+  min-width: 0;
+  padding: 0 4px;
+  border: none;
   background: none;
   text-align: left;
   ${focusRing}
@@ -209,8 +225,6 @@ const Directory = styled.button`
     color: ${({ theme }) => theme.color.gold};
   }
   @media (max-width: 720px) {
-    grid-area: 2 / 1;
-    padding-top: 4px;
     span { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
     code { min-width: 0; }
   }
@@ -897,10 +911,24 @@ export function SettingsPage() {
               })}
             </div>
           ))}
-          <Directory type="button" title={`复制服务器目录 · ${draft.serverDirectory}`} onClick={() => void copyDirectory()}>
-            <Glyph name="copy" />
-            <span>复制服务器目录<code><bdi dir="ltr">{draft.serverDirectory}</bdi></code></span>
-          </Directory>
+          <DirectoryRow>
+            {isPanel ? (
+              <Directory type="button" title={`复制服务器目录 · ${draft.serverDirectory}`} onClick={() => void copyDirectory()}>
+                <Glyph name="copy" />
+                <span>复制服务器目录<code><bdi dir="ltr">{draft.serverDirectory}</bdi></code></span>
+              </Directory>
+            ) : (
+              <>
+                <Directory type="button" title={`打开服务器目录 · ${draft.serverDirectory}`} onClick={() => void openServerDirectory()}>
+                  <Item name="folder" scale={1} />
+                  <span>打开服务器目录<code><bdi dir="ltr">{draft.serverDirectory}</bdi></code></span>
+                </Directory>
+                <Button type="button" $size="small" $square aria-label="复制服务器目录" title="复制服务器目录" onClick={() => void copyDirectory()}>
+                  <Glyph name="copy" />
+                </Button>
+              </>
+            )}
+          </DirectoryRow>
         </Catalog>
 
         <Sheet>
