@@ -59,4 +59,6 @@ protocol blocks world
 
 主控等下一刻的时候，要及时回应的请求（挖、放、点容器、攻击、命令、聊天、控制台）到了就处理，并立刻把回应发给提请求的人；移动这类每刻都有的包、进服和离开仍等下一刻开头。规则见 `crates/mc-bamboo-game/src/world/between_ticks.rs` 开头。
 
+一个岛的一刻在一条线程上推进。实体计算、实体同步、定位栏和出站多播的补齐可以各算各的，人或实体多时分给这条线程的实体工作池，结果和收到的字节与单线程相同（性能优化文档「所有人挤在一处时的一刻」一节）。
+
 默认配置允许岛并行推进。`island_threads=0` 切换为齐步执行，`islands=false` 关闭同维度内的拆岛。线程归属、交付顺序和刻间差异见 [世界模型设计](world-model-design.md) 和 [多区域 tick 设计](multi-region-tick-design.md)。
