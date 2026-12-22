@@ -3683,6 +3683,23 @@ fn award_enchant_item(region: &mut Region, id: PlayerId, station: &Station) {
     }
 }
 
+/// 附魔成功后的 `ENCHANTED_ITEM.trigger(player, 附好的物品, 花掉的等级)`。只有附魔台触发，
+/// `/enchant` 和附魔书上铁砧都不触发。
+///
+/// `ENCHANTED_ITEM.trigger(player, the enchanted item, levels spent)` after a successful
+/// enchant. Only the enchanting table fires it; `/enchant` and an anvil do not.
+fn record_enchanted_item(region: &mut Region, id: PlayerId, item: i32, levels: i32) {
+    let item = mc_bamboo_data::items::ITEMS
+        .get(item as usize)
+        .map_or("minecraft:air", |item| item.name);
+    crate::advancement_triggers::record(
+        region,
+        id,
+        "minecraft:enchanted_item",
+        serde_json::json!({"item": item, "level": levels}),
+    );
+}
+
 /// 取出铁砧、制图台、附魔台、锻造台、切石机、织布机结果时的世界效果，顺序和官方 `onTake`
 /// 一致。
 fn roll_world_effects(region: &mut Region, id: PlayerId, station: &mut Station) {
@@ -4481,6 +4498,7 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
                                 .unwrap_or(0)
                         });
                     station.click_enchantment(button, seed, &list, Some(&region.chunks));
+                    record_enchanted_item(region, id, station.slots[0].item, button + 1);
                 }
                 station.broadcast();
             }

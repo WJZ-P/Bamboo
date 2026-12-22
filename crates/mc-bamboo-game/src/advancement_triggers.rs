@@ -1147,7 +1147,9 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
         }
         // 下面这一组是本期新接的入口。
         "minecraft:enchanted_item" => {
-            known_conditions(&["item", "levels"]) && matches_item_field(conditions, payload)
+            known_conditions(&["item", "levels"])
+                && matches_item_field(conditions, payload)
+                && min_max_matches(fields.get("levels"), payload.get("level"))
         }
         // `UsedTotemTrigger`：只有一个物品谓词，比用掉的那件。
         // `UsedTotemTrigger`: a single item predicate against the item used.

@@ -353,3 +353,35 @@ fn idle_ticks_leave_the_inventory_untouched() {
         assert_eq!(stage.player().inventory.slots.borrows, before);
     });
 }
+
+/// 在附魔台上附魔完成「附魔师」；`/enchant` 不触发（字节码里只有 `EnchantmentMenu` 触发
+/// `ENCHANTED_ITEM`）。
+///
+/// Enchanting at a table completes Enchanter; `/enchant` does not fire it (in the bytecode
+/// only `EnchantmentMenu` triggers `ENCHANTED_ITEM`).
+#[test]
+fn enchanting_at_a_table_completes_enchanter() {
+    both_drives(|mut stage| {
+        stage.player().inventory.slots[36] = ItemStack::new(items::IRON_SWORD, 1);
+        stage.player().inventory.slots[37] = ItemStack::new(items::LAPIS_LAZULI, 3);
+        stage.player().experience.level = 30;
+        let pos = stage.place(blocks::ENCHANTING_TABLE);
+        let id = stage.client.id;
+        assert!(menu::station::try_open(stage.server.region(), id, pos));
+        // 附魔台菜单：0 是物品、1 是青金石，快捷栏从 29 开始。
+        // The table's menu: 0 is the item, 1 the lapis, the hotbar starts at 29.
+        stage.click(29, ContainerInput::QuickMove);
+        stage.click(30, ContainerInput::QuickMove);
+        assert!(!stage.done("minecraft:story/enchant_item"));
+        let container_id = stage.server.region().menus[&id].container_id;
+        stage.server.request(
+            &stage.client,
+            PlayRequest::ContainerButtonClick {
+                container_id,
+                button_id: 0,
+            },
+        );
+        stage.server.tick();
+        assert!(stage.done("minecraft:story/enchant_item"));
+    });
+}
