@@ -528,6 +528,8 @@ export function PluginsPage() {
           clearWindow();
           setError(errorText(reason));
           setConfirming(false);
+          // 网页面板断线时会读失败，接着试，连上以后自己恢复。 / Recover once the panel is back.
+          if (running || isPanel) poll = window.setTimeout(pollAgain, PLUGIN_POLL_MS);
         }
       }
     };
