@@ -139,7 +139,7 @@ pub(crate) struct Listener {
 }
 
 impl Listener {
-    fn new(advancement: usize, criterion: usize) -> Self {
+    pub(crate) fn new(advancement: usize, criterion: usize) -> Self {
         Self {
             advancement: advancement as u32,
             criterion: criterion as u32,

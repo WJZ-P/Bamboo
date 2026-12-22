@@ -684,8 +684,10 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     // 先只判事件这一半，记下哪些还要判 `player` 谓词。
     // The event half first, noting which still need the `player` predicate.
     let tool = block_use_tool(trigger);
+    let concerned = source.conditions().concerned(trigger, payload);
     let candidates: Vec<_> = listeners
         .iter()
+        .filter(|listener| concerned.is_none_or(|concerned| concerned.contains(listener)))
         .filter_map(|listener| {
             let (criterion, definition) = listener.criterion(tree);
             let conditions = &definition.conditions;
@@ -775,6 +777,8 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     }
 }
 
+const RECIPE_UNLOCKED: &str = "minecraft:recipe_unlocked";
+
 /// 一条判据的 `player` 谓词，按 `mc-bamboo-loot` 的 `LootItemCondition` 解析好，整棵进度树
 /// 第一次用到时一起解析。`looking_at` 记下它要不要打视线。
 ///
@@ -794,13 +798,35 @@ struct PlayerCondition {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct PlayerConditions(std::collections::HashMap<usize, Vec<PlayerCondition>>);
+pub(crate) struct PlayerConditions {
+    conditions: std::collections::HashMap<usize, Vec<PlayerCondition>>,
+    /// 配方 → 条件里写着它的 `recipe_unlocked` 判据。每个配方都有这么一条判据，学会一个就
+    /// 把一千多条的条件都比一遍太慢，新玩家进服那一刻就要学。
+    ///
+    /// Recipe → the `recipe_unlocked` criteria naming it. Every recipe has such a criterion,
+    /// and comparing all of their conditions per recipe learnt is slow; a new player learns
+    /// one in the very tick of joining.
+    unlocked: std::collections::HashMap<String, Vec<crate::advancements::Listener>>,
+}
 
 impl PlayerConditions {
     pub(crate) fn compile(tree: &AdvancementTree) -> Self {
         let mut map = Self::default();
         for (index, node) in tree.nodes.iter().enumerate() {
-            for (name, value) in &node.advancement.criteria {
+            for (position, (name, value)) in node.advancement.criteria.iter().enumerate() {
+                if value.trigger == RECIPE_UNLOCKED {
+                    let names: &[Value] = match value.conditions.get("recipes") {
+                        Some(Value::Array(names)) => names,
+                        Some(name) => std::slice::from_ref(name),
+                        None => &[],
+                    };
+                    for recipe in names.iter().filter_map(Value::as_str) {
+                        map.unlocked
+                            .entry(qualified(recipe).into_owned())
+                            .or_default()
+                            .push(crate::advancements::Listener::new(index, position));
+                    }
+                }
                 let player = value.conditions.get("player");
                 let location = value
                     .conditions
@@ -812,14 +838,18 @@ impl PlayerConditions {
                 let looks = |condition: Option<&Value>| {
                     condition.is_some_and(|condition| condition.to_string().contains("looking_at"))
                 };
-                map.0.entry(index).or_default().push(PlayerCondition {
-                    criterion: name.clone(),
-                    condition: player
-                        .and_then(|player| mc_bamboo_loot::LootCondition::parse(player).ok()),
-                    location: location
-                        .and_then(|location| mc_bamboo_loot::LootCondition::parse(location).ok()),
-                    looking_at: looks(player) || looks(location),
-                });
+                map.conditions
+                    .entry(index)
+                    .or_default()
+                    .push(PlayerCondition {
+                        criterion: name.clone(),
+                        condition: player
+                            .and_then(|player| mc_bamboo_loot::LootCondition::parse(player).ok()),
+                        location: location.and_then(|location| {
+                            mc_bamboo_loot::LootCondition::parse(location).ok()
+                        }),
+                        looking_at: looks(player) || looks(location),
+                    });
             }
         }
         map
@@ -830,8 +860,28 @@ impl PlayerConditions {
         CORE.get_or_init(|| Self::compile(AdvancementTree::global()))
     }
 
+    /// 这个事件要看哪些判据：`None` 是要看全部，`Some` 之外的一定不匹配。
+    ///
+    /// The criteria this event concerns: `None` means all of them, and nothing outside `Some`
+    /// can match.
+    fn concerned(
+        &self,
+        trigger: &str,
+        payload: &Value,
+    ) -> Option<&[crate::advancements::Listener]> {
+        if trigger != RECIPE_UNLOCKED {
+            return None;
+        }
+        let recipe = payload.get("recipe")?.as_str()?;
+        Some(
+            self.unlocked
+                .get(&*qualified(recipe))
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
     fn get(&self, index: usize, criterion: &str) -> Option<&PlayerCondition> {
-        self.0
+        self.conditions
             .get(&index)?
             .iter()
             .find(|cached| cached.criterion == criterion)
@@ -2584,6 +2634,41 @@ mod tests {
         }
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:used_totem"));
         assert!(CONNECTED_TRIGGERS.contains(&"minecraft:target_hit"));
+    }
+
+    /// 学会一个配方只看写着它的判据：每个配方都和把全部判据比一遍找出来的一样。
+    ///
+    /// Learning a recipe looks only at the criteria naming it: for every recipe the same ones
+    /// a comparison with all of them finds.
+    #[test]
+    fn a_learnt_recipe_concerns_the_criteria_that_match_it() {
+        let tree = AdvancementTree::global();
+        let conditions = PlayerConditions::core();
+        let listeners = &crate::advancements::Listeners::of(tree).by_trigger[RECIPE_UNLOCKED];
+        let recipes = mc_bamboo_recipes::RecipeManager::global();
+        let mut found = 0;
+        for recipe in recipes
+            .all()
+            .iter()
+            .map(|recipe| recipe.id)
+            .chain(["example:gone"])
+        {
+            let payload = serde_json::json!({ "recipe": recipe });
+            let matching: Vec<_> = listeners
+                .iter()
+                .copied()
+                .filter(|listener| {
+                    let (_, definition) = listener.criterion(tree);
+                    matches_event(RECIPE_UNLOCKED, &payload, &definition.conditions)
+                })
+                .collect();
+            let concerned = conditions.concerned(RECIPE_UNLOCKED, &payload);
+            assert_eq!(concerned, Some(matching.as_slice()), "{recipe}");
+            found += matching.len();
+        }
+        assert_eq!(found, listeners.len());
+        let tick = serde_json::json!({});
+        assert!(conditions.concerned("minecraft:tick", &tick).is_none());
     }
 
     #[test]
