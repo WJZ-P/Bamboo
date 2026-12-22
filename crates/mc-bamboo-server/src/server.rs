@@ -816,7 +816,8 @@ impl Server {
         let keypair = config.online_mode.then(ServerKeyPair::generate);
         // 官方也是在世界线程启动之前读一次这些名单。
         let lists = ListDirectory::at(config.list_directory.clone());
-        let snapshot = lists.load();
+        let mut snapshot = lists.load();
+        snapshot.using_whitelist = config.white_list;
         let user_cache = lists.load_user_cache();
         let (messages, message_receiver) = mpsc::channel();
         let (rate_registrations, rate_samples) = (config.rate_limit > 0)
@@ -1153,6 +1154,8 @@ impl Server {
             error!(%error, "failed to start the world thread");
             world_stopped.cancel();
         }
+        let backup_stop = CancellationToken::new();
+        let backup = start_backups(&shared, backup_stop.clone());
         if let Some(services) = shared.services.clone() {
             let refreshing = Arc::clone(&shared);
             let stop = cancel.clone();
@@ -1213,6 +1216,12 @@ impl Server {
             drop(listener);
             None
         };
+        // 先让在线备份停手：它读到一半的文件马上要被最后一次存盘改掉。
+        // Stop an online backup first: the final save is about to rewrite its files.
+        backup_stop.cancel();
+        if let Some(backup) = backup {
+            let _ = tokio::task::spawn_blocking(move || backup.join()).await;
+        }
         // 世界线程已经结束时发送会失败，下面的等待也会马上结束。
         let _ = shared.inbox.send(Inbound::Shutdown);
         // 照官方 `stopServer`：正常构建一直等世界线程把存档写完，不能被一个
@@ -1240,6 +1249,34 @@ impl Server {
         tasks.wait().await;
         kept
     }
+}
+
+/// 开着自动备份、世界就在服务器目录里时，启动定时备份。
+///
+/// Start scheduled backups when enabled and the world lives in the server directory.
+fn start_backups(shared: &Arc<Shared>, stop: CancellationToken) -> Option<thread::JoinHandle<()>> {
+    let config = &shared.config;
+    let server_dir = config.properties_directory.clone()?;
+    if config.backup_interval.is_zero()
+        || config.world_dir.as_ref()? != &server_dir.join(&config.level_name)
+    {
+        return None;
+    }
+    let schedule = crate::backup::auto::Schedule {
+        server_dir,
+        world: config.level_name.clone(),
+        interval: config.backup_interval,
+        keep: config.backup_keep,
+    };
+    let players = Arc::clone(shared);
+    crate::backup::auto::start(
+        schedule,
+        shared.inbox.clone(),
+        move || players.online_count() > 0,
+        stop,
+    )
+    .inspect_err(|error| warn!(%error, "could not start automatic backups"))
+    .ok()
 }
 
 /// 命令行版第二次 Ctrl+C：注册一个新的监听者（第一次关服信号已经消费掉了）。

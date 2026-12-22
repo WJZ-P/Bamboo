@@ -832,6 +832,19 @@ pub(crate) fn pardon_ip(
 // /whitelist
 // ---------------------------------------------------------------------------
 
+/// 官方 `DedicatedServer.setUsingWhitelist` 把开关写回 `server.properties`，重启后保留。
+///
+/// Vanilla `DedicatedServer.setUsingWhitelist` writes the switch back to
+/// `server.properties`, so it survives a restart.
+fn store_whitelist_switch(global: &Global) {
+    if let Some(sender) = &global.admin_messages {
+        let _ = sender.send(crate::admin::AdminMessage::StoreProperty {
+            key: "white-list",
+            value: global.admin.using_whitelist.to_string(),
+        });
+    }
+}
+
 pub(crate) fn whitelist_enable(
     global: &mut Global,
     region: &mut CommandWorld<'_>,
@@ -844,6 +857,7 @@ pub(crate) fn whitelist_enable(
     }
     global.admin.using_whitelist = true;
     region.admin_changes.using_whitelist = true;
+    store_whitelist_switch(global);
     feedback::success(
         region,
         id,
@@ -866,6 +880,7 @@ pub(crate) fn whitelist_disable(
     }
     global.admin.using_whitelist = false;
     region.admin_changes.using_whitelist = true;
+    store_whitelist_switch(global);
     feedback::success(
         region,
         id,

@@ -3123,6 +3123,70 @@ fn save_all_is_a_force_even_during_save_off() {
     );
 }
 
+/// 在线备份：先全部落盘再回执，期间匀速写盘停住，放开后恢复；强制保存让它作废。
+///
+/// Online backup: everything is on disk before the reply, paced writes pause until the
+/// release, and a forced save voids it.
+#[test]
+fn an_online_backup_saves_first_then_pauses_writes_until_released() {
+    use crate::save_session::{BackupHold, BackupRequest, SaveCommand};
+    use mc_bamboo_storage::world_dir::WorldDir;
+
+    let tmp = D6TempDir::new("online-backup");
+    let dir = WorldDir::new(&tmp.0);
+    dir.create_layout().unwrap();
+    let mut server = Harness::new_loaded_with_save(2, &tmp.0);
+    let pos = mc_bamboo_core::ChunkPos::new(0, 0);
+    server.ensure_loaded(&[pos]);
+    server.set_block(BlockPos::new(3, -60, 3), blocks::GLOWSTONE);
+    server.world.islands.region.touch(BlockPos::new(3, -60, 3));
+
+    let start = |server: &mut Harness| {
+        let hold = Arc::new(BackupHold::default());
+        let (ready, saved) = std::sync::mpsc::channel();
+        server.world.begin_backup(BackupRequest {
+            hold: Arc::clone(&hold),
+            ready: Box::new(move |ok| ready.send(ok).unwrap()),
+        });
+        for _ in 0..500 {
+            server.tick();
+            if let Ok(ok) = saved.try_recv() {
+                assert!(ok);
+                return hold;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the backup never heard that the world was saved");
+    };
+    let writing = |server: &Harness| server.world.master.save.as_ref().unwrap().auto_save();
+
+    let hold = start(&mut server);
+    // 回执到的时候区块已经在盘上，不只是交给了 IO 线程。
+    // By the reply the chunk is on disk, not merely queued.
+    let region = dir
+        .region_dir(mc_bamboo_core::DimId::Overworld)
+        .join("r.0.0.mca");
+    assert!(std::fs::metadata(region).unwrap().len() > 8192);
+    assert!(dir.level_dat().is_file());
+    assert!(!writing(&server) && !hold.broken());
+    hold.release();
+    assert!(writing(&server), "写盘要随备份结束恢复");
+
+    let hold = start(&mut server);
+    server
+        .world
+        .master
+        .global
+        .save_requests
+        .push(SaveCommand::SaveAll {
+            flush: false,
+            source: crate::inbound::PlayerId(1),
+        });
+    server.tick();
+    assert!(hold.broken(), "强制保存要让备份作废");
+    assert!(writing(&server));
+}
+
 /// F7：官方 `PlayerList.remove` / `saveAll` 不看 `noSave`，
 /// 所以 `/save-off` 期间玩家离开照样写存档。
 /// F7: official `PlayerList.remove`/`saveAll` ignore `noSave`, so a leave

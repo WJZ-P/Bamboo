@@ -132,6 +132,18 @@ pub struct ServerConfig {
     /// On by default. It does nothing until online mode is on and the service keys have been
     /// fetched, matching `DedicatedServer.enforceSecureProfile`.
     pub enforce_secure_profile: bool,
+    /// 开服时白名单开不开（`white-list`）。
+    ///
+    /// Whether the whitelist is on at start-up (`white-list`).
+    pub white_list: bool,
+    /// 自动备份的间隔，0 = 关。
+    ///
+    /// Interval of automatic backups; zero is off.
+    pub backup_interval: Duration,
+    /// 最多留几份自动备份。
+    ///
+    /// How many automatic backups to keep.
+    pub backup_keep: usize,
     /// 玩家信息由谁提供。
     pub forwarding: ForwardingMode,
     /// Velocity 现代转发用的签名密钥，和代理的 `forwarding.secret` 文件内容相同。
@@ -364,6 +376,9 @@ impl Default for ServerConfig {
             auth_connect_timeout: CONNECT_TIMEOUT,
             auth_read_timeout: READ_TIMEOUT,
             enforce_secure_profile: true,
+            white_list: false,
+            backup_interval: Duration::ZERO,
+            backup_keep: 3,
             forwarding: ForwardingMode::Off,
             forwarding_secret: String::new(),
             list_directory: std::path::PathBuf::new(),

@@ -18,7 +18,8 @@ use mc_bamboo_game::{
 use mc_bamboo_server::{
     CLIENT_READ_TIMEOUT, ForwardingMode, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ServerConfig,
     config_files::{
-        BAMBOO_FILE, ConfigFiles, PROPERTIES_FILE, load_or_create, log_startup, read, write,
+        BAMBOO_FILE, ConfigFiles, MAX_BACKUP_INTERVAL_HOURS, MAX_BACKUP_KEEP, PROPERTIES_FILE,
+        load_or_create, log_startup, read, write,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -242,6 +243,14 @@ pub struct ServerSettings {
     /// The flat preset JSON, verbatim from `generator-settings`; only used by
     /// [`WorldType::Flat`].
     pub generator_settings: String,
+    /// 自动备份的间隔，单位小时；0 = 不自动备份。
+    ///
+    /// Hours between automatic backups; 0 is off.
+    pub backup_interval_hours: u32,
+    /// 最多留几份自动备份。
+    ///
+    /// How many automatic backups to keep.
+    pub backup_keep: u32,
     /// 控制台（终端和界面）和 `logs/latest.log` 的日志级别（error/warn/info/debug/trace），
     /// 写进 `bamboo.toml` 的 `log_level`。
     ///
@@ -301,6 +310,8 @@ impl ServerSettings {
                 .into(),
             generate_structures: official.generate_structures,
             generator_settings: official.generator_settings.clone(),
+            backup_interval_hours: u32::try_from(bamboo.backup_interval_hours).unwrap_or(u32::MAX),
+            backup_keep: u32::try_from(bamboo.backup_keep).unwrap_or(u32::MAX),
             log_level: bamboo.log_level.clone(),
         }
     }
@@ -364,6 +375,8 @@ impl ServerSettings {
         bamboo.mob_sleep_distance = self.mob_sleep_distance;
         bamboo.chunk_worker_threads = self.chunk_worker_threads as usize;
         bamboo.spawn_per_player_cap = self.spawn_per_player_cap;
+        bamboo.backup_interval_hours = self.backup_interval_hours as usize;
+        bamboo.backup_keep = self.backup_keep as usize;
         bamboo.log_level = self.log_level.clone();
         files
     }
@@ -434,6 +447,16 @@ impl ServerSettings {
         }
         if self.chunk_worker_threads as usize > MAX_CHUNK_WORKER_THREADS {
             return Err(format!("区块生成线程数不能超过 {MAX_CHUNK_WORKER_THREADS}"));
+        }
+        if self.backup_interval_hours as usize > MAX_BACKUP_INTERVAL_HOURS {
+            return Err(format!(
+                "自动备份间隔不能超过 {MAX_BACKUP_INTERVAL_HOURS} 小时"
+            ));
+        }
+        if !(1..=MAX_BACKUP_KEEP).contains(&(self.backup_keep as usize)) {
+            return Err(format!(
+                "自动备份保留份数必须在 1 到 {MAX_BACKUP_KEEP} 之间"
+            ));
         }
         // 服务端那边会把正版验证悄悄关掉，与其让用户以为两个都开着，不如在这里说清楚。
         if self.online_mode && self.forwarding != Forwarding::Off {
@@ -716,6 +739,8 @@ mod tests {
             level_type: WorldType::Amplified,
             generate_structures: false,
             generator_settings: r#"{"layers":[{"block":"minecraft:stone","height":3}]}"#.to_owned(),
+            backup_interval_hours: 6,
+            backup_keep: 9,
             log_level: "debug".to_owned(),
         };
         let directory = Path::new("/tmp/server");
@@ -737,6 +762,8 @@ mod tests {
         assert_eq!(config.mob_throttle_distance, 40);
         assert_eq!(config.mob_sleep_distance, 80);
         assert_eq!(config.chunk_worker_threads, 3);
+        assert_eq!(config.backup_interval, Duration::from_secs(6 * 3600));
+        assert_eq!(config.backup_keep, 9);
         assert!(!config.spawn_per_player_cap);
         // 界面上没有的高级项取 bamboo.toml 的缺省（性能值）。
         // Advanced keys absent from the UI take bamboo.toml's defaults.
@@ -890,7 +917,7 @@ mod tests {
         let properties = fs::read_to_string(directory.join(PROPERTIES_FILE)).unwrap();
         assert!(properties.contains("server-port=25600\n"));
         assert!(properties.contains("motd=my server\n"));
-        assert!(properties.contains("white-list=true\n"));
+        assert!(properties.contains("white-list=false\n"));
         assert!(properties.contains("level-seed=my seed\n"));
         assert!(properties.contains("level-type=minecraft\\:flat\n"));
         assert!(properties.contains("generate-structures=false\n"));
@@ -1108,7 +1135,6 @@ mod tests {
                 "text-filtering-config",
                 "text-filtering-version",
                 "use-native-transport",
-                "white-list",
             ]
         );
     }

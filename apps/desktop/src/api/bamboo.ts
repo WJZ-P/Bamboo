@@ -74,6 +74,10 @@ export interface ServerSettings {
   chunkWorkerThreads: number;
   /** 自然刷怪按玩家算上限。 */
   spawnPerPlayerCap: boolean;
+  /** 自动备份间隔（小时），0 = 不自动备份。 */
+  backupIntervalHours: number;
+  /** 最多留几份自动备份。 */
+  backupKeep: number;
   /**
    * 控制台（终端和这个界面）和 logs/latest.log 的日志级别，写进 bamboo.toml 的 log_level；
    * RUST_LOG 环境变量优先。

@@ -55,6 +55,43 @@ pub enum SaveCommand {
     SaveOff,
 }
 
+/// 在线备份和世界线程共用的开关：备份读文件期间停住运行中的写盘。
+///
+/// Shared by an online backup and the world thread: pauses run-time writes while the
+/// backup reads the files.
+#[derive(Debug, Default)]
+pub struct BackupHold {
+    released: std::sync::atomic::AtomicBool,
+    broken: std::sync::atomic::AtomicBool,
+}
+
+impl BackupHold {
+    /// 备份读完了，恢复写盘。 / The backup finished reading; writes resume.
+    pub fn release(&self) {
+        self.released
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 期间有人强制保存或关服，读到的文件前后不一，这一份不能用。
+    ///
+    /// A forced save or shutdown happened meanwhile, so the copy is not consistent.
+    pub fn broken(&self) -> bool {
+        self.broken.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn active(&self) -> bool {
+        !self.released.load(std::sync::atomic::Ordering::Acquire) && !self.broken()
+    }
+}
+
+/// 开始一次在线备份的请求。`ready` 在世界落盘之后收到成败。
+///
+/// Starts an online backup. `ready` gets the outcome once the world is on disk.
+pub struct BackupRequest {
+    pub hold: std::sync::Arc<BackupHold>,
+    pub ready: Box<dyn FnOnce(bool) + Send>,
+}
+
 /// 一次运行期间的存档状态。`None` 的 `world_dir` 表示不存档（测试、oracle）。
 #[derive(Debug)]
 pub struct SaveSession {
@@ -62,6 +99,8 @@ pub struct SaveSession {
     lock: Option<SessionLock>,
     level: LevelData,
     auto_save: bool,
+    /// 在读这个世界的在线备份。 / The online backup reading this world.
+    backup: Option<std::sync::Arc<BackupHold>>,
     /// 启动时从 `data/` 读到的游戏规则 / 世界边界 / 世界时钟，供 `World::build` 采用。
     /// Game rules, world border and world clocks loaded from `data/` at startup.
     startup: StartupData,
@@ -370,6 +409,7 @@ impl SaveSession {
                 lock: Some(lock),
                 level,
                 auto_save: true,
+                backup: None,
                 startup,
                 loaded_level,
                 stored_world_gen,
@@ -460,7 +500,21 @@ impl SaveSession {
     }
 
     pub fn auto_save(&self) -> bool {
-        self.auto_save
+        self.auto_save && !self.backup.as_ref().is_some_and(|hold| hold.active())
+    }
+
+    pub(crate) fn set_backup_hold(&mut self, hold: std::sync::Arc<BackupHold>) {
+        self.backup = Some(hold);
+    }
+
+    /// 让正在读文件的备份作废，写盘随即恢复。 / Invalidate a running backup; writes resume.
+    pub(crate) fn break_backup(&mut self) {
+        if let Some(hold) = self.backup.take()
+            && hold.active()
+        {
+            hold.broken
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub fn set_auto_save(&mut self, enabled: bool) {

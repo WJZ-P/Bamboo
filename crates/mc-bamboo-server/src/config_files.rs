@@ -40,6 +40,11 @@ pub const BAMBOO_FILE: &str = "bamboo.toml";
 /// `log_level` 认的五个级别；其它值回落到 `info`。
 ///
 /// The five levels `log_level` accepts; anything else falls back to `info`.
+/// `backup_interval_hours` 的上限（30 天）。 / Upper bound of `backup_interval_hours`.
+pub const MAX_BACKUP_INTERVAL_HOURS: usize = 720;
+/// `backup_keep` 的上限。 / Upper bound of `backup_keep`.
+pub const MAX_BACKUP_KEEP: usize = 50;
+
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 /// 官方 26.3 `DedicatedServerProperties` 构造函数里的全部键和默认值，按官方第一次
@@ -114,7 +119,9 @@ const OFFICIAL_DEFAULTS: &[(&str, &str)] = &[
     ("text-filtering-version", r#"0"#),
     ("use-native-transport", r#"true"#),
     ("view-distance", r#"10"#),
-    ("white-list", r#"true"#),
+    // 官方 26.3 是 true。新服名单是空的，照搬会让服主自己也进不来，所以这里缺省关。
+    // Vanilla 26.3 says true; a new server has an empty list, which would lock out everyone.
+    ("white-list", r#"false"#),
 ];
 
 /// `max-world-size` 的默认值和上限，官方 `DedicatedServerProperties` 里的 29999984。
@@ -141,6 +148,7 @@ const IMPLEMENTED: &[&str] = &[
     "max-players",
     "network-compression-threshold",
     "enforce-secure-profile",
+    "white-list",
     "broadcast-console-to-ops",
     "level-seed",
     "level-type",
@@ -269,6 +277,8 @@ const VISIBLE_KEYS: &[&str] = &[
     "keep_alive_seconds",
     "forwarding",
     "forwarding_secret",
+    "backup_interval_hours",
+    "backup_keep",
     "log_level",
 ];
 
@@ -363,6 +373,14 @@ pub struct BambooConfig {
     pub forwarding: ForwardingMode,
     /// Velocity 现代转发用的签名密钥。
     pub forwarding_secret: String,
+    /// 开服时每隔几小时自动备份一次世界；0 = 不自动备份。
+    ///
+    /// Hours between automatic world backups while running; 0 turns them off.
+    pub backup_interval_hours: usize,
+    /// 最多留几份自动备份，手动备份不算在内。
+    ///
+    /// How many automatic backups to keep; manual ones are never counted.
+    pub backup_keep: usize,
     /// 连接 session server 的时限（高级项）。
     pub auth_connect_timeout: Duration,
     /// 等 session server 吐下一段字节的时限（高级项）。
@@ -483,6 +501,8 @@ impl Default for BambooConfig {
             keep_alive_interval: defaults.keep_alive_interval,
             forwarding: defaults.forwarding,
             forwarding_secret: defaults.forwarding_secret,
+            backup_interval_hours: 24,
+            backup_keep: 3,
             auth_connect_timeout: defaults.auth_connect_timeout,
             auth_read_timeout: defaults.auth_read_timeout,
             // 0 = 自动，按核数算，见 `recommended_entity_threads`。
@@ -536,6 +556,8 @@ impl BambooConfig {
         config.keep_alive_interval = self.keep_alive_interval;
         config.forwarding = self.forwarding;
         config.forwarding_secret = self.forwarding_secret.clone();
+        config.backup_interval = Duration::from_secs(self.backup_interval_hours as u64 * 3600);
+        config.backup_keep = self.backup_keep;
         config.auth_connect_timeout = self.auth_connect_timeout;
         config.auth_read_timeout = self.auth_read_timeout;
         config.entity_threads = self.resolved_entity_threads();
@@ -620,6 +642,11 @@ impl BambooConfig {
             ),
             ("forwarding", toml_string(forwarding)),
             ("forwarding_secret", toml_string(&self.forwarding_secret)),
+            (
+                "backup_interval_hours",
+                self.backup_interval_hours.to_string(),
+            ),
+            ("backup_keep", self.backup_keep.to_string()),
             ("log_level", toml_string(&self.log_level)),
             ("mob_wakeups_scale", self.mob_wakeups_scale.to_string()),
             (
@@ -756,6 +783,15 @@ impl BambooConfig {
                 "# Velocity 现代转发的签名密钥，和代理 forwarding.secret 的内容相同，缺省留空。\n",
                 "forwarding_secret = {}\n",
                 "\n",
+                "# ---- 自动备份 ----\n",
+                "\n",
+                "# 开服时每隔几小时自动备份一次世界，存在 backups 文件夹，缺省 24；0 = 不自动备份。\n",
+                "# 上次备份之后没有玩家进过服就不备份；磁盘空间不够时跳过。\n",
+                "backup_interval_hours = {}\n",
+                "\n",
+                "# 最多留几份自动备份，缺省 3，多的从最旧的删起；手动备份不会被删。\n",
+                "backup_keep = {}\n",
+                "\n",
                 "# ---- 日志 ----\n",
                 "\n",
                 "# 控制台和 logs/latest.log 的日志级别：error / warn / info / debug / trace，缺省 info。\n",
@@ -773,6 +809,8 @@ impl BambooConfig {
             value["keep_alive_seconds"],
             value["forwarding"],
             value["forwarding_secret"],
+            value["backup_interval_hours"],
+            value["backup_keep"],
             value["log_level"],
         );
         let advanced = self.advanced_to_write();
@@ -842,6 +880,22 @@ impl BambooConfig {
             ) as u64),
             forwarding,
             forwarding_secret: string(table, "forwarding_secret", file, ""),
+            backup_interval_hours: integer(
+                table,
+                "backup_interval_hours",
+                file,
+                defaults.backup_interval_hours,
+                0,
+                MAX_BACKUP_INTERVAL_HOURS,
+            ),
+            backup_keep: integer(
+                table,
+                "backup_keep",
+                file,
+                defaults.backup_keep,
+                1,
+                MAX_BACKUP_KEEP,
+            ),
             auth_connect_timeout: seconds(
                 "auth_connect_timeout_seconds",
                 defaults.auth_connect_timeout,
@@ -1123,6 +1177,31 @@ fn string(table: &Table, key: &str, file: &Path, default: &str) -> String {
     }
 }
 
+/// 改 `white-list` 之前的版本（0.1.0-beta.1 及更早）把官方缺省 `white-list=true` 写进每一份
+/// `server.properties`，却从来不读它。照字面执行会把玩家全挡在门外，所以名单是空的老目录
+/// 改成关；认法是 `bamboo.toml` 在、但还没有这一版才有的备份键。新版本写回之后就有了，
+/// 只迁移一次，之后严格照文件执行。官方迁过来的目录没有 `bamboo.toml`，也照字面执行。
+///
+/// Versions up to 0.1.0-beta.1 wrote vanilla's `white-list=true` into every
+/// `server.properties` without ever reading it. Taking it literally would lock everyone
+/// out, so an old directory with an empty list turns it off once. Such a directory has a
+/// `bamboo.toml` without the backup key introduced alongside this change.
+fn migrate_unused_whitelist(directory: &Path, files: &mut ConfigFiles) {
+    if !files.official.white_list {
+        return;
+    }
+    let old = fs::read_to_string(directory.join(BAMBOO_FILE))
+        .ok()
+        .and_then(|text| text.parse::<Table>().ok())
+        .is_some_and(|table| !table.contains_key("backup_interval_hours"));
+    if old && crate::lists::whitelist_is_empty(directory) {
+        files.official.white_list = false;
+        warn!(
+            "white-list=true was written by an older Bamboo that never applied it, and whitelist.json is empty; turning it off. Use /whitelist on to enable it"
+        );
+    }
+}
+
 /// 日志级别的键只认五个级别（和缺省值本身），别的（含拼错）回落到缺省并记一条警告。
 ///
 /// A log-level key accepts only the five levels (and its own default); anything
@@ -1269,6 +1348,10 @@ pub struct OfficialConfig {
     ///
     /// `enforce-whitelist`: kick online players that are no longer whitelisted.
     pub enforce_whitelist: bool,
+    /// `white-list`：开服时白名单开不开。`/whitelist on|off` 会写回这一项。
+    ///
+    /// `white-list`: whether the whitelist is on at start-up; `/whitelist on|off` writes it back.
+    pub white_list: bool,
     /// `op-permission-level`：`/op` 给的权限等级，0 到 4。
     ///
     /// `op-permission-level`: the level granted by `/op`, 0 to 4.
@@ -1448,6 +1531,7 @@ impl Default for OfficialConfig {
             pause_when_empty_seconds: get("pause-when-empty-seconds").parse().unwrap_or(60),
             player_idle_timeout: get("player-idle-timeout").parse().unwrap_or(0),
             enforce_whitelist: parse_bool(get("enforce-whitelist")),
+            white_list: parse_bool(get("white-list")),
             op_permission_level: DEFAULT_OP_PERMISSION_LEVEL,
             max_tick_time: 60_000,
             broadcast_rcon_to_ops: true,
@@ -1531,6 +1615,7 @@ impl OfficialConfig {
                 "pause-when-empty-seconds" => self.pause_when_empty_seconds.to_string(),
                 "player-idle-timeout" => self.player_idle_timeout.to_string(),
                 "enforce-whitelist" => self.enforce_whitelist.to_string(),
+                "white-list" => self.white_list.to_string(),
                 "op-permission-level" => self.op_permission_level.to_string(),
                 "enable-status" => self.enable_status.to_string(),
                 "max-tick-time" => self.max_tick_time.to_string(),
@@ -1644,6 +1729,7 @@ impl OfficialConfig {
                     config.player_idle_timeout = parse_i32(&value, "player-idle-timeout", file, 0);
                 }
                 "enforce-whitelist" => config.enforce_whitelist = parse_bool(&value),
+                "white-list" => config.white_list = parse_bool(&value),
                 "op-permission-level" => {
                     config.op_permission_level = parse_permission_level(
                         &value,
@@ -1798,6 +1884,7 @@ impl OfficialConfig {
             &self.initial_enabled_packs,
             &self.initial_disabled_packs,
         );
+        config.white_list = self.white_list;
         config.enable_status = self.enable_status;
         config.rate_limit = self.rate_limit;
         config.rcon_password = self.rcon_password.clone();
@@ -2389,6 +2476,7 @@ pub fn load_or_create(directory: &Path, write_back: bool) -> io::Result<ConfigFi
     load_code_of_conduct(directory, &mut files.official)?;
     let bamboo_path = directory.join(BAMBOO_FILE);
     files.bamboo = read_bamboo(&bamboo_path)?;
+    migrate_unused_whitelist(directory, &mut files);
     if write_back {
         write(directory, &files)?;
     }
@@ -2400,10 +2488,12 @@ pub fn read(directory: &Path) -> io::Result<ConfigFiles> {
     let mut official = read_official(&directory.join(PROPERTIES_FILE))?;
     validate_portable_world(directory, &official.level_name)?;
     load_code_of_conduct(directory, &mut official)?;
-    Ok(ConfigFiles {
+    let mut files = ConfigFiles {
         official,
         bamboo: read_bamboo(&directory.join(BAMBOO_FILE))?,
-    })
+    };
+    migrate_unused_whitelist(directory, &mut files);
+    Ok(files)
 }
 
 /// 行为准则放在服务器目录下的这个文件夹里，一种语言一个 `<语言>.txt`。
@@ -2573,6 +2663,11 @@ pub fn log_startup(directory: &Path, files: &ConfigFiles) {
             "island_dead_seconds comes from the environment, not bamboo.toml"
         );
     }
+    if files.official.white_list && crate::lists::whitelist_is_empty(directory) {
+        warn!(
+            "the whitelist is on but whitelist.json is empty: only operators can join. Add players with /whitelist add <name> or turn it off with /whitelist off"
+        );
+    }
     let unsupported = files.unsupported_keys();
     if !unsupported.is_empty() {
         warn!(keys = %unsupported.join(", "), "these server.properties keys are not implemented by Bamboo yet and currently have no effect");
@@ -2667,7 +2762,7 @@ mod tests {
         assert_eq!(defaults.official.level_type, "minecraft:normal");
         assert_eq!(defaults.official.generator_settings, "{}");
         assert!(defaults.official.generate_structures);
-        assert_eq!(defaults.official.passthrough.len(), 6);
+        assert_eq!(defaults.official.passthrough.len(), 5);
         assert_eq!(defaults.official.difficulty, Difficulty::Easy);
         assert_eq!(defaults.official.game_mode, GameMode::Survival);
         assert!(!defaults.official.force_game_mode);
@@ -2927,7 +3022,7 @@ mod tests {
             fs::read_to_string(dir.path().join(BAMBOO_FILE)).unwrap(),
             bamboo
         );
-        assert_eq!(loaded.unsupported_keys().len(), 6);
+        assert_eq!(loaded.unsupported_keys().len(), 5);
         assert_eq!(loaded.unknown_keys(), ["my-custom-key"]);
         assert_eq!(world_dir(dir.path(), &loaded), dir.path().join("survival"));
     }
@@ -2954,7 +3049,46 @@ mod tests {
         assert!(text.contains("view-distance=10\n"));
         assert!(text.contains("max-players=20\n"));
         assert!(text.contains("server-port=25565\n"));
-        assert!(text.contains("white-list=true\n"));
+        assert!(text.contains("white-list=false\n"));
+    }
+
+    /// 旧版本写进文件却从不生效的 `white-list=true` 只在名单为空时关一次；名单有人、
+    /// 新版本写过的目录、官方迁来的目录都照字面执行。
+    ///
+    /// The never-applied `white-list=true` of older versions is turned off once, and only
+    /// with an empty list; every other directory takes the file literally.
+    #[test]
+    fn the_whitelist_switch_is_read_and_old_unused_defaults_migrate_once() {
+        let on = |dir: &Path| load_or_create(dir, true).unwrap().official.white_list;
+        let set = |dir: &Path| {
+            fs::write(dir.join(PROPERTIES_FILE), "white-list=true\n").unwrap();
+        };
+        let fresh = Temp::new();
+        assert!(!on(fresh.path()));
+
+        let old = Temp::new();
+        set(old.path());
+        fs::write(old.path().join(BAMBOO_FILE), "entity_threads = 0\n").unwrap();
+        assert!(!read(old.path()).unwrap().official.white_list);
+        assert!(!on(old.path()));
+        // 迁移过一次之后，OP 自己开的空白名单（维护模式）重启仍然有效。
+        // After migrating, an operator's own empty whitelist survives a restart.
+        store_property(old.path(), "white-list", "true").unwrap();
+        assert!(on(old.path()));
+
+        let listed = Temp::new();
+        set(listed.path());
+        fs::write(listed.path().join(BAMBOO_FILE), "entity_threads = 0\n").unwrap();
+        fs::write(
+            listed.path().join("whitelist.json"),
+            r#"[{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Notch"}]"#,
+        )
+        .unwrap();
+        assert!(on(listed.path()));
+
+        let vanilla = Temp::new();
+        set(vanilla.path());
+        assert!(on(vanilla.path()));
     }
 
     #[test]

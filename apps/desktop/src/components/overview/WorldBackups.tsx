@@ -209,7 +209,7 @@ export function WorldBackups() {
               只备份已保存的配置中指定的世界{settings && <>「<code>{settings.levelName}</code>」</>}。
               文件保存在服务器目录的 <code>backups/</code> 下，插件数据和服务器设置请另行备份。
             </p>
-            {!stopped && <p>运行中可查看和校验已有备份。请先停止服务器，再创建备份。</p>}
+            {!stopped && <p>运行中会按设置自动备份，也可查看和校验已有备份。手动创建请先停止服务器。</p>}
             {stopped && <p>世界越大，备份需要的时间越长，请耐心等待。</p>}
             <Controls>
               <Button type="button" disabled={creating || (!files && !error)} onClick={refresh}>刷新列表</Button>

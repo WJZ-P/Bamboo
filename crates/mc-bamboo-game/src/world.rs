@@ -788,6 +788,10 @@ pub(crate) struct SaveAllWait {
     barriers: Vec<(DimId, u64)>,
     /// 已经回执的栅栏是不是都成功了。
     ok: bool,
+    /// 在线备份等的回执；有它时不发聊天消息。
+    ///
+    /// The reply an online backup waits for; replaces the chat messages.
+    backup: Option<Box<dyn FnOnce(bool) + Send>>,
 }
 
 /// 对拍脚手架用：一个区块的 `PostProcessing`（每段 packed short），交付盒子里的和
@@ -2267,6 +2271,11 @@ impl World {
                     self.master.global.properties.pause_when_empty_seconds
                 );
                 self.run_or_hold(Box::new(|world| {
+                    // 正在备份就让它作废，这次要把脏区块全存下来。
+                    // Void a running backup: every dirty chunk is saved here.
+                    if let Some(save) = &mut world.master.save {
+                        save.break_backup();
+                    }
                     if world.master.save.as_ref().is_some_and(|s| s.auto_save()) {
                         world.snapshot_dirty_dimensions();
                     }
@@ -2870,6 +2879,7 @@ impl World {
                     source,
                     barriers: vec![(dim, seq)],
                     ok: true,
+                    backup: None,
                 });
             }
             flushed.extend(
@@ -4647,6 +4657,36 @@ impl World {
     /// players, then hand level.dat/data bytes to the IO thread. The world
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
+        // 正在做在线备份：这次保存会改到备份正在读的文件，那一份作废。
+        // An online backup is reading these files: this save invalidates it.
+        if let Some(save) = &mut self.master.save {
+            save.break_backup();
+        }
+        self.save_all_then(flush, source, None);
+    }
+
+    /// 在线备份的开头：全部存一遍，落盘后回执，之后运行中的写盘停到 `hold` 放开。
+    /// 游戏照常推进，改动留在内存里。
+    ///
+    /// Start of an online backup: save everything, reply once it is on disk, and pause
+    /// run-time chunk writes until `hold` is released. The game keeps ticking and its
+    /// changes stay in memory.
+    pub(crate) fn begin_backup(&mut self, request: crate::save_session::BackupRequest) {
+        let Some(save) = &mut self.master.save else {
+            (request.ready)(false);
+            return;
+        };
+        save.break_backup();
+        save.set_backup_hold(request.hold);
+        self.save_all_then(true, crate::command::console::SOURCE, Some(request.ready));
+    }
+
+    fn save_all_then(
+        &mut self,
+        flush: bool,
+        source: PlayerId,
+        backup: Option<Box<dyn FnOnce(bool) + Send>>,
+    ) {
         if let Some(service) = &self.master.global.management {
             service.notify("server/saving", None);
         }
@@ -4683,7 +4723,10 @@ impl World {
         };
         self.master.host.check_disk_space();
         if !encoded {
-            self.send_save_failure(source);
+            match backup {
+                Some(ready) => ready(false),
+                None => self.send_save_failure(source),
+            }
             return;
         }
         // 这次请求的全部快照都交给 IO 线程之后才排一道自己的栅栏。
@@ -4708,12 +4751,16 @@ impl World {
         }
         if barriers.is_empty() {
             // 这一局没接磁盘：没有 IO 要等，直接发。
-            self.send_save_success(source);
+            match backup {
+                Some(ready) => ready(false),
+                None => self.send_save_success(source),
+            }
         } else {
             self.master.pending_save_success.push(SaveAllWait {
                 source,
                 barriers,
                 ok: true,
+                backup,
             });
         }
     }
@@ -4768,6 +4815,8 @@ impl World {
             });
             if !wait.barriers.is_empty() {
                 remaining.push(wait);
+            } else if let Some(ready) = wait.backup.take() {
+                ready(wait.ok);
             } else if wait.ok {
                 self.send_save_success(wait.source);
             } else {
@@ -5837,6 +5886,7 @@ impl World {
         // Like official `stopServer`, reset `noSave` before the final full
         // save so `/save-off` cannot suppress it (F7).
         if let Some(save) = &mut self.master.save {
+            save.break_backup();
             save.set_auto_save(true);
         }
         for host in self.master.host.iter_mut() {
@@ -5964,6 +6014,7 @@ impl World {
              its chunks and players keep only what was saved before"
         );
         if let Some(save) = &mut self.master.save {
+            save.break_backup();
             save.set_auto_save(true);
         }
         for host in self.master.host.iter_mut() {

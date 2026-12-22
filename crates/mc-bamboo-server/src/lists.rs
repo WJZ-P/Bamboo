@@ -178,6 +178,13 @@ impl ListDirectory {
     }
 }
 
+/// 目录里的白名单是不是一个人都没有（含没有文件）。
+///
+/// Whether the directory's whitelist has no entries (or no file).
+pub(crate) fn whitelist_is_empty(directory: &Path) -> bool {
+    parse_whitelist(&read_array(&directory.join(WHITELIST_FILE))).is_empty()
+}
+
 fn read_text(path: &Path) -> String {
     match fs::read_to_string(path) {
         Ok(text) => text,

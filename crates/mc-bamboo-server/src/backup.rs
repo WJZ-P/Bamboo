@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+pub(crate) mod auto;
 mod verify;
 pub use verify::{BackupCheck, verify};
 
@@ -166,16 +167,65 @@ fn identity(meta: &Metadata) -> (u64, u64) {
 
 type Archive = ZipWriter<BufWriter<File>>;
 
-fn append(zip: &mut Archive, path: &str, mut file: File) -> io::Result<()> {
-    let before = file.metadata()?;
-    let length = before.len();
-    let options = SimpleFileOptions::default()
+/// 在线备份时，没有直接参与存盘栅栏的小文件（离开的玩家的数据）可能正被换掉。
+/// 先整个读进内存再写进 ZIP，换掉了就重读；区域文件在栅栏期间不变，照样流式写。
+///
+/// During an online backup small files outside the save barrier (a leaving player's data)
+/// may be replaced. Read them whole before writing the entry and retry when replaced;
+/// region files hold still behind the barrier and are streamed as usual.
+fn append_live(zip: &mut Archive, path: &str, dir: &Dir, name: &str) -> io::Result<()> {
+    for _ in 0..5 {
+        let mut file = match regular(dir, name) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            // 换文件的一瞬间链接数会是 0。 / The link count is 0 for a moment while replaced.
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+        };
+        let before = file.metadata()?;
+        let mut bytes = Vec::with_capacity(before.len() as usize);
+        file.read_to_end(&mut bytes)?;
+        let after = file.metadata()?;
+        if bytes.len() as u64 != after.len() || before.modified()? != after.modified()? {
+            continue;
+        }
+        zip.start_file(path, entry_options(after.len()))?;
+        return zip.write_all(&bytes);
+    }
+    Err(invalid("备份期间世界文件一直在变化"))
+}
+
+fn entry_options(length: u64) -> SimpleFileOptions {
+    SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1))
         // Leave room below 4 GiB for possible deflate expansion.
-        .large_file(length >= 4_000_000_000);
-    zip.start_file(path, options)?;
-    let copied = io::copy(&mut Read::by_ref(&mut file).take(length), zip)?;
+        .large_file(length >= 4_000_000_000)
+}
+
+fn append(
+    zip: &mut Archive,
+    path: &str,
+    mut file: File,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    let before = file.metadata()?;
+    let length = before.len();
+    zip.start_file(path, entry_options(length))?;
+    let mut copied = 0;
+    while copied < length {
+        if cancelled() {
+            return Err(interrupted());
+        }
+        let chunk = (length - copied).min(4 << 20);
+        let read = io::copy(&mut Read::by_ref(&mut file).take(chunk), zip)?;
+        copied += read;
+        if read != chunk {
+            break;
+        }
+    }
     let after = file.metadata()?;
     if copied != length
         || after.len() != length
@@ -187,12 +237,19 @@ fn append(zip: &mut Archive, path: &str, mut file: File) -> io::Result<()> {
     Ok(())
 }
 
-struct Walk {
+fn interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "备份被存盘或关服打断")
+}
+
+struct Walk<'a> {
+    /// 服务器开着。 / The server is running.
+    live: bool,
+    cancelled: &'a dyn Fn() -> bool,
     seen: HashSet<(u64, u64)>,
     skipped: usize,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn enter(&mut self, dir: &Dir) -> io::Result<()> {
         if !self.seen.insert(identity(&dir.dir_metadata()?)) {
             return Err(invalid("世界目录与备份目录重叠，或目录存在循环"));
@@ -219,10 +276,18 @@ impl Walk {
             if depth == 0 && matches!(name.as_str(), "session.lock" | "level.dat") {
                 continue;
             }
+            if (self.cancelled)() {
+                return Err(interrupted());
+            }
             if !safe_name(&name) {
                 return Err(invalid("世界中有不适合写入 ZIP 的文件名"));
             }
-            let meta = dir.symlink_metadata(&name)?;
+            let meta = match dir.symlink_metadata(&name) {
+                Ok(meta) => meta,
+                // 写到一半的临时文件，换名后就没了。 / A temporary file already renamed.
+                Err(e) if self.live && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
             check_link(&meta)?;
             if excluded(&name)
                 || depth == 0
@@ -240,8 +305,10 @@ impl Walk {
                 let next = child(dir, &name)?;
                 zip.add_directory(format!("{path}/"), SimpleFileOptions::default())?;
                 self.visit(&next, &path, depth + 1, zip)?;
+            } else if self.live && !name.ends_with(".mca") && meta.len() < 64 << 20 {
+                append_live(zip, &path, dir, &name)?;
             } else {
-                append(zip, &path, regular(dir, &name)?)?;
+                append(zip, &path, regular(dir, &name)?, self.cancelled)?;
             }
         }
         Ok(())
@@ -351,26 +418,62 @@ pub fn create_if_current(server_dir: &Path, expected: Option<&str>) -> io::Resul
         return Err(e);
     }
     let backups = child(&server, BACKUPS)?;
+    let name = format!("bamboo-{}-{}.zip", now_ms()?, Uuid::new_v4().simple());
+    let info = archive(
+        &server,
+        &source,
+        &backups,
+        &world,
+        name,
+        level,
+        false,
+        &|| false,
+    )?;
+    // 锁一直拿到写完。 / Hold the lock until the archive is complete.
+    if lock_id != identity(&regular(&source, "session.lock")?.metadata()?) {
+        backups.remove_file(&info.name)?;
+        return Err(invalid("备份期间世界锁发生了变化"));
+    }
+    drop(lock);
+    Ok(info)
+}
+
+fn now_ms() -> io::Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?
+        .as_millis() as u64)
+}
+
+#[expect(clippy::too_many_arguments, reason = "两个调用方，拆结构体更绕")]
+fn archive(
+    server: &Dir,
+    source: &Dir,
+    backups: &Dir,
+    world: &str,
+    name: String,
+    level: File,
+    live: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<BackupInfo> {
     let mut walk = Walk {
+        live,
+        cancelled,
         seen: HashSet::new(),
         skipped: 0,
     };
-    walk.enter(&server)?;
-    walk.enter(&backups)?;
+    walk.enter(server)?;
+    walk.enter(backups)?;
     if walk.seen.contains(&identity(&source.dir_metadata()?)) {
         return Err(invalid("世界目录不能是服务器或备份目录"));
     }
-    let created_at_ms = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_millis() as u64;
-    let name = format!("bamboo-{created_at_ms}-{}.zip", Uuid::new_v4().simple());
-    let size = publish(&backups, &name, |zip| {
+    let created_at_ms = timestamp(&name).ok_or_else(|| invalid("无效的备份文件名"))?;
+    let size = publish(backups, &name, |zip| {
         zip.set_comment(format!("{COMMENT}{world}"));
-        append(zip, &format!("{world}/level.dat"), level)?;
-        walk.visit(&source, &world, 0, zip)?;
-        if lock_id != identity(&regular(&source, "session.lock")?.metadata()?) {
-            return Err(invalid("备份期间世界锁发生了变化"));
+        append(zip, &format!("{world}/level.dat"), level, cancelled)?;
+        walk.visit(source, world, 0, zip)?;
+        if cancelled() {
+            return Err(interrupted());
         }
         Ok(())
     })?;
@@ -383,15 +486,21 @@ pub fn create_if_current(server_dir: &Path, expected: Option<&str>) -> io::Resul
     }
     Ok(BackupInfo {
         name,
-        world,
+        world: world.to_owned(),
         size,
         created_at_ms,
     })
 }
 
+/// 自动备份的文件名前缀；清理旧备份只看它。
+///
+/// Name prefix of automatic backups, the only ones pruning ever touches.
+const AUTO_PREFIX: &str = "bamboo-auto-";
+
 fn timestamp(name: &str) -> Option<u64> {
     let (time, id) = name
-        .strip_prefix("bamboo-")?
+        .strip_prefix(AUTO_PREFIX)
+        .or_else(|| name.strip_prefix("bamboo-"))?
         .strip_suffix(".zip")?
         .split_once('-')?;
     if id.len() != 32

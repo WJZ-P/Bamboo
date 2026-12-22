@@ -461,6 +461,7 @@ const GROUP_ICONS: Record<GroupId, ItemName> = {
   forwarding: "relay",
   advanced: "fence",
   performance: "bolt",
+  backup: "folder",
   logging: "scroll",
 };
 

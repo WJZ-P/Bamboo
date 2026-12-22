@@ -394,7 +394,7 @@ pub struct AdminSnapshot {
 
 impl AdminSnapshot {
     /// 变成世界线程里的权威副本。`enforce-whitelist` 和空闲超时按官方默认值，
-    /// 重启后恢复；`/whitelist on|off` 的开关在名单文件之外，重启恢复 false。
+    /// 重启后恢复；`/whitelist on|off` 的开关存在 `server.properties` 的 `white-list` 里。
     pub fn into_state(self) -> AdminState {
         AdminState {
             ops: self.ops,
@@ -723,7 +723,7 @@ pub struct AdminChanges {
     pub player_bans: bool,
     pub ip_bans: bool,
     pub whitelist: bool,
-    /// `white-list` 开关变了：重启不保留，但登录用的快照要跟上。
+    /// `white-list` 开关变了：登录用的快照要跟上（写回配置走 `StoreProperty`）。
     pub using_whitelist: bool,
 }
 

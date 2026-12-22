@@ -323,9 +323,8 @@
   雪球、蛋、末影珍珠、喷溅 / 滞留药水、附魔之瓶、风弹、小火球、烟花火箭和凋灵之首打中方块也走 `onProjectileHit`，同样先看 `Projectile.mayInteract`。
   着火的实体进水炼药锅、细雪照 `entityInside` 的 `runBefore(EXTINGUISH, ...)` 灭火（水炼药锅降一级、细雪被烧掉）；弹射物做这两件事前同样先看 `mayInteract`。
   出生点保护会阻止玩家降低水位或融化细雪，仍能灭火。
-  已知限制：
-  `white-list` 键仍然不读（官方 26.3 的默认值是 `true`，接上会让现有服务器目录里所有非 OP 玩家进不来，
-  等用户决定），白名单开关还是只由 `/whitelist on|off` 在运行时改。
+  `white-list` 开服时读取，`/whitelist on|off` 写回；默认值是 `false`，和官方 26.3 的 `true` 不同，
+  因为新服的名单是空的（旧目录的迁移见 `docs/configuration.md`）。
 - 世界边界按官方 26.3 做全了：中心、大小、渐变（lerp）、伤害量、安全区、警告时间、警告距离和
   绝对最大值都可调，`/worldborder` 的全部子命令、等级 2 权限、成功和失败消息照官方
   `WorldBorderCommand`。进服序列在官方 `PlayerList.sendLevelInfo` 的位置发 `initialize_border`，
@@ -1891,7 +1890,7 @@
   命令树（节点名、参数解析器和属性、`executable`、权限）和官方数据生成器的 `commands.json` 逐节点一致，`/version` 要等级 2、`/stop` 要等级 4，其余要等级 3。
   四份名单文件在服务器目录（命令行版是当前目录或 `--server-dir` 指定的目录，便携版默认使用解压目录）：`ops.json`、`banned-players.json`、`banned-ips.json`、`whitelist.json`，档案缓存 `usercache.json` 也在这里（嵌入用法 `ServerConfig::default()` 没有服务器目录，档案缓存只留在内存里）。启动时读一次，命令改完按官方 `StoredUserList.save` 写回：pretty-printed JSON 数组、字段顺序和官方 `serialize` 一致、没有原因的封禁不写 `reason`、字符串照 Gson 的 HTML 安全转义、末尾不换行；条目先后照官方 `HashMap` 的遍历顺序（桶数组随条目增长、删了不缩，`/banlist` 和 `/whitelist list` 也按这个顺序）。`mc-bamboo-vanilla admin-lists` 用同一份加删脚本和官方 `UserBanList` / `IpBanList` / `ServerOpList` / `UserWhiteList` 逐字节对拍四份文件，再互相读对方的文件存一遍。Bamboo 先写临时文件再改名，比官方直接覆盖安全。世界线程只持有内存里的权威副本，写盘和 `/whitelist reload` 的读盘在连接层的专门线程上，世界线程不做 IO。
   `/op`、`/deop` 改完立刻给在线的当事人重发权限等级（`entity_event` 24–28）和他用得了的整棵命令树；`/op` 新加的等级按 `server.properties` 的 `op-permission-level`（默认 4，夹在 0..=4）。`/ban` 和 `/ban-ip` 当场踢人，登录时按官方 `PlayerList.canPlayerLogin` 的顺序（玩家封禁 → 白名单 → IP 封禁）拒绝并给出带原因和到期时间的翻译文本；连接层检查完、世界线程处理 `Join` 时再按权威副本复查一次。封禁项里的 `created` 和有期限的 `expires` 按各自时刻的服务器本地偏移写成 `yyyy-MM-dd HH:mm:ss Z`，到期判断使用时间戳。
-  `/whitelist` 有 `on`、`off`、`add`、`remove`、`list`、`reload`。`reload` 的读盘在连接层线程上，结果下一 tick 才被世界线程采用（官方同步读盘后立刻生效，这是世界线程不做 IO 的代价）；成功消息在发出读盘请求时立刻回给命令来源。`white-list` 运行时由 `on|off` 改、重启恢复 false（官方会写回 `server.properties`；Bamboo 会原样保留这个文件里的 `white-list`，但不读它也不存档：官方 26.3 的默认值是 `true`，接上会把现有服务器目录里的非 OP 玩家全挡在外面，等用户决定）；`enforce-whitelist` 读 `server.properties`（官方默认 false），打开后 `on` / `remove` / `reload` 会踢掉不在名单上的在线玩家。OP 不受白名单限制。
+  `/whitelist` 有 `on`、`off`、`add`、`remove`、`list`、`reload`。`reload` 的读盘在连接层线程上，结果下一 tick 才被世界线程采用（官方同步读盘后立刻生效，这是世界线程不做 IO 的代价）；成功消息在发出读盘请求时立刻回给命令来源。`on` / `off` 会把 `white-list` 写回 `server.properties`，重启后不变（默认 `false`，官方 26.3 是 `true`）；`enforce-whitelist` 读 `server.properties`（官方默认 false），打开后 `on` / `remove` / `reload` 会踢掉不在名单上的在线玩家。OP 不受白名单限制。
   `/stop` 发 `commands.stop.stopping` 之后走现有关服流程，世界线程给所有玩家发 `multiplayer.disconnect.server_shutdown` 再退出，服务端随世界线程结束。`/setidletimeout` 的单位是分钟，0 关闭，初值来自 `server.properties` 的 `player-idle-timeout`，命令改完写回这个文件（官方 `DedicatedServer.setPlayerIdleTimeout`；不读配置文件的嵌入用法不写）；空闲判断照官方 `ServerGamePacketListenerImpl.tick`，调用 `resetLastActionTime` 的处理器都接上了：聊天、命令、按键输入、玩家指令、挥手、换快捷栏、破坏、右键方块和物品、容器点击和按钮、配方书摆料、告示牌、客户端指令、位移，攻击实体（客户端加载完、不是旁观者）、右键实体（客户端加载完）和旁观者附身。
   `/transfer` 发 `ClientboundTransferPacket`（主机名、端口，默认 25565），`/version` 按官方 `VersionCommand.dumpVersion` 的行序打印；版本信息用 `mc-bamboo-data` 的常量，`series`、`build_time`、两个 `pack_version` 按 26.3 官方 `version.json` 固定，测试会读官方 jar 逐个对照。
   名字参数用官方 `GameProfileArgument`：`@` 开头按玩家选择器解析，在线玩家按名字解析；离线模式不在线的名字用官方 `UUIDUtil.createOfflinePlayerUUID`（`OfflinePlayer:<name>` 的 MD5）。正版模式按官方 `CachedUserNameToIdResolver` 维护一份名字到 UUID 的缓存。加入服务器或查到档案时记下，一个月后过期，照官方格式（紧凑 JSON，`uuid` / `name` / `expiresOn`，最近用过的 1000 条在前）存进服务器目录的 `usercache.json`，开服读回，写盘同样在连接层的名单线程上；在线玩家查不到时先查这份缓存（过期的删掉当查不到），未命中时由连接层查询档案服务，查询失败报 `argument.player.unknown`。首次查询需要发现服务地址。查询期间管理命令会等待结果，等待上限为连接和读取超时之和的两倍。`ban-ip` / `pardon-ip` 的 target 是 IP 或在线玩家名（用连接层报来的对端 IP）。

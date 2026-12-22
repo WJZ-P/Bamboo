@@ -35,7 +35,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha1.workspace = true
 sha2.workspace = true
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-native-tls.workspace = true

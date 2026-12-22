@@ -107,6 +107,7 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `allow-flight` | bool | `false` | 为 `true` 时不踢悬空超过 80 刻的生存 / 冒险玩家 |
 | `pause-when-empty-seconds` | 整数（秒） | `60` | 空服持续指定秒数 × 20 刻后存盘并暂停，有人加入或开始冲刺时恢复。非正数关闭。 |
 | `player-idle-timeout` | 整数（分钟） | `0` | 挂机多久踢出，0 不踢。`/setidletimeout` 改完**写回这个文件**（官方 `Settings.update`） |
+| `white-list` | bool | `false`（官方 `true`） | 开服时白名单开不开；`/whitelist on\|off` 会写回这一项，重启后不变。OP 不受限制。0.1.0-beta.1 及更早的版本会写出 `white-list=true` 却从不生效，所以从这些版本升级、而且 `whitelist.json` 是空的目录，第一次启动会改成 `false` 并在日志里说明；名单里有人的照文件执行 |
 | `enforce-whitelist` | bool | `false` | 白名单打开时，`/whitelist on` / `remove` / `reload` 之后踢掉不在名单上的在线玩家 |
 | `op-permission-level` | 整数 | `4` | `/op` 新建条目的权限等级，夹在 0..=4（官方 `PermissionLevel.byId` 的 CLAMP）；不是整数用 4 |
 | `chat-spam-threshold-seconds` | 整数（秒） | `10` | 聊天刷屏阈值：每条消息加 20、每刻减 1，累计到 `20 × 秒数` 就踢；不大于 0 表示不踢。OP 不踢 |
@@ -165,17 +166,14 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 ### 官方有、Bamboo 还没实现的键
 
 读进来原样保留、写回时原样写出去，不报错。启动时用一条日志列出这些键
-「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 63 个（代码里的
-`IMPLEMENTED`），还没实现的共 **6 个**。另有 2 个旧版遗留键
+「现在不起作用」。官方 26.3 默认文件一共 69 个键，Bamboo 实现了 64 个（代码里的
+`IMPLEMENTED`），还没实现的共 **5 个**。另有 2 个旧版遗留键
 （`announce-player-achievements`、`resource-pack-hash`）官方 26.3 默认文件里已经没有，
-读到时按未知键原样保留，不算进这 6 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
+读到时按未知键原样保留，不算进这 5 个。限制合成是世界游戏规则：`/gamerule limited_crafting true` 会让合成格只给出允许的配方，规则随世界存档。
 
 按原因分组：
 
 - **对应的功能 Bamboo 有，但这个键还没接**：
-  - `white-list`：白名单本身有（`/whitelist`），但官方 26.3 的默认值是 `true`。接上以后，
-    现有服务器目录（文件里已经写着 `white-list=true`）里所有不是 OP、也不在白名单上的玩家都进不来，
-    所以先不读，等用户决定。运行时仍由 `/whitelist on|off` 改，重启恢复关闭。
   - `sync-chunk-writes`：**已知差异，有意不做**。官方默认 `true` 时区域文件带 `DSYNC` 打开
     （`RegionFile` 的 `StandardOpenOption.DSYNC`），每写一个区块都等落盘。Bamboo 为了性能不这么做：
     区块在后台成组写入，每次 `/save-all [flush]` 的栅栏和正常关服会同步刷盘，平时不逐次同步。
@@ -231,6 +229,8 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 | `keep_alive_seconds` | 整数（秒） | `15` | 心跳间隔；必须小于客户端的 30 秒读取时限 |
 | `forwarding` | `off` / `legacy` / `modern` | `off` | 代理转发模式：BungeeCord 旧式或 Velocity 现代。和 `online-mode` 互斥 |
 | `forwarding_secret` | 字符串 | `""` | Velocity 现代转发的签名密钥，和代理的 `forwarding.secret` 内容相同 |
+| `backup_interval_hours` | 整数（小时） | `24` | 开服时每隔几小时自动备份一次世界，见 [running.md](running.md#自动备份)。`0` = 不自动备份。合法范围 0..=720 |
+| `backup_keep` | 整数 | `3` | 最多留几份自动备份，多的从最旧的删起；手动备份不会被删。合法范围 1..=50 |
 | `log_level` | 字符串 | `info` | 控制台（终端和桌面 APP 界面）和 `logs/latest.log` 的日志级别，认 `error` / `warn` / `info` / `debug` / `trace`；别的值回落 `info` 并记警告。见下面「日志和崩溃报告」 |
 
 ### 排查用的高级项

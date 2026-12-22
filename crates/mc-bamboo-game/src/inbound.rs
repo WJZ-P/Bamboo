@@ -181,6 +181,8 @@ pub enum Inbound {
     RconCommand(String, Box<dyn FnOnce(String) + Send>),
     /// 已认证的管理操作。 / Authenticated management call.
     Management(Box<crate::management::Request>),
+    /// 开始一次在线备份。 / Start an online backup.
+    Backup(crate::save_session::BackupRequest),
     /// 踢出所有玩家并结束世界线程。
     Shutdown,
 }

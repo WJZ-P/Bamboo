@@ -344,6 +344,7 @@ impl World {
             | Inbound::ConsoleCommand(_)
             | Inbound::Management(_)
             | Inbound::RconCommand(..)
+            | Inbound::Backup(_)
             | Inbound::Shutdown => Source::Master,
         };
         if self
@@ -506,6 +507,15 @@ impl World {
                 });
                 Ok(())
             }
+            Inbound::Backup(request) => {
+                // 和 `/save-all` 一样，全部岛停放时才能拍下同一时刻的世界。
+                // Like `/save-all`, every island must be parked for one consistent moment.
+                if !self.islands.all_parked() {
+                    return wait(Inbound::Backup(request));
+                }
+                self.begin_backup(request);
+                Ok(())
+            }
             // 连接层的控制台线程读到的命令，在世界线程里用服务器控制台来源执行。
             // 控制台没有岛，在主控上执行，别的岛上的玩家借到家岛上（计划 4.4）。
             // A console line read by the connection layer runs here with the
@@ -631,6 +641,7 @@ impl World {
                     Inbound::ConsoleCommand(_)
                     | Inbound::Management(_)
                     | Inbound::RconCommand(..)
+                    | Inbound::Backup(_)
                     | Inbound::WhitelistReload(_) => true,
                     Inbound::Request {
                         player, request, ..
@@ -1397,6 +1408,11 @@ impl World {
     /// Autosave: every online player plus `level.dat` and `data/` (enqueue
     /// only). Waits for every island.
     pub(super) fn autosave(&mut self) {
+        // 空服暂停前的那次保存不看备份开关，会改到备份正在读的文件。
+        // The save before an empty-server pause ignores the hold and would touch those files.
+        if let Some(save) = &mut self.master.save {
+            save.break_backup();
+        }
         if let Some(service) = &self.master.global.management {
             service.notify("server/saving", None);
         }

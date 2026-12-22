@@ -71,6 +71,8 @@ const DEFAULTS: ServerSettings = {
   mobSleepDistance: 64,
   chunkWorkerThreads: 0,
   spawnPerPlayerCap: true,
+  backupIntervalHours: 24,
+  backupKeep: 3,
   logLevel: "info",
 };
 

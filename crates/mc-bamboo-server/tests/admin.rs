@@ -223,6 +223,50 @@ async fn whitelist_on_refuses_a_player_not_on_the_list() {
     );
 }
 
+/// `/whitelist on` 写回 `server.properties`，按这份文件重新开服后仍然拦人。
+///
+/// `/whitelist on` reaches `server.properties`, and a server started from it still refuses.
+#[tokio::test]
+async fn whitelist_on_survives_a_restart() {
+    let lists = Lists::new();
+    let admin = offline_uuid("Admin");
+    lists.write(
+        "ops.json",
+        &format!(r#"[{{"uuid":"{admin}","name":"Admin","level":4}}]"#),
+    );
+    let config = |white_list| ServerConfig {
+        properties_directory: Some(lists.0.clone()),
+        white_list,
+        ..lists.config()
+    };
+    let files = || mc_bamboo_server::config_files::read(&lists.0).unwrap();
+    mc_bamboo_server::config_files::load_or_create(&lists.0, true).unwrap();
+    assert!(!files().official.white_list);
+    {
+        let server = TestServer::start(config(false)).await;
+        let player: Player = server.enter("Admin").await;
+        player.send(&chat_command("whitelist on")).await;
+        for _ in 0..500 {
+            if files().official.white_list {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    assert!(files().official.white_list);
+    let server = TestServer::start(config(files().official.white_list)).await;
+    let reason = login_refusal_after_change(
+        &server,
+        "Stranger",
+        "multiplayer.disconnect.not_whitelisted",
+    )
+    .await;
+    assert!(
+        reason.contains("multiplayer.disconnect.not_whitelisted"),
+        "{reason}"
+    );
+}
+
 #[tokio::test]
 async fn op_writes_the_file_and_the_new_level_reaches_a_later_join() {
     let lists = Lists::new();
