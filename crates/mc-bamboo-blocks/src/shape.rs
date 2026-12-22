@@ -435,7 +435,18 @@ pub fn face_shape(shape: &[Aabb], face: Direction) -> Vec<Aabb> {
 /// `Shapes.mergedFaceOccludes`：`shape` 朝 `direction` 的面和 `occluder` 朝回来的面合起来盖满了整个面。
 ///
 /// 官方比的是“整格减去两个面还剩不剩”，不是“和整格一样”：墙和栅栏的碰撞盒比一格高，伸出去的部分不算。
+///
+/// 整格自己就盖满；两边都空就什么也盖不住。这两种最常见，不用真的合并。
+///
+/// A full block covers the face by itself and two empty shapes cover nothing; those are
+/// the common cases and need no merging.
 pub fn merged_face_occludes(shape: &[Aabb], occluder: &[Aabb], direction: Direction) -> bool {
+    if shape.is_empty() && occluder.is_empty() {
+        return false;
+    }
+    if is_unit_cube(shape) || is_unit_cube(occluder) {
+        return true;
+    }
     let mut faces = face_shape(shape, direction);
     faces.extend(face_shape(occluder, direction.opposite()));
     !join_is_not_empty(FULL_BLOCK, &faces, BooleanOp::OnlyFirst)

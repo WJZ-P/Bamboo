@@ -1,7 +1,5 @@
 //! `FlowingFluid` 和两个子类覆盖的部分：流动、下落、干涸、生成新的源头、冲掉挡路的方块，岩浆碰到水。
 
-use std::collections::HashMap;
-
 use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{BlockAncestor, blocks, tags::block_tags};
 
@@ -146,7 +144,11 @@ fn spread_to_sides(
     if amount <= 0 {
         return;
     }
-    for (direction, new) in spread_targets(world, kind, pos, state) {
+    let targets = spread_targets(world, kind, pos, state);
+    for direction in Direction::ALL {
+        let Some(new) = targets[direction.id() as usize] else {
+            continue;
+        };
         let neighbor_pos = pos.relative(direction);
         let neighbor = world.block_state(neighbor_pos);
         if flow_vetoed(world, pos, neighbor_pos, neighbor, direction, new) {
@@ -221,8 +223,8 @@ fn new_liquid(world: &World, kind: Fluid, pos: BlockPos, state: BlockState) -> F
 
 /// `canPassThroughWall`：两格的碰撞形状在相接的面上合起来没有堵死。
 ///
-/// 官方先用 `==` 比较 `Shapes.block()` 和 `Shapes.empty()` 两个单例，结果的缓存也只是加速。
-/// 比的是同一个形状时，合并面的判定给出相同的答案，所以这里只做合并面的判定。
+/// 官方先用 `==` 比较 `Shapes.block()` 和 `Shapes.empty()` 两个单例，结果的缓存也只是加速：
+/// 合并面的判定给出相同的答案。这里的短路在 [`shape::merged_face_occludes`] 里。
 fn can_pass_through_wall(
     world: &World,
     direction: Direction,
@@ -278,19 +280,23 @@ fn spread_to(
     world.set_block_and_update(pos, target.legacy_block());
 }
 
-/// `getSpread`：往四周流的目标，只留去口子最近的方向。顺序是官方 `EnumMap` 的 `Direction` 顺序。
+/// `getSpread`：往四周流的目标，只留去口子最近的方向。下标是 `Direction` 的 id，
+/// 按它从小到大就是官方 `EnumMap` 的顺序。
+///
+/// `getSpread`: where to flow sideways, keeping only the directions nearest to a hole.
+/// Indexed by `Direction` id, whose order is vanilla's `EnumMap` order.
 fn spread_targets(
     world: &World,
     kind: Fluid,
     pos: BlockPos,
     state: BlockState,
-) -> Vec<(Direction, FluidState)> {
+) -> [Option<FluidState>; 6] {
     let mut lowest = NO_SLOPE;
     let mut found: [Option<FluidState>; 6] = [None; 6];
-    let mut slopes = SlopeSearch::new(pos);
+    let mut slopes = SlopeSearch::new(world, kind, pos);
     for direction in Direction::HORIZONTAL {
         let test_pos = pos.relative(direction);
-        let test = world.block_state(test_pos);
+        let test = slopes.beside(direction);
         if !can_maybe_pass_through(world, kind, (pos, state), direction, (test_pos, test)) {
             continue;
         }
@@ -298,11 +304,9 @@ fn spread_targets(
         if !can_hold_specific_fluid(world, test_pos, test, new.fluid()) {
             continue;
         }
-        let distance = if slopes.is_hole(world, kind, test_pos) {
-            0
-        } else {
-            slopes.distance(world, kind, test_pos, 1, direction.opposite(), test)
-        };
+        // 比已有的最短距离还远的方向反正要丢掉，不用找到底。
+        // A direction beyond the shortest distance so far is dropped anyway, so stop there.
+        let distance = slopes.distance(direction, lowest);
         if distance < lowest {
             found = [None; 6];
         }
@@ -313,85 +317,191 @@ fn spread_targets(
             lowest = distance;
         }
     }
-    Direction::ALL
-        .into_iter()
-        .filter_map(|direction| Some((direction, found[direction.id() as usize]?)))
-        .collect()
+    found
 }
 
-/// `SpreadContext`：一次 `getSpread` 里读过的方块和判过的口子。
+/// 找坡最远能走到离中心几格：先往旁边一格，再走最多 4 格（[`Fluid::slope_find_distance`]）。
 ///
-/// 键只有相对的水平坐标，因为找下坡的路都在同一层。世界在这期间不变，缓存只是加速。
-struct SlopeSearch {
+/// How far from the centre the slope search can get: one step aside plus at most 4 more.
+const REACH: i32 = 5;
+/// 位图一行几格。
+const SIDE: i32 = 2 * REACH + 1;
+/// 位图里中心那一格的下标。
+const CENTER: i32 = REACH * SIDE + REACH;
+
+/// `SpreadContext` 和 `getSlopeDistance`：一次 `getSpread` 里读过的方块、判过的口子和找坡。
+///
+/// 找下坡的路都在同一层，离中心不超过 [`REACH`]，所以每种判定是一张 11×11 的位图，
+/// 第 `(z + 5) * 11 + x + 5` 位是相对中心 `(x, z)` 的格子。世界在这期间不变，记下来只是加速。
+///
+/// 官方从旁边那一格深度优先地走遍所有不马上回头的路，取到口子的最少步数。路上的判定只看
+/// 相邻两格，最短的路又不会重复走一格，所以按步数一层一层地扩也得到同一个数，每格只扩一次。
+///
+/// Blocks read, holes judged and the slope search of one `getSpread`. Every path stays in one
+/// layer within [`REACH`] of the centre, so each judgement is an 11×11 bitmap. Vanilla walks,
+/// depth first, every path that does not turn straight back and keeps the fewest steps to a
+/// hole. A step only depends on its two cells and a shortest path never repeats a cell, so
+/// growing outwards one step at a time finds the same number while expanding each cell once.
+struct SlopeSearch<'a, 'w> {
+    world: &'a World<'w>,
+    kind: Fluid,
     origin: BlockPos,
-    states: HashMap<(i32, i32), BlockState>,
-    holes: HashMap<(i32, i32), bool>,
+    states: [BlockState; (SIDE * SIDE) as usize],
+    /// 读过方块、下面两张图有效的格子。
+    read: u128,
+    /// `canPassThrough` 里只看目标那一格的部分成立。
+    enterable: u128,
+    /// 碰撞形状是空的：两个这样的格子之间 `canPassThroughWall` 总成立。
+    open: u128,
+    /// 判过是不是口子的格子。
+    judged: u128,
+    holes: u128,
 }
 
-impl SlopeSearch {
-    fn new(origin: BlockPos) -> Self {
+impl<'a, 'w> SlopeSearch<'a, 'w> {
+    fn new(world: &'a World<'w>, kind: Fluid, origin: BlockPos) -> Self {
         Self {
+            world,
+            kind,
             origin,
-            states: HashMap::new(),
-            holes: HashMap::new(),
+            states: [BlockState::AIR; (SIDE * SIDE) as usize],
+            read: 0,
+            enterable: 0,
+            open: 0,
+            judged: 0,
+            holes: 0,
         }
     }
 
-    fn key(&self, pos: BlockPos) -> (i32, i32) {
-        (pos.x - self.origin.x, pos.z - self.origin.z)
-    }
-
-    fn block_state(&mut self, world: &World, pos: BlockPos) -> BlockState {
-        *self
-            .states
-            .entry(self.key(pos))
-            .or_insert_with(|| world.block_state(pos))
-    }
-
-    fn is_hole(&mut self, world: &World, kind: Fluid, pos: BlockPos) -> bool {
-        let key = self.key(pos);
-        if let Some(&hole) = self.holes.get(&key) {
-            return hole;
+    /// `cells` 里每一格往 `side` 挪一格。
+    fn stepped(cells: u128, side: Direction) -> u128 {
+        let step = Self::step(side);
+        if step > 0 {
+            cells << step
+        } else {
+            cells >> -step
         }
-        let state = self.block_state(world, pos);
-        let below_pos = pos.below();
-        let below = world.block_state(below_pos);
-        let hole = is_water_hole(world, kind, (pos, state), (below_pos, below));
-        self.holes.insert(key, hole);
-        hole
     }
 
-    /// `getSlopeDistance`：从 `pos` 出发，不回头，几步能走到往下的口子。
-    fn distance(
-        &mut self,
-        world: &World,
-        kind: Fluid,
-        pos: BlockPos,
-        pass: i32,
-        from: Direction,
-        state: BlockState,
-    ) -> i32 {
-        let mut lowest = NO_SLOPE;
-        for direction in Direction::HORIZONTAL {
-            if direction == from {
-                continue;
+    /// 往 `side` 走一格，下标变多少。
+    fn step(side: Direction) -> i32 {
+        let unit = BlockPos::new(0, 0, 0).relative(side);
+        unit.z * SIDE + unit.x
+    }
+
+    fn pos(&self, at: i32) -> BlockPos {
+        BlockPos::new(
+            self.origin.x + at % SIDE - REACH,
+            self.origin.y,
+            self.origin.z + at / SIDE - REACH,
+        )
+    }
+
+    /// 中心往 `side` 一格的方块。
+    fn beside(&mut self, side: Direction) -> BlockState {
+        self.read(Self::stepped(1 << CENTER, side));
+        self.states[(CENTER + Self::step(side)) as usize]
+    }
+
+    /// 把 `cells` 里没读过的格子读进来。
+    fn read(&mut self, cells: u128) {
+        for at in bits(cells & !self.read) {
+            let pos = self.pos(at);
+            let state = self.world.block_state(pos);
+            self.states[at as usize] = state;
+            let bit = 1 << at;
+            if !is_source_of(self.kind, state.fluid())
+                && can_hold_fluid(self.world, pos, state, self.kind.flowing())
+            {
+                self.enterable |= bit;
             }
-            let test_pos = pos.relative(direction);
-            let test = self.block_state(world, test_pos);
-            if !can_pass_through(world, kind, (pos, state), direction, (test_pos, test)) {
-                continue;
+            let context = shape::CollisionContext::Empty;
+            if state.collision_boxes(self.world, pos, context).is_empty() {
+                self.open |= bit;
             }
-            if self.is_hole(world, kind, test_pos) {
+        }
+        self.read |= cells;
+    }
+
+    /// `cells`（都读过）里有没有 `isHole` 的格子。
+    fn any_hole(&mut self, cells: u128) -> bool {
+        if self.holes & cells != 0 {
+            return true;
+        }
+        for at in bits(cells & !self.judged) {
+            let pos = self.pos(at);
+            let below_pos = pos.below();
+            let below = self.world.block_state(below_pos);
+            let top = (pos, self.states[at as usize]);
+            self.judged |= 1 << at;
+            if is_water_hole(self.world, self.kind, top, (below_pos, below)) {
+                self.holes |= 1 << at;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 从中心往 `direction` 一格出发，不回头，几步能走到往下的口子：那一格自己是口子就是 0，
+    /// 否则是 `getSlopeDistance`。超过 `limit` 步的一律当没找到。
+    ///
+    /// Steps from the cell beside the centre to a hole: 0 when that cell is one, else
+    /// `getSlopeDistance`. Anything beyond `limit` counts as not found.
+    fn distance(&mut self, direction: Direction, limit: i32) -> i32 {
+        let mut edge = Self::stepped(1 << CENTER, direction);
+        self.read(edge);
+        if self.any_hole(edge) {
+            return 0;
+        }
+        let limit = limit.min(self.kind.slope_find_distance(self.world.dimension()));
+        let mut visited = edge;
+        for pass in 1..=limit {
+            let mut reached = 0;
+            for side in Direction::HORIZONTAL {
+                // 只有第一步需要管回头：之后上一格总是走过的。
+                // Only the first step can turn back; later the previous cell is visited.
+                if pass == 1 && side == direction.opposite() {
+                    continue;
+                }
+                let targets = Self::stepped(edge, side) & !visited & !reached;
+                self.read(targets);
+                let targets = targets & self.enterable;
+                let free = targets & self.open & Self::stepped(edge & self.open, side);
+                reached |= free;
+                for at in bits(targets & !free) {
+                    let from = at - Self::step(side);
+                    if can_pass_through_wall(
+                        self.world,
+                        side,
+                        (self.pos(from), self.states[from as usize]),
+                        (self.pos(at), self.states[at as usize]),
+                    ) {
+                        reached |= 1 << at;
+                    }
+                }
+            }
+            if reached == 0 {
+                return NO_SLOPE;
+            }
+            if self.any_hole(reached) {
                 return pass;
             }
-            if pass < kind.slope_find_distance(world.dimension()) {
-                let distance =
-                    self.distance(world, kind, test_pos, pass + 1, direction.opposite(), test);
-                lowest = lowest.min(distance);
-            }
+            visited |= reached;
+            edge = reached;
         }
-        lowest
+        NO_SLOPE
     }
+}
+
+/// `cells` 里每个置位的下标，从小到大。
+fn bits(mut cells: u128) -> impl Iterator<Item = i32> {
+    std::iter::from_fn(move || {
+        (cells != 0).then(|| {
+            let at = cells.trailing_zeros();
+            cells &= cells - 1;
+            at as i32
+        })
+    })
 }
 
 /// `isWaterHole`：从 `top` 能流进下面的 `bottom`。
@@ -407,19 +517,6 @@ fn is_water_hole(
     let (bottom_pos, bottom_state) = bottom;
     kind.is_same(bottom_state.fluid())
         || can_hold_fluid(world, bottom_pos, bottom_state, kind.flowing())
-}
-
-/// `canPassThrough`：找下坡时，流动的这种流体能进这一格。
-fn can_pass_through(
-    world: &World,
-    kind: Fluid,
-    source: (BlockPos, BlockState),
-    direction: Direction,
-    test: (BlockPos, BlockState),
-) -> bool {
-    let (test_pos, test_state) = test;
-    can_maybe_pass_through(world, kind, source, direction, test)
-        && can_hold_specific_fluid(world, test_pos, test_state, kind.flowing())
 }
 
 /// `canMaybePassThrough`。
@@ -464,4 +561,171 @@ fn can_hold_fluid(world: &World, pos: BlockPos, state: BlockState, fluid: i32) -
 fn can_hold_specific_fluid(world: &World, pos: BlockPos, state: BlockState, fluid: i32) -> bool {
     !state.is_a(BlockAncestor::LiquidBlockContainer)
         || state.can_place_liquid(world, pos, fluid, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::{BlockTicks, random::LegacyRandom, state::LEVEL, testing::TestLevel};
+
+    /// 官方的 `getSlopeDistance`，照字面深度优先地走：和 [`SlopeSearch`] 比对用。
+    ///
+    /// Vanilla's `getSlopeDistance`, depth first to the letter; the reference for [`SlopeSearch`].
+    fn slope_distance(
+        world: &World,
+        kind: Fluid,
+        pos: BlockPos,
+        pass: i32,
+        from: Direction,
+        holes: &mut HashMap<BlockPos, bool>,
+    ) -> i32 {
+        let state = world.block_state(pos);
+        let mut lowest = NO_SLOPE;
+        for direction in Direction::HORIZONTAL {
+            if direction == from {
+                continue;
+            }
+            let test_pos = pos.relative(direction);
+            let test = world.block_state(test_pos);
+            if !can_maybe_pass_through(world, kind, (pos, state), direction, (test_pos, test))
+                || !can_hold_specific_fluid(world, test_pos, test, kind.flowing())
+            {
+                continue;
+            }
+            if is_hole(world, kind, test_pos, holes) {
+                return pass;
+            }
+            if pass < kind.slope_find_distance(world.dimension()) {
+                let next =
+                    slope_distance(world, kind, test_pos, pass + 1, direction.opposite(), holes);
+                lowest = lowest.min(next);
+            }
+        }
+        lowest
+    }
+
+    fn is_hole(
+        world: &World,
+        kind: Fluid,
+        pos: BlockPos,
+        holes: &mut HashMap<BlockPos, bool>,
+    ) -> bool {
+        *holes.entry(pos).or_insert_with(|| {
+            let below = pos.below();
+            let top = (pos, world.block_state(pos));
+            is_water_hole(world, kind, top, (below, world.block_state(below)))
+        })
+    }
+
+    /// 官方的 `getSpread`。
+    fn reference_targets(
+        world: &World,
+        kind: Fluid,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> [Option<FluidState>; 6] {
+        let mut lowest = NO_SLOPE;
+        let mut found = [None; 6];
+        let mut holes = HashMap::new();
+        for direction in Direction::HORIZONTAL {
+            let test_pos = pos.relative(direction);
+            let test = world.block_state(test_pos);
+            if !can_maybe_pass_through(world, kind, (pos, state), direction, (test_pos, test)) {
+                continue;
+            }
+            let new = new_liquid(world, kind, test_pos, test);
+            if !can_hold_specific_fluid(world, test_pos, test, new.fluid()) {
+                continue;
+            }
+            let distance = if is_hole(world, kind, test_pos, &mut holes) {
+                0
+            } else {
+                slope_distance(world, kind, test_pos, 1, direction.opposite(), &mut holes)
+            };
+            if distance < lowest {
+                found = [None; 6];
+            }
+            if distance <= lowest {
+                if can_be_replaced_with(test.fluid(), world, test_pos, new.fluid(), direction) {
+                    found[direction.id() as usize] = Some(new);
+                }
+                lowest = distance;
+            }
+        }
+        found
+    }
+
+    /// 随机地形里每一格都和官方写法算出同样的目标：含水的半砖楼梯、栅栏、带偏移的形状、
+    /// 海带这类容器都会出现，地面上零星有口子。
+    ///
+    /// Random terrain gives the same targets as vanilla's recursion for both fluids in both
+    /// kinds of dimension, with waterlogged and offset shapes, liquid containers and holes.
+    #[test]
+    fn the_slope_search_agrees_with_vanillas_recursion() {
+        let holders: Vec<BlockState> = (0..blocks::TOTAL_STATES)
+            .map(BlockState)
+            .filter(|&state| !state.is_air() && can_hold_any_fluid(state))
+            .collect();
+        let random = LegacyRandom::new(20_261_222);
+        let center = BlockPos::new(3, 64, -2);
+        let mut seen = [0_usize; 3];
+        for round in 0..600 {
+            let mut level = TestLevel::new();
+            if round % 2 == 1 {
+                level.dimension = &mc_bamboo_data::dimension::NETHER;
+            }
+            // 三种密度：空旷的地面、零星的障碍、挤满形状的格子。
+            // Open ground, scattered obstacles, cells crowded with shapes.
+            let crowded = [3, 25, 70][round % 3];
+            let holes = [2, 6, 20][round / 3 % 3];
+            for x in -7..=7 {
+                for z in -7..=7 {
+                    let pos = BlockPos::new(center.x + x, center.y, center.z + z);
+                    let roll = random.next_int(100);
+                    let state = if roll >= crowded {
+                        BlockState::AIR
+                    } else {
+                        match roll % 5 {
+                            0 => BlockState(blocks::STONE),
+                            1 => BlockState::WATER.with(LEVEL, random.next_int(16)),
+                            2 => BlockState(blocks::LAVA).with(LEVEL, random.next_int(16)),
+                            _ => holders[random.next_int(holders.len() as i32) as usize],
+                        }
+                    };
+                    level.set(pos, state);
+                    let floor = if random.next_int(100) < holes {
+                        match random.next_int(4) {
+                            0 => BlockState::WATER,
+                            1 => holders[random.next_int(holders.len() as i32) as usize],
+                            _ => BlockState::AIR,
+                        }
+                    } else {
+                        BlockState(blocks::STONE)
+                    };
+                    level.set(pos.below(), floor);
+                }
+            }
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            for kind in [Fluid::Water, Fluid::Lava] {
+                for (x, z) in [(0, 0), (1, 0), (0, 1), (-1, -1), (2, -1)] {
+                    let pos = BlockPos::new(center.x + x, center.y, center.z + z);
+                    for state in [world.block_state(pos), kind.source_state().legacy_block()] {
+                        let expected = reference_targets(&world, kind, pos, state);
+                        assert_eq!(
+                            spread_targets(&world, kind, pos, state),
+                            expected,
+                            "round {round} {kind:?} at {pos:?} from {state:?}"
+                        );
+                        seen[expected.iter().flatten().count().min(2)] += 1;
+                    }
+                }
+            }
+        }
+        // 没有目标、只有一个方向、几个方向都要出现过，不然比对没有意义。
+        // All three outcomes must have come up for the comparison to mean anything.
+        assert!(seen.iter().all(|&count| count > 500), "{seen:?}");
+    }
 }
