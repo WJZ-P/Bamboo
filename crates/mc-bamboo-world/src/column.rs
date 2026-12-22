@@ -602,7 +602,7 @@ mod tests {
                 let section = SectionPos::new(pos.x, y, pos.z);
                 for layer in [LightLayer::Sky, LightLayer::Block] {
                     match store.light().section(layer, section) {
-                        Some(data) => values.extend(data.bytes().as_ref()),
+                        Some(data) => values.extend(data.bytes()),
                         None => values.extend([0; 2048]),
                     }
                 }

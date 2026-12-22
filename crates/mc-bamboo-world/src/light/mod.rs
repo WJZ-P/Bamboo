@@ -27,7 +27,7 @@ use std::{
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 
-pub use data_layer::{DataLayer, LAYER_BYTES};
+pub use data_layer::{DataLayer, LAYER_BYTES, LayerData};
 use engine::LightEngine;
 use level::{Engines, Visible};
 pub use properties::has_different_light_properties;

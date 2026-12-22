@@ -361,6 +361,7 @@ fn column_hash(store: &ChunkStore, pos: ChunkPos) -> u64 {
                 None => mix(hash, 0),
                 Some(DataLayer::Filled(value)) => mix(mix(hash, 1), *value),
                 Some(DataLayer::Data(data)) => data
+                    .bytes()
                     .iter()
                     .fold(mix(hash, 2), |hash, &byte| mix(hash, byte)),
             };
@@ -375,7 +376,10 @@ fn describe(layer: Option<&DataLayer>) -> String {
         None => "A".to_owned(),
         Some(DataLayer::Filled(value)) => format!("F{value}"),
         Some(DataLayer::Data(data)) => {
-            let hash = data.iter().fold(FNV_OFFSET, |hash, &byte| mix(hash, byte));
+            let hash = data
+                .bytes()
+                .iter()
+                .fold(FNV_OFFSET, |hash, &byte| mix(hash, byte));
             format!("D{}", hex(hash))
         }
     }

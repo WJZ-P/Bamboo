@@ -468,7 +468,7 @@ mod tests {
         // 地面上方第一个完整段已逐格写入满天空光，必须有实际的字节数组。
         // The first full section above ground must contain materialized full skylight.
         assert!(
-            matches!(generated.sky[2].as_ref(), Some(DataLayer::Data(bytes)) if bytes.iter().all(|&b| b == 0xff))
+            matches!(generated.sky[2].as_ref(), Some(DataLayer::Data(data)) if data.bytes().iter().all(|&b| b == 0xff))
         );
         let ours = column_of_light(&generated);
 

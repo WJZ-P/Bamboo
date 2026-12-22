@@ -17,7 +17,7 @@ use mc_bamboo_world::{
     LevelHeight,
     chunk::HeightmapKind,
     column::{ChunkColumn, ChunkColumnParts, SectionParts},
-    light::{DataLayer, LAYER_BYTES, SectionPos},
+    light::{DataLayer, LAYER_BYTES, LayerData, SectionPos},
     palette::{
         BIOMES_PER_SECTION, BLOCKS_PER_SECTION, disk_bits, disk_data_len, first_index_out_of_range,
         packed_capacity,
@@ -519,7 +519,7 @@ fn read_light(tag: &Tag, key: &str) -> Result<DataLayer, ChunkNbtError> {
     if array.iter().all(|&byte| byte == first) && first & 15 == first >> 4 {
         return Ok(DataLayer::Filled(first & 15));
     }
-    Ok(DataLayer::Data(Box::new(array)))
+    Ok(DataLayer::Data(LayerData::shared(array)))
 }
 
 pub use mc_bamboo_protocol::sign_nbt::{decode_sign_content, sign_text_tag};
@@ -706,11 +706,10 @@ pub fn encode(column: &ChunkColumn, extra: &ChunkEncodeExtra<'_>) -> Result<Tag,
             // 表示「这一段存着光照，全是 0」，和 `None`（没存）不同。为了原样
             // 往返，存着的层一律写成 2048 字节；官方 `parse` 读成非空 DataLayer，
             // `write()` 也会把它写回来，所以对拍仍然一致。
-            let bytes = data.bytes().into_owned();
             put(
                 &mut entry,
                 key,
-                Tag::ByteArray(bytes.into_iter().map(|byte| byte as i8).collect()),
+                Tag::ByteArray(data.bytes().iter().map(|&byte| byte as i8).collect()),
             );
         }
         // 官方 `copyOf`：有方块段、或者有光照数据时产出一项。

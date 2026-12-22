@@ -251,7 +251,7 @@ fn client_heightmaps(chunk: &Chunk) -> Vec<(i32, Vec<u64>)> {
 pub(crate) struct LightSections<'a> {
     mask: u64,
     empty_mask: u64,
-    updates: Vec<Cow<'a, [u8]>>,
+    updates: Vec<&'a [u8]>,
 }
 
 impl<'a> LightSections<'a> {
@@ -315,10 +315,6 @@ impl<'a> LightSections<'a> {
         }
         sections
     }
-
-    fn updates(&self) -> Vec<&[u8]> {
-        self.updates.iter().map(AsRef::as_ref).collect()
-    }
 }
 
 /// 把两层光照合成网络上的光照数据，交给 `write`。
@@ -327,15 +323,13 @@ pub(crate) fn with_light_data<R>(
     block: &LightSections<'_>,
     write: impl FnOnce(&LightData<'_>) -> R,
 ) -> R {
-    let sky_updates = sky.updates();
-    let block_updates = block.updates();
     write(&LightData {
         sky_mask: sky.mask,
         block_mask: block.mask,
         empty_sky_mask: sky.empty_mask,
         empty_block_mask: block.empty_mask,
-        sky_updates: &sky_updates,
-        block_updates: &block_updates,
+        sky_updates: &sky.updates,
+        block_updates: &block.updates,
     })
 }
 

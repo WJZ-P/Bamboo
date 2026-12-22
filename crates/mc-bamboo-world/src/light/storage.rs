@@ -161,10 +161,14 @@ impl LightColumn {
     /// 光照」记，存了光照的段标 `HAS_DATA`。放进 `ChunkStore` 时由
     /// `insert_column` 调用 [`rebind_area`](Self::rebind_area) 按目标世界重新登记。
     pub(crate) fn from_layers(
-        layers: [Option<DataLayer>; LIGHT_SECTION_COUNT],
+        mut layers: [Option<DataLayer>; LIGHT_SECTION_COUNT],
         has_blocks: &[bool; LIGHT_SECTION_COUNT],
         light_on: bool,
     ) -> Self {
+        // 进了世界的光照多半不再变：换成共用的放法，引擎和给别人读的两份指着同一份数组。
+        // Light rarely changes once in the world: share the arrays between the
+        // engine's copy and the published one.
+        layers.iter_mut().flatten().for_each(DataLayer::settle);
         let states = std::array::from_fn(|slot| {
             let mut state = 0;
             if has_blocks[slot] {
@@ -215,7 +219,15 @@ impl LightColumn {
     /// lowest first, for assembling a generated chunk column.
     pub(crate) fn into_layers(self, height: LevelHeight) -> Vec<Option<DataLayer>> {
         let first = frame_slot(height.min_light_section()).expect("世界在段号框里");
-        self.layers[first..first + height.light_section_count()].to_vec()
+        self.layers
+            .into_iter()
+            .skip(first)
+            .take(height.light_section_count())
+            .map(|mut layer| {
+                layer.iter_mut().for_each(DataLayer::settle);
+                layer
+            })
+            .collect()
     }
 
     /// `getTopSectionY`：这一列最高的存光照的段再往上一段。一段都没有时是 `lowest_section`。
