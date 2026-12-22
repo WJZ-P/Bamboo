@@ -29,7 +29,7 @@ export function LinkBanner() {
   return (
     <Bar role="alert">
       <Item name="warning" scale={1} />
-      <span>和面板的连接断了，正在重新连接。现在看到的是断开前的内容。</span>
+      <span>和面板的连接断了，正在重连。下面是断开前的内容。</span>
       <Button type="button" $size="small" onClick={link.retry}>立即重试</Button>
     </Bar>
   );

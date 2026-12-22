@@ -162,8 +162,8 @@ const Rail = styled.span<{ $on: boolean }>`
     inset 2px 2px 0 0 rgba(0, 0, 0, 0.5),
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.12);
 
-  ${SwitchRoot}:hover:not(:disabled) & {
-    border-color: ${({ theme }) => theme.color.edge};
+  @media (hover: hover) {
+    ${SwitchRoot}:hover:not(:disabled) & { border-color: ${({ theme }) => theme.color.edge}; }
   }
 `;
 

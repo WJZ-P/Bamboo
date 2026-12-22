@@ -49,6 +49,7 @@ const Brand = styled.div`
     line-height: 18px;
     & > svg { grid-row: 1 / 3; }
     & > span { ${truncate} }
+    & > span:nth-child(2):last-child { grid-row: 1 / 3; align-self: center; }
   }
   ${textShadow()}
 `;
