@@ -39,6 +39,26 @@ fn joining_and_leaving_add_and_remove_player_tickets() {
     );
 }
 
+/// 走路记下朝向，前方的区块先读；传送以后来的方向不算数，四周一样急。
+///
+/// Walking records the heading so chunks ahead are read first; after a teleport the way the
+/// player came from no longer counts.
+#[test]
+fn a_teleport_forgets_the_walking_direction() {
+    let mut server = Harness::new(2);
+    let client = server.join_and_settle("Kitten");
+    server.move_to(&client, SPAWN_X + 20.0, SPAWN_Z);
+    server.tick();
+    assert_eq!(
+        server.world.master.player_directions.get(&client.id),
+        Some(&(1, 0))
+    );
+
+    server.move_to(&client, SPAWN_X + 2000.0, SPAWN_Z);
+    server.tick();
+    assert_eq!(server.world.master.player_directions.get(&client.id), None);
+}
+
 /// 跨区块只改两圈：原来中心的等级降一层，新中心升一层。
 #[test]
 fn crossing_a_chunk_boundary_moves_the_player_ticket() {

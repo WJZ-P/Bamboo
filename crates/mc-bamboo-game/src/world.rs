@@ -76,6 +76,12 @@ pub const MAX_PATHFINDING_BUDGET: u32 = 1 << 20;
 pub const MAX_VILLAGER_BRAIN_INTERVAL: i32 =
     mc_bamboo_blocks::entity::mob::throttle::MAX_VILLAGER_BRAIN_INTERVAL;
 
+/// 一刻里跨过的区块比这还多就是传送，不是走过去的（鞘翅加烟花一刻约 2 格）。
+///
+/// More chunks than this in one tick is a teleport, not movement (an elytra with rockets
+/// covers about two blocks per tick).
+const MAX_WALKED_CHUNKS: i32 = 2;
+
 const SERVER_SHUTDOWN: &str = "multiplayer.disconnect.server_shutdown";
 /// 收到关服请求之后最多再等一个还在跑的岛多久。正常的一刻是几毫秒到几十毫秒，
 /// 卡顿的一刻也不过秒级；过了这么久还没回来就当它卡死了。
@@ -1546,9 +1552,16 @@ impl World {
             }
             match recorded {
                 Some((previous_dim, previous)) if previous_dim == dim => {
-                    let direction = ((at.x - previous.x).signum(), (at.z - previous.z).signum());
-                    if direction != (0, 0) {
-                        self.master.player_directions.insert(id, direction);
+                    let (dx, dz) = (at.x - previous.x, at.z - previous.z);
+                    if dx.abs().max(dz.abs()) > MAX_WALKED_CHUNKS {
+                        // 传送：从哪边来的说明不了接下来往哪走，四周一样急。
+                        // A teleport: where the player came from says nothing about where they
+                        // head next, so every side is equally urgent.
+                        self.master.player_directions.remove(&id);
+                    } else if (dx, dz) != (0, 0) {
+                        self.master
+                            .player_directions
+                            .insert(id, (dx.signum(), dz.signum()));
                     }
                 }
                 Some((previous_dim, _)) => {
