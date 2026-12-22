@@ -24,27 +24,29 @@ static PROCESS_COUNT: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static COUNT: Cell<u64> = const { Cell::new(0) };
+    static BYTES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// 记一次。线程正在退出、线程局部已经没了的时候什么都不做。
 ///
 /// Count one. Does nothing while the thread is exiting and its thread locals are gone.
-fn note() {
+fn note(size: usize) {
     if PROCESS_ACTIVE.load(Ordering::Relaxed) {
         PROCESS_COUNT.fetch_add(1, Ordering::Relaxed);
     }
     if ACTIVE.try_with(Cell::get).unwrap_or(false) {
         let _ = COUNT.try_with(|count| count.set(count.get() + 1));
+        let _ = BYTES.try_with(|bytes| bytes.set(bytes.get() + size as u64));
     }
 }
 
 // SAFETY: 每个方法都把同样的参数原样交给 `System`，只是先记一次数；`note` 不分配
-// （两个 `Cell` 都是 const 初始化、没有析构）。
+// （几个 `Cell` 都是 const 初始化、没有析构）。
 // SAFETY: every method hands the same arguments on to `System` after counting once;
-// `note` does not allocate (both `Cell`s are const-initialized and have no destructor).
+// `note` does not allocate (the `Cell`s are const-initialized and have no destructor).
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        note();
+        note(layout.size());
         // SAFETY: 调用方保证了 `GlobalAlloc::alloc` 的前提。
         // SAFETY: the caller upholds the contract of `GlobalAlloc::alloc`.
         unsafe { System.alloc(layout) }
@@ -57,14 +59,14 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        note();
+        note(layout.size());
         // SAFETY: 同 `alloc`。
         // SAFETY: as for `alloc`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        note();
+        note(size);
         // SAFETY: `pointer` 来自 `System`，其余前提由调用方保证。
         // SAFETY: `pointer` came from `System`; the caller upholds the rest.
         unsafe { System.realloc(pointer, layout, size) }
@@ -85,6 +87,15 @@ pub(crate) fn allocations<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let count = COUNT.with(Cell::get) - before;
     ACTIVE.with(|active| active.set(outer));
     (result, count)
+}
+
+/// 同 [`allocations`]，另外返回要了多少字节（扩容按新大小算）。
+///
+/// Like [`allocations`], also returning the bytes asked for (growth counts its new size).
+pub(crate) fn allocated<T>(f: impl FnOnce() -> T) -> (T, u64, u64) {
+    let before = BYTES.with(Cell::get);
+    let (result, count) = allocations(f);
+    (result, count, BYTES.with(Cell::get) - before)
 }
 
 /// 单独跑跨线程基准时，连后台工作线程一起计数。闭包返回前须等所有任务完成。

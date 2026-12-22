@@ -6980,9 +6980,15 @@ mod island_split_bench;
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
 #[cfg(test)]
+#[path = "world/light_backlog_bench.rs"]
+mod light_backlog_bench;
+#[cfg(test)]
 mod machine_bench;
 #[cfg(test)]
 mod other_version_tests;
+#[cfg(test)]
+#[path = "world/map_wall_bench.rs"]
+mod map_wall_bench;
 #[path = "world/plugin.rs"]
 mod plugin;
 #[cfg(test)]
