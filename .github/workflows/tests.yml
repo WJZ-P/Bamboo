@@ -40,10 +40,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 两条 --skip 的用例要读官方 jar，仓库里没有，只在本机完整验证里跑。
-          # The two skipped tests read the official jars, which are not in the repository.
-          - { name: game, os: ubuntu-latest, args: "-p mc-bamboo-game" }
-          - { name: game (loaded), os: ubuntu-latest, args: "-p mc-bamboo-game", loaded: "1" }
+          # --skip 的用例要读官方 jar，仓库里没有，只在本机完整验证里跑。
+          # The skipped tests read the official jars, which are not in the repository.
+          - { name: game, os: ubuntu-latest, args: "-p mc-bamboo-game -- --skip new_roots_match_the_official_report --skip version_constants_match_the_official_version_json" }
+          - { name: game (loaded), os: ubuntu-latest, args: "-p mc-bamboo-game -- --skip new_roots_match_the_official_report --skip version_constants_match_the_official_version_json", loaded: "1" }
           - { name: blocks, os: ubuntu-latest, args: "-p mc-bamboo-blocks" }
           - { name: worldgen, os: ubuntu-latest, args: "-p mc-bamboo-worldgen -p mc-bamboo-world -p mc-bamboo-data" }
           - { name: server, os: ubuntu-latest, args: "-p mc-bamboo-server -p mc-bamboo -p mc-bamboo-storage -p mc-bamboo-auth -p mc-bamboo-protocol -- --skip bamboo_urls_are_a_subset_of_the_official_ones" }
