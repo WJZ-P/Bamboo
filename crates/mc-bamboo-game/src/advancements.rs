@@ -522,12 +522,17 @@ pub(crate) fn on_seen_advancements(region: &mut Region, id: PlayerId, seen: &See
 }
 
 /// 玩家 tick 里跑一次：无条件进度、触发器 flush。官方 `ServerPlayer.doTick`
-/// 每刻调 TICK 触发器，LOCATION 每 20 刻一次。
+/// 每刻调 TICK 触发器，LOCATION 在玩家自己的 `tickCount` 逢 20 时一次，所以先后进来的玩家
+/// 落在不同的刻上，不会所有人挤在同一刻判定。
+///
+/// Runs once in the player tick: unconditional advancements and the trigger flush. Vanilla
+/// `ServerPlayer.doTick` fires TICK every tick and LOCATION when the player's own `tickCount`
+/// is a multiple of 20, so players who joined at different times fall on different ticks
+/// instead of all being judged in the same one.
 pub(crate) fn tick(region: &mut Region) {
     let source = region.global.data.advancements.clone();
     let tree = source.tree();
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
-    let every_20 = region.tick.game_time() % 20 == 0;
     for id in ids {
         // 无条件进度与触发器各自只短时间借用玩家表。
         let automatic = region
@@ -548,7 +553,11 @@ pub(crate) fn tick(region: &mut Region) {
         crate::advancement_triggers::track_lava_vehicle(region, id);
         // 方块侧 / 实体侧这一刻攒下的事件，统一在玩家 tick 末尾 dispatch。
         crate::advancement_triggers::drain(region);
-        if every_20 {
+        if region
+            .players
+            .get(&id)
+            .is_some_and(|player| player.entity_ticks % 20 == 0)
+        {
             crate::advancement_triggers::trigger_location(region, id);
         }
         let Some(player) = region.players.get_mut(&id) else {

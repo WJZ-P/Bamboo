@@ -426,7 +426,18 @@ fn criterion_done(fixture: &mut Fixture, advancement: &str, criterion: &str) -> 
 #[test]
 fn location_criteria_read_the_biome_from_the_world() {
     let mut fixture = Fixture::before_first_tick();
+    // 官方 `ServerPlayer.doTick` 看玩家自己的 `tickCount`，和世界时间无关。
+    // Vanilla `ServerPlayer.doTick` goes by the player's own `tickCount`, not the world's time.
+    let id = fixture.id;
     assert_eq!(fixture.region.tick.game_time() % 20, 0);
+    fixture.region.players.get_mut(&id).unwrap().entity_ticks = 19;
+    crate::advancements::tick(&mut fixture.region);
+    assert!(!criterion_done(
+        &mut fixture,
+        "minecraft:adventure/adventuring_time",
+        "minecraft:plains"
+    ));
+    fixture.region.players.get_mut(&id).unwrap().entity_ticks = 20;
     crate::advancements::tick(&mut fixture.region);
     assert!(criterion_done(
         &mut fixture,
