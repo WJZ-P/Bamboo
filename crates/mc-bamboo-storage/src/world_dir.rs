@@ -315,7 +315,10 @@ impl SessionLock {
             Err(error) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    format!("world directory is already locked: {error}"),
+                    format!(
+                        "另一个程序正开着这个世界，多半是另一个 Bamboo 或 Minecraft 服务端。\
+                         先把它关掉再启动（{error}）"
+                    ),
                 ));
             }
         }

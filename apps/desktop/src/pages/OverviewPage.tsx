@@ -474,6 +474,12 @@ export function OverviewPage() {
           </StatusRow>
           {phase === "running" && snapshot?.startedAtMs != null && <TickHealth startedAtMs={snapshot.startedAtMs} />}
         </StatusLine>
+        {phase === "stopped" && snapshot?.problem && (
+          <ConnectionHint role="alert">
+            {snapshot.problem === "unsaved" ? "上次停止时有东西没存进盘里。" : "上次是出错停的。"}
+            <HelpLink type="button" onClick={() => go("console")}>看控制台里的红字</HelpLink>
+          </ConnectionHint>
+        )}
         <ConnectionHint>
           {isPanel ? "局域网外的玩家请使用服务器的公网 IP 或域名。" : address !== listener
             ? `${showStop ? "监听" : "将监听"} ${listener} · 局域网玩家填 ${lan ?? "这台电脑的局域网 IP"}`

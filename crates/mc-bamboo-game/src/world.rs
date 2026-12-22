@@ -884,6 +884,13 @@ impl World {
         Self::with_service_keys(config, inbox, secure_chat::empty_keys())
     }
 
+    /// 世界没能打开时的原因，给人看的；这时 [`Self::run`] 会马上失败返回。
+    ///
+    /// Why the world could not be opened, for people to read; running it then fails at once.
+    pub fn startup_error(&self) -> Option<&str> {
+        self.master.startup_error.as_deref()
+    }
+
     /// `keys` 和连接任务共用。世界线程只读，不去取。
     ///
     /// `keys` is shared with the connection tasks. The world thread only reads them.
@@ -943,7 +950,7 @@ impl World {
                         (Some(session), None)
                     }
                     Err(error) => {
-                        let message = format!("could not open the world directory: {error}");
+                        let message = format!("打不开世界 {}：{error}", root.display());
                         error!(%message, "refusing to start");
                         (None, Some(message))
                     }

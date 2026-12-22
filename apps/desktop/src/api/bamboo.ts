@@ -20,6 +20,8 @@ export interface ServerSnapshot {
   startedAtMs: number | null;
   maxPlayers: number | null;
   players: PlayerView[];
+  /** 上一次停得不正常：没存完，或者出错自己停了。下次启动时清掉。 */
+  problem: "unsaved" | "failed" | null;
   gameVersion: string;
   protocolVersion: number;
 }

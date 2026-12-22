@@ -491,7 +491,10 @@ fn check_enabled_packs(repository: &Repository, config: &PackConfig) -> std::io:
     if !absent.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("missing enabled data packs {}", absent.join(", ")),
+            format!(
+                "这个世界启用了数据包 {}，但现在找不到。请把它们放回世界文件夹的 datapacks 里",
+                absent.join("、")
+            ),
         ));
     }
     Ok(())

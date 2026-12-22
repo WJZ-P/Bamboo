@@ -30,6 +30,10 @@ const STATE_EVENT: &str = "bamboo://state";
 /// 在线玩家变化时发给界面的事件名。
 const PLAYERS_EVENT: &str = "bamboo://players";
 
+/// 启动时最多等世界打开这么久，过了就先显示运行中。
+/// The longest a start waits for the world to open before it shows as running.
+const WORLD_OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 struct RunningServer {
     address: SocketAddr,
     /// 启动时选定的目录，整个运行期间（包括开发重启）保持不变。
@@ -78,8 +82,37 @@ pub struct ServerSnapshot {
     started_at_ms: Option<u64>,
     max_players: Option<u32>,
     players: Vec<PlayerView>,
+    /// 上一次停下得不正常：没存完，或者出错自己停了。下次启动时清掉。
+    /// The last run ended badly; cleared by the next start.
+    problem: Option<Problem>,
     game_version: &'static str,
     protocol_version: i32,
+}
+
+/// 服务器停下得不正常。 / The server did not stop cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Problem {
+    /// 停下了，但有东西没存进盘里。 / Stopped with something not saved.
+    Unsaved,
+    /// 出错自己停了。 / Stopped because of a failure.
+    Failed,
+}
+
+/// 上一次停得正不正常，运行的任务写，快照读。
+/// How the last run ended: written by the server task, read by snapshots.
+type LastProblem = Arc<std::sync::Mutex<Option<Problem>>>;
+
+fn problem_of(last: &LastProblem) -> Option<Problem> {
+    *last
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn set_problem(last: &LastProblem, problem: Option<Problem>) {
+    *last
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = problem;
 }
 
 /// 持有运行中的服务端。同一时间最多只有一个。
@@ -88,6 +121,7 @@ pub struct ServerSnapshot {
 pub struct ServerController {
     running: Arc<Mutex<Option<RunningServer>>>,
     force_handle: Mutex<Option<ServerHandle>>,
+    problem: LastProblem,
     exiting: AtomicBool,
     // Held until an explicit stop has finished saving, even though the
     // running slot is already empty during the save.
@@ -111,13 +145,29 @@ impl ServerController {
     }
 
     pub async fn snapshot(&self) -> ServerSnapshot {
-        snapshot_of(alive(&*self.running.lock().await))
+        self.snapshot_with(alive(&*self.running.lock().await))
+    }
+
+    fn snapshot_with(&self, running: Option<&RunningServer>) -> ServerSnapshot {
+        snapshot_of(running, problem_of(&self.problem))
     }
 
     pub async fn start(
         &self,
         app: &AppHandle,
         settings: &ServerSettings,
+    ) -> Result<ServerSnapshot, String> {
+        self.launch(app, settings, None).await
+    }
+
+    /// `before` 是重启时停服没停干净留下的问题，开起来之后照样要让人看见。
+    ///
+    /// `before` is what went wrong in the stop of a restart; it must still be seen afterwards.
+    async fn launch(
+        &self,
+        app: &AppHandle,
+        settings: &ServerSettings,
+        before: Option<Problem>,
     ) -> Result<ServerSnapshot, String> {
         let mut running = self.running.lock().await;
         if self.exiting.load(Ordering::Acquire) {
@@ -151,15 +201,25 @@ impl ServerController {
         let handle = server.handle();
 
         let (stop, stopped) = oneshot::channel::<()>();
+        let (ended, mut failed) = oneshot::channel::<()>();
         let host = app.clone();
         let slot = Arc::downgrade(&self.running);
+        let problem = Arc::clone(&self.problem);
+        set_problem(&problem, before);
         let rebuild = Rebuild {
             plugins: plugins.clone(),
             directory,
             settings,
         };
         let server_task = task::spawn(async move {
-            serve(server, stopped, &slot, &host, rebuild).await;
+            let last = match serve(server, stopped, &slot, &host, rebuild).await {
+                Stopped::Unsaved => Some(Problem::Unsaved),
+                Stopped::Failed => Some(Problem::Failed),
+                Stopped::Normal | Stopped::DevRestart(_) => None,
+            };
+            set_problem(&problem, last);
+            // `launch` may still be waiting for the world with the slot locked.
+            let _ = ended.send(());
             // An explicit stop already took the entry and publishes its own final state.
             if let Some(slot) = slot.upgrade() {
                 let mut running = slot.lock().await;
@@ -168,10 +228,25 @@ impl ServerController {
                     .is_some_and(|s| s.server_task.id() == task::id())
                 {
                     running.take();
-                    emit_state(&host, &snapshot_of(None));
+                    emit_state(&host, &snapshot_of(None, last));
                 }
             }
         });
+
+        // 等世界真的打开再说「已启动」：打不开的话直接给出原因。开得特别久的不一直等。
+        // Say "started" only once the world is open, and give the reason when it does not. A
+        // very slow world is not waited for forever.
+        tokio::select! {
+            biased;
+            () = handle.world_opened() => {}
+            _ = &mut failed => {
+                set_problem(&self.problem, before);
+                return Err(handle.world_failure().unwrap_or_else(|| {
+                    "服务器没能启动。控制台里的红字写着原因。".into()
+                }));
+            }
+            () = tokio::time::sleep(WORLD_OPEN_WAIT) => {}
+        }
 
         info!("Bamboo is listening on {address} for Minecraft {GAME_VERSION}");
         *running = Some(RunningServer {
@@ -184,7 +259,7 @@ impl ServerController {
             server_task,
         });
 
-        let snapshot = snapshot_of(alive(&running));
+        let snapshot = self.snapshot_with(alive(&running));
         emit_state(app, &snapshot);
         Ok(snapshot)
     }
@@ -214,7 +289,7 @@ impl ServerController {
             warn!("forcing the server to quit before the world finished saving");
         }
 
-        let snapshot = snapshot_of(None);
+        let snapshot = self.snapshot_with(None);
         emit_state(app, &snapshot);
         drop(slot);
         snapshot
@@ -234,8 +309,8 @@ impl ServerController {
         if alive(&*self.running.lock().await).is_none() {
             return Err("服务器没有在运行".into());
         }
-        self.stop(app).await;
-        self.start(app, settings).await
+        let before = self.stop(app).await.problem;
+        self.launch(app, settings, before).await
     }
 
     /// Closing the host is never the second press of “stop”. Wait for a
@@ -468,17 +543,17 @@ async fn serve(
     slot: &Weak<Mutex<Option<RunningServer>>>,
     app: &AppHandle,
     rebuild: Rebuild,
-) {
+) -> Stopped {
     loop {
         let outcome = run_generation(server, &mut stopped, app).await;
         let Stopped::DevRestart(restart) = outcome else {
-            return;
+            return outcome;
         };
         let files = match mc_bamboo_server::config_files::read(&rebuild.directory) {
             Ok(files) => files,
             Err(error) => {
                 warn!(%error, "plugin dev restart: cannot read the config files, stopping");
-                return;
+                return Stopped::Failed;
             }
         };
         let mut config = rebuild
@@ -489,24 +564,26 @@ async fn serve(
         match restart.into_server(config) {
             Ok(mut next) => {
                 next.enable_tick_metrics();
-                let Some(slot) = slot.upgrade() else { return };
+                let Some(slot) = slot.upgrade() else {
+                    return Stopped::Normal;
+                };
                 let mut running = slot.lock().await;
                 let Some(current) = running
                     .as_mut()
                     .filter(|s| s.server_task.id() == task::id())
                 else {
                     // A stop took the server while this generation was being assembled.
-                    return;
+                    return Stopped::Normal;
                 };
                 current.handle = next.handle();
                 current.started_at_ms = next_start(current.started_at_ms, now_ms());
-                emit_state(app, &snapshot_of(Some(current)));
+                emit_state(app, &snapshot_of(Some(current), None));
                 info!("plugin dev restart: the server restarted in this process");
                 server = next;
             }
             Err(error) => {
                 warn!(%error, "plugin dev restart: the new configuration is invalid, stopping");
-                return;
+                return Stopped::Failed;
             }
         }
     }
@@ -559,7 +636,7 @@ fn lan_address(listening: SocketAddr) -> Option<String> {
     }
 }
 
-fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
+fn snapshot_of(running: Option<&RunningServer>, problem: Option<Problem>) -> ServerSnapshot {
     ServerSnapshot {
         running: running.is_some(),
         address: running.map(|server| server.address.to_string()),
@@ -573,6 +650,7 @@ fn snapshot_of(running: Option<&RunningServer>) -> ServerSnapshot {
                 players.into_iter().map(PlayerView::from).collect()
             })
             .unwrap_or_default(),
+        problem,
         game_version: GAME_VERSION,
         protocol_version: PROTOCOL_VERSION,
     }
@@ -778,13 +856,13 @@ mod tests {
             }))
             .await,
         );
-        assert!(snapshot_of(alive(&running)).running);
+        assert!(snapshot_of(alive(&running), None).running);
 
         let ended = task::spawn(async {});
         while !ended.is_finished() {
             yield_now().await;
         }
         let running = Some(entry(ended).await);
-        assert!(!snapshot_of(alive(&running)).running);
+        assert!(!snapshot_of(alive(&running), None).running);
     }
 }

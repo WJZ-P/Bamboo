@@ -67,6 +67,18 @@ const reportLaunchError = (title: string, reason: unknown) =>
     action: { page: "settings", label: "检查设置" },
   });
 
+/** 上一次停得不正常时弹的提示。 */
+const PROBLEMS = {
+  unsaved: {
+    title: "有东西没存进盘里",
+    body: "服务器停下了，但有的改动没有存上，或者存档里有读不了的区块。先看控制台里的红字，弄清楚再启动。",
+  },
+  failed: {
+    title: "服务器出错停了",
+    body: "不是你按的停止。控制台里的红字写着原因。",
+  },
+};
+
 /** 玩家名单变了：进来的、离开的各弹一条提示。一次变太多（比如刚连上）就不弹。 */
 function announce(before: PlayerView[], after: PlayerView[]) {
   const joined = after.filter((player) => before.every((old) => old.uuid !== player.uuid));
@@ -96,6 +108,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, []);
   const playersRef = useRef<PlayerView[] | null>(null);
   const runningRef = useRef<boolean | null>(null);
+  const problemRef = useRef<ServerSnapshot["problem"]>(null);
   const restartingRef = useRef(false);
 
   /**
@@ -107,6 +120,16 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     runningRef.current = value.running;
     playersRef.current = value.running ? value.players : null;
     setSnapshot(value);
+    const problem = value.problem !== problemRef.current ? value.problem : null;
+    problemRef.current = value.problem;
+    if (problem) {
+      toastStore.push({
+        kind: "error",
+        ...PROBLEMS[problem],
+        icon: "warning",
+        action: { page: "console", label: "看控制台" },
+      });
+    }
     if (before === null || before === value.running) {
       return;
     }
@@ -116,6 +139,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       setPending("start");
       return;
     }
+    if (problem && !value.running) return;
     toastStore.push(
       value.running
         ? {

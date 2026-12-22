@@ -376,6 +376,9 @@ pub(crate) struct Shared {
     pub(crate) management: Option<Arc<crate::management::Hub>>,
     pub(crate) network_plugins: OnceLock<NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
+    /// 世界没能打开的原因，见 [`ServerHandle::world_failure`]。
+    /// Why the world did not open, see [`ServerHandle::world_failure`].
+    world_failure: Arc<OnceLock<String>>,
     pub(crate) rate_registrations: Option<crate::rate::Registrations>,
     pub(crate) report_limit: Arc<connection::ReportLimit>,
     pub(crate) config: ServerConfig,
@@ -659,6 +662,16 @@ impl ServerHandle {
         ready.cancelled().await;
     }
 
+    /// 世界没能打开的原因（被别的程序占着、缺数据包……），给人看的。打开了、还没开完，或者
+    /// 停下来是别的原因时是 `None`。
+    ///
+    /// Why the world could not be opened (in use elsewhere, missing data packs, ...), for people
+    /// to read. `None` when it opened, is still opening, or the server stopped for another
+    /// reason.
+    pub fn world_failure(&self) -> Option<String> {
+        self.shared.world_failure.get().cloned()
+    }
+
     /// 第二次按停止 / 再按一次 Ctrl+C：强制退出，不再等世界线程存盘。
     /// 第一次停止是优雅关服，会一直等到存档写完。
     /// A second stop request: force quit instead of waiting for the save.
@@ -871,6 +884,7 @@ impl Server {
                 .map(|bound| Arc::new(crate::management::Hub::new(&config, bound))),
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
+            world_failure: Arc::default(),
             rate_registrations,
             report_limit: Arc::default(),
             config,
@@ -1078,6 +1092,7 @@ impl Server {
         let tick_count = self.tick_count.take();
         let ticks = self.shared.tick_metrics.get().cloned();
         let management = self.shared.management.clone();
+        let failure = Arc::clone(&self.shared.world_failure);
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
         // 按真插件定好，不随它打开。
         // The parity table (`BAMBOO_TEST_PLUGIN`) only stands in without real plugins; the
@@ -1104,6 +1119,9 @@ impl Server {
                     }
                     let mut world =
                         World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some(message) = world.startup_error() {
+                        let _ = failure.set(message.to_owned());
+                    }
                     if let Some(lookup) = lookup {
                         world.set_profile_lookup(lookup);
                     }

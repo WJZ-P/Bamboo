@@ -154,6 +154,8 @@ let memory = 96 * MIB;
 /** 开发重启的次数，演示数据里 greeter 的版本号跟着变，看得出「新代码生效」。 */
 let generation = 0;
 
+/** 上次停得不正常：`problem=failed`、`problem=unsaved` 一开场就带着。 */
+let problem = (params.get("problem") as ServerSnapshot["problem"]) ?? null;
 const snapshot = (): ServerSnapshot => ({
   running,
   address: running ? `${settings.host.trim()}:${settings.port}` : null,
@@ -161,6 +163,7 @@ const snapshot = (): ServerSnapshot => ({
   startedAtMs,
   maxPlayers: running ? settings.maxPlayers : null,
   players,
+  problem,
   gameVersion: GAME_VERSION,
   protocolVersion: PROTOCOL_VERSION,
 });
@@ -254,6 +257,7 @@ function chatter() {
 
 async function start(next: ServerSettings): Promise<ServerSnapshot> {
   settings = { ...next };
+  problem = null;
   await new Promise((resolve) => window.setTimeout(resolve, 900));
   if (params.has("fail") || next.port === 1) {
     log("ERROR", "bamboo_desktop::controller", `failed to bind ${next.host}:${next.port}`);
