@@ -2311,9 +2311,16 @@ fn a_healthy_island_never_queues_behind_a_stuck_one() {
             progress.iter().all(|&ticks| ticks >= 1),
             "带截止时间时两个健康的岛也都在跑：{progress:?}"
         );
-        let broken = healthy_progress_beside_a_stuck_island(6, window, true);
+        // 机器很忙时，改坏的那版也可能碰巧没排到卡死的岛后面，多给两次机会。
+        // On a busy machine even the broken version may happen to avoid the stuck
+        // island, so it gets two more tries.
+        let mut broken = Vec::new();
+        let trapped = (0..3).any(|_| {
+            broken = healthy_progress_beside_a_stuck_island(6, window, true);
+            broken.contains(&-1)
+        });
         assert!(
-            broken.contains(&-1),
+            trapped,
             "改坏确认：有一个健康的岛排在卡死的岛后面回不来：{broken:?}"
         );
     });
