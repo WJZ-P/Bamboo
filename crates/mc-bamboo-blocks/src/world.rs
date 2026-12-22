@@ -2738,12 +2738,10 @@ impl<'a> World<'a> {
         // halves, so both are unpacked.
         // 只有战利品表解包是真写：读路径下它也要叫醒本格和关注者。
         // Unpacking a loot table is a real write, even on a read path.
-        let pending = self.level.loot_table_pending(pos);
-        if pending && wake == WakeMode::OnlyUnpack {
+        if self.level.unpack_loot_table(pos) && wake == WakeMode::OnlyUnpack {
             self.level.wake_block_entity(pos);
             self.notify_changed_always(pos);
         }
-        self.level.unpack_loot_table(pos);
         let state = self.block_state(pos);
         for other in self.other_halves(pos, state) {
             self.level.unpack_loot_table(other);

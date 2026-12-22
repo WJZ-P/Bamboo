@@ -2966,11 +2966,15 @@ pub trait Level: LevelSideState + LevelEntities {
     }
 
     /// 官方 `RandomizableContainer.unpackLootTable` 的调用点。有战利品表的容器在
-    /// 第一次被读或写之前先填好内容。默认空实现用于没有战利品表的假世界。
+    /// 第一次被读或写之前先填好内容，返回这次有没有真的填。默认空实现用于没有战利品表的
+    /// 假世界。
     ///
     /// The hook for vanilla `RandomizableContainer.unpackLootTable`. A container with a
-    /// loot table is filled before its first read or write. Fake worlds leave this empty.
-    fn unpack_loot_table(&mut self, _pos: BlockPos) {}
+    /// loot table is filled before its first read or write; returns whether this call filled
+    /// it. Fake worlds leave this empty.
+    fn unpack_loot_table(&mut self, _pos: BlockPos) -> bool {
+        false
+    }
 
     /// 官方 `ContainerEntity.unpackChestVehicleLootTable(null)`：漏斗读实体容器
     /// （运输船）的槽位之前先填好战利品表。默认空实现用于没有战利品表的假世界。

@@ -2586,10 +2586,10 @@ impl Level for RegionLevel<'_> {
         self.block_entities.replace_in_place(entity);
     }
 
-    fn unpack_loot_table(&mut self, pos: BlockPos) {
+    fn unpack_loot_table(&mut self, pos: BlockPos) -> bool {
         self.dirty.mark(pos.chunk());
         if !self.loot_table_pending(pos) {
-            return;
+            return false;
         }
         self.notify_container(pos);
         crate::container_loot::unpack(
@@ -2608,6 +2608,7 @@ impl Level for RegionLevel<'_> {
             },
             pos,
         );
+        true
     }
 
     fn unpack_entity_container_loot_table(&mut self, entity: i32) {
