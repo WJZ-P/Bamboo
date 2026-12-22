@@ -57,4 +57,6 @@ protocol blocks world
 
 连接任务处理网络 I/O 和心跳，主控推进全局状态并路由请求。主世界、下界和末地分别管理区块票和加载流水线；同一维度内相距较远的玩家群可以分到不同的岛。岛持有本地玩家、实体和区块，执行一刻后把跨岛工作交回主控。
 
+主控等下一刻的时候，要及时回应的请求（挖、放、点容器、攻击、命令、聊天、控制台）到了就处理，并立刻把回应发给提请求的人；移动这类每刻都有的包、进服和离开仍等下一刻开头。规则见 `crates/mc-bamboo-game/src/world/between_ticks.rs` 开头。
+
 默认配置允许岛并行推进。`island_threads=0` 切换为齐步执行，`islands=false` 关闭同维度内的拆岛。线程归属、交付顺序和刻间差异见 [世界模型设计](world-model-design.md) 和 [多区域 tick 设计](multi-region-tick-design.md)。

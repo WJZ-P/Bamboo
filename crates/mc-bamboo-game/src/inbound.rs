@@ -7,12 +7,12 @@ use std::sync::{
 };
 
 use mc_bamboo_protocol::packet::{
-    play::{ClientInformation, PlayRequest},
+    play::{ClientInformation, PlayRequest, PlayerCommandKind},
     profile::ProfileProperty,
 };
 use uuid::Uuid;
 
-use crate::outgoing::Outgoing;
+use crate::{bell::Bell, outgoing::Outgoing};
 
 /// 一次登录对应的玩家 ID，同时也是这名玩家的实体 ID。
 ///
@@ -187,6 +187,83 @@ pub enum Inbound {
     Shutdown,
 }
 
+impl Inbound {
+    /// 发出去要不要叫醒世界线程（见 [`crate::bell`]）：发的人在等回应。每刻都有的移动、客户端
+    /// 自己已经做完只是来报一声的（换格、放创造物品、关容器、按键状态）、以及要在刻里做的都不用。
+    /// 没列在这里的请求等到下一刻开头，或者搭别人的铃一起做。
+    ///
+    /// Whether sending this wakes the world thread (see [`crate::bell`]): its
+    /// sender awaits an answer. Moves that come every tick, things the client
+    /// has already done and only reports (hotbar slot, creative items, closing
+    /// a container, key state) and what belongs to the tick do not. A request
+    /// not listed waits for the next tick start or rides along with another ring.
+    pub(crate) fn rings(&self) -> bool {
+        match self {
+            Self::ConsoleCommand(_) | Self::RconCommand(..) | Self::Management(_) => true,
+            Self::Request { request, .. } => match request {
+                PlayRequest::PlayerAction { .. }
+                | PlayRequest::UseItemOn { .. }
+                | PlayRequest::UseItem { .. }
+                | PlayRequest::Attack { .. }
+                | PlayRequest::Interact { .. }
+                | PlayRequest::PickItemFromBlock { .. }
+                | PlayRequest::PickItemFromEntity { .. }
+                | PlayRequest::ContainerClick { .. }
+                | PlayRequest::ContainerButtonClick { .. }
+                | PlayRequest::ContainerSlotStateChanged { .. }
+                | PlayRequest::RenameItem { .. }
+                | PlayRequest::SelectTrade { .. }
+                | PlayRequest::SetBeacon { .. }
+                | PlayRequest::PlaceRecipe { .. }
+                | PlayRequest::SignUpdate { .. }
+                | PlayRequest::EditBook { .. }
+                | PlayRequest::Chat { .. }
+                | PlayRequest::ChatCommand { .. }
+                | PlayRequest::CommandSuggestion { .. }
+                | PlayRequest::ClientCommand { .. }
+                | PlayRequest::ChangeDifficulty { .. }
+                | PlayRequest::LockDifficulty { .. }
+                | PlayRequest::ChangeGameMode { .. }
+                | PlayRequest::SetGameRule { .. }
+                | PlayRequest::SetCommandBlock { .. }
+                | PlayRequest::SetCommandMinecart { .. }
+                | PlayRequest::SetStructureBlock(_)
+                | PlayRequest::SetJigsawBlock(_)
+                | PlayRequest::JigsawGenerate { .. }
+                | PlayRequest::SetTestBlock { .. }
+                | PlayRequest::TestInstanceBlockAction(_)
+                | PlayRequest::SpectatorAction { .. }
+                | PlayRequest::TeleportToEntity { .. }
+                | PlayRequest::BlockEntityTagQuery { .. }
+                | PlayRequest::EntityTagQuery { .. }
+                | PlayRequest::CustomClickAction(_) => true,
+                PlayRequest::PlayerCommand { action, .. } => matches!(
+                    action,
+                    PlayerCommandKind::OpenInventory | PlayerCommandKind::StopSleeping
+                ),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// 只在刻里做、不在刻间做的消息：进服和离开（要挂票、撤票、等区块），以及要停下整个
+    /// 世界的几件事。
+    ///
+    /// Messages handled only inside a tick, never between ticks: joining and
+    /// leaving (tickets, waiting for chunks) and what stops the whole world.
+    pub(crate) fn belongs_to_the_tick(&self) -> bool {
+        matches!(
+            self,
+            Self::Join(_)
+                | Self::Leave { .. }
+                | Self::WhitelistReload(_)
+                | Self::Backup(_)
+                | Self::Shutdown
+        )
+    }
+}
+
 /// 一条排队中的请求占用的配额，销毁时自动归还。
 ///
 /// 连接任务靠计数限制积压：世界线程卡住或者客户端发包太快时断开连接，
@@ -232,11 +309,13 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
     let tags = ConfigurationTags(Arc::new(RwLock::new(crate::NetworkTags::core())));
     let registries = Arc::new(std::sync::OnceLock::new());
     let world_data = Arc::<mc_bamboo_data::world_data::Shared>::default();
+    let bell = Arc::<Bell>::default();
     let sender = InboundSender {
         tags: tags.clone(),
         registries: Arc::clone(&registries),
         world_data: Arc::clone(&world_data),
         stamp: Stamp(Arc::new(AtomicU64::new(0))),
+        bell: Arc::clone(&bell),
         sender,
     };
     (
@@ -246,6 +325,7 @@ pub fn channel() -> (InboundSender, InboundReceiver) {
             tags,
             registries,
             world_data,
+            bell,
             tags_ready: None,
         },
     )
@@ -283,6 +363,7 @@ pub struct InboundSender {
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     world_data: Arc<mc_bamboo_data::world_data::Shared>,
     stamp: Stamp,
+    bell: Arc<Bell>,
     sender: Sender<Sequenced>,
 }
 
@@ -328,9 +409,7 @@ impl InboundSender {
 
     /// 盖上序号发出。世界线程已经结束时失败。
     pub fn send(&self, message: Inbound) -> Result<(), Closed> {
-        self.sender
-            .send(self.stamp.seal(message))
-            .map_err(|_| Closed)
+        send(&self.sender, &self.stamp, &self.bell, message)
     }
 
     /// 给一名玩家开一条自己的队列：发端留给连接任务，收端放进 [`JoinRequest::inbox`]。
@@ -342,11 +421,30 @@ impl InboundSender {
         (
             PlayerSender {
                 stamp: self.stamp.clone(),
+                bell: Arc::clone(&self.bell),
                 sender,
             },
-            PlayerInbox::from_receiver(receiver),
+            PlayerInbox::from_receiver(receiver, Arc::clone(&self.bell)),
         )
     }
+}
+
+/// 盖上序号放进队列，要及时回应的再按铃。先进队列、后按铃（见 [`crate::bell`]）。
+///
+/// Stamp the message and queue it, then ring for one that wants a prompt
+/// answer. Queue first, ring second (see [`crate::bell`]).
+fn send(
+    sender: &Sender<Sequenced>,
+    stamp: &Stamp,
+    bell: &Bell,
+    message: Inbound,
+) -> Result<(), Closed> {
+    let rings = message.rings();
+    sender.send(stamp.seal(message)).map_err(|_| Closed)?;
+    if rings {
+        bell.ring();
+    }
+    Ok(())
 }
 
 /// 主控队列的收端，世界线程持有。
@@ -357,6 +455,7 @@ pub struct InboundReceiver {
     tags: ConfigurationTags,
     registries: Arc<std::sync::OnceLock<Arc<crate::NetworkRegistries>>>,
     world_data: Arc<mc_bamboo_data::world_data::Shared>,
+    bell: Arc<Bell>,
     tags_ready: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -387,6 +486,13 @@ impl InboundReceiver {
     /// Notify once when the world's initial tags are available for configuration.
     pub fn on_initial_tags(&mut self, ready: impl FnOnce() + Send + 'static) {
         self.tags_ready = Some(Box::new(ready));
+    }
+
+    /// 这些队列共用的铃，世界线程两刻之间睡在上面。
+    ///
+    /// The bell these queues share; the world thread sleeps on it between ticks.
+    pub(crate) fn bell(&self) -> &Arc<Bell> {
+        &self.bell
     }
 
     /// 本世界「现在这一代」的单元格：世界开档后发布第一代，以后每次换代再发布。
@@ -446,6 +552,7 @@ impl InboundReceiver {
 #[derive(Clone)]
 pub struct PlayerSender {
     stamp: Stamp,
+    bell: Arc<Bell>,
     sender: Sender<Sequenced>,
 }
 
@@ -456,9 +563,7 @@ impl PlayerSender {
             message,
             Inbound::Request { .. } | Inbound::Leave { .. }
         ));
-        self.sender
-            .send(self.stamp.seal(message))
-            .map_err(|_| Closed)
+        send(&self.sender, &self.stamp, &self.bell, message)
     }
 }
 
@@ -479,7 +584,10 @@ impl PlayerSender {
 /// the start of its tick ([`Self::take_for_island`]) and hands back what it
 /// turns out unable to do ([`Self::defer`]). The master's next drain takes
 /// all three and merges them by number.
-pub struct PlayerInbox(Mutex<InboxState>);
+pub struct PlayerInbox {
+    state: Mutex<InboxState>,
+    bell: Arc<Bell>,
+}
 
 struct InboxState {
     receiver: Receiver<Sequenced>,
@@ -491,7 +599,7 @@ struct InboxState {
 
 impl PlayerInbox {
     fn state(&self) -> std::sync::MutexGuard<'_, InboxState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// 取出已经到达的全部消息，追加到 `out`：岛还没取走的、岛交还的、队列里新到的。
@@ -527,8 +635,15 @@ impl PlayerInbox {
     ///
     /// Hand a message the island cannot handle back to the master. Later
     /// messages of the player must follow (callers go in sequence order).
+    ///
+    /// 照样按铃：主控这一刻做完就能接着做，不必再等一刻。
+    /// Rings as usual: the master can take it right after this tick instead of the next.
     pub(crate) fn defer(&self, message: Sequenced) {
+        let rings = message.message.rings();
         self.state().deferred.push(message);
+        if rings {
+            self.bell.ring();
+        }
     }
 
     /// 有没有交还主控的消息。
@@ -555,17 +670,20 @@ impl PlayerInbox {
 impl Default for PlayerInbox {
     /// 一条没有发端的空队列，给不经过连接层建出来的玩家用。
     fn default() -> Self {
-        Self::from_receiver(mpsc::channel().1)
+        Self::from_receiver(mpsc::channel().1, Arc::default())
     }
 }
 
 impl PlayerInbox {
-    fn from_receiver(receiver: Receiver<Sequenced>) -> Self {
-        Self(Mutex::new(InboxState {
-            receiver,
-            for_island: Vec::new(),
-            deferred: Vec::new(),
-        }))
+    fn from_receiver(receiver: Receiver<Sequenced>, bell: Arc<Bell>) -> Self {
+        Self {
+            state: Mutex::new(InboxState {
+                receiver,
+                for_island: Vec::new(),
+                deferred: Vec::new(),
+            }),
+            bell,
+        }
     }
 }
 

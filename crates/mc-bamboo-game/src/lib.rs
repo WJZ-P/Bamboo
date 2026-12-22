@@ -35,6 +35,7 @@ pub mod advancements;
 #[cfg(test)]
 mod alloc_count;
 mod base_command_block;
+mod bell;
 #[doc(hidden)]
 pub mod bench;
 pub mod biome_lookup;

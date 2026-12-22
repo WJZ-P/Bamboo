@@ -54,7 +54,8 @@ BAMBOO_PROFILE=10 cargo run --release --bin bamboo
 | `tick_total` | `end_tick − begin_tick`，一刻的实际总耗时 |
 | `tick_start_lateness` | 实际开始时刻减去调度器给出的应开始时刻；提前醒了记 0 |
 | `tick_interval_deviation` | \|相邻两刻**实际起点**的间隔 − 50 ms\|，设计稿 1.2「抖动 < 2 ms」看这一项 |
-| `inbound_messages` | 每刻从信箱取出并处理的入站消息数 |
+| `inbound_messages` | 每刻从信箱取出并处理的入站消息数，含上一刻之后在刻间处理掉的 |
+| `between_ticks` | 两刻之间处理一轮请求花的时间，从抽队列到刷出回应；一轮一个样本，不算进 `tick_total` |
 | `online_players` | 每刻开始时的在线玩家数 |
 | `due_scheduled_ticks` | 每刻开始时到期的方块/流体计划刻数 |
 | `entities` | 每刻开始时的实体数 |

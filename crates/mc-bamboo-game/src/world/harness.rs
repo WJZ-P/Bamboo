@@ -120,6 +120,38 @@ pub(crate) fn client_requesting(view_distance: i8) -> ClientInformation {
     }
 }
 
+/// 不借 [`Harness`] 也能投递的把手：世界正被借着的时候（刻间等待里）测试拿它发消息。
+///
+/// A handle that delivers without borrowing the [`Harness`], for tests that
+/// send while the world is borrowed (during the wait between ticks).
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Courier {
+    inbox: crate::inbound::InboundSender,
+    in_flight: Arc<AtomicUsize>,
+}
+
+#[cfg(test)]
+impl Courier {
+    pub(crate) fn send(&self, message: Inbound) {
+        self.inbox.send(message).unwrap();
+    }
+
+    pub(crate) fn request(&self, client: &Client, request: PlayRequest) {
+        let in_flight = InFlight::acquire(&self.in_flight, QUOTA).expect("测试不会用完配额");
+        let message = Inbound::Request {
+            player: client.id,
+            request,
+            in_flight,
+        };
+        assert!(client.inbox.send(message).is_ok());
+    }
+
+    pub(crate) fn leave(&self, client: &Client) {
+        let _ = client.inbox.send(Inbound::Leave { player: client.id });
+    }
+}
+
 /// 测试里的“连接层”：用内存队列给世界线程发消息。
 pub(crate) struct Harness {
     pub(crate) world: World,
@@ -132,6 +164,14 @@ pub(crate) struct Harness {
 }
 
 impl Harness {
+    #[cfg(test)]
+    pub(crate) fn courier(&self) -> Courier {
+        Courier {
+            inbox: self.inbox.clone(),
+            in_flight: Arc::clone(&self.in_flight),
+        }
+    }
+
     /// 发一条关服消息并跑完这一刻，世界循环必须结束。
     pub(crate) fn shut_down(&mut self) {
         self.inbox.send(Inbound::Shutdown).unwrap();

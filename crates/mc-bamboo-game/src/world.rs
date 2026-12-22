@@ -682,6 +682,11 @@ pub(crate) struct Master {
     /// Master-queue messages taken out while waiting for the island (to see a
     /// shutdown request); they are handled by number next tick as usual.
     held_inbound: Vec<Sequenced>,
+    /// 上一刻以后在刻间做掉的消息数，下一刻收包时并进 `inbound_messages`。
+    ///
+    /// Messages handled between ticks since the last tick; the next inbound
+    /// phase adds them to `inbound_messages`.
+    served_between_ticks: u64,
     /// 收到关服请求之后最多再等岛交回多久；过了就不等它，能存的存下来、报告后退出。
     ///
     /// How long to keep waiting for the island after a shutdown request; past
@@ -1171,6 +1176,7 @@ impl World {
                 pool: None,
                 entity_pool: None,
                 held_inbound: Vec::new(),
+                served_between_ticks: 0,
                 island_stop_timeout: ISLAND_STOP_TIMEOUT,
                 island_dead_timeout: config.island_dead_timeout,
                 island_wait: Duration::ZERO,
@@ -1834,7 +1840,7 @@ impl World {
             self.stop_director();
             return;
         }
-        let mut timing = WallTiming;
+        let mut timing = WallTiming::for_this_thread();
         let mut schedule = Schedule::starting_at(self.profiler().now());
         self.master.watchdog = watchdog::Watchdog::start(
             self.master.global.properties.max_tick_time,
@@ -1897,20 +1903,7 @@ impl World {
             } else {
                 schedule.after_tick(now);
             }
-            // W1 刻间窗口：世界线程在这里只用节拍器睡觉、不用宿主，借给 Director
-            // 线程推进流水线；睡醒立刻收回，再进下一刻。开关关着时两行都是空操作。
-            // W1 inter-tick window: the world thread only sleeps on the pacer
-            // here, so lend the host to the Director thread and recall right
-            // after waking, before the next tick. Both are no-ops when off.
-            if !self.master.paused {
-                self.lend_director();
-            }
-            self.master
-                .pacer
-                .wait_until(schedule.deadline(), &mut timing);
-            if !self.master.paused {
-                self.recall_director();
-            }
+            self.idle_until(schedule.deadline(), &mut timing);
         }
         // 每个出口都收回并停掉 Director 线程，之后原样走现有的关服流程。
         // Every exit recalls and stops the Director thread; the existing
@@ -3861,12 +3854,17 @@ impl World {
     /// [`Self::process_inbox`] 的本体。
     fn process_inbox_messages(&mut self) -> ControlFlow<()> {
         // 先全部取出再处理：配额要处理完才归还，连接任务补不进新消息，所以这一步一定会结束。
+        // 先清铃再抽队列，抽得到的消息不会让刻间白醒一次。
+        // Clear the bell before draining, so what is drained here does not
+        // cause an empty round between ticks.
+        self.master.inbox.bell().answer();
         let collect = scope("inbox.collect");
         let (messages, disconnected) = self.collect_inbound();
         drop(collect);
 
+        let served = std::mem::take(&mut self.master.served_between_ticks);
         self.profiler()
-            .record(Metric::InboundMessages, messages.len() as u64);
+            .record(Metric::InboundMessages, served + messages.len() as u64);
         let hand = scope("inbox.hand_to_islands");
         let messages = self.hand_requests_to_islands(messages);
         drop(hand);
@@ -6566,7 +6564,7 @@ fn run_detached_island(island: &mut Island) {
     // 岛在自己的 tick 线程上立刻刷出本刻攒下的出站缓冲，快岛不必等慢岛或主控截止时间。
     // Flush this island's outbound buffers directly on its tick thread so fast
     // islands never wait for slow ones or the master's deadline.
-    island.flushed_bytes = island.region.links.flush();
+    island.flushed_bytes += island.region.links.flush();
     island.save_report = island.save_pass();
 }
 
@@ -6775,6 +6773,11 @@ fn function_phase(global: &mut Global, region: &mut Region) {
     crate::datapack::tick(global, region);
 }
 
+#[path = "world/between_ticks.rs"]
+mod between_ticks;
+#[cfg(test)]
+#[path = "world/between_ticks_tests.rs"]
+mod between_ticks_tests;
 #[path = "world/command_dims.rs"]
 mod command_dims;
 #[cfg(test)]

@@ -525,12 +525,17 @@ pub(crate) enum Metric {
     /// without the bench hooks and tickets that share the inbound phase).
     /// Requests handed to islands under the detached drive are not in it.
     InboxMessages,
+    /// 刻间一轮请求花的时间，从抽队列到刷出回应（`World::idle_until`，一轮一条样本）。
+    ///
+    /// One round of requests between ticks, from draining the queues to
+    /// flushing the answers (`World::idle_until`, one sample per round).
+    BetweenTicks,
     /// 因为落后太多而放弃追赶的次数，只有累计值，没有直方图。
     SkippedCatchUps,
 }
 
 impl Metric {
-    const ALL: [Self; 47] = [
+    const ALL: [Self; 48] = [
         Self::TickTotal,
         Self::TickStartLateness,
         Self::TickIntervalDeviation,
@@ -578,6 +583,7 @@ impl Metric {
         Self::IslandDroppedTicks,
         Self::DirectorRecallWaitUs,
         Self::InboxMessages,
+        Self::BetweenTicks,
     ];
 
     fn name(self) -> &'static str {
@@ -627,6 +633,7 @@ impl Metric {
             Self::IslandFallbackExecute => "island_fallback_execute",
             Self::IslandQueueWait => "island_queue_wait",
             Self::InboxMessages => "inbox_messages",
+            Self::BetweenTicks => "between_ticks",
             Self::IslandDroppedTicks => "island_dropped_ticks",
             Self::DirectorRecallWaitUs => "director_recall_wait_us",
             Self::SkippedCatchUps => "skipped_catch_ups",
@@ -680,7 +687,8 @@ impl Metric {
             | Self::IslandDivide
             | Self::IslandWorldCommand
             | Self::IslandQueueWait
-            | Self::InboxMessages => "ms",
+            | Self::InboxMessages
+            | Self::BetweenTicks => "ms",
         }
     }
 
@@ -700,6 +708,7 @@ impl Metric {
                 | Self::IslandWorldCommand
                 | Self::IslandQueueWait
                 | Self::InboxMessages
+                | Self::BetweenTicks
         )
     }
 }

@@ -74,6 +74,15 @@ impl Default for Mining {
     }
 }
 
+impl Mining {
+    /// 有一格停手时还没挖够，要过几刻才碎（`hasDelayedDestroy`）。
+    ///
+    /// A block let go too early breaks some ticks later (`hasDelayedDestroy`).
+    pub(crate) fn breaks_later(&self) -> bool {
+        self.has_delayed
+    }
+}
+
 /// 处理动作时要用到的玩家状态，先拷一份，好让世界的可变借用不受玩家表限制。
 #[derive(Debug, Clone, Copy)]
 struct Snapshot {

@@ -903,6 +903,28 @@ pub(crate) fn send_block_changed_acks(region: &mut Region) {
     }
 }
 
+/// 刻间一轮做完以后提前给 `players` 发确认，方块变化要已经发过。有一格转成延迟破坏、还没碎的
+/// 玩家不发，留给下一刻：早确认只会让客户端把那格多闪回来一会儿。
+///
+/// After a round between ticks, acknowledge `players` early; the block
+/// changes must have been sent already. A player with a delayed destroy still
+/// pending is left to the next tick: an early acknowledgement would only flash
+/// that block back for longer.
+pub(crate) fn send_early_block_changed_acks(region: &mut Region, players: &[PlayerId]) {
+    for id in players {
+        let Some(player) = region.players.get_mut(id) else {
+            continue;
+        };
+        if player.mining.breaks_later() {
+            continue;
+        }
+        let sequence = mem::replace(&mut player.prediction.pending_ack, NO_SEQUENCE);
+        if sequence != NO_SEQUENCE {
+            region.links.send(*id, &BlockChangedAck { sequence });
+        }
+    }
+}
+
 /// 记下要确认的 sequence。拒绝操作时也要记，客户端的预测靠它结束。
 ///
 /// 负数是畸形包，客户端不会发：踢掉发送者并返回 `false`，调用方要丢弃这个包。

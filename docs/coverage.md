@@ -318,7 +318,7 @@
 ## 3. 未收发的范围和扩展
 
 - **正常游戏**中，四阶段没有进不了连接任务的注册包。配置阶段的 `custom_payload`、配置和游戏的 `pong` 共三项，官方监听器也直接返回。
-- **独立服调试界面**有实际发送路径。`ServerDebugSubscribers.hasRequiredPermissions` 在独立服调用 `PlayerList.isOp`。按订阅及跟踪范围同步方块、区块、实体值和事件，`RemoteSampleLogger` 为订阅 `dedicated_server_tick_time` 的玩家提供刻耗时。`debug_subscriptions` 用已发区块和实体跟踪表过滤，取消订阅、撤销 OP 时停止发送。刻耗时来自主控相邻两刻，刻间没有独立任务队列，任务耗时为 0。实验红石朝向只由实验算法生成，默认规则下没有该值。
+- **独立服调试界面**有实际发送路径。`ServerDebugSubscribers.hasRequiredPermissions` 在独立服调用 `PlayerList.isOp`。按订阅及跟踪范围同步方块、区块、实体值和事件，`RemoteSampleLogger` 为订阅 `dedicated_server_tick_time` 的玩家提供刻耗时。`debug_subscriptions` 用已发区块和实体跟踪表过滤，取消订阅、撤销 OP 时停止发送。刻耗时来自主控相邻两刻，刻间处理请求的时间没有单独计，任务耗时恒为 0。实验红石朝向只由实验算法生成，默认规则下没有该值。
 - **开发环境**的 `/debugconfig` 可以切回配置或向配置中的玩家显示对话框，`/serverpack` 可以推送、撤回资源包。两个命令的注册都受开发环境条件限制。发行版独立服不适用。
 - **实验矿车**的 `move_minecart_along_track` 只在 `ServerEntity.handleMinecartPosRot` 处理 `NewMinecartBehavior` 时发送，依赖 `minecart_improvements`。默认世界不走这条路径。
 - **扩展**包括登录代理查询、游戏插件通道和名单页眉页脚。官方没有对应的主动发送点。品牌、服务器链接和常规资源包推送在配置阶段发送。

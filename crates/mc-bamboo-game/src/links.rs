@@ -725,6 +725,20 @@ impl Links {
         }
         bytes
     }
+
+    /// 同 [`Self::flush`]，但只刷 `players`，别人攒着的包留到刻末。人少，当场逐个叫醒，不经
+    /// 派送口多转一手。
+    ///
+    /// Like [`Self::flush`] for `players` only; what others have buffered stays
+    /// until the end of the tick. They are few, so each connection is woken on
+    /// the spot instead of taking the detour through the outlet.
+    pub(crate) fn flush_to(&mut self, players: &[PlayerId]) -> u64 {
+        debug_assert!(!self.posting(), "出站信箱还开着就刷出");
+        players
+            .iter()
+            .filter_map(|&id| self.open_link(id).map(Link::flush))
+            .sum()
+    }
 }
 
 #[cfg(test)]

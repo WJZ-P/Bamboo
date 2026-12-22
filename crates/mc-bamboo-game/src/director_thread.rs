@@ -55,8 +55,8 @@
 //!
 //! | 窗口 | 可达函数（文件:行） | 碰 `master.host`？ | 在哪一行之前收回 |
 //! |---|---|---|---|
-//! | W1 刻间 | `World::run`（world.rs:1232）借 :1267 / 收 :1271 | 否（窗口里世界线程只睡节拍器） | — |
-//! | W1 刻间 | `Pacer::wait_until`（pacing.rs:36） | 否 | — |
+//! | W1 刻间 | `World::idle_until`（world/between_ticks.rs）里等铃、等下一刻 | 否（窗口里世界线程只睡节拍器） | — |
+//! | W1 刻间 | `World::serve_between_ticks`（同上） | 是（处理请求可能挂票、交付区块） | `idle_until` 每一轮之前 `recall_director()`，做完再借出 |
 //! | W2 分离 | `run_detached_tick` 等岛循环（world.rs:2228-2247）借 :2228 / 收 :2242、:2247 | 否（循环体只收岛、停放） | — |
 //! | W2 分离 | `wait_for_island`（world.rs:2317） | 否（只碰 `master.pool` / `shutdown_requested`） | — |
 //! | W2 分离 | `shut_down_without_island`（world.rs:3844） | 是（:3848/:3855/:3862/:3866） | 调用前 :2242 已 `recall_director()`；函数首行 :3845 `stop_director()` |
@@ -96,8 +96,8 @@
 //!
 //! | Window | Reachable function (file:line) | Touches `master.host`? | Recalled before which line |
 //! |---|---|---|---|
-//! | W1 inter-tick | `World::run` (world.rs:1232) lend :1267 / recall :1271 | No (world thread only sleeps on the pacer) | — |
-//! | W1 inter-tick | `Pacer::wait_until` (pacing.rs:36) | No | — |
+//! | W1 inter-tick | `World::idle_until` (world/between_ticks.rs) waiting for a ring or the next tick | No (world thread only sleeps on the pacer) | — |
+//! | W1 inter-tick | `World::serve_between_ticks` (same file) | Yes (requests may take tickets or deliver chunks) | `idle_until` calls `recall_director()` before each round and lends again after it |
 //! | W2 detached | `run_detached_tick` island-wait loop (world.rs:2228-2247) lend :2228 / recall :2242, :2247 | No (loop only collects / parks islands) | — |
 //! | W2 detached | `wait_for_island` (world.rs:2317) | No (only `master.pool` / `shutdown_requested`) | — |
 //! | W2 detached | `shut_down_without_island` (world.rs:3844) | Yes (:3848/:3855/:3862/:3866) | :2242 `recall_director()` before the call; :3845 `stop_director()` on the first line |
