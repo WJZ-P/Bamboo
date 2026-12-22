@@ -137,6 +137,20 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
     let first = server.join_uuid("Kitten", uuid);
     server.tick();
     crate::item_use_stats::award_stat(server.region(), first.id, Stat::new(StatKind::Mined, 1), 7);
+    let tree = mc_bamboo_advancements::AdvancementTree::global();
+    let root = tree
+        .index("minecraft:story/root")
+        .expect("in the core tree");
+    let criterion = &tree.nodes[root].advancement.criteria[0].0;
+    let awarded = |server: &mut Harness, client: &Client| {
+        server.region().players[&client.id]
+            .advancements
+            .progress
+            .get(&root)
+            .is_some_and(|progress| progress.is_criterion_done(criterion))
+    };
+    let player = server.region().players.get_mut(&first.id).unwrap();
+    assert!(player.advancements.award(tree, root, criterion));
     // 离开时的两份写都排进 IO 队列，世界线程不等。
     let (ready, resume) = server
         .world
@@ -189,6 +203,7 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
         stat_of(&mut server, &again, Stat::new(StatKind::Mined, 1)),
         7
     );
+    assert!(awarded(&mut server, &again), "进度也是");
     resume.send(()).unwrap();
     server.world.master.host.flush_io();
     let text =
@@ -197,7 +212,9 @@ fn the_io_thread_writes_the_json_and_a_rejoin_beats_the_disk() {
         StatsCounter::parse(&text).get(Stat::new(StatKind::Mined, 1)),
         7
     );
-    assert!(crate::save_session::load_player_advancements(&tmp.0, uuid.as_bytes()).is_some());
+    let saved = crate::save_session::load_player_advancements(&tmp.0, uuid.as_bytes())
+        .expect("IO 线程放行后落盘");
+    assert!(saved.progress["minecraft:story/root"].is_criterion_done(criterion));
     server.tick();
     assert_eq!(
         server

@@ -17,6 +17,7 @@
 
 use std::{io, path::PathBuf};
 
+use mc_bamboo_advancements::progress_file::ProgressFile;
 use mc_bamboo_data::version::DATA_VERSION;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::{
@@ -961,10 +962,19 @@ pub fn load_player_bytes(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Optio
     mc_bamboo_storage::world_dir::read_player_bytes(&WorldDir::new(root), &uuid)
 }
 
-/// 连接层进服时读官方 `players/advancements/<uuid>.json` 的原文。
-pub fn load_player_advancements(root: &std::path::Path, uuid_bytes: &[u8; 16]) -> Option<String> {
+/// 连接层进服时读官方 `players/advancements/<uuid>.json` 并解析好。没有这份文件或者解析不了时
+/// 返回 `None`，从头开始。
+///
+/// Called by the connection layer on join: read and parse official
+/// `players/advancements/<uuid>.json`. `None` without the file or when it does not parse:
+/// the player starts over.
+pub fn load_player_advancements(
+    root: &std::path::Path,
+    uuid_bytes: &[u8; 16],
+) -> Option<ProgressFile> {
     let uuid = mc_bamboo_storage::world_dir::player_uuid_string(uuid_bytes);
-    mc_bamboo_storage::world_dir::read_player_advancements(&WorldDir::new(root), &uuid)
+    let text = mc_bamboo_storage::world_dir::read_player_advancements(&WorldDir::new(root), &uuid)?;
+    ProgressFile::decode(&text).ok()
 }
 
 /// 连接层进服时读官方 `players/stats/<uuid>.json` 的原文。

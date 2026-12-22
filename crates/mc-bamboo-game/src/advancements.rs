@@ -220,17 +220,6 @@ impl Default for PlayerAdvancements {
 }
 
 impl PlayerAdvancements {
-    /// 从官方格式的进度档案构造。未知进度、未知判据照官方忽略 / 按定义补齐。
-    pub(crate) fn from_file(
-        source: &crate::datapack::advancements::AdvancementSource,
-        text: Option<&str>,
-    ) -> Self {
-        let file = text
-            .and_then(|text| ProgressFile::decode(text).ok())
-            .unwrap_or_default();
-        Self::from_progress(source, file)
-    }
-
     /// 按 id 把进度搬到另一棵进度树上，新树里没有的丢掉。
     ///
     /// Carry the progress over to another advancement tree by id, dropping what it lacks.
@@ -239,6 +228,10 @@ impl PlayerAdvancements {
         *self = Self::from_progress(source, file);
     }
 
+    /// 从解析好的进度档案构造。未知进度、未知判据照官方忽略 / 按定义补齐。
+    ///
+    /// Build from a parsed progress file. Unknown advancements and criteria are ignored and
+    /// missing ones filled in from the definitions, as in vanilla.
     fn from_progress(
         source: &crate::datapack::advancements::AdvancementSource,
         file: ProgressFile,
@@ -678,12 +671,15 @@ pub fn warm_up_in_background() {
     }
 }
 
-/// 进服时从磁盘读出进度档案。连接层在 JoinRequest 里带进来。
+/// 进服时的进度状态。`file` 是连接层读档时解析好的，带在 JoinRequest 里；没有存档是空的。
+///
+/// The advancement state on join. The connection layer parsed `file` when reading the save and
+/// sent it in the JoinRequest; without a save it is empty.
 pub(crate) fn join_state(
     source: crate::datapack::advancements::AdvancementSource,
-    text: Option<&str>,
+    file: ProgressFile,
 ) -> PlayerAdvancements {
-    PlayerAdvancements::from_file(&source, text)
+    PlayerAdvancements::from_progress(&source, file)
 }
 
 /// 数据包重载后把岛上每名玩家的进度搬到新的进度树上，下一包重发整份。
@@ -822,9 +818,11 @@ mod tests {
             "example:gone".to_owned(),
             AdvancementProgress::start(&tree.nodes[0].advancement),
         );
-        for text in [None, Some(file.encode())] {
-            let state = join_state(source.clone(), text.as_deref());
-            assert_eq!(state.progress.is_empty(), text.is_none());
+        let saved = ProgressFile::decode(&file.encode()).expect("reads back");
+        for file in [ProgressFile::default(), saved] {
+            let new_player = file.progress.is_empty();
+            let state = join_state(source.clone(), file);
+            assert_eq!(state.progress.is_empty(), new_player);
             let mut registered = PlayerAdvancements {
                 progress: state.progress.clone(),
                 ..PlayerAdvancements::default()

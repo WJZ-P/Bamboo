@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mc_bamboo_advancements::progress_file::ProgressFile;
 use mc_bamboo_core::{ChunkPos, DimId, PerDim, scope_profile::scope};
 use mc_bamboo_protocol::{
     packet::play::{ClientCommandKind, ClientInformation, GameMode, PlayRequest},
@@ -4317,8 +4318,10 @@ impl World {
                 .pending_player_text(&uuid_text, file)
                 .map(str::to_owned)
         };
-        let request_advancements = pending_text(self, PlayerTextFile::Advancements)
-            .or_else(|| request.player_advancements.clone());
+        let request_advancements = match pending_text(self, PlayerTextFile::Advancements) {
+            Some(text) => ProgressFile::decode(&text).ok(),
+            None => request.player_advancements.take(),
+        };
         let request_stats =
             pending_text(self, PlayerTextFile::Stats).or_else(|| request.player_stats.take());
         self.master.hybrid.joining.remove(&id);
@@ -4510,7 +4513,7 @@ impl World {
         if let Some(player) = region.players.get_mut(&id) {
             player.advancements = crate::advancements::join_state(
                 region.global.data.advancements.clone(),
-                request_advancements.as_deref(),
+                request_advancements.unwrap_or_default(),
             );
             // 官方 `PlayerList.getPlayerStats` 读档，`placeNewPlayer` 再 `markAllDirty`。
             //

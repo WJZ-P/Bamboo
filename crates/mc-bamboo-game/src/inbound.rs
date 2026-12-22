@@ -6,6 +6,7 @@ use std::sync::{
     mpsc::{self, Receiver, Sender, TryRecvError},
 };
 
+use mc_bamboo_advancements::progress_file::ProgressFile;
 use mc_bamboo_protocol::{
     packet::{
         play::{ClientInformation, PlayRequest, PlayerCommandKind},
@@ -139,8 +140,13 @@ pub struct JoinRequest {
     /// Raw gzip bytes the connection layer read from `players/data/<uuid>.dat`.
     /// `None` means a new player (no save, or saving disabled).
     pub player_data: Option<Vec<u8>>,
-    /// 连接层从 `players/advancements/<uuid>.json` 读到的原文。
-    pub player_advancements: Option<String>,
+    /// 连接层从 `players/advancements/<uuid>.json` 读到并解析好的进度。玩得久的玩家这份有几百
+    /// KB，解析要近一毫秒，所以不留给世界线程。
+    ///
+    /// The advancements the connection layer read and parsed from
+    /// `players/advancements/<uuid>.json`. It grows to hundreds of KB and takes the better
+    /// part of a millisecond to parse, so it is not left to the world thread.
+    pub player_advancements: Option<ProgressFile>,
     /// 连接层从 `players/stats/<uuid>.json` 读到的原文。
     ///
     /// The text the connection layer read from `players/stats/<uuid>.json`.
