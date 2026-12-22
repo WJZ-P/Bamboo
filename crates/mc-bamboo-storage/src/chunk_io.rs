@@ -1,5 +1,5 @@
 //! 区块区域文件的 IO 线程：读写 `region/`、`entities/` 和 `poi/`。读、写分两条队列，
-//! 读优先（读之前先落盘同一区块排在前面的写）；写按组交给几条帮手线程并行压缩，
+//! 读优先（读之前先落盘同一区块排在前面的写）；写交给几条帮手线程并行压缩，
 //! 这条线程只按到达顺序落盘；读回的字节交给同一批帮手解压，按读请求顺序回报。
 //!
 //! 世界线程绝不等待 IO：读请求只是塞进 `requests` 通道，结果在下一刻开头由
@@ -13,7 +13,7 @@
 //! The IO thread for chunk region files: reads and writes `region/`, `entities/`
 //! and `poi/`. Reads and writes queue separately with reads first (writes to
 //! the same chunk queued earlier land before the read); writes are compressed in
-//! parallel groups on helper threads and this thread only writes them in arrival
+//! parallel on helper threads and this thread only writes them in arrival
 //! order. The helpers decompress reads, which are reported in request order.
 //! The world thread never waits for
 //! IO: a read request is only pushed into `requests`, and the result is collected
@@ -47,15 +47,22 @@ use crate::{
 
 /// 一次区域文件读的配额上限，和 NBT 解压上限一致。
 const READ_LIMIT: usize = 1 << 24;
-/// 打开的区域文件缓存上限，超过就整体关掉重开（设计稿 LRU 256 的简化版）。
+/// 打开的区域文件缓存上限，满了就关掉最久没用的一批。
+/// Open region files kept; when full, the least recently used batch is closed.
 const CACHE_LIMIT: usize = 256;
-/// 关服 `flush` 栅栏的墙钟上限。正常关服远早于此；IO 线程卡住时（例如磁盘
-/// 故障）世界线程也必须能退出，不能无限等。超时会作为 Err 报出来。
+/// 缓存满时一次关掉几个：要落盘的几个一起落，不必每开一个新文件就落一次盘。
+/// Files closed at once when the cache is full: their syncs share one batch
+/// instead of one per newly opened file.
+const CACHE_EVICT: usize = CACHE_LIMIT / 4;
+/// 关服 `flush` 栅栏最多容忍 IO 线程多久**没有进展**。积压再多、磁盘再慢，只要还在
+/// 一条条往下写就一直等；IO 线程卡住时（例如磁盘故障）世界线程也必须能退出，超时作为
+/// `Err` 报出来。
 ///
-/// Wall-clock bound for the shutdown `flush` barrier. Normal shutdown returns
-/// far earlier; a stuck IO thread (e.g. a disk failure) must still let the world
-/// thread exit instead of waiting forever. A timeout is reported as `Err`.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the shutdown `flush` barrier tolerates the IO thread making **no
+/// progress**. However large the backlog or slow the disk, it keeps waiting
+/// while requests are being completed; a stuck IO thread (e.g. a disk failure)
+/// must still let the world thread exit, so a stall is reported as `Err`.
+const FLUSH_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 一次区块写里某一份文件（`region/`、`entities/`、`poi/` 之一）怎么处理。
 ///
@@ -484,7 +491,9 @@ impl ChunkIo {
             failed_since_barrier: false,
             reads: VecDeque::new(),
             decoding: VecDeque::new(),
+            zipping: VecDeque::new(),
             ops: VecDeque::new(),
+            zip_threads: ZIP_THREADS,
         };
         // IO 线程只读写已经编好的字节（区域文件、压缩），不解区块内容，不读标签也不读
         // 启动表，所以不绑定。
@@ -859,16 +868,28 @@ impl ChunkIo {
                 "chunk IO thread stopped",
             ));
         }
-        match wait.recv_timeout(FLUSH_TIMEOUT) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "chunk IO flush timed out at shutdown",
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "chunk IO thread stopped during flush",
-            )),
+        let mut left = self.in_flight_requests();
+        loop {
+            match wait.recv_timeout(FLUSH_STALL_TIMEOUT) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = self.in_flight_requests();
+                    if now < left {
+                        left = now;
+                        continue;
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "chunk IO flush made no progress at shutdown",
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "chunk IO thread stopped during flush",
+                    ));
+                }
+            }
         }
     }
 
@@ -1025,9 +1046,21 @@ fn scan_existing_chunks(region_dir: &Path) -> HashSet<ChunkPos> {
 #[derive(Default)]
 struct Cache {
     codecs: Codecs,
-    files: HashMap<(u8, RegionPos), RegionFile>,
+    files: HashMap<(u8, RegionPos), CachedRegion>,
+    /// 每次取用加一，用来找最久没用的文件。
+    /// Counts lookups, to find the least recently used files.
+    clock: u64,
+    /// 腾位置关文件时没能落盘的 `(路径, 原因)`，下一次 [`Self::sync_all`] 一起报出去。
+    /// `(path, reason)` of files that failed to sync while being evicted,
+    /// reported by the next [`Self::sync_all`].
+    evict_failures: Vec<(String, String)>,
     /// 这条 IO 线程管的维度。
     dim: DimId,
+}
+
+struct CachedRegion {
+    region: RegionFile,
+    used: u64,
 }
 
 /// 维度 `dim` 下第 `kind` 类区域文件的目录（0 = `region/`，1 = `entities/`，2 = `poi/`）。
@@ -1054,10 +1087,10 @@ fn out_of_handles(error: &str) -> bool {
 impl Cache {
     fn file(&mut self, dir: &WorldDir, kind: u8, pos: ChunkPos) -> io::Result<&mut RegionFile> {
         let key = (kind, RegionPos::of(pos));
+        self.clock += 1;
         if !self.files.contains_key(&key) {
             if self.files.len() >= CACHE_LIMIT {
-                // 简化版 LRU：满了就整体关掉，下次按需重开。写已经各自落盘。
-                self.close_all();
+                self.evict(CACHE_EVICT);
             }
             let directory = kind_dir(dir, self.dim, kind);
             let mut opened =
@@ -1069,24 +1102,38 @@ impl Cache {
                 // 进程能打开的文件数先到顶：关掉缓存着的再试一次，不让存盘从此全部失败。
                 // The process ran out of file handles first: close the cached
                 // ones and retry, so saving does not fail from here on.
-                self.close_all();
+                self.evict(usize::MAX);
                 opened = open_region(&directory, key.1, dir.region_compression())
                     .map_err(|e| e.to_string());
             }
             let region = opened.map_err(io::Error::other)?;
-            self.files.insert(key, region);
+            self.files.insert(key, CachedRegion { region, used: 0 });
         }
-        Ok(self.files.get_mut(&key).expect("刚插入"))
+        let cached = self.files.get_mut(&key).expect("刚插入");
+        cached.used = self.clock;
+        Ok(&mut cached.region)
     }
 
-    /// 刷盘后关掉所有缓存的区域文件。 / Sync and close every cached region file.
-    fn close_all(&mut self) {
-        let mut old = std::mem::take(&mut self.files);
-        let mut dirty: Vec<&mut RegionFile> = old
-            .values_mut()
-            .filter(|region| region.is_dirty())
+    /// 关掉最久没用的 `count` 个文件，改过的先一起落盘；落盘失败的留给下一道栅栏报。
+    /// Close the `count` least recently used files, syncing the changed ones
+    /// together first; sync failures are kept for the next barrier.
+    fn evict(&mut self, count: usize) {
+        let mut oldest: Vec<(u64, (u8, RegionPos))> = self
+            .files
+            .iter()
+            .map(|(&key, cached)| (cached.used, key))
             .collect();
-        let _ = sync_batch(&mut dirty);
+        if count < oldest.len() {
+            oldest.select_nth_unstable_by_key(count, |&(used, _)| used);
+            oldest.truncate(count);
+        }
+        let mut closing: Vec<RegionFile> = oldest
+            .into_iter()
+            .filter_map(|(_, key)| self.files.remove(&key))
+            .map(|cached| cached.region)
+            .collect();
+        let failures = sync_changed(closing.iter_mut());
+        self.evict_failures.extend(failures);
     }
 
     /// 刷盘并返回失败的 `(路径, 原因)`；由 worker 送回世界线程记 `error!`。
@@ -1094,30 +1141,28 @@ impl Cache {
     /// the worker can report it to the world thread.
     ///
     /// 只同步上次落盘以来改过的文件（没改过的没有新数据要落），并且一批一起做
-    /// （见 [`sync_batch`]）。
+    /// （见 [`sync_batch`]）。之前腾位置时落盘失败的也在返回里。
     /// Only files changed since their last sync are synced (the rest hold
-    /// nothing new), together as one batch (see [`sync_batch`]).
-    fn sync_all(&mut self, dir: &WorldDir) -> Vec<(String, String)> {
-        let mut keys = Vec::new();
-        let mut dirty: Vec<&mut RegionFile> = Vec::new();
-        for (key, region) in &mut self.files {
-            if region.is_dirty() {
-                keys.push(*key);
-                dirty.push(region);
-            }
-        }
-        sync_batch(&mut dirty)
-            .into_iter()
-            .map(|(index, error)| {
-                let (kind, region_pos) = keys[index];
-                let directory = kind_dir(dir, self.dim, kind);
-                (
-                    directory.join(region_pos.file_name()).display().to_string(),
-                    error.to_string(),
-                )
-            })
-            .collect()
+    /// nothing new), together as one batch (see [`sync_batch`]). Failures from
+    /// earlier evictions are included.
+    fn sync_all(&mut self) -> Vec<(String, String)> {
+        let mut failures = std::mem::take(&mut self.evict_failures);
+        failures.extend(sync_changed(
+            self.files.values_mut().map(|cached| &mut cached.region),
+        ));
+        failures
     }
+}
+
+/// 把其中改过的文件一起落盘，返回失败的 `(路径, 原因)`。
+/// Sync the changed files among these as one batch; returns `(path, reason)`
+/// for each failure.
+fn sync_changed<'a>(files: impl Iterator<Item = &'a mut RegionFile>) -> Vec<(String, String)> {
+    let mut dirty: Vec<&mut RegionFile> = files.filter(|region| region.is_dirty()).collect();
+    sync_batch(&mut dirty)
+        .into_iter()
+        .map(|(index, error)| (dirty[index].path().display().to_string(), error.to_string()))
+        .collect()
 }
 
 /// 把一批写/刷盘失败送回世界线程信箱，`pos/seq` 只对区块写非空。
@@ -1228,14 +1273,15 @@ fn panic_replies(request: &Request) -> Vec<Reply> {
     }
 }
 
-/// 一组写的各份文件最多用几条线程并行压缩。IO 线程自己只写盘。
-/// Threads that compress one write group's files in parallel; the IO thread
-/// itself only touches the disk.
+/// 运行中最多用几条线程并行压缩和解压，不和 tick 线程抢核。IO 线程自己只读写盘。
+/// Threads that compress and decompress while the game runs, leaving the tick
+/// threads their cores; the IO thread itself only touches the disk.
 const ZIP_THREADS: usize = 4;
-/// 一组最多几条写：一组压完、写完才回头看有没有新的读，所以读最多等一组。
-/// Writes per group: new reads are looked at between groups, so a read waits
-/// for at most one group.
-const WRITE_GROUP: usize = 16;
+/// 每条压缩线程最多排几条写：压缩和落盘重叠着做，两边都不空等。
+/// Writes queued per compression thread, so compressing and writing overlap
+/// and neither side waits idle.
+const WRITES_PER_THREAD: usize = 4;
+
 /// 一份文件压好之后要做的事。
 /// What to do with one file once compressed.
 enum Prepared {
@@ -1246,10 +1292,25 @@ enum Prepared {
     Failed(String),
 }
 
-/// IO 线程的状态：读、写分两条队列，读优先；写在交给磁盘之前成组并行压缩。
+/// 正在压缩、还没落盘的一条写。
+/// One write being compressed, not on disk yet.
+struct ZippingWrite {
+    pos: ChunkPos,
+    seq: u64,
+    timestamp: i32,
+    cells: [ZippingCell; 3],
+}
+
+enum ZippingCell {
+    Skip,
+    Delete,
+    Data(Result<Pending, String>),
+}
+
+/// IO 线程的状态：读、写分两条队列，读优先；写在交给磁盘之前并行压缩。
 ///
 /// The IO thread's state: separate read and write queues with reads first;
-/// writes are compressed in parallel groups before they reach the disk.
+/// writes are compressed in parallel before they reach the disk.
 struct Worker {
     protected: Arc<RwLock<HashSet<ChunkPos>>>,
     dir: WorldDir,
@@ -1273,9 +1334,17 @@ struct Worker {
     /// 在飞的解压按读入顺序回报，写和栅栏都不能越过。
     /// Publish pending decodes in read order, before writes and barriers.
     decoding: VecDeque<PendingRead>,
+    /// 已经交给帮手压缩的写，按到达顺序落盘；都在 `ops` 里的请求之前。
+    /// Writes handed to the helpers, landing in arrival order; all of them come
+    /// before the requests in `ops`.
+    zipping: VecDeque<ZippingWrite>,
     /// 其余请求（写、栅栏、独立文件、测试接缝），严格按到达顺序。
     /// Everything else (writes, barriers, files, test seams) in arrival order.
     ops: VecDeque<Request>,
+    /// 压缩能用几条线程。平时是 [`ZIP_THREADS`]；收到关服栅栏后游戏已经停了，用满核。
+    /// Compression threads allowed: [`ZIP_THREADS`] normally, every core once
+    /// the shutdown barrier arrived and the game has stopped.
+    zip_threads: usize,
 }
 
 /// 处理完一条请求之后要不要退出线程。
@@ -1332,14 +1401,23 @@ impl Worker {
                 }
                 self.ops.push_back(request);
             }
+            Request::Flush { .. } => {
+                // 只有关服才排这种栅栏：没有 tick 线程要让，剩下的写尽快压完。
+                // Only shutdown queues this barrier: no tick threads to spare
+                // cores for, so the remaining writes compress on all of them.
+                self.zip_threads = thread::available_parallelism()
+                    .map_or(ZIP_THREADS, |cores| cores.get().max(ZIP_THREADS));
+                self.ops.push_back(request);
+            }
             other => self.ops.push_back(other),
         }
     }
 
     /// 队列里所有还没处理的请求从在途计数里扣掉（线程要退出时）。
     fn drop_queued(&mut self) {
-        let queued = self.reads.len() + self.ops.len();
+        let queued = self.reads.len() + self.zipping.len() + self.ops.len();
         self.reads.clear();
+        self.zipping.clear();
         self.ops.clear();
         self.in_flight.fetch_sub(queued, Ordering::SeqCst);
     }
@@ -1376,25 +1454,35 @@ impl Worker {
                 index += 1;
             }
         }
-        if !earlier.is_empty() {
+        // 这个区块正在压缩的写先落盘；连同排在它前面的，顺序不变。
+        // Writes to this chunk being compressed land first, together with those
+        // ahead of them, keeping the order.
+        let zipping = self
+            .zipping
+            .iter()
+            .rposition(|write| write.pos == pos)
+            .map_or(0, |last| last + 1);
+        if zipping > 0 || !earlier.is_empty() {
             self.drain_reads();
         }
-        if earlier
-            .iter()
-            .any(|op| matches!(op, Request::ClaimStructure { .. }))
-        {
-            let mut writes = Vec::new();
+        for _ in 0..zipping {
+            self.land_write();
+        }
+        if !earlier.is_empty() {
+            // 它们越过了别的区块的写：区块之间互不影响，同一区块仍按到达顺序。
+            // These overtake writes to other chunks: chunks do not affect each
+            // other, and one chunk's requests keep their arrival order.
+            let others = std::mem::take(&mut self.zipping);
             for op in earlier {
                 if matches!(op, Request::Write { .. }) {
-                    writes.push(op);
+                    self.start_write(op);
                 } else {
-                    self.write_group(std::mem::take(&mut writes));
+                    self.land_writes();
                     self.serve_op(op);
                 }
             }
-            self.write_group(writes);
-        } else if !earlier.is_empty() {
-            self.write_group(earlier);
+            self.land_writes();
+            self.zipping = others;
         }
         let width = self.decoding.len() + 1;
         let cells = catch_unwind(AssertUnwindSafe(|| {
@@ -1429,96 +1517,122 @@ impl Worker {
         }
     }
 
-    /// 一组写：每份文件只在自己是最新 seq 时写，一份都轮不到的整条跳过；要写的几份
-    /// 先在帮手线程上并行压缩，再按到达顺序落盘。
-    ///
-    /// A write group: each file is written only when this is its newest seq,
-    /// and a request with none left is skipped. The files to write are first
-    /// compressed in parallel on helper threads, then written in arrival order.
-    fn write_group(&mut self, group: Vec<Request>) {
-        let mut jobs: Vec<(usize, usize, Vec<u8>)> = Vec::new();
-        let mut prepared: Vec<[Prepared; 3]> = Vec::with_capacity(group.len());
-        let mut heads = Vec::with_capacity(group.len());
-        for (slot, request) in group.into_iter().enumerate() {
-            let Request::Write {
-                pos,
-                seq,
-                cells,
-                timestamp,
-            } = request
-            else {
-                unreachable!("写组里只有写");
-            };
-            let mut cells_out = [Prepared::Skip, Prepared::Skip, Prepared::Skip];
-            for (kind, cell) in cells.into_iter().enumerate() {
-                if self.latest.get(&(pos, kind)) != Some(&seq) {
-                    continue;
-                }
-                match cell {
-                    CellWrite::Keep => {}
-                    CellWrite::Delete => cells_out[kind] = Prepared::Delete,
-                    CellWrite::Write(bytes) => jobs.push((slot, kind, bytes)),
-                }
-            }
-            prepared.push(cells_out);
-            heads.push((pos, seq, timestamp));
+    /// 把队头连着的写交给帮手压缩，直到排满。
+    /// Hand the writes at the head of the queue to the helpers until the
+    /// window is full.
+    fn start_writes(&mut self) {
+        while self.zipping.len() < self.zip_threads * WRITES_PER_THREAD
+            && matches!(self.ops.front(), Some(Request::Write { .. }))
+        {
+            let write = self.ops.pop_front().expect("刚看过");
+            self.start_write(write);
         }
-        let width = jobs.len();
+    }
+
+    /// 开始一条写：每份文件只在自己是最新 seq 时才压缩。
+    /// Start one write: each file is compressed only when this is its newest seq.
+    fn start_write(&mut self, request: Request) {
+        let Request::Write {
+            pos,
+            seq,
+            cells,
+            timestamp,
+        } = request
+        else {
+            unreachable!("这里只有写");
+        };
         let compression = self.dir.region_compression();
-        let pending: Vec<_> = jobs
-            .into_iter()
-            .map(|(slot, kind, bytes)| {
-                (
-                    slot,
-                    kind,
+        let mut kind = 0;
+        let cells = cells.map(|cell| {
+            let newest = self.latest.get(&(pos, kind)) == Some(&seq);
+            kind += 1;
+            match cell {
+                CellWrite::Keep => ZippingCell::Skip,
+                _ if !newest => ZippingCell::Skip,
+                CellWrite::Delete => ZippingCell::Delete,
+                CellWrite::Write(bytes) => ZippingCell::Data(
                     self.cache
                         .codecs
-                        .submit(Job::Compress(bytes, compression), width),
-                )
-            })
-            .collect();
-        for (slot, kind, result) in pending {
-            prepared[slot][kind] = match result.and_then(Pending::finish) {
-                Ok(bytes) => Prepared::Data(bytes),
-                Err(error) => Prepared::Failed(error),
-            };
+                        .submit(Job::Compress(bytes, compression), self.zip_threads),
+                ),
+            }
+        });
+        self.zipping.push_back(ZippingWrite {
+            pos,
+            seq,
+            timestamp,
+            cells,
+        });
+    }
+
+    fn land_writes(&mut self) {
+        while !self.zipping.is_empty() {
+            self.land_write();
         }
-        for ((pos, seq, timestamp), cells) in heads.into_iter().zip(prepared) {
-            let live: [bool; 3] =
-                std::array::from_fn(|kind| !matches!(cells[kind], Prepared::Skip));
-            let mut outbox = Vec::new();
-            if live.iter().any(|&live| live) {
-                let present = live[0].then(|| matches!(cells[0], Prepared::Data(_)));
-                let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
-                let skipped = protected.contains(&pos);
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    if skipped {
-                        Vec::new()
-                    } else {
-                        write_one(&mut self.cache, &self.dir, pos, &cells, timestamp)
-                    }
-                }));
-                drop(protected);
-                let failures = outcome.unwrap_or_else(|_| {
-                    vec![("<io task>".to_owned(), "IO task panicked".to_owned())]
-                });
-                // 只有要写的几份都写成功才回 Written；失败绝不谎报成功。
+    }
+
+    /// 等最早那条写压完，落盘并回执。压缩期间来了更新的写，被顶掉的几份不落；一份都
+    /// 不剩的整条跳过。
+    ///
+    /// Wait for the oldest write's compression, write it and reply. Files that a
+    /// newer write superseded meanwhile are skipped, and so is the whole write
+    /// when none is left.
+    fn land_write(&mut self) {
+        let Some(ZippingWrite {
+            pos,
+            seq,
+            timestamp,
+            cells,
+        }) = self.zipping.pop_front()
+        else {
+            return;
+        };
+        let mut kind = 0;
+        let cells = cells.map(|cell| {
+            let newest = self.latest.get(&(pos, kind)) == Some(&seq);
+            kind += 1;
+            match cell {
+                _ if !newest => Prepared::Skip,
+                ZippingCell::Skip => Prepared::Skip,
+                ZippingCell::Delete => Prepared::Delete,
+                ZippingCell::Data(result) => match result.and_then(Pending::finish) {
+                    Ok(bytes) => Prepared::Data(bytes),
+                    Err(error) => Prepared::Failed(error),
+                },
+            }
+        });
+        let live: [bool; 3] = std::array::from_fn(|kind| !matches!(cells[kind], Prepared::Skip));
+        let mut outbox = Vec::new();
+        if live.iter().any(|&live| live) {
+            let present = live[0].then(|| matches!(cells[0], Prepared::Data(_)));
+            let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
+            let skipped = protected.contains(&pos);
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
                 if skipped {
-                    outbox.push(Reply::Protected { pos, seq });
-                } else if failures.is_empty() {
-                    outbox.push(Reply::Written { pos, seq, present });
-                } else if report_failures(&mut outbox, failures, Some(pos), Some(seq)) {
-                    self.failed_since_barrier = true;
+                    Vec::new()
+                } else {
+                    write_one(&mut self.cache, &self.dir, pos, &cells, timestamp)
                 }
-                // 写成功或失败都算处理完，清掉去重记账（F6）。
-                for (kind, &live) in live.iter().enumerate() {
-                    if live {
-                        self.latest.remove(&(pos, kind));
-                    }
+            }));
+            drop(protected);
+            let failures = outcome
+                .unwrap_or_else(|_| vec![("<io task>".to_owned(), "IO task panicked".to_owned())]);
+            // 只有要写的几份都写成功才回 Written；失败绝不谎报成功。
+            if skipped {
+                outbox.push(Reply::Protected { pos, seq });
+            } else if failures.is_empty() {
+                outbox.push(Reply::Written { pos, seq, present });
+            } else if report_failures(&mut outbox, failures, Some(pos), Some(seq)) {
+                self.failed_since_barrier = true;
+            }
+            // 写成功或失败都算处理完，清掉去重记账（F6）。
+            for (kind, &live) in live.iter().enumerate() {
+                if live {
+                    self.latest.remove(&(pos, kind));
                 }
             }
-            self.finish(outbox);
         }
+        self.finish(outbox);
     }
 
     /// 写以外的操作，严格按到达顺序。
@@ -1664,7 +1778,7 @@ impl Worker {
                 }
             }
             Request::Flush { done } => {
-                let failures = self.cache.sync_all(&self.dir);
+                let failures = self.cache.sync_all();
                 let sync_failed = report_failures(&mut outbox, failures.clone(), None, None);
                 let failed = self.failed_since_barrier || sync_failed || !failures.is_empty();
                 let result = if failed {
@@ -1679,8 +1793,7 @@ impl Worker {
                 self.failed_since_barrier = false;
             }
             Request::Barrier { seq } => {
-                let sync_failed =
-                    report_failures(&mut outbox, self.cache.sync_all(&self.dir), None, None);
+                let sync_failed = report_failures(&mut outbox, self.cache.sync_all(), None, None);
                 let ok = !self.failed_since_barrier && !sync_failed;
                 outbox.push(Reply::Flushed { seq, ok });
                 self.failed_since_barrier = false;
@@ -1697,7 +1810,7 @@ impl Worker {
             self.failed_since_barrier = true;
         }
         if stop {
-            let _ = report_failures(&mut outbox, self.cache.sync_all(&self.dir), None, None);
+            let _ = report_failures(&mut outbox, self.cache.sync_all(), None, None);
             self.drop_queued();
         }
         self.finish(outbox);
@@ -1708,18 +1821,19 @@ impl Worker {
     }
 }
 
-/// IO 线程：读写分两条队列，读优先（读之前先落盘同一区块排在前面的写）；写按组
-/// 并行压缩后按到达顺序落盘；栅栏、独立文件和测试接缝严格按到达顺序。
+/// IO 线程：读写分两条队列，读优先（读之前先落盘同一区块排在前面的写）；写交给帮手
+/// 压缩，压好的按到达顺序落盘，每落一条就回头看有没有新的读；栅栏、独立文件和测试接缝
+/// 严格按到达顺序。
 ///
 /// The IO thread: separate read and write queues with reads first (writes to
-/// the same chunk queued earlier land before the read); writes are compressed
-/// in parallel groups and land in arrival order; barriers, standalone files
-/// and test seams keep strict arrival order.
+/// the same chunk queued earlier land before the read); helpers compress the
+/// writes, which land in arrival order with a look at new reads after each one;
+/// barriers, standalone files and test seams keep strict arrival order.
 fn worker_loop(mut worker: Worker, rx: Receiver<Request>, dead: Arc<AtomicBool>) {
     let _guard = DeathGuard(dead);
     let mut disconnected = false;
     loop {
-        if worker.reads.is_empty() && worker.ops.is_empty() {
+        if worker.reads.is_empty() && worker.zipping.is_empty() && worker.ops.is_empty() {
             if disconnected {
                 break;
             }
@@ -1742,13 +1856,9 @@ fn worker_loop(mut worker: Worker, rx: Receiver<Request>, dead: Arc<AtomicBool>)
             worker.serve_read(read);
             continue;
         }
-        let mut group = Vec::new();
-        while group.len() < WRITE_GROUP && matches!(worker.ops.front(), Some(Request::Write { .. }))
-        {
-            group.push(worker.ops.pop_front().expect("刚看过"));
-        }
-        if !group.is_empty() {
-            worker.write_group(group);
+        worker.start_writes();
+        if !worker.zipping.is_empty() {
+            worker.land_write();
             continue;
         }
         if let Some(op) = worker.ops.pop_front()
@@ -1758,7 +1868,7 @@ fn worker_loop(mut worker: Worker, rx: Receiver<Request>, dead: Arc<AtomicBool>)
         }
     }
     let mut outbox = Vec::new();
-    let _ = report_failures(&mut outbox, worker.cache.sync_all(&worker.dir), None, None);
+    let _ = report_failures(&mut outbox, worker.cache.sync_all(), None, None);
     for reply in outbox {
         let _ = worker.tx.send(reply);
         worker.notify();

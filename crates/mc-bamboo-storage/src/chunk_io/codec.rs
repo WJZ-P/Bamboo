@@ -1,6 +1,6 @@
-//! 文件只交给 IO 线程，帮手只拿到拥有的字节。队列长度由读窗口和写组限制。
+//! 文件只交给 IO 线程，帮手只拿到拥有的字节。队列长度由读窗口和写窗口限制。
 //! Only the IO thread owns files. Helpers get owned bytes, bounded by the
-//! read window and write group size.
+//! read and write windows.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use super::{READ_LIMIT, ZIP_THREADS};
+use super::READ_LIMIT;
 use crate::anvil::{CompressedCell, RegionCompression};
 
 type Output = Result<Vec<u8>, String>;
@@ -56,10 +56,10 @@ pub(super) struct Codecs {
 }
 
 impl Codecs {
-    /// 同一批任务轮转分配，孤立请求只需一个帮手。
-    /// Round-robin a batch. An isolated request needs just one helper.
+    /// 任务轮转分配，每次提交最多添一个帮手，直到 `width` 个。
+    /// Round-robin the jobs; each submit adds at most one helper, up to `width`.
     pub(super) fn submit(&mut self, job: Job, width: usize) -> Result<Pending, String> {
-        if self.helpers.len() < width.clamp(1, ZIP_THREADS) {
+        if self.helpers.len() < width {
             let (tx, rx) = mpsc::channel::<(Job, SyncSender<Output>)>();
             let thread = thread::Builder::new()
                 .name("bamboo-region-codec".into())
