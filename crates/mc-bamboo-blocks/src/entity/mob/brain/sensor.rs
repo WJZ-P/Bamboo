@@ -1025,32 +1025,20 @@ fn sense_items(cx: &mut Cx) {
     );
 }
 
-/// 官方 `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES` 完整 11 项表。
+/// 官方 `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES` 的全部 11 项，不在表里返回 `None`。
 ///
-/// The full 11-entry `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES` table.
-pub const ACCEPTABLE_DISTANCE_FROM_HOSTILES: [(&str, f32); 11] = [
-    ("minecraft:drowned", 8.0),
-    ("minecraft:evoker", 12.0),
-    ("minecraft:husk", 8.0),
-    ("minecraft:illusioner", 12.0),
-    ("minecraft:pillager", 15.0),
-    ("minecraft:ravager", 12.0),
-    ("minecraft:vex", 8.0),
-    ("minecraft:vindicator", 10.0),
-    ("minecraft:zoglin", 10.0),
-    ("minecraft:zombie", 8.0),
-    ("minecraft:zombie_villager", 8.0),
-];
-
-/// 按已建模的 [`MobType`] 查 `ACCEPTABLE_DISTANCE_FROM_HOSTILES`，不在表里返回 `None`。
-///
-/// Looks up a modelled [`MobType`] in `ACCEPTABLE_DISTANCE_FROM_HOSTILES`, returning
-/// `None` if it is not a villager hostile.
+/// All 11 entries of `VillagerHostilesSensor.ACCEPTABLE_DISTANCE_FROM_HOSTILES`, or `None`
+/// for a mob villagers do not run from.
 pub const fn villager_hostile_distance(mob_type: MobType) -> Option<f32> {
     match mob_type {
-        MobType::Drowned | MobType::Husk | MobType::Zombie => Some(8.0),
+        MobType::Drowned
+        | MobType::Husk
+        | MobType::Vex
+        | MobType::Zombie
+        | MobType::ZombieVillager => Some(8.0),
+        MobType::Vindicator | MobType::Zoglin => Some(10.0),
+        MobType::Evoker | MobType::Illusioner | MobType::Ravager => Some(12.0),
         MobType::Pillager => Some(15.0),
-        MobType::Zoglin => Some(10.0),
         _ => None,
     }
 }
@@ -1372,12 +1360,25 @@ mod tests {
             ]
         );
 
-        assert_eq!(ACCEPTABLE_DISTANCE_FROM_HOSTILES.len(), 11);
-        assert_eq!(villager_hostile_distance(MobType::Zombie), Some(8.0));
-        assert_eq!(villager_hostile_distance(MobType::Husk), Some(8.0));
-        assert_eq!(villager_hostile_distance(MobType::Drowned), Some(8.0));
-        assert_eq!(villager_hostile_distance(MobType::Pillager), Some(15.0));
+        for (mob_type, distance) in [
+            (MobType::Drowned, 8.0),
+            (MobType::Evoker, 12.0),
+            (MobType::Husk, 8.0),
+            (MobType::Illusioner, 12.0),
+            (MobType::Pillager, 15.0),
+            (MobType::Ravager, 12.0),
+            (MobType::Vex, 8.0),
+            (MobType::Vindicator, 10.0),
+            (MobType::Zoglin, 10.0),
+            (MobType::Zombie, 8.0),
+            (MobType::ZombieVillager, 8.0),
+        ] {
+            assert_eq!(villager_hostile_distance(mob_type), Some(distance));
+            // `NearestVisible::has_hostile_type` 用它提前退出，漏一种就永远看不见那一种。
+            assert!(mob_type.is_enemy(), "{mob_type:?}");
+        }
         assert_eq!(villager_hostile_distance(MobType::Creeper), None);
+        assert_eq!(villager_hostile_distance(MobType::Phantom), None);
         assert_eq!(villager_hostile_distance(MobType::Cow), None);
     }
 }

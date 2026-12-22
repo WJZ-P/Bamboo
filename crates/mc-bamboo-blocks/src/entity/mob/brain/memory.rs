@@ -681,16 +681,13 @@ pub struct NearestVisible {
     /// Mob type aligned with `entities`; `None` for players and non-mob entities.
     pub mob_types: Vec<Option<MobType>>,
     /// 列表里有没有敌对类型。`VillagerHostilesSensor` 没有敌对类型时可直接擦记忆，
-    /// 不必逐项测距离。当前用 `MobType::is_enemy` 作保守超集：官方精确集合
-    /// `ACCEPTABLE_DISTANCE_FROM_HOSTILES` 的多数灾厄 / 僵尸类生物期 3 才建模，
-    /// 超集只会少做早退、不会误擦；精确的判定走 [`Self::has_type`]。
+    /// 不必逐项测距离。用的是 `MobType::is_enemy`，比官方的
+    /// `ACCEPTABLE_DISTANCE_FROM_HOSTILES` 宽：只会少做早退、不会误擦。
     ///
     /// Whether the list contains a hostile type. `VillagerHostilesSensor` can erase
     /// its memory at once when there is none, without a per-entry distance test.
-    /// Currently a conservative superset via `MobType::is_enemy`: most of vanilla's
-    /// exact `ACCEPTABLE_DISTANCE_FROM_HOSTILES` set is modelled only in phase 3, and
-    /// a superset only skips the early-out (never wrongly erases). Precise checks
-    /// go through [`Self::has_type`].
+    /// `MobType::is_enemy` is wider than `ACCEPTABLE_DISTANCE_FROM_HOSTILES`, which only
+    /// skips the early-out and never wrongly erases.
     pub has_hostile_type: bool,
     /// 和 `entities` 对齐的视线缓存，`None` 是还没算过。
     ///
