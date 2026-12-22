@@ -1238,6 +1238,7 @@ impl Server {
         // Stop an online backup first: the final save is about to rewrite its files.
         backup_stop.cancel();
         if let Some(backup) = backup {
+            backup.thread().unpark();
             let _ = tokio::task::spawn_blocking(move || backup.join()).await;
         }
         // 世界线程已经结束时发送会失败，下面的等待也会马上结束。

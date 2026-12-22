@@ -49,7 +49,11 @@ impl Drop for Release {
     }
 }
 
-/// 定时线程。`online` 报告此刻有没有玩家在线。 / The schedule thread.
+/// 定时线程。`online` 报告此刻有没有玩家在线。停它要先取消 `stop`，再 `unpark` 这条线程，
+/// 它才会马上从两次检查之间的等待里醒来。
+///
+/// The schedule thread; `online` tells whether anybody is playing. To stop it, cancel `stop`
+/// and then unpark the thread, which wakes it from the wait between two checks.
 pub(crate) fn start(
     schedule: Schedule,
     inbox: InboundSender,
@@ -72,8 +76,7 @@ fn run(
     let mut played = Duration::ZERO;
     let mut active = false;
     let mut retry_at: Option<Instant> = None;
-    while !stop.is_cancelled() {
-        thread::sleep(POLL);
+    while wait(POLL, stop) {
         if online() {
             active = true;
             played += POLL;
@@ -100,6 +103,22 @@ fn run(
                 retry_at = Some(Instant::now() + RETRY);
             }
         }
+    }
+}
+
+/// 等 `time` 那么久；中途要停就马上返回假。
+/// Wait for `time`; false at once when asked to stop.
+fn wait(time: Duration, stop: &CancellationToken) -> bool {
+    let until = Instant::now() + time;
+    loop {
+        if stop.is_cancelled() {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::park_timeout(left);
     }
 }
 

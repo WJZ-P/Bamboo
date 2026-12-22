@@ -16,6 +16,19 @@ fn due_needs_play_and_the_interval() {
     assert!(due(at(200), POLL, true, day, now), "时钟往回拨");
 }
 
+/// 关服要等这条线程结束：两次检查之间的等待必须马上醒来，不能让关服白等几秒。
+/// Shutdown joins this thread, so the wait between two checks must end at once.
+#[test]
+fn the_wait_between_checks_ends_when_asked_to_stop() {
+    let stop = CancellationToken::new();
+    let asked = stop.clone();
+    let waiting = thread::spawn(move || wait(HOUR, &asked));
+    stop.cancel();
+    waiting.thread().unpark();
+    assert!(!waiting.join().unwrap());
+    assert!(wait(Duration::from_millis(1), &CancellationToken::new()));
+}
+
 fn world(dir: &Path) {
     std::fs::create_dir_all(dir.join("world/region")).unwrap();
     std::fs::write(dir.join("world/level.dat"), b"level").unwrap();
