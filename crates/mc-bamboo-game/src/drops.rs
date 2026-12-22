@@ -485,28 +485,41 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
             }
         });
     for entity_id in ids {
+        // 先只看公开数据：牧场里一名玩家身边能有几百只普通生物，碰到什么都不做，
+        // 不值得为它们各拼一份完整快照。
+        // Look at the public data first: a player in a farm stands among
+        // hundreds of plain mobs whose touch does nothing, which is not worth
+        // assembling a full snapshot of each.
+        let Some(public) = region.entities.public_at(entity_id) else {
+            continue;
+        };
+        match &public.kind {
+            mc_bamboo_blocks::entity::KindPublic::Mob(mob) => {
+                let mob_type = mob.mob_type;
+                let silent = mob.silent;
+                // 官方 `Player.aiStep` 只碰 `!isRemoved()` 的实体；已经打上移除标记的还留在
+                // 这一拍的名单里。
+                // Vanilla `Player.aiStep` only touches entities with `!isRemoved()`; a
+                // discarded entity still sits in this tick's list.
+                if public.removed {
+                    continue;
+                }
+                if mob_type.is_slime_like() {
+                    slime_touch(region, id, entity_id);
+                } else if mob_type == mc_bamboo_blocks::entity::mob::MobType::SulfurCube {
+                    sulfur_cube_touch(region, id, entity_id);
+                } else if mob_type == mc_bamboo_blocks::entity::mob::MobType::Pufferfish {
+                    puffer_touch(region, id, entity_id, silent);
+                }
+                continue;
+            }
+            mc_bamboo_blocks::entity::KindPublic::Arrow(_)
+            | mc_bamboo_blocks::entity::KindPublic::Item { .. } => {}
+            _ => continue,
+        }
         let Some(entity) = region.entities.get(entity_id) else {
             continue;
         };
-        if let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &entity.kind {
-            let mob_type = mob.mob_type;
-            let silent = mob.silent;
-            // 官方 `Player.aiStep` 只碰 `!isRemoved()` 的实体；已经打上移除标记的还留在
-            // 这一拍的名单里。
-            // Vanilla `Player.aiStep` only touches entities with `!isRemoved()`; a
-            // discarded entity still sits in this tick's list.
-            if entity.removed {
-                continue;
-            }
-            if mob_type.is_slime_like() {
-                slime_touch(region, id, entity_id);
-            } else if mob_type == mc_bamboo_blocks::entity::mob::MobType::SulfurCube {
-                sulfur_cube_touch(region, id, entity_id);
-            } else if mob_type == mc_bamboo_blocks::entity::mob::MobType::Pufferfish {
-                puffer_touch(region, id, entity_id, silent);
-            }
-            continue;
-        }
         if let mc_bamboo_blocks::entity::EntityKind::Arrow(arrow) = &entity.kind {
             if !entity.removed
                 && arrow.in_ground
