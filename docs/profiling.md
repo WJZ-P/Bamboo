@@ -228,6 +228,27 @@ Python）。`serve` 还会每 2 秒把本进程的 `PeakWorkingSetSize` 写成 `
 能进来（官方 `DedicatedPlayerList.canBypassPlayerLimit`）。基线里的假玩家都不是 OP，
 所以这一项不影响上面任何一组数据。
 
+### 量进服和传送：`join-bench`
+
+上面的假玩家每批都要「每刻 64 个区块」，量不出真客户端进服要多久。`join-bench` 照抄客户端的限速
+（`ChunkBatchSizeCalculator`），并在自己这一侧模拟链路。服务端开着 `online-mode` 时照正版登录加密，这时
+`bamboo.toml` 的 `session_server_url` 要指向一个对谁都放行的假会话服务：
+
+```bash
+./target/release/bamboo-loadtest join-bench --addr 127.0.0.1:25977 \
+    --bots 1 --rtt 100 --mbps 10 --client-view-distance 10 --teleport 5000,5000
+```
+
+- `--rtt` 毫秒、`--mbps` 兆比特每秒：往返时延和下行带宽，含 TCP 慢启动。缺省都是 0，直连。
+- `--bots`、`--ramp`：人数，和多少秒内陆续连上（缺省 0，一起涌入）。
+- `--teleport x,z`：铺满视距后用 `/tp` 传送过去再量一遍，假玩家要先是管理员；`--teleport-spacing` 让每人落点隔开。
+- `--settle`：铺满以后再停几秒，量闲下来的往返。
+
+打印一份 JSON，时间都是毫秒。`join` 从开始连接算起：`login_finished`、`configured`、`play` 是各阶段走完；
+`terrain` 里 `position` 是收到自己的位置，`near3` 是脚下 3×3 到齐（能站住、能走），`near5` 是 5×5 到齐
+（看得见脚下的地面），`half`、`full` 是视距内到了一半和全部。`teleport` 从发出命令算起，同样几段。
+`loading_rtt` 和 `idle_rtt` 是铺地形时和闲下来以后的往返。`players` 是逐人的数，`summary` 是分位数。
+
 ## 4. 一键跑基线
 
 ```bash

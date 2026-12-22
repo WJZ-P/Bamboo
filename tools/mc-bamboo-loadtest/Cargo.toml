@@ -18,6 +18,7 @@ path = "src/main.rs"
 scopes = ["mc-bamboo-core/scope-profile"]
 
 [dependencies]
+mc-bamboo-auth.workspace = true
 mc-bamboo-blocks.workspace = true
 mc-bamboo-core.workspace = true
 mc-bamboo-data.workspace = true

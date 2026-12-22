@@ -18,6 +18,9 @@
 //!     不连网、不睡节拍，在本进程里把场景推进固定刻数，报每刻墙钟、各阶段耗时和分配次数
 //! bamboo-loadtest wait-join --addr 127.0.0.1:43001 [--timeout 600] [--client-view-distance 10]
 //!     反复尝试进服，直到收到出生位置和第一个区块，打印一行 JSON（量冷启动用，任何服务端都行）
+//! bamboo-loadtest join-bench --addr 127.0.0.1:43001 [--bots 1] [--ramp 0] [--rtt 100] [--mbps 10] \
+//!                            [--client-view-distance 10] [--teleport 5000,5000] [--json <文件>]
+//!     按原版客户端的限速和模拟的时延、带宽进服，报登录各段、地形各圈到齐和传送后的耗时（毫秒）
 //! ```
 //!
 //! 同机对比（`tools/bench-vs/`）另外用到的客户端选项，缺省都不打开、不改原有行为：
@@ -30,6 +33,8 @@
 mod bot;
 mod chunk_trace;
 mod dimensions;
+mod join_bench;
+mod link;
 mod motion;
 mod scenario;
 mod stats;
@@ -80,6 +85,9 @@ fn main() -> Result<(), Box<dyn Error>> {
   {name} describe <scenario> [--dim-bots <n,n,n>]
   {name} tick-bench --scenario <name> [--warm <ticks>] [--ticks <ticks>] [--redstone-cache]
   {name} wait-join [--addr <host:port>] [--name <player>] [--timeout <seconds>] [--client-view-distance <chunks>]
+  {name} join-bench [--addr <host:port>] [--bots <count>] [--ramp <seconds>] [--rtt <ms>] [--mbps <Mbit/s>]
+             [--client-view-distance <chunks>] [--server-view-distance <chunks>] [--settle <seconds>]
+             [--teleport <x>,<z>] [--teleport-spacing <blocks>] [--teleport-y <y>] [--json <file>]
 
 Common options for client and server
   --addr <host:port>  --scenario <name>  --dim-bots <n,n,n>
@@ -116,6 +124,9 @@ Server options
     }
     if args.first().is_some_and(|first| first == "wait-join") {
         return wait_join(&args[1..]);
+    }
+    if args.first().is_some_and(|first| first == "join-bench") {
+        return join_bench::run(&args[1..]);
     }
     loadtest(&args)
 }
