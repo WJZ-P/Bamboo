@@ -12,8 +12,8 @@ use crate::{
     shape::{self, CollisionContext},
     state::{BlockState, FluidState, SupportType},
     world::{
-        CollisionBlocks, collect_block_collisions_with_sections, traverse_blocks,
-        visit_block_collisions_with_sections,
+        CollisionBlocks, clip_collider_cell, collect_block_collisions_with_sections,
+        traverse_blocks, visit_block_collisions_with_sections,
     },
 };
 
@@ -516,18 +516,14 @@ impl<T: BlockSource> SourceView<T> {
     ) -> Option<BlockHit> {
         traverse_blocks(from, to, |pos| {
             let state = self.block_state(pos);
-            let piston = state
-                .is(blocks::MOVING_PISTON)
-                .then(|| self.moving_piston_shape(pos))
-                .flatten();
-            let collider = shape::block_collision_boxes(
-                state,
-                pos,
+            let block_hit = clip_collider_cell(
+                (pos, state),
+                from,
+                to,
                 context,
-                piston.as_deref(),
-                self.0.shulker_box_shape(pos),
+                || self.moving_piston_shape(pos),
+                || self.0.shulker_box_shape(pos),
             );
-            let block_hit = clip_with_interaction_override(&collider, state, from, to, pos);
             let fluid_hit = match fluid {
                 ClipFluid::SourceOnly => clip_source(state.fluid(), pos, from, to),
                 ClipFluid::None => None,
@@ -1052,28 +1048,6 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 enum ClipFluid {
     None,
     SourceOnly,
-}
-
-fn clip_with_interaction_override(
-    outline: &[Aabb],
-    state: BlockState,
-    from: Vec3,
-    to: Vec3,
-    pos: BlockPos,
-) -> Option<BlockHit> {
-    let hit = shape::clip(outline, from, to, pos)?;
-    let interaction = shape::clip(&shape::interaction_boxes(state), from, to, pos);
-    match interaction {
-        Some(closer)
-            if from.distance_to_sqr(closer.location) < from.distance_to_sqr(hit.location) =>
-        {
-            Some(BlockHit {
-                face: closer.face,
-                ..hit
-            })
-        }
-        _ => Some(hit),
-    }
 }
 
 fn clip_source(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {

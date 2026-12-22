@@ -8644,21 +8644,34 @@ impl<'a> World<'a> {
         to: Vec3,
         context: CollisionContext,
     ) -> Option<BlockHit> {
-        traverse_blocks(from, to, |pos| {
-            let state = self.block_state(pos);
-            let piston = state
-                .is(blocks::MOVING_PISTON)
-                .then(|| self.moving_piston_shape(pos))
-                .flatten();
-            let collider = shape::block_collision_boxes(
-                state,
-                pos,
-                context,
-                piston.as_deref(),
-                self.shulker_box_shape(pos),
-            );
-            self.clip_one_block(pos, from, to, &collider, state, ClipFluid::None)
-        })
+        let mut hit = None;
+        self.with_block_reader(&mut |read| {
+            hit = traverse_blocks(from, to, |pos| {
+                self.clip_collider_at(pos, read(pos), from, to, context)
+            });
+        });
+        hit
+    }
+
+    /// [`Self::clip_collider`] 的一格，`state` 是这一格的方块。
+    ///
+    /// One cell of [`Self::clip_collider`] whose block is `state`.
+    pub(crate) fn clip_collider_at(
+        &self,
+        pos: BlockPos,
+        state: BlockState,
+        from: Vec3,
+        to: Vec3,
+        context: CollisionContext,
+    ) -> Option<BlockHit> {
+        clip_collider_cell(
+            (pos, state),
+            from,
+            to,
+            context,
+            || self.moving_piston_shape(pos),
+            || self.shulker_box_shape(pos),
+        )
     }
 
     /// `ClipContext.Block.COLLIDER` 加 `Fluid.SOURCE_ONLY` 的射线，混凝土粉末掉进水里时用。
@@ -8781,6 +8794,40 @@ fn outline_seen_holding(state: BlockState, pos: BlockPos, main_hand: i32) -> sha
         return std::borrow::Cow::Owned(vec![full]);
     }
     shape::outline_boxes(state, pos)
+}
+
+/// `ClipContext.Block.COLLIDER` 的射线经过的一格。
+///
+/// 空形状和整格形状在哪种上下文里都一样，也不看方块实体，当场就有答案；射线走过的格子
+/// 绝大多数是这两种。`piston` 和 `shulker` 只在这一格真是移动活塞、潜影盒时才调用。
+///
+/// One cell of a `ClipContext.Block.COLLIDER` ray. Empty and full-cube shapes
+/// are the same in every context and need no block entity, and they are nearly
+/// every cell a ray meets. `piston` and `shulker` are only called for an
+/// actual moving piston or shulker box.
+pub(crate) fn clip_collider_cell(
+    (pos, state): (BlockPos, BlockState),
+    from: Vec3,
+    to: Vec3,
+    context: CollisionContext,
+    piston: impl FnOnce() -> Option<Vec<shape::Aabb>>,
+    shulker: impl FnOnce() -> Option<shape::Aabb>,
+) -> Option<BlockHit> {
+    match mc_bamboo_data::collision_shape_kind(state.0) {
+        CollisionShapeKind::Empty => return None,
+        CollisionShapeKind::FullBlock => {
+            const FULL: [shape::Aabb; 1] = [shape::Aabb::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)];
+            return clip_with_interaction_override(&FULL, state, from, to, pos);
+        }
+        CollisionShapeKind::SingleBox | CollisionShapeKind::Other => {}
+    }
+    let piston = state.is(blocks::MOVING_PISTON).then(piston).flatten();
+    let shulker = state
+        .is_a(BlockAncestor::ShulkerBoxBlock)
+        .then(shulker)
+        .flatten();
+    let collider = shape::block_collision_boxes(state, pos, context, piston.as_deref(), shulker);
+    clip_with_interaction_override(&collider, state, from, to, pos)
 }
 
 /// `BlockGetter.clipWithInteractionOverride`：交互形状碰得更早时，用它的面。
@@ -10005,6 +10052,101 @@ mod tests {
             );
             assert_eq!(actual, [(pos, expected)]);
         }
+    }
+
+    /// 每一种方块状态、每一种上下文下，射线的一格都和照形状表逐个算的一样，包括贴着格线和
+    /// 沿着格面走的射线。
+    ///
+    /// For every block state and context, one ray cell equals clipping the
+    /// shape table directly, rays along and just inside the cell faces included.
+    #[test]
+    fn a_ray_cell_matches_clipping_its_shape_for_every_state() {
+        let pos = BlockPos::new(-3, 70, 5);
+        let entity = shape::EntityContext {
+            fall_distance: 0.0,
+            bottom: 71.0,
+            falling_block: false,
+            descending: false,
+            placement: false,
+            powder_snow_walkable: true,
+            stands_on_lava: true,
+        };
+        let contexts = [
+            CollisionContext::Empty,
+            CollisionContext::Placement,
+            CollisionContext::Entity(entity),
+            CollisionContext::Entity(shape::EntityContext {
+                fall_distance: 3.0,
+                bottom: 60.0,
+                falling_block: true,
+                ..entity
+            }),
+            CollisionContext::Entity(shape::EntityContext {
+                descending: true,
+                placement: true,
+                ..entity
+            }),
+        ];
+        let corner = pos.corner();
+        let rays = [
+            ((0.5, 3.0, 0.5), (0.5, -2.0, 0.5)),
+            ((0.5, 0.5, 0.5), (4.0, 1.5, 2.0)),
+            ((-1.0, 1.0, 0.25), (2.0, 1.0, 0.75)),
+            ((-1.0, 0.99999995, 0.25), (2.0, 1.00000005, 0.75)),
+            ((0.0, 0.1, -2.0), (0.0, 0.9, 3.0)),
+            ((2.5, 0.3, -1.5), (-1.5, 0.8, 2.5)),
+            ((0.7, -2.0, 0.6), (0.2, 3.0, 0.1)),
+        ]
+        .map(|(a, b): ((f64, f64, f64), (f64, f64, f64))| {
+            (
+                corner.add(Vec3::new(a.0, a.1, a.2)),
+                corner.add(Vec3::new(b.0, b.1, b.2)),
+            )
+        });
+        let lid = shape::Aabb::new(0.0, 0.0, 0.0, 1.0, 1.4, 1.0);
+        let head = shape::Aabb::new(0.0, 0.25, 0.0, 1.0, 1.0, 1.0);
+        let mut hits = 0;
+        for state in (0..blocks::TOTAL_STATES).map(BlockState) {
+            // 形状跟上下文或方块实体有关的逐种都试，其余的轮着配一种。
+            // Shapes depending on the context or a block entity try every combination; the
+            // rest take turns.
+            let every = state.is(blocks::MOVING_PISTON)
+                || state.is_a(BlockAncestor::ShulkerBoxBlock)
+                || state.is_a(BlockAncestor::PowderSnowBlock)
+                || state.is_a(BlockAncestor::ScaffoldingBlock)
+                || state.is(blocks::WATER)
+                || state.is(blocks::LAVA);
+            for (turn, context) in contexts.into_iter().enumerate() {
+                if !every && state.0 as usize % contexts.len() != turn {
+                    continue;
+                }
+                for present in [false, true] {
+                    let piston = present.then(|| vec![head]);
+                    let shulker = present.then_some(lid);
+                    let boxes = shape::block_collision_boxes(
+                        state,
+                        pos,
+                        context,
+                        piston.as_deref(),
+                        shulker,
+                    );
+                    for (from, to) in rays {
+                        let expected = clip_with_interaction_override(&boxes, state, from, to, pos);
+                        let found = clip_collider_cell(
+                            (pos, state),
+                            from,
+                            to,
+                            context,
+                            || piston.clone(),
+                            || shulker,
+                        );
+                        assert_eq!(found, expected, "{state:?} {context:?} {from:?}");
+                        hits += usize::from(found.is_some());
+                    }
+                }
+            }
+        }
+        assert!(hits > 30_000, "{hits}");
     }
 
     /// 快路径和逐格通用路径逐位相同；故意改坏分类表会产生差异。
