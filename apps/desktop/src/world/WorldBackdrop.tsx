@@ -1,20 +1,20 @@
-import { isPanel } from "../api/panel";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
+import { attention } from "../state/attention";
 import { drawFallback } from "./fallback";
-import { type WorldMode, WorldRenderer } from "./WorldRenderer";
+import { WorldRenderer } from "./WorldRenderer";
 
 /**
  * 铺满窗口的背景世界。
  *
- * 有 WebGL2 时是会动的体素世界；没有（或者着色器编译不过）时退回一张静态的像素天空。
- * `day` 是 0（夜）或 1（昼），`mode` 决定跑多快，见 [`WorldRenderer`]。
- * 系统要求减少动效时，不管 `mode` 是什么都只画静止的一帧。
+ * 有显卡加速时是会动的体素世界；没有（或者着色器编译不过）时退回一张静态的像素天空。
+ * `day` 是 0（夜）或 1（昼）。镜头只在 `front`（总览页，世界露在外面）而且有人在看
+ * 窗口时往前飞，别的时候停住不画。用户关掉动画或者系统要求减少动效时，昼夜也直接切。
  *
- * The full-window backdrop world: an animated voxel scene with WebGL2, otherwise a
- * static pixel sky. With reduced motion requested it only ever draws a still frame.
+ * The full-window backdrop world: an animated voxel scene with a GPU, otherwise a static
+ * pixel sky. The camera only flies on the overview page while someone is looking; with
+ * `still` or reduced motion requested it only ever draws still frames.
  */
 const Frame = styled.div`
   position: absolute;
@@ -43,10 +43,13 @@ const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 interface WorldBackdropProps {
   day: number;
-  mode: WorldMode;
+  /** 总览页：世界没被面板盖住。 */
+  front: boolean;
+  /** 用户在标题栏关掉了动画。 */
+  still: boolean;
 }
 
-export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
+export function WorldBackdrop({ day, front, still: paused }: WorldBackdropProps) {
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackRef = useRef<HTMLCanvasElement>(null);
@@ -56,9 +59,7 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
   const [reduced, setReduced] = useState(() => window.matchMedia(REDUCED_MOTION).matches);
   const dayRef = useRef(day);
   dayRef.current = day;
-  const effectiveMode: WorldMode = reduced ? "still" : mode;
-  const modeRef = useRef(effectiveMode);
-  modeRef.current = effectiveMode;
+  const still = paused || reduced;
 
   useEffect(() => {
     const query = window.matchMedia(REDUCED_MOTION);
@@ -85,56 +86,34 @@ export function WorldBackdrop({ day, mode }: WorldBackdropProps) {
       return;
     }
     rendererRef.current = renderer;
-    renderer.setMode(modeRef.current);
-    renderer.setHidden(document.hidden);
-    renderer.setFocused(document.hasFocus());
-
     const observer = new ResizeObserver(([entry]) =>
       renderer.resize(Math.round(entry.contentRect.width), Math.round(entry.contentRect.height)),
     );
     observer.observe(frame);
-    // 有的窗口最小化时文档仍是 visible。 / Some minimized windows stay visible to the document.
-    const appWindow = isPanel ? null : getCurrentWindow();
-    let check = 0;
-    const onVisibility = async () => {
-      const current = ++check;
-      if (document.hidden) {
-        renderer.setHidden(true);
-        return;
-      }
-      const minimized = await appWindow?.isMinimized().catch(() => false);
-      if (current === check) renderer.setHidden(Boolean(minimized));
-    };
-    const unlisten = appWindow ? [appWindow.onResized(onVisibility), appWindow.onFocusChanged(onVisibility)] : [];
-    void onVisibility();
-    const onFocus = () => renderer.setFocused(true);
-    const onBlur = () => renderer.setFocused(false);
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("blur", onBlur);
     if (import.meta.env.DEV) {
       Object.assign(window, { bambooWorld: renderer });
     }
 
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("blur", onBlur);
-      check += 1;
-      unlisten.forEach((pending) => void pending.then((stop) => stop()).catch(() => {}));
       renderer.dispose();
       rendererRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    rendererRef.current?.setMode(effectiveMode);
-  }, [effectiveMode]);
+    const apply = () => {
+      const { visible, attended } = attention.getSnapshot();
+      rendererRef.current?.setHidden(!visible);
+      rendererRef.current?.setMoving(front && attended && !still, still);
+    };
+    apply();
+    return attention.subscribe(apply);
+  }, [front, still]);
 
   useEffect(() => {
-    rendererRef.current?.setDay(day);
-  }, [day]);
+    rendererRef.current?.setDay(day, still);
+  }, [day, still]);
 
   // 静态回退：尺寸或昼夜变了就重画一次。
   useEffect(() => {

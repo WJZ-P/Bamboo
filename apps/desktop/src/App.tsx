@@ -161,7 +161,7 @@ function Workspace() {
   return (
     <NavContext.Provider value={nav}>
       <Shell>
-        <WorldBackdrop day={day} mode={backdrop === "still" ? "still" : page === "overview" ? "live" : "eco"} />
+        <WorldBackdrop day={day} front={page === "overview"} still={backdrop === "still"} />
         <Vignette />
         <Dim $strong={page !== "overview"} />
         <TitleBar />

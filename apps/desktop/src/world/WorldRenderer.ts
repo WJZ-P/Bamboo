@@ -5,16 +5,23 @@ import { generateTerrain, riverX, SEA_LEVEL, WORLD_SIZE } from "./terrain";
  * 背景世界的渲染器：建 WebGL2 上下文、上传地形、管帧循环和省电。
  *
  * - 画布分辨率很低（每个「大像素」至少 2 个 CSS 像素，总像素数有上限），再整数倍放大；
- * - `live` 每秒最多 60 帧，`eco` 30 帧，窗口失焦 12 帧，`still` 只在画面变了才画一帧；
- * - 页面隐藏时完全停下；连续掉帧先把大像素调大一档，再不行就封顶 30 帧；
+ * - 每秒 30 帧。像素块这么大、镜头这么慢，60 帧看不出区别，显卡要多花一倍；
+ * - `setMoving(false)` 时镜头缓缓停下，停稳后一帧都不画；尺寸、昼夜变了才补画；
+ * - 显卡跟不上时先把大像素调大两档，还不行就停在静止画面，把机器让给服务端；
  * - 昼夜由 `setDay` 驱动，中间用缓动过渡，太阳升、月亮落各走各的仰角。
  *
  * The backdrop renderer: owns the WebGL2 context, the terrain texture, the frame loop
- * and the power-saving policy.
+ * and the power-saving policy. It draws 30 frames a second while moving and nothing at
+ * all once the camera has coasted to a stop.
  */
 
-/** `live` 全速，`eco` 半速（被面板盖住大半时用），`still` 静止的一帧。 */
-export type WorldMode = "live" | "eco" | "still";
+/** 两帧之间的毫秒数。 */
+const FRAME_MS = 1000 / 30;
+/** 镜头起步和停下各用多少秒。 */
+const EASE_SECONDS = 0.7;
+/** 每隔这么久看一次帧率，低于 `SLOW_FPS` 就降一档。 */
+const SAMPLE_MS = 2000;
+const SLOW_FPS = 20;
 
 const PIXEL_BUDGET = 232_000;
 const MIN_SCALE = 2;
@@ -102,17 +109,19 @@ export class WorldRenderer {
   private cssHeight = 0;
   private scale = MIN_SCALE;
   private degrade = 0;
-  private capped = false;
+  /** 降到最粗还是跟不上，以后只画静止画面。 */
+  private exhausted = false;
 
-  private mode: WorldMode = "live";
+  private moving = false;
+  /** 镜头速度，0 到 1，起步和停下时渐变。 */
+  private pace = 0;
   private hidden = false;
-  private focused = true;
   private disposed = false;
   private lost = false;
   private frame = 0;
+  private timer = 0;
   private dirty = true;
 
-  private lastTick = 0;
   private lastRender = 0;
   /** 相机沿河走过的距离和动画时钟，都只在真的画了一帧时才往前走。 */
   private travel = 37;
@@ -125,7 +134,7 @@ export class WorldRenderer {
   private dayTo = 0;
   private dayStart = -1;
 
-  private slowFrames = 0;
+  private sampleStart = -1;
   private sampledFrames = 0;
 
   /**
@@ -140,9 +149,14 @@ export class WorldRenderer {
       stencil: false,
       powerPreference: "low-power",
       preserveDrawingBuffer: false,
+      // 没有显卡的机器（远程桌面、云主机）会用 CPU 模拟 WebGL，光线步进能吃满好几个核。
+      // 这种情况宁可拿不到上下文，退回静态天空。
+      // Without a GPU the browser emulates WebGL on the CPU and ray marching would eat
+      // several cores; refuse that context and fall back to the static sky.
+      failIfMajorPerformanceCaveat: true,
     });
     if (!gl) {
-      throw new Error("这台设备不支持 WebGL2");
+      throw new Error("这台设备没有可用的显卡加速");
     }
     this.canvas = canvas;
     this.gl = gl;
@@ -280,8 +294,8 @@ export class WorldRenderer {
   }
 
   /** 0 是夜晚，1 是白天。`immediate` 为真时直接跳过去，不播过渡。 */
-  setDay(target: number, immediate = false) {
-    if (immediate || this.mode === "still") {
+  setDay(target: number, immediate: boolean) {
+    if (immediate) {
       this.day = this.dayFrom = this.dayTo = target;
       this.dayStart = -1;
       this.invalidate();
@@ -293,56 +307,68 @@ export class WorldRenderer {
     this.dayFrom = this.day;
     this.dayTo = target;
     this.dayStart = performance.now();
-  }
-
-  setMode(mode: WorldMode) {
-    if (mode === this.mode) {
-      return;
-    }
-    this.mode = mode;
-    if (mode === "still") {
-      this.day = this.dayFrom = this.dayTo;
-      this.dayStart = -1;
-    }
     this.invalidate();
   }
 
+  /** 镜头要不要往前飞。`immediate` 为真时说停就停，不滑行。 */
+  setMoving(moving: boolean, immediate: boolean) {
+    this.moving = moving && !this.exhausted;
+    if (immediate && !moving) {
+      this.pace = 0;
+    }
+    if (this.moving) {
+      this.invalidate();
+    }
+  }
+
+  private cancel() {
+    cancelAnimationFrame(this.frame);
+    window.clearTimeout(this.timer);
+    this.frame = this.timer = 0;
+  }
+
+  /** 尽快画一帧。 */
   private invalidate() {
     this.dirty = true;
     if (!this.disposed && !this.frame && !this.hidden && this.cssWidth && this.cssHeight) {
+      this.cancel();
       this.frame = requestAnimationFrame(this.tick);
     }
+  }
+
+  /** 隔一帧的时间再画。用计时器等，不让 `requestAnimationFrame` 每次刷新屏幕都叫醒页面。 */
+  private schedule() {
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      this.frame = requestAnimationFrame(this.tick);
+    }, FRAME_MS - 14);
   }
 
   setHidden(hidden: boolean) {
     if (this.hidden === hidden) return;
     this.hidden = hidden;
+    this.sampleStart = -1;
     if (hidden) {
-      cancelAnimationFrame(this.frame);
-      this.frame = 0;
+      this.cancel();
     } else {
       this.invalidate();
     }
   }
 
-  setFocused(focused: boolean) {
-    this.focused = focused;
-  }
-
-  /** 现在每个大像素占几个 CSS 像素，以及帧率有没有被封顶，给自查用。 */
+  /** 现在每个大像素占几个 CSS 像素，还在不在动，给自查用。 */
   stats() {
     return {
       scale: this.scale,
       width: this.canvas.width,
       height: this.canvas.height,
-      capped: this.capped,
-      mode: this.mode,
+      exhausted: this.exhausted,
+      pace: this.pace,
     };
   }
 
   dispose() {
     this.disposed = true;
-    cancelAnimationFrame(this.frame);
+    this.cancel();
     this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
     this.canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     const { gl } = this;
@@ -354,23 +380,11 @@ export class WorldRenderer {
     gl.deleteVertexArray(this.vertexArray);
   }
 
-  private interval() {
-    if (!this.focused) {
-      return 1000 / 12;
-    }
-    if (this.mode === "eco" || this.capped) {
-      return 1000 / 30;
-    }
-    return 1000 / 60;
-  }
-
   private readonly tick = (now: number) => {
     this.frame = 0;
     if (this.disposed || this.hidden || this.lost || !this.cssWidth || !this.cssHeight) {
       return;
     }
-    const sinceTick = now - this.lastTick;
-    this.lastTick = now;
     if (this.compiling) {
       try {
         if (!this.finishCompiling()) {
@@ -384,27 +398,26 @@ export class WorldRenderer {
       }
     }
 
-    const transitioning = this.dayStart >= 0;
-    if (this.mode !== "still") {
-      this.frame = requestAnimationFrame(this.tick);
-    }
     // 留 3 毫秒余量：显示器的帧间隔本身会抖，卡着整数比较会无故跳帧。
     const elapsed = now - this.lastRender;
-    if (this.mode !== "still" && !this.dirty && elapsed < this.interval() - 3) {
+    if (!this.dirty && elapsed < FRAME_MS - 3) {
+      this.frame = requestAnimationFrame(this.tick);
       return;
     }
     this.lastRender = now;
 
-    if (this.mode !== "still") {
+    if (this.moving || this.pace > 0) {
       // 隔了很久才回来（比如切回窗口）时不要一下子跳出去一大段。
       const step = Math.min(elapsed, 100) / 1000;
-      this.travel = (this.travel + step * TRAVEL_SPEED) % WORLD_SIZE;
-      this.clock = (this.clock + step) % 3600;
-      this.cloudX = (this.cloudX + step * 0.9) % WORLD_SIZE;
-      this.cloudZ = (this.cloudZ + step * 0.3) % WORLD_SIZE;
-      this.watchFrameRate(sinceTick);
+      const change = step / EASE_SECONDS;
+      this.pace = Math.min(1, Math.max(0, this.pace + (this.moving ? change : -change)));
+      const drift = step * this.pace * this.pace * (3 - 2 * this.pace);
+      this.travel = (this.travel + drift * TRAVEL_SPEED) % WORLD_SIZE;
+      this.clock = (this.clock + drift) % 3600;
+      this.cloudX = (this.cloudX + drift * 0.9) % WORLD_SIZE;
+      this.cloudZ = (this.cloudZ + drift * 0.3) % WORLD_SIZE;
     }
-    if (transitioning) {
+    if (this.dayStart >= 0) {
       const progress = Math.min(1, (now - this.dayStart) / DAY_TRANSITION_MS);
       this.day = lerp(this.dayFrom, this.dayTo, easeInOutCubic(progress));
       if (progress >= 1) {
@@ -418,32 +431,35 @@ export class WorldRenderer {
       this.announced = true;
       this.events.onReady();
     }
+    if (this.moving || this.pace > 0 || this.dayStart >= 0) {
+      this.watchFrameRate(now);
+      this.schedule();
+    } else {
+      this.sampleStart = -1;
+    }
   };
 
-  /** 全速模式下连续掉帧就降档：先放大像素，最后封顶 30 帧。 */
-  private watchFrameRate(sinceTick: number) {
-    if (this.mode !== "live" || !this.focused || this.capped || sinceTick > 100) {
+  /** 一直在动却画不到每秒 20 帧就降档：先放大像素，最后停下。 */
+  private watchFrameRate(now: number) {
+    if (this.sampleStart < 0) {
+      this.sampleStart = now;
       this.sampledFrames = 0;
-      this.slowFrames = 0;
       return;
     }
     this.sampledFrames += 1;
-    if (sinceTick > 24) {
-      this.slowFrames += 1;
-    }
-    if (this.sampledFrames < 120) {
+    const span = now - this.sampleStart;
+    if (span < SAMPLE_MS) {
       return;
     }
-    if (this.slowFrames > 40) {
-      if (this.degrade < MAX_DEGRADE) {
-        this.degrade += 1;
-        this.applySize();
-      } else {
-        this.capped = true;
-      }
+    const slow = (this.sampledFrames * 1000) / span < SLOW_FPS;
+    this.sampleStart = -1;
+    if (slow && this.degrade < MAX_DEGRADE) {
+      this.degrade += 1;
+      this.applySize();
+    } else if (slow) {
+      this.exhausted = true;
+      this.moving = false;
     }
-    this.sampledFrames = 0;
-    this.slowFrames = 0;
   }
 
   private draw() {

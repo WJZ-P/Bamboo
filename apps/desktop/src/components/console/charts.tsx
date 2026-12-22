@@ -40,6 +40,32 @@ const Canvas = styled.canvas`
   image-rendering: pixelated;
 `;
 
+/**
+ * 棋盘抖动的填充图案：隔一个像素填一个，远看是半透明的面。图案跟着画布原点对齐，一块面
+ * 只要一次 `fillRect`；逐个像素填的话，两张大图每秒要发几万条绘图指令。
+ *
+ * A checkerboard fill anchored to the canvas origin, so an area costs one `fillRect`
+ * instead of one per pixel.
+ */
+const checkers = new Map<string, CanvasPattern | string>();
+
+function checker(context: CanvasRenderingContext2D, color: string) {
+  let pattern = checkers.get(color);
+  if (pattern === undefined) {
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = 2;
+    const brush = tile.getContext("2d");
+    if (brush) {
+      brush.fillStyle = color;
+      brush.fillRect(0, 0, 1, 1);
+      brush.fillRect(1, 1, 1, 1);
+    }
+    pattern = context.createPattern(tile, "repeat") ?? color;
+    checkers.set(color, pattern);
+  }
+  return pattern;
+}
+
 function draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, series: Series[], max: number, grid: string | null) {
   const width = Math.max(1, Math.floor(cssWidth / 2));
   const height = Math.max(1, Math.floor(cssHeight / 2));
@@ -56,18 +82,12 @@ function draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, se
   context.clearRect(0, 0, width, height);
 
   if (grid) {
-    context.fillStyle = grid;
+    context.fillStyle = checker(context, grid);
     for (let row = 1; row < 4; row += 1) {
-      const y = Math.round((height * row) / 4);
-      for (let x = 0; x < width; x += 2) {
-        context.fillRect(x, y, 1, 1);
-      }
+      context.fillRect(0, Math.round((height * row) / 4), width, 1);
     }
     for (let column = 1; column < 6; column += 1) {
-      const x = Math.round((width * column) / 6);
-      for (let y = 0; y < height; y += 2) {
-        context.fillRect(x, y, 1, 1);
-      }
+      context.fillRect(Math.round((width * column) / 6), 0, 1, height);
     }
   }
 
@@ -83,18 +103,10 @@ function draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, se
     });
 
     if (fill) {
-      context.fillStyle = fill;
+      context.fillStyle = checker(context, fill);
       tops.forEach((top, index) => {
         const left = xAt(offset + index);
-        const right = xAt(offset + index + 1);
-        for (let x = left; x < right; x += 1) {
-          for (let y = top + 1; y < height; y += 1) {
-            // 棋盘抖动：隔一个像素填一个，远看是半透明的面。
-            if ((x + y) % 2 === 0) {
-              context.fillRect(x, y, 1, 1);
-            }
-          }
-        }
+        context.fillRect(left, top + 1, xAt(offset + index + 1) - left, height - top - 1);
       });
     }
 
@@ -105,10 +117,13 @@ function draw(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number, se
     tops.forEach((top, index) => {
       const left = xAt(offset + index);
       const right = xAt(offset + index + 1);
-      for (let x = left; x < right; x += 1) {
-        if (!dashed || x % 4 < 2) {
-          context.fillRect(x, top, 1, 1);
+      if (dashed) {
+        // 虚线按画布的横坐标对齐，两个像素画、两个像素空。
+        for (let x = left; x < right; x += 1) {
+          if (x % 4 < 2) context.fillRect(x, top, 1, 1);
         }
+      } else {
+        context.fillRect(left, top, right - left, 1);
       }
       // 相邻两段之间补一条竖线，连成台阶。
       const previous = tops[index - 1];

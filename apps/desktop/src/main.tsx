@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { PanelLogin } from "./PanelLogin";
 import { isPanel } from "./api/panel";
 import { App } from "./App";
+import { watchAttention } from "./state/attention";
 import { startLogStream } from "./state/logStore";
 import { startMetricsStream } from "./state/metricsStore";
 import { installTextures } from "./theme/textures";
@@ -19,6 +20,7 @@ if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
 }
 
 installTextures();
+watchAttention();
 
 const root = document.getElementById("root");
 if (!root) {
