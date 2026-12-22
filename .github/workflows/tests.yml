@@ -22,14 +22,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
       - run: cargo fmt --all --check
       # 桌面端要系统的 WebView 库，由面板那条流程编译。
       # The desktop needs system WebView libraries; the panel workflow builds it.
-      - run: cargo clippy --locked --workspace --exclude mc-bamboo-desktop --all-targets -- -D warnings
+      - run: tools/ci-run.sh cargo clippy --locked --workspace --exclude mc-bamboo-desktop --all-targets -- -D warnings
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -50,9 +50,10 @@ jobs:
     env:
       BAMBOO_TEST_LOADED: ${{ matrix.loaded }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
         shell: bash
-      - run: cargo test --locked --no-fail-fast ${{ matrix.args }}
+      - run: bash tools/ci-run.sh cargo test --locked --no-fail-fast ${{ matrix.args }}
+        shell: bash
