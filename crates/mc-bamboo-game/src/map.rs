@@ -9,7 +9,7 @@
 //! `MapItemSavedData`, `MapBanner`, `MapFrame`, `HoldingPlayer`, `MapPatch`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI32, Ordering},
@@ -33,7 +33,10 @@ use mc_bamboo_data::{
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
-    components::{ComponentPatch, ComponentValue, PatchEntry, defaults, text::checked_component},
+    components::{
+        ComponentPatch, ComponentValue, PatchEntry, cursor::Cursor, defaults,
+        text::checked_component,
+    },
     item::ItemStack,
     packet::play::{GameMode, MapDecoration, MapItemData, MapPatch},
     text::Component,
@@ -46,6 +49,9 @@ use crate::{
     inbound::PlayerId,
     region::Region,
 };
+
+#[cfg(test)]
+mod reference;
 
 /// 地图宽 / 高（像素数），官方 `MapItemSavedData.MAP_SIZE`。
 pub const MAP_SIZE: usize = 128;
@@ -443,6 +449,17 @@ pub struct HoldingPlayer {
     pub step: i32,
 }
 
+/// 一名玩家这一次该收到什么：变过的像素范围（最小 x、最小 y、最大 x、最大 y）和要不要带标记。
+/// 同一张图上两名玩家的这个值相同、标记也没变过时，发给他们的包逐字节相同。
+///
+/// What one player gets this time: the changed pixel range and whether the
+/// markers go along. Equal values with unchanged markers mean equal packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Due {
+    colors: Option<[u8; 4]>,
+    decorations: bool,
+}
+
 impl HoldingPlayer {
     pub fn new(player: PlayerId) -> Self {
         Self {
@@ -477,7 +494,7 @@ impl HoldingPlayer {
         self.dirty_decorations = true;
     }
 
-    fn create_patch(&self, colors: &[u8; COLORS_LEN]) -> OwnedMapPatch {
+    fn create_patch(&self, colors: &[u8]) -> OwnedMapPatch {
         let start_x = self.min_dirty_x;
         let start_y = self.min_dirty_y;
         let width = self.max_dirty_x - self.min_dirty_x + 1;
@@ -506,38 +523,95 @@ impl HoldingPlayer {
         map_id: i32,
         scale: i8,
         locked: bool,
-        colors: &[u8; COLORS_LEN],
+        colors: &[u8],
         decorations: &[(String, MapDecoration)],
     ) -> Option<OwnedMapUpdate> {
-        let color_patch = if self.dirty_data {
-            self.dirty_data = false;
-            Some(self.create_patch(colors))
-        } else {
-            None
-        };
-        let decs = if self.dirty_decorations {
+        let due = self.take_due()?;
+        Some(self.update(due, map_id, scale, locked, colors, decorations))
+    }
+
+    /// 官方 `HoldingPlayer.nextUpdatePacket` 的判断部分：这一次要发什么。脏标记当场清掉，
+    /// 标记还脏着时计一次数，每 5 次才真的发一次标记。什么都不用发时返回 `None`。
+    ///
+    /// The decision half of `HoldingPlayer.nextUpdatePacket`: what this call
+    /// sends, clearing the dirty flags. Dirty markers go out on every fifth call.
+    fn take_due(&mut self) -> Option<Due> {
+        let colors = std::mem::take(&mut self.dirty_data);
+        let mut decorations = false;
+        if self.dirty_decorations {
             let current = self.tick;
             self.tick = current.wrapping_add(1);
             if current % 5 == 0 {
                 self.dirty_decorations = false;
-                Some(decorations.iter().map(|(_, d)| d.clone()).collect())
-            } else {
-                None
+                decorations = true;
             }
-        } else {
-            None
-        };
-        if decs.is_some() || color_patch.is_some() {
-            Some(OwnedMapUpdate {
-                map_id,
-                scale,
-                locked,
-                decorations: decs,
-                color_patch,
-            })
-        } else {
-            None
         }
+        (colors || decorations).then_some(Due {
+            colors: colors.then_some([
+                self.min_dirty_x,
+                self.min_dirty_y,
+                self.max_dirty_x,
+                self.max_dirty_y,
+            ]),
+            decorations,
+        })
+    }
+
+    /// 按 [`take_due`](Self::take_due) 的结果组包。 / Build the packet [`take_due`](Self::take_due) decided on.
+    fn update(
+        &self,
+        due: Due,
+        map_id: i32,
+        scale: i8,
+        locked: bool,
+        colors: &[u8],
+        decorations: &[(String, MapDecoration)],
+    ) -> OwnedMapUpdate {
+        OwnedMapUpdate {
+            map_id,
+            scale,
+            locked,
+            decorations: due
+                .decorations
+                .then(|| decorations.iter().map(|(_, d)| d.clone()).collect()),
+            color_patch: due.colors.map(|_| self.create_patch(colors)),
+        }
+    }
+}
+
+/// 一张地图的 128 × 128 个像素，官方 `MapItemSavedData.colors`。
+///
+/// 岛的快照和主控的权威副本共用同一份像素：标记、持有者每刻都在变，像素很少变，克隆地图时
+/// 不复制这 16 KB，改到像素时才复制。
+///
+/// A map's 128 × 128 pixels. Clones share them until one is written: markers
+/// and holders change all the time, the 16 KB of pixels rarely do.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MapColors(Arc<[u8; COLORS_LEN]>);
+
+impl Default for MapColors {
+    fn default() -> Self {
+        Self(Arc::new([0; COLORS_LEN]))
+    }
+}
+
+impl std::ops::Deref for MapColors {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl std::ops::DerefMut for MapColors {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        Arc::make_mut(&mut self.0).as_mut_slice()
+    }
+}
+
+impl std::fmt::Debug for MapColors {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.as_slice().fmt(f)
     }
 }
 
@@ -552,7 +626,7 @@ pub struct MapItemSavedData {
     pub tracking_position: bool,
     pub unlimited_tracking: bool,
     pub scale: i8,
-    pub colors: [u8; COLORS_LEN],
+    pub colors: MapColors,
     pub locked: bool,
     pub dirty: bool,
     pub(crate) carried_by: Vec<HoldingPlayer>,
@@ -581,7 +655,7 @@ impl MapItemSavedData {
             tracking_position,
             unlimited_tracking,
             scale,
-            colors: [0u8; COLORS_LEN],
+            colors: MapColors::default(),
             locked,
             dirty: true,
             carried_by: Vec::new(),
@@ -665,7 +739,7 @@ impl MapItemSavedData {
         copy.banner_markers = self.banner_markers.clone();
         copy.decorations = self.decorations.clone();
         copy.tracked_decoration_count = self.tracked_decoration_count;
-        copy.colors = self.colors;
+        copy.colors = self.colors.clone();
         copy
     }
 
@@ -716,6 +790,25 @@ impl MapItemSavedData {
         }
         self.carried_by.push(HoldingPlayer::new(player));
         self.carried_by.last_mut().expect("just pushed")
+    }
+
+    /// 这名玩家在 `carried_by` 里的位置，没登记时登记在末尾。`hint` 是最可能的位置。
+    ///
+    /// This player's place in `carried_by`, registering them at the end if
+    /// missing. `hint` is the likeliest place.
+    fn holder_slot(&mut self, player: PlayerId, hint: usize) -> usize {
+        if self
+            .carried_by
+            .get(hint)
+            .is_some_and(|h| h.player == player)
+        {
+            return hint;
+        }
+        if let Some(slot) = self.carried_by.iter().position(|h| h.player == player) {
+            return slot;
+        }
+        self.carried_by.push(HoldingPlayer::new(player));
+        self.carried_by.len() - 1
     }
 
     /// 确保玩家已在 `carried_by` 中。
@@ -847,13 +940,23 @@ impl MapItemSavedData {
 
     /// 官方 `MapItemSavedData.removeDecoration(id)`。
     pub fn remove_decoration(&mut self, key: &str) {
-        if let Some(pos) = self.decorations.iter().position(|(k, _)| k == key) {
-            let (_, removed) = self.decorations.remove(pos);
-            if decoration_tracks_count(removed.kind) {
-                self.tracked_decoration_count -= 1;
-            }
-        }
+        self.take_decoration(key);
         self.set_decorations_dirty();
+    }
+
+    /// [`remove_decoration`](Self::remove_decoration) 里拿掉标记的那一半，不标脏；返回有没有这个标记。
+    ///
+    /// The removing half of [`remove_decoration`](Self::remove_decoration),
+    /// without marking anyone dirty; returns whether the marker was there.
+    fn take_decoration(&mut self, key: &str) -> bool {
+        let Some(pos) = self.decorations.iter().position(|(k, _)| k == key) else {
+            return false;
+        };
+        let (_, removed) = self.decorations.remove(pos);
+        if decoration_tracks_count(removed.kind) {
+            self.tracked_decoration_count -= 1;
+        }
+        true
     }
 
     /// 官方 `MapItemSavedData.addDecoration(...)`。
@@ -868,11 +971,8 @@ impl MapItemSavedData {
         rot: f64,
         name: Option<Component>,
     ) {
-        let scale_factor = 1 << self.scale;
-        let dx = (world_x - f64::from(self.center_x)) as f32 / scale_factor as f32;
-        let dz = (world_z - f64::from(self.center_z)) as f32 / scale_factor as f32;
         let Some((resolved_kind, map_x, map_y, map_rot)) =
-            self.calculate_decoration_location_and_type(kind, game_time, rot, dx, dz)
+            self.decoration_placement(kind, game_time, world_x, world_z, rot)
         else {
             self.remove_decoration(&key);
             return;
@@ -946,6 +1046,23 @@ impl MapItemSavedData {
                 );
             }
         }
+    }
+
+    /// 世界坐标上的一个标记画在图上的哪里；画不进去时是 `None`。
+    ///
+    /// Where a marker at a world position lands on the map, `None` when it does not.
+    fn decoration_placement(
+        &self,
+        kind: i32,
+        game_time: Option<i64>,
+        world_x: f64,
+        world_z: f64,
+        rot: f64,
+    ) -> Option<(i32, i8, i8, i8)> {
+        let scale_factor = 1 << self.scale;
+        let dx = (world_x - f64::from(self.center_x)) as f32 / scale_factor as f32;
+        let dz = (world_z - f64::from(self.center_z)) as f32 / scale_factor as f32;
+        self.calculate_decoration_location_and_type(kind, game_time, rot, dx, dz)
     }
 
     fn calculate_decoration_location_and_type(
@@ -1194,6 +1311,27 @@ impl MapItemSavedData {
     }
 }
 
+impl MapItemSavedData {
+    /// 展示框的标记画不进这张图。官方这时每次都走 `removeDecoration`，哪怕本来就没有这个标记，
+    /// 所有持有者也照样标脏。
+    ///
+    /// The frame's marker falls outside the map. Vanilla then goes through
+    /// `removeDecoration` every time, which marks every holder dirty even when
+    /// there is no marker to remove.
+    fn frame_marker_is_outside(&self, frame: &FramedMap, game_time: i64) -> bool {
+        self.tracking_position
+            && self
+                .decoration_placement(
+                    decoration_type::FRAME,
+                    Some(game_time),
+                    f64::from(frame.pos.x),
+                    f64::from(frame.pos.z),
+                    f64::from(frame.rotation),
+                )
+                .is_none()
+    }
+}
+
 fn is_inside_map(dx: f32, dz: f32) -> bool {
     (-63.0..=63.0).contains(&dx) && (-63.0..=63.0).contains(&dz)
 }
@@ -1367,6 +1505,20 @@ pub(crate) fn is_map_item(item: i32) -> bool {
 ///
 /// Read the `minecraft:map_id` component from an item stack, if present.
 pub fn stack_map_id(stack: &ItemStack) -> Option<i32> {
+    // 只带 `map_id` 一个组件（画墙的图都是这样）时直接读，不解整份补丁：每刻要给每个展示框读一次。
+    // A stack with `map_id` as its only component, as on a map wall, is read
+    // directly; every frame is read every tick.
+    if let [(kinds::MAP_ID, bytes)] = stack.added.as_slice()
+        && stack.removed.is_empty()
+    {
+        let mut cursor = Cursor::new(bytes);
+        return match ComponentValue::read(&mut cursor, kinds::MAP_ID) {
+            Ok(ComponentValue::MapId(id)) if cursor.finish().is_ok() && !stack.is_empty() => {
+                Some(id)
+            }
+            _ => None,
+        };
+    }
     map_id_from_patch(stack, &ComponentPatch::from_opaque(stack).ok()?)
 }
 
@@ -1833,14 +1985,19 @@ fn sample_colors_with_step<S>(
     }
 }
 
-/// 玩家物品栏是否持有指定 `map_id` 的已填充地图（对应官方 `MapItemSavedData.mapMatcher`）。
-fn player_holds_map(player: &crate::player::Player, map_id: i32) -> bool {
+/// 玩家物品栏里已填充地图的编号（对应官方 `MapItemSavedData.mapMatcher` 看的那些格）。
+///
+/// The ids of the filled maps in a player's inventory, over the slots vanilla
+/// `MapItemSavedData.mapMatcher` looks at.
+fn carried_map_ids(player: &crate::player::Player) -> Vec<i32> {
     player
         .inventory
         .slots
         .iter()
         .skip(5)
-        .any(|stack| is_map_item(stack.item) && stack_map_id(stack) == Some(map_id))
+        .filter(|stack| is_map_item(stack.item))
+        .filter_map(stack_map_id)
+        .collect()
 }
 
 /// 一名玩家在本刻持有的地图快照，作为 [`MapTickEffect`] 的一部分交回主控。
@@ -1873,7 +2030,8 @@ pub(crate) struct MapTickEffect {
     pub(crate) dimension: &'static str,
     pub(crate) stale_frames: Vec<(i32, BlockPos, i32)>,
     pub(crate) stale_banners: Vec<(i32, MapBanner)>,
-    pub(crate) framed_map_ids: BTreeSet<i32>,
+    /// 升序。 / Ascending.
+    pub(crate) framed_map_ids: Vec<i32>,
     pub(crate) island_players: BTreeMap<PlayerId, String>,
     pub(crate) player_ticks: Vec<PlayerMapTick>,
     pub(crate) step_updates: Vec<(PlayerId, i32, i32)>,
@@ -1881,18 +2039,58 @@ pub(crate) struct MapTickEffect {
 }
 
 /// 物品展示框在 `ServerEntity.tickCount % 10 == 0` 时产生的广播请求，经 [`GlobalPort`]
-/// 交给主控写展示框标记并给本岛玩家发地图包。
+/// 交给主控写展示框标记并给本岛玩家发地图包。攒到交回时才应用的岛把同一刻的全部展示框放进
+/// 一条请求，主控一次做完、只发布一次快照。
 ///
 /// Framed-map 10-tick broadcast request sent through [`GlobalPort`] to update
-/// the frame marker on [`Global`] and emit map packets to this island's players.
+/// the frame marker on [`Global`] and emit map packets to this island's
+/// players. An island that hands its changes back puts all frames of one tick
+/// into one request, which the master applies with a single publish.
 pub(crate) struct FramedMapTickEffect {
+    pub(crate) game_time: i64,
+    /// 升序。 / Ascending.
+    pub(crate) island_players: Vec<PlayerId>,
+    pub(crate) frames: Vec<FramedMap>,
+}
+
+/// 一个到点广播的展示框，和里面那张图。
+///
+/// One frame whose broadcast is due, with the map in it.
+pub(crate) struct FramedMap {
     pub(crate) map_id: i32,
     pub(crate) entity_id: i32,
     pub(crate) pos: BlockPos,
     pub(crate) rotation: i32,
-    pub(crate) game_time: i64,
-    pub(crate) island_players: Vec<PlayerId>,
     decorations: Option<Tag>,
+}
+
+impl FramedMap {
+    /// 框内不是带 `map_id` 的地图时返回 `None`。
+    ///
+    /// `None` when the frame does not hold a filled map with a `map_id`.
+    pub(crate) fn of(entity_id: i32, frame: &ItemFramePublic) -> Option<Self> {
+        if !is_map_item(frame.item.item) {
+            return None;
+        }
+        let patch = ComponentPatch::from_opaque(&frame.item).ok()?;
+        Some(Self {
+            map_id: map_id_from_patch(&frame.item, &patch)?,
+            entity_id,
+            pos: frame.pos,
+            rotation: frame.direction.data_2d() * 90,
+            decorations: decorations_from_patch(&frame.item, &patch),
+        })
+    }
+}
+
+impl FramedMapTickEffect {
+    pub(crate) fn new(players: &crate::player::PlayerMap, game_time: i64) -> Self {
+        Self {
+            game_time,
+            island_players: players.keys().copied().collect(),
+            frames: Vec::new(),
+        }
+    }
 }
 
 /// 构造一条展示框地图广播效果；岛上无玩家或框内不是带 `map_id` 的地图时返回 `None`。
@@ -1905,96 +2103,243 @@ pub(crate) fn build_framed_map_tick(
     frame: &ItemFramePublic,
     game_time: i64,
 ) -> Option<FramedMapTickEffect> {
-    if players.is_empty() || !is_map_item(frame.item.item) {
+    if players.is_empty() {
         return None;
     }
-    let patch = ComponentPatch::from_opaque(&frame.item).ok()?;
-    let map_id = map_id_from_patch(&frame.item, &patch)?;
-    Some(FramedMapTickEffect {
-        map_id,
-        entity_id,
-        pos: frame.pos,
-        rotation: frame.direction.data_2d() * 90,
-        game_time,
-        island_players: players.keys().copied().collect(),
-        decorations: decorations_from_patch(&frame.item, &patch),
-    })
+    let framed = FramedMap::of(entity_id, frame)?;
+    let mut effect = FramedMapTickEffect::new(players, game_time);
+    effect.frames.push(framed);
+    Some(effect)
 }
 
 /// 主控侧应用展示框 10 刻广播：登记展示框标记、向发起岛上的每名玩家发出脏补丁 / 标记包。
 /// 不驱逐别的岛上的在线持有者。
 ///
+/// 对每个展示框，官方 `ServerEntity.sendChanges` 逐名玩家先 `tickCarriedBy` 再
+/// `getUpdatePacket`。结果和逐名照做相同，只是重复做也不会再改变什么的步骤（登记持有者、
+/// 清掉离线的人、写展示框标记）每个展示框只做一次。没拿着这张图的玩家每次都会把所有持有者的
+/// 标记弄脏，这一点照原样保留：它决定标记包每 5 次发一次的节拍。
+///
 /// Master-side handler for the 10-tick framed-map broadcast: update the frame
 /// marker on the authoritative [`MapStore`] and send updates to the island's
 /// players without evicting online holders on other islands.
+///
+/// For every frame vanilla runs `tickCarriedBy` then `getUpdatePacket` player
+/// by player. The outcome here is the same, but steps that change nothing when
+/// repeated (registering holders, dropping offline ones, writing the frame
+/// marker) run once per frame. A player without the map marks every holder's
+/// markers dirty each time; that is kept, since it sets the cadence of the
+/// marker packets sent on every fifth call.
 pub(crate) fn apply_framed_map_tick(
     global: &mut Global,
     region: &mut Region,
     effect: FramedMapTickEffect,
 ) {
-    if effect.island_players.is_empty() || global.maps().get(effect.map_id).is_none() {
+    #[cfg(test)]
+    if reference::enabled() {
+        return reference::apply_framed_map_tick(global, region, effect);
+    }
+    if effect.island_players.is_empty()
+        || !effect
+            .frames
+            .iter()
+            .any(|frame| global.maps().get(frame.map_id).is_some())
+    {
         return;
     }
-    let mut outgoing = Vec::new();
-    {
-        let online_ids: BTreeSet<PlayerId> = effect
-            .island_players
-            .iter()
-            .copied()
-            .filter(|id| region.players.contains_key(id))
-            .collect();
-        let retain_online = |player: PlayerId, global_online: &BTreeSet<PlayerId>| {
-            online_ids.contains(&player) || global_online.contains(&player)
+    debug_assert!(!global.is_shadow(), "地图广播只在权威副本上做");
+    // 这个岛的旧快照用不上了，先放掉：没有别的岛拿着它时，下面的修改不用复制。末尾重新发布。
+    // This island's old snapshot is spent. Dropping it first avoids the
+    // copy-on-write below unless another island still holds it; it is
+    // published again at the end.
+    region.global.maps = Arc::default();
+    let watchers: Vec<Watcher<'_>> = effect
+        .island_players
+        .iter()
+        .filter_map(|id| region.players.get(id))
+        .map(|player| Watcher {
+            id: player.id,
+            name: &player.name,
+            maps: carried_map_ids(player),
+        })
+        .collect();
+    let mut slots = Vec::with_capacity(watchers.len());
+    let mut unmarked = Vec::new();
+    for frame in &effect.frames {
+        let Some(data) = global.maps().get(frame.map_id) else {
+            continue;
         };
-        let all_online: BTreeSet<PlayerId> = region
-            .players
-            .keys()
-            .copied()
-            .filter(|&id| global.is_online(id))
-            .collect();
-        // 先收集当前仍在线的全服玩家集合（避免借用冲突）：单岛 / 裸 Region 单测里
-        // `roster` 可能为空，所以与 `region.players` 并集判定在线。
-        let mut live_holders: BTreeSet<PlayerId> = all_online;
-        if let Some(existing) = global.maps().get(effect.map_id) {
-            for h in &existing.carried_by {
-                if global.is_online(h.player) {
-                    live_holders.insert(h.player);
-                }
-            }
+        if watchers.is_empty() {
+            continue;
         }
-        let Some(data) = global.maps_mut().get_mut(effect.map_id) else {
-            return;
-        };
-        for &pid in &effect.island_players {
-            let Some(player) = region.players.get(&pid) else {
-                continue;
-            };
-            data.ensure_holding_player(player.id);
-            if !player_holds_map(player, effect.map_id) {
-                data.remove_decoration(&player.name);
-            }
-            // `frame != null` 时官方 `tickCarriedBy` 只清掉已离开世界的持有者，不踢非持有观察者。
-            data.carried_by
-                .retain(|h| retain_online(h.player, &live_holders));
-            data.set_frame_marker(
-                effect.pos,
-                effect.rotation,
-                effect.entity_id,
-                Some(effect.game_time),
-            );
-            if let Some(ref decorations) = effect.decorations {
-                data.add_stack_decorations(decorations, effect.game_time);
-            }
-            if let Some(update) = data.get_update_packet(effect.map_id, player.id) {
-                outgoing.push((player.id, update));
-            }
+        let gone = offline_holders(global, data, &watchers);
+        let data = global
+            .maps_mut()
+            .get_mut(frame.map_id)
+            .expect("刚查到这张地图");
+        if !gone.is_empty() {
+            data.carried_by.retain(|h| !gone.contains(&h.player));
         }
+        // 登记持有者（`tickCarriedBy` 的第一步）。新登记的人本来就全脏，先登记和轮到他再登记一样。
+        // Register holders, the first step of `tickCarriedBy`. A new holder starts
+        // fully dirty, so registering early equals registering in turn.
+        slots.clear();
+        for watcher in &watchers {
+            let next = slots.last().map_or(0, |&slot: &usize| slot + 1);
+            slots.push(data.holder_slot(watcher.id, next));
+        }
+        broadcast_framed_map(
+            data,
+            frame,
+            effect.game_time,
+            (&watchers, &slots),
+            &mut unmarked,
+            &mut region.links,
+        );
     }
-    for (player, update) in &outgoing {
-        let packet = update.as_packet();
-        region.links.send(*player, &packet);
-    }
+    drop(watchers);
     global.publish(region);
+}
+
+/// 一名玩家和他身上带着的地图编号。 / A player and the map ids they carry.
+struct Watcher<'a> {
+    id: PlayerId,
+    name: &'a str,
+    maps: Vec<i32>,
+}
+
+/// 登记着、但既不在这个岛上也不在线的持有者。
+///
+/// Registered holders neither on this island nor online anywhere.
+fn offline_holders(
+    global: &Global,
+    data: &MapItemSavedData,
+    watchers: &[Watcher<'_>],
+) -> Vec<PlayerId> {
+    // 看墙的人通常和登记的持有者一个不差，这时不用逐个查。
+    // The holders are usually exactly the watchers; nothing to look up then.
+    if data.carried_by.len() == watchers.len()
+        && data
+            .carried_by
+            .iter()
+            .zip(watchers)
+            .all(|(holder, watcher)| holder.player == watcher.id)
+    {
+        return Vec::new();
+    }
+    data.carried_by
+        .iter()
+        .map(|holder| holder.player)
+        .filter(|id| {
+            watchers
+                .binary_search_by_key(id, |watcher| watcher.id)
+                .is_err()
+                && !global.is_online(*id)
+        })
+        .collect()
+}
+
+/// 一个展示框对全部玩家的广播。`slots` 是每名玩家在 `carried_by` 里的位置。
+///
+/// 内容相同的包只编码一次：一起看墙的人多半同时轮到、收到的字节一样。
+///
+/// One frame's broadcast to every player; `slots` are their places in
+/// `carried_by`. Equal packets are encoded once: people watching a wall
+/// together mostly fall due together with the same bytes.
+fn broadcast_framed_map(
+    data: &mut MapItemSavedData,
+    frame: &FramedMap,
+    game_time: i64,
+    (watchers, slots): (&[Watcher<'_>], &[usize]),
+    unmarked: &mut Vec<usize>,
+    links: &mut crate::links::Links,
+) {
+    // 标记可能不脏的持有者。标脏全体只需要动这几个；里面多记了已经脏的也没关系。
+    // Holders whose markers may be clean; marking everyone dirty only needs to touch these.
+    unmarked.clear();
+    unmarked.extend(
+        data.carried_by
+            .iter()
+            .enumerate()
+            .filter(|(_, holder)| !holder.dirty_decorations)
+            .map(|(slot, _)| slot),
+    );
+    let marker_is_outside = data.frame_marker_is_outside(frame, game_time);
+    let mut marked = false;
+    let mut encoded: Option<(Due, Vec<u8>)> = None;
+    let mut receivers: Vec<PlayerId> = Vec::new();
+    for (watcher, &slot) in watchers.iter().zip(slots) {
+        let mut everyone_dirty = marker_is_outside;
+        if !watcher.maps.contains(&frame.map_id) {
+            everyone_dirty = true;
+            if data.take_decoration(watcher.name) {
+                marked = false;
+            }
+        }
+        // `frame != null` 时官方 `tickCarriedBy` 只清掉已离开世界的持有者，不踢非持有观察者。
+        // 展示框标记写过一次，标记没被拿掉时再写不会有变化；物品自带的标记画不进图时每次都标脏，
+        // 照官方每名玩家做一遍。
+        // The frame marker, once written, only changes again if a marker was removed.
+        // Stack markers that fall outside the map dirty everyone each time, so with
+        // any present do all of it per player as vanilla does.
+        if !marked || frame.decorations.is_some() {
+            data.set_frame_marker(frame.pos, frame.rotation, frame.entity_id, Some(game_time));
+            if let Some(decorations) = &frame.decorations {
+                data.add_stack_decorations(decorations, game_time);
+            }
+            marked = true;
+            // 标记可能变了，编好的包作废。 / Markers may have changed; drop the encoded packet.
+            send_encoded_map(links, &mut encoded, &mut receivers);
+        }
+        if everyone_dirty {
+            for slot in unmarked.drain(..) {
+                data.carried_by[slot].dirty_decorations = true;
+            }
+        }
+        let Some(due) = data.carried_by[slot].take_due() else {
+            continue;
+        };
+        if due.decorations {
+            unmarked.push(slot);
+        }
+        if encoded.as_ref().is_none_or(|(last, _)| *last != due) {
+            send_encoded_map(links, &mut encoded, &mut receivers);
+            let update = data.carried_by[slot].update(
+                due,
+                frame.map_id,
+                data.scale,
+                data.locked,
+                &data.colors,
+                &data.decorations,
+            );
+            encoded = Some((due, crate::links::encode_frames(&update.as_packet())));
+        }
+        receivers.push(watcher.id);
+    }
+    send_encoded_map(links, &mut encoded, &mut receivers);
+}
+
+/// 把编好的一个地图包发给攒下的人。 / Send one encoded map packet to its gathered receivers.
+fn send_encoded_map(
+    links: &mut crate::links::Links,
+    encoded: &mut Option<(Due, Vec<u8>)>,
+    receivers: &mut Vec<PlayerId>,
+) {
+    let Some((due, frames)) = encoded.take() else {
+        return;
+    };
+    // 带像素的包大，好几个人收时共用一份字节，也只压缩一次。
+    // Packets with pixels are large; several receivers share the bytes and one compression.
+    if due.colors.is_some() && receivers.len() > 1 {
+        let shared = Arc::new(crate::outgoing::SharedFrames::new(frames));
+        for id in receivers.drain(..) {
+            links.send_shared(id, Arc::clone(&shared));
+        }
+    } else {
+        for id in receivers.drain(..) {
+            links.send_frames(id, &frames);
+        }
+    }
 }
 
 /// 每刻的玩家地图同步（岛侧）：在本地区块上核销失效展示框、逐列采样未锁定地图的颜色增量，
@@ -2013,7 +2358,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
 
     // 1. 收集本岛仍装着地图的展示框，找出本岛已加载区块中已移除/已取出的展示框标记。
     // 只查普通/荧光展示框的类型索引，没有展示框时不扫整张实体表。
-    let mut framed_maps: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
+    let mut framed_maps: Vec<(i32, i32)> = Vec::new();
     for ty in [
         mc_bamboo_data::registries::entity_type::ITEM_FRAME,
         mc_bamboo_data::registries::entity_type::GLOW_ITEM_FRAME,
@@ -2032,24 +2377,31 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
                 continue;
             }
             if let Some(map_id) = stack_map_id(&frame.item) {
-                framed_maps.entry(map_id).or_default().insert(public.uid);
+                framed_maps.push((map_id, public.uid));
             }
         }
     }
+    framed_maps.sort_unstable();
     let mut stale_frames: Vec<(i32, BlockPos, i32)> = Vec::new();
-    let empty_ids = BTreeSet::new();
     for (&map_id, data) in &region.global.maps.maps {
-        let live = framed_maps.get(&map_id).unwrap_or(&empty_ids);
         for frame in data.frame_markers.values() {
-            if region
-                .chunks
-                .is_loaded(ChunkPos::new(frame.pos.x >> 4, frame.pos.z >> 4))
-                && !live.contains(&frame.entity_id)
+            if framed_maps
+                .binary_search(&(map_id, frame.entity_id))
+                .is_err()
+                && region
+                    .chunks
+                    .is_loaded(ChunkPos::new(frame.pos.x >> 4, frame.pos.z >> 4))
             {
                 stale_frames.push((map_id, frame.pos, frame.entity_id));
             }
         }
     }
+    // 只留编号，升序、不重复。 / Keep the ids only, ascending and unique.
+    let framed_map_ids = || {
+        let mut ids: Vec<i32> = framed_maps.iter().map(|&(map_id, _)| map_id).collect();
+        ids.dedup();
+        ids
+    };
 
     if region.players.is_empty() {
         if !stale_frames.is_empty() {
@@ -2060,7 +2412,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
                     dimension,
                     stale_frames,
                     stale_banners: Vec::new(),
-                    framed_map_ids: framed_maps.into_keys().collect(),
+                    framed_map_ids: framed_map_ids(),
                     island_players: BTreeMap::new(),
                     player_ticks: Vec::new(),
                     step_updates: Vec::new(),
@@ -2122,6 +2474,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
 
     // 快速跳过：没有失效展示框、没人携带地图、且没有地图追踪到本岛玩家时，不产生任何效果。
     if stale_frames.is_empty() && !any_carried {
+        let names: HashSet<&str> = island_players.values().map(String::as_str).collect();
         let any_tracked_here = region.global.maps.maps.values().any(|data| {
             data.carried_by
                 .iter()
@@ -2129,7 +2482,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
                 || data
                     .decorations
                     .iter()
-                    .any(|(k, _)| island_players.values().any(|name| name == k))
+                    .any(|(k, _)| names.contains(k.as_str()))
         });
         if !any_tracked_here {
             return;
@@ -2138,7 +2491,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
 
     // 2. 在本岛区块上跑逐列颜色采样与 `checkBanners`，产出增量像素、失效旗帜与步数更新。
     //    同一刻多名玩家或主副手同时拿同一张图时共用本地 colors 缓冲，保证与单岛原地修改逐位一致。
-    let mut scratch_colors: BTreeMap<i32, [u8; COLORS_LEN]> = BTreeMap::new();
+    let mut scratch_colors: BTreeMap<i32, MapColors> = BTreeMap::new();
     let mut steps: BTreeMap<(PlayerId, i32), i32> = BTreeMap::new();
     let mut color_diffs: BTreeMap<i32, Vec<(u8, u8, u8)>> = BTreeMap::new();
     let mut stale_banners: Vec<(i32, MapBanner)> = Vec::new();
@@ -2152,7 +2505,9 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
             if data.locked || dimension != data.dimension {
                 continue;
             }
-            let colors = scratch_colors.entry(map_id).or_insert(data.colors);
+            let colors = scratch_colors
+                .entry(map_id)
+                .or_insert_with(|| data.colors.clone());
             let step_entry = steps
                 .entry((*pid, map_id))
                 .or_insert_with(|| data.holding_player_step(*pid));
@@ -2217,7 +2572,7 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
             dimension,
             stale_frames,
             stale_banners,
-            framed_map_ids: framed_maps.into_keys().collect(),
+            framed_map_ids: framed_map_ids(),
             island_players,
             player_ticks,
             step_updates,
@@ -2234,6 +2589,14 @@ pub(crate) fn tick(port: &mut GlobalPort<'_>, region: &mut Region) {
 /// island's players (leaving online holders on other islands intact), and emit
 /// map packets to this island's players.
 pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: MapTickEffect) {
+    #[cfg(test)]
+    if reference::enabled() {
+        return reference::apply_map_tick(global, region, effect);
+    }
+    debug_assert!(!global.is_shadow(), "地图同步只在权威副本上做");
+    // 同 [`apply_framed_map_tick`]：先放掉这个岛的旧快照，末尾重新发布。
+    // As in [`apply_framed_map_tick`]: drop this island's old snapshot, publish at the end.
+    region.global.maps = Arc::default();
     let mut carriers: BTreeMap<i32, BTreeSet<PlayerId>> = BTreeMap::new();
     for p in &effect.player_ticks {
         for &map_id in &p.maps {
@@ -2242,7 +2605,7 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
     }
 
     // 1. 核销该岛已加载区块里消失的展示框标记。
-    for (map_id, pos, entity_id) in effect.stale_frames {
+    for &(map_id, pos, entity_id) in &effect.stale_frames {
         if let Some(data) = global.maps_mut().get_mut(map_id) {
             data.removed_from_frame(pos, entity_id);
         }
@@ -2283,12 +2646,12 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
             }
         }
     }
-    for (map_id, expected) in effect.stale_banners {
-        if let Some(data) = global.maps_mut().get_mut(map_id)
+    for (map_id, expected) in &effect.stale_banners {
+        if let Some(data) = global.maps_mut().get_mut(*map_id)
             && !data.locked
         {
             let id = expected.id();
-            if data.banner_markers.get(&id) == Some(&expected) {
+            if data.banner_markers.get(&id) == Some(expected) {
                 data.banner_markers.remove(&id);
                 data.remove_decoration(&id);
                 data.dirty = true;
@@ -2297,34 +2660,16 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
     }
 
     // 3. 清理本岛不再持有地图的玩家（以及已离线玩家），绝不碰其他岛上仍在线的玩家。
-    //    先只读筛出真的需要清理的地图，避免对无关地图做写时复制。
-    let to_clean: Vec<i32> = global
-        .maps()
-        .maps
-        .iter()
-        .filter_map(|(&map_id, data)| {
-            let map_carriers = carriers.get(&map_id);
-            let needs_clean = data.carried_by.iter().any(|h| {
-                let local = effect.island_players.contains_key(&h.player);
-                if local {
-                    !map_carriers.is_some_and(|c| c.contains(&h.player))
-                } else {
-                    !global.is_online(h.player)
-                }
-            }) || data.decorations.iter().any(|(k, _)| {
-                effect
-                    .island_players
-                    .iter()
-                    .any(|(pid, name)| name == k && !map_carriers.is_some_and(|c| c.contains(pid)))
-            });
-            needs_clean.then_some(map_id)
-        })
-        .collect();
+    //    先只读筛出真的会变的地图，避免对别的地图做写时复制。
+    //    Clean up this island's players who no longer carry a map, and offline ones, never
+    //    online players of other islands. Pick the maps that really change first, read-only,
+    //    so the others are not copied.
+    let to_clean = maps_to_clean(global, &effect, &carriers);
 
     let no_carriers = BTreeSet::new();
     for map_id in to_clean {
         let map_carriers = carriers.get(&map_id).unwrap_or(&no_carriers);
-        let framed_here = effect.framed_map_ids.contains(&map_id);
+        let framed_here = effect.framed_map_ids.binary_search(&map_id).is_ok();
         let remote_online: BTreeSet<PlayerId> = global
             .maps()
             .get(map_id)
@@ -2390,6 +2735,81 @@ pub(crate) fn apply_map_tick(global: &mut Global, region: &mut Region, effect: M
         region.links.send(*player, &packet);
     }
     global.publish(region);
+}
+
+/// [`apply_map_tick`] 第 3 步真的会改动的地图，升序。
+///
+/// 挂在本岛展示框里、本岛没人拿着的图：看墙的人都留着，要做的只有去掉离线的人和本岛玩家的
+/// 标记。后者会把所有持有者的标记弄脏，所以有人的标记还不脏时也要做。每刻都要看一遍全服的
+/// 地图，画墙时每张图上登记的又都是同一批人，所以和上一张图的名单相同时不再逐个查。
+///
+/// The maps step 3 of [`apply_map_tick`] really changes, ascending.
+///
+/// On maps in this island's frames that nobody here carries the watchers
+/// stay; all there is to do is dropping offline holders and this island's
+/// player markers. The latter marks every holder's markers dirty, so it is
+/// also due while some holder's are clean. All maps are looked at every tick
+/// and on a map wall they all list the same people, so a list equal to the
+/// previous map's is not looked up again.
+fn maps_to_clean(
+    global: &Global,
+    effect: &MapTickEffect,
+    carriers: &BTreeMap<i32, BTreeSet<PlayerId>>,
+) -> Vec<i32> {
+    let names: HashSet<&str> = effect.island_players.values().map(String::as_str).collect();
+    let mut framed = effect.framed_map_ids.iter().copied().peekable();
+    // 上一份查过、没有离线的人的名单，和里面有没有本岛玩家。
+    // The last list looked up without an offline holder, and whether it has local players.
+    let mut known: Option<(&[HoldingPlayer], bool)> = None;
+    let mut to_clean = Vec::new();
+    for (&map_id, data) in &global.maps().maps {
+        while framed.next_if(|&id| id < map_id).is_some() {}
+        let framed_here = framed.next_if_eq(&map_id).is_some();
+        let map_carriers = carriers.get(&map_id);
+        let offline = |h: &HoldingPlayer| {
+            !effect.island_players.contains_key(&h.player) && !global.is_online(h.player)
+        };
+        let changes = if framed_here && map_carriers.is_none() {
+            let has_local = match known {
+                Some((list, has_local))
+                    if list.len() == data.carried_by.len()
+                        && list
+                            .iter()
+                            .zip(&data.carried_by)
+                            .all(|(a, b)| a.player == b.player) =>
+                {
+                    Some(has_local)
+                }
+                _ if data.carried_by.iter().any(offline) => None,
+                _ => {
+                    let has_local = data
+                        .carried_by
+                        .iter()
+                        .any(|h| effect.island_players.contains_key(&h.player));
+                    known = Some((&data.carried_by, has_local));
+                    Some(has_local)
+                }
+            };
+            has_local.is_none_or(|has_local| {
+                has_local && data.carried_by.iter().any(|h| !h.dirty_decorations)
+            }) || data
+                .decorations
+                .iter()
+                .any(|(key, _)| names.contains(key.as_str()))
+        } else {
+            data.carried_by.iter().any(|h| {
+                if effect.island_players.contains_key(&h.player) {
+                    !map_carriers.is_some_and(|c| c.contains(&h.player))
+                } else {
+                    !global.is_online(h.player)
+                }
+            })
+        };
+        if changes {
+            to_clean.push(map_id);
+        }
+    }
+    to_clean
 }
 
 fn get<'a>(tag: &'a Tag, key: &str) -> Option<&'a Tag> {

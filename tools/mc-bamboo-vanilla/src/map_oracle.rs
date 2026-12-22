@@ -1086,7 +1086,7 @@ fn compare_map_extending(
     Ok(())
 }
 
-fn compare_colors(label: &str, official: &[u8], bamboo: &[u8; COLORS_LEN]) -> Result<(), String> {
+fn compare_colors(label: &str, official: &[u8], bamboo: &[u8]) -> Result<(), String> {
     if official.len() != COLORS_LEN {
         return Err(format!(
             "{label}: official colors len {}, expected {COLORS_LEN}",

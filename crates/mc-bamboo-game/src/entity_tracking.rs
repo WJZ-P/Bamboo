@@ -4562,10 +4562,18 @@ pub(crate) fn sync_with_port(
         .map(|change| change.id)
         .collect();
     let mut after = None;
-    // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
-    // A framed-map broadcast needs the whole `Region`: stop, hand it to the
+    // 攒到交回时才做的岛不用停：把这一刻的展示框记在一条请求里，走完再交。
+    // An island that hands its changes back need not stop: it notes this
+    // tick's frames in one request and submits it at the end.
+    let mut framed = (matches!(port, crate::global_port::GlobalPort::Queued(_))
+        && !region.players.is_empty())
+    .then(|| crate::map::FramedMapTickEffect::new(&region.players, region.tick.game_time()));
+    // 当场做的展示框地图广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
+    // A framed-map broadcast done on the spot needs the whole `Region`: stop, hand it to the
     // port, then resume from the next entity.
-    while let Some((uid, effect)) = sync_entities(region, after, (&changed, &hard), workers) {
+    while let Some((uid, effect)) =
+        sync_entities(region, after, (&changed, &hard), workers, framed.as_mut())
+    {
         port.submit(
             region,
             crate::global_port::GlobalEffect::FramedMapTick(effect),
@@ -4581,6 +4589,12 @@ pub(crate) fn sync_with_port(
         );
         after = Some(uid);
     }
+    if let Some(effect) = framed.filter(|effect| !effect.frames.is_empty()) {
+        port.submit(
+            region,
+            crate::global_port::GlobalEffect::FramedMapTick(effect),
+        );
+    }
 }
 
 /// 有这么多实体才把同步分给工作池。
@@ -4589,7 +4603,8 @@ pub(crate) fn sync_with_port(
 const SHARED_ENTITIES: usize = 256;
 
 /// 从 `after` 之后的实体（`None` 是从头）按 uid 升序做配对和同步。碰到要给端口交展示框
-/// 地图广播的实体就停下，配对做完、同步包还没发，交回它和那条广播。
+/// 地图广播的实体就停下，配对做完、同步包还没发，交回它和那条广播；给了 `framed` 时把广播
+/// 记进去，不停。
 ///
 /// 一个实体的配对和同步只读实体表和玩家，只写它自己的跟踪状态，所以实体多时切成几段同时
 /// 做：每段先把包攒在自己的 [`Post`] 里，都做完再按实体的先后交给链路，每名玩家收到的字节
@@ -4597,7 +4612,8 @@ const SHARED_ENTITIES: usize = 256;
 ///
 /// Pair and sync the entities after `after` (`None`: from the start) in uid
 /// order. Stops at an entity whose framed-map broadcast must go through the
-/// port, with its pairing done and its sync not yet sent, returning both.
+/// port, with its pairing done and its sync not yet sent, returning both;
+/// with `framed` it notes the broadcast there and goes on.
 ///
 /// Pairing and syncing an entity reads the entity table and the players and writes only its own
 /// tracking state, so many entities are cut into shares done at once: each share gathers its
@@ -4608,6 +4624,7 @@ fn sync_entities(
     after: Option<i32>,
     (changed, hard): (&[ViewerChange], &[PlayerId]),
     workers: Workers<'_>,
+    mut framed: Option<&mut crate::map::FramedMapTickEffect>,
 ) -> Option<(i32, crate::map::FramedMapTickEffect)> {
     let game_time = region.tick.game_time();
     let entities = &region.entities;
@@ -4648,10 +4665,15 @@ fn sync_entities(
         // flushing dirty entity data and incrementing `tickCount`.
         if let KindPublic::ItemFrame(frame) = &public.kind
             && tracked.tick_count % 10 == 0
-            && let Some(effect) = crate::map::build_framed_map_tick(players, id, frame, game_time)
         {
-            stopped = Some((public, tracked, effect));
-            break;
+            if let Some(framed) = framed.as_deref_mut() {
+                framed.frames.extend(crate::map::FramedMap::of(id, frame));
+            } else if let Some(effect) =
+                crate::map::build_framed_map_tick(players, id, frame, game_time)
+            {
+                stopped = Some((public, tracked, effect));
+                break;
+            }
         }
         batch.push((public, tracked));
     }

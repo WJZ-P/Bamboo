@@ -2487,8 +2487,8 @@ fn multi_island_maps_allocate_unique_ids_and_round_trip_save() {
             center_a = (data_a.center_x, data_a.center_z);
             center_b = (data_b.center_x, data_b.center_z);
             assert_ne!(center_a, center_b, "两张地图各自对齐到所在岛的中心");
-            colors_a = data_a.colors;
-            colors_b = data_b.colors;
+            colors_a = data_a.colors.clone();
+            colors_b = data_b.colors.clone();
             assert!(
                 colors_a.iter().any(|&c| c != 0),
                 "地图 A 采到了非零地形颜色"
@@ -2861,7 +2861,8 @@ fn multi_island_split_and_remerge_preserves_all_maps() {
             .maps()
             .get(0)
             .expect("map 0")
-            .colors;
+            .colors
+            .clone();
         assert!(
             colors0_before_split.iter().any(|&c| c != 0),
             "拆岛前 map 0 已采样出颜色"
@@ -2916,7 +2917,8 @@ fn multi_island_split_and_remerge_preserves_all_maps() {
             .maps()
             .get(1)
             .expect("map 1")
-            .colors;
+            .colors
+            .clone();
         assert!(
             colors1_during_split.iter().any(|&c| c != 0),
             "分岛期间 map 1 已采样出颜色"
