@@ -1581,7 +1581,7 @@ fn cached_terrain(
     };
     COMPUTED_FLAG.with(|flag| flag.set(false));
     let wait_scope = waiting.then(|| mc_bamboo_core::scope_profile::scope("terrain.wait_inflight"));
-    let result = slot.get_or_init(|| {
+    let compute = || {
         COMPUTED_FLAG.with(|flag| flag.set(true));
         // 冷层拿出来的那份：解码就是原来的地形，不用重新生成。别的线程抢先跑了
         // 这个闭包时它手里没有压缩的那份，会现算出同样的结果。
@@ -1610,7 +1610,12 @@ fn cached_terrain(
         let chunk = Arc::new(generate_chunk_with_beardifier(config, x, z, beardifier)?);
         register_terrain_version(&chunk, next_terrain_version());
         Ok(chunk)
-    });
+    };
+    let result = if waiting {
+        crate::compute_pool::while_waiting(|| slot.get_or_init(compute))
+    } else {
+        slot.get_or_init(compute)
+    };
     drop(wait_scope);
     cleanup.armed = false;
     let chunk = match result {

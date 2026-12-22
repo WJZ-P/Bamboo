@@ -1174,7 +1174,12 @@ fn cached_feature_run(
     };
     let wait_scope =
         waiting.then(|| mc_bamboo_core::scope_profile::scope("features.wait_inflight"));
-    let result = slot.get_or_init(|| compute_feature_run(config, cx, cz));
+    let compute = || slot.get_or_init(|| compute_feature_run(config, cx, cz));
+    let result = if waiting {
+        crate::compute_pool::while_waiting(compute)
+    } else {
+        compute()
+    };
     drop(wait_scope);
     let run = match result {
         Ok(run) => Arc::clone(run),

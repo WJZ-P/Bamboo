@@ -14,6 +14,8 @@
 //!   开始跑的照常跑完。每个提交过的任务**恰好回一次执**，调用方据此记账。
 //! - 任务 panic 被 `catch_unwind` 接住，交给 [`PoolJob::finish`] 变成失败回执，
 //!   线程不退出。
+//! - 任务要等别的线程正在算的结果时套一层 [`while_waiting`]：这段时间不占名额，一条备用
+//!   线程顶上来跑队列里的下一个任务，同时在算的仍是设定的线程数。
 //! - 回执到达的先后取决于线程调度；调用方自己负责按编号排好再用。
 //!
 //! A resident background compute pool. It knows nothing about chunks: callers
@@ -24,8 +26,12 @@
 //! The three dimensions' hosts share one set of workers: each submitter is a
 //! [`ComputePool`] handle with its own reply mailbox, in-flight set and wake
 //! handle ([`ComputePool::share`] makes another); ids are unique per submitter.
+//! A job waiting for a result another thread is computing wraps the wait in
+//! [`while_waiting`]: it gives its slot up meanwhile and a spare thread runs the
+//! next queued job, so the number of jobs computing stays at the configured size.
 
 use std::{
+    cell::Cell,
     cmp::Reverse,
     collections::{BinaryHeap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -108,6 +114,13 @@ struct Queue<J: PoolJob> {
     queued_ids: HashSet<(usize, u64)>,
     /// 已经取消、但还在堆里的任务。
     cancelled: HashSet<(usize, u64)>,
+    /// 手里有任务、又不在 [`while_waiting`] 里的线程数。等完的线程直接接着算，不等名额，
+    /// 所以会短暂超过上限；超过时没有线程再取新任务。
+    ///
+    /// Threads holding a job outside [`while_waiting`]. A thread done waiting carries on
+    /// without queueing for a slot, so this can briefly exceed the limit; no thread takes a new
+    /// job while it does.
+    running: usize,
     stopping: bool,
     #[cfg(feature = "pipeline-bench")]
     bench: crate::pipeline_bench::QueueMeter,
@@ -116,7 +129,10 @@ struct Queue<J: PoolJob> {
 struct Shared<J: PoolJob> {
     queue: Mutex<Queue<J>>,
     ready: Condvar,
-    /// 还活着的工作线程数。只有线程本身出了 `catch_unwind` 接不住的错才会少。
+    /// 同时在算的任务数上限，即设定的线程数。
+    /// How many jobs compute at once: the configured thread count.
+    limit: usize,
+    /// 还活着的工作线程数，含备用的。只有线程本身出了 `catch_unwind` 接不住的错才会少。
     alive: AtomicUsize,
     #[cfg(feature = "pipeline-bench")]
     job_ns: std::sync::atomic::AtomicU64,
@@ -130,6 +146,57 @@ impl<J: PoolJob> Shared<J> {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+thread_local! {
+    /// 这条线程正在跑哪个池子的任务。
+    /// The pool whose job this thread is running.
+    static SLOT: Cell<Option<Arc<dyn WaitSlot>>> = const { Cell::new(None) };
+}
+
+/// 任务开始等、等完时通知它的池子。
+/// Tells a job's pool when it starts and stops waiting.
+trait WaitSlot: Send + Sync {
+    fn wait_begin(&self);
+    fn wait_end(&self);
+}
+
+impl<J: PoolJob> WaitSlot for Shared<J> {
+    fn wait_begin(&self) {
+        let mut queue = self.lock();
+        queue.running -= 1;
+        if !queue.heap.is_empty() {
+            drop(queue);
+            self.ready.notify_one();
+        }
+    }
+
+    fn wait_end(&self) {
+        self.lock().running += 1;
+    }
+}
+
+/// 跑 `wait`：它要停下来等别的线程正在算的结果。计算池的任务里调用时让出名额，备用线程
+/// 去跑排队的任务；别处调用就是直接跑。
+///
+/// Run `wait`, which blocks on a result another thread is computing. Inside a pool job this gives
+/// the slot up so a spare thread runs queued work; elsewhere it just runs.
+pub(crate) fn while_waiting<T>(wait: impl FnOnce() -> T) -> T {
+    /// 等完（或展开）时收回名额。 / Takes the slot back after the wait or on unwind.
+    struct Resume(Arc<dyn WaitSlot>);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            self.0.wait_end();
+            SLOT.set(Some(Arc::clone(&self.0)));
+        }
+    }
+    // 取走以后，`wait` 里再套一层就不会让出两次。
+    // Taken out, so a nested call inside `wait` does not give the slot up twice.
+    let _resume = SLOT.take().map(|slot| {
+        slot.wait_begin();
+        Resume(slot)
+    });
+    wait()
 }
 
 /// 线程组本身：全部提交方共用一份，最后一个提交方 drop 时通知线程退出并等它们结束。
@@ -184,12 +251,14 @@ pub(crate) struct ComputePool<J: PoolJob> {
 }
 
 impl<J: PoolJob> ComputePool<J> {
-    /// 起 `threads` 条线程（至少 1 条），线程名是 `{name}-{序号}`。每条线程跑每个任务之前
-    /// 把 `world` 里现在这一代的标签和启动表绑到自己身上，跑完就放。
+    /// 同时算 `threads` 个任务（至少 1 个），线程名是 `{name}-{序号}`。另起一半数量的备用
+    /// 线程，只在有任务停在 [`while_waiting`] 里时顶上。每条线程跑每个任务之前把 `world`
+    /// 里现在这一代的标签和启动表绑到自己身上，跑完就放。
     ///
-    /// Start `threads` threads (at least one) named `{name}-{index}`. Before each job a
-    /// thread binds the current generation in `world` (tags and startup registries) and lets
-    /// go of it afterwards.
+    /// Compute `threads` jobs at once (at least one) on threads named `{name}-{index}`. Half as
+    /// many spare threads step in only while jobs sit in [`while_waiting`]. Before each job a
+    /// thread binds the current generation in `world` (tags and startup registries) and lets go
+    /// of it afterwards.
     pub(crate) fn new(
         name: &str,
         threads: usize,
@@ -201,22 +270,24 @@ impl<J: PoolJob> ComputePool<J> {
                 heap: BinaryHeap::new(),
                 queued_ids: HashSet::new(),
                 cancelled: HashSet::new(),
+                running: 0,
                 stopping: false,
                 #[cfg(feature = "pipeline-bench")]
                 bench: Default::default(),
             }),
             ready: Condvar::new(),
+            limit: threads,
             alive: AtomicUsize::new(0),
             #[cfg(feature = "pipeline-bench")]
             job_ns: Default::default(),
         });
         let mut core = Workers {
             shared,
-            workers: Vec::with_capacity(threads),
+            workers: Vec::with_capacity(threads + threads / 2),
             threads,
             next_client: AtomicUsize::new(0),
         };
-        for index in 0..threads {
+        for index in 0..threads + threads / 2 {
             let shared = Arc::clone(&core.shared);
             let world = Arc::clone(&world);
             core.shared.alive.fetch_add(1, Ordering::SeqCst);
@@ -312,7 +383,8 @@ impl<J: PoolJob> ComputePool<J> {
         true
     }
 
-    /// 线程数（全部提交方共用的那一组）。
+    /// 同时算几个任务（全部提交方共用），不含备用线程。
+    /// How many jobs compute at once across all submitters, spare threads excluded.
     pub(crate) fn threads(&self) -> usize {
         self.core.threads
     }
@@ -352,7 +424,7 @@ impl<J: PoolJob> ComputePool<J> {
 
     /// 有没有线程意外退出。任务的 panic 被接住，不算在这里。
     pub(crate) fn worker_died(&self) -> bool {
-        self.shared().alive.load(Ordering::SeqCst) < self.core.threads
+        self.shared().alive.load(Ordering::SeqCst) < self.core.workers.len()
     }
 
     /// 不阻塞地收一个回执。
@@ -403,7 +475,7 @@ impl<J: PoolJob> Drop for ComputePool<J> {
 }
 
 /// 工作线程的主循环：取一个任务，跑完把回执寄给它的提交方；收到停止信号就退出。
-fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Shared) {
+fn worker<J: PoolJob>(shared: &Arc<Shared<J>>, world: &mc_bamboo_data::world_data::Shared) {
     loop {
         let (id, job, cancelled, client) = {
             let mut queue = shared.lock();
@@ -412,7 +484,10 @@ fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Sh
                     shared.alive.fetch_sub(1, Ordering::SeqCst);
                     return;
                 }
-                if let Some(queued) = queue.heap.pop() {
+                if queue.running < shared.limit
+                    && let Some(queued) = queue.heap.pop()
+                {
+                    queue.running += 1;
                     #[cfg(feature = "pipeline-bench")]
                     if queue.heap.is_empty() {
                         queue.bench.set_empty(true);
@@ -422,14 +497,22 @@ fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Sh
                     let cancelled = queue.cancelled.remove(&(index, id));
                     break (id, queued.job, cancelled, queued.client);
                 }
+                // 名额满了的备用线程不算在等活。
+                // A spare thread idling because all slots are taken is not waiting for work.
                 #[cfg(feature = "pipeline-bench")]
-                queue.bench.begin_wait();
+                let starved = queue.running < shared.limit;
+                #[cfg(feature = "pipeline-bench")]
+                if starved {
+                    queue.bench.begin_wait();
+                }
                 queue = shared
                     .ready
                     .wait(queue)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 #[cfg(feature = "pipeline-bench")]
-                queue.bench.end_wait();
+                if starved {
+                    queue.bench.end_wait();
+                }
             }
         };
         #[cfg(feature = "pipeline-bench")]
@@ -455,7 +538,9 @@ fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Sh
             // `finish`): an idle thread holds no generation, so an old one can be freed after
             // a swap.
             let _bound = world.bind();
+            SLOT.set(Some(Arc::clone(shared) as Arc<dyn WaitSlot>));
             let output = catch_unwind(AssertUnwindSafe(|| job.run())).map_err(panic_message);
+            SLOT.set(None);
             job.finish(output)
         };
         #[cfg(feature = "pipeline-bench")]
@@ -466,6 +551,7 @@ fn worker<J: PoolJob>(shared: &Shared<J>, world: &mc_bamboo_data::world_data::Sh
         crate::pipeline_bench::jitter(id, 1);
         #[cfg(feature = "pipeline-bench")]
         shared.lock().bench.reply_sent();
+        shared.lock().running -= 1;
         // 接收端没了说明这个提交方正在 drop，回执没人要了。
         let _ = client.replies.send((id, reply));
         // 回执到了就唤醒这个提交方的 Director 线程；没装句柄时 `get()` 为空，什么都不做。
@@ -605,6 +691,63 @@ mod tests {
             assert_eq!(reply, Reply::Done(id * id));
         }
         assert_eq!(pool.in_flight(), 0);
+        assert!(!pool.worker_died());
+    }
+
+    /// 两个名额都卡在等后面任务的结果上：备用线程顶上去跑，不会卡死；没有任务在等时，
+    /// 同时在算的不超过名额。
+    ///
+    /// Both slots block on a later job's result: a spare thread runs it instead of the pool
+    /// deadlocking. With nothing waiting, no more jobs run at once than there are slots.
+    #[test]
+    fn waiting_jobs_give_their_slot_to_a_queued_one() {
+        struct Step {
+            gate: Arc<(Mutex<bool>, Condvar)>,
+            waits: bool,
+            running: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+        }
+        impl PoolJob for Step {
+            type Output = ();
+            type Reply = bool;
+            fn run(&mut self) {
+                if self.waits {
+                    while_waiting(|| {
+                        let open = self.gate.0.lock().unwrap();
+                        drop(self.gate.1.wait_while(open, |open| !*open).unwrap());
+                    });
+                    return;
+                }
+                let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(5));
+                self.running.fetch_sub(1, Ordering::SeqCst);
+                *self.gate.0.lock().unwrap() = true;
+                self.gate.1.notify_all();
+            }
+            fn finish(self, output: Result<(), String>) -> bool {
+                output.is_ok()
+            }
+            fn cancelled(self) -> bool {
+                false
+            }
+        }
+        let mut pool = ComputePool::new("test-pool", 2, Arc::default()).unwrap();
+        let gate = Arc::default();
+        let (running, peak) = (Arc::default(), Arc::default());
+        for id in 0..12 {
+            let step = Step {
+                gate: Arc::clone(&gate),
+                waits: id < 2,
+                running: Arc::clone(&running),
+                peak: Arc::clone(&peak),
+            };
+            pool.submit(id, id, step);
+        }
+        for _ in 0..12 {
+            assert!(pool.recv_timeout(Duration::from_secs(10)).unwrap().1);
+        }
+        assert!(peak.load(Ordering::SeqCst) <= 2);
         assert!(!pool.worker_died());
     }
 
