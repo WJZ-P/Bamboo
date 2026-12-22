@@ -87,7 +87,8 @@ impl HeightmapKind {
 /// 一张高度图：256 列，每列是这一列最高地面的上面一格相对世界底部的高度。
 #[derive(Debug, Clone, Copy)]
 struct Heightmap {
-    columns: [u32; 256],
+    /// 世界最多 4064 格高，16 位放得下。
+    columns: [u16; 256],
 }
 
 impl Heightmap {
@@ -97,7 +98,7 @@ impl Heightmap {
     /// 从磁盘上的按字对齐的 long 数组还原，每项 [`heightmap_bits`] 位。坏数据一律报错。
     fn from_words(words: &[u64], height: LevelHeight) -> Result<Self, ColumnPartsError> {
         let bits = heightmap_bits(height);
-        let mut columns = [0u32; 256];
+        let mut columns = [0u16; 256];
         for (index, column) in columns.iter_mut().enumerate() {
             let per_word = 64 / bits as usize;
             let shift = (index % per_word) * bits as usize;
@@ -108,7 +109,7 @@ impl Heightmap {
             if value > height.height() as u64 {
                 return Err(ColumnPartsError::BadHeightmap);
             }
-            *column = value as u32;
+            *column = value as u16;
         }
         Ok(Self { columns })
     }
@@ -130,7 +131,7 @@ impl Heightmap {
         state: u32,
     ) {
         let index = Self::index(x, z);
-        let first_available = self.columns[index] as i32 + min_y;
+        let first_available = i32::from(self.columns[index]) + min_y;
         if y <= first_available - 2 {
             return;
         }
@@ -153,7 +154,7 @@ impl Heightmap {
 
     /// 写一列：`offset` 是地面上面一格相对世界底部的高度。
     fn set_height(&mut self, index: usize, offset: i32) {
-        self.columns[index] = offset as u32;
+        self.columns[index] = offset as u16;
     }
 }
 
@@ -589,12 +590,12 @@ pub struct Chunk {
     /// 它完全由 `sections` 决定，单独存一份是为了随机刻每刻问「这个区块要 tick 哪几段」时
     /// 只读这一个字，不必把 24 个区块段各读一遍（它们各在各的缓存行上）。
     random_ticking_sections: u32,
-    /// 和 [`HeightmapKind::ALL`] 一一对应。放在堆上：几张高度图合起来约 4 KB，放在区块里
-    /// 时区块有近 5 KB，区块表扩表、岛拆合每搬一个区块都要整个拷两遍；读方块不经过它。
+    /// 和 [`HeightmapKind::ALL`] 一一对应。放在堆上：几张高度图合起来 2 KB，放在区块里
+    /// 时区块表扩表、岛拆合每搬一个区块都要整个拷两遍；读方块不经过它。
     ///
-    /// One per [`HeightmapKind::ALL`]. On the heap: together about 4 KB, which
-    /// made a chunk close to 5 KB, copied twice whenever the chunk table grows
-    /// or an island split/merge moves the chunk; block reads never touch it.
+    /// One per [`HeightmapKind::ALL`]. On the heap: together 2 KB, which would
+    /// be copied twice whenever the chunk table grows or an island split/merge
+    /// moves the chunk; block reads never touch it.
     heightmaps: Box<[Heightmap; HeightmapKind::ALL.len()]>,
     /// 有方块实体的位置和类型。键是 `(y, z, x)`，所以遍历顺序和放置的先后无关。
     block_entities: BTreeMap<(i32, usize, usize), i32>,
@@ -1142,7 +1143,7 @@ impl Chunk {
             .position(|&candidate| candidate == kind)
             .expect("HeightmapKind::ALL 里有每一种高度图");
         pack_values(
-            self.heightmaps[position].columns.into_iter(),
+            self.heightmaps[position].columns.into_iter().map(u32::from),
             heightmap_bits(self.height),
         )
     }
@@ -1153,7 +1154,7 @@ impl Chunk {
             .iter()
             .position(|&candidate| candidate == kind)
             .expect("HeightmapKind::ALL 里有每一种高度图");
-        self.height.min_y() + self.heightmaps[position].columns[Heightmap::index(x, z)] as i32
+        self.height.min_y() + i32::from(self.heightmaps[position].columns[Heightmap::index(x, z)])
     }
 
     /// 按 `LevelChunkSection.fillBiomesFromNoise` 的顺序重建群系容器。
