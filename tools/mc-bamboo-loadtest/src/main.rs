@@ -22,8 +22,8 @@
 //!
 //! 同机对比（`tools/bench-vs/`）另外用到的客户端选项，缺省都不打开、不改原有行为：
 //! `--client-view-distance`、`--spots <区块间距>:<每处人数>`（`--spot-y`、`--spot-at`）、
-//! `--probe-command` / `--probe-token` / `--probe-every`、`--script <文件>`（`--script-rate`、
-//! `--script-at`）、`--window <起>,<止>`、`--wait-for-chunks`（脚下区块没到就原地等，和原版客户端一样）。
+//! `--probe-command` / `--probe-token` / `--probe-every`、`--probe-dig <秒>`（隔这么久挖一格，量到
+//! `block_changed_ack` 的往返）、`--script <文件>`（`--script-rate`、`--script-at`）、`--window <起>,<止>`、`--wait-for-chunks`（脚下区块没到就原地等，和原版客户端一样）。
 //!
 //! `serve` 和假玩家是脚本里两个独立的进程，不共用一个 tokio 运行时。
 
@@ -91,6 +91,7 @@ Client options
   --client-view-distance <chunks>  --window <from>,<to>
   --spots <spacing chunks>:<bots per spot>  --spot-y <y>  --spot-at <seconds>
   --probe-command <command>  --probe-token <text>  --probe-every <seconds>
+  --probe-dig <seconds>
   --script <file>  --script-rate <commands/s>  --script-at <seconds>
   --wait-for-chunks  --watch-blocks <x,y,z;x,y,z;...>
 
@@ -529,6 +530,16 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
         }
         None => None,
     };
+    let dig_every = match option(args, "--probe-dig")? {
+        Some(_) => {
+            let every = seconds_option(args, "--probe-dig", 1.0)?;
+            if every.is_zero() {
+                return Err("--probe-dig must be positive".into());
+            }
+            Some(every)
+        }
+        None => None,
+    };
     let script_lines: Option<std::sync::Arc<[String]>> = match option(args, "--script")? {
         Some(path) => Some(
             std::fs::read_to_string(&path)
@@ -605,6 +616,7 @@ async fn loadtest(args: &[String]) -> Result<(), Box<dyn Error>> {
                 }
             }),
             probe: probe.clone(),
+            dig_every,
             script: (index == 0)
                 .then(|| {
                     script_lines.clone().map(|lines| bot::Script {

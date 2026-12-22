@@ -97,6 +97,11 @@ struct Inner {
     /// 命令往返样本（微秒）和超时次数。
     command_rtt: Vec<(Duration, u64)>,
     command_timeouts: Vec<Duration>,
+    /// 开始挖一格到收到确认的样本（微秒）和超时次数。
+    ///
+    /// Dig-to-acknowledgement samples (microseconds) and timeouts.
+    dig_rtt: Vec<(Duration, u64)>,
+    dig_timeouts: Vec<Duration>,
     ticks: Vec<TickSample>,
     /// 盯着的格子变了一次：到达时刻（从运行开始算）和它在 `--watch-blocks` 里的序号。
     watched: Vec<(Duration, usize)>,
@@ -198,6 +203,23 @@ impl Stats {
         inner.command_timeouts.push(at);
     }
 
+    /// 记一次挖方块往返（发出 `START_DESTROY_BLOCK` 到收到 `block_changed_ack`）。
+    ///
+    /// Record a dig round trip (`START_DESTROY_BLOCK` sent to its
+    /// `block_changed_ack`).
+    pub fn dig_rtt(&self, at: Duration, rtt: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.dig_rtt.push((at, rtt.as_micros() as u64));
+    }
+
+    /// 到下一次该挖时还没等到确认。
+    ///
+    /// No acknowledgement before the next dig was due.
+    pub fn dig_timeout(&self, at: Duration) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.dig_timeouts.push(at);
+    }
+
     /// 保留窗口两侧的样本，用于核对实测期间的实体数。
     /// Keep samples on both sides of the window to verify the population.
     pub fn entity_count(&self, at: Duration, count: u32) {
@@ -214,11 +236,11 @@ impl Stats {
     }
 
     /// 只看 `window` 里的样本：刻率（按包间隔和按 `gameTime` 两种）、每名假玩家刻率的分布、
-    /// 往返和命令往返的分位数、区块到达速率。
+    /// 往返、命令往返和挖方块往返的分位数、区块到达速率。
     ///
     /// Samples inside `window` only: tick rate (by packet interval and by
-    /// `gameTime`), the per-bot tick-rate distribution, round-trip and
-    /// command round-trip percentiles, and the chunk arrival rate.
+    /// `gameTime`), the per-bot tick-rate distribution, round-trip, command
+    /// round-trip and dig round-trip percentiles, and the chunk arrival rate.
     pub fn window_report(&self, window: Window) -> serde_json::Value {
         let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let ticks: Vec<&TickSample> = inner
@@ -272,6 +294,7 @@ impl Stats {
         };
         let rtt = micros(&inner.rtt_timed);
         let command = micros(&inner.command_rtt);
+        let dig = micros(&inner.dig_rtt);
         let ms = |values: &[u64], percent: usize| -> f64 {
             if values.is_empty() {
                 return 0.0;
@@ -279,11 +302,8 @@ impl Stats {
             let rank = (values.len() * percent).div_ceil(100).saturating_sub(1);
             values[rank.min(values.len() - 1)] as f64 / 1000.0
         };
-        let timeouts = inner
-            .command_timeouts
-            .iter()
-            .filter(|at| window.contains(**at))
-            .count();
+        let within = |times: &[Duration]| times.iter().filter(|at| window.contains(**at)).count();
+        let timeouts = within(&inner.command_timeouts);
         let first = window.from.as_secs();
         let last = window.to.as_secs();
         let seconds: Vec<&Second> = inner
@@ -325,6 +345,11 @@ impl Stats {
             "command_rtt_max_ms": ms(&command, 100),
             "command_samples": command.len(),
             "command_timeouts": timeouts,
+            "dig_rtt_p50_ms": ms(&dig, 50),
+            "dig_rtt_p99_ms": ms(&dig, 99),
+            "dig_rtt_max_ms": ms(&dig, 100),
+            "dig_samples": dig.len(),
+            "dig_timeouts": within(&inner.dig_timeouts),
             "chunks": chunks,
             "chunks_per_sec": chunks as f64 / span,
             "moves": moves,
@@ -615,6 +640,8 @@ mod tests {
         stats.timed_rtt(Duration::from_secs(30), Duration::from_millis(900));
         stats.command_rtt(Duration::from_secs(5), Duration::from_millis(40));
         stats.command_timeout(Duration::from_secs(6));
+        stats.dig_rtt(Duration::from_secs(5), Duration::from_millis(3));
+        stats.dig_timeout(Duration::from_secs(20));
         stats.second(
             4,
             Second {
@@ -645,6 +672,9 @@ mod tests {
         assert_eq!(window["rtt_p99_ms"], 0.5);
         assert_eq!(window["command_rtt_p50_ms"], 40.0);
         assert_eq!(window["command_timeouts"], 1);
+        assert_eq!(window["dig_rtt_p50_ms"], 3.0);
+        assert_eq!(window["dig_samples"], 1);
+        assert_eq!(window["dig_timeouts"], 0);
         assert_eq!(window["chunks"], 30);
         assert_eq!(window["chunks_per_sec"], 5.0);
         assert_eq!(window["chunk_wait_pct"], 25.0);

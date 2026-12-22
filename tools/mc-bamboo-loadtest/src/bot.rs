@@ -86,6 +86,11 @@ pub struct BotConfig {
     ///
     /// Send a command periodically and time the round trip to its agreed reply.
     pub probe: Option<CommandProbe>,
+    /// 隔这么久挖一格身边的地面，量到 `block_changed_ack` 的往返。
+    ///
+    /// Dig a nearby ground block this often and time the round trip to its
+    /// `block_changed_ack`.
+    pub dig_every: Option<Duration>,
     /// 按固定速率发一串命令（只给一名假玩家，比如召唤生物）。
     ///
     /// Send a list of commands at a fixed rate (for one bot, e.g. summoning mobs).
@@ -122,6 +127,66 @@ pub struct CommandProbe {
     pub command: Arc<str>,
     pub token: Arc<[u8]>,
     pub every: Duration,
+}
+
+/// 一种往返测量的发送时刻：平均隔 `every` 发一次，每次在 0.75–1.25 倍之间随机，免得发送时刻
+/// 一直落在服务端一刻里的同一个位置上。
+///
+/// When a round-trip probe sends: `every` apart on average, each gap drawn
+/// from 0.75–1.25 times that, so the sends do not keep hitting the same point
+/// of the server's tick.
+struct ProbeClock {
+    every: Duration,
+    due: Instant,
+    rng: Lcg,
+}
+
+impl ProbeClock {
+    /// `now` 5 秒后开始，按编号错开。
+    ///
+    /// Starts 5 s after `now`, staggered by bot index.
+    fn new(every: Duration, index: usize, salt: u64, now: Instant) -> Self {
+        let period = every.as_millis().max(1) as u64;
+        let offset = (index as u64).wrapping_mul(7919).wrapping_add(salt) % period;
+        Self {
+            every,
+            due: now + Duration::from_secs(5) + Duration::from_millis(offset),
+            rng: Lcg::new(index as u64 ^ salt),
+        }
+    }
+
+    fn advance(&mut self) {
+        let percent = self.rng.between((75, 125)) as u32;
+        self.due += self.every * percent / 100;
+    }
+}
+
+/// 第 `n` 次挖哪一格：脚边两格外的一圈，挖完一圈往下一层，三层以后从头来。
+///
+/// Which block dig number `n` targets: a ring two blocks out around the feet,
+/// a layer lower after each full circle, starting over after three layers.
+fn dig_target((x, y, z): (f64, f64, f64), n: u32) -> BlockPos {
+    const RING: [(i32, i32); 12] = [
+        (2, 0),
+        (2, 1),
+        (1, 2),
+        (0, 2),
+        (-1, 2),
+        (-2, 1),
+        (-2, 0),
+        (-2, -1),
+        (-1, -2),
+        (0, -2),
+        (1, -2),
+        (2, -1),
+    ];
+    let (dx, dz) = RING[n as usize % RING.len()];
+    let layer = (n as usize / RING.len() % 3) as i32;
+    BlockPos::new(
+        x.floor() as i32 + dx,
+        y.floor() as i32 - 1 - layer,
+        z.floor() as i32 + dz,
+    )
 }
 
 /// 一串命令和发送速率。
@@ -323,6 +388,10 @@ struct Connection {
     /// 命令往返：约定的回执字节串、在等的那一条是什么时候发的。
     token: Option<Arc<[u8]>>,
     awaiting_reply: Option<Instant>,
+    /// 等确认的那一次挖：sequence 和发出的时刻。
+    ///
+    /// The dig awaiting its acknowledgement: sequence and send time.
+    awaiting_ack: Option<(i32, Instant)>,
     /// 手上有哪些区块（只在 `wait_for_chunks` 时记）。
     ///
     /// The chunks held (tracked only with `wait_for_chunks`).
@@ -356,6 +425,7 @@ impl Connection {
             spot_chunk_seen: false,
             token: None,
             awaiting_reply: None,
+            awaiting_ack: None,
             loaded: None,
             watch: HashMap::new(),
             changes: Vec::new(),
@@ -514,7 +584,9 @@ async fn play(
     // 命令往返从落地（没有地点时从进服）5 秒后开始，按编号错开。
     // Command round trips start 5 s after landing (or joining without a
     // spot), staggered by index.
-    let mut probe_next: Option<Instant> = None;
+    let mut command_clock: Option<ProbeClock> = None;
+    let mut dig_clock: Option<ProbeClock> = None;
+    let mut digs = 0_u32;
     let mut script_sent = 0_usize;
 
     // 真实客户端画出世界之后才发 player_loaded；这里进服就发，服务端才会接受移动。
@@ -549,7 +621,16 @@ async fn play(
                 due.saturating_duration_since(now).min(remaining)
             });
         let next_second = second_ends.saturating_duration_since(now).min(remaining);
-        let sleep = next_tick.min(next_second);
+        // 往返测量到点就醒，不等下一个 20 Hz 时刻，不然发送时刻会跟着服务端的刷出走。
+        // Wake for a due probe instead of the next 20 Hz step; otherwise the
+        // send times follow the server's flushes.
+        let next_probe = [&command_clock, &dig_clock]
+            .into_iter()
+            .flatten()
+            .map(|clock| clock.due.saturating_duration_since(now))
+            .min()
+            .unwrap_or(remaining);
+        let sleep = next_tick.min(next_second).min(next_probe);
         tokio::select! {
             // 读 socket 的同时等下一个 20 Hz 时刻，不让定时器另起任务。
             readable = connection.stream.readable(), if sleep > Duration::ZERO => {
@@ -577,12 +658,10 @@ async fn play(
         if let Some(probe) = &config.probe
             && spot_phase == SpotPhase::Landed
         {
-            let due = *probe_next.get_or_insert_with(|| {
-                let every = probe.every.as_millis().max(1) as u64;
-                let offset = (*index as u64).wrapping_mul(7919) % every;
-                now + Duration::from_secs(5) + Duration::from_millis(offset)
-            });
-            if now >= due {
+            let clock =
+                command_clock.get_or_insert_with(|| ProbeClock::new(probe.every, *index, 0, now));
+            if now >= clock.due {
+                clock.advance();
                 if connection.awaiting_reply.take().is_some() {
                     stats.command_timeout(start.elapsed());
                 }
@@ -591,7 +670,26 @@ async fn play(
                     .await?;
                 second.packets_out += 1;
                 connection.awaiting_reply = Some(Instant::now());
-                probe_next = Some(due + probe.every);
+            }
+        }
+        if let Some(every) = config.dig_every
+            && spot_phase == SpotPhase::Landed
+        {
+            let clock =
+                dig_clock.get_or_insert_with(|| ProbeClock::new(every, *index, 0x51ed, now));
+            if now >= clock.due {
+                clock.advance();
+                if connection.awaiting_ack.take().is_some() {
+                    stats.dig_timeout(start.elapsed());
+                }
+                let target = dig_target(motion.position(), digs);
+                digs += 1;
+                let sequence = digs as i32;
+                second.bytes_out += connection
+                    .write(&wire::start_destroy_block_frame(target, sequence))
+                    .await?;
+                second.packets_out += 1;
+                connection.awaiting_ack = Some((sequence, Instant::now()));
             }
         }
         if let Some(script) = &config.script
@@ -962,6 +1060,15 @@ async fn handle(
             }
             connection.changes = changes;
         }
+        ServerPacket::BlockChangedAck(sequence) => {
+            if let Some((_, sent)) = connection
+                .awaiting_ack
+                .take_if(|(awaited, _)| sequence >= *awaited)
+                && let Some(start) = connection.run_start
+            {
+                stats.dig_rtt(start.elapsed(), sent.elapsed());
+            }
+        }
         ServerPacket::SystemChat => {
             if let (Some(token), Some(sent)) = (&connection.token, connection.awaiting_reply)
                 && payload
@@ -1242,6 +1349,42 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn probe_gaps_average_the_period_and_vary() {
+        let start = Instant::now();
+        let every = Duration::from_millis(500);
+        let mut clock = ProbeClock::new(every, 3, 0, start);
+        assert!(clock.due >= start + Duration::from_secs(5));
+        let first = clock.due;
+        let mut gaps = std::collections::BTreeSet::new();
+        let mut last = first;
+        for _ in 0..400 {
+            clock.advance();
+            let gap = clock.due - last;
+            assert!((every * 3 / 4..=every * 5 / 4).contains(&gap));
+            gaps.insert(gap);
+            last = clock.due;
+        }
+        assert!(gaps.len() > 20);
+        let mean = (last - first) / 400;
+        assert!(mean.abs_diff(every) < Duration::from_millis(15), "{mean:?}");
+    }
+
+    #[test]
+    fn digs_circle_the_feet_and_go_down() {
+        let feet = (8.5, -60.0, -0.5);
+        assert_eq!(dig_target(feet, 0), BlockPos::new(10, -61, -1));
+        assert_eq!(dig_target(feet, 12), BlockPos::new(10, -62, -1));
+        assert_eq!(dig_target(feet, 36), dig_target(feet, 0));
+        let distinct: std::collections::BTreeSet<_> = (0..36)
+            .map(|n| {
+                let pos = dig_target(feet, n);
+                (pos.x, pos.y, pos.z)
+            })
+            .collect();
+        assert_eq!(distinct.len(), 36);
+    }
 
     #[test]
     fn the_spiral_visits_distinct_cells_ring_by_ring() {

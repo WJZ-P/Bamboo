@@ -9,7 +9,7 @@ use mc_bamboo_data::packets::{configuration, handshake, login, play};
 use mc_bamboo_protocol::frame::{MAX_FRAME_LEN, find_frame};
 use mc_bamboo_protocol::{
     GAME_VERSION, PROTOCOL_VERSION,
-    codec::{write_string, write_uuid, write_varint},
+    codec::{write_block_pos, write_string, write_uuid, write_varint},
     compression,
 };
 use uuid::Uuid;
@@ -234,6 +234,19 @@ pub fn chat_command_frame(command: &str) -> Vec<u8> {
     frame(&body)
 }
 
+/// `player_action` 的 `START_DESTROY_BLOCK`：从上面开始挖 `pos`，`sequence` 等 `block_changed_ack`。
+///
+/// `player_action` with `START_DESTROY_BLOCK`: start digging `pos` from above;
+/// `block_changed_ack` answers `sequence`.
+pub fn start_destroy_block_frame(pos: BlockPos, sequence: i32) -> Vec<u8> {
+    let mut body = packet(play::serverbound::PLAYER_ACTION);
+    write_varint(&mut body, 0); // START_DESTROY_BLOCK
+    write_block_pos(&mut body, pos);
+    body.push(1); // Direction.UP
+    write_varint(&mut body, sequence);
+    frame(&body)
+}
+
 /// `client_command` 的 `PERFORM_RESPAWN`：死亡界面上点「重生」。
 ///
 /// `client_command` with `PERFORM_RESPAWN`: the death screen's respawn button.
@@ -306,6 +319,10 @@ pub enum ServerPacket {
     /// `block_update` or `section_blocks_update`; read the positions with
     /// [`block_changes`].
     BlockChanges,
+    /// `block_changed_ack`：确认到这个 sequence 为止的方块操作。
+    ///
+    /// `block_changed_ack`: acknowledges block actions up to this sequence.
+    BlockChangedAck(i32),
     Other,
 }
 
@@ -436,6 +453,10 @@ pub fn classify(state: State, payload: &[u8]) -> ServerPacket {
                 ServerPacket::SetTime { game_time, clocks }
             }
             play::clientbound::SYSTEM_CHAT => ServerPacket::SystemChat,
+            play::clientbound::BLOCK_CHANGED_ACK => reader
+                .varint()
+                .map(ServerPacket::BlockChangedAck)
+                .unwrap_or(ServerPacket::Other),
             play::clientbound::BLOCK_UPDATE | play::clientbound::SECTION_BLOCKS_UPDATE => {
                 ServerPacket::BlockChanges
             }
@@ -1054,6 +1075,28 @@ mod tests {
             });
             assert_eq!(conditional_count(frame_payload(&frame)), expected);
         }
+    }
+
+    #[test]
+    fn digging_and_its_ack_use_the_server_codec() {
+        use mc_bamboo_protocol::packet::play::{BlockChangedAck, PlayRequest, PlayerActionKind};
+
+        let pos = BlockPos::new(-7, -61, 12);
+        let dig = start_destroy_block_frame(pos, 41);
+        assert_eq!(
+            PlayRequest::decode(frame_payload(&dig)).unwrap(),
+            PlayRequest::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face: mc_bamboo_core::Direction::Up,
+                sequence: 41,
+            }
+        );
+        let ack = server_frame(&BlockChangedAck { sequence: 41 });
+        assert_eq!(
+            classify(State::Play, frame_payload(&ack)),
+            ServerPacket::BlockChangedAck(41)
+        );
     }
 
     #[test]
