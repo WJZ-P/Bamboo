@@ -4175,8 +4175,10 @@ public final class Probe {
             await("commands: time set is announced", () -> containsText(actor, "Set minecraft:overworld to 1000 tick(s)"));
             actor.send(new ServerboundChatCommandPacket("time resume"));
             await("commands: the clock is resumed", () -> containsText(actor, "Resumed clock minecraft:overworld"));
-            check("commands: other ops see the admin broadcast",
-                    containsText(observer, "[Kitten: Set minecraft:overworld to 1000 tick(s)]"));
+            // 本人的回应当场就发，别人的到刻末才发，所以要等。
+            // The actor is answered at once, everyone else at the end of the tick, so wait.
+            await("commands: other ops see the admin broadcast",
+                    () -> containsText(observer, "[Kitten: Set minecraft:overworld to 1000 tick(s)]"));
 
             // 这个场景断言的是「世界里恰好有这些东西」，自然刷怪会在正午的平原上刷出
             // 生物，所以先关掉（和随机刻速度一样属于场景校准）。这个 Gamerule 在 26.3
@@ -4405,8 +4407,10 @@ public final class Probe {
             actor.send(new ServerboundChatCommandPacket("gamerule random_tick_speed 1"));
             await("gamerules: setting a rule is announced",
                     () -> containsText(actor, "Game rule random_tick_speed is now set to 1"));
-            check("gamerules: other ops see the admin broadcast",
-                    containsText(observer, "[Kitten: Game rule random_tick_speed is now set to 1]"));
+            // 本人的回应当场就发，别人的到刻末才发，所以要等。
+            // The actor is answered at once, everyone else at the end of the tick, so wait.
+            await("gamerules: other ops see the admin broadcast",
+                    () -> containsText(observer, "[Kitten: Game rule random_tick_speed is now set to 1]"));
             requestGameRules(actor);
             await("gamerules: the screen sees the new value",
                     () -> actor.gameRuleValuesArrived && "1".equals(actor.gameRuleValues.get("random_tick_speed")));
