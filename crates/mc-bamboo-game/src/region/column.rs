@@ -1289,11 +1289,16 @@ impl Region {
         let world = mc_bamboo_data::world_data::carry();
         let chunks = &self.chunks;
         let (jobs, queue) = std::sync::mpsc::sync_channel::<(usize, UpperParts)>(threads * 4);
-        let queue = std::sync::Mutex::new(queue);
+        // 接收端只归编码线程：它们都崩了时发送会失败，不会一直等下去。
+        // Only the encoding threads own the receiver, so sending fails instead of waiting
+        // forever once they have all died.
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(queue));
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads)
                 .map(|_| {
-                    scope.spawn(|| {
+                    let queue = std::sync::Arc::clone(&queue);
+                    let world = &world;
+                    scope.spawn(move || {
                         let _bound = world.bind();
                         let mut done = Vec::new();
                         loop {
@@ -1309,9 +1314,14 @@ impl Region {
                     })
                 })
                 .collect();
+            drop(queue);
             for (index, &pos) in positions.iter().enumerate() {
-                if let Some(upper) = UpperParts::build(self, pos, &ticks) {
-                    jobs.send((index, upper)).expect("编码线程还在收");
+                if let Some(upper) = UpperParts::build(self, pos, &ticks)
+                    && jobs.send((index, upper)).is_err()
+                {
+                    // 下面收线程时把它们的 panic 原样抛出去。
+                    // Joining below raises their panic.
+                    break;
                 }
             }
             drop(jobs);
