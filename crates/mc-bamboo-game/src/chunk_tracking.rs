@@ -935,6 +935,19 @@ pub(crate) fn send_chunks_with_pool(
             region.links.send(id, &ChunkBatchFinished { batch_size });
         }
     }
+    if region.chunk_cache.has_spare_frames() {
+        // 一起加载的玩家进度有先后：还有人没收到的帧留着，不为后来的人重新编码、压缩。
+        // Players loading together are not in step; keep what someone has yet to receive.
+        let waiting: Vec<_> = region
+            .players
+            .values()
+            .map(|player| &player.chunks.sender)
+            .filter(|sender| !sender.pending.is_empty())
+            .collect();
+        region
+            .chunk_cache
+            .release_frames(|pos| waiting.iter().any(|sender| sender.is_pending(pos)));
+    }
     region.profiler.finish_chunk_sending();
     #[cfg(debug_assertions)]
     assert!(
@@ -1722,6 +1735,45 @@ mod tests {
         assert!(tracker.is_chunk_tracked(ORIGIN));
         assert!(!tracker.is_chunk_tracked(chunk(3, 0)));
         assert!(!tracker.is_chunk_tracked(chunk(4, 0)));
+    }
+
+    #[test]
+    fn frames_made_for_a_fast_player_wait_for_the_slow_one() {
+        let mut server = Harness::new(10);
+        let fast = server.join_with("Kitten", crate::world::tests::client_requesting(10));
+        let slow = server.join_with("Mochi", crate::world::tests::client_requesting(10));
+        let pending = |server: &mut Harness, id: PlayerId| -> Vec<ChunkPos> {
+            let sender = &server.region().players[&id].chunks.sender;
+            sender.pending.keys().copied().collect()
+        };
+        for _ in 0..60 {
+            server.tick();
+            server.deliver_posted();
+            server.acknowledge_batch(&fast, 64.0);
+        }
+        assert!(pending(&mut server, fast.id).is_empty());
+        let waiting = pending(&mut server, slow.id);
+        assert!(waiting.len() > 200, "慢的没确认，还差 {}", waiting.len());
+        let made: Vec<_> = waiting
+            .iter()
+            .map(|&pos| server.shared_chunk_frame(pos).expect("还有人没收到"))
+            .collect();
+
+        server.acknowledge_batch(&slow, 64.0);
+        server.tick();
+        for (&pos, frame) in waiting.iter().zip(&made) {
+            if pending(&mut server, slow.id).contains(&pos) {
+                let kept = server.shared_chunk_frame(pos).expect("还有人没收到");
+                assert!(Arc::ptr_eq(frame, &kept), "不用重做");
+            }
+        }
+
+        for _ in 0..60 {
+            server.acknowledge_batch(&slow, 64.0);
+            server.tick();
+        }
+        assert!(pending(&mut server, slow.id).is_empty());
+        assert!(server.cached_frame_count() <= 128, "没人等了，只留最近两批");
     }
 
     #[test]

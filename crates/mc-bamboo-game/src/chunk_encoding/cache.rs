@@ -11,7 +11,8 @@
 //! 内存有两道限制：
 //!
 //! - 帧只留有人跟踪（包括还没发的 `pending`）的区块，最后一个观察者离开时连同包体一起丢掉；
-//!   每个岛只保留最近做出的两批帧（见 [`FRAME_WINDOW`]），避免长期保留整个视野的原始帧和压缩副本。
+//!   还有玩家等着要的都留着，没人等的只留最近两批（见 [`RECENT_FRAMES`]），避免长期保留
+//!   整个视野的原始帧和压缩副本。
 //!   区块卸载、重新交付、拆岛搬走时两样也都丢掉；
 //! - 帧和包体放进来 [`KEEP_TICKS`] 刻以后丢掉。走在一起的玩家前后几秒内就收到同一个
 //!   区块，往前走的玩家十几秒内走到外圈的区块；没人往前走时，外圈的包体和最后一批帧
@@ -51,10 +52,18 @@ use crate::outgoing::SharedFrames;
 /// 比一名视距 32 的玩家跟踪的 3725 个区块多一倍。
 const MAX_BYTES: usize = 64 << 20;
 
-/// 每位玩家每刻最多收 64 个区块。保留最近两批，供同一地点相继发送的玩家复用。
-/// A player receives up to 64 chunks per tick. Keep two batches for nearby
-/// players without retaining a whole view of raw and compressed frames per island.
-const FRAME_WINDOW: usize = 128;
+/// 最多记住最近做出的这么多个帧。一起加载的玩家网速不同，进度能差出整个视野，窗口只有
+/// 两批时会互相挤掉对方要的帧，同一个区块反复编码、反复压缩。没人再要的早就由
+/// [`ChunkCache::release_frames`] 丢掉了，平时到不了这个数。
+/// The most recent frames to remember. Players loading together drift apart by up to a whole
+/// view; with only two batches they evict what the others still need and every chunk is encoded
+/// and compressed over and over. [`ChunkCache::release_frames`] normally keeps far fewer.
+const FRAME_WINDOW: usize = 1024;
+
+/// 没人在等的帧只留最近这么多个：每位玩家每刻最多收 64 个区块，留两批给相继走到的玩家复用。
+/// Frames nobody waits for: keep two batches of up to 64 chunks for players arriving one after
+/// another.
+const RECENT_FRAMES: usize = 128;
 
 /// 帧和预编码的包体放进来以后留这么多刻（15 秒）。
 ///
@@ -310,6 +319,27 @@ impl ChunkCache {
         }
     }
 
+    /// 帧多过 [`RECENT_FRAMES`] 个，该用 [`Self::release_frames`] 收一收了。
+    ///
+    /// Whether there are frames for [`Self::release_frames`] to look at.
+    pub(crate) fn has_spare_frames(&self) -> bool {
+        self.frames.len() > RECENT_FRAMES
+    }
+
+    /// 最近 [`RECENT_FRAMES`] 个以外的帧，只留下 `wanted` 选中的。
+    ///
+    /// Beyond the [`RECENT_FRAMES`] newest frames, keep only those `wanted` selects.
+    pub(crate) fn release_frames(&mut self, wanted: impl Fn(ChunkPos) -> bool) {
+        if !self.has_spare_frames() {
+            return;
+        }
+        let mut stamps: Vec<u64> = self.frames.values().map(|frame| frame.stamp).collect();
+        let first_recent = stamps.len() - RECENT_FRAMES;
+        let (_, &mut first_recent, _) = stamps.select_nth_unstable(first_recent);
+        self.frames
+            .retain(|&pos, frame| frame.stamp >= first_recent || wanted(pos));
+    }
+
     /// 丢掉单个坐标的包体和帧。
     ///
     /// Drop the cached body and frame for a single position.
@@ -424,6 +454,32 @@ mod tests;
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn frames_someone_waits_for_outlive_the_recent_ones() {
+        let mut cache = ChunkCache::default();
+        let store = ChunkStore::flat();
+        let at = |x| ChunkPos::new(x, 0);
+        for x in 0..RECENT_FRAMES as i32 {
+            cache.insert_frame(&store, at(x), vec![1]);
+        }
+        assert!(!cache.has_spare_frames());
+        cache.release_frames(|_| false);
+        assert_eq!(cache.frame_count(), RECENT_FRAMES);
+
+        for x in 0..10 {
+            cache.insert_frame(&store, at(1000 + x), vec![1]);
+        }
+        assert!(cache.has_spare_frames());
+        cache.release_frames(|pos| pos == at(3));
+        assert_eq!(cache.frame_count(), RECENT_FRAMES + 1);
+        assert!(cache.frame(&store, at(3)).is_some(), "还有人等着");
+        assert!(cache.frame(&store, at(9)).is_none(), "没人等的旧帧");
+        assert!(cache.frame(&store, at(10)).is_some(), "最近的两批");
+
+        cache.release_frames(|_| false);
+        assert!(cache.frame(&store, at(3)).is_none());
+    }
 
     #[test]
     fn frame_window_does_not_evict_a_replacement_or_invalidate_a_sender() {
