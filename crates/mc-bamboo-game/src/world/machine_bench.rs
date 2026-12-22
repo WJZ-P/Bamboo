@@ -22,7 +22,7 @@
 use std::time::Instant;
 
 use mc_bamboo_blocks::{
-    BlockState, HopperEntity, LevelRandom, World as BlockWorld,
+    BlockState, HopperEntity, LegacyRandom, LevelRandom, World as BlockWorld,
     behaviour::machines::FurnaceEntity,
     entity::{Entity, minecart::MinecartKind, mob::MobType},
     state::{
@@ -1019,4 +1019,134 @@ fn machine_scaling() {
             );
         }
     }
+}
+
+/// 只给下面两项测试用：有东西的槽位、漏斗冷却和客户端这一刻收到的包。空的容器条目会被
+/// 定期清掉，清掉的时刻和有没有人看过它有关，所以只比有东西的格子。
+///
+/// The occupied slots, hopper cooldowns and frames of this tick. Empty container entries
+/// are swept at a time that depends on who looked at them, so only occupied slots count.
+fn machine_rows(scene: &mut Scene, hoppers: &[BlockPos]) -> Vec<String> {
+    let mut rows: Vec<String> = scene
+        .client
+        .take_frames()
+        .iter()
+        .map(|frame| format!("{} {:?}", frame.id, frame.body))
+        .collect();
+    let region = scene.server.world_region();
+    for (pos, entry) in &region.containers {
+        for (slot, stack) in entry.slots.iter().enumerate() {
+            if !stack.is_empty() {
+                rows.push(format!("{pos:?} {slot} {} {}", stack.item, stack.count));
+            }
+        }
+    }
+    for &pos in hoppers {
+        if let Some(hopper) = region.block_entities.get::<HopperEntity>(pos) {
+            // 从没搬过东西的漏斗，冷却停在负数，官方每刻减一；只有正数影响搬运。
+            // A hopper that never moved anything counts below zero; only a positive
+            // cooldown matters.
+            rows.push(format!(
+                "{pos:?} cooldown {}",
+                hopper.cooldown_time().max(0)
+            ));
+        }
+    }
+    rows.push(format!("random {}", region.random.source().seed()));
+    rows
+}
+
+/// 休眠的机器和每刻都跑的机器逐刻一样，其间不断有人往箱子和漏斗里放东西、拿东西。
+/// 读容器不叫醒旁边的漏斗，所以每一种真正的写都得自己通知。
+///
+/// Sleeping machines match machines that tick every tick while slots keep being edited from
+/// outside. Reading a container wakes nobody, so every real write has to notify by itself.
+#[test]
+fn sleeping_machines_match_ticking_every_tick() {
+    for (name, n) in [("hopper_full", 6), ("sorter", 64), ("furnace", 4)] {
+        let mut scenes = [true, false].map(|sleep| {
+            let mut scene = Scene::new();
+            scene
+                .server
+                .region()
+                .block_entities
+                .set_sleep_enabled(sleep);
+            build(&mut scene, name, n);
+            scene
+        });
+        let mut hoppers = Vec::new();
+        let mut cells = Vec::new();
+        let chunks = &scenes[0].server.world_region().chunks;
+        for x in -32..32 {
+            for y in FLOOR..FLOOR + 8 {
+                for z in -32..32 {
+                    let pos = BlockPos::new(x, y, z);
+                    match crate::container::kind_in(chunks, pos) {
+                        Some(crate::container::ContainerKind::Hopper) => {
+                            hoppers.push(pos);
+                            cells.push((pos, 5));
+                        }
+                        Some(crate::container::ContainerKind::Chest) => cells.push((pos, 27)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(!hoppers.is_empty(), "{name}");
+        let random = LegacyRandom::new(SEED + n as i64);
+        for tick in 0..400 {
+            if tick % 3 == 0 {
+                let (pos, slots) = cells[random.next_int(cells.len() as i32) as usize];
+                let slot = random.next_int(slots) as usize;
+                let stack = match random.next_int(3) {
+                    0 => ItemStack::empty(),
+                    1 => ItemStack::new(MIXED[random.next_int(16) as usize], 1),
+                    _ => ItemStack::new(items::STONE, 64),
+                };
+                for scene in &mut scenes {
+                    let region = scene.server.region();
+                    let kind = crate::container::kind_in(&region.chunks, pos).unwrap();
+                    crate::container::entry_in(&mut region.containers, pos, kind).slots[slot] =
+                        stack.clone();
+                    region.touch(pos);
+                }
+            }
+            let [asleep, awake] = &mut scenes;
+            asleep.step(tick);
+            awake.step(tick);
+            assert_eq!(
+                machine_rows(asleep, &hoppers),
+                machine_rows(awake, &hoppers),
+                "{name} 第 {tick} 刻"
+            );
+        }
+    }
+}
+
+/// 一个漏斗每刻都看同一口满箱，不该叫醒也朝着那口箱子的闲置漏斗。
+/// A hopper that looks into a full chest every tick must not wake an idle one facing it.
+#[test]
+fn reading_a_container_wakes_no_hopper() {
+    let mut scene = Scene::new();
+    let y = FLOOR;
+    let stones = || vec![ItemStack::new(items::STONE, 64); 5];
+    scene.chest(BlockPos::new(15, y, 8), full(items::STONE));
+    scene.hopper(BlockPos::new(15, y + 1, 8), Direction::Down, stones());
+    // 隔壁区块的这个漏斗装满了，嘴里还停着一件物品，所以一直醒着、每刻探测箱子。
+    // Full and with an item resting in its mouth, this one stays awake in the next chunk
+    // and probes the chest every tick.
+    scene.hopper(BlockPos::new(16, y, 8), Direction::West, stones());
+    for (dx, dy, dz) in [(1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)] {
+        scene.raw(BlockPos::new(16 + dx, y + 1 + dy, 8 + dz), blocks::STONE);
+    }
+    BenchWorld::new(&mut scene.server.world).spawn_item(
+        Vec3::new(16.5, f64::from(y) + 1.1, 8.5),
+        ItemStack::new(items::APPLE, 1),
+    );
+    for tick in 0..60 {
+        scene.step(tick);
+    }
+    let awake = scene.server.region().block_entities.awake_chunks();
+    assert!(awake.contains(&ChunkPos::new(1, 0)), "{awake:?}");
+    assert!(!awake.contains(&ChunkPos::new(0, 0)), "{awake:?}");
 }

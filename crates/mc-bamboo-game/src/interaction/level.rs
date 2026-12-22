@@ -2378,9 +2378,15 @@ impl Level for RegionLevel<'_> {
 
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`
     /// 的顺序合并，并且和漏斗一样忽略压住箱子的方块。
+    ///
+    /// 借出去不等于改了：漏斗每次探测都走这里，内容真变了由 `World` 报告
+    /// （`notify_storage_change`）。这里再通知一次，读一眼就会叫醒旁边睡着的漏斗。
+    ///
+    /// Handing out the slots is not a change: every hopper probe comes through here, and
+    /// `World` reports real changes (`notify_storage_change`). Notifying here as well would
+    /// wake the sleeping hoppers around on every read.
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
         self.dirty.mark(pos.chunk());
-        self.notify_container(pos);
         let Some(kind) = crate::container::kind_in(&self.chunks, pos) else {
             return false;
         };
@@ -2427,7 +2433,6 @@ impl Level for RegionLevel<'_> {
         len: usize,
         f: &mut dyn FnMut(&mut [ItemStack]),
     ) -> bool {
-        self.notify_container(pos);
         let Some(kind) = crate::container::kind_in(&self.chunks, pos) else {
             return false;
         };
@@ -2564,7 +2569,6 @@ impl Level for RegionLevel<'_> {
     /// 拿漏斗方块实体。它正在 tick 时已经从表里拿出来了，这时返回 `false`。
     fn with_hopper(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut HopperEntity)) -> bool {
         self.dirty.mark(pos.chunk());
-        self.block_entities.notify_cell(pos);
         let Some(hopper) = self.block_entities.get_mut(pos) else {
             return false;
         };

@@ -4974,7 +4974,7 @@ impl<'a> World<'a> {
         pos: BlockPos,
         slots: Vec<mc_bamboo_protocol::item::ItemStack>,
     ) {
-        self.note_access(pos, true);
+        self.notify_changed_always(pos);
         let len = slots.len();
         let mut it = slots.into_iter();
         let _ = self.level.with_slots(pos, len, &mut |target| {
