@@ -74,6 +74,7 @@ fn main() {
             commands::list_backups,
             commands::create_backup,
             commands::verify_backup,
+            commands::restore_backup,
             commands::start_server,
             commands::restart_server,
             commands::stop_server,

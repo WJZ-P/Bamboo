@@ -55,6 +55,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
              Usage: bamboo [--server-dir DIR] [HOST:PORT]\n\
              Offline backup: bamboo --backup [--server-dir DIR]\n\
              Check archive: bamboo --verify-backup NAME [--server-dir DIR] (filename inside backups/)\n\
+             Restore a backup: bamboo --restore-backup NAME [--server-dir DIR] (server stopped; the current world is kept under a new name)\n\
              Check plugins: bamboo --check-plugins [--server-dir DIR] (read only; no loading)\n\
              DIR defaults to the portable bundle root or the current directory for installed programs. HOST:PORT overrides the configured address for this run.\n\
              Type stop to save and exit. For browser controls, run bamboo-panel instead.",
@@ -70,7 +71,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             return Ok(ExitCode::SUCCESS);
         }
         Action::Backup => {
-            let info = mc_bamboo_server::backup::create(&directory)?;
+            let info = mc_bamboo_server::backup::create(&directory).map_err(plain)?;
             println!(
                 "World backup: {} ({} bytes)",
                 directory.join("backups").join(info.name).display(),
@@ -79,11 +80,27 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             return Ok(ExitCode::SUCCESS);
         }
         Action::Verify(name) => {
-            let check = mc_bamboo_server::backup::verify(&directory, &name)?;
+            let check = mc_bamboo_server::backup::verify(&directory, &name).map_err(plain)?;
             println!(
                 "Verified {name}: {} files, {} bytes uncompressed",
                 check.files, check.uncompressed_bytes
             );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Action::Restore(name) => {
+            let done = mc_bamboo_server::backup::restore(&directory, &name, None).map_err(plain)?;
+            println!(
+                "Restored {name} into {} ({} files, {} bytes)",
+                directory.join(&done.world).display(),
+                done.files,
+                done.uncompressed_bytes
+            );
+            if let Some(kept) = done.kept {
+                println!(
+                    "The world that was there is kept in {}",
+                    directory.join(kept).display()
+                );
+            }
             return Ok(ExitCode::SUCCESS);
         }
     };
@@ -135,6 +152,10 @@ impl fmt::Display for Plain {
 }
 
 impl Error for Plain {}
+
+fn plain(error: io::Error) -> Plain {
+    Plain(error.to_string())
+}
 
 async fn run(
     directory: &Path,
@@ -232,6 +253,7 @@ enum Action {
     Serve(Option<String>),
     Backup,
     Verify(String),
+    Restore(String),
     CheckPlugins,
 }
 
@@ -244,7 +266,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Acti
     let mut action = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "--backup" || arg == "--verify-backup" || arg == "--check-plugins" {
+        if arg == "--backup"
+            || arg == "--verify-backup"
+            || arg == "--restore-backup"
+            || arg == "--check-plugins"
+        {
             if action.is_some() {
                 return Err("只能选择一项离线操作。".into());
             }
@@ -257,8 +283,12 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<(PathBuf, Acti
                     .next()
                     .and_then(|s| s.into_string().ok())
                     .filter(|s| !s.is_empty() && !s.starts_with('-'))
-                    .ok_or("--verify-backup 后面要有备份文件名")?;
-                Action::Verify(name)
+                    .ok_or_else(|| format!("{} 后面要有备份文件名", arg.display()))?;
+                if arg == "--restore-backup" {
+                    Action::Restore(name)
+                } else {
+                    Action::Verify(name)
+                }
             });
             continue;
         }
@@ -453,6 +483,22 @@ mod tests {
             &["--server-dir", "--check-plugins"],
         ] {
             assert!(parse_args(strings(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_restore_names_one_archive_and_takes_no_address() {
+        assert_eq!(
+            parse_args(strings(&["--server-dir=s", "--restore-backup", "a.zip"])).unwrap(),
+            (PathBuf::from("s"), Action::Restore("a.zip".into()))
+        );
+        for bad in [
+            &["--restore-backup"][..],
+            &["--restore-backup", "--server-dir"],
+            &["--restore-backup", "a.zip", "--backup"],
+            &["--restore-backup", "a.zip", "127.0.0.1:1"],
+        ] {
+            assert!(parse_args(strings(bad)).is_err(), "{bad:?}");
         }
     }
 

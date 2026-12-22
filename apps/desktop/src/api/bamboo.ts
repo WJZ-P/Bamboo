@@ -254,6 +254,19 @@ export interface BackupCheck {
   uncompressedBytes: number;
 }
 export const verifyBackup = (name: string) => invoke<BackupCheck>("verify_backup", { name });
+export interface RestoreInfo {
+  /** 换上备份的世界，就是设置里的世界名字。 */
+  world: string;
+  /** 备份时的世界名字。 */
+  source: string;
+  /** 原来的世界改成了这个文件夹名；原来没有世界时为空。 */
+  kept: string | null;
+  files: number;
+  uncompressedBytes: number;
+}
+/** 用备份换掉现在的世界，旧世界改名留着。`world` 是确认时看到的世界名字，对不上就不动。 */
+export const restoreBackup = (name: string, world: string) =>
+  invoke<RestoreInfo>("restore_backup", { name, world });
 /**
  * 插件开发重启：存世界、插件存状态、关服、重新装插件、交回状态，和控制台的
  * `plugins dev-restart` 同一条路。只限开发用。

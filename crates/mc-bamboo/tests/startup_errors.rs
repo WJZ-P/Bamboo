@@ -14,11 +14,11 @@ use std::{
 };
 
 /// 启动失败时的最后一行。 / The last line of a start that failed.
-fn failure(directory: &Path, address: Option<&str>) -> String {
+fn failure(directory: &Path, args: &[&str]) -> String {
     let mut server = Command::new(env!("CARGO_BIN_EXE_bamboo"))
         .arg("--server-dir")
         .arg(directory)
-        .args(address)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -54,7 +54,7 @@ fn a_broken_settings_file_stops_the_start() {
         ["server.properties", "bamboo.toml"].map(|name| folder.path().join(name));
     fs::write(&properties_file, properties).unwrap();
     fs::write(&toml_file, toml).unwrap();
-    let line = failure(folder.path(), None);
+    let line = failure(folder.path(), &[]);
     for part in [
         toml_file.to_str().unwrap(),
         "第 2 行",
@@ -76,7 +76,7 @@ fn a_port_in_use_says_which_and_where_to_change_it() {
     let port = taken.local_addr().unwrap().port();
     let file = folder.path().join("server.properties");
     fs::write(&file, format!("server-ip=127.0.0.1\nserver-port={port}\n")).unwrap();
-    let line = failure(folder.path(), None);
+    let line = failure(folder.path(), &[]);
     for part in [
         format!("端口 {port} 已经被占用"),
         "Minecraft".to_owned(),
@@ -84,7 +84,7 @@ fn a_port_in_use_says_which_and_where_to_change_it() {
     ] {
         assert!(line.contains(&part), "{part} / {line}");
     }
-    let line = failure(folder.path(), Some(&format!("127.0.0.1:{port}")));
+    let line = failure(folder.path(), &[&format!("127.0.0.1:{port}")]);
     assert!(line.contains("命令行"), "{line}");
 }
 
@@ -106,7 +106,7 @@ fn a_mistake_in_proxy_forwarding_stops_the_start() {
         .unwrap();
         let file = folder.path().join("bamboo.toml");
         fs::write(&file, toml).unwrap();
-        let line = failure(folder.path(), None);
+        let line = failure(folder.path(), &[]);
         for part in [file.to_str().unwrap(), "第 1 行", says, "文件没有改动"] {
             assert!(line.contains(part), "{part} / {line}");
         }
@@ -148,7 +148,7 @@ fn chunks_of_an_older_version_stop_the_start() {
     bytes.resize(3 * 4096, 0);
     let file = region.join("r.0.0.mca");
     fs::write(&file, &bytes).unwrap();
-    let line = failure(folder.path(), None);
+    let line = failure(folder.path(), &[]);
     for part in [
         "1 个区块（下界 1 个；区块坐标例如下界 [2, 0]）",
         "旧版",
@@ -161,4 +161,22 @@ fn chunks_of_an_older_version_stop_the_start() {
     assert_eq!(fs::read(&file).unwrap(), bytes);
     assert!(!folder.path().join("world/session.lock").exists());
     assert!(!folder.path().join("world/level.dat").exists());
+}
+
+/// 恢复不了时说人话，什么都不动。 / A restore that cannot run says why and changes nothing.
+#[test]
+fn a_restore_without_a_usable_backup_leaves_the_world_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let world = folder.path().join("world");
+    fs::create_dir(&world).unwrap();
+    fs::write(world.join("level.dat"), "mine").unwrap();
+    fs::create_dir(folder.path().join("backups")).unwrap();
+    fs::write(folder.path().join("backups/bamboo-1-a.zip"), "not a zip").unwrap();
+    for name in ["bamboo-1-a.zip", "missing.zip", "../world/level.dat"] {
+        let line = failure(folder.path(), &["--restore-backup", name]);
+        assert!(!line.contains("Custom"), "{line}");
+        assert!(!line.contains("panicked"), "{line}");
+        assert_eq!(fs::read(world.join("level.dat")).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(&world).unwrap().count(), 1);
+    }
 }

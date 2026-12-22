@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_secs(5);
 /// 世界线程落盘的时限。 / Limit on the world thread's save.
 const SAVE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// 备份之外至少留出的磁盘空间。 / Disk space kept free besides the backup.
-const RESERVE: u64 = 1 << 30;
+pub(super) const RESERVE: u64 = 1 << 30;
 
 pub(crate) struct Schedule {
     pub(crate) server_dir: PathBuf,
@@ -302,7 +302,7 @@ fn directory_size(path: &Path) -> u64 {
 /// 服务器目录所在磁盘的剩余空间；查不到时不拦。
 ///
 /// Free space on the server directory's disk; unknown never blocks a backup.
-fn free_space(path: &Path) -> Option<u64> {
+pub(super) fn free_space(path: &Path) -> Option<u64> {
     let path = path.canonicalize().ok()?;
     #[cfg(unix)]
     {

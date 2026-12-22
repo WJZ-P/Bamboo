@@ -254,6 +254,10 @@ enum PanelRequest {
     VerifyBackup {
         name: String,
     },
+    RestoreBackup {
+        name: String,
+        world: String,
+    },
     LoadSettings,
     CurrentSettings,
     DefaultSettings,
@@ -293,7 +297,7 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
     // the requesting browser may be gone by the time the first job finishes.
     let _guard = if matches!(
         cmd,
-        CreateBackup { .. } | StartServer { .. } | RestartServer { .. }
+        CreateBackup { .. } | RestoreBackup { .. } | StartServer { .. } | RestartServer { .. }
     ) {
         panel
             .action
@@ -308,6 +312,9 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
     match cmd {
         LoadSettings => return Ok(json!(settings::load(host)?)),
         CreateBackup { world } => return Ok(json!(server.create_backup(host, world).await?)),
+        RestoreBackup { name, world } => {
+            return Ok(json!(server.restore_backup(host, name, world).await?));
+        }
         StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
         RestartServer { settings } => {
             return Ok(json!(server.restart(host, &settings).await?));

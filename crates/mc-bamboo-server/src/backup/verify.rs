@@ -27,11 +27,36 @@ fn valid_entry(path: &str, world: &str, directory: bool) -> bool {
 /// Neither the current world nor its configuration has to exist. This tests
 /// the archive, not whether a particular game version can load the save.
 pub fn verify(server_dir: &Path, name: &str) -> io::Result<BackupCheck> {
+    let (backups, file, info) = open(server_dir, name)?;
+    let before = file.metadata()?;
+    let (result, after) = read(file, &info, |_| Ok(()), &mut |_, _| Ok(None))?;
+    if after.len() != info.size
+        || before.modified()? != after.modified()?
+        || identity(&before) != identity(&regular(&backups, name)?.metadata()?)
+    {
+        return Err(invalid("校验期间备份文件发生了变化"));
+    }
+    Ok(result)
+}
+
+/// One finished archive by basename, never a path.
+pub(super) fn open(server_dir: &Path, name: &str) -> io::Result<(Dir, File, BackupInfo)> {
     let ms = timestamp(name).ok_or_else(|| invalid("请指定 Bamboo 备份文件名，不含路径"))?;
     let backups = child(&root(server_dir)?, BACKUPS)?;
     let mut file = regular(&backups, name)?;
-    let before = file.metadata()?;
     let info = inspect(&mut file, name.to_owned(), ms)?;
+    Ok((backups, file, info))
+}
+
+/// Read every byte of the archive once. `start` is told the total size before the first
+/// entry; `target` gets each path relative to the world directory (and whether it is a
+/// directory) and may return a file to receive the bytes, which is synced when complete.
+pub(super) fn read(
+    file: File,
+    info: &BackupInfo,
+    start: impl FnOnce(u64) -> io::Result<()>,
+    target: &mut dyn FnMut(&str, bool) -> io::Result<Option<File>>,
+) -> io::Result<(BackupCheck, Metadata)> {
     let mut archive = ZipArchive::new(BufReader::new(file))?;
     let central = archive.central_directory_start();
     let level = format!("{}/level.dat", info.world);
@@ -46,6 +71,9 @@ pub fn verify(server_dir: &Path, name: &str) -> io::Result<BackupCheck> {
     if archive.is_empty() {
         return Err(invalid("备份为空"));
     }
+    let total = archive.decompressed_size().unwrap_or(u128::MAX);
+    start(u64::try_from(total).map_err(|_| invalid("备份总大小超出范围"))?)?;
+    let mut buffer = vec![0; 256 * 1024];
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         let size = entry.size();
@@ -67,12 +95,29 @@ pub fn verify(server_dir: &Path, name: &str) -> io::Result<BackupCheck> {
             .checked_add(entry.compressed_size())
             .filter(|&n| n <= central)
             .ok_or_else(|| invalid("备份中的文件超出 ZIP 数据范围"))?;
+        let name = entry.name().to_owned();
+        let relative = name[info.world.len() + 1..].trim_end_matches('/');
+        let mut out = target(relative, entry.is_dir())?;
         // The CRC is checked only on an EOF read, not on the last byte.
         let mut reader = Read::by_ref(&mut entry).take(size.saturating_add(1));
-        let read = io::copy(&mut reader, &mut io::sink())
-            .map_err(|e| invalid(&format!("{}：{e}", entry.name())))?;
-        if read != size {
-            return Err(invalid(&format!("{} 长度不符", entry.name())));
+        let mut copied = 0;
+        loop {
+            let n = match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(invalid(&format!("{name}：{e}"))),
+            };
+            copied += n as u64;
+            if let Some(out) = &mut out {
+                out.write_all(&buffer[..n])?;
+            }
+        }
+        if copied != size {
+            return Err(invalid(&format!("{name} 长度不符")));
+        }
+        if let Some(out) = out {
+            out.sync_all()?;
         }
         if entry.is_file() {
             result.files += 1;
@@ -86,11 +131,5 @@ pub fn verify(server_dir: &Path, name: &str) -> io::Result<BackupCheck> {
         return Err(invalid("备份目录与文件范围不符"));
     }
     let after = archive.into_inner().into_inner().metadata()?;
-    if after.len() != info.size
-        || before.modified()? != after.modified()?
-        || identity(&before) != identity(&regular(&backups, name)?.metadata()?)
-    {
-        return Err(invalid("校验期间备份文件发生了变化"));
-    }
-    Ok(result)
+    Ok((result, after))
 }

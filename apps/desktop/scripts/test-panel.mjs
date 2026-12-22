@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,28 +11,30 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 
-test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 }, async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "bamboo-panel-"));
+/** Start a panel on a new server directory with the given extra server.properties lines. */
+async function startPanel(t, properties, dir) {
+  const own = !dir;
+  dir ??= await mkdtemp(join(tmpdir(), "bamboo-panel-"));
   const token = randomBytes(32).toString("hex");
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
   const { port } = reservation.address();
-  await writeFile(
-    join(dir, "server.properties"),
-    [
-      "server-ip=127.0.0.1",
-      "server-port=" + port,
-      "level-type=minecraft:flat",
-      "view-distance=3",
-      "simulation-distance=3",
-      "online-mode=false",
-      "# a note",
-      "rcon.password=hunter2",
-      "my-own-key=kept",
-      "",
-    ].join("\n"),
-  );
+  if (own) {
+    await writeFile(
+      join(dir, "server.properties"),
+      [
+        "server-ip=127.0.0.1",
+        "server-port=" + port,
+        "level-type=minecraft:flat",
+        "view-distance=3",
+        "simulation-distance=3",
+        "online-mode=false",
+        ...properties,
+        "",
+      ].join("\n"),
+    );
+  }
   reservation.close();
   await once(reservation, "close");
   const child = spawn(process.env.PANEL_BIN || "target/debug/bamboo-panel", ["--server-dir", dir, "--port", "0"], {
@@ -43,7 +45,7 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   t.after(async () => {
     if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
     await exit;
-    await rm(dir, { recursive: true });
+    if (own) await rm(dir, { recursive: true });
   });
   const url = await new Promise((resolve, reject) => {
     createInterface({ input: child.stdout }).on("line", (line) => {
@@ -52,16 +54,27 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     exit.then(() => reject(new Error("panel exited during startup")), reject);
   });
   const headers = { authorization: "Bearer " + token, "Content-Type": "application/json" };
+  const call = (method, args) =>
+    fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method, args }) });
   const rpc = async (method, args) => {
-    const result = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method, args }) });
-    assert.equal(result.status, 200, method);
+    const result = await call(method, args);
+    assert.equal(result.status, 200, method + (result.ok ? "" : ": " + await result.clone().text()));
     return result.json();
   };
   const rejected = async (method, args) => {
-    const result = await fetch(url + "api", { method: "POST", headers, body: JSON.stringify({ method, args }) });
+    const result = await call(method, args);
     assert.equal(result.status, 400, method);
     return result.text();
   };
+  return { dir, token, port, child, exit, url, headers, rpc, rejected };
+}
+
+test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 }, async (t) => {
+  const { dir, token, port, child, exit, url, headers, rpc, rejected } = await startPanel(t, [
+    "# a note",
+    "rcon.password=hunter2",
+    "my-own-key=kept",
+  ]);
   const html = await (await fetch(url)).text();
   const script = html.match(/src="\/(assets\/[^"]+\.js)"/)?.[1];
   assert.ok(script);
@@ -282,4 +295,63 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   if (process.platform === "win32") assert.equal(signal, "SIGTERM");
   else assert.equal(code, 0);
   assert.ok(gunzipSync(await readFile(storage)).includes(marker), "world not saved on exit");
+});
+
+test("restoring a backup keeps the world it replaces", { timeout: 90000 }, async (t) => {
+  const { dir, rpc, rejected } = await startPanel(t, []);
+  const settings = await rpc("load_settings");
+  const command = async (line) => rpc("send_command", { command: line });
+  await rpc("start_server", { settings });
+  await command("data modify storage bamboo:restore marker set value 1");
+  await rpc("stop_server");
+  const backup = await rpc("create_backup", { world: "world" });
+  const storage = join("data", "bamboo", "command_storage.dat");
+  const old = await readFile(join(dir, "world", storage));
+
+  await rpc("start_server", { settings });
+  await command('data modify storage bamboo:restore marker set value "played on"');
+  const restore = { name: backup.name, world: "world" };
+  assert.match(await rejected("restore_backup", restore), /先停止服务器/);
+  await rpc("stop_server");
+  const played = await readFile(join(dir, "world", storage));
+  assert.notDeepEqual(played, old);
+
+  // Refused restores leave the world and its folder alone.
+  const before = (await readdir(dir)).sort();
+  assert.match(await rejected("restore_backup", { ...restore, world: "stale" }), /世界/);
+  await rejected("restore_backup", { ...restore, name: "../backups/" + backup.name });
+  const path = join(dir, "backups", backup.name);
+  const healthy = await readFile(path);
+  await writeFile(path, healthy.subarray(0, healthy.length - 100));
+  await rejected("restore_backup", restore);
+  await writeFile(path, healthy);
+  assert.deepEqual((await readdir(dir)).sort(), before);
+  assert.deepEqual(await readFile(join(dir, "world", storage)), played);
+
+  const done = await rpc("restore_backup", restore);
+  assert.equal(done.world, "world");
+  assert.equal(done.source, "world");
+  assert.match(done.kept, /^world-before-restore-\d{8}-\d{6}$/);
+  assert.deepEqual(await readFile(join(dir, "world", storage)), old);
+  assert.deepEqual(await readFile(join(dir, done.kept, storage)), played);
+  assert.deepEqual((await readdir(dir)).sort(), [...before, done.kept].sort());
+  assert.equal((await rpc("start_server", { settings })).running, true);
+
+  // Another program on the same world: the start fails with the reason instead of reporting a
+  // server that stops right away.
+  const file = join(dir, "server.properties");
+  const taken = createServer().listen(0, "127.0.0.1");
+  await once(taken, "listening");
+  const free = taken.address().port;
+  taken.close();
+  await once(taken, "close");
+  await writeFile(file, (await readFile(file, "utf8")).replace(/^server-port=.*$/m, "server-port=" + free));
+  const other = await startPanel(t, [], dir);
+  const reason = await other.rejected("start_server", { settings: await other.rpc("load_settings") });
+  assert.match(reason, /打不开世界.*另一个程序正开着这个世界/);
+  const snapshot = await other.rpc("get_snapshot");
+  assert.deepEqual([snapshot.running, snapshot.problem], [false, null]);
+  other.child.kill("SIGKILL");
+  await other.exit;
+  assert.equal((await rpc("stop_server")).problem, null);
 });

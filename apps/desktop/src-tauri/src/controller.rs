@@ -174,7 +174,7 @@ impl ServerController {
             return Err("应用正在退出".into());
         }
         if self.backup.try_lock().is_err() {
-            return Err("世界正在备份，请等待备份完成再开服。".into());
+            return Err("正在备份或恢复世界，等它做完再开服。".into());
         }
         if self.force_handle.lock().await.is_some() {
             return Err("服务器正在存盘，请稍后再试。".into());
@@ -334,18 +334,9 @@ impl ServerController {
         app: &AppHandle,
         world: String,
     ) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
-        let guard = Arc::clone(&self.backup)
-            .try_lock_owned()
-            .map_err(|_| "已有备份任务在运行，请稍后刷新列表。")?;
-        if self.exiting.load(Ordering::Acquire) {
-            return Err("应用正在退出".into());
-        }
-        {
-            let running = self.running.lock().await;
-            if alive(&running).is_some() || self.force_handle.lock().await.is_some() {
-                return Err("请先停止服务器，等存盘完成后再备份。".into());
-            }
-        }
+        let guard = self
+            .claim_stopped_world("请先停止服务器，等存盘完成后再备份。")
+            .await?;
         let root = crate::settings::server_directory(app)?;
         task::spawn_blocking(move || {
             let _guard = guard;
@@ -354,6 +345,53 @@ impl ServerController {
         .await
         .map_err(|e| format!("备份任务中断：{e}"))?
         .map_err(|e| e.to_string())
+    }
+
+    /// 占住停着的世界：拿着返回的锁，开服、备份、恢复都进不来。
+    ///
+    /// Claim the stopped world: no start, backup or restore gets in while the guard lives.
+    async fn claim_stopped_world(
+        &self,
+        still_running: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let guard = Arc::clone(&self.backup)
+            .try_lock_owned()
+            .map_err(|_| "正在备份或恢复世界，请等它做完。")?;
+        if self.exiting.load(Ordering::Acquire) {
+            return Err("应用正在退出".into());
+        }
+        let running = self.running.lock().await;
+        if alive(&running).is_some() || self.force_handle.lock().await.is_some() {
+            return Err(still_running.into());
+        }
+        Ok(guard)
+    }
+
+    /// 用一份备份换掉现在的世界，旧世界改名留在旁边。`world` 是确认框里写给用户看的那个
+    /// 世界，和设置里现在的对不上就不动。锁交给干活的线程，网页关掉也不会放开服的进来。
+    ///
+    /// Swap a backup in for the current world, which is kept under a new name. `world` is the
+    /// one the user confirmed; a different current setting refuses. The guard moves into the
+    /// worker, so closing the page lets no start in.
+    pub async fn restore_backup(
+        &self,
+        app: &AppHandle,
+        name: String,
+        world: String,
+    ) -> Result<mc_bamboo_server::backup::RestoreInfo, String> {
+        let guard = self
+            .claim_stopped_world("请先停止服务器，等存盘完成后再恢复。")
+            .await?;
+        let root = crate::settings::server_directory(app)?;
+        let done = task::spawn_blocking(move || {
+            let _guard = guard;
+            mc_bamboo_server::backup::restore(&root, &name, Some(&world))
+        })
+        .await
+        .map_err(|e| format!("恢复任务中断：{e}"))?
+        .map_err(|e| e.to_string())?;
+        info!(world = %done.world, kept = ?done.kept, "world restored from a backup");
+        Ok(done)
     }
 
     pub async fn list_backups(

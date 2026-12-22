@@ -1,4 +1,5 @@
-//! Offline, world-only ZIP snapshots. No world directory or lock file is ever created here.
+//! Offline, world-only ZIP snapshots. No world directory or lock file is ever created here,
+//! except by `restore`, which puts a complete snapshot back.
 //! Only finished archives appear under their public names; the small ZIP comment lets the
 //! listing read metadata without walking the central directories of large worlds.
 
@@ -18,7 +19,10 @@ use uuid::Uuid;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 pub(crate) mod auto;
+mod restore;
 mod verify;
+pub(crate) use restore::finish as finish_restore;
+pub use restore::{RestoreInfo, restore};
 pub use verify::{BackupCheck, verify};
 
 const BACKUPS: &str = "backups";

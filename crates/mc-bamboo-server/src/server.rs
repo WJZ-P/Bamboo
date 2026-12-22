@@ -811,6 +811,12 @@ impl Server {
         }
         let chunks_checked = match config.world_dir.as_deref() {
             Some(root) => {
+                if let (Some(server), Some(world)) = (
+                    root.parent(),
+                    root.file_name().and_then(|name| name.to_str()),
+                ) {
+                    crate::backup::finish_restore(server, world).map_err(StartError::World)?;
+                }
                 mc_bamboo_game::save_session::check_world(root).map_err(StartError::World)?
             }
             None => false,

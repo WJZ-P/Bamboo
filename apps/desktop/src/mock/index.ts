@@ -146,7 +146,12 @@ let startedAtMs: number | null = null;
 let players: PlayerView[] = [];
 let nextLogId = 1;
 const recentLogs: LogLine[] = [];
-const backups: BackupInfo[] = [];
+const backups: BackupInfo[] = [{
+  name: "bamboo-1766000000000-0f3c.zip",
+  world: "old-survival",
+  size: 87 * 1024 ** 2,
+  createdAtMs: Date.now() - 86_400_000 * 3,
+}];
 let pendingLogs: LogLine[] = [];
 const recentMetrics: MetricsSample[] = [];
 let cpu = 0.4;
@@ -474,6 +479,19 @@ function command(name: string, payload: unknown): unknown {
       const file = backups.find(entry => entry.name === args.name);
       if (!file) throw "未找到备份文件。";
       return { files: 207, uncompressedBytes: file.size * 2 };
+    }
+    case "restore_backup": {
+      if (running) throw "请先停止服务器，等存盘完成后再恢复。";
+      const file = backups.find(entry => entry.name === args.name);
+      if (!file) throw "未找到备份文件。";
+      return new Promise(resolve => window.setTimeout(resolve, 900)).then(() => {
+        if (params.has("fail")) throw "磁盘剩余空间不够：恢复要 1.2 GiB，现在只剩 300 MiB。现在的世界没有改动。";
+        return {
+          world: settings.levelName, source: file.world,
+          kept: `${settings.levelName}-before-restore-20261223-040512`,
+          files: 207, uncompressedBytes: file.size * 2,
+        };
+      });
     }
     case "create_backup": {
       if (running) throw "请先停止服务器再备份世界。";

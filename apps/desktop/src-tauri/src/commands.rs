@@ -41,6 +41,16 @@ pub async fn verify_backup(
 }
 
 #[tauri::command]
+pub async fn restore_backup(
+    app: AppHandle,
+    controller: State<'_, ServerController>,
+    name: String,
+    world: String,
+) -> Result<mc_bamboo_server::backup::RestoreInfo, String> {
+    controller.restore_backup(&app, name, world).await
+}
+
+#[tauri::command]
 pub async fn get_snapshot(
     controller: State<'_, ServerController>,
 ) -> Result<ServerSnapshot, String> {
