@@ -52405,7 +52405,10 @@ public final class MobOracle {
                         if (runPreRemoveSideEffects && (flags & 256) == 0) {
                             be.preRemoveSideEffects(pos, old);
                         }
-                        blockEntities.remove(pos.asLong());
+                        // 照 `LevelChunk.removeBlockEntity` 标记移除：`stopOpen` 之类要看它。
+                        // Marked removed like `LevelChunk.removeBlockEntity`; `stopOpen` and
+                        // others check it.
+                        blockEntities.remove(pos.asLong()).setRemoved();
                     }
                 }
             }
@@ -52438,7 +52441,8 @@ public final class MobOracle {
             BlockState old = getBlockState(pos);
             blocks.remove(pos.asLong());
             if (blockEntities != null) {
-                blockEntities.remove(pos.asLong());
+                var be = blockEntities.remove(pos.asLong());
+                if (be != null) be.setRemoved();
             }
             updateRealPoi(pos, old, Blocks.AIR.defaultBlockState());
             chunkCache.clear();
