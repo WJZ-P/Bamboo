@@ -40,6 +40,7 @@ use crate::{
     links::{Links, Viewers, append_frames, encode_frames},
     player::Player,
     region::Region,
+    workers::Workers,
 };
 
 /// 位移的平方小于这个数就不发位置，官方的 `7.6293945E-6F`，也就是 `2^-17`。
@@ -132,10 +133,11 @@ fn attribute_unchanged(
 #[derive(Debug, Default)]
 pub struct EntityTracking {
     tracked: BTreeMap<i32, TrackedEntity>,
-    /// 拼一个实体这一刻同步帧的缓冲，每刻复用。
+    /// 同步实体要用的缓冲，每段实体一份，每刻复用。只用当前线程时用第一份。
     ///
-    /// The buffer one entity's sync frames are built in, reused every tick.
-    frames: Vec<u8>,
+    /// The buffers syncing entities needs, one set per share of entities, reused every tick. A
+    /// single thread uses the first.
+    desks: Vec<Desk>,
     /// 上一刻配对时每名玩家的样子，按 `PlayerId` 升序。见 [`changed_viewers`]。
     ///
     /// How each player looked at last tick's pairing, ascending by `PlayerId`.
@@ -175,8 +177,8 @@ impl EntityTracking {
         remaining: &mc_bamboo_blocks::entity::EntityStore,
         links: &mut Links,
     ) -> Self {
-        let mut frames = std::mem::take(&mut self.frames);
-        let out = self.split_off_with(entities, players, |id, seen_by, moves| {
+        let mut frames = Vec::new();
+        self.split_off_with(entities, players, |id, seen_by, moves| {
             let aligned = if moves {
                 seen_by.is_subset(players)
             } else {
@@ -198,9 +200,7 @@ impl EntityTracking {
                 stays_with_entity
             });
             moves
-        });
-        self.frames = frames;
-        out
+        })
     }
 
     fn split_off_with(
@@ -4543,7 +4543,11 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
 ///
 /// Tick phase 6: entity pairing, sync, and removal (`ChunkMap.tick`). Framed-map
 /// 10-tick broadcasts are submitted through `GlobalPort`.
-pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
+pub(crate) fn sync_with_port(
+    port: &mut crate::global_port::GlobalPort<'_>,
+    region: &mut Region,
+    workers: Workers<'_>,
+) {
     // 外层仍是全表按 uid 升序：每个实体都要推进同步基准，消失的也要发移除包。快照直接借
     // 实体表里的公开数据，不抄；配对直接查「区块 → 观察者」索引。
     //
@@ -4557,12 +4561,11 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
         .filter(|change| change.soft.is_none())
         .map(|change| change.id)
         .collect();
-    let mut judged = Vec::new();
     let mut after = None;
     // 展示框地图的广播要整个 `Region`：停下来交给端口，再从下一个实体接着走。
     // A framed-map broadcast needs the whole `Region`: stop, hand it to the
     // port, then resume from the next entity.
-    while let Some((uid, effect)) = sync_entities(region, after, (&changed, &hard), &mut judged) {
+    while let Some((uid, effect)) = sync_entities(region, after, (&changed, &hard), workers) {
         port.submit(
             region,
             crate::global_port::GlobalEffect::FramedMapTick(effect),
@@ -4574,56 +4577,240 @@ pub(crate) fn sync_with_port(port: &mut crate::global_port::GlobalPort<'_>, regi
             &Snapshot::of(public),
             tracked,
             &mut region.links,
-            &mut tracking.frames,
+            &mut tracking.desks[0].frames,
         );
         after = Some(uid);
     }
 }
 
+/// 有这么多实体才把同步分给工作池。
+///
+/// How many entities make sharing their sync among the workers worthwhile.
+const SHARED_ENTITIES: usize = 256;
+
 /// 从 `after` 之后的实体（`None` 是从头）按 uid 升序做配对和同步。碰到要给端口交展示框
 /// 地图广播的实体就停下，配对做完、同步包还没发，交回它和那条广播。
+///
+/// 一个实体的配对和同步只读实体表和玩家，只写它自己的跟踪状态，所以实体多时切成几段同时
+/// 做：每段先把包攒在自己的 [`Post`] 里，都做完再按实体的先后交给链路，每名玩家收到的字节
+/// 和一个接一个做完全一样。
 ///
 /// Pair and sync the entities after `after` (`None`: from the start) in uid
 /// order. Stops at an entity whose framed-map broadcast must go through the
 /// port, with its pairing done and its sync not yet sent, returning both.
+///
+/// Pairing and syncing an entity reads the entity table and the players and writes only its own
+/// tracking state, so many entities are cut into shares done at once: each share gathers its
+/// packets in its own [`Post`], and once all are done they go to the links in entity order, so
+/// every player receives the same bytes as one entity after another.
 fn sync_entities(
     region: &mut Region,
     after: Option<i32>,
     (changed, hard): (&[ViewerChange], &[PlayerId]),
-    judged: &mut Vec<PlayerId>,
+    workers: Workers<'_>,
 ) -> Option<(i32, crate::map::FramedMapTickEffect)> {
-    let view_distance = region.view_distance;
     let game_time = region.tick.game_time();
     let entities = &region.entities;
     let players = &region.players;
-    let observers = &region.chunk_observers;
     let links = &mut region.links;
-    let EntityTracking {
-        tracked, frames, ..
-    } = &mut region.entity_tracking;
-    let viewers = viewer_table(players, view_distance);
+    let EntityTracking { tracked, desks, .. } = &mut region.entity_tracking;
+    let pass = SyncPass {
+        entities,
+        observers: &region.chunk_observers,
+        properties: &region.global.properties,
+        viewers: viewer_table(players, region.view_distance),
+        changed,
+        hard,
+    };
     let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
     let mut states = tracked.range_mut((start, std::ops::Bound::Unbounded));
     let resumed = entities
         .iter_public()
         .filter(|public| after.is_none_or(|after| public.uid > after));
+    let mut batch = Vec::with_capacity(entities.len());
+    let mut stopped = None;
     for public in resumed {
-        let snapshot = Snapshot::of(public);
         let (&id, tracked) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
         debug_assert_eq!(id, public.uid);
         // 标记：`EntityType.MARKER` 的追踪范围是 0，`ChunkMap.addEntity` 根本不建
         // `TrackedEntity`（`Marker.getAddEntityPacket` 直接抛异常），从不配对也从不同步。
         // A marker: its tracking range is 0, so `ChunkMap.addEntity` never tracks it
         // (`Marker.getAddEntityPacket` throws); it is never paired nor synced.
-        if let KindData::Decor(data) = snapshot.data
+        if let KindData::Decor(data) = KindData::of(&public.kind)
             && data.is_marker()
         {
             continue;
         }
-        let range = region
-            .global
+        // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
+        // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
+        // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
+        // (including tick 0 on creation), broadcast its framed map to dimension players before
+        // flushing dirty entity data and incrementing `tickCount`.
+        if let KindPublic::ItemFrame(frame) = &public.kind
+            && tracked.tick_count % 10 == 0
+            && let Some(effect) = crate::map::build_framed_map_tick(players, id, frame, game_time)
+        {
+            stopped = Some((public, tracked, effect));
+            break;
+        }
+        batch.push((public, tracked));
+    }
+    let parts = workers.parts(batch.len(), SHARED_ENTITIES);
+    if desks.len() < parts {
+        desks.resize_with(parts, Desk::default);
+    }
+    if parts == 1 {
+        let desk = &mut desks[0];
+        for (public, tracked) in batch {
+            let snapshot = Snapshot::of(public);
+            pass.pair(&snapshot, tracked, &mut desk.judged, links);
+            send_changes(&snapshot, tracked, links, &mut desk.frames);
+        }
+    } else {
+        let share = batch.len().div_ceil(parts);
+        let mut shares: Vec<_> = batch.chunks_mut(share).zip(&mut *desks).collect();
+        workers.share(&mut shares, 2, |shares| {
+            for (batch, desk) in shares {
+                let Desk {
+                    judged,
+                    frames,
+                    post,
+                } = &mut **desk;
+                for (index, (public, tracked)) in batch.iter_mut().enumerate() {
+                    post.entity = index;
+                    let snapshot = Snapshot::of(public);
+                    pass.pair(&snapshot, tracked, judged, post);
+                    send_changes(&snapshot, tracked, post, frames);
+                }
+            }
+        });
+        for (batch, desk) in shares {
+            desk.post.deliver(links, batch);
+        }
+    }
+    let (public, tracked, effect) = stopped?;
+    pass.pair(&Snapshot::of(public), tracked, &mut desks[0].judged, links);
+    Some((public.uid, effect))
+}
+
+/// 一段实体的同步要用的缓冲。 / The buffers syncing one share of entities needs.
+#[derive(Debug, Default)]
+struct Desk {
+    /// 这个实体要重判的玩家。 / The players to judge again for the entity at hand.
+    judged: Vec<PlayerId>,
+    /// 这个实体这一刻的同步帧。 / The entity's sync frames of this tick.
+    frames: Vec<u8>,
+    post: Post,
+}
+
+/// 同步一个实体时包往哪写：直接写进链路，或者先攒在 [`Post`] 里。
+///
+/// Where an entity's sync writes its packets: straight to the links, or into a [`Post`] first.
+trait Mailing {
+    /// 见 [`Links::send_frames`]。 / See [`Links::send_frames`].
+    fn send_frames(&mut self, to: PlayerId, frames: &[u8]);
+
+    /// 见 [`Links::multicast`]。 / See [`Links::multicast`].
+    fn multicast(&mut self, to: &mut Viewers, frames: &[u8]);
+}
+
+impl Mailing for Links {
+    fn send_frames(&mut self, to: PlayerId, frames: &[u8]) {
+        Links::send_frames(self, to, frames);
+    }
+
+    fn multicast(&mut self, to: &mut Viewers, frames: &[u8]) {
+        Links::multicast(self, to, frames);
+    }
+}
+
+/// 一段实体这一刻要发的包，按发出的先后。
+///
+/// The packets a share of entities sends this tick, in sending order.
+#[derive(Debug, Default)]
+struct Post {
+    bytes: Vec<u8>,
+    /// 收件人和这一封在 `bytes` 里的末尾；上一封的末尾就是它的开头。
+    /// The receivers and where the letter ends in `bytes`; it starts where the previous ended.
+    letters: Vec<(Receivers, usize)>,
+    /// 正在同步这一段的第几个实体。 / Which entity of the share is being synced.
+    entity: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Receivers {
+    One(PlayerId),
+    /// 这一段第几个实体的全部观察者。发出以后这一刻他们不会再变：一个实体先配对再同步。
+    /// Everyone who sees the share's entity at this index. They do not change any more this
+    /// tick once written: an entity pairs first and syncs afterwards.
+    ViewersOf(usize),
+}
+
+impl Post {
+    fn write(&mut self, to: Receivers, frames: &[u8]) {
+        if !frames.is_empty() {
+            self.bytes.extend_from_slice(frames);
+            self.letters.push((to, self.bytes.len()));
+        }
+    }
+
+    /// 按先后交给链路，清空自己。`share` 是同步的那一段实体。
+    ///
+    /// Hand everything to the links in order and empty itself. `share` is the entities synced.
+    fn deliver(&mut self, links: &mut Links, share: &mut [(&EntityPublic, &mut TrackedEntity)]) {
+        let mut start = 0;
+        for (to, end) in self.letters.drain(..) {
+            let frames = &self.bytes[start..end];
+            start = end;
+            match to {
+                Receivers::One(player) => links.send_frames(player, frames),
+                Receivers::ViewersOf(entity) => {
+                    links.multicast(&mut share[entity].1.seen_by, frames);
+                }
+            }
+        }
+        self.bytes.clear();
+    }
+}
+
+impl Mailing for Post {
+    fn send_frames(&mut self, to: PlayerId, frames: &[u8]) {
+        self.write(Receivers::One(to), frames);
+    }
+
+    fn multicast(&mut self, _: &mut Viewers, frames: &[u8]) {
+        self.write(Receivers::ViewersOf(self.entity), frames);
+    }
+}
+
+/// 一次同步里每个实体都要看的共同数据，只读。
+///
+/// What every entity of one sync pass looks at, read only.
+struct SyncPass<'r> {
+    entities: &'r mc_bamboo_blocks::entity::EntityStore,
+    observers: &'r crate::chunk_tracking::ChunkObservers,
+    properties: &'r crate::server_properties::ServerProperties,
+    viewers: Vec<Viewer<'r>>,
+    /// 上次同步以后变了的玩家；`hard` 是其中硬变的。
+    /// The players who changed since the last sync; `hard` holds the hard-changed ones.
+    changed: &'r [ViewerChange],
+    hard: &'r [PlayerId],
+}
+
+impl SyncPass<'_> {
+    /// 配对一个实体：该看见它的人开始跟踪，看不见的停止。
+    ///
+    /// Pair one entity: those who should see it start tracking, the others stop.
+    fn pair(
+        &self,
+        snapshot: &Snapshot<'_>,
+        tracked: &mut TrackedEntity,
+        judged: &mut Vec<PlayerId>,
+        links: &mut impl Mailing,
+    ) {
+        let range = self
             .properties
-            .scaled_tracking_range(passenger_tracking_range(&snapshot, entities));
+            .scaled_tracking_range(passenger_tracking_range(snapshot, self.entities));
         // 能只和变了的玩家重判就不和全部玩家判：离所有人的可见边界都还远时，只有「硬变」的
         // 玩家可能翻转（[`Paired::holds`]）；实体没动时再加上锚点落在可见边界附近的「小挪」
         // 玩家（[`ViewerChange::may_flip`]）。其余玩家的结果都和上次判定时相同。
@@ -4639,12 +4826,12 @@ fn sync_entities(
         judged.clear();
         let partial = match &before {
             Some(paired) if paired.holds(position) => {
-                judged.extend_from_slice(hard);
+                judged.extend_from_slice(self.hard);
                 true
             }
             Some(paired) if paired.at == at => {
                 judged.extend(
-                    changed
+                    self.changed
                         .iter()
                         .filter(|change| change.may_flip(position, range))
                         .map(|change| change.id),
@@ -4655,17 +4842,17 @@ fn sync_entities(
         };
         let mut paired = before;
         if !partial || !judged.is_empty() {
-            let nearby = observers.viewers(snapshot.chunk);
+            let nearby = self.observers.viewers(snapshot.chunk);
             let only = (partial && judged.len() * 4 < tracked.seen_by.len() + nearby.len())
                 .then_some(judged.as_slice());
             let clear = update_pairings(
-                &viewers,
+                &self.viewers,
                 nearby,
                 only,
                 links,
-                (&snapshot, range),
+                (snapshot, range),
                 tracked,
-                entities,
+                self.entities,
             );
             match &mut paired {
                 // 刚判过的这几个是按现在的位置量的，换算回锚点要减去漂移。
@@ -4686,21 +4873,7 @@ fn sync_entities(
             }
         }
         tracked.paired = paired.map(|paired| Paired { at, ..paired });
-        // 官方 `ServerEntity.sendChanges` 开头：`ItemFrame` 在自身 `tickCount % 10 == 0`
-        // 时（含刚追踪的第 0 刻）先对维度内玩家广播框内地图，再冲脏元数据并 `tickCount++`。
-        // Vanilla `ServerEntity.sendChanges`: when an `ItemFrame`'s own `tickCount % 10 == 0`
-        // (including tick 0 on creation), broadcast its framed map to dimension players before
-        // flushing dirty entity data and incrementing `tickCount`.
-        if let KindData::ItemFrame(frame) = &snapshot.data
-            && tracked.tick_count % 10 == 0
-            && let Some(effect) =
-                crate::map::build_framed_map_tick(players, snapshot.id, frame, game_time)
-        {
-            return Some((snapshot.id, effect));
-        }
-        send_changes(&snapshot, tracked, links, frames);
     }
-    None
 }
 
 /// 配对判定要用的玩家数据，按 `PlayerId` 升序，一刻建一次。
@@ -4852,13 +5025,13 @@ impl EntityTracking {
         if let Some(mut tracked) = self.tracked.remove(&id)
             && !tracked.seen_by.is_empty()
         {
-            self.frames.clear();
+            let mut frames = Vec::new();
             if let Some(update) = landing {
-                append_frames(&mut self.frames, &update);
-                append_frames(&mut self.frames, &AddTransientBlock(update));
+                append_frames(&mut frames, &update);
+                append_frames(&mut frames, &AddTransientBlock(update));
             }
-            append_frames(&mut self.frames, &RemoveEntities { entity_ids: &[id] });
-            tracked.send_to_viewers(links, &self.frames);
+            append_frames(&mut frames, &RemoveEntities { entity_ids: &[id] });
+            tracked.send_to_viewers(links, &frames);
         }
     }
 }
@@ -4884,7 +5057,7 @@ fn update_pairings(
     viewers: &[Viewer<'_>],
     nearby: &[PlayerId],
     only: Option<&[PlayerId]>,
-    links: &mut Links,
+    links: &mut impl Mailing,
     (snapshot, entity_range): (&Snapshot<'_>, i32),
     tracked: &mut TrackedEntity,
     entities: &mc_bamboo_blocks::entity::EntityStore,
@@ -5144,10 +5317,15 @@ fn viewer_sees(viewer: &Viewer<'_>, entity_range: i32, snapshot: &Snapshot<'_>) 
 /// Port-free entry point for unit tests and oracle replays, running against a
 /// temporary `Global` backed by `region.global.maps`.
 pub(crate) fn sync(region: &mut Region) {
+    sync_on(region, Workers::NONE);
+}
+
+/// 同 [`sync`]，实体多时分给 `workers`。 / As [`sync`], sharing many entities among `workers`.
+fn sync_on(region: &mut Region, workers: Workers<'_>) {
     let mut global = crate::global::Global::default();
     global.set_maps((*region.global.maps).clone());
     let mut port = crate::global_port::GlobalPort::Direct(&mut global);
-    sync_with_port(&mut port, region);
+    sync_with_port(&mut port, region, workers);
     region.global.maps = std::sync::Arc::new(global.maps().clone());
 }
 
@@ -5260,7 +5438,7 @@ fn frame_from_body(body: &[u8]) -> Vec<u8> {
 fn send_changes(
     snapshot: &Snapshot<'_>,
     tracked: &mut TrackedEntity,
-    links: &mut Links,
+    links: &mut impl Mailing,
     frames: &mut Vec<u8>,
 ) {
     // 官方 `ServerEntity.sendChanges` 先比乘客名单，再发位置和元数据。
@@ -5270,9 +5448,7 @@ fn send_changes(
             vehicle: snapshot.id,
             passengers: snapshot.passengers,
         });
-        for &viewer in tracked.seen_by.iter() {
-            links.send_frames(viewer, &passengers);
-        }
+        links.multicast(&mut tracked.seen_by, &passengers);
         tracked.last_passengers.clear();
         tracked
             .last_passengers
@@ -5285,9 +5461,7 @@ fn send_changes(
         snapshot.sync_velocity,
         &mut Framed(frames),
     );
-    if !frames.is_empty() {
-        tracked.send_to_viewers(links, frames);
-    }
+    links.multicast(&mut tracked.seen_by, frames);
 }
 
 /// `UpdateInterval.periodic`。`update_interval` 是 -1 时表示 `NEVER`。

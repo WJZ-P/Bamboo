@@ -6557,6 +6557,8 @@ fn run_island_players(
     // sent to the player and all observers. After sync_entities so newly
     // paired observers are already in seen_by.
     crate::player_attributes::sync_dirty(region);
+    let entity_threads = island.entity_threads;
+    let workers = crate::workers::Workers::new(entity_pool, entity_threads);
     {
         let mut port = match (port_mode, global.as_deref_mut()) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -6566,7 +6568,7 @@ fn run_island_players(
             .region
             .profiler
             .start_sub(SubPhase::EntityTrackingSync);
-        entity_tracking::sync_with_port(&mut port, &mut island.region);
+        entity_tracking::sync_with_port(&mut port, &mut island.region, workers);
         island.region.profiler.end_sub();
     }
     // 定位栏（官方 `ServerWaypointManager`）：位置、视图、属性这一刻都定了。
@@ -6574,8 +6576,6 @@ fn run_island_players(
     // The locator bar (official `ServerWaypointManager`): positions, views and
     // attributes are settled for this tick.
     island.region.profiler.start_sub(SubPhase::Waypoints);
-    let entity_threads = island.entity_threads;
-    let workers = crate::workers::Workers::new(entity_pool, entity_threads);
     crate::waypoints::tick_with(&mut island.region, &mut island.waypoints, workers);
     island.region.profiler.end_sub();
     let region = &mut island.region;

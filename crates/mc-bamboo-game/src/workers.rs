@@ -35,6 +35,20 @@ impl<'p> Workers<'p> {
         Self { pool, threads }
     }
 
+    /// [`Self::share`] 会把这么多件活切成几段；1 是整个在当前线程上做。
+    ///
+    /// How many shares [`Self::share`] cuts this much work into; 1 means the current thread does
+    /// all of it.
+    pub(crate) fn parts(self, items: usize, least: usize) -> usize {
+        let threads = self.pool.map_or(self.threads, Executor::parallelism);
+        if threads < 2 || items < least {
+            return 1;
+        }
+        // 段数是线程数的两倍：哪条线程来晚了，它那份别人能接走。
+        // Twice as many shares as threads: a late thread's part is picked up by the others.
+        items.min(threads * 2)
+    }
+
     /// `items` 有 `least` 个以上时切成几段分给工作池，每段在一条线程上按原来的先后做；不够多
     /// 或者没有工作池时整个在当前线程上做（叫醒别的线程也要几微秒）。都做完才返回。
     ///
@@ -47,14 +61,12 @@ impl<'p> Workers<'p> {
         least: usize,
         work: impl Fn(&mut [T]) + Sync,
     ) {
-        let threads = self.pool.map_or(self.threads, Executor::parallelism);
-        if threads < 2 || items.len() < least {
+        let parts = self.parts(items.len(), least);
+        if parts == 1 {
             work(items);
             return;
         }
-        // 段数是线程数的两倍：哪条线程来晚了，它那份别人能接走。
-        // Twice as many shares as threads: a late thread's part is picked up by the others.
-        let share = items.len().div_ceil(threads * 2);
+        let share = items.len().div_ceil(parts);
         let work = &work;
         let jobs = items
             .chunks_mut(share)

@@ -445,6 +445,9 @@ struct Pair {
     old: Region,
     new: Region,
     sinks: BTreeMap<PlayerId, SinkPair>,
+    /// 有的话 `new` 那边把实体分给它同步。
+    /// When present, the `new` side shares its entities among these workers.
+    pool: Option<mc_bamboo_blocks::entity::parallel::WorkerPool>,
 }
 
 impl Pair {
@@ -458,6 +461,7 @@ impl Pair {
             old,
             new,
             sinks: BTreeMap::new(),
+            pool: None,
         };
         for &(id, x, z, distance) in players {
             let a = Arc::new(Mutex::new(Vec::new()));
@@ -581,7 +585,7 @@ impl Pair {
     /// 两边都推进一格：逐刻比对每个玩家收到的全部字节和每个实体的观察者集合。
     fn step(&mut self) -> TickResult {
         sync_reference(&mut self.old);
-        sync(&mut self.new);
+        sync_on(&mut self.new, Workers::new(self.pool.as_ref(), 0));
         self.old.links.flush();
         self.new.links.flush();
         let mut bytes = Vec::new();
@@ -781,6 +785,39 @@ fn spatial_pairing_matches_the_full_scan_tick_by_tick() {
 /// `sync` run side by side; every byte each player gets must match.
 #[test]
 fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
+    let mut sent = 0;
+    for seed in [3_u64, 11, 2024] {
+        sent += mob_scene(seed, 0, None).0;
+    }
+    assert!(sent > 10_000, "场景要真的发出同步包（共 {sent} 字节）");
+}
+
+/// 同一个场景开场就有几百只生物，中间夹着装了地图的展示框（同步走到它要停下来交给端口），
+/// 实体分给 1、3、4 条线程同步。每名玩家收到的字节仍和参照逐位相同，而且真的分过。
+///
+/// The same scene opening with hundreds of mobs, with maps in item frames among them (the sync
+/// stops at each and goes through the port), its entities shared among 1, 3 and 4 threads.
+/// Every player's bytes still equal the reference, and the sync was really shared.
+#[test]
+fn sharing_the_sync_among_threads_sends_the_same_bytes() {
+    for (seed, threads) in [(5_u64, 1), (6, 3), (7, 4)] {
+        let pool = mc_bamboo_blocks::entity::parallel::WorkerPool::new("tracking", threads)
+            .expect("起得来工作线程");
+        let (sent, desks) = mob_scene(seed, 2 * SHARED_ENTITIES, Some(pool));
+        assert!(sent > 1_000_000, "场景要真的发出同步包（共 {sent} 字节）");
+        assert_eq!(desks, if threads == 1 { 1 } else { threads * 2 });
+    }
+}
+
+/// 跑一遍随机的生物场景，开场有 `crowd` 只。返回发出的字节数和 `new` 那边分成了几段。
+///
+/// Run the random mob scene, opening with `crowd` mobs. Returns the bytes sent and how many
+/// shares the `new` side used.
+fn mob_scene(
+    seed: u64,
+    crowd: usize,
+    pool: Option<mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (usize, usize) {
     use mc_bamboo_blocks::entity::{
         Entity,
         minecart::MinecartKind,
@@ -797,132 +834,160 @@ fn mob_sync_matches_the_snapshot_reference_byte_for_byte() {
         MobType::Chicken,
     ];
     let mut sent = 0usize;
-    for seed in [3_u64, 11, 2024] {
-        let mut rng = Rng(seed);
-        let mut pair = Pair::new(
-            8,
-            &[
-                (1, 0.0, 0.0, 8),
-                (2, 6.0, 3.0, 8),
-                (3, -5.0, 9.0, 4),
-                (4, 30.0, -20.0, 8),
-                (5, 120.0, 0.0, 8),
-            ],
-        );
-        pair.settle_chunks();
-        let mut live: Vec<i32> = Vec::new();
-        for tick in 0..60 {
-            for _ in 0..rng.below(3) {
-                let x = f64::from((rng.below(60) as i32) - 30) + 0.5;
-                let z = f64::from((rng.below(60) as i32) - 30) + 0.5;
-                let position = Vec3::new(x, -60.0, z);
-                let entity = if rng.below(6) == 0 {
-                    Entity::minecart(MinecartKind::Rideable, position)
-                } else {
-                    Entity::by_mob_type(KINDS[rng.below(4) as usize], position)
-                };
-                live.push(pair.spawn_entity(entity));
+    let mut rng = Rng(seed);
+    let mut pair = Pair::new(
+        8,
+        &[
+            (1, 0.0, 0.0, 8),
+            (2, 6.0, 3.0, 8),
+            (3, -5.0, 9.0, 4),
+            (4, 30.0, -20.0, 8),
+            (5, 120.0, 0.0, 8),
+        ],
+    );
+    pair.pool = pool;
+    pair.settle_chunks();
+    let mut live: Vec<i32> = Vec::new();
+    for index in 0..crowd {
+        let x = f64::from((rng.below(60) as i32) - 30) + 0.5;
+        let z = f64::from((rng.below(60) as i32) - 30) + 0.5;
+        let kind = KINDS[rng.below(4) as usize];
+        live.push(pair.spawn_entity(Entity::by_mob_type(kind, Vec3::new(x, -60.0, z))));
+        if index == 400 {
+            let at = mc_bamboo_core::BlockPos::new(x as i32, -60, z as i32);
+            let mut frame = Entity::item_frame(at, mc_bamboo_core::Direction::South, false);
+            if let mc_bamboo_blocks::entity::EntityKind::ItemFrame(frame) = &mut frame.kind {
+                frame.item = crate::map::make_filled_map(0);
             }
-            for _ in 0..(live.len() / 2) {
-                let uid = live[rng.below(live.len() as u64) as usize];
-                let roll = rng.below(9);
-                let step = (rng.below(200) as f64 - 100.0) / 64.0;
-                let other = live[rng.below(live.len() as u64) as usize];
-                pair.edit(uid, |entity| match roll {
-                    0 => {
-                        entity.position.x += step;
-                        entity.position.z -= step / 2.0;
-                        entity.delta = Vec3::new(step / 10.0, 0.0, -step / 20.0);
-                    }
-                    1 => {
-                        entity.y_rot += (step * 30.0) as f32;
-                        entity.on_ground = !entity.on_ground;
-                    }
-                    2 => {
-                        entity.with_mob(|_, mob| {
-                            mob.health = (mob.health - 1.0).max(1.0);
-                            mob.y_head_rot += (step * 15.0) as f32;
-                            mob.x_rot = (step * 5.0) as f32;
-                        });
-                    }
-                    3 => {
-                        entity.with_mob(|_, mob| {
-                            mob.custom_name = match mob.custom_name {
-                                Some(_) => None,
-                                None => Some(mc_bamboo_nbt::Tag::String(format!("m{uid}"))),
-                            };
-                            mob.custom_name_visible = mob.custom_name.is_some();
-                        });
-                    }
-                    4 => {
-                        entity.with_mob(|_, mob| {
-                            for attribute in &mut mob.attributes.entries {
-                                if !mc_bamboo_data::is_client_syncable_attribute(attribute.id) {
-                                    continue;
-                                }
-                                attribute.instantiated = true;
-                                if attribute.remove_modifier("minecraft:test") {
-                                    continue;
-                                }
-                                attribute.modifiers.push(Modifier {
-                                    id: "minecraft:test".to_owned(),
-                                    amount: step,
-                                    operation: Operation::AddMultipliedTotal,
-                                    permanent: false,
-                                });
-                            }
-                            // 直接改了属性表，照生产代码的约定推进缓存代数。
-                            // The table was edited directly; advance its cache generation
-                            // as production code does.
-                            mob.attributes.touch();
-                        });
-                    }
-                    5 => {
-                        entity.with_mob(|_, mob| {
-                            if let Some(attribute) = mob.attributes.entries.first_mut() {
-                                attribute.instantiated = true;
-                                attribute.touch_sync();
-                            }
-                            mob.attributes.touch();
-                        });
-                    }
-                    6 if other != uid => {
-                        // 骑上：载具的名单和乘客的 `vehicle` 一起改（两边各改各的那一半）。
-                        // Mount: the vehicle's list and the rider's `vehicle` change together.
-                        if !entity.passengers.contains(&other) {
-                            entity.passengers.push(other);
-                        }
-                    }
-                    7 => {
-                        entity.passengers.clear();
-                        entity.vehicle = None;
-                    }
-                    _ => entity.position.y += step,
-                });
-                if roll == 6 && other != uid {
-                    pair.edit(other, |rider| rider.vehicle = Some(uid));
-                }
-            }
-            for _ in 0..rng.below(2) {
-                if !live.is_empty() {
-                    let index = rng.below(live.len() as u64) as usize;
-                    let uid = live.swap_remove(index);
-                    pair.remove(uid);
-                }
-            }
-            let id = PlayerId(1 + rng.below(5) as i32);
-            let x = f64::from((rng.below(160) as i32) - 80);
-            let z = f64::from((rng.below(160) as i32) - 80);
-            pair.move_player(id, x, z);
-            if tick % 7 == 0 {
-                pair.set_client_view(id, (2 + rng.below(7)) as i8);
-            }
-            pair.settle_chunks();
-            let (bytes, _) = pair.step();
-            sent += bytes.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+            pair.spawn_entity(frame);
         }
     }
-    assert!(sent > 10_000, "场景要真的发出同步包（共 {sent} 字节）");
+    if crowd > 0 {
+        for region in [&mut pair.old, &mut pair.new] {
+            Arc::make_mut(&mut region.global.maps).insert(
+                0,
+                crate::map::MapItemSavedData::create_fresh(
+                    0.0,
+                    0.0,
+                    0,
+                    true,
+                    false,
+                    "minecraft:overworld",
+                ),
+            );
+        }
+    }
+    for tick in 0..60 {
+        for _ in 0..rng.below(3) {
+            let x = f64::from((rng.below(60) as i32) - 30) + 0.5;
+            let z = f64::from((rng.below(60) as i32) - 30) + 0.5;
+            let position = Vec3::new(x, -60.0, z);
+            let entity = if rng.below(6) == 0 {
+                Entity::minecart(MinecartKind::Rideable, position)
+            } else {
+                Entity::by_mob_type(KINDS[rng.below(4) as usize], position)
+            };
+            live.push(pair.spawn_entity(entity));
+        }
+        for _ in 0..(live.len() / 2) {
+            let uid = live[rng.below(live.len() as u64) as usize];
+            let roll = rng.below(9);
+            let step = (rng.below(200) as f64 - 100.0) / 64.0;
+            let other = live[rng.below(live.len() as u64) as usize];
+            pair.edit(uid, |entity| match roll {
+                0 => {
+                    entity.position.x += step;
+                    entity.position.z -= step / 2.0;
+                    entity.delta = Vec3::new(step / 10.0, 0.0, -step / 20.0);
+                }
+                1 => {
+                    entity.y_rot += (step * 30.0) as f32;
+                    entity.on_ground = !entity.on_ground;
+                }
+                2 => {
+                    entity.with_mob(|_, mob| {
+                        mob.health = (mob.health - 1.0).max(1.0);
+                        mob.y_head_rot += (step * 15.0) as f32;
+                        mob.x_rot = (step * 5.0) as f32;
+                    });
+                }
+                3 => {
+                    entity.with_mob(|_, mob| {
+                        mob.custom_name = match mob.custom_name {
+                            Some(_) => None,
+                            None => Some(mc_bamboo_nbt::Tag::String(format!("m{uid}"))),
+                        };
+                        mob.custom_name_visible = mob.custom_name.is_some();
+                    });
+                }
+                4 => {
+                    entity.with_mob(|_, mob| {
+                        for attribute in &mut mob.attributes.entries {
+                            if !mc_bamboo_data::is_client_syncable_attribute(attribute.id) {
+                                continue;
+                            }
+                            attribute.instantiated = true;
+                            if attribute.remove_modifier("minecraft:test") {
+                                continue;
+                            }
+                            attribute.modifiers.push(Modifier {
+                                id: "minecraft:test".to_owned(),
+                                amount: step,
+                                operation: Operation::AddMultipliedTotal,
+                                permanent: false,
+                            });
+                        }
+                        // 直接改了属性表，照生产代码的约定推进缓存代数。
+                        // The table was edited directly; advance its cache generation
+                        // as production code does.
+                        mob.attributes.touch();
+                    });
+                }
+                5 => {
+                    entity.with_mob(|_, mob| {
+                        if let Some(attribute) = mob.attributes.entries.first_mut() {
+                            attribute.instantiated = true;
+                            attribute.touch_sync();
+                        }
+                        mob.attributes.touch();
+                    });
+                }
+                6 if other != uid => {
+                    // 骑上：载具的名单和乘客的 `vehicle` 一起改（两边各改各的那一半）。
+                    // Mount: the vehicle's list and the rider's `vehicle` change together.
+                    if !entity.passengers.contains(&other) {
+                        entity.passengers.push(other);
+                    }
+                }
+                7 => {
+                    entity.passengers.clear();
+                    entity.vehicle = None;
+                }
+                _ => entity.position.y += step,
+            });
+            if roll == 6 && other != uid {
+                pair.edit(other, |rider| rider.vehicle = Some(uid));
+            }
+        }
+        for _ in 0..rng.below(2) {
+            if !live.is_empty() {
+                let index = rng.below(live.len() as u64) as usize;
+                let uid = live.swap_remove(index);
+                pair.remove(uid);
+            }
+        }
+        let id = PlayerId(1 + rng.below(5) as i32);
+        let x = f64::from((rng.below(160) as i32) - 80);
+        let z = f64::from((rng.below(160) as i32) - 80);
+        pair.move_player(id, x, z);
+        if tick % 7 == 0 {
+            pair.set_client_view(id, (2 + rng.below(7)) as i8);
+        }
+        pair.settle_chunks();
+        let (bytes, _) = pair.step();
+        sent += bytes.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+    }
+    (sent, pair.new.entity_tracking.desks.len())
 }
 
 /// 配对只对「动过的实体」和「变了的玩家」重判。这里每一刻只改玩家一侧的一个输入，实体

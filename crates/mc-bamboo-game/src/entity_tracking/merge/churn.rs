@@ -163,7 +163,7 @@ fn transfer(source: &mut Region, end: &mut Region, uid: i32) {
 }
 
 fn flush(region: &mut Region, capture: &Capture, global: &mut Global) -> usize {
-    sync_with_port(&mut GlobalPort::Direct(global), region);
+    sync_with_port(&mut GlobalPort::Direct(global), region, Workers::NONE);
     capture
         .take(region)
         .iter()
