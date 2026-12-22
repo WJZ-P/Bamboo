@@ -194,9 +194,11 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, [halt]);
 
   const restart = useCallback(async () => {
+    // 没读到设置就开不回来，别先把它停了。
+    if (!settings) return;
     if (await halt()) await launch();
     else setPending(null);
-  }, [halt, launch]);
+  }, [settings, halt, launch]);
 
   const forceStop = useCallback(async () => {
     try {

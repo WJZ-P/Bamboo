@@ -105,7 +105,7 @@ export function PowerControls() {
         </ActionLabel>
       </PowerButton>
       {phase === "running" && (
-        <RestartButton type="button" $size="large" title="停服存盘，再用已保存的设置开服" onClick={restart.request}>
+        <RestartButton type="button" $size="large" disabled={!settings} title="停服存盘，再用已保存的设置开服" onClick={restart.request}>
           <Glyph name="restart" />
           重启
         </RestartButton>
