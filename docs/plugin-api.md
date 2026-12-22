@@ -19,6 +19,13 @@
 
 当前开发版 ABI 为 1.3。清单填 `abi = 1`，描述符声明插件需要的最低小版本。主版本相同且宿主小版本足够时可以装载，旧插件可直接用在更新的 1.x 宿主。1.x 保留已有字段的名称、类型、偏移、语义，保留事件编号、枚举值和回调签名。带尺寸的表与事件只在尾部追加，内嵌或按值传递的类型保持大小和对齐。新增能力可通过新编号、记录或表尾入口提供。每个发布过的小版本都冻结一份快照：[1.0](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_0.h)、[1.1](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_1.h)、[1.2](../crates/mc-bamboo-plugin-abi/tests/snapshots/bamboo_plugin_1_2.h)。更新头文件时逐份核对快照前缀。1.3 从 1.2 的 `set_event_items` 之后追加 24 个入口，以 `raycast_entity` 结尾。扩展记录的首个新增字段偏移不得小于原记录的完整大小。插件导出 `bamboo_plugin_v1`，返回含尺寸和版本的静态 `PluginDescriptor`。C 声明见 [bamboo_plugin.h](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)。函数表在尾部扩展。文本视图是指针和 UTF-8 字节数，只在调用期间借用。输出字符串写入调用方的 `TextBuffer`，容量不足时返回 `TOO_OLD` 并写回所需字节数。玩家、维度和方块状态句柄只在当前服务器实例有效，方块建议以注册名保存。
 
+改了 ABI 声明后，用仓库测试重新生成 C 头文件，再不带环境变量跑一遍独立校验：
+
+```sh
+BAMBOO_GENERATE_PLUGIN_HEADER=1 cargo test --locked -p mc-bamboo-plugin-abi --test header generated_header_matches_contract
+cargo test --locked -p mc-bamboo-plugin-abi --test header
+```
+
 | 回调 | 可用操作 |
 | --- | --- |
 | `on_load(host, info)` | 读取配置和登记事件、命令。第二个参数 `LoadInfo` 携带插件根目录的绝对 UTF-8 路径。SDK 的 `Registrar::plugin_dir()` 持有其副本。 |
@@ -823,6 +830,8 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 玩家记录带 `player`，生物记录带 `subject`。`previous` 和 `current` 表示上次与本次采样，布尔字段用 0 或 1。物品事件按变化的 `slot` 各发一条，只比较种类和数量，单独改变耐久、附魔或名称不会触发。属性事件按变化的 `attribute` 各发一条，额外提供 `old_base` 和 `base`。只改变修饰符列表且基础值、生效值均不变时不会触发。
 
 这些回调只借用主体视图，不能取消。需要改动时通过 `run_on_player` 或 `run_on_entity` 调度并重新确认状态。未订阅生物变化时不会为这些通知额外遍历生物。仅订阅玩家变化无需采集生物信息。字段类型和监听代码见[事件速查](https://wjz-p.github.io/Bamboo/plugins.html)。
+
+采样开销用 `cargo test --locked --release -p mc-bamboo-game --lib measure_state_notifications -- --ignored --nocapture` 量。一个岛上 5,000 只状态不变的牛，只计采样，不含生成、AI、物理和回调本身。7 轮里各轮 p50 的中位数：只订阅生命变化 0.101 ms，订阅全部 13 种生物变化 0.623 ms；p95 的中位数分别是 0.109 ms 和 0.995 ms。这组数不能用来推算整服 TPS 或大量回调的耗时。
 
 ### 玩家状态事件
 

@@ -335,7 +335,7 @@ vs 游戏 LIGHT」的整块 oracle，重跑 `gen-light` 和 `structure-e2e`。
   `SpawnPlacements` / `finalizeSpawn` 的取数、`addFreshEntityWithPassengers` 落进实体表与存档、
   JVM oracle（含 `isUpgrading` 分支）→ **5–10 人日**，依赖实体存档和 `docs/mob-entity-design.md`；
 - 20 种实体全做（含各自的 `SpawnPlacements` / `finalizeSpawn` 变体、AI、同步包）→ **30–60 人日**，
-  和 `docs/zombie-skeleton-plan.md` 的生物系统是一整个项目。
+  和 `docs/mob-entity-design.md` 的生物系统是一整个项目。
 
 **建议**：此项需要用户拍板实体范围，不属于「马上能收尾」的小项。
 
@@ -576,7 +576,7 @@ target/release/mc-bamboo-vanilla wg-perf --seeds 3 --chunks 8 --repeat 3 --skip-
 | 出生点改用 `full` 地形 | 1–2 | 完工方块、§1.7 | 否 |
 | `Heightmap.update` 增量维护（纯性能） | 0–2 | 无 | 否 |
 | 生成期刷怪（最小：只放牛） | 5–10 | 环境属性导出、实体表 / 存档、新 oracle | **是（实体范围）** |
-| 生物系统 + 20 种生成期实体全量 | 30–60 | `docs/mob-entity-design.md`、`zombie-skeleton-plan.md` | **是** |
+| 生物系统 + 20 种生成期实体全量 | 30–60 | `docs/mob-entity-design.md` | **是** |
 | 下界 / 末地真地形 + 专属地物 + 四类结构 | 20–40 | `features_per_step` 按三维度导出、真 `TheEndBiomeSource` oracle | **是（范围）** |
 | 多维度框架 + 岛 + 存档 + 协议 + 传送门 + 重生 | 40–80 | 上面生成层、岛设计、联机探针 | **是（大项目）** |
 | `BlendingData` / `BelowZeroRetrogen` | 8–15 | 老存档升级策略 | **是（要不要支持老存档）** |
@@ -610,7 +610,7 @@ target/release/mc-bamboo-vanilla wg-perf --seeds 3 --chunks 8 --repeat 3 --skip-
 - **A. 超平坦完整生成**（3–6 人日）：是否要把 flat 也接进 `Staged` 流水线。
 - **B. 老存档升级**（8–15 人日）：是否承诺兼容 26.3 之前存档；若否，只写文档。
 - **C. 生成期刷怪**（5–10 / 30–60 人日）：先定实体范围（只放牛 vs 20 种全量）。
-  C 依赖生物系统，建议和 `zombie-skeleton-plan.md` 合并排期，不要塞进「主世界收尾」。
+  C 依赖生物系统，建议和 `docs/mob-entity-design.md` 合并排期，不要塞进「主世界收尾」。
 
 ### 第 2 期：大项目，必须用户先定范围（数月）
 

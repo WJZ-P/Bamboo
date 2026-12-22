@@ -931,7 +931,7 @@ sand/clay/gravel 差异；改回后全部 0 不一致。Java 输出里的 palett
 以及跨全部 11 步的 `--types` 白名单下都逐方块 0 不一致。
 
 **以下「还没做」是当时的历史记录，现已被后轮补完**（见
-`docs/worldgen-feat-c-notes.md` 的实测）：`fossil` / `overlay`（desert_well）的 Rust
+下文「当前状态」一节）：`fossil` / `overlay`（desert_well）的 Rust
 实现、邻居快照与 Director 接入、方块实体之外的所有类型都已落地，
 `features_per_step` 171 个条目在真实区块上不再报 `unsupported`。
 `fossil` / `desert_well` 的 JVM 侧 `ClassCastException` 属结构线，不在本轮范围。
@@ -1043,7 +1043,7 @@ step 6 的修饰器 `surface_relative_threshold_filter`（3 处）、`block_pred
 `chorus_plant`、`huge_fungus`、`delta_feature`、`netherrack_replace_blobs`、`void_start_platform`
 等），它们**不在**主世界 `features_per_step` 里，本轮不做。
 ### 植被地物进度（分支 `cb-wg-feat-b`）
-按 `features_per_step` 分类见 `docs/worldgen-vegetal-features.md`：step 9 共 109 项。
+`features_per_step` 里 step 9 共 109 项。
 **范围调整（2026-11-14）**：树（`tree` 全部变种、`fallen_tree`、巨型蘑菇）移交
 `cb-wg-trees`，水下植被与其余植被移交 `cb-wg-aquatic`；本分支只做组合类、
 `simple_block` 剩余种类和谓词。逐项提交：
@@ -1552,8 +1552,7 @@ minecraft:red_mushroom_taiga,minecraft:brown_mushroom_normal,minecraft:red_mushr
 
 #### 当前状态（`cb-wg-feat-c` 收尾）
 
-`features_per_step` 171 个条目在真实区块上不再报 `unsupported`，实测见
-`docs/worldgen-feat-c-notes.md`。此前各节写「还没做 / 标 unsupported」的内容都已落地：
+`features_per_step` 171 个条目在真实区块上不再报 `unsupported`。此前各节写「还没做 / 标 unsupported」的内容都已落地：
 
 * 睡莲 / 孢子花 / 苔藓地毯（`MossyCarpetBlock.placeAt`，含侧面 `nextBoolean`）/
   海泡菜（碰撞形状面）/ 海草 / 蘑菇的 `canSurvive` 全在 `survival.rs`；

@@ -387,6 +387,7 @@
   木按钮被插在里面的箭按下（`ButtonBlock.entityInside` / `checkPressed`），箭还在就一直按着，弹起时发 `BLOCK_DEACTIVATE`。
   命中之后照 `Projectile.onHit` 发 `PROJECTILE_LAND`：方块分支在命中格中心、带那一格的状态，实体分支在接触点；两边的源都是弹射物、带主人。
   对拍：`mob-oracle --only thrown_snowball_target`（雪球打标靶出 15 级信号、8 刻后复位）、`--only thrown_arrow_button`（箭插墙按下木按钮）。
+- **效果遍历顺序**：官方 `LivingEntity.activeEffects` 的键按对象身份哈希排，每次启动都可能不同；Bamboo 固定按效果 ID 升序结算、存档和发包，对拍两侧排序后比全部字段。
 - **投掷药水、附魔之瓶和区域效果云**：玩家右键扔喷溅药水、滞留药水和附魔之瓶（`SplashPotionItem.use` / `LingeringPotionItem.use` /
   `ExperienceBottleItem.use`）：先用世界随机源取投掷声的音高（喷溅是 PLAYERS 音源，滞留和附魔之瓶是 NEUTRAL），在眼睛下方 0.1 处生成，
   俯仰角加 -20 度，药水力度 0.5、附魔之瓶 0.7、散布 1，叠加玩家已知位移；记 `ITEM_USED`，非创造模式扣一个，物品带 `use_cooldown` 时照样挂冷却。
@@ -975,7 +976,7 @@
   （3538944 方块）、`chunkgen`、`structures`、`structure-rings`、`jigsaw templates` 全 0 不一致。
   同口径重测该归属 25.14 → 0 MB、共享 `Worldgen` 22.02 → 24.93 MB（吸收唯一一份），净常驻约
   −22 MB；不带分析器的 release 服务端玩家离开后工作集 181 → 157 MB，见
-  `W:/data/bamboo-agents/reports/op-memprof.md` 与 `docs/profiling.md` §20.1。
+  `docs/research/memory-profile-op-memprof.md` 与 `docs/profiling.md` §20.1。
 - **结构状态与群系表全进程共享**（`op-memprof` 续，2026-11-22）：每条计算线程原先各自解析
   一份 `WorldStructureState`（结构集、结构 / jigsaw 注册表、模板池、要塞环位置）和一份群系
   `ParameterList`。两者构造后只读，现按 `(seed, settings, flat)` 全进程缓存一份 `Arc`，R 树

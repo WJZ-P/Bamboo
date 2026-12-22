@@ -2440,7 +2440,7 @@ release 构建，机器负载 89–185（另有子代理在编译），绝对值
 `compact` 对每个堆调 `HeapCompact` 后工作集几乎不变（空闲块 182 MB 仍是已提交私有内存），
 说明分配器不把空闲块退还给系统，故没有换分配器。两项原型（模板只留外形 + 有界缓存、压缩
 区块帧 `shrink_to_fit`）后，不带分析器的 release 服务端在线工作集 588 → 260 MB、离开后
-505 → 201 MB。明细表与排序推荐见 `W:/data/bamboo-agents/reports/op-memprof.md`。
+505 → 201 MB。明细表与排序推荐见 `docs/research/memory-profile-op-memprof.md`。
 
 **口径限制**：归属是按函数名匹配的启发式，改函数命名或编译内联会把分配串到别的类；站点表
 满到 3/4 后新调用栈都记进 0 号「溢出」分配点；递归解析只保留最里 10 层和最外 22 层；
@@ -2461,7 +2461,7 @@ tracked live 103.4 → 76.7 MB、`plain` 离开后工作集 181.0 → 157.3 MB�
 `structures`、`structure-rings`、`jigsaw templates` 全 0 不一致，`gen-world --through features
 --break-self-test` 报 4 处证明比较器有效。产物在
 `W:/data/bamboo-agents/reports/op-memprof-data/s6-profile/` 与 `s6-plain/`，明细表与推荐见
-`W:/data/bamboo-agents/reports/op-memprof.md`。
+`docs/research/memory-profile-op-memprof.md`。
 
 ### 20.2 续：结构状态与群系表全进程共享（2026-11-22）
 
