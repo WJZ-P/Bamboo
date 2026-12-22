@@ -168,7 +168,7 @@ Apple M4 Pro，14 核，48 GB 内存。三家依次运行，每组取 3 轮中�
 
 标题栏可切换深浅配色。[查看浅色模式](assets/readme/app-light.webp) · [Linux 无桌面服务器的 Web 面板](docs/running.md#web-panel)
 
-[下载 Windows x64 便携版](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.1/bamboo-windows-x86_64.zip) · [开服和旧存档迁移](tools/windows/README.md)。完整解压后双击根目录的 `Bamboo.exe`。世界、设置、插件、日志和备份默认随包保存，停服退出后复制整个文件夹即可换盘或换电脑。
+[下载 Windows x64 便携版](https://github.com/WJZ-P/Bamboo/releases/download/v0.1.0-beta.2/bamboo-windows-x86_64.zip) · [开服和旧存档迁移](tools/windows/README.md)。完整解压后双击根目录的 `Bamboo.exe`。世界、设置、插件、日志和备份默认随包保存，停服退出后复制整个文件夹即可换盘或换电脑。
 
 用 `bamboo-panel` 启动服务端后，可以通过 SSH 隧道在浏览器管理启停、日志、玩家、插件和配置。[Linux x86_64 安装与打包](tools/linux/README.md) · [Linux 构建](https://github.com/WJZ-P/Bamboo/actions/workflows/linux.yml)
 
