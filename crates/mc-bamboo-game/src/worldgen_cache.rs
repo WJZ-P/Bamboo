@@ -6,6 +6,7 @@
 //!
 //! * **字节上限**：`bamboo.toml` 的 `worldgen_terrain_cache_mb` /
 //!   `worldgen_feature_cache_mb`，超了按插入顺序淘汰（各缓存自己做）。
+//!   在线玩家多时按人数放大，见 [`set_memory`]。
 //! * **按依赖释放**：一条缓存只被它周围几个区块的 `features` / `light` 阶段用到。
 //!   世界线程在区块完工组装时调 [`chunk_finished`]，地物缓存在算完一个中心时调
 //!   [`feature_run_computed`]；每条缓存记一张「哪些使用者已经用完」的位图，位图
@@ -23,6 +24,7 @@
 //!
 //! * **Byte limits**: `worldgen_terrain_cache_mb` / `worldgen_feature_cache_mb`
 //!   in `bamboo.toml`; each cache evicts in insertion order past its limit.
+//!   They grow with the number of online players, see [`set_memory`].
 //! * **Dependency release**: an entry is only read by the `features` / `light`
 //!   stages of a few surrounding chunks. The world thread calls
 //!   [`chunk_finished`] when a chunk is assembled and the feature cache calls
@@ -103,6 +105,23 @@ impl Default for WorldgenCacheSettings {
 
 static TERRAIN_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_TERRAIN_CACHE_MB * MIB);
 static FEATURE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_FEATURE_CACHE_MB * MIB);
+/// 配置的上限够这么多名分头跑图的玩家用；再多就按人数放大。20 人各飞一个方向时，
+/// 不放大会把同一批地形和地物反复重算，送达速度只有放大后的一半多。
+///
+/// The configured limits suit this many players exploring apart; more scale them
+/// up. With 20 players flying apart, fixed limits recompute the same terrain and
+/// features over and over and deliver little more than half as many chunks.
+const PLAYERS_PER_BUDGET: usize = 5;
+/// 最多放大几倍。 / Largest scale-up.
+const MAX_SCALE: usize = 8;
+/// 放大后两份缓存合计最多用机器内存的几分之一。
+/// Scaled up, both caches together use at most this fraction of the machine's memory.
+const MEMORY_SHARE: u64 = 8;
+/// 机器内存（字节）；0 = 不知道，不放大（测试和嵌入用法）。
+/// Machine memory in bytes; 0 = unknown, no scaling (tests and embedders).
+static MEMORY: AtomicU64 = AtomicU64::new(0);
+/// 在线玩家数。 / Online players.
+static PLAYERS: AtomicUsize = AtomicUsize::new(0);
 static IDLE_SECONDS: AtomicU64 = AtomicU64::new(DEFAULT_IDLE_SECONDS);
 /// 按依赖释放的总开关：只给压测对比用，正式配置没有这个键。
 /// Dependency-release switch: for benchmark comparisons only, not a config key.
@@ -159,12 +178,50 @@ pub fn idle_releases() -> u64 {
     IDLE_RELEASES.load(Ordering::Relaxed)
 }
 
+/// 告诉缓存这台机器有多少内存，从此上限随在线玩家数放大。服务端启动时调一次。
+///
+/// Tell the caches how much memory the machine has; from then on the limits grow
+/// with the number of online players. The server calls this once at start-up.
+pub fn set_memory(bytes: u64) {
+    MEMORY.store(bytes, Ordering::Relaxed);
+}
+
+/// 世界线程在玩家进出或跨区块时调。
+/// The world thread calls this when players join, leave or cross chunks.
+pub(crate) fn set_players(players: usize) {
+    PLAYERS.store(players, Ordering::Relaxed);
+}
+
+/// `value` 按玩家数和机器内存放大。
+/// `value` scaled by the player count and the machine's memory.
+pub(crate) fn scaled(value: usize) -> usize {
+    let configured =
+        TERRAIN_BYTES.load(Ordering::Relaxed) as u64 + FEATURE_BYTES.load(Ordering::Relaxed) as u64;
+    scale(
+        value,
+        PLAYERS.load(Ordering::Relaxed),
+        configured,
+        MEMORY.load(Ordering::Relaxed),
+    )
+}
+
+fn scale(value: usize, players: usize, configured: u64, memory: u64) -> usize {
+    let wanted = players.min(PLAYERS_PER_BUDGET * MAX_SCALE);
+    if memory == 0 || wanted <= PLAYERS_PER_BUDGET {
+        return value;
+    }
+    let by_players = value as u128 * wanted as u128 / PLAYERS_PER_BUDGET as u128;
+    let by_memory =
+        value as u128 * u128::from(memory / MEMORY_SHARE) / u128::from(configured.max(1));
+    by_players.min(by_memory).max(value as u128) as usize
+}
+
 pub(crate) fn terrain_byte_limit() -> usize {
-    TERRAIN_BYTES.load(Ordering::Relaxed)
+    scaled(TERRAIN_BYTES.load(Ordering::Relaxed))
 }
 
 pub(crate) fn feature_byte_limit() -> usize {
-    FEATURE_BYTES.load(Ordering::Relaxed)
+    scaled(FEATURE_BYTES.load(Ordering::Relaxed))
 }
 
 /// 每次缓存查询都调：记下「刚刚还有生成在用缓存」。
@@ -288,6 +345,20 @@ mod tests {
             }
         }
         assert_eq!(mask, ALL_3X3);
+    }
+
+    #[test]
+    fn limits_grow_with_players_and_stop_at_the_memory_share() {
+        const GIB: u64 = 1 << 30;
+        let both = (192 * MIB) as u64;
+        let terrain = |players, memory| scale(128 * MIB, players, both, memory) / MIB;
+        assert_eq!(terrain(20, 0), 128, "unknown memory never scales");
+        assert_eq!(terrain(5, 48 * GIB), 128);
+        assert_eq!(terrain(20, 48 * GIB), 512);
+        assert_eq!(terrain(500, 48 * GIB), 1024);
+        assert_eq!(terrain(500, 3 * GIB), 256, "both caches stay within 1/8");
+        assert_eq!(terrain(500, GIB), 128, "never below the configured limit");
+        assert_eq!(scale(0, 500, both, 48 * GIB), 0);
     }
 
     #[test]

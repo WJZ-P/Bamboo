@@ -957,6 +957,7 @@ impl Server {
         // The advancement tree is prepared alongside the world thread so the
         // first player to join does not wait for it to parse on the world thread.
         mc_bamboo_game::advancements::warm_up_in_background();
+        mc_bamboo_game::worldgen_cache::set_memory(usable_memory());
         let mut config = world_config(&self.shared.config, self.shared.server_icon.clone());
         // 只有装上了插件才接开发重启；没装插件时这里什么都不建。
         // Only loaded plugins enable the dev restart; nothing is built without them.
@@ -1410,6 +1411,20 @@ async fn refresh_profile_keys(
             return;
         }
     }
+}
+
+/// 服务端能用的内存：机器内存，容器里再按 cgroup 限制收紧；查不到是 0。
+///
+/// Memory available to the server: the machine's, tightened by a cgroup limit; 0 if unknown.
+fn usable_memory() -> u64 {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return 0;
+    };
+    system.refresh_memory();
+    let total = system.total_memory();
+    system
+        .cgroup_limits()
+        .map_or(total, |limits| limits.total_memory.min(total))
 }
 
 fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldConfig {

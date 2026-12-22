@@ -236,7 +236,10 @@ impl<T> TerrainSideCache<T> {
             (slot, inner.mark_viewed(&key, viewed))
         } else {
             let slot: Slot<T> = Arc::new(OnceLock::new());
-            let dropped = if inner.entries.len() >= self.capacity {
+            // 条数上限和地形缓存一起随玩家数放大。
+            // The entry limit grows with the player count, like the terrain cache.
+            let capacity = crate::worldgen_cache::scaled(self.capacity);
+            let dropped = if inner.entries.len() >= capacity {
                 inner.evict_oldest()
             } else {
                 None

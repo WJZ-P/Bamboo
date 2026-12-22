@@ -1636,6 +1636,7 @@ impl World {
     /// dimension's Director and host (only that dimension's players). Called
     /// on crossings and joins / leaves only; nothing is re-sorted otherwise.
     pub(crate) fn publish_player_demand(&mut self) {
+        crate::worldgen_cache::set_players(self.master.ticket_centers.len());
         for dim in self.master.host.dims().collect::<Vec<_>>() {
             let players: Vec<PlayerDemand> = self
                 .master
