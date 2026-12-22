@@ -369,7 +369,7 @@ impl PlayerAdvancements {
     ///
     /// Rebuild the listeners from this tree and the current progress, for tests that change
     /// progress directly or skip the join.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) fn rebuild_listeners(&mut self, tree: &AdvancementTree) {
         self.listeners = Listeners::of(tree).without_done(tree, &self.progress);
     }
