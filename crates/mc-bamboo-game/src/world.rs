@@ -6985,10 +6985,10 @@ mod light_backlog_bench;
 #[cfg(test)]
 mod machine_bench;
 #[cfg(test)]
-mod other_version_tests;
-#[cfg(test)]
 #[path = "world/map_wall_bench.rs"]
 mod map_wall_bench;
+#[cfg(test)]
+mod other_version_tests;
 #[path = "world/plugin.rs"]
 mod plugin;
 #[cfg(test)]
