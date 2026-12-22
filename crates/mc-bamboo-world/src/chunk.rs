@@ -911,6 +911,20 @@ impl Chunk {
             .map(|(&(y, z, x), &kind)| BlockEntity { x, y, z, kind })
     }
 
+    /// 高度在 `min_y..=max_y` 里的方块实体，顺序同 [`block_entities`](Self::block_entities)。
+    ///
+    /// The block entities at heights `min_y..=max_y`, ordered like
+    /// [`block_entities`](Self::block_entities).
+    pub fn block_entities_between(
+        &self,
+        min_y: i32,
+        max_y: i32,
+    ) -> impl Iterator<Item = BlockEntity> + '_ {
+        self.block_entities
+            .range((min_y, 0, 0)..=(max_y, usize::MAX, usize::MAX))
+            .map(|(&(y, z, x), &kind)| BlockEntity { x, y, z, kind })
+    }
+
     /// 这一格的告示牌内容。没写过时返回 `None`。
     pub fn sign(&self, x: usize, y: i32, z: usize) -> Option<&SignContent> {
         self.signs.get(&(y, z, x))

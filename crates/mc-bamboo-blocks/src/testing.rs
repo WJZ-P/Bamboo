@@ -713,21 +713,22 @@ impl Level for TestLevel {
         *self.open_counts.entry(pos).or_insert(0) += delta;
     }
 
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
         let mut out: Vec<_> = self
-            .containers
-            .keys()
-            .copied()
-            .filter(|pos| {
-                (pos.x - center.x).abs() <= horizontal
+            .blocks
+            .iter()
+            .filter(|(pos, state)| {
+                state.is_a(BlockAncestor::ChestBlock)
+                    && (pos.x - center.x).abs() <= horizontal
                     && (pos.y - center.y).abs() <= vertical
                     && (pos.z - center.z).abs() <= horizontal
             })
+            .map(|(pos, _)| *pos)
             .collect();
         out.sort_unstable();
         out

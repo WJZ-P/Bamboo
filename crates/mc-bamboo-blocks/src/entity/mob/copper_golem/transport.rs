@@ -35,6 +35,9 @@ use crate::{
     state::{CHEST_TYPE, ChestType},
 };
 
+/// 一格箱子的槽位数。 / Slots in one chest block.
+const SLOTS_PER_CHEST: usize = 27;
+
 /// `TransportItemsBetweenContainers.TransportItemState`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransportState {
@@ -82,11 +85,10 @@ impl Interaction {
     }
 }
 
-/// `TransportItemTarget`：只存方块位置；内容和方块实体在每次查询时从只读视图现读，
-/// 与「精确读当前状态、并行读本刻快照」的容器查询一致。
+/// `TransportItemTarget`：只存方块位置，内容在每次查询时从只读视图现读。
 ///
-/// Only the block position is stored; the contents and block entity are read afresh
-/// from the read-only view at each query, matching the live / snapshot container views.
+/// Only the block position is stored; the contents are read afresh from the read-only view at
+/// each query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub pos: BlockPos,
@@ -277,7 +279,8 @@ impl Transport {
 
     /// `startOnReachedTargetInteraction`：按箱子内容敲定四种交互分支之一。
     fn start_on_reached_target_interaction(&mut self, cx: &mut Cx, pos: BlockPos) {
-        self.interaction = Some(reached_interaction(cx, pos));
+        let slots = chest_slots(cx.ctx.blocks(), pos);
+        self.interaction = Some(reached_interaction(cx, &slots));
         self.transport_state = TransportState::Interacting;
     }
 
@@ -333,9 +336,8 @@ impl Transport {
             }
         }
         if self.interaction_tick >= TARGET_INTERACTION_TIME {
-            let action = reached_interaction(cx, target.pos);
-            let slots = cx.ctx.blocks().container_slots(target.pos);
-            match action {
+            let slots = chest_slots(cx.ctx.blocks(), target.pos);
+            match reached_interaction(cx, &slots) {
                 Interaction::PickupItem => {
                     // 官方 `pickUpItems` 在行为里直接 setItemSlot；这里改的是
                     // `Cx.mob`（`me.kind` 此刻被借走），箱子内容由命令串行落地。
@@ -552,20 +554,17 @@ fn walk_towards_target(cx: &mut Cx, pos: BlockPos) {
 }
 
 /// `doReachedTargetInteraction`：按主手和箱子内容敲定四种交互分支。
-fn reached_interaction(cx: &Cx, pos: BlockPos) -> Interaction {
+fn reached_interaction(cx: &Cx, slots: &[ItemStack]) -> Interaction {
     let held = cx.mob.equipment.get(EquipmentSlot::MainHand);
-    let slots = cx.ctx.blocks().container_slots(pos);
+    let mut stacks = slots.iter().filter(|stack| !stack.is_empty()).peekable();
+    let empty = stacks.peek().is_none();
     if held.is_empty() {
-        if slots.iter().any(|stack| !stack.is_empty()) {
-            Interaction::PickupItem
-        } else {
+        if empty {
             Interaction::PickupNoItem
+        } else {
+            Interaction::PickupItem
         }
-    } else if slots.is_empty()
-        || slots
-            .iter()
-            .any(|stack| !stack.is_empty() && stack.item == held.item)
-    {
+    } else if empty || stacks.any(|stack| stack.item == held.item) {
         Interaction::PlaceItem
     } else {
         Interaction::PlaceNoItem
@@ -636,12 +635,13 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
     };
     let vertical = if passenger { 1 } else { VERTICAL_SEARCH_RADIUS };
     let origin = cx.me.block_position();
-    let candidates = blocks.container_positions_in(origin, horizontal, vertical);
     let visited = visited_positions(cx);
     let unreachable = unreachable_positions(cx);
     let mut best: Option<Target> = None;
     let mut best_distance = f64::MAX;
-    for pos in candidates {
+    // 范围就是 `AABB(blockPosition).inflate(horizontal, vertical, horizontal)` 里的格子。
+    // The box is exactly the cells in `AABB(blockPosition).inflate(horizontal, vertical, horizontal)`.
+    for pos in blocks.chest_positions_in(origin, horizontal, vertical) {
         let center = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -649,17 +649,6 @@ fn find_transport_target(cx: &Cx) -> Option<Target> {
         );
         let distance = cx.me.position.distance_to_sqr(center);
         if distance >= best_distance {
-            continue;
-        }
-        // `AABB(blockPosition).inflate(horizontal, vertical, horizontal)`：
-        // 盒子的下界是 `origin - radius`，上界是 `origin + 1 + radius`。
-        if f64::from(pos.x) < f64::from(origin.x - horizontal)
-            || f64::from(pos.x) >= f64::from(origin.x + horizontal + 1)
-            || f64::from(pos.y) < f64::from(origin.y - vertical)
-            || f64::from(pos.y) >= f64::from(origin.y + vertical + 1)
-            || f64::from(pos.z) < f64::from(origin.z - horizontal)
-            || f64::from(pos.z) >= f64::from(origin.z + horizontal + 1)
-        {
             continue;
         }
         if !is_wanted_block(blocks, cx.mob, pos) {
@@ -696,6 +685,16 @@ fn connected_chest_positions(blocks: &dyn BlockView, pos: BlockPos) -> Vec<Block
     } else {
         vec![pos]
     }
+}
+
+/// 这一格箱子的 27 格。没放过东西的箱子读到的是空表，按空格子补齐。
+///
+/// The 27 slots of this chest block. One that never held anything reads as an empty list and is
+/// filled up with empty slots.
+fn chest_slots(blocks: &dyn BlockView, pos: BlockPos) -> Vec<ItemStack> {
+    let mut slots = blocks.container_slots(pos);
+    slots.resize(SLOTS_PER_CHEST, ItemStack::empty());
+    slots
 }
 
 /// `addItemsToContainer` 对一份只读槽位快照的推演，用来在行为里同步主手剩余量；

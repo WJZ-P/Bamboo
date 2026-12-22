@@ -400,21 +400,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
             .unwrap_or_default()
     }
 
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
-        self.containers
-            .keys()
-            .copied()
-            .filter(|pos| {
-                (pos.x - center.x).abs() <= horizontal
-                    && (pos.y - center.y).abs() <= vertical
-                    && (pos.z - center.z).abs() <= horizontal
-            })
-            .collect()
+        crate::container::chest_positions_in(self.chunks, center, horizontal, vertical)
     }
 
     /// 这片格子里有没有漏斗。和精确模式一致地按方块表逐格判定：算阶段里方块不变，

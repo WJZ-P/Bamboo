@@ -2468,22 +2468,13 @@ impl Level for RegionLevel<'_> {
         }
     }
 
-    /// 精确驱动读当前容器表；按方块位置升序（PosMap 遍历序）返回盒内位置。
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
-        self.containers
-            .keys()
-            .copied()
-            .filter(|pos| {
-                (pos.x - center.x).abs() <= horizontal
-                    && (pos.y - center.y).abs() <= vertical
-                    && (pos.z - center.z).abs() <= horizontal
-            })
-            .collect()
+        crate::container::chest_positions_in(&self.chunks, center, horizontal, vertical)
     }
 
     fn clear_container(&mut self, pos: BlockPos) {

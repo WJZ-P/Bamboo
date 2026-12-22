@@ -1987,13 +1987,12 @@ pub trait Level: LevelSideState + LevelEntities {
         vec![pos]
     }
 
-    /// `TransportItemsBetweenContainers.getTransportTarget` 的只读查询：以 `center`
-    /// 的方块为中心、`horizontal`/`vertical` 为半径的盒子里所有容器方块位置。
-    /// 没有容器表的世界返回空表。
+    /// `TransportItemsBetweenContainers.getTransportTarget` 的只读查询，见
+    /// [`BlockView::chest_positions_in`](crate::entity::ctx::BlockView::chest_positions_in)。
     ///
-    /// Read-only query for `getTransportTarget`: container positions inside the search
-    /// box. Worlds without a container table return an empty list.
-    fn container_positions_in(
+    /// The read-only query behind `getTransportTarget`, see
+    /// [`BlockView::chest_positions_in`](crate::entity::ctx::BlockView::chest_positions_in).
+    fn chest_positions_in(
         &self,
         _center: BlockPos,
         _horizontal: i32,

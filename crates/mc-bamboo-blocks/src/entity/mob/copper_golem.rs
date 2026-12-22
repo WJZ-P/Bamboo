@@ -587,16 +587,23 @@ fn clear_transport_memories(mob: &mut Mob) {
     }
 }
 
-/// `Container.startOpen/stopOpen` 的落地。双箱是 `CompoundContainer`，两半依次开合。
+/// `Container.startOpen/stopOpen` 的落地。双箱是 `CompoundContainer`，两半依次开合。官方走到
+/// 箱子前就读它的内容，没开过的战利品箱这时才生成东西；算阶段只能读，所以打开时在这里补上，
+/// 第 60 刻照真正的内容决定放不放。
 ///
 /// Lands `Container.startOpen/stopOpen`. A double chest is a `CompoundContainer`, which opens
-/// and closes its halves in turn.
+/// and closes its halves in turn. Vanilla reads the contents on arrival, which fills an unopened
+/// loot chest; the compute phase can only read, so opening does it here, in time for the
+/// decision at tick 60.
 pub(crate) fn apply_chest_open(
     world: &mut crate::world::World,
     me: &Entity,
     pos: BlockPos,
     open: bool,
 ) {
+    if open {
+        world.peek_container(pos, |_| ());
+    }
     for half in world.container_positions(pos) {
         chest::change_openers(world, half, me.id, open);
     }

@@ -19,10 +19,10 @@ use mc_bamboo_blocks::{
     open_lid_box, play_lid_sound, signal_open_count,
     state::{CHEST_TYPE, ChestType, FACING, OPEN},
 };
-use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Direction, Vec3};
 use mc_bamboo_data::{
     BlockAncestor,
-    registries::{entity_type, menu},
+    registries::{block_entity_type, entity_type, menu},
     sounds::{self, sound_event},
     tags::block_tags,
 };
@@ -401,6 +401,51 @@ fn neighbour_combines(chunks: &ChunkStore, pos: BlockPos, state: BlockState) -> 
     other_type != ChestType::Single
         && other_type != state.get(CHEST_TYPE)
         && other_facing == state.get(FACING)
+}
+
+/// 以 `center` 为中心、横向 `horizontal` 格、上下 `vertical` 格以内的全部箱子，顺序照
+/// `TransportItemsBetweenContainers.getTransportTarget` 逐个区块走。查的是区块自己的方块实体
+/// 表：从没放过东西的箱子没有容器条目，但方块实体在；这里也不给它们补条目。
+///
+/// Every chest within `horizontal` blocks sideways and `vertical` up or down of `center`, chunk
+/// by chunk like `TransportItemsBetweenContainers.getTransportTarget`. Read from each chunk's own
+/// block-entity list: a chest that never held anything has no container entry but is there, and
+/// gets no entry from being found.
+pub(crate) fn chest_positions_in(
+    chunks: &ChunkStore,
+    center: BlockPos,
+    horizontal: i32,
+    vertical: i32,
+) -> Vec<BlockPos> {
+    let first = center.offset(-horizontal, 0, -horizontal).chunk();
+    let last = center.offset(horizontal, 0, horizontal).chunk();
+    let mut found = Vec::new();
+    for z in first.z..=last.z {
+        for x in first.x..=last.x {
+            let at = ChunkPos::new(x, z);
+            if !chunks.is_loaded(at) {
+                continue;
+            }
+            let entities = chunks
+                .chunk(at)
+                .block_entities_between(center.y - vertical, center.y + vertical);
+            for entity in entities {
+                if !matches!(
+                    entity.kind,
+                    block_entity_type::CHEST | block_entity_type::TRAPPED_CHEST
+                ) {
+                    continue;
+                }
+                let pos =
+                    BlockPos::new(x * 16 + entity.x as i32, entity.y, z * 16 + entity.z as i32);
+                if (pos.x - center.x).abs() <= horizontal && (pos.z - center.z).abs() <= horizontal
+                {
+                    found.push(pos);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// 这一格的开盖人数。方块已经没了的条目不算。

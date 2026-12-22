@@ -285,14 +285,13 @@ pub trait BlockSource {
         Vec::new()
     }
 
-    /// `TransportItemsBetweenContainers` 的只读容器查询：本刻开始时的快照，
-    /// 见 [`super::ctx::BlockView::container_slots`]。没有容器快照的视图返回空表。
+    /// 这一格自己的容器槽位，见 [`super::ctx::BlockView::container_slots`]。
     fn container_slots(&self, _pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         Vec::new()
     }
 
-    /// 本刻开始快照里的容器位置，见 [`super::ctx::BlockView::container_positions_in`]。
-    fn container_positions_in(
+    /// 范围里的箱子，见 [`super::ctx::BlockView::chest_positions_in`]。
+    fn chest_positions_in(
         &self,
         _center: BlockPos,
         _horizontal: i32,
@@ -301,7 +300,7 @@ pub trait BlockSource {
         Vec::new()
     }
 
-    /// 本刻开始快照里的箱子开盖人数，见 [`super::ctx::BlockView::container_open_count`]。
+    /// 箱子的开盖人数，见 [`super::ctx::BlockView::container_open_count`]。
     fn container_open_count(&self, _pos: BlockPos) -> i32 {
         0
     }
@@ -935,13 +934,13 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.container_slots(pos)
     }
 
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
-        self.0.container_positions_in(center, horizontal, vertical)
+        self.0.chest_positions_in(center, horizontal, vertical)
     }
 
     fn bees_stay_in_hive(&self, _pos: BlockPos) -> bool {

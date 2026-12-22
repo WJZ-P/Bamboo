@@ -257,23 +257,25 @@ pub trait BlockView {
         Vec::new()
     }
 
-    /// `TransportItemsBetweenContainers` 的只读查询：这一格容器现在的槽位（item、count）。
-    /// 没有容器数据时返回空表。精确驱动读当前世界状态，并行驱动读本刻开始的快照，
-    /// 所以「两只铜傀儡同一刻碰同一个箱子」时两种驱动可能看到不同的内容（见 README）。
+    /// `TransportItemsBetweenContainers` 的只读查询：这一格自己的槽位，不含大箱子的另一半。
+    /// 没放过东西的容器没有条目，返回空表。精确驱动读到同一刻里别的实体刚改的内容，并行
+    /// 驱动读到这一刻开头的内容，所以「两只铜傀儡同一刻碰同一个箱子」时可能不同（见 `docs/features.md`）。
     ///
-    /// Read-only container slots for `TransportItemsBetweenContainers`. Precise reads the
-    /// live state, parallel reads a start-of-tick snapshot, so two golems opening the same
-    /// chest in one tick can diverge (see README).
+    /// The slots of this cell alone, without the other half of a double chest, for
+    /// `TransportItemsBetweenContainers`. A container that never held anything has no entry and
+    /// yields an empty list. The precise driver sees what other entities changed this tick, the
+    /// parallel one the start of the tick, so two golems opening the same chest in one tick can
+    /// diverge (see `docs/features.md`).
     fn container_slots(&self, _pos: BlockPos) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         Vec::new()
     }
 
-    /// 只读查询：以 `center` 的方块为中心、`horizontal`（x/z）与 `vertical`（y）为
-    /// 半径的盒子里所有容器方块的位置（保持遍历序）。没有容器数据时返回空表。
+    /// 以 `center` 的方块为中心、`horizontal`（x/z）与 `vertical`（y）为半径的盒子里的全部
+    /// 箱子（`ChestBlockEntity`：普通、陷阱、铜箱子），有没有放过东西都算。
     ///
-    /// Read-only query: all container positions inside the search box. Empty when the
-    /// view has no container data.
-    fn container_positions_in(
+    /// Every chest (`ChestBlockEntity`: plain, trapped and copper) in the box around `center`,
+    /// whether or not it ever held anything.
+    fn chest_positions_in(
         &self,
         _center: BlockPos,
         _horizontal: i32,
@@ -1181,14 +1183,14 @@ impl BlockView for World<'_> {
         self.slots_at(pos)
     }
 
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
         self.level()
-            .container_positions_in(center, horizontal, vertical)
+            .chest_positions_in(center, horizontal, vertical)
     }
 
     fn bees_stay_in_hive(&self, pos: BlockPos) -> bool {

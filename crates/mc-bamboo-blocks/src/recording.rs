@@ -3656,15 +3656,13 @@ impl Level for Recording<'_> {
         self.level.change_container_open_count(pos, delta);
     }
 
-    fn container_positions_in(
+    fn chest_positions_in(
         &self,
         center: BlockPos,
         horizontal: i32,
         vertical: i32,
     ) -> Vec<BlockPos> {
-        let value = self
-            .level
-            .container_positions_in(center, horizontal, vertical);
+        let value = self.level.chest_positions_in(center, horizontal, vertical);
         self.fact(Some(center), 13, (horizontal, vertical, &value));
         value
     }
