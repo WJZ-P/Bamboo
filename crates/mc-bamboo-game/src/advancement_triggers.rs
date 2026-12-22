@@ -636,12 +636,7 @@ fn item_predicates_match(conditions: &Value, stacks: &[ItemStack]) -> bool {
                     if ids.contains(&stack.item) {
                         return true;
                     }
-                } else if mc_bamboo_data::item_by_name(name).is_some_and(|item| {
-                    mc_bamboo_data::items::ITEMS
-                        .iter()
-                        .position(|candidate| candidate.name == item.name)
-                        == Some(stack.item as usize)
-                }) {
+                } else if mc_bamboo_data::item_id_by_name(name) == Some(stack.item) {
                     return true;
                 }
             }
