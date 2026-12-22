@@ -2212,6 +2212,47 @@ fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
     assert!(world.region.remote_advancements.is_empty());
 }
 
+/// 重载时在看片尾字幕的玩家不在任何岛上，带着旧进度树的下标回来：触发和推进之前先搬到当前
+/// 这一棵，两棵树都有的进度留着。
+///
+/// A player watching the credits during a reload comes back with indices of the old tree: they
+/// move to the current one before anything fires, keeping progress both trees have.
+#[test]
+fn a_player_that_missed_a_reload_moves_to_the_current_advancements() {
+    let packs = Packs::new("advancement-missed-reload");
+    packs.pack("probe");
+    packs.write(
+        "probe/data/probe/advancement/craft.json",
+        r#"{"criteria":{"made":{"trigger":"recipe_crafted","conditions":{"recipes":"minecraft:stick"}}}}"#,
+    );
+    let mut world = harness(&[], &[]);
+    let id = world.id;
+    let built_in = world.global.packs.data.clone();
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    crate::advancements::reload(&mut world.region);
+    world.run("advancement grant @s only minecraft:story/root");
+    let craft = |region: &mut crate::region::Region| {
+        crate::advancement_triggers::fire(
+            region,
+            id,
+            "minecraft:recipe_crafted",
+            &serde_json::json!({"recipe_id": "minecraft:stick", "ingredients": []}),
+        );
+        crate::advancement_triggers::inventory_changed(region, id);
+        region.players.get_mut(&id).unwrap().entity_ticks = 20;
+        crate::advancements::tick(region);
+        crate::advancements::encode_save(&region.players[&id])
+    };
+    assert!(craft(&mut world.region).contains("probe:craft"));
+
+    world.global.packs.data = built_in;
+    world.global.publish(&mut world.region);
+    let saved = craft(&mut world.region);
+    assert!(saved.contains("minecraft:story/root"), "{saved}");
+    assert!(!saved.contains("probe:craft"), "{saved}");
+}
+
 /// 官方 `ServerFunctionManager.getGameLoopSender`：`#tick` / `#load` 和计划事件的来源是服务器
 /// 来源 `withPermission(GAMEMASTER)`，不是控制台的 4 级，也不随 `function-permission-level`。
 ///

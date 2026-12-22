@@ -46,6 +46,17 @@ impl AdvancementSource {
             .is_some_and(|loaded| loaded.has_reward_functions)
     }
 
+    /// 是不是同一次加载出来的，也就是进度下标通不通用。
+    ///
+    /// Whether both come from the same load, that is, whether advancement indices carry over.
+    pub(crate) fn same_load(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn tree(&self) -> &AdvancementTree {
         match &self.0 {
             Some(loaded) => &loaded.tree,

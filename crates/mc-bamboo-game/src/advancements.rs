@@ -160,6 +160,15 @@ impl PlayerAdvancements {
         Self::from_progress(tree, file)
     }
 
+    /// 按 id 把进度搬到另一棵进度树上，新树里没有的丢掉。
+    ///
+    /// Carry the progress over to another advancement tree by id, dropping what it lacks.
+    fn move_to(&mut self, source: &crate::datapack::advancements::AdvancementSource) {
+        let file = self.progress_file(self.source.tree());
+        *self = Self::from_progress(source.tree(), file);
+        self.source = source.clone();
+    }
+
     fn from_progress(tree: &AdvancementTree, file: ProgressFile) -> Self {
         let mut state = Self::default();
         for (id, mut progress) in file.progress {
@@ -508,6 +517,7 @@ fn unfinished_visible(stack: &[VisibilityRule]) -> bool {
 
 /// 客户端打开 / 关闭进度界面。
 pub(crate) fn on_seen_advancements(region: &mut Region, id: PlayerId, seen: &SeenAdvancements) {
+    catch_up(region, id);
     let source = region.global.data.advancements.clone();
     let tree = source.tree();
     let tab = match seen {
@@ -534,6 +544,7 @@ pub(crate) fn tick(region: &mut Region) {
     let tree = source.tree();
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
     for id in ids {
+        catch_up(region, id);
         // 无条件进度与触发器各自只短时间借用玩家表。
         let automatic = region
             .players
@@ -603,15 +614,30 @@ pub(crate) fn join_state(
     state
 }
 
+/// 数据包重载后把岛上每名玩家的进度搬到新的进度树上，下一包重发整份。
+///
+/// After a data pack reload, move every player on the island onto the new advancement tree; the
+/// next packet resends everything.
 pub(crate) fn reload(region: &mut Region) {
     let source = &region.global.data.advancements;
     for player in region.players.values_mut() {
-        let file = player
-            .advancements
-            .progress_file(player.advancements.source.tree());
-        let mut migrated = PlayerAdvancements::from_progress(source.tree(), file);
-        migrated.source = source.clone();
-        player.advancements = migrated;
+        player.advancements.move_to(source);
+    }
+}
+
+/// 玩家的进度还记在旧的进度树上时搬到世界当前这一棵。进度和监听都按下标记，两棵树混用会认错
+/// 进度甚至越界。重载时在看片尾字幕的玩家不在任何岛上，回来以后要靠这里。
+///
+/// Move a player whose progress still refers to an older advancement tree onto the world's
+/// current one. Progress and listeners are kept by index, so mixing trees would pick the wrong
+/// advancement or run out of bounds. A player watching the credits during a reload is on no
+/// island and depends on this when coming back.
+pub(crate) fn catch_up(region: &mut Region, id: PlayerId) {
+    let source = &region.global.data.advancements;
+    if let Some(player) = region.players.get_mut(&id)
+        && !player.advancements.source.same_load(source)
+    {
+        player.advancements.move_to(source);
     }
 }
 
