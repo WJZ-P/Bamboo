@@ -48,7 +48,7 @@
   `players/advancements`，所以路径是 `<世界>/players/advancements/<uuid>.json`
   （任务书里写的 `<世界>/advancements/` 是旧版本路径）。格式照官方
   `PlayerAdvancements$Data.CODEC`：`criteria`（判据名 → `yyyy-MM-dd HH:mm:ss Z`，
-  本地时区）、`done`、末尾的 `DataVersion`。登录读、存盘写、退出写。
+  本地时区）、`done`、末尾的 `DataVersion`。登录读（连接任务读盘并解析）、存盘写、退出写。
   读到未知进度照官方打日志后跳过；未知判据按当前进度定义的 requirements 清掉。
 - **网络包**：`UpdateAdvancements`（首包 `reset=true`，之后增量，`added` 带坐标、
   `removed`、`progress`、`showAdvancements=true`）、`SelectAdvancementsTab`
@@ -58,6 +58,7 @@
 - **玩家进度**：`progress` / `visible` / `progressChanged` / `rootsToUpdate` /
   `activeTriggers` 对应官方 `PlayerAdvancements` 的同名可变状态；注册与注销时机照
   `registerListeners` / `unregisterListeners`，已完成的进度不再监听。
+  没有进度的玩家听的都一样，这张表每棵进度树只建一次，进服时照抄再去掉做完的。
   `flushDirty` 首包即使三类变化都空也要走一遍，但三者全空时不发包；
   退出方法前清 `isFirstPacket`。
 - **触发器**：`tick` 每刻触发（26.3 字节码的 `ServerPlayer.tick` 没有模 20，
