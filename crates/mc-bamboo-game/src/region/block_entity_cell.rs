@@ -36,7 +36,7 @@ use mc_bamboo_blocks::{BlockState, ChunkRedstone};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::registries::block_entity_type as kinds;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::components::ComponentPatch;
+use mc_bamboo_protocol::{components::ComponentPatch, item::ItemStack};
 use mc_bamboo_storage::{
     chunk_content::merge_block_entities,
     chunk_nbt::{decode_sign_content, field},
@@ -476,10 +476,11 @@ fn install(
 
 /// 容器表：解码出条目时原地换掉槽位和战利品表，保留开合人数这些运行时字段。
 /// 没解出条目（空的唱片机 / 陶罐、清空的容器）就去掉这一格的条目：存盘把没有条目
-/// 当成空容器写。
+/// 当成空容器写。有人开着的只清内容，人数留着。
 /// Container table: a decoded entry replaces slots and loot table in place, keeping
 /// runtime fields such as the open count. No decoded entry (an empty jukebox or pot, a
-/// cleared container) removes the cell's entry; saves write a missing entry as empty.
+/// cleared container) removes the cell's entry; saves write a missing entry as empty. One that
+/// someone has open is only emptied and keeps its count.
 fn install_container(region: &mut Region, pos: BlockPos, decoded: Option<ContainerEntry>) {
     match decoded {
         Some(entry) => match region.containers.get_mut(&pos) {
@@ -492,15 +493,17 @@ fn install_container(region: &mut Region, pos: BlockPos, decoded: Option<Contain
                 region.containers.insert(pos, entry);
             }
         },
-        None => {
-            if region
-                .containers
-                .get(&pos)
-                .is_some_and(|live| live.kind != ContainerKind::EnderChest)
-            {
+        None => match region.containers.get_mut(&pos) {
+            Some(live) if live.kind == ContainerKind::EnderChest => {}
+            Some(live) if live.open_count > 0 => {
+                live.slots.fill(ItemStack::empty());
+                live.loot_table = None;
+                live.loot_table_seed = 0;
+            }
+            _ => {
                 region.containers.remove(&pos);
             }
-        }
+        },
     }
 }
 

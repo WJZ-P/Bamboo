@@ -428,7 +428,10 @@ struct EntityTables<'a> {
 }
 
 fn read_entity(tables: &EntityTables<'_>, pos: BlockPos) -> Option<EntityData> {
-    let container = tables.containers.get(&pos).cloned();
+    let mut container = tables.containers.get(&pos).cloned();
+    if let Some(copy) = &mut container {
+        copy.close();
+    }
     let block_items = tables.block_items.get(&pos).cloned();
     let command_block = tables.command_blocks.get(&pos).cloned();
     if container.is_none() && block_items.is_none() && command_block.is_none() {

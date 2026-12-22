@@ -1429,6 +1429,7 @@ impl Level for RegionLevel<'_> {
             self.block_items.remove(&pos);
         }
         if written {
+            crate::container::forget_openers_if_replaced(self.containers, pos, previous, state);
             crate::command_block::forget_if_replaced(self.command_blocks, pos, previous, state);
         }
         // 官方 `Level.setBlock` 只在 `UPDATE_CLIENTS` 时才 `sendBlockUpdated`，
@@ -2451,10 +2452,11 @@ impl Level for RegionLevel<'_> {
             .unwrap_or_default()
     }
 
-    /// 精确驱动读当前 `ContainerEntry.open_count`。
+    /// 精确驱动读当前 `ContainerEntry.open_count`。方块已经没了的条目不算。
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.containers
             .get(&pos)
+            .filter(|entry| !entry.dead)
             .map_or(0, |entry| entry.open_count)
     }
 

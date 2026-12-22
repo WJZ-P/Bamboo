@@ -9,11 +9,15 @@ use mc_bamboo_blocks::{
     state::{CHEST_TYPE, ChestType, HORIZONTAL_FACING, LIT, OPEN, POWER},
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
-use mc_bamboo_data::blocks;
-use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest};
+use mc_bamboo_data::{blocks, items};
+use mc_bamboo_protocol::{
+    item::ItemStack,
+    packet::play::{GameMode, PlayRequest},
+};
 
 use super::{ContainerKind, entry_at};
 use crate::{
+    inbound::Inbound,
     menu,
     region::Region,
     world::tests::{Client, Harness},
@@ -253,6 +257,44 @@ fn both_halves_of_a_double_chest_give_a_signal() {
     }
 }
 
+/// 开着时把箱子拆掉：旁边的线立刻灭，人数跟着方块实体没了，同一格新放的箱子从零开始，
+/// 原来那个人的界面关掉时也不会从它身上减。
+///
+/// 官方拆箱子只通知箱子四周，下面方块旁边的线要等到新箱子开合才更新。
+///
+/// Breaking an open chest darkens the wire beside it and takes the count with it; a chest
+/// placed in the same cell starts at zero, and closing the old menu does not count against it.
+/// Vanilla only tells the cells around the chest, so the wire beside the block below waits
+/// for the new chest to open and close.
+#[test]
+fn breaking_an_open_chest_leaves_nothing_behind() {
+    for (what, replacement) in [("镐子", blocks::AIR), ("命令", blocks::CHEST)] {
+        let mut scene = Scene::new();
+        scene.opened();
+        let chest = scene.site.chest;
+        with_world(scene.server.region(), |world| {
+            if replacement == blocks::AIR {
+                world.destroy_block(chest, false, 512);
+            } else {
+                world.set_block_and_update(chest, BlockState(replacement));
+            }
+        });
+        assert_eq!(scene.readings().0, 0, "{what}");
+
+        with_world(scene.server.region(), |world| {
+            world.set_block_and_update(chest, BlockState(blocks::TRAPPED_CHEST));
+            assert_eq!(world.signal(chest, Direction::South), 0, "{what}");
+        });
+        let id = scene.client.id;
+        menu::close_menu(scene.server.region(), id);
+        scene.ticks(6);
+        assert_eq!(scene.readings(), (0, false, 1), "{what}");
+        scene.opened();
+        menu::close_menu(scene.server.region(), id);
+        assert_eq!(scene.readings(), OFF, "{what}");
+    }
+}
+
 /// 开着的箱子随区块搬到另一个岛，人没有跟来：到了那边复核一次就灭。
 #[test]
 fn a_count_that_moved_to_another_island_does_not_stick() {
@@ -277,6 +319,27 @@ fn a_count_that_moved_to_another_island_does_not_stick() {
         target.tick();
     }
     assert_eq!(scene.site.readings(target.region()), OFF);
+}
+
+/// `/clone` 出来的箱子有东西，没有人。
+#[test]
+fn a_cloned_chest_is_not_open() {
+    let mut scene = Scene::new();
+    let chest = scene.site.chest;
+    entry_at(scene.server.region(), chest, ContainerKind::Chest).slots[0] =
+        ItemStack::new(items::STONE, 5);
+    scene.opened();
+    let copy = chest.offset(0, 0, -3);
+    let command = format!(
+        "clone {} {} {} {} {} {} {} {} {}",
+        chest.x, chest.y, chest.z, chest.x, chest.y, chest.z, copy.x, copy.y, copy.z
+    );
+    let inbox = scene.server.inbox_sender();
+    inbox.send(Inbound::ConsoleCommand(command)).unwrap();
+    scene.server.tick();
+    let entry = &scene.server.region().containers[&copy];
+    assert_eq!(entry.slots[0], ItemStack::new(items::STONE, 5));
+    assert_eq!((entry.open_count, entry.recheck_at), (0, None));
 }
 
 /// 红石缓存开着时，中继器每次都读到当时的人数。
