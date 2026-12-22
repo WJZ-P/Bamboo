@@ -21,6 +21,7 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    time::Instant,
 };
 
 use mc_bamboo_blocks::entity::{
@@ -621,7 +622,9 @@ struct TerrainShard {
     /// 已提交到 `entries` 的键对应的占位；等待方只看这里，不看 `entries`。
     /// Placeholder for every key in `entries`; waiters only use this map.
     inflight: HashMap<TerrainCacheKey, Inflight>,
-    order: std::collections::VecDeque<TerrainCacheKey>,
+    /// 热层条目按放进来的先后，和放进来的时刻。
+    /// Hot entries in insertion order with their insertion time.
+    order: std::collections::VecDeque<(TerrainCacheKey, Instant)>,
     bytes: usize,
     hits: u64,
     misses: u64,
@@ -730,7 +733,7 @@ impl TerrainShard {
         self.trims += 1;
         let target = hot_limit * (TERRAIN_CACHE_TRIM_FRACTION - 1) / TERRAIN_CACHE_TRIM_FRACTION;
         while self.bytes > target {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some((oldest, _)) = self.order.pop_front() else {
                 break;
             };
             let Some(chunk) = self.remove_hot(&oldest) else {
@@ -743,6 +746,22 @@ impl TerrainShard {
             evicted.push((oldest, chunk));
         }
         evicted
+    }
+
+    /// 拿走 `before` 以前就在热层里的条目，交给调用方在锁外压进冷层。
+    /// Take the entries that were already hot at `before` out, for the caller to
+    /// compact into the cold tier outside the lock.
+    fn take_hot_before(&mut self, before: Instant) -> Vec<(TerrainCacheKey, HotTerrain)> {
+        let mut taken = Vec::new();
+        while let Some((_, since)) = self.order.front()
+            && *since < before
+        {
+            let (key, _) = self.order.pop_front().expect("front exists");
+            if let Some(chunk) = self.remove_hot(&key) {
+                taken.push((key, chunk));
+            }
+        }
+        taken
     }
 
     /// 把锁外压缩好的一条放进冷层，冷层超了再按插入顺序丢最旧的。压缩期间
@@ -806,7 +825,7 @@ impl TerrainShard {
     fn compact_order(&mut self) {
         if self.order.len() > 2 * self.entries.len() + 64 {
             let entries = &self.entries;
-            self.order.retain(|key| entries.contains_key(key));
+            self.order.retain(|(key, _)| entries.contains_key(key));
         }
     }
 
@@ -1115,6 +1134,28 @@ pub(crate) fn release_terrain_cache() {
     }
 }
 
+/// 把 `before` 以前就在热层里的条目压进冷层。前沿几秒就用完一份地形；还留着的多半是
+/// 已生成区域最外几圈的，要等玩家走过来才再用到，压缩着留就行（约 405 KiB → 20 KiB，
+/// 用到时几十微秒解开）。后台线程定时调。
+///
+/// Compact the entries that were already hot at `before` into the cold tier. An
+/// advancing front is done with a terrain within seconds; what is still here is
+/// mostly the outer rings of the generated area, needed again only once a player
+/// walks that way, so it is kept compacted (about 405 KiB to 20 KiB, expanded in
+/// tens of microseconds). Called periodically from a background thread.
+pub(crate) fn compact_terrain_before(before: Instant) {
+    let (_, cold_limit) = shard_byte_limits();
+    if cold_limit == 0 {
+        return;
+    }
+    for shard in terrain_shards() {
+        let Ok(taken) = shard.lock().map(|mut shard| shard.take_hot_before(before)) else {
+            continue;
+        };
+        demote_unlocked(shard, taken, cold_limit);
+    }
+}
+
 /// 全进程一份的缓存；`OnceLock` 初始化后只读，锁只护查表和插入。
 ///
 /// One process-wide cache. After `OnceLock` init it is read-only; the locks
@@ -1160,17 +1201,12 @@ fn shard_index(key: &TerrainCacheKey) -> usize {
     (hasher.finish() as usize) % TERRAIN_CACHE_SHARDS
 }
 
-/// 用同一次设置读取拆分热层、冷层预算；冷层占每片预算的 1/4。
+/// 每片热层、冷层的字节上限。
 ///
-/// Split hot and cold budgets from one settings read; cold gets one quarter.
+/// Byte limits of the hot and cold tiers per shard.
 fn shard_byte_limits() -> (usize, usize) {
-    let total = crate::worldgen_cache::terrain_byte_limit() / TERRAIN_CACHE_SHARDS;
-    let cold = if crate::worldgen_cache::cold_tier_enabled() {
-        total / 4
-    } else {
-        0
-    };
-    (total - cold, cold)
+    let (hot, cold) = crate::worldgen_cache::terrain_tier_limits();
+    (hot / TERRAIN_CACHE_SHARDS, cold / TERRAIN_CACHE_SHARDS)
 }
 
 /// 一个 `GeneratedChunk` 占的堆字节数（各 `Vec` 的 `capacity` 相加）。
@@ -1635,7 +1671,7 @@ fn cached_terrain(
                 .inflight
                 .entry(key.clone())
                 .or_insert_with(|| Arc::clone(&slot));
-            shard.order.push_back(key.clone());
+            shard.order.push_back((key.clone(), Instant::now()));
             shard.entries.insert(key.clone(), Arc::clone(&chunk));
             // 这条线程手里有压缩副本，说明上面的闭包走的是解码：`chunk` 就是这份
             // 副本解出来的，留着它，下次淘汰不用重新压缩。
@@ -2812,6 +2848,26 @@ mod tests {
         let again = cached_generate_chunk(&cfg, 4, 4).unwrap();
         assert_eq!(first.blocks, again.blocks);
         assert_eq!(first.heightmaps, again.heightmaps);
+    }
+
+    /// 放久了的热层条目压进冷层，之后才放进来的不动；再查内容逐格相同。
+    ///
+    /// Entries hot for too long are compacted into the cold tier while newer ones
+    /// stay; a later lookup returns identical terrain.
+    #[test]
+    fn terrain_left_hot_for_long_is_compacted() {
+        let _test_guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = normal(0x5eed_a6ed);
+        let first = cached_generate_chunk(&cfg, 7, -3).unwrap();
+        let version = terrain_version(&first);
+        let between = Instant::now();
+        cached_generate_chunk(&cfg, 90, 90).unwrap();
+        compact_terrain_before(between);
+        assert!(terrain_is_cold_for_test(&cfg, 7, -3));
+        assert!(!terrain_is_cold_for_test(&cfg, 90, 90));
+        let again = cached_generate_chunk(&cfg, 7, -3).unwrap();
+        assert_eq!(terrain_version(&again), version);
+        assert_eq!(first.blocks, again.blocks);
     }
 
     /// 热层淘汰下来的条目进冷层；再查时解码回热层，内容逐格相同，不算现算。

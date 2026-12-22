@@ -40,7 +40,9 @@ use crate::{
 
 mod light_base;
 
-pub(crate) use light_base::{LightBase, clear as clear_light_base_cache};
+pub(crate) use light_base::{
+    LightBase, clear as clear_light_base_cache, release_stale as release_stale_light_base,
+};
 
 /// 整块光照对拍用的输入：默认（和游戏里一样）只折 3×3 内来源的 FEATURES 写；
 /// `Carvers` 故意退回旧行为，证明比较器会抓住树冠 / 光源附近的差异。

@@ -1085,6 +1085,12 @@ pub(crate) fn clear_primed_heights() {
     PRIMED_HEIGHTS.clear();
 }
 
+/// 丢掉放久了的那些，见 `TerrainSideCache::release_stale`。
+/// Drop the ones kept too long, see `TerrainSideCache::release_stale`.
+pub(crate) fn release_stale_primed_heights() {
+    PRIMED_HEIGHTS.release_stale();
+}
+
 /// 以 `(cx, cz)` 为中心造 3×3 的 CARVERS 视图（纯函数，带全进程共享缓存）。
 /// Build a 3×3 CARVERS view centered on `(cx, cz)` (pure, globally cached).
 fn build_view(

@@ -60,6 +60,11 @@ pub(crate) fn clear() {
     CACHE.clear();
 }
 
+/// 见 [`TerrainSideCache::release_stale`]。 / See [`TerrainSideCache::release_stale`].
+pub(crate) fn release_stale() {
+    CACHE.release_stale();
+}
+
 /// 这个配置用的光照段表：按世界绑定了生成数据的用世界自己那张，否则用进程表。
 /// The light section table for this config: the world's own when generation data
 /// is bound to the world, the process table otherwise.

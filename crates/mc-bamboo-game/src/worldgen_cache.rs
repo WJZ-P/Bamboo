@@ -14,6 +14,9 @@
 //!   留给字节上限和空闲释放处理。
 //! * **空闲释放**：[`release_if_idle`] 由世界线程每刻调一次；超过
 //!   `worldgen_cache_idle_seconds` 秒没有任何缓存查询，就把两份缓存清空。
+//! * **按年纪收拾**：有人一直在生成时等不到空闲，而留着的大多是已生成区域最外几圈的
+//!   条目，玩家不往那边走就再也用不到。后台线程把在热层里待久了的地形压进冷层，把从
+//!   地形派生的数据（光照段、高度图）丢掉。地物结果重算太贵，不按年纪处理。
 //!
 //! Shared policy for the two process-wide worldgen caches (CARVERS terrain and
 //! feature results): byte limits, idle release and dependency release.
@@ -36,13 +39,19 @@
 //! * **Idle release**: the world thread calls [`release_if_idle`] every tick;
 //!   after `worldgen_cache_idle_seconds` without any cache lookup both caches
 //!   are emptied.
+//! * **By age**: while someone keeps generating there is no idle period, yet most
+//!   of what stays belongs to the outer rings of the generated area and is never
+//!   used again unless a player goes there. A background thread compacts terrain
+//!   that has been hot for long into the cold tier and drops what was derived from
+//!   terrain (light sections, heightmaps). Feature results cost too much to
+//!   recompute and are not aged out.
 
 use std::{
     sync::{
-        OnceLock,
+        Once, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use mc_bamboo_core::ChunkPos;
@@ -114,6 +123,14 @@ static FEATURE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_FEATURE_CACHE_MB * 
 const PLAYERS_PER_BUDGET: usize = 5;
 /// 最多放大几倍。 / Largest scale-up.
 const MAX_SCALE: usize = 8;
+/// 没压缩的热层最多放大几倍，再多的预算只加给冷层。热层一条约 405 KiB，放大 8 倍就是
+/// 768 MiB；从冷层取回一条只要几十微秒，50 人和 20 人的实测里热层再大也不更快。
+///
+/// Largest scale-up of the uncompacted hot tier; budget beyond it only grows the cold
+/// tier. A hot entry takes about 405 KiB, so 8x would be 768 MiB, while taking one back
+/// from the cold tier costs tens of microseconds; with 20 and 50 players a larger hot
+/// tier measured no faster.
+const MAX_HOT_SCALE: usize = 2;
 /// 放大后两份缓存合计最多用机器内存的几分之一。
 /// Scaled up, both caches together use at most this fraction of the machine's memory.
 const MEMORY_SHARE: u64 = 8;
@@ -165,9 +182,8 @@ pub fn set_cold_tier(enabled: bool) {
     COLD_TIER.store(enabled, Ordering::Relaxed);
 }
 
-/// 冷层是否打开（`worldgen.rs` 按它决定冷层预算）。
-/// Whether the cold tier is on (`worldgen.rs` sizes its budget from this).
-pub(crate) fn cold_tier_enabled() -> bool {
+/// 冷层是否打开。 / Whether the cold tier is on.
+fn cold_tier_enabled() -> bool {
     COLD_TIER.load(Ordering::Relaxed)
 }
 
@@ -178,12 +194,15 @@ pub fn idle_releases() -> u64 {
     IDLE_RELEASES.load(Ordering::Relaxed)
 }
 
-/// 告诉缓存这台机器有多少内存，从此上限随在线玩家数放大。服务端启动时调一次。
+/// 告诉缓存这台机器有多少内存，从此上限随在线玩家数放大，放久了的条目也开始有后台线程
+/// 收拾。服务端启动时调一次。
 ///
 /// Tell the caches how much memory the machine has; from then on the limits grow
-/// with the number of online players. The server calls this once at start-up.
+/// with the number of online players, and a background thread tidies up entries
+/// kept too long. The server calls this once at start-up.
 pub fn set_memory(bytes: u64) {
     MEMORY.store(bytes, Ordering::Relaxed);
+    start_sweeper();
 }
 
 /// 世界线程在玩家进出或跨区块时调。
@@ -218,6 +237,24 @@ fn scale(value: usize, players: usize, configured: u64, memory: u64) -> usize {
 
 pub(crate) fn terrain_byte_limit() -> usize {
     scaled(TERRAIN_BYTES.load(Ordering::Relaxed))
+}
+
+/// 地形缓存热层、冷层各自的上限：冷层占 1/4，其余归热层，热层另受 [`MAX_HOT_SCALE`] 限制。
+///
+/// Limits of the terrain cache's hot and cold tiers: a quarter goes to the cold tier and
+/// the rest to the hot one, which [`MAX_HOT_SCALE`] caps further.
+pub(crate) fn terrain_tier_limits() -> (usize, usize) {
+    let total = terrain_byte_limit();
+    if !cold_tier_enabled() {
+        return (total, 0);
+    }
+    split_tiers(total, TERRAIN_BYTES.load(Ordering::Relaxed))
+}
+
+fn split_tiers(total: usize, configured: usize) -> (usize, usize) {
+    let cold = total / 4;
+    let hot_cap = (configured - configured / 4).saturating_mul(MAX_HOT_SCALE);
+    ((total - cold).min(hot_cap), cold)
 }
 
 pub(crate) fn feature_byte_limit() -> usize {
@@ -257,6 +294,52 @@ pub fn release_if_idle() -> bool {
     crate::worldgen_features::clear_primed_heights();
     IDLE_RELEASES.fetch_add(1, Ordering::Relaxed);
     true
+}
+
+/// 地形在热层里待多久后压缩。前沿一两秒就用完一份，走路的玩家七八秒内也轮到。
+/// How long terrain stays in the hot tier. An advancing front is done with one in a
+/// second or two and a walking player gets to it within seven or eight.
+const HOT_TERRAIN_AGE: Duration = Duration::from_secs(10);
+/// 从地形派生的数据隔多久清一次，一条留一到两个间隔。
+/// How often data derived from terrain is swept; an entry lives one to two intervals.
+const DERIVED_INTERVAL: Duration = Duration::from_secs(30);
+/// 后台线程多久看一次。 / How often the background thread looks.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 起一条后台线程，按条目自己的年纪收拾缓存，见模块注释。全进程只起一条；起不来就只是
+/// 多占内存。
+///
+/// Start the background thread that tidies the caches by the age of their entries,
+/// see the module docs. One per process; failing to start only costs memory.
+fn start_sweeper() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("worldgen-cache".into())
+            .spawn(|| {
+                let mut derived = Instant::now();
+                loop {
+                    std::thread::sleep(SWEEP_INTERVAL);
+                    // 空闲释放清空以后没有查询，表里就没有东西。
+                    // Nothing is cached between an idle release and the next lookup.
+                    if LAST_USE_MS.load(Ordering::Relaxed) == 0 {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    if let Some(before) = now.checked_sub(HOT_TERRAIN_AGE) {
+                        crate::worldgen::compact_terrain_before(before);
+                    }
+                    if now.duration_since(derived) >= DERIVED_INTERVAL {
+                        derived = now;
+                        crate::worldgen_light::release_stale_light_base();
+                        crate::worldgen_features::release_stale_primed_heights();
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "cannot start the worldgen cache sweeper");
+        }
+    });
 }
 
 fn idle_elapsed(idle_ms: u64, last_use: u64, now: u64) -> bool {
@@ -359,6 +442,15 @@ mod tests {
         assert_eq!(terrain(500, 3 * GIB), 256, "both caches stay within 1/8");
         assert_eq!(terrain(500, GIB), 128, "never below the configured limit");
         assert_eq!(scale(0, 500, both, 48 * GIB), 0);
+    }
+
+    #[test]
+    fn the_hot_tier_stops_growing_before_the_cold_one() {
+        let tiers = |total| split_tiers(total * MIB, 128 * MIB);
+        assert_eq!(tiers(128), (96 * MIB, 32 * MIB));
+        assert_eq!(tiers(256), (192 * MIB, 64 * MIB));
+        assert_eq!(tiers(1024), (192 * MIB, 256 * MIB));
+        assert_eq!(split_tiers(0, 0), (0, 0));
     }
 
     #[test]

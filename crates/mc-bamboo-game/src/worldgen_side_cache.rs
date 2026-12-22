@@ -70,6 +70,9 @@ struct Inner<T> {
     entries: HashMap<Key, Entry<T>>,
     order: VecDeque<(Key, u64)>,
     next_stamp: u64,
+    /// 上次 [`TerrainSideCache::release_stale`] 时的 `next_stamp`。
+    /// `next_stamp` at the last [`TerrainSideCache::release_stale`].
+    swept: u64,
 }
 
 impl<T> Inner<T> {
@@ -139,6 +142,7 @@ impl<T> TerrainSideCache<T> {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 next_stamp: 0,
+                swept: 0,
             })
         })
     }
@@ -271,6 +275,34 @@ impl<T> TerrainSideCache<T> {
             inner.entries.remove(&key);
         }
         result
+    }
+
+    /// 丢掉上一次调用时就已经在表里的条目（正在算的除外），所以一条至少留够两次调用的
+    /// 间隔。最外几圈的条目要等玩家走过来才凑齐 9 个视图，留着不如到时候重算。
+    ///
+    /// Drop the entries that were already here at the previous call (except ones
+    /// still computing), so an entry lives for at least the interval between two
+    /// calls. Entries of the outermost rings only collect their nine views once a
+    /// player walks that way; recomputing them then beats keeping them.
+    pub(crate) fn release_stale(&self) {
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        let stale: Vec<Entry<T>> = {
+            let Ok(mut inner) = inner.lock() else {
+                return;
+            };
+            let before = inner.swept;
+            inner.swept = inner.next_stamp;
+            let stale = inner
+                .entries
+                .extract_if(|_, entry| entry.stamp < before && entry.slot.get().is_some())
+                .map(|(_, entry)| entry)
+                .collect();
+            inner.compact_order();
+            stale
+        };
+        drop(stale);
     }
 
     /// 清空（冷启动计时、空闲释放）。条目在锁外析构。
@@ -468,5 +500,33 @@ mod tests {
                 .iter()
                 .all(|result| Arc::ptr_eq(result, &results[0]))
         );
+    }
+
+    /// 清扫丢掉上一次清扫时就在的条目，之后放进来的留到下一次。
+    ///
+    /// A sweep drops the entries present at the previous one and keeps newer ones
+    /// until the next.
+    #[test]
+    fn a_sweep_drops_entries_from_before_the_previous_sweep() {
+        let config = WorldGenConfig::flat_template();
+        let cache: TerrainSideCache<i32> = TerrainSideCache::new(8);
+        let terrain = terrain(&config);
+        let computed = AtomicUsize::new(0);
+        let get = |x: i32| {
+            cache
+                .get_or_compute(&config, x, 0, &terrain, || {
+                    computed.fetch_add(1, Ordering::Relaxed);
+                    Ok(x)
+                })
+                .unwrap();
+            computed.swap(0, Ordering::Relaxed)
+        };
+        assert_eq!(get(1), 1);
+        cache.release_stale();
+        assert_eq!(get(1), 0, "younger than one interval");
+        assert_eq!(get(2), 1);
+        cache.release_stale();
+        assert_eq!(get(2), 0);
+        assert_eq!(get(1), 1, "dropped by the second sweep");
     }
 }
