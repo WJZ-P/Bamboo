@@ -1042,25 +1042,51 @@ fn kind_dir(dir: &WorldDir, dim: DimId, kind: u8) -> std::path::PathBuf {
     }
 }
 
+/// 打开失败是不是因为文件句柄用完（`EMFILE` / `ENFILE`）。区域文件的错误只留下文字，
+/// 标准库在文字末尾固定写上错误号。
+///
+/// Whether an open failed for lack of file handles (`EMFILE` / `ENFILE`).
+/// Region-file errors only keep the text, which always ends with the OS code.
+fn out_of_handles(error: &str) -> bool {
+    cfg!(unix) && (error.contains("(os error 24)") || error.contains("(os error 23)"))
+}
+
 impl Cache {
     fn file(&mut self, dir: &WorldDir, kind: u8, pos: ChunkPos) -> io::Result<&mut RegionFile> {
         let key = (kind, RegionPos::of(pos));
         if !self.files.contains_key(&key) {
             if self.files.len() >= CACHE_LIMIT {
                 // 简化版 LRU：满了就整体关掉，下次按需重开。写已经各自落盘。
-                let mut old = std::mem::take(&mut self.files);
-                let mut dirty: Vec<&mut RegionFile> = old
-                    .values_mut()
-                    .filter(|region| region.is_dirty())
-                    .collect();
-                let _ = sync_batch(&mut dirty);
+                self.close_all();
             }
             let directory = kind_dir(dir, self.dim, kind);
-            let region = open_region(&directory, key.1, dir.region_compression())
-                .map_err(|e| io::Error::other(e.to_string()))?;
+            let mut opened =
+                open_region(&directory, key.1, dir.region_compression()).map_err(|e| e.to_string());
+            if !self.files.is_empty()
+                && let Err(error) = &opened
+                && out_of_handles(error)
+            {
+                // 进程能打开的文件数先到顶：关掉缓存着的再试一次，不让存盘从此全部失败。
+                // The process ran out of file handles first: close the cached
+                // ones and retry, so saving does not fail from here on.
+                self.close_all();
+                opened = open_region(&directory, key.1, dir.region_compression())
+                    .map_err(|e| e.to_string());
+            }
+            let region = opened.map_err(io::Error::other)?;
             self.files.insert(key, region);
         }
         Ok(self.files.get_mut(&key).expect("刚插入"))
+    }
+
+    /// 刷盘后关掉所有缓存的区域文件。 / Sync and close every cached region file.
+    fn close_all(&mut self) {
+        let mut old = std::mem::take(&mut self.files);
+        let mut dirty: Vec<&mut RegionFile> = old
+            .values_mut()
+            .filter(|region| region.is_dirty())
+            .collect();
+        let _ = sync_batch(&mut dirty);
     }
 
     /// 刷盘并返回失败的 `(路径, 原因)`；由 worker 送回世界线程记 `error!`。
@@ -1985,6 +2011,22 @@ mod tests {
             out.push(reply);
         }
         out
+    }
+
+    /// 区域文件的错误只剩文字，句柄用完要从标准库写的错误号里认出来。
+    /// Region-file errors are text only; handle exhaustion is told by the OS code.
+    #[cfg(unix)]
+    #[test]
+    fn running_out_of_file_handles_is_recognized() {
+        use crate::anvil::AnvilError;
+        for code in [libc::EMFILE, libc::ENFILE] {
+            let error = AnvilError::Io(io::Error::from_raw_os_error(code).to_string());
+            assert!(out_of_handles(&error.to_string()), "{error}");
+        }
+        for code in [libc::ENOENT, libc::ENOSPC, libc::EIO] {
+            let error = AnvilError::Io(io::Error::from_raw_os_error(code).to_string());
+            assert!(!out_of_handles(&error.to_string()), "{error}");
+        }
     }
 
     #[test]

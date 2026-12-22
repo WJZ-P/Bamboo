@@ -1465,11 +1465,22 @@ impl<C: ChunkBundle> Director<C> {
                 entry.dependency = true;
                 entry.desired = desired;
                 let had_unloaded_at = entry.unloaded_at.is_some();
-                if had_unloaded_at {
-                    self.set_unloaded_at(neighbor, None);
-                }
                 // 依赖记录随票走：等级退到「无票」时由 `consume_level_changes`
                 // 设 `unloaded_at`，到期在 `expire_reclaim_delay` 里直接删掉。
+                // 已经没票的（中心退到依赖带、还在做剩下的阶段）等级不会再变，这里不能清掉它的时刻，
+                // 新建的也要当场计时，否则永远没人来收，区块一直占着内存。
+                // Dependency records follow the tickets: losing the last one sets
+                // `unloaded_at`, and `expire_reclaim_delay` drops the record. One
+                // already without a ticket (the center was demoted mid-generation)
+                // sees no further level change, so its time must be kept, or started
+                // for a new record; otherwise nothing ever reclaims the chunk.
+                if desired.target.is_some() {
+                    if had_unloaded_at {
+                        self.set_unloaded_at(neighbor, None);
+                    }
+                } else if !had_unloaded_at {
+                    self.set_unloaded_at(neighbor, Some(self.now_tick));
+                }
             }
         }
     }

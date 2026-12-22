@@ -3216,6 +3216,7 @@ impl DirectorHost {
                         }
                         Effect::Park { pos, column } => {
                             self.profiler.start_sub(SubPhase::DirectorEvents);
+                            self.save_orphan(pos, &column);
                             self.parking.park(pos, column);
                             self.parked += 1;
                             self.profiler.end_sub();
@@ -3595,6 +3596,63 @@ impl DirectorHost {
         })
     }
 
+    /// 任务被取消或票撤了、没进过岛的盒子：照卸载排一次写盘，回执到了就从停放表放掉。
+    /// 只停放不写的话，没人再来读它就一直占着停放表，积到上限会停掉全部卸载。
+    /// 已经有写在排队的（正常卸载），或者票回来了、马上要从停放表读走的，不用管。
+    ///
+    /// A box whose task was cancelled or whose ticket went away before it reached
+    /// an island: queue a write like an unload, so the ack releases it. Merely
+    /// parked, it stays until someone reads it again, and enough of them reach the
+    /// cap that stops all unloading. Boxes with a write already queued (a normal
+    /// unload), or about to be read back because the ticket returned, are left alone.
+    fn save_orphan(&mut self, pos: ChunkPos, column: &RegionColumn) {
+        if self.io.is_none()
+            || self.shutting_down
+            || self.pending_writes.contains_key(&pos)
+            || !matches!(self.director.owner_at(pos), None | Some(Owner::Draining))
+        {
+            return;
+        }
+        match encode_column(pos, column) {
+            Ok(packed) => {
+                let seq = self.director.allocate_save_seq();
+                self.queue_unload_write(pos, seq, column, packed);
+            }
+            Err(error) => {
+                tracing::error!(%error, ?pos, "could not encode a parked chunk")
+            }
+        }
+    }
+
+    /// 把卸载的这一列排进写盘队列，记好回执要清的账。
+    /// Queue the write of an unloaded column with the bookkeeping its ack clears.
+    fn queue_unload_write(
+        &mut self,
+        pos: ChunkPos,
+        seq: SaveSeq,
+        column: &RegionColumn,
+        packed: PackedChunk,
+    ) {
+        // 卸载的这一列的传送门记进索引：盘上马上就是这一份。
+        // Index this column's portals: the disk is about to hold it.
+        self.portal_index.record(pos, column.poi());
+        // 不直接写盘：进 D6 匀速队列，同区块只留最新一份（F6）。
+        let queued = self.enqueue_snapshot(PendingWrite {
+            pos,
+            seq,
+            chunk: packed.chunk,
+            entities: packed.entities,
+            poi: packed.poi,
+            entities_only: false,
+        });
+        if let Some(written) = queued {
+            self.pending_writes.insert(pos, written);
+            // 卸载写不进已加载判脏路径；回执仍要清掉在途标记。
+            self.acked_revisions
+                .insert(written, (pos, ChunkRevision::default(), 0));
+        }
+    }
+
     /// 序列化做完之后的记账：成功就进 D6 匀速写盘队列，失败就把盒子停放起来。
     /// 内联执行器和计算池的回执都走这里，记账只在世界线程上改。
     fn saved_outcome(
@@ -3606,24 +3664,7 @@ impl DirectorHost {
     ) -> TaskResult<Box<RegionColumn>> {
         match encoded {
             Ok(packed) => {
-                // 卸载的这一列的传送门记进索引：盘上马上就是这一份。
-                // Index this column's portals: the disk is about to hold it.
-                self.portal_index.record(pos, column.poi());
-                // 不直接写盘：进 D6 匀速队列，同区块只留最新一份（F6）。
-                let queued = self.enqueue_snapshot(PendingWrite {
-                    pos,
-                    seq,
-                    chunk: packed.chunk,
-                    entities: packed.entities,
-                    poi: packed.poi,
-                    entities_only: false,
-                });
-                if let Some(written) = queued {
-                    self.pending_writes.insert(pos, written);
-                    // 卸载写不进已加载判脏路径；回执仍要清掉在途标记。
-                    self.acked_revisions
-                        .insert(written, (pos, ChunkRevision::default(), 0));
-                }
+                self.queue_unload_write(pos, seq, &column, packed);
                 TaskResult::Saved { seq, column }
             }
             Err(error) => {
@@ -5683,6 +5724,34 @@ mod tests {
         archive.status = status;
         column.set_archive(archive);
         Box::new(column)
+    }
+
+    /// 没进过岛就没人要的盒子会写盘，回执到了从停放表放掉；写盘排着时不重复排。
+    /// A box nobody wants before it reached an island is written and released by the
+    /// ack; while that write is queued it is not queued again.
+    #[test]
+    fn an_orphan_box_is_written_and_then_released() {
+        use mc_bamboo_storage::{chunk_io::ChunkIo, world_dir::WorldDir};
+
+        let tmp = std::env::temp_dir().join(format!("bamboo-orphan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = WorldDir::new(&tmp);
+        dir.create_layout().unwrap();
+        let mut host = DirectorHost::new(DirectorConfig::default());
+        host.set_io(ChunkIo::open(&dir).unwrap());
+        let pos = ChunkPos::new(3, 5);
+        let column = parked_column_with_block_entity(ChunkStatus::Full);
+        host.save_orphan(pos, &column);
+        host.save_orphan(pos, &column);
+        assert_eq!(host.save_queue.len(), 1);
+        host.parking.park(pos, column);
+        host.pace_saves(1);
+        host.io().unwrap().flush().unwrap();
+        host.poll_io(&mut IslandAccess::Lent(&mut bare_island()));
+        assert!(host.parking.is_empty(), "写完就放");
+        assert!(host.io().unwrap().has_chunk(pos), "盘上有这个区块");
+        drop(host);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// 取消的 `Generate` 把半成品盒子带回、被停放；票回来后 `Task::Read` 命中停放表

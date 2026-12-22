@@ -1006,6 +1006,53 @@ fn a_read_result_whose_ticket_was_removed_returns_to_the_parking_table() {
     assert_eq!(d.parked.get(&pos), Some(&Fake(42)));
 }
 
+/// 生成到一半玩家挪开几格：退到依赖带的区块还会把剩下的阶段做完，它们周围 8 格有些已经
+/// 没票。玩家离开、逗留到期以后一条记录都不留。以前推进阶段时会清掉那些没票区块的卸载
+/// 时刻，它们再也等不到等级变化，永远占着内存。
+///
+/// The player moves a few chunks mid-generation: chunks demoted to the dependency band
+/// still finish their stages, and some within 8 chunks of them have no ticket left.
+/// Once the player leaves and the delay passes, no record remains. Advancing a stage
+/// used to clear the unload time of those chunks; no level change ever came for them
+/// again, so they stayed in memory for good.
+#[test]
+fn chunks_left_behind_mid_generation_are_all_reclaimed() {
+    for steps in [1, 40, 100, 250, 600] {
+        let mut h = Harness::new(config(PipelineKind::Staged, 5));
+        h.seed = 7;
+        let moved = |to| Event::Tickets {
+            ops: vec![TicketOp::PlayerMoved { id: 1, to }],
+        };
+        h.handle(Event::Tickets {
+            ops: vec![TicketOp::ViewDistance(2)],
+        });
+        h.handle(moved(Some(ChunkPos::new(0, 0))));
+        for _ in 0..steps {
+            if !h.complete_one(false) {
+                h.region_tick();
+            }
+        }
+        h.handle(moved(Some(ChunkPos::new(8, 0))));
+        for now_tick in 1..=40 {
+            // 一边过逗留期一边慢慢做完，生成和到期交错。
+            // Finish slowly while the delay runs so stages and expiry interleave.
+            for _ in 0..10 {
+                h.complete_one(false);
+            }
+            h.region_tick();
+            h.handle(Event::Tick { now_tick });
+        }
+        h.drain(false);
+        h.handle(moved(None));
+        for now_tick in 41..=60 {
+            h.handle(Event::Tick { now_tick });
+            h.drain(false);
+        }
+        let left: Vec<_> = h.director.debug_state().records().keys().copied().collect();
+        assert!(left.is_empty(), "做了 {steps} 步后挪开，剩下 {left:?}");
+    }
+}
+
 /// 过期的 `Assembled` 结果（票撤了又回来、代数已变）也把盒子送回停放表。
 #[test]
 fn a_stale_assembled_result_parks_its_box() {

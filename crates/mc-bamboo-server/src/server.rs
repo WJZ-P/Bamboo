@@ -958,6 +958,7 @@ impl Server {
         // first player to join does not wait for it to parse on the world thread.
         mc_bamboo_game::advancements::warm_up_in_background();
         mc_bamboo_game::worldgen_cache::set_memory(usable_memory());
+        raise_open_file_limit();
         let mut config = world_config(&self.shared.config, self.shared.server_icon.clone());
         // 只有装上了插件才接开发重启；没装插件时这里什么都不建。
         // Only loaded plugins enable the dev restart; nothing is built without them.
@@ -1412,6 +1413,47 @@ async fn refresh_profile_keys(
         }
     }
 }
+
+/// 把进程能打开的文件数提到够用。macOS 从访达和终端启动只给 256 个，Linux 多为 1024：
+/// 三个维度的区域文件缓存加上玩家连接会超过它，之后存盘和进服全部失败。
+///
+/// Raise how many files the process may open. macOS grants 256 to programs started
+/// from Finder or a terminal and Linux usually 1024; the region-file caches of three
+/// dimensions plus the player connections exceed that, after which every save and
+/// join fails.
+#[cfg(unix)]
+fn raise_open_file_limit() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    let Some(current) = limit.current else {
+        return;
+    };
+    // 硬上限写着无限时，macOS 仍按 `kern.maxfilesperproc` 拒绝过大的值，所以逐档往下试。
+    // With an unlimited hard limit macOS still rejects values above
+    // `kern.maxfilesperproc`, so smaller steps are tried in turn.
+    for wanted in [65_536, 10_240, 4_096] {
+        let wanted = limit.maximum.map_or(wanted, |maximum| maximum.min(wanted));
+        if wanted <= current {
+            break;
+        }
+        let raised = Rlimit {
+            current: Some(wanted),
+            maximum: limit.maximum,
+        };
+        if setrlimit(Resource::Nofile, raised).is_ok() {
+            return;
+        }
+    }
+    if current < 1_024 {
+        tracing::warn!(
+            limit = current,
+            "the open file limit is low and could not be raised; saving may fail in large worlds"
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() {}
 
 /// 服务端能用的内存：机器内存，容器里再按 cgroup 限制收紧；查不到是 0。
 ///

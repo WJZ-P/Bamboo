@@ -660,6 +660,13 @@ class Soak:
         """
         server = self.server
         server.command("forceload add 8 8")
+        # 离玩家远的强加载区块排在最后；机器太忙时可能一直轮不到，那不是存档问题，分开报。
+        # A forced chunk far from every player loads last. On a starved machine it may never get
+        # its turn, which is not a storage error, so it is reported on its own.
+        if not server.ask(f"execute if loaded {MARK}", r"System chat: Test passed", 60):
+            self.fail("区块加载", f"第 {number} 轮：强加载的出生点区块 60 秒还没加载")
+            server.command("forceload remove 8 8")
+            return
         if self.marker is None:
             placed = server.ask(self.chest(number), r"System chat: Changed the block", 30)
             server.command(f'summon minecraft:armor_stand {MARK} '
@@ -897,7 +904,11 @@ def judge_memory(cycles):
             if key == "live_mib" and len(new) >= 3 and each > PER_CHUNK_LIMIT:
                 passed = False
                 texts[-1] += f"，超过 {PER_CHUNK_LIMIT} KiB，像是卸载后没放掉"
-    return passed, "；".join(texts) or "轮数太少，看不出走势", numbers
+    texts = texts or ["轮数太少，看不出走势"]
+    left_out = sum((c["loaded_left"] or 0) > LEFT_PARKED for c in done)
+    if left_out:
+        texts.append(f"另有 {left_out} 轮离开后还剩大片区块没卸，没算进来")
+    return passed, "；".join(texts), numbers
 
 
 def judge(soak, extra):
@@ -920,7 +931,7 @@ def judge(soak, extra):
     stuck = [c for c in cycles if c["drain_seconds"] is None]
     drains = [c["drain_seconds"] for c in cycles if c["drain_seconds"] is not None]
     slow = [s for s in drains if s > DEFAULT_PAUSE]
-    text = f"离开后 {min(drains, default=0):.0f}–{max(drains, default=0):.0f} 秒卸完区块"
+    text = f"离开后 {min(drains):.0f}–{max(drains):.0f} 秒卸完区块" if drains else "没有一轮卸得完"
     if slow:
         text += f"，其中 {len(slow)} 轮超过 {DEFAULT_PAUSE} 秒：按缺省的空服暂停，剩下的会一直占着内存"
     if stuck:
