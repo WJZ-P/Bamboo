@@ -72,7 +72,7 @@ const Field = styled.label<{ $disabled: boolean }>`
   cursor: text;
 
   &:focus-within {
-    border-color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
+    border-color: ${({ theme }) => theme.color.edge};
   }
 `;
 

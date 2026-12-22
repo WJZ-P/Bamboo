@@ -51,13 +51,13 @@ const Pane = styled.div`
   min-height: 0;
 `;
 
-/** 分隔条：一条窄窄的石头横杠，中间三颗握点；悬停和拖动时描边变白。 */
+/** 分隔条：一条窄窄的石头横杠，中间三颗握点；悬停和拖动时描边变亮。 */
 const Bar = styled.div<{ $dragging: boolean }>`
   position: relative;
   flex: none;
   height: ${BAR}px;
   margin: 4px 0;
-  border: 2px solid ${({ theme, $dragging }) => ($dragging ? "#ffffff" : theme.color.ink)};
+  border: 2px solid ${({ theme, $dragging }) => ($dragging ? theme.color.edge : theme.color.ink)};
   background-color: ${({ theme }) => theme.color.stone.face};
   background-image: var(--tex-stone);
   background-size: 32px 32px;
@@ -69,7 +69,7 @@ const Bar = styled.div<{ $dragging: boolean }>`
   ${focusRing}
 
   &:hover {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
   }
 
   &::after {

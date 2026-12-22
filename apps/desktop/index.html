@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/src-tauri/icons/32x32.png" />
+    <!-- 字体和脚本一起下载，不等脚本跑完才开始；底色免得打开时先闪一下白。 -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/src/assets/fonts/fusion-pixel-12px-proportional-zh_hans.otf.woff2" />
+    <style>html { background: #07080d; }</style>
     <title>Bamboo</title>
   </head>
   <body>

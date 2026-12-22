@@ -29,7 +29,7 @@ const Trigger = styled.button`
 
   &:hover:not(:disabled),
   &[aria-expanded="true"] {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
   }
 
   &[aria-invalid="true"] {
@@ -60,7 +60,7 @@ const List = styled.ul`
   margin: 0;
   padding: 2px;
   overflow: auto;
-  border: 2px solid #ffffff;
+  border: 2px solid ${({ theme }) => theme.color.edge};
   background: ${({ theme }) => theme.color.wellSolid};
   box-shadow: 4px 4px 0 0 rgba(0, 0, 0, 0.5);
   list-style: none;

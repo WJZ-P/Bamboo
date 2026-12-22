@@ -17,9 +17,8 @@ const fieldBase = css`
     color: ${({ theme }) => theme.color.textFaint};
   }
 
-  /* 浅色模式的输入框是白底，聚焦时用竹绿描边。 */
   &:focus {
-    border-color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
+    border-color: ${({ theme }) => theme.color.edge};
   }
 
   &[aria-invalid="true"] {
@@ -88,7 +87,7 @@ const ClearButton = styled.button`
   ${focusRing}
 
   &:hover {
-    color: ${({ theme }) => theme.light ? theme.color.green : "#ffffff"};
+    color: ${({ theme }) => theme.color.edge};
   }
 `;
 
@@ -164,7 +163,7 @@ const Rail = styled.span<{ $on: boolean }>`
     inset -2px -2px 0 0 rgba(255, 255, 255, 0.12);
 
   ${SwitchRoot}:hover:not(:disabled) & {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
   }
 `;
 
@@ -268,14 +267,24 @@ interface SegmentedProps<T extends string> {
 
 /** 几个选项并排的分段按钮，选中的那个压下去、变成竹子绿。 */
 export function Segmented<T extends string>({ value, options, label, disabled, onChange }: SegmentedProps<T>) {
+  // 和原生单选组一样：Tab 只停在选中的那个上，方向键换选项。 / Roving focus, like native radios.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const next = (options.findIndex((option) => option.value === value) + step + options.length) % options.length;
+    onChange(options[next].value);
+    (event.currentTarget.children[next] as HTMLElement).focus();
+  };
   return (
-    <SegmentRow role="radiogroup" aria-label={label}>
+    <SegmentRow role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
       {options.map((option) => (
         <SegmentButton
           key={option.value}
           type="button"
           role="radio"
           aria-checked={option.value === value}
+          tabIndex={option.value === value ? 0 : -1}
           $on={option.value === value}
           disabled={disabled}
           onClick={() => onChange(option.value)}
@@ -305,7 +314,7 @@ const Track = styled.div`
   ${focusRing}
 
   &:hover {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
   }
 `;
 
@@ -341,7 +350,7 @@ const Thumb = styled.div`
 
   ${Track}:hover &,
   ${Track}:focus-visible & {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
   }
 `;
 

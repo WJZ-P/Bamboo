@@ -6,7 +6,7 @@ export const GlobalStyle = createGlobalStyle`
   @font-face {
     font-family: "Fusion Pixel";
     src: url(${fusionPixelUrl}) format("woff2");
-    font-display: block;
+    font-display: swap;
   }
 
   *, *::before, *::after {

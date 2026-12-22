@@ -53,7 +53,9 @@ const Brand = styled.div`
   ${textShadow()}
 `;
 
+/** 总览页的字标旁边已经写了游戏版本，这里只在其他页面显示。 */
 const Sub = styled.span`
+  pointer-events: auto;
   color: ${({ theme }) => theme.color.textFaint};
   @media (max-width: 700px) { font-size: 12px; }
 `;
@@ -111,7 +113,7 @@ const BackdropButton = styled.button`
   color: ${({ theme }) => theme.color.textDim};
 
   &:hover {
-    border-color: #ffffff;
+    border-color: ${({ theme }) => theme.color.edge};
     color: ${({ theme }) => theme.color.text};
   }
 
@@ -213,10 +215,8 @@ export function TitleBar() {
       <Brand>
         <Item name="bamboo" />
         <span>Bamboo{isPanel ? " · Web" : ""}</span>
-        {snapshot && (
-          <Sub>
-            {page !== "overview" && `MC ${snapshot.gameVersion} · `}协议 {snapshot.protocolVersion}
-          </Sub>
+        {page !== "overview" && snapshot && (
+          <Sub data-tauri-drag-region title={`协议版本 ${snapshot.protocolVersion}`}>MC {snapshot.gameVersion}</Sub>
         )}
       </Brand>
       <Grow data-tauri-drag-region />
@@ -229,15 +229,18 @@ export function TitleBar() {
       >
         <Glyph name={mode === "dark" ? "sun" : "moon"} />
       </BackdropButton>
-      <BackdropButton
-        type="button"
-        aria-pressed={backdrop === "live"}
-        aria-label="动态背景"
-        title={backdrop === "live" ? "背景世界在动，点一下让它停住（更省电）" : "背景世界停住了，点一下让它动起来"}
-        onClick={() => setBackdrop(backdrop === "live" ? "still" : "live")}
-      >
-        <Glyph name={backdrop === "live" ? "pause" : "play"} />
-      </BackdropButton>
+      {/* 只有总览页的世界会动，其他页面不用放这个按钮。 */}
+      {page === "overview" && (
+        <BackdropButton
+          type="button"
+          aria-pressed={backdrop === "live"}
+          aria-label="动态背景"
+          title={backdrop === "live" ? "背景世界在动，点一下让它停住（更省电）" : "背景世界停住了，点一下让它动起来"}
+          onClick={() => setBackdrop(backdrop === "live" ? "still" : "live")}
+        >
+          <Glyph name={backdrop === "live" ? "pause" : "play"} />
+        </BackdropButton>
+      )}
       {page !== "overview" && snapshot && (
         <Status>
           <StatusLamp key={phase} $state={lampOf(phase)} />

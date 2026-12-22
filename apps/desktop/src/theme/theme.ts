@@ -32,6 +32,8 @@ export const theme = {
     wellSolid: "#08090d",
     rule: "rgba(255, 255, 255, 0.13)",
     hover: "rgba(255, 255, 255, 0.07)",
+    /** 按钮、输入框、滑块悬停和拖动时的描边。 */
+    edge: "#ffffff",
 
     /** 「容器」面：浅灰的箱子面板，只给弹窗这类要抓住视线的东西用。 */
     container: "#c6c6c6",
@@ -130,6 +132,7 @@ export const lightTheme: ThemeType = {
     wellSolid: "#e4ebda",
     rule: "rgba(45,65,31,.23)",
     hover: "rgba(65,106,42,.15)",
+    edge: "#276919",
     field: "#ffffff",
     fieldBorder: "#717965",
     green: "#276919",

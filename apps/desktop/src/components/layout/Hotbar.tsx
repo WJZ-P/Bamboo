@@ -165,6 +165,7 @@ const Key = styled.span`
   line-height: 1;
   text-shadow: none;
   @media (max-width: 899px) { padding: 1px 2px; }
+  @media (hover: none) { display: none; }
 `;
 
 const Label = styled.span`

@@ -10,6 +10,7 @@ const SIZES = {
     height: 32px;
     padding: 0 10px 2px;
     gap: 6px;
+    @media (pointer: coarse) { height: 40px; }
   `,
   medium: css`
     height: 40px;
@@ -33,10 +34,10 @@ interface ButtonProps {
 
 /**
  * 方块游戏里的那种按钮：材质面、黑描边、上亮下暗的斜面，底边厚一些像有厚度。
- * 悬停时描边变白（不做过渡，和游戏里一样干脆），按下时整体下沉 2px、斜面反过来。
+ * 悬停时描边变亮（不做过渡，和游戏里一样干脆），按下时整体下沉 2px、斜面反过来。
  *
  * A block-game button: textured face, black outline and a bevel with a thicker bottom
- * edge. Hover turns the outline white instantly; pressing sinks it 2px and flips the bevel.
+ * edge. Hover lights the outline instantly; pressing sinks it 2px and flips the bevel.
  */
 export const Button = styled.button<ButtonProps>`
   display: inline-flex;
@@ -50,6 +51,7 @@ export const Button = styled.button<ButtonProps>`
       width: ${$size === "small" ? 32 : $size === "medium" ? 40 : 60}px;
       padding-right: 0;
       padding-left: 0;
+      ${$size === "small" && css`@media (pointer: coarse) { width: 40px; }`}
     `}
   border: 2px solid ${({ theme }) => theme.color.ink};
   background-color: ${({ theme, $variant = "stone" }) => theme.color[$variant].face};
@@ -65,8 +67,9 @@ export const Button = styled.button<ButtonProps>`
 
   ${focusRing}
 
-  &:hover:not(:disabled) {
-    border-color: #ffffff;
+  /* 触屏点完手指离开后悬停样式会粘住，只给有鼠标的设备。 */
+  @media (hover: hover) {
+    &:hover:not(:disabled) { border-color: ${({ theme }) => theme.color.edge}; }
   }
 
   &:active:not(:disabled) {
@@ -86,7 +89,9 @@ export const Button = styled.button<ButtonProps>`
   @media (prefers-reduced-motion: no-preference) {
     transition: transform ${({ theme }) => theme.motion.press}ms ${({ theme }) => theme.motion.ease};
 
-    &:hover:not(:disabled) { transform: translateY(-2px); }
+    @media (hover: hover) {
+      &:hover:not(:disabled) { transform: translateY(-2px); }
+    }
     &:active:not(:disabled) { transform: translateY(2px); }
   }
 `;
