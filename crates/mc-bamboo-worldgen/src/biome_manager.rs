@@ -6,7 +6,13 @@
 //! 对拍里两边都用「全部群系」做 `possibleBiomes`，正式接进游戏时要换成周围
 //! 3×3 区块群系调色板的并集（那是 `BiomeCondition` 的静态优化，不影响逐格判定）。
 
-use std::sync::{Mutex, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use mc_bamboo_data::registries::{biome, fluid};
 use sha2::{Digest, Sha256};
@@ -14,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     biome::BiomeSource,
     biome_temperature::BiomeClimate,
-    climate::{Sampler, TargetPoint},
+    climate::{ParameterList, Sampler, TargetPoint},
     math::{java_floor_div, quart_to_block},
     sampler::Context,
 };
@@ -110,44 +116,131 @@ impl ClimateCache {
     }
 }
 
-/// 一个生成器的种子和路由固定。相邻雕刻邻域重叠，按区块坐标复用 y=0 气候值。
-/// A generator fixes the seed and router. Overlapping carver scans reuse y=0 climate values.
+/// 雕刻器选群系用的 y=0 气候值，一个生成器一份（种子和路由固定）。
+///
+/// 每个区块要问周围 17×17 个区块起点，相邻区块的窗口几乎重合，所以每个起点只该算一次。
+/// 按 16×16 个区块一片存，一个窗口最多落在四片上；很多玩家分头跑图时各用各的片，不会互相
+/// 挤掉。只留最近用过的 [`CARVER_TILES`] 片，一片 16 KB。
+///
+/// The y=0 climate values carvers pick biomes with; one per generator (fixed seed and router).
+///
+/// Every chunk asks for the 17×17 chunk origins around it and neighbouring windows almost
+/// coincide, so each origin should be sampled once. Values are kept in tiles of 16×16 chunks
+/// and a window touches at most four; players exploring apart use separate tiles and cannot
+/// push each other out. Only the last [`CARVER_TILES`] used tiles stay, 16 KB each.
 #[derive(Debug, Default)]
 pub(crate) struct CarverClimate {
-    rows: OnceLock<Box<[Mutex<ClimateRow>]>>,
+    tiles: Mutex<CarverTiles>,
 }
 
-const CARVER_SIDE: usize = 32;
-type ClimateRow = [Option<ClimateEntry>; CARVER_SIDE];
+#[derive(Debug, Default)]
+struct CarverTiles {
+    /// 片和它最后一次被用到的时刻。 / Tiles with the time of their last use.
+    map: HashMap<(i32, i32), (u64, Arc<CarverTile>)>,
+    clock: u64,
+}
 
-#[derive(Debug, Clone, Copy)]
-struct ClimateEntry {
-    x: i32,
-    z: i32,
-    target: TargetPoint,
+/// 一名飞行的玩家同时用到十来片，够 40 名玩家分头跑图；全满约 8 MB。
+/// A flying player keeps about a dozen tiles in use, so this suits 40 players exploring
+/// apart; about 8 MB when full.
+const CARVER_TILES: usize = 512;
+/// 一片的边长（区块）。 / Tile side in chunks.
+const CARVER_TILE_SIDE: i32 = 16;
+/// 雕刻窗口的边长（区块）。 / Side of the carver window in chunks.
+const CARVER_WINDOW: usize = 17;
+
+#[derive(Debug)]
+struct CarverTile([CarverCell; (CARVER_TILE_SIDE * CARVER_TILE_SIDE) as usize]);
+
+/// 一个区块起点的气候目标点，外加上一次查群系树的结果。
+///
+/// 查树的结果由目标点和「上一次命中的叶子」决定（见 [`crate::climate`]），所以把两者一起
+/// 记下：上一次命中的叶子相同就直接用，不同就真查。`lookup` 高 16 位是上一次的叶子加一
+/// （0 表示没有），低 16 位是命中的叶子加一，整个为 0 表示还没查过。
+///
+/// The climate target of one chunk origin plus its latest biome tree lookup.
+///
+/// A lookup is determined by the target and the previously hit leaf (see
+/// [`crate::climate`]), so both are remembered: the result is reused when the previous leaf
+/// matches and searched for otherwise. The upper 16 bits of `lookup` hold the previous leaf
+/// plus one (0 for none), the lower 16 the hit leaf plus one; 0 means no lookup yet.
+#[derive(Debug, Default)]
+struct CarverCell {
+    target: OnceLock<TargetPoint>,
+    lookup: AtomicU32,
+}
+
+impl CarverCell {
+    /// 和 `parameters.find_leaf(target)` 等价；`previous` 是上一次命中的叶子，返回时换成
+    /// 这一次的。线程本地的那份只在真查时才动，调用方最后补上。
+    ///
+    /// Equals `parameters.find_leaf(target)`. `previous` is the last hit leaf and becomes this
+    /// one. The thread-local copy only moves on a real search; the caller settles it at the end.
+    fn leaf<T>(
+        &self,
+        parameters: &ParameterList<T>,
+        target: TargetPoint,
+        previous: &mut Option<usize>,
+    ) -> usize {
+        let before = previous.map_or(0, |leaf| leaf as u32 + 1);
+        let stored = self.lookup.load(Ordering::Relaxed);
+        let leaf = if stored != 0 && stored >> 16 == before {
+            (stored & 0xFFFF) as usize - 1
+        } else {
+            parameters.set_last_leaf(*previous);
+            let leaf = parameters.find_leaf(target);
+            // 叶子编号放不进 16 位的表不记，每次真查。
+            // Lists whose leaf numbers exceed 16 bits are not remembered.
+            if before <= 0xFFFF && leaf < 0xFFFF {
+                self.lookup
+                    .store((before << 16) | (leaf as u32 + 1), Ordering::Relaxed);
+            }
+            leaf
+        };
+        *previous = Some(leaf);
+        leaf
+    }
 }
 
 impl CarverClimate {
-    fn get(&self, x: i32, z: i32, sample: impl FnOnce() -> TargetPoint) -> TargetPoint {
-        let rows = self.rows.get_or_init(|| {
-            (0..CARVER_SIDE)
-                .map(|_| Mutex::new([None; CARVER_SIDE]))
-                .collect()
+    /// 从 `(min_x, min_z)` 起的窗口落在哪几片上，按 `[x][z]` 排。
+    /// The tiles under the window starting at `(min_x, min_z)`, as `[x][z]`.
+    fn window(&self, min_x: i32, min_z: i32) -> [[Arc<CarverTile>; 2]; 2] {
+        let (tile_x, tile_z) = (
+            min_x.div_euclid(CARVER_TILE_SIDE),
+            min_z.div_euclid(CARVER_TILE_SIDE),
+        );
+        let mut tiles = self.tiles.lock().unwrap_or_else(PoisonError::into_inner);
+        tiles.clock += 1;
+        let clock = tiles.clock;
+        let window = [0, 1].map(|dx| {
+            [0, 1].map(|dz| {
+                let entry = tiles
+                    .map
+                    .entry((tile_x.wrapping_add(dx), tile_z.wrapping_add(dz)))
+                    .or_insert_with(|| {
+                        let cells = std::array::from_fn(|_| CarverCell::default());
+                        (clock, Arc::new(CarverTile(cells)))
+                    });
+                entry.0 = clock;
+                Arc::clone(&entry.1)
+            })
         });
-        // 冲突时直接算，避免让生成线程互等。群系树仍逐次查询以保留平局次序。
-        // Recompute on contention. Always query the biome tree to preserve tie breaking.
-        let Ok(mut row) = rows[z as usize % CARVER_SIDE].try_lock() else {
-            return sample();
-        };
-        let slot = &mut row[x as usize % CARVER_SIDE];
-        if let Some(entry) = slot.as_ref()
-            && (entry.x, entry.z) == (x, z)
-        {
-            return entry.target;
+        // 新片很少（几百个区块才开一片），满了直接扫一遍找最久没用的。
+        // New tiles are rare (one per few hundred chunks), so a full map is simply scanned for
+        // the least recently used one.
+        while tiles.map.len() > CARVER_TILES {
+            let Some(oldest) = tiles
+                .map
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            tiles.map.remove(&oldest);
         }
-        let target = sample();
-        *slot = Some(ClimateEntry { x, z, target });
-        target
+        window
     }
 }
 
@@ -190,25 +283,62 @@ impl<'a> BiomeManager<'a> {
         self
     }
 
-    pub(crate) fn carver_biome(&self, samplers: &crate::settings::Samplers, x: i32, z: i32) -> u32 {
-        let (qx, qz) = (
-            java_floor_div(x.wrapping_mul(16), 4),
-            java_floor_div(z.wrapping_mul(16), 4),
+    /// `(chunk_x, chunk_z)` 周围 17×17 个区块起点的群系，先 x 后 z，查树的先后也是这个。
+    ///
+    /// The biomes at the 17×17 chunk origins around `(chunk_x, chunk_z)`, x outer and z inner,
+    /// which is also the order of the tree lookups.
+    pub(crate) fn carver_biomes(
+        &self,
+        samplers: &crate::settings::Samplers,
+        chunk_x: i32,
+        chunk_z: i32,
+    ) -> [[u32; CARVER_WINDOW]; CARVER_WINDOW] {
+        let (min_x, min_z) = (chunk_x - 8, chunk_z - 8);
+        let quart = |chunk: i32| java_floor_div(chunk.wrapping_mul(16), 4);
+        let mut out = [[0; CARVER_WINDOW]; CARVER_WINDOW];
+        let (BiomeSource::MultiNoise(source), Some(cache)) = (self.source, self.carver_climate)
+        else {
+            for (x, row) in (min_x..).zip(&mut out) {
+                for (z, biome) in (min_z..).zip(row) {
+                    let context = &mut Context::uncached();
+                    *biome = self.noise_biome(samplers, context, quart(x), 0, quart(z));
+                }
+            }
+            return out;
+        };
+        let parameters = source.parameters();
+        let tiles = cache.window(min_x, min_z);
+        let mut previous = parameters.last_leaf();
+        let (first_x, first_z) = (
+            min_x.rem_euclid(CARVER_TILE_SIDE) as usize,
+            min_z.rem_euclid(CARVER_TILE_SIDE) as usize,
         );
-        if let (BiomeSource::MultiNoise(source), Some(cache)) = (self.source, self.carver_climate) {
-            let target = cache.get(x, z, || {
-                climate_at(samplers, &mut Context::uncached(), qx, 0, qz)
-            });
-            self.multi_id(source, target)
-        } else {
-            self.noise_biome(samplers, &mut Context::uncached(), qx, 0, qz)
+        let side = CARVER_TILE_SIDE as usize;
+        for (dx, row) in out.iter_mut().enumerate() {
+            let x = first_x + dx;
+            for (dz, biome) in row.iter_mut().enumerate() {
+                let z = first_z + dz;
+                let cell = &tiles[x / side][z / side].0[x % side * side + z % side];
+                let target = *cell.target.get_or_init(|| {
+                    let (x, z) = (min_x + dx as i32, min_z + dz as i32);
+                    climate_at(samplers, &mut Context::uncached(), quart(x), 0, quart(z))
+                });
+                let leaf = cell.leaf(parameters, target, &mut previous);
+                *biome = self.leaf_id(parameters, leaf);
+            }
         }
+        parameters.set_last_leaf(previous);
+        out
     }
 
     #[inline]
     fn multi_id(&self, source: &crate::biome::MultiNoiseBiomeSource, target: TargetPoint) -> u32 {
         let parameters = source.parameters();
-        let leaf = parameters.find_leaf(target);
+        self.leaf_id(parameters, parameters.find_leaf(target))
+    }
+
+    #[inline]
+    fn leaf_id(&self, parameters: &ParameterList<String>, leaf: usize) -> u32 {
         match self.leaf_ids.get(leaf) {
             Some(Some(id)) => *id,
             _ => self.id(parameters.value_of(leaf)),
@@ -609,6 +739,10 @@ impl CornerCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        Worldgen,
+        chunk::{Generator, OVERWORLD_PRESET, OVERWORLD_SETTINGS},
+    };
 
     #[test]
     fn climate_storage_waits_for_an_in_bounds_lookup() {
@@ -626,25 +760,63 @@ mod tests {
         );
     }
 
-    #[test]
-    fn overlapping_carver_scans_reuse_only_matching_cells() {
+    fn carver_window_matches_single_lookups(preset: &str, centers: &[(i32, i32)]) {
+        let worldgen = Worldgen::shared().unwrap();
+        let generator = Generator::with_settings(worldgen, OVERWORLD_SETTINGS, preset, 7).unwrap();
+        let BiomeSource::MultiNoise(source) = generator.biome_source() else {
+            panic!("multi-noise preset expected");
+        };
+        let samplers = generator.samplers();
         let cache = CarverClimate::default();
-        let mut samples = 0;
-        for center in [0, 1, 32, 0] {
-            for x in center - 8..=center + 8 {
-                for z in -8..=8 {
-                    let expected = TargetPoint::of([x as f32, z as f32, 0.0, 0.0, 0.0, 0.0]);
-                    let result = cache.get(x, z, || {
-                        samples += 1;
-                        expected
-                    });
-                    assert_eq!(result, expected);
-                }
-            }
-            if center == 1 {
-                assert_eq!(samples, 18 * 17);
+        for start in [None, Some(3)] {
+            source.parameters().set_last_leaf(start);
+            let mut plain_leaf = start;
+            for &(x, z) in centers {
+                let cached = generator.biome_manager().with_carver_climate(&cache);
+                let result = cached.carver_biomes(samplers, x, z);
+                let cached_leaf = source.parameters().last_leaf();
+                source.parameters().set_last_leaf(plain_leaf);
+                let expected = generator.biome_manager().carver_biomes(samplers, x, z);
+                plain_leaf = source.parameters().last_leaf();
+                assert_eq!(result, expected, "window at ({x},{z})");
+                assert_eq!(cached_leaf, plain_leaf, "last leaf after ({x},{z})");
             }
         }
+    }
+
+    /// 走缓存的窗口和逐点现算的一样，留下的「上一次命中的叶子」也一样：相邻窗口重叠、
+    /// 负坐标跨片、来回跳都一样。
+    ///
+    /// A cached window equals point-by-point lookups and leaves the same last hit leaf, for
+    /// overlapping neighbours, negative coordinates across tiles and jumps back and forth.
+    #[test]
+    fn carver_windows_match_uncached_lookups() {
+        let centers = [
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (-9, 7),
+            (0, 0),
+            (300, -77),
+            (301, -77),
+            (-9, 7),
+        ];
+        carver_window_matches_single_lookups(OVERWORLD_PRESET, &centers);
+    }
+
+    /// 每个起点只算一次；片数到顶后丢的是最久没用的。
+    /// Each origin is kept once; past the limit the least recently used tile goes.
+    #[test]
+    fn carver_tiles_are_shared_and_bounded() {
+        let cache = CarverClimate::default();
+        let first = cache.window(0, 0);
+        assert!(Arc::ptr_eq(&first[0][1], &cache.window(0, 16)[0][0]));
+        for step in 0..CARVER_TILES as i32 {
+            cache.window(1000 + step * 32, 0);
+            cache.window(0, 0);
+        }
+        assert_eq!(cache.tiles.lock().unwrap().map.len(), CARVER_TILES);
+        assert!(Arc::ptr_eq(&first[0][0], &cache.window(0, 0)[0][0]));
     }
 
     #[test]

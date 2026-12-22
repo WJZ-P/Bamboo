@@ -4,6 +4,8 @@
 //! 树的形状会影响平局时挑哪一个，官方的 `build` 怎么排序、怎么分桶，这里照抄。
 //! 查找还带着「上一次的结果」当初始候选，平局时上一次赢，所以这个状态也要留着。
 
+mod columns;
+
 use std::{
     cell::RefCell,
     sync::{
@@ -11,6 +13,8 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+
+pub(crate) use columns::Columns;
 
 use crate::math::quart_to_block;
 
@@ -172,6 +176,9 @@ pub struct ParameterList<T> {
     points: Arc<[ParameterPoint]>,
     values: Arc<[T]>,
     tree: Arc<SearchTree>,
+    /// 按 `depth` 区间分组的条目；区间种类太多时没有。
+    /// The entries grouped by `depth` span; absent when there are too many distinct spans.
+    groups: Option<Arc<columns::Groups>>,
     /// 该表在进程内的唯一编号，用来索引线程本地的 `lastResult` 槽。
     ///
     /// Process-unique id indexing this table's `lastResult` slot in thread-local storage.
@@ -218,10 +225,12 @@ impl<T> ParameterList<T> {
         let leaves: Vec<Node> = (0..points.len()).map(Node::Leaf).collect();
         let root = build(leaves, &points, children_per_node);
         let tree = Arc::new(SearchTree::new(&root, &points));
+        let groups = columns::Groups::new(&tree, &points).map(Arc::new);
         Self {
             points: points.into(),
             values: values.into(),
             tree,
+            groups,
             id: NEXT_PARAMETER_LIST_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -237,6 +246,7 @@ impl<T> ParameterList<T> {
             points: Arc::clone(&self.points),
             values: Arc::clone(&self.values),
             tree: Arc::clone(&self.tree),
+            groups: self.groups.clone(),
             id: NEXT_PARAMETER_LIST_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -269,6 +279,22 @@ impl<T> ParameterList<T> {
             slots[self.id] = Some(leaf);
             leaf
         })
+    }
+
+    /// 给一批竖列备好查找，每列只有 `depth` 不同；这张表分不了组时是 `None`。
+    ///
+    /// [`Columns::find`] 和 [`find_leaf`](Self::find_leaf) 命中同一片叶子，但「上一次命中」由
+    /// 调用方带着，最后用 [`set_last_leaf`](Self::set_last_leaf) 写回。
+    ///
+    /// Prepare lookups for a batch of columns that vary in `depth` only; `None` when the table
+    /// cannot be grouped. [`Columns::find`] hits the same leaf as [`find_leaf`](Self::find_leaf),
+    /// but the caller carries the last hit and writes it back with
+    /// [`set_last_leaf`](Self::set_last_leaf).
+    pub(crate) fn columns(
+        &self,
+        targets: impl Iterator<Item = TargetPoint>,
+    ) -> Option<Columns<'_>> {
+        Some(self.groups.as_ref()?.columns(&self.points, targets))
     }
 
     /// 下标为 `leaf` 的条目的值。
@@ -364,6 +390,25 @@ impl SearchTree {
                 Link::SubTree(narrow(id))
             }
         }
+    }
+
+    /// 全部叶子，按 [`Self::search`] 碰到它们的次序。
+    /// Every leaf in the order [`Self::search`] meets them.
+    fn visiting_order(&self) -> Vec<u32> {
+        fn visit(tree: &SearchTree, link: Link, out: &mut Vec<u32>) {
+            match link {
+                Link::Leaf(index) => out.push(index),
+                Link::SubTree(node) => {
+                    let (start, end) = tree.nodes[node as usize];
+                    for link in &tree.links[start as usize..end as usize] {
+                        visit(tree, *link, out);
+                    }
+                }
+            }
+        }
+        let mut order = Vec::new();
+        visit(self, self.root, &mut order);
+        order
     }
 
     /// `Climate.RTree.search`：根是叶子时直接返回它，否则从 `candidate` 出发往下找。

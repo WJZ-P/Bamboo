@@ -544,13 +544,13 @@ impl Carvers {
         // 初值不影响结果：每个 (邻域, carver) 都会重新 setLargeFeatureSeed。
         let worldgen_random = WorldgenRandom::new(Random::Legacy(LegacyRandom::new(0)));
         // `generateCarvers` 的邻域是硬编码的 -8..=8，不是 `getRange()` 的 4。
-        for offset_x in -8..=8 {
-            for offset_z in -8..=8 {
-                let neighbor_x = chunk_x + offset_x;
-                let neighbor_z = chunk_z + offset_z;
+        // 选群系不受雕刻影响，整个窗口一次取好；查询先后仍是先 x 后 z。
+        // Carving never affects the biomes, so the whole window is fetched at once; the lookup
+        // order is still x outer, z inner.
+        let biomes = biome_manager.carver_biomes(router, chunk_x, chunk_z);
+        for (neighbor_x, row) in (chunk_x - 8..).zip(&biomes) {
+            for (neighbor_z, &biome) in (chunk_z - 8..).zip(row) {
                 // `WorldGenRegion` 为 null 走 `getBiomeGenerationSettingsForCarver`。
-                let biome = biome_manager.carver_biome(router, neighbor_x, neighbor_z);
-
                 let list = self
                     .per_biome
                     .get(biome as usize)

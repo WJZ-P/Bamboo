@@ -530,6 +530,26 @@ impl Generator {
         });
         let mut first = None;
         let mut result = Vec::with_capacity(sections);
+        // 一列里通常只有 `depth` 随高度变（别的维度带三维噪声时不是），这时按列查。
+        // Usually only `depth` changes up a column (not when another dimension uses 3D noise); then
+        // look up by column.
+        let rows = quart_height as usize;
+        let flat = [0, 1, 2, 3, 5].into_iter().all(|dimension: usize| {
+            columns[dimension]
+                .chunks_exact(rows)
+                .all(|column| column.iter().all(|value| *value == column[0]))
+        });
+        let lookup = flat
+            .then(|| {
+                let targets = (0..16).map(|column| {
+                    TargetPoint::of(std::array::from_fn(|dimension| {
+                        columns[dimension][column * rows]
+                    }))
+                });
+                parameters.columns(targets)
+            })
+            .flatten();
+        let mut previous = parameters.last_leaf();
         for section_y in 0..sections {
             // section 从下到上；x 外、y 中、z 内，和 `LevelChunkSection.fillBiomesFromNoise` 一样。
             let mut cells = Vec::with_capacity(64);
@@ -546,7 +566,13 @@ impl Generator {
                             columns[4][index],
                             columns[5][index],
                         ]);
-                        let leaf = parameters.find_leaf(target);
+                        let leaf = match &lookup {
+                            Some(lookup) => {
+                                lookup.find((x + z * 4) as usize, target.depth, previous)
+                            }
+                            None => parameters.find_leaf(target),
+                        };
+                        previous = Some(leaf);
                         first.get_or_insert((target, leaf));
                         cells.push(match ids[leaf] {
                             Some(id) => id,
@@ -557,6 +583,7 @@ impl Generator {
             }
             result.push(cells);
         }
+        parameters.set_last_leaf(previous);
         for column in columns.into_iter().rev() {
             context.release(column);
         }
