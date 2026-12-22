@@ -6882,6 +6882,8 @@ mod island_split_bench;
 #[cfg(test)]
 #[path = "world/island_split_tests.rs"]
 mod island_split_tests;
+#[cfg(test)]
+mod machine_bench;
 #[path = "world/plugin.rs"]
 mod plugin;
 #[cfg(test)]

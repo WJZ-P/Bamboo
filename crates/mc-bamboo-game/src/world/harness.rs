@@ -101,6 +101,14 @@ impl Client {
         self.sink.0.lock().unwrap().bytes.clear();
     }
 
+    /// 收到了还没取走的字节数。
+    ///
+    /// Bytes received and not yet taken.
+    #[cfg(test)]
+    pub(crate) fn pending_bytes(&self) -> usize {
+        self.sink.0.lock().unwrap().bytes.len()
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.sink.0.lock().unwrap().closed
     }
