@@ -1314,10 +1314,19 @@ pub(super) fn push_and_pickup(me: &mut Entity, world: &mut World) {
     world
         .level()
         .for_each_entity_in_section_order(bounds, &mut |other| {
+            // 推了也没效果的矿车不取出来：一格铁轨上叠着的一堆矿车互相都是这样。
+            // A cart whose push does nothing stays in the table; carts stacked on one rail
+            // are all like that to each other.
             if other.uid != me.id
                 && !other.removed
-                && (matches!(other.kind, KindPublic::Minecart(_))
-                    || fast && matches!(other.kind, KindPublic::Mob(_) | KindPublic::Boat(_)))
+                && match other.kind {
+                    KindPublic::Minecart(_) => {
+                        cart_push(other.position, other.yaw, me.position).is_some()
+                            && !other.passengers.contains(&me.id)
+                    }
+                    KindPublic::Mob(_) | KindPublic::Boat(_) => fast,
+                    _ => false,
+                }
             {
                 candidates.push(other.uid);
             }
@@ -1497,30 +1506,18 @@ pub(super) fn push_minecart(cart: &mut Entity, other: &mut Entity) {
     if cart.passengers.contains(&other.id) || other.kind.mob().is_some_and(|mob| mob.no_physics) {
         return;
     }
-    let offset = Vec3::new(
-        other.position.x - cart.position.x,
-        0.0,
-        other.position.z - cart.position.z,
-    );
-    let dist_sq = offset.length_sqr();
-    if dist_sq < f64::from(1.0e-4_f32) {
-        return;
-    }
-    let distance = dist_sq.sqrt();
-    let normal = Vec3::new(offset.x / distance, 0.0, offset.z / distance);
-    let scale = (1.0 / distance).min(1.0);
-    let push = normal.scale(scale).scale(f64::from(0.1_f32)).scale(0.5);
     let EntityKind::Minecart(other_state) = &other.kind else {
+        let Some((_, push)) = push_away(cart.position, other.position) else {
+            return;
+        };
         cart.delta = cart.delta.add(Vec3::new(-push.x, 0.0, -push.z));
         other.delta = other.delta.add(Vec3::new(push.x / 4.0, 0.0, push.z / 4.0));
         other.with_mob(|_, mob| mob.needs_sync = true);
         return;
     };
-    let yaw = f64::from(cart.y_rot * 0.017_453_292_f32);
-    let facing = Vec3::new(f64::from(mth::cos(yaw)), 0.0, f64::from(mth::sin(yaw))).normalize();
-    if (normal.x * facing.x + normal.z * facing.z).abs() < f64::from(0.8_f32) {
+    let Some(push) = cart_push(cart.position, cart.y_rot, other.position) else {
         return;
-    }
+    };
     let a = cart.delta;
     let b = other.delta;
     match (state.kind().is_furnace(), other_state.kind().is_furnace()) {
@@ -1547,6 +1544,38 @@ pub(super) fn push_minecart(cart: &mut Entity, other: &mut Entity) {
                 .add(Vec3::new(x + push.x, 0.0, z + push.z));
         }
     }
+}
+
+/// 从 `cart` 推向 `other` 的水平方向和推力；几乎重叠时推不动。
+///
+/// The horizontal direction and push from `cart` towards `other`; none when they coincide.
+fn push_away(cart: Vec3, other: Vec3) -> Option<(Vec3, Vec3)> {
+    let offset = Vec3::new(other.x - cart.x, 0.0, other.z - cart.z);
+    let dist_sq = offset.length_sqr();
+    if dist_sq < f64::from(1.0e-4_f32) {
+        return None;
+    }
+    let distance = dist_sq.sqrt();
+    let normal = Vec3::new(offset.x / distance, 0.0, offset.z / distance);
+    let scale = (1.0 / distance).min(1.0);
+    let push = normal.scale(scale).scale(f64::from(0.1_f32)).scale(0.5);
+    Some((normal, push))
+}
+
+/// 两辆矿车之间的推力：`other` 不在 `cart` 车头或车尾方向上时推不动。
+///
+/// The push between two carts; none unless `other` is ahead of or behind `cart`.
+fn cart_push(cart: Vec3, y_rot: f32, other: Vec3) -> Option<Vec3> {
+    let (normal, push) = push_away(cart, other)?;
+    let yaw = f64::from(y_rot * 0.017_453_292_f32);
+    let facing = Vec3::new(f64::from(mth::cos(yaw)), 0.0, f64::from(mth::sin(yaw))).normalize();
+    let aligned = (normal.x * facing.x + normal.z * facing.z).abs();
+    // `NaN` 照官方算推得动。
+    // As in vanilla, a `NaN` still pushes.
+    if aligned < f64::from(0.8_f32) {
+        return None;
+    }
+    Some(push)
 }
 
 /// `MinecartFurnace.tick`：燃料递减，用完清空推力，冒烟粒子消耗一次实体随机数。
@@ -1728,6 +1757,81 @@ mod tests {
         let uid = world.spawn_entity(cart);
         let cart = world.tick_one_entity_kept(uid).unwrap();
         assert_eq!(cart.stuck_speed_multiplier, Vec3::default());
+    }
+
+    /// 推了没效果的矿车不取出来，和官方那样逐辆推一遍的结果一样：重叠的、旁边的、前后的、
+    /// 载着自己的都有。
+    ///
+    /// Leaving out carts whose push does nothing matches pushing every one in turn, over carts
+    /// that overlap, stand beside, stand in line and carry the pusher.
+    #[test]
+    fn skipped_cart_pushes_would_have_done_nothing() {
+        let random = crate::random::LegacyRandom::new(20_261_222);
+        let kinds = [
+            MinecartKind::Rideable,
+            MinecartKind::Chest,
+            MinecartKind::Furnace,
+        ];
+        let around = |reach: f64| (random.next_double() - 0.5) * reach;
+        let (mut pushed, mut left) = (0, 0);
+        for _ in 0..500 {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            let center = Vec3::new(0.5, 64.0, 0.5);
+            let mut others = Vec::new();
+            for _ in 0..6 {
+                let offset = match random.next_int(3) {
+                    0 => Vec3::default(),
+                    1 => Vec3::new(around(0.03), 0.0, around(0.03)),
+                    _ => Vec3::new(around(2.0), 0.0, around(2.0)),
+                };
+                let kind = kinds[random.next_int(3) as usize];
+                let mut cart = Entity::minecart(kind, center.add(offset));
+                cart.y_rot = (random.next_int(8) * 45) as f32;
+                cart.delta = Vec3::new(around(0.4), 0.0, around(0.4));
+                others.push(world.spawn_entity(cart));
+            }
+            let mut me = Entity::minecart(kinds[random.next_int(3) as usize], center);
+            me.delta = Vec3::new(around(0.4), 0.0, around(0.4));
+            let uid = world.spawn_entity(me);
+            if random.next_int(4) == 0 {
+                world.with_entity_mut(others[0], &mut |cart| {
+                    super::super::riding::add_passenger(&mut cart.passengers, uid, false);
+                });
+            }
+            let mut me = world.level_mut().take_entity(uid).unwrap();
+
+            let bounds = me
+                .bounding_box()
+                .inflate(f64::from(0.2_f32), 0.0, f64::from(0.2_f32));
+            let mut expected_me = me.clone();
+            let mut order = Vec::new();
+            world
+                .level()
+                .for_each_entity_in_section_order(bounds, &mut |other| order.push(other.uid));
+            let mut expected: std::collections::BTreeMap<EntityUid, Entity> = others
+                .iter()
+                .map(|&uid| (uid, world.entity(uid).unwrap()))
+                .collect();
+            for uid in order {
+                let cart = expected.get_mut(&uid).unwrap();
+                let before = cart.delta;
+                push_minecart(cart, &mut expected_me);
+                if cart.delta == before {
+                    left += 1;
+                } else {
+                    pushed += 1;
+                }
+            }
+
+            push_and_pickup(&mut me, &mut world);
+            assert_eq!(me, expected_me);
+            for (uid, cart) in expected {
+                assert_eq!(world.entity(uid).unwrap(), cart);
+            }
+        }
+        assert!(pushed > 300 && left > 1_000, "{pushed} {left}");
     }
 
     #[test]
