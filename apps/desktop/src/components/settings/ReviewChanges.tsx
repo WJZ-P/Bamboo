@@ -32,6 +32,10 @@ function summary(key: Key, value: ServerSettings[Key]) {
   if (key === "forwardingSecret") return "（隐藏）";
   if (typeof value === "boolean") return value ? "开启" : "关闭";
   if (typeof value === "number" && !Number.isFinite(value)) return "输入未完成";
+  const field = FIELDS.find(f => f.key === key);
+  if (field?.control === "select" || field?.control === "choice") {
+    return field.options.find(option => option.value === value)?.label ?? String(value);
+  }
   return String(value).slice(0, 100) + (String(value).length > 100 ? "…" : "") || "（空）";
 }
 

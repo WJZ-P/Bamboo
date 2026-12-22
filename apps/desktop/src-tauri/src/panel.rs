@@ -255,6 +255,7 @@ enum PanelRequest {
         name: String,
     },
     LoadSettings,
+    CurrentSettings,
     DefaultSettings,
     StartServer {
         settings: Box<ServerSettings>,
@@ -284,6 +285,7 @@ async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
         ListPlugins => return Ok(json!(server.plugins(host).await?)),
         ListBackups => return Ok(json!(server.list_backups(host).await?)),
         VerifyBackup { name } => return Ok(json!(server.verify_backup(host, name).await?)),
+        CurrentSettings => return Ok(json!(settings::current(host)?)),
         DefaultSettings => return Ok(json!(settings::defaults(host)?)),
         _ => {}
     }

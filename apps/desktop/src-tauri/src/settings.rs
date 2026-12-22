@@ -11,6 +11,9 @@ use std::{fs, path::Path, time::Duration};
 
 pub use crate::host::server_directory;
 use crate::host::{AppHandle, old_settings_path};
+use mc_bamboo_game::server_properties::{
+    difficulty_name, game_mode_name, parse_difficulty, parse_game_mode,
+};
 use mc_bamboo_game::world_options::{FlatSettings, LevelType};
 use mc_bamboo_game::{
     MAX_CHUNK_WORKER_THREADS, MAX_ENTITY_COLLISIONS, MAX_ENTITY_THREADS, MAX_MOB_DISTANCE,
@@ -30,6 +33,27 @@ pub(crate) const OLD_SETTINGS_FILE: &str = "server-settings.json";
 
 /// 进入游戏之前的停留时限上限，纯粹是界面上的护栏，服务端本身不限制。
 const MAX_PRE_PLAY_TIMEOUT_SECONDS: u64 = 3600;
+
+/// 界面上模拟距离的上限。服务端不限制这个值，但玩家的模拟票在 31 区块就到顶，再大效果一样。
+///
+/// The UI's upper bound for the simulation distance. The server takes any value, but the
+/// player simulation ticket saturates at 31 chunks, so more changes nothing.
+const MAX_SIMULATION_DISTANCE: i32 = 32;
+
+/// 界面显示 `raw` 时用的值：负数的半径、分钟数和 0 同义，过大的模拟距离和上限同义。
+/// 所以文件里任何能开服的值在界面上都合法，不会因为一项少见的写法存不了别的设置。
+///
+/// What the UI shows for a raw file value. Negative radii and minutes mean the same as 0, and
+/// an oversized simulation distance the same as the maximum, so every value the server can
+/// start with is also valid in the UI.
+fn shown(raw: i32, max: i32) -> i32 {
+    raw.clamp(0, max)
+}
+
+/// 界面上没动过的值照文件里原来的写法留着。 / Keep the file's spelling of an untouched value.
+fn unless_untouched(value: i32, raw: i32, max: i32) -> i32 {
+    if value == shown(raw, max) { raw } else { value }
+}
 
 /// 从代理接收玩家信息的方式，和 [`ForwardingMode`] 一一对应。
 ///
@@ -177,6 +201,46 @@ pub struct ServerSettings {
     pub motd: String,
     pub max_players: u32,
     pub view_distance: u8,
+    /// 默认游戏模式（`gamemode`），官方的名字。每次开服都盖过存档里的默认模式，但只有第一次
+    /// 进服的玩家按它来，来过的玩家用自己存档里的模式。
+    ///
+    /// The default game mode (`gamemode`) by its official name. It overrides the saved default
+    /// on every start, yet only first-time players get it; others keep their own saved mode.
+    pub game_mode: String,
+    /// `force-gamemode`：玩家每次进服都换回默认游戏模式。
+    ///
+    /// `force-gamemode`: players get the default game mode on every join.
+    pub force_game_mode: bool,
+    /// 难度（`difficulty`），官方的名字。每次开服都盖过存档和 `/difficulty` 设的难度。
+    ///
+    /// The difficulty by its official name; it overrides the save and `/difficulty` on every
+    /// start.
+    pub difficulty: String,
+    /// `hardcore`：只对新建的世界生效，已有存档以 `level.dat` 为准。
+    ///
+    /// `hardcore`: only for a new world; an existing save follows its `level.dat`.
+    pub hardcore: bool,
+    /// `white-list`：开服时开不开白名单。`/whitelist on|off` 也会改写这一项。
+    ///
+    /// `white-list`: whether the whitelist is on at startup. `/whitelist on|off` writes it too.
+    pub white_list: bool,
+    /// `spawn-protection`：出生点保护半径（格），0 = 不保护。
+    ///
+    /// `spawn-protection`: the protected radius in blocks; 0 is off.
+    pub spawn_protection: i32,
+    /// `allow-flight`：不踢悬空太久的玩家。
+    ///
+    /// `allow-flight`: do not kick players that float for too long.
+    pub allow_flight: bool,
+    /// `simulation-distance`：玩家周围多少区块内生物、作物和机器会动。
+    ///
+    /// `simulation-distance`: how many chunks around a player tick.
+    pub simulation_distance: i32,
+    /// `player-idle-timeout`：挂机多少分钟踢出，0 = 不踢。`/setidletimeout` 也会改写这一项。
+    ///
+    /// `player-idle-timeout`: minutes before an idle kick; 0 is off. `/setidletimeout` writes
+    /// it too.
+    pub player_idle_timeout: i32,
     /// 连接进入游戏之前可以停留的秒数。
     pub pre_play_timeout_seconds: u64,
     /// 同时处于进入游戏之前阶段的连接上限。
@@ -284,6 +348,15 @@ impl ServerSettings {
             motd: official.motd.clone(),
             max_players: official.max_players,
             view_distance: official.view_distance,
+            game_mode: game_mode_name(official.game_mode).to_owned(),
+            force_game_mode: official.force_game_mode,
+            difficulty: difficulty_name(official.difficulty).to_owned(),
+            hardcore: official.hardcore,
+            white_list: official.white_list,
+            spawn_protection: shown(official.spawn_protection, i32::MAX),
+            allow_flight: official.allow_flight,
+            simulation_distance: shown(official.simulation_distance, MAX_SIMULATION_DISTANCE),
+            player_idle_timeout: shown(official.player_idle_timeout, i32::MAX),
             pre_play_timeout_seconds: bamboo.pre_play_timeout.as_secs(),
             max_pre_play_connections: u32::try_from(bamboo.max_pre_play_connections)
                 .unwrap_or(u32::MAX),
@@ -316,6 +389,20 @@ impl ServerSettings {
         }
     }
 
+    /// 开服期间 `/whitelist on|off` 和 `/setidletimeout` 会改写 `server.properties`，界面手上还是
+    /// 旧值。这两项以文件为准，不然重启一次就会把命令改的又改回去。
+    ///
+    /// While running, `/whitelist on|off` and `/setidletimeout` rewrite `server.properties`
+    /// behind the UI's back. Take those two from the file, or a restart would undo the command.
+    pub(crate) fn with_command_writes(&self, files: &ConfigFiles) -> Self {
+        let current = Self::from_files(files, "");
+        Self {
+            white_list: current.white_list,
+            player_idle_timeout: current.player_idle_timeout,
+            ..self.clone()
+        }
+    }
+
     /// 起服用的配置：以服务器目录里的两份文件为底（界面上没有的官方项和高级项都从那里来，
     /// 和命令行版同一套规则），再盖上界面上的值。
     ///
@@ -342,6 +429,26 @@ impl ServerSettings {
         official.motd = self.motd.clone();
         official.max_players = self.max_players;
         official.view_distance = self.view_distance;
+        official.game_mode = parse_game_mode(&self.game_mode);
+        official.force_game_mode = self.force_game_mode;
+        if let Some(difficulty) = parse_difficulty(&self.difficulty) {
+            official.difficulty = difficulty;
+        }
+        official.hardcore = self.hardcore;
+        official.white_list = self.white_list;
+        official.spawn_protection =
+            unless_untouched(self.spawn_protection, official.spawn_protection, i32::MAX);
+        official.allow_flight = self.allow_flight;
+        official.simulation_distance = unless_untouched(
+            self.simulation_distance,
+            official.simulation_distance,
+            MAX_SIMULATION_DISTANCE,
+        );
+        official.player_idle_timeout = unless_untouched(
+            self.player_idle_timeout,
+            official.player_idle_timeout,
+            i32::MAX,
+        );
         official.online_mode = self.online_mode;
         official.prevent_proxy_connections = self.prevent_proxy_connections;
         official.enforce_secure_profile = self.enforce_secure_profile;
@@ -405,6 +512,24 @@ impl ServerSettings {
             return Err(format!(
                 "视距必须在 {MIN_VIEW_DISTANCE} 到 {MAX_VIEW_DISTANCE} 之间"
             ));
+        }
+        if game_mode_name(parse_game_mode(&self.game_mode)) != self.game_mode {
+            return Err("游戏模式只能是 survival / creative / adventure / spectator".to_owned());
+        }
+        if parse_difficulty(&self.difficulty).map(difficulty_name) != Some(self.difficulty.as_str())
+        {
+            return Err("难度只能是 peaceful / easy / normal / hard".to_owned());
+        }
+        if self.spawn_protection < 0 {
+            return Err("出生点保护不能是负数，0 表示不保护".to_owned());
+        }
+        if !(0..=MAX_SIMULATION_DISTANCE).contains(&self.simulation_distance) {
+            return Err(format!(
+                "模拟距离必须在 0 到 {MAX_SIMULATION_DISTANCE} 之间"
+            ));
+        }
+        if self.player_idle_timeout < 0 {
+            return Err("挂机踢出不能是负数，0 表示不踢".to_owned());
         }
         if !(1..=MAX_PRE_PLAY_TIMEOUT_SECONDS).contains(&self.pre_play_timeout_seconds) {
             return Err(format!(
@@ -488,6 +613,20 @@ pub fn load(app: &AppHandle) -> Result<ServerSettings, String> {
     let files =
         load_or_create(&directory, true).map_err(|error| format!("读取配置失败：{error}"))?;
     log_startup(&directory, &files);
+    Ok(ServerSettings::from_files(
+        &files,
+        &directory.display().to_string(),
+    ))
+}
+
+/// 只读地看一眼两份文件现在的内容：不补键、不写回，也不重打一遍启动日志。命令改过
+/// `server.properties` 之后，设置页靠它跟上。
+///
+/// Read both files as they are now, without writing back or repeating the startup log. The
+/// settings page uses it to follow commands that changed `server.properties`.
+pub fn current(app: &AppHandle) -> Result<ServerSettings, String> {
+    let directory = server_directory(app)?;
+    let files = read(&directory).map_err(|error| format!("读取配置失败：{error}"))?;
     Ok(ServerSettings::from_files(
         &files,
         &directory.display().to_string(),
@@ -658,6 +797,15 @@ mod tests {
         let defaults = ServerSettings::default();
         assert_eq!(defaults.motd, "A Minecraft Server");
         assert_eq!(defaults.view_distance, 10);
+        assert_eq!(defaults.game_mode, "survival");
+        assert!(!defaults.force_game_mode);
+        assert_eq!(defaults.difficulty, "easy");
+        assert!(!defaults.hardcore);
+        assert!(!defaults.white_list);
+        assert_eq!(defaults.spawn_protection, 16);
+        assert!(!defaults.allow_flight);
+        assert_eq!(defaults.simulation_distance, 10);
+        assert_eq!(defaults.player_idle_timeout, 0);
         assert!(defaults.online_mode);
         assert_eq!(defaults.entity_threads, 0, "0 = 自动");
         assert_eq!(defaults.max_entity_collisions, 8);
@@ -719,6 +867,15 @@ mod tests {
             motd: "hello".to_owned(),
             max_players: 7,
             view_distance: 12,
+            game_mode: "creative".to_owned(),
+            force_game_mode: true,
+            difficulty: "hard".to_owned(),
+            hardcore: true,
+            white_list: true,
+            spawn_protection: 5,
+            allow_flight: true,
+            simulation_distance: 6,
+            player_idle_timeout: 15,
             pre_play_timeout_seconds: 45,
             max_pre_play_connections: 64,
             keep_alive_seconds: 20,
@@ -748,6 +905,16 @@ mod tests {
         assert_eq!(config.motd, "hello");
         assert_eq!(config.max_players, 7);
         assert_eq!(config.view_distance, 12);
+        let play = &config.properties;
+        assert_eq!(play.game_mode.map(game_mode_name), Some("creative"));
+        assert!(play.force_game_mode);
+        assert_eq!(play.difficulty.map(difficulty_name), Some("hard"));
+        assert!(play.hardcore);
+        assert!(config.white_list);
+        assert_eq!(play.spawn_protection, 5);
+        assert!(play.allow_flight);
+        assert_eq!(play.simulation_distance, 6);
+        assert_eq!(play.player_idle_timeout, 15);
         assert_eq!(config.pre_play_timeout, Duration::from_secs(45));
         assert_eq!(config.max_pre_play_connections, 64);
         assert_eq!(config.keep_alive_interval, Duration::from_secs(20));
@@ -987,6 +1154,121 @@ mod tests {
         assert!(!config.broadcast_console_to_ops);
     }
 
+    /// 在界面上改难度和白名单，只动这两行：别的官方键、没实现的键、自己加的键和
+    /// `bamboo.toml` 都还在，值也没变。
+    ///
+    /// Changing the difficulty and the whitelist in the UI touches those two lines only: other
+    /// official keys, unimplemented keys, custom keys and `bamboo.toml` keep their values.
+    #[test]
+    fn saving_gameplay_settings_changes_only_their_lines() {
+        let temp = Temp::new();
+        let properties = temp.0.join(PROPERTIES_FILE);
+        fs::write(
+            &properties,
+            "# 自己写的注释\nmotd=家 a\\=b\ndifficulty=2\nspawn-protection=-1\nsimulation-distance=64\n\
+             player-idle-timeout=-5\nrcon.password=hunter2\nsync-chunk-writes=false\nmy-own-key=kept\n",
+        )
+        .unwrap();
+        let expected = ServerSettings::from_files(&load_or_create(&temp.0, true).unwrap(), "");
+        let label = temp.0.display().to_string();
+        let expected = ServerSettings {
+            server_directory: label,
+            ..expected
+        };
+        assert_eq!(expected.difficulty, "normal", "编号 2 显示成名字");
+        assert_eq!(expected.spawn_protection, 0);
+        assert_eq!(expected.simulation_distance, MAX_SIMULATION_DISTANCE);
+        assert_eq!(expected.player_idle_timeout, 0);
+        assert_eq!(expected.validate(), Ok(()));
+        let lines = || -> Vec<String> {
+            fs::read_to_string(&properties)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        };
+        let before = lines();
+        let bamboo = fs::read(temp.0.join(BAMBOO_FILE)).unwrap();
+        let next = ServerSettings {
+            difficulty: "hard".to_owned(),
+            white_list: true,
+            ..expected.clone()
+        };
+        let saved = save_checked(&temp.0, &next, &expected).unwrap();
+        assert!(saved.saved);
+        assert_eq!(saved.settings, next);
+        let after = lines();
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+        assert_eq!(
+            changed,
+            [
+                (
+                    &"difficulty=normal".to_owned(),
+                    &"difficulty=hard".to_owned()
+                ),
+                (
+                    &"white-list=false".to_owned(),
+                    &"white-list=true".to_owned()
+                ),
+            ]
+        );
+        for kept in [
+            "motd=家 a\\=b",
+            "spawn-protection=-1",
+            "simulation-distance=64",
+            "player-idle-timeout=-5",
+            "rcon.password=hunter2",
+            "sync-chunk-writes=false",
+            "my-own-key=kept",
+        ] {
+            assert!(after.iter().any(|line| line == kept), "{kept}: {after:?}");
+        }
+        assert_eq!(fs::read(temp.0.join(BAMBOO_FILE)).unwrap(), bamboo);
+    }
+
+    /// 配置文件读不了时（这里借缺了行为准则文件夹来触发），保存要报错，原文件一个字节都不动。
+    ///
+    /// When the files cannot be read (triggered here by a missing code of conduct folder),
+    /// saving fails and leaves every byte of them alone.
+    #[test]
+    fn saving_over_unreadable_files_fails_without_touching_them() {
+        let temp = Temp::new();
+        let texts = [
+            "enable-code-of-conduct=true\nmotd=mine\n",
+            "entity_threads = 3\n",
+        ];
+        let paths = [PROPERTIES_FILE, BAMBOO_FILE].map(|file| temp.0.join(file));
+        for (path, text) in paths.iter().zip(texts) {
+            fs::write(path, text).unwrap();
+        }
+        let settings = ServerSettings::default();
+        assert!(save_checked(&temp.0, &settings, &settings).is_err());
+        assert!(load_or_create(&temp.0, true).is_err());
+        for (path, text) in paths.iter().zip(texts) {
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+    }
+
+    /// 开服期间命令改的两项以文件为准，别的项照界面手上的那份。
+    ///
+    /// The two entries commands write come from the file; everything else stays as the UI has it.
+    #[test]
+    fn values_written_by_commands_win_over_the_ui_copy() {
+        let mut files = ConfigFiles::default();
+        let known = ServerSettings::from_files(&files, "/srv");
+        files.official.white_list = true;
+        files.official.player_idle_timeout = 9;
+        let refreshed = known.with_command_writes(&files);
+        assert_eq!(refreshed, ServerSettings::from_files(&files, "/srv"));
+        files.official.motd = "手改的".to_owned();
+        assert_ne!(
+            known.with_command_writes(&files),
+            ServerSettings::from_files(&files, "/srv"),
+            "别的改动仍要先核对"
+        );
+    }
+
     /// 世界生成四项在界面 JSON 里的拼写是固定的 camelCase，读写要能原样往返。
     /// The four world-gen fields keep fixed camelCase spellings in the UI JSON and
     /// must survive a round trip unchanged.
@@ -1184,6 +1466,34 @@ mod tests {
         assert!(validate(|settings| settings.view_distance = MIN_VIEW_DISTANCE).is_ok());
         assert!(validate(|settings| settings.view_distance = MAX_VIEW_DISTANCE).is_ok());
         assert!(validate(|settings| settings.view_distance = MAX_VIEW_DISTANCE + 1).is_err());
+    }
+
+    #[test]
+    fn gameplay_values_outside_the_official_ones_are_rejected() {
+        for mode in ["survival", "creative", "adventure", "spectator"] {
+            assert!(validate(|settings| settings.game_mode = mode.to_owned()).is_ok());
+        }
+        for level in ["peaceful", "easy", "normal", "hard"] {
+            assert!(validate(|settings| settings.difficulty = level.to_owned()).is_ok());
+        }
+        // 服务端会把认不出的写法悄悄换掉，编号也认；界面只收规范的名字。
+        for bad in ["", "Hard", "1", "nightmare"] {
+            assert!(validate(|settings| settings.game_mode = bad.to_owned()).is_err());
+            assert!(validate(|settings| settings.difficulty = bad.to_owned()).is_err());
+        }
+        assert!(validate(|settings| settings.spawn_protection = -1).is_err());
+        assert!(validate(|settings| settings.spawn_protection = 0).is_ok());
+        assert!(validate(|settings| settings.player_idle_timeout = -1).is_err());
+        assert!(validate(|settings| settings.player_idle_timeout = 0).is_ok());
+        assert!(validate(|settings| settings.simulation_distance = -1).is_err());
+        assert!(validate(|settings| settings.simulation_distance = 0).is_ok());
+        assert!(
+            validate(|settings| settings.simulation_distance = MAX_SIMULATION_DISTANCE).is_ok()
+        );
+        assert!(
+            validate(|settings| settings.simulation_distance = MAX_SIMULATION_DISTANCE + 1)
+                .is_err()
+        );
     }
 
     #[test]

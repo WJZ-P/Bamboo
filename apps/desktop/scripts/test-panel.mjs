@@ -27,6 +27,9 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
       "view-distance=3",
       "simulation-distance=3",
       "online-mode=false",
+      "# a note",
+      "rcon.password=hunter2",
+      "my-own-key=kept",
       "",
     ].join("\n"),
   );
@@ -156,6 +159,41 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
     after = await rpc("get_snapshot");
   }
   assert.ok(after.running && after.startedAtMs > before.startedAtMs, "the server did not come back");
+  // The gameplay keys share server.properties. Saving them leaves every other line alone.
+  const lines = async () => (await readFile(join(dir, "server.properties"), "utf8")).split("\n");
+  const logged = async (pattern) => {
+    for (let i = 0; i < 100; ++i) {
+      if ((await rpc("recent_logs")).some(line => pattern.test(line.message))) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.fail("not logged: " + pattern);
+  };
+  assert.deepEqual([settings.difficulty, settings.whiteList], ["easy", false]);
+  const linesBefore = await lines();
+  assert.ok(linesBefore.includes("rcon.password=hunter2") && linesBefore.includes("my-own-key=kept"));
+  const play = { ...settings, difficulty: "hard", whiteList: true };
+  assert.equal((await rpc("save_settings", { settings: play, expected: settings })).saved, true);
+  const linesAfter = await lines();
+  assert.equal(linesAfter.length, linesBefore.length);
+  assert.deepEqual(linesAfter.filter((line, i) => line !== linesBefore[i]), ["difficulty=hard", "white-list=true"]);
+  // The saved world is easy. The file wins on the next start.
+  await rpc("send_command", { command: "difficulty" });
+  await logged(/The difficulty is Easy/);
+  await rpc("restart_server", { settings: play });
+  await rpc("send_command", { command: "difficulty" });
+  await logged(/The difficulty is Hard/);
+  // Commands rewrite these two keys behind the page. Its older copy must still restart the server
+  // and must not undo them.
+  await rpc("send_command", { command: "whitelist off" });
+  await rpc("send_command", { command: "setidletimeout 7" });
+  let current;
+  for (let i = 0; i < 100 && (current?.whiteList !== false || current.playerIdleTimeout !== 7); ++i) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    current = await rpc("current_settings");
+  }
+  assert.deepEqual(current, { ...play, whiteList: false, playerIdleTimeout: 7 });
+  assert.equal((await rpc("restart_server", { settings: play })).running, true);
+  assert.deepEqual(await rpc("current_settings"), current);
   // A directory change on disk only applies after a full stop, not to the running generation.
   const custom = join(dir, "custom plugins");
   await mkdir(custom);

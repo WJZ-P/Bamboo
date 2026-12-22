@@ -31,6 +31,12 @@ export type SectionId = (typeof SECTIONS)[number]["id"];
 export const GROUPS = [
   { id: "basic", section: "official", title: "基本", hint: "玩家怎么找到这台服务器。" },
   {
+    id: "play",
+    section: "official",
+    title: "玩法",
+    hint: "难度多高、怎么玩、谁能进。重启服务器后生效，对老存档和老玩家的影响见各项说明。",
+  },
+  {
     id: "world",
     section: "official",
     title: "世界生成",
@@ -153,6 +159,10 @@ export type SettingField =
 const MAX_KEEP_ALIVE_SECONDS = 29;
 /** 帧长度上限是 2 MiB 差一字节，阈值到了这里就等于永远不压缩。 */
 const MAX_COMPRESSION_THRESHOLD = 2_097_151;
+/** 官方配置里整数键的上限，Java 的 `int`。 */
+const MAX_INT = 2_147_483_647;
+/** 模拟距离再大也没有区别了，和 `settings.rs` 的 `MAX_SIMULATION_DISTANCE` 一致。 */
+const MAX_SIMULATION_DISTANCE = 32;
 /** 服务端能接受的实体线程数上限。 */
 const MAX_ENTITY_THREADS = 256;
 /** 推挤上限的合法上限，和 `MAX_ENTITY_COLLISIONS` 一致（缺省 8，和 Paper 一样）。 */
@@ -229,6 +239,100 @@ export const FIELDS: readonly SettingField[] = [
     unit: "区块",
     wide: true,
     hint: "渲染半径越大，玩家进服时传输的区块越多。",
+  },
+  {
+    key: "difficulty",
+    group: "play",
+    fileKey: "difficulty",
+    label: "难度",
+    control: "select",
+    options: [
+      { value: "peaceful", label: "和平" },
+      { value: "easy", label: "简单" },
+      { value: "normal", label: "普通" },
+      { value: "hard", label: "困难" },
+    ],
+    hint: "老存档也按这里来：每次开服都会盖过存档里的难度，用 /difficulty 改的只管到停服。极限模式的世界固定为困难。",
+  },
+  {
+    key: "gameMode",
+    group: "play",
+    fileKey: "gamemode",
+    label: "默认游戏模式",
+    control: "select",
+    options: [
+      { value: "survival", label: "生存" },
+      { value: "creative", label: "创造" },
+      { value: "adventure", label: "冒险" },
+      { value: "spectator", label: "旁观" },
+    ],
+    hint: "只管第一次进服的玩家，来过的玩家还是原来的模式。要改他们，用 /gamemode 或打开下一项。",
+  },
+  {
+    key: "forceGameMode",
+    group: "play",
+    fileKey: "force-gamemode",
+    label: "每次进服都换回默认模式",
+    control: "toggle",
+    hint: "打开后所有人进服时都换成上面的默认模式，管理员也一样。",
+  },
+  {
+    key: "whiteList",
+    group: "play",
+    fileKey: "white-list",
+    label: "白名单",
+    control: "toggle",
+    hint: "打开后只有名单里的玩家和管理员（OP）能进。在控制台输入 whitelist add 玩家名 加人，输入 whitelist on 可以不重启直接打开。",
+  },
+  {
+    key: "spawnProtection",
+    group: "play",
+    fileKey: "spawn-protection",
+    label: "出生点保护",
+    control: "number",
+    min: 0,
+    max: MAX_INT,
+    unit: "格",
+    hint: "离出生点这么近的方块只有管理员（OP）能动，0 为不保护。一个 OP 都没设时不保护。",
+  },
+  {
+    key: "playerIdleTimeout",
+    group: "play",
+    fileKey: "player-idle-timeout",
+    label: "挂机踢出",
+    control: "number",
+    min: 0,
+    max: MAX_INT,
+    unit: "分钟",
+    hint: "玩家这么久没有操作就断开，0 为不踢。",
+  },
+  {
+    key: "allowFlight",
+    group: "play",
+    fileKey: "allow-flight",
+    label: "允许飞行",
+    control: "toggle",
+    hint: "关闭时，生存玩家悬空超过 4 秒会被踢出。打开只是不踢人，不会让玩家飞起来。",
+  },
+  {
+    key: "simulationDistance",
+    group: "play",
+    fileKey: "simulation-distance",
+    label: "模拟距离",
+    control: "slider",
+    min: 0,
+    max: MAX_SIMULATION_DISTANCE,
+    unit: "区块",
+    wide: true,
+    hint: "玩家周围这么多区块内，生物、作物和机器才会动。调小能省性能，比视距大没有用。",
+  },
+  {
+    key: "hardcore",
+    group: "play",
+    fileKey: "hardcore",
+    label: "极限模式",
+    control: "toggle",
+    hint: "只对新建的世界生效，已有存档改这里没有用。难度固定为困难，玩家死后只能旁观。",
   },
   {
     key: "levelSeed",

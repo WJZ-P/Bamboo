@@ -1,7 +1,7 @@
 // Node 24: node --test apps/desktop/scripts/test-settings-search.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FIELDS } from "../src/settings/fields.ts";
+import { describeDefault, FIELDS, fieldError, GROUPS } from "../src/settings/fields.ts";
 import { incomingPatch } from "../src/settings/merge.ts";
 import { settingsSearch } from "../src/settings/settingsSearch.ts";
 
@@ -24,6 +24,30 @@ test("query and changed-only mode combine without exposing values or altering gl
   assert.equal(find("logLevel").dirtyKeys.size, 2);
   assert.deepEqual(ids(find("server-port")), []);
   assert.deepEqual(ids(settingsSearch(FIELDS, base, modified, "fixture-secret", false, null)), []);
+});
+
+test("the gameplay settings are found by the words people look for", () => {
+  const find = query => ids(settingsSearch(FIELDS, base, base, query, false, null));
+  assert.equal(find("难度")[0], "difficulty");
+  assert.ok(find("白名单").includes("whiteList"));
+  assert.deepEqual(find("white-list"), ["whiteList"]);
+  assert.deepEqual(find("挂机"), ["playerIdleTimeout"]);
+  assert.ok(find("游戏模式").includes("gameMode"));
+  assert.deepEqual(find("创造"), ["gameMode"]);
+});
+
+test("every setting belongs to a group and zero is accepted where it means off", () => {
+  const groups = new Set(GROUPS.map(group => group.id));
+  assert.deepEqual(FIELDS.filter(field => !groups.has(field.group)).map(field => field.key), []);
+  assert.equal(new Set(FIELDS.map(field => field.key)).size, FIELDS.length);
+  const field = key => FIELDS.find(item => item.key === key);
+  for (const key of ["spawnProtection", "playerIdleTimeout", "simulationDistance"]) {
+    assert.equal(fieldError(field(key), { [key]: 0 }), null);
+    assert.notEqual(fieldError(field(key), { [key]: -1 }), null);
+  }
+  assert.notEqual(fieldError(field("simulationDistance"), { simulationDistance: 33 }), null);
+  assert.equal(describeDefault(field("difficulty"), { difficulty: "easy" }), "简单");
+  assert.equal(describeDefault(field("whiteList"), { whiteList: false }), "关");
 });
 
 test("incomplete numbers are dirty, matching the original while typing keeps focus until blur", () => {

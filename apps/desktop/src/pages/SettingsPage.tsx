@@ -1,9 +1,9 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import styled, { keyframes } from "styled-components";
 
-import { loadSettings, type ServerSettings } from "../api/bamboo";
+import { currentSettings, loadSettings, type ServerSettings } from "../api/bamboo";
 import { ReviewChanges } from "../components/settings/ReviewChanges";
-import { compareSettings } from "../settings/merge";
+import { compareSettings, incomingPatch } from "../settings/merge";
 import { settingsSearch } from "../settings/settingsSearch";
 import { Glyph, Item, type ItemName } from "../art/Pix";
 import {
@@ -32,7 +32,7 @@ import {
 } from "../settings/fields";
 import { useServer } from "../state/ServerContext";
 import { useSettingsDraft } from "../state/SettingsDraft";
-import { toastStore } from "../state/toastStore";
+import { errorText, toastStore } from "../state/toastStore";
 import { appear, enter, focusRing, selection, textShadow, truncate } from "../theme/mixins";
 
 // ---------------------------------------------------------------- 布局
@@ -119,7 +119,7 @@ const SectionName = styled.div`
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin: 8px 4px 4px;
+  margin: 6px 4px 4px;
   color: ${({ theme }) => theme.color.gold};
   line-height: 22px;
   ${textShadow()}
@@ -142,7 +142,7 @@ const GroupButton = styled.button`
   align-items: center;
   gap: var(--gap);
   width: 100%;
-  height: 36px;
+  height: 34px;
   padding: 0 10px;
   color: ${({ theme }) => theme.color.textDim};
   text-align: left;
@@ -456,6 +456,7 @@ const SaveStatus = styled.div<{ $tone: "idle" | "dirty" | "error" | "done" }>`
 
 const GROUP_ICONS: Record<GroupId, ItemName> = {
   basic: "sign",
+  play: "gem",
   world: "sapling",
   network: "signal",
   auth: "shield",
@@ -499,6 +500,29 @@ export function SettingsPage() {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [group, query, changesOnly]);
+
+  // 控制台和游戏里的命令（whitelist on、setidletimeout）也会改配置文件。每次进这一页对一遍，
+  // 手上有没保存的修改时不动，保存时会列出冲突。
+  const known = useRef({ settings, draft });
+  known.current = { settings, draft };
+  useEffect(() => {
+    let left = false;
+    currentSettings()
+      .then((latest) => {
+        const { settings, draft } = known.current;
+        if (left || !settings || !draft || compareSettings(settings, settings, draft).changed.length) return;
+        if (compareSettings(settings, draft, latest).changed.length) {
+          adoptSettings(latest);
+          patch(incomingPatch(settings, draft, latest, new Set()));
+        }
+      })
+      .catch((reason) => {
+        if (!left) toastStore.push({ kind: "error", title: "读取失败", body: errorText(reason), icon: "warning" });
+      });
+    return () => {
+      left = true;
+    };
+  }, [adoptSettings, patch]);
 
   // Ctrl / ⌘ + S 保存，和「保存设置」是同一条路。
   useEffect(() => {
@@ -576,7 +600,7 @@ export function SettingsPage() {
         setMessage("已读取最新设置");
       }
     } catch (reason) {
-      toastStore.push({ kind: "error", title: "读取失败", body: String(reason), icon: "warning" });
+      toastStore.push({ kind: "error", title: "读取失败", body: errorText(reason), icon: "warning" });
     } finally {
       setChecking(false);
     }
@@ -599,7 +623,7 @@ export function SettingsPage() {
       setMessage(`已保存 · ${
         dirtyKeys.has("logLevel") ? "重启应用后生效" : running ? "重启后生效" : "下次启动服务器时生效"}`);
     } catch (reason) {
-      toastStore.push({ kind: "error", title: "保存失败", body: String(reason), icon: "warning" });
+      toastStore.push({ kind: "error", title: "保存失败", body: errorText(reason), icon: "warning" });
     } finally {
       setSaving(false);
     }

@@ -83,6 +83,7 @@ fn main() {
             commands::open_plugins_dir,
             commands::change_plugins_dir,
             commands::load_settings,
+            commands::current_settings,
             commands::save_settings,
             commands::default_settings,
             commands::recent_logs,

@@ -133,7 +133,7 @@ impl ServerController {
             return Err("服务器已经在运行了".to_owned());
         }
         running.take();
-        let (directory, files) = launch_files(app, settings)?;
+        let (directory, files, settings) = launch_files(app, settings)?;
         let target = format!("{}:{}", settings.host.trim(), settings.port);
         let listener = TcpListener::bind(&target)
             .await
@@ -142,6 +142,7 @@ impl ServerController {
             .local_addr()
             .map_err(|error| format!("读取监听地址失败：{error}"))?;
         let plugins = crate::plugins::directory(&directory)?;
+        let max_players = settings.max_players;
         let mut config = settings.to_server_config(&files, &directory);
         config.plugins_directory = Some(plugins.clone());
         let mut server =
@@ -154,8 +155,8 @@ impl ServerController {
         let slot = Arc::downgrade(&self.running);
         let rebuild = Rebuild {
             plugins: plugins.clone(),
-            settings: settings.clone(),
             directory,
+            settings,
         };
         let server_task = task::spawn(async move {
             serve(server, stopped, &slot, &host, rebuild).await;
@@ -177,7 +178,7 @@ impl ServerController {
             address,
             plugins_directory: plugins,
             started_at_ms: now_ms(),
-            max_players: settings.max_players,
+            max_players,
             handle,
             stop,
             server_task,
@@ -414,28 +415,38 @@ impl ServerController {
     }
 }
 
-/// 开服前核对界面给的设置，返回服务器目录和里面的两份配置文件。
+/// 开服前核对界面给的设置，返回服务器目录、里面的两份配置文件和开服用的设置。
 ///
-/// 以这两份文件为底：界面上没有的官方项（难度、默认游戏模式、出生点保护等）和 `bamboo.toml`
-/// 的高级项都从文件来，和命令行版同一套规则；再盖上界面的值。
+/// 以这两份文件为底：界面上没有的官方项（远程控制台、资源包等）和 `bamboo.toml` 的高级项都从
+/// 文件来，和命令行版同一套规则；再盖上界面的值。白名单开关和挂机时限例外：开服期间的命令会
+/// 改写它们，以文件为准。
 ///
-/// Check the settings before a launch and return the server directory with its two files. The
-/// files are the base: official keys without UI and the advanced `bamboo.toml` keys come from
-/// there, by the CLI's rules; the UI values go on top.
+/// Check the settings before a launch and return the server directory, its two files and the
+/// settings to start with. The files are the base: official keys without UI and the advanced
+/// `bamboo.toml` keys come from there, by the CLI's rules; the UI values go on top. The whitelist
+/// switch and the idle timeout follow the file, because commands rewrite them while running.
 fn launch_files(
     app: &AppHandle,
     settings: &ServerSettings,
-) -> Result<(PathBuf, mc_bamboo_server::config_files::ConfigFiles), String> {
+) -> Result<
+    (
+        PathBuf,
+        mc_bamboo_server::config_files::ConfigFiles,
+        ServerSettings,
+    ),
+    String,
+> {
     // 界面也会校验，但设置文件是用户可以手改的，这里再拦一次。
     settings.validate()?;
     // 名单目录用 APP 自己的数据目录，不用前端传来的展示字符串。
     let directory = crate::settings::server_directory(app)?;
     let files = mc_bamboo_server::config_files::read(&directory)
         .map_err(|error| format!("读取配置文件失败：{error}"))?;
-    if &ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
+    let settings = settings.with_command_writes(&files);
+    if ServerSettings::from_files(&files, &directory.display().to_string()) != settings {
         return Err("服务器配置已有更新。请到设置页点「重新读取」，核对后再启动。".into());
     }
-    Ok((directory, files))
+    Ok((directory, files, settings))
 }
 
 /// 进程内重起时重新组装配置要用的东西。 / What an in-process restart rebuilds the config from.
@@ -472,6 +483,7 @@ async fn serve(
         };
         let mut config = rebuild
             .settings
+            .with_command_writes(&files)
             .to_server_config(&files, &rebuild.directory);
         config.plugins_directory = Some(rebuild.plugins.clone());
         match restart.into_server(config) {

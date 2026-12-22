@@ -21,7 +21,8 @@ export function settingsSearch(
     // Typing "200" passes through "20". Keep the row until the editor loses focus.
     if (changesOnly && !dirty && field.key !== editingKey) return false;
     if (!words.length) return true;
-    const text = [field.label, field.hint, field.fileKey, field.key].join("\n").toLowerCase();
+    const choices = "options" in field ? field.options.map(option => option.label) : [];
+    const text = [field.label, field.hint, field.fileKey, field.key, ...choices].join("\n").toLowerCase();
     return words.every(word => text.includes(word));
   });
   return { dirtyKeys, results };

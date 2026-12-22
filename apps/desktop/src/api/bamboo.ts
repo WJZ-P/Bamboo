@@ -30,6 +30,10 @@ export type Forwarding = "off" | "legacy" | "modern";
 /** 新建世界用的世界预设，和官方 `level-type` 的四个注册名一一对应。 */
 export type WorldType = "normal" | "flat" | "largeBiomes" | "amplified";
 
+/** 官方 `gamemode` / `difficulty` 的名字。 */
+export type GameModeName = "survival" | "creative" | "adventure" | "spectator";
+export type DifficultyName = "peaceful" | "easy" | "normal" | "hard";
+
 /**
  * 日志级别，和 `bamboo.toml` 的 `log_level` 一一对应。
  *
@@ -47,6 +51,23 @@ export interface ServerSettings {
   motd: string;
   maxPlayers: number;
   viewDistance: number;
+  /** 每次开服都盖过存档里的默认模式；来过的玩家仍用自己存档里的模式。 */
+  gameMode: GameModeName;
+  /** 玩家每次进服都换回默认游戏模式。 */
+  forceGameMode: boolean;
+  /** 每次开服都盖过存档和 /difficulty 设的难度。 */
+  difficulty: DifficultyName;
+  /** 只对新建的世界生效。 */
+  hardcore: boolean;
+  /** 开服时开不开白名单。开服期间 /whitelist on|off 也会改写文件里的这一项。 */
+  whiteList: boolean;
+  /** 出生点保护半径（格），0 = 不保护。 */
+  spawnProtection: number;
+  allowFlight: boolean;
+  /** 模拟距离（区块）。 */
+  simulationDistance: number;
+  /** 挂机多少分钟踢出，0 = 不踢。/setidletimeout 也会改写这一项。 */
+  playerIdleTimeout: number;
   prePlayTimeoutSeconds: number;
   maxPrePlayConnections: number;
   keepAliveSeconds: number;
@@ -240,6 +261,8 @@ export const devRestart = () => invoke<void>("dev_restart");
 export const openPluginsDir = () => invoke<void>("open_plugins_dir");
 export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
+/** 只读地看一眼配置文件现在的内容，不写回、不打启动日志。 */
+export const currentSettings = () => invoke<ServerSettings>("current_settings");
 export interface SettingsResult {
   saved: boolean;
   settings: ServerSettings;

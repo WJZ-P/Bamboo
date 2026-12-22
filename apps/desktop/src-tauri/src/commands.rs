@@ -137,6 +137,12 @@ pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
     settings::load(&app)
 }
 
+/// 只读地看一眼配置文件现在的内容，设置页用它跟上命令改过的项。
+#[tauri::command]
+pub fn current_settings(app: AppHandle) -> Result<ServerSettings, String> {
+    settings::current(&app)
+}
+
 #[tauri::command]
 pub fn save_settings(
     app: AppHandle,

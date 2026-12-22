@@ -52,6 +52,15 @@ const DEFAULTS: ServerSettings = {
   motd: "A Minecraft Server",
   maxPlayers: 20,
   viewDistance: 10,
+  gameMode: "survival",
+  forceGameMode: false,
+  difficulty: "easy",
+  hardcore: false,
+  whiteList: false,
+  spawnProtection: 16,
+  allowFlight: false,
+  simulationDistance: 10,
+  playerIdleTimeout: 0,
   prePlayTimeoutSeconds: 30,
   maxPrePlayConnections: 256,
   keepAliveSeconds: 15,
@@ -437,6 +446,7 @@ function command(name: string, payload: unknown): unknown {
     case "stop_server":
       return stop();
     case "load_settings":
+    case "current_settings":
       return { ...settings };
     case "save_settings": {
       const expected = args.expected as ServerSettings;
