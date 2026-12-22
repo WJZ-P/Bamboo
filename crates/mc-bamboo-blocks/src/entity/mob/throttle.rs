@@ -329,10 +329,9 @@ impl MobThrottle {
     }
 }
 
-/// 到最近非旁观玩家的水平距离平方。`None` 表示没有合格玩家，按无限远算。
-///
-/// 两种驱动读的是同一份玩家名单：精确模式来自 `Level::for_each_player`，
-/// 并行模式来自算阶段开始时的只读快照。
+/// 到最近非旁观玩家的水平距离平方。`None` 表示没有合格玩家，按无限远算。测试里给
+/// [`PlayerSpots`] 当对照。
+#[cfg(test)]
 pub fn nearest_player_distance_sqr(position: Vec3, players: &[PlayerView]) -> Option<f64> {
     let mut best = f64::INFINITY;
     for player in players {
@@ -369,6 +368,62 @@ pub fn villager_throttle_exempt(mob: &Mob, now: i64) -> bool {
         .memories
         .long(MemoryType::HeardBellTime)
         .is_some_and(|heard| now >= heard && now.saturating_sub(heard) < HEARD_BELL_EXEMPT_TICKS)
+}
+
+/// 一刻里给全部实体查「最近的非旁观玩家离多远」用的坐标表：每个实体都要看全体玩家，只留下
+/// 水平坐标，几个一组地算，不用每名玩家读一遍整份 [`PlayerView`]。两种驱动读的是同一份玩家
+/// 名单：精确模式来自 `Level::for_each_player`，并行模式来自算阶段开始时的只读快照。
+///
+/// The coordinates behind every entity's "how far is the nearest non-spectator" in a tick:
+/// every entity looks at every player, so keep just the horizontal coordinates and go through
+/// them in groups instead of touching a whole [`PlayerView`] each. Both drives read the same
+/// player list: `Level::for_each_player` in precise mode, the read-only snapshot taken at the
+/// start of the compute phase in parallel mode.
+struct PlayerSpots {
+    spots: Vec<[f64; 2]>,
+    /// 不超过它一律是全速档，更近的不用再找。 / At most this far is full rate, however near.
+    near_sqr: f64,
+}
+
+impl PlayerSpots {
+    const GROUP: usize = 16;
+
+    fn new(players: &[PlayerView], config: Config) -> Self {
+        let near = if config.throttle_distance > 0 {
+            config.bounds().0
+        } else {
+            0.0
+        };
+        Self {
+            spots: players
+                .iter()
+                .filter(|player| !player.spectator)
+                .map(|player| [player.position.x, player.position.z])
+                .collect(),
+            near_sqr: near * near,
+        }
+    }
+
+    /// 水平距离平方，`None` 表示没有合格玩家。[`classify`] 用它分出的档位和真正的最近距离一样；
+    /// 一旦有人在全速范围内就提前返回，那时未必是最近的那个。
+    ///
+    /// The squared horizontal distance, `None` without an eligible player. [`classify`] gives
+    /// the tier the true nearest distance would; once somebody is inside the full-rate range it
+    /// returns early, and that need not be the nearest one.
+    fn nearest_sqr(&self, position: Vec3) -> Option<f64> {
+        let mut best = f64::INFINITY;
+        for group in self.spots.chunks(Self::GROUP) {
+            for &[x, z] in group {
+                let dx = x - position.x;
+                let dz = z - position.z;
+                best = best.min(dx * dx + dz * dz);
+            }
+            if best <= self.near_sqr {
+                break;
+            }
+        }
+        best.is_finite().then_some(best)
+    }
 }
 
 /// 4.2 的豁免清单，命中就算全速档。
@@ -462,6 +517,7 @@ pub fn plans_for_tick(
     let roots = store.riding_roots();
     let mut tokens = store.wake_tokens();
     tokens.advance(game_time, config);
+    let players = PlayerSpots::new(players, config);
     let mut plans = Vec::with_capacity(rows.len());
     for (&uid, &row) in uids.iter().zip(&rows) {
         let mut plan = ThrottlePlan::FULL;
@@ -480,7 +536,7 @@ pub fn plans_for_tick(
                     mob.throttle.last_active = game_time;
                     plan.tier = Tier::Full;
                 } else {
-                    let nearest = nearest_player_distance_sqr(public.position, players);
+                    let nearest = players.nearest_sqr(public.position);
                     let mut tier = classify(config, game_time, nearest);
                     let awake = mob.throttle.awake_until > game_time;
                     if awake {
@@ -533,11 +589,7 @@ pub fn plans_for_tick(
                     mob.throttle.last_decision = game_time;
                 }
             } else {
-                let tier = classify(
-                    config,
-                    game_time,
-                    nearest_player_distance_sqr(public.position, players),
-                );
+                let tier = classify(config, game_time, players.nearest_sqr(public.position));
                 // 非生物实体（掉落物、经验球等）也按距离休眠，只推进计时器。
                 if let Tier::Sleep { full_tick } = tier {
                     plan.tier = Tier::Sleep { full_tick };

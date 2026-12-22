@@ -5909,41 +5909,54 @@ pub(super) fn nearest_tempting_player(
     let range = mob
         .attributes
         .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
+    let kind = mob.mob_type;
+    let tempts = |item: i32| {
+        if steering_item {
+            item == mc_bamboo_data::items::CARROT_ON_A_STICK
+        } else if kind == super::MobType::Strider {
+            // `Strider.registerGoals` 的诱惑谓词是 `#strider_tempt_items`（诡异菌和
+            // 诡异菌钓竿），不是 `isFood`。
+            // The strider's tempt predicate is `#strider_tempt_items` (warped fungus
+            // and the warped fungus on a stick), not `isFood`.
+            crate::state::item_is_tagged(item, mc_bamboo_data::tags::item_tags::STRIDER_TEMPT_ITEMS)
+        } else if kind.is_camel() {
+            // 骆驼是马科，但 `TemptingSensor` 用 `Camel.isFood`（`#camel_food`），
+            // 不是马科的 `TemptGoal` 那张表。
+            // The camel is equine, but `TemptingSensor` uses `Camel.isFood`
+            // (`#camel_food`), not the equine `TemptGoal` table.
+            super::interact::is_food(kind, item)
+        } else if kind.is_equine() {
+            crate::state::item_is_tagged(item, super::equine::tempt_tag(kind))
+        } else {
+            super::interact::is_food(kind, item)
+        }
+    };
+    // 每头牲口都要看全体玩家，手里拿着食物的却没几个：先按手持物品筛，筛中的才复制出来。
+    // 扎堆的人手里多半是同样的东西（空手），同一件物品接连出现只判一次。
+    // Every animal looks at every player while few hold its food: filter by the held items
+    // first and copy only the ones that pass. A crowd mostly holds the same thing (nothing),
+    // so an item repeated in a row is judged once.
+    let mut judged: Option<(i32, bool)> = None;
+    let mut follows = |item: i32| match judged {
+        Some((last, tempted)) if last == item => tempted,
+        _ => {
+            let tempted = tempts(item);
+            judged = Some((item, tempted));
+            tempted
+        }
+    };
     let mut players = Vec::new();
-    view.for_each_player(&mut |player| players.push(*player));
+    view.for_each_player(&mut |player| {
+        if !player.spectator
+            && player.alive
+            && (follows(player.main_hand) || follows(player.off_hand))
+        {
+            players.push(*player);
+        }
+    });
     let mut best = -1.0_f64;
     let mut found = None;
     for player in players {
-        if player.spectator || !player.alive {
-            continue;
-        }
-        let follows = [player.main_hand, player.off_hand].into_iter().any(|item| {
-            if steering_item {
-                item == mc_bamboo_data::items::CARROT_ON_A_STICK
-            } else if mob.mob_type == super::MobType::Strider {
-                // `Strider.registerGoals` 的诱惑谓词是 `#strider_tempt_items`（诡异菌和
-                // 诡异菌钓竿），不是 `isFood`。
-                // The strider's tempt predicate is `#strider_tempt_items` (warped fungus
-                // and the warped fungus on a stick), not `isFood`.
-                crate::state::item_is_tagged(
-                    item,
-                    mc_bamboo_data::tags::item_tags::STRIDER_TEMPT_ITEMS,
-                )
-            } else if mob.mob_type.is_camel() {
-                // 骆驼是马科，但 `TemptingSensor` 用 `Camel.isFood`（`#camel_food`），
-                // 不是马科的 `TemptGoal` 那张表。
-                // The camel is equine, but `TemptingSensor` uses `Camel.isFood`
-                // (`#camel_food`), not the equine `TemptGoal` table.
-                super::interact::is_food(mob.mob_type, item)
-            } else if mob.mob_type.is_equine() {
-                crate::state::item_is_tagged(item, super::equine::tempt_tag(mob.mob_type))
-            } else {
-                super::interact::is_food(mob.mob_type, item)
-            }
-        });
-        if !follows {
-            continue;
-        }
         if !targeting_test(me, mob, view, &player, range, false, false) {
             continue;
         }

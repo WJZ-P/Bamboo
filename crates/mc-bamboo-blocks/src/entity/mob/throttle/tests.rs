@@ -618,3 +618,52 @@ fn flying_monsters_and_bosses_are_classified() {
     ghast.last_damage_stamp = i64::MIN / 2;
     assert!(!exempt(&ghast, 1000, true, false, 0));
 }
+
+/// 紧凑坐标表给出的档位和逐个玩家量距离的一样：旁观的不算、近处提前返回、边界上、没有玩家、
+/// 只开一档或开两档都一样。
+///
+/// The compact coordinate table gives the tier that measuring every player gives: spectators
+/// skipped, early return when near, right on a boundary, no players, with one or both ranges on.
+#[test]
+fn compact_spots_give_the_same_tier_as_measuring_every_player() {
+    let random = crate::random::LegacyRandom::new(1222);
+    let coordinate = |spread: f64| (random.next_double() - 0.5) * spread;
+    let mut tiers = std::collections::BTreeSet::new();
+    for round in 0..4000 {
+        let config = Config {
+            throttle_distance: [0, 32, 48][round % 3],
+            sleep_distance: [128, 0, 96][round / 3 % 3],
+            wakeups_scale: 1,
+        };
+        let players: Vec<PlayerView> = (0..round % 53)
+            .map(|uid| {
+                let at = Vec3::new(coordinate(500.0), coordinate(300.0), coordinate(500.0));
+                let mut player = throttle::test_player(uid as i32, at);
+                player.spectator = random.next_int(5) == 0;
+                player
+            })
+            .collect();
+        let spots = PlayerSpots::new(&players, config);
+        let mut positions = vec![Vec3::new(coordinate(600.0), 64.0, coordinate(600.0))];
+        if let Some(player) = players.first() {
+            let edge = f64::from(config.throttle_distance.max(config.sleep_distance));
+            let at = player.position;
+            positions.push(at);
+            positions.push(Vec3::new(at.x + edge, 0.0, at.z));
+            positions.push(Vec3::new(at.x, 0.0, at.z - edge));
+        }
+        for position in positions {
+            for game_time in [0, 7] {
+                let expected = classify(
+                    config,
+                    game_time,
+                    nearest_player_distance_sqr(position, &players),
+                );
+                let actual = classify(config, game_time, spots.nearest_sqr(position));
+                assert_eq!(actual, expected, "{config:?} at {position:?}");
+                tiers.insert(format!("{actual:?}"));
+            }
+        }
+    }
+    assert!(tiers.len() >= 5, "only {tiers:?}");
+}
