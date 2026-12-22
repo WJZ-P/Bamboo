@@ -348,6 +348,13 @@ async fn write_queue<W: AsyncWrite + Unpin>(
                 .await
                 .map_err(|_| ConnectionError::WriteTimeout)??;
         } else {
+            if let Some(threshold) = compression {
+                for segment in batch.segments() {
+                    if let Segment::Shared(shared) = segment {
+                        shared.compress_if_free(threshold);
+                    }
+                }
+            }
             let mut payload = Vec::with_capacity(uncompressed_len);
             for segment in batch.segments() {
                 payload.extend_from_slice(&encode_segment(segment, &queue, compression)?);

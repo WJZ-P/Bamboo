@@ -7,7 +7,7 @@
 use std::{
     borrow::Cow,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -69,7 +69,7 @@ impl SharedFrames {
         }
 
         // 只有一个线程压第一次，其余线程等锁拿到缓存。压缩失败不写缓存，下一次可以重试。
-        let _guard = self.first.lock().unwrap_or_else(|error| error.into_inner());
+        let guard = self.first.lock().unwrap_or_else(|error| error.into_inner());
         if let Some((cached_threshold, bytes)) = self.compressed.get() {
             if *cached_threshold == threshold {
                 return Ok(Cow::Borrowed(bytes));
@@ -79,6 +79,32 @@ impl SharedFrames {
                 &self.raw, threshold,
             )?));
         }
+        self.compress_first(threshold, &guard).map(Cow::Borrowed)
+    }
+
+    /// 还没人压过、也没人正在压就压好存着，否则马上返回。很多连接同时要同一批帧时，先各挑
+    /// 没人动的压，最后再等别人手里的；不然所有人都排在同一帧后面，一帧一帧地等。
+    ///
+    /// Compress and keep the result unless someone did or is doing it. When many connections
+    /// need the same batch at once, each first takes the frames nobody is working on and only
+    /// then waits for the rest; otherwise all of them queue behind one frame after another.
+    pub fn compress_if_free(&self, threshold: i32) {
+        if self.compressed.get().is_none()
+            && let Ok(guard) = self.first.try_lock()
+            && self.compressed.get().is_none()
+        {
+            // 失败留给 `compressed` 再试并报告。
+            // A failure is left for `compressed` to retry and report.
+            let _ = self.compress_first(threshold, &guard);
+        }
+    }
+
+    /// 拿着 `first` 的锁、缓存还空着时压缩并记下来。
+    fn compress_first(
+        &self,
+        threshold: i32,
+        _guard: &MutexGuard<'_, ()>,
+    ) -> Result<&[u8], CompressionError> {
         let started = std::time::Instant::now();
         let mut bytes = compression::encode_frames(&self.raw, threshold)?;
         // 压缩缓冲区按未压缩的长度预留，区块帧压完通常只剩几分之一；这份结果会跟着
@@ -95,7 +121,7 @@ impl SharedFrames {
             .set((threshold, bytes))
             .expect("第一次压缩的锁保证了只有这里写");
         let (_, cached) = self.compressed.get().expect("刚写进去");
-        Ok(Cow::Borrowed(cached))
+        Ok(cached)
     }
 }
 
@@ -292,6 +318,20 @@ mod tests {
             *frames.compressed(0).unwrap(),
             *encode_frames(&raw, 0).unwrap()
         );
+    }
+
+    #[test]
+    fn frames_someone_else_is_compressing_are_left_alone() {
+        let raw = batch();
+        let frames = SharedFrames::new(raw.clone());
+        let busy = frames.first.lock().unwrap();
+        frames.compress_if_free(0);
+        assert!(frames.compressed.get().is_none());
+
+        drop(busy);
+        frames.compress_if_free(0);
+        let (threshold, bytes) = frames.compressed.get().unwrap();
+        assert_eq!((*threshold, bytes), (0, &encode_frames(&raw, 0).unwrap()));
     }
 
     #[test]
