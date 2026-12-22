@@ -415,6 +415,32 @@ pub(crate) fn on_accept_teleportation(
     apply_change::<true>(region, id, attempt);
 }
 
+/// 刻间一轮之后：`players` 里有被服务端挪走、还没确认传送的，把速度检查的起点挪到现在的位置。
+/// 官方处理完一个包、再收到客户端的回应之间一定隔着一次连接刻，那里先 `resetPosition`；刻间就回
+/// 的话，确认会赶在下一刻之前到，拿旧起点一比就成了动得太快，又传送一次。
+/// 移动被拒、拉回原处的不算（`last_good` 就是现在的位置）：不然每拉回一次就多一份能走的距离。
+///
+/// After a round between ticks: for those of `players` the server moved and who
+/// have yet to confirm the teleport, move the origin of the speed check to where
+/// they are now. Vanilla always has a connection tick, which starts with
+/// `resetPosition`, between handling a packet and the client's reply to it.
+/// Answered between ticks, the confirmation may arrive before the next tick, and
+/// against the old origin it would count as moving too quickly and teleport
+/// again. A rejected move that pulls the player back does not count (`last_good`
+/// is where they are): each pull-back would otherwise grant more distance.
+pub(crate) fn reset_origin_of_relocated(region: &mut Region, players: &[PlayerId]) {
+    for id in players {
+        if let Some(player) = region.players.get_mut(id)
+            && player.teleport.awaiting_position.is_some()
+        {
+            let here = player.position();
+            if player.motion.last_good != here {
+                player.motion.sync_goods(here);
+            }
+        }
+    }
+}
+
 /// `handleClientTickEnd`：清掉“这一客户端 tick 已经收过位置”的标记。
 ///
 /// `handleClientTickEnd`: clears the flag that a position already arrived this client tick.

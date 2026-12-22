@@ -1506,8 +1506,11 @@ fn loading_a_sleeping_player_vacates_the_saved_bed_before_the_first_teleport() {
     );
 }
 
-/// 把夜里睡觉的场景搭好：完整的床、站在床尾的玩家、午夜 + 雷暴。
-fn sleep_scene() -> (Harness, Client, BlockPos, BlockPos) {
+/// 夜里能睡觉的场景：完整的床、站在床尾的玩家、午夜 + 雷暴，还没点床。
+///
+/// A night to sleep in: a whole bed, a player at its foot, midnight and thunder; the bed
+/// is not clicked yet.
+pub(super) fn bed_scene() -> (Harness, Client, BlockPos, BlockPos) {
     use mc_bamboo_blocks::{BlockState, state::BED_PART, state::BedPart};
     use mc_bamboo_core::Vec3;
 
@@ -1548,6 +1551,12 @@ fn sleep_scene() -> (Harness, Client, BlockPos, BlockPos) {
         "夜里天色要够暗"
     );
     client.take_frames();
+    (server, client, foot, head)
+}
+
+/// 点了床、已经睡着的 [`bed_scene`]。
+fn sleep_scene() -> (Harness, Client, BlockPos, BlockPos) {
+    let (mut server, client, foot, head) = bed_scene();
     crate::interaction::on_use_item_on(
         &mut server.world.islands.region,
         client.id,

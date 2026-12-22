@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mc_bamboo_core::{BlockPos, Direction, Vec3};
+use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use mc_bamboo_data::{
     blocks,
     packets::play::{clientbound, serverbound},
@@ -23,7 +23,7 @@ use super::{
     island_crossing_tests::first_of,
     island_hybrid_tests::{bounded, island_of_group, prepare, scene},
     island_split_tests::{ChunkHashes, fingerprint, region_of_player},
-    tests::{Client, Frame, Harness},
+    tests::{Client, Frame, Harness, bed_scene},
 };
 use crate::{
     bell::Bell,
@@ -126,6 +126,31 @@ fn walk_to(position: Vec3) -> PlayRequest {
         rotation: None,
         on_ground: true,
         horizontal_collision: false,
+    }
+}
+
+/// 客户端对收到的最后一次传送的确认：照做，把号和位置报回来。
+///
+/// The client's confirmation of the last teleport in `frames`, at the position it was given.
+fn confirm(frames: &[Frame]) -> PlayRequest {
+    let teleport = frames
+        .iter()
+        .rfind(|frame| frame.id == clientbound::PLAYER_POSITION)
+        .expect("有传送");
+    let at = |index: usize| {
+        f64::from_be_bytes(
+            teleport.body[1 + index * 8..][..8]
+                .try_into()
+                .expect("够长"),
+        )
+    };
+    PlayRequest::AcceptTeleportation {
+        id: i32::from(teleport.body[0]),
+        x: at(0),
+        y: at(1),
+        z: at(2),
+        yaw: 0.0,
+        pitch: 0.0,
     }
 }
 
@@ -337,12 +362,112 @@ fn moves_wait_for_the_tick_or_ride_along() {
     });
 }
 
+/// 刻间上床，客户端在同一段空闲里就确认了传送：官方两者之间隔着一次连接刻，速度检查的起点已经
+/// 换成床上，所以不能再传送一次。改坏确认：去掉 `reset_origin_of_relocated`，多出一次传送。
+///
+/// A bed clicked between ticks whose teleport the client confirms within the same wait.
+/// Vanilla has a connection tick in between that moves the origin of the speed check onto
+/// the bed, so there must be no second teleport. Break-it: without
+/// `reset_origin_of_relocated` there is one.
+#[test]
+fn a_teleport_confirmed_before_the_next_tick_stands() {
+    bounded(|| {
+        let (mut server, client, foot, _) = bed_scene();
+        let courier = server.courier();
+        let script = Script::new()
+            .at(5 * MS, {
+                let (courier, client) = (courier.clone(), client.clone());
+                move || {
+                    courier.request(
+                        &client,
+                        PlayRequest::UseItemOn {
+                            hand: Hand::Main,
+                            pos: foot,
+                            face: Direction::Up,
+                            cursor: (0.5, 0.5, 0.5),
+                            inside: false,
+                            world_border_hit: false,
+                            sequence: 1,
+                        },
+                    );
+                }
+            })
+            .at(15 * MS, {
+                let (courier, client) = (courier.clone(), client.clone());
+                move || courier.request(&client, confirm(&client.take_frames()))
+            })
+            .idle(&mut server);
+        assert_eq!(script.woken, 1, "确认不叫醒，等下一刻");
+        server.tick();
+        let player = &server.region().players[&client.id];
+        assert!(player.sleep.is_some(), "还睡着");
+        assert!(player.teleport.awaiting_position.is_none(), "确认过了");
+        assert!(!client.take_ids().contains(&clientbound::PLAYER_POSITION));
+    });
+}
+
+/// 移动被拒、在刻间拉回原处，不给新的速度检查起点：不然一刻里每拉回一次就能多走一段。
+/// 改坏确认：`reset_origin_of_relocated` 不看 `last_good`，第二次就走成了。
+///
+/// A move rejected and pulled back between ticks does not grant a new origin for the speed
+/// check, or each pull-back in a tick would allow more distance. Break-it: when
+/// `reset_origin_of_relocated` ignores `last_good`, the second move goes through.
+#[test]
+fn a_pull_back_grants_no_extra_distance() {
+    both_drives(|server| {
+        let (mut server, client, _) = two_admins(server);
+        region_of_player(&mut server.world, client.id)
+            .players
+            .get_mut(&client.id)
+            .expect("在线")
+            .game_mode = GameMode::Survival;
+        let courier = server.courier();
+        let start = server.region().players[&client.id].position();
+        let away = move |blocks: f64| walk_to(Vec3::new(start.x + blocks, start.y, start.z));
+        Script::new()
+            .at(5 * MS, {
+                let (courier, client) = (courier.clone(), client.clone());
+                move || {
+                    for request in [
+                        away(9.0),
+                        PlayRequest::Other(serverbound::CLIENT_TICK_END),
+                        away(29.0),
+                        PlayRequest::Other(serverbound::CLIENT_TICK_END),
+                        PlayRequest::unsigned_command("help"),
+                    ] {
+                        courier.request(&client, request);
+                    }
+                }
+            })
+            .at(15 * MS, {
+                let (courier, client) = (courier.clone(), client.clone());
+                move || {
+                    courier.request(&client, confirm(&client.take_frames()));
+                    courier.request(&client, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+                    courier.request(&client, away(25.0));
+                    courier.request(&client, PlayRequest::Other(serverbound::CLIENT_TICK_END));
+                }
+            })
+            .idle(&mut server);
+        assert_eq!(
+            server.region().players[&client.id].position().x,
+            start.x + 9.0
+        );
+        server.tick();
+        assert_eq!(
+            server.region().players[&client.id].position().x,
+            start.x + 9.0,
+            "从这一刻的起点算太远，还是被拒"
+        );
+    });
+}
+
 /// 刻间一次次零碎地做，和攒到下一刻开头一次做完，世界和每个客户端看到的先后都一样。
-/// 改坏确认：做的时候不按序号归并，指纹就不同。
+/// 改坏确认：把一轮里的次序倒过来，指纹就不同。
 ///
 /// Handling requests piecemeal between ticks leaves the world as handling
-/// them all at the next tick start does. Break-it: skip the merge by number
-/// and the fingerprints differ.
+/// them all at the next tick start does. Break-it: reverse the order within a
+/// round and the fingerprints differ.
 #[test]
 fn between_ticks_equals_the_next_tick_start() {
     bounded(|| {

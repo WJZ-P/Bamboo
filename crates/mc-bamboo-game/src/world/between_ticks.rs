@@ -17,6 +17,8 @@
 //! - 方块操作的确认（`block_changed_ack`）官方在下一刻的连接阶段发。这里提前到这一轮末尾：
 //!   先发这一轮的方块变化、再发确认，客户端看到的先后和官方一样。挖得不够、转成「延迟破坏」的
 //!   那次不提前确认：方块要过几刻才真的碎，早确认只会让客户端把方块多闪回来一会儿。
+//! - 回应提前了，客户端的回话也可能赶在下一刻之前到。官方两者之间一定隔着一次连接刻，唯一有
+//!   影响的是传送：那里会重置速度检查的起点，所以这一轮末尾替刚被服务端挪走的人先做掉。
 //! - 有岛还在自己线程上跑时不动它：它的玩家的包留在他们自己的队列里，要全部岛的命令排队，
 //!   和刻首收包的规则相同（岛的实施计划 5.5.2）。
 //!
@@ -53,6 +55,11 @@
 //!   see the vanilla order. A dig that fell short and became a delayed
 //!   destroy is not acknowledged early: the block breaks some ticks later and
 //!   an early acknowledgement would only flash it back for longer.
+//! - Since answers leave earlier, the client's reply may arrive before the
+//!   next tick, while vanilla always has a connection tick in between. That
+//!   matters only for teleports: the connection tick resets the origin of the
+//!   speed check, so the end of a round does it for players just moved by the
+//!   server.
 //! - Islands still running on their threads are left alone: their players'
 //!   packets stay in their queues and commands needing every island are held,
 //!   as at the tick start (island plan 5.5.2).
@@ -67,6 +74,7 @@ use crate::{
     inbound::{Inbound, PlayerId, Sequenced},
     interaction,
     pacing::Timing,
+    player_move,
     profiler::Metric,
 };
 
@@ -175,6 +183,7 @@ impl World {
             }
             chunk_broadcast::broadcast_changes(region);
             interaction::send_early_block_changed_acks(region, &here);
+            player_move::reset_origin_of_relocated(region, &here);
             island.flushed_bytes += region.links.flush_to(&here);
         }
         // 片尾中的玩家不在任何岛上，他们提的请求也要回。
