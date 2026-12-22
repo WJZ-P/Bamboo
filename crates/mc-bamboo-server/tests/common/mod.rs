@@ -22,7 +22,7 @@ use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpSocket, TcpStream},
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -49,6 +49,8 @@ pub const ALL_MODEL_PARTS: u8 = 0x7f;
 pub struct TestServer {
     pub address: SocketAddr,
     pub handle: ServerHandle,
+    /// 世界跑完了几刻，交给每个连进来的客户端（[`Player::settle`] 用）。
+    ticks: watch::Receiver<u64>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
 }
@@ -93,7 +95,8 @@ impl TestServer {
             spawn_radius,
             ..config
         };
-        let server = Server::new(listener, config).unwrap();
+        let mut server = Server::new(listener, config).unwrap();
+        let ticks = server.count_ticks();
         let handle = server.handle();
         let (stop, stopped) = oneshot::channel();
         let mut task = tokio::spawn(server.run(async {
@@ -114,13 +117,16 @@ impl TestServer {
         Self {
             address,
             handle,
+            ticks,
             stop: Some(stop),
             task,
         }
     }
 
     pub async fn connect(&self) -> Client {
-        Client::new(TcpStream::connect(self.address).await.unwrap())
+        let mut client = Client::new(TcpStream::connect(self.address).await.unwrap());
+        client.ticks = Some(self.ticks.clone());
+        client
     }
 
     /// 走完整个登录和配置流程，返回已经进入 Play 状态的客户端。
@@ -238,6 +244,8 @@ pub struct Client {
     /// 交换过密钥之后两个方向的 AES 流。
     encrypt: Option<EncryptHalf>,
     decrypt: Option<DecryptHalf>,
+    /// 连的是 [`TestServer`] 时，它的世界跑完了几刻。
+    ticks: Option<watch::Receiver<u64>>,
 }
 
 impl Client {
@@ -250,6 +258,7 @@ impl Client {
             login_done: false,
             encrypt: None,
             decrypt: None,
+            ticks: None,
         }
     }
 

@@ -7,8 +7,8 @@
 //! 这个包后面，所以连续两次 `expect` 就是在断言先后。
 //!
 //! 「稳定下来」用 [`Player::settle`]：发一个由世界线程处理、一定回包的无副作用请求，
-//! 等它的回包到了才继续。固定睡眠不保证服务端已经处理完，也不保证发给别的玩家
-//! 的包已经送到。
+//! 等它的回包，再等世界跑完一刻、把那一刻的包收完才继续。固定睡眠不保证服务端已经处理完，
+//! 也不保证发给别的玩家的包已经送到。
 
 use std::{
     collections::BTreeSet,
@@ -29,9 +29,9 @@ use md5::{Digest, Md5};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::tcp::{OwnedReadHalf, OwnedWriteHalf},
-    sync::{Mutex as AsyncMutex, Notify},
+    sync::{Mutex as AsyncMutex, Notify, watch},
     task::JoinHandle,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use uuid::{Builder, Uuid};
 
@@ -227,6 +227,8 @@ pub struct Player {
     reported_load: bool,
     /// 登录时服务端声明的压缩阈值，关着压缩时是 `None`。
     compression: Option<i32>,
+    /// 服务端的世界跑完了几刻。
+    ticks: Option<watch::Receiver<u64>>,
 }
 
 impl Drop for Player {
@@ -243,6 +245,7 @@ impl Player {
             stream,
             buffer,
             compression,
+            ticks,
             ..
         } = client;
         let (read_half, write_half) = stream.into_split();
@@ -267,6 +270,7 @@ impl Player {
             cursor: 0,
             sequence: 0,
             compression,
+            ticks,
             reported_load: false,
         };
         player.entity_id = player.expect::<Login>(|_| true).await.entity_id;
@@ -327,13 +331,32 @@ impl Player {
         log.frames[mark..].iter().map(|frame| frame.id).collect()
     }
 
-    /// 等服务端把之前的所有入站请求处理完、把它们的回包都送给这名玩家。
+    /// 等服务端把之前的所有入站请求处理完，再跑完一刻，并把到那时为止发给这名玩家的包都收到。
+    ///
+    /// 要及时回应的请求在两刻之间就回了，刻里才做的事（实体同步、发给旁人的包、按刻计的倒数）
+    /// 要再等一刻才看得到；移动的速度检查也按刻算。所以光有一次往返不够。
+    pub async fn settle(&self) {
+        self.round_trip().await;
+        let mut ticks = self
+            .ticks
+            .clone()
+            .unwrap_or_else(|| panic!("{}: settle needs a TestServer", self.name));
+        // 回包可能赶在这一刻记数之前到，那就等到这一刻结束；它也包含了那条请求。
+        ticks.borrow_and_update();
+        timeout(DEADLINE, ticks.changed())
+            .await
+            .unwrap_or_else(|_| panic!("{}: the world did not tick", self.name))
+            .unwrap_or_else(|_| panic!("{}: the world has stopped", self.name));
+        self.round_trip().await;
+    }
+
+    /// 一次经过世界线程的往返。
     ///
     /// `command_suggestion` 由世界线程按入站顺序处理，而且一定回一个 ID 相同的包；它不改
     /// 游戏状态。回包和之前发给这名玩家的所有包走同一条出站队列，所以收到它时，之前
     /// 世界线程发出的包一定已经被读循环记下来了。心跳和 ping 由连接任务就地处理，
     /// 不经过世界线程，不能用来当屏障。
-    pub async fn settle(&self) {
+    async fn round_trip(&self) {
         let transaction = self.shared.next_barrier.fetch_add(1, Ordering::Relaxed);
         // 先记下位置：负载高时回包可能在 send 返回之前就已经被读循环记下来了。
         let from = self.mark();

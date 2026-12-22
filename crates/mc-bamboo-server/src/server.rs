@@ -727,6 +727,8 @@ pub struct Server {
     shared: Arc<Shared>,
     inbox: InboundReceiver,
     rate_samples: Option<crate::rate::Samples>,
+    /// 每跑完一刻加一，见 [`Self::count_ticks`]。
+    tick_count: Option<tokio::sync::watch::Sender<u64>>,
     admin: AdminInit,
     /// 世界线程发布名单变更的接收端，由 `run` 里的写盘任务消费。
     message_receiver: Receiver<AdminMessage>,
@@ -878,6 +880,7 @@ impl Server {
             shared,
             inbox,
             rate_samples,
+            tick_count: None,
             admin: AdminInit {
                 snapshot,
                 user_cache,
@@ -908,6 +911,17 @@ impl Server {
         ServerHandle {
             shared: Arc::clone(&self.shared),
         }
+    }
+
+    /// 测试用，起服之前调：世界每跑完一刻加一（空服暂停时也算），加的时候这一刻的包已经发出去了。
+    ///
+    /// For tests, called before running: goes up by one after every world tick
+    /// (paused ones too), once that tick's packets are on their way.
+    #[doc(hidden)]
+    pub fn count_ticks(&mut self) -> tokio::sync::watch::Receiver<u64> {
+        self.tick_count
+            .get_or_insert_with(|| tokio::sync::watch::Sender::new(0))
+            .subscribe()
     }
 
     /// Opt in before running the server. No sampler or UI thread runs in the CLI.
@@ -1028,7 +1042,8 @@ impl Server {
                 .get_or_init(CancellationToken::new)
                 .clone()
         });
-        let samples = self.rate_samples.take();
+        let mut samples = self.rate_samples.take();
+        let tick_count = self.tick_count.take();
         let ticks = self.shared.tick_metrics.get().cloned();
         let management = self.shared.management.clone();
         // 对拍用的空插件表（`BAMBOO_TEST_PLUGIN`）只替补没有真插件的时候；开发重启上面已经
@@ -1065,21 +1080,21 @@ impl Server {
                     {
                         ready.cancel();
                     }
+                    let after_tick = move || {
+                        if let Some(samples) = &mut samples {
+                            samples.tick();
+                        }
+                        if let Some(count) = &tick_count {
+                            count.send_modify(|ticks| *ticks += 1);
+                        }
+                    };
                     if let Some(latest) = ticks {
                         let mut reporter = crate::tick_metrics::Reporter::new(latest);
-                        let mut samples = samples;
-                        world.run_observed_with_islands(
-                            move || {
-                                if let Some(samples) = &mut samples {
-                                    samples.tick();
-                                }
-                            },
-                            move |tick, islands| reporter.record_with_islands(tick, islands),
-                        );
-                    } else if let Some(mut samples) = samples {
-                        world.run_with_tick_hook(move || samples.tick());
+                        world.run_observed_with_islands(after_tick, move |tick, islands| {
+                            reporter.record_with_islands(tick, islands);
+                        });
                     } else {
-                        world.run();
+                        world.run_with_tick_hook(after_tick);
                     }
                 },
                 shutdown,
@@ -1121,6 +1136,7 @@ impl Server {
             shared,
             inbox,
             rate_samples: _,
+            tick_count: _,
             plugins: _,
             admin: _,
             message_receiver,
