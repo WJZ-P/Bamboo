@@ -1857,7 +1857,7 @@ fn distance_ignores_height() {
 fn pairing_waits_until_the_chunk_of_the_target_was_sent() {
     let mut server = Harness::new(8);
     let alice = settle_with(&mut server, "Alice", 8);
-    // 第一批只有出生点周围 3×3，Alice 站在它外面的区块里。
+    // 确认之前只发出生点周围 5×5，Alice 站在它外面的区块里。
     server.move_to(&alice, SPAWN_X + 48.0, SPAWN_Z);
     server.receive_all_chunks(&alice);
     alice.take_frames();
@@ -1900,7 +1900,7 @@ fn walking_into_a_chunk_the_viewer_is_still_waiting_for_removes_the_entity() {
     assert!(sees(&server, &bob, &alice));
     bob.take_frames();
 
-    // Bob 只收到了第一批 3×3，这个区块还在 `pending`。
+    // Bob 没确认过，只收到了 5×5，这个区块还在 `pending`。
     server.move_to(&alice, SPAWN_X + 48.0, SPAWN_Z);
     server.tick();
 

@@ -903,7 +903,7 @@ fn join_writes_the_ten_steps_in_order_in_one_tick() {
         clientbound::UPDATE_ADVANCEMENTS,
         clientbound::CHUNK_BATCH_START,
     ];
-    expected.extend([clientbound::LEVEL_CHUNK_WITH_LIGHT; 9]);
+    expected.extend([clientbound::LEVEL_CHUNK_WITH_LIGHT; 25]);
     expected.push(clientbound::CHUNK_BATCH_FINISHED);
     assert_eq!(client.take_ids(), expected);
 }
@@ -1438,7 +1438,7 @@ fn own_entity_data_comes_from_the_client_information() {
 }
 
 #[test]
-fn first_batch_is_exactly_the_three_by_three_around_the_spawn() {
+fn first_batch_is_exactly_the_five_by_five_around_the_spawn() {
     let mut server = Harness::new(8);
     let client = server.join_with("Kitten", client_requesting(8));
 
@@ -1449,14 +1449,14 @@ fn first_batch_is_exactly_the_three_by_three_around_the_spawn() {
 
     let frames = client.take_frames();
     let chunks: BTreeSet<ChunkPos> = received_chunks(&frames).into_iter().collect();
-    let expected: BTreeSet<ChunkPos> = (-1..=1)
-        .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
+    let expected: BTreeSet<ChunkPos> = (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ChunkPos::new(x, z)))
         .collect();
     assert_eq!(chunks, expected);
     assert_eq!(received_chunks(&frames)[0], ChunkPos::new(0, 0));
 
     let finished = frames_with_id(&frames, clientbound::CHUNK_BATCH_FINISHED);
-    assert_eq!(finished[0].body, [9]);
+    assert_eq!(finished[0].body, [25]);
 }
 
 #[test]
@@ -2197,7 +2197,7 @@ fn walking_before_the_chunks_arrived_drops_them_without_forgetting() {
 
     let frames = client.take_frames();
     let forgotten = frames_with_id(&frames, clientbound::FORGET_LEVEL_CHUNK);
-    assert_eq!(forgotten.len(), 9);
+    assert_eq!(forgotten.len(), 25);
     assert_eq!(frames[0].id, clientbound::SET_CHUNK_CACHE_CENTER);
 }
 

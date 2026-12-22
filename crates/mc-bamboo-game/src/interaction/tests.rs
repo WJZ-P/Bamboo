@@ -2070,18 +2070,18 @@ fn players_far_away_do_not_get_the_change() {
 fn a_pending_chunk_arrives_with_the_change_instead_of_an_update() {
     let mut server = Harness::new(8);
     let breaker = server.join_and_settle("Alice");
-    move_player(&mut server, &breaker, 40.5, SPAWN_Y, 40.5);
+    move_player(&mut server, &breaker, 56.5, SPAWN_Y, 56.5);
     server.receive_all_chunks(&breaker);
     breaker.take_frames();
 
-    // 第一批只有出生点周围的 3×3，确认之前 (2, 2) 还在 `pending` 里。
+    // 确认之前只发出生点周围的 5×5，(3, 3) 还在 `pending` 里。
     let late = server.join_with("Bob", client_requesting(8));
     server.confirm_teleport(&late);
     server.tick();
     late.take_frames();
 
-    let pos = BlockPos::new(40, -61, 40);
-    let edited = ChunkPos::new(2, 2);
+    let pos = BlockPos::new(56, -61, 56);
+    let edited = ChunkPos::new(3, 3);
     destroy(&server, &breaker, pos, 1);
     server.tick();
 

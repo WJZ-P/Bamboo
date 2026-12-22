@@ -43,8 +43,16 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 /// [`MAX_CHUNKS_PER_TICK`] plus a few put back, so it normally fits. A view
 /// change overflows it, and pairing re-judges everything then anyway.
 const TRACKED_LOG_CAP: usize = 128;
-const START_CHUNKS_PER_TICK: f32 = 9.0;
-/// 收到第一次确认之后，最多有多少批在路上。在那之前只有一批。
+/// 第一次确认之前和闲下来以后，每刻发几个。官方是 9，正好是脚下 3×3；画得出脚下 3×3 要周围
+/// 一圈也到，所以这里是 5×5。约 150 KB，慢到 2 Mbps 的链路也只占半秒多。
+///
+/// Chunks per tick before the first acknowledgement and after idling. Vanilla uses 9, the 3x3
+/// around the player; drawing that 3x3 needs its neighbours too, hence 5x5. About 150 KB, a
+/// good half second even at 2 Mbps.
+const START_CHUNKS_PER_TICK: f32 = 25.0;
+/// 5×5 的角离中心的距离平方。
+const OPENING_REACH_SQUARED: i64 = 8;
+/// 最多有多少批在路上。
 const MAX_UNACKNOWLEDGED_BATCHES: i32 = 10;
 
 /// 一名玩家的跟踪范围。
@@ -168,7 +176,15 @@ pub(crate) struct PlayerChunkSender {
     desired_chunks_per_tick: f32,
     batch_quota: f32,
     unacknowledged_batches: i32,
-    max_unacknowledged_batches: i32,
+    /// 还没收到过确认，这时只发脚下 5×5 里的。官方在这之前只许一批，可是刚进世界时近处的
+    /// 区块往往分几刻才交付，先读好的几个占掉这一批，后面的就得等一个往返；旁边有人时先
+    /// 读好的还可能是远处的。
+    ///
+    /// No acknowledgement came yet; only the 5x5 around the player goes out until then.
+    /// Vanilla allows a single batch, but right after joining the near chunks tend to be
+    /// delivered over a few ticks: the first few would use up that batch and the rest wait a
+    /// round trip. Next to other players the first ones ready may even be far ones.
+    opening: bool,
 }
 
 impl Default for PlayerChunkSender {
@@ -184,7 +200,7 @@ impl Default for PlayerChunkSender {
             desired_chunks_per_tick: START_CHUNKS_PER_TICK,
             batch_quota: 0.0,
             unacknowledged_batches: 0,
-            max_unacknowledged_batches: 1,
+            opening: true,
         }
     }
 }
@@ -293,7 +309,7 @@ impl PlayerChunkSender {
         if self.unacknowledged_batches == 0 {
             self.batch_quota = 1.0;
         }
-        self.max_unacknowledged_batches = MAX_UNACKNOWLEDGED_BATCHES;
+        self.opening = false;
     }
 
     /// 取出这一 tick 要发的区块，近的在前。`center` 是玩家此刻所在的区块。
@@ -306,19 +322,26 @@ impl PlayerChunkSender {
         is_ready: impl Fn(ChunkPos) -> bool,
         profiler: &mut Profiler,
     ) -> Vec<ChunkPos> {
-        if self.unacknowledged_batches >= self.max_unacknowledged_batches {
+        if self.unacknowledged_batches >= MAX_UNACKNOWLEDGED_BATCHES {
             return Vec::new();
         }
         let max_batch_size = self.desired_chunks_per_tick.max(1.0);
         self.batch_quota = (self.batch_quota + self.desired_chunks_per_tick).min(max_batch_size);
         if self.pending.is_empty() {
+            // 闲下来以后 TCP 的发送窗口会缩回去，上次量到的速度不再算数，下次从头试起。
+            // An idle connection shrinks its TCP window, so what was measured no longer holds.
+            self.desired_chunks_per_tick = self.desired_chunks_per_tick.min(START_CHUNKS_PER_TICK);
             return Vec::new();
         }
 
+        let opening = self.opening;
         let chunks = self.take_nearest(
             center,
             self.batch_quota.floor() as usize,
-            is_ready,
+            |pos| {
+                (!opening || distance_squared(center, pos) <= OPENING_REACH_SQUARED)
+                    && is_ready(pos)
+            },
             profiler,
         );
         if chunks.is_empty() {
@@ -1360,7 +1383,7 @@ mod tests {
             sender
                 .next_batch(ORIGIN, |_| true, &mut Profiler::default())
                 .len(),
-            9
+            25
         );
         assert_eq!(state(&sender), (0.0, 1));
 
@@ -1369,7 +1392,7 @@ mod tests {
                 .next_batch(ORIGIN, |_| true, &mut Profiler::default())
                 .is_empty()
         );
-        assert_eq!(state(&sender), (0.0, 1));
+        assert_eq!(state(&sender), (START_CHUNKS_PER_TICK, 1));
 
         sender.on_batch_received(3.5);
         assert_eq!(state(&sender), (1.0, 0));
@@ -1400,7 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn first_batch_is_the_three_by_three_nearest_first() {
+    fn first_batch_is_the_five_by_five_nearest_first() {
         let mut sender = sender_with_many_chunks();
 
         let batch = sender.next_batch(ORIGIN, |_| true, &mut Profiler::default());
@@ -1409,7 +1432,54 @@ mod tests {
             .iter()
             .map(|&pos| distance_squared(ORIGIN, pos))
             .collect();
-        assert_eq!(distances, [0, 1, 1, 1, 1, 2, 2, 2, 2]);
+        assert_eq!(
+            distances,
+            [
+                0, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 8, 8, 8, 8
+            ]
+        );
+    }
+
+    /// 第一次确认之前只发 5×5 里的，分几刻读好就分几批发；远处先读好的等着。
+    ///
+    /// Until the first acknowledgement only the 5x5 goes out, in as many batches as the ticks
+    /// it takes to be delivered; far chunks that are ready earlier wait.
+    #[test]
+    fn the_opening_sends_the_near_chunks_as_they_come() {
+        let mut sender = sender_with_many_chunks();
+        let send = |sender: &mut PlayerChunkSender, ready: &dyn Fn(i64) -> bool| {
+            sender
+                .next_batch(
+                    ORIGIN,
+                    |pos| ready(distance_squared(ORIGIN, pos)),
+                    &mut Profiler::default(),
+                )
+                .len()
+        };
+
+        assert_eq!(send(&mut sender, &|distance| distance > 8), 0);
+        assert_eq!(send(&mut sender, &|distance| distance == 0), 1);
+        assert_eq!(send(&mut sender, &|distance| distance != 1), 20);
+        assert_eq!(send(&mut sender, &|_| true), 4);
+        assert_eq!(send(&mut sender, &|_| true), 0);
+        assert_eq!(sender.unacknowledged_batches, 3);
+
+        sender.on_batch_received(20.0);
+        assert_eq!(send(&mut sender, &|_| true), 20);
+    }
+
+    /// 全部发完、闲下来一刻以后，速度收回到起始值；本来就更慢的不变。
+    ///
+    /// Once everything is out and a tick passed idle, the pace falls back to the start; a
+    /// slower one stays.
+    #[test]
+    fn idling_forgets_a_fast_pace() {
+        for (pace, after) in [(64.0, START_CHUNKS_PER_TICK), (2.5, 2.5)] {
+            let mut sender = PlayerChunkSender::default();
+            sender.on_batch_received(pace);
+            sender.next_batch(ORIGIN, |_| true, &mut Profiler::default());
+            assert_eq!(sender.desired_chunks_per_tick, after);
+        }
     }
 
     /// 已加载模式下近处的区块还没交付：“排序是在整个视野上做的”会让远处
@@ -1528,7 +1598,7 @@ mod tests {
                 .is_empty()
         );
 
-        assert_eq!(sender.batch_quota, 9.0);
+        assert_eq!(sender.batch_quota, START_CHUNKS_PER_TICK);
         assert_eq!(sender.unacknowledged_batches, 0);
     }
 

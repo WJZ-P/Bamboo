@@ -1480,9 +1480,9 @@ async fn changes_survive_walking_away_and_coming_back() {
 async fn a_chunk_still_waiting_to_be_sent_gets_the_change_in_the_chunk() {
     let server = TestServer::start(small_world()).await;
     let mut alice = holding(&server, "Alice", items::STONE).await;
-    alice.walk_to(40.5, 8.5, 8.0).await;
+    alice.walk_to(56.5, 8.5, 8.0).await;
 
-    // Bob 不确认批次，只会收到第一批的 3×3，(2, 0) 还在 `pending` 里。
+    // Bob 不确认批次，只会收到最近的 5×5，(3, 0) 还在 `pending` 里。
     let answers = Answers {
         chunk_batches: false,
         ..Answers::default()
@@ -1495,7 +1495,7 @@ async fn a_chunk_still_waiting_to_be_sent_gets_the_change_in_the_chunk() {
     })
     .await;
     let mark = bob.mark();
-    let target = Pos::new(42, -60, 8);
+    let target = Pos::new(58, -60, 8);
 
     place(&mut alice, target.offset(0, -1, 0), UP).await;
     bob.expect_none::<BlockUpdate>(mark, |_| true).await;

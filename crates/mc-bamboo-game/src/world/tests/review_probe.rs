@@ -538,10 +538,10 @@ fn a_saved_world_delivers_the_nearest_chunk_first() {
     let chunks = crate::world::tests::received_chunks(&frames);
     assert_eq!(chunks.first(), Some(&near), "第一包必须是出生点区块");
     let first_batch: std::collections::BTreeSet<ChunkPos> = chunks.into_iter().collect();
-    let expected: std::collections::BTreeSet<ChunkPos> = (-1..=1)
-        .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
+    let expected: std::collections::BTreeSet<ChunkPos> = (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ChunkPos::new(x, z)))
         .collect();
-    assert_eq!(first_batch, expected, "第一批正好是脚下 3×3");
+    assert_eq!(first_batch, expected, "第一批正好是脚下 5×5");
     assert_eq!(
         crate::world::tests::frames_with_id(&frames, clientbound::CHUNK_BATCH_FINISHED).len(),
         1,

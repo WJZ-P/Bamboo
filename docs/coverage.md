@@ -340,7 +340,7 @@
 4. `set_entity_data`、`update_attributes`、`initialize_border`、`set_time`、`set_default_spawn_position`、`game_event` 13（开始等区块）、`ticking_state`、`ticking_step`、`post_effects`；
 5. `container_set_content`（物品栏）、`set_chunk_cache_center`；
 6. 玩家的第一刻：`set_health`、`set_experience`，新玩家的配方进度奖励（`recipe_book_add`）、首包 `update_advancements`；
-7. 第一批区块：`chunk_batch_start`、9 个 `level_chunk_with_light`、`chunk_batch_finished`。
+7. 第一批区块：`chunk_batch_start`、`level_chunk_with_light`（官方 9 个，Bamboo 最多 25 个）、`chunk_batch_finished`。
 
 其他已在线的玩家收到 `player_info_update` 和黄色的加入消息（`system_chat`）。实体配对由实体跟踪完成，要等目标区块发出（`entities.md` 第 4 节）。
 
