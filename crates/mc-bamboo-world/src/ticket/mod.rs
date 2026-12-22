@@ -29,4 +29,5 @@ pub use level::{
     UNLOADED_LEVEL, flag, full_status, generation_status, is_block_ticking, is_entity_ticking,
     is_loaded,
 };
+pub(crate) use table::anchor_cell;
 pub use table::{ChunkHasher, ChunkHasherBuilder, LevelChange, SavedTicket, Ticket, TicketTable};

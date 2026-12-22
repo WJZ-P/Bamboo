@@ -89,9 +89,6 @@ const OUTBOUND_PER_THREAD: usize = 8;
 /// Director 线程一次 `async_pump` 最多收几条回执（小批，世界线程收回时等得起）。
 /// Max replies one `async_pump` collects (a small batch so a recall stays short).
 pub(crate) const MAX_ASYNC_REPLIES: usize = 8;
-/// 官方 `MinecraftServer.autoSave`：每 6000 刻一次全量（只写改过的）。
-/// Official `MinecraftServer.autoSave`: one full pass every 6000 ticks.
-pub(crate) const SAVE_INTERVAL_TICKS: u64 = 6000;
 /// 官方 `ChunkMap.saveChunksEagerly`：每刻最多 20 个，单区块 10 秒冷却。
 /// Official `ChunkMap.saveChunksEagerly`: at most 20 per tick.
 pub(crate) const EAGER_SAVES_PER_TICK: usize = 20;
@@ -110,6 +107,12 @@ pub(crate) const MAX_SAVE_RETRY_BACKOFF_TICKS: u64 = 200;
 pub(crate) const MAX_PENDING_WRITES: usize = 4096;
 pub(crate) const MAX_PARKED_BOXES: usize = 4096;
 pub(crate) const MAX_IO_MAILBOX: usize = 16384;
+/// 卸载快照的积压大约用多少刻排空，见 [`save_batch_size`]。
+/// Roughly how many ticks the unload backlog takes to drain, see [`save_batch_size`].
+const UNLOAD_DRAIN_TICKS: usize = 20;
+/// IO 线程积到这么多请求，就不再按积压量加快提交。
+/// With this many requests held by the IO thread, submission stops speeding up.
+const IO_WRITE_WINDOW: usize = 2048;
 /// 一次 `pump` 里最多跑多少事件/效果。只是防真死循环的护栏，不能让大世界
 /// 关服因为达到上限就 panic：超了记 error 并停在这一轮，不走 `assert!`。
 /// Guard against a truly non-convergent `pump`. A large world must never panic
@@ -191,9 +194,25 @@ struct JudgedDirty {
     verify: Vec<(ChunkPos, ChunkRevision)>,
 }
 
-/// 卸载快照的匀速提交：`ceil(待写数 / 6000)`，至少 1 个。
-fn save_batch_size(queue_len: usize) -> usize {
-    (queue_len as u64).div_ceil(SAVE_INTERVAL_TICKS).max(1) as usize
+/// 卸载快照按积压量提交：`ceil(待写数 / 20)`，至少 1 个，约一秒排空。停放盒子要等
+/// 写盘回执才放掉，排得比卸载慢，跑图时就会一路堆到上限、把卸载整个挡住。官方
+/// `ChunkMap.processUnloads` 对卸载同样没有固定的每刻个数。
+/// IO 线程手里已经积了 `IO_WRITE_WINDOW` 个请求时退回每刻 1 个：盘跟不上时，
+/// 快照留在这边的队列里还能按区块合并。
+///
+/// Unload snapshots are submitted in proportion to the backlog:
+/// `ceil(pending / 20)`, at least 1, draining it in about a second. Parked boxes
+/// are only released by the write ack, so draining slower than chunks unload
+/// piles them up to the cap and blocks unloading altogether while exploring.
+/// Official `ChunkMap.processUnloads` has no fixed per-tick count either. Once
+/// the IO thread holds `IO_WRITE_WINDOW` requests this falls back to 1 per tick:
+/// when the disk cannot keep up, snapshots left in this queue can still be
+/// merged per chunk.
+fn save_batch_size(queue_len: usize, io_in_flight: usize) -> usize {
+    if io_in_flight >= IO_WRITE_WINDOW {
+        return 1;
+    }
+    queue_len.div_ceil(UNLOAD_DRAIN_TICKS).max(1)
 }
 
 /// 信箱的每刻预算。`0` 表示不限。
@@ -356,6 +375,9 @@ pub(crate) struct DirectorHost {
     backlog_order: BinaryHeap<Reverse<(DemandRank, TaskId)>>,
     /// 上次整堆重排时票表里的玩家区块；`set_player_demand` 清空它，强制重排。
     backlog_centers: Vec<ChunkPos>,
+    /// `demand` 和待办堆按 Director 的第几代需求快照排的。
+    /// Which generation of the Director's demand snapshot `demand` and the backlog follow.
+    backlog_epoch: u64,
     /// 还没交给池子就被取消的任务：回执留到下一次收池结果时一起交给 Director，
     /// 保证每个派出去的任务都恰好回一次执。
     early_replies: Vec<(TaskId, ChunkReply)>,
@@ -615,6 +637,7 @@ impl DirectorHost {
             compute_backlog: HashMap::new(),
             backlog_order: BinaryHeap::new(),
             backlog_centers: Vec::new(),
+            backlog_epoch: 0,
             early_replies: Vec::new(),
             cancelled_compute: HashSet::new(),
             protected_chunks: HashSet::new(),
@@ -961,10 +984,22 @@ impl DirectorHost {
     /// 更新 Director 的玩家加载需求快照；宿主自己的排序直接读同一份。
     pub(crate) fn set_player_demand(&mut self, demand: DemandSnapshot) {
         self.assert_real_host();
-        self.demand = Arc::new(demand.clone());
         self.director.set_player_demand(demand);
-        // 玩家位置/方向变了，待办里的旧距离全部失效，下一次 submit 重建堆。
-        self.backlog_centers.clear();
+        self.follow_demand();
+    }
+
+    /// Director 的需求快照换过（玩家位置 / 方向变了，或非玩家票换了地方）：待办里的旧
+    /// 距离全部失效，下一次 submit 重建堆。
+    /// The Director's demand snapshot changed (players moved or turned, or
+    /// non-player tickets moved): every old distance in the backlog is stale, so
+    /// the next submit rebuilds the heap.
+    fn follow_demand(&mut self) {
+        let epoch = self.director.demand_epoch();
+        if self.backlog_epoch != epoch {
+            self.backlog_epoch = epoch;
+            self.demand = Arc::new(self.director.player_demand().clone());
+            self.backlog_centers.clear();
+        }
     }
 
     /// 排队用的 rank：读盘、计算池待办、交付信箱都用这一份需求快照。
@@ -2180,11 +2215,11 @@ impl DirectorHost {
                 .is_some_and(|io| io.in_flight_requests() >= MAX_IO_MAILBOX)
     }
 
-    /// D6：每刻把 `ceil(待写数 / 6000)`（至少 1）个快照提交给 IO 线程。
+    /// D6：每刻按积压量（[`save_batch_size`]）把快照提交给 IO 线程。
     /// 单区块 10 秒冷却只在「队列里还有同区块更新的快照」时跳过旧快照，
     /// 保证冷却不会丢掉一个孤立的快照。
     ///
-    /// D6: submit `ceil(pending / 6000)` (at least 1) snapshots per tick. The
+    /// D6: submit snapshots in proportion to the backlog ([`save_batch_size`]). The
     /// per-chunk cooldown only skips a stale snapshot when a newer one for the
     /// same chunk is still queued, so an isolated snapshot is never dropped.
     fn pace_saves(&mut self, now_tick: u64) {
@@ -2204,7 +2239,8 @@ impl DirectorHost {
         if self.paced_writes_held {
             return;
         }
-        let count = save_batch_size(self.save_queue.len());
+        let in_flight = self.io.as_ref().map_or(0, |io| io.in_flight_requests());
+        let count = save_batch_size(self.save_queue.len(), in_flight);
         let mut to_write = Vec::new();
         for _ in 0..count {
             let Some(pending) = self.save_queue.pop_front() else {
@@ -3663,6 +3699,7 @@ impl DirectorHost {
     /// `threads × POOL_JOBS_PER_THREAD` 个任务。玩家跨了区块才整堆重排，
     /// 平时只从堆顶取。
     fn submit_compute(&mut self) {
+        self.follow_demand();
         if self.compute_backlog.is_empty() {
             self.backlog_order.clear();
             return;
@@ -4941,12 +4978,28 @@ mod tests {
     }
 
     #[test]
-    fn d6_batch_size_is_at_least_one() {
-        assert_eq!(save_batch_size(0), 1);
-        assert_eq!(save_batch_size(1), 1);
-        assert_eq!(save_batch_size(6000), 1);
-        assert_eq!(save_batch_size(6001), 2);
-        assert_eq!(save_batch_size(12000), 2);
+    fn d6_batch_size_follows_the_backlog() {
+        assert_eq!(save_batch_size(0, 0), 1);
+        assert_eq!(save_batch_size(20, 0), 1);
+        assert_eq!(save_batch_size(21, 0), 2);
+        assert_eq!(save_batch_size(MAX_PENDING_WRITES, 0), 205);
+        // IO 线程积满时不再往里堆。
+        // Nothing piles onto a saturated IO thread.
+        assert_eq!(save_batch_size(MAX_PENDING_WRITES, IO_WRITE_WINDOW), 1);
+    }
+
+    /// 跑图时每刻卸载几十个区块：队列要稳在一个低水平，远不到停止卸载的上限。
+    /// Exploring unloads dozens of chunks per tick: the queue must settle low,
+    /// far from the cap that stops unloading.
+    #[test]
+    fn d6_backlog_settles_while_exploring() {
+        let mut queue = 0;
+        for _ in 0..1000 {
+            queue += 60;
+            queue -= save_batch_size(queue, 0).min(queue);
+        }
+        assert!(queue <= 60 * UNLOAD_DRAIN_TICKS, "settled at {queue}");
+        assert!(queue < MAX_PENDING_WRITES / 2);
     }
 
     #[test]

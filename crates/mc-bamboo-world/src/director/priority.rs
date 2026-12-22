@@ -9,11 +9,14 @@
 //! The same rank is used by the Director's dispatch queue, the host's read queue,
 //! compute backlog and delivery mailbox, so they cannot work against each other.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use mc_bamboo_core::ChunkPos;
 
-use crate::ticket::ChunkHasherBuilder;
+use crate::ticket::{ChunkHasherBuilder, anchor_cell};
 
 /// 前方最多抵掉几个区块的距离。方向只用来打破远近的平局，不能让远处的
 /// 区块抢到近处前面（`rank` 永远不小于 `distance - 2`）。
@@ -44,6 +47,18 @@ const FAR_RANK: i64 = (1 << CELL_SHIFT) + 1 - MAX_DIRECTION_BONUS;
 ///
 /// With fewer players than this no buckets are built; comparing each is faster.
 const INDEX_FROM: usize = 16;
+
+/// 非玩家票附近的区块最多排到离玩家这么远的一档。官方按票的等级排，强制加载、传送门
+/// 和珍珠的票与玩家脚下同一档；只按离玩家的距离排的话，计算池被跑图占满时它们一直轮不到，
+/// 过传送门的人会卡在门里。留几格给玩家身边的区块，一大片强制加载不会挡住脚下的地面。
+///
+/// Chunks near a ticket no player holds rank at worst like this distance from a
+/// player. Official orders by ticket level, where forced, portal and pearl
+/// tickets equal a player's own chunk. Ranked only by distance to players they
+/// would never get a turn while exploration saturates the compute pool, leaving
+/// travellers stuck in portals. The few closer rings stay with the players, so a
+/// large forced area does not hold back the ground under their feet.
+const ANCHOR_RANK: i64 = 4;
 
 /// 一名玩家当前的加载需求。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,11 +98,16 @@ pub struct DemandSnapshot {
     /// never be the minimum, so only the players in the nine cells around the
     /// position are compared, with the same result as comparing them all.
     near: HashMap<(i32, i32), Vec<u32>, ChunkHasherBuilder>,
+    /// 有非玩家票的格子和它们周围一圈，见 [`ANCHOR_RANK`]。由 Director 从票表填。
+    /// Cells with a ticket no player holds plus one ring around them, see
+    /// [`ANCHOR_RANK`]. Filled in by the Director from the ticket table.
+    anchored: Arc<HashSet<(i32, i32), ChunkHasherBuilder>>,
 }
 
-/// 两份快照相同看的是玩家和上限；分桶是从玩家算出来的。
+/// 两份快照相同看的是玩家和上限；分桶是从玩家算出来的，非玩家票的格子由 Director 填。
 ///
-/// Snapshots are equal by players and caps; the buckets derive from the players.
+/// Snapshots are equal by players and caps; the buckets derive from the players
+/// and the ticket cells are filled in by the Director.
 impl PartialEq for DemandSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.players == other.players
@@ -140,7 +160,26 @@ impl DemandSnapshot {
             max_loads,
             max_generates,
             near,
+            anchored: Arc::default(),
         }
+    }
+
+    /// 换上非玩家票所在的格子。 / Replace the cells holding tickets no player owns.
+    pub(crate) fn set_anchors(&mut self, cells: impl Iterator<Item = (i32, i32)>) {
+        let mut anchored = HashSet::default();
+        for (x, z) in cells {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    anchored.insert((x + dx, z + dz));
+                }
+            }
+        }
+        self.anchored = Arc::new(anchored);
+    }
+
+    /// 沿用上一份快照的格子。 / Keep the cells of the previous snapshot.
+    pub(crate) fn keep_anchors(&mut self, previous: &Self) {
+        self.anchored = Arc::clone(&previous.anchored);
     }
 
     /// 位置周围九格里的玩家；没建分桶时是全部玩家。第二项说这是不是全部玩家。
@@ -206,7 +245,13 @@ impl DemandSnapshot {
             // compare them all.
             best = Self::best_rank(pos, self.players.iter());
         }
-        if best == i64::MAX { 0 } else { best }
+        if best == i64::MAX {
+            return 0;
+        }
+        if best > ANCHOR_RANK && self.anchored.contains(&anchor_cell(pos)) {
+            best = ANCHOR_RANK;
+        }
+        best
     }
 
     /// `players` 里各自 rank 的最小值；一个都没有时是 `i64::MAX`。
@@ -314,6 +359,32 @@ mod tests {
         assert_eq!(snapshot.rank(ChunkPos::new(0, 5)), 5);
         // 方向最多抵 2，永远不会让 5 格外的前方胜过 2 格外的侧面。
         assert!(snapshot.rank(ChunkPos::new(5, 0)) > snapshot.rank(ChunkPos::new(2, 2)));
+    }
+
+    /// 非玩家票附近的区块不会排到外圈后面，但也不抢玩家脚下的。
+    /// Chunks near a non-player ticket never fall behind the outer rings, nor
+    /// ahead of the ground under a player.
+    #[test]
+    fn chunks_near_a_non_player_ticket_do_not_wait_for_every_player() {
+        let far = ChunkPos::new(1000, -1000);
+        let mut snapshot = DemandSnapshot::new(vec![demand(0, 0, 0, 0)]);
+        assert_eq!(snapshot.rank(far), 1000);
+        snapshot.set_anchors([anchor_cell(far)].into_iter());
+        assert_eq!(snapshot.rank(far), ANCHOR_RANK);
+        // 生成依赖最远 8 格，也得跟着提前。
+        // Generation depends on chunks up to 8 away; they move up too.
+        for (dx, dz) in [(8, 0), (-8, 0), (0, 8), (0, -8), (8, 8), (-8, -8)] {
+            assert_eq!(
+                snapshot.rank(ChunkPos::new(far.x + dx, far.z + dz)),
+                ANCHOR_RANK
+            );
+        }
+        assert_eq!(snapshot.rank(ChunkPos::new(500, 0)), 500);
+        assert_eq!(snapshot.rank(ChunkPos::new(2, 0)), 2);
+        // 玩家就在旁边时按更急的那个算。
+        // A player right next to it wins with the more urgent rank.
+        snapshot.set_anchors([(0, 0)].into_iter());
+        assert_eq!(snapshot.rank(ChunkPos::new(1, 0)), 1);
     }
 
     /// 斜着走时分母是 2，抵扣先向下取整、到 2 格封顶；上限那一步不能提前一格。

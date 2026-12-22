@@ -525,6 +525,9 @@ pub struct Director<C> {
     skipped_scratch: Vec<Reverse<QueueEntry>>,
     /// 需求快照的代数；变了之后堆里的键整堆重算一次。
     demand_epoch: u64,
+    /// 需求快照里的非玩家票格子对应票表的第几代。
+    /// Which generation of the ticket table's anchor cells the snapshot holds.
+    anchor_epoch: u64,
     /// 堆里当前键用的是哪一代需求。
     heap_epoch: u64,
     /// 逗留到期的队列：按 `unloaded_at` 排，队头不到期就不用再往后看。
@@ -587,6 +590,7 @@ impl<C: ChunkBundle> Director<C> {
             pending_order: BinaryHeap::new(),
             skipped_scratch: Vec::new(),
             demand_epoch: 0,
+            anchor_epoch: 0,
             heap_epoch: 0,
             reclaim_due: BinaryHeap::new(),
             submitted_this_tick: 0,
@@ -617,10 +621,11 @@ impl<C: ChunkBundle> Director<C> {
     ///
     /// 换快照只推一次代数并标脏；下一次真正要派任务时才整堆重算一次，
     /// 不是每刻、更不是每个事件重排。在途任务仍记在原来的玩家名下。
-    pub fn set_player_demand(&mut self, demand: DemandSnapshot) {
+    pub fn set_player_demand(&mut self, mut demand: DemandSnapshot) {
         if self.demand == demand {
             return;
         }
+        demand.keep_anchors(&self.demand);
         self.demand = demand;
         self.demand_epoch = self.demand_epoch.wrapping_add(1);
     }
@@ -628,6 +633,24 @@ impl<C: ChunkBundle> Director<C> {
     /// 当前的需求快照，宿主的读盘、计算池和交付队列用同一个 rank 排序。
     pub fn player_demand(&self) -> &DemandSnapshot {
         &self.demand
+    }
+
+    /// 需求快照换过几次。宿主按它决定自己的待办堆要不要重排。
+    /// How often the demand snapshot changed; the host re-keys its backlog by it.
+    pub const fn demand_epoch(&self) -> u64 {
+        self.demand_epoch
+    }
+
+    /// 非玩家票的格子变了就换进需求快照，和玩家跨格一样重排一次。
+    /// Bring changed non-player ticket cells into the demand snapshot; this
+    /// re-keys once, like a player crossing a chunk border.
+    fn sync_anchors(&mut self) {
+        let epoch = self.tickets.anchor_epoch();
+        if self.anchor_epoch != epoch {
+            self.anchor_epoch = epoch;
+            self.demand.set_anchors(self.tickets.anchor_cells());
+            self.demand_epoch = self.demand_epoch.wrapping_add(1);
+        }
     }
 
     /// 每刻只重置派出配额。任务一直留在优先级堆里，不需要整表重排。
@@ -1775,6 +1798,7 @@ impl<C: ChunkBundle> Director<C> {
         // 等级 34..44 的区块是依赖圈里的半成品，由 `ensure_dependencies`
         // 建记录，不进 region、不发区块包。
         // 只排这一批新记录，不扫整张记录表。`enqueue` 会把它从队列里摘掉。
+        self.sync_anchors();
         let reads_scope = scope("dir.drive_reads");
         let mut reads = std::mem::take(&mut self.reads);
         reads.clear();
@@ -2094,6 +2118,48 @@ mod reheap {
             total += started.elapsed();
         }
         total
+    }
+
+    /// 满载时远处的强制加载区块也轮得到：它的键排在玩家外圈前面，撤票后恢复原样，
+    /// 玩家换位置不会把它丢掉。
+    ///
+    /// A distant forced chunk gets its turn under load: its key sorts before the
+    /// players' outer rings, reverts once the ticket is gone, and survives a
+    /// player crossing a chunk border.
+    #[test]
+    fn a_distant_forced_chunk_is_not_starved_by_exploring_players() {
+        let (mut director, demand) = backlogged(4);
+        let far = ChunkPos::new(0, 5000);
+        let _ = director.handle(Event::Tickets {
+            ops: vec![TicketOp::Forced {
+                pos: far,
+                forced: true,
+            }],
+        });
+        let best = |director: &mut Director<Fake>| {
+            director.sync_anchors();
+            director.demand.rank(far)
+        };
+        assert_eq!(best(&mut director), 4);
+        let mut moved = demand;
+        moved[0].center = ChunkPos::new(moved[0].center.x, 7);
+        director.set_player_demand(DemandSnapshot::new(moved));
+        assert_eq!(best(&mut director), 4, "玩家跨格后还在");
+        director.refresh_heap_if_needed();
+        let ahead = director
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.pos != far)
+            .filter(|(id, _)| director.task_key(**id).0 > 4)
+            .count();
+        assert!(ahead > 100, "外圈的区块应当排在它后面：{ahead}");
+        let _ = director.handle(Event::Tickets {
+            ops: vec![TicketOp::Forced {
+                pos: far,
+                forced: false,
+            }],
+        });
+        assert!(best(&mut director) > 1000, "撤票后按距离排");
     }
 
     /// 重算一遍以后，堆里的任务编号必须和 `pending` 的键一模一样，键也必须是当下的键。

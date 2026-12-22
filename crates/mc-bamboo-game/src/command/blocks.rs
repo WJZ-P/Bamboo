@@ -152,6 +152,7 @@ fn set_block(
     let (pos, input) = {
         let source = source::of(region, id);
         let pos = block_position(required_block_pos(parsed, "pos")?, source);
+        chunk_loaded(region, pos)?;
         let input = required_state(parsed, "block")?;
         (pos, input)
     };
@@ -223,6 +224,8 @@ fn fill(
         let source = source::of(region, id);
         let from = block_position(required_block_pos(parsed, "from")?, source);
         let to = block_position(required_block_pos(parsed, "to")?, source);
+        chunk_loaded(region, from)?;
+        chunk_loaded(region, to)?;
         let input = required_state(parsed, "block")?;
         let filter = parsed
             .get("filter")
@@ -453,6 +456,16 @@ fn place_flags(strict: bool) -> u32 {
         } else {
             UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS
         }
+}
+
+/// 方块世界把范围内的区块都当成在内存里，加载没加载要问区块表。
+/// The block world treats every in-range chunk as present; ask the chunk table.
+fn chunk_loaded(region: &Region, pos: BlockPos) -> Result<(), CommandFail> {
+    if region.chunks.is_loaded(pos.chunk()) {
+        Ok(())
+    } else {
+        Err(fail("argument.pos.unloaded"))
+    }
 }
 
 pub(crate) fn loaded(world: &World, pos: BlockPos) -> Result<(), CommandFail> {

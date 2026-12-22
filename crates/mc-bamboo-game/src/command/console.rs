@@ -236,6 +236,21 @@ mod tests {
         }
     }
 
+    /// 官方 `BlockPosArgument.getLoadedBlockPos`：区块没加载时说没加载，不说放不了。
+    /// Official `getLoadedBlockPos`: an unloaded chunk is reported as unloaded.
+    #[test]
+    fn block_commands_report_an_unloaded_position() {
+        for line in [
+            "setblock 100000 100 100000 minecraft:stone",
+            "fill 100000 100 100000 100001 100 100001 minecraft:stone",
+        ] {
+            let (mut global, mut region, _sink) = world_with_op();
+            region.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+            let out = on_rcon_command_in(&mut global, &mut CommandWorld::single(&mut region), line);
+            assert!(out.contains("not loaded"), "{line}: {out}");
+        }
+    }
+
     #[test]
     fn a_leading_slash_is_optional() {
         let (mut global, mut region, _sink) = world_with_op();

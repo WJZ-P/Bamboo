@@ -121,6 +121,21 @@ pub struct TicketTable {
     simulation_distance: i32,
     /// 有带超时票的位置，避免每刻扫全部票。
     timed: BTreeSet<ChunkPos>,
+    /// 每个格子（[`anchor_cell`]）里有几张不属于玩家的票，见 [`Self::anchor_cells`]。
+    /// How many tickets not held by a player each cell has, see [`Self::anchor_cells`].
+    anchors: HashMap<(i32, i32), u32, ChunkHasherBuilder>,
+    /// 有票的格子变多或变少一次就加一。
+    /// Bumped whenever a cell gains its first or loses its last such ticket.
+    anchor_epoch: u64,
+}
+
+/// 非玩家票按边长 8 个区块的格子记：一个 `full` 区块的生成依赖最远 8 格，格子加一圈
+/// 正好盖住。
+///
+/// Tickets not held by a player are tracked in cells 8 chunks wide: a `full`
+/// chunk depends on chunks up to 8 away, which a cell plus one ring covers.
+pub(crate) const fn anchor_cell(pos: ChunkPos) -> (i32, i32) {
+    (pos.x >> 3, pos.z >> 3)
 }
 
 impl Default for TicketTable {
@@ -148,6 +163,8 @@ impl TicketTable {
             view_distance: 10,
             simulation_distance: DEFAULT_SIMULATION_DISTANCE,
             timed: BTreeSet::new(),
+            anchors: HashMap::default(),
+            anchor_epoch: 0,
         }
     }
 
@@ -214,6 +231,37 @@ impl TicketTable {
     /// the first join batch the nearest 3x3 around the player.
     pub fn player_centers(&self) -> Vec<ChunkPos> {
         self.players.values().copied().collect()
+    }
+
+    /// 有非玩家票（强制加载、传送门、末影珍珠、出生点、插件……）的格子。
+    /// Cells holding a ticket no player owns (forced, portal, ender pearl, ...).
+    pub(crate) fn anchor_cells(&self) -> impl Iterator<Item = (i32, i32)> {
+        self.anchors.keys().copied()
+    }
+
+    /// [`Self::anchor_cells`] 变过几次。 / How often [`Self::anchor_cells`] changed.
+    pub(crate) const fn anchor_epoch(&self) -> u64 {
+        self.anchor_epoch
+    }
+
+    fn count_anchor(&mut self, ty: TicketType, pos: ChunkPos, added: bool) {
+        if matches!(ty, TicketType::PlayerLoading | TicketType::PlayerSimulation) {
+            return;
+        }
+        let cell = anchor_cell(pos);
+        let count = self.anchors.entry(cell).or_default();
+        let before = *count;
+        *count = if added {
+            before + 1
+        } else {
+            before.saturating_sub(1)
+        };
+        if *count == 0 {
+            self.anchors.remove(&cell);
+        }
+        if (before == 0) == added {
+            self.anchor_epoch = self.anchor_epoch.wrapping_add(1);
+        }
     }
 
     /// 某个位置的全部票，按 (类型, 等级) 排序。
@@ -333,6 +381,7 @@ impl TicketTable {
         if empty {
             self.tickets.remove(&pos);
         }
+        self.count_anchor(ty, pos, false);
         self.recompute_sources(pos);
         self.refresh_timed(pos);
     }
@@ -591,6 +640,7 @@ impl TicketTable {
             level,
             ticks_left,
         });
+        self.count_anchor(ty, pos, true);
         self.recompute_sources(pos);
         self.refresh_timed(pos);
     }
