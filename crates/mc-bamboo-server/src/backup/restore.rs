@@ -297,6 +297,9 @@ impl<'a> Staging<'a> {
             dir.open_with(path, &options).map(Some)
         };
         let (check, _) = verify::read(file, info, watch, enough, &mut create).map_err(|e| {
+            if watch.cancelled() {
+                return cancelled();
+            }
             Reason::before(
                 "这份备份没能解开，当前世界没有动",
                 "This backup could not be unpacked; the current world is untouched",

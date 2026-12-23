@@ -551,8 +551,14 @@ pub fn create_if_current(
         return Err(e);
     }
     let backups = child(&server, BACKUPS)?;
-    // 占着世界，没有别人在写它的备份。 / With the world locked nobody else is backing it up.
-    online::remove_leftovers(server_dir);
+    // 占着世界，没有别人在写它的备份。别的进程开着这个目录时，它可能正在备份另一个世界（世界名
+    // 改了还没重启），半份的留给它自己收拾。
+    // With the world locked nobody else is backing it up. Another process that has the directory
+    // open may be backing up a different world, after a new name that waits for a restart; its
+    // unfinished file is its own to clear.
+    if !crate::claim::held_elsewhere(server_dir) {
+        online::remove_leftovers(server_dir);
+    }
     let name = format!("bamboo-{}-{}.zip", now_ms()?, Uuid::new_v4().simple());
     let info = archive(
         &server,

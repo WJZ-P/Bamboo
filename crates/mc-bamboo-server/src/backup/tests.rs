@@ -506,7 +506,8 @@ fn a_watched_backup_reports_progress_and_stops_when_told() {
     }
     for stop_after in 0..check.seen.len() {
         assert!(verify(root, &made.name, &mut watcher(stop_after)).is_err());
-        assert!(restore(root, &made.name, None, &mut watcher(stop_after)).is_err());
+        let error = restore(root, &made.name, None, &mut watcher(stop_after)).unwrap_err();
+        assert_eq!(Reason::of(&error).en, "Cancelled");
     }
     let files: Vec<_> = fs::read_dir(root.join(BACKUPS))
         .unwrap()
@@ -516,4 +517,23 @@ fn a_watched_backup_reports_progress_and_stops_when_told() {
     assert_eq!(files, [made.name]);
     assert_eq!(fs::read(root.join("world/level.dat")).unwrap(), before);
     assert!(!root.join(".bamboo-restore-part").exists());
+}
+
+/// 别的进程正开着这个目录时，它可能正在备份另一个世界（设置改了还没重启）：半份的不能删。
+/// Another process that has the directory open may be backing up a different world, after a change
+/// of settings that waits for a restart. Its unfinished file must stay.
+#[test]
+fn a_backup_leaves_the_unfinished_file_of_another_process() {
+    let (dir, _) = fixture("world");
+    let root = dir.path();
+    let theirs = root.join(BACKUPS).join(format!(".{}.part", "a".repeat(32)));
+    fs::create_dir_all(root.join(BACKUPS)).unwrap();
+    fs::write(&theirs, "being written").unwrap();
+    let other = fs::File::create(root.join("bamboo.lock")).unwrap();
+    other.try_lock().unwrap();
+    create(root).unwrap();
+    assert!(theirs.exists());
+    drop(other);
+    create(root).unwrap();
+    assert!(!theirs.exists());
 }

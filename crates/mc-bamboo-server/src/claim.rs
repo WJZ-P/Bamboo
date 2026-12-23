@@ -65,6 +65,12 @@ pub(crate) fn claim(directory: &Path) -> io::Result<Option<Claim>> {
     Ok(Some(Claim { _lock: lock }))
 }
 
+/// 别的进程正占着 `directory`。只看，不留下文件。
+/// Another process has `directory`. Looks without leaving a file behind.
+pub(crate) fn held_elsewhere(directory: &Path) -> bool {
+    directory.join(LOCK_FILE).exists() && matches!(claim(directory), Ok(None))
+}
+
 /// 命令行版重新执行自己、又不能换掉原来的进程时（Windows）：两个进程会同时活着，先让出目录，
 /// 新的那个才占得到。
 ///
