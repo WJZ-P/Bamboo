@@ -37,8 +37,8 @@ use crate::{
 const SURFACE_SLIME_BIOMES: &str = "minecraft:allows_surface_slime_spawns";
 
 /// `AbstractCubeMob.MIN_SIZE` / `MAX_SIZE`。
-const MIN_SIZE: i32 = 1;
-const MAX_SIZE: i32 = 127;
+pub(super) const MIN_SIZE: i32 = 1;
+pub(super) const MAX_SIZE: i32 = 127;
 
 /// `WorldgenRandom.seedSlimeChunk` 在 `Slime.checkSlimeSpawnRules` 里用的盐。
 ///
@@ -553,22 +553,22 @@ pub struct SplitChild {
     pub y_rot: f32,
 }
 
-/// `AbstractCubeMob.remove`：死掉的、比最小号大的史莱姆被移除时分裂。数量
-/// `2 + nextInt(3)`，每只的朝向 `nextFloat() * 360`，都取母体的随机源。和平难度下
-/// `EntityType.create` 返回空，`setUpSplitCube` 不跑，朝向也就不取。
+/// `AbstractCubeMob.remove`：死掉的、比最小号大的立方体被移除时分裂。数量见 [`split_count`]，
+/// 每只的朝向 `nextFloat() * 360`，都取母体的随机源。和平难度下不许出现的种类（史莱姆、
+/// 岩浆怪）`EntityType.create` 返回空，`setUpSplitCube` 不跑，朝向也就不取；硫磺方块怪照分。
 ///
-/// `AbstractCubeMob.remove`: a dead slime above the smallest size splits when removed. The
-/// count is `2 + nextInt(3)` and each facing `nextFloat() * 360`, all on the parent's
-/// random. In peaceful `EntityType.create` returns null, so `setUpSplitCube` never runs and
-/// no facing is drawn.
+/// `AbstractCubeMob.remove`: a dead cube above the smallest size splits when removed. The
+/// count is [`split_count`] and each facing `nextFloat() * 360`, all on the parent's random.
+/// In peaceful `EntityType.create` returns null for kinds not allowed there (slimes, magma
+/// cubes), so `setUpSplitCube` never runs and no facing is drawn; sulfur cubes still split.
 pub(super) fn split_on_remove(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let size = mob.cube.size;
     if size <= 1 || !mob.is_dead_or_dying() {
         return;
     }
     let offset = me.dimensions.0 / 2.0;
-    let count = 2 + me.random.next_int_bounded(3);
-    if ctx.blocks().difficulty() == 0 {
+    let count = split_count(me, mob);
+    if count == 0 || (ctx.blocks().difficulty() == 0 && !mob.mob_type.allowed_in_peaceful()) {
         return;
     }
     use crate::entity::hooks::{self, EntityEvent, Subject};
@@ -599,6 +599,20 @@ pub(super) fn split_on_remove(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     );
 }
 
+/// `getSplitCount`：`2 + nextInt(3)`；`SulfurCube` 的覆写固定 2，点燃中是 0，都不取随机数。
+///
+/// `getSplitCount`: `2 + nextInt(3)`; the `SulfurCube` override is always 2, or 0 while
+/// primed, and draws nothing.
+fn split_count(me: &mut Entity, mob: &Mob) -> i32 {
+    if mob.mob_type != MobType::SulfurCube {
+        2 + me.random.next_int_bounded(3)
+    } else if super::sulfur_cube::is_primed(&mob.sulfur_cube) {
+        0
+    } else {
+        2
+    }
+}
+
 /// 落地 [`Command::SplitCubeMob`]：每只走一遍 `Mob.convertTo(getType(),
 /// ConversionParams(SPLIT_ON_DEATH, false, false, team), TRIGGERED, setUpSplitCube)`。
 ///
@@ -623,7 +637,14 @@ pub(crate) fn apply_split(
         let child_uuid = entity.uuid;
         entity.with_mob(|cube, mob| {
             super::conversion::convert_common(me, from, cube, mob, false);
-            set_size(cube, mob, half_size, true);
+            if mob.mob_type == MobType::SulfurCube {
+                // `SulfurCube.setUpSplitCube`：父类那一套之后再 `setBaby(true)`，多大都是幼年。
+                // `SulfurCube.setUpSplitCube`: the parent's part, then `setBaby(true)` at any size.
+                super::sulfur_cube::set_size(cube, mob, half_size, true);
+                living::set_age(cube, mob, mob.baby_start_age());
+            } else {
+                set_size(cube, mob, half_size, true);
+            }
         });
         let pos = Vec3::new(
             me.position.x + f64::from(child.xd),
@@ -1185,6 +1206,81 @@ mod tests {
             assert!(mob.cube.was_on_ground);
             assert_eq!(mob.attributes.value(attribute::ATTACK_DAMAGE), 4.0);
         });
+    }
+
+    /// 让一只死掉的立方体在这一刻被移除，返回分裂出来的每只的（大小、血量、年龄）。
+    ///
+    /// Removes a dead cube this tick and returns each child's (size, health, age).
+    fn split(kind: MobType, size: i32, difficulty: i32, primed: bool) -> Vec<(i32, f32, i32)> {
+        let mut level = TestLevel::new();
+        level.difficulty = difficulty;
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cube = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            if kind == MobType::SulfurCube {
+                super::super::sulfur_cube::set_size(me, mob, size, true);
+            } else {
+                set_size(me, mob, size, true);
+            }
+            if primed {
+                mob.sulfur_cube.fuse = 60;
+            }
+            mob.health = 0.0;
+            mob.death_time = 19;
+        });
+        let parent = world.spawn_entity(cube);
+        world.tick_entities();
+        assert!(world.entity(parent).is_none(), "尸体该移除了");
+        let mut children: Vec<(i32, f32, i32)> = world
+            .level()
+            .entities_table()
+            .iter()
+            .map(|row| {
+                let mob = row.kind.mob().expect("只有小立方体");
+                assert_eq!(mob.mob_type, kind);
+                (mob.cube.size, mob.health, mob.age)
+            })
+            .collect();
+        children.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        children
+    }
+
+    /// `SulfurCube.getSplitCount` 固定 2（点燃时 0），`setUpSplitCube` 再 `setBaby(true)`：
+    /// 小的是 4 血、会长大的幼年，和平难度照分。史莱姆仍是 2–4 只、和平不分裂。
+    ///
+    /// `SulfurCube.getSplitCount` is always 2 (0 while primed) and `setUpSplitCube` adds
+    /// `setBaby(true)`: the small ones are growing babies with 4 health, on peaceful too.
+    /// Slimes still split into two to four and not on peaceful.
+    #[test]
+    fn a_dead_sulfur_cube_splits_into_two_babies() {
+        let baby = |size: i32, age: i32| {
+            // 出生那一刻可能已经跑过一次年龄推进。 / The age may have advanced once already.
+            assert!((-24000..=-23999).contains(&age), "{age}");
+            (size, size as f32 * 4.0)
+        };
+        for difficulty in [0, 2] {
+            for (size, half) in [(2, 1), (5, 2)] {
+                let children = split(MobType::SulfurCube, size, difficulty, false);
+                assert_eq!(children.len(), 2, "难度 {difficulty}、大小 {size}");
+                for (got, health, age) in children {
+                    assert_eq!((got, health), baby(half, age));
+                }
+            }
+        }
+        assert!(
+            split(MobType::SulfurCube, 2, 2, true).is_empty(),
+            "点燃时不分裂"
+        );
+        assert!(split(MobType::SulfurCube, 1, 2, false).is_empty());
+        let slimes = split(MobType::Slime, 2, 2, false);
+        assert!((2..=4).contains(&slimes.len()));
+        assert!(
+            slimes
+                .iter()
+                .all(|&(size, health, age)| (size, health, age) == (1, 1.0, 0))
+        );
+        assert!(split(MobType::Slime, 2, 0, false).is_empty());
     }
 
     /// 组一只大史莱姆和一名贴在一起的玩家，返回这次 `touch_hit` 的结果。

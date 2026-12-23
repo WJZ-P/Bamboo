@@ -32,9 +32,7 @@ use super::{
 };
 use crate::entity::Entity;
 
-/// `SulfurCube.MIN_SIZE` / `MAX_SIZE` / `SPLIT_COUNT` / `PICKUP_TIMER_DURATION`。
-pub const MIN_SIZE: i32 = 1;
-pub const MAX_SIZE: i32 = 2;
+/// `SulfurCube.PICKUP_TIMER_DURATION`。
 pub const PICKUP_TIMER_DURATION: i32 = 100;
 
 /// 核心表的十二种原型。包改表时用本世界注册号查定义。
@@ -451,7 +449,11 @@ pub(crate) fn resize(
     size: i32,
     update_health: bool,
 ) -> Option<super::motion::Splash> {
-    let actual = size.clamp(MIN_SIZE, MAX_SIZE);
+    // 上下限是父类 `AbstractCubeMob.setSize` 的 1 到 127；`SulfurCube.MAX_SIZE` 的 2 只是自然
+    // 大小，`/summon` 可以更大。
+    // The limits are the parent's 1 to 127; the 2 of `SulfurCube.MAX_SIZE` is only the natural
+    // size, and `/summon` can go beyond it.
+    let actual = size.clamp(slime::MIN_SIZE, slime::MAX_SIZE);
     let changed = mob.cube.size != actual;
     mob.cube.size = actual;
     let (width, height, eye) = dimensions(actual);

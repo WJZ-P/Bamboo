@@ -92,6 +92,8 @@ pub(crate) struct TestLevel {
     pub(crate) sleeping: Vec<crate::entity::EntityUid>,
     /// `Level.getSkyDarken()`。默认是开阔的白天（0）。
     pub(crate) sky_darken: i32,
+    /// `getDifficulty().getId()`，缺省普通。 / `getDifficulty().getId()`, normal by default.
+    pub(crate) difficulty: i32,
     /// `Level.clock_ticks()`：主世界时钟整数刻。默认 0。
     pub(crate) clock_ticks: i64,
     /// `Level.block_weather()` 的天气快照，默认晴天；引雷测试要设成雷暴。
@@ -166,6 +168,7 @@ impl TestLevel {
             operator: None,
             sleeping: Vec::new(),
             sky_darken: 0,
+            difficulty: 2,
             clock_ticks: 0,
             weather: crate::weather::BlockWeather::CLEAR,
             poi: PoiStore::new(),
@@ -349,6 +352,10 @@ impl Level for TestLevel {
         self.block_change_stamp
             .get()
             .wrapping_add(self.block_entities.shape_stamp())
+    }
+
+    fn difficulty_id(&self) -> i32 {
+        self.difficulty
     }
 
     fn sky_darken(&self) -> i32 {

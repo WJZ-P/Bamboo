@@ -48737,7 +48737,9 @@ public final class MobOracle {
         String[] names = {"sulfur_cube_hurt", "sulfur_cube_hurt_block", "sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
                 "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact",
                 "sulfur_cube_grow", "sulfur_cube_grow_water",
-                "sulfur_cube_tempt", "sulfur_cube_tempt_baby"};
+                "sulfur_cube_tempt", "sulfur_cube_tempt_baby",
+                "sulfur_cube_split", "sulfur_cube_split_peaceful", "sulfur_cube_split_primed",
+                "sulfur_cube_split_large"};
         int cases = 0;
         for (String name : names) {
             if (!selected(out, only, name)) continue;
@@ -48777,6 +48779,13 @@ public final class MobOracle {
      * `ageBoundaryReached` → `setSize(2, true)` (resize, `fudgePositionAfterSizeChange`, yaw snapped
      * to the head, the water splash roll, full health). These two also compare game events and every
      * sound per tick.
+     * `sulfur_cube_split*`：第 5 刻血量归零，第 24 刻移除时分裂；逐只比小立方体的位置、朝向、
+     * 大小、血量和年龄。`_peaceful` 是和平难度，`_primed` 吞着 TNT 点燃（不分裂），`_large` 大小 5
+     * （分出大小 2 的幼年）。
+     *
+     * `sulfur_cube_split*`: health drops to zero on tick 5 and the removal on tick 24 splits
+     * it; each child's position, yaw, size, health and age is compared. `_peaceful` runs on
+     * peaceful, `_primed` holds lit TNT (no split) and `_large` is size 5 (size-2 babies).
      */
     private static boolean playSulfurCubeScene(Official official, StringBuilder out, String name, long seed)
             throws Exception {
@@ -48790,11 +48799,14 @@ public final class MobOracle {
             boolean interact = name.equals("sulfur_cube_interact");
             boolean grow = name.startsWith("sulfur_cube_grow");
             boolean tempt = name.startsWith("sulfur_cube_tempt");
+            boolean split = name.startsWith("sulfur_cube_split");
             boolean baby = name.equals("sulfur_cube_tempt_baby");
             boolean followed = false, stopped = false, resumed = false;
-            int ticks = tempt ? 164 : name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : 60;
+            int children = 0;
+            int ticks = tempt ? 164 : name.equals("sulfur_cube_fuse") ? 125 : interact || grow ? 12 : split ? 26 : 60;
             FakeLevel world = FakeLevel.create(official);
-            ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
+            ((TickingLevelData) world.levelData).difficulty =
+                    name.equals("sulfur_cube_split_peaceful") ? Difficulty.PEACEFUL : Difficulty.NORMAL;
             world.levelEvents = new ArrayList<>();
             int radius = tempt ? 22 : 6;
             for (int x = -radius; x <= radius; x++) {
@@ -48829,17 +48841,18 @@ public final class MobOracle {
                 cube.setSize(1, true);
                 if (grow) cube.setAge(-2);
             } else {
-                cube.setSize(2, true);
+                cube.setSize(name.equals("sulfur_cube_split_large") ? 5 : 2, true);
             }
             // 吞下的方块用 setItemSlotAndDropWhenKilled 写进 BODY；官方的
             // collectEquipmentChanges 在 setItemSlot 时重算原型。
             if (name.equals("sulfur_cube_hurt_block") || name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
-                    || name.equals("sulfur_cube_explosive") || name.equals("sulfur_cube_fuse") || interact) {
+                    || name.equals("sulfur_cube_explosive") || name.equals("sulfur_cube_fuse")
+                    || name.equals("sulfur_cube_split_primed") || interact) {
                 var item = name.equals("sulfur_cube_hot") ? Items.MAGMA_BLOCK
                         : name.equals("sulfur_cube_hurt_block") || name.equals("sulfur_cube_swallow") || interact ? Items.DIRT : Items.TNT;
                 cube.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(item));
             }
-            if (name.equals("sulfur_cube_fuse")) {
+            if (name.equals("sulfur_cube_fuse") || name.equals("sulfur_cube_split_primed")) {
                 // `collectEquipmentChanges` 要到第一次 `commonTick` 才跑；夹具里
                 // 先把 explosionData 直接填成原型的那一支，再点燃。
                 var field = net.minecraft.world.entity.monster.cubemob.SulfurCube.class
@@ -48901,6 +48914,7 @@ public final class MobOracle {
                         float expected = name.endsWith("_block") ? before : before - 2.0F;
                         if (cube.getHealth() != expected) throw new AssertionError(name + " fall damage");
                     }
+                    if (tick == 5 && split) cube.setHealth(0.0F);
                     if (!cube.isRemoved()) {
                         cube.checkDespawn();
                         cube.commonTick();
@@ -48953,6 +48967,24 @@ public final class MobOracle {
                     frames.append("],\"bodyChance\":").append(Float.floatToRawIntBits(
                             cube.getDropChances().byEquipment(net.minecraft.world.entity.EquipmentSlot.BODY)));
                 }
+                if (split) {
+                    frames.append(",\"splits\":[");
+                    boolean first = true;
+                    for (Entity spawned : world.spawned) {
+                        if (!(spawned instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube child)) continue;
+                        children++;
+                        if (!first) frames.append(',');
+                        first = false;
+                        frames.append('[').append(Double.doubleToRawLongBits(child.getX()))
+                                .append(',').append(Double.doubleToRawLongBits(child.getY()))
+                                .append(',').append(Double.doubleToRawLongBits(child.getZ()))
+                                .append(',').append(Float.floatToRawIntBits(child.getYRot()))
+                                .append(',').append(child.getSize())
+                                .append(',').append(Float.floatToRawIntBits(child.getHealth()))
+                                .append(',').append(child.getAge()).append(']');
+                    }
+                    frames.append(']');
+                }
                 if (!cube.isRemoved()) {
                     frames.append(",\"motion\":").append(projectileMotion(cube))
                             .append(",\"seed\":").append(randomSeed(cube))
@@ -48969,6 +49001,9 @@ public final class MobOracle {
             }
             if (tempt && !(followed && stopped && resumed)) {
                 throw new IllegalStateException(name + " did not follow, cool down and resume");
+            }
+            if (split && children != (name.equals("sulfur_cube_split_primed") ? 0 : 2)) {
+                throw new IllegalStateException(name + " split into " + children);
             }
             out.append("{\"type\":\"sulfurCube\",\"name\":" + jsonString(name)
                     + ",\"firstId\":" + FIRST_ID + ",\"seed\":" + seed + ",\"blocks\":" + blocks

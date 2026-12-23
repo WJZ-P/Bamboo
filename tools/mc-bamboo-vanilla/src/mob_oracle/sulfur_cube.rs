@@ -52,6 +52,11 @@ struct SulfurFrame {
     /// `sulfur_cube_interact`: the raw float bits of the BODY drop chance.
     #[serde(default)]
     body_chance: Option<i32>,
+    /// `sulfur_cube_split*`：这一刻分裂出来的 `[x, y, z, 朝向的原始位, 大小, 血量的原始位, 年龄]`。
+    ///
+    /// `sulfur_cube_split*`: this tick's children as `[x, y, z, yaw bits, size, health bits, age]`.
+    #[serde(default)]
+    splits: Option<Vec<[i64; 7]>>,
 }
 
 /// `sulfur_cube_interact` 的交互日程：第几刻、玩家手里拿什么。
@@ -192,6 +197,38 @@ fn sulfur_state(entity: &Entity) -> SulfurState {
     }
 }
 
+/// 这一刻分裂出来的小立方体，记下后移除，不让它们继续 tick（官方夹具里它们也不 tick）。
+///
+/// The cubes split off this tick, removed once recorded so they never tick (nor do they in
+/// the vanilla fixture).
+fn take_children(
+    level: &mut MobLevel,
+    ticks: &mut BlockTicks,
+    spawned: &[mc_bamboo_blocks::entity::EntityPublic],
+) -> Vec<[i64; 7]> {
+    let mut world = World::new(level, ticks);
+    let mut out = Vec::new();
+    for public in spawned {
+        let Some(entity) = world.entity(public.uid) else {
+            continue;
+        };
+        let Some(mob) = entity.kind.mob() else {
+            continue;
+        };
+        out.push([
+            entity.position.x.to_bits() as i64,
+            entity.position.y.to_bits() as i64,
+            entity.position.z.to_bits() as i64,
+            i64::from(entity.y_rot.to_bits() as i32),
+            i64::from(mob.cube.size),
+            i64::from(mob.health.to_bits() as i32),
+            i64::from(mob.age),
+        ]);
+        world.with_entity_mut(public.uid, &mut |entity| entity.discard());
+    }
+    out
+}
+
 /// 官方 Java 夹具里 `setItemSlot` 会跑 `collectEquipmentChanges`；这里等价地
 /// 把物品写进 BODY 槽并重算原型派生值。
 fn equip(mob: &mut mc_bamboo_blocks::entity::mob::Mob, item: i32) {
@@ -208,6 +245,10 @@ impl Report {
         let tempt = case.name.starts_with("sulfur_cube_tempt");
         let baby = case.name == "sulfur_cube_tempt_baby";
         let grow = case.name.starts_with("sulfur_cube_grow");
+        let split = case.name.starts_with("sulfur_cube_split");
+        if case.name == "sulfur_cube_split_peaceful" {
+            level.facts.difficulty = 0;
+        }
         let mut entity = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 61.0, 0.5));
         entity.id = case.first_id;
         entity.random = JavaRandom::new(case.seed);
@@ -229,20 +270,26 @@ impl Report {
                     mob.age = -2;
                 }
             } else {
-                sulfur_cube::set_size(me, mob, 2, true);
+                let large = case.name == "sulfur_cube_split_large";
+                sulfur_cube::set_size(me, mob, if large { 5 } else { 2 }, true);
             }
             let body = match case.name.as_str() {
                 "sulfur_cube_hurt_block" | "sulfur_cube_swallow" | "sulfur_cube_interact" => {
                     Some(mc_bamboo_data::items::DIRT)
                 }
                 "sulfur_cube_hot" => Some(mc_bamboo_data::items::MAGMA_BLOCK),
-                "sulfur_cube_explosive" | "sulfur_cube_fuse" => Some(mc_bamboo_data::items::TNT),
+                "sulfur_cube_explosive" | "sulfur_cube_fuse" | "sulfur_cube_split_primed" => {
+                    Some(mc_bamboo_data::items::TNT)
+                }
                 _ => None,
             };
             if let Some(item) = body {
                 equip(mob, item);
             }
-            if case.name == "sulfur_cube_fuse" {
+            if matches!(
+                case.name.as_str(),
+                "sulfur_cube_fuse" | "sulfur_cube_split_primed"
+            ) {
                 sulfur_cube::prime(me, mob, false);
             }
         });
@@ -292,6 +339,11 @@ impl Report {
                 if tick == 5 && case.name.starts_with("sulfur_cube_hurt") {
                     use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
                     world.hurt_mob(id, DamageSource::environment(DamageKind::Fall), 2.0);
+                }
+                if tick == 5 && split {
+                    world.with_entity_mut(id, &mut |entity| {
+                        entity.with_mob(|_, mob| mob.health = 0.0);
+                    });
                 }
                 if interact && let Some(held) = interact_held(tick) {
                     world.interact_mob(id, &interact_request(case.first_id, held));
@@ -431,6 +483,15 @@ impl Report {
                     self.mismatch(format!(
                         "{label} body drop chance: official {:?}, bamboo {chance:?}",
                         expected.body_chance
+                    ));
+                }
+            }
+            if split {
+                let splits = take_children(&mut level, &mut ticks, &snapshots);
+                if Some(&splits) != expected.splits.as_ref() {
+                    self.mismatch(format!(
+                        "{label} splits: official {:?}, bamboo {splits:?}",
+                        expected.splits
                     ));
                 }
             }
