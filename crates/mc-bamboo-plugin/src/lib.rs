@@ -22,6 +22,7 @@ pub use noop::{
 };
 pub use report::{PluginDependency, PluginInfo, PluginSource, PluginState, Report, SkipReason};
 pub use slow::{SLOW_DEBUG_NANOS, SLOW_WARN_NANOS, SLOW_WINDOW};
+pub use states::format as format_state;
 pub use states::parse as parse_state;
 mod dev;
 mod permissions;

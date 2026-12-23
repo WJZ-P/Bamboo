@@ -21,6 +21,16 @@ fn stack(cursor: &mut Cursor<'_>) -> Option<Option<Item>> {
 pub struct Text(Value);
 
 impl Text {
+    pub(crate) fn new(component: Value) -> Self {
+        Self(component)
+    }
+
+    /// 客户端显示出来的字：子组件接在后面，翻译键换成英文。
+    /// The words a client shows: children appended, translation keys turned into English.
+    pub fn plain(&self) -> String {
+        crate::wire::plain(&self.0)
+    }
+
     /// 取根组件的字面文本。 / Return the root's literal text, if present.
     pub fn literal(&self) -> Option<&str> {
         self.0.as_str().or_else(|| self.0.get("text")?.as_str())
@@ -29,6 +39,12 @@ impl Text {
     /// 整个组件的 JSON 表示。 / JSON representation of the entire component.
     pub fn json(&self) -> String {
         self.0.to_string()
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.plain())
     }
 }
 

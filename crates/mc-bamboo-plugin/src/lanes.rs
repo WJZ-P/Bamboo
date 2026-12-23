@@ -219,6 +219,13 @@ impl Lane {
         true
     }
 
+    /// 等着的和在跑的件数。 / Jobs waiting and running.
+    #[cfg(feature = "test-observer")]
+    pub(crate) fn unfinished(&self) -> usize {
+        let state = self.0.lock();
+        state.queue.len() + state.running()
+    }
+
     #[cfg(test)]
     pub(crate) fn threads(&self) -> usize {
         self.0.lock().threads

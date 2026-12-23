@@ -116,6 +116,17 @@ impl HookTable {
         self.frozen.executor.network(kind).submit(0, job)
     }
 
+    /// 还没做完的后台任务和登录观察，加上做完了等着回到世界的。测试用它等后台做完。
+    /// Background tasks and login observers not finished, plus continuations waiting to return to
+    /// the world. Tests use it to wait for background work.
+    #[cfg(feature = "test-observer")]
+    pub fn background(&self) -> usize {
+        let executor = &self.frozen.executor;
+        let lanes = [&executor.work, &executor.observers];
+        let unfinished: usize = lanes.iter().map(|lane| lane.unfinished()).sum();
+        unfinished + executor.returning.lock().unwrap().len()
+    }
+
     /// 后台任务回到世界，等的件数已经在插件名下记过。
     /// Bring background work back to the world; its plugin already accounts for it.
     pub(super) fn return_to_world(&self, task: Scheduled) -> Status {
