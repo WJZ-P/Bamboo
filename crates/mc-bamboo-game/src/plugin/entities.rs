@@ -344,7 +344,6 @@ fn vehicle(r: &Region, target: Target) -> Option<i32> {
         Target::World(uid) => r.entities.public_at(uid)?.vehicle,
     }
 }
-/// 盒子碰到的区块都要归这座岛。 / Every chunk the box touches has to belong to this island.
 /// NaN 和无穷大进了实体，位置和血量就再也救不回来，整份不收。
 /// NaN or infinity inside an entity ruins its position or health for good; refuse the lot.
 fn is_finite(tag: &Tag) -> bool {
@@ -357,6 +356,7 @@ fn is_finite(tag: &Tag) -> bool {
     }
 }
 
+/// 盒子碰到的区块都要归这座岛。 / Every chunk the box touches has to belong to this island.
 fn owns_box(r: &Region, bounds: Aabb, whole: bool) -> bool {
     let low = ChunkPos::containing(bounds.min_x, bounds.min_z);
     let high = ChunkPos::containing(bounds.max_x, bounds.max_z);

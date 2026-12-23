@@ -41,6 +41,10 @@ const TICKET_RADIUS: i32 = 3;
 /// `TELEPORT_SAFE` 往每个方向找几格。 / How far `TELEPORT_SAFE` looks in each direction.
 const SAFE_REACH: i32 = 8;
 
+/// 一棵骑乘树最多几个实体，和换维度时取树的上限一样。
+/// Entities in one riding tree, the limit a dimension change takes out too.
+const TREE_LIMIT: usize = 64;
+
 /// 还没走成的一件。 / One that has not left yet.
 #[derive(Clone, Debug)]
 pub(crate) struct Convoy {
@@ -87,7 +91,7 @@ impl Party {
             players: Vec::new(),
             entities: Vec::new(),
         };
-        party.add(r, root);
+        party.add(r, root)?;
         if convoy.flags & abi::TELEPORT_LEASHED != 0 {
             let (Target::Player(PlayerId(holder)) | Target::World(holder)) = convoy.who;
             let at = position(r, convoy.who)?;
@@ -96,25 +100,30 @@ impl Party {
                     && leash::public_leash_holder(row) == Some(holder)
                     && row.position.distance_to_sqr(at) <= LEAD_REACH * LEAD_REACH
                 {
-                    party.add(r, Target::World(row.uid));
+                    party.add(r, Target::World(row.uid))?;
                 }
             }
         }
         Some(party)
     }
 
-    fn add(&mut self, r: &Region, root: Target) {
+    /// 树太大、一次搬不完时是 `None`。 / `None` for a tree too big to move at once.
+    fn add(&mut self, r: &Region, root: Target) -> Option<()> {
         let uid = match root {
             Target::Player(id) => {
                 self.players.push(id);
                 self.roots.push(root);
-                return;
+                return Some(());
             }
-            Target::World(uid) if self.entities.contains(&uid) => return,
+            Target::World(uid) if self.entities.contains(&uid) => return Some(()),
             Target::World(uid) => uid,
         };
         self.roots.push(root);
-        for uid in riding::riding_subtree(r, uid) {
+        let tree = riding::riding_subtree(r, uid);
+        if tree.len() > TREE_LIMIT {
+            return None;
+        }
+        for uid in tree {
             self.entities.push(uid);
             self.players.extend(
                 riding::passengers(r, uid)
@@ -123,6 +132,7 @@ impl Party {
                     .map(PlayerId),
             );
         }
+        Some(())
     }
 
     /// 一个被牵着的骑在另一个被牵着的上面时，只留外面那棵。
