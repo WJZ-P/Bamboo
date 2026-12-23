@@ -577,7 +577,7 @@ EventData::WindowClose(e) if e.user == 7 => match api.window_item(e.player, e.wi
 |---|---|---|---|
 | `reply` | 回给执行命令的人 | `api.reply("Saved")?` | 只在命令回调里，别处 `NO_CONTEXT`。玩家进聊天，控制台进日志，RCON 进回包，命令方块进它的输出；函数和告示牌是静默的，谁都收不到。组件用 `api.reply_json`。 |
 | `sender_info` | 读执行命令的来源 | `api.sender_info()?` | 只在命令回调里，别处 `NO_CONTEXT`。`kind` 是 `SENDER_*`，`player` 是真正敲命令的人，`entity` 是以谁的身份执行，另有等级和位置，详见[谁在执行命令](plugin-api.md#谁在执行命令)。 |
-| `run_command` | 替控制台或玩家执行命令 | `api.run_command(None, 4, "save-all", Some(1))?` | `None` 是控制台。等级 0–4，命令最长 32,767 字节，不带斜杠。排到下一刻，做完进 `on_task`，第一个参数是结果值，没做成是 0；不关心结果就传 `None`。 |
+| `run_command` | 替控制台或玩家执行命令 | `api.run_command(None, 4, "save-all", Some(1))?` | `None` 是控制台。等级 0–4，命令最长 32,767 字节，不带斜杠。排到下一刻，做完进 `on_task`，第一个参数是结果值，没做成是 0，还没轮到就关服也是 0；不关心结果就传 `None`。 |
 | `permission_node_at` | 列出权限节点 | `api.permission_node_at(0)?` | 任何线程。返回名字和缺省等级，从 0 数到 `NOT_FOUND` 为止。原版命令和选择器也在里面。 |
 | `refresh_commands` | 重发命令树 | `api.refresh_commands(None)?` | 改了权限以后调。`None` 是所有人，一刻合并一次。已经不在线 `GONE`。 |
 | `override_command` | 让短名归插件 | `registrar.override_command("tpa")?` | 只在 `on_load`，先登记这条命令。原版那条仍能用 `minecraft:<名字>`，`/plugins` 会写明谁占了哪个名字。没登记过 `INVALID`，别的插件先占了 `REFUSED`。 |

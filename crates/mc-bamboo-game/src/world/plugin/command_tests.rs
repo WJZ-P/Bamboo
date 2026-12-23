@@ -634,3 +634,19 @@ fn a_provider_governs_vanilla_commands_and_its_answers_are_kept() {
         h.world.plugins.as_ref().unwrap().hooks.disable();
     }
 }
+
+/// 关服前最后一刻排的命令不跑了，等结果的仍听得到没做成。
+/// A command queued in the very last tick does not run, and its result still comes, as a failure.
+#[test]
+fn a_command_queued_as_the_server_stops_answers_too() {
+    let _alone = alone();
+    for threads in [0, 2] {
+        let mut h = installed(threads, false);
+        let alice = settle(&mut h, "Alice", 8.5);
+        let user = 9000 + threads as u64;
+        let line = format!("errand run 4 console {user} time set 5");
+        h.request(&alice, PlayRequest::unsigned_command(line));
+        h.shut_down();
+        assert_eq!(results(user), [0], "{threads}");
+    }
+}

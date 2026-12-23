@@ -336,6 +336,7 @@ impl World {
         // 退役回调里可能又提交新的，来一轮收一轮，不会没完没了。
         // Retired callbacks may submit more; a few rounds settle those without going on forever.
         for _ in 0..4 {
+            let answered = self.retire_plugin_errands();
             self.take_plugin_requests();
             let ground = &mut self.plugin_tickets.ground;
             let waits = std::mem::take(&mut ground.waits);
@@ -360,7 +361,7 @@ impl World {
                     tasks.extend(due.filter(Scheduled::promised));
                 }
             }
-            if tasks.is_empty() {
+            if tasks.is_empty() && !answered {
                 return;
             }
             for task in tasks {

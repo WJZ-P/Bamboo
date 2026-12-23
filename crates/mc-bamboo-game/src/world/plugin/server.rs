@@ -204,6 +204,22 @@ impl World {
         }
     }
 
+    /// 关服：还排着的命令不跑了，等结果的都告诉它没做成。返回有没有这样的。
+    /// Shutting down: queued commands no longer run, and whoever waits for a result hears that it
+    /// failed. Returns whether there were any.
+    pub(super) fn retire_plugin_errands(&mut self) -> bool {
+        let errands = std::mem::take(&mut self.master.global.plugin_desk.errands);
+        let Some(session) = self.plugins.clone() else {
+            return false;
+        };
+        let waiting: Vec<_> = errands.into_iter().filter_map(|e| e.done).collect();
+        let any = !waiting.is_empty();
+        for done in waiting {
+            self.with_global_plugin(|ctx| session.hooks.task(done, 0, false, ctx, None));
+        }
+        any
+    }
+
     fn run_plugin_errand(&mut self, errand: Errand) {
         let Some(session) = self.plugins.clone() else {
             return;
