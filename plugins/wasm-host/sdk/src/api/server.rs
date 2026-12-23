@@ -99,9 +99,9 @@ pub fn refresh_commands(player: Option<u64>) -> Result<(), Status> {
 /// ```no_run
 /// # use bamboo_wasm::{Status, api, log};
 /// # fn show(player: u64, json: &str) -> Result<(), Status> {
-/// if let Err(status) = api::message_json(player, json) {
-///     let why = api::last_error().unwrap_or_default();
-///     api::log(log::WARN, &format!("{status:?}: {why}"));
+/// if api::message_json(player, json).is_err() {
+///     // "message returned INVALID: bad text component JSON: ..."
+///     api::log(log::WARN, &api::last_error()?);
 /// }
 /// # Ok(())
 /// # }
