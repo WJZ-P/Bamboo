@@ -7,7 +7,7 @@
 use bamboo_plugin::{Status, kit::Gone, prelude::*};
 use std::sync::{
     Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
 static ONE_HOST: Mutex<()> = Mutex::new(());
@@ -22,6 +22,8 @@ static SENT: Mutex<Vec<abi::Handle>> = Mutex::new(Vec::new());
 static WINDOWS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// 每条命令根节点的执行函数和它的 `user`。 / Each root's handler and its `user`.
 static ROOTS: Mutex<Vec<(abi::ParsedCommandFn, u64)>> = Mutex::new(Vec::new());
+/// 回掉任务时交给它的句柄。 / The handle tasks are answered with.
+static TARGET: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn log(_: u8, line: abi::Str) -> Status {
     let line = unsafe { line.as_str() }.unwrap().to_owned();
@@ -78,7 +80,10 @@ fn load(entry: Entry) -> (&'static abi::PluginDescriptor, Status) {
     load_at(entry, "/tmp")
 }
 fn load_at(entry: Entry, dir: &str) -> (&'static abi::PluginDescriptor, Status) {
-    let host = abi::HostTable {
+    load_on(entry, dir, table())
+}
+fn table() -> abi::HostTable {
+    abi::HostTable {
         size: size_of::<abi::HostTable>() as u32,
         abi_minor: abi::ABI_MINOR,
         log: Some(log),
@@ -91,7 +96,13 @@ fn load_at(entry: Entry, dir: &str) -> (&'static abi::PluginDescriptor, Status) 
         cancel_task: Some(cancel_task),
         open_window: Some(open_window),
         ..Default::default()
-    };
+    }
+}
+fn load_on(
+    entry: Entry,
+    dir: &str,
+    host: abi::HostTable,
+) -> (&'static abi::PluginDescriptor, Status) {
     let info = abi::LoadInfo {
         size: size_of::<abi::LoadInfo>() as u32,
         plugin_dir: abi::Str::borrowed(dir),
@@ -99,6 +110,10 @@ fn load_at(entry: Entry, dir: &str) -> (&'static abi::PluginDescriptor, Status) 
     let descriptor = unsafe { &*entry() };
     let status = unsafe { descriptor.on_load.unwrap()(&host, &info) };
     (descriptor, status)
+}
+/// 到现在的日志。 / The log so far.
+fn said() -> String {
+    LOG.lock().unwrap().join("\n")
 }
 fn alone() -> MutexGuard<'static, ()> {
     let guard = ONE_HOST.lock().unwrap_or_else(|e| e.into_inner());
@@ -235,7 +250,7 @@ fn drive(retire: bool) -> Vec<Status> {
         }
         for task in round {
             let call = if retire { task.retired } else { task.call };
-            all.push(unsafe { call.unwrap()(0, task.user) });
+            all.push(unsafe { call.unwrap()(TARGET.load(Relaxed), task.user) });
         }
     }
     panic!("tasks keep submitting tasks")
@@ -489,4 +504,223 @@ fn saving_works_without_background_tasks() {
     assert_eq!(drive(false), [Status::OK]);
     assert!(file.exists());
     assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+}
+
+/// 这些函数的宿主那一半还没接上，真世界里跑不到，先核对交过去的参数。
+/// The host's half of these is still on its way, so no world can run them yet; this checks what is
+/// handed over.
+mod wired {
+    use super::*;
+    pub static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    pub static DIR: Mutex<String> = Mutex::new(String::new());
+    fn note(line: String) -> Status {
+        CALLS.lock().unwrap().push(line);
+        Status::OK
+    }
+    fn say(line: &str) {
+        note(line.into());
+    }
+    fn hold(user: u64, call: abi::TaskFn, retired: Option<abi::TaskFn>) {
+        let call = Some(call);
+        let retired = retired.or(call);
+        let task = abi::Task {
+            call,
+            retired,
+            user,
+        };
+        TASKS.lock().unwrap().push(task);
+    }
+    extern "C" fn world_directory(out: *mut abi::TextBuffer) -> Status {
+        let (dir, out) = (DIR.lock().unwrap(), unsafe { &mut *out });
+        out.len = dir.len();
+        if out.capacity < dir.len() {
+            return Status::TOO_SMALL;
+        }
+        unsafe { out.ptr.copy_from_nonoverlapping(dir.as_ptr(), dir.len()) };
+        Status::OK
+    }
+    extern "C" fn run_command(
+        who: abi::Handle,
+        level: u8,
+        line: abi::Str,
+        user: u64,
+        done: Option<abi::TaskFn>,
+    ) -> Status {
+        let line = unsafe { line.as_str() }.unwrap();
+        if let Some(done) = done {
+            hold(user, done, None);
+        }
+        note(format!("run {who} {level} {line} {}", done.is_some()))
+    }
+    extern "C" fn when_loaded(
+        dim: abi::Handle,
+        x: i32,
+        z: i32,
+        radius: i32,
+        timeout: u32,
+        ticket: *mut abi::Handle,
+        user: u64,
+        done: Option<abi::TaskFn>,
+        lost: Option<abi::TaskFn>,
+    ) -> Status {
+        assert!(ticket.is_null());
+        hold(user, done.unwrap(), lost);
+        note(format!("load {dim} {x} {z} {radius} {timeout}"))
+    }
+    extern "C" fn run_at(dim: abi::Handle, x: i32, z: i32, delay: u32, t: abi::Task) -> Status {
+        TASKS.lock().unwrap().push(t);
+        note(format!("at {dim} {x} {z} {delay}"))
+    }
+    extern "C" fn acquire(
+        dim: abi::Handle,
+        x: i32,
+        z: i32,
+        radius: i32,
+        level: u8,
+        persist: u8,
+        out: *mut abi::Handle,
+    ) -> Status {
+        assert_eq!(level, abi::TICKET_ENTITIES);
+        unsafe { *out = 42 };
+        note(format!("keep {dim} {x} {z} {radius} {persist}"))
+    }
+    extern "C" fn release(ticket: abi::Handle) -> Status {
+        note(format!("release {ticket}"))
+    }
+    extern "C" fn remote(out: *mut abi::Handle) -> Status {
+        unsafe { *out = 9 };
+        Status::OK
+    }
+    extern "C" fn remote_schedule(from: abi::Handle, plan: abi::TaskPlan, t: abi::Task) -> Status {
+        TASKS.lock().unwrap().push(t);
+        let abi::TaskPlan {
+            kind,
+            delay,
+            uuid,
+            chunk_x,
+            chunk_z,
+            ..
+        } = plan;
+        note(format!(
+            "remote {from} {kind} {delay} {} {chunk_x} {chunk_z}",
+            uuid.low
+        ))
+    }
+    extern "C" fn remote_log(from: abi::Handle, _: u8, line: abi::Str) -> Status {
+        note(format!("log {from} {}", unsafe { line.as_str() }.unwrap()))
+    }
+    extern "C" fn run_together(
+        players: *const abi::Uuid,
+        count: u32,
+        delay: u32,
+        user: u64,
+        call: Option<abi::TaskFn>,
+        retired: Option<abi::TaskFn>,
+    ) -> Status {
+        let all = unsafe { std::slice::from_raw_parts(players, count as usize) };
+        let all: Vec<_> = all.iter().map(|id| id.low).collect();
+        hold(user, call.unwrap(), retired);
+        note(format!("together {all:?} {delay}"))
+    }
+    extern "C" fn metrics(out: *mut abi::ServerMetrics, size: u32) -> Status {
+        assert_eq!(size as usize, size_of::<abi::ServerMetrics>());
+        unsafe { *out = Default::default() };
+        note("metrics".into())
+    }
+    pub fn host() -> abi::HostTable {
+        abi::HostTable {
+            world_directory: Some(world_directory),
+            run_command: Some(run_command),
+            when_loaded: Some(when_loaded),
+            run_at: Some(run_at),
+            acquire_chunk_ticket_at: Some(acquire),
+            release_chunk_ticket: Some(release),
+            remote: Some(remote),
+            remote_schedule: Some(remote_schedule),
+            remote_log: Some(remote_log),
+            run_together: Some(run_together),
+            server_metrics: Some(metrics),
+            ..table()
+        }
+    }
+
+    pub struct Wired(Saved<Vec<i32>>);
+    impl Plugin for Wired {
+        fn load(app: &mut App<Self>) -> Result<Self> {
+            Ok(Self(app.saved_in_world("claims")?))
+        }
+        fn enable(&self, server: Server) -> Result {
+            assert_eq!(*self.0.read(), [5]);
+            let [one, two] = [1, 2].map(|low| PlayerId::from(abi::Uuid { high: 0, low }));
+            server.metrics()?;
+            server.run_command("list")?;
+            drop(server.keep_loaded(Dimension::Nether, [3, -4], 2)?);
+            server
+                .together([one, two])
+                .run(|_: &Self, _: Island| say("joined"))?;
+            let remote = server.remote()?;
+            std::thread::spawn(move || -> Result {
+                remote.info("hello")?;
+                let done = |_: &Self, _: Player| say("back");
+                remote.with(two).after(7).run(done)?;
+                let done = |_: &Self, _: Island| say("there");
+                remote.at(Dimension::Overworld, [6, 8]).run(done)?;
+                Ok(())
+            })
+            .join()
+            .unwrap()?;
+            server.flow(|_: Me<Self>, cx: Flow| async move {
+                cx.load(Dimension::End, [1, 2], 3, 60).await?;
+                let result = cx.run_command("seed").await?;
+                note(format!("result {result}"));
+                Ok(())
+            })?;
+            Ok(())
+        }
+    }
+    plugin!(Wired, static_when = test);
+}
+#[test]
+fn calls_still_on_their_way_hand_over_the_right_arguments() {
+    let _guard = alone();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("claims.json"), "[5]").unwrap();
+    *wired::DIR.lock().unwrap() = dir.path().to_str().unwrap().to_owned();
+    let (plugin, status) = load_on(wired::bamboo_plugin_v1, "/tmp", wired::host());
+    assert_eq!(status, Status::OK, "{}", said());
+    assert_eq!(unsafe { plugin.on_enable.unwrap()() }, Status::OK);
+    TARGET.store(7, Relaxed);
+    let all = drive(false);
+    TARGET.store(0, Relaxed);
+    assert!(all.iter().all(|s| *s == Status::OK), "{all:?}");
+    assert_eq!(unsafe { plugin.on_disable.unwrap()() }, Status::OK);
+    let mut calls = std::mem::take(&mut *wired::CALLS.lock().unwrap());
+    let mut expected = [
+        "metrics",
+        "run 0 4 list false",
+        "keep 1 3 -4 2 0",
+        "release 42",
+        "together [1, 2] 1",
+        "log 9 hello",
+        "remote 9 3 7 2 0 0",
+        "remote 9 2 1 0 6 8",
+        "load 2 1 2 3 60",
+        "run 0 4 seed true",
+        "at 2 1 2 1",
+        "joined",
+        "back",
+        "there",
+        "result 7",
+    ];
+    calls.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(calls, expected, "{}", said());
+}
+/// 服务端没有这些函数时是错误，不是空指针。 / Without these calls it is an error, not a crash.
+#[test]
+fn calls_the_server_lacks_are_errors() {
+    let _guard = alone();
+    let (_, status) = load(wired::bamboo_plugin_v1);
+    assert_eq!(status, Status::INVALID);
+    assert!(said().contains("TOO_OLD"), "{}", said());
 }
