@@ -11,14 +11,14 @@ use std::collections::{HashSet, VecDeque};
 
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_command::{BlockPredicateInput, ParsedCommand};
-use mc_bamboo_core::{BlockPos, DimId};
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
 use crate::command::CommandWorld;
 use crate::{
     command::{
-        blocks::{block_position, loaded, required_block_pos, update_neighbours},
+        blocks::{block_position, loaded_block, required_block_pos, update_neighbours},
         feedback::{self, CommandFail, fail, fail_with},
     },
     global_port::GlobalPort,
@@ -85,73 +85,100 @@ struct Plan {
     sources: VecDeque<BlockPos>,
 }
 
-/// 官方 `clone` 的第一段：检查范围和加载，再按 z、y、x 收集。`to` 是目标在别的维度时的那一边
+/// 检查过的范围：源区的两个角，和从源到目标的偏移。
+///
+/// A checked range: the source's corners and the offset from source to destination.
+struct Area {
+    min: BlockPos,
+    max: BlockPos,
+    offset: BlockPos,
+}
+
+impl Area {
+    /// 官方 `clone` 收集之前的检查，先后一样。`target` 是别的维度时的目标那一边。
+    ///
+    /// The checks vanilla `clone` makes before collecting, in the same order. `target` is the
+    /// destination side in another dimension.
+    fn check(
+        source: &Region,
+        target: Option<&Region>,
+        (begin, end, destination): (BlockPos, BlockPos, BlockPos),
+        mode: CloneMode,
+    ) -> Result<Self, CommandFail> {
+        let destination_side = target.unwrap_or(source);
+        // `getLoadedDimensionAndPosition` 在计算包围盒之前检查三个输入位置。
+        // `getLoadedDimensionAndPosition` checks all input positions before building the boxes.
+        loaded_block(source, begin)?;
+        loaded_block(source, end)?;
+        loaded_block(destination_side, destination)?;
+        let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
+        let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
+        let span = BlockPos::new(max.x - min.x, max.y - min.y, max.z - min.z);
+        let dest_max = destination.offset(span.x, span.y, span.z);
+        // 官方只在源和目标是同一个维度时查重叠。
+        // Vanilla checks the overlap only when both sides are the same dimension.
+        if mode == CloneMode::Normal
+            && target.is_none()
+            && intersects(min, max, destination, dest_max)
+        {
+            return Err(fail("commands.clone.overlap"));
+        }
+        let area = i64::from(span.x)
+            .saturating_add(1)
+            .saturating_mul(i64::from(span.y).saturating_add(1))
+            .saturating_mul(i64::from(span.z).saturating_add(1));
+        let limit = i64::from(source.global.block_rules.max_block_modifications);
+        if area > limit {
+            return Err(fail_with(
+                "commands.clone.toobig",
+                [TranslateArg::from(limit), area.into()],
+            ));
+        }
+        // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`：
+        // 范围里的每个区块都要加载着。目标伸出建筑高度不算没加载，那几格放不下而已。两个角
+        // 反着写时官方那个循环一圈不走，之后读方块时当场加载；这里不能当场加载，一样报没加载。
+        // Vanilla `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
+        // destEnd)`: every chunk of the range must be loaded. A destination past the build height
+        // is not unloaded; those cells just do not get placed. With reversed corners vanilla's
+        // loop never runs and reading the blocks loads the chunks on the spot, which cannot
+        // happen here, so that reports unloaded as well.
+        if !chunks_loaded(source, min, max)
+            || !chunks_loaded(destination_side, destination, dest_max)
+        {
+            return Err(fail("argument.pos.unloaded"));
+        }
+        let offset = BlockPos::new(
+            destination.x - min.x,
+            destination.y - min.y,
+            destination.z - min.z,
+        );
+        Ok(Self { min, max, offset })
+    }
+}
+
+/// 官方 `LevelReader.hasChunksAt`：从 `min` 到 `max` 经过的区块都加载着。
+///
+/// Vanilla `LevelReader.hasChunksAt`: every chunk from `min` to `max` is loaded.
+fn chunks_loaded(region: &Region, min: BlockPos, max: BlockPos) -> bool {
+    let (first, last) = (min.chunk(), max.chunk());
+    (first.x..=last.x)
+        .all(|x| (first.z..=last.z).all(|z| region.chunks.is_loaded(ChunkPos::new(x, z))))
+}
+
+/// 官方 `clone` 的第一段：按 z、y、x 收集。`to` 是目标在别的维度时的那一边
 /// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。
 ///
-/// Stage one of vanilla `clone`: check the bounds and loading, then collect in z, y, x order.
-/// `to` is the destination side when it is another dimension (`clone from … to …`); `None`
-/// within one dimension, where everything reads `from`.
+/// Stage one of vanilla `clone`: collect in z, y, x order. `to` is the destination side when it
+/// is another dimension (`clone from … to …`); `None` within one dimension, where everything
+/// reads `from`.
 fn plan_clone<'w>(
     source: &mut World<'w>,
     mut to: Option<&mut World<'w>>,
-    begin: BlockPos,
-    end: BlockPos,
-    destination: BlockPos,
+    area: &Area,
     filter: &SourceFilter,
     style: Style,
-) -> Result<Plan, CommandFail> {
-    // 目标那一边：别的维度时是 `to`，否则就是源那一边。
-    // The destination side: `to` in another dimension, otherwise the source side.
-    macro_rules! target {
-        () => {
-            match &mut to {
-                Some(world) => &mut **world,
-                None => &mut *source,
-            }
-        };
-    }
-    // getLoadedDimensionAndPosition 在计算包围盒之前检查三个输入位置。
-    // getLoadedDimensionAndPosition checks all input positions before building the boxes.
-    loaded(source, begin)?;
-    loaded(source, end)?;
-    loaded(target!(), destination)?;
-    let same = to.is_none();
-    let min = BlockPos::new(begin.x.min(end.x), begin.y.min(end.y), begin.z.min(end.z));
-    let max = BlockPos::new(begin.x.max(end.x), begin.y.max(end.y), begin.z.max(end.z));
-    let span = BlockPos::new(max.x - min.x, max.y - min.y, max.z - min.z);
-    let dest_max = destination.offset(span.x, span.y, span.z);
-    let dest_min = BlockPos::new(
-        destination.x.min(dest_max.x),
-        destination.y.min(dest_max.y),
-        destination.z.min(dest_max.z),
-    );
-    let dest_max = BlockPos::new(
-        destination.x.max(dest_max.x),
-        destination.y.max(dest_max.y),
-        destination.z.max(dest_max.z),
-    );
-    // 官方只在源和目标是同一个维度时查重叠。
-    // Vanilla checks the overlap only when both sides are the same dimension.
-    if style.mode == CloneMode::Normal && same && intersects(min, max, dest_min, dest_max) {
-        return Err(fail("commands.clone.overlap"));
-    }
-    let area = i64::from(span.x)
-        .saturating_add(1)
-        .saturating_mul(i64::from(span.y).saturating_add(1))
-        .saturating_mul(i64::from(span.z).saturating_add(1));
-    let limit = i64::from(source.block_game_rules().max_block_modifications);
-    if area > limit {
-        return Err(fail_with(
-            "commands.clone.toobig",
-            [TranslateArg::from(limit), area.into()],
-        ));
-    }
-    // 官方 `fromLevel.hasChunksAt(begin, end)`、`toLevel.hasChunksAt(destination, destEnd)`。
-    // Official `fromLevel.hasChunksAt(begin, end)` and `toLevel.hasChunksAt(destination,
-    // destEnd)`.
-    loaded(target!(), dest_max)?;
-
-    let offset = BlockPos::new(dest_min.x - min.x, dest_min.y - min.y, dest_min.z - min.z);
+) -> Plan {
+    let &Area { min, max, offset } = area;
     // 官方按 z、y、x 三层循环收集，分成实心、有方块实体、其它三张表。
     // Vanilla collects in z, y, x order into three lists: solid, block entities and other.
     let mut solid = Vec::new();
@@ -171,7 +198,7 @@ fn plan_clone<'w>(
                 let info = BlockInfo {
                     pos: target,
                     state,
-                    previous: target!().block_state(target),
+                    previous: to.as_deref_mut().unwrap_or(source).block_state(target),
                 };
                 if state.has_block_entity() {
                     with_entity.push(info);
@@ -192,12 +219,12 @@ fn plan_clone<'w>(
     let mut blocks = solid;
     blocks.append(&mut with_entity);
     blocks.append(&mut other);
-    Ok(Plan {
+    Plan {
         blocks,
         first_entity,
         entities,
         sources,
-    })
+    }
 }
 
 /// 读出源格的方块实体，官方收集时的 `saveCustomOnly` 加 `components()`。要在清空源区和放目标
@@ -319,7 +346,7 @@ fn collect(
     filter: &SourceFilter,
     style: Style,
 ) -> Result<Plan, CommandFail> {
-    let (begin, end, destination) = area;
+    let area = Area::check(source, target.as_deref(), area, style.mode)?;
     let mut plan = {
         let (mut level, ticks) = source.block_level();
         let mut world = World::new(&mut level, ticks);
@@ -327,15 +354,7 @@ fn collect(
         let mut other = parts
             .as_mut()
             .map(|(level, ticks)| World::new(level, ticks));
-        plan_clone(
-            &mut world,
-            other.as_mut(),
-            begin,
-            end,
-            destination,
-            filter,
-            style,
-        )?
+        plan_clone(&mut world, other.as_mut(), &area, filter, style)
     };
     read_entities(source, &mut plan);
     Ok(plan)
@@ -366,8 +385,8 @@ impl<'a> SourceFilter<'a> {
                 .saturating_mul(side(begin.y, end.y))
                 .saturating_mul(side(begin.z, end.z));
             if volume <= i64::from(region.global.block_rules.max_block_modifications)
-                && super::blocks::loaded_block(region, begin).is_ok()
-                && super::blocks::loaded_block(region, end).is_ok()
+                && loaded_block(region, begin).is_ok()
+                && loaded_block(region, end).is_ok()
             {
                 for z in begin.z.min(end.z)..=begin.z.max(end.z) {
                     for y in begin.y.min(end.y)..=begin.y.max(end.y) {
@@ -746,5 +765,69 @@ pub(crate) mod tests {
             &format!("clone 2 {y} 2 3 {y} 2 6 {y} 2"),
         );
         assert_eq!(at(&region, BlockPos::new(6, y, 2)), blocks::AIR);
+    }
+
+    /// 官方 `hasChunksAt`：源区和目标区中间的区块没加载也不行，两端加载着不够。
+    ///
+    /// Vanilla `hasChunksAt`: an unloaded chunk in the middle of either range fails too, not
+    /// only one at the ends.
+    #[test]
+    fn every_chunk_of_both_ranges_must_be_loaded() {
+        // 一格宽的长条，端点在 (0, 0)、(2, 0)；目标在 z 方向隔开。只有 (1, 0) 或 (1, 2) 缺着。
+        // A strip one block wide ending in (0, 0) and (2, 0), its copy further along z; only
+        // (1, 0) or (1, 2) is missing.
+        for (missing, copied) in [(None, true), (Some((1, 0)), false), (Some((1, 2)), false)] {
+            for line in [
+                "clone 4 -57 4 40 -57 4 4 -57 36",
+                "clone 40 -57 4 4 -57 4 4 -57 36",
+                "clone 4 -57 4 40 -57 4 4 -57 36 strict masked force",
+                "clone 4 -57 4 40 -57 4 4 -57 36 filtered stone move",
+            ] {
+                let (mut global, mut region, id) = world();
+                region.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+                for (x, z) in (0..3).flat_map(|x| (0..3).map(move |z| (x, z))) {
+                    if missing != Some((x, z)) {
+                        region.chunks.load(
+                            mc_bamboo_core::ChunkPos::new(x, z),
+                            Box::new(mc_bamboo_world::column::ChunkColumn::from_template()),
+                        );
+                    }
+                }
+                for x in [4, 40] {
+                    assert!(
+                        region
+                            .chunks
+                            .set_block(BlockPos::new(x, -57, 4), blocks::STONE)
+                    );
+                }
+                run(&mut global, &mut region, id, line);
+                for x in [4, 40] {
+                    let there = at(&region, BlockPos::new(x, -57, 36));
+                    assert_eq!(there == blocks::STONE, copied, "{line}, {missing:?}");
+                    let moved = copied && line.ends_with("move");
+                    let source = at(&region, BlockPos::new(x, -57, 4));
+                    assert_eq!(source == blocks::STONE, !moved, "{line}, {missing:?}");
+                }
+            }
+        }
+    }
+
+    /// 目标伸出建筑高度：官方只查 `destination` 这一角在不在世界里，放得下的照放。
+    ///
+    /// A destination past the build height: vanilla checks only the `destination` corner against
+    /// the world, and what fits is placed.
+    #[test]
+    fn a_copy_may_stick_out_of_the_build_height() {
+        let (mut global, mut region, id) = world();
+        run(&mut global, &mut region, id, "fill 2 -57 2 2 -54 2 stone");
+        run(
+            &mut global,
+            &mut region,
+            id,
+            "clone 2 -57 2 2 -54 2 6 318 6",
+        );
+        for y in [318, 319] {
+            assert_eq!(at(&region, BlockPos::new(6, y, 6)), blocks::STONE, "{y}");
+        }
     }
 }

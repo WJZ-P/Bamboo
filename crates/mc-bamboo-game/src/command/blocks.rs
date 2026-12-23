@@ -465,7 +465,7 @@ fn chunk_loaded(region: &Region, pos: BlockPos) -> Result<(), CommandFail> {
     }
 }
 
-pub(crate) fn loaded(world: &World, pos: BlockPos) -> Result<(), CommandFail> {
+fn loaded(world: &World, pos: BlockPos) -> Result<(), CommandFail> {
     if !world.has_chunk_at(pos) {
         return Err(fail("argument.pos.unloaded"));
     }
