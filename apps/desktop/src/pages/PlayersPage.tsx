@@ -45,7 +45,7 @@ const Tabs = styled.div`
 
 const Grid = styled.ul`
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr));
   gap: var(--gap);
   margin: 0;
   padding: 0;
@@ -62,14 +62,17 @@ const popOut = keyframes`
 const Card = styled.li<{ $leaving: boolean; $joining: boolean }>`
   ${wellSurface}
   display: flex;
+  flex-wrap: wrap;
   container-type: inline-size;
   align-items: center;
-  gap: var(--gap);
+  gap: 8px var(--gap);
   min-width: 0;
   padding: 10px var(--gap);
-  /* 几百人时，屏幕外的卡片不排版也不画。 / Off-screen cards cost nothing. */
+  /* 几百人时，屏幕外的卡片不排版也不画；估的高度（不含内边距）要和画出来的一样，滚动条才不会跳。
+     Off-screen cards cost nothing; the estimate matches what is drawn. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 82px;
+  contain-intrinsic-size: auto 56px;
+  @media (max-width: 440px) { contain-intrinsic-size: auto 104px; }
 
   &:hover, &:focus-within {
     background: ${({ theme }) => theme.color.hover};
@@ -125,16 +128,18 @@ const PlayerName = styled(CopyValue)`
   font-size: ${({ theme }) => theme.font.title};
   color: ${({ theme }) => theme.color.text};
   ${textShadow()}
-  @container (max-width: 360px) { font-size: 18px; line-height: 24px; }
+  @container (max-width: 480px) { font-size: 18px; line-height: 24px; }
   span { white-space: normal; overflow-wrap: anywhere; }
 `;
 
+/** 排在名字右边；卡片太窄（手机）时换到下面，三个一样宽。 */
 const Actions = styled.div`
-  display: grid;
+  display: flex;
   gap: 4px;
-  button { min-width: 64px; }
-  @container (min-width: 470px) { grid-auto-flow: column; }
-  @media (max-width: 600px) { button { height: 36px; } }
+  @container (max-width: 389px) {
+    flex: 1 0 100%;
+    button { flex: 1; }
+  }
 `;
 
 type Entry = { player: PlayerView; leaving?: boolean; joining?: boolean };
