@@ -6,7 +6,7 @@ import MarkdownIt from "markdown-it";
 import { pluginFiles } from "./ai.mjs";
 import { apiReference } from "./api.mjs";
 import { plugins } from "./events.mjs";
-import { pendingEvents, pendingFunctions } from "./wit.mjs";
+import { neverFunctions, pendingEvents, pendingFunctions } from "./wit.mjs";
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
 const md = new MarkdownIt();
@@ -88,8 +88,9 @@ test("native navigation, world controls, services and ledger keep their examples
 test("the component catalog has one real import per shared function and one WIT payload per shared event", () => {
   assert.equal(api.methods.length, 349);
   assert.equal(catalog.events.length, 217);
-  const shared = api.methods.filter(m => !pendingFunctions.has(m.name));
-  assert.equal(shared.length, api.methods.length - pendingFunctions.size);
+  const absent = [...pendingFunctions, ...neverFunctions];
+  const shared = api.methods.filter(m => !absent.includes(m.name));
+  assert.equal(shared.length, api.methods.length - absent.length);
   assert.equal(new Set(shared.map(m => m.wit)).size, shared.length);
   for (const m of shared) {
     assert.ok(m.wasm && m.wit && m.wasmCall, m.name);
@@ -99,7 +100,7 @@ test("the component catalog has one real import per shared function and one WIT 
     assert.ok(e.callback && e.record, e.key);
     assert.ok(files["ai/events.txt"].includes("WIT payload: " + e.record));
   }
-  for (const key of ["PRE_LOGIN", "SERVER_LIST_PING", "PLUGIN_MESSAGE"]) {
+  for (const key of ["PRE_LOGIN", "LOGIN_VERDICT", "SERVER_LIST_PING", "PLUGIN_MESSAGE"]) {
     const event = catalog.events.find(e => e.key === key);
     assert.ok(!event.record.includes("reply:"), key);
     assert.ok(catalog.body.includes("registrar.event(kind::" + key));
@@ -109,12 +110,13 @@ test("the component catalog has one real import per shared function and one WIT 
   assert.ok(api.data.every(text => files["ai/api.txt"].includes(text)));
   assert.match(catalog.body, /event\.deny_login/);
   assert.match(catalog.body, /event\.set_server_list/);
-  // 还没接到组件的，两张页面和给 AI 的文本都要说清楚。
-  for (const name of pendingFunctions) {
+  // 还没接到组件的和不提供的，两张页面和给 AI 的文本都要说清楚。
+  for (const name of absent) {
     const method = api.methods.find(m => m.name === name);
     assert.ok(!method.wit && !method.wasm, name);
     assert.ok(files["ai/api.txt"].includes("## " + name + " — " + method.description + " [Native only]"));
   }
-  assert.equal([...api.body.matchAll(/data-runtime="native"/g)].length, pendingFunctions.size);
+  assert.equal([...api.body.matchAll(/data-runtime="native"/g)].length, absent.length);
+  assert.equal([...api.body.matchAll(/组件插件不提供这个函数/g)].length, neverFunctions.size);
   assert.equal([...catalog.body.matchAll(/data-runtime="native"/g)].length, pendingEvents.size);
 });

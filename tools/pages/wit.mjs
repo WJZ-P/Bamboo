@@ -1,5 +1,5 @@
 // The component contract follows the native one at its own pace. Read its version and the list of
-// native additions it does not carry yet, so the pages can label them instead of failing.
+// what it does not carry yet or never will, so the pages can label those instead of failing.
 import { readFileSync } from "node:fs";
 
 const read = name => readFileSync(new URL("../../" + name, import.meta.url), "utf8").replaceAll("\r", "");
@@ -14,4 +14,5 @@ function names(list) {
   return new Set(body[1].trim().split(/\s+/).filter(Boolean));
 }
 export const pendingFunctions = names("FUNCTIONS");
+export const neverFunctions = names("NEVER");
 export const pendingEvents = names("EVENTS");

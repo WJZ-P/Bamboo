@@ -40,7 +40,7 @@ export function pluginFiles(api, catalog, template, guest) {
 
 - 先确认目标版本、插件类型和需求。Bamboo 使用自己的 SDK，不使用 Bukkit/Paper 的 Java API。
 - 原生插件支持全部 ${methods.length} 个宿主接口和 ${events.length} 个事件。Rust 从 bamboo_plugin::prelude 开始：在 load 里登记 fn(&self, e: On<事件名>)，用 plugin! 导出，其余接口用 server.api() 调。照编号登记的底层写法（registrar.event、on_event、export_plugin!）也可用，两种不混在一个插件里。
-- WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的暂时不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。清单必须写 .pooled() 或 .single()；实例池里各实例内存不互通，全服共用的数据用 Shared、Counter 或 kv（WIT 的 kv-*），不要用 static 或 Mutex。
+- WASM 组件支持其中 ${shared} 个接口和 ${supported} 个事件，标着 Native only 的不能用。Rust 使用 bamboo_wasm，在 load 注册，通过 api:: 调用。add-suggestion 和 network-reply 是回调辅助导入。清单必须写 .pooled() 或 .single()；实例池里各实例内存不互通，全服共用的数据用 Shared、Counter 或 kv（WIT 的 kv-*），不要用 static 或 Mutex。
 - 组件文件名为 <id>.wasm，服务器中的身份为 wasm.<id>。各组件独立持有权限声明、消息通道、菜单、目标和账本。用较早的已发布 SDK 编的组件照样能装。
 - 先查回调允许的操作。不要跨回调保存借用对象；延迟操作优先保存 UUID，调度到目标上下文，处理离线和区块卸载。只取消 cancellable=true 的事件。
 - 交付时说明依赖、文件位置、构建和测试步骤，区分实际运行的结果与尚未验证的步骤。
@@ -66,6 +66,7 @@ export function pluginFiles(api, catalog, template, guest) {
 - [WASM 导航与战斗](${raw}plugins/wasm-host/examples/fixtures/parity.rs)
 - [WASM 窗口、物品、方块、区域、同步服务与共用数据](${raw}plugins/wasm-host/examples/fixtures/modern.rs)
 - [WASM 网络与权限](${raw}plugins/wasm-host/examples/fixtures/gateway.rs)
+- [WASM 登录结论、隐身、改聊天、运行命令和权限提供者](${raw}plugins/wasm-host/examples/fixtures/warden.rs)
 - [回调权限、调度和生命周期](${raw}docs/plugin-api.md)
 - [C 头文件](${raw}crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)
 - [WIT](${raw}${folder}plugin.wit)`;

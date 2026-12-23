@@ -18,7 +18,7 @@
 | 其他语言 | [C ABI 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h) · [用 C 写](#用-c-写原生插件) | [C 示例](../plugins/wasm-host/examples/c) · [WIT 1.4.0](../plugins/wasm-host/wit/1.4.0/plugin.wit) |
 | 测试 | [bamboo-plugin-test](../crates/bamboo-plugin-test) | [组件端到端测试](../plugins/wasm-host/tests) |
 | 交付 | 每个平台构建对应的动态库 | 各目标机器先安装对应平台的宿主，同一份组件可跨平台使用 |
-| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 325 个，另有补全、网络回复和自己的数据八个辅助导入 |
+| 宿主接口 | 349 个，含生物寻路、自定义 AI、世界控制、可见性、服务与经济账本，1.4 的 125 个正在分批接上 | 341 个，另有补全、网络回复和自己的数据八个辅助导入 |
 | 事件 | 217 种，1.4 的 12 种正在分批接上 | 213 种，含登录、服务器列表、插件消息、窗口、区域和状态变化 |
 
 第一次开发建议从 Rust 入手。两套 SDK 都能处理计分板和游戏网络事件。对高频实体回调，可先按实际负载测量 CPU 和延迟。
@@ -666,7 +666,7 @@ python pack.py c_ping.zip --output-dir release
 
 ## 写一个 WASM 组件插件
 
-WASM 支持 325 个宿主接口和 213 个事件，原生接口里只差还没接过来的 24 个接口和 4 个事件。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
+WASM 支持 341 个宿主接口和 216 个事件，原生接口里还没接过来的有 5 个接口和 1 个事件，另有 3 个给插件线程用的 `remote*` 不提供。WASM 通过 [wasm_host](../plugins/wasm-host) 运行，同一份组件可以跨平台部署。组件通过宿主操作世界，不能直接读取进程内存、打开文件或创建网络连接。详见[资源限制](plugin-api.md#资源上限)。
 
 **服务器和 wasm_host 要一起更新，组件不用重编**：用已发布的 1.3 SDK 编的组件照样能装能跑，要用新接口时再换 SDK。1.3 SDK 的 `Manifest` 换到这一版后要补一个 `.pooled()` 或 `.single()`。
 
@@ -745,10 +745,10 @@ cp target/wasm32-wasip2/release/greeter.wasm <服务端>/plugins/wasm_host/plugi
 - 清单要写 `.pooled()` 或 `.single()`。`pooled` 的每个线程用自己的实例，各岛并行，但 `self`、`static`、`Mutex` 里的数据**不互通**；`single` 只有一份内存，同一时间只跑一个回调，忙的时候别的岛会跳过这一次。拿不准就用 `pooled`，把数据放到下面这几处。
 - 全服一份的数据（封禁名单、传送点、计数）用 `Shared`、`Counter`，能存盘，见[组件自己的数据](plugin-api.md#组件自己的数据)；跟着玩家、物品、方块的用 `PersistentKey`；跟着岛的用 `IslandLocal`。
 - `PersistentKey` 能存的种类和原生 SDK 一样，列表是 `Vec<Tag>`，复合是 `Compound`；嵌套最多 128 层，因为组件的调用栈小。
-- 事件、任务和命令回调的预算是 5 ms，超出就被打断。被打断或者 panic 只丢掉那个实例，下一次调用换新的；一分钟里超过 5 次才停用。日志写着停在哪个函数，不要用 `strip = true` 编。
+- 事件、任务和命令回调的预算是 5 ms，超出就被打断。被打断或者 panic 只丢掉那个实例，下一次调用换新的；一分钟里超过 5 次才停用。内存里记着的句柄怎么办见[故障](plugin-api.md#时间预算和故障)。日志写着停在哪个函数，不要用 `strip = true` 编。
 - 没有文件、网络、环境变量和线程，标准库里碰到它们得到普通的错误。`println!` 会写进日志，要选级别用 `api::log`。
 
-[`examples`](../plugins/wasm-host/examples) 里有 `guard`、`spawn_guard`、`entity_rules`、`warp` 和 `claims` 五个原生示例的组件版。端到端测试用 `bamboo-plugin-test` 的 `WorldBuilder::plugin_directory` 装一个真实的 `plugins/` 目录，写法见 [`tests`](../plugins/wasm-host/tests)。改完跑 `plugins/wasm-host/check.sh`。
+[`examples`](../plugins/wasm-host/examples) 里有 `guard`、`spawn_guard`、`entity_rules`、`warp` 和 `claims` 五个原生示例的组件版。拒绝登录、隐身、名牌、改聊天、运行命令和权限提供者的写法看 [`fixtures/warden.rs`](../plugins/wasm-host/examples/fixtures/warden.rs)。端到端测试用 `bamboo-plugin-test` 的 `WorldBuilder::plugin_directory` 装一个真实的 `plugins/` 目录，写法见 [`tests`](../plugins/wasm-host/tests)。改完跑 `plugins/wasm-host/check.sh`。
 
 ### 用 C 写 guest
 

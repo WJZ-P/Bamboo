@@ -143,7 +143,7 @@ function renderEvent({ id, key, name, group, label, doc, fields, callback, recor
         <pre><code>registrar.event(kind::${key}, priority::NORMAL, false, 0)?;</code></pre>
         <h3>WIT · ${name}</h3>
         <pre><code>${esc(record)}</code></pre>
-        ${key === "PRE_LOGIN" ? '<p><code>event.deny_login("Closed")?</code></p>' : ""}
+        ${key === "PRE_LOGIN" || key === "LOGIN_VERDICT" ? '<p><code>event.deny_login("Closed")?</code></p>' : ""}
         ${key === "SERVER_LIST_PING" ? '<p><code>event.set_server_list(json)?</code></p>' : ""}
       </div>`}
       <div class="event-links">
