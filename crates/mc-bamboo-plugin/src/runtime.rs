@@ -1366,8 +1366,30 @@ pub(super) fn active_callbacks(p: &Plugin) -> impl Iterator<Item = (&'static str
         .map(|(kind, name)| (name, p.meters.active(kind)))
         .filter(|&(_, count)| count != 0)
 }
+
+/// 只给相关插件的事件：区域、窗口、自定义点击是哪个插件的就给哪个，实体载入要看有没有它的持久键，
+/// 方块变化要看它登记了哪些原因。走 [`HookTable::dispatch`] 编译不过，免得一个插件收到另一个
+/// 插件的点击、又把 `user` 当成自己的。
+///
+/// Events only the concerned plugins receive: the owner of a region, window or custom click, those
+/// whose persistent keys an entity carries, those that asked for a cause of block changes. They do
+/// not compile through [`HookTable::dispatch`], so no plugin mistakes another's `user` for its own.
+pub const fn addressed(kind: u16) -> bool {
+    matches!(
+        kind,
+        abi::ENTITY_LOADED
+            | abi::CUSTOM_CLICK
+            | abi::WINDOW_CLICK
+            | abi::WINDOW_CLOSE
+            | abi::BLOCK_CHANGES
+            | abi::REGION_CROSS
+    )
+}
+
 impl HookTable {
-    /// 权限提供者注册后，所有在线玩家查询由它回答。 / The registered provider answers all player queries.
+    /// 权限提供者注册后，所有在线玩家查询先问它；它没有意见、出错或已停用时按缺省等级算。
+    /// The registered provider is asked first for every online player; the default level decides
+    /// when it abstains, fails or is disabled.
     pub fn allows(
         &self,
         player: Handle,
@@ -1383,10 +1405,12 @@ impl HookTable {
             level,
             dimension: 0,
         };
+        let by_level = || {
+            self.permission_level(key)
+                .is_some_and(|needed| level >= needed)
+        };
         let Some(provider) = &self.frozen.provider else {
-            return self
-                .permission_level(key)
-                .is_some_and(|level| subject.level >= level);
+            return by_level();
         };
         let mut answer = 0;
         let status = self.labelled(
@@ -1404,7 +1428,12 @@ impl HookTable {
                 )
             },
         );
-        status == Status::OK && answer == 1
+        // 没有意见、出错、已经停用，都按登记的缺省等级算。
+        // An abstaining, failing or disabled provider leaves it to the registered default level.
+        if status != Status::OK || answer == abi::PERMISSION_DEFAULT {
+            return by_level();
+        }
+        answer == 1
     }
 
     /// 缺省的最低 OP 等级。 / The registered default OP level.
@@ -1530,7 +1559,30 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
-        unsafe { self.dispatch_with(event, ctx, lease, |_, _, _| {}) }
+        const { assert!(!addressed(E::KIND), "use dispatch_to for this event") };
+        unsafe { self.dispatch_with(event, ctx, lease, |_, _| true, |_, _, _| {}) }
+    }
+
+    /// 同 [`Self::dispatch`]，由 `to` 逐个决定。它收到监听器所属插件的装载序和将要交出去的那份
+    /// 记录：返回 `false` 就跳过；也可以改这份记录，只有这个插件看得到，比如把别人的 `user` 抹掉。
+    /// [`addressed`] 里的事件只能走这里。
+    ///
+    /// As [`Self::dispatch`], with `to` deciding per listener. It receives the load index of the
+    /// listening plugin and the copy about to be handed over: return `false` to skip it, or edit
+    /// the copy for that plugin alone, for instance to blank another plugin's `user`. Events in
+    /// [`addressed`] can only be sent this way.
+    ///
+    /// # Safety
+    /// 事件中的视图在分发期间有效，包括 `to` 换上的。 / Views in the event, and any `to` puts in, stay valid for dispatch.
+    pub unsafe fn dispatch_to<E: Event>(
+        &self,
+        to: impl Fn(usize, &mut E) -> bool,
+        event: &mut E,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        let to = |listener: &crate::Registration, copy: &mut E| to(listener.plugin, copy);
+        unsafe { self.dispatch_with(event, ctx, lease, to, |_, _, _| {}) }
     }
 
     /// 聊天额外提交由本次监听器提出的替换或装饰。 / Commit replacement or decoration requested by each chat listener.
@@ -1544,9 +1596,13 @@ impl HookTable {
         lease: Option<&Lease>,
     ) -> Status {
         unsafe {
-            self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
-                ctx.finish_chat_listener(accept, flags);
-            })
+            self.dispatch_with(
+                event,
+                ctx,
+                lease,
+                |_, _| true,
+                |ctx, accept, flags| ctx.finish_chat_listener(accept, flags),
+            )
         }
     }
 
@@ -1561,10 +1617,15 @@ impl HookTable {
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
     ) -> Status {
+        const { assert!(!addressed(E::KIND), "use dispatch_to for this event") };
         unsafe {
-            self.dispatch_with(event, ctx, lease, |ctx, accept, _| {
-                ctx.finish_block_listener(accept);
-            })
+            self.dispatch_with(
+                event,
+                ctx,
+                lease,
+                |_, _| true,
+                |ctx, accept, _| ctx.finish_block_listener(accept),
+            )
         }
     }
 
@@ -1573,6 +1634,7 @@ impl HookTable {
         event: &mut E,
         ctx: &mut dyn Context,
         lease: Option<&Lease>,
+        to: impl Fn(&crate::Registration, &mut E) -> bool,
         mut finish: impl FnMut(&mut dyn Context, bool, &mut u16),
     ) -> Status {
         let kind = E::KIND;
@@ -1587,6 +1649,9 @@ impl HookTable {
                 size: size_of::<E>() as u32,
                 flags,
             };
+            if !to(listener, &mut copy) {
+                continue;
+            }
             let status = self.callback(listener.plugin, usize::from(kind), ctx, lease, || unsafe {
                 (listener.call)((&raw mut copy).cast(), listener.user)
             });

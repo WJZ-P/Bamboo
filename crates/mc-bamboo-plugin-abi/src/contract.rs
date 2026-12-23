@@ -1215,7 +1215,7 @@ macro_rules! records {
                 /// 玩家所在的维度，1.4 起 / Player's dimension, since 1.4.
                 dimension: Handle,
             });
-        callback!(/// 检查节点并输出 0 或 1。 / Check a node and return 0 or 1.
+        callback!(/// 检查节点并输出 0 或 1，1.4 起还能输出 PERMISSION_DEFAULT / Check a node and return 0, 1 or, since 1.4, PERMISSION_DEFAULT.
             PermissionProviderFn(subject: *const PermissionSubject, node: Str, user: u64, out: *mut u8) -> Status);
         callback!(/// 登记节点的缺省最低权限。 / Register a node's default minimum level.
             PermissionNodeFn(node: Str, level: u8) -> Status);
@@ -1921,7 +1921,7 @@ macro_rules! records {
             RespawnFn(player: Handle, at: *const Location) -> Status);
         callback!(/// 列出全部状态效果 / List every active effect.
             EffectsFn(target: DataTarget, out: *mut MobEffect, capacity: u32, count: *mut u32) -> Status);
-        callback!(/// 把玩家的几部分存成带数据版本的 NBT / Save parts of a player as versioned NBT.
+        callback!(/// 把玩家的几部分存成带数据版本的 NBT，restore_player 读不回来的返回 REFUSED / Save parts of a player as versioned NBT, or REFUSED when restore_player could not read it back.
             CapturePlayerFn(player: Handle, parts: u32, data: *mut TextBuffer) -> Status);
         callback!(/// 把存下的几部分写回玩家 / Write saved parts back to a player.
             RestorePlayerFn(player: Handle, data: Bytes, parts: u32, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
@@ -1935,7 +1935,7 @@ macro_rules! records {
             SetSeesHiddenFn(viewer: Handle, sees: u8) -> Status);
         callback!(/// 设置自己这一层名牌，空指针撤掉 / Set your name tag layer, null to remove it.
             SetNameTagFn(player: Handle, tag: *const NameTag) -> Status);
-        callback!(/// 设置列表里的次序 / Set the order in the tab list.
+        callback!(/// 设置列表里的次序，大的在前，缺省是 0 / Set the order in the tab list, higher first, zero by default.
             SetTabOrderFn(player: Handle, order: i32) -> Status);
         callback!(/// 打开离线玩家的存档 / Open an offline player's save.
             OpenPlayerFn(uuid: Uuid, user: u64, done: Option<TaskFn>, retired: Option<TaskFn>) -> Status);
@@ -4910,6 +4910,8 @@ macro_rules! records {
                 count_b: i32,
                 /// 成交前已使用次数 / Uses before this trade.
                 uses: i32,
+                /// 自己用 open_merchant 开的商人给的值，别人开的是 0，1.4 起 / The value you gave open_merchant, zero for a window another plugin opened, since 1.4.
+                user: u64,
             });
         number!(/// 选择切石配方 / Select a stonecutting recipe.
             STONECUTTER_SELECT: u16 = 121);

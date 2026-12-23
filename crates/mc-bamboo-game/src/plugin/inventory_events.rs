@@ -126,6 +126,7 @@ pub(crate) fn rejects_trades(
                         cost_b,
                         count_b,
                         uses,
+                        ..Default::default()
                     },
                 )
             })

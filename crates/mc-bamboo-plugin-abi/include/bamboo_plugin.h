@@ -2570,6 +2570,7 @@ typedef struct BambooPlayerTrade {
     int32_t cost_b;
     int32_t count_b;
     int32_t uses;
+    uint64_t user;
 } BambooPlayerTrade;
 #define BAMBOO_STONECUTTER_SELECT ((uint16_t)121)
 typedef struct BambooStonecutterSelect {

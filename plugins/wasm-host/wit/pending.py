@@ -51,6 +51,7 @@ FIELDS = {
     ("ContainerClose", "pos"),
     ("ContainerClose", "reserved"),
     ("ContainerClose", "entity"),
+    ("PlayerTrade", "user"),
     ("PermissionSubject", "dimension"),
 }
 

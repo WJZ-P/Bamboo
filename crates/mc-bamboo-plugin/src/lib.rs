@@ -28,7 +28,7 @@ pub use runtime::{
     PlayersAnywhere, PlayersContext, Receipt, RegionsAnywhere, RegionsContext, ResourcePack,
     ServerAnywhere, ServerContext, StacksContext, Trade, Window, WindowCell,
 };
-pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target};
+pub use runtime::{Command, Context, Event, Lease, Scheduled, SlotChange, Target, addressed};
 
 pub use mc_bamboo_plugin_abi as abi;
 use std::{

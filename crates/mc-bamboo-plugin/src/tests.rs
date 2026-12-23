@@ -908,10 +908,143 @@ fn a_crossing_is_only_refused_when_it_may_be() {
             can_cancel,
             ..Default::default()
         };
-        unsafe { table.dispatch(&mut event, &mut (), None) };
+        unsafe { table.dispatch_to(|_, _| true, &mut event, &mut (), None) };
         assert_eq!(event.header.flags & abi::CANCELLED != 0, can_cancel == 1);
         assert_eq!(event.can_cancel, can_cancel);
     }
+}
+
+#[test]
+fn an_addressed_event_reaches_only_its_plugin_and_each_sees_its_own_copy() {
+    thread_local! { static SEEN: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) }; }
+    fn saw(user: u64) {
+        let plugin = current_callback().unwrap().0;
+        SEEN.with_borrow_mut(|seen| seen.push((plugin, user)));
+    }
+    extern "C" fn click(header: *mut abi::EventHeader, _: u64) -> Status {
+        let event = unsafe { &mut *header.cast::<abi::WindowClick>() };
+        saw(event.user);
+        event.header.flags |= abi::CANCELLED;
+        Status::OK
+    }
+    extern "C" fn trade(header: *mut abi::EventHeader, _: u64) -> Status {
+        saw(unsafe { &*header.cast::<abi::PlayerTrade>() }.user);
+        Status::OK
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let listen = unsafe { (*host).listen.unwrap() };
+        for (kind, call) in [
+            (abi::WINDOW_CLICK, click as abi::ListenerFn),
+            (abi::PLAYER_TRADE, trade),
+        ] {
+            let status = unsafe { listen(kind, abi::NORMAL, 0, Some(call), 0) };
+            assert_eq!(status, Status::OK);
+        }
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    for id in ["alpha", "beta"] {
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    let seen = || SEEN.with_borrow_mut(std::mem::take);
+
+    for (owner, id) in [(0, "alpha"), (1, "beta")] {
+        let mut event = abi::WindowClick {
+            user: 1,
+            ..Default::default()
+        };
+        unsafe { table.dispatch_to(|plugin, _| plugin == owner, &mut event, &mut (), None) };
+        assert_eq!(seen(), [(id.to_owned(), 1)]);
+        assert_eq!(event.header.flags, abi::CANCELLED);
+    }
+    let mut event = abi::WindowClick::default();
+    unsafe { table.dispatch_to(|_, _| false, &mut event, &mut (), None) };
+    assert_eq!((seen(), event.header.flags), (vec![], 0));
+
+    // 大家都收得到，但 `user` 只给开窗的那个。 / Everyone hears of it, only the owner sees `user`.
+    let mut event = abi::PlayerTrade {
+        user: 7,
+        ..Default::default()
+    };
+    let own = |plugin, copy: &mut abi::PlayerTrade| {
+        if plugin != 1 {
+            copy.user = 0;
+        }
+        true
+    };
+    unsafe { table.dispatch_to(own, &mut event, &mut (), None) };
+    assert_eq!(seen(), [("alpha".to_owned(), 0), ("beta".to_owned(), 7)]);
+    assert_eq!(event.user, 7);
+}
+
+#[test]
+fn the_default_level_decides_when_the_provider_abstains_fails_or_is_disabled() {
+    unsafe extern "C" fn provider(
+        _: *const abi::PermissionSubject,
+        node: abi::Str,
+        _: u64,
+        out: *mut u8,
+    ) -> Status {
+        let (answer, status) = match unsafe { node.as_str() }.unwrap() {
+            "yes.admin" => (1, Status::OK),
+            "no.open" => (0, Status::OK),
+            // 出错时写了什么都不算。 / Whatever a failing call wrote does not count.
+            "fails.open" => (0, Status::INVALID),
+            "fails.admin" => (1, Status::INVALID),
+            "panics.open" => (0, Status::PANICKED),
+            _ => (abi::PERMISSION_DEFAULT, Status::OK),
+        };
+        unsafe { out.write(answer) };
+        status
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let host = unsafe { &*host };
+        for (node, level) in [
+            ("yes.admin", 4),
+            ("no.open", 0),
+            ("fails.open", 0),
+            ("fails.admin", 4),
+            ("panics.open", 0),
+            ("maybe.open", 0),
+            ("maybe.admin", 3),
+        ] {
+            let node = abi::Str::borrowed(node);
+            assert_eq!(
+                unsafe { host.permission_node.unwrap()(node, level) },
+                Status::OK
+            );
+        }
+        unsafe { host.permission_provider.unwrap()(Some(provider), 0) }
+    }
+    let mut loader = Loader::default();
+    let descriptor = abi::PluginDescriptor {
+        on_load: Some(load),
+        ..DESCRIPTOR
+    };
+    unsafe { loader.register("ranks", Path::new("."), &descriptor) }.unwrap();
+    let table = loader.freeze().unwrap();
+    let allows = |level, node| table.allows(1, abi::Uuid::default(), "Alex", level, node);
+    // 答了就听它的，和等级无关。 / A plain answer wins over the level.
+    assert!(allows(0, "yes.admin"));
+    assert!(!allows(4, "no.open"));
+    for node in ["maybe.open", "fails.open"] {
+        assert!(allows(0, node), "{node}");
+    }
+    assert!(!allows(2, "maybe.admin"));
+    assert!(allows(3, "maybe.admin"));
+    assert!(!allows(3, "fails.admin"));
+    assert!(!allows(4, "maybe.unregistered"));
+    assert!(!table.plugins()[0].disabled());
+    // 停用以后不再问它，全按缺省等级。 / Once disabled it is not asked again.
+    assert!(allows(0, "panics.open"));
+    assert!(table.plugins()[0].disabled());
+    assert!(!allows(0, "yes.admin"));
+    assert!(allows(0, "no.open"));
 }
 
 #[test]
