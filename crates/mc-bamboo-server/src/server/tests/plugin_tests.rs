@@ -243,3 +243,114 @@ async fn expired_plugin_requests_deliver_the_original_login_and_listing() {
     stop.send(()).unwrap();
     task.await.unwrap();
 }
+
+static HOST: std::sync::atomic::AtomicPtr<abi::HostTable> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+unsafe extern "C" fn judge(event: *mut abi::EventHeader, _: u64) -> abi::Status {
+    let verdict = unsafe { (*event).kind } == abi::LOGIN_VERDICT;
+    let deny = || unsafe {
+        let host = &*HOST.load(std::sync::atomic::Ordering::SeqCst);
+        host.deny_login_json.unwrap()(abi::Str::borrowed(r#"{"text":"closed","color":"red"}"#))
+    };
+    if !verdict {
+        let e = unsafe { &*event.cast::<abi::PreLogin>() };
+        return match unsafe { e.name.as_str() } {
+            Some("Early") => deny(),
+            _ => abi::Status::OK,
+        };
+    }
+    let e = unsafe { &mut *event.cast::<abi::LoginVerdict>() };
+    let full = e.verdict == abi::VERDICT_FULL;
+    assert_eq!(e.header.flags & abi::CANCELLED != 0, full);
+    match unsafe { e.name.as_str() } {
+        Some("Kitten") => e.header.flags &= !abi::CANCELLED,
+        Some("Broken") => {
+            e.header.flags &= !abi::CANCELLED;
+            return abi::Status::INVALID;
+        }
+        Some("Other") => {
+            let reply = e.reply.unwrap();
+            let status = unsafe { reply(abi::Str::borrowed("not json")) };
+            assert_eq!(status, abi::Status::INVALID);
+            return unsafe { reply(abi::Str::borrowed(r#"{"text":"come back"}"#)) };
+        }
+        Some("Bad") => return deny(),
+        _ => {}
+    }
+    abi::Status::OK
+}
+
+unsafe extern "C" fn load_judge(
+    host: *const abi::HostTable,
+    _: *const abi::LoadInfo,
+) -> abi::Status {
+    HOST.store(host.cast_mut(), std::sync::atomic::Ordering::SeqCst);
+    for kind in [abi::PRE_LOGIN, abi::LOGIN_VERDICT] {
+        let status = unsafe { (*host).listen.unwrap()(kind, abi::NORMAL, 0, Some(judge), 0) };
+        assert_eq!(status, abi::Status::OK);
+    }
+    abi::Status::OK
+}
+
+#[tokio::test]
+async fn plugins_have_the_last_word_on_the_vanilla_login_verdict() {
+    for (slots, names) in [
+        (
+            0,
+            &[
+                ("Other", "come back"),
+                ("Plain", "multiplayer.disconnect.server_full"),
+                ("Broken", "multiplayer.disconnect.server_full"),
+                ("Early", r#""color":"red""#),
+            ][..],
+        ),
+        (5, &[("Bad", r#""text":"closed""#)][..]),
+    ] {
+        let mut loader = Loader::default();
+        let desc = abi::PluginDescriptor {
+            size: size_of::<abi::PluginDescriptor>() as u32,
+            abi_major: abi::ABI_MAJOR,
+            abi_minor: abi::ABI_MINOR,
+            on_load: Some(load_judge),
+            on_enable: Some(disable),
+            on_disable: Some(disable),
+        };
+        unsafe { loader.register("judge", Path::new("."), &desc).unwrap() };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let config = ServerConfig {
+            compression_threshold: -1,
+            max_players: slots,
+            ..ServerConfig::default()
+        };
+        let mut server = Server::new(listener, config).unwrap();
+        server.plugins = loader.freeze();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(server.run(async {
+            let _ = stopped.await;
+        }));
+        for (name, expected) in names {
+            let mut socket = open(address, 2, name).await;
+            let id = login::clientbound::LOGIN_DISCONNECT;
+            let body = timeout(DEADLINE, read_until(&mut socket, &mut Vec::new(), id))
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains(expected), "{name}: {body}");
+        }
+        // 放行的人真的进得了世界，世界线程不再拿名单拦他。
+        // An admitted player really enters the world; its own check of the lists does not object.
+        let mut socket = TcpStream::connect(address).await.unwrap();
+        let mut buffer = Vec::new();
+        timeout(DEADLINE, join(&mut socket, &mut buffer))
+            .await
+            .unwrap();
+        let id = mc_bamboo_data::packets::play::clientbound::LOGIN;
+        timeout(DEADLINE, read_until(&mut socket, &mut buffer, id))
+            .await
+            .unwrap();
+        stop.send(()).unwrap();
+        task.await.unwrap();
+    }
+}

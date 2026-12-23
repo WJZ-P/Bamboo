@@ -16,6 +16,24 @@ fn custom_click_action(action: mc_bamboo_protocol::packet::dialog::CustomClickAc
     debug!(id = %action.id, payload = %action.payload.as_ref().map_or_else(|| "null".to_owned(), |tag| tag.to_snbt()), "Received custom click action");
 }
 
+/// 拒绝登录的翻译文本写成 JSON 组件。 / A translated refusal as a JSON component.
+fn refusal_json(text: &mc_bamboo_game::admin::RefusalText) -> serde_json::Value {
+    use mc_bamboo_game::admin::RefusalArg;
+    let args: Vec<serde_json::Value> = text
+        .args
+        .iter()
+        .map(|arg| match arg {
+            RefusalArg::Text(value) => json!({ "text": value }),
+            RefusalArg::Translate(key) => json!({ "translate": key }),
+        })
+        .collect();
+    let mut reason = json!({ "translate": text.key, "with": args });
+    if let Some((key, expires)) = &text.expiration {
+        reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
+    }
+    reason
+}
+
 use std::{
     future::Future,
     io,
@@ -693,6 +711,12 @@ impl Connection {
             .await
     }
 
+    /// 用插件给的 JSON 组件拒绝登录。 / Refuse with a JSON component written by a plugin.
+    async fn refuse_login_json(&mut self, reason: &str) -> Result<(), ConnectionError> {
+        let reason = serde_json::from_str(reason).unwrap_or_else(|_| json!({ "text": reason }));
+        self.send_login_disconnect(&reason, "").await
+    }
+
     /// 用客户端语言文件里的翻译键拒绝登录。Login 阶段的断开原因还是 JSON，不是 NBT。
     async fn refuse_login_translated(&mut self, key: &str) -> Result<(), ConnectionError> {
         self.send_login_disconnect(&json!({ "translate": key }), "")
@@ -704,20 +728,7 @@ impl Connection {
         &mut self,
         text: &mc_bamboo_game::admin::RefusalText,
     ) -> Result<(), ConnectionError> {
-        use mc_bamboo_game::admin::RefusalArg;
-        let args: Vec<serde_json::Value> = text
-            .args
-            .iter()
-            .map(|arg| match arg {
-                RefusalArg::Text(value) => json!({ "text": value }),
-                RefusalArg::Translate(key) => json!({ "translate": key }),
-            })
-            .collect();
-        let mut reason = json!({ "translate": text.key, "with": args });
-        if let Some((key, expires)) = &text.expiration {
-            reason["extra"] = json!([{ "translate": key, "with": [expires] }]);
-        }
-        self.send_login_disconnect(&reason, "").await
+        self.send_login_disconnect(&refusal_json(text), "").await
     }
 
     /// 发出断开原因、记日志、等客户端关闭。`detail` 只进日志，玩家看不到。

@@ -398,6 +398,7 @@ fn join(
         transferred: false,
         permission_level: 0,
         is_op: false,
+        admitted: false,
         peer_ip: String::new(),
         address: String::new(),
         online_at_login: 0,

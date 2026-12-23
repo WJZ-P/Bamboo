@@ -599,6 +599,18 @@ impl Shared {
         snapshot.login_refusal(uuid, ip, mc_bamboo_game::admin::now_millis())
     }
 
+    /// 现在满员，他也不能绕过上限。同名的旧连接会让位，不算满。
+    /// The server is full and this player cannot pass the limit; an old connection of the same
+    /// player would make room and does not count.
+    pub(crate) fn full_for(&self, uuid: Uuid) -> Option<LoginRefusal> {
+        let players = self.players.lock().expect("玩家表的锁不应该中毒");
+        let full = players.len() >= self.current(|c| c.max_players) as usize
+            && !players.contains_key(&uuid);
+        drop(players);
+        let admin = self.admin.read().expect("管理名单的锁不应该中毒");
+        (full && !admin.bypasses_player_limit(uuid)).then_some(LoginRefusal::ServerFull)
+    }
+
     /// 当前玩家表的人数，供世界线程按权威名单复查满员。
     pub(crate) fn online_count(&self) -> usize {
         self.players.lock().expect("玩家表的锁不应该中毒").len()
@@ -2395,6 +2407,7 @@ mod tests {
                                 name: name.to_owned(),
                                 properties: Vec::new(),
                             },
+                            false,
                         ))
                         .unwrap();
                     barrier.wait();

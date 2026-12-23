@@ -4122,7 +4122,7 @@ impl World {
         let view = self.master.global.view();
         // 连接层检查过一次，但封禁命令可能在两次检查之间改了名单。
         // 世界线程按自己的权威副本复查，理由和登录阶段完全一样。
-        let refusal = if self.master.authoritative_admin {
+        let refusal = if self.master.authoritative_admin && !request.admitted {
             self.master.global.admin.login_refusal(
                 request.uuid,
                 &request.peer_ip,

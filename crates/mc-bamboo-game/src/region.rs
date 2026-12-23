@@ -1232,6 +1232,7 @@ impl Region {
             address,
             transferred: _,
             online_at_login: _,
+            admitted: _,
             saves: _,
             sink,
             inbox,

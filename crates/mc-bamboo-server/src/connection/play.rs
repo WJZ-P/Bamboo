@@ -438,6 +438,7 @@ impl RequestReader<'_> {
             peer_ip: self.peer_ip.clone(),
             address: self.address.clone(),
             online_at_login: session.online_at_login,
+            admitted: session.admitted,
             // 三份存档在这条连接的任务上读和解析，世界线程只管用。
             // The three save files are read and parsed on this connection's task; the world
             // thread just uses them.
