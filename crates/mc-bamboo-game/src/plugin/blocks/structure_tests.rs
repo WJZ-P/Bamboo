@@ -304,6 +304,190 @@ fn hanging_and_riding_entities_turn_with_the_walls() {
     }
 }
 
+/// 十二种朝向放出来的展示框和各种宽度的画都还贴着墙、占着墙的那几格。
+/// In all twelve orientations frames and paintings of every width still hang on their wall and
+/// cover the cells they covered.
+#[test]
+fn hanging_entities_stay_on_their_wall_in_every_orientation() {
+    use mc_bamboo_blocks::entity::{EntityKind, hanging};
+    let mut source = flat();
+    let (lo, hi) = ([2, -50, 3], [15, -40, 12]);
+    // 每种朝向一堵墙，墙前面挂东西。 / One wall per direction with something hanging before it.
+    let walls = [
+        (0, [3, -49, 4], [0, 0, -1]),
+        (1, [9, -49, 5], [1, 0, 0]),
+        (2, [7, -49, 10], [0, 0, 1]),
+        (3, [12, -49, 5], [-1, 0, 0]),
+    ];
+    for (side, [x, y, z], back) in walls {
+        for (up, along) in (0..8).flat_map(|up| (-1..3).map(move |along| (up, along))) {
+            let along = if side % 2 == 0 {
+                [along, 0]
+            } else {
+                [0, along]
+            };
+            let cell = [x + along[0] + back[0], y + up, z + along[1] + back[2]];
+            if (0..3).all(|i| (lo[i]..hi[i]).contains(&cell[i])) {
+                put(&mut source, cell, blocks::OAK_PLANKS);
+            }
+        }
+        let flat = [3, 4, 2, 5][side];
+        summon(
+            &mut source,
+            &format!(
+                r#"{{id:"minecraft:glow_item_frame",Pos:[{x}.5d,{y}.5d,{z}.5d],Facing:{flat}b,block_pos:[I;{x},{y},{z}]}}"#
+            ),
+        );
+        // 逆时针那一侧多占一格，所以从离它远的一头挂起。
+        // An even width reaches to the counter-clockwise side, so hang from the other end.
+        for (up, variant) in [
+            (1, "minecraft:kebab"),
+            (2, "minecraft:pool"),
+            (4, "minecraft:bust"),
+        ] {
+            let shift = if side == 2 || side == 3 { 1 } else { 0 };
+            let at = if side % 2 == 0 {
+                [x + shift, z]
+            } else {
+                [x, z + shift]
+            };
+            let (x, y, z) = (at[0], y + up, at[1]);
+            summon(
+                &mut source,
+                &format!(
+                    r#"{{id:"minecraft:painting",Pos:[{x}.5d,{y}.5d,{z}.5d],facing:{side}b,block_pos:[I;{x},{y},{z}],variant:"{variant}"}}"#
+                ),
+            );
+        }
+    }
+    let count = |r: &mut Region| {
+        let ids: Vec<i32> = r.entities.iter_public().map(|public| public.uid).collect();
+        let mut held = 0;
+        for &uid in &ids {
+            let entity = r.entities.get(uid).unwrap().clone();
+            let holds = entity_api::block_world(r, |world| match &entity.kind {
+                EntityKind::Painting(painting) => {
+                    hanging::painting_survives(world, &entity, painting)
+                }
+                EntityKind::ItemFrame(frame) => hanging::item_frame_survives(world, &entity, frame),
+                _ => false,
+            });
+            assert!(holds, "{:?}", entity.split().public);
+            held += 1;
+        }
+        held
+    };
+    assert_eq!(count(&mut source), 16);
+    let template = Arc::new(Template::capture(&source, cuboid(lo, hi), true).unwrap());
+    for (rotation, mirror) in (0..4).flat_map(|r| (0..3).map(move |m| (r, m))) {
+        let mut r = flat();
+        let spec = abi::PlaceSpec {
+            rotation,
+            mirror,
+            ..spec([10, -50, 9], abi::PLACE_ENTITIES)
+        };
+        place(&mut r, &template, &spec);
+        assert_eq!(count(&mut r), 16, "rotation {rotation} mirror {mirror}");
+    }
+}
+
+/// 坏的实体数据不放、不崩，别的照放；同一份放几次 UUID 都不重。
+/// Broken entities are left out without harm to the rest, and UUIDs never repeat.
+#[test]
+fn broken_entities_are_skipped_and_uuids_are_fresh() {
+    let id = "UUID:[I;1,2,3,4]";
+    let entity = |pos: &str, nbt: &str| format!("{{pos:{pos},blockPos:[1,1,1],nbt:{{{nbt}}}}}");
+    let list = [
+        entity("[1.5d,1d,1.5d]", &format!(r#"id:"minecraft:pig",{id}"#)),
+        entity(
+            "[1.5d,1d,1.5d]",
+            &format!(
+                r#"id:"minecraft:oak_boat",{id},Passengers:[{{id:"minecraft:pig",{id}}},{{id:"minecraft:nope"}},{{}}]"#
+            ),
+        ),
+        entity("[1.5d,1d,1.5d]", r#"id:"minecraft:nope""#),
+        entity("[1.5d,1d,1.5d]", r#"Health:3f"#),
+        entity("[1.5d,1d,1.5d]", r#"id:7,Pos:"here",Rotation:[1]"#),
+        entity("[1e300d,1d,1.5d]", r#"id:"minecraft:pig""#),
+        entity(
+            "[1.5d,1d,1.5d]",
+            r#"id:"minecraft:item",Item:{id:"minecraft:nope",count:900}"#,
+        ),
+        entity(
+            "[1.5d,1d,1.5d]",
+            r#"id:"minecraft:painting",facing:77b,variant:"nope:nope",block_pos:[I;1]"#,
+        ),
+        entity("[1.5d,1d,1.5d]", r#"id:"minecraft:item_frame",Facing:-9b,leash:[I;1,2,3]"#),
+    ]
+    .join(",");
+    let file = format!(
+        r#"{{size:[4,4,4],palette:[{{id:"minecraft:chest"}},{{id:"nope:nope"}}],DataVersion:5023,
+            blocks:[{{pos:[0,0,0],state:0,nbt:{{Items:[{{Slot:99b,id:"minecraft:nope",count:-5}},7],Lock:3}}}},
+                {{pos:[1,0,0],state:1,nbt:{{id:"minecraft:chest"}}}},{{pos:[9,9,9],state:0}}],
+            entities:[{list}]}}"#
+    );
+    let mut bytes = Vec::new();
+    parse_snbt(&file).unwrap().write_named("", &mut bytes);
+    let template = Arc::new(Template::decode(&bytes).unwrap());
+    let mut r = flat();
+    for _ in 0..3 {
+        place(&mut r, &template, &spec([0, 0, 0], abi::PLACE_ENTITIES));
+    }
+    let uuids: Vec<_> = r.entities.iter_public().map(|public| public.uuid).collect();
+    let unique: std::collections::HashSet<_> = uuids.iter().collect();
+    assert_eq!(unique.len(), uuids.len());
+    // 位置离谱的那只飞到天边，没加载时不放；这里的测试地形没有边。
+    // The one with an absurd position lands far away, unloaded in a real world but not in this one.
+    let near = |uid: &i32| r.entities.public_at(*uid).unwrap().position.x < 100.0;
+    let of = |kind: i32| r.entities.uids_of_type(kind).filter(near).count();
+    use mc_bamboo_data::registries::entity_type;
+    assert_eq!((of(entity_type::PIG), of(entity_type::OAK_BOAT)), (6, 3));
+    let block = |x| r.chunks.block(BlockPos::new(x, 0, 0));
+    assert_eq!(
+        (block(0), block(1)),
+        (Some(blocks::CHEST), Some(blocks::AIR))
+    );
+}
+
+/// 没有绑定世界数据的后台线程也能问、能读写结构文件；早先在那条线程上绑过内置的也一样。
+/// A background thread without world data can ask for facts and read and write structure files,
+/// also when the built-in data was bound there before.
+#[test]
+fn facts_and_files_work_on_unbound_threads() {
+    use mc_bamboo_plugin::BlocksAnywhere;
+    let shared = Shared::new(Default::default(), Default::default());
+    let work = move || {
+        for state in 0..blocks::TOTAL_STATES {
+            shared.block_info(state.into()).unwrap();
+        }
+        let palette: Vec<String> = mc_bamboo_data::blocks::BLOCKS
+            .iter()
+            .map(|block| format!("{{id:\"{}\"}}", block.name))
+            .collect();
+        let cells: Vec<String> = (0..palette.len())
+            .map(|i| format!("{{pos:[{},{},0],state:{i}}}", i % 40, i / 40))
+            .collect();
+        let file = format!(
+            "{{size:[40,40,1],palette:[{}],blocks:[{}],entities:[],DataVersion:5023}}",
+            palette.join(","),
+            cells.join(",")
+        );
+        let mut bytes = Vec::new();
+        parse_snbt(&file).unwrap().write_named("", &mut bytes);
+        let first = shared.decode_structure(0, &bytes).unwrap();
+        let again = shared
+            .decode_structure(0, &shared.encode_structure(0, first).unwrap())
+            .unwrap();
+        let blocks = |handle| shared.structure_info(0, handle).unwrap().blocks;
+        assert_eq!(blocks(first), blocks(again));
+        assert!(blocks(first) > 1000);
+        let _built_in = mc_bamboo_data::world_data::bind_built_in();
+        shared.block_info(1).unwrap();
+    };
+    let thread = std::thread::Builder::new().name("plugin-async-0".to_owned());
+    thread.spawn(work).unwrap().join().unwrap();
+}
+
 /// 十二种朝向都和官方 `/place template` 放出来的比，文件也绕一圈。
 /// All twelve orientations against vanilla `/place template`, through the file format as well.
 #[test]
@@ -365,7 +549,9 @@ fn every_orientation_matches_the_vanilla_placement() {
                 let mut theirs = entities(&expected, lo, hi);
                 theirs.retain(|entity| !entity.contains("Passengers"));
                 assert_eq!(turned.len(), 3);
-                if rotation == 0 && mirror == 0 {
+                // 又转 90° 又镜像时官方的展示框和画离开了墙，这里不学。
+                // Under a quarter turn with a mirror vanilla frames leave their wall; ours do not.
+                if rotation % 2 == 0 || mirror == 0 {
                     assert_eq!(turned, theirs, "{note}");
                 }
                 for (ours, theirs) in turned.iter().zip(&theirs) {
@@ -503,6 +689,8 @@ fn a_plugin_has_its_own_shelf_with_a_limit() {
     shelves.insert(0, small()).unwrap();
     // 第一次编的留给紧跟着的第二次。 / The first encoding is kept for the call right after it.
     assert_eq!(shelves.encode(1, other), shelves.encode(1, other));
-    shelves.reclaim(|plugin| plugin == 1);
+    shelves.reclaim(&[1]);
     assert_eq!(shelves.get(1, other).err(), Some(Status::NOT_FOUND));
+    // 后台还没跑完的也放不上来了。 / Background work still running adds nothing.
+    assert_eq!(shelves.insert(1, small()), Err(Status::UNAVAILABLE));
 }

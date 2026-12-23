@@ -716,18 +716,24 @@ struct Shelf {
 /// 全部插件的模板，任何线程都能用。 / Every plugin's templates, usable from any thread.
 #[derive(Default)]
 pub(crate) struct Structures {
-    shelves: Mutex<HashMap<usize, Shelf>>,
+    /// 停用的插件留一个 `None`，它还没跑完的后台任务不能再放东西上去。
+    /// A disabled plugin leaves `None` behind, so background work still running adds nothing.
+    shelves: Mutex<HashMap<usize, Option<Shelf>>>,
     serial: AtomicU32,
 }
 
 impl Structures {
-    fn with<T>(&self, plugin: usize, work: impl FnOnce(&mut Shelf) -> T) -> T {
+    fn with<T>(&self, plugin: usize, work: impl FnOnce(&mut Shelf) -> T) -> Option<T> {
         let mut shelves = self.shelves.lock().unwrap_or_else(PoisonError::into_inner);
-        work(shelves.entry(plugin).or_default())
+        let shelf = shelves
+            .entry(plugin)
+            .or_insert_with(|| Some(Shelf::default()));
+        shelf.as_mut().map(work)
     }
 
     pub(super) fn get(&self, plugin: usize, structure: Handle) -> Result<Arc<Template>, Status> {
         self.with(plugin, |shelf| shelf.held.get(&structure).cloned())
+            .flatten()
             .ok_or(Status::NOT_FOUND)
     }
 
@@ -741,6 +747,7 @@ impl Structures {
             shelf.held.insert(handle, Arc::new(template));
             Ok(handle)
         })
+        .unwrap_or(Err(Status::UNAVAILABLE))
     }
 
     pub(super) fn remove(&self, plugin: usize, structure: Handle) -> Result<(), Status> {
@@ -748,6 +755,7 @@ impl Structures {
             shelf.encoded = None;
             shelf.held.remove(&structure)
         })
+        .flatten()
         .map(drop)
         .ok_or(Status::NOT_FOUND)
     }
@@ -756,6 +764,7 @@ impl Structures {
         let ready = self.with(plugin, |shelf| {
             shelf.encoded.take_if(|(held, _)| *held == structure)
         });
+        let ready = ready.flatten();
         if let Some((_, file)) = ready {
             return Ok(file);
         }
@@ -770,8 +779,8 @@ impl Structures {
     }
 
     /// 插件停用以后收回它的模板。 / Reclaim the templates of plugins that were disabled.
-    pub(super) fn reclaim(&self, gone: impl Fn(usize) -> bool) {
+    pub(super) fn reclaim(&self, gone: &[usize]) {
         let mut shelves = self.shelves.lock().unwrap_or_else(PoisonError::into_inner);
-        shelves.retain(|&plugin, _| !gone(plugin));
+        shelves.extend(gone.iter().map(|&plugin| (plugin, None)));
     }
 }

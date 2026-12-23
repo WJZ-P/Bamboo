@@ -33,8 +33,19 @@ pub(super) fn cuboid(min: [i32; 3], max: [i32; 3]) -> abi::Area {
     }
 }
 
+pub(crate) fn named(name: &str) -> u32 {
+    queries::parse(name).unwrap() as u32
+}
+
+/// 逐格安静写一格。 / One quiet per-cell write.
+pub(crate) fn set_quietly(r: &mut Region, pos: BlockPos, state: u32) {
+    entity_api::block_world(r, |world| {
+        edit::set(world, pos, state, edit::update_flags(abi::EDIT_QUIET));
+    });
+}
+
 /// 每次跑都一样的随机数。 / Reproducible randomness.
-pub(super) struct Dice(pub u64);
+pub(crate) struct Dice(pub u64);
 impl Dice {
     pub fn below(&mut self, limit: u32) -> u32 {
         self.0 ^= self.0 << 13;
@@ -76,7 +87,7 @@ fn settle(r: &mut Region) {
     }
 }
 
-pub(super) fn same(a: &Region, b: &Region, note: &str) {
+pub(crate) fn same(a: &Region, b: &Region, note: &str) {
     let ticks = |r: &Region| {
         let blocks: Vec<_> = r.block_ticks.pending().collect();
         let fluids: Vec<_> = r.block_ticks.pending_fluids().collect();

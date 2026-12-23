@@ -144,7 +144,7 @@ impl Shared {
     /// Reclaim what disabled plugins hold; returns the task that takes back their false blocks when
     /// any were ever shown.
     pub(crate) fn reclaim(&self, gone: Vec<usize>) -> Option<IslandTask> {
-        self.structures.reclaim(|plugin| gone.contains(&plugin));
+        self.structures.reclaim(&gone);
         self.ghosts
             .load(Ordering::Relaxed)
             .then(|| -> IslandTask { Arc::new(move |r| ghosts::reclaim(r, &gone)) })
@@ -255,4 +255,4 @@ impl BlocksContext for Call<'_, '_> {
 #[cfg(test)]
 mod structure_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

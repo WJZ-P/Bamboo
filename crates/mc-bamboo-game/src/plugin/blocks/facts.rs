@@ -1,6 +1,6 @@
 //! 方块状态的固定资料，查静态表，任何线程都行。
 //! Fixed facts about block states from static tables, on any thread.
-use mc_bamboo_data::{BlockAncestor, PathType, facts, world_data};
+use mc_bamboo_data::{BlockAncestor, PathType, facts};
 use mc_bamboo_plugin::BlocksAnywhere;
 
 use super::{super::*, Shared, template::Template};
@@ -62,9 +62,10 @@ impl BlocksAnywhere for Shared {
         let block = &mc_bamboo_data::blocks::BLOCKS[id];
         // 能不能站住要查标签。后台线程和插件自己的线程没有绑定世界数据，借开服时那份。
         // Whether a block can stay reads tags. Background threads and the plugin's own have no
-        // world data bound and borrow the generation of startup.
+        // world data bound and borrow the generation of startup. Merely being bound is not enough:
+        // in release builds an earlier read binds the built-in tags to such a thread for good.
         let support = self.support.get_or_init(|| {
-            let _bound = (!world_data::bound()).then(|| self.data.bind());
+            let _bound = (!self.data.is_current()).then(|| self.data.bind());
             needs_support()
         });
         Ok(abi::BlockInfo {

@@ -685,3 +685,7 @@ mod block_api_tests;
 #[cfg(test)]
 #[path = "plugin/placing_tests.rs"]
 mod placing_tests;
+
+#[cfg(test)]
+#[path = "plugin/bulk_tests.rs"]
+mod bulk_tests;

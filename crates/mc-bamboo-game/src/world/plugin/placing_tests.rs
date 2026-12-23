@@ -58,6 +58,16 @@ impl Plugin for Layer {
                 let structure = STRUCTURE.load(Ordering::SeqCst);
                 self.0.place_structure(structure, spec, user as u64)
             }
+            // 一次排好几份，位置见 `spot`。 / Several at once, where `spot` says.
+            [first, last, _, _, _] => (first..last).try_for_each(|user| {
+                let (x, z) = spot(user);
+                let spec = abi::PlaceSpec {
+                    at: at(x, -40, z),
+                    ..Default::default()
+                };
+                let structure = STRUCTURE.load(Ordering::SeqCst);
+                self.0.place_structure(structure, spec, user as u64)
+            }),
             _ => {
                 let cells = [abi::BlockWrite {
                     pos: at(3, -55, 3),
@@ -78,6 +88,10 @@ impl Plugin for Layer {
     }
 }
 bamboo_plugin::export_plugin!(Layer, static_when = test);
+
+fn spot(user: i32) -> (i32, i32) {
+    (user % 12 * 55 - 300, user / 12 * 70)
+}
 
 struct Site {
     h: Harness,
@@ -276,6 +290,117 @@ fn shutdown_retires_what_is_left_and_keeps_what_was_written() {
         s.walk(1020., 20.);
         assert_eq!(s.gold(1000, 0), 4800);
     }
+}
+
+/// 前面的把名额全占着、一直没轮到的，不算卡住。
+/// One that never got its turn because others hold every slot is not stuck.
+#[test]
+fn waiting_for_a_turn_is_not_giving_up() {
+    let mut s = site(Harness::new_islands(2, 0));
+    s.command("lay 2000 0 1");
+    // 第一次占满名额，岛那边一直没有回音。 / The first holds every slot and hears nothing back.
+    let real = s.h.world.placings.jobs[0].fill_window();
+    s.command("lay 3000 0 2");
+    assert!(s.h.world.placings.jobs[1].untouched());
+    for _ in 0..8 {
+        s.h.world.placings.clock += placing::PATIENCE / 2;
+        s.h.world.placings.jobs[0].moved = s.h.world.placings.clock;
+        s.h.tick();
+        assert_eq!(s.h.world.placings.jobs.len(), 2);
+        assert!(s.h.world.placings.jobs[1].untouched());
+    }
+    s.h.world.placings.jobs[0].empty_window(real);
+    assert_eq!((s.receipt(1), s.receipt(2)), (Some(true), Some(true)));
+    for _ in 0..8 {
+        s.h.tick();
+    }
+    assert!(s.idle());
+}
+
+/// 几十份请求一起来，有的盖着有的，人还在它们之间来回跑、岛合了又拆：每份恰好一个回执，票都放掉。
+/// Dozens at once, some overlapping, while a player runs between them and islands merge and split:
+/// one receipt each, everything written, no ticket left.
+#[test]
+fn dozens_at_once_across_moving_islands_settle_once_each() {
+    for threads in [0, 2] {
+        let mut s = site(Harness::new_islands(2, threads));
+        let other = s.h.join_and_settle("Other");
+        let spots: Vec<(i32, i32)> = (0..60).map(spot).collect();
+        for first in (0..60).step_by(12) {
+            s.command(&format!("lay {first} {} 0 0 0", first + 12));
+            let far = f64::from(spots[first as usize / 2].0);
+            s.h.move_to(&other, far, 100.0 + f64::from(first));
+        }
+        for step in 0..30 {
+            s.h.move_to(&other, f64::from(step * 40 - 300), 150.0);
+            s.h.tick();
+        }
+        for user in 0..spots.len() {
+            assert_eq!(s.receipt(user as u64), Some(true), "{threads} {user}");
+        }
+        for _ in 0..12 {
+            s.h.tick();
+        }
+        assert!(s.idle());
+        let mut users: Vec<_> = RECEIPTS.lock().unwrap().iter().map(|r| r.0).collect();
+        users.sort_unstable();
+        assert_eq!(users, (0..spots.len() as u64).collect::<Vec<_>>());
+        for (x, z) in [spots[3], spots[31], spots[59]] {
+            s.walk(f64::from(x) + 20.0, f64::from(z) + 20.0);
+            assert_eq!(s.gold(x, z), 4800, "{threads} {x} {z}");
+        }
+    }
+}
+
+/// 拿着活、或者正要叫 `done` 的岛卡死被判死：恰好一个回执，票不漏，原地还能再放。
+/// The island holding work, or about to call `done`, hangs and is declared dead: one receipt, no
+/// ticket left behind, and the same ground can be used again.
+#[test]
+fn an_island_declared_dead_leaves_one_receipt_and_no_tickets() {
+    let mut lost = 0;
+    for wait in 0..12 {
+        let mut s = site(Harness::new_islands(2, 2));
+        s.command("lay 2000 0 1");
+        let chunk = mc_bamboo_core::ChunkPos::new(125, 0);
+        let at = |s: &Site| {
+            s.h.world
+                .islands
+                .island_of_chunk_in(DimId::Overworld, chunk)
+        };
+        for _ in 0..200 {
+            if at(&s).is_some() {
+                break;
+            }
+            s.h.tick();
+        }
+        for _ in 0..wait {
+            s.h.tick();
+        }
+        let Some(island) = at(&s) else { continue };
+        s.h.world.stall_island(island, 1, u64::MAX);
+        s.h.tick();
+        let by = s.h.world.master.island_dead_timeout + std::time::Duration::from_secs(1);
+        if !s.h.world.age_island(island, by) {
+            continue;
+        }
+        for _ in 0..4 {
+            s.h.tick();
+        }
+        assert_eq!(s.h.world.master.hybrid.death.deaths.len(), 1);
+        s.h.world.placings.clock += 2 * placing::PATIENCE;
+        let answer = s.receipt(1);
+        assert!(answer.is_some(), "wait {wait}: no receipt at all");
+        lost += u32::from(answer == Some(false));
+        for _ in 0..12 {
+            s.h.tick();
+        }
+        assert!(s.idle(), "wait {wait}");
+        assert_eq!(RECEIPTS.lock().unwrap().len(), 1, "wait {wait}");
+        s.command("lay 2000 0 2");
+        assert_eq!(s.receipt(2), Some(true), "wait {wait}");
+        s.h.world.release_stalls_for_test();
+    }
+    assert!(lost > 0, "no island died with work");
 }
 
 /// 一格多少纳秒、一百万格多少刻、一局只改几百格多少，发布构建里单独跑。

@@ -21,7 +21,7 @@ use mc_bamboo_world::{
     palette::BLOCKS_PER_SECTION,
 };
 use mc_bamboo_worldgen::structure::{
-    jigsaw::place::{place_entities, relative_position},
+    jigsaw::place::{hanging_facing, place_entities, relative_position, set_hanging_facing},
     template::{EntityEntry, StructureTemplate},
 };
 
@@ -364,7 +364,8 @@ impl Plan {
         entries: Vec<(String, Tag)>,
         index: u32,
     ) -> Option<(Vec<EntityRow>, EntityPersistentData)> {
-        let old = place_of(&entries);
+        let (old, facing) = (place_of(&entries), hanging_facing(&entries));
+        let even = painting_width(&entries).is_some_and(|width| width % 2 == 0);
         // 位置和朝向交给官方那一份算法，只装这一个实体。
         // The vanilla algorithm works out position and rotation for a structure of this one entity.
         let one = StructureTemplate {
@@ -393,7 +394,9 @@ impl Plan {
             Tag::List(vec![Tag::Float(placed.y_rot), Tag::Float(placed.x_rot)]),
         );
         put(&mut fields, "UUID", uuid_tag(self.uuids[index as usize]));
-        self.turn_facing(&mut fields);
+        if let Some(facing) = facing {
+            self.hang(&mut fields, facing, cell, even);
+        }
         self.settle(&mut fields, old.unwrap_or(new), new, 0);
         let mut data = EntityPersistentData::new();
         let rows = read_entity_tree_with_data(&Tag::Compound(fields), &mut 0, &mut data);
@@ -437,31 +440,36 @@ impl Plan {
         }
     }
 
-    /// 展示框和画贴着哪一面，官方由 `HangingEntity.rotate`、`mirror` 改。
-    /// Which side item frames and paintings hang on, changed by `HangingEntity.rotate` and
-    /// `mirror` in vanilla.
-    fn turn_facing(&self, fields: &mut [(String, Tag)]) {
-        // 2D 编号：南 0、西 1、北 2、东 3。 / 2D ids: south 0, west 1, north 2, east 3.
-        let turn = |side: i8| {
-            let side = match self.mirror {
-                1 if side % 2 == 0 => side ^ 2,
-                2 if side % 2 == 1 => side ^ 2,
-                _ => side,
-            };
-            (side + self.rotation as i8) & 3
-        };
-        const FLAT: [i8; 4] = [3, 4, 2, 5];
-        for (key, value) in fields {
-            match (key.as_str(), value) {
-                ("facing", Tag::Byte(side)) => *side = turn(*side & 3),
-                ("Facing", Tag::Byte(side)) => {
-                    if let Some(flat) = FLAT.iter().position(|id| id == side) {
-                        *side = FLAT[turn(flat as i8) as usize];
-                    }
-                }
-                _ => {}
+    /// 展示框和画跟着墙走：朝向和方块一样先镜像再转，挂的那一格也跟着。官方 `/place template`
+    /// 先转后镜像，又转又镜像时会从墙上掉下来，边长是偶数的画还会挪一格，这里不学。
+    ///
+    /// Item frames and paintings follow their wall: mirrored before turned like blocks, with their
+    /// cell along. Vanilla `/place template` turns first, so a quarter turn with a mirror takes them
+    /// off the wall, and shifts even-sided paintings by one; neither is copied here.
+    fn hang(
+        &self,
+        fields: &mut Vec<(String, Tag)>,
+        facing: Option<u32>,
+        cell: [i32; 3],
+        even: bool,
+    ) {
+        let (mirror, rotation) = (u32::from(self.mirror), u32::from(self.rotation));
+        let mut cell = (cell[0], cell[1], cell[2]);
+        if let Some(side) = facing {
+            let flips = [2, 0, 1][mirror as usize];
+            let turned = if side % 2 == flips { side ^ 2 } else { side };
+            set_hanging_facing(fields, (turned + rotation) & 3);
+            if even && mirror != 0 {
+                // 偶数宽的画从挂的那格往逆时针一侧多占半边，镜像以后要从另一头数起。
+                // An even width reaches further on the counter-clockwise side of its cell, so the
+                // mirrored painting counts from the other end.
+                let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][side as usize];
+                cell = (cell.0 + dx, cell.1, cell.2 + dz);
             }
         }
+        let (x, y, z) = relative_position(cell, mirror, rotation);
+        let at = [self.at.x + x, self.at.y + y, self.at.z + z];
+        put(fields, "block_pos", Tag::IntArray(at.to_vec()));
     }
 
     /// 一块的方块，从 `from` 那一段起。份额用完时停在下一段，返回那一段；全写完返回 `None`。
@@ -517,6 +525,20 @@ impl Plan {
             self.finish(r, &mut meter, chunk);
         }
     }
+}
+
+/// 画有几格宽，不是画时没有。 / How many cells wide a painting is; `None` for anything else.
+fn painting_width(fields: &[(String, Tag)]) -> Option<i32> {
+    let text = |name: &str| match &fields.iter().find(|(key, _)| key == name)?.1 {
+        Tag::String(text) => Some(text.as_str()),
+        _ => None,
+    };
+    if text("id")? != "minecraft:painting" {
+        return None;
+    }
+    let variant = text("variant").and_then(mc_bamboo_data::painting::id_of);
+    let variant = variant.unwrap_or(mc_bamboo_data::painting::DEFAULT_VARIANT);
+    Some(mc_bamboo_data::painting::size(variant)?.0)
 }
 
 fn place_of(fields: &[(String, Tag)]) -> Option<[f64; 3]> {
@@ -606,6 +628,8 @@ pub(crate) struct Work {
     pub plan: Arc<Plan>,
     pub chunk: ChunkPos,
     pub step: Step,
+    /// 全写完了，要叫的 `done`。 / The `done` to call once everything is written.
+    pub done: Option<mc_bamboo_plugin::Scheduled>,
 }
 
 /// 做主控交来的活。活一定在这一刻还回去，做没做完都写明做到哪一步。
@@ -628,8 +652,18 @@ pub(crate) fn run(r: &mut Region) {
         plan,
         chunk,
         mut step,
+        done,
     } in work
     {
+        if let Some(task) = done {
+            let here = owns_chunk(r, chunk, true);
+            if let Some(local) = r.plugins.as_mut().filter(|_| here) {
+                local.due.push((task, 0));
+            }
+            let step = if here { Step::Done } else { Step::Entities };
+            shared.push(Message::Report { job, chunk, step });
+            continue;
+        }
         if !meter.is_empty() && owns_chunk(r, chunk, true) {
             step = match step {
                 Step::Blocks(from) => {

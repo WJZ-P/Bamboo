@@ -54,7 +54,10 @@ pub(super) struct Job {
     open: BTreeMap<usize, Open>,
     /// 方块已经写好的。 / Chunks whose blocks are in.
     written: Vec<bool>,
-    /// 上一次有进展是第几刻。 / When it last got anywhere.
+    /// `done` 已经交给岛，等它说叫过了。 / `done` is with an island, which has yet to confirm the call.
+    calling: bool,
+    /// 上一次有进展是第几刻，排队等名额、等份额也算。
+    /// When it last got anywhere; waiting its turn for slots or an island's share counts too.
     pub(super) moved: u64,
     /// 已经叫过 `done`，到这一刻放票。 / `done` was called; release the tickets at this tick.
     ended: Option<u64>,
@@ -81,6 +84,7 @@ impl Job {
             next: 0,
             open: BTreeMap::new(),
             written: vec![false; wide as usize * long as usize],
+            calling: false,
             moved: now,
             ended: None,
             plan,
@@ -93,6 +97,28 @@ impl Job {
     pub(super) fn stall(&mut self) {
         self.open.values_mut().for_each(|open| open.away = true);
         self.moved = 0;
+    }
+
+    /// 装成把全部名额占着，返回原来开着的。 / Pretend to hold every slot; returns what was open.
+    #[cfg(test)]
+    pub(super) fn fill_window(&mut self) -> usize {
+        let real = self.written.len();
+        let step = Step::Blocks(None);
+        for index in 0..OPEN_IN_ALL {
+            self.open.insert(real + index, Open { step, away: true });
+        }
+        real
+    }
+
+    #[cfg(test)]
+    pub(super) fn empty_window(&mut self, real: usize) {
+        self.open.retain(|&index, _| index < real);
+    }
+
+    /// 一块都还没开。 / No chunk was opened yet.
+    #[cfg(test)]
+    pub(super) fn untouched(&self) -> bool {
+        self.open.is_empty() && self.next == 0
     }
 
     fn chunk(&self, index: usize) -> ChunkPos {
@@ -188,21 +214,26 @@ impl Placings {
         }
     }
 
-    /// 记下一块做到哪一步，做完的放票。 / Note a chunk's step, releasing it when done.
-    fn report(&mut self, ops: &mut Ops, id: u64, chunk: ChunkPos, step: Step) {
+    /// 记下一块做到哪一步，做完的放票。整次放置这下算完了时返回它的插件。
+    /// Note a chunk's step, releasing it when done. Returns the plugin when this settles the whole
+    /// placement.
+    fn report(&mut self, ops: &mut Ops, id: u64, chunk: ChunkPos, step: Step) -> Option<usize> {
         let now = self.clock;
-        let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
-            return;
-        };
-        let index = job.index(chunk);
-        let Some(open) = job.open.get_mut(&index) else {
-            return;
-        };
-        open.away = false;
-        if open.step != step {
-            open.step = step;
-            job.moved = now;
+        let job = self.jobs.iter_mut().find(|job| job.id == id)?;
+        // 岛拿到手却没轮上，是份额用完了，不是卡住了。
+        // An island that took it without progress had used up its share; nothing is stuck.
+        job.moved = now;
+        if std::mem::take(&mut job.calling) {
+            if step != Step::Done {
+                return None;
+            }
+            job.ended = Some(now + LINGER);
+            return Some(job.receipt.plugin());
         }
+        let index = job.index(chunk);
+        let open = job.open.get_mut(&index)?;
+        open.away = false;
+        open.step = step;
         if !matches!(step, Step::Blocks(_)) {
             job.written[index] = true;
         }
@@ -211,6 +242,7 @@ impl Placings {
             let dim = job.plan.dim;
             self.release(ops, dim, chunk);
         }
+        None
     }
 
     /// 开新的一批块。 / Open the next chunks.
@@ -230,6 +262,9 @@ impl Placings {
             if !job.started {
                 job.started = true;
                 opened.push(job.home);
+            }
+            if job.open.is_empty() && job.next < job.written.len() {
+                job.moved = self.clock;
             }
             let mut mine = job.busy();
             while job.next < job.written.len() && mine < OPEN && busy < OPEN_IN_ALL {
@@ -289,7 +324,7 @@ impl World {
         // 票可能要建新岛，那时停着的岛上不能有排好的事，所以票先放，活后排。
         // Tickets may create islands, which needs parked ones without queued work: tickets first.
         self.apply_placing_tickets(ops);
-        self.finish_placings(&session);
+        self.finish_placings();
         self.hand_out_placings();
     }
 
@@ -308,7 +343,9 @@ impl World {
                     placings.jobs.push(job);
                 }
                 Message::Report { job, chunk, step } => {
-                    self.placings.report(ops, job, chunk, step);
+                    if let Some(plugin) = self.placings.report(ops, job, chunk, step) {
+                        session.blocks.settled(plugin);
+                    }
                 }
                 Message::Deliver(task) => self.route_plugin_delivery(task),
                 Message::NewMap(id) => {
@@ -333,21 +370,23 @@ impl World {
     }
 
     fn retire_placing(&mut self, session: &Arc<Session>, job: &Job) {
-        session.blocks.settled(job.receipt.plugin());
         if job.ended.is_some() {
             return;
         }
+        session.blocks.settled(job.receipt.plugin());
         let task = job.receipt.schedule(Target::Global, 1);
         self.with_global_plugin(|ctx| session.hooks.task(task, 0, true, ctx, None));
     }
 
-    /// 全写完的叫 `done`，在 `at` 那座岛上；它不在手里就等下一刻。
-    /// Call `done` for finished ones on the island of `at`, waiting a tick when that is away.
-    fn finish_placings(&mut self, session: &Session) {
-        let now = self.placings.clock;
+    /// 全写完的叫 `done`，在 `at` 那座岛上；它不在手里就等下一刻。岛说叫过了才算完，它要是
+    /// 半路没了，等够了就改叫 `retired`。
+    ///
+    /// Call `done` for finished ones on the island of `at`, waiting a tick when that is away. It
+    /// only counts once the island confirms; should that be lost, `retired` follows after the wait.
+    fn finish_placings(&mut self) {
         for job in &mut self.placings.jobs {
             let whole = job.started && job.next == job.written.len() && job.open.is_empty();
-            if !whole || job.ended.is_some() {
+            if !whole || job.calling || job.ended.is_some() {
                 continue;
             }
             let (dim, chunk) = (job.plan.dim, job.home);
@@ -362,9 +401,14 @@ impl World {
                 continue;
             };
             let target = Target::At(dim.index() as u64, chunk.x, chunk.z);
-            local.due.push((job.receipt.schedule(target, 1), 0));
-            session.blocks.settled(job.receipt.plugin());
-            job.ended = Some(now + LINGER);
+            job.calling = true;
+            local.placing.push(Work {
+                job: job.id,
+                plan: job.plan.clone(),
+                chunk,
+                step: Step::Done,
+                done: Some(job.receipt.schedule(target, 1)),
+            });
         }
     }
 
@@ -409,6 +453,7 @@ impl World {
                         plan: job.plan.clone(),
                         chunk,
                         step: open.step,
+                        done: None,
                     });
                 }
             }
