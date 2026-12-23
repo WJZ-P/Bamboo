@@ -1156,25 +1156,41 @@ pub(crate) fn on_command(
 /// Official suggestions. The packet has no cursor, so the cursor is the end of the string.
 /// At most 1000 entries.
 pub(crate) fn on_suggestion(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     transaction: i32,
     command: &str,
     snapshot: datapack_suggestions::Snapshot,
 ) {
-    prepare_suggestions(region, id, transaction, command, snapshot, false);
+    prepare_suggestions(world, id, transaction, command, snapshot, false);
+}
+
+/// 这一行的补全要不要在全部岛上选实体：`tag … remove`、`attribute … modifier …` 的候选取自
+/// 选中的实体，官方照执行时的规则去选。选不了的人（没有权限）不为他看别的岛。
+///
+/// Whether completing this line selects entities on every island: the candidates of
+/// `tag … remove` and `attribute … modifier …` come from the selected entities, which vanilla
+/// selects as execution does. Other islands are not looked at for someone without permission.
+pub(crate) fn completion_selects_entities(line: &str, level: u8) -> bool {
+    let line = line.strip_prefix('/').unwrap_or(line);
+    let named = (line.starts_with("tag ") && line.contains(" remove "))
+        || (line.starts_with("attribute ") && line.contains(" modifier "));
+    named && may_use_root(line, level)
 }
 
 pub(crate) fn prepare_suggestions(
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     id: PlayerId,
     transaction: i32,
     command: &str,
     snapshot: datapack_suggestions::Snapshot,
     plugins: bool,
 ) -> Option<crate::plugin::suggestions::Request> {
-    let level = level_of(region, id);
+    use command_world::Dims;
+
+    let level = level_of(world, id);
     let mut providers = Vec::new();
+    let region: &Region = world;
     let session = region
         .plugins
         .as_ref()
@@ -1186,11 +1202,14 @@ pub(crate) fn prepare_suggestions(
         .unwrap_or((command, 0));
     let cursor = body.chars().count();
     let list = {
-        let names: Vec<&str> = region
-            .players
-            .values()
-            .map(|player| player.name.as_str())
+        // 官方 `getOnlinePlayerNames` 是全服的；按进服先后，和一个岛时一样。
+        // Official `getOnlinePlayerNames` spans the server; in join order, as on one island.
+        let names: std::collections::BTreeMap<PlayerId, &str> = world
+            .shares()
+            .flat_map(|share| &share.players)
+            .map(|(&id, player)| (id, player.name.as_str()))
             .collect();
+        let names: Vec<&str> = names.into_values().collect();
         // 官方 `TriggerCommand.suggestObjectives` 要读来源玩家的分数。
         // Official `TriggerCommand.suggestObjectives` reads the source player's scores.
         let asker = region.players.get(&id).map_or("", |player| &player.name);
@@ -1199,8 +1218,8 @@ pub(crate) fn prepare_suggestions(
             // Data pack candidates arrive as a master-side snapshot; the island's
             // function pointers read it only for the duration of this computation.
             datapack_suggestions::while_suggesting(snapshot, || {
-                tag::while_suggesting(region, id, body, || {
-                    attribute::while_suggesting(region, id, body, || {
+                tag::while_suggesting(world, id, body, || {
+                    attribute::while_suggesting(world, id, body, || {
                         region.global.data.with_parser(|| {
                             player_graph(region, id, level).suggestions_with(
                                 body,
@@ -1267,7 +1286,7 @@ pub(crate) fn prepare_suggestions(
         });
     }
     list.start += slash;
-    send_suggestions(region, id, transaction, &list);
+    send_suggestions(world, id, transaction, &list);
     None
 }
 

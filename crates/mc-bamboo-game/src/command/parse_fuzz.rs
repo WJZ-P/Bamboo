@@ -289,7 +289,13 @@ fn unprivileged_commands_never_panic() {
             let (mut global, mut region, id) = world_with("Kitten", 0);
             on_command(&mut global, &mut region, id, &line, None);
             let snapshot = crate::datapack::suggestion_snapshot(&global);
-            on_suggestion(&mut region, id, 1, &format!("/{line}"), snapshot);
+            on_suggestion(
+                &mut crate::command::CommandWorld::single(&mut region),
+                id,
+                1,
+                &format!("/{line}"),
+                snapshot,
+            );
         });
         if bad && !failed.contains(&line) {
             failed.push(line);

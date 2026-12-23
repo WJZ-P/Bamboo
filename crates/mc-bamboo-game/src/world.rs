@@ -5284,17 +5284,26 @@ impl World {
             }
             PlayRequest::CommandSuggestion { id, command } => {
                 let (transaction, command) = (*id, command.clone());
-                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样）。
-                // Name completion must see every island's players, as on one island.
+                // 补全玩家名要看得见所有岛的玩家（和一个岛时一样），补全标签、修饰符还要看得见
+                // 全部岛的实体。
+                // Name completion must see every island's players, as on one island; completing
+                // tags and modifiers must see every island's entities too.
+                let everywhere =
+                    self.islands.several() && self.completion_selects_entities(player, &command);
+                let borrow = if everywhere {
+                    Borrow::Seats(BorrowClass::Other)
+                } else {
+                    Borrow::All
+                };
                 // 数据包候选从主控的权威副本拷一份快照：补全在岛上处理，函数指针拿不到世界。
                 // Data pack candidates are a snapshot of the master's authoritative
                 // state: suggestions run on an island where the functions cannot reach it.
                 let snapshot = crate::datapack::suggestion_snapshot(&self.master.global);
                 if let Some(suggestions) = &mut self.plugin_suggestions {
                     suggestions.forget(player);
-                    let prepared = self.on_master(island, Borrow::All, |_, region| {
+                    let prepared = self.on_master_world(island, borrow, |_, world| {
                         command::prepare_suggestions(
-                            region,
+                            world,
                             player,
                             transaction,
                             &command,
@@ -5309,8 +5318,8 @@ impl World {
                             .submit(self.plugins.as_ref().unwrap(), prepared);
                     }
                 } else {
-                    self.with_players(island, Borrow::All, |_, region| {
-                        command::on_suggestion(region, player, transaction, &command, snapshot);
+                    self.with_players_world(island, borrow, |_, world| {
+                        command::on_suggestion(world, player, transaction, &command, snapshot);
                     });
                 }
                 return;

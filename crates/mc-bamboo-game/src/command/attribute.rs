@@ -23,7 +23,7 @@ use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
 use mc_bamboo_data::registries::attribute;
 use mc_bamboo_protocol::text::{Component, TranslateArg};
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, command_world::Dims};
 use crate::{
     command::{
         feedback::{self, CommandFail, fail, fail_with},
@@ -422,7 +422,7 @@ thread_local! {
 /// `attribute <target> <attribute> ...`, resolve the target and the attribute for the
 /// source and take every modifier id on that attribute (official `getAttributeModifiers`).
 pub(crate) fn while_suggesting<T>(
-    region: &Region,
+    world: &impl Dims,
     id: PlayerId,
     line: &str,
     compute: impl FnOnce() -> T,
@@ -443,9 +443,8 @@ pub(crate) fn while_suggesting<T>(
             .parse(&mut reader)
             .ok()?;
             let attribute = name.as_str().and_then(attribute::by_name)?;
-            let target =
-                select::one_target(region, id, source::level(region, id), &selector).ok()?;
-            let attributes = attributes_of(region, target)?;
+            let target = select::one_target(world, id, source::level(world, id), &selector).ok()?;
+            let attributes = attributes_of(world.holder(target), target)?;
             let instance = attributes.get(attribute)?;
             Some(
                 instance

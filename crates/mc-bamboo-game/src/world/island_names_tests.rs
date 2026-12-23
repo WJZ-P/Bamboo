@@ -110,6 +110,29 @@ impl Scene {
         reader.varint().expect("聊天类型");
         (content, text(reader.remaining()).0)
     }
+
+    fn suggestions(&mut self, line: &str) -> Vec<String> {
+        self.keeper.take_frames();
+        self.ask(PlayRequest::CommandSuggestion {
+            id: 7,
+            command: line.to_owned(),
+        });
+        let frames = self.keeper.take_frames();
+        let found = frames_with_id(&frames, clientbound::COMMAND_SUGGESTIONS);
+        assert_eq!(found.len(), 1, "`{line}`");
+        let mut body = mc_bamboo_protocol::codec::Reader::new(&found[0].body);
+        assert_eq!(body.varint().expect("编号"), 7);
+        body.varint().expect("起点");
+        body.varint().expect("长度");
+        let count = body.varint().expect("条数");
+        (0..count)
+            .map(|_| {
+                let text = body.string(32767).expect("候选").to_owned();
+                assert!(!body.bool().expect("提示"));
+                text
+            })
+            .collect()
+    }
 }
 
 fn text(body: &[u8]) -> (Tag, &[u8]) {
@@ -271,5 +294,44 @@ fn auto_updated_scores_show_the_entity_name() {
             assert_eq!(describe(&shown), "Bessie", "`{line}`");
             assert_eq!(*field(&shown, "insertion"), Tag::String(owner));
         }
+    });
+}
+
+/// `TagCommand` / `AttributeCommand` 的补全直接 `EntityArgument.getEntities` / `getEntity`，和
+/// 执行时选的一样。没有权限的人选不了，也不让全服等。
+///
+/// The completions of `TagCommand` / `AttributeCommand` call `EntityArgument.getEntities` /
+/// `getEntity`, selecting as execution does. Without permission nothing is selected, and the
+/// server is not made to wait.
+#[test]
+fn completions_look_at_entities_of_every_island() {
+    on_every_drive(|scene| {
+        let mut tags = scene.suggestions("/tag @e[tag=herd] remove ");
+        tags.sort();
+        assert_eq!(tags, ["herd", "kept0", "kept1"]);
+        assert_eq!(
+            scene.suggestions("/tag @e[type=cow] remove kept"),
+            ["kept0"]
+        );
+        scene.run(
+            "attribute @e[type=cow,limit=1] minecraft:max_health modifier add t:extra 2 add_value",
+        );
+        for ask in ["remove", "value get"] {
+            assert_eq!(
+                scene.suggestions(&format!(
+                    "/attribute @e[type=cow,limit=1] minecraft:max_health modifier {ask} "
+                )),
+                ["t:extra"]
+            );
+        }
+        let mut names = scene.suggestions("/tag ");
+        names.retain(|name| !name.starts_with('@'));
+        names.sort();
+        assert_eq!(names, ["AwayKeeper", "Keeper"]);
+
+        let region = scene.h.player_region(&scene.keeper);
+        let keeper = region.players.get_mut(&scene.keeper.id);
+        keeper.expect("在世界里").permission_level = 0;
+        assert!(scene.suggestions("/tag @e[tag=herd] remove ").is_empty());
     });
 }
