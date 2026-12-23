@@ -6,6 +6,7 @@
 // 发布版不弹控制台窗口。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api;
 mod commands;
 mod controller;
 mod host;
@@ -70,30 +71,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_snapshot,
-            commands::list_backups,
-            commands::create_backup,
-            commands::verify_backup,
-            commands::restore_backup,
-            commands::rosters,
-            commands::damaged_settings,
-            commands::reset_settings,
-            commands::start_server,
-            commands::restart_server,
-            commands::stop_server,
-            commands::send_command,
-            commands::list_plugins,
-            commands::dev_restart,
+            commands::api,
             commands::open_plugins_dir,
             commands::open_server_dir,
             commands::open_connect_help,
             commands::change_plugins_dir,
-            commands::load_settings,
-            commands::current_settings,
-            commands::save_settings,
-            commands::default_settings,
-            commands::recent_logs,
-            commands::recent_metrics,
         ])
         .build(context)
         .expect("Tauri 应用启动失败")

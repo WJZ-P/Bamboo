@@ -1,137 +1,27 @@
-//! 暴露给前端调用的命令。
+//! 桌面窗口的命令。界面的请求都走 [`api`]，和网页面板同一份；这里另有几个只有桌面端才有的，
+//! 打开文件夹、选目录这些。
 //!
-//! 这里不放业务逻辑，只把调用转给对应的模块。错误统一转成给用户看的字符串。
+//! Commands of the desktop window. The UI's requests all go through [`api`], shared with the web
+//! panel; the rest exist only on the desktop, like opening folders.
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
-    controller::{ServerController, ServerSnapshot},
-    log_bridge::{LogHub, LogLine},
-    metrics::{MetricsHub, MetricsSample},
-    plugins::{self, PluginsView},
-    settings::{self, ServerSettings},
+    api, controller::ServerController, log_bridge::LogHub, metrics::MetricsHub, plugins, settings,
 };
 
+/// 界面的一个请求。 / One request of the UI.
 #[tauri::command]
-pub async fn list_backups(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-) -> Result<Vec<mc_bamboo_server::backup::BackupInfo>, String> {
-    controller.list_backups(&app).await
-}
-
-#[tauri::command]
-pub async fn create_backup(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    world: String,
-) -> Result<mc_bamboo_server::backup::BackupInfo, String> {
-    controller.create_backup(&app, world).await
-}
-
-#[tauri::command]
-pub async fn verify_backup(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    name: String,
-) -> Result<mc_bamboo_server::backup::BackupCheck, String> {
-    controller.verify_backup(&app, name).await
-}
-
-#[tauri::command]
-pub async fn restore_backup(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    name: String,
-    world: String,
-) -> Result<mc_bamboo_server::backup::RestoreInfo, String> {
-    controller.restore_backup(&app, name, world).await
-}
-
-/// 管理名单，给了 `change` 就先改这一条。 / The admin lists, after applying `change`.
-#[tauri::command]
-pub async fn rosters(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    change: Option<mc_bamboo_server::RosterChange>,
-) -> Result<serde_json::Value, String> {
-    controller.rosters(&app, change).await
-}
-
-/// 写坏的配置文件的名字，没坏时是空的。 / The names of damaged settings files.
-#[tauri::command]
-pub fn damaged_settings(app: AppHandle) -> Result<Vec<&'static str>, String> {
-    settings::damaged(&app)
-}
-
-/// 坏的配置文件改名留底，写出默认的，返回留底的文件名。
-/// Keep the damaged settings files, write defaults and return the kept names.
-#[tauri::command]
-pub async fn reset_settings(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-) -> Result<Vec<String>, String> {
-    controller.reset_settings(&app).await
-}
-
-#[tauri::command]
-pub async fn get_snapshot(
-    controller: State<'_, ServerController>,
-) -> Result<ServerSnapshot, String> {
-    Ok(controller.snapshot().await)
-}
-
-#[tauri::command]
-pub async fn start_server(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    settings: ServerSettings,
-) -> Result<ServerSnapshot, String> {
-    controller.start(&app, &settings).await
-}
-
-#[tauri::command]
-pub async fn stop_server(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-) -> Result<ServerSnapshot, String> {
-    Ok(controller.stop(&app).await)
-}
-
-/// 停服存盘后按给定设置重新开服。
-#[tauri::command]
-pub async fn restart_server(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-    settings: ServerSettings,
-) -> Result<ServerSnapshot, String> {
-    controller.restart(&app, &settings).await
-}
-
-/// 把一行命令交给服务器控制台执行，权限和命令行版的终端一样；输出走日志。
-#[tauri::command]
-pub async fn send_command(
-    controller: State<'_, ServerController>,
-    command: String,
-) -> Result<(), String> {
-    controller.send_command(&command).await
-}
-
-/// 插件列表：运行时是装载结果，没运行时只读扫描 `plugins/`。
-#[tauri::command]
-pub async fn list_plugins(
-    app: AppHandle,
-    controller: State<'_, ServerController>,
-) -> Result<PluginsView, String> {
-    controller.plugins(&app).await
-}
-
-/// 插件开发重启（存状态 → 重启 → 恢复），和控制台的 `plugins dev-restart` 同一条路。
-#[tauri::command]
-pub async fn dev_restart(controller: State<'_, ServerController>) -> Result<(), String> {
-    controller.dev_restart().await
+pub async fn api(app: AppHandle, request: api::Request) -> Result<serde_json::Value, String> {
+    let context = api::Context {
+        host: &app,
+        server: &app.state::<ServerController>(),
+        logs: &app.state::<Arc<LogHub>>(),
+        metrics: &app.state::<Arc<MetricsHub>>(),
+    };
+    api::run(context, request).await
 }
 
 /// 取消选择保留原目录；恢复默认只移除路径设置。
@@ -181,41 +71,4 @@ const CONNECT_HELP_URL: &str = "https://wjz-p.github.io/Bamboo/docs/running.html
 #[tauri::command]
 pub fn open_connect_help() -> Result<(), String> {
     plugins::open_url(CONNECT_HELP_URL)
-}
-
-#[tauri::command]
-pub fn load_settings(app: AppHandle) -> Result<ServerSettings, String> {
-    settings::load(&app)
-}
-
-/// 只读地看一眼配置文件现在的内容，设置页用它跟上命令改过的项。
-#[tauri::command]
-pub fn current_settings(app: AppHandle) -> Result<ServerSettings, String> {
-    settings::current(&app)
-}
-
-#[tauri::command]
-pub fn save_settings(
-    app: AppHandle,
-    settings: ServerSettings,
-    expected: ServerSettings,
-) -> Result<settings::SaveResult, String> {
-    settings::save(&app, &settings, &expected)
-}
-
-/// 出厂设置。界面用它显示每一项的默认值，也用来恢复默认。
-#[tauri::command]
-pub fn default_settings(app: AppHandle) -> Result<ServerSettings, String> {
-    settings::defaults(&app)
-}
-
-#[tauri::command]
-pub fn recent_logs(logs: State<'_, Arc<LogHub>>) -> Vec<LogLine> {
-    logs.recent()
-}
-
-/// 最近 60 秒的性能采样，打开界面时用它把曲线补齐。
-#[tauri::command]
-pub fn recent_metrics(metrics: State<'_, Arc<MetricsHub>>) -> Vec<MetricsSample> {
-    metrics.recent()
 }

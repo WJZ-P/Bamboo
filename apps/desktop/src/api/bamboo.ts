@@ -3,7 +3,8 @@ import { listen as nativeListen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { isPanel, request, subscribe } from "./panel";
 
-const invoke = isPanel ? request : nativeInvoke;
+/** 界面的请求，桌面窗口和网页面板都是 `src-tauri/src/api.rs` 那一份。 */
+const invoke: typeof request = isPanel ? request : (method, args) => nativeInvoke("api", { request: { method, args } });
 const listen = isPanel ? subscribe : nativeListen;
 
 /** 这些类型和 Rust 侧 `src-tauri` 里序列化的结构一一对应。 */
@@ -381,12 +382,12 @@ export const restoreBackup = (name: string, world: string) =>
  */
 export const devRestart = () => invoke<void>("dev_restart");
 /** 用系统的文件管理器打开 `plugins/`，不存在就先建。 */
-export const openPluginsDir = () => invoke<void>("open_plugins_dir");
+export const openPluginsDir = () => nativeInvoke<void>("open_plugins_dir");
 /** 用系统的文件管理器打开服务器目录。只有桌面端有，面板的服务器不在浏览器这台电脑上。 */
-export const openServerDir = () => invoke<void>("open_server_dir");
+export const openServerDir = () => nativeInvoke<void>("open_server_dir");
 /** 用系统浏览器打开「朋友连不上怎么办」。只有桌面端用，面板直接放链接。 */
-export const openConnectHelp = () => invoke<void>("open_connect_help");
-export const changePluginsDir = (reset: boolean) => invoke<boolean>("change_plugins_dir", { reset });
+export const openConnectHelp = () => nativeInvoke<void>("open_connect_help");
+export const changePluginsDir = (reset: boolean) => nativeInvoke<boolean>("change_plugins_dir", { reset });
 export const loadSettings = () => invoke<ServerSettings>("load_settings");
 /** 内容写坏、读不了的配置文件的名字；没坏时是空的。 */
 export const damagedSettings = () => invoke<string[]>("damaged_settings");

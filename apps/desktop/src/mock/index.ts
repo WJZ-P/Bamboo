@@ -500,6 +500,10 @@ function runCommand(line: string) {
 function command(name: string, payload: unknown): unknown {
   const args = (payload ?? {}) as Record<string, unknown>;
   switch (name) {
+    case "api": {
+      const request = args.request as { method: string; args?: object };
+      return command(request.method, request.args);
+    }
     case "get_snapshot":
       return snapshot();
     case "start_server":

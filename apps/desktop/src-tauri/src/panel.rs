@@ -1,4 +1,5 @@
 //! Headless control panel. Only the static UI is public. Keep game data outside the UI bundle.
+mod api;
 mod controller;
 mod log_bridge;
 mod metrics;
@@ -8,7 +9,7 @@ mod settings;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, Request as HttpRequest, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -16,8 +17,7 @@ use axum::{
 };
 use flate2::{Compression, write::GzEncoder};
 use include_dir::{Dir, include_dir};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     env, fs,
@@ -28,10 +28,10 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, broadcast, watch};
 
+use api::{Access, Request};
 use controller::ServerController;
 use log_bridge::LogHub;
 use metrics::MetricsHub;
-use settings::ServerSettings;
 
 static UI: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../dist");
 
@@ -97,7 +97,7 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
         .is_some_and(|s| bool::from(s.ct_eq(token.as_bytes())))
 }
 
-async fn guard_api(State(panel): State<Arc<Panel>>, req: Request, next: Next) -> Response {
+async fn guard_api(State(panel): State<Arc<Panel>>, req: HttpRequest, next: Next) -> Response {
     if !authorized(req.headers(), &panel.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -146,7 +146,7 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
         })
 }
 
-async fn assets(req: Request) -> Response {
+async fn assets(req: HttpRequest) -> Response {
     let name = req.uri().path().trim_start_matches('/');
     let name = if name.is_empty() { "index.html" } else { name };
     let mime = match name {
@@ -240,107 +240,32 @@ async fn events(State(panel): State<Arc<Panel>>) -> Response {
         .into_response()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", tag = "method", content = "args")]
-enum PanelRequest {
-    GetSnapshot,
-    RecentLogs,
-    RecentMetrics,
-    ListPlugins,
-    ListBackups,
-    CreateBackup {
-        world: String,
-    },
-    VerifyBackup {
-        name: String,
-    },
-    RestoreBackup {
-        name: String,
-        world: String,
-    },
-    Rosters {
-        change: Option<mc_bamboo_server::RosterChange>,
-    },
-    DamagedSettings,
-    ResetSettings,
-    LoadSettings,
-    CurrentSettings,
-    DefaultSettings,
-    StartServer {
-        settings: Box<ServerSettings>,
-    },
-    StopServer,
-    RestartServer {
-        settings: Box<ServerSettings>,
-    },
-    SendCommand {
-        command: String,
-    },
-    SaveSettings {
-        settings: Box<ServerSettings>,
-        expected: Box<ServerSettings>,
-    },
-    DevRestart,
-}
-
-async fn run(panel: Arc<Panel>, cmd: PanelRequest) -> Result<Value, String> {
-    let host = &panel.host;
-    let server = &panel.server;
-    use PanelRequest::*;
-    match cmd {
-        GetSnapshot => return Ok(json!(server.snapshot().await)),
-        RecentLogs => return Ok(json!(panel.logs.recent())),
-        RecentMetrics => return Ok(json!(panel.metrics.recent())),
-        ListPlugins => return Ok(json!(server.plugins(host).await?)),
-        ListBackups => return Ok(json!(server.list_backups(host).await?)),
-        VerifyBackup { name } => return Ok(json!(server.verify_backup(host, name).await?)),
-        Rosters { change } => return Ok(json!(server.rosters(host, change).await?)),
-        DamagedSettings => return Ok(json!(settings::damaged(host)?)),
-        CurrentSettings => return Ok(json!(settings::current(host)?)),
-        DefaultSettings => return Ok(json!(settings::defaults(host)?)),
-        _ => {}
-    }
-    // Never queue another backup or start behind a long-running archive:
-    // the requesting browser may be gone by the time the first job finishes.
-    let _guard = if matches!(
-        cmd,
-        CreateBackup { .. } | RestoreBackup { .. } | StartServer { .. } | RestartServer { .. }
-    ) {
-        panel
-            .action
-            .try_lock()
-            .map_err(|_| "面板正在处理其他操作，请稍后重试。")?
-    } else {
-        panel.action.lock().await
+async fn run(panel: Arc<Panel>, request: Request) -> Result<Value, String> {
+    let turn = match request.access() {
+        Access::Read => None,
+        Access::Change => Some(panel.action.lock().await),
+        Access::Long => Some(
+            panel
+                .action
+                .try_lock()
+                .map_err(|_| "面板正在处理其他操作，请稍后重试。")?,
+        ),
     };
-    if *panel.closing.borrow() {
+    if turn.is_some() && *panel.closing.borrow() {
         return Err("面板正在退出".into());
     }
-    match cmd {
-        LoadSettings => return Ok(json!(settings::load(host)?)),
-        CreateBackup { world } => return Ok(json!(server.create_backup(host, world).await?)),
-        RestoreBackup { name, world } => {
-            return Ok(json!(server.restore_backup(host, name, world).await?));
-        }
-        StartServer { settings } => return Ok(json!(server.start(host, &settings).await?)),
-        RestartServer { settings } => {
-            return Ok(json!(server.restart(host, &settings).await?));
-        }
-        ResetSettings => return Ok(json!(server.reset_settings(host).await?)),
-        StopServer => return Ok(json!(server.stop(host).await)),
-        SendCommand { command } => server.send_command(&command).await?,
-        SaveSettings { settings, expected } => {
-            return Ok(json!(settings::save(host, &settings, &expected)?));
-        }
-        DevRestart => server.dev_restart().await?,
-        _ => unreachable!(),
-    }
-    Ok(Value::Null)
+    let context = api::Context {
+        host: &panel.host,
+        server: &panel.server,
+        logs: &panel.logs,
+        metrics: &panel.metrics,
+    };
+    api::run(context, request).await
 }
 
-async fn rpc(State(panel): State<Arc<Panel>>, Json(cmd): Json<PanelRequest>) -> Response {
+async fn rpc(State(panel): State<Arc<Panel>>, Json(request): Json<Request>) -> Response {
     // A tab closing in the middle of a stop must not interrupt world saving.
-    match tokio::spawn(run(panel, cmd)).await {
+    match tokio::spawn(run(panel, request)).await {
         Ok(Ok(data)) => Json(data).into_response(),
         Ok(Err(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -477,6 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+    use serde_json::json;
 
     fn test_panel() -> Arc<Panel> {
         Arc::new(Panel {
