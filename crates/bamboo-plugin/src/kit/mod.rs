@@ -1,9 +1,9 @@
 //! 高层写法：类型化事件、闭包任务、声明式命令、文本、配置、菜单和存储。入口是
-//! [`prelude`](crate::prelude)，旧的 [`crate::Plugin`] 和 [`crate::export_plugin!`] 照样能用，
+//! [`crate::prelude`]，旧的 [`crate::Plugin`] 和 [`crate::export_plugin!`] 照样能用，
 //! 两种写法的插件能装在同一台服务器上。
 //!
 //! The high-level style: typed events, closure tasks, declarative commands, text, settings, menus
-//! and storage. Start from [`prelude`](crate::prelude). The older [`crate::Plugin`] and
+//! and storage. Start from [`crate::prelude`]. The older [`crate::Plugin`] and
 //! [`crate::export_plugin!`] still work, and plugins of both styles share a server.
 //!
 //! ```
@@ -55,6 +55,7 @@
 mod app;
 mod arg;
 mod block;
+mod coins;
 mod command;
 #[cfg(feature = "config")]
 mod config;
@@ -89,17 +90,18 @@ pub use app::{App, Listen, Plugin, Priority};
 pub use app::{Kit, entries};
 pub use arg::{Arg, Found, FromArg, Hints, Query, Target};
 pub use block::{Block, Direction, Mirror, Turn};
+pub use coins::Coins;
 pub use command::{Call, Cmd, Command, Handler, IntoCommand, cmd};
 #[cfg(feature = "config")]
 pub use config::{Config, Live, Problem};
 pub use dialog::Dialog;
 pub use edit::Outcome as DeathOutcome;
 pub use error::{Error, Gone, Outcome, Result, ResultExt};
-pub use event::{ByPlayer, Cancel, EventType, On, Relaxed, Seen, events};
+pub use event::{ByPlayer, Cancel, EventType, InDimension, On, Relaxed, Seen, events};
 pub use flow::{Flow, Me, Signal};
 pub use group::{Players, TaskGroup};
 pub use id::{Dimension, PlayerId};
-pub use island::{Entity, Island, Sight, Ticket, World};
+pub use island::{Entity, Island, Region, Sight, Ticket, Watch, World};
 pub use item::{Holder, Icon, ItemDef, Recipe, Stack};
 pub use jobs::{
     At, Everywhere, Later, Next, Place, Schedule, Task, Timed, Together, Turned,
@@ -123,12 +125,12 @@ pub use text::{Click, Color, Text, keybind, text, tr};
 /// Every name a plugin needs, all events included: `use bamboo_plugin::prelude::*;`.
 pub mod prelude {
     pub use super::{
-        After, App, Block, BlockPosExt, Call, Click, Closed, Color, Cooldown, DeathOutcome, Dialog,
-        Dimension, Direction, Entity, Error, Flow, Gone, Hints, Holder, Icon, Island, IslandState,
-        ItemDef, LocationExt, Markup, Me, Menu, Messages, Next, On, Player, PlayerId, PlayerMap,
-        Plugin, Press, Priority, Query, Recipe, Result, ResultExt, Saved, Seat, Seen, Server,
-        Signal, Span, Stack, Stored, Target, Task, TaskGroup, Text, Ticket, Turn, Vec3, World,
-        button, cmd, event::events::*, input, keybind, show, text, tr,
+        After, App, Block, BlockPosExt, Call, Click, Closed, Coins, Color, Cooldown, DeathOutcome,
+        Dialog, Dimension, Direction, Entity, Error, Flow, Gone, Hints, Holder, Icon, Island,
+        IslandState, ItemDef, LocationExt, Markup, Me, Menu, Messages, Next, On, Player, PlayerId,
+        PlayerMap, Plugin, Press, Priority, Query, Recipe, Region, Result, ResultExt, Saved, Seat,
+        Seen, Server, Signal, Span, Stack, Stored, Target, Task, TaskGroup, Text, Ticket, Turn,
+        Vec3, Watch, World, button, cmd, event::events::*, input, keybind, show, text, tr,
     };
     #[cfg(feature = "config")]
     pub use super::{Config, Live, Problem};

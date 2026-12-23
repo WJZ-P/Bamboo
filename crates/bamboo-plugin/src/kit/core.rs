@@ -38,11 +38,14 @@ pub struct Core {
     /// 停用时要写完的数据。 / Data to finish writing when disabled.
     pub(super) saves: Mutex<Vec<Arc<dyn Flush>>>,
     pub(super) phrases: OnceLock<Messages>,
+    /// 启用时先做的，例如打开货币。 / Done first when enabled, such as opening currencies.
+    pub(super) openings: Mutex<Vec<Opening>>,
     /// 有任务因为关服作废过，之后投不出去的都是这个原因。
     /// A task was retired by the stop, which is then why nothing more can be submitted.
     pub(super) stopping: AtomicBool,
     plugin: OnceLock<Erased>,
 }
+pub(super) type Opening = Box<dyn FnOnce(Api) -> Result + Send>;
 pub(super) type Forget = Box<dyn Fn(abi::Handle) + Send + Sync>;
 struct Erased(*const (), TypeId);
 // 只借出 `&P`，而 `P: Send + Sync`。 / Only lends `&P`, and `P: Send + Sync`.
@@ -62,6 +65,7 @@ impl Core {
             forget: Mutex::default(),
             saves: Mutex::default(),
             phrases: OnceLock::new(),
+            openings: Mutex::default(),
             stopping: AtomicBool::new(false),
             plugin: OnceLock::new(),
         }))

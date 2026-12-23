@@ -24,6 +24,11 @@ impl From<abi::Uuid> for PlayerId {
         Self(value)
     }
 }
+impl From<PlayerId> for abi::Uuid {
+    fn from(value: PlayerId) -> Self {
+        value.0
+    }
+}
 impl fmt::Display for PlayerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)

@@ -4,9 +4,10 @@
 #[cfg(feature = "config")]
 use super::config::{Config, Live};
 use super::{
+    coins::Coins,
     command::IntoCommand,
     core::{Core, check, guard},
-    error::{Error, Outcome, Result, blame},
+    error::{Error, Outcome, Result, ResultExt, blame},
     event::{Act, Bound, EventType, Look, On, Relaxed, Seen, listener},
     item::{Icon, ItemDef},
     menu,
@@ -107,8 +108,8 @@ impl Listen {
         self.skip = true;
         self
     }
-    /// 只要发生在自己用 [`Api::watch_region`] 圈过的地方的，圈外一点开销都没有；只能用在带坐标的事件上。
-    /// Only events inside boxes you marked with [`Api::watch_region`], at no cost outside them; for
+    /// 只要发生在自己圈过的地方（[`Server::region`]）的，圈外一点开销都没有；只能用在带坐标的事件上。
+    /// Only events inside areas you marked with [`Server::region`], at no cost outside them; for
     /// events with a position.
     pub fn in_regions(&mut self) -> &mut Self {
         self.regions = true;
@@ -244,6 +245,46 @@ impl<P: Plugin> App<P> {
         blame!(self.core.phrases.set(messages).map_err(|_| {
             Error::new("文字只能登记一次，几种语言写在一起 / messages are declared once, with every language together")
         }))
+    }
+    /// 自己管的一种货币，`decimals` 是小数位数，定了不能改。启用时打开，打不开就启用不了；
+    /// 用法见 [`Currency`](crate::Currency)。
+    ///
+    /// A currency this plugin manages, with decimals that can never change. It opens when the
+    /// plugin is enabled, which fails if it cannot. See [`Currency`](crate::Currency).
+    pub fn currency(&mut self, name: &str, decimals: u8) -> Coins {
+        self.coins(name, move |api, name| {
+            crate::Currency::open(api, name, decimals)
+        })
+    }
+    /// 别的插件管的货币，那个插件要写在 `plugin.toml` 的依赖里，才会先启用。余额随便看，付款要它先
+    /// [`share_with`](crate::Currency::share_with)。
+    ///
+    /// A currency another plugin manages. Name that plugin as a dependency in `plugin.toml`, so that
+    /// it is enabled first. Anyone may read balances; paying needs its
+    /// [`share_with`](crate::Currency::share_with).
+    pub fn currency_of_another(&mut self, name: &str) -> Coins {
+        self.coins(name, crate::Currency::find)
+    }
+    fn coins(
+        &mut self,
+        name: &str,
+        open: impl FnOnce(Api, &str) -> std::result::Result<crate::Currency, crate::PayError>
+        + Send
+        + 'static,
+    ) -> Coins {
+        let (coins, name) = (Coins::default(), name.to_owned());
+        let seat = coins.clone();
+        let mut all = self
+            .core
+            .openings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.push(Box::new(move |api| {
+            let found = open(api, &name).context(format!("货币 / currency {name}"))?;
+            seat.set(found);
+            Ok(())
+        }));
+        coins
     }
     /// 每名在线玩家一份的临时数据，下线自动清掉。
     /// A value per online player, cleared when they quit.
@@ -518,7 +559,12 @@ impl<P: Plugin> crate::Plugin for Kit<P> {
         })
     }
     fn on_enable(&self) -> Status {
-        let status = self.lifecycle("enable", P::enable);
+        let status = self.lifecycle("enable", |plugin, server| {
+            let openings = &self.loaded.core.openings;
+            let all = std::mem::take(&mut *openings.lock().unwrap_or_else(PoisonError::into_inner));
+            all.into_iter().try_for_each(|open| open(server.api()))?;
+            plugin.enable(server)
+        });
         match status {
             // `load` 里改过的那时排不了写盘。 / Changes made in `load` could not plan a write then.
             Status::OK => self.saves(|save| save.kick()),

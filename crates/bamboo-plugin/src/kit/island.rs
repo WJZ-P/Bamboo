@@ -351,6 +351,65 @@ impl Drop for Ticket {
     }
 }
 
+/// 圈的一片地要拿来做什么。 / What an area is marked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// 玩家进出时来 `RegionCross`，拦不住。 / `RegionCross` tells who enters and leaves.
+    Cross,
+    /// 同上，进出之前先问，`e.cancel()` 就进不去、出不来。
+    /// As above but asked beforehand, so `e.cancel()` keeps them out or in.
+    Ask,
+    /// 不报进出，只给 [`Listen::in_regions`](super::Listen::in_regions) 圈范围。
+    /// No crossings, only bounds for [`Listen::in_regions`](super::Listen::in_regions).
+    Listen,
+}
+/// 圈着的一片地，[`Server::region`] 给的。丢掉就撤了，所以要存在插件里。
+/// A marked area from [`Server::region`]. Dropping it removes it, so keep it in the plugin.
+#[must_use = "丢掉就撤了，把它留着 / dropping it removes the region, so keep it"]
+pub struct Region {
+    core: &'static Core,
+    id: abi::Handle,
+}
+impl Region {
+    /// 编号，和 `RegionCross` 的 `e.region` 对得上。每次开服都重新发，别存盘。
+    /// Its number, as `e.region` of `RegionCross` has it. New every run, so do not store it.
+    pub fn id(&self) -> abi::Handle {
+        self.id
+    }
+}
+impl Drop for Region {
+    fn drop(&mut self) {
+        give_back(self.core, self.id, crate::Api::unwatch_region);
+    }
+}
+impl Server<'_> {
+    /// 圈一片地，两头的角都算在内，多大都行，下一刻生效。保护、进出提示用它，不用自己听移动。
+    /// 只管这一次运行，开服时在 `enable` 里重新圈。
+    ///
+    /// Marks an area of any size, both corners included, from the next tick on. For protection and
+    /// greetings, instead of listening to movement. It lasts for this run; mark it again in
+    /// `enable`.
+    #[track_caller]
+    pub fn region(
+        self,
+        dim: Dimension,
+        corners: [abi::BlockPos; 2],
+        watch: Watch,
+    ) -> Result<Region> {
+        blame!({
+            let flags = match watch {
+                Watch::Cross => abi::WATCH_CROSSING,
+                Watch::Ask => abi::WATCH_CROSSING | abi::WATCH_ASK,
+                Watch::Listen => abi::WATCH_LISTEN_ONLY,
+            };
+            let id = self.core.api.watch_region(area(dim, corners), flags, 0)?;
+            Ok(Region {
+                core: self.core,
+                id,
+            })
+        })
+    }
+}
 /// 还给宿主。后台线程和自己的线程上还不了，投到主控上去还；插件停用以后宿主自己收。
 /// Gives something back to the host. Off the world's threads that is not possible, so a task on the
 /// master does it; once the plugin is disabled the host takes it itself.

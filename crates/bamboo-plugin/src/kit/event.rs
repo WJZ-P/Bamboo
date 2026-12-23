@@ -4,6 +4,7 @@
 use super::{
     core::{Core, guard},
     error::Outcome,
+    id::Dimension,
     island::{Island, Sight},
     player::{Blocks, Full, Looks, Mob, Nowhere, Placing, Player, Reach, Subject, Whole, Wire},
     server::Server,
@@ -43,6 +44,15 @@ pub trait ByPlayer: EventType {
     type Who<'a>;
     #[doc(hidden)]
     fn who<'a>(&self, server: Server<'a>) -> Self::Who<'a>;
+}
+/// 写着在哪个维度的事件。 / Events that name their dimension.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` 没有 `dimension` 字段 / has no `dimension` field",
+    note = "带位置的事件从位置里取：`e.to.dim()` / events with a location have it there: `e.to.dim()`"
+)]
+pub trait InDimension: EventType {
+    #[doc(hidden)]
+    fn dimension(&self) -> abi::Handle;
 }
 /// 订阅了不会改变实体并行度的事件。 / Events that keep entity ticks parallel.
 #[diagnostic::on_unimplemented(
@@ -108,6 +118,13 @@ impl<'a, E: EventType, M> On<'a, E, M> {
     {
         self.record.who(self.server)
     }
+    /// 在哪个维度。 / The dimension it happens in.
+    pub fn dim(self) -> Dimension
+    where
+        E: InDimension,
+    {
+        Dimension::from_handle(self.record.dimension()).unwrap_or_default()
+    }
     /// 所在的岛，方块、实体、背包都能同步读写。 / The island, fully readable and writable.
     pub fn island(self) -> Island<'a>
     where
@@ -142,7 +159,7 @@ impl<'a, E: EventType, M> On<'a, E, M> {
 }
 
 macro_rules! events {
-    ($($name:ident $kind:ident $reach:ident cancel=$cancel:ident player=$player:ident precise=$precise:ident str[$($text:ident)*] bytes[$($data:ident)*];)*) => {
+    ($($name:ident $kind:ident $reach:ident cancel=$cancel:ident player=$player:ident precise=$precise:ident dim=$dim:ident str[$($text:ident)*] bytes[$($data:ident)*];)*) => {
         $(
             impl EventType for abi::$name {
                 const KIND: u16 = abi::$kind;
@@ -153,6 +170,7 @@ macro_rules! events {
             events!(@cancel $cancel $name);
             events!(@player $player $name $reach);
             events!(@precise $precise $name);
+            events!(@dim $dim $name);
             events!(@views $name [$($text)*] [$($data)*]);
         )*
         /// 全部事件的记录类型。 / The record types of every event.
@@ -181,6 +199,12 @@ macro_rules! events {
     (@player never $name:ident $reach:ident) => {};
     (@precise yes $name:ident) => {};
     (@precise no $name:ident) => { impl Relaxed for abi::$name {} };
+    (@dim no $name:ident) => {};
+    (@dim yes $name:ident) => {
+        impl InDimension for abi::$name {
+            fn dimension(&self) -> abi::Handle { self.dimension }
+        }
+    };
     (@views $name:ident [] []) => {};
     (@views $name:ident [$($text:ident)*] [$($data:ident)*]) => {
         impl<'a, M> On<'a, abi::$name, M> {

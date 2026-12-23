@@ -216,14 +216,14 @@ impl<T: Serialize + DeserializeOwned + Default> Stored<T> {
 /// 每座岛一份的数据，各岛只看得到自己的，没有锁也不会抢：每刻的计数、这一带的波次。岛没了就没了，
 /// 不存盘。
 ///
-/// 两座岛并成一座时缺省留下接收那座岛的一份，另一份丢掉；要合起来用 [`App::island_state_merged`]
+/// 两座岛并成一座时缺省留下接收那座岛的一份，另一份丢掉；要合起来用 [`App::island_state_merged`](super::App::island_state_merged)
 /// (super::App::island_state_merged)。
 ///
 /// One value per island. An island only sees its own, without locks or contention: counters of the
 /// tick, waves of an area. It ends with the island and is never saved.
 ///
 /// When two islands join, the receiving one's value stays and the other is dropped, unless you
-/// combine them through [`App::island_state_merged`](super::App::island_state_merged).
+/// combine them through [`App::island_state_merged`](super::App::island_state_merged)(super::App::island_state_merged).
 pub struct IslandState<T> {
     slot: u64,
     ty: PhantomData<fn() -> T>,

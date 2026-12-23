@@ -211,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "bamboo-plugin",
  "bamboo-plugin-test",
+ "serde",
  "toml 1.2.1+spec-1.1.0",
 ]
 

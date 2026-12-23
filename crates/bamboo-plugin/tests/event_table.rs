@@ -112,9 +112,10 @@ fn the_event_table_matches_the_contract() {
         };
         writeln!(
             out,
-            "    {name} {constant} {reach} cancel={} player={player} precise={} str[{}] bytes[{}];",
+            "    {name} {constant} {reach} cancel={} player={player} precise={} dim={} str[{}] bytes[{}];",
             yes(abi::cancellable(*kind)),
             yes(precise),
+            yes(fields.iter().any(|field| field.name == "dimension")),
             of("Str"),
             of("Bytes"),
         )

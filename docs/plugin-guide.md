@@ -262,7 +262,7 @@ fn hides_quiet_chat_and_greets_on_command() {
 cargo test --offline -p my-greeter
 ```
 
-- `World::both_modes("插件 id", bamboo_plugin_v1, |world| ..)` 把同一段测试在单岛和多岛下各跑一遍。`bamboo_plugin_v1` 是 `export_plugin!` 生成的入口，插件里写成 `export_plugin!(Greeter, static_when = test)`。
+- `World::both_modes("插件 id", bamboo_plugin_v1, |world| ..)` 把同一段测试在单岛和多岛下各跑一遍。`bamboo_plugin_v1` 是 `plugin!` 生成的入口，插件里写成 `plugin!(Greeter, static_when = test)`（底层写法是 `export_plugin!`，同样加 `static_when`）。
 - `ID` 是插件 id，模板里写成 `const ID: &str = env!("CARGO_CRATE_NAME")`，因为库名和 id 相同。直接写字符串也行。
 - 只要一个世界时用 `World::open("插件 id", bamboo_plugin_v1)`。要放配置文件、换模式、种子或视距时用 `World::builder()`。
 - `chat`、`click_menu`、`attack` 这类动作排在下一刻，`world.tick(1)` 以后才有结果。`run`、`console`、`walk`、`break_block`、`expect_line`、`wait_until` 自己会推进。

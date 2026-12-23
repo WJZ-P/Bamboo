@@ -232,6 +232,13 @@ editable! { Announcement =>
     { blame!(Ok(self.server.core.api.set_event_text(&line.into().json())?)) }
 }
 
+editable! { RegionCross =>
+    /// 是进去还是出来。 / Whether they enter rather than leave.
+    pub fn is_entering(self) -> bool {
+        self.entered != 0
+    }
+}
+
 editable! { PreLogin LoginVerdict =>
     /// 拒绝登录，写明原因。更旧的服务端只收纯文字，样式会去掉。
     /// Refuses the login with a reason. Older servers take plain text only and drop the style.

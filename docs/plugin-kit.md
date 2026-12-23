@@ -13,8 +13,10 @@
 新插件从高层写法开始。它没包到的，用 `server.api()` 拿底层的 `Api`，全部函数都在。
 每种回调在哪条线程、能不能拿着锁调宿主这些规矩两种写法一样，见[你的代码会在哪条线程上跑](plugin-guide.md#你的代码会在哪条线程上跑)。
 
-下面的例子都能编译，SDK 的文档测试会逐个检查。1.4 的函数正在分批接上：用到的那个服务端还没接时，
-方法返回 `UNAVAILABLE` 的错误，说明里写着「1.4 的 …」的都是这种。
+下面的例子都能编译，SDK 的文档测试会逐个检查。执行命令、隐身、改聊天正文、`remote` 这几样要用的 1.4 函数服务端还没接上，
+现在调用会返回 `UNAVAILABLE` 的错误；方法说明里写着「1.4 的 …」的都是这种。
+
+例子里的 `serde` 要写进自己的 `Cargo.toml`，模板里已经有了：`serde = { version = "1", features = ["derive"] }`。
 
 ## 第一个插件
 
@@ -73,6 +75,9 @@ fn pay(purse: &mut i64, price: i64) -> Result {
 `.context("读价目表")` 给错误加一句说明，`Option` 也能用：`player.held()?.context("手上没东西")?`。
 panic 会让整个插件停用，别用它表示普通的失败。
 
+事件里取消了还想说一句，先取消再返回那句话：`e.cancel(); return Err(Error::say("这里是别人的领地"));`。取消了
+就是取消了，后面不管返回什么都不会撤回。
+
 ## 事件
 
 `On<事件名>` 就是要订阅的事件，字段直接读：`e.damage_type`、`e.to.x`。全部名字和字段见[事件速查](https://wjz-p.github.io/Bamboo/plugins.html)。
@@ -100,7 +105,8 @@ app.watch(|_: &Self, e: Seen<BlockBreak>| {
 
 - `app.on` 能改能取消，`.priority(..)` 排先后，`.skip_cancelled()` 跳过已经取消的。`app.watch` 只看最终结果。
 - 只读通知没有 `cancel`，观察者改不了结果，写了编译不过，报错里说该用什么。
-- 骑乘、生物换目标、末影人搬方块这类事件会让每座岛的实体阶段改成单线程，要写 `app.on_precise` 才订得上。
+- 骑乘、给羊染色、苦力怕充能、唤魔者施法这类少数事件会让每座岛的实体阶段改成单线程，要写 `app.on_precise` 才订得上。
+- `e.dim()` 是在哪个维度，`e.pos` 是哪一格；带位置的事件写 `e.to.dim()`、`e.to.block()`。
 - `e.player()` 能做什么看这个事件借出了多少。死亡、受伤这些回调里碰不到背包和血量，编译器会拦住，写成
   `e.player().defer(|_: &Self, player| player.set_food(20, 5.0))?` 推到下一刻。
 
@@ -144,6 +150,14 @@ server.at(Dimension::Overworld, [0, 0]).run(|_: &Self, island: Island| {
 })?;
 // 一批人各做一件，各在自己的岛上；不在线的跳过。
 server.each(|_: &Self, player: Player| player.set_food(20, 5.0))?;
+// 几个人的岛合在一起跑一次，两边的背包一起动。
+let (a, b) = (player.id(), player.id());
+server.together([a, b]).run(move |_: &Self, island: Island| {
+    let (Some(a), Some(b)) = (island.player_here(a), island.player_here(b)) else { return Ok(()) };
+    let gem = island.item("diamond", 1)?;
+    if a.take(gem, 1)? { b.give(gem)?; }
+    Ok(())
+})?;
 // 慢活在后台线程上做，做完回到玩家身边。
 server
     .background(|_: &Self| std::fs::read_to_string("top.txt"))
@@ -193,8 +207,11 @@ fn home(&self, player: Player) -> Result {
 | 传送、复活存档、放结构、执行命令 | `cx.teleport`、`cx.restore`、`cx.place_structure`、`cx.run_command` |
 | 后台线程算完 | `cx.background(..)` |
 
-玩家、岛和世界只借给这一步，`.await` 之后要重新 `cx.player()?`，忘了编译不过。玩家下线、区块卸载时流程收到错误，
-`why_gone()` 说得出原因。别的库的 future 不会被叫醒，在流程里等它会当场报错；把它放进 `cx.background`。
+玩家、岛和世界只借给这一步，`.await` 之后要重新 `cx.player()?`，忘了编译不过，报错里说 `not Send`、指着那个变量。
+后面不再用它也算拿着，所以把用到 `player`、`island` 的几行包进一对 `{ }`，或者像上面那样直接连着写。
+
+玩家下线、区块卸载时流程收到错误，`why_gone()` 说得出原因。流程一次只等一件事，`join`、`select` 两个 `.await` 会当场
+报错，要同时做就开两个流程。别的库的 future 不会被叫醒，在流程里等它也会当场报错；把它放进 `cx.background`。
 
 ## 命令
 
@@ -226,7 +243,8 @@ app.command(
 - 有子命令、没写 `.run` 的命令，直接执行时列出玩家能用的子命令和说明。说明可以写文案的键，按各人的语言显示。
 - 要一次动几座岛上的人，在最上面写 `.whole_world()`，处理函数多收一个 `World`。它会让所有岛停下来等，只给偶尔一次的活用。
 - `.replace_vanilla()` 让不带前缀的名字归自己，原版的仍叫 `/minecraft:名字`。
-- `Call` 以外执行别人的命令用 `cx.run_command` 或 `After::Run`，都按 0 级，写了命名权限的照看权限。
+- 执行别的命令：`server.run_command`、`cx.run_command` 以控制台身份，4 级，别把玩家打的字拼进去；菜单的 `After::Run`
+  以玩家身份，按 0 级，写了命名权限的照看权限。
 
 | 参数 | 得到 |
 |---|---|
@@ -282,19 +300,89 @@ settings.reload()?;
 # Ok(Self) } }
 ```
 
-写错时插件不装，日志里是 `config.toml:1 price: 要大于 0`。`reload` 出错时继续用原来的。
+写错时插件不装，日志里是 `config.toml:1 price: 要大于 0`。`reload` 出错时继续用原来的；想让执行重载的人也看到写错在哪，
+写 `settings.reload().or_else(|error| Err(Error::say(error.to_string())))?`。
 
 | 数据 | 用什么 | 什么时候没 |
 |---|---|---|
 | 每个玩家一份，跟着存档走 | `app.stored("home")` → `Stored<T>` | 不会 |
 | 插件自己的一份 | `app.saved("warps")` → `Saved<T>`，在插件目录的 `warps.json` | 不会；改过一秒内写盘，关服前写完 |
-| 同上，跟着世界走 | `app.saved_in_world(..)`，1.4 的 `world_directory` | 不会 |
+| 同上，跟着世界走 | `app.saved_in_world(..)` | 不会 |
 | 在线玩家的临时数据 | `app.player_map()` → `PlayerMap<T>` | 下线 |
 | 冷却 | `app.cooldown(刻)` → `self.cd.take(player)?` | 停服；退出重进不清 |
 | 每座岛一份 | `app.island_state()` → `IslandState<T>`，不用锁 | 停服；两岛合并时只留一份，要相加用 `island_state_merged` |
 
 `edit(|value| ..)` 里返回 `Err` 就当没改过。`Saved` 的文件读不懂时插件不装、文件原样留着；丢了也不要紧的用
 `saved_or_new`，坏文件改名成 `.bad` 再从空的开始。先写临时文件再改名，断电不会留下半个。
+
+- 存的结构体上写 `#[serde(default)]`，升级时才能加字段；不写的话旧文件缺了新字段就读不懂。
+- 读不回来的东西存不进去，`edit` 当场返回错误：小数不能是 NaN，表的键只能是文字、整数或 `PlayerId`。
+- `edit` 的闭包里只改数据。在里面再改同一份是错误，宿主函数也可能绕一圈触发你自己的监听器。
+- 同一个名字只打开一次，别处要用就 `clone()`，拿到的是同一份。
+
+## 圈地
+
+```rust
+# use bamboo_plugin::prelude::*;
+# use std::sync::Mutex;
+struct Park {
+    spawn: Mutex<Option<Region>>,
+}
+impl Park {
+    fn crossed(&self, e: On<RegionCross>) -> Result {
+        if e.is_entering() && !e.player().has("park.enter") {
+            e.cancel();
+            return Err(Error::say("要有门票"));
+        }
+        Ok(())
+    }
+}
+impl Plugin for Park {
+    fn load(app: &mut App<Self>) -> Result<Self> {
+        app.on(Self::crossed);
+        // 只听圈里面的，圈外挖方块不花一点时间。
+        app.on(|_: &Self, e: On<BlockBreak>| e.cancel()).in_regions();
+        Ok(Self { spawn: Mutex::default() })
+    }
+    fn enable(&self, server: Server) -> Result {
+        let corners = [(-32, -64, -32), (31, 319, 31)].map(|(x, y, z)| abi::BlockPos { x, y, z });
+        *self.spawn.lock().unwrap() = Some(server.region(Dimension::Overworld, corners, Watch::Ask)?);
+        Ok(())
+    }
+}
+```
+
+- 两头的角都算在内，下一刻生效。`Region` 丢掉就撤了，要存着；它只管这一次运行，开服时在 `enable` 里照存盘的数据重新圈。
+- `Watch::Ask` 进出前先问，能 `cancel`；`Watch::Cross` 只告诉一声；`Watch::Listen` 不报进出，只给 `in_regions` 用。
+- 圈了好几块时用 `e.region` 和 `region.id()` 对。
+
+## 货币
+
+```rust
+# use bamboo_plugin::prelude::*;
+struct Bank {
+    coins: Coins,
+}
+impl Bank {
+    fn pay(&self, player: Player, who: PlayerId, amount: String) -> Result {
+        let amount = self.coins.parse(&amount).say("金额写错了")?;
+        match self.coins.transfer(player.id(), who, amount) {
+            Ok(_) => player.send(format!("付了 {}", self.coins.format(amount))),
+            Err(PayError::Insufficient { .. }) => Err(Error::say("钱不够")),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+impl Plugin for Bank {
+    fn load(app: &mut App<Self>) -> Result<Self> {
+        app.command(cmd("pay").arg(arg::anyone("who")).arg(arg::word("amount")).run(Self::pay));
+        Ok(Self { coins: app.currency("coins", 2) })
+    }
+}
+```
+
+金额是整数，`1250` 就是 `12.50`，`parse` 和 `format` 换算。存盘、转账两边一起成都由服务端管，对方不在线也行。
+启用时才打开，`load` 里还不能用。用别的插件的货币写 `app.currency_of_another("coins")`，见[经济账本](plugin-api-1.3.md#经济账本)。
 
 ## 物品和方块
 
@@ -356,7 +444,7 @@ fn open(&self, player: Player) -> Result {
 ```
 
 - 回调什么都不返回就留着菜单；返回 `After::Close`、`After::Open(menu)`、`After::Run("/spawn".into())` 换别的。
-- `Menu::pages(标题, 行数, 按钮列表)` 自动分页，翻页键用玩家的语言。
+- `Menu::pages(标题, 行数, 按钮列表)` 自动分页，翻页键用玩家的语言；另外 `.put` 的格子每一页都在。
 - `input()` 的格子里东西一直是玩家的，`on_close` 里 `take` 才收走；那里返回错误就全还给他，崩服也不丢。
 - `Dialog` 是原版的对话框，用来问一句是不是。
 
