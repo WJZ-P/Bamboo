@@ -21,7 +21,7 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     );
     assert_eq!(
         hooks.pre_login(uuid, "Blocked", "localhost", &lease),
-        LoginCheck::Deny("Denied by gateway".to_owned())
+        LoginCheck::Deny(r#"{"text":"Denied by gateway"}"#.to_owned())
     );
     let ping = || {
         hooks.server_list(
@@ -85,7 +85,7 @@ fn a_single_instance_checks_every_login_of_a_crowd() {
                     let banned = (thread + round) % 2 == 0;
                     let answer = check(if banned { "Blocked" } else { "Alice" });
                     let expected = if banned {
-                        LoginCheck::Deny("Denied by gateway".to_owned())
+                        LoginCheck::Deny(r#"{"text":"Denied by gateway"}"#.to_owned())
                     } else {
                         LoginCheck::Allow
                     };
