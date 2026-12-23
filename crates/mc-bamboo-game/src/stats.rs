@@ -114,20 +114,18 @@ impl StatKind {
     ///
     /// The entry id of a registered name.
     fn entry_by_name(self, name: &str) -> Option<i32> {
+        let position = |names: &[&str]| {
+            let at = names.iter().position(|entry| *entry == name)?;
+            i32::try_from(at).ok()
+        };
         match self {
-            Self::Mined => mc_bamboo_data::block_by_name(name)
-                .and_then(|block| mc_bamboo_data::block_id_of_state(block.first_state)),
+            Self::Mined => mc_bamboo_data::block_id_by_name(name),
             Self::Crafted | Self::Used | Self::Broken | Self::PickedUp | Self::Dropped => {
-                mc_bamboo_data::items::ITEMS
-                    .iter()
-                    .position(|item| item.name == name)
+                mc_bamboo_data::item_id_by_name(name)
             }
-            Self::Killed | Self::KilledBy => {
-                entity_type::NAMES.iter().position(|entry| *entry == name)
-            }
-            Self::Custom => custom_stat::NAMES.iter().position(|entry| *entry == name),
+            Self::Killed | Self::KilledBy => position(entity_type::NAMES),
+            Self::Custom => position(custom_stat::NAMES),
         }
-        .and_then(|id| i32::try_from(id).ok())
     }
 
     /// `stat_type` 注册表里的名字（`minecraft:mined` 等）。
