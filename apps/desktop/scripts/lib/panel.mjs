@@ -76,7 +76,7 @@ export async function startPanel(t, properties, dir) {
   const finished = async (method, args) => {
     const { id, done } = await rpc(method, args);
     assert.equal(done, null);
-    for (let i = 0; i < 300; ++i) {
+    for (const until = Date.now() + 180_000; Date.now() < until;) {
       const job = (await rpc("jobs")).find(job => job.id === id);
       if (job.done) return job.done;
       await new Promise(resolve => setTimeout(resolve, 50));

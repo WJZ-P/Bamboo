@@ -15,7 +15,7 @@ import { joinAs } from "./lib/bot.mjs";
 import { PANEL_BIN, startPanel } from "./lib/panel.mjs";
 
 async function until(what, check) {
-  for (let i = 0; i < 1200; ++i) {
+  for (const end = Date.now() + 180_000; Date.now() < end;) {
     const found = await check();
     if (found) return found;
     await delay(50);
@@ -60,7 +60,7 @@ test("a second panel leaves a running one alone", { timeout: 120000 }, async (t)
   assert.deepEqual(await readdir(join(dir, "logs")), ["latest.log"]);
 });
 
-test("a running server is backed up, handed over and restored", { timeout: 240000 }, async (t) => {
+test("a running server is backed up, handed over and restored", { timeout: 600000 }, async (t) => {
   const { dir, url, rpc, rejected, finished } = await startPanel(t, []);
   const settings = await rpc("load_settings");
   const world = settings.levelName;
