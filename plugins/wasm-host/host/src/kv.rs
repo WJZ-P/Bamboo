@@ -517,9 +517,17 @@ mod tests {
             (None, None)
         );
 
+        // 只坏了值里的一位，长度都对，要靠校验和认出来。
+        // One flipped bit inside a value leaves every length right; only the checksum tells.
+        third
+            .with(here(directory.path()), |kv| kv.set("kept", b"1", true))
+            .unwrap();
+        third.flush();
         let file = directory.path().join("store.bin");
         let mut data = fs::read(&file).unwrap();
-        data[9] ^= 1;
+        let value = data.len() - 9;
+        assert_eq!(data[value], b'1');
+        data[value] ^= 1;
         fs::write(&file, &data).unwrap();
         let fourth = Store::default();
         fourth
