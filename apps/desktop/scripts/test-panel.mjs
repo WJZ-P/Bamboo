@@ -152,6 +152,8 @@ test("headless UI, commands, snapshots and graceful shutdown", { timeout: 90000 
   const waitForSample = async (matches) => {
     for (let i = 0; i < 100; ++i) {
       const sample = (await rpc("recent_metrics")).at(-1);
+      // 开服头 20 秒还不判断卡不卡，但字段一直在。 / Null until the server has settled.
+      if (sample) assert.ok("lag" in sample && !sample.lag?.now);
       if (sample && matches(sample.tick)) return sample.tick;
       await new Promise(resolve => setTimeout(resolve, 150));
     }

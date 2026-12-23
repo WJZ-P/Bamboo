@@ -6,6 +6,7 @@ import { tickHealth } from "../../lib/tickHealth";
 import { HISTORY_LENGTH, metricsStore } from "../../state/metricsStore";
 import { focusRing, wellSurface } from "../../theme/mixins";
 import { Button, Modal } from "../ui";
+import { LagReason } from "./LagReason";
 
 const Readout = styled.button<{ $tone: ReturnType<typeof tickHealth>["tone"] }>`
   ${wellSurface}
@@ -66,7 +67,8 @@ export function TickHealth({ startedAtMs }: { startedAtMs: number }) {
   const history = useSyncExternalStore(metricsStore.subscribe, metricsStore.getSnapshot);
   const ticks = history.filter(s => s.timestampMs >= startedAtMs).map(s => s.tick);
   const current = ticks.at(-1) ?? null;
-  const view = tickHealth(current);
+  const lag = history.at(-1)?.lag ?? null;
+  const view = tickHealth(current, lag);
   const snapshot = current?.stale ? null : current?.window;
   const islands = snapshot?.islands;
   const limit = current?.phase === "running" && !current.stale ? 1000 / current.targetTps : null;
@@ -79,14 +81,15 @@ export function TickHealth({ startedAtMs }: { startedAtMs: number }) {
   return (
     <>
       <Readout type="button" $tone={view.tone} onClick={() => setOpen(true)}
-        aria-haspopup="dialog" aria-label={`主控刻率与耗时：${view.label}`} title="查看主控 TPS 和最近 60 秒每刻耗时">
+        aria-haspopup="dialog" aria-label={`服务器卡不卡：${view.label}`} title="看服务器卡不卡、为什么卡">
         {view.label}<Glyph name="chevronRight" scale={1} />
       </Readout>
       {open && (
         <Modal labelledBy="tick-heading" onClose={() => setOpen(false)}>
           <Body>
-            <h2 id="tick-heading">主控刻率与耗时</h2>
-            <p>{view.note}</p>
+            <h2 id="tick-heading">服务器卡不卡</h2>
+            {current?.phase === "running" && !current.stale && lag && <LagReason report={lag} />}
+            {view.note && <p>{view.note}</p>}
             <Dashboard>
               <dl>
                 <div><dt>实际 TPS</dt><dd>{snapshot?.tps.toFixed(2) ?? "—"}</dd></div>

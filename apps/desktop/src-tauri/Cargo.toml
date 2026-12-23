@@ -37,7 +37,7 @@ futures-util = { version = "0.3", default-features = false, optional = true }
 mc-bamboo-game.workspace = true
 mc-bamboo-server.workspace = true
 rfd = { version = "0.15", default-features = false, features = ["gtk3"], optional = true }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 # 只要 CPU 和内存，关掉磁盘、网络、显卡等默认功能。
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }

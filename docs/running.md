@@ -129,7 +129,18 @@ pnpm start
 桌面端开服期间关闭窗口会先确认停服；确认后即使窗口已消失，应用仍会等待世界保存和已开始的备份完成再退出。
 若正在启停，请等这一步完成再关闭。不要为了加快退出而结束进程。
 
-想知道服务器是不是掉刻了？开服后点总览里的 **TPS**，能看到目标和实际刻率、平均每刻耗时（MSPT）、单刻峰值和最近 60 秒的采样。
+**服务器卡不卡、为什么卡**，开服后点总览里的 **TPS** 就能看到。不卡时只有一句「运行正常」。持续跟不上时，
+总览上的按钮会变成红色的「有点卡 · 看原因」，点开写着是哪一片地方、主要原因、该怎么办、最重的几处坐标和附近的玩家，
+以及时间花在哪几类活上。原因分三种，别弄混：
+
+- **活太多**：生物、漏斗、红石、数据包、插件等。会指出坐标或名字，照着去清理。
+- **机器的问题**：别的程序占着 CPU（写出程序名）、主机商限制了 CPU、硬盘太慢。改游戏里的东西没有用。
+- **玩家自己的网络**：只有他觉得卡，服务器不卡。会列出延迟 300 ms 以上的玩家；一半以上的人都高就是服务器这边的网络。
+
+实体的耗时按数量估算，不是逐只计时；方块是实际计时的。开服头 20 秒不判断，偶尔一刻慢也不算卡，只记「上次顿了一下」。
+只用控制台的话，同样的内容会写进日志，见[卡顿日志](#卡顿日志)。坐标和玩家名只在面板、控制台和日志文件里，不发给游戏里的玩家。
+
+下面的数字给想细看的人。能看到目标和实际刻率、平均每刻耗时（MSPT）、单刻峰值和最近 60 秒的采样。
 比如目标是 20 TPS，每刻就有 50 ms。某一刻特别慢可能只是短暂卡顿；如果连续几次都超过预算，再对照日志和 CPU 曲线看。
 「本次超预算」统计这一轮采样里耗时超过目标间隔的刻数。例如 10 TPS 时一刻的预算是 100 ms；快进中不按这个预算判断。
 主控耗时包含等待岛结果和处理连接的时间，不含刻间休眠。
@@ -393,6 +404,28 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 桌面 APP 控制台的筛选栏：服务端实际输出过 DEBUG / TRACE 行时才多出「仅 TRACE」「仅 DEBUG」
 「信息及以上」三档；缺省 info 下和原来一样只有「全部 / 警告及以上 / 仅错误」。
 
+### 卡顿日志
+
+服务器持续跟不上时，控制台和 `logs/latest.log` 里会有一行 `Lagging: …`，说清楚哪里卡、为什么、最重的地方在哪；还在卡就每分钟再写一行，
+恢复后写 `No longer lagging`。例如：
+
+```text
+WARN mc_bamboo_server::lag: Lagging: the area of Steve in minecraft:overworld runs at 5.8 of 20 ticks per second. Cause: mobs and other entities. Time goes to: mobs and other entities 89%, sending changes to players 6%. Heaviest spot: 1000 -60 1000 in minecraft:overworld, about 191 ms per tick, 21050 entities (cow x21050), near Steve
+```
+
+`Cause:` 后面是原因：
+
+| 写着 | 意思 |
+|---|---|
+| `mobs and other entities`、`redstone …`、`hoppers …` 等 | 这类东西太多，去 `Heaviest spot` 的坐标看看 |
+| `the plugin 名字`、`data pack functions, mostly 名字` | 这个插件或数据包函数太慢 |
+| `other programs use 88% of this machine's CPU (名字 80%)` | 机器的 CPU 被别的程序占着，百分比按整机算 |
+| `generating new terrain keeps the CPU busy` | 玩家在跑没去过的地方，生成地形占满了 CPU |
+| `the server does not get the CPU time it needs …` | 别的程序不忙，服务端却轮不到 CPU：主机商限制了 CPU，或者内存不够在用硬盘顶替 |
+| `the disk is slow` | 硬盘跟不上 |
+
+单独一刻超过 250 ms 会写 `One tick took … ms`，每分钟最多一行。`The disk is slow` 单独出现时表示只影响新区块出来的快慢，不影响刻率。
+判断在另一条线程上做，读整机的进程列表只发生在卡的时候。
 ### 日志和崩溃报告已知限制
 
 - **崩溃报告里的玩家位置**随移动更新，即使岛正在执行也能读最后一次完整的三维坐标。

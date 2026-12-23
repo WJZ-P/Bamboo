@@ -12,6 +12,7 @@
  * - `fail=1`：点启动会失败，用来看错误提示；
  * - `quiet=1`：不自动进出玩家、不刷日志，截图时画面稳定；
  * - `broken=1`：配置文件写坏了，读不了设置；`problem=failed|unsaved`：上次停得不正常；
+ * - `lag=mobs|machines|cpu|past`：正在卡（或刚卡过），看原因的样子；
  * - `plugins=0`：`plugins/` 目录是空的，`plugins=50` 补到 50 个。
  *
  * A fake backend for previewing in a plain browser. `main.tsx` loads it only in
@@ -32,6 +33,7 @@ import type {
   ServerSettings,
   ServerSnapshot,
 } from "../api/bamboo";
+import { demoLag } from "./lag";
 import { pluginsView, tickPlugins } from "./plugins";
 
 const GAME_VERSION = "26.3";
@@ -380,6 +382,7 @@ function sample(timestampMs: number): MetricsSample {
         },
       },
     } : null,
+    lag: running ? demoLag(params.get("lag"), timestampMs) : null,
   };
 }
 

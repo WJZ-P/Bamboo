@@ -35,6 +35,16 @@ pub struct MetricsSample {
     cpu_count: usize,
     /// 运行中的主控刻采样。没有开服或世界尚未完成首刻时为空。
     tick: Option<mc_bamboo_server::TickMetrics>,
+    /// 现在卡不卡、为什么；历史里只有最新的一条带着。
+    lag: Option<Arc<mc_bamboo_server::LagReport>>,
+}
+
+impl MetricsSample {
+    /// 补上正在运行的服务端的情况。
+    pub fn read_server(&mut self, server: &mc_bamboo_server::ServerHandle) {
+        self.tick = server.tick_metrics();
+        self.lag = server.lag_report();
+    }
 }
 
 /// 采样线程和命令共用的最近采样。
@@ -48,6 +58,9 @@ impl MetricsHub {
         let mut recent = self.recent.lock().expect("性能采样的锁不应该中毒");
         if recent.len() == RECENT_CAPACITY {
             recent.pop_front();
+        }
+        if let Some(previous) = recent.back_mut() {
+            previous.lag = None;
         }
         recent.push_back(sample);
     }
@@ -123,6 +136,7 @@ impl Sampler {
             system_memory_total: self.system.total_memory(),
             cpu_count,
             tick: None,
+            lag: None,
         }
     }
 }
@@ -139,7 +153,7 @@ fn cpu_share(cpu_ms: u64, wall: Duration, cpus: usize) -> f32 {
 pub fn spawn_sampler(
     app: AppHandle,
     hub: &Arc<MetricsHub>,
-    read_tick: impl Fn() -> Option<mc_bamboo_server::TickMetrics> + Send + 'static,
+    read_server: impl Fn(&mut MetricsSample) + Send + 'static,
 ) {
     let hub = Arc::clone(hub);
     let mut sampler = match Sampler::new() {
@@ -156,7 +170,7 @@ pub fn spawn_sampler(
             loop {
                 thread::sleep(INTERVAL);
                 let mut sample = sampler.sample();
-                sample.tick = read_tick();
+                read_server(&mut sample);
                 hub.push(sample.clone());
                 // 这里出错也不写日志：每秒一次，界面关着时会刷满日志。
                 let _ = emit(&app, METRICS_EVENT, sample);
@@ -219,11 +233,15 @@ mod tests {
                 system_memory_total: 0,
                 cpu_count: 1,
                 tick: None,
+                lag: Some(Arc::default()),
             });
         }
         let recent = hub.recent();
         assert_eq!(recent.len(), RECENT_CAPACITY);
         assert_eq!(recent[0].timestamp_ms, 5);
+        let with_lag = recent.iter().filter(|sample| sample.lag.is_some());
+        assert_eq!(with_lag.count(), 1, "卡顿报告只跟着最新的一条");
+        assert!(recent[RECENT_CAPACITY - 1].lag.is_some());
         assert_eq!(recent.last().map(|sample| sample.timestamp_ms), Some(64));
     }
 }

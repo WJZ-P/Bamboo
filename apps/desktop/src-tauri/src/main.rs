@@ -65,7 +65,7 @@ fn main() {
             metrics::spawn_sampler(
                 app.handle().clone(),
                 app.state::<Arc<MetricsHub>>().inner(),
-                app.state::<ServerController>().tick_reader(),
+                app.state::<ServerController>().server_reader(),
             );
             Ok(())
         })

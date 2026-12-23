@@ -157,6 +157,83 @@ export interface MetricsSample {
   /** 逻辑处理器个数。 */
   cpuCount: number;
   tick: TickMetrics | null;
+  /** 只有最新的一条带着；开服约半分钟后才有。 */
+  lag: LagReport | null;
+}
+
+/** 时间花在哪类活上，和 Rust 侧 `LagCost` 一一对应。 */
+export type LagCost =
+  | "entities"
+  | "redstone"
+  | "machines"
+  | "growth"
+  | "light"
+  | "functions"
+  | "plugins"
+  | "requests"
+  | "sending"
+  | "saving"
+  | "chunks"
+  | "queue"
+  | "other";
+
+/** 卡的原因，和 Rust 侧 `LagCause` 一一对应；百分比都按整机算。 */
+export type LagCause =
+  | { kind: "cpuElsewhere"; percent: number; program: string | null; programPercent: number }
+  | { kind: "generating"; chunks: number }
+  | { kind: "starved" }
+  | { kind: "diskSlow" }
+  | { kind: "plugin"; name: string }
+  | { kind: "function"; name: string | null }
+  | { kind: "work"; cost: LagCost };
+
+export type LagPlace =
+  | { kind: "area"; dimension: string; players: string[]; playerCount: number }
+  | { kind: "server" }
+  | { kind: "process" };
+
+interface Counted {
+  id: string;
+  count: number;
+}
+
+export interface LagSpot {
+  dimension: string;
+  x: number;
+  y: number;
+  z: number;
+  ms: number;
+  entities: number;
+  kinds: Counted[];
+  blocks: Counted[];
+  players: string[];
+}
+
+export interface LagDetail {
+  sinceMs: number;
+  untilMs: number | null;
+  /** 重要的在前，至少一条。 */
+  causes: LagCause[];
+  place: LagPlace;
+  tps: number;
+  targetTps: number;
+  tickMs: number;
+  costs: { kind: LagCost; ms: number }[];
+  spots: LagSpot[];
+  entities: number;
+  functions: { name: string; ms: number }[];
+  plugins: { name: string; ms: number }[];
+  machine: { system: number; server: number } | null;
+}
+
+/** 服务器为什么卡。 */
+export interface LagReport {
+  now: LagDetail | null;
+  last: LagDetail | null;
+  hitch: { atMs: number; ms: number; place: LagPlace; costs: { kind: LagCost; ms: number }[] } | null;
+  online: number;
+  laggy: { name: string; ms: number }[];
+  disk: { ms: number; waiting: number } | null;
 }
 
 /** 插件状态：已启用、因回调出错被禁用、被跳过，或者没运行时扫描到的「启动时会装」。 */

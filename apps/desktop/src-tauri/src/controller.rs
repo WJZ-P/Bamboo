@@ -23,7 +23,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{plugins::PluginsView, settings::ServerSettings};
+use crate::{metrics::MetricsSample, plugins::PluginsView, settings::ServerSettings};
 
 /// 服务端状态变化时发给界面的事件名。
 const STATE_EVENT: &str = "bamboo://state";
@@ -137,14 +137,17 @@ pub struct ServerController {
 impl ServerController {
     /// Sample the active generation without keeping a server alive or
     /// waiting for startup/shutdown. The metrics thread only holds a weak ref.
-    pub fn tick_reader(
-        &self,
-    ) -> impl Fn() -> Option<mc_bamboo_server::TickMetrics> + Send + 'static {
+    pub fn server_reader(&self) -> impl Fn(&mut MetricsSample) + Send + 'static {
         let source = Arc::downgrade(&self.running);
-        move || {
-            let source = source.upgrade()?;
-            let running = source.try_lock().ok()?;
-            alive(&running)?.handle.tick_metrics()
+        move |sample| {
+            let Some(source) = source.upgrade() else {
+                return;
+            };
+            if let Ok(running) = source.try_lock()
+                && let Some(running) = alive(&running)
+            {
+                sample.read_server(&running.handle);
+            }
         }
     }
 
