@@ -18,6 +18,7 @@ use std::{
         OnceLock,
         atomic::{AtomicPtr, Ordering},
     },
+    time::Duration,
 };
 use wasmtime::{Config, Engine};
 
@@ -497,11 +498,16 @@ fn release_tickets(guest: &Guest) {
 /// 借一个实例；借不到时按原因记日志或停用 guest。
 /// Borrow an instance, logging or disabling the guest when that fails.
 fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
+    lease_within(guest, limits::ACQUIRE_WAIT)
+}
+
+/// 同 [`lease`]，最多等 `wait`。 / As [`lease`], waiting up to `wait`.
+fn lease_within(guest: &'static Guest, wait: Duration) -> Option<Lease<'static>> {
     if guest.shared.disabled() {
         return None;
     }
     let engine = ENGINE.get()?;
-    match guest.acquire(engine) {
+    match guest.acquire(engine, wait) {
         Ok(lease) => Some(lease),
         Err(Skip::Busy) => {
             if guest.shared.skip_log_due(false) {
@@ -512,7 +518,7 @@ fn lease(guest: &'static Guest) -> Option<Lease<'static>> {
                         "guest {}: no instance became free within {} ms, callback skipped \
                          ({} skipped so far)",
                         guest.shared.id,
-                        limits::ACQUIRE_WAIT.as_millis(),
+                        wait.as_millis(),
                         stats.timeouts
                     ),
                 );
@@ -641,16 +647,24 @@ pub(crate) unsafe extern "C" fn on_disable() -> Status {
 /// The native dispatcher observes a failed child's status and drops its staged edits.
 unsafe extern "C" fn listener(event: *mut abi::EventHeader, user: u64) -> Status {
     answered("an event listener", || {
-        let Some((guest, user)) = bound(user) else {
-            return Status::OK;
-        };
         if event.is_null() {
             return Status::OK;
         }
-        let Some(mut lease) = lease(guest) else {
-            return Status::OK;
-        };
         let (kind, flags) = unsafe { ((*event).kind, (*event).flags) };
+        // 别的事件跳过就是保持原样；登录检查没做却说成功，被封的人就进来了。
+        // Skipping other events leaves them as they were. A login check reported as done
+        // without having run would let banned players in.
+        let (wait, skipped) = if kind == abi::PRE_LOGIN {
+            (limits::LOGIN_WAIT, Status::REFUSED)
+        } else {
+            (limits::ACQUIRE_WAIT, Status::OK)
+        };
+        let Some((guest, user)) = bound(user) else {
+            return skipped;
+        };
+        let Some(mut lease) = lease_within(guest, wait) else {
+            return skipped;
+        };
         let instance = lease.instance();
         instance.store.data_mut().edits = Edits::default();
         // The reply writer is a host-only capability scoped to this invocation.

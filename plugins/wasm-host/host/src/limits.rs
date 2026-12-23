@@ -44,5 +44,10 @@ pub(crate) const LIFECYCLE_BUDGET_MS: u64 = 50;
 pub(crate) const WALL_FACTOR: u64 = 20;
 /// 顶层调用等一个空闲实例最多等多久。 / Longest wait of a top-level call for a free instance.
 pub(crate) const ACQUIRE_WAIT: Duration = Duration::from_millis(5);
+/// 登录检查等一个空闲实例最多等多久。跳过它等于放行，而它不占世界的线程，等得起；比宿主给一次
+/// 检查的 10 秒短，来得及说清是谁没查成。
+/// Longest wait of a login check. Skipping one would let the player in, and it holds no world
+/// thread, so it can wait; shorter than the host's 10 seconds so the reason still gets through.
+pub(crate) const LOGIN_WAIT: Duration = Duration::from_secs(5);
 /// 每个 guest 的跳过警告最少隔多久一条。 / Minimum spacing of skip warnings per guest.
 pub(crate) const SKIP_WARNING_EVERY: Duration = Duration::from_secs(60);
