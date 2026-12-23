@@ -3579,10 +3579,13 @@ impl World {
         (out, region.links.end_fan_out())
     }
 
-    /// 把 [`Self::work_alone`] 收集的投递发给别的岛，再收拾 `into` 上走散的实体。
+    /// 把 [`Self::work_alone`] 收集的投递发给别的岛。走这条路的只有分数、队伍、名单、命令存储和
+    /// 进出服消息，都不挪实体，所以不像 [`Self::on_master`] 那样把 `into` 的实体全看一遍找走散的。
     ///
-    /// Hand what [`Self::work_alone`] collected to the other islands, then collect the
-    /// entities that strayed from `into`.
+    /// Hand what [`Self::work_alone`] collected to the other islands. Only scores, teams, the
+    /// player list, command storage and join and leave messages come this way. None of them
+    /// moves an entity, so unlike [`Self::on_master`] this does not go through every entity of
+    /// `into` looking for strays.
     fn deliver_elsewhere(
         &mut self,
         into: mc_bamboo_world::director::RegionId,
@@ -3594,7 +3597,6 @@ impl World {
                 crate::links::deliver(&mut island.region, &items);
             }
         }
-        self.move_stray_entities(into);
         self.master.dim_transits.credits.apply_fan_out(&items);
         self.post_fan_out(away, items);
     }
