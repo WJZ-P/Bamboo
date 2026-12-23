@@ -55,7 +55,14 @@ fn drives_inputs_and_observes_the_owners_output() {
             ],
         );
         let output = world.take_output(first);
-        assert_eq!(output.len(), 4, "{output:?}");
+        // 插件给的钻石和捡到的一样算进度，所以还有一条「钻石！」的公告。
+        // Diamonds from a plugin count like picked-up ones, so "Diamonds!" is announced as well.
+        assert_eq!(output.len(), 5, "{output:?}");
+        assert!(output.iter().any(|message| matches!(
+            message,
+            Output::SystemMessage { text, overlay: false }
+                if text.json().contains("advancements.story.mine_diamond.title")
+        )));
         for message in &output[..2] {
             assert!(
                 matches!(message, Output::SystemMessage { text, overlay: false } if text.literal() == Some(ownership))
