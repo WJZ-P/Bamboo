@@ -392,7 +392,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `kick_json` | 用组件写原因踢人 | `api.kick_json(player, r#"{"text":"Bye"}"#)?` | 照发 `PlayerKick`，可能被监听器拦下。 |
 | `set_sidebar` | 给一个人看的侧栏 | `api.set_sidebar(player, Some(title), &lines)?` | 最多 15 行，不显示数字，不进计分板。每次传整份，宿主只发变了的行。标题传 `None` 撤掉。 |
 | `show_experience` | 只改经验条的显示 | `api.show_experience(player, Some(30), Some(0.5))?` | 做倒计时用，真的经验不动。进度 0–1，`None` 恢复真的。 |
-| `show_blocks` | 给一个人看假方块 | `api.show_blocks(player, dim, &cells)?` | 最多 1,024 个 `BlockWrite`，`BLOCK_UNCHANGED` 恢复真的，只能撤自己放的。重发区块、真方块变了都会补上，他一点就变回真的；换维度全部忘掉。每人最多 65,536 格，超了 `REFUSED`。 |
+| `show_blocks` | 给一个人看假方块 | `api.show_blocks(player, dim, &cells)?` | 最多 1,024 个 `BlockWrite`，`BLOCK_UNCHANGED` 恢复真的，只能撤自己放的。重发区块、真方块变了都会补上，他点一下或者挖它就变回真的；换维度全部忘掉。每人最多 65,536 格，超了 `REFUSED`。 |
 | `particles_at` | 在一组点上显示粒子 | `api.particles_at(dim, "minecraft:flame", &points, None, false)?` | 一次发一整圈，比逐个调省。`None` 发给 32 格内的人，列出观众就不看远近，只要在同一维度。最后一项强制显示，附近改成 512 格。粒子写错 `INVALID`。 |
 | `sound_at` | 在一个位置播放声音 | `api.sound_at(at, "minecraft:block.bell.use", abi::SOURCE_BLOCKS, 1.0, 1.0, None)?` | 声音可以是资源包里的名字。音高 0–2，实体回调里也能放。`None` 发给听得到的人：16 格，音量大于 1 时乘上音量。 |
 | `send_resource_pack` | 推送资源包 | `api.send_resource_pack(player, pack)?` | `ResourcePack` 填编号、地址、SHA-1、是否必须和提示。结果看 `ResourcePackStatus` 事件。 |

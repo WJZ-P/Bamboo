@@ -151,6 +151,55 @@ fn false_blocks_survive_updates_and_resends_until_restored() {
     assert!(h.player(&client).ghosts.is_none());
 }
 
+/// 挖假方块时先露出真的；去过别的维度再回来，假方块不会又冒出来。
+/// Digging at a false block shows the real one first, and a trip to another dimension forgets them.
+#[test]
+fn digging_reveals_and_changing_dimension_forgets() {
+    use mc_bamboo_protocol::packet::play::PlayerActionKind;
+    for creative in [false, true] {
+        let (mut h, client) = start(false);
+        let me = handle(client.id);
+        let feet = h.player(&client).position();
+        let pos = BlockPos::new(feet.x as i32 + 2, -61, feet.z as i32);
+        let real = h.world_region().chunks.block(pos).unwrap();
+        if !creative {
+            let player = h
+                .player_region(&client)
+                .players
+                .get_mut(&client.id)
+                .unwrap();
+            player.game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        }
+        let show = |h: &mut Harness, dim| {
+            act(h, &client, |call| {
+                call.show_blocks(0, me, dim, &[write(pos, Some(blocks::GOLD_BLOCK))])
+            })
+        };
+        assert_eq!(show(&mut h, 0), Ok(()));
+        h.tick();
+        client.take_frames();
+        h.request(
+            &client,
+            PlayRequest::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face: mc_bamboo_core::Direction::Up,
+                sequence: 1,
+            },
+        );
+        h.tick();
+        let now = h.world_region().chunks.block(pos).unwrap();
+        assert_eq!(now != real, creative, "only creative breaks it at once");
+        assert_eq!(seen(&client.take_frames(), pos), Some(now), "{creative}");
+        assert!(h.player(&client).ghosts.is_none());
+
+        assert_eq!(show(&mut h, 0), Ok(()));
+        assert!(h.player(&client).ghosts.is_some());
+        crate::dimension_change::depart(h.player_region(&client), client.id);
+        assert!(h.player(&client).ghosts.is_none());
+    }
+}
+
 #[test]
 fn false_blocks_reach_other_islands_and_only_people_online() {
     let (mut h, near) = start(true);

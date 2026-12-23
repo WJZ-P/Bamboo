@@ -105,6 +105,16 @@ pub(crate) fn reveal(player: &mut Player, dim: DimId, pos: BlockPos) {
     }
 }
 
+/// 这一格他看到的是不是假的。没有假方块的人只多这一次判断。
+/// Whether this cell is false to the player. Players without any pay this one check.
+#[inline]
+pub(crate) fn covers(player: &Player, dim: DimId, pos: BlockPos) -> bool {
+    player.ghosts.as_ref().is_some_and(|ghosts| {
+        let cells = ghosts.chunks.get(&pos.chunk());
+        ghosts.dim == dim.index() && cells.is_some_and(|cells| cells.contains_key(&key(pos)))
+    })
+}
+
 /// 整块重发、段更新以后补上假方块。没有假方块的人只多这一次判断。
 /// Put the false blocks back after a chunk or a section update. Players without any pay this one
 /// check.

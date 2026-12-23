@@ -222,6 +222,14 @@ pub(crate) fn handle_block_break_action(
         return;
     }
 
+    if action != PlayerActionKind::AbortDestroyBlock
+        && region
+            .players
+            .get(&id)
+            .is_some_and(|player| crate::plugin::ghosts::covers(player, region.dim, pos))
+    {
+        send_current_block(region, id, pos);
+    }
     match action {
         PlayerActionKind::StartDestroyBlock => {
             start_destroy_block(region, &mut snapshot, pos, face)
