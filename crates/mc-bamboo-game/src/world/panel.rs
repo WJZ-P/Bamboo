@@ -16,6 +16,8 @@ impl World {
         match ask.0 {
             Kind::Look(reply) => {
                 let mut view = View::of(&self.master.global);
+                // 没人在线歇着的时候，时间也停着。 / Paused while empty, time stands still too.
+                view.time_running &= !self.master.paused;
                 view.islands = self
                     .islands
                     .parked()

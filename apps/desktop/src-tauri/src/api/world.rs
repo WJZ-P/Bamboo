@@ -356,13 +356,16 @@ impl WorldInfo {
         let ticks = passed.as_millis() as i64 / MS_PER_TICK;
         let time = |info: &Self| info.day * DAY + info.day_time;
         let expected = time(self) + if self.time_running { ticks } else { 0 };
+        // 服务器歇着时天气的倒计时也停着，停着和照走都算对得上。
+        // The countdown stands still while the server is paused: either way fits.
         let weather = match (self.weather_left_ticks, now.weather_left_ticks) {
-            (Some(before), Some(now)) => i64::from(before) - ticks - i64::from(now),
+            (Some(before), Some(now)) => {
+                let gone = i64::from(before) - i64::from(now);
+                gone.abs().min((gone - ticks).abs())
+            }
             _ => 0,
         };
-        (time(now) - expected).abs() <= DRIFT
-            && weather.abs() <= DRIFT
-            && self.settled() == now.settled()
+        (time(now) - expected).abs() <= DRIFT && weather <= DRIFT && self.settled() == now.settled()
     }
 }
 

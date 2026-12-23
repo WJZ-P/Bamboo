@@ -205,6 +205,27 @@ test("the world is seen and changed from the panel", async (t) => {
   await rpc("stop_server", {});
 });
 
+test("a server resting with nobody online holds the clock and still answers", async (t) => {
+  const panel = await startPanel(t, ["pause-when-empty-seconds=1"]);
+  const { rpc } = panel;
+  await rpc("start_server", { settings: await rpc("load_settings") });
+  const page = await openPage(t, panel);
+  const { dayTime } = await until("the rest", async () => {
+    const world = await rpc("world_info");
+    return !world.timeRunning && world;
+  });
+  // Nothing moves, so nothing is pushed until the next sync is due.
+  await page.next("world", (world) => !world.timeRunning);
+  const pushed = page.count("world");
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  assert.ok(page.count("world") <= pushed + 1);
+  assert.equal((await rpc("world_info")).dayTime, dayTime);
+  const night = await rpc("change_world", { change: { kind: "time", to: "night" } });
+  assert.deepEqual([night.dayTime, night.timeRunning], [13000, false]);
+  await rpc("save_world");
+  await rpc("stop_server", {});
+});
+
 test("players are acted on by uuid, and nothing said becomes a command", async (t) => {
   const { rpc, rejected, port, dir, ...panel } = await startPanel(t, []);
   await rpc("start_server", { settings: await rpc("load_settings") });

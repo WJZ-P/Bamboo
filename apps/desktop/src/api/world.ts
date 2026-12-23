@@ -14,6 +14,7 @@ export interface WorldInfo {
   day: number;
   /** 0–23999，6000 是正午。 */
   dayTime: number;
+  /** 规则让时间停着，或者没人在线、服务器歇着时是 false。 / False while a rule or an empty, paused server holds time. */
   timeRunning: boolean;
   weather: Weather;
   /** 还有多少刻自己变天；不会自己变时是空的。 */
