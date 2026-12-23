@@ -2,7 +2,7 @@
 
 面向 Bamboo 1.3 开发版。按任务查找宿主函数，按游戏行为查找[事件和字段](https://wjz-p.github.io/Bamboo/plugins.html)。第一次写插件可先看[开发包和安装教程](plugin-guide.md)或[完整示例](#从进服到延迟问候)。
 
-原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误。对玩家离线、区块卸载等可预期的情况，应在回调内处理错误，避免插件被停用。
+原生 Rust 在 `on_load` 中用 `let api = registrar.api();` 取得 `Api`，可把它存在插件里。下文的 `player` 和 `entity` 是当前回调的句柄，`dim` 是维度句柄，`pos` 是整数方块坐标。示例是独立的调用片段，`?` 代表向上传递错误：从回调里返回的错误只算这一次没做成，宿主记日志，插件照常工作。玩家离线、区块卸载这类可预期的情况，想接着做后面的事就在回调内处理。
 
 WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件示例中的 `api::` 指 `bamboo_wasm::api`，`item` 是物品副本，`key` 是已声明的持久键。下表以 `BambooHostTable` 的字段名索引，另见 [C 头文件](../crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h)、[组件 WIT](../plugins/wasm-host/wit/1.3.0/plugin.wit)和[回调权限表](plugin-api.md#回调中的同步能力)。
 
@@ -61,7 +61,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_experience` | 设置经验 | `api.set_experience(player, xp)?` | `Experience` 包含等级、累计点数和进度。进度大于等于 0 且小于 1。 |
 | `set_game_mode` | 切换游戏模式 | `api.set_game_mode(player, 1)?` | 生存 0、创造 1、冒险 2、旁观 3。成功后同步玩家能力和名单。 |
 | `effect` | 查询一个状态效果 | `api.effect(player, effect_id)?` | 传效果注册编号。返回剩余刻数、等级和标志，无此效果时返回 `NOT_FOUND`。 |
-| `add_effect` | 施加状态效果 | `api.add_effect(player, effect)?` | `MobEffect` 中等级从 0 开始，持续时间用刻，−1 表示无限。 |
+| `add_effect` | 施加状态效果 | `api.add_effect(player, effect)?` | 玩家和生物句柄都行。`MobEffect` 中等级从 0 开始，持续时间用刻，−1 表示无限。生物免疫、已有更强的同种效果或被监听器拒绝时返回 `REFUSED`。 |
 | `remove_effect` | 移除状态效果 | `api.remove_effect(player, effect_id)?` | 传效果注册编号。未生效时返回 `NOT_FOUND`。 |
 | `inventory_slot` | 读取背包格摘要 | `api.inventory_slot(player, 0)?` | 快捷栏 0–8，主背包 9–35，护甲 36–39，副手 40。返回种类和数量，空格数量为 0。 |
 | `set_inventory_slot` | 写入背包格摘要 | `api.set_inventory_slot(player, 0, value)?` | `Item` 只含种类和数量。同种保留组件，换种使用默认组件。多格同时改变用 `commit_slots`。 |
@@ -98,8 +98,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `entity_by_uuid` | 按持久身份定位实体 | `api.entity_by_uuid(uuid)?` | 按 UUID 查找本岛可见的实体，返回当前句柄。 |
 | `entity_by_id` | 按运行时编号定位实体 | `api.entity_by_id(runtime_id)?` | 传本次运行的实体编号，返回本岛句柄。跨重启应保存 UUID。 |
 | `entity_subject` | 读取身份与位置 | `api.entity_subject(entity)?` | 返回句柄、UUID、类型和位置。WASM 的名称是 `entity_subject_of`。 |
-| `entity_velocity` | 读取三轴速度 | `api.entity_velocity(entity)?` | 返回 `Velocity`，各轴以格每刻为单位。 |
-| `set_entity_velocity` | 设置三轴速度 | `api.set_entity_velocity(entity, velocity)?` | 每轴须为 −10 到 10 之间的有限值。 |
+| `entity_velocity` | 读取三轴速度 | `api.entity_velocity(entity)?` | 玩家和实体句柄都行。返回 `Velocity`，各轴以格每刻为单位。 |
+| `set_entity_velocity` | 设置三轴速度 | `api.set_entity_velocity(entity, velocity)?` | 玩家和实体句柄都行，冲刺、击飞、跳跃板用它。每轴须为 −10 到 10 之间的有限值。推玩家会先问 `PlayerVelocity`，被拒绝返回 `REFUSED`。 |
 | `set_entity_position` | 在当前岛移动实体 | `api.set_entity_position(entity, destination)?` | 目标位置须已加载且属于本岛。玩家传送使用 `request_teleport`。 |
 | `set_entity_type` | 转换实体类型 | `api.set_entity_type(entity, type_id)?` | 传实体类型注册编号，保留运行时编号和 UUID。存在骑乘关系或涉及末影龙分体时可能被拒绝。 |
 | `entity_health` | 读取活体生命值 | `api.entity_health(entity)?` | 只适用于活体，返回 `f32`。玩家用 `health`。 |
@@ -108,9 +108,9 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `set_entity_ai` | 开关单个生物的原版 AI | `api.set_entity_ai(entity, false)?` | true 恢复原版 AI，false 设置 NoAI。不是自定义寻路，也不会冻结物理。实体事件只有快照时，先按 UUID 用 run_on_entity 调度。拒绝死亡生物、盔甲架和假人。 |
 | `entities_in` | 按范围和类型查非玩家实体 | `api.entities_in(area, Some(type_id))?` | `None` 匹配全部非玩家类型。按位置筛选，返回按句柄升序的 `EntitySubject` 快照。选区需完全持有，最多 16 个区块列、4,096 个候选、256 条结果，超限返回 `REFUSED`。 |
 | `raycast_entity` | 检测未被方块遮挡的首个实体 | `api.raycast_entity(from, to, entity)?` | 同维度线段，最长 64 格。末参数排除一个句柄，0 表示不排除。返回 `Option<abi::EntityHit>`，含主体、交点、距离。越过未持有区块返回 `NOT_OWNED`。[规则与示例](plugin-api-1.3.md#范围查询与射线) |
-| `entity_target` | 读取普通僵尸的攻击目标 | `api.entity_target(zombie)?` | 返回 `Option<abi::AttackTarget>`。检查 `kind` 区分 `ATTACK_TARGET_PLAYER` 和 `ATTACK_TARGET_MOB`，`entity` 是当前句柄，`uuid` 可跨刻保存。无有效目标返回 `None`。仅持岛时可用。 |
-| `set_entity_target` | 按 UUID 指定攻击目标 | `api.set_entity_target(zombie, target_uuid)?` | 目标玩家或生物必须与普通僵尸同维度且归当前回调持有。跨岛 NOT_OWNED，目标不存在或死亡 NOT_FOUND，无效目标 INVALID，不支持的主体或受限回调 UNAVAILABLE，TargetChange 否决 REFUSED。重复指定不重发。 |
-| `clear_entity_target` | 清除普通僵尸当前目标 | `api.clear_entity_target(zombie)?` | 可由 TargetChange 否决。已空则成功，不阻止 AI 以后重新选敌。[行为和示例](plugin-api-1.3.md#普通僵尸的攻击目标) |
+| `entity_target` | 读取生物的攻击目标 | `api.entity_target(zombie)?` | 返回 `Option<abi::AttackTarget>`。检查 `kind` 区分 `ATTACK_TARGET_PLAYER` 和 `ATTACK_TARGET_MOB`，`entity` 是当前句柄，`uuid` 可跨刻保存。无有效目标返回 `None`。仅持岛时可用。 |
+| `set_entity_target` | 按 UUID 指定攻击目标 | `api.set_entity_target(zombie, target_uuid)?` | 用目标选择器的生物都行：僵尸类、骷髅类、蜘蛛、苦力怕、末影人、灾厄村民、恶魂、狼、铁傀儡等。由大脑驱动的（村民、猪灵、监守者、旋风人等）、末影龙和不打人的动物返回 UNAVAILABLE。目标玩家或生物必须与它同维度且归当前回调持有。跨岛 NOT_OWNED，目标不存在或死亡 NOT_FOUND，无效目标 INVALID，不支持的主体或受限回调 UNAVAILABLE，TargetChange 否决 REFUSED。重复指定不重发。 |
+| `clear_entity_target` | 清除生物当前目标 | `api.clear_entity_target(zombie)?` | 可由 TargetChange 否决。已空则成功，不阻止 AI 以后重新选敌。[行为和示例](plugin-api-1.3.md#生物的攻击目标) |
 | `entity_name` | 读取自定义名称 | `api.entity_name(entity)?` | 返回文本组件的 JSON 表示。 |
 | `set_entity_name` | 设置或清除名称 | `api.set_entity_name(entity, name_json)?` | 传 JSON 文本组件。空字符串用于清除。 |
 | `entity_tags` | 列出实体标签 | `api.entity_tags(entity)?` | 返回 JSON 字符串数组的文本。这里查询实体自身的标签。 |
@@ -291,8 +291,8 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
-| `item_from_slot` | 复制一个格子的完整物品 | `api.copy_slot(target, 0)?` | 保留物品组件。生物装备用 DataTarget::entity(entity)，槽号按原版命令：主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106。 |
-| `item_to_slot` | 将副本写入目标格 | `api.write_slot(target, 1, item)?` | 覆盖指定格，不清空来源。生物装备按 item_from_slot 的槽号，例 api.write_slot(DataTarget::entity(entity), 103, helmet)?。按原版命令规则验证、触发装备更新。commit_slots 不支持生物装备。 |
+| `item_from_slot` | 复制一个格子的完整物品 | `api.copy_slot(target, 0)?` | 保留物品组件。玩家：0–8 快捷栏、9–35 背包、36–39 靴裤甲盔、40 副手，**手里那件用 98**（99–103 同生物装备），末影箱 200–226，光标 499。实体用 DataTarget::entity(entity)，槽号按原版命令：主手 98、副手 99、脚 100、腿 101、胸 102、头 103、身体 105、鞍 106；掉落物、展示框和物品展示是 0，箱船和容器矿车从 0 数。 |
+| `item_to_slot` | 将副本写入目标格 | `api.write_slot(target, 1, item)?` | 覆盖指定格，不清空来源。槽号同 item_from_slot，例 api.write_slot(DataTarget::entity(entity), 103, helmet)?。按原版命令规则验证、触发装备更新。commit_slots 不支持生物装备。 |
 | `item_new` | 创建新物品副本 | `api.new_item(item_id, 1)?` | 传物品注册编号和数量。返回临时副本，尚未放入背包。 |
 | `item_info` | 读取副本的种类和数量 | `item.info(api)?` | 返回 `Item`。要读取附魔或名称等组件，继续用副本接口。 |
 | `item_count` | 修改副本数量 | `item.set_count(api, 3)?` | 传新数量，写回格子前再检查堆叠限制。 |
@@ -403,7 +403,7 @@ fn greet_later(player: u64) -> Result<(), bamboo_wasm::Status> {
 | 状态 | 编号 | 如何处理 |
 |---|---:|---|
 | `OK` | 0 | 读取结果或继续执行。调度类调用成功表示已提交。 |
-| `PANICKED` | 1 | 查看宿主记录的失败回调，修复插件再重启。 |
+| `PANICKED` | 1 | 插件停用。查看宿主记录的失败回调，修复插件再重启。 |
 | `NO_CONTEXT` | 2 | 检查是否在有效回调中，避免复用过期的临时句柄。 |
 | `NOT_OWNED` | 3 | 检查区块是否加载、当前岛是否持有目标，或改为跟随目标调度。 |
 | `NOT_FOUND` | 4 | 检查对象、注册名或键是否存在。 |

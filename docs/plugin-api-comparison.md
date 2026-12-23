@@ -26,7 +26,7 @@ Bamboo 的 **224** 是 `HostTable` 中的函数指针数。原生 Rust SDK 的 2
 |---|---|---|
 | 生成、识别、跨刻跟随 | Entity、PersistentDataContainer | 可生成、读 UUID、加标签、写持久键、按 UUID 调度。跨岛后需重新确认归属。 |
 | 装备和战利品 | EntityEquipment、EntityDeathEvent | 可读写装备、设置逐槽掉率、观察槽位物品种类和数量的变化。可逐堆拦截掉落，尚不能整体编辑死亡掉落列表。 |
-| 选敌 | [Mob](https://jd.papermc.io/paper/26.3/org/bukkit/entity/Mob.html) | 原生和 WASM 插件均可[读、指定、清除普通僵尸的目标](plugin-api-1.3.md#普通僵尸的攻击目标)。原生和 WASM 都能用 `TargetChange` 否决。脑记忆生物暂不支持主动改换目标。 |
+| 选敌 | [Mob](https://jd.papermc.io/paper/26.3/org/bukkit/entity/Mob.html) | 原生和 WASM 插件均可[读、指定、清除生物的攻击目标](plugin-api-1.3.md#生物的攻击目标)。原生和 WASM 都能用 `TargetChange` 否决。脑记忆生物暂不支持主动改换目标。 |
 | 感知 | [World](https://jd.papermc.io/paper/26.3/org/bukkit/World.html) | `players_in` 查玩家。两套 SDK 还可用 [`entities_in` 和 `raycast_entity`](plugin-api-1.3.md#范围查询与射线) 读取本岛非玩家快照或未被方块遮挡的首个命中。暂不支持跨岛查询。 |
 | 巡逻和返航 | Paper [Pathfinder](https://jd.papermc.io/paper/26.3/com/destroystokyo/paper/entity/Pathfinder.html)、[MobGoals](https://jd.papermc.io/paper/26.3/com/destroystokyo/paper/entity/ai/MobGoals.html) | 原生和 WASM 支持[路径预检、指定目的地、暂停、停止与返航](plugin-api-1.3.md#导航与行为)，按实体挂载带优先级的插件目标。未开放 Brain 记忆树替换。 |
 | 属性和伤害 | AttributeInstance、[EntityDamageEvent](https://jd.papermc.io/paper/26.3/org/bukkit/event/entity/EntityDamageEvent.html) | 可读写基础属性、管理本插件的临时修饰符、取消受伤、查询伤害来源并在结算前[调整伤害](plugin-api-1.3.md#属性与战斗)。不提供逐个减伤步骤的覆盖。 |

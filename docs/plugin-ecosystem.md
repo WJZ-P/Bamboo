@@ -12,7 +12,7 @@ Spigot 项目仅作为功能参考，不能把 Bukkit 插件 JAR 直接放入 Ba
 | 权限：[LuckPerms](https://www.spigotmc.org/resources/luckperms.28140/) | 可以声明权限节点、查询权限并注册一个全服权限提供者 | 优先写权限组插件：UUID 成员、继承环检查、显式拒绝、持久化，查询时只读快照 |
 | 变量：[PlaceholderAPI](https://www.spigotmc.org/resources/placeholderapi.6245/) | Menus 和 Welcome 可在各自文本中替换玩家名 | 先共享展示变量，再开放有命名空间、长度限制和只读上下文的跨插件变量；变量不拼接进可执行命令 |
 | 经济服务：[Vault](https://www.spigotmc.org/resources/vault.34315/) | 原生和 WASM 支持[持久化货币、余额、转账、请求号去重](plugin-api-1.3.md#经济账本)，可通过服务信箱授权其他插件请求支付 | 还需由商店记录订单、补发和退款。账本提交与背包写入分别执行。 |
-| 自定义怪物：[MythicMobs](https://www.spigotmc.org/resources/⚔-mythicmobs-free-version-►the-1-custom-mob-creator◄.5702/) | 原生和 WASM 均可调属性、装备掉率、普通僵尸选敌、[导航和目标优先级](plugin-api-1.3.md#导航与行为)，原生与 WASM 均能否决选敌和监听受伤 | 插件管理巡逻与技能逻辑，暂不替换 Brain 记忆树。 |
+| 自定义怪物：[MythicMobs](https://www.spigotmc.org/resources/⚔-mythicmobs-free-version-►the-1-custom-mob-creator◄.5702/) | 原生和 WASM 均可调属性、装备掉率、选敌、[导航和目标优先级](plugin-api-1.3.md#导航与行为)，原生与 WASM 均能否决选敌和监听受伤 | 插件管理巡逻与技能逻辑，暂不替换 Brain 记忆树。 |
 
 ## 其他插件怎样复用虚拟窗口
 
@@ -60,7 +60,7 @@ api.set_entity_ai(entity, false)?;
 
 [可运行的双僵尸测试](../crates/bamboo-plugin-test/tests/mob_hooks.rs)使用生存模式玩家。它验证一只僵尸的开关不影响另一只，头盔在后续回调仍能读回，恢复 AI 后选敌事件既有被拒绝也有通过的情况。运行 `cargo test --locked -p bamboo-plugin-test --test mob_hooks`。
 
-原生插件也可以在持岛时主动指定玩家或其他生物。下面假设 `entity` 是普通僵尸，`player` 是当前岛上的生存玩家。按 UUID 解析目标时，插件可区分暂时不归本岛、目标消失和其他插件否决。
+原生插件也可以在持岛时主动指定玩家或其他生物。下面假设 `entity` 是一只僵尸，`player` 是当前岛上的生存玩家。按 UUID 解析目标时，插件可区分暂时不归本岛、目标消失和其他插件否决。
 
 ```rust
 let target_uuid = api.player(player)?.uuid;
@@ -72,6 +72,6 @@ if let Some(target) = api.entity_target(entity)? {
 }
 ```
 
-[两个插件的选敌测试](../crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)让一只僵尸攻击牛，对照僵尸仍然攻击玩家。各自的受害者都要实际掉血。清空只影响当前选择，保持目标的策略由测试插件在事件中实现。脑记忆和导航的边界见[接口约定](plugin-api-1.3.md#普通僵尸的攻击目标)。
+[两个插件的选敌测试](../crates/bamboo-plugin-test/tests/mob_hooks/targets.rs)让一只僵尸攻击牛，对照僵尸仍然攻击玩家。各自的受害者都要实际掉血。清空只影响当前选择，保持目标的策略由测试插件在事件中实现。脑记忆和导航的边界见[接口约定](plugin-api-1.3.md#生物的攻击目标)。
 
 不要默认每刻回调所有实体。优先用现有事件，少量需要持续行为的个体可用跟随 UUID 的定时任务；扩展目标选择或导航时，应验证零订阅开销、实体跨岛、目标退役和多人可见结果。

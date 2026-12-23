@@ -106,14 +106,69 @@ pub(super) fn block_world<T>(r: &mut Region, work: impl FnOnce(&mut BlockWorld<'
     value
 }
 
-// Ordinary zombies use Mob.target. Other species may store an attack target in
-// brain memory or have side effects on retargeting. Do not claim to support those.
-fn zombie(r: &Region, id: i32) -> Result<(&EntityPublic, Option<i32>), Status> {
+/// 会打人、目标记在 `Mob.target` 里的生物。大脑驱动的把目标记在记忆里，末影龙按阶段来，不打人的
+/// 设了也没用，都不收，免得插件以为设上了。
+/// Mobs that attack and keep their target in `Mob.target`. Brain-driven ones use memories, the
+/// dragon follows its phases and peaceful ones would ignore it; all are refused rather than
+/// silently accepted.
+fn hunts(kind: MobType) -> bool {
+    matches!(
+        kind,
+        MobType::Fox
+            | MobType::Wolf
+            | MobType::PolarBear
+            | MobType::Panda
+            | MobType::Ocelot
+            | MobType::Cat
+            | MobType::Zombie
+            | MobType::Husk
+            | MobType::ZombieVillager
+            | MobType::Drowned
+            | MobType::ZombifiedPiglin
+            | MobType::Skeleton
+            | MobType::Stray
+            | MobType::Bogged
+            | MobType::Parched
+            | MobType::WitherSkeleton
+            | MobType::Slime
+            | MobType::MagmaCube
+            | MobType::Witch
+            | MobType::Pillager
+            | MobType::Vindicator
+            | MobType::Evoker
+            | MobType::Illusioner
+            | MobType::Ravager
+            | MobType::Vex
+            | MobType::Creeper
+            | MobType::Spider
+            | MobType::CaveSpider
+            | MobType::Enderman
+            | MobType::Silverfish
+            | MobType::Endermite
+            | MobType::Phantom
+            | MobType::Guardian
+            | MobType::ElderGuardian
+            | MobType::Shulker
+            | MobType::Blaze
+            | MobType::Ghast
+            | MobType::Wither
+            | MobType::Dolphin
+            | MobType::Llama
+            | MobType::TraderLlama
+            | MobType::Bee
+            | MobType::IronGolem
+            | MobType::SnowGolem
+    )
+}
+
+/// 用目标选择器的生物和它现在的目标（官方 `Mob.target`）。
+/// A goal-driven mob and its current target, the official `Mob.target`.
+fn hunter(r: &Region, id: i32) -> Result<(&EntityPublic, Option<i32>), Status> {
     let actor = owned(r, id)?;
     let KindPublic::Mob(mob) = &actor.kind else {
         return Err(Status::UNAVAILABLE);
     };
-    if mob.mob_type != MobType::Zombie {
+    if !hunts(mob.mob_type) {
         return Err(Status::UNAVAILABLE);
     }
     if !mob.is_alive() {
@@ -172,7 +227,7 @@ fn live_target(r: &Region, actor: &EntityPublic, id: i32) -> Result<abi::AttackT
 }
 
 pub(super) fn current_target(r: &Region, id: i32) -> Result<abi::AttackTarget, Status> {
-    let (actor, Some(target)) = zombie(r, id)? else {
+    let (actor, Some(target)) = hunter(r, id)? else {
         return Ok(abi::AttackTarget::default());
     };
     // A goal can retain a stale UID until its next AI tick. Never return a
@@ -191,7 +246,7 @@ pub(super) fn change_target(
     id: i32,
     next: Option<abi::Uuid>,
 ) -> Result<(), Status> {
-    let (actor, previous) = zombie(r, id)?;
+    let (actor, previous) = hunter(r, id)?;
     let proposed = if let Some(request) = next {
         let uuid = uuid::Uuid::from_u64_pair(request.high, request.low);
         let uid = r.entities.registered_uid(uuid.as_bytes()).ok_or_else(|| {

@@ -189,13 +189,16 @@ impl Api {
         serde_json::from_slice(&bytes(|out| unsafe { f(target, out) })?)
             .map_err(|_| Status::INVALID)
     }
-    /// 从背包、容器或生物装备槽取得副本。 / Copy inventory, container or mob equipment.
-    /// Mob slots: hands 98–99, feet to head 100–103, body 105, saddle 106.
+    /// 取一格的副本。玩家：0–35 背包、36–39 靴裤甲盔、40 副手，手里那件用 98，末影箱 200–226。
+    /// 实体用原版命令的槽号：手 98–99、靴到盔 100–103、身体 105、鞍 106，掉落物和展示框是 0。
+    /// Copy one slot. Players: 0–35 inventory, 36–39 boots to helmet, 40 off hand, 98 for the
+    /// item in hand, 200–226 the ender chest. Entities use the official command ids: hands
+    /// 98–99, feet to head 100–103, body 105, saddle 106, and 0 for ground items and frames.
     pub fn copy_slot(self, target: abi::DataTarget, slot: i32) -> Result<ItemCopy, Status> {
         let f = self.0.item_from_slot.ok_or(Status::TOO_OLD)?;
         read(|out| unsafe { f(target, slot, out) }).map(ItemCopy)
     }
-    /// 覆盖背包、容器或生物装备槽。 / Replace inventory, container or mob equipment.
+    /// 覆盖一格，槽号同 [`Self::copy_slot`]。 / Replace one slot, numbered as in [`Self::copy_slot`].
     pub fn write_slot(
         self,
         target: abi::DataTarget,

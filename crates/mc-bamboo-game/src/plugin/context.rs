@@ -1104,8 +1104,13 @@ impl Context for Call<'_, '_> {
         self.subject_by_handle(entity)
     }
     fn entity_velocity(&mut self, entity: Handle) -> Result<abi::Velocity, Status> {
-        let (r, id) = self.entity_owner(entity)?;
-        let v = r.entities.public_at(id).ok_or(Status::NOT_OWNED)?.delta;
+        let v = if self.owned_region(entity).is_ok() {
+            let (r, id) = self.owned_region(entity)?;
+            r.players[&id].motion.delta
+        } else {
+            let (r, id) = self.entity_owner(entity)?;
+            r.entities.public_at(id).ok_or(Status::NOT_OWNED)?.delta
+        };
         Ok(abi::Velocity {
             x: v.x,
             y: v.y,
@@ -1119,8 +1124,20 @@ impl Context for Call<'_, '_> {
         {
             return Err(Status::INVALID);
         }
+        let value = mc_bamboo_core::Vec3::new(value.x, value.y, value.z);
+        if self.owned_region(entity).is_ok() {
+            // 和官方推人走同一条路：速度事件能拒绝，追踪器下一次同步时发给他自己和旁人。
+            // The official push path: the velocity event may veto, and the tracker sends the
+            // motion to the player and to onlookers.
+            let (r, id) = self.owned_region(entity)?;
+            let now = combat::live_player(r, id)?.motion.delta;
+            let push = value.add(mc_bamboo_core::Vec3::new(-now.x, -now.y, -now.z));
+            return crate::player_hurt::push_player(&mut r.hurt_parts(), id, push)
+                .map(|_| ())
+                .ok_or(Status::REFUSED);
+        }
         self.mutate_entity(entity, |e| {
-            e.set_velocity(mc_bamboo_core::Vec3::new(value.x, value.y, value.z));
+            e.set_velocity(value);
             Ok(())
         })
     }
@@ -1499,17 +1516,21 @@ impl Context for Call<'_, '_> {
             .push(GlobalEffect::GameMode { player: id, mode });
         Ok(())
     }
-    fn effect(&mut self, player: Handle, effect: i32) -> Result<abi::MobEffect, Status> {
-        let (r, id) = self.owned_region(player)?;
+    fn effect(&mut self, target: Handle, effect: i32) -> Result<abi::MobEffect, Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
         mc_bamboo_data::registries::mob_effect::name_of(effect).ok_or(Status::INVALID)?;
-        let e = r.players[&id]
-            .effects
-            .get(effect)
-            .ok_or(Status::NOT_FOUND)?;
-        Ok(super::entity_events::mob_effect(e))
+        let found = match target {
+            Target::Player(id) => r.players[&id].effects.get(effect),
+            Target::World(id) => combat::public_mob(r, id)?.status_effects.get(effect),
+        };
+        Ok(super::entity_events::mob_effect(
+            found.ok_or(Status::NOT_FOUND)?,
+        ))
     }
-    fn add_effect(&mut self, player: Handle, value: abi::MobEffect) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
+    fn add_effect(&mut self, target: Handle, value: abi::MobEffect) -> Result<(), Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
         mc_bamboo_data::registries::mob_effect::name_of(value.id).ok_or(Status::INVALID)?;
         if value.duration < -1
             || value.duration == 0
@@ -1527,15 +1548,38 @@ impl Context for Call<'_, '_> {
             value.particles != 0,
         );
         e.show_icon = value.icon != 0;
-        crate::player_effects::give(r, id, e);
-        Ok(())
+        match target {
+            Target::Player(id) => {
+                crate::player_effects::give(r, id, e);
+                Ok(())
+            }
+            // 免疫、已经有更强的同种效果、被监听器拒绝。
+            // Immune, already under a stronger one, or vetoed by a listener.
+            Target::World(id) => {
+                let chunk = r.entities.public_at(id).map(|row| row.chunk_position());
+                let added = entity_api::block_world(r, |world| world.add_mob_effect(id, e));
+                if let Some(chunk) = chunk {
+                    r.dirty.mark_entities(chunk);
+                }
+                added.then_some(()).ok_or(Status::REFUSED)
+            }
+        }
     }
-    fn remove_effect(&mut self, player: Handle, effect: i32) -> Result<(), Status> {
-        let (r, id) = self.owned_region(player)?;
+    fn remove_effect(&mut self, target: Handle, effect: i32) -> Result<(), Status> {
+        use crate::command::select::Target;
+        let (r, target) = self.living_holder(target)?;
         mc_bamboo_data::registries::mob_effect::name_of(effect).ok_or(Status::INVALID)?;
-        crate::player_effects::clear(r, id, Some(effect))
-            .then_some(())
-            .ok_or(Status::NOT_FOUND)
+        let removed = match target {
+            Target::Player(id) => crate::player_effects::clear(r, id, Some(effect)),
+            Target::World(id) => {
+                let chunk = r.entities.public_at(id).map(|row| row.chunk_position());
+                if let Some(chunk) = chunk {
+                    r.dirty.mark_entities(chunk);
+                }
+                entity_api::block_world(r, |world| world.clear_mob_effects(id, Some(effect)))
+            }
+        };
+        removed.then_some(()).ok_or(Status::NOT_FOUND)
     }
     fn kick(&mut self, player: Handle, reason: &str) -> Result<(), Status> {
         let target = player_id(player).ok_or(Status::INVALID)?;
@@ -1687,22 +1731,33 @@ impl Context for Call<'_, '_> {
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.copy_container_slot(target.owner, target.pos, slot);
         }
+        use crate::command::{select::Target, slots};
         if target.kind == abi::DATA_ENTITY {
-            let slot = crate::command::slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
-            let entity = self.entity_snapshot(target.owner)?;
-            let mob = entity.kind.mob().ok_or(Status::REFUSED)?;
-            return Ok(mob.equipment.get(slot).clone());
+            // 装备直接读快照；掉落物、展示框、物品展示、箱船和生物的背包走官方的槽位表。
+            // Equipment comes from the snapshot; ground items, frames, item displays, chest
+            // boats and mob inventories go through the official slot table.
+            if let Some(slot) = slots::equipment_slot_of_id(slot)
+                && let Some(mob) = self.entity_snapshot(target.owner)?.kind.mob()
+            {
+                return Ok(mob.equipment.get(slot).clone());
+            }
+            let (r, uid) = self.entity_owner(target.owner)?;
+            slots::unpack_vehicle(r, Target::World(uid), &[slot]);
+            return slots::entity_items(r, Target::World(uid))
+                .remove(&slot)
+                .ok_or(Status::INVALID);
         }
         if target.kind != abi::DATA_PLAYER {
             return Err(Status::INVALID);
         }
         let (r, id) = self.owned_region(target.owner)?;
-        r.players[&id]
-            .inventory
-            .slots
-            .get(inventory_index(slot)?)
-            .cloned()
-            .ok_or(Status::INVALID)
+        let player = &r.players[&id];
+        match player_slot(player, slot) {
+            Ok(index) => player.inventory.slots.get(index).cloned(),
+            // 末影箱、光标和随身合成格。 / The ender chest, the cursor and the crafting grid.
+            Err(_) => slots::entity_items(r, Target::Player(id)).remove(&slot),
+        }
+        .ok_or(Status::INVALID)
     }
     fn write_slot(
         &mut self,
@@ -1713,16 +1768,19 @@ impl Context for Call<'_, '_> {
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.write_container_slot(target.owner, target.pos, slot, item);
         }
+        use crate::command::{select::Target, slots};
         if target.kind == abi::DATA_ENTITY {
-            use crate::command::{select::Target, slots};
-            // Only equipment, not arbitrary entity containers or loot tables.
-            slots::equipment_slot_of_id(slot).ok_or(Status::INVALID)?;
             let (r, uid) = self.entity_owner(target.owner)?;
             let chunk = r
                 .entities
                 .public_at(uid)
                 .ok_or(Status::NOT_OWNED)?
                 .chunk_position();
+            if slots::equipment_slot_of_id(slot).is_none()
+                && !slots::entity_items(r, Target::World(uid)).contains_key(&slot)
+            {
+                return Err(Status::INVALID);
+            }
             if !slots::set_entity_slot(r, Target::World(uid), slot, item.clone()) {
                 return Err(Status::REFUSED);
             }
@@ -1733,18 +1791,21 @@ impl Context for Call<'_, '_> {
             return Err(Status::INVALID);
         }
         let (r, id) = self.owned_region(target.owner)?;
-        let slot = inventory_index(slot)?;
         let p = r.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
-        *p.inventory.slots.get_mut(slot).ok_or(Status::INVALID)? = item.clone();
-        crate::inventory::send_slot(p, &mut r.links, slot);
+        let Ok(index) = player_slot(p, slot) else {
+            return slots::set_entity_slot(r, Target::Player(id), slot, item.clone())
+                .then_some(())
+                .ok_or(Status::REFUSED);
+        };
+        *p.inventory.slots.get_mut(index).ok_or(Status::INVALID)? = item.clone();
+        crate::inventory::send_slot(p, &mut r.links, index);
         Ok(())
     }
     fn inventory_slot(&mut self, player: Handle, slot: i32) -> Result<abi::Item, Status> {
         let (region, id) = self.owned_region(player)?;
-        let item = region.players[&id]
-            .inventory
-            .slots
-            .get(inventory_index(slot)?)
+        let player = &region.players[&id];
+        let item = (player.inventory.slots)
+            .get(player_slot(player, slot)?)
             .ok_or(Status::INVALID)?;
         if item.is_empty() {
             return Ok(abi::Item::default());
@@ -1763,8 +1824,8 @@ impl Context for Call<'_, '_> {
     ) -> Result<(), Status> {
         use mc_bamboo_protocol::item::ItemStack;
         let (region, id) = self.owned_region(player)?;
-        let slot = inventory_index(slot)?;
         let p = region.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
+        let slot = player_slot(p, slot)?;
         let current = p.inventory.slots.get_mut(slot).ok_or(Status::INVALID)?;
         if value.count < 0
             || !(0..mc_bamboo_data::items::ITEMS.len() as i32).contains(&value.id)
