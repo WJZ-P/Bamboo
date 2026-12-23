@@ -109,6 +109,10 @@ pub(crate) enum Instances {
     Single,
 }
 
+/// 组件契约的次版本；原生契约先走一步，见 `wit/pending.py`。
+/// Minor version of the component contract. The native one is ahead, see `wit/pending.py`.
+const WIT_MINOR: u16 = 3;
+
 impl Manifest {
     /// 解析并核对清单。`stem` 是 `.wasm` 的文件名。
     /// Parse and check a manifest; `stem` is the `.wasm` file name.
@@ -129,7 +133,7 @@ impl Manifest {
             .and_then(|(major, minor)| {
                 Some((major.parse::<u16>().ok()?, minor.parse::<u16>().ok()?))
             })
-            .is_some_and(|(major, minor)| major == 1 && minor <= mc_bamboo_plugin_abi::ABI_MINOR);
+            .is_some_and(|(major, minor)| major == 1 && minor <= WIT_MINOR);
         if !supported {
             return Err(format!(
                 "manifest abi {:?} is not supported by contract 1.3",

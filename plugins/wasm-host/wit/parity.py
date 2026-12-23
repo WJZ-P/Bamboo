@@ -5,6 +5,8 @@ Refuse an unmapped type or a duplicate so new HostTable entries cannot silently 
 """
 import re
 
+import pending
+
 SCALAR = {"Handle": "u64", "u64": "u64", "u32": "u32", "u16": "u16", "u8": "u8",
           "i64": "s64", "i32": "s32", "f32": "f32", "f64": "f64", "bool": "bool"}
 VIEW = {"Food": "FoodView", "Experience": "XpView", "AttributeModifier": "ModifierValue",
@@ -54,7 +56,7 @@ def rust(ty, sdk=False):
 
 def fields(src, name):
     body = src.split(" " + name + " {", 1)[1].split("});", 1)[0]
-    return re.findall(r"^\s*(\w+): (\w+),", body, re.M)
+    return pending.keep(name, re.findall(r"^\s*(\w+): (\w+),", body, re.M))
 
 
 def wit_type(ty):
@@ -99,7 +101,11 @@ def generate(src, static, wit_name):
     imports = []
     table = src.split("HostTable {", 1)[1].split("});", 1)[0]
     existing = set(re.findall(r"import ([\w-]+):", static)) - {"add-suggestion", "network-reply"}
+    waiting = set(pending.FUNCTIONS)
     for doc, name, callback in re.findall(r"/// ([^\n]+)\n\s+(\w+): Option<(\w+)>", table):
+        if name in waiting:
+            waiting.remove(name)
+            continue
         wire = "entity-subject-of" if name == "entity_subject" else name.replace("_", "-")
         if wire in existing:
             existing.remove(wire)
@@ -169,6 +175,9 @@ def generate(src, static, wit_name):
         call = ", ".join(k for k, _ in args)
         sdk.append(f"/// {doc}\npub fn {NAMES.get(name, name)}({params})->Result<{result_ty(True)},Status>{{"
                    f"ok(bindings::{name}({call}))}}")
-    if existing or len(imports) + len(re.findall(r"import [\w-]+:", static)) - 2 != table.count("Option<"):
+    if waiting:
+        raise ValueError(f"pending functions missing from HostTable: {sorted(waiting)}")
+    carried = table.count("Option<") - len(pending.FUNCTIONS)
+    if existing or len(imports) + len(re.findall(r"import [\w-]+:", static)) - 2 != carried:
         raise ValueError(f"unmatched host imports: {existing}")
     return "\n".join(types + imports), "\n".join(native), "\n".join(sdk)

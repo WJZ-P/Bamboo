@@ -34,10 +34,11 @@ def extract_sdk(archive, temp):
                 raise ValueError(f"unexpected SDK entry: {name}")
         bundle.extractall(temp)
     sdk = temp / archive.stem
-    version = tomllib.loads((sdk / "crates/bamboo-plugin/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    host = tomllib.loads((sdk / "plugins/wasm-host/Cargo.toml").read_text(encoding="utf-8"))
+    wit = host["workspace"]["package"]["version"]
     for name in ("crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h", "crates/bamboo-plugin-test/src/lib.rs",
                  "tools/new-plugin.py", "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
-                 "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{version}/plugin.wit"):
+                 "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{wit}/plugin.wit"):
         if not (sdk / name).is_file():
             raise ValueError(f"missing SDK file: {name}")
     workspace = tomllib.loads((sdk / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]

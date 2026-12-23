@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""从 C ABI 1.3 生成组件契约、事件表和宿主侧的事件转换。
+"""从 C ABI 生成组件契约 1.3、事件表和宿主侧的事件转换；还没接的 1.4 部分列在 pending.py。
 
-Generate the component contract, the event table and the host event conversions
-from the C ABI 1.3.
+Generate component contract 1.3, the event table and the host event conversions from the
+C ABI. The 1.4 additions that are not carried yet are listed in pending.py.
 
     python3 plugins/wasm-host/wit/generate.py          # 重新生成 / regenerate
     python3 plugins/wasm-host/wit/generate.py --check  # 只核对 / verify only
@@ -15,11 +15,15 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 import parity
+import pending
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CONTRACT = ROOT / "crates/mc-bamboo-plugin-abi/src/contract.rs"
 VERSION = "1.3.0"
+# guest 看到的次版本是组件契约的，不是原生契约的。
+# Guests see the minor version of the component contract, not of the native one.
+MINOR = VERSION.split(".")[1]
 
 KEYWORDS = {
     "use", "type", "func", "resource", "own", "borrow", "record", "flags", "variant", "enum",
@@ -92,7 +96,12 @@ def parse():
         fields = records.get(name)
         if not fields or fields[0][0] != "header":
             continue
-        events.append((number, constant, name, fields[1:]))
+        if constant in pending.EVENTS:
+            continue
+        events.append((number, constant, name, pending.keep(name, fields[1:])))
+    unknown = pending.EVENTS - set(numbers)
+    if unknown:
+        raise SystemExit(f"pending events missing from the contract: {sorted(unknown)}")
     return events
 
 
@@ -498,7 +507,7 @@ def render_constants():
         CONTRACT.read_text(encoding="utf-8"),
     ):
         if ty != "u16" or name in ("ABI_MAJOR", "ABI_MINOR", "CANCELLED"):
-            lines.append(f"pub const {name}: {ty} = {value};")
+            lines.append(f"pub const {name}: {ty} = {MINOR if name == 'ABI_MINOR' else value};")
     return "\n".join(lines)
 
 
