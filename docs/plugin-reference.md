@@ -504,9 +504,16 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 维度、区域和区块票（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`。组件插件暂时没有这些函数。
+> 组件插件暂时没有这些函数。
 
 坐标带 `x, z` 的是区块坐标。`watch_region` 圈一片地方，玩家进出时来 `RegionCross`；配合 `registrar.listen_in`，别的事件也只在圈里才来，保护插件不用自己过滤。
+
+- `RegionCross` 进一次报一次、出一次报一次，走路、坐骑带着走、传送、重生、换维度、进服、离服都算，两座岛合并或拆开不会多报。`cause` 说是哪一种。人站着不动、区域圈到他身上或者撤掉了，原因是 `CROSS_REGION`。
+- 用了 `WATCH_ASK` 的区域能拦走路、坐骑和同一维度里的传送，这时 `can_cancel` 为 1。重生、换维度、进服和离服拦不了。几片都要问、后面那片不许时，前面问过的会再收到一次反方向的，`can_cancel` 为 0，按收到的记就不会错。
+- `RegionCross` 里只读得到这名玩家的身份和位置，要动他就 `run_on_player`。
+- `listen_in` 登记的事件，没有这片区域的岛上和没登记一样，红石缓存这类快路照走。
+- 一个插件最多圈 65,536 片、持 1,024 张票，票一共最多盖 16,384 个区块，再多 `REFUSED`。
+- 存进存档的票，插件没装的时候也留着，只是那段时间不加载区块；装回来就接着算。
 
 | 接口 | 作用 | 原生 Rust 调用 | 参数、返回与注意事项 |
 |---|---|---|---|
@@ -515,18 +522,18 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `dimensions` | 列出维度 | `api.dimensions()?` | 任何线程。返回句柄列表。 |
 | `dimension_info` | 读维度资料 | `api.dimension_info(dim)?` | 任何线程。最低高度、高度、海平面、坐标比例、难度和种子。 |
 | `game_rule` | 读游戏规则 | `api.game_rule(dim, "keep_inventory")?` | 返回文本。没有这条规则 `NOT_FOUND`。 |
-| `set_game_rule` | 改游戏规则 | `api.set_game_rule(dim, "keep_inventory", "true")?` | 排到主控，下一刻生效。现在各维度共用一份。没有这条规则 `NOT_FOUND`，值不对 `INVALID`。 |
-| `world_spawn` | 读世界出生点 | `api.world_spawn()?` | 返回 `SpawnPoint`。 |
+| `set_game_rule` | 改游戏规则 | `api.set_game_rule(dim, "keep_inventory", "true")?` | 排到主控，下一刻生效。现在各维度共用一份。没有这条规则 `NOT_FOUND`，值不对 `INVALID`，属于没开的试验内容 `REFUSED`。 |
+| `world_spawn` | 读世界出生点 | `api.world_spawn()?` | 返回 `SpawnPoint`，坐标是方块的角。 |
 | `set_world_spawn` | 设置世界出生点 | `api.set_world_spawn(at)?` | 排到主控，下一刻生效。 |
-| `when_loaded` | 等一片区块到齐 | `api.when_loaded(dim, 0, 0, 2, 200, 1)?` | 半径 0–32，等多少刻。到齐后在拥有它的岛上 `on_task`，超时进 `on_retired`。想接着占住用 `when_loaded_and_hold`，它返回票。 |
+| `when_loaded` | 等一片区块到齐 | `api.when_loaded(dim, 0, 0, 2, 200, 1)?` | 半径 0–32，等 1–72,000 刻。到齐后在拥有它的岛上 `on_task`，超时进 `on_retired`。想接着占住用 `when_loaded_and_hold`，它返回票。 |
 | `acquire_chunk_ticket_at` | 申请带半径和档位的区块票 | `api.acquire_chunk_ticket_at(dim, 0, 0, 1, abi::TICKET_BLOCKS, false)?` | 只加载、方块照走、实体也走三档。最后一项写进存档，重启后用 `chunk_tickets` 找回。用 `release_chunk_ticket` 放。 |
 | `chunk_tickets` | 列出自己的区块票 | `api.chunk_tickets()?` | 返回 `ChunkTicket` 列表，重启前存下的也在。 |
-| `world_directory` | 取跟着世界走的数据目录 | `api.world_directory()?` | 任何线程，`on_load` 里也行。返回 `<世界>/data/bamboo_plugins/<插件 id>` 的绝对路径，备份、恢复、换世界都带着它。`on_load` 里只能读，`on_enable` 起能写。世界不存盘 `UNAVAILABLE`。 |
+| `world_directory` | 取跟着世界走的数据目录 | `api.world_directory()?` | 任何线程，`on_load` 里也行。返回 `<世界>/data/bamboo_plugins/<插件 id>` 的绝对路径，备份、恢复、换世界都带着它。`on_load` 里只能读，目录可能还没有，`on_enable` 起能写。备份不收 `.log`、`.key`、`.pem` 这类文件和 `logs`、`plugins`、`backups` 这几个目录名，也不收链接；文件名要能写进 ZIP，别用冒号。世界不存盘 `UNAVAILABLE`。 |
 | `watch_region` | 圈一片区域 | `api.watch_region(area, abi::WATCH_CROSSING, 1)?` | 多大都行，下一刻生效，返回句柄。`WATCH_ASK` 是进出之前先问，可以拦；`WATCH_LISTEN_ONLY` 只给 `listen_in` 用，不能和别的一起。 |
 | `unwatch_region` | 撤掉区域 | `api.unwatch_region(region)?` | 插件停用时宿主会替你撤。 |
 | `listen_in` | 只听自己区域里的事件 | `registrar.listen_in(abi::BLOCK_BREAK, abi::NORMAL, false, 1)?` | 只在 `on_load`，参数和 `registrar.event` 一样，进 `on_event`。没有坐标的事件 `INVALID`。 |
-| `island_time_left` | 问这一刻还剩多少时间 | `api.island_time_left()?` | 返回微秒，用完是 0。分多刻做的活照着它停手。 |
-| `server_metrics` | 读服务器运行状况 | `api.server_metrics()?` | 任何线程。TPS、平均和最慢的刻耗时、人数、岛数、运行刻数。`stale` 为 1 是这份已经旧了。 |
+| `island_time_left` | 问这一刻还剩多少时间 | `api.island_time_left()?` | 返回微秒，用完是 0，只在有世界的回调里。分多刻做的活照着它停手。 |
+| `server_metrics` | 读服务器运行状况 | `api.server_metrics()?` | 任何线程。TPS、平均和最慢的刻耗时、人数、岛数、运行刻数。每秒更新一次，`stale` 为 1 是超过 2.5 秒没更新，服务器卡住了。 |
 
 ## 命令、权限和控制台（1.4）
 
@@ -555,7 +562,7 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 
 ## 自己的线程、合岛和出错原因（1.4）
 
-> 实现还在接，接上之前本节的函数返回 `UNAVAILABLE`；`remote_schedule` 和 `remote_log` 因为还拿不到有效的句柄，返回 `NO_CONTEXT`。组件插件暂时没有这些函数。
+> `run_together`、`retire_reason`、`on_islands_merged` 已经能用。`remote`、`last_error` 还在接，接上之前返回 `UNAVAILABLE`；`remote_schedule` 和 `remote_log` 因为还拿不到有效的句柄，返回 `NO_CONTEXT`。组件插件暂时没有这些函数。
 
 插件自己起的线程不能直接用 `Api`。先在任意回调里取一个 `Remote`，它能跨线程传，插件停用以后失效。
 
@@ -564,10 +571,10 @@ WASM Rust 在 `load` 中登记，运行时用 `bamboo_wasm::api` 模块。组件
 | `remote` | 取能给自己线程用的句柄 | `api.remote()?` | 任何回调。返回 `Remote`，可以克隆。 |
 | `remote_schedule` | 从自己的线程回到世界 | `remote.schedule(plan, 1)?` | `TaskPlan` 和 `api.schedule` 一样，到期进 `on_task`；另有 `remote.run_global(0, 1)`。最多 65,536 件在等，多了 `REFUSED`；停用以后 `NO_CONTEXT`。 |
 | `remote_log` | 从自己的线程写日志 | `remote.log(abi::LOG_INFO, "connected")?` | 停用以后 `NO_CONTEXT`。 |
-| `run_together` | 把几名玩家的岛合在一起借一次 | `api.run_together(&[a, b], 1, 1)?` | 1–8 人。只等这几座岛，到期进 `on_task`，里面能同时动这几个人，适合面对面交易。有人不在线进 `on_retired`。 |
-| `retire_reason` | 问为什么没办成 | `api.retire_reason()?` | 只在 `on_retired` 里，别处 `NO_CONTEXT`。`RETIRED_*`：没加载、不在线、被拒绝、被替换、超时、目标没了、关服。 |
+| `run_together` | 把几名玩家的岛合在一起借一次 | `api.run_together(&[a, b], 1, 1)?` | 1–8 人。只等这几座岛，到期进 `on_task`，里面能同时动这几个人，适合面对面交易。有人不在线进 `on_retired`；有人正在换维度或看片尾就等他，超过 200 刻也进 `on_retired`。 |
+| `retire_reason` | 问为什么没办成 | `api.retire_reason()?` | 只在 `on_retired` 里，别处 `NO_CONTEXT`。`RETIRED_*`：没加载、不在线、被拒绝、被替换、超时、目标没了、关服。关服时还在等的都会收到最后这一种，早于 `on_disable`。 |
 | `last_error` | 读最近一次失败的原因 | `api.last_error()?` | 这条线程上最近一次失败的宿主调用叫什么、错在哪，写日志调试用。 |
-| `on_islands_merged` | 合岛时怎么并一个槽 | `registrar.on_islands_merged(7, 1)?` | 只在 `on_load`。两座岛都写过这个槽时进 `Plugin::on_islands_merged`，返回留下的值。 |
+| `on_islands_merged` | 合岛时怎么并一个槽 | `registrar.on_islands_merged(7, 1)?` | 只在 `on_load`。两座岛都写过这个槽时进 `Plugin::on_islands_merged`，返回留下的值；只有一边写过就留那一边的。回调里只能算，不能调别的函数读写世界。 |
 
 ## 从进服到延迟问候
 
