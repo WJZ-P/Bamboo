@@ -36,7 +36,7 @@ python3 tools/my-greeter/package.py
 `--locked`，让 Cargo 把它记入本地锁文件。[ID 与目录规则](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#复制模板)
 
 - Rust SDK 位于 `crates/bamboo-plugin`，C 头文件位于 `crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h`。
-- `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试。普通插件无需链接游戏实现。
+- `crates/bamboo-plugin-test` 借助随包附带的游戏源码运行进程内测试，[写法和例子](https://wjz-p.github.io/Bamboo/docs/plugin-guide.html#写测试)。普通插件无需链接游戏实现。
 
 ### 选敌示例
 

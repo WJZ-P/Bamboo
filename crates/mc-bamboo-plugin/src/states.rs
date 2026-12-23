@@ -76,7 +76,7 @@ pub fn parse(text: &str) -> Result<Handle, Status> {
 }
 
 /// 方块名和全部属性，[`parse`] 读得回来。 / The block with every property, readable by [`parse`].
-pub(crate) fn format(state: Handle) -> Result<String, Status> {
+pub fn format(state: Handle) -> Result<String, Status> {
     let (state, block) = block_of(state)?;
     let mut out = block.name.to_owned();
     let mut index = (state - block.first_state) as usize;

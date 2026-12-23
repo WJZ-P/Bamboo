@@ -100,6 +100,9 @@ dependencies = [
  "mc-bamboo-plugin",
  "mc-bamboo-protocol",
  "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
