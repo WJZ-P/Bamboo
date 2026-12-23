@@ -14,6 +14,7 @@ mod live;
 mod log_bridge;
 mod metrics;
 mod plugins;
+mod private_file;
 #[path = "panel/session.rs"]
 mod session;
 mod settings;

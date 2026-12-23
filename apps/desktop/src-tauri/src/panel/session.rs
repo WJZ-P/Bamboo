@@ -40,6 +40,7 @@ use uuid::Uuid;
 use crate::{
     Panel,
     controller::now_ms,
+    private_file,
     text::{Text, text},
 };
 
@@ -351,7 +352,10 @@ impl Sessions {
     /// If it cannot be written, the old file goes: a device that was signed out must not be let in
     /// again after a restart because the disk was full.
     fn save(&self, stored: &Stored) {
-        if let Err(error) = write(&self.file, stored) {
+        let written = serde_json::to_vec(stored)
+            .map_err(io::Error::from)
+            .and_then(|bytes| private_file::replace(&self.file, &bytes));
+        if let Err(error) = written {
             tracing::warn!("写不了 / cannot write {FILE}: {error}");
             let _ = fs::remove_file(&self.file);
         }
@@ -415,25 +419,6 @@ pub fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-}
-
-/// 整个写好再换上去，别的用户读不了。 / Written whole, then swapped in; other users cannot read it.
-fn write(file: &Path, stored: &Stored) -> io::Result<()> {
-    let new = file.with_extension("json.tmp");
-    // 上次没写完的可能权限不对。 / One left from before may have other permissions.
-    let _ = fs::remove_file(&new);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&new)
-        .and_then(|mut out| io::Write::write_all(&mut out, &serde_json::to_vec(stored)?))
-        .and_then(|()| fs::rename(&new, file));
-    if written.is_err() {
-        let _ = fs::remove_file(&new);
-    }
-    written
 }
 
 /// 只认常见的，名字固定，浏览器自己报的那串不会进日志和界面。

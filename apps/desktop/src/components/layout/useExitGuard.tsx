@@ -1,7 +1,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import styled from "styled-components";
 
+import { type CloseQuestion, closeWindow, isMac, onCloseAsked, tellWindow } from "../../api/desktop";
 import { isPanel, logout } from "../../api/panel";
 import type { ServerPhase } from "../../state/ServerContext";
 import { useSettingsDraft } from "../../state/SettingsDraft";
@@ -25,59 +26,52 @@ function report(title: string, error: unknown) {
   toastStore.push({ kind: "error", title, body: errorText(error), icon: "warning" });
 }
 
-/** A browser tab never owns the server. The desktop window owns the whole process. */
+/**
+ * A browser tab never owns the server. The desktop window shares its process, but closing only puts
+ * the window away; the backend decides when to ask and what (see `api/desktop.ts`).
+ */
 export function useExitGuard(phase: ServerPhase) {
   const { unsaved } = useSettingsDraft();
   const dirty = unsaved > 0;
   const desktopPhase = isPanel ? "stopped" : phase;
   const running = desktopPhase === "running";
   const busy = desktopPhase === "starting" || desktopPhase === "stopping";
-  const guarded = dirty || running || busy;
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<CloseQuestion | null>(null);
   const [closing, setClosing] = useState(false);
-  const [attempt, setAttempt] = useState(0);
   const leaving = useRef(false);
-  const unwatch = useRef<() => Promise<void>>(async () => {});
 
   useLayoutEffect(() => {
     // Never turn a wait notice into a different confirmation under the pointer.
-    setAsking(false);
+    setAsking(null);
   }, [desktopPhase, dirty]);
 
-  useLayoutEffect(() => {
-    if (!guarded || leaving.current) return;
-    if (isPanel) {
-      window.addEventListener("beforeunload", beforeUnload);
-      return () => window.removeEventListener("beforeunload", beforeUnload);
-    }
+  useEffect(() => {
+    if (!isPanel || !dirty || leaving.current) return;
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [dirty]);
 
-    // Tauri's listener is async. Serialize replacement with the previous unlisten
-    // so StrictMode and rapid edit/undo cycles cannot leave duplicate handlers.
-    let disposed = false;
-    const registration = unwatch.current().then(() => {
-      if (disposed) return;
-      return getCurrentWindow().onCloseRequested(event => {
-        event.preventDefault();
-        if (!disposed && !leaving.current && !document.querySelector('[role="dialog"]')) {
-          setAsking(true);
-        }
-      });
-    }).catch(error => {
-      if (!disposed) report("系统关闭提醒未启用，请使用标题栏关闭", error);
+  useEffect(() => {
+    if (isPanel) return;
+    const listening = onCloseAsked((question) => {
+      if (!leaving.current && !document.querySelector('[role="dialog"]')) setAsking(question);
     });
-    let cleanup: Promise<void> | undefined;
-    const release = () => {
-      disposed = true;
-      return cleanup ??= registration.then(stop => stop?.());
-    };
-    unwatch.current = release;
-    return () => { void release().catch(error => report("解除关闭提醒失败", error)); };
-  }, [guarded, attempt]);
+    return () => void listening.then((stop) => stop());
+  }, []);
+  // 上面那个先登记，后端收到这句时已经在听了。 / Runs after the listener above has registered.
+  useEffect(() => {
+    if (!isPanel) void tellWindow(dirty).catch(() => {});
+  }, [dirty]);
 
-  const exit = async () => {
-    if (leaving.current || busy) return;
+  const exit = async (how: "away" | "leave") => {
+    if (leaving.current) return;
+    if (how === "away") {
+      setAsking(null);
+      await closeWindow("away").catch((error) => report("关闭失败", error));
+      return;
+    }
     leaving.current = true;
-    if (running) setClosing(true);
+    if (!isPanel) setClosing(true);
     try {
       if (isPanel) {
         await logout();
@@ -85,36 +79,47 @@ export function useExitGuard(phase: ServerPhase) {
         window.removeEventListener("beforeunload", beforeUnload);
         window.location.reload();
       } else {
-        // The native close path owns graceful shutdown. Never send stop_server
-        // here: a second stop while saving can be interpreted as a force quit.
-        await unwatch.current();
-        await getCurrentWindow().close();
+        // The backend stops and saves the server before it exits. Never send stop_server here: a
+        // second stop while saving can be interpreted as a force quit.
+        await closeWindow("leave");
       }
     } catch (error) {
       leaving.current = false;
       setClosing(false);
-      setAsking(false);
-      setAttempt(n => n + 1);
+      setAsking(null);
       report(dirty ? "退出失败，修改仍保留" : "关闭失败", error);
     }
   };
   const cancel = () => {
-    if (!leaving.current) setAsking(false);
+    if (!leaving.current) setAsking(null);
   };
   const confirmLabel = isPanel ? "放弃并退出" : running ? "停服存盘并关闭" : "放弃并关闭";
   return {
     requestExit: () => {
       if (leaving.current) return;
-      if (guarded) setAsking(true);
-      else void exit();
+      if (!isPanel) void getCurrentWindow().close();
+      else if (dirty) setAsking("leave");
+      else void exit("leave");
     },
-    confirmation: (closing || (asking && guarded)) && (
+    confirmation: (closing || asking) && (
       <Modal labelledBy="exit-title" onClose={cancel}>
         <Confirmation>
           {closing ? (
             <>
-              <h2 id="exit-title">正在停服存盘…</h2>
-              <p role="status">存盘完成后，应用会自动退出。</p>
+              <h2 id="exit-title">正在退出…</h2>
+              <p role="status">服务器存好世界以后，应用会自动退出。</p>
+            </>
+          ) : asking === "away" ? (
+            <>
+              <h2 id="exit-title">关掉窗口，服务器接着开</h2>
+              <p>
+                窗口只是收起来，玩家照常玩。以后关窗口都是这样，不再提醒。要再打开窗口或者停服，点
+                {isMac ? "屏幕顶上菜单栏" : "任务栏"}里的竹子图标。
+              </p>
+              <footer>
+                <Button type="button" onClick={() => void exit("leave")}>停服并退出</Button>
+                <Button type="button" $variant="bamboo" onClick={() => void exit("away")}>收起窗口</Button>
+              </footer>
             </>
           ) : busy ? (
             <>
@@ -132,7 +137,7 @@ export function useExitGuard(phase: ServerPhase) {
               {isPanel && <p>这个浏览器要重新输入令牌才能再进来。服务器不会停。</p>}
               <footer>
                 <Button type="button" onClick={cancel}>{dirty ? "继续编辑" : "取消"}</Button>
-                <Button type="button" $variant="redstone" onClick={() => void exit()}>{confirmLabel}</Button>
+                <Button type="button" $variant="redstone" onClick={() => void exit("leave")}>{confirmLabel}</Button>
               </footer>
             </>
           )}

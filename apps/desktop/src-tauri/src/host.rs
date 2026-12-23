@@ -1,9 +1,11 @@
 //! Native paths and event dispatch. The headless binary supplies its own host.
 use crate::{
-    controller::{HostInfo, OS},
+    controller::{HostInfo, OS, STATE_EVENT},
+    live::PLAYERS_EVENT,
     plugins,
     settings::OLD_SETTINGS_FILE,
     text::{Answer, text},
+    tray, window,
 };
 use mc_bamboo_server::timeline::Who;
 use std::{
@@ -31,13 +33,19 @@ pub fn emit(
     name: &str,
     value: impl serde::Serialize + Clone,
 ) -> Result<(), tauri::Error> {
-    app.emit(name, value)
+    if [STATE_EVENT, PLAYERS_EVENT].contains(&name) {
+        tray::changed(app);
+    }
+    if listened(app) {
+        app.emit(name, value)?;
+    }
+    Ok(())
 }
 
-/// 有没有界面在听推送。桌面窗口一直开着。
-/// Whether any UI listens for events. The desktop window is always there.
-pub fn listened(_: &AppHandle) -> bool {
-    true
+/// 有没有界面在听推送。窗口收起来时网页已经关了。
+/// Whether any UI listens for events. While the window is put away its page is closed.
+pub fn listened(app: &AppHandle) -> bool {
+    app.get_webview_window(window::LABEL).is_some()
 }
 
 /// 启动前按桌面默认路径找服务器目录。自定义应用目录仍交给运行时解析。

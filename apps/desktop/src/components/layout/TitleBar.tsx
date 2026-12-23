@@ -1,3 +1,4 @@
+import { isMac, TRAFFIC_LIGHTS } from "../../api/desktop";
 import { isPanel } from "../../api/panel";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
@@ -213,7 +214,7 @@ export function TitleBar({ staticSky }: { staticSky: boolean }) {
   ];
 
   return (
-    <Bar data-tauri-drag-region>
+    <Bar data-tauri-drag-region style={!isPanel && isMac ? { paddingLeft: TRAFFIC_LIGHTS } : undefined}>
       <Brand>
         <Item name="bamboo" />
         <span>Bamboo{isPanel ? " · Web" : ""}</span>
@@ -263,7 +264,7 @@ export function TitleBar({ staticSky }: { staticSky: boolean }) {
         <BackdropButton type="button" title="退出面板" aria-label="退出面板" onClick={requestExit}>
           <Glyph name="close" />
         </BackdropButton>
-      ) : (
+      ) : isMac ? null : (
         <WindowControls>
           {buttons.map(({ label, glyph, danger, run }) => (
             <WindowButton key={glyph} type="button" aria-label={label} title={label} $danger={danger} onClick={run}>

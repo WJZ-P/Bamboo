@@ -2276,6 +2276,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "include_dir",
+ "libc",
  "mc-bamboo-game",
  "mc-bamboo-server",
  "rfd",

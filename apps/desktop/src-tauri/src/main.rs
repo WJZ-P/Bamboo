@@ -10,6 +10,7 @@ mod api;
 mod backend;
 mod commands;
 mod controller;
+mod first_copy;
 mod history;
 mod host;
 mod jobs;
@@ -17,23 +18,31 @@ mod live;
 mod log_bridge;
 mod metrics;
 mod plugins;
+mod private_file;
 mod settings;
 mod text;
+mod tray;
+mod window;
 
 use mc_bamboo_server::logging::LogGuard;
 use std::{
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use crate::{
     backend::Backend,
+    first_copy::Reply,
     log_bridge::{LogHub, setup_logging},
+    window::Desk,
 };
+
+/// 第二次打开的那一份来叫时用。 / For when a second copy asks for the window.
+static APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn main() {
     let logs = Arc::new(LogHub::default());
@@ -43,30 +52,39 @@ fn main() {
         .clone()
         .or_else(|| host::early_server_directory(context.config(), dirs::data_dir()))
         .map(|directory| log_or_leave(&directory, &logs));
-    // Tauri otherwise creates WebView2 in LocalAppData before setup runs.
-    let window = portable.as_ref().map(|root| {
-        let config = &mut context.config_mut().app.windows[0];
-        config.create = false;
-        (config.clone(), root.join(".bamboo-webview"))
-    });
-    tauri::Builder::default()
+    // 窗口都由 `window` 来建：记住的位置要先算好；便携版的 WebView2 也不能建在 LocalAppData 里。
+    // `window` builds every window: its place has to be worked out first, and a portable copy must
+    // not have Tauri create WebView2 in LocalAppData before setup runs.
+    let config = &mut context.config_mut().app.windows[0];
+    config.create = false;
+    let config = config.clone();
+    let web_data = portable.as_ref().map(|root| root.join(".bamboo-webview"));
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(tray::menu_bar);
+    builder
         .manage(host::Portable(portable))
         .manage(Arc::new(Backend::new(Arc::clone(&logs))))
-        .setup(move |app| {
-            let guard = match early_guard {
-                Some(guard) => guard,
-                None => {
-                    let directory =
-                        settings::server_directory(app.handle()).map_err(std::io::Error::other)?;
-                    log_or_leave(&directory, &logs)
-                }
-            };
-            app.manage(guard);
-            if let Some((config, data)) = window {
-                tauri::WebviewWindowBuilder::from_config(app, &config)?
-                    .data_directory(data)
-                    .build()?;
+        .on_menu_event(|app, event| tray::chosen(app, event.id().as_ref()))
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                tray::close(window.app_handle());
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => Desk::moved(window.app_handle()),
+            _ => {}
+        })
+        .setup(move |app| {
+            let directory =
+                settings::server_directory(app.handle()).map_err(std::io::Error::other)?;
+            let opened = early_guard.unwrap_or_else(|| log_or_leave(&directory, &logs));
+            app.manage(opened);
+            app.manage(Desk::new(directory, config, web_data));
+            let _ = APP.set(app.handle().clone());
+            tray::build(app.handle());
+            #[cfg(unix)]
+            tray::leave_when_told(app.handle());
+            window::open(app.handle())?;
             backend::spawn_background(app.handle(), app.state::<Arc<Backend>>().inner());
             Ok(())
         })
@@ -78,34 +96,79 @@ fn main() {
             commands::open_server_dir,
             commands::open_connect_help,
             commands::change_plugins_dir,
+            tray::close_window,
+            tray::page_state,
+            tray::zoom,
         ])
         .build(context)
         .expect("Tauri 应用启动失败")
         .run(exit_handler());
 }
 
-/// 装日志。同一个服务器目录已经在别处开着时说一声就退出，不碰人家的文件。
-/// Set up logging, or say so and leave when this server directory is already open elsewhere.
-fn log_or_leave(directory: &Path, logs: &Arc<LogHub>) -> LogGuard {
-    setup_logging(directory, logs).unwrap_or_else(|error| {
-        eprintln!("{error}");
+/// 占住目录以后留着的东西，退出时收拾。 / What comes with the claimed directory, put away on exit.
+struct Opened {
+    logs: LogGuard,
+    door: Mutex<Option<first_copy::Door>>,
+}
+
+/// 占住目录、装日志。同一个服务器目录已经在别的窗口开着时，把那个窗口拿到前面，自己退出；是网页面板
+/// 或者命令行占着就说一声。都不碰人家的文件。
+///
+/// Claim the directory and set up logging. When another window has this server directory open, bring
+/// that one to the front and leave; when a panel or a terminal has it, say so. Neither touches its
+/// files.
+fn log_or_leave(directory: &Path, logs: &Arc<LogHub>) -> Opened {
+    let guard = setup_logging(directory, logs).unwrap_or_else(|error| {
+        let say = match first_copy::call(directory) {
+            Some(Reply::Shown) => std::process::exit(0),
+            Some(Reply::Leaving) => "Bamboo 正在存盘退出，等它关好了再打开。\n\
+                 Bamboo is still saving before it exits. Open it again once it is done."
+                .to_owned(),
+            None => error.to_string(),
+        };
+        eprintln!("{say}");
         // 双击打开的没有终端可看。 / Opened from an icon, there is no terminal to read.
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Bamboo")
-            .set_description(error.to_string())
+            .set_description(say)
             .show();
         std::process::exit(1)
-    })
+    });
+    let door = first_copy::listen(directory, || match APP.get() {
+        Some(app) if app.state::<Desk>().leaving.load(Ordering::Acquire) => Reply::Leaving,
+        Some(app) => {
+            window::show(app);
+            Reply::Shown
+        }
+        // 还在启动，窗口马上就有。 / Still starting; the window is on its way.
+        None => Reply::Shown,
+    });
+    if let Err(error) = &door {
+        tracing::warn!(
+            "第二次打开时没法把窗口叫到前面 / a second copy cannot find this one: {error}"
+        );
+    }
+    Opened {
+        logs: guard,
+        door: Mutex::new(door.ok()),
+    }
 }
 
-/// Keep the runtime alive while the world saves. Waiting synchronously on
-/// Tauri's event loop would block the worker tasks that notify the window.
+/// 退出前先停服存盘。平时让事件循环接着转，网页还能显示「正在存盘」；窗口收起来时最后一个窗口也没了，
+/// Tauri 会以为该退出，这时不走。
+///
+/// Stop and save the server before leaving. The event loop keeps turning meanwhile, so the page can
+/// say that it is saving. Putting the window away leaves none, which Tauri takes for the end; it is
+/// not.
 fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
     let mut requested = false;
     let drained = Arc::new(AtomicBool::new(false));
-    move |handle, event| {
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+    move |handle, event| match event {
+        RunEvent::ExitRequested {
+            api, code: None, ..
+        } if !requested => api.prevent_exit(),
+        RunEvent::ExitRequested { api, code, .. } => {
             if !drained.load(Ordering::Acquire) {
                 api.prevent_exit();
                 if !requested {
@@ -119,21 +182,31 @@ fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
                     });
                 }
             }
-        } else {
-            flush_logs_on_exit(handle, event);
         }
+        // 点了程序坞里的图标。 / The icon in the Dock was clicked.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => window::show(handle),
+        RunEvent::Exit => {
+            // Mac 注销、关机、从程序坞退出时不问就到这里，只能在这里等存完盘。
+            // Logging out, shutting down or quitting from the Dock on a Mac comes straight here;
+            // this is the only place left to wait for the save.
+            if !drained.load(Ordering::Acquire) {
+                let backend = Arc::clone(&handle.state::<Arc<Backend>>());
+                tauri::async_runtime::block_on(backend.server.shutdown());
+            }
+            put_away(handle);
+        }
+        _ => {}
     }
 }
 
-/// 应用退出前把还排着队的日志行刷到磁盘：Tauri 退出时走 `std::process::exit`，不跑析构。
-///
-/// Flush queued log lines before the app exits: Tauri exits through
-/// `std::process::exit`, which runs no destructors.
-fn flush_logs_on_exit(handle: &AppHandle, event: RunEvent) {
-    if matches!(event, RunEvent::Exit)
-        && let Some(guard) = handle.try_state::<LogGuard>()
-    {
-        guard.flush();
+/// Tauri 退出时走 `std::process::exit`，不跑析构：排着队的日志要先刷到磁盘，给第二份看的文件也要删掉。
+/// Tauri exits through `std::process::exit`, which runs no destructors: write out the queued log
+/// lines and remove the file left for a second copy.
+fn put_away(handle: &AppHandle) {
+    if let Some(opened) = handle.try_state::<Opened>() {
+        opened.logs.flush();
+        drop(window::lock(&opened.door).take());
     }
 }
 

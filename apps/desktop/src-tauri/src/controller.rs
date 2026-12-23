@@ -37,7 +37,7 @@ use crate::{
 };
 
 /// 服务端状态变化时发给界面的事件名。 / Sent to the UI whenever the server's state changes.
-const STATE_EVENT: &str = "bamboo://state";
+pub const STATE_EVENT: &str = "bamboo://state";
 
 /// 启动时最多等世界打开这么久，过了就先显示运行中。
 /// The longest a start waits for the world to open before it shows as running.
@@ -269,6 +269,11 @@ impl ServerController {
             warn!(%error, "failed to send the server state to the window");
         }
         snapshot
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn state(&self) -> State {
+        self.status().state
     }
 
     pub fn is_running(&self) -> bool {

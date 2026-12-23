@@ -34,7 +34,7 @@ use crate::{
     host::{AppHandle, emit},
 };
 
-const PLAYERS_EVENT: &str = "bamboo://players";
+pub const PLAYERS_EVENT: &str = "bamboo://players";
 const LIVE_PLAYERS_EVENT: &str = "bamboo://live-players";
 const ISLANDS_EVENT: &str = "bamboo://islands";
 
@@ -116,6 +116,12 @@ impl Watchers {
     /// 谁在线，和最后推出去的那份一样。 / Who is online, the same as was pushed last.
     pub fn players(&self) -> PlayersFrame {
         self.shown().players.clone()
+    }
+
+    /// 几个人在线，给托盘用。 / How many are online, for the tray.
+    #[cfg(feature = "desktop")]
+    pub fn online(&self) -> usize {
+        self.shown().players.players.len()
     }
 
     /// 掉队的标签页要补的：事件名和内容，合起来是现在的全部。
