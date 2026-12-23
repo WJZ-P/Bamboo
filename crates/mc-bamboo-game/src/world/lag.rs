@@ -100,9 +100,14 @@ impl World {
 mod tests {
     use std::time::Duration;
 
+    use mc_bamboo_world::director::HOME_REGION;
+
     use super::*;
+    use crate::inbound::Inbound;
+    use crate::island::IslandTestHook;
     use crate::world::island_hybrid_tests::{bounded, console, island_of_group, prepare, scene};
     use crate::world::island_split_tests::Scene;
+    use crate::world::tests::Harness;
 
     /// 岛还在外面跑的时候关窗口：说得出是哪一片、上面是谁，不去碰那个岛；它回来以后细看
     /// 一刻，指出挤在一处的牛。
@@ -180,6 +185,54 @@ mod tests {
             }
             let (entities, _) = found.expect("细看过");
             assert!(entities >= 50, "{entities}");
+        });
+    }
+
+    /// 不分岛的世界在自己的线程上跑，卡了一样细看。
+    /// A world kept in one piece runs on a thread of its own and is surveyed just the same.
+    #[test]
+    fn a_world_in_one_piece_is_surveyed_too() {
+        bounded(|| {
+            let mut server = Harness::new_with_island_threads(2, true, 1);
+            server.join_and_settle("Kitten");
+            for _ in 0..50 {
+                let summon = "summon cow 4 -60 4".to_owned();
+                let sent = server.inbox_sender().send(Inbound::ConsoleCommand(summon));
+                assert!(sent.is_ok());
+            }
+            server.tick();
+            server.tick();
+            let (send, events) = std::sync::mpsc::channel();
+            server.world.watch_lag(move |event| {
+                let _ = send.send(event);
+            });
+            // 假的刻钟，跳过开服那一段。 / A made-up clock, past the settling time.
+            let mut now = Instant::now();
+            server.world.watch_tick(now, now, now);
+            now += Duration::from_secs(60);
+            let home = server.world.islands.get_mut(HOME_REGION).unwrap();
+            home.test_hook = Some(IslandTestHook::Lag(Duration::from_millis(60)));
+            let evidence = loop {
+                server.tick();
+                now += Duration::from_millis(80);
+                server.world.watch_tick(now, now, now);
+                let slow = events.try_iter().find_map(|event| match event {
+                    LagEvent::Slow(evidence) => Some(evidence),
+                    _ => None,
+                });
+                if let Some(evidence) = slow {
+                    break evidence;
+                }
+            };
+            assert!(
+                matches!(evidence.place, LagPlace::Area { .. }),
+                "{evidence:?}"
+            );
+            assert!(evidence.entities >= 50, "细看过：{evidence:?}");
+            assert!(
+                evidence.on_cpu.is_some(),
+                "量过自己的 CPU 时间：{evidence:?}"
+            );
         });
     }
 }

@@ -3584,6 +3584,7 @@ impl World {
             let ticket = self.islands.next_ticket();
             let slot = self.islands.slot_mut(id).expect("岛在表里");
             let mut island = slot.take(ticket);
+            island.errand = self.master.lag.as_mut().and_then(|lag| lag.errand(id));
             island.dispatch();
             let hint = island.last_worker;
             if let Err(mut island) = pool.dispatch(hint, island, ticket) {
