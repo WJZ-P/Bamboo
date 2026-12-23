@@ -31,6 +31,7 @@ mod server;
 #[cfg(test)]
 mod test_log;
 mod tick_metrics;
+pub mod timeline;
 
 pub use code_of_conduct::CodeOfConductError;
 pub use config::{

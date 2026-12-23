@@ -6,13 +6,13 @@
 use std::path::Path;
 
 use mc_bamboo_game::{admin, management::roster};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{config_files::ConfigFiles, lists::ListDirectory};
 
 /// 哪一份名单。 / Which list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Roster {
     /// 管理员，`ops.json`。 / Operators.
