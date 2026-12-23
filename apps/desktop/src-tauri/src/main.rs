@@ -103,6 +103,14 @@ fn exit_handler() -> impl FnMut(&AppHandle, RunEvent) {
                 }
             }
         } else {
+            // Mac 上按 ⌘Q、从程序坞退出、注销、关机时不问就到 `Exit`，进程随后就没了：只能在这里
+            // 停服，等存完盘。
+            // ⌘Q, quitting from the Dock, logging out and shutting down on a Mac come straight to
+            // `Exit`, right before the process ends. This is the only place left to stop the
+            // server and wait for the save.
+            if matches!(event, RunEvent::Exit) && !drained.load(Ordering::Acquire) {
+                tauri::async_runtime::block_on(handle.state::<ServerController>().shutdown());
+            }
             flush_logs_on_exit(handle, event);
         }
     }
