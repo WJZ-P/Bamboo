@@ -15,10 +15,7 @@
 
 use mc_bamboo_command::ParsedCommand;
 
-use crate::{
-    command::{Action, CommandWorld, class, source},
-    inbound::PlayerId,
-};
+use crate::command::{Action, CommandWorld, class};
 
 /// 自己站位的命令（都是 [`class::CommandScope::World`]）。`execute` 的每一步只看不动或者自己
 /// 站，链尾再单独算一次；`function`、`return` 里的每条命令也是。
@@ -58,17 +55,12 @@ const STANDS: &[&str] = &[
 /// 执行 `parsed` 之前站好位置。
 ///
 /// Find the footing for `parsed` before it runs.
-pub(super) fn settle(
-    world: &mut CommandWorld<'_>,
-    source: PlayerId,
-    parsed: &ParsedCommand,
-    action: Option<Action>,
-) {
+pub(super) fn settle(world: &mut CommandWorld<'_>, parsed: &ParsedCommand, action: Option<Action>) {
     if !world.is_seated() {
         return;
     }
     if matches!(action, Some(Action::Plugin(_) | Action::PluginTree(..))) {
-        return plugin(world, source, action);
+        return plugin(world, action);
     }
     let root = parsed.input.trim_start_matches('/');
     let root = root.split_whitespace().next().unwrap_or("");
@@ -79,22 +71,24 @@ pub(super) fn settle(
     }
 }
 
-/// 插件的命令：声明要看整个世界的把全部岛拼起来，别的站到来源实体的地上（来源是玩家、控制台
-/// 时在家）。
+/// 插件的命令：声明要看整个世界的把全部岛拼起来，别的在家执行，来源是哪个岛上的实体都一样：
+/// 回调只看得到、动得了发起人自己的岛（`IslandPlugins::owner`）。经 `execute in` 到了别的维度时
+/// 那里没有这个限制，整个维度插件都看得到，也得全拼。
 ///
-/// A plugin's command: one declared to see the whole world joins every island, any other stands
-/// on the ground of the source entity (home for a player or the console).
-fn plugin(world: &mut CommandWorld<'_>, source: PlayerId, action: Option<Action>) {
-    let whole = matches!(action, Some(Action::PluginTree(tree, _))
-    if world.plugins.as_ref().is_some_and(|local| {
-        local.session.hooks.command_trees()[tree].world
-    }));
-    if whole {
-        return world.join_everything();
-    }
+/// A plugin's command: one declared to see the whole world joins every island. Any other runs at
+/// home whatever island its source entity is on, because the callback can see and touch only the
+/// sender's own island (`IslandPlugins::owner`). Once `execute in` has moved it to another
+/// dimension that limit is not there, the plugin sees the whole dimension, and that takes every
+/// island as well.
+fn plugin(world: &mut CommandWorld<'_>, action: Option<Action>) {
     world.go_home();
-    if let Some(entity @ source::Entity::World(_)) = source::of(world, source).entity {
-        world.region_of(entity);
+    let confined = world.plugins.as_ref().is_some_and(|local| {
+        let whole = matches!(action, Some(Action::PluginTree(tree, _))
+            if local.session.hooks.command_trees()[tree].world);
+        local.owner.is_some() && !whole
+    });
+    if !confined {
+        world.join_everything();
     }
 }
 

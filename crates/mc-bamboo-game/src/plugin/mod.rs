@@ -60,7 +60,7 @@ pub(crate) mod combat;
 mod entity_events;
 mod persistent;
 pub(crate) use entity_events::{
-    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities,
+    EntityBridge, attack_entity, bind_borrowed_entities, bind_entities, bind_visited,
 };
 
 pub(crate) struct IslandPlugins {

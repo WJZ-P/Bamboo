@@ -586,12 +586,13 @@ fn dispatch_ready(
     command: &str,
     parsed: ParsedCommand,
 ) {
-    if region.is_seated() {
-        let action = region_commands(region).actions.get(parsed.action);
-        settle::settle(region, source, &parsed, action.copied().flatten());
-        if class::pools(&parsed.input) {
-            return region.pooled(|region| dispatch_here(port, region, source, command, parsed));
-        }
+    // 和 `run_compiled` 一样：先站好，只碰玩家的再把各维度的玩家合到一起。
+    // As in `run_compiled`: find the footing, then pool the dimensions' players for player-only
+    // commands.
+    let action = region_commands(region).actions.get(parsed.action);
+    settle::settle(region, &parsed, action.copied().flatten());
+    if class::pools(&parsed.input) {
+        return region.pooled(|region| dispatch_here(port, region, source, command, parsed));
     }
     dispatch_here(port, region, source, command, parsed);
 }
@@ -669,7 +670,7 @@ pub(crate) fn run_compiled(
     parsed: &ParsedCommand,
     action: Option<Action>,
 ) -> Result<(), CommandFail> {
-    settle::settle(region, source, parsed, action);
+    settle::settle(region, parsed, action);
     // 只碰玩家的命令在主控上借了几个维度时合池：别的维度的玩家临时并进当前维度那一份。
     // Player-only commands run pooled when the master lent several dimensions: the other
     // dimensions' players join the current share for the duration.

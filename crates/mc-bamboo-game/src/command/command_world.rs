@@ -565,7 +565,7 @@ impl<'a> CommandWorld<'a> {
         };
         match seats {
             [] => all.go_home(dim),
-            &[one] if !all.join_only() => all.wear(one),
+            &[one] => all.wear(one),
             many => {
                 all.go_home(dim);
                 if all.apart(dim, many) {

@@ -235,7 +235,7 @@ pub(super) fn spot(centers: &[ChunkPos], group: usize, x: i32, dy: i32, z: i32) 
     format!("{} {} {}", pos.x, pos.y, pos.z)
 }
 
-fn perform(side: &mut Side, step: &Step) {
+pub(super) fn perform(side: &mut Side, step: &Step) {
     match step {
         Step::Player(group, line) => {
             let client = first_of(&side.scene, *group);
@@ -530,8 +530,13 @@ pub(super) struct Setting {
     /// 每个岛的时钟都不一样（混合驱动下丢过刻的岛）。
     /// Every island on its own clock (as after dropped ticks under the hybrid drive).
     pub(super) skewed: bool,
-    /// 下界也有一个岛。 / The nether has an island too.
+    /// 下界也有一个岛，站着一名玩家（[`DEEP`]）。
+    /// The nether has an island too, with a player on it ([`DEEP`]).
     pub(super) nether: bool,
+    /// 装一个什么事件都听的插件，也比它收到的事件（`island_plugin_tests`）。
+    /// A plugin listening to everything is installed and its events are compared too
+    /// (`island_plugin_tests`).
+    pub(super) recorder: bool,
 }
 
 impl Setting {
@@ -539,27 +544,39 @@ impl Setting {
         cows: true,
         skewed: false,
         nether: false,
+        recorder: false,
     };
 }
 
-/// 加载下界的区块 (0, 0)，下界就有了一个岛。
-/// Load chunk (0, 0) of the nether, which gives the nether an island.
+/// 下界的那名玩家算第几组。 / The group of the player in the nether.
+pub(super) const DEEP: usize = 3;
+
+/// 让下界有一个岛：强制加载区块 (0, 0)，一名 OP 站在上面。由他发的命令，主世界就是有好几个岛的
+/// 「别的维度」。
+///
+/// Give the nether an island: chunk (0, 0) is force-loaded with an op on it. For the commands he
+/// sends, the overworld is the other dimension, with several islands.
 fn load_nether(side: &mut Side) {
-    let (dim, chunk) = (DimId::Nether, ChunkPos::new(0, 0));
-    let server = &mut side.scene.server;
-    server.world.force_chunk_in(dim, chunk, true);
+    let scene = &mut side.scene;
+    scene
+        .server
+        .world
+        .force_chunk_in(DimId::Nether, ChunkPos::new(0, 0), true);
+    let client = scene.server.join_and_settle("deep");
+    make_op(scene, &client);
+    scene.clients.push((DEEP, client.clone()));
+    let line = "execute in minecraft:the_nether run tp deep 8 100 8";
+    perform(side, &Step::Console(line.to_owned()));
     for _ in 0..64 {
-        if server
-            .world
-            .islands
-            .island_of_chunk_in(dim, chunk)
-            .is_some()
-        {
+        side.scene.server.tick();
+        let islands = &side.scene.server.world.islands;
+        let island = islands.island_of_player(client.id);
+        if island.is_some_and(|id| crate::island::dim_of(id) == DimId::Nether) {
+            side.scene.server.receive_all_chunks(&client);
             return;
         }
-        server.tick();
     }
-    panic!("下界的区块没能加载");
+    panic!("没有到下界");
 }
 
 /// 对照里任何一处恐慌（包括世界内部的断言）时，打出跑到哪一步和整串步骤。
@@ -667,6 +684,9 @@ pub(super) fn compare(
         furnish_entities(&mut full, false);
         furnish_entities(&mut on_demand, break_kind == BorrowBreak::MissUuid);
     }
+    let _recorders = setting
+        .recorder
+        .then(|| [&mut full, &mut on_demand].map(super::island_plugin_tests::Installed::new));
     align(&mut full, &mut on_demand);
     let mut spread = 0;
     if setting.skewed {
@@ -703,13 +723,20 @@ pub(super) fn compare(
         // the next tick's inbound phase: reset between each world's request
         // and tick so both draw the same sequence. `/spreadplayers` takes a new seed every
         // time, like vanilla, and is pinned to one seed on both sides too.
-        for (name, side) in [("全拼", &mut full), ("按需", &mut on_demand)] {
-            running.side = name;
-            crate::command::select::reset_shuffle_random();
-            crate::command::spread::pin_random_seed(index as i64);
-            perform(side, step);
-            side.scene.server.tick();
+        let [left_events, right_events] =
+            [("全拼", &mut full), ("按需", &mut on_demand)].map(|(name, side)| {
+                running.side = name;
+                crate::command::select::reset_shuffle_random();
+                crate::command::spread::pin_random_seed(index as i64);
+                let _ = super::island_plugin_tests::take_events();
+                perform(side, step);
+                side.scene.server.tick();
+                super::island_plugin_tests::take_events()
+            });
+        for (left, right) in left_events.iter().zip(&right_events) {
+            assert_eq!(left, right, "{what}：插件收到的事件");
         }
+        assert_eq!(left_events.len(), right_events.len(), "{what}：事件数");
         let left_frames = frames(&full);
         let right_frames = frames(&on_demand);
         assert_eq!(left_frames, right_frames, "{what}：每名玩家收到的字节");
@@ -754,7 +781,7 @@ fn every_command_shape_matches_a_full_join() {
 /// 一个种子的命令池：坐标和玩家名都按这个种子的岛布局。
 ///
 /// One seed's command pool, with coordinates and names from its layout.
-fn pool_for(seed: u64) -> Vec<Vec<Step>> {
+pub(super) fn pool_for(seed: u64) -> Vec<Vec<Step>> {
     let mut scene = Side::new(seed, true);
     let mut names = BTreeMap::new();
     for group in 0..scene.scene.centers.len() {
@@ -1014,6 +1041,8 @@ fn narrow_commands_borrow_only_their_targets() {
         }
         let sender = first_of(&side.scene, 0);
         let other = &names[&1];
+        let hooks = &side.scene.server.region().entities.hooks;
+        let heard = hooks.mask & mc_bamboo_blocks::entity::hooks::POTION != 0;
         let cases = [
             // 改自己的模式：只读自己脚下，自己的岛。
             ("gamemode creative".to_owned(), 1),
@@ -1035,8 +1064,9 @@ fn narrow_commands_borrow_only_their_targets() {
                 "effect clear @e[type=minecraft:cow] minecraft:slowness".to_owned(),
                 3,
             ),
-            // 只选玩家的选择器：一个别的岛都不借。
-            ("effect clear @a".to_owned(), 1),
+            // 只选玩家的选择器：一个别的岛都不借。带着听效果事件的空插件跑时
+            // （`BAMBOO_TEST_PLUGIN`）要站到每名玩家的岛上，事件算那个岛的。
+            ("effect clear @a".to_owned(), if heard { 3 } else { 1 }),
             // 打别的岛上的玩家：可能致死，掉落物按他的位置归属，借他的岛。
             (format!("damage {other} 1"), 2),
             // 只选身边 5 格的牛：别的岛上的牛都离得远，只用自己的岛。

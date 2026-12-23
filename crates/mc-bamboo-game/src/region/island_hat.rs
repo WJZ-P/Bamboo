@@ -2,19 +2,20 @@
 //! （岛的实施计划 4.5.1）。
 //!
 //! 命令的动作要的是「一份 `Region`」：地上的东西（方块、容器、实体、计划刻……）加上全服的
-//! 东西（全部玩家和他们的链路、发起人的岛的随机源、全局快照、排着的全局改动）。全服的那些
-//! 就是帽子。要在哪个岛上动手，就把帽子换到那个岛上：只对调几十个字段，和岛有多大无关，
+//! 东西（全部玩家和他们的链路、发起人的岛的随机源和插件、全局快照、排着的全局改动）。全服的
+//! 那些就是帽子。要在哪个岛上动手，就把帽子换到那个岛上：只对调几十个字段，和岛有多大无关，
 //! 不用把两边的区块和实体搬到一起。随机源跟着帽子走，所以不管在哪个岛上动手，取的都是发起人
 //! 的岛的随机数，和把全部岛拼成一个时一样。
 //!
 //! The hat: while the master runs a command, the state that follows the command rather than
 //! the ground changes hands between islands of one dimension (island plan 4.5.1). A command's
 //! action wants "one `Region`": what is on the ground (blocks, containers, entities, scheduled
-//! ticks, ...) plus what is server-wide (every player with their links, the sender's island's
-//! random sources, the global snapshot, queued global changes). The latter is the hat. To act
-//! on an island, move the hat there: a few dozen fields trade places whatever the island's
-//! size, and no chunk or entity moves. The random sources travel with it, so wherever the
-//! command acts it draws from the sender's island, as when every island is joined into one.
+//! ticks, ...) plus what is server-wide (every player with their links, the random sources and
+//! plugins of the sender's island, the global snapshot, queued global changes). The latter is
+//! the hat. To act on an island, move the hat there: a few dozen fields trade places whatever
+//! the island's size, and no chunk or entity moves. The random sources travel with it, so
+//! wherever the command acts it draws from the sender's island, as when every island is joined
+//! into one.
 
 use std::mem::swap;
 
@@ -68,11 +69,11 @@ impl Region {
             last_action_millis,
             peer_ips,
             sleep,
+            plugins,
             // 地上的，和各岛自己的缓存、配置、计时。
             // The ground, and each island's own caches, settings and timers.
             hook_mask: _,
             extended_hooks: _,
-            plugins: _,
             dim: _,
             facts: _,
             chunk_observers: _,
@@ -167,6 +168,9 @@ impl Region {
         swap(admin_changes, &mut other.admin_changes);
         swap(last_action_millis, &mut other.last_action_millis);
         swap(peer_ips, &mut other.peer_ips);
+        // 实体表上的钩子留在地上，由 `Seats::wear` 改接到家的桥。
+        // The hooks on the entity table stay; `Seats::wear` reconnects them to home's bridge.
+        swap(plugins, &mut other.plugins);
         // 睡觉人数是从玩家表数出来的。 / Sleep counts are read off the player table.
         sleep.mark_stale();
         other.sleep.mark_stale();

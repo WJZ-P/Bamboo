@@ -19,7 +19,7 @@ use std::{
 use mc_bamboo_core::ChunkPos;
 
 use super::{
-    island_borrow_tests::{Setting, Side, Step, compare, spot},
+    island_borrow_tests::{DEEP, Setting, Side, Step, compare, spot},
     island_crossing_tests::{first_of, name_of},
     island_split_tests::{with_stack, with_stacks},
 };
@@ -129,6 +129,14 @@ pub(super) fn gap(centers: &[ChunkPos]) -> String {
     let chunk = ChunkPos::new(centers[1].x + 5, centers[1].z);
     let pos = super::island_split_tests::at(chunk, 3, super::island_split_tests::Y + 1, 3);
     format!("{} {} {}", pos.x, pos.y, pos.z)
+}
+
+/// 这一步把东西放到或者看向没有岛加载的地方。
+/// Whether this step puts something, or looks, where no island is loaded.
+pub(super) fn off_the_ground(centers: &[ChunkPos], step: &Step) -> bool {
+    let gap = gap(centers);
+    let mut lines = step.lines().iter();
+    lines.any(|line| line.contains(&gap) || line.contains("100000"))
 }
 
 /// 每一类选实体的命令，一类一串；坐标和玩家名按 `centers` 的岛布局。
@@ -413,6 +421,7 @@ fn wide_cases(
                 "execute as @e[type=cow,tag=herd] at @s run tp @s ~ ~ ~ 45 10",
                 "tp @e[tag=stand] @e[type=cow,sort=furthest,limit=1]",
                 "execute as @e[tag=stand] at @s run setblock ~ ~3 ~ minecraft:stone",
+                "execute as @e[type=cow,tag=herd] at @s run teleport @s ~ ~1 ~",
             ]);
             steps.extend([
                 Step::Console(format!("tp @e[type=cow,tag=herd] {}", c(0, 5, 1, 5))),
@@ -560,7 +569,19 @@ fn wide_cases(
                 "execute as @e[tag=stand] run data modify entity @s Pos set from entity @e[type=cow,tag=herd,limit=1] Pos",
                 "execute as @e[tag=stand] at @s run setblock ~ ~3 ~ minecraft:stone",
                 "execute as @e[type=cow,tag=herd] run data remove entity @s Tags[1]",
+                "scoreboard objectives add worth dummy",
+                "scoreboard players set @e[type=cow,tag=herd] worth 3",
+                "compute entity @e[type=cow,tag=herd,sort=furthest,limit=1] integer {type:\"score\",target:\"target_entity\",score:\"worth\"}",
+                "execute as @e[type=cow,tag=herd] at @s run compute default float {type:\"uniform\",min:0,max:1}",
+                "execute as @e[tag=stand] store result entity @s Rotation[0] float 1 run compute default integer {type:\"uniform\",min:0,max:90}",
             ]));
+            for group in 0..3 {
+                let oven = c(group, 6, 1, 12);
+                steps.push(Step::Console(format!("setblock {oven} minecraft:smoker")));
+                steps.push(Step::Console(format!(
+                    "compute block {oven} integer minecraft:cooking/time_coal"
+                )));
+            }
             for (to, from) in [(0, 1), (1, 2), (2, 0)] {
                 steps.push(Step::Console(format!(
                     "data modify block {} Items[0].count set from block {} Items[0].count",
@@ -599,6 +620,8 @@ fn wide_cases(
                 "function t:named {kind:\"cow\",tag:\"macro\"}",
                 "execute as @e[tag=macro] at @s run setblock ~ ~4 ~ minecraft:stone",
                 "execute as @e[type=cow] run schedule function t:mark 2t replace",
+                "return run execute as @e[tag=herd] at @s run setblock ~ ~6 ~ minecraft:stone",
+                "execute as @e[type=cow,tag=herd] at @s run return run setblock ~ ~7 ~ minecraft:stone",
                 "say wait",
                 "say wait",
                 "say wait",
@@ -798,7 +821,10 @@ fn wide_cases(
 
 /// 把 `jobs` 分给几条线程，每件事各搭各的世界。
 /// Share `jobs` out over a few threads; each builds its own worlds.
-fn share_out<T: Send + Sync + 'static>(jobs: Vec<T>, work: impl Fn(&T) + Send + Sync + 'static) {
+pub(super) fn share_out<T: Send + Sync + 'static>(
+    jobs: Vec<T>,
+    work: impl Fn(&T) + Send + Sync + 'static,
+) {
     let taken = AtomicUsize::new(0);
     with_stacks(8, move || {
         while let Some(job) = jobs.get(taken.fetch_add(1, Ordering::Relaxed)) {
@@ -850,53 +876,54 @@ fn islands_on_different_clocks_match_a_full_join() {
     });
 }
 
-/// 几类命令的步骤打散了重排：每一轮先放那群实体，再随机抽几步。把东西放到没加载的地方的步骤
-/// 除外：停在那里的实体谁也看不见，全部拼成一个时每拼一次就改归发起人的岛，按需时留在原来的
-/// 岛上，等那里加载了两边都交给加载它的岛（「off the ground」两类单独对照）。骑船的玩家只留一名：
-/// 两个岛的玩家先后被放上同一条船时，拆岛只能把船交给其中一名（全部拼成一个时也一样）。
+/// 几类命令的步骤打散了重排，一共 `rounds` 轮：每一轮先放那群实体，再随机抽几步。把东西放到没
+/// 加载的地方的步骤除外：停在那里的实体谁也看不见，全部拼成一个时每拼一次就改归发起人的岛，
+/// 按需时留在原来的岛上，等那里加载了两边都交给加载它的岛（「off the ground」两类单独对照）。
+/// 骑船的玩家只留一名：两个岛的玩家先后被放上同一条船时，拆岛只能把船交给其中一名（全部拼成
+/// 一个时也一样）。
 ///
-/// Steps of every class drawn at random: each round spawns the herd and then runs a few of
-/// them. Steps putting something where nothing is loaded are left out: nobody can see an
-/// entity there, and a full join hands it to each sender's island in turn while on demand it
-/// stays put; once the spot is loaded both hand it to the island that loaded it (the two "off
-/// the ground" classes compare those). Only one player rides the boat: when players of two
-/// islands are put on the same boat, a split can hand it to only one of them, joined or not.
+/// `rounds` runs of steps drawn at random from every class, each spawning the herd first. Steps
+/// putting something where nothing is loaded are left out: nobody can see an entity there, and
+/// a full join hands it to each sender's island in turn while on demand it stays put; once the
+/// spot is loaded both hand it to the island that loaded it (the two "off the ground" classes
+/// compare those). Only one player rides the boat: when players of two islands are put on the
+/// same boat, a split can hand it to only one of them, joined or not.
+pub(super) fn shuffled(state: u64, rounds: usize) -> Vec<(u64, Vec<Step>)> {
+    let mut next = super::island_split_tests::rng(state);
+    let pools: BTreeMap<u64, Vec<Step>> = (51..57)
+        .map(|seed| {
+            let (centers, names) = layout(seed);
+            let boarding = [0, 2].map(|group| format!("ride {} mount", names[&group]));
+            let boards = |line: &String| boarding.iter().any(|start| line.starts_with(start));
+            let all = wide_cases(&centers, &names).into_iter();
+            let all = all.flat_map(|(_, steps)| steps);
+            let kept = all
+                .filter(|step| !off_the_ground(&centers, step) && !step.lines().iter().any(boards));
+            (seed, kept.collect())
+        })
+        .collect();
+    (0..rounds)
+        .map(|_| {
+            let seed = 51 + next() % 6;
+            let pool = &pools[&seed];
+            let mut steps: Vec<Step> = [
+                "scoreboard objectives add hits dummy",
+                "scoreboard objectives setdisplay sidebar hits",
+                "team add red",
+            ]
+            .map(|line| Step::Console(line.to_owned()))
+            .into();
+            steps.push(herd(&super::island_split_tests::centers_for(seed)));
+            steps.extend((0..12).map(|_| pool[next() as usize % pool.len()].clone()));
+            (seed, steps)
+        })
+        .collect()
+}
+
 #[test]
 fn shuffled_selecting_commands_match_a_full_join() {
     with_stack(|| {
-        let mut next = super::island_split_tests::rng(0x5eed_b077_0001);
-        let pools: BTreeMap<u64, Vec<Step>> = (51..57)
-            .map(|seed| {
-                let (centers, names) = layout(seed);
-                let gap = gap(&centers);
-                let boarding = [0, 2].map(|group| format!("ride {} mount", names[&group]));
-                let left_out = |line: &String| {
-                    line.contains(&gap)
-                        || line.contains("100000")
-                        || boarding.iter().any(|boards| line.starts_with(boards))
-                };
-                let all = wide_cases(&centers, &names).into_iter();
-                let all = all.flat_map(|(_, steps)| steps);
-                let kept = all.filter(|step| !step.lines().iter().any(left_out));
-                (seed, kept.collect())
-            })
-            .collect();
-        let jobs = (0..160)
-            .map(|_| {
-                let seed = 51 + next() % 6;
-                let pool = &pools[&seed];
-                let mut steps: Vec<Step> = [
-                    "scoreboard objectives add hits dummy",
-                    "scoreboard objectives setdisplay sidebar hits",
-                    "team add red",
-                ]
-                .map(|line| Step::Console(line.to_owned()))
-                .into();
-                steps.push(herd(&super::island_split_tests::centers_for(seed)));
-                steps.extend((0..12).map(|_| pool[next() as usize % pool.len()].clone()));
-                (seed, steps)
-            })
-            .collect();
+        let jobs = shuffled(0x5eed_b077_0001, 160);
         share_out(jobs, |(seed, steps): &(u64, Vec<Step>)| {
             compare(*seed, steps, BorrowBreak::None, Setting::COWS);
         });
@@ -910,22 +937,25 @@ fn shuffled_selecting_commands_match_a_full_join() {
 #[test]
 fn several_dimensions_match_a_full_join() {
     with_stack(|| {
-        let jobs = (51..54)
-            .flat_map(|seed| {
-                let (centers, names) = layout(seed);
-                across_dimensions(&centers, &names)
-                    .into_iter()
-                    .map(move |steps| (seed, steps))
-            })
-            .collect();
         let setting = Setting {
             nether: true,
             ..Setting::COWS
         };
-        share_out(jobs, move |(seed, steps): &(u64, Vec<Step>)| {
+        share_out(with_nether(), move |(seed, steps): &(u64, Vec<Step>)| {
             compare(*seed, steps, BorrowBreak::None, setting);
         });
     });
+}
+
+/// 三个种子下跨维度的那几串。 / The runs across dimensions for three seeds.
+pub(super) fn with_nether() -> Vec<(u64, Vec<Step>)> {
+    (51..54)
+        .flat_map(|seed| {
+            let (centers, names) = layout(seed);
+            let runs = across_dimensions(&centers, &names).into_iter();
+            runs.map(move |steps| (seed, steps))
+        })
+        .collect()
 }
 
 fn across_dimensions(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> Vec<Vec<Step>> {
@@ -945,6 +975,11 @@ fn across_dimensions(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> V
     let run = |lines: Vec<String>| -> Vec<Step> {
         let mut steps = vec![herd(centers), below()];
         steps.extend(lines.into_iter().map(Step::Console));
+        steps
+    };
+    let deep = |lines: Vec<String>| -> Vec<Step> {
+        let mut steps = vec![herd(centers), below()];
+        steps.extend(lines.into_iter().map(|line| Step::Player(DEEP, line)));
         steps
     };
     let own = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
@@ -988,6 +1023,49 @@ fn across_dimensions(centers: &[ChunkPos], names: &BTreeMap<usize, String>) -> V
                 c(2, 9, 4, 9)
             ),
             format!("tp @e[tag=herd] {}", names[&1]),
+            "kill @e[type=!player]".to_owned(),
+        ]),
+        // 下界的玩家发的：主世界是好几个岛的那个「别的维度」。
+        // Sent by the player in the nether: the overworld is the other dimension, with several
+        // islands.
+        deep(vec![
+            "execute if entity @e[tag=herd]".to_owned(),
+            "execute as @e[tag=herd] at @s run setblock ~ ~3 ~ minecraft:stone".to_owned(),
+            "execute as @a at @s run setblock ~ ~4 ~ minecraft:glass".to_owned(),
+            "execute as @a at @s if entity @e[distance=..20,type=!player] run tag @s add near"
+                .to_owned(),
+            "effect give @a minecraft:speed 5".to_owned(),
+            "tag @e[tag=herd] add seen".to_owned(),
+            "tag @e[tag=below] add low".to_owned(),
+            "scoreboard objectives add hits dummy".to_owned(),
+            "scoreboard objectives setdisplay sidebar hits".to_owned(),
+            "execute store result score @e[tag=herd] hits if entity @e[tag=herd]".to_owned(),
+            "execute at @a as @e[distance=..12,type=!player] run scoreboard players add @s hits 1"
+                .to_owned(),
+            format!(
+                "execute in minecraft:overworld run setblock {} minecraft:stone",
+                c(1, 3, 1, 3)
+            ),
+            format!(
+                "execute in minecraft:overworld run summon minecraft:cow {} {{Tags:[\"herd\"]}}",
+                c(2, 5, 1, 7)
+            ),
+            format!(
+                "clone from minecraft:overworld {} {} to minecraft:the_nether 9 90 9",
+                c(1, 2, -1, 2),
+                c(1, 4, 0, 4)
+            ),
+            "item replace entity @e[tag=stand] armor.head with minecraft:diamond_helmet".to_owned(),
+            "execute in minecraft:overworld run tp @e[tag=low,limit=2] @a[limit=1,sort=furthest]"
+                .to_owned(),
+            "tp @e[type=cow,tag=herd,limit=3] @s".to_owned(),
+            "ride @s mount @e[type=cow,sort=nearest,limit=1]".to_owned(),
+            "ride @s dismount".to_owned(),
+            "tellraw @a {\"selector\":\"@e[tag=herd]\"}".to_owned(),
+            format!("tp {} deep", names[&1]),
+            "execute as @a at @s run summon minecraft:marker ~ ~1 ~ {Tags:[\"herd\"]}".to_owned(),
+            format!("tp @s {}", names[&2]),
+            "execute as @e[tag=herd] at @s run setblock ~ ~2 ~ minecraft:glass".to_owned(),
             "kill @e[type=!player]".to_owned(),
         ]),
     ]
@@ -1121,7 +1199,7 @@ fn layout(seed: u64) -> (Vec<ChunkPos>, BTreeMap<usize, String>) {
 }
 
 /// 一个种子的岛布局下的全部类。 / Every class for one seed's layout.
-fn for_seed(seed: u64) -> Vec<(&'static str, Vec<Step>)> {
+pub(super) fn for_seed(seed: u64) -> Vec<(&'static str, Vec<Step>)> {
     let (centers, names) = layout(seed);
     wide_cases(&centers, &names)
 }

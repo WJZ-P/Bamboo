@@ -1781,9 +1781,7 @@ impl Islands {
     pub(crate) fn divide(&mut self, into: RegionId, unified: Unified) {
         if !unified.0.is_empty() {
             let r = &mut self.get_mut(into).expect("joined island").region;
-            if r.entities.hooks.mask != 0 {
-                crate::plugin::bind_entities(r);
-            }
+            crate::plugin::bind_entities(r);
         }
         #[cfg(test)]
         let break_identity = self.borrow_break == BorrowBreak::MissIdentity;
@@ -1862,6 +1860,9 @@ pub(crate) enum BorrowBreak {
     MissRandom,
     /// 全局快照不跟着帽子走。 / The global snapshot does not travel with the hat.
     MissSnapshot,
+    /// 戴上帽子的岛的插件钩子没接到家的桥上。
+    /// The plugin hooks of the island wearing the hat are not connected to home's bridge.
+    MissHooks,
 }
 
 #[cfg(test)]
@@ -2047,16 +2048,15 @@ fn plugin_owners<'a>(
         .collect()
 }
 
-/// 拼好以后让实体钩子按区块认出事件属于哪个岛。
+/// 拼好以后让实体和方块的钩子按区块认出事件属于哪个岛。没装插件时什么都不做。
 ///
-/// After joining, let entity hooks tell each event's island by its chunk.
+/// After joining, let entity and block hooks tell each event's island by its chunk. Does
+/// nothing without plugins.
 fn bind_joined(
     region: &mut Region,
     owners: Vec<(BTreeSet<ChunkPos>, Arc<crate::plugin::EntityBridge>)>,
 ) {
-    if region.entities.hooks.mask != 0 {
-        crate::plugin::bind_borrowed_entities(region, owners);
-    }
+    crate::plugin::bind_borrowed_entities(region, owners);
 }
 
 /// 一个岛除了 `Region` 以外的全部字段（见 [`Island::into_shell`]）。

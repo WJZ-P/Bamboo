@@ -524,7 +524,7 @@
 
 **加新命令时**：`CommandScope::World` 的新命令默认归「说不清」，结果一定对，只是慢。要让它不拼，把选目标、算位置写成收 `&impl Dims` 或 `&mut CommandWorld`，动手前调上表里对应的那个，再加进 `STANDS`，并在 `world/island_wide_tests.rs` 里补一类。**动作里写成 `&mut Region` 的函数只看得到戴帽子的那一个岛**：`CommandWorld` 会自动解引用成它，编译不会报错，选择器会悄悄少选。
 
-**装了插件的服**：帽子不动，碰到哪个岛就把它拼进家（和第二轮的按需借一样）。实体钩子按岛的桥认事件属于谁，那一套只认拼好的 `Region`。插件自己声明要看整个世界的命令仍然全部拼。
+**装了插件的服**一样换帽子。家的 `IslandPlugins` 也在帽子里；戴上帽子的岛的实体、方块钩子改接到家的桥上（`plugin::bind_visited`）：回调发的消息、排下的任务都交给家，命令做完一起落地，事件仍算那块地自己的岛的（插件的岛内槽、随机游标），和拼起来时一样，离座时再接回来。`/effect` 只改玩家自己的状态，平时不用站过去；他脚下的岛上有插件听效果事件时才站，好让事件算那个岛的。插件自己声明要看整个世界的命令仍然全部拼。它别的命令在家执行，`/execute as` 到哪个岛上的实体都一样：回调本来就只看得到、动得了发起人自己那个岛（[插件 API](plugin-api.md) 的 `CommandScope::Sender`），全部拼起来时也不例外。经 `/execute in` 或 `at` 到了别的维度时没有这条限制，照旧全部拼。
 
 **没加载的地方**（第 6 节）：实体被挪到或生成在哪个岛都没加载的区块里时记进 `Region::entity_data_moves`，等那个区块交付给某个岛，主控就把它交过去。这之前它停在哪个岛上和全部拼成一个时可能不同（全拼时每条命令都把它改归发起人的岛），没有玩家看得到那里。
 
@@ -535,7 +535,10 @@
 | 每一类选实体的命令和全部拼成一个逐字节相同：条件、链、关系、`store`、计分板、队伍、标签、杀、挪、骑乘、物品、属性、数据、函数、消息、同一刻连发……，三个种子；名单外的命令一条都不许退回全拼 | `every_class_of_selecting_command_matches_a_full_join` | `every_break_is_caught_by_commands_that_step_on_it`：12 处改坏（漏一个岛、漏选、漏玩家、不管落点、不管脚下、不按编号归并、随机源或全局快照不跟着帽子……）各配一小串命令，不改坏时两边相等，改坏时一定对不上 |
 | 各岛时钟不同（丢过刻）时也一样 | `islands_on_different_clocks_match_a_full_join` | — |
 | 打散重排 160 轮 × 12 步 | `shuffled_selecting_commands_match_a_full_join` | — |
-| 跨维度选择、传送、复制 | `several_dimensions_match_a_full_join` | — |
+| 跨维度选择、传送、复制，下界也有玩家，也由他发一遍 | `several_dimensions_match_a_full_join` | — |
+| 装着什么都听的插件时，它收到的每个事件、算在哪个岛的槽和随机游标上、否掉的和排下的事都一样：三个种子的逐条命令和逐类、时钟不同、跨维度、打散 60 轮 | `a_plugin_sees_what_a_full_join_shows_it` | `unconnected_hooks_are_caught`：钩子没接到家的桥上；另外归属算错、离座不接回来、家的那一份不跟着帽子、拼好以后不认区块、给别的岛上的人加效果算成家岛的事、召唤撞号时先发事件，六处都失败 |
+| 接在 `/execute` 链尾的插件命令，回调看得到的方块和实体也一样 | `a_plugin_command_ending_a_chain_matches_a_full_join` | 站到来源实体的岛上、到了别的维度不全部拼，两处都失败 |
+| 发起人的岛上没有插件听效果事件、玩家脚下的岛上有时，`/effect` 的事件一条不少 | `an_effect_is_heard_on_the_island_below_its_player` | 看帽子所在的岛有没有人听，失败 |
 | 对照没有空转：每一行都解析得了 | `every_wide_line_parses` | — |
 | 停在没加载处的实体等加载了再交过去 | `an_entity_teleported_into_an_unloaded_chunk_is_handed_over_once_it_loads` | 不记这一笔，失败 |
 | 载具连同骑手换岛，看着它的人只收一次增减 | `a_ridden_vehicle_sent_to_another_island_changes_viewers_once` | 追踪条目不跟着搬，失败 |

@@ -213,24 +213,34 @@ impl EntityBridge {
         e.header().flags & abi::CANCELLED != 0
     }
 }
+type Lent = Vec<(
+    std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
+    Arc<EntityBridge>,
+)>;
 struct Bound {
-    others: Vec<(
-        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-        Arc<EntityBridge>,
-    )>,
+    others: Lent,
     dim: DimId,
     bridge: Arc<EntityBridge>,
+    /// 不在 `others` 的区块上的事件算哪个岛的：平时就是 `bridge`，见 [`bind_visited`]。
+    /// Whose an event outside the chunks of `others` is: normally `bridge`; see [`bind_visited`].
+    owner: Arc<EntityBridge>,
 }
 pub(crate) fn bind_entities(r: &mut Region) {
-    bind_borrowed_entities(r, Vec::new());
+    bind(r, None, Vec::new());
 }
-pub(crate) fn bind_borrowed_entities(
-    r: &mut Region,
-    others: Vec<(
-        std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-        Arc<EntityBridge>,
-    )>,
-) {
+pub(crate) fn bind_borrowed_entities(r: &mut Region, others: Lent) {
+    bind(r, None, others);
+}
+/// 主控的帽子（连同家的 `IslandPlugins`）换到了这块地上：回调要做的事仍交给家的桥，事件算
+/// `owner`（这块地自己的桥）的，和把这块地拼进家里时一样。
+///
+/// The master's hat, home's `IslandPlugins` included, moved onto this ground: what callbacks ask
+/// for still goes to home's bridge and events belong to `owner`, the ground's own bridge, as
+/// when the ground is joined into home.
+pub(crate) fn bind_visited(r: &mut Region, owner: Arc<EntityBridge>) {
+    bind(r, Some(owner), Vec::new());
+}
+fn bind(r: &mut Region, owner: Option<Arc<EntityBridge>>, others: Lent) {
     let Some(local) = &r.plugins else { return };
     let mut mask = 0;
     for (kind, bit) in [
@@ -364,6 +374,7 @@ pub(crate) fn bind_borrowed_entities(
             Arc::new(Bound {
                 others,
                 dim: r.dim,
+                owner: owner.unwrap_or_else(|| local.bridge.clone()),
                 bridge: local.bridge.clone(),
             }),
         )
@@ -408,7 +419,7 @@ impl BlockHooks for Bound {
             .others
             .iter()
             .find(|(chunks, _)| chunks.contains(&chunk))
-            .map_or(&self.bridge, |(_, bridge)| bridge);
+            .map_or(&self.owner, |(_, bridge)| bridge);
         self.bridge.block_change(owner, world, self.dim, change)
     }
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
@@ -418,7 +429,7 @@ impl BlockHooks for Bound {
             .others
             .iter()
             .find(|(chunks, _)| chunks.contains(&BlockPos::containing(e.position).chunk()))
-            .map_or(hooks, |(_, bridge)| bridge);
+            .map_or(&self.owner, |(_, bridge)| bridge);
         match event {
             EntityEvent::Tame(player, uuid) => hooks.dispatch(
                 owner,

@@ -7115,6 +7115,9 @@ mod island_inbound_tests;
 #[path = "world/island_partition_tests.rs"]
 mod island_partition_tests;
 #[cfg(test)]
+#[path = "world/island_plugin_tests.rs"]
+mod island_plugin_tests;
+#[cfg(test)]
 #[path = "world/tests/island_pool_tests.rs"]
 mod island_pool_tests;
 #[cfg(test)]

@@ -1012,7 +1012,7 @@ fn run_action(
     // references, anything else publishes in full); the queued port hands it to the master
     // together with this context.
     let outcome = if matches!(action, Some(super::Action::Spread)) {
-        super::settle::settle(region, context.source, parsed, action);
+        super::settle::settle(region, parsed, action);
         match super::spread::start(region, context.source, parsed, || {
             Some(SpreadCallbacks {
                 stores: branch.stores.clone(),

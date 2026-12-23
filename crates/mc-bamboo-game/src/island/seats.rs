@@ -63,13 +63,6 @@ pub(crate) struct Seats<'a> {
     /// By ascending island id, so a dimension's seats are adjacent.
     seats: Vec<Seat<'a>>,
     dims: [Option<DimSeats>; DimId::COUNT],
-    /// 装了插件时帽子不动，碰到哪个岛就把它拼进家：钩子按岛的桥（`plugin::EntityBridge`）认
-    /// 事件属于谁，那一套只认拼好的 `Region`。
-    ///
-    /// With plugins the hat stays and every island touched is joined into home: hooks tell
-    /// whose event it is by the island's bridge (`plugin::EntityBridge`), which only knows
-    /// joined `Region`s.
-    join_only: bool,
     /// 选中过的实体在哪个座位，下次直接去看（实体走了就重新找）。
     /// Where selected entities sit, looked at first next time (searched again once gone).
     located: RefCell<HashMap<i32, usize>>,
@@ -100,6 +93,10 @@ struct Seat<'a> {
     joined: Option<Box<UnifiedIsland>>,
     /// 命令在这个岛上动过手。 / The command acted on this island.
     visited: bool,
+    /// 实体表上的插件钩子接到了家的桥上（`plugin::bind_visited`），离座时接回来。
+    /// The plugin hooks on its entity table report to home's bridge (`plugin::bind_visited`)
+    /// until the seats are left.
+    hooked: bool,
     /// 已加载区块的外接矩形（第一次问到时算）。
     /// Bounding rectangle of the loaded chunks (worked out on first use).
     bounds: OnceCell<Option<(ChunkPos, ChunkPos)>>,
@@ -192,13 +189,11 @@ impl<'a> Seats<'a> {
                     .unwrap_or_default(),
                 joined: None,
                 visited: homes.contains(&id),
+                hooked: false,
                 bounds: OnceCell::new(),
             })
             .collect();
         assert!(lent.next().is_none(), "借出玩家的岛都有座位");
-        let join_only = seats
-            .iter()
-            .any(|seat| seat.region().is_some_and(|region| region.plugins.is_some()));
         let mut dims = [None; DimId::COUNT];
         for &id in homes {
             let dim = dim_of(id);
@@ -219,7 +214,6 @@ impl<'a> Seats<'a> {
         Self {
             seats,
             dims,
-            join_only,
             located: RefCell::default(),
             shift,
             joining: Duration::ZERO,
@@ -476,17 +470,32 @@ impl<'a> Seats<'a> {
             }
         }
         self.seats[at].visited = true;
+        if at != home && !self.seats[at].hooked {
+            self.hook(home, at);
+        }
+    }
+
+    /// 装了插件时，把刚戴上帽子的 `at` 的钩子接到家的桥上，事件仍算 `at` 自己的岛的。
+    /// With plugins, connect the hooks of `at`, which just put the hat on, to home's bridge;
+    /// events still belong to `at`'s own island.
+    fn hook(&mut self, home: usize, at: usize) {
+        let own = self.seats[home].region().and_then(|region| {
+            // 帽子换走以后，家里放着的是 `at` 自己的那一份。
+            // With the hat gone, home holds the set of `at`.
+            Some(region.plugins.as_ref()?.bridge.clone())
+        });
+        let Some(own) = own.filter(|_| !broken(BorrowBreak::MissHooks)) else {
+            return;
+        };
+        let seat = &mut self.seats[at];
+        crate::plugin::bind_visited(seat.region_mut().expect("戴着帽子的岛坐着"), own);
+        seat.hooked = true;
     }
 
     pub(crate) fn go_home(&mut self, dim: DimId) {
         if let Some(seats) = self.dims[dim.index()] {
             self.wear(seats.home);
         }
-    }
-
-    /// 只能拼、不能换帽子。 / Join only, never move the hat.
-    pub(crate) fn join_only(&self) -> bool {
-        self.join_only
     }
 
     /// `seats` 里有没有还没和家在一起的岛。
@@ -545,15 +554,13 @@ impl<'a> Seats<'a> {
             }
         }
         self.located.get_mut().clear();
-        if self.join_only {
-            let owners = plugin_owners(
-                self.seats[here.first..here.end]
-                    .iter()
-                    .filter_map(|seat| seat.joined.as_deref()),
-            );
-            if let Some(region) = self.seats[here.home].region_mut() {
-                bind_joined(region, owners);
-            }
+        let owners = plugin_owners(
+            self.seats[here.first..here.end]
+                .iter()
+                .filter_map(|seat| seat.joined.as_deref()),
+        );
+        if let Some(region) = self.seats[here.home].region_mut() {
+            bind_joined(region, owners);
         }
         self.joining += began.elapsed();
     }
@@ -562,6 +569,13 @@ impl<'a> Seats<'a> {
     fn leave(mut self) -> (Vec<Left>, Visited) {
         for dim in DimId::ALL {
             self.go_home(dim);
+        }
+        for seat in self.seats.iter_mut().filter(|seat| seat.hooked) {
+            // 拼进家的岛拆回去时会重新接上自己的桥。
+            // An island joined into home gets its own bridge back when it is split off.
+            if let Some(region) = seat.region_mut() {
+                crate::plugin::bind_entities(region);
+            }
         }
         let visited = Visited {
             islands: self
