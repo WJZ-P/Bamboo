@@ -380,7 +380,7 @@ fn encode_status(
 /// 所有连接共享的状态。
 pub(crate) struct Shared {
     pub(crate) management: Option<Arc<crate::management::Hub>>,
-    pub(crate) network_plugins: OnceLock<NetworkPlugins>,
+    pub(crate) network_plugins: OnceLock<crate::network_plugins::NetworkPlugins>,
     pub(crate) configuration_ready: OnceLock<CancellationToken>,
     /// 世界没能打开的原因，见 [`ServerHandle::world_failure`]。
     /// Why the world did not open, see [`ServerHandle::world_failure`].
@@ -434,53 +434,6 @@ pub(crate) struct Shared {
     dev_restart: std::sync::atomic::AtomicBool,
 }
 
-pub(crate) struct NetworkPlugins {
-    pub(crate) hooks: mc_bamboo_plugin::HookTable,
-    pub(crate) ready: CancellationToken,
-}
-
-impl NetworkPlugins {
-    pub(crate) fn listens(&self, kind: u16) -> bool {
-        self.hooks.listens(kind)
-    }
-    pub(crate) async fn response<T: Send + 'static>(
-        &self,
-        event: &'static str,
-        limit: Duration,
-        work: impl FnOnce(&mc_bamboo_plugin::HookTable, &mc_bamboo_plugin::Lease) -> T + Send + 'static,
-    ) -> Option<T> {
-        struct Ticket(Arc<mc_bamboo_plugin::Lease>);
-        impl Drop for Ticket {
-            fn drop(&mut self) {
-                self.0.revoke();
-            }
-        }
-        let deadline = tokio::time::Instant::now() + limit;
-        let ticket = Ticket(Arc::default());
-        let lease = ticket.0.clone();
-        let hooks = self.hooks.clone();
-        let (send, recv) = tokio::sync::oneshot::channel();
-        if self
-            .hooks
-            .submit_async(move || {
-                if !send.is_closed() {
-                    let _ = send.send(work(&hooks, &lease));
-                }
-            })
-            .is_err()
-        {
-            warn!(event, "plugin request could not be scheduled");
-            return None;
-        }
-        match tokio::time::timeout_at(deadline, recv).await {
-            Ok(Ok(reply)) => Some(reply),
-            _ => {
-                warn!(event, "plugin request deadline expired or worker stopped");
-                None
-            }
-        }
-    }
-}
 impl Shared {
     pub(crate) fn invalidate_status(&self) {
         self.status.write().expect("状态缓存的锁不应该中毒").built = None;
@@ -1138,10 +1091,10 @@ impl Server {
             .take()
             .or_else(mc_bamboo_plugin::parity_from_env);
         let network = plugins.as_ref().map(|hooks| {
-            let net = self.shared.network_plugins.get_or_init(|| NetworkPlugins {
-                hooks: hooks.clone(),
-                ready: CancellationToken::new(),
-            });
+            let net = self
+                .shared
+                .network_plugins
+                .get_or_init(|| crate::network_plugins::NetworkPlugins::new(hooks.clone()));
             (net.hooks.clone(), net.ready.clone())
         });
         let stopping = CancellationToken::new();

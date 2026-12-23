@@ -20,6 +20,7 @@ mod lists;
 pub mod lists_oracle;
 pub mod logging;
 mod management;
+mod network_plugins;
 mod ops;
 mod players;
 pub mod portable;

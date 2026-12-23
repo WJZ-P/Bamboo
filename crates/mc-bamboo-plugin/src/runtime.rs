@@ -2254,7 +2254,7 @@ pub(super) extern "C" fn run_async(task: abi::Task) -> Status {
         let hooks = f.hooks.clone();
         let index = f.index;
         f.hooks
-            .submit_async(move || {
+            .submit_async(index, move || {
                 hooks.callback(index, ASYNC, &mut (), None, || unsafe {
                     call(0, task.user)
                 });

@@ -4,6 +4,7 @@ mod command;
 mod errors;
 mod executor;
 pub mod fields;
+mod lanes;
 mod logging;
 mod manifest;
 mod network;
@@ -12,6 +13,8 @@ mod report;
 mod runtime;
 mod slow;
 pub use command::{Argument, ArgumentValue, CommandNode, CommandTree, SuggestionInput};
+pub use executor::{LISTING_CHECKS, LOGIN_CHECKS};
+pub use network::LoginCheck;
 pub use noop::{
     air_veto_noop, attack_veto_noop, cancelling_noop, noop, parallel_noop, parity_from_env,
     spawn_veto_noop,
@@ -390,14 +393,28 @@ pub fn running_callbacks() -> Vec<(String, &'static str, usize)> {
         live.retain(|table| table.strong_count() != 0);
         live.iter().filter_map(std::sync::Weak::upgrade).collect()
     };
-    tables
-        .iter()
-        .flat_map(|table| table.plugins.iter())
-        .flat_map(|plugin| {
+    tables.iter().flat_map(|table| table.running()).collect()
+}
+
+impl Frozen {
+    fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.plugins.iter().flat_map(|plugin| {
             runtime::active_callbacks(plugin)
                 .map(|(callback, count)| (plugin.id.clone(), callback, count))
         })
-        .collect()
+    }
+}
+
+/// 写成日志里的一行：`插件 回调 ×个数`。 / One log line: `plugin callback xN`.
+pub fn describe(running: impl IntoIterator<Item = (String, &'static str, usize)>) -> String {
+    let list: Vec<_> = running
+        .into_iter()
+        .map(|(plugin, callback, count)| match count {
+            1 => format!("{plugin} {callback}"),
+            count => format!("{plugin} {callback} x{count}"),
+        })
+        .collect();
+    list.join(", ")
 }
 
 fn invoke(frame: Frame, call: impl FnOnce() -> abi::Status) -> (abi::Status, Frame) {
@@ -1294,6 +1311,12 @@ impl HookTable {
     /// 所有启用回调均已返回。 / All enable callbacks have returned.
     pub fn ready(&self) -> bool {
         self.frozen.ready.load(Ordering::Acquire)
+    }
+
+    /// 这张表里已经进去、还没回来的回调：插件、回调、个数。
+    /// Callbacks of this table entered and not yet returned: plugin, callback and count.
+    pub fn running(&self) -> impl Iterator<Item = (String, &'static str, usize)> + '_ {
+        self.frozen.running()
     }
 
     /// 对拍表不发布命令。 / Parity tables do not publish commands.

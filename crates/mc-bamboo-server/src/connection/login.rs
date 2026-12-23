@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use mc_bamboo_auth::{AuthError, Profile, ServerKeyPair, random_challenge, server_id_hash};
+use mc_bamboo_plugin::LoginCheck;
 use mc_bamboo_protocol::{
     codec::DecodeError,
     frame::append_frame,
@@ -123,26 +124,16 @@ pub(super) async fn admit(
     // 前三项用世界线程发布的只读快照；满员要带锁读玩家表，顺带查能不能绕过上限。
     if let Some(plugins) = shared.network_plugins.get() {
         plugins.ready.cancelled().await;
-        if plugins.listens(mc_bamboo_plugin::abi::PRE_LOGIN) {
-            let name = profile.name.clone();
-            let (high, low) = profile.uuid.as_u64_pair();
-            let address = connection.peer_ip.clone();
-            if let Some(Some(reason)) = plugins
-                .response(
-                    "PreLogin",
-                    std::time::Duration::from_secs(2),
-                    move |hooks, lease| {
-                        hooks.pre_login(
-                            mc_bamboo_plugin::abi::Uuid { high, low },
-                            &name,
-                            &address,
-                            lease,
-                        )
-                    },
-                )
-                .await
-            {
+        match plugins.check_login(&profile, &connection.peer_ip).await {
+            LoginCheck::Allow => {}
+            LoginCheck::Deny(reason) => {
                 connection.refuse_login(&reason).await?;
+                return Ok(None);
+            }
+            LoginCheck::Unfinished { .. } => {
+                connection
+                    .refuse_login(crate::network_plugins::UNFINISHED)
+                    .await?;
                 return Ok(None);
             }
         }

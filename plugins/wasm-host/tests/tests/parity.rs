@@ -2,7 +2,7 @@
 use bamboo_plugin::abi;
 use bamboo_plugin_test::Mode;
 use bamboo_wasm_host_tests::{Plugins, guest_stats, messages, one_world};
-use mc_bamboo_plugin::Lease;
+use mc_bamboo_plugin::{Lease, LoginCheck};
 
 #[test]
 fn network_replies_channels_and_permissions_are_component_specific() {
@@ -15,12 +15,13 @@ fn network_replies_channels_and_permissions_are_component_specific() {
     assert!(hooks.tracks_channel("bamboo", "gate"));
     let uuid = abi::Uuid { high: 1, low: 2 };
     let lease = Lease::default();
-    assert_eq!(hooks.pre_login(uuid, "Alice", "localhost", &lease), None);
     assert_eq!(
-        hooks
-            .pre_login(uuid, "Blocked", "localhost", &lease)
-            .as_deref(),
-        Some("Denied by gateway")
+        hooks.pre_login(uuid, "Alice", "localhost", &lease),
+        LoginCheck::Allow
+    );
+    assert_eq!(
+        hooks.pre_login(uuid, "Blocked", "localhost", &lease),
+        LoginCheck::Deny("Denied by gateway".to_owned())
     );
     let ping = || {
         hooks.server_list(

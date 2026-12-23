@@ -1,91 +1,117 @@
 //! 插件后台任务与回到主控的队列。 / Background work and its return queue.
 
-use super::{HookTable, Scheduled, abi::Status};
-use crossbeam_channel::{Receiver, Sender, bounded};
+use super::{
+    HookTable, Scheduled,
+    abi::{self, Status},
+    lanes::{Lane, Rules},
+};
 use std::{
     collections::VecDeque,
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-type Job = Box<dyn FnOnce() + Send>;
-const CAPACITY: usize = 256;
-const WORKERS: usize = 2;
-/// 关服时等正在跑的后台任务这么久。没有任务在跑就不等；等不到的插件收不到 `on_disable`，
-/// 正在写数据库的多半一两秒就写完。
-/// How long shutdown waits for running background tasks; not at all when none run. A plugin
-/// still busy afterwards gets no `on_disable`, and most database writes finish in time.
+/// `run_async` 的线程数。它的用途是等网络、等磁盘，几乎不占处理器。
+/// Threads for `run_async`. They wait on networks and disks and hardly use a processor.
+const WORKERS: usize = 16;
+/// 同时最多查几个人能不能进服，多出来的由连接自己等着。
+/// Logins checked at once; the connections of any more wait for their turn.
+pub const LOGIN_CHECKS: usize = 32;
+/// 同时最多有几次服务器列表请求在问插件。 / Server list requests asking plugins at once.
+pub const LISTING_CHECKS: usize = 8;
+const IDLE: Duration = Duration::from_secs(30);
+/// 关服时等正在跑的后台任务和登录检查这么久。没有在跑的就不等；等不到的插件收不到
+/// `on_disable`，正在写数据库的多半一两秒就写完。
+/// How long shutdown waits for running background tasks and login checks; not at all when none
+/// run. A plugin still busy afterwards gets no `on_disable`, and most database writes finish in
+/// time.
 const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
-struct Pool {
-    sender: Sender<Job>,
-    queue: Receiver<Job>,
-    finished: Receiver<()>,
-}
-
-impl Pool {
-    fn start() -> std::io::Result<Self> {
-        let (sender, queue) = bounded::<Job>(CAPACITY);
-        let (done, finished) = bounded::<()>(0);
-        for i in 0..WORKERS {
-            let jobs = queue.clone();
-            let done = done.clone();
-            std::thread::Builder::new()
-                .name(format!("bamboo-plugin-async-{i}"))
-                .spawn(move || {
-                    let _done = done;
-                    for job in jobs {
-                        job();
-                    }
-                })?;
-        }
-        Ok(Self {
-            sender,
-            queue,
-            finished,
-        })
-    }
-}
-
-#[derive(Default)]
 pub(super) struct Executor {
     closed: AtomicBool,
-    workers: Mutex<Option<Pool>>,
+    work: Lane,
+    logins: Lane,
+    listings: Lane,
     returning: Mutex<VecDeque<Scheduled>>,
 }
 
+impl Default for Executor {
+    fn default() -> Self {
+        let lane = |name, threads, share, waiting| {
+            Lane::new(Rules {
+                name,
+                threads,
+                share,
+                waiting,
+                idle: IDLE,
+            })
+        };
+        Self {
+            closed: AtomicBool::new(false),
+            // 一个插件占不满，别的插件总还有一条。 / One plugin always leaves a thread to others.
+            work: lane("bamboo-plugin-async", WORKERS, WORKERS - 1, 256),
+            logins: lane(
+                "bamboo-plugin-login",
+                LOGIN_CHECKS,
+                LOGIN_CHECKS,
+                LOGIN_CHECKS,
+            ),
+            listings: lane(
+                "bamboo-plugin-list",
+                LISTING_CHECKS,
+                LISTING_CHECKS,
+                LISTING_CHECKS,
+            ),
+            returning: Mutex::default(),
+        }
+    }
+}
+
+impl Executor {
+    /// 已经开始关服，不再接任务。 / Shutdown has begun and no task is admitted.
+    pub(super) fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
 impl HookTable {
-    /// 首次提交才启动工作线程，积压满或关服时拒绝新任务。
-    /// Start workers on demand and refuse work when saturated or stopping.
-    pub fn submit_async(&self, job: impl FnOnce() + Send + 'static) -> Result<(), Status> {
-        let mut workers = self.frozen.executor.workers.lock().unwrap();
-        if self.frozen.executor.closed.load(Ordering::SeqCst) {
-            return Err(Status::NO_CONTEXT);
-        }
-        if workers.is_none() {
-            *workers = Some(Pool::start().map_err(|e| {
-                tracing::warn!(%e, "could not start plugin workers");
-                Status::UNAVAILABLE
-            })?);
-        }
-        workers
-            .as_ref()
-            .unwrap()
-            .sender
-            .try_send(Box::new(job))
-            .map_err(|_| Status::REFUSED)
+    /// 排一件后台任务；`plugin` 排得太多或关服时拒绝。
+    /// Queue background work, refused when `plugin` has too much waiting or on shutdown.
+    pub(super) fn submit_async(
+        &self,
+        plugin: usize,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Result<(), Status> {
+        self.frozen.executor.work.submit(plugin, job)
     }
 
+    /// 在登录检查或服务器列表自己的线程上问插件。同时问的不要超过 [`LOGIN_CHECKS`] /
+    /// [`LISTING_CHECKS`]，多的由调用方等。
+    ///
+    /// Ask plugins on the threads kept for login checks or for the server list. Callers hold
+    /// back beyond [`LOGIN_CHECKS`] / [`LISTING_CHECKS`] at once.
+    pub fn submit_network(
+        &self,
+        kind: u16,
+        job: impl FnOnce() + Send + 'static,
+    ) -> Result<(), Status> {
+        let executor = &self.frozen.executor;
+        match kind {
+            abi::SERVER_LIST_PING => &executor.listings,
+            _ => &executor.logins,
+        }
+        .submit(0, job)
+    }
+
+    /// 后台任务回到世界，等的件数已经在插件名下记过。
+    /// Bring background work back to the world; its plugin already accounts for it.
     pub(super) fn return_to_world(&self, task: Scheduled) -> Status {
         let mut queue = self.frozen.executor.returning.lock().unwrap();
-        if self.frozen.executor.closed.load(Ordering::SeqCst) {
+        if self.frozen.executor.closed() {
             return Status::NO_CONTEXT;
-        }
-        if queue.len() >= CAPACITY {
-            return Status::REFUSED;
         }
         queue.push_back(task);
         Status::OK
@@ -104,23 +130,18 @@ impl HookTable {
 
     /// 关服开始时关闭后台任务入口并限时等候。 / Close admission and bound the wait for running workers.
     pub fn stop_async(&self) {
-        self.frozen.executor.closed.store(true, Ordering::SeqCst);
-        let workers = self.frozen.executor.workers.lock().unwrap().take();
-        self.frozen.executor.returning.lock().unwrap().clear();
-        if let Some(Pool {
-            sender,
-            queue,
-            finished,
-        }) = workers
-        {
-            drop(sender);
-            queue.try_iter().for_each(drop);
-            if finished.recv_timeout(GRACE) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
-                tracing::warn!(
-                    waited = ?GRACE,
-                    "plugin workers are still running after the shutdown grace period; plugins with a task in flight get no on_disable"
-                );
-            }
+        let executor = &self.frozen.executor;
+        executor.closed.store(true, Ordering::SeqCst);
+        let lanes = [&executor.work, &executor.logins, &executor.listings];
+        lanes.iter().for_each(|lane| lane.close());
+        executor.returning.lock().unwrap().clear();
+        let until = Instant::now() + GRACE;
+        if !lanes.iter().all(|lane| lane.settle(until)) {
+            tracing::warn!(
+                waited = ?GRACE,
+                running = %super::describe(self.running()),
+                "plugin workers are still running after the shutdown grace period; plugins with a callback in flight get no on_disable"
+            );
         }
     }
 }
@@ -210,7 +231,7 @@ mod tests {
                 .unwrap();
         }
         let hooks = loader.freeze().unwrap();
-        assert!(hooks.frozen.executor.workers.lock().unwrap().is_none());
+        assert_eq!(hooks.frozen.executor.work.threads(), 0);
         hooks.enable();
         let deadline = Instant::now() + Duration::from_secs(3);
         while COUNT.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
@@ -228,7 +249,7 @@ mod tests {
         // The stalled task only ends once released above, so returning at all means not waiting
         // for it.
         assert!(elapsed >= GRACE, "{elapsed:?}");
-        assert_eq!(hooks.submit_async(|| {}), Err(Status::NO_CONTEXT));
+        assert_eq!(hooks.submit_async(0, || {}), Err(Status::NO_CONTEXT));
         let deadline = Instant::now() + Duration::from_secs(2);
         while !FINISHED.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::yield_now();
