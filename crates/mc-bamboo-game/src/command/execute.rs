@@ -1805,15 +1805,16 @@ fn bind_store(
             mc_bamboo_command::ScoreHolderSpec::Text(name) => (vec![name.clone()], false),
             mc_bamboo_command::ScoreHolderSpec::Selector(selector) => {
                 let find = || {
-                    select::score_holders_with(
+                    let found = select::score_holders_with(
                         region,
                         board,
                         base_source(region, context),
                         context.permission,
                         selector,
-                    )
+                    )?;
+                    Ok(super::command_world::holder_names(region, &found))
                 };
-                let found = if matches!(port, GlobalPort::Queued(_)) {
+                let names = if matches!(port, GlobalPort::Queued(_)) {
                     let (found, remembered, missing) = picked::remember(find);
                     picked = remembered;
                     elsewhere = missing && (context.bound || exec::is_primary());
@@ -1821,7 +1822,7 @@ fn bind_store(
                 } else {
                     find()?
                 };
-                (super::command_world::holder_names(region, &found), true)
+                (names, true)
             }
         };
         if names.is_empty() && !elsewhere {

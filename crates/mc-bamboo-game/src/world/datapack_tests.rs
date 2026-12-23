@@ -1269,3 +1269,64 @@ fn generation_packs_freeze_across_reload_and_isolate_same_seed_worlds() {
     reopened.shut_down();
     b.shut_down();
 }
+
+/// 多岛时 `#tick` 里先记分、再把记过分的掉落物清掉（捡金币的小游戏）：主控落地时东西已经不在
+/// 岛上了，分数照样要加上。经选择器和经 `execute as` 都一样。
+///
+/// With several islands, `#tick` scores dropped items and then clears them (a coin game): the
+/// items are gone by the time the master lands the writes and must still count, whether the
+/// command selects them itself or runs `as` them.
+#[test]
+fn items_scored_then_killed_in_one_function_still_count() {
+    use super::island_split_tests::{Y, at, set_up, with_stack};
+    with_stack(|| {
+        for threads in [0, 2] {
+            let mut scene = set_up(3, Harness::new_islands(2, threads));
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            scene.server.world.settle_islands();
+            assert!(scene.server.world.islands.several());
+            assert_eq!(scene.server.world.hybrid(), threads != 0);
+            console(&mut scene.server, "scoreboard objectives add x dummy");
+            for (group, x) in [(0, 3), (1, 3), (1, 5), (2, 4)] {
+                let pos = at(scene.centers[group], x, Y + 1, 3);
+                let line = format!(
+                    "summon minecraft:item {} {} {} {{Item:{{id:\"minecraft:gold_nugget\",count:{x}}},PickupDelay:32767s,Tags:[\"coin\"]}}",
+                    pos.x, pos.y, pos.z
+                );
+                console(&mut scene.server, &line);
+            }
+            install(
+                &mut scene.server,
+                &[(
+                    "a:tick",
+                    "scoreboard players set @e[tag=coin] x 5\n\
+                     scoreboard players operation #picked x += @e[tag=coin] x\n\
+                     execute as @e[tag=coin] run scoreboard players operation #forked x += @s x\n\
+                     execute as @e[tag=coin] store result score @s x run data get entity @s Item.count\n\
+                     execute as @e[tag=coin] run scoreboard players operation #counted x += @s x\n\
+                     execute as @e[tag=coin] run scoreboard players add #each x 1\n\
+                     kill @e[tag=coin]",
+                )],
+                &[("minecraft:tick", &["a:tick"])],
+            );
+            for _ in 0..3 {
+                scene.server.tick();
+            }
+            let read = |name| score(&scene.server, name);
+            assert_eq!(
+                ["#each", "#picked", "#forked", "#counted"].map(read),
+                [Some(4), Some(20), Some(20), Some(15)],
+                "threads {threads}"
+            );
+            // 清掉的东西不留分数。 / Nothing cleared keeps a score.
+            assert_eq!(
+                scene.server.global().scoreboard().tracked_players().len(),
+                4,
+                "threads {threads}"
+            );
+            scene.server.shut_down();
+        }
+    });
+}

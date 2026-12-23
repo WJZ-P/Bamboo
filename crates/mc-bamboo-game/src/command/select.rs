@@ -228,7 +228,7 @@ fn find_with_source(
     level: u8,
     selector: &EntitySelector,
 ) -> Result<Vec<Target>, CommandFail> {
-    picked::resolve(world, selector, || {
+    picked::resolve(world, selector, source.entity, || {
         look_up(world, board, source, level, selector)
     })
 }

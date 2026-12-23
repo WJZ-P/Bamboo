@@ -1275,7 +1275,7 @@ fn deliver(region: &mut Region, item: &FanOut) {
 pub(crate) fn holder_names(world: &impl Dims, targets: &[Target]) -> Vec<String> {
     targets
         .iter()
-        .flat_map(|&target| crate::scoreboard::holder_names(world.holder(target), &[target]))
+        .filter_map(|&target| super::select::picked::holder_name(world, target))
         .collect()
 }
 

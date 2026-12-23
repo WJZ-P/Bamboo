@@ -2347,6 +2347,7 @@
      命令自己直接选了实体的也一样，每个岛各留自己选中的那一份：`scoreboard players set @e[type=cow] x 1`、
      `team join red @e[tag=red]`、`execute store result score @e[tag=boss] hp run …`、
      `execute store … run data get entity @e[tag=boss,limit=1] Health`；选中了谁在岛上就定了，主控落地时照用，不重选。
+     先用掉落物的分数累加、再在同一个函数里清掉它们也算得进去。
      其中 `limit`、`sort` 是每个岛各取各的（`limit=1` 时每个岛各一个）。只选玩家的（`scoreboard players set @a x 1`）仍由
      主岛留一份，主控落地时对全服玩家重选，主岛上没有人也照样写到别的岛的人身上。
      除此以外，链上没有按实体分叉的来源（`#tick` 本身、`execute if entity …` 这种只是条件的）在每个岛上都一样，它的

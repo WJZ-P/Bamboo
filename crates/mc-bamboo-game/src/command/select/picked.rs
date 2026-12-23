@@ -5,6 +5,10 @@
 //! 的选择器，试做时选中了谁就记下来，重做时照用。只选玩家的不记：主控那时借着全服的玩家，重选才
 //! 选得到别的岛上的人。
 //!
+//! 计分板和队伍命令还记下选中的实体（`@s` 也算）的 UUID：掉落物、标记这类实体一杀就从表里消失，
+//! 同一个函数先拿它的分数累加、再把它清掉时，主控落地那会儿它已经不在了，照样要按这个名字算。
+//! 它自己的分数由排在后面的那条清理一起清掉（`GlobalEffect::RemoveEntityScores`）。
+//!
 //! Whom a command queued for the master selected (functions and command blocks on an island,
 //! see `command::run_queued`). With several islands the island first tries the command on its
 //! own snapshot, and the master redoes it on the authoritative copy at the end of the tick.
@@ -13,9 +17,16 @@
 //! entities remembers whom it found in the trial, and the redo uses that. A players-only
 //! selector is not remembered: the master has every player of the server by then, and only
 //! selecting again finds those of the other islands.
+//!
+//! Scoreboard and team commands also remember the UUIDs of the entities selected, `@s` included:
+//! items, markers and the like leave the table the moment they are killed, so when one function
+//! adds up their scores and then clears them they are gone by the time the master lands the
+//! writes, and still have to count under that name. Their own scores go with the cleanup queued
+//! after them (`GlobalEffect::RemoveEntityScores`).
 
 use std::{cell::RefCell, sync::Arc};
 
+use mc_bamboo_blocks::entity::EntityUid;
 use mc_bamboo_command::{EntitySelector, ParsedCommand, ScoreHolderSpec, Value};
 
 use super::{Target, may_include_non_players};
@@ -28,16 +39,56 @@ use crate::command::{
 ///
 /// Whom each selector of a command found, in the order the command asked; `None` selects again.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Picked(Option<Arc<[Option<Vec<Target>>]>>);
+pub(crate) struct Picked {
+    own: Option<Arc<[Option<Vec<Target>>]>>,
+    holders: Holders,
+}
+
+/// 非玩家实体和它的 UUID，也就是它的计分板名字。
+/// A non-player entity and its UUID, which is its scoreboard name.
+type Holder = (EntityUid, [u8; 16]);
+
+/// 用作计分板持有者的实体。`execute as @e` 的每个分支只有 `@s` 一个，就地存着。
+/// Entities used as score holders. Each branch of `execute as @e` has only `@s`, kept in place.
+#[derive(Debug, Clone, Default)]
+enum Holders {
+    #[default]
+    None,
+    One(Holder),
+    /// 按实体号升序。 / By ascending entity id.
+    Many(Arc<[Holder]>),
+}
+
+impl Holders {
+    fn new(mut found: Vec<Holder>) -> Self {
+        found.sort_unstable();
+        match *found {
+            [] => Self::None,
+            [one] => Self::One(one),
+            _ => Self::Many(found.into()),
+        }
+    }
+
+    fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
+        let all = match self {
+            Self::None => &[],
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(all) => all,
+        };
+        let at = all.binary_search_by_key(&uid, |&(known, _)| known).ok()?;
+        Some(all[at].1)
+    }
+}
 
 enum Memory {
     Idle,
     Writing {
         picked: Vec<Option<Vec<Target>>>,
         missing: bool,
+        holders: Vec<Holder>,
     },
     Reading {
-        picked: Arc<[Option<Vec<Target>>]>,
+        picked: Picked,
         next: usize,
     },
 }
@@ -75,11 +126,11 @@ pub(crate) fn picks_entities(parsed: &ParsedCommand) -> bool {
 
 impl Picked {
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.own.is_none()
     }
 
     fn mobs_only(&self) -> bool {
-        self.0
+        self.own
             .iter()
             .flat_map(|picked| picked.iter())
             .flatten()
@@ -97,7 +148,7 @@ impl Picked {
         if self.mobs_only() {
             self
         } else {
-            Self::default()
+            Self { own: None, ..self }
         }
     }
 
@@ -120,24 +171,35 @@ pub(crate) fn remember<T>(f: impl FnOnce() -> T) -> (T, Picked, bool) {
     let outer = MEMORY.replace(Memory::Writing {
         picked: Vec::new(),
         missing: false,
+        holders: Vec::new(),
     });
     let out = f();
-    let Memory::Writing { picked, missing } = MEMORY.replace(outer) else {
+    let Memory::Writing {
+        picked,
+        missing,
+        holders,
+    } = MEMORY.replace(outer)
+    else {
         return (out, Picked::default(), false);
     };
     let any = picked.iter().any(Option::is_some);
-    (out, Picked(any.then(|| picked.into())), missing)
+    let picked = Picked {
+        own: any.then(|| picked.into()),
+        holders: Holders::new(holders),
+    };
+    (out, picked, missing)
 }
 
-/// 重做 `f`，选择器照用记下的目标；已经不在这里的去掉。
+/// 重做 `f`，选择器照用记下的目标；已经不在这里的去掉，除非它是计分板的持有者（见模块说明）。
 ///
-/// Redo `f` with the remembered targets, leaving out those no longer here.
+/// Redo `f` with the remembered targets, leaving out those no longer here unless they are score
+/// holders (see the module docs).
 pub(crate) fn recall<T>(picked: &Picked, f: impl FnOnce() -> T) -> T {
-    let Some(picked) = &picked.0 else {
+    if picked.own.is_none() && matches!(picked.holders, Holders::None) {
         return f();
-    };
+    }
     let outer = MEMORY.replace(Memory::Reading {
-        picked: Arc::clone(picked),
+        picked: picked.clone(),
         next: 0,
     });
     let out = f();
@@ -146,13 +208,15 @@ pub(crate) fn recall<T>(picked: &Picked, f: impl FnOnce() -> T) -> T {
 }
 
 /// 解一个选择器：平时就是 `find`，试做时顺手记下，重做时照用。`find` 里面再用到的选择器（谓词里
-/// 的文本）不单独算。
+/// 的文本）不单独算。`executor` 是 `@s` 指的那个实体。
 ///
 /// Resolve one selector: normally just `find`, noted down during a trial and reused in the redo.
+/// `executor` is the entity behind `@s`.
 /// Selectors used inside `find` (text in a predicate) are not counted on their own.
 pub(super) fn resolve(
     world: &impl Dims,
     selector: &EntitySelector,
+    executor: Option<Target>,
     find: impl FnOnce() -> Result<Vec<Target>, CommandFail>,
 ) -> Result<Vec<Target>, CommandFail> {
     if MEMORY.with_borrow(|memory| matches!(memory, Memory::Idle)) {
@@ -161,7 +225,9 @@ pub(super) fn resolve(
     let mut memory = MEMORY.replace(Memory::Idle);
     let found = match &mut memory {
         Memory::Idle => find(),
-        Memory::Writing { picked, missing } => {
+        Memory::Writing {
+            picked, missing, ..
+        } => {
             let found = find();
             let targets = found.as_deref().unwrap_or_default();
             let own = picks_own(selector);
@@ -170,18 +236,47 @@ pub(super) fn resolve(
             found
         }
         Memory::Reading { picked, next } => {
-            let known = picked.get(*next).and_then(Option::as_ref);
+            let own = picked.own.as_deref().unwrap_or_default();
+            let known = own.get(*next).and_then(Option::as_ref);
             *next += 1;
+            let counts = |target: Target| matches!(target, Target::World(uid) if picked.holders.uuid_of(uid).is_some());
             match known {
                 Some(known) => Ok(known
                     .iter()
                     .copied()
-                    .filter(|&target| holds(world.holder(target), target))
+                    .filter(|&target| holds(world.holder(target), target) || counts(target))
                     .collect()),
+                None if selector.current_entity => match executor {
+                    Some(gone) if counts(gone) && !holds(world.holder(gone), gone) => {
+                        Ok(vec![gone])
+                    }
+                    _ => find(),
+                },
                 None => find(),
             }
         }
     };
     MEMORY.set(memory);
     found
+}
+
+/// 一个目标的计分板名字：试做时记下实体的 UUID，重做时实体已经不在了就按记下的算。
+///
+/// The scoreboard name of a target: a trial notes the entity's UUID, and the redo falls back on
+/// it once the entity is gone.
+pub(crate) fn holder_name(world: &impl Dims, target: Target) -> Option<String> {
+    let region = world.holder(target);
+    let Target::World(uid) = target else {
+        return crate::scoreboard::holder_names(region, &[target]).pop();
+    };
+    let seen = region.entities.public_at(uid).map(|public| public.uuid);
+    let uuid = MEMORY.with_borrow_mut(|memory| match memory {
+        Memory::Idle => seen,
+        Memory::Writing { holders, .. } => {
+            holders.extend(seen.map(|uuid| (uid, uuid)));
+            seen
+        }
+        Memory::Reading { picked, .. } => seen.or_else(|| picked.holders.uuid_of(uid)),
+    })?;
+    Some(uuid::Uuid::from_bytes(uuid).to_string())
 }

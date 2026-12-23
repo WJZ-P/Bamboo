@@ -66,8 +66,13 @@ impl World {
         };
         let mut now = Vec::new();
         let mut held = Vec::new();
+        let waiting = self
+            .islands
+            .slot_mut(id)
+            .is_some_and(|slot| !slot.held.is_empty());
         for effect in effects {
-            if let Some(write) = FunctionWrite::take(effect, &mut now) {
+            let behind = waiting || !held.is_empty();
+            if let Some(write) = FunctionWrite::take(effect, &mut now, behind) {
                 self.master.hybrid.held_seq += 1;
                 held.push(HeldWrite {
                     key: HeldKey {

@@ -381,6 +381,12 @@ pub(crate) enum FunctionWrite {
         outcome: crate::command::execute::Outcome,
         picked: Picked,
     },
+    /// 清掉离世实体的分数（[`GlobalEffect::RemoveEntityScores`]）：前面还排着写时跟在它们后面，
+    /// 先清掉的话，那些写又会给它记上分数。
+    ///
+    /// Clear the scores of entities that are gone ([`GlobalEffect::RemoveEntityScores`]), kept
+    /// behind writes still held: cleared first, those writes would give them scores again.
+    RemoveScores(Vec<[u8; 16]>),
 }
 
 /// 一条排着的函数写和它的先后。
@@ -393,11 +399,17 @@ pub(crate) struct HeldWrite {
 }
 
 impl FunctionWrite {
-    /// 函数写取出来；别的改动原样放进 `rest`。
+    /// 函数写取出来；别的改动原样放进 `rest`。`behind` 是这个岛前面还有写没落地。
     ///
-    /// Take a function write out; any other change goes unchanged into `rest`.
-    pub(crate) fn take(effect: GlobalEffect, rest: &mut Vec<GlobalEffect>) -> Option<Self> {
+    /// Take a function write out; any other change goes unchanged into `rest`. `behind` when
+    /// earlier writes of this island have not landed.
+    pub(crate) fn take(
+        effect: GlobalEffect,
+        rest: &mut Vec<GlobalEffect>,
+        behind: bool,
+    ) -> Option<Self> {
         match effect {
+            GlobalEffect::RemoveEntityScores(uuids) if behind => Some(Self::RemoveScores(uuids)),
             GlobalEffect::Deferred {
                 bound,
                 command,
@@ -463,6 +475,7 @@ impl FunctionWrite {
                 outcome,
                 picked,
             },
+            Self::RemoveScores(uuids) => GlobalEffect::RemoveEntityScores(uuids),
         }
     }
 
@@ -523,8 +536,31 @@ impl FunctionWrite {
                     });
                 });
             }
+            Self::RemoveScores(uuids) => {
+                crate::global::with_shadow(region, true, |global, region| {
+                    remove_scores(global, region, uuids);
+                });
+            }
         }
     }
+}
+
+/// 清掉这些实体的分数和队伍，返回有没有清掉什么。
+/// Clear the scores and team membership of these entities; whether there were any.
+fn remove_scores(global: &mut Global, region: &mut Region, uuids: &[[u8; 16]]) -> bool {
+    let mut changed = false;
+    for &uuid in uuids {
+        let mut buf = uuid::Uuid::encode_buffer();
+        let id = uuid::Uuid::from_bytes(uuid);
+        let name = id.hyphenated().encode_lower(&mut buf);
+        if global.scoreboard().has_holder(name) {
+            let board = global.scoreboard_mut();
+            board.reset_player(name, region);
+            board.leave(name, region);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// 岛写全局状态的口子。
@@ -838,19 +874,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             }
         }
         GlobalEffect::RemoveEntityScores(uuids) => {
-            let mut changed = false;
-            for uuid in uuids {
-                let mut buf = uuid::Uuid::encode_buffer();
-                let id = uuid::Uuid::from_bytes(uuid);
-                let name = id.hyphenated().encode_lower(&mut buf);
-                if global.scoreboard().has_holder(name) {
-                    let board = global.scoreboard_mut();
-                    board.reset_player(name, region);
-                    board.leave(name, region);
-                    changed = true;
-                }
-            }
-            if changed {
+            if remove_scores(global, region, &uuids) {
                 global.publish(region);
             }
         }
