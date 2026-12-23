@@ -82,6 +82,13 @@ function localLink(source, href, image = false) {
 
 md.renderer.rules.table_open = () => '<div class="table-wrap"><table>\n';
 md.renderer.rules.table_close = () => '</table></div>\n';
+// 图旁边有竖排的窄版时，手机上用窄版，见 tools/bench-vs/stress_report.py。
+const image = md.renderer.rules.image;
+md.renderer.rules.image = (tokens, i, ...rest) => {
+  const narrow = tokens[i].meta?.narrow;
+  const img = image(tokens, i, ...rest);
+  return narrow ? `<picture><source media="(max-width: 860px)" srcset="${esc(narrow)}">${img}</picture>` : img;
+};
 
 function renderDoc(source) {
   const slugger = new GithubSlugger();
@@ -105,7 +112,12 @@ function renderDoc(source) {
       } else if (child.type === "link_close") inLink = false;
       // 表格里只有哈希、长路径这类才许从中间断开，见 reference.css。
       else if (inCell && child.type === "code_inline" && child.content.length > 32) child.attrSet("class", "long");
-      else if (child.type === "image") child.attrSet("src", localLink(source, child.attrGet("src"), true));
+      else if (child.type === "image") {
+        const src = localLink(source, child.attrGet("src"), true);
+        const narrow = src.replace(/\.svg$/, "-narrow.svg");
+        child.attrSet("src", src);
+        if (narrow !== src && existsSync(`${out}/${path.join(path.dirname(pages.get(source)), narrow)}`)) child.meta = { narrow };
+      }
       // 文档索引有些文件名只标了行内代码，也让它们可以点开。
       else if (source === "docs/README.md" && !inLink && child.type === "code_inline" && pages.has("docs/" + child.content)) {
         child.type = "html_inline";

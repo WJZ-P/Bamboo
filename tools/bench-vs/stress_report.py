@@ -171,6 +171,66 @@ def draw(groups):
     return render_panel(svg, top, desc)
 
 
+def narrow_bar(svg, x, top, width, case, color):
+    svg.well(x, top, width, 14)
+    room = width - 4
+    at = lambda tps: x + 2 + round(room * min(20, tps) / 40) * 2
+    svg.block(x + 2, top + 2, max(at(case["median_tps"]) - x - 2, 4), 10, color, outline=False)
+    points = [at(r["tps"]) for r in case["runs"]]
+    if max(points) > min(points):
+        svg.hline(min(points), max(points), top + 6, svg.colors["text"])
+        for point in (min(points), max(points)):
+            svg.vline(min(point, x + width - 4), top + 4, top + 10, svg.colors["text"])
+
+
+def narrow_draw(groups):
+    """文档页在手机上用的竖排版，内容同 draw()。"""
+    svg, top = charts.narrow_chart(charts.Glyphs(), "light", "实体拥挤与高频红石",
+                                   "玩家看到的 TPS，满格 20。每组 3 轮，每轮采样 60 秒，条形为中位数，细线为范围")
+    left, width = charts.NARROW_PAD, charts.NARROW_INNER
+    desc = []
+    for group in groups:
+        title = f'{LABELS[group["kind"]]} × {group["count"]:,}'
+        svg.text(left, top, title, 1)
+        desc.append(title)
+        top += 18
+        ranks = charts.rank_series([round(c["median_tps"], 2) for c in group["cases"]])
+        for case, color in zip(group["cases"], ranks):
+            label = (charts.SERVER_NAMES[case["server"]] + " " + MODES[case["mode"]]).strip()
+            svg.text(left, top, label, 1, svg.colors["dim"])
+            svg.text(left + width, top, f'{case["median_tps"]:.2f}', 1, anchor="end")
+            narrow_bar(svg, left, top + 14, width, case, color)
+            desc.append(f'{label} {case["median_tps"]:.2f}')
+            top += 32
+        top += 8
+    return charts.finish(svg, top + 2, "Bamboo / Paper / Folia", " · ".join(desc))
+
+
+def narrow_limits(groups):
+    svg, top = charts.narrow_chart(
+        charts.Glyphs(), "light", "15×15 红石阵列：负载与 TPS",
+        "三轮中位数，细线为最小到最大值。每轮 60 秒，满格 20 TPS。Bamboo 开缓存，Paper 和 Folia 用 Alternate Current。")
+    left, width = charts.NARROW_PAD, 56
+    columns = [left + charts.NARROW_INNER - width - (width + 6) * i for i in (2, 1, 0)]
+    servers = ("bamboo", "paper", "folia")
+    svg.text(left, top, "台数", 1)
+    for x, server in zip(columns, servers):
+        svg.text(x, top, charts.SERVER_NAMES[server], 1)
+    top += 20
+    desc = []
+    for group in groups:
+        svg.text(left, top + 8, str(group["count"]), 1)
+        cases = {c["server"]: c for c in group["cases"] if c["mode"] in ("cache", "ac")}
+        ranks = charts.rank_series([round(cases[s]["median_tps"], 2) for s in servers])
+        for x, server, color in zip(columns, servers, ranks):
+            value = cases[server]["median_tps"]
+            svg.text(x, top, f"{value:.2f}", 1)
+            narrow_bar(svg, x, top + 14, width, cases[server], color)
+            desc.append(f'{group["count"]} {server} {value:.2f}')
+        top += 34
+    return charts.finish(svg, top + 4, "Bamboo / Paper / Folia", " · ".join(desc))
+
+
 def write_charts(out, groups, limits):
     """Include the common overload point alongside the six-mode baseline."""
     comparison = list(groups)
@@ -202,7 +262,9 @@ def write_charts(out, groups, limits):
                 desc.append(f'{group["count"]} {server} {case["median_tps"]:.2f}')
             top += 34
         (out / "array-limits.svg").write_text(render_panel(svg, top, desc))
+        (out / "array-limits-narrow.svg").write_text(narrow_limits([baseline, *limits]))
     (out / "stress.svg").write_text(draw(comparison))
+    (out / "stress-narrow.svg").write_text(narrow_draw(comparison))
 
 
 if __name__ == "__main__":

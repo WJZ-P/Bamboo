@@ -240,6 +240,8 @@ html:not(.js) :is(.event-search,.filters,#doc-search,#lang-toggle,#copy-ai) { di
 html:not(.js) .event-intro ~ .reading-grid { display: block; }
 
 @media (max-width: 860px) {
+  /* 竖排的窄版图，铺满手机宽度，最多放到 1.5 倍。 */
+  .prose picture img { display: block; width: 100%; max-width: 360px; margin: 0 auto; }
   .reading-grid { grid-template-columns: minmax(0,1fr); gap: 20px; }
   .reference .side { position: static; padding: 14px; }
   /* 小于 16px 的输入框在 iOS 上一点就会放大整页。 */

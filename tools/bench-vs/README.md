@@ -120,7 +120,8 @@ python3 tools/bench-vs/test_stress.py
   （`away`），报告没有人数，此时对同一岛的全部 TPS 报告取均值。正式采样缺少岛报告会作废。
 
 跑完后执行 `python3 tools/bench-vs/stress_report.py /path/to/results`，把逐轮数据和对比图写到
-`docs/bench/stress.json`、`docs/bench/stress.svg`。只统计每组都有三轮合格采样的结果。
+`docs/bench/stress.json`、`docs/bench/stress.svg`，另存一份手机上用的竖排版 `stress-narrow.svg`
+（阵列负载图同理）。只统计每组都有三轮合格采样的结果。
 
 只重测 Bamboo 时用独立结果目录和 `--servers bamboo`，汇总命令加 `--bamboo-only`，只写
 `stress-bamboo.json`。构建版本和服务器设置应对应到各自的场景。僵尸测试另存游戏时间增量、

@@ -241,6 +241,20 @@ class StressTests(unittest.TestCase):
                 if group is loads[-1]:
                     self.assertLess(max(rates), array_limits.FULL)
 
+    def test_published_charts_match_the_data_and_the_phone_versions_stay_readable(self):
+        out = bench.REPO / "docs/bench"
+        groups = json.loads((out / "stress.json").read_text())
+        limits = json.loads((out / "array-limits.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            fresh = Path(directory)
+            (fresh / "clock-pressure.json").write_text((out / "clock-pressure.json").read_text())
+            stress_report.write_charts(fresh, groups, limits)
+            for name in ("stress", "stress-narrow", "array-limits", "array-limits-narrow"):
+                svg = (fresh / f"{name}.svg").read_text()
+                self.assertEqual(svg, (out / f"{name}.svg").read_text(), name)
+                if name.endswith("-narrow"):
+                    self.assertIn(f'viewBox="0 0 {stress_report.charts.NARROW} ', svg)
+
     def test_restore_configs_even_on_failure(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)
