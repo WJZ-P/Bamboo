@@ -22,6 +22,9 @@ use super::goals::{Goal, GoalSelector, WrappedGoal, player_by_uid, reduced_tick_
 use super::navigation::Navigation;
 use super::{DamageKind, DamageSource, Mob, MobEvent, MobType, living};
 
+/// `LevelEvent.PARTICLES_ENDERMAN_TELEPORT`。
+const PARTICLES_ENDERMAN_TELEPORT: i32 = 2018;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct EndermanState {
     pub carried: Option<BlockState>,
@@ -440,10 +443,20 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted:
             {
                 return false;
             }
+            let old = me.position;
+            let from = me.block_position();
+            // `teleportTo`（连同上一刻位置一起改）、实体事件 46、`PathfinderMob` 停寻路。
+            // `teleportTo` (moving the previous-tick position too), entity event 46 and
+            // `PathfinderMob` stopping its navigation.
+            let (y_rot, x_rot) = (me.y_rot, mob.x_rot);
+            super::spawn::snap_to(me, destination, y_rot, x_rot);
+            mob.events.push(MobEvent::EntityEvent { event: 46 });
+            mob.navigation.stop();
+            mob.hurt_marked = true;
             ctx.emit(
                 Command::GameEvent {
                     event: GameEvent::Teleport,
-                    position: me.position,
+                    position: old,
                     context: EventContext {
                         source_entity: Some(me.id),
                         ..Default::default()
@@ -452,20 +465,30 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted:
                 me,
             );
             if !mob.silent {
-                mob.events.push(MobEvent::Sound {
-                    sound: "minecraft:entity.enderman.teleport",
-                    volume: 1.0,
-                    pitch: 1.0,
-                    position: me.old_position,
-                    hostile: true,
-                    seed: None,
-                });
+                // `Enderman.teleport`：`levelEvent(2018, 旧方块, 位移)`。它不替代实体事件 46
+                // （客户端 `LivingEntity.handleEntityEvent` 自己放 128 颗传送门粒子）：官方每次
+                // 传送两样各发一次。
+                // `Enderman.teleport`: `levelEvent(2018, old block, offset)`. It does not replace
+                // entity event 46 (128 portal particles made by the client's
+                // `LivingEntity.handleEntityEvent`): vanilla sends each once per teleport.
+                ctx.emit(
+                    Command::MobLevelEvent {
+                        event: PARTICLES_ENDERMAN_TELEPORT,
+                        pos: from,
+                        data: super::random_teleport::clamped_pack_difference(
+                            from,
+                            me.block_position(),
+                        ),
+                    },
+                    me,
+                );
+                // 一声给 `xo / yo / zo`、一声给自己；`teleportTo` 之后两处都是落点。
+                // One sound at `xo / yo / zo` and one at itself: both are the landing spot after
+                // `teleportTo`.
+                for _ in 0..2 {
+                    living::play_sound(me, mob, "minecraft:entity.enderman.teleport", 1.0, 1.0);
+                }
             }
-            me.position = destination;
-            mob.navigation.stop();
-            mob.hurt_marked = true;
-            mob.events.push(MobEvent::EntityEvent { event: 46 });
-            living::play_sound(me, mob, "minecraft:entity.enderman.teleport", 1.0, 1.0);
             return true;
         }
         y -= 1.0;
@@ -864,5 +887,64 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         apply_block_goal(&mut entity, &mut world, origin, pos, false);
         assert!(world.block_state(pos).is(blocks::DIRT));
+    }
+
+    /// `Enderman.teleport`：成功的传送在出发的方块上发一次 2018 号世界事件（数据是打包的位移）、
+    /// 实体事件 46，在落点放两声；静音的只有 46，失败的什么都没有。
+    ///
+    /// `Enderman.teleport`: a successful teleport sends level event 2018 once at the block it left
+    /// (the data packs the offset) and entity event 46 once, and plays two sounds at the landing
+    /// spot. A silent one sends only 46, a failed one nothing.
+    #[test]
+    fn a_teleport_sends_its_particle_trail_once() {
+        use crate::entity::ctx::PreciseCtx;
+        for (floor, silent) in [(true, false), (true, true), (false, false)] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            if floor {
+                level.set(BlockPos::new(4, 63, -3), BlockState(blocks::STONE));
+            }
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut me = Entity::by_mob_type(MobType::Enderman, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 77;
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            let entity_events = me
+                .with_mob(|me, mob| {
+                    mob.silent = silent;
+                    let wanted = Vec3::new(4.5, 66.0, -2.5);
+                    assert_eq!(try_teleport(me, mob, &mut ctx, wanted), floor);
+                    let landing = Vec3::new(4.5, 64.0, -2.5);
+                    assert_eq!(me.old_position == landing, floor, "`xo` moves along");
+                    let sounds = mob.events.iter().filter(|event| {
+                        matches!(event, MobEvent::Sound { position, .. } if *position == landing)
+                    });
+                    assert_eq!(sounds.count(), if floor && !silent { 2 } else { 0 });
+                    mob.events
+                        .iter()
+                        .filter(|event| matches!(event, MobEvent::EntityEvent { event: 46 }))
+                        .count()
+                })
+                .expect("enderman row");
+            assert_eq!(entity_events, usize::from(floor));
+            let trails: Vec<_> = world
+                .into_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    crate::Effect::LevelEvent {
+                        event: 2018,
+                        pos,
+                        data,
+                        except_initiator,
+                    } => Some((pos, data, except_initiator)),
+                    _ => None,
+                })
+                .collect();
+            let wanted = (131 << 16) | (127 << 8) | 124;
+            if floor && !silent {
+                assert_eq!(trails, [(BlockPos::new(0, 64, 0), wanted, false)]);
+            } else {
+                assert!(trails.is_empty(), "{trails:?}");
+            }
+        }
     }
 }

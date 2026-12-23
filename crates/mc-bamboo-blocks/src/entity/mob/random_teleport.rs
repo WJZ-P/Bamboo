@@ -145,11 +145,11 @@ fn position_is_free(
 }
 
 /// `BlockUtil.clampedPackDifferenceInPosition(from, to, 127, 127, 127)`：三个轴的差各夹到
-/// `[-127, 127]`，加 127 后按 x、y、z 各占一个字节打进一个 int（等级事件 2017 的数据）。
+/// `[-127, 127]`，加 127 后按 x、y、z 各占一个字节打进一个 int（等级事件 2017、2018 的数据）。
 ///
 /// `BlockUtil.clampedPackDifferenceInPosition(from, to, 127, 127, 127)`: each axis difference
 /// clamped to `[-127, 127]`, offset by 127 and packed one byte per axis (the data of level
-/// event 2017).
+/// events 2017 and 2018).
 pub fn clamped_pack_difference(from: BlockPos, to: BlockPos) -> i32 {
     let axis = |from: i32, to: i32| (to.wrapping_sub(from).clamp(-127, 127) + 127) & 255;
     (axis(from.x, to.x) << 16) | (axis(from.y, to.y) << 8) | axis(from.z, to.z)
