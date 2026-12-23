@@ -207,11 +207,7 @@ impl Remote {
 
     /// 服务端这名玩家现在的样子。
     fn of(player: &Player) -> Self {
-        let pose = if player.sync.is_crouching() {
-            Pose::Crouching
-        } else {
-            Pose::Standing
-        };
+        let pose = player.pose();
         let mut equipment = [(items::AIR, 0); EQUIPMENT_SLOTS];
         for slot in [
             EquipmentSlot::MainHand,

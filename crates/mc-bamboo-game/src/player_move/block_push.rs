@@ -14,7 +14,7 @@ pub(super) fn push_bounds(player: &Player) -> Aabb {
         feet.y,
         feet.z - half,
         feet.x + half,
-        feet.y + f64::from(player.motion.body_height as f32),
+        feet.y + f64::from(player.motion.body_height() as f32),
         feet.z + half,
     )
 }

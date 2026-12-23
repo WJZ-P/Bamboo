@@ -571,7 +571,10 @@ fn crouching_lowers_the_eyes_but_flying_does_not() {
     server.tick();
     assert_eq!(block_at(&mut server, pos), Some(blocks::STONE));
 
+    // 姿势在 tick 末尾的 `Player.updatePlayerPose` 里才变。
+    // The pose only changes in `Player.updatePlayerPose` at the end of the tick.
     player_mut(&mut server, &client).sync.flying = true;
+    server.tick();
     destroy(&server, &client, pos, 2);
     server.tick();
     assert_eq!(block_at(&mut server, pos), Some(blocks::AIR));

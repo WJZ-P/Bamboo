@@ -12,7 +12,7 @@ use mc_bamboo_protocol::{
     packet::play::{
         ABILITY_FLAG_FLYING, AddEntity, BundleDelimiter, ClientInformation,
         ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_SHIFT_KEY_DOWN, ENTITY_FLAG_SPRINTING,
-        EffectParticle, EntityData, EntityPositionSync, EquipmentSlot,
+        ENTITY_FLAG_SWIMMING, EffectParticle, EntityData, EntityPositionSync, EquipmentSlot,
         GameMode, HumanoidArm, INPUT_FLAG_SHIFT, MoveEntityPos, MoveEntityPosRot, MoveEntityRot,
         PlayerCommandKind, Pose, PositionDelta, PositionPath, RemoveEntities, RotateHead,
         SetEntityData, SetEntityMotion, SetEquipment, SwingAnimation, SwingAnimationType, VecDelta,
@@ -95,7 +95,7 @@ impl Metadata {
     fn of(player: &Player) -> Self {
         Self {
             shared_flags: player.sync.shared_flags,
-            pose: player.sync.pose(player.motion.is_fall_flying_pose()),
+            pose: player.pose(),
             ticks_frozen: player.environment.ticks_frozen,
             health: player.health.health,
             // `DATA_LIVING_ENTITY_FLAGS`：使用物品位（0/1）加自旋攻击位（4）。武器、盾牌和
@@ -319,19 +319,6 @@ impl EntitySync {
         self.set_shared_flag(ENTITY_FLAG_FALL_FLYING, enabled);
     }
 
-    /// 其他玩家的姿势完全由 index 6 决定，客户端不会根据潜行位自己推算。
-    pub(crate) fn pose(&self, fall_flying: bool) -> Pose {
-        if self.sleeping {
-            Pose::Sleeping
-        } else if fall_flying {
-            Pose::FallFlying
-        } else if self.is_crouching() {
-            Pose::Crouching
-        } else {
-            Pose::Standing
-        }
-    }
-
     fn set_shared_flag(&mut self, flag: u8, enabled: bool) {
         if enabled {
             self.shared_flags |= flag;
@@ -361,7 +348,7 @@ const ENTITY_FLAG_GLOWING: u8 = 0x40;
 pub(crate) fn update_derived_state(region: &mut Region) {
     let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
     for player in region.players.values_mut() {
-        if player.sync.is_fall_flying() || player.motion.is_fall_flying_pose() {
+        if player.sync.is_fall_flying() || player.motion.pose() == Pose::FallFlying {
             crate::player_move::update_body(player, &blocks);
         }
         player.head_yaw = player.yaw;
@@ -371,6 +358,10 @@ pub(crate) fn update_derived_state(region: &mut Region) {
         } else {
             player.sync.shared_flags &= !ENTITY_FLAG_ON_FIRE;
         }
+        // `Entity.setSwimming`。
+        player
+            .sync
+            .set_shared_flag(ENTITY_FLAG_SWIMMING, player.motion.swimming);
         // `LivingEntity.updateInvisibilityStatus` / `updateGlowingStatus`：
         // 效果表有隐身 / 发光时置位，效果消失时清位。
         for (flag, effect) in [

@@ -799,12 +799,11 @@ pub struct PlayerView {
     ///
     /// `Entity.getBbWidth()`. A player's box is always 0.6 wide.
     pub width: f32,
-    /// `Entity.getBbHeight()`。成年玩家碰撞盒高恒 1.8：官方 `getDimensions(Pose)`
-    /// 只有 `SLEEPING` 缩到 0.2×0.2，潜行 / 游泳只改眼高、不改碰撞盒。
+    /// `Entity.getBbHeight()`：站立 1.8，蹲下 1.5，游泳、爬行、滑翔和激流自旋 0.6
+    /// （`Avatar.POSES`）。
     ///
-    /// `Entity.getBbHeight()`. An adult player's box is always 1.8 tall: vanilla
-    /// `getDimensions(Pose)` only shrinks `SLEEPING` to 0.2×0.2; crouching and
-    /// swimming change the eye height, not the box.
+    /// `Entity.getBbHeight()`: 1.8 standing, 1.5 crouching, 0.6 swimming, crawling, gliding or in
+    /// a riptide spin (`Avatar.POSES`).
     pub height: f32,
     pub eye_height: f32,
     /// `LivingEntity.getHealth()`，女巫选毒药还是伤害药水时读它。

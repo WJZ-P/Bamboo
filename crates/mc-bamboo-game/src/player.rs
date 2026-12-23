@@ -13,7 +13,7 @@ use mc_bamboo_blocks::entity::{
 use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Hand, Vec3};
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{ClientInformation, EquipmentSlot, GameMode, HumanoidArm, MODEL_PART_HAT},
+    packet::play::{ClientInformation, EquipmentSlot, GameMode, HumanoidArm, MODEL_PART_HAT, Pose},
 };
 use uuid::Uuid;
 
@@ -732,20 +732,36 @@ impl Player {
             .map(|slot| self.inventory.equipment(slot).unwrap_or(fallback))
     }
 
+    /// `Entity.getPose()`。别的玩家看到的姿势完全由它（index 6）决定，客户端不会自己推算。
+    /// 潜行键按下的那一刻就算蹲下，松开要等 `updatePlayerPose` 查过站不站得直。
+    ///
+    /// `Entity.getPose()`. Other players see exactly this pose (index 6); clients derive nothing
+    /// themselves. Pressing sneak crouches at once, while letting go waits for `updatePlayerPose`
+    /// to find room to stand.
+    pub(crate) fn pose(&self) -> Pose {
+        if self.sync.sleeping {
+            return Pose::Sleeping;
+        }
+        match self.motion.pose() {
+            Pose::Standing if self.sync.is_crouching() => Pose::Crouching,
+            pose => pose,
+        }
+    }
+
     /// 眼睛离脚底多高。
     pub(crate) fn eye_height(&self) -> f64 {
-        // 官方 `Avatar.POSES`：睡觉是 `fixed(0.2, 0.2).withEyeHeight(0.2)`；滑翔、游泳的
-        // 身体高度都是 0.6，眼高 0.4。
+        // 官方 `Avatar.POSES`：睡觉是 `fixed(0.2, 0.2).withEyeHeight(0.2)`；滑翔、游泳（和
+        // 爬行）、激流自旋的身体高度都是 0.6，眼高 0.4。
         // Official `Avatar.POSES`: sleeping is `fixed(0.2, 0.2).withEyeHeight(0.2)`;
-        // gliding and swimming both have a 0.6 body and a 0.4 eye height.
+        // gliding, swimming (also crawling) and the riptide spin all have a 0.6 body and a 0.4
+        // eye height.
         if self.sleep.is_some() {
-            f64::from(0.2_f32)
-        } else if self.motion.is_fall_flying_pose() {
-            f64::from(0.4_f32)
-        } else if self.sync.is_crouching() {
-            CROUCHING_EYE_HEIGHT
-        } else {
-            STANDING_EYE_HEIGHT
+            return f64::from(0.2_f32);
+        }
+        match self.pose() {
+            Pose::FallFlying | Pose::Swimming | Pose::SpinAttack => f64::from(0.4_f32),
+            Pose::Crouching => CROUCHING_EYE_HEIGHT,
+            _ => STANDING_EYE_HEIGHT,
         }
     }
 
@@ -758,13 +774,15 @@ impl Player {
             .map_or(self.awake_sleep_counter, |sleep| sleep.counter)
     }
 
-    /// 实体逻辑使用的玩家高度。滑翔时用 `Avatar.POSES` 的 0.6。
-    /// Player height for entity logic. The glide height is 0.6 from `Avatar.POSES`.
+    /// 实体逻辑使用的玩家高度，按 `Avatar.POSES`：趴着的姿势 0.6，蹲下 1.5，其余 1.8。
+    ///
+    /// Player height for entity logic from `Avatar.POSES`: 0.6 for the low poses, 1.5 crouching,
+    /// 1.8 otherwise.
     pub(crate) fn height(&self) -> f32 {
-        if self.motion.is_fall_flying_pose() {
-            FALL_FLYING_BODY as f32
-        } else {
-            STANDING_HEIGHT as f32
+        match self.pose() {
+            Pose::FallFlying | Pose::Swimming | Pose::SpinAttack => FALL_FLYING_BODY as f32,
+            Pose::Crouching => CROUCHING_HEIGHT as f32,
+            _ => STANDING_HEIGHT as f32,
         }
     }
 
@@ -893,12 +911,12 @@ impl Player {
 
     /// 使用当前姿势在指定位置计算碰撞盒。 / Use the current pose at a given position.
     pub(crate) fn bounding_box_at(&self, position: Vec3) -> Aabb {
-        let (half_width, height) = if self.motion.is_fall_flying_pose() {
-            (f64::from(0.3_f32), FALL_FLYING_BODY)
-        } else if self.sync.is_crouching() {
-            (HALF_WIDTH, CROUCHING_HEIGHT)
-        } else {
-            (HALF_WIDTH, STANDING_HEIGHT)
+        let (half_width, height) = match self.pose() {
+            Pose::FallFlying | Pose::Swimming | Pose::SpinAttack => {
+                (f64::from(0.3_f32), FALL_FLYING_BODY)
+            }
+            Pose::Crouching => (HALF_WIDTH, CROUCHING_HEIGHT),
+            _ => (HALF_WIDTH, STANDING_HEIGHT),
         };
         let Vec3 { x, y, z } = position;
         Aabb::new(

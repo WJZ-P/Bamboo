@@ -208,7 +208,7 @@ fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, M
     }
     // 官方看当前姿势。睡眠、滑翔等姿势优先于潜行键。
     // The current pose wins over the sneak key when sleeping or gliding.
-    if player.sync.pose(player.motion.is_fall_flying_pose()) == Pose::Crouching {
+    if player.pose() == Pose::Crouching {
         mods.push(crouch_waypoint_modifier());
     }
     // 疾跑加速。

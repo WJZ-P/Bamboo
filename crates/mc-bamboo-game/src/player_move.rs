@@ -39,7 +39,9 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::{
         ClientboundPacket,
-        play::{ClientInformation, ENTITY_FLAG_SPRINTING, EquipmentSlot, GameMode, PlayerPosition},
+        play::{
+            ClientInformation, ENTITY_FLAG_SPRINTING, EquipmentSlot, GameMode, PlayerPosition, Pose,
+        },
     },
 };
 use mc_bamboo_world::store::{ChunkStore, ChunkStoreRef};
@@ -57,14 +59,15 @@ use crate::{
 
 const MAX_HORIZONTAL: f64 = 3.0e7;
 const MAX_VERTICAL: f64 = 2.0e7;
-/// `Avatar.POSES` 里站立、蹲下、游泳的高度。宽度都是 0.6。
+/// `Avatar.POSES` 里站立、蹲下、游泳（和爬行）的高度。宽度都是 0.6。
 ///
-/// Standing, crouching and swimming heights from `Avatar.POSES`. The width is 0.6 for all three.
+/// Standing, crouching and swimming (also crawling) heights from `Avatar.POSES`. The width is
+/// 0.6 for all three.
 const STANDING_BODY: f64 = 1.8;
 const CROUCHING_BODY: f64 = 1.5;
 const SWIMMING_BODY: f64 = 0.6;
-/// 滑翔姿势的碰撞盒高度，对应 `Avatar.POSES`。
-/// The glide bounding-box height from `Avatar.POSES`.
+/// 滑翔和激流自旋姿势的碰撞盒高度，对应 `Avatar.POSES`。
+/// The glide and riptide-spin bounding-box height from `Avatar.POSES`.
 pub(crate) const FALL_FLYING_BODY: f64 = 0.6_f32 as f64;
 const HALF_WIDTH: f64 = 0.3;
 /// 客户端还没发 `player_loaded` 时，最多再等这么多 tick。
@@ -130,10 +133,12 @@ pub(crate) struct Motion {
     ///
     /// `noPhysics`. Spectator mode sets it during the tick, as `Player.tick` does.
     pub(crate) no_physics: bool,
-    /// `Avatar` 姿势对应的碰撞盒高度。默认站立。`updatePlayerPose` 在 tick 末尾才改它。
+    /// `updatePlayerPose` 在 tick 末尾定下的姿势，睡觉另看 `Player.sleep`。默认站立。
+    /// 碰撞盒高度和眼高都跟着它（[`Player::pose`]）。
     ///
-    /// Collision-box height for the `Avatar` pose. Standing until `updatePlayerPose` runs at the end of a tick.
-    body_height: f64,
+    /// The pose `updatePlayerPose` settled on at the end of the tick; sleeping is `Player.sleep`.
+    /// Standing by default. The box and eye heights follow it ([`Player::pose`]).
+    pose: Pose,
     /// 客户端移动包里的水平碰撞位。`setOnGroundWithMovement` 会记下它。
     ///
     /// The horizontal-collision bit from the move packet. `setOnGroundWithMovement` stores it.
@@ -172,7 +177,7 @@ impl Motion {
             piston_deltas: None,
             stuck_speed: Vec3::default(),
             no_physics: false,
-            body_height: STANDING_BODY,
+            pose: Pose::Standing,
             client_horizontal_collision: false,
             swimming: false,
             pending_inside: Vec::new(),
@@ -209,10 +214,19 @@ impl Motion {
         self.client_loaded_timeout <= 0
     }
 
-    /// 当前的碰撞盒使用滑翔姿势。
-    /// Whether the collision box is in the fall-flying pose.
-    pub(crate) fn is_fall_flying_pose(&self) -> bool {
-        self.body_height == FALL_FLYING_BODY
+    /// `updatePlayerPose` 定下的姿势。 / The pose `updatePlayerPose` settled on.
+    pub(crate) fn pose(&self) -> Pose {
+        self.pose
+    }
+
+    /// 这个姿势的碰撞盒高度。 / The collision-box height of this pose.
+    fn body_height(&self) -> f64 {
+        match self.pose {
+            Pose::FallFlying | Pose::SpinAttack => FALL_FLYING_BODY,
+            Pose::Swimming => SWIMMING_BODY,
+            Pose::Crouching => CROUCHING_BODY,
+            _ => STANDING_BODY,
+        }
     }
 
     pub(crate) fn rebase_piston(&mut self, delta: i64) {
@@ -579,7 +593,14 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
                 .is_some_and(|public| {
                     matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Boat(_))
                 });
-            update_swimming(player, &sample, in_boat, &entities.hooks)
+            let was_swimming = player.motion.swimming;
+            let splashed = update_swimming(player, &sample, in_boat, &entities.hooks);
+            // 官方在同一刻里先 `updateSwimming`（`baseTick`）再 `updatePlayerPose`。
+            // Vanilla runs `updateSwimming` (`baseTick`) before `updatePlayerPose` in one tick.
+            if player.motion.swimming != was_swimming {
+                update_body(player, &sample);
+            }
+            splashed
         } else {
             false
         }
@@ -2114,9 +2135,8 @@ fn apply_change<const CONFIRM: bool>(
         }
         player.motion.travel_active = true;
     }
-    let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
     let move_state = crate::stats::movement::MoveState {
-        swimming,
+        swimming: player.motion.swimming,
         eye_in_water,
         in_water,
         on_climbable,
@@ -2134,7 +2154,7 @@ fn apply_change<const CONFIRM: bool>(
         client_delta.x,
         client_delta.y,
         client_delta.z,
-        swimming,
+        player.motion.swimming,
         eye_in_water,
         in_water,
         on_climbable,
@@ -2610,11 +2630,13 @@ fn context_at(player: &Player, bottom: f64, placement: bool) -> CollisionContext
     })
 }
 
-/// `Player.updatePlayerPose`。游泳姿势塞不进去就保持原样。
+/// `Player.updatePlayerPose`：想要的姿势依次是游泳、滑翔、激流自旋、蹲下、站立，放不下就蹲下，
+/// 再放不下就趴下（爬行）；旁观者和乘客不看放不放得下。连趴着都放不下就保持原样。
 ///
-/// `Player.updatePlayerPose`. The pose stays put when the swimming box does not fit.
-/// 按当前位置和姿势更新移动碰撞盒。
-/// Resolve the movement box for the player's current position and pose.
+/// `Player.updatePlayerPose`: the wanted pose is swimming, gliding, riptide spin, crouching or
+/// standing, in that order; when it does not fit the player crouches, and lies down (crawls) when
+/// that does not fit either. Spectators and passengers skip the fit test. The pose stays put when
+/// not even lying down fits.
 pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
     let gliding = player.sync.is_fall_flying();
     let low_body = if gliding {
@@ -2625,20 +2647,27 @@ pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
     if !body_fits(player, low_body, blocks) {
         return;
     }
-    let want_crouch = player.sync.shift_key_down && !player.sync.flying;
-    let desired = if gliding {
-        FALL_FLYING_BODY
-    } else if want_crouch {
-        CROUCHING_BODY
+    // 趴着的三种姿势刚查过放得下。 / The three low poses were just found to fit.
+    let (desired, height) = if player.motion.swimming && !player.sync.flying {
+        (Pose::Swimming, None)
+    } else if gliding {
+        (Pose::FallFlying, None)
+    } else if player.auto_spin_attack.is_active() {
+        (Pose::SpinAttack, None)
+    } else if player.sync.shift_key_down && !player.sync.flying {
+        (Pose::Crouching, Some(CROUCHING_BODY))
     } else {
-        STANDING_BODY
+        (Pose::Standing, Some(STANDING_BODY))
     };
-    player.motion.body_height = if body_fits(player, desired, blocks) {
+    player.motion.pose = if height.is_none_or(|height| body_fits(player, height, blocks))
+        || player.game_mode == GameMode::Spectator
+        || player.riding.is_passenger()
+    {
         desired
-    } else if body_fits(player, CROUCHING_BODY, blocks) {
-        CROUCHING_BODY
+    } else if desired != Pose::Crouching && body_fits(player, CROUCHING_BODY, blocks) {
+        Pose::Crouching
     } else {
-        SWIMMING_BODY
+        Pose::Swimming
     };
 }
 
@@ -2800,12 +2829,12 @@ fn entity_collisions(
 }
 
 pub(crate) fn movement_box(player: &Player) -> Aabb {
-    body_box(player, player.motion.body_height)
+    body_box(player, player.motion.body_height())
 }
 
 fn body_box(player: &Player, height: f64) -> Aabb {
     let feet = player.position();
-    let half_width = if player.sync.is_fall_flying() || player.motion.is_fall_flying_pose() {
+    let half_width = if player.sync.is_fall_flying() || player.motion.pose == Pose::FallFlying {
         f64::from(0.3_f32)
     } else {
         HALF_WIDTH

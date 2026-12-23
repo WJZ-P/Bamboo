@@ -1796,4 +1796,82 @@ mod tests {
             assert_eq!(region.players[&id].environment.air_supply, air);
         }
     }
+
+    /// `Player.updatePlayerPose`：站不直就蹲下（1.5 高、眼高 1.27），再不行就趴下爬行
+    /// （0.6 高、眼高 0.4）。`isInWall` 看的是这个眼睛，所以在一格高的通道里爬、松开潜行键
+    /// 还蹲在一格半的缝里都不会窒息。
+    ///
+    /// `Player.updatePlayerPose`: without room to stand the player crouches (1.5 tall, eyes at
+    /// 1.27), and without room for that lies down and crawls (0.6 tall, eyes at 0.4). `isInWall`
+    /// looks at those eyes, so neither crawling through a one-block tunnel nor letting go of
+    /// sneak in a block-and-a-half gap suffocates.
+    #[test]
+    fn low_ceilings_make_players_crouch_or_crawl_without_suffocating() {
+        use mc_bamboo_protocol::packet::play::Pose;
+        for (feet, pose, eyes) in [
+            (64.0, Pose::Swimming, f64::from(0.4_f32)),
+            (63.5, Pose::Crouching, 1.27),
+        ] {
+            let (mut region, id) = loaded_player();
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    let floor = if feet == 64.0 {
+                        blocks::STONE
+                    } else {
+                        blocks::STONE_SLAB
+                    };
+                    region.chunks.set_block(BlockPos::new(x, 63, z), floor);
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(x, 65, z), blocks::STONE);
+                }
+            }
+            crate::player_move::place_player(&mut region, id, Vec3::new(0.5, feet, 0.5));
+            region.players.get_mut(&id).unwrap().on_ground = true;
+            for _ in 0..20 {
+                crate::player_move::finish_tick(&mut region);
+                tick_player(&mut region, id);
+            }
+            let player = &region.players[&id];
+            assert_eq!(player.pose(), pose);
+            assert_eq!(player.eye_height(), eyes);
+            assert_eq!(player.health.health, 20.0, "{pose:?}");
+        }
+    }
+
+    /// 贴着水面游泳：`Avatar.POSES` 的 `SWIMMING` 眼高 0.4，眼睛还在水里，照样每刻少一点氧气
+    /// （`LivingEntity.baseTick`）；别的玩家看到的是游泳姿势。
+    ///
+    /// Swimming just under the surface: `SWIMMING` in `Avatar.POSES` puts the eyes at 0.4, still
+    /// under water, so a point of air goes every tick (`LivingEntity.baseTick`), and others see
+    /// the swimming pose.
+    #[test]
+    fn swimming_under_the_surface_uses_up_air() {
+        use mc_bamboo_protocol::packet::play::{ENTITY_FLAG_SPRINTING, Pose};
+        let (mut region, id) = loaded_player();
+        for y in 62..=65 {
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    region
+                        .chunks
+                        .set_block(BlockPos::new(x, y, z), blocks::WATER);
+                }
+            }
+        }
+        // 先潜下去才能开始游泳。 / Swimming only starts with the eyes under water.
+        crate::player_move::place_player(&mut region, id, Vec3::new(0.5, 63.0, 0.5));
+        region.players.get_mut(&id).unwrap().sync.shared_flags |= ENTITY_FLAG_SPRINTING;
+        crate::player_move::finish_tick(&mut region);
+        assert_eq!(region.players[&id].pose(), Pose::Swimming);
+        crate::player_move::place_player(&mut region, id, Vec3::new(0.5, 65.1, 0.5));
+        let before = region.players[&id].environment.air_supply;
+        for _ in 0..10 {
+            crate::player_move::finish_tick(&mut region);
+            tick_player(&mut region, id);
+        }
+        let player = &region.players[&id];
+        assert_eq!(player.pose(), Pose::Swimming);
+        assert_eq!(player.height(), 0.6);
+        assert_eq!(player.environment.air_supply, before - 10);
+    }
 }

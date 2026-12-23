@@ -982,6 +982,45 @@ fn absorption_and_score_reach_the_client() {
     );
 }
 
+/// `Entity.setSwimming` 的共享标志位 4 和 `Player.updatePlayerPose` 的 `SWIMMING`（姿势 3）：
+/// 别的玩家靠姿势看到游泳动作。
+///
+/// Shared flag 4 from `Entity.setSwimming` and `SWIMMING` (pose 3) from
+/// `Player.updatePlayerPose`: other players see the swimming animation from the pose.
+#[test]
+fn swimming_sends_its_flag_and_pose() {
+    use mc_bamboo_core::BlockPos;
+
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+    let feet = BlockPos::containing(POSITION);
+    for y in 0..=2 {
+        for x in -1..=1 {
+            for z in -1..=1 {
+                stage
+                    .region
+                    .chunks
+                    .set_block(feet.offset(x, y, z), mc_bamboo_data::blocks::WATER);
+            }
+        }
+    }
+    stage.player().sync.shared_flags |= ENTITY_FLAG_SPRINTING;
+    crate::player_move::finish_tick(&mut stage.region);
+    stage.step();
+    let sent: Vec<_> = stage
+        .take_received()
+        .into_iter()
+        .filter(|frame| frame.id == clientbound::SET_ENTITY_DATA)
+        .collect();
+    assert_eq!(
+        sent,
+        [frame(
+            clientbound::SET_ENTITY_DATA,
+            "07 00 00 18 06 14 03 ff"
+        )]
+    );
+}
+
 #[test]
 fn shift_while_flying_keeps_the_pose_until_the_player_lands() {
     let mut stage = Stage::at(POSITION);

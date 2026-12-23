@@ -175,6 +175,10 @@ fn two_players_track_update_and_untrack_each_other() {
         }]
     );
     server.request(&bob, PlayRequest::PlayerInput { flags: 0 });
+    // 松开后要等这一刻末尾的 `updatePlayerPose` 站起来，下一刻的 `updatePlayerAttributes` 才读到。
+    // Letting go stands him up in `updatePlayerPose` at the end of the tick; the next tick's
+    // `updatePlayerAttributes` reads it.
+    server.tick();
     server.tick();
     server.tick();
     let back = about(&waypoints(&alice), &bob);

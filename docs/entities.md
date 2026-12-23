@@ -768,11 +768,19 @@ Bamboo 的实体（`entity_tracking.rs`）配对时只发非默认的项；某�
 服务端：
 
 1. `shift = flags & 0x20 != 0`，写进 index 0 的 `0x02` 位。
-2. 更新姿势（`Player.getDesiredPose`）：`shift && !flying` 时 CROUCHING，否则 STANDING。创造飞行时按 shift 是下降，姿势不变，但 `0x02` 位照样置 1。
+2. 更新姿势：`shift && !flying` 时当场算 CROUCHING。创造飞行时按 shift 是下降，姿势不变，但 `0x02` 位照样置 1。
 
 `0x40` 只是按键状态，不代表正在冲刺。服务端只把它存进 `lastClientInput`，用于进度条件（`PlayerPredicate`）。
 
-简化：官方的 `updatePlayerPose` 还要检查碰撞（低矮空间强制蹲下或爬行）和睡觉、游泳、滑翔。M2 只做上面这条规则。
+每刻末尾照 `Player.updatePlayerPose` 定姿势（`player_move::update_body`）：想要的姿势依次是游泳、滑翔、激流自旋、蹲下、站立；站不直就蹲下，再不行就趴下（SWIMMING，也就是爬行），旁观者和乘客不看放不放得下。碰撞盒和眼高都跟着姿势走：
+
+| 姿势 | 高 | 眼高 |
+|---|---|---|
+| 站立 | 1.8 | 1.62 |
+| 蹲下 | 1.5 | 1.27 |
+| 游泳、爬行、滑翔、激流自旋 | 0.6 | 0.4 |
+
+溺水、窒息、够距、投射物命中和移动校验读的都是这一份。游泳另外置 index 0 的 `0x10` 位（`Entity.setSwimming`）。
 
 ### player_command：冲刺
 

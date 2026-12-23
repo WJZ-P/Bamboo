@@ -862,6 +862,10 @@ pub enum EntityData {
 pub const ENTITY_FLAG_SHIFT_KEY_DOWN: u8 = 0x02;
 /// [`EntityData::SharedFlags`] 里表示正在冲刺的位。
 pub const ENTITY_FLAG_SPRINTING: u8 = 0x08;
+/// [`EntityData::SharedFlags`] 里表示正在游泳的位（`Entity.FLAG_SWIMMING = 4`）。
+///
+/// The swimming bit in [`EntityData::SharedFlags`] (`Entity.FLAG_SWIMMING = 4`).
+pub const ENTITY_FLAG_SWIMMING: u8 = 0x10;
 /// [`EntityData::SharedFlags`] 里表示隐身的位（`Entity.FLAG_INVISIBLE = 5`）。
 ///
 /// The invisibility bit in [`EntityData::SharedFlags`] (`Entity.FLAG_INVISIBLE = 5`).
