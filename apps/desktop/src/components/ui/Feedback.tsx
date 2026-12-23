@@ -161,19 +161,25 @@ const slideOut = keyframes`
 `;
 
 const ToastStack = styled.div<{ $overview: boolean }>`
-  position: absolute;
-  top: ${({ theme }) => theme.layout.titleBar + 12}px;
+  --top: calc(${({ theme }) => theme.layout.titleBar + 14}px + var(--banner, 0px));
+  position: fixed;
+  top: var(--top);
   right: ${({ $overview }) => ($overview ? "var(--inset)" : "calc(50% - 172px)")};
-  max-height: calc(100% - 80px);
+  max-height: calc(100% - var(--top) - 16px);
   @media (max-width: 899px) {
-    top: 128px;
+    --top: calc(130px + var(--banner, 0px));
     right: var(--inset);
-    max-height: calc(100% - 144px);
+  }
+  /* 弹窗开着时挪到边上，别挡住弹窗的标题和「关闭」。 */
+  body:has([role="dialog"]) & {
+    right: var(--inset);
+    @media (max-width: 899px) { --top: 8px; }
   }
   overflow-x: hidden;
   overflow-y: auto;
   padding: 0 4px 4px 0;
-  z-index: 200;
+  /* 比弹窗高：弹窗里点出来的结果和报错，不能压在它的遮罩底下。 */
+  z-index: 300;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -237,12 +243,15 @@ const ToastActions = styled.div`
   margin-top: 8px;
 `;
 
-/** 总览让开字标，其余页面让开右上角的操作栏。 / Keep controls and the wordmark clear. */
+/**
+ * 总览让开字标，其余页面让开右上角的操作栏。挂在 `body` 上：弹窗打开时 `#root` 整个不能点，
+ * 提示条里的「知道了」要还能点。 / Keep controls and the wordmark clear, and stay usable over a dialog.
+ */
 export function Toasts() {
   const { page, go } = useNav();
   const all = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
   const toasts = page === "console" || page === "players" ? all.filter((toast) => !toast.roster) : all;
-  return (
+  return createPortal(
     <ToastStack $overview={page === "overview"}>
       {toasts.map((toast) => (
         <ToastCard
@@ -284,7 +293,8 @@ export function Toasts() {
           </ToastText>
         </ToastCard>
       ))}
-    </ToastStack>
+    </ToastStack>,
+    document.body,
   );
 }
 
