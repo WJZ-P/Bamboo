@@ -198,12 +198,14 @@ mod cycles {
     /// 见过的最快速度：每纳秒多少周期，`f64` 的位。正数的位和值同序，能直接取大的。
     /// The fastest rate seen in cycles per nanosecond, as the bits of an `f64`. Bits of positive
     /// numbers sort like the numbers.
+    #[cfg(windows)]
     static RATE: AtomicU64 = AtomicU64::new(0);
     /// 比这还快的核心没有，是计数器跳了，不作数。 / No core is faster; the counter jumped, so ignore it.
     const FASTEST: f64 = 10.;
     /// 太短的一段量不准。 / Shorter spans measure badly.
     const SHORTEST: u64 = 200_000;
 
+    #[cfg(windows)]
     pub(super) fn nanos(cycles: u64, wall: u64) -> u64 {
         convert(&RATE, cycles, wall)
     }
