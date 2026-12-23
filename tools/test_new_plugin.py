@@ -20,10 +20,12 @@ class NewPluginTest(unittest.TestCase):
         self.tools = self.workspace / "tools"
         self.template = self.tools / "plugin-template"
         (self.template / "src").mkdir(parents=True)
-        for file in ("Cargo.toml", "plugin.toml", "src/lib.rs", "package.py"):
+        (self.template / "ci").mkdir()
+        for file in ("Cargo.toml", "plugin.toml", "src/lib.rs", "package.py", "pack.py", "ci/plugin.yml"):
             shutil.copyfile(ROOT / "tools/plugin-template" / file, self.template / file)
         shutil.copyfile(ROOT / "tools/new-plugin.py", self.tools / "new-plugin.py")
-        shutil.copyfile(ROOT / "Cargo.lock", self.workspace / "Cargo.lock")
+        for file in ("Cargo.lock", "Cargo.toml"):
+            shutil.copyfile(ROOT / file, self.workspace / file)
 
     def cli(self, *args, success=True):
         result = subprocess.run([sys.executable, self.tools / "new-plugin.py", *args],
@@ -82,6 +84,54 @@ class NewPluginTest(unittest.TestCase):
                 self.cli("valid_id", field, bad, success=False)
         self.assertFalse((self.workspace / "outside").exists())
         self.assertEqual({p.name for p in self.tools.iterdir()}, {"new-plugin.py", "plugin-template"})
+
+    def test_a_project_of_its_own_builds_against_a_pinned_release(self):
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+        project = self.workspace / "somewhere/else"
+        self.cli("our_greeter", "--dir", project, "--name", "我们的", "--author", "Alex")
+        self.assertEqual({p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()},
+                         {"Cargo.toml", "plugin.toml", "src/lib.rs", "package.py", "pack.py", ".gitignore",
+                          ".github/workflows/plugin.yml"})
+        cargo = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+        source = {"git": "https://github.com/WJZ-P/Bamboo", "tag": "v" + version}
+        self.assertEqual(cargo["dependencies"]["bamboo-plugin"], source)
+        self.assertEqual(cargo["dev-dependencies"]["bamboo-plugin-test"], source)
+        self.assertEqual(cargo["lib"]["name"], "our_greeter")
+        self.assertTrue(cargo["profile"]["release"]["strip"])
+        self.assertEqual(tomllib.loads((project / "plugin.toml").read_text(encoding="utf-8"))["name"], "我们的")
+        self.assertEqual({p.name for p in self.tools.iterdir()}, {"new-plugin.py", "plugin-template"})
+
+        # Other sources, and directories that already hold something.
+        other = self.workspace / "other"
+        other.mkdir()
+        self.cli("other_one", "--dir", other, "--git", "file:///bamboo", "--rev", "abc123")
+        cargo = tomllib.loads((other / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(cargo["dependencies"]["bamboo-plugin"], {"git": "file:///bamboo", "rev": "abc123"})
+        self.cli("other_one", "--dir", other, success=False)
+        self.cli("other_one", "--tag", "v1", success=False)
+        self.cli("serde", "--dir", self.workspace / "taken", success=False)
+        self.cli("Bad-Name", "--dir", self.workspace / "taken", success=False)
+        self.assertFalse((self.workspace / "taken").exists())
+
+    def test_a_checkout_between_releases_is_pinned_to_its_commit(self):
+        def git(*args):
+            identity = ("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false")
+            return subprocess.run(["git", *identity, *args], cwd=self.workspace, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        git("init", "-q")
+        git("add", "Cargo.toml")
+        git("commit", "-qm", "start")
+
+        def source(name):
+            self.cli(name, "--dir", self.workspace / name)
+            cargo = (self.workspace / name / "Cargo.toml").read_text(encoding="utf-8")
+            return tomllib.loads(cargo)["dependencies"]["bamboo-plugin"]
+
+        self.assertEqual(source("first_one")["rev"], git("rev-parse", "HEAD"))
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+        git("tag", "v" + version)
+        self.assertEqual(source("second_one")["tag"], "v" + version)
 
 
 if __name__ == "__main__":

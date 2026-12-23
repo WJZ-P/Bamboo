@@ -37,7 +37,8 @@ def extract_sdk(archive, temp):
     host = tomllib.loads((sdk / "plugins/wasm-host/Cargo.toml").read_text(encoding="utf-8"))
     wit = host["workspace"]["package"]["version"]
     for name in ("crates/mc-bamboo-plugin-abi/include/bamboo_plugin.h", "crates/bamboo-plugin-test/src/lib.rs",
-                 "tools/new-plugin.py", "tools/plugin-template/package.py", "plugins/wasm-host/Cargo.lock",
+                 "tools/new-plugin.py", "tools/plugin-template/package.py", "tools/plugin-template/pack.py",
+                 "tools/plugin-template/ci/plugin.yml", "crates/mc-bamboo-plugin-abi/examples/c/ping.c", "plugins/wasm-host/Cargo.lock",
                  "plugins/wasm-host/sdk/Cargo.toml", f"plugins/wasm-host/wit/{wit}/plugin.wit"):
         if not (sdk / name).is_file():
             raise ValueError(f"missing SDK file: {name}")
