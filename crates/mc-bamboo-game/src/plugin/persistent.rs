@@ -34,9 +34,14 @@ impl Call<'_, '_> {
     }
     pub(super) fn look_owner_data(
         &mut self,
-        t: abi::DataTarget,
+        mut t: abi::DataTarget,
         look: &mut Look<'_>,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_player(&mut t)? {
+            return session.files.read(t.owner, |data| {
+                look_in(&data.preserved, PLAYER_FIELDS, look)
+            });
+        }
         match t.kind {
             abi::DATA_PLAYER => {
                 let (r, id) = self.owned_region(t.owner)?;
@@ -69,9 +74,14 @@ impl Call<'_, '_> {
     }
     pub(super) fn edit_owner_data(
         &mut self,
-        t: abi::DataTarget,
+        mut t: abi::DataTarget,
         edit: &mut Edit<'_>,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_player(&mut t)? {
+            return session.files.edit(t.owner, |data| {
+                edit_in(&mut data.preserved, PLAYER_FIELDS, edit).map(|_| ())
+            });
+        }
         match t.kind {
             abi::DATA_PLAYER => {
                 let (r, id) = self.owned_region(t.owner)?;

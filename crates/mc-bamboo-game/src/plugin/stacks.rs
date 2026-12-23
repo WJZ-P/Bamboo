@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     command::{select::Target, slots::BlockContainer},
     container::ContainerKind,
-    inventory::{OFF_HAND, menu_slot},
+    inventory::{Inventory, OFF_HAND, menu_slot},
     menu::window,
 };
 use mc_bamboo_data::BlockAncestor;
@@ -135,14 +135,8 @@ impl Holder {
         };
         match self {
             Self::Player(id) => {
-                let slots = &r.players[id].inventory.slots;
-                let limit = sample.max_stack_size();
-                for slot in pockets() {
-                    add(&slots[slot], limit, slot == OFF_HAND);
-                }
-                if dead(r, *id) {
-                    free = 0;
-                }
+                let (held, free) = tally_pockets(&r.players[id].inventory, sample);
+                return (held, if dead(r, *id) { 0 } else { free });
             }
             Self::Blocks(blocks) => {
                 for cell @ (pos, kind, slot) in cells(blocks) {
@@ -164,19 +158,7 @@ impl Holder {
                     return left;
                 };
                 let before = counts(p);
-                let whole = sample.max_stack_size();
-                while left > 0 {
-                    let part = left.min(whole);
-                    let rest = p
-                        .inventory
-                        .receive(copies(sample, part), false)
-                        .count
-                        .max(0);
-                    left -= part - rest;
-                    if rest > 0 {
-                        break;
-                    }
-                }
+                left = fill_pockets(&mut p.inventory, sample, left);
                 sync(p, &mut r.links, &before);
             }
             Self::Blocks(blocks) => {
@@ -205,30 +187,13 @@ impl Holder {
     /// 返回拿到的。 / Returns what was taken.
     fn take(&self, r: &mut Region, sample: &ItemStack, count: i32) -> i32 {
         let mut left = count;
-        let split = |current: &ItemStack, left: &mut i32| {
-            let part = (*left).min(current.count);
-            *left -= part;
-            if part == current.count {
-                ItemStack::empty()
-            } else {
-                copies(current, current.count - part)
-            }
-        };
         match self {
             Self::Player(id) => {
                 let Some(p) = r.players.get_mut(id) else {
                     return 0;
                 };
                 let before = counts(p);
-                for slot in pockets() {
-                    let current = &mut p.inventory.slots[slot];
-                    if left > 0
-                        && !current.is_empty()
-                        && current.is_same_item_same_components(sample)
-                    {
-                        *current = split(current, &mut left);
-                    }
-                }
+                left -= empty_pockets(&mut p.inventory, sample, left);
                 sync(p, &mut r.links, &before);
             }
             Self::Blocks(blocks) => {
@@ -250,6 +215,57 @@ impl Holder {
         }
         count - left
     }
+}
+
+/// 拿走最多 `left` 件，返回这一格剩下的。 / Take up to `left`, returning what stays in the slot.
+fn split(current: &ItemStack, left: &mut i32) -> ItemStack {
+    let part = (*left).min(current.count);
+    *left -= part;
+    if part == current.count {
+        ItemStack::empty()
+    } else {
+        copies(current, current.count - part)
+    }
+}
+
+/// 背包里有几件、还放得下几件。 / What the inventory holds and has room for.
+fn tally_pockets(inventory: &Inventory, sample: &ItemStack) -> (i32, i32) {
+    let limit = sample.max_stack_size();
+    let (mut held, mut free) = (0i64, 0i64);
+    for slot in pockets() {
+        let current = &inventory.slots[slot];
+        if current.is_same_item_same_components(sample) {
+            held += i64::from(current.count.max(0));
+        }
+        free += i64::from(space(current, sample, limit, slot == OFF_HAND));
+    }
+    (clamp(held), clamp(free))
+}
+
+/// 返回放不下的。 / Returns what did not fit.
+fn fill_pockets(inventory: &mut Inventory, sample: &ItemStack, mut left: i32) -> i32 {
+    let whole = sample.max_stack_size();
+    while left > 0 {
+        let part = left.min(whole);
+        let rest = inventory.receive(copies(sample, part), false).count.max(0);
+        left -= part - rest;
+        if rest > 0 {
+            break;
+        }
+    }
+    left
+}
+
+/// 返回拿到的。 / Returns what was taken.
+fn empty_pockets(inventory: &mut Inventory, sample: &ItemStack, count: i32) -> i32 {
+    let mut left = count;
+    for slot in pockets() {
+        let current = &mut inventory.slots[slot];
+        if left > 0 && !current.is_empty() && current.is_same_item_same_components(sample) {
+            *current = split(current, &mut left);
+        }
+    }
+    count - left
 }
 
 fn write(r: &mut Region, (pos, _, slot): Cell, stack: ItemStack) -> bool {
@@ -383,12 +399,28 @@ fn cooldown_key(group: &str) -> Result<String, Status> {
 impl StacksContext for Call<'_, '_> {
     fn give_item(
         &mut self,
-        target: DataTarget,
+        mut target: DataTarget,
         item: &ItemStack,
         count: i32,
         all: bool,
         drop: bool,
     ) -> Result<i32, Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            // 放不下的没有地方掉，留在返回值里。
+            // What does not fit has nowhere to drop and stays in the result.
+            return session.files.edit(target.owner, |data| {
+                if player_files::dead(data) {
+                    return Err(fail!(REFUSED, "the player is dead"));
+                }
+                let mut inventory = player_files::inventory(data);
+                if all && tally_pockets(&inventory, item).1 < count {
+                    return Ok(count);
+                }
+                let left = fill_pockets(&mut inventory, item, count);
+                player_files::store_inventory(data, &inventory);
+                Ok(left)
+            });
+        }
         let (r, holder) = self.holder(target)?;
         if let Holder::Player(id) = holder
             && dead(r, id)
@@ -409,11 +441,22 @@ impl StacksContext for Call<'_, '_> {
     }
     fn take_items(
         &mut self,
-        target: DataTarget,
+        mut target: DataTarget,
         sample: &ItemStack,
         count: i32,
         all: bool,
     ) -> Result<i32, Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session.files.edit(target.owner, |data| {
+                let mut inventory = player_files::inventory(data);
+                if all && tally_pockets(&inventory, sample).0 < count {
+                    return Ok(0);
+                }
+                let taken = empty_pockets(&mut inventory, sample, count);
+                player_files::store_inventory(data, &inventory);
+                Ok(taken)
+            });
+        }
         let (r, holder) = self.holder(target)?;
         if all && holder.tally(r, sample).0 < count {
             return Ok(0);
@@ -422,9 +465,15 @@ impl StacksContext for Call<'_, '_> {
     }
     fn count_items(
         &mut self,
-        target: DataTarget,
+        mut target: DataTarget,
         sample: &ItemStack,
     ) -> Result<(i32, i32), Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session.files.read(target.owner, |data| {
+                let (held, free) = tally_pockets(&player_files::inventory(data), sample);
+                Ok((held, if player_files::dead(data) { 0 } else { free }))
+            });
+        }
         let (r, holder) = self.holder(target)?;
         Ok(holder.tally(r, sample))
     }

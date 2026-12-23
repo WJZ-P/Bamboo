@@ -1,8 +1,8 @@
 //! 插件在后台读区块、丢掉区块要宿主办的那几件。
 //! What reading and discarding chunks for plugins needs from the host.
 use super::*;
-use crate::chunk_jobs::WholeChunk;
-use mc_bamboo_storage::chunk_io::StoredChunk;
+use crate::{chunk_jobs::WholeChunk, save_session::PlayerSaves};
+use mc_bamboo_storage::{chunk_io::StoredChunk, player_data::PlayerData};
 use mc_bamboo_world::ticket::{FULL_CHUNK_LEVEL, generation_status};
 use std::sync::mpsc::Receiver;
 
@@ -29,6 +29,28 @@ pub(crate) enum Whereabouts<'a> {
 }
 
 impl DirectorHost {
+    /// 插件改过的玩家存档：写盘，也放进 `saves`，好让正要进服的人直接用。
+    /// A player save edited by a plugin: write it, and put it into `saves` for someone about to
+    /// join.
+    pub(crate) fn replace_player_save(
+        &mut self,
+        person: uuid::Uuid,
+        data: Box<PlayerData>,
+        saves: &mut PlayerSaves,
+    ) {
+        self.assert_real_host();
+        if let Some(io) = &self.io {
+            let uuid = mc_bamboo_storage::world_dir::player_uuid_string(person.as_bytes());
+            let copy = data.clone();
+            let bytes = FileBytes::encoded_later(move || copy.to_gzip());
+            let seq = io.submit_player_write(&uuid, bytes.clone());
+            self.player_files
+                .hold(&uuid, PlayerFile::Save, seq, bytes, true);
+            saves.seen[PlayerFile::Save.slot()] = Some(seq);
+        }
+        saves.data = Some(data);
+    }
+
     /// 丢掉一块：内存里的、盘上三份文件里的都不要了，下次加载从头生成。只在它已经卸载干净、没有写
     /// 在路上时才动手，所以失败时盘上的原样就是全部，什么都没少。
     ///

@@ -1,7 +1,10 @@
 //! `capture_player` / `restore_player`：玩家存档里的几部分，和 `playerdata` 用同样的键。
 //! `capture_player` / `restore_player`: parts of a player's save under the same keys as `playerdata`.
 use super::super::combat;
-use crate::{inbound::PlayerId, menu, player::Player, region::Region};
+use crate::{
+    inbound::PlayerId, inventory::Inventory, menu, player::Player, plugin::player_files,
+    region::Region,
+};
 use mc_bamboo_blocks::entity::mob::{attributes::Attributes, effects::EffectMap, nbt};
 use mc_bamboo_core::DimId;
 use mc_bamboo_data::{registries::attribute, version::DATA_VERSION};
@@ -177,7 +180,14 @@ pub(super) fn capture(r: &mut Region, id: PlayerId, parts: u32) -> Result<Tag, S
     if parts & abi::PART_INVENTORY != 0 {
         close_window(r, id);
     }
-    let source = crate::player_save::snapshot_without_recipes(alive(r, id)?);
+    parts_of(
+        &crate::player_save::snapshot_without_recipes(alive(r, id)?),
+        parts,
+    )
+}
+
+/// 存档里的这几部分。 / These parts of a save.
+pub(in crate::plugin) fn parts_of(source: &PlayerData, parts: u32) -> Result<Tag, Status> {
     let Tag::Compound(mut entries) = source.encode() else {
         return Err(Status::REFUSED);
     };
@@ -198,7 +208,7 @@ pub(super) fn capture(r: &mut Region, id: PlayerId, parts: u32) -> Result<Tag, S
     // Saving skips an item that cannot be encoded; here losing even one is not acceptable.
     if parts & ITEM_PARTS != 0 {
         let back = PlayerData::decode(&tag).map_err(|_| Status::REFUSED)?;
-        if !back.problems.is_empty() || contents(&back, parts) != contents(&source, parts) {
+        if !back.problems.is_empty() || contents(&back, parts) != contents(source, parts) {
             return Err(fail!(REFUSED, "an item cannot be written to a save"));
         }
     }
@@ -357,6 +367,34 @@ impl Save {
         self.has(abi::PART_LOCATION).then_some((at, yaw, pitch))
     }
 
+    /// 全部写进一份存档。 / Write all of it into a save.
+    pub(super) fn apply_to_file(self, file: &mut PlayerData) -> Result<(), Status> {
+        let (Tag::Compound(mut whole), Tag::Compound(new)) = (file.encode(), self.data.encode())
+        else {
+            return Err(Status::REFUSED);
+        };
+        let restored = |key: &str| {
+            let mut parts = PARTS.iter().filter(|(part, _)| self.has(*part));
+            parts.any(|(_, keys)| keys.contains(&key))
+        };
+        whole.retain(|(key, _)| !restored(key));
+        whole.extend(new.into_iter().filter(|(key, _)| restored(key)));
+        let mut data = PlayerData::decode(&Tag::Compound(whole))
+            .map_err(|e| fail!(REFUSED, "the player data cannot be written: {e}"))?;
+        data.unread = file.unread;
+        if self.has(abi::PART_GAME_MODE) {
+            data.unread.game_type = false;
+        }
+        if self.has(abi::PART_LOCATION)
+            && let Some(dim) = DimId::from_key(&self.data.dimension)
+        {
+            let (at, angles) = (self.data.position, self.data.rotation);
+            player_files::move_to(&mut data, dim, at, angles);
+        }
+        *file = data;
+        Ok(())
+    }
+
     /// 写回位置和模式以外的部分。只有人死了才拒绝，那时一样都没写。
     /// Write everything but the location and game mode. Refused only for the dead, with nothing
     /// written.
@@ -382,7 +420,7 @@ impl Save {
         let mut old_effects = Vec::new();
         let player = r.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
         if self.has(abi::PART_INVENTORY) {
-            write_inventory(player, &self.data);
+            fill_inventory(&mut player.inventory, &self.data);
         }
         if self.has(abi::PART_ENDER_CHEST) {
             for slot in player.ender_chest.slots.iter_mut() {
@@ -474,8 +512,7 @@ impl Save {
     }
 }
 
-fn write_inventory(player: &mut Player, data: &PlayerData) {
-    let inventory = &mut player.inventory;
+pub(in crate::plugin) fn fill_inventory(inventory: &mut Inventory, data: &PlayerData) {
     for slot in inventory.slots.iter_mut() {
         *slot = ItemStack::empty();
     }

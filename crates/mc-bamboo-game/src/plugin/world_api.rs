@@ -296,25 +296,43 @@ impl Call<'_, '_> {
     /// between edits. Resolve every conflict before even creating an empty chest.
     pub(super) fn compare_and_set(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         edits: &[mc_bamboo_plugin::SlotChange],
     ) -> Result<i32, Status> {
         fn conflict(current: &ItemStack, expected: &ItemStack) -> bool {
             current != expected || current.bundle_selected != expected.bundle_selected
         }
+        let indexes = || {
+            let index = |e: &mc_bamboo_plugin::SlotChange| match e.slot {
+                0..36 => inventory_index(e.slot),
+                _ => Err(Status::INVALID),
+            };
+            edits.iter().map(index).collect::<Result<Vec<_>, _>>()
+        };
+        if let Some(session) = self.saved_player(&mut target)? {
+            let slots = indexes()?;
+            let mut clash = None;
+            let done = session.files.edit(target.owner, |data| {
+                let mut inventory = player_files::inventory(data);
+                for (&slot, e) in slots.iter().zip(edits) {
+                    if conflict(&inventory.slots[slot], &e.expected) {
+                        clash = Some(e.slot);
+                        return Err(Status::REFUSED);
+                    }
+                }
+                for (&slot, e) in slots.iter().zip(edits) {
+                    inventory.slots[slot].clone_from(&e.replacement);
+                }
+                player_files::store_inventory(data, &inventory);
+                Ok(-1)
+            });
+            return clash.map_or(done, Ok);
+        }
         match target.kind {
             abi::DATA_PLAYER => {
                 let (region, id) = self.owned_region(target.owner)?;
                 let p = region.players.get_mut(&id).ok_or(Status::NOT_OWNED)?;
-                let slots = edits
-                    .iter()
-                    .map(|e| {
-                        if !(0..36).contains(&e.slot) {
-                            return Err(Status::INVALID);
-                        }
-                        inventory_index(e.slot)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let slots = indexes()?;
                 for (&slot, e) in slots.iter().zip(edits) {
                     if conflict(&p.inventory.slots[slot], &e.expected) {
                         return Ok(e.slot);

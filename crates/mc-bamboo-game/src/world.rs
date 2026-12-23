@@ -4187,6 +4187,7 @@ impl World {
         // yet from memory; whichever of the save, statistics and advancements was
         // written since it looked is replaced here.
         let uuid_string = player_uuid_string(request.uuid.as_bytes());
+        self.hand_back_player_file(request.uuid, &mut request.saves);
         self.master
             .host
             .refresh_player_saves(&uuid_string, &mut request.saves);
@@ -6108,6 +6109,7 @@ impl World {
             self.stop_placings();
             self.retire_promised_tasks();
             self.with_global_plugin(|ctx| session.hooks.disable_with(ctx));
+            self.write_all_player_files();
             self.stop_placings();
             for island in self.islands.parked_mut() {
                 crate::plugin::combat::cleanup(&mut island.region, true);

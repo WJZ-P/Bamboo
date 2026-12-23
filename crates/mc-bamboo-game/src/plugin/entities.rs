@@ -663,7 +663,7 @@ impl EntitiesContext for Call<'_, '_> {
 
     fn teleport(
         &mut self,
-        who: abi::DataTarget,
+        mut who: abi::DataTarget,
         to: abi::Location,
         yaw: f32,
         pitch: f32,
@@ -679,6 +679,25 @@ impl EntitiesContext for Call<'_, '_> {
         let inside = |v: f64, limit: f64| (-limit..limit).contains(&v);
         if !inside(pos.x, 3e7) || !inside(pos.z, 3e7) || !inside(pos.y, 2e7) {
             return Err(fail!(INVALID, "position {pos:?} is outside the world"));
+        }
+        if let Some(session) = self.saved_player(&mut who)? {
+            // 没有世界可看，保证不了落点安全，也不知道牵着谁。
+            // Without a world at hand a safe landing cannot be promised, nor what is on a leash.
+            if flags & !abi::TELEPORT_VEHICLE != 0 {
+                return Err(fail!(
+                    INVALID,
+                    "a saved player only takes TELEPORT_VEHICLE, and always takes the vehicle"
+                ));
+            }
+            let angles = [
+                mc_bamboo_command::wrap_degrees(yaw),
+                pitch.clamp(-90.0, 90.0),
+            ];
+            session.files.edit(who.owner, |data| {
+                player_files::move_to(data, dim, [to.x, to.y, to.z], angles);
+                Ok(())
+            })?;
+            return self.settle(receipt);
         }
         let (r, target) = self.body(who)?;
         let done = match target {

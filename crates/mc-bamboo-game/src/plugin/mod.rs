@@ -30,6 +30,7 @@ pub(crate) struct Session {
     pub blocks: Arc<blocks::Shared>,
     pub regions: regions::Shared,
     pub reads: chunks::Reads,
+    pub files: player_files::Files,
 }
 
 impl Session {
@@ -90,6 +91,7 @@ pub(crate) mod combat;
 pub(crate) mod entities;
 mod entity_events;
 mod persistent;
+pub(crate) mod player_files;
 pub(crate) mod players;
 pub(crate) use players::{PlayerExtras, Roster};
 pub(crate) mod regions;
@@ -307,8 +309,12 @@ pub(crate) fn inventory_index(slot: i32) -> Result<usize, Status> {
 /// Players also take the mob equipment ids: 98 is the slot in hand, 99 the off hand and
 /// 100-103 the boots, leggings, chestplate and helmet.
 fn player_slot(player: &Player, slot: i32) -> Result<usize, Status> {
+    slot_of(i32::from(player.inventory.selected), slot)
+}
+
+fn slot_of(selected: i32, slot: i32) -> Result<usize, Status> {
     inventory_index(match slot {
-        abi::EQUIP_MAIN_HAND => i32::from(player.inventory.selected),
+        abi::EQUIP_MAIN_HAND => selected,
         abi::EQUIP_OFF_HAND => 40,
         abi::EQUIP_FEET..=abi::EQUIP_HEAD => slot - abi::EQUIP_FEET + 36,
         _ => slot,

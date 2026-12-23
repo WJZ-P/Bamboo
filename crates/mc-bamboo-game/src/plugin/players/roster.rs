@@ -135,6 +135,14 @@ impl Roster {
         self.read(|online| online.seat(id).map(|seat| seat.uuid))
     }
 
+    /// 在线的这个人。 / This person, when online.
+    pub(crate) fn id_of(&self, uuid: Uuid) -> Option<PlayerId> {
+        self.read(|online| {
+            let mut seats = online.seats.iter();
+            Some(seats.find(|seat| seat.uuid == uuid)?.id)
+        })
+    }
+
     fn publish(&self, edit: impl FnOnce(&mut Vec<Seat>)) {
         let mut online = self.online.write().unwrap();
         let mut seats: Vec<Seat> = online

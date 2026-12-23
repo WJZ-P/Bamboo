@@ -205,6 +205,7 @@ impl World {
     /// Once tickets are placed: hand over what has arrived and give up on what took too long.
     pub(in crate::world) fn advance_plugin_waits(&mut self) {
         self.advance_plugin_chunks();
+        self.advance_player_files();
         if self.plugin_tickets.ground.waits.is_empty()
             && self.plugin_tickets.ground.gatherings.is_empty()
         {
@@ -362,6 +363,7 @@ impl World {
             let convoys = std::mem::take(&mut self.master.dim_transits.convoys);
             tasks.extend(convoys.into_iter().map(|convoy| convoy.receipt));
             tasks.extend(self.stop_plugin_chunks(&session));
+            tasks.extend(self.stop_player_files(&session));
             for island in self.islands.parked_mut() {
                 if let Some(local) = &mut island.region.plugins {
                     let due = local.due.drain(..).map(|(task, _)| task);

@@ -1090,6 +1090,7 @@ mod label_tests {
             controls_used: Default::default(),
             extras_used: Default::default(),
             reads: Default::default(),
+            files: Default::default(),
             roster: super::super::Roster::new(),
             regions: super::super::regions::Shared::new(&hooks, None),
             hooks,

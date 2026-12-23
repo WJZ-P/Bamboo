@@ -1741,9 +1741,14 @@ impl Context for Call<'_, '_> {
     }
     fn copy_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
     ) -> Result<mc_bamboo_protocol::item::ItemStack, Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session
+                .files
+                .read(target.owner, |data| player_files::slot(data, slot));
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.copy_container_slot(target.owner, target.pos, slot);
         }
@@ -1777,10 +1782,15 @@ impl Context for Call<'_, '_> {
     }
     fn write_slot(
         &mut self,
-        target: abi::DataTarget,
+        mut target: abi::DataTarget,
         slot: i32,
         item: &mc_bamboo_protocol::item::ItemStack,
     ) -> Result<(), Status> {
+        if let Some(session) = self.saved_player(&mut target)? {
+            return session.files.edit(target.owner, |data| {
+                player_files::set_slot(data, slot, item)
+            });
+        }
         if target.kind == abi::DATA_BLOCK_ENTITY {
             return self.write_container_slot(target.owner, target.pos, slot, item);
         }
