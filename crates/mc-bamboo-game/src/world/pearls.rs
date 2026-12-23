@@ -142,7 +142,13 @@ pub(super) fn land_local_hits(region: &mut crate::region::Region) {
             || player.dead
             || player.health.health <= 0.0
             || player.sleep.is_some()
-            || crate::plugin::refuses_teleport(region, id, region.dim, landing.position)
+            || crate::plugin::refuses_teleport(
+                region,
+                id,
+                region.dim,
+                landing.position,
+                mc_bamboo_plugin::abi::TELEPORT_BY_ENDER_PEARL,
+            )
         {
             return false;
         }
@@ -584,6 +590,7 @@ impl World {
                 region,
                 crate::command::select::Target::World(uid),
                 pos,
+                mc_bamboo_plugin::abi::TELEPORT_BY_OTHER,
             )
         {
             return true;
@@ -652,7 +659,13 @@ impl World {
             .then(|| mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay());
         if dim_of(from) == dim {
             let region = &mut self.islands.get_mut(from).expect("岛已交回").region;
-            if crate::plugin::refuses_teleport(region, id, dim, hit.position) {
+            if crate::plugin::refuses_teleport(
+                region,
+                id,
+                dim,
+                hit.position,
+                mc_bamboo_plugin::abi::TELEPORT_BY_ENDER_PEARL,
+            ) {
                 return true;
             }
             if let Some(cd) = cooldown

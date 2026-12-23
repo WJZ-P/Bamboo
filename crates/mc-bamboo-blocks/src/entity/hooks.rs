@@ -2,6 +2,7 @@
 use super::mob::effects::EffectInstance;
 use super::{Entity, EntityPublic, EntityUid, mob::DamageSource};
 use mc_bamboo_core::Vec3;
+use mc_bamboo_protocol::item::ItemStack;
 use std::{
     cell::{Cell, RefCell},
     sync::Arc,
@@ -58,7 +59,7 @@ pub enum RemoveReason {
 }
 
 /// 借出实体行时仍有效的身份。 / Identity available while an entity row is checked out.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Subject {
     /// 运行时编号 / Runtime ID.
     pub uid: EntityUid,
@@ -130,24 +131,26 @@ pub enum EntityEvent<'a> {
     Target(Option<EntityUid>, Option<EntityUid>),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
+    /// 扣完血之后 / After health was lost.
+    Damaged(&'a DamageSource, Damaged),
     /// 爆炸开始之前：威力、是否放火 / Before an explosion starts: power and fire.
     ExplosionPrime(f32, bool),
     /// 生物捡起地上的物品之前：掉落物、地上那堆 / Before a mob picks up an item.
-    Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
+    Pickup(EntityUid, &'a ItemStack),
     /// 实体自己传送之前：落点 / Before an entity teleports itself: the landing.
     Teleport(Vec3),
     /// 状态效果变更 / Status effect transition.
     Potion(PotionChange<'a>),
-    /// 抗性生效后的力度和目标速度 / Effective strength and proposed velocity.
-    Knockback(f64, Vec3),
+    /// 抗性生效后的力度和目标速度，速度可改 / Effective strength and proposed velocity, editable.
+    Knockback(f64, &'a Cell<Vec3>),
     /// 玩家取用弹药 / Player drawing ammunition.
     ReadyArrow(mc_bamboo_core::Hand, i32, i32, i32),
-    /// 玩家将获得的新速度 / Proposed player velocity.
-    Velocity(Vec3),
+    /// 玩家将获得的新速度，可改 / Proposed player velocity, editable.
+    Velocity(&'a Cell<Vec3>),
     /// 位置、原状态、拟生效状态和是否种入 / Position, old and new states, and whether planting.
     FlowerPot(mc_bamboo_core::BlockPos, u32, u32, bool),
     /// 实体掉落一堆物品 / An entity drops a stack.
-    DropItem(&'a mc_bamboo_protocol::item::ItemStack),
+    DropItem(&'a ItemStack),
     /// 滑翔切换 / Gliding transition.
     Glide(bool),
     /// 喷溅前，可取消 / Before splashing, cancellable.
@@ -203,10 +206,38 @@ pub enum EntityEvent<'a> {
     /// 致命伤害后的死亡保护物品 / Death protection after lethal damage.
     Resurrect(Option<(mc_bamboo_core::Hand, i32)>),
     /// 掉落物到期 / Ground item reaching its lifetime.
-    ItemDespawn(&'a mc_bamboo_protocol::item::ItemStack),
+    ItemDespawn(&'a ItemStack),
     /// 来源堆要并入的目标、来源物品、目标数量 / Destination, source stack and destination count.
-    ItemMerge(EntityUid, &'a mc_bamboo_protocol::item::ItemStack, i32),
+    ItemMerge(EntityUid, &'a ItemStack, i32),
 }
+
+/// 一次伤害的结果。 / What one hit did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Damaged {
+    /// 扣掉的血 / Health lost.
+    pub dealt: f32,
+    /// 吸收掉的 / Damage absorbed.
+    pub absorbed: f32,
+    /// 这一下打死了，不死图腾救下的不算 / This hit killed; a totem's save does not count.
+    pub killed: bool,
+}
+
+impl Damaged {
+    /// 前后的血量和吸收；什么都没少就是 `None`。
+    /// From health and absorption before and after; `None` when neither dropped.
+    pub fn between(before: (f32, f32), after: (f32, f32), killed: bool) -> Option<Self> {
+        let dealt = (before.0 - after.0).max(0.0);
+        let absorbed = (before.1 - after.1).max(0.0);
+        (dealt > 0.0 || absorbed > 0.0).then_some(Self {
+            dealt,
+            absorbed,
+            killed,
+        })
+    }
+}
+
+/// 需要时才取攻击用的物品。 / Fetches the attacking item only when asked.
+pub type Weapon<'a> = &'a dyn Fn() -> Option<ItemStack>;
 
 /// 着火的原因。 / Why an entity catches fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +269,11 @@ pub enum CombustCause {
 pub trait BlockHooks: Send + Sync {
     /// 返回 true 表示拒绝可取消的操作。 / True vetoes a cancellable action.
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool;
+    /// 同上，另外带着攻击用的物品，监听方问到才取。
+    /// As above, with the attacking item, fetched only when a listener asks.
+    fn attack_event(&self, subject: Subject, event: EntityEvent<'_>, _weapon: Weapon<'_>) -> bool {
+        self.entity_event(subject, event)
+    }
     /// 世界发起的方块变化，返回 true 表示拒绝；只在串行落地处调用。
     /// A world-driven block change; true vetoes it. Called only where writes are serial.
     fn block_change(
@@ -301,13 +337,14 @@ pub(super) fn projectile_hit(
     block: Option<crate::BlockHit>,
     location: Vec3,
 ) -> bool {
-    detached(
+    detached_attack(
         Subject::of(e, e.kind.entity_type()),
         EntityEvent::ProjectileHit(
             target,
             block.map_or_else(|| mc_bamboo_core::BlockPos::containing(location), |b| b.pos),
             block.map(|b| b.face),
         ),
+        &|| super::weapon_of(e),
     )
 }
 
@@ -399,6 +436,13 @@ pub const READY_ARROW: u64 = 1 << 42;
 /// 玩家速度变化 / Player velocity.
 pub const VELOCITY: u64 = 1 << 43;
 
+/// 扣完血的通知 / Notice after health was lost.
+pub const DAMAGED: u64 = 1 << 44;
+/// 死亡掉落先收齐再问 / Death drops are gathered and asked about first.
+pub const DROPS: u64 = 1 << 45;
+/// 有人听会带攻击物品的伤害事件 / A damage event that offers the attacking item is heard.
+pub const WEAPON: u64 = 1 << 46;
+
 /// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
 pub const ORDERED_COMPUTE: u64 = HURT
     | DEATH
@@ -418,13 +462,26 @@ pub const ORDERED_COMPUTE: u64 = HURT
     | ITEM_DESPAWN
     | FISH
     | TARGET
-    | TELEPORT;
+    | TELEPORT
+    | DAMAGED
+    // 计算时只看有没有人听，落地以后才问。 / Only tested during compute; asked at commit.
+    | DROPS;
 
 /// 命令落地时在持岛线程经线程绑定询问的并行事件。 / Parallel decisions asked through the bound scope while commands land.
 pub const ORDERED_COMMIT: u64 = DROP_ITEM | ITEM_MERGE;
 
-pub(crate) const DAMAGE_EVENTS: u64 =
-    SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
+pub(crate) const DAMAGE_EVENTS: u64 = SPAWN
+    | HURT
+    | DEATH
+    | TARGET
+    | RESURRECT
+    | COMBUST
+    | POTION
+    | KNOCKBACK
+    | DROP_ITEM
+    | REST
+    | DAMAGED
+    | DROPS;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
 pub enum PotionChange<'a> {
     /// 施加或合并 / Apply or merge.
@@ -502,12 +559,7 @@ pub(crate) fn rejects_teleport(e: &Entity, kind: i32, to: Vec3) -> bool {
 /// costs one bit test. The parallel driver asks during compute with the stack from the
 /// tick-start snapshot and settles against what is left on the ground at commit.
 #[inline]
-pub(crate) fn rejects_pickup(
-    e: &Entity,
-    kind: i32,
-    item: EntityUid,
-    stack: &mc_bamboo_protocol::item::ItemStack,
-) -> bool {
+pub(crate) fn rejects_pickup(e: &Entity, kind: i32, item: EntityUid, stack: &ItemStack) -> bool {
     active(PICKUP) && detached(Subject::of(e, kind), EntityEvent::Pickup(item, stack))
 }
 
@@ -526,6 +578,37 @@ thread_local! {
     static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
     static ACTIVE_MASK:Cell<u64>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
+    static LENT:RefCell<Option<(EntityUid, ItemStack)>>=const { RefCell::new(None) };
+}
+
+/// 出手的实体正被借出、表里查不到时，把它的物品挂在这条线程上，归还时恢复外层的。
+/// While the attacker is checked out of the table its item hangs on this thread; the outer one
+/// comes back when this drops.
+pub(crate) struct LentWeapon(Option<(EntityUid, ItemStack)>);
+impl Drop for LentWeapon {
+    fn drop(&mut self) {
+        LENT.set(self.0.take());
+    }
+}
+
+/// 没人听时只测一位。 / One bit test when unheard.
+#[inline]
+pub(crate) fn lend_weapon(
+    world: &crate::World<'_>,
+    owner: EntityUid,
+    weapon: impl FnOnce() -> Option<ItemStack>,
+) -> Option<LentWeapon> {
+    (world.level().entity_hooks().mask & WEAPON != 0)
+        .then(|| LentWeapon(LENT.replace(weapon().map(|weapon| (owner, weapon)))))
+}
+
+/// 挂在这条线程上的、`owner` 的物品。 / The item of `owner` hanging on this thread.
+pub fn lent_weapon(owner: EntityUid) -> Option<ItemStack> {
+    LENT.with_borrow(|lent| {
+        lent.as_ref()
+            .filter(|(uid, _)| *uid == owner)
+            .map(|(_, weapon)| weapon.clone())
+    })
 }
 pub(crate) struct ActorGuard(Option<Subject>);
 impl Drop for ActorGuard {
@@ -660,6 +743,18 @@ impl EntityHooks {
             .as_ref()
             .is_some_and(|s| s.entity_event(subject, event))
     }
+    /// 同 [`Self::notify`]，带着攻击用的物品。 / As [`Self::notify`], with the attacking item.
+    #[cold]
+    pub fn notify_attack(
+        &self,
+        subject: Subject,
+        event: EntityEvent<'_>,
+        weapon: Weapon<'_>,
+    ) -> bool {
+        self.sink
+            .as_ref()
+            .is_some_and(|s| s.attack_event(subject, event, weapon))
+    }
     /// 只保留允许新增的交易，已有交易不重问。 / Filter newly generated offers only.
     #[cold]
     pub fn filter_offers(
@@ -696,6 +791,17 @@ pub(crate) fn detached(subject: Subject, event: EntityEvent<'_>) -> bool {
     sink.is_some_and(|s| s.entity_event(subject, event))
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn detached_attack(
+    subject: Subject,
+    event: EntityEvent<'_>,
+    weapon: Weapon<'_>,
+) -> bool {
+    let sink = ACTIVE.with_borrow(Clone::clone);
+    sink.is_some_and(|s| s.attack_event(subject, event, weapon))
+}
+
 #[inline]
 pub(crate) fn rejects_taming(
     e: &Entity,
@@ -713,9 +819,10 @@ pub(crate) fn rejects_taming(
 #[inline]
 pub(crate) fn rejects_damage(e: &Entity, source: &DamageSource, amount: f32) -> bool {
     active(HURT)
-        && detached(
+        && detached_attack(
             Subject::of(e, e.kind.entity_type()),
             EntityEvent::Hurt(source, amount),
+            &|| lent_weapon(source.direct?),
         )
 }
 
@@ -776,6 +883,7 @@ pub(crate) mod testing {
                 EntityEvent::Ride(..) => "ride",
                 EntityEvent::Target(..) => "target",
                 EntityEvent::Death(_) => "death",
+                EntityEvent::Damaged(..) => "damaged",
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Potion(_) => "potion",

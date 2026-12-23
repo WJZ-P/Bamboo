@@ -989,19 +989,16 @@ impl Context for Call<'_, '_> {
     }
 
     fn damage_source(&mut self) -> Result<abi::DamageInfo, Status> {
-        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.info)
+        Ok(self.damage_edit()?.info)
     }
     fn event_damage(&mut self) -> Result<f32, Status> {
-        Ok(self.damage.as_ref().ok_or(Status::UNAVAILABLE)?.value())
+        Ok(self.damage_edit()?.value())
     }
     fn set_event_damage(&mut self, value: f32) -> Result<(), Status> {
-        self.damage
-            .as_mut()
-            .ok_or(Status::UNAVAILABLE)?
-            .stage(value)
+        self.damage_edit()?.stage(value)
     }
     fn finish_damage_listener(&mut self, accept: bool) {
-        if let Some(d) = self.damage.as_mut() {
+        if let Ok(d) = self.damage_edit() {
             d.finish(accept)
         }
     }
@@ -1431,7 +1428,8 @@ impl Context for Call<'_, '_> {
             pos,
             mc_bamboo_command::wrap_degrees(yaw),
             pitch.clamp(-90.0, 90.0),
-        );
+        )
+        .caused_by(abi::TELEPORT_BY_PLUGIN);
         crate::dimension_change::request_with_completion(
             r,
             id,

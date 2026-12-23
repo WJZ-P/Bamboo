@@ -333,6 +333,20 @@ pub struct ItemMove {
 
 /// 一次待定的方块变化。返回拒绝时调用方不写方块。 / A pending block change.
 pub enum BlockChange<'a> {
+    /// 玩家或生物的死亡掉落算好、生成之前。物品和经验可改，不能拒绝。只看
+    /// [`crate::entity::hooks::DROPS`]，没有自己的位。
+    /// Death drops of a player or mob, computed but not spawned. Items and experience are
+    /// editable; no veto. Gated by [`crate::entity::hooks::DROPS`] rather than a bit here.
+    DeathDrops {
+        /// 死者 / Who died.
+        subject: crate::entity::hooks::Subject,
+        /// 致命伤害 / The killing blow.
+        source: &'a crate::entity::mob::DamageSource,
+        /// 物品 / Items.
+        stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+        /// 经验 / Experience.
+        experience: &'a mut i32,
+    },
     /// `ServerExplosion.interactWithBlocks` 之前。监听方可以删列表里的格，清空等于拒绝。
     /// Before `interactWithBlocks`; listeners may drop positions.
     Explode {
@@ -1115,6 +1129,8 @@ impl BlockChange<'_> {
     /// 这次变化对应的监听位。 / The subscription bit for this change.
     pub const fn bit(&self) -> Mask {
         match self {
+            // 问不问由实体事件的位决定。 / Gated by the entity event bit.
+            Self::DeathDrops { .. } => 0,
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
             Self::Flow { .. } => FLOW,
@@ -1185,6 +1201,7 @@ impl BlockChange<'_> {
     /// 决定归属的那一格。 / The cell that decides ownership.
     pub fn anchor(&self) -> BlockPos {
         match self {
+            Self::DeathDrops { subject, .. } => BlockPos::containing(subject.position),
             Self::Explode { center, .. } => BlockPos::containing(*center),
             Self::Piston { pos, .. } => *pos,
             Self::Flow { to, .. } => *to,

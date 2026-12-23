@@ -7171,6 +7171,8 @@ mod survival_bench;
 mod typical_day_bench;
 #[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
+#[path = "world/convoy.rs"]
+pub(crate) mod convoy;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;
 #[cfg(test)]

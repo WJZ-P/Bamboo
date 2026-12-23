@@ -2154,32 +2154,63 @@ pub(crate) fn for_each_block_intersected_between(
         }
         return true;
     }
-    let mut visited: Vec<BlockPos> = Vec::new();
+    let mut visited = Visited::default();
     let behind = aabb_at_target.moved(-travel.x, -travel.y, -travel.z);
     for pos in between_corners_in_direction_box(behind, travel) {
         if !visit(pos, 0) {
             return false;
         }
-        visited.push(pos);
+        visited.note(pos);
     }
     let Some(iterations) = add_collisions_along_travel(&mut visited, travel, aabb_at_target, visit)
     else {
         return false;
     };
     for pos in between_corners_in_direction_box(aabb_at_target, travel) {
-        if !visited.contains(&pos) {
-            visited.push(pos);
-            if !visit(pos, iterations + 1) {
-                return false;
-            }
+        if visited.insert(pos) && !visit(pos, iterations + 1) {
+            return false;
         }
     }
     true
 }
 
+/// 扫过的格子。平常就几格，逐个比最快；大史莱姆一次几十万格，得换成散列。
+/// Cells already swept. Usually a handful, where a linear check is fastest; a huge slime covers
+/// hundreds of thousands and needs hashing.
+#[derive(Default)]
+struct Visited {
+    few: Vec<BlockPos>,
+    many: Option<std::collections::HashSet<BlockPos>>,
+}
+
+impl Visited {
+    const FEW: usize = 64;
+
+    /// 记下一格，早先记没记过都行。 / Record a cell, whether or not it was seen.
+    fn note(&mut self, pos: BlockPos) {
+        if self.few.len() < Self::FEW {
+            self.few.push(pos);
+        } else {
+            self.many.get_or_insert_default().insert(pos);
+        }
+    }
+
+    /// 头一次来是真。 / True the first time.
+    fn insert(&mut self, pos: BlockPos) -> bool {
+        if self.few.contains(&pos) {
+            return false;
+        }
+        if self.few.len() < Self::FEW {
+            self.few.push(pos);
+            return true;
+        }
+        self.many.get_or_insert_default().insert(pos)
+    }
+}
+
 /// `BlockGetter.addCollisionsAlongTravel`：从最远的角沿移动方向走格子，碰到就整块记下。
 fn add_collisions_along_travel(
-    visited: &mut Vec<BlockPos>,
+    visited: &mut Visited,
     delta_move: Vec3,
     aabb_at_target: Aabb,
     visit: &mut impl FnMut(BlockPos, i32) -> bool,
@@ -2267,11 +2298,8 @@ fn add_collisions_along_travel(
             mth::floor(hit_z - size_z * f64::from(corner.2)),
         );
         for pos in between_corners_in_direction(BlockPos::new(x, y, z), opposite, delta_move) {
-            if !visited.contains(&pos) {
-                visited.push(pos);
-                if !visit(pos, iterations) {
-                    return None;
-                }
+            if visited.insert(pos) && !visit(pos, iterations) {
+                return None;
             }
         }
     }

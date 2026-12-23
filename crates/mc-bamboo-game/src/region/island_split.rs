@@ -803,6 +803,8 @@ impl Region {
         if let (Some(local), Some(mut donor)) = (&mut self.plugins, identity.plugins) {
             local.due.append(&mut donor.due);
             local.chunk_events.append(&mut donor.chunk_events);
+            local.loaded.append(&mut donor.loaded);
+            local.convoys.append(&mut donor.convoys);
             local.bridge.append(donor.bridge.take());
         }
     }

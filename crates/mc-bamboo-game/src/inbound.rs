@@ -705,6 +705,21 @@ impl PlayerInbox {
         }
     }
 
+    /// 替这名玩家按一次「重生」，和他自己发来的走同一条路。
+    /// Press "respawn" for this player, taking the same road as their own request.
+    pub(crate) fn respawn(&self, player: PlayerId) {
+        self.defer(Sequenced {
+            seq: 0,
+            message: Inbound::Request {
+                player,
+                request: PlayRequest::ClientCommand {
+                    action: mc_bamboo_protocol::packet::play::ClientCommandKind::PerformRespawn,
+                },
+                in_flight: InFlight(Arc::new(AtomicUsize::new(1))),
+            },
+        });
+    }
+
     /// 有没有交还主控的消息。
     pub(crate) fn has_deferred(&self) -> bool {
         !self.state().deferred.is_empty()

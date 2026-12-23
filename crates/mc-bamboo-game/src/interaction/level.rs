@@ -3041,6 +3041,15 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn player_weapon(&self, uid: i32) -> Option<ItemStack> {
+        let held = self
+            .players
+            .get(&PlayerId(uid))?
+            .inventory
+            .held(mc_bamboo_core::Hand::Main);
+        (!held.is_empty()).then(|| held.clone())
+    }
+
     fn player_mob_attack(
         &self,
         uid: i32,

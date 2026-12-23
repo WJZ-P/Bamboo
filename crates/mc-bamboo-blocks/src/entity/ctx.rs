@@ -1537,6 +1537,13 @@ pub trait EntityCtx {
         false
     }
 
+    /// 打出这次伤害的物品，伤害事件的监听方问到时才取。算阶段只有挂在线程上的。
+    /// The item behind this damage, fetched when a listener of a damage event asks. During
+    /// compute only one hanging on the thread is known.
+    fn attacking_item(&self, source: &super::mob::DamageSource) -> Option<ItemStack> {
+        super::hooks::lent_weapon(source.direct?)
+    }
+
     /// 认领羊驼队尾。并行模式推迟到落地，返回 None。
     /// Claim a llama tail, returning None when deferred until parallel commit.
     fn claim_caravan_tail(&mut self, me: &mut Entity, head: EntityUid) -> Option<bool> {
@@ -2337,6 +2344,10 @@ pub enum Command {
     ///
     /// Death loot table, separate from equipment and XP to preserve vanilla order.
     DropMobLoot(super::mob::MobDeathLoot),
+    /// 开始收死亡掉落，只在有人听时排。 / Start gathering death drops; queued only when heard.
+    BeginDeathDrops,
+    /// 收完，问过再生成，见 [`super::death_drops`]。 / Gathered; ask, then spawn, see [`super::death_drops`].
+    EndDeathDrops(Option<Box<(super::mob::DamageSource, i32)>>),
     EndermanBlock {
         origin: BlockPos,
         pos: BlockPos,
@@ -3956,6 +3967,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::LeaveCaravan { head } => {
             super::mob::equine::caravan::release_tail(world, me.id, head)
         }
+        Command::BeginDeathDrops => super::death_drops::begin(me),
+        Command::EndDeathDrops(died) => {
+            super::death_drops::finish(world, me, died.as_deref());
+        }
         Command::DropMobLoot(mut loot) => {
             if loot.carried.is_some()
                 && let Some(providers) = world.level().enchantment_providers()
@@ -4030,7 +4045,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                     killer.apply(reward as f32, &mut || random.next_float()),
                 );
             }
-            if reward > 0 {
+            let heard = world.level().entity_hooks().mask & super::hooks::DROPS != 0;
+            if reward > 0 && !(heard && super::death_drops::hold_experience(me.id, reward)) {
                 super::orb::award(world, me.position, reward);
             }
         }
@@ -4093,6 +4109,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             source,
             amount,
         } => {
+            let _lent = super::hooks::lend_weapon(world, me.id, || super::weapon_of(me));
             let hurt = super::mob::living::apply_hurt_player(world, me, target, source, amount);
             // 当场落地了才读得到玩家的装备；延后的伤害带着 `post_attack`，由游戏层补跑。
             // The player's equipment is readable only when the hit landed now; a deferred hit
@@ -4151,6 +4168,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             amount,
             on_hit,
         } => {
+            let _lent = super::hooks::lend_weapon(world, me.id, || super::weapon_of(me));
             let hurt = land_hurt_mob(world, target, source, amount, on_hit);
             if source.post_attack.runs(hurt) {
                 super::post_attack::after_command_hit(
@@ -4997,6 +5015,10 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn blocks(&self) -> &dyn BlockView {
         &*self.world
+    }
+
+    fn attacking_item(&self, source: &super::mob::DamageSource) -> Option<ItemStack> {
+        self.world.attacking_item(source)
     }
 
     fn other(&self, uid: EntityUid) -> Option<EntityPublic> {

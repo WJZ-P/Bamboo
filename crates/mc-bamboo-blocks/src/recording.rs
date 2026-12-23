@@ -3874,6 +3874,11 @@ impl Level for Recording<'_> {
         self.level.player_mob_attack(uid, source, victim)
     }
 
+    fn player_weapon(&self, uid: EntityUid) -> Option<ItemStack> {
+        self.note_entities(55);
+        self.level.player_weapon(uid)
+    }
+
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
         self.note_entities(29);
         self.level.entity_team(uuid)

@@ -1,7 +1,7 @@
 //! 教程「你的代码会在哪条线程上跑」里的两张表和几条保证，跑一遍核对。
 //! Runs what the tutorial says about threads: both of its tables and its guarantees.
 use bamboo_plugin::{
-    Api, Event, EventData, IslandLocal, PermissionPlayer, Plugin, Registrar, Status, abi,
+    Api, Event, EventData, IslandLocal, PermissionPlayer, Plugin, Registrar, Status, Tag, abi,
 };
 use bamboo_plugin_test::{Click, Face, Mode, Player, World};
 use std::{
@@ -153,6 +153,32 @@ impl Watch {
         let cow = api.spawn_entity(kind("minecraft:cow")?, spot(3.))?;
         during("set_entity_health", || api.set_entity_health(cow, 0.))?;
 
+        let cow = during("spawn_entity_data", || {
+            api.spawn_entity_data(
+                kind("minecraft:cow")?,
+                spot(3.),
+                0.,
+                0.,
+                &Tag::Compound(Vec::new()),
+            )
+        })?;
+        let cart = api.spawn_entity(kind("minecraft:minecart")?, spot(5.))?;
+        let rider = abi::DataTarget::entity(cow);
+        during("mount", || api.mount(rider, Some(cart)))?;
+        during("mount", || api.mount(rider, None))?;
+        api.remove_entity(cart)?;
+        let hit = |target, amount| {
+            let spec = abi::DamageSpec {
+                damage_type: api
+                    .registry_id(abi::REGISTRY_DAMAGE_TYPE, "minecraft:player_attack")?,
+                attacker: player,
+                flags: abi::DAMAGE_IGNORE_COOLDOWN,
+                ..Default::default()
+            };
+            during("damage", || api.damage(target, amount, spec))
+        };
+        hit(rider, 1.)?;
+        hit(rider, 100.)?;
         // 旁边有监守者和幽匿感测体在听。 / A warden and a sculk sensor listen nearby.
         let warden = api.spawn_entity(kind("minecraft:warden")?, spot(2.))?;
         write(at(4, 0, 4), "minecraft:sculk_sensor")?;
@@ -255,6 +281,13 @@ impl Watch {
         })?;
         during("set_game_mode", || api.set_game_mode(player, 1))?;
         during("set_game_mode", || api.set_game_mode(player, 0))?;
+        let up = abi::Velocity {
+            y: 0.1,
+            ..Default::default()
+        };
+        let person = abi::DataTarget::player(player);
+        during("push", || api.push(person, up))?;
+        hit(person, 1.)?;
         during("set_health", || api.set_health(player, 0.))?;
         api.run_on_player(me.uuid, 1, 31)?;
         api.remove_entity(warden)
@@ -278,6 +311,7 @@ impl Watch {
         };
         let cow = api.spawn_entity(zombie, here)?;
         api.run_on_entity(api.entity_subject(cow)?.uuid, 1, 7)?;
+        api.teleport(abi::DataTarget::entity(cow), here, 0., 0., 0, 11)?;
         api.run_async(6)
     }
     /// 一个跟着玩家、一个留在区块上的周期任务。 / Repeating tasks: one per player, one per chunk.
@@ -381,6 +415,7 @@ impl Plugin for Watch {
             6 => "run_async",
             7 => "run_on_entity",
             10 => "request_teleport",
+            11 => "teleport",
             30 => "restore_player",
             31 => "run_on_player",
             20 | 21 => "schedule",
@@ -450,7 +485,9 @@ fn the_tutorial_tells_the_truth_about_threads() {
         };
         for place in seen {
             let (reach, thread) = place.split_once(" @ ").unwrap();
-            if row[0] != reach || !row[1].contains(&format!("`{thread}`")) {
+            if row[0].split('或').all(|told| told != reach)
+                || !row[1].contains(&format!("`{thread}`"))
+            {
                 wrong.push(format!("{callback} ran as {place}, the table says {row:?}"));
             }
         }

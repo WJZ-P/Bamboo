@@ -1239,6 +1239,32 @@ impl EntityBridge {
                     item,
                 },
             ),
+            BlockChange::DeathDrops {
+                subject,
+                source,
+                stacks,
+                experience,
+            } => {
+                let mut e = abi::EntityDrops {
+                    header: header::<abi::EntityDrops>(),
+                    subject: entity_events::subject(dim, subject),
+                    attacker: source.attacker.map_or(0, entity_handle),
+                    attacker_uuid: entity_events::attacker_uuid(source.attacker_uuid),
+                };
+                let extras = Extras {
+                    amount: Some(Amount::new(experience, 0..=entities::DROP_EXPERIENCE)),
+                    items: Some(Items {
+                        limit: stacks.len(),
+                        stacks,
+                        pending: None,
+                    }),
+                    ..Extras::default()
+                };
+                self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {
+                    hooks.dispatch_listed(&mut e, ctx, lease);
+                    0
+                })
+            }
             BlockChange::Loot {
                 player,
                 pos,

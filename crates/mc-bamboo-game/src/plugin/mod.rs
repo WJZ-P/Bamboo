@@ -62,7 +62,7 @@ mod blocks;
 mod changes;
 pub(crate) use changes::observe;
 pub(crate) mod combat;
-mod entities;
+pub(crate) mod entities;
 mod entity_events;
 mod persistent;
 pub(crate) mod players;
@@ -81,6 +81,11 @@ pub(crate) struct IslandPlugins {
     pub owner: Option<Ownership>,
     pub due: Vec<(mc_bamboo_plugin::Scheduled, u64)>,
     pub chunk_events: Vec<world_events::ChunkNotice>,
+    /// 刚随区块读进来、带着插件数据的实体，这一刻开头通知。
+    /// Entities just read with their chunk that carry plugin data, announced at the tick start.
+    pub loaded: Vec<i32>,
+    /// 等主控收走的 `teleport`。 / `teleport` requests waiting for the master.
+    pub convoys: Vec<crate::world::convoy::Convoy>,
     // Guard against a ContainerOpen listener opening a second chest recursively.
     pub opening_chest: bool,
     changes: Option<Box<changes::Changes>>,
@@ -101,6 +106,8 @@ impl IslandPlugins {
             owner: None,
             due: Vec::new(),
             chunk_events: Vec::new(),
+            loaded: Vec::new(),
+            convoys: Vec::new(),
             opening_chest: false,
             window: 0,
         })
@@ -211,8 +218,16 @@ pub(crate) struct Call<'a, 'w> {
     access: Access<'a, 'w>,
     now: i64,
     chat: Option<&'a mut chat_format::Changes>,
-    damage: Option<&'a mut combat::DamageEdit>,
+    damage: Option<combat::Fight<'a>>,
     pub effects: Vec<GlobalEffect>,
+}
+impl<'a> Call<'a, '_> {
+    fn damage_edit(&mut self) -> Result<&mut combat::DamageEdit, Status> {
+        self.damage
+            .as_mut()
+            .and_then(combat::Fight::damage_edit)
+            .ok_or(Status::UNAVAILABLE)
+    }
 }
 impl Call<'_, '_> {
     pub fn global(now: i64, snapshot: GlobalSnapshot) -> Self {
@@ -754,6 +769,10 @@ pub(crate) fn take_thread_estimates(
 }
 
 pub(crate) fn run_due(r: &mut Region) {
+    let Some(local) = &mut r.plugins else { return };
+    if !local.loaded.is_empty() {
+        entities::announce_loaded(r);
+    }
     let Some(local) = &mut r.plugins else { return };
     if local.due.is_empty() {
         return;

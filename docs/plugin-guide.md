@@ -131,18 +131,19 @@ if matches!(event.data, EventData::Chat("quiet")) {
 | `ChunkDelivered` `ChunkReclaimed` | 全局 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_command` `Join` `Quit` `Chat` `Command` | 本岛 | `bamboo-world` |
 | `Break` `UseBlock` `ContainerOpen` `PlayerRespawn` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
-| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
+| `run_on_player` `run_at` `run_on_entity` `schedule` `request_teleport` `teleport` `restore_player` | 本岛 | `bamboo-world` 或 `bamboo-island-*` |
 | `run_exclusive` | 全世界 | `bamboo-world` |
-| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
-| `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
-| `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
+| `PlayerMove` `PlayerTeleport` `MoveBlock` `MoveChunk` `PlayerGroundChange` `PlayerHandChange` `PlayerHealthChange` `PlayerLevelChange` `PlayerSaturationChange` `PlayerDeath` `ItemPickup` `ContainerClose` `ChangeGameMode` `FoodChange` `ExperienceChange` `HeldSlotChange` `PlayerSetSpawn` `AdvancementCriterion` `AdvancementDone` `RecipeDiscover` `PlayerHurt` `PlayerDying` `PlayerExhaustionChange` | 这个玩家 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntitySpawn` `EntityRemove` `EntityHurt` `EntityDeath` `EntityRide` `EntityCombust` `EntityDropItem` `EntityResurrect` `EntityPotionEffect` `EntityBurningChange` `EntityGroundChange` `EntityHealthChange` `EntityWaterChange` `EntityKnockback` `ItemMerge` `TargetChange` `PlayerVelocity` | 这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntityDamaged` | 这个玩家或这个实体 | `bamboo-world` 或 `bamboo-island-*` |
+| `EntityDrops` `BlockDamage` `BlockDropItem` `BlockExplode` `BlockForm` `BlockIgnite` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `FluidFlow` | 本岛方块，只读 | `bamboo-world` 或 `bamboo-island-*` |
 | `on_permission` | 都碰不到 | `bamboo-world` 或 `bamboo-island-*` |
 | `run_async` | 都碰不到 | `bamboo-plugin-async-*` |
 | `PreLogin` | 都碰不到 | `bamboo-plugin-login-*`，观察者是 `bamboo-plugin-login-seen-*` |
 | `ServerListPing` | 都碰不到 | `bamboo-plugin-list-*` |
 | `on_suggestion` | 都碰不到 | 每个插件自己一条 |
 
-- `run_…`、`schedule`、`request_teleport`、`restore_player` 指它们排的 `on_task`。
+- `run_…`、`schedule`、`request_teleport`、`teleport`、`restore_player` 指它们排的 `on_task`。
 - 「全局」能发消息、排任务、查登记表，没有方块和玩家可读写。「这个玩家」「这个实体」只有触发事件的那一个；要动别的，排一个 `run_on_player` 或 `run_at`。
 - 「全世界」要让所有岛停下来等，人越多越贵，只给偶尔一次的活用。
 - 表里没有的事件看 [API 参考](plugin-api.md)里各事件的说明；运行时 `api.context_kind()` 也会告诉你。
@@ -171,21 +172,23 @@ self.pets.lock().unwrap().insert(pet, player);
 | `add_effect` `remove_effect` | `EntityPotionEffect` |
 | `capture_player` | `ContainerClose` |
 | `clear_entity_target` `set_entity_target` | `TargetChange` |
+| `damage` | `BlockReceiveGameEvent` `EntityDamaged` `EntityDeath` `EntityDropItem` `EntityDrops` `EntityHurt` `EntityKnockback` `EntityReceiveGameEvent` `EntityResurrect` `EntitySpawn` `PlayerHurt` `PlayerVelocity` |
 | `has_permission` | `on_permission` |
+| `mount` | `EntityRide` |
 | `open_chest` | `ContainerClose` `ContainerOpen` |
+| `push` `set_entity_velocity` | `PlayerVelocity` |
 | `remove_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRemove` `EntityRide` |
 | `respawn` | `PlayerRespawn` |
 | `restore_player` | `ChangeGameMode` `ContainerClose` |
 | `ride_entity` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntityRide` |
-| `set_entity_health` | `BlockReceiveGameEvent` `EntityDeath` `EntityDropItem` `EntityHurt` `EntityReceiveGameEvent` `EntitySpawn` |
-| `set_entity_velocity` | `PlayerVelocity` |
+| `set_entity_health` | `BlockReceiveGameEvent` `EntityDamaged` `EntityDeath` `EntityDropItem` `EntityDrops` `EntityHurt` `EntityReceiveGameEvent` `EntitySpawn` |
 | `set_experience` | `ExperienceChange` |
 | `set_food` | `FoodChange` |
 | `set_game_mode` | `ChangeGameMode` |
-| `set_health` | `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` `PlayerDeath` |
+| `set_health` | `BlockReceiveGameEvent` `EntityDrops` `EntityReceiveGameEvent` `EntitySpawn` `PlayerDeath` `PlayerDying` |
 | `set_held_slot` | `HeldSlotChange` |
 | `set_player_spawn` | `PlayerSetSpawn` |
-| `spawn_entity` | `EntitySpawn` |
+| `spawn_entity` `spawn_entity_data` | `EntitySpawn` |
 | `write_block` | `BlockDropItem` `BlockForm` `BlockReceiveGameEvent` `EntityReceiveGameEvent` `EntitySpawn` |
 
 表里是测出来的。没列到的函数，凡是会改方块、实体或玩家的，也按「会触发」来写：以后的版本可能多出新的事件。只读的函数除了 `has_permission` 都不会。回调会一层套一层：在 `BlockForm` 里再 `write_block` 又会进 `BlockForm`，要有停下来的条件。

@@ -159,6 +159,7 @@ impl EntityBridge {
         source: &mc_bamboo_blocks::entity::mob::DamageSource,
         mut amount: f32,
         reply: Option<&std::cell::Cell<f32>>,
+        weapon: hooks::Weapon<'_>,
     ) -> bool {
         let mut edit = combat::DamageEdit::new(source, amount, reply.is_some());
         let info = edit.info;
@@ -178,7 +179,7 @@ impl EntityBridge {
                 amount,
                 damage_type: info.damage_type,
             },
-            Some(&mut edit),
+            Some(combat::Fight::damage(&mut edit, weapon)),
         );
         if veto || edit.apply(&mut amount) {
             return true;
@@ -193,7 +194,20 @@ impl EntityBridge {
         owner: &EntityBridge,
         subject: abi::EntitySubject,
         mut e: E,
-        damage: Option<&mut combat::DamageEdit>,
+        damage: Option<combat::Fight<'_>>,
+    ) -> bool {
+        let to = |_: usize, _: &mut E| true;
+        self.dispatch_fight(owner, subject, &mut e, damage, to)
+    }
+    /// `to` 在交给每个监听器之前改它那一份，让后来的看到已经采纳的。
+    /// `to` edits each listener's copy first, so later ones see what was accepted.
+    fn dispatch_fight<E: Event>(
+        &self,
+        owner: &EntityBridge,
+        subject: abi::EntitySubject,
+        e: &mut E,
+        damage: Option<combat::Fight<'_>>,
+        to: impl Fn(usize, &mut E) -> bool,
     ) -> bool {
         let lease = owner.lease();
         let mut ctx = Call {
@@ -207,7 +221,7 @@ impl EntityBridge {
         unsafe {
             self.session
                 .hooks
-                .dispatch(&mut e, &mut ctx, lease.as_deref());
+                .dispatch_to(to, e, &mut ctx, lease.as_deref());
         }
         self.append(ctx.effects);
         e.header().flags & abi::CANCELLED != 0
@@ -241,8 +255,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_BREED, hooks::BREED),
         (abi::ENTITY_SPAWN, hooks::SPAWN),
         (abi::ENTITY_REMOVE, hooks::REMOVE),
-        (abi::ENTITY_HURT, hooks::HURT),
-        (abi::ENTITY_DEATH, hooks::DEATH),
+        (abi::ENTITY_HURT, hooks::HURT | hooks::WEAPON),
+        (abi::ENTITY_DEATH, hooks::DEATH | hooks::WEAPON),
         (abi::EXPLOSION_PRIME, hooks::PRIME),
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
@@ -278,6 +292,9 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
         (abi::ENTITY_RESURRECT, hooks::RESURRECT),
         (abi::PLAYER_FISH, hooks::FISH),
+        (abi::ENTITY_DAMAGED, hooks::DAMAGED | hooks::WEAPON),
+        (abi::ENTITY_DROPS, hooks::DROPS),
+        (abi::PLAYER_HURT, hooks::WEAPON),
     ] {
         if local.session.hooks.listens(kind) {
             mask |= bit;
@@ -412,6 +429,9 @@ impl BlockHooks for Bound {
         self.bridge.block_change(owner, world, self.dim, change)
     }
     fn entity_event(&self, e: Subject, event: EntityEvent<'_>) -> bool {
+        self.attack_event(e, event, &|| None)
+    }
+    fn attack_event(&self, e: Subject, event: EntityEvent<'_>, weapon: hooks::Weapon<'_>) -> bool {
         let subject = subject(self.dim, e);
         let hooks = &self.bridge;
         let owner = self
@@ -441,7 +461,7 @@ impl BlockHooks for Bound {
                     partner: parents.map_or(0, |(_, uid)| handle(PlayerId(uid))),
                 },
             ),
-            EntityEvent::ProjectileHit(target, pos, face) => hooks.dispatch(
+            EntityEvent::ProjectileHit(target, pos, face) => hooks.dispatch_with_damage(
                 owner,
                 subject,
                 abi::ProjectileHit {
@@ -452,6 +472,7 @@ impl BlockHooks for Bound {
                     pos: position(pos),
                     face: face.map_or(-1, |f| f as i32),
                 },
+                Some(combat::Fight::weapon(weapon)),
             ),
             EntityEvent::Ride(rider, vehicle, mounting, reason) => hooks.dispatch(
                 owner,
@@ -530,9 +551,9 @@ impl BlockHooks for Bound {
                     },
                 },
             ),
-            EntityEvent::Hurt(s, amount) => hooks.hurt(owner, subject, s, amount, None),
+            EntityEvent::Hurt(s, amount) => hooks.hurt(owner, subject, s, amount, None, weapon),
             EntityEvent::LivingHurt(s, amount) => {
-                hooks.hurt(owner, subject, s, amount.get(), Some(amount))
+                hooks.hurt(owner, subject, s, amount.get(), Some(amount), weapon)
             }
             EntityEvent::ExplosionPrime(power, fire) => hooks.dispatch(
                 owner,
@@ -606,15 +627,19 @@ impl BlockHooks for Bound {
                     count,
                 },
             ),
-            EntityEvent::Velocity(v) => hooks.dispatch(
+            EntityEvent::Velocity(v) => hooks.dispatch_fight(
                 owner,
                 subject,
-                abi::PlayerVelocity {
+                &mut abi::PlayerVelocity {
                     header: header::<abi::PlayerVelocity>(),
                     player: subject.entity,
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
+                    ..Default::default()
+                },
+                Some(combat::Fight::edit(combat::FightEdit::Vector(v, None))),
+                |_, e| {
+                    let v = v.get();
+                    (e.x, e.y, e.z) = (v.x, v.y, v.z);
+                    true
                 },
             ),
             EntityEvent::FlowerPot(pos, previous, current, planting) => hooks.dispatch(
@@ -630,17 +655,27 @@ impl BlockHooks for Bound {
                     planting: planting.into(),
                 },
             ),
-            EntityEvent::Knockback(strength, v) => hooks.dispatch(
+            EntityEvent::Knockback(strength, v) => hooks.dispatch_fight(
                 owner,
                 subject,
-                abi::EntityKnockback {
+                &mut abi::EntityKnockback {
                     header: header::<abi::EntityKnockback>(),
                     subject,
                     strength,
-                    x: v.x,
-                    y: v.y,
-                    z: v.z,
+                    ..Default::default()
                 },
+                Some(combat::Fight::edit(combat::FightEdit::Vector(v, None))),
+                |_, e| {
+                    let v = v.get();
+                    (e.x, e.y, e.z) = (v.x, v.y, v.z);
+                    true
+                },
+            ),
+            EntityEvent::Damaged(s, hit) => hooks.dispatch_with_damage(
+                owner,
+                subject,
+                entities::damaged(entities::data_target(subject.entity, false), s, hit),
+                Some(combat::Fight::weapon(weapon)),
             ),
             EntityEvent::DropItem(stack) => hooks.dispatch(
                 owner,
@@ -970,7 +1005,7 @@ impl BlockHooks for Bound {
             }
             EntityEvent::Death(s) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
-                hooks.dispatch(
+                hooks.dispatch_with_damage(
                     owner,
                     subject,
                     abi::EntityDeath {
@@ -981,6 +1016,7 @@ impl BlockHooks for Bound {
                         attacker_uuid: attacker_uuid(s.attacker_uuid),
                         damage_type: s.kind.registry_id().unwrap_or(0),
                     },
+                    Some(combat::Fight::weapon(weapon)),
                 )
             }
         }

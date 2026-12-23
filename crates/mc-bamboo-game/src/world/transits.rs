@@ -26,7 +26,7 @@
 
 use mc_bamboo_blocks::entity::{EntityPersistentData, EntityRow, EntityUid};
 use mc_bamboo_core::{ChunkPos, DimId, Vec3};
-use mc_bamboo_plugin::RetireReason;
+use mc_bamboo_plugin::{RetireReason, Scheduled, abi};
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
     ticket::TicketType,
@@ -91,7 +91,7 @@ pub(crate) struct PlayerTransit {
     /// 出末地回世界出生点时跨刻保持的落点搜索状态机（[`crate::spawn_landing::SpawnFinder`]）。
     /// Incremental spawn search state kept across ticks for `EndReturn` to world spawn.
     pub(crate) spawn_finder: Option<crate::spawn_landing::SpawnFinder>,
-    completion: Option<mc_bamboo_plugin::Scheduled>,
+    completion: Option<Scheduled>,
     /// 坐标已写入，等待视野和玩家经正常跨岛流程到达。 / Position committed, waiting for the view and player to migrate.
     awaiting_island: bool,
 }
@@ -129,6 +129,8 @@ pub(crate) struct Transits {
     ///
     /// Players waiting to change dimension, in registration order.
     pub(crate) players: Vec<PlayerTransit>,
+    /// 等着整件搬走的 `teleport`。 / `teleport` requests waiting to move as a whole.
+    pub(crate) convoys: Vec<super::convoy::Convoy>,
     /// 片尾中的玩家（[`super::end_landing`]）。
     ///
     /// Players watching the credits ([`super::end_landing`]).
@@ -141,7 +143,7 @@ impl Transits {
     /// Whether nothing is in transit (the usual case; the tick-tail hook then
     /// does nothing).
     pub(crate) fn is_empty(&self) -> bool {
-        self.departures.is_empty() && self.players.is_empty()
+        self.departures.is_empty() && self.players.is_empty() && self.convoys.is_empty()
     }
 }
 
@@ -181,7 +183,7 @@ impl crate::world::Master {
         to: DimId,
         target: TransitTarget,
         spectator_use: bool,
-        completion: Option<mc_bamboo_plugin::Scheduled>,
+        completion: Option<Scheduled>,
     ) {
         self.cancel_player_transit(player, RetireReason::Replaced);
         let since = self.director_tick;
@@ -226,9 +228,9 @@ impl crate::world::Master {
         }
     }
     /// `missed` 是没能到达的原因。 / `missed` is why the player never arrived.
-    fn finish_teleport(
+    pub(super) fn finish_teleport(
         &mut self,
-        completion: Option<mc_bamboo_plugin::Scheduled>,
+        completion: Option<Scheduled>,
         missed: Option<RetireReason>,
     ) {
         if let Some(mut task) = completion {
@@ -256,6 +258,7 @@ impl World {
         self.check_pearl_end_returns();
         self.land_entity_pearl_hits();
         self.collect_dimension_requests();
+        self.collect_convoys();
         self.release_pending_pois();
         self.land_end_credits();
         if self.master.dim_transits.is_empty() {
@@ -302,6 +305,7 @@ impl World {
         // world spawn) go after.
         waiting.append(&mut self.master.dim_transits.players);
         self.master.dim_transits.players = waiting;
+        self.land_convoys();
         // 入站传送命令先于实体刻的命中，珍珠用玩家抵达后的朝向和位置。
         // Inbound teleports precede entity impacts. Use the player's resulting pose.
         self.land_pearl_hits();
@@ -445,7 +449,7 @@ impl World {
                     // The same dimension: a plain teleport (commands never ask
                     // for this; a fallback).
                     let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                    if !crate::command::snap_player(region, id, pos, yaw, pitch) {
+                    if !crate::command::snap_player(region, id, pos, yaw, pitch, transition.cause) {
                         return Landing::Refused;
                     }
                     if transit.completion.is_some() {
@@ -541,7 +545,7 @@ impl World {
                     }
                     return Landing::Done;
                 }
-                if crate::plugin::refuses_teleport(region, id, dim, pos) {
+                if crate::plugin::refuses_teleport(region, id, dim, pos, abi::TELEPORT_BY_PORTAL) {
                     return Landing::Refused;
                 }
                 crate::riding::remove_vehicle(region, id);
@@ -661,7 +665,7 @@ impl World {
         let from_dim = dim_of(from);
         if !transition.checked_teleport
             && let Some(island) = self.islands.get_mut(from)
-            && crate::plugin::refuses_teleport(&mut island.region, id, to, pos)
+            && crate::plugin::refuses_teleport(&mut island.region, id, to, pos, transition.cause)
         {
             return Landing::Refused;
         }
@@ -707,7 +711,7 @@ impl World {
         usable.then_some(target)
     }
 
-    fn reserve_transit_uuid(&mut self, from: RegionId, id: PlayerId, to: DimId) -> bool {
+    pub(super) fn reserve_transit_uuid(&mut self, from: RegionId, id: PlayerId, to: DimId) -> bool {
         if dim_of(from) == to {
             return true;
         }
@@ -1022,7 +1026,7 @@ impl World {
         pos: Vec3,
         turn_yaw: Option<f32>,
         exact_rot: Option<(f32, f32)>,
-        portal_sound: bool,
+        cause: u32,
     ) -> Vec<(PlayerId, EntityUid)> {
         let mut moved = Vec::new();
         for &(id, vehicle) in players {
@@ -1049,19 +1053,21 @@ impl World {
             };
             if dim_of(from) == to {
                 let region = &mut self.islands.get_mut(from).expect("在表里").region;
-                if crate::command::snap_player(region, id, pos, yaw, pitch) {
+                if crate::command::snap_player(region, id, pos, yaw, pitch, cause) {
                     moved.push((id, vehicle));
                 }
                 continue;
             }
             let transition = match turn_yaw {
                 Some(turn) => DimensionTransition::nether_portal(pos, turn),
-                None => DimensionTransition::absolute(pos, yaw, pitch),
+                None => DimensionTransition::absolute(pos, yaw, pitch).caused_by(cause),
             };
             if matches!(self.move_player_to(from, id, to, transition), Landing::Done) {
                 self.master
                     .cancel_player_transit(id, RetireReason::Replaced);
-                if portal_sound && let Some(island) = self.islands.island_of_player(id) {
+                if turn_yaw.is_some()
+                    && let Some(island) = self.islands.island_of_player(id)
+                {
                     let region = &mut self.islands.get_mut(island).expect("在表里").region;
                     region.links.send(
                         id,
@@ -1120,7 +1126,7 @@ impl World {
                         pos,
                         Some(yaw),
                         None,
-                        true,
+                        abi::TELEPORT_BY_PORTAL,
                     );
                     let target = self
                         .islands
@@ -1159,7 +1165,11 @@ impl World {
             return self.land_departure_through_end_portal(departure, now);
         }
         let TransitTarget::Exact(DimensionTransition {
-            pos, yaw, pitch, ..
+            pos,
+            yaw,
+            pitch,
+            cause,
+            ..
         }) = departure.target
         else {
             // 传送门和末地的目标由那两个任务解析。 / Resolved by the portal and end tasks.
@@ -1201,7 +1211,7 @@ impl World {
             pos,
             None,
             Some((yaw, pitch)),
-            false,
+            cause,
         );
         let target = self
             .islands

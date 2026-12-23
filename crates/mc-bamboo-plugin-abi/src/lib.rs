@@ -426,7 +426,9 @@ pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
     | (1 << (PIGLIN_BARTER - 128))
     | (1 << (VILLAGER_CAREER_CHANGE - 128))
     | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
-    | (1 << (VILLAGER_REPLENISH_TRADE - 128));
+    | (1 << (VILLAGER_REPLENISH_TRADE - 128))
+    | (1 << (ENTITY_DROPS - 128))
+    | (1 << (ENTITY_DAMAGED - 128));
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
 pub const PRECISE_ENTITY_EVENTS: u128 = 1 << ENTITY_RIDE;

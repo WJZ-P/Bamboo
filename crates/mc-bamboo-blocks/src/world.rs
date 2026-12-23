@@ -1787,18 +1787,42 @@ impl<'a> World<'a> {
             drops.position.y + drops.eye_height - 0.300_000_011_920_928_96,
             drops.position.z,
         );
-        for (stack, delta) in &drops.items {
+        let mut experience = drops.experience;
+        let spawn = |world: &mut Self, stack: ItemStack, delta: Option<Vec3>| {
             if stack.is_empty() {
-                continue;
+                return;
             }
-            let entity_id =
-                self.spawn_entity(crate::entity::Entity::ground_item(at, stack.clone()));
-            self.with_entity_mut(entity_id, &mut |entity| {
-                crate::entity::set_throw_velocity(entity, *delta);
-            });
+            let entity_id = world.spawn_entity(crate::entity::Entity::ground_item(at, stack));
+            if let Some(delta) = delta {
+                world.with_entity_mut(entity_id, &mut |entity| {
+                    crate::entity::set_throw_velocity(entity, delta);
+                });
+            }
+        };
+        if let Some((subject, source)) = drops.heard.as_deref() {
+            let mut stacks: Vec<_> = drops.items.iter().map(|(s, _)| s.clone()).collect();
+            self.level.entity_hooks().block_change(
+                self,
+                crate::block_hooks::BlockChange::DeathDrops {
+                    subject: *subject,
+                    source,
+                    stacks: &mut stacks,
+                    experience: &mut experience,
+                },
+            );
+            // 换过的物品按位置沿用原来的初速度，多出来的用掉落物自己的随机速度。
+            // Replaced stacks keep the launch velocity of their position; extra ones use the
+            // item entity's own random motion.
+            for (index, stack) in stacks.into_iter().enumerate() {
+                spawn(self, stack, drops.items.get(index).map(|(_, delta)| *delta));
+            }
+        } else {
+            for (stack, delta) in &drops.items {
+                spawn(self, stack.clone(), Some(*delta));
+            }
         }
-        if drops.experience > 0 {
-            crate::entity::award(self, drops.position, drops.experience);
+        if experience > 0 {
+            crate::entity::award(self, drops.position, experience);
         }
     }
 
@@ -6352,6 +6376,22 @@ impl<'a> World<'a> {
         source
     }
 
+    /// 官方 `DamageSource.getWeaponItem`：直接实体拿着的或射出它的物品。
+    /// Official `DamageSource.getWeaponItem`: what the direct entity holds or was fired from.
+    pub(crate) fn attacking_item(
+        &self,
+        source: &crate::entity::mob::DamageSource,
+    ) -> Option<mc_bamboo_protocol::item::ItemStack> {
+        let uid = source.direct?;
+        crate::entity::hooks::lent_weapon(uid).or_else(|| {
+            if uid < crate::entity::FIRST_ENTITY_ID {
+                return self.level.player_weapon(uid);
+            }
+            let table = self.level.entities_table();
+            crate::entity::row_weapon(table.row_at(table.row_of(uid)?)?)
+        })
+    }
+
     /// `hurtServer`：从外面打一个生物（玩家攻击、命令、对拍）。不是生物或者找不到时返回假。
     ///
     /// `hurtServer` from outside (player attacks, commands, oracles). False when the id is
@@ -6402,9 +6442,10 @@ impl<'a> World<'a> {
                     | crate::entity::EntityKind::Item(_)
                     | crate::entity::EntityKind::ExperienceOrb(_)
             )
-            && hooks::detached(
+            && hooks::detached_attack(
                 hooks::Subject::of(&entity, entity.kind.entity_type()),
                 hooks::EntityEvent::Hurt(&source, amount),
+                &|| self.attacking_item(&source),
             )
         {
             self.level.put_entity(entity);
@@ -6513,9 +6554,10 @@ impl<'a> World<'a> {
         }
         let hooks = self.level.entity_hooks();
         if hooks.mask & crate::entity::hooks::HURT != 0
-            && hooks.notify(
+            && hooks.notify_attack(
                 crate::entity::hooks::Subject::of(&entity, entity.kind.entity_type()),
                 crate::entity::hooks::EntityEvent::Hurt(source, amount),
+                &|| self.attacking_item(source),
             )
         {
             self.level.put_entity(entity);
@@ -8730,6 +8772,37 @@ impl<'a> World<'a> {
             let outline = outline_seen_holding(state, pos, main_hand);
             self.clip_one_block(pos, from, to, &outline, state, fluid)
         })
+    }
+
+    /// 插件的射线：碰撞形状或选中框，要不要算流体。
+    /// A plugin's ray over collision or outline shapes, optionally counting fluids.
+    pub fn clip_ray(&self, from: Vec3, to: Vec3, outline: bool, fluids: bool) -> Option<BlockHit> {
+        let fluid = if fluids {
+            ClipFluid::Any
+        } else {
+            ClipFluid::None
+        };
+        if outline {
+            return self.clip(from, to, fluid, mc_bamboo_data::items::AIR);
+        }
+        let context = CollisionContext::Empty;
+        traverse_blocks(from, to, |pos| {
+            let state = self.block_state(pos);
+            let boxes = shape::block_collision_boxes(
+                state,
+                pos,
+                context,
+                self.moving_piston_shape(pos).as_deref(),
+                self.shulker_box_shape(pos),
+            );
+            self.clip_one_block(pos, from, to, &boxes, state, fluid)
+        })
+    }
+
+    /// 这个盒子碰不到方块。 / Whether the box touches no block.
+    pub fn is_free_of_blocks(&self, bounds: shape::Aabb) -> bool {
+        self.block_collisions(bounds, CollisionContext::Empty)
+            .is_empty()
     }
 
     /// `Item.getPlayerPOVHitResult(..., ClipContext.Fluid.NONE)`：`OUTLINE` 轮廓射线，忽略流体。
