@@ -917,7 +917,7 @@ registrar.event(abi::ENTITY_EQUIPMENT_CHANGE, abi::NORMAL, false, 0)?;
 | 212 | `Announcement` | 进服、离服、死亡、进度广播之前 | 可取消，用 `set_event_text` 换文字 |
 | 213 | `LoginVerdict` | 原版的封禁、白名单、满员检查做完之后 | 取消位先按原版结论置好，清掉就放行，置上就拒绝，用 `deny_login_json` 写原因 |
 | 214 | `ContainerChange` | 点击以后容器里真变了一格，配方书往熔炉里摆料也算 | 只读，每格一次，完整物品用 `event_item_copy(0)` 和 `(1)`。只报方块、实体和末影箱里的，工作台、商人和插件窗口不报，漏斗搬的也不报 |
-| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因，没说的插件收不到 |
+| 215 | `BlockChanges` | 方块阶段之后，一批最多 4,096 条 | 只读，先用 `watch_blocks` 说要哪些原因，没说的插件收不到。见[方块变化](#方块变化14) |
 | 216 | `RegionCross` | 玩家进出 `watch_region` 圈的区域 | 只发给圈这片区域的插件。进一次、出一次各报一次，坐骑、传送、重生、换维度、进服离服都算。区域用了 `WATCH_ASK`、而且 `can_cancel` 为 1 时可取消 |
 
 1.4 还在几条旧记录的末尾补了字段：10 `UseEntity` 的 `target`、14 `PlayerTeleport` 的 `cause`、18 `PlayerDeath` 的 `attacker` 和 `attacker_uuid`、120 `PlayerTrade` 的 `user`、23 `ContainerOpen` 与 24 `ContainerClose` 的维度、位置和实体，以及权限查询里玩家所在的维度。还没接上的字段是 0。
@@ -1238,6 +1238,28 @@ C 接口的 PDC 类型号就是 NBT 标签号，值与物品存档字节都以�
 
 旧版本存下的数据照样试着读，读不全就是 `INVALID`，玩家身上不变。「读不全」包括：物品里有不认识的键（1.20.5 以前的 `Count`、`tag`）、盔甲还在背包的 100–103 格（1.21.5 以前）、不认识的属性名（`generic.max_health`）、该是数的键不是数、格子重复。读存档时这些会跳过或换成缺省值，这里一样都不写。竞技场这类用法先把原来的背包存进持久键或文件，再清背包；还回去、确认返回 `OK` 之后再删。
 
+### 离线玩家的存档（1.4）
+
+```rust,ignore
+let who = api.find_player("Alex")?.uuid;
+api.open_player(who, OPEN)?;
+// on_task，user 是 OPEN：第一个参数是存档句柄。
+let save = abi::DataTarget::player_file(data);
+api.give_item(save, diamond)?;
+api.close_player(data, true)?;
+```
+
+在存档上能用的：持久数据、`copy_slot`、`write_slot`、`commit_slots`（背包 0–40、98–103，末影箱 200–226）、`give_item`、`take_items`、`count_items`、`teleport`，还有把句柄直接当玩家传的 `capture_player`、`restore_player`。别的是 `INVALID`。改动先留在内存里，全部插件看到的是同一份，全局任务和任何岛上都能改。
+
+- **一个人同时只有一份。** 已经有插件开着时 `open_player` 返回 `BUSY`，过会儿再试。
+- **他中途进服**：改过的那份当场交给他并写盘，登录不用等插件。句柄接着能用，指的就是在线的他，规矩和 `DataTarget::player` 一样，要在他的岛上。他再走，句柄就是 `GONE`，仍然要 `close_player`。
+- 打开时就在线的，回调在他的岛上，句柄同样指着在线的他。
+- `close_player(data, false)` 丢掉这次改的。他已经进服就丢不掉了。
+- **忘了关**：别人一直打不开。插件停用和关服时，改过的替你存好。
+- 崩溃：回到上一次写好的那份，和在线玩家一样。
+- `teleport` 改的是他下次进服落在哪里，区块不用加载，也不发 `PlayerTeleport`。回执下一刻来。
+- 存盘时死着的人，拿放物品、`capture_player`、`restore_player` 都是 `REFUSED`。
+
 ### 传送回执
 
 `request_teleport(player, location, yaw, pitch, user)` 在完整玩家岛回调中提交请求。`OK` 表示已经登记。服务器沿正常流程跨岛、换维度，等目的区块和玩家交给同一座岛后，在玩家的岛线程调用 `on_task(player, user)`。取消、被后来的请求替换、离线和在途超时经主控的 `on_retired(user)` 报告。回执绑定提交时的连接。
@@ -1349,6 +1371,54 @@ let spec = abi::PlaceSpec {
 api.place_structure(map, spec, ROUND_READY)?;
 // on_task(_, ROUND_READY) 里开下一局。/ Start the next round in on_task.
 ```
+
+### 方块变化（1.4）
+
+给圈地日志、回滚、反作弊和地图用。`on_load` 里先 `watch_blocks` 说要哪些原因，再登记 `BLOCK_CHANGES`：
+
+```rust,ignore
+registrar.watch_blocks(1 << abi::CAUSE_PLAYER | 1 << abi::CAUSE_EXPLOSION)?;
+registrar.monitor(abi::BLOCK_CHANGES, false, 0)?;
+```
+
+每座岛每刻在方块、实体都跑完以后交一次，超过 4,096 条分几批，接着交完。一条是一格从什么变成什么，按发生的先后排；同一格一刻里改几次就有几条，`/clone` 先铺屏障再放方块也照记。这一刻稍后（玩家自己的那一段）和回调里改的，归下一刻。
+
+| 原因 | 什么算 |
+|---|---|
+| `CAUSE_PLAYER` | 玩家点、挖、放，踩着附魔改的，编辑界面里改的。`actor` 是他 |
+| `CAUSE_DROP` | 没了依托掉下来，沙子落下和落地。是谁弄掉的，`actor` 就是谁 |
+| `CAUSE_FLUID` | 水和岩浆流、干、变成石头 |
+| `CAUSE_FIRE` | 着火、烧掉、熄灭 |
+| `CAUSE_EXPLOSION` | 爆炸。`actor` 是炸的那个实体，TNT、苦力怕、水晶 |
+| `CAUSE_MOB` | 别的实体改的，弹射物也算。`actor` 是那个实体，不是射它的人 |
+| `CAUSE_PISTON` | 活塞推拉，含移动中的方块 |
+| `CAUSE_GROWTH` | 随机刻，和其他自己变的：长大、融化、结冰、熔炉点着、海绵 |
+| `CAUSE_REDSTONE` | 通电断电引起的状态变化、被点着的 TNT。拉杆和按钮按下去算玩家的，弹起来算红石的 |
+| `CAUSE_PLUGIN` | 插件写的，自己写的也收得到，别拿它再去写方块，会没完没了 |
+| `CAUSE_COMMAND` | `/setblock`、`/fill`、`/clone`、`/place` 写的。`actor` 是发命令的玩家；控制台、命令方块、写到别的岛上去的是 0 |
+
+- 计划刻、方块事件里的变化从前后状态认原因，因为红石缓存命中时逻辑没有真跑。登记这个事件**不会**停掉红石缓存。
+- 被别的插件拦下、写回原样的不记。
+- 区块加载、生成、`regenerate_chunk` 不是方块变化，不记。
+- `before`、`after` 是状态编号，箱子里的东西不在里面。
+- 一座岛一刻最多记 524,288 格，再多的不记，服务端日志里写明少了多少。
+- `actor_type` 是实体种类编号，玩家也有，没有人是 -1。实体可能已经没了，要记住就记 `actor_uuid`。
+- 用 `listen_in` 登记时，一批里只要有一格在自己的区域里，整批都给，自己再按坐标挑。没有区域的岛连记都不记。
+
+### 读一块、重新生成一块（1.4）
+
+`read_chunk` 把一块抄一份，到后台线程上交给 `on_chunk`。副本有方块、高度图、方块实体和实体数，不随世界变，用完就放掉。
+
+- 这一块正在自己手里（在这座岛上，或在 `run_exclusive` 里）时，抄的是**调用那一刻**的，同一次回调里后面再改的不在里面。不在手里时由主控在两刻之间抄。
+- 没加载：加了 `READ_FROM_DISK` 读盘，不加载进世界；刚卸载、还在写盘的也读得到新的。盘上没有：再加 `READ_GENERATE` 现生成一份给你，不进世界、不存盘。
+- 盘上那份坏了、只生成到一半、是别的版本存的，都当作没有，文件不动。
+- 每个插件同时最多等 256 块。`on_chunk` 里调不了碰世界的函数，要改就排 `run_at`。
+- 插件停用或关服时还没读好的，不再回调。
+
+`regenerate_chunk` 丢掉一块：内存里的、盘上的方块、实体和兴趣点，下次加载从种子重新生成。箱子里的东西和生物一起没了，没有后悔药，先用 `read_chunk` 或 `capture_structure` 存一份。
+
+- 有人看着、附近有人、有票持着、在出生点保护里、无限超平坦世界，都进 `on_retired`，原因是 `REFUSED`，世界原样不动。
+- 正忙的（在加载、在写盘）等它空下来，等满 60 秒进 `on_retired`，原因是 `TIMEOUT`。盘上删不掉时也是 `REFUSED`，还是原来那块。
 
 ### 加载票与独占任务
 

@@ -466,7 +466,13 @@ fn read_costs() {
     let mut s = Stage::new(0);
     let column = ChunkPos::new(0, 0);
     let mut state = 1u32;
-    for (name, states) in [("superflat", 16), ("16 states", 300), ("300 states", 1)] {
+    for (name, first, states) in [
+        ("superflat", 130, 16),
+        ("16 states", 130, 300),
+        ("300 states", 1, 300),
+        // 1 到 300 里有八种是可疑的沙子和沙砾。 / Eight of 1 to 300 are suspicious sand and gravel.
+        ("2,600 block entities", 1, 1),
+    ] {
         let mut calls = Vec::new();
         let mut whole = Vec::new();
         for _ in 0..5 {
@@ -491,7 +497,7 @@ fn read_costs() {
         for i in 0..98_304 {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let pos = BlockPos::new(i & 15, (i >> 8) - 64, i >> 4 & 15);
-            region.chunks.set_block(pos, 1 + (state >> 16) % states);
+            region.chunks.set_block(pos, first + (state >> 16) % states);
         }
     }
     s.h.shut_down();

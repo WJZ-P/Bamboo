@@ -450,6 +450,9 @@ impl Watch {
             z: me.z,
         };
         api.when_loaded(me.dimension, cx, cz, 0, 200, 13)?;
+        api.read_chunk(me.dimension, cx, cz, 0, 15)?;
+        api.regenerate_chunk(me.dimension, 3_000, 0, 16)?;
+        api.open_player(me.uuid, 17)?;
         api.run_together(&[me.uuid], 1, 14)?;
         let ahead = me.x.floor() as i32 + 2;
         let gate = abi::Area {
@@ -521,6 +524,7 @@ impl Plugin for Watch {
                 reg.event(kind, abi::NORMAL, false, 0)?;
             }
         }
+        reg.watch_blocks((2 << abi::CAUSE_COMMAND) - 2)?;
         reg.command("go", 0, 0)?;
         reg.permission_provider(0)?;
         reg.on_islands_merged(2, 0)?;
@@ -565,6 +569,7 @@ impl Plugin for Watch {
         match verb {
             "calls" => self.calls(player),
             "tasks" => self.tasks(player),
+            "open" => api.open_player(api.find_player("P2")?.uuid, 18),
             "plan" => self.plan(player),
             "set" => {
                 JOINED.set(api, &number)?;
@@ -612,12 +617,19 @@ impl Plugin for Watch {
             12 => "place_structure",
             13 => "when_loaded",
             14 => "run_together",
+            16 => "regenerate_chunk",
+            17 | 18 => "open_player",
             30 => "restore_player",
             31 => "run_on_player",
             20 | 21 => "schedule",
             _ => panic!("task {user}"),
         };
-        let _in = Entered::new(self.0, name, player);
+        // 存档句柄不是玩家，不参加「同一个玩家不重叠」。 / The handle of a save is not a player.
+        let who = if name == "open_player" { 0 } else { player };
+        let _in = Entered::new(self.0, name, who);
+        if matches!(user, 17 | 18) {
+            self.0.close_player(player, true)?;
+        }
         if user == 31 {
             during("respawn", || self.0.respawn(player, None))?;
         }
@@ -638,6 +650,10 @@ impl Plugin for Watch {
         drop(Entered::new(self.0, "on_islands_merged", 0));
         let value = |text: &str| text.parse::<i64>().map_err(|_| Status::INVALID);
         Ok((value(kept)? + value(dropped)?).to_string())
+    }
+    fn on_chunk(&self, _: Option<bamboo_plugin::ChunkCopy<'_>>, _: u64) -> Result<(), Status> {
+        drop(Entered::new(self.0, "on_chunk", 0));
+        Ok(())
     }
     fn on_retired(&self, user: u64) -> Result<(), Status> {
         drop(Entered::new(self.0, "on_retired", 0));
@@ -897,6 +913,8 @@ fn where_callbacks_run(root: &Path) {
         w.tick(5);
         w.leave(players[2]);
         w.tick(5);
+        go(&mut w, players[0], "open");
+        w.tick(20);
         drop(w);
     }
 }
