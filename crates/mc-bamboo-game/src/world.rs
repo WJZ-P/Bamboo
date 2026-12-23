@@ -4606,6 +4606,11 @@ impl World {
             crate::plugin::join(region, id);
             self.finish_plugin_borrow(target);
         }
+        if let Some(session) = &self.plugins
+            && let Some(island) = self.islands.get_mut(target)
+        {
+            crate::plugin::status::remind(&mut island.region, id, &session.hooks);
+        }
         self.restore_saved_pearls();
         Ok(())
     }

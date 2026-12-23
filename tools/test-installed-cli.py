@@ -32,13 +32,13 @@ def check(binary, directory, plugins):
     assert "--server-dir" in help_text and not any(directory.iterdir())
     if plugins:
         (directory / "plugins").mkdir()
-        for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome", "bamboo_menus"):
+        for name in ("bamboo_lands", "bamboo_essentials", "bamboo_welcome", "bamboo_menus", "wasm_host"):
             shutil.copyfile(plugins / f"{name}.zip", directory / "plugins" / f"{name}.zip")
     before = set(directory.rglob("*"))
     preflight = subprocess.check_output(
         [binary, "--server-dir", directory, "--check-plugins"], text=True, timeout=20,
     )
-    assert f"{4 if plugins else 0} ready, 0 skipped. No libraries loaded." in preflight, preflight
+    assert f"{5 if plugins else 0} ready, 0 skipped. No libraries loaded." in preflight, preflight
     assert before == set(directory.rglob("*")), "offline preflight created files"
     print(preflight.strip())
     (directory / "server.properties").write_text(
@@ -84,7 +84,8 @@ def check(binary, directory, plugins):
         if run:
             assert marker in report, f"world data did not survive restart:\n{report}"
         if plugins:
-            assert "bamboo_essentials, bamboo_lands, bamboo_menus, bamboo_welcome" in report, report
+            for name in ("Bamboo Lands", "Bamboo Essentials", "Bamboo Welcome", "Bamboo Menus", "Wasm Host"):
+                assert f"[running] {name}" in report, report
             assert (directory / "plugins/bamboo_menus/config.toml").is_file()
             assert (directory / "plugins/bamboo_welcome/config.toml").is_file()
         assert (directory / "bamboo.toml").is_file()
